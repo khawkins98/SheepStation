@@ -128,26 +128,28 @@ static int16 exec_tib(uint32 tib)
 				    !hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), cmd_tib + 2, 4, VMGB_ACCESS_WRITE)) {
 					return scBadParmsErr;
 				}
-				const int access = reading ? VMGB_ACCESS_WRITE : VMGB_ACCESS_READ;
-				uint8 *host_ptr = hle_guest_span_access(NS_HLE_SITE(SCSI_BUF), ptr, len, access);
-				if (len > 0 && host_ptr == NULL)
-					return scBadParmsErr;
-				if (len > UINT32_MAX - sg_total_length)
-					return scBadParmsErr;
-				if ((sg_index > 0) && (host_ptr == sg_ptr[sg_index-1] + sg_len[sg_index-1])) {
-					if (len > UINT32_MAX - sg_len[sg_index-1])
+				if (len > 0) {
+					const int access = reading ? VMGB_ACCESS_WRITE : VMGB_ACCESS_READ;
+					uint8 *host_ptr = hle_guest_span_access(NS_HLE_SITE(SCSI_BUF), ptr, len, access);
+					if (host_ptr == NULL)
 						return scBadParmsErr;
-					sg_len[sg_index-1] += len;				// Merge to previous entry
-				} else {
-					if (sg_index == SG_TABLE_SIZE) {
-						ErrorAlert(GetString(STR_SCSI_SG_FULL_ERR));
-						return -108;
+					if (len > UINT32_MAX - sg_total_length)
+						return scBadParmsErr;
+					if ((sg_index > 0) && (host_ptr == sg_ptr[sg_index-1] + sg_len[sg_index-1])) {
+						if (len > UINT32_MAX - sg_len[sg_index-1])
+							return scBadParmsErr;
+						sg_len[sg_index-1] += len;				// Merge to previous entry
+					} else {
+						if (sg_index == SG_TABLE_SIZE) {
+							ErrorAlert(GetString(STR_SCSI_SG_FULL_ERR));
+							return -108;
+						}
+						sg_ptr[sg_index] = host_ptr;			// Create new entry
+						sg_len[sg_index] = len;
+						sg_index++;
 					}
-					sg_ptr[sg_index] = host_ptr;			// Create new entry
-					sg_len[sg_index] = len;
-					sg_index++;
+					sg_total_length += len;
 				}
-				sg_total_length += len;
 				if (cmd == scInc)
 					WriteMacInt32(cmd_tib + 2, ptr + len);
 				break;

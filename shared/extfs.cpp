@@ -1794,6 +1794,7 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	std::unordered_set<uint32> seen_ids;
 	std::unordered_set<std::string> seen_mount_paths;
 	seen_ids.insert(ROOT_ID);
+	uint32 max_id = (uint32)fsUsrCNID - 1u;
 
 	for (uint32 i = 0; i < count; ++i) {
 		uint32 id_v = 0, pid_v = 0, dc_v = 0, nlen = 0;
@@ -1809,6 +1810,8 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 		}
 		if (id_v <= ROOT_ID || id_v == pid_v || !seen_ids.insert(id_v).second)
 			return false;
+		if (id_v > max_id)
+			max_id = id_v;
 		const char *name_ptr = reinterpret_cast<const char *>(buf + pos);
 		pos += nlen;
 		// Reject empty or path-traversal components inside ExtFS CNID entries.
@@ -1869,6 +1872,8 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 		parsed.push_back(std::move(item));
 	}
 	if (pos != len)
+		return false;
+	if (next_v < (uint32)fsUsrCNID || next_v <= max_id)
 		return false;
 
 	// O(N) 3-color acyclicity and rootedness verification: every node must reach ROOT_ID.

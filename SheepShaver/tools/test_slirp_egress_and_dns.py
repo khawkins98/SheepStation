@@ -337,6 +337,35 @@ int main(int argc, char **argv) {
         ++fail;
     }
 
+    /* Direct host loopback (127.0.0.0/8) and unspecified (0.0.0.0/8) must be refused by default */
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12352, "127.0.0.1", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL direct_loopback_8080_refused: calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12353, "127.0.0.1", 443);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL direct_loopback_443_refused: calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12354, "0.0.0.0", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL unspecified_0_refused: calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+
     /* Printer port 515 intercepts before loopback refusal */
     g_connect_calls = 0;
     g_printer_intercepts = 0;
@@ -348,7 +377,7 @@ int main(int argc, char **argv) {
         ++fail;
     }
 
-    /* Explicit opt-in NS_SLIRP_ALLOW_HOST_LOOPBACK=1 restores 127.0.0.1 connect */
+    /* Explicit opt-in NS_SLIRP_ALLOW_HOST_LOOPBACK=1 restores 127.0.0.1 and alias connect */
     setenv("NS_SLIRP_ALLOW_HOST_LOOPBACK", "1", 1);
     g_connect_calls = 0;
     n = build_tcp_syn_frame(pkt, "10.0.2.15", 12351, "10.0.2.2", 8080);
@@ -356,6 +385,30 @@ int main(int argc, char **argv) {
     if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "127.0.0.1") != 0) {
         fprintf(stderr, "FAIL loopback_opt_in: 10.0.2.2 connected to %s (expected 127.0.0.1)\n",
                 inet_ntoa(g_last_connect_addr));
+        ++fail;
+    }
+    g_connect_calls = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12355, "127.0.0.1", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "127.0.0.1") != 0) {
+        fprintf(stderr, "FAIL direct_loopback_opt_in: 127.0.0.1:8080 calls=%d addr=%s\n",
+                g_connect_calls, inet_ntoa(g_last_connect_addr));
+        ++fail;
+    }
+    g_connect_calls = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12356, "127.0.0.1", 443);
+    slirp_input(pkt, n);
+    if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "127.0.0.1") != 0) {
+        fprintf(stderr, "FAIL direct_loopback_443_opt_in: 127.0.0.1:443 calls=%d addr=%s\n",
+                g_connect_calls, inet_ntoa(g_last_connect_addr));
+        ++fail;
+    }
+    g_connect_calls = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12357, "0.0.0.0", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "0.0.0.0") != 0) {
+        fprintf(stderr, "FAIL unspecified_opt_in: 0.0.0.0:8080 calls=%d addr=%s\n",
+                g_connect_calls, inet_ntoa(g_last_connect_addr));
         ++fail;
     }
     unsetenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");

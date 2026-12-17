@@ -560,9 +560,11 @@ static void test_requests()
     CHECK(!upstream_host_allowed("localhost", false));
     CHECK(!upstream_host_allowed("localhost", true));
     CHECK(!upstream_host_allowed("localhost.", true));
+    CHECK(!upstream_host_allowed("localhost..", true));
     CHECK(!upstream_host_allowed(".localhost", true));
     CHECK(!upstream_host_allowed("a.localhost", false));
     CHECK(upstream_host_allowed("a.localhost", true));
+    CHECK(!upstream_host_allowed("a.localhost..", true));
     CHECK(!upstream_host_allowed("ok-1.sheepssl.localhost", false));
     CHECK(upstream_host_allowed("ok-1.sheepssl.localhost", true));
     CHECK(!upstream_host_allowed("127.0.0.1", false));

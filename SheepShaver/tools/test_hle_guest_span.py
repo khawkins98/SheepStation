@@ -2088,8 +2088,15 @@ extern "C" int ns_hle_guest_fields_ok_access(int, uint32_t addr, uint32_t len, i
 extern "C" int ns_hle_guest_fields_ok(int site, uint32_t addr, uint32_t len) {
     return ns_hle_guest_fields_ok_access(site, addr, len, VMGB_ACCESS_READWRITE);
 }
-extern "C" uint8_t *ns_hle_guest_span_access(int, uint32_t addr, uint32_t len, int access) {
-    return vm_guest_buffer_host_access_ex(addr, len, access, nullptr, nullptr, nullptr);
+static uint32 g_scsi_buf_span_calls = 0;
+static uint32 g_scsi_buf_span_refusals = 0;
+extern "C" uint8_t *ns_hle_guest_span_access(int site, uint32_t addr, uint32_t len, int access) {
+    if (site == NS_HLE_SITE_SCSI_BUF)
+        ++g_scsi_buf_span_calls;
+    uint8_t *p = vm_guest_buffer_host_access_ex(addr, len, access, nullptr, nullptr, nullptr);
+    if (site == NS_HLE_SITE_SCSI_BUF && !p)
+        ++g_scsi_buf_span_refusals;
+    return p;
 }
 extern "C" uint8_t *ns_hle_guest_span(int site, uint32_t addr, uint32_t len) {
     return ns_hle_guest_span_access(site, addr, len, VMGB_ACCESS_READWRITE);
@@ -2188,7 +2195,19 @@ int main() {
     assert(SCSIComplete(0, 0x10003000u, 0x2000u) == scBadParmsErr);
     assert(SCSIComplete(0, 0x2000u, 0x10003000u) == scBadParmsErr);
 
-    // 8. Positive control: translated contiguous span + backwards scLoop (2 iterations) succeeds.
+    // 8. Zero-length scInc/scNoInc must not call span helper or record a refusal.
+    g_scsi_buf_span_calls = 0;
+    g_scsi_buf_span_refusals = 0;
+    write_tib(tib, scInc, 0x10003000u, 0u);
+    write_tib(tib + 10, scNoInc, 0x10003000u, 0u);
+    write_tib(tib + 20, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == 0);
+    assert(g_scsi_buf_span_calls == 0 && g_scsi_buf_span_refusals == 0);
+    assert(SCSIComplete(0, 0x2000u, 0x2004u) == 0);
+    assert(g_last_sg_total == 0u);
+
+    // 9. Positive control: translated contiguous span + backwards scLoop (2 iterations) succeeds.
     write_tib(tib, scInc, 0x10000100u, 256u);
     write_tib(tib + 10, scLoop, uint32(-10), 2u);
     write_tib(tib + 20, scStop, 0, 0);

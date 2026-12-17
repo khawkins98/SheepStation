@@ -1225,6 +1225,23 @@ int main(int argc, char **argv)
             find_fsitem_guest("ood_file.txt", cf_dir, false) == cf_child;
         report("cnid-restore-out-of-order-child-index", pf_idx_ok && cf_idx_ok,
                "pf=" + std::to_string(pf_idx_ok) + " cf=" + std::to_string(cf_idx_ok));
+
+        // 6e. next_v < fsUsrCNID (count == 0) and next_v <= max_id (count > 0) fail closed without wiping live roots.
+        const auto bad_next_le_max = build_cnid_v2(ro_info.cnid, 0u, {
+            {sec_info.cnid, ROOT_ID, "SecMount", 0u, sec_info.path},
+            {ro_info.cnid, ROOT_ID, "RoMount", 1u, ro_info.path},
+        });
+        const auto bad_next_lt_usr_2 = build_cnid_v2(2u, 0u, {});
+        const auto bad_next_lt_usr_0 = build_cnid_v2(0u, 0u, {});
+        const bool next_le_max_rej = !ss_extfs_load_cnids(bad_next_le_max.data(), bad_next_le_max.size());
+        const bool next_lt_usr_2_rej = !ss_extfs_load_cnids(bad_next_lt_usr_2.data(), bad_next_lt_usr_2.size());
+        const bool next_lt_usr_0_rej = !ss_extfs_load_cnids(bad_next_lt_usr_0.data(), bad_next_lt_usr_0.size());
+        const bool live_preserved_after_next =
+            (find_fsitem_by_id(sec_info.cnid) != nullptr) && (find_fsitem_by_id(ro_info.cnid) != nullptr);
+        report("cnid-restore-rejects-bad-next-cnid",
+               next_le_max_rej && next_lt_usr_2_rej && next_lt_usr_0_rej && live_preserved_after_next,
+               "le_max=" + std::to_string(next_le_max_rej) + " lt2=" + std::to_string(next_lt_usr_2_rej) +
+               " lt0=" + std::to_string(next_lt_usr_0_rej) + " preserved=" + std::to_string(live_preserved_after_next));
     }
 
     std::fprintf(log_file, "SUMMARY failures=%d\n", failures);

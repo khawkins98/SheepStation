@@ -268,7 +268,7 @@ bool upstream_host_allowed(const std::string &host, bool test_anchors_loaded)
 {
     if (!host_name_ok(host) || host[0] == '[') return false;
     std::string h = lower_s(host);
-    if (!h.empty() && h.back() == '.') h.pop_back();
+    while (!h.empty() && h.back() == '.') h.pop_back();
     if (h.empty() || h == "localhost" || h == ".localhost") return false;
     static const std::string kDotLocalhost = ".localhost";
     if (h.size() > kDotLocalhost.size() &&
