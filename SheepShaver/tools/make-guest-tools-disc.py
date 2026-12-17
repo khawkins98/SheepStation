@@ -93,6 +93,7 @@ LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
 WIZARD_MODES = ("run", "interactive")
 WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
 WIZARD_SUMMARY_MAX = 120
+WIZARD_MAX_ITEMS = 16  # kMaxWizardItems in setup_guest_tools.c
 # Kept for the Makefile's --launcher flag: the certificate component's program.
 LAUNCHER_ARTIFACT = "install-certificate"
 ARTIFACT_FILENAMES = {
@@ -171,6 +172,7 @@ def validate_manifest(m):
     comps = m.get("components")
     if not isinstance(comps, list) or not comps:
         raise ManifestError("components must be a non-empty list")
+    wizard_count = 0
     for c in comps:
         cid = c.get("id")
         if not isinstance(cid, str) or not cid or not all(ch.islower() or ch.isdigit() or ch == "-"
@@ -183,9 +185,12 @@ def validate_manifest(m):
             if not isinstance(c.get(key), str) or not c[key].strip():
                 raise ManifestError(f"{cid}: {key} is required")
         if "wizard_summary" in c:
+            # Disc 10 moves the summary into a wrapping detail pane. Older
+            # wizards append it to the checkbox label on a compact desktop.
+            limit = _summary_limit(disc_version)
             summary = c["wizard_summary"]
             if (not isinstance(summary, str) or not summary or "wizard_order" not in c
-                    or summary != _sanitize_summary(summary, limit=48)):
+                    or summary != _sanitize_summary(summary, limit=limit)):
                 raise ManifestError(f"{cid}: expected a short printable wizard_summary")
         ver = c.get("version")
         if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:
@@ -230,6 +235,9 @@ def validate_manifest(m):
                     raise ManifestError(f"{cid}/{f['name']}: reserve_bytes must be 1..{MAX_RESERVE}")
         present_wizard = [k for k in WIZARD_FIELDS if c.get(k) is not None]
         if present_wizard:
+            wizard_count += 1
+            if wizard_count > WIZARD_MAX_ITEMS:
+                raise ManifestError(f"Guest Tools supports at most {WIZARD_MAX_ITEMS} wizard entries")
             if len(present_wizard) != len(WIZARD_FIELDS):
                 missing_w = [k for k in WIZARD_FIELDS if k not in present_wizard]
                 raise ManifestError(
@@ -329,6 +337,10 @@ def top_read_me(m):
     return "".join(parts).encode("ascii")
 
 
+def _summary_limit(disc_version):
+    return WIZARD_SUMMARY_MAX if disc_version >= 10 else 48
+
+
 def _sanitize_summary(text, limit=WIZARD_SUMMARY_MAX):
     cleaned = "".join(
         " " if ch in ("|", "\r", "\n") or ord(ch) < 0x20 or ord(ch) > 0x7E else ch
@@ -363,7 +375,8 @@ def wizard_index(m):
         ):
             _check_wizard_field(f"{c['id']}: {label}", val)
         name_ascii = "".join(ch for ch in c["name"] if 0x20 <= ord(ch) <= 0x7E).strip()
-        summary = c.get("wizard_summary") or _sanitize_summary(c["description"])
+        summary = c.get("wizard_summary") or _sanitize_summary(
+            c["description"], _summary_limit(m["disc_version"]))
         lines.append(
             f"ITEM|{c['wizard_order']}|{1 if c['wizard_default'] else 0}|{c['wizard_mode']}|"
             f"{c['id']}|{name_ascii}|{c['folder']}|{c['wizard_entry']}|{applies}|{summary}"

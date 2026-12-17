@@ -461,11 +461,12 @@ Optical Drive menu and an **Update available:** cue in **Mac Settings → CD/DVD
   (`TEXT`/`ttxt`, hidden from Finder with `hattrib +i`, schema `SHEEPSTATION-WIZARD/1`,
   `DISC_VERSION=<n>`, followed by
   `ITEM|<order>|<default>|<mode>|<id>|<name>|<folder>|<entry>|<applies_when_or_->|<summary>` lines).
-  `Setup Guest Tools` reads `Guest Tools Index` from beside itself at runtime and contains no
-  hardcoded component list, so adding, removing, or reordering wizard steps requires only manifest
-  edits and rebuilding the bundle, not C changes.
+  The index controls membership and order for up to 16 steps. Disc 10 allows 120
+  printable characters per summary in its lower pane. Older discs allow 48.
+  Optional icon mappings in the launcher CMake file generate both the lookup table
+  and the small Finder resources. New tools default to the wizard icon.
 
-**First startup (disc v9).** The unchecked option at installer ejection belongs to a single
+**First startup (disc v9 and later).** The unchecked option at installer ejection belongs to a single
 supervisor run. Only its installed-target confirmation may insert the disc. The automatic
 variant has its own `first-start` directory and stamp. The wrapper verifies the template
 and writes a QuickTime CD AutoStart request into the HFS boot block of the derived image.

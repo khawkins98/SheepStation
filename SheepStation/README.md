@@ -256,8 +256,15 @@ If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-cl
 
 The automatic wizard leaves Network Check and Shared Folder Helper unchecked.
 You can select them once you have configured networking or shared folders.
-The manual wizard keeps its usual defaults. Review all choices before choosing **Continue**.
-**Ran** means a tool opened and returned, even if you canceled inside that tool.
+The manual wizard keeps its usual defaults. On Guest Tools 10, click a tool name or use
+Up and Down to read its description beneath the list. This leaves the checkboxes
+unchanged. Press Space or click a checkbox to toggle a tool. **Clear All** lets you
+start with one tool. **Defaults** restores the choices for the way you opened the wizard.
+
+Choose **Review** to see the tools in launch order. **Back** preserves your choices.
+Only **Run Tools** opens the selected tools. Escape cancels before launch.
+Older discs may have a single **Continue** button.
+**Ran** means a tool opened, even if you canceled inside that tool.
 Unchecked tools stay out of the summary.
 Finder Hibernate Menu and
 QuickTime Webcam install system extensions. If tools report changes that need a restart,
