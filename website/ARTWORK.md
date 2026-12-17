@@ -106,13 +106,15 @@ in and served directly. There are no Desktop or Rocket variants in the selected 
   native product profile, and guest Virtual Memory declined. The focused install stage passed,
   including installed-target boot. This is not a full golden-path or clean-second-Mac claim.
 - `assets/unclassic/unclassic-live-{settings,software-center,firefox-wiki,geany,gimp,youtube}.webp`:
-  six 1024×768 captures from `main` (`d3bdaf8f`, PR #116) for the `unclassic.html#gallery` CSS 3D
-  Cover Flow showcase, staged locally on Draft PR #96 for review (to be migrated to
+  six 1024×768 captures for the `unclassic.html#gallery` CSS 3D Cover Flow showcase (and
+  `software.html#evolving`), staged locally on Draft PR #96 for review (to be migrated to
   `https://media.allaboutken.com/n/sheepstation/website/` before merge). `unclassic-live-settings`
-  renders `SheepStation/src/settings/` (`Mac Settings → UnClassic`); the five Mac OS 9.2.2 shots
-  (`software-center`, `firefox-wiki`, `geany`, `gimp`, `youtube`) are unmodified guest-only VNC
-  framebuffer captures from an isolated CoW clone of the Debian 13 ARM64 UnClassic runtime on Mac
-  OS 9.2.2 with `v02.28` ROM and Coherent Memory.
+  renders `SheepStation/src/settings/` (`Mac Settings → UnClassic`) from `d3bdaf8f` (PR #116);
+  `unclassic-live-software-center` was recaptured from `main` (`820f1c6a`, PR #126) showing the
+  unified Software Center and Finder artwork; the remaining four Mac OS 9.2.2 shots
+  (`firefox-wiki`, `geany`, `gimp`, `youtube`) are unmodified guest-only VNC framebuffer captures
+  from `d3bdaf8f` (PR #116) on an isolated CoW clone of the Debian 13 ARM64 UnClassic runtime on
+  Mac OS 9.2.2 with `v02.28` ROM and Coherent Memory.
 - `assets/guest-software/gt12-{disc-finder,setup-wizard,setup-review,dock,desktop-setup,network-check,system-preset}.webp`:
   seven 640×480 unmodified guest-only VNC framebuffer captures from `main` (`3f0f223e`, PR #125)
   running Mac OS 9.2.2 (`newworld-native-product-v0228`, `v02.28` ROM, Coherent Memory) with the
