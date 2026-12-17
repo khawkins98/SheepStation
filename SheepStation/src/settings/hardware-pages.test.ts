@@ -265,7 +265,7 @@ describe("focused hardware editors", () => {
     expect(html).not.toContain("<select");
     expect(html).not.toMatch(/id="setting-unclassic"[^>]*checked/);
     expect(html).toContain("Linux starts on demand");
-    expect(html).toContain("UnClassic Apps uses the second disk slot");
+    expect(html).toContain("The UnClassic volume uses the second disk slot");
     expect(html).not.toContain("Gallery");
 
     const checkedHtml = renderHardwarePage(
@@ -464,8 +464,19 @@ describe("focused hardware editors", () => {
       unclassicRuntimeAvailable: true,
     });
     expect(exchangeNoticeHtml).toContain("data-unclassic-slot-notice");
-    expect(exchangeNoticeHtml).toContain("Exchange disk currently occupies the second disk slot");
+    expect(exchangeNoticeHtml).toContain("removable disk currently occupies the second disk slot");
     expect(hardwareSummary(withExchange, "unclassic", (p) => p, true)).toBe("On · Slot in use");
+
+    const runningUnclassicOptical = renderHardwarePage(enabledMissingRuntime, true, "optical", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+      unclassicDiskAttached: true,
+    });
+    expect(runningUnclassicOptical).toContain("In use by UnClassic volume");
+    expect(runningUnclassicOptical).toContain("data-unclassic-slot-notice");
+    expect(runningUnclassicOptical).toMatch(/data-action="insert-runtime-optical"[^>]*disabled/);
+    expect(runningUnclassicOptical).toMatch(/data-action="show-catalog"[^>]*disabled/);
+    expect(hardwareSummary(enabledMissingRuntime, "optical", (p) => p, true, true)).toBe("In use by UnClassic");
   });
 
 });

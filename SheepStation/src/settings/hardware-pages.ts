@@ -5,6 +5,7 @@ import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
 import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
+import { refusalText } from "../shared/refusals.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
 import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
@@ -57,7 +58,7 @@ function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsR
   if (enabled) {
     const helpText = running
       ? "Shut down this Mac to change UnClassic."
-      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. UnClassic Apps uses the second disk slot when no CD or Exchange disk is attached.";
+      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. The UnClassic volume uses the second disk slot when no CD or removable disk is attached.";
     const warnings: string[] = [];
     if (!eligible) {
       warnings.push(`<div class="setup-callout" role="status" style="margin-top: 10px;">UnClassic is turned on, but this Mac is no longer eligible (requires an installed Mac OS 9.2.2 New World Mac with Coherent Memory). Turn off UnClassic or restore eligibility.</div>`);
@@ -72,7 +73,7 @@ function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsR
       warnings.push(`<div class="setup-callout" role="status" style="margin-top: 10px;">The UnClassic Linux Runtime is not installed. Install it below, or turn off UnClassic to start this Mac without Linux apps.</div>`);
     }
     if (vm.exchange_disk) {
-      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">An Exchange disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the Exchange disk to mount the UnClassic volume again.</div>`);
+      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">A removable disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the removable disk to mount the UnClassic volume again.</div>`);
     } else if (vm.runtime_optical_media) {
       warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">
           <div class="settings-editor-link-row">
@@ -105,7 +106,7 @@ function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsR
   } else if (runtimeAvailable === true) {
     const helpText = running
       ? "Shut down this Mac to change UnClassic."
-      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. UnClassic Apps uses the second disk slot when no CD or Exchange disk is attached.";
+      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. The UnClassic volume uses the second disk slot when no CD or removable disk is attached.";
     perMacControl = `<div class="unclassic-mac-card">
         <label class="unclassic-toggle-row" for="setting-unclassic">
           <span class="unclassic-toggle-copy">
@@ -173,20 +174,34 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       ? renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "work" })
       : renderWritableVolumesGroup(vm, running, context);
     case "storage": return renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "recovery" });
-    case "optical": return `
+    case "optical": {
+      const unclassicHoldsSlot = Boolean(running && context.unclassicDiskAttached);
+      const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+      const discLabel = vm.runtime_optical_media
+        ? context.discLabelFor(vm.runtime_optical_media)
+        : unclassicHoldsSlot
+          ? "In use by UnClassic volume"
+          : "No disc inserted";
+      const opticalNote = vm.exchange_disk
+        ? "Disconnect the removable disk before inserting a disc."
+        : unclassicHoldsSlot
+          ? refusalText("opticalUnclassicDiskHolds").consequence
+          : "While running, eject the disc inside Mac OS before releasing it here.";
+      return `
       <p>Insert or release a read-only CD image.</p>
-      <div class="form-group"><span class="form-label">CD/DVD image</span><span class="file-path">${escapeHtml(vm.runtime_optical_media ? context.discLabelFor(vm.runtime_optical_media) : "No disc inserted")}</span></div>
+      <div class="form-group"><span class="form-label">CD/DVD image</span><span class="file-path">${escapeHtml(discLabel)}</span></div>
       ${vm.storage_topology === "native-separate-v1" && newWorldInstallPhase(vm) === "installed" ? `
         <div class="hardware-page-actions">
-          <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Insert Disc…</button>
-          <button class="btn btn-secondary" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Software Library…</button>
+          <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Insert Disc…</button>
+          <button class="btn btn-secondary" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Software Library…</button>
           <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
         </div>
-        <p class="ss-text-muted">${vm.exchange_disk ? "Disconnect the removable disk before inserting a disc." : "While running, eject the disc inside Mac OS before releasing it here."}</p>
+        <p class="ss-text-muted"${unclassicHoldsSlot && !vm.exchange_disk ? ' role="status" data-unclassic-slot-notice' : ""}>${escapeHtml(opticalNote)}</p>
         ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>While a disc is inserted, it uses the second disk slot instead of the UnClassic volume. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
+    }
     case "guest-services": return renderGuestServices(context.diskService, running);
     case "shared-folder": {
       const primary = getPref("extfs");
@@ -251,6 +266,7 @@ export function hardwareSummary(
   page: string,
   discLabelFor: (path: string) => string = fileName,
   unclassicRuntimeAvailable?: boolean | null,
+  unclassicDiskAttached = false,
 ): string {
   switch (page) {
     case "general": return vm.name;
@@ -266,7 +282,7 @@ export function hardwareSummary(
     }
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
-    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc";
+    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : unclassicDiskAttached ? "In use by UnClassic" : "No disc";
     case "shared-folder": {
       const folder = getPref("extfs");
       const hasPrimary = Boolean(folder && folder !== "false");

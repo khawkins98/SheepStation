@@ -203,6 +203,7 @@ import { renderDropZone } from "./shared/drop-zone.ts";
 import { offersUnclassic, wantsUnclassic, unclassicStep, type Kit } from "./shared/wizard-unclassic.ts";
 import { attachUnclassicSettingsWindow, UNCLASSIC_PENDING_CLOSE_MESSAGE } from "./shared/unclassic-settings.ts";
 import { renderWizardNav, setupStepOrder, setupStepMove, setupCanRevisit } from "./shared/wizard-chrome.ts";
+import { REFUSALS } from "./shared/refusals.ts";
 import { askConfirm, askText, renderConfirmActions } from "./shared/ask.ts";
 import { offerCopy, renderOfferActions, runSoftwareUpdateOffers, type OfferAnswer, type ScheduleOffer } from "./shared/software-update-offer.ts";
 import { canRestartMac, powerActions } from "./shared/power-actions.ts";
@@ -861,6 +862,7 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
         camera_active: false,
         camera_device: launchedVm?.camera_device ?? "",
       });
+      await refreshLaunchTimes();
       await emit("vm-running-state", { id, running: true });
       emulatorUnavailable = false;
       errorBanner = null;
@@ -868,7 +870,9 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
       void refreshGuestToolsStatus(id, false);
       void syncSdl3ChromeForVm(id, true);
       void restoreSdl3WindowFrame(id);
-      void refreshWritableVolumes(id);
+      void refreshWritableVolumes(id).then(() => {
+        if (runningVmIds.has(id)) void syncSdl3ChromeForVm(id);
+      });
       void refreshMediaCaptureStatus(id);
       void pollConsoleDeviceActivity(id);
       const hotkeyPref = prefsLoadedFor() === id
@@ -1343,11 +1347,19 @@ function guestToolsReadinessFor(vm: VmProfile) {
   };
 }
 
+/** Surface the UnClassic device-1 optical refusal when a running VM cannot swap optical media. */
+function notifyIfUnclassicOpticalBlocked(id: string): boolean {
+  if (!runningVmIds.has(id) || !unclassicDiskAttachedVmIds.has(id)) return false;
+  showToast(REFUSALS.opticalUnclassicDiskHolds.consequence, "info", 8000);
+  return true;
+}
+
 /**
  * Insert Guest Tools: the backend builds (or reuses) this host's disc and puts it in the running
  * Mac's drive through the same runtime insert the Software Library uses.
  */
 async function insertGuestTools(id: string, expectedRunId?: number): Promise<void> {
+  if (notifyIfUnclassicOpticalBlocked(id)) return;
   // A manual insertion supersedes any pending first-start request.
   toolsAfterInstall.clear(id);
   await withStorageBusy(id, "Inserting Guest Tools…", async () => {
@@ -1447,8 +1459,17 @@ async function loadVms(): Promise<VmProfile[]> {
  */
 async function refreshLaunchTimes(): Promise<void> {
   try {
-    const runs = (await invoke("get_vm_launch_times")) as Record<string, { launchedAtMs: number; runId: number }>;
+    const runs = (await invoke("get_vm_launch_times")) as Record<string, {
+      launchedAtMs: number;
+      runId: number;
+      unclassicDiskAttached?: boolean;
+    }>;
     vmLaunchTimestamps = new Map(Object.entries(runs).map(([id, run]) => [id, run.launchedAtMs]));
+    unclassicDiskAttachedVmIds = new Set(
+      Object.entries(runs)
+        .filter(([, run]) => Boolean(run.unclassicDiskAttached))
+        .map(([id]) => id),
+    );
     for (const [id, run] of Object.entries(runs)) guestVmRuntimeStatusByVm.expectRun(id, run.runId);
   } catch {
     /* keep the last known times */
@@ -1540,6 +1561,7 @@ async function showCatalogModal(
 ): Promise<void> {
   const existing = document.getElementById("catalog-modal");
   if (existing) return;
+  if (notifyIfUnclassicOpticalBlocked(vmId)) return;
 
   let activeTab: SoftwareLibraryTab = resolveInitialSoftwareLibraryTab({
     initialTab: options?.initialTab,
@@ -3109,7 +3131,8 @@ function renderDetailPane(): string {
   const resLocked = sdl3ResolutionLocked.has(vm.id);
   const cpuLabel = formatSdl3CpuLabel(sdl3CpuPctByVm.get(vm.id));
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
-  const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk;
+  const unclassicDiskAttached = unclassicDiskAttachedVmIds.has(vm.id);
+  const opticalReady = opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached;
   const hasDisc = Boolean(vm.runtime_optical_media);
   const canWorkDisk = Boolean(writableVolumesFor(vm.id)?.supported ?? false);
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
@@ -3159,7 +3182,7 @@ function renderDetailPane(): string {
           : ""}
         ${canWorkDisk ? `<button class="btn btn-secondary" data-action="work-disk-attach" data-id="${id}">Work Disk…</button>` : ""}
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
-        <button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>
+        ${opticalReady ? `<button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>` : ""}
       </div>
     </section>
     ${snapshotsHtml}`;
@@ -3577,6 +3600,8 @@ let pendingConfigurationSaveWaiters: Array<() => void> = [];
 // entirely whenever the Library was reopened for an already-running Mac. The supervisor is the
 // only participant that sees all three.
 let vmLaunchTimestamps: Map<string, number> = new Map();
+let unclassicDiskAttachedVmIds: Set<string> = new Set();
+const sdl3WritableVolumesPending = new Set<string>();
 // Per-run supervisor evidence, never persisted: a receipt from a stopped boot cannot describe a
 // restarted guest. The backend independently resets this state on every spawn.
 const guestVmRuntimeStatusByVm = new GuestVmStatusCache();
@@ -3962,11 +3987,23 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
 }
 
 async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
+  // Only the Library owns live writable-volumes & UnClassic slot state; auxiliary settings/wizard
+  // windows start with empty caches and must never overwrite the native emulator chrome.
+  if (isSettingsWindow || isAssistantWindow || currentView !== "library") return;
   if (!runningVmIds.has(vmId)) return;
   const vm = vms.find((candidate) => candidate.id === vmId);
   if (!vm) return;
   // Native menus also need status when Settings and the parent device menu have
   // never been opened. Pending status uses the shared disabled/checking state.
+  if (!writableVolumesByVm.has(vm.id) && !sdl3WritableVolumesPending.has(vm.id)) {
+    sdl3WritableVolumesPending.add(vm.id);
+    void refreshWritableVolumes(vm.id)
+      .then(() => {
+        if (currentView === "library" && selectedVmId === vm.id) render();
+        if (runningVmIds.has(vm.id)) void syncSdl3ChromeForVm(vm.id);
+      })
+      .finally(() => sdl3WritableVolumesPending.delete(vm.id));
+  }
   if (!guestToolsStatusByVm.has(vm.id) && !sdl3GuestToolsStatusPending.has(vm.id)) {
     // A slow status RPC must not be superseded by every chrome poll. A failed
     // lookup clears this marker so the next poll can try again.
@@ -3975,13 +4012,16 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
   } else if (guestToolsStatusByVm.has(vm.id)) {
     maybePromptGuestTools(vm.id);
   }
+  const unclassicDiskAttached = unclassicDiskAttachedVmIds.has(vm.id);
   const guestTools = guestToolsReadinessFor(vm);
-  const writableSupported = writableVolumesFor(vm.id)?.supported ?? false;
+  const writableStatus = writableVolumesFor(vm.id);
+  const writableSupported = writableStatus ? writableStatus.supported : opticalDeviceReadiness(vm).ready;
   const deviceView = {
     running: true,
-    hasWorkDisk: writableVolumesFor(vm.id)?.hasWorkDisk ?? false,
+    hasWorkDisk: writableStatus?.hasWorkDisk ?? false,
     workDiskOnTheMac: Boolean(workDiskVolume(vm.id)?.present),
     writableVolumesSupported: writableSupported,
+    unclassicDiskAttached,
   };
   const reason = (kind: DeviceKind) =>
     deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;
@@ -4002,7 +4042,7 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     seamless: sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
     snapshot_busy: snapshotBusyByVm.has(vm.id),
-    can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk,
+    can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached,
     has_disc: Boolean(vm.runtime_optical_media),
     optical_label: vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
     optical_reason: reason("optical"),
@@ -4010,7 +4050,7 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     guest_tools_update_available: guestTools.updateAvailable ?? false,
     guest_tools_reason: guestTools.reason,
     can_use_writable_volumes: writableSupported,
-    has_work_disk: writableVolumesFor(vm.id)?.hasWorkDisk ?? false,
+    has_work_disk: writableStatus?.hasWorkDisk ?? false,
     work_disk_on_the_mac: Boolean(workDiskVolume(vm.id)?.present),
     work_disk_reason: reason("work-disk"),
     shared_folder_reason: reason("shared-folder"),
@@ -4465,7 +4505,9 @@ function renderSettings(): string {
         ? unclassicSummary(vm, runtimeAvailable)
         : section === "guest-services"
           ? diskSummary(diskService, runningVmIds.has(vm.id))
-          : hardwareSummary(vm, section, discLabelFor),
+          : section === "optical" && runningVmIds.has(vm.id) && !vm.runtime_optical_media && unclassicDiskAttachedVmIds.has(vm.id)
+            ? "In use by UnClassic"
+            : hardwareSummary(vm, section, discLabelFor),
       content: (section) => renderHardwarePage(vm, runningVmIds.has(vm.id), section, {
         diskService, developerTools: developerToolsEnabled, mediaCheck: settingsMediaCheck,
         backups: vmBackups, debugEnvVars: getDebugEnvVars, discLabelFor,
@@ -4487,6 +4529,7 @@ function renderSettings(): string {
         machineType: machineTypeStatusByVm.get(vm.id) ?? null,
         hostMediaDevices: hostMediaDevicesSnapshot,
         unclassicRuntimeAvailable: runtimeAvailable,
+        unclassicDiskAttached: unclassicDiskAttachedVmIds.has(vm.id),
         unclassicView: unclassic.view,
       }),
     })}
@@ -4524,7 +4567,12 @@ async function refreshVdeLaunchReport(id: string): Promise<void> {
 }
 
 function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
-  const discLabel = vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc inserted";
+  const unclassicHoldsOptical = isRunning && !vm.runtime_optical_media && unclassicDiskAttachedVmIds.has(vm.id);
+  const discLabel = vm.runtime_optical_media
+    ? discLabelFor(vm.runtime_optical_media)
+    : unclassicHoldsOptical
+      ? "In use by UnClassic"
+      : "No disc inserted";
   const activityAttrs = (kind: "system" | "exchange" | "optical") => {
     const saved = consoleDeviceActivitySnapshot.get(`${vm.id}:${kind}`);
     const events = saved?.events ?? 0;
@@ -5762,10 +5810,30 @@ async function handleAction(e: Event) {
       break;
 
     case "unclassic": {
-      if ((currentView !== "app-settings" && currentView !== "settings") || target.getAttribute("aria-disabled") === "true") break;
+      if (
+        (currentView !== "app-settings" && currentView !== "settings")
+        || target.getAttribute("aria-disabled") === "true"
+        || (target as HTMLButtonElement).disabled
+      ) break;
       if (e instanceof MouseEvent && e.detail > 1) break;
       const operation = unclassicActions.find((name) => name === target.dataset.unclassic);
-      if (operation) await unclassic.run(operation);
+      if (!operation) break;
+      if (operation === "remove") {
+        if (unclassic.view.status?.activeUnclassicMac) break;
+        const confirmed = await askConfirm({
+          id: "remove-unclassic-modal",
+          title: "Remove UnClassic Linux Runtime?",
+          body: `
+            <p>This removes the local UnClassic Linux Runtime download. Your Mac startup disks, saved Linux files, and app shortcuts are kept.</p>
+            <p class="ss-text-muted">You can download and install it again later from Settings.</p>`,
+          confirmLabel: "Remove Runtime",
+          destructive: true,
+          opener: target,
+          busy: () => storageBusy,
+        });
+        if (!confirmed) break;
+      }
+      await unclassic.run(operation);
       break;
     }
 
@@ -6148,6 +6216,7 @@ async function handleAction(e: Event) {
           vms = await loadVms();
           await emit("vm-updated", { id: vm.id });
           runningVmIds.add(vm.id);
+          await refreshLaunchTimes();
           void refreshGuestToolsStatus(vm.id, false);
           void syncSdl3ChromeForVm(vm.id, true);
           await openConsoleWindow(vm.id);
@@ -6547,6 +6616,7 @@ async function handleAction(e: Event) {
       try {
         await invoke<SnapshotSummary>("suspend_vm_to_disk", { id });
         sleepingVmIds.delete(id);
+      unclassicDiskAttachedVmIds.delete(id);
         await refreshSnapshotsForVm(id, false);
         runningVmIds = await checkRunning();
         showToast("Mac suspended to disk.", "success", 4000);
@@ -7492,7 +7562,7 @@ async function handleAction(e: Event) {
     }
 
     case "insert-runtime-optical": {
-      if (!id) break;
+      if (!id || notifyIfUnclassicOpticalBlocked(id)) break;
       const path = await pickFile("Insert Software", [
         { name: "Software", extensions: ["iso", "toast", "cdr", "dmg", "img", "dsk",
                                          "sit", "hqx", "zip", "sea", "bin", "cpt"] },
@@ -7509,7 +7579,7 @@ async function handleAction(e: Event) {
     }
 
     case "insert-software-folder": {
-      if (!id) break;
+      if (!id || notifyIfUnclassicOpticalBlocked(id)) break;
       // The drop path has always accepted a folder; the picker could not select one, so the
       // same capability had two doors with different rules (#1007 item 5).
       const folder = await pickFolder("Insert a Folder of Mac Files");
@@ -8293,6 +8363,7 @@ const runningPoller = new RunningPoller({
       sdl3GuestScreens.clear(id);
       sdl3FrontAppInFlight.delete(id);
       sleepingVmIds.delete(id);
+      unclassicDiskAttachedVmIds.delete(id);
       consoleActivityLastByVm.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
         consoleDeviceActivitySnapshot.delete(`${id}:${kind}`);
@@ -8595,6 +8666,7 @@ async function setMacSleep(id: string, wantSleep: boolean): Promise<void> {
       sleepingVmIds.add(id);
     } else {
       sleepingVmIds.delete(id);
+      unclassicDiskAttachedVmIds.delete(id);
     }
     render();
   } catch (err) {
@@ -8740,6 +8812,7 @@ function showDeviceMenu(kind: DeviceKind, vmId: string, trigger: HTMLElement): v
       hasWorkDisk: status?.hasWorkDisk ?? false,
       workDiskOnTheMac: Boolean(workDiskVolume(vmId)?.present),
       writableVolumesSupported: status?.supported ?? true,
+      unclassicDiskAttached: runningVmIds.has(vmId) && unclassicDiskAttachedVmIds.has(vmId),
       guestTools: guestToolsReadinessFor(vm),
     };
     return renderDeviceMenuHtml(deviceMenu(kind, vm, view), deviceMenuMechanism(kind, vm, view), vmId);
@@ -9301,6 +9374,9 @@ async function init() {
         if (!settingsClosed && settingsSection === "network") render();
       });
     if (runningVmIds.has(settingsVmId)) {
+      void refreshLaunchTimes().then(() => {
+        if (!settingsClosed) render();
+      });
       void refreshGuestVmRuntimeStatus(settingsVmId).then((changed) => {
         if (changed && !settingsClosed) render();
       });
@@ -9662,14 +9738,15 @@ let menuFocusChanged = true;
 async function syncMacMenu(): Promise<void> {
   const vm = menuTargetVm();
   const running = vm ? runningVmIds.has(vm.id) : false;
+  const unclassicDiskAttached = Boolean(vm && running && unclassicDiskAttachedVmIds.has(vm.id));
   const state = {
     vmName: vm?.name ?? null,
     running,
     snapshotBusy: Boolean(vm && snapshotBusyByVm.has(vm.id)),
     canRestart: Boolean(vm && canRestartMac(vm)),
-    // Runtime optical exists only when the storage topology provisions ATA device 1 and no
-    // Removable Disk already occupies it -- the same rule the Library running panel uses.
-    canUseOptical: Boolean(vm && opticalDeviceReadiness(vm).ready && !vm.exchange_disk),
+    // Runtime optical exists only when the storage topology provisions ATA device 1 and neither
+    // Removable Disk nor UnClassic occupies it -- the same rule the Library running panel uses.
+    canUseOptical: Boolean(vm && opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached),
     hasDisc: Boolean(vm?.runtime_optical_media),
     isConsole: running,
     pointerLocked: Boolean(vm && (sdl3MouseGrabbedByVm.get(vm.id) ?? false)),
@@ -9707,6 +9784,7 @@ async function syncMacMenu(): Promise<void> {
             hasWorkDisk: writableVolumesFor(vm.id)?.hasWorkDisk ?? false,
             workDiskOnTheMac: Boolean(workDiskVolume(vm.id)?.present),
             writableVolumesSupported: writableVolumesFor(vm.id)?.supported ?? true,
+            unclassicDiskAttached,
           };
           const reason = (kind: DeviceKind) =>
             deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;

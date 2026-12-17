@@ -14,9 +14,9 @@ enum {
     UC_LIST_R = 495,
     UC_LIST_B = UC_LIST_T + UC_VISIBLE_ROWS * UC_ROW_H,
     UC_DET_L = 16,
-    UC_DET_T = 200,
+    UC_DET_T = 197,
     UC_DET_R = 512,
-    UC_DET_B = 286
+    UC_DET_B = 290
 };
 
 static Uc3Session v3Ctrl;
@@ -317,7 +317,7 @@ static void drawListContents(void)
             TextFont(3);
             TextSize(10);
             const char *badge = v3Items[idx].installed
-                ? (v3Items[idx].flatpak_id[0] ? "Installed · Flathub" : "Installed · Built-in")
+                ? (v3Items[idx].flatpak_id[0] ? "Installed \xa5" " Flathub" : "Installed \xa5" " Built-in")
                 : "Flathub";
             text(UC_LIST_R - 140, top + 17, badge);
             if (!is_sel && row + 1u < UC_VISIBLE_ROWS) {
@@ -372,20 +372,20 @@ static void draw(void)
     if (v3Error[0] != '\0') {
         TextFont(0);
         TextSize(11);
-        text(UC_DET_L + 10, UC_DET_T + 18, "Error Details (press Esc to clear)");
+        text(UC_DET_L + 10, UC_DET_T + 16, "Error Details (press Esc to clear)");
         TextFont(3);
         TextSize(10);
-        drawWrappedLines(UC_DET_L + 10, UC_DET_T + 36, 14, 72u, 3, v3Error);
+        drawWrappedLines(UC_DET_L + 10, UC_DET_T + 33, 13, 76u, 4, v3Error);
     } else if (sel) {
         char head[80], summary[384];
-        snprintf(head, sizeof head, "%s — %s", sel->title, uc_caps_label(sel->caps));
+        snprintf(head, sizeof head, "%s \xd1" " %s", sel->title, uc_caps_label(sel->caps));
         TextFont(0);
         TextSize(11);
-        text(UC_DET_L + 10, UC_DET_T + 18, head);
+        text(UC_DET_L + 10, UC_DET_T + 16, head);
         TextFont(3);
         TextSize(10);
         uc_format_item_summary(sel, summary, sizeof summary);
-        drawWrappedLines(UC_DET_L + 10, UC_DET_T + 36, 14, 74u, 3, summary);
+        drawWrappedLines(UC_DET_L + 10, UC_DET_T + 33, 13, 76u, 4, summary);
     } else {
         TextFont(3);
         TextSize(10);

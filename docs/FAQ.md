@@ -394,6 +394,38 @@ Edward Mendelson's [Mac OS 9 for macOS guide](https://mendelson.org/macos9osx.ht
   Sound** (in the running Mac's controls or **Mac → Mute Sound**) to quiet guest audio temporarily
   without changing Mac OS 9's own sound settings.
 
+### What is UnClassic, and how do I run Linux apps inside Mac OS 9?
+
+**UnClassic** lets an installed **Mac OS 9.2.2** Mac (using **Coherent Memory**) open modern
+Debian 13 ARM64 Linux applications—such as Firefox, Geany, and apps from **Software Center**—in
+ordinary Classic Mac OS windows. Linux runs lazily on demand in the background and stops when
+no Linux app is open.
+
+1. Open **Mac Settings → UnClassic** (or **SheepStation → Settings…** via **Cmd+,**) and install
+   the optional **UnClassic Linux Runtime**.
+2. Make sure the Mac has at least **128 MB** of **Mac Memory** (256 MB recommended), then switch
+   **Enable UnClassic on this Mac** on.
+3. Start the Mac and open the **UnClassic** volume on the desktop, then open **Software Center**
+   to launch pre-installed apps, install additional Linux apps, or add shortcuts.
+
+### Why does UnClassic need 128 MB of Mac Memory and share the CD slot?
+
+- **128 MB minimum Mac Memory:** UnClassic renders and exchanges data with Linux apps alongside
+  Mac OS 9.2.2 and Virtual Memory, so SheepStation requires **128 MB**, **256 MB**, or **512 MB**
+  before UnClassic can be enabled.
+- **Shared second disk slot:** When neither a CD/DVD image nor a **Removable Disk** is attached
+  at startup, the **UnClassic** volume uses the second disk slot for that run. While it holds that
+  slot, discs, **Guest Tools**, and **Guest Services** discs cannot be inserted live—shut down
+  the Mac first to attach a disc, or turn UnClassic temporarily off for Guest Tools/Guest
+  Services. Any UnClassic app shortcuts copied onto your startup disk still launch Linux apps even
+  when a CD or removable disk occupies that slot.
+
+### How do I right-click inside an UnClassic Linux app?
+
+Classic Mac OS uses single-button mice, so hold **Control** and click (**Control+Click**) inside
+a Linux app window when you need a context menu, and drag the window's bottom-right grow box to
+resize it.
+
 ## Networking and secure websites
 
 ### Does networking work?

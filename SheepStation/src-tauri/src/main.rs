@@ -9412,6 +9412,7 @@ fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> 
                     VmLaunchInfo {
                         launched_at_ms: vm.launched_at_ms,
                         run_id: vm.run_id.load(Ordering::Acquire),
+                        unclassic_disk_attached: vm.unclassic_disk_attached,
                     },
                 )
             })
@@ -9427,6 +9428,7 @@ fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> 
 struct VmLaunchInfo {
     launched_at_ms: u64,
     run_id: u64,
+    unclassic_disk_attached: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -19749,5 +19751,18 @@ mod tests {
             std::os::unix::fs::symlink(&outside_dir, &link_dir).expect("symlink ancestor");
             assert!(read_scoped_inspector_file(&link_dir.join("secret.txt"), &roots, 1024).is_err());
         }
+    }
+
+    #[test]
+    fn vm_launch_info_serializes_unclassic_disk_attached() {
+        let info = VmLaunchInfo {
+            launched_at_ms: 1234,
+            run_id: 7,
+            unclassic_disk_attached: true,
+        };
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["launchedAtMs"], 1234);
+        assert_eq!(value["runId"], 7);
+        assert_eq!(value["unclassicDiskAttached"], true);
     }
 }

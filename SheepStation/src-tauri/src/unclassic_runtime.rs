@@ -71,6 +71,8 @@ pub struct RuntimeStatus {
     pub installer_bytes: u64,
     pub path: Option<String>,
     pub backend_krun_available: bool,
+    #[serde(default)]
+    pub active_unclassic_mac: bool,
 }
 
 fn current_runtime_target_key() -> Option<&'static str> {
@@ -260,6 +262,7 @@ pub fn runtime_status_with(
         installer_bytes: target.map(|t| t.bytes).unwrap_or(0),
         path: managed_root.map(|p| p.display().to_string()),
         backend_krun_available,
+        active_unclassic_mac: false,
     }
 }
 
@@ -1036,5 +1039,16 @@ pub(crate) mod tests {
                 Some(PathBuf::from("/opt/uc-kit"))
             );
         });
+    }
+
+    #[test]
+    fn runtime_status_serializes_active_unclassic_mac() {
+        let mut status = runtime_status_with(None, None);
+        assert!(!status.active_unclassic_mac);
+        let false_json = serde_json::to_value(&status).unwrap();
+        assert_eq!(false_json["activeUnclassicMac"], false);
+        status.active_unclassic_mac = true;
+        let true_json = serde_json::to_value(&status).unwrap();
+        assert_eq!(true_json["activeUnclassicMac"], true);
     }
 }

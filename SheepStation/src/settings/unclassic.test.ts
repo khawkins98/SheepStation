@@ -128,4 +128,15 @@ describe("unclassicSettings controller", () => {
     expect(ui.view.progress).toBeUndefined();
     expect(renderUnclassic(ui.view)).not.toContain("<progress");
   });
+
+  it("disables Remove Linux Runtime… and shows guidance while an UnClassic Mac is running", () => {
+    const html = renderUnclassic({
+      status: { ...installed, activeUnclassicMac: true },
+      pending: null,
+      error: null,
+    });
+    expect(html).toContain("Remove Linux Runtime…");
+    expect(html).toMatch(/data-unclassic="remove"\s+aria-disabled="true" disabled/);
+    expect(html).toContain("Shut down running UnClassic Macs before removing the Linux runtime.");
+  });
 });

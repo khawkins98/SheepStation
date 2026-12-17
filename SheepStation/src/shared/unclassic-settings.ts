@@ -111,6 +111,12 @@ export function attachUnclassicSettingsWindow(
       controller.setProgress(event.payload);
     }),
   );
+  registerUnlisten(
+    listen("vm-running-state", () => {
+      if (disposed) return;
+      refreshStatus();
+    }),
+  );
 
   refreshStatus();
 

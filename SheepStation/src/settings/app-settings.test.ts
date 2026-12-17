@@ -318,7 +318,7 @@ describe("UnClassic Linux Runtime settings section", () => {
     }));
     expect(html).toContain("Installed");
     expect(html).toContain("libkrun 3D backend staged");
-    expect(html).toContain("Remove Linux Runtime");
+    expect(html).toContain("Remove Linux Runtime…");
     expect(html).toContain('data-unclassic="remove"');
     expect(html).not.toContain('data-unclassic="install"');
   });

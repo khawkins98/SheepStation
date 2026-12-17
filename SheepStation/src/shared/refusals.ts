@@ -77,6 +77,22 @@ export const REFUSALS = {
     guard: "vm.exchange_disk",
   },
 
+  /**
+   * `opticalUnclassicDisk`: `running && unclassicDiskAttached` (main.ts).
+   *
+   * When UnClassic attaches `UnClassic.dsk` onto ATA device 1 at startup (no CD or removable disk
+   * was attached), device 1 is occupied for the rest of that run. Shutting down frees it for a disc.
+   */
+  opticalUnclassicDiskHolds: {
+    consequence:
+      "UnClassic is using the second disk slot. Shut down to insert a disc for next start.",
+    mechanism:
+      "UnClassic attaches its volume onto ATA device 1 when no disc or removable disk is "
+      + "attached at startup, so a disc cannot be inserted during this run (shortcuts copied "
+      + "onto your startup disk still launch UnClassic).",
+    guard: "running && unclassicDiskAttachedVmIds.has",
+  },
+
   /** Advanced: `ensure_shared_folder_change_allowed` refuses while running (main.rs). */
   sharedFolderRunning: {
     consequence: "Shut this Mac down to change its shared folder.",

@@ -66,6 +66,7 @@ export interface DeviceMenuView {
   hasWorkDisk: boolean;
   workDiskOnTheMac: boolean;
   writableVolumesSupported: boolean;
+  unclassicDiskAttached?: boolean;
   /**
    * "Insert Guest Tools" readiness from shared/guest-tools.ts (`guestToolsReadiness`), passed in
    * rather than imported, because that module imports this one. Absent means not checked yet:
@@ -75,7 +76,7 @@ export interface DeviceMenuView {
 }
 
 /** Which refusal explains this device's unavailability, or null when it is available. */
-export function opticalRefusalKey(vm: VmProfile): RefusalKey | null {
+export function opticalRefusalKey(vm: VmProfile, unclassicDiskAttached = false): RefusalKey | null {
   const readiness = opticalDeviceReadiness(vm);
   if (!readiness.ready) {
     return readiness.reason === "oldworld"
@@ -83,6 +84,7 @@ export function opticalRefusalKey(vm: VmProfile): RefusalKey | null {
       : "opticalNotInstalled";
   }
   if (vm.exchange_disk) return "opticalExchangeDiskHolds";
+  if (unclassicDiskAttached) return "opticalUnclassicDiskHolds";
   return null;
 }
 
@@ -92,7 +94,7 @@ export function deviceMenuItems(
   view: DeviceMenuView,
 ): DeviceMenuItem[] {
   if (kind === "optical") {
-    const refusal = opticalRefusalKey(vm);
+    const refusal = opticalRefusalKey(vm, Boolean(view.running && view.unclassicDiskAttached));
     const usable = refusal === null;
     const items: DeviceMenuItem[] = [];
     if (refusal) {
@@ -215,7 +217,7 @@ export function deviceMenuItems(
 /** The mechanism line for a device menu, or null when there is nothing being refused. */
 export function deviceMenuMechanism(kind: DeviceKind, vm: VmProfile, view: DeviceMenuView): string | null {
   if (kind === "optical") {
-    const refusal = opticalRefusalKey(vm);
+    const refusal = opticalRefusalKey(vm, Boolean(view.running && view.unclassicDiskAttached));
     return refusal ? REFUSALS[refusal].mechanism : null;
   }
   if (kind === "shared-folder" && view.running) return REFUSALS.sharedFolderRunning.mechanism;

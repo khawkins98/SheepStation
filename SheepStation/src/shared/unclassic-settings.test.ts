@@ -144,10 +144,12 @@ describe("shared UnClassic settings window controller", () => {
     await Promise.resolve();
     expect(request).toHaveBeenCalledWith("status");
 
-    // Focus triggers status refresh.
+    // Focus and vm-running-state trigger status refresh.
     const callsBeforeFocus = request.mock.calls.length;
     target.dispatch("focus");
-    expect(request.mock.calls.length).toBeGreaterThan(callsBeforeFocus);
+    expect(request.mock.calls.length).toBe(callsBeforeFocus + 1);
+    handlers.get("vm-running-state")?.({ payload: { id: "m1", running: true } });
+    expect(request.mock.calls.length).toBe(callsBeforeFocus + 2);
 
     // Dispose tears down both DOM and Tauri listeners cleanly.
     binding.dispose();

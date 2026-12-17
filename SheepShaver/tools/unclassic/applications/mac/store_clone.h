@@ -234,7 +234,7 @@ static inline void uc_format_item_summary(const UcCatalogItem *item, char *out, 
         : "Available to download and install from Flathub.";
     const char *id = item->flatpak_id[0] ? item->flatpak_id : item->app_id;
     snprintf(out, out_cap,
-             "%s Package: %s (%s). %s Double-click a row or press Return; copy shortcuts to your Startup Disk to keep them when another CD is inserted.",
+             "%s Package: %s (%s). %s Double-click or press Return; copy shortcuts to your Startup Disk to keep them when a CD is inserted.",
              where, id, uc_caps_label(item->caps), role);
 }
 

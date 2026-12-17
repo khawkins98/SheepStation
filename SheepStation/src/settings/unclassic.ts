@@ -12,6 +12,7 @@ export interface UnclassicRuntimeStatus {
   installerBytes: number;
   path?: string | null;
   backendKrunAvailable?: boolean;
+  activeUnclassicMac?: boolean;
 }
 
 export interface UnclassicInstallProgress {
@@ -104,6 +105,8 @@ export function renderUnclassic(view: UnclassicView): string {
   const installed = Boolean(status?.available);
   const managedInstalled = Boolean(status?.managedInstalled);
   const installerAvailable = Boolean(status?.installerAvailable);
+  const activeMac = Boolean(status?.activeUnclassicMac);
+  const primaryDisabled = Boolean(pending || activeMac);
   const version = (status?.version || "").trim();
   const sizeText = status?.installerBytes && status.installerBytes > 0
     ? formatCacheSize(status.installerBytes)
@@ -131,12 +134,12 @@ export function renderUnclassic(view: UnclassicView): string {
   const primaryAction = !installed && installerAvailable
     ? `<button type="button" class="btn btn-primary btn-sm" id="unclassic-primary"
          data-action="unclassic" data-unclassic="install"
-         ${pending ? 'aria-disabled="true"' : ""}>${pending === "install" ? "Installing Linux Runtime…" : "Install Linux Runtime"}</button>`
+         ${primaryDisabled ? 'aria-disabled="true" disabled' : ""}>${pending === "install" ? "Installing Linux Runtime…" : "Install Linux Runtime"}</button>`
     : "";
   const removeAction = managedInstalled
     ? `<button type="button" class="btn btn-secondary btn-sm" id="${primaryAction ? "unclassic-remove" : "unclassic-primary"}"
          data-action="unclassic" data-unclassic="remove"
-         ${pending ? 'aria-disabled="true"' : ""}>${pending === "remove" ? "Removing…" : "Remove Linux Runtime"}</button>`
+         ${primaryDisabled ? 'aria-disabled="true" disabled' : ""}>${pending === "remove" ? "Removing…" : "Remove Linux Runtime…"}</button>`
     : "";
   const checkAction = error
     ? `<button type="button" class="btn btn-secondary btn-sm" id="${!primaryAction && !removeAction ? "unclassic-primary" : "unclassic-status"}"
@@ -167,9 +170,11 @@ export function renderUnclassic(view: UnclassicView): string {
           : "Downloading and verifying the Linux runtime archive…"
     : pending === "remove"
       ? "Removing the Linux runtime…"
-      : installed
-        ? "Downloaded and verified with SHA-256. Individual apps can be added on demand from Software Center inside Mac OS 9."
-        : "Optional third-party GPLv2 runtime downloaded on demand and verified with SHA-256. Removing it frees local runtime storage without altering your Mac startup disks.";
+      : activeMac && installed
+        ? "Shut down running UnClassic Macs before removing the Linux runtime."
+        : installed
+          ? "Downloaded and verified with SHA-256. Individual apps can be added on demand from Software Center inside Mac OS 9."
+          : "Optional third-party GPLv2 runtime downloaded on demand and verified with SHA-256. Removing it frees local runtime storage without altering your Mac startup disks.";
 
   return `
     <section class="overview-section unclassic" aria-labelledby="app-settings-unclassic">
