@@ -50,6 +50,7 @@ import {
   volumesNeedRestartNote,
   type WritableVolumesStatus,
 } from "../shared/writable-volumes.ts";
+import type { UnclassicView } from "./unclassic.ts";
 
 /** Library state the sections need to read, passed in rather than imported. */
 export interface SettingsRenderContext {
@@ -121,6 +122,12 @@ export interface SettingsRenderContext {
   guestTools?: GuestToolsStatus | null;
   /** Resolved Machine type state (`configured`, `effectiveNextStart`, `runningAs`). */
   machineType?: MachineTypeStatus | null;
+  /** Whether the managed UnClassic Linux Runtime is installed and valid on this host. */
+  unclassicRuntimeAvailable?: boolean | null;
+  /** Whether the UnClassic volume currently holds ATA device 1 during this run. */
+  unclassicDiskAttached?: boolean;
+  /** Full UnClassic runtime status/install/remove view for direct control inside UnClassic settings. */
+  unclassicView?: UnclassicView | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.
@@ -895,27 +902,37 @@ export function renderSettingsSectionContent(
               <div class="settings-editor-help-row"><span>Disk image compatibility</span>${settingsHelpButton("removable-disk")}</div>
             </div>` : ""}
           `;
+          const unclassicHoldsSlot = Boolean(isRunning && context.unclassicDiskAttached);
+          const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+          const opticalLabel = vm.runtime_optical_media
+            ? context.discLabelFor(vm.runtime_optical_media)
+            : unclassicHoldsSlot
+              ? "In use by UnClassic volume"
+              : "No disc";
           const opticalPage = `
             ${nativeStorage && installPhase === "installed" ? `<div class="form-group">
               <span class="form-label">Optical Drive</span>
               <div class="file-input">
-                <span class="file-path">${escapeHtml(vm.runtime_optical_media ? context.discLabelFor(vm.runtime_optical_media) : "No disc")}</span>
+                <span class="file-path">${escapeHtml(opticalLabel)}</span>
                 <span class="managed-badge">Read-only</span>
               </div>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
-                <button class="btn btn-secondary btn-sm" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Insert Disc…</button>
+                <button class="btn btn-secondary btn-sm" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Insert Disc…</button>
                 <button class="btn btn-secondary btn-sm" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
               </div>
               ${vm.exchange_disk
                 ? `<p class="ss-text-muted">${escapeHtml(refusalText("opticalExchangeDiskHolds").consequence)}</p>
                    <p class="ss-text-muted configuration-mechanism">${escapeHtml(refusalText("opticalExchangeDiskHolds").mechanism)}</p>`
-                : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
+                : unclassicHoldsSlot
+                  ? `<p class="ss-text-muted" role="status" data-unclassic-slot-notice>${escapeHtml(refusalText("opticalUnclassicDiskHolds").consequence)}</p>
+                     <p class="ss-text-muted configuration-mechanism">${escapeHtml(refusalText("opticalUnclassicDiskHolds").mechanism)}</p>`
+                  : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
             </div>
             ${renderGuestToolsGroup(vm, isRunning, context.guestTools)}
             <div class="form-group" id="software-library-group">
               <span class="form-label">Software Library</span>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
-                <button class="btn btn-secondary btn-sm" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Software Library…</button>
+                <button class="btn btn-secondary btn-sm" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Software Library…</button>
               </div>
               <p class="ss-text-muted">Browse classic Mac apps, Appearance themes, system add-ons, and games on your host Mac and insert them as a ready-to-use disc.</p>
             </div>` : ""}

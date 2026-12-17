@@ -591,6 +591,7 @@ describe("SheepStation surface tour", () => {
         ["compatibility", "ROM & Compatibility"],
         ["advanced", "Advanced"],
         ["guest-services", "Guest Services"],
+        ["unclassic", "UnClassic"],
       ] as const;
       for (const [index, [key, title]] of sections.entries()) {
         // Each section click re-renders the pane, so query the next tab fresh (#2559).
@@ -625,6 +626,9 @@ describe("SheepStation surface tour", () => {
         if (key === "guest-services") {
           await expect($('.guest-services [role="status"]')).toHaveText("Off");
           expect(await $('[data-action="guest-disk-access"]').isExisting()).toBe(false);
+        }
+        if (key === "unclassic") {
+          await expect($(".unclassic-page")).toExist();
         }
         if (key === "display") {
           await freshClick('#settings-help-graphics-adapters');
@@ -705,6 +709,7 @@ describe("SheepStation surface tour", () => {
           .map((h) => h.textContent?.trim() || ""),
       );
       expect(appSettingsHeadings).toEqual([
+        "UnClassic Linux Runtime",
         "Emulator engine",
         "Expert mode",
         "Where your Macs are kept",

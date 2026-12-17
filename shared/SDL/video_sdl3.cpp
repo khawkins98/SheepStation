@@ -62,6 +62,7 @@
 #ifdef SDL_PLATFORM_MACOS
 #include "utils_macosx.h"
 #ifdef SHEEPSHAVER
+#include <dispatch/dispatch.h>
 #include "seamless_regions.h"
 #endif
 #endif
@@ -3160,6 +3161,25 @@ static void SDLCALL present_refresh_on_main(void *userdata)
 	}
 }
 
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+static void wake_unclassic_present()
+{
+	// A paired Mac can finish QuickDraw just as thread 0 starts its 16 ms
+	// run-loop wait. Give that loop a source to service without stopping a
+	// nested AppKit loop. Only the existing SDL callback may touch the driver.
+	// An already-serviced or retired frame leaves a harmless empty callback.
+	static const bool paired = [] {
+		const char *dir = getenv("NS_UNCLASSIC_DIR");
+		const char *base = (dir && dir[0]) ? dir : getenv("NS_UNCLASSIC_PAIR");
+		return base && base[0] == '/' && !getenv("NS_UNCLASSIC_SOCKET");
+	}();
+	if (paired && s_native_window_visible.load(std::memory_order_acquire) &&
+	    !s_sdl_video_driver_headless.load(std::memory_order_acquire) &&
+	    SDLVideoMainLoopActive() && !SDL_IsMainThread())
+		dispatch_async_f(dispatch_get_main_queue(), nullptr, [](void *) {});
+}
+#endif
+
 static void schedule_refresh_present()
 {
 	if (!s_refresh_driven_present.load(std::memory_order_acquire) ||
@@ -3193,7 +3213,11 @@ static void schedule_refresh_present()
 		uint32_t queued_generation = generation;
 		s_refresh_present_queued_generation.compare_exchange_strong(
 		    queued_generation, 0, std::memory_order_acq_rel);
+		return;
 	}
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	wake_unclassic_present();
+#endif
 }
 
 void update_sdl_video(SDL_Surface *s, int numrects, SDL_Rect *rects)

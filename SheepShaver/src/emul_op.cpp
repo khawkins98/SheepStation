@@ -79,6 +79,8 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_wp3_bridge.h"
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
+#include "unclassic_bridge.h"
+#include "mmio_bus.h"
 #if defined(__APPLE__)
 #include "station_disk.h"
 extern uint64_t ns_station_ata_capacity(bool *);
@@ -361,15 +363,76 @@ enum ExtfsIdleState {
 static int g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 static bool g_force_altivec_done = false;
 
+extern "C" uint32 ns_sheepmem_data_base __attribute__((weak));
+extern "C" uint32 ns_sheepmem_data_size __attribute__((weak));
+
+static bool uc3_is_mmio(uint32_t addr)
+{
+#if EMULATED_PPC
+	return vm_is_mmio(addr);
+#else
+	(void)addr;
+	return false;
+#endif
+}
+
+static bool uc3_mmio_intersects(uint32_t addr, uint32_t len)
+{
+	if (len == 0)
+		return false;
+	if (mmio_bus_active &&
+	    (MMIOBusSpanIntersects(addr, len) || MMIOApertureSpanInRange(addr, len)))
+		return true;
+	return uc3_is_mmio(addr) || uc3_is_mmio(addr + len - 1u);
+}
+
+static uint32_t uc3_ram_base(void) { return (uint32_t)RAMBase; }
+static uint32_t uc3_ram_size(void) { return (uint32_t)RAMSize; }
+static uintptr_t uc3_ram_host_base(void) { return (uintptr_t)RAMBaseHost; }
+static uint32_t uc3_rom_base(void) { return ROMBase; }
+static uint32_t uc3_sheepmem_base(void) { return &ns_sheepmem_data_base ? ns_sheepmem_data_base : 0u; }
+static uint32_t uc3_sheepmem_size(void) { return &ns_sheepmem_data_size ? ns_sheepmem_data_size : 0u; }
+static uint32_t uc3_kernel_data_addr(void) { return KernelDataAddr; }
+
+static Uc3GuestMemOps uc3_make_mem_ops(void)
+{
+	Uc3GuestMemOps ops{};
+	ops.access_ex = vm_guest_buffer_host_access_ex;
+	ops.is_mmio = uc3_is_mmio;
+	ops.mmio_intersects = uc3_mmio_intersects;
+	ops.ram_base = uc3_ram_base;
+	ops.ram_size = uc3_ram_size;
+	ops.ram_host_base = uc3_ram_host_base;
+	ops.rom_base = uc3_rom_base;
+	ops.rom_size = ROM_AREA_SIZE;
+	ops.sheepmem_base = uc3_sheepmem_base;
+	ops.sheepmem_size = uc3_sheepmem_size;
+	ops.kernel_data_addr = uc3_kernel_data_addr;
+	ops.kernel_data_base = (uint32_t)KERNEL_DATA_BASE;
+	ops.kernel_data2_base = (uint32_t)KERNEL_DATA2_BASE;
+	ops.kernel_area_size = KERNEL_AREA_SIZE;
+	ops.access_read = VMGB_ACCESS_READ;
+	ops.access_write = VMGB_ACCESS_WRITE;
+	ops.reason_served_host_region = VMGB_SERVED_HOST_REGION;
+	ops.reason_served_translated = VMGB_SERVED_TRANSLATED;
+	ops.reason_served_flat_no_mmu = VMGB_SERVED_FLAT_NO_MMU;
+	return ops;
+}
+
+static UnclassicBridge unclassic;
+static bool uc3_mem_ops_wired = false;
 #if defined(__APPLE__)
 static station_disk::Service station_service;
 #endif
 
 extern "C" void EmulOpResetGuestServices(void)
 {
+	unclassic.set_mem_ops(uc3_make_mem_ops());
+	uc3_mem_ops_wired = true;
+	unclassic.reset();
 #if defined(__APPLE__)
-    // Same-process restarts must drop unfinished rows before the host sees stderr.
-    station_service.reset();
+	// Same-process restarts must drop unfinished rows before the host sees stderr.
+	station_service.reset();
 #endif
  NsVMHybridInstallReset();
 	ns_nw_vm_range_adapter_continuation = 0;
@@ -3446,6 +3509,12 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			for (uint32 i = 0; i < pstr_len; ++i)
 				str[i] = (char)ReadMacInt8(pstr_addr + 1 + i);
 			str[pstr_len] = 0;
+			if (!uc3_mem_ops_wired) {
+				unclassic.set_mem_ops(uc3_make_mem_ops());
+				uc3_mem_ops_wired = true;
+			}
+			if (unclassic.dispatch(str, pstr_len, r->d))
+				break;
 			if (pstr_len >= 10 && memcmp(str, "[VM-STATE]", 10) == 0) {
 				fprintf(stderr, "%.*s\n", (int)pstr_len, str);
 				break;

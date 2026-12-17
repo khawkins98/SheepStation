@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod emulator_locator;
+mod unclassic;
+mod unclassic_mac;
+mod unclassic_runtime;
 mod engine_identity;
 mod prefs;
 mod rpc_client;
@@ -407,6 +410,9 @@ const STALE_DRIVER_ALLOW_ENV: &str = "NS_E2E_ALLOW_STALE_ATA_DRIVER";
 fn validate_newworld_env_vars(env_vars: Option<&HashMap<String, String>>) -> Result<(), String> {
     const LAUNCHER_OWNED: &[&str] = &[
         "HOME",
+        "NS_UNCLASSIC_DIR",
+        "NS_UNCLASSIC_PAIR",
+        "NS_UNCLASSIC_SOCKET",
         "NS_SLOT_BINARY",
         "NS_SLOT_PRESERVE_VNC_PORT",
         "NS_SLOT_BOOTLOG_LINK",
@@ -1134,6 +1140,10 @@ struct RunningVm {
     rom_selection: Option<vm::MediaRom>,
     // Cross-process fail-closed ownership for VM bundle storage. UI state alone cannot stop a
     // second SheepStation/acceptance process from trying host-side exchange or backup work.
+    _companion: Option<unclassic_mac::Session>,
+    // `UnClassic.dsk` attaches onto device 1 at launch without persisting into `profile.exchange_disk`,
+    // so live optical, Guest Tools, or future Guest Services insertions must check this flag.
+    unclassic_disk_attached: bool,
     _storage_lock: vm::StorageLock,
     guest_services: Option<Arc<Mutex<guest_services::Session>>>,
     // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
@@ -1432,6 +1442,73 @@ struct AppState {
     /// Per-VM foreground focus gate and live flags for in-guest SheepStation Settings (Issue #35).
     guest_settings_state: Arc<Mutex<guest_settings::HostGuestSettingsState>>,
     snapshot_ops_in_flight: Mutex<HashSet<String>>,
+    /// Per-Mac launch reservations held across async companion preparation (`unclassic_mac::prepare`)
+    /// until `running.insert` completes or launch fails, preventing overlapping `uc-supervisor`
+    /// spawns from unlinking an active `uc3` socket.
+    launches_in_flight: Mutex<HashSet<String>>,
+}
+
+impl AppState {
+    pub(crate) fn has_active_unclassic_mac(&self) -> bool {
+        if unclassic_mac::has_live_companions() {
+            return true;
+        }
+        // Lock ordering: always acquire `running` before `launches_in_flight`.
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.values().any(|rv| rv._companion.is_some()) {
+            return true;
+        }
+        let in_flight = self
+            .launches_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        in_flight.iter().any(|id| {
+            vm::get_profile(id)
+                .ok()
+                .is_some_and(|profile| unclassic_mac::selected(&profile).is_some())
+        })
+    }
+
+    pub(crate) fn conflicting_active_unclassic_mac(&self, target_id: &str) -> bool {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running
+            .iter()
+            .any(|(id, rv)| id != target_id && rv._companion.is_some())
+        {
+            return true;
+        }
+        let in_flight = self
+            .launches_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        in_flight.iter().any(|id| {
+            id != target_id
+                && vm::get_profile(id)
+                    .ok()
+                    .is_some_and(|profile| unclassic_mac::selected(&profile).is_some())
+        })
+    }
+
+    fn ensure_vm_idle<'a>(
+        &'a self,
+        id: &str,
+        running_msg: &str,
+        launching_msg: &str,
+    ) -> Result<std::sync::MutexGuard<'a, HashMap<String, RunningVm>>, String> {
+        let running = self.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err(running_msg.to_string());
+        }
+        if self
+            .launches_in_flight
+            .lock()
+            .map_err(|e| e.to_string())?
+            .contains(id)
+        {
+            return Err(launching_msg.to_string());
+        }
+        Ok(running)
+    }
 }
 
 /// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
@@ -1490,7 +1567,14 @@ fn get_vm_media_health(id: String) -> Result<media_health::MediaHealthSummary, S
 }
 
 #[tauri::command]
-fn create_vm(mut request: CreateVmRequest) -> Result<VmProfile, String> {
+async fn create_vm(request: CreateVmRequest) -> Result<VmProfile, String> {
+    // Provisioning verifies the full offline archives. Keep the event loop
+    // responsive while the assistant holds the creation controls disabled.
+    tauri::async_runtime::spawn_blocking(move || create_vm_impl(request))
+        .await.map_err(|_| "Setup could not complete. Check the Mac List before retrying.")?
+}
+
+fn create_vm_impl(mut request: CreateVmRequest) -> Result<VmProfile, String> {
     if request.machine_target == "newworld" {
         let native = vm::resolved_newworld_storage_topology(&request)?
             == Some(vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1);
@@ -1527,16 +1611,31 @@ fn create_vm(mut request: CreateVmRequest) -> Result<VmProfile, String> {
 
 #[tauri::command]
 fn delete_vm(id: String, state: State<AppState>) -> Result<(), String> {
-    delete_vm_when_stopped(&id, &state.running)
+    delete_vm_when_stopped_with_inflight(&id, &state.running, Some(&state.launches_in_flight))
 }
 
 fn delete_vm_when_stopped(
     id: &str,
     running_vms: &Mutex<HashMap<String, RunningVm>>,
 ) -> Result<(), String> {
+    delete_vm_when_stopped_with_inflight(id, running_vms, None)
+}
+
+fn delete_vm_when_stopped_with_inflight(
+    id: &str,
+    running_vms: &Mutex<HashMap<String, RunningVm>>,
+    launches_in_flight: Option<&Mutex<HashSet<String>>>,
+) -> Result<(), String> {
     let running = running_vms.lock().map_err(|e| e.to_string())?;
     if running.contains_key(id) {
         return Err("Shut down this Mac before deleting it.".to_string());
+    }
+    if launches_in_flight
+        .map(|m| m.lock().map_err(|e| e.to_string()))
+        .transpose()?
+        .is_some_and(|set| set.contains(id))
+    {
+        return Err("This Mac is starting. Wait for startup to finish before deleting it.".to_string());
     }
     // Keep launch excluded while the bundle is staged, the manifest is committed, and the staged
     // files are removed. Otherwise a launch could race between the stopped check and deletion.
@@ -1546,7 +1645,13 @@ fn delete_vm_when_stopped(
 }
 
 #[tauri::command]
-fn duplicate_vm(id: String, new_name: String) -> Result<VmProfile, String> {
+fn duplicate_vm(id: String, new_name: String, state: State<AppState>) -> Result<VmProfile, String> {
+    let running = state.ensure_vm_idle(
+        &id,
+        "Shut down this Mac before duplicating it.",
+        "Wait for startup to finish before duplicating this Mac.",
+    )?;
+    drop(running);
     vm::duplicate_profile(&id, &new_name)
 }
 
@@ -1555,10 +1660,11 @@ fn mark_vm_installed(id: String, state: State<AppState>) -> Result<VmProfile, St
     // Defense-in-depth alongside the frontend's own isRunning check: flipping the boot
     // target while the installer is still running would make the NEXT launch boot a
     // possibly-empty/half-installed target instead of the installer (#446/#457).
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before marking it as installed.".to_string());
-    }
+    let running = state.ensure_vm_idle(
+        &id,
+        "Shut down this Mac before marking it as installed.",
+        "Wait for startup to finish before marking this Mac as installed.",
+    )?;
     // Keep the lifecycle lock through backup, partition-map mutation, and manifest commit. A
     // launch must not start SheepShaver on this disk between the stopped check and the swap.
     // APFS clonefile makes the normal backup path fast; a fallback copy may delay status polling,
@@ -1578,10 +1684,11 @@ fn mark_vm_installed_stopped(id: &str) -> Result<VmProfile, String> {
 
 #[tauri::command]
 fn boot_native_installer_again(id: String, state: State<AppState>) -> Result<VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before changing its startup device.".to_string());
-    }
+    let running = state.ensure_vm_idle(
+        &id,
+        "Shut down this Mac before changing its startup device.",
+        "Wait for startup to finish before changing this Mac's startup device.",
+    )?;
     let profile = vm::get_profile(&id)?;
     let optical = profile
         .installer_media
@@ -1605,10 +1712,11 @@ fn locate_native_installer(
     path: String,
     state: State<AppState>,
 ) -> Result<VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before changing its installer ISO.".to_string());
-    }
+    let running = state.ensure_vm_idle(
+        &id,
+        "Shut down this Mac before changing its installer ISO.",
+        "Wait for startup to finish before changing this Mac's installer ISO.",
+    )?;
     let profile = vm::get_profile(&id)?;
     let selected_rom = if profile.machine_target == "newworld" {
         Some(media_rom_env(&resolve_profile_rom(&profile, Some(&path))?)?)
@@ -2751,6 +2859,9 @@ fn insert_runtime_optical(
 ) -> Result<VmProfile, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if running.contains_key(&id) {
+        if running.get(&id).is_some_and(|rv| rv.unclassic_disk_attached) {
+            return Err(UNCLASSIC_OPTICAL_SLOT_BUSY.to_string());
+        }
         // WHY reuse instead of reconnecting: rpc_unix owns one accepted client
         // at a time, and the Console's live-stats channel already occupies it.
         // A second socket can connect into the listen backlog but will never be
@@ -2906,12 +3017,35 @@ fn insert_runtime_optical_impl(
 const GUEST_TOOLS_NOT_RUNNING: &str =
     "Start this Mac first. Guest Tools goes in while Mac OS is running.";
 const GUEST_TOOLS_TRAY_FULL: &str = "Eject the current disc first.";
+const UNCLASSIC_OPTICAL_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac and \
+     insert the disc while stopped so it uses that slot on the next start (shortcuts copied onto \
+     your Mac startup disk still launch UnClassic).";
+const UNCLASSIC_GUEST_TOOLS_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac, \
+     temporarily turn off UnClassic in Mac Settings → UnClassic, start this Mac to insert Guest \
+     Tools, then turn UnClassic back on (your Linux apps and files are kept).";
+const UNCLASSIC_GUEST_SERVICES_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac, \
+     temporarily turn off UnClassic in Mac Settings → UnClassic, start this Mac to insert this \
+     disc, then turn UnClassic back on (your Linux apps and files are kept).";
+
+fn guest_depot_insert_refusal(
+    inserting: bool,
+    unclassic_disk_attached: bool,
+) -> Option<&'static str> {
+    (inserting && unclassic_disk_attached).then_some(UNCLASSIC_GUEST_SERVICES_SLOT_BUSY)
+}
 
 /// Why Guest Tools cannot go in now, or None. Deliberately bounded: it never ejects anything and
 /// never attaches the disc for the next start. A disc present at startup makes the ROM try to
 /// boot it (docs/dev/SHEEPSSL-BRIDGE-SPIKE.md, "How the app should attach it"), so the only path
 /// is the running Mac's optical-insert RPC.
-fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<String> {
+fn guest_tools_insert_refusal_for_run(
+    running: bool,
+    unclassic_disk_attached: bool,
+    profile: &vm::VmProfile,
+) -> Option<String> {
     if !running {
         return Some(GUEST_TOOLS_NOT_RUNNING.into());
     }
@@ -2925,7 +3059,14 @@ fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<
                 .into(),
         );
     }
+    if unclassic_disk_attached {
+        return Some(UNCLASSIC_GUEST_TOOLS_SLOT_BUSY.into());
+    }
     None
+}
+
+fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<String> {
+    guest_tools_insert_refusal_for_run(running, false, profile)
 }
 
 /// Guest Tools discs live beside the staged-software cache, under the same library root, so a
@@ -2989,10 +3130,9 @@ fn guest_tools_mac_facts(id: &str) -> guest_tools::MacFacts {
     guest_tools_mac_facts_for(&pf, sheepssl_engine_support())
 }
 
-#[tauri::command]
-fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
+fn guest_tools_status_for(id: &str, unclassic_disk_attached: bool) -> guest_tools::GuestToolsStatus {
     let bundle = load_guest_tools_bundle();
-    let profile = vm::get_profile(&id).ok();
+    let profile = vm::get_profile(id).ok();
     let seen = profile.as_ref().and_then(|p| p.guest_tools_seen.as_ref());
     let installed = profile.as_ref().and_then(|p| p.guest_tools_installed.as_ref());
     let holding_older = guest_tools::holding_older_disc(
@@ -3000,13 +3140,26 @@ fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
         &guest_tools_disc_dir(),
         bundle.as_ref().ok(),
     );
-    guest_tools::status(
+    let mut out = guest_tools::status(
         bundle.as_ref().map_err(String::clone),
-        guest_tools_mac_facts(&id),
+        guest_tools_mac_facts(id),
         seen,
         installed,
         holding_older,
-    )
+    );
+    out.unclassic_disk_attached = unclassic_disk_attached;
+    out
+}
+
+#[tauri::command]
+fn guest_tools_status(id: String, state: State<AppState>) -> guest_tools::GuestToolsStatus {
+    let unclassic_disk_attached = state
+        .running
+        .lock()
+        .ok()
+        .and_then(|running| running.get(&id).map(|rv| rv.unclassic_disk_attached))
+        .unwrap_or(false);
+    guest_tools_status_for(&id, unclassic_disk_attached)
 }
 
 fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u64) -> bool {
@@ -3022,7 +3175,10 @@ fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u64) -> bool 
 fn insert_guest_tools(id: String, expected_run_id: Option<u64>, state: State<AppState>) -> Result<VmProfile, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let profile = vm::get_profile(&id)?;
-    if let Some(reason) = guest_tools_insert_refusal(running.contains_key(&id), &profile) {
+    let unclassic_disk_attached = running.get(&id).is_some_and(|rv| rv.unclassic_disk_attached);
+    if let Some(reason) =
+        guest_tools_insert_refusal_for_run(running.contains_key(&id), unclassic_disk_attached, &profile)
+    {
         return Err(reason);
     }
     // A one-time choice made at installer ejection must never follow a
@@ -3197,11 +3353,19 @@ fn with_borrowed_rpc<T>(
     id: &str,
     call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
+    with_checked_rpc(state, id, |_| Ok(()), call)
+}
+
+fn with_checked_rpc<T>(
+    state: &AppState,
+    id: &str,
+    check: impl FnOnce(&RunningVm) -> Result<(), String>,
+    call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
+) -> Result<Option<T>, String> {
     let (mut client, owner) = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        if !running.contains_key(id) {
-            return Ok(None);
-        }
+        let Some(current) = running.get(id) else { return Ok(None) };
+        check(current)?;
         ensure_rpc(&mut running, id)?;
         let vm = running.get_mut(id).unwrap();
         vm.rpc_borrowed = true;
@@ -5123,6 +5287,65 @@ fn update_vm_setting_for_state(
         drop(running);
         return result;
     }
+    if key == "unclassic" {
+        let enabled = match value {
+            "on" => true,
+            "off" => false,
+            _ => return Err("Choose On or Off for UnClassic.".into()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing UnClassic.".into());
+        }
+        {
+            let in_flight = state
+                .launches_in_flight
+                .lock()
+                .map_err(|e| e.to_string())?;
+            if in_flight.contains(id) {
+                return Err(
+                    "Wait for this Mac to finish starting before changing UnClassic.".into(),
+                );
+            }
+        }
+        let _storage = vm::lock_storage(id)?;
+        let profile = vm::get_profile(id)?;
+        if !enabled {
+            if profile.unclassic.is_some() {
+                return vm::update_metadata(id, |p| {
+                    if let Some(installation) = &mut p.unclassic {
+                        installation.enabled = false;
+                    }
+                });
+            }
+            return Ok(());
+        }
+        if !unclassic_mac::eligible_profile(&profile) {
+            return Err(
+                "UnClassic requires an installed Mac OS 9.2.2 New World Mac using Coherent Memory."
+                    .into(),
+            );
+        }
+        if profile.ram_mb < unclassic_mac::MIN_UNCLASSIC_RAM_MB {
+            return Err(format!(
+                "UnClassic requires at least {} MB of Mac Memory (this Mac has {} MB). Increase Mac Memory first.",
+                unclassic_mac::MIN_UNCLASSIC_RAM_MB,
+                profile.ram_mb
+            ));
+        }
+        if profile.unclassic.is_some() {
+            unclassic_mac::require_runtime_available()?;
+            return vm::update_metadata(id, |p| {
+                if let Some(installation) = &mut p.unclassic {
+                    installation.enabled = true;
+                }
+            });
+        }
+        let installation = unclassic_mac::install()?;
+        return vm::update_metadata(id, |p| {
+            p.unclassic = Some(installation.clone());
+        });
+    }
     if key == "guest_virtual_memory" {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         if running.contains_key(id) {
@@ -5722,6 +5945,7 @@ async fn guest_depot(
                 } else if profile.runtime_optical_media.as_deref() != Some(path) {
                     return Err("The selected disc is no longer in the drive.".into());
                 }
+                let inserting = bytes.is_some();
                 let check_run = || {
                     let running = state.running.lock().map_err(|e| e.to_string())?;
                     let current = running.get(&id).ok_or("Guest session changed.")?;
@@ -5730,6 +5954,11 @@ async fn guest_depot(
                     }
                     if !current.guest_services.as_ref().is_some_and(|s| Arc::ptr_eq(s, &service)) {
                         return Err("Guest session changed.".to_string());
+                    }
+                    if let Some(reason) =
+                        guest_depot_insert_refusal(inserting, current.unclassic_disk_attached)
+                    {
+                        return Err(reason.to_string());
                     }
                     if let Some(expected) = expected_run_id {
                         if !first_disc_allowed(&profile, expected, current.run_id.load(Ordering::Acquire)) {
@@ -5769,8 +5998,13 @@ async fn guest_services_status(
     folder: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Option<guest_services::Status>, String> {
-    let service = state.running.lock().map_err(|e| e.to_string())?
-        .get(&id).and_then(|vm| vm.guest_services.clone());
+    let (service, unclassic_disk_attached) = state
+        .running
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .map(|vm| (vm.guest_services.clone(), vm.unclassic_disk_attached))
+        .unwrap_or((None, false));
     let Some(service) = service else {
         return if action.is_none() { Ok(None) } else { Err("Guest service unavailable".into()) };
     };
@@ -5789,6 +6023,7 @@ async fn guest_services_status(
     status.depot = mounted == Some(&depot);
     status.updates = mounted == Some(&updates);
     status.runtime = mounted == Some(&runtime);
+    status.unclassic_disk_attached = unclassic_disk_attached;
     Ok(Some(status))
 }
 
@@ -6406,6 +6641,19 @@ fn spawn_vm(
     app: Option<tauri::AppHandle>,
     next_run_id: &Arc<AtomicU64>,
 ) -> Result<RunningVm, String> {
+    spawn_vm_with_companion(id, env_vars, inspector, other_running, app, next_run_id, None, false)
+}
+
+fn spawn_vm_with_companion(
+    id: &str,
+    env_vars: Option<std::collections::HashMap<String, String>>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    other_running: &HashMap<String, RunningVm>,
+    app: Option<tauri::AppHandle>,
+    next_run_id: &Arc<AtomicU64>,
+    companion: Option<unclassic_mac::Session>,
+    skip_unclassic_disk: bool,
+) -> Result<RunningVm, String> {
     let storage_lock = vm::lock_storage(id)?;
     storage_lock.owns_bundle(&vm::vm_dir_for(id)).map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
     // Resolve interrupted setting edits and scrub any stale session-only disks left by a
@@ -6595,6 +6843,10 @@ fn spawn_vm(
 
     let mut guest_services = None;
     let managed_by_sheep = profile.machine_target == "newworld";
+    let mut unclassic_disk_attached = false;
+    if let Some(session) = &companion {
+        session.check(&profile, rom_selection.as_ref())?;
+    }
     let mut cmd = if managed_by_sheep {
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
@@ -6664,10 +6916,20 @@ fn spawn_vm(
                 )?
             } else {
                 let optical = profile.runtime_optical_media.as_deref();
-                let exchange = profile.exchange_disk.as_deref();
-                if let Some(exchange_path) = exchange {
+                let user_exchange = profile.exchange_disk.as_deref();
+                if let Some(exchange_path) = user_exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
                 }
+                // Never replace an existing Exchange disk or attach the UnClassic volume over optical media (device 1),
+                // and leave slot 1 open when this first boot is reserved for a Finish Installation disc.
+                let exchange = unclassic_mac::effective_exchange_disk(
+                    user_exchange,
+                    optical,
+                    companion.as_ref(),
+                    skip_unclassic_disk,
+                );
+                unclassic_disk_attached =
+                    user_exchange.is_none() && optical.is_none() && !skip_unclassic_disk && exchange.is_some();
                 run_native_newworld_preflight(
                     optical,
                     None,
@@ -6772,6 +7034,10 @@ fn spawn_vm(
     if managed_by_sheep {
         scrub_console_transport_env(&mut cmd);
     }
+    // Slot options must precede the final -- that starts emulator arguments.
+    if managed_by_sheep && companion.is_some() {
+        unclassic_mac::attach_managed_runtime(&mut cmd, &vm_dir)?;
+    }
     cmd.env_remove("NS_STATION_INBOX");
     if let Some(session) = &guest_services {
         let session = session.lock().map_err(|e| e.to_string())?;
@@ -6804,6 +7070,13 @@ fn spawn_vm(
             }
         }
         cmd.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
+    }
+
+    cmd.env_remove("NS_UNCLASSIC_DIR")
+        .env_remove("NS_UNCLASSIC_PAIR")
+        .env_remove("NS_UNCLASSIC_SOCKET");
+    if !managed_by_sheep && companion.is_some() {
+        unclassic_mac::attach_direct_runtime(&mut cmd, &vm_dir)?;
     }
 
     // All fallible validation precedes spawn. After success this function must
@@ -7192,6 +7465,8 @@ fn spawn_vm(
         rpc_borrowed: false,
         managed_by_sheep,
         rom_selection: rom_selection.map(|(binding, _)| binding),
+        _companion: companion,
+        unclassic_disk_attached,
         _storage_lock: storage_lock,
         guest_services,
         env_vars,
@@ -7225,28 +7500,105 @@ fn duplicate_launch_rejection<T>(
     }
 }
 
+struct LaunchReservationGuard<'a> {
+    launches_in_flight: &'a Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl<'a> LaunchReservationGuard<'a> {
+    fn acquire_from_maps<T>(
+        running: &Mutex<HashMap<String, T>>,
+        launches_in_flight: &'a Mutex<HashSet<String>>,
+        id: &str,
+    ) -> Result<Self, String> {
+        // Lock ordering: always acquire `running` before `launches_in_flight`.
+        let running_guard = running.lock().map_err(|e| e.to_string())?;
+        if let Some(reason) = duplicate_launch_rejection(&running_guard, id) {
+            return Err(reason);
+        }
+        let mut in_flight = launches_in_flight
+            .lock()
+            .map_err(|_| "Launch reservation lock unavailable".to_string())?;
+        if !in_flight.insert(id.to_string()) {
+            return Err(format!("'{}' is already starting", id));
+        }
+        Ok(Self {
+            launches_in_flight,
+            id: id.to_string(),
+        })
+    }
+
+    fn acquire(state: &'a AppState, id: &str) -> Result<Self, String> {
+        Self::acquire_from_maps(&state.running, &state.launches_in_flight, id)
+    }
+}
+
+impl Drop for LaunchReservationGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.launches_in_flight.lock() {
+            in_flight.remove(&self.id);
+        }
+    }
+}
+
 #[tauri::command]
-fn launch_vm(
+async fn launch_vm(
     id: String,
     env_vars: Option<std::collections::HashMap<String, String>>,
-    state: State<AppState>,
+    skip_unclassic_disk: Option<bool>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<u64, String> {
+    // A cold Linux boot must not hold up the UI or the other running Macs.
+    // Hold a per-Mac launch reservation across `unclassic_mac::prepare` until `running.insert`
+    // completes (or any error unwinds), so overlapping launches of the same Mac cannot
+    // concurrently spawn `uc-supervisor` and unlink the active `uc3` socket.
+    let _launch_guard = LaunchReservationGuard::acquire(&state, &id)?;
+    let profile = vm::get_profile(&id)?;
+    let vm_dir = vm::vm_dir_for(&id);
+    let companion = if unclassic_mac::selected(&profile).is_some() {
+        if state.conflicting_active_unclassic_mac(&id) {
+            return Err("Another Mac is already using the UnClassic Linux Runtime. Shut down that Mac before starting a second UnClassic Mac.".into());
+        }
+        let app_for_unclassic = app.clone();
+        let pf = prefs::load_prefs(&vm_dir.join("prefs")).ok();
+        let prints_dir = printer::effective_printer_dir(
+            pf.as_ref().and_then(|p| p.get(printer::PRINTER_DIR_PREF)),
+        );
+        tauri::async_runtime::spawn_blocking(move || {
+            if !unclassic_mac::wait_for_reapers(std::time::Duration::from_secs(15)) {
+                return Err("The previous UnClassic Linux session is still shutting down. Wait a moment and try again.".into());
+            }
+            unclassic_mac::prepare(&profile, &vm_dir, Some(app_for_unclassic), prints_dir)
+        })
+        .await
+        .map_err(|_| "Could not prepare UnClassic.")??
+    } else {
+        None
+    };
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
         return Err(rejection);
     }
-    if vm::get_profile(&id)?.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED)
-    {
+    if companion.is_some() && running.iter().any(|(other_id, rv)| other_id != &id && rv._companion.is_some()) {
+        return Err("Another Mac is already using the UnClassic Linux Runtime. Shut down that Mac before starting a second UnClassic Mac.".into());
+    }
+    let current = vm::get_profile(&id)?;
+    if companion.is_none() && unclassic_mac::selected(&current).is_some() {
+        return Err("The Mac’s UnClassic setting changed. Start the Mac again.".into());
+    }
+    if current.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
         vm::retry_native_target_boot(&id)?;
     }
-    let rv = match spawn_vm(
+    let rv = match spawn_vm_with_companion(
         &id,
         env_vars,
         &state.inspector,
         &running,
         Some(app.clone()),
         &state.next_run_id,
+        companion,
+        skip_unclassic_disk.unwrap_or(false),
     ) {
         Ok(rv) => rv,
         Err(detail) => {
@@ -9188,6 +9540,7 @@ fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> 
                     VmLaunchInfo {
                         launched_at_ms: vm.launched_at_ms,
                         run_id: vm.run_id.load(Ordering::Acquire),
+                        unclassic_disk_attached: vm.unclassic_disk_attached,
                     },
                 )
             })
@@ -9203,6 +9556,7 @@ fn get_vm_launch_times(state: State<AppState>) -> HashMap<String, VmLaunchInfo> 
 struct VmLaunchInfo {
     launched_at_ms: u64,
     run_id: u64,
+    unclassic_disk_attached: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -9448,7 +9802,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                     .map_err(|e| format!("Could not read create request: {}", e))?,
             )
             .map_err(|e| format!("Could not parse create request: {}", e))?;
-            let profile = create_vm(request)?;
+            let profile = create_vm_impl(request)?;
             acceptance_emit(serde_json::json!({
                 "event": "created",
                 "library": library,
@@ -10908,7 +11262,14 @@ fn save_vm_snapshot_impl_with_flags(
         clock_policy_mode |= 2i32;
     }
 
-    let reply = match with_borrowed_rpc(state, id, |client| {
+    // Check the exact process lending the socket. External Linux workers
+    // and the UnClassic volume cannot be captured or restored with the Mac's RAM.
+    let reply = match with_checked_rpc(state, id, |rv| {
+        if rv._companion.is_some() {
+            return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
+        }
+        Ok(())
+    }, |client| {
         client.save_snapshot(&output_dir_str, clock_policy_mode)
     })
     .map_err(sanitize_snapshot_error)?
@@ -11006,6 +11367,12 @@ fn list_vm_snapshots(id: String) -> Result<Vec<snapshots::SnapshotSummary>, Stri
     snapshots::list_snapshots(&root)
 }
 
+fn snapshot_restore_unclassic_refusal(profile: &vm::VmProfile) -> Option<&'static str> {
+    unclassic_mac::selected(profile).map(|_| {
+        "Snapshots cannot be restored while UnClassic is enabled. Turn off UnClassic in Mac Settings → UnClassic before restoring a snapshot."
+    })
+}
+
 #[tauri::command]
 fn restore_vm_snapshot(
     id: String,
@@ -11017,12 +11384,15 @@ fn restore_vm_snapshot(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let _op = SnapshotOpGuard::acquire(&state, &id)?;
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
-        return Err(rejection);
-    }
-
+    let mut running = state.ensure_vm_idle(
+        &id,
+        "Shut down this Mac before restoring a snapshot.",
+        "This Mac is already starting.",
+    )?;
     let profile = vm::get_profile(&id)?;
+    if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
+        return Err(reason.into());
+    }
     let mac_dir = vm::vm_dir_for(&id);
     let root = snapshots::snapshots_root(&mac_dir);
     let bundle_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
@@ -12471,11 +12841,36 @@ mod main_tests {
         assert_eq!(super::guest_tools_insert_refusal(false, &full).as_deref(), Some(super::GUEST_TOOLS_NOT_RUNNING));
         let removable = profile_from_json(serde_json::json!({"exchange_disk": "/tmp/x.dsk"}));
         assert!(super::guest_tools_insert_refusal(true, &removable).unwrap().contains("removable disk"));
+        assert_eq!(
+            super::guest_tools_insert_refusal_for_run(true, true, &empty).as_deref(),
+            Some(super::UNCLASSIC_GUEST_TOOLS_SLOT_BUSY)
+        );
+        assert_eq!(
+            super::guest_tools_insert_refusal_for_run(false, true, &empty).as_deref(),
+            Some(super::GUEST_TOOLS_NOT_RUNNING)
+        );
+        assert_eq!(
+            super::guest_tools_insert_refusal_for_run(true, true, &full).as_deref(),
+            Some(super::GUEST_TOOLS_TRAY_FULL)
+        );
+        assert!(super::guest_tools_insert_refusal_for_run(true, true, &removable)
+            .unwrap()
+            .contains("removable disk"));
+        assert_eq!(super::guest_tools_insert_refusal_for_run(true, false, &empty), None);
+        assert_eq!(
+            super::guest_depot_insert_refusal(true, true),
+            Some(super::UNCLASSIC_GUEST_SERVICES_SLOT_BUSY)
+        );
+        assert_eq!(super::guest_depot_insert_refusal(false, true), None);
+        assert_eq!(super::guest_depot_insert_refusal(true, false), None);
+        assert_eq!(super::guest_depot_insert_refusal(false, false), None);
         // A Guest Tools disc is recognised only inside the app's own folder (spawn_vm forgets it).
-        let disc = super::guest_tools_disc_dir().join("sheepstation-guest-tools-0123456789abcdef.img");
-        assert!(super::is_guest_tools_disc(&disc));
-        assert!(!super::is_guest_tools_disc(std::path::Path::new("/tmp/sheepstation-guest-tools-0.img")));
-        assert!(!super::is_guest_tools_disc(&super::guest_tools_disc_dir().join("other.iso")));
+        crate::vm::test_without_library_override(|| {
+            let disc = super::guest_tools_disc_dir().join("sheepstation-guest-tools-0123456789abcdef.img");
+            assert!(super::is_guest_tools_disc(&disc));
+            assert!(!super::is_guest_tools_disc(std::path::Path::new("/tmp/sheepstation-guest-tools-0.img")));
+            assert!(!super::is_guest_tools_disc(&super::guest_tools_disc_dir().join("other.iso")));
+        });
         // The same sentences the UI shows before the click (src/shared/guest-tools.ts).
         let ts = include_str!("../../src/shared/guest-tools.ts");
         assert!(ts.contains(super::GUEST_TOOLS_NOT_RUNNING) && ts.contains(super::GUEST_TOOLS_TRAY_FULL));
@@ -12576,7 +12971,7 @@ mod main_tests {
             profile.id = "vm1.sheepvm".into();
             crate::vm::save_test_manifest(&[profile]).unwrap();
 
-            let st = super::guest_tools_status("vm1.sheepvm".into());
+            let st = super::guest_tools_status_for("vm1.sheepvm", false);
             assert!(st.available);
             assert!(st.update_available);
             assert_eq!(st.seen_disc_version, Some(1));
@@ -12584,9 +12979,13 @@ mod main_tests {
             assert_eq!(st.installed_disc_version, None);
             assert!(!st.cert_installed);
             assert!(!st.tz_installed);
+            assert!(!st.unclassic_disk_attached);
+
+            let st_unclassic = super::guest_tools_status_for("vm1.sheepvm", true);
+            assert!(st_unclassic.unclassic_disk_attached);
 
             crate::vm::record_guest_tools_installed("vm1.sheepvm", 7, true, true).unwrap();
-            let st_after = super::guest_tools_status("vm1.sheepvm".into());
+            let st_after = super::guest_tools_status_for("vm1.sheepvm", false);
             assert_eq!(st_after.installed_disc_version, Some(7));
             assert!(st_after.cert_installed);
             assert!(st_after.tz_installed);
@@ -13210,11 +13609,11 @@ sys.exit(cli.main(sys.argv[1:]))
                 "confirmedFullCopy": true, "nativeNvram": false
             })).unwrap();
             fs::write(root.join("refuse"), b"refuse before creation").unwrap();
-            assert!(super::create_vm(request()).is_err());
+            assert!(super::create_vm_impl(request()).is_err());
             assert!(crate::vm::list_profiles().is_empty());
             assert_eq!(fs::read_dir(&library).unwrap().count(), 0, "refused preflight must not allocate a bundle or manifest");
             fs::remove_file(root.join("refuse")).unwrap();
-            let profile = super::create_vm(request()).expect("actual Tauri create orchestration must accept the read-only original");
+            let profile = super::create_vm_impl(request()).expect("actual Tauri create orchestration must accept the read-only original");
             let managed = std::path::PathBuf::from(profile.system_disk.as_ref().unwrap());
             assert_ne!(managed, source);
             assert_eq!(fs::read(&managed).unwrap(), original);
@@ -13581,6 +13980,7 @@ sys.exit(cli.main(sys.argv[1:]))
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -13620,6 +14020,8 @@ sys.exit(cli.main(sys.argv[1:]))
                 rpc_borrowed: false,
                 managed_by_sheep: false,
                 rom_selection: None,
+                _companion: None,
+                unclassic_disk_attached: false,
                 guest_services: None,
                 _storage_lock: lease,
                 env_vars: None,
@@ -15737,6 +16139,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -15767,6 +16170,8 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 rpc_borrowed: false,
                 managed_by_sheep,
                 rom_selection: None,
+                _companion: None,
+                unclassic_disk_attached: false,
                 guest_services: None,
                 _storage_lock: lease,
                 env_vars: None,
@@ -16364,6 +16769,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
         };
 
         for id in [nw_id, nc_id] {
@@ -16415,6 +16821,8 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 rpc_borrowed: false,
                 managed_by_sheep: false,
                 rom_selection: None,
+                _companion: None,
+                unclassic_disk_attached: false,
                 guest_services: None,
                 _storage_lock: lease,
                 env_vars: None,
@@ -16941,6 +17349,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
         };
 
         let stop_child = |id: &str| {
@@ -17850,6 +18259,10 @@ macro_rules! silicon_sheep_invoke_handler {
             library_location,
             native_system_disk_bytes,
             staged_cache_status,
+            unclassic::unclassic_runtime_status,
+            unclassic::install_unclassic_runtime,
+            unclassic::remove_unclassic_runtime,
+            unclassic_mac::unclassic_availability,
             clear_staged_cache,
             reveal_staged_cache,
             get_developer_tools,
@@ -18101,6 +18514,7 @@ fn main() {
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -18536,8 +18950,23 @@ fn main() {
     #[cfg(not(feature = "ui-test"))]
     let builder = builder.invoke_handler(silicon_sheep_invoke_handler![]);
 
+    let context = tauri::generate_context!();
+    #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
+    let context = {
+        let mut context = context;
+        // The dedicated launcher opens Settings or New Mac via the same
+        // cold-window handoff as the File menu. No installation or guest
+        // launch happens until the user selects the corresponding button.
+        if std::env::var_os("NS_UNCLASSIC_KIT").is_some() && !ui_acceptance {
+            if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+                let command = if std::env::args_os().any(|arg| arg == "--new-mac") { "file.newmac" } else { "app.settings" };
+                main.url = tauri::WebviewUrl::App(library_window_url(Some(command)).into());
+            }
+        }
+        context
+    };
     builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building SheepStation")
         .run(|app, event| {
             if let tauri::RunEvent::WindowEvent {
@@ -18843,7 +19272,7 @@ mod tests {
         assert!(sheep.contains(&python), "sheep's DEFAULT_STAGE_CACHE changed: {python}");
         let mut sheep_default = dirs::home_dir().expect("home dir");
         for part in parts { sheep_default.push(part); }
-        vm::test_without_library_override(|| {
+        crate::vm::test_without_library_override(|| {
             assert_eq!(staged_cache_dir(), sheep_default);
         });
     }
@@ -18893,6 +19322,7 @@ mod tests {
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
             });
 
             assert_eq!(
@@ -18917,6 +19347,8 @@ mod tests {
                     rpc_borrowed: false,
                     managed_by_sheep: false,
                     rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
                     guest_services: None,
                     _storage_lock: lease,
                     env_vars: None,
@@ -19080,6 +19512,308 @@ mod tests {
         assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+0\")"));
     }
 
+
+    fn test_app_state() -> AppState {
+        AppState {
+            running: Mutex::new(HashMap::new()),
+            inspector: Arc::new(Mutex::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
+            su_offer_deferred: Mutex::new(HashSet::new()),
+            writable_converged: Mutex::new(HashMap::new()),
+            last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
+            sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(
+                crate::guest_settings::HostGuestSettingsState::default(),
+            )),
+            snapshot_ops_in_flight: Mutex::new(HashSet::new()),
+            launches_in_flight: Mutex::new(HashSet::new()),
+        }
+    }
+
+    #[test]
+    fn unclassic_duplicate_launch_reservation_blocks_overlap_and_releases_on_drop() {
+        let running: Mutex<HashMap<String, ()>> = Mutex::new(HashMap::new());
+        let launches_in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+
+        let first = LaunchReservationGuard::acquire_from_maps(&running, &launches_in_flight, "mac-a")
+            .expect("first launch reservation should succeed");
+        let overlap = LaunchReservationGuard::acquire_from_maps(&running, &launches_in_flight, "mac-a")
+            .err()
+            .expect("overlapping launch of same Mac must be refused");
+        assert!(overlap.contains("already starting"), "{overlap}");
+
+        // A different Mac can still launch concurrently.
+        let other = LaunchReservationGuard::acquire_from_maps(&running, &launches_in_flight, "mac-b")
+            .expect("distinct Mac reservation should succeed");
+        drop(other);
+
+        // Dropping the first guard (e.g. on prepare failure) releases the reservation for retry.
+        drop(first);
+        let retry = LaunchReservationGuard::acquire_from_maps(&running, &launches_in_flight, "mac-a")
+            .expect("retry after guard drop should succeed");
+        drop(retry);
+
+        // Once inserted into running, reservation fails with already running.
+        running.lock().unwrap().insert("mac-a".into(), ());
+        let already_running =
+            LaunchReservationGuard::acquire_from_maps(&running, &launches_in_flight, "mac-a")
+                .err()
+                .expect("already-running Mac must be refused");
+        assert!(already_running.contains("already running"), "{already_running}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unclassic_toggle_validates_eligibility_ram_and_runtime_on_reenable() {
+        let root_dir = std::env::temp_dir().join(format!(
+            "ns-unclassic-toggle-validation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+
+        let library = root_dir.join("VMs");
+        let vm_id = "uc-toggle.sheepvm";
+        let vm_dir = library.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+
+        let original_token = "a".repeat(32);
+        let profile: vm::VmProfile = serde_json::from_value(serde_json::json!({
+            "id": vm_id,
+            "name": "UC Toggle Test",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "os_target": "macos922",
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "ati_graphics": true,
+            "graphics_policy_version": 1,
+            "unclassic": { "enabled": true, "token": original_token }
+        }))
+        .unwrap();
+        std::fs::write(
+            library.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        let valid_kit = root_dir.join("valid-kit");
+        unclassic_runtime::tests::write_valid_runtime_kit(&valid_kit);
+        let missing_kit = root_dir.join("missing-kit");
+
+        let state = test_app_state();
+        vm::test_with_library_root(&library, || {
+            // 1. Turning off always succeeds, even when runtime is missing and RAM is low.
+            unclassic_runtime::tests::test_with_managed_runtime_dir(
+                Some(missing_kit.clone()),
+                || {
+                    update_vm_setting_for_state(vm_id, "unclassic", "off", &state)
+                        .expect("turning UnClassic off must always succeed");
+                },
+            );
+            let after_off = vm::get_profile(vm_id).unwrap();
+            assert!(!after_off.unclassic.as_ref().unwrap().enabled);
+
+            // 2. Re-enabling fails when runtime is missing, even though profile.unclassic is Some.
+            unclassic_runtime::tests::test_with_managed_runtime_dir(
+                Some(missing_kit.clone()),
+                || {
+                    let err = update_vm_setting_for_state(vm_id, "unclassic", "on", &state)
+                        .unwrap_err();
+                    assert!(err.contains("Linux runtime"), "{err}");
+                },
+            );
+            assert!(!vm::get_profile(vm_id).unwrap().unclassic.unwrap().enabled);
+
+            // 3. Re-enabling fails when RAM was lowered below 128 MB, even with a valid runtime.
+            vm::update_metadata(vm_id, |p| p.ram_mb = 64).unwrap();
+            unclassic_runtime::tests::test_with_managed_runtime_dir(
+                Some(valid_kit.clone()),
+                || {
+                    let err = update_vm_setting_for_state(vm_id, "unclassic", "on", &state)
+                        .unwrap_err();
+                    assert!(err.contains("at least 128 MB"), "{err}");
+                },
+            );
+            assert!(!vm::get_profile(vm_id).unwrap().unclassic.unwrap().enabled);
+
+            // 4. Re-enabling fails when profile is ineligible (e.g. New Classic), even with valid RAM/runtime.
+            vm::update_metadata(vm_id, |p| {
+                p.ram_mb = 256;
+                p.system_architecture = Some("newclassic".into());
+            })
+            .unwrap();
+            unclassic_runtime::tests::test_with_managed_runtime_dir(
+                Some(valid_kit.clone()),
+                || {
+                    let err = update_vm_setting_for_state(vm_id, "unclassic", "on", &state)
+                        .unwrap_err();
+                    assert!(err.contains("Coherent Memory"), "{err}");
+                },
+            );
+            assert!(!vm::get_profile(vm_id).unwrap().unclassic.unwrap().enabled);
+
+            // 5. Restoring eligibility + valid runtime allows re-enabling and preserves original token.
+            vm::update_metadata(vm_id, |p| {
+                p.system_architecture = None;
+            })
+            .unwrap();
+            unclassic_runtime::tests::test_with_managed_runtime_dir(
+                Some(valid_kit.clone()),
+                || {
+                    update_vm_setting_for_state(vm_id, "unclassic", "on", &state)
+                        .expect("valid re-enable must succeed");
+                },
+            );
+            let after_on = vm::get_profile(vm_id).unwrap();
+            let uc_json = serde_json::to_value(after_on.unclassic.unwrap()).unwrap();
+            assert_eq!(uc_json["enabled"], serde_json::json!(true));
+            assert_eq!(uc_json["token"], serde_json::json!("a".repeat(32)));
+        });
+    }
+
+    #[test]
+    fn unclassic_has_active_mac_blocks_runtime_removal() {
+        let root_dir = std::env::temp_dir().join(format!(
+            "ns-unclassic-active-guard-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+
+        let library = root_dir.join("VMs");
+        let vm_id = "uc-active.sheepvm";
+        let vm_dir = library.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let profile: vm::VmProfile = serde_json::from_value(serde_json::json!({
+            "id": vm_id,
+            "name": "UC Active Test",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "os_target": "macos922",
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "ati_graphics": true,
+            "graphics_policy_version": 1,
+            "unclassic": { "enabled": true, "token": "b".repeat(32) }
+        }))
+        .unwrap();
+        std::fs::write(
+            library.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        let kit = root_dir.join("runtime");
+        unclassic_runtime::tests::write_valid_runtime_kit(&kit);
+
+        vm::test_with_library_root(&library, || {
+            let state = test_app_state();
+            assert!(!state.has_active_unclassic_mac());
+
+            // In-flight launch of an UnClassic-enabled Mac blocks runtime removal, duplicate/delete guards, and a second concurrent UnClassic Mac.
+            let guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
+            assert!(state.has_active_unclassic_mac());
+            assert!(!state.conflicting_active_unclassic_mac(vm_id));
+            assert!(state.conflicting_active_unclassic_mac("other-vm.sheepvm"));
+            assert!(delete_vm_when_stopped_with_inflight(
+                vm_id,
+                &state.running,
+                Some(&state.launches_in_flight),
+            )
+            .is_err());
+            assert!(state
+                .ensure_vm_idle(vm_id, "running", "launching")
+                .is_err());
+            assert!(
+                unclassic_runtime::remove_unclassic_runtime_in_checked(&kit, || {
+                    state.has_active_unclassic_mac()
+                })
+                .is_err()
+            );
+            assert!(kit.exists());
+            drop(guard);
+            assert!(!state.has_active_unclassic_mac());
+            assert!(!state.conflicting_active_unclassic_mac("other-vm.sheepvm"));
+            assert!(snapshot_restore_unclassic_refusal(&vm::get_profile(vm_id).unwrap()).is_some());
+
+            // Active running Mac with an UnClassic companion session blocks runtime removal.
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap();
+            let lease = vm::lock_storage(vm_id).unwrap();
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: true,
+                    rom_selection: None,
+                    _companion: Some(unclassic_mac::Session::test_stub()),
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(
+                        crate::shutdown_watch::ShutdownWatch::default(),
+                    )),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                },
+            );
+            assert!(state.has_active_unclassic_mac());
+            assert!(
+                unclassic_runtime::remove_unclassic_runtime_in_checked(&kit, || {
+                    state.has_active_unclassic_mac()
+                })
+                .is_err()
+            );
+
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+            let _ = rv.child.wait();
+            assert!(!state.has_active_unclassic_mac());
+            unclassic_runtime::remove_unclassic_runtime_in_checked(&kit, || {
+                state.has_active_unclassic_mac()
+            })
+            .unwrap();
+            assert!(!kit.exists());
+        });
+    }
+
     #[test]
     fn inspector_window_label_allows_only_inspector_windows() {
         assert!(is_inspector_window_label("inspector"));
@@ -19229,5 +19963,18 @@ mod tests {
             std::os::unix::fs::symlink(&outside_dir, &link_dir).expect("symlink ancestor");
             assert!(read_scoped_inspector_file(&link_dir.join("secret.txt"), &roots, 1024).is_err());
         }
+    }
+
+    #[test]
+    fn vm_launch_info_serializes_unclassic_disk_attached() {
+        let info = VmLaunchInfo {
+            launched_at_ms: 1234,
+            run_id: 7,
+            unclassic_disk_attached: true,
+        };
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["launchedAtMs"], 1234);
+        assert_eq!(value["runId"], 7);
+        assert_eq!(value["unclassicDiskAttached"], true);
     }
 }

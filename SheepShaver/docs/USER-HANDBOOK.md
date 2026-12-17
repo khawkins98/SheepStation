@@ -39,7 +39,8 @@ Mac OS 9.2.2 installation or a supported installed ATA disk. Boot media supplies
 `v02.28` ROM automatically, and managed Rage128Ps is the default display. Virtual Memory follows Mac
 OS's Memory control panel at 128, 256, and 512 MB (fresh/unconfigured 9.2.2 disks default to VM on)
 and stays off at 64 MB; override per Mac in **Mac Settings → Mac Memory** (**Follow Mac OS**,
-**On**, or **Off**; VM costs ~11% more host CPU work). Standalone launches use the same default: set
+**On**, or **Off**; VM costs ~11% more host CPU work). Optional **UnClassic** Linux apps require at least
+128 MB of RAM, Coherent Memory, and the automatic `v02.28` ROM ([SheepStation UnClassic guide](../../SheepStation/README.md#unclassic-debian-13-linux-apps)). Standalone launches use the same default: set
 `NS_M18_GUEST_VM_OFF=1` to keep VM off (logged on `[VM-STATE] policy=`). For standalone setup, see
 [Getting Started](../../docs/GETTING-STARTED.md#configure-and-build) and the [launcher guide](../tools/README.md);
 bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM.
@@ -633,8 +634,10 @@ CD AutoPlay off. This option applies to one startup. If you skip it, you can ins
    disc is mounted, eject it in Finder with **Special → Eject** and click **Eject Disc** in
    SheepStation).
 2. Choose **Insert Guest Tools** in the Console's **Optical Drive** menu or under **Mac Settings →
-   CD/DVD → Guest Tools**. (Unavailable while stopped, while another disc is inserted, or while a
-   removable disk is attached.)
+   CD/DVD → Guest Tools**. (Unavailable while stopped, while another disc or the **UnClassic**
+   volume occupies device 1, or while a removable disk is attached — except when **Finish Installation**
+   defers `UnClassic` for that startup; otherwise turn UnClassic off temporarily in **Mac Settings →
+   UnClassic**.)
 3. The **SheepStation Guest Tools** disc appears on the Mac OS desktop with a top-level `Read Me`,
    **Setup Guest Tools**, a hidden `Guest Tools Index` (`kIsInvisible` in Finder), and one folder per component.
 

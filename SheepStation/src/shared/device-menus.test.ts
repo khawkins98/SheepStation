@@ -77,6 +77,21 @@ describe("device menus", () => {
     expect(label.toLowerCase()).not.toContain("work disk");
   });
 
+  it("refuses optical actions up front when UnClassic occupies device 1 while running", () => {
+    const runningUnclassic = { ...view, running: true, unclassicDiskAttached: true };
+    expect(opticalRefusalKey(mac(), true)).toBe("opticalUnclassicDiskHolds");
+    const items = deviceMenuItems("optical", mac({ runtime_optical_media: "/tmp/d.iso" }), runningUnclassic);
+    expect(items[0].explanation).toBe(true);
+    expect(items[0].label).toContain("UnClassic is using the second disk slot");
+    expect(items.filter((i) => !i.explanation).every((i) => !i.enabled)).toBe(true);
+    expect(deviceMenuMechanism("optical", mac(), runningUnclassic)).toContain("ATA device 1");
+
+    const stoppedUnclassic = { ...view, running: false, unclassicDiskAttached: true };
+    const stoppedItems = deviceMenuItems("optical", mac(), stoppedUnclassic);
+    expect(stoppedItems[0].explanation).toBeUndefined();
+    expect(stoppedItems.find((i) => i.action === "insert-runtime-optical")?.enabled).toBe(true);
+  });
+
   it("keeps the Work Disk independent of the drive being occupied", () => {
     // A Work Disk takes no drive and no connection. A disc in the drive is not a reason to
     // disable it -- coexisting is the measured point of that mechanism.

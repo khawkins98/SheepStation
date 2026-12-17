@@ -295,6 +295,16 @@ texts and package metadata, not legal advice.**
   rebuild the standalone minimal `pdfwrite`-only arm64 tarball with
   `SheepShaver/src/printer/build-ghostscript.sh`, publish it with the companion upstream source
   tarball to a pre-release GitHub Release, and update its URL/SHA-256 in `pdf-converter.json`.
+- **Optional on-demand UnClassic Linux Runtime (`GPL-2.0-or-later`, not bundled):** Kept out of
+  `SheepStation.app` and installed on demand into
+  `~/Library/Application Support/SheepStation/tools/unclassic/` from
+  `SheepStation/src-tauri/unclassic-runtime.json`. Development workspace discovery via
+  `NS_UNCLASSIC_KIT` is compiled out unless the Cargo feature `unclassic-dev` is enabled, enforced
+  by `SheepStation/tools/package-release.py` (which also refuses any `com.apple.security.hypervisor`
+  entitlement on the `.app` bundle). Per-VM `UnClassic.dsk` staging verifies HFS integrity via
+  `guest_tools::check_unclassic_disc` (`SheepShaver/tools/unclassic/check.sh` tests host C++/Go/Rust
+  and Retro68 shared helpers, while `SheepShaver/e2e/run_golden_path.py --stage unclassic` exercises
+  the live WebView UnClassic lane).
 - **Not yet tested on a clean second Mac:** see [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-MAC-TEST.md) ([#2597](https://github.com/khawkins98/NewSheep/issues/2597)).
 - **Engine `binary_build_id` differs** from the checkout binary because rewritten dylib references are
   part of what dyld loads ([#1957](https://github.com/khawkins98/NewSheep/issues/1957)).
@@ -561,7 +571,8 @@ pnpm build:ui-test                                  # once
 ```
 
 The **surface tour** exercises every screen (empty library, wizard, Mac Library, actions menu,
-Help, all 8 Console settings sections) in the packaged WKWebView and writes screenshots +
+Help, all 16 user Mac Settings sections plus App Settings including UnClassic Linux Runtime) in the
+packaged WKWebView and writes screenshots +
 `INDEX.md`. It never creates or deletes VMs (`--seed-from` works on a clone of a real library),
 asserts every screen before capturing (blank captures fail), and records text facts alongside images
 (Help reachability, **Next** unlock state, damaged-library actions). Use it to review visual diffs

@@ -89,6 +89,8 @@ describe("Help topics", () => {
     expect(matches).toHaveLength(1);
     expect(matches[0].title).toBe("Running and managing Macs");
     expect(matches[0].answers.length).toBeGreaterThanOrEqual(1);
+    expect(allText).toContain("What is UnClassic");
+    expect(allText).toContain("Control+Click");
   });
 });
 

@@ -331,6 +331,9 @@ pub struct VmProfile {
     /// smaller; the Console reads the image itself, so this is a record, not the source of truth).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_disk_bytes: Option<u64>,
+    // Old manifests, imports and duplicates never inherit another Mac's runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclassic: Option<crate::unclassic_mac::Installation>,
     /// Bundle-local file name for the built-in or user-supplied host-timed startup sound.
     ///
     /// This deliberately is not a SheepShaver preference: NewSheep direct-boots Mac OS ROM and
@@ -492,6 +495,9 @@ pub struct CreateVmRequest {
     /// `NATIVE_SYSTEM_DISK_GIB_CHOICES` are accepted. Ignored for imports and legacy topologies.
     #[serde(default)]
     pub system_disk_gib: Option<u32>,
+    // The Setup Assistant selects this only after probing its offline kit.
+    #[serde(default)]
+    pub install_unclassic: bool,
     /// "Remember PRAM settings" for this NEW Mac (#2681). None (absent) means the product
     /// default: on when the Mac is eligible, off otherwise. Some(true) requires eligibility
     /// and refuses with the reason; Some(false) is an explicit opt-out.
@@ -2746,6 +2752,9 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         !req.rom_override.is_empty(),
         req.media_rom.as_ref().map(|rom| rom.family.as_str()),
     );
+    if req.install_unclassic && (unavailable.is_some() || req.target_disk_mode != "create" || req.os_target != "macos922") {
+        return Err("UnClassic requires a fresh Mac OS 9.2.2 installation with its original ROM.".into());
+    }
     let wants_native_nvram = match (req.native_nvram, unavailable) {
         (Some(true), Some(reason)) => {
             return Err(format!("Remember PRAM settings is unavailable for this Mac: {reason}"))
@@ -2757,11 +2766,12 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
     let mut vms = load_manifest();
     let id = make_vm_id(&req.name);
 
-    let vm_dir = vm_library_dir().join(&id);
-    if vm_dir.exists() {
-        return Err("Could not allocate a unique VM bundle; try creating it again".to_string());
-    }
-    fs::create_dir_all(&vm_dir).map_err(|e| format!("Failed to create VM directory: {}", e))?;
+    let library = vm_library_dir();
+    let vm_dir = library.join(&id);
+    // Creation can run on a worker thread. Only an exclusive mkdir
+    // establishes that this attempt owns the new bundle for rollback.
+    fs::create_dir_all(&library).map_err(|e| format!("Failed to create VM library: {e}"))?;
+    fs::create_dir(&vm_dir).map_err(|e| format!("Could not allocate a unique VM bundle: {e}"))?;
 
     let mut disk_paths = Vec::new();
     let mut installer_partition = None;
@@ -2980,7 +2990,23 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         None
     };
 
+    // Finish verification before publishing the Mac. A failed runtime
+    // install rolls back only this newly prepared bundle.
+    let cleanup = crate::nvram_ownership::PreparedPath::capture(&vm_dir);
+    let unclassic = if req.install_unclassic {
+        match crate::unclassic_mac::install() {
+            Ok(installation) if cleanup.as_ref().is_some_and(|w| w.unchanged()) => Some(installation),
+            Ok(_) => return Err("The Mac folder changed during installation. Its files have been preserved.".into()),
+            Err(error) => {
+                if cleanup.as_ref().is_some_and(|w| w.unchanged()) {
+                    let _ = fs::remove_dir_all(&vm_dir);
+                }
+                return Err(error);
+            }
+        }
+    } else { None };
     let profile = VmProfile {
+        unclassic,
         id,
         name: req.name.clone(),
         rom_path: req.rom_path.clone(),
@@ -3047,7 +3073,6 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
     };
 
     vms.push(profile.clone());
-    let cleanup = crate::nvram_ownership::PreparedPath::capture(&vm_dir);
     if let Err(error) = save_manifest_checked(&vms) {
         if !error.preserve_preparation() && cleanup.as_ref().is_some_and(|w| w.unchanged()) { let _ = fs::remove_dir_all(&vm_dir); }
         return Err(error.into());
@@ -3277,6 +3302,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         newworld_boot_detail: None,
         system_disk_import: None,
         system_disk_format: None,
+        unclassic: None,
         system_disk_bytes: None,
         startup_sound: None,
         startup_sound_name: None,
@@ -4213,6 +4239,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         newworld_boot_detail: source.newworld_boot_detail,
         system_disk_import: source.system_disk_import,
         system_disk_format: source.system_disk_format,
+        unclassic: None,
         system_disk_bytes: source.system_disk_bytes,
         startup_sound: source.startup_sound,
         startup_sound_name: source.startup_sound_name,
@@ -4297,7 +4324,10 @@ fn copy_dir_recursive_inner(
                     | "nvram-state"
                     // #2871: the pre-New-Classic snapshot belongs to the source Mac only.
                     | crate::newclassic_snapshot::SNAPSHOT_FILE
-                    | crate::newclassic_snapshot::STAGING_FILE)
+                    | crate::newclassic_snapshot::STAGING_FILE
+                    // UnClassic runtime sockets/logs and per-VM apps disk belong to the source Mac only.
+                    | "unclassic"
+                    | "unclassic-apps.dsk")
             )
         {
             continue;
@@ -6002,6 +6032,7 @@ mod tests {
             target_disk_path: String::new(),
             storage_topology: String::new(),
             confirmed_full_copy: false,
+            install_unclassic: false,
             system_disk_gib: None,
             native_nvram: None,
             sheepssl: None,
@@ -6223,7 +6254,8 @@ mod tests {
             newworld_boot_detail: None,
             system_disk_import: None,
             system_disk_format: None,
-        system_disk_bytes: None,
+            unclassic: None,
+            system_disk_bytes: None,
             startup_sound: None,
             startup_sound_name: None,
             writable_volumes: Vec::new(),
@@ -10151,7 +10183,7 @@ mod tests {
 
 
     fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::RunningVm {
-        crate::RunningVm { child, guest_services:None, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
+        crate::RunningVm { child, _companion: None, unclassic_disk_attached: false, guest_services:None, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
             run_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             rpc:None, rpc_borrowed:false, managed_by_sheep:false, rom_selection:None,
             _storage_lock:lease, env_vars:None, resolved_machine_type:None,
@@ -10256,6 +10288,16 @@ mod tests {
             fs::write(original_dir.join("last_run.log"), "prior run").unwrap();
             fs::write(original_dir.join("rpc_socket"), "/tmp/stale.sock").unwrap();
             fs::write(original_dir.join(".storage.lock"), "").unwrap();
+            let uc_dir = original_dir.join("unclassic");
+            fs::create_dir_all(&uc_dir).unwrap();
+            fs::write(uc_dir.join("uc-supervisor.log"), "stale").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let fifo = std::ffi::CString::new(uc_dir.join("uc3").as_os_str().as_bytes()).unwrap();
+                assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            }
+            fs::write(original_dir.join("unclassic-apps.dsk"), "apps-disk").unwrap();
 
             let copy = duplicate_profile(&original.id, "Copy of Test").unwrap();
 
@@ -10289,6 +10331,8 @@ mod tests {
             assert!(fs::symlink_metadata(copy_dir.join("logs")).is_err());
             assert!(fs::symlink_metadata(copy_dir.join("rpc_socket")).is_err());
             assert!(fs::symlink_metadata(copy_dir.join(".storage.lock")).is_err());
+            assert!(fs::symlink_metadata(copy_dir.join("unclassic")).is_err());
+            assert!(fs::symlink_metadata(copy_dir.join("unclassic-apps.dsk")).is_err());
             let copy_prefs = crate::prefs::load_prefs(&copy_prefs_path).unwrap();
             assert_eq!(copy_prefs.get("vncserver"), None);
             assert_eq!(copy_prefs.get("vncport"), None);

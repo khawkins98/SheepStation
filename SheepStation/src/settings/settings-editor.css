@@ -76,10 +76,11 @@ body .configuration-window .settings-editor-content .form-group > p { margin: 0;
 .settings-editor-value .managed-badge { font-size: 10px; font-weight: 500; text-transform: none; letter-spacing: 0; }
 .settings-editor-link-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
 .settings-editor-link-row + .settings-editor-link-row { margin-top: 8px; }
-.settings-editor-link-row > div { flex: 1; min-width: 0; }
+.settings-editor-link-row > div,
+.settings-editor-link-row > p { flex: 1; min-width: 0; }
 .settings-editor-link-row strong { font-size: 12px; font-weight: 500; }
 .settings-editor-link-row p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
-.settings-editor-link-row .btn { flex: 0 1 auto; max-width: 55%; min-height: 40px; white-space: normal; text-align: center; }
+.settings-editor-link-row .btn { flex: 0 0 auto; max-width: 55%; min-height: 40px; white-space: nowrap; text-align: center; }
 body .configuration-window .settings-editor-content .disclosure { margin: 10px 0 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 body .configuration-window .settings-editor-content .disclosure__summary { min-height: 40px; padding: 6px 0; font-size: 12px; font-weight: 500; }
 body .configuration-window .settings-editor-content .disclosure .expert-content { padding: 10px 0 0; }

@@ -311,6 +311,7 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	NSMenu *_workDiskMenu;
 	NSMenuItem *_sharedFolderParentItem;
 	NSMenu *_sharedFolderMenu;
+	NSMenuItem *_stageFolderMenuItem;
 	NSMenu *_windowMenu;
 	NSInteger _windowStaticCount;
 
@@ -639,7 +640,8 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	[devicesMenu addItem:_sharedFolderParentItem];
 
 	[devicesMenu addItem:[NSMenuItem separatorItem]];
-	[devicesMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES]];
+	_stageFolderMenuItem = [[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES] retain];
+	[devicesMenu addItem:_stageFolderMenuItem];
 	[devicesBarItem setSubmenu:devicesMenu];
 	[bar addItem:devicesBarItem];
 
@@ -823,6 +825,7 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	[_workDiskMenu release]; _workDiskMenu = nil;
 	[_sharedFolderParentItem release]; _sharedFolderParentItem = nil;
 	[_sharedFolderMenu release]; _sharedFolderMenu = nil;
+	[_stageFolderMenuItem release]; _stageFolderMenuItem = nil;
 	[_windowMenu release]; _windowMenu = nil;
 	[_mainMenu release]; _mainMenu = nil;
 
@@ -1063,6 +1066,10 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	NSString *workDiskReason = [ssJsonString(dict, @"work_disk_reason") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	NSString *sharedFolderReason = [ssJsonString(dict, @"shared_folder_reason") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 	BOOL canUseOptical = ssJsonBool(dict, @"can_use_optical", YES);
+	// Insert Folder stages a folder onto the optical drive (ATA device 1), so disable it whenever
+	// optical insertion is refused (including while UnClassic occupies device 1).
+	BOOL canInsertFolder = ([opticalReason length] == 0) && canUseOptical;
+	[_stageFolderMenuItem setEnabled:canInsertFolder];
 	BOOL hasDisc = ssJsonBool(dict, @"has_disc", NO);
 	NSString *opticalLabel = ssJsonString(dict, @"optical_label");
 	BOOL canUseWritable = ssJsonBool(dict, @"can_use_writable_volumes", YES);
@@ -1152,7 +1159,7 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		}
 		[nextMenu addItem:[self makeActionItem:@"Open Shared Folder Settings…" actionId:@"devices.sharedfolder.open" enabled:YES]];
 		[nextMenu addItem:[NSMenuItem separatorItem]];
-		[nextMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:YES]];
+		[nextMenu addItem:[self makeActionItem:@"Insert Folder…" actionId:@"devices.stage" enabled:canInsertFolder]];
 
 		// Initial seeding precedes toolbar creation. Later syncs replace every
 		// installed Devices item before releasing our ownership of the old menu.

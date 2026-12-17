@@ -296,6 +296,7 @@ mod tests {
             target_disk_path: String::new(),
             storage_topology: String::new(),
             confirmed_full_copy: false,
+            install_unclassic: false,
             system_disk_gib: None,
             native_nvram: None,
             sheepssl: None,

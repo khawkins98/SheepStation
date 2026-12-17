@@ -24,6 +24,7 @@ pub struct Status {
     pub depot: bool,
     pub updates: bool,
     pub runtime: bool,
+    pub unclassic_disk_attached: bool,
     pub private_updates: bool,
 }
 fn private(path: &Path, directory: bool) -> io::Result<()> {
@@ -166,6 +167,7 @@ impl Session {
             depot: false,
             updates: false,
             runtime: false,
+            unclassic_disk_attached: false,
             private_updates: update_cache::configured(),
             ready: self.ready,
             mode: mode.into(),

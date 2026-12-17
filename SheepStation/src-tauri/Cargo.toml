@@ -31,6 +31,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAp
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 
 [features]
+unclassic-dev = []
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 ui-test = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]

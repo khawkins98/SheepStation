@@ -4,6 +4,8 @@ import type { VmProfile } from "../shared/ipc-types.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
 import { NEW_WORLD_RAM_MB, isRestrictedRamMb } from "./ram-policy.ts";
 
+export const MIN_UNCLASSIC_RAM_MB = 128;
+
 export function restrictedRamUnavailableReason(vm: VmProfile): string | null {
   if (vm.storage_topology !== "native-separate-v1" || vm.newworld_boot_role !== "installed" || !vm.system_disk
       || (vm.os_target && vm.os_target !== "macos922")) {
@@ -25,6 +27,9 @@ export function ramSizeUnavailableReason(vm: VmProfile, sizeMb: number): string 
   if (base) return base;
   if (sizeMb === 64 && vm.guest_virtual_memory === true) {
     return "64 MB does not support Virtual Memory. Set Virtual Memory to Follow Mac OS or Off, or choose 128, 256 or 512 MB.";
+  }
+  if (sizeMb < MIN_UNCLASSIC_RAM_MB && vm.unclassic?.enabled) {
+    return "64 MB is not enough memory for UnClassic. Turn off UnClassic, or choose 128, 256 or 512 MB.";
   }
   return null;
 }
@@ -49,8 +54,10 @@ export function renderRamHelp(vm: VmProfile): string {
   if (vm.machine_target !== "newworld") return "";
   const base = restrictedRamUnavailableReason(vm);
   const text = base
-    || (vm.guest_virtual_memory === true
-      ? "With Virtual Memory set to On, Coherent Memory supports 128, 256 or 512 MB. 64 MB does not support Virtual Memory."
-      : "256 MB is the default. 128, 256 and 512 MB support Virtual Memory on Coherent Memory; at 64 MB Mac OS runs without Virtual Memory.");
+    || (vm.unclassic?.enabled
+      ? "UnClassic requires 128, 256 or 512 MB. Turn off UnClassic to run with 64 MB."
+      : vm.guest_virtual_memory === true
+        ? "With Virtual Memory set to On, Coherent Memory supports 128, 256 or 512 MB. 64 MB does not support Virtual Memory."
+        : "256 MB is the default. 128, 256 and 512 MB support Virtual Memory on Coherent Memory; at 64 MB Mac OS runs without Virtual Memory.");
   return `<p class="ss-text-muted" id="ram-help">${escapeHtml(text)}</p>`;
 }

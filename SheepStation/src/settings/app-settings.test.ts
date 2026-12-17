@@ -22,6 +22,7 @@ beforeAll(() => {
 
 function context(over: Partial<AppSettingsContext> = {}): AppSettingsContext {
   return {
+    unclassic: { status: null, pending: null, error: null },
     engine: { found: true, path: "/opt/homebrew/bin/SheepShaver", detail: "SheepShaver is ready." },
     library: { path: "/Users/x/Library/Application Support/SheepStation/VMs", exists: true },
     expertMode: false,
@@ -246,5 +247,103 @@ describe("cache sizes", () => {
     expect(formatCacheSize(1536)).toBe("1.5 KB");
     expect(formatCacheSize(5 * 1024 * 1024)).toBe("5.0 MB");
     expect(formatCacheSize(12_884_901_888)).toBe("12 GB");
+  });
+});
+
+describe("UnClassic Linux Runtime settings section", () => {
+  const baseStatus = {
+    available: false,
+    managedInstalled: false,
+    installerAvailable: true,
+    version: "0.2.0",
+    license: "GPL-2.0-or-later",
+    licenseUrl: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    sourceUrl: "https://github.com/khawkins98/SheepStation",
+    installerBytes: 512 * 1024 * 1024,
+    path: "/Users/demo/Library/Application Support/SheepStation/tools/unclassic",
+    backendKrunAvailable: false,
+  };
+
+  it("is invisible when null or unsupported", () => {
+    expect(renderAppSettings(context())).not.toMatch(/unclassic/i);
+    expect(renderAppSettings(context({
+      unclassic: {
+        status: {
+          available: false,
+          managedInstalled: false,
+          installerAvailable: false,
+          version: "",
+          license: "",
+          licenseUrl: "",
+          sourceUrl: "",
+          installerBytes: 0,
+          path: null,
+        },
+        pending: null,
+        error: null,
+      },
+    }))).not.toMatch(/unclassic/i);
+  });
+
+  it("offers Install Linux Runtime before Emulator engine with size and HTTPS GPL links", () => {
+    const html = renderAppSettings(context({
+      unclassic: { status: baseStatus, pending: null, error: null },
+    }));
+    expect(html).toContain("UnClassic Linux Runtime");
+    expect(html).toContain("Not installed");
+    expect(html).toContain("Install Linux Runtime");
+    expect(html).toContain('data-unclassic="install"');
+    expect(html).toContain("512 MB download");
+    expect(html).toContain("GPL-2.0-or-later License");
+    expect(html).toContain("Runtime Source");
+    expect(html.indexOf("UnClassic Linux Runtime")).toBeLessThan(html.indexOf("Emulator engine"));
+  });
+
+  it("shows pending state while installing", () => {
+    const html = renderAppSettings(context({
+      unclassic: { status: baseStatus, pending: "install", error: null },
+    }));
+    expect(html).toContain("Installing…");
+    expect(html).toContain("Installing Linux Runtime…");
+    expect(html).toMatch(/data-unclassic="install"\s+aria-disabled="true"/);
+  });
+
+  it("shows Installed badge, optional libkrun indicator, and Remove button when managed", () => {
+    const html = renderAppSettings(context({
+      unclassic: {
+        status: { ...baseStatus, available: true, managedInstalled: true, backendKrunAvailable: true },
+        pending: null,
+        error: null,
+      },
+    }));
+    expect(html).toContain("Installed");
+    expect(html).toContain("libkrun 3D backend staged");
+    expect(html).toContain("Remove Linux Runtime…");
+    expect(html).toContain('data-unclassic="remove"');
+    expect(html).not.toContain('data-unclassic="install"');
+  });
+
+  it("truncates long paths cleanly while preserving escaped full tooltip", () => {
+    const path = '/Users/demo/Library/Application Support/SheepStation/"Example"/tools/unclassic';
+    const html = renderAppSettings(context({
+      unclassic: { status: { ...baseStatus, path }, pending: null, error: null },
+    }));
+    expect(html).toContain('title="/Users/demo/Library/Application Support/SheepStation/&quot;Example&quot;/tools/unclassic"');
+    expect(html).toContain('>…/&quot;Example&quot;/tools/unclassic</span>');
+  });
+
+  it("drops unsafe non-https URLs and renders error callout with Check Again", () => {
+    const html = renderAppSettings(context({
+      unclassic: {
+        status: { ...baseStatus, licenseUrl: "javascript:alert(1)", sourceUrl: "http://insecure.example" },
+        pending: null,
+        error: "Download <failed>",
+      },
+    }));
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("http://insecure.example");
+    expect(html).toContain("Download &lt;failed&gt;");
+    expect(html).toContain('data-unclassic="status"');
+    expect(html).toContain("Check Again");
   });
 });

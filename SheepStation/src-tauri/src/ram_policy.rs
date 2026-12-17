@@ -59,6 +59,11 @@ pub fn size_unavailable_reason(
         // there (VM declined), so neither can start Virtual Memory at 64 MB.
         return Some("64 MB does not support Virtual Memory. Set Virtual Memory to Follow Mac OS or Off, or choose 128, 256 or 512 MB.");
     }
+    if bytes < i64::from(crate::unclassic_mac::MIN_UNCLASSIC_RAM_MB) * MIB
+        && profile.unclassic.as_ref().is_some_and(|u| u.enabled)
+    {
+        return Some("64 MB is not enough memory for UnClassic. Turn off UnClassic, or choose 128, 256 or 512 MB.");
+    }
     None
 }
 
@@ -294,5 +299,14 @@ mod tests {
                 "legacy routed migrated to coherent ram={ram}"
             );
         }
+    }
+    #[test]
+    fn unclassic_requires_at_least_128_mb_ram() {
+        let mut p = profile();
+        p.unclassic = crate::unclassic_mac::Installation::test_stub(true);
+        assert!(validate(&p, 64 * MIB, Some("v02.28")).is_err());
+        assert!(validate(&p, 128 * MIB, Some("v02.28")).is_ok());
+        p.unclassic = crate::unclassic_mac::Installation::test_stub(false);
+        assert!(validate(&p, 64 * MIB, Some("v02.28")).is_ok());
     }
 }

@@ -12392,6 +12392,60 @@ records:
     added: "2026-09-12"
     superseded_by: null
     receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
+  - name: "NS_UC3_TRACE_STATS"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:traceStatsEnabled"
+    purpose: "Enables per-frame FE67 v3 trap/byte snapshot logging and guest VM span/write receipts on stderr for UnClassic sessions."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[UC3-STATS-SNAP]"
+    output_marker_source_file: null
+    lane_visibility: "Diagnostic and benchmark runs with FE67 v3 UnClassic sessions."
+    blind_to: "Does not measure guest compositor redraw cost or host VNC transport latency."
+    issue: null
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "[UC3-STATS-SNAP], [UC3-VM-SPAN], and [UC3-VM-WRITE] lines on stderr when enabled."
+  - name: "NS_UNCLASSIC_DIR"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
+    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set; also read by `video_sdl3.cpp`)."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Managed SheepStation launches for UnClassic Macs and developer pair runs. Missing socket file fails closed cleanly without disturbing Mac boot."
+    blind_to: "A configured directory alone cannot establish a running Linux VM or connected application."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
+  - name: "NS_UNCLASSIC_PAIR"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
+    purpose: "Fallback pair runtime directory for FE67 v3 (`uc3`) and companion Unix sockets in developer launcher runs (used when `NS_UNCLASSIC_DIR` is unset)."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Developer launches only. Ignored when `NS_UNCLASSIC_DIR` is set; setting `NS_UNCLASSIC_SOCKET` refuses the connection."
+    blind_to: "A configured path alone cannot establish a connected application or a rendered frame."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
+  - name: "NS_UNCLASSIC_SOCKET"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
+    purpose: "Disable/refusal sentinel for legacy single-socket v1 launches; setting any value refuses `NS_UNCLASSIC_DIR`/`NS_UNCLASSIC_PAIR` bridge connections (`openUc3Socket` returns `-1`, `handleOpen` returns `0`)."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Developer negative-control / disable override only."
+    blind_to: "Cannot re-enable retired v1 single-socket mode."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
   - name: "NS_QEMU_VM_EXECUTION_MAP"
     source_anchor: "SheepShaver/tools/qemu-gestalt-observer-plugin.c:vmmap_configure"
     purpose: "[#1416](https://github.com/khawkins98/NewSheep/issues/1416) oracle binding for bounded time-bin observation."

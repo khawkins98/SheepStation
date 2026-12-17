@@ -322,6 +322,16 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ss-accent-soli
 .app-settings-shell .file-input { flex-wrap: wrap; }
 .app-settings-shell .file-input .file-path { flex-basis: 250px; }
 .app-settings-shell .form-group > div[style] { flex-wrap: wrap; }
+.app-settings-shell .unclassic {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.app-settings-shell .unclassic > * { min-width: 0; margin: 0; }
+.app-settings-shell .unclassic .overview-section__heading { flex-wrap: nowrap; }
+.app-settings-shell .unclassic .overview-section__heading p { display: block; }
+.app-settings-shell .unclassic .file-path { white-space: normal; }
+.app-settings-shell .unclassic [aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 
 /* Menus scroll within their owning window. A compact chooser must not make
    the bottom actions unreachable simply because its menu is taller than it. */
@@ -393,3 +403,27 @@ body .help-search__clear { position: absolute; right: 4px; top: 4px; min-height:
 @media (prefers-reduced-motion: reduce) {
   .assistant-method, .disclosure > summary::before, .context-menu__item { transition: none; }
 }
+
+.assistant-unclassic-guide summary {
+  color: var(--ss-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.assistant-unclassic-guide p { margin-block: 0.6em; }
+.assistant-unclassic {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0;
+  padding: 14px;
+  border-radius: 9px;
+  background: var(--ss-surface);
+  box-shadow: inset 0 0 0 1px var(--ss-border);
+  cursor: pointer;
+}
+.assistant-unclassic:has(:checked) {
+  background: var(--ss-accent-dim);
+  box-shadow: inset 0 0 0 2px var(--ss-accent-solid);
+}
+.assistant-unclassic:has(:disabled) { cursor: default; }

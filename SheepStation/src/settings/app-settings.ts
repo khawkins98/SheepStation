@@ -12,6 +12,7 @@
  *
  * See the IA spec, section 3.1.
  */
+import { renderUnclassic, type UnclassicView } from "./unclassic.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { engineWarning, QUARANTINE_EXPLANATION } from "../shared/engine-warning.ts";
 
@@ -39,6 +40,7 @@ export interface StagedCacheStatus {
 }
 
 export interface AppSettingsContext {
+  unclassic: UnclassicView;
   engine: EmulatorEngineStatus | null;
   /** Null until the first read answers. */
   library: { path: string; exists: boolean } | null;
@@ -74,6 +76,7 @@ export function renderAppSettings(context: AppSettingsContext): string {
       </header>
       <div class="settings-body app-settings-body">
         <main class="settings-content">
+          ${renderUnclassic(context.unclassic)}
           ${renderEngineGroup(context)}
           ${renderExpertGroup(context)}
           ${renderLibraryGroup(context)}

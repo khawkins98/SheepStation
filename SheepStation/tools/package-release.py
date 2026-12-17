@@ -81,6 +81,7 @@ HELPER_ICON_SOURCE = TAURI_DIR / "icons" / "icon.icns"
 HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "SheepShaver.entitlements"
 OUTER_ENTITLEMENTS = TAURI_DIR / "SheepStation.entitlements"
 JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
+HYPERVISOR_ENTITLEMENT_KEY = "com.apple.security.hypervisor"
 DISALLOWED_JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-unsigned-executable-memory"
 AUDIO_INPUT_ENTITLEMENT_KEY = "com.apple.security.device.audio-input"
 CAMERA_ENTITLEMENT_KEY = "com.apple.security.device.camera"
@@ -2006,6 +2007,8 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
                     problems.append(f"{target.relative_to(app)} lacks {req_key}")
             if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
                 problems.append(f"{target.relative_to(app)} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
+                problems.append(f"{target.relative_to(app)} must not carry {HYPERVISOR_ENTITLEMENT_KEY}")
     outer_targets: list[Path] = [app]
     outer_bin = contents / "MacOS" / "SheepStation"
     if outer_bin.exists():
@@ -2020,6 +2023,8 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
                 problems.append(f"{label} must not carry {JIT_ENTITLEMENT_KEY}")
             if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
                 problems.append(f"{label} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
+                problems.append(f"{label} must not carry {HYPERVISOR_ENTITLEMENT_KEY}")
             for req_key in MEDIA_ENTITLEMENT_KEYS:
                 if not bool(ents.get(req_key, False)):
                     problems.append(f"{label} lacks {req_key}")
@@ -2036,7 +2041,12 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
             problems.append(err)
         else:
             label = str(target.relative_to(app))
-            for forbidden in (JIT_ENTITLEMENT_KEY, DISALLOWED_JIT_ENTITLEMENT_KEY, *MEDIA_ENTITLEMENT_KEYS):
+            for forbidden in (
+                JIT_ENTITLEMENT_KEY,
+                DISALLOWED_JIT_ENTITLEMENT_KEY,
+                HYPERVISOR_ENTITLEMENT_KEY,
+                *MEDIA_ENTITLEMENT_KEYS,
+            ):
                 if bool(ents.get(forbidden, False)):
                     problems.append(f"{label} must not carry {forbidden}")
     return problems
@@ -2046,7 +2056,7 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
                        entitlements: Path = HELPER_ENTITLEMENTS,
                        outer_entitlements: Path = OUTER_ENTITLEMENTS,
                        runner: Callable[[list[str]], str] = run) -> None:
-    """Notarization-safe bottom-up signing: JIT+media on helper, media-only on outer, zero --deep."""
+    """Notarization-safe bottom-up signing: JIT+media on helper, media-only on outer."""
     if not entitlements.is_file():
         raise PackagingError(f"helper entitlements file missing: {entitlements}")
     if not outer_entitlements.is_file():
@@ -2096,7 +2106,7 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     helper_app = contents / HELPER_BUNDLE_REL
     sign(helper_app, entitlements)
 
-    # 6. Outer SheepStation.app WITH media-only entitlements (no JIT).
+    # 6. Outer SheepStation.app WITH media-only entitlements (no JIT or hypervisor).
     sign(app, outer_entitlements)
 
 
@@ -2896,7 +2906,7 @@ def app_executable(app: Path) -> Path:
 def app_dependency_problems(app: Path,
                             metadata_loader: Callable[[], dict] = lambda: cargo_metadata(offline=True),
                             prod_loader: Callable[[], list] = pnpm_prod_tree) -> list[str]:
-    """Shipped crates/packages without a notice in `app`.
+    """Developer-only launch dependencies and shipped crates/packages without a notice in `app`.
 
     Three checks, in falling order of independence from the packaging step itself:
       1. every crate whose source path rustc embedded in the executable (panic locations) has a
@@ -2926,7 +2936,15 @@ def app_dependency_problems(app: Path,
 
     try:
         executable = app_executable(app)
-        witnessed = crates_in_binary(executable.read_bytes())
+        data = executable.read_bytes()
+        # A local feature build can share the release profile. Its controller
+        # depends on a build-host checkout and must never ship in the app.
+        if any(marker in data for marker in (
+            b"NS_UNCLASSIC_KIT", b"/unclassic/debian/provision.py",
+            b"/unclassic/supervisor/Cargo.toml",
+        )):
+            problems.append(f"Contents/MacOS/{executable.name} contains the Unclassic development bridge")
+        witnessed = crates_in_binary(data)
     except (OSError, KeyError, ValueError) as error:
         problems.append(f"cannot read the app executable to check its crates: {error}")
     else:

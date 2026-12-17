@@ -1,10 +1,11 @@
 import { renderGuestServices } from "./guest-services.ts";
-import { renderRamOptions, renderRamHelp } from "./ram-choice.ts";
+import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-choice.ts";
 /** Focused editors for the item/value settings list, using the existing save actions. */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
 import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
+import { refusalText } from "../shared/refusals.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
 import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
@@ -12,6 +13,7 @@ import { currentSystemArchitecture } from "./system-architecture.ts";
 import { renderMachineTypeControl } from "./machine-type.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
+import { renderUnclassic } from "./unclassic.ts";
 
 function parseExtfsRootSpec(spec: string): { label: string; path: string; readOnly: boolean } | null {
   let rest = spec.trim();
@@ -34,6 +36,93 @@ export function renderHardwarePage(vm: VmProfile, running: boolean, page: string
   return `<div class="settings-editor-content">${renderHardwarePageContent(vm, running, page, context)}</div>`;
 }
 
+function isUnclassicEligible(vm: VmProfile): boolean {
+  return vm.machine_target === "newworld"
+    && vm.storage_topology === "native-separate-v1"
+    && vm.os_target === "macos922"
+    && vm.newworld_boot_role === "installed"
+    && currentSystemArchitecture(vm) !== "newclassic";
+}
+
+function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsRenderContext): string {
+  const locked = running ? "disabled" : "";
+  const eligible = isUnclassicEligible(vm);
+  const tooLittleRam = vm.ram_mb < MIN_UNCLASSIC_RAM_MB;
+  const enabled = Boolean(vm.unclassic?.enabled);
+  const runtimeAvailable = context.unclassicView?.status
+    ? context.unclassicView.status.available
+    : context.unclassicRuntimeAvailable;
+  const runtimeSection = context.unclassicView ? renderUnclassic(context.unclassicView) : "";
+
+  let perMacControl = "";
+  if (enabled) {
+    const helpText = running
+      ? "Shut down this Mac to change UnClassic."
+      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. The UnClassic volume uses the second disk slot when no CD or removable disk is attached.";
+    const warnings: string[] = [];
+    if (!eligible) {
+      warnings.push(`<div class="setup-callout" role="status" style="margin-top: 10px;">UnClassic is turned on, but this Mac is no longer eligible (requires an installed Mac OS 9.2.2 New World Mac with Coherent Memory). Turn off UnClassic or restore eligibility.</div>`);
+    }
+    if (tooLittleRam) {
+      warnings.push(`<div class="settings-editor-link-row" style="margin-top: 10px;">
+          <p class="ss-text-muted" style="margin: 0;">This Mac has ${vm.ram_mb} MB of Mac Memory, below the ${MIN_UNCLASSIC_RAM_MB} MB minimum for UnClassic. Raise Mac Memory so Linux apps have enough room to open.</p>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="memory">Mac Memory…</button>
+        </div>`);
+    }
+    if (runtimeAvailable === false) {
+      warnings.push(`<div class="setup-callout" role="status" style="margin-top: 10px;">The UnClassic Linux Runtime is not installed. Install it below, or turn off UnClassic to start this Mac without Linux apps.</div>`);
+    }
+    if (vm.exchange_disk) {
+      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">A removable disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the removable disk to mount the UnClassic volume again.</div>`);
+    } else if (vm.runtime_optical_media) {
+      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">
+          <div class="settings-editor-link-row">
+            <p style="margin: 0;">CD/DVD image “${escapeHtml(context.discLabelFor(vm.runtime_optical_media))}” currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Eject the disc to mount the UnClassic volume again.</p>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="optical">CD/DVD…</button>
+          </div>
+        </div>`);
+    }
+    perMacControl = `<div class="unclassic-mac-card">
+        <label class="unclassic-toggle-row" for="setting-unclassic">
+          <span class="unclassic-toggle-copy">
+            <strong>Enable UnClassic on this Mac</strong>
+            <span class="ss-text-muted" id="unclassic-help">${helpText}</span>
+          </span>
+          <input type="checkbox" class="unclassic-switch" id="setting-unclassic" role="switch" aria-describedby="unclassic-help" checked ${locked} />
+        </label>
+        ${warnings.join("")}
+      </div>`;
+  } else if (!eligible) {
+    perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">UnClassic requires an installed Mac OS 9.2.2 New World Mac with Coherent Memory.</p></div>`;
+  } else if (tooLittleRam) {
+    perMacControl = `<div class="unclassic-mac-card">
+        <div class="settings-editor-link-row">
+          <p class="ss-text-muted" style="margin: 0;">UnClassic requires at least ${MIN_UNCLASSIC_RAM_MB} MB of Mac Memory (this Mac has ${vm.ram_mb} MB). Increase Mac Memory to ${MIN_UNCLASSIC_RAM_MB} MB or more before turning UnClassic on.</p>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="memory">Mac Memory…</button>
+        </div>
+      </div>`;
+  } else if (runtimeAvailable === false) {
+    perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">Install the optional UnClassic Linux Runtime below to enable Debian 13 apps on this Mac.</p></div>`;
+  } else if (runtimeAvailable === true) {
+    const helpText = running
+      ? "Shut down this Mac to change UnClassic."
+      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. The UnClassic volume uses the second disk slot when no CD or removable disk is attached.";
+    perMacControl = `<div class="unclassic-mac-card">
+        <label class="unclassic-toggle-row" for="setting-unclassic">
+          <span class="unclassic-toggle-copy">
+            <strong>Enable UnClassic on this Mac</strong>
+            <span class="ss-text-muted" id="unclassic-help">${helpText}</span>
+          </span>
+          <input type="checkbox" class="unclassic-switch" id="setting-unclassic" role="switch" aria-describedby="unclassic-help" ${locked} />
+        </label>
+      </div>`;
+  } else {
+    perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">Checking UnClassic Linux Runtime status…</p></div>`;
+  }
+
+  return `<div class="unclassic-page">${perMacControl}${runtimeSection}</div>`;
+}
+
 function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
   const locked = running ? "disabled" : "";
   const shutdown = running ? '<p class="configuration-lock-note">Shut down this Mac to change these settings.</p>' : "";
@@ -46,6 +135,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
+    case "unclassic": return renderUnclassicPage(vm, running, context);
     case "memory": return `${running
       ? (vm.machine_target === "newworld"
         ? '<p class="configuration-lock-note">Mac Memory changes take effect on next restart. Shut down this Mac to change Virtual Memory.</p>'
@@ -84,19 +174,34 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       ? renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "work" })
       : renderWritableVolumesGroup(vm, running, context);
     case "storage": return renderSettingsSectionContent(vm, running, "storage", { ...context, storageScope: "recovery" });
-    case "optical": return `
+    case "optical": {
+      const unclassicHoldsSlot = Boolean(running && context.unclassicDiskAttached);
+      const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+      const discLabel = vm.runtime_optical_media
+        ? context.discLabelFor(vm.runtime_optical_media)
+        : unclassicHoldsSlot
+          ? "In use by UnClassic volume"
+          : "No disc inserted";
+      const opticalNote = vm.exchange_disk
+        ? "Disconnect the removable disk before inserting a disc."
+        : unclassicHoldsSlot
+          ? refusalText("opticalUnclassicDiskHolds").consequence
+          : "While running, eject the disc inside Mac OS before releasing it here.";
+      return `
       <p>Insert or release a read-only CD image.</p>
-      <div class="form-group"><span class="form-label">CD/DVD image</span><span class="file-path">${escapeHtml(vm.runtime_optical_media ? context.discLabelFor(vm.runtime_optical_media) : "No disc inserted")}</span></div>
+      <div class="form-group"><span class="form-label">CD/DVD image</span><span class="file-path">${escapeHtml(discLabel)}</span></div>
       ${vm.storage_topology === "native-separate-v1" && newWorldInstallPhase(vm) === "installed" ? `
         <div class="hardware-page-actions">
-          <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Insert Disc…</button>
-          <button class="btn btn-secondary" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Software Library…</button>
+          <button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Insert Disc…</button>
+          <button class="btn btn-secondary" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Software Library…</button>
           <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
         </div>
-        <p class="ss-text-muted">${vm.exchange_disk ? "Disconnect the removable disk before inserting a disc." : "While running, eject the disc inside Mac OS before releasing it here."}</p>` : `
+        <p class="ss-text-muted"${unclassicHoldsSlot && !vm.exchange_disk ? ' role="status" data-unclassic-slot-notice' : ""}>${escapeHtml(opticalNote)}</p>
+        ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>While a disc is inserted, it uses the second disk slot instead of the UnClassic volume. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
+    }
     case "guest-services": return renderGuestServices(context.diskService, running);
     case "shared-folder": {
       const primary = getPref("extfs");
@@ -145,10 +250,23 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
 }
 
 /** Configured values only. These are not activity or connectivity measurements. */
+export function unclassicSummary(vm: VmProfile, unclassicRuntimeAvailable?: boolean | null): string {
+  const enabled = Boolean(vm.unclassic?.enabled);
+  if (!isUnclassicEligible(vm) && !enabled) return "Unavailable";
+  if (vm.ram_mb < MIN_UNCLASSIC_RAM_MB && !enabled) return `Needs ${MIN_UNCLASSIC_RAM_MB} MB`;
+  if (unclassicRuntimeAvailable === false && !enabled) return "Not installed";
+  if (enabled) {
+    return vm.exchange_disk || vm.runtime_optical_media ? "On · Slot in use" : "On";
+  }
+  return "Off";
+}
+
 export function hardwareSummary(
   vm: VmProfile,
   page: string,
   discLabelFor: (path: string) => string = fileName,
+  unclassicRuntimeAvailable?: boolean | null,
+  unclassicDiskAttached = false,
 ): string {
   switch (page) {
     case "general": return vm.name;
@@ -164,7 +282,7 @@ export function hardwareSummary(
     }
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
-    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc";
+    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : unclassicDiskAttached ? "In use by UnClassic" : "No disc";
     case "shared-folder": {
       const folder = getPref("extfs");
       const hasPrimary = Boolean(folder && folder !== "false");
@@ -183,6 +301,7 @@ export function hardwareSummary(
     case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";
     case "pram": { const state = nativeNvramSettingState(vm); return state.kind === "unavailable" ? "Unavailable" : state.kind === "on" ? "Remembered" : "Off"; }
+    case "unclassic": return unclassicSummary(vm, unclassicRuntimeAvailable);
     case "advanced": return currentSystemArchitecture(vm) === "newclassic" ? "New Classic" : "";
     default: return "";
   }

@@ -53,7 +53,7 @@ describe("read-only Rust manifest format contract", () => {
     // `nativeNvram` is the spec's Remember PRAM settings choice (#2681), read from the
     // golden runner's environment just before Create.
     const assertCreated = new Function("readManifest", "library", "expect", "path", "fs", "iso", "guest",
-      "nativeNvram", code);
+      "nativeNvram", "apps", code);
     const guest = { id: "922", release: "922", family: "newworld-922", romMd5: "rom-md5" };
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wizard-manifest-"));
     try {
@@ -75,6 +75,12 @@ describe("read-only Rust manifest format contract", () => {
         incarnations: { [id]: "b".repeat(32) } }]) {
         fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));
         assertCreated(readManifest, root, expect, path, fs, iso, guest, "on");
+        expect(() => assertCreated(readManifest, root, expect, path, fs, iso, guest, "on", "on")).toThrow();
+        profile.unclassic = { enabled: true, token: "d".repeat(32) };
+        fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));
+        assertCreated(readManifest, root, expect, path, fs, iso, guest, "on", "on");
+        expect(() => assertCreated(readManifest, root, expect, path, fs, iso, guest, "on", "off")).toThrow();
+        delete profile.unclassic;
         // Ensure preserving the assertions matters: a wrong topology must fail.
         profile.storage_topology = "wrong";
         fs.writeFileSync(path.join(root, "vms.json"), JSON.stringify(value));

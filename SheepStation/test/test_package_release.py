@@ -855,6 +855,13 @@ class AppDependencyNotices(unittest.TestCase):
         (licences / pr.DEP_MANIFEST).write_text(json.dumps(manifest))
         self.assertEqual(verify(), [])
 
+        gui = app / "Contents" / "MacOS" / "SheepStation"
+        for marker in (b"NS_UNCLASSIC_KIT", b"/unclassic/debian/provision.py",
+                       b"/unclassic/supervisor/Cargo.toml"):
+            gui.write_bytes(binary + marker)
+            self.assertEqual(verify(), ["Contents/MacOS/SheepStation contains the Unclassic development bridge"])
+        gui.write_bytes(binary)
+
         # A crate the binary carries but the notices do not.
         (app / "Contents" / "MacOS" / "SheepStation").write_bytes(
             binary + b"/registry/src/index.crates.io-1/objc2-app-kit-0.3.2/src/x.rs")
@@ -2225,6 +2232,13 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         missing_helper[f"Contents/{pr.HELPER_BINARY_REL}"] = empty_xml
         problems = pr.entitlement_problems(app, runner=make_runner(missing_helper))
         self.assertTrue(any("lacks" in p for p in problems), problems)
+
+        # Hypervisor entitlement must never appear on the outer app or SheepShaver helper.
+        hv_xml = plistlib.dumps({pr.HYPERVISOR_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
+        bad_hv_outer = dict(ok_map, **{"Contents/MacOS/SheepStation": hv_xml})
+        self.assertTrue(
+            any("hypervisor" in p for p in pr.entitlement_problems(app, runner=make_runner(bad_hv_outer)))
+        )
 
 
 class Gplv2LicenceGuard(unittest.TestCase):
