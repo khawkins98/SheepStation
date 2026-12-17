@@ -8,6 +8,7 @@ The source is never opened writable.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import os
@@ -58,6 +59,28 @@ class DriverRefresh:
 
 class MediaError(ValueError):
     """The input is not usable media, or the requested output is unsafe."""
+
+
+class MediaReadError(MediaError):
+    """A media candidate exists or was requested, but host OS permissions/I/O blocked reading it."""
+
+
+@contextlib.contextmanager
+def _open_media_rb(source: Path):
+    """Open `source` read-only, mapping host OSError (e.g. macOS TCC EPERM) to MediaReadError."""
+    try:
+        with source.open("rb") as fp:
+            yield fp
+    except OSError as exc:
+        raise MediaReadError(f"cannot read media '{source}': {exc}") from exc
+
+
+def _is_regular_file(source: Path) -> bool:
+    """Return `source.is_file()`, mapping OSError (e.g. EACCES on parent dir) to MediaReadError."""
+    try:
+        return source.is_file()
+    except OSError as exc:
+        raise MediaReadError(f"cannot read media '{source}': {exc}") from exc
 
 
 # Name the measured example. Some older drivers still boot unmodified.
@@ -174,13 +197,13 @@ def inspect(path: str | os.PathLike[str]) -> MediaInfo:
     try:
         size = source.stat().st_size
     except OSError as exc:
-        raise MediaError(f"cannot read media '{source}': {exc}") from exc
-    if not source.is_file():
+        raise MediaReadError(f"cannot read media '{source}': {exc}") from exc
+    if not _is_regular_file(source):
         raise MediaError(f"media is not a regular file: {source}")
     if size < 3 * BS:
         raise MediaError(f"media is too small ({size} bytes)")
 
-    with source.open("rb") as fp:
+    with _open_media_rb(source) as fp:
         first = _read_at(fp, 0, BS)
         bare = _hfs_metadata(fp, 0)
         if bare is not None:
@@ -313,7 +336,7 @@ def inspect(path: str | os.PathLike[str]) -> MediaInfo:
 
 def _generated_driver_location(source: Path) -> tuple[int, int, int, bytes]:
     """Return (map index, byte offset, loaded size, bytes) for a safe refresh candidate."""
-    with source.open("rb") as fp:
+    with _open_media_rb(source) as fp:
         header = fp.read(apm.SYNTH_HFS_START * BS)
     try:
         _count, parts = apm.parse(header)
@@ -369,10 +392,14 @@ def generated_driver_identity(source: str | os.PathLike[str]) -> tuple[str, str 
       checksum-valid keeps its provenance marker and is ``unknown-generated``.
     """
     source_path = Path(source).expanduser().resolve()
-    if not source_path.is_file():
+    if not _is_regular_file(source_path):
         raise MediaError(f"cannot read media '{source_path}'")
     try:
         _idx, _offset, _size, loaded = _generated_driver_location(source_path)
+    except MediaReadError:
+        # Permission/TCC/I/O failures must stay distinguishable from non-APM or
+        # third-party media so callers do not silently treat unreadable disks as healthy.
+        raise
     except MediaError:
         return "unmanaged", None
     source_hash = hashlib.sha256(loaded).hexdigest()
@@ -389,7 +416,7 @@ def overlay_eligible(source: Path, stale_hash: str) -> bool:
     """
     if stale_hash in ata_driver.COPY_ONLY_IDENTITIES:
         return False
-    with source.open("rb") as fp:
+    with _open_media_rb(source) as fp:
         prefix = fp.read(apm.SYNTH_HFS_START * BS)
         sectors, partial = divmod(os.fstat(fp.fileno()).st_size, BS)
     if partial or len(prefix) != apm.SYNTH_HFS_START * BS:
@@ -461,7 +488,7 @@ def _check_refresh_space(source: Path, driver_index: int, offset: int,
                          old_size: int, new_size: int) -> None:
     # Identification tolerates private metadata and incomplete maps so the
     # launcher can still flag a known driver. Writing needs proof of ownership.
-    with source.open("rb") as fp:
+    with _open_media_rb(source) as fp:
         prefix = fp.read(apm.SYNTH_HFS_START * BS)
         sectors, partial = divmod(os.fstat(fp.fileno()).st_size, BS)
     blocks, parts = apm.parse(prefix)
@@ -496,7 +523,7 @@ def refresh_generated_driver(source: str | os.PathLike[str],
     output_path = Path(output).expanduser().resolve()
     if source_path == output_path:
         raise MediaError("driver refresh output must differ from the source")
-    if not source_path.is_file():
+    if not _is_regular_file(source_path):
         raise MediaError(f"cannot read media '{source_path}'")
     # A distinct pathname can still name the source inode through a hard link.
     # Refuse it before --force opens/truncates the output, or the copy-only
