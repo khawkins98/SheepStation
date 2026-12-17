@@ -3,6 +3,7 @@
 The content checks run anywhere. The image build needs hfsutils and is skipped (reported as
 skipped, not passed) where hformat is missing, e.g. on a CI runner without the Brewfile.
 """
+import copy
 import hashlib
 import importlib.util
 import json
@@ -216,7 +217,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 9)
+        self.assertEqual(MANIFEST["disc_version"], 10)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -329,7 +330,7 @@ class Manifest(unittest.TestCase):
             if "wizard_order" in component:
                 text = component["wizard_summary"]
                 self.assertIn("|" + text + "\r", index_text)
-                self.assertLessEqual(len(component["name"] + " - " + text), 64)
+                self.assertLessEqual(len(text), gt.WIZARD_SUMMARY_MAX)
         self.assertIn("ITEM|10|1|interactive|secure-web-certificate|", index_text)
         self.assertIn("ITEM|20|1|run|set-time-zone|Set Time Zone|Set Time Zone|Set Time Zone|-|",
                       index_text)
@@ -383,7 +384,19 @@ class Manifest(unittest.TestCase):
             self.assertIn(needle, str(cm.exception))
         bad(lambda m: m.update(schema="x/2"), "schema")
         bad(lambda m: m.update(disc_version=0), "disc_version")
-        for text in ("", "one|two", "bad\rrow", "x"*49, 3):
+        # Older launchers still append summaries to compact checkbox labels.
+        old = copy.deepcopy(MANIFEST)
+        old["disc_version"] = 9
+        for item in old["components"]:
+            if "wizard_summary" in item:
+                item["wizard_summary"] = "x" * 48
+        gt.validate_manifest(old)
+        old["components"][0]["wizard_summary"] += "x"
+        with self.assertRaisesRegex(gt.ManifestError, "wizard_summary"):
+            gt.validate_manifest(old)
+        old["disc_version"] = 10
+        gt.validate_manifest(old)
+        for text in ("", "one|two", "bad\rrow", "x"*(gt.WIZARD_SUMMARY_MAX+1), 3):
             bad(lambda m: m["components"][0].update(wizard_summary=text), "wizard_summary")
         bad(lambda m: m["components"].append(dict(m["components"][0])), "duplicate component")
         bad(lambda m: m["components"][0].update(folder="x" * 32), "31")
@@ -409,6 +422,24 @@ class Manifest(unittest.TestCase):
         bad(lambda m: m.update(wizard={"name": "Secure Web Certificate", "artifact": "setup-guest-tools", "type": "APPL", "creator": "NSGT"}), "already used")
         bad(lambda m: m.update(wizard={"name": "Setup Guest Tools", "artifact": "", "type": "APPL", "creator": "NSGT"}), "artifact")
         bad(lambda m: m.update(wizard={"name": "Setup Guest Tools", "artifact": "setup-guest-tools", "type": "APP", "creator": "NSGT"}), "4 characters")
+
+    def test_wizard_capacity_and_legacy_fallback(self):
+        manifest = copy.deepcopy(MANIFEST)
+        first = manifest["components"][0]
+        del first["wizard_summary"]
+        first["description"] = "Long text " * 20
+        for version, limit in ((9, 48), (10, 120)):
+            manifest["disc_version"] = version
+            rows = gt.wizard_index(manifest).decode("ascii").splitlines()
+            row = next(r for r in rows if f"|{first['id']}|" in r)
+            self.assertEqual(row.split("|")[-1], gt._sanitize_summary(first["description"], limit))
+        count = sum("wizard_entry" in c for c in manifest["components"])
+        for i in range(count, 17):
+            manifest["components"].append(dict(first, id=f"test-{i}", folder=f"Test {i}", wizard_order=100+i))
+            if i == 15:
+                gt.validate_manifest(manifest)
+        with self.assertRaisesRegex(gt.ManifestError, "at most 16"):
+            gt.validate_manifest(manifest)
 
     def test_wizard_index_generation_sorting_and_sanitization(self):
         m = {
