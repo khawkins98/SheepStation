@@ -7,32 +7,32 @@ For the binary ABI and framed transport specification, see [`UNCLASSIC-FE67-V3-C
 ## Architecture
 
 ```text
-Mac OS 9.2.2 (`UnclassicApp.bin` + `SoftwareCenter`)
+Mac OS 9.2.2 (`UnclassicApp.bin` + `Software Center`)
         │ FE67 v3 (`[UNCLASSIC3]`) + host AF_UNIX `$NS_UNCLASSIC_DIR/uc3`
         ▼
-SheepShaver ([unclassic_sessions.h](../../SheepShaver/src/include/unclassic_sessions.h), [unclassic_bridge.h](../../SheepShaver/src/include/unclassic_bridge.h))
+SheepShaver ([unclassic_abi_v3.h](../../SheepShaver/src/include/unclassic_abi_v3.h), [unclassic_sessions.h](../../SheepShaver/src/include/unclassic_sessions.h), [unclassic_sessions_mem.h](../../SheepShaver/src/include/unclassic_sessions_mem.h), [unclassic_sessions_transport.h](../../SheepShaver/src/include/unclassic_sessions_transport.h), [unclassic_bridge.h](../../SheepShaver/src/include/unclassic_bridge.h), [emul_op.cpp](../../SheepShaver/src/emul_op.cpp), [video_sdl3.cpp](../../shared/SDL/video_sdl3.cpp))
         │ RFB 003.008 terminator, NEON BE ARGB32/RGB555 pixel conversion,
         │ ADB->X11 KeySyms, clipboard gate, egress firewall, print bridge
         ▼
 Host Supervisor ([uc-supervisor](../../SheepShaver/tools/unclassic/supervisor/src/main.rs))
-        │ Framed `uc.mux` + `uc.pkg` + `uc.print` virtio-serial channels
+        │ Framed `uc.mux` + `uc.pkg` + `uc.print` (+ `uc.audio` on krun) virtio-serial channels
         │ QEMU (`--vm-backend=qemu`, default) or opt-in `libkrun`
         ▼
 Debian 13 ARM64 VM ([provision.py](../../SheepShaver/tools/unclassic/debian/provision.py), [uc-mux](../../SheepShaver/tools/unclassic/applications/mux/main.go), [uc-pkgd](../../SheepShaver/tools/unclassic/applications/pkgd/main.go), [uc-print](../../SheepShaver/tools/unclassic/applications/print/main.go))
         └─ Per-session unprivileged user + private Sway (`xwayland disable`) + `wayvnc`
 ```
 
-- **Mac OS 9 client ([calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c), [store.c](../../SheepShaver/tools/unclassic/applications/mac/store.c)):** `UnclassicApp.bin` reads its `UPrf` v2 resource ([profile.h](../../SheepShaver/tools/unclassic/applications/mac/profile.h)), registers a single QuickDraw `GWorld` backing buffer once at `Open`, polls `Acquire`/`Present` for dirty rects, forwards ADB virtual keycodes and raw modifiers, pauses on WindowShade collapse/occlusion, and handles live resize via `inGrow`. `SoftwareCenter` lists the pre-installed + Flathub catalog over FE67 v3 (`List`/`InstallRequest`) and clones app shortcuts onto `UnClassic.dsk` ([store_clone.h](../../SheepShaver/tools/unclassic/applications/mac/store_clone.h)).
-- **Emulator engine:** `UnclassicSessions` allocates dynamic graphical session slots (`1..UC3_MAX_SESSIONS`), validates every 4 KiB page of guest read/write spans via `vm_guest_buffer_host_access_ex` under Coherent Guest VM-ON (refusing LowMem, ROM, MMIO, `SheepMem`, `KernelDataAddr`, and overlapping session buffers), enforces focus grants, and re-arms across warm restarts (`Special -> Restart`).
-- **Host supervisor ([rfb](../../SheepShaver/tools/unclassic/supervisor/src/rfb/mod.rs), [tight.rs](../../SheepShaver/tools/unclassic/supervisor/src/tight.rs), [pixel.rs](../../SheepShaver/tools/unclassic/supervisor/src/pixel.rs), [keys.rs](../../SheepShaver/tools/unclassic/supervisor/src/keys.rs), [vm.rs](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs)):** Starts the Linux VM lazily on first session open and stops it after an idle timeout; terminates RFB (`Raw`, `CopyRect`, `Tight` + JPEG); byte-swaps little-endian pixels to big-endian `k32ARGBPixelFormat` (or RGB555 BE); translates ADB virtual keycodes to X11 KeySyms; forwards `GURL` links and `odoc` Finder drops (`InboxPut`); and routes CUPS PDF jobs (`uc.print`) into SheepStation's Prints folder.
+- **Mac OS 9 client ([calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c), [store.c](../../SheepShaver/tools/unclassic/applications/mac/store.c)):** `UnclassicApp.bin` reads its `UPrf` v2 resource ([profile.h](../../SheepShaver/tools/unclassic/applications/mac/profile.h)), registers a single QuickDraw `GWorld` backing buffer once at `Open`, polls `Acquire`/`Present` for dirty rects, forwards ADB virtual keycodes and raw modifiers, pauses on WindowShade collapse/occlusion, and handles live resize via `inGrow`. `Software Center` (CMake target `SoftwareCenter`) lists the pre-installed + Flathub catalog over FE67 v3 (`List`/`InstallRequest`), clones app shortcuts onto per-VM `unclassic-apps.dsk` ([store_clone.h](../../SheepShaver/tools/unclassic/applications/mac/store_clone.h)), and offers **Sync Shortcuts** (`Cmd+U`) to refresh existing shortcuts on `UnClassic`, the Desktop, and the Startup Disk root.
+- **Emulator engine:** `UnclassicSessions` allocates dynamic graphical session slots (`1..UC3_MAX_SESSIONS`), validates every 4 KiB page of guest read/write spans via `vm_guest_buffer_host_access_ex` under Coherent Guest VM-ON (refusing LowMem, ROM, MMIO, `SheepMem`, `KernelDataAddr`, and overlapping session buffers), enforces focus grants, supports SHM frame ingestion (`UC3H_FRAME_SHM`), and re-arms across warm restarts (`Special -> Restart`).
+- **Host supervisor ([rfb](../../SheepShaver/tools/unclassic/supervisor/src/rfb/mod.rs), [tight.rs](../../SheepShaver/tools/unclassic/supervisor/src/tight.rs), [pixel.rs](../../SheepShaver/tools/unclassic/supervisor/src/pixel.rs), [keys.rs](../../SheepShaver/tools/unclassic/supervisor/src/keys.rs), [vm.rs](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs)):** Starts the Linux VM lazily on the first accepted `uc3` connection (`Open`, `List`, or `InstallRequest`, using an `flock` on `uc3.lock`) and stops it after an idle timeout; terminates RFB (`Raw`, `CopyRect`, `Tight` + JPEG — tunable via `UC_RFB_ENCODING`, `UC_TIGHT_COMPRESS`, `UC_TIGHT_QUALITY`); byte-swaps little-endian pixels to big-endian `k32ARGBPixelFormat` (or RGB555 BE); translates ADB virtual keycodes to X11 KeySyms; forwards `GURL` links and `odoc` Finder drops (`InboxPut`); and routes CUPS PDF jobs (`uc.print`) into SheepStation's Prints folder.
 
 ## Setup
 
 ### SheepStation End-User Flow
 
-1. Open **SheepStation Settings -> UnClassic Linux Runtime** and click **Install Runtime** to download and SHA-256-verify the runtime bundle into `~/Library/Application Support/SheepStation/tools/unclassic/` ([unclassic_runtime.rs](../../SheepStation/src-tauri/src/unclassic_runtime.rs)).
-2. Create or select a **Mac OS 9.2.2** machine with at least **128 MB** of RAM, enable **UnClassic** in **Mac Settings**, and start the Mac ([unclassic_mac.rs](../../SheepStation/src-tauri/src/unclassic_mac.rs)).
-3. Open apps from the **UnClassic** volume or install additional Flathub apps through **Software Center** (install/remove prompts require native host confirmation via Tauri).
+1. Open **SheepStation Settings -> UnClassic Linux Runtime** and click **Install Linux Runtime** to download and SHA-256-verify the runtime bundle (`unclassic-runtime.json`) into `~/Library/Application Support/SheepStation/tools/unclassic/` ([unclassic_runtime.rs](../../SheepStation/src-tauri/src/unclassic_runtime.rs)). (You can also install it inline from **Mac Settings -> UnClassic**.)
+2. Choose UnClassic during Setup Assistant for a new **Mac OS 9.2.2** VM, or enable **UnClassic** while stopped in **Mac Settings -> UnClassic** on an installed separate-disk **Mac OS 9.2.2** New World profile (`native-separate-v1`, **Coherent Memory**, automatic `v02.28` ROM, and **`>= 128 MB`** RAM) ([unclassic_mac.rs](../../SheepStation/src-tauri/src/unclassic_mac.rs)). Only one UnClassic Mac may run at a time (they share the runtime's writable Debian image), and `UnClassic` occupies device 1 when no CD/DVD, Exchange disk, or `Finish Installation` disc uses that slot.
+3. Open apps from the **UnClassic** volume (or copied Startup Disk shortcuts, which work even when another CD/Exchange disk occupies slot 1) and install additional Flathub apps through **Software Center** (install/remove prompts require native host confirmation via Tauri).
 
 ### Developer Build & Host Verification
 
@@ -44,7 +44,7 @@ Debian 13 ARM64 VM ([provision.py](../../SheepShaver/tools/unclassic/debian/prov
   ```sh
   python3 SheepShaver/tools/unclassic/debian/provision.py --help
   ```
-- Stage runtime archives with [package-runtime.py](../../SheepShaver/tools/unclassic/package-runtime.py) and [stage-qemu-bundle.py](../../SheepShaver/tools/unclassic/stage-qemu-bundle.py).
+- Build `UnClassic.dsk` with [make-apps-disk.py](../../SheepShaver/tools/unclassic/make-apps-disk.py) (verified before publishing, and re-checked via `check_unclassic_disc` before per-VM staging) and stage runtime archives with [package-runtime.py](../../SheepShaver/tools/unclassic/package-runtime.py) and [stage-qemu-bundle.py](../../SheepShaver/tools/unclassic/stage-qemu-bundle.py).
 - Run fast host checks (C++ ASan/UBSan session tests, C unit tests, Python unit tests, Go `-race` + `go vet`, and `uc-supervisor` tests + strict `clippy`):
   ```sh
   SheepShaver/tools/unclassic/check.sh
@@ -60,7 +60,7 @@ Debian 13 ARM64 VM ([provision.py](../../SheepShaver/tools/unclassic/debian/prov
 
 ## Opt-In `libkrun` + Virtio-GPU Venus 3D Backend
 
-The default product path uses QEMU (`--vm-backend=qemu --gpu=off`). An opt-in `libkrun` + Virtio-GPU Venus seam ([uc-krun.c](../../SheepShaver/tools/unclassic/krun-helper/uc-krun.c), [vm.rs](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs), [UnClassicHelper.entitlements](../../SheepShaver/src/MacOSX/UnClassicHelper.entitlements)) is present for `--vm-backend=krun --gpu=venus --vk-icd=kosmickrisp|moltenvk`:
+The default product path uses QEMU (`--vm-backend=qemu --gpu=off`). An opt-in `libkrun` + Virtio-GPU Venus seam ([uc-krun.c](../../SheepShaver/tools/unclassic/krun-helper/uc-krun.c), [vm.rs](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs), [UnClassicHelper.entitlements](../../SheepShaver/src/MacOSX/UnClassicHelper.entitlements)) is present for `--vm-backend=krun --gpu=venus --vk-icd=auto|kosmickrisp|moltenvk`:
 
 - Boots a Debian 16 KiB page kernel (`linux-image-arm64-16k`) required by Apple Silicon `hv_vm_map` alignment for Venus GPU memory regions.
 - Bridges guest PipeWire audio over a multiport `uc.audio` channel into macOS `AudioToolbox` `AudioQueueNewOutput`.
@@ -68,7 +68,8 @@ The default product path uses QEMU (`--vm-backend=qemu --gpu=off`). An opt-in `l
 
 ## Known Limitations
 
-- **Client-side window decorations:** Linux apps such as Firefox still draw inner minimize/maximize/close buttons inside the Mac Platinum window frame; use Mac OS 9 window controls / menus instead.
+- **Client-side window decorations:** `gtk-settings.ini` sets `gtk-decoration-layout=:` for GTK3/GTK4 apps, but Linux apps such as Firefox that draw their own CSD controls still show inner minimize/maximize/close buttons inside the Mac Platinum window frame; use Mac OS 9 window controls / menus instead.
 - **Right-click mapping:** Mac OS 9 has no native two-button mouse event; use **Control-click** for context menus inside Linux apps.
-- **Snapshots & volume sharing:** Mac suspend/snapshot capture is unavailable while UnClassic is active, and host HFS volume sharing into Linux is not present.
+- **Snapshots & volume sharing:** Mac suspend and snapshot capture/restore are unavailable while UnClassic is enabled (shut down and turn UnClassic off in **Mac Settings -> UnClassic** first), only one UnClassic Mac may run at a time, and host HFS volume sharing into Linux is not present.
+- **Second disk slot exclusivity:** When `UnClassic` occupies device 1, live CD/DVD, Guest Tools, and Guest Services disc inserts are refused until UnClassic is turned off (Startup Disk shortcuts still launch UnClassic when a CD/Exchange disk uses slot 1).
 - **3D acceleration:** Opt-in `libkrun`/Venus/Zink remains disabled by default until upstream Wayland/WebGL presentation under headless Sway works cleanly.

@@ -2,7 +2,7 @@
 
 This document specifies the wire contract across the three UnClassic layers:
 1. Classic Mac client (`SheepShaver/tools/unclassic/applications/mac/`)
-2. SheepShaver C++ engine + Tauri launcher (`SheepShaver/src/include/unclassic_sessions.h`, `SheepStation/src-tauri/src/unclassic_mac.rs`)
+2. SheepShaver C++ engine + Tauri launcher (`SheepShaver/src/include/unclassic_sessions.h`, `unclassic_sessions_mem.h`, `unclassic_sessions_transport.h`, `SheepStation/src-tauri/src/unclassic_mac.rs`)
 3. Host RFB terminator + Debian 13 headless Sway / `wayvnc` supervisor (`SheepShaver/tools/unclassic/supervisor/`, Linux `mux`)
 
 Canonical C/C++ constants live in [`SheepShaver/src/include/unclassic_abi_v3.h`](../../SheepShaver/src/include/unclassic_abi_v3.h).
@@ -39,7 +39,7 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 | `Acquire` | `'Q'` | empty (`flags` bit 0 = request refresh) | `D0=ok \| acq_flags`, `D1=rev` (on `FRAME`) / `(w<<16)\|h` (on `RESIZED`) / `close_reason` (`0..3`, on `CLOSED`), `D2=(top<<16)\|left`, `D3=(bottom<<16)\|right` |
 | `Present` | `'P'` | `revision(be32)` (`flags` bit 0 = `UC3_PRESENT_DROPPED`) | `D0=ok`, `D1=revision` |
 | `Focus` | `'F'` | empty (`flags`: `1`=acquire, `0`=release) | `D0=ok`, `D1=grant` (acquire) or `0` (release) |
-| `Input` | `'I'` | `flags=Uc3InputKind`; `KEY_DOWN/UP`: `mac_vkey(u8), key_flags(u8), modifiers(be16), char(u8), rsv(u8)`; `MODIFIERS`: `modifiers(be16)`; `POINTER_MOVE/BTN`: `x(be16), y(be16), buttons(u8), rsv(u8)`; `WHEEL`: `x,y,dx,dy(be16)`; `RELEASE_ALL`: `reason(be16)`; `MENU`: `active(u8), rsv(u8)` | `D0=ok` |
+| `Input` | `'I'` | `flags=Uc3InputKind`; `KEY_DOWN/UP`: `mac_vkey(u8), key_flags(u8), modifiers(be16), char(u8), rsv(u8)`; `MODIFIERS`: `modifiers(be16)`; `POINTER_MOVE/BTN`: `x(be16), y(be16), buttons(u8), rsv(u8)`; `WHEEL`: `x,y,dx,dy(be16)`; `RELEASE_ALL`: `reason(be16)`; `MENU (8)`: `active(u8), rsv(u8)` (translated by engine to `UC3H_MENU (14)`) | `D0=ok` |
 | `Resize` | `'Z'` | `buf_addr(be32)`, `buf_len(be32)`, `width(be16)`, `height(be16)`, `row_bytes(be16)`, `pixel_depth(u8)`, `rsv(u8)` | `D0=ok`, `D1=generation` |
 | `ClipboardOp` | `'C'` | `flags=Uc3ClipOp`; `PUT`: `buf_addr(be32), byte_len(be32)`; `GET`: `buf_addr(be32), cap_len(be32)`; `ARM_COPY`: empty | `PUT`: `D0=ok`; `ARM`: `D0=ok`, `D1=req_id`; `GET`: `D0=ok`, `D1=written`, `D2=total` |
 | `Pause` | `'U'` | empty (`flags`: `1`=pause, `0`=resume) | `D0=ok`, `D1=paused` |
@@ -51,7 +51,7 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 
 ### 1.4 Guest Memory & Coherent VM-ON Invariants
 
-1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`), verifying socket ownership and non-symlink status via `lstat()`.
+1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`), verifying socket ownership and non-symlink status via `lstat()`. Setting `NS_UNCLASSIC_SOCKET` acts as a hard disable/refusal sentinel (connections fail closed cleanly). Control requests (`List`, `InstallRequest`) open `uc3` on demand as well.
 2. Canonical `app_id` grammar across all admission boundaries: `^[a-z0-9][a-z0-9._-]{0,63}$` (`uc3_valid_app_id()`).
 3. Wire minimum `row_bytes` alignment is 4 bytes (`(row_bytes & 3) == 0`) with `row_bytes <= 0x3FFF`; the Classic Mac client aligns `PixMap.rowBytes` to 16 bytes (`uc3_calc_rowbytes()`). `width` in `64..2048`, `height` in `64..2048`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`. Active sessions must register logically AND live-physically non-overlapping guest buffers.
 4. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing `VMGB_SERVED_FLAT_NO_MMU` (unbacked flat pointers), unbacked physical spans, physical aliases to forbidden ranges or other sessions (computed from `RAMBaseHost` on both `host_region` and `translated` routes), and:
@@ -87,7 +87,7 @@ Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16
   - `UC3H_OPEN_URL (20)`: `url_bytes...` (`http://` or `https://`)
   - `UC3H_INBOX_PUT (21)`: `commit(u8), offset(be32), total(be32), name_len(u8), name, chunk_bytes...`
 - **Host -> Emulator**:
-  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED` (queued in a bounded 8-entry FIFO ring buffer per session on transient `UC3_ERR_BUSY` so earlier credit releases are preserved).
+  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by either inline rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` or — when `UC3H_FRAME_SHM (1<<2)` is set in `frame_flags` — `[shm_name_len(u8)][shm_name: ^ucfb-...]` followed by `rect_count` 8-byte dirty rects `[x(u16), y(u16), w(u16), h(u16)]` referencing pixels in the POSIX SHM mapping. Pixels use `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED` (queued in a bounded 8-entry FIFO ring buffer per session on transient `UC3_ERR_BUSY` so earlier credit releases are preserved).
   - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
   - `UC3H_CLOSED (4)`: `reason(u32)` (`0` = graceful Linux app exit, `1` = protocol/mux error, `2` = Linux app/compositor crash or unconfirmed close, `3` = transport EOF / truncated frame)
   - `UC3H_CLIP_DATA (11)`: UTF-8 bytes (emitted ONLY after `UC3H_CLIP_ARM_COPY` + `ServerCutText`).
@@ -109,5 +109,5 @@ All graphical sessions between the host RFB relay and the Linux session supervis
 - `UC3_MUX_DATA (0x0001)`: Bidirectional raw RFB byte stream chunks.
 - `UC3_MUX_CLOSE (0x0008)` / `UC3_MUX_ERROR (0x0010)` / `UC3_MUX_RESET_ACK (0x0020)` / `UC3_MUX_QUARANTINED (0x0080)`: Clean process-group reap, epoch retirement barrier, and failed-reap channel quarantine until supervisor replacement. On Linux -> Host `UC3_MUX_CLOSE`, payload is a 4-byte big-endian `close_reason` (`0` = clean app exit, `2` = app/compositor crash or non-zero exit; omitted/unrecognized defaults to `2` = `UC3_CLOSE_APP_FAILED`, while `UC3_MUX_ERROR` maps to `1` = `UC3_CLOSE_ERROR`).
 - `UC3_MUX_HELLO (0x0040)`: Channel 0 initial guest greeting (`<euid> <pid> <boot_id>`).
-- `UC3_MUX_ACTION (0x0100)`: Host -> Linux per-session control action: subtype `1` (`OPEN_URL` for browser sessions) or subtype `2` (`INBOX_PUT` staged inside `<home>/Inbox` via `os.OpenRoot`).
+- `UC3_MUX_ACTION (0x0100)`: Host -> Linux per-session control action: subtype `1` (`OPEN_URL` for browser sessions) or subtype `2` (`INBOX_PUT` staged inside `<home>/.local/share/unclassic-inbox` via `os.OpenRoot`).
 - `uc.print`: Private virtio-serial PDF bridge framing `[name_len(be32), name, pdf_len(be32), %PDF-...]` (`<= 64 MiB`) into SheepStation's host Prints folder.

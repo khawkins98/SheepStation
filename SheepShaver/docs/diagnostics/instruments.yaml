@@ -12408,12 +12408,13 @@ records:
     receipt: "[UC3-STATS-SNAP], [UC3-VM-SPAN], and [UC3-VM-WRITE] lines on stderr when enabled."
   - name: "NS_UNCLASSIC_DIR"
     source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
-    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set)."
+    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set; also read by `video_sdl3.cpp`)."
     default: "off"
+    off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "Managed SheepStation launches and developer pair runs. Missing socket file fails closed cleanly without disturbing Mac boot."
+    lane_visibility: "Managed SheepStation launches for UnClassic Macs and developer pair runs. Missing socket file fails closed cleanly without disturbing Mac boot."
     blind_to: "A configured directory alone cannot establish a running Linux VM or connected application."
     issue: null
     added: "2026-12-14"
@@ -12426,7 +12427,7 @@ records:
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "Developer launches only. Setting both bridge modes refuses the connection."
+    lane_visibility: "Developer launches only. Ignored when `NS_UNCLASSIC_DIR` is set; setting `NS_UNCLASSIC_SOCKET` refuses the connection."
     blind_to: "A configured path alone cannot establish a connected application or a rendered frame."
     issue: null
     added: "2026-12-14"
@@ -12434,13 +12435,13 @@ records:
     receipt: null
   - name: "NS_UNCLASSIC_SOCKET"
     source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
-    purpose: "Absolute Unix socket path for a single developer session. Enables the corresponding Unclassic bridge mode on an explicit guest request."
+    purpose: "Disable/refusal sentinel for legacy single-socket v1 launches; setting any value refuses `NS_UNCLASSIC_DIR`/`NS_UNCLASSIC_PAIR` bridge connections (`openUc3Socket` returns `-1`, `handleOpen` returns `0`)."
     default: "off"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "Developer launches only. Setting both bridge modes refuses the connection."
-    blind_to: "A configured path alone cannot establish a connected application or a rendered frame."
+    lane_visibility: "Developer negative-control / disable override only."
+    blind_to: "Cannot re-enable retired v1 single-socket mode."
     issue: null
     added: "2026-12-14"
     superseded_by: null

@@ -76,6 +76,10 @@ library banner, Settings, and picker. For a quarantined `SheepShaver` binary, Sh
 **Clear Quarantine** before launch. How the engine is chosen and checked:
 [Engine selection and the engine marker](DEVELOPMENT.md#engine-selection-and-the-engine-marker).
 
+In the same **SheepStation → Settings…** (`Cmd+,`) window, **UnClassic Linux Runtime** downloads,
+verifies (SHA-256), or removes the optional Debian 13 ARM64 Linux runtime bundle
+([see UnClassic](#unclassic-debian-13-linux-apps)).
+
 ## Create your first VM
 
 SheepStation targets **Mac OS 9.2.2**. Choose **New Mac…**; **Select a Setup Method** defaults
@@ -244,6 +248,38 @@ extras**, shut down in Finder and back up the Mac before continuing.
 SheepStation does not download or bundle these Apple files. Keep this disc private.
 See [runtime media checks](../docs/dev/STATION-DISK.md#private-runtime-installers).
 
+### UnClassic (Debian 13 Linux apps)
+
+UnClassic lets you run modern Debian 13 ARM64 Linux applications (such as Firefox, Geany, and
+Flathub apps) directly inside native Mac OS 9.2.2 windows on Apple silicon Macs. Linux starts
+lazily on demand when you open a Linux app and shuts down automatically after idle inactivity.
+
+- **Requirements:** Installed separate-disk **Mac OS 9.2.2** New World Mac with **Coherent Memory**,
+  automatic `v02.28` ROM, and at least **128 MB** of Mac Memory (64 MB is refused while UnClassic
+  is enabled). Only one UnClassic Mac may run at a time.
+- **Setup:** Open **SheepStation → Settings… → UnClassic Linux Runtime** (`Cmd+,`) and click
+  **Install Linux Runtime** to download and SHA-256-verify the optional `GPL-2.0-or-later` runtime
+  bundle (~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or toggle it
+  on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves your
+  files and app choices).
+- **Software Center & shortcuts:** Open **Software Center** on the **UnClassic** volume to browse,
+  install, and remove apps (Flathub changes require native macOS confirmation dialogs) or run
+  **Sync Shortcuts** (`Cmd+U`) to refresh app shortcuts copied onto your Desktop or Startup Disk.
+  Shortcuts copied onto your Startup Disk continue to launch UnClassic even when a CD/DVD or
+  Exchange disk uses the second disk slot.
+- **Second disk slot sharing:** When UnClassic is enabled and no CD/DVD, Exchange disk, or
+  **Finish Installation** disc is attached, the `UnClassic` volume occupies device 1. Live
+  **Insert Disc…**, **Insert Guest Tools**, and **Guest Services** disc inserts are unavailable
+  while `UnClassic` is mounted in slot 1 (shut down and turn UnClassic off temporarily in
+  **Mac Settings → UnClassic** to insert Guest Tools or Guest Services discs later).
+- **File handoff, links, printing, and known limits:** Drag files onto a Linux app wrapper (`odoc`),
+  hand off browser links (`GURL`), print via CUPS PDF into SheepStation's Prints folder, and use
+  **Control-click** for context menus (Mac OS 9 has no native two-button right-click). Snapshots and
+  suspend-to-disk are unavailable while UnClassic is enabled (shut down and turn UnClassic off in
+  **Mac Settings → UnClassic** first), host HFS volumes are not shared into Linux, and Linux apps
+  that draw their own titlebars (such as Firefox) retain inner minimize/maximize/close controls
+  inside the Platinum frame.
+
 ### Guest Tools
 
 In **Finish Installation**, select **Start Guest Tools setup when Finder opens** to have
@@ -279,10 +315,12 @@ If you cancel startup, the drive is in use, or the
 option is unavailable (for example, on an imported Mac), use the drive menu when ready.
 
 **Insert Guest Tools** (the Console's Optical Drive menu, or **Mac Settings → CD/DVD**) puts the
-*SheepStation Guest Tools* disc in a running Mac. It is enabled only while the Mac is running and its
-drive is empty. Otherwise the menu explains why the option is disabled. SheepStation removes
-Guest Tools from the boot configuration before the next start so the ROM boots from the hard
-disk. The disc carries a generated
+*SheepStation Guest Tools* disc in a running Mac. It is enabled only while the Mac is running, its
+drive is empty, and the **UnClassic** volume does not occupy the second disk slot. Otherwise the
+menu explains why the option is disabled. (When **Finish Installation** queues Guest Tools setup
+with an UnClassic Mac, SheepStation automatically defers the UnClassic volume for that startup.)
+SheepStation removes Guest Tools from the boot configuration before the next start so the ROM boots
+from the hard disk. The disc carries a generated
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
 **SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
@@ -419,7 +457,7 @@ no Apple ROM bytes are included in the app or repository.
   states reset once to the centered default. **Scale to Fit** toggles display scaling (off uses
   Actual Size with scrolling; remembered per Mac without altering Follow Window Size); **Fit
   Window** restores normal zoom and resizes the host window around the guest.
-- **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, Review Your Mac; Old World adds the
+- **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, UnClassic when installed on 9.2.2, Review Your Mac; Old World adds the
   ROM page; Cancel/Close confirm before discarding and refuse to interrupt creation). **Mac
   Settings…** opens a separate window for that Mac without moving or covering its display. Left-hand
   Setting/Value rows mirror device menus and keep a stable inventory while running (locked controls
@@ -427,7 +465,8 @@ no Apple ROM bytes are included in the app or repository.
   flat aligned groups, with disclosures only for actual optional controls): **Mac Name**, **Mac
   Memory**, **Drive 1 · System Disk** (startup image + disk details), **Drive 2 · Work Disk** (work
   and removable disks), **CD/DVD** (inserted discs), **Shared Folders**, **Mouse & Keyboard**,
-  **Networking**, **Sound**, **Display**, **PRAM**, **Storage & Recovery** (backup/restore/repair;
+  **Networking**, **Sound**, **Display**, **PRAM**, **Guest Services** (SheepDisk / local software discs),
+  **UnClassic** (per-Mac Linux toggle and runtime installer), **Storage & Recovery** (backup/restore/repair;
   Old World combined disk controls), **ROM & Compatibility**, **Advanced**, and expert-only
   **Diagnostics**. Closing waits for in-flight saves without stopping the guest.
 - **Auto-save & media topology:** Settings save automatically (no Save button; the supported
