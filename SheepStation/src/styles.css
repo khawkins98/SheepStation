@@ -3362,3 +3362,26 @@ textarea.input { resize: vertical; min-height: 50px; }
 .snapshot-row__title { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .snapshot-row__meta { font-size: 11px; overflow-wrap: anywhere; }
 .snapshot-row__actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* #2: Read-only Third-Party Acknowledgements viewer modal */
+.modal-panel--wide { width: min(760px, 92vw); }
+.ack-viewer { display: grid; gap: 12px; }
+.ack-warnings { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--ss-radius); background: color-mix(in srgb, var(--ss-danger) 10%, var(--ss-surface)); border: 1px solid color-mix(in srgb, var(--ss-danger) 35%, var(--ss-border)); }
+.ack-warning { margin: 0; font-size: 13px; color: var(--ss-text); }
+.ack-fallback p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ss-text); padding: 12px; border-radius: var(--ss-radius); background: var(--ss-surface-alt); border: 1px solid var(--ss-border); }
+.ack-readme-wrap { border: 1px solid var(--ss-border); border-radius: var(--ss-radius); background: var(--ss-surface-alt); padding: 8px 12px; }
+.ack-readme-wrap summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ss-text); }
+.ack-readme { margin: 10px 0 2px; max-height: 220px; overflow: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ss-text-muted); }
+.ack-search-row { display: flex; }
+.ack-search { width: 100%; }
+.ack-packages { display: grid; gap: 14px; }
+.ack-section h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ss-text); }
+.ack-count { color: var(--ss-text-muted); font-weight: 500; }
+.ack-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ack-pkg { padding: 8px 10px; border-radius: var(--ss-radius); background: var(--ss-surface-alt); border: 1px solid var(--ss-border); }
+.ack-pkg__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 13px; }
+.ack-pkg__version { color: var(--ss-text-muted); font-variant-numeric: tabular-nums; }
+.ack-pkg__licence { color: var(--ss-text); }
+.ack-badge { font-size: 11px; padding: 1px 6px; border-radius: var(--ss-radius-sm); background: var(--ss-accent-dim); color: var(--ss-accent); }
+.ack-pkg__files { margin-top: 4px; font-size: 12px; color: var(--ss-text-muted); overflow-wrap: anywhere; }
+.ack-empty { margin: 0; font-size: 13px; color: var(--ss-text-muted); }

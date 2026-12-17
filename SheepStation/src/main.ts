@@ -203,6 +203,11 @@ import {
   type WorkDiskRequest,
 } from "./shared/work-disk-form.ts";
 import { openModal, rememberOpener, wireModalChoice, type ModalShell } from "./shared/modal-shell.ts";
+import {
+  renderAcknowledgementsBody,
+  renderAcknowledgementsPackagesHtml,
+  type ThirdPartyAcknowledgements,
+} from "./shared/acknowledgements.ts";
 import { resolutionPreview, colourLabel } from "./shared/resolution-preview.ts";
 import { asksForGraphics, currentGraphicsAdapter, renderGraphicsStartChoice, type GraphicsStartChoice } from "./shared/graphics-start-choice.ts";
 import { setPopupExpanded } from "./shared/opener.ts";
@@ -4238,6 +4243,10 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       await bringLibraryWindowToFront();
       triggerVmAction("import-prefs", "");
       return;
+    case "help.acknowledgements":
+      await bringLibraryWindowToFront();
+      triggerVmAction("show-acknowledgements", "");
+      return;
     case "help.faq":
       await bringLibraryWindowToFront();
       triggerVmAction("show-help", "");
@@ -5746,6 +5755,10 @@ async function handleAction(e: Event) {
           showToast(`Failed to generate report: ${err}`, "error");
         }
       }
+      break;
+
+    case "show-acknowledgements":
+      await showAcknowledgementsModal();
       break;
 
     case "show-help":
@@ -8612,6 +8625,42 @@ async function showHelpWindow(): Promise<void> {
   if (helpOpening) return helpOpening;
   helpOpening = openHelpWindow().finally(() => { helpOpening = null; });
   return helpOpening;
+}
+
+async function showAcknowledgementsModal(): Promise<void> {
+  let data: ThirdPartyAcknowledgements;
+  try {
+    data = await invoke<ThirdPartyAcknowledgements>("get_third_party_acknowledgements");
+  } catch (err) {
+    data = {
+      packaged: false,
+      readme: null,
+      manifest: null,
+      warnings: [`Could not load third-party acknowledgements: ${String(err)}`],
+      fallbackMessage:
+        "See COPYING, COPYRIGHT, and SheepStation/DEVELOPMENT.md in the source repository.",
+    };
+  }
+  await openModal<"closed">({
+    id: "acknowledgements-modal",
+    title: "Third-Party Acknowledgements",
+    body: renderAcknowledgementsBody(data),
+    panelClass: "modal-panel--wide",
+    cancelValue: "closed",
+    busy: () => storageBusy,
+    wire(shell) {
+      const search = shell.query<HTMLInputElement>('[data-modal="ack-search"]');
+      const packages = shell.query<HTMLElement>('[data-modal="ack-packages"]');
+      if (search && packages && data.manifest) {
+        const manifest = data.manifest;
+        search.addEventListener("input", () => {
+          packages.innerHTML = renderAcknowledgementsPackagesHtml(manifest, search.value);
+        });
+      }
+      const closeBtn = wireModalChoice(shell, "close", "closed");
+      return search ?? closeBtn;
+    },
+  });
 }
 
 async function openHelpWindow(): Promise<void> {

@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import {
+  filterThirdPartyPackages,
+  renderAcknowledgementsBody,
+  renderAcknowledgementsPackagesHtml,
+  type ThirdPartyAcknowledgements,
+} from "./acknowledgements.ts";
+
+const PACKAGED_FIXTURE: ThirdPartyAcknowledgements = {
+  packaged: true,
+  readme: "SheepStation Third-Party Licences\nSDL3 (Zlib)\n",
+  manifest: {
+    schema: 1,
+    cargoTarget: "aarch64-apple-darwin",
+    cargo: [
+      {
+        name: "serde",
+        version: "1.0.228",
+        licence: "MIT OR Apache-2.0",
+        dir: "rust/serde-1.0.228",
+        files: ["LICENSE-MIT", "LICENSE-APACHE"],
+        overrideLicence: null,
+      },
+      {
+        name: "tauri",
+        version: "2.11.2",
+        licence: "Apache-2.0 OR MIT",
+        dir: "rust/tauri-2.11.2",
+        files: ["LICENSE_APACHE-2.0"],
+        overrideLicence: null,
+      },
+    ],
+    npm: [
+      {
+        name: "html2canvas",
+        version: "1.4.1",
+        licence: "MIT",
+        dir: "npm/html2canvas-1.4.1",
+        files: ["LICENSE", "NOTICE-SheepStation.txt"],
+        overrideLicence: "MIT",
+      },
+    ],
+  },
+  warnings: [],
+  fallbackMessage: null,
+};
+
+describe("acknowledgements viewer", () => {
+  it("renders packaged README.txt, Cargo/npm packages, and overrides without data-action", () => {
+    const html = renderAcknowledgementsBody(PACKAGED_FIXTURE);
+    expect(html).toContain("SheepStation Third-Party Licences");
+    expect(html).toContain("SDL3 (Zlib)");
+    expect(html).toContain("serde");
+    expect(html).toContain("1.0.228");
+    expect(html).toContain("html2canvas");
+    expect(html).toContain("SPDX override: MIT");
+    expect(html).toContain("Rust crates");
+    expect(html).toContain("Bundled npm packages");
+    expect(html).toContain('data-modal="ack-search"');
+    expect(html).toContain('data-modal="close"');
+    expect(html).not.toContain("data-action");
+  });
+
+  it("filters cargo and npm packages by name, version, or licence", () => {
+    const filtered = filterThirdPartyPackages(PACKAGED_FIXTURE.manifest, "html2canvas");
+    expect(filtered.cargo).toEqual([]);
+    expect(filtered.npm.map((p) => p.name)).toEqual(["html2canvas"]);
+
+    const html = renderAcknowledgementsPackagesHtml(PACKAGED_FIXTURE.manifest, "apache");
+    expect(html).toContain("serde");
+    expect(html).toContain("tauri");
+    expect(html).not.toContain("html2canvas");
+    expect(html).toContain("No matching packages.");
+  });
+
+  it("renders a clean read-only fallback when packaged notices are absent (dev build)", () => {
+    const devFallback: ThirdPartyAcknowledgements = {
+      packaged: false,
+      readme: null,
+      manifest: null,
+      warnings: [],
+      fallbackMessage:
+        "Third-party licence notices are packaged into Contents/Resources/Licenses in release builds.",
+    };
+    const html = renderAcknowledgementsBody(devFallback);
+    expect(html).toContain("Contents/Resources/Licenses");
+    expect(html).toContain('data-modal="close"');
+    expect(html).not.toContain('data-modal="ack-search"');
+    expect(html).not.toContain("data-action");
+  });
+
+  it("escapes untrusted text and surfaces manifest parse warnings safely", () => {
+    const unsafeData: ThirdPartyAcknowledgements = {
+      packaged: true,
+      readme: "<script>alert(1)</script>",
+      manifest: null,
+      warnings: ["Could not parse <third-party.json>"],
+      fallbackMessage: null,
+    };
+    const html = renderAcknowledgementsBody(unsafeData);
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain("Could not parse &lt;third-party.json&gt;");
+    expect(html).not.toContain("<script>");
+  });
+});

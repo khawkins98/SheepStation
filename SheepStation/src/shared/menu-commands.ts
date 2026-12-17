@@ -56,6 +56,7 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
   "devices.release": "release-pointer",
 
   // Help.
+  "help.acknowledgements": "show-acknowledgements",
   "help.bugreport": "bug-report",
   "help.faq": "show-help",
 };
@@ -130,6 +131,7 @@ export const APP_GLOBAL_MENU_IDS: readonly string[] = [
   "window.library",
   "file.import",
   "file.newmac",
+  "help.acknowledgements",
   "help.faq",
   "view.zoom_in",
   "view.zoom_out",
@@ -139,7 +141,14 @@ export const APP_GLOBAL_MENU_IDS: readonly string[] = [
 /** Library commands that require no selected Mac, including a cold-window handoff. */
 export function libraryMenuAction(command: string | null): string | undefined {
   if (command === "app.settings") return "open-app-settings";
-  if (command === "file.import" || command === "file.newmac" || command === "help.faq") return MENU_COMMANDS[command];
+  if (
+    command === "file.import"
+    || command === "file.newmac"
+    || command === "help.acknowledgements"
+    || command === "help.faq"
+  ) {
+    return MENU_COMMANDS[command];
+  }
   return undefined;
 }
 
