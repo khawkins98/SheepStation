@@ -110,6 +110,15 @@ in and served directly. There are no Desktop or Rocket variants in the selected 
   (`software-center`, `firefox-wiki`, `geany`, `gimp`, `youtube`) are unmodified guest-only VNC
   framebuffer captures from an isolated CoW clone of the Debian 13 ARM64 UnClassic runtime on Mac
   OS 9.2.2 with `v02.28` ROM and Coherent Memory.
+- `assets/guest-software/gt12-{disc-finder,setup-wizard,setup-review,dock,desktop-setup,network-check,system-preset}.webp`:
+  seven 640×480 unmodified guest-only VNC framebuffer captures from `main` (`3f0f223e`, PR #125)
+  running Mac OS 9.2.2 (`newworld-native-product-v0228`, `v02.28` ROM, Coherent Memory) with the
+  Guest Tools 12 virtual CD mounted, staged locally on Draft PR #96 for review (to be migrated to
+  `https://media.allaboutken.com/n/sheepstation/website/` alongside the UnClassic captures before
+  merge). They showcase `Setup Guest Tools`, the new `Review your choices` confirmation screen,
+  the optional clean-room `SheepStation Dock` floating over a `Desktop Setup` wallpapered desktop,
+  `Desktop Setup`, `Network Check`, `System Preset`, and the 17-item `SheepStation Guest Tools` CD
+  window in Finder.
 
 The real installed VM and full run evidence remain outside the repository. A later Console
 recapture was not completed: the existing GUI acceptance runner contained previous-toolbar
