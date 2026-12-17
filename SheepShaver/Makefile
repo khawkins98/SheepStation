@@ -29,6 +29,7 @@ JIT_CXXFLAGS := -g -O2 -std=c++11 -DHAVE_CONFIG_H
 JIT_INCLUDES := -I$(JIT_DIR)
 HEARTBEAT_TEST := tools/hb-test
 HEARTBEAT_CXXFLAGS := $(filter-out -g,$(JIT_CXXFLAGS))
+HOST_TEST_BIN_DIR := build/host-tests
 
 .PHONY: all build build-ss test-sdl2-link test-sdl2-link-vosf test-sdl2-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
         test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
@@ -2248,70 +2249,82 @@ check-docs-safety:
 	@tools/check-docs-safety.sh
 
 ui-introspect-test: ui-introspect-serialize-test
-	c++ -std=c++17 -Wall -o /tmp/ui_introspect_test src/ui_introspect_test.cpp
-	/tmp/ui_introspect_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -o $(HOST_TEST_BIN_DIR)/ui_introspect_test src/ui_introspect_test.cpp
+	$(HOST_TEST_BIN_DIR)/ui_introspect_test
 
 disk-repair-test:
-	c++ -std=c++17 -Wall -o /tmp/disk_repair_test src/disk_repair_test.cpp
-	/tmp/disk_repair_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -o $(HOST_TEST_BIN_DIR)/disk_repair_test src/disk_repair_test.cpp
+	$(HOST_TEST_BIN_DIR)/disk_repair_test
 	python3 tools/test_disk_repair_debug_source.py
 	python3 tools/test_disk_repair_memory.py
 
 guest-ptr-bounds-test:
-	c++ -std=c++17 -Wall -o /tmp/guest_ptr_bounds_test src/guest_ptr_bounds_test.cpp
-	/tmp/guest_ptr_bounds_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -o $(HOST_TEST_BIN_DIR)/guest_ptr_bounds_test src/guest_ptr_bounds_test.cpp
+	$(HOST_TEST_BIN_DIR)/guest_ptr_bounds_test
 
 # #1897: pure matchers for the NewWorld VM-off regime's ptch 420 StartVM handling
 # (the #1198 stub and the NS_M18_VM_OFF_VMOFFERR route). Offline, no assets.
 ptch420-vm-off-test:
-	c++ -std=c++17 -Wall -Wextra -Werror -o /tmp/ptch420_vm_off_test src/ptch420_vm_off_test.cpp
-	/tmp/ptch420_vm_off_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -o $(HOST_TEST_BIN_DIR)/ptch420_vm_off_test src/ptch420_vm_off_test.cpp
+	$(HOST_TEST_BIN_DIR)/ptch420_vm_off_test
 
 # #1897: the 'thng' audio-sifter patch on host bytes (never Host2MacAddr). Offline, no assets.
 rsrc-thng-patch-test:
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o /tmp/rsrc_thng_patch_test src/rsrc_thng_patch_test.cpp
-	/tmp/rsrc_thng_patch_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o $(HOST_TEST_BIN_DIR)/rsrc_thng_patch_test src/rsrc_thng_patch_test.cpp
+	$(HOST_TEST_BIN_DIR)/rsrc_thng_patch_test
 
 # #1884: the SIGSEGV handler's "this fatal fault IS the interpreter fetch of pc" predicate,
 # including one real host fault through a private PROT_NONE page (no emulator, no boot).
 past-ram-unassigned-test:
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o /tmp/past_ram_unassigned_test src/past_ram_unassigned_test.cpp src/machine/a64_mmio_decode.cpp
-	/tmp/past_ram_unassigned_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o $(HOST_TEST_BIN_DIR)/past_ram_unassigned_test src/past_ram_unassigned_test.cpp src/machine/a64_mmio_decode.cpp
+	$(HOST_TEST_BIN_DIR)/past_ram_unassigned_test
 
 guest-fetch-fault-test:
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o /tmp/guest_fetch_fault_test src/guest_fetch_fault_test.cpp
-	/tmp/guest_fetch_fault_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o $(HOST_TEST_BIN_DIR)/guest_fetch_fault_test src/guest_fetch_fault_test.cpp
+	$(HOST_TEST_BIN_DIR)/guest_fetch_fault_test
 
 audio-dispatch-locator-test:
-	c++ -std=c++17 -Wall -I src/include -o /tmp/audio_dispatch_locator_test src/audio_dispatch_locator_test.cpp
-	/tmp/audio_dispatch_locator_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -I src/include -o $(HOST_TEST_BIN_DIR)/audio_dispatch_locator_test src/audio_dispatch_locator_test.cpp
+	$(HOST_TEST_BIN_DIR)/audio_dispatch_locator_test
 
 audio-awacs-dispatch-test:
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o /tmp/audio_awacs_dispatch_test src/audio_awacs_dispatch_test.cpp
-	/tmp/audio_awacs_dispatch_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o $(HOST_TEST_BIN_DIR)/audio_awacs_dispatch_test src/audio_awacs_dispatch_test.cpp
+	$(HOST_TEST_BIN_DIR)/audio_awacs_dispatch_test
 
 # #1170 Task-1.0: pure-logic micro-test for the read-only DSISR-at-fault
 # diagnostic (site table, branch classification, wire format). No CPU/boot
 # needed -- see ns_nk_copy_dsisr_trace_test.cpp.
 test-nk-copy-dsisr-trace:
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o /tmp/ns_nk_copy_dsisr_trace_test \
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o $(HOST_TEST_BIN_DIR)/ns_nk_copy_dsisr_trace_test \
 		src/ns_nk_copy_dsisr_trace_test.cpp
-	/tmp/ns_nk_copy_dsisr_trace_test
+	$(HOST_TEST_BIN_DIR)/ns_nk_copy_dsisr_trace_test
 
 # #1170 Task-1: pure-logic micro-test for the fault-chain classifier (site
 # admission, table-selector classification, outer-completion/nested-retry
 # closure classification, retry-without-mapping-production decision). No
 # CPU/boot needed -- see ns_nk_copy_access_test.cpp and ns_nk_copy_access.h.
 test-nk-copy-access:
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o /tmp/ns_nk_copy_access_test \
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I src/include -o $(HOST_TEST_BIN_DIR)/ns_nk_copy_access_test \
 		src/ns_nk_copy_access_test.cpp
-	/tmp/ns_nk_copy_access_test
+	$(HOST_TEST_BIN_DIR)/ns_nk_copy_access_test
 
 # Offline unit test of the memory-walking serializers (ui_introspect.cpp) against a mock big-endian
 # RAM via the stub headers in src/uitest/ (selected by -I order, real build untouched).
 ui-introspect-serialize-test:
-	c++ -std=c++17 -Wall -I src/uitest -o /tmp/ui_introspect_serialize_test src/ui_introspect_serialize_test.cpp
-	/tmp/ui_introspect_serialize_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -I src/uitest -o $(HOST_TEST_BIN_DIR)/ui_introspect_serialize_test src/ui_introspect_serialize_test.cpp
+	$(HOST_TEST_BIN_DIR)/ui_introspect_serialize_test
 
 # #1129 regression test: mechanically reproduces the Cocoa "NSWindow geometry should only be
 # modified on the main thread!" hazard by calling a VERBATIM copy of video_sdl3.cpp's
@@ -2321,8 +2334,9 @@ ui-introspect-serialize-test:
 # does not prove. Real (brief, hidden) window creation/teardown, so this needs a display; it is
 # NOT part of test-all-offline.
 test-sdl-mainthread:
-	c++ -std=c++17 -Wall $$(pkg-config --cflags sdl3) -o /tmp/video_sdl3_mainthread_test ../shared/SDL/video_sdl3_mainthread_test.cpp $$(pkg-config --libs sdl3)
-	/tmp/video_sdl3_mainthread_test
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall $$(pkg-config --cflags sdl3) -o $(HOST_TEST_BIN_DIR)/video_sdl3_mainthread_test ../shared/SDL/video_sdl3_mainthread_test.cpp $$(pkg-config --libs sdl3)
+	$(HOST_TEST_BIN_DIR)/video_sdl3_mainthread_test
 
 # #1221 source contract: SDL2 must call window create/destroy inline when its
 # normal lifecycle is already on the process main thread. This is deliberately
@@ -2428,6 +2442,7 @@ clean:
 	fi
 	@cd rom-harness && $(MAKE) clean 2>/dev/null; true
 	@rm -f $(HEARTBEAT_TEST)
+	@rm -rf $(HOST_TEST_BIN_DIR)
 	@echo "Clean complete"
 # Fail-closed diagnostic for authentic repeated same-PID Restart artifacts.
 # Supply RESTART_LOG=/path/to/boot.log from a live run.

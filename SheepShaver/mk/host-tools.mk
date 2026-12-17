@@ -13,10 +13,13 @@ sheepssl-unit-test:
 printer-unit-test:
 	sh src/printer/printer-unit-test.sh
 
+HOST_TEST_BIN_DIR ?= build/host-tests
+
 guest-settings-unit-test:
-	c++ -std=c++11 -pthread -Wall -Wextra -Werror -Isrc/include -o /tmp/guest_settings_bridge_test \
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++11 -pthread -Wall -Wextra -Werror -Isrc/include -o $(HOST_TEST_BIN_DIR)/guest_settings_bridge_test \
 	    src/guest_settings_bridge.cpp src/guest_settings_bridge_test.cpp
-	/tmp/guest_settings_bridge_test
+	$(HOST_TEST_BIN_DIR)/guest_settings_bridge_test
 
 # SheepStation Guest Tools disc (#3719): an APM-wrapped HFS CD image (hfsutils, never mounted) with
 # the Install Certificate program and per-browser documents that open Navigator's and IE5's
@@ -82,14 +85,15 @@ guest-tools-disc:
 	    $(GUEST_TOOLS_ARGS)
 
 vde-reconnect-policy-test:
-	@bin="$$(mktemp "$${TMPDIR:-/tmp}/vde_reconnect_policy_test.XXXXXX")"; \
-	trap 'rm -f "$$bin"' EXIT; \
-	c++ -std=c++11 -Wall -Wextra -o "$$bin" src/Unix/vde_reconnect_test.cpp && "$$bin"
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++11 -Wall -Wextra -o $(HOST_TEST_BIN_DIR)/vde_reconnect_policy_test src/Unix/vde_reconnect_test.cpp
+	$(HOST_TEST_BIN_DIR)/vde_reconnect_policy_test
 
 # This is deliberately a build-only target: a meaningful result requires a live
 # VDE switch and a boot whose guest networking provider is known to be active.
 build-vde-guest-peer:
-	c++ -std=c++11 -Wall -Wextra $$(pkg-config --cflags vdeplug) -o /tmp/vde_guest_peer tools/vde-guest-peer.cpp $$(pkg-config --libs vdeplug)
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++11 -Wall -Wextra $$(pkg-config --cflags vdeplug) -o $(HOST_TEST_BIN_DIR)/vde_guest_peer tools/vde-guest-peer.cpp $$(pkg-config --libs vdeplug)
 
 test-vde-reconnect: build-ss vde-reconnect-policy-test
 	@tools/test-vde-reconnect.sh
