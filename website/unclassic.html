@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>Unclassic · SheepStation</title>
-<meta name="description" content="What if Mac OS 9 got a 64-bit coprocessor card? Read an alternate history of the Macintosh and meet SheepStation’s experimental Linux companion.">
-<meta property="og:title" content="Unclassic: The future of Mac OS 9 from an alternate past.">
-<meta property="og:description" content="What if Mac OS 9 got a 64-bit coprocessor card? Read an alternate history of the Macintosh and meet SheepStation’s experimental Linux companion.">
+<title>UnClassic · SheepStation</title>
+<meta name="description" content="What if Mac OS 9 got a 64-bit coprocessor card? Read an alternate history of the Macintosh and meet UnClassic, SheepStation’s opt-in Debian 13 Linux app layer.">
+<meta property="og:title" content="UnClassic: The future of Mac OS 9 from an alternate past.">
+<meta property="og:description" content="What if Mac OS 9 got a 64-bit coprocessor card? Read an alternate history of the Macintosh and meet UnClassic, SheepStation’s opt-in Debian 13 Linux app layer.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://khawkins98.github.io/SheepStation/unclassic.html">
 <meta property="og:image" content="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-card.webp">
@@ -31,12 +31,12 @@
 <main id="main">
 <article class="unclassic-ad">
 <header class="ad-hero">
-<p class="kicker">SheepStation presents Unclassic · Research preview</p>
+<p class="kicker">SheepStation presents UnClassic</p>
 <h1>The future of Mac&nbsp;OS&nbsp;9 from an alternate past.</h1>
 <p class="lede">SheepStation runs Mac OS 9.2.2 on Apple silicon, making possible in software what original Mac hardware never allowed. What if we gave that Mac a 64-bit coprocessor card?</p>
 <figure class="hero-art">
-<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-card.webp" alt="Concept studio illustration of the fictional Unclassic 64 PCI coprocessor card with a purple PowerPC-style processor bearing the gold rocket-boot sheep emblem" width="1200" height="800" fetchpriority="high">
-<figcaption>Fig. 1 · Unclassic 64. Imaginary hardware, actual size on some monitors.</figcaption>
+<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-card.webp" alt="Concept studio illustration of the fictional UnClassic 64 PCI coprocessor card with a purple PowerPC-style processor bearing the gold rocket-boot sheep emblem" width="1200" height="800" fetchpriority="high">
+<figcaption>Fig. 1 · UnClassic 64. Imaginary hardware, actual size on some monitors.</figcaption>
 </figure>
 <p class="ad-actions"><a href="#history">Read the story ↓</a><span aria-hidden="true">·</span><a href="#prototype">See what’s real ↓</a></p>
 </header>
@@ -91,23 +91,22 @@
 <p>All on the Mac OS 9 desktop. The paper comes out on Friday.</p>
 </div>
 <figure class="catalog-box">
-<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-box.webp" alt="Concept retail box for the Unclassic 64 2027 Edition 64-bit coprocessor card for Mac OS 9" width="864" height="1152" loading="lazy">
-<figcaption>Unclassic 64 · 2027 Edition (concept packaging).</figcaption>
+<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-box.webp" alt="Concept retail box for the UnClassic 64 2027 Edition 64-bit coprocessor card for Mac OS 9" width="864" height="1152" loading="lazy">
+<figcaption>UnClassic 64 · 2027 Edition (concept packaging).</figcaption>
 </figure>
 </section>
 <section class="prototype-panel" id="prototype">
 <div class="prototype-inner">
-<p class="kicker">Back on this Earth · The Unclassic experiment</p>
-<h2>We’re building the card in software.</h2>
-<p>Here is how the prototype works: a 64-bit Linux guest runs alongside SheepStation’s emulated Power Mac on the same Apple silicon chip. Linux runs Firefox. Mac OS 9 gives it a window and passes along your clicks and keystrokes.</p>
-<p>In an early demo we typed <code>sheep9</code> into a test page. Firefox printed <code>SHEEP9</code>. Then we went back a page using the Mac OS 9 menu bar.</p>
-<p>The browser was offline. The picture was black and white. We’ve spent an unreasonable amount of time looking at those six characters.</p>
+<p class="kicker">Back on this Earth · UnClassic in SheepStation</p>
+<h2>We built the card in software.</h2>
+<p>It started as a black-and-white offline test: we typed <code>sheep9</code> into a local page, Firefox printed <code>SHEEP9</code>, and we went back a page from the Mac OS 9 menu bar. We spent an unreasonable amount of time looking at those six characters.</p>
+<p>Today <strong>UnClassic</strong> is integrated into SheepStation on <code>main</code> as an opt-in <strong>Debian 13 ARM64 Linux</strong> runtime on Apple silicon. Open modern Linux apps (Firefox, Geany, and Flathub apps via the in-guest Platinum <strong>Software Center</strong>) in native Mac OS 9.2.2 windows with full color, live resizing, WindowShade pause, clipboard sharing, Finder drag-and-drop, browser URL handoff, and CUPS-to-PDF printing. Linux starts lazily on demand and shuts down automatically after five minutes idle.</p>
 <hr class="prototype-divider">
-<p class="kicker">What you can run today</p>
+<p class="kicker">How to try it today</p>
 <h2>Bring your own Mac OS 9.</h2>
-<p>Unclassic is a separate early research prototype; the Windows Notepad scene stays strictly in our alternate history. What you can run today is <strong>SheepStation v1.0.0-rc.2</strong>, shipping with <a href="product.html#tear-sheet">nine real features</a> built in the same spirit: Finder Hibernate, SheepSSL simplified HTTPS, LaserWriter 8 PDF printing, PowerBook battery telemetry, Virtual PC 6.1 FreeDOS support, and more.</p>
-<p>SheepStation itself is free and open source. Point it at your own Mac OS 9.2.2 installer, start up the Finder and see if you still remember where you put that page-numbering utility.</p>
-<p class="prototype-actions"><a class="button" href="setup.html">Set up SheepStation →</a> <a href="product.html#tear-sheet">See all 9 features in SheepStation →</a></p>
+<p>The Windows Notepad scene stays strictly in our alternate history. To enable UnClassic on a Mac OS 9.2.2 Mac (Coherent Memory, automatic <code>v02.28</code> ROM, at least 128 MB RAM), open <strong>SheepStation → Settings… → UnClassic Linux Runtime</strong> to download the optional SHA-256-verified runtime (~711 MB), then turn it on in the Setup Assistant or <strong>Mac Settings → UnClassic</strong>. One UnClassic Mac runs at a time, snapshots and Hibernate stay off while UnClassic is enabled, and right-click uses <strong>Control-click</strong>.</p>
+<p>UnClassic joins <a href="product.html#tear-sheet">nine other features</a> in SheepStation (Finder Hibernate, SheepSSL simplified HTTPS, LaserWriter 8 PDF printing, PowerBook battery telemetry, Virtual PC 6.1 FreeDOS support, and more). Point it at your own Mac OS 9.2.2 installer, start up the Finder and see if you still remember where you put that page-numbering utility.</p>
+<p class="prototype-actions"><a class="button" href="setup.html">Set up SheepStation →</a> <a href="product.html#tear-sheet">See all 9 features →</a></p>
 </div>
 </section>
 <div class="narrative">

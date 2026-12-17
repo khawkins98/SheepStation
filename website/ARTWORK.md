@@ -30,8 +30,8 @@ packaging, and icon studies are not publication inputs.
   News via SheepSSL, `rc2-live-vpc-freedos-ver.webp` and `rc2-live-vpc-freedos-install.webp`
   showing Virtual PC 6.1 booting FreeDOS 1.2 via G4 little-endian mode, `SheepStation Settings`,
   `Finder → Special → Hibernate`, `LaserWriter 8` PDF printing, and `PowerBook3,2` battery telemetry).
-- Unclassic editorial preview (`unclassic.html`, `index.html`): generated concept studio cutouts
-  for the fictional Unclassic 64 PCI coprocessor card (`unclassic-64-card.webp`, 1200×800) and its
+- UnClassic editorial page (`unclassic.html`, `index.html`): generated concept studio cutouts
+  for the fictional UnClassic 64 PCI coprocessor card (`unclassic-64-card.webp`, 1200×800) and its
   2027 Edition retail concept box (`unclassic-64-box.webp`, 864×1152), hosted on
   `https://media.allaboutken.com/n/sheepstation/website/`. Created with image generation referencing
   `assets/sheep.png` and SheepStation’s late-1990s studio hardware cutouts; these are concept
