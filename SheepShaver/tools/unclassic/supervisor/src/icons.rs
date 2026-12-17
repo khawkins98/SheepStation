@@ -288,6 +288,16 @@ mod tests {
             writer.write_image_data(&pixels).unwrap();
         }
         let suite = quantize_png_to_classic_suite(&png_data).expect("valid png quantization");
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png_data);
+        assert_eq!(
+            crate::pkgd::icon_suite_from_b64("org.example.app", &encoded),
+            suite
+        );
+        assert_eq!(
+            crate::pkgd::icon_suite_from_b64("org.gimp.gimp", &encoded),
+            catalog_suite("org.gimp.gimp").unwrap()
+        );
         assert_eq!(suite.to_wire().len(), ICON_SUITE_BYTES);
         assert!(suite.icn_sharp[128..].iter().any(|&b| b != 0));
         assert!(suite.ics_sharp[32..].iter().any(|&b| b != 0));

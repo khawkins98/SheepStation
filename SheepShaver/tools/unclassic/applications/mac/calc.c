@@ -87,7 +87,7 @@ static int readProfile(void)
     if (profile.caps & UC_PROF_CAP_BROWSER) {
         sprintf(tmp, "UnClassic %s", profile.title);
         setPstr(aboutTitle, tmp);
-        setPstr(aboutText, "Web browser on ARM64 Linux. Offline pages only.");
+        setPstr(aboutText, "Web browser running on Linux through UnClassic.");
         strcpy(readyText, "Click a link or type in a field");
     } else {
         sprintf(tmp, "UnClassic %s", profile.title);

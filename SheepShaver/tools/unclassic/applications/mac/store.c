@@ -24,7 +24,9 @@ static uint8_t v3Buf[131072];
 static UcCatalogItem v3Items[UC_CLONE_MAX_ITEMS];
 static size_t v3Count, v3Sel, v3Scroll;
 static int v3ListPending, v3InstallPending, v3InstallOp, v3PreserveStatus, quit;
-static char v3InstallTarget[256], v3InstallTitle[64], v3Status[96], v3Error[256];
+/* Selection can change during host approval. The list is frozen until reply. */
+static const UcCatalogItem *v3RequestItem;
+static char v3Status[96], v3Error[256];
 static ControlHandle v3ScrollBar, v3RefreshBtn, v3SyncBtn, v3OpenBtn, v3ActionBtn;
 static WindowPtr window;
 static unsigned long v3LastClickTick;
@@ -128,7 +130,7 @@ static void startInstallOrRemove(const UcCatalogItem *item)
 {
     if (!item || v3ListPending || v3InstallPending || item->flatpak_id[0] == '\0') return;
     size_t flen = strlen(item->flatpak_id);
-    if (flen >= sizeof v3InstallTarget || UC3_HDR_LEN + 10u + flen > UC3_MAX_PSTR_LEN) {
+    if (flen >= sizeof item->flatpak_id || UC3_HDR_LEN + 10u + flen > UC3_MAX_PSTR_LEN) {
         v3PreserveStatus = 0;
         snprintf(v3Error, sizeof v3Error, "App ID too long (%u bytes).", (unsigned)flen);
         snprintf(v3Status, sizeof v3Status, "Cannot send request.");
@@ -141,8 +143,7 @@ static void startInstallOrRemove(const UcCatalogItem *item)
     v3Error[0] = '\0';
     v3PreserveStatus = 0;
     v3InstallOp = item->installed ? 0 : 1;
-    memcpy(v3InstallTarget, item->flatpak_id, flen + 1u);
-    snprintf(v3InstallTitle, sizeof v3InstallTitle, "%s", item->title);
+    v3RequestItem = item;
     v3InstallPending = 1;
     if (v3InstallOp) {
         snprintf(v3Status, sizeof v3Status, "Downloading & installing %.40s...", item->title);
@@ -223,7 +224,7 @@ static void pollV3Store(void)
     }
     if (v3InstallPending) {
         if (uc3_install_req(&v3Ctrl, (uint32_t)(uintptr_t)v3Buf, (uint32_t)sizeof v3Buf,
-                            v3InstallOp, v3InstallTarget, &written, &total, &flags)) {
+                            v3InstallOp, v3RequestItem->flatpak_id, &written, &total, &flags)) {
             v3InstallPending = 0;
             UcCatalogItem cloned;
             char err_msg[256];
@@ -232,24 +233,24 @@ static void pollV3Store(void)
             if (flags == 0u && parsed) {
                 FSSpec tmpl;
                 if (v3InstallOp == 1) {
-                    if (uc_find_template_spec(&tmpl)) {
-                        (void)uc_clone_app_stub(&tmpl, &cloned, tmpl.vRefNum, tmpl.parID);
-                    }
-                    snprintf(v3Status, sizeof v3Status, "Installed %.44s (shortcut added)",
-                             cloned.title);
+                    int added = uc_find_template_spec(&tmpl) &&
+                                uc_clone_app_stub(&tmpl, &cloned, tmpl.vRefNum, tmpl.parID);
+                    snprintf(v3Status, sizeof v3Status, added
+                             ? "Installed %.31s (shortcut added)"
+                             : "Installed %.31s. Could not add shortcut.", cloned.title);
                 } else {
-                    size_t rlen = strlen(v3InstallTitle);
-                    if (uc_valid_hfs_title(v3InstallTitle, rlen) && uc_find_template_spec(&tmpl)) {
+                    size_t rlen = strlen(v3RequestItem->title);
+                    if (uc_valid_hfs_title(v3RequestItem->title, rlen) && uc_find_template_spec(&tmpl)) {
                         Str255 rm_pstr;
                         FSSpec rm_spec;
                         rm_pstr[0] = (unsigned char)rlen;
-                        memcpy(rm_pstr + 1, v3InstallTitle, rlen);
+                        memcpy(rm_pstr + 1, v3RequestItem->title, rlen);
                         if (FSMakeFSSpec(tmpl.vRefNum, tmpl.parID, rm_pstr, &rm_spec) == noErr) {
-                            (void)FSpDelete(&rm_spec);
+                            (void)uc_delete_matching_shortcut(&rm_spec, v3RequestItem);
                         }
                     }
                     snprintf(v3Status, sizeof v3Status, "Removed %.48s from Linux",
-                             v3InstallTitle);
+                             v3RequestItem->title);
                 }
             } else {
                 snprintf(v3Error, sizeof v3Error, "%s",

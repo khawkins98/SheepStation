@@ -387,6 +387,17 @@ static inline int uc_find_template_spec(FSSpec *out_spec)
     return FSMakeFSSpec(app_spec.vRefNum, app_spec.parID, (ConstStringPtr)"\pUnclassicApp.bin", out_spec) == noErr;
 }
 
+/* A writable app folder can contain unrelated files with a catalog title.
+   Require the same Finder identity as on the Desktop before either deletion. */
+static inline int uc_delete_matching_shortcut(FSSpec *spec, const UcCatalogItem *item)
+{
+    FInfo info;
+    return FSpGetFInfo(spec, &info) == noErr &&
+           uc_shortcut_matches_item((uint32_t)info.fdType, (uint32_t)info.fdCreator,
+                                    spec->name, item) &&
+           FSpDelete(spec) == noErr;
+}
+
 static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem *item,
                                     short dest_vref, long dest_dir)
 {
@@ -400,7 +411,7 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
     FSSpec dest_spec;
     OSErr err = FSMakeFSSpec(dest_vref, dest_dir, name_pstr, &dest_spec);
     if (err != noErr && err != fnfErr) return 0;
-    if (err == noErr && FSpDelete(&dest_spec) != noErr) return 0;
+    if (err == noErr && !uc_delete_matching_shortcut(&dest_spec, item)) return 0;
 
     OSType creator = ((OSType)item->creator[0] << 24) |
                      ((OSType)item->creator[1] << 16) |
@@ -521,7 +532,8 @@ static inline int uc_refresh_dir_shortcuts(const FSSpec *tmpl_spec, const UcCata
                          ((OSType)items[i].creator[3]);
         ProcessSerialNumber psn;
         if (gt_running_process(creator, &psn)) {
-            if (out_skipped_running) (*out_skipped_running)++;
+            /* Count a running app once across all three directories. */
+            if (create_missing && out_skipped_running) (*out_skipped_running)++;
             continue;
         }
         Str255 name_pstr;
