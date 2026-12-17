@@ -281,7 +281,7 @@ class TestbenchIoJournalTest(unittest.TestCase):
             bin_path = tdir / "tb_journal_test"
             comp = subprocess.run(
                 [
-                    "cc", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                    "cc", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-multichar",
                     "-I", str(tdir),
                     "-I", str(GUEST_TESTBENCH),
                     "-I", str(TOOLS / "guest-tools-launcher"),
