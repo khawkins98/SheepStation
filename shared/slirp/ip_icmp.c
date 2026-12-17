@@ -112,6 +112,9 @@ icmp_input(m, hlen)
     ip->ip_len += hlen;	             /* since ip_input subtracts this */
     if (ip->ip_dst.s_addr == alias_addr.s_addr) {
       icmp_reflect(m);
+    } else if (slirp_dest_blocked(ip->ip_dst.s_addr, htons(7), 0)) {
+      icmp_error(m, ICMP_UNREACH, ICMP_UNREACH_NET, 0, strerror(ECONNREFUSED));
+      goto freeit;
     } else {
       struct socket *so;
       struct sockaddr_in addr;

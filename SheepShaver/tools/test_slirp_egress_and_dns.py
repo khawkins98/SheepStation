@@ -214,14 +214,10 @@ static int build_tcp_syn_frame(uint8_t *out, const char *src_ip, uint16_t sport,
     return 54;
 }
 
-static int build_udp_dns_frame(uint8_t *out, const char *src_ip, uint16_t sport,
-                               const char *dst_ip, uint16_t dport) {
-    static const uint8_t dns_q[] = {
-        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x07, 'e','x','a','m','p','l','e', 0x03, 'c','o','m', 0x00,
-        0x00, 0x01, 0x00, 0x01
-    };
-    const int udp_len = 8 + (int)sizeof(dns_q);
+static int build_udp_frame(uint8_t *out, const char *src_ip, uint16_t sport,
+                           const char *dst_ip, uint16_t dport,
+                           const uint8_t *payload, size_t payload_len) {
+    const int udp_len = 8 + (int)payload_len;
     const int ip_len = 20 + udp_len;
     memset(out, 0, (size_t)(14 + ip_len));
     out[12] = 0x08; out[13] = 0x00;
@@ -243,7 +239,49 @@ static int build_udp_dns_frame(uint8_t *out, const char *src_ip, uint16_t sport,
     memcpy(udp + 0, &sp, 2);
     memcpy(udp + 2, &dp, 2);
     memcpy(udp + 4, &ul, 2);
-    memcpy(udp + 8, dns_q, sizeof(dns_q));
+    if (payload_len)
+        memcpy(udp + 8, payload, payload_len);
+    return 14 + ip_len;
+}
+
+static int build_udp_dns_frame(uint8_t *out, const char *src_ip, uint16_t sport,
+                               const char *dst_ip, uint16_t dport) {
+    static const uint8_t dns_q[] = {
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x07, 'e','x','a','m','p','l','e', 0x03, 'c','o','m', 0x00,
+        0x00, 0x01, 0x00, 0x01
+    };
+    return build_udp_frame(out, src_ip, sport, dst_ip, dport, dns_q, sizeof(dns_q));
+}
+
+static int build_icmp_echo_frame(uint8_t *out, const char *src_ip, const char *dst_ip,
+                                 uint16_t id, uint16_t seq) {
+    const int icmp_len = 8 + 8;
+    const int ip_len = 20 + icmp_len;
+    memset(out, 0, (size_t)(14 + ip_len));
+    out[12] = 0x08; out[13] = 0x00;
+    uint8_t *ip = out + 14;
+    ip[0] = 0x45;
+    ip[2] = (uint8_t)(ip_len >> 8); ip[3] = (uint8_t)ip_len;
+    ip[8] = 64;
+    ip[9] = IPPROTO_ICMP;
+    struct in_addr s, d;
+    inet_aton(src_ip, &s);
+    inet_aton(dst_ip, &d);
+    memcpy(ip + 12, &s.s_addr, 4);
+    memcpy(ip + 16, &d.s_addr, 4);
+    uint16_t ipcs = htons(inet_cksum(ip, 20));
+    memcpy(ip + 10, &ipcs, 2);
+
+    uint8_t *icmp = ip + 20;
+    icmp[0] = 8; /* ICMP_ECHO */
+    icmp[1] = 0;
+    uint16_t bid = htons(id), bseq = htons(seq);
+    memcpy(icmp + 4, &bid, 2);
+    memcpy(icmp + 6, &bseq, 2);
+    memcpy(icmp + 8, "pingtest", 8);
+    uint16_t ics = htons(inet_cksum(icmp, (size_t)icmp_len));
+    memcpy(icmp + 2, &ics, 2);
     return 14 + ip_len;
 }
 
@@ -413,6 +451,115 @@ int main(int argc, char **argv) {
     }
     unsetenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
 
+    /* 2b. UDP and ICMP loopback / alias SSRF policy */
+    {
+        static const uint8_t udp_payload[4] = {'t','e','s','t'};
+        const char *blocked_udp_ips[] = {"127.0.0.1", "0.0.0.0", "10.0.2.2", "10.0.2.3", "10.0.2.99"};
+        uint16_t blocked_udp_ports[] = {8080, 8080, 8080, 8080, 53};
+        uint16_t usport = 41000;
+        unsetenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
+        for (int k = 0; k < 5; ++k) {
+            g_sendto_calls = 0;
+            g_frame_count = 0;
+            n = build_udp_frame(pkt, "10.0.2.15", usport++,
+                                blocked_udp_ips[k], blocked_udp_ports[k],
+                                udp_payload, sizeof(udp_payload));
+            slirp_input(pkt, n);
+            if (g_sendto_calls != 0 || g_frame_count < 1 ||
+                (g_frames[0][14 + 9] != IPPROTO_ICMP)) {
+                fprintf(stderr, "FAIL udp_blocked %s:%u sendto=%d frames=%d\n",
+                        blocked_udp_ips[k], blocked_udp_ports[k],
+                        g_sendto_calls, g_frame_count);
+                ++fail;
+            }
+        }
+
+        /* ICMP ECHO to alias_addr (10.0.2.2) still replies synthetically without sendto */
+        g_sendto_calls = 0;
+        g_frame_count = 0;
+        n = build_icmp_echo_frame(pkt, "10.0.2.15", "10.0.2.2", 1, 1);
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 0 || g_frame_count != 1 ||
+            g_frames[0][14 + 9] != IPPROTO_ICMP || g_frames[0][14 + 20] != 0 /* ICMP_ECHOREPLY */) {
+            fprintf(stderr, "FAIL icmp_alias_echo: sendto=%d frames=%d\n",
+                    g_sendto_calls, g_frame_count);
+            ++fail;
+        }
+
+        /* ICMP ECHO to 127.0.0.1, 0.0.0.0, 10.0.2.99, 10.0.2.3 must be refused by default */
+        const char *blocked_icmp_ips[] = {"127.0.0.1", "0.0.0.0", "10.0.2.99", "10.0.2.3"};
+        for (int k = 0; k < 4; ++k) {
+            g_sendto_calls = 0;
+            g_frame_count = 0;
+            n = build_icmp_echo_frame(pkt, "10.0.2.15", blocked_icmp_ips[k], 2, (uint16_t)(k + 1));
+            slirp_input(pkt, n);
+            if (g_sendto_calls != 0 || g_frame_count < 1 ||
+                g_frames[0][14 + 9] != IPPROTO_ICMP ||
+                g_frames[0][14 + 20] != 3 /* ICMP_UNREACH */) {
+                fprintf(stderr, "FAIL icmp_blocked %s: sendto=%d frames=%d\n",
+                        blocked_icmp_ips[k], g_sendto_calls, g_frame_count);
+                ++fail;
+            }
+        }
+
+        /* External ICMP ECHO is allowed by default */
+        g_sendto_calls = 0;
+        n = build_icmp_echo_frame(pkt, "10.0.2.15", "192.0.2.99", 3, 1);
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 1 || strcmp(inet_ntoa(g_last_sendto_addr), "192.0.2.99") != 0) {
+            fprintf(stderr, "FAIL icmp_external: sendto=%d addr=%s\n",
+                    g_sendto_calls, inet_ntoa(g_last_sendto_addr));
+            ++fail;
+        }
+
+        /* Opt-in NS_SLIRP_ALLOW_HOST_LOOPBACK=1 restores UDP and ICMP loopback/alias */
+        setenv("NS_SLIRP_ALLOW_HOST_LOOPBACK", "1", 1);
+        g_sendto_calls = 0;
+        n = build_udp_frame(pkt, "10.0.2.15", usport++, "127.0.0.1", 8080,
+                            udp_payload, sizeof(udp_payload));
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 1 || strcmp(inet_ntoa(g_last_sendto_addr), "127.0.0.1") != 0) {
+            fprintf(stderr, "FAIL udp_opt_in_127: sendto=%d addr=%s\n",
+                    g_sendto_calls, inet_ntoa(g_last_sendto_addr));
+            ++fail;
+        }
+        g_sendto_calls = 0;
+        n = build_udp_frame(pkt, "10.0.2.15", usport++, "0.0.0.0", 8080,
+                            udp_payload, sizeof(udp_payload));
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 1 || strcmp(inet_ntoa(g_last_sendto_addr), "0.0.0.0") != 0) {
+            fprintf(stderr, "FAIL udp_opt_in_0: sendto=%d addr=%s\n",
+                    g_sendto_calls, inet_ntoa(g_last_sendto_addr));
+            ++fail;
+        }
+        g_sendto_calls = 0;
+        n = build_udp_frame(pkt, "10.0.2.15", usport++, "10.0.2.2", 8080,
+                            udp_payload, sizeof(udp_payload));
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 1 || strcmp(inet_ntoa(g_last_sendto_addr), "127.0.0.1") != 0) {
+            fprintf(stderr, "FAIL udp_opt_in_alias: sendto=%d addr=%s\n",
+                    g_sendto_calls, inet_ntoa(g_last_sendto_addr));
+            ++fail;
+        }
+        g_sendto_calls = 0;
+        n = build_icmp_echo_frame(pkt, "10.0.2.15", "127.0.0.1", 4, 1);
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 1 || strcmp(inet_ntoa(g_last_sendto_addr), "127.0.0.1") != 0) {
+            fprintf(stderr, "FAIL icmp_opt_in_127: sendto=%d addr=%s\n",
+                    g_sendto_calls, inet_ntoa(g_last_sendto_addr));
+            ++fail;
+        }
+        g_sendto_calls = 0;
+        n = build_icmp_echo_frame(pkt, "10.0.2.15", "0.0.0.0", 4, 2);
+        slirp_input(pkt, n);
+        if (g_sendto_calls != 1 || strcmp(inet_ntoa(g_last_sendto_addr), "0.0.0.0") != 0) {
+            fprintf(stderr, "FAIL icmp_opt_in_0: sendto=%d addr=%s\n",
+                    g_sendto_calls, inet_ntoa(g_last_sendto_addr));
+            ++fail;
+        }
+        unsetenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
+    }
+
     /* 3. Rate-limited host DNS re-read (UDP + TCP + resilience) */
     g_resolv_fopen_count = 0;
     g_sendto_calls = 0;
@@ -481,19 +628,230 @@ int main(int argc, char **argv) {
 """
 
 
+TCP_EMU_HARNESS_C = r"""
+#include <arpa/inet.h>
+#include <assert.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "slirp.h"
+
+int g_printer_intercepts = 0;
+FILE *test_fopen(const char *path, const char *mode) { return fopen(path, mode); }
+int test_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
+    (void)sockfd; (void)addr; (void)addrlen;
+    errno = EINPROGRESS;
+    return -1;
+}
+ssize_t test_sendto(int sockfd, const void *buf, size_t len, int flags,
+                    const struct sockaddr *dest_addr, socklen_t addrlen) {
+    (void)sockfd; (void)buf; (void)flags; (void)dest_addr; (void)addrlen;
+    return (ssize_t)len;
+}
+const char *PrefsFindStringC(const char *name, int index) {
+    (void)name; (void)index;
+    return NULL;
+}
+int slirp_can_output(void) { return 1; }
+void slirp_output(const uint8_t *pkt, int pkt_len) { (void)pkt; (void)pkt_len; }
+
+static uint16_t inet_cksum(const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    uint32_t sum = 0;
+    while (len > 1) {
+        sum += ((uint32_t)p[0] << 8) | p[1];
+        p += 2;
+        len -= 2;
+    }
+    if (len == 1) sum += (uint32_t)p[0] << 8;
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    return (uint16_t)(~sum & 0xffff);
+}
+
+static int build_tcp_frame(uint8_t *out, const char *src_ip, uint16_t sport,
+                           const char *dst_ip, uint16_t dport,
+                           uint32_t seq, uint32_t ack, uint8_t flags,
+                           const uint8_t *payload, size_t plen) {
+    const int ip_len = 40 + (int)plen;
+    memset(out, 0, (size_t)(14 + ip_len));
+    out[0] = 0x52; out[1] = 0x54; out[2] = 0x00; out[3] = 0x12; out[4] = 0x35; out[5] = 0x02;
+    out[6] = 0x02; out[7] = 0x00; out[8] = 0x00; out[9] = 0x00; out[10] = 0x00; out[11] = 0x01;
+    out[12] = 0x08; out[13] = 0x00;
+
+    uint8_t *ip = out + 14;
+    ip[0] = 0x45;
+    ip[2] = (uint8_t)(ip_len >> 8); ip[3] = (uint8_t)ip_len;
+    ip[4] = 0x00; ip[5] = 0x01;
+    ip[8] = 64;
+    ip[9] = IPPROTO_TCP;
+    struct in_addr s, d;
+    inet_aton(src_ip, &s);
+    inet_aton(dst_ip, &d);
+    memcpy(ip + 12, &s.s_addr, 4);
+    memcpy(ip + 16, &d.s_addr, 4);
+    uint16_t ipcs = htons(inet_cksum(ip, 20));
+    memcpy(ip + 10, &ipcs, 2);
+
+    uint8_t *tcp = ip + 20;
+    uint16_t sp = htons(sport), dp = htons(dport);
+    uint32_t bseq = htonl(seq), back = htonl(ack);
+    memcpy(tcp + 0, &sp, 2);
+    memcpy(tcp + 2, &dp, 2);
+    memcpy(tcp + 4, &bseq, 4);
+    memcpy(tcp + 8, &back, 4);
+    tcp[12] = 0x50;
+    tcp[13] = flags;
+    tcp[14] = 0x20; tcp[15] = 0x00;
+    if (plen)
+        memcpy(tcp + 20, payload, plen);
+
+    uint8_t pseudo[12 + 20 + 1500];
+    memcpy(pseudo + 0, &s.s_addr, 4);
+    memcpy(pseudo + 4, &d.s_addr, 4);
+    pseudo[8] = 0;
+    pseudo[9] = IPPROTO_TCP;
+    uint16_t tcplen = htons((uint16_t)(20 + plen));
+    memcpy(pseudo + 10, &tcplen, 2);
+    memcpy(pseudo + 12, tcp, 20 + plen);
+    uint16_t tcs = htons(inet_cksum(pseudo, 12 + 20 + plen));
+    memcpy(tcp + 16, &tcs, 2);
+    return 14 + ip_len;
+}
+
+static void feed_slirp_tcp_payloads(uint16_t dport, uint16_t sport,
+                                    const uint8_t *payload, size_t plen, int segs) {
+    uint8_t pkt[1600];
+    int n = build_tcp_frame(pkt, "10.0.2.15", sport, "192.0.2.50", dport,
+                            1000u, 0u, TH_SYN, NULL, 0);
+    slirp_input(pkt, n);
+    /* Locate the created socket and advance to TCPS_ESTABLISHED to deliver segments. */
+    struct socket *so;
+    for (so = tcb.so_next; so != &tcb; so = so->so_next) {
+        if (so->so_lport == htons(sport) && so->so_fport == htons(dport)) {
+            struct tcpcb *tp = sototcpcb(so);
+            assert(so->so_emu == 0);
+            tp->t_state = TCPS_ESTABLISHED;
+            tp->rcv_nxt = 1001u;
+            tp->snd_nxt = 1u;
+            tp->snd_una = 1u;
+            break;
+        }
+    }
+    assert(so != &tcb);
+    uint32_t seq = 1001u;
+    for (int i = 0; i < segs; ++i) {
+        n = build_tcp_frame(pkt, "10.0.2.15", sport, "192.0.2.50", dport,
+                            seq, 1u, TH_ACK, payload, plen);
+        slirp_input(pkt, n);
+        seq += (uint32_t)plen;
+    }
+}
+
+static struct mbuf *make_exact_mbuf(const uint8_t *data, size_t len) {
+    struct mbuf *m = m_get();
+    assert(m != NULL);
+    /* Place data right at the end of m_dat/m_ext so M_FREEROOM(m) == 0 to catch OOB m->m_data[m->m_len] = 0! */
+    if ((int)len > m->m_size)
+        m_inc(m, (int)len);
+    char *base = (m->m_flags & M_EXT) ? m->m_ext : m->m_dat;
+    m->m_data = base + m->m_size - len;
+    m->m_len = (int)len;
+    if (len)
+        memcpy(m->m_data, data, len);
+    return m;
+}
+
+int main(void) {
+    if (slirp_init() < 0)
+        return 2;
+
+    /* 1. tcptos[] must leave legacy ports 113, 6667, 6668, 7070, 21 un-emulated (so_emu == 0). */
+    uint8_t seg1460[1460];
+    memset(seg1460, 'A', sizeof(seg1460));
+    feed_slirp_tcp_payloads(113, 51001, seg1460, sizeof(seg1460), 8);
+
+    static const uint8_t bad_irc[] = "DCC SEND x 2130706433 1234 5678";
+    feed_slirp_tcp_payloads(6667, 51002, bad_irc, sizeof(bad_irc) - 1, 1);
+
+    static const uint8_t bad_ra[] = {'P','N','A',0,5,0,2};
+    feed_slirp_tcp_payloads(7070, 51003, bad_ra, sizeof(bad_ra), 1);
+
+    static const uint8_t bad_ftp[] = "PORT 1,1,1,1,1,1\r\n";
+    feed_slirp_tcp_payloads(21, 51004, bad_ftp, sizeof(bad_ftp) - 1, 1);
+
+    /* 2. Direct tcp_emu() defensive hardening under ASan/UBSan: */
+    /* 2a. EMU_IDENT with 8 x 1460-byte segments without CR/LF (previously overflowed sb_data heap). */
+    struct socket *so = socreate();
+    assert(so != NULL && tcp_attach(so) == 0);
+    sototcpcb(so)->t_state = TCPS_ESTABLISHED;
+    so->so_emu = EMU_IDENT;
+    for (int i = 0; i < 8; ++i) {
+        struct mbuf *m = make_exact_mbuf(seg1460, sizeof(seg1460));
+        if (!so->so_emu || tcp_emu(so, m))
+            m_free(m);
+    }
+
+    /* 2b. EMU_IDENT with exact-sized mbuf (M_FREEROOM == 0) + CRLF (previously wrote 1 byte OOB). */
+    so->so_emu = EMU_IDENT;
+    so->so_rcv.sb_cc = 0;
+    so->so_rcv.sb_rptr = so->so_rcv.sb_wptr = so->so_rcv.sb_data;
+    {
+        static const uint8_t idq[] = "1234, 5678\r\n";
+        struct mbuf *m = make_exact_mbuf(idq, sizeof(idq) - 1);
+        assert(tcp_emu(so, m) == 0);
+    }
+
+    /* 2c. EMU_FTP with M_FREEROOM == 0 and expanding address (previously wrote OOB + overflowed). */
+    so->so_emu = EMU_FTP;
+    {
+        static const uint8_t ftp_port[] = "PORT 1,1,1,1,1,1\r\ntrailing";
+        struct mbuf *m = make_exact_mbuf(ftp_port, sizeof(ftp_port) - 1);
+        if (tcp_emu(so, m)) m_free(m);
+    }
+
+    /* 2d. EMU_IRC with M_FREEROOM == 0 and DCC SEND without NUL (previously wrote OOB + overflowed). */
+    so->so_emu = EMU_IRC;
+    {
+        struct mbuf *m = make_exact_mbuf(bad_irc, sizeof(bad_irc) - 1);
+        if (tcp_emu(so, m)) m_free(m);
+    }
+
+    /* 2e. EMU_REALAUDIO with truncated 1-byte/2-byte PNA packets (previously OOB read/write). */
+    so->so_emu = EMU_REALAUDIO;
+    {
+        static const uint8_t ra1[] = {'P','N','A',0,5,0}; /* ends mid-case 5 before *(bptr+1) */
+        struct mbuf *m1 = make_exact_mbuf(ra1, sizeof(ra1));
+        if (tcp_emu(so, m1)) m_free(m1);
+        static const uint8_t ra2[] = {0x1b}; /* 1-byte packet if ra lingered */
+        struct mbuf *m2 = make_exact_mbuf(ra2, sizeof(ra2));
+        if (tcp_emu(so, m2)) m_free(m2);
+    }
+
+    printf("TCP_EMU_HARDENING_OK\n");
+    return 0;
+}
+"""
+
+
 class SlirpEgressAndDnsTest(unittest.TestCase):
-    def test_slirp_egress_loopback_and_dns_reread(self):
+    def _compile_and_run(self, harness_c, args, extra_flags=()):
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             (td / "config.h").write_text(CONFIG_H, encoding="utf-8")
             (td / "printer.h").write_text(PRINTER_H, encoding="utf-8")
-            (td / "harness.c").write_text(TEST_HARNESS_C, encoding="utf-8")
+            (td / "harness.c").write_text(harness_c, encoding="utf-8")
 
             cc = os.environ.get("CC", "cc")
             objs = []
             base_flags = [
-                "-std=gnu99", "-fno-strict-aliasing", "-O2", "-w",
-                "-I" + str(td), "-I" + str(SLIRP_DIR),
+                "-std=gnu99", "-fno-strict-aliasing", "-O1", "-g", "-w",
+                *extra_flags, "-I" + str(td), "-I" + str(SLIRP_DIR),
             ]
             for src in SLIRP_SRCS:
                 obj = td / (src + ".o")
@@ -517,11 +875,24 @@ class SlirpEgressAndDnsTest(unittest.TestCase):
                 timeout=120,
             )
             exe = td / "test_slirp"
-            subprocess.run([cc, *objs, str(hobj), "-o", str(exe)], check=True, timeout=120)
+            subprocess.run([cc, *extra_flags, *objs, str(hobj), "-o", str(exe)], check=True, timeout=120)
             resolv = td / "resolv.conf"
-            proc = subprocess.run([str(exe), str(resolv)], capture_output=True, text=True, timeout=30)
+            run_args = [str(exe)] + [str(a).replace("{RESOLV}", str(resolv)) for a in args]
+            proc = subprocess.run(run_args, capture_output=True, text=True, timeout=30)
             if proc.returncode != 0:
                 self.fail(f"test_slirp failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+            return proc.stdout
+
+    def test_slirp_egress_loopback_and_dns_reread(self):
+        self._compile_and_run(TEST_HARNESS_C, ["{RESOLV}"])
+
+    def test_slirp_tcp_emu_asan_hardening(self):
+        out = self._compile_and_run(
+            TCP_EMU_HARNESS_C,
+            [],
+            extra_flags=("-fsanitize=address,undefined", "-fno-sanitize=alignment", "-fno-omit-frame-pointer"),
+        )
+        self.assertIn("TCP_EMU_HARDENING_OK", out)
 
 
 if __name__ == "__main__":
