@@ -171,7 +171,7 @@ static int16 exec_tib(uint32 tib)
 					return scBadParmsErr;
 				WriteMacInt32(cmd_tib + 6, len - 1);
 				if (len - 1 > 0)
-					tib = (uint32)((int32)cmd_tib + (int32)ptr);
+					tib = (uint32)(cmd_tib + ptr);
 				break;
 
 			case scNop:

@@ -2188,7 +2188,12 @@ int main() {
     assert(SCSIComplete(0, 0x10003000u, 0x2000u) == scBadParmsErr);
     assert(SCSIComplete(0, 0x2000u, 0x10003000u) == scBadParmsErr);
 
-    // 8. Positive control: translated contiguous span succeeds with translated host ptr.
+    // 8. Positive control: translated contiguous span + backwards scLoop (2 iterations) succeeds.
+    write_tib(tib, scInc, 0x10000100u, 256u);
+    write_tib(tib + 10, scLoop, uint32(-10), 2u);
+    write_tib(tib + 20, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == 0);
     assert(SCSIComplete(0, 0x2000u, 0x2004u) == 0);
     assert(g_last_sg_total == 512u && g_last_sg_count == 1);
     assert(g_last_sg0 == g_ram + 0x00200100u);

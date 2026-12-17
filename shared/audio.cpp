@@ -395,7 +395,8 @@ static uint32 audio_dispatch_arg_bytes(int16 selector)
 
 int32 AudioDispatch(uint32 params, uint32 globals)
 {
-	if (!hle_guest_fields_ok_access(NS_HLE_SITE(AUDIO_PARAMS), params, cp_params, VMGB_ACCESS_READ))
+	if (params > UINT32_MAX - (uint32)cp_params ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(AUDIO_PARAMS), params, cp_params, VMGB_ACCESS_READ))
 		return paramErr;
 	const uint8 param_size = ReadMacInt8(params + cp_paramSize);
 	if (param_size > 0 &&

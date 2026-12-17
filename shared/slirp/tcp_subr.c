@@ -456,7 +456,7 @@ int tcp_fconnect(so)
    * arbitrary host loopback daemons unless NS_SLIRP_ALLOW_HOST_LOOPBACK=1.
    */
   if ((so->so_faddr.s_addr & htonl(0xffffff00)) == special_addr.s_addr &&
-      (ntohl(so->so_faddr.s_addr) & 0xff) != CTL_DNS &&
+      ((ntohl(so->so_faddr.s_addr) & 0xff) != CTL_DNS || so->so_fport != htons(53)) &&
       !slirp_allow_host_loopback()) {
     errno = ECONNREFUSED;
     return -1;

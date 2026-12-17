@@ -326,6 +326,17 @@ int main(int argc, char **argv) {
         ++fail;
     }
 
+    /* Non-DNS port on 10.0.2.3 (CTL_DNS) must also be refused by default */
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12349, "10.0.2.3", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL dns_non53_refused: 10.0.2.3:8080 calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+
     /* Printer port 515 intercepts before loopback refusal */
     g_connect_calls = 0;
     g_printer_intercepts = 0;
