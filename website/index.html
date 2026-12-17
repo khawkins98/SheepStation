@@ -27,8 +27,8 @@
 <li class="nav-dropdown">
 <button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <ul id="nav-features-menu" class="dropdown-list">
-<li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">9 breakthroughs and 22 Mac OS 9 captures</span></a></li>
-<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">15 Guest Tools 12 utilities and Software Library</span></a></li>
+<li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools v12 and classic Software Library</span></a></li>
 <li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
 <li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
 </ul>
@@ -55,11 +55,10 @@
 <h1>A classic Mac.
 With rocket boots.</h1>
 <p class="hero-subheading">Mac OS 9.2.2. On Apple silicon.</p>
-<p class="name-key">A hard fork of SheepShaver, rebuilt for Apple silicon.</p>
-<p class="lede">Mac OS 9.2.2 with the lightweight, Mac-integrated spirit of SheepShaver, without the 9.0.4 ceiling or a heavy QEMU setup. ARM64 JIT, working Virtual Memory, ATI graphics, sound, and zero ROM hunting in one app.</p>
+<p class="lede">Open the classic Mac apps, games, and documents you grew up with inside fast, native macOS windows. SheepStation rebuilds SheepShaver’s lightweight spirit for Apple silicon with an ARM64 JIT, real Virtual Memory, ATI graphics, sound, and guided setup from one installer disc.</p>
 <div class="actions">
-<a class="button" href="product.html">Meet SheepStation</a>
-<a href="download.html">Pre-release &amp; build info</a>
+<a class="button" href="product.html">Explore what’s inside</a>
+<a href="download.html">Download v1.0.0-rc.2</a>
 </div>
 </div>
 <figure class="art device-art" data-deck data-deck-title="SheepStation: Mac OS 9.2.2 live captures" data-frame-kind="capture">
@@ -103,8 +102,8 @@ With rocket boots.</h1>
 </figure>
 </section>
 <div class="news">
-<strong>Project news</strong>
-<span>v1.0.0-rc.2 · UnClassic Linux apps in Mac OS 9, up to 1 GB RAM, Direct Pointer, KeyLargo Screamer audio with opt-in mic &amp; webcam, Finder Hibernate, SheepSSL simplified HTTPS, PDF &amp; CUPS printing, multi-root Shared Folders, PowerBook battery, and Virtual PC 6.1 (FreeDOS). <a href="download.html">Download &amp; release notes →</a> · <a href="unclassic.html">Meet UnClassic →</a> · <button type="button" class="news-promo-btn" data-open-promo>Announcement</button></span>
+<strong>New in v1.0.0-rc.2</strong>
+<span>Run Firefox and GIMP inside Mac OS 9 windows with UnClassic, hibernate your Mac in two seconds, print to PDF, and browse modern HTTPS pages cleanly. <a href="download.html">Download &amp; release notes →</a> · <a href="unclassic.html">Meet UnClassic →</a> · <button type="button" class="news-promo-btn" data-open-promo>Announcement</button></span>
 </div>
 <section class="promos" aria-label="Explore SheepStation">
 <article class="promo">
@@ -116,8 +115,8 @@ With rocket boots.</h1>
 <article class="promo" id="story-promo">
 <h2>What if Mac&nbsp;OS&nbsp;9 kept going?</h2>
 <img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-card.webp" width="1200" height="800" alt="">
-<p>Imagine a 64-bit coprocessor card for Mac OS 9. Read the alternate history and meet UnClassic, our opt-in Debian 13 Linux app layer.</p>
-<a href="unclassic.html">Read the alternate history →</a>
+<p>Open modern Firefox, GIMP, and Flathub apps inside Platinum Mac OS 9 windows with UnClassic, our opt-in Linux app layer, and read the 2002 alternate history behind it.</p>
+<a href="unclassic.html">Meet UnClassic →</a>
 </article>
 <article class="promo">
 <h2>Ready for takeoff.</h2>
@@ -130,39 +129,39 @@ With rocket boots.</h1>
 <p class="kicker">The engineering, out of the way.</p>
 <h2>A lot under the hood.
 Less on your to-do list.</h2>
-<p class="under-hood-intro">An Apple silicon engine inside; guided setup, snapshots, software, files, printing, and everyday controls around it. Explore <a href="product.html">all 9 breakthroughs &amp; the live gallery</a>, <a href="download.html#whats-new">what’s new in v1.0.0-rc.2</a>, or <a href="architecture.html">how it works</a>.</p>
+<p class="under-hood-intro">An Apple silicon engine inside; guided setup, snapshots, guest software, files, printing, and everyday controls around it. Explore <a href="product.html">features &amp; live captures</a>, <a href="software.html">Guest Tools &amp; classic software</a>, <a href="download.html#whats-new">what’s new in v1.0.0-rc.2</a>, or <a href="architecture.html">how it works</a>.</p>
 <div class="engineering-flow">
 <article class="engineering-entry entry-jit image-left" id="feature-jit">
 <img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" width="960" height="960" alt="" loading="lazy">
-<h3>PowerPC, meet Apple silicon.</h3> <p>Compiles PowerPC and hot G4 AltiVec instructions to ARM64 and NEON on the fly: 1.8–3.2× faster than QEMU in MacBench 5.0, up to 6.42× in Speedometer 4.02 FPU, and 1.7–6.1× faster in wall time across Photoshop, iTunes, Finder, and CINEBENCH 2003 (6.25× CINEBENCH score; ~35× in AltiVec Fractal Carbon), while letting <a href="product.html#virtual-pc">Virtual PC 6.1 boot FreeDOS</a> inside Mac OS 9.2.2. <a href="compare.html#performance">See benchmarks →</a></p>
+<h3>PowerPC, meet Apple silicon.</h3> <p>SheepStation translates PowerPC and G4 AltiVec instructions straight to Apple silicon on the fly. Classic apps fly through Photoshop filters, iTunes encodes, and 3D renders up to 6× faster than QEMU, while one emulated G4 outpaces a dual-1.42 GHz Power Mac in AltiVec math and even lets <a href="product.html#virtual-pc">Virtual PC 6.1 boot FreeDOS</a>. <a href="compare.html#performance">See benchmarks →</a></p>
 </article>
 <article class="engineering-entry entry-window image-right" id="feature-window">
 <img class="entry-art" src="assets/console-native-finder.webp" width="640" height="520" alt="" loading="lazy">
-<h3>Every Mac in its own window.</h3> <p>Each running Mac opens in a <a href="architecture.html#native-console">native SDL3/Metal window</a> with ATI Rage 128 Pro graphics, Direct Pointer, KeyLargo Screamer audio, opt-in microphone &amp; QuickTime webcam, USB gamepads, opt-in Seamless Desktop, host Sleep &amp; Wake (~1.5% idle CPU), and the in-guest <strong>SheepStation Settings</strong> control panel.</p>
+<h3>Every Mac in its own window.</h3> <p>Switch between running Macs in Command-Tab like any modern app. Inside, you get crisp ATI Rage 128 graphics, lag-free Direct Pointer mouse tracking, Screamer audio with opt-in mic and webcam support, USB gamepads, sleep at ~1.5% CPU while asleep, and a Platinum Settings control panel straight out of 1999.</p>
 </article>
 <article class="engineering-entry entry-setup image-left" id="feature-setup">
 <img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-disc.webp" width="960" height="640" alt="" loading="lazy">
-<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal or localized Mac OS 9.2.2 installer ISO: it reads the matching ROM automatically, scales up to 1 GB RAM (guest Virtual Memory at 128–768 MB) with persistent PRAM, and resets cleanly in place on <strong>Special → Restart</strong>.</p>
+<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal or localized Mac OS 9.2.2 installer ISO: it reads the matching ROM automatically, scales up to 1 GB RAM (Virtual Memory at 128–768 MB) with persistent PRAM, and resets cleanly in place on <strong>Special → Restart</strong>.</p>
 </article>
 <article class="engineering-entry entry-backup image-right" id="feature-backup">
 <img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-flux.webp" width="960" height="960" alt="" loading="lazy">
-<h3>Hibernate, snapshot, or roll back.</h3> <p>Freeze a running Mac from the Machine menu or <strong>Finder → Special → Hibernate</strong> and restore a 2 GB session in ~2 seconds via APFS copy-on-write and SHA-256 verification, with shut-down system-disk backups right beside them. <a href="product.html#snapshots">Details →</a></p>
+<h3>Hibernate, snapshot, or roll back.</h3> <p>Freeze a running Mac from the Machine menu or <strong>Finder → Special → Hibernate</strong> and restore a 2 GB session in about two seconds via APFS snapshots, with managed shut-down backups right beside them. <a href="product.html#snapshots">Details →</a></p>
 </article>
 <article class="engineering-entry entry-software image-left" id="feature-software">
 <img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cd-stack.webp" width="960" height="960" alt="" loading="lazy">
-<h3>Guest Tools 12, Software Library &amp; fork-safe files.</h3> <p>Start with 15 clean-room PowerPC Guest Tools (including Direct Pointer, SheepStation Dock, and Desktop Setup), browse freeware and demos in the built-in Software Library, or drag disc images and lone classic files straight onto your window with resource forks intact alongside Work Disks, Clipboard Sharing, and multi-root Shared Folders. <a href="software.html">Explore guest software →</a></p>
+<h3>Tools, games, and drag-and-drop files.</h3> <p>Start with a full desktop, not an empty folder. Mount classic demos like Bugdom and Escape Velocity from the Software Library, add our native Platinum Dock and utilities from Guest Tools, or drop any disc or classic file onto your window with its resource fork intact alongside Shared Folders. <a href="software.html">Explore guest software →</a></p>
 </article>
 <article class="engineering-entry entry-network image-right" id="feature-network">
 <img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-ethernet.webp" width="960" height="640" alt="" loading="lazy">
-<h3>Online, printable, and laptop-aware.</h3> <p>SheepSSL bridges HTTPS and simplifies modern pages for Netscape 4.77 and IE 5, stock LaserWriter 8 prints straight to macOS PDFs or real CUPS printers, and MacBooks boot as <code>PowerBook3,2</code> with live Control Strip battery telemetry. <a href="product.html#gallery">See live gallery →</a></p>
+<h3>Online, printable, and laptop-aware.</h3> <p>SheepSSL bridges HTTPS and simplifies modern pages for Netscape 4.77 and IE 5, stock LaserWriter 8 prints straight to macOS PDFs or real CUPS printers, and MacBooks boot as a PowerBook G4 with live Control Strip battery telemetry. <a href="product.html#gallery">See live gallery →</a></p>
 </article>
 </div>
 <div class="engineering-tail">
 <p>A hard fork of SheepShaver. Rebuilt for Apple silicon. Brought together in one app.</p>
 <nav aria-label="Engineering details">
-<a href="product.html#tear-sheet">See 9 ways it’s different →</a>
-<a href="software.html">Tour Guest Tools 12 &amp; software shelf →</a>
-<a href="product.html#gallery">Browse the 22-slide live gallery →</a>
+<a href="product.html#tear-sheet">Explore the feature sheet →</a>
+<a href="software.html">Tour Guest Tools &amp; software shelf →</a>
+<a href="unclassic.html">Meet UnClassic →</a>
 <a href="architecture.html">Meet the engine →</a>
 <a href="compare.html">Compare emulators →</a>
 </nav>
@@ -265,10 +264,10 @@ Less on your to-do list.</h2>
 <figcaption>UnClassic 64 · Concept card</figcaption>
 </figure>
 <div class="promo-copy">
-<p class="kicker">New in SheepStation v1.0.0-rc.2 · Now with UnClassic</p>
-<h1 id="promo-modal-title">Nine real breakthroughs. One imaginary card.</h1>
-<p><strong>v1.0.0-rc.2</strong> ships with Finder Hibernate, SheepSSL simplified HTTPS, PDF &amp; CUPS printing, KeyLargo Screamer audio with opt-in mic &amp; webcam, Direct Pointer, up to 1 GB RAM, PowerBook battery telemetry, and Virtual PC 6.1 FreeDOS support.</p>
-<p>Also new in <strong>v1.0.0-rc.2</strong>, meet <strong>UnClassic</strong>: an alternate history of Mac OS 9, paired with our opt-in Debian 13 Linux runtime that opens Firefox, Geany, GIMP, and Flathub apps inside Mac OS 9.2.2 Platinum windows.</p>
+<p class="kicker">New in SheepStation v1.0.0-rc.2</p>
+<h1 id="promo-modal-title">Mac OS 9.2.2 grows up, and opens modern apps.</h1>
+<p>Release Candidate 2 introduces <strong>UnClassic</strong> (run Firefox, Geany, and GIMP inside native Platinum windows), two-second Finder Hibernate, simplified HTTPS web browsing, direct PDF printing, PowerBook battery telemetry, and our clean-room Guest Tools suite.</p>
+<p>Prefer a strictly stock 1999 System Folder? Every extra stays opt-in.</p>
 </div>
 </div>
 <div class="promo-footer">

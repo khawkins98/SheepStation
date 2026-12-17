@@ -494,14 +494,12 @@ if(page==='download'){
  }
 }
 
-/* Homepage old-school release announcement modal: opens once per session
-   (or anytime via ?promo=1 or the Announcement link in the news bar). */
+/* Homepage old-school release announcement modal: opens on demand from the
+   news bar Announcement button or ?promo=1 so first-time visitors see the
+   product hero cleanly before any dialog appears. */
 const promoModal=document.getElementById('rc2-promo-modal');
 if(promoModal && typeof promoModal.showModal==='function'){
- const promoKey='ss-rc2-unclassic-promo-v1';
  const forcePromo=new URLSearchParams(location.search).get('promo')==='1';
- const markSeen=()=>{try{sessionStorage.setItem(promoKey,'1');}catch{}};
- const hasSeen=()=>{try{return sessionStorage.getItem(promoKey)==='1';}catch{return false;}};
 
  if(!('closedBy' in HTMLDialogElement.prototype)){
   const outside=(e)=>{
@@ -514,7 +512,6 @@ if(promoModal && typeof promoModal.showModal==='function'){
  }
 
  promoModal.addEventListener('close',()=>{
-  markSeen();
   promoModal.returnValue='';
  });
 
@@ -522,7 +519,7 @@ if(promoModal && typeof promoModal.showModal==='function'){
   btn.addEventListener('click',()=>{if(!promoModal.open)promoModal.showModal();});
  });
 
- if(forcePromo||!hasSeen()){
+ if(forcePromo){
   promoModal.showModal();
  }
 }
