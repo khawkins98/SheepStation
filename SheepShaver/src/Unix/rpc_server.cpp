@@ -32,6 +32,7 @@
 #include "cpu_emulation.h"
 #include "rpc.h"
 #include "rpc_server.h"
+#include "cpu_pace.h"
 #include "guest_settings_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
@@ -1987,6 +1988,25 @@ void ns_rpc_emit_sleep_state(bool sleeping) {
 	});
 }
 
+/*
+ * Clean-room CPU duty-cycle pacer and masked-DEC hang watchdog.
+ * Technique / contract inspiration (zero code imported): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * include/cpu_pace.h, include/classic_watch.h, src/firmware.c, GPL-2.0-or-later):
+ *   - 4 ms duty-cycle slice with clamped late-wakeup / catch-up credit,
+ *     zero-cost 100% bypass, reset on guest idle, and unscaled TB/DEC;
+ *   - >=250 ms masked-DEC sampler (dec_pending && !MSR[EE]) with >1 s sleep-gap
+ *     reset and 10 s sustained trigger + auto-clear on recovery.
+ */
+void ns_rpc_emit_hang_state(bool hanging, const char *reason) {
+	const std::string escaped = ns_json_escape_str(reason ? reason : "masked_dec_10s");
+	ns_rpc_enqueue_event([hanging, &escaped](uint64_t seq) {
+		return std::string("{\"event\":\"hang_state\",\"seq\":") + std::to_string(seq) +
+		       ",\"hanging\":" + (hanging ? "true" : "false") +
+		       ",\"reason\":\"" + escaped + "\"}";
+	});
+}
+
 void ns_rpc_set_guest_ready(bool ready) {
 	ns_rpc_guest_ready.store(ready, std::memory_order_release);
 }
@@ -2203,6 +2223,23 @@ static int ns_rpc_handle_extfs_remove_root(rpc_connection_t *conn) {
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
 }
 
+static int ns_rpc_handle_set_cpu_speed(rpc_connection_t *conn) {
+	int32_t val = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	if (val < 1 || val > 100) {
+		fprintf(stderr, "[RPC] set_cpu_speed REFUSED out-of-range value=%d (valid 1..100)\n",
+		        (int)val);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_cpu_pace_set_percent((int)val))
+		return RPC_ERROR_GENERIC;
+	fprintf(stderr, "[RPC] cpu_speed → %d%%\n", (int)val);
+	return RPC_ERROR_NO_ERROR;
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -2270,6 +2307,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_SYNC_GUEST_STATUS, ns_rpc_handle_sync_guest_status },
 	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },
 	{ RPC_METHOD_SYNC_GUEST_NAME, ns_rpc_handle_sync_guest_name },
+	{ RPC_METHOD_SET_CPU_SPEED,  ns_rpc_handle_set_cpu_speed },
 };
 
 static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {

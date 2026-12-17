@@ -109,6 +109,7 @@ TESTS += test_cpu_mmu_snapshot
 TESTS += test_seamless_regions
 TESTS += test_sdl3_gamma_lut
 TESTS += test_dev_awacs
+TESTS += test_cpu_pace test_classic_watch
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -291,6 +292,8 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_ram_cow_alias
 	./test_newworld_device_save_restore
 	./test_cpu_mmu_snapshot
+	./test_cpu_pace
+	./test_classic_watch
 
 # CI gate (ubuntu-latest, no macOS APIs / GUI / assets): build + run the portable
 # subset, failing on any non-zero exit. Keeps the machine unit suite from silently
@@ -1447,3 +1450,9 @@ test_cpu_mmu_snapshot: test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cp
                        ../include/cpu_mmu_snapshot.h ../include/paged_mmu.h ../include/paged_mmu_live.h \
                        ../include/guest_tlb.h ../include/exc_core.h ../include/vm_shadow_map.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp
+
+test_cpu_pace: test_cpu_pace.cpp ../include/cpu_pace.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_pace.cpp
+
+test_classic_watch: test_classic_watch.cpp ../include/classic_watch.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_classic_watch.cpp

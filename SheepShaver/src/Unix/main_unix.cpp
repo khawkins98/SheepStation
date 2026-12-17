@@ -213,6 +213,8 @@
 #include "dev_pmu.h"
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
+#include "cpu_pace.h"
+#include "classic_watch.h"
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/personality.h>
 #endif
@@ -527,6 +529,8 @@ static void sighup_handler(int)
 extern "C" void ns_request_cpu_exec_return(void);
 #endif
 static void vm_sleep_abort_for_shutdown(void);
+static void ns_cpu_pace_wake_waiters(void);
+static void ns_cpu_pace_stop_thread(void);
 volatile sig_atomic_t g_ns_term_draining = 0;
 
 static ns_term_drain::Controller &ns_term_dump_drain_controller(void)
@@ -577,6 +581,7 @@ static void *ns_term_dump_drain(void *)
 		    vm_sleep_abort_for_shutdown();
 #if EMULATED_PPC
 		    ns_request_cpu_exec_return();
+		    ns_cpu_pace_wake_waiters();
 #endif
 	    },
 	    [](const ns_term_drain::Result &r) {
@@ -3414,6 +3419,7 @@ static void vm_sleep_cpu_park(void)
 		pthread_mutex_unlock(&vm_sleep_mtx);
 		return;
 	}
+	ns_classic_watch_reset("vm_sleep_enter");
 	const uint64_t suspend_cpu =
 	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
 	GuestClockSuspendBegin(&g_gclk, gclk_wall_ns(), suspend_cpu, gclk_units());
@@ -3435,6 +3441,8 @@ static void vm_sleep_cpu_park(void)
 	const uint64_t resume_cpu =
 	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
 	GuestClockSuspendEnd(&g_gclk, gclk_wall_ns(), resume_cpu, gclk_units());
+	ns_cpu_pace_vm_sleep_exit();
+	ns_classic_watch_reset("vm_sleep_exit");
 	PmuBacklightSetSleepBlackout(false);
 	audio_set_vm_sleep_quiet(false);
 	vm_sleep_resync_time_20c.store(true, std::memory_order_release);
@@ -3473,6 +3481,7 @@ static bool vm_sleep_set(bool sleeping, const char *reason, uint32_t timeout_ms)
 		pthread_mutex_unlock(&vm_sleep_mtx);
 
 		// Kick CPU out of tight blocks / OP_IDLE_TIME so it reaches check_spcflags().
+		ns_cpu_pace_wake_waiters();
 		TriggerInterrupt();
 		idle_resume();
 
@@ -3540,6 +3549,259 @@ static void vm_sleep_abort_for_shutdown(void)
 	pthread_cond_broadcast(&vm_sleep_state_cv);
 	pthread_mutex_unlock(&vm_sleep_mtx);
 	gclk_hb_request_stop();
+	ns_cpu_pace_wake_waiters();
+}
+
+/* ---- WB-2: 4 ms Duty-Cycle CPU Speed Governor (main_unix.cpp glue) ---- */
+static pthread_mutex_t g_cpu_pace_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cpu_pace_cv;
+static pthread_once_t g_cpu_pace_cv_once = PTHREAD_ONCE_INIT;
+static CpuPaceState g_cpu_pace_state = {};
+static std::atomic<int> g_cpu_pace_pct{100};
+static std::atomic<uint64_t> g_cpu_pace_wake_epoch{0};
+static bool g_cpu_pace_in_idle_wait = false;
+static bool g_cpu_pace_resting = false;
+static bool g_cpu_pace_thread_started = false;
+static bool g_cpu_pace_thread_quit = false;
+static pthread_t g_cpu_pace_thread;
+
+static void cpu_pace_init_cv_once(void)
+{
+#if defined(__APPLE__)
+	pthread_cond_init(&g_cpu_pace_cv, NULL);
+#else
+	pthread_condattr_t attr;
+	pthread_condattr_init(&attr);
+	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+	pthread_cond_init(&g_cpu_pace_cv, &attr);
+	pthread_condattr_destroy(&attr);
+#endif
+}
+
+static uint64_t cpu_pace_monotonic_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void cpu_pace_cond_timedwait_ns(pthread_cond_t *cv, pthread_mutex_t *mtx, uint64_t rel_ns)
+{
+#if defined(__APPLE__)
+	struct timespec rel = {
+		(time_t)(rel_ns / 1000000000ull),
+		(long)(rel_ns % 1000000000ull),
+	};
+	pthread_cond_timedwait_relative_np(cv, mtx, &rel);
+#else
+	struct timespec abs_ts;
+	clock_gettime(CLOCK_MONOTONIC, &abs_ts);
+	const uint64_t total_ns = (uint64_t)abs_ts.tv_nsec + rel_ns;
+	abs_ts.tv_sec += (time_t)(total_ns / 1000000000ull);
+	abs_ts.tv_nsec = (long)(total_ns % 1000000000ull);
+	pthread_cond_timedwait(cv, mtx, &abs_ts);
+#endif
+}
+
+static void ns_cpu_pace_wake_waiters(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+static void *cpu_pace_thread_main(void *)
+{
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	while (!g_cpu_pace_thread_quit) {
+		const int pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+		if (pct >= 100 || pct < 1 || g_cpu_pace_in_idle_wait || g_cpu_pace_resting ||
+		    ns_vm_sleep_is_active() || ns_vm_sleep_is_requested() || host_shutdown_requested) {
+			pthread_cond_wait(&g_cpu_pace_cv, &g_cpu_pace_mtx);
+			continue;
+		}
+		const uint64_t now_ns = cpu_pace_monotonic_ns();
+		if (g_cpu_pace_state.deadline_ns == 0 && g_cpu_pace_state.resume_ns == 0) {
+			g_cpu_pace_state.deadline_ns = now_ns + CPU_PACE_RUN_NS_PER_PCT * (uint64_t)pct;
+		}
+		if (g_cpu_pace_state.resume_ns != 0) {
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, 4000000ull);
+			continue;
+		}
+		if (now_ns < g_cpu_pace_state.deadline_ns) {
+			const uint64_t wait_ns = g_cpu_pace_state.deadline_ns - now_ns;
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, wait_ns);
+			continue;
+		}
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+		ns_cpu_pace_request_cpu_poll();
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		if (!g_cpu_pace_thread_quit && !g_cpu_pace_in_idle_wait && !g_cpu_pace_resting &&
+		    g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, 2000000ull);
+		}
+	}
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	return NULL;
+}
+
+static void ns_cpu_pace_ensure_thread_started_locked(void)
+{
+	if (g_cpu_pace_thread_started || g_cpu_pace_thread_quit)
+		return;
+	if (pthread_create(&g_cpu_pace_thread, NULL, cpu_pace_thread_main, NULL) == 0) {
+		g_cpu_pace_thread_started = true;
+	}
+}
+
+static void ns_cpu_pace_stop_thread(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	const bool was_started = g_cpu_pace_thread_started;
+	g_cpu_pace_thread_quit = true;
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	if (was_started) {
+		pthread_join(g_cpu_pace_thread, NULL);
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		g_cpu_pace_thread_started = false;
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+	}
+}
+
+static int ns_cpu_pace_resolve_startup_percent(bool prefs_ready)
+{
+	const char *env = getenv("NS_CPU_SPEED");
+	if (env && *env) {
+		int pct = 100;
+		if (!cpu_pace_parse_percent(env, &pct)) {
+			fprintf(stderr,
+			        "[CPU-PACE] REFUSED invalid NS_CPU_SPEED='%s' (expected integer 1..100)\n",
+			        env);
+			fflush(stderr);
+			exit(2);
+		}
+		return pct;
+	}
+	if (prefs_ready) {
+		const int32 pref_pct = PrefsFindInt32("cpuspeed");
+		if (pref_pct >= 1 && pref_pct <= 100)
+			return (int)pref_pct;
+		if (pref_pct != 0)
+			fprintf(stderr, "[CPU-PACE] invalid config cpuspeed %d; using 100 (valid 1..100)\n",
+			        (int)pref_pct);
+	}
+	return 100;
+}
+
+extern "C" void ns_cpu_pace_service_boundary(bool allow_sleep, bool terminal_unwind, bool vm_sleep_requested)
+{
+	const int pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+	if (pct >= 100 || pct < 1)
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	for (;;) {
+		const int cur_pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+		if (cur_pct >= 100 || cur_pct < 1 || !allow_sleep || terminal_unwind || vm_sleep_requested ||
+		    g_cpu_pace_in_idle_wait || g_cpu_pace_thread_quit || host_shutdown_requested ||
+		    ns_vm_sleep_is_requested()) {
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+		uint64_t rest_ns = 0;
+		const uint64_t now_ns = cpu_pace_monotonic_ns();
+		cpu_pace_step(&g_cpu_pace_state, cur_pct, now_ns, &rest_ns);
+		if (rest_ns == 0) {
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+		const uint64_t wake_epoch = g_cpu_pace_wake_epoch.load(std::memory_order_acquire);
+		g_cpu_pace_resting = true;
+		pthread_cond_broadcast(&g_cpu_pace_cv);
+		cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, rest_ns);
+		if (g_cpu_pace_wake_epoch.load(std::memory_order_acquire) != wake_epoch) {
+			cpu_pace_reset(&g_cpu_pace_state);
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+	}
+}
+
+extern "C" void ns_cpu_pace_idle_begin(void)
+{
+	if (g_cpu_pace_pct.load(std::memory_order_relaxed) >= 100 && !ns_cpu_pace_armed())
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = true;
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" void ns_cpu_pace_idle_end(void)
+{
+	if (g_cpu_pace_pct.load(std::memory_order_relaxed) >= 100 && !ns_cpu_pace_armed())
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = false;
+	cpu_pace_reset(&g_cpu_pace_state);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" void ns_cpu_pace_vm_sleep_exit(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = false;
+	g_cpu_pace_resting = false;
+	cpu_pace_reset(&g_cpu_pace_state);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" bool ns_cpu_pace_set_percent(int percent)
+{
+	if (percent < 1 || percent > 100)
+		return false;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_pct.store(percent, std::memory_order_release);
+	cpu_pace_reset(&g_cpu_pace_state);
+	bool need_jit_flush = false;
+	if (percent < 100) {
+		if (*ns_cpu_pace_armed_word() == 0) {
+			*ns_cpu_pace_armed_word() = 1;
+			need_jit_flush = true;
+		}
+		if (tick_thread_active)
+			ns_cpu_pace_ensure_thread_started_locked();
+	}
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	if (need_jit_flush)
+		ns_cpu_pace_arm_jit_flush_if_needed();
+	if (percent < 100)
+		ns_cpu_pace_request_cpu_poll();
+	return true;
+}
+
+extern "C" int ns_cpu_pace_get_percent(void)
+{
+	return g_cpu_pace_pct.load(std::memory_order_acquire);
 }
 
 static void vm_sleep_reset_for_restart(void)
@@ -4300,6 +4562,16 @@ static void VirtClockInitHost(bool prefs_ready)
 			ns_rtc_clock_init_from_env(paced);
 			TimerConfigureGuestClock(vclk_guest_now_usec, NULL, g_time_scale);
 			atexit(rtc_report_atexit);
+		}
+		{
+			const int pace_pct = ns_cpu_pace_resolve_startup_percent(prefs_ready);
+			g_cpu_pace_pct.store(pace_pct, std::memory_order_release);
+			if (pace_pct < 100) {
+				*ns_cpu_pace_armed_word() = 1;
+				fprintf(stderr, "[CPU-PACE] ARMED speed=%d%% (4 ms duty cycle; VirtClock unscaled)\n",
+				        pace_pct);
+				fflush(stderr);
+			}
 		}
 	}
 }
@@ -17698,6 +17970,8 @@ static bool ns_newworld_reset_machine()
 	 * host interrupt latch. */
 	__atomic_store_n(&InterruptFlags, 0u, __ATOMIC_RELEASE);
 	vm_sleep_reset_for_restart();
+	ns_cpu_pace_vm_sleep_exit();
+	ns_classic_watch_reset("restart");
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 	if (!ns_s1_reset_boot()) {
 		fprintf(stderr, "[RESTART] FATAL: could not restore the firmware memory view\n");
@@ -19683,6 +19957,12 @@ static bool snapshot_start_post_restore_runtime(void)
 		if (!tick_thread_active)
 			return false;
 	}
+	if (g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+		pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		ns_cpu_pace_ensure_thread_started_locked();
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+	}
 	if (!nvram_thread_active) {
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 		nvram_thread_cancel = false;
@@ -19875,6 +20155,7 @@ int main(int argc, char **argv)
 	/* #3599: fail closed on an invalid NS_CPU_MODEL before initializing SDL/VM/prefs;
 	 * get_system_info() emits the [CPU-MODEL] startup receipt once PVR is final. */
 	(void)ns_resolve_cpu_model_or_exit();
+	(void)ns_cpu_pace_resolve_startup_percent(false);
 	if (MachineEnvFlag("NS_TERM_DUMP") || ns_nvram::native_wire_enabled()) {
 		(void)ns_term_dump_drain_controller();
 		sigset_t set;
@@ -22473,6 +22754,12 @@ int main(int argc, char **argv)
 		atexit(tick_health_atexit);
 		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
 		D(bug("Tick thread installed (%ld)\n", tick_thread));
+		if (g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+			pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+			pthread_mutex_lock(&g_cpu_pace_mtx);
+			ns_cpu_pace_ensure_thread_started_locked();
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+		}
 
 		// Start NVRAM watchdog thread
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
@@ -22590,6 +22877,7 @@ static void Quit(void)
 	// C2.0: clean up RPC server
 	ns_rpc_exit_server();
 	vm_sleep_abort_for_shutdown();
+	ns_cpu_pace_stop_thread();
 
 	/* Device timers can DMA into guest RAM (notably the OHCI frame tick).  The
 	 * historical atexit-only stop ran after Quit() had released RAM, leaving a
@@ -23148,6 +23436,7 @@ void RequestHostForceQuit(void)
 	fprintf(stderr,
 	        "[HOST-QUIT] force request published; waiting for CPU unwind\n");
 	ns_request_cpu_exec_return();
+	ns_cpu_pace_wake_waiters();
 #else
 	/* Native PPC has no cross-thread CPU-return primitive. The assembly quit
 	 * trampoline is NOT one: it loads the emulation thread's return procedure into the

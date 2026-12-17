@@ -297,6 +297,7 @@ static bool ns_cpu_state_snapshot_enabled() { return armed; }
 static bool ns_virt_tick_armed() { return false; }
 static bool ns_guest_clock_armed() { return false; }
 static bool ns_virt_events_armed() { return false; }
+static bool ns_cpu_pace_armed() { return false; }
 static bool ns_nk_integrity_enabled() { return false; }
 static uint32_t *ns_nk_integrity_request_word_address() { return code; }
 static void ns_nk_integrity_safe_boundary() {}

@@ -93,6 +93,109 @@ extern "C" void ns_xlate_hle_scope_leave(uint32_t token);
 #include "c5_ptch_handle_extent.h" /* pure classic Handle extent contract */
 #include "post_makeready_join_state.h" /* bounded post-VM scheduler/68k join */
 #include "vm_postinit_semantic_tail.h" /* treatment-symmetric provider-result receipt */
+/*
+ * Clean-room CPU duty-cycle pacer and masked-DEC hang watchdog.
+ * Technique / contract inspiration (zero code imported): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * include/cpu_pace.h, include/classic_watch.h, src/firmware.c, GPL-2.0-or-later):
+ *   - 4 ms duty-cycle slice with clamped late-wakeup / catch-up credit,
+ *     zero-cost 100% bypass, reset on guest idle, and unscaled TB/DEC;
+ *   - >=250 ms masked-DEC sampler (dec_pending && !MSR[EE]) with >1 s sleep-gap
+ *     reset and 10 s sustained trigger + auto-clear on recovery.
+ */
+#include <pthread.h>
+#include <time.h>
+#include "cpu_pace.h"
+#include "classic_watch.h"
+#include "rpc_server.h"
+extern volatile int host_shutdown_requested;
+
+static std::atomic<powerpc_spcflags *> s_pace_spcflags(NULL);
+static std::atomic<unsigned> s_pace_cpu_users(0);
+static std::atomic<bool> s_cpu_pace_jit_flush_pending(false);
+
+static pthread_mutex_t s_classic_watch_mtx = PTHREAD_MUTEX_INITIALIZER;
+static ClassicWatchState s_classic_watch = {};
+
+static uint64_t ns_classic_watch_monotonic_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void ns_classic_watch_mark_dec_delivered(void)
+{
+	pthread_mutex_lock(&s_classic_watch_mtx);
+	classic_watch_note_dec_delivered(&s_classic_watch);
+	pthread_mutex_unlock(&s_classic_watch_mtx);
+}
+
+extern "C" void ns_classic_watch_reset(const char *reason)
+{
+	pthread_mutex_lock(&s_classic_watch_mtx);
+	const bool cleared = classic_watch_reset(&s_classic_watch);
+	pthread_mutex_unlock(&s_classic_watch_mtx);
+	if (cleared) {
+		fprintf(stderr, "[CLASSIC-WATCH] hanging=0 cleared reason=%s\n",
+		        reason ? reason : "reset");
+		ns_rpc_emit_hang_state(false, reason ? reason : "reset");
+	}
+}
+
+static void ns_classic_watch_poll_from_cpu(uint32_t msr, uint32_t cur_pc)
+{
+	static int s_dec_deliver_off = -1;
+	if (__builtin_expect(s_dec_deliver_off < 0, 0))
+		s_dec_deliver_off = MachineEnvFlag("NS_M18_DEC_DELIVER_OFF") ? 1 : 0;
+
+	const bool suppressed = !MachineProfileIsNewWorld() ||
+	                        !NkSupervisorEnabled() ||
+	                        ns_vm_sleep_is_active() ||
+	                        host_shutdown_requested != 0 ||
+	                        s_dec_deliver_off != 0;
+	if (suppressed) {
+		pthread_mutex_lock(&s_classic_watch_mtx);
+		const bool had_state = s_classic_watch.hanging ||
+		                       s_classic_watch.stuck_start_ns != 0 ||
+		                       s_classic_watch.last_sample_ns != 0 ||
+		                       s_classic_watch.delivered_latch;
+		const bool cleared = had_state ? classic_watch_reset(&s_classic_watch) : false;
+		pthread_mutex_unlock(&s_classic_watch_mtx);
+		if (cleared) {
+			fprintf(stderr, "[CLASSIC-WATCH] hanging=0 suppressed pc=0x%08x\n",
+			        (unsigned)cur_pc);
+			ns_rpc_emit_hang_state(false, "suppressed");
+		}
+		return;
+	}
+
+	const bool masked_dec = VirtClockDECPending(&g_virt_clock) && ((msr & 0x8000u) == 0u);
+	const uint64_t now_ns = ns_classic_watch_monotonic_ns();
+	bool changed = false;
+	pthread_mutex_lock(&s_classic_watch_mtx);
+	const bool hanging = classic_watch_sample(&s_classic_watch, now_ns, masked_dec, &changed);
+	pthread_mutex_unlock(&s_classic_watch_mtx);
+	if (changed) {
+		fprintf(stderr, "[CLASSIC-WATCH] hanging=%d reason=masked_dec_10s pc=0x%08x msr=0x%08x\n",
+		        hanging ? 1 : 0, (unsigned)cur_pc, (unsigned)msr);
+		ns_rpc_emit_hang_state(hanging, "masked_dec_10s");
+	}
+}
+
+extern "C" void ns_cpu_pace_request_cpu_poll(void)
+{
+	s_pace_cpu_users.fetch_add(1, std::memory_order_seq_cst);
+	powerpc_spcflags *flags = s_pace_spcflags.load(std::memory_order_seq_cst);
+	if (flags)
+		flags->set(SPCFLAG_CPU_PACE);
+	s_pace_cpu_users.fetch_sub(1, std::memory_order_release);
+}
+
+extern "C" void ns_cpu_pace_arm_jit_flush_if_needed(void)
+{
+	s_cpu_pace_jit_flush_pending.store(true, std::memory_order_release);
+}
 #include "vm_payload_outcome_state.h" /* treatment-symmetric payload/VM outcome */
 #include "fe06_segment_digest_state.h" /* invocation-owned passive path locator */
 #include "boot_ladder_state.h" /* read-only 68k low-memory sequence landmarks */
@@ -34777,6 +34880,9 @@ powerpc_cpu::powerpc_cpu(task_struct *parent_task)
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	ns_ppc_active_cache_range_ptr = cache_range_addr();
 #endif
+#ifdef SHEEPSHAVER
+	s_pace_spcflags.store(&spcflags(), std::memory_order_seq_cst);
+#endif
 }
 
 #ifdef SHEEPSHAVER
@@ -34786,6 +34892,18 @@ static void ns_m18_paged_read_cpu_teardown(void);
 powerpc_cpu::~powerpc_cpu()
 {
 #ifdef SHEEPSHAVER
+	{
+		powerpc_spcflags *expected = &spcflags();
+		if (s_pace_spcflags.compare_exchange_strong(expected, NULL, std::memory_order_seq_cst)) {
+			const uint64_t t0 = ns_classic_watch_monotonic_ns();
+			while (s_pace_cpu_users.load(std::memory_order_seq_cst) != 0) {
+				if (ns_classic_watch_monotonic_ns() - t0 >= 500000000ull)
+					break;
+				struct timespec ts = { 0, 50000 };
+				nanosleep(&ts, NULL);
+			}
+		}
+	}
 	/* NS_M18_PAGED_READ needs live vm_read_memory_* plumbing. An atexit handler
 	 * registered before this CPU was destroyed used to run afterward and turn a
 	 * diagnostic shutdown into EXIT=139. Capture the final view while the CPU is
@@ -37164,6 +37282,21 @@ bool powerpc_cpu::check_spcflags()
             ns_vm_sleep_cpu_park_if_requested();
         }
     }
+    if (__builtin_expect(s_cpu_pace_jit_flush_pending.load(std::memory_order_relaxed), 0)) {
+        if (s_cpu_pace_jit_flush_pending.exchange(false, std::memory_order_acq_rel)) {
+            invalidate_cache();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+            ppc_jit_aarch64_flush();
+#endif
+        }
+    }
+    if (spcflags().test(SPCFLAG_CPU_PACE)) {
+        spcflags().clear(SPCFLAG_CPU_PACE);
+        const bool term_unwind = spcflags().test(SPCFLAG_CPU_TERMINAL_UNWIND);
+        const bool vm_sleep_req = ns_vm_sleep_is_requested();
+        const bool allow_sleep = (execute_depth <= 1) && !term_unwind && !vm_sleep_req;
+        ns_cpu_pace_service_boundary(allow_sleep, term_unwind, vm_sleep_req);
+    }
 
 	/* #1981 NS_GUEST_CLOCK=cpu: a host thread asked for a clock checkpoint.  The paced clock
 	 * has one writer, this thread, so crediting its CPU time happens here, at the first
@@ -37471,6 +37604,7 @@ bool powerpc_cpu::check_spcflags()
 				 * EXT vector. Gated (NkSupervisorEnabled); opt-out via
 				 * NS_M18_DEC_DELIVER_OFF leaves the latch unset so this no-ops. */
 				if (SheepExcDeliverDecInjection()) {
+					ns_classic_watch_mark_dec_delivered();
 					ns_ct_hit(NS_CT_IRQ_ROW, ns_ct_irq_pc);
 					wp4_ext_trial::note_dec(async_pc_before);   /* #3117 arena-poll trial: count-only */
 #undef NS_CT_IRQ_ROW
@@ -37495,7 +37629,10 @@ bool powerpc_cpu::check_spcflags()
 				/* Gate OFF (paravirtual is outside this MachineProfileIsNewWorld()
 				 * block entirely; gated-OFF newworld lands here): the EXACT legacy
 				 * order — byte-identical. */
+				const bool dec_pending_before = VirtClockDECPending(&g_virt_clock);
 				if (SheepExcDeliverPending()) {
+					if (dec_pending_before && !VirtClockDECPending(&g_virt_clock))
+						ns_classic_watch_mark_dec_delivered();
 					fe06_dec_finish(VIRT_CLOCK_DEC_CHOICE_UNKNOWN, false);
 					/* The legacy combined routine selects internally after this
 					 * snapshot; an async edge may arrive meanwhile, so do not infer. */
@@ -37568,6 +37705,7 @@ bool powerpc_cpu::check_spcflags()
 			        VirtClockDECPending(&g_virt_clock), SheepExcExtPending(),
 			        SheepExcHostIrqPending());
 	}
+	ns_classic_watch_poll_from_cpu((uint32_t)regs().msr, (uint32_t)pc());
 #endif
 	if (spcflags().test(SPCFLAG_CPU_ENTER_MON)) {
 		spcflags().clear(SPCFLAG_CPU_ENTER_MON);
