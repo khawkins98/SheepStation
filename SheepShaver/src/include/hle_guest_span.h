@@ -144,6 +144,12 @@ enum {
 	NS_HLE_SITE_SOUNDIN_INFO_LIST,  /* .AppleSoundInput NewHandle master-ptr/block write */
 	NS_HLE_SITE_WEBCAM_PARAM,       /* 0xfe7f 'NSCM' grab request parameter block    */
 	NS_HLE_SITE_WEBCAM_BUF,         /* 0xfe7f 'NSCM' grab destination frame write    */
+	NS_HLE_SITE_XPRAM_BUF,          /* OP_XPRAM1 guest buffer read/write             */
+	NS_HLE_SITE_SCSI_STACK,         /* OP_SCSI_DISPATCH 68k stack args + result word */
+	NS_HLE_SITE_SCSI_CDB,           /* SCSICmd CDB guest span                        */
+	NS_HLE_SITE_SCSI_TIB,           /* exec_tib TIB records & scAdd/scMove/Complete  */
+	NS_HLE_SITE_SCSI_BUF,           /* exec_tib scInc/scNoInc data buffer span       */
+	NS_HLE_SITE_AUDIO_PARAMS,       /* AudioDispatch ComponentParameters header/args */
 	NS_HLE_SITE_COUNT
 };
 

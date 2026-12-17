@@ -264,6 +264,27 @@ bool host_name_ok(const std::string &host)
     return true;
 }
 
+bool upstream_host_allowed(const std::string &host, bool test_anchors_loaded)
+{
+    if (!host_name_ok(host) || host[0] == '[') return false;
+    std::string h = lower_s(host);
+    if (!h.empty() && h.back() == '.') h.pop_back();
+    if (h.empty() || h == "localhost" || h == ".localhost") return false;
+    static const std::string kDotLocalhost = ".localhost";
+    if (h.size() > kDotLocalhost.size() &&
+        h.compare(h.size() - kDotLocalhost.size(), kDotLocalhost.size(), kDotLocalhost) == 0) {
+        return test_anchors_loaded && test_anchor_scope(host);
+    }
+    struct in_addr addr{};
+    if (inet_aton(h.c_str(), &addr) != 0) {
+        const uint32_t ip = ntohl(addr.s_addr);
+        if ((ip >> 24) == 127u) return false;                  // 127.0.0.0/8 loopback
+        if ((ip >> 24) == 0u) return false;                    // 0.0.0.0/8 unspecified
+        if ((ip & 0xffffff00u) == 0x0a000200u) return false;   // 10.0.2.0/24 slirp alias range
+    }
+    return true;
+}
+
 HostField parse_host(const std::string &head, std::string &host)
 {
     host.clear();
@@ -324,6 +345,7 @@ bool parse_content_length(const std::string &head, unsigned long long &value)
     for (char c : s)
         if (c < '0' || c > '9') return false;
     for (char c : s) value = value * 10 + unsigned(c - '0');
+    if (value > kMaxContentLength) return false;
     return true;
 }
 
@@ -349,7 +371,7 @@ bool RequestStream::feed(const char *data, size_t len, std::vector<Item> &out, s
             why = "chunked-request-body";
             return false;
         }
-        if (!parse_content_length(head_, body_left_)) {
+        if (!parse_content_length(head_, body_left_) || body_left_ > kMaxRequestBodyBytes) {
             why = "bad-content-length";
             return false;
         }

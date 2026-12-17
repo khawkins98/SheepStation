@@ -390,6 +390,12 @@ tcp_sockclosed(tp)
  * nonblocking.  Connect returns after the SYN is sent, and does 
  * not wait for ACK+SYN.
  */
+static int slirp_allow_host_loopback(void)
+{
+  const char *e = getenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
+  return (e != NULL && e[0] == '1' && e[1] == '\0') ? 1 : 0;
+}
+
 int tcp_fconnect(so)
      struct socket *so;
 {
@@ -442,6 +448,18 @@ int tcp_fconnect(so)
       errno = ECONNREFUSED;
       return -1;
     }
+  }
+
+  /*
+   * Default-refuse direct guest TCP connections to 10.0.2.x aliases (other
+   * than CTL_DNS and services intercepted above) so guest code cannot reach
+   * arbitrary host loopback daemons unless NS_SLIRP_ALLOW_HOST_LOOPBACK=1.
+   */
+  if ((so->so_faddr.s_addr & htonl(0xffffff00)) == special_addr.s_addr &&
+      (ntohl(so->so_faddr.s_addr) & 0xff) != CTL_DNS &&
+      !slirp_allow_host_loopback()) {
+    errno = ECONNREFUSED;
+    return -1;
   }
 
   if( (ret=so->s=socket(AF_INET,SOCK_STREAM,0)) >= 0) {

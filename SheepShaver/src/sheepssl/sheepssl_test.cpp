@@ -548,7 +548,33 @@ static void test_requests()
     CHECK(!parse_content_length("POST / HTTP/1.0\r\nContent-Length: 1,1\r\n\r\n", v));
     CHECK(!parse_content_length("POST / HTTP/1.0\r\nContent-Length:\r\n\r\n", v));
     CHECK(!parse_content_length("POST / HTTP/1.0\r\nContent-Length: 18446744073709551615\r\n\r\n", v));
+    CHECK(!parse_content_length("POST / HTTP/1.0\r\nContent-Length: 999999999999999\r\n\r\n", v));
+    CHECK(!parse_content_length("POST / HTTP/1.0\r\nContent-Length: 2147483649\r\n\r\n", v));
+    CHECK(parse_content_length("POST / HTTP/1.0\r\nContent-Length: 2147483648\r\n\r\n", v) && v == (2ULL << 30));
     CHECK(!parse_content_length("POST / HTTP/1.0\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\n", v));
+
+    // Upstream target host policy: reject localhost, .localhost (without test anchors),
+    // 127.0.0.0/8, 0.0.0.0, and 10.0.2.0/24.
+    CHECK(upstream_host_allowed("example.com", false));
+    CHECK(upstream_host_allowed("example.com", true));
+    CHECK(!upstream_host_allowed("localhost", false));
+    CHECK(!upstream_host_allowed("localhost", true));
+    CHECK(!upstream_host_allowed("localhost.", true));
+    CHECK(!upstream_host_allowed(".localhost", true));
+    CHECK(!upstream_host_allowed("a.localhost", false));
+    CHECK(upstream_host_allowed("a.localhost", true));
+    CHECK(!upstream_host_allowed("ok-1.sheepssl.localhost", false));
+    CHECK(upstream_host_allowed("ok-1.sheepssl.localhost", true));
+    CHECK(!upstream_host_allowed("127.0.0.1", false));
+    CHECK(!upstream_host_allowed("127.0.0.1", true));
+    CHECK(!upstream_host_allowed("127.255.0.1", true));
+    CHECK(!upstream_host_allowed("127.1", false));
+    CHECK(!upstream_host_allowed("0.0.0.0", false));
+    CHECK(!upstream_host_allowed("0.0.0.0", true));
+    CHECK(!upstream_host_allowed("10.0.2.1", false));
+    CHECK(!upstream_host_allowed("10.0.2.2", true));
+    CHECK(!upstream_host_allowed("10.0.2.254", true));
+    CHECK(!upstream_host_allowed("[::1]", false));
 
     // The stream: a body is never read as a head, a head never hides in a body.
     RequestStream rs;
@@ -581,6 +607,9 @@ static void test_requests()
     RequestStream big;
     const std::string huge(70000, 'x');
     CHECK(!big.feed(huge.data(), huge.size(), items, why) && why == "head-too-large");
+    RequestStream huge_body;
+    const std::string big_post = "POST / HTTP/1.0\r\nHost: a.test\r\nContent-Length: 67108865\r\n\r\n";
+    CHECK(!huge_body.feed(big_post.data(), big_post.size(), items, why) && why == "bad-content-length");
 
     // Host rule on a kept-alive connection.
     CHECK(request_host_allowed("a.test", "GET /2 HTTP/1.1\r\nHost: A.test:443\r\n\r\n"));

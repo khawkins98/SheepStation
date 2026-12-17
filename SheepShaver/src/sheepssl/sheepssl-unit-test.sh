@@ -98,7 +98,7 @@ dns-non-ldh-recorded|sheepssl_dnsmap.cpp|s/if (n.empty()) return false;/if (!n.e
 host-fallback-any-name|sheepssl_policy.cpp|s/if (dns_names.size() == 1 \&\& /if (!dns_names.empty() \&\& /
 host-change-allowed|sheepssl_policy.cpp|s/    return host == first_host;/    return !host.empty() || first_host.empty();/
 content-length-ignored|sheepssl_policy.cpp|s/if (v.empty()) return true;/if (!v.empty() || v.empty()) return true;/
-content-length-non-digit|sheepssl_policy.cpp|s/if (c < '0' || c > '9') return false;/if (c < ' ' || c > '9') return false;/
+content-length-non-digit|sheepssl_policy.cpp|s/if (c < '0' || c > '9') return false;/if (c < '0' || c > 'z') return false;/
 content-length-duplicate|sheepssl_policy.cpp|s/if (v.size() != 1) return false;/if (v.size() > 2) return false;/
 hello-modern-version-bridged|sheepssl_policy.cpp|s/return h.legacy_version < 0x0303 \&\& /return /
 hello-supported-versions-ignored|sheepssl_policy.cpp|s/v > h.max_supported) h.max_supported = v;/v > 0xffffu) h.max_supported = v;/
@@ -634,6 +634,12 @@ done
 # is not host_name_ok() before any c_str() use, and the bridge refuses an
 # invalid Host with the bad-host page instead of falling back to DNS.
 need "$HERE/sheepssl_upstream.cpp" 'if (!host_name_ok(host) ||' "connect() canonical-name guard"
+need "$HERE/sheepssl_upstream.cpp" 'if (!upstream_host_allowed(host, has_test_anchors()))' "connect() target policy guard"
+need "$HERE/sheepssl_bridge.cpp" '!upstream_host_allowed(host, g_test_anchors_loaded.load())' "bridge target policy guard"
+need "$HERE/sheepssl_upstream.cpp" 'st_->tx_inflight_bytes += chunk;' "TX inflight accounting"
+need "$HERE/sheepssl_upstream.cpp" 's->tx_inflight_bytes -= chunk;' "TX completion decrement"
+need "$HERE/sheepssl_upstream.cpp" 's->cv.notify_all();' "TX completion wakeup"
+need "$SLIRP/tcp_subr.c" 'slirp_allow_host_loopback()' "slirp loopback policy gate"
 # TEST ONLY trust anchors: applied only through test_anchors_for(), which is
 # gated by test_anchor_scope(), with "anchors only" set; the bridge refuses
 # rather than fails open; and nothing in the module may touch a keychain or
