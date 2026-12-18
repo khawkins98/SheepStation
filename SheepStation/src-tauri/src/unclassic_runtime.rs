@@ -255,7 +255,17 @@ pub fn runtime_status_with(
         available: managed_installed,
         managed_installed,
         installer_available,
-        version: manifest.map(|m| m.version.clone()).unwrap_or_default(),
+        version: if managed_installed {
+            managed_root
+                .map(|root| root.join("stamp.json"))
+                .filter(|path| check_regular_no_symlink(path, false))
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|data| serde_json::from_slice::<RuntimeStamp>(&data).ok())
+                .map(|stamp| stamp.version)
+                .unwrap_or_default()
+        } else {
+            manifest.map(|m| m.version.clone()).unwrap_or_default()
+        },
         license: manifest.map(|m| m.license.clone()).unwrap_or_default(),
         license_url: manifest.map(|m| m.license_url.clone()).unwrap_or_default(),
         source_url: manifest.map(|m| m.source_url.clone()).unwrap_or_default(),
@@ -669,23 +679,56 @@ pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>
     std::fs::write(extracted_dir.join("stamp.json"), stamp_json)
         .map_err(|e| format!("Could not write UnClassic runtime metadata: {e}"))?;
 
-    let backup_dir = staging_dir.join("backup");
-    let had_existing = match std::fs::symlink_metadata(install_root) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("Refusing to replace a symbolic link at UnClassic runtime path.".into());
-            }
-            std::fs::rename(install_root, &backup_dir)
-                .map_err(|e| format!("Could not replace existing UnClassic runtime: {e}"))?;
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("Could not inspect existing UnClassic runtime: {e}")),
-    };
+    activate_runtime(&extracted_dir, install_root)
+}
 
-    if let Err(e) = std::fs::rename(&extracted_dir, install_root) {
-        if had_existing {
-            let _ = std::fs::rename(&backup_dir, install_root);
+// The appliance is a writable Linux system containing user homes, even when
+// missing helpers make the kit look uninstalled. Keep the whole kit together
+// outside the staging guard so cleanup can never erase it, even on rollback.
+fn preserve_runtime(root: &Path) -> Result<Option<PathBuf>, String> {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if !meta.is_dir() => {
+            return Err("Refusing to move a symbolic link or non-directory runtime.".into());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Could not inspect UnClassic runtime: {e}")),
+    }
+    let parent = root.parent().ok_or("Invalid UnClassic runtime path.")?;
+    if !std::fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir()) {
+        return Err("Refusing to move UnClassic under a symbolic link or invalid folder.".into());
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let folder = parent.join(format!("UnClassic Recovery {nonce}-{}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&folder)
+        .map_err(|e| format!("Could not create UnClassic recovery folder: {e}"))?;
+    let saved = folder.join("unclassic");
+    std::fs::rename(root, &saved).map_err(|e| {
+        let _ = std::fs::remove_dir(&folder);
+        format!("Could not preserve the previous UnClassic runtime: {e}")
+    })?;
+    Ok(Some(saved))
+}
+
+fn activate_runtime(extracted: &Path, root: &Path) -> Result<(), String> {
+    let saved = preserve_runtime(root)?;
+    if let Err(e) = std::fs::rename(extracted, root) {
+        if let Some(previous) = saved {
+            if let Err(restore) = std::fs::rename(&previous, root) {
+                return Err(format!("Install failed ({e}). Could not restore the previous runtime ({restore}). It is saved at {}", previous.display()));
+            }
+            if let Some(folder) = previous.parent() {
+                let _ = std::fs::remove_dir(folder);
+            }
         }
         return Err(format!("Could not finalize UnClassic runtime install: {e}"));
     }
@@ -714,18 +757,7 @@ pub fn remove_unclassic_runtime_in_checked<F: FnOnce() -> bool>(
                 .into(),
         );
     }
-    match std::fs::symlink_metadata(install_root) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("Refusing to remove a symbolic link at UnClassic runtime path.".into());
-            }
-            std::fs::remove_dir_all(install_root)
-                .map_err(|e| format!("Could not remove installed UnClassic runtime: {e}"))?;
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Could not inspect installed UnClassic runtime: {e}")),
-    }
+    preserve_runtime(install_root).map(|_| ())
 }
 
 pub fn remove_unclassic_runtime_checked<F: FnOnce() -> bool>(
@@ -920,6 +952,9 @@ pub(crate) mod tests {
         assert!(install_root.join("stamp.json").is_file());
         let st_info = runtime_status_with(Some(&install_root), Some(&manifest));
         assert!(st_info.managed_installed);
+        let mut newer = manifest.clone();
+        newer.version = "future".into();
+        assert_eq!(runtime_status_with(Some(&install_root), Some(&newer)).version, manifest.version);
         assert_eq!(st_info.path.as_deref(), Some(install_root.to_string_lossy().as_ref()));
         assert!(!st_info.backend_krun_available);
 
@@ -1005,6 +1040,32 @@ pub(crate) mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn incomplete_repair_rollback_and_removal_keep_separate_linux_homes() {
+        let base = std::env::temp_dir().join(format!("uc-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("unclassic");
+        let next = base.join("next");
+        let drive = "debian/appliance.qcow2";
+        std::fs::create_dir_all(root.join("debian")).unwrap();
+        std::fs::write(root.join(drive), b"first home").unwrap();
+        assert!(activate_runtime(&next, &root).is_err());
+        assert_eq!(std::fs::read(root.join(drive)).unwrap(), b"first home");
+        write_valid_runtime_kit(&next);
+        std::fs::write(next.join(drive), b"second home").unwrap();
+        activate_runtime(&next, &root).unwrap();
+        assert!(managed_runtime_valid_in(&root));
+        remove_unclassic_runtime_in_checked(&root, || false).unwrap();
+        let mut homes: Vec<_> = std::fs::read_dir(&base).unwrap().map(|entry| {
+            let folder = entry.unwrap().path();
+            assert!(folder.file_name().unwrap().to_string_lossy().starts_with("UnClassic Recovery "));
+            std::fs::read(folder.join("unclassic").join(drive)).unwrap()
+        }).collect();
+        homes.sort();
+        assert_eq!(homes, [b"first home".to_vec(), b"second home".to_vec()]);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

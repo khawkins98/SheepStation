@@ -174,7 +174,7 @@ export function renderUnclassic(view: UnclassicView): string {
         ? "Shut down running UnClassic Macs before removing the Linux runtime."
         : installed
           ? "Downloaded and verified with SHA-256. Individual apps can be added on demand from Software Center inside Mac OS 9."
-          : "Optional third-party GPLv2 runtime downloaded on demand and verified with SHA-256. Removing it frees local runtime storage without altering your Mac startup disks.";
+          : "Optional third-party GPLv2 runtime downloaded on demand and verified with SHA-256.";
 
   return `
     <section class="overview-section unclassic" aria-labelledby="app-settings-unclassic">
@@ -192,6 +192,7 @@ export function renderUnclassic(view: UnclassicView): string {
       ${detailParts.length > 0 || links.length > 0 ? `<p class="ss-text-muted">
         ${escapeHtml(detailParts.join(" · "))}${detailParts.length > 0 && links.length > 0 ? " · " : ""}${links.join(" · ")}
       </p>` : ""}
+      <p class="ss-text-muted">Removal or replacement keeps the old Linux disk in an UnClassic Recovery folder beside the runtime location. A new install starts fresh. Delete the recovery folder only when you no longer need its files.</p>
       ${error ? `<div class="setup-callout error" role="alert">${escapeHtml(error)}</div>` : ""}
       ${unpinnedNote}
       ${(primaryAction || removeAction || checkAction) ? `<div class="file-input">
