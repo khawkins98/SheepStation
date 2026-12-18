@@ -200,6 +200,12 @@ The original forks stay at `System Folder:OpenGL Spike Backup:OpenGLLibrary`.
 An existing backup folder stops another exchange. Retain the archived Quake
 fixture as the recovery point. Launch the preview by cloning the prepared disk
 again, with the bridge enabled from boot.
+
+To test recovery on a clone of that prepared disk, build and launch
+`OpenGLSpikeRestore_APPL` in the same way. It verifies both active forks against
+the release before exchanging them with the backup. The recovery arm recorded
+`active-hosted-forks=0`, `exchange-forks=0`, `restore=0` and a clean shutdown.
+The next boot can use the Apple library with the bridge disabled.
 [Exchange disk and journal helpers](../../SheepShaver/e2e/run_ati_pixel_witness.py)
 [Guest fixture source](../../SheepShaver/tools/guest-testbench/opengl_fixture.c)
 
