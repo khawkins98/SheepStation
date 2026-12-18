@@ -10,7 +10,6 @@ import unittest
 from pathlib import Path
 
 TEST_DIR = Path(__file__).resolve().parent
-APP_DIR = TEST_DIR.parent
 
 
 class CheckVocabularyRegressionTests(unittest.TestCase):
@@ -55,8 +54,52 @@ pub fn user_facing_error() -> &'static str {
         self.assertIn("sample.rs:13:", proc.stderr)
         self.assertNotIn("This VM inside test must be skipped", proc.stderr)
 
-    def test_skips_cfg_test_mod_and_all_test_feature_while_keeping_any_test(self) -> None:
+    def test_cfg_test_struct_fields_and_literals_do_not_mask_subsequent_production_code(self) -> None:
         src = '''
+struct MediaInspection {
+    path: String,
+    #[cfg(test)]
+    hfs_start: Option<Result<u64, String>>,
+    volume: String,
+}
+
+struct Session {
+    handle: u64,
+    #[cfg(test)]
+    fault: Option<String>,
+}
+
+impl Session {
+    fn from_handle(handle: u64) -> Self {
+        Self {
+            handle,
+            #[cfg(test)]
+            fault: None
+        }
+    }
+}
+
+pub fn leaked_error() -> &'static str {
+    "This VM escaped after struct cfg(test) fields"
+}
+'''
+        proc = self._run_gate(src)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("sample.rs:26:", proc.stderr)
+
+    def test_cfg_test_array_return_type_and_nested_cfg_all_keep_full_item_masked(self) -> None:
+        src = '''
+#[cfg(test)]
+fn array_ret_helper() -> [u8; 4] {
+    let _ = "VM inside array return fn";
+    [0; 4]
+}
+
+#[cfg(all(test, any(unix, macos)))]
+fn nested_cfg_helper() -> &'static str {
+    "VM inside nested cfg(all(test, ...))"
+}
+
 #[cfg(test)]
 mod top_helpers {
     pub fn helper() -> &'static str { "VM in test mod" }
