@@ -106,16 +106,18 @@ export interface VmProfile {
    */
   writable_volumes?: {
     path: string;
-    kind: "work-disk" | "library";
+    kind: "work-disk" | "library" | "local";
     label: string;
     read_only: boolean;
     attach_at_start: boolean;
     handover_dir?: string | null;
     retained_handover_dir?: string | null;
     retained_baseline_sha256?: string | null;
+    host_ownership_uncertain?: boolean;
     source_path?: string | null;
     source_sha256?: string | null;
     bytes: number;
+    session_only?: boolean;
   }[];
   newworld_boot_role?: "installer" | "target-pending" | "target-failed" | "installed" | null;
   newworld_boot_detail?: string | null;
@@ -176,7 +178,14 @@ export type Sdl3ConsoleEvent =
   | { event: "files_dropped"; seq: number; paths: string[] }
   | { event: "focus_changed"; seq: number; focused: boolean }
   | { event: "menu_action"; seq: number; action: string }
-  | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean }
+  | {
+      event: "guest_settings_action";
+      seq: number;
+      kind: string;
+      target: string;
+      value?: boolean | null;
+      value_str?: string | null;
+    }
   | { event: "hibernate_requested"; seq: number }
   | { event: "guest_ready"; seq: number; ticks?: number }
   | { event: "guest_tools_installed"; seq: number; disc: number; cert: boolean; tz: boolean }

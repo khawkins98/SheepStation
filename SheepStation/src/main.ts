@@ -4417,7 +4417,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
 
 async function handleGuestSettingsAction(
   vmId: string,
-  event: { kind: string; target: string; value?: boolean },
+  event: { kind: string; target: string; value?: boolean | null; value_str?: string | null },
 ): Promise<void> {
   const parsed = parseGuestSettingsAction(event);
   if (!parsed) return;
