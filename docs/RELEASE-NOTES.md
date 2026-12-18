@@ -139,7 +139,9 @@ certificate rather than the site's, and complex modern web apps still need a mod
   CPU PVR, RAM layout, network mode, and disk SHA-256 digests match (fail-closed on mismatch).
   A successful compatibility check does not guarantee a usable display. In an RC2 engine test,
   Mac OS switched from 800×600 to 1024×768 before saving. Restoring the snapshot showed stripes
-  and the desktop did not respond. Before upgrading, shut down Mac OS and back up the stopped Mac.
+  and the desktop did not respond. With matching 1024×768 settings, the RC3 test engine also
+  restored a Finder snapshot to an unresponsive desktop on the same test disk.
+  Before upgrading, shut down Mac OS and back up the stopped Mac.
 - **Library and bundle formats:** `vms.json` uses `schema: 2`, native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
   `schema: 2`, Guest Tools uses `sheepstation-guest-tools/1`, and `.sheepstation` Mac pointer
