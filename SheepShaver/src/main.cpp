@@ -140,13 +140,6 @@ void InitializeLowMemory()
 	WriteMacInt32(XLM_ETHER_WPUT, NativeFunction(NATIVE_ETHER_WPUT));
 	WriteMacInt32(XLM_ETHER_RSRV, NativeFunction(NATIVE_ETHER_RSRV));
 	WriteMacInt32(XLM_VIDEO_DOIO, NativeFunction(NATIVE_VIDEO_DO_DRIVER_IO));
-#if EMULATED_PPC
-	if (OpenGLSpikeEnabled()) {
-		const uint32 entry = NativeFunction(NATIVE_OPENGL_SPIKE);
-		WriteMacInt32(XLM_OPENGL_SPIKE, entry);
-		fprintf(stderr, "[OPENGL-SPIKE] published entry=%08x\n", entry);
-	}
-#endif
 	D(bug("Low Memory initialized\n"));
 }
 

@@ -38,3 +38,26 @@ target_link_libraries(RaveGlWitness m)
 add_testbench_app(IsaConformancePef
     isa_conformance_pef.c
     testbench_common.r)
+
+# A local release input keeps the authentic library out of the source tree.
+set(SHEEPRAZOR_OPENGL_MACBINARY "" CACHE FILEPATH "SheepRazor 0.2.2 OpenGL MacBinary")
+if(SHEEPRAZOR_OPENGL_MACBINARY)
+    file(READ "${SHEEPRAZOR_OPENGL_MACBINARY}" fragment_length_hex OFFSET 83 LIMIT 4 HEX)
+    math(EXPR fragment_length "0x${fragment_length_hex}")
+    file(SIZE "${SHEEPRAZOR_OPENGL_MACBINARY}" macbinary_length)
+    math(EXPR fragment_end "128 + ${fragment_length}")
+    if(fragment_length LESS 40 OR fragment_end GREATER macbinary_length)
+        message(FATAL_ERROR "The OpenGL MacBinary has an invalid data fork length")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SHEEPRAZOR_OPENGL_MACBINARY}")
+    file(READ "${SHEEPRAZOR_OPENGL_MACBINARY}" fragment OFFSET 128 LIMIT "${fragment_length}" HEX)
+    string(SUBSTRING "${fragment}" 0 24 fragment_magic)
+    if(NOT fragment_magic STREQUAL "4a6f79217065666670777063")
+        message(FATAL_ERROR "Expected a MacBinary containing a PowerPC PEF data fork")
+    endif()
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," fragment_bytes "${fragment}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/opengl_abi_fragment.h"
+        "static unsigned char kFragment[] __attribute__((aligned(16))) = {${fragment_bytes}};\n")
+    add_testbench_app(OpenGLAbiProbe opengl_abi_probe.c testbench_common.r)
+    target_include_directories(OpenGLAbiProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()

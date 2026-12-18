@@ -16,21 +16,48 @@ query. The query accepts one aligned guest word and uses the PPC translation and
 permission check for that word. It returns 2,048 as a sentinel. There is no renderer in the
 prototype.
 
-The rebuilt emulator reached Finder with the v02.28 ROM, guest Virtual Memory active, and
-the feature flag enabled, then shut down cleanly. The boot log recorded
-`[OPENGL-SPIKE] published entry=5058fcf8`. The library fixture was carried on a secondary
-HFS+ exchange disk connected through the classic disk bridge. The Quake fixture was cloned
-per run. The working fixture and read-only archive still had matching SHA-256 digests.
+### CFM and guest memory results
 
-The CFM round trip is **unmeasured**. The first optical arm stalled before Finder. The
-classic-disk arm mounted the probe volume and reached the probe application in Finder.
-Both the adjacent library trial and a probe carrying the original fragment for
-`GetMemFragment` yielded zero native-dispatch receipts. The latter run confirmed Finder
-selection and issued Open, with no in-app receipt to authenticate execution or distinguish
-a CFM loader error from the thunk failing to run. The next test should record app entry and
-the `GetMemFragment` return code through an independent guest channel. Then require an
-init receipt, a guest-verified data write and a termination receipt before porting the
-renderer. Windowed rendering and Quake performance on this route are pending.
+The first boot wrote the thunk pointer before NewWorld replaced low memory. An independent
+guest window receipt showed `0x28e0=0` and `GetMemFragment=-2821`. That CFM error means
+the fragment's initialization routine returned an error. SheepRazor's original fragment
+returns an error when the entry word is zero. SheepStation now publishes the pointer
+through the active guest mapping with the existing guest bridge signatures. It refuses to
+overwrite an unexpected nonzero value.
+[Apple CFM result codes](https://dev.os9.ca/techpubs/mac/PPCSoftware/PPCSoftware-66.html)
+
+All three arms used the v02.28 ROM, Mac OS 9.2.2, a private clone of the Quake III ATI
+games disk, and the original SheepRazor 0.2.2 PPC library fragment. A Retro68 guest
+application independently journaled the entry word, CFM status, and value read back from
+its own memory. Each arm shut down cleanly.
+
+| Guest Virtual Memory | OpenGL bridge | Guest journal | Native dispatch |
+|---|---|---|---|
+| On, guest-controlled | Enabled | Nonzero entry, load and close returned 0, query read 2048 | Init, translated write, termination |
+| Off, OS request declined by hybrid policy | Enabled | Nonzero entry, load and close returned 0, query read 2048 | Init, translated write, termination |
+| On, guest-controlled | Disabled | Zero entry, loader returned `-2821` | No dispatch |
+
+This covers the shipped library's CFM lifecycle and one translated write. The next
+milestone is an actual rendered window with clip-region handling, followed by Quake
+III. The probe loads a private copy of the fragment and leaves the Apple extension
+installation alone.
+
+### Repeating the ABI check
+
+Build the optional `OpenGLAbiProbe_APPL` target with the pinned Retro68 PPC toolchain
+shown in [host-tools.mk](../../SheepShaver/mk/host-tools.mk). Bind the release's
+`Guest Extensions/SheepRazor OpenGL.bin` into the build container and pass its path
+with `-DSHEEPRAZOR_OPENGL_MACBINARY=...` at configure time. The build extracts the PEF
+data fork locally and includes it in the test app.
+
+Stage `OpenGLAbiProbe.bin` on a private TestOut HFS exchange disk and launch it in
+Finder. Use the `newworld-ati-cursor-v0228` boot profile with a private copy of the
+ATI games disk. Set `NS_OPENGL_SPIKE=1` for the two positive arms and
+`NS_M18_GUEST_VM_OFF=0` or `1` to select the Virtual Memory policy. With the bridge
+disabled, use `NS_OPENGL_SPIKE=0` and require both the guest loader failure and the
+absence of native dispatch. Read `opengl_abi_probe.txt` from TestOut after shutdown.
+[Exchange disk and journal helpers](../../SheepShaver/e2e/run_ati_pixel_witness.py)
+[Guest probe source](../../SheepShaver/tools/guest-testbench/opengl_abi_probe.c)
 
 ## Proposed product boundary
 
