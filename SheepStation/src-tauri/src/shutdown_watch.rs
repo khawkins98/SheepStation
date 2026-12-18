@@ -117,12 +117,15 @@ impl ShutdownWatch {
             // The emulator's own line also covers a request that did not come through
             // `request_guest_shutdown` (e.g. a second app instance): start the clock if unset.
             self.request(now_ms);
+            // The first marker can arrive after the dialog line. Only a
+            // second Power key needs fresh evidence. Keep the original deadline.
+            if self.power_key_sent {
+                self.dialog_cleared = false;
+                self.engine_after_request = 0;
+                self.time_samples = 0;
+                self.confirmed_wait = false;
+            }
             self.power_key_sent = true;
-            // A new Power key needs its own confirmation, even though
-            // the first request still owns the Force Stop deadline.
-            self.dialog_cleared = false;
-            self.time_samples = 0;
-            self.confirmed_wait = false;
             return;
         }
         if self.requested_at_ms.is_none() {

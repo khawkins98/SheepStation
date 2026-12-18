@@ -9338,7 +9338,7 @@ async fn get_vm_window_frame(
 ) -> Result<rpc_client::WindowFrame, String> {
     let _ = &state;
     run_blocking_state(app, "Get window frame RPC", move |s| {
-        resize_with_admission(s, &id, wait_for_display_rpc, |client| client.get_window_frame())
+        console_with_admission(s, &id, wait_for_display_rpc, |client| client.get_window_frame())
     })
     .await
 }
@@ -9359,18 +9359,15 @@ async fn set_vm_window_frame(
         return Err("Invalid window dimensions".to_string());
     }
     let app_for_emit = app.clone();
+    let target = id.clone();
     run_blocking_state(app, "Set window frame RPC", move |s| {
-        match with_borrowed_rpc(s, &id, |client| {
+        console_with_admission(s, &target, wait_for_display_rpc, |client| {
             client.set_window_frame(x, y, width, height, set_pos)
-        })? {
-            Some(()) => {
-                emit_sdl3_window_frame_changed(&app_for_emit, &id);
-                Ok(())
-            }
-            None => Err("That Mac is not running".to_string()),
-        }
+        })
     })
-    .await
+    .await?;
+    emit_sdl3_window_frame_changed(&app_for_emit, &id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -9677,7 +9674,10 @@ fn rpc_get_string_for_state(id: &str, state: &AppState, method: i32) -> Result<S
 }
 
 fn rpc_get_stats_for_state(id: &str, state: &AppState) -> Result<String, String> {
-    rpc_get_string_for_state(id, state, rpc_client::METHOD_GET_STATS)
+    // The Console samples presentation counters on both sides of a drag.
+    console_with_admission(state, id, wait_for_display_rpc, |client| {
+        client.invoke_get_string(rpc_client::METHOD_GET_STATS)
+    })
 }
 
 #[tauri::command]
@@ -9708,7 +9708,7 @@ fn rpc_display_resize_for_state(
     // guest is building the catalogue. Losing that poll abandons Browse.
     // Wait only before dispatch, on the blocking worker, outside running.
     // A lost reply (especially Confirm) must never replay a command.
-    resize_with_admission(state, id, wait_for_display_rpc,
+    console_with_admission(state, id, wait_for_display_rpc,
         |client| client.display_resize(action, ticket, width, height))
 }
 
@@ -9716,7 +9716,9 @@ fn wait_for_display_rpc() {
     std::thread::sleep(std::time::Duration::from_millis(25));
 }
 
-fn resize_with_admission<T>(
+// UI-test input shares this connection with display reads. Waiting here
+// keeps contention in measured drag time without replaying a button edge.
+fn console_with_admission<T>(
     state: &AppState,
     id: &str,
     mut wait: impl FnMut(),
@@ -9730,7 +9732,7 @@ fn resize_with_admission<T>(
             let epoch = vm.run_id.load(Ordering::Acquire);
             let (identity, run) = owner.get_or_insert_with(|| (vm.run_id.clone(), epoch));
             if !Arc::ptr_eq(identity, &vm.run_id) || *run != epoch {
-                return Err("The Mac restarted during the resolution request.".into());
+                return Err("The Mac restarted during the Console request.".into());
             }
             if vm.rpc_borrowed && remaining > 0 {
                 occupied = true;
@@ -19030,58 +19032,61 @@ fn require_ui_acceptance_configured() -> Result<(), String> {
 /// Forward synthetic pointer coordinates into a running SDL3 guest during `--ui-acceptance` (#3815).
 #[cfg(feature = "ui-test")]
 #[tauri::command]
-fn ui_test_send_sdl3_pointer(
+async fn ui_test_send_sdl3_pointer(
     id: String,
     x: i32,
     y: i32,
-    state: State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_ui_acceptance_configured()?;
     if !(0..=4096).contains(&x) || !(0..=4096).contains(&y) {
         return Err(format!("Invalid pointer coordinates: ({x}, {y})"));
     }
-    match with_borrowed_rpc(&state, &id, |client| client.input_pointer(x, y))? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    }
+    run_blocking_state(app, "Console input", move |state| {
+        console_with_admission(state, &id, wait_for_display_rpc, |client| {
+            client.input_pointer(x, y)
+        })
+    }).await
 }
 
 /// Forward synthetic mouse button edges (`0=left, 1=right, 2=middle`) into a running SDL3 guest (#3815).
 #[cfg(feature = "ui-test")]
 #[tauri::command]
-fn ui_test_send_sdl3_button(
+async fn ui_test_send_sdl3_button(
     id: String,
     button: i32,
     down: bool,
-    state: State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_ui_acceptance_configured()?;
     if !(0..=2).contains(&button) {
         return Err(format!("Invalid mouse button: {button}"));
     }
-    match with_borrowed_rpc(&state, &id, |client| client.input_button(button, down))? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    }
+    run_blocking_state(app, "Console input", move |state| {
+        console_with_admission(state, &id, wait_for_display_rpc, |client| {
+            client.input_button(button, down)
+        })
+    }).await
 }
 
 /// Forward synthetic Mac ADB key edges (`0..=0x7f`) into a running SDL3 guest (#3815).
 #[cfg(feature = "ui-test")]
 #[tauri::command]
-fn ui_test_send_sdl3_key(
+async fn ui_test_send_sdl3_key(
     id: String,
     mac_keycode: i32,
     down: bool,
-    state: State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_ui_acceptance_configured()?;
     if !(0..=0x7f).contains(&mac_keycode) {
         return Err(format!("Invalid Mac keycode: {mac_keycode}"));
     }
-    match with_borrowed_rpc(&state, &id, |client| client.input_key(mac_keycode, down))? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    }
+    run_blocking_state(app, "Console input", move |state| {
+        console_with_admission(state, &id, wait_for_display_rpc, |client| {
+            client.input_key(mac_keycode, down)
+        })
+    }).await
 }
 
 /// Bring the Mac Library back, recreating it if its window is gone.
@@ -21875,7 +21880,7 @@ mod tests {
             };
             let mut held = Some(occupy());
             let mut dispatches = 0;
-            let response = resize_with_admission(&state, vm_id, || {
+            let response = console_with_admission(&state, vm_id, || {
                 let mut running = state.running.try_lock().unwrap();
                 let vm = running.get_mut(vm_id).unwrap();
                 vm.rpc = Some(held.take().unwrap());
@@ -21886,10 +21891,10 @@ mod tests {
 
             let held = occupy();
             let mut waits = 0;
-            let busy = resize_with_admission::<()>(&state, vm_id, || waits += 1, |_| panic!("still borrowed"));
+            let busy = console_with_admission::<()>(&state, vm_id, || waits += 1, |_| panic!("still borrowed"));
             assert!(busy.unwrap_err().contains("busy"));
             assert_eq!(waits, 12);
-            let stale = resize_with_admission::<()>(&state, vm_id, || {
+            let stale = console_with_admission::<()>(&state, vm_id, || {
                 state.running.lock().unwrap()[vm_id].run_id.fetch_add(1, Ordering::Release);
             }, |_| panic!("new guest"));
             assert!(stale.unwrap_err().contains("restarted"));
@@ -21899,7 +21904,7 @@ mod tests {
                 vm.rpc_borrowed = false;
                 vm.rpc = Some(held);
             }
-            let lost = resize_with_admission::<()>(&state, vm_id, || panic!("already sent"), |_| {
+            let lost = console_with_admission::<()>(&state, vm_id, || panic!("already sent"), |_| {
                 dispatches += 1;
                 Err("lost confirmation reply".into())
             });
