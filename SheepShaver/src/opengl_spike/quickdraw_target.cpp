@@ -65,16 +65,78 @@ void intersect(Rect &result, const Rect &clip)
 	result.bottom = std::min(result.bottom, clip.bottom);
 }
 
-bool intersect_region(const OpenGLSpikeCall &call, uint32_t handle, Rect &rect)
+struct Region {
+	Rect bounds;
+	std::vector<uint8_t> transitions;
+};
+
+bool read_region(const OpenGLSpikeCall &call, uint32_t handle, Region &region)
 {
 	uint32_t pointer;
 	uint8_t header[10];
-	// A nonrectangular region must not be widened to its bounding box.
-	if (!read_handle(call, handle, pointer) || !copy_ram(call, pointer, header, sizeof(header)) ||
-	    be16(header) != sizeof(header))
+	if (!read_handle(call, handle, pointer) || !copy_ram(call, pointer, header, sizeof(header)))
 		return false;
-	intersect(rect, read_rect(header + 2));
-	return true;
+	const uint32_t size = be16(header);
+	if (size < sizeof(header) || (size & 1) || size > 32766 || pointer > UINT32_MAX - sizeof(header))
+		return false;
+	region.bounds = read_rect(header + 2);
+	region.transitions.resize(size - sizeof(header));
+	return region.transitions.empty() ||
+	       copy_ram(call, pointer + sizeof(header), region.transitions.data(), region.transitions.size());
+}
+
+bool apply_region(const Region &region, WindowTarget &target)
+{
+	if (region.transitions.empty())
+		return true;
+	const int width = target.clip.right - target.clip.left;
+	std::vector<uint8_t> toggles(width, 0);
+	constexpr int sentinel = 0x7fff;
+	size_t pos = 0;
+	auto next = [&]() {
+		if (pos + 2 > region.transitions.size())
+			return -32769;
+		const int v = int16_t(be16(region.transitions.data() + pos));
+		pos += 2;
+		return v;
+	};
+	int previous_y = region.bounds.top - 1;
+	int pending_y = next();
+	auto begin_y = [&](int row) {
+		if (row < region.bounds.top || row > region.bounds.bottom || row <= previous_y)
+			return false;
+		previous_y = row;
+		int previous_x = region.bounds.left - 1;
+		for (int x = next(); x != sentinel; x = next()) {
+			if (x <= previous_x || x < region.bounds.left || x > region.bounds.right)
+				return false;
+			previous_x = x;
+			const int index = std::max(0, x - target.clip.left);
+			if (index < width)
+				toggles[index] ^= 1;
+		}
+		pending_y = next();
+		return true;
+	};
+
+	// QuickDraw stores x/y inversion events, not independent scanline
+	// polygons. Retain the active row between y transitions and intersect it
+	// with the other region in the actual PixMap/port coordinate space.
+	for (int y = target.clip.top; y < target.clip.bottom; ++y) {
+		while (pending_y <= y)
+			if (!begin_y(pending_y))
+				return false;
+		uint8_t inside = 0;
+		uint8_t *row = target.coverage.data() + (y - target.clip.top) * width;
+		for (int x = 0; x < width; ++x) {
+			inside ^= toggles[x];
+			row[x] &= inside;
+		}
+	}
+	while (pending_y != sentinel)
+		if (!begin_y(pending_y))
+			return false;
+	return pos == region.transitions.size();
 }
 
 }
@@ -101,7 +163,7 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 	    be16(pixels + 30) != 16 || be16(pixels + 32) != 32 ||
 	    be16(pixels + 34) != 3 || be16(pixels + 36) != 8)
 		return false;
-	target = {base, pitch, read_rect(pixels + 6), read_rect(port + 16), {}};
+	target = {base, pitch, read_rect(pixels + 6), read_rect(port + 16), {}, {}};
 	const int width = target.bounds.right - target.bounds.left;
 	const int height = target.bounds.bottom - target.bounds.top;
 	const uint64_t available = uint64_t(fb_aperture_base) + fb_aperture_size;
@@ -110,8 +172,20 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 		return false;
 	target.clip = target.port;
 	intersect(target.clip, target.bounds);
-	return intersect_region(call, be32(port + 24), target.clip) &&
-	       intersect_region(call, be32(port + 28), target.clip);
+	Region visible, clip;
+	if (!read_region(call, be32(port + 24), visible) || !read_region(call, be32(port + 28), clip))
+		return false;
+	intersect(target.clip, visible.bounds);
+	intersect(target.clip, clip.bounds);
+	const int visible_width = target.clip.right - target.clip.left;
+	const int visible_height = target.clip.bottom - target.clip.top;
+	if (visible_width <= 0 || visible_height <= 0 ||
+	    (visible.transitions.empty() && clip.transitions.empty()))
+		return true;
+	if (visible_width > 1024 || visible_height > 1024)
+		return false;
+	target.coverage.assign(size_t(visible_width) * visible_height, 1);
+	return apply_region(visible, target) && apply_region(clip, target);
 }
 
 }

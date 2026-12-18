@@ -60,6 +60,7 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     GWorldPtr world = NULL;
     PixMapHandle source = NULL;
     WindowPtr window = NULL;
+    WindowPtr cover = NULL;
     AGLPixelFormat format = choose(NULL, 0, attrs);
     AGLContext context = NULL;
     Boolean locked = false;
@@ -125,6 +126,36 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     tb_log_line(journal, "triangle-window=%04x,%04x,%04x clipped=%04x,%04x,%04x background=%04x,%04x,%04x",
                 drawn.red, drawn.green, drawn.blue, clipped.red, clipped.green, clipped.blue,
                 background.red, background.green, background.blue);
+    if (direct && result) {
+        const Rect cover_placement = {164, 135, 187, 156};
+        const Rect cover_pixels = {0, 0, 23, 21};
+        RGBColor magenta = {0xffff, 0, 0xffff};
+        cover = NewCWindow(NULL, &cover_placement, "\pCover", true, 0,
+                           (WindowPtr)-1L, false, 0);
+        result = cover != NULL;
+        if (cover) {
+            SetPort(cover);
+            RGBForeColor(&magenta);
+            PaintRect(&cover_pixels);
+            SetPort(window);
+            // Remove the previous triangle from an uncovered part of the window.
+            // A refused swap must not pass merely by leaving the first image.
+            const Rect erased = {99, 58, 102, 64};
+            PaintRect(&erased);
+            swap(context);
+            GetCPixel(60, 100, &drawn);
+            GetCPixel(90, 76, &clipped);
+            SetPort(cover);
+            RGBColor covering;
+            GetCPixel(12, 12, &covering);
+            result = drawn.red >= 0xf000 && drawn.green <= 0x0800 && drawn.blue <= 0x0800 &&
+                     clipped.red <= 0x0800 && clipped.green >= 0xf000 && clipped.blue <= 0x0800 &&
+                     covering.red >= 0xf000 && covering.green <= 0x0800 && covering.blue >= 0xf000;
+            tb_log_line(journal, "triangle-cover=%04x,%04x,%04x visible=%04x,%04x,%04x clipped=%04x,%04x,%04x",
+                        covering.red, covering.green, covering.blue, drawn.red, drawn.green, drawn.blue,
+                        clipped.red, clipped.green, clipped.blue);
+        }
+    }
     {
         const UInt32 deadline = TickCount() + 210;
         while ((SInt32)(deadline - TickCount()) > 0) {
@@ -140,6 +171,8 @@ done:
         current(NULL);
         destroy(context);
     }
+    if (cover)
+        DisposeWindow(cover);
     if (window)
         DisposeWindow(window);
     if (locked)

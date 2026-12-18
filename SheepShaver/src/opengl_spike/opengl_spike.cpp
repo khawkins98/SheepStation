@@ -188,7 +188,19 @@ bool present_window(const OpenGLSpikeCall &call, Process &process)
 		               uint32_t(clip.left - window.bounds.left) * 4;
 		const uint32_t *src = pixels.data() + (y - window.port.top) * width +
 		                     uint32_t(clip.left - window.port.left);
-		copy_xrgb(dst, src, count);
+		if (window.coverage.empty()) {
+			copy_xrgb(dst, src, count);
+		} else {
+			const auto *mask = window.coverage.data() + (y - clip.top) * count;
+			const auto *end = mask + count;
+			for (const auto *first = mask; first < end;) {
+				first = std::find(first, end, uint8_t(1));
+				const auto *last = std::find(first, end, uint8_t(0));
+				const uint32_t start = uint32_t(first - mask);
+				copy_xrgb(dst + start * 4, src + start, uint32_t(last - first));
+				first = last;
+			}
+		}
 	}
 	return true;
 }

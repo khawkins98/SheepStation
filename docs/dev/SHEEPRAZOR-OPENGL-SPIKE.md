@@ -82,9 +82,11 @@ and presents through `aglSwapBuffers` without a guest `CopyBits` call. On v02.28
 guest Virtual Memory on, its journal and cropped console frame reproduced the red
 triangle, blue clear color, and untouched green half. The adapter rereads the
 CGrafPort, PixMap, visible region and clip region at every swap. It admits the
-current 32-bit ATI framebuffer and rectangular regions. It refuses to broaden a
-nonrectangular region to its bounds, so an occlusion that produces a complex region
-currently drops the swap. Each preview guest shut down cleanly.
+current 32-bit ATI framebuffer. Rectangular regions use bounds directly and complex
+regions use QuickDraw inversion rows. With Virtual Memory on, a covering magenta
+window kept its color during a second swap. A pixel erased before that swap returned
+to red in the exposed part of the triangle, and the clipped green half stayed
+green. The guest journal recorded all three pixels and the guest shut down cleanly.
 
 The VM-off trace preserved the second and third vertex arguments and all three
 vertices reached host dispatch. The first reached dispatch as `0,0` rather than
@@ -92,8 +94,8 @@ vertices reached host dispatch. The first reached dispatch as `0,0` rather than
 5,716 with VM on. An otherwise matching VM-off run with `NS_FP_GATE=0` recovered
 the expected arguments and passed the offscreen and clipped-window checks. That
 diagnostic switch also disables the vector lazy gate by default. It is not a
-default setting for the spike. The default VM-off FP handoff and overlapping
-QuickDraw windows still need separate witnesses.
+default setting for the spike. The default VM-off FP handoff still needs a separate
+witness.
 
 ### Renderer provenance
 
