@@ -4642,7 +4642,49 @@ fn ditto_copy_file(
     })
 }
 
+// Inspiration: pappadf's Granny Smith #416 and draft #511 (a13be00a96)
+// highlighted files that look empty when only the data fork is counted.
+// SheepStation #44 prompted this independent read-back check before publication.
+// Keep the transfer receipt's public bytes and SHA-256 scoped to the data fork.
+#[derive(Debug, PartialEq, Eq)]
+struct ExchangeFileIdentity {
+    bytes: u64,
+    sha256: String,
+    resource_sha256: Option<String>,
+    type_creator: [u8; 8],
+}
+
+fn exchange_file_identity(path: &Path) -> Result<ExchangeFileIdentity, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Exchange Disk verification requires a regular file.".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    // The best-effort capacity estimate treats every metadata error as zero.
+    // Verification must fail closed if either fork cannot be inspected.
+    let resource_bytes = crate::volumes::resource_fork_len_from_file(&file)?;
+    let resource_sha256 = if resource_bytes == 0 {
+        None
+    } else {
+        Some(disk_sha256(&path.join("..namedfork/rsrc"))?)
+    };
+    Ok(ExchangeFileIdentity {
+        bytes: meta.len(),
+        sha256: disk_sha256(path)?,
+        resource_sha256,
+        type_creator: crate::volumes::finder_type_creator(&file)?,
+    })
+}
+
 pub fn import_exchange_file(id: &str, source_path: &Path) -> Result<ExchangeTransfer, String> {
+    import_exchange_with_copy(id, source_path, ditto_copy_file)
+}
+
+fn import_exchange_with_copy(
+    id: &str,
+    source_path: &Path,
+    copy: impl FnOnce(&Path, &Path, &Path, &str) -> Result<(), String>,
+) -> Result<ExchangeTransfer, String> {
     let _storage_lock = lock_storage(id)?;
     let disk = exchange_disk_for_host_access(id)?;
     let ditto = require_exchange_ditto()?;
@@ -4663,7 +4705,7 @@ pub fn import_exchange_file(id: &str, source_path: &Path) -> Result<ExchangeTran
     if total_bytes >= EXCHANGE_DISK_BYTES.saturating_sub(4 * 1024 * 1024) {
         return Err("The file is too large for the managed 256 MiB Exchange Disk.".to_string());
     }
-    let source_sha256 = disk_sha256(&source)?;
+    let expected = exchange_file_identity(&source)?;
     let vm_dir = vm_dir_for(id);
     let staged = vm_dir.join(".exchange.dsk.importing");
     let previous = vm_dir.join(".exchange.dsk.previous");
@@ -4694,14 +4736,11 @@ pub fn import_exchange_file(id: &str, source_path: &Path) -> Result<ExchangeTran
                 name
             ));
         }
-        ditto_copy_file(ditto, &source, &mounted_target, "Could not import the file")?;
+        copy(ditto, &source, &mounted_target, "Could not import the file")?;
         crate::volumes::hfs_get_path(name, &verify, home.path())?;
-        if !verify.is_file()
-            || fs::metadata(&verify).map_err(|e| e.to_string())?.len() != bytes
-            || disk_sha256(&verify)? != source_sha256
-        {
+        if exchange_file_identity(&verify)? != expected {
             return Err(
-                "The staged Exchange Disk failed exact byte verification; the prior disk remains active."
+                "The staged Exchange Disk failed verification of the file forks or Finder type and creator. The prior disk remains active."
                     .to_string(),
             );
         }
@@ -4734,8 +4773,8 @@ pub fn import_exchange_file(id: &str, source_path: &Path) -> Result<ExchangeTran
     Ok(ExchangeTransfer {
         guest_name: name.to_string(),
         host_path: source.to_string_lossy().into_owned(),
-        bytes,
-        sha256: source_sha256,
+        bytes: expected.bytes,
+        sha256: expected.sha256,
     })
 }
 
@@ -8667,6 +8706,33 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn exchange_identity_distinguishes_forks_and_finder_codes() {
+        with_temp_dir(|dir| {
+            let make = |name: &str, data: &[u8], resource: &[u8], codes: &[u8; 8], flags: u8| {
+                let path = dir.join(name);
+                let mut finder_info = [0; 32];
+                finder_info[..8].copy_from_slice(codes);
+                finder_info[8] = flags;
+                crate::volumes::write_native_mac_file(&path, &crate::volumes::MacFile {
+                    data: data.to_vec(),
+                    resource: resource.to_vec(),
+                    finder_info,
+                }).unwrap();
+                exchange_file_identity(&path).unwrap()
+            };
+            let plain = make("plain", b"", b"", b"APPLTEST", 0);
+            let app = make("app", b"", b"1234", b"APPLTEST", 0);
+            assert_ne!(plain, app);
+            assert_ne!(app, make("changed", b"", b"1235", b"APPLTEST", 0));
+            assert_ne!(app, make("data", b"x", b"1234", b"APPLTEST", 0));
+            assert_ne!(app, make("type", b"", b"1234", b"TEXTTEST", 0));
+            assert_ne!(app, make("creator", b"", b"1234", b"APPLMACS", 0));
+            assert_eq!(app, make("flags", b"", b"1234", b"APPLTEST", 4));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn exchange_transfer_stages_import_and_atomically_exports_exact_bytes() {
         crate::manifest_store::test_run_isolated_fork_control(
             "vm::tests::exchange_transfer_stages_import_and_atomically_exports_exact_bytes_isolated_worker",
@@ -8722,10 +8788,35 @@ mod tests {
             assert_eq!(fs::read(output).unwrap(), fs::read(&host_source).unwrap());
 
             let before_failed_import = disk_sha256(&managed).unwrap();
+            // Simulate a copy helper reporting success after changing only resource bytes.
+            // Neither the data hash nor either fork length can catch this.
+            let application = dir.join("ResourceOnly");
+            let mut finder_info = [0; 32];
+            finder_info[..8].copy_from_slice(b"APPLTEST");
+            crate::volumes::write_native_mac_file(&application, &crate::volumes::MacFile {
+                data: vec![],
+                resource: b"CODE1234".to_vec(),
+                finder_info,
+            }).unwrap();
+            let failed = import_exchange_with_copy(&profile.id, &application, |ditto, src, dst, action| {
+                ditto_copy_file(ditto, src, dst, action)?;
+                fs::write(dst.join("..namedfork/rsrc"), b"CODE1235").unwrap();
+                Ok(())
+            });
+            assert!(failed.unwrap_err().contains("verification"));
+            assert_eq!(disk_sha256(&managed).unwrap(), before_failed_import);
+            assert!(!vm_dir_for(&profile.id).join(".exchange.dsk.importing").exists());
+
             let unsupported = dir.join("this-name-is-more-than-thirty-one.txt");
             fs::write(&unsupported, b"must not reach staging").unwrap();
             assert!(import_exchange_file(&profile.id, &unsupported).is_err());
             assert_eq!(disk_sha256(&managed).unwrap(), before_failed_import);
+
+            import_exchange_file(&profile.id, &application).unwrap();
+            export_exchange_file(&profile.id, "ResourceOnly", &export_dir).unwrap();
+            let back = export_dir.join("ResourceOnly");
+            assert_eq!(fs::metadata(&back).unwrap().len(), 0);
+            assert_eq!(fs::read(back.join("..namedfork/rsrc")).unwrap(), b"CODE1234");
         });
         })();
         crate::manifest_store::test_fork_control_complete();
