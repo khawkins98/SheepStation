@@ -385,8 +385,10 @@ Retina window gave 640 × 480 output pixels. The image began at (−256, −210)
 reported a 20-pixel menu bar. An experimental fallback to letterboxing whenever either output
 dimension was smaller than the guest kept the full desktop visible at (13, 0), 614 × 480.
 Four boots passed six geometry checks each, including a return to 2× at 2304 × 1800.
-Guest-coordinate input opened File at small and large sizes. Physical mouse mapping and
-moving between displays still need testing. Prioritize this fix before adding filters.
+Guest-coordinate input opened File at small and large sizes. A separate SDL3 Metal fixture
+for [#141](https://github.com/khawkins98/SheepStation/pull/141) mapped all 30 synthetic
+AppKit move, press and release sequences within two guest pixels across six window sizes.
+Physical clicks through the full app and moving between displays still need testing.
 
 **Which build did Finder launch?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
 checks data and resource forks separately. Four synthetic host copies through
@@ -395,7 +397,13 @@ For the live test, two Retro68 builds of a PowerPC test app had identical 48,657
 forks (CRC32 `f09f0a71`) and different 457-byte resource forks (`24636d0f`, `3b2e0238`).
 Launch from the shared Unix volume, quit, replace at the same path and reopen. The running
 app read `STR ` 128 and displayed P041 then P042. This verifies build identity on that path.
-A Work Disk round trip and a guest checksum of every byte remain open.
+
+A follow-up Retro68 driver waited for the shared folder to mount before opening the app.
+Finder could appear before the folder was available. Across two boots, all four launches
+returned to Finder and the guest CRC32 of each complete fork matched the host MacBinary.
+For example, TEST0001 and TEST0002 shared data CRC32 `2fc61453` but the resource CRC32
+changed from `a2e20803` to `bdaf6734`. The driver assumes an English Finder desktop and a
+trusted sample. A Work Disk round trip and release app integration remain open.
 
 **Measure pointer timing inside the guest.** [Pit’s Illustrator 8 experiment](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
 and [AppleBridge](https://github.com/LoetLuemmel/AppleBridge/tree/f3d0840c59e5186d6d51b5ecd2a03ac7bd3f9985)
@@ -412,7 +420,7 @@ All twelve trials released at the requested endpoint. The drag helper holds twic
 sleeps between moves. Compare observed durations before changing the driver. This small
 sample neither measures the poll rate nor reproduces Illustrator.
 
-**Chooser discovery works on a private test network.** [Granny Smith’s LaserWriter workflow](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
+**LaserWriter 8 printed to PDF on a private network.** [Granny Smith’s LaserWriter workflow](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
 separates name lookup from print sessions. Ordinary RC2 startup already emitted seven DDP
 type 2 frames on slirp without opening Chooser. Require an actual `=:LaserWriter@*` query.
 Two standalone VDE trials showed address probes but no printer query. A UI-test launcher
@@ -421,10 +429,18 @@ switch without an uplink. The configuration differences prevent attributing this
 
 With replies paused, LaserWriter 8 showed an empty list. Enabling an experimental external
 NBP responder produced exactly one **SheepStation PDF** entry. AppleShare showed none.
-Returning to LaserWriter 8 showed one again. No printer was created. Next test an ATP/PAP
-session and one-page job before considering an in-process endpoint. Reuse PostScript
-conversion downstream of the existing [LPR printer](../SheepStation/README.md#guest-tools).
-The prototype does not implement printing or discovery on default NAT.
+Returning to LaserWriter 8 showed one again.
+
+In Chooser, select **SheepStation PDF**, then **Create** and **Generic**. With the external
+prototype running, SimpleText sent two jobs over AppleTalk’s Printer Access Protocol (PAP).
+Ghostscript converted each PostScript stream into one PDF. The first (121,892 bytes of
+PostScript) produced one Letter page with both expected lines. The second (128,456 bytes)
+produced two Letter pages. Extracted text contained lines 001 through 080 exactly once in
+order, with the page break after 042.
+
+This test used one client and trusted input. Before integrating with the existing
+[LPR printer](../SheepStation/README.md#guest-tools), isolate PostScript conversion from
+the host and test cancellation and retries. Default NAT discovery remains unverified.
 
 **Display and compatibility comparisons**
 
