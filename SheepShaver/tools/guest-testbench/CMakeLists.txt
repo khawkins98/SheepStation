@@ -70,4 +70,19 @@ if(SHEEPRAZOR_OPENGL_MACBINARY)
     target_compile_definitions(OpenGLTexturedProbe PRIVATE
         OPENGL_TRIANGLE_PROBE OPENGL_DIRECT_PROBE OPENGL_TEXTURED_PROBE)
     target_include_directories(OpenGLTexturedProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
+    # The fixture installs the actual library file, so keep its resource fork as well.
+    file(READ "${SHEEPRAZOR_OPENGL_MACBINARY}" resource_length_hex OFFSET 87 LIMIT 4 HEX)
+    math(EXPR resource_length "0x${resource_length_hex}")
+    math(EXPR resource_offset "128 + ((${fragment_length} + 127) / 128) * 128")
+    math(EXPR resource_end "${resource_offset} + ${resource_length}")
+    if(resource_length LESS 16 OR resource_end GREATER macbinary_length)
+        message(FATAL_ERROR "The OpenGL MacBinary has an invalid resource fork length")
+    endif()
+    file(READ "${SHEEPRAZOR_OPENGL_MACBINARY}" resource OFFSET "${resource_offset}" LIMIT "${resource_length}" HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," resource_bytes "${resource}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/opengl_fixture_resource.h"
+        "static const unsigned char kResourceFork[] = {${resource_bytes}};\n")
+    add_testbench_app(OpenGLSpikeFixture opengl_fixture.c testbench_common.r)
+    target_include_directories(OpenGLSpikeFixture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

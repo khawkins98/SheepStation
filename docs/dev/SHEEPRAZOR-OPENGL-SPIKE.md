@@ -167,6 +167,25 @@ Quake workload directory. SHA-256:
 `02430ca33b49cdb4cee7609f20ea7a72557e1fdb2620ef0213443b67570d577a`.
 The trigger of the earlier guest error remains unmeasured.
 
+### Preparing another private preview disk
+
+Build the optional `OpenGLSpikeFixture_APPL` target with the same Retro68 toolchain
+and `SHEEPRAZOR_OPENGL_MACBINARY` input used by the ABI probe. This target stages
+both forks from that release input. Use `build_testout_disk` to place
+`OpenGLSpikeFixture.bin` on a private TestOut exchange disk. Boot a new writable
+clone of the installed Quake fixture under the host gate and launch the app from
+TestOut. After shutdown, use `read_testout_journal` to read `opengl_install.txt`.
+Require `stage-forks=0`, `exchange-forks=0` and `install=0`. The branch target
+recorded all three and exited cleanly on a new clone of the installed fixture.
+
+The app exchanges the staged library and the existing file in Extensions.
+The original forks stay at `System Folder:OpenGL Spike Backup:OpenGLLibrary`.
+An existing backup folder stops another exchange. Retain the archived Quake
+fixture as the recovery point. Launch the preview by cloning the prepared disk
+again, with the bridge enabled from boot.
+[Exchange disk and journal helpers](../../SheepShaver/e2e/run_ati_pixel_witness.py)
+[Guest fixture source](../../SheepShaver/tools/guest-testbench/opengl_fixture.c)
+
 ### Renderer provenance
 
 This local experimental branch uses a Tier 3 port from SheepRazor v0.2.2,
