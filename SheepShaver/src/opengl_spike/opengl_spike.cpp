@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -43,8 +44,26 @@ constexpr uint32_t kMaxTextureSize = 0x0d33;
 
 bool trace_enabled()
 {
-	const char *trace = getenv("NS_OPENGL_SPIKE_TRACE");
-	return trace && strcmp(trace, "1") == 0;
+	static const bool enabled = [] {
+		const char *trace = getenv("NS_OPENGL_SPIKE_TRACE");
+		return trace && strcmp(trace, "1") == 0;
+	}();
+	return enabled;
+}
+
+bool timings_enabled()
+{
+	static const bool enabled = [] {
+		const char *timings = getenv("NS_OPENGL_SPIKE_TIMINGS");
+		return timings && strcmp(timings, "1") == 0;
+	}();
+	return enabled;
+}
+
+uint64_t clock_us()
+{
+	using namespace std::chrono;
+	return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
 struct Offscreen {
@@ -63,6 +82,9 @@ struct Process {
 	gl::Context *context = nullptr;
 	Offscreen target;
 	uint32_t window_port = 0;
+	std::vector<uint32_t> readback;
+	uint64_t swaps = 0, rejected_swaps = 0;
+	uint64_t swap_us = 0, readback_us = 0, max_swap_us = 0;
 };
 
 std::map<uint32_t, Process> processes;
@@ -244,6 +266,17 @@ bool set_drawable(const OpenGLSpikeCall &call, Process &process)
 	return true;
 }
 
+bool read_pixels(Process &process, uint32_t width, uint32_t height)
+{
+	process.readback.resize(width * height);
+	const bool timed = timings_enabled();
+	const uint64_t start = timed ? clock_us() : 0;
+	const bool ok = gl::ContextRead(process.context, process.readback.data());
+	if (timed)
+		process.readback_us += clock_us() - start;
+	return ok;
+}
+
 void copy_xrgb(uint8_t *destination, const uint32_t *source, uint32_t count)
 {
 	for (uint32_t x = 0; x < count; ++x) {
@@ -270,9 +303,9 @@ bool present_window(const OpenGLSpikeCall &call, Process &process)
 	if (clip.right <= clip.left || clip.bottom <= clip.top)
 		return true;
 
-	std::vector<uint32_t> pixels(width * height);
-	if (!gl::ContextRead(process.context, pixels.data()))
+	if (!read_pixels(process, width, height))
 		return false;
+	const auto &pixels = process.readback;
 	// ReadWindowTarget admits only the mapped ATI scanout and clips every
 	// destination row to the PixMap. The host pointer does not outlive the swap.
 	uint8_t *scanout = Mac2HostAddr(window.base);
@@ -326,9 +359,9 @@ bool present(const OpenGLSpikeCall &call, Process &process)
 			x += count;
 		}
 	}
-	std::vector<uint32_t> pixels(target.width * target.height);
-	if (!gl::ContextRead(process.context, pixels.data()))
+	if (!read_pixels(process, target.width, target.height))
 		return false;
+	const auto &pixels = process.readback;
 	if (trace_enabled()) {
 		const uint32_t first = pixels.front();
 		const auto different = std::count_if(pixels.begin(), pixels.end(),
@@ -494,6 +527,15 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 	Process &process = current->second;
 	switch (call.selector) {
 	case gl::F_TERM:
+		if (process.swaps || process.rejected_swaps)
+			fprintf(stderr, "[OPENGL-SPIKE] summary swaps=%llu rejected=%llu "
+			        "swap-us=%llu readback-us=%llu max-swap-us=%llu timed=%u\n",
+			        static_cast<unsigned long long>(process.swaps),
+			        static_cast<unsigned long long>(process.rejected_swaps),
+			        static_cast<unsigned long long>(process.swap_us),
+			        static_cast<unsigned long long>(process.readback_us),
+			        static_cast<unsigned long long>(process.max_swap_us),
+			        unsigned(timings_enabled()));
 		destroy_context(process);
 		processes.erase(current);
 		fprintf(stderr, "[OPENGL-SPIKE] selector=%u msr=%08x query-write=0\n", call.selector, call.msr);
@@ -589,10 +631,20 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 		return set_drawable(call, process);
 	case gl::F_aglSwapBuffers: {
 		const bool window = process.window_port != 0;
+		const bool timed = timings_enabled();
+		const uint64_t start = timed ? clock_us() : 0;
 		const bool drawn = window ? present_window(call, process) : present(call, process);
-		fprintf(stderr, "[OPENGL-SPIKE] synchronous-%s-swap=%u %ux%u backend=%s\n",
-		        window ? "window" : "offscreen", unsigned(drawn),
-		        process.target.width, process.target.height, rave_gpu::DriverName());
+		const uint64_t count = drawn ? ++process.swaps : ++process.rejected_swaps;
+		if (timed) {
+			const uint64_t elapsed = clock_us() - start;
+			process.swap_us += elapsed;
+			process.max_swap_us = std::max(process.max_swap_us, elapsed);
+		}
+		if (count <= 4 || !(count & (count - 1)) || (timed && count % 32 == 0) || trace_enabled())
+			fprintf(stderr, "[OPENGL-SPIKE] synchronous-%s-swap=%u %ux%u backend=%s count=%llu\n",
+			        window ? "window" : "offscreen", unsigned(drawn),
+			        process.target.width, process.target.height, rave_gpu::DriverName(),
+			        static_cast<unsigned long long>(count));
 		return 0;
 	}
 	default:

@@ -57,8 +57,11 @@ static_assert(NATIVE_OP_MAX<=64,"NativeOp selector exceeds its six-bit field");
 #if EMULATED_PPC
 bool OpenGLSpikeEnabled()
 {
-	const char *value = getenv("NS_OPENGL_SPIKE");
-	return value && strcmp(value, "1") == 0;
+	static const bool enabled = [] {
+		const char *value = getenv("NS_OPENGL_SPIKE");
+		return value && strcmp(value, "1") == 0;
+	}();
+	return enabled;
 }
 
 uint32 NativeOpcode(int selector)
