@@ -6,6 +6,7 @@
 #include "opengl_spike.h"
 #include "guest_xlate.h"
 #include "cpu_emulation.h"
+#include "thunks.h"
 #include "quickdraw_target.h"
 #include "opengl/gl_context.h"
 #include "rave/rave_gpu.h"
@@ -21,11 +22,22 @@ namespace {
 
 constexpr uint32_t kFormat = 1;
 constexpr uint32_t kContext = 2;
+constexpr uint32_t kRenderer = 3;
+constexpr uint32_t kRendererMemory = 32u << 20;
 constexpr uint32_t kMaxSize = 1024;
 constexpr uint32_t kMaxVertices = 1024;
 constexpr size_t kMaxProcesses = 8;
-constexpr uint32_t kRGBA = 4;
-constexpr uint32_t kDoubleBuffer = 5;
+enum {
+	kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
+	kAlphaSize = 11, kDepthSize = 12, kStencilSize = 13, kNoRecovery = 72,
+	kAccelerated = 73, kVideoMemory = 120, kSwapInterval = 222,
+	kBadAttribute = 10000, kBadProperty = 10001, kBadPixelFormat = 10002,
+	kBadRenderer = 10003, kBadContext = 10004, kBadDevice = 10006,
+	kBadPointer = 10014,
+	kVendor = 0x1f00, kExtensions = 0x1f03,
+};
+
+uint32_t guest_strings[4] = {};
 constexpr uint32_t kTriangles = 4;
 constexpr uint32_t kColorBuffer = 0x4000;
 constexpr uint32_t kMaxTextureSize = 0x0d33;
@@ -42,6 +54,9 @@ struct Offscreen {
 
 struct Process {
 	bool format = false;
+	bool renderer = false;
+	uint32_t agl_error = 0;
+	gl::Format pixel_format;
 	bool current = false;
 	bool drawing = false;
 	uint32_t vertex_count = 0;
@@ -80,35 +95,126 @@ bool read_be32(const OpenGLSpikeCall &call, uint32_t ea, uint32_t &value)
 	return true;
 }
 
-bool choose_format(const OpenGLSpikeCall &call)
+void write_be32(uint8_t *dst, uint32_t value)
 {
-	if (call.gpr[0] || call.gpr[1] || !call.gpr[2] || call.gpr[2] > UINT32_MAX - 12)
-		return false;
-	bool rgba = false;
-	for (unsigned i = 0; i < 4; ++i) {
-		uint32_t attr;
-		if (!read_be32(call, call.gpr[2] + i * 4, attr))
-			return false;
-		if (attr == 0)
-			return rgba;
-		if (attr == kRGBA)
-			rgba = true;
-		else if (attr != kDoubleBuffer)
-			return false;
-	}
-	return false;
+	dst[0] = static_cast<uint8_t>(value >> 24);
+	dst[1] = static_cast<uint8_t>(value >> 16);
+	dst[2] = static_cast<uint8_t>(value >> 8);
+	dst[3] = static_cast<uint8_t>(value);
 }
 
-bool write_query(const OpenGLSpikeCall &call)
+uint8_t *word_output(const OpenGLSpikeCall &call, uint32_t ea)
 {
-	if (call.gpr[0] != kMaxTextureSize || !call.gpr[1] || (call.gpr[1] & 3))
+	return ea && !(ea & 3) ? translate(call, ea, 4, true) : nullptr;
+}
+
+bool put_word(const OpenGLSpikeCall &call, uint32_t ea, uint32_t value)
+{
+	uint8_t *host = word_output(call, ea);
+	if (!host)
 		return false;
-	uint8_t *dst = translate(call, call.gpr[1], 4, true);
-	if (!dst)
-		return false;
-	const uint8_t value[] = {0, 0, 8, 0};
-	memcpy(dst, value, sizeof(value));
+	write_be32(host, value);
 	return true;
+}
+
+uint32_t report_agl_error(Process &process, uint32_t error)
+{
+	process.agl_error = error;
+	return 0;
+}
+
+bool device_list(const OpenGLSpikeCall &call)
+{
+	if (!call.gpr[0] && call.gpr[1] == 0)
+		return true;
+	uint32_t device;
+	return call.gpr[1] == 1 && read_be32(call, call.gpr[0], device) && device;
+}
+
+uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
+{
+	if (!device_list(call))
+		return report_agl_error(process, kBadDevice);
+	// A single direct-color GPU target. An attribute vector ends at NONE.
+	// An optional stencil request is accepted and reported as zero bits.
+	if (!call.gpr[2] || call.gpr[2] > UINT32_MAX - 128)
+		return report_agl_error(process, kBadPointer);
+	gl::Format format;
+	bool rgba = false;
+	for (unsigned i = 0; i < 32; ++i) {
+		uint32_t attr, value;
+		if (!read_be32(call, call.gpr[2] + i * 4, attr))
+			return report_agl_error(process, kBadPointer);
+		switch (attr) {
+		case 0:
+			if (!rgba)
+				return report_agl_error(process, kBadAttribute);
+			process.pixel_format = format;
+			process.format = true;
+			return kFormat;
+		case kRGBA:
+			rgba = true;
+			break;
+		case kDoubleBuffer:
+			format.double_buffer = true;
+			break;
+		case kNoRecovery:
+		case kAccelerated:
+			break;
+		case kRedSize: case kGreenSize: case kBlueSize:
+		case kAlphaSize: case kDepthSize: case kStencilSize:
+			if (++i == 32 || !read_be32(call, call.gpr[2] + i * 4, value))
+				return report_agl_error(process, kBadPointer);
+			if (attr == kDepthSize) {
+				if (value > 24)
+					return report_agl_error(process, kBadAttribute);
+				format.depth = value == 0 ? 0 : value <= 16 ? 16 : 24;
+			} else if (value > 8) {
+				return report_agl_error(process, kBadAttribute);
+			} else if (attr == kAlphaSize) {
+				format.alpha = value == 0 ? 0 : 8;
+			}
+			break;
+		default:
+			return report_agl_error(process, kBadAttribute);
+		}
+	}
+	return report_agl_error(process, kBadAttribute);
+}
+
+uint32_t describe_format(const OpenGLSpikeCall &call, Process &process)
+{
+	if (!process.format || call.gpr[0] != kFormat)
+		return report_agl_error(process, kBadPixelFormat);
+	uint32_t value;
+	switch (call.gpr[1]) {
+	case kRedSize: case kGreenSize: case kBlueSize:
+		value = 8;
+		break;
+	case kAlphaSize:
+		value = process.pixel_format.alpha;
+		break;
+	case kDepthSize:
+		value = process.pixel_format.depth;
+		break;
+	case kStencilSize:
+		value = process.pixel_format.stencil;
+		break;
+	case kDoubleBuffer:
+		value = process.pixel_format.double_buffer;
+		break;
+	default:
+		return report_agl_error(process, kBadAttribute);
+	}
+	return put_word(call, call.gpr[2], value) ? 1 : report_agl_error(process, kBadPointer);
+}
+
+bool write_query(const OpenGLSpikeCall &call, const Process &process)
+{
+	// The init-only ABI probe still uses the original sentinel. An active
+	// context advertises the 1024px texture limit enforced by the renderer.
+	return call.gpr[0] == kMaxTextureSize &&
+	       put_word(call, call.gpr[1], process.context ? 1024 : 2048);
 }
 
 bool set_target(const OpenGLSpikeCall &call, Process &process)
@@ -335,14 +441,52 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 		fprintf(stderr, "[OPENGL-SPIKE] selector=%u msr=%08x query-write=0\n", call.selector, call.msr);
 		return 0;
 	case gl::F_glGetIntegerv: {
-		const bool copied = write_query(call);
+		const bool copied = write_query(call, process);
 		fprintf(stderr, "[OPENGL-SPIKE] selector=%u msr=%08x query-write=%u\n",
 		        call.selector, call.msr, unsigned(copied));
 		return copied ? 0 : UINT32_MAX;
 	}
+	case gl::F_glGetString:
+		return process.current && call.gpr[0] >= kVendor && call.gpr[0] <= kExtensions
+		    ? guest_strings[call.gpr[0] - kVendor] : 0;
+	case gl::F_aglGetVersion: {
+		uint8_t *major = word_output(call, call.gpr[0]);
+		uint8_t *minor = word_output(call, call.gpr[1]);
+		if (!major || !minor)
+			return report_agl_error(process, kBadPointer);
+		write_be32(major, 1);
+		write_be32(minor, 1);
+		return 0;
+	}
+	case gl::F_aglGetError: {
+		const uint32_t error = process.agl_error;
+		process.agl_error = 0;
+		return error;
+	}
+	case gl::F_aglQueryRendererInfo:
+		if (!device_list(call))
+			return report_agl_error(process, kBadDevice);
+		process.renderer = rave_gpu::Available();
+		return process.renderer ? kRenderer : 0;
+	case gl::F_aglDescribeRenderer: {
+		if (!process.renderer || call.gpr[0] != kRenderer)
+			return report_agl_error(process, kBadRenderer);
+		uint32_t value;
+		switch (call.gpr[1]) {
+		case kAccelerated: value = 1; break;
+		case kVideoMemory: value = kRendererMemory; break;
+		default: return report_agl_error(process, kBadProperty);
+		}
+		return put_word(call, call.gpr[2], value) ? 1 : report_agl_error(process, kBadPointer);
+	}
+	case gl::F_aglDestroyRendererInfo:
+		if (call.gpr[0] == kRenderer)
+			process.renderer = false;
+		return 0;
 	case gl::F_aglChoosePixelFormat:
-		process.format = choose_format(call);
-		return process.format ? kFormat : 0;
+		return choose_format(call, process);
+	case gl::F_aglDescribePixelFormat:
+		return describe_format(call, process);
 	case gl::F_aglDestroyPixelFormat:
 		if (call.gpr[0] == kFormat)
 			process.format = false;
@@ -351,15 +495,30 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 		if (!process.format || call.gpr[0] != kFormat || call.gpr[1] || process.context)
 			return 0;
 		process.shared = gl::SharedNew();
-		process.context = gl::ContextNew(process.shared, {});
+		process.context = gl::ContextNew(process.shared, process.pixel_format);
 		return kContext;
 	case gl::F_aglDestroyContext: {
 		if (!process.context || call.gpr[0] != kContext)
 			return 0;
-		const bool format = process.format;
-		destroy_context(process);
-		process.format = format;
+		gl::ContextDelete(process.context);
+		gl::SharedDelete(process.shared);
+		process.context = nullptr;
+		process.shared = nullptr;
+		process.current = false;
+		process.drawing = false;
+		process.window_port = 0;
+		process.target = {};
 		return 1;
+	}
+	case gl::F_aglSetInteger: {
+		uint32_t value;
+		if (!process.context || call.gpr[0] != kContext)
+			return report_agl_error(process, kBadContext);
+		if (call.gpr[1] != kSwapInterval)
+			return report_agl_error(process, kBadProperty);
+		if (!read_be32(call, call.gpr[2], value))
+			return report_agl_error(process, kBadPointer);
+		return value == 0 ? 1 : report_agl_error(process, kBadProperty);
 	}
 	case gl::F_aglSetCurrentContext:
 		if (call.gpr[0] && (call.gpr[0] != kContext || !process.context))
@@ -388,4 +547,14 @@ void OpenGLSpikeReset()
 	for (auto &entry : processes)
 		destroy_context(entry.second);
 	processes.clear();
+}
+
+void OpenGLSpikeInitialize()
+{
+	const std::array<const char *, 4> text = {"SheepStation", "SheepRazor SDL GPU", "1.1", ""};
+	for (size_t i = 0; i < text.size(); ++i) {
+		const size_t size = strlen(text[i]) + 1;
+		guest_strings[i] = SheepMem::Reserve(size);
+		Host2Mac_memcpy(guest_strings[i], text[i], size);
+	}
 }

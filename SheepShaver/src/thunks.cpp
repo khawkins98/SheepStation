@@ -20,6 +20,7 @@
 
 #include "sysdeps.h"
 #include "thunks.h"
+#include "opengl_spike.h"
 #include "emul_op.h"
 #include "cpu_emulation.h"
 #include "xlowmem.h"
@@ -312,6 +313,8 @@ bool ThunksInit(void)
 		native_op[i].tvect = base;
 		native_op[i].func  = base + 8;
 	}
+	if (OpenGLSpikeEnabled())
+		OpenGLSpikeInitialize();
 #if POWERPC_GET_RESOURCE_THUNKS
 	generate_powerpc_thunks();
 	native_op[NATIVE_GET_RESOURCE].func = get_resource_func;

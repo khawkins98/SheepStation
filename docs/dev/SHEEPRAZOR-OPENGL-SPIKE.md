@@ -97,6 +97,23 @@ diagnostic switch also disables the vector lazy gate by default. It is not a
 default setting for the spike. The default VM-off FP handoff still needs a separate
 witness.
 
+### Quake III renderer discovery
+
+A local SheepRazor 0.2.2 reference run with OpenGL logging enabled captured the demo's
+actual renderer negotiation. It used AGL 1.1, a single accelerated renderer, a
+double-buffered RGB context with a 16-bit depth request, synchronous swap interval
+zero, and standard OpenGL strings. The recorded workload mixed immediate-mode
+vertices with client arrays, including `glArrayElement`. Matrix loads and 2D
+texture uploads crossed the guest/host boundary. This was an API trace with logging
+overhead, so it supplies no performance comparison.
+
+The SheepStation drawable probe replayed the same version, device and pixel format
+queries with guest Virtual Memory on. It received AGL 1.1, the GPU flag, a 32 MiB
+compatibility budget, 16-bit depth, zero stencil bits, and guest-readable renderer
+strings. The direct and covered-window pixel checks still passed on the same boot.
+This exercises the initial handshake. Quake itself still needs an installed guest
+library and the remaining client-array and texture calls.
+
 ### Renderer provenance
 
 This local experimental branch uses a Tier 3 port from SheepRazor v0.2.2,

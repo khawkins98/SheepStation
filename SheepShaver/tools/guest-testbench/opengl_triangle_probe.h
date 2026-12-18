@@ -21,6 +21,55 @@ static WindowPtr clipped_triangle_window(const Rect *placement, Rect *left_only,
     return window;
 }
 
+static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice device,
+                              AGLPixelFormat format, AGLContext context)
+{
+    typedef void (*Version)(GLint *, GLint *);
+    typedef AGLRendererInfo (*QueryRenderer)(const AGLDevice *, GLint);
+    typedef GLboolean (*DescribeRenderer)(AGLRendererInfo, GLenum, GLint *);
+    typedef void (*DestroyRenderer)(AGLRendererInfo);
+    typedef GLboolean (*DescribeFormat)(AGLPixelFormat, GLenum, GLint *);
+    typedef GLboolean (*SetInteger)(AGLContext, GLenum, const GLint *);
+    Version version = NULL;
+    QueryRenderer query = NULL;
+    DescribeRenderer describe = NULL;
+    DestroyRenderer destroy = NULL;
+    SetInteger set = NULL;
+    DescribeFormat describe_format = NULL;
+    FnGlGetString get_string = NULL;
+#define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
+    if (!GL_PROBE_BIND(aglGetVersion, version) || !GL_PROBE_BIND(aglQueryRendererInfo, query) ||
+        !GL_PROBE_BIND(aglDescribeRenderer, describe) || !GL_PROBE_BIND(aglDestroyRendererInfo, destroy) ||
+        !GL_PROBE_BIND(aglDescribePixelFormat, describe_format) || !GL_PROBE_BIND(aglSetInteger, set) ||
+        !GL_PROBE_BIND(glGetString, get_string)) {
+        tb_log_line(journal, "triangle-metadata=bind-fail");
+        return false;
+    }
+#undef GL_PROBE_BIND
+    GLint major = 0, minor = 0, accelerated = 0, memory = 0, depth = -1, stencil = -1;
+    const GLint interval = 0;
+    AGLRendererInfo renderer = query(&device, 1);
+    version(&major, &minor);
+    Boolean reported = renderer && describe(renderer, AGL_ACCELERATED, &accelerated) &&
+                       describe(renderer, 120, &memory) &&
+                       describe_format(format, AGL_DEPTH_SIZE, &depth) &&
+                       describe_format(format, 13, &stencil) && set(context, 222, &interval);
+    if (renderer)
+        destroy(renderer);
+    const GLubyte *vendor = get_string(GL_VENDOR);
+    const GLubyte *driver = get_string(GL_RENDERER);
+    const GLubyte *gl_version = get_string(GL_VERSION);
+    const GLubyte *extensions = get_string(0x1f03);
+    const Boolean strings_ok = vendor && strcmp((const char *)vendor, "SheepStation") == 0 &&
+                               driver && *driver && gl_version && strcmp((const char *)gl_version, "1.1") == 0 &&
+                               extensions && !*extensions;
+    reported = reported && major == 1 && minor == 1 && accelerated == 1 && memory == 32 * 1024 * 1024 &&
+               depth == 16 && stencil == 0 && strings_ok;
+    tb_log_line(journal, "triangle-metadata=%s agl=%d.%d gpu=%d memory=%ld depth=%d stencil=%d strings=%d",
+                reported ? "pass" : "fail", major, minor, accelerated, (long)memory, depth, stencil, strings_ok);
+    return reported;
+}
+
 static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean direct)
 {
     FnAglChoosePixelFormat choose = NULL;
@@ -56,12 +105,15 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     const Rect pixels = {0, 0, size, size};
     const Rect placement = {100, 100, 100 + size, 100 + size};
     Rect left_only = {0, 0, size, size / 2};
-    const GLint attrs[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE};
+    const GLint attrs[] = {AGL_RGBA, AGL_DOUBLEBUFFER, 72, AGL_ACCELERATED, AGL_RED_SIZE, 5,
+                           AGL_GREEN_SIZE, 5, AGL_BLUE_SIZE, 5, AGL_ALPHA_SIZE, 0,
+                           13, 8, AGL_DEPTH_SIZE, 16, AGL_NONE};
+    AGLDevice device = GetMainDevice();
     GWorldPtr world = NULL;
     PixMapHandle source = NULL;
     WindowPtr window = NULL;
     WindowPtr cover = NULL;
-    AGLPixelFormat format = choose(NULL, 0, attrs);
+    AGLPixelFormat format = choose(&device, 1, attrs);
     AGLContext context = NULL;
     Boolean locked = false;
     Boolean result = false;
@@ -71,6 +123,8 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
         tb_log_line(journal, "triangle-context=fail");
         goto done;
     }
+    if (!probe_metadata(connection, journal, device, format, context))
+        goto done;
     if (direct) {
         window = clipped_triangle_window(&placement, &left_only, &pixels);
         if (!window || !set_drawable(context, (CGrafPtr)window)) {

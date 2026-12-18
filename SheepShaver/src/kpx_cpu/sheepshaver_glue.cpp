@@ -25676,9 +25676,10 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 			break;
 		}
 		const OpenGLSpikeCall call{
-			gpr(12), gpr(2), ns_guest_msr_ppc(),
-			{gpr(3), gpr(4), gpr(5), gpr(6), gpr(7)},
-			{fpr(1), fpr(2), fpr(3), fpr(4)},
+			gpr(12), gpr(2), ns_guest_msr_ppc(), gpr(1),
+			{gpr(3), gpr(4), gpr(5), gpr(6), gpr(7), gpr(8), gpr(9), gpr(10)},
+			{fpr(1), fpr(2), fpr(3), fpr(4), fpr(5), fpr(6), fpr(7),
+			 fpr(8), fpr(9), fpr(10), fpr(11), fpr(12), fpr(13)},
 		};
 		gpr(3) = OpenGLSpikeDispatch(call);
 		break;
