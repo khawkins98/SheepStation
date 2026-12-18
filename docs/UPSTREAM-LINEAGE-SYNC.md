@@ -406,6 +406,18 @@ For example, TEST0001 and TEST0002 shared data CRC32 `2fc61453` but the resource
 changed from `a2e20803` to `bdaf6734`. The driver assumes an English Finder desktop and a
 trusted sample. A Work Disk round trip and release app integration remain open.
 
+The existing Retro68 [LaunchAPPL](https://github.com/autc04/Retro68/tree/195f854709fe44307f64953c79a9d30bebcdc0ac/LaunchAPPL)
+server already supports quick rebuilds over a shared folder on a development Mac.
+We tested two isolated copies of installed Mac OS 9.2.2 with ROM v02.28, 256 MiB,
+guest-controlled VM and networking off on the same source tree as `62dd1b5c`.
+In the first boot, two PowerPC probes returned their own unique tokens. In the second,
+replacing only the resources changed the running app’s marker from EXIST001 to EXIST002.
+The 48,351-byte data fork kept CRC32 `2fc61453`. The two 461-byte resource forks
+returned `65d70189` and `7a9a6ebe`. After each shutdown, both fork hashes (SHA-256)
+matched the final build on that disk. Reuse this workflow for development.
+The [Guest Tools build](../SheepStation/DEVELOPMENT.md#add-a-guest-tools-component)
+has separate [packaging targets](../SheepShaver/mk/host-tools.mk).
+
 **Measure pointer timing inside the guest.** [Pit’s Illustrator 8 experiment](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
 and [AppleBridge](https://github.com/LoetLuemmel/AppleBridge/tree/f3d0840c59e5186d6d51b5ecd2a03ac7bd3f9985)
 suggested testing short holds. The app subtracted mouse-down from mouse-up event ticks.
@@ -575,17 +587,14 @@ It did not exercise a live Japanese Finder or demonstrate data loss.
 - **Build and run.** The path `cebix → zydeco → mathieutozer` exposed
   [two commits beyond ios](https://github.com/mathieutozer/macemu/compare/3fed161f08...4642f2f51f)
   on `chicago-shared-screen`. [Code Beige](https://github.com/mathieutozer/codebeige/blob/8b138276e2a14fe9ac8a7d652f5912532729da0e/Package/BeigeKit/Sources/BeigeKit/DeviceManager/EmulatorProcess.swift)
-  can start a hidden BasiliskII instance with a shared screen. For PowerPC, first use our
-  [existing console](../SheepShaver/e2e/sse2e/console_frame.py) to verify a new launch marker
-  and a clean return to Finder. [Granny Smith draft #511](https://github.com/pappadf/granny-smith/pull/511)
-  also highlights resource-only files. SheepStation’s [Exchange Disk import](../SheepStation/src-tauri/src/vm.rs)
-  counts both forks for capacity but the explicit read-back hash covers ordinary file data.
-  Test a file with empty data and a same-length resource replacement. Check both forks and
-  FinderInfo independently. Two synthetic macOS files with empty data and eight-byte
-  resources (`CODE1234` and `CODE5678`) had identical ordinary SHA-256 values but distinct
-  resource hashes. This demonstrates a verification gap. No failed import was observed.
-  [Work Disk tests](../SheepStation/src-tauri/src/volumes.rs) already compare the returned
-  resource bytes for a file with nonempty data. Guest relaunch remains a separate test.
+  can start a hidden BasiliskII instance with a shared screen. For PowerPC the existing
+  LaunchAPPL server handled repeated builds in a running guest, as measured above.
+- **Exchange Disk.** pappadf’s [resource-only file report](https://github.com/pappadf/granny-smith/issues/416)
+  and [draft #511](https://github.com/pappadf/granny-smith/pull/511) suggested a test.
+  At `62dd1b5c`, [import](../SheepStation/src-tauri/src/vm.rs) counted both forks for capacity
+  but hashed only ordinary data on read-back. Two empty data forks with eight-byte resources
+  (`CODE1234` and `CODE5678`) had identical ordinary SHA-256 values and distinct resource hashes.
+  No production corruption was observed.
 - **Printing.** [Granny Smith draft #387](https://github.com/pappadf/granny-smith/blob/b1881486dd/docs/internals/core/network/appletalk_router.md)
   separates host service visibility from routing. Borrow the test idea alongside #6 above.
   Require the guest to keep IP connectivity. A second isolated peer should neither discover
@@ -603,6 +612,16 @@ It did not exercise a live Japanese Finder or demonstrate data loss.
   [UniNorth](../SheepShaver/src/machine/dev_pci_config.cpp) rejects those accesses. Compare
   against the matching QEMU machine and verify writes leave both neighboring words intact.
 
+**Follow-up fixes**
+
+- [#142](https://github.com/khawkins98/SheepStation/pull/142) keeps explicitly selected
+  MacJapanese names distinct during lookup and avoids splitting characters in shortened
+  names on macOS. The host fixtures cover both lookup orders and the 31-byte boundary.
+- [#143](https://github.com/khawkins98/SheepStation/pull/143) verifies both forks and Finder
+  type and creator before publishing a managed Exchange Disk import. On a synthetic disk,
+  the old check accepted a one-byte resource change. The new check rejected it and preserved
+  the previous disk. An intact resource-only file survived import and export.
+
 ### Future investigations
 
 These are proposed experiments in priority order. The [RC2 results](#rc2-feature-scan-2026-12-18)
@@ -610,13 +629,12 @@ describe what already worked. Keep third-party implementations as behavioral ref
 
 | Priority | Investigation and evidence | Next experiment and pass condition |
 |---|---|---|
-| High | **Localized filenames.** The [host fixture](#branch-and-pull-request-audit-2026-12-18) reproduced a split character and a wrong sibling lookup before directory enumeration. | With a Japanese guest, list, rename and reopen both boundary names and the two colliding siblings. Require valid distinct names within 31 bytes and unchanged contents. Repeat with MacRoman controls. |
-| High | **Exchange Disk verification.** The current read-back compares ordinary bytes. | Change one resource byte without altering either fork length. Require verification to reject the staged copy and preserve the previous disk. |
-| High | **Developer mode.** [classic-sdk](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md) inspired the two-fork check. Four shared-folder launches passed. | Deploy two builds to the same Work Disk path through the app. Wait for the volume, launch each from Finder and verify both fork checksums and the new resource marker after replacement. |
 | High | **Virtual LaserWriter.** [Granny Smith](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md) separates discovery from delivery. Two private VDE jobs printed. | On default NAT, check whether a local endpoint sees the Chooser query. Require one printer entry. With conversion isolated, cancel one job and retry another. Expect no cancelled output and one complete PDF. Check isolation with a second peer. |
 | Medium | **Sound input.** [Interrupt-only recording](#branch-and-pull-request-audit-2026-12-18) goes beyond the existing synchronous probe. | Compare both modes with the same synthetic source. Count callbacks during recording and after closing. |
 | Medium | **Game compatibility.** [PocketShaver](https://github.com/carbjo/PocketShaver) exposes xBR and CD speed controls. | Compare Sharp and xBR on the same sprite edges and small text. Separately, reproduce a disc stall at default speed before testing ATAPI pacing. Require repeatable improvement with unchanged read data. |
 | Medium | **ATI fidelity.** [DingusPPC](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8) offers fill operations to study. | Select a fill observed in a SheepStation guest trace. Replay a synthetic clipped rectangle at the same pitch and depth. Compare pixels against a software reference and verify untouched borders. |
+| Lower | **Localized filenames.** The [host fixture](#branch-and-pull-request-audit-2026-12-18) reproduced a split character and a wrong sibling lookup before directory enumeration. | With a Japanese guest, list, rename and reopen both boundary names and the two colliding siblings. Require valid distinct names within 31 bytes and unchanged contents. Repeat with MacRoman controls. |
+| Lower | **Work Disk build identity.** The existing shared-folder workflow passed. | Deploy two builds to the same Work Disk path through the app. Launch each from Finder and verify both fork checksums and the new resource marker after replacement. |
 | Lower | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. A temporary [Mach timer fixture](../SheepShaver/tools/test_mach_timer.py) at `62dd1b5c` passed 20 paced-clock cycles. | Retain as a regression case. Postpone 5 ms to 30 ms, reset at 6 ms and clear simulated guest memory. Arm a new 50 ms timer. Manual interrupt delivery produced zero stale callbacks and one fresh callback per cycle. |
 | Lower | **Boot architecture.** [BeigeBox](https://github.com/AgentiLoop/BeigeBox/tree/9689fe3d10f32f685614451837fbaad376f17b44) and [SheepRazor #7](https://github.com/ibraud/SheepRazor/pull/7) report different guest and kernel paths. | Compare startup milestones only for matched OS and ROM pairs. Record kernel path, Finder interaction and clean shutdown. Mark unmatched cases incomparable. |
 
