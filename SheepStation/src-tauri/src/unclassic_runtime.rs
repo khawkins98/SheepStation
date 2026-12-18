@@ -241,6 +241,26 @@ pub fn resolved_runtime_dir() -> Option<PathBuf> {
     managed_runtime_valid_in(&root).then_some(root)
 }
 
+// The local stamp is display metadata. Never trust a URL from a writable
+// kit, or let a damaged stamp consume unbounded memory on a settings refresh.
+fn installed_version(root: &Path) -> Option<String> {
+    use std::io::Read;
+    let path = root.join("stamp.json");
+    if !check_regular_no_symlink(&path, false) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(16385).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 16384 {
+        return None;
+    }
+    let version = serde_json::from_slice::<RuntimeStamp>(&bytes).ok()?.version;
+    let valid = version.split('.').count() == 3 && version.split('.').all(|field| {
+        !field.is_empty() && field.len() <= 10 && field.bytes().all(|b| b.is_ascii_digit())
+    });
+    valid.then_some(version)
+}
+
 pub fn runtime_status_with(
     managed_root: Option<&Path>,
     manifest: Option<&RuntimeManifest>,
@@ -251,24 +271,26 @@ pub fn runtime_status_with(
         .and_then(|m| current_runtime_target_key().and_then(|k| m.targets.get(k)));
     let installer_available = managed_root.is_some()
         && target.is_some_and(|t| target_is_pinned(t, false));
+    let version = if managed_installed {
+        managed_root.and_then(installed_version).unwrap_or_default()
+    } else {
+        manifest.map(|m| m.version.clone()).unwrap_or_default()
+    };
+    let source_url = if managed_installed && !version.is_empty() {
+        format!("https://github.com/khawkins98/SheepStation/releases/tag/unclassic-runtime-{version}")
+    } else if managed_installed {
+        String::new()
+    } else {
+        manifest.map(|m| m.source_url.clone()).unwrap_or_default()
+    };
     RuntimeStatus {
         available: managed_installed,
         managed_installed,
         installer_available,
-        version: if managed_installed {
-            managed_root
-                .map(|root| root.join("stamp.json"))
-                .filter(|path| check_regular_no_symlink(path, false))
-                .and_then(|path| std::fs::read(path).ok())
-                .and_then(|data| serde_json::from_slice::<RuntimeStamp>(&data).ok())
-                .map(|stamp| stamp.version)
-                .unwrap_or_default()
-        } else {
-            manifest.map(|m| m.version.clone()).unwrap_or_default()
-        },
+        version,
         license: manifest.map(|m| m.license.clone()).unwrap_or_default(),
         license_url: manifest.map(|m| m.license_url.clone()).unwrap_or_default(),
-        source_url: manifest.map(|m| m.source_url.clone()).unwrap_or_default(),
+        source_url,
         installer_bytes: target.map(|t| t.bytes).unwrap_or(0),
         path: managed_root.map(|p| p.display().to_string()),
         backend_krun_available,
@@ -441,6 +463,7 @@ pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>
     manifest: &RuntimeManifest,
     install_root: &Path,
     allow_loopback_http: bool,
+    has_active_unclassic_mac: impl FnOnce() -> bool,
     mut on_progress: F,
 ) -> Result<(), String> {
     let _guard = runtime_install_lock()
@@ -679,6 +702,11 @@ pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>
     std::fs::write(extracted_dir.join("stamp.json"), stamp_json)
         .map_err(|e| format!("Could not write UnClassic runtime metadata: {e}"))?;
 
+    // The Mac may have started while this request waited for another
+    // installer or downloaded the archive. Keep the current drive in place.
+    if has_active_unclassic_mac() {
+        return Err("Shut down all running UnClassic Macs before replacing the runtime.".into());
+    }
     activate_runtime(&extracted_dir, install_root)
 }
 
@@ -736,12 +764,13 @@ fn activate_runtime(extracted: &Path, root: &Path) -> Result<(), String> {
 }
 
 pub fn install_unclassic_runtime_with_reporter<F: FnMut(RuntimeInstallProgress)>(
+    has_active_unclassic_mac: impl FnOnce() -> bool,
     on_progress: F,
 ) -> Result<(), String> {
     let manifest = load_bundled_runtime_manifest()?;
     let install_root = managed_runtime_dir()
         .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
-    install_unclassic_runtime_with_progress(&manifest, &install_root, false, on_progress)
+    install_unclassic_runtime_with_progress(&manifest, &install_root, false, has_active_unclassic_mac, on_progress)
 }
 
 pub fn remove_unclassic_runtime_in_checked<F: FnOnce() -> bool>(
@@ -908,7 +937,7 @@ pub(crate) mod tests {
         let addr = listener.local_addr().unwrap();
         let payload = tgz_bytes.clone();
         let srv = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 if let Ok((mut conn, _)) = listener.accept() {
                     let mut req = [0u8; 512];
                     let _ = conn.read(&mut req);
@@ -934,14 +963,14 @@ pub(crate) mod tests {
         );
         // 1. Wrong SHA-256 must fail closed and leave install_root absent.
         assert!(
-            install_unclassic_runtime_with_progress(&manifest, &install_root, true, |_| {}).is_err()
+            install_unclassic_runtime_with_progress(&manifest, &install_root, true, || false, |_| {}).is_err()
         );
         assert!(!managed_runtime_valid_in(&install_root));
 
         // 2. Correct SHA-256 installs cleanly with progress events, stamp.json, and GPL notice.
         manifest.targets.get_mut("aarch64-macos").unwrap().sha256 = good_sha;
         let mut seen = Vec::new();
-        install_unclassic_runtime_with_progress(&manifest, &install_root, true, |p| seen.push(p))
+        install_unclassic_runtime_with_progress(&manifest, &install_root, true, || false, |p| seen.push(p))
             .unwrap();
         let phases: Vec<&str> = seen.iter().map(|p| p.phase.as_str()).collect();
         assert!(phases.contains(&"downloading"));
@@ -954,7 +983,26 @@ pub(crate) mod tests {
         assert!(st_info.managed_installed);
         let mut newer = manifest.clone();
         newer.version = "future".into();
-        assert_eq!(runtime_status_with(Some(&install_root), Some(&newer)).version, manifest.version);
+        newer.source_url = "https://example.com/future".into();
+        let older = runtime_status_with(Some(&install_root), Some(&newer));
+        assert_eq!(older.version, manifest.version);
+        assert_eq!(older.source_url, manifest.source_url);
+
+        let marker = install_root.join("existing-home");
+        std::fs::write(&marker, b"saved").unwrap();
+        let downloading = std::cell::Cell::new(false);
+        let err = install_unclassic_runtime_with_progress(
+            &manifest, &install_root, true, || downloading.get(),
+            |p| downloading.set(p.downloaded_bytes > 0),
+        ).unwrap_err();
+        assert!(err.contains("Shut down"), "{err}");
+        assert_eq!(std::fs::read(marker).unwrap(), b"saved");
+        let stamp = install_root.join("stamp.json");
+        let mut data = std::fs::read(&stamp).unwrap();
+        data.resize(16385, b' ');
+        std::fs::write(stamp, data).unwrap();
+        let unknown = runtime_status_with(Some(&install_root), Some(&manifest));
+        assert!(unknown.version.is_empty() && unknown.source_url.is_empty());
         assert_eq!(st_info.path.as_deref(), Some(install_root.to_string_lossy().as_ref()));
         assert!(!st_info.backend_krun_available);
 
