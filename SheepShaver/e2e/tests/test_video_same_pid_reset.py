@@ -368,6 +368,50 @@ int main() {{
 
 
 @pytest.mark.host_integration
+def test_sdl3_integer_scale_fits_both_axes_and_recovers(tmp_path):
+    """Integer presentation clips below 1x. Reevaluate the preference on every resize."""
+    cxx = shutil.which("c++")
+    if not cxx:
+        pytest.skip("no host C++ compiler available")
+    presentation = _extract_fn(VIDEO_SDL3.read_text(), "static bool apply_logical_presentation(")
+    src = tmp_path / "presentation.cpp"
+    src.write_text("""
+#include <cassert>
+#include <cstdio>
+static int sdl_renderer, w, h, mode;
+static bool integer = true, available = true;
+enum { SDL_LOGICAL_PRESENTATION_INTEGER_SCALE, SDL_LOGICAL_PRESENTATION_LETTERBOX };
+static bool PrefsFindBool(const char *) { return integer; }
+static bool SDL_GetRenderOutputSize(int, int *x, int *y) {
+    *x = w; *y = h; return available;
+}
+static bool SDL_SetRenderLogicalPresentation(int, int, int, int m) { mode = m; return true; }
+static const char *SDL_GetError() { return ""; }
+""" + presentation + """
+static void resize(int width, int height, int expected) {
+    w = width; h = height;
+    assert(apply_logical_presentation(1152, 900));
+    assert(mode == expected);
+}
+int main() {
+    resize(1152, 900, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+    resize(1151, 900, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    resize(1152, 899, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    resize(640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    resize(2304, 1800, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+    available = false;
+    resize(2304, 1800, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    available = true;
+    integer = false;
+    resize(2304, 1800, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+}
+""")
+    exe = tmp_path / "presentation"
+    subprocess.run([cxx, str(src), "-o", str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=10)
+
+
+@pytest.mark.host_integration
 def test_compiled_sdl3_platform_restart_restores_followed_surface_geometry(tmp_path):
     """Compile and execute verbatim SDL3 VideoPlatformPause/Reset/ResumeForRestart(), verifying 640x480 -> 800x600 restoration."""
     cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
