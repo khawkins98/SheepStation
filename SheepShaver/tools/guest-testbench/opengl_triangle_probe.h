@@ -5,7 +5,23 @@
 
 typedef GLboolean (*SetOffScreen)(AGLContext, GLsizei, GLsizei, GLsizei, void *);
 
-static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
+static WindowPtr clipped_triangle_window(const Rect *placement, Rect *left_only,
+                                         const Rect *pixels)
+{
+    WindowPtr window = NewCWindow(NULL, placement, "\pOpenGL Triangle", true, 0,
+                                  (WindowPtr)-1L, false, 0);
+    if (!window)
+        return NULL;
+    RGBColor green = {0, 0xffff, 0};
+    SetPort(window);
+    RGBForeColor(&green);
+    PaintRect(pixels);
+    ForeColor(blackColor);
+    ClipRect(left_only);
+    return window;
+}
+
+static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean direct)
 {
     FnAglChoosePixelFormat choose = NULL;
     FnAglCreateContext create = NULL;
@@ -14,6 +30,7 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
     FnAglSetCurrentContext current = NULL;
     FnAglSwapBuffers swap = NULL;
     SetOffScreen set_offscreen = NULL;
+    FnAglSetDrawable set_drawable = NULL;
     FnGlClearColor clear_color = NULL;
     FnGlClear clear = NULL;
     FnGlBegin begin = NULL;
@@ -27,7 +44,7 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
     if (!GL_PROBE_BIND(aglChoosePixelFormat, choose) || !GL_PROBE_BIND(aglCreateContext, create) ||
         !GL_PROBE_BIND(aglDestroyContext, destroy) || !GL_PROBE_BIND(aglDestroyPixelFormat, free_format) ||
         !GL_PROBE_BIND(aglSetCurrentContext, current) || !GL_PROBE_BIND(aglSetOffScreen, set_offscreen) ||
-        !GL_PROBE_BIND(aglSwapBuffers, swap) || !GL_PROBE_BIND(glClearColor, clear_color) ||
+        !GL_PROBE_BIND(aglSetDrawable, set_drawable) || !GL_PROBE_BIND(aglSwapBuffers, swap) || !GL_PROBE_BIND(glClearColor, clear_color) ||
         !GL_PROBE_BIND(glClear, clear) || !GL_PROBE_BIND(glBegin, begin) ||
         !GL_PROBE_BIND(glColor3f, color) || !GL_PROBE_BIND(glVertex2f, vertex) || !GL_PROBE_BIND(glEnd, end)) {
         tb_log_line(journal, "triangle-bind=fail");
@@ -40,7 +57,6 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
     const Rect placement = {100, 100, 100 + size, 100 + size};
     Rect left_only = {0, 0, size, size / 2};
     const GLint attrs[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE};
-    RGBColor green = {0, 0xffff, 0};
     GWorldPtr world = NULL;
     PixMapHandle source = NULL;
     WindowPtr window = NULL;
@@ -54,16 +70,24 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
         tb_log_line(journal, "triangle-context=fail");
         goto done;
     }
-    if (NewGWorld(&world, 32, &pixels, NULL, NULL, 0) != noErr) {
-        tb_log_line(journal, "triangle-gworld=fail");
-        goto done;
-    }
-    source = GetGWorldPixMap(world);
-    locked = LockPixels(source);
-    if (!locked ||
-        !set_offscreen(context, size, size, (*source)->rowBytes & 0x3fff, GetPixBaseAddr(source))) {
-        tb_log_line(journal, "triangle-target=fail");
-        goto done;
+    if (direct) {
+        window = clipped_triangle_window(&placement, &left_only, &pixels);
+        if (!window || !set_drawable(context, (CGrafPtr)window)) {
+            tb_log_line(journal, "triangle-drawable=fail");
+            goto done;
+        }
+    } else {
+        if (NewGWorld(&world, 32, &pixels, NULL, NULL, 0) != noErr) {
+            tb_log_line(journal, "triangle-gworld=fail");
+            goto done;
+        }
+        source = GetGWorldPixMap(world);
+        locked = LockPixels(source);
+        if (!locked ||
+            !set_offscreen(context, size, size, (*source)->rowBytes & 0x3fff, GetPixBaseAddr(source))) {
+            tb_log_line(journal, "triangle-target=fail");
+            goto done;
+        }
     }
 
     clear_color(0.0f, 0.0f, 0.25f, 1.0f);
@@ -75,26 +99,20 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
     vertex(0.0f, 0.8f);
     end();
     swap(context);
-    const unsigned char *image = (const unsigned char *)GetPixBaseAddr(source);
-    const unsigned char *center = image + 76 * ((*source)->rowBytes & 0x3fff) + 48 * 4;
-    tb_log_line(journal, "triangle-offscreen=%02x,%02x,%02x", center[1], center[2], center[3]);
-    if (center[1] < 240 || center[2] > 4 || center[3] > 4)
-        goto done;
-
-    window = NewCWindow(NULL, &placement, "\pOpenGL Triangle", true, 0,
-                        (WindowPtr)-1L, false, 0);
-    if (!window) {
-        tb_log_line(journal, "triangle-window=fail");
-        goto done;
+    if (!direct) {
+        const unsigned char *image = (const unsigned char *)GetPixBaseAddr(source);
+        const unsigned char *center = image + 76 * ((*source)->rowBytes & 0x3fff) + 48 * 4;
+        tb_log_line(journal, "triangle-offscreen=%02x,%02x,%02x", center[1], center[2], center[3]);
+        if (center[1] < 240 || center[2] > 4 || center[3] > 4)
+            goto done;
+        window = clipped_triangle_window(&placement, &left_only, &pixels);
+        if (!window) {
+            tb_log_line(journal, "triangle-window=fail");
+            goto done;
+        }
+        CopyBits((BitMap *)*source, (BitMap *)*(((CGrafPtr)window)->portPixMap),
+                 &pixels, &pixels, srcCopy, NULL);
     }
-
-    SetPort(window);
-    RGBForeColor(&green);
-    PaintRect(&pixels);
-    ForeColor(blackColor);
-    ClipRect(&left_only);
-    CopyBits((BitMap *)*source, (BitMap *)*(((CGrafPtr)window)->portPixMap),
-             &pixels, &pixels, srcCopy, NULL);
 
     RGBColor drawn, clipped, background;
     GetCPixel(48, 76, &drawn);
@@ -116,12 +134,14 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
     }
 
 done:
-    if (window)
-        DisposeWindow(window);
     if (context) {
+        if (direct)
+            set_drawable(context, NULL);
         current(NULL);
         destroy(context);
     }
+    if (window)
+        DisposeWindow(window);
     if (locked)
         UnlockPixels(source);
     if (world)

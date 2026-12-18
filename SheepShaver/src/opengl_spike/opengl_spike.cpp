@@ -5,6 +5,8 @@
 #include "sysdeps.h"
 #include "opengl_spike.h"
 #include "guest_xlate.h"
+#include "cpu_emulation.h"
+#include "quickdraw_target.h"
 #include "opengl/gl_context.h"
 #include "rave/rave_gpu.h"
 
@@ -28,6 +30,12 @@ constexpr uint32_t kTriangles = 4;
 constexpr uint32_t kColorBuffer = 0x4000;
 constexpr uint32_t kMaxTextureSize = 0x0d33;
 
+bool trace_enabled()
+{
+	const char *trace = getenv("NS_OPENGL_SPIKE_TRACE");
+	return trace && strcmp(trace, "1") == 0;
+}
+
 struct Offscreen {
 	uint32_t width = 0, height = 0, pitch = 0, base = 0;
 };
@@ -40,6 +48,7 @@ struct Process {
 	gl::Shared *shared = nullptr;
 	gl::Context *context = nullptr;
 	Offscreen target;
+	uint32_t window_port = 0;
 };
 
 std::map<uint32_t, Process> processes;
@@ -115,6 +124,72 @@ bool set_target(const OpenGLSpikeCall &call, Process &process)
 		return false;
 	}
 	process.target = next;
+	process.window_port = 0;
+	return true;
+}
+
+bool set_drawable(const OpenGLSpikeCall &call, Process &process)
+{
+	if (!process.context || call.gpr[0] != kContext)
+		return false;
+	if (call.gpr[1] == 0) {
+		process.window_port = 0;
+		process.target = {};
+		return true;
+	}
+	opengl_spike::WindowTarget window;
+	if (!opengl_spike::ReadWindowTarget(call, call.gpr[1], window))
+		return false;
+	const int width = window.port.right - window.port.left;
+	const int height = window.port.bottom - window.port.top;
+	if (width <= 0 || uint32_t(width) > kMaxSize || height <= 0 || uint32_t(height) > kMaxSize ||
+	    !gl::ContextSetSize(process.context, width, height))
+		return false;
+	process.window_port = call.gpr[1];
+	process.target = {uint32_t(width), uint32_t(height), 0, 0};
+	return true;
+}
+
+void copy_xrgb(uint8_t *destination, const uint32_t *source, uint32_t count)
+{
+	for (uint32_t x = 0; x < count; ++x) {
+		const uint32_t argb = source[x];
+		destination[x * 4] = 0;
+		destination[x * 4 + 1] = static_cast<uint8_t>(argb >> 16);
+		destination[x * 4 + 2] = static_cast<uint8_t>(argb >> 8);
+		destination[x * 4 + 3] = static_cast<uint8_t>(argb);
+	}
+}
+
+bool present_window(const OpenGLSpikeCall &call, Process &process)
+{
+	if (call.gpr[0] != kContext || !process.context || process.drawing)
+		return false;
+	opengl_spike::WindowTarget window;
+	if (!opengl_spike::ReadWindowTarget(call, process.window_port, window))
+		return false;
+	const uint32_t width = process.target.width, height = process.target.height;
+	if (window.port.right - window.port.left != int(width) ||
+	    window.port.bottom - window.port.top != int(height))
+		return false;
+	const auto &clip = window.clip;
+	if (clip.right <= clip.left || clip.bottom <= clip.top)
+		return true;
+
+	std::vector<uint32_t> pixels(width * height);
+	if (!gl::ContextRead(process.context, pixels.data()))
+		return false;
+	// ReadWindowTarget admits only the mapped ATI scanout and clips every
+	// destination row to the PixMap. The host pointer does not outlive the swap.
+	uint8_t *scanout = Mac2HostAddr(window.base);
+	const uint32_t count = uint32_t(clip.right - clip.left);
+	for (int y = clip.top; y < clip.bottom; ++y) {
+		uint8_t *dst = scanout + (y - window.bounds.top) * window.pitch +
+		               uint32_t(clip.left - window.bounds.left) * 4;
+		const uint32_t *src = pixels.data() + (y - window.port.top) * width +
+		                     uint32_t(clip.left - window.port.left);
+		copy_xrgb(dst, src, count);
+	}
 	return true;
 }
 
@@ -148,22 +223,21 @@ bool present(const OpenGLSpikeCall &call, Process &process)
 	std::vector<uint32_t> pixels(target.width * target.height);
 	if (!gl::ContextRead(process.context, pixels.data()))
 		return false;
-	for (const RowChunk &chunk : chunks) {
-		for (uint32_t x = 0; x < chunk.pixel_count; ++x) {
-			const uint32_t argb = pixels[chunk.first_pixel + x];
-			uint8_t *out = chunk.destination + 4 * x;
-			out[0] = 0;
-			out[1] = static_cast<uint8_t>(argb >> 16);
-			out[2] = static_cast<uint8_t>(argb >> 8);
-			out[3] = static_cast<uint8_t>(argb);
-		}
+	if (trace_enabled()) {
+		const uint32_t first = pixels.front();
+		const auto different = std::count_if(pixels.begin(), pixels.end(),
+		    [first](uint32_t pixel) { return pixel != first; });
+		fprintf(stderr, "[OPENGL-SPIKE] readback background=%08x different=%zu\n",
+		        first, size_t(different));
 	}
+	for (const RowChunk &chunk : chunks)
+		copy_xrgb(chunk.destination, pixels.data() + chunk.first_pixel, chunk.pixel_count);
 	return true;
 }
 
 uint32_t scalar_call(const OpenGLSpikeCall &call, Process &process)
 {
-	if (!process.current || !process.target.base)
+	if (!process.current || (!process.target.base && !process.window_port))
 		return 0;
 
 	// The donor renderer still contains handlers that access guest pointers.
@@ -205,6 +279,10 @@ uint32_t scalar_call(const OpenGLSpikeCall &call, Process &process)
 		const double value = call.fpr[i];
 		args[i].d = std::isfinite(value) && std::abs(value) <= 16.0 ? value : 0.0;
 	}
+	if (trace_enabled())
+		fprintf(stderr, "[OPENGL-SPIKE] scalar=%u arg0=%08x fpr=%g,%g,%g,%g vertices=%u\n",
+		        call.selector, call.gpr[0], args[0].d, args[1].d, args[2].d, args[3].d,
+		        process.vertex_count);
 	return gl::ContextCall(process.context, call.selector, args.data());
 }
 
@@ -278,10 +356,14 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 		return 1;
 	case gl::F_aglSetOffScreen:
 		return set_target(call, process);
+	case gl::F_aglSetDrawable:
+		return set_drawable(call, process);
 	case gl::F_aglSwapBuffers: {
-		const bool drawn = present(call, process);
-		fprintf(stderr, "[OPENGL-SPIKE] synchronous-offscreen-swap=%u %ux%u backend=%s\n",
-		        unsigned(drawn), process.target.width, process.target.height, rave_gpu::DriverName());
+		const bool window = process.window_port != 0;
+		const bool drawn = window ? present_window(call, process) : present(call, process);
+		fprintf(stderr, "[OPENGL-SPIKE] synchronous-%s-swap=%u %ux%u backend=%s\n",
+		        window ? "window" : "offscreen", unsigned(drawn),
+		        process.target.width, process.target.height, rave_gpu::DriverName());
 		return 0;
 	}
 	default:

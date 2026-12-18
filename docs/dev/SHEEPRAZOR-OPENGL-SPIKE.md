@@ -75,8 +75,25 @@ presentation. The first VM-off arm completed the Metal swap and returned the blu
 clear color, yet the triangle's expected red pixel was blue. Its guest could not verify
 the window stage. The paired run does not establish VM-off rendering parity.
 
-Direct `aglSetDrawable` writes into a window's screen PixMap still need
-their own validation, including a covering window whose contents must survive a swap.
+### Direct AGL drawable
+
+The optional `OpenGLDrawableProbe_APPL` target binds the window with `aglSetDrawable`
+and presents through `aglSwapBuffers` without a guest `CopyBits` call. On v02.28 with
+guest Virtual Memory on, its journal and cropped console frame reproduced the red
+triangle, blue clear color, and untouched green half. The adapter rereads the
+CGrafPort, PixMap, visible region and clip region at every swap. It admits the
+current 32-bit ATI framebuffer and rectangular regions. It refuses to broaden a
+nonrectangular region to its bounds, so an occlusion that produces a complex region
+currently drops the swap. Each preview guest shut down cleanly.
+
+The VM-off trace preserved the second and third vertex arguments and all three
+vertices reached host dispatch. The first reached dispatch as `0,0` rather than
+`-0.9,-0.75`. The resulting image contained 1,475 non-background pixels versus
+5,716 with VM on. An otherwise matching VM-off run with `NS_FP_GATE=0` recovered
+the expected arguments and passed the offscreen and clipped-window checks. That
+diagnostic switch also disables the vector lazy gate by default. It is not a
+default setting for the spike. The default VM-off FP handoff and overlapping
+QuickDraw windows still need separate witnesses.
 
 ### Renderer provenance
 

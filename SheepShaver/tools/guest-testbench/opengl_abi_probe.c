@@ -48,7 +48,11 @@ int main(void)
             tb_log_line(&journal, "guest-query=%ld", value);
         }
 #ifdef OPENGL_TRIANGLE_PROBE
-        (void)probe_triangle(connection, &journal);
+#ifdef OPENGL_DIRECT_PROBE
+        (void)probe_triangle(connection, &journal, true);
+#else
+        (void)probe_triangle(connection, &journal, false);
+#endif
 #endif
         const OSErr close_error = CloseConnection(&connection);
         tb_log_line(&journal, "closeconnection=%d", (int)close_error);
