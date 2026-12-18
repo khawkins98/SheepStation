@@ -1,6 +1,6 @@
 # SheepStation
 
-[![Latest release](https://img.shields.io/github/v/release/khawkins98/sheepstation?include_prereleases&sort=semver&label=release)](https://github.com/khawkins98/sheepstation/releases)
+[![Latest release](https://img.shields.io/github/v/release/khawkins98/SheepStation?include_prereleases&sort=semver&label=release)](https://github.com/khawkins98/SheepStation/releases)
 [![Platform: Apple silicon](https://img.shields.io/badge/platform-Apple%20silicon-555)](#requirements)
 [![Guest: Mac OS 9.2.2](https://img.shields.io/badge/guest-Mac%20OS%209.2.2-6a5acd)](docs/newworld-boot/SUPPORTED-ROMS.md)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](COPYING)
@@ -90,7 +90,7 @@ Linux and Raspberry Pi, see [`rcarmo/macemu-jit`](https://github.com/rcarmo/mace
 ## Install
 
 Download **`v1.0.0-rc.2`** from
-[GitHub Releases](https://github.com/khawkins98/sheepstation/releases) and follow the
+[GitHub Releases](https://github.com/khawkins98/SheepStation/releases) and follow the
 [setup guide](https://khawkins98.github.io/SheepStation/setup.html) or
 [app user guide](SheepStation/README.md). What's in it and what to
 watch for: [release notes](docs/RELEASE-NOTES.md). You can also [build from source](#build).
@@ -157,7 +157,7 @@ and the [December 2026 release post](https://www.allaboutken.com/posts/20261210-
 SheepStation is free software under the **GNU General Public License, version 2 or later**
 ([`COPYING`](COPYING)): you are free to use, study, modify, fork and redistribute it under those
 terms. Bundled third-party components and their licenses are summarised in the
-[bundled component licence closure](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740),
+[bundled component licence closure](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure),
 and release apps carry the full list (also readable offline inside the app via **Help →
 Third-Party Acknowledgements…**). The SheepSSL HTTPS bridge statically links GnuTLS and
 libtasn1 (LGPL-2.1-or-later) and GMP and Nettle (GPL-2.0-or-later), so the engine stays

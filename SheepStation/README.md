@@ -4,7 +4,7 @@
 > **Why this doc exists:** User guide for the SheepStation macOS desktop app (Tauri v2 launcher and VM manager for the [SheepStation engine](../README.md)). Building, packaging, testing and internals are in [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 SheepStation targets **Mac OS 9.2.2 on Apple Silicon** with thin emulation, guest execution
-optimizations, and managed ATI Rage128Ps graphics. Older Classic Mac OS releases remain available
+optimizations, and managed ATI Rage 128 Pro graphics. Older Classic Mac OS releases remain available
 but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
@@ -97,8 +97,8 @@ tested)** disclosure; they are less tested, so your mileage may vary:
 | **Mac OS 9.2.2 or its installer (recommended)** | **Install Mac OS onto a new Mac** or **Use an existing Mac OS system disk** under **Mac OS 9.2.2 (recommended)** (NewWorld) | Universal 9.2.2 installer ISO for a fresh install, or a writable ATA/APM system disk to import into a managed copy |
 | System 7.5 through Mac OS 9.0.4 (softly deprecated, less tested) | **Advanced: older Mac OS releases (less tested) → System 7.5 to Mac OS 9.0.4** (OldWorld) | A compatible Power Macintosh ROM, plus a new or existing writable disk; an install CD is optional |
 
-Default 9.2.2 settings: **ATI Rage 128 Pro Ps** graphics (**Mac Settings → Display**; 3D
-acceleration on, **Default Display** turns it off) and **Virtual Memory** (**Mac Settings → Mac
+Default 9.2.2 settings: **ATI Rage 128 Pro** graphics (**Mac Settings → Display**; 3D
+acceleration on, **Standard Display** turns it off) and **Virtual Memory** (**Mac Settings → Mac
 Memory**; locked while running), shown as **Follow Mac OS** on **Review Your Mac**:
 
 - **Follow Mac OS** (default): uses Mac OS's Memory control panel setting (starts VM on Mac OS
@@ -134,8 +134,8 @@ generation.
 Earlier-release VMs keep their bootable HFS/APM source or combined-disk topology without disk
 reinterpretation; ROM selection becomes automatic unless overridden (see
 [ROM selection](#automatic-newworld-rom-selection)). Display config migrates once to managed
-Rage128Ps with Follow Window Size off unless experimental R100 was already selected; picking
-Default Display afterward stays sticky.
+ATI Rage 128 Pro with Follow Window Size off unless experimental R100 was already selected; picking
+Standard Display afterward stays sticky.
 
 ### Import an existing Mac OS 9.2.2 system disk
 
@@ -680,7 +680,7 @@ best effort and not a safety filter; see
 ### Graphics adapters and input
 
 - **NewWorld Display adapters (`Mac Settings → Display`):** Three mutually exclusive options:
-  - **ATI Rage 128 Pro Ps** (`ati_graphics`, default for 9.2.2; sole 3D-capable option): exposes
+  - **ATI Rage 128 Pro** (`ati_graphics`, default for 9.2.2; sole 3D-capable option): exposes
     an ATI Rage 128 Pro that Mac OS 9.2.2's own ATI drivers support (nothing extra to install).
     Existing NewWorld VMs migrate once to this default unless R100 was already selected; an explicit
     choice afterward persists. Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal
@@ -689,19 +689,20 @@ best effort and not a safety filter; see
     nearest-texture/depth/blend/perspective subset seen in Deus Ex, measuring 37.5% higher
     authenticated viewport presentation cadence under comparable host contention (not engine FPS,
     quiet-host benefit, or general acceleration).
-  - **Standard Display** (Default Display): 2D compatibility fallback for customized systems lacking
+  - **Standard Display:** 2D compatibility fallback for customized systems lacking
     stock ATI software. Arbitrary custom modes and the independent **Available Resolutions**
     setting (whether Mac OS Monitors sees the full host-fitting catalogue or the startup-size-capped
-    list) belong to Default Display.
+    list) belong to Standard Display.
   - **ATI Radeon R100 / Radeon 7200** (`r100_graphics`, experimental, 2D only): models Apple's OEM
     Radeon 7200, requires a user-supplied extracted `ATY,Rage6ag` driver, stays fixed at
     `640x480`, and can still leave incomplete repaints or enter a driver wait after unsupported work.
 - **Follow Window Size & SDL3 sizing:** With **Follow Window Size** enabled (default on new managed
-  9.2.2 Rage128Ps VMs; existing stored choices survive migration, absent pref remains Off; supported
-  by Rage128Ps and Default Display, disabled/fixed `640x480` on R100), a settled SDL3 window resize
-  asks Classic Mac OS for the nearest mode (Rage128Ps selects the largest valid mode from its live
-  catalogue, lowering colour depth if required). Turning Follow off keeps the guest mode fixed and
-  preserves aspect-ratio scaling inside the resizable native SDL3 guest window.
+  9.2.2 ATI Rage 128 Pro VMs; existing stored choices survive migration, absent pref remains Off;
+  supported by ATI Rage 128 Pro and Standard Display, disabled/fixed `640x480` on R100), a settled
+  SDL3 window resize asks Classic Mac OS for the nearest mode (ATI Rage 128 Pro selects the largest
+  valid mode from its live catalogue, lowering colour depth if required). Turning Follow off keeps
+  the guest mode fixed and preserves aspect-ratio scaling inside the resizable native SDL3 guest
+  window.
 - **Input & Mouse speed:** **Mac Settings → Mouse & Keyboard** sets captured pointer speed
   (`mousegrabscale`, 25–400%, default 150%; applies only while captured, takes effect next start).
   With the software cursor, the first click inside a released guest window captures relative input

@@ -10,7 +10,7 @@ row here in the same PR.
 
 > **`v1.0.0-rc.2`** is the second public release candidate for SheepStation 1.0.
 > Download `SheepStation-v1.0.0-rc.2-macos-arm64.zip` from
-> [GitHub Releases](https://github.com/khawkins98/sheepstation/releases), where its sha256 is
+> [GitHub Releases](https://github.com/khawkins98/SheepStation/releases), where its sha256 is
 > published. It contains no Apple ROMs or Mac OS media.
 
 A release candidate is meant to become 1.0 unless testing finds a problem worth fixing first, so
@@ -144,7 +144,7 @@ xattr -dr com.apple.quarantine /Applications/SheepStation.app
 ```
 
 Only do either for a copy downloaded from the
-[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2), whose
+[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2), whose
 SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.2-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 
@@ -173,7 +173,7 @@ Other limits:
   provides `vde_switch` if you want to run your own ([networking FAQ](FAQ.md#does-networking-work)).
 - **Display & 3D.** ATI Rage 128 Pro 3D rendering is experimental and varies by title. Its **Follow
   Window Size** mode uses the modes Mac OS's ATI driver offers; for custom startup sizes choose
-  **Standard Display** (Default Display). The experimental **ATI Radeon R100** option is 2D only
+  **Standard Display**. The experimental **ATI Radeon R100** option is 2D only
   and fixed at 640×480 ([details](../SheepStation/README.md#graphics-adapters-and-input)).
 
 ### Reported, not yet tested
@@ -204,7 +204,7 @@ if you needed to.
 |---|---|
 | Virtual Memory | **Mac Settings → Mac Memory**, choose **Off** (or **On** / **Follow Mac OS**) |
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
-| ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Default Display** (**Standard Display**) |
+| ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Standard Display** |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
 | Simplified secure pages | **Mac Settings → Networking**, set **Simplify modern web pages** to **Off** |
 | UnClassic (Linux apps) | **Mac Settings → UnClassic**, toggle **Enable UnClassic on this Mac** off |
@@ -215,7 +215,7 @@ if you needed to.
 
 Choose **Help → Create Bug Report…** in the app (or **Create Bug Report…** in a Mac's **Actions**
 menu). It collects screenshots and logs into a zip file. Open an issue at
-[SheepStation issues on GitHub](https://github.com/khawkins98/sheepstation/issues), attach the zip,
+[SheepStation issues on GitHub](https://github.com/khawkins98/SheepStation/issues), attach the zip,
 and say which Mac and macOS version you used and what you were doing when it went wrong. Before
 attaching it, open the zip and check it for anything personal: SheepStation masks common personal
 details, but not everything

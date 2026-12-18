@@ -40,7 +40,7 @@ ROM file: SheepStation reads the ROM from the installer and checks it before cre
   unrecognized or corrupted builds are refused.
 
 You are responsible for having the right to use the software you supply. The
-[installer guide](https://github.com/khawkins98/sheepstation/blob/main/docs/INSTALLER-MEDIA.md)
+[installer guide](https://github.com/khawkins98/SheepStation/blob/main/docs/INSTALLER-MEDIA.md)
 names the exact accepted image and how to check one.
 
 ### macOS says SheepStation can't be opened on first launch — what do I do?
@@ -73,7 +73,7 @@ room for it. Your installer file is never changed or copied onto that disk.
   installer file). Your system disk is kept.
 
 The full walkthrough is in the
-[app guide](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#install-mac-os-922-on-a-new-disk).
+[app guide](https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md#install-mac-os-922-on-a-new-disk).
 
 ### The installer says "This program cannot update the hard disk drivers... the disk has been formatted with a non-Apple disk utility." Is that a bug?
 
@@ -134,7 +134,7 @@ also double-click it in Finder (or drop it onto SheepStation) to open or import 
   original is never attached or changed. Optical media, bare HFS volumes, locked masters and
   damaged partition maps are refused, and the copy is accepted only after it starts Mac OS 9.2.2
   up to the Finder
-  ([details](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#import-an-existing-mac-os-922-system-disk)).
+  ([details](https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md#import-an-existing-mac-os-922-system-disk)).
 - Older Mac OS (Advanced) **Use Existing** attaches the disk you chose directly, so Mac OS writes
   to that file.
 
@@ -270,7 +270,7 @@ Yes, both are opt-in per Mac in **Mac Settings → Sound** and use standard macO
 
 ### Do I need to set boot flags for a normal NewWorld Mac?
 
-No. SheepStation picks the Mac OS 9.2.2 machine, storage and Rage 128 Pro Ps display (or Standard
+No. SheepStation picks the Mac OS 9.2.2 machine, storage and ATI Rage 128 Pro display (or Standard
 Display if you choose it), and a normal start turns on no debugging. Everything is in two places:
 
 - **Mac Settings…** (per Mac): Mac Name, Mac Memory (RAM and Virtual Memory), Drive 1 · System
@@ -366,7 +366,7 @@ Restore never overwrites the active disk in place: it backs up the current state
 backup, and switches over only when everything succeeds; otherwise the previous disk stays active.
 The installer ISO is not part of backups. SheepStation keeps the newest five backups inside the
 Mac's own folder, so export anything you need to keep longer. Details:
-[Back up and restore](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#back-up-and-restore).
+[Back up and restore](https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md#back-up-and-restore).
 
 ### How do I move a Mac to another computer or uninstall SheepStation?
 
@@ -438,7 +438,7 @@ first). Use **Coherent Memory** unless you are experimenting.
 New Classic changes are kept on the Mac's disk. Before each New Classic session SheepStation takes
 an instant APFS snapshot (only the latest is kept); **Revert to before last New Classic session…**
 restores it. You can switch back to **Coherent Memory** at any time while shut down. Details:
-[System architecture](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#system-architecture).
+[System architecture](https://github.com/khawkins98/SheepStation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#system-architecture).
 
 ### How do Remember PRAM settings and Reset PRAM work?
 
@@ -455,7 +455,7 @@ sound and time zone. **Mac Settings → PRAM** controls it:
   OS may reapply some appearance settings from Preferences on disk.
 
 More, including duplicating Macs and damaged PRAM:
-[PRAM and NVRAM settings](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#pram-and-nvram-settings).
+[PRAM and NVRAM settings](https://github.com/khawkins98/SheepStation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#pram-and-nvram-settings).
 
 ### How do VoiceOver and outSPOKEN 9.0 work with SheepStation?
 
@@ -541,7 +541,7 @@ For an imported disk or a Mac that was disconnected, shut it down, choose **Inte
 **Connect via** to **Ethernet** and **Configure** to **Using DHCP Server**. Close the panel and
 save if asked, then try an HTTP page by name. The same settings work with the optional
 **SheepStation host-call Ethernet (experimental)** adapter on supported Macs. Step-by-step help:
-[Connect Mac OS 9.2.2 to the internet](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet).
+[Connect Mac OS 9.2.2 to the internet](https://github.com/khawkins98/SheepStation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet).
 
 What we have tested:
 
@@ -571,7 +571,7 @@ no cable, TCP/IP gives itself a 169.254.x.x address, and the Mac still starts no
 
 For developers: removing the card from the command line (`--env NS_NW_GMAC=0`) and running the
 local-server check (`make -C SheepShaver e2e-net-fetch-922`) are covered in the
-[handbook](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet).
+[handbook](https://github.com/khawkins98/SheepStation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet).
 
 ### Can the Mac's web browsers open https:// sites?
 
@@ -589,7 +589,7 @@ address.
   and only secure web pages are covered, not secure mail.
 
 Step-by-step setup, every limit and troubleshooting:
-[Secure websites (SheepSSL)](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
+[Secure websites (SheepSSL)](https://github.com/khawkins98/SheepStation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
 ### Why does Internet Explorer keep asking for a certificate password?
 
@@ -665,12 +665,12 @@ personal information. Logs opened through **Machine → Show Files in Finder** i
 Library menu bar (or **Actions → Show Files**) or a `sheep boot` run directory are the
 unredacted originals, so remove personal information from any copy you share. Exactly what is
 masked:
-[Bug reports and personal information](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#bug-reports-and-personal-information).
+[Bug reports and personal information](https://github.com/khawkins98/SheepStation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#bug-reports-and-personal-information).
 
 - [E-Maculation Setup Guide](https://www.emaculation.com) and
   [Forum](https://www.emaculation.com/forum) — general classic Mac emulation help.
 - [Macintosh Garden](https://macintoshgarden.org) and
   [Infinite Mac](https://infinitemac.org) — classic Mac software and quick-start images.
 - [68k MLA Community](https://68kmla.org) — classic Mac hardware/software community.
-- [SheepStation issues on GitHub](https://github.com/khawkins98/sheepstation/issues) — to report a
+- [SheepStation issues on GitHub](https://github.com/khawkins98/SheepStation/issues) — to report a
   bug or request a feature.
