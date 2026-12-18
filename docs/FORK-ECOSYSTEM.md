@@ -10,7 +10,8 @@ macOS arm64 port._
 For the [RC2 feature scan](UPSTREAM-LINEAGE-SYNC.md#rc2-feature-scan-2026-12-18), see the
 results for guest builds, pointer timing, Chooser printing and Retina displays.
 The [December 18 upstream check](UPSTREAM-LINEAGE-SYNC.md#upstream-changes-since-the-scan-2026-12-18)
-updates selected branch tips. [Future investigations](UPSTREAM-LINEAGE-SYNC.md#future-investigations)
+updates selected branch tips. The [recursive branch audit](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18)
+covers older branches, draft PRs and closed work. [Future investigations](UPSTREAM-LINEAGE-SYNC.md#future-investigations)
 lists priorities and pass conditions.
 
 **Baseline:** “N commits ahead” is against `kanjitalk755/macemu` `master` at 2026-06-06 unless noted.
@@ -140,7 +141,7 @@ portable work. The table is the quick answer; later sections give commit-level d
 | Fork | Primary goal / theme | What it's really trying to do | Status |
 |------|----------------------|-------------------------------|--------|
 | [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) / `carbjo/PocketShaver#30` | iOS/Mac Catalyst SheepShaver + accelerated graphics | Metal NQD/RAVE/OpenGL/DSp HLE and dyngen ARM64 JIT (`master` `3f0543e649`, `jit-ios` `8f01b4f830`, new `os-x` `de70894727` PocketShaverX branch). `carbjo/PocketShaver#30` closed unmerged and continues in `RandoOnSteam/PocketShaver`; not a [#681](https://github.com/khawkins98/NewSheep/issues/681) Rage128 implementation. | 🟡 C6 / [#888](https://github.com/khawkins98/NewSheep/issues/888) |
-| [asvitkine/macemu](https://github.com/asvitkine/macemu) | late-2026 upstream & SDL3/ExtFS/OpenGL PRs | Active upstream contributor (`master` `e3a4cd706c`, +35 commits Dec 2026 across `#4`–`#34`); ExtFS APFS/FinderInfo, `ether_unix` error/exit, compiler-warning hygiene, `.sheepvm`, ImGui prefs, and `asvitkine/macemu#15` OpenGL `gfxaccel`. | ✅ partial (`#100`) / ❓ active (2026-12-13) |
+| [asvitkine/macemu](https://github.com/asvitkine/macemu) | late-2026 upstream & SDL3/ExtFS/OpenGL PRs | Active upstream contributor (`master` `e3a4cd706c`, December 13 snapshot); ExtFS APFS/FinderInfo, `ether_unix` error/exit, compiler-warning hygiene, `.sheepvm`, ImGui prefs, and the `#25` RAVE subset. Broader `#15` remains a draft. | ✅ partial (`#100`) / ❓ active (2026-12-13) |
 | [e-z-g/macemu](https://github.com/e-z-g/macemu) | arm64 atomics & display modes | `master` `0fa1e5d165` (`#51` ported arm64 `testandset`/unlock; Dec 13 16:9 mode IDs already in `display_modes.cpp`; `carmen-android` deleted). | ✅ (`#51`) |
 | [ibraud/SheepRazor](https://github.com/ibraud/SheepRazor) *(non-fork copy)* | SDL3 seamless OS 9, RAVE/GL, ISA tests & 9.2 PK | `GPL-2.0-or-later` (`0/585` AI trailers, Isaac Braud): Layer-1 `0x0A90` seamless windows, `CVPixelBufferRef` texture, 32x32 colour cursors, AltiVec FP rounding fix, pure-fraction ISA verifiers, `Time Manager` UAF note, and `ibraud/SheepRazor#7` 9.1–9.2.2 PK. | ✅ partial (`#99`, `#102`, `#103`, `#105`, `#107`, `#108`) / ❓ active (2026-12-13) |
 | [chromasystemprofessional/Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9) *(non-fork Linux desktop)* | in-guest PPC `InterfaceLib` seamless window bridge | `GPL-3.0` repo (`GPL-2.0-or-later` `sheepshaver-classic-bridge.patch`, Adam Lawson): Retro68 agent + PPC TVector hooks into offscreen `GWorld`s exported via ExtFS/`OP_CLASSIC_BRIDGE` to Qt/Wayland. **Tier 1 / 2 reference only.** | 🔬 study-only (`GPL-3.0`) |
@@ -271,7 +272,8 @@ portable work. The table is the quick answer; later sections give commit-level d
 
 ### [asvitkine/macemu](https://github.com/asvitkine/macemu) — late-2026 upstream fixes, ExtFS/ether hygiene, and OpenGL `gfxaccel`
 - **Status**: ❓ active (`master` [`e3a4cd706c`](https://github.com/asvitkine/macemu/commit/e3a4cd706c7214b993b936818e1635bd2a0fa7ad), 2026-12-13)
-- Merged PRs `#4`–`#34` (+35 commits ahead of `kanjitalk755` as of 2026-12-13) cover `.sheepvm`/`.b2vm` bundles, ExtFS macOS FinderInfo/APFS fixes (`01c0f9ba3e`, `` `asvitkine/macemu#16` ``), `ether_unix` error/exit fixes (`0ee8105d81`, `` `asvitkine/macemu#11` ``), `slirp` bounds (`7a41dca8c3`), macOS/Clang/Linux warning & UB cleanups (`05e530d4db`, `202f4b49be`), Dear ImGui prefs UI (`ecb0ffa02e`), `udptunnel` AppleTalk mode (`fd79f959de`), and OpenGL/RAVE `gfxaccel` (`a8dc55ca43`, with SDL2 work open in `` `asvitkine/macemu#15` `` at `754a5117c9` after `` `kanjitalk755/macemu#332` `` closed unmerged on 2026-12-11).
+- The December 13 survey covered `.sheepvm`/`.b2vm` bundles, ExtFS macOS FinderInfo/APFS fixes (`01c0f9ba3e`, `` `asvitkine/macemu#16` ``), `ether_unix` error/exit fixes (`0ee8105d81`, `` `asvitkine/macemu#11` ``), `slirp` bounds (`7a41dca8c3`), macOS/Clang/Linux warning & UB cleanups (`05e530d4db`, `202f4b49be`), Dear ImGui prefs UI (`ecb0ffa02e`), topic-only `udptunnel` AppleTalk mode (`fd79f959de`), and OpenGL/RAVE `gfxaccel` (`a8dc55ca43`, with SDL2 work open in `` `asvitkine/macemu#15` `` at `754a5117c9` after `` `kanjitalk755/macemu#332` `` closed unmerged on 2026-12-11).
+- The [December 18 audit](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18) found that #6 merged into a topic branch, #15 remains a draft and [#18](https://github.com/asvitkine/macemu/pull/18) closed unmerged.
 
 ### [e-z-g/macemu](https://github.com/e-z-g/macemu) — arm64 `testandset`/unlock & display modes
 - **Status**: ✅ arm64 atomics integrated via [#51](https://github.com/khawkins98/SheepStation/pull/51) (`master` [`0fa1e5d165`](https://github.com/e-z-g/macemu/commit/0fa1e5d165adf19012e0ea792c0db75f1791bd70), 2026-12-13; `carmen-android` branch deleted)
@@ -610,15 +612,15 @@ gh api repos/kanjitalk755/macemu/compare/master...OWNER:macemu:BRANCH --jq '{ahe
 # Inspect intent without cloning:
 gh api 'repos/OWNER/macemu/commits?sha=BRANCH' --jq '.[].commit.message'
 gh api repos/OWNER/macemu/commits/SHA --jq '.files[]|{filename,additions,deletions,status}'
-# A relevant repository's largest delta may live only in an open PR:
-gh api --paginate repos/OWNER/REPO/pulls --jq '.[]|[.number,.head.ref,.head.sha,.updated_at]|@tsv'
+# Include drafts, closed experiments and merges into topic branches.
+gh api --paginate 'repos/OWNER/REPO/pulls?state=all&per_page=100' --jq '.[]|[.number,.state,.draft,.head.sha,.base.ref,.merged_at]|@tsv'
 ```
 Triage bar: ignore 0-ahead mirrors, README/translation-only deltas, committed binaries, and
 anything already covered. The 2026-06-09 baseline covered ~62 owners; the 2026-06-10 sweep over
 ~80 kanjitalk + ~120 cebix forks surfaced exactly one on-target miss (sgtbilge) and one footnote
 (markymark5127).
 
-**Coverage boundary (what was *not* swept).** Forks-of-forks of the *other* active children
+**Historical coverage through December 13.** Forks-of-forks of the *other* active children
 (zydeco, sirmick, audiocontrol-org, robxnano) were not deep-swept — only `rcarmo/macemu-jit` and
 `mihaip/macemu` children were spot-checked (low yield: one was our own repo, one a literal mirror).
 The 2026-12-13 refresh re-enumerated 376 forks across depth 0–2 (`kanjitalk755/macemu`,
@@ -629,8 +631,9 @@ sub-trees; 8 forks active since 2026-12-09; `Shaah/SheepStation` remains the sol
 surfacing `ibraud/SheepRazor`, `chromasystemprofessional/Zac-OS-9`, `mcbridet/Blue`,
 `amcchord/ClassicMac`, `emendelson/macemu-rootless`, `Korkman/macemu-appimage-builder`,
 `pkgforge-dev/SheepShaver-AppImage`, `cat7/openbios` (`G4-openbios`/`screamer`), and
-`pappadf/granny-smith`. Future refreshes must enumerate open PRs for every durable watch repository
-and inspect recently active non-fork / renamed repositories.
+`pappadf/granny-smith`. The [December 18 follow-up](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18) followed
+the fork networks recursively. Use the [refresh procedure](UPSTREAM-LINEAGE-SYNC.md#refresh-procedure)
+for historical branches, contributors, drafts and closed PRs.
 
 **When to refresh.** This is a delta-check, not a from-scratch rebuild: (a) when planning a new
 capability that matches a fork's theme (networking, display, build-system), re-check that fork's

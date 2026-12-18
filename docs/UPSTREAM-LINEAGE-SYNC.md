@@ -1,6 +1,6 @@
 # Upstream Lineage and Pickup Ledger
 
-**2026-12-18** · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Future investigations](#future-investigations)
+**2026-12-18** · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
 
 **Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
 **Previous survey base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
@@ -82,7 +82,7 @@ or too divergent to copy.
 | [vasi/macemu](https://github.com/vasi/macemu), [jrepp/macemu](https://github.com/jrepp/macemu) | `archpower`, `master` | Small modern-host, signal-handler and Linux/FreeBSD portability fixes that often reach community upstream. | Direct | GPL-2.0-or-later* | `aff612c41b`; `ef1d8163e4` | 2026-12-13 |
 | [uyjulian/macemu](https://github.com/uyjulian/macemu) | `core_cleanup`, `kanjitalk755_aranym_wip` | BasiliskII/macOS simplification and ARAnyM 68K-JIT archaeology; no direct SheepShaver path. | Technique | GPL-2.0-or-later* | `3ebf793799`; `1fa7698b36` | 2026-12-13 |
 | [DMJC/macemu](https://github.com/DMJC/macemu) | `codex/update-basilisk-2-for-adb-joystick-support` | BasiliskII SDL joystick-to-ADB work; input technique if controller support becomes relevant. | Technique | GPL-2.0-or-later* | `5cedcccfe1` | 2026-12-13 |
-| [asvitkine/macemu](https://github.com/asvitkine/macemu) | `master`, `extfs-macos9-fixes` (`cebix/macemu#297`), `fix/sdl3-recenter-on-resize`, `feat/rave-metal`, `feat/gfxaccel-gl-sdl2` (`asvitkine/macemu#15`) | Active upstream contributor (`#4`–`#34` merged): `.sheepvm`, ExtFS macOS FinderInfo/APFS fixes (`01c0f9ba3e`), `ether_unix` error/exit fixes (`0ee8105d81`), `slirp` bounds (`7a41dca8c3`), compiler warning/UB cleanups (`05e530d4db`, `202f4b49be`), ImGui prefs UI, OpenGL/RAVE `gfxaccel` (`kanjitalk755/macemu#332` closed unmerged 2026-12-11 and continues in `asvitkine/macemu#15`), and `udptunnel` AppleTalk mode. | Direct | GPL-2.0-or-later* | `e3a4cd706c` (`master`, 2026-12-13); `b5205563aa`; `4ca9d4bf35`; `a2a4a7da80`; `754a5117c9` (`asvitkine/macemu#15`) | 2026-12-13 |
+| [asvitkine/macemu](https://github.com/asvitkine/macemu) | `master`, `extfs-macos9-fixes` (`cebix/macemu#297`), `fix/sdl3-recenter-on-resize`, `feat/rave-metal`, `feat/gfxaccel-gl-sdl2` (`asvitkine/macemu#15`) | Active upstream contributor ([branch audit](#branch-and-pull-request-audit-2026-12-18)): `.sheepvm`, ExtFS macOS FinderInfo/APFS fixes (`01c0f9ba3e`), `ether_unix` error/exit fixes (`0ee8105d81`), `slirp` bounds (`7a41dca8c3`), compiler warning/UB cleanups (`05e530d4db`, `202f4b49be`), ImGui prefs UI, OpenGL/RAVE `gfxaccel` (`kanjitalk755/macemu#332` closed unmerged 2026-12-11 and continues in `asvitkine/macemu#15`), and topic-only `udptunnel` AppleTalk mode. | Direct | GPL-2.0-or-later* | `e3a4cd706c` (`master`, 2026-12-13); `b5205563aa`; `4ca9d4bf35`; `a2a4a7da80`; `754a5117c9` (`asvitkine/macemu#15`) | 2026-12-13 |
 | [invariablyafk/macemu](https://github.com/invariablyafk/macemu) | `fix-mach-timer-lost-wakeup`, `fix-slirp-syn-template` | Small, well-analysed macOS fixes on topic branches: both landed in `#89`. | Direct | GPL-2.0-or-later* | `c338b1edab`; `143db2951b` | 2026-12-13 |
 | [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu) | `sdl-clipboard`, `fix/etherhelper-deadlock`, `fb-export` | Topic-branch macOS fixes: the etherhelper deadlock, and a per-run `styl` clamp (our offset guard already prevents the crash). | Direct + technique | GPL-2.0-or-later* | `78df321cef`; `fbbb0c8af5`; `58a90ba35d` | 2026-12-13 |
 | [zenwheel/macemu](https://github.com/zenwheel/macemu) | `sheepshaver-udptunnel` (`zenwheel/macemu#1`), `appletalk-bridge` (`zenwheel/macemu#2`) | Scott Jann: a native arm64 macOS SheepShaver build, a udptunnel, and an AMQP AppleTalk bridge. | Technique | GPL-2.0-or-later* | `4207d527dd`; `529b95b151` | 2026-12-13 |
@@ -342,7 +342,7 @@ A follow-up delta sweep on `2026-12-13` (against `origin/main` `614b377d`, post-
 
 - **Track A lineage & watchlist movements:**
   - `kanjitalk755/macemu#332` (OpenGL/RAVE HLE) closed unmerged on `2026-12-11` (`kanjitalk755/macemu` now has 0 open PRs); that work continues in `asvitkine/macemu#15` (`754a5117c9`).
-  - `asvitkine/macemu` merged `#4`–`#34` (`9c7eba74d0` -> `e3a4cd706c`), adding `.sheepvm`, ExtFS macOS FinderInfo/APFS fixes, `ether_unix` error/exit fixes, `slirp` bounds, compiler-warning/UB cleanups, Dear ImGui prefs, OpenGL `gfxaccel`, and `udptunnel` AppleTalk mode.
+  - `asvitkine/macemu` advanced from `9c7eba74d0` to `e3a4cd706c`, with work on `.sheepvm`, ExtFS macOS FinderInfo/APFS fixes, `ether_unix` error/exit fixes, `slirp` bounds, compiler-warning/UB cleanups, Dear ImGui prefs and OpenGL `gfxaccel`. See the [branch audit](#branch-and-pull-request-audit-2026-12-18) for the separate AppleTalk work.
   - `carbjo/PocketShaver` moved `master` to `3f0543e649` and added `os-x` (`de70894727`, PocketShaverX Mac OS X 10.0–10.4). `e-z-g/macemu` moved `master` to `0fa1e5d165` (16:9 mode IDs already covered by `display_modes.cpp` here) and deleted `carmen-android`. `dadanobel/ptolemy` moved `main` to `5ea4546e0e` (splitting `dadanobel/ptolemy#14` into `dadanobel/ptolemy#28`–`#32` and merging `PowerMac3,1` / Classic 3D docs `#21`–`#24`). `qemu/qemu` had 0 commits in `hw/ppc`, `hw/intc/openpic.c`, `hw/misc/macio`, or `target/ppc` since `2026-12-09`.
   - Non-fork GitHub queries surfaced `ibraud/SheepRazor` (`GPL-2.0`), `chromasystemprofessional/Zac-OS-9` (`GPL-3.0`), `mcbridet/Blue` (`AGPL-3.0`), `amcchord/ClassicMac` (`MIT`), `cat7/openbios` (`G4-openbios` `cd4061b7b3`, `screamer` `4f24b0b0f8`), `Korkman/macemu-appimage-builder` (`0a68fe27f6`, `GPL-3.0`), `pkgforge-dev/SheepShaver-AppImage` (`5fd2ab945f`, `MIT`), `pappadf/granny-smith` (`e1570d4804`, `MIT`), and standalone `emendelson/macemu-rootless` (`936aa93bab`, BasiliskII-only), while `mabam/macemu` now returns HTTP 404.
 
@@ -472,8 +472,8 @@ We inspected public source and metadata without running external code.
 
 **Forks.** The five networks in the [refresh procedure](#refresh-procedure) returned 329
 direct fork entries. Branch listings for the three lineage repositories and 28 lateral
-repositories showed four advances on tracked branches. We did not recursively enumerate
-forks of forks. The `cat7/classicvirtio` pull request endpoint returned 404.
+repositories showed four advances on tracked branches. The [follow-up audit](#branch-and-pull-request-audit-2026-12-18)
+expanded this to forks of forks and resolved the initial `cat7/classicvirtio` REST 404.
 
 | Branch and comparison | Finding | SheepStation decision |
 |---|---|---|
@@ -510,6 +510,89 @@ systemless `ad8997f442`, RetroBoot `a25b6a2ba0`, ClassicMac `8572400b66`,
 classic-media-center `7af7a55ee2` and h264-classic `9a6ca9e416`. This was a tip comparison
 with selected changes reviewed. The December 13 rows preserve the earlier evidence.
 
+### Branch and pull request audit (2026-12-18)
+
+**Scope.** We followed GitHub’s visible fork relationships from the five lineage and fork
+roots above and the six comparison projects, deduplicating overlapping networks. The deepest
+chain had four fork edges. We compared each descendant branch with its own default and
+with its immediate parent’s default, including dormant branches. The 451 descendants comprise
+386 under cebix, 64 under DingusPPC and one under SheepStation. SheepStation itself was the
+comparison baseline, excluded from the upstream totals.
+
+| Inventory | Result |
+|---|---|
+| 451 descendants plus 25 additional repositories | 1,992 branch names at 1,123 distinct commits across 476 repositories |
+| Open PRs | 57, including 17 drafts |
+| Closed without a GitHub merge | 182, including 14 marked draft |
+| Separate contributor search | Screened the names and descriptions of 449 non-fork projects owned by 15 contributors |
+
+The 25 additional repositories were the eight watchlist and comparison projects outside
+those networks (cebix, cat7’s two projects and the five comparison projects other than
+PocketShaver) plus 17 adjacent projects. The latter were emaculation/macemu, Code Beige,
+AppleBridge, mac-phoenix, Ptolemy, ShapeShiftShaver, macos9-sh, Zac-OS-9, OpenPowerMac,
+okapia, Blue, Livadix, rustyppc, ClassicMac, RetroBoot, powerpc-test and Infinite Mac.
+
+These are metadata counts. We inspected selected patches, tests and discussions. Seven heads
+in the six comparison projects had unrelated history, covering screenshots and benchmarks.
+The watchlist and lineage PR pass recovered changed-file records for nine PRs even though
+GitHub returned no head repository. GraphQL also resolved `cat7/classicvirtio` with zero
+visible open or closed-unmerged PRs.
+
+**Check the destination of a merge.** In a closer look at 32 macemu repositories, 129 of
+180 nondefault branches had commits absent from their own default and all available parent
+branches. For 34 of those 129, a PR with the same head had a merge result reachable from a
+surveyed default. Treat the remaining branches as leads until the actual code is compared.
+
+- [asvitkine #6](https://github.com/asvitkine/macemu/pull/6) merged into
+  `fix/ether-unix-error-paths`. Its source `fd79f959de` and result `b2c6b74164` share tree
+  `c7fb5ab4bc`. The hybrid AppleTalk setting is absent from `master` at `fa159d5610`.
+  [#25](https://github.com/asvitkine/macemu/pull/25) landed the SDL2 compositor and RAVE
+  subset. The broader [#15](https://github.com/asvitkine/macemu/pull/15) remains a draft.
+- Conversely, [DingusPPC #215](https://github.com/dingusdev/dingusppc/pull/215#issuecomment-5310792937)
+  closed without a merge, but the maintainer confirmed taking the last two commits.
+
+**A filename boundary we could reproduce.** `seishun`’s closed
+[macemu #1](https://github.com/mihaip/macemu/pull/1) and [Infinite Mac #179](https://github.com/mihaip/infinite-mac/pull/179#issuecomment-2780231443)
+led to a [Script Manager solution](https://github.com/mihaip/macemu/commit/b7b5cb4a102c3cd9054f2667a6e4e71194a569d3).
+Before considering automatic encoding selection, we tested SheepStation’s own
+[macOS conversion](../shared/MacOSX/extfs_macosx.cpp) and [guest naming](../shared/extfs.cpp)
+functions extracted from `62dd1b5c` in a host C++ fixture. With empty sibling indexes and
+`name_encoding` simulated as MacJapanese, thirteen copies of 日 followed by `.txt` decoded
+at 30 bytes. Fourteen copies produced a 32-byte candidate. Keeping 21 stem bytes before
+the six-byte hash tag and extension split a character, leaving byte `0x93` before `#`.
+Core Foundation could not decode the 31-byte result. ASCII controls of 30–36 bytes decoded
+under MacRoman. Separately, ア (`8341`) and ヂ (`8361`) folded to the same lookup key.
+This demonstrates a collision in the helper. Live Finder behavior and file loss are unverified.
+
+**What changes the next experiments**
+
+- **Build and run.** The path `cebix → zydeco → mathieutozer` exposed
+  [two commits beyond ios](https://github.com/mathieutozer/macemu/compare/3fed161f08...4642f2f51f)
+  on `chicago-shared-screen`. [Code Beige](https://github.com/mathieutozer/codebeige/blob/8b138276e2a14fe9ac8a7d652f5912532729da0e/Package/BeigeKit/Sources/BeigeKit/DeviceManager/EmulatorProcess.swift)
+  can start a hidden BasiliskII instance with a shared screen. For PowerPC, first use our
+  [existing console](../SheepShaver/e2e/sse2e/console_frame.py) to verify a new launch marker
+  and a clean return to Finder. [Granny Smith draft #511](https://github.com/pappadf/granny-smith/pull/511)
+  also highlights resource-only files. SheepStation’s [Exchange Disk import](../SheepStation/src-tauri/src/vm.rs)
+  counts both forks for capacity but the explicit read-back hash covers ordinary file data.
+  Test a file with empty data and a same-length resource replacement. Check both forks and
+  FinderInfo independently. This is separate from the Work Disk test.
+- **Printing.** [Granny Smith draft #387](https://github.com/pappadf/granny-smith/blob/b1881486dd/docs/internals/core/network/appletalk_router.md)
+  separates host service visibility from routing. Borrow the test idea alongside #6 above.
+  Require the guest to keep IP connectivity. A second isolated peer should neither discover
+  the printer nor submit a job unless sharing is enabled.
+- **Input and sound.** [asvitkine #43](https://github.com/asvitkine/macemu/pull/43) changes
+  BasiliskII’s input and display ordering. Measure time to the first visibly changed frame
+  separately from guest event duration. For [Speakable Items](https://github.com/billcavalieri/macemu/commit/45ba6fdc06f6eb285ecf355f472ebc82d1d17bdc),
+  the [current probe](../SheepShaver/tools/guest-testbench/soundin_probe.c) exercises a
+  synchronous caller buffer. Trace the guest driver with synthetic audio and asynchronous
+  interrupt-only recording. Require repeated nonempty callbacks until stop and none after close.
+- **Graphics and PCI.** [RandoOnSteam #3](https://github.com/RandoOnSteam/PocketShaver/pull/3)
+  suggests checking the cursor and first repaint after Escape in Myth II at two resolutions.
+  Record whether RAVE or software rendering ran. [jarz’s draft PCI tests](https://github.com/jarz/dingusppc/blob/a9a39e26ab/tests/test_pci_cfg.cpp)
+  suggest crossing a configuration register with a word at byte 3 or a dword at byte 1.
+  [UniNorth](../SheepShaver/src/machine/dev_pci_config.cpp) rejects those accesses. Compare
+  against the matching QEMU machine and verify writes leave both neighboring words intact.
+
 ### Future investigations
 
 These are proposed experiments in priority order. The [RC2 results](#rc2-feature-scan-2026-12-18)
@@ -517,8 +600,10 @@ describe what already worked. Keep third-party implementations as behavioral ref
 
 | Priority | Investigation and evidence | Next experiment and pass condition |
 |---|---|---|
+| High | **Localized filenames.** The [host fixture](#branch-and-pull-request-audit-2026-12-18) reproduced a split multibyte character. | With a Japanese guest, list, rename and reopen both boundary names and the two colliding siblings. Require valid distinct names within 31 bytes and unchanged contents. Repeat with MacRoman controls. |
 | High | **Developer mode.** [classic-sdk](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md) inspired the two-fork check. Four shared-folder launches passed. | Deploy two builds to the same Work Disk path through the app. Wait for the volume, launch each from Finder and verify both fork checksums and the new resource marker after replacement. |
-| High | **Virtual LaserWriter.** [Granny Smith](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md) separates discovery from delivery. Two private VDE jobs printed. | On default NAT, check whether a local endpoint sees the Chooser query. Require one printer entry. With conversion isolated, cancel one job and retry another. Expect no cancelled output and one complete PDF. |
+| High | **Virtual LaserWriter.** [Granny Smith](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md) separates discovery from delivery. Two private VDE jobs printed. | On default NAT, check whether a local endpoint sees the Chooser query. Require one printer entry. With conversion isolated, cancel one job and retry another. Expect no cancelled output and one complete PDF. Check isolation with a second peer. |
+| Medium | **Sound input.** [Interrupt-only recording](#branch-and-pull-request-audit-2026-12-18) goes beyond the existing synchronous probe. | Compare both modes with the same synthetic source. Count callbacks during recording and after closing. |
 | Medium | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. [Local tests](../SheepShaver/tools/test_timer_rmvtime_uaf.py) cover nested removal. | Postpone an armed timer, reset before expiry, then arm a fresh timer. Require zero callbacks from the old task and exactly one from the new one. |
 | Medium | **Game compatibility.** [PocketShaver](https://github.com/carbjo/PocketShaver) exposes xBR and CD speed controls. | Compare Sharp and xBR on the same sprite edges and small text. Separately, reproduce a disc stall at default speed before testing ATAPI pacing. Require repeatable improvement with unchanged read data. |
 | Medium | **ATI fidelity.** [DingusPPC](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8) offers fill operations to study. | Select a fill observed in a SheepStation guest trace. Replay a synthetic clipped rectangle at the same pitch and depth. Compare pixels against a software reference and verify untouched borders. |
@@ -655,8 +740,9 @@ Then:
    2026-08-11 Cronocide row recorded a headline commit and missed 18 later ones.
 2. Enumerate the GitHub fork networks of `kanjitalk755/macemu`, `cebix/macemu`, `rcarmo/macemu-jit`,
    `carbjo/PocketShaver` and `khawkins98/SheepStation`, **plus forks of forks**. Do not rely on the existing watchlist,
-   because new forks are the main discovery channel. For each fork created or pushed since the last
-   sweep, compare **every branch** with its actual parent, not just the default branch. In December
+   because new forks are the main discovery channel. Follow child lists until exhausted,
+   deduplicate overlapping roots and check page totals. Include dormant branches. Compare each
+   tip with its own default and its actual parent’s default, then exclude shared parent topics. In December
    2026, the timer fix first appeared on a topic branch, and the slirp SYN-template and etherhelper
    fixes still exist only on topic branches. Before calling a fork a mirror, confirm that no branch is
    ahead of its parent. Add non-mirror branches to the table.
@@ -668,9 +754,11 @@ Then:
    unchanged ref is not source activity. Mark removed or renamed refs explicitly. Also list the
    branches and open PRs of the people who author most upstream fixes in the window (in late 2026,
    asvitkine).
-5. Query open pull requests for every watch repository, plus recently active forks-of-forks. Record
-   relevant PR head SHAs separately from default branches; an unmerged PR can hold the largest
-   active delta, as [PocketShaver pull request 30](https://github.com/carbjo/PocketShaver/pull/30) demonstrated.
+5. Page through open, draft and closed-unmerged PRs. Record head SHA, target branch, state
+   and draft flag. Fetch the PR file list even for deleted forks. Follow review discussions
+   and check whether replacement patches landed. For merged PRs, check where the merge result
+   is reachable and compare final trees before counting a feature twice. Inspect related
+   non-fork projects by active contributors. Report metadata totals separately from patch review.
 6. Classify findings as direct, technique-only, already-upstream, no relevant change, or
    unresolved provenance. BasiliskII-only does not mean irrelevant: inspect portable algorithms,
    host integration and test techniques, but state that the code path does not directly apply.
