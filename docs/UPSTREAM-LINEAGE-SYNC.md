@@ -1,6 +1,6 @@
 # Upstream Lineage and Pickup Ledger
 
-**Targeted feature scan:** [2026-12-18, RC2](#rc2-feature-scan-2026-12-18)
+**2026-12-18** · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Future investigations](#future-investigations)
 
 **Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
 **Previous survey base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
@@ -382,12 +382,13 @@ was imported. Use these projects as behavioral references only.
 reproduced the software probe’s clipping on Metal with the RC2 engine and a UI-test launcher.
 With Standard Display fixed at 1152 × 900 and integer scaling enabled, a 320 × 240 point
 Retina window gave 640 × 480 output pixels. The image began at (−256, −210). The guest still
-reported a 20-pixel menu bar. An experimental fallback to letterboxing whenever either output
+reported a 20-pixel menu bar. The fallback to letterboxing whenever either output
 dimension was smaller than the guest kept the full desktop visible at (13, 0), 614 × 480.
 Four boots passed six geometry checks each, including a return to 2× at 2304 × 1800.
 Guest-coordinate input opened File at small and large sizes. A separate SDL3 Metal fixture
 for [#141](https://github.com/khawkins98/SheepStation/pull/141) mapped all 30 synthetic
 AppKit move, press and release sequences within two guest pixels across six window sizes.
+The fix landed on main after RC2 in [`62dd1b5c`](https://github.com/khawkins98/SheepStation/commit/62dd1b5c).
 Physical clicks through the full app and moving between displays still need testing.
 
 **Which build did Finder launch?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
@@ -461,6 +462,67 @@ the host and test cancellation and retries. Default NAT discovery remains unveri
   reports Finder on 9.2.2 using a host pseudo-kernel (open at `1aff9884d0`).
   Record OS version and boot architecture alongside any comparison. Neither result validates
   SheepStation’s native NanoKernel path.
+
+### Upstream changes since the scan (2026-12-18)
+
+This targeted check used SheepStation [`62dd1b5c`](https://github.com/khawkins98/SheepStation/commit/62dd1b5c)
+and the December 13 pins above, plus the later RC2 references where available.
+For the next comparison, use the newer tips below wherever they supersede a dated row.
+We inspected public source and metadata without running external code.
+
+**Forks.** The five networks in the [refresh procedure](#refresh-procedure) returned 329
+direct fork entries. Branch listings for the three lineage repositories and 28 lateral
+repositories showed four advances on tracked branches. We did not recursively enumerate
+forks of forks. The `cat7/classicvirtio` pull request endpoint returned 404.
+
+| Branch and comparison | Finding | SheepStation decision |
+|---|---|---|
+| [kanjitalk755/macemu master](https://github.com/kanjitalk755/macemu/compare/78c5a920df...734d56f7a9) | [#341](https://github.com/kanjitalk755/macemu/pull/341) merged ekoeppen’s Unix serial cancellation fix. | [Serial workers](../shared/Unix/serial_unix.cpp) already poll cancellation pipes. Check blocked reads and writes on close if a hang recurs. |
+| [asvitkine/macemu master](https://github.com/asvitkine/macemu/compare/e3a4cd706c...fa159d5610) | 18 commits including launcher, sandbox, ExtFS and cache work. | [ExtFS](../shared/Unix/extfs_unix.cpp) already guards unchanged dates across daylight saving transitions. Evaluate print conversion isolation separately from emulator sandboxing. |
+| [cat7/macemu-cat7 usb-passthrough](https://github.com/cat7/macemu-cat7/compare/66e7f4867f...6d6924169d) | A cache invalidation could miss overlapping blocks or wrap over 128 KiB. | Our [block cache](../SheepShaver/src/kpx_cpu/src/cpu/block-cache.hpp) already checks earlier starts and scans active blocks for large ranges. |
+| [PocketShaver os-x](https://github.com/carbjo/PocketShaver/compare/de70894727...7fed435f90) | [Startup Disk persistence](https://github.com/carbjo/PocketShaver/commit/617dea8aec) and [OpenGL lighting](https://github.com/carbjo/PocketShaver/commit/7fed435f90) changed on this branch only. | Compare restart and cold boot after choosing the second of two private bootable volumes. The G5 firmware and lighting changes have different hardware assumptions. |
+
+Of three new kanjitalk755 forks since December 10, ekoeppen’s change landed above and
+taquitos’ `bpi-cm4` changes concern BasiliskII. The third, spc6486, has
+[Linux AArch64 regression tests](https://github.com/spc6486/macemu/tree/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac)
+on `bookmac` and `stability-755` at `769ecb3419`. Its default branch alone hides this work.
+
+**Emulators.** Across 70 branch heads, the six default tips still match their individual
+pins. Granny Smith `e1570d4804`, BeigeBox `9689fe3d10`, classic-sdk `96da8abfb8`,
+PocketShaver `3f0543e649`, DingusPPC `82aa59be4a` and SheepRazor `5dfe32ade4` are the
+comparison points. [SheepRazor #7](https://github.com/ibraud/SheepRazor/pull/7) remains
+open at `1aff9884d0`. BeigeBox’s existing snapshot includes a [9.2.1 timing fix](https://github.com/AgentiLoop/BeigeBox/commit/2e5d14e1c7b6c2fe462bafbf2819b1448179e7f4).
+If a boot stalls reproducibly, compare guest ticks against device service intervals before
+changing JIT scheduling. A 9.2.2 preset alone tells us nothing about boot completion.
+
+**Related projects.** [AppleBridge #431](https://github.com/LoetLuemmel/AppleBridge/pull/431)
+and [#432](https://github.com/LoetLuemmel/AppleBridge/pull/432) added a wired Ethernet tunnel
+and daemon after our pointer scan (`f3d0840c59` to `55d2409022`). Their Chooser result used
+a custom PocketShaver build and privileged LAN access. Keep printer trials isolated.
+[ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver/commit/230fbe6871) splits
+large relative moves, as [our ADB code](../shared/adb.cpp) already does. Its
+[capture restoration](https://github.com/alollini/ShapeShiftShaver/commit/f0433fe6cf)
+suggests testing a captured drag across a fullscreen toggle and focus loss.
+
+Default tips that advanced in the 17-project [Mac OS 9 registry](#mac-os-9-renaissance--ecosystem-reference-registry)
+were ShapeShiftShaver `120c11eb52`, Zac-OS-9 `af5ce9c748`, okapia `43d620807a`,
+systemless `ad8997f442`, RetroBoot `a25b6a2ba0`, ClassicMac `8572400b66`,
+classic-media-center `7af7a55ee2` and h264-classic `9a6ca9e416`. This was a tip comparison
+with selected changes reviewed. The December 13 rows preserve the earlier evidence.
+
+### Future investigations
+
+These are proposed experiments in priority order. The [RC2 results](#rc2-feature-scan-2026-12-18)
+describe what already worked. Keep third-party implementations as behavioral references.
+
+| Priority | Investigation and evidence | Next experiment and pass condition |
+|---|---|---|
+| High | **Developer mode.** [classic-sdk](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md) inspired the two-fork check. Four shared-folder launches passed. | Deploy two builds to the same Work Disk path through the app. Wait for the volume, launch each from Finder and verify both fork checksums and the new resource marker after replacement. |
+| High | **Virtual LaserWriter.** [Granny Smith](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md) separates discovery from delivery. Two private VDE jobs printed. | On default NAT, check whether a local endpoint sees the Chooser query. Require one printer entry. With conversion isolated, cancel one job and retry another. Expect no cancelled output and one complete PDF. |
+| Medium | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. [Local tests](../SheepShaver/tools/test_timer_rmvtime_uaf.py) cover nested removal. | Postpone an armed timer, reset before expiry, then arm a fresh timer. Require zero callbacks from the old task and exactly one from the new one. |
+| Medium | **Game compatibility.** [PocketShaver](https://github.com/carbjo/PocketShaver) exposes xBR and CD speed controls. | Compare Sharp and xBR on the same sprite edges and small text. Separately, reproduce a disc stall at default speed before testing ATAPI pacing. Require repeatable improvement with unchanged read data. |
+| Medium | **ATI fidelity.** [DingusPPC](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8) offers fill operations to study. | Select a fill observed in a SheepStation guest trace. Replay a synthetic clipped rectangle at the same pitch and depth. Compare pixels against a software reference and verify untouched borders. |
+| Lower | **Boot architecture.** [BeigeBox](https://github.com/AgentiLoop/BeigeBox/tree/9689fe3d10f32f685614451837fbaad376f17b44) and [SheepRazor #7](https://github.com/ibraud/SheepRazor/pull/7) report different guest and kernel paths. | Compare startup milestones only for matched OS and ROM pairs. Record kernel path, Finder interaction and clean shutdown. Mark unmatched cases incomparable. |
 
 ## August 2026 delta (historical)
 

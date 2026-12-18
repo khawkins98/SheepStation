@@ -9,6 +9,9 @@ macOS arm64 port._
 
 For the [RC2 feature scan](UPSTREAM-LINEAGE-SYNC.md#rc2-feature-scan-2026-12-18), see the
 results for guest builds, pointer timing, Chooser printing and Retina displays.
+The [December 18 upstream check](UPSTREAM-LINEAGE-SYNC.md#upstream-changes-since-the-scan-2026-12-18)
+updates selected branch tips. [Future investigations](UPSTREAM-LINEAGE-SYNC.md#future-investigations)
+lists priorities and pass conditions.
 
 **Baseline:** “N commits ahead” is against `kanjitalk755/macemu` `master` at 2026-06-06 unless noted.
 **Related docs:**
