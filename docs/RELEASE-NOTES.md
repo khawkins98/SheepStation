@@ -9,9 +9,9 @@ row here in the same PR.
 -->
 
 > **`v1.0.0-rc.2`** is the second public release candidate for SheepStation 1.0.
-> Download `SheepStation-v1.0.0-rc.2-macos-arm64.zip` from
-> [GitHub Releases](https://github.com/khawkins98/SheepStation/releases), where its sha256 is
-> published. It contains no Apple ROMs or Mac OS media.
+> Look for `SheepStation-v1.0.0-rc.2-macos-arm64.zip` and its SHA-256 on
+> [GitHub Releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1).
+> If RC2 isn’t listed yet, the download is still pending. SheepStation contains no Apple ROMs or Mac OS media.
 
 A release candidate is meant to become 1.0 unless testing finds a problem worth fixing first, so
 please report what you find. Keep separate backups of any Mac disk you care about.
@@ -144,7 +144,7 @@ xattr -dr com.apple.quarantine /Applications/SheepStation.app
 ```
 
 Only do either for a copy downloaded from the
-[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2), whose
+[release page](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1), whose
 SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.2-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 

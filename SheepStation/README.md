@@ -9,8 +9,7 @@ but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-M
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
 
-The current release, `v1.0.0-rc.2`, and its known issues are in the
-[release notes](../docs/RELEASE-NOTES.md).
+See the [RC2 release notes](../docs/RELEASE-NOTES.md) for changes and known issues.
 The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.2.2 installer.
 For quick answers (also readable offline inside the app via **Help → SheepStation Help**), see the
 [FAQ](../docs/FAQ.md).
@@ -21,6 +20,9 @@ For quick answers (also readable offline inside the app via **Help → SheepStat
 [Networking & SheepSSL](#networking-and-appletalk) · [Common remedies](#common-remedies)
 
 ## Install and open the app
+
+Download the file ending in `-macos-arm64.zip` from [SheepStation releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1),
+unzip it and move **SheepStation.app** to Applications.
 
 A release app carries its own emulator engine, libraries and Python, so it needs no source
 checkout or Homebrew. It is arm64-only and needs macOS 26.2 or later (see the
@@ -286,7 +288,8 @@ lazily on demand when you open a Linux app and shuts down automatically after id
   bundle (~678 MiB / ~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or
   toggle it on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves
   your files and app choices).
-- **Software Center & shortcuts:** Open **Software Center** on the **UnClassic** volume to launch
+- **Software Center & shortcuts:** In Finder, open the **UnClassic** volume (type **UnClassic**
+  on the desktop and press **Command-O**). Open **Software Center** to launch
   pre-installed Firefox and Geany, install and remove Flathub apps such as GIMP (Flathub changes
   require native macOS confirmation dialogs), or choose **File → Update Shortcuts** (`Cmd+U`) to
   refresh app shortcuts copied onto your Desktop or Startup Disk. Shortcuts copied onto your Startup

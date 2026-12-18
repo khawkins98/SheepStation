@@ -57,7 +57,7 @@ intentional classic-Mac guest conventions.
 
 1. `$NS_SLOT_BINARY` (developer and test-harness override)
 2. **Choose SheepShaver…** selection (`~/Library/Application Support/SheepStation/emulator-path`)
-3. Built-in engine inside a release app (`Contents/MacOS/SheepShaver`)
+3. Built-in engine inside a release app (`Contents/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver`)
 4. Enclosing SheepStation checkout, then `PATH`, `/opt/homebrew/bin`, and `/usr/local/bin`
 
 **SheepStation → Settings… → Emulator engine** shows the active path and source
