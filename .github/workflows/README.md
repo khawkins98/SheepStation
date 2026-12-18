@@ -93,7 +93,7 @@ both PRs and pushes to `main`, sharding the five slowest stateless I/O-bound mod
 (`test_ns_boot_lock:4`, `test_qemu_rig_probe_policy:4`, `test_gates_task_portable:4`,
 `test_slot_boot_dry_run:2`, `test_slot_crash_report_retention:2`) via `--shard`. On
 `pull_request`, standalone host-C++ leaves (`sheepssl`, `vde_reconnect`, and
-`guest-tools-launcher/**` other than `NOTICE.txt`, which `test_make_guest_tools_disc` reads)
+`guest-tools-launcher/**` other than `NOTICE.txt` and `forks.json`, which `test_make_guest_tools_disc` reads)
 are excluded because `sheepssl-units.yml` (`contabo`) and `source-contracts.yml`
 (`contabo-short`) cover them; pushes to `main`
 keep full unfiltered path coverage. Generated-configure probes (`test_configure_addressing`)
