@@ -139,15 +139,27 @@ from the installation and boot disks.
 
 The application entered the hosted CFM library, produced repeated 640×480 Metal
 swaps into its QuickDraw drawable, and displayed a textured gameplay scene. A
-cropped console frame showed the stone stairs, weapon view, lighting and a health
-pickup. With this arm the original black-frame symptom is absent.
+cropped gameplay frame showed the stone stairs, weapon view and lighting effects.
+With this arm the original black-frame symptom is absent.
 
 The first timing attempt did not produce an authenticated score. The application
 returned to Finder with `DSErrCode=000a` after the console was recovered and several
 benchmark commands were submitted, including enabling the game's disk log.
 The boot log recorded PPC illegal-instruction execution before the CFM termination
 call. The order establishes the guest error and the rendering result separately.
-The causal command and performance are still unmeasured.
+The controlled replay omitted the disk-log command, verified the console was
+responding before playback, and opened the console after the replay to read the
+score. Quake reported **1,346 frames in 94.2 seconds (14.3 fps)** and then quit
+normally. SheepStation observed CFM termination and a clean guest shutdown. This
+single Apple M5 sample used the shared boot gate, 640×480 scanout, guest VM on,
+SLIRP and SDL GPU Metal. The different guest OS, ROM and presentation path in
+the SheepRazor reference prevent a matched performance comparison.
+
+Private score receipt:
+`gl-spike.q4PrHt/quake-preview-timedemo-controlled/score-console.png` under the
+Quake workload directory. SHA-256:
+`02430ca33b49cdb4cee7609f20ea7a72557e1fdb2620ef0213443b67570d577a`.
+The trigger of the earlier guest error remains unmeasured.
 
 ### Renderer provenance
 
