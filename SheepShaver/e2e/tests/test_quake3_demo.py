@@ -1,6 +1,8 @@
 """The Quake III result must come from the current replay."""
 
-from run_quake3_demo import primitive_rejections, timing_result
+from PIL import Image, ImageDraw
+
+from run_quake3_demo import console_echoed_token, host_swaps, primitive_rejections, scene_content_tiles, timing_result
 
 
 def test_quake3_result_accepts_real_console_punctuation():
@@ -19,3 +21,48 @@ def test_quake3_rejected_draws_are_counted_by_reason():
            "[ATI-PRIM-REJECT] reason=context count=4 fmt=00000087\n"
            "[ATI-PRIM-REJECT] reason=texture-state count=128 fmt=00000087\n")
     assert primitive_rejections(log) == {"texture-state": 128, "context": 4}
+
+
+def test_quake3_result_accepts_punctuation_from_hosted_console_crop():
+    assert timing_result("1346 frames. 94,2 seconds. 14.3 fps", None) == {
+        "frames": 1346, "seconds": 94.2, "fps": 14.3,
+    }
+
+
+def test_host_swap_counter_ignores_offscreen_and_rejected_draws():
+    log = (
+        "[OPENGL-SPIKE] synchronous-window-swap=1 640x480 backend=metal count=64\n"
+        "[OPENGL-SPIKE] synchronous-window-swap=0 640x480 backend=metal count=128\n"
+        "[OPENGL-SPIKE] synchronous-offscreen-swap=1 128x128 backend=metal count=160\n"
+        "[OPENGL-SPIKE] synchronous-window-swap=1 640x480 backend=metal count=96\n"
+    )
+    assert host_swaps(log) == 96
+
+
+def test_host_console_requires_the_same_token_on_both_lines():
+    ink = Image.new("L", (340, 80))
+    token = Image.new("L", (80, 16))
+    draw = ImageDraw.Draw(token)
+    for x in range(0, 80, 8):
+        draw.rectangle((x, 2, x + 3, 10), fill=255)
+    assert not console_echoed_token(ink)
+    ink.paste(token, (64, 32))
+    assert not console_echoed_token(ink)
+    ink.paste(token, (8, 48))
+    assert console_echoed_token(ink)
+    ink.putpixel((8, 48), 255)
+    assert not console_echoed_token(ink)
+
+def test_scene_content_excludes_a_black_view_with_a_solid_hud(tmp_path):
+    image = Image.new("L", (576, 406))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((30, 365, 530, 380), fill=255)
+    path = tmp_path / "scene.png"
+    image.save(path)
+    assert scene_content_tiles(path) == 0
+
+    # Varying brightness spread across the view counts as content.
+    for x in range(576):
+        draw.line((x, 0, x, 350), fill=32 + x % 96)
+    image.save(path)
+    assert scene_content_tiles(path) == 12

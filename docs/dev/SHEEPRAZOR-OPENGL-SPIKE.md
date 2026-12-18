@@ -184,6 +184,22 @@ are startup and menu aggregates before the replay. They establish the cost
 of those swaps. Timedemo needs its own swap measurements before choosing a
 performance optimization.
 
+### Running the hosted Quake lane
+
+```sh
+make -C SheepShaver bench-quake3-demo \
+  SYSTEM=/path/to/private-hosted-quake.dsk NATIVE_NVRAM=off RUNS=1 \
+  E2E_QUAKE3_ARGS='--renderer host-opengl --guest-vm on --demo-timeout 210'
+```
+
+The runner uses the 640×480 demo mode. It clears the console, checks that the
+guest echoed a fresh token, captures part of the arena during playback, and
+reads the 1,346-frame score. The result also records host window swaps, guest
+system-error state, CFM teardown and clean power-down. The benchmark target
+requires exclusive host admission. Use `e2e-quake3-demo` for the shared functional
+lane and `--guest-vm off` to test the hybrid VM policy. Both targets clone
+`SYSTEM` before booting.
+
 ### Preparing another private preview disk
 
 Build the optional `OpenGLSpikeFixture_APPL` target with the same Retro68 toolchain

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the classic Mac Quake III Arena demo on a private ATI games disk clone."""
+"""Run the classic Mac Quake III Arena demo on a private games disk clone."""
 
 import argparse
 import json
@@ -12,26 +12,38 @@ import sys
 import tempfile
 import time
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from run_ati_video import PROFILE, wait_for_desktop
-from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, observe, ocr
+from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, observe, ocr, vm_policy, waits
 from sse2e.driver import UiDriver
 from sse2e.session import GuestSession, file_sha256
 
-TIMING = re.compile(r"\b(\d+)\s+frames[, ]+?(\d+\.\d+)\s+seconds[: ]+?(\d+\.\d+)\s+fps\b", re.I)
+TIMING = re.compile(
+    r"\b(\d+)\s+frames[.,: ]+(\d+[.,]\d+)\s+seconds[.,: ]+(\d+[.,]\d+)\s+fps\b",
+    re.I,
+)
 REJECTED = re.compile(r"^\[ATI-PRIM-REJECT\] reason=([\w-]+) count=([1-9]\d*)", re.M)
 PRIMITIVES = re.compile(r"^\[ATI-PRIM-SINK\].*?\baccepted=(\d+)\b", re.M)
+HOST_SWAP = re.compile(r"^\[OPENGL-SPIKE\] synchronous-window-swap=1 .*\bcount=(\d+)$", re.M)
+HOST_SUMMARY = re.compile(
+    r"^\[OPENGL-SPIKE\] summary swaps=(\d+) rejected=(\d+) swap-us=(\d+) "
+    r"readback-us=(\d+) max-swap-us=(\d+) timed=1$", re.M,
+)
+DEMO001_FRAMES = 1346
 
 
-def timing_result(text: str, marker: str) -> dict | None:
-    # The marker follows the launch command and precedes its result. A previous
-    # score must never satisfy a subsequent replay if the guest stopped reading input.
-    _, present, current = text.lower().rpartition(marker)
-    match = TIMING.search(current) if present else None
+def timing_result(text: str, marker: str | None) -> dict | None:
+    # The ATI route keeps the replay marker in the same OCR frame as the score.
+    # The hosted route has already verified that the console was cleared.
+    if marker is not None:
+        _, present, text = text.lower().rpartition(marker)
+        if not present:
+            return None
+    match = TIMING.search(text)
     if match is None:
         return None
-    frames, seconds, fps = int(match[1]), float(match[2]), float(match[3])
+    frames, seconds, fps = int(match[1]), float(match[2].replace(",", ".")), float(match[3].replace(",", "."))
     if frames <= 0 or seconds <= 0 or fps <= 0:
         return None
     # Quake prints one decimal place for seconds and FPS. Allow its rounding.
@@ -93,18 +105,155 @@ def run_timedemo(vnc, artifacts: Path, count: int, timeout: float) -> list[dict]
     return results
 
 
+def read_host_score(vnc, frame: Path) -> dict | None:
+    vnc.capture_region(str(frame), 0, 144, 340, 80)
+    lines = []
+    with Image.open(frame) as captured:
+        console = captured.convert("L")
+    for y in (48, 32, 16, 0, 64):
+        band = console.crop((0, y, console.width, y + 17))
+        variants = (ImageOps.autocontrast(band, cutoff=1), band.point(lambda shade: 255 if shade >= 110 else 0))
+        for index, variant in enumerate(variants):
+            ink = ImageOps.invert(variant)
+            enlarged = ink.resize((ink.width * 3, ink.height * 3), Image.Resampling.BICUBIC)
+            line = frame.with_suffix(f".line-{y}-{index}.png")
+            ImageOps.expand(enlarged, border=12, fill=255).save(line)
+            text = ocr.read(line, psm=7, timeout=5)
+            lines.append(text)
+            result = timing_result(text, None)
+            if result is not None and result["frames"] == DEMO001_FRAMES:
+                frame.with_suffix(".txt").write_text("\n".join(lines))
+                return result
+    frame.with_suffix(".txt").write_text("\n".join(lines))
+    return None
+
+
+def console_ink(frame: Path) -> Image.Image:
+    # Gray text has a green component, while the console background is red.
+    with Image.open(frame) as captured:
+        return captured.convert("RGB").getchannel("G").point(lambda shade: 255 if shade >= 40 else 0)
+
+
+def console_echoed_token(ink: Image.Image) -> bool:
+    # At 640x480, the 10-character token appears twice: after the six-character
+    # echo prompt and space, then alone on the next line. Compare the glyphs
+    # directly because OCR frequently confuses this font's narrow digits.
+    command = ink.crop((64, 32, 144, 48))
+    response = ink.crop((8, 48, 88, 64))
+    return command.histogram()[255] >= 100 and not ImageChops.difference(command, response).getbbox()
+
+
+def scene_content_tiles(frame: Path) -> int:
+    # A black framebuffer with a visible HUD can still contain bright pixels.
+    # Require textured-looking luminance over several parts of the gameplay crop.
+    with Image.open(frame) as captured:
+        scene = captured.convert("L")
+    count = 0
+    for row in range(3):
+        for column in range(4):
+            tile = scene.crop((
+                column * scene.width // 4, row * scene.height // 3,
+                (column + 1) * scene.width // 4, (row + 1) * scene.height // 3,
+            ))
+            histogram = tile.histogram()[24:]
+            if sum(histogram) >= tile.width * tile.height * 0.04 and sum(bool(n) for n in histogram) >= 24:
+                count += 1
+    return count
+
+
+def host_swaps(log: str) -> int:
+    return max((int(value) for value in HOST_SWAP.findall(log)), default=0)
+
+
+def wait_host_swaps(log_fn, target: int, deadline: float) -> None:
+    while time.monotonic() < deadline:
+        log = log_fn()
+        if host_swaps(log) >= target:
+            return
+        if "[OPENGL-SPIKE] selector=408 " in log:
+            raise RuntimeError("Quake unloaded the OpenGL bridge before the replay completed")
+        time.sleep(0.5)
+    raise ocr.OcrUnmeasured(f"OpenGL did not reach swap {target} within the replay timeout")
+
+
+def run_host_timedemo(vnc, guest, artifacts: Path, count: int, timeout: float, log_offset: int) -> list[dict]:
+    def game_log():
+        return guest.log_text()[log_offset:]
+
+    # Let the startup animation play through the first attract scene. Opening
+    # the console sooner reached a working prompt but Quake crashed on replay.
+    wait_host_swaps(game_log, 1024, time.monotonic() + 75)
+    vnc.key("esc")
+    time.sleep(0.8)
+    vnc.key("`")
+    time.sleep(0.8)
+    results = []
+    for index in range(count):
+        marker = "".join(secrets.choice("27") for _ in range(10))
+        console_command(vnc, "clear")
+        clear_frame = artifacts / f"timedemo-{index + 1}-clear.png"
+        vnc.capture_region(str(clear_frame), 0, 144, 340, 80)
+        if console_ink(clear_frame).crop((0, 0, 340, 64)).getbbox():
+            raise ocr.OcrUnmeasured("could not verify that Quake cleared the console before replay")
+        console_command(vnc, f"echo {marker}")
+        marker_frame = artifacts / f"timedemo-{index + 1}-marker.png"
+        for attempt in range(5):
+            vnc.capture_region(str(marker_frame), 0, 144, 340, 80)
+            if console_echoed_token(console_ink(marker_frame)):
+                break
+            if attempt == 4:
+                raise ocr.OcrUnmeasured("could not verify that Quake echoed the current replay marker")
+            time.sleep(0.6)
+        console_command(vnc, "timedemo 1")
+        time.sleep(0.8)
+        console_command(vnc, "set nextdemo toggleconsole")
+        time.sleep(0.8)
+        before = host_swaps(game_log())
+        console_command(vnc, "demo demo001")
+        print(f"Quake III replay {index + 1} started after hosted swap {before}", flush=True)
+        deadline = time.monotonic() + timeout
+        # The host publishes the swap counter every 32 frames. Wait beyond
+        # one complete demo before opening the console over the rendered scene.
+        wait_host_swaps(game_log, before + DEMO001_FRAMES // 2, deadline)
+        scene_frame = artifacts / f"timedemo-{index + 1}-scene.png"
+        vnc.capture_region(str(scene_frame), 32, 24, 576, 406)
+        wait_host_swaps(game_log, before + DEMO001_FRAMES + 96, deadline)
+        frame = artifacts / f"timedemo-{index + 1}.png"
+        result = read_host_score(vnc, frame)
+        if result is None:
+            vnc.key("`")
+            time.sleep(1)
+        while result is None and time.monotonic() < deadline:
+            result = read_host_score(vnc, frame)
+            if result is None:
+                time.sleep(0.8)
+        if result is None or result["frames"] != DEMO001_FRAMES:
+            raise ocr.OcrUnmeasured(f"could not confirm timedemo {index + 1} after the current replay")
+        tiles = scene_content_tiles(scene_frame)
+        if tiles < 6:
+            raise ocr.OcrUnmeasured(f"the Quake scene crop showed content in only {tiles} of 12 tiles")
+        result["scene_content_tiles"] = tiles
+        results.append(result)
+    console_command(vnc, "quit")
+    return results
+
+
 def run(args, artifacts: Path, report: dict) -> int:
     private_disk = artifacts / "system.dsk"
     native = native_nvram.launch_inputs(args.native_nvram)
     extra_env = {
         "NS_UI_AUTH": "1",
-        "NS_M18_GUEST_VM_OFF": "0",
+        "NS_M18_GUEST_VM_OFF": "1" if args.guest_vm == "off" else "0",
         "NS_M18_RAGE128PS_3D_BACKEND": "metal",
         "NS_M18_RAGE128PS_TOPOLOGY_EXPAND": "1",
     }
+    host_opengl = args.renderer == "host-opengl"
+    if host_opengl:
+        extra_env.update(NS_OPENGL_SPIKE="1", NS_OPENGL_SPIKE_TIMINGS="1")
     with GuestSession(
         args.system, artifacts / "ui", profile=PROFILE, clone_dest=private_disk,
         extra_env=extra_env, foreground_qualified=True, console_transport="vnc",
+        emulator_args=("--ether", "slirp") if host_opengl else (),
         admission_mode="exclusive" if args.benchmark else "shared", native=native,
         timeout=int(420 + args.runs * args.demo_timeout), measured=args.benchmark,
     ) as guest:
@@ -120,9 +269,20 @@ def run(args, artifacts: Path, report: dict) -> int:
                 guard_pipeline=guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard()]),
             )
             report["workload_log_offset"] = len(guest.log_text())
-            finder.open_app(driver, args.app, folder_path=(args.volume, *args.folder), timeout=70)
-            time.sleep(3)
-            report["samples"] = run_timedemo(vnc, artifacts, args.runs, args.demo_timeout)
+            if host_opengl:
+                finder.open_path(
+                    driver, (args.volume, *args.folder),
+                    settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
+                    focus_desktop=True, timeout=25,
+                )
+                finder.open_app(driver, args.app, parent_title=args.folder[-1], timeout=70)
+                report["samples"] = run_host_timedemo(
+                    vnc, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
+                )
+            else:
+                finder.open_app(driver, args.app, folder_path=(args.volume, *args.folder), timeout=70)
+                time.sleep(3)
+                report["samples"] = run_timedemo(vnc, artifacts, args.runs, args.demo_timeout)
             driver.wait_for(finder.is_finder_owner, step="quake3_return_to_finder", timeout=30)
             report["shutdown"] = guest.shutdown(timeout=60)
         finally:
@@ -138,16 +298,34 @@ def run(args, artifacts: Path, report: dict) -> int:
     nvram = native_nvram.witness(log, args.native_nvram)
     if not nvram["ok"]:
         raise ocr.OcrUnmeasured(nvram["reason"])
-    receipt = PRIMITIVES.search(log)
-    if receipt is None:
-        raise ocr.OcrUnmeasured("ATI primitive sink receipt unavailable")
-    report["ati_primitives_accepted"] = int(receipt[1])
-    rejected = primitive_rejections(log[report["workload_log_offset"]:])
-    if rejected:
-        report["ati_primitive_rejection_lower_bounds"] = rejected
-        raise RuntimeError("Rage 128 discarded 3D commands during the Quake III workload")
-    if report["ati_primitives_accepted"] == 0:
-        raise RuntimeError("no Rage 128 3D primitives accepted")
+    if host_opengl:
+        vm = vm_policy.read(log)
+        report["guest_vm_witness"] = vm.to_dict()
+        if args.guest_vm == "on" and not vm.vm_started:
+            raise ocr.OcrUnmeasured("guest Virtual Memory did not report starting")
+        if args.guest_vm == "off" and (vm.vm_started or vm.state != vm_policy.HYBRID):
+            raise ocr.OcrUnmeasured("guest Virtual Memory off policy was not confirmed")
+        summaries = HOST_SUMMARY.findall(log[report["workload_log_offset"]:])
+        if not summaries or host_swaps(log) < DEMO001_FRAMES:
+            raise ocr.OcrUnmeasured("the hosted OpenGL route has no complete swap receipt")
+        swaps, rejected, swap_us, readback_us, peak_us = map(int, summaries[-1])
+        report["host_opengl"] = {
+            "swaps": swaps, "rejected": rejected, "swap_us": swap_us,
+            "readback_us": readback_us, "max_swap_us": peak_us,
+        }
+        if rejected:
+            raise RuntimeError("OpenGL rejected window swaps during the Quake III workload")
+    else:
+        receipt = PRIMITIVES.search(log)
+        if receipt is None:
+            raise ocr.OcrUnmeasured("ATI primitive sink receipt unavailable")
+        report["ati_primitives_accepted"] = int(receipt[1])
+        rejected = primitive_rejections(log[report["workload_log_offset"]:])
+        if rejected:
+            report["ati_primitive_rejection_lower_bounds"] = rejected
+            raise RuntimeError("Rage 128 discarded 3D commands during the Quake III workload")
+        if report["ati_primitives_accepted"] == 0:
+            raise RuntimeError("no Rage 128 3D primitives accepted")
     frame_counts = {sample["frames"] for sample in report["samples"]}
     if len(frame_counts) != 1:
         raise ocr.OcrUnmeasured("timedemo frame counts disagree")
@@ -162,6 +340,10 @@ def main() -> int:
     parser.add_argument("--volume", default="untitled", help="Finder name of the system volume")
     parser.add_argument("--folder", action="append", help="Each folder under the volume, top-down (default: Quake 3 Demo)")
     parser.add_argument("--app", default="MacQuake3", help="Finder name of the installed demo")
+    parser.add_argument("--renderer", choices=("rage128", "host-opengl"), default="rage128",
+                        help="host-opengl requires a private disk with the SheepRazor 0.2.2 library installed")
+    parser.add_argument("--guest-vm", choices=("disk", "on", "off"), default="disk",
+                        help="Hosted OpenGL VM policy. On requires the disk's saved VM setting to be on")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--benchmark", action="store_true", help="Require an exclusive performance boot")
     parser.add_argument("--demo-timeout", type=float, default=120)
@@ -169,6 +351,8 @@ def main() -> int:
     args = parser.parse_args()
     if not args.system.is_file() or args.runs < 1 or not 0 < args.demo_timeout <= 600:
         parser.error("--system must exist, --runs must be positive, and --demo-timeout must be in (0, 600]")
+    if args.renderer != "host-opengl" and args.guest_vm != "disk":
+        parser.error("--guest-vm on/off applies to --renderer host-opengl")
     args.system = args.system.resolve()
     if args.folder is None:
         args.folder = ["Quake 3 Demo"]
@@ -185,7 +369,8 @@ def main() -> int:
         "system": str(args.system), "profile": PROFILE, "native_nvram": args.native_nvram,
         "disk_size": args.system.stat().st_size, "disk_mtime_ns": args.system.stat().st_mtime_ns,
         "app_path": [args.volume, *args.folder, args.app],
-        "replay": "demo001", "load_before": os.getloadavg(), "verdict": "UNMEASURED",
+        "replay": "demo001", "renderer": args.renderer, "guest_vm": args.guest_vm,
+        "exclusive_timing": args.benchmark, "load_before": os.getloadavg(), "verdict": "UNMEASURED",
     }
     code = 4
     try:
@@ -196,7 +381,9 @@ def main() -> int:
         if observe.saw_guest_crash(log) or failure_bundle.analyze_dserr(log).status == "error":
             report.update(verdict="FAIL", reason="guest crash or system error recorded")
             code = 1
-        elif rejected := primitive_rejections(log[report.get("workload_log_offset", len(log)):]):
+        elif args.renderer == "rage128" and (
+            rejected := primitive_rejections(log[report.get("workload_log_offset", len(log)):])
+        ):
             report.update(
                 verdict="FAIL", reason="Rage 128 discarded 3D commands during the Quake III workload",
                 ati_primitive_rejection_lower_bounds=rejected, timing_status=str(exc),

@@ -756,6 +756,9 @@ class Vnc(_Keyboard):
     def capture(self, path: str) -> None:
         self._client.captureScreen(path)
 
+    def capture_region(self, path: str, x: int, y: int, width: int, height: int) -> None:
+        self._client.captureRegion(path, x, y, width, height)
+
     def capture_joined(self, path: str) -> dict[str, str]:
         """Capture one full frame and require its exact server publication receipt.
 
