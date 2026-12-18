@@ -1447,6 +1447,11 @@ struct AppState {
     /// until `running.insert` completes or launch fails, preventing overlapping `uc-supervisor`
     /// spawns from unlinking an active `uc3` socket.
     launches_in_flight: Mutex<HashSet<String>>,
+    /// Per-Mac reservations held across stopped-VM disk/lifecycle operations so `launch_vm` and
+    /// `restore_vm_snapshot` cannot start that Mac concurrently while `state.running` stays
+    /// unlocked for all other Macs. Excluded from `active_running_vm_ids_for_quit` so
+    /// stopped-disk work does not trigger running-VM quit dialogs.
+    stopped_ops_in_flight: Mutex<HashSet<String>>,
     /// Set when `app.quit` (`Cmd+Q`) arrives while the Library window is closed and at least one
     /// Mac is running, so the reopened Library window shows the quit confirmation on startup.
     pending_app_quit: AtomicBool,
@@ -1506,6 +1511,7 @@ impl AppState {
         running_msg: &str,
         launching_msg: &str,
     ) -> Result<std::sync::MutexGuard<'a, HashMap<String, RunningVm>>, String> {
+        // Lock ordering: always acquire `running` -> `launches_in_flight` -> `stopped_ops_in_flight`.
         let running = self.running.lock().map_err(|e| e.to_string())?;
         if running.contains_key(id) {
             return Err(running_msg.to_string());
@@ -1518,30 +1524,72 @@ impl AppState {
         {
             return Err(launching_msg.to_string());
         }
+        if self
+            .stopped_ops_in_flight
+            .lock()
+            .map_err(|e| e.to_string())?
+            .contains(id)
+        {
+            return Err("Wait for the current disk operation on this Mac to finish.".to_string());
+        }
         Ok(running)
     }
 }
 
-/// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
-/// off. Read-only on each disk, under that Mac's storage lease.
-#[tauri::command]
-fn software_update_offers(state: State<AppState>) -> Vec<software_update::ScheduleOffer> {
+fn software_update_offers_for_state(state: &AppState) -> Vec<software_update::ScheduleOffer> {
     let (running, reaped_threads): (HashSet<String>, Vec<std::thread::JoinHandle<()>>) = {
         let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
         let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
         (running.keys().cloned().collect(), threads)
     };
     join_reaped_threads(reaped_threads);
-    let deferred = state.su_offer_deferred.lock().map(|d| d.clone()).unwrap_or_default();
+    let deferred = state
+        .su_offer_deferred
+        .lock()
+        .map(|d| d.clone())
+        .unwrap_or_default();
     software_update::offers(&running, &deferred)
 }
 
+/// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
+/// off. Read-only on each disk, under that Mac's storage lease.
 #[tauri::command]
-fn apply_software_update_offer(id: String, state: State<AppState>) -> Result<software_update::ScheduleReceipt, String> {
-    // Held for the whole edit: a Start of this Mac cannot slip in between the running check and
-    // the lease (launch needs this map too), and the lease refuses one that already holds it.
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    software_update::apply_offer(&id, running.contains_key(&id))
+async fn software_update_offers(
+    app: tauri::AppHandle,
+) -> Vec<software_update::ScheduleOffer> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_state = app.state::<AppState>();
+        software_update_offers_for_state(&app_state)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn apply_software_update_offer_for_state(
+    id: &str,
+    state: &AppState,
+) -> Result<software_update::ScheduleReceipt, String> {
+    with_stopped_vm_op(
+        state,
+        id,
+        "Shut this Mac down first; its settings can be changed only while it is stopped.",
+        "Wait for startup to finish before changing this Mac's Software Update setting.",
+        "Wait for the current disk operation on this Mac to finish before changing this Mac's Software Update setting.",
+        |vm_id| software_update::apply_offer(vm_id, false),
+    )
+}
+
+#[tauri::command]
+async fn apply_software_update_offer(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<software_update::ScheduleReceipt, String> {
+    let _ = &state;
+    run_blocking_state(app, "Software Update setting", move |s| {
+        apply_software_update_offer_for_state(&id, s)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1620,9 +1668,25 @@ fn create_vm_impl(mut request: CreateVmRequest) -> Result<VmProfile, String> {
     vm::create_profile(&request)
 }
 
+fn delete_vm_for_state(id: &str, state: &AppState) -> Result<(), String> {
+    with_stopped_vm_op(
+        state,
+        id,
+        "Shut down this Mac before deleting it.",
+        "This Mac is starting. Wait for startup to finish before deleting it.",
+        "Wait for the current disk operation on this Mac to finish before deleting it.",
+        vm::delete_profile,
+    )
+}
+
 #[tauri::command]
-fn delete_vm(id: String, state: State<AppState>) -> Result<(), String> {
-    delete_vm_when_stopped_with_inflight(&id, &state.running, Some(&state.launches_in_flight))
+async fn delete_vm(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ = &state;
+    run_blocking_state(app, "Delete Mac", move |s| delete_vm_for_state(&id, s)).await
 }
 
 fn delete_vm_when_stopped(
@@ -1656,33 +1720,46 @@ fn delete_vm_when_stopped_with_inflight(
 }
 
 #[tauri::command]
-fn duplicate_vm(id: String, new_name: String, state: State<AppState>) -> Result<VmProfile, String> {
-    let running = state.ensure_vm_idle(
-        &id,
+async fn duplicate_vm(
+    id: String,
+    new_name: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Duplicate Mac",
+        id,
         "Shut down this Mac before duplicating it.",
         "Wait for startup to finish before duplicating this Mac.",
-    )?;
-    drop(running);
-    vm::duplicate_profile(&id, &new_name)
+        "Wait for the current disk operation on this Mac to finish before duplicating it.",
+        move |vm_id| vm::duplicate_profile(vm_id, &new_name),
+    )
+    .await
 }
 
 #[tauri::command]
-fn mark_vm_installed(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+async fn mark_vm_installed(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
     // Defense-in-depth alongside the frontend's own isRunning check: flipping the boot
     // target while the installer is still running would make the NEXT launch boot a
     // possibly-empty/half-installed target instead of the installer (#446/#457).
-    let running = state.ensure_vm_idle(
-        &id,
+    // StoppedVmOpGuard excludes concurrent launches while leaving state.running unlocked.
+    run_stopped_vm_op(
+        app,
+        "Mark Mac installed",
+        id,
         "Shut down this Mac before marking it as installed.",
         "Wait for startup to finish before marking this Mac as installed.",
-    )?;
-    // Keep the lifecycle lock through backup, partition-map mutation, and manifest commit. A
-    // launch must not start SheepShaver on this disk between the stopped check and the swap.
-    // APFS clonefile makes the normal backup path fast; a fallback copy may delay status polling,
-    // but blocking lifecycle changes is safer than rewriting a live guest disk.
-    let result = mark_vm_installed_stopped(&id);
-    drop(running);
-    result
+        "Wait for the current disk operation on this Mac to finish before marking this Mac as installed.",
+        mark_vm_installed_stopped,
+    )
+    .await
 }
 
 fn mark_vm_installed_stopped(id: &str) -> Result<VmProfile, String> {
@@ -2862,27 +2939,48 @@ async fn resolve_catalog_entry(window: tauri::WebviewWindow, operations: State<'
     run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
 }
 
+fn insert_runtime_optical_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<VmProfile, String> {
+    if let Some(profile) = with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if current.unclassic_disk_attached {
+                return Err(UNCLASSIC_OPTICAL_SLOT_BUSY.to_string());
+            }
+            Ok(current.rom_selection.clone())
+        },
+        |client, rom_selection| {
+            insert_runtime_optical_impl(id, path, Some(client), rom_selection.as_ref(), None)
+        },
+    )? {
+        return Ok(profile);
+    }
+    with_stopped_vm_op(
+        state,
+        id,
+        "That Mac started while inserting the disc. Try inserting the disc again.",
+        "Wait for startup to finish before inserting this disc.",
+        "Wait for the current disk operation on this Mac to finish before inserting this disc.",
+        |vm_id| insert_runtime_optical_impl(vm_id, path, None, None, None),
+    )
+}
+
 #[tauri::command]
-fn insert_runtime_optical(
+async fn insert_runtime_optical(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<VmProfile, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        if running.get(&id).is_some_and(|rv| rv.unclassic_disk_attached) {
-            return Err(UNCLASSIC_OPTICAL_SLOT_BUSY.to_string());
-        }
-        // WHY reuse instead of reconnecting: rpc_unix owns one accepted client
-        // at a time, and the Console's live-stats channel already occupies it.
-        // A second socket can connect into the listen backlog but will never be
-        // dispatched while that persistent supervisor connection is healthy.
-        ensure_rpc(&mut running, &id)?;
-        let current = running.get_mut(&id).unwrap();
-        insert_runtime_optical_impl(&id, &path, Some(current.rpc.as_mut().unwrap()), current.rom_selection.as_ref(), None)
-    } else {
-        insert_runtime_optical_impl(&id, &path, None, None, None)
-    }
+    let _ = &state;
+    run_blocking_state(app, "Insert optical disc", move |s| {
+        insert_runtime_optical_for_state(&id, &path, s)
+    })
+    .await
 }
 
 // Finder can report READY while it is still loading the desktop. An optical
@@ -3180,37 +3278,89 @@ fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u64) -> bool 
         && profile.guest_tools_seen.is_none() && profile.guest_tools_installed.is_none()
 }
 
-/// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
-/// the same runtime optical-insert path the Software Library uses.
-#[tauri::command]
-fn insert_guest_tools(id: String, expected_run_id: Option<u64>, state: State<AppState>) -> Result<VmProfile, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    let profile = vm::get_profile(&id)?;
-    let unclassic_disk_attached = running.get(&id).is_some_and(|rv| rv.unclassic_disk_attached);
+fn insert_guest_tools_for_state(
+    id: &str,
+    expected_run_id: Option<u64>,
+    state: &AppState,
+) -> Result<VmProfile, String> {
+    // Snapshot running state briefly before reading profile JSON or building the Guest Tools ISO.
+    let (is_running, unclassic_disk_attached, current_run_id) = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        match running.get(id) {
+            Some(rv) => (
+                true,
+                rv.unclassic_disk_attached,
+                Some(rv.run_id.load(Ordering::Acquire)),
+            ),
+            None => (false, false, None),
+        }
+    };
+    let profile = vm::get_profile(id)?;
     if let Some(reason) =
-        guest_tools_insert_refusal_for_run(running.contains_key(&id), unclassic_disk_attached, &profile)
+        guest_tools_insert_refusal_for_run(is_running, unclassic_disk_attached, &profile)
     {
         return Err(reason);
     }
     // A one-time choice made at installer ejection must never follow a
     // different launch or displace media inserted during first boot.
     if let Some(expected) = expected_run_id {
-        let current = running.get(&id).ok_or(GUEST_TOOLS_NOT_RUNNING)?;
-        if !first_disc_allowed(&profile, expected, current.run_id.load(Ordering::Acquire)) {
+        let run_id = current_run_id.ok_or(GUEST_TOOLS_NOT_RUNNING)?;
+        if !first_disc_allowed(&profile, expected, run_id) {
             return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
         }
     }
     let disc = prepare_guest_tools_disc(expected_run_id.is_some())?;
-    ensure_rpc(&mut running, &id)?;
-    let current = running.get_mut(&id).unwrap();
-    insert_runtime_optical_impl(
-        &id,
-        &disc.path.to_string_lossy(),
-        Some(current.rpc.as_mut().unwrap()),
-        current.rom_selection.as_ref(),
-        expected_run_id.map(|run| OpticalGuard::Startup(current.run_id.as_ref(), run)),
-    )?;
-    vm::set_guest_tools_seen(&id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
+    with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if current.unclassic_disk_attached {
+                return Err(UNCLASSIC_GUEST_TOOLS_SLOT_BUSY.into());
+            }
+            if let Some(expected) = expected_run_id {
+                if current.run_id.load(Ordering::Acquire) != expected {
+                    return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
+                }
+            }
+            Ok((current.rom_selection.clone(), current.run_id.clone()))
+        },
+        |client, (rom_selection, run_id)| {
+            let profile = vm::get_profile(id)?;
+            if let Some(reason) = guest_tools_insert_refusal_for_run(true, false, &profile) {
+                return Err(reason);
+            }
+            if let Some(expected) = expected_run_id {
+                if !first_disc_allowed(&profile, expected, run_id.load(Ordering::Acquire)) {
+                    return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
+                }
+            }
+            insert_runtime_optical_impl(
+                id,
+                &disc.path.to_string_lossy(),
+                Some(client),
+                rom_selection.as_ref(),
+                expected_run_id.map(|run| OpticalGuard::Startup(run_id.as_ref(), run)),
+            )?;
+            vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
+        },
+    )?
+    .ok_or_else(|| GUEST_TOOLS_NOT_RUNNING.to_string())
+}
+
+/// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
+/// the same runtime optical-insert path the Software Library uses.
+#[tauri::command]
+async fn insert_guest_tools(
+    id: String,
+    expected_run_id: Option<u64>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
+    run_blocking_state(app, "Insert Guest Tools", move |s| {
+        insert_guest_tools_for_state(&id, expected_run_id, s)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3233,20 +3383,42 @@ fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::EnsuredDisc, S
 
 fn retire_startup_disc(app: &tauri::AppHandle, id: &str, run_id: u64) -> Result<(), String> {
     let Some(state) = app.try_state::<AppState>() else { return Ok(()); };
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    let Some(current) = running.get(id) else { return Ok(()); };
-    if current.run_id.load(Ordering::Acquire) != run_id { return Ok(()); }
+    let session_matches = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(id)
+            .is_some_and(|current| current.run_id.load(Ordering::Acquire) == run_id)
+    };
+    if !session_matches {
+        return Ok(());
+    }
     let profile = vm::get_profile(id)?;
     if !profile.runtime_optical_media.as_deref().is_some_and(|path|
         guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir()))
     {
         return Ok(());
     }
-    ensure_rpc(&mut running, id)?;
-    let client = running.get_mut(id).unwrap().rpc.as_mut().unwrap();
-    eject_runtime_optical_impl(id, Some(client))?;
-    drop(running);
-    let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+    let retired = with_checked_rpc_context(
+        &state,
+        id,
+        |current| Ok(current.run_id.load(Ordering::Acquire)),
+        |client, actual_run_id| {
+            if actual_run_id != run_id {
+                return Ok(false);
+            }
+            let profile = vm::get_profile(id)?;
+            if !profile.runtime_optical_media.as_deref().is_some_and(|path| {
+                guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir())
+            }) {
+                return Ok(false);
+            }
+            eject_runtime_optical_impl(id, Some(client))?;
+            Ok(true)
+        },
+    )?;
+    if retired == Some(true) {
+        let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+    }
     Ok(())
 }
 
@@ -3262,28 +3434,73 @@ fn check_eject_selection(
     Ok(())
 }
 
-#[tauri::command]
-fn eject_runtime_optical(
-    id: String,
-    expected_path: Option<String>,
+fn eject_runtime_optical_for_state(
+    id: &str,
+    expected_path: Option<&str>,
     expected_run_id: Option<u64>,
-    state: State<AppState>,
+    state: &AppState,
 ) -> Result<VmProfile, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
     // Manual selections carry the disc and launch shown before confirmation.
     // The guest's own ATAPI eject notification does not ask a question.
     if let Some(expected) = expected_path {
-        let profile = vm::get_profile(&id)?;
-        let current = running.get(&id).map(|vm| vm.run_id.load(Ordering::Acquire));
-        check_eject_selection(&expected, expected_run_id, profile.runtime_optical_media.as_deref(), current)?;
+        let current = state
+            .running
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(id)
+            .map(|vm| vm.run_id.load(Ordering::Acquire));
+        let profile = vm::get_profile(id)?;
+        check_eject_selection(expected, expected_run_id, profile.runtime_optical_media.as_deref(), current)?;
     }
-    if running.contains_key(&id) {
-        ensure_rpc(&mut running, &id)?;
-        let client = running.get_mut(&id).unwrap().rpc.as_mut().unwrap();
-        eject_runtime_optical_impl(&id, Some(client))
-    } else {
-        eject_runtime_optical_impl(&id, None)
+    if let Some(profile) = with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if expected_path.is_some()
+                && Some(current.run_id.load(Ordering::Acquire)) != expected_run_id
+            {
+                return Err("The disc or Mac session changed. Check the drive before ejecting.".into());
+            }
+            Ok(())
+        },
+        |client, ()| eject_runtime_optical_impl(id, Some(client)),
+    )? {
+        return Ok(profile);
     }
+    with_stopped_vm_op(
+        state,
+        id,
+        "The disc or Mac session changed. Check the drive before ejecting.",
+        "Wait for startup to finish before ejecting this disc.",
+        "Wait for the current disk operation on this Mac to finish before ejecting this disc.",
+        |vm_id| {
+            if let Some(expected) = expected_path {
+                let profile = vm::get_profile(vm_id)?;
+                check_eject_selection(
+                    expected,
+                    expected_run_id,
+                    profile.runtime_optical_media.as_deref(),
+                    None,
+                )?;
+            }
+            eject_runtime_optical_impl(vm_id, None)
+        },
+    )
+}
+
+#[tauri::command]
+async fn eject_runtime_optical(
+    id: String,
+    expected_path: Option<String>,
+    expected_run_id: Option<u64>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
+    run_blocking_state(app, "Eject optical disc", move |s| {
+        eject_runtime_optical_for_state(&id, expected_path.as_deref(), expected_run_id, s)
+    })
+    .await
 }
 
 fn rollback_runtime_optical_guest(
@@ -3395,15 +3612,24 @@ fn with_checked_rpc<T>(
     check: impl FnOnce(&RunningVm) -> Result<(), String>,
     call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let (client, owner) = {
+    with_checked_rpc_context(state, id, check, |client, ()| call(client))
+}
+
+fn with_checked_rpc_context<C, T>(
+    state: &AppState,
+    id: &str,
+    check: impl FnOnce(&RunningVm) -> Result<C, String>,
+    call: impl FnOnce(&mut rpc_client::RpcClient, C) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let (client, owner, ctx) = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         let Some(current) = running.get(id) else { return Ok(None) };
-        check(current)?;
+        let ctx = check(current)?;
         ensure_rpc(&mut running, id)?;
         let vm = running.get_mut(id).unwrap();
         vm.rpc_borrowed = true;
         match vm.rpc.take() {
-            Some(client) => (client, vm.run_id.clone()),
+            Some(client) => (client, vm.run_id.clone(), ctx),
             None => {
                 vm.rpc_borrowed = false;
                 return Ok(None);
@@ -3418,7 +3644,7 @@ fn with_checked_rpc<T>(
         client: Some(client),
         succeeded: false,
     };
-    let result = call(borrow_guard.client.as_mut().expect("borrowed RPC client"));
+    let result = call(borrow_guard.client.as_mut().expect("borrowed RPC client"), ctx);
     if result.is_ok() {
         borrow_guard.succeeded = true;
     }
@@ -3673,11 +3899,16 @@ fn get_writable_volumes_for_state(
 }
 
 #[tauri::command]
-fn get_writable_volumes(
+async fn get_writable_volumes(
     id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<WritableVolumesStatus, String> {
-    get_writable_volumes_for_state(&id, &state)
+    let _ = &state;
+    run_blocking_state(app, "Writable volumes query", move |s| {
+        get_writable_volumes_for_state(&id, s)
+    })
+    .await
 }
 
 fn vm_volume_op_mutex(id: &str) -> std::sync::Arc<Mutex<()>> {
@@ -3709,22 +3940,27 @@ fn with_vm_storage_lease<T>(
 }
 
 #[tauri::command]
-fn create_work_disk(
+async fn create_work_disk(
     id: String,
     name: String,
     size_mb: u64,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    with_vm_storage_lease(&state, &id, |storage_lock| {
-        let profile = vm::create_work_disk_with_lock(&id, &name, size_mb, storage_lock)?;
-        let record = profile
-            .writable_volumes
-            .iter()
-            .find(|volume| volume.kind == vm::WRITABLE_VOLUME_WORK_DISK)
-            .ok_or("The Work Disk was created but not recorded")?
-            .clone();
-        attach_recorded_volume(&state, &id, &record)
+    let _ = &state;
+    run_blocking_state(app, "Create Work Disk", move |s| {
+        with_vm_storage_lease(s, &id, |storage_lock| {
+            let profile = vm::create_work_disk_with_lock(&id, &name, size_mb, storage_lock)?;
+            let record = profile
+                .writable_volumes
+                .iter()
+                .find(|volume| volume.kind == vm::WRITABLE_VOLUME_WORK_DISK)
+                .ok_or("The Work Disk was created but not recorded")?
+                .clone();
+            attach_recorded_volume(s, &id, &record)
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -3771,23 +4007,28 @@ fn attach_copied_writable_image(
 }
 
 #[tauri::command]
-fn attach_library_volume(
+async fn attach_library_volume(
     id: String,
     source_path: String,
     label: String,
     read_only: bool,
     session_only: Option<bool>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    attach_copied_writable_image(
-        &state,
-        &id,
-        &source_path,
-        vm::WRITABLE_VOLUME_LIBRARY,
-        &label,
-        read_only,
-        session_only.unwrap_or(false),
-    )
+    let _ = &state;
+    run_blocking_state(app, "Attach library volume", move |s| {
+        attach_copied_writable_image(
+            s,
+            &id,
+            &source_path,
+            vm::WRITABLE_VOLUME_LIBRARY,
+            &label,
+            read_only,
+            session_only.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 /// Mount a staged Classic Software HFS+ image as a read-only, session-only `#1012` `.Disk`
@@ -3922,22 +4163,27 @@ fn attach_local_writable_volume_for_state(
 }
 
 #[tauri::command]
-fn attach_local_writable_volume(
+async fn attach_local_writable_volume(
     id: String,
     source_path: String,
     label: String,
     read_only: bool,
     session_only: bool,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    attach_local_writable_volume_for_state(
-        &id,
-        &source_path,
-        &label,
-        read_only,
-        session_only,
-        &state,
-    )
+    let _ = &state;
+    run_blocking_state(app, "Attach writable volume", move |s| {
+        attach_local_writable_volume_for_state(
+            &id,
+            &source_path,
+            &label,
+            read_only,
+            session_only,
+            s,
+        )
+    })
+    .await
 }
 
 /// Present an already-recorded volume to the guest.
@@ -3980,31 +4226,36 @@ fn prepare_explicit_volume_attach(
 }
 
 #[tauri::command]
-fn attach_writable_volume(
+async fn attach_writable_volume(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    let profile = vm::get_profile(&id)?;
-    let record = vm::find_writable_volume(&profile, &path)?;
-    let vm_dir = vm::vm_dir_for(&id);
-    let mut record = prepare_explicit_volume_attach(
-        &id,
-        record,
-        |image| volumes::reconcile_native_recovery(&vm_dir, image),
-        |id, record| vm::replace_writable_volume(id, record).map(|_| ()),
-    )?;
-    if record.is_handed_over() {
-        return Err(
-            "This disk is open on this computer. Put it back before presenting it to the Mac."
-                .to_string(),
-        );
-    }
-    if !record.session_only && !record.attach_at_start {
-        record.attach_at_start = true;
-        vm::replace_writable_volume(&id, &record)?;
-    }
-    attach_recorded_volume(&state, &id, &record)
+    let _ = &state;
+    run_blocking_state(app, "Attach writable volume", move |s| {
+        let profile = vm::get_profile(&id)?;
+        let record = vm::find_writable_volume(&profile, &path)?;
+        let vm_dir = vm::vm_dir_for(&id);
+        let mut record = prepare_explicit_volume_attach(
+            &id,
+            record,
+            |image| volumes::reconcile_native_recovery(&vm_dir, image),
+            |id, record| vm::replace_writable_volume(id, record).map(|_| ()),
+        )?;
+        if record.is_handed_over() {
+            return Err(
+                "This disk is open on this computer. Put it back before presenting it to the Mac."
+                    .to_string(),
+            );
+        }
+        if !record.session_only && !record.attach_at_start {
+            record.attach_at_start = true;
+            vm::replace_writable_volume(&id, &record)?;
+        }
+        attach_recorded_volume(s, &id, &record)
+    })
+    .await
 }
 
 fn detach_writable_volume_for_state(
@@ -4029,36 +4280,46 @@ fn detach_writable_volume_for_state(
 }
 
 #[tauri::command]
-fn detach_writable_volume(
+async fn detach_writable_volume(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    detach_writable_volume_for_state(&id, &path, &state)
+    let _ = &state;
+    run_blocking_state(app, "Detach writable volume", move |s| {
+        detach_writable_volume_for_state(&id, &path, s)
+    })
+    .await
 }
 
 #[tauri::command]
-fn forget_writable_volume(
+async fn forget_writable_volume(
     id: String,
     path: String,
     delete_image: bool,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    with_vm_storage_lease(&state, &id, |storage_lock| {
-        let record = vm::find_writable_volume(&vm::get_profile(&id)?, &path)?;
-        if record.has_retained_recovery() {
-            return Err(format!(
-                "'{}' still has saved host changes. Retry them or explicitly discard them before removing this disk.",
-                record.label
-            ));
-        }
-        let detached = detach_writable_volume_for_state(&id, &path, &state)?;
-        if detached.busy || !detached.ok {
-            return Ok(detached);
-        }
-        vm::forget_writable_volume_with_lock(&id, &path, delete_image, storage_lock)?;
-        Ok(detached)
+    let _ = &state;
+    run_blocking_state(app, "Forget writable volume", move |s| {
+        with_vm_storage_lease(s, &id, |storage_lock| {
+            let record = vm::find_writable_volume(&vm::get_profile(&id)?, &path)?;
+            if record.has_retained_recovery() {
+                return Err(format!(
+                    "'{}' still has saved host changes. Retry them or explicitly discard them before removing this disk.",
+                    record.label
+                ));
+            }
+            let detached = detach_writable_volume_for_state(&id, &path, s)?;
+            if detached.busy || !detached.ok {
+                return Ok(detached);
+            }
+            vm::forget_writable_volume_with_lock(&id, &path, delete_image, storage_lock)?;
+            Ok(detached)
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -4197,7 +4458,7 @@ fn run_native_volume_command_phase<T>(
 /// `write` runs with the guest denied block access to the volume, and owns one private
 /// native mount. The exact device must detach before the guest can regain the disk.
 fn with_host_write_window<T>(
-    state: &State<AppState>,
+    state: &AppState,
     id: &str,
     path: &str,
     write: impl FnOnce() -> Result<T, String>,
@@ -4273,29 +4534,43 @@ fn ensure_drop_allowed(record: &vm::WritableVolume) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn drop_files_on_volume(
+async fn drop_files_on_volume(
     id: String,
     path: String,
     files: Vec<String>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    let profile = vm::get_profile(&id)?;
-    let record = vm::find_writable_volume(&profile, &path)?;
+    let _ = &state;
+    run_blocking_state(app, "Drop files on volume", move |s| {
+        drop_files_on_volume_for_state(&id, &path, &files, s)
+    })
+    .await
+}
+
+fn drop_files_on_volume_for_state(
+    id: &str,
+    path: &str,
+    files: &[String],
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(id)?;
+    let record = vm::find_writable_volume(&profile, path)?;
     ensure_drop_allowed(&record)?;
     if files.is_empty() {
         return Err("Choose at least one file to copy.".to_string());
     }
     volumes::require_host_hfs_tools()?;
-    with_volume_host_access_lease(&state, &id, || {
+    with_volume_host_access_lease(state, id, || {
         // The manifest may have entered retained recovery while this direct command waited for
         // the storage lock. Recheck at the mutation boundary, independent of UI button state.
-        ensure_drop_allowed(&vm::find_writable_volume(&vm::get_profile(&id)?, &path)?)?;
+        ensure_drop_allowed(&vm::find_writable_volume(&vm::get_profile(id)?, path)?)?;
     // The whole drop is staged into one folder first, WITH resource forks, and then
     // handed to the native HFS+ copier in a single pass. That is what makes a classic Mac
     // application survive the trip: `ditto --rsrc --extattr` preserves
     // the resource fork plus Finder type/creator. A data-fork-only copy can look
     // successful while destroying a classic application whose code lives in that fork.
-    let staging = vm::vm_dir_for(&id).join(format!(
+    let staging = vm::vm_dir_for(id).join(format!(
         ".volume-drop-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -4315,7 +4590,7 @@ fn drop_files_on_volume(
         // `preview_drop_name_changes` runs the same helper over the same order, which is
         // what makes the offer the user accepted match what is then written.
         let mut taken = std::collections::BTreeSet::new();
-        for file in &files {
+        for file in files {
             let source = std::path::PathBuf::from(file);
             if source.is_dir() {
                 return Err(format!(
@@ -4360,9 +4635,9 @@ fn drop_files_on_volume(
         }
     };
 
-    let image = path.clone();
+    let image = path.to_string();
     let staging_for_write = staging.clone();
-    let written = with_host_write_window(&state, &id, &path, move || {
+    let written = with_host_write_window(state, id, path, move || {
         volumes::install_tree_onto_volume(&staging_for_write, std::path::Path::new(&image))?;
         Ok(names)
     });
@@ -4371,7 +4646,7 @@ fn drop_files_on_volume(
     match written {
         Err(refusal) => Ok(refusal),
         Ok(written) => {
-            let mut result = volumes::VolumeActionResult::offline(&path);
+            let mut result = volumes::VolumeActionResult::offline(path);
             result.volume_name = record.label.clone();
             result.message = match written.len() {
                 1 => format!("'{}' is on {} now.", written[0], record.label),
@@ -4436,25 +4711,30 @@ fn preview_put_back_name_changes(
 /// the volume already fits, so only host-added files are ever renamed and the manifest
 /// the put-back diffs against stays valid.
 #[tauri::command]
-fn apply_put_back_name_changes(
+async fn apply_put_back_name_changes(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<volumes::NameChange>, String> {
-    let profile = vm::get_profile(&id)?;
-    let record = vm::find_writable_volume(&profile, &path)?;
-    let folder = match record.handover_dir.as_deref() {
-        Some(folder) => std::path::PathBuf::from(folder),
-        None => return Ok(Vec::new()),
-    };
-    with_volume_host_access_lease(&state, &id, || {
-        let needed = volumes::plan_hfsplus_name_changes(&folder)?;
-        if needed.is_empty() {
-            Ok(Vec::new())
-        } else {
-            volumes::apply_selected_name_changes(&folder, &needed)
-        }
+    let _ = &state;
+    run_blocking_state(app, "Apply volume name changes", move |s| {
+        let profile = vm::get_profile(&id)?;
+        let record = vm::find_writable_volume(&profile, &path)?;
+        let folder = match record.handover_dir.as_deref() {
+            Some(folder) => std::path::PathBuf::from(folder),
+            None => return Ok(Vec::new()),
+        };
+        with_volume_host_access_lease(s, &id, || {
+            let needed = volumes::plan_hfsplus_name_changes(&folder)?;
+            if needed.is_empty() {
+                Ok(Vec::new())
+            } else {
+                volumes::apply_selected_name_changes(&folder, &needed)
+            }
+        })
     })
+    .await
 }
 
 /// Hand the disk to this computer: take it off the Mac and open its contents in a
@@ -4475,16 +4755,29 @@ fn ensure_volume_handover_allowed(record: &vm::WritableVolume) -> Result<(), Str
 }
 
 #[tauri::command]
-fn hand_over_volume(
+async fn hand_over_volume(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    let profile = vm::get_profile(&id)?;
-    let mut record = vm::find_writable_volume(&profile, &path)?;
+    let _ = &state;
+    run_blocking_state(app, "Hand over volume", move |s| {
+        hand_over_volume_for_state(&id, &path, s)
+    })
+    .await
+}
+
+fn hand_over_volume_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(id)?;
+    let mut record = vm::find_writable_volume(&profile, path)?;
     ensure_volume_handover_allowed(&record)?;
     if record.is_handed_over() {
-        let mut result = volumes::VolumeActionResult::offline(&path);
+        let mut result = volumes::VolumeActionResult::offline(path);
         result.outcome = volumes::OUTCOME_ALREADY.to_string();
         result.folder = record.handover_dir.clone();
         return Ok(result);
@@ -4496,8 +4789,8 @@ fn hand_over_volume(
         ));
     }
     volumes::require_host_hfs_tools()?;
-    with_volume_host_access_lease(&state, &id, || {
-    let folder = vm::vm_dir_for(&id)
+    with_volume_host_access_lease(state, id, || {
+    let folder = vm::vm_dir_for(id)
         .join("handover")
         .join(vm::handover_folder_name(&record));
     let _ = std::fs::remove_dir_all(&folder);
@@ -4506,10 +4799,10 @@ fn hand_over_volume(
 
     // The window OPENS here and stays open until the disk is put back.
     let opened = volume_verb(
-        &state,
-        &id,
+        state,
+        id,
         rpc_client::METHOD_VOLUME_WINDOW_OPEN,
-        &path,
+        path,
         None,
     )?;
     if let Some(status) = opened.as_ref() {
@@ -4518,9 +4811,9 @@ fn hand_over_volume(
             return Ok(status.clone().into());
         }
     }
-    let home = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".volume-hfs-home"))?;
+    let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
     let exported = (|| -> Result<(Vec<volumes::HandoverEntry>, Vec<String>), String> {
-        volumes::hfs_mount(std::path::Path::new(&path), home.path())?;
+        volumes::hfs_mount(std::path::Path::new(path), home.path())?;
         let mut entries = Vec::new();
         let mut skipped = Vec::new();
         volumes::hfs_export_tree(home.path(), ":", &folder, 0, &mut entries, "", &mut skipped)?;
@@ -4531,17 +4824,17 @@ fn hand_over_volume(
 
     let exported = run_native_volume_command_phase(
         NativeVolumeFlow::HandOver,
-        &id,
-        &path,
+        id,
+        path,
         exported,
         detached,
         quarantine_volume,
         || {
             let _ = volume_verb(
-                &state,
-                &id,
+                state,
+                id,
                 rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
-                &path,
+                path,
                 None,
             );
             Ok(())
@@ -4570,14 +4863,14 @@ fn hand_over_volume(
 
     record.handover_dir = Some(folder.to_string_lossy().into_owned());
     record.attach_at_start = false;
-    persist_handover_record(&id,&record,&folder,|| {
-        match volume_verb(&state,&id,rpc_client::METHOD_VOLUME_WINDOW_CLOSE,&path,None)? {
+    persist_handover_record(id,&record,&folder,|| {
+        match volume_verb(state,id,rpc_client::METHOD_VOLUME_WINDOW_CLOSE,path,None)? {
             Some(status) if !status.ok => Err(status.sentence()),
             _ => Ok(()),
         }
     })?;
 
-    let mut result = volumes::VolumeActionResult::offline(&path);
+    let mut result = volumes::VolumeActionResult::offline(path);
     result.volume_name = record.label.clone();
     result.folder = Some(folder.to_string_lossy().into_owned());
     result.message = if skipped.is_empty() {
@@ -4626,19 +4919,32 @@ fn persist_handover_record(
 /// Put the disk back on the Mac: write the host folder's contents back and close the
 /// coherence window.
 #[tauri::command]
-fn put_volume_back(
+async fn put_volume_back(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    let profile = vm::get_profile(&id)?;
-    let mut record = vm::find_writable_volume(&profile, &path)?;
+    let _ = &state;
+    run_blocking_state(app, "Put volume back", move |s| {
+        put_volume_back_for_state(&id, &path, s)
+    })
+    .await
+}
+
+fn put_volume_back_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(id)?;
+    let mut record = vm::find_writable_volume(&profile, path)?;
     let folder = match record.handover_dir.as_deref() {
         Some(folder) => std::path::PathBuf::from(folder),
         None => return Err(format!("'{}' is already on the Mac.", record.label)),
     };
     volumes::require_host_hfs_tools()?;
-    with_volume_host_access_lease(&state, &id, || {
+    with_volume_host_access_lease(state, id, || {
     // Recheck under the host lock: the read-only preview and the click are separated by
     // user time, so Finder may add a name between them. This must precede even planning
     // removals; otherwise a late Python encoding refusal can follow real HFS deletions.
@@ -4653,20 +4959,20 @@ fn put_volume_back(
     if let Some(name_error) = name_preflight {
         return recover_refused_put_back(
             &mut record,
-            &path,
+            path,
             &folder,
             &name_error,
-            &vm::disk_sha256(std::path::Path::new(&path))?,
+            &vm::disk_sha256(std::path::Path::new(path))?,
             || {
                 volume_verb(
-                    &state,
-                    &id,
+                    state,
+                    id,
                     rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
-                    &path,
+                    path,
                     None,
                 )
             },
-            |updated| vm::replace_writable_volume_checked(&id, updated).map(|_| ()),
+            |updated| vm::replace_writable_volume_checked(id, updated).map(|_| ()),
         );
     }
     let manifest = volumes::handover_manifest_path(&folder);
@@ -4683,16 +4989,16 @@ fn put_volume_back(
     let staging = if plan.copy_files.is_empty() && plan.create_directories.is_empty() {
         None
     } else {
-        let staging = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".put-back-staging"))?;
+        let staging = volumes::HfsHome::create(vm::vm_dir_for(id).join(".put-back-staging"))?;
         volumes::stage_handover_inventory(&folder, &present, staging.path())?;
         Some(staging)
     };
 
     // Two passes, and they cannot be merged. Remove absent items on one exclusive native
     // mount, detach it, then let the metadata-preserving tree copy own a fresh mount.
-    let home = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".volume-hfs-home"))?;
+    let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
     let removed = (|| -> Result<(), String> {
-        volumes::hfs_mount(std::path::Path::new(&path), home.path())?;
+        volumes::hfs_mount(std::path::Path::new(path), home.path())?;
         // Removals first, so a folder replaced by a file of the same name works.
         for relative in &plan.delete_files {
             volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
@@ -4708,8 +5014,8 @@ fn put_volume_back(
     if detached.is_err() {
         return run_native_volume_command_phase(
             NativeVolumeFlow::PutBackDelete,
-            &id,
-            &path,
+            id,
+            path,
             removed,
             detached,
             quarantine_volume,
@@ -4722,24 +5028,24 @@ fn put_volume_back(
         let Some(staging) = staging.as_ref() else {
             return Ok(Vec::new());
         };
-        volumes::install_tree_onto_volume(staging.path(), std::path::Path::new(&path))?;
+        volumes::install_tree_onto_volume(staging.path(), std::path::Path::new(path))?;
         Ok(plan.copy_files.clone())
     });
 
     let closed_status = std::cell::RefCell::new(None);
     let applied = run_native_volume_command_phase(
         NativeVolumeFlow::PutBackCopy,
-        &id,
-        &path,
+        id,
+        path,
         applied,
         Ok(()),
         quarantine_volume,
         || {
             let closed = volume_verb(
-                &state,
-                &id,
+                state,
+                id,
                 rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
-                &path,
+                path,
                 None,
             )?;
             *closed_status.borrow_mut() = closed;
@@ -4750,13 +5056,13 @@ fn put_volume_back(
 
     record.handover_dir = None;
     record.attach_at_start = true;
-    vm::replace_writable_volume(&id, &record)?;
+    vm::replace_writable_volume(id, &record)?;
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_file(&manifest);
 
     let mut result: volumes::VolumeActionResult = match closed_status.into_inner() {
         Some(status) => status.into(),
-        None => volumes::VolumeActionResult::offline(&path),
+        None => volumes::VolumeActionResult::offline(path),
     };
     if result.ok {
         result.message = format!(
@@ -4863,20 +5169,33 @@ fn verify_retained_baseline(
 }
 
 #[tauri::command]
-fn retry_retained_put_back(
+async fn retry_retained_put_back(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<volumes::VolumeActionResult, String> {
-    let profile = vm::get_profile(&id)?;
-    let mut record = vm::find_writable_volume(&profile, &path)?;
+    let _ = &state;
+    run_blocking_state(app, "Retry retained volume changes", move |s| {
+        retry_retained_put_back_for_state(&id, &path, s)
+    })
+    .await
+}
+
+fn retry_retained_put_back_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    let profile = vm::get_profile(id)?;
+    let mut record = vm::find_writable_volume(&profile, path)?;
     let folder = record
         .retained_handover_dir
         .as_deref()
         .map(std::path::PathBuf::from)
         .ok_or_else(|| format!("'{}' has no saved host changes to retry.", record.label))?;
     volumes::require_host_hfs_tools()?;
-    with_volume_host_access_lease(&state, &id, || {
+    with_volume_host_access_lease(state, id, || {
     // Recovery writes the same HFS+ volume as the initial put-back. Reusing
     // the legacy 31-character offer here rejects a previously accepted long
     // name and hides later coherence refusals before they can be checked.
@@ -4886,10 +5205,10 @@ fn retry_retained_put_back(
     }
 
     if let Some(status) = volume_verb(
-        &state,
-        &id,
+        state,
+        id,
         rpc_client::METHOD_VOLUME_WINDOW_OPEN,
-        &path,
+        path,
         None,
     )? {
         if !status.ok {
@@ -4897,13 +5216,13 @@ fn retry_retained_put_back(
         }
     }
 
-    let baseline_check = verify_retained_baseline(&record, std::path::Path::new(&path));
+    let baseline_check = verify_retained_baseline(&record, std::path::Path::new(path));
     if baseline_check.is_err() {
         let closed = volume_verb(
-            &state,
-            &id,
+            state,
+            id,
             rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
-            &path,
+            path,
             None,
         );
         return match (baseline_check.unwrap_err(), closed) {
@@ -4928,13 +5247,13 @@ fn retry_retained_put_back(
     let staging = if plan.copy_files.is_empty() && plan.create_directories.is_empty() {
         None
     } else {
-        let staging = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".put-back-staging"))?;
+        let staging = volumes::HfsHome::create(vm::vm_dir_for(id).join(".put-back-staging"))?;
         volumes::stage_handover_inventory(&folder, &present, staging.path())?;
         Some(staging)
     };
-    let home = volumes::HfsHome::create(vm::vm_dir_for(&id).join(".volume-hfs-home"))?;
+    let home = volumes::HfsHome::create(vm::vm_dir_for(id).join(".volume-hfs-home"))?;
     let removed = (|| -> Result<(), String> {
-        volumes::hfs_mount(std::path::Path::new(&path), home.path())?;
+        volumes::hfs_mount(std::path::Path::new(path), home.path())?;
         for relative in &plan.delete_files {
             volumes::hfs_delete(&volumes::guest_path_for(relative)[1..], home.path())?;
         }
@@ -4947,8 +5266,8 @@ fn retry_retained_put_back(
     drop(home);
     run_native_volume_command_phase(
         NativeVolumeFlow::PutBackDelete,
-        &id,
-        &path,
+        id,
+        path,
         removed,
         detached,
         quarantine_volume,
@@ -4957,24 +5276,24 @@ fn retry_retained_put_back(
 
     let applied = (|| -> Result<Vec<String>, String> {
         if let Some(staging) = staging.as_ref() {
-            volumes::install_tree_onto_volume(staging.path(), std::path::Path::new(&path))?;
+            volumes::install_tree_onto_volume(staging.path(), std::path::Path::new(path))?;
         }
         Ok(plan.copy_files)
     })();
     let closed_status = std::cell::RefCell::new(None);
     let written = run_native_volume_command_phase(
         NativeVolumeFlow::PutBackCopy,
-        &id,
-        &path,
+        id,
+        path,
         applied,
         Ok(()),
         quarantine_volume,
         || {
             *closed_status.borrow_mut() = volume_verb(
-                &state,
-                &id,
+                state,
+                id,
                 rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
-                &path,
+                path,
                 None,
             )?;
             Ok(())
@@ -4988,9 +5307,9 @@ fn retry_retained_put_back(
     record.retained_handover_dir = None;
     record.retained_baseline_sha256 = None;
     record.attach_at_start = true;
-    vm::replace_writable_volume(&id, &record)?;
+    vm::replace_writable_volume(id, &record)?;
     let _ = std::fs::remove_dir_all(&folder);
-    let mut result = volumes::VolumeActionResult::offline(&path);
+    let mut result = volumes::VolumeActionResult::offline(path);
     result.volume_name = record.label;
     result.files = written;
     result.message =
@@ -5084,17 +5403,24 @@ fn add_vm_disk(
 }
 
 #[tauri::command]
-fn resize_disk(
+async fn resize_disk(
     id: String,
     path: String,
     size_gb: f64,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before resizing its disk.".into());
-    }
-    vm::resize_declared_disk(&id, std::path::Path::new(&path), size_gb)
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Resize disk",
+        id,
+        "Shut down this Mac before resizing its disk.",
+        "Wait for startup to finish before resizing this Mac's disk.",
+        "Wait for the current disk operation on this Mac to finish before resizing its disk.",
+        move |vm_id| vm::resize_declared_disk(vm_id, std::path::Path::new(&path), size_gb),
+    )
+    .await
 }
 
 /// Current size of a disk image, so the resize prompt can state what it is growing from.
@@ -7608,21 +7934,34 @@ impl<'a> LaunchReservationGuard<'a> {
     fn acquire_from_maps_with_messages<T>(
         running: &Mutex<HashMap<String, T>>,
         launches_in_flight: &'a Mutex<HashSet<String>>,
+        stopped_ops_in_flight: Option<&Mutex<HashSet<String>>>,
         app_quitting: Option<&AtomicBool>,
         id: &str,
         running_msg: Option<&str>,
         launching_msg: Option<&str>,
     ) -> Result<Self, String> {
-        // Lock ordering: always acquire `running` before `launches_in_flight`.
+        // Lock ordering: always acquire `running` -> `launches_in_flight` -> `stopped_ops_in_flight`.
         let running_guard = running.lock().map_err(|e| e.to_string())?;
         let mut in_flight = launches_in_flight
             .lock()
             .map_err(|_| "Launch reservation lock unavailable".to_string())?;
+        let stopped_ops = stopped_ops_in_flight
+            .map(|m| {
+                m.lock()
+                    .map_err(|_| "Stopped disk operation lock unavailable".to_string())
+            })
+            .transpose()?;
         if app_quitting.is_some_and(|q| q.load(Ordering::Acquire)) {
             return Err("SheepStation is quitting.".to_string());
         }
         if let Some(reason) = duplicate_launch_rejection(&running_guard, id) {
             return Err(running_msg.map(str::to_string).unwrap_or(reason));
+        }
+        if stopped_ops.as_ref().is_some_and(|ops| ops.contains(id)) {
+            return Err(
+                "Wait for the current disk operation on this Mac to finish before starting it."
+                    .to_string(),
+            );
         }
         if !in_flight.insert(id.to_string()) {
             return Err(launching_msg
@@ -7640,13 +7979,22 @@ impl<'a> LaunchReservationGuard<'a> {
         launches_in_flight: &'a Mutex<HashSet<String>>,
         id: &str,
     ) -> Result<Self, String> {
-        Self::acquire_from_maps_with_messages(running, launches_in_flight, None, id, None, None)
+        Self::acquire_from_maps_with_messages(
+            running,
+            launches_in_flight,
+            None,
+            None,
+            id,
+            None,
+            None,
+        )
     }
 
     fn acquire(state: &'a AppState, id: &str) -> Result<Self, String> {
         Self::acquire_from_maps_with_messages(
             &state.running,
             &state.launches_in_flight,
+            Some(&state.stopped_ops_in_flight),
             Some(&state.app_quitting),
             id,
             None,
@@ -7663,6 +8011,7 @@ impl<'a> LaunchReservationGuard<'a> {
         Self::acquire_from_maps_with_messages(
             &state.running,
             &state.launches_in_flight,
+            Some(&state.stopped_ops_in_flight),
             Some(&state.app_quitting),
             id,
             Some(running_msg),
@@ -7677,6 +8026,88 @@ impl Drop for LaunchReservationGuard<'_> {
             in_flight.remove(&self.id);
         }
     }
+}
+
+/// Per-Mac mutual exclusion for stopped-VM disk and lifecycle operations.
+///
+/// Reserves `id` in `stopped_ops_in_flight` after verifying `!running.contains_key(id)` and
+/// `!launches_in_flight.contains(id)`, then drops all mutexes immediately so `state.running`
+/// stays unlocked for all other Macs while `launch_vm` / `restore_vm_snapshot` refuse `id`.
+struct StoppedVmOpGuard<'a> {
+    stopped_ops_in_flight: &'a Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl<'a> StoppedVmOpGuard<'a> {
+    fn acquire(
+        state: &'a AppState,
+        id: &str,
+        running_msg: &str,
+        launching_msg: &str,
+        busy_msg: &str,
+    ) -> Result<Self, String> {
+        // Lock ordering: always acquire `running` -> `launches_in_flight` -> `stopped_ops_in_flight`.
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        let in_flight = state
+            .launches_in_flight
+            .lock()
+            .map_err(|_| "Launch reservation lock unavailable".to_string())?;
+        let mut stopped_ops = state
+            .stopped_ops_in_flight
+            .lock()
+            .map_err(|_| "Stopped disk operation lock unavailable".to_string())?;
+        if state.app_quitting.load(Ordering::Acquire) {
+            return Err("SheepStation is quitting.".to_string());
+        }
+        if running.contains_key(id) {
+            return Err(running_msg.to_string());
+        }
+        if in_flight.contains(id) {
+            return Err(launching_msg.to_string());
+        }
+        if !stopped_ops.insert(id.to_string()) {
+            return Err(busy_msg.to_string());
+        }
+        Ok(Self {
+            stopped_ops_in_flight: &state.stopped_ops_in_flight,
+            id: id.to_string(),
+        })
+    }
+}
+
+impl Drop for StoppedVmOpGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut ops) = self.stopped_ops_in_flight.lock() {
+            ops.remove(&self.id);
+        }
+    }
+}
+
+fn with_stopped_vm_op<T>(
+    state: &AppState,
+    id: &str,
+    running_msg: &str,
+    launching_msg: &str,
+    busy_msg: &str,
+    work: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = StoppedVmOpGuard::acquire(state, id, running_msg, launching_msg, busy_msg)?;
+    work(id)
+}
+
+async fn run_stopped_vm_op<T: Send + 'static>(
+    app: tauri::AppHandle,
+    task_name: &'static str,
+    id: String,
+    running_msg: &'static str,
+    launching_msg: &'static str,
+    busy_msg: &'static str,
+    work: impl FnOnce(&str) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    run_blocking_state(app, task_name, move |s| {
+        with_stopped_vm_op(s, &id, running_msg, launching_msg, busy_msg, work)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -8083,18 +8514,28 @@ fn managed_emulator_pid(id: &str, wrapper_pid: u32) -> Result<u32, String> {
     Err("The New World Mac is running, but its guest window is not ready yet.".into())
 }
 
-#[tauri::command]
-fn hide_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).ok_or("This Mac is not running.")?;
+fn hide_vm_window_for_state(id: &str, state: &AppState) -> Result<(), String> {
     // Use the existing SDL main-thread visibility request, not a window close:
     // hiding the fallback must leave the guest and Console transport running.
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_int32(rpc_client::METHOD_WINDOW_VISIBLE, 0)?;
-    Ok(())
+    match with_borrowed_rpc(state, id, |client| {
+        client.invoke_int32(rpc_client::METHOD_WINDOW_VISIBLE, 0)
+    })? {
+        Some(()) => Ok(()),
+        None => Err("This Mac is not running.".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn hide_vm_window(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ = &state;
+    run_blocking_state(app, "Hide window RPC", move |s| {
+        hide_vm_window_for_state(&id, s)
+    })
+    .await
 }
 
 fn sync_dock_emblem_from_app(app: &tauri::AppHandle) {
@@ -8154,23 +8595,94 @@ fn activate_macos_process_pid(pid: u32) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-fn show_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).ok_or("This Mac is not running.")?;
+async fn activate_macos_process_pid_on_main_thread(
+    app: &tauri::AppHandle,
+    pid: u32,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let _ = tx.send(activate_macos_process_pid(pid));
+        })
+        .map_err(|e| format!("Failed to schedule Mac window activation: {e}"))?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv()
+                .map_err(|_| "Mac window activation did not complete.".to_string())?
+        })
+        .await
+        .map_err(|e| format!("Mac window activation task failed: {e}"))?
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, pid);
+        Ok(())
+    }
+}
+
+fn raise_vm_window_for_state(
+    id: &str,
+    activation_token: Option<&str>,
+    state: &AppState,
+) -> Result<u32, String> {
     // SDL3 console mode uses METHOD_RAISE_WINDOW so Wayland activation tokens
     // and AppKit key focus both route through one path.
-    let rpc = vm.rpc.as_mut().unwrap();
-    rpc.raise_window(None)?;
-    let pid = if vm.managed_by_sheep {
-        managed_emulator_pid(&id, vm.child.id())?
+    let (managed_by_sheep, wrapper_pid) = with_checked_rpc_context(
+        state,
+        id,
+        |vm| Ok((vm.managed_by_sheep, vm.child.id())),
+        |client, info| {
+            client.raise_window(activation_token)?;
+            Ok(info)
+        },
+    )?
+    .ok_or_else(|| "This Mac is not running.".to_string())?;
+    if managed_by_sheep {
+        managed_emulator_pid(id, wrapper_pid)
     } else {
-        vm.child.id()
-    };
-    drop(running);
+        Ok(wrapper_pid)
+    }
+}
 
-    activate_macos_process_pid(pid)
+fn focus_running_vm_pid_for_menu(label: &str, state: &AppState) -> Option<u32> {
+    let info = match with_checked_rpc_context(
+        state,
+        label,
+        |vm| Ok((vm.managed_by_sheep, vm.child.id())),
+        |client, info| {
+            client.raise_window(None)?;
+            Ok(info)
+        },
+    ) {
+        Ok(Some(info)) => Some(info),
+        Ok(None) => None,
+        Err(_) => state
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(label).map(|vm| (vm.managed_by_sheep, vm.child.id()))),
+    }?;
+    let (managed_by_sheep, wrapper_pid) = info;
+    Some(if managed_by_sheep {
+        managed_emulator_pid(label, wrapper_pid).unwrap_or(wrapper_pid)
+    } else {
+        wrapper_pid
+    })
+}
+
+#[tauri::command]
+async fn show_vm_window(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ = &state;
+    let pid = run_blocking_state(app.clone(), "Show VM window RPC", move |s| {
+        raise_vm_window_for_state(&id, None, s)
+    })
+    .await?;
+    activate_macos_process_pid_on_main_thread(&app, pid).await
 }
 
 fn compute_guest_status_inputs_for_vm(
@@ -8268,41 +8780,42 @@ fn activate_host_app_macos() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn sync_vm_sdl3_chrome(id: String, state_json: String, state: State<AppState>) -> Result<(), String> {
-    if let Ok(mut gs) = state.guest_settings_state.lock() {
-        gs.update_live_from_chrome_json(&id, &state_json);
-    }
-    let result = match with_borrowed_rpc(&state, &id, |client| client.sync_chrome(&state_json))? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    };
-    if result.is_ok() {
-        push_guest_status_snapshot_for_vm(&state, &id);
-    }
-    result
+async fn sync_vm_sdl3_chrome(
+    id: String,
+    state_json: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ = &state;
+    run_blocking_state(app, "Sync SDL3 chrome RPC", move |s| {
+        if let Ok(mut gs) = s.guest_settings_state.lock() {
+            gs.update_live_from_chrome_json(&id, &state_json);
+        }
+        let result = match with_borrowed_rpc(s, &id, |client| client.sync_chrome(&state_json))? {
+            Some(()) => Ok(()),
+            None => Err("That Mac is not running".to_string()),
+        };
+        if result.is_ok() {
+            push_guest_status_snapshot_for_vm(s, &id);
+        }
+        result
+    })
+    .await
 }
 
 #[tauri::command]
-fn raise_vm_window(
+async fn raise_vm_window(
     id: String,
     activation_token: Option<String>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let pid = {
-        let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        ensure_rpc(&mut running, &id)?;
-        let vm = running.get_mut(&id).ok_or("This Mac is not running.")?;
-        vm.rpc
-            .as_mut()
-            .unwrap()
-            .raise_window(activation_token.as_deref())?;
-        if vm.managed_by_sheep {
-            managed_emulator_pid(&id, vm.child.id())?
-        } else {
-            vm.child.id()
-        }
-    };
-    activate_macos_process_pid(pid)
+    let _ = &state;
+    let pid = run_blocking_state(app.clone(), "Raise VM window RPC", move |s| {
+        raise_vm_window_for_state(&id, activation_token.as_deref(), s)
+    })
+    .await?;
+    activate_macos_process_pid_on_main_thread(&app, pid).await
 }
 
 fn spawn_sdl3_event_thread(
@@ -8599,26 +9112,44 @@ fn capture_vm_console_screenshot(id: String, state: State<AppState>) -> Result<S
 }
 
 #[tauri::command]
-fn set_vm_window_title(id: String, title: String, state: State<AppState>) -> Result<(), String> {
-    match with_borrowed_rpc(&state, &id, |client| client.set_window_title(&title))? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    }
+async fn set_vm_window_title(
+    id: String,
+    title: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ = &state;
+    run_blocking_state(app, "Set window title RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.set_window_title(&title))? {
+            Some(()) => Ok(()),
+            None => Err("That Mac is not running".to_string()),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_vm_host_audio_quiet(id: String, quiet: bool, state: State<AppState>) -> Result<(), String> {
-    if let Ok(mut gs) = state.guest_settings_state.lock() {
-        gs.set_host_muted(&id, quiet);
-    }
-    let result = match with_borrowed_rpc(&state, &id, |client| client.set_host_audio_quiet(quiet))? {
-        Some(()) => Ok(()),
-        None => Err("That Mac is not running".to_string()),
-    };
-    if result.is_ok() {
-        push_guest_status_snapshot_for_vm(&state, &id);
-    }
-    result
+async fn set_vm_host_audio_quiet(
+    id: String,
+    quiet: bool,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ = &state;
+    run_blocking_state(app, "Host audio quiet RPC", move |s| {
+        if let Ok(mut gs) = s.guest_settings_state.lock() {
+            gs.set_host_muted(&id, quiet);
+        }
+        let result = match with_borrowed_rpc(s, &id, |client| client.set_host_audio_quiet(quiet))? {
+            Some(()) => Ok(()),
+            None => Err("That Mac is not running".to_string()),
+        };
+        if result.is_ok() {
+            push_guest_status_snapshot_for_vm(s, &id);
+        }
+        result
+    })
+    .await
 }
 
 fn emit_vm_sleep_state(app: &tauri::AppHandle, id: &str, sleeping: bool) {
@@ -8663,37 +9194,50 @@ fn perform_vm_sleep(
 }
 
 #[tauri::command]
-fn set_vm_sleep(
+async fn set_vm_sleep(
     id: String,
     sleeping: bool,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    perform_vm_sleep(
-        Some(&app),
-        &state,
-        &id,
-        sleeping,
-        if sleeping { "ui-sleep" } else { "ui-wake" },
-        false,
-    )
+    let _ = &state;
+    let app_for_emit = app.clone();
+    run_blocking_state(app, "Set VM sleep RPC", move |s| {
+        perform_vm_sleep(
+            Some(&app_for_emit),
+            s,
+            &id,
+            sleeping,
+            if sleeping { "ui-sleep" } else { "ui-wake" },
+            false,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_vm_sleep(id: String, state: State<AppState>) -> Result<bool, String> {
-    match with_borrowed_rpc(&state, &id, |client| client.get_vm_sleep())? {
-        Some(sleeping) => {
-            if let Ok(mut guard) = state.sleeping_vm_ids.lock() {
-                if sleeping {
-                    guard.insert(id);
-                } else {
-                    guard.remove(&id);
+async fn get_vm_sleep(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    let _ = &state;
+    run_blocking_state(app, "Get VM sleep RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.get_vm_sleep())? {
+            Some(sleeping) => {
+                if let Ok(mut guard) = s.sleeping_vm_ids.lock() {
+                    if sleeping {
+                        guard.insert(id);
+                    } else {
+                        guard.remove(&id);
+                    }
                 }
+                Ok(sleeping)
             }
-            Ok(sleeping)
+            None => Err("That Mac is not running".to_string()),
         }
-        None => Err("That Mac is not running".to_string()),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -8758,95 +9302,117 @@ extern "C" fn on_host_power_event(will_sleep: libc::c_int, ctx: *mut libc::c_voi
     handle_host_power_transition(app, will_sleep != 0);
 }
 
-#[tauri::command]
-fn get_vm_window_frame(
-    id: String,
-    state: State<AppState>,
-) -> Result<rpc_client::WindowFrame, String> {
-    match with_borrowed_rpc(&state, &id, |client| client.get_window_frame())? {
-        Some(frame) => Ok(frame),
-        None => Err("That Mac is not running".to_string()),
+fn emit_sdl3_window_frame_changed(app: &tauri::AppHandle, id: &str) {
+    let payload = serde_json::json!({ "id": id });
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("sdl3-window-frame-changed", payload);
+    } else {
+        let _ = app.emit("sdl3-window-frame-changed", payload);
     }
 }
 
 #[tauri::command]
-fn set_vm_window_frame(
+async fn get_vm_window_frame(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<rpc_client::WindowFrame, String> {
+    let _ = &state;
+    run_blocking_state(app, "Get window frame RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.get_window_frame())? {
+            Some(frame) => Ok(frame),
+            None => Err("That Mac is not running".to_string()),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_vm_window_frame(
     id: String,
     x: i32,
     y: i32,
     width: i32,
     height: i32,
     set_pos: bool,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let _ = &state;
     if width <= 0 || height <= 0 {
         return Err("Invalid window dimensions".to_string());
     }
-    match with_borrowed_rpc(&state, &id, |client| {
-        client.set_window_frame(x, y, width, height, set_pos)
-    })? {
-        Some(()) => {
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
-            } else {
-                let _ = app.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+    let app_for_emit = app.clone();
+    run_blocking_state(app, "Set window frame RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| {
+            client.set_window_frame(x, y, width, height, set_pos)
+        })? {
+            Some(()) => {
+                emit_sdl3_window_frame_changed(&app_for_emit, &id);
+                Ok(())
             }
-            Ok(())
+            None => Err("That Mac is not running".to_string()),
         }
-        None => Err("That Mac is not running".to_string()),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_vm_fullscreen(
+async fn set_vm_fullscreen(
     id: String,
     want: Option<bool>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    match with_borrowed_rpc(&state, &id, |client| client.set_fullscreen(want))? {
-        Some(()) => {
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
-            } else {
-                let _ = app.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+    let _ = &state;
+    let app_for_emit = app.clone();
+    run_blocking_state(app, "Set fullscreen RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.set_fullscreen(want))? {
+            Some(()) => {
+                emit_sdl3_window_frame_changed(&app_for_emit, &id);
+                Ok(())
             }
-            Ok(())
+            None => Err("That Mac is not running".to_string()),
         }
-        None => Err("That Mac is not running".to_string()),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_vm_seamless(
+async fn set_vm_seamless(
     id: String,
     want: Option<bool>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    match with_borrowed_rpc(&state, &id, |client| client.set_seamless(want))? {
-        Some(active) => {
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
-            } else {
-                let _ = app.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+    let _ = &state;
+    let app_for_emit = app.clone();
+    run_blocking_state(app, "Set seamless mode RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.set_seamless(want))? {
+            Some(active) => {
+                emit_sdl3_window_frame_changed(&app_for_emit, &id);
+                Ok(active)
             }
-            Ok(active)
+            None => Err("That Mac is not running".to_string()),
         }
-        None => Err("That Mac is not running".to_string()),
-    }
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_vm_seamless(
+async fn get_vm_seamless(
     id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    match with_borrowed_rpc(&state, &id, |client| client.get_seamless())? {
-        Some(active) => Ok(active),
-        None => Err("That Mac is not running".to_string()),
-    }
+    let _ = &state;
+    run_blocking_state(app, "Get seamless mode RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.get_seamless())? {
+            Some(active) => Ok(active),
+            None => Err("That Mac is not running".to_string()),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -8862,33 +9428,43 @@ async fn request_media_permission(kind: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn set_vm_media_capture(
+async fn set_vm_media_capture(
     id: String,
     mic_enabled: bool,
     mic_device: Option<String>,
     camera_enabled: bool,
     camera_device: Option<String>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<rpc_client::MediaCaptureStatus, String> {
-    let mic_dev = mic_device.unwrap_or_default();
-    let cam_dev = camera_device.unwrap_or_default();
-    match with_borrowed_rpc(&state, &id, |client| {
-        client.set_media_capture(mic_enabled, &mic_dev, camera_enabled, &cam_dev)
-    })? {
-        Some(status) => Ok(status),
-        None => Err("That Mac is not running".to_string()),
-    }
+    let _ = &state;
+    run_blocking_state(app, "Set media capture RPC", move |s| {
+        let mic_dev = mic_device.unwrap_or_default();
+        let cam_dev = camera_device.unwrap_or_default();
+        match with_borrowed_rpc(s, &id, |client| {
+            client.set_media_capture(mic_enabled, &mic_dev, camera_enabled, &cam_dev)
+        })? {
+            Some(status) => Ok(status),
+            None => Err("That Mac is not running".to_string()),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_vm_media_capture(
+async fn get_vm_media_capture(
     id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<rpc_client::MediaCaptureStatus, String> {
-    match with_borrowed_rpc(&state, &id, |client| client.get_media_capture())? {
-        Some(status) => Ok(status),
-        None => Err("That Mac is not running".to_string()),
-    }
+    let _ = &state;
+    run_blocking_state(app, "Get media capture RPC", move |s| {
+        match with_borrowed_rpc(s, &id, |client| client.get_media_capture())? {
+            Some(status) => Ok(status),
+            None => Err("That Mac is not running".to_string()),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -10613,28 +11189,38 @@ fn open_mac_pointer(path: String) -> Result<mac_pointer::MacPointerOpenResult, S
 }
 
 #[tauri::command]
-fn inspect_sheepvm_bundle(
+async fn inspect_sheepvm_bundle(
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<sheepvm_import::SheepvmInspectResult, String> {
-    let running = running_vm_disk_paths(&state);
-    sheepvm_import::inspect_sheepvm_bundle(Path::new(&path), &running)
+    let _ = &state;
+    run_blocking_state(app, "Inspect sheepvm bundle", move |s| {
+        let running = running_vm_disk_paths(s);
+        sheepvm_import::inspect_sheepvm_bundle(Path::new(&path), &running)
+    })
+    .await
 }
 
 #[tauri::command]
-fn import_sheepvm_bundle(
+async fn import_sheepvm_bundle(
     path: String,
     name: Option<String>,
     allow_quarantined: Option<bool>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<sheepvm_import::SheepvmImportResult, String> {
-    let running = running_vm_disk_paths(&state);
-    sheepvm_import::import_sheepvm_bundle(
-        Path::new(&path),
-        name.as_deref(),
-        allow_quarantined == Some(true),
-        &running,
-    )
+    let _ = &state;
+    run_blocking_state(app, "Import sheepvm bundle", move |s| {
+        let running = running_vm_disk_paths(s);
+        sheepvm_import::import_sheepvm_bundle(
+            Path::new(&path),
+            name.as_deref(),
+            allow_quarantined == Some(true),
+            &running,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -11382,84 +11968,142 @@ fn create_exchange_disk(id: String, state: State<AppState>) -> Result<VmProfile,
 }
 
 #[tauri::command]
-fn get_removable_disk_import_plan(
+async fn get_removable_disk_import_plan(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<vm::ImportPlan, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before importing removable media.".into());
-    }
-    vm::removable_disk_import_plan(&id, &path)
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Removable disk import plan",
+        id,
+        "Shut down this Mac before importing removable media.",
+        "Wait for startup to finish before importing removable media.",
+        "Wait for the current disk operation on this Mac to finish before importing removable media.",
+        move |vm_id| vm::removable_disk_import_plan(vm_id, &path),
+    )
+    .await
 }
 
 #[tauri::command]
-fn import_removable_disk(
+async fn import_removable_disk(
     id: String,
     path: String,
     confirmed_full_copy: bool,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before importing removable media.".into());
-    }
-    vm::import_removable_disk_image(&id, &path, confirmed_full_copy)
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Import removable disk",
+        id,
+        "Shut down this Mac before importing removable media.",
+        "Wait for startup to finish before importing removable media.",
+        "Wait for the current disk operation on this Mac to finish before importing removable media.",
+        move |vm_id| vm::import_removable_disk_image(vm_id, &path, confirmed_full_copy),
+    )
+    .await
 }
 
 #[tauri::command]
-fn reconnect_removable_disk(id: String, state: State<AppState>) -> Result<VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before reconnecting removable media.".into());
-    }
-    vm::reconnect_imported_removable_disk(&id)
+async fn reconnect_removable_disk(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Reconnect removable disk",
+        id,
+        "Shut down this Mac before reconnecting removable media.",
+        "Wait for startup to finish before reconnecting removable media.",
+        "Wait for the current disk operation on this Mac to finish before reconnecting removable media.",
+        vm::reconnect_imported_removable_disk,
+    )
+    .await
 }
 
 #[tauri::command]
-fn disconnect_exchange_disk(id: String, state: State<AppState>) -> Result<VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before disconnecting its removable disk.".into());
-    }
-    vm::set_managed_exchange_disk(&id, None)
+async fn disconnect_exchange_disk(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Disconnect removable disk",
+        id,
+        "Shut down this Mac before disconnecting its removable disk.",
+        "Wait for startup to finish before disconnecting its removable disk.",
+        "Wait for the current disk operation on this Mac to finish before disconnecting its removable disk.",
+        |vm_id| vm::set_managed_exchange_disk(vm_id, None),
+    )
+    .await
 }
 
 #[tauri::command]
-fn import_exchange_file(
+async fn import_exchange_file(
     id: String,
     path: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<vm::ExchangeTransfer, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before importing to its Exchange Disk.".into());
-    }
-    vm::import_exchange_file(&id, Path::new(&path))
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Import Exchange file",
+        id,
+        "Shut down this Mac before importing to its Exchange Disk.",
+        "Wait for startup to finish before importing to its Exchange Disk.",
+        "Wait for the current disk operation on this Mac to finish before importing to its Exchange Disk.",
+        move |vm_id| vm::import_exchange_file(vm_id, Path::new(&path)),
+    )
+    .await
 }
 
 #[tauri::command]
-fn export_exchange_file(
+async fn export_exchange_file(
     id: String,
     guest_name: String,
     destination: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<vm::ExchangeTransfer, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before exporting from its Exchange Disk.".into());
-    }
-    vm::export_exchange_file(&id, &guest_name, Path::new(&destination))
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Export Exchange file",
+        id,
+        "Shut down this Mac before exporting from its Exchange Disk.",
+        "Wait for startup to finish before exporting from its Exchange Disk.",
+        "Wait for the current disk operation on this Mac to finish before exporting from its Exchange Disk.",
+        move |vm_id| vm::export_exchange_file(vm_id, &guest_name, Path::new(&destination)),
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_vm_backup_plan(id: String, state: State<AppState>) -> Result<vm::BackupPlan, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before backing up its disks.".into());
-    }
-    vm::backup_plan(&id)
+async fn get_vm_backup_plan(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::BackupPlan, String> {
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Backup plan",
+        id,
+        "Shut down this Mac before backing up its disks.",
+        "Wait for startup to finish before backing up this Mac's disks.",
+        "Wait for the current disk operation on this Mac to finish before backing up its disks.",
+        vm::backup_plan,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -11472,49 +12116,88 @@ async fn backup_vm_disk(
     id: String,
     confirmed_full_copy: bool,
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<vm::DiskBackup, String> {
-    let running = state.ensure_vm_idle(
-        &id,
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Backup",
+        id,
         "Shut down this Mac before backing up its disk.",
         "Wait for startup to finish before backing up this Mac's disk.",
-    )?;
-    drop(running);
-    tauri::async_runtime::spawn_blocking(move || vm::create_disk_backup(&id, confirmed_full_copy))
-        .await
-        .map_err(|e| format!("Backup task failed: {e}"))?
+        "Wait for the current disk operation on this Mac to finish before backing up its disk.",
+        move |vm_id| vm::create_disk_backup(vm_id, confirmed_full_copy),
+    )
+    .await
 }
 
 /// #2871: Settings → Advanced "Revert to before last New Classic session".
 #[tauri::command]
-fn revert_newclassic_snapshot(id: String, state: State<AppState>) -> Result<vm::VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before reverting its disk.".into());
-    }
-    vm::revert_newclassic_snapshot(&id)
+async fn revert_newclassic_snapshot(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::VmProfile, String> {
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Revert New Classic disk",
+        id,
+        "Shut down this Mac before reverting its disk.",
+        "Wait for startup to finish before reverting this Mac's disk.",
+        "Wait for the current disk operation on this Mac to finish before reverting its disk.",
+        vm::revert_newclassic_snapshot,
+    )
+    .await
 }
 
 /// #2871: Settings → Advanced "Delete snapshot".
 #[tauri::command]
-fn delete_newclassic_snapshot(id: String, state: State<AppState>) -> Result<vm::VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before deleting its snapshot.".into());
-    }
-    vm::delete_newclassic_snapshot(&id)
+async fn delete_newclassic_snapshot(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::VmProfile, String> {
+    let _ = &state;
+    run_stopped_vm_op(
+        app,
+        "Delete New Classic snapshot",
+        id,
+        "Shut down this Mac before deleting its snapshot.",
+        "Wait for startup to finish before deleting this Mac's snapshot.",
+        "Wait for the current disk operation on this Mac to finish before deleting its snapshot.",
+        vm::delete_newclassic_snapshot,
+    )
+    .await
+}
+
+fn restore_vm_backup_for_state(
+    id: &str,
+    backup_id: &str,
+    state: &AppState,
+) -> Result<String, String> {
+    with_stopped_vm_op(
+        state,
+        id,
+        "Shut down this Mac before restoring its disk.",
+        "Wait for startup to finish before restoring this Mac's disk.",
+        "Wait for the current disk operation on this Mac to finish before restoring its disk.",
+        |vm_id| vm::restore_disk_backup(vm_id, backup_id),
+    )
 }
 
 #[tauri::command]
-fn restore_vm_backup(
+async fn restore_vm_backup(
     id: String,
     backup_id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<String, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before restoring its disk.".into());
-    }
-    vm::restore_disk_backup(&id, &backup_id)
+    let _ = &state;
+    run_blocking_state(app, "Restore disk backup", move |s| {
+        restore_vm_backup_for_state(&id, &backup_id, s)
+    })
+    .await
 }
 
 fn emit_vm_snapshots_changed(app: &tauri::AppHandle, id: &str) {
@@ -13126,7 +13809,7 @@ mod main_tests {
         assert_eq!(reparsed.get_all("ramsize").len(), 1);
     }
 
-    fn profile_from_json(extra: serde_json::Value) -> crate::vm::VmProfile {
+    pub(super) fn profile_from_json(extra: serde_json::Value) -> crate::vm::VmProfile {
         let mut value = serde_json::json!({
             "id": "test.sheepvm",
             "name": "Test",
@@ -14390,6 +15073,7 @@ sys.exit(cli.main(sys.argv[1:]))
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
             library_ready: std::sync::atomic::AtomicBool::new(false),
             app_quitting: std::sync::atomic::AtomicBool::new(false),
@@ -16552,6 +17236,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
             library_ready: std::sync::atomic::AtomicBool::new(false),
             app_quitting: std::sync::atomic::AtomicBool::new(false),
@@ -17185,6 +17870,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
             library_ready: std::sync::atomic::AtomicBool::new(false),
             app_quitting: std::sync::atomic::AtomicBool::new(false),
@@ -17768,6 +18454,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
             library_ready: std::sync::atomic::AtomicBool::new(false),
             app_quitting: std::sync::atomic::AtomicBool::new(false),
@@ -19195,6 +19882,7 @@ fn main() {
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: AtomicBool::new(false),
             library_ready: AtomicBool::new(false),
             app_quitting: AtomicBool::new(false),
@@ -19506,32 +20194,31 @@ fn main() {
                     return;
                 }
                 if let Some(label) = id.strip_prefix("window.focus.") {
-                    // Raise the running Mac's SDL3 window, or focus a webview if one matches.
-                    let pid = {
-                        let app_state = app.state::<AppState>();
-                        let mut running = app_state.running.lock().unwrap_or_else(|e| e.into_inner());
-                        if running.contains_key(label) && ensure_rpc(&mut running, label).is_ok() {
-                            if let Some(vm) = running.get_mut(label) {
-                                let _ = vm.rpc.as_mut().unwrap().raise_window(None);
-                                Some(if vm.managed_by_sheep {
-                                    managed_emulator_pid(label, vm.child.id()).unwrap_or(vm.child.id())
-                                } else {
-                                    vm.child.id()
-                                })
-                            } else {
-                                None
+                    // Offload RPC + process-tree inspection so the AppKit menu callback returns
+                    // immediately, then activate on the main thread once the target PID is known.
+                    let app_handle = app.clone();
+                    let label = label.to_string();
+                    tauri::async_runtime::spawn(async move {
+                        let app_for_blocking = app_handle.clone();
+                        let label_for_blocking = label.clone();
+                        let pid = tauri::async_runtime::spawn_blocking(move || {
+                            let app_state = app_for_blocking.state::<AppState>();
+                            focus_running_vm_pid_for_menu(&label_for_blocking, &app_state)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        let app_for_main = app_handle.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            if let Some(pid) = pid {
+                                let _ = activate_macos_process_pid(pid);
+                            } else if let Some(window) = app_for_main.get_webview_window(&label) {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
                             }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(pid) = pid {
-                        let _ = activate_macos_process_pid(pid);
-                    } else if let Some(window) = app.get_webview_window(label) {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
+                        });
+                    });
                     return;
                 }
                 if matches!(id.as_str(), "app.settings" | "file.import" | "file.newmac" | "help.faq" | "help.acknowledgements") {
@@ -20024,6 +20711,7 @@ mod tests {
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: AtomicBool::new(false),
             library_ready: AtomicBool::new(false),
             app_quitting: AtomicBool::new(false),
@@ -20232,6 +20920,7 @@ mod tests {
             )),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            stopped_ops_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: AtomicBool::new(false),
             library_ready: AtomicBool::new(false),
             app_quitting: AtomicBool::new(false),
@@ -21500,6 +22189,384 @@ mod tests {
             assert!(!rv.rpc_borrowed, "rpc_borrowed must be cleared on panic unwind");
             assert!(rv.rpc.is_none(), "client from panicked RPC call must be dropped");
             let _ = rv.child.wait();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_eject_runtime_optical_releases_running_lock_during_io() {
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root_dir = std::env::temp_dir().join(format!(
+            "ns-optical-lock-{}",
+            std::process::id()
+        ));
+        let socket_path = std::path::PathBuf::from(format!(
+            "/tmp/ns-opt-lock-{}.sock",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root_dir);
+        let _ = fs::remove_file(&socket_path);
+        struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+                let _ = fs::remove_file(&self.1);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone(), socket_path.clone());
+
+        let library = root_dir.join("VMs");
+        let vm_id = "optical-lock-test.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).expect("vm dir");
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id,
+            "name": "Optical Lock Test",
+            "machine_target": "newworld",
+            "installed_partition": 9,
+            "active_boot_partition": 9,
+            "runtime_optical_media": "/tmp/fake-disc.iso",
+        }));
+        fs::write(library.join("vms.json"), serde_json::to_vec(&vec![profile]).unwrap()).unwrap();
+
+        let listener = UnixListener::bind(&socket_path).expect("bind rpc socket");
+        fs::write(vm_dir.join("rpc_socket"), socket_path.to_string_lossy().as_bytes())
+            .expect("write rpc_socket");
+
+        vm::test_with_library_root(&library, || {
+            let state = Arc::new(test_app_state());
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("dummy child");
+            let lease = vm::lock_storage(vm_id).expect("storage lock");
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                },
+            );
+
+            let state_srv = Arc::clone(&state);
+            let payload = br#"{"ok":true}"#;
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req = [0u8; 12];
+                stream.read_exact(&mut req).expect("read eject frame");
+                let method = i32::from_be_bytes(req[4..8].try_into().unwrap());
+                assert_eq!(method, rpc_client::METHOD_OPTICAL_EJECT);
+
+                // While the optical RPC is blocked awaiting reply, state.running must NOT be locked.
+                let lock_free = state_srv.running.try_lock().is_ok();
+
+                for word in [-3003i32, -2004i32, payload.len() as i32] {
+                    stream.write_all(&word.to_be_bytes()).expect("write header");
+                }
+                stream.write_all(payload).expect("write payload");
+                stream.write_all(&(-3002i32).to_be_bytes()).expect("write ack");
+                lock_free
+            });
+
+            let updated = eject_runtime_optical_for_state(
+                vm_id,
+                Some("/tmp/fake-disc.iso"),
+                Some(1),
+                &state,
+            )
+            .expect("eject optical");
+            let lock_free_during_io = server.join().expect("server join");
+            assert!(
+                lock_free_during_io,
+                "state.running.lock() must not be held during eject_runtime_optical RPC"
+            );
+            assert!(updated.runtime_optical_media.is_none());
+
+            let mut running = state.running.lock().unwrap();
+            let rv = running.get_mut(vm_id).unwrap();
+            assert!(!rv.rpc_borrowed);
+            assert!(rv.rpc.is_some());
+            rv.unclassic_disk_attached = true;
+            drop(running);
+
+            let busy_err = insert_runtime_optical_for_state(vm_id, "/tmp/other.iso", &state)
+                .expect_err("unclassic slot busy must refuse");
+            assert_eq!(busy_err, UNCLASSIC_OPTICAL_SLOT_BUSY);
+            assert!(state.running.try_lock().is_ok());
+
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+            let _ = rv.child.wait();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_window_control_and_menu_focus_release_running_lock_during_io() {
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root_dir = std::env::temp_dir().join(format!(
+            "ns-window-lock-{}",
+            std::process::id()
+        ));
+        let socket_path = std::path::PathBuf::from(format!(
+            "/tmp/ns-win-lock-{}.sock",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root_dir);
+        let _ = fs::remove_file(&socket_path);
+        struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+                let _ = fs::remove_file(&self.1);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone(), socket_path.clone());
+
+        let library = root_dir.join("VMs");
+        let vm_id = "window-lock-test.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).expect("vm dir");
+        fs::write(library.join("vms.json"), b"[]").unwrap();
+
+        let listener = UnixListener::bind(&socket_path).expect("bind rpc socket");
+        fs::write(vm_dir.join("rpc_socket"), socket_path.to_string_lossy().as_bytes())
+            .expect("write rpc_socket");
+
+        vm::test_with_library_root(&library, || {
+            let state = Arc::new(test_app_state());
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("dummy child");
+            let expected_pid = child.id();
+            let lease = vm::lock_storage(vm_id).expect("storage lock");
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                },
+            );
+
+            let state_srv = Arc::clone(&state);
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let read_raise = |stream: &mut std::os::unix::net::UnixStream, expected: &[u8]| {
+                    let mut hdr = [0u8; 16];
+                    stream.read_exact(&mut hdr).expect("read raise hdr");
+                    let words: Vec<i32> = hdr
+                        .chunks_exact(4)
+                        .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                        .collect();
+                    assert_eq!(words[..3], [-3000, rpc_client::METHOD_RAISE_WINDOW, -2004]);
+                    let len = words[3] as usize;
+                    let mut body = vec![0u8; len];
+                    stream.read_exact(&mut body).expect("read raise body");
+                    assert_eq!(body, expected);
+                    let mut tail = [0u8; 4];
+                    stream.read_exact(&mut tail).expect("read raise end");
+                    assert_eq!(i32::from_be_bytes(tail), -3001);
+                    let lock_free = state_srv.running.try_lock().is_ok();
+                    stream.write_all(&(-3002i32).to_be_bytes()).expect("write ack");
+                    lock_free
+                };
+
+                let raise_free = read_raise(&mut stream, b"tok");
+
+                let mut hide_req = [0u8; 20];
+                stream.read_exact(&mut hide_req).expect("read hide frame");
+                let hide_words: Vec<i32> = hide_req
+                    .chunks_exact(4)
+                    .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                    .collect();
+                assert_eq!(hide_words, [-3000, rpc_client::METHOD_WINDOW_VISIBLE, -2002, 0, -3001]);
+                let hide_free = state_srv.running.try_lock().is_ok();
+                stream.write_all(&(-3002i32).to_be_bytes()).expect("write hide ack");
+
+                let focus_free = read_raise(&mut stream, b"");
+                (raise_free, hide_free, focus_free)
+            });
+
+            let raised_pid = raise_vm_window_for_state(vm_id, Some("tok"), &state).expect("raise");
+            assert_eq!(raised_pid, expected_pid);
+            hide_vm_window_for_state(vm_id, &state).expect("hide");
+            let menu_pid = focus_running_vm_pid_for_menu(vm_id, &state);
+            assert_eq!(menu_pid, Some(expected_pid));
+
+            let (raise_free, hide_free, focus_free) = server.join().expect("server join");
+            assert!(raise_free, "state.running.lock() held during raise_vm_window");
+            assert!(hide_free, "state.running.lock() held during hide_vm_window");
+            assert!(focus_free, "state.running.lock() held during window.focus menu RPC");
+
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+            assert!(!rv.rpc_borrowed);
+            assert!(rv.rpc.is_some());
+            let _ = rv.child.wait();
+        });
+    }
+
+    #[test]
+    fn test_stopped_vm_op_guard_excludes_launch_without_locking_running_or_blocking_quit() {
+        let state = test_app_state();
+
+        let op_guard = StoppedVmOpGuard::acquire(
+            &state,
+            "mac-a",
+            "running",
+            "launching",
+            "busy",
+        )
+        .expect("stopped op guard should acquire when idle");
+
+        // state.running must remain completely unlocked while the stopped op runs.
+        assert!(
+            state.running.try_lock().is_ok(),
+            "StoppedVmOpGuard must not hold state.running.lock()"
+        );
+
+        // Concurrent launch or restore on the same VM must be refused.
+        let launch_err = LaunchReservationGuard::acquire(&state, "mac-a")
+            .err()
+            .expect("launch during stopped disk op must be refused");
+        assert!(launch_err.contains("disk operation"), "{launch_err}");
+
+        // Concurrent stopped op on the same VM must be refused.
+        let overlap_err = StoppedVmOpGuard::acquire(&state, "mac-a", "running", "launching", "busy")
+            .err()
+            .expect("overlapping stopped disk op on same VM must be refused");
+        assert_eq!(overlap_err, "busy");
+
+        // Unrelated VMs can launch concurrently.
+        let other_launch = LaunchReservationGuard::acquire(&state, "mac-b")
+            .expect("launch on distinct VM must not be blocked");
+        drop(other_launch);
+
+        // Stopped disk operations must NOT trigger Cmd+Q running-VM quit prompts or block idle quit.
+        assert!(active_running_vm_ids_for_quit(&state).is_empty());
+        assert!(try_begin_app_quit_if_idle(&state).is_ok());
+        state.app_quitting.store(false, Ordering::Release);
+
+        drop(op_guard);
+
+        // Once the stopped op completes, launch reservation succeeds and blocks stopped ops.
+        let launch_guard = LaunchReservationGuard::acquire(&state, "mac-a")
+            .expect("launch after stopped op drop should succeed");
+        let stopped_during_launch =
+            StoppedVmOpGuard::acquire(&state, "mac-a", "running", "launching", "busy")
+                .err()
+                .expect("stopped op during launch must be refused");
+        assert_eq!(stopped_during_launch, "launching");
+        assert!(state
+            .ensure_vm_idle("mac-a", "running", "launching")
+            .is_err());
+        drop(launch_guard);
+    }
+
+    #[test]
+    fn test_stopped_vm_disk_ops_release_running_lock_and_exclude_launch() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-stopped-ops-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let vm_id = "stopped-op.sheepvm";
+        let vm_dir = root.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id,
+            "name": "Stopped Op",
+            "machine_target": "newworld",
+        }));
+        std::fs::write(root.join("vms.json"), serde_json::to_vec(&vec![profile]).unwrap()).unwrap();
+
+        vm::test_with_library_root(&root, || {
+            let state = test_app_state();
+
+            with_stopped_vm_op(&state, vm_id, "running", "launching", "busy", |_| {
+                assert!(
+                    state.running.try_lock().is_ok(),
+                    "state.running must remain unlocked during stopped-VM disk op"
+                );
+                assert!(LaunchReservationGuard::acquire(&state, vm_id).is_err());
+                let other = LaunchReservationGuard::acquire(&state, "other.sheepvm")
+                    .expect("distinct VM launch must succeed");
+                drop(other);
+                Ok(())
+            })
+            .unwrap();
+
+            // Launch in-flight blocks both restore_vm_backup_for_state and delete_vm_for_state.
+            let launch_guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
+            assert!(restore_vm_backup_for_state(vm_id, "b1", &state)
+                .unwrap_err()
+                .contains("startup"));
+            assert!(delete_vm_for_state(vm_id, &state)
+                .unwrap_err()
+                .contains("startup"));
+            drop(launch_guard);
+
+            // delete_vm_for_state deletes the stopped profile cleanly without holding running.
+            delete_vm_for_state(vm_id, &state).expect("delete stopped profile");
+            assert!(state.running.try_lock().is_ok());
+            assert!(vm::get_profile(vm_id).is_err());
         });
     }
 }

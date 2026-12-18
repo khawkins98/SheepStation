@@ -356,6 +356,7 @@ int tcp_output _P((register struct tcpcb *));
 void tcp_setpersist _P((register struct tcpcb *));
 
 /* tcp_subr.c */
+int slirp_dest_blocked _P((uint32_t faddr_net, uint16_t fport_net, int allow_dns_53));
 void tcp_init _P((void));
 void tcp_template _P((struct tcpcb *));
 void tcp_respond _P((struct tcpcb *, register struct tcpiphdr *, register struct mbuf *, tcp_seq, tcp_seq, int));

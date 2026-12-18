@@ -7455,14 +7455,57 @@ static XlColdEntry s_xl_cold[XL_COLD_MAX];
 static int s_xl_cold_count = 0;
 static size_t s_xl_cold_est_bytes = 0;
 static bool s_xl_cold_active = false;
+struct XlWrapSlowColdEntry {
+	uint32_t *cbnz_br;
+	uint32_t cur_op;
+	uint32_t cur_pc;
+	bool cur_flushed;
+	int icount_pos;
+	uint8_t r24_state;
+	uint8_t sl_ctr_reg_plus1;
+	bool arena_pin_active;
+	bool vscr_sat_qc_armed;
+	XlDirtyRegSnap dirty_snap;
+};
+static const int XL_WRAP_SLOW_COLD_MAX = 128;
+static XlWrapSlowColdEntry s_xl_wrap_slow_cold[XL_WRAP_SLOW_COLD_MAX];
+static int s_xl_wrap_slow_cold_count = 0;
+static size_t s_xl_wrap_slow_cold_est_bytes = 0;
 struct XlColdScope {
-	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false; }
-	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false; }
+	XlColdScope() {
+		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false;
+		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
+	}
+	~XlColdScope() {
+		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false;
+		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
+	}
 };
 static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false, uint32_t dirty_stores = 0, bool sl_ctr = false);
 static inline size_t xl_cold_pending_bytes(void)
 {
 	return s_xl_cold_est_bytes;
+}
+static inline size_t xl_wrap_slow_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc)
+{
+	size_t exit_bytes = 320u;
+	if (cur_flushed && ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub &&
+	    !ns_icount_armed() && ns_fptb_tag_bridge == 0 && !jit_exit_census_armed()) {
+		const int64_t off = (int64_t)((const uint8_t *)s_xl_slow_exit_stub - (const uint8_t *)jit_code_ptr);
+		/* Leave >704 KiB max compile_reserve margin inside +/-128 MiB so the tail at block end stays in B reach. */
+		if (off >= -(int64_t)0x07f00000 && off < (int64_t)0x07f00000)
+			exit_bytes = 20u;
+	}
+	return 8u +
+	       (arena_pin ? ((size_t)ARENA_PIN_COUNT * 4u + (s_arena_disp_opt_active ? 20u : 0u)) : 0u) +
+	       (size_t)dirty_stores * 4u +
+	       (sl_ctr ? 4u : 0u) +
+	       (vscr_sat_qc ? 20u : 0u) +
+	       exit_bytes;
+}
+static inline size_t xl_wrap_slow_cold_pending_bytes(void)
+{
+	return s_xl_wrap_slow_cold_est_bytes;
 }
 static void emit_xl_miss_tramp(void);
 static void emit_xl_slow_exit_stub(void);
@@ -7484,6 +7527,48 @@ static void emit_xl_miss_call(void)
 static int xl_get_icount_pos(void);
 static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos);
 static void emit_xl_cold_tails(void);
+static void emit_xl_wrap_slow_cold_tails(void);
+/* Shared slow-exit flush + MSR NZCV restore + interpreter bridge used by
+ * deferred cold_tails, deferred wrap_slow_cold_tails, and inline fallback paths.
+ * Expects live guest NZCV saved in RSHADOW_NZCV (X9) on entry. */
+static void emit_xl_slow_exit_with_snap(bool arena_pin_active, const XlDirtyRegSnap &snap,
+                                        uint8_t sl_ctr_reg_plus1, bool vscr_sat_qc_armed,
+                                        uint32_t cur_op, uint32_t cur_pc, bool cur_flushed,
+                                        int icount_pos)
+{
+	if (arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
+		emit_arena_pin_flush(true);
+	else
+		gs_r24_set(GS_R24_MEM_X20);
+	if (snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
+		emit_xl_dirty_snap_flush(snap);
+	if (sl_ctr_reg_plus1 > 0)
+		a64_str_w_imm((int)sl_ctr_reg_plus1 - 1, RSTATE, PPCR_CTR);
+	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+	if (vscr_sat_qc_armed)
+		emit_vscr_sat_qc_flush_always();
+	emit_xl_slow_exit_body(cur_op, cur_pc, cur_flushed, icount_pos);
+}
+static void emit_xl_inline_slow_exit_body(void)
+{
+	const uint8_t r24_slow_saved = gs_r24_save();
+	XlDirtyRegSnap snap;
+	if (s_xl_cur_cold_flush)
+		snap.capture(s_arena_pin_active);
+	else
+		snap.clear();
+	const uint8_t sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+	emit_xl_slow_exit_with_snap(s_arena_pin_active, snap, sl_ctr_reg_plus1,
+	                            s_vscr_sat_qc_armed, s_xl_cur_op, s_xl_cur_pc,
+	                            s_xl_cur_flushed, -1);
+	gs_r24_restore(r24_slow_saved);
+}
+static void emit_xl_wrap_slow_exit_inline(void)
+{
+	/* ns_ea_wrap_stub preserves NZCV; capture it before flushes clobber flags. */
+	emit32(0xD53B4200u | RSHADOW_NZCV);                                         /* MRS X9,NZCV */
+	emit_xl_inline_slow_exit_body();
+}
 /* The overlay's own refusal (emit_xlate_overlay forced_slow), shared so both emitters agree. */
 static inline bool ns_xl_overlay_forced_slow(int ea_reg, uint32_t width)
 {
@@ -7612,24 +7697,8 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	s.keep_beq[0] = jit_code_ptr; emit32(0x54000000u);                          /* B.EQ legacy */
 	uint32_t *served_cbnz = jit_code_ptr; emit32(0);                            /* CBNZ X10,served */
 	/* Slow exit: re-run this instruction in the interpreter (precise DSI, straddle, ROM). */
-	const uint8_t r24_slow_saved = gs_r24_save();
-	if (s_arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
-		emit_arena_pin_flush(true);
-	else
-		gs_r24_set(GS_R24_MEM_X20);
-	if (s_xl_cur_cold_flush && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1)) {
-		XlDirtyRegSnap snap;
-		snap.capture(s_arena_pin_active);
-		emit_xl_dirty_snap_flush(snap);
-	}
-	if (s_sl_cur_ctr_host >= 0)
-		a64_str_w_imm(s_sl_cur_ctr_host, RSTATE, PPCR_CTR);
-	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
-	if (s_vscr_sat_qc_armed)
-		emit_vscr_sat_qc_flush_always();
-	emit_xl_slow_exit_body(s_xl_cur_op, s_xl_cur_pc, s_xl_cur_flushed, -1);
+	emit_xl_inline_slow_exit_body();
 	uint32_t *served = jit_code_ptr;
-	gs_r24_restore(r24_slow_saved);
 	*served_cbnz = 0xB5000000u | off19(served_cbnz, served) | RSHADOW_BASE;
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	s.to_done[1] = jit_code_ptr; emit32(0x14000000u);                           /* B done */
@@ -8218,9 +8287,13 @@ static inline void emit_mov_ea32(int rd, int rn) {
 /* Fallback handler for 32-bit guest EA wraps past 2^32 (Issue #3730).
  * Executes width in {2,4,8} byte-by-byte at (uint32_t)(ea + i) using host-LE
  * byte packing (matching raw LDR/STR before/after PowerPC REV), preserving all
- * non-target GPRs, FPRs/VRs (q0-q31), NZCV, and FPSR/FPCR. */
+ * non-target GPRs, FPRs/VRs (q0-q31), NZCV, and FPSR/FPCR.
+ * Under active XLATE (ns_xlate_armed != 0 && MSR[DR] != 0), pre-resolves all
+ * width bytes BEFORE any memory or register write; returns 1 (without aborting
+ * or mutating state) if any byte faults/unresolves so the caller can slow-exit
+ * cleanly to the interpreter. Returns 0 on completion. */
 extern "C" void ns_ea_wrap_stub(void);
-extern "C" void ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
+extern "C" uint64_t ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 {
 	const uint32_t rt = desc & 0x1fu;
 	const uint32_t ea_reg = (desc >> 5) & 0x1fu;
@@ -8228,32 +8301,47 @@ extern "C" void ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 	const uint32_t width = 2u << wcode;
 	const bool is_store = ((desc >> 12) & 1u) != 0;
 	const bool bswap = ((desc >> 13) & 1u) != 0;
+	if (width > 8u)
+		return 1u;
 	const uint32_t ea32 = (uint32_t)regs_frame[ea_reg];
 	uint8_t *const membase = (uint8_t *)(uintptr_t)regs_frame[RMEMBASE];
 	uint8_t *const rstate = (uint8_t *)(uintptr_t)regs_frame[RSTATE];
 	const uint32_t msr = *(const uint32_t *)(rstate + PPCR_MSR);
 
-	auto access_byte = [&](uint32_t byte_ea, uint8_t *val_io) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-		if (__builtin_expect(ns_xlate_armed != 0, 0) && (msr & 0x10u) != 0) {
+	uint8_t *xlate_hosts[8] = {};
+	bool xlate_aperture[8] = {};
+	const bool xlate_dr = (ns_xlate_armed != 0 && (msr & 0x10u) != 0);
+	if (xlate_dr) {
+		for (uint32_t i = 0; i < width; ++i) {
+			const uint32_t byte_ea = (uint32_t)(ea32 + i);
 			uint8_t *host = nullptr;
 			uint32_t fault_bits = 0;
 			const guest_xlate_status_t xs =
 				ns_xlate_jit_resolve_byte(byte_ea, is_store, msr, &host, &fault_bits);
 			if (xs == GUEST_XLATE_OK && host != nullptr) {
-				if (is_store)
-					*const_cast<volatile uint8_t *>(host) = *val_io;
-				else
-					*val_io = *const_cast<const volatile uint8_t *>(host);
-				return;
-			}
-			if (xs != GUEST_XLATE_APERTURE) {
-				fprintf(stderr,
-				        "[JIT-EA-WRAP] unresolved byte xlate ea=%08x store=%d xs=%d dsisr=%08x\n",
-				        byte_ea, is_store ? 1 : 0, (int)xs, fault_bits);
-				abort();
+				xlate_hosts[i] = host;
+			} else if (xs == GUEST_XLATE_APERTURE) {
+				xlate_aperture[i] = true;
+			} else {
+				return 1u;
 			}
 		}
+	}
+#endif
+
+	auto access_byte = [&](uint32_t idx, uint32_t byte_ea, uint8_t *val_io) {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		if (xlate_dr && !xlate_aperture[idx]) {
+			uint8_t *const host = xlate_hosts[idx];
+			if (is_store)
+				*const_cast<volatile uint8_t *>(host) = *val_io;
+			else
+				*val_io = *const_cast<const volatile uint8_t *>(host);
+			return;
+		}
+#else
+		(void)idx;
 #endif
 #if defined(NS_MMIO_BACKPATCH) && !defined(PPC_JIT_STANDALONE_HARNESS)
 		if (__builtin_expect(mmio_bus_active != 0, 0) && MMIOBusSpanIntersects(byte_ea, 1u)) {
@@ -8288,13 +8376,13 @@ extern "C" void ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 		const uint64_t val = regs_frame[rt];
 		for (uint32_t i = 0; i < width; ++i) {
 			uint8_t b = (uint8_t)((val >> (i * 8u)) & 0xffu);
-			access_byte((uint32_t)(ea32 + i), &b);
+			access_byte(i, (uint32_t)(ea32 + i), &b);
 		}
 	} else {
 		uint64_t val = 0;
 		for (uint32_t i = 0; i < width; ++i) {
 			uint8_t b = 0;
-			access_byte((uint32_t)(ea32 + i), &b);
+			access_byte(i, (uint32_t)(ea32 + i), &b);
 			val |= ((uint64_t)b << (i * 8u));
 		}
 		if (width == 2u) {
@@ -8308,6 +8396,7 @@ extern "C" void ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 		}
 		regs_frame[rt] = val;
 	}
+	return 0u;
 }
 
 /* Saves x0-x29, x30, NZCV, FPSR/FPCR and q0-q31 (allowing C to update regs_frame[rt]
@@ -8357,6 +8446,7 @@ __asm__(
 	"	mov x0, sp\n"
 	"	ldr w1, [sp, #88]\n"
 	"	bl " NS_EA_SYM(ns_ea_wrap_c) "\n"
+	"	str x0, [sp, #88]\n"
 	"	ldp q0, q1, [sp, #272]\n"
 	"	ldp q2, q3, [sp, #304]\n"
 	"	ldp q4, q5, [sp, #336]\n"
@@ -8449,6 +8539,41 @@ static inline void emit_ea_wrap_guard_end(uint32_t *guard_br, int rt, int ea,
 		*guard_br |= ((uint32_t)off_words & 0x3fffu) << 5;
 	}
 	emit_ea_wrap_cold_call(rt, ea, width, is_store, bswap);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (s_xl_jit_emit) {
+		if (s_xl_cold_active && s_xl_wrap_slow_cold_count < XL_WRAP_SLOW_COLD_MAX) {
+			/* Defer slow-exit flush + bridge to end of block (+1 word inline; imm19 reaches
+			 * +-1 MiB so it never crowds TBZ +-32 KiB or triggers premature split in xl_cold_pending_bytes). */
+			XlWrapSlowColdEntry &we = s_xl_wrap_slow_cold[s_xl_wrap_slow_cold_count++];
+			we.cbnz_br = jit_code_ptr;
+			emit32(0x35000000u | RSHADOW_TMP); /* CBNZ W11, wrap_slow */
+			we.cur_op = s_xl_cur_op;
+			we.cur_pc = s_xl_cur_pc;
+			we.cur_flushed = s_xl_cur_flushed;
+			we.icount_pos = xl_get_icount_pos();
+			we.r24_state = gs_r24_save();
+			we.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+			we.arena_pin_active = s_arena_pin_active;
+			we.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+			if (s_xl_cur_cold_flush)
+				we.dirty_snap.capture(s_arena_pin_active);
+			else
+				we.dirty_snap.clear();
+			s_xl_wrap_slow_cold_est_bytes += xl_wrap_slow_cold_entry_max_bytes(
+				we.arena_pin_active, we.cur_flushed,
+				we.dirty_snap.n_stores, we.sl_ctr_reg_plus1 > 0,
+				we.vscr_sat_qc_armed);
+		} else {
+			uint32_t *wrap_ok = jit_code_ptr;
+			emit32(0x34000000u | RSHADOW_TMP); /* CBZ W11, done */
+			emit_xl_wrap_slow_exit_inline();
+			uint32_t *done = jit_code_ptr;
+			*wrap_ok |= ((uint32_t)(done - wrap_ok) & 0x7ffffu) << 5;
+			*b_done |= ((uint32_t)(done - b_done)) & 0x03ffffffu;
+			return;
+		}
+	}
+#endif
 	uint32_t *done = jit_code_ptr;
 	*b_done |= ((uint32_t)(done - b_done)) & 0x03ffffffu;
 }
@@ -17947,7 +18072,10 @@ static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec
 	    in_bl_margin(s_xl_slow_exit_stub) &&
 	    in_bl_margin(s_xl_legacy_stub) &&
 	    in_bl_margin(s_xl_ea_wrap_tramp))
+		/* Actual near worst case with cold_wrap slow-exit is 136-140 B; 184 B retains 44+ B margin. */
 		return (184u + (arena_pin ? ((size_t)ARENA_PIN_COUNT * 4u + (s_arena_disp_opt_active ? 20u : 0u)) : 0u)) + extra;
+	/* Actual far worst case with cold_wrap slow-exit is <= 320 B; 436 B retains 116+ B margin
+	 * without shifting the 48-tail self-loop threshold in xlate-fast-hit-fixture. */
 	return 436u + (arena_pin && s_arena_disp_opt_active ? 20u : 0u) + extra;
 }
 static void emit_xl_ea_wrap_tramp(void)
@@ -18275,18 +18403,10 @@ static void emit_xl_cold_tails(void)
 		uint32_t *served_cbnz = jit_code_ptr; emit32(0);                            /* CBNZ X10,served */
 
 		/* slow exit: re-run this instruction in the interpreter */
-		if (e.arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
-			emit_arena_pin_flush(true);
-		else
-			gs_r24_set(GS_R24_MEM_X20);
-		if (e.dirty_snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
-			emit_xl_dirty_snap_flush(e.dirty_snap);
-		if (e.sl_ctr_reg_plus1 > 0)
-			a64_str_w_imm((int)e.sl_ctr_reg_plus1 - 1, RSTATE, PPCR_CTR);
-		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
-		if (e.vscr_sat_qc_armed)
-			emit_vscr_sat_qc_flush_always();
-		emit_xl_slow_exit_body(e.cur_op, e.cur_pc, e.cur_flushed, e.icount_pos);
+		uint32_t *slow_exit_lbl = jit_code_ptr;
+		emit_xl_slow_exit_with_snap(e.arena_pin_active, e.dirty_snap,
+		                            e.sl_ctr_reg_plus1, e.vscr_sat_qc_armed,
+		                            e.cur_op, e.cur_pc, e.cur_flushed, e.icount_pos);
 
 		/* served: */
 		uint32_t *served = jit_code_ptr;
@@ -18377,7 +18497,14 @@ static void emit_xl_cold_tails(void)
 				emit_load_imm64(RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_ea_wrap_stub);
 				a64_blr(RSHADOW_BASE);
 			}
+			uint32_t *wrap_slow = jit_code_ptr;
+			emit32(0x35000000u | RSHADOW_TMP);                                      /* CBNZ W11, wrap_slow */
 			emit_b_to(e.after_access);
+			uint32_t *wrap_slow_target = jit_code_ptr;
+			*wrap_slow |= ((uint32_t)(wrap_slow_target - wrap_slow) & 0x7ffffu) << 5;
+			/* ns_ea_wrap_stub preserves NZCV; capture it for slow_exit's MSR NZCV,X9. */
+			emit32(0xD53B4200u | RSHADOW_NZCV);                                     /* MRS X9, NZCV */
+			emit_b_to(slow_exit_lbl);
 		}
 
 		uint32_t *cold_end = jit_code_ptr;
@@ -18405,6 +18532,30 @@ static void emit_xl_cold_tails(void)
 	gs_r24_restore(r24_saved);
 	s_xl_cold_count = 0;
 	s_xl_cold_est_bytes = 0;
+}
+
+static void emit_xl_wrap_slow_cold_tails(void)
+{
+	if (s_xl_wrap_slow_cold_count <= 0)
+		return;
+	const uint8_t r24_saved = gs_r24_save();
+	for (int idx = 0; idx < s_xl_wrap_slow_cold_count; ++idx) {
+		const XlWrapSlowColdEntry &we = s_xl_wrap_slow_cold[idx];
+		uint32_t *target = jit_code_ptr;
+		const int64_t off = target - we.cbnz_br;
+		if (off < -262144 || off >= 262144)
+			abort();
+		*we.cbnz_br |= ((uint32_t)off & 0x7ffffu) << 5;
+		gs_r24_set(we.r24_state);
+		/* ns_ea_wrap_stub preserves NZCV; capture it before flushes clobber flags. */
+		emit32(0xD53B4200u | RSHADOW_NZCV); /* MRS X9,NZCV */
+		emit_xl_slow_exit_with_snap(we.arena_pin_active, we.dirty_snap,
+		                            we.sl_ctr_reg_plus1, we.vscr_sat_qc_armed,
+		                            we.cur_op, we.cur_pc, we.cur_flushed, we.icount_pos);
+	}
+	gs_r24_restore(r24_saved);
+	s_xl_wrap_slow_cold_count = 0;
+	s_xl_wrap_slow_cold_est_bytes = 0;
 }
 
 #if defined(SHEEPSHAVER)
@@ -21622,6 +21773,15 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
             uint32_t *wrap=jit_code_ptr;
             *wp4_wrap_br |= ((uint32_t)(wrap - wp4_wrap_br) & 0x3fffu) << 5;
             emit_ea_wrap_cold_call(RTMP1,RTMP0,4,false);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+            if (s_xl_jit_emit) {
+                uint32_t *wp4_wrap_ok = jit_code_ptr;
+                emit32(0x34000000u | RSHADOW_TMP); /* CBZ W11, wp4_rev */
+                emit_xl_wrap_slow_exit_inline();
+                uint32_t *wp4_rev = jit_code_ptr;
+                *wp4_wrap_ok |= ((uint32_t)(wp4_rev - wp4_wrap_ok) & 0x7ffffu) << 5;
+            }
+#endif
             emit32(0x5AC00800 | (RTMP1 << 5) | RTMP1); /* REV */
             uint32_t *done=jit_code_ptr;
             *b_done |= ((uint32_t)(done - b_done)) & 0x03ffffffu;
@@ -34013,6 +34173,7 @@ bool ppc_jit_aarch64_compile_body(
 		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    + xl_cold_pending_bytes()
+		    + xl_wrap_slow_cold_pending_bytes()
 #endif
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		    + fp_ni_cold_pending_bytes()
@@ -34438,6 +34599,7 @@ bool ppc_jit_aarch64_compile_body(
 			const size_t emitted_bytes = (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    + xl_cold_pending_bytes()
+			    + xl_wrap_slow_cold_pending_bytes()
 #endif
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			    + fp_ni_cold_pending_bytes()
@@ -34825,6 +34987,10 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		emit_arena_bcctr_cold_tails();
 		emit_entry_poll_cold_tail();
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		/* Emit last: CBNZ imm19 (+-1 MiB) cannot crowd any upstream TBZ imm14 (+-32 KiB) tails. */
+		emit_xl_wrap_slow_cold_tails();
+#endif
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;

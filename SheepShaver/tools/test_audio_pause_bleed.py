@@ -476,6 +476,187 @@ class AudioPauseBleedTest(unittest.TestCase):
                 run = execute(mutated, orig_glue, orig_audio)
                 self.assertNotEqual(run.returncode, 0, f"mutation {name} survived: {run.stdout}")
 
+    def test_close_sdl_audio_destroys_owner_before_producer_streams(self):
+        sdl3 = AUDIO_SDL3.read_text()
+        close_fn = function(sdl3, "static bool close_sdl_audio() {")
+        stop_fn = function(sdl3, "static void stop_threads() {")
+        stream_fn = function(sdl3, "static void SDLCALL stream_func(void *,")
+
+        # 1. Source contract: SDL_DestroyAudioStream(main_open_sdl_stream) precedes stop_threads().
+        destroy_pos = close_fn.find("SDL_DestroyAudioStream(main_open_sdl_stream);")
+        stop_pos = close_fn.find("stop_threads();")
+        self.assertGreater(destroy_pos, 0, "close_sdl_audio missing SDL_DestroyAudioStream(main_open_sdl_stream)")
+        self.assertGreater(stop_pos, 0, "close_sdl_audio missing stop_threads()")
+        self.assertLess(destroy_pos, stop_pos, "close_sdl_audio calls stop_threads() before destroying main_open_sdl_stream")
+
+        # 2. ASan stress test: model async SDL_PauseAudioDevice vs synchronous SDL_DestroyAudioStream fence.
+        stress_cpp = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+using uint8 = uint8_t; using uint16 = uint16_t; using uint32 = uint32_t; using uint64 = uint64_t;
+using int16 = int16_t; using int32 = int32_t;
+#define SDLCALL
+#define MONITOR_MAIN_STREAM 0
+#define MAIN_STREAM_EXTRA_DATA_MARGIN_MS 3
+
+using SDL_AudioFormat = int;
+using SDL_AudioDeviceID = uint32_t;
+enum { SDL_AUDIO_U8 = 1, SDL_AUDIO_S16BE = 2 };
+#define SDL_AUDIO_BYTESIZE(fmt) ((fmt) == SDL_AUDIO_U8 ? 1 : 2)
+struct SDL_AudioSpec { SDL_AudioFormat format; int channels; int freq; };
+struct SDL_Semaphore { int dummy; };
+struct SDL_Thread { std::thread t; };
+struct SDL_AudioStream {
+    std::mutex mu;
+    std::deque<uint8> q;
+    bool is_owner = false;
+    std::atomic<bool> stop_cb{false};
+    std::atomic<bool> paused{false};
+    std::thread cb_thread;
+};
+
+static SDL_AudioStream *interrupt_stream = nullptr;
+static SDL_AudioStream *native_stream = nullptr;
+static SDL_AudioStream *main_open_sdl_stream = nullptr;
+static SDL_Thread *startup_thread = nullptr;
+static SDL_Thread *interrupt_thread = nullptr;
+static SDL_Semaphore *audio_irq_done_sem = nullptr;
+static bool exit_startup = false;
+static std::atomic<bool> interrupt_thread_quit{false};
+static std::mutex native_queue_mutex;
+static std::condition_variable native_queue_cv;
+static std::atomic<bool> native_stream_stopped{false};
+static std::atomic<uint64_t> native_stream_epoch{0};
+static std::atomic<uint64_t> native_drain_seq{0};
+
+static SDL_AudioSpec audio_spec = { SDL_AUDIO_S16BE, 2, 44100 };
+static struct { int num_sources; } AudioStatus = { 0 };
+static bool awacs_output = false;
+static bool native_idle = true;
+static uint8 silence_byte = 0;
+static bool audio_out_receipt_enabled = false;
+static uint64 audio_callback_count = 0;
+static uint32 audio_elapsed_ms_last = 0;
+static std::atomic<uint64_t> audio_refills{0}, audio_underruns{0}, audio_idle_refills{0}, audio_short_bytes{0};
+static constexpr int AWACS_SERVICE_MS = 5;
+
+static uint32 SDL_GetTicks() { return 1; }
+static int time_to_stream_bytes(int ms) { return (44100 * 4 * ms) / 1000; }
+static float get_audio_volume() { return 1.0f; }
+static void audio_census_dump() {}
+static void audio_underrun_receipt(const char *) {}
+static void audio_out_account(const uint8 *, int, const uint8 *, int, const uint8 *, int) {}
+static void wake_interrupt_thread() {}
+static int take_interrupt_audio_block() { return 0; }
+static void SDL_SignalSemaphore(SDL_Semaphore *) {}
+static void SDL_WaitThread(SDL_Thread *t, int *) { if (t) { if (t->t.joinable()) t->t.join(); delete t; } }
+static SDL_AudioDeviceID SDL_GetAudioStreamDevice(SDL_AudioStream *) { return 1; }
+static void SDL_PauseAudioDevice(SDL_AudioDeviceID) {
+    /* SDL3 pause is asynchronous: it does NOT wait for an active stream_func callback to exit. */
+    if (main_open_sdl_stream)
+        main_open_sdl_stream->paused.store(true, std::memory_order_release);
+}
+static int SDL_GetAudioStreamAvailable(SDL_AudioStream *s) {
+    std::lock_guard<std::mutex> lk(s->mu);
+    return (int)s->q.size();
+}
+static int SDL_GetAudioStreamData(SDL_AudioStream *s, void *p, int n) {
+    std::lock_guard<std::mutex> lk(s->mu);
+    int take = std::min<int>(n, (int)s->q.size());
+    uint8 *dst = (uint8 *)p;
+    for (int i = 0; i < take; ++i) { dst[i] = s->q.front(); s->q.pop_front(); }
+    return take;
+}
+static bool SDL_PutAudioStreamData(SDL_AudioStream *s, const void *p, int n) {
+    if (!s || n < 0) return false;
+    if (s->is_owner) return true;
+    std::lock_guard<std::mutex> lk(s->mu);
+    const uint8 *b = (const uint8 *)p;
+    s->q.insert(s->q.end(), b, b + n);
+    return true;
+}
+static void SDL_MixAudio(uint8 *, const uint8 *, SDL_AudioFormat, int, float) {}
+static void SDL_DestroyAudioStream(SDL_AudioStream *s) {
+    if (!s) return;
+    if (s->is_owner) {
+        s->stop_cb.store(true, std::memory_order_release);
+        if (s->cb_thread.joinable()) s->cb_thread.join();
+    }
+    delete s;
+}
+''' + "\n" + stream_fn + "\n" + stop_fn + "\n" + close_fn + r'''
+
+int main() {
+    for (int iter = 0; iter < 40; ++iter) {
+        interrupt_stream = new SDL_AudioStream();
+        native_stream = new SDL_AudioStream();
+        std::vector<uint8> seed(1024, 0x5a);
+        SDL_PutAudioStreamData(interrupt_stream, seed.data(), (int)seed.size());
+        SDL_PutAudioStreamData(native_stream, seed.data(), (int)seed.size());
+
+        SDL_AudioStream *owner = new SDL_AudioStream();
+        owner->is_owner = true;
+        main_open_sdl_stream = owner;
+        std::atomic<bool> entered_cb{false};
+        owner->cb_thread = std::thread([owner, &entered_cb]() {
+            while (!owner->stop_cb.load(std::memory_order_acquire)) {
+                entered_cb.store(true, std::memory_order_release);
+                stream_func(nullptr, owner, 1764, 1764);
+                std::this_thread::yield();
+            }
+        });
+        while (!entered_cb.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        close_sdl_audio();
+    }
+    printf("CLOSE-AUDIO-LIFECYCLE-OK\n");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="audio-close-asan-") as td:
+            p = Path(td)
+            (p / "close_test.cpp").write_text(stress_cpp, encoding="utf-8")
+            cxx = os.environ.get("CXX", "c++")
+            cc = subprocess.run(
+                [cxx, "-std=c++17", "-O1", "-g", "-fno-omit-frame-pointer",
+                 "-fsanitize=address", "-pthread", str(p / "close_test.cpp"),
+                 "-o", str(p / "close_test")],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(cc.returncode, 0, cc.stdout + cc.stderr)
+            run = subprocess.run([str(p / "close_test")], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("CLOSE-AUDIO-LIFECYCLE-OK", run.stdout)
+
+            # Verify the ASan stress test catches the UAF when stop_threads() precedes SDL_DestroyAudioStream.
+            broken_close = """static bool close_sdl_audio() {
+                if (main_open_sdl_stream) SDL_PauseAudioDevice(SDL_GetAudioStreamDevice(main_open_sdl_stream));
+                stop_threads();
+                if (main_open_sdl_stream) { SDL_DestroyAudioStream(main_open_sdl_stream); main_open_sdl_stream = NULL; return true; }
+                return false;
+            }"""
+            (p / "close_broken.cpp").write_text(stress_cpp.replace(close_fn, broken_close), encoding="utf-8")
+            cc_b = subprocess.run(
+                [cxx, "-std=c++17", "-O1", "-g", "-fno-omit-frame-pointer",
+                 "-fsanitize=address", "-pthread", str(p / "close_broken.cpp"),
+                 "-o", str(p / "close_broken")],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(cc_b.returncode, 0, cc_b.stdout + cc_b.stderr)
+            run_b = subprocess.run([str(p / "close_broken")], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(run_b.returncode, 0, "ASan stress test did not catch UAF in broken close_sdl_audio")
+
 
 if __name__ == "__main__":
     unittest.main()

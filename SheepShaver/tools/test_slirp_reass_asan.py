@@ -267,7 +267,7 @@ static void test_case_a1_mdat_to_mext(void) {
     uint8_t udp_pkt[8 + 2400];
     uint8_t frame[1600];
     const uint32_t src = 0x0a00020fu;
-    const uint32_t dst = 0x0a000202u;
+    const uint32_t dst = 0xc0000201u; /* 192.0.2.1 (TEST-NET-1; 10.0.2.2 alias is blocked by default) */
 
     reset_capture();
     fill_pattern(expected, sizeof(expected), 19);
@@ -297,7 +297,7 @@ static void test_case_a2_mext_already_set(int trigger_realloc) {
     uint8_t udp_pkt[8 + 2600];
     uint8_t frame[1600];
     const uint32_t src = 0x0a00020fu;
-    const uint32_t dst = 0x0a000202u;
+    const uint32_t dst = 0xc0000201u; /* 192.0.2.1 (TEST-NET-1; 10.0.2.2 alias is blocked by default) */
     size_t payload_len = trigger_realloc ? 2600 : 2000;
 
     reset_capture();
@@ -349,7 +349,7 @@ static void test_case_a3_out_of_order(void) {
     uint8_t udp_pkt[8 + 3000];
     uint8_t frame[1600];
     const uint32_t src = 0x0a00020fu;
-    const uint32_t dst = 0x0a000202u;
+    const uint32_t dst = 0xc0000201u; /* 192.0.2.1 (TEST-NET-1; 10.0.2.2 alias is blocked by default) */
 
     reset_capture();
     fill_pattern(expected, sizeof(expected), 71);
@@ -432,7 +432,7 @@ static void test_case_c_oversized_fragments(void) {
     uint8_t frame[1600];
     uint8_t payload[1500];
     const uint32_t src = 0x0a00020fu;
-    const uint32_t dst = 0x0a000202u;
+    const uint32_t dst = 0xc0000201u; /* 192.0.2.1 (TEST-NET-1; 10.0.2.2 alias is blocked by default) */
     fill_pattern(payload, sizeof(payload), 5);
 
     /* C1: Single fragment whose offset + len + hlen > 65535. */
