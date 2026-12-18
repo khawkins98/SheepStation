@@ -40,7 +40,7 @@ import { requestSoftwareCancellation } from "./shared/software-cancellation.ts";
 import { nativeSystemTarget } from "./shared/native-system-target.ts";
 import { RunningPoller } from "./shared/running-poll.ts";
 import { NATIVE_NVRAM_RESET_CONFIRM, NATIVE_NVRAM_CONFIRM, NATIVE_NVRAM_DUPLICATE_NOTE, NATIVE_NVRAM_RESTORE_NOTE, NATIVE_NVRAM_LABEL, NATIVE_NVRAM_NOTE, nativeNvramConfirmFor, nativeNvramRequestValue, nativeNvramSettingState, nativeNvramUnavailableReason } from "./shared/native-nvram-choice.ts";
-import { changeWizardSystemTarget } from "./shared/wizard-system-target.ts";
+import { bindWizardSystemTarget, oldWorldTargetLabel } from "./shared/wizard-system-target.ts";
 import { DEFAULT_WIZARD_TARGET, isWizardTargetReselect, wizardHasProgress } from "./shared/wizard-progress.ts";
 import { workspaceIcon } from "./shared/workspace-icons.ts";
 
@@ -3488,13 +3488,13 @@ function renderWizardStep(): string {
                 ? `<p id="wizard-target-version">${nativeSystemTarget(wizardState.osTarget).name}</p>
                    ${renderDisclosure({ attrs: "data-native-target-choice", summary: `Advanced: using Mac OS 9.2.1 media? (less tested)`, body: `
                      <label for="vm-os-target">Version on your selected boot media</label>
-                     <select class="input" id="vm-os-target" data-action="os-target-change">
+                     <select class="input" id="vm-os-target">
                        <option value="macos922" ${wizardState.osTarget !== "macos921" ? "selected" : ""}>Mac OS 9.2.2</option>
                        <option value="macos921" ${wizardState.osTarget === "macos921" ? "selected" : ""}>Mac OS 9.2.1 (less tested)</option>
                      </select>
                      <p>The ROM does not establish the installed OS version. SheepStation checks the actual guest version before accepting this disk.</p>
                    ` })}`
-                : `<select class="input" id="vm-os-target" data-action="os-target-change">
+                : `<select class="input" id="vm-os-target">
                      <option value="" ${!wizardState.osTarget ? "selected" : ""}>Auto-detect on boot</option>
                      <option value="system7" ${wizardState.osTarget === "system7" ? "selected" : ""}>System 7 (64 MB RAM, 640×480)</option>
                      <option value="macos8" ${wizardState.osTarget === "macos8" ? "selected" : ""}>Mac OS 8 (128 MB RAM, 800×600)</option>
@@ -3543,7 +3543,7 @@ function renderWizardStep(): string {
             <div class="review-grid">
               <div class="review-item">
                 <span class="review-label">Target</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : "System 7.5–Mac OS 9.0.4"}</span>
+                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : oldWorldTargetLabel(wizardState.osTarget)}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">ROM</span>
@@ -5004,6 +5004,9 @@ function bindEvents() {
     });
   });
 
+  const osTarget = document.querySelector<HTMLSelectElement>("#vm-os-target");
+  if (osTarget) bindWizardSystemTarget(osTarget, wizardState, render);
+
   // Remember the Advanced fold's state without repainting: render() would otherwise rebuild it
   // closed. Recorded only, never acted on here, so this cannot loop with render().
   // Fresh Install disk size: re-check host space for the new size with the same rule create_vm
@@ -6046,14 +6049,6 @@ async function handleAction(e: Event) {
 
     case "target-system": {
       await selectWizardTarget(target.dataset.target as "oldworld" | "newworld");
-      break;
-    }
-
-    case "os-target-change": {
-      const sel = document.getElementById("vm-os-target") as HTMLSelectElement;
-      if (sel) {
-        changeWizardSystemTarget(wizardState, sel.value, render);
-      }
       break;
     }
 
