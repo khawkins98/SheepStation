@@ -57,6 +57,7 @@
 extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "pseudo_kernel.h"
 #include "thunks.h"
+#include "opengl_spike.h"
 #include "ui_introspect.h"
 #include "process_census_guest.h"
 #include "machine_profile.h"	// NewWorld gate for the classic driver-install (Operation NewSheep #42)
@@ -1269,6 +1270,7 @@ void ns_reset_boot_observers(void) {
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
 	g_guest_desktop_ready.store(false, std::memory_order_release);
 	g_host_sigs_published = false;
+	OpenGLSpikeReset();
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
 	++g_fm_gestalt_generation;

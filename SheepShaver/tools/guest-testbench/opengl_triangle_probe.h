@@ -1,0 +1,135 @@
+#ifndef SHEEPSTATION_OPENGL_TRIANGLE_PROBE_H
+#define SHEEPSTATION_OPENGL_TRIANGLE_PROBE_H
+
+#include "agl_abi.h"
+
+typedef GLboolean (*SetOffScreen)(AGLContext, GLsizei, GLsizei, GLsizei, void *);
+
+static Boolean probe_triangle(ConnectionID connection, TbLog *journal)
+{
+    FnAglChoosePixelFormat choose = NULL;
+    FnAglCreateContext create = NULL;
+    FnAglDestroyContext destroy = NULL;
+    FnAglDestroyPixelFormat free_format = NULL;
+    FnAglSetCurrentContext current = NULL;
+    FnAglSwapBuffers swap = NULL;
+    SetOffScreen set_offscreen = NULL;
+    FnGlClearColor clear_color = NULL;
+    FnGlClear clear = NULL;
+    FnGlBegin begin = NULL;
+    typedef void (*Color3f)(GLfloat, GLfloat, GLfloat);
+    Color3f color = NULL;
+    FnGlEnd end = NULL;
+    typedef void (*Vertex2f)(GLfloat, GLfloat);
+    Vertex2f vertex = NULL;
+
+#define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
+    if (!GL_PROBE_BIND(aglChoosePixelFormat, choose) || !GL_PROBE_BIND(aglCreateContext, create) ||
+        !GL_PROBE_BIND(aglDestroyContext, destroy) || !GL_PROBE_BIND(aglDestroyPixelFormat, free_format) ||
+        !GL_PROBE_BIND(aglSetCurrentContext, current) || !GL_PROBE_BIND(aglSetOffScreen, set_offscreen) ||
+        !GL_PROBE_BIND(aglSwapBuffers, swap) || !GL_PROBE_BIND(glClearColor, clear_color) ||
+        !GL_PROBE_BIND(glClear, clear) || !GL_PROBE_BIND(glBegin, begin) ||
+        !GL_PROBE_BIND(glColor3f, color) || !GL_PROBE_BIND(glVertex2f, vertex) || !GL_PROBE_BIND(glEnd, end)) {
+        tb_log_line(journal, "triangle-bind=fail");
+        return false;
+    }
+#undef GL_PROBE_BIND
+
+    enum { size = 128 };
+    const Rect pixels = {0, 0, size, size};
+    const Rect placement = {100, 100, 100 + size, 100 + size};
+    Rect left_only = {0, 0, size, size / 2};
+    const GLint attrs[] = {AGL_RGBA, AGL_DOUBLEBUFFER, AGL_NONE};
+    RGBColor green = {0, 0xffff, 0};
+    GWorldPtr world = NULL;
+    PixMapHandle source = NULL;
+    WindowPtr window = NULL;
+    AGLPixelFormat format = choose(NULL, 0, attrs);
+    AGLContext context = NULL;
+    Boolean locked = false;
+    Boolean result = false;
+    if (format)
+        context = create(format, NULL);
+    if (!context || !current(context)) {
+        tb_log_line(journal, "triangle-context=fail");
+        goto done;
+    }
+    if (NewGWorld(&world, 32, &pixels, NULL, NULL, 0) != noErr) {
+        tb_log_line(journal, "triangle-gworld=fail");
+        goto done;
+    }
+    source = GetGWorldPixMap(world);
+    locked = LockPixels(source);
+    if (!locked ||
+        !set_offscreen(context, size, size, (*source)->rowBytes & 0x3fff, GetPixBaseAddr(source))) {
+        tb_log_line(journal, "triangle-target=fail");
+        goto done;
+    }
+
+    clear_color(0.0f, 0.0f, 0.25f, 1.0f);
+    clear(GL_COLOR_BUFFER_BIT);
+    begin(GL_TRIANGLES);
+    color(1.0f, 0.0f, 0.0f);
+    vertex(-0.9f, -0.75f);
+    vertex(0.9f, -0.75f);
+    vertex(0.0f, 0.8f);
+    end();
+    swap(context);
+    const unsigned char *image = (const unsigned char *)GetPixBaseAddr(source);
+    const unsigned char *center = image + 76 * ((*source)->rowBytes & 0x3fff) + 48 * 4;
+    tb_log_line(journal, "triangle-offscreen=%02x,%02x,%02x", center[1], center[2], center[3]);
+    if (center[1] < 240 || center[2] > 4 || center[3] > 4)
+        goto done;
+
+    window = NewCWindow(NULL, &placement, "\pOpenGL Triangle", true, 0,
+                        (WindowPtr)-1L, false, 0);
+    if (!window) {
+        tb_log_line(journal, "triangle-window=fail");
+        goto done;
+    }
+
+    SetPort(window);
+    RGBForeColor(&green);
+    PaintRect(&pixels);
+    ForeColor(blackColor);
+    ClipRect(&left_only);
+    CopyBits((BitMap *)*source, (BitMap *)*(((CGrafPtr)window)->portPixMap),
+             &pixels, &pixels, srcCopy, NULL);
+
+    RGBColor drawn, clipped, background;
+    GetCPixel(48, 76, &drawn);
+    GetCPixel(90, 76, &clipped);
+    GetCPixel(10, 10, &background);
+    result = drawn.red >= 0xf000 && drawn.green <= 0x0800 && drawn.blue <= 0x0800 &&
+             clipped.red <= 0x0800 && clipped.green >= 0xf000 && clipped.blue <= 0x0800 &&
+             background.red <= 0x0800 && background.green <= 0x0800 &&
+             background.blue >= 0x3000 && background.blue <= 0x5000;
+    tb_log_line(journal, "triangle-window=%04x,%04x,%04x clipped=%04x,%04x,%04x background=%04x,%04x,%04x",
+                drawn.red, drawn.green, drawn.blue, clipped.red, clipped.green, clipped.blue,
+                background.red, background.green, background.blue);
+    {
+        const UInt32 deadline = TickCount() + 210;
+        while ((SInt32)(deadline - TickCount()) > 0) {
+            EventRecord event;
+            (void)WaitNextEvent(everyEvent, &event, 1, NULL);
+        }
+    }
+
+done:
+    if (window)
+        DisposeWindow(window);
+    if (context) {
+        current(NULL);
+        destroy(context);
+    }
+    if (locked)
+        UnlockPixels(source);
+    if (world)
+        DisposeGWorld(world);
+    if (format)
+        free_format(format);
+    tb_log_line(journal, "triangle=%s", result ? "pass" : "fail");
+    return result;
+}
+
+#endif

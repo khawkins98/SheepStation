@@ -1,6 +1,9 @@
 #include <stdint.h>
 #include "testbench_io.h"
 #include "opengl_abi_fragment.h"
+#ifdef OPENGL_TRIANGLE_PROBE
+#include "opengl_triangle_probe.h"
+#endif
 
 /* The pinned Multiverse headers omit these CFM constants. The private
  * copy proves the supplied fragment even when Apple OpenGLLibrary is loaded. */
@@ -17,6 +20,9 @@ int main(void)
 {
     // Flush each stage before the next CFM call so a crash leaves a receipt.
     TbLog journal;
+#ifdef OPENGL_TRIANGLE_PROBE
+    gt_init_toolbox();
+#endif
     if (!tb_log_open(&journal, "opengl_abi_probe.txt", 1))
         return 1;
     tb_log_line(&journal, "app-entry");
@@ -41,6 +47,9 @@ int main(void)
             query(kGLMaxTextureSize, &value);
             tb_log_line(&journal, "guest-query=%ld", value);
         }
+#ifdef OPENGL_TRIANGLE_PROBE
+        (void)probe_triangle(connection, &journal);
+#endif
         const OSErr close_error = CloseConnection(&connection);
         tb_log_line(&journal, "closeconnection=%d", (int)close_error);
     }

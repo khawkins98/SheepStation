@@ -97,6 +97,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../machine/dev_display.cpp \
     ../machine/display_modes.cpp \
     ../machine/ati_pm4_host_renderer.cpp \
+    ../opengl_spike/opengl_spike.cpp ../opengl_spike/opengl/gl_context.cpp ../opengl_spike/rave/rave_gpu.cpp \
     ../machine/dev_ati_rage128_probe.cpp \
     ../machine/a64_mmio_decode.cpp ../machine/mmio_machfault.cpp \
     ../machine/trampoline_loader.cpp \
