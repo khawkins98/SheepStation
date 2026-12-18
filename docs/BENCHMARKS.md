@@ -921,6 +921,79 @@ Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/
 - **Installer `#2524` (`Big System Morsels`) note:** Ptolemy `v1.0-gold` also reproduces the Mac OS 9.2.2 Universal installer `#2524` abort (`0/2` unpaced, `1/3` at `PT_CPU_SPEED=25`, `1/4` CD-paced; see [`dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)).
 - **Not compared (3D performance).** Ptolemy `v1.0-gold` hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) was not benchmarked against SheepStation's Rage 128 Pro path here. On this branch, SheepStation's Rage 128 Pro 2D/3D path adds brush 0 (`MONO_FG_BG`), general multi-rect `0x9b`, color-key `0x9c`, `WRAP`/`MIRROR`/`CLAMP_TO_EDGE`, bilinear `1/1` and `2/2`, extended `prim_tex_combine` / `CONSTANT_COLOR_C`, and face-culling/flat-shading `FPU_SETUP` verified byte-identical against the shared CPU oracle in offline tests (`test_ati_pm4_metal`, `test_dev_ati_rage128_probe`), alongside the new in-guest OS 9 RAVE/OpenGL pixel-witness harness (`RaveGlWitness`, `make -C SheepShaver e2e-ati-pixel-witness`; covered by the live Mac OS 9 RAVE/OpenGL and 1-pixel negative-control suite).
 
+### Quake III Arena demo on the ATI games disk
+
+Use the classic Mac **v1.11 demo** (`MacQuake3Demo.bin`, about 46 MiB). The
+[archived id Software demo](https://github.com/Jason2Brownlee/Quake3OfficialArchive/blob/main/bin/MacQuake3Demo.bin)
+is available separately. The preparation tool verifies the installer hash and
+preserves the MacBinary resource fork and Finder type when making the installer disc.
+
+From the repository root, prepare a new local fixture based on the existing ATI
+9.2.2 games disk. This needs macOS `hdiutil` and room for a copy or APFS clone.
+
+```sh
+python3 SheepShaver/e2e/prepare_quake3_demo.py \
+  --system /Users/Shared/macemu/macos922-games-installed.dsk \
+  --demo /path/to/MacQuake3Demo.bin \
+  --output /path/to/quake3-fixture
+
+SheepShaver/tools/ns-boot-lock.sh shared --purpose 'Prepare Quake III demo fixture' -- \
+  SheepShaver/tools/sheep boot --profile newworld-ati-cursor-v0228 --gui \
+  --system /path/to/quake3-fixture/quake3-system.dsk \
+  --optical /path/to/quake3-fixture/quake3-setup.cdr
+```
+
+Open **Quake3 Setup**, launch **Quake 3 Demo Install**, and review the demo license.
+Install the demo on the system volume, then shut down from Finder and use the
+private system disk as the test fixture. Keep the fixture and installer outside
+Git. The runner clones the fixture for each boot. It defaults to `untitled:Quake 3 Demo:MacQuake3`.
+For another Finder path, set `--volume`, `--folder`, and `--app` through `E2E_QUAKE3_ARGS`.
+Use `NATIVE_NVRAM=off` on hosts without the native NVRAM creator.
+
+```sh
+make -C SheepShaver e2e-quake3-demo SYSTEM=/path/to/quake3-fixture/quake3-system.dsk
+make -C SheepShaver bench-quake3-demo SYSTEM=/path/to/quake3-fixture/quake3-system.dsk RUNS=3
+```
+
+The opt-in smoke target runs one `demo001` timedemo. The benchmark target takes
+exclusive boot admission and reports individual guest timings and median FPS.
+Both retain the same-run console frame and OCR text, `boot.log`, and `result.json`.
+The run needs affirmative timing text, accepted ATI 3D primitives, and a clean
+guest shutdown. A workload-period ATI primitive rejection fails the run.
+Unreadable timing text alone is unmeasured. Use the same demo build,
+screen mode, game graphics settings, and host load conditions for comparisons.
+The FPS reports end-to-end rendering speed. Inspect rendered scenes separately
+when checking visual correctness.
+
+Initial smoke result on `c3998eeb` with the installed ATI games disk derivative, Mac OS 9.2.2
+(`v02.28` ROM), 256 MiB RAM, guest-controlled Virtual Memory, and the Metal Rage 128 backend.
+`MacQuake3` launched, but the display showed a largely orange frame with corrupted textures.
+The live 3D trace recorded at least 65,536 `texture-state` rejections. No valid FPS baseline
+was established. The trace isolates two missing Rage 128 texture states. `PRIM_TEX_CNTL_C`
+format `0xf` (ARGB4444) was rejected even with supported `1/1` filtering. The `3/1`
+filter tuple was also rejected with supported format `0x3` (ARGB1555). ATI's programming guide
+specifies minification mode `3` as bilinear sampling in the nearest mip level and magnification
+mode `1` as bilinear sampling in the largest level. These independent misses explain why
+adding just one state would leave submitted draws rejected. The run also logged four `context`
+rejections whose cause still needs isolation.
+[ATI programming guide, tables 6-3 through 6-5](https://edbatalha.info/compaq-n610c/sdk-g04000_rage_128_software_development_guide_aug99_1403388320.pdf#page=152)
+
+The local `feat/rage128-quake3-textures` experiment added both states to the CPU and Metal
+renderers. The same installed fixture no longer emitted `texture-state` rejections in the
+Quake III smoke window. The captured frame was black, four `context` rejections remained for
+`SCALE_3D_CNTL=0x80000200`, and the console yielded no valid timing result. The Metal regression
+fixture verifies that the new sampler chooses a single ARGB4444 mip and matches the CPU output.
+A control with the existing opt-in `NS_M18_RAGE128PS_TEX_CACHE_SPLIT=1` also emitted no
+primitive rejection lines, yet captured a byte-identical black frame without a timing result.
+
+Reference trial on Apple M5 with SheepRazor v0.2.2, Mac OS 9.0, ROM 1.6, 256 MiB RAM,
+AArch64 JIT, SheepRazor's OpenGLLibrary, and SLIRP. The same classic Mac demo installer
+(v1.11) yielded a textured `demo001` at 640×480 and 32-bit color. The guest console dump
+recorded **1,346 frames in 6.0 s, 223.7 fps** in one run. This confirms a working reference
+path. The guest OS, graphics path, and networking settings differ from the SheepStation run.
+The guest returned to Finder and shut down cleanly. The result and the graphics-path context
+are recorded in [PR #44](https://github.com/khawkins98/SheepStation/pull/44#issuecomment-7854698721).
+
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
 For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
