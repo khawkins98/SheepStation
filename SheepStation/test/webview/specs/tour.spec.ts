@@ -1,4 +1,4 @@
-import { openAssistant, waitForAssistantClosed, focusMacSettings } from "../workspace.ts";
+import { openAssistant, selectAssistantTarget, waitForAssistantClosed, focusMacSettings } from "../workspace.ts";
 import { expect } from "@wdio/globals";
 import fs from "node:fs";
 import path from "node:path";
@@ -518,7 +518,7 @@ describe("SheepStation surface tour", () => {
       await (await $("#vm-name")).setValue("");
       expect(await freshEnabled('[data-action="wizard-next"]')).toBe(false);
       await (await $("#vm-name")).setValue("UI Tour Mac");
-      await $("#vm-os-target").selectByAttribute("value", "macos86");
+      await selectAssistantTarget("macos86");
       await shoot("06-assistant-name", "Name and memory are chosen before the conclusion");
       await freshClick('[data-action="wizard-next"]');
       expect(await freshText("#wizard-step-title")).toBe("Review Your Mac");
