@@ -445,6 +445,7 @@ describe("focused hardware editors", () => {
     });
     expect(opticalNoticeHtml).toContain("data-unclassic-slot-notice");
     expect(opticalNoticeHtml).toContain("Glider PRO");
+    expect(opticalNoticeHtml).toContain("start this Mac from SheepStation");
     expect(opticalNoticeHtml).toContain("Shortcuts copied onto your Mac startup disk still launch UnClassic normally");
     expect(hardwareSummary(withOptical, "unclassic", (p) => p, true)).toBe("On · Slot in use");
 
@@ -454,6 +455,7 @@ describe("focused hardware editors", () => {
       unclassicRuntimeAvailable: true,
     });
     expect(opticalPageHtml).toContain("data-unclassic-slot-notice");
+    expect(opticalPageHtml).toContain("start this Mac from SheepStation");
 
     const withExchange: VmProfile = {
       ...enabledMissingRuntime,

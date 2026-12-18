@@ -40,7 +40,7 @@ import { requestSoftwareCancellation } from "./shared/software-cancellation.ts";
 import { nativeSystemTarget } from "./shared/native-system-target.ts";
 import { RunningPoller } from "./shared/running-poll.ts";
 import { NATIVE_NVRAM_RESET_CONFIRM, NATIVE_NVRAM_CONFIRM, NATIVE_NVRAM_DUPLICATE_NOTE, NATIVE_NVRAM_RESTORE_NOTE, NATIVE_NVRAM_LABEL, NATIVE_NVRAM_NOTE, nativeNvramConfirmFor, nativeNvramRequestValue, nativeNvramSettingState, nativeNvramUnavailableReason } from "./shared/native-nvram-choice.ts";
-import { changeWizardSystemTarget } from "./shared/wizard-system-target.ts";
+import { bindWizardSystemTarget, oldWorldTargetLabel } from "./shared/wizard-system-target.ts";
 import { DEFAULT_WIZARD_TARGET, isWizardTargetReselect, wizardHasProgress } from "./shared/wizard-progress.ts";
 import { workspaceIcon } from "./shared/workspace-icons.ts";
 
@@ -2835,6 +2835,8 @@ async function selectWizardTarget(machineTarget: "oldworld" | "newworld") {
   wizardState.targetReady = machineTarget === "oldworld" ? true : null;
   wizardState.targetDetail = machineTarget === "newworld" ? "Checking that this computer is ready for Mac OS 9.2.2…" : "";
   wizardState.romPath = "";
+  wizardState.romOverride = false;
+  wizardState.romName = "";
   wizardState.romStatus = "";
   wizardState.diskPath = "";
   wizardState.cdPath = "";
@@ -3030,6 +3032,7 @@ function renderErrorBanner(): string {
   let html = renderLaunchRecoveryBanner({
     errorBanner,
     errorBannerVmId,
+    errorMacName: errorBannerVmId ? vms.find((vm) => vm.id === errorBannerVmId)?.name : undefined,
     selectedVmId,
     emulatorUnavailable,
     buildGuideUrl: EMULATOR_BUILD_GUIDE_URL,
@@ -3041,21 +3044,36 @@ function renderErrorBanner(): string {
   return html;
 }
 
-function renderLibrary(): string {
-  const previewNotice = import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1"
-    ? `<aside class="ui-preview-notice" role="note"><strong>UI preview build.</strong> File choosers are simulated here. Use the desktop build to select files.</aside>` : "";
-  if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
-  if (vms.length && (!selectedVmId || !vms.some((vm) => vm.id === selectedVmId))) selectedVmId = vms[0].id;
-  if (vms.length) ensurePrefsLoaded();
-  const visibleVms = filterAndSortMacs(vms, {
+function visibleLibraryMacs(): VmProfile[] {
+  return filterAndSortMacs(vms, {
     query: libraryQuery,
     targetFilter: libraryTargetFilter,
     sortOrder: librarySortOrder,
     runningVmIds,
   });
+}
+
+// Opening a pointer or a Console command names a specific Mac. Do not let
+// an old search silently redirect that explicit selection to the first match.
+function revealLibraryMac(id: string) {
+  if ((libraryQuery.trim() || libraryTargetFilter !== "all") && !visibleLibraryMacs().some((vm) => vm.id === id)) {
+    libraryQuery = "";
+    libraryTargetFilter = "all";
+  }
+  selectedVmId = id;
+}
+
+function renderLibrary(): string {
+  const previewNotice = import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1"
+    ? `<aside class="ui-preview-notice" role="note"><strong>UI preview build.</strong> File choosers are simulated here. Use the desktop build to select files.</aside>` : "";
+  if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
+  const visibleVms = visibleLibraryMacs();
   const countLabel = visibleVms.length === vms.length ? `${vms.length}` : `${visibleVms.length} of ${vms.length}`;
   const hasActiveFilter = Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all";
-  const selected = vms.find((vm) => vm.id === selectedVmId);
+  // The detail pane and keyboard actions must never point outside the filtered list.
+  const selected = visibleVms.find((vm) => vm.id === selectedVmId) ?? visibleVms[0];
+  selectedVmId = selected?.id ?? null;
+  ensurePrefsLoaded();
   // The chooser surfaces unfinished installation and recovery, not a permanent
   // success report. Installed-disk details and repair actions live in Settings.
   const recovery = selected?.machine_target === "newworld" && newWorldInstallPhase(selected) !== "installed" ? renderInstallCallout({
@@ -3388,7 +3406,7 @@ function renderWizardStep(): string {
                `.wizard-section details > summary`, so a disclosure above it would capture that click.
                Content mirrors docs/INSTALLER-MEDIA.md (which links no download); keep the two in step.
             */""}
-            ${renderDisclosure({ className: "installer-help", attrs: "data-installer-help", open: wizardState.mediaReady === false, summary: `Don't have a Mac OS 9.2.2 installer?`, body: `
+            ${wizardState.targetDiskMode === "create" ? renderDisclosure({ className: "installer-help", attrs: "data-installer-help", open: wizardState.mediaReady === false, summary: `Don't have a Mac OS 9.2.2 installer?`, body: `
               <p>SheepStation needs the <strong>universal Mac OS 9.2.2 install CD</strong> as a disc image. Apple no
                  longer offers it, and SheepStation cannot include it. No separate ROM file is needed.</p>
               <ul>
@@ -3402,7 +3420,7 @@ function renderWizardStep(): string {
                 <li>You are responsible for having the right to use the software you supply.</li>
               </ul>
               <p><a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installer guide: which image works and how to check it</a></p>
-            ` })}
+            ` }) : ""}
           ` : `
           <div class="disk-mode-toggle" role="radiogroup" aria-label="Disk source">
             <button class="btn ${wizardState.diskMode === "create" ? "btn-primary" : "btn-secondary"}"
@@ -3488,13 +3506,13 @@ function renderWizardStep(): string {
                 ? `<p id="wizard-target-version">${nativeSystemTarget(wizardState.osTarget).name}</p>
                    ${renderDisclosure({ attrs: "data-native-target-choice", summary: `Advanced: using Mac OS 9.2.1 media? (less tested)`, body: `
                      <label for="vm-os-target">Version on your selected boot media</label>
-                     <select class="input" id="vm-os-target" data-action="os-target-change">
+                     <select class="input" id="vm-os-target">
                        <option value="macos922" ${wizardState.osTarget !== "macos921" ? "selected" : ""}>Mac OS 9.2.2</option>
                        <option value="macos921" ${wizardState.osTarget === "macos921" ? "selected" : ""}>Mac OS 9.2.1 (less tested)</option>
                      </select>
                      <p>The ROM does not establish the installed OS version. SheepStation checks the actual guest version before accepting this disk.</p>
                    ` })}`
-                : `<select class="input" id="vm-os-target" data-action="os-target-change">
+                : `<select class="input" id="vm-os-target">
                      <option value="" ${!wizardState.osTarget ? "selected" : ""}>Auto-detect on boot</option>
                      <option value="system7" ${wizardState.osTarget === "system7" ? "selected" : ""}>System 7 (64 MB RAM, 640×480)</option>
                      <option value="macos8" ${wizardState.osTarget === "macos8" ? "selected" : ""}>Mac OS 8 (128 MB RAM, 800×600)</option>
@@ -3543,7 +3561,7 @@ function renderWizardStep(): string {
             <div class="review-grid">
               <div class="review-item">
                 <span class="review-label">Target</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : "System 7.5–Mac OS 9.0.4"}</span>
+                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : oldWorldTargetLabel(wizardState.osTarget)}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">ROM</span>
@@ -3988,7 +4006,7 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
   try {
     const vm = vms.find((candidate) => candidate.id === vmId);
     if (!vm) return;
-    selectedVmId = vm.id;
+    revealLibraryMac(vm.id);
     render();
     const thisWindow = getCurrentWindow();
     await thisWindow.show().catch(() => {});
@@ -4152,7 +4170,7 @@ async function handleSdl3ResizeRequested(vmId: string, width: number, height: nu
       },
       fail: (message) => showToast(message.replace(/^Error: /, ""), "error"),
       askApproval: async (plan, signal) => {
-        selectedVmId = vmId;
+        revealLibraryMac(vmId);
         render();
         const thisWindow = getCurrentWindow();
         await thisWindow.show().catch(() => {});
@@ -4212,7 +4230,11 @@ async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<vo
   }
 }
 
-async function bringLibraryWindowToFront(): Promise<void> {
+async function bringLibraryWindowToFront(vmId?: string): Promise<void> {
+  if (vmId) {
+    revealLibraryMac(vmId);
+    render();
+  }
   const thisWindow = getCurrentWindow();
   await thisWindow.show().catch(() => {});
   await thisWindow.unminimize().catch(() => {});
@@ -4233,7 +4255,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
   switch (command) {
     case "window.library":
       currentView = "library";
-      if (vmId) selectedVmId = vmId;
+      if (vmId) revealLibraryMac(vmId);
       render();
       await bringLibraryWindowToFront();
       return;
@@ -4255,8 +4277,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     case "help.bug_report":
     case "help.bugreport":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("bug-report", vmId);
       return;
     case "view.lock_resolution":
@@ -4323,9 +4344,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "mac.forcestop": {
       const targetVm = vms.find((candidate) => candidate.id === vmId);
       if (!targetVm) return;
-      selectedVmId = vmId;
-      render();
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       if (!await askConfirm({
         id: "sdl3-force-stop-confirm",
         title: `Force Stop “${targetVm.name}”?`,
@@ -4343,41 +4362,34 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     }
     case "devices.optical.insert":
     case "devices.insertdisc":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("insert-runtime-optical", vmId);
       return;
     case "devices.optical.eject":
     case "devices.ejectdisc":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("eject-runtime-optical", vmId);
       return;
     case "devices.optical.library":
     case "devices.softwarelibrary":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("show-catalog", vmId);
       return;
     case "devices.classicsoftware":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("show-classic-software", vmId);
       return;
     case "devices.optical.guesttools":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       await insertGuestTools(vmId);
       return;
     case "devices.stage":
     case "devices.insertfolder":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("insert-software-folder", vmId);
       return;
     case "devices.workdisk.open": {
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       const workDisk = workDiskVolume(vmId);
       if (workDisk?.present) {
         const button = document.createElement("button");
@@ -4391,13 +4403,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     }
     case "devices.workdisk.attach":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("work-disk-attach", vmId);
       return;
     case "devices.workdisk.attachimage":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("attach-writable-disk-image", vmId);
       return;
     case "devices.workdisk.detach":
@@ -4890,6 +4900,7 @@ function render() {
     ? { start: active.selectionStart, end: active.selectionEnd }
     : null;
   const activeAction = active?.dataset.action || "";
+  const activeMac = active?.dataset.id;
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
   const activeSection = active?.dataset.section || "";
@@ -4941,10 +4952,12 @@ function render() {
     restore = document.getElementById(activeId);
     if (!restore && activeAction === "unclassic") restore = document.getElementById("unclassic-primary");
   } else if (activeAction) {
+    // Repeated rows share an action. Restoring the first match sends Enter to the wrong Mac.
+    const macPart = activeMac ? `[data-id="${escapeCssValue(activeMac)}"]` : "";
     const targetPart = activeTarget ? `[data-target="${escapeCssValue(activeTarget)}"]` : "";
     const modePart = activeMode ? `[data-mode="${escapeCssValue(activeMode)}"]` : "";
     const sectionPart = activeSection ? `[data-section="${escapeCssValue(activeSection)}"]` : "";
-    restore = document.querySelector(`[data-action="${escapeCssValue(activeAction)}"]${targetPart}${modePart}${sectionPart}`);
+    restore = document.querySelector(`[data-action="${escapeCssValue(activeAction)}"]${macPart}${targetPart}${modePart}${sectionPart}`);
   }
   restore?.focus({ preventScroll: true });
   if (activeSelection && restore instanceof HTMLInputElement) {
@@ -5003,6 +5016,13 @@ function bindEvents() {
       next.click();
     });
   });
+
+  // Save immediately because Back and step navigation can leave without Continue.
+  document.getElementById("ram-select")?.addEventListener("change", (event) => {
+    wizardState.ramMb = Number((event.currentTarget as HTMLSelectElement).value);
+  });
+  const osTarget = document.querySelector<HTMLSelectElement>("#vm-os-target");
+  if (osTarget) bindWizardSystemTarget(osTarget, wizardState, render);
 
   // Remember the Advanced fold's state without repainting: render() would otherwise rebuild it
   // closed. Recorded only, never acted on here, so this cannot loop with render().
@@ -5727,6 +5747,10 @@ async function handleAction(e: Event) {
       }
       break;
 
+    case "show-recovery-mac":
+      if (id) await selectLibraryMacWithoutBoot(id);
+      break;
+
     case "clear-library-filter":
       libraryQuery = "";
       libraryTargetFilter = "all";
@@ -6049,14 +6073,6 @@ async function handleAction(e: Event) {
       break;
     }
 
-    case "os-target-change": {
-      const sel = document.getElementById("vm-os-target") as HTMLSelectElement;
-      if (sel) {
-        changeWizardSystemTarget(wizardState, sel.value, render);
-      }
-      break;
-    }
-
     case "wizard-cancel":
       await cancelWizard();
       break;
@@ -6104,9 +6120,11 @@ async function handleAction(e: Event) {
         render();
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as typeof wizardState.romStatus;
           wizardState.romName = info.name;
         } catch (err) {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "error";
           showToast(`Could not read that ROM: ${err}`, "error");
         }
@@ -6130,9 +6148,11 @@ async function handleAction(e: Event) {
         wizardState.romPath = path;
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "accepted";
         }
         render();
@@ -9134,7 +9154,7 @@ function showContextMenu(e: MouseEvent, vmId: string, vmName: string) {
 
 async function selectLibraryMacWithoutBoot(id: string): Promise<void> {
   vms = await loadVms();
-  selectedVmId = id;
+  revealLibraryMac(id);
   currentView = "library";
   await loadVmPrefs(id);
   render();
@@ -9202,9 +9222,11 @@ async function handleFileDrop(paths: string[]) {
         wizardState.romPath = path;
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "accepted";
         }
         render();
@@ -9228,10 +9250,14 @@ async function handleFileDrop(paths: string[]) {
           render();
         showToast("CD image dropped", "info");
     } else if (currentView === "library") {
-      // See chooseDropTargetVm's own doc comment for the targeting rationale
-      // (selected VM wins regardless of running state; otherwise the sole
-      // running VM; otherwise refuse rather than guess).
-      const target = chooseDropTargetVm({ vms, runningVmIds, selectedVmId });
+      // A selection change can await preferences before it repaints. Target
+      // the row the user actually sees, even during that transition.
+      const target = chooseDropTargetVm({
+        vms: visibleLibraryMacs(),
+        runningVmIds,
+        selectedVmId: document.querySelector<HTMLElement>('.vm-row[aria-selected="true"]')?.dataset.id ?? null,
+        filtered: Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all",
+      });
       if (target.kind === "vm") {
         const quarantined = await invoke<boolean>("check_file_quarantine", { path }).catch(() => false);
         if (quarantined) {
@@ -9242,6 +9268,8 @@ async function handleFileDrop(paths: string[]) {
           );
         }
         await stageAndInsert(target.id, path, { title: titleFromFileName(fileName(path)) });
+      } else if (target.reason === "filtered") {
+        showToast("Select a visible Mac or clear the filter before dropping software.", "error");
       } else if (target.reason === "none-running") {
         showToast("Start a Mac before dropping software onto it", "error");
       } else {
@@ -9272,6 +9300,8 @@ async function offerSoftwareUpdateChanges(): Promise<void> {
   const offers = await invoke<ScheduleOffer[]>("software_update_offers").catch(() => []);
   if (!offers.length) return;
   await runSoftwareUpdateOffers(offers, {
+    // The disk scan or a preceding offer may have outlasted the stopped state.
+    canAsk: (id) => !pendingStarts.has(id) && !runningVmIds.has(id),
     ask: (offer) => {
       const copy = offerCopy(offer);
       return openModal<OfferAnswer>({
@@ -9679,7 +9709,7 @@ async function init() {
             : "Guest Tools setup timed out. Choose Insert Guest Tools when you’re ready.", "error", 10000);
         });
     }
-    if (setup.created && updatedId) selectedVmId = updatedId;
+    if (setup.created && updatedId) revealLibraryMac(updatedId);
     if (setup.setupError) { errorBanner = setup.setupError; errorBannerVmId = updatedId || null; }
     if (updatedId) vmMediaHealth.delete(updatedId);
     else vmMediaHealth.clear();
@@ -9768,7 +9798,7 @@ async function init() {
   listen<{ id?: string; menuId?: string }>("sdl3-menu-command", (event) => {
     const { id: targetId, menuId } = event.payload ?? {};
     if (!targetId || !menuId) return;
-    selectedVmId = targetId;
+    // A Console-only command must not change the Library selection behind its visible pane.
     void dispatchSdl3MenuCommand(targetId, menuId);
   });
 

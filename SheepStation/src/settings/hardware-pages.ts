@@ -73,11 +73,11 @@ function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsR
       warnings.push(`<div class="setup-callout" role="status" style="margin-top: 10px;">The UnClassic Linux Runtime is not installed. Install it below, or turn off UnClassic to start this Mac without Linux apps.</div>`);
     }
     if (vm.exchange_disk) {
-      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">A removable disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the removable disk to mount the UnClassic volume again.</div>`);
+      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">A removable disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the removable disk before the next start to mount the UnClassic volume.</div>`);
     } else if (vm.runtime_optical_media) {
       warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">
           <div class="settings-editor-link-row">
-            <p style="margin: 0;">CD/DVD image “${escapeHtml(context.discLabelFor(vm.runtime_optical_media))}” currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Eject the disc to mount the UnClassic volume again.</p>
+            <p style="margin: 0;">CD/DVD image “${escapeHtml(context.discLabelFor(vm.runtime_optical_media))}” currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Eject the disc, then start this Mac from SheepStation to mount the UnClassic volume.</p>
             <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="optical">CD/DVD…</button>
           </div>
         </div>`);
@@ -197,7 +197,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
           <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
         </div>
         <p class="ss-text-muted"${unclassicHoldsSlot && !vm.exchange_disk ? ' role="status" data-unclassic-slot-notice' : ""}>${escapeHtml(opticalNote)}</p>
-        ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>While a disc is inserted, it uses the second disk slot instead of the UnClassic volume. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
+        ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>To mount the UnClassic volume, eject the disc and start this Mac from SheepStation with the second disk slot free. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;

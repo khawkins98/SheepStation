@@ -301,6 +301,7 @@ describe("Optical Drive settings", () => {
     });
     expect(applicable).toContain('id="guest-tools-group"');
     expect(applicable).toContain('"Setup Guest Tools"');
+    expect(applicable).toContain("type “setup” in the disc window and press Command-O");
     expect(applicable).not.toMatch(/data-action="insert-guest-tools"[^>]*disabled/);
     expect(applicable).not.toContain("SheepSSL is off for this Mac.");
 

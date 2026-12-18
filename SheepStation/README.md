@@ -123,7 +123,10 @@ generation.
 - **OldWorld:** expand **Advanced: older Mac OS releases (less tested)** → **System 7.5 to Mac OS
   9.0.4**, complete **Select a Setup Method → Macintosh ROM File → Choose a Disk Image → Select a
   Mac Name → Review Your Mac**, and click **Create & Start**. The disk remains directly writable
-  with ordinary SheepShaver semantics.
+  with ordinary SheepShaver semantics. For Mac OS 8.6, use a copy of your existing startup disk
+  and choose **Mac OS 8.6** under **Target Mac OS Version** on **Select a Mac Name**. Check the
+  preset on **Review Your Mac**. In Finder, open **Apple menu → About This Computer** to confirm
+  which system actually started.
 - **NewWorld:** pick universal Mac OS 9.2.2 media on **Choose Your Mac OS Installer** (validated
   with its embedded ROM; no separate ROM file needed). **Advanced: use a different ROM (optional)**
   allows a manual override, but only Mac OS 9.2.2/v02.28 with Follow Mac OS Virtual Memory is the
@@ -315,8 +318,14 @@ then choose **Insert Guest Tools** in the optical drive menu. Manual insertion r
 another click after a busy warning. To change discs, select the current disc in Finder
 and press **Command-Y** before inserting the next one.
 
+If **Insert Guest Tools** is unavailable because the UnClassic volume is mounted, shut down
+the Mac and turn off **Mac Settings → UnClassic**. Start the Mac and insert Guest Tools.
+To bring the UnClassic volume back, eject Guest Tools, shut down, turn UnClassic back on
+and start the Mac with the second disk slot free. Your Linux files and app choices are preserved.
+
 If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
-**Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
+**Setup Guest Tools**. If the icon is out of view, click inside the disc window, type
+**setup** to select it and press **Command-O**. SheepStation leaves the AutoPlay preference alone.
 
 When opened automatically on first start (`Start Setup`), the wizard leaves **Network Check**,
 **Shared Folder Helper**, and optional extras unchecked by default; opening **Setup Guest Tools**

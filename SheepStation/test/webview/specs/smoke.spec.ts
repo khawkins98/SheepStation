@@ -26,7 +26,7 @@ import {
   waitForSdl3RunningPanel,
 } from "../console-transport.ts";
 import { recordConsoleHarnessRefusal } from "../console-harness-refusal.ts";
-import { openAssistant, waitForAssistantClosed, focusMacSettings, focusMacList, focusLibraryRunningPanel } from "../workspace.ts";
+import { openAssistant, selectAssistantTarget, waitForAssistantClosed, focusMacSettings, focusMacList, focusLibraryRunningPanel } from "../workspace.ts";
 import { expect } from "@wdio/globals";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -880,7 +880,7 @@ describe("SheepStation packaged WebView", () => {
     await freshSetValue("#vm-name", guest.journeyName, { what: "Mac Name field" });
     if (guest.release === "921") {
       await freshClick("[data-native-target-choice] summary");
-      await $("#vm-os-target").selectByAttribute("value", guest.id);
+      await selectAssistantTarget(guest.id);
       await expect($("#wizard-target-version")).toHaveText(expect.stringContaining(guest.name));
     }
     // #2681: Remember PRAM settings is offered and ticked by default for 9.2.2; the golden

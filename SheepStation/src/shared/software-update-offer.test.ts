@@ -72,6 +72,16 @@ describe("existing-Mac Software Update offer (#3013 part 3)", () => {
     });
   });
 
+  it("skips a Mac that started while another offer was open without recording consent", async () => {
+    const backend = fakeBackend([MY_MAC]);
+    const d = deps(backend, "not-now");
+    await runSoftwareUpdateOffers([MY_MAC, { ...MY_MAC, id: "busy" }], {
+      ...d, canAsk: () => d.asked() === 0,
+    });
+    expect(d.asked()).toBe(1);
+    expect(backend.calls).toEqual([["defer_software_update_offer", MY_MAC.id]]);
+  });
+
   it("Turn Off applies the change once and says so", async () => {
     const backend = fakeBackend([MY_MAC]);
     const notes: string[] = [];
