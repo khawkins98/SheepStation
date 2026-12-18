@@ -15,9 +15,9 @@ SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu). C
 stopped at Mac OS 9.0.4. SheepStation keeps its lightweight design, adds a PowerPC-to-ARM64 JIT
 and boots Apple’s real New World ROM.
 
-| Mac OS 9.2.2 with the optional SheepStation Dock | Internet Explorer 5 browsing via SheepSSL |
+| Finder with the optional Dock | Internet Explorer 5 with SheepSSL |
 |:---:|:---:|
-| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp) | ![Internet Explorer 5 displaying a simplified Hacker News page over HTTPS](https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp) |
+| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp?v=rc2) | ![Internet Explorer 5 displaying a simplified Hacker News page over HTTPS](https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp) |
 
 > [!IMPORTANT]
 > **Bring your own media.** SheepStation ships no Apple ROMs or Mac OS software. Supply a legally
@@ -61,7 +61,7 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
   SheepSSL, plus opt-in **UnClassic** to run modern Debian 13 ARM64 Linux apps (Firefox, Geany,
   GIMP, Flathub) inside Mac OS 9 windows.
 
-<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp" width="400" alt="GIMP 3.2 running through UnClassic with its toolbox, canvas and layers in a Mac OS 9 window">
+<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp?v=rc2" width="400" alt="GIMP 3.2 running through UnClassic with its toolbox, canvas and layers in a Mac OS 9 window">
 
 [See all features →](https://khawkins98.github.io/SheepStation/product.html)
 
