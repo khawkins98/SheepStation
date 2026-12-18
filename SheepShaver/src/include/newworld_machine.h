@@ -357,6 +357,16 @@ public:
 	bool use_pmu() const { return core_config_.use_pmu; }
 	const NewWorldCoreConfig &core_config() const { return core_config_; }
 	ADBStub &adb() { return adb_; }
+	// Autopoll alone can come from guest commands. Only reattach a saved
+	// HLE bridge if its device-side registration and both addresses agree.
+	bool HasEnumeratedAdbBridge() const {
+		if (adb_.kbd_addr >= 16 || adb_.mouse_addr >= 16 || adb_.kbd_addr == adb_.mouse_addr)
+			return false;
+		const uint16_t mask = (1u << adb_.kbd_addr) | (1u << adb_.mouse_addr);
+		return use_pmu()
+		    ? pmu_.hle_adb_active && pmu_.autopoll_on && pmu_.autopoll_mask == mask
+		    : cuda_.hle_adb_syncs && cuda_.autopoll_on && cuda_.device_list == mask;
+	}
 	OpenPICDevice &openpic() { return openpic_; }
 	UsbOhci &usb_ohci() { return usb_ohci_; }
 	UsbHidMouse &usb_hid_mouse() { return usb_hid_mouse_; }

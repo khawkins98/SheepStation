@@ -95,6 +95,7 @@ extern void ADBGetSaturation(uint64 *out_clamped_talks, int *out_peak_backlog_un
  * machine layer uses it to synchronize device-internal state; it does not
  * fabricate guest commands or packets.
  */
+extern void ADBRestoreHardwareInputBridge(uint8 keyboard_addr, uint8 mouse_addr);
 extern bool ADBGetHardwareInputBridge(uint8 *keyboard_addr, uint8 *mouse_addr);
 
 /* #2565: the most recent hardware-ring keyboard delivery (Talk-R0 dequeue):

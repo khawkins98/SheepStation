@@ -2876,6 +2876,13 @@ static void ns_idle_time_service(uint32 caller_a5)
                                 owner_status == NS_SHARED_OWNER_VERIFIED ||
                                 owner_status == NS_SHARED_OWNER_FAILED;
 	const bool boot_emitted = g_boot_emitted;
+	// Snapshot restore reloads the ExtFS guest allocation and CNIDs before
+	// the first idle, but this process starts with a cold installer latch.
+	// A second InstallFS fails with -435 and clears fs_data while the guest
+	// still calls the original stubs. Adopt only an existing live mount.
+	if (g_newworld_extfs_state == EXTFS_IDLE_DISABLED &&
+	    (is_newworld || is_newclassic) && ss_extfs_is_mounted())
+		g_newworld_extfs_state = EXTFS_IDLE_MOUNTED;
 	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {

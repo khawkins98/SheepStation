@@ -1069,45 +1069,81 @@ void TestAtaOverlayV1RestoreDisarmsAndV2Mismatch()
 	std::printf("  PASS test_ata_overlay_v1_restore_disarms_and_v2_mismatch\n");
 }
 
+void ConfigureSnapshotMachine(NewWorldMachine &m, EventScheduler &sched, bool use_pmu = false)
+{
+	NewWorldCoreConfig core = {};
+	core.openpic_enabled = true;
+	core.use_pmu = use_pmu;
+	core.via_now_ticks = StubViaTicks;
+	core.cuda_now_mac = StubMacSec;
+	core.scheduler = &sched;
+	core.locked_call = StubLockedCall;
+	CHECK(m.ConfigureCore(core));
+	NewWorldStorageConfig st = {};
+	CHECK(m.ConfigureStorage(st));
+	NewWorldUSBConfig uc = {};
+	uc.enabled = true;
+	uc.now_ns = StubNowNs;
+	uc.memory = StubDbdmaMem;
+	CHECK(m.ConfigureUSB(uc));
+	NewWorldDisplayConfig dc = {};
+	dc.enabled = true;
+	CHECK(m.ConfigureDisplay(dc));
+	NewWorldAwacsConfig ac = {};
+	ac.enabled = true;
+	ac.dbdma_memory = StubDbdmaMem;
+	CHECK(m.ConfigureAwacs(ac));
+	NewWorldProducerConfig pc = {};
+	pc.scheduler = &sched;
+	pc.now_ns = StubNowNs;
+	pc.locked_call = StubLockedCall;
+	CHECK(m.ConfigureProducers(pc));
+	NewWorldRuntimeConfig rc = {};
+	CHECK(m.ConfigureRuntime(rc));
+	m.BindRuntime();
+}
+
+void TestAdbBridgeSaveRestore()
+{
+	for (bool portable : {false, true}) {
+		EventScheduler sched;
+		sched.set_clock_source([]() -> uint64_t { return 1000000000ull; });
+		NewWorldMachine before, after;
+		ConfigureSnapshotMachine(before, sched, portable);
+		CHECK(!before.HasEnumeratedAdbBridge());
+		if (portable)
+			PmuSyncADBFromHLE(&before.pmu(), 1, 0x0c);
+		else
+			CudaSyncADBFromHLE(&before.cuda(), 1, 0x0c);
+		CHECK(before.HasEnumeratedAdbBridge());
+		DeviceStateWriter w;
+		CHECK(before.SaveState(w));
+		ConfigureSnapshotMachine(after, sched, portable);
+		DeviceStateReader r(w.Data());
+		CHECK(after.LoadState(r, StubNowNs(nullptr)) && r.ExpectEOF());
+		CHECK(after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 16;
+		CHECK(!after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 3;
+		CHECK(!after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 4;
+		CHECK(!after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 2;
+		after.pmu().hle_adb_active = 0;
+		after.cuda().hle_adb_syncs = 0;
+		CHECK(!after.HasEnumeratedAdbBridge());
+	}
+	++g_passed;
+	std::printf("  PASS test_adb_bridge_save_restore\n");
+}
+
 void TestAwacsDbdmaCircularRingAndBudgetSaveRestore()
 {
 	EventScheduler sched;
 	sched.set_clock_source([]() -> uint64_t { return 1000000000ull; });
 
-	auto make_machine = [&](NewWorldMachine &m) {
-		NewWorldCoreConfig core = {};
-		core.openpic_enabled = true;
-		core.via_now_ticks = StubViaTicks;
-		core.cuda_now_mac = StubMacSec;
-		core.scheduler = &sched;
-		core.locked_call = StubLockedCall;
-		CHECK(m.ConfigureCore(core));
-		NewWorldStorageConfig st = {};
-		CHECK(m.ConfigureStorage(st));
-		NewWorldUSBConfig uc = {};
-		uc.enabled = true;
-		uc.now_ns = StubNowNs;
-		uc.memory = StubDbdmaMem;
-		CHECK(m.ConfigureUSB(uc));
-		NewWorldDisplayConfig dc = {};
-		dc.enabled = true;
-		CHECK(m.ConfigureDisplay(dc));
-		NewWorldAwacsConfig ac = {};
-		ac.enabled = true;
-		ac.dbdma_memory = StubDbdmaMem;
-		CHECK(m.ConfigureAwacs(ac));
-		NewWorldProducerConfig pc = {};
-		pc.scheduler = &sched;
-		pc.now_ns = StubNowNs;
-		pc.locked_call = StubLockedCall;
-		CHECK(m.ConfigureProducers(pc));
-		NewWorldRuntimeConfig rc = {};
-		CHECK(m.ConfigureRuntime(rc));
-		m.BindRuntime();
-	};
-
 	NewWorldMachine m1;
-	make_machine(m1);
+	ConfigureSnapshotMachine(m1, sched);
 
 	// Sound Manager keeps AWACS TX circular ring in RUN | ACTIVE whenever audio
 	// output is open; snapshot admission must NOT reject it as in-flight DMA.
@@ -1133,7 +1169,7 @@ void TestAwacsDbdmaCircularRingAndBudgetSaveRestore()
 	CHECK(m1.SaveState(w));
 
 	NewWorldMachine m2;
-	make_machine(m2);
+	ConfigureSnapshotMachine(m2, sched);
 	DeviceStateReader r(w.Data());
 	CHECK(m2.LoadState(r, StubNowNs(nullptr)));
 	CHECK(r.ExpectEOF());
@@ -1244,6 +1280,7 @@ int main()
 	TestParallelMultiDiskCompat();
 	TestRedTeamCompatAndFilenameRefusals();
 	TestAtaOverlayV1RestoreDisarmsAndV2Mismatch();
+	TestAdbBridgeSaveRestore();
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);

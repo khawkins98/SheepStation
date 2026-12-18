@@ -697,6 +697,12 @@ static bool s_native_bar0_staging = false;
  * The texture then needs an explicit RRGGBBAA -> AARRGGBB conversion; the
  * legacy raw guest-32 path still needs its full byte swap. */
 static bool s_ati_native_scanout_active = false;
+static std::atomic<bool> s_ati_restored_scanout{false};
+
+void VideoRestoreAtiScanout(void)
+{
+	s_ati_restored_scanout.store(true, std::memory_order_release);
+}
 // Set under sdl_update_video_mutex when VideoPlatformResetForRestart() restores
 // drv->s/host_surface back to VIDEO_MODE_X x VIDEO_MODE_Y while clearing
 // s_ati_native_scanout_active, so ati_follow_staging_on_renderer_locked() still
@@ -9152,9 +9158,12 @@ static bool ns_ati_native_scanout_tick(void)
 	/* The bootstrap VModes PixMap is also 32-bit, but it predates native ATI
 	 * ownership and already has a correct raw presentation path. The measured
 	 * xRGB8888 mode is the NDRV transition after RGB555 takeover, so require
-	 * that takeover instead of broadening this adapter to a lookalike record. */
-	const bool is_xrgb8888 = s_ati_native_scanout_active &&
-	                         ati_scanout_is_measured_xrgb8888(descriptor);
+	 * that takeover on cold boot. A restored driver can skip the transition.
+	 * Even then, publish nothing until the live descriptor, BAR extent and
+	 * staging copy below have passed the same checks as a mode change. */
+	const bool is_xrgb8888 = ati_scanout_accept_xrgb8888(
+		descriptor, s_ati_native_scanout_active,
+		s_ati_restored_scanout.load(std::memory_order_acquire));
 	uint32_t indexed_clut[256];
 	uint32 indexed_clut_seed = 0;
 	const bool is_indexed8 = ati_scanout_is_measured_indexed8(descriptor);
@@ -9393,6 +9402,7 @@ static bool ns_ati_native_scanout_tick(void)
 		refresh_generation, std::memory_order_release);
 	const bool was_active = s_ati_native_scanout_active;
 	s_ati_native_scanout_active = true;
+	if (!was_active) s_ati_restored_scanout.store(false, std::memory_order_release);
 	if (console_frame_enabled()) {
 		if (!was_active || width != last_width || height != last_height ||
 		    pixel_size != last_pixel_size)
@@ -10117,6 +10127,7 @@ extern "C" void VideoPlatformResetForRestart(void)
 	s_seamless_mask_w = 0;
 	s_seamless_mask_h = 0;
 #endif
+	s_ati_restored_scanout.store(false, std::memory_order_release);
 	s_ati_native_scanout_reset_requested.store(true, std::memory_order_release);
 	s_ati_native_scanout_active = false;
 	if (console_frame_enabled())
