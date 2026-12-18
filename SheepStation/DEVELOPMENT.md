@@ -536,6 +536,32 @@ Rust or UI change unless the component introduces a new `host` generator or `app
 which must be added to both `make-guest-tools-disc.py` and `guest_tools.rs`. Development builds
 pick up `SheepShaver/build/guest-tools/bundle` automatically (`NS_GUEST_TOOLS_BUNDLE` overrides).
 
+### Review Guest Tools payload changes
+
+Many helpers share the Finder codes APPL/NSGT. The release builder and packager use
+[reviewed fork hashes](../SheepShaver/tools/guest-tools-launcher/forks.json) to distinguish
+them. The builder checks inputs before creating the template and reads both forks back from
+HFS. Packaging checks the template against this checkout’s manifest and fork hashes, even
+when a cached bundle has a matching receipt. It also regenerates the wizard index from
+the release manifest and artifact hashes to check which program each choice launches.
+Standalone development discs (`--out`) can use
+experimental binaries. Custom manifest templates are also available for tests.
+
+When changing a launcher or icon, build twice from clean sources in the pinned Retro68 image.
+From the repository root, run these commands for each build.
+
+```bash
+make -C SheepShaver guest-tools-launcher
+python3 SheepShaver/tools/make-guest-tools-disc.py --print-fork-pins > candidate.json
+diff -u SheepShaver/tools/guest-tools-launcher/forks.json candidate.json
+```
+
+Compare the two candidate files. MacBinary timestamps and header CRC can change, while both
+fork hashes should repeat. Review every changed entry against the intended source edits.
+A small icon can also change the setup wizard. Copy the reviewed candidate over `forks.json`,
+remove the temporary candidate and rebuild the release bundle. Commit the pins alongside the
+source change. Never generate pins from a cache or as part of release packaging.
+
 ## Test
 
 ```bash

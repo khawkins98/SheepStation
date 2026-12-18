@@ -605,14 +605,43 @@ static std::unordered_map<FSItem *, std::unordered_map<std::string, FSItem *> > 
 static std::unordered_map<FSItem *, std::unordered_map<std::string, FSItem *> > g_guest_child_index;
 static std::unordered_map<FSItem *, ExtFSDirCache> g_dir_cache;
 
+// Japanese filename handling inspired by Nikolai Vavilov (seishun,
+// mihaip/macemu#1 and mihaip/infinite-mac#179) and Mihai Parparita
+// (mihaip/macemu b7b5cb4a10). Here the macOS backend already converts
+// names. Only protect character boundaries in its explicitly selected
+// MacJapanese byte strings, without inferring the guest's script.
+static bool extfs_mac_japanese(const char *s)
+{
+#if defined(__APPLE__) && defined(__MACH__)
+	// Avoid a preference lookup on the common ASCII-only index path.
+	for (; *s; ++s)
+		if ((unsigned char)*s >= 0x80)
+			return PrefsFindInt32("name_encoding") == 1; // kCFStringEncodingMacJapanese
+#endif
+	return false;
+}
+
+static bool extfs_japanese_lead(unsigned char c)
+{
+	return (c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xfc);
+}
+
 static std::string extfs_fold_mac_name(const char *s)
 {
 	std::string out;
 	if (!s)
 		return out;
 	out.reserve(strlen(s));
+	const bool japanese = extfs_mac_japanese(s);
 	for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
 		unsigned char c = *p;
+		// A trail byte can look like an ASCII letter. Folding it would
+		// send a lookup to a different sibling before we even stat it.
+		if (japanese && extfs_japanese_lead(c) && p[1]) {
+			out.append((const char *)p, 2);
+			++p;
+			continue;
+		}
 		if (c >= 'A' && c <= 'Z')
 			c = (unsigned char)(c - 'A' + 'a');
 		out.push_back((char)c);
@@ -887,15 +916,24 @@ static void extfs_unique_guest_name(const char *host_name, const char *cand_mac,
 	const size_t raw_len = strlen(raw);
 	const uint32 base_hash = extfs_fnv1a_32(raw, raw_len);
 
+	// Walk from the start because a trail byte can also be a lead byte.
+	const size_t tag_len = 6;
+	const size_t max_stem = 31 - tag_len - ext_len; // ext_len is at most six
+	size_t prefix_len = std::min(stem_len, max_stem);
+	if (extfs_mac_japanese(base_mac)) {
+		size_t pos = 0;
+		while (pos < prefix_len)
+			pos += extfs_japanese_lead(base_mac[pos]) ? 2 : 1;
+		if (pos > prefix_len)
+			--prefix_len;
+	}
+
 	for (uint32 attempt = 0; ; ++attempt) {
 		uint32 h = base_hash;
 		if (attempt > 0)
 			h = extfs_fnv1a_32(&attempt, sizeof(attempt), base_hash ^ 0x9e3779b9u);
 		char tag[8];
 		snprintf(tag, sizeof(tag), "#%05x", (unsigned)(h & 0xfffffu)); // 6 chars
-		const size_t tag_len = 6;
-		const size_t max_stem = (31 > tag_len + ext_len) ? (31 - tag_len - ext_len) : 0;
-		const size_t prefix_len = stem_len < max_stem ? stem_len : max_stem;
 		size_t pos = 0;
 		if (prefix_len > 0) {
 			memcpy(out, base_mac, prefix_len);

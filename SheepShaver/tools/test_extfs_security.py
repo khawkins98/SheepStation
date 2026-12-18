@@ -98,6 +98,8 @@ def extract_extfs_sources(source):
         'void ExtFSResetForRestart(',
     ]
     optional_signatures = [
+        'static bool extfs_mac_japanese(',
+        'static bool extfs_japanese_lead(',
         'static std::string extfs_fold_mac_name(',
         'static uint32 extfs_fnv1a_32(',
         'static void extfs_index_attach_parent(',
@@ -304,7 +306,8 @@ void Mac_memset(uint32 a, int c, size_t n) { assert(uint64(a) + n <= MEM_SIZE); 
 uint32 TimeToMacTime(time_t v) { return uint32(v); }
 time_t MacTimeToTime(uint32 v) { return time_t(v); }
 const char *PrefsFindString(const char *, int) { return nullptr; }
-int32 PrefsFindInt32(const char *name) { return std::strcmp(name, "name_encoding") == 0 ? 0 : 0; }
+static int32 name_encoding;
+int32 PrefsFindInt32(const char *name) { return std::strcmp(name, "name_encoding") == 0 ? name_encoding : 0; }
 #define save_trace_current 0
 static struct {
     int host_path_class(const char *, const char *) { return 0; }
@@ -544,6 +547,48 @@ int main(int argc, char **argv)
     assert(mkdir(outside.c_str(), 0755) == 0);
 
     // Initialize with symlinked RootPath (like /tmp -> /private/tmp on macOS)
+    if (backend == "japanese" || backend == "japanese-reverse") {
+        name_encoding = 1; // kCFStringEncodingMacJapanese
+        init_catalog(root_link.c_str());
+        FSItem *dir = first_fs_item->next;
+        // These distinct kana encode as 83 41 and 83 61. The second byte
+        // looks like ASCII A/a, so test direct lookup before enumeration.
+        const char *a = u8"\u30a2", *b = u8"\u30c2";
+        if (backend == "japanese-reverse")
+            std::swap(a, b);
+        for (const char *name : {a, b}) {
+            FILE *fp = fopen((root_real + "/" + name).c_str(), "wb");
+            assert(fp);
+            fclose(fp);
+        }
+        const std::string first = host_encoding_to_macroman(a);
+        const std::string second = host_encoding_to_macroman(b);
+        FSItem *x = find_fsitem_guest(first.c_str(), dir, false);
+        FSItem *y = find_fsitem_guest(second.c_str(), dir, false);
+        report("japanese-distinct-siblings", x && y && x != y &&
+               !strcmp(x->name, a) && !strcmp(y->name, b));
+        report("japanese-ascii-fold", extfs_fold_mac_name((first + "Ab").c_str()) == first + "ab");
+
+        // A 21-byte prefix budget must retain ten whole kanji, plus
+        // the deterministic six-byte hash tag and four-byte extension.
+        const std::string day = host_encoding_to_macroman(u8"\u65e5");
+        std::string stem;
+        for (int n = 1; n <= 14; ++n) {
+            stem += day;
+            if (n < 13) continue;
+            const std::string candidate = stem + ".txt";
+            const std::string host = macroman_to_host_encoding(candidate.c_str());
+            FSItem *item = find_fsitem(host.c_str(), dir);
+            const std::string alias = item->guest_name;
+            if (n == 13)
+                report("japanese-fits", alias == candidate);
+            else
+                report("japanese-shortened", alias.size() == 30 &&
+                       alias.substr(0, 21) == stem.substr(0, 20) + "#" &&
+                       alias.substr(26) == ".txt" && find_fsitem_guest(alias.c_str(), dir, false) == item);
+        }
+        return failures ? 1 : 0;
+    }
     init_catalog(root_link.c_str());
 
     // ------------------------------------------------------------------
@@ -1346,6 +1391,12 @@ class ExtFSSecurityTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS')
     def test_macosx_backend_security(self):
         self._run_suite(self.mac_bin, 'macosx')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS')
+    def test_macjapanese_names(self):
+        for mode in ('japanese', 'japanese-reverse'):
+            with self.subTest(mode=mode):
+                self._run_suite(self.mac_bin, mode)
 
 
 if __name__ == '__main__':

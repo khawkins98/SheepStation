@@ -606,6 +606,39 @@ class Build(unittest.TestCase):
             if old is not None:
                 os.environ["NS_SHEEPSSL_DIR"] = old
 
+    def test_reviewed_forks_ignore_dates_but_detect_wrong_program_and_changed_bytes(self):
+        key = "guest-system-report"
+        pins = gt.release_forks()
+        self.assertIn(key, pins)
+        self.assertNotEqual(pins[key], pins["network-check"])
+        raw = bytearray(macbinary(rsrc=b"report"))
+        raw[83:87] = (3).to_bytes(4, "big")
+        raw[128:128] = b"app" + bytes(125)
+        pins[key] = gt.fork_hashes(b"app", b"report")
+        with mock.patch.object(gt, "release_forks", return_value=pins):
+            raw[94] ^= 1
+            gt.check_release_inputs({key: raw})
+            for offset in (128, 256):
+                changed = raw.copy()
+                changed[offset] ^= 1
+                with self.assertRaisesRegex(SystemExit, "fork mismatch for guest-system-report"):
+                    gt.check_release_inputs({key: changed})
+            with self.assertRaisesRegex(SystemExit, "fork mismatch for network-check"):
+                gt.check_release_inputs({"network-check": raw})
+
+    def test_release_override_rejected_before_staging(self):
+        for key in gt.known_artifacts(MANIFEST):
+            (self.tmp / gt.ARTIFACT_FILENAMES[key]).write_bytes(macbinary())
+        changed = self.tmp / "changed.bin"
+        changed.write_bytes(macbinary(rsrc=b"!" + bytes(255)))
+        pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
+        bundle = self.tmp / "bundle"
+        with mock.patch.object(gt, "release_forks", return_value=pins):
+            with self.assertRaisesRegex(SystemExit, "fork mismatch for guest-system-report"):
+                gt.main(["--release-bundle", "--artifact-dir", str(self.tmp),
+                         "--artifact", f"guest-system-report={changed}", "--bundle-dir", str(bundle)])
+        self.assertFalse(bundle.exists())
+
     def test_template_needs_a_bundle_dir_and_every_artifact(self):
         with self.assertRaises(SystemExit) as cm:
             gt.main(["--template", "--out", str(self.tmp / "x.img")])
@@ -672,7 +705,9 @@ class Build(unittest.TestCase):
             ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
         bundle = self.tmp / "bundle"
-        with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir):
+        pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
+        with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir), \
+                mock.patch.object(gt, "release_forks", return_value=pins):
             gt.main(["--release-bundle", "--bundle-dir", str(bundle)])
         record = json.loads((bundle / gt.BUNDLE_RECORD).read_text())
         self.assertEqual(

@@ -570,8 +570,42 @@ fn stage_open_file_with_forks(
     Ok(())
 }
 
+// HFS+ and macOS may change flags or icon placement. Only the leading
+// type and creator identify how Finder opens the transferred file.
 #[cfg(target_os = "macos")]
-fn resource_fork_len_from_file(file: &std::fs::File) -> Result<u64, String> {
+pub(crate) fn finder_type_creator(file: &std::fs::File) -> Result<[u8; 8], String> {
+    use std::os::fd::AsRawFd;
+    let mut info = [0u8; 32];
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            b"com.apple.FinderInfo\0".as_ptr().cast(),
+            info.as_mut_ptr().cast(),
+            info.len(),
+            0,
+            0,
+        )
+    };
+    if size < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOATTR) {
+            return Ok([0; 8]);
+        }
+        return Err(format!("Could not inspect Finder information: {}", error));
+    }
+    if size != info.len() as isize {
+        return Err("Incomplete Finder information.".to_string());
+    }
+    Ok(info[..8].try_into().unwrap())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn finder_type_creator(_file: &std::fs::File) -> Result<[u8; 8], String> {
+    Err("Finder information requires macOS.".to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn resource_fork_len_from_file(file: &std::fs::File) -> Result<u64, String> {
     use std::os::fd::AsRawFd;
     let name = b"com.apple.ResourceFork\0";
     let size = unsafe {
@@ -599,7 +633,7 @@ fn resource_fork_len_from_file(file: &std::fs::File) -> Result<u64, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn resource_fork_len_from_file(_file: &std::fs::File) -> Result<u64, String> {
+pub(crate) fn resource_fork_len_from_file(_file: &std::fs::File) -> Result<u64, String> {
     Ok(0)
 }
 
