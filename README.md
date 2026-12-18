@@ -1,6 +1,6 @@
 # SheepStation
 
-[![Latest release](https://img.shields.io/github/v/release/khawkins98/SheepStation?include_prereleases&sort=semver&label=release)](https://github.com/khawkins98/SheepStation/releases)
+[![App release](https://img.shields.io/github/v/release/khawkins98/SheepStation?include_prereleases&filter=v*&sort=semver&label=release)](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1)
 [![Platform: Apple silicon](https://img.shields.io/badge/platform-Apple%20silicon-555)](#requirements)
 [![Guest: Mac OS 9.2.2](https://img.shields.io/badge/guest-Mac%20OS%209.2.2-6a5acd)](docs/newworld-boot/SUPPORTED-ROMS.md)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](COPYING)
@@ -13,17 +13,30 @@ SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu) th
 lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Apple's real New World
 startup ROM.
 
-<p align="center">
-  <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4"><img src="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.gif" alt="A real-time recording of Mac OS 9.2.2 in SheepStation: the Mac OS 9.2 startup screen, the Finder desktop, the Apple menu opening About This Computer with 256 MB of memory and Virtual Memory on, then Adobe Photoshop 7.0 launching, its color settings prompt, the Open dialog, and an image opening in Photoshop. It ends on the SheepStation CD cover." width="640"></a>
-  <br>
-  <sub>Power-on to Photoshop 7 in real time, about 70 seconds. <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4">Watch the MP4</a> for full quality and playback controls.</sub>
-</p>
+| Mac OS 9.2.2 with the optional SheepStation Dock | GIMP 3.2 running through UnClassic |
+|:---:|:---:|
+| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp) | ![GIMP toolbox, canvas and layers in a Mac OS 9 window](https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp) |
 
 > [!IMPORTANT]
 > **Bring your own media.** SheepStation ships no Apple ROMs or Mac OS software. Supply a legally
 > obtained Mac OS 9.2.2 installer ISO; SheepStation reads the matching ROM from the disc. The
 > universal Mac OS 9.2.2 install CD is the gold-standard tested image, though other admitted Mac OS
 > 9.2 ROM variants also work (see the [installer media guide](docs/INSTALLER-MEDIA.md)).
+
+## Install
+
+Choose the newest **SheepStation** app in [GitHub Releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1).
+Download the file ending in `-macos-arm64.zip`, unzip it and move **SheepStation.app** to Applications.
+The UnClassic runtime and PDF converter are optional downloads.
+
+<a id="requirements"></a>
+**Requirements:** an Apple silicon Mac running **macOS Tahoe 26.2 or later**. The release
+candidate is not notarized yet, so the first launch needs **System Settings → Privacy & Security → Open
+Anyway**.
+
+Follow the [setup guide](https://khawkins98.github.io/SheepStation/setup.html) to create your
+first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
+[RC2 release notes](docs/RELEASE-NOTES.md) for changes and known issues.
 
 ## Features
 
@@ -86,19 +99,6 @@ If you need many guest operating systems or cycle-accurate Power Mac hardware, u
 [comparison page](https://khawkins98.github.io/SheepStation/compare.html) sets the two side by side.
 SheepStation runs on macOS only for now (its asset-free JIT tests also run on Linux ARM64); for
 Linux and Raspberry Pi, see [`rcarmo/macemu-jit`](https://github.com/rcarmo/macemu-jit).
-
-## Install
-
-Download **`v1.0.0-rc.2`** from
-[GitHub Releases](https://github.com/khawkins98/SheepStation/releases) and follow the
-[setup guide](https://khawkins98.github.io/SheepStation/setup.html) or
-[app user guide](SheepStation/README.md). What's in it and what to
-watch for: [release notes](docs/RELEASE-NOTES.md). You can also [build from source](#build).
-
-<a id="requirements"></a>
-**Requirements:** an Apple silicon Mac running **macOS Tahoe 26.2 or later**. The release
-candidate is not notarized yet, so the first launch needs **System Settings → Privacy & Security → Open
-Anyway**. Known issues are in the [release notes](docs/RELEASE-NOTES.md#known-issues).
 
 <a id="build"></a>
 <a id="standalone-sheepshaver"></a>
