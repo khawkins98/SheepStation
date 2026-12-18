@@ -2064,8 +2064,15 @@ static float get_mag_rate()
 
 static bool apply_logical_presentation(int width, int height)
 {
+	// SDL integer presentation never shrinks below 1x. On small windows it
+	// crops the menu bar and leaves those guest coordinates unreachable.
+	// Use output pixels (not points) so Retina still gets integer multiples.
+	int output_width = 0, output_height = 0;
+	const bool integer = PrefsFindBool("scale_integer") &&
+		SDL_GetRenderOutputSize(sdl_renderer, &output_width, &output_height) &&
+		output_width >= width && output_height >= height;
 	if (SDL_SetRenderLogicalPresentation(sdl_renderer, width, height,
-		PrefsFindBool("scale_integer") ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX))
+		integer ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX))
 		return true;
 
 	fprintf(stderr, "ERROR: Unable to set SDL renderer's logical size (to %dx%d): %s\n",
