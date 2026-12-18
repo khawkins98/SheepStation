@@ -88,14 +88,21 @@ window kept its color during a second swap. A pixel erased before that swap retu
 to red in the exposed part of the triangle, and the clipped green half stayed
 green. The guest journal recorded all three pixels and the guest shut down cleanly.
 
-The VM-off trace preserved the second and third vertex arguments and all three
-vertices reached host dispatch. The first reached dispatch as `0,0` rather than
-`-0.9,-0.75`. The resulting image contained 1,475 non-background pixels versus
-5,716 with VM on. An otherwise matching VM-off run with `NS_FP_GATE=0` recovered
-the expected arguments and passed the offscreen and clipped-window checks. That
-diagnostic switch also disables the vector lazy gate by default. It is not a
-default setting for the spike. The default VM-off FP handoff still needs a separate
-witness.
+An early VM-off trace captured the first vertex as `0,0` at host dispatch. The
+second and third vertices were correct. The image contained 1,475 non-background
+pixels versus 5,716 with VM on. An otherwise matching VM-off run with
+`NS_FP_GATE=0` recovered the expected vertex arguments and passed the offscreen
+and clipped-window checks. That switch also disables the vector lazy gate by
+default. A split-gate diagnostic with `NS_LAZY_GATE_SPLIT=1 NS_FP_GATE=0` likewise
+received the three expected vertex arguments.
+
+A later VM-off pair ran the direct drawable and overlapping-window test twice,
+with `NS_JIT_SCALAR_FP_FAST=0` and the default fast path. Both journaled the
+expected four colors, the intact magenta cover, and a clean shutdown. The default
+VM-off run verifies the direct triangle and clipping on that build. The trigger
+of the earlier first-vertex failure remains unidentified. The private evidence
+is in `gl-spike.q4PrHt/launch-triangle-vm-off-{slow-control,fast-paired}.log` under
+the Quake workload directory.
 
 ### Quake III renderer discovery
 
@@ -111,8 +118,7 @@ The SheepStation drawable probe replayed the same version, device and pixel form
 queries with guest Virtual Memory on. It received AGL 1.1, the GPU flag, a 32 MiB
 compatibility budget, 16-bit depth, zero stencil bits, and guest-readable renderer
 strings. The direct and covered-window pixel checks still passed on the same boot.
-This exercises the initial handshake. Quake itself still needs an installed guest
-library and the remaining client-array and texture calls.
+This exercises the initial handshake independently of the full Quake launch.
 
 ### Quake III texture and vertex inputs
 
