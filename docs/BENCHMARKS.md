@@ -900,6 +900,8 @@ were excluded. SheepStation and QEMU results elsewhere on this page come from ea
 | Render wall time | 78.253, 78.210 | 78.018, 78.513 | 78.23 s | 78.27 s | +0.04% |
 | Finder duplicate | 11.937, 11.231 | 11.266, 11.168 | 11.58 s | 11.22 s | −3.2% |
 | Fractal Carbon (MFlops) | 4968.9, 4628.2 | 4968.9, 4938.6 | 4,798.5 | 4,953.8 | +3.2% |
+| Photoshop Unsharp Mask | 2.510, 2.546 | 2.434, 2.663 | 2.53 s | 2.55 s | +0.8% |
+| iMovie H.263 export | 2.808, 2.612 | 2.954, 2.976 | 2.71 s | 2.97 s | +9.4% |
 
 Change is 1.0 relative to beta 6, calculated before rounding. Lower times and higher
 scores are better. The first three rows use medians of the same three alternating
@@ -924,6 +926,15 @@ duplicated the System Folder on the clean install. Timing starts at Cmd+D and
 ends when the copy dialog disappears. We verified the copy in the disk window.
 AltiVec Fractal Carbon 1.3 ran from its own prepared image and disc. Its window
 title reports MFlops. The slowest beta run accounts for most of the difference.
+
+For Photoshop 7.0.1 we timed Return in the Unsharp Mask dialog to the first
+frame with enabled menus and a repainted canvas (4096×4096 TIFF, 150%, 5 px,
+threshold 0). The 230×230 RGB preview crop matched SheepStation in all four
+runs. For iMovie 2.0.1 we exported the five-second DV fixture at 1024×768
+using CD-ROM Movie, Medium. Timing runs from Save until the main window
+returns. All four 396,520-byte movies matched the reference H.263 stream
+and decoded video and audio hashes. Both tests used separate prepared disks.
+Frame polling limits precision, especially on these short tasks.
 
 ### Earlier Ptolemy sessions under different loads
 
