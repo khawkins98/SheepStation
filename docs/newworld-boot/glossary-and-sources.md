@@ -51,6 +51,15 @@ For [Seamless Mode](../../SheepShaver/src/seamless_regions.cpp), we adapted Isaa
 into a mask of visible windows and menus. SheepStation translates each memory read so the
 mask still works when Mac OS maps those regions across noncontiguous pages.
 
+### Fixes from the wider macemu family
+
+| What you might notice | Where the fix came from |
+|---|---|
+| QuickTime and Audion recognize MP3s in Shared Folders. | We ported [Mihai Parparita’s fix](https://github.com/mihaip/macemu) to assign the [Mac file type](../../shared/MacOSX/extfs_macosx.cpp) `MPEG` to `.mp3` files. |
+| A classic app sees a very large file as locked. | [Photosounder](https://github.com/Photosounder/macemu) and [Alexei Svitkine](https://github.com/asvitkine/macemu) supplied the size calculation for [shared files](../../shared/extfs.cpp). We added read-only access for oversized forks so an app seeing a shorter length cannot truncate the original. |
+| A timer wakes when its deadline changes. | [invariablyafk](https://github.com/invariablyafk/macemu) and kanjitalk755 addressed missed wake-ups in the [macOS timer](../../shared/timer.cpp). Alexei Svitkine’s work helped us clean up the timer thread on shutdown. |
+| Interrupt updates on Apple silicon use a lock. | We ported the [ARM64 lock](../../SheepShaver/src/Unix/sysdeps.h) from [e-z-g](https://github.com/e-z-g/macemu). [Cronocide](https://github.com/Cronocide/macemu) addressed the same problem in assembly. |
+
 ### What we learned from other emulators
 
 These projects helped us decide what to implement and how to check it. SheepStation's
@@ -66,6 +75,13 @@ implementations of the behaviours below are independent.
 
 ### Looking beyond startup
 
+- **Input.** carbjo’s PocketShaver suggested accumulating fractional trackpad scrolls.
+  Isaac Braud’s SheepRazor informed the way we [map gamepad controls](../../shared/SDL/video_sdl3.cpp).
+  [nerdistmonk’s serial work](https://github.com/nerdistmonk/basilisk68k) pointed to the correct
+  [parity settings](../../shared/Unix/serial_unix.cpp).
+- **Arithmetic.** SheepRazor and [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver)
+  helped us check that [AltiVec rounding](../../SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp)
+  stays independent of the scalar rounding mode.
 - **Timing.** Ptolemy's approach to [CPU pacing](../../SheepShaver/src/include/cpu_pace.h)
   showed how to slow an old game without slowing the guest clock.
 - **Graphics.** Sierra Burkhart's [PocketShaver](https://github.com/carbjo/PocketShaver)
@@ -74,7 +90,8 @@ implementations of the behaviours below are independent.
   and fog in our [Rage 128 renderer](../../SheepShaver/src/MacOSX/ati_pm4_metal.mm).
 - **Sound.** [macemu-cat7](https://github.com/cat7/macemu-cat7) provided a precedent for
   [substituting a sound input driver](../../SheepShaver/src/rsrc_patches.cpp) when the user
-  enables microphone access.
+  enables microphone access. Bill Cavalieri’s [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce)
+  showed how to [limit queued audio](../../shared/SDL/audio_sdl3.cpp) and clear it on pause or stop.
 
 Ken's [Mac OS 9 is having a renaissance](https://www.allaboutken.com/posts/20261211-digesting-sheeprazor-mac-os-9-emulation/)
 surveys the wider community, including people building new applications for classic Macs.
