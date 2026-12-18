@@ -5,7 +5,28 @@ project(SheepStationGuestToolsLauncher C)
 # in SheepShaver/mk/host-tools.mk. Products are PowerPC CFM applications; Mac OS 9.2.2 is PPC-only.
 # Creator NSGT is SheepStation Guest Tools' own; nothing registers documents to it.
 function(add_guest_tool target)
-    add_application(${target} ${ARGN} TYPE APPL CREATOR NSGT)
+    # Retro68 Rez only tracks its top-level input. Inline each local icon
+    # so an icon-only edit refreshes the application as well as the wizard
+    # on incremental CMake builds. The Makefile's clean builds already do.
+    set(sources "")
+    foreach(source IN LISTS ARGN)
+        if(source MATCHES "^[a-z_]+[.]r$")
+            set(input "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+            file(READ "${input}" rez)
+            if(rez MATCHES "#include \"(icons/[a-z_]+[.]r)\"")
+                set(icon "${CMAKE_MATCH_1}")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/${icon}")
+                file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${icon}" artwork)
+                string(REPLACE "#include \"${icon}\"" "${artwork}" rez "${rez}")
+                set(source "${CMAKE_CURRENT_BINARY_DIR}/${source}")
+                file(GENERATE OUTPUT "${source}" CONTENT "${rez}")
+            endif()
+        endif()
+        list(APPEND sources "${source}")
+    endforeach()
+    add_application(${target} ${sources} TYPE APPL CREATOR NSGT)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
     # StandardAlert lives in AppearanceLib (Mac OS 8.5 and later; 9.2.2 has it).
     target_link_libraries(${target} AppearanceLib)

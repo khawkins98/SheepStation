@@ -112,13 +112,14 @@ on:
       - "SheepShaver/src/**"
       - "shared/**"
       # Standalone host-cpp leaves run fast PR checks in source-contracts.yml instead; keep
-      # main push coverage unfiltered above, and re-include NOTICE.txt because
-      # test_make_guest_tools_disc reads it via make-guest-tools-disc.py.
+      # main push coverage unfiltered above, and re-include NOTICE.txt and forks.json because
+      # test_make_guest_tools_disc reads them via make-guest-tools-disc.py.
       - "!SheepShaver/src/sheepssl/**"
       - "!SheepShaver/src/Unix/vde_reconnect_test.cpp"
       - "!shared/Unix/vde_reconnect.h"
       - "!SheepShaver/tools/guest-tools-launcher/**"
       - "SheepShaver/tools/guest-tools-launcher/NOTICE.txt"
+      - "SheepShaver/tools/guest-tools-launcher/forks.json"
       - "SheepShaver/Makefile"
       - "SheepShaver/mk/*.mk"
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the

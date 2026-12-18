@@ -1,0 +1,78 @@
+{
+  "desktop-setup": {
+    "data": "7a9051fea833b4b3cdb614a345c5f21e3f3c7d5b16fe298f2f157ca04c4851f3",
+    "resource": "42afcbe4057503af544de5e051d012b0a32fa2bc1c6fcef76073fcb8eec131e7"
+  },
+  "get-classic-software": {
+    "data": "d2895fa463222561d102ac701d41f5afcd6c1d564eafc3ccb280234cbdad984b",
+    "resource": "e69e469d0d43d004fd714d9d2c406b2c6c17f3ae67bebcc7414d58bea66a7da6"
+  },
+  "guest-system-report": {
+    "data": "90b8115fbe1f1415469746c223b7d15cd6c006b52078bd8619b02b9b7c2b9aa1",
+    "resource": "47af08527fb42a6405532a21d74836574489ad68de5c6d0e1c8bed846bd528db"
+  },
+  "hibernate-extension": {
+    "data": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "resource": "8414fff688c124890b227abbc288d29b88833af31a779b1def943fecb0a0a1ab"
+  },
+  "install-certificate": {
+    "data": "70976476a870aa5d4e4c4996dffdbfe89865f3a0fb8facf899f72b80d3af0baa",
+    "resource": "50816af5838ca4483ee94ae690debe6709242be652c3488d97f34d9753b9eb68"
+  },
+  "network-check": {
+    "data": "890eba588a3cd0e8fcca6752a335075e8be7e827061a3d4d9ddcb96c8ce93c7b",
+    "resource": "375723046304aca18d892b9ea49a30245f9a2093086e49aa4ab5f0e409d9a6d0"
+  },
+  "open-start-page": {
+    "data": "fd9ec0bc0d6a595a506cf744aeff6e305771f5e613bfdb47bca5482f817ae71d",
+    "resource": "ba2cbbf3f6db5b5a4566c6864a7e6a75372868357956cfa1b089b6339d3fc419"
+  },
+  "pointer-extension": {
+    "data": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "resource": "e28cc80ef762241d9ab35144c070cba94cc27f31f7edb0174e15f7616dedad32"
+  },
+  "set-time-zone": {
+    "data": "7487971e38d82056265c8e0fc202e683f703ce05f3d33dd49c011d8f1d0d7627",
+    "resource": "939beeceae05332915b71fa3d5a39dde350697a07944330f44e9a3af17967d3e"
+  },
+  "setup-guest-tools": {
+    "data": "94a814b90d1e0368cce3b433da81e5f84335dd4c68c6a817e248d61af62b5718",
+    "resource": "6ccf00c90f3eccddfa3a75dc704b0079342f862af608f134f57d62539c00c435"
+  },
+  "setup-hibernate": {
+    "data": "0e80b1e4ff1e2dabe0589b43f4e5b874668561044baa3465e0780e16b39a5135",
+    "resource": "8f42fabb31c732e1cfb2218db95087b5cdf76ef5a19231a3a6823784f9838c4c"
+  },
+  "setup-pointer": {
+    "data": "df2b187c77211e86e57bf9a2ddb2bb3f37b4ec557715a7851de6e10e6796a826",
+    "resource": "92ade120bf85f03f443fefd1a38fd68221978080fd014e358b8969e7512df40e"
+  },
+  "setup-printer": {
+    "data": "9c8723dbe67ccfbe122ba5a181234687826da7f32469677c837a86c61513ac98",
+    "resource": "dc5894e0a41502dfb2fe29a285aab1fb088ce27256a74fad870322a023d958c0"
+  },
+  "setup-webcam": {
+    "data": "58f9dcd4cdbc9bcbd60a7f4d854dec82d494833342543578e4d8b76083d1fa4c",
+    "resource": "6b82acf1944f2b993fe339b3b1e7b9b183e93115f8039f3251408f8b5c123bb7"
+  },
+  "shared-folder-helper": {
+    "data": "828564b696a261faa0afb1e64a47b14a7183e87b7c4f0edaba5e3a9e409a7b33",
+    "resource": "515e8aa91c279dc86623bdbde609f7138bd2226c571d731276b55e9ef1eac6d4"
+  },
+  "sheepstation-dock": {
+    "data": "b9267be73915944062c0251ccd98868def272d3909a4b1ffc1fd674f98d34ad8",
+    "resource": "d694e5974fd574820d898a3796a967396f7ca11fe7bd310f51f9252132025df3"
+  },
+  "sheepstation-settings": {
+    "data": "7fd6a0a76ba3ad6127293de48a82ffed6e9db36273be2165c8e3c5f19c6e943b",
+    "resource": "26753552d7357c35e0bb5bef4888a6f94bccb0c889fc83903c7822d11a74fa82"
+  },
+  "system-preset": {
+    "data": "2061f7dab8dc3ac9e4c5a473901383c01dc1125093ef0cbf65b230537165f301",
+    "resource": "613f1224190dcf7d417344c20e9ed27883c1ec2e4803563d9e0295ceb942cf57"
+  },
+  "webcam-extension": {
+    "data": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "resource": "bf630a8478a5da0d2a920c13dc7e8d49df2cd60a70f91e29f8e3e6e5b9e5abaf"
+  }
+}
