@@ -1,15 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: e8dce7329489acff861e35134f370ed5ef76a469 -->
+<!-- RIGHT-NOW-VERIFIED-AT: 107c831ca77ed16af27e1e366181ffed580d9e5d -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
-> **Public import.** RIGHT NOW reflects `origin/main` at
-> `e8dce7329489acff861e35134f370ed5ef76a469` (PRs `#1`–`#136`).
-> Commit IDs below that this history lacks name the private archive.
-
-> **Current `origin/main` baseline: `e8dce732` (`#134`, 2026-12-18; `v1.0.0-rc.2` candidate, not yet built or tagged).**
+> **Public baseline.** RC2 shipped on 18 December 2026.
+> This handoff covers main through `107c831c` (#144). Older commit IDs missing from
+> this history refer to the private archive.
+>
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline e8dce7329489acff861e35134f370ed5ef76a469..origin/main
+> git fetch && git log --oneline 107c831ca77ed16af27e1e366181ffed580d9e5d..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -66,9 +65,13 @@
   `#135`); **Help → Third-Party Acknowledgements…** (`#131`); print watcher rescans on `kevent`
   timeout (`#132`); Library **Open Mac** shutdown-recovery guidance for a lingering Network Time
   Error, bounded Console RPC admission and power-receipt epoch reset on generation reset
-  (`#134`); and the `v1.0.0-rc.2` website, user docs and release notes (`#96`, `#136`). The next
-  step is RC2 validation and packaging per
-  [`RELEASE-CLEAN-MAC-TEST.md`](RELEASE-CLEAN-MAC-TEST.md); `#98` architecture work is post-RC2.
+  (`#134`); and the `v1.0.0-rc.2` website, user docs and release notes (`#96`, `#136`). RC2 shipped after
+  setup and documentation fixes (`#138`, `#139`).
+- **RC3 preparation.** Since RC2, main includes the small-window display fix (`#141`),
+  MacJapanese filename handling (`#142`), Exchange Disk import verification (`#143`)
+  and Guest Tools packaging checks (`#144`). Use the
+  [clean Mac checklist](RELEASE-CLEAN-MAC-TEST.md) for a browser download and an
+  RC2 upgrade. Record any startup storage warning separately from early SIGTRAP exits.
 - **Near-term post-1.0 areas:** `#11` physical webcam / iMovie 2 live check, `#2524` guest
   `Installer Engine` trap trace at `'fovr' -20157` `18+11` split
   ([`ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)),

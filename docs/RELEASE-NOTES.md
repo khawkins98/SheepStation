@@ -1,4 +1,4 @@
-# SheepStation v1.0.0-rc.2 release notes
+# SheepStation release notes
 
 <!--
 Status: Active. Owner: the maintainer publishes each release; each known issue links its tracking issue.
@@ -8,13 +8,25 @@ Rewrite when: the next release replaces rc.2. When a known issue's tracking issu
 row here in the same PR.
 -->
 
-> **`v1.0.0-rc.2`** is the second public release candidate for SheepStation 1.0.
-> Look for `SheepStation-v1.0.0-rc.2-macos-arm64.zip` and its SHA-256 on
-> [GitHub Releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1).
-> If RC2 isn’t listed yet, the download is still pending. SheepStation contains no Apple ROMs or Mac OS media.
+[Download the published app](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1)
+and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
+The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
 
-A release candidate is meant to become 1.0 unless testing finds a problem worth fixing first, so
-please report what you find. Keep separate backups of any Mac disk you care about.
+Before replacing the app, shut down your guests, quit SheepStation and back up your Macs.
+Keep your existing library in place. If SheepStation reports that storage is busy at startup,
+wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
+
+## RC3 preview
+
+These changes are in the source tree after [RC2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2).
+They are absent from the RC2 download.
+
+- **Small windows.** Shrinking the SDL3 window keeps the entire desktop visible, including the menu bar and corners.
+- **Japanese filenames.** With MacJapanese selected on macOS, Shared Folders distinguish names such as ア and ヂ. Shortened names keep double-byte characters together.
+- **Exchange Disk.** Importing a file checks its data and resource forks and the Finder type and creator. If verification fails, the previous disk stays active.
+- **Guest Tools.** The release build checks the contents of every program and verifies that each setup choice opens the intended tool. Rebuilding after an icon edit refreshes the artwork.
+
+The [Guest Tools update fix](https://github.com/khawkins98/SheepStation/pull/145) is also being tested for RC3. It keeps an unchanged rebuild from offering an update from version 12 to version 12.
 
 ## What works
 
@@ -126,7 +138,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 `v1.0.0-rc.2` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
 downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
-Trash**. That is expected for an unsigned pre-release. To open it anyway:
+Trash**. That can happen with an ad hoc signature. To open it anyway:
 
 1. Click **Done** (not Move to Trash).
 2. Open **System Settings → Privacy & Security** and scroll down to the security section. You'll
@@ -184,7 +196,7 @@ Coverage boundaries that remain unverified or untested across setups:
   matching crash report (retrying reached Finder).
 - **Pasted Save filename ignored once:** Reported once (the file saved under a content-derived
   name); cause unresolved.
-- **Clean-Mac `v1.0.0-rc.1 → rc.2` upgrade & quarantined download path:** Formal clean-second-Mac
+- **Clean Mac upgrades and browser downloads.** Formal clean-second-Mac
   verification of the upgrade and browser-quarantined first-open rows (`U1`, `C1`, `C2`, `Q1`, `S1`,
   `G1` in [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md)) remains pending.
 - **Localized / non-universal Mac OS 9 installers:** Accepted for installation, but untested for the

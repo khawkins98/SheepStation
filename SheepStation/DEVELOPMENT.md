@@ -77,11 +77,24 @@ binary, SheepStation offers **Clear Quarantine** before launch.
 3.13:
 
 ```bash
-cd SheepStation && pnpm install && NS_RELEASE_TAG=v1.0.0-rc.2 pnpm build:release
+# Start at the clean, tagged repository root. Stop on any failure.
+(
+  set -eu
+  tag=$(git describe --tags --exact-match --match 'v[0-9]*' HEAD)
+  status=$(git status --porcelain)
+  test -z "$status"
+  cd SheepStation
+  pnpm install --frozen-lockfile
+  env -u NS_SOURCE_OFFER_URL NS_RELEASE_TAG="$tag" pnpm build:release
+)
 # -> src-tauri/target/release/bundle/release-app/SheepStation.app
 # To name another source location (for example a private mirror), add:
 #   NS_SOURCE_OFFER_URL=https://github.com/<owner>/<repo>
 ```
+
+Verify the public tag points at the reviewed commit using the
+[release checklist](../docs/dev/RELEASE-CLEAN-MAC-TEST.md#1-release-operator--prepare-the-candidate-and-record-its-identity).
+The preflight checks public availability. It cannot establish that the checkout matches the tag.
 
 A release build must name its tag (`NS_RELEASE_TAG` or `--release-tag`, the same string as
 the release zip). Its GPL source offer must resolve, and is checked before the engine build. The

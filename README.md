@@ -38,7 +38,7 @@ Anyway**.
 
 Follow the [setup guide](https://khawkins98.github.io/SheepStation/setup.html) to create your
 first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
-[RC2 release notes](docs/RELEASE-NOTES.md) for changes and known issues.
+[release notes](docs/RELEASE-NOTES.md) for changes and known issues.
 
 ## Features
 

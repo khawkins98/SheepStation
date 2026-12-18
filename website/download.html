@@ -87,7 +87,7 @@
 <p class="kicker">Release candidate · v1.0.0-rc.2</p>
 <h2>Get the app, or build it today.</h2>
 <p>Download <code>SheepStation-v1.0.0-rc.2-macos-arm64.zip</code> from <a href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2">GitHub Releases ↗</a>, unzip it, and move SheepStation to Applications. Developers can also build the full app and engine from source with no proprietary files needed for compilation or offline tests.</p>
-<p>SheepStation is a release candidate; keep separate backups of any disks you care about.</p>
+<p>Upgrading? Shut down your guests, quit SheepStation and back up your Macs before replacing the app. Keep your existing library in place.</p>
 <p>
 <a class="button" href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2">Download v1.0.0-rc.2 ↗</a> <a class="button" href="https://github.com/khawkins98/SheepStation#build">Build from source ↗</a>
 </p>
@@ -143,8 +143,11 @@
 <li><strong>Cursors, accessibility &amp; disk polish:</strong> adds 32×32 color cursors, improved Rage 128 3D rendering, JIS/ISO keyboard support, VoiceOver/<code>outSPOKEN 9.0</code> guidance, an in-app <strong>Third-Party Acknowledgements</strong> viewer under <strong>Help</strong>, automatic ATA disk driver updates for faster DMA on older images, and Finder double-click support for <code>.sheepstation</code> and <code>.sheepvm</code> files.</li>
 <li><strong>Quit protection &amp; reliability hardening:</strong> confirms <strong>Command-Q</strong> before quitting while Macs are running, keeps the Library responsive during long disk and snapshot tasks, preserves compatibility with older snapshots, and hardens shared-folder restores and outbound-only networking.</li>
 </ul>
+<h3>After RC2</h3>
+<p>The <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/RELEASE-NOTES.md#rc3-preview">RC3 preview</a> covers smaller windows, Japanese filenames, Exchange Disk imports and Guest Tools checks. The RC2 download predates these fixes.</p>
 <h3 id="limits">Known limits</h3>
 <ul class="requirements">
+<li><strong>Startup.</strong> If SheepStation reports that storage is busy, wait for disk activity to finish and try again. If the warning persists, create a bug report.</li>
 <li><strong>Pre-release stability.</strong> Installer edge cases and app compatibility issues remain possible; keep backups of disks you care about.</li>
 <li><strong>Virtual Memory.</strong> Works at 128–768 MB RAM; 64 MB Macs, 1024 MB Macs (matching retail 1 GB Macs), and non-9.2.2 ROMs keep Virtual Memory off.</li>
 <li><strong>UnClassic limits.</strong> Requires Mac OS 9.2.2, Coherent Memory, automatic <code>v02.28</code> ROM, and at least 128 MB RAM; one UnClassic Mac runs at a time, snapshots and Hibernate stay off while UnClassic is enabled, and right-click uses <strong>Control-click</strong>.</li>

@@ -9,7 +9,7 @@ but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-M
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
 
-See the [RC2 release notes](../docs/RELEASE-NOTES.md) for changes and known issues.
+See the [release notes](../docs/RELEASE-NOTES.md) for changes and known issues.
 The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.2.2 installer.
 For quick answers (also readable offline inside the app via **Help → SheepStation Help**), see the
 [FAQ](../docs/FAQ.md).
