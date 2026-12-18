@@ -7470,14 +7470,15 @@ struct XlWrapSlowColdEntry {
 static const int XL_WRAP_SLOW_COLD_MAX = 128;
 static XlWrapSlowColdEntry s_xl_wrap_slow_cold[XL_WRAP_SLOW_COLD_MAX];
 static int s_xl_wrap_slow_cold_count = 0;
+static size_t s_xl_wrap_slow_cold_est_bytes = 0;
 struct XlColdScope {
 	XlColdScope() {
 		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false;
-		s_xl_wrap_slow_cold_count = 0;
+		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
 	}
 	~XlColdScope() {
 		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false;
-		s_xl_wrap_slow_cold_count = 0;
+		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
 	}
 };
 static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false, uint32_t dirty_stores = 0, bool sl_ctr = false);
@@ -7485,9 +7486,25 @@ static inline size_t xl_cold_pending_bytes(void)
 {
 	return s_xl_cold_est_bytes;
 }
+static inline size_t xl_wrap_slow_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc)
+{
+	size_t exit_bytes = 320u;
+	if (cur_flushed && ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub &&
+	    !ns_icount_armed() && ns_fptb_tag_bridge == 0 && !jit_exit_census_armed()) {
+		const int64_t off = (int64_t)((const uint8_t *)s_xl_slow_exit_stub - (const uint8_t *)jit_code_ptr);
+		if (off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000)
+			exit_bytes = 20u;
+	}
+	return 8u +
+	       (arena_pin ? ((size_t)ARENA_PIN_COUNT * 4u + (s_arena_disp_opt_active ? 20u : 0u)) : 0u) +
+	       (size_t)dirty_stores * 4u +
+	       (sl_ctr ? 4u : 0u) +
+	       (vscr_sat_qc ? 20u : 0u) +
+	       exit_bytes;
+}
 static inline size_t xl_wrap_slow_cold_pending_bytes(void)
 {
-	return (size_t)s_xl_wrap_slow_cold_count * 128u;
+	return s_xl_wrap_slow_cold_est_bytes;
 }
 static void emit_xl_miss_tramp(void);
 static void emit_xl_slow_exit_stub(void);
@@ -8541,6 +8558,10 @@ static inline void emit_ea_wrap_guard_end(uint32_t *guard_br, int rt, int ea,
 				we.dirty_snap.capture(s_arena_pin_active);
 			else
 				we.dirty_snap.clear();
+			s_xl_wrap_slow_cold_est_bytes += xl_wrap_slow_cold_entry_max_bytes(
+				we.arena_pin_active, we.cur_flushed,
+				we.dirty_snap.n_stores, we.sl_ctr_reg_plus1 > 0,
+				we.vscr_sat_qc_armed);
 		} else {
 			uint32_t *wrap_ok = jit_code_ptr;
 			emit32(0x34000000u | RSHADOW_TMP); /* CBZ W11, done */
@@ -18533,6 +18554,7 @@ static void emit_xl_wrap_slow_cold_tails(void)
 	}
 	gs_r24_restore(r24_saved);
 	s_xl_wrap_slow_cold_count = 0;
+	s_xl_wrap_slow_cold_est_bytes = 0;
 }
 
 #if defined(SHEEPSHAVER)
@@ -34951,7 +34973,6 @@ bool ppc_jit_aarch64_compile_body(
 		emit_vfp_nj1_cold_tail();
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_xl_cold_tails();
-		emit_xl_wrap_slow_cold_tails();
 #endif
 		emit_vfp_cold_tails();
 		emit_vfp_spec_replay_tails();
@@ -34965,6 +34986,10 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		emit_arena_bcctr_cold_tails();
 		emit_entry_poll_cold_tail();
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		/* Emit last: CBNZ imm19 (+-1 MiB) cannot crowd any upstream TBZ imm14 (+-32 KiB) tails. */
+		emit_xl_wrap_slow_cold_tails();
+#endif
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
