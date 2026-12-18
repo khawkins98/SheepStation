@@ -67,7 +67,7 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 
 ## Performance
 
-Measured head-to-head on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads
+December 2026 results from multiple builds on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads
 (256 MB RAM, G4, Virtual Memory on) against QEMU 11.0.2 (`mac99`, G4; the same emulator engine used
 under UTM):
 
@@ -82,9 +82,13 @@ under UTM):
 | **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
 
 - **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `40.36B` retired ARM64 instructions in Wave 3) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
-- **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 averages `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU and `1.45×` Ptolemy 1.0b6), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
+- **G5-class 3D rendering:** The original two-run CINEBENCH 2003 single-CPU test averaged `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
 - **Faster real apps & low idle power:** Bit-exact Photoshop 7.0.1 Unsharp Mask (`2.12 s`, `10.89 s` cold launch, `-11.6%` in Wave 3) and iTunes 2.0.4 MP3 encoding (`3.14 s`, `32.91B` insns); quiescent Finder idle drops to `4.0–5.1%` host CPU with `-76.3%` interrupt wakeups (`1,588/s`) and `-97–98%` package-idle wakeups (`65–99/s`).
-- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.84×` to `3.24×` QEMU: Graphics `32,015` [`2.06×`], Processor `9,494` [`1.84×`], Disk `24,378` [`2.87×`], CD-ROM `63,882` [`3.24×`]) and every Speedometer 4.02 subtest: FPU (`6.42×`), Math (`3.86×`), Mix (`2.94×`, `910.9`), CPU (`234.5` vs. `195.5`, `1.20×`), 16-bit QuickDraw (`228.05` vs. `180.0`, `1.27×`), 8-bit QuickDraw (`100.58` vs. `86.1`, `1.17×`), and Disk (`4.89` vs. `4.81`, `1.02×`).
+- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.84×` to `3.24×` QEMU: Graphics `32,015` [`2.06×`], Processor `9,494` [`1.84×`], Disk `24,378` [`2.87×`], CD-ROM `63,882` [`3.24×`]) in the December comparison. Speedometer 4.02 results include FPU (`6.42×`), Math (`3.86×`), Mix (`2.94×`, `910.9`), CPU (`234.5` vs. `195.5`, `1.20×`), 16-bit QuickDraw (`228.05` vs. `180.0`, `1.27×`), standalone 8-bit QuickDraw (`100.58` vs. `86.1`, `1.17×`, compared with `93.67` vs. `94.53` in the full suite), and Disk (`4.89` vs. `4.81`, `1.02×`).
+
+**Ptolemy beta 6 vs. 1.0.** In six alternating boots on the same M5, median time to
+Finder fell from **28.31 to 26.09 seconds**. In Speedometer 4.02, 8-bit QuickDraw rose
+10.7% and FPU fell 5.1%. CINEBENCH was nearly unchanged at 357 vs. 358 CB-CPU. [See the paired results and earlier samples](docs/BENCHMARKS.md#ptolemy-beta-6-and-10-side-by-side).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 

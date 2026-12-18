@@ -53,7 +53,7 @@ on a best-effort basis
   Macs restore across compatible SheepStation updates automatically.
 - **Faster graphics & CPU (`#15 Phase 4`).** A direct 2D graphics path and faster JIT lowering
   double QEMU's MacBench 5.0 Graphics score (`32,015`, `2.06×`), lift Processor (`9,494`, `1.84×`),
-  hold `350 CB-CPU` in CINEBENCH 2003 (`6.25×` QEMU), and lead every Speedometer 4.02 subtest
+  score `350 CB-CPU` in the two-run CINEBENCH 2003 test (`6.25×` QEMU) and `23,001` in Speedometer Math
   alongside ~35× faster AltiVec vector math
   ([README Performance](../README.md#performance) and [BENCHMARKS.md](BENCHMARKS.md)).[^spread-boot][^spread-apps]
 - **Up to 1 GB Mac Memory & localized installers.** Choose **768 MB** (Virtual Memory on or off) or
@@ -239,6 +239,6 @@ bundled Mach-O with a newer `minos`
 | ATI 2D drawing at more resolutions and depths | `NS_ATI_2D_GENERAL=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_2D_GENERAL=0` |
 | Pre-formatted Fresh Install disk (creates a blank disk instead) | `NS_PREFORMAT_SYSTEM_DISK=0` | In the environment that **creates** the disk: the environment the app runs in, or `sheep media create --preformat-from`. It has no effect on `sheep boot`. |
 
-[^spread-boot]: Cold boot to Finder desktop on Apple M5: SheepStation `13.1 / 13.3 / 14.2 s` (3 interleaved runs; `13.9–14.2 s` on `0a5ac363`) vs. QEMU 11.0.2 `30.2–31.0 s` (mean `30.8 s`) and Ptolemy 1.0b6 `26.0–28.5 s` (7 runs, mean `27.5 s`, excluding 3 runs under heavy host load; [`BENCHMARKS.md`](BENCHMARKS.md#ptolemy-10-beta-6-on-the-same-mac-os-922-disk-2026-12-1011)).
+[^spread-boot]: Cold boot to Finder desktop on Apple M5: SheepStation `13.1 / 13.3 / 14.2 s` (3 interleaved runs; `13.9–14.2 s` on `0a5ac363`) vs. QEMU 11.0.2 `30.2–31.0 s` (median `30.8 s`) and Ptolemy 1.0b6 `26.0–28.5 s` (7 runs, mean `27.5 s`, excluding 3 runs under heavy host load; [`BENCHMARKS.md`](BENCHMARKS.md#ptolemy-10-beta-6-on-the-same-mac-os-922-disk-2026-12-1011)). The [Ptolemy 1.0 follow-up](BENCHMARKS.md#ptolemy-beta-6-and-10-side-by-side) measured quiet-host medians of 28.31 s for beta 6 and 26.09 s for 1.0 (three boots each).
 [^spread-apps]: Apple M5 run-to-run ranges: CINEBENCH 2003 1-CPU `347–353 CB-CPU` (2-run mean `350.0`, wall `78.83 s`, `a8a2f4ea`); MacBench 5.0 `#15 Phase 4` Graphics `32,015` / Processor `9,494` / Disk `24,378` / CD-ROM `63,882`; Photoshop 7.0.1 Unsharp Mask `2.12 s` wall (`1.72 s` CPU); iTunes 2.0.4 MP3 encode `3.07–3.20 s` wall (`1.33–1.41 s` CPU); AltiVec Fractal Carbon `1.0 s` (`13,499 MFlops`, paired load spread `6,302.8–7,535.4 MFlops`; [`BENCHMARKS.md`](BENCHMARKS.md)).
 [^spread-vm]: Guest Virtual Memory adds ~`11%` host CPU instructions ([ARCHITECTURE.md](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) / [BENCHMARKS.md](BENCHMARKS.md)), measured across controlled VM-on vs. VM-off arms on Mac OS 9.2.2 (`v02.28`).
