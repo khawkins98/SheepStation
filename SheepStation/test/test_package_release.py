@@ -1689,16 +1689,16 @@ class SourceOffer(unittest.TestCase):
         return status, seen
 
     def test_reachable_repository_and_tag_pass(self):
-        status, seen = self.statuses({"/sheepstation": 200, "/git/ref/tags/v0.1.0": 200})
+        status, seen = self.statuses({"/SheepStation": 200, "/git/ref/tags/v0.1.0": 200})
         pr.check_source_offer(pr.REPO_URL, "v0.1.0", status=status)
-        self.assertEqual(seen, ["https://api.github.com/repos/khawkins98/sheepstation",
-                                "https://api.github.com/repos/khawkins98/sheepstation/git/ref/tags/v0.1.0"])
+        self.assertEqual(seen, ["https://api.github.com/repos/khawkins98/SheepStation",
+                                "https://api.github.com/repos/khawkins98/SheepStation/git/ref/tags/v0.1.0"])
 
     def test_missing_repository_tag_or_network_refuses_with_the_override(self):
-        cases = (({"/sheepstation": 404}, "repository of https://github.com/khawkins98/sheepstation "
+        cases = (({"/SheepStation": 404}, "repository of https://github.com/khawkins98/SheepStation "
                   "is not publicly reachable (HTTP 404)"),
-                 ({"/sheepstation": 200, "/git/ref/tags/v0.1.0": 404}, "release tag v0.1.0 of"),
-                 ({"/sheepstation": "unreachable: no route"}, "(unreachable: no route)"))
+                 ({"/SheepStation": 200, "/git/ref/tags/v0.1.0": 404}, "release tag v0.1.0 of"),
+                 ({"/SheepStation": "unreachable: no route"}, "(unreachable: no route)"))
         for mapping, needle in cases:
             with self.subTest(mapping=mapping):
                 status, _ = self.statuses(mapping)

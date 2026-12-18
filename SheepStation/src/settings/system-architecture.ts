@@ -37,7 +37,7 @@ export const SYSTEM_ARCHITECTURE_CHOICES: readonly SystemArchitectureChoice[] = 
     title: "Coherent Memory",
     badge: "Default · recommended",
     option: "Coherent Memory (default)",
-    description: "The real Mac OS kernel, with one consistent memory map that Mac OS and the emulator always agree on. The supported way to run Mac OS 9.2.2, including Virtual Memory (128, 256 or 512 MB).",
+    description: "The real Mac OS kernel, with one consistent memory map that Mac OS and the emulator always agree on. The supported way to run Mac OS 9.2.2, including Virtual Memory (128, 256, 512 or 768 MB; and 64 or 1024 MB with Virtual Memory off).",
   },
   {
     value: "newclassic",

@@ -57,7 +57,7 @@ use boot_admission::LaunchQueueState;
 ///
 /// Limit: the public repository is created at the cutover (#3646). Until then this URL 404s,
 /// including for the maintainer.
-const PROJECT_REPO_URL: &str = "https://github.com/khawkins98/sheepstation";
+const PROJECT_REPO_URL: &str = "https://github.com/khawkins98/SheepStation";
 
 const NEWWORLD_PRODUCT_PROFILE: &str = "newworld-product";
 const NEWWORLD_NATIVE_PRODUCT_PROFILE: &str = "newworld-native-product";
@@ -6707,7 +6707,7 @@ fn validate_display_setting_combination(
     _current_dynamic_resize: Option<&str>,
 ) -> Result<(), String> {
     if key == "dynamic_resize" && value == "true" && r100_graphics {
-        return Err("Follow Window Size is unavailable with the experimental Radeon R100 adapter; select Rage 128 Pro or Default Display.".to_string());
+        return Err("Follow Window Size is unavailable with the experimental Radeon R100 adapter; select ATI Rage 128 Pro or Standard Display.".to_string());
     }
     Ok(())
 }

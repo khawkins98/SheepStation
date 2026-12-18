@@ -87,7 +87,7 @@ export function guestVmHelp(vm: VmProfile): string {
   const unavailable = guestVmRamUnavailableReason(vm);
   let note = "";
   if (vm.ram_mb === 64) {
-    note = "It is not available at 64 MB, so Mac OS starts without it. Choose 128, 256 or 512 MB to use it.";
+    note = "It is not available at 64 MB, so Mac OS starts without it. Choose 128, 256, 512 or 768 MB to use it.";
   } else if (architecture === "newclassic") {
     note = "New Classic does not support Mac OS virtual memory, so it stays off.";
   } else if (unavailable) {

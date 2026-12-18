@@ -558,7 +558,7 @@ LICENCE_INDEX = "README.txt"
 # three identical. WHY (plain): a source offer must name a repository every recipient can open;
 # the private development repository (`khawkins98/NewSheep`) is not one. Limit: the public
 # repository is created at the cutover (#3646); until then this URL 404s.
-REPO_URL = "https://github.com/khawkins98/sheepstation"
+REPO_URL = "https://github.com/khawkins98/SheepStation"
 # Release packaging refuses to ship a GPL source offer nobody can follow (#3646 red-team).
 # WHY (technical): REPO_URL 404s until the cutover, so a pre-cutover release would carry a dead
 # offer. Before staging, `check_source_offer` asks the GitHub API, ANONYMOUSLY (a recipient has no
