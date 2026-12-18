@@ -64,6 +64,27 @@ describe("owned Console Desktop observation", () => {
     expect(f.saved).toHaveBeenCalledWith("/artifacts/console-pacing-desktop-ui.json", expect.any(String));
   });
 
+  it.each([6, 9])("keeps the input limit separate from confirmations with %i windows", async (count) => {
+    const f = fixture(100);
+    f.desktop.frontWindowIndex = 0;
+    f.desktop.windows = Array.from({ length: count }, (_, index) => ({
+      index, title: "Folder", visible: true, contentBounds: { left: 0, top: 20, right: 100, bottom: 100 },
+    }));
+    f.sendSdl3KeyChord.mockImplementation(async () => {
+      f.desktop.windows.pop();
+    });
+    const run = f.run("vm-1", "/owned", "/artifacts");
+    if (count === 6) {
+      await run;
+      expect(f.request).toHaveBeenCalledTimes(9);
+      expect(f.captureSdl3FramePixels).toHaveBeenCalledOnce();
+    } else {
+      await expect(run).rejects.toThrow("three qualified");
+      expect(f.captureSdl3FramePixels).not.toHaveBeenCalled();
+    }
+    expect(f.sendSdl3KeyChord).toHaveBeenCalledTimes(Math.min(count, 8));
+  });
+
   it("missing nonce authority produces no input or convergence", async () => {
     const f = fixture();
     f.request.mockImplementationOnce(async (_dir, timeout) => {

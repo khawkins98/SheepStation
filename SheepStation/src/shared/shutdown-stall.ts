@@ -9,10 +9,10 @@
  * Plain: the user used to see a 4-5 s toast and then a Mac that silently did not shut down.
  *
  * Rules this module keeps, so a later edit does not widen them:
- * - Nothing shows before the supervisor's threshold (`stallAfterMs`, 60 s): a healthy Shut Down
- *   takes seconds and must never see this.
+ * - Before the normal 60 s bound, only a confirmed wait with repeated Time Synchronizer
+ *   samples may offer Open Mac. Never offer early Force Stop.
  * - The Software Update words appear only for the supervisor's `software-update` cause (Engine
- *   sampled after the request, panel app not seen); every other stall gets the generic copy.
+ *   sampled after the request, panel app not seen); a clock hint makes no attribution.
  *   That cause is an observation, not proof the Engine is why.
  * - It offers Force Stop through the existing confirmation (`data-action="force-stop"`). It
  *   never stops the Mac itself.
@@ -25,10 +25,11 @@ export interface ShutdownWatchView {
   requestedAtMs: number;
   stallAfterMs: number;
   dialogCleared: boolean;
+  checkNetworkTime?: boolean;
   cause: "software-update" | "unknown" | string;
 }
 
-export type ShutdownStallKind = "none" | "software-update" | "generic";
+export type ShutdownStallKind = "none" | "software-update" | "generic" | "check-clock" | "clock-stall";
 
 export interface ShutdownStallView {
   kind: ShutdownStallKind;
@@ -59,7 +60,19 @@ export function shutdownStallView(
   nowMs: number,
 ): ShutdownStallView {
   if (!watch || !(watch.stallAfterMs > 0)) return NONE;
-  if (nowMs - watch.requestedAtMs < watch.stallAfterMs) return NONE;
+  const stalled = nowMs - watch.requestedAtMs >= watch.stallAfterMs;
+  // A confirmed wait can help the user before the Force Stop threshold.
+  // Never send a guest click or infer that a notification is on screen.
+  if (watch.dialogCleared && watch.checkNetworkTime && watch.cause === "unknown") {
+    return {
+      kind: stalled ? "clock-stall" : "check-clock",
+      heading: `${name} is waiting to shut down`,
+      copy: "If you see a yellow Network Time Error, click its close box and let the Mac finish shutting down. " +
+        "Next time, choose a city in Control Panels > Date & Time.",
+      forceStopNote: stalled ? FORCE_STOP_NOTE : "",
+    };
+  }
+  if (!stalled) return NONE;
   const heading = `${name} is still running`;
   if (watch.cause === "software-update") {
     return { kind: "software-update", heading, copy: SOFTWARE_UPDATE_COPY, forceStopNote: FORCE_STOP_NOTE };
@@ -79,7 +92,9 @@ export function renderShutdownStallNotice(
   if (view.kind === "none") return "";
   const body = `<span><strong>${escapeHtml(view.heading)}.</strong> ${escapeHtml(view.copy)}
       <span class="shutdown-stall-notice__note">${escapeHtml(view.forceStopNote)}</span></span>`;
-  const button = `<button class="btn btn-secondary btn-sm" data-action="force-stop" data-id="${escapeAttr(vmId)}">Force Stop…</button>`;
+  const open = placement === "library" && (view.kind === "check-clock" || view.kind === "clock-stall")
+    ? `<button class="btn btn-primary btn-sm" data-action="show-vm" data-id="${escapeAttr(vmId)}">Open Mac</button>` : "";
+  const button = open + (view.forceStopNote ? `<button class="btn btn-secondary btn-sm" data-action="force-stop" data-id="${escapeAttr(vmId)}">Force Stop…</button>` : "");
   const cls = placement === "library"
     ? "error-banner engine-warning shutdown-stall-notice"
     : "console-initialize-notice shutdown-stall-notice";

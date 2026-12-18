@@ -1922,7 +1922,9 @@ static void power_receipt_heartbeat(void)
 	if (s_power_request_t < 0.0 || s_power_receipts_after >= 4)
 		return;
 	if (s_shutdown_phase != 1 && s_shutdown_phase != 2) {
-		s_power_request_t = -1.0;	// dialog reached (or machine reset): nothing to explain
+		// End only the waiting schedule. Confirmed and exit receipts
+		// still measure elapsed time from this same request.
+		s_power_receipts_after = 4;
 		return;
 	}
 	const double due = 20.0 * (s_power_receipts_after + 1);

@@ -581,7 +581,10 @@ async function establishPacingDesktop(vmId: string, dumpDir: string, artifacts: 
   // input or convergence after this shared observation deadline.
   const deadline = Date.now() + 8 * (3_000 + 700);
   try {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    // Six restored windows otherwise leave just two of eight observations
+    // for the three required confirmations. Bound input separately from reads.
+    let closes = 0;
+    while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       const snapshot = await requestGuestUiSnapshot(dumpDir, remaining, true);
@@ -622,6 +625,8 @@ async function establishPacingDesktop(vmId: string, dumpDir: string, artifacts: 
         if (!windows.some((window) => window.index === snapshot.frontWindowIndex && window.title)) {
           throw new Error("Pacing Desktop has no positively identified front Finder window to close");
         }
+        if (closes >= 8) break;
+        closes += 1;
         await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0d]);
       }
       await browser.pause(700);

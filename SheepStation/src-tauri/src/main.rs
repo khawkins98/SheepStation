@@ -9338,10 +9338,7 @@ async fn get_vm_window_frame(
 ) -> Result<rpc_client::WindowFrame, String> {
     let _ = &state;
     run_blocking_state(app, "Get window frame RPC", move |s| {
-        match with_borrowed_rpc(s, &id, |client| client.get_window_frame())? {
-            Some(frame) => Ok(frame),
-            None => Err("That Mac is not running".to_string()),
-        }
+        resize_with_admission(s, &id, wait_for_display_rpc, |client| client.get_window_frame())
     })
     .await
 }
@@ -9707,11 +9704,45 @@ fn rpc_display_resize_for_state(
     {
         return Err("Invalid display resize request".into());
     }
-    match with_borrowed_rpc(state, id, |client| {
-        client.display_resize(action, ticket, width, height)
-    })? {
-        Some(res) => Ok(res),
-        None => Err("That Mac is not running".to_string()),
+    // A status poll can collide with a thumbnail or frame read while the
+    // guest is building the catalogue. Losing that poll abandons Browse.
+    // Wait only before dispatch, on the blocking worker, outside running.
+    // A lost reply (especially Confirm) must never replay a command.
+    resize_with_admission(state, id, wait_for_display_rpc,
+        |client| client.display_resize(action, ticket, width, height))
+}
+
+fn wait_for_display_rpc() {
+    std::thread::sleep(std::time::Duration::from_millis(25));
+}
+
+fn resize_with_admission<T>(
+    state: &AppState,
+    id: &str,
+    mut wait: impl FnMut(),
+    mut dispatch: impl FnMut(&mut rpc_client::RpcClient) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut owner = None;
+    let mut remaining = 12;
+    loop {
+        let mut occupied = false;
+        let result = with_checked_rpc(state, id, |vm| {
+            let epoch = vm.run_id.load(Ordering::Acquire);
+            let (identity, run) = owner.get_or_insert_with(|| (vm.run_id.clone(), epoch));
+            if !Arc::ptr_eq(identity, &vm.run_id) || *run != epoch {
+                return Err("The Mac restarted during the resolution request.".into());
+            }
+            if vm.rpc_borrowed && remaining > 0 {
+                occupied = true;
+                return Err("Waiting for the display connection.".into());
+            }
+            Ok(())
+        }, &mut dispatch);
+        if !occupied {
+            return result?.ok_or_else(|| "That Mac is not running".to_string());
+        }
+        remaining -= 1;
+        wait();
     }
 }
 
@@ -21834,12 +21865,49 @@ mod tests {
             assert!(server.join().unwrap(), "state.running must not be locked during UDS I/O");
             assert_eq!(result, "blocks=42");
 
-            // Also verify Inspector RPC helpers (registers + memory read) release state.running across UDS I/O.
-            let listener_regs = UnixListener::bind(&socket_path).ok();
-            drop(listener_regs);
+            // Simulate the single connection being checked out while Browse
+            // polls. Release it during the wait, as the real borrow guard does.
+            let occupy = || {
+                let mut running = state.running.lock().unwrap();
+                let vm = running.get_mut(vm_id).unwrap();
+                vm.rpc_borrowed = true;
+                vm.rpc.take().unwrap()
+            };
+            let mut held = Some(occupy());
+            let mut dispatches = 0;
+            let response = resize_with_admission(&state, vm_id, || {
+                let mut running = state.running.try_lock().unwrap();
+                let vm = running.get_mut(vm_id).unwrap();
+                vm.rpc = Some(held.take().unwrap());
+                vm.rpc_borrowed = false;
+            }, |_| { dispatches += 1; Ok("ready".to_string()) });
+            assert_eq!(response.unwrap(), "ready");
+            assert_eq!(dispatches, 1);
+
+            let held = occupy();
+            let mut waits = 0;
+            let busy = resize_with_admission::<()>(&state, vm_id, || waits += 1, |_| panic!("still borrowed"));
+            assert!(busy.unwrap_err().contains("busy"));
+            assert_eq!(waits, 12);
+            let stale = resize_with_admission::<()>(&state, vm_id, || {
+                state.running.lock().unwrap()[vm_id].run_id.fetch_add(1, Ordering::Release);
+            }, |_| panic!("new guest"));
+            assert!(stale.unwrap_err().contains("restarted"));
+            {
+                let mut running = state.running.lock().unwrap();
+                let vm = running.get_mut(vm_id).unwrap();
+                vm.rpc_borrowed = false;
+                vm.rpc = Some(held);
+            }
+            let lost = resize_with_admission::<()>(&state, vm_id, || panic!("already sent"), |_| {
+                dispatches += 1;
+                Err("lost confirmation reply".into())
+            });
+            assert_eq!(lost.unwrap_err(), "lost confirmation reply");
+            assert_eq!(dispatches, 2);
             let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
             assert!(!rv.rpc_borrowed);
-            assert!(rv.rpc.is_some());
+            assert!(rv.rpc.is_none());
             let _ = rv.child.wait();
         });
     }

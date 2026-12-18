@@ -495,7 +495,12 @@ no Apple ROM bytes are included in the app or repository.
   and Quit** or **Go Back** so active sessions are not lost by accident. Starting a Mac opens its
   display in `SheepStation Machine.app` (showing a booted-OS Dock badge); **Bring Display to
   Front** in the Library or **View → Show Emulator Window** / **Hide Emulator Window** in
-  SheepStation's menu bar raises or hides the guest display without stopping Mac OS.
+  SheepStation's menu bar raises or hides the guest display without stopping Mac OS. If a confirmed
+  shutdown lingers and SheepStation sees Time Synchronizer running repeatedly, it may suggest
+  checking for a yellow **Network Time Error**. Choose **Open Mac** (in **Actions**) and close
+  the warning if present, then let shutdown finish. If the warning mentioned an invalid time zone,
+  select your city in **Control Panels → Date & Time** on the next boot; SheepStation leaves
+  guest dialogs and time settings under your control.
 - **Snapshots, Suspend & Close, and Finder Hibernate:** On supported Mac OS 9.2.2 Macs (**Coherent
   Memory**, UnClassic off), choose **Machine → Save Snapshot** (or use the **Snapshots** card in
   the Library detail pane) to save immutable whole-machine snapshots, **Machine → Suspend & Close**

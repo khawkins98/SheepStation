@@ -213,6 +213,41 @@ int main(){
 
 
 class PowerRequestRetry(unittest.TestCase):
+    def test_post_confirmation_receipts_keep_request_epoch(self):
+        source = (ROOT / "src/emul_op.cpp").read_text()
+        fixture = r"""
+#include <cassert>
+#include <cstdio>
+static double now, s_power_request_t=-1, s_power_confirm_t=-1;
+static int s_power_receipts_after, s_power_confirm_receipts, s_shutdown_phase, count;
+static bool s_quiet_shutdown_muted, s_power_request_seen=true;
+static double power_receipt_now(){return now;}
+static void quiet_shutdown_cleanup(){}
+static void power_receipt_exit_dump(){}
+static void NSExitDumpRegisterNamed(const char *,void (*)()){}
+static bool power_receipt(const char *){++count;return false;}
+"""
+        for fn in ("power_receipt_begin", "power_receipt_confirmed", "power_receipt_heartbeat"):
+            fixture += function(source, "static void " + fn + "(void)") + "\n"
+        fixture += r"""
+int main(){
+ now=100; power_receipt_begin();
+ s_shutdown_phase=3; now=102; power_receipt_heartbeat();
+ s_shutdown_phase=5; now=103; power_receipt_confirmed();
+ s_shutdown_phase=6;
+ for(double t=104;t<=153;t++){now=t;power_receipt_heartbeat();}
+ assert(count==3 && s_power_request_t==100);
+ now=160; power_receipt_begin();
+ s_shutdown_phase=2; now=180; power_receipt_heartbeat();
+ assert(count==5 && s_power_request_t==160);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "clock"
+            subprocess.run(["c++", "-std=c++17", "-x", "c++", "-", "-o", str(binary)],
+                           input=fixture, text=True, check=True)
+            subprocess.run([str(binary)], cwd=tmp, check=True, capture_output=True)
+
     def test_actual_handlers_and_full_fsm(self):
         compiler = shutil.which("c++")
         self.assertIsNotNone(compiler)
