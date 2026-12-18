@@ -77,10 +77,10 @@ binary, SheepStation offers **Clear Quarantine** before launch.
 3.13 ([#2529](https://github.com/khawkins98/NewSheep/issues/2529)):
 
 ```bash
-cd SheepStation && pnpm install && NS_RELEASE_TAG=v0.1.0-alpha.N pnpm build:release
+cd SheepStation && pnpm install && NS_RELEASE_TAG=v1.0.0-rc.2 pnpm build:release
 # -> src-tauri/target/release/bundle/release-app/SheepStation.app
-# To name another source location (for example the private archive), add:
-#   NS_SOURCE_OFFER_URL=https://github.com/khawkins98/NewSheep
+# To name another source location (for example a private mirror), add:
+#   NS_SOURCE_OFFER_URL=https://github.com/<owner>/<repo>
 ```
 
 A release build must name its tag (`NS_RELEASE_TAG` or `--release-tag`, the same string as
@@ -168,8 +168,9 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `Licenses/<formula>-<version>/`, [`../COPYING`](../COPYING) and [`../COPYRIGHT`](../COPYRIGHT)
   into `Licenses/NewSheep/`, and writes `Licenses/README.txt` (package, Homebrew SBOM licence,
   upstream source URL). The closure comes from the bundled binaries and fails on any missing keg or
-  licence file; there is no in-app acknowledgements view yet (**Show Package Contents → Contents →
-  Resources → Licenses**). SheepStation and SheepShaver are GPL-2.0-or-later; bundled Homebrew
+  licence file; users can read the bundled notices offline inside the app via **Help → Third-Party
+  Acknowledgements…** (or inspect **Show Package Contents → Contents → Resources → Licenses**).
+  SheepStation and SheepShaver are GPL-2.0-or-later; bundled Homebrew
   packages are unmodified upstream builds whose matching source lives at each upstream URL (with
   SheepStation's source in this repo). Release builds ship `--without-vnc` (`#3813`, `#3815`),
   dropping `libvncserver` and `openssl@4` (`Apache-2.0`) from the engine closure (`#3740`), and
@@ -329,11 +330,11 @@ SheepStation/
 │   ├── tauri.conf.json
 │   └── build.rs
 ├── src/                # Web frontend (TypeScript + CSS)
-│   ├── main.ts         # Library + wizard + Console window, and the shared render/action loop
+│   ├── main.ts         # Library + wizard + Mac Settings windows, and the shared render/action loop
 │   ├── inspector/
 │   │   └── window.ts   # The Inspector window (own Tauri window, own module state)
 │   ├── settings/
-│   │   ├── sections.ts       # The eight Console settings sections (pure; takes a context object)
+│   │   ├── sections.ts       # The Mac Settings sections (pure; takes a context object)
 │   │   ├── prefs-cache.ts    # The loaded VM's prefs, and read access to them
 │   │   ├── pref-policy.ts    # What an ABSENT pref means (pure; the answer differs per key)
 │   │   └── pref-policy.test.ts  # vitest — the behavioural half of that gate
@@ -556,10 +557,8 @@ clone).
 
 **SheepSSL in app-launched e2e lanes.** App launches drop `NS_SHEEPSSL`, so app-launched e2e lanes
 pin the per-Mac SheepSSL setting with
-`silicon-sheep --acceptance set-sheepssl --library L --id ID --choice off`, or with
-`"sheepssl": "off"` in a create request
-([#3725](https://github.com/khawkins98/NewSheep/issues/3725),
-[#3757](https://github.com/khawkins98/NewSheep/issues/3757)).
+`SheepStation --acceptance set-sheepssl --library L --id ID --choice off`, or with
+`"sheepssl": "off"` in a create request.
 
 ### Look at it
 

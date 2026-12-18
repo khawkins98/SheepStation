@@ -27,17 +27,24 @@ startup ROM.
 
 ## Features
 
-- **Guided setup.** Point the New Mac assistant at your 9.2.2 installer and pick a disk size; no
-  separate ROM hunt.
-- **Native macOS windows.** Each Mac runs in its own window with Command-Tab, drag-and-drop
-  media, shared clipboard and screenshots.
-- **Behaves like a real Mac.** Virtual Memory from the Memory control panel, in-place Restart, and
-  PRAM settings that persist.
+- **Guided setup.** Point the New Mac assistant at your 9.2.2 installer (including localized
+  discs) and pick a 2–32 GiB disk size; no separate ROM hunt.
+- **Native macOS windows & Seamless Mode.** Each Mac runs in its own window with Command-Tab,
+  drag-and-drop for files/folders/discs, shared clipboard, screenshots, and opt-in **Seamless
+  Mode** to float Mac OS 9 windows over macOS.
+- **Behaves like a real Mac.** Up to 1 GB RAM (Virtual Memory at 128–768 MB from the Memory control
+  panel), in-place Restart, persistent PRAM, whole-machine Snapshots, **Suspend & Close**, and
+  **Finder Hibernate**.
 - **PowerPC-to-ARM64 JIT.** AltiVec vector code compiles to ARM NEON where it can.
-- **Graphics and sound.** ATI Rage 128 Pro graphics that follow the window size (3D is
-  experimental and varies by title), and Mac sound through your Mac, startup chime included.
-- **Files and the web.** A Work Disk that keeps resource forks, a Software Library, and
-  experimental HTTPS browsing in Netscape and IE through SheepSSL.
+- **Graphics, sound, mic & camera.** ATI Rage 128 Pro graphics that follow the window size (3D is
+  experimental and varies by title), KeyLargo Screamer sound with startup chime, and opt-in macOS
+  microphone and QuickTime webcam bridges.
+- **Files, printing & Guest Tools 12.** A Work Disk that keeps resource forks, live multi-root
+  Shared Folders, one-click PDF & macOS CUPS printing, the curated Software Library, and **Guest
+  Tools 12** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).
+- **Classic web & UnClassic.** Experimental HTTPS browsing with simplified HTML 4 pages through
+  SheepSSL, plus opt-in **UnClassic** to run modern Debian 13 ARM64 Linux apps (Firefox, Geany,
+  GIMP, Flathub) inside Mac OS 9 windows.
 
 [See all features →](https://khawkins98.github.io/SheepStation/product.html)
 
@@ -60,7 +67,7 @@ under UTM):
 - **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `40.36B` retired ARM64 instructions in Wave 3) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
 - **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 averages `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU and `1.45×` Ptolemy 1.0b6), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
 - **Faster real apps & low idle power:** Bit-exact Photoshop 7.0.1 Unsharp Mask (`2.12 s`, `10.89 s` cold launch, `-11.6%` in Wave 3) and iTunes 2.0.4 MP3 encoding (`3.14 s`, `32.91B` insns); quiescent Finder idle drops to `4.0–5.1%` host CPU with `-76.3%` interrupt wakeups (`1,588/s`) and `-97–98%` package-idle wakeups (`65–99/s`).
-- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.71×` to `3.44×` QEMU: Disk `24,756` [`2.78×`], Graphics `28,499` [`1.83×`], CD-ROM `68,753` [`3.44×`], Processor `9,162` [`1.71×`]) plus Speedometer 4.02 FPU (`6.28×`), Math (`4.18×`), Mix (`2.71×`, `814.4`), CPU (`234.0` vs. `202.0`, `1.16×` QEMU in Wave 5), and 16-bit QuickDraw (`178.2` vs. `176.3`), with 8-bit QuickDraw within `0.5 ms` of QEMU (`92.6` vs. `93.3`, `0.99×`).
+- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.84×` to `3.24×` QEMU: Graphics `32,015` [`2.06×`], Processor `9,494` [`1.84×`], Disk `24,378` [`2.87×`], CD-ROM `63,882` [`3.24×`]) and every Speedometer 4.02 subtest: FPU (`6.42×`), Math (`3.86×`), Mix (`2.94×`, `910.9`), CPU (`234.5` vs. `195.5`, `1.20×`), 16-bit QuickDraw (`228.05` vs. `180.0`, `1.27×`), 8-bit QuickDraw (`100.58` vs. `86.1`, `1.17×`), and Disk (`4.89` vs. `4.81`, `1.02×`).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
@@ -82,9 +89,10 @@ Linux and Raspberry Pi, see [`rcarmo/macemu-jit`](https://github.com/rcarmo/mace
 
 ## Install
 
-Download **`v1.0.0-rc.1`**, the first public release candidate, from
+Download **`v1.0.0-rc.2`** from
 [GitHub Releases](https://github.com/khawkins98/sheepstation/releases) and follow the
-[setup guide](https://khawkins98.github.io/SheepStation/setup.html). What's in it and what to
+[setup guide](https://khawkins98.github.io/SheepStation/setup.html) or
+[app user guide](SheepStation/README.md). What's in it and what to
 watch for: [release notes](docs/RELEASE-NOTES.md). You can also [build from source](#build).
 
 <a id="requirements"></a>
@@ -150,7 +158,8 @@ SheepStation is free software under the **GNU General Public License, version 2 
 ([`COPYING`](COPYING)): you are free to use, study, modify, fork and redistribute it under those
 terms. Bundled third-party components and their licenses are summarised in the
 [bundled component licence closure](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740),
-and release apps carry the full list. The SheepSSL HTTPS bridge statically links GnuTLS and
+and release apps carry the full list (also readable offline inside the app via **Help →
+Third-Party Acknowledgements…**). The SheepSSL HTTPS bridge statically links GnuTLS and
 libtasn1 (LGPL-2.1-or-later) and GMP and Nettle (GPL-2.0-or-later), so the engine stays
 GPL-2.0-or-later with no OpenSSL
 ([SheepSSL README](SheepShaver/src/sheepssl/README.md)).

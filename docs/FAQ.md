@@ -33,14 +33,29 @@ ROM file: SheepStation reads the ROM from the installer and checks it before cre
   "DVD/CD master") and choose the resulting `.cdr` file.
 - **If you download a copy**, software-preservation archives often list it as "Mac OS 9.2.2
   Universal" (extract `.zip`/`.7z` archives first). The universal 9.2.2 image is the gold standard
-  and our automated test target; other admitted Mac OS 9.2 ROM variants (such as the MacOS9Lives
-  "Unsupported G4s" `10.2.1` disc, which installs via Drive Setup + Apple Software Restore, and
-  `v02.27` 9.2.2 discs via CLI or manual ROM selection) also work well, while unrecognized or
-  corrupted builds are refused.
+  and our automated test target; localized Mac OS 9.2.2 discs (including Japanese Shift-JIS and
+  Traditional Chinese Big5 volumes) and other admitted Mac OS 9.2 ROM variants (such as the
+  MacOS9Lives "Unsupported G4s" `10.2.1` disc, which installs via Drive Setup + Apple Software
+  Restore, and `v02.27` 9.2.2 discs via CLI or manual ROM selection) also work well, while
+  unrecognized or corrupted builds are refused.
 
 You are responsible for having the right to use the software you supply. The
 [installer guide](https://github.com/khawkins98/sheepstation/blob/main/docs/INSTALLER-MEDIA.md)
 names the exact accepted image and how to check one.
+
+### macOS says SheepStation can't be opened on first launch — what do I do?
+
+Pre-release builds are ad-hoc signed and not yet notarized by Apple, so macOS Gatekeeper may block
+the first launch.
+
+- Click **Done** (or **Cancel**) on the macOS warning dialog.
+- Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway**
+  next to SheepStation.
+- Confirm when prompted. You only need to do this once per downloaded release.
+
+When upgrading from an earlier release, keep your existing Macs in place: replace `SheepStation.app`
+in Applications, launch it, and if a Mac shows a **Guest Tools** update notice in **Mac Settings**,
+re-run **Setup Guest Tools** to pick up the newest utilities.
 
 ### How do I boot an installer ISO and install onto a new disk?
 
@@ -52,10 +67,10 @@ room for it. Your installer file is never changed or copied onto that disk.
 - In SheepStation, choose **Eject Installer CD…** (or **Actions → Finish Installation…**), then
   **Eject CD & Start Mac**. The installed system starts automatically. SheepStation shows **Installation complete** once Mac OS 9.2.2 reaches
   the Finder from its own disk.
-- If the installed system does not start, choose **Boot Installer Again** to repair it. If you
-  moved the installer file, choose **Mac Settings → Storage & Recovery → Choose Another
-  Installer…** (or **Choose Installer for Next Start…** if none is selected). Your system disk is
-  kept.
+- If the installed system does not start, choose **Machine → Boot Installer Again** in
+  SheepStation's menu bar, or open **Mac Settings → Storage & Recovery → Use Installer Next Time…**
+  (and **Choose Another Installer…** or **Choose Installer for Next Start…** if you moved the
+  installer file). Your system disk is kept.
 
 The full walkthrough is in the
 [app guide](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#install-mac-os-922-on-a-new-disk).
@@ -76,7 +91,7 @@ install. A completely blank system disk gets no prompt at all; see
 Usually you don't need to: SheepStation prepares the new disk from your 9.2.2 installer and
 **Review Your Mac** says it is **ready to install**. If it could not (for example, with an
 installer other than the universal 9.2.2 one), it creates a blank disk, marks it
-**(unformatted)** on **Review Your Mac**, and shows this guidance in the Console.
+**(unformatted)** on **Review Your Mac**, and shows this guidance in the running Mac window.
 
 Mac OS does **not** offer to initialize a blank system disk; it starts the installer with only the
 CD on the desktop. Initialize the disk yourself first:
@@ -95,7 +110,7 @@ grows only as Mac OS writes to it, but SheepStation checks that your Mac has roo
 size so it cannot run out mid-install.
 
 32 GiB is the largest size **tested**, not a Mac OS or emulator limit: each size was installed and
-started up to the Finder in testing ([#2646](https://github.com/khawkins98/NewSheep/issues/2646)).
+started up to the Finder in testing.
 The emulated drive can address up to 128 GiB, and HFS+ goes far beyond that. The old rule that
 Mac OS 9 must start from the first 8 GB of a disk came from the firmware of some early New World
 Macs; SheepStation does not use that firmware, and 16 and 32 GiB disks started up normally.
@@ -104,11 +119,13 @@ An existing Mac's system disk cannot be resized. For more room, add a **Work Dis
 Settings → Drive 2 · Work Disk**) of up to 8,000 MB. After an unclean shutdown, Mac OS checks its
 disk at the next startup, which takes a little longer.
 
-### What does “Import SheepShaver” import? How do I bring a disk image?
+### What does “Import SheepShaver” import? How do I bring a disk image or Mac bundle?
 
-**File → Import SheepShaver Settings…** imports a SheepShaver preferences file, not a `.dsk` or
-ISO. To bring an installed system disk, choose **New Mac… → Use an existing Mac OS system disk**;
-for an installer ISO, choose **New Mac… → Install Mac OS onto a new Mac**.
+**File → Import SheepShaver Settings…** (or **File → Import Mac…** in the running Mac window)
+imports a SheepShaver preferences file, not a `.dsk` or ISO. To bring an installed system disk,
+choose **New Mac… → Use an existing Mac OS system disk**; for an installer ISO, choose **New Mac… →
+Install Mac OS onto a new Mac**. If you have a `.sheepvm` bundle or `.sheepstation` file, you can
+also double-click it in Finder (or drop it onto SheepStation) to open or import it directly.
 
 - Mac OS 9.2.2 **Fresh Install** keeps the installer ISO read-only and creates a new system disk
   that belongs to the new Mac.
@@ -123,8 +140,7 @@ for an installer ISO, choose **New Mac… → Install Mac OS onto a new Mac**.
 
 ### Why is my Mac's disk called "My Mac.dsk" and its volume "My Mac"?
 
-A **Fresh Install** names its system disk after the Mac
-([#2653](https://github.com/khawkins98/NewSheep/issues/2653)): the file inside the `.sheepvm`
+A **Fresh Install** names its system disk after the Mac: the file inside the `.sheepvm`
 bundle (for example `My Mac.dsk`) and, when SheepStation pre-formats the disk, the volume on the
 desktop.
 
@@ -141,8 +157,7 @@ desktop.
 
 ### Can I attach a floppy disk, Zip disk, or USB storage?
 
-Not as floppy, Zip or USB hardware; those are planned in
-[#456](https://github.com/khawkins98/NewSheep/issues/456). You can import a writable ATA/APM HFS
+Not as floppy, Zip or USB hardware yet. You can import a writable ATA/APM HFS
 image into an installed New World Mac: SheepStation verifies it and copies it into the Mac's
 bundle, leaving your original untouched, and Mac OS sees the copy as a removable ATA disk. Shut
 down before importing, reconnecting or disconnecting it. A removable disk and a CD cannot be
@@ -167,18 +182,27 @@ controller.
 
 ### A Mac says it's running, but I can't find or bring back its window.
 
-Click **Open Mac** (or use the Mac's **Actions** menu). If the window still doesn't appear, it
-may be on another macOS Space: check Mission Control, or Cmd-Tab to it.
+Click **Bring Display to Front** in the Library (or **Open Mac** in the Mac's **Actions** menu /
+**File → Open Mac**). If the window still doesn't appear, it may be on another macOS Space: check
+Mission Control, or Cmd-Tab to `SheepStation Machine.app`.
 
 ### How do I stop a Mac that's stuck or unresponsive?
 
-Choose **Force Stop** in the Mac's **Actions** menu. It ends the emulator after a short cleanup
-period, so unsaved changes in Mac OS are lost.
+Choose **Force Stop…** in the Mac's **Actions** menu (or **Machine → Force Stop…**). It ends the
+emulator after a short cleanup period, so unsaved changes in Mac OS are lost.
+
+### What happens when I close the Library window or press Cmd+Q?
+
+- **Closing the Library window** keeps SheepStation and any running Macs alive in the Dock. Click
+  the Dock icon or choose **Window → Mac List** to reopen the Library.
+- **Quitting SheepStation (`Cmd+Q` or SheepStation → Quit SheepStation)** checks whether any Macs
+  are still running. If one or more Macs are active, SheepStation asks whether to go back or force
+  them to stop and quit so you do not lose unsaved work by accident.
 
 ### What happens when I choose Restart?
 
-On supported Mac OS 9.2.2 Macs (New World, Coherent Memory), **Special → Restart** (or **Power… →
-Restart** in the Console, or **Machine → Restart**) restarts the Mac inside
+On supported Mac OS 9.2.2 Macs (New World, Coherent Memory), **Special → Restart** (or **Power →
+Restart** in the running Mac toolbar, or **Machine → Restart…**) restarts the Mac inside
 the same running emulator process. The window stays open while memory, disks and hardware reset
 and Mac OS starts again, keeping PRAM settings when **Remember PRAM settings** is on. **Old World** Macs and **New
 Classic** shut down cleanly instead, so you can start them again.
@@ -189,10 +213,60 @@ After a fresh 9.2.2 install, finish or quit Setup Assistant first; otherwise it 
 
 When you click **Shut Down** (or **Restart**) in SheepStation, it presses the emulated Power key.
 Mac OS answers with its "Are you sure you want to shut down your computer now?" dialog and alert
-sound, and SheepStation confirms the dialog for you. It mutes its own audio output meanwhile
-([#2561](https://github.com/khawkins98/NewSheep/issues/2561)), so the shutdown is quiet, like
+sound, and SheepStation confirms the dialog for you. It mutes its own audio output meanwhile,
+so the shutdown is quiet, like
 **Special → Shut Down** on a real Mac. Your Mac OS sound settings, including your own mute, are
 not changed. (Developers can keep the beep with `NS_QUIET_SHUTDOWN=0`; it is not an app option.)
+
+### What is in Guest Tools 12, and how do I install or update it?
+
+**Guest Tools 12** is a built-in Mac OS 9.2.2 CD carrying 15 small utilities for day-to-day Mac OS 9
+use. During **Finish Installation**, SheepStation can insert and open it automatically, or you can
+mount it any time from **Devices → Optical Drive → Insert Guest Tools**.
+
+- Open **Setup Guest Tools** for a guided checklist and a single combined Restart. The 15
+  components are **Direct Pointer** (smooth 1-to-1 mouse tracking via the `SheepStation Pointer`
+  extension), **Secure Web Certificate** (for SheepSSL), **Classic Web Starter**, **Set Time
+  Zone**, **SheepStation Printer** (one-click **SheepStation PDF** setup), **Finder Hibernate
+  Menu**, **QuickTime Webcam** (`Setup Webcam`), **Network Check**, **Shared Folder Helper**,
+  **Desktop Setup**, **Guest System Report**, **System Preset**, **Get Classic Software**,
+  **SheepStation Settings** (in-guest display, 64–512 MB RAM, and network panel), and the optional
+  floating **SheepStation Dock**.
+- When a newer SheepStation release ships an updated Guest Tools disc, **Mac Settings** shows an
+  update notice so you can re-run **Setup Guest Tools** in one pass.
+
+### How do Snapshots, Suspend & Close, and Finder Hibernate work?
+
+On supported Mac OS 9.2.2 Macs (**Coherent Memory**, with UnClassic off), you can save and restore
+the entire running machine state (memory, open apps, and disk):
+
+- **Save Snapshot** (**Machine → Save Snapshot** or the **Snapshots** card in the Library detail
+  pane): saves an immutable point-in-time snapshot you can restore later while shut down.
+- **Suspend & Close** (**Machine → Suspend & Close**): saves the running Mac and closes its window
+  so **Resume** picks up right where you left off.
+- **Finder Hibernate:** after installing **Finder Hibernate Menu** from Guest Tools, choose
+  **Special → Hibernate** inside Mac OS 9 to suspend straight from the Finder.
+
+Whole-machine snapshots and Hibernate are unavailable while **UnClassic** is enabled on a Mac.
+
+### Does Seamless Mode let Mac OS 9 windows sit alongside macOS windows?
+
+Yes. In the running Mac window (`SheepStation Machine.app`), choose **View → Seamless Mode** (or
+click **Seamless** in the toolbar) to float classic Mac OS 9 windows directly over your macOS
+desktop. To return to a normal framed window, choose **View → Exit Seamless Mode**, click **Exit
+Seamless** in the Library controls, or use **Exit Seamless Mode** in the macOS menu bar item.
+
+### Can Mac OS 9 use my Mac's microphone and camera?
+
+Yes, both are opt-in per Mac in **Mac Settings → Sound** and use standard macOS privacy prompts:
+
+- **Microphone Input:** enable **Enabled (.AppleSoundInput)** and choose a **Microphone Device** so
+  classic Mac OS audio apps can record from your Mac's mic.
+- **Camera Input:** enable **Enabled (QuickTime Camera)**, choose a **Camera Device** (or **Test
+  Pattern (Color Bars)**), and run **QuickTime Webcam** (`Setup Webcam`) from **Guest Tools** so
+  QuickTime apps see the camera.
+- While a Mac is running, you can cut access immediately using **Disconnect Microphone** or
+  **Disconnect Camera** in the Library controls.
 
 ### Do I need to set boot flags for a normal NewWorld Mac?
 
@@ -200,8 +274,9 @@ No. SheepStation picks the Mac OS 9.2.2 machine, storage and Rage 128 Pro Ps dis
 Display if you choose it), and a normal start turns on no debugging. Everything is in two places:
 
 - **Mac Settings…** (per Mac): Mac Name, Mac Memory (RAM and Virtual Memory), Drive 1 · System
-  Disk, Drive 2 · Work Disk, CD/DVD, Shared Folders, Mouse & Keyboard, Networking, Sound, Display,
-  PRAM, Storage & Recovery, ROM & Compatibility, and Advanced (plus Diagnostics in Expert mode).
+  Disk, Drive 2 · Work Disk, CD/DVD, Guest Services, Shared Folders, Mouse & Keyboard, Networking,
+  Sound, Display, PRAM, UnClassic, Storage & Recovery, ROM & Compatibility, and Advanced (plus
+  Diagnostics in Expert mode).
 - **SheepStation → Settings…** (app-wide): the Emulator engine (choosing or returning to the
   built-in SheepShaver build and clearing quarantine), Expert mode (which reveals Diagnostics, JIT
   Cache Size, expert emulator settings, the Inspector, and **Host Runs…** in the Mac List), where
@@ -215,9 +290,10 @@ After installing Mac OS 9, choose **Devices → Optical Drive → Software Libra
 window (or the toolbar's **Devices** menu). It prepares freeware and demo classics; for titles
 available only from their source, the Library says so and opens that page.
 
-To add your own, choose **Insert Disc…** or **Insert Folder…** in the same menu (or **Mac Settings
-→ CD/DVD**) and pick a disc image, folder or archive, or drag one onto the Console window.
-SheepStation unpacks it and mounts it as a disc on the Mac's desktop.
+To add your own, choose **Insert Optical Disc…** (in the running Mac window's **Devices → Optical
+Drive** menu) or **Insert Disc…** / **Insert Folder…** (in SheepStation's menu bar or **Mac
+Settings → CD/DVD**) and pick a disc image, folder or archive, or drag one onto the running Mac
+window. SheepStation unpacks it and mounts it as a disc on the Mac's desktop.
 
 Library titles are writable copies by default; to run a title as published, untick **Keep what I
 do with these titles** before fetching it. The original download is always kept.
@@ -263,16 +339,21 @@ damaged.
 
 ### Does the `Unix` disk expose my whole Mac?
 
-No. **Mac Settings → Shared Folders → Choose Shared Folder…** shares only the folder you pick, and
-nothing is shared by default. The volume is called `Unix` for historical reasons; it is not your
-whole disk.
+No. **Mac Settings → Shared Folders** shares only the folders you pick, and nothing is shared by
+default. The volume is called `Unix` for historical reasons; it is not your whole disk.
 
-Access is live, so use a dedicated folder: changes and deletions on the Mac immediately affect the
-files on your computer, and symlinks inside it may lead elsewhere. Change or disconnect it only
-while the Mac is shut down. Ordinary data files work; don't rely on Classic resource forks or
-Finder metadata surviving. Mac OS 9 cannot describe a file larger than about 2 GiB, so such a file shows
-as locked and just under 2 GiB long, and the Mac can read only that first part of it and cannot
-change it.
+- **Primary Shared Folder (`Choose Shared Folder…`):** maps one host folder as the root of `Unix`.
+  Change or disconnect it while the Mac is shut down.
+- **Additional Shared Folders (Live Mounts):** click **Add Shared Folder…** (read/write) or **Add
+  Read-Only Folder…** to mount extra host folders inside `Unix` immediately while Mac OS 9 is
+  running, and **Remove** to unmount them live.
+
+Access is live, so use dedicated folders: changes and deletions on the Mac immediately affect the
+files on your computer, and symlinks inside a shared folder may lead elsewhere. Ordinary data files
+work; don't rely on Classic resource forks or Finder metadata surviving (use a Work Disk or a
+read-only disc for resource-fork apps). Mac OS 9 cannot describe a file larger than about 2 GiB, so
+such a file shows as locked and just under 2 GiB long, and the Mac can read only that first part of
+it and cannot change it.
 
 ### How do I safely back up or restore a NewWorld Mac?
 
@@ -286,6 +367,18 @@ backup, and switches over only when everything succeeds; otherwise the previous 
 The installer ISO is not part of backups. SheepStation keeps the newest five backups inside the
 Mac's own folder, so export anything you need to keep longer. Details:
 [Back up and restore](https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md#back-up-and-restore).
+
+### How do I move a Mac to another computer or uninstall SheepStation?
+
+- **Move a Mac to another Apple Silicon Mac:** shut the Mac down, open **Machine → Show Files in
+  Finder** in the SheepStation Library menu bar (or **Actions → Show Files**), and copy the
+  `.sheepvm` folder to the new computer.
+  Double-click the `.sheepvm` bundle there (or place it in your SheepStation Macs folder) to open
+  it. Keep a separate copy of any external installer ISO or shared folders it references.
+- **Uninstall SheepStation:** quit SheepStation, drag `SheepStation.app` from Applications to the
+  Trash, and optionally remove your Macs folder, `~/Library/Application Support/SheepStation/`
+  (caches, downloaded Ghostscript or UnClassic runtimes, and app settings), and
+  `~/Documents/SheepStation Prints/`.
 
 ### SheepStation says my Mac's translated-code cache keeps refilling. What does that mean?
 
@@ -304,23 +397,25 @@ It is not guaranteed to fix a slowdown; the notice only reports how often the ca
 
 It isn't. The message appears when no time zone is set, usually because Setup Assistant was
 skipped. Open **Date & Time** in the Control Panels, click **Set Time Zone...** and choose your
-city. With **Remember PRAM settings** on, it is kept across restarts
-([#2791](https://github.com/khawkins98/NewSheep/issues/2791)).
+city. With **Remember PRAM settings** on, it is kept across restarts.
 
 ### How does Virtual Memory work?
 
-On Mac OS 9.2.2 with **Coherent Memory**, its own `v02.28` ROM and **128, 256, or 512 MB** of Mac
-Memory, Virtual Memory is supported and by default Mac OS's own **Memory** control panel decides.
-Change it in **Mac Settings → Mac Memory → Virtual Memory** while the Mac is shut down. It costs
-some extra host CPU (about 11% more host instructions, measured).
+On Mac OS 9.2.2 with **Coherent Memory**, its own `v02.28` ROM and **128, 256, or 512 MB** (as well
+as **768 MB**) of Mac Memory, Virtual Memory is supported and by default Mac OS's own **Memory**
+control panel decides. Change it in **Mac Settings → Mac Memory → Virtual Memory** while the Mac is
+shut down. It costs some extra host CPU (about 11% more host instructions, measured).
 
 - **Follow Mac OS** (default): honours Mac OS's **Memory** control panel in the supported setup
-  above. Otherwise (**64 MB**, **New Classic**, or custom/older ROMs) Mac OS starts with Virtual
-  Memory declined and loads extensions normally.
-- **On**: honours the **Memory** control panel even with a non-`v02.28` ROM (at **256 MB**; **128
-  and 512 MB** need Mac OS 9.2.2's own `v02.28` ROM and **Coherent Memory**).
+  above (**128, 256, 512, or 768 MB**). Otherwise (**64 MB**, **1024 MB**, **New Classic**, or
+  custom/older ROMs) Mac OS starts with Virtual Memory declined and loads extensions normally.
+- **On**: honours the **Memory** control panel even with a non-`v02.28` ROM (at **256 MB**; **128,
+  512, and 768 MB** need Mac OS 9.2.2's own `v02.28` ROM and **Coherent Memory**).
 - **Off**: starts without Virtual Memory even if the **Memory** control panel asks for it.
-- At **64 MB**, Virtual Memory is off only (**On** is unavailable).
+- At **64 MB** and **1024 MB**, Virtual Memory is off only (**On** is unavailable, matching real
+  1 GB Power Macs where Mac OS 9 disables Virtual Memory). Note that the in-guest **SheepStation
+  Settings** slider stops at **512 MB**; choose **768 MB** or **1024 MB** in host **Mac Settings →
+  Mac Memory**.
 
 ### What is System architecture (Coherent Memory vs New Classic)?
 
@@ -329,7 +424,8 @@ first). Use **Coherent Memory** unless you are experimenting.
 
 - **Coherent Memory** (default): runs the real Mac OS kernel and follows Mac OS's own page tables
   for every memory access, so Mac OS and the emulator always agree on where memory lives. This is
-  the supported way to run Mac OS 9.2.2, including Virtual Memory at 128, 256, or 512 MB.
+  the supported way to run Mac OS 9.2.2, including Virtual Memory at 128, 256, 512, or 768 MB (and
+  64 MB or 1024 MB with Virtual Memory off).
 - **New Classic** (experimental): replaces the kernel, Open Firmware and emulated devices with a
   lightweight host-side kernel, in the spirit of Apple's Classic environment. It starts quickly
   and needs an installed Mac OS 9.2.2 Mac at **256 MB** with Virtual Memory set to **Follow Mac
@@ -374,8 +470,8 @@ Edward Mendelson's [Mac OS 9 for macOS guide](https://mendelson.org/macos9osx.ht
   helper window, where VoiceOver reads only the window frame, title, and host menu bar rather than
   Classic Mac OS controls inside the screen. Use `Cmd+Tab` (or **Open Mac** / **Bring Display to
   Front** in `SheepStation`) to switch between the two apps.
-- **SDL3 input capture and hotkeys (`Ctrl`/`Opt`/`Cmd` + `F5`/`Return`/`Esc`):** When **Capture
-  Mouse on Startup** is off (default in **Mac Settings → Mouse & Keyboard**), clicking inside the
+- **SDL3 input capture and hotkeys (`Ctrl`/`Opt`/`Cmd` + `F5`/`Return`/`Esc`):** When **Auto-Grab
+  Mouse on Start** is off (default in **Mac Settings → Mouse & Keyboard**), clicking inside the
   guest window captures relative mouse input without forwarding that activation click. Switching
   apps (`Cmd+Tab`) or pressing `Ctrl+F5` (or your configured **Hotkey Modifier** + `F5`) releases
   capture. Your **Hotkey Modifier** (`Ctrl`, `Opt`, `Cmd`, `Ctrl+Opt`, `Ctrl+Cmd`, or `Opt+Cmd`)
@@ -390,35 +486,42 @@ Edward Mendelson's [Mac OS 9 for macOS guide](https://mendelson.org/macos9osx.ht
   commands work from the main keyboard.
 - **Audio latency and overlapping speech:** Keep **Mac Settings → Sound** enabled so `outSPOKEN`
   speech can play; SheepStation caps its native audio stream queue at 45 ms to keep spoken
-  feedback responsive. Because host VoiceOver and guest speech share macOS audio output, use **Mute
-  Sound** (in the running Mac's controls or **Mac → Mute Sound**) to quiet guest audio temporarily
-  without changing Mac OS 9's own sound settings.
+  feedback responsive. Because host VoiceOver and guest speech share macOS audio output, use
+  **Mute Audio** (**Machine → Mute Audio** in the menu bar) or **Mute Sound** (in the Library's
+  running Mac controls) to quiet guest audio temporarily without changing Mac OS 9's own sound
+  settings.
 
 ### What is UnClassic, and how do I run Linux apps inside Mac OS 9?
 
-**UnClassic** lets an installed **Mac OS 9.2.2** Mac (using **Coherent Memory**) open modern
-Debian 13 ARM64 Linux applications—such as Firefox, Geany, and apps from **Software Center**—in
-ordinary Classic Mac OS windows. Linux runs lazily on demand in the background and stops when
-no Linux app is open.
+**UnClassic** lets an installed **Mac OS 9.2.2** Mac (using **Coherent Memory** and its automatic
+`v02.28` ROM) open modern Debian 13 ARM64 Linux applications—such as pre-installed Firefox and
+Geany, plus GIMP and other Flathub apps installed on demand from **Software Center**—in ordinary
+Classic Mac OS windows. The Linux runtime starts lazily on demand in the background and shuts
+itself down after five minutes idle when no Linux app is open.
 
-1. Open **Mac Settings → UnClassic** (or **SheepStation → Settings…** via **Cmd+,**) and install
-   the optional **UnClassic Linux Runtime**.
-2. Make sure the Mac has at least **128 MB** of **Mac Memory** (256 MB recommended), then switch
-   **Enable UnClassic on this Mac** on.
-3. Start the Mac and open the **UnClassic** volume on the desktop, then open **Software Center**
-   to launch pre-installed apps, install additional Linux apps, or add shortcuts.
+- Open **Mac Settings → UnClassic** (or **SheepStation → Settings…** via **Cmd+,**) and install the
+  optional **UnClassic Linux Runtime** (~678 MiB / ~711 MB checksum-verified download; removable any
+  time).
+- Make sure the Mac has at least **128 MB** of **Mac Memory** (256 MB recommended), then switch
+  **Enable UnClassic on this Mac** on while the Mac is shut down.
+- Start the Mac and open the **UnClassic** volume on the desktop, then open **Software Center** to
+  launch pre-installed apps, install additional Flathub apps, or add desktop shortcuts.
+
+One UnClassic Mac runs at a time, and whole-machine snapshots and Finder Hibernate stay off while
+UnClassic is enabled.
 
 ### Why does UnClassic need 128 MB of Mac Memory and share the CD slot?
 
-- **128 MB minimum Mac Memory:** UnClassic renders and exchanges data with Linux apps alongside
-  Mac OS 9.2.2 and Virtual Memory, so SheepStation requires **128 MB**, **256 MB**, or **512 MB**
-  before UnClassic can be enabled.
-- **Shared second disk slot:** When neither a CD/DVD image nor a **Removable Disk** is attached
-  at startup, the **UnClassic** volume uses the second disk slot for that run. While it holds that
-  slot, discs, **Guest Tools**, and **Guest Services** discs cannot be inserted live—shut down
-  the Mac first to attach a disc, or turn UnClassic temporarily off for Guest Tools/Guest
-  Services. Any UnClassic app shortcuts copied onto your startup disk still launch Linux apps even
-  when a CD or removable disk occupies that slot.
+- **128 MB minimum Mac Memory:** UnClassic renders and exchanges data with Linux apps alongside Mac
+  OS 9.2.2, so SheepStation requires at least **128 MB** (**128, 256, 512, 768, or 1024 MB**) before
+  UnClassic can be enabled.
+- **Shared second disk slot:** When neither a CD/DVD image nor a **Removable Disk** is attached at
+  startup, the **UnClassic** volume uses the second disk slot for that run. While it holds that
+  slot, **Mac Settings → CD/DVD** shows **In use by UnClassic** and live **Insert Disc…**,
+  **Software Library…**, **Guest Tools**, and **Guest Services** discs are unavailable—shut down the
+  Mac first to attach a disc, or turn UnClassic off temporarily when installing Guest Tools. If you
+  attach a CD or removable disk before startup, it takes the second slot instead, and any UnClassic
+  app shortcuts already copied onto your startup disk still launch Linux apps normally.
 
 ### How do I right-click inside an UnClassic Linux app?
 
@@ -442,9 +545,7 @@ save if asked, then try an HTTP page by name. The same settings work with the op
 
 What we have tested:
 
-- **Internet Explorer 5 loaded a real website,** FrogFind at `http://frogfind.de`
-  ([test result](https://github.com/khawkins98/NewSheep/issues/2670#issuecomment-6462781284)); its
-  search was unavailable at the time because the site had hit its usage limit.
+- **Internet Explorer 5 loaded a real website,** FrogFind at `http://frogfind.de`.
 - **A page from a local test server loads,** including after a Restart with Remember PRAM settings
   on (automated test; the server confirms it sent the page).
 - **Host-call Ethernet resolved a fresh hostname** and IE5 displayed the page over NAT.
@@ -452,42 +553,40 @@ What we have tested:
 
 Limits:
 
-- Other computers can't connect *to* your Mac: NAT has no inbound connections.
+- Other computers can't connect **to** your Mac: NAT has no inbound connections.
 - NAT can't carry AppleTalk between Macs. Talking to another AppleTalk Mac hasn't been tested.
 - General website compatibility isn't tested. For HTTPS, see
   [Can the Mac's web browsers open https:// sites?](#can-the-macs-web-browsers-open-https-sites).
 - **VDE Bridge** (experimental) connects the Mac's Ethernet to a running VDE switch; **Mac
   Settings → Networking** shows the endpoint. For the usual default endpoint, install VDE (for
   example `brew install vde`), run `vde_switch -s /tmp/vde.ctl --nostdin` in Terminal and leave it
-  open. If the Console reports a connection failure, start the switch or check the endpoint and its
-  permissions, then shut down and start the Mac again.
+  open. If the running Mac reports a connection failure, start the switch or check the endpoint and
+  its permissions, then shut down and start the Mac again.
 - **New Classic** has experimental Internet (NAT) on command-line runs; VDE/AppleTalk and
   app-launched New Classic networking are unverified. Use **Coherent Memory** for supported
   networking.
 
 To turn networking off, choose **None** in **Mac Settings → Networking**: the card stays in with
-no cable, TCP/IP gives itself a 169.254.x.x address, and the Mac still starts normally (tested
-once).
+no cable, TCP/IP gives itself a 169.254.x.x address, and the Mac still starts normally.
 
-For developers: removing the card from the command line (`--env NS_NW_GMAC=0`) is in the
-[handbook](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet);
-the local-server test is `make -C SheepShaver e2e-net-fetch-922`
-([#2691](https://github.com/khawkins98/NewSheep/issues/2691),
-[#2776](https://github.com/khawkins98/NewSheep/issues/2776)); the AppleTalk finding is
-[#2790](https://github.com/khawkins98/NewSheep/issues/2790); design and evidence are in
-[#2670](https://github.com/khawkins98/NewSheep/issues/2670) (closed).
+For developers: removing the card from the command line (`--env NS_NW_GMAC=0`) and running the
+local-server check (`make -C SheepShaver e2e-net-fetch-922`) are covered in the
+[handbook](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#connect-mac-os-922-to-the-internet).
 
 ### Can the Mac's web browsers open https:// sites?
 
 Yes, through **SheepSSL**, in Netscape Navigator 4.77 and Internet Explorer 5 on Mac OS 9.2.2.
 Those browsers only speak SSL 3.0, which no modern site accepts, so SheepSSL connects to the site
-for them and lets macOS check its certificate. You type the normal `https://` address.
+for them, lets macOS check its certificate, and optionally simplifies modern HTML and WebP/AVIF
+images into clean HTML 4 (with a one-click **View original** bar). You type the normal `https://`
+address.
 
 - **It's on by default** with **Internet (NAT)** networking (**Mac Settings → Networking**).
 - **Install the certificate once per browser:** **Insert Guest Tools**, then open **Secure Web
   Certificate** and double-click **Install Certificate**.
-- It is experimental: many modern pages still won't look right in browsers this old, and only
-  secure web pages are covered, not secure mail.
+- It is experimental: complex modern web apps can still fail in browsers this old (use
+  [UnClassic](#what-is-unclassic-and-how-do-i-run-linux-apps-inside-mac-os-9) for modern Firefox),
+  and only secure web pages are covered, not secure mail.
 
 Step-by-step setup, every limit and troubleshooting:
 [Secure websites (SheepSSL)](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
@@ -521,7 +620,7 @@ Shut the Mac down, open **Mac Settings → Networking**, and set **SheepSSL secu
 Navigator and IE5 can no longer open modern `https://` sites. Direct command-line launches can use
 `sheepssl off` (or `sheepssl false`) in prefs, or `NS_SHEEPSSL=0`.
 
-### Can I print from Mac OS 9 to PDF?
+### Can I print from Mac OS 9 to PDF or a macOS printer?
 
 Yes. When Networking is set to **Internet (NAT)** and **SheepStation PDF printer** is **On**
 (the default in **Mac Settings → Networking**), SheepStation intercepts LPR print jobs sent to
@@ -534,6 +633,9 @@ Ghostscript (`gs -dSAFER`), and saves the PDF into your chosen prints folder (de
   That installs the **SheepStation PDF** PPD, creates the **SheepStation PDF** desktop printer,
   makes it the default printer, and offers **Print Test Page** — no Chooser or Desktop Printer
   Utility required.
+- **Direct macOS printing (CUPS):** click **Print…** on the finished print notification to open
+  **Print to macOS Printer** and forward the job straight to your **System Default Printer** or any
+  configured macOS CUPS printer.
 - **Ghostscript (`gs`) PDF conversion:** SheepStation uses a system `gs` if one is already on
   your Mac (for example via `brew install ghostscript`), or you can click **Install PDF Converter**
   in **Mac Settings → Networking** (or from a PostScript print notification) to download a
@@ -543,20 +645,24 @@ Ghostscript (`gs -dSAFER`), and saves the PDF into your chosen prints folder (de
   installed SheepStation still saves the raw PostScript job as a `.ps` file.
 - **Optional auto-open:** turn on **Open in Preview after printing** in **Mac Settings →
   Networking** to open finished PDFs automatically.
-- **Scope:** requires **Internet (NAT)** (slirp). VDE Bridge and **None** networking do not
-  expose the in-process printer.
+- **Scope:** requires **Internet (NAT)**. VDE Bridge and **None** networking do not expose the
+  in-process printer.
 
 ## Where to get more help
 
-Choose **Create Bug Report…** from Help or the selected Mac's actions to save a ZIP in the Mac's VM
-folder for attaching to an issue. SheepStation replaces absolute paths in the copied profile and
+Choose **Help → Create Bug Report…** (or **Create Bug Report…** in the selected Mac's **Actions**
+menu) to save a ZIP in the Mac's VM folder for attaching to an issue. Open-source license notices
+for bundled components are readable offline anytime in SheepStation's Library menu bar under
+**Help → Third-Party Acknowledgements…**.
+SheepStation replaces absolute paths in the copied profile and
 prefs with `<redacted-path>` (including media paths and filenames), masks the emulator path, and
 looks for recognised paths in the boot log, graphics summary, inspector snapshot and other text.
 Your original profile, prefs and logs are not changed.
 
 **Review the whole ZIP before attaching it.** Paths it doesn't recognise, escaped or encoded paths,
 VM and volume labels, other log content, and anything visible in screenshots can still reveal
-personal information. Logs opened through **Show VM Files** or a `sheep boot` run directory are the
+personal information. Logs opened through **Machine → Show Files in Finder** in SheepStation's
+Library menu bar (or **Actions → Show Files**) or a `sheep boot` run directory are the
 unredacted originals, so remove personal information from any copy you share. Exactly what is
 masked:
 [Bug reports and personal information](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#bug-reports-and-personal-information).
