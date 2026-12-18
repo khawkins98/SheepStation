@@ -489,6 +489,11 @@ describe("SheepStation surface tour", () => {
         await shoot("04c-assistant-refusal", "Invalid media remains refused in the new layout");
         await picker.mockRestore();
         await freshClick('[data-action="wizard-back"]');
+        await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
+        await freshClick('[data-action="wizard-next"]');
+        await waitShown('[data-action="pick-target-disk"]');
+        expect(await $("[data-installer-help]").isExisting()).toBe(false);
+        await freshClick('[data-action="wizard-back"]');
       }
       // Nonbootable files exercise only the advanced UI's explicit proceed-anyway path.
       // No profile is created and no guest is launched or accepted by this fixture.
@@ -513,10 +518,12 @@ describe("SheepStation surface tour", () => {
       await (await $("#vm-name")).setValue("");
       expect(await freshEnabled('[data-action="wizard-next"]')).toBe(false);
       await (await $("#vm-name")).setValue("UI Tour Mac");
+      await $("#vm-os-target").selectByAttribute("value", "macos86");
       await shoot("06-assistant-name", "Name and memory are chosen before the conclusion");
       await freshClick('[data-action="wizard-next"]');
       expect(await freshText("#wizard-step-title")).toBe("Review Your Mac");
       expect(await freshText(".review-card")).toContain("UI Tour Mac");
+      expect(await freshText(".review-card")).toContain("Mac OS 8.6");
       expect(await $("#vm-name").isExisting()).toBe(false);
       expect(await browser.execute(() => { const el = document.querySelector(".review-card")!; return el.scrollWidth - el.clientWidth; })).toBeLessThanOrEqual(1);
       expect(await $(".review-card input, .review-card select").isExisting()).toBe(false);

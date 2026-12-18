@@ -198,7 +198,7 @@ describe("downloaded software", () => {
       stagedCache: { path: "/tmp/staged", exists: true, entries: 30, bytes: 12_884_901_888, inUse: 0 },
     }));
     expect(html).toContain("30 items");
-    expect(html).toContain("12 GB");
+    expect(html).toContain("12 GiB");
   });
 
   it("cannot be emptied when everything in it is in use", () => {
@@ -243,10 +243,11 @@ describe("downloaded software", () => {
 
 describe("cache sizes", () => {
   it("reads like a disk size rather than a byte count", () => {
+    expect(formatCacheSize(710_955_555)).toBe("678 MiB");
     expect(formatCacheSize(512)).toBe("512 bytes");
-    expect(formatCacheSize(1536)).toBe("1.5 KB");
-    expect(formatCacheSize(5 * 1024 * 1024)).toBe("5.0 MB");
-    expect(formatCacheSize(12_884_901_888)).toBe("12 GB");
+    expect(formatCacheSize(1536)).toBe("1.5 KiB");
+    expect(formatCacheSize(5 * 1024 * 1024)).toBe("5.0 MiB");
+    expect(formatCacheSize(12_884_901_888)).toBe("12 GiB");
   });
 });
 
@@ -293,7 +294,7 @@ describe("UnClassic Linux Runtime settings section", () => {
     expect(html).toContain("Not installed");
     expect(html).toContain("Install Linux Runtime");
     expect(html).toContain('data-unclassic="install"');
-    expect(html).toContain("512 MB download");
+    expect(html).toContain("512 MiB download");
     expect(html).toContain("GPL-2.0-or-later License");
     expect(html).toContain("Runtime Source");
     expect(html.indexOf("UnClassic Linux Runtime")).toBeLessThan(html.indexOf("Emulator engine"));

@@ -54,7 +54,7 @@ export interface AppSettingsContext {
 /** Bytes as something a person reads, rounded the way a disk size is usually quoted. */
 export function formatCacheSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
-  const units = ["KB", "MB", "GB", "TB"];
+  const units = ["KiB", "MiB", "GiB", "TiB"];
   let value = bytes / 1024;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {

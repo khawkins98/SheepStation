@@ -186,7 +186,7 @@ export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status:
       ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
-      <p class="ss-text-muted">Guest Tools is a SheepStation disc of extras for Mac OS. It goes in while this Mac is running and appears on its desktop. Double-click "Setup Guest Tools" on the disc for guided setup, or open any tool’s folder and its Read Me directly.</p>
+      <p class="ss-text-muted">With the Mac running, insert Guest Tools, open the disc on its desktop and double-click "Setup Guest Tools". If you can’t see it, type “setup” in the disc window and press Command-O. Each tool’s folder also has a Read Me.</p>
       ${notes}
     </div>`;
 }

@@ -3388,7 +3388,7 @@ function renderWizardStep(): string {
                `.wizard-section details > summary`, so a disclosure above it would capture that click.
                Content mirrors docs/INSTALLER-MEDIA.md (which links no download); keep the two in step.
             */""}
-            ${renderDisclosure({ className: "installer-help", attrs: "data-installer-help", open: wizardState.mediaReady === false, summary: `Don't have a Mac OS 9.2.2 installer?`, body: `
+            ${wizardState.targetDiskMode === "create" ? renderDisclosure({ className: "installer-help", attrs: "data-installer-help", open: wizardState.mediaReady === false, summary: `Don't have a Mac OS 9.2.2 installer?`, body: `
               <p>SheepStation needs the <strong>universal Mac OS 9.2.2 install CD</strong> as a disc image. Apple no
                  longer offers it, and SheepStation cannot include it. No separate ROM file is needed.</p>
               <ul>
@@ -3402,7 +3402,7 @@ function renderWizardStep(): string {
                 <li>You are responsible for having the right to use the software you supply.</li>
               </ul>
               <p><a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installer guide: which image works and how to check it</a></p>
-            ` })}
+            ` }) : ""}
           ` : `
           <div class="disk-mode-toggle" role="radiogroup" aria-label="Disk source">
             <button class="btn ${wizardState.diskMode === "create" ? "btn-primary" : "btn-secondary"}"

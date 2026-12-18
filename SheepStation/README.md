@@ -324,7 +324,8 @@ To bring the UnClassic volume back, eject Guest Tools, shut down, turn UnClassic
 and start the Mac with the second disk slot free. Your Linux files and app choices are preserved.
 
 If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
-**Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
+**Setup Guest Tools**. If the icon is out of view, click inside the disc window, type
+**setup** to select it and press **Command-O**. SheepStation leaves the AutoPlay preference alone.
 
 When opened automatically on first start (`Start Setup`), the wizard leaves **Network Check**,
 **Shared Folder Helper**, and optional extras unchecked by default; opening **Setup Guest Tools**
