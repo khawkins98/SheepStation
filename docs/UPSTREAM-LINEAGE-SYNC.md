@@ -1,7 +1,9 @@
 # Upstream Lineage and Pickup Ledger
 
-**Last checked:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
-**SheepStation base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
+**Targeted feature scan:** [2026-12-18, RC2](#rc2-feature-scan-2026-12-18)
+
+**Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
+**Previous survey base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
 **Comparison boundary:** 2026-12-10/11 (previous sweep; 2026-08-11 sections below remain historical)
 
 > Outcomes from the 2026-12-10 sweep and the 2026-12-13 delta & Mac OS 9 renaissance refresh are
@@ -88,7 +90,7 @@ or too divergent to copy.
 | [RandoOnSteam/PocketShaver](https://github.com/RandoOnSteam/PocketShaver) | `master`, `osxguestnewglenginehack`, `RandoOnSteam/PocketShaver#1`–`#3` | Continuation of `carbjo/PocketShaver#30` (desktop OpenGL/Glide HLE) and donor of `kanjitalk755/macemu#332`. Scenario inventory only. | Technique | GPL-2.0-or-later for its own files; Sierra files vary* | `5e993413ce`; `9a57ba3847`; PRs `#1`–`#3` (`4ca9d4bf35`, `82309e2106`, `129567546d`) | 2026-12-13 |
 | [metalsnake-classic-mac-ports/ouro-macemu](https://github.com/metalsnake-classic-mac-ports/ouro-macemu) | `ouro`, `master` | Fix collector plus headless runs, scripting monitor and resource-load trace. | Technique | GPL-2.0-or-later* | `d6865db922`; `f532be3d3d` | 2026-12-13 |
 | [billcavalieri/macemu](https://github.com/billcavalieri/macemu) | `sheepforce`, `newworld-boot`, `arm64-jit` | Independent NewWorld 9.2.1 effort with its own ARM64 JIT, per-VM control socket, MCP server and guest agent. Its `stwcx.` reservation-on-slow-path and `#59` SMC stress leads landed in `#87`, and audio pause-bleed, `guest_ready` RPC, and Guest Tools host-presence guard landed in `#89`. Re-check 2026-12-13: `cursor/cloud-agent-...` (`aeb0fcd5a6`) is an older 2026-09-26 snapshot, and idle display-IRQ clearing (`c82542a1ea`) is not applicable here (`pownap_wait` leaves OpenPIC `IACK`/`EOI` to the guest). | Technique | Mixed: audio, device and core JIT files are GPL-2.0-or-later; 52 files say "(C) Bill Cavalieri / Part of SheepShaver" with no grant and many have no header, so MCP, Shears, SheepBench, verify mode and the 68k JIT are reference-only | `6e90d26cde` (unchanged) | 2026-12-13 |
-| [cat7/macemu-cat7](https://github.com/cat7/macemu-cat7) (not a GitHub fork) (+ [cat7/classicvirtio](https://github.com/cat7/classicvirtio)) | `usb-passthrough`, `scsi`, `vmnet`; `classicvirtio` `main` | 9.1/9.2 on stock SheepShaver via host-side NanoKernel 2 services, plus sound input, host printer and USB pass-through. Best remaining lead is sound input (needs VM-on-safe guest addressing). | Technique | GPL-2.0-or-later per-file grants, but headers credit original SheepShaver authors, all 76 `cat7` commits carry AI co-author trailers, and claimed `virtio-print.c` source is unpublished. Confirm provenance before any port. No repo licence metadata | `66e7f4867f`; `a07b9ecc93`; `73836a50f1`; `53d9d6ce96` (`classicvirtio`) | 2026-12-13 |
+| [cat7/macemu-cat7](https://github.com/cat7/macemu-cat7) (not a GitHub fork) (+ [cat7/classicvirtio](https://github.com/cat7/classicvirtio)) | `usb-passthrough`, `scsi`, `vmnet`; `classicvirtio` `main` | 9.1/9.2 on stock SheepShaver via host-side NanoKernel 2 services, plus sound input, host printer and USB pass-through. SheepStation shipped microphone input in RC2 (see #109 and #112 below). | Technique | GPL-2.0-or-later per-file grants, but headers credit original SheepShaver authors, all 76 `cat7` commits carry AI co-author trailers, and claimed `virtio-print.c` source is unpublished. Confirm provenance before any port. No repo licence metadata | `66e7f4867f`; `a07b9ecc93`; `73836a50f1`; `53d9d6ce96` (`classicvirtio`) | 2026-12-13 |
 | [ibraud/SheepRazor](https://github.com/ibraud/SheepRazor) (not a GitHub fork) | `main`, `newworld` (`ibraud/SheepRazor#7`), `timer-task-fixes`, `altivec-interp-speed` (`ibraud/SheepRazor#32`) | Isaac Braud (`created_at 2026-12-10T23:15:55Z`): SDL3 SheepShaver fork adding host-only Layer-1 seamless Mac OS 9 windows (`0x0A90`/`0x0B5C` per-window retained pixels + overlay), `CVPixelBufferRef`/IOSurface frame textures, 32x32 indexed-colour cursors, SDL3 GPU RAVE/OpenGL, InputSprocket gamepad bridge, AltiVec/FP ISA fixes and pure-fraction Python ISA verifiers, `Time Manager` `RmvTime` UAF analysis, and Mac OS 9.1–9.2.2 host PseudoKernel in `ibraud/SheepRazor#7`. | Technique + direct (for verified GPL-2.0-or-later files) | `GPL-2.0-or-later` (`327/327` GPL-marked author-touched files carry explicit `GPL-2.0-or-later` headers; `0/585` commits carry AI co-author trailers) | `5dfe32ade4` (`main`, 2026-12-13); `1aff9884d0` (`newworld`); `df1152d2ad` (`timer-task-fixes`); `e1be2b5579` (`altivec-interp-speed`) | 2026-12-13 |
 
 `*` means the repository inherits GPL-2.0-or-later headers and `COPYING`, but the row has not
@@ -365,6 +367,83 @@ A follow-up delta sweep on `2026-12-13` (against `origin/main` `614b377d`, post-
     - `smithwicks-red/classic-media-center` & `smithwicks-red/h264-classic`: `127.0.0.1:8080` stays inside guest Open Transport loopback, outbound port-443 BearSSL (`macTLS`) TLS 1.2 hits `[SHEEPSSL]` `serve_plain_relay("modern-tls")` (subject to the 5 s / 16 KiB single-record `ClientHello` peek and legacy `slirp` IP-fragment limits), and `h264-classic` exercises AAC `'mp4a'` -> QuickTime 6 `'twos'` PCM (whereas `'QDM2'` remains silent); `AVCDecLib`'s integer AltiVec kernels are unaffected by scalar `FPSCR[RN]` rounding leaks, unlike floating-point AltiVec consumers.
     - `ptrickyy/macsurf` & `matjam/aura`: live `614b377d` runs confirmed `MacSurf` v1.3.1 (shipped `SIZE` min `164` / pref `194` MB; `256`/`512 MiB` guests) passes 6 BearSSL TLS 1.3 (`0x0304`, SNI) sockets unread through `[SHEEPSSL]` (`outcome=plain-relay why=modern-tls`) before hitting a guest Duktape `dsAddressErr` Type 2 (`duk_bi_date_prototype_set_time`) with clean Finder recovery and guest `POWERDOWN`, while pre-`macTLS` builds (`SIZE` min `37` / pref `64` MB) spin in OT after a TCP RST on port `8765`. `matjam/aura` pairs a `64 MiB` heap with async OT/`HoldMemory` deferred-task `sync` barriers and `QuickJS-ng`/MbedTLS.
     - Troy Innocent's `IDEA_ON>!` (`1990s-cdrom-art.au`, AusEaaSI `MacOS9.0.4` target): highlights Mac OS 9 8-bit QuickDraw CLUT palette switching, QuickTime 2.0 Cinepak, and SheepStation's missing Red Book CD-DA audio support (`BINCUE` is unset and `SysCDPlay` returns `false` on macOS).
+
+### RC2 feature scan (2026-12-18)
+
+The [updated emulator roundup](https://www.allaboutken.com/posts/20261211-digesting-sheeprazor-mac-os-9-emulation/)
+and [PowerPC development experiments](https://www.allaboutken.com/posts/20261215-compiling-powerpc-apps-mac-os-9-retro68/)
+led to these comparisons against SheepStation [RC2](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.2).
+This is a targeted source review. No external binaries were run. The tests below are proposals.
+Use these projects as behavioral references only. Repository licences do not establish file-level grants.
+
+**What the RC2 probes established**
+
+- **Fullscreen and input geometry.** A dummy-video software renderer using RC2’s bundled SDL 3.4.14 tested the two
+  presentation modes from `apply_logical_presentation` in [video_sdl3.cpp](../shared/SDL/video_sdl3.cpp).
+  With an 800 × 600 source and 640 × 480 output, integer scaling put the image at (−80, −60).
+  SDL mapped the top left to guest (80, 60), hiding the menu bar. Letterboxing fit the full
+  image. First try this resize in the packaged Metal console on a fixed-size guest and check
+  the menu and pointer after moving between displays. If reproducible, fit below 1× and
+  restore integer scaling when space permits. The probe alone does not establish a product bug.
+- **Guest build identity.** A standalone build of RC2’s [file staging functions](../SheepStation/src-tauri/src/volumes.rs)
+  staged four synthetic files in succession at one path, followed by `ditto --rsrc --extattr`
+  to a second host path. Each used 80,431 identical data bytes and a 314-byte Rez resource
+  fork with alternating `TEST` 128 markers P041 and P042. All four copies preserved both
+  forks and FinderInfo byte for byte. Resource CRC32 alternated between `f082603c` and
+  `75b072c8`. A length check cannot distinguish these builds. No disk image or guest was used.
+- **Pointer timing.** With a recording RPC stub, no settling delay and a 100-pixel drag,
+  [RpcConsole](../SheepShaver/e2e/sse2e/console_frame.py) requested 290, 590 and 857 ms of
+  button-down sleeps for `hold` values of 3/60, 12/60 and 20/60 seconds. A drag holds at
+  both ends and sleeps between moves. A stationary click requested 50, 200 and 333 ms.
+  These are host sleep requests. Count ticks at button down and up in the guest.
+- **Printing.** A retained RC2 boot log for an installed 9.2.2 Mac (v02.28, 256 MiB,
+  guest-controlled VM, slirp) showed seven outbound DDP type 2 frames without opening
+  Chooser. Counting NBP packets alone cannot establish printer discovery. The
+  [network bridge](../shared/Unix/ether_unix.cpp) needs to distinguish an actual
+  LaserWriter lookup before [slirp](../shared/slirp/slirp.c) drops non-IP/non-ARP traffic.
+
+**Follow-up experiments**
+
+1. **Identify the exact guest build.** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
+   reports length and CRC32 separately for data and resource forks. The development post found
+   identical 80,431-byte data forks on two builds with different resources. Put a build marker
+   in a guest test app’s resource fork. Transfer two versions with identical data through
+   Shared Folders and Work Disk. Require the guest to read back both forks and display the
+   second marker after relaunch. This separates a lost fork from launching the wrong copy.
+   CRC32 is a diagnostic here. Keep cryptographic verification for distributed software.
+2. **Test pointer timing before changing Direct Pointer.** In [Pit’s Illustrator 8 experiment](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
+   a slider missed a three-tick press on a Power Mac G4 but responded to longer holds.
+   Group trials by observed holds of three, twelve and twenty guest ticks with Guest Tools 12 Direct
+   Pointer on and off. Record the resulting value and whether the button releases. Compare
+   against hardware before treating a short click as an emulator bug. [AppleBridge](https://github.com/LoetLuemmel/AppleBridge/tree/f3d0840c59e5186d6d51b5ecd2a03ac7bd3f9985)
+   is a separate automation reference. This test needs no network service.
+3. **Make the PDF printer discoverable in Chooser.** [Granny Smith’s LaserWriter session](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
+   describes AppleTalk name lookup (NBP) and print sessions (PAP). RC2 already creates an
+   [LPR desktop printer](../SheepStation/README.md#guest-tools). First require exactly one virtual LaserWriter
+   in Chooser on an isolated guest. Compare against Chooser closed and AppleShare selected.
+   Then test one page over PAP through the existing PostScript conversion path. Keep PAP
+   separate from the LPR listener and check for duplicate jobs.
+   Default NAT does not forward AppleTalk. Discovery would need a guest-local endpoint.
+
+**Display and compatibility comparisons**
+
+- **Two kinds of Retina support.** Lee JunHaeng’s [macos9.sh QEMU patch](https://github.com/rainygirl/macos9-sh/blob/c732134d61a24c36d708084fcbed2af9b8e515db/patches/qemu-11.1.3-macos9.patch)
+  puts a 2× image into the notch row. RC2 has [SDL3 integer scaling](../shared/SDL/video_sdl3.cpp).
+  Test menu visibility and pointer alignment at both top corners, across displays and after
+  leaving fullscreen. Keep the menu accessible even when it runs under the camera housing.
+  [MacPhoenix’s Executor](https://github.com/sirmick/mac-phoenix/blob/77de42c2e93a703845e2dcc784f4d252ec45c722/docs/executor/HiDPI.md)
+  instead owns QuickDraw and can redraw text at higher resolution. A framebuffer filter
+  cannot provide that result for Apple’s ROM.
+- **Game compatibility.** Carl Björkman’s PocketShaver adds [xBR](https://github.com/carbjo/PocketShaver/commit/e65777fc8e)
+  and a [CD speed control](https://github.com/carbjo/PocketShaver/commit/ffed6682fb).
+  Compare xBR with Sharp on sprites and small type. For a title with a repeatable disc timing
+  problem, compare default reads with [opt-in ATAPI pacing](../SheepShaver/src/include/dev_atapi.h)
+  before proposing a user setting. CD playback and DMA read pacing are distinct.
+- **Comparison targets.** [BeigeBox](https://github.com/AgentiLoop/BeigeBox/tree/9689fe3d10f32f685614451837fbaad376f17b44)
+  shows MacSurf on 9.2.1. [SheepRazor PR 7](https://github.com/ibraud/SheepRazor/pull/7)
+  reports Finder on 9.2.2 using a host pseudo-kernel (open at `1aff9884d0`).
+  Record OS version and boot architecture alongside any comparison. Neither result validates
+  SheepStation’s native NanoKernel path.
 
 ## August 2026 delta (historical)
 

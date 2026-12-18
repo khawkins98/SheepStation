@@ -7,6 +7,9 @@ see [Survey method & refresh](#survey-method--refresh). Covers the `kanjitalk755
 `cebix/macemu` networks plus non-fork `SheepShaver` / Mac OS 9 siblings for changes relevant to this
 macOS arm64 port._
 
+For the [RC2 feature scan](UPSTREAM-LINEAGE-SYNC.md#rc2-feature-scan-2026-12-18), see the
+proposed tests for guest builds, pointer timing, Chooser printing and Retina displays.
+
 **Baseline:** “N commits ahead” is against `kanjitalk755/macemu` `master` at 2026-06-06 unless noted.
 **Related docs:**
 - [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md) is the live source for vertical lineage,
