@@ -1,6 +1,6 @@
 # The Mac OS 9.2.2 installer: identity, sourcing and verification
 
-> **Status:** Active · **Created:** 2026-10-19 · **Owner issue:** [#2527](https://github.com/khawkins98/NewSheep/issues/2527)
+> **Status:** Active · **Created:** 2026-10-19
 > **Why this doc exists:** the supported path needs exactly one thing the project cannot ship, a
 > universal Mac OS 9.2.2 installer image. This page says which image is accepted, how the tools
 > check it, and where people usually get one.
@@ -28,15 +28,19 @@ selection) — appear to work just as well for booting, though the universal 9.2
 the gold standard tested end-to-end (full `Mac OS Install`, native NVRAM, and VM-on). See
 [`SUPPORTED-ROMS.md`](newworld-boot/SUPPORTED-ROMS.md) for the exact admitted ROM table.
 
-### Other Mac OS 9 installers and the driver-update correction
+### Localized and other Mac OS 9 installers (and the driver-update correction)
 
-The emulator corrects a timing bug in Apple's installer that otherwise leaves many installs
-stuck at "Updating Apple hard disk drivers"
-([#3245](https://github.com/khawkins98/NewSheep/issues/3245);
-[handbook](../SheepShaver/docs/USER-HANDBOOK.md#troubleshooting)). It recognises the installer by
+Localized Mac OS 9.2.2 installer discs (including Japanese Shift-JIS and Traditional Chinese Big5
+volumes) are accepted automatically by SheepStation's Setup Assistant.
+
+The emulator also corrects a timing bug in Apple's English installer that otherwise leaves many
+installs stuck at "Updating Apple hard disk drivers"
+([handbook](../SheepShaver/docs/USER-HANDBOOK.md#troubleshooting)). It recognises the installer by
 its exact code, which is identical on the accepted image and the US Mac OS 9.0.4, 9.1 and 9.2.1
-installers; only the accepted image has been installed with it. A translated or machine-specific
-disc with a different installer gets no correction and can hang there
+installers; only the accepted universal image has been installed with it. A localized or
+machine-specific disc with a different installer binary gets no automatic correction and can pause
+there — if it sticks past one minute, stop the Mac, start the installer again, open **Options…** on
+the final **Install Macintosh Software** screen, and uncheck **Update Apple Hard Disk Drivers**
 ([coverage table](../SheepShaver/docs/DIAGNOSTICS.md#installer-psn-publish-ns_nw_installer_psn_fix-3245)).
 
 ## How the tools check it

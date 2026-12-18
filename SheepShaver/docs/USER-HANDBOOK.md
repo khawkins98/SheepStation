@@ -36,11 +36,12 @@ they have worked in testing, but your mileage may vary; the
 
 Use [SheepStation's setup guide](../../SheepStation/README.md#create-your-first-vm) for universal
 Mac OS 9.2.2 installation or a supported installed ATA disk. Boot media supplies its exact
-`v02.28` ROM automatically, and managed Rage128Ps is the default display. Virtual Memory follows Mac
-OS's Memory control panel at 128, 256, and 512 MB (fresh/unconfigured 9.2.2 disks default to VM on)
-and stays off at 64 MB; override per Mac in **Mac Settings → Mac Memory** (**Follow Mac OS**,
-**On**, or **Off**; VM costs ~11% more host CPU work). Optional **UnClassic** Linux apps require at least
-128 MB of RAM, Coherent Memory, and the automatic `v02.28` ROM ([SheepStation UnClassic guide](../../SheepStation/README.md#unclassic-debian-13-linux-apps)). Standalone launches use the same default: set
+`v02.28` ROM automatically, and managed ATI Rage 128 Pro is the default display. Virtual Memory follows Mac
+OS's Memory control panel at 128, 256, 512, and 768 MB (fresh/unconfigured 9.2.2 disks default to VM
+on) and stays off at 64 MB and 1024 MB (matching real 1 GB Power Macs); override per Mac in **Mac
+Settings → Mac Memory** (**Follow Mac OS**, **On**, or **Off**; VM costs ~11% more host CPU work).
+Optional **UnClassic** Linux apps require at least 128 MB of RAM, Coherent Memory, and the automatic
+`v02.28` ROM ([SheepStation UnClassic guide](../../SheepStation/README.md#unclassic-debian-13-linux-apps)). Standalone launches use the same default: set
 `NS_M18_GUEST_VM_OFF=1` to keep VM off (logged on `[VM-STATE] policy=`). For standalone setup, see
 [Getting Started](../../docs/GETTING-STARTED.md#configure-and-build) and the [launcher guide](../tools/README.md);
 bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM.
@@ -50,8 +51,8 @@ bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM
 - **Special > Shut Down:** Cleanly exits, runs cleanup, and prints JIT coverage/missed-opcode summary.
 - **Special > Restart:** On NewWorld profiles, resets in-process in the same PID
   (`ns_newworld_reset_machine()`, `[RESTART-POLICY] mode=same-pid source=default`), keeping process,
-  Console, and native NVRAM wire intact ([#3360](https://github.com/khawkins98/NewSheep/issues/3360); exits 70 if durability/runtime reopen fails, [#3512](https://github.com/khawkins98/NewSheep/issues/3512)).
-  The `#460` exit-75 relaunch loop and `NS_NEWWORLD_RESTART` are retired. OldWorld and New Classic
+  running Mac window, and native NVRAM wire intact (exits 70 if durability/runtime reopen fails).
+  The legacy exit-75 relaunch loop and `NS_NEWWORLD_RESTART` are retired. OldWorld and New Classic
   stop cleanly on Restart.
 - **Closing the window:** Triggers a clean exit.
 - **Force quit:** Verify the exact owned PID (`emu_pid` in slot lease, or executable/args/image for
@@ -61,8 +62,7 @@ bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM
 ### Software Update and Shut Down
 
 Mac OS 9.2.2 enables a weekly Software Update check on first boot whose background run can dismiss
-the Shut Down dialog without shutting down
-([#3013](https://github.com/khawkins98/NewSheep/issues/3013)). SheepStation clears that weekly day
+the Shut Down dialog without shutting down. SheepStation clears that weekly day
 in Mac OS's `Software Update Preferences` on first stopped shutdown after install (recording the
 original in `software-update-schedule.json`; re-enable in guest **Control Panels > Software
 Update**). Pre-existing/imported stopped 9.2.2 Macs prompt on startup (**Turn Off**, **Not Now**,
@@ -76,8 +76,7 @@ SheepStation runs up to 3 Macs concurrently. Starting another (or during a solo 
 After an unexpected quit, a full slot pool shows **Clearing up after a Mac that quit
 unexpectedly…** and may wait up to a minute (or need **Retry Start**); slots held by another host
 login require restarting the computer. Launcher failures quote the last launcher line. CLI
-`sheep boot` keeps a 2-hour `NS_HOST_WAIT` default; only the app caps waits at 1 minute
-([#2979](https://github.com/khawkins98/NewSheep/issues/2979)).
+`sheep boot` keeps a 2-hour `NS_HOST_WAIT` default; only the app caps waits at 1 minute.
 
 <a id="changing-the-guest-resolution"></a>
 
@@ -92,25 +91,25 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
   (`1002:5046 / ATY,Rage128Ps`; default, sole ATI 3D option, rendering still in development; follows
   host window changes using valid native modes on 9.2.2/v02.28), **ATI Radeon R100 / 7200-class**
   (needs extracted `ATY,Rage6ag`, fixed at `640x480`, boots Finder with repaint, driver-wait, and
-  unaccepted-3D limits), and **Default Display** / **Standard Display** (2D compatibility fallback
+  unaccepted-3D limits), and **Standard Display** (2D compatibility fallback
   with broader sizes and custom startup sizes within host limits; live switches stay a bounded list).
   Before each fresh **Start** of a stopped NewWorld Mac, SheepStation asks which adapter to use
   (saved preselected; **Remember for this Mac** skips future prompts, restore **Ask** in Display
   settings; guest **Restart** keeps current hardware and remembering does not skip resize
   confirmation).
-- **Follow Window Size (`dynamic_resize`):** Enabled by default on new managed Rage128Ps Macs
+- **Follow Window Size (`dynamic_resize`):** Enabled by default on new managed ATI Rage 128 Pro Macs
   (existing prefs kept; set `dynamic_resize false` or `NS_DYNAMIC_RESIZE=0` for fixed resolution +
-  scaling/letterboxing; fullscreen and chroma-key overlays stay fixed). After a Console drag settles
-  for `NS_DYNAMIC_RESIZE_SETTLE_MS` (350 ms), SheepStation previews current/selected size, depth,
-  and scaled rectangles and asks before switching (**Keep Current Resolution**, **Change Resolution**,
-  or **Choose another size** from the validated driver catalogue; failed queries are not reported
-  as empty; stale proposals and no-op current-size selections do not switch; nearest-fit resizes the
-  window to the new framebuffer while manual picks fit inside the current window). Startup defers to
-  the latest size until Finder settles; switches can pause several seconds (classic gray desktop;
-  safety wait requires 300 advancing guest Ticks + qualified End IRQ). Larger ATI modes may drop
-  colour depth (retained until changed in Monitors). Standalone native window following remains
-  automatic when enabled. **Available Resolutions** configures Default Display independently of
-  Follow.
+  scaling/letterboxing; fullscreen and chroma-key overlays stay fixed). After a running Mac window
+  drag settles for `NS_DYNAMIC_RESIZE_SETTLE_MS` (350 ms), SheepStation previews current/selected
+  size, depth, and scaled rectangles and asks before switching (**Keep Current Resolution**,
+  **Change Resolution**, or **Choose another size** from the validated driver catalogue; failed
+  queries are not reported as empty; stale proposals and no-op current-size selections do not
+  switch; nearest-fit resizes the window to the new framebuffer while manual picks fit inside the
+  current window). Startup defers to the latest size until Finder settles; switches can pause
+  several seconds (classic gray desktop; safety wait requires 300 advancing guest Ticks + qualified
+  End IRQ). Larger ATI modes may drop colour depth (retained until changed in Monitors). Standalone
+  native window following remains automatic when enabled. **Available Resolutions** configures
+  Standard Display independently of Follow.
 - **Input capture & edge release:** With the software cursor, one click inside a released guest
   window captures relative input (click is not forwarded); focus loss or `Ctrl-F5` (default hotkey)
   releases. Hardware-cursor and VNC input remain absolute. Pushing off any screen edge releases
@@ -125,7 +124,7 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 
 <a id="window-settings-dialog-and-capture"></a>
 
-> **Window, settings dialog and capture are three separate controls ([#1849](https://github.com/khawkins98/NewSheep/issues/1849)).** `nogui true` only
+> **Window, settings dialog and capture are three separate controls.** `nogui true` only
 > skips the settings dialog, never making a run headless. The native SDL guest window hides when
 > `NS_SDL_HIDE_WINDOW=1` is set (window only; e2e lanes set it via `NS_E2E_HIDE_WINDOW=1`) or when
 > `NS_SILICONSHEEP_CONSOLE` is set, which also selects the SheepStation VNC modifier profile.
@@ -274,7 +273,6 @@ for NAT. For a direct launch, select the backend in prefs. Research profiles and
 `./SheepShaver` launches keep GMAC off unless `NS_NW_GMAC=1`. To remove the card from the
 supported installer profile, use
 `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_NW_GMAC=0`.
-[GMAC support and AppleTalk startup](https://github.com/khawkins98/NewSheep/issues/2670)
 
 ### Secure websites (SheepSSL)
 
@@ -295,7 +293,7 @@ the internet.
 **When it is on.** The per-Mac setting in **Mac Settings → Networking → SheepSSL secure web
 (experimental)** has three choices: **Automatic (default)**, **On**, and **Off**. **Automatic**
 follows SheepStation's built-in default (`SHEEPSSL_PRODUCT_DEFAULT_ON`, which is **on** by default
-in release builds; [#3757](https://github.com/khawkins98/NewSheep/issues/3757)), so SheepSSL is on
+in release builds), so SheepSSL is on
 for both new and existing Macs unless you chose **Off**. SheepSSL only works with **Internet
 (NAT)** networking; with **None** or **VDE Bridge**, it is off. Change the setting with the Mac
 shut down; it takes effect the next time the Mac starts. If the setting is greyed out, the line
@@ -681,25 +679,28 @@ directly.
 
 | Component | What it does | Wizard default |
 |---|---|---|
+| **Direct Pointer** | Installs the `SheepStation Pointer` extension into `System Folder:Extensions` so your host macOS cursor tracks 1-to-1 inside Mac OS 9 at 60 Hz without relative-mouse capture (requires a restart). | Checked (`run`) |
 | **Secure Web Certificate** | Installs this host's SheepStation CA certificate in Netscape Navigator 4.77 and/or Internet Explorer 5 via each browser's own certificate dialog (`Install Certificate` defaults to **Both** or **Choose One...**, alongside `Install in Netscape`, `Install in Internet Explorer`, `SheepStation CA.crt`, `Fingerprints`; fallback `http://10.0.2.2:4430/`). See [Secure websites (SheepSSL)](#secure-websites-sheepssl). | Checked (`interactive`; unchecked if CA not ready) |
 | **Classic Web Starter** | Provides `Open Start Page` (finder-safe launcher), `Start Page.html`, and `Bookmarks.html` (`SheepStation Classic Web` bookmark folder) in classic HTML for Navigator 4.77 and IE5, linking both plain `http://` classic sites and SheepSSL `https://` sites. | Standalone (open from its folder) |
 | **Set Time Zone** | Reads the host-generated `Host Time Zone` file (`SHEEPSTATION-TIMEZONE/1`), compares your Mac's current setting with the host's GMT offset and Daylight Saving Time, and updates `WriteLocation` (preserving latitude/longitude) on confirmation. | Checked (`run`) |
-| **SheepStation Printer** | Installs the `SheepStation PDF` PostScript Printer Description (PPD) into `System Folder:Extensions:Printer Descriptions` (also includes an optional `SheepStation Architectural` large-format PPD in its folder for manual install), creates and selects the `SheepStation PDF` LPR desktop printer (`10.0.2.2`, queue `sheepstation`), and offers **Print Test Page** to verify end-to-end PDF output. Includes `Read Me` with manual Desktop Printer Utility fallback steps. | Checked (`run`; applies when PDF Printer is on with Internet NAT) |
+| **SheepStation Printer** | Installs the `SheepStation PDF` PostScript Printer Description (PPD) into `System Folder:Extensions:Printer Descriptions` (also includes an optional `SheepStation Architectural` large-format PPD in its folder for manual install), creates and selects the `SheepStation PDF` LPR desktop printer (`10.0.2.2`, queue `sheepstation`), and offers **Print Test Page** to verify end-to-end PDF output (and optional forwarding to a macOS CUPS printer via **Print…**). Includes `Read Me` with manual Desktop Printer Utility fallback steps. | Checked (`run`; applies when PDF Printer is on with Internet NAT) |
+| **Finder Hibernate Menu** | Installs the optional `SheepStation Hibernate` extension into `System Folder:Extensions`, adding **Special → Hibernate** to the Mac OS 9 Finder to suspend the running Mac to disk (~2 s APFS resume; requires a restart; unavailable while UnClassic is enabled). | Checked (`run`) |
+| **QuickTime Webcam** | Installs the optional `SheepStation Webcam` extension (`Setup Webcam`) so QuickTime apps can capture video from an opt-in macOS camera or test pattern enabled in **Mac Settings → Sound** (requires a restart). | Unchecked (`run`) |
 | **Network Check** | Queries Open Transport (`OTInetGetInterfaceInfo`) for IP address, subnet mask, router, and DNS server, probes SheepSSL bridge reachability at `http://10.0.2.2:4430/`, and provides an **Open TCP/IP** button to open `System Folder:Control Panels:TCP/IP` directly. | Checked (`interactive`) |
-| **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders** while stopped. | Checked (`run`) |
+| **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders**. | Checked (`run`) |
 | **Desktop Setup** | Personalizes your Mac OS 9 Desktop: creates a `Classic Mac Links` Desktop folder of native Internet Location shortcuts (Macintosh Garden, Mac OS 9 Lives, FrogFind, 68k.news, SheepStation, and SheepStation Secure Web), reversibly moves stock Mac OS 9 Desktop aliases (`Register with Apple`, `Browse the Internet`, `Mail`, `QuickTime Player`) into `Unused Desktop Items`, and installs four SheepStation artworks into `System Folder:Appearance:Desktop Pictures:` while setting your chosen wallpaper via Appearance. | Unchecked (`interactive`) |
 | **Guest System Report** | Read-only diagnostic tool that writes `SheepStation System Report.txt` (`SimpleText`) on your Desktop after confirmation, recording Mac OS version, machine type, Virtual Memory/RAM, display mode, Open Transport IP/DNS, mounted volumes, and time zone GMT offset/DST. | Unchecked (`run`) |
 | **System Preset** | Reversibly disables unused Mac OS 9 services for a single-user Mac (Multiple Users, USB Printer Sharing, and unused iTunes portable device drivers), previewing every file before moving active items to `(Disabled)` folders and recording moved items in `System Folder:Preferences:SheepStation Preset Snapshot`. Credited to Mac OS 9 Lives contributors DieHard and macTron. | Unchecked (`interactive`) |
 | **Get Classic Software** | Copies selected classic apps, add-ons, and native Mac OS 9 Appearance Manager themes (`System Folder:Appearance:Theme Files:`) to Mac OS 9. For a 1-click flow without swapping discs, choose **Devices → Optical Drive → Software Library…** in SheepStation: the host downloads and prepares your selections and inserts a single self-contained Classic Software disc containing both this app and the payload (works with SheepSSL off). Advanced users can also stage/prepare on the host (`sheep classic-software stage` / `prepare`) or open a payload folder via **Choose Folder**. | Unchecked (`interactive`) |
-| **SheepStation Settings** | Native 3-tab Mac OS 9 control-panel application (**General**, **Hardware**, **Sharing & Network**) with live **Mac Name** editing, live host-parity toggles (host audio mute, display resolution lock, PDF Printer **Open in Preview**), a 4-step Platinum **Mac Memory** slider (`64 / 128 / 256 / 512 MB`, staged for next restart), live integration status (works with Networking Off, VDE, or Internet NAT), and deep-links to the matching **Mac Settings** section on your Mac. Includes a reversible **Install on Mac…** option that copies the self-contained application into `Control Panels` or `Apple Menu Items` so it keeps working after Guest Tools is ejected. | Unchecked (`interactive`) |
+| **SheepStation Settings** | Native 3-tab Mac OS 9 control-panel application (**General**, **Hardware**, **Sharing & Network**) with live **Mac Name** editing, live host-parity toggles (host audio mute, display resolution lock, PDF Printer **Open in Preview**), a 4-step Platinum **Mac Memory** slider (`64 / 128 / 256 / 512 MB`, staged for next restart — choose `768` or `1024 MB` in host **Mac Settings → Mac Memory**), live integration status (works with Networking Off, VDE, or Internet NAT), and deep-links to the matching **Mac Settings** section on your Mac. Includes a reversible **Install on Mac…** option that copies the self-contained application into `Control Panels` or `Apple Menu Items` so it keeps working after Guest Tools is ejected. | Unchecked (`interactive`) |
+| **SheepStation Dock** | Optional clean-room floating Platinum launcher bar for Finder, Control Panels, Apple Menu items, SheepStation Settings, and Desktop apps. Opt-in only; never modifies `Startup Items` on its own. | Unchecked (`interactive`) |
 
 ### Guest Tools updates
 
 SheepStation remembers which Guest Tools disc version and component versions each Mac has inserted.
 When a newer release ships an updated disc or component:
 
-- The menu item reads **Insert Guest Tools (Update Available)** in the Console's **Optical Drive**
-  menu.
+- The menu item reads **Insert Guest Tools (Update Available)** in **Devices → Optical Drive**.
 - **Mac Settings → CD/DVD** displays an **Update available:** banner listing the new disc version
   and updated components (and, if an older Guest Tools disc is still in the drive, reminds you to
   eject it first before inserting the new one).
@@ -778,7 +779,7 @@ and native ARM64 lowering for common scalar floating-point instructions.
   1. Boot a full Mac OS 9 installation, not the installer CD.
   2. Adjust guest **Control Panels → Mouse → Mouse Tracking** first.
   3. Only then tune host `mousegrabscale` (very high values make the pointer step per Mac OS tick).
-  Context: emulated ADB mice cap at ±63 units/report authentically ([#416](https://github.com/khawkins98/NewSheep/issues/416)).
+  Context: emulated ADB mice cap at ±63 units/report authentically.
 - **No network:** Check the [launcher connection and guest TCP/IP settings](#connect-mac-os-922-to-the-internet).
 - **`https://` sites won't open in Navigator or IE5:** see the SheepSSL
   [troubleshooting list](#troubleshooting-sheepssl).
@@ -864,15 +865,15 @@ One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` su
 | `jitcachesize` | int | 256M | JIT code cache size (virtual memory, no cost until used) |
 | `vncport` | int | 5900 | VNC server port |
 | `title` | string | `SheepShaver` | Window title so concurrent runs stay distinguishable (JIT stats suffix appended; overridden per run by `NS_WINDOW_TITLE`) |
-| `architecture` | string | (unset = `coherent`) | System architecture: `coherent` (default; guest VM on or off) or `newclassic` (experimental; see [New Classic](#new-classic-experimental)). Legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and refused at startup. Overridden per run by `NS_ARCHITECTURE`. See [System architecture](#system-architecture). |
+| `architecture` | string | (unset = `coherent`) | System architecture: `coherent` (default; guest VM on or off) or `newclassic` (experimental; see [New Classic](#new-classic-experimental)). Legacy `routed` is retired and refused at startup. Overridden per run by `NS_ARCHITECTURE`. See [System architecture](#system-architecture). |
 | `mousegrabscale` | int | 150 | Captured/relative mouse speed percentage, clamped to 25–400 (`150` = 1.5×; ungrabbed/absolute unchanged) |
 | `mouseedgerelease` | bool | true | Release captured input by pushing pointer off a screen edge (see [Display, resolution and input](#display-resolution-and-input)) |
 | `mouseedgedwell` | int | 250 | Sticky edge dwell (ms) before pushing counts, preventing accidental release on fast arrival |
 | `mouseedgepush` | int | 80 | Required push strength in guest pixels (pressure drains continuously, requiring sustained speed rather than resting pressure) |
 | `adbpollhz` | int | 0 | **Advanced.** NewWorld ADB poll rate in Hz (`0` = device autopoll ~91 Hz, recommended; nonzero values clamp at device rate to slow polling, or `-1` to disable; lower values degrade input — see `DIAGNOSTICS.md`) |
-| `dynamic_resize` | bool | false | Ask Classic Mac OS to follow settled SheepStation Console or native guest-window resizes via nearest mode (enabled on new Rage128Ps Macs; existing choices kept; R100 and standalone profiles stay fixed unless enabled) |
-| `video_mode_list` | string | `legacy` | Available resolutions: `legacy` caps pre-[#632](https://github.com/khawkins98/NewSheep/issues/632) list below startup size; `full` advertises every host-fitting catalogue mode (new SheepStation VMs use `full`) |
-| `altivec` | bool | true | Advertise AltiVec (`'ppcf'` gestalt; JIT always compiles AltiVec→NEON, OldWorld lacks gestalt without it). Default on since [#1272](https://github.com/khawkins98/NewSheep/issues/1272) — see caveat below |
+| `dynamic_resize` | bool | false | Ask Classic Mac OS to follow settled running Mac window resizes via nearest mode (enabled on new ATI Rage 128 Pro Macs; existing choices kept; R100 and standalone profiles stay fixed unless enabled) |
+| `video_mode_list` | string | `legacy` | Available resolutions: `legacy` caps the list below startup size; `full` advertises every host-fitting catalogue mode (new SheepStation VMs use `full`) |
+| `altivec` | bool | true | Advertise AltiVec (`'ppcf'` gestalt; JIT always compiles AltiVec→NEON, OldWorld lacks gestalt without it). Default on — see caveat below |
 | `autorepair` | bool | true | Auto-confirm completed unclean-shutdown "Disk First Aid" alert via ADB Return (never dismisses an in-progress repair; override with `NS_AUTO_CONFIRM_REPAIR=0`; see `DIAGNOSTICS.md` for logs and tick-thread polling) |
 
 SheepStation has no BIN/CUE parser; native NewWorld ATAPI accepts read-only, 2,048-byte-aligned ISOs
@@ -880,15 +881,15 @@ SheepStation has no BIN/CUE parser; native NewWorld ATAPI accepts read-only, 2,0
 tested backend).
 
 > **`altivec` caveat.** The AArch64 JIT compiles PPC AltiVec to ARM NEON regardless of this pref
-> (including 18 hot forms nativised in [#3239](https://github.com/khawkins98/NewSheep/issues/3239); others use the interpreter bridge). `altivec` only
+> (nativising hot vector forms; others use the interpreter bridge). `altivec` only
 > controls SheepShaver's OldWorld `'ppcf'` Gestalt shim (`emul_op.cpp`, verified on OldWorld:
 > AltiVec Fractal Carbon runs its vector kernel through the JIT); NewWorld ROMs register `'ppcf'`
-> directly regardless of `altivec false`. Default on since [#1272](https://github.com/khawkins98/NewSheep/issues/1272) ([#1260](https://github.com/khawkins98/NewSheep/issues/1260)/[#1249](https://github.com/khawkins98/NewSheep/issues/1249) closed; real lazy
-> `MSR[VEC]` switching default on since [#2079](https://github.com/khawkins98/NewSheep/issues/2079)). Under New Classic, AltiVec registers are not saved
+> directly regardless of `altivec false`. Default on (with lazy `MSR[VEC]` switching).
+> Under New Classic, AltiVec registers are not saved
 > across MP task switches. Where available, SheepStation calls this setting **AltiVec Gestalt
 > Shim** under **Mac Settings → Advanced → Expert Settings** (with **Expert mode** on).
 > For the detected Mac OS 9.2.2 ROM in Coherent Memory, Settings explains that the ROM advertises
-> AltiVec directly. Report vector-app issues on [#2087](https://github.com/khawkins98/NewSheep/issues/2087) (dev override:
+> AltiVec directly. Report vector-app issues on GitHub (dev override:
 > `NS_FORCE_ALTIVEC=1`/`=0` for the Gestalt shim).
 
 ### Environment variables
@@ -901,8 +902,8 @@ generated inventory is [DIAGNOSTIC-INDEX.md](DIAGNOSTIC-INDEX.md).
 | Variable | Description |
 |----------|-------------|
 | `NS_USE_JIT=0` | Force interpreter mode (JIT is on by default) |
-| `NS_ARCHITECTURE=coherent`/`newclassic` | System architecture; overrides the `architecture` pref ([details](#system-architecture)). Unset = Coherent Memory (VM on or off; Routed retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) Phase C); `newclassic` selects New Classic (experimental). Logged as `[ARCHITECTURE]`. |
-| `NS_M18_GUEST_VM_OFF` | Guest Virtual Memory policy. Unset = Mac OS decides on supported 9.2.2 (`v02.28`, Coherent, 128/256/512 MB) and VM stays off elsewhere; `0` = Mac OS decides; any other value (`1`) = keep VM off. Logged as `[VM-STATE] policy=` ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)). |
+| `NS_ARCHITECTURE=coherent`/`newclassic` | System architecture; overrides the `architecture` pref ([details](#system-architecture)). Unset = Coherent Memory (VM on or off; legacy Routed is retired); `newclassic` selects New Classic (experimental). Logged as `[ARCHITECTURE]`. |
+| `NS_M18_GUEST_VM_OFF` | Guest Virtual Memory policy. Unset = Mac OS decides on supported 9.2.2 (`v02.28`, Coherent, 128/256/512/768 MB) and VM stays off elsewhere (including 64 MB and 1024 MB); `0` = Mac OS decides; any other value (`1`) = keep VM off. Logged as `[VM-STATE] policy=`. |
 | `NS_WINDOW_TITLE=text` | Per-run window title; beats `title` pref (`ss-slot-boot.sh` sets it from `--label` as `slot N · #issue · branch · label`; e2e sets `e2e · #issue · branch · script`). Empty = unset. |
 | `NS_M18_AUDIO_REFILL=0` | Opt-out for NewWorld's default callback-backed AWACS `moreRtn` PCM refill (an empty `SoundParamBlock` carrying `moreRtn` reaches SDL; `0` isolates callback regressions and may hang/mute double-buffered games; `=1` enables on legacy profiles). |
 
@@ -913,10 +914,10 @@ The `architecture` setting selects how Mac OS 9.2.2 runs; startup logs report it
 | Value | Name | What it is |
 |---|---|---|
 | `coherent` | **Coherent Memory** (default) | Every Mac memory access goes through one translation that follows Mac OS's own page tables, so the emulator and Mac OS always agree on where memory is. |
-| `newclassic` | **New Classic** (experimental) | A rebuilt, lightweight kernel like Apple's Classic environment, with no NanoKernel, Open Firmware or emulated devices ([#2851](https://github.com/khawkins98/NewSheep/issues/2851)). Fast, but ATI acceleration, networking, guest Virtual Memory and other features are missing. It needs a boot disk served through `.Disk`; see [New Classic](#new-classic-experimental). |
+| `newclassic` | **New Classic** (experimental) | A rebuilt, lightweight kernel like Apple's Classic environment, with no NanoKernel, Open Firmware or emulated devices. Fast, but ATI acceleration, networking, guest Virtual Memory and other features are missing. It needs a boot disk served through `.Disk`; see [New Classic](#new-classic-experimental). |
 
 Coherent Memory is the default (runs 9.2.2 with VM on or off; other NewWorld ROMs run with VM off
-best-effort; legacy `routed` retired in [#2871](https://github.com/khawkins98/NewSheep/issues/2871) and falls back to Coherent at startup). From CLI/prefs,
+best-effort; legacy `routed` is retired and falls back to Coherent at startup). From CLI/prefs,
 use `architecture newclassic` or `NS_ARCHITECTURE=newclassic`.
 
 **In SheepStation**, set per Mac while stopped in **Mac Settings → Advanced → System architecture**
@@ -948,16 +949,16 @@ Both profiles attach the boot disk via the `.Disk` driver (`NS_II_BOOT_DISK_HLE=
 (`newclassic-product-v0228 --system DISK`) writes the Mac's real disk after taking an APFS
 snapshot (see [New Classic APFS snapshots](#new-classic-apfs-snapshots)); run by hand, make your own copy first.
 
-Measured on [#2851](https://github.com/khawkins98/NewSheep/issues/2851): boots installer CD and installed 9.2.2 disk to Finder with extensions on, opens
+Measured results: boots installer CD and installed 9.2.2 disk to Finder with extensions on, opens
 apps, passes 30-minute idle, Disk First Aid, Shut Down sound, and clean Shut Down; mouse movement,
 clicks, double-clicks, and drags work in SheepStation and VNC. With no display interrupt, the host
 runs the cursor task on the 60 Hz tick (`[PK-DEV] cursor task`). Reached Finder in ~0.55× the
 default architecture's CPU time (measured on PK-13 before WP3/WP4). Subsequent updates added
-host-side AltiVec vector-register save/restore across context switches ([#3728](https://github.com/khawkins98/NewSheep/issues/3728)), ExtFS shared folder
-with unit-62 Shut Down safety ([#3747](https://github.com/khawkins98/NewSheep/issues/3747)), single-volume runtime `.Disk` attach ([#3750](https://github.com/khawkins98/NewSheep/issues/3750)), and paravirtual
-`slirp` Ethernet (DHCP/HTTP/Shut Down verified on `newclassic-disk-922`, [#3767](https://github.com/khawkins98/NewSheep/issues/3767)).
+host-side AltiVec vector-register save/restore across context switches, ExtFS shared folder
+with unit-62 Shut Down safety, single-volume runtime `.Disk` attach, and paravirtual
+`slirp` Ethernet (DHCP/HTTP/Shut Down verified on `newclassic-disk-922`).
 
-Known gaps ([#2851](https://github.com/khawkins98/NewSheep/issues/2851)):
+Known gaps:
 
 - no ATI Rage 128 acceleration (not in New Classic's device tree);
 - no USB; VDE/AppleTalk networking and SheepStation app-launched ExtFS/Ethernet remain unverified;

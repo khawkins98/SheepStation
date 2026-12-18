@@ -167,7 +167,8 @@ describe("Guest Virtual Memory diagnostics", () => {
     expect(off).toContain('id="debug-NS_JIT_PROFILE"');
     expect(off).toContain('<option value="" selected>Off</option>');
     expect(off).toContain('<option value="1" >On — count per-block executions (NS_JIT_PROFILE=1)</option>');
-    expect(off).toContain("#3451 Follow Mac OS Virtual Memory default");
+    expect(off).toContain("Follow Mac OS Virtual Memory default");
+    expect(off).not.toContain("#3451");
     expect(off).toContain("[GUEST-IJIT] FATAL");
     expect(off).toContain("Mac Memory → Virtual Memory");
     expect(off).toContain("Off");
@@ -608,11 +609,11 @@ describe("Plain-language Configure for a 9.2.2 Mac", () => {
     expect(html.indexOf('id="setting-dynamic_resize"')).toBeLessThan(html.indexOf('display-sizing-fold'));
   });
 
-  it("Display keeps Startup Resolution in the open, enabled, for Default Display", () => {
+  it("Display keeps Startup Resolution in the open, enabled, for Standard Display", () => {
     const html = renderSettingsSectionContent(profile(), false, "display", context);
     expect(outsideFolds(html)).toContain("Startup Resolution");
     expect(html).not.toMatch(/id="setting-screen-preset"[^>]*disabled/);
-    expect(html).not.toContain("Default Display options");
+    expect(html).not.toContain("Standard Display options");
   });
 });
 
@@ -628,8 +629,9 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
     expect(html).toContain('<option value="host-call"');
     expect(html).toContain("AppleTalk starts on Ethernet at startup");
     expect(html).toContain("cannot be reached from outside");
-    expect(html).toContain("#2670");
-    expect(html).toContain("#2790");
+    expect(html).not.toContain("#2670");
+    expect(html).not.toContain("#2790");
+    expect(html).not.toContain('id="setting-vncserver"');
     expect(html).toContain('id="setting-ether"');
     expect(html).toContain('<option value="vde"');
     expect(html).toContain('<option value="slirp"');

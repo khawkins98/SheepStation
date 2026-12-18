@@ -39,6 +39,9 @@ describe("New Mac Linux apps", () => {
     expect(wantsUnclassic(fresh)).toBe(true);
     expect(unclassicStep(fresh)).toMatch(/id="wizard-unclassic"[^>]+checked/);
     expect(unclassicStep(fresh)).toContain("Sharing starts off");
+    expect(unclassicStep(fresh)).toContain("Mac HFS volumes are not shared into Linux");
+    expect(unclassicStep(fresh)).not.toContain("UnClassic Apps");
+    expect(unclassicStep(fresh)).not.toContain("share a Mac volume");
     const skipped = { ...fresh, installUnclassic: false };
     expect(offersUnclassic(skipped)).toBe(true);
     expect(wantsUnclassic(skipped)).toBe(false);

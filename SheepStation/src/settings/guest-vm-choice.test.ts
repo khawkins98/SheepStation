@@ -93,8 +93,8 @@ describe("renderGuestVmOptions and help (#3379 RAM policy)", () => {
     expect(html).not.toMatch(/value="off"[^>]*disabled/);
     expect(guestVmHelp(eligible({ ram_mb: 64 }))).toContain("not available at 64 MB");
   });
-  it("allows On at 128, 256 and 512 MB on Coherent Memory", () => {
-    for (const ram_mb of [128, 256, 512]) {
+  it("allows On at 128, 256, 512 and 768 MB on Coherent Memory", () => {
+    for (const ram_mb of [128, 256, 512, 768]) {
       expect(renderGuestVmOptions(eligible({ ram_mb }))).not.toMatch(/value="on"[^>]*disabled/);
       expect(guestVmHelp(eligible({ ram_mb }))).toBe(GUEST_VM_HELP_BASE);
     }

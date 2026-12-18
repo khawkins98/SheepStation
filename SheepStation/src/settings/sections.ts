@@ -427,10 +427,10 @@ export function vdeHostStatusText(status: VdeHostStatus, custom: boolean): strin
  */
 export function renderGuestVmStateNotice(vmState: string | null | undefined): string {
   if (vmState === "forced-zero") {
-    return `<p class="ss-text-muted"><strong>Warning: Virtual Memory is forced off for this run, not switched off.</strong> Mac OS sees this as Virtual Memory that failed to start: it shows two memory alerts at startup and runs with extensions disabled, so features such as File Exchange and CD drivers may be missing. This is a diagnostic opt-in, not a SheepStation setting (issue #1897).</p>`;
+    return `<p class="ss-text-muted"><strong>Warning: Virtual Memory is forced off for this run, not switched off.</strong> Mac OS sees this as Virtual Memory that failed to start: it shows two memory alerts at startup and runs with extensions disabled, so features such as File Exchange and CD drivers may be missing. This is a diagnostic opt-in, not a SheepStation setting.</p>`;
   }
   if (vmState === "hybrid") {
-    return `<p class="ss-text-muted"><strong>Virtual Memory stays off for this run.</strong> If the Mac's Memory control panel has Virtual Memory off, startup runs exactly as on real hardware. If it asks for Virtual Memory, SheepShaver declines and Mac OS starts the way it does with Virtual Memory switched off: no warnings, extensions load. This is the Off setting, or the default outside Virtual Memory's supported setup (64 MB, New Classic or another ROM) (issues #1897, #3451).</p>`;
+    return `<p class="ss-text-muted"><strong>Virtual Memory stays off for this run.</strong> If the Mac's Memory control panel has Virtual Memory off, startup runs exactly as on real hardware. If it asks for Virtual Memory, SheepShaver declines and Mac OS starts the way it does with Virtual Memory switched off: no warnings, extensions load. This is the Off setting, or the default outside Virtual Memory's supported setup (64 MB, 1024 MB, New Classic or another ROM).</p>`;
   }
   if (vmState === "switched-off") {
     return `<p class="ss-text-muted"><strong>Virtual Memory is switched off for this run</strong>, the way the Memory control panel turns it off. Extensions load normally.</p>`;
@@ -673,7 +673,7 @@ export function renderSettingsSectionContent(
           <option value="false" ${!adapterDisplay.followsHostWindow || !followWindowOn ? "selected" : ""}>Off — scale the existing desktop</option>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "r100"
-          ? "The experimental Radeon R100 display uses a fixed guest mode. Select Rage 128 Pro or Default Display to follow window changes."
+          ? "The experimental Radeon R100 display uses a fixed guest mode. Select ATI Rage 128 Pro or Standard Display to follow window changes."
           : graphicsAdapter === "rage128"
           ? "A Console drag previews the nearest valid ATI mode and asks before switching. Applying it can pause and redraw Mac OS for several seconds. Larger modes may use fewer colours."
           : "A Console drag asks before changing to the nearest offered resolution. Applying it can pause and redraw Mac OS for several seconds. Turn this off for a fixed desktop that scales to fit."}</p>
@@ -727,7 +727,7 @@ export function renderSettingsSectionContent(
             ? "The experimental Radeon display is fixed at <strong>640×480</strong>."
             : "Choose a screen size in Mac OS: <strong>Apple menu → Control Panels → Monitors</strong>."}</p>
             ${graphicsAdapter === "rage128" ? '<p class="ss-text-muted">640×480, 800×600 and 1024×768 are verified.</p>' : ""}</div>
-          ${renderDisclosure({ className: "display-sizing-fold", summary: "Default Display options", body: `<div class="expert-content"><p class="ss-text-muted">These controls apply only to Default Display. Their stored values are preserved when ATI graphics is selected.</p>${sizingControls}</div>` })}`;
+          ${renderDisclosure({ className: "display-sizing-fold", summary: "Standard Display options", body: `<div class="expert-content"><p class="ss-text-muted">These controls apply only to Standard Display. Their stored values are preserved when ATI graphics is selected.</p>${sizingControls}</div>` })}`;
       const updates = `<div class="form-group">
         <label for="setting-frameskip">Refresh Rate</label>
         <select class="input" id="setting-frameskip">
@@ -1034,7 +1034,7 @@ export function renderSettingsSectionContent(
       const ambiguousVde = savedConnections.length > 1
         && savedConnections.some(value => value === "vde" || value.startsWith("vde:"));
       return `
-      ${isNewWorld ? '<p class="ss-text-muted" id="network-922-note">This Mac has an Ethernet adapter. With Internet (NAT) it gets its address automatically (TCP/IP set to "Using DHCP Server"), and can reach the internet but cannot be reached from outside. AppleTalk starts on Ethernet at startup, though Internet (NAT) cannot carry AppleTalk between Macs (#2670, #2790).</p>' : ""}
+      ${isNewWorld ? '<p class="ss-text-muted" id="network-922-note">This Mac has an Ethernet adapter. With Internet (NAT) it gets its address automatically (TCP/IP set to "Using DHCP Server"), and can reach the internet but cannot be reached from outside. AppleTalk starts on Ethernet at startup, though Internet (NAT) cannot carry AppleTalk between Macs.</p>' : ""}
       <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="network-lock-note"' : ""}>
       ${isRunning ? '<p class="configuration-lock-note" id="network-lock-note">Shut down this Mac to change its network configuration.</p>' : ""}
       ${hostCallAvailable || getPref("ethernet_adapter") === "host-call" ? `<div class="form-group">
@@ -1077,17 +1077,18 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Fast keeps Open Transport and TCP/IP enabled, but shortens the AppleTalk router-discovery cadence. It reduced that measured startup phase by about 2.7 seconds. Choose Compatible for any network where you use AppleTalk; selecting VDE does this automatically because Fast may miss a slow router.</p>
       </div>` : ""}
-      <div class="form-group">
+      ${context.developerTools ? `<div class="form-group">
         <label for="setting-vncserver">VNC Server</label>
         <select class="input" id="setting-vncserver">
           <option value="true" ${getPref("vncserver") === "true" ? "selected" : ""}>Enabled</option>
           <option value="false" ${getPref("vncserver") !== "true" ? "selected" : ""}>Disabled</option>
         </select>
+        <p class="ss-text-muted">Requires a developer engine built with <code>--with-vnc</code> (release builds compile without VNC).</p>
       </div>
       <div class="form-group">
         <label for="setting-vncport">VNC Port</label>
         <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
-      </div>
+      </div>` : ""}
       ${renderPrinterSetting(context)}
       </fieldset>
       ${renderPrinterOpenPreviewSetting(vm, context)}
@@ -1417,7 +1418,7 @@ export function renderSettingsSectionContent(
           <option value="0" ${debugEnv.NS_USE_JIT === "0" ? "selected" : ""}>Force interpreter (NS_USE_JIT=0)</option>
         </select>
         <p class="ss-text-muted">Completely disables the JIT. The emulator runs in pure interpreter mode.</p>
-        <p class="ss-text-muted"><strong>Warning:</strong> Under the #3451 Follow Mac OS Virtual Memory default (or Virtual Memory On), <code>NS_USE_JIT=0</code> aborts with <code>[GUEST-IJIT] FATAL</code> once Virtual Memory routes to the instruction JIT. Set <strong>Mac Memory → Virtual Memory</strong> to <strong>Off</strong> before starting with Force Interpreter.</p>
+        <p class="ss-text-muted"><strong>Warning:</strong> Under the Follow Mac OS Virtual Memory default (or Virtual Memory On), <code>NS_USE_JIT=0</code> aborts with <code>[GUEST-IJIT] FATAL</code> once Virtual Memory routes to the instruction JIT. Set <strong>Mac Memory → Virtual Memory</strong> to <strong>Off</strong> before starting with Force Interpreter.</p>
       </div>
       <div class="form-group">
         <label for="debug-NS_JIT_PROFILE">Execution Profiler</label>
