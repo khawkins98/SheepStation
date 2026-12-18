@@ -129,6 +129,26 @@ outside the adapter's call set. This fixture establishes rendering with translat
 client data. It does not measure Quake throughput or establish that a tested page
 boundary mapped to physically discontiguous frames.
 
+### Quake III preview on SheepStation
+
+The classic v1.11 demo launched on the v02.28 Mac OS 9.2.2 ATI games-disk clone with
+guest Virtual Memory on, SLIRP attached, and the original SheepRazor library in
+Extensions. The Apple library's two forks were retained in a backup folder on the
+private clone. The canonical Quake fixture and read-only archive were separate
+from the installation and boot disks.
+
+The application entered the hosted CFM library, produced repeated 640×480 Metal
+swaps into its QuickDraw drawable, and displayed a textured gameplay scene. A
+cropped console frame showed the stone stairs, weapon view, lighting and a health
+pickup. With this arm the original black-frame symptom is absent.
+
+The first timing attempt did not produce an authenticated score. The application
+returned to Finder with `DSErrCode=000a` after the console was recovered and several
+benchmark commands were submitted, including enabling the game's disk log.
+The boot log recorded PPC illegal-instruction execution before the CFM termination
+call. The order establishes the guest error and the rendering result separately.
+The causal command and performance are still unmeasured.
+
 ### Renderer provenance
 
 This local experimental branch uses a Tier 3 port from SheepRazor v0.2.2,
