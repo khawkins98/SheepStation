@@ -1436,6 +1436,9 @@ struct AppState {
     su_offer_deferred: Mutex<HashSet<String>>,
     /// Running `(vm_id, run_id)` pairs whose `attach_at_start` writable disks have converged.
     writable_converged: Mutex<HashMap<String, u64>>,
+    /// In-flight background writable-volume convergence probes keyed by `(vm_id, run_id)` so
+    /// 2-second `get_running_vms` polls deduplicate without blocking the AppKit main thread.
+    writable_converging: Arc<Mutex<HashSet<(String, u64)>>>,
     /// Most recently focused or launched SDL3-managed Mac for host menu bar fallback routing.
     last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
     sleeping_vm_ids: Arc<Mutex<HashSet<String>>>,
@@ -2361,8 +2364,11 @@ fn validate_fresh_installer_rom(family: &str, rom_override: Option<&str>) -> Res
 }
 
 #[tauri::command]
-fn check_system_disk_preformat(path: String) -> vm::SystemDiskPreformatCheck {
-    vm::check_system_disk_preformat(&path)
+async fn check_system_disk_preformat(path: String) -> Result<vm::SystemDiskPreformatCheck, String> {
+    run_blocking("System disk preformat check", move || {
+        Ok(vm::check_system_disk_preformat(&path))
+    })
+    .await
 }
 
 fn build_system_import_preflight_command(
@@ -2408,14 +2414,27 @@ fn run_system_import_preflight(source: &str, env_vars: &HashMap<String, String>)
     Ok(())
 }
 
-#[tauri::command]
-fn preflight_newworld_system_disk(path: String, rom_override: Option<String>) -> Result<vm::ImportPlan, String> {
-    let binding = match rom_override.as_deref().filter(|p| !p.is_empty()) {
+fn preflight_newworld_system_disk_sync(
+    path: &str,
+    rom_override: Option<&str>,
+) -> Result<vm::ImportPlan, String> {
+    let binding = match rom_override.filter(|p| !p.is_empty()) {
         Some(rom) => resolve_rom_file(rom)?,
-        None => resolve_media_rom(&path)?,
+        None => resolve_media_rom(path)?,
     };
-    run_system_import_preflight(&path, &media_rom_env(&binding)?)?;
-    vm::import_plan(&path)
+    run_system_import_preflight(path, &media_rom_env(&binding)?)?;
+    vm::import_plan(path)
+}
+
+#[tauri::command]
+async fn preflight_newworld_system_disk(
+    path: String,
+    rom_override: Option<String>,
+) -> Result<vm::ImportPlan, String> {
+    run_blocking("System disk preflight", move || {
+        preflight_newworld_system_disk_sync(&path, rom_override.as_deref())
+    })
+    .await
 }
 
 fn optical_rpc_status(response: &str) -> Result<(), String> {
@@ -8678,7 +8697,7 @@ async fn show_vm_window(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let _ = &state;
-    let pid = run_blocking_state(app.clone(), "Show VM window RPC", move |s| {
+    let pid = run_blocking_state(app.clone(), "Show Mac window RPC", move |s| {
         raise_vm_window_for_state(&id, None, s)
     })
     .await?;
@@ -8811,7 +8830,7 @@ async fn raise_vm_window(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let _ = &state;
-    let pid = run_blocking_state(app.clone(), "Raise VM window RPC", move |s| {
+    let pid = run_blocking_state(app.clone(), "Raise Mac window RPC", move |s| {
         raise_vm_window_for_state(&id, activation_token.as_deref(), s)
     })
     .await?;
@@ -9202,7 +9221,7 @@ async fn set_vm_sleep(
 ) -> Result<bool, String> {
     let _ = &state;
     let app_for_emit = app.clone();
-    run_blocking_state(app, "Set VM sleep RPC", move |s| {
+    run_blocking_state(app, "Set Mac sleep RPC", move |s| {
         perform_vm_sleep(
             Some(&app_for_emit),
             s,
@@ -9222,7 +9241,7 @@ async fn get_vm_sleep(
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
     let _ = &state;
-    run_blocking_state(app, "Get VM sleep RPC", move |s| {
+    run_blocking_state(app, "Get Mac sleep RPC", move |s| {
         match with_borrowed_rpc(s, &id, |client| client.get_vm_sleep())? {
             Some(sleeping) => {
                 if let Ok(mut guard) = s.sleeping_vm_ids.lock() {
@@ -9536,6 +9555,15 @@ fn ensure_rpc(running: &mut HashMap<String, RunningVm>, id: &str) -> Result<(), 
         }
         Err(e) => Err(format!("RPC not available yet: {}", e)),
     }
+}
+
+async fn run_blocking<T: Send + 'static>(
+    task_name: &'static str,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("{task_name} failed: {e}"))?
 }
 
 async fn run_blocking_state<T: Send + 'static>(
@@ -10398,55 +10426,110 @@ fn get_running_vms(app: tauri::AppHandle, state: State<AppState>) -> Vec<String>
     if let Ok(mut paused) = state.host_sleep_paused_vm_ids.lock() {
         paused.retain(|id| active_ids.contains(id.as_str()));
     }
-    converge_pending_volumes_if_needed(&candidates, &state);
+    converge_pending_volumes_nonblocking(&app, &candidates, &state);
     sync_dock_emblem_from_app(&app);
     candidates.into_iter().map(|(id, _)| id).collect()
 }
 
-fn converge_pending_volumes_if_needed(candidates: &[(String, u64)], state: &AppState) {
-    let to_check: Vec<(String, u64)> = {
-        let done = state
+struct WritableConvergeGuard {
+    in_flight: Arc<Mutex<HashSet<(String, u64)>>>,
+    key: (String, u64),
+}
+
+impl Drop for WritableConvergeGuard {
+    fn drop(&mut self) {
+        let mut set = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.key);
+    }
+}
+
+/// Lock ordering: always acquire `writable_converged` before `writable_converging`.
+fn claim_pending_volume_convergences(
+    candidates: &[(String, u64)],
+    state: &AppState,
+) -> Vec<(String, u64, WritableConvergeGuard)> {
+    let done = state
+        .writable_converged
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut in_flight = state
+        .writable_converging
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut claimed = Vec::new();
+    for (id, run_id) in candidates {
+        if done.get(id).copied() == Some(*run_id) {
+            continue;
+        }
+        let key = (id.clone(), *run_id);
+        if in_flight.insert(key.clone()) {
+            claimed.push((
+                id.clone(),
+                *run_id,
+                WritableConvergeGuard {
+                    in_flight: Arc::clone(&state.writable_converging),
+                    key,
+                },
+            ));
+        }
+    }
+    claimed
+}
+
+fn converge_one_pending_volume(id: &str, run_id: u64, state: &AppState) {
+    let Ok(profile) = vm::get_profile(id) else {
+        return;
+    };
+    let vm_dir = vm::vm_dir_for(id);
+    let attachable_paths: Vec<String> = profile
+        .writable_volumes
+        .iter()
+        .filter(|volume| volume_attachable_at_launch(&vm_dir, volume))
+        .map(|volume| volume.path.clone())
+        .collect();
+    if attachable_paths.is_empty() {
+        let mut done = state
             .writable_converged
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        candidates
-            .iter()
-            .filter(|(id, run_id)| done.get(id).copied() != Some(*run_id))
-            .cloned()
-            .collect()
-    };
-    for (id, run_id) in to_check {
-        let Ok(profile) = vm::get_profile(&id) else {
-            continue;
-        };
-        let vm_dir = vm::vm_dir_for(&id);
-        let attachable_paths: Vec<String> = profile
-            .writable_volumes
-            .iter()
-            .filter(|volume| volume_attachable_at_launch(&vm_dir, volume))
-            .map(|volume| volume.path.clone())
-            .collect();
-        if attachable_paths.is_empty() {
-            if let Ok(mut done) = state.writable_converged.lock() {
-                done.insert(id, run_id);
-            }
-            continue;
+        if done.get(id).copied().unwrap_or(0) < run_id {
+            done.insert(id.to_string(), run_id);
         }
-        if let Ok(status) = get_writable_volumes_for_state(&id, state) {
-            if status.running
-                && status.driver_open
-                && attachable_paths.iter().all(|path| {
-                    status
-                        .volumes
-                        .iter()
-                        .any(|volume| &volume.path == path && volume.present)
-                })
-            {
-                if let Ok(mut done) = state.writable_converged.lock() {
-                    done.insert(id, run_id);
-                }
+        return;
+    }
+    if let Ok(status) = get_writable_volumes_for_state(id, state) {
+        if status.running
+            && status.driver_open
+            && attachable_paths.iter().all(|path| {
+                status
+                    .volumes
+                    .iter()
+                    .any(|volume| &volume.path == path && volume.present)
+            })
+        {
+            let mut done = state
+                .writable_converged
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if done.get(id).copied().unwrap_or(0) < run_id {
+                done.insert(id.to_string(), run_id);
             }
         }
+    }
+}
+
+fn converge_pending_volumes_nonblocking(
+    app: &tauri::AppHandle,
+    candidates: &[(String, u64)],
+    state: &AppState,
+) {
+    for (id, run_id, guard) in claim_pending_volume_convergences(candidates, state) {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = guard;
+            let state = app_clone.state::<AppState>();
+            converge_one_pending_volume(&id, run_id, &state);
+        });
     }
 }
 
@@ -10867,7 +10950,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         }
         "plan-import" => {
             let path = acceptance_arg(args, "--path")?;
-            let plan = preflight_newworld_system_disk(path, None)?;
+            let plan = preflight_newworld_system_disk_sync(&path, None)?;
             acceptance_emit(serde_json::json!({"event": "importPlan", "plan": plan}));
             Ok(0)
         }
@@ -11958,13 +12041,28 @@ fn get_exchange_disk_plan(
     vm::exchange_disk_plan(&id)
 }
 
+fn create_exchange_disk_for_state(id: &str, state: &AppState) -> Result<VmProfile, String> {
+    with_stopped_vm_op(
+        state,
+        id,
+        "Shut down this Mac before creating its Exchange Disk.",
+        "Wait for startup to finish before creating its Exchange Disk.",
+        "Wait for the current disk operation on this Mac to finish before creating its Exchange Disk.",
+        |vm_id| vm::create_managed_exchange_disk(vm_id),
+    )
+}
+
 #[tauri::command]
-fn create_exchange_disk(id: String, state: State<AppState>) -> Result<VmProfile, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before creating its Exchange Disk.".into());
-    }
-    vm::create_managed_exchange_disk(&id)
+async fn create_exchange_disk(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, String> {
+    let _ = &state;
+    run_blocking_state(app, "Create Exchange Disk", move |s| {
+        create_exchange_disk_for_state(&id, s)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -12659,24 +12757,32 @@ async fn restore_vm_snapshot(
 }
 
 #[tauri::command]
-fn delete_vm_snapshot(
+async fn delete_vm_snapshot(
     id: String,
     snapshot_id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let _op = SnapshotOpGuard::acquire(&state, &id)?;
-    let _profile = vm::get_profile(&id)?;
-    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
-    snapshots::delete_snapshot(&root, &snapshot_id)?;
-    emit_vm_snapshots_changed(&app, &id);
-    Ok(())
+    let _ = &state;
+    let app_emit = app.clone();
+    run_blocking_state(app, "Delete snapshot", move |s| {
+        let _op = SnapshotOpGuard::acquire(s, &id)?;
+        let _profile = vm::get_profile(&id)?;
+        let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+        snapshots::delete_snapshot(&root, &snapshot_id)?;
+        emit_vm_snapshots_changed(&app_emit, &id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn assess_update_snapshot_impact() -> Result<app_updater::UpdateSnapshotImpact, String> {
-    let library_root = vm::vm_library_path();
-    app_updater::assess_snapshot_update_risk(&library_root, Some(env!("CARGO_PKG_VERSION")))
+async fn assess_update_snapshot_impact() -> Result<app_updater::UpdateSnapshotImpact, String> {
+    run_blocking("Assess snapshot update impact", || {
+        let library_root = vm::vm_library_path();
+        app_updater::assess_snapshot_update_risk(&library_root, Some(env!("CARGO_PKG_VERSION")))
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -14691,7 +14797,7 @@ sys.exit(cli.main(sys.argv[1:]))
         std::env::set_var("NS_SHEEP_CLI", &sheep);
         std::env::set_var("NS_SLOT_BINARY", &engine);
         crate::vm::test_with_library_root(&library, || {
-            let plan = super::preflight_newworld_system_disk(source.to_string_lossy().into_owned(), None).unwrap();
+            let plan = super::preflight_newworld_system_disk_sync(&source.to_string_lossy(), None).unwrap();
             assert!(plan.can_complete_safely);
             let request = || serde_json::from_value::<crate::vm::CreateVmRequest>(serde_json::json!({
                 "name": "Imported Mac", "romPath": "", "ramMb": 256, "osTarget": "macos922",
@@ -15067,6 +15173,7 @@ sys.exit(cli.main(sys.argv[1:]))
             next_run_id: Arc::new(AtomicU64::new(1)),
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -17230,6 +17337,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             next_run_id: Arc::new(AtomicU64::new(1)),
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -17864,6 +17972,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             next_run_id: Arc::new(AtomicU64::new(1)),
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -18448,6 +18557,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             next_run_id: Arc::new(AtomicU64::new(1)),
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -19876,6 +19986,7 @@ fn main() {
             next_run_id: Arc::new(AtomicU64::new(1)),
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -20705,6 +20816,7 @@ mod tests {
                 next_run_id: Arc::new(AtomicU64::new(1)),
                 su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
                 last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -20912,6 +21024,7 @@ mod tests {
             next_run_id: Arc::new(AtomicU64::new(1)),
             su_offer_deferred: Mutex::new(HashSet::new()),
             writable_converged: Mutex::new(HashMap::new()),
+            writable_converging: Arc::new(Mutex::new(HashSet::new())),
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -22567,6 +22680,99 @@ mod tests {
             delete_vm_for_state(vm_id, &state).expect("delete stopped profile");
             assert!(state.running.try_lock().is_ok());
             assert!(vm::get_profile(vm_id).is_err());
+        });
+    }
+
+    #[test]
+    fn test_writable_converge_claim_deduplicates_and_releases_on_drop() {
+        let state = test_app_state();
+        let candidates = vec![("mac-a".to_string(), 7), ("mac-b".to_string(), 3)];
+
+        let first = claim_pending_volume_convergences(&candidates, &state);
+        assert_eq!(first.len(), 2);
+
+        // Concurrent 2-second polls must not spawn duplicate RPC tasks while guards are alive.
+        assert!(claim_pending_volume_convergences(&candidates, &state).is_empty());
+
+        // Panic/unwind while holding a guard must release the slot cleanly via Drop.
+        let mut iter = first.into_iter();
+        let (_, _, guard_a) = iter.next().unwrap();
+        let (_, _, guard_b) = iter.next().unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = guard_a;
+            panic!("simulated probe failure");
+        }));
+
+        // mac-a is re-claimable once its guard dropped; mac-b remains deduplicated until dropped.
+        let second = claim_pending_volume_convergences(&candidates, &state);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].0, "mac-a");
+        drop(second);
+        drop(guard_b);
+
+        // Marking (mac-a, 7) converged skips it while leaving a newer run_id=8 eligible.
+        state
+            .writable_converged
+            .lock()
+            .unwrap()
+            .insert("mac-a".to_string(), 7);
+        let third = claim_pending_volume_convergences(
+            &[("mac-a".to_string(), 7), ("mac-a".to_string(), 8)],
+            &state,
+        );
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].1, 8);
+    }
+
+    #[test]
+    fn test_create_exchange_disk_for_state_respects_stopped_vm_guard() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-exchange-op-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let vm_id = "exchange-op.sheepvm";
+        let vm_dir = root.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id,
+            "name": "Exchange Op",
+            "machine_target": "newworld",
+            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+        }));
+        std::fs::write(root.join("vms.json"), serde_json::to_vec(&vec![profile]).unwrap()).unwrap();
+
+        vm::test_with_library_root(&root, || {
+            let state = test_app_state();
+
+            let launch_guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
+            let err = create_exchange_disk_for_state(vm_id, &state).unwrap_err();
+            assert!(err.contains("startup"), "unexpected error: {err}");
+            assert!(state.running.try_lock().is_ok());
+            drop(launch_guard);
+
+            let op_guard = StoppedVmOpGuard::acquire(&state, vm_id, "r", "l", "other").unwrap();
+            let busy_err = create_exchange_disk_for_state(vm_id, &state).unwrap_err();
+            assert!(
+                busy_err.contains("current disk operation"),
+                "unexpected error: {busy_err}"
+            );
+            drop(op_guard);
+
+            let topology_err = create_exchange_disk_for_state(vm_id, &state).unwrap_err();
+            assert!(
+                topology_err.contains("Exchange Disk"),
+                "expected inner create_managed_exchange_disk result, got: {topology_err}"
+            );
+            assert!(state.running.try_lock().is_ok());
         });
     }
 }

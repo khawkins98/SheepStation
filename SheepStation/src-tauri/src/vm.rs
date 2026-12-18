@@ -1730,7 +1730,7 @@ fn ensure_manifest_readable() -> Result<(), String> {
     let _ = load_manifest();
     match manifest_unreadable_reason() {
         Some(reason) => Err(format!(
-            "SheepStation will not change the VM library while it cannot read the existing one. {}",
+            "SheepStation will not change the Mac library while it cannot read the existing one. {}",
             reason
         )),
         None => Ok(()),
@@ -1739,21 +1739,21 @@ fn ensure_manifest_readable() -> Result<(), String> {
 
 pub fn set_acceptance_vm_library(dir: PathBuf) -> Result<PathBuf, String> {
     fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create acceptance VM library: {}", e))?;
+        .map_err(|e| format!("Could not create acceptance Mac library: {}", e))?;
     let resolved = dir
         .canonicalize()
-        .map_err(|e| format!("Could not resolve acceptance VM library: {}", e))?;
+        .map_err(|e| format!("Could not resolve acceptance Mac library: {}", e))?;
     let real_library = default_vm_library_dir();
     if real_library.canonicalize().unwrap_or(real_library) == resolved {
-        return Err("Acceptance VM library must not be the user's real VM library".to_string());
+        return Err("Acceptance Mac library must not be the user's real Mac library".to_string());
     }
     let mut override_dir = ACCEPTANCE_DIR_OVERRIDE
         .lock()
-        .map_err(|e| format!("Could not lock acceptance VM library: {}", e))?;
+        .map_err(|e| format!("Could not lock acceptance Mac library: {}", e))?;
     if let Some(existing) = override_dir.as_ref() {
         if existing != &resolved {
             return Err(format!(
-                "Acceptance VM library is already fixed at {}",
+                "Acceptance Mac library is already fixed at {}",
                 existing.display()
             ));
         }
@@ -2670,13 +2670,13 @@ fn import_native_system_disk(
         // as UF_IMMUTABLE from Finder's "Locked" checkbox). Unlock and make writable only
         // the owned stage, then prove the writable backend contract before publishing it.
         clear_user_immutable_flag(&staged)
-            .map_err(|e| format!("Could not unlock the VM-owned system copy: {}", e))?;
+            .map_err(|e| format!("Could not unlock the Mac-owned system copy: {}", e))?;
         let mut permissions = fs::metadata(&staged).map_err(|e| e.to_string())?.permissions();
         permissions.set_mode(permissions.mode() | 0o200);
         fs::set_permissions(&staged, permissions)
-            .map_err(|e| format!("Could not make the VM-owned system copy writable: {}", e))?;
+            .map_err(|e| format!("Could not make the Mac-owned system copy writable: {}", e))?;
         OpenOptions::new().read(true).write(true).open(&staged)
-            .map_err(|e| format!("The VM-owned system copy is not writable: {}", e))?;
+            .map_err(|e| format!("The Mac-owned system copy is not writable: {}", e))?;
         fs::rename(&staged, &destination)
             .map_err(|e| format!("Could not publish the managed system disk: {}", e))?;
         Ok(())
@@ -2770,8 +2770,8 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
     let vm_dir = library.join(&id);
     // Creation can run on a worker thread. Only an exclusive mkdir
     // establishes that this attempt owns the new bundle for rollback.
-    fs::create_dir_all(&library).map_err(|e| format!("Failed to create VM library: {e}"))?;
-    fs::create_dir(&vm_dir).map_err(|e| format!("Could not allocate a unique VM bundle: {e}"))?;
+    fs::create_dir_all(&library).map_err(|e| format!("Failed to create Mac library: {e}"))?;
+    fs::create_dir(&vm_dir).map_err(|e| format!("Could not allocate a unique Mac bundle: {e}"))?;
 
     let mut disk_paths = Vec::new();
     let mut installer_partition = None;
@@ -3241,7 +3241,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
     let mut vms = load_manifest();
     let id = make_vm_id(name);
     let vm_dir = vm_library_dir().join(&id);
-    fs::create_dir_all(&vm_dir).map_err(|e| format!("Failed to create VM directory: {}", e))?;
+    fs::create_dir_all(&vm_dir).map_err(|e| format!("Failed to create Mac directory: {}", e))?;
 
     // OldWorld imports preserve the original file. NewWorld imports migrate to one
     // manifest-owned media source and a profile-owned prefs template.
@@ -3822,7 +3822,7 @@ pub fn mark_vm_installed(id: &str) -> Result<VmProfile, String> {
         return Ok(updated);
     }
     let installed_idx = vm.installed_partition.ok_or_else(|| {
-        "This VM has no installer target disk to switch to (it wasn't created with one)".to_string()
+        "This Mac has no installer target disk to switch to (it wasn't created with one)".to_string()
     })?;
     if vm.active_boot_partition == Some(installed_idx) {
         // An earlier call already reordered the disk's partition map so the target
@@ -3831,12 +3831,12 @@ pub fn mark_vm_installed(id: &str) -> Result<VmProfile, String> {
     }
     let installer_idx = vm
         .installer_partition
-        .ok_or_else(|| "VM is missing installer_partition metadata".to_string())?;
+        .ok_or_else(|| "Mac is missing installer_partition metadata".to_string())?;
     let disk_path = vm
         .disk_paths
         .get(0)
         .cloned()
-        .ok_or_else(|| "This VM has no disk to switch boot order on".to_string())?;
+        .ok_or_else(|| "This Mac has no disk to switch boot order on".to_string())?;
 
     // The partition-map swap is intentionally reversible, but it is still an in-place metadata
     // operation on the user's durable VM disk. Make a recoverable APFS clone/copy before the first
@@ -3878,7 +3878,7 @@ pub fn confirm_native_target_boot(id: &str) -> Result<VmProfile, String> {
         .find(|v| v.id == id)
         .ok_or_else(|| format!("Mac '{}' not found", id))?;
     if !vm.is_native_separate_newworld() {
-        return Err("This VM does not use native separate NewWorld storage".to_string());
+        return Err("This Mac does not use native separate NewWorld storage".to_string());
     }
     if !matches!(
         vm.newworld_boot_role.as_deref(),
@@ -3920,10 +3920,10 @@ pub fn return_to_native_installer(id: &str) -> Result<VmProfile, String> {
         .find(|v| v.id == id)
         .ok_or_else(|| format!("Mac '{}' not found", id))?;
     if !vm.is_native_separate_newworld() {
-        return Err("This VM does not use a separate native installer".to_string());
+        return Err("This Mac does not use a separate native installer".to_string());
     }
     if vm.installer_media.as_deref().map_or(true, str::is_empty) {
-        return Err("This VM's installer ISO is no longer available in its manifest".to_string());
+        return Err("This Mac's installer ISO is no longer available in its manifest".to_string());
     }
     if vm.ram_mb != 256 {
         return Err("Choose 256 MB in Mac Memory before starting the installer.".into());
@@ -3965,7 +3965,7 @@ pub fn set_native_installer_media(id: &str, path: String) -> Result<VmProfile, S
         .find(|v| v.id == id)
         .ok_or_else(|| format!("Mac '{}' not found", id))?;
     if !vm.is_native_separate_newworld() {
-        return Err("This VM does not use a separate native installer".to_string());
+        return Err("This Mac does not use a separate native installer".to_string());
     }
     vm.installer_media = Some(path);
     vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.to_string());
@@ -4060,7 +4060,7 @@ pub fn set_newworld_media_source(id: &str, path: String) -> Result<(), String> {
         .find(|v| v.id == id)
         .ok_or_else(|| format!("Mac '{}' not found", id))?;
     if vm.machine_target != "newworld" {
-        return Err("This command is only valid for a NewWorld VM".to_string());
+        return Err("This command is only valid for a NewWorld Mac".to_string());
     }
     if vm.has_persistent_newworld_disk() {
         return Err(
@@ -4106,7 +4106,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
     let dest_dir = vm_library_dir().join(&new_id);
     let duplicate_transport = effective_console_transport(&source);
 
-    copy_dir_recursive(&source_dir, &dest_dir).map_err(|e| format!("Failed to copy VM: {}", e))?;
+    copy_dir_recursive(&source_dir, &dest_dir).map_err(|e| format!("Failed to copy Mac: {}", e))?;
     // The copy's own new device, under the copy's own (unpublished) lease, held until the
     // manifest publication below. Failure rolls the unpublished copy back, as create does.
     let (copy_device, _copy_lease) = if copy_gets_device {
@@ -4189,7 +4189,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
             None
         } else {
             Some(format!(
-                "Warning: {} disk(s) live outside the VM bundle and are shared with the original. Running both VMs simultaneously risks data corruption: {}",
+                "Warning: {} disk(s) live outside the Mac bundle and are shared with the original. Running both Macs simultaneously risks data corruption: {}",
                 shared_external_disks.len(),
                 shared_external_disks.join(", ")
             ))
@@ -4359,14 +4359,14 @@ fn copy_dir_recursive_inner(
 pub(crate) fn owned_newworld_disk(profile: &VmProfile) -> Result<PathBuf, String> {
     if !profile.has_persistent_newworld_disk() {
         return Err(
-            "Automatic recovery is available only for a VM-owned NewWorld system disk".to_string(),
+            "Automatic recovery is available only for a Mac-owned NewWorld system disk".to_string(),
         );
     }
     let disk = profile
         .system_disk
         .as_ref()
         .or_else(|| profile.disk_paths.first())
-        .ok_or("This Mac has no VM-owned system disk")?;
+        .ok_or("This Mac has no Mac-owned system disk")?;
     let path = PathBuf::from(disk);
     let vm_dir = vm_dir_for(&profile.id);
     let resolved_disk = path.canonicalize().unwrap_or_else(|_| path.clone());
@@ -5134,19 +5134,19 @@ pub fn import_removable_disk_image(
         }
         inspect_exchange_disk(&staged)?;
         clear_user_immutable_flag(&staged)
-            .map_err(|e| format!("Could not unlock the VM-owned removable copy: {}", e))?;
+            .map_err(|e| format!("Could not unlock the Mac-owned removable copy: {}", e))?;
         let metadata = fs::metadata(&staged).map_err(|e| e.to_string())?;
         let mut permissions = metadata.permissions();
         permissions.set_mode(permissions.mode() | 0o200);
         fs::set_permissions(&staged, permissions)
-            .map_err(|e| format!("Could not make the VM-owned removable copy writable: {}", e))?;
+            .map_err(|e| format!("Could not make the Mac-owned removable copy writable: {}", e))?;
         // Guest ATA writes require a writable host backend. Prove that contract against only the
         // managed stage; the selected source's permissions and bytes remain untouched.
         OpenOptions::new()
             .read(true)
             .write(true)
             .open(&staged)
-            .map_err(|e| format!("The VM-owned removable copy is not writable: {}", e))?;
+            .map_err(|e| format!("The Mac-owned removable copy is not writable: {}", e))?;
         let provenance = SystemDiskImport {
             source_path: source.to_string_lossy().into_owned(),
             source_sha256: source_sha256.clone(),
@@ -5818,7 +5818,7 @@ pub fn delete_profile(id: &str) -> Result<(), String> {
     if staged {
         fs::rename(&vm_dir, &staged_dir).map_err(|e| {
             format!(
-                "Could not stage VM bundle {} for deletion: {}",
+                "Could not stage Mac bundle {} for deletion: {}",
                 vm_dir.display(),
                 e
             )
@@ -5831,25 +5831,25 @@ pub fn delete_profile(id: &str) -> Result<(), String> {
         if staged {
             return match fs::rename(&staged_dir, &vm_dir) {
                 Ok(()) => Err(format!(
-                    "Could not save VM deletion: {}. The VM bundle was restored.",
+                    "Could not save Mac deletion: {}. The Mac bundle was restored.",
                     commit_error
                 )),
                 Err(rollback_error) => Err(format!(
-                    "Could not save VM deletion ({}) or restore its staged bundle ({}). The files remain at {}.",
+                    "Could not save Mac deletion ({}) or restore its staged bundle ({}). The files remain at {}.",
                     commit_error,
                     rollback_error,
                     staged_dir.display()
                 )),
             };
         }
-        return Err(format!("Could not save VM deletion: {}", commit_error));
+        return Err(format!("Could not save Mac deletion: {}", commit_error));
     }
 
     if staged {
         if !cleanup.as_ref().is_some_and(|w| w.unchanged()) { return Err(format!("Profile removed; staged identity changed, so contents remain at {}.", staged_dir.display())); }
         fs::remove_dir_all(&staged_dir).map_err(|e| {
             format!(
-                "The VM profile was removed, but its files could not be deleted. They remain at {}: {}",
+                "The Mac profile was removed, but its files could not be deleted. They remain at {}: {}",
                 staged_dir.display(),
                 e
             )
@@ -9208,7 +9208,7 @@ mod tests {
             second.name = "Should Not Land".to_string();
             let refusal = create_profile(&second).unwrap_err();
             assert!(
-                refusal.contains("will not change the VM library"),
+                refusal.contains("will not change the Mac library"),
                 "expected a refusal naming the cause, got: {refusal}",
             );
             assert_eq!(
@@ -10123,7 +10123,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
 
-            assert!(error.contains("VM bundle was restored"));
+            assert!(error.contains("Mac bundle was restored"));
             assert!(
                 vm_dir.exists(),
                 "failed deletion must preserve the VM bundle"
