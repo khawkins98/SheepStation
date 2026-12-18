@@ -114,6 +114,21 @@ strings. The direct and covered-window pixel checks still passed on the same boo
 This exercises the initial handshake. Quake itself still needs an installed guest
 library and the remaining client-array and texture calls.
 
+### Quake III texture and vertex inputs
+
+The `OpenGLTexturedProbe_APPL` target replays the reference game's 2D texture,
+subimage, matrix, client-array and `glArrayElement` calls through the shipped
+CFM library. The texture source and vertex array cross 4 KiB guest page boundaries.
+The texture upload also exercises the ninth PPC stack argument. On v02.28 with
+guest Virtual Memory on, the guest reported `glGetError=0` and saw the red textured
+triangle, blue clear color, and both clipping controls in the actual ATI window.
+
+The renderer copies the admitted texture, matrix and array inputs page by page
+using the trapping guest's translation. The other donor pointer handlers are still
+outside the adapter's call set. This fixture establishes rendering with translated
+client data. It does not measure Quake throughput or establish that a tested page
+boundary mapped to physically discontiguous frames.
+
 ### Renderer provenance
 
 This local experimental branch uses a Tier 3 port from SheepRazor v0.2.2,
@@ -122,10 +137,10 @@ This local experimental branch uses a Tier 3 port from SheepRazor v0.2.2,
 `tools/gl/mkgllib.py` from `tools/gl/functions.txt`. It also carries
 `SheepRazor/src/rave/rave_gpu.{cpp,h}`, its generated `rave_shaders.h`, and the two
 shader sources in `tools/rave/shaders/`. SheepStation's native bridge owns activation
-in place of SheepRazor's RAVE preference. The imported fixed-function renderer's raw
-guest-pointer handlers sit behind the adapter's scalar-only call allowlist. Guest
-textures, client arrays, and pointer-based GLU paths require translated copies before
-their selectors can be enabled.
+in place of SheepRazor's RAVE preference. The adapter exposes scalar calls and
+the texture, client-array and matrix inputs that now use translated copies. Other
+raw guest-pointer handlers in the donor, including pointer-based GLU paths, stay
+outside the explicit call set.
 [Source and attribution](https://github.com/ibraud/SheepRazor/tree/781c3606810c3a98819b356e72b8605e73cb8994)
 
 ## Proposed product boundary

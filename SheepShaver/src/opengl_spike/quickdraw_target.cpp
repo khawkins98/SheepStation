@@ -7,7 +7,7 @@
 #include "sysdeps.h"
 #include "opengl_spike.h"
 #include "quickdraw_target.h"
-#include "guest_xlate.h"
+#include "guest_buffers.h"
 #include "machine_profile.h"
 
 #include <algorithm>
@@ -15,23 +15,6 @@
 
 namespace opengl_spike {
 namespace {
-
-bool copy_ram(const OpenGLSpikeCall &call, uint32_t ea, uint8_t *dst, uint32_t size)
-{
-	if (!ea || uint64_t(ea) + size > (uint64_t(1) << 32))
-		return false;
-	while (size) {
-		const uint32_t chunk = std::min(size, 4096u - (ea & 4095u));
-		uint8_t *host = nullptr;
-		if (guest_xlate_data(ea, chunk, false, call.msr, &host, nullptr, nullptr) != GUEST_XLATE_OK)
-			return false;
-		memcpy(dst, host, chunk);
-		ea += chunk;
-		dst += chunk;
-		size -= chunk;
-	}
-	return true;
-}
 
 uint32_t be16(const uint8_t *p)
 {
@@ -46,7 +29,7 @@ uint32_t be32(const uint8_t *p)
 bool read_handle(const OpenGLSpikeCall &call, uint32_t handle, uint32_t &pointer)
 {
 	uint8_t raw[4];
-	if (!copy_ram(call, handle, raw, sizeof(raw)))
+	if (!ReadRam(call.msr, handle, raw, sizeof(raw)))
 		return false;
 	pointer = be32(raw);
 	return pointer != 0;
@@ -74,7 +57,7 @@ bool read_region(const OpenGLSpikeCall &call, uint32_t handle, Region &region)
 {
 	uint32_t pointer;
 	uint8_t header[10];
-	if (!read_handle(call, handle, pointer) || !copy_ram(call, pointer, header, sizeof(header)))
+	if (!read_handle(call, handle, pointer) || !ReadRam(call.msr, pointer, header, sizeof(header)))
 		return false;
 	const uint32_t size = be16(header);
 	if (size < sizeof(header) || (size & 1) || size > 32766 || pointer > UINT32_MAX - sizeof(header))
@@ -82,7 +65,7 @@ bool read_region(const OpenGLSpikeCall &call, uint32_t handle, Region &region)
 	region.bounds = read_rect(header + 2);
 	region.transitions.resize(size - sizeof(header));
 	return region.transitions.empty() ||
-	       copy_ram(call, pointer + sizeof(header), region.transitions.data(), region.transitions.size());
+	       ReadRam(call.msr, pointer + sizeof(header), region.transitions.data(), region.transitions.size());
 }
 
 bool apply_region(const Region &region, WindowTarget &target)
@@ -147,12 +130,12 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 	    !fb_scanout_base || fb_scanout_base < fb_aperture_base)
 		return false;
 	uint8_t port[32];
-	if (!copy_ram(call, guest_port, port, sizeof(port)) ||
+	if (!ReadRam(call.msr, guest_port, port, sizeof(port)) ||
 	    (be16(port + 6) & 0xc000) != 0xc000)
 		return false;
 	uint32_t pixmap;
 	uint8_t pixels[38];
-	if (!read_handle(call, be32(port + 2), pixmap) || !copy_ram(call, pixmap, pixels, sizeof(pixels)))
+	if (!read_handle(call, be32(port + 2), pixmap) || !ReadRam(call.msr, pixmap, pixels, sizeof(pixels)))
 		return false;
 
 	// This adapter is limited to the ATI device's currently admitted 32-bit

@@ -53,7 +53,7 @@ bool ContextSetSize(Context *c, int w, int h);
 void ContextGetSize(const Context *c, int &w, int &h);
 
 // A call other than an agl one, with this context current
-uint32 ContextCall(Context *c, int f, const Arg *a);
+uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr);
 
 // Whether glFlush and glFinish should show the picture: the context
 // draws to the front buffer

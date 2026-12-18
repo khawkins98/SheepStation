@@ -66,4 +66,8 @@ if(SHEEPRAZOR_OPENGL_MACBINARY)
     add_testbench_app(OpenGLDrawableProbe opengl_abi_probe.c testbench_common.r)
     target_compile_definitions(OpenGLDrawableProbe PRIVATE OPENGL_TRIANGLE_PROBE OPENGL_DIRECT_PROBE)
     target_include_directories(OpenGLDrawableProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    add_testbench_app(OpenGLTexturedProbe opengl_abi_probe.c testbench_common.r)
+    target_compile_definitions(OpenGLTexturedProbe PRIVATE
+        OPENGL_TRIANGLE_PROBE OPENGL_DIRECT_PROBE OPENGL_TEXTURED_PROBE)
+    target_include_directories(OpenGLTexturedProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

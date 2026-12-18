@@ -4,7 +4,7 @@
  */
 #include "sysdeps.h"
 #include "opengl_spike.h"
-#include "guest_xlate.h"
+#include "guest_buffers.h"
 #include "cpu_emulation.h"
 #include "thunks.h"
 #include "quickdraw_target.h"
@@ -25,7 +25,7 @@ constexpr uint32_t kContext = 2;
 constexpr uint32_t kRenderer = 3;
 constexpr uint32_t kRendererMemory = 32u << 20;
 constexpr uint32_t kMaxSize = 1024;
-constexpr uint32_t kMaxVertices = 1024;
+constexpr uint32_t kMaxVertices = 16384;
 constexpr size_t kMaxProcesses = 8;
 enum {
 	kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
@@ -38,7 +38,6 @@ enum {
 };
 
 uint32_t guest_strings[4] = {};
-constexpr uint32_t kTriangles = 4;
 constexpr uint32_t kColorBuffer = 0x4000;
 constexpr uint32_t kMaxTextureSize = 0x0d33;
 
@@ -84,17 +83,6 @@ uint8_t *translate(const OpenGLSpikeCall &call, uint32_t ea, uint32_t size, bool
 	    ? host : nullptr;
 }
 
-bool read_be32(const OpenGLSpikeCall &call, uint32_t ea, uint32_t &value)
-{
-	if (ea == 0 || (ea & 3))
-		return false;
-	const uint8_t *src = translate(call, ea, 4, false);
-	if (!src)
-		return false;
-	value = (uint32_t(src[0]) << 24) | (uint32_t(src[1]) << 16) | (uint32_t(src[2]) << 8) | src[3];
-	return true;
-}
-
 void write_be32(uint8_t *dst, uint32_t value)
 {
 	dst[0] = static_cast<uint8_t>(value >> 24);
@@ -128,7 +116,7 @@ bool device_list(const OpenGLSpikeCall &call)
 	if (!call.gpr[0] && call.gpr[1] == 0)
 		return true;
 	uint32_t device;
-	return call.gpr[1] == 1 && read_be32(call, call.gpr[0], device) && device;
+	return call.gpr[1] == 1 && opengl_spike::ReadWord(call.msr, call.gpr[0], device) && device;
 }
 
 uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
@@ -143,7 +131,7 @@ uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
 	bool rgba = false;
 	for (unsigned i = 0; i < 32; ++i) {
 		uint32_t attr, value;
-		if (!read_be32(call, call.gpr[2] + i * 4, attr))
+		if (!opengl_spike::ReadWord(call.msr, call.gpr[2] + i * 4, attr))
 			return report_agl_error(process, kBadPointer);
 		switch (attr) {
 		case 0:
@@ -163,7 +151,7 @@ uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
 			break;
 		case kRedSize: case kGreenSize: case kBlueSize:
 		case kAlphaSize: case kDepthSize: case kStencilSize:
-			if (++i == 32 || !read_be32(call, call.gpr[2] + i * 4, value))
+			if (++i == 32 || !opengl_spike::ReadWord(call.msr, call.gpr[2] + i * 4, value))
 				return report_agl_error(process, kBadPointer);
 			if (attr == kDepthSize) {
 				if (value > 24)
@@ -353,16 +341,53 @@ bool present(const OpenGLSpikeCall &call, Process &process)
 	return true;
 }
 
-uint32_t scalar_call(const OpenGLSpikeCall &call, Process &process)
+const char *const gl_signatures[] = {
+#define GL_FUNCTION(number, name, ret, args) args,
+#include "opengl/gl_functions.inc"
+#undef GL_FUNCTION
+};
+static_assert(sizeof(gl_signatures) / sizeof(gl_signatures[0]) == gl::F_COUNT,
+              "signature table must match the v0.2.2 library");
+
+bool decode_arguments(const OpenGLSpikeCall &call, std::array<gl::Arg, 16> &arguments)
+{
+	unsigned word = 0, fp = 0, index = 0;
+	for (const char *sig = gl_signatures[call.selector]; *sig; ++sig, ++index) {
+		if (index == arguments.size())
+			return false;
+		if (*sig == 'f' || *sig == 'd') {
+			if (fp >= sizeof(call.fpr) / sizeof(call.fpr[0]) || !std::isfinite(call.fpr[fp]))
+				return false;
+			arguments[index].d = call.fpr[fp++];
+			word += *sig == 'd' ? 2 : 1;
+		} else {
+			if (word < sizeof(call.gpr) / sizeof(call.gpr[0])) {
+				arguments[index].u = call.gpr[word];
+			} else {
+				// The first eight integer argument words use r3 through r10.
+				// Their home space begins above the PPC CFM linkage area.
+				const uint64_t address = uint64_t(call.sp) + 24 + 4 * word;
+				if (address > UINT32_MAX ||
+				    !opengl_spike::ReadWord(call.msr, uint32_t(address), arguments[index].u))
+					return false;
+			}
+			++word;
+		}
+	}
+	return true;
+}
+
+uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 {
 	if (!process.current || (!process.target.base && !process.window_port))
 		return 0;
 
-	// The donor renderer still contains handlers that access guest pointers.
-	// Keep it behind an explicit scalar-only set until those handlers are ported.
+	// Expose the calls observed in Quake's fixed-function route. Every
+	// pointer-taking case in this set uses translated, checked guest copies.
+	// Keep the other donor cases inaccessible while their memory ABI is unported.
 	switch (call.selector) {
 	case gl::F_glBegin:
-		if (process.drawing || call.gpr[0] != kTriangles)
+		if (process.drawing || call.gpr[0] > 9)
 			return 0;
 		process.drawing = true;
 		process.vertex_count = 0;
@@ -373,35 +398,68 @@ uint32_t scalar_call(const OpenGLSpikeCall &call, Process &process)
 		process.drawing = false;
 		break;
 	case gl::F_glVertex2f:
+	case gl::F_glArrayElement:
 		if (!process.drawing || process.vertex_count >= kMaxVertices)
 			return 0;
 		++process.vertex_count;
 		break;
 	case gl::F_glClear:
-		if (process.drawing || call.gpr[0] != kColorBuffer)
+		if (process.drawing || (call.gpr[0] & ~(kColorBuffer | 0x0100u | 0x0400u)))
 			return 0;
 		break;
 	case gl::F_glClearColor:
+	case gl::F_glClearDepth:
 		if (process.drawing)
 			return 0;
 		break;
+	case gl::F_glAlphaFunc:
+	case gl::F_glBindTexture:
+	case gl::F_glBlendFunc:
 	case gl::F_glColor3f:
+	case gl::F_glColor4f:
+	case gl::F_glColorPointer:
+	case gl::F_glCullFace:
+	case gl::F_glDeleteTextures:
+	case gl::F_glDepthFunc:
+	case gl::F_glDepthMask:
+	case gl::F_glDepthRange:
+	case gl::F_glDisable:
+	case gl::F_glDisableClientState:
+	case gl::F_glDrawBuffer:
+	case gl::F_glEnable:
+	case gl::F_glEnableClientState:
+	case gl::F_glFinish:
 	case gl::F_glGetError:
+	case gl::F_glLoadIdentity:
+	case gl::F_glLoadMatrixf:
+	case gl::F_glMatrixMode:
+	case gl::F_glOrtho:
+	case gl::F_glPixelStorei:
+	case gl::F_glPolygonMode:
+	case gl::F_glPolygonOffset:
+	case gl::F_glScissor:
+	case gl::F_glShadeModel:
+	case gl::F_glTexCoord2f:
+	case gl::F_glTexCoordPointer:
+	case gl::F_glTexEnvf:
+	case gl::F_glTexImage2D:
+	case gl::F_glTexParameterf:
+	case gl::F_glTexParameterfv:
+	case gl::F_glTexSubImage2D:
+	case gl::F_glVertexPointer:
+	case gl::F_glViewport:
 		break;
 	default:
 		return 0;
 	}
-	std::array<gl::Arg, 4> args{};
-	for (size_t i = 0; i < args.size(); ++i) {
-		args[i].u = call.gpr[i];
-		const double value = call.fpr[i];
-		args[i].d = std::isfinite(value) && std::abs(value) <= 16.0 ? value : 0.0;
-	}
+	std::array<gl::Arg, 16> args{};
+	if (!decode_arguments(call, args))
+		return 0;
 	if (trace_enabled())
-		fprintf(stderr, "[OPENGL-SPIKE] scalar=%u arg0=%08x fpr=%g,%g,%g,%g vertices=%u\n",
-		        call.selector, call.gpr[0], args[0].d, args[1].d, args[2].d, args[3].d,
+		fprintf(stderr, "[OPENGL-SPIKE] gl=%u arg0=%08x fpr=%g,%g,%g,%g vertices=%u\n",
+		        call.selector, call.gpr[0], call.fpr[0], call.fpr[1], call.fpr[2], call.fpr[3],
 		        process.vertex_count);
-	return gl::ContextCall(process.context, call.selector, args.data());
+	return gl::ContextCall(process.context, call.selector, args.data(), call.msr);
 }
 
 }
@@ -516,7 +574,7 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 			return report_agl_error(process, kBadContext);
 		if (call.gpr[1] != kSwapInterval)
 			return report_agl_error(process, kBadProperty);
-		if (!read_be32(call, call.gpr[2], value))
+		if (!opengl_spike::ReadWord(call.msr, call.gpr[2], value))
 			return report_agl_error(process, kBadPointer);
 		return value == 0 ? 1 : report_agl_error(process, kBadProperty);
 	}
@@ -538,7 +596,7 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 		return 0;
 	}
 	default:
-		return scalar_call(call, process);
+		return gl_call(call, process);
 	}
 }
 

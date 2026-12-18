@@ -32,11 +32,12 @@
  */
 
 // SheepRazor v0.2.2, SheepRazor/src/opengl/gl_context.cpp
-// 781c3606810c3a98819b356e72b8605e73cb8994. The SheepStation adapter
-// exposes only audited scalar calls until guest buffers are translated here.
+// 781c3606810c3a98819b356e72b8605e73cb8994. SheepStation translates
+// the guest inputs used by its explicit renderer call set page by page.
 #include "sysdeps.h"
 #include "cpu_emulation.h"
 #include "../rave/rave_gpu.h"
+#include "../guest_buffers.h"
 #include "gl_context.h"
 
 #include <math.h>
@@ -430,11 +431,11 @@ void mult_matrix(Context *c, const Matrix &m)
 	matrix_changed(c);
 }
 
-bool read_matrix(uint32 addr, bool dbl, Matrix &m)
+bool read_matrix(uint32 msr, uint32 addr, bool dbl, Matrix &m)
 {
-	if (!readable(addr, dbl ? 128 : 64))
+	uint8 p[128];
+	if (!opengl_spike::ReadRam(msr, addr, p, dbl ? 128 : 64))
 		return false;
-	const uint8 *p = Mac2HostAddr(addr);
 	for (int i = 0; i < 16; i++)
 		m.m[i] = dbl ? (float)bed(p + 8 * i) : bef(p + 4 * i);
 	for (int i = 0; i < 16; i += 4)
@@ -497,7 +498,7 @@ int format_components(uint32 format)
 
 // The guest's image as 0xAARRGGBB in the texture's base format. False if
 // we cannot read it.
-bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
+bool unpack_image(Context *c, uint32 msr, uint32 addr, int w, int h, uint32 format, uint32 type, uint32 base, std::vector<uint32> &out)
 {
 	const int n = format_components(format);
 	const int size = type_size(type);
@@ -508,20 +509,26 @@ bool unpack_image(Context *c, uint32 addr, int w, int h, uint32 format, uint32 t
 	}
 	const int row_length = c->ca.unpack_row_length > 0 ? c->ca.unpack_row_length : w;
 	const int group = n * size;
-	const int align = c->ca.unpack_alignment;
-	uint32 row_bytes = row_length * group;
-	if (size < align)
-		row_bytes = (row_bytes + align - 1) / align * align;
-	const uint32 start = addr + c->ca.unpack_skip_rows * row_bytes + c->ca.unpack_skip_pixels * group;
-	if (!readable(start, (h - 1) * row_bytes + w * group))
+	const uint32 align = c->ca.unpack_alignment;
+	if (!addr || row_length < w || row_length > MAX_TEXTURE_SIZE ||
+	    c->ca.unpack_skip_rows < 0 || c->ca.unpack_skip_pixels < 0 ||
+	    c->ca.unpack_skip_rows >= MAX_TEXTURE_SIZE || c->ca.unpack_skip_pixels > row_length - w)
+		return false;
+	const uint32 row_bytes = (row_length * group + align - 1) / align * align;
+	const uint64 start = uint64(addr) + uint64(c->ca.unpack_skip_rows) * row_bytes +
+	                     uint32(c->ca.unpack_skip_pixels) * group;
+	if (start + uint64(h - 1) * row_bytes + uint32(w) * group > (uint64(1) << 32))
 		return false;
 	if (c->ca.unpack_swap && size > 1)
-		Missing("GL_UNPACK_SWAP_BYTES");
+		return false;
 
 	out.resize(w * h);
-	const uint8 *src = Mac2HostAddr(start);
+	std::vector<uint8> row(w * group);
 	for (int y = 0; y < h; y++) {
-		const uint8 *p = src + y * row_bytes;
+		if (!opengl_spike::ReadRam(msr, uint32(start) + uint32(y) * row_bytes,
+		                           row.data(), uint32(row.size())))
+			return false;
+		const uint8 *p = row.data();
 		for (int x = 0; x < w; x++, p += group) {
 			float v[4];
 			for (int i = 0; i < n; i++)
@@ -565,7 +572,7 @@ int level_count(int w, int h)
 	return n;
 }
 
-void tex_image(Context *c, const Arg *a)
+void tex_image(Context *c, const Arg *a, uint32 msr)
 {
 	const uint32 target = a[0].u;
 	const int level = (int32)a[1].u;
@@ -594,6 +601,17 @@ void tex_image(Context *c, const Arg *a)
 
 	Texture &t = bound_texture(c);
 	const int w0 = w << level, h0 = h << level;
+	if (w0 > MAX_TEXTURE_SIZE || h0 > MAX_TEXTURE_SIZE) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
+	std::vector<uint32> &image = c->pixels;
+	if (!pixels)
+		image.assign(w * h, 0);
+	else if (!unpack_image(c, msr, pixels, w, h, format, type, level ? t.base : base, image)) {
+		set_error(c, GL_INVALID_VALUE);
+		return;
+	}
 	if (level == 0 || !t.gpu) {
 		if (!t.gpu || t.w != w0 || t.h != h0) {
 			if (t.gpu)
@@ -616,13 +634,10 @@ void tex_image(Context *c, const Arg *a)
 		return;
 	t.defined |= 1u << level;
 
-	std::vector<uint32> &image = c->pixels;
-	if (pixels == 0 || !unpack_image(c, pixels, w, h, format, type, t.base, image))
-		image.assign(w * h, 0);
 	rave_gpu::TextureUpdateRect(t.gpu, level, 0, 0, w, h, &image[0]);
 }
 
-void tex_sub_image(Context *c, const Arg *a)
+void tex_sub_image(Context *c, const Arg *a, uint32 msr)
 {
 	const uint32 target = a[0].u;
 	const int level = (int32)a[1].u;
@@ -638,13 +653,13 @@ void tex_sub_image(Context *c, const Arg *a)
 		return;
 	}
 	const int lw = t.w >> level ? t.w >> level : 1, lh = t.h >> level ? t.h >> level : 1;
-	if (x < 0 || y < 0 || w < 0 || h < 0 || x + w > lw || y + h > lh) {
+	if (x < 0 || y < 0 || w < 0 || h < 0 || x > lw || y > lh || w > lw - x || h > lh - y) {
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
-	if (unpack_image(c, pixels, w, h, format, type, t.base, c->pixels))
+	if (unpack_image(c, msr, pixels, w, h, format, type, t.base, c->pixels))
 		rave_gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, &c->pixels[0]);
 }
 
@@ -844,13 +859,15 @@ void make_vtx(Context *c, const float *pos, const float *col, const float *tex, 
 }
 
 // Components of an array's element; false if the guest's memory is not there
-bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
+bool read_array(const ArrayPtr &p, int i, float *out, bool normalize, uint32 msr)
 {
 	const int size = type_size(p.type);
-	const uint32 addr = p.ptr + (uint32)i * p.step();
-	if (size == 0 || !readable(addr, p.size * size))
+	if (!p.ptr || size == 0 || p.size < 1 || p.size > 4 || p.stride < 0 || i < 0)
 		return false;
-	const uint8 *src = Mac2HostAddr(addr);
+	const uint64 addr = uint64(p.ptr) + uint64(i) * uint32(p.step());
+	uint8 src[32];
+	if (addr > UINT32_MAX || !opengl_spike::ReadRam(msr, uint32(addr), src, p.size * size))
+		return false;
 	if (p.type == GL_FLOAT)
 		for (int k = 0; k < p.size; k++)
 			out[k] = bef(src + 4 * k);
@@ -861,19 +878,19 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize)
 }
 
 // Element i of the enabled arrays; false if there is no vertex
-bool array_element(Context *c, int i, Vtx &v, bool update_current)
+bool array_element(Context *c, int i, Vtx &v, bool update_current, uint32 msr)
 {
 	float col[4], tex[4];
 	const float *colp = c->a.color, *texp = c->a.texcoord;
 	if (c->ca.color.on) {
 		col[3] = 1;
-		if (read_array(c->ca.color, i, col, true))
+		if (read_array(c->ca.color, i, col, true, msr))
 			colp = col;
 	}
 	if (c->ca.texcoord.on) {
 		tex[1] = tex[2] = 0;
 		tex[3] = 1;
-		if (read_array(c->ca.texcoord, i, tex, false))
+		if (read_array(c->ca.texcoord, i, tex, false, msr))
 			texp = tex;
 	}
 	if (update_current) {
@@ -891,7 +908,7 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 		Vtx &cached = c->lock_cache[k];
 		if (c->lock_serial[k] != c->mvp_serial) {
 			float pos[4] = {0, 0, 0, 1};
-			if (!read_array(c->ca.vertex, i, pos, false))
+			if (!read_array(c->ca.vertex, i, pos, false, msr))
 				return false;
 			transform(get_mvp(c), pos, cached.c);
 			c->lock_serial[k] = c->mvp_serial;
@@ -902,7 +919,7 @@ bool array_element(Context *c, int i, Vtx &v, bool update_current)
 	}
 
 	float pos[4] = {0, 0, 0, 1};
-	if (!read_array(c->ca.vertex, i, pos, false))
+	if (!read_array(c->ca.vertex, i, pos, false, msr))
 		return false;
 	make_vtx(c, pos, colp, texp, v);
 	return true;
@@ -1794,7 +1811,7 @@ bool ContextReadLater(Context *c)
  *  A call
  */
 
-uint32 ContextCall(Context *c, int f, const Arg *a)
+uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 {
 	if (f < 0 || f >= F_COUNT)
 		return 0;
@@ -1880,7 +1897,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	}
 	case F_glArrayElement: {
 		Vtx v;
-		const bool ok = array_element(c, (int32)a[0].u, v, true);
+		const bool ok = array_element(c, (int32)a[0].u, v, true, msr);
 		if (ok && c->in_begin)
 			c->prim.push_back(v);
 		return 0;
@@ -1892,7 +1909,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		c->verts.resize(count);
 		int n = 0;
 		for (int i = 0; i < count; i++)
-			if (array_element(c, first + i, c->verts[n], false))
+			if (array_element(c, first + i, c->verts[n], false, msr))
 				n++;
 		draw_prims(c, a[0].u, &c->verts[0], n);
 		return 0;
@@ -1934,7 +1951,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 				c->verts[n++] = c->verts[s];
 				continue;
 			}
-			if (array_element(c, (int)idx[i], c->verts[n], false))
+			if (array_element(c, (int)idx[i], c->verts[n], false, msr))
 				s = n++;
 			else
 				s = -2;
@@ -1974,7 +1991,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 		return 0;
 	case F_glLoadMatrixf: case F_glLoadMatrixd: {
 		Matrix m;
-		if (read_matrix(a[0].u, f == F_glLoadMatrixd, m)) {
+		if (read_matrix(msr, a[0].u, f == F_glLoadMatrixd, m)) {
 			current_matrix(c) = m;
 			matrix_changed(c);
 		}
@@ -1982,7 +1999,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	}
 	case F_glMultMatrixf: case F_glMultMatrixd: {
 		Matrix m;
-		if (read_matrix(a[0].u, f == F_glMultMatrixd, m))
+		if (read_matrix(msr, a[0].u, f == F_glMultMatrixd, m))
 			mult_matrix(c, m);
 		return 0;
 	}
@@ -2172,10 +2189,13 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	}
 	case F_glDeleteTextures: {
 		const int n = (int32)a[0].u;
-		if (n <= 0 || a[1].u == 0 || !readable(a[1].u, n * 4))
+		if (n <= 0 || n > 16384)
+			return 0;
+		std::vector<uint8> names(n * 4);
+		if (!opengl_spike::ReadRam(msr, a[1].u, names.data(), names.size()))
 			return 0;
 		for (int i = 0; i < n; i++)
-			delete_texture(c, ReadMacInt32(a[1].u + 4 * i));
+			delete_texture(c, be32(names.data() + 4 * i));
 		return 0;
 	}
 	case F_glBindTexture:
@@ -2197,10 +2217,10 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glPrioritizeTextures:
 		return 0;
 	case F_glTexImage2D:
-		tex_image(c, a);
+		tex_image(c, a, msr);
 		return 0;
 	case F_glTexSubImage2D:
-		tex_sub_image(c, a);
+		tex_sub_image(c, a, msr);
 		return 0;
 	case F_glTexImage1D: case F_glTexSubImage1D:
 		Missing("1D textures");
@@ -2211,11 +2231,13 @@ uint32 ContextCall(Context *c, int f, const Arg *a)
 	case F_glTexParameterf: case F_glTexParameteri:
 		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterf ? (float)a[2].d : (float)(int32)a[2].u);
 		return 0;
-	case F_glTexParameterfv: case F_glTexParameteriv:
-		if (a[1].u == GL_TEXTURE_BORDER_COLOR || a[2].u == 0 || !readable(a[2].u, 4))
-			return 0;
-		tex_parameter(c, a[0].u, a[1].u, f == F_glTexParameterfv ? bef(Mac2HostAddr(a[2].u)) : (float)(int32)ReadMacInt32(a[2].u));
+	case F_glTexParameterfv: case F_glTexParameteriv: {
+		uint8 value[4];
+		if (a[1].u != GL_TEXTURE_BORDER_COLOR && opengl_spike::ReadRam(msr, a[2].u, value, sizeof(value)))
+			tex_parameter(c, a[0].u, a[1].u,
+			              f == F_glTexParameterfv ? bef(value) : float(int32(be32(value))));
 		return 0;
+	}
 	case F_glGetTexParameterfv: case F_glGetTexParameteriv: {
 		const Texture &t = bound_texture(c);
 		float v;

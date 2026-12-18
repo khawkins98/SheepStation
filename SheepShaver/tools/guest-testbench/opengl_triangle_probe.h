@@ -3,6 +3,12 @@
 
 #include "agl_abi.h"
 
+typedef void (*Color3f)(GLfloat, GLfloat, GLfloat);
+
+#ifdef OPENGL_TEXTURED_PROBE
+#include "opengl_texture_probe.h"
+#endif
+
 typedef GLboolean (*SetOffScreen)(AGLContext, GLsizei, GLsizei, GLsizei, void *);
 
 static WindowPtr clipped_triangle_window(const Rect *placement, Rect *left_only,
@@ -83,7 +89,6 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     FnGlClearColor clear_color = NULL;
     FnGlClear clear = NULL;
     FnGlBegin begin = NULL;
-    typedef void (*Color3f)(GLfloat, GLfloat, GLfloat);
     Color3f color = NULL;
     FnGlEnd end = NULL;
     typedef void (*Vertex2f)(GLfloat, GLfloat);
@@ -147,12 +152,17 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
 
     clear_color(0.0f, 0.0f, 0.25f, 1.0f);
     clear(GL_COLOR_BUFFER_BIT);
+#ifdef OPENGL_TEXTURED_PROBE
+    if (!draw_textured_triangle(connection, journal, begin, end, color))
+        goto done;
+#else
     begin(GL_TRIANGLES);
     color(1.0f, 0.0f, 0.0f);
     vertex(-0.9f, -0.75f);
     vertex(0.9f, -0.75f);
     vertex(0.0f, 0.8f);
     end();
+#endif
     swap(context);
     if (!direct) {
         const unsigned char *image = (const unsigned char *)GetPixBaseAddr(source);
