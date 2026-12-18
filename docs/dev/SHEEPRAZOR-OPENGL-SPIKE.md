@@ -167,6 +167,23 @@ Quake workload directory. SHA-256:
 `02430ca33b49cdb4cee7609f20ea7a72557e1fdb2620ef0213443b67570d577a`.
 The trigger of the earlier guest error remains unmeasured.
 
+### Exclusive replay and early swap timing
+
+A replay under the exclusive host gate reported **1,346 frames in 85.6 seconds
+(15.7 fps)**. The guest scene crop shows a textured room and an opponent. The
+runner reached the score but marked the arm inconclusive after OCR misread the
+elapsed time, so this is a visually verified score without a harness PASS.
+The two private crops are in `gl-spike.q4PrHt/benchmark-vm-on-visual/`.
+The score SHA-256 is
+`cd8b56c788b83a4c5e012998129e75101d935901f43eb3da261efaa6a4522981`.
+
+An earlier launch with the same instrumentation exited with a guest type 10
+error after a shorter warm-up. It recorded 506 swaps, zero rejected, 664 ms
+inside the swap path, and 624 ms in the nested SDL GPU readback path. These
+are startup and menu aggregates before the replay. They establish the cost
+of those swaps. Timedemo needs its own swap measurements before choosing a
+performance optimization.
+
 ### Preparing another private preview disk
 
 Build the optional `OpenGLSpikeFixture_APPL` target with the same Retro68 toolchain
