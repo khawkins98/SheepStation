@@ -13515,8 +13515,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    tex_largest_exp == (tex_pitch_exp > tex_height_exp
 	        ? tex_pitch_exp : tex_height_exp);
 	const uint32_t tex_fmt = (prim_tex_cntl >> 16u) & 0x0fu;
-	const uint32_t texel_bytes = (tex_fmt == 3u || tex_fmt == 4u) ? 2u :
-	                             tex_fmt == 6u ? 4u : 0u;
+	const uint32_t texel_bytes = AtiRage128RenderTexelBytes(tex_fmt);
 	const bool texture_requested = (texture_cntl & 0x00000010u) != 0u;
 	const bool texture_descriptor_valid = texel_bytes != 0u &&
 	                                      tex_shape_valid && tex_offsets != NULL;
@@ -13556,10 +13555,8 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    (texture_address_bad ? 1u : 0u) +
 	    (texture_filter_bad ? 1u : 0u) +
 	    (texture_combine_bad ? 1u : 0u);
-	/* The Ps/Deus Ex tuple is SDK MIN_BLEND_LINEARMIPLINEAR plus the measured
-	 * Pro mag encoding, and Mesa identifies 0x...43 as Cf*Ct/Af*At. Reject a
-	 * different mode before any pixel write: silently treating it as this path
-	 * would make an unsupported game appear partially correct. */
+	/* Reject unsupported sampler or combine state before any write. Silently
+	 * approximating either can draw a plausible but incorrect frame. */
 	if (texture_bad_count != 0u) {
 		const uint64_t reject = ati_texture_state_rejected.fetch_add(
 		    1u, std::memory_order_relaxed) + 1u;
@@ -13619,22 +13616,10 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 		if (value >= 1.0f) return 255u;
 		return (uint8_t)(value * 255.0f + 0.5f);
 	};
-	auto decode_texel = [tex_fmt](const uint8_t *tex_ptr) -> uint32_t {
-		if (tex_fmt == 3u || tex_fmt == 4u) {
-			const uint16_t texel = (uint16_t)(tex_ptr[0] |
-			    ((uint16_t)tex_ptr[1] << 8u));
-			const uint32_t green_mask = tex_fmt == 4u ? 0x3fu : 0x1fu;
-			const uint32_t red_shift = tex_fmt == 4u ? 11u : 10u;
-			const uint8_t r = (uint8_t)(((texel >> red_shift) & 0x1fu) * 255u / 31u);
-			const uint8_t g = (uint8_t)(((texel >> 5u) & green_mask) * 255u / green_mask);
-			const uint8_t b = (uint8_t)((texel & 0x1fu) * 255u / 31u);
-			const uint8_t a = tex_fmt == 3u && (texel & 0x8000u) == 0u ? 0u : 255u;
-			return ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
-			       ((uint32_t)g << 8u) | b;
-		}
-		return (uint32_t)tex_ptr[0] | ((uint32_t)tex_ptr[1] << 8u) |
-		       ((uint32_t)tex_ptr[2] << 16u) | ((uint32_t)tex_ptr[3] << 24u);
+	auto decode_texel = [tex_fmt](const uint8_t *tex_ptr) {
+		return AtiRage128DecodeTexel(tex_ptr, tex_fmt);
 	};
+
 	auto sample_bilinear = [&](uint8_t offset_index, uint32_t width,
 	                           uint32_t height, uint32_t pitch,
 	                           float u, float v, uint32_t *color,
@@ -14123,7 +14108,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							if (!AtiRage128FloatFinite(lambda))
 								continue;
 							if (!AtiRage128SelectMips(tex_size_pitch, lambda,
-							        tex_offset_valid, &mip)) continue;
+							        tex_offset_valid, &mip, tex_filter_kind == 3)) continue;
 							/* Only selected mip offsets participate in this draw. The live
 							 * register tail contains a mode-1 sentinel outside the authored
 							 * chain; scanning every valid register rejected millions of
@@ -14141,13 +14126,14 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							if (!sample_bilinear(mip.first_index, mip.first_width,
 							        mip.first_height, mip.first_pitch, u, v, &first,
 							        &raw_texel, capture_provenance) ||
-							    !sample_bilinear(mip.second_index, mip.second_width,
-							        mip.second_height, mip.second_pitch, u, v, &second,
-							        &ignored_raw, NULL)) {
+							    (tex_filter_kind != 3 &&
+							     !sample_bilinear(mip.second_index, mip.second_width,
+							         mip.second_height, mip.second_pitch, u, v, &second,
+							         &ignored_raw, NULL))) {
 								ati_texture_sample_oob.fetch_add(1u, std::memory_order_relaxed);
 								continue;
 							}
-							texture_color = lambda <= 0.0f ? first :
+							texture_color = tex_filter_kind == 3 || lambda <= 0.0f ? first :
 							    AtiRage128LerpRGBA(first, second, mip.blend);
 						}
 						/* Both sampler paths have produced a real texel here, so
