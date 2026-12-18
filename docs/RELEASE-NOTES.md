@@ -28,6 +28,14 @@ They are absent from the RC2 download.
 
 The [Guest Tools update fix](https://github.com/khawkins98/SheepStation/pull/145) is also being tested for RC3. It keeps an unchanged rebuild from offering an update from version 12 to version 12.
 
+**RC2 caution.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
+
+The [UnClassic recovery fix](https://github.com/khawkins98/SheepStation/pull/146) is being tested for RC3.
+It moves the old runtime into a private `UnClassic Recovery …` folder in
+`~/Library/Application Support/SheepStation/tools/` before removal or replacement.
+The previous disk stays in `unclassic/debian/appliance.qcow2` inside that folder.
+A fresh install does not import it automatically. Keep the folder until you have recovered any files you need.
+
 ## What works
 
 - **Mac OS 9.2.2, from your installer CD.** Supply a disc image of the universal Mac OS 9.2.2
