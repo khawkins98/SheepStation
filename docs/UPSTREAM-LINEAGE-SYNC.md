@@ -562,7 +562,13 @@ at 30 bytes. Fourteen copies produced a 32-byte candidate. Keeping 21 stem bytes
 the six-byte hash tag and extension split a character, leaving byte `0x93` before `#`.
 Core Foundation could not decode the 31-byte result. ASCII controls of 30–36 bytes decoded
 under MacRoman. Separately, ア (`8341`) and ヂ (`8361`) folded to the same lookup key.
-This demonstrates a collision in the helper. Live Finder behavior and file loss are unverified.
+A temporary extension of the [ExtFS harness](../SheepShaver/tools/test_extfs_security.py)
+used the macOS backend and two real temporary files. With MacJapanese selected, looking up
+ア then ヂ through `find_fsitem_guest` returned the item for ア twice. Reversing the order
+returned ヂ twice. The cached key matched before the second host lookup. After indexing
+both files, the second file’s generated alias resolved correctly. MacRoman controls
+(`Alpha` and `Beta`) resolved separately in either order. The test read catalog entries.
+It did not exercise a live Japanese Finder or demonstrate data loss.
 
 **What changes the next experiments**
 
@@ -575,7 +581,11 @@ This demonstrates a collision in the helper. Live Finder behavior and file loss 
   also highlights resource-only files. SheepStation’s [Exchange Disk import](../SheepStation/src-tauri/src/vm.rs)
   counts both forks for capacity but the explicit read-back hash covers ordinary file data.
   Test a file with empty data and a same-length resource replacement. Check both forks and
-  FinderInfo independently. This is separate from the Work Disk test.
+  FinderInfo independently. Two synthetic macOS files with empty data and eight-byte
+  resources (`CODE1234` and `CODE5678`) had identical ordinary SHA-256 values but distinct
+  resource hashes. This demonstrates a verification gap. No failed import was observed.
+  [Work Disk tests](../SheepStation/src-tauri/src/volumes.rs) already compare the returned
+  resource bytes for a file with nonempty data. Guest relaunch remains a separate test.
 - **Printing.** [Granny Smith draft #387](https://github.com/pappadf/granny-smith/blob/b1881486dd/docs/internals/core/network/appletalk_router.md)
   separates host service visibility from routing. Borrow the test idea alongside #6 above.
   Require the guest to keep IP connectivity. A second isolated peer should neither discover
@@ -600,13 +610,14 @@ describe what already worked. Keep third-party implementations as behavioral ref
 
 | Priority | Investigation and evidence | Next experiment and pass condition |
 |---|---|---|
-| High | **Localized filenames.** The [host fixture](#branch-and-pull-request-audit-2026-12-18) reproduced a split multibyte character. | With a Japanese guest, list, rename and reopen both boundary names and the two colliding siblings. Require valid distinct names within 31 bytes and unchanged contents. Repeat with MacRoman controls. |
+| High | **Localized filenames.** The [host fixture](#branch-and-pull-request-audit-2026-12-18) reproduced a split character and a wrong sibling lookup before directory enumeration. | With a Japanese guest, list, rename and reopen both boundary names and the two colliding siblings. Require valid distinct names within 31 bytes and unchanged contents. Repeat with MacRoman controls. |
+| High | **Exchange Disk verification.** The current read-back compares ordinary bytes. | Change one resource byte without altering either fork length. Require verification to reject the staged copy and preserve the previous disk. |
 | High | **Developer mode.** [classic-sdk](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md) inspired the two-fork check. Four shared-folder launches passed. | Deploy two builds to the same Work Disk path through the app. Wait for the volume, launch each from Finder and verify both fork checksums and the new resource marker after replacement. |
 | High | **Virtual LaserWriter.** [Granny Smith](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md) separates discovery from delivery. Two private VDE jobs printed. | On default NAT, check whether a local endpoint sees the Chooser query. Require one printer entry. With conversion isolated, cancel one job and retry another. Expect no cancelled output and one complete PDF. Check isolation with a second peer. |
 | Medium | **Sound input.** [Interrupt-only recording](#branch-and-pull-request-audit-2026-12-18) goes beyond the existing synchronous probe. | Compare both modes with the same synthetic source. Count callbacks during recording and after closing. |
-| Medium | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. [Local tests](../SheepShaver/tools/test_timer_rmvtime_uaf.py) cover nested removal. | Postpone an armed timer, reset before expiry, then arm a fresh timer. Require zero callbacks from the old task and exactly one from the new one. |
 | Medium | **Game compatibility.** [PocketShaver](https://github.com/carbjo/PocketShaver) exposes xBR and CD speed controls. | Compare Sharp and xBR on the same sprite edges and small text. Separately, reproduce a disc stall at default speed before testing ATAPI pacing. Require repeatable improvement with unchanged read data. |
 | Medium | **ATI fidelity.** [DingusPPC](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8) offers fill operations to study. | Select a fill observed in a SheepStation guest trace. Replay a synthetic clipped rectangle at the same pitch and depth. Compare pixels against a software reference and verify untouched borders. |
+| Lower | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. A temporary [Mach timer fixture](../SheepShaver/tools/test_mach_timer.py) at `62dd1b5c` passed 20 paced-clock cycles. | Retain as a regression case. Postpone 5 ms to 30 ms, reset at 6 ms and clear simulated guest memory. Arm a new 50 ms timer. Manual interrupt delivery produced zero stale callbacks and one fresh callback per cycle. |
 | Lower | **Boot architecture.** [BeigeBox](https://github.com/AgentiLoop/BeigeBox/tree/9689fe3d10f32f685614451837fbaad376f17b44) and [SheepRazor #7](https://github.com/ibraud/SheepRazor/pull/7) report different guest and kernel paths. | Compare startup milestones only for matched OS and ROM pairs. Record kernel path, Finder interaction and clean shutdown. Mark unmatched cases incomparable. |
 
 ## August 2026 delta (historical)
