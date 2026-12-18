@@ -96,6 +96,25 @@ implementations of the behaviours below are independent.
 Ken's [Mac OS 9 is having a renaissance](https://www.allaboutken.com/posts/20261211-digesting-sheeprazor-mac-os-9-emulation/)
 surveys the wider community, including people building new applications for classic Macs.
 
+### How other projects shaped our tests
+
+The [December experiments](https://github.com/khawkins98/SheepStation/pull/44) used
+Mac OS 9.2.2 and separate test tools. Three projects helped us decide what to check.
+
+- **Which app did Finder open?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
+  handles a file’s data and resource forks separately. Two apps built with
+  [Retro68](https://github.com/autc04/Retro68) can have identical data forks and different
+  version markers in their resources. The shared-folder test checked both forks inside
+  the guest against the host copy after launching the app.
+- **How long was the mouse button down?** [Pit’s AppleBridge experiment with Illustrator 8](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
+  suggested measuring the time between mouse-down and mouse-up events inside Mac OS.
+  Our test app counted guest ticks for clicks and drags before and after installing Direct Pointer.
+- **Did the printer receive the document?** [Granny Smith’s LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
+  distinguish printer discovery from the print session. An external prototype on an isolated
+  AppleTalk network accepted two SimpleText jobs via Printer Access Protocol (PAP).
+  Ghostscript converted each job to a PDF. The [RC2 desktop printer](../../SheepStation/README.md#guest-tools)
+  uses Line Printer Remote (LPR). The experiment leaves discovery over default NAT unverified.
+
 ### Understanding Apple's ROM
 
 Elliot Nunn's tools and research helped us connect names in the documentation to events in a
