@@ -1635,11 +1635,14 @@ static void quiet_shutdown_cleanup(void)
 	}
 }
 
+static void power_receipt_reset(void);
+
 // State cleanup is also used when an explicit pre-confirm retry supersedes an
 // attempt. That retry still owns the pending signal intent until admission.
 static void e2e_clear_shutdown_state(void)
 {
 	quiet_shutdown_cleanup();
+	power_receipt_reset();
 	s_shutdown_phase = 0;
 	s_shutdown_counter = 0;
 	s_returns_sent = 0;
@@ -1814,7 +1817,7 @@ extern "C" void ns_power_receipt_at_exit(const char *why)
 	if (s_power_exit_receipt_done)
 		return;
 	s_power_exit_receipt_done = true;	// claimed first: Quit() and atexit never both read
-	if (!s_power_request_seen || power_off_requested || restart_requested)
+	if (!s_power_request_seen || s_power_request_t < 0.0 || power_off_requested || restart_requested)
 		return;
 	char when[32];
 	snprintf(when, sizeof when, "exit-%s", why ? why : "unknown");
@@ -1824,6 +1827,14 @@ extern "C" void ns_power_receipt_at_exit(const char *why)
 static void power_receipt_exit_dump(void)
 {
 	ns_power_receipt_at_exit("atexit");
+}
+
+static void power_receipt_reset(void)
+{
+	s_power_request_t = -1.0;
+	s_power_receipts_after = 0;
+	s_power_confirm_t = -1.0;
+	s_power_confirm_receipts = 0;
 }
 
 static void power_receipt_begin(void)
@@ -1919,11 +1930,17 @@ static void power_receipt_heartbeat(void)
 			}
 		}
 	}
+	if (s_shutdown_phase == 0) {
+		s_power_request_t = -1.0;
+		s_power_receipts_after = 0;
+		return;
+	}
 	if (s_power_request_t < 0.0 || s_power_receipts_after >= 4)
 		return;
 	if (s_shutdown_phase != 1 && s_shutdown_phase != 2) {
-		// End only the waiting schedule. Confirmed and exit receipts
-		// still measure elapsed time from this same request.
+		// End only the waiting schedule while this attempt stays active.
+		// Confirmed and exit receipts still measure elapsed time from
+		// this same request.
 		s_power_receipts_after = 4;
 		return;
 	}

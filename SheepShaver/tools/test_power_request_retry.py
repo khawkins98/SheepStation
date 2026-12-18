@@ -70,6 +70,7 @@ static void power_release_held_modifiers(){}
 static void ns_nm_queue_request(){}
 static void power_receipt_begin(){}
 static void power_receipt_confirmed(){}
+static void power_receipt_reset(){}
 static void ns_dr_r24_stream_arm_host_shutdown(){}
 static void wp3_observe_shutdown_action(const ns_shutdown::Target &,unsigned){}
 namespace ns_wp3_phase {enum class Event{shutdown_request};static void emit(Event){}}
@@ -220,15 +221,23 @@ class PowerRequestRetry(unittest.TestCase):
 #include <cstdio>
 static double now, s_power_request_t=-1, s_power_confirm_t=-1;
 static int s_power_receipts_after, s_power_confirm_receipts, s_shutdown_phase, count;
-static bool s_quiet_shutdown_muted, s_power_request_seen=true;
+static int host_shutdown_requested, host_restart_requested;
+static bool power_off_requested, restart_requested;
+static bool s_quiet_shutdown_muted, s_power_request_seen=false, s_power_exit_receipt_done=false;
 static double power_receipt_now(){return now;}
 static void quiet_shutdown_cleanup(){}
 static void power_receipt_exit_dump(){}
 static void NSExitDumpRegisterNamed(const char *,void (*)()){}
 static bool power_receipt(const char *){++count;return false;}
+static void power_receipt_reset(void);
+static void e2e_clear_shutdown_state(void){ quiet_shutdown_cleanup(); power_receipt_reset(); s_shutdown_phase=0; }
 """
-        for fn in ("power_receipt_begin", "power_receipt_confirmed", "power_receipt_heartbeat"):
+        clear_fn = function(source, "static void e2e_clear_shutdown_state(void)")
+        self.assertIn("power_receipt_reset();", clear_fn)
+        for fn in ("power_receipt_reset", "power_receipt_begin", "power_receipt_confirmed",
+                   "power_receipt_heartbeat", "e2e_reset_shutdown_state"):
             fixture += function(source, "static void " + fn + "(void)") + "\n"
+        fixture += function(source, 'extern "C" void ns_power_receipt_at_exit(const char *why)') + "\n"
         fixture += r"""
 int main(){
  now=100; power_receipt_begin();
@@ -237,9 +246,34 @@ int main(){
  s_shutdown_phase=6;
  for(double t=104;t<=153;t++){now=t;power_receipt_heartbeat();}
  assert(count==3 && s_power_request_t==100);
- now=160; power_receipt_begin();
- s_shutdown_phase=2; now=180; power_receipt_heartbeat();
- assert(count==5 && s_power_request_t==160);
+ // Returning to idle clears the epoch even after waiting receipts exhausted (4).
+ assert(s_power_receipts_after==4);
+ s_shutdown_phase=0; now=154; power_receipt_heartbeat();
+ assert(s_power_request_t==-1 && s_power_receipts_after==0 && count==3);
+ // Machine reset into a new generation clears prior request/confirm epochs,
+ // so heartbeat and later Quit/atexit do not emit leaked generation-1 timing.
+ now=154.5; s_shutdown_phase=5; power_receipt_begin(); power_receipt_confirmed();
+ assert(count==4);
+ now=155; e2e_reset_shutdown_state();
+ assert(s_power_request_t==-1 && s_power_confirm_t==-1);
+ assert(s_power_receipts_after==0 && s_power_confirm_receipts==0);
+ now=200; power_receipt_heartbeat();
+ ns_power_receipt_at_exit("quit");
+ assert(count==4);
+ // Direct idle return in heartbeat also clears the pending request epoch.
+ s_power_exit_receipt_done=false;
+ now=210; power_receipt_begin();
+ s_shutdown_phase=0; now=230; power_receipt_heartbeat();
+ assert(s_power_request_t==-1 && s_power_receipts_after==0 && count==5);
+ ns_power_receipt_at_exit("atexit");
+ assert(count==5);
+ // A fresh generation request after reset still records both waiting and exit receipts.
+ s_power_exit_receipt_done=false;
+ now=260; s_shutdown_phase=2; power_receipt_begin();
+ now=280; power_receipt_heartbeat();
+ assert(count==7 && s_power_request_t==260);
+ ns_power_receipt_at_exit("quit");
+ assert(count==8);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
