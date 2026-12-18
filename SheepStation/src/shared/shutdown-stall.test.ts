@@ -68,6 +68,20 @@ describe("stalled Shut Down (#3013)", () => {
     expect(tracker.update("m", "My Mac", w, Date.now())).toBe(false);
   });
 
+  it("can reopen the Mac to check a warning without offering an early force stop", () => {
+    const w = { ...watch("unknown", 0), dialogCleared: true, checkNetworkTime: true };
+    const tracker = new ShutdownStallTracker();
+    expect(tracker.update("m", "Mac", w, 21000)).toBe(true);
+    const html = renderShutdownStallNotice("m", tracker.view("m", "Mac", 21000), "library");
+    expect(html).toContain("If you see a yellow Network Time Error");
+    expect(html).toContain('data-action="show-vm"');
+    expect(html).not.toContain("Force Stop");
+    expect(tracker.update("m", "Mac", w, STALL_MS)).toBe(true);
+    expect(tracker.view("m", "Mac", STALL_MS).forceStopNote).toBe(FORCE_STOP_NOTE);
+    expect(shutdownStallView("Mac", { ...w, dialogCleared: false }, 21000).kind).toBe("none");
+    expect(shutdownStallView("Mac", { ...w, cause: "software-update" }, STALL_MS).kind).toBe("software-update");
+  });
+
   it("uses the generic copy when the Engine was not seen running", () => {
     vi.advanceTimersByTime(0);
     const view = shutdownStallView("My Mac", watch("unknown", Date.now() - STALL_MS), Date.now());
