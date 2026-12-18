@@ -7492,7 +7492,8 @@ static inline size_t xl_wrap_slow_cold_entry_max_bytes(bool arena_pin, bool cur_
 	if (cur_flushed && ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub &&
 	    !ns_icount_armed() && ns_fptb_tag_bridge == 0 && !jit_exit_census_armed()) {
 		const int64_t off = (int64_t)((const uint8_t *)s_xl_slow_exit_stub - (const uint8_t *)jit_code_ptr);
-		if (off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000)
+		/* Leave >704 KiB max compile_reserve margin inside +/-128 MiB so the tail at block end stays in B reach. */
+		if (off >= -(int64_t)0x07f00000 && off < (int64_t)0x07f00000)
 			exit_bytes = 20u;
 	}
 	return 8u +
