@@ -1951,6 +1951,35 @@ class GuestTools(unittest.TestCase):
             record_path.write_text(json.dumps(record))
             self.assertIn(reason, " ".join(pr.guest_tools_bundle_problems(bundle)))
 
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_rejects_redirected_wizard_even_with_intact_programs(self):
+        import hashlib
+        bundle = self.build_bundle()
+        receipt = bundle / "guest-tools-bundle.json"
+        record = json.loads(receipt.read_text())
+        template = bundle / record["template"]
+        disc = template.read_bytes()
+        # Change only the folder and entry fields. Pad the summary so the
+        # report label, index length, HFS layout and program forks stay intact.
+        route = b"|Guest System Report|Guest System Report|-|"
+        self.assertEqual(disc.count(route), 1)
+        changed = disc.replace(route, b"|Network Check|Network Check|-|".ljust(len(route)))
+        template.write_bytes(changed)
+        record["template_sha256"] = hashlib.sha256(changed).hexdigest()
+        receipt.write_text(json.dumps(record))
+        self.assertIn("wizard index", " ".join(pr.guest_tools_bundle_problems(bundle)))
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_rejects_invalid_guest_tools_receipt(self):
+        bundle = self.build_bundle()
+        receipt = bundle / "guest-tools-bundle.json"
+        record = json.loads(receipt.read_text())
+        for field, value in (("tools_digest", "0" * 64), ("artifacts", None),
+                             ("artifacts", dict.fromkeys(record["artifacts"], "bad"))):
+            with self.subTest(field=field, value=value):
+                receipt.write_text(json.dumps({**record, field: value}))
+                self.assertIn(field, " ".join(pr.guest_tools_bundle_problems(bundle)))
+
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
     def test_stale_manifest_with_matching_receipt_is_refused(self):
         import hashlib

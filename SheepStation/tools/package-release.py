@@ -1794,9 +1794,18 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
     if record.get("template_sha256") != hashlib.sha256(disc).hexdigest():
         problems.append("Guest Tools template does not match its bundle record")
     wanted_artifacts = gt.known_artifacts(manifest)
-    if set(record.get("artifacts", {})) != wanted_artifacts:
-        problems.append(f"Guest Tools bundle artifacts {sorted(record.get('artifacts', {}))} "
-                        f"are not the manifest's {sorted(wanted_artifacts)}")
+    artifacts = record.get("artifacts")
+    if not isinstance(artifacts, dict):
+        return problems + ["Guest Tools bundle artifacts must be a mapping"]
+    if set(artifacts) != wanted_artifacts:
+        return problems + [f"Guest Tools bundle artifacts missing {sorted(wanted_artifacts - set(artifacts))}, "
+                           f"unexpected {sorted(set(artifacts) - wanted_artifacts)}"]
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+           for value in artifacts.values()):
+        return problems + ["Guest Tools bundle artifacts must include one SHA-256 per manifest program"]
+    digest = gt.compute_tools_digest(manifest, artifacts)
+    if record.get("tools_digest") != digest:
+        problems.append("Guest Tools bundle tools_digest does not match the manifest and artifacts")
     try:
         from sheeplib import hfs  # SheepShaver/tools is on sys.path once the builder loaded
         vol = hfs.HfsVolume(io.BytesIO(disc), base=gt.apm_hfs_base(disc))
@@ -1830,6 +1839,14 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         index_rec = by_path.get((gt.WIZARD_INDEX,))
         if index_rec is None or index_rec.ftype + index_rec.creator != b"TEXTttxt":
             problems.append(f"Guest Tools template lacks {gt.WIZARD_INDEX} (TEXT/ttxt)")
+        else:
+            # Setup launches the folder and entry named in this index. Even
+            # intact programs can run under the wrong label if a row is stale.
+            try:
+                if vol.read_fork(index_rec) != gt.wizard_index(manifest, digest):
+                    problems.append("Guest Tools wizard index differs from the release manifest")
+            except hfs.HfsError as exc:
+                problems.append(f"Cannot read Guest Tools wizard index: {exc}")
     wizard = manifest.get("wizard")
     if wizard is not None:
         wpath = (wizard["name"],)

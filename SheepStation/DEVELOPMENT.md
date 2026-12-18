@@ -529,7 +529,9 @@ Many helpers share the Finder codes APPL/NSGT. The release builder and packager 
 [reviewed fork hashes](../SheepShaver/tools/guest-tools-launcher/forks.json) to distinguish
 them. The builder checks inputs before creating the template and reads both forks back from
 HFS. Packaging checks the template against this checkout’s manifest and fork hashes, even
-when a cached bundle has a matching receipt. Standalone development discs (`--out`) can use
+when a cached bundle has a matching receipt. It also regenerates the wizard index from
+the release manifest and artifact hashes to check which program each choice launches.
+Standalone development discs (`--out`) can use
 experimental binaries. Custom manifest templates are also available for tests.
 
 When changing a launcher or icon, build twice from clean sources in the pinned Retro68 image.
