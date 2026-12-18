@@ -6,12 +6,14 @@
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](COPYING)
 [![Website](https://img.shields.io/badge/website-SheepStation-orange)](https://khawkins98.github.io/SheepStation/)
 
-**A classic Mac. With rocket boots.** Mac OS 9.2.2, at home on Apple silicon.
+**Mac OS 9. Better than it ever was.**
 
-SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu) that runs Mac OS
-9.2.2 in a native macOS app. Classic SheepShaver stopped at Mac OS 9.0.4; SheepStation keeps its
-lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Apple's real New World
-startup ROM.
+SheepStation runs Apple’s Mac OS 9.2.2 on Apple silicon. Open a document in your favorite
+classic app, paste in text from macOS, then save it in a folder both Macs share.
+
+SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu). Classic SheepShaver
+stopped at Mac OS 9.0.4. SheepStation keeps its lightweight design, adds a PowerPC-to-ARM64 JIT
+and boots Apple’s real New World ROM.
 
 | Mac OS 9.2.2 with the optional SheepStation Dock | Internet Explorer 5 browsing via SheepSSL |
 |:---:|:---:|
