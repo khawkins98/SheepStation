@@ -431,10 +431,23 @@ if(decks.length||coverflows.length){
    if(captionEl)captionEl.textContent=slides[active].caption;
   };
 
+  const allowZoom=Boolean(zoomBtn);
+  let suppressClickUntil=0;
+
   items.forEach((fig,i)=>{
-   fig.addEventListener('click',()=>{
-    if(i===active){openLightbox(slides,active,lbGroupTitle,stage||zoomBtn);}
-    else{go(i);}
+   fig.addEventListener('click',event=>{
+    if(Date.now()<suppressClickUntil)return;
+    event.stopPropagation();
+    if(i!==active){
+     go(i);
+    }else if(allowZoom){
+     openLightbox(slides,active,lbGroupTitle,stage||zoomBtn);
+    }else{
+     const r=fig.getBoundingClientRect();
+     const x=event.clientX-r.left;
+     if(x<r.width*0.35)go(active-1);
+     else if(x>r.width*0.65)go(active+1);
+    }
    });
   });
 
@@ -443,29 +456,62 @@ if(decks.length||coverflows.length){
   zoomBtn?.addEventListener('click',()=>openLightbox(slides,active,lbGroupTitle,zoomBtn));
 
   if(stage){
+   stage.addEventListener('click',event=>{
+    if(Date.now()<suppressClickUntil)return;
+    if(event.target.closest('[data-cf-item]'))return;
+    const r=stage.getBoundingClientRect();
+    go(active+(event.clientX-r.left<r.width/2?-1:1));
+   });
    stage.addEventListener('keydown',event=>{
     if(event.key==='ArrowLeft'){event.preventDefault();go(active-1);}
     else if(event.key==='ArrowRight'){event.preventDefault();go(active+1);}
-    else if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,active,lbGroupTitle,stage);}
+    else if(allowZoom&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openLightbox(slides,active,lbGroupTitle,stage);}
    });
    let startX=null;
    let startY=null;
+   let activePointerId=null;
+   const clearDrag=()=>{
+    startX=null;
+    startY=null;
+    activePointerId=null;
+    stage.classList.remove('is-dragging');
+   };
    stage.addEventListener('pointerdown',event=>{
     if(event.pointerType==='mouse'&&event.button!==0)return;
     startX=event.clientX;
     startY=event.clientY;
+    activePointerId=event.pointerId;
+    stage.classList.add('is-dragging');
    });
-   stage.addEventListener('pointercancel',()=>{startX=null;startY=null;});
+   stage.addEventListener('pointercancel',clearDrag);
    stage.addEventListener('pointerup',event=>{
     if(startX===null||startY===null)return;
+    if(activePointerId!==null&&event.pointerId!==activePointerId)return;
     const dx=event.clientX-startX;
     const dy=event.clientY-startY;
-    startX=null;
-    startY=null;
-    if(Math.abs(dx)>36&&Math.abs(dx)>Math.abs(dy)*1.2){
+    clearDrag();
+    if(Math.abs(dx)>30&&Math.abs(dx)>Math.abs(dy)*1.1){
+     suppressClickUntil=Date.now()+250;
      go(active+(dx<0?1:-1));
     }
    });
+   let wheelAccum=0;
+   let wheelLockUntil=0;
+   let wheelResetTimer=0;
+   stage.addEventListener('wheel',event=>{
+    if(Math.abs(event.deltaX)<=Math.abs(event.deltaY)||Math.abs(event.deltaX)<4)return;
+    event.preventDefault();
+    const now=Date.now();
+    if(now<wheelLockUntil)return;
+    wheelAccum+=event.deltaX;
+    clearTimeout(wheelResetTimer);
+    wheelResetTimer=setTimeout(()=>{wheelAccum=0;},180);
+    if(Math.abs(wheelAccum)>=32){
+     go(active+(wheelAccum>0?1:-1));
+     wheelAccum=0;
+     wheelLockUntil=now+360;
+    }
+   },{passive:false});
   }
 
   go(active);

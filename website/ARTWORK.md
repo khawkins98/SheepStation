@@ -20,9 +20,10 @@ packaging, and icon studies are not publication inputs.
   [ApfelWiki](https://www.apfelwiki.de/Main/MacOS9)), paired with original SheepStation Lunar Launch
   concept packaging (`rc2-box-lunar-launch.webp`), four feature cutouts (`rc2-tile-1-sheepssl.webp`,
   `rc2-tile-3-virtual-pc.webp`, `rc2-tile-8-pdf-printer.webp`, `rc2-tile-9-powerbook-sleep.webp`),
-  and seven upgraded studio hardware/object cutouts (`rc2-icon-cockpit.webp`,
+  and eight upgraded studio hardware/object cutouts (`rc2-icon-cockpit.webp`,
   `rc2-icon-ethernet.webp`, `rc2-icon-flux.webp`, `rc2-icon-cd-stack.webp`, `rc2-icon-disc.webp`,
-  `rc2-icon-floppies.webp`, `rc2-icon-g4-sheep.webp`), all hosted on
+  `rc2-icon-floppies.webp`, `rc2-icon-g4-sheep.webp`, and the vector-rendered Apple silicon MacBook
+  cutout `rc2-icon-modern-mac.webp`), all hosted on
   `https://media.allaboutken.com/n/sheepstation/website/` rather than committed into git.
   Original Apple packaging artwork is not redistributed here. Interactive slideshows and the
   `product.html#gallery` application gallery also embed published live Mac OS 9.2.2 captures from the
@@ -31,12 +32,11 @@ packaging, and icon studies are not publication inputs.
   showing Virtual PC 6.1 booting FreeDOS 1.2 via G4 little-endian mode, `SheepStation Settings`,
   `Finder → Special → Hibernate`, `LaserWriter 8` PDF printing, and `PowerBook3,2` battery telemetry).
 - UnClassic editorial page (`unclassic.html`, `index.html`): generated concept studio cutouts
-  for the fictional UnClassic 64 PCI coprocessor card (`unclassic-64-card.webp`, 1200×800) and its
-  2027 Edition retail concept box (`unclassic-64-box.webp`, 864×1152), hosted on
-  `https://media.allaboutken.com/n/sheepstation/website/`, plus the closing *Sliders*-inspired
-  wormhole editorial illustration (`assets/unclassic/unclassic-sliders-wormhole.webp`, 1200×800,
-  staged locally on Draft PR #96 pending media-host transfer). Created with image generation
-  referencing `assets/sheep.png`, `assets/rocket-campaign/campaign-arrival.webp`, and
+  for the fictional UnClassic 64 PCI coprocessor card (`unclassic-64-card.webp`, 1200×800), its
+  2027 Edition retail concept box (`unclassic-64-box.webp`, 864×1152), and the closing
+  *Sliders*-inspired wormhole editorial illustration (`unclassic-sliders-wormhole.webp`, 1200×800),
+  all hosted on `https://media.allaboutken.com/n/sheepstation/website/`. Created with image
+  generation referencing `assets/sheep.png`, `assets/rocket-campaign/campaign-arrival.webp`, and
   SheepStation’s late-1990s studio hardware cutouts; these are concept/editorial illustrations for
   the alternate-history page, not photographs of physical hardware.
 - SheepStation (formerly NewSheep and SiliconSheep) builds on SheepShaver and the cebix, kanjitalk755, and rcarmo branches.
@@ -105,25 +105,24 @@ in and served directly. There are no Desktop or Rocket variants in the selected 
   install onto its fresh disk. The arm was the universal 9.2.2 installer with its own v02.28 ROM,
   native product profile, and guest Virtual Memory declined. The focused install stage passed,
   including installed-target boot. This is not a full golden-path or clean-second-Mac claim.
-- `assets/unclassic/unclassic-live-{settings,software-center,firefox-wiki,geany,gimp,youtube}.webp`:
-  six 1024×768 captures for the `unclassic.html#gallery` CSS 3D Cover Flow showcase (and
-  `software.html#evolving`), staged locally on Draft PR #96 for review (to be migrated to
-  `https://media.allaboutken.com/n/sheepstation/website/` before merge). `unclassic-live-settings`
-  renders `SheepStation/src/settings/` (`Mac Settings → UnClassic`) from `d3bdaf8f` (PR #116);
-  `unclassic-live-software-center` was recaptured from `main` (`820f1c6a`, PR #126) showing the
-  unified Software Center and Finder artwork; the remaining four Mac OS 9.2.2 shots
-  (`firefox-wiki`, `geany`, `gimp`, `youtube`) are unmodified guest-only VNC framebuffer captures
-  from `d3bdaf8f` (PR #116) on an isolated CoW clone of the Debian 13 ARM64 UnClassic runtime on
-  Mac OS 9.2.2 with `v02.28` ROM and Coherent Memory.
-- `assets/guest-software/gt12-{disc-finder,setup-wizard,setup-review,dock,desktop-setup,network-check,system-preset}.webp`:
-  seven 640×480 unmodified guest-only VNC framebuffer captures from `main` (`3f0f223e`, PR #125)
-  running Mac OS 9.2.2 (`newworld-native-product-v0228`, `v02.28` ROM, Coherent Memory) with the
-  Guest Tools 12 virtual CD mounted, staged locally on Draft PR #96 for review (to be migrated to
-  `https://media.allaboutken.com/n/sheepstation/website/` alongside the UnClassic captures before
-  merge). They showcase `Setup Guest Tools`, the new `Review your choices` confirmation screen,
-  the optional clean-room `SheepStation Dock` floating over a `Desktop Setup` wallpapered desktop,
-  `Desktop Setup`, `Network Check`, `System Preset`, and the 17-item `SheepStation Guest Tools` CD
-  window in Finder.
+- `unclassic-live-{settings,software-center,firefox-wiki,geany,gimp,youtube}.webp` (hosted on
+  `https://media.allaboutken.com/n/sheepstation/website/`): six 800×600 captures for the
+  `unclassic.html#gallery` CSS 3D Cover Flow showcase, `index.html`, and `software.html#evolving`.
+  `unclassic-live-settings` renders `SheepStation/src/settings/` (`Mac Settings → UnClassic`) from
+  `6291f2c8` (`#133`) at a tight 4:3 framing scaled cleanly to 800×600; the five Mac OS 9.2.2
+  shots (`software-center`, `firefox-wiki`, `geany`, `gimp`, `youtube`) are unmodified 800×600
+  guest-only VNC framebuffer captures from `6291f2c8` (`#133`, including PR #126 unified Software
+  Center & Finder artwork) on an isolated CoW clone of the Debian 13 ARM64 UnClassic runtime on
+  Mac OS 9.2.2 with `v02.28` ROM, Coherent Memory, and the `SheepStation Daylight` desktop theme.
+- `gt12-{disc-finder,setup-wizard,setup-review,dock,desktop-setup,network-check,system-preset}.webp`
+  (hosted on `https://media.allaboutken.com/n/sheepstation/website/`): seven 640×480 unmodified
+  guest-only VNC framebuffer captures from `main` (`3f0f223e`, PR #125, with `gt12-dock` and
+  `gt12-network-check` recaptured from `6291f2c8` / `#133` on a tidied `Macintosh HD` desktop with
+  `SheepStation Daylight` wallpaper) running Mac OS 9.2.2 (`newworld-native-product-v0228`,
+  `v02.28` ROM, Coherent Memory) with the Guest Tools 12 virtual CD mounted. They showcase
+  `Setup Guest Tools`, the new `Review your choices` confirmation screen, the optional clean-room
+  `SheepStation Dock` floating over a `Desktop Setup` wallpapered desktop, `Desktop Setup`,
+  `Network Check`, `System Preset`, and the `SheepStation Guest Tools` CD window in Finder.
 
 The real installed VM and full run evidence remain outside the repository. A later Console
 recapture was not completed: the existing GUI acceptance runner contained previous-toolbar

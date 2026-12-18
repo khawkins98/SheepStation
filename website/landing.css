@@ -20,7 +20,7 @@
 .engineering-entry h3::after{content:' ';white-space:pre}
 .engineering-entry p{display:inline;font:17px/1.65 Georgia,'Times New Roman',serif;margin:0;text-wrap:pretty}
 :where(.engineering-entry.entry-jit) .entry-art{width:128px;height:128px}
-:where(.engineering-entry.entry-window) .entry-art{width:170px;height:138px;border-radius:6px;box-shadow:0 4px 12px #0000001a;outline:1px solid #00000014}
+:where(.engineering-entry.entry-powerbook) .entry-art{width:146px;height:146px}
 :where(.engineering-entry.entry-setup) .entry-art{width:160px;height:105px}
 :where(.engineering-entry.entry-software) .entry-art{width:121px;height:170px}
 :where(.engineering-entry.entry-backup) .entry-art{width:137px;height:157px}

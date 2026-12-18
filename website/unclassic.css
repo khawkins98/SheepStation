@@ -363,13 +363,17 @@
 .cf-showcase.is-enhanced .cf-card figcaption {
   display: none;
 }
+.cf-showcase.is-enhanced .cf-stage.is-dragging,
+.cf-showcase.is-enhanced .cf-stage.is-dragging .cf-card {
+  cursor: grabbing;
+}
 .cf-showcase.is-enhanced .cf-card[data-pos="0"] {
   transform: translate(-50%, -50%) translate3d(0, 0, 0) rotateY(0deg) scale(1);
   z-index: 30;
   opacity: 1;
   filter: none;
   box-shadow: 0 22px 44px rgba(15, 28, 42, 0.32), 0 0 0 2px var(--site-accent);
-  cursor: zoom-in;
+  cursor: grab;
 }
 .cf-showcase.is-enhanced .cf-card[data-pos="-1"] {
   transform: translate(-50%, -50%) translate3d(-55%, 0, -145px) rotateY(34deg) scale(0.84);
