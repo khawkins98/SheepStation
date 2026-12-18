@@ -114,9 +114,9 @@ certificate rather than the site's, and complex modern web apps still need a mod
   `1024 MB` (matching real 1 GB Power Macs), **New Classic**, and non-`v02.28` ROMs keep Virtual
   Memory off by default.
 - **Snapshots & cross-build restore:** Whole-machine snapshots (`manifest.json` `format_version: 1`,
-  `state.bin` `SSVMST01` v1) and suspended Macs restore across compatible builds as long as wire
-  versions, ROM digest/version, profile, machine form factor, CPU PVR, RAM layout, network mode,
-  and disk SHA-256 digests match (fail-closed on mismatch).
+  `state.bin` `SSVMST01` v1 with TLV section `schema_version: 1`) and suspended Macs restore across
+  compatible builds as long as wire versions, ROM digest/version, profile, machine form factor,
+  CPU PVR, RAM layout, network mode, and disk SHA-256 digests match (fail-closed on mismatch).
 - **Library and bundle formats:** `vms.json` uses `schema: 2`, native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
   `schema: 2`, Guest Tools uses `sheepstation-guest-tools/1`, and `.sheepstation` Mac pointer
