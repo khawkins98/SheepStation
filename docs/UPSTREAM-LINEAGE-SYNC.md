@@ -373,57 +373,58 @@ A follow-up delta sweep on `2026-12-13` (against `origin/main` `614b377d`, post-
 The [updated emulator roundup](https://www.allaboutken.com/posts/20261211-digesting-sheeprazor-mac-os-9-emulation/)
 and [PowerPC development experiments](https://www.allaboutken.com/posts/20261215-compiling-powerpc-apps-mac-os-9-retro68/)
 led to these comparisons against SheepStation [RC2](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.2).
-This is a targeted source review. No external binaries were run. The tests below are proposals.
-Use these projects as behavioral references only. Repository licences do not establish file-level grants.
+The following tests used private copies of the installed `macos922-import-source.dsk`,
+Mac OS 9.2.2, v02.28, 256 MiB and guest-controlled VM on the RC2 baseline `b641d31e`.
+The guest probes and display patch are separate experiments. No third-party emulator code
+was imported. Use these projects as behavioral references only.
 
-**What the RC2 probes established**
+**Integer scaling can hide the Finder menu bar.** The [SDL3 presentation path](../shared/SDL/video_sdl3.cpp)
+reproduced the software probe’s clipping on Metal with the RC2 engine and a UI-test launcher.
+With Standard Display fixed at 1152 × 900 and integer scaling enabled, a 320 × 240 point
+Retina window gave 640 × 480 output pixels. The image began at (−256, −210). The guest still
+reported a 20-pixel menu bar. An experimental fallback to letterboxing whenever either output
+dimension was smaller than the guest kept the full desktop visible at (13, 0), 614 × 480.
+Four boots passed six geometry checks each, including a return to 2× at 2304 × 1800.
+Guest-coordinate input opened File at small and large sizes. Physical mouse mapping and
+moving between displays still need testing. Prioritize this fix before adding filters.
 
-- **Fullscreen and input geometry.** A dummy-video software renderer using RC2’s bundled SDL 3.4.14 tested the two
-  presentation modes from `apply_logical_presentation` in [video_sdl3.cpp](../shared/SDL/video_sdl3.cpp).
-  With an 800 × 600 source and 640 × 480 output, integer scaling put the image at (−80, −60).
-  SDL mapped the top left to guest (80, 60), hiding the menu bar. Letterboxing fit the full
-  image. First try this resize in the packaged Metal console on a fixed-size guest and check
-  the menu and pointer after moving between displays. If reproducible, fit below 1× and
-  restore integer scaling when space permits. The probe alone does not establish a product bug.
-- **Guest build identity.** A standalone build of RC2’s [file staging functions](../SheepStation/src-tauri/src/volumes.rs)
-  staged four synthetic files in succession at one path, followed by `ditto --rsrc --extattr`
-  to a second host path. Each used 80,431 identical data bytes and a 314-byte Rez resource
-  fork with alternating `TEST` 128 markers P041 and P042. All four copies preserved both
-  forks and FinderInfo byte for byte. Resource CRC32 alternated between `f082603c` and
-  `75b072c8`. A length check cannot distinguish these builds. No disk image or guest was used.
-- **Pointer timing.** With a recording RPC stub, no settling delay and a 100-pixel drag,
-  [RpcConsole](../SheepShaver/e2e/sse2e/console_frame.py) requested 290, 590 and 857 ms of
-  button-down sleeps for `hold` values of 3/60, 12/60 and 20/60 seconds. A drag holds at
-  both ends and sleeps between moves. A stationary click requested 50, 200 and 333 ms.
-  These are host sleep requests. Count ticks at button down and up in the guest.
-- **Printing.** A retained RC2 boot log for an installed 9.2.2 Mac (v02.28, 256 MiB,
-  guest-controlled VM, slirp) showed seven outbound DDP type 2 frames without opening
-  Chooser. Counting NBP packets alone cannot establish printer discovery. The
-  [network bridge](../shared/Unix/ether_unix.cpp) needs to distinguish an actual
-  LaserWriter lookup before [slirp](../shared/slirp/slirp.c) drops non-IP/non-ARP traffic.
+**Which build did Finder launch?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
+checks data and resource forks separately. Four synthetic host copies through
+[staging](../SheepStation/src-tauri/src/volumes.rs) and `ditto` preserved both forks and FinderInfo.
+For the live test, two Retro68 builds of a PowerPC test app had identical 48,657-byte data
+forks (CRC32 `f09f0a71`) and different 457-byte resource forks (`24636d0f`, `3b2e0238`).
+Launch from the shared Unix volume, quit, replace at the same path and reopen. The running
+app read `STR ` 128 and displayed P041 then P042. This verifies build identity on that path.
+A Work Disk round trip and a guest checksum of every byte remain open.
 
-**Follow-up experiments**
+**Measure pointer timing inside the guest.** [Pit’s Illustrator 8 experiment](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
+and [AppleBridge](https://github.com/LoetLuemmel/AppleBridge/tree/f3d0840c59e5186d6d51b5ecd2a03ac7bd3f9985)
+suggested testing short holds. The app subtracted mouse-down from mouse-up event ticks.
+[RpcConsole](../SheepShaver/e2e/sse2e/console_frame.py) used 350 ms settling time and
+`hold` of 3/60, 12/60 and 20/60 seconds. Each cell below gives one trial per setting in order.
 
-1. **Identify the exact guest build.** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
-   reports length and CRC32 separately for data and resource forks. The development post found
-   identical 80,431-byte data forks on two builds with different resources. Put a build marker
-   in a guest test app’s resource fork. Transfer two versions with identical data through
-   Shared Folders and Work Disk. Require the guest to read back both forks and display the
-   second marker after relaunch. This separates a lost fork from launching the wrong copy.
-   CRC32 is a diagnostic here. Keep cryptographic verification for distributed software.
-2. **Test pointer timing before changing Direct Pointer.** In [Pit’s Illustrator 8 experiment](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
-   a slider missed a three-tick press on a Power Mac G4 but responded to longer holds.
-   Group trials by observed holds of three, twelve and twenty guest ticks with Guest Tools 12 Direct
-   Pointer on and off. Record the resulting value and whether the button releases. Compare
-   against hardware before treating a short click as an emulator bug. [AppleBridge](https://github.com/LoetLuemmel/AppleBridge/tree/f3d0840c59e5186d6d51b5ecd2a03ac7bd3f9985)
-   is a separate automation reference. This test needs no network service.
-3. **Make the PDF printer discoverable in Chooser.** [Granny Smith’s LaserWriter session](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
-   describes AppleTalk name lookup (NBP) and print sessions (PAP). RC2 already creates an
-   [LPR desktop printer](../SheepStation/README.md#guest-tools). First require exactly one virtual LaserWriter
-   in Chooser on an isolated guest. Compare against Chooser closed and AppleShare selected.
-   Then test one page over PAP through the existing PostScript conversion path. Keep PAP
-   separate from the LPR listener and check for duplicate jobs.
-   Default NAT does not forward AppleTalk. Discovery would need a guest-local endpoint.
+| Guest configuration | Stationary click at (240, 130) | Drag from (160, 130) to (260, 130) |
+|---|---|---|
+| Before installing Direct Pointer | 4, 12, 20 ticks | 30, 36, 51 ticks |
+| After Guest Tools 12 Setup Pointer and reboot | 3, 11, 18 ticks | 19, 36, 53 ticks |
+
+All twelve trials released at the requested endpoint. The drag helper holds twice and
+sleeps between moves. Compare observed durations before changing the driver. This small
+sample neither measures the poll rate nor reproduces Illustrator.
+
+**Chooser discovery works on a private test network.** [Granny Smith’s LaserWriter workflow](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
+separates name lookup from print sessions. Ordinary RC2 startup already emitted seven DDP
+type 2 frames on slirp without opening Chooser. Require an actual `=:LaserWriter@*` query.
+Two standalone VDE trials showed address probes but no printer query. A UI-test launcher
+with native NVRAM and compatible AppleTalk startup produced the query on an isolated VDE
+switch without an uplink. The configuration differences prevent attributing this to NVRAM.
+
+With replies paused, LaserWriter 8 showed an empty list. Enabling an experimental external
+NBP responder produced exactly one **SheepStation PDF** entry. AppleShare showed none.
+Returning to LaserWriter 8 showed one again. No printer was created. Next test an ATP/PAP
+session and one-page job before considering an in-process endpoint. Reuse PostScript
+conversion downstream of the existing [LPR printer](../SheepStation/README.md#guest-tools).
+The prototype does not implement printing or discovery on default NAT.
 
 **Display and compatibility comparisons**
 
