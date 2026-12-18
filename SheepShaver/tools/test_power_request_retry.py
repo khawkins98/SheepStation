@@ -245,8 +245,8 @@ int main(){
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "clock"
             subprocess.run(["c++", "-std=c++17", "-x", "c++", "-", "-o", str(binary)],
-                           input=fixture, text=True, check=True)
-            subprocess.run([str(binary)], cwd=tmp, check=True, capture_output=True)
+                           input=fixture, text=True, check=True, timeout=120)
+            subprocess.run([str(binary)], cwd=tmp, check=True, capture_output=True, timeout=10)
 
     def test_actual_handlers_and_full_fsm(self):
         compiler = shutil.which("c++")
