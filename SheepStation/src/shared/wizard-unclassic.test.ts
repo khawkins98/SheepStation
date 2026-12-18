@@ -37,6 +37,7 @@ describe("New Mac Linux apps", () => {
 
   it("shows a real checked checkbox and honors opting out", () => {
     expect(wantsUnclassic(fresh)).toBe(true);
+    expect(unclassicStep(fresh)).toContain("Select Firefox or Geany and press Return");
     expect(unclassicStep(fresh)).toMatch(/id="wizard-unclassic"[^>]+checked/);
     expect(unclassicStep(fresh)).toContain("Sharing starts off");
     expect(unclassicStep(fresh)).toContain("Mac HFS volumes are not shared into Linux");

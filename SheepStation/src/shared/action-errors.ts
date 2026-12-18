@@ -54,6 +54,15 @@ export function explainStartError(err: unknown): ExplainedError {
       mechanism,
     };
   }
+  // vm::lock_storage also reports ownership failures. Only a temporary refusal
+  // warrants retry advice, and the message cannot identify the lock holder.
+  if (/Another storage transition is active or ownership cannot be validated: Resource temporarily unavailable/i.test(mechanism)) {
+    return {
+      cause: "SheepStation could not reserve this Mac’s storage.",
+      nextStep: "Wait for disk operations to finish, then choose Retry Start.",
+      mechanism,
+    };
+  }
   // main.rs spawn_vm: "Cannot start: disk '<file>' is in use by '<other Mac>'".
   const inUse = mechanism.match(/disk '(.+?)' is in use by '(.+?)'/i);
   if (inUse) {

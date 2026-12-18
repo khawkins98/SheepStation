@@ -13,12 +13,13 @@
  */
 export type DropTarget =
   | { kind: "vm"; id: string }
-  | { kind: "refuse"; reason: "none-running" | "ambiguous" };
+  | { kind: "refuse"; reason: "none-running" | "ambiguous" | "filtered" };
 
 export function chooseDropTargetVm(args: {
   vms: ReadonlyArray<{ id: string }>;
   runningVmIds: ReadonlySet<string>;
   selectedVmId: string | null;
+  filtered?: boolean;
 }): DropTarget {
   const { vms, runningVmIds, selectedVmId } = args;
 
@@ -26,6 +27,8 @@ export function chooseDropTargetVm(args: {
     return { kind: "vm", id: selectedVmId };
   }
 
+  // A search with no matching selection never implies consent to use a running Mac.
+  if (args.filtered) return { kind: "refuse", reason: "filtered" };
   const running = vms.filter((vm) => runningVmIds.has(vm.id));
   if (running.length === 0) return { kind: "refuse", reason: "none-running" };
   if (running.length > 1) return { kind: "refuse", reason: "ambiguous" };

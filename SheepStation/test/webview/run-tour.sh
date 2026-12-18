@@ -77,7 +77,7 @@ prepare_fixture() {
       # deliberately owns no ROM, disk, or ISO: adding one would make an assets-free UI assertion
       # depend on proprietary media even though no emulator process is started.
       # The synthetic media_rom binding exercises v02.28 settings with empty paths and digests.
-      mkdir -p "$library/tour-mac.sheepvm"
+      mkdir -p "$library/tour-mac.sheepvm" "$library/backup.sheepvm"
       printf '%s\n' \
         '[{' \
         '  "id": "tour-mac.sheepvm",' \
@@ -96,6 +96,11 @@ prepare_fixture() {
         '  "ati_graphics": true,' \
         '  "r100_graphics": false,' \
         '  "graphics_policy_version": 1' \
+        '}, {' \
+        '  "id": "backup.sheepvm", "name": "Backup Mac",' \
+        '  "rom_path": "", "disk_paths": [], "cd_path": "", "ram_mb": 256,' \
+        '  "screen": "win/800/600", "machine_target": "newworld",' \
+        '  "ati_graphics": true, "r100_graphics": false, "graphics_policy_version": 1' \
         '}]' > "$library/vms.json"
       printf '%s\n' \
         'machine newworld' \
@@ -113,6 +118,7 @@ prepare_fixture() {
         'video_mode_list full' \
         'fastappletalk true' \
         'ether slirp' > "$library/tour-mac.sheepvm/prefs"
+      cp "$library/tour-mac.sheepvm/prefs" "$library/backup.sheepvm/prefs"
       ;;
     seeded)
       if [ ! -d "$seed_from" ]; then

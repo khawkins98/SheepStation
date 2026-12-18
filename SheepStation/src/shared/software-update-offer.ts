@@ -75,6 +75,7 @@ export const OFFER_ANSWER_COMMAND: Record<OfferAnswer, string> = {
 };
 
 export interface OfferDeps {
+  canAsk?(id: string): boolean;
   ask(offer: ScheduleOffer): Promise<OfferAnswer>;
   invoke(command: string, args: Record<string, unknown>): Promise<unknown>;
   notify(message: string, kind: "success" | "error" | "info"): void;
@@ -87,6 +88,7 @@ export async function runSoftwareUpdateOffers(
 ): Promise<Record<string, OfferAnswer>> {
   const answers: Record<string, OfferAnswer> = {};
   for (const offer of offers) {
+    if (deps.canAsk && !deps.canAsk(offer.id)) continue;
     const answer = await deps.ask(offer);
     answers[offer.id] = answer;
     try {

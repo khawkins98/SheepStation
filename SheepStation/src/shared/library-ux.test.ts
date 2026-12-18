@@ -45,6 +45,16 @@ function makeMac(overrides: Partial<VmProfile> = {}): VmProfile {
 }
 
 describe("filterAndSortMacs", () => {
+  it("matches canonically equivalent names without changing stored names", () => {
+    const macs = [makeMac({ name: "Café" }), makeMac({ name: "Cafe\u0301" })];
+    for (const query of ["CAFÉ", "Cafe\u0301"]) {
+      expect(filterAndSortMacs(macs, {
+        query, targetFilter: "all", sortOrder: "default", runningVmIds: new Set(),
+      })).toEqual(macs);
+    }
+    expect(macs[1].name).toBe("Cafe\u0301");
+  });
+
   it("filters by query string, target filter, and sort order without mutating the source array", () => {
     const macA = makeMac({
       id: "alpha.sheepvm",
@@ -137,6 +147,17 @@ describe("renderLaunchRecoveryBanner", () => {
     expect(html).toContain('data-action="bug-report"');
     expect(html).toContain('data-id="mac-1.sheepvm"');
     expect(html).toContain("Create Bug Report…");
+  });
+
+  it("reveals the failed Mac before offering actions when the selection changed", () => {
+    const html = renderLaunchRecoveryBanner({
+      errorBanner: "Start timed out", errorBannerVmId: "a", errorMacName: "A & B",
+      selectedVmId: "b", emulatorUnavailable: false, buildGuideUrl: "",
+    });
+    expect(html).toContain("Start timed out");
+    expect(html).toContain('data-action="show-recovery-mac" data-id="a"');
+    expect(html).toContain("A &amp; B");
+    expect(html).not.toMatch(/Retry Start|Review Media|Create Bug Report/);
   });
 
   it("still renders Create Bug Report… when errorBanner is shown without errorBannerVmId", () => {

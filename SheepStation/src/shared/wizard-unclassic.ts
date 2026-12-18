@@ -42,7 +42,7 @@ export function unclassicStep(state: Setup): string {
     </label>
     <div id="unclassic-install-note">
       <h3 class="assistant-question">Open apps from Finder</h3>
-      <p>After Mac OS setup, start this Mac and open <strong>Software Center</strong> or Firefox on your <strong>UnClassic</strong> disk.</p>
+      <p>After Mac OS setup, start this Mac and open <strong>Software Center</strong> on your <strong>UnClassic</strong> disk. Select Firefox or Geany and press Return.</p>
       <h3 class="assistant-question">Isolated by default</h3>
       <p>Sharing starts off: Mac HFS volumes are not shared into Linux. Drag a file onto a Linux app shortcut in Finder when you want to send a copy in (up to 16 MiB).</p>
       <p class="ss-text-muted">Clear the checkbox to skip. You can turn UnClassic on or off later in Mac Settings → UnClassic (requires at least 128 MB of Mac Memory).</p>

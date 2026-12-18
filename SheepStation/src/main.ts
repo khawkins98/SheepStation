@@ -2835,6 +2835,8 @@ async function selectWizardTarget(machineTarget: "oldworld" | "newworld") {
   wizardState.targetReady = machineTarget === "oldworld" ? true : null;
   wizardState.targetDetail = machineTarget === "newworld" ? "Checking that this computer is ready for Mac OS 9.2.2…" : "";
   wizardState.romPath = "";
+  wizardState.romOverride = false;
+  wizardState.romName = "";
   wizardState.romStatus = "";
   wizardState.diskPath = "";
   wizardState.cdPath = "";
@@ -3030,6 +3032,7 @@ function renderErrorBanner(): string {
   let html = renderLaunchRecoveryBanner({
     errorBanner,
     errorBannerVmId,
+    errorMacName: errorBannerVmId ? vms.find((vm) => vm.id === errorBannerVmId)?.name : undefined,
     selectedVmId,
     emulatorUnavailable,
     buildGuideUrl: EMULATOR_BUILD_GUIDE_URL,
@@ -3041,21 +3044,36 @@ function renderErrorBanner(): string {
   return html;
 }
 
-function renderLibrary(): string {
-  const previewNotice = import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1"
-    ? `<aside class="ui-preview-notice" role="note"><strong>UI preview build.</strong> File choosers are simulated here. Use the desktop build to select files.</aside>` : "";
-  if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
-  if (vms.length && (!selectedVmId || !vms.some((vm) => vm.id === selectedVmId))) selectedVmId = vms[0].id;
-  if (vms.length) ensurePrefsLoaded();
-  const visibleVms = filterAndSortMacs(vms, {
+function visibleLibraryMacs(): VmProfile[] {
+  return filterAndSortMacs(vms, {
     query: libraryQuery,
     targetFilter: libraryTargetFilter,
     sortOrder: librarySortOrder,
     runningVmIds,
   });
+}
+
+// Opening a pointer or a Console command names a specific Mac. Do not let
+// an old search silently redirect that explicit selection to the first match.
+function revealLibraryMac(id: string) {
+  if ((libraryQuery.trim() || libraryTargetFilter !== "all") && !visibleLibraryMacs().some((vm) => vm.id === id)) {
+    libraryQuery = "";
+    libraryTargetFilter = "all";
+  }
+  selectedVmId = id;
+}
+
+function renderLibrary(): string {
+  const previewNotice = import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1"
+    ? `<aside class="ui-preview-notice" role="note"><strong>UI preview build.</strong> File choosers are simulated here. Use the desktop build to select files.</aside>` : "";
+  if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
+  const visibleVms = visibleLibraryMacs();
   const countLabel = visibleVms.length === vms.length ? `${vms.length}` : `${visibleVms.length} of ${vms.length}`;
   const hasActiveFilter = Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all";
-  const selected = vms.find((vm) => vm.id === selectedVmId);
+  // The detail pane and keyboard actions must never point outside the filtered list.
+  const selected = visibleVms.find((vm) => vm.id === selectedVmId) ?? visibleVms[0];
+  selectedVmId = selected?.id ?? null;
+  ensurePrefsLoaded();
   // The chooser surfaces unfinished installation and recovery, not a permanent
   // success report. Installed-disk details and repair actions live in Settings.
   const recovery = selected?.machine_target === "newworld" && newWorldInstallPhase(selected) !== "installed" ? renderInstallCallout({
@@ -3988,7 +4006,7 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
   try {
     const vm = vms.find((candidate) => candidate.id === vmId);
     if (!vm) return;
-    selectedVmId = vm.id;
+    revealLibraryMac(vm.id);
     render();
     const thisWindow = getCurrentWindow();
     await thisWindow.show().catch(() => {});
@@ -4152,7 +4170,7 @@ async function handleSdl3ResizeRequested(vmId: string, width: number, height: nu
       },
       fail: (message) => showToast(message.replace(/^Error: /, ""), "error"),
       askApproval: async (plan, signal) => {
-        selectedVmId = vmId;
+        revealLibraryMac(vmId);
         render();
         const thisWindow = getCurrentWindow();
         await thisWindow.show().catch(() => {});
@@ -4212,7 +4230,11 @@ async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<vo
   }
 }
 
-async function bringLibraryWindowToFront(): Promise<void> {
+async function bringLibraryWindowToFront(vmId?: string): Promise<void> {
+  if (vmId) {
+    revealLibraryMac(vmId);
+    render();
+  }
   const thisWindow = getCurrentWindow();
   await thisWindow.show().catch(() => {});
   await thisWindow.unminimize().catch(() => {});
@@ -4233,7 +4255,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
   switch (command) {
     case "window.library":
       currentView = "library";
-      if (vmId) selectedVmId = vmId;
+      if (vmId) revealLibraryMac(vmId);
       render();
       await bringLibraryWindowToFront();
       return;
@@ -4255,8 +4277,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     case "help.bug_report":
     case "help.bugreport":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("bug-report", vmId);
       return;
     case "view.lock_resolution":
@@ -4323,9 +4344,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "mac.forcestop": {
       const targetVm = vms.find((candidate) => candidate.id === vmId);
       if (!targetVm) return;
-      selectedVmId = vmId;
-      render();
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       if (!await askConfirm({
         id: "sdl3-force-stop-confirm",
         title: `Force Stop “${targetVm.name}”?`,
@@ -4343,41 +4362,34 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     }
     case "devices.optical.insert":
     case "devices.insertdisc":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("insert-runtime-optical", vmId);
       return;
     case "devices.optical.eject":
     case "devices.ejectdisc":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("eject-runtime-optical", vmId);
       return;
     case "devices.optical.library":
     case "devices.softwarelibrary":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("show-catalog", vmId);
       return;
     case "devices.classicsoftware":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("show-classic-software", vmId);
       return;
     case "devices.optical.guesttools":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       await insertGuestTools(vmId);
       return;
     case "devices.stage":
     case "devices.insertfolder":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("insert-software-folder", vmId);
       return;
     case "devices.workdisk.open": {
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       const workDisk = workDiskVolume(vmId);
       if (workDisk?.present) {
         const button = document.createElement("button");
@@ -4391,13 +4403,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     }
     case "devices.workdisk.attach":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("work-disk-attach", vmId);
       return;
     case "devices.workdisk.attachimage":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("attach-writable-disk-image", vmId);
       return;
     case "devices.workdisk.detach":
@@ -4890,6 +4900,7 @@ function render() {
     ? { start: active.selectionStart, end: active.selectionEnd }
     : null;
   const activeAction = active?.dataset.action || "";
+  const activeMac = active?.dataset.id;
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
   const activeSection = active?.dataset.section || "";
@@ -4941,10 +4952,12 @@ function render() {
     restore = document.getElementById(activeId);
     if (!restore && activeAction === "unclassic") restore = document.getElementById("unclassic-primary");
   } else if (activeAction) {
+    // Repeated rows share an action. Restoring the first match sends Enter to the wrong Mac.
+    const macPart = activeMac ? `[data-id="${escapeCssValue(activeMac)}"]` : "";
     const targetPart = activeTarget ? `[data-target="${escapeCssValue(activeTarget)}"]` : "";
     const modePart = activeMode ? `[data-mode="${escapeCssValue(activeMode)}"]` : "";
     const sectionPart = activeSection ? `[data-section="${escapeCssValue(activeSection)}"]` : "";
-    restore = document.querySelector(`[data-action="${escapeCssValue(activeAction)}"]${targetPart}${modePart}${sectionPart}`);
+    restore = document.querySelector(`[data-action="${escapeCssValue(activeAction)}"]${macPart}${targetPart}${modePart}${sectionPart}`);
   }
   restore?.focus({ preventScroll: true });
   if (activeSelection && restore instanceof HTMLInputElement) {
@@ -5004,6 +5017,10 @@ function bindEvents() {
     });
   });
 
+  // Save immediately because Back and step navigation can leave without Continue.
+  document.getElementById("ram-select")?.addEventListener("change", (event) => {
+    wizardState.ramMb = Number((event.currentTarget as HTMLSelectElement).value);
+  });
   const osTarget = document.querySelector<HTMLSelectElement>("#vm-os-target");
   if (osTarget) bindWizardSystemTarget(osTarget, wizardState, render);
 
@@ -5730,6 +5747,10 @@ async function handleAction(e: Event) {
       }
       break;
 
+    case "show-recovery-mac":
+      if (id) await selectLibraryMacWithoutBoot(id);
+      break;
+
     case "clear-library-filter":
       libraryQuery = "";
       libraryTargetFilter = "all";
@@ -6099,9 +6120,11 @@ async function handleAction(e: Event) {
         render();
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as typeof wizardState.romStatus;
           wizardState.romName = info.name;
         } catch (err) {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "error";
           showToast(`Could not read that ROM: ${err}`, "error");
         }
@@ -6125,9 +6148,11 @@ async function handleAction(e: Event) {
         wizardState.romPath = path;
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "accepted";
         }
         render();
@@ -9129,7 +9154,7 @@ function showContextMenu(e: MouseEvent, vmId: string, vmName: string) {
 
 async function selectLibraryMacWithoutBoot(id: string): Promise<void> {
   vms = await loadVms();
-  selectedVmId = id;
+  revealLibraryMac(id);
   currentView = "library";
   await loadVmPrefs(id);
   render();
@@ -9197,9 +9222,11 @@ async function handleFileDrop(paths: string[]) {
         wizardState.romPath = path;
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "accepted";
         }
         render();
@@ -9223,10 +9250,14 @@ async function handleFileDrop(paths: string[]) {
           render();
         showToast("CD image dropped", "info");
     } else if (currentView === "library") {
-      // See chooseDropTargetVm's own doc comment for the targeting rationale
-      // (selected VM wins regardless of running state; otherwise the sole
-      // running VM; otherwise refuse rather than guess).
-      const target = chooseDropTargetVm({ vms, runningVmIds, selectedVmId });
+      // A selection change can await preferences before it repaints. Target
+      // the row the user actually sees, even during that transition.
+      const target = chooseDropTargetVm({
+        vms: visibleLibraryMacs(),
+        runningVmIds,
+        selectedVmId: document.querySelector<HTMLElement>('.vm-row[aria-selected="true"]')?.dataset.id ?? null,
+        filtered: Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all",
+      });
       if (target.kind === "vm") {
         const quarantined = await invoke<boolean>("check_file_quarantine", { path }).catch(() => false);
         if (quarantined) {
@@ -9237,6 +9268,8 @@ async function handleFileDrop(paths: string[]) {
           );
         }
         await stageAndInsert(target.id, path, { title: titleFromFileName(fileName(path)) });
+      } else if (target.reason === "filtered") {
+        showToast("Select a visible Mac or clear the filter before dropping software.", "error");
       } else if (target.reason === "none-running") {
         showToast("Start a Mac before dropping software onto it", "error");
       } else {
@@ -9267,6 +9300,8 @@ async function offerSoftwareUpdateChanges(): Promise<void> {
   const offers = await invoke<ScheduleOffer[]>("software_update_offers").catch(() => []);
   if (!offers.length) return;
   await runSoftwareUpdateOffers(offers, {
+    // The disk scan or a preceding offer may have outlasted the stopped state.
+    canAsk: (id) => !pendingStarts.has(id) && !runningVmIds.has(id),
     ask: (offer) => {
       const copy = offerCopy(offer);
       return openModal<OfferAnswer>({
@@ -9674,7 +9709,7 @@ async function init() {
             : "Guest Tools setup timed out. Choose Insert Guest Tools when you’re ready.", "error", 10000);
         });
     }
-    if (setup.created && updatedId) selectedVmId = updatedId;
+    if (setup.created && updatedId) revealLibraryMac(updatedId);
     if (setup.setupError) { errorBanner = setup.setupError; errorBannerVmId = updatedId || null; }
     if (updatedId) vmMediaHealth.delete(updatedId);
     else vmMediaHealth.clear();
@@ -9763,7 +9798,7 @@ async function init() {
   listen<{ id?: string; menuId?: string }>("sdl3-menu-command", (event) => {
     const { id: targetId, menuId } = event.payload ?? {};
     if (!targetId || !menuId) return;
-    selectedVmId = targetId;
+    // A Console-only command must not change the Library selection behind its visible pane.
     void dispatchSdl3MenuCommand(targetId, menuId);
   });
 
