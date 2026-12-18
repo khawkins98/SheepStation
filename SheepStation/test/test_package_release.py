@@ -1878,6 +1878,16 @@ class GuestTools(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="sheepssl-gtapp-pkg-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+        # Exercise the actual fork checks with a synthetic reviewed baseline.
+        gt = pr._guest_tools_builder()
+        fixture = self.tmp / "forks.json"
+        fixture.write_text(json.dumps({key: gt.fork_hashes(b"", bytes(256))
+                                       for key in gt.ARTIFACT_FILENAMES}))
+        gt.FORK_LOCK = fixture
+        builder = patch.object(pr, "_guest_tools_builder", return_value=gt)
+        builder.start()
+        self.addCleanup(builder.stop)
+
     def build_bundle(self) -> Path:
         gt = pr._guest_tools_builder()
         manifest = gt.load_manifest(gt.DEFAULT_MANIFEST)
@@ -1928,7 +1938,10 @@ class GuestTools(unittest.TestCase):
         base = gt.apm_hfs_base(disc)
         vol = hfs.HfsVolume(io.BytesIO(disc), base=base)
         hidden = next(r for r in vol.catalog_records()[0] if r.name == "Start Setup")
+        report = next(r for r in vol.catalog_records()[0] if r.name == "Guest System Report")
         for offset, reason in [(base + 107, "AutoStart slot"),
+                               (vol.fork_extents(report, resource=True)[0].image_offset,
+                                "fork mismatch for guest-system-report"),
                                (vol.fork_extents(hidden, resource=True)[0].image_offset,
                                 "hidden Start Setup")]:
             changed = bytearray(disc)
@@ -1937,6 +1950,20 @@ class GuestTools(unittest.TestCase):
             record["template_sha256"] = hashlib.sha256(changed).hexdigest()
             record_path.write_text(json.dumps(record))
             self.assertIn(reason, " ".join(pr.guest_tools_bundle_problems(bundle)))
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
+    def test_stale_manifest_with_matching_receipt_is_refused(self):
+        import hashlib
+        bundle = self.build_bundle()
+        path = bundle / "guest-tools.json"
+        m = json.loads(path.read_text())
+        m["components"][0]["description"] += " (stale)"
+        path.write_text(json.dumps(m))
+        receipt = bundle / "guest-tools-bundle.json"
+        record = json.loads(receipt.read_text())
+        record["manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        receipt.write_text(json.dumps(record))
+        self.assertIn("manifest differs", " ".join(pr.guest_tools_bundle_problems(bundle)))
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
     def test_stage_and_verify_a_built_bundle(self):

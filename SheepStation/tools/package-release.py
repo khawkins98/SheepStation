@@ -1804,6 +1804,25 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         by_path = {vol.path_of(r): r for r in files}
     except (Exception, SystemExit) as exc:  # the reader raises HfsError; apm_hfs_base exits
         return problems + [f"Guest Tools template is not a readable APM+HFS disc: {exc}"]
+    # A bundle can be internally consistent yet contain another APPL/NSGT
+    # program. Trust this checkout's slot mapping and reviewed payloads,
+    # independently of the supplied template and its self-reported digests.
+    try:
+        if manifest != gt.load_manifest(gt.DEFAULT_MANIFEST):
+            return problems + ["Guest Tools manifest differs from the release source"]
+        pins = gt.release_forks()
+    except (OSError, ValueError) as exc:
+        return problems + [f"Cannot validate Guest Tools fork lock: {exc}"]
+
+    def check_forks(rec, artifact):
+        try:
+            actual = gt.fork_hashes(vol.read_fork(rec), vol.read_fork(rec, resource=True))
+        except hfs.HfsError as exc:
+            problems.append(f"Cannot read Guest Tools {artifact}: {exc}")
+            return
+        if actual != pins[artifact]:
+            problems.append(f"Guest Tools fork mismatch for {artifact}")
+
     if vol.volname != manifest["volume_name"]:
         problems.append(f"Guest Tools template volume is {vol.volname!r}, "
                         f"not {manifest['volume_name']!r}")
@@ -1822,6 +1841,8 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         elif wrec.rlen == 0:
             problems.append(f"Guest Tools template {wizard['name']} has no resource fork; "
                             "the wizard program was not built into it")
+        else:
+            check_forks(wrec, wizard["artifact"])
         if manifest["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
             # The ordinary disc must never auto-launch. Only the verified wrapper
             # variant opts in, and its short target must be the same application.
@@ -1851,6 +1872,8 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
             elif "artifact" in entry and rec.rlen == 0:
                 problems.append(f"Guest Tools template {':'.join(path)} has no resource fork; "
                                 "the program was not built into it")
+            elif "artifact" in entry:
+                check_forks(rec, entry["artifact"])
     return problems
 
 
