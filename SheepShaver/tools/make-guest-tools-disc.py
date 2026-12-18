@@ -121,6 +121,45 @@ ARTIFACT_FILENAMES = {
 FORK_LOCK = LAUNCHER_NOTICE.with_name("forks.json")
 
 
+# Retro68 stamps both dates at build time. The wizard compares whole-file
+# digests, so an unchanged rebuild used to offer "v12 -> v12". Use the
+# original v1.0.0-rc.2 MacBinary dates (seconds since 1904) as fixed build
+# epochs so existing receipts stay valid. These are never payload hashes.
+# New tools use the earliest epoch. Keep these constants across pin refreshes.
+RC2_BUILD_EPOCHS = {
+    "desktop-setup": 3880448122,
+    "get-classic-software": 3880448118,
+    "guest-system-report": 3880448111,
+    "hibernate-extension": 3880448152,
+    "install-certificate": 3880448104,
+    "network-check": 3880448107,
+    "open-start-page": 3880448115,
+    "pointer-extension": 3880448155,
+    "set-time-zone": 3880448106,
+    "setup-guest-tools": 3880448114,
+    "setup-hibernate": 3880448131,
+    "setup-pointer": 3880448144,
+    "setup-printer": 3880448123,
+    "setup-webcam": 3880448137,
+    "shared-folder-helper": 3880448109,
+    "sheepstation-dock": 3880448150,
+    "sheepstation-settings": 3880448125,
+    "system-preset": 3880448120,
+    "webcam-extension": 3880448154,
+}
+
+
+def release_macbinary(key, data):
+    """Normalize only dates and their dependent CRC on a private staging copy."""
+    if len(data) < 128 or _macbinary_crc16(data[:124]) != int.from_bytes(data[124:126], "big"):
+        sys.exit(f"invalid Guest Tools MacBinary header CRC for {key}")
+    header = bytearray(data[:128])
+    epoch = RC2_BUILD_EPOCHS.get(key, min(RC2_BUILD_EPOCHS.values()))
+    header[91:99] = epoch.to_bytes(4, "big") * 2
+    header[124:126] = _macbinary_crc16(header[:124]).to_bytes(2, "big")
+    return bytes(header) + data[128:]
+
+
 def macbinary_forks(data):
     """Retro68 writes two 128-byte-aligned forks with no secondary header."""
     if len(data) < 128 or any(data[120:122]):
@@ -755,6 +794,9 @@ def write_bundle(bundle_dir, manifest_path, m, inputs):
     # shipped manifest, so custom templates cannot become release bundles.
     if m == load_manifest(DEFAULT_MANIFEST):
         check_release_inputs(inputs)
+        # Feed the same normalized snapshot to both the wizard index and
+        # bundle receipt. Never rewrite a caller's cached launchers.
+        inputs = {k: release_macbinary(k, v) for k, v in inputs.items()}
     if bundle_dir.exists():
         shutil.rmtree(bundle_dir)  # never ship a stale file from an earlier bundle
     bundle_dir.mkdir(parents=True)

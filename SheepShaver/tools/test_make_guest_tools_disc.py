@@ -606,6 +606,24 @@ class Build(unittest.TestCase):
             if old is not None:
                 os.environ["NS_SHEEPSSL_DIR"] = old
 
+    def test_release_identity_ignores_only_dates_and_crc(self):
+        key = "guest-system-report"
+        raw = macbinary(rsrc=b"report")
+        dated = bytearray(raw)
+        dated[91:99] = bytes.fromhex("e74af06fe74af06f")  # RC2 GuestSystemReport
+        with self.assertRaisesRegex(SystemExit, "header CRC"):
+            gt.release_macbinary(key, bytes(dated))
+        dated[124:126] = gt._macbinary_crc16(dated[:124]).to_bytes(2, "big")
+        self.assertEqual(gt.release_macbinary(key, raw), dated)
+        self.assertEqual(gt.release_macbinary(key, bytes(dated)), dated)
+
+        def digest(data):
+            artifact = gt.sha256_hex(gt.release_macbinary(key, data))
+            return gt.compute_tools_digest(MANIFEST, {key: artifact})
+
+        self.assertNotEqual(digest(raw), digest(macbinary(rsrc=b"Report")))
+        self.assertNotEqual(digest(raw), digest(macbinary(creator=b"TEST", rsrc=b"report")))
+
     def test_reviewed_forks_ignore_dates_but_detect_wrong_program_and_changed_bytes(self):
         key = "guest-system-report"
         pins = gt.release_forks()
@@ -734,6 +752,12 @@ class Build(unittest.TestCase):
                 "webcam-extension",
             ],
         )
+        key = "guest-system-report"
+        raw = (art_dir / gt.ARTIFACT_FILENAMES[key]).read_bytes()
+        self.assertEqual(raw, macbinary())
+        self.assertEqual(record["artifacts"][key], gt.sha256_hex(gt.release_macbinary(key, raw)))
+        index = self._files((bundle / gt.TEMPLATE_NAME).read_bytes())[("Guest Tools Index",)]
+        self.assertIn(b"TOOLS_DIGEST=" + record["tools_digest"].encode() + b"\r", index)
         self.assertIn("tools_digest", record)
         self.assertEqual(
             record["tools_digest"],
