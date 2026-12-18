@@ -25669,6 +25669,34 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		gpr(3) = (int32)(int16)VideoDoDriverIO(
 		    gpr(3), gpr(4), gpr(5), gpr(6), gpr(7));
 		break;
+	case NATIVE_OPENGL_SPIKE: {
+		const uint32 call = gpr(12);
+		if (!OpenGLSpikeEnabled()) {
+			gpr(3) = -1;
+			break;
+		}
+
+		// The v0.2.2 CFM library sends the selector in r12. This probe
+		// accepts only its lifecycle calls and a fixed one-word ABI query.
+		// GL_MAX_TEXTURE_SIZE is a test value, with no renderer behind it.
+		bool copied = false;
+		if (call == 108 && gpr(3) == 0x0d33 && gpr(4) && !(gpr(4) & 3)) {
+			uint8 *host = nullptr;
+			uint32 physical = 0, fault = 0;
+			const uint32 msr = ns_guest_msr_ppc();
+			if ((msr & 0x10) &&
+			    guest_xlate_data(gpr(4), 4, true, msr, &host, &physical, &fault) == GUEST_XLATE_OK &&
+			    physical >= RAMBase && physical - RAMBase < RAMSize && host) {
+				const uint8 result[] = {0, 0, 8, 0};
+				memcpy(host, result, sizeof(result));
+				copied = true;
+			}
+		}
+		fprintf(stderr, "[OPENGL-SPIKE] selector=%u msr=%08x query-write=%u\n",
+		        call, ns_guest_msr_ppc(), unsigned(copied));
+		gpr(3) = (call == 407 || call == 408 || copied) ? 0 : -1;
+		break;
+	}
 	case NATIVE_ETHER_PCI_SERVICE:
 		static_assert(NATIVE_ETHER_PCI_SERVICE == 47, "PEF PCI service opcode mismatch");
 #if defined(__APPLE__) && !defined(_WIN32)

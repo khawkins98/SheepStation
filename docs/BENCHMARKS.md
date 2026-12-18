@@ -993,6 +993,7 @@ recorded **1,346 frames in 6.0 s, 223.7 fps** in one run. This confirms a workin
 path. The guest OS, graphics path, and networking settings differ from the SheepStation run.
 The guest returned to Finder and shut down cleanly. The result and the graphics-path context
 are recorded in [PR #44](https://github.com/khawkins98/SheepStation/pull/44#issuecomment-7854698721).
+The [integration spike](dev/SHEEPRAZOR-OPENGL-SPIKE.md) tracks the Mac OS 9.2.2 bridge and product work.
 
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 

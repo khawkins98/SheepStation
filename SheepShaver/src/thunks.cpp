@@ -54,6 +54,12 @@ static_assert(NATIVE_OP_MAX<=64,"NativeOp selector exceeds its six-bit field");
  */
 
 #if EMULATED_PPC
+bool OpenGLSpikeEnabled()
+{
+	const char *value = getenv("NS_OPENGL_SPIKE");
+	return value && strcmp(value, "1") == 0;
+}
+
 uint32 NativeOpcode(int selector)
 {
 	uint32 opcode;
@@ -78,6 +84,7 @@ uint32 NativeOpcode(int selector)
   	case NATIVE_VIDEO_INSTALL_ACCEL:
   	case NATIVE_VIDEO_VBL:
   	case NATIVE_VIDEO_DO_DRIVER_IO:
+	case NATIVE_OPENGL_SPIKE:
 	case NATIVE_ETHER_PCI_SERVICE:
 	case NATIVE_ETHER_INIT_RETURN:
 	case NATIVE_ETHER_DISCOVERY_RETURN:

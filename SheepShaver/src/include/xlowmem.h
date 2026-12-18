@@ -63,6 +63,7 @@
 #define XLM_ETHER_CLOSE 0x28cc			// Pointer to ethernet ether_close() function
 #define XLM_ETHER_WPUT 0x28d0			// Pointer to ethernet ether_wput() function
 #define XLM_ETHER_RSRV 0x28d4			// Pointer to ethernet ether_rsrv() function
+#define XLM_OPENGL_SPIKE 0x28e0 // SheepRazor v0.2.2 OpenGLLibrary entry
 #define XLM_VIDEO_DOIO 0x28d8			// Pointer to video DoDriverIO() function
 
 #endif
