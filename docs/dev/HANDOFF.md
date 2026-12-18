@@ -1,15 +1,15 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 820f1c6a354eef5e5935f076a516d81977359d1d -->
+<!-- RIGHT-NOW-VERIFIED-AT: e8dce7329489acff861e35134f370ed5ef76a469 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public import.** RIGHT NOW reflects `origin/main` at
-> `820f1c6a354eef5e5935f076a516d81977359d1d` (PRs `#1`–`#126`).
+> `e8dce7329489acff861e35134f370ed5ef76a469` (PRs `#1`–`#136`).
 > Commit IDs below that this history lacks name the private archive.
 
-> **Current `origin/main` baseline: `820f1c6a` (`#126`, 2026-12-17).**
+> **Current `origin/main` baseline: `e8dce732` (`#134`, 2026-12-18; `v1.0.0-rc.2` candidate, not yet built or tagged).**
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 820f1c6a354eef5e5935f076a516d81977359d1d..origin/main
+> git fetch && git log --oneline e8dce7329489acff861e35134f370ed5ef76a469..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -59,12 +59,21 @@
 - **Build and test entry points:** Run `SheepShaver/tools/sheep doctor` (`make -C SheepShaver doctor`)
   first. Offline suites need no Apple ROMs or OS media: `tools/gates.sh tools`,
   `make -C SheepShaver test-jit`, `make -C SheepShaver test-powerpc`, and `cd SheepStation && pnpm check`.
+- **Pre-RC2 hardening and docs (2026-12-17/18):** project-review P0/P1 fixes for ExtFS restore,
+  HLE spans, slirp, SheepSSL, snapshot compatibility, restart resets, disk, JIT wrap and Tauri
+  concurrency (`#127`, `#129`, `#133`); `Cmd+Q` guard and async Tauri commands off the AppKit main
+  thread, IPC type parity, 4096 x 2160 SHM frame caps and an honest `check:vocabulary` (`#128`,
+  `#135`); **Help → Third-Party Acknowledgements…** (`#131`); print watcher rescans on `kevent`
+  timeout (`#132`); Library **Open Mac** shutdown-recovery guidance for a lingering Network Time
+  Error, bounded Console RPC admission and power-receipt epoch reset on generation reset
+  (`#134`); and the `v1.0.0-rc.2` website, user docs and release notes (`#96`, `#136`). The next
+  step is RC2 validation and packaging per
+  [`RELEASE-CLEAN-MAC-TEST.md`](RELEASE-CLEAN-MAC-TEST.md); `#98` architecture work is post-RC2.
 - **Near-term post-1.0 areas:** `#11` physical webcam / iMovie 2 live check, `#2524` guest
   `Installer Engine` trap trace at `'fovr' -20157` `18+11` split
   ([`ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)),
   compressed QuickTime audio (`'QDM2'`), Rage 128 Pro next-tranche 3D (2nd TMU / `TOPOLOGY_EXPAND`),
-  `#2` Third-Party Acknowledgements viewer, `#3` Bug Report summary copy, `#98` launcher/`NS_*`
-  retirement, and `M3-4` Apple notarisation.
+  `#3` Bug Report summary copy, `#98` launcher/`NS_*` retirement, and `M3-4` Apple notarisation.
 
 ### 3 — What not to trust
 
