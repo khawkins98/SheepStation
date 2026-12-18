@@ -13,9 +13,9 @@ SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu) th
 lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Apple's real New World
 startup ROM.
 
-| Mac OS 9.2.2 with the optional SheepStation Dock | GIMP 3.2 running through UnClassic |
+| Mac OS 9.2.2 with the optional SheepStation Dock | Internet Explorer 5 browsing via SheepSSL |
 |:---:|:---:|
-| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp) | ![GIMP toolbox, canvas and layers in a Mac OS 9 window](https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp) |
+| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp) | ![Internet Explorer 5 displaying a simplified Hacker News page over HTTPS](https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp) |
 
 > [!IMPORTANT]
 > **Bring your own media.** SheepStation ships no Apple ROMs or Mac OS software. Supply a legally
@@ -58,6 +58,8 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 - **Classic web & UnClassic.** Experimental HTTPS browsing with simplified HTML 4 pages through
   SheepSSL, plus opt-in **UnClassic** to run modern Debian 13 ARM64 Linux apps (Firefox, Geany,
   GIMP, Flathub) inside Mac OS 9 windows.
+
+<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp" width="400" alt="GIMP 3.2 running through UnClassic with its toolbox, canvas and layers in a Mac OS 9 window">
 
 [See all features →](https://khawkins98.github.io/SheepStation/product.html)
 
@@ -144,9 +146,20 @@ SheepStation descends from [`cebix/macemu`](https://github.com/cebix/macemu) →
 and the app's earlier name was *SiliconSheep*, which is why `NS_*` and `ns-*` names still appear
 ([glossary](docs/GLOSSARY.md#the-project-and-its-tools)).
 
-Thanks to Christian Bauer, Gwenolé Beauchesne, Marc Hellwig and the macemu contributors,
-kanjitalk755, Rui Carmo, and the Classic Mac researchers whose work made this possible, including
-QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPYRIGHT), on the
+Christian Bauer, Gwenolé Beauchesne, Marc Hellwig, kanjitalk755, Rui Carmo and the macemu
+contributors built the foundations of SheepStation. [QEMU](https://www.qemu.org/) gave us a
+working Mac OS 9 boot to compare against. We learned from how
+[DingusPPC](https://github.com/dingusdev/dingusppc) handles device interrupts, how
+[Dolphin](https://github.com/dolphin-emu/dolphin) maps PowerPC memory, and how
+[Elliot Nunn](https://github.com/elliotnunn/NanoKernel) documented Apple's NanoKernel.
+
+The people who wrote classic Mac software gave us a reason to do this work. Our tests include
+applying Unsharp Mask in Adobe Photoshop and encoding audio in Apple's iTunes.
+Thanks to the volunteers at [Macintosh Garden](https://macintoshgarden.org/) for preserving
+the applications and games you can rediscover through the
+[Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
+
+You can find more credits in [`COPYRIGHT`](COPYRIGHT), on the
 [credits page](https://khawkins98.github.io/SheepStation/story.html#credits), and in
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
 [August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)

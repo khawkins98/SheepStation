@@ -88,7 +88,7 @@
 <article id="host">
 <span class="story-number">04</span>
 <h2>Let the new Mac lend a hand.</h2>
-<p>Where macOS already does a job well, a thin layer hands it off instead of rebuilding a whole Power Mac in software.</p>
+<p>One example of <a href="story.html#why-sheepshaver">SheepShaver’s approach</a> is recording sound. When you enable microphone input, SheepStation supplies a replacement for Apple’s sound input driver as Mac OS loads it. Classic apps can ask for audio the usual way while macOS controls access to the microphone. We learned from <a href="https://github.com/cat7/macemu-cat7">macemu-cat7 ↗</a> where to make that substitution.</p>
 <ul class="requirements">
 <li><strong>Networking &amp; printing (PDF &amp; CUPS).</strong> Mac OS sees an Ethernet card while your Mac carries the traffic, or you can use the experimental SheepStation paravirtual driver to skip the emulated card altogether. Stock <strong>LaserWriter 8</strong> prints over Internet (NAT) to an in-process print route converted on demand by a SHA-256-verified Ghostscript 10.08.0 binary (no Homebrew required) or routed directly to host macOS CUPS printers.</li>
 <li><strong>Whole-machine snapshots &amp; host sleep.</strong> Immutable snapshots, <strong>Suspend &amp; Close</strong>, and in-guest <strong>Finder → Special → Hibernate</strong> pair live RAM and device state with APFS copy-on-write (<code>clonefile</code>) disk clones and hardware-accelerated SHA-256 verification. In our Hibernate test, the engine restored state in 1.49 seconds and the Finder was ready in 2.1 seconds. Host-side Mac Sleep &amp; Wake pauses execution, timers, audio, and video refresh (dropping CPU use to ~1.5% while asleep) while keeping RAM intact.</li>
