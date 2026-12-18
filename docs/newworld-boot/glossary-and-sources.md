@@ -101,6 +101,12 @@ surveys the wider community, including people building new applications for clas
 The [December experiments](https://github.com/khawkins98/SheepStation/pull/44) used
 Mac OS 9.2.2 and separate test tools. Three projects helped us decide what to check.
 
+- **Can two names point to the same file by mistake?** seishun’s
+  [macemu patch](https://github.com/mihaip/macemu/pull/1) and the
+  [Infinite Mac discussion](https://github.com/mihaip/infinite-mac/pull/179#issuecomment-2780231443)
+  prompted a host test with MacJapanese selected. The shared folder cache treated
+  ア and ヂ as the same key. [SheepStation #142](https://github.com/khawkins98/SheepStation/pull/142)
+  fixed the lookup and a separate case where the 31-byte limit split a character.
 - **Which app did Finder open?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
   handles a file’s data and resource forks separately. Two apps built with
   [Retro68](https://github.com/autc04/Retro68) can have identical data forks and different
