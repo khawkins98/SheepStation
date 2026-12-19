@@ -474,6 +474,21 @@ trace on GLTron recorded only library init and termination. A guest CFM
 probe resolved the 14 requested GL and AGL exports, including all seven
 AGL entry names listed by GLTron's bundled SDL, as transition vectors.
 
+At an 800×600 guest desktop, GLTron reached `aglChoosePixelFormat` and received
+`AGL_BAD_ATTRIBUTE` on `AGL_ALL_RENDERERS` (1). The bundled SDL also reproduced
+“Couldn't match OpenGL desired format” in a standalone guest probe. The host
+now accepts that flag because its one hosted renderer is eligible. The same
+SDL probe then created contexts for 800×600 windowed, 640×480 windowed and
+640×480 fullscreen requests. This verifies mode setup up to context creation.
+
+With v02.28, VM on and all eight ATI components still disabled, GLTron then
+created an 800×600 window and submitted successful hosted swaps. The console
+crop showed part of the title logo on a black field. Usable menus, gameplay
+and correct rendering remain unverified. At the original 640×480 desktop,
+the Apple OpenGL control also returned to Finder before a visible frame.
+Quake passed `demo001` again after the fix with all 1,346 frames, zero
+rejected swaps and clean guest shutdown on the ATI-disabled VM-on clone.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed

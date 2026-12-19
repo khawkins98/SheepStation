@@ -31,7 +31,7 @@ constexpr size_t kMaxProcesses = 8;
 constexpr unsigned kStartupTraceLimit = 128;
 unsigned startup_trace_count = 0;
 enum {
-	kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
+	kAllRenderers = 1, kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
 	kAlphaSize = 11, kDepthSize = 12, kStencilSize = 13, kNoRecovery = 72,
 	kAccelerated = 73, kVideoMemory = 120, kSwapInterval = 222,
 	kBadAttribute = 10000, kBadProperty = 10001, kBadPixelFormat = 10002,
@@ -181,6 +181,8 @@ uint32_t choose_format(const OpenGLSpikeCall &call, Process &process, unsigned t
 		case kDoubleBuffer:
 			format.double_buffer = true;
 			break;
+		case kAllRenderers:
+			// SDL retries with all renderers. The hosted renderer is already eligible.
 		case kNoRecovery:
 		case kAccelerated:
 			break;
