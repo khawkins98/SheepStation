@@ -948,6 +948,13 @@ Processor scores differed by less than 1% on average. For Disk, Graphics and
 CD-ROM, both 1.0 results fell within the wide range of the two beta runs.
 Those means alone cannot establish a release gain or regression.
 
+A third beta 6 run on December 19 scored **27,767 in Graphics**, 5.0% above
+26,439. The same main suite reported Processor 18,698, Disk 7,844 and CD-ROM
+28,799. Five-minute host load ranged from 1.86 to 2.29 across 33 samples,
+with no compiler activity detected. This follow-up sits outside the paired
+means above. The two higher beta scores both exceed the two 1.0 scores.
+The reason for the initial 7,091 remains unknown.
+
 ### Earlier Ptolemy sessions under different loads
 
 These December 2026 observations use the same Apple M5, 512 MiB G4 7455 configuration,
