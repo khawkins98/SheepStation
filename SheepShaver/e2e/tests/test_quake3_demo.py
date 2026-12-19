@@ -2,7 +2,9 @@
 
 from PIL import Image, ImageDraw
 
-from run_quake3_demo import console_echoed_token, host_swaps, primitive_rejections, scene_content_tiles, timing_result
+from run_quake3_demo import (
+    console_echoed_token, host_console_open, host_swaps, primitive_rejections, scene_content_tiles, timing_result,
+)
 
 
 def test_quake3_result_accepts_real_console_punctuation():
@@ -66,3 +68,14 @@ def test_scene_content_excludes_a_black_view_with_a_solid_hud(tmp_path):
         draw.line((x, 0, x, 350), fill=32 + x % 96)
     image.save(path)
     assert scene_content_tiles(path) == 12
+
+
+def test_host_console_requires_the_red_backing_across_the_crop(tmp_path):
+    path = tmp_path / "console.png"
+    pixels = Image.new("RGB", (340, 80), (41, 33, 73))
+    pixels.save(path)
+    assert not host_console_open(path)
+    draw = ImageDraw.Draw(pixels)
+    draw.rectangle((0, 0, 339, 65), fill=(20, 7, 7))
+    pixels.save(path)
+    assert host_console_open(path)

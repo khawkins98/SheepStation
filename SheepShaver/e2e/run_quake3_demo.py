@@ -128,6 +128,15 @@ def read_host_score(vnc, frame: Path) -> dict | None:
     return None
 
 
+def host_console_open(frame: Path) -> bool:
+    # The demo console has a broad red backing, including behind the text.
+    # After an OCR miss this distinguishes an open console from the arena.
+    with Image.open(frame) as captured:
+        red, green, blue = captured.convert("RGB").split()
+    contrast = ImageChops.darker(ImageChops.subtract(red, green), ImageChops.subtract(red, blue))
+    return sum(contrast.histogram()[8:]) >= contrast.width * contrast.height * 0.7
+
+
 def console_ink(frame: Path) -> Image.Image:
     # Gray text has a green component, while the console background is red.
     with Image.open(frame) as captured:
@@ -208,8 +217,9 @@ def run_host_timedemo(vnc, guest, artifacts: Path, count: int, timeout: float, l
         time.sleep(0.8)
         console_command(vnc, "set nextdemo toggleconsole")
         time.sleep(0.8)
+        vnc.type_text("demo demo001", delay=0.045)
         before = host_swaps(game_log())
-        console_command(vnc, "demo demo001")
+        vnc.key("return")
         print(f"Quake III replay {index + 1} started after hosted swap {before}", flush=True)
         deadline = time.monotonic() + timeout
         # The host publishes the swap counter every 32 frames. Wait beyond
@@ -219,14 +229,17 @@ def run_host_timedemo(vnc, guest, artifacts: Path, count: int, timeout: float, l
         vnc.capture_region(str(scene_frame), 32, 24, 576, 406)
         wait_host_swaps(game_log, before + DEMO001_FRAMES + 96, deadline)
         frame = artifacts / f"timedemo-{index + 1}.png"
-        result = read_host_score(vnc, frame)
-        if result is None:
-            vnc.key("`")
-            time.sleep(1)
+        result = None
+        next_toggle = 0.0
         while result is None and time.monotonic() < deadline:
             result = read_host_score(vnc, frame)
-            if result is None:
-                time.sleep(0.8)
+            if result is not None:
+                break
+            now = time.monotonic()
+            if now >= next_toggle and not host_console_open(frame):
+                vnc.key("`")
+                next_toggle = now + 3
+            time.sleep(0.8)
         if result is None or result["frames"] != DEMO001_FRAMES:
             raise ocr.OcrUnmeasured(f"could not confirm timedemo {index + 1} after the current replay")
         tiles = scene_content_tiles(scene_frame)
@@ -275,7 +288,13 @@ def run(args, artifacts: Path, report: dict) -> int:
                     settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                     focus_desktop=True, timeout=25,
                 )
-                finder.open_app(driver, args.app, parent_title=args.folder[-1], timeout=70)
+                # Fullscreen Quake can keep Finder's last window in UI snapshots.
+                # The hosted swaps are the launch witness after the Finder command.
+                driver.key("esc")
+                driver.type_text(args.app, delay=0.06)
+                time.sleep(0.6)
+                report["workload_log_offset"] = len(guest.log_text())
+                driver.key("super-o")
                 report["samples"] = run_host_timedemo(
                     vnc, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
                 )
