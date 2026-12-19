@@ -42,6 +42,68 @@ No R100 changes, new ATI emulation, general RAVE or Glide support are in scope.
   work. The proposed adapter has **no measurements**. Pixel equivalence across titles,
   2D speedup, mode-change safety and a default recommendation remain open.
 
+## Feasibility review
+
+- **QuickDraw dispatch is the first decision gate.** The current generated 9,008-byte native
+  driver passes the import table to the host. Guest CFM resolves `InterfaceLib!NQDMisc`, and
+  previous v02.28 boots recorded the host accepting its TVector. An offline check of the
+  generated driver's PowerPC code found no load of the
+  `NQDMisc` import slot. The older `PatchAfterStartup` installer was reached through a legacy
+  disk startup path that NewWorld skips. Prove a late, guest-task-time registration with a
+  callback that counts invocations and always declines drawing. Require authentic draw calls
+  while the target workload runs and equal pixels with the callback absent. An import or
+  successful registration alone cannot satisfy that gate. Never register via re-entry during
+  driver initialization or from the VBL interrupt. Require the guest-owned call to return as
+  well as the callback to fire. Existing display code documents a separate InterfaceLib call
+  whose PPC-to-68k round trip hangs under host re-entry. If dispatch remains unproven, estimate a
+  guest component separately before committing to stock 2D acceleration.
+  [Driver generator](../../SheepShaver/tools/gen_video_ndrv.py) ·
+  [Host import binding](../../SheepShaver/src/video.cpp) ·
+  [Legacy startup hook](../../SheepShaver/src/main.cpp) ·
+  [NewWorld startup guard](../../SheepShaver/src/emul_op.cpp)
+- **Mode recovery needs a bounded implementation.** Today the SDL3 path changes saved mode
+  fields before waiting for a redraw acknowledgement, closes the old display, and can exit the
+  emulator if reopen fails. Snapshot restore calls the same reopen helper. Qualify separately
+  a cancel before the guest starts switching, recovery after it starts, and a host reopen failure.
+  Establish a recoverable path for the candidate before testing this as a release feature. Record
+  guest mode ID, pixel size, and stride as well as requested width and height because the Standard
+  and ATI driver tables use different depth IDs.
+  [Current SDL3 mode switch](../../SheepShaver/src/SDL/video_sdl3.cpp) ·
+  [Resize request state](../../SheepShaver/src/include/display_resize_control.h) ·
+  [Guest mode lookup](../../SheepShaver/src/video.cpp)
+- **Validate geometry beyond the catalogue.** The offline catalogue admitted a custom
+  3840×2160 mode whose 32-bit image needs about 32 MiB, beyond the current 16 MiB BAR0.
+  A 4096-pixel 32-bit row also exceeds the 14-bit classic PixMap pitch. These are catalogue
+  observations only. Qualify or filter mode/depth pairs by pitch and mapped span before
+  advertising them. A separate offline probe showed that the legacy 8×4 fill planner could
+  admit `x=7`, `width=2` on the first row while rejecting the same geometry on the last row.
+  Require both per-row and total-span checks before handing a fill to the host.
+  [Mode catalogue](../../SheepShaver/src/machine/display_modes.cpp) ·
+  [PCI aperture](../../SheepShaver/src/include/dev_pci_config.h) ·
+  [Legacy geometry](../../SheepShaver/src/include/nqd_geometry.h)
+- **Adapter choice has a backup and restore surface.** The full-state manifest explicitly
+  allowlists hardware keys, the classic `.sheepvm` importer constructs its own adapter defaults,
+  and the guest settings payload independently checks R100 for resize availability. Include
+  those paths when adding the resolved choice, alongside creation, runtime settings, and launch.
+  Test restoring a prior profile and adapter together, plus imports that have no SheepStation
+  Display identity.
+  [Full-state manifest keys](../../SheepStation/src-tauri/src/full_state.rs) ·
+  [Classic import](../../SheepStation/src-tauri/src/sheepvm_import.rs) ·
+  [Guest settings payload](../../SheepStation/src-tauri/src/guest_settings.rs)
+
+A private live probe used the original installed Quake fixture as the cloning source,
+universal Mac OS 9.2.2 v02.28, guest VM running, and the same emulator binary. The
+probe performed 1,024 QuickDraw rectangle fills and 512 overlapping `CopyBits`
+operations per run. It checked four sample pixels per batch. With the same 800×600
+host window request, the guest reported 800×600×32 on Standard and 640×480×32 on
+Rage. Both pixel journals passed and both guests powered down cleanly. The Rage
+shutdown summary recorded 512 accepted `blit92` commands and zero rejected 2D
+commands over the boot. Treat that counter as a whole-run witness. Future benchmarks
+must qualify the attained guest mode and work window before comparing scores.
+A repeat on Standard attained the same 640×480×32 guest mode, passed the pixel samples,
+and shut down cleanly. Shared admission and short guest-clock batches limit these runs
+to functional checks. The original fixture and archive passed their stored SHA-256 checks.
+
 ## Design and compatibility
 
 **Share device code and isolate behavior.** Resolve one adapter per cold boot. Reuse
@@ -92,14 +154,15 @@ QuickDraw needs an entirely new guest driver or the library cannot be distribute
 
 | Phase | Deliverable | Exit decision | Effort |
 | --- | --- | --- | ---: |
-| 0. Establish controls | Matched Standard and Rage runs, shared pixel and mode probes, baseline variance | Identify a frequent costly 2D operation and a reproducible resize or recovery test. Record acceptance thresholds before implementation. | 0.5–1 |
+| 0. Establish controls | Matched Standard and Rage runs, shared pixel and mode probes, baseline variance and a count-and-decline QuickDraw callback | Identify a frequent costly 2D operation and a reproducible resize or recovery test. Prove live dispatch before accepting the stock acceleration estimate. Record acceptance thresholds before implementation. | 1–2 |
 | 1. Separate identity | Development-only third selection, profile round trips, guest identity probe, unchanged scanout | Prove all three routes in one binary, including switching back, cold install and clean Finder shutdown without Tools. Keep an alias out of the public picker. | 1–2 |
-| 2. Qualify modes | Confirmed guest mode transactions, timeout recovery, restart and restore tests | Pass the mode matrix below. Prove a failed request leaves a usable desktop and valid next boot. | 1–2 |
+| 2. Qualify modes | Confirmed guest mode transactions, timeout recovery, restart and restore tests | Pass the mode matrix below. Prove a failed request leaves a usable desktop and valid next boot. | 2–3 |
 | 3. Prove 2D value | First bounded QuickDraw operation with fallback, pixel oracle and matched work counts | Open the third choice only after the opt-in gate below. If dispatch is sparse or work increases, stop expansion and revisit the measured bottleneck. | 2–4 |
 | 4. Qualify Hosted OpenGL | Independent optional setting, recovery flow, distribution review and application regressions | Enable separately on this adapter when both setup and rendering pass. Can proceed after phase 2 without blocking stock 2D. | 2–4 |
 | 5. Evaluate default | Release-candidate comparison, known gaps, support guide and rollback rehearsal | Maintainer decides whether to change only the new-Mac preselection. | 1–2 |
 
-Budget roughly **5–9 engineer-weeks to a useful third choice**, then another
+Budget roughly **6–11 engineer-weeks to a useful third choice** if the dispatch probe
+passes, then another
 **1–2** for default evaluation, plus the independent **2–4** for hosted integration.
 Calendar time for a release of opt-in use, external testing and licence review is extra.
 
@@ -121,9 +184,11 @@ Calendar time for a release of opt-in use, external testing and licence review i
    guard regions against unaccelerated QuickDraw. Test clipped edges, odd strides,
    overlapping copies in both directions, masks, unsupported transfer modes,
    offscreen PixMaps and mode changes. Validate the entire operation and current
-   framebuffer generation before writing. Decline unsupported operations to guest
-   QuickDraw before any mutation. Use [checked guest translation](../../SheepShaver/src/include/guest_xlate.h)
-   for guest memory. Count attempts, admitted operations, pixels, fallbacks by reason
+   framebuffer generation before writing. Use [checked guest translation](../../SheepShaver/src/include/guest_xlate.h)
+   for guest RAM and check framebuffer bounds against the active BAR0 and mode separately.
+   Decline unsupported operations before replacing the guest draw callback. Once accepted,
+   complete the draw or invoke an explicit guest fallback. Returning early from a replacement
+   draw callback can silently drop pixels. Count attempts, admitted operations, pixels, fallbacks by reason
    and invalid requests. Include a forced fallback and a one-pixel mismatch control.
 4. **Compare like with like.** Use fresh private clones of the same installed disk,
    the same binary, VM state, RAM, extensions, resolution, depth and workload. Run
@@ -131,8 +196,10 @@ Calendar time for a release of opt-in use, external testing and licence review i
    across repeats. Keep ATI extensions installed for the primary comparison and
    verify the Rage driver is active. Record unsupported mode pairs separately.
    Compare work to identical completion markers for Finder, a deterministic blit
-   loop, [Speedometer QuickDraw](../../SheepShaver/e2e/run_uidump_live_speedometer.py)
-   and MacBench Graphics. Report host instructions,
+   loop, Speedometer QuickDraw and MacBench Graphics. Reuse the report export and phase
+   timing from the [NewWorld benchmark runner](../../SheepShaver/e2e/run_newworld_benchmark.py).
+   Its existing launch and media setup still need adaptation for a matched adapter comparison.
+   Report host instructions,
    guest dispatches plus chain hits, interrupts and fast-path state per
    [performance rules](HOW-WE-WORK.md#accepting-performance-work). Treat elapsed time
    and scores as context. Require repeatable savings outside baseline variation for
@@ -194,7 +261,8 @@ integrated changes before landing.
    workload definitions, variance and proposed thresholds in the evidence notes.
 2. **Launcher engineer** adds failing profile and picker fixtures for all choices,
    legacy versions, Remember, import, clone, downgrade and incompatible resume.
-3. **Device engineer** prototypes the candidate-only identity and a guest probe
-   recording active capabilities, mode and QuickDraw dispatch. Leave drawing unchanged.
+3. **Device engineer** proves late QuickDraw dispatch with the count-and-decline probe,
+   then prototypes the candidate-only identity and records active capabilities and mode.
+   Leave drawing unchanged.
 4. **Joint review** selects the first measured operation, freezes the initial mode
    matrix and confirms a useful stock experience before widening the implementation.
