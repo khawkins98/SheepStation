@@ -436,6 +436,30 @@ Off before shutdown and the replay log recorded no VM start. The different
 boot outcomes leave VM-off reliability open. The installed Quake fixture
 and its archive both passed their recorded SHA-256 checks again.
 
+### Standard Display with the ATI software disabled
+
+On a private copy of the prepared Quake disk, a guest File Manager move put
+all seven `ATI ` extensions and `OpenGLRendererATI` in Extensions (Disabled).
+The before-and-after HFS+ catalogue check matched each file's CNID and both
+forks. It also matched both forks of the active SheepRazor library and the
+Apple backup. A separate cold boot audited zero active matches and eight
+disabled matches. The managed launcher accepted this disk in the fixture test.
+
+With v02.28, guest VM on, and Standard Display with the ATI device disabled,
+Quake III `demo001` rendered all 1,346 frames with zero rejected swaps and
+reported a clean shutdown. The runner verified the Standard Display aperture
+and scene content. This was a shared functional run.
+
+- **CINEBENCH 2003.** OpenGL Hardware Lighting submitted more than 600
+  successful swaps to the 32-bit Standard Display framebuffer. The bridge
+  rejected fixed-function lighting calls during that run, so the benchmark's
+  score cannot establish graphics correctness. The diagnostic guest did not
+  complete a clean shutdown.
+- **Sacrifice.** The installed application reached its retail CD prompt
+  before issuing any window swaps. The referenced retail image was absent
+  from the local asset path. The diagnostic guest did not complete a clean
+  shutdown from the modal prompt.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed
