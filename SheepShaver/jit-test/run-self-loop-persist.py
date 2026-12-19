@@ -545,6 +545,38 @@ def main():
             raise AssertionError(f"refusal-{env_key}: expected blocks=0, got {rep}")
         passed += 1
 
+    # The body exceeds eight GPRs, but each path fits with the shared
+    # counter and both invariant inputs resident. Observe skipped writes
+    # through the destination register and a load after the loop.
+    for threshold, mode, pressure in (
+        (0, "1", False), (32, "1", False), (66, "1", False),
+        (32, "0", False), (32, "1", True),
+    ):
+        setup = load_u32(25, DATA_BASE) + [
+            li(26, 0), li(22, 65), li(4, 11), stw(4, 25, 0), li(10, 55),
+        ]
+        swap = [lwz(7, 25, 0), addi(8, 7, 1), addi(9, 8, 2),
+                addi(10, 9, 3), stw(10, 25, 0)]
+        if pressure:
+            swap += [addi(14, 10, 1), addi(15, 14, 1)]
+        body = [
+            addi(5, 26, 1), addi(6, 5, 2), cmpwi(0, 26, threshold),
+            bc(4, 0, 4 * (len(swap) + 1)), *swap,
+            addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2), cmpw(0, 26, 22),
+        ]
+        body.append(bc(12, 0, -4 * len(body)))
+        words, lpc = build_split_program(setup, body, [lwz(13, 25, 0)])
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        got, log = run_prog(binary, prefs, home, words, lpc,
+                            extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": mode})
+        name = f"segmented threshold={threshold} mode={mode} pressure={pressure}"
+        assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 16), 22, 25, 26]] + ["cr"])
+        report = parse_report(log)
+        expected = int(mode == "1" and not pressure)
+        if report["diamond"] != expected or (mode == "1" and f" segmented={expected}" not in log):
+            raise AssertionError(f"{name}: unexpected admission {report}")
+        passed += 1
+
     # 13. Speedometer CPU bubble-sort diamond shape (lhau + lhau + cmpw + ble -> bdnz + swap sthu)
     # Seed 8 alternating sorted/unsorted/equal 16-bit elements at DATA_BASE+0x200 and +0x400.
     vals_a = [10, 50, 20, -3 & 0xFFFF, 100, 15, 7, 99]

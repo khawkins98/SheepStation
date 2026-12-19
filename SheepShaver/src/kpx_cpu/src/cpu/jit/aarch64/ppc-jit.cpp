@@ -31817,6 +31817,16 @@ static int s_jit_self_loop_diamond = -1;
 static uint64_t s_sl_blocks = 0, s_sl_bdnz = 0, s_sl_bc = 0, s_sl_bdnzc = 0;
 static uint64_t s_sl_ctr_reg = 0, s_sl_poll_reg = 0, s_sl_mem_loops = 0;
 static uint64_t s_sl_diamond_blocks = 0;
+static uint64_t s_sl_segmented_blocks = 0;
+
+static bool jit_self_loop_segmented_enabled()
+{
+	static const bool enabled = [] {
+		const char *e = getenv("NS_JIT_SELF_LOOP_SEGMENTED");
+		return e && !strcmp(e, "1");
+	}();
+	return enabled;
+}
 static uint64_t s_sl_refused_ra = 0, s_sl_refused_regs = 0;
 
 static void jit_self_loop_report_atexit(void)
@@ -31834,6 +31844,8 @@ static void jit_self_loop_report_atexit(void)
 	        (unsigned long long)s_sl_mem_loops, (unsigned long long)s_sl_refused_ra,
 	        (unsigned long long)s_sl_refused_regs,
 	        (unsigned long long)s_sl_diamond_blocks);
+	if (jit_self_loop_segmented_enabled())
+		fprintf(stderr, " segmented=%llu", (unsigned long long)s_sl_segmented_blocks);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	fprintf(stderr, " ctr_cold=%llu",
 	        (unsigned long long)s_sl_ctr_cold_flush_blocks);
@@ -31903,6 +31915,7 @@ struct SlFwdSkip {
 };
 
 struct SelfLoopPlan {
+	bool segmented;
 	bool active;
 	SelfLoopKind kind;
 	int branch_idx;
@@ -32353,6 +32366,35 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 	}
 }
 
+/* An integer loop with one forward skip has three straight-line regions.
+ * Keep shared registers and invariant inputs resident. Each local has a
+ * single region, so committing it at that region's end makes the memory
+ * image authoritative on both incoming edges, including zero executions
+ * of the skipped region. Never reserve a poll register for these loops. */
+static bool sl_plan_segments(SelfLoopPlan &plan, const uint32_t regions[3])
+{
+	const uint32_t shared = (regions[0] & regions[1]) | (regions[1] & regions[2]) |
+	                        (regions[0] & regions[2]);
+	if (!shared) return false;
+	const uint32_t keep = shared | (plan.gpr_mask & ~plan.written_gpr_mask);
+	for (int i = 0; i < 3; ++i)
+		if (__builtin_popcount(keep | regions[i]) > RA_NUM_REGS)
+			return false;
+	plan.gpr_mask = keep;
+	plan.segmented = true;
+	return true;
+}
+
+static void sl_release_locals(const SelfLoopPlan &plan)
+{
+	if (!plan.segmented) return;
+	for (int i = 0; i < RA_NUM_REGS; ++i) {
+		const int r = ra_host_to_ppc[i];
+		if (r >= 0 && !(plan.gpr_mask & (1u << r)))
+			ra_evict(i);
+	}
+}
+
 static bool jit_self_loop_prescan(
 	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
 	bool in_dr_emulator, bool in_arena_emulator, int s_max_insns,
@@ -32396,6 +32438,7 @@ static bool jit_self_loop_prescan(
 	if (ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled()) return false;
 #endif
 
+	uint32_t regions[3] = {};
 	const int max_scan = (compile_insn_limit < 64) ? compile_insn_limit : 64;
 	uint32_t scan_pc = pc;
 	for (int idx = 0; idx < max_scan; ++idx, scan_pc += 4u) {
@@ -32468,6 +32511,13 @@ static bool jit_self_loop_prescan(
 			const int fpr_cnt = __builtin_popcount(plan.fpr_mask);
 			const int vr_cnt = jit_vr_ra_enabled() ? __builtin_popcount(plan.vr_mask) : 0;
 			bool regs_ok = (gpr_cnt <= RA_NUM_REGS);
+			// Only relax the capacity refusal. All existing observer, translation
+			// and cold-exit checks above still apply. Keep gpr_cnt at its original
+			// value so the auxiliary slot stays available for local registers.
+			if (!regs_ok && plan.n_fwd == 1 && plan.kind == SL_BC &&
+			    !plan.has_fp && !plan.has_vec && plan.all_mem_cold_flush &&
+			    (pc >> 12) == (scan_pc >> 12) && jit_self_loop_segmented_enabled())
+				regs_ok = sl_plan_segments(plan, regions);
 			if (regs_ok) {
 				if (jit_fp_vr_unified_enabled()) {
 					int lo, hi;
@@ -32499,8 +32549,13 @@ static bool jit_self_loop_prescan(
 			return true;
 		}
 		const int prev_mem = plan.load_ops + plan.store_ops;
+		const uint32_t previous = plan.gpr_mask;
+		plan.gpr_mask = 0;
 		if (!jit_self_loop_scan_op(sop, plan))
 			return false;
+		const int region = !plan.n_fwd ? 0 : (scan_pc < plan.fwd[0].target_pc ? 1 : 2);
+		regions[region] |= plan.gpr_mask;
+		plan.gpr_mask |= previous;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		if ((plan.load_ops + plan.store_ops) > prev_mem) {
 			if (!ns_xl_op_supports_cold_flush(sop))
@@ -32668,6 +32723,7 @@ static void emit_self_loop_closing_branch(
 	/* Telemetry counters. */
 	++s_sl_blocks;
 	if (plan.n_fwd > 0) ++s_sl_diamond_blocks;
+	if (plan.segmented) ++s_sl_segmented_blocks;
 	if (plan.kind == SL_BDNZ) ++s_sl_bdnz;
 	else if (plan.kind == SL_BC) ++s_sl_bc;
 	else ++s_sl_bdnzc;
@@ -34406,6 +34462,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 			if (any_merge) {
 				emit_vfp_spec_flush_nan();
+				sl_release_locals(sl_plan);
 				lazy_flush_cr0();
 				s_live_nzcv_kind = JIT_NZCV_NONE;
 				s_live_nzcv_code_ptr = NULL;
@@ -34751,6 +34808,7 @@ bool ppc_jit_aarch64_compile_body(
 			for (int f = 0; f < sl_plan.n_fwd; ++f) {
 				if (sl_plan.fwd[f].idx == i && sl_plan.fwd[f].pc == cur_pc) {
 					emit_vfp_spec_flush_nan();
+					sl_release_locals(sl_plan);
 					emit_flush_live_ca();
 					lazy_flush_cr0();
 					s_lr_shadow_ppc = -1;
@@ -34778,6 +34836,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 		if (sl_plan.active && i == sl_plan.branch_idx && cur_pc == sl_plan.branch_pc && !vm_data_deopt) {
+			sl_release_locals(sl_plan);
 			const bool ra_invariant_ok =
 			    (sl_pending_fwd_n == 0) &&
 			    memcmp(ra_ppc_to_host, sl_entry_gpr, sizeof(sl_entry_gpr)) == 0 &&

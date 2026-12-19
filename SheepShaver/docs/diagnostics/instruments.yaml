@@ -13905,6 +13905,20 @@ records:
     added: "2026-12-10"
     superseded_by: null
     receipt: "jit-test/run-self-loop-persist.py; jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_SELF_LOOP_SEGMENTED"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_segmented_enabled"
+    purpose: "Allow an integer loop with one forward skip to retain shared GPRs when its three regions each fit the allocator but the whole loop does not. Writes local values back at region boundaries."
+    default: "off, only literal 1 enables"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-SELF-LOOP]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 persistent diamond loops with a condition-only back edge"
+    blind_to: "Cross-page loops, CTR branches, FP, vectors and observer exclusions. Counts compiled sites only."
+    issue: null
+    added: "2026-12-19"
+    superseded_by: null
+    receipt: "jit-test/run-self-loop-persist.py and segmented= in the exit report"
   - name: "NS_JIT_SELF_LOOP_DIAMOND"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_diamond_enabled"
     purpose: "Extends persistent SelfLoopPlan to bounded forward-skip diamond loops (up to 4 forward conditional branches jumping ahead within the loop up to the back-edge bdnz/bc), keeping live GPRs, CTR, and CR0 resident across the loop with merge-point VFP/CA/CR0 flushes. Literal 0 rolls back to single-block-only SelfLoopPlan."
