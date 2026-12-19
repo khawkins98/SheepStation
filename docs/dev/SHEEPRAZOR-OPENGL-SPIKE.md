@@ -601,6 +601,34 @@ window structure and content origins and verify where a clipped swap writes
 pixels.
 [Apple AGL reference](https://leopard-adc.pepas.com/documentation/GraphicsImaging/Reference/AGL_OpenGL/index.html)
 
+### AGL buffer rectangle and clipped readback
+
+The bridge now accepts `AGL_BUFFER_RECT` set, enable, disable and update
+calls for the windowed route. It reads all four words through guest memory,
+converts from the lower-left of the window structure into QuickDraw port
+coordinates, and limits framebuffer writes to the drawable, PixMap, visible
+region and QuickDraw clip. Supported drawable dimensions are 1–1024 pixels
+per axis. Replacing a target allocates the new surface before releasing the
+old one.
+[Apple AGL reference](https://leopard-adc.pepas.com/documentation/GraphicsImaging/Reference/AGL_OpenGL/index.html)
+
+On v02.28 with guest VM on and ATI disabled, the guest pixel witness set a
+64×64 buffer with arguments spanning two pages. It verified a red interior,
+green pixels above, left and beyond the QuickDraw clip, and a magenta
+covering window. Disabling the subrectangle restored writes outside it.
+The existing indexed, sequential and textured probes passed on that boot
+and the guest powered down cleanly. The hosted Quake III replay passed all
+1,346 frames with zero rejected swaps and clean shutdown on the same build.
+
+CINEBENCH's rectangle `(2, -160, 1000, 650)` was accepted. The trace recorded
+a nonempty destination clip and successful 1000×650 readbacks. Some early
+readbacks contained a small number of colored pixels. The sampled benchmark
+frames were uniform gray in host GPU memory, before the copy to QuickDraw.
+The guest also issued GLU table calls tagged with `0x1000` for `glFrustum`,
+`glMultMatrixd` and `glTranslated`. This traced omission is earlier than the
+rendered pixels.
+[SheepRazor v0.2.2 guest dispatch generator](https://github.com/ibraud/SheepRazor/blob/v0.2.2/tools/gl/mkgllib.py)
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed

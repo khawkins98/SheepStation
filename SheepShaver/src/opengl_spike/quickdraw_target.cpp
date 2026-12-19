@@ -11,7 +11,8 @@
 #include "machine_profile.h"
 
 #include <algorithm>
-#include <cstring>
+#include <climits>
+#include <cstdio>
 
 namespace opengl_spike {
 namespace {
@@ -66,6 +67,41 @@ bool read_region(const OpenGLSpikeCall &call, uint32_t handle, Region &region)
 	region.transitions.resize(size - sizeof(header));
 	return region.transitions.empty() ||
 	       ReadRam(call.msr, pointer + sizeof(header), region.transitions.data(), region.transitions.size());
+}
+
+bool read_window_region_bounds(const OpenGLSpikeCall &call, uint32_t guest_port,
+                               uint32_t offset, Rect &bounds)
+{
+	uint32_t pointer;
+	uint8_t handle[4], header[10];
+	if (guest_port > UINT32_MAX - offset ||
+	    !ReadRam(call.msr, guest_port + offset, handle, sizeof(handle)) ||
+	    !read_handle(call, be32(handle), pointer) ||
+	    !ReadRam(call.msr, pointer, header, sizeof(header)) || be16(header) < sizeof(header))
+		return false;
+	bounds = read_rect(header + 2);
+	return bounds.left < bounds.right && bounds.top < bounds.bottom;
+}
+
+bool apply_buffer_rect(const OpenGLSpikeCall &call, uint32_t guest_port, const Rect &port,
+                       const BufferRect &buffer, Rect &drawable)
+{
+	// A classic WindowRecord's structure and content regions are in screen
+	// coordinates. Their difference locates the structure in the port's
+	// local coordinates, including when a guest has called SetOrigin.
+	constexpr uint32_t kStructureRegion = 0x72, kContentRegion = 0x76;
+	Rect structure, content;
+	if (!read_window_region_bounds(call, guest_port, kStructureRegion, structure) ||
+	    !read_window_region_bounds(call, guest_port, kContentRegion, content))
+		return false;
+	const int64_t left = int64_t(port.left) + structure.left - content.left + buffer.x;
+	const int64_t bottom = int64_t(port.bottom) + structure.bottom - content.bottom - buffer.y;
+	const int64_t right = left + buffer.width;
+	const int64_t top = bottom - buffer.height;
+	if (left < INT_MIN || right > INT_MAX || top < INT_MIN || bottom > INT_MAX)
+		return false;
+	drawable = {int(left), int(top), int(right), int(bottom)};
+	return true;
 }
 
 bool apply_region(const Region &region, WindowTarget &target)
@@ -124,7 +160,8 @@ bool apply_region(const Region &region, WindowTarget &target)
 
 }
 
-bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTarget &target)
+bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTarget &target,
+                      const BufferRect *buffer, bool trace)
 {
 	if (!MachineNativeDisplayEnabled() || MachineAtiR100IdentityEnabled() || !fb_aperture_mapped ||
 	    !fb_scanout_base || fb_scanout_base < fb_aperture_base)
@@ -146,20 +183,31 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 	    be16(pixels + 30) != 16 || be16(pixels + 32) != 32 ||
 	    be16(pixels + 34) != 3 || be16(pixels + 36) != 8)
 		return false;
-	target = {base, pitch, read_rect(pixels + 6), read_rect(port + 16), {}, {}};
+	const Rect port_rect = read_rect(port + 16);
+	target = {base, pitch, read_rect(pixels + 6), port_rect, {}, {}};
+	if (buffer && !apply_buffer_rect(call, guest_port, port_rect, *buffer, target.drawable))
+		return false;
 	const int width = target.bounds.right - target.bounds.left;
 	const int height = target.bounds.bottom - target.bounds.top;
 	const uint64_t available = uint64_t(fb_aperture_base) + fb_aperture_size;
 	if (width <= 0 || height <= 0 || uint32_t(width) * 4 > pitch ||
 	    uint64_t(base) + uint64_t(height - 1) * pitch + uint32_t(width) * 4 > available)
 		return false;
-	target.clip = target.port;
+	target.clip = port_rect;
+	intersect(target.clip, target.drawable);
 	intersect(target.clip, target.bounds);
 	Region visible, clip;
 	if (!read_region(call, be32(port + 24), visible) || !read_region(call, be32(port + 28), clip))
 		return false;
 	intersect(target.clip, visible.bounds);
 	intersect(target.clip, clip.bounds);
+	if (trace) {
+		const Rect &v = visible.bounds, &c = clip.bounds, &d = target.drawable, &result = target.clip;
+		fprintf(stderr, "[OPENGL-STARTUP] window drawable=%d,%d,%d,%d visible=%d,%d,%d,%d "
+		                "quickdraw-clip=%d,%d,%d,%d swap-clip=%d,%d,%d,%d\n",
+		        d.left, d.top, d.right, d.bottom, v.left, v.top, v.right, v.bottom,
+		        c.left, c.top, c.right, c.bottom, result.left, result.top, result.right, result.bottom);
+	}
 	const int visible_width = target.clip.right - target.clip.left;
 	const int visible_height = target.clip.bottom - target.clip.top;
 	if (visible_width <= 0 || visible_height <= 0 ||

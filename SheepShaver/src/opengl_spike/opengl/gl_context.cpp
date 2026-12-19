@@ -1971,22 +1971,23 @@ bool ContextSetSize(Context *c, int w, int h)
 	if (h < 1) h = 1;
 	if (w > 2048) w = 2048;
 	if (h > 2048) h = 2048;
+	if (c->target && c->w == w && c->h == h)
+		return true;
+	void *target = rave_gpu::TargetNew(w, h);
+	if (!target) {
+		Missing("drawing without a GPU");
+		return false;
+	}
+	if (c->target)
+		rave_gpu::TargetDelete(c->target);
+	c->target = target;
+	c->w = w;
+	c->h = h;
 	if (!c->sized) {
-		// The viewport and scissor box start as the first drawable's size
+		// The viewport and scissor box start as the first drawable's size.
 		c->a.viewport[2] = c->a.scissor_box[2] = w;
 		c->a.viewport[3] = c->a.scissor_box[3] = h;
 		c->sized = true;
-	}
-	if (c->target && c->w == w && c->h == h)
-		return true;
-	if (c->target)
-		rave_gpu::TargetDelete(c->target);
-	c->w = w;
-	c->h = h;
-	c->target = rave_gpu::TargetNew(w, h);
-	if (!c->target) {
-		Missing("drawing without a GPU");
-		return false;
 	}
 	// Black, as a new drawable is; alpha one where there is no alpha
 	const float black[4] = {1, 0, 0, 0};

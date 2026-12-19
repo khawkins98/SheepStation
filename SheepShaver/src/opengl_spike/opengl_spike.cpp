@@ -48,9 +48,9 @@ const char *selector_name(uint32_t selector)
 enum {
 	kAllRenderers = 1, kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
 	kAlphaSize = 11, kDepthSize = 12, kStencilSize = 13, kNoRecovery = 72,
-	kAccelerated = 73, kVideoMemory = 120, kSwapInterval = 222,
+	kAccelerated = 73, kVideoMemory = 120, kBufferRect = 202, kSwapInterval = 222,
 	kBadAttribute = 10000, kBadProperty = 10001, kBadPixelFormat = 10002,
-	kBadRenderer = 10003, kBadContext = 10004, kBadDevice = 10006,
+	kBadRenderer = 10003, kBadContext = 10004, kBadDrawable = 10005, kBadDevice = 10006,
 	kBadPointer = 10014,
 	kVendor = 0x1f00, kExtensions = 0x1f03,
 };
@@ -108,6 +108,8 @@ struct Process {
 	gl::Context *context = nullptr;
 	Offscreen target;
 	uint32_t window_port = 0;
+	opengl_spike::BufferRect buffer_rect;
+	bool buffer_rect_enabled = false;
 	std::vector<uint32_t> readback;
 	uint64_t swaps = 0, rejected_swaps = 0;
 	uint64_t swap_us = 0, readback_us = 0, max_swap_us = 0;
@@ -267,12 +269,41 @@ bool set_target(const OpenGLSpikeCall &call, Process &process)
 	    next.pitch > 4 * kMaxSize || !next.base || (next.base & 3) || (next.pitch & 3) ||
 	    uint64_t(next.base) + uint64_t(next.height - 1) * next.pitch + next.width * 4 > (uint64_t(1) << 32))
 		return false;
-	if (!gl::ContextSetSize(process.context, next.width, next.height)) {
-		process.target = {};
+	if (!gl::ContextSetSize(process.context, next.width, next.height))
 		return false;
-	}
 	process.target = next;
 	process.window_port = 0;
+	return true;
+}
+
+const opengl_spike::BufferRect *window_buffer(const opengl_spike::BufferRect &rect, bool enabled)
+{
+	return enabled && rect.width ? &rect : nullptr;
+}
+
+bool resize_window_target(const OpenGLSpikeCall &call, Process &process, uint32_t port,
+                          const opengl_spike::BufferRect *buffer)
+{
+	opengl_spike::WindowTarget window;
+	if (!opengl_spike::ReadWindowTarget(call, port, window, buffer))
+		return false;
+	const uint32_t width = window.drawable.right - window.drawable.left;
+	const uint32_t height = window.drawable.bottom - window.drawable.top;
+	if (!width || width > kMaxSize || !height || height > kMaxSize ||
+	    !gl::ContextSetSize(process.context, width, height))
+		return false;
+	process.target = {width, height, 0, 0};
+	return true;
+}
+
+bool apply_window_buffer(const OpenGLSpikeCall &call, Process &process,
+                         const opengl_spike::BufferRect &rect, bool enabled)
+{
+	if (process.window_port &&
+	    !resize_window_target(call, process, process.window_port, window_buffer(rect, enabled)))
+		return false;
+	process.buffer_rect = rect;
+	process.buffer_rect_enabled = enabled;
 	return true;
 }
 
@@ -285,16 +316,10 @@ bool set_drawable(const OpenGLSpikeCall &call, Process &process)
 		process.target = {};
 		return true;
 	}
-	opengl_spike::WindowTarget window;
-	if (!opengl_spike::ReadWindowTarget(call, call.gpr[1], window))
-		return false;
-	const int width = window.port.right - window.port.left;
-	const int height = window.port.bottom - window.port.top;
-	if (width <= 0 || uint32_t(width) > kMaxSize || height <= 0 || uint32_t(height) > kMaxSize ||
-	    !gl::ContextSetSize(process.context, width, height))
+	if (!resize_window_target(call, process, call.gpr[1],
+	                          window_buffer(process.buffer_rect, process.buffer_rect_enabled)))
 		return false;
 	process.window_port = call.gpr[1];
-	process.target = {uint32_t(width), uint32_t(height), 0, 0};
 	return true;
 }
 
@@ -324,12 +349,14 @@ bool present_window(const OpenGLSpikeCall &call, Process &process)
 {
 	if (call.gpr[0] != kContext || !process.context || process.drawing)
 		return false;
+	const bool trace = startup_trace_enabled() && process.swaps + process.rejected_swaps < 4;
 	opengl_spike::WindowTarget window;
-	if (!opengl_spike::ReadWindowTarget(call, process.window_port, window))
+	if (!opengl_spike::ReadWindowTarget(call, process.window_port, window,
+	                                  window_buffer(process.buffer_rect, process.buffer_rect_enabled), trace))
 		return false;
 	const uint32_t width = process.target.width, height = process.target.height;
-	if (window.port.right - window.port.left != int(width) ||
-	    window.port.bottom - window.port.top != int(height))
+	if (window.drawable.right - window.drawable.left != int(width) ||
+	    window.drawable.bottom - window.drawable.top != int(height))
 		return false;
 	const auto &clip = window.clip;
 	if (clip.right <= clip.left || clip.bottom <= clip.top)
@@ -338,6 +365,13 @@ bool present_window(const OpenGLSpikeCall &call, Process &process)
 	if (!read_pixels(process, width, height))
 		return false;
 	const auto &pixels = process.readback;
+	if (trace) {
+		const uint32_t first = pixels.front();
+		const auto different = std::count_if(pixels.begin(), pixels.end(),
+		    [first](uint32_t pixel) { return pixel != first; });
+		fprintf(stderr, "[OPENGL-STARTUP] window readback first=%08x different=%zu\n",
+		        first, size_t(different));
+	}
 	// ReadWindowTarget admits only the mapped display scanout and clips every
 	// destination row to the PixMap. The host pointer does not outlive the swap.
 	uint8_t *scanout = Mac2HostAddr(window.base);
@@ -345,8 +379,8 @@ bool present_window(const OpenGLSpikeCall &call, Process &process)
 	for (int y = clip.top; y < clip.bottom; ++y) {
 		uint8_t *dst = scanout + (y - window.bounds.top) * window.pitch +
 		               uint32_t(clip.left - window.bounds.left) * 4;
-		const uint32_t *src = pixels.data() + (y - window.port.top) * width +
-		                     uint32_t(clip.left - window.port.left);
+		const uint32_t *src = pixels.data() + (y - window.drawable.top) * width +
+		                     uint32_t(clip.left - window.drawable.left);
 		if (window.coverage.empty()) {
 			copy_xrgb(dst, src, count);
 		} else {
@@ -735,18 +769,61 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace)
 		process.drawing = false;
 		process.window_port = 0;
 		process.target = {};
+		process.buffer_rect = {};
+		process.buffer_rect_enabled = false;
 		return 1;
 	}
 	case gl::F_aglSetInteger: {
 		uint32_t value;
 		if (!process.context || call.gpr[0] != kContext)
 			return report_agl_error(process, kBadContext);
+		if (call.gpr[1] == kBufferRect) {
+			std::array<uint32_t, 4> words;
+			const uint32_t address = call.gpr[2];
+			if (address > UINT32_MAX - 15)
+				return report_agl_error(process, kBadPointer);
+			for (unsigned i = 0; i < words.size(); ++i)
+				if (!opengl_spike::ReadWord(call.msr, address + i * 4, words[i]))
+					return report_agl_error(process, kBadPointer);
+			const opengl_spike::BufferRect rect{int32_t(words[0]), int32_t(words[1]),
+			                                   int32_t(words[2]), int32_t(words[3])};
+			if (trace)
+				fprintf(stderr, "[OPENGL-STARTUP] buffer-rect x=%d y=%d width=%d height=%d\n",
+				        rect.x, rect.y, rect.width, rect.height);
+			if (rect.width <= 0 || uint32_t(rect.width) > kMaxSize ||
+			    rect.height <= 0 || uint32_t(rect.height) > kMaxSize)
+				return report_agl_error(process, kBadProperty);
+			if (process.buffer_rect_enabled)
+				return apply_window_buffer(call, process, rect, true)
+				    ? 1 : report_agl_error(process, kBadDrawable);
+			process.buffer_rect = rect;
+			return 1;
+		}
 		if (call.gpr[1] != kSwapInterval)
 			return report_agl_error(process, kBadProperty);
 		if (!opengl_spike::ReadWord(call.msr, call.gpr[2], value))
 			return report_agl_error(process, kBadPointer);
 		return value == 0 ? 1 : report_agl_error(process, kBadProperty);
 	}
+	case gl::F_aglEnable:
+	case gl::F_aglDisable:
+	case gl::F_aglIsEnabled:
+		if (!process.context || call.gpr[0] != kContext)
+			return report_agl_error(process, kBadContext);
+		if (call.gpr[1] != kBufferRect)
+			return report_agl_error(process, kBadProperty);
+		if (call.selector == gl::F_aglIsEnabled)
+			return process.buffer_rect_enabled;
+		return apply_window_buffer(call, process, process.buffer_rect, call.selector == gl::F_aglEnable)
+		    ? 1 : report_agl_error(process, kBadDrawable);
+	case gl::F_aglUpdateContext:
+		if (!process.context || call.gpr[0] != kContext)
+			return report_agl_error(process, kBadContext);
+		if (!process.window_port)
+			return process.target.base ? 1 : report_agl_error(process, kBadDrawable);
+		return resize_window_target(call, process, process.window_port,
+		                            window_buffer(process.buffer_rect, process.buffer_rect_enabled))
+		    ? 1 : report_agl_error(process, kBadDrawable);
 	case gl::F_aglSetCurrentContext:
 		if (call.gpr[0] && (call.gpr[0] != kContext || !process.context))
 			return 0;

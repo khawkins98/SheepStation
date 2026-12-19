@@ -76,6 +76,89 @@ static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice
     return reported;
 }
 
+#ifdef OPENGL_TEXTURED_PROBE
+static Boolean probe_buffer_rect(ConnectionID connection, TbLog *journal, WindowPtr window,
+                                 WindowPtr cover, AGLContext context, FnAglSwapBuffers swap,
+                                 FnGlClearColor clear_color, FnGlClear clear)
+{
+    typedef GLboolean (*SetInteger)(AGLContext, GLenum, const GLint *);
+    typedef GLboolean (*ContextOption)(AGLContext, GLenum);
+    typedef GLboolean (*UpdateContext)(AGLContext);
+    SetInteger set = NULL;
+    ContextOption enable = NULL, disable = NULL, is_enabled = NULL;
+    UpdateContext update = NULL;
+
+#define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
+    if (!GL_PROBE_BIND(aglSetInteger, set) || !GL_PROBE_BIND(aglEnable, enable) ||
+        !GL_PROBE_BIND(aglDisable, disable) || !GL_PROBE_BIND(aglIsEnabled, is_enabled) ||
+        !GL_PROBE_BIND(aglUpdateContext, update)) {
+        tb_log_line(journal, "buffer-rect=bind-fail");
+        return false;
+    }
+#undef GL_PROBE_BIND
+
+    enum { buffer_rect = 202, page_size = 4096 };
+    const Rect all = {0, 0, 128, 128};
+    RGBColor green = {0, 0xffff, 0};
+    SetPort(window);
+    RGBForeColor(&green);
+    PaintRect(&all);
+    ForeColor(blackColor);
+    Point origin = {0, 0};
+    LocalToGlobal(&origin);
+    const Rect structure = (**((WindowPeek)window)->strucRgn).rgnBBox;
+    // The rectangle reaches underneath the existing cover and across the
+    // left-half QuickDraw clip. Its origin is relative to the window frame.
+    const GLint requested[] = {origin.h + 20 - structure.left,
+                               structure.bottom - (origin.v + 24 + 64), 64, 64};
+    Ptr allocation = NewPtr(3 * page_size);
+    if (!allocation)
+        return false;
+    const uintptr_t page = ((uintptr_t)allocation + page_size) & ~(uintptr_t)(page_size - 1);
+    GLint *parameters = (GLint *)(page - 8);
+    memcpy(parameters, requested, sizeof(requested));
+    const Boolean configured = !is_enabled(context, buffer_rect) && set(context, buffer_rect, parameters) &&
+        enable(context, buffer_rect) && is_enabled(context, buffer_rect) && update(context);
+    DisposePtr(allocation);
+    if (!configured) {
+        tb_log_line(journal, "buffer-rect=configure-fail");
+        return false;
+    }
+
+    RGBColor inside, left, above, clipped, covering, disabled;
+    clear_color(1, 0, 0, 1);
+    clear(GL_COLOR_BUFFER_BIT);
+    swap(context);
+    GetCPixel(28, 29, &inside);
+    GetCPixel(12, 29, &left);
+    GetCPixel(28, 16, &above);
+    GetCPixel(72, 29, &clipped);
+    SetPort(cover);
+    GetCPixel(12, 12, &covering);
+    SetPort(window);
+
+    Boolean restored = disable(context, buffer_rect) && !is_enabled(context, buffer_rect) && update(context);
+    clear_color(0, 0, 1, 1);
+    clear(GL_COLOR_BUFFER_BIT);
+    swap(context);
+    GetCPixel(12, 29, &disabled);
+    const Boolean result = restored &&
+        inside.red == 0xffff && inside.green == 0 && inside.blue == 0 &&
+        left.red == 0 && left.green == 0xffff && left.blue == 0 &&
+        above.red == 0 && above.green == 0xffff && above.blue == 0 &&
+        clipped.red == 0 && clipped.green == 0xffff && clipped.blue == 0 &&
+        covering.red == 0xffff && covering.green == 0 && covering.blue == 0xffff &&
+        disabled.red == 0 && disabled.green == 0 && disabled.blue == 0xffff;
+    tb_log_line(journal, "buffer-rect=%s inside=%04x,%04x,%04x left=%04x,%04x,%04x above=%04x,%04x,%04x",
+                result ? "pass" : "fail", inside.red, inside.green, inside.blue,
+                left.red, left.green, left.blue, above.red, above.green, above.blue);
+    tb_log_line(journal, "buffer-rect-clipped=%04x,%04x,%04x cover=%04x,%04x,%04x disabled=%04x,%04x,%04x",
+                clipped.red, clipped.green, clipped.blue, covering.red, covering.green, covering.blue,
+                disabled.red, disabled.green, disabled.blue);
+    return result;
+}
+#endif
+
 static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean direct)
 {
     FnAglChoosePixelFormat choose = NULL;
@@ -223,6 +306,10 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
                         clipped.red, clipped.green, clipped.blue);
         }
     }
+#ifdef OPENGL_TEXTURED_PROBE
+    if (result)
+        result = probe_buffer_rect(connection, journal, window, cover, context, swap, clear_color, clear);
+#endif
     {
         const UInt32 deadline = TickCount() + 210;
         while ((SInt32)(deadline - TickCount()) > 0) {
