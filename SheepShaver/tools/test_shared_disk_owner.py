@@ -451,6 +451,7 @@ namespace ns_ui_dialog_text { static void guest_dialog_text(){} }
 static void ui_introspect_service(void(*)(),void(*)(),void(*)()){}
 static void ns_ui_snapshot_mailbox_service_idle(void(*)(),void(*)(),void(*)()){}
 static void idle_wait(){}
+static bool ss_extfs_is_mounted(){return mode=="idle-restored";}
 static int16 extfs_label=0;
 static bool DiskFindExtfsVolume(int16 refnum,int16 *drive,char*,unsigned){
  assert(refnum==extfs_label);*drive=1;return true;}
@@ -476,6 +477,13 @@ int main(int argc,char **argv){
  setenv("NS_M18_DISK_CLASSIC","1",1);setenv("NS_M18_DISK_CLASSIC_DELAY","0",1);
  unsetenv("NS_M18_DISK_CLASSIC_IMAGE");unsetenv("NS_M18_DISK_CLASSIC_EXTFS_PROBE");
  WriteMacInt32(0x11c,0x400);WriteMacInt16(0x1d2,128);
+ if(mode=="idle-restored"){
+  unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
+  // A restored guest already has a Unix mount. Neither idle may reinstall it.
+  ns_idle_time_service(0);ns_idle_time_service(0);
+  assert(idle_calls==2&&extfs_installs==0&&g_newworld_extfs_state==EXTFS_IDLE_MOUNTED);
+  return 0;
+ }
  if(mode=="idle-other-os"){
   g_detected_sysv=0x0921;depth=2;ns_idle_time_service(0);
   assert(idle_calls==1); // ordinary nested idle is preserved outside supported scope
@@ -685,7 +693,7 @@ class SharedOwnerInstallation(unittest.TestCase):
                                      "-I", str(ROOT / "src/include"), str(cpp), "-o", str(path / "fixture")],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for mode in ["idle-success", "idle-nested", "idle-reset", "idle-other-os",
+            for mode in ["idle-success", "idle-restored", "idle-nested", "idle-reset", "idle-other-os",
                          "idle-gate-off", "idle-depth", "idle-wait", "idle-unit62-occupied",
                          "idle-no-free-unit", "idle-owner-failed"]:
                 with self.subTest(mode=mode):

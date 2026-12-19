@@ -20193,8 +20193,27 @@ static bool snapshot_s1_restore_alias(void)
 #endif
 }
 
+static void nw_adb_bridge_service(bool do_sync, bool do_poll, bool restoring = false);
+
 static bool snapshot_start_post_restore_runtime(void)
 {
+#if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
+	// A snapshot can resume directly in the driver's 32-bit mode. Require
+	// saved guest CRTC programming and a live VBL enable before asking the
+	// redraw thread to consider the restored PixMap for native presentation.
+	if (ns_ati_rage128_mmio_on && ns_ati_rage128_probe.crtc_gen_cntl_seen &&
+	    ns_ati_rage128_probe.vblank_irq_registers &&
+	    (ns_ati_rage128_probe.gen_int_cntl & ATI_RAGE128_CRTC_VBLANK_INT))
+		VideoRestoreAtiScanout();
+#endif
+	// The ADB device state survives a snapshot, but the HLE enumeration
+	// latch is process-local. Without it the first key goes to the legacy
+	// interrupt route instead of the guest's already configured autopoll.
+	if (MachineProfileIsNewWorld() && nw_adb_hle_bridge_enabled() &&
+	    newworld_machine.HasEnumeratedAdbBridge()) {
+		ADBRestoreHardwareInputBridge(adb.kbd_addr, adb.mouse_addr);
+		nw_adb_bridge_service(true, false, true);
+	}
 	if (g_gclk.mode == GUEST_CLOCK_MODE_CLAMP && !g_gclk_hb_started) {
 		pthread_t hb_thread;
 		if (pthread_create(&hb_thread, NULL, gclk_heartbeat_main, NULL) != 0)
@@ -24175,7 +24194,7 @@ static void adb_tail_post(uint64 pkts_before, uint64 in_tail_before,
 // interrupt/Cuda complex (see MACHINE-LAYER-PLAN 2g's context table, which tracks
 // only device state). Decoupling the CADENCE without changing the THREAD is the
 // whole point of the split.
-static void nw_adb_bridge_service(bool do_sync, bool do_poll)
+static void nw_adb_bridge_service(bool do_sync, bool do_poll, bool restoring)
 {
 	uint8_t keyboard_addr = 0, mouse_addr = 0;
 	const bool bridge_ready =
@@ -24210,7 +24229,9 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 	}
 
 	CudaADBBridgeTick tick = {
-		&cuda, &adb, keyboard_addr, mouse_addr, sync, bridge_ready,
+		// Restored Cuda/PMU already has the mask and poll position.
+		// Replaying a device sync would reset the poll index.
+		&cuda, &adb, keyboard_addr, mouse_addr, sync && !restoring, bridge_ready,
 		do_poll && bridge_ready
 	};
 	// #2565 witness: snapshot before the arm/poll.
@@ -24255,13 +24276,13 @@ static void nw_adb_bridge_service(bool do_sync, bool do_poll)
 	if (sync) {
 		fprintf(stderr,
 		        "[ADB-BRIDGE] HLE input %s: keyboard@%u mouse@%u "
-		        "mask=%04x (device-state sync; no guest command/packet)\n",
+		        "mask=%04x (device-state %s; no guest command/packet)\n",
 		        bridge_ready ? "enabled" : "disabled",
 		        (unsigned)keyboard_addr, (unsigned)mouse_addr,
 		        bridge_ready
 		            ? (unsigned)((1u << keyboard_addr) |
 		                         (1u << mouse_addr))
-		            : 0xffffu);
+		            : 0xffffu, restoring ? "restore" : "sync");
 	}
 	if (do_sync) {
 		bridge_known = true;

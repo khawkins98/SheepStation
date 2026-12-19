@@ -241,6 +241,26 @@ pub fn resolved_runtime_dir() -> Option<PathBuf> {
     managed_runtime_valid_in(&root).then_some(root)
 }
 
+// The local stamp is display metadata. Never trust a URL from a writable
+// kit, or let a damaged stamp consume unbounded memory on a settings refresh.
+fn installed_version(root: &Path) -> Option<String> {
+    use std::io::Read;
+    let path = root.join("stamp.json");
+    if !check_regular_no_symlink(&path, false) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(16385).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 16384 {
+        return None;
+    }
+    let version = serde_json::from_slice::<RuntimeStamp>(&bytes).ok()?.version;
+    let valid = version.split('.').count() == 3 && version.split('.').all(|field| {
+        !field.is_empty() && field.len() <= 10 && field.bytes().all(|b| b.is_ascii_digit())
+    });
+    valid.then_some(version)
+}
+
 pub fn runtime_status_with(
     managed_root: Option<&Path>,
     manifest: Option<&RuntimeManifest>,
@@ -251,14 +271,26 @@ pub fn runtime_status_with(
         .and_then(|m| current_runtime_target_key().and_then(|k| m.targets.get(k)));
     let installer_available = managed_root.is_some()
         && target.is_some_and(|t| target_is_pinned(t, false));
+    let version = if managed_installed {
+        managed_root.and_then(installed_version).unwrap_or_default()
+    } else {
+        manifest.map(|m| m.version.clone()).unwrap_or_default()
+    };
+    let source_url = if managed_installed && !version.is_empty() {
+        format!("https://github.com/khawkins98/SheepStation/releases/tag/unclassic-runtime-{version}")
+    } else if managed_installed {
+        String::new()
+    } else {
+        manifest.map(|m| m.source_url.clone()).unwrap_or_default()
+    };
     RuntimeStatus {
         available: managed_installed,
         managed_installed,
         installer_available,
-        version: manifest.map(|m| m.version.clone()).unwrap_or_default(),
+        version,
         license: manifest.map(|m| m.license.clone()).unwrap_or_default(),
         license_url: manifest.map(|m| m.license_url.clone()).unwrap_or_default(),
-        source_url: manifest.map(|m| m.source_url.clone()).unwrap_or_default(),
+        source_url,
         installer_bytes: target.map(|t| t.bytes).unwrap_or(0),
         path: managed_root.map(|p| p.display().to_string()),
         backend_krun_available,
@@ -431,6 +463,7 @@ pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>
     manifest: &RuntimeManifest,
     install_root: &Path,
     allow_loopback_http: bool,
+    has_active_unclassic_mac: impl FnOnce() -> bool,
     mut on_progress: F,
 ) -> Result<(), String> {
     let _guard = runtime_install_lock()
@@ -669,23 +702,61 @@ pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>
     std::fs::write(extracted_dir.join("stamp.json"), stamp_json)
         .map_err(|e| format!("Could not write UnClassic runtime metadata: {e}"))?;
 
-    let backup_dir = staging_dir.join("backup");
-    let had_existing = match std::fs::symlink_metadata(install_root) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("Refusing to replace a symbolic link at UnClassic runtime path.".into());
-            }
-            std::fs::rename(install_root, &backup_dir)
-                .map_err(|e| format!("Could not replace existing UnClassic runtime: {e}"))?;
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("Could not inspect existing UnClassic runtime: {e}")),
-    };
+    // The Mac may have started while this request waited for another
+    // installer or downloaded the archive. Keep the current drive in place.
+    if has_active_unclassic_mac() {
+        return Err("Shut down all running UnClassic Macs before replacing the runtime.".into());
+    }
+    activate_runtime(&extracted_dir, install_root)
+}
 
-    if let Err(e) = std::fs::rename(&extracted_dir, install_root) {
-        if had_existing {
-            let _ = std::fs::rename(&backup_dir, install_root);
+// The appliance is a writable Linux system containing user homes, even when
+// missing helpers make the kit look uninstalled. Keep the whole kit together
+// outside the staging guard so cleanup can never erase it, even on rollback.
+fn preserve_runtime(root: &Path) -> Result<Option<PathBuf>, String> {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if !meta.is_dir() => {
+            return Err("Refusing to move a symbolic link or non-directory runtime.".into());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Could not inspect UnClassic runtime: {e}")),
+    }
+    let parent = root.parent().ok_or("Invalid UnClassic runtime path.")?;
+    if !std::fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir()) {
+        return Err("Refusing to move UnClassic under a symbolic link or invalid folder.".into());
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let folder = parent.join(format!("UnClassic Recovery {nonce}-{}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&folder)
+        .map_err(|e| format!("Could not create UnClassic recovery folder: {e}"))?;
+    let saved = folder.join("unclassic");
+    std::fs::rename(root, &saved).map_err(|e| {
+        let _ = std::fs::remove_dir(&folder);
+        format!("Could not preserve the previous UnClassic runtime: {e}")
+    })?;
+    Ok(Some(saved))
+}
+
+fn activate_runtime(extracted: &Path, root: &Path) -> Result<(), String> {
+    let saved = preserve_runtime(root)?;
+    if let Err(e) = std::fs::rename(extracted, root) {
+        if let Some(previous) = saved {
+            if let Err(restore) = std::fs::rename(&previous, root) {
+                return Err(format!("Install failed ({e}). Could not restore the previous runtime ({restore}). It is saved at {}", previous.display()));
+            }
+            if let Some(folder) = previous.parent() {
+                let _ = std::fs::remove_dir(folder);
+            }
         }
         return Err(format!("Could not finalize UnClassic runtime install: {e}"));
     }
@@ -693,12 +764,13 @@ pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>
 }
 
 pub fn install_unclassic_runtime_with_reporter<F: FnMut(RuntimeInstallProgress)>(
+    has_active_unclassic_mac: impl FnOnce() -> bool,
     on_progress: F,
 ) -> Result<(), String> {
     let manifest = load_bundled_runtime_manifest()?;
     let install_root = managed_runtime_dir()
         .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
-    install_unclassic_runtime_with_progress(&manifest, &install_root, false, on_progress)
+    install_unclassic_runtime_with_progress(&manifest, &install_root, false, has_active_unclassic_mac, on_progress)
 }
 
 pub fn remove_unclassic_runtime_in_checked<F: FnOnce() -> bool>(
@@ -714,18 +786,7 @@ pub fn remove_unclassic_runtime_in_checked<F: FnOnce() -> bool>(
                 .into(),
         );
     }
-    match std::fs::symlink_metadata(install_root) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err("Refusing to remove a symbolic link at UnClassic runtime path.".into());
-            }
-            std::fs::remove_dir_all(install_root)
-                .map_err(|e| format!("Could not remove installed UnClassic runtime: {e}"))?;
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Could not inspect installed UnClassic runtime: {e}")),
-    }
+    preserve_runtime(install_root).map(|_| ())
 }
 
 pub fn remove_unclassic_runtime_checked<F: FnOnce() -> bool>(
@@ -876,7 +937,7 @@ pub(crate) mod tests {
         let addr = listener.local_addr().unwrap();
         let payload = tgz_bytes.clone();
         let srv = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 if let Ok((mut conn, _)) = listener.accept() {
                     let mut req = [0u8; 512];
                     let _ = conn.read(&mut req);
@@ -902,14 +963,14 @@ pub(crate) mod tests {
         );
         // 1. Wrong SHA-256 must fail closed and leave install_root absent.
         assert!(
-            install_unclassic_runtime_with_progress(&manifest, &install_root, true, |_| {}).is_err()
+            install_unclassic_runtime_with_progress(&manifest, &install_root, true, || false, |_| {}).is_err()
         );
         assert!(!managed_runtime_valid_in(&install_root));
 
         // 2. Correct SHA-256 installs cleanly with progress events, stamp.json, and GPL notice.
         manifest.targets.get_mut("aarch64-macos").unwrap().sha256 = good_sha;
         let mut seen = Vec::new();
-        install_unclassic_runtime_with_progress(&manifest, &install_root, true, |p| seen.push(p))
+        install_unclassic_runtime_with_progress(&manifest, &install_root, true, || false, |p| seen.push(p))
             .unwrap();
         let phases: Vec<&str> = seen.iter().map(|p| p.phase.as_str()).collect();
         assert!(phases.contains(&"downloading"));
@@ -920,6 +981,28 @@ pub(crate) mod tests {
         assert!(install_root.join("stamp.json").is_file());
         let st_info = runtime_status_with(Some(&install_root), Some(&manifest));
         assert!(st_info.managed_installed);
+        let mut newer = manifest.clone();
+        newer.version = "future".into();
+        newer.source_url = "https://example.com/future".into();
+        let older = runtime_status_with(Some(&install_root), Some(&newer));
+        assert_eq!(older.version, manifest.version);
+        assert_eq!(older.source_url, manifest.source_url);
+
+        let marker = install_root.join("existing-home");
+        std::fs::write(&marker, b"saved").unwrap();
+        let downloading = std::cell::Cell::new(false);
+        let err = install_unclassic_runtime_with_progress(
+            &manifest, &install_root, true, || downloading.get(),
+            |p| downloading.set(p.downloaded_bytes > 0),
+        ).unwrap_err();
+        assert!(err.contains("Shut down"), "{err}");
+        assert_eq!(std::fs::read(marker).unwrap(), b"saved");
+        let stamp = install_root.join("stamp.json");
+        let mut data = std::fs::read(&stamp).unwrap();
+        data.resize(16385, b' ');
+        std::fs::write(stamp, data).unwrap();
+        let unknown = runtime_status_with(Some(&install_root), Some(&manifest));
+        assert!(unknown.version.is_empty() && unknown.source_url.is_empty());
         assert_eq!(st_info.path.as_deref(), Some(install_root.to_string_lossy().as_ref()));
         assert!(!st_info.backend_krun_available);
 
@@ -1005,6 +1088,32 @@ pub(crate) mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn incomplete_repair_rollback_and_removal_keep_separate_linux_homes() {
+        let base = std::env::temp_dir().join(format!("uc-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("unclassic");
+        let next = base.join("next");
+        let drive = "debian/appliance.qcow2";
+        std::fs::create_dir_all(root.join("debian")).unwrap();
+        std::fs::write(root.join(drive), b"first home").unwrap();
+        assert!(activate_runtime(&next, &root).is_err());
+        assert_eq!(std::fs::read(root.join(drive)).unwrap(), b"first home");
+        write_valid_runtime_kit(&next);
+        std::fs::write(next.join(drive), b"second home").unwrap();
+        activate_runtime(&next, &root).unwrap();
+        assert!(managed_runtime_valid_in(&root));
+        remove_unclassic_runtime_in_checked(&root, || false).unwrap();
+        let mut homes: Vec<_> = std::fs::read_dir(&base).unwrap().map(|entry| {
+            let folder = entry.unwrap().path();
+            assert!(folder.file_name().unwrap().to_string_lossy().starts_with("UnClassic Recovery "));
+            std::fs::read(folder.join("unclassic").join(drive)).unwrap()
+        }).collect();
+        homes.sort();
+        assert_eq!(homes, [b"first home".to_vec(), b"second home".to_vec()]);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

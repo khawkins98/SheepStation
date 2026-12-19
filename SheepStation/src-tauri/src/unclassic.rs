@@ -24,9 +24,14 @@ pub(crate) async fn install_unclassic_runtime(
     }
     let progress_app = app.clone();
     let mut status = tauri::async_runtime::spawn_blocking(move || {
-        crate::unclassic_runtime::install_unclassic_runtime_with_reporter(|progress| {
-            let _ = progress_app.emit("unclassic-runtime-progress", progress);
-        })?;
+        use tauri::Manager;
+        crate::unclassic_runtime::install_unclassic_runtime_with_reporter(
+            || progress_app.try_state::<crate::AppState>()
+                .is_none_or(|st| st.has_active_unclassic_mac()),
+            |progress| {
+                let _ = progress_app.emit("unclassic-runtime-progress", progress);
+            },
+        )?;
         Ok::<crate::unclassic_runtime::RuntimeStatus, String>(
             crate::unclassic_runtime::runtime_status(),
         )
