@@ -30,6 +30,9 @@ HOST_SUMMARY = re.compile(
     r"^\[OPENGL-SPIKE\] summary swaps=(\d+) rejected=(\d+) swap-us=(\d+) "
     r"readback-us=(\d+) max-swap-us=(\d+) timed=1$", re.M,
 )
+HOST_WINDOW_TIMING = re.compile(
+    r"^\[OPENGL-SPIKE\] window-timing count=(\d+) swap-us=(\d+) readback-us=(\d+)$", re.M,
+)
 DEMO001_FRAMES = 1346
 
 
@@ -174,6 +177,20 @@ def host_swaps(log: str) -> int:
     return max((int(value) for value in HOST_SWAP.findall(log)), default=0)
 
 
+def replay_swap_timing(log: str, before: int) -> dict | None:
+    # Take the difference between cumulative counters well inside the replay.
+    # This avoids startup, console input and menu swaps after Quake finishes.
+    stable = []
+    for row in HOST_WINDOW_TIMING.findall(log):
+        count, swap_us, readback_us = map(int, row)
+        if before + 128 <= count <= before + DEMO001_FRAMES - 128:
+            stable.append((count, swap_us, readback_us))
+    if len(stable) < 2:
+        return None
+    first, last = stable[0], stable[-1]
+    return {"swaps": last[0] - first[0], "swap_us": last[1] - first[1], "readback_us": last[2] - first[2]}
+
+
 def wait_host_swaps(log_fn, target: int, deadline: float) -> None:
     while time.monotonic() < deadline:
         log = log_fn()
@@ -243,6 +260,9 @@ def run_host_timedemo(vnc, guest, artifacts: Path, count: int, timeout: float, l
         if result is None or result["frames"] != DEMO001_FRAMES:
             raise ocr.OcrUnmeasured(f"could not confirm timedemo {index + 1} after the current replay")
         result["scene_content_tiles"] = scene_content_tiles(scene_frame)
+        swap_timing = replay_swap_timing(game_log(), before)
+        if swap_timing is not None:
+            result["middle_replay_swaps"] = swap_timing
         results.append(result)
     console_command(vnc, "quit")
     return results

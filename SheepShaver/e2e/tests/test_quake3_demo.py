@@ -3,7 +3,8 @@
 from PIL import Image, ImageDraw
 
 from run_quake3_demo import (
-    console_echoed_token, host_console_open, host_swaps, primitive_rejections, scene_content_tiles, timing_result,
+    console_echoed_token, host_console_open, host_swaps, primitive_rejections, replay_swap_timing,
+    scene_content_tiles, timing_result,
 )
 
 
@@ -79,3 +80,14 @@ def test_host_console_requires_the_red_backing_across_the_crop(tmp_path):
     draw.rectangle((0, 0, 339, 65), fill=(20, 7, 7))
     pixels.save(path)
     assert host_console_open(path)
+
+
+def test_replay_swap_timing_uses_cumulative_deltas_inside_one_replay():
+    log = (
+        "[OPENGL-SPIKE] window-timing count=960 swap-us=9000 readback-us=8000\n"
+        "[OPENGL-SPIKE] window-timing count=1152 swap-us=11000 readback-us=10000\n"
+        "[OPENGL-SPIKE] window-timing count=1504 swap-us=15500 readback-us=13900\n"
+        "[OPENGL-SPIKE] window-timing count=2304 swap-us=18000 readback-us=17000\n"
+    )
+    assert replay_swap_timing(log, before=1000) == {"swaps": 352, "swap_us": 4500, "readback_us": 3900}
+    assert replay_swap_timing(log, before=3000) is None

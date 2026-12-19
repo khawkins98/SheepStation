@@ -645,6 +645,11 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 			        window ? "window" : "offscreen", unsigned(drawn),
 			        process.target.width, process.target.height, rave_gpu::DriverName(),
 			        static_cast<unsigned long long>(count));
+		if (timed && drawn && window && count % 32 == 0)
+			fprintf(stderr, "[OPENGL-SPIKE] window-timing count=%llu swap-us=%llu readback-us=%llu\n",
+			        static_cast<unsigned long long>(count),
+			        static_cast<unsigned long long>(process.swap_us),
+			        static_cast<unsigned long long>(process.readback_us));
 		return 0;
 	}
 	default:
