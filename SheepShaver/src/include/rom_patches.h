@@ -125,6 +125,7 @@ extern uint32 InstallDiskClassicNW(void);
 // Manager idle seam (emul_op.cpp's ns_idle_time_service, beside the #332 mount producer).
 // One-shot; entirely inert unless NS_M18_DISK_CLASSIC is set AND NS_M18_DISK_CLASSIC_IMAGE
 // names a host HFS image. Issue #1010; evidence in #1009's third comment.
+extern void ns_disk_classic_snapshot_restored(void);
 extern void ns_disk_classic_nw_install_tick(void);
 
 // #2847 option (ii) D0: boot-time .Disk HLE serving the boot disk (NS_II_BOOT_DISK_HLE,

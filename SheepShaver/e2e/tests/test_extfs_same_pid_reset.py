@@ -117,6 +117,7 @@ enum DiskClassicNwInstallState {{
     DISK_CLASSIC_NW_OBSERVING = 2,
     DISK_CLASSIC_NW_DONE = 3
 }};
+static bool g_disk_classic_restore_pending = false;
 static int g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
 static time_t g_disk_classic_nw_installed_at = 0;
 static time_t g_disk_classic_nw_ready_at = 0;
@@ -153,6 +154,7 @@ int main() {{
     disk_boot_gestalt_declined = true;
     g_extfs_unit62_state = EXTFS_UNIT62_ST_DONE;
     g_extfs_unit62_mounted_at = 12345;
+    g_disk_classic_restore_pending = true;
     g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
     g_disk_classic_nw_installed_at = 67890;
     g_disk_classic_nw_ready_at = 11111;
@@ -181,6 +183,7 @@ int main() {{
     assert(!disk_boot_gestalt_declined);
     assert(g_extfs_unit62_state == EXTFS_UNIT62_ST_UNREAD);
     assert(g_extfs_unit62_mounted_at == 0);
+    assert(!g_disk_classic_restore_pending);
     assert(g_disk_classic_nw_state == DISK_CLASSIC_NW_UNREAD);
     assert(g_disk_classic_nw_installed_at == 0);
     assert(g_disk_classic_nw_ready_at == 0);
