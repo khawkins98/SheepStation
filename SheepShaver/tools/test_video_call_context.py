@@ -49,6 +49,9 @@ struct M68kRegisters;
 #define EMULATED_PPC 1
 #define POWERPC_GET_RESOURCE_THUNKS 1
 #define PL(X) htonl(X)
+// Exercise the stock ThunksInit path and fail if it initializes the optional renderer.
+static bool OpenGLSpikeEnabled() { return false; }
+static void OpenGLSpikeInitialize() { std::abort(); }
 static bool paired=false;
 static bool NsVMHybridShortDeferRequested() { return paired; }
 static unsigned char memory[65536];
