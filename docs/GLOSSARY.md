@@ -5,7 +5,8 @@
 > project shorthand that a first-time reader cannot look up anywhere else. Each entry is a
 > plain-language meaning plus a link to the page that owns the detail. Emulator internals
 > (KDP, RDYQ, ECB and similar) are in the
-> [internals glossary](newworld-boot/glossary-and-sources.md), not here.
+> [internals glossary](newworld-boot/glossary-and-sources.md), which also explains
+> [what we learned from other emulators](newworld-boot/glossary-and-sources.md#what-we-learned-from-other-emulators).
 
 ## Mac hardware and Mac OS
 

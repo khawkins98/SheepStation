@@ -211,6 +211,13 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .compare-table th,.compare-table td{border-bottom:1px solid #ddd;padding:9px 12px;text-align:left;vertical-align:top}
 .compare-table thead th{background:var(--site-panel);font-size:12px;text-transform:uppercase;letter-spacing:.8px}
 .compare-table tbody th{font-weight:bold;background:var(--site-panel);min-width:120px}
+.compare-table.bench-pairs{width:100%;min-width:0;font-variant-numeric:tabular-nums}
+.bench-pairs :is(td,th:not(:first-child)){text-align:right;white-space:nowrap}
+@media(max-width:520px){
+.bench-pairs tbody th{min-width:0;overflow-wrap:anywhere}
+.bench-pairs th,.bench-pairs td{padding:6px 4px;font-size:12px}
+.bench-pairs thead th{letter-spacing:0;font-size:11px}
+}
 .compare-table .compare-ours{background:var(--site-panel);box-shadow:inset 3px 0 var(--site-accent);font-weight:bold}
 .compare-table thead .compare-ours{background:var(--site-accent);color:#fff}
 .compare-fine-print{max-width:none;margin-bottom:25px}

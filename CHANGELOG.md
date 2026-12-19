@@ -8,6 +8,18 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased (towards v1.0.0)
 
+- **Display** ([#141](https://github.com/khawkins98/SheepStation/pull/141)). The whole desktop stays visible when you shrink the SDL3 window.
+- **Shared folders** ([#142](https://github.com/khawkins98/SheepStation/pull/142)). With MacJapanese selected on macOS, lookups distinguish names that previously collided. Shortened names keep double-byte characters intact.
+- **Exchange Disk** ([#143](https://github.com/khawkins98/SheepStation/pull/143)). Imports verify both forks and Finder type and creator before replacing the disk.
+- **Guest Tools** ([#144](https://github.com/khawkins98/SheepStation/pull/144)). Release packaging verifies the tool in each slot and the setup wizard’s launch destinations. Incremental builds pick up icon edits.
+
+## [v1.0.0-rc.2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2) (2026-12-18)
+
+- **UnClassic.** Run Linux applications in Mac OS 9 windows with the optional ARM64 runtime.
+- **Guest Tools 12.** Set up Direct Pointer and the optional SheepStation Dock. Review selected tools before running them.
+- **Snapshots and Hibernate.** Save a running Mac, suspend it when closing the window, or hibernate from Finder. These features are unavailable while UnClassic is enabled.
+- **Everyday use.** Improved printing, keyboard navigation and first-run setup.
+
 ### Compatibility
 
 - **Data folders (`v1.0.0-rc.1` onward):** App data lives in

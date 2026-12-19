@@ -1,4 +1,4 @@
-# SheepStation v1.0.0-rc.2 release notes
+# SheepStation release notes
 
 <!--
 Status: Active. Owner: the maintainer publishes each release; each known issue links its tracking issue.
@@ -8,13 +8,33 @@ Rewrite when: the next release replaces rc.2. When a known issue's tracking issu
 row here in the same PR.
 -->
 
-> **`v1.0.0-rc.2`** is the second public release candidate for SheepStation 1.0.
-> Look for `SheepStation-v1.0.0-rc.2-macos-arm64.zip` and its SHA-256 on
-> [GitHub Releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1).
-> If RC2 isn’t listed yet, the download is still pending. SheepStation contains no Apple ROMs or Mac OS media.
+[Download the published app](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1)
+and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
+The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
 
-A release candidate is meant to become 1.0 unless testing finds a problem worth fixing first, so
-please report what you find. Keep separate backups of any Mac disk you care about.
+Before replacing the app, shut down your guests, quit SheepStation and back up your Macs.
+Keep your existing library in place. If SheepStation reports that storage is busy at startup,
+wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
+
+## RC3 preview
+
+These changes are in the source tree after [RC2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2).
+They are absent from the RC2 download.
+
+- **Small windows.** Shrinking the SDL3 window keeps the entire desktop visible, including the menu bar and corners.
+- **Japanese filenames.** With MacJapanese selected on macOS, Shared Folders distinguish names such as ア and ヂ. Shortened names keep double-byte characters together.
+- **Exchange Disk.** Importing a file checks its data and resource forks and the Finder type and creator. If verification fails, the previous disk stays active.
+- **Guest Tools.** The release build checks the contents of every program and verifies that each setup choice opens the intended tool. Rebuilding after an icon edit refreshes the artwork.
+
+The [Guest Tools update fix](https://github.com/khawkins98/SheepStation/pull/145) is also being tested for RC3. It keeps an unchanged rebuild from offering an update from version 12 to version 12.
+
+**RC2 caution.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
+
+The [UnClassic recovery fix](https://github.com/khawkins98/SheepStation/pull/146) is being tested for RC3.
+It moves the old runtime into a private `UnClassic Recovery …` folder in
+`~/Library/Application Support/SheepStation/tools/` before removal or replacement.
+The previous disk stays in `unclassic/debian/appliance.qcow2` inside that folder.
+A fresh install does not import it automatically. Keep the folder until you have recovered any files you need.
 
 ## What works
 
@@ -53,7 +73,7 @@ on a best-effort basis
   Macs restore across compatible SheepStation updates automatically.
 - **Faster graphics & CPU (`#15 Phase 4`).** A direct 2D graphics path and faster JIT lowering
   double QEMU's MacBench 5.0 Graphics score (`32,015`, `2.06×`), lift Processor (`9,494`, `1.84×`),
-  hold `350 CB-CPU` in CINEBENCH 2003 (`6.25×` QEMU), and lead every Speedometer 4.02 subtest
+  score `350 CB-CPU` in the two-run CINEBENCH 2003 test (`6.25×` QEMU) and `23,001` in Speedometer Math
   alongside ~35× faster AltiVec vector math
   ([README Performance](../README.md#performance) and [BENCHMARKS.md](BENCHMARKS.md)).[^spread-boot][^spread-apps]
 - **Up to 1 GB Mac Memory & localized installers.** Choose **768 MB** (Virtual Memory on or off) or
@@ -114,9 +134,14 @@ certificate rather than the site's, and complex modern web apps still need a mod
   `1024 MB` (matching real 1 GB Power Macs), **New Classic**, and non-`v02.28` ROMs keep Virtual
   Memory off by default.
 - **Snapshots & cross-build restore:** Whole-machine snapshots (`manifest.json` `format_version: 1`,
-  `state.bin` `SSVMST01` v1 with TLV section `schema_version: 1`) and suspended Macs restore across
-  compatible builds as long as wire versions, ROM digest/version, profile, machine form factor,
+  `state.bin` `SSVMST01` v1 with TLV section `schema_version: 1`) and suspended Macs can restore across
+  compatible builds when wire versions, ROM digest/version, profile, machine form factor,
   CPU PVR, RAM layout, network mode, and disk SHA-256 digests match (fail-closed on mismatch).
+  A successful compatibility check does not guarantee a usable display. In an RC2 engine test,
+  Mac OS switched from 800×600 to 1024×768 before saving. Restoring the snapshot showed stripes
+  and the desktop did not respond. With matching 1024×768 settings, the RC3 test engine also
+  restored a Finder snapshot to an unresponsive desktop on the same test disk.
+  Before upgrading, shut down Mac OS and back up the stopped Mac.
 - **Library and bundle formats:** `vms.json` uses `schema: 2`, native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
   `schema: 2`, Guest Tools uses `sheepstation-guest-tools/1`, and `.sheepstation` Mac pointer
@@ -126,7 +151,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 `v1.0.0-rc.2` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
 downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
-Trash**. That is expected for an unsigned pre-release. To open it anyway:
+Trash**. That can happen with an ad hoc signature. To open it anyway:
 
 1. Click **Done** (not Move to Trash).
 2. Open **System Settings → Privacy & Security** and scroll down to the security section. You'll
@@ -184,7 +209,7 @@ Coverage boundaries that remain unverified or untested across setups:
   matching crash report (retrying reached Finder).
 - **Pasted Save filename ignored once:** Reported once (the file saved under a content-derived
   name); cause unresolved.
-- **Clean-Mac `v1.0.0-rc.1 → rc.2` upgrade & quarantined download path:** Formal clean-second-Mac
+- **Clean Mac upgrades and browser downloads.** Formal clean-second-Mac
   verification of the upgrade and browser-quarantined first-open rows (`U1`, `C1`, `C2`, `Q1`, `S1`,
   `G1` in [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md)) remains pending.
 - **Localized / non-universal Mac OS 9 installers:** Accepted for installation, but untested for the
@@ -239,6 +264,6 @@ bundled Mach-O with a newer `minos`
 | ATI 2D drawing at more resolutions and depths | `NS_ATI_2D_GENERAL=0` | `sheep boot --profile newworld-native-product-v0228 --optical <installer.iso> --env NS_ATI_2D_GENERAL=0` |
 | Pre-formatted Fresh Install disk (creates a blank disk instead) | `NS_PREFORMAT_SYSTEM_DISK=0` | In the environment that **creates** the disk: the environment the app runs in, or `sheep media create --preformat-from`. It has no effect on `sheep boot`. |
 
-[^spread-boot]: Cold boot to Finder desktop on Apple M5: SheepStation `13.1 / 13.3 / 14.2 s` (3 interleaved runs; `13.9–14.2 s` on `0a5ac363`) vs. QEMU 11.0.2 `30.2–31.0 s` (mean `30.8 s`) and Ptolemy 1.0b6 `26.0–28.5 s` (7 runs, mean `27.5 s`, excluding 3 runs under heavy host load; [`BENCHMARKS.md`](BENCHMARKS.md#ptolemy-10-beta-6-on-the-same-mac-os-922-disk-2026-12-1011)).
+[^spread-boot]: Cold boot to Finder desktop on Apple M5: SheepStation `13.1 / 13.3 / 14.2 s` (3 interleaved runs; `13.9–14.2 s` on `0a5ac363`) vs. QEMU 11.0.2 `30.2–31.0 s` (median `30.8 s`) and Ptolemy 1.0b6 `26.0–28.5 s` (7 runs, mean `27.5 s`, excluding 3 runs under heavy host load; [`BENCHMARKS.md`](BENCHMARKS.md#ptolemy-10-beta-6-on-the-same-mac-os-922-disk-2026-12-1011)). The [Ptolemy 1.0 follow-up](BENCHMARKS.md#ptolemy-beta-6-and-10-side-by-side) measured quiet-host medians of 28.31 s for beta 6 and 26.09 s for 1.0 (three boots each).
 [^spread-apps]: Apple M5 run-to-run ranges: CINEBENCH 2003 1-CPU `347–353 CB-CPU` (2-run mean `350.0`, wall `78.83 s`, `a8a2f4ea`); MacBench 5.0 `#15 Phase 4` Graphics `32,015` / Processor `9,494` / Disk `24,378` / CD-ROM `63,882`; Photoshop 7.0.1 Unsharp Mask `2.12 s` wall (`1.72 s` CPU); iTunes 2.0.4 MP3 encode `3.07–3.20 s` wall (`1.33–1.41 s` CPU); AltiVec Fractal Carbon `1.0 s` (`13,499 MFlops`, paired load spread `6,302.8–7,535.4 MFlops`; [`BENCHMARKS.md`](BENCHMARKS.md)).
 [^spread-vm]: Guest Virtual Memory adds ~`11%` host CPU instructions ([ARCHITECTURE.md](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) / [BENCHMARKS.md](BENCHMARKS.md)), measured across controlled VM-on vs. VM-off arms on Mac OS 9.2.2 (`v02.28`).
