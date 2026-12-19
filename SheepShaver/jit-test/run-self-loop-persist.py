@@ -548,9 +548,9 @@ def main():
     # The body exceeds eight GPRs, but each path fits with the shared
     # counter and both invariant inputs resident. Observe skipped writes
     # through the destination register and a load after the loop.
-    for threshold, mode, pressure in (
-        (0, "1", False), (32, "1", False), (66, "1", False),
-        (32, "0", False), (32, "1", True),
+    for threshold, mode, pressure, clobber in (
+        (0, "1", False, False), (32, "1", False, False), (66, "1", False, False),
+        (32, "0", False, False), (32, "1", True, False), (32, "1", False, True),
     ):
         setup = load_u32(25, DATA_BASE) + [
             li(26, 0), li(22, 65), li(4, 11), stw(4, 25, 0), li(10, 55),
@@ -561,6 +561,9 @@ def main():
             swap += [addi(14, 10, 1), addi(15, 14, 1)]
         body = [
             addi(5, 26, 1), addi(6, 5, 2), cmpwi(0, 26, threshold),
+            # A compare into CR1 overwrites host flags but must leave
+            # the branch testing CR0 on the materialized guest path.
+            *([cmpwi(1, 26, -1)] if clobber else []),
             bc(4, 0, 4 * (len(swap) + 1)), *swap,
             addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2), cmpw(0, 26, 22),
         ]
@@ -569,10 +572,17 @@ def main():
         ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
         got, log = run_prog(binary, prefs, home, words, lpc,
                             extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": mode})
-        name = f"segmented threshold={threshold} mode={mode} pressure={pressure}"
+        name = f"segmented threshold={threshold} mode={mode} pressure={pressure} clobber={clobber}"
         assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 16), 22, 25, 26]] + ["cr"])
         report = parse_report(log)
         expected = int(mode == "1" and not pressure)
+        if expected:
+            # Both signed LT tests exit on GE. A CR reload plus TST/bit
+            # branch would lose one or both direct B.GE instructions.
+            code = dump_arm64_words(log, lpc)
+            fused = sum((w & 0xFF00001F) == 0x5400000A for w in code)
+            if fused != (1 if clobber else 2):
+                raise AssertionError(f"{name}: unexpected fused B.GE count {fused}")
         if report["diamond"] != expected or (mode == "1" and f" segmented={expected}" not in log):
             raise AssertionError(f"{name}: unexpected admission {report}")
         passed += 1

@@ -8931,7 +8931,7 @@ static bool cr0w_enabled(void) {
  *    instruction finished emitting (emit_cr_field_from_nzcv_core preserves NZCV).
  *  - A following branch may branch directly on NZCV only when
  *    jit_code_ptr == s_live_nzcv_code_ptr (proving zero ARM64 instructions,
- *    including pre-instruction observers or flushes, ran in between) and the
+ *    except explicitly tracked flag-preserving flushes, ran in between) and the
  *    branch tests a non-SO bit of s_live_nzcv_crd.
  *  - JIT_NZCV_RESULT_NZ comes from ADDS/SUBS/NEGS where V may be 1 on signed
  *    overflow, so only LT (MI, N==1) and EQ (Z==1) and their complements fuse;
@@ -32388,11 +32388,19 @@ static bool sl_plan_segments(SelfLoopPlan &plan, const uint32_t regions[3])
 static void sl_release_locals(const SelfLoopPlan &plan)
 {
 	if (!plan.segmented) return;
+	// Without pending CR0 materialization, ra_evict emits only STRs.
+	// These preserve NZCV, so a following branch can still consume an
+	// immediately preceding compare. Never revive stale flags across
+	// intervening code or assume that a lazy CR0 flush preserves them.
+	const bool preserve_nzcv = !lazy_cr0_valid && s_live_nzcv_kind != JIT_NZCV_NONE &&
+	                           jit_code_ptr == s_live_nzcv_code_ptr;
 	for (int i = 0; i < RA_NUM_REGS; ++i) {
 		const int r = ra_host_to_ppc[i];
 		if (r >= 0 && !(plan.gpr_mask & (1u << r)))
 			ra_evict(i);
 	}
+	if (preserve_nzcv)
+		s_live_nzcv_code_ptr = jit_code_ptr;
 }
 
 static bool jit_self_loop_prescan(
