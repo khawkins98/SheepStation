@@ -776,7 +776,7 @@ export function renderSettingsSectionContent(
           <option value="false" ${!vm.hosted_opengl ? "selected" : ""}>Off</option>
           <option value="true" ${vm.hosted_opengl ? "selected" : ""}>On</option>
         </select>
-        <p class="ss-text-muted">Use 32-bit color and a private startup disk prepared with the SheepRazor 0.2.2 library and an Apple OpenGL backup. To switch off, restore Apple OpenGL in the guest and then shut it down. Saved sessions are unavailable while this preview is on.</p>
+        <p class="ss-text-muted">Use 32-bit color. Run Install Hosted OpenGL or Restore Apple OpenGL from the Hosted OpenGL Setup disc, then shut down this Mac before changing the setting. SheepStation checks the active library and its backup before saving. Saved sessions are unavailable while the preview is on.</p>
       </div>` : ""}
       ${isNewWorld && graphicsAdapter === "rage128" ? `<div class="form-group">
         <div class="settings-field-heading"><label for="setting-host-3d-backend">Host 3D Renderer</label>${settingsHelpButton("host-3d")}</div>

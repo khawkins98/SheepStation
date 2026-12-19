@@ -2650,14 +2650,23 @@ const SHEEPRAZOR_DATA_SHA256: &str =
 const SHEEPRAZOR_RESOURCE_SHA256: &str =
     "f973402ae80bc6f4c9df68175a000c7dd961496061a78d6bc1b90f376eaeacec";
 
-/// Read only the boot partition selected by the managed launcher. A second System
-/// Folder elsewhere on the disk cannot satisfy the preview preflight.
-pub fn verify_hosted_opengl_library(path: &Path, partition: u32) -> Result<(), String> {
-    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read the startup disk: {e}"))?;
-    verify_hosted_opengl_reader(&mut file, partition)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenGlStartupLibrary {
+    Apple,
+    Hosted,
 }
 
-fn verify_hosted_opengl_reader<R: ReadSeek>(r: &mut R, partition: u32) -> Result<(), String> {
+/// Read only the boot partition selected by the managed launcher. A second System
+/// Folder elsewhere on the disk cannot satisfy the preview preflight.
+pub fn open_gl_startup_library(path: &Path, partition: u32) -> Result<OpenGlStartupLibrary, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read the startup disk: {e}"))?;
+    open_gl_startup_reader(&mut file, partition)
+}
+
+fn open_gl_startup_reader<R: ReadSeek>(
+    r: &mut R,
+    partition: u32,
+) -> Result<OpenGlStartupLibrary, String> {
     let size = r.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
     if !(1..=63).contains(&partition) || &read_exact_at(r, 0, 2)? != b"ER" {
         return Err("Hosted OpenGL requires an HFS+ startup partition on an Apple Partition Map disk.".into());
@@ -2677,12 +2686,15 @@ fn verify_hosted_opengl_reader<R: ReadSeek>(r: &mut R, partition: u32) -> Result
     let system_folder = cat.items.iter().find(|item| {
         item.parent == cat.blessed_cnid && &item.ftype == b"zsys" && &item.creator == b"MACS"
     }).ok_or("The startup volume has no blessed Mac OS System Folder.")?;
-    let find_child = |parent, name: &str, folder| {
+    let find_child = |parent, name: &str, folder| -> Result<Option<&PlusItem>, String> {
         let mut matches = cat.items.iter().filter(|item| {
-            item.parent == parent && item.is_folder == folder && item.name.eq_ignore_ascii_case(name)
+            item.parent == parent && item.name.eq_ignore_ascii_case(name)
         });
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
+        let first = matches.next();
+        if matches.next().is_some() || first.is_some_and(|item| item.is_folder != folder) {
+            return Err(format!("Unexpected item at {name} in the OpenGL setup paths."));
+        }
+        Ok(first)
     };
     let extensions_name = system_folder.rsrc.as_ref()
         .and_then(|fork| resolve_hfsplus_fork(fork, system_folder.cnid, 0xff, &cat.overflow).ok())
@@ -2692,32 +2704,41 @@ fn verify_hosted_opengl_reader<R: ReadSeek>(r: &mut R, partition: u32) -> Result
             names.get(b"extn").map(|name| decode_mac_name(name, script))
         })
         .unwrap_or_else(|| "Extensions".into());
-    let extensions = find_child(system_folder.parent, &extensions_name, true)
-        .ok_or("The blessed System Folder needs an Extensions folder for this preview.")?;
-    let active = find_child(extensions.cnid, "OpenGLLibrary", false)
-        .ok_or("Install the SheepRazor 0.2.2 OpenGLLibrary on this Mac's private startup disk first.")?;
-    let backup_dir = find_child(system_folder.parent, "OpenGL Spike Backup", true)
-        .ok_or("Keep the Apple library in OpenGL Spike Backup before enabling hosted OpenGL.")?;
-    let backup = find_child(backup_dir.cnid, "OpenGLLibrary", false)
-        .ok_or("Keep the Apple library in OpenGL Spike Backup before enabling hosted OpenGL.")?;
-    let data = |r: &mut R, item: &PlusItem| {
-        let fork = parse_hfsplus_fork(item.data_fork.as_ref().ok_or("Missing OpenGL data fork")?, 0)?;
-        let fork = resolve_hfsplus_fork(&fork, item.cnid, 0, &cat.overflow)?;
+    let extensions = find_child(system_folder.parent, &extensions_name, true)?
+        .ok_or("The blessed System Folder needs an Extensions folder for Hosted OpenGL.")?;
+    let active = find_child(extensions.cnid, "OpenGLLibrary", false)?
+        .ok_or("The active OpenGLLibrary is missing from Extensions.")?;
+    let backup_dir = find_child(system_folder.parent, "OpenGL Spike Backup", true)?;
+    let backup = backup_dir
+        .map(|dir| find_child(dir.cnid, "OpenGLLibrary", false))
+        .transpose()?
+        .flatten();
+
+    let read_fork = |r: &mut R, item: &PlusItem, fork_type, fork: &HfsPlusFork| {
+        let fork = resolve_hfsplus_fork(fork, item.cnid, fork_type, &cat.overflow)?;
         read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &fork, 4 * 1024 * 1024)
     };
-    let active_data = data(r, active)?;
-    let resource = resolve_hfsplus_fork(
-        active.rsrc.as_ref().ok_or("Missing OpenGL resource fork")?, active.cnid, 0xff, &cat.overflow,
-    )?;
-    let active_resource = read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &resource, 64 * 1024)?;
-    if sha256_hex(&active_data) != SHEEPRAZOR_DATA_SHA256 || sha256_hex(&active_resource) != SHEEPRAZOR_RESOURCE_SHA256 {
-        return Err("The active OpenGLLibrary does not match the SheepRazor 0.2.2 release.".into());
+    let identify = |r: &mut R, item: &PlusItem| -> Result<OpenGlStartupLibrary, String> {
+        let fork = parse_hfsplus_fork(item.data_fork.as_ref().ok_or("Missing OpenGL data fork")?, 0)?;
+        let data = read_fork(r, item, 0, &fork)?;
+        let resource = read_fork(r, item, 0xff, item.rsrc.as_ref().ok_or("Missing OpenGL resource fork")?)?;
+        let data_matches = sha256_hex(&data) == SHEEPRAZOR_DATA_SHA256;
+        let resource_matches = sha256_hex(&resource) == SHEEPRAZOR_RESOURCE_SHA256;
+        match (data_matches, resource_matches) {
+            (true, true) => Ok(OpenGlStartupLibrary::Hosted),
+            (false, false) if data.starts_with(b"Joy!peffpwpc") => Ok(OpenGlStartupLibrary::Apple),
+            _ => Err("OpenGLLibrary contains incomplete or unrecognized forks.".into()),
+        }
+    };
+    let active = identify(r, active)?;
+    let backup = backup.map(|item| identify(r, item)).transpose()?;
+    match (active, backup) {
+        (OpenGlStartupLibrary::Hosted, Some(OpenGlStartupLibrary::Apple))
+        | (OpenGlStartupLibrary::Apple, Some(OpenGlStartupLibrary::Hosted) | None) => Ok(active),
+        (OpenGlStartupLibrary::Hosted, None) =>
+            Err("Keep the Apple OpenGLLibrary backup before enabling Hosted OpenGL.".into()),
+        _ => Err("The active and backup OpenGLLibrary must contain different releases.".into()),
     }
-    let backup_data = data(r, backup)?;
-    if !backup_data.starts_with(b"Joy!peffpwpc") || backup_data == active_data {
-        return Err("The backup must contain the original PowerPC OpenGLLibrary.".into());
-    }
-    Ok(())
 }
 
 fn inspect_ati_reader<R: ReadSeek>(r: &mut R) -> AtiExtensionReport {
@@ -3973,9 +3994,9 @@ pub(crate) mod tests {
         bytes[520..524].copy_from_slice(&4u32.to_be_bytes());
         bytes[524..528].copy_from_slice(&8u32.to_be_bytes());
         bytes[560..569].copy_from_slice(b"Apple_HFS");
-        assert!(verify_hosted_opengl_reader(&mut std::io::Cursor::new(&bytes), 2)
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 2)
             .unwrap_err().contains("selected startup partition"));
-        assert!(verify_hosted_opengl_reader(&mut std::io::Cursor::new(&bytes), 1)
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
             .unwrap_err().contains("exceeds the disk image"));
     }
 

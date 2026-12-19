@@ -380,26 +380,45 @@ recovery after an interrupted exchange.
 [Managed launch builder](../../SheepStation/src-tauri/src/main.rs)
 [Diagnostics allowlist](../../SheepStation/src/shared/debug-env.ts)
 
-### App preview on an already prepared disk
+### App preview and reversible setup
 
-SheepStation exposes **Hosted OpenGL Preview** in Display settings on an installed
-Mac using Standard Display. The setting is per Mac and defaults to Off for existing
-manifests. Build the [engine and development app](../../SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app)
-from this branch. Select the preview with the Mac shut down after preparing a
-private clone with `OpenGLSpikeFixture_APPL`. The app uses the ROM discovery result to identify
-the startup partition, then reads its HFS+ catalogue without mounting it. It
-compares both active library forks against SheepRazor 0.2.2 and checks for a
-separate PowerPC library in `OpenGL Spike Backup`. Launch is refused if
-these checks fail. The app forwards the native bridge switch through its managed
-launcher and reserves Standard Display while the preview is enabled.
+SheepStation exposes **Hosted OpenGL Preview** for an installed Standard
+Display Mac. It is per Mac and defaults to Off. The app identifies the
+startup partition through ROM discovery and reads its blessed HFS+ System
+Folder without mounting the disk. Enabling requires both SheepRazor 0.2.2
+forks in Extensions and a separate PowerPC library in `OpenGL Spike Backup`.
+Disabling a configured preview requires the restored Apple-library layout.
+The same fork preflight runs again at hosted launch.
 
-The guest's Finder Restart uses the existing bridge lifecycle. SheepStation
-refuses saved-session creation, suspend and restore with the preview enabled
-because GPU contexts are process-local. To return to Apple OpenGL, run
-`OpenGLSpikeRestore_APPL` in the guest, shut down and turn the setting off.
-The guest helper still performs the file exchange. A packaged managed installer
-would need to stage the helper, consume a completion receipt and recover an
-interrupted exchange before updating the profile.
+Build the development setup disc from the MacBinary in the
+[SheepRazor 0.2.2 release](https://github.com/ibraud/SheepRazor/releases/tag/v0.2.2).
+Use a private Mac OS 9.2.2 disk and set its display to Standard and 32-bit color.
+
+```sh
+make -C SheepShaver hosted-opengl-setup-disc \
+  SHEEPRAZOR_OPENGL_MACBINARY='/path/to/SheepRazor OpenGL.bin'
+```
+
+The build produces `SheepShaver/build/hosted-opengl-setup/Hosted OpenGL Setup.iso`.
+Insert the disc into the running Mac through SheepStation's optical drive
+menu and open the Hosted OpenGL folder. Run **Install Hosted OpenGL**, wait for
+its result, shut down the Mac, and switch **Hosted OpenGL Preview** to On.
+To return to Apple OpenGL, insert the same disc, run **Restore Apple OpenGL**,
+shut down, and switch the preview Off. The helpers save their logs in the
+guest's System Folder. The app checks the forks on disk when saving the setting.
+
+The helper writes and verifies both hosted forks under a private staging
+name, renames the file, and flushes before exchanging it with the original
+library. An interrupted staging attempt can be run again. A verified
+exchange pair can be resumed or reversed. Repeating an already completed
+operation flushes and reports the existing result. Unexpected or mixed
+forks stop the exchange. This keeps the original library in the backup
+while Hosted OpenGL is active.
+
+Finder Restart uses the existing bridge lifecycle. SheepStation refuses
+saved-session creation, suspend and restore with the preview enabled
+because the GPU contexts are process-local. Bundling and offering the
+setup disc directly in the app remain separate release work.
 
 On the earlier Rage 128 Pro app checkpoint `359e1763`, the `product-smoke`
 gate passed all three stages, including the packaged WebView tour. The managed-launch fixture test accepted the prepared

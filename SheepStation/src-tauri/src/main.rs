@@ -5542,6 +5542,16 @@ fn apply_hosted_opengl_env(
     if vars.contains_key("NS_RESTORE_SNAPSHOT") {
         return Err("Turn off Hosted OpenGL before restoring a saved session.".into());
     }
+    verify_hosted_opengl_setting(profile, binding, true)?;
+    vars.insert(HOSTED_OPENGL_ENV.into(), "1".into());
+    Ok(())
+}
+
+fn verify_hosted_opengl_setting(
+    profile: &VmProfile,
+    binding: Option<&vm::MediaRom>,
+    enabled: bool,
+) -> Result<(), String> {
     let rom = binding.filter(|rom| rom.family == "v02.28")
         .ok_or("Hosted OpenGL requires the universal Mac OS 9.2.2 ROM (v02.28).")?;
     let disk = media_rom_source(profile)?;
@@ -5557,10 +5567,18 @@ fn apply_hosted_opengl_env(
     if rom.partition_index != Some(partition) || source.is_none() || source != std::fs::canonicalize(disk).ok() {
         return Err("Use the ROM discovered on this Mac's startup partition for Hosted OpenGL.".into());
     }
-    guest_tools::verify_hosted_opengl_library(Path::new(disk), partition)
+    let library = guest_tools::open_gl_startup_library(Path::new(disk), partition)
         .map_err(|detail| format!("Hosted OpenGL could not verify the startup disk. {detail}"))?;
-    vars.insert(HOSTED_OPENGL_ENV.into(), "1".into());
-    Ok(())
+    match (enabled, library) {
+        (true, guest_tools::OpenGlStartupLibrary::Hosted)
+        | (false, guest_tools::OpenGlStartupLibrary::Apple) => Ok(()),
+        (true, _) => Err(
+            "The active OpenGLLibrary does not match the SheepRazor 0.2.2 release. Run Install Hosted OpenGL in this Mac and shut it down, or switch the preview off to use Apple OpenGL.".into()
+        ),
+        (false, _) => Err(
+            "Restore Apple OpenGL in this Mac, then shut it down before switching the preview off.".into()
+        ),
+    }
 }
 
 // Persist adapter and Remember under the same stopped/storage admission as launch.
@@ -5686,9 +5704,15 @@ fn update_vm_setting_for_state(
             return Err("Shut down this Mac before changing Hosted OpenGL.".into());
         }
         let _storage = vm::lock_storage(id)?;
-        if enabled {
-            require_hosted_opengl_profile(&vm::get_profile(id)?)?;
+        let profile = vm::get_profile(id)?;
+        if profile.hosted_opengl == enabled {
+            return Ok(());
         }
+        require_hosted_opengl_profile(&profile)?;
+        let other_running_ids = running.keys().cloned().collect::<Vec<_>>();
+        check_disk_not_in_use_by_ids(id, &profile, &other_running_ids)?;
+        let binding = resolve_profile_rom(&profile, None)?;
+        verify_hosted_opengl_setting(&profile, Some(&binding), enabled)?;
         return vm::update_metadata(id, |vm| vm.hosted_opengl = enabled);
     }
     if key == "graphics_choice_remembered" {
@@ -14078,6 +14102,9 @@ mod main_tests {
         }));
         let prepared = &profile.disk_paths[0];
         let binding = super::resolve_media_rom_partition(prepared, Some(partition)).unwrap();
+        assert!(super::verify_hosted_opengl_setting(&profile, Some(&binding), true).is_ok());
+        assert!(super::verify_hosted_opengl_setting(&profile, Some(&binding), false)
+            .unwrap_err().contains("Restore Apple OpenGL"));
         let mut env = std::collections::HashMap::new();
         super::apply_newworld_graphics_env(profile.ati_graphics, profile.r100_graphics, &mut env).unwrap();
         super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env).unwrap();
@@ -14096,6 +14123,7 @@ mod main_tests {
         env.remove("NS_RESTORE_SNAPSHOT");
         let stock_binding = super::resolve_media_rom_partition(&stock, Some(partition)).unwrap();
         profile.disk_paths[0] = stock;
+        assert!(super::verify_hosted_opengl_setting(&profile, Some(&stock_binding), false).is_ok());
         assert!(super::apply_hosted_opengl_env(&profile, Some(&stock_binding), &mut env)
             .unwrap_err().contains("does not match the SheepRazor 0.2.2 release"));
 
