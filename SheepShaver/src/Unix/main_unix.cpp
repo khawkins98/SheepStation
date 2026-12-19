@@ -20206,6 +20206,8 @@ static bool snapshot_start_post_restore_runtime(void)
 	    (ns_ati_rage128_probe.gen_int_cntl & ATI_RAGE128_CRTC_VBLANK_INT))
 		VideoRestoreAtiScanout();
 #endif
+	// Defer unit-table reads to the CPU's first eligible idle after restore.
+	ns_disk_classic_snapshot_restored();
 	// The ADB device state survives a snapshot, but the HLE enumeration
 	// latch is process-local. Without it the first key goes to the legacy
 	// interrupt route instead of the guest's already configured autopoll.

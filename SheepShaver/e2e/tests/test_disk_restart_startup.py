@@ -91,6 +91,7 @@ static uint16 ReadMacInt16(uint32){assert(false);return 0;}
 static uint32 ReadMacInt32(uint32){assert(false);return 0;}
 static void WriteMacInt8(uint32,uint32){assert(false);}
 static void WriteMacInt16(uint32,uint32){assert(false);}
+static void Mac2Host_memcpy(void*,uint32,unsigned){assert(false);}
 static void Host2Mac_memcpy(uint32,const void*,unsigned){assert(false);}
 static uint32 ns_m18_read_68k_lowmem32(uint32 p){return ReadMacInt32(p);}
 static bool ns_m18_queue_pointer_valid(uint32,unsigned){assert(false);return false;}
@@ -106,7 +107,7 @@ enum {EMULATOR_ID_2=25185};
         "bool DiskAttachHostVolume(", "bool DiskDriverIsOpen(",
         "void DiskResetGuestDriverState(", "static void disk_fill_volume_state(",
         "bool DiskVolumeStateForPath(", "int16 DiskOpen(",
-        "int DiskInstallPendingDrives(", "bool DiskSetHostWriteWindow(",
+        "bool DiskRestoreEmptyDriver(", "int DiskInstallPendingDrives(", "bool DiskSetHostWriteWindow(",
         "static void ns_disk_read_vcb_name(", "static bool disk_find_shared_volume(",
         "bool DiskBackendsAwaitFreshRegistration(", "bool DiskRegisteredVolumesMatchRefNum(",
         "bool DiskFindMountedVolumeForPath(",
@@ -114,6 +115,7 @@ enum {EMULATOR_ID_2=25185};
         parts.append(extract(disk, signature) + "\n")
     parts.append(extract(rom, "enum DiskClassicNwInstallState") + ";\n")
     parts.append(r'''
+static bool g_disk_classic_restore_pending=false;
 static int g_disk_classic_nw_state=DISK_CLASSIC_NW_UNREAD;
 static time_t g_disk_classic_nw_installed_at=0,g_disk_classic_nw_ready_at=0;
 static bool MachineProfileIsNewWorld(){return true;}
@@ -138,6 +140,8 @@ static uint32 InstallDiskClassicNW(){++installs;assert(!DiskDriverIsOpen());Disk
                       "static int16 ns_disk_classic_pick_refnum(void)\n{",
                       "static int16 ns_shared_owner_preflight(",
                       "static void ns_shared_owner_fall_back(",
+                      "static bool ns_disk_classic_allocate_icon(",
+                      "static DiskClassicNwInstallState ns_disk_classic_resume_empty(",
                       "static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)\n{"):
         parts.append(extract(rom, signature))
     parts.append(extract(rom, "static int ns_disk_classic_env_int(") + "\n")
