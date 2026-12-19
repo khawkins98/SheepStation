@@ -374,9 +374,7 @@ screenshots, VNC and QuickDraw compositing.
 The managed NewWorld launcher forwards the default-off setting from the Mac's
 manifest as an explicit launch argument. The general Diagnostics filter omits
 the bridge flag. The launch guard requires the tested NewWorld 9.2.2 ROM,
-Standard Display and an installed guest library. The remaining app work
-centres on installing and restoring the library through the app and recording
-recovery after an interrupted exchange.
+Standard Display and a verified active library with the Apple backup.
 [Managed launch builder](../../SheepStation/src-tauri/src/main.rs)
 [Diagnostics allowlist](../../SheepStation/src/shared/debug-env.ts)
 
@@ -400,8 +398,8 @@ make -C SheepShaver hosted-opengl-setup-disc \
 ```
 
 The build produces `SheepShaver/build/hosted-opengl-setup/Hosted OpenGL Setup.iso`.
-Insert the disc into the running Mac through SheepStation's optical drive
-menu and open the Hosted OpenGL folder. Run **Install Hosted OpenGL**, wait for
+Once Finder has finished loading, insert the disc through SheepStation's
+optical drive menu and open the Hosted OpenGL folder. Run **Install Hosted OpenGL**, wait for
 its result, shut down the Mac, and switch **Hosted OpenGL Preview** to On.
 To return to Apple OpenGL, insert the same disc, run **Restore Apple OpenGL**,
 shut down, and switch the preview Off. The helpers save their logs in the
@@ -414,6 +412,32 @@ exchange pair can be resumed or reversed. Repeating an already completed
 operation flushes and reports the existing result. Unexpected or mixed
 forks stop the exchange. This keeps the original library in the backup
 while Hosted OpenGL is active.
+
+A stage-only probe on a private Quake clone recorded `exchange-forks=staged`
+and `stage=0` before clean shutdown. Read-only HFS+ inspection confirmed both
+active Apple forks against the source disk and both staged SheepRazor forks
+against the release. The managed launcher accepted this disk for the Apple
+setting and refused to enable the preview until the exchange completed.
+The live optical insert mounted the authored disc on that staged Mac. Its
+install helper reported `exchange-forks=0` and `install=0`, then the guest
+shut down cleanly. The hosted forks became active and both Apple forks
+matched the original in the backup.
+
+With the installed library on Standard Display and ATI hardware disabled,
+two probe launches around Finder Restart recorded `triangle=pass` and
+CFM teardown. The restart retained the emulator PID. The guest then shut
+down cleanly. This was the v02.28, guest-VM-on arm.
+
+On a separate clone of that installed disk, the same disc's restore helper
+reported `exchange-forks=0` and `restore=0` before clean shutdown. Both active
+Apple forks matched the source and both hosted forks remained in the backup.
+The managed launcher accepted the installed and restored images for the
+corresponding settings and rejected both mismatches. A cold boot of the
+restored disk on Standard Display found the Apple software renderer and a
+zero hosted entry word, recorded `stock=pass`, and shut down cleanly.
+The first restore attempt inserted immediately after the Finder-ready marker
+and stalled before opening the helper. The successful run let Finder settle before inserting.
+The original Quake disk and archive both passed their recorded SHA-256 checks.
 
 Finder Restart uses the existing bridge lifecycle. SheepStation refuses
 saved-session creation, suspend and restore with the preview enabled
