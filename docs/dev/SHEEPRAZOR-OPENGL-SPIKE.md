@@ -486,6 +486,8 @@ created an 800×600 window and submitted successful hosted swaps. The console
 crop showed part of the title logo on a black field. Usable menus, gameplay
 and correct rendering remain unverified. At the original 640×480 desktop,
 the Apple OpenGL control also returned to Finder before a visible frame.
+The 800×600 hosted run continued swapping but produced no clean guest
+shutdown receipt. The harness closed its private session.
 Quake passed `demo001` again after the fix with all 1,346 frames, zero
 rejected swaps and clean guest shutdown on the ATI-disabled VM-on clone.
 
