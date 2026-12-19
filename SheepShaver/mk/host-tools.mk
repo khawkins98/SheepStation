@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-tools-disc guest-tools-launcher guest-testbench \
+.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -83,6 +83,23 @@ guest-tools-disc:
 	python3 tools/make-guest-tools-disc.py --out "$(GUEST_TOOLS_IMG)" \
 	    $(if $(wildcard $(GUEST_TOOLS_LAUNCHER_DIR)/*.bin),--artifact-dir "$(GUEST_TOOLS_LAUNCHER_DIR)",--without-launcher) \
 	    $(GUEST_TOOLS_ARGS)
+
+HOSTED_OPENGL_SETUP_DIR ?= build/hosted-opengl-setup
+hosted-opengl-setup-disc:
+	@test -f "$(SHEEPRAZOR_OPENGL_MACBINARY)" || (echo "Set SHEEPRAZOR_OPENGL_MACBINARY to the v0.2.2 release's SheepRazor OpenGL.bin" >&2; exit 1)
+	mkdir -p "$(HOSTED_OPENGL_SETUP_DIR)"
+	docker run --rm --platform linux/amd64 \
+	    -v "$(CURDIR)/tools/guest-testbench:/src:ro" \
+	    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
+	    -v "$$(realpath "$(SHEEPRAZOR_OPENGL_MACBINARY)"):/release/OpenGL.bin:ro" \
+	    -v "$$(realpath "$(HOSTED_OPENGL_SETUP_DIR)"):/out" $(RETRO68_IMAGE) sh -lc \
+	    'cmake -S /src -B /out -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+	      -DSHEEPRAZOR_OPENGL_MACBINARY=/release/OpenGL.bin && \
+	      cmake --build /out --target OpenGLSetupInstall_APPL OpenGLSetupRestore_APPL'
+	python3 tools/make-guest-tools-disc.py --without-launcher --without-ca --manifest tools/guest-tools/hosted-opengl-setup.json \
+	    --out "$(HOSTED_OPENGL_SETUP_DIR)/Hosted OpenGL Setup.iso" \
+	    --artifact "install-hosted-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \
+	    --artifact "restore-apple-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupRestore.bin"
 
 vde-reconnect-policy-test:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
