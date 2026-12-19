@@ -648,10 +648,35 @@ The subsequent direct update showed the expected red texture. It then
 passed the existing window, cover and buffer-rectangle checks and shut
 down cleanly with guest VM on and ATI disabled.
 
+The shared hosted Quake III replay passed all 1,346 frames with guest VM on,
+zero rejected swaps, and clean shutdown on the GLU table build.
+
 CINEBENCH reached all three transform handlers through the table. The
 captured render area still lacked visible scene geometry. The startup
 trace also showed a refused `GL_MAX_LIGHTS` query during scene setup.
 [SheepRazor v0.2.2 host dispatch](https://github.com/ibraud/SheepRazor/blob/v0.2.2/SheepRazor/src/opengl/opengl.cpp)
+
+### CINEBENCH light capability control
+
+The guest returned eight lights for `GL_MAX_LIGHTS`, matching the host
+lighting state. The startup trace records the first request for each
+integer property so repeated queries do not flood the normal log. The
+VM-on guest witness verified the value, the GLU matrices, the textured
+triangle and the clipped AGL buffer. The GLU matrix and drawable checks
+also passed with guest VM declined, and both guests powered down.
+
+CINEBENCH successfully retrieved the light count. The following trace
+exposed a scalar `glLightf` request and still showed gray in the sampled
+GPU readbacks and the cropped render area. This adds evidence that the
+missing light-count query alone did not account for the blank scene.
+The remaining scene investigation needs to follow the first model
+triangle through submission, projection and rasterization.
+The final hosted Quake III replay on Standard Display passed all 1,346 frames
+with six scene-content tiles, zero rejected swaps, and clean shutdown. The
+CINEBENCH control reached its score screen and also shut down cleanly.
+
+Private captures and journals are in the Quake workload's
+`gl-spike.q4PrHt/no-ati.G46MYh/strict` directory.
 
 ## Estimate
 

@@ -43,6 +43,8 @@ struct Shared;
 Shared *SharedNew();
 void SharedDelete(Shared *s);
 
+constexpr int kLightCount = 8;
+
 struct Context;
 Context *ContextNew(Shared *s, const Format &f);
 void ContextDelete(Context *c);

@@ -31,6 +31,7 @@ static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice
                               AGLPixelFormat format, AGLContext context)
 {
     typedef void (*Version)(GLint *, GLint *);
+    typedef void (*GetInteger)(GLenum, GLint *);
     typedef AGLRendererInfo (*QueryRenderer)(const AGLDevice *, GLint);
     typedef GLboolean (*DescribeRenderer)(AGLRendererInfo, GLenum, GLint *);
     typedef void (*DestroyRenderer)(AGLRendererInfo);
@@ -43,16 +44,18 @@ static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice
     SetInteger set = NULL;
     DescribeFormat describe_format = NULL;
     FnGlGetString get_string = NULL;
+    GetInteger get_integer = NULL;
 #define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
     if (!GL_PROBE_BIND(aglGetVersion, version) || !GL_PROBE_BIND(aglQueryRendererInfo, query) ||
         !GL_PROBE_BIND(aglDescribeRenderer, describe) || !GL_PROBE_BIND(aglDestroyRendererInfo, destroy) ||
         !GL_PROBE_BIND(aglDescribePixelFormat, describe_format) || !GL_PROBE_BIND(aglSetInteger, set) ||
-        !GL_PROBE_BIND(glGetString, get_string)) {
+        !GL_PROBE_BIND(glGetString, get_string) || !GL_PROBE_BIND(glGetIntegerv, get_integer)) {
         tb_log_line(journal, "triangle-metadata=bind-fail");
         return false;
     }
 #undef GL_PROBE_BIND
-    GLint major = 0, minor = 0, accelerated = 0, memory = 0, depth = -1, stencil = -1;
+    GLint major = 0, minor = 0, accelerated = 0, memory = 0, depth = -1, stencil = -1, lights = -1;
+    get_integer(0x0d31, &lights); // GL_MAX_LIGHTS
     const GLint interval = 0;
     AGLRendererInfo renderer = query(&device, 1);
     version(&major, &minor);
@@ -70,9 +73,9 @@ static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice
                                driver && *driver && gl_version && strcmp((const char *)gl_version, "1.1") == 0 &&
                                extensions && !*extensions;
     reported = reported && major == 1 && minor == 1 && accelerated == 1 && memory == 32 * 1024 * 1024 &&
-               depth == 16 && stencil == 0 && strings_ok;
-    tb_log_line(journal, "triangle-metadata=%s agl=%d.%d gpu=%d memory=%ld depth=%d stencil=%d strings=%d",
-                reported ? "pass" : "fail", major, minor, accelerated, (long)memory, depth, stencil, strings_ok);
+               depth == 16 && stencil == 0 && strings_ok && lights == 8;
+    tb_log_line(journal, "triangle-metadata=%s agl=%d.%d gpu=%d memory=%ld depth=%d stencil=%d strings=%d lights=%d",
+                reported ? "pass" : "fail", major, minor, accelerated, (long)memory, depth, stencil, strings_ok, lights);
     return reported;
 }
 

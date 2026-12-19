@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace {
@@ -34,6 +35,7 @@ constexpr unsigned kStartupTraceLimit = 128;
 unsigned startup_trace_count = 0;
 std::bitset<gl::F_COUNT> unhandled_trace;
 unsigned unhandled_trace_count = 0;
+std::set<uint32_t> traced_integer_queries;
 
 const char *selector_name(uint32_t selector)
 {
@@ -58,6 +60,7 @@ enum {
 
 uint32_t guest_strings[4] = {};
 constexpr uint32_t kColorBuffer = 0x4000;
+constexpr uint32_t kMaxLights = 0x0d31;
 constexpr uint32_t kMaxTextureSize = 0x0d33;
 
 bool trace_enabled()
@@ -258,8 +261,10 @@ bool write_query(const OpenGLSpikeCall &call, const Process &process)
 {
 	// The init-only ABI probe still uses the original sentinel. An active
 	// context advertises the 1024px texture limit enforced by the renderer.
-	return call.gpr[0] == kMaxTextureSize &&
-	       put_word(call, call.gpr[1], process.context ? 1024 : 2048);
+	if (call.gpr[0] == kMaxTextureSize)
+		return put_word(call, call.gpr[1], process.context ? 1024 : 2048);
+	return process.context && call.gpr[0] == kMaxLights &&
+	       put_word(call, call.gpr[1], gl::kLightCount);
 }
 
 bool set_target(const OpenGLSpikeCall &call, Process &process)
@@ -706,8 +711,13 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		return 0;
 	case gl::F_glGetIntegerv: {
 		const bool copied = write_query(call, process);
-		fprintf(stderr, "[OPENGL-SPIKE] selector=%u msr=%08x query-write=%u\n",
-		        call.selector, call.msr, unsigned(copied));
+		if (!process.context || trace_enabled())
+			fprintf(stderr, "[OPENGL-SPIKE] selector=%u msr=%08x query-write=%u\n",
+			        call.selector, call.msr, unsigned(copied));
+		if (startup_trace_enabled() && traced_integer_queries.size() < kStartupTraceLimit &&
+		    traced_integer_queries.insert(call.gpr[0]).second)
+			fprintf(stderr, "[OPENGL-STARTUP] integer-query pname=%04x copied=%u\n",
+			        call.gpr[0], unsigned(copied));
 		return copied ? 0 : UINT32_MAX;
 	}
 	case gl::F_glGetString:
@@ -910,6 +920,7 @@ void OpenGLSpikeReset()
 	startup_trace_count = 0;
 	unhandled_trace.reset();
 	unhandled_trace_count = 0;
+	traced_integer_queries.clear();
 }
 
 void OpenGLSpikeInitialize()

@@ -296,7 +296,6 @@ struct ArrayPtr {
 	uint32 step() const { return stride ? stride : size * type_size(type); }
 };
 
-constexpr int LIGHT_COUNT = 8;
 using Color = std::array<float, 4>;
 using Vec3 = std::array<float, 3>;
 
@@ -317,7 +316,7 @@ struct Material {
 };
 
 struct Lighting {
-	std::array<Light, LIGHT_COUNT> lights;
+	std::array<Light, kLightCount> lights;
 	Material materials[2];
 	Color ambient = {0.2f, 0.2f, 0.2f, 1};
 	uint32 color_face = GL_FRONT_AND_BACK, color_mode = GL_AMBIENT_AND_DIFFUSE;
@@ -1552,7 +1551,7 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	is_color = false;
 	switch (pname) {
 	case GL_MAX_TEXTURE_SIZE: v[0] = MAX_TEXTURE_SIZE; return 1;
-	case GL_MAX_LIGHTS: v[0] = LIGHT_COUNT; return 1;
+	case GL_MAX_LIGHTS: v[0] = kLightCount; return 1;
 	case GL_MAX_CLIP_PLANES: v[0] = 6; return 1;
 	case GL_MAX_EVAL_ORDER: v[0] = 8; return 1;
 	case GL_MAX_LIST_NESTING: v[0] = 64; return 1;
@@ -1708,7 +1707,7 @@ void set_enabled(Context *c, uint32 cap, bool on)
 	case GL_POLYGON_OFFSET_LINE: a.offset_line = on; break;
 	case GL_POLYGON_OFFSET_POINT: a.offset_point = on; break;
 	default:
-		if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + LIGHT_COUNT)
+		if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + kLightCount)
 			a.lighting.lights[cap - GL_LIGHT0].enabled = on;
 		if (!on)
 			break;
@@ -2621,7 +2620,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 	// The observed lighting path uses the default attenuation and no spotlight.
 	case F_glLightfv: {
 		const uint32 light = a[0].u, name = a[1].u;
-		if (light < GL_LIGHT0 || light >= GL_LIGHT0 + LIGHT_COUNT ||
+		if (light < GL_LIGHT0 || light >= GL_LIGHT0 + kLightCount ||
 		    (name != GL_AMBIENT && name != GL_DIFFUSE && name != GL_SPECULAR && name != GL_POSITION)) {
 			set_error(c, GL_INVALID_ENUM);
 			return 0;
