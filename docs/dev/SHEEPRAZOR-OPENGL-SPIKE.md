@@ -184,6 +184,23 @@ are startup and menu aggregates before the replay. They establish the cost
 of those swaps. Timedemo needs its own swap measurements before choosing a
 performance optimization.
 
+### VM-off replay
+
+An exclusive VM-off run on the branch-prepared fixture reported **1,346 frames in
+16.2 seconds (83.1 fps)**. The hybrid policy declined the disk's saved VM request
+and the guest confirmed VM was off. The raster crop showed rendered arena geometry
+and textured characters in ten of twelve tiles. The benchmark needed one manual
+console toggle after playback to expose the score. The harness then read it,
+recorded zero rejected swaps and clean guest shutdown, and returned PASS.
+The 64,133-swap totals include the menu and the time waiting for the console, so
+they are process totals rather than timedemo-only measurements.
+
+The private score is `gl-spike.q4PrHt/vm-off-score-assisted.png` under the Quake
+workload directory. Its SHA-256 is
+`eb74f33576339a6f4f003edf49a5c59a835fcf2e813d10543485fb41d704aa42`.
+The corresponding VM-on test using the same prepared fixture is needed for a
+matched comparison.
+
 ### Running the hosted Quake lane
 
 ```sh
