@@ -124,6 +124,9 @@ extern bool DiskFindExtfsVolume(int16 refnum, int16 *drive_out, char *name, unsi
  * driver open and a runtime attach can be completed. */
 extern bool DiskDriverIsOpen(void);
 
+/* Reconnect an already verified open guest driver without replaying DiskOpen. */
+extern bool DiskRestoreEmptyDriver(int16 refnum);
+
 /* #3360: Clear guest-side .Disk driver open/accRun latches on same-PID Restart
  * (when guest RAM and the Unit Table are wiped) without touching host-side
  * attached volume descriptors. When clear_relocated_icon is true (NewWorld,
