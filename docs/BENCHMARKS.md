@@ -872,7 +872,7 @@ Counterbalanced AC-power A/B packets on Apple M5 (`ns-host-lease exclusive --mea
 
 ### Ptolemy beta 6 and 1.0 side by side
 
-**December 18, 2026 · Apple M5 on AC power.** Ptolemy 1.0 reached Finder 2.22 seconds
+**December 18–19, 2026 · Apple M5 on AC power.** Ptolemy 1.0 reached Finder 2.22 seconds
 sooner at the median. Speedometer’s largest gain was in 8-bit QuickDraw (+10.7%).
 Math and floating point went the other way. With two samples per release, small
 differences can reflect run-to-run variation.
@@ -902,6 +902,10 @@ were excluded. SheepStation and QEMU results elsewhere on this page come from ea
 | Fractal Carbon (MFlops) | 4968.9, 4628.2 | 4968.9, 4938.6 | 4,798.5 | 4,953.8 | +3.2% |
 | Photoshop Unsharp Mask | 2.510, 2.546 | 2.434, 2.663 | 2.53 s | 2.55 s | +0.8% |
 | iMovie H.263 export | 2.808, 2.612 | 2.954, 2.976 | 2.71 s | 2.97 s | +9.4% |
+| MacBench Processor | 18723, 18501 | 18538, 18545 | 18,612.0 | 18,541.5 | −0.4% |
+| MacBench Disk | 8057, 5452 | 6541, 5810 | 6,754.5 | 6,175.5 | −8.6% |
+| MacBench Graphics | 7091, 26439 | 25447, 22155 | 16,765.0 | 23,801.0 | +42.0% |
+| MacBench CD-ROM | 13848, 32937 | 31218, 32308 | 23,392.5 | 31,763.0 | +35.8% |
 
 Change is 1.0 relative to beta 6, calculated before rounding. Lower times and higher
 scores are better. The first three rows use medians of the same three alternating
@@ -935,6 +939,14 @@ using CD-ROM Movie, Medium. Timing runs from Save until the main window
 returns. All four 396,520-byte movies matched the reference H.263 stream
 and decoded video and audio hashes. Both tests used separate prepared disks.
 Frame polling limits precision, especially on these short tasks.
+
+MacBench 5.0 ran on December 19 at 800×600 with its own CD and a fresh clone
+of the installed system for each run. Scores are relative to a Power Macintosh
+G3/300 at 1,000. We read all four scores from each completed main test panel.
+The first beta run was overnight and the remaining three were in the morning.
+Processor scores differed by less than 1% on average. For Disk, Graphics and
+CD-ROM, both 1.0 results fell within the wide range of the two beta runs.
+Those means alone cannot establish a release gain or regression.
 
 ### Earlier Ptolemy sessions under different loads
 

@@ -112,13 +112,13 @@
 <section class="section compare-section" id="benchmarks">
 <p class="kicker">Full benchmark suite</p>
 <h2>SheepStation vs. QEMU, UTM, Ptolemy &amp; real PowerPC Macs.</h2>
-<p>We tested Mac OS 9.2.2 on an Apple M5 in several sessions. The December 18 runs compare two Ptolemy releases. Earlier runs compare SheepStation (256 MB RAM, G4 900 MHz, virtual memory on) with QEMU 11.0.2 (<code>mac99</code>, the engine used by UTM). For real PowerPC Macs we use <a href="#fine-print">published scores and timings ↓</a>.</p>
+<p>We tested Mac OS 9.2.2 on an Apple M5 in several sessions. The December 18–19 runs compare two Ptolemy releases. Earlier runs compare SheepStation (256 MB RAM, G4 900 MHz, virtual memory on) with QEMU 11.0.2 (<code>mac99</code>, the engine used by UTM). For real PowerPC Macs we use <a href="#fine-print">published scores and timings ↓</a>.</p>
 <div class="bench-panel" id="ptolemy-results">
 <h3 class="bench-group-title">Ptolemy beta 6 vs. 1.0 on Mac OS 9.2.2</h3>
 <p>In six alternating boots, Ptolemy 1.0 reached Finder <strong>2.22 seconds sooner</strong> at the median. In Speedometer, 8-bit QuickDraw gained 10.7% while floating point fell 5.1%.</p>
 <div class="compare-scroll" role="region" aria-label="Ptolemy benchmark results" tabindex="0">
 <table class="compare-table bench-pairs">
-<caption>December 18, 2026 · Apple M5 · G4 7455 · 512 MiB. Lower times and higher scores are better. Change is relative to beta 6, before rounding.</caption>
+<caption>December 18–19, 2026 · Apple M5 · G4 7455 · 512 MiB. Lower times and higher scores are better. Change is relative to beta 6, before rounding.</caption>
 <thead><tr><th scope="col">Test</th><th scope="col">Beta 6</th><th scope="col">1.0</th><th scope="col">Change</th></tr></thead>
 <tbody>
 <tr><th scope="row">Finder</th><td>28.31 s</td><td>26.09 s</td><td>−7.9%</td></tr>
@@ -137,9 +137,14 @@
 <tr><th scope="row">Fractal Carbon (MFlops)</th><td>4,798.5</td><td>4,953.8</td><td>+3.2%</td></tr>
 <tr><th scope="row">Photoshop Unsharp Mask</th><td>2.53 s</td><td>2.55 s</td><td>+0.8%</td></tr>
 <tr><th scope="row">iMovie H.263 export</th><td>2.71 s</td><td>2.97 s</td><td>+9.4%</td></tr>
+<tr><th scope="row">MacBench Processor</th><td>18,612.0</td><td>18,541.5</td><td>−0.4%</td></tr>
+<tr><th scope="row">MacBench Disk</th><td>6,754.5</td><td>6,175.5</td><td>−8.6%</td></tr>
+<tr><th scope="row">MacBench Graphics</th><td>16,765.0</td><td>23,801.0</td><td>+42.0%</td></tr>
+<tr><th scope="row">MacBench CD-ROM</th><td>23,392.5</td><td>31,763.0</td><td>+35.8%</td></tr>
 </tbody>
 </table>
 </div>
+<p class="bench-note">MacBench 5.0 uses a Power Macintosh G3/300 as its 1,000-point baseline. Beta 6 scored 7,091 and 26,439 in Graphics. Both 1.0 scores (25,447 and 22,155) fall inside that range. Disk and CD-ROM also varied too much to draw a firm conclusion.</p>
 <p class="bench-note">Boot times are medians of three runs per release. Speedometer 4.02 scores are means from two full runs each (Quadra 605 = 1). CINEBENCH 2003 scores are CB-CPU means from two single-CPU renders per version. The one-point difference is smaller than the spread between runs. The other application results also average two runs per release. Frame polling can obscure small timing differences. The other emulators were tested separately. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#ptolemy-beta-6-and-10-side-by-side">Individual runs and test conditions ↗</a></p>
 </div>
 <div class="bench-panel" aria-labelledby="bench-timed-heading">
