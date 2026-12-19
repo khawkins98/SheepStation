@@ -678,6 +678,73 @@ CINEBENCH control reached its score screen and also shut down cleanly.
 Private captures and journals are in the Quake workload's
 `gl-spike.q4PrHt/no-ati.G46MYh/strict` directory.
 
+### Shared renderer regression and projection round-trip
+
+The CINEBENCH trace showed the app reading `GL_PROJECTION_MATRIX` and
+passing the same output buffer to `glLoadMatrixf` three times. The bridge
+previously accepted only the modelview query. At the fourth swap, the app
+issued 902 polygon draws, and the renderer emitted zero triangles from
+them. The GPU readback was uniform gray. Exposing the projection and
+texture queries through the existing checked matrix write repaired the
+projection round-trip. At the corresponding swap, the same 902 polygon
+draws emitted 52,566 triangles, and the rendered crop showed a textured
+room with shaded moving models. CINEBENCH reached the score screen and
+shut down cleanly on Standard Display with guest VM on and ATI disabled.
+
+The opt-in startup trace now samples draw, rejection, clear and emitted
+triangle counts at the first four swaps and powers of two through swap
+1,024. It records depth and color state for the first emitted polygon.
+A rejected client array, an empty draw batch and a blank readback have
+distinct receipts. The trace is off by default.
+
+Use the same VM fixture and fresh emulator build for the shared guest
+probe and application regressions. The shared probe runs the embedded
+SheepRazor OpenGL library through matrix read, save and restore in all
+three matrix modes, then checks indexed and sequential lighting,
+cross-page inputs, textured pixels, the QuickDraw covering window and
+the AGL buffer rectangle. Both VM policies passed with six swaps, zero
+rejects, clean shutdown and a clean guest error receipt.
+
+```sh
+make -C SheepShaver e2e-host-opengl-pixel \
+  SYSTEM=/path/to/private-hosted-quake.dsk \
+  E2E_HOST_OPENGL_ARGS='--probe /path/to/OpenGLTexturedProbe.bin --guest-vm on'
+```
+
+Repeat with `--guest-vm off`. The lane copies the prepared system, builds
+its own TestOut exchange disk and prints an artifact directory containing
+the guest journal, boot log and passing JSON result. The Make entry point
+also passed on a new VM-on boot. Benchmarks use the
+same pixel witness and separate application evidence. Quake's exclusive
+benchmark lane supplies timing, while shared functional runs establish
+scene output, swaps and teardown.
+[Guest pixel lane](../../SheepShaver/e2e/run_host_opengl_pixel.py)
+
+### Title coverage on the shared renderer
+
+The projection build used the same prepared Mac OS 9.2.2 disk and Standard
+Display throughout. The ATI device was disabled and the guest ATI software
+was in Extensions (Disabled). The application runs used fresh clones.
+
+- **CINEBENCH 2003.** OpenGL Hardware Lighting showed models and changing camera
+  views with VM on and off. Both completed the benchmark and powered down
+  with 395 swaps and zero rejects. The first VM-off attempt exited before
+  Finder. The retry with identical settings booted and completed.
+- **Quake III Arena demo.** The hosted `demo001` runner passed all 1,346 frames
+  with VM on and off. Both checks saw scene content, zero rejected swaps and
+  clean guest shutdown.
+- **GLTron 0.70.** The shaded bikes and moving trails were visible with VM on
+  and off. The VM-on run needed VNC-assisted menu input and reached power-off
+  after the wait window. The VM-off run used held key presses to navigate the
+  menu and credits, returned to Finder, and powered down. The completed runs
+  recorded 15,597 and 7,087 swaps respectively, with zero rejects.
+
+CINEBENCH still requests scalar spotlight parameters and polygon and line
+stipple. The scene witness covers visible geometry and shading. Comparison
+against the original renderer and matched performance measurements are
+still open. Private captures and results for this pass use the `Projection`
+and `projection-` names under the existing Quake workload directory.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed
