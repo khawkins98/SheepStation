@@ -512,6 +512,22 @@ The guest exited GLTron through its menu and shut down cleanly. The hosted
 Quake regression passed all 1,346 frames with zero rejected swaps and clean
 shutdown on the ATI-disabled VM-on clone.
 
+### GLTron arena on Standard Display
+
+A fresh v02.28 run on the same 800×600 VM-on disk and Standard Display showed
+the textured floor and walls, bike geometry, shadows and the paused minimap.
+After unpausing it showed a different camera view and the race result. The
+game quit through its menu and the guest powered down with 23,192 hosted swaps
+and zero rejected swaps. The in-game foreground snapshots timed out, so the
+visual evidence is the viewport crops together with the swap and shutdown logs.
+
+The changes admit the observed projection calls, 3D immediate vertices,
+floating-point texture vectors, and indexed drawing. Index data and the
+modelview matrix query use checked guest-page translation. An indexed draw
+with an unreadable position is discarded as a unit to preserve topology.
+Models still appear as white silhouettes in the paused crop. Lighting and
+material calls remain unimplemented in this checkpoint.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed

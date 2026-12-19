@@ -385,8 +385,7 @@ struct Context {
 	std::vector<Vtx> clip_a, clip_b;
 	std::vector<WinV> win;
 	std::vector<Vtx> verts;
-	std::vector<uint32> indices;
-	std::vector<int> slots;
+	std::vector<uint8> index_bytes;
 	std::vector<uint32> pixels;
 };
 
@@ -880,10 +879,9 @@ bool read_array(const ArrayPtr &p, int i, float *out, bool normalize, uint32 msr
 // Element i of the enabled arrays; false if there is no vertex
 bool array_element(Context *c, int i, Vtx &v, bool update_current, uint32 msr)
 {
-	float col[4], tex[4];
+	float col[4] = {0, 0, 0, 1}, tex[4];
 	const float *colp = c->a.color, *texp = c->a.texcoord;
 	if (c->ca.color.on) {
-		col[3] = 1;
 		if (read_array(c->ca.color, i, col, true, msr))
 			colp = col;
 	}
@@ -1441,7 +1439,7 @@ int get_values(Context *c, uint32 pname, double *v, bool &is_color)
 	return 0;
 }
 
-void get(Context *c, int f, uint32 pname, uint32 dst)
+void get(Context *c, int f, uint32 pname, uint32 dst, uint32 msr)
 {
 	double v[16];
 	bool is_color;
@@ -1449,6 +1447,18 @@ void get(Context *c, int f, uint32 pname, uint32 dst)
 	if (n == 0) {
 		Note("unknown query 0x%x", pname);
 		set_error(c, GL_INVALID_ENUM);
+		return;
+	}
+	if (f == F_glGetFloatv) {
+		uint8 bytes[16 * 4];
+		for (int i = 0; i < n; ++i) {
+			const float value = float(v[i]);
+			uint32 bits;
+			memcpy(&bits, &value, sizeof(bits));
+			for (int byte = 0; byte < 4; ++byte)
+				bytes[4 * i + byte] = uint8(bits >> (24 - 8 * byte));
+		}
+		opengl_spike::WriteRam(msr, dst, bytes, n * 4);
 		return;
 	}
 	if (dst == 0 || !readable(dst, n * 8))
@@ -1459,12 +1469,7 @@ void get(Context *c, int f, uint32 pname, uint32 dst)
 			WriteMacInt32(dst + 4 * i, x);
 		} else if (f == F_glGetBooleanv)
 			WriteMacInt8(dst + i, v[i] != 0);
-		else if (f == F_glGetFloatv) {
-			float x = (float)v[i];
-			uint32 bits;
-			memcpy(&bits, &x, 4);
-			WriteMacInt32(dst + 4 * i, bits);
-		} else {
+		else {
 			uint64 bits;
 			memcpy(&bits, &v[i], 8);
 			WriteMacInt32(dst + 8 * i, (uint32)(bits >> 32));
@@ -1831,7 +1836,7 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		return e;
 	}
 	case F_glGetIntegerv: case F_glGetBooleanv: case F_glGetFloatv: case F_glGetDoublev:
-		get(c, f, a[0].u, a[1].u);
+		get(c, f, a[0].u, a[1].u, msr);
 		return 0;
 	case F_glGetPointerv: {
 		uint32 p = 0;
@@ -1922,41 +1927,22 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 			set_error(c, GL_INVALID_ENUM);
 			return 0;
 		}
-		if (count <= 0 || !readable(indices, count * size))
+		if (count <= 0)
 			return 0;
-		const uint8 *p = Mac2HostAddr(indices);
-		std::vector<uint32> &idx = c->indices;
-		idx.resize(count);
-		uint32 lo = 0xffffffff, hi = 0;
-		for (int i = 0; i < count; i++) {
-			const uint32 index = size == 1 ? p[i] : size == 2 ? be16(p + 2 * i) : be32(p + 4 * i);
-			idx[i] = index;
-			if (index < lo) lo = index;
-			if (index > hi) hi = index;
-		}
-		if (hi - lo >= 0x100000) {
-			Note("glDrawElements indices from %u to %u", lo, hi);
+		auto &bytes = c->index_bytes;
+		bytes.resize(count * size); // The dispatch adapter caps count before allocation.
+		if (!opengl_spike::ReadRam(msr, indices, bytes.data(), bytes.size()))
 			return 0;
-		}
-		// Each vertex once, however often it is used
-		std::vector<int> &slot = c->slots;
-		slot.assign(hi - lo + 1, -1);
+
 		c->verts.resize(count);
-		int n = 0;
-		for (int i = 0; i < count; i++) {
-			int &s = slot[idx[i] - lo];
-			if (s == -2)
-				continue;			// Not there
-			if (s >= 0) {
-				c->verts[n++] = c->verts[s];
-				continue;
-			}
-			if (array_element(c, (int)idx[i], c->verts[n], false, msr))
-				s = n++;
-			else
-				s = -2;
+		for (int i = 0; i < count; ++i) {
+			const uint8 *p = bytes.data() + i * size;
+			const uint32 index = size == 1 ? *p : size == 2 ? be16(p) : be32(p);
+			// Dropping a missing vertex would change the topology of the whole draw.
+			if (index > INT32_MAX || !array_element(c, int(index), c->verts[i], false, msr))
+				return 0;
 		}
-		draw_prims(c, mode, &c->verts[0], n);
+		draw_prims(c, mode, c->verts.data(), count);
 		return 0;
 	}
 	case F_glInterleavedArrays:

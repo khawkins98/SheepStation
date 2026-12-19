@@ -442,12 +442,33 @@ bool decode_arguments(const OpenGLSpikeCall &call, std::array<gl::Arg, 16> &argu
 	return true;
 }
 
+template <size_t Count>
+uint32_t float_vector_call(const OpenGLSpikeCall &call, Process &process, int scalar_selector)
+{
+	// Decode through the guest MMU before calling the donor's scalar entry point.
+	std::array<gl::Arg, Count> args{};
+	const uint32_t base = call.gpr[0];
+	if (uint64_t(base) + 4 * Count > (uint64_t(1) << 32))
+		return 0;
+	for (size_t i = 0; i < Count; ++i) {
+		uint32_t bits;
+		if (!opengl_spike::ReadWord(call.msr, base + i * 4, bits))
+			return 0;
+		float value;
+		memcpy(&value, &bits, sizeof(value));
+		if (!std::isfinite(value))
+			return 0;
+		args[i].d = value;
+	}
+	return gl::ContextCall(process.context, scalar_selector, args.data(), call.msr);
+}
+
 uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 {
 	if (!process.current || (!process.target.base && !process.window_port))
 		return 0;
 
-	// Expose the calls observed in Quake's fixed-function route. Every
+	// Expose calls observed in Quake and GLTron's fixed-function routes. Every
 	// pointer-taking case in this set uses translated, checked guest copies.
 	// Keep the other donor cases inaccessible while their memory ABI is unported.
 	switch (call.selector) {
@@ -464,6 +485,8 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		break;
 	case gl::F_glVertex2f:
 	case gl::F_glVertex2i:
+	case gl::F_glVertex3f:
+	case gl::F_glVertex3d:
 	case gl::F_glArrayElement:
 		if (!process.drawing || process.vertex_count >= kMaxVertices)
 			return 0;
@@ -478,27 +501,24 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		if (process.drawing)
 			return 0;
 		break;
-	case gl::F_glColor4fv: {
-		// Pass a scalar color to the donor so it cannot dereference a guest pointer.
-		std::array<gl::Arg, 4> color{};
-		const uint32_t base = call.gpr[0];
-		if (uint64_t(base) + sizeof(uint32_t) * color.size() > (uint64_t(1) << 32))
+	case gl::F_glDrawElements:
+		if (process.drawing || call.gpr[0] > 9 || call.gpr[1] > kMaxVertices)
 			return 0;
-		for (unsigned i = 0; i < color.size(); ++i) {
-			uint32_t bits;
-			if (!opengl_spike::ReadWord(call.msr, base + i * 4, bits))
-				return 0;
-			float value;
-			memcpy(&value, &bits, sizeof(value));
-			if (!std::isfinite(value))
-				return 0;
-			color[i].d = value;
-		}
-		return gl::ContextCall(process.context, gl::F_glColor4f, color.data(), call.msr);
-	}
+		break;
+	case gl::F_glGetFloatv:
+		if (process.drawing || call.gpr[0] != 0x0ba6) // GL_MODELVIEW_MATRIX
+			return 0;
+		break;
+	case gl::F_glColor3fv:
+		return float_vector_call<3>(call, process, gl::F_glColor3f);
+	case gl::F_glColor4fv:
+		return float_vector_call<4>(call, process, gl::F_glColor4f);
+	case gl::F_glTexCoord2fv:
+		return float_vector_call<2>(call, process, gl::F_glTexCoord2f);
 	case gl::F_glAlphaFunc:
 	case gl::F_glBindTexture:
 	case gl::F_glBlendFunc:
+	case gl::F_glColor3d:
 	case gl::F_glColor3f:
 	case gl::F_glColor4f:
 	case gl::F_glColorPointer:
@@ -513,21 +533,27 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 	case gl::F_glEnable:
 	case gl::F_glEnableClientState:
 	case gl::F_glFinish:
+	case gl::F_glFrustum:
 	case gl::F_glGetError:
 	case gl::F_glGenTextures:
 	case gl::F_glLoadIdentity:
 	case gl::F_glLoadMatrixf:
 	case gl::F_glMatrixMode:
+	case gl::F_glMultMatrixf:
+	case gl::F_glNormalPointer:
 	case gl::F_glOrtho:
 	case gl::F_glPixelStorei:
+	case gl::F_glPointSize:
 	case gl::F_glPolygonMode:
 	case gl::F_glPolygonOffset:
 	case gl::F_glPopMatrix:
 	case gl::F_glPushMatrix:
+	case gl::F_glRotatef:
 	case gl::F_glScalef:
 	case gl::F_glScissor:
 	case gl::F_glShadeModel:
 	case gl::F_glTexCoord2f:
+	case gl::F_glTexCoord2i:
 	case gl::F_glTexCoordPointer:
 	case gl::F_glTexEnvf:
 	case gl::F_glTexEnvi:
