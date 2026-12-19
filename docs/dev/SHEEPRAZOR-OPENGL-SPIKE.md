@@ -23,6 +23,14 @@ settings. The VM-on CPU profile and JIT-exit census direct performance work
 toward guest CPU execution, including the origin of the subnormal FP results.
 [Paired benchmark and profiles](#matched-vm-on-and-vm-off-replays)
 
+The local `task-observer` gate passed all 14 stages against `7741d9a6`.
+The authoritative JIT comparison scored 100 with 1,487 passing vectors.
+The offline harness recorded 5,367 passes and 28 skips, and the macOS host
+integration suite recorded 34 passes. The portable and ROM compatibility-plan
+checks are deferred to CI under the repository gate policy. The private
+`overnight-task-observer.log` and `task-observer-invocation.json` retain the
+gate output and exact source receipt.
+
 ## Prototype
 
 The local spike adds an opt-in `NS_OPENGL_SPIKE=1` entry for the SheepRazor 0.2.2 library.
@@ -266,6 +274,14 @@ execution timing. The counts identify a floating-point difference to localize
 alongside the CPU profiles. They do not prove which guest routine produced it
 or how much of the VM-on slowdown it explains.
 
+The VM-on sound control verified `s_initsound=0` in Quake, restarted its sound
+configuration, and completed the same replay at 27.4 fps. The whole-session
+scalar FP slow-call count fell to 9.01 million, versus 16.64 million with sound
+enabled. The replay still ran in the same VM-on performance range. The sound
+control changed one game setting on a private clone and was outside the
+exclusive benchmark. It narrows the next investigation to the guest routines
+that still enter decoded execution and produce subnormal results.
+
 ### Running the hosted Quake lane
 
 ```sh
@@ -357,6 +373,21 @@ an explicit contract for guest library state and host GPU resources before offer
 setting in the app.
 [App graphics policy](../../SheepStation/src-tauri/src/main.rs)
 [Persisted formats](PERSISTENT-FORMATS.md)
+
+The launch seam is small. The Rust NewWorld command builder already forwards
+eligible per-Mac settings as explicit `--setenv` arguments. The WebKit
+Diagnostics filter omitted `NS_OPENGL_SPIKE` when tested with a control flag
+that it accepts. A product preview
+would add a typed, default-off profile setting and pass it through that existing
+managed launch seam. The first eligibility check can require the tested
+NewWorld 9.2.2, Rage 128 Pro scanout and a verified installed guest library.
+The installer and rollback tests validate the guest file exchange. The app
+still needs to own the manifest update and verify recovery after interrupted
+guest installation. A local launch-plumbing prototype is roughly one to two
+working days. The separate install, recovery, and compatibility work is the
+larger part of the product estimate.
+[Managed launch builder](../../SheepStation/src-tauri/src/main.rs)
+[Diagnostics allowlist](../../SheepStation/src/shared/debug-env.ts)
 
 ## Estimate
 
