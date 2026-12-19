@@ -7,14 +7,30 @@ the observed texture format and filtering rejects. The reference establishes a v
 graphics path. A performance comparison needs common guest settings and rendered output.
 See [benchmark configuration](../BENCHMARKS.md) and [PR #44's upstream audit](https://github.com/khawkins98/SheepStation/pull/44#issuecomment-7854698721).
 
+## December 19 overnight results
+
+The local `spike/sheeprazor-opengl` branch renders the Quake III demo and the
+windowed triangle through the same SheepRazor library on Mac OS 9.2.2. The
+window test verified clipping and an overlapping QuickDraw window with guest VM
+on and off. A VM-on Restart preserved the emulator PID and reran the window
+probe successfully. The fixture installer and Apple-library recovery both
+passed on cloned disks.
+
+The repeat benchmark passed twice per VM setting and measured median
+**26.5 fps with VM on** and **77.3 fps with VM off** on the same host, binary
+and prepared fixture. GPU readback averaged about 1.9 ms per swap in both
+settings. The VM-on CPU profile and JIT-exit census direct performance work
+toward guest CPU execution, including the origin of the subnormal FP results.
+[Paired benchmark and profiles](#matched-vm-on-and-vm-off-replays)
+
 ## Prototype
 
 The local spike adds an opt-in `NS_OPENGL_SPIKE=1` entry for the SheepRazor 0.2.2 library.
-It publishes the native PPC thunk at the release ABI's `0x28e0` low-memory word. The handler
-recognizes CFM init and termination and implements a single synthetic `GL_MAX_TEXTURE_SIZE`
-query. The query accepts one aligned guest word and uses the PPC translation and write
-permission check for that word. It returns 2,048 as a sentinel. The spike also exposes a
-bounded offscreen rendering path for the triangle probe.
+It publishes the native PPC thunk at the release ABI's `0x28e0` low-memory word.
+The first ABI probe checked CFM init, termination and an aligned translated
+`GL_MAX_TEXTURE_SIZE` write with 2,048 as the expected value. Later commits
+added the bounded offscreen and drawable rendering paths, and the renderer
+queries and fixed-function OpenGL calls exercised by the Quake demo.
 
 ### CFM and guest memory results
 
@@ -357,8 +373,9 @@ and the [lineage audit](../UPSTREAM-LINEAGE-SYNC.md).
 | Local Quake III preview | 1–2 weeks | Known-good textured scene, repeatable `demo001`, context teardown, and working GLU on the private fixture |
 | First-class opt-in | 4–6 weeks | Managed install, disable and recovery, cold boot and restart, explicit hibernate behavior, windowed/fullscreen correctness, and graphics regressions wired to diagnostics and tests |
 
-The largest uncertainty is correctness and cost of readback into VM-on guest windows,
-especially during resize, mode changes, and concurrent QuickDraw updates. Run the existing
+The graphics correctness risks still center on resize, display mode changes
+and concurrent QuickDraw updates. The current replay data place the larger
+VM-on performance investigation in guest CPU execution. Run the existing
 RAVE/OpenGL pixel witness on the ATI route and reuse its OpenGL cases on the new route
 with the route-specific assertions adjusted. Benchmark Quake windowed and fullscreen with
 matched networking, color depth, resolution, RAM and sound. Broader title coverage and a
