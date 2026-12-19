@@ -948,12 +948,21 @@ Processor scores differed by less than 1% on average. For Disk, Graphics and
 CD-ROM, both 1.0 results fell within the wide range of the two beta runs.
 Those means alone cannot establish a release gain or regression.
 
-A third beta 6 run on December 19 scored **27,767 in Graphics**, 5.0% above
-26,439. The same main suite reported Processor 18,698, Disk 7,844 and CD-ROM
-28,799. Five-minute host load ranged from 1.86 to 2.29 across 33 samples,
-with no compiler activity detected. This follow-up sits outside the paired
-means above. The two higher beta scores both exceed the two 1.0 scores.
-The reason for the initial 7,091 remains unknown.
+We repeated the same suite once per release on December 19. The table above
+keeps the original two-run means. The medians below include all three runs.
+
+| MacBench 5.0 | Beta 6 repeat | 1.0 repeat | Beta 6 median | 1.0 median |
+|---|---:|---:|---:|---:|
+| Processor | 18,698 | 18,676 | 18,698 | 18,545 |
+| Disk | 7,844 | 7,320 | 7,844 | 6,541 |
+| Graphics | 27,767 | 19,534 | 26,439 | 22,155 |
+| CD-ROM | 28,799 | 32,758 | 28,799 | 32,308 |
+
+Five-minute host load ranged from 1.86 to 2.29 for the beta 6 repeat and
+1.31 to 1.58 for 1.0 (33 samples each, no compiler activity detected).
+The low first beta 6 Graphics score of 7,091 pulls its original mean down.
+The three-run median puts beta 6 ahead, reversing the order. The cause of
+the variation remains unknown.
 
 ### Earlier Ptolemy sessions under different loads
 
