@@ -306,7 +306,7 @@ bool present_window(const OpenGLSpikeCall &call, Process &process)
 	if (!read_pixels(process, width, height))
 		return false;
 	const auto &pixels = process.readback;
-	// ReadWindowTarget admits only the mapped ATI scanout and clips every
+	// ReadWindowTarget admits only the mapped display scanout and clips every
 	// destination row to the PixMap. The host pointer does not outlive the swap.
 	uint8_t *scanout = Mac2HostAddr(window.base);
 	const uint32_t count = uint32_t(clip.right - clip.left);

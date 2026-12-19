@@ -5514,9 +5514,6 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
     })
 }
 
-// Both Display settings and the pre-start choice use the same stopped/storage
-// admission. Persist adapter and Remember together while the launch map is held;
-// a choice never hot-swaps an active PCI topology or skips resolution consent.
 const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
 
 fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
@@ -5524,10 +5521,10 @@ fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
         || !profile.is_installed_newworld()
         || system_architecture::effective(profile) != system_architecture::COHERENT
         || profile.os_target.as_deref().is_some_and(|target| target != "macos922")
-        || !profile.ati_graphics
+        || profile.ati_graphics
         || profile.r100_graphics
     {
-        return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and ATI Rage 128 Pro on Apple silicon.".into());
+        return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and Standard Display on Apple silicon.".into());
     }
     Ok(())
 }
@@ -5566,6 +5563,7 @@ fn apply_hosted_opengl_env(
     Ok(())
 }
 
+// Persist adapter and Remember under the same stopped/storage admission as launch.
 fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: &AppState) -> Result<(), String> {
     let (rage128, r100) = match value {
         "default" => (false, false),
@@ -5584,7 +5582,7 @@ fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: 
     if (rage128 || r100) && profile.machine_target != "newworld" {
         return Err("Native ATI graphics is available only for NewWorld Macs.".to_string());
     }
-    if profile.hosted_opengl && !rage128 {
+    if profile.hosted_opengl && (rage128 || r100) {
         return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
     }
     if r100 {
@@ -14072,12 +14070,13 @@ mod main_tests {
             "disk_paths": [prepared],
             "installed_partition": partition,
             "active_boot_partition": partition,
-            "ati_graphics": true,
+            "ati_graphics": false,
             "hosted_opengl": true
         }));
         let prepared = &profile.disk_paths[0];
         let binding = super::resolve_media_rom_partition(prepared, Some(partition)).unwrap();
         let mut env = std::collections::HashMap::new();
+        super::apply_newworld_graphics_env(profile.ati_graphics, profile.r100_graphics, &mut env).unwrap();
         super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env).unwrap();
         let cmd = super::build_newworld_persistent_boot_command_with_transport(
             "sheep", "SheepShaver", prepared, None, partition, std::path::Path::new("/tmp/Mac.sheepvm"),
@@ -14085,6 +14084,8 @@ mod main_tests {
         ).unwrap();
         let args: Vec<_> = cmd.get_args().collect();
         assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
+        assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
+        assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_ATI_APERTURES=0"]));
 
         env.insert("NS_RESTORE_SNAPSHOT".into(), "/tmp/snapshot".into());
         assert!(super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env)

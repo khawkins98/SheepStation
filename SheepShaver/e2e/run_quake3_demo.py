@@ -34,6 +34,13 @@ HOST_WINDOW_TIMING = re.compile(
     r"^\[OPENGL-SPIKE\] window-timing count=(\d+) swap-us=(\d+) readback-us=(\d+)$", re.M,
 )
 DEMO001_FRAMES = 1346
+STANDARD_DISPLAY_PROFILE = "newworld-native-product-v0228"
+STANDARD_DISPLAY_ENV = dict.fromkeys((
+    "NS_M18_DEV_ATI", "NS_M18_ATI_APERTURES", "NS_M18_ATI_AGP_TOPOLOGY",
+    "NS_M18_ATI_PM4_2D", "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY",
+    "NS_M18_RAGE128PS_FINDER_HOSTDATA", "NS_EXPERIMENTAL_ATI_R100_IDENTITY",
+), "0")
+STANDARD_SCANOUT = re.compile(r"^\[M11-FB\] aperture mapped: .*\(NewSheep display, quiet\)$", re.M)
 
 
 def timing_result(text: str, marker: str | None) -> dict | None:
@@ -274,14 +281,16 @@ def run(args, artifacts: Path, report: dict) -> int:
     extra_env = {
         "NS_UI_AUTH": "1",
         "NS_M18_GUEST_VM_OFF": "1" if args.guest_vm == "off" else "0",
-        "NS_M18_RAGE128PS_3D_BACKEND": "metal",
-        "NS_M18_RAGE128PS_TOPOLOGY_EXPAND": "1",
     }
     host_opengl = args.renderer == "host-opengl"
+    if args.display == "standard":
+        extra_env.update(STANDARD_DISPLAY_ENV)
+    else:
+        extra_env.update(NS_M18_RAGE128PS_3D_BACKEND="metal", NS_M18_RAGE128PS_TOPOLOGY_EXPAND="1")
     if host_opengl:
         extra_env.update(NS_OPENGL_SPIKE="1", NS_OPENGL_SPIKE_TIMINGS="1")
     with GuestSession(
-        args.system, artifacts / "ui", profile=PROFILE, clone_dest=private_disk,
+        args.system, artifacts / "ui", profile=report["profile"], clone_dest=private_disk,
         extra_env=extra_env, foreground_qualified=True, console_transport="vnc",
         emulator_args=("--ether", "slirp") if host_opengl else (),
         admission_mode="exclusive" if args.benchmark else "shared", native=native,
@@ -335,6 +344,11 @@ def run(args, artifacts: Path, report: dict) -> int:
     if not nvram["ok"]:
         raise ocr.OcrUnmeasured(nvram["reason"])
     if host_opengl:
+        if args.display == "standard":
+            scanout = STANDARD_SCANOUT.search(log)
+            if not scanout:
+                raise ocr.OcrUnmeasured("the Standard Display framebuffer was not confirmed")
+            report["display_witness"] = scanout[0]
         vm = vm_policy.read(log)
         report["guest_vm_witness"] = vm.to_dict()
         if args.guest_vm == "on" and not vm.vm_started:
@@ -385,6 +399,8 @@ def main() -> int:
     parser.add_argument("--app", default="MacQuake3", help="Finder name of the installed demo")
     parser.add_argument("--renderer", choices=("rage128", "host-opengl"), default="rage128",
                         help="host-opengl requires a private disk with the SheepRazor 0.2.2 library installed")
+    parser.add_argument("--display", choices=("rage128", "standard"), default="rage128",
+                        help="Select the guest display adapter for hosted OpenGL")
     parser.add_argument("--guest-vm", choices=("disk", "on", "off"), default="disk",
                         help="Hosted OpenGL VM policy. On requires the disk's saved VM setting to be on")
     parser.add_argument("--runs", type=int, default=1)
@@ -396,6 +412,8 @@ def main() -> int:
         parser.error("--system must exist, --runs must be positive, and --demo-timeout must be in (0, 600]")
     if args.renderer != "host-opengl" and args.guest_vm != "disk":
         parser.error("--guest-vm on/off applies to --renderer host-opengl")
+    if args.renderer != "host-opengl" and args.display == "standard":
+        parser.error("--display standard requires --renderer host-opengl")
     args.system = args.system.resolve()
     if args.folder is None:
         args.folder = ["Quake 3 Demo"]
@@ -409,7 +427,8 @@ def main() -> int:
             return 4
     print(f"Quake III artifacts: {artifacts}", flush=True)
     report = {
-        "system": str(args.system), "profile": PROFILE, "native_nvram": args.native_nvram,
+        "system": str(args.system), "profile": STANDARD_DISPLAY_PROFILE if args.display == "standard" else PROFILE,
+        "display": args.display, "native_nvram": args.native_nvram,
         "disk_size": args.system.stat().st_size, "disk_mtime_ns": args.system.stat().st_mtime_ns,
         "app_path": [args.volume, *args.folder, args.app],
         "replay": "demo001", "renderer": args.renderer, "guest_vm": args.guest_vm,

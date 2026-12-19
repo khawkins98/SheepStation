@@ -1,5 +1,5 @@
 /*
- * Synchronous 32-bit ATI scanout for the windowed OpenGL spike.
+ * Synchronous 32-bit display scanout for the windowed OpenGL spike.
  * CGrafPort/PixMap field layout follows the QuickDraw ABI used by
  * SheepRazor v0.2.2 (781c3606810c3a98819b356e72b8605e73cb8994),
  * SheepRazor/src/opengl/opengl.cpp. The memory reads and clipping are local.
@@ -126,7 +126,7 @@ bool apply_region(const Region &region, WindowTarget &target)
 
 bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTarget &target)
 {
-	if (!MachineAtiAperturesEnabled() || !fb_aperture_mapped ||
+	if (!MachineNativeDisplayEnabled() || MachineAtiR100IdentityEnabled() || !fb_aperture_mapped ||
 	    !fb_scanout_base || fb_scanout_base < fb_aperture_base)
 		return false;
 	uint8_t port[32];
@@ -138,8 +138,8 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 	if (!read_handle(call, be32(port + 2), pixmap) || !ReadRam(call.msr, pixmap, pixels, sizeof(pixels)))
 		return false;
 
-	// This adapter is limited to the ATI device's currently admitted 32-bit
-	// scanout pixmap. The raw BAR mapping is never used for ordinary guest RAM.
+	// This adapter accepts only the active 32-bit scanout PixMap. The exact
+	// base and span keep the write inside the display's mapped framebuffer.
 	const uint32_t base = be32(pixels);
 	const uint32_t pitch = be16(pixels + 4) & 0x3fff;
 	if (base != fb_scanout_base || (base & 3) || (pitch & 3) ||

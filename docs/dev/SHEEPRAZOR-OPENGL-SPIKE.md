@@ -298,6 +298,11 @@ requires exclusive host admission. Use `e2e-quake3-demo` for the shared function
 lane and `--guest-vm off` to test the hybrid VM policy. Both targets clone
 `SYSTEM` before booting.
 
+Add `--display standard` to `E2E_QUAKE3_ARGS` to run hosted OpenGL on Standard
+Display. The runner explicitly switches off the ATI device and its apertures
+and requires an emulator receipt for the mapped Standard Display framebuffer.
+Use `--guest-vm on` on the prepared fixture for this arm.
+
 ### Preparing another private preview disk
 
 Build the optional `OpenGLSpikeFixture_APPL` target with the same Retro68 toolchain
@@ -368,7 +373,7 @@ screenshots, VNC and QuickDraw compositing.
 The managed NewWorld launcher forwards the default-off setting from the Mac's
 manifest as an explicit launch argument. The general Diagnostics filter omits
 the bridge flag. The launch guard requires the tested NewWorld 9.2.2 ROM,
-Rage 128 Pro scanout and an installed guest library. The remaining app work
+Standard Display and an installed guest library. The remaining app work
 centres on installing and restoring the library through the app and recording
 recovery after an interrupted exchange.
 [Managed launch builder](../../SheepStation/src-tauri/src/main.rs)
@@ -377,7 +382,7 @@ recovery after an interrupted exchange.
 ### App preview on an already prepared disk
 
 SheepStation exposes **Hosted OpenGL Preview** in Display settings on an installed
-Rage 128 Pro Mac. The setting is per Mac and defaults to Off for existing
+Mac using Standard Display. The setting is per Mac and defaults to Off for existing
 manifests. Build the [engine and development app](../../SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app)
 from this branch. Select the preview with the Mac shut down after preparing a
 private clone with `OpenGLSpikeFixture_APPL`. The app uses the ROM discovery result to identify
@@ -385,7 +390,7 @@ the startup partition, then reads its HFS+ catalogue without mounting it. It
 compares both active library forks against SheepRazor 0.2.2 and checks for a
 separate PowerPC library in `OpenGL Spike Backup`. Launch is refused if
 these checks fail. The app forwards the native bridge switch through its managed
-launcher and reserves the Rage 128 Pro adapter while the preview is enabled.
+launcher and reserves Standard Display while the preview is enabled.
 
 The guest's Finder Restart uses the existing bridge lifecycle. SheepStation
 refuses saved-session creation, suspend and restore with the preview enabled
@@ -395,13 +400,31 @@ The guest helper still performs the file exchange. A packaged managed installer
 would need to stage the helper, consume a completion receipt and recover an
 interrupted exchange before updating the profile.
 
-On `359e1763`, the `product-smoke` gate passed all three stages, including the
-packaged WebView tour. The managed-launch fixture test accepted the prepared
+On the earlier Rage 128 Pro app checkpoint `359e1763`, the `product-smoke`
+gate passed all three stages, including the packaged WebView tour. The managed-launch fixture test accepted the prepared
 library, verified the bridge argument and refused the restored stock disk with
 the preview still enabled. The separate emulator lane rendered all 1,346 frames
 of Quake III `demo001` and shut down cleanly with guest VM on and off. These were
 shared-host functional runs. The packaged app tour exercised the UI without
 booting a guest. The fixture and archive both passed the recorded SHA-256 checks.
+
+Standard Display uses the same framebuffer bounds and QuickDraw clipping
+checks as the earlier Rage 128 Pro trial. The framebuffer is the 32-bit
+display aperture at `0x81000000`. With v02.28 and guest VM on, the triangle
+probe verified its exposed, clipped and obscured pixels on a private Quake
+fixture clone. Finder Restart preserved the emulator PID. A second launch
+verified the same pixels and CFM teardown, then the guest shut down cleanly.
+
+On that same v02.28/VM-on configuration, Quake III `demo001` rendered all
+1,346 frames with zero rejected window swaps and shut down cleanly. The
+boot identified the Standard Display aperture and the launcher disabled the
+ATI device, apertures and topology. The prepared fixture still contains its
+stock ATI extensions. The timing came from a shared functional run.
+
+With `NS_M18_GUEST_VM_OFF=1` on the same VM-requesting fixture, the Standard
+Display boot stalled before Finder. The bridge-off control reproduced the
+stall. The QEMU early-boot trajectory comparison lacked the guest reach
+measurements needed to identify the first divergent landmark.
 
 ## Estimate
 

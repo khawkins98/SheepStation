@@ -62,12 +62,13 @@ function profile(startupSoundName?: string): VmProfile {
 }
 
 describe("Hosted OpenGL Preview", () => {
-  it("offers the preview on an installed Rage 128 Mac and locks it while running", () => {
-    const mac = { ...profile(), ati_graphics: true, installed_partition: 6, active_boot_partition: 6 };
+  it("offers the preview on an installed Standard Display Mac and locks it while running", () => {
+    const mac = { ...profile(), installed_partition: 6, active_boot_partition: 6 };
     const settings = (vm: VmProfile, running = false) =>
       renderSettingsSectionContent(vm, running, "display", context);
 
     expect(settings(profile())).not.toContain('id="setting-hosted-opengl"');
+    expect(settings({ ...mac, ati_graphics: true })).not.toContain('id="setting-hosted-opengl"');
     expect(settings(mac)).toContain('id="setting-hosted-opengl"');
     expect(settings({ ...mac, hosted_opengl: true }, true))
       .toContain('id="setting-hosted-opengl" disabled');

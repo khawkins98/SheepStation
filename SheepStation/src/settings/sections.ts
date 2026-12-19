@@ -770,13 +770,13 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Guest Restart keeps the current adapter. Resolution changes still ask for confirmation.</p>
       </div>` : ""}
-      ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && graphicsAdapter === "rage128") ? `<div class="form-group">
+      ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && graphicsAdapter === "default") ? `<div class="form-group">
         <label for="setting-hosted-opengl">Hosted OpenGL Preview</label>
         <select class="input" id="setting-hosted-opengl" ${isRunning ? "disabled" : ""}>
           <option value="false" ${!vm.hosted_opengl ? "selected" : ""}>Off</option>
           <option value="true" ${vm.hosted_opengl ? "selected" : ""}>On</option>
         </select>
-        <p class="ss-text-muted">Requires a private startup disk prepared with the SheepRazor 0.2.2 library and an Apple OpenGL backup. Shut down and restore the Apple library before switching off. Saved sessions are unavailable while this preview is on.</p>
+        <p class="ss-text-muted">Requires a private startup disk prepared with the SheepRazor 0.2.2 library and an Apple OpenGL backup. To switch off, restore Apple OpenGL in the guest and then shut it down. Saved sessions are unavailable while this preview is on.</p>
       </div>` : ""}
       ${isNewWorld && graphicsAdapter === "rage128" ? `<div class="form-group">
         <div class="settings-field-heading"><label for="setting-host-3d-backend">Host 3D Renderer</label>${settingsHelpButton("host-3d")}</div>
