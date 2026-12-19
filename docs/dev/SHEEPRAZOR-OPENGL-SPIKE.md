@@ -212,6 +212,24 @@ workload directory `gl-spike.q4PrHt`. The two JSON receipts are
 score crop, `vm-off-score-assisted.png`, has SHA-256
 `eb74f33576339a6f4f003edf49a5c59a835fcf2e813d10543485fb41d704aa42`.
 
+A follow-up used two unattended replays per VM state, with a binary that
+also reports cumulative timings every 32 hosted swaps. Both arms passed under
+exclusive admission with no rejected swaps and clean shutdown. Each replay
+reported 1,346 frames.
+
+| Guest Virtual Memory | Replay FPS | Median FPS | GPU readback per swap in the middle of playback |
+|---|---|---:|---|
+| On | 24.3, 28.7 | 26.5 | 1.85 ms, 1.89 ms |
+| Off | 78.9, 75.7 | 77.3 | 1.86 ms, 2.10 ms |
+
+Each readback figure covers 1,088 swaps away from the loading and menu
+boundaries. It measures the SDL GPU submission, fence wait, and copy into host
+memory. The two medians differ by 2.9× while the per-swap measurements overlap.
+The repeated runs use a fresh clone per VM setting and retain both samples
+within each guest boot. Private receipts are
+`benchmark-vm-on-rolling-result.json` and `benchmark-vm-off-rolling-result.json`
+under `gl-spike.q4PrHt`.
+
 An eight-second VM-on host process sample during arena playback found the PPC
 CPU thread in the translation-safe decoded instruction loop in 1,179 of 1,710
 samples (69%). The SDL GPU readback call was on that thread in 89 samples (5%).
