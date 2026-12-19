@@ -78,4 +78,104 @@ static Boolean draw_textured_triangle(ConnectionID connection, TbLog *journal, F
     return error == 0;
 }
 
+static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, AGLContext context,
+                                      FnAglSwapBuffers swap, Color3f color)
+{
+    typedef void (*SetArray)(GLint, GLenum, GLsizei, const void *);
+    typedef void (*SetNormalArray)(GLenum, GLsizei, const void *);
+    typedef void (*SetMode)(GLenum);
+    typedef void (*LightVector)(GLenum, GLenum, const GLfloat *);
+    typedef void (*ModelVector)(GLenum, const GLfloat *);
+    typedef void (*ModelInt)(GLenum, GLint);
+    typedef void (*DrawElements)(GLenum, GLsizei, GLenum, const void *);
+    typedef void (*LoadMatrix)(const GLfloat *);
+    typedef void (*GetFloat)(GLenum, GLfloat *);
+    SetArray vertex = NULL;
+    SetNormalArray normal = NULL;
+    SetMode enable = NULL, disable = NULL, enable_client = NULL, disable_client = NULL;
+    LightVector light = NULL, material = NULL;
+    ModelVector model = NULL;
+    ModelInt model_int = NULL;
+    DrawElements draw = NULL;
+    LoadMatrix matrix = NULL;
+    GetFloat get_float = NULL;
+    FnGlGetError get_error = NULL;
+
+#define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
+    if (!GL_PROBE_BIND(glVertexPointer, vertex) || !GL_PROBE_BIND(glNormalPointer, normal) ||
+        !GL_PROBE_BIND(glEnable, enable) || !GL_PROBE_BIND(glDisable, disable) ||
+        !GL_PROBE_BIND(glEnableClientState, enable_client) || !GL_PROBE_BIND(glDisableClientState, disable_client) ||
+        !GL_PROBE_BIND(glLightfv, light) || !GL_PROBE_BIND(glMaterialfv, material) ||
+        !GL_PROBE_BIND(glLightModelfv, model) || !GL_PROBE_BIND(glLightModeli, model_int) ||
+        !GL_PROBE_BIND(glDrawElements, draw) || !GL_PROBE_BIND(glLoadMatrixf, matrix) ||
+        !GL_PROBE_BIND(glGetFloatv, get_float) || !GL_PROBE_BIND(glGetError, get_error)) {
+        tb_log_line(journal, "indexed-lighting=bind-fail");
+        return false;
+    }
+#undef GL_PROBE_BIND
+
+    enum { lighting = 0x0b50, light0 = 0x4000, normalize = 0x0ba1, modelview_matrix = 0x0ba6,
+           model_ambient = 0x0b53, two_sided = 0x0b52, ambient = 0x1200, diffuse = 0x1201,
+           position = 0x1203, front = 0x0404, back = 0x0405, vertex_array = 0x8074,
+           normal_array = 0x8075, gl_float = 0x1406, unsigned_short = 0x1403, page_size = 4096 };
+    const GLfloat scale[] = {2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const GLfloat vertices[] = {-0.44f, -0.75f, -0.07f, -0.75f, -0.25f, -0.10f,
+                                -0.44f, 0.10f, -0.07f, 0.10f, -0.25f, 0.75f};
+    const GLfloat normals[] = {1, 0, 1, 1, 0, 1, 1, 0, 1, -1, 0, -1, -1, 0, -1, -1, 0, -1};
+    const uint16_t indices[] = {0, 1, 2, 3, 5, 4};
+    const GLfloat light_direction[] = {0, 0, 1, 0};
+    const GLfloat black[] = {0, 0, 0, 1}, red[] = {1, 0, 0, 1}, green[] = {0, 1, 0, 1};
+    Ptr allocation = NewPtr(3 * page_size);
+    if (!allocation)
+        return false;
+    uintptr_t page = ((uintptr_t)allocation + page_size) & ~(uintptr_t)(page_size - 1);
+    void *guest_indices = (void *)(page - 4);
+    GLfloat *guest_matrix = (GLfloat *)(page + page_size - 16);
+    memcpy(guest_indices, indices, sizeof(indices));
+    memset(guest_matrix, 0, sizeof(scale));
+
+    model(model_ambient, black);
+    model_int(two_sided, 1);
+    light(light0, ambient, black);
+    light(light0, position, light_direction);
+    material(front, diffuse, red);
+    material(back, diffuse, green);
+    color(0, 0, 1);
+    matrix(scale);
+    get_float(modelview_matrix, guest_matrix);
+    const Boolean matrix_ok = memcmp(guest_matrix, scale, sizeof(scale)) == 0;
+    vertex(2, gl_float, 0, vertices);
+    normal(gl_float, 0, normals);
+    enable_client(vertex_array);
+    enable_client(normal_array);
+    enable(lighting);
+    enable(light0);
+    enable(normalize);
+    draw(GL_TRIANGLES, 6, unsigned_short, guest_indices);
+    swap(context);
+    RGBColor front_pixel, back_pixel;
+    GetCPixel(32, 90, &front_pixel);
+    GetCPixel(32, 38, &back_pixel);
+    disable(normalize);
+    disable(light0);
+    disable(lighting);
+    disable_client(normal_array);
+    disable_client(vertex_array);
+    const GLenum error = get_error();
+
+    // Inverse-transpose x scaling and normalization give 2/sqrt(5) of the
+    // selected channel. The clockwise triangle uses its own back material.
+    const Boolean valid = matrix_ok && error == 0 &&
+        front_pixel.red >= 0xd000 && front_pixel.red <= 0xf000 &&
+        front_pixel.green == 0 && front_pixel.blue == 0 &&
+        back_pixel.red == 0 && back_pixel.green >= 0xd000 && back_pixel.green <= 0xf000 &&
+        back_pixel.blue == 0;
+    tb_log_line(journal, "indexed-lighting=%s matrix=%d error=%lx front=%04x,%04x,%04x back=%04x,%04x,%04x",
+                valid ? "pass" : "fail", matrix_ok, (unsigned long)error,
+                front_pixel.red, front_pixel.green, front_pixel.blue,
+                back_pixel.red, back_pixel.green, back_pixel.blue);
+    DisposePtr(allocation);
+    return valid;
+}
+
 #endif

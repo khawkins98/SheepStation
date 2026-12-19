@@ -483,6 +483,12 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 			return 0;
 		process.drawing = false;
 		break;
+	case gl::F_glVertex3fv:
+		if (!process.drawing || process.vertex_count >= kMaxVertices)
+			return 0;
+		++process.vertex_count;
+		return float_vector_call<3>(call, process, gl::F_glVertex3f);
+	case gl::F_glVertex2d:
 	case gl::F_glVertex2f:
 	case gl::F_glVertex2i:
 	case gl::F_glVertex3f:
@@ -513,8 +519,30 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		return float_vector_call<3>(call, process, gl::F_glColor3f);
 	case gl::F_glColor4fv:
 		return float_vector_call<4>(call, process, gl::F_glColor4f);
+	case gl::F_glNormal3fv:
+		return float_vector_call<3>(call, process, gl::F_glNormal3f);
+	case gl::F_glColor3ubv: {
+		uint8_t bytes[3];
+		if (!opengl_spike::ReadRam(call.msr, call.gpr[0], bytes, sizeof(bytes)))
+			return 0;
+		std::array<gl::Arg, 3> color{};
+		for (size_t i = 0; i < color.size(); ++i)
+			color[i].d = bytes[i] / 255.0;
+		return gl::ContextCall(process.context, gl::F_glColor3f, color.data(), call.msr);
+	}
 	case gl::F_glTexCoord2fv:
 		return float_vector_call<2>(call, process, gl::F_glTexCoord2f);
+	case gl::F_glColorMaterial:
+	case gl::F_glLightfv:
+	case gl::F_glLightModelfv:
+	case gl::F_glLightModeli:
+		if (process.drawing)
+			return 0;
+		break;
+	case gl::F_glMaterialf:
+	case gl::F_glMaterialfv:
+	case gl::F_glNormal3f:
+	case gl::F_glRotated:
 	case gl::F_glAlphaFunc:
 	case gl::F_glBindTexture:
 	case gl::F_glBlendFunc:

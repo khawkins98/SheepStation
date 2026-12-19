@@ -528,6 +528,46 @@ with an unreadable position is discarded as a unit to preserve topology.
 Models still appear as white silhouettes in the paused crop. Lighting and
 material calls remain unimplemented in this checkpoint.
 
+### GLTron fixed-function lighting
+
+GLTron 0.70 uses directional lights for the arena and a positional light
+for the bikes. The bridge now captures light positions in eye coordinates
+when the guest sets them and uses the inverse-transpose modelview matrix for
+normals. Front and back materials are evaluated separately for two-sided
+lighting. Polygon winding selects the material after clipping. This scope
+covers ambient, diffuse, specular, emission, shininess, color-material tracking
+and the default attenuation. Spotlight and custom attenuation controls remain
+outside the implemented subset.
+[OpenGL 1.1 specification, section 2.13](https://registry.khronos.org/OpenGL/specs/gl/glspec11.pdf)
+
+The 800×600 VM-on Standard Display arm showed a shaded yellow and silver bike,
+colored trails, and moving opponents and scenery. The application returned
+to the menu and the guest powered down with zero swap rejects. This is a
+gameplay witness on the same clone with the ATI software disabled. The
+original Quake fixture and the December 18 archive are separate from these
+throwaway boots.
+
+The optional `OpenGLTexturedProbe_APPL` guest test now draws a pair of
+indexed triangles with opposite winding and normals. Distinct red and green
+materials and a nonuniform scale distinguish two-sided shading and the
+normal transform from the current blue vertex color. The index stream and
+modelview output cross guest page boundaries. The same probe then runs the
+existing textured triangle and window clipping checks.
+[Guest probe source](../../SheepShaver/tools/guest-testbench/opengl_texture_probe.h)
+
+The lighting probe passed with guest VM on and with VM declined by the hybrid
+policy. Both arms read back red `e4e4,0000,0000` and green `0000,e4e4,0000`,
+the expected modelview matrix, and zero GL errors. Both retained the red
+textured triangle, green clip region, blue background and magenta covering
+window, closed CFM and powered down cleanly. The hosted Quake III demo passed
+all 1,346 frames with a scene capture, zero rejected swaps and clean shutdown
+with guest VM on. This shared run served as a functional regression.
+
+CINEBENCH 2003 reached an OpenGL Hardware Lighting score and shut down
+cleanly. The in-progress crop still showed a blank render area. Its trace
+recorded dropped array draws, front-face winding, line width and stipple calls.
+The score alone is insufficient to validate CINEBENCH rendering.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed
