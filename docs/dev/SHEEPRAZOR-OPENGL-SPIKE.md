@@ -365,15 +365,6 @@ screenshots, VNC and QuickDraw compositing.
 [Guest translation API](../../SheepShaver/src/include/guest_xlate.h)
 [SDL3 presentation](../../SheepShaver/src/SDL/video_sdl3.cpp)
 
-The app already resolves per-VM graphics policy and disables adapter changes while a VM
-runs. Use that lifecycle for a distinct setting and add the effective routing to its
-diagnostics and saved configuration. Check extension installation, disable and recovery
-on a cloned disk first. Require a shutdown for a routing change. Give restart and hibernate
-an explicit contract for guest library state and host GPU resources before offering the
-setting in the app.
-[App graphics policy](../../SheepStation/src-tauri/src/main.rs)
-[Persisted formats](PERSISTENT-FORMATS.md)
-
 The managed NewWorld launcher forwards the default-off setting from the Mac's
 manifest as an explicit launch argument. The general Diagnostics filter omits
 the bridge flag. The launch guard requires the tested NewWorld 9.2.2 ROM,
@@ -387,8 +378,9 @@ recovery after an interrupted exchange.
 
 SheepStation exposes **Hosted OpenGL Preview** in Display settings on an installed
 Rage 128 Pro Mac. The setting is per Mac and defaults to Off for existing
-manifests. Select it with the Mac shut down after preparing a private clone with
-`OpenGLSpikeFixture_APPL`. The app uses the ROM discovery result to identify
+manifests. Build the [engine and development app](../../SheepStation/DEVELOPMENT.md#build-the-engine-and-development-app)
+from this branch. Select the preview with the Mac shut down after preparing a
+private clone with `OpenGLSpikeFixture_APPL`. The app uses the ROM discovery result to identify
 the startup partition, then reads its HFS+ catalogue without mounting it. It
 compares both active library forks against SheepRazor 0.2.2 and checks for a
 separate PowerPC library in `OpenGL Spike Backup`. Launch is refused if
@@ -402,6 +394,14 @@ because GPU contexts are process-local. To return to Apple OpenGL, run
 The guest helper still performs the file exchange. A packaged managed installer
 would need to stage the helper, consume a completion receipt and recover an
 interrupted exchange before updating the profile.
+
+On `359e1763`, the `product-smoke` gate passed all three stages, including the
+packaged WebView tour. The managed-launch fixture test accepted the prepared
+library, verified the bridge argument and refused the restored stock disk with
+the preview still enabled. The separate emulator lane rendered all 1,346 frames
+of Quake III `demo001` and shut down cleanly with guest VM on and off. These were
+shared-host functional runs. The packaged app tour exercised the UI without
+booting a guest. The fixture and archive both passed the recorded SHA-256 checks.
 
 ## Estimate
 
