@@ -236,7 +236,8 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     clear_color(0.0f, 0.0f, 0.25f, 1.0f);
     clear(GL_COLOR_BUFFER_BIT);
 #ifdef OPENGL_TEXTURED_PROBE
-    if (!probe_indexed_lighting(connection, journal, context, swap, color))
+    if (!probe_glu_table(connection, journal) ||
+        !probe_indexed_lighting(connection, journal, context, swap, color))
         goto done;
     clear(GL_COLOR_BUFFER_BIT);
     if (!draw_textured_triangle(connection, journal, begin, end, color))

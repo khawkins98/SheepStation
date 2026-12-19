@@ -28,6 +28,7 @@ constexpr uint32_t kRenderer = 3;
 constexpr uint32_t kRendererMemory = 32u << 20;
 constexpr uint32_t kMaxSize = 1024;
 constexpr uint32_t kMaxVertices = 16384;
+constexpr uint32_t kGluTableCall = 0x1000;
 constexpr size_t kMaxProcesses = 8;
 constexpr unsigned kStartupTraceLimit = 128;
 unsigned startup_trace_count = 0;
@@ -448,7 +449,7 @@ const char *const gl_signatures[] = {
 static_assert(sizeof(gl_signatures) / sizeof(gl_signatures[0]) == gl::F_COUNT,
               "signature table must match the v0.2.2 library");
 
-bool decode_arguments(const OpenGLSpikeCall &call, std::array<gl::Arg, 16> &arguments)
+bool decode_arguments(const OpenGLSpikeCall &call, unsigned register_words, std::array<gl::Arg, 16> &arguments)
 {
 	unsigned word = 0, fp = 0, index = 0;
 	for (const char *sig = gl_signatures[call.selector]; *sig; ++sig, ++index) {
@@ -460,11 +461,11 @@ bool decode_arguments(const OpenGLSpikeCall &call, std::array<gl::Arg, 16> &argu
 			arguments[index].d = call.fpr[fp++];
 			word += *sig == 'd' ? 2 : 1;
 		} else {
-			if (word < sizeof(call.gpr) / sizeof(call.gpr[0])) {
+			if (word < register_words) {
 				arguments[index].u = call.gpr[word];
 			} else {
-				// The first eight integer argument words use r3 through r10.
-				// Their home space begins above the PPC CFM linkage area.
+				// Stack arguments follow the PPC CFM linkage area. A table
+				// call advances its argument base past the context argument.
 				const uint64_t address = uint64_t(call.sp) + 24 + 4 * word;
 				if (address > UINT32_MAX ||
 				    !opengl_spike::ReadWord(call.msr, uint32_t(address), arguments[index].u))
@@ -497,7 +498,7 @@ uint32_t float_vector_call(const OpenGLSpikeCall &call, Process &process, int sc
 	return gl::ContextCall(process.context, scalar_selector, args.data(), call.msr);
 }
 
-uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
+uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned register_words)
 {
 	if (!process.current || (!process.target.base && !process.window_port))
 		return 0;
@@ -607,6 +608,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 	case gl::F_glLoadIdentity:
 	case gl::F_glLoadMatrixf:
 	case gl::F_glMatrixMode:
+	case gl::F_glMultMatrixd:
 	case gl::F_glMultMatrixf:
 	case gl::F_glNormalPointer:
 	case gl::F_glOrtho:
@@ -630,6 +632,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 	case gl::F_glTexParameterfv:
 	case gl::F_glTexParameteri:
 	case gl::F_glTexSubImage2D:
+	case gl::F_glTranslated:
 	case gl::F_glTranslatef:
 	case gl::F_glVertexPointer:
 	case gl::F_glViewport:
@@ -647,7 +650,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		return 0;
 	}
 	std::array<gl::Arg, 16> args{};
-	if (!decode_arguments(call, args))
+	if (!decode_arguments(call, register_words, args))
 		return 0;
 	if (trace_enabled())
 		fprintf(stderr, "[OPENGL-SPIKE] gl=%u arg0=%08x fpr=%g,%g,%g,%g vertices=%u\n",
@@ -668,7 +671,7 @@ void Missing(const char *what)
 
 }
 
-static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace)
+static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned register_words)
 {
 	if (call.selector == gl::F_INIT) {
 		auto previous = processes.find(call.toc);
@@ -857,28 +860,46 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace)
 		return 0;
 	}
 	default:
-		return gl_call(call, process);
+		return gl_call(call, process, register_words);
 	}
 }
 
-uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
+static uint32_t dispatch_traced(const OpenGLSpikeCall &call, unsigned register_words)
 {
 	if (!startup_trace_enabled() || startup_trace_count >= kStartupTraceLimit)
-		return dispatch(call, 0);
+		return dispatch(call, 0, register_words);
 
 	// Trace before filtering so a dropped selector and a zero return are visible.
 	// The per-boot cap prevents an active draw loop from flooding the log.
 	const unsigned trace = ++startup_trace_count;
-	fprintf(stderr, "[OPENGL-STARTUP] call=%u selector=%u name=%s toc=%08x args=%08x,%08x,%08x,%08x,%08x\n",
+	fprintf(stderr, "[OPENGL-STARTUP] call=%u selector=%u name=%s toc=%08x args=%08x,%08x,%08x,%08x,%08x table=%u\n",
 	        trace, call.selector, selector_name(call.selector), call.toc,
-	        call.gpr[0], call.gpr[1], call.gpr[2], call.gpr[3], call.gpr[4]);
-	const uint32_t result = dispatch(call, trace);
+	        call.gpr[0], call.gpr[1], call.gpr[2], call.gpr[3], call.gpr[4], unsigned(register_words == 7));
+	const uint32_t result = dispatch(call, trace, register_words);
 	const auto found = processes.find(call.toc);
 	const Process *process = found == processes.end() ? nullptr : &found->second;
 	fprintf(stderr, "[OPENGL-STARTUP] call=%u result=%08x process=%u error=%u context=%u current=%u port=%08x\n",
 	        trace, result, unsigned(process != nullptr), process ? process->agl_error : 0,
 	        unsigned(process && process->context), unsigned(process && process->current), process ? process->window_port : 0);
 	return result;
+}
+
+uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
+{
+	if (!(call.selector & kGluTableCall))
+		return dispatch_traced(call, 8);
+
+	// SheepRazor v0.2.2 glc_cc stubs tag OpenGL calls from Apple's GLU and
+	// prepend a context argument in r3. Floating-point registers are unchanged.
+	// Only read the now-earlier stack slots when the signature requires them.
+	OpenGLSpikeCall table = call;
+	table.selector &= ~kGluTableCall;
+	if (table.selector >= gl::F_aglChoosePixelFormat || table.sp > UINT32_MAX - 4)
+		return 0;
+	for (unsigned i = 0; i < 7; ++i)
+		table.gpr[i] = call.gpr[i + 1];
+	table.sp += 4;
+	return dispatch_traced(table, 7);
 }
 
 void OpenGLSpikeReset()

@@ -1,6 +1,56 @@
 #ifndef SHEEPSTATION_OPENGL_TEXTURE_PROBE_H
 #define SHEEPSTATION_OPENGL_TEXTURE_PROBE_H
 
+static const uintptr_t *probe_context_record(ConnectionID connection)
+{
+    Ptr address = NULL;
+    enum { data_symbol = 1 };
+    SymClass kind;
+    if (FindSymbol(connection, "\pglc_cc", &address, &kind) != noErr ||
+        !address || kind != data_symbol)
+        return NULL;
+    return *(const uintptr_t **)address;
+}
+
+static Boolean probe_glu_table(ConnectionID connection, TbLog *journal)
+{
+    // One context word followed by Apple's sorted OpenGL 1.1 TVector slots.
+    // These indexes are from SheepRazor v0.2.2's mkgllib.py record_slots.
+    enum { frustum_slot = 96, multiply_slot = 175, translate_slot = 308, modelview = 0x0ba6 };
+    typedef void (*Frustum)(uintptr_t, double, double, double, double, double, double);
+    typedef void (*Multiply)(uintptr_t, const double *);
+    typedef void (*Translate)(uintptr_t, double, double, double);
+    typedef void (*LoadMatrix)(const GLfloat *);
+    typedef void (*GetFloat)(GLenum, GLfloat *);
+    LoadMatrix load = NULL;
+    GetFloat get = NULL;
+
+    const uintptr_t *record = probe_context_record(connection);
+    if (!record || !agl_find_tvector(connection, "\pglLoadMatrixf", (void **)&load) ||
+        !agl_find_tvector(connection, "\pglGetFloatv", (void **)&get)) {
+        tb_log_line(journal, "glu-table=bind-fail");
+        return false;
+    }
+    const Frustum frustum = (Frustum)record[1 + frustum_slot];
+    const Translate translate = (Translate)record[1 + translate_slot];
+    const Multiply multiply = (Multiply)record[1 + multiply_slot];
+    const GLfloat identity[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const double scale[] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const GLfloat expected[] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.5f, -1, 0.25f, -0.5f, 0.5f, 2};
+    GLfloat actual[16] = {0};
+    load(identity);
+    frustum(record[0], -1, 1, -1, 1, 1, 5);
+    translate(record[0], 0.25, -0.5, -2);
+    multiply(record[0], scale);
+    get(modelview, actual);
+    load(identity);
+    Boolean valid = true;
+    for (unsigned i = 0; i < 16; ++i)
+        valid = valid && actual[i] == expected[i];
+    tb_log_line(journal, "glu-table=%s", valid ? "pass" : "fail");
+    return valid;
+}
+
 static Boolean draw_textured_triangle(ConnectionID connection, TbLog *journal, FnGlBegin begin,
                                       FnGlEnd end, Color3f color)
 {
@@ -13,7 +63,13 @@ static Boolean draw_textured_triangle(ConnectionID connection, TbLog *journal, F
     typedef void (*TextureEnvironment)(GLenum, GLenum, GLfloat);
     FnGlEnable enable = NULL;
     FnGlBindTexture bind = NULL;
-    FnGlTexImage2D image = NULL;
+    typedef void (*TableTexImage2D)(uintptr_t, GLenum, GLint, GLint, GLsizei, GLsizei, GLint,
+                                    GLenum, GLenum, const void *);
+    enum { tex_image_slot = 301 };
+    const uintptr_t *record = probe_context_record(connection);
+    if (!record)
+        return false;
+    const TableTexImage2D image = (TableTexImage2D)record[1 + tex_image_slot];
     SubImage sub_image = NULL;
     SetArray vertex_pointer = NULL, texcoord_pointer = NULL;
     ArrayElement element = NULL;
@@ -25,7 +81,7 @@ static Boolean draw_textured_triangle(ConnectionID connection, TbLog *journal, F
 
 #define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
     if (!GL_PROBE_BIND(glEnable, enable) || !GL_PROBE_BIND(glBindTexture, bind) ||
-        !GL_PROBE_BIND(glTexImage2D, image) || !GL_PROBE_BIND(glTexSubImage2D, sub_image) ||
+        !GL_PROBE_BIND(glTexSubImage2D, sub_image) ||
         !GL_PROBE_BIND(glVertexPointer, vertex_pointer) || !GL_PROBE_BIND(glTexCoordPointer, texcoord_pointer) ||
         !GL_PROBE_BIND(glArrayElement, element) || !GL_PROBE_BIND(glEnableClientState, enable_client) ||
         !GL_PROBE_BIND(glTexParameterfv, params) || !GL_PROBE_BIND(glTexEnvf, environment) ||
@@ -50,11 +106,11 @@ static Boolean draw_textured_triangle(ConnectionID connection, TbLog *journal, F
     void *guest_positions = (void *)(page - 4);
     void *guest_texels = (void *)(page + page_size - 8);
     memcpy(guest_positions, positions, sizeof(positions));
-    // Initial black and the full red update both use a pointer in the ninth
-    // stack argument and cross a 4 KiB guest page boundary.
+    // The table's context word shifts both of the upload's last arguments
+    // onto the stack. The texels cross a guest page in both upload paths.
     memset(guest_texels, 0, sizeof(red));
     bind(GL_TEXTURE_2D, 1);
-    image(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, guest_texels);
+    image(record[0], GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, guest_texels);
     memcpy(guest_texels, red, sizeof(red));
     sub_image(GL_TEXTURE_2D, 0, 0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, guest_texels);
     params(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &nearest);

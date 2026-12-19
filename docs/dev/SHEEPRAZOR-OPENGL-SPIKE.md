@@ -620,6 +620,10 @@ The existing indexed, sequential and textured probes passed on that boot
 and the guest powered down cleanly. The hosted Quake III replay passed all
 1,346 frames with zero rejected swaps and clean shutdown on the same build.
 
+The buffer-rectangle and clipping checks also passed on the same prepared
+disk with guest VM declined by the hybrid policy. The guest closed the CFM
+connection and acknowledged power-off in both arms.
+
 CINEBENCH's rectangle `(2, -160, 1000, 650)` was accepted. The trace recorded
 a nonempty destination clip and successful 1000×650 readbacks. Some early
 readbacks contained a small number of colored pixels. The sampled benchmark
@@ -628,6 +632,26 @@ The guest also issued GLU table calls tagged with `0x1000` for `glFrustum`,
 `glMultMatrixd` and `glTranslated`. This traced omission is earlier than the
 rendered pixels.
 [SheepRazor v0.2.2 guest dispatch generator](https://github.com/ibraud/SheepRazor/blob/v0.2.2/tools/gl/mkgllib.py)
+
+### Apple GLU context table
+
+The OpenGL bridge now recognizes the `0x1000` tag used by the
+SheepRazor `glc_cc` record. It drops the leading context word before
+decoding PowerPC register and stack arguments. The ordinary OpenGL
+allowlist still controls which table calls reach the renderer.
+
+The guest witness called the embedded library's table TVectors with
+`glFrustum`, `glTranslated` and `glMultMatrixd`. It read back the expected
+combined modelview matrix. The textured triangle starts with a table
+`glTexImage2D` upload, with both trailing arguments now on the guest stack.
+The subsequent direct update showed the expected red texture. It then
+passed the existing window, cover and buffer-rectangle checks and shut
+down cleanly with guest VM on and ATI disabled.
+
+CINEBENCH reached all three transform handlers through the table. The
+captured render area still lacked visible scene geometry. The startup
+trace also showed a refused `GL_MAX_LIGHTS` query during scene setup.
+[SheepRazor v0.2.2 host dispatch](https://github.com/ibraud/SheepRazor/blob/v0.2.2/SheepRazor/src/opengl/opengl.cpp)
 
 ## Estimate
 
