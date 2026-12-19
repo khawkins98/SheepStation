@@ -2114,14 +2114,15 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 	}
 	case F_glDrawArrays: {
 		const int first = (int32)a[1].u, count = (int32)a[2].u;
-		if (count <= 0 || first < 0)
+		if (count <= 0 || first < 0 || int64(first) + count - 1 > INT32_MAX)
 			return 0;
 		c->verts.resize(count);
-		int n = 0;
-		for (int i = 0; i < count; i++)
-			if (array_element(c, first + i, c->verts[n], false, msr))
-				n++;
-		draw_prims(c, a[0].u, &c->verts[0], n);
+		for (int i = 0; i < count; ++i) {
+			// A refused guest position cannot shift the remaining vertices into other primitives.
+			if (!array_element(c, first + i, c->verts[i], false, msr))
+				return 0;
+		}
+		draw_prims(c, a[0].u, c->verts.data(), count);
 		return 0;
 	}
 	case F_glDrawElements: {

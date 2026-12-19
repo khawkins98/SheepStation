@@ -568,6 +568,39 @@ cleanly. The in-progress crop still showed a blank render area. Its trace
 recorded dropped array draws, front-face winding, line width and stipple calls.
 The score alone is insufficient to validate CINEBENCH rendering.
 
+### VM-off gameplay and CINEBENCH follow-up
+
+With guest VM declined, a repeat GLTron run showed the shaded foreground bike
+in both the paused arena and an active race. The scripted quit selected the
+wrong menu entry and the shutdown wait expired. Navigating to Quit and
+dismissing the credits manually returned to Finder, after which the guest
+acknowledged power-off and the slot exited zero. The run logged 29,851 swaps
+and zero rejects. This verifies observed gameplay and assisted shutdown on
+that arm. It does not certify the scripted quit sequence.
+
+On a fresh VM-on Standard Display boot, the guest pixel probe then passed
+the sequential-array draw starting at vertex 3. Reversing the front winding
+and changing the back material produced `0000,0000,e4e4` in the same sample
+that was green after the indexed draw. The textured triangle, clipping and
+cover checks still passed, and the guest powered down cleanly.
+
+The final shared Quake control passed all 1,346 frames of `demo001` with
+guest VM on, ten scene-content tiles, zero rejected swaps and clean shutdown.
+The original installed fixture and its December 18 archive both matched their
+recorded checksums. Private captures, probe journals and the Quake result are
+under `gl-spike.q4PrHt/no-ati.G46MYh/strict` in the Quake workload directory.
+
+CINEBENCH still showed a blank render area after admitting the observed
+`glDrawArrays`, winding and line-width calls. It submitted 292 swaps with
+zero rejects, reached its score screen and powered down cleanly. The startup
+trace records `aglSetInteger(AGL_BUFFER_RECT, ...)` returning a bad-property
+error, an unhandled `aglEnable` for the same property, and a 1000×650 viewport
+on a 787×551 target. The missing buffer-rectangle contract is the next
+drawable-specific question. A controlled probe should distinguish the
+window structure and content origins and verify where a clipped swap writes
+pixels.
+[Apple AGL reference](https://leopard-adc.pepas.com/documentation/GraphicsImaging/Reference/AGL_OpenGL/index.html)
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed

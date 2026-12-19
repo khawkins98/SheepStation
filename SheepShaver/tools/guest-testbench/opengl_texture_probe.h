@@ -87,6 +87,7 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
     typedef void (*LightVector)(GLenum, GLenum, const GLfloat *);
     typedef void (*ModelVector)(GLenum, const GLfloat *);
     typedef void (*ModelInt)(GLenum, GLint);
+    typedef void (*DrawArrays)(GLenum, GLint, GLsizei);
     typedef void (*DrawElements)(GLenum, GLsizei, GLenum, const void *);
     typedef void (*LoadMatrix)(const GLfloat *);
     typedef void (*GetFloat)(GLenum, GLfloat *);
@@ -97,6 +98,8 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
     ModelVector model = NULL;
     ModelInt model_int = NULL;
     DrawElements draw = NULL;
+    DrawArrays draw_arrays = NULL;
+    SetMode front_face = NULL;
     LoadMatrix matrix = NULL;
     GetFloat get_float = NULL;
     FnGlGetError get_error = NULL;
@@ -107,7 +110,8 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
         !GL_PROBE_BIND(glEnableClientState, enable_client) || !GL_PROBE_BIND(glDisableClientState, disable_client) ||
         !GL_PROBE_BIND(glLightfv, light) || !GL_PROBE_BIND(glMaterialfv, material) ||
         !GL_PROBE_BIND(glLightModelfv, model) || !GL_PROBE_BIND(glLightModeli, model_int) ||
-        !GL_PROBE_BIND(glDrawElements, draw) || !GL_PROBE_BIND(glLoadMatrixf, matrix) ||
+        !GL_PROBE_BIND(glDrawElements, draw) || !GL_PROBE_BIND(glDrawArrays, draw_arrays) ||
+        !GL_PROBE_BIND(glFrontFace, front_face) || !GL_PROBE_BIND(glLoadMatrixf, matrix) ||
         !GL_PROBE_BIND(glGetFloatv, get_float) || !GL_PROBE_BIND(glGetError, get_error)) {
         tb_log_line(journal, "indexed-lighting=bind-fail");
         return false;
@@ -116,7 +120,8 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
 
     enum { lighting = 0x0b50, light0 = 0x4000, normalize = 0x0ba1, modelview_matrix = 0x0ba6,
            model_ambient = 0x0b53, two_sided = 0x0b52, ambient = 0x1200, diffuse = 0x1201,
-           position = 0x1203, front = 0x0404, back = 0x0405, vertex_array = 0x8074,
+           position = 0x1203, front = 0x0404, back = 0x0405, cw = 0x0900, ccw = 0x0901,
+           vertex_array = 0x8074,
            normal_array = 0x8075, gl_float = 0x1406, unsigned_short = 0x1403, page_size = 4096 };
     const GLfloat scale[] = {2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     const GLfloat vertices[] = {-0.44f, -0.75f, -0.07f, -0.75f, -0.25f, -0.10f,
@@ -124,7 +129,8 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
     const GLfloat normals[] = {1, 0, 1, 1, 0, 1, 1, 0, 1, -1, 0, -1, -1, 0, -1, -1, 0, -1};
     const uint16_t indices[] = {0, 1, 2, 3, 5, 4};
     const GLfloat light_direction[] = {0, 0, 1, 0};
-    const GLfloat black[] = {0, 0, 0, 1}, red[] = {1, 0, 0, 1}, green[] = {0, 1, 0, 1};
+    const GLfloat black[] = {0, 0, 0, 1}, red[] = {1, 0, 0, 1},
+                  green[] = {0, 1, 0, 1}, blue[] = {0, 0, 1, 1};
     Ptr allocation = NewPtr(3 * page_size);
     if (!allocation)
         return false;
@@ -156,6 +162,16 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
     RGBColor front_pixel, back_pixel;
     GetCPixel(32, 90, &front_pixel);
     GetCPixel(32, 38, &back_pixel);
+    // The upper triangle is counterclockwise in array order. Flip which
+    // winding faces front and change its back color to detect a stale frame.
+    material(back, diffuse, blue);
+    front_face(cw);
+    draw_arrays(GL_TRIANGLES, 3, 3);
+    swap(context);
+    RGBColor array_pixel;
+    GetCPixel(32, 38, &array_pixel);
+    front_face(ccw);
+
     disable(normalize);
     disable(light0);
     disable(lighting);
@@ -174,8 +190,12 @@ static Boolean probe_indexed_lighting(ConnectionID connection, TbLog *journal, A
                 valid ? "pass" : "fail", matrix_ok, (unsigned long)error,
                 front_pixel.red, front_pixel.green, front_pixel.blue,
                 back_pixel.red, back_pixel.green, back_pixel.blue);
+    const Boolean array_ok = array_pixel.red == 0 && array_pixel.green == 0 &&
+        array_pixel.blue >= 0xd000 && array_pixel.blue <= 0xf000;
+    tb_log_line(journal, "sequential-lighting=%s back=%04x,%04x,%04x",
+                array_ok ? "pass" : "fail", array_pixel.red, array_pixel.green, array_pixel.blue);
     DisposePtr(allocation);
-    return valid;
+    return valid && array_ok;
 }
 
 #endif

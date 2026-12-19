@@ -507,6 +507,10 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		if (process.drawing)
 			return 0;
 		break;
+	case gl::F_glDrawArrays:
+		if (process.drawing || call.gpr[0] > 9 || call.gpr[2] > kMaxVertices)
+			return 0;
+		break;
 	case gl::F_glDrawElements:
 		if (process.drawing || call.gpr[0] > 9 || call.gpr[1] > kMaxVertices)
 			return 0;
@@ -533,6 +537,8 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 	case gl::F_glTexCoord2fv:
 		return float_vector_call<2>(call, process, gl::F_glTexCoord2f);
 	case gl::F_glColorMaterial:
+	case gl::F_glFrontFace:
+	case gl::F_glLineWidth:
 	case gl::F_glLightfv:
 	case gl::F_glLightModelfv:
 	case gl::F_glLightModeli:
