@@ -31,6 +31,70 @@ static OSErr compare_fork(FSSpec *file, Boolean resource, const unsigned char *d
     return err ? err : close_error;
 }
 
+static UInt32 pef_word(const unsigned char *p)
+{
+    return (UInt32)p[0] << 24 | (UInt32)p[1] << 16 | (UInt32)p[2] << 8 | p[3];
+}
+
+static OSErr check_classic_library(FSSpec *file)
+{
+    short ref;
+    OSErr err = FSpOpenDF(file, fsRdPerm, &ref);
+    if (err)
+        return err;
+    unsigned char header[40];
+    long length = 0;
+    long count = sizeof header;
+    err = GetEOF(ref, &length);
+    if (!err)
+        err = FSRead(ref, &count, header);
+    if (!err && (count != (long)sizeof header || memcmp(header, "Joy!peffpwpc", 12) ||
+                 pef_word(header + 12) != 1))
+        err = paramErr;
+    Boolean code = false;
+    if (!err) {
+        const unsigned sections = (unsigned)header[32] << 8 | header[33];
+        const UInt32 table_end = sizeof header + sections * 28u;
+        if (!sections || table_end > (UInt32)length)
+            err = paramErr;
+        for (unsigned i = 0; !err && i < sections; ++i) {
+            unsigned char section[28];
+            count = sizeof section;
+            err = FSRead(ref, &count, section);
+            if (!err && count != (long)sizeof section)
+                err = paramErr;
+            if (err)
+                break;
+            const UInt32 packed = pef_word(section + 16);
+            const UInt32 offset = pef_word(section + 20);
+            if (packed && (offset < table_end || offset > (UInt32)length || packed > (UInt32)length - offset))
+                err = paramErr;
+            code |= section[24] == 0 && packed != 0;
+        }
+    }
+    OSErr close_error = FSClose(ref);
+    if (err || close_error || !code)
+        return err ? err : (close_error ? close_error : paramErr);
+
+    const short previous = CurResFile();
+    ref = FSpOpenResFile(file, fsRdPerm);
+    if (ref == -1)
+        return paramErr;
+    UseResFile(ref);
+    Handle fragments = Get1Resource('cfrg', 0);
+    Boolean has_fragment = false;
+    if (fragments && *fragments) {
+        const long size = GetHandleSize(fragments);
+        if (size >= 76) {
+            const UInt32 members = pef_word((const unsigned char *)*fragments + 28);
+            has_fragment = members != 0 && members <= (UInt32)(size - 32) / 44;
+        }
+    }
+    CloseResFile(ref);
+    UseResFile(previous);
+    return has_fragment ? noErr : paramErr;
+}
+
 static OSErr identify_library(FSSpec *file, LibraryKind *kind)
 {
     Boolean data_matches, resource_matches;
@@ -47,20 +111,10 @@ static OSErr identify_library(FSSpec *file, LibraryKind *kind)
         return noErr;
     }
 
-    short ref;
-    err = FSpOpenDF(file, fsRdPerm, &ref);
-    if (err)
-        return err;
-    const char expected[] = "Joy!peffpwpc";
-    char header[sizeof expected - 1];
-    long count = sizeof header;
-    err = FSRead(ref, &count, header);
-    if (!err && (count != (long)sizeof header || memcmp(header, expected, sizeof header)))
-        err = paramErr;
-    OSErr close_error = FSClose(ref);
-    if (!err && !close_error)
+    err = check_classic_library(file);
+    if (!err)
         *kind = kAppleLibrary;
-    return err ? err : close_error;
+    return err;
 }
 
 #ifndef OPENGL_FIXTURE_RESTORE
@@ -271,10 +325,10 @@ int main(void)
     } else if (!test) {
 #ifdef OPENGL_FIXTURE_RESTORE
         gt_alert(kAlertNoteAlert, "\pApple OpenGL is active on disk.",
-                 "\pShut down this Mac, then set Hosted OpenGL Preview to Off in SheepStation.");
+                 "\pShut down this Mac, eject the setup disc, and set Hosted OpenGL Preview to Off.");
 #else
         gt_alert(kAlertNoteAlert, "\pHosted OpenGL has been prepared.",
-                 "\pShut down this Mac, then set Hosted OpenGL Preview to On in SheepStation.");
+                 "\pShut down this Mac, eject the setup disc, and set Hosted OpenGL Preview to On.");
 #endif
     }
     return result != noErr;

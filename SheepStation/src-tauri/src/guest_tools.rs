@@ -2347,6 +2347,7 @@ struct HfsPlusCatalog {
     block_size: u64,
     total_blocks: u32,
     blessed_cnid: u32,
+    classic_system_folder_cnid: u32,
     overflow: HashMap<(u32, u8, u32), Vec<(u32, u32)>>,
     items: Vec<PlusItem>,
 }
@@ -2394,6 +2395,9 @@ fn read_hfsplus_catalog<R: ReadSeek>(
         return Ok(None);
     }
     let blessed_cnid = be32(&vh, 80)?;
+    // Keep Finder's selected startup folder separate from the Mac OS 8/9
+    // System Folder used by NewWorld ROM discovery (finderInfo[3]).
+    let classic_system_folder_cnid = be32(&vh, 92)?;
     let extents_fork = parse_hfsplus_fork(&vh, 192)?;
     let catalog_fork = parse_hfsplus_fork(&vh, 272)?;
 
@@ -2473,7 +2477,7 @@ fn read_hfsplus_catalog<R: ReadSeek>(
         }
     }
 
-    Ok(Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, overflow, items }))
+    Ok(Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, classic_system_folder_cnid, overflow, items }))
 }
 
 fn check_ati_hfsplus<R: ReadSeek>(
@@ -2481,7 +2485,7 @@ fn check_ati_hfsplus<R: ReadSeek>(
     part_base: u64,
     part_bytes: u64,
 ) -> Result<Option<AtiExtensionReport>, String> {
-    let Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, overflow, items }) =
+    let Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, overflow, items, .. }) =
         read_hfsplus_catalog(r, part_base, part_bytes)?
     else {
         return Ok(None);
@@ -2656,6 +2660,32 @@ pub enum OpenGlStartupLibrary {
     Hosted,
 }
 
+// Apple revisions and localizations can have different bytes. Require a bounded
+// PowerPC container and its fragment resource before treating it as restorable.
+fn is_classic_opengl_library(data: &[u8], resource: &[u8]) -> bool {
+    if data.len() < 40 || !data.starts_with(b"Joy!peffpwpc") || be32(data, 12) != Ok(1) {
+        return false;
+    }
+    let sections = u16::from_be_bytes([data[32], data[33]]) as usize;
+    let table_end = 40 + sections * 28;
+    let Some(table) = data.get(40..table_end) else { return false };
+    let mut code = false;
+    for section in table.chunks_exact(28) {
+        let packed = u32::from_be_bytes(section[16..20].try_into().unwrap()) as usize;
+        let offset = u32::from_be_bytes(section[20..24].try_into().unwrap()) as usize;
+        if packed != 0 && (offset < table_end || offset.checked_add(packed).is_none_or(|end| end > data.len())) {
+            return false;
+        }
+        code |= section[24] == 0 && packed != 0;
+    }
+    code && parse_resource_fork(resource).ok().and_then(|mut map| map.remove(&(*b"cfrg", 0)))
+        .is_some_and(|fragments| {
+            fragments.len() >= 76 && be32(&fragments, 28).is_ok_and(|count| {
+                count != 0 && count as usize <= (fragments.len() - 32) / 44
+            })
+        })
+}
+
 /// Read only the boot partition selected by the managed launcher. A second System
 /// Folder elsewhere on the disk cannot satisfy the preview preflight.
 pub fn open_gl_startup_library(path: &Path, partition: u32) -> Result<OpenGlStartupLibrary, String> {
@@ -2683,9 +2713,15 @@ fn open_gl_startup_reader<R: ReadSeek>(
     }
     let cat = read_hfsplus_catalog(r, base, bytes)?
         .ok_or("Hosted OpenGL requires a readable HFS+ startup volume.")?;
-    let system_folder = cat.items.iter().find(|item| {
-        item.parent == cat.blessed_cnid && &item.ftype == b"zsys" && &item.creator == b"MACS"
-    }).ok_or("The startup volume has no blessed Mac OS System Folder.")?;
+    let mut system_files = cat.items.iter().filter(|item| {
+        cat.classic_system_folder_cnid != 0 && item.parent == cat.classic_system_folder_cnid
+            && &item.ftype == b"zsys" && &item.creator == b"MACS"
+    });
+    let system_folder = system_files.next()
+        .ok_or("The startup volume has no blessed Mac OS System Folder.")?;
+    if system_files.next().is_some() {
+        return Err("The blessed Mac OS System Folder has more than one System file.".into());
+    }
     let find_child = |parent, name: &str, folder| -> Result<Option<&PlusItem>, String> {
         let mut matches = cat.items.iter().filter(|item| {
             item.parent == parent && item.name.eq_ignore_ascii_case(name)
@@ -2726,7 +2762,7 @@ fn open_gl_startup_reader<R: ReadSeek>(
         let resource_matches = sha256_hex(&resource) == SHEEPRAZOR_RESOURCE_SHA256;
         match (data_matches, resource_matches) {
             (true, true) => Ok(OpenGlStartupLibrary::Hosted),
-            (false, false) if data.starts_with(b"Joy!peffpwpc") => Ok(OpenGlStartupLibrary::Apple),
+            (false, false) if is_classic_opengl_library(&data, &resource) => Ok(OpenGlStartupLibrary::Apple),
             _ => Err("OpenGLLibrary contains incomplete or unrecognized forks.".into()),
         }
     };
@@ -3998,6 +4034,66 @@ pub(crate) mod tests {
             .unwrap_err().contains("selected startup partition"));
         assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
             .unwrap_err().contains("exceeds the disk image"));
+    }
+
+    #[test]
+    fn hosted_opengl_uses_the_classic_blessing_on_a_dual_boot_volume() {
+        let mut bytes = vec![0; 8 * 512];
+        bytes[..2].copy_from_slice(b"ER");
+        bytes[512..514].copy_from_slice(b"PM");
+        bytes[516..520].copy_from_slice(&1u32.to_be_bytes());
+        bytes[520..524].copy_from_slice(&2u32.to_be_bytes());
+        bytes[524..528].copy_from_slice(&6u32.to_be_bytes());
+        bytes[560..569].copy_from_slice(b"Apple_HFS");
+        let header = &mut bytes[2048..2560];
+        header[..2].copy_from_slice(b"H+");
+        header[40..44].copy_from_slice(&512u32.to_be_bytes());
+        header[44..48].copy_from_slice(&6u32.to_be_bytes());
+        header[80..84].copy_from_slice(&24u32.to_be_bytes());
+        header[92..96].copy_from_slice(&16u32.to_be_bytes());
+        header[272..280].copy_from_slice(&1024u64.to_be_bytes());
+        header[284..288].copy_from_slice(&2u32.to_be_bytes());
+        header[288..292].copy_from_slice(&3u32.to_be_bytes());
+        header[292..296].copy_from_slice(&2u32.to_be_bytes());
+        let catalog = &mut bytes[2560..3584];
+        catalog[24..28].copy_from_slice(&1u32.to_be_bytes());
+        catalog[28..32].copy_from_slice(&1u32.to_be_bytes());
+        catalog[32..34].copy_from_slice(&512u16.to_be_bytes());
+        let leaf = &mut catalog[512..];
+        leaf[8] = 0xff;
+        leaf[10..12].copy_from_slice(&1u16.to_be_bytes());
+        let record = &mut leaf[14..270];
+        record[..2].copy_from_slice(&6u16.to_be_bytes());
+        record[2..6].copy_from_slice(&16u32.to_be_bytes());
+        record[8..10].copy_from_slice(&2u16.to_be_bytes());
+        record[56..64].copy_from_slice(b"zsysMACS");
+        leaf[510..512].copy_from_slice(&14u16.to_be_bytes());
+        leaf[508..510].copy_from_slice(&270u16.to_be_bytes());
+
+        // The classic System file is reached even when another startup folder is selected.
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
+            .unwrap_err().contains("needs an Extensions folder"));
+        bytes[2048 + 92..2048 + 96].fill(0);
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
+            .unwrap_err().contains("no blessed Mac OS System Folder"));
+    }
+
+    #[test]
+    fn hosted_opengl_classic_backup_needs_both_intact_fork_structures() {
+        let mut pef = vec![0; 72];
+        pef[..12].copy_from_slice(b"Joy!peffpwpc");
+        pef[12..16].copy_from_slice(&1u32.to_be_bytes());
+        pef[32..34].copy_from_slice(&1u16.to_be_bytes());
+        pef[56..60].copy_from_slice(&4u32.to_be_bytes());
+        pef[60..64].copy_from_slice(&68u32.to_be_bytes());
+        let empty = build_rsrc_fork(&[(*b"cfrg", 0, &[0; 76])]);
+        assert!(!is_classic_opengl_library(&pef, &empty));
+        let mut fragments = vec![0; 76];
+        fragments[28..32].copy_from_slice(&1u32.to_be_bytes());
+        let resource = build_rsrc_fork(&[(*b"cfrg", 0, &fragments)]);
+        assert!(is_classic_opengl_library(&pef, &resource));
+        assert!(!is_classic_opengl_library(&pef[..71], &resource));
+        assert!(!is_classic_opengl_library(&pef, &[]));
     }
 
     #[test]

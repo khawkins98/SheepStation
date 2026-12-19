@@ -317,7 +317,7 @@ recorded all three and exited cleanly on a new clone of the installed fixture.
 
 The app exchanges the staged library and the existing file in Extensions.
 The original forks stay at `System Folder:OpenGL Spike Backup:OpenGLLibrary`.
-An existing backup folder stops another exchange. Retain the archived Quake
+An existing backup must match the complementary library before exchange. Retain the archived Quake
 fixture as the recovery point. Launch the preview by cloning the prepared disk
 again, with the bridge enabled from boot.
 
@@ -400,9 +400,10 @@ make -C SheepShaver hosted-opengl-setup-disc \
 The build produces `SheepShaver/build/hosted-opengl-setup/Hosted OpenGL Setup.iso`.
 Once Finder has finished loading, insert the disc through SheepStation's
 optical drive menu and open the Hosted OpenGL folder. Run **Install Hosted OpenGL**, wait for
-its result, shut down the Mac, and switch **Hosted OpenGL Preview** to On.
+its result, shut down the Mac, eject the setup disc from SheepStation, and switch
+**Hosted OpenGL Preview** to On.
 To return to Apple OpenGL, insert the same disc, run **Restore Apple OpenGL**,
-shut down, and switch the preview Off. The helpers save their logs in the
+shut down, eject the setup disc, and switch the preview Off. The helpers save their logs in the
 guest's System Folder. The app checks the forks on disk when saving the setting.
 
 The helper writes and verifies both hosted forks under a private staging
@@ -411,7 +412,10 @@ library. An interrupted staging attempt can be run again. A verified
 exchange pair can be resumed or reversed. Repeating an already completed
 operation flushes and reports the existing result. Unexpected or mixed
 forks stop the exchange. This keeps the original library in the backup
-while Hosted OpenGL is active.
+while Hosted OpenGL is active. The helper and launcher verify both hosted
+forks against the release. They check the Apple copy for a bounded PowerPC
+PEF and a nonempty fragment table. Exact Apple fork identity across unrelated
+installs is outside this structural check.
 
 A stage-only probe on a private Quake clone recorded `exchange-forks=staged`
 and `stage=0` before clean shutdown. Read-only HFS+ inspection confirmed both
@@ -444,8 +448,16 @@ The original Quake disk and archive both passed their recorded SHA-256 checks.
 
 Finder Restart uses the existing bridge lifecycle. SheepStation refuses
 saved-session creation, suspend and restore with the preview enabled
-because the GPU contexts are process-local. Bundling and offering the
+because the GPU contexts are process-local. The emulator also refuses those
+snapshot operations when started outside the app with the bridge enabled.
+Restore Apple OpenGL before switching the Mac to its installer. Bundling and offering the
 setup disc directly in the app remain separate release work.
+
+Run the single-buffer pixel regression with `e2e-host-opengl-pixel` and
+`E2E_HOST_OPENGL_ARGS='--guest-vm on --front-buffer --probe /path/to/OpenGLFrontProbe.bin'`.
+Build `OpenGLFrontProbe_APPL` with the Retro68 guest testbench and the same pinned
+MacBinary. The probe checks a front-buffer clear after `glFinish` and a triangle
+after `glFlush`, with zero swaps.
 
 On the earlier Rage 128 Pro app checkpoint `359e1763`, the `product-smoke`
 gate passed all three stages, including the packaged WebView tour. The managed-launch fixture test accepted the prepared
