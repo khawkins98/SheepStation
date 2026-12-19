@@ -2174,17 +2174,27 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 	// Textures
 	case F_glGenTextures: {
 		const int n = (int32)a[0].u;
-		if (n < 0) {
+		if (n < 0 || n > 16384) {
 			set_error(c, GL_INVALID_VALUE);
 			return 0;
 		}
-		if (a[1].u == 0 || !readable(a[1].u, n * 4))
+		if (!n || (a[1].u & 3))
 			return 0;
+		std::vector<uint8> names(n * 4);
+		uint32 next = c->shared->next_texture;
 		for (int i = 0; i < n; i++) {
-			while (c->shared->textures.count(c->shared->next_texture))
-				c->shared->next_texture++;
-			WriteMacInt32(a[1].u + 4 * i, c->shared->next_texture++);
+			while (next && c->shared->textures.count(next))
+				++next;
+			if (!next) {
+				set_error(c, GL_OUT_OF_MEMORY);
+				return 0;
+			}
+			const uint32 name = next++;
+			for (unsigned byte = 0; byte < 4; ++byte)
+				names[4 * i + byte] = uint8(name >> (24 - 8 * byte));
 		}
+		if (opengl_spike::WriteRam(msr, a[1].u, names.data(), names.size()))
+			c->shared->next_texture = next;
 		return 0;
 	}
 	case F_glDeleteTextures: {

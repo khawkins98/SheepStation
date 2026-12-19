@@ -468,7 +468,9 @@ and scene content. This was a shared functional run.
 For startup diagnostics, use `NS_OPENGL_SPIKE_STARTUP_TRACE=1`. The per-boot
 trace records the first 128 calls, including dispatched names, arguments,
 results, AGL errors and context state. It records the attribute words the
-pixel-format parser reads. On the v02.28, VM-on, ATI-disabled clone, Quake
+pixel-format parser reads and separately records the first occurrence of up
+to 128 selectors dropped after context creation. On the v02.28, VM-on,
+ATI-disabled clone, Quake
 filled the trace, completed all 1,346 frames and shut down cleanly. The same
 trace on GLTron recorded only library init and termination. A guest CFM
 probe resolved the 14 requested GL and AGL exports, including all seven
@@ -490,6 +492,25 @@ The 800×600 hosted run continued swapping but produced no clean guest
 shutdown receipt. The harness closed its private session.
 Quake passed `demo001` again after the fix with all 1,346 frames, zero
 rejected swaps and clean guest shutdown on the ATI-disabled VM-on clone.
+
+### GLTron menu rendering
+
+The 800×600 v02.28 VM-on clone with ATI disabled dropped `glGenTextures`,
+integer texture parameters and environment calls, matrix stack and transforms,
+integer 2D vertices and vector colors. Before the fix it rendered only part
+of the title logo. Forwarding the calls
+restored the title artwork, bikes and legible Game, Video, Audio and Quit menu
+items. Generated texture names are written only after the entire guest output
+span has valid writable mappings, and vector colors use translated copies.
+
+Selecting Start Game reached the in-game overlay on that same configuration.
+The arena view was black after unpausing. The trace recorded dropped projection and
+matrix calls, 3D vertices, indexed draws and light/material inputs. The host
+also reported unsupported lighting. These receipts identify missing calls
+past the menu without establishing which omissions account for every pixel.
+The guest exited GLTron through its menu and shut down cleanly. The hosted
+Quake regression passed all 1,346 frames with zero rejected swaps and clean
+shutdown on the ATI-disabled VM-on clone.
 
 ## Estimate
 

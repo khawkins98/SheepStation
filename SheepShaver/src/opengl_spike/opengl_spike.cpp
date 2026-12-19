@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -30,6 +31,20 @@ constexpr uint32_t kMaxVertices = 16384;
 constexpr size_t kMaxProcesses = 8;
 constexpr unsigned kStartupTraceLimit = 128;
 unsigned startup_trace_count = 0;
+std::bitset<gl::F_COUNT> unhandled_trace;
+unsigned unhandled_trace_count = 0;
+
+const char *selector_name(uint32_t selector)
+{
+	static const char *const names[] = {
+#define GL_FUNCTION(index, name, result, args) #name,
+#include "opengl/gl_functions.inc"
+#undef GL_FUNCTION
+		"CFMInit", "CFMTerm",
+	};
+	static_assert(sizeof(names) / sizeof(*names) == gl::F_TERM + 1);
+	return selector <= gl::F_TERM ? names[selector] : "unknown";
+}
 enum {
 	kAllRenderers = 1, kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
 	kAlphaSize = 11, kDepthSize = 12, kStencilSize = 13, kNoRecovery = 72,
@@ -448,6 +463,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		process.drawing = false;
 		break;
 	case gl::F_glVertex2f:
+	case gl::F_glVertex2i:
 	case gl::F_glArrayElement:
 		if (!process.drawing || process.vertex_count >= kMaxVertices)
 			return 0;
@@ -462,6 +478,24 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 		if (process.drawing)
 			return 0;
 		break;
+	case gl::F_glColor4fv: {
+		// Pass a scalar color to the donor so it cannot dereference a guest pointer.
+		std::array<gl::Arg, 4> color{};
+		const uint32_t base = call.gpr[0];
+		if (uint64_t(base) + sizeof(uint32_t) * color.size() > (uint64_t(1) << 32))
+			return 0;
+		for (unsigned i = 0; i < color.size(); ++i) {
+			uint32_t bits;
+			if (!opengl_spike::ReadWord(call.msr, base + i * 4, bits))
+				return 0;
+			float value;
+			memcpy(&value, &bits, sizeof(value));
+			if (!std::isfinite(value))
+				return 0;
+			color[i].d = value;
+		}
+		return gl::ContextCall(process.context, gl::F_glColor4f, color.data(), call.msr);
+	}
 	case gl::F_glAlphaFunc:
 	case gl::F_glBindTexture:
 	case gl::F_glBlendFunc:
@@ -480,6 +514,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 	case gl::F_glEnableClientState:
 	case gl::F_glFinish:
 	case gl::F_glGetError:
+	case gl::F_glGenTextures:
 	case gl::F_glLoadIdentity:
 	case gl::F_glLoadMatrixf:
 	case gl::F_glMatrixMode:
@@ -487,19 +522,34 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process)
 	case gl::F_glPixelStorei:
 	case gl::F_glPolygonMode:
 	case gl::F_glPolygonOffset:
+	case gl::F_glPopMatrix:
+	case gl::F_glPushMatrix:
+	case gl::F_glScalef:
 	case gl::F_glScissor:
 	case gl::F_glShadeModel:
 	case gl::F_glTexCoord2f:
 	case gl::F_glTexCoordPointer:
 	case gl::F_glTexEnvf:
+	case gl::F_glTexEnvi:
 	case gl::F_glTexImage2D:
 	case gl::F_glTexParameterf:
 	case gl::F_glTexParameterfv:
+	case gl::F_glTexParameteri:
 	case gl::F_glTexSubImage2D:
+	case gl::F_glTranslatef:
 	case gl::F_glVertexPointer:
 	case gl::F_glViewport:
 		break;
 	default:
+		// Texture loading can exhaust the startup trace before the first scene.
+		// Record each unhandled selector once, with a separate per-boot cap.
+		if (startup_trace_enabled() && call.selector < gl::F_COUNT &&
+		    unhandled_trace_count < kStartupTraceLimit && !unhandled_trace.test(call.selector)) {
+			unhandled_trace.set(call.selector);
+			++unhandled_trace_count;
+			fprintf(stderr, "[OPENGL-STARTUP] unhandled selector=%u name=%s toc=%08x first-arg=%08x\n",
+			        call.selector, selector_name(call.selector), call.toc, call.gpr[0]);
+		}
 		return 0;
 	}
 	std::array<gl::Arg, 16> args{};
@@ -682,16 +732,9 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 	// Trace before filtering so a dropped selector and a zero return are visible.
 	// The per-boot cap prevents an active draw loop from flooding the log.
 	const unsigned trace = ++startup_trace_count;
-	static const char *const names[] = {
-#define GL_FUNCTION(index, name, result, args) #name,
-#include "opengl/gl_functions.inc"
-#undef GL_FUNCTION
-		"CFMInit", "CFMTerm",
-	};
-	static_assert(sizeof(names) / sizeof(*names) == gl::F_TERM + 1);
-	const char *name = call.selector < sizeof(names) / sizeof(*names) ? names[call.selector] : "unknown";
 	fprintf(stderr, "[OPENGL-STARTUP] call=%u selector=%u name=%s toc=%08x args=%08x,%08x,%08x,%08x,%08x\n",
-	        trace, call.selector, name, call.toc, call.gpr[0], call.gpr[1], call.gpr[2], call.gpr[3], call.gpr[4]);
+	        trace, call.selector, selector_name(call.selector), call.toc,
+	        call.gpr[0], call.gpr[1], call.gpr[2], call.gpr[3], call.gpr[4]);
 	const uint32_t result = dispatch(call, trace);
 	const auto found = processes.find(call.toc);
 	const Process *process = found == processes.end() ? nullptr : &found->second;
@@ -707,6 +750,8 @@ void OpenGLSpikeReset()
 		destroy_context(entry.second);
 	processes.clear();
 	startup_trace_count = 0;
+	unhandled_trace.reset();
+	unhandled_trace_count = 0;
 }
 
 void OpenGLSpikeInitialize()
