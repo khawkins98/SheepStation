@@ -462,6 +462,7 @@ static uint8_t *the_buffer_copy = g_buffer_copy_storage;
 static uint32_t the_buffer_size = sizeof(g_buffer_copy_storage);
 
 static bool s_ati_native_scanout_active = false;
+static std::atomic<bool> s_ati_restored_scanout{{false}};
 static bool s_ati_texture_resync_needed = false;
 static std::atomic<bool> s_ati_native_scanout_reset_requested{{false}};
 static std::atomic<int> s_ati_guest_width{{0}};
@@ -539,6 +540,7 @@ int main() {{
     drv = &driver;
     guest_surface = host_surface = followed;
     s_ati_native_scanout_active = true;
+    s_ati_restored_scanout.store(true);
     s_ati_guest_width.store(640);
     s_ati_guest_height.store(480);
     s_ati_host_width.store(640);
@@ -564,6 +566,7 @@ int main() {{
     for (uint8_t b : g_buffer_copy_storage) assert(b == 0u);
     assert(s_ati_native_scanout_reset_requested.load());
     assert(!s_ati_native_scanout_active);
+    assert(!s_ati_restored_scanout.load());
     assert(s_ati_texture_resync_needed);
     assert(s_ati_guest_width.load() == 0 && s_ati_guest_height.load() == 0);
     assert(s_ati_host_width.load() == 0 && s_ati_host_height.load() == 0);
