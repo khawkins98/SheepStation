@@ -15,7 +15,7 @@ import time
 from run_ati_pixel_witness import build_testout_disk, read_testout_journal
 from run_ati_video import wait_for_desktop
 from run_quake3_demo import HOST_SUMMARY, STANDARD_DISPLAY_ENV, STANDARD_DISPLAY_PROFILE, STANDARD_SCANOUT
-from sse2e import failure_bundle, finder, guards, native_nvram, observe, vm_policy, waits
+from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, observe, vm_policy, waits
 from sse2e.driver import UiDriver
 from sse2e.session import GuestSession, file_sha256
 
@@ -118,6 +118,7 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path, front_buffer: bool
         "dserr": dserr.to_dict(),
         "host_opengl": {"swaps": swaps, "rejected": 0, "front_buffer": front_buffer},
         "shutdown": outcome,
+        **fast_path.receipts(log, runner="host-opengl-pixel"),
     }
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
 
