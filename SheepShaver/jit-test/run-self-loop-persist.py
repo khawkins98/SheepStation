@@ -548,15 +548,23 @@ def main():
     # The body exceeds eight GPRs, but each path fits with the shared
     # counter and both invariant inputs resident. Observe skipped writes
     # through the destination register and a load after the loop.
-    for threshold, mode, pressure, clobber in (
-        (0, "1", False, False), (32, "1", False, False), (66, "1", False, False),
-        (32, "0", False, False), (32, "1", True, False), (32, "1", False, True),
+    for threshold, mode, pressure, clobber, aliased_load in (
+        (0, "1", False, False, False), (32, "1", False, False, False),
+        (66, "1", False, False, False), (32, "0", False, False, False),
+        (32, "1", True, False, False), (32, "1", False, True, False),
+        (32, "1", False, False, True),
     ):
         setup = load_u32(25, DATA_BASE) + [
             li(26, 0), li(22, 65), li(4, 11), stw(4, 25, 0), li(10, 55),
         ]
         swap = [lwz(7, 25, 0), addi(8, 7, 1), addi(9, 8, 2),
                 addi(10, 9, 3), stw(10, 25, 0)]
+        # lhax r7,r25,r7 reads the index before replacing it with the
+        # signed low halfword. Exercise both signs over repeated swaps.
+        if aliased_load:
+            setup += [li(4, -11), stw(4, 25, 0)]
+            lhax = (31 << 26) | (7 << 21) | (25 << 16) | (7 << 11) | (343 << 1)
+            swap[:1] = [li(7, 2), lhax]
         if pressure:
             swap += [addi(14, 10, 1), addi(15, 14, 1)]
         body = [
@@ -572,7 +580,7 @@ def main():
         ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
         got, log = run_prog(binary, prefs, home, words, lpc,
                             extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": mode})
-        name = f"segmented threshold={threshold} mode={mode} pressure={pressure} clobber={clobber}"
+        name = f"segmented threshold={threshold} mode={mode} pressure={pressure} clobber={clobber} alias={aliased_load}"
         assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 16), 22, 25, 26]] + ["cr"])
         report = parse_report(log)
         expected = int(mode == "1" and not pressure)
@@ -580,6 +588,11 @@ def main():
             # Both signed LT tests exit on GE. A CR reload plus TST/bit
             # branch would lose one or both direct B.GE instructions.
             code = dump_arm64_words(log, lpc)
+            if aliased_load:
+                # SXTH Wd,W1 must target the allocated slot directly.
+                targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+                if len(targets) != 1 or targets[0] not in range(21, 29):
+                    raise AssertionError(f"{name}: unexpected SXTH destinations {targets}")
             fused = sum((w & 0xFF00001F) == 0x5400000A for w in code)
             if fused != (1 if clobber else 2):
                 raise AssertionError(f"{name}: unexpected fused B.GE count {fused}")

@@ -1851,7 +1851,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				                             bool ro_mode, int sl_on,
 				                             uint32_t regs_out[PPCR_MSR / 4 + 1],
 				                             uint8_t f_out[4096], uint8_t f2_out[4096],
-				                             uint64_t &slow_delta) -> bool {
+				                             uint64_t &slow_delta, bool stop_at_fault = false) -> bool {
 					s_jit_self_loop_persist = sl_on;
 					s_jit_self_loop_diamond = sl_on;
 					s_xl_cold_flush = 1;
@@ -1905,6 +1905,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 							if (!cok) return false;
 						}
 						ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_cache[bidx].code, regs);
+						// The fault fixture clears MSR.DR. Re-entering here would
+						// execute the remaining guest instructions in real mode.
+						if (stop_at_fault && !(raw[PPCR_MSR / 4] & 0x10u))
+							break;
 					}
 					counts(m1, fi1, sl1);
 					slow_delta = sl1 - sl0;
@@ -1937,6 +1941,41 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				    d2sl_on == 1u;
 				const bool d_cnt_ok = (s_sl_diamond_blocks > dia_b0) &&
 				                      (s_sl_ctr_cold_flush_blocks > ctr_c0);
+				// Only the skipped region contains stores. The first pair skips it,
+				// the second enters it. On a read-only page the first store must
+				// fault with the current iteration's dirty locals still visible.
+				if (jit_self_loop_segmented_enabled()) {
+					const uint32_t wide[] = {
+						D(14, 3, 3, 2), D(14, 4, 4, 2),
+						(31u << 26) | (5u << 21) | (3u << 11) | (343u << 1),
+						(31u << 26) | (6u << 21) | (4u << 11) | (343u << 1),
+						sl_diamond[2],
+						(16u << 26) | (4u << 21) | (1u << 16) | 24u,
+						D(14, 7, 5, 0), D(14, 8, 6, 0), D(14, 9, 7, 0),
+						D(44, 8, 3, 0), D(44, 9, 4, 0),
+						D(14, 10, 10, 1), D(14, 11, 10, 1), D(14, 12, 11, 1),
+						D(11, 0, 10, 8), (16u << 26) | (12u << 21) | 0xffc4u,
+					};
+					for (int ro = 0; ro <= 1; ++ro) {
+						auto run = [&](int enabled, uint32_t *r, uint8_t *f, uint8_t *f2, uint64_t &slow) {
+							return run_diamond_xlate(wide, sizeof wide / sizeof *wide,
+							                         P + 0xff4u, P + 0xfd4u, 0, ro, enabled, r, f, f2, slow, ro);
+						};
+						const bool baseline = run(0, dr_off, df_off, df2_off, dsl_off);
+						const uint64_t before = s_sl_segmented_blocks;
+
+						const bool ok = baseline && run(1, dr_on, df_on, df2_on, dsl_on) &&
+						    s_sl_segmented_blocks == before + 1 &&
+						    dsl_on == (uint64_t)ro && dsl_off == dsl_on &&
+						    dr_on[PPCR_GPR(10) / 4] == (ro ? 1u : 8u) &&
+						    !memcmp(dr_on, dr_off, sizeof dr_on) &&
+						    !memcmp(df_on, df_off, sizeof df_on) && !memcmp(df2_on, df2_off, sizeof df2_on);
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=segmented ro=%d %s slow=%llu count=%u\n",
+						        ro, ok ? "PASS" : "FAIL",
+						        (unsigned long long)dsl_on, dr_on[PPCR_GPR(10) / 4]);
+						if (!ok) mh_ok = false;
+					}
+				}
 				s_jit_self_loop_persist = saved_sl2;
 				s_jit_self_loop_diamond = saved_dia;
 				s_xl_cold_flush = saved_cf2;

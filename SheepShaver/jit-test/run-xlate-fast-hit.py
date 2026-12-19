@@ -112,6 +112,11 @@ assert rc == 0, (rc, text[-3000:])
 m = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text)
 assert m and m.group(1) == m.group(2) and m.group(3) == '0', (m and m.group(0), text[-3000:])
 assert '[JIT-XLFH-SELFTEST] PASS\n' in text
+seg_rc, seg_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1'})
+(out / 'segmented.log').write_text(seg_text)
+for ro in (0, 1):
+    assert f'case=segmented ro={ro} PASS' in seg_text, (ro, out, seg_text[-1500:])
+assert seg_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in seg_text, (out, seg_rc)
 if a.wp3_arena_census:
     wp3_rc, wp3_text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1'})
     (out / 'wp3-arena-fixture.log').write_text(wp3_text)

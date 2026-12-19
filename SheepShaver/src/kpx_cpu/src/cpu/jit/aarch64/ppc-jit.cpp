@@ -19919,7 +19919,7 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 }
 
 /* ---- Compile one PPC instruction ---- */
-static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
+static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool segmented = false) {
 	// Initial active policy bridges every memory word, before any native bytes
 	// or EA-MMIO backpatch can be emitted. Interpreter exclusion keeps ordinary
 	// RAM semantics; the bridge cost is deliberate and not performance-qualified.
@@ -21040,6 +21040,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{	if (ra != 0) { int hA = ra_load(ra); int hB = ra_load(rb); emit32(0x0B000000 | (hB << 16) | (hA << 5) | RTMP0); /* EA = rA + rB */ }
 			else { int hB = ra_load(rb); a64_mov_reg(RTMP0, hB); }
 			emit_guest_ldrh_rev(RTMP1, RTMP0); /* LDRH Wt, [RMEMBASE, X0] + REV16 */
+			// A segmented loop has already proved that all operands fit.
+			// Allocate after the faultable load so a miss sees the old rD,
+			// even when the index is also the destination.
+			if (segmented) {
+				const int hD = ra_store(rd);
+				emit32(0x13003C00 | (RTMP1 << 5) | hD); /* SXTH Wd, W1 */
+				return true;
+			}
 			emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
 			int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
 			return true;
@@ -34892,7 +34900,7 @@ bool ppc_jit_aarch64_compile_body(
 					s_arena_bcctr_ft_can_continue = true;
 			}
 		}
-		if (!sl_handled && (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits))) {
+		if (!sl_handled && (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented))) {
 			s_dead_cr_mask = 0;
 			s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
