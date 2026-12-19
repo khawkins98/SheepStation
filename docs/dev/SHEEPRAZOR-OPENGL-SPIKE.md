@@ -459,6 +459,11 @@ and scene content. This was a shared functional run.
   before issuing any window swaps. The referenced retail image was absent
   from the local asset path. The diagnostic guest did not complete a clean
   shutdown from the modal prompt.
+- **GLTron 0.70.** The published Mac OS 9 archive passed its SHA-256 check.
+  The application initialized and terminated the CFM library, then returned
+  to Finder with zero observed window swaps. Running from a private writable
+  HFS+ volume reproduced the result seen on read-only optical media.
+  [Upstream Mac OS 9 release](https://sourceforge.net/projects/gltron/files/gltron-mac/0.70/gltron-0.70-macos9.sit/download)
 
 ## Estimate
 
