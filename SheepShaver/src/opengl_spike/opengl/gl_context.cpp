@@ -385,12 +385,22 @@ Immediate immediate[F_COUNT];
 
 }	// namespace
 
+struct FrameTrace {
+	uint32 draw_calls = 0, polygon_calls = 0, empty_draws = 0;
+	uint32 array_rejects = 0, clears = 0, polygon_mask = 0;
+	uint64 emitted_triangles = 0, emitted_from_polygons = 0;
+	std::array<float, 3> first_polygon_depth{};
+	uint32 first_polygon_color_mask = 0, first_polygon_depth_func = 0;
+};
+
 struct Context {
 	Shared *shared;
 	Format format;
 	void *target = NULL;
 	int w = 0, h = 0;
 	bool sized = false;
+	bool trace_draws = false;
+	FrameTrace frame_trace;
 	uint32 error = GL_NO_ERROR;
 
 	std::vector<Matrix> stacks[3];		// Modelview, projection, texture; back() is current
@@ -1421,10 +1431,21 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 {
 	if (!c->target || n <= 0 || c->list_mode == GL_COMPILE)
 		return;
+	const bool polygons = mode >= GL_TRIANGLES;
+	if (c->trace_draws) {
+		++c->frame_trace.draw_calls;
+		if (polygons) {
+			++c->frame_trace.polygon_calls;
+			c->frame_trace.polygon_mask |= 1u << mode;
+		}
+	}
 	rave_gpu::State s;
 	Env env;
-	if (!make_state(c, s, env))
+	if (!make_state(c, s, env)) {
+		if (c->trace_draws)
+			++c->frame_trace.empty_draws;
 		return;
+	}
 	const bool flat = c->a.shade_model == GL_FLAT;
 	c->out.clear();
 	const Vtx *p[4];
@@ -1487,6 +1508,21 @@ void draw_prims(Context *c, uint32 mode, const Vtx *v, int n)
 		break;
 	}
 	}
+	if (c->trace_draws) {
+		auto &trace = c->frame_trace;
+		const size_t triangles = c->out.size() / 3;
+		trace.empty_draws += triangles == 0;
+		trace.emitted_triangles += triangles;
+		if (polygons && triangles) {
+			if (!trace.emitted_from_polygons) {
+				for (size_t i = 0; i < 3; ++i)
+					trace.first_polygon_depth[i] = c->out[i].z;
+				trace.first_polygon_depth_func = s.z_func;
+				trace.first_polygon_color_mask = s.color_mask_off;
+			}
+			trace.emitted_from_polygons += triangles;
+		}
+	}
 	if (!c->out.empty())
 		rave_gpu::Draw(c->target, s, &c->out[0], (int)c->out.size());
 }
@@ -1505,6 +1541,8 @@ void clear(Context *c, uint32 mask)
 	const bool depth = (mask & GL_DEPTH_BUFFER_BIT) && c->format.depth && a.depth_mask;
 	if (!color && !depth)
 		return;
+	if (c->trace_draws)
+		++c->frame_trace.clears;
 
 	rave_gpu::State s;
 	set_scissor(c, s, false);
@@ -1941,10 +1979,11 @@ void SharedDelete(Shared *s)
 	delete s;
 }
 
-Context *ContextNew(Shared *s, const Format &f)
+Context *ContextNew(Shared *s, const Format &f, bool trace_draws)
 {
 	parse_immediate();
 	Context *c = new Context;
+	c->trace_draws = trace_draws;
 	c->shared = s;
 	c->format = f;
 	for (int i = 0; i < 3; i++)
@@ -2004,6 +2043,22 @@ bool ContextDrawsToFront(const Context *c)
 {
 	return !c->format.double_buffer || c->a.draw_buffer == GL_FRONT || c->a.draw_buffer == GL_FRONT_AND_BACK
 		|| c->a.draw_buffer == GL_FRONT_LEFT;
+}
+
+void ContextTraceFrame(Context *c, bool report)
+{
+	const FrameTrace &t = c->frame_trace;
+	if (report) {
+		fprintf(stderr, "[OPENGL-STARTUP] draws=%u polygon-draws=%u polygon-modes=%03x empty=%u "
+		                "array-rejects=%u clears=%u gpu-triangles=%llu gpu-polygon-triangles=%llu "
+		                "first-polygon-z=%g,%g,%g depth-func=%u color-mask-off=%x\n",
+		        t.draw_calls, t.polygon_calls, t.polygon_mask, t.empty_draws, t.array_rejects, t.clears,
+		        static_cast<unsigned long long>(t.emitted_triangles),
+		        static_cast<unsigned long long>(t.emitted_from_polygons),
+		        t.first_polygon_depth[0], t.first_polygon_depth[1], t.first_polygon_depth[2],
+		        t.first_polygon_depth_func, t.first_polygon_color_mask);
+	}
+	c->frame_trace = {};
 }
 
 bool ContextRead(Context *c, uint32 *pixels)
@@ -2119,8 +2174,11 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 		c->verts.resize(count);
 		for (int i = 0; i < count; ++i) {
 			// A refused guest position cannot shift the remaining vertices into other primitives.
-			if (!array_element(c, first + i, c->verts[i], false, msr))
+			if (!array_element(c, first + i, c->verts[i], false, msr)) {
+				if (c->trace_draws)
+					++c->frame_trace.array_rejects;
 				return 0;
+			}
 		}
 		draw_prims(c, a[0].u, c->verts.data(), count);
 		return 0;
@@ -2137,16 +2195,22 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 			return 0;
 		auto &bytes = c->index_bytes;
 		bytes.resize(count * size); // The dispatch adapter caps count before allocation.
-		if (!opengl_spike::ReadRam(msr, indices, bytes.data(), bytes.size()))
+		if (!opengl_spike::ReadRam(msr, indices, bytes.data(), bytes.size())) {
+			if (c->trace_draws)
+				++c->frame_trace.array_rejects;
 			return 0;
+		}
 
 		c->verts.resize(count);
 		for (int i = 0; i < count; ++i) {
 			const uint8 *p = bytes.data() + i * size;
 			const uint32 index = size == 1 ? *p : size == 2 ? be16(p) : be32(p);
 			// Dropping a missing vertex would change the topology of the whole draw.
-			if (index > INT32_MAX || !array_element(c, int(index), c->verts[i], false, msr))
+			if (index > INT32_MAX || !array_element(c, int(index), c->verts[i], false, msr)) {
+				if (c->trace_draws)
+					++c->frame_trace.array_rejects;
 				return 0;
+			}
 		}
 		draw_prims(c, mode, c->verts.data(), count);
 		return 0;

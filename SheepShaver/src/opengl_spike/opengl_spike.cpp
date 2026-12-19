@@ -60,6 +60,8 @@ enum {
 
 uint32_t guest_strings[4] = {};
 constexpr uint32_t kColorBuffer = 0x4000;
+constexpr uint32_t kModelviewMatrix = 0x0ba6;
+constexpr uint32_t kTextureMatrix = 0x0ba8;
 constexpr uint32_t kMaxLights = 0x0d31;
 constexpr uint32_t kMaxTextureSize = 0x0d33;
 
@@ -351,11 +353,16 @@ void copy_xrgb(uint8_t *destination, const uint32_t *source, uint32_t count)
 	}
 }
 
-bool present_window(const OpenGLSpikeCall &call, Process &process)
+bool frame_trace_due(const Process &process)
+{
+	const uint64_t frame = process.swaps + process.rejected_swaps + 1;
+	return frame <= 4 || (frame <= 1024 && !(frame & (frame - 1)));
+}
+
+bool present_window(const OpenGLSpikeCall &call, Process &process, bool trace)
 {
 	if (call.gpr[0] != kContext || !process.context || process.drawing)
 		return false;
-	const bool trace = startup_trace_enabled() && process.swaps + process.rejected_swaps < 4;
 	opengl_spike::WindowTarget window;
 	if (!opengl_spike::ReadWindowTarget(call, process.window_port, window,
 	                                  window_buffer(process.buffer_rect, process.buffer_rect_enabled), trace))
@@ -556,7 +563,7 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 			return 0;
 		break;
 	case gl::F_glGetFloatv:
-		if (process.drawing || call.gpr[0] != 0x0ba6) // GL_MODELVIEW_MATRIX
+		if (process.drawing || call.gpr[0] < kModelviewMatrix || call.gpr[0] > kTextureMatrix)
 			return 0;
 		break;
 	case gl::F_glColor3fv:
@@ -649,8 +656,8 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 		    unhandled_trace_count < kStartupTraceLimit && !unhandled_trace.test(call.selector)) {
 			unhandled_trace.set(call.selector);
 			++unhandled_trace_count;
-			fprintf(stderr, "[OPENGL-STARTUP] unhandled selector=%u name=%s toc=%08x first-arg=%08x\n",
-			        call.selector, selector_name(call.selector), call.toc, call.gpr[0]);
+			fprintf(stderr, "[OPENGL-STARTUP] unhandled selector=%u name=%s toc=%08x first-arg=%08x second-arg=%08x\n",
+			        call.selector, selector_name(call.selector), call.toc, call.gpr[0], call.gpr[1]);
 		}
 		return 0;
 	}
@@ -769,7 +776,7 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		if (!process.format || call.gpr[0] != kFormat || call.gpr[1] || process.context)
 			return 0;
 		process.shared = gl::SharedNew();
-		process.context = gl::ContextNew(process.shared, process.pixel_format);
+		process.context = gl::ContextNew(process.shared, process.pixel_format, startup_trace_enabled());
 		return kContext;
 	case gl::F_aglDestroyContext: {
 		if (!process.context || call.gpr[0] != kContext)
@@ -850,7 +857,10 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		const bool window = process.window_port != 0;
 		const bool timed = timings_enabled();
 		const uint64_t start = timed ? clock_us() : 0;
-		const bool drawn = window ? present_window(call, process) : present(call, process);
+		const bool trace_frame = startup_trace_enabled() && frame_trace_due(process);
+		const bool drawn = window ? present_window(call, process, trace_frame) : present(call, process);
+		if (startup_trace_enabled() && process.context)
+			gl::ContextTraceFrame(process.context, trace_frame);
 		const uint64_t count = drawn ? ++process.swaps : ++process.rejected_swaps;
 		if (timed) {
 			const uint64_t elapsed = clock_us() - start;

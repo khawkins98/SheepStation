@@ -16,18 +16,23 @@ static Boolean probe_glu_table(ConnectionID connection, TbLog *journal)
 {
     // One context word followed by Apple's sorted OpenGL 1.1 TVector slots.
     // These indexes are from SheepRazor v0.2.2's mkgllib.py record_slots.
-    enum { frustum_slot = 96, multiply_slot = 175, translate_slot = 308, modelview = 0x0ba6 };
+    enum { frustum_slot = 96, multiply_slot = 175, translate_slot = 308,
+           modelview = 0x1700, projection = 0x1701, texture = 0x1702,
+           modelview_matrix = 0x0ba6, projection_matrix = 0x0ba7, texture_matrix = 0x0ba8 };
     typedef void (*Frustum)(uintptr_t, double, double, double, double, double, double);
     typedef void (*Multiply)(uintptr_t, const double *);
     typedef void (*Translate)(uintptr_t, double, double, double);
     typedef void (*LoadMatrix)(const GLfloat *);
     typedef void (*GetFloat)(GLenum, GLfloat *);
+    typedef void (*MatrixMode)(GLenum);
     LoadMatrix load = NULL;
     GetFloat get = NULL;
+    MatrixMode mode = NULL;
 
     const uintptr_t *record = probe_context_record(connection);
     if (!record || !agl_find_tvector(connection, "\pglLoadMatrixf", (void **)&load) ||
-        !agl_find_tvector(connection, "\pglGetFloatv", (void **)&get)) {
+        !agl_find_tvector(connection, "\pglGetFloatv", (void **)&get) ||
+        !agl_find_tvector(connection, "\pglMatrixMode", (void **)&mode)) {
         tb_log_line(journal, "glu-table=bind-fail");
         return false;
     }
@@ -37,16 +42,28 @@ static Boolean probe_glu_table(ConnectionID connection, TbLog *journal)
     const GLfloat identity[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     const double scale[] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     const GLfloat expected[] = {1, 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.5f, -1, 0.25f, -0.5f, 0.5f, 2};
-    GLfloat actual[16] = {0};
-    load(identity);
-    frustum(record[0], -1, 1, -1, 1, 1, 5);
-    translate(record[0], 0.25, -0.5, -2);
-    multiply(record[0], scale);
-    get(modelview, actual);
-    load(identity);
+    const GLenum targets[] = {modelview, projection, texture};
+    const GLenum queries[] = {modelview_matrix, projection_matrix, texture_matrix};
     Boolean valid = true;
-    for (unsigned i = 0; i < 16; ++i)
-        valid = valid && actual[i] == expected[i];
+    for (unsigned stack = 0; stack < sizeof(targets) / sizeof(targets[0]); ++stack) {
+        GLfloat saved[16] = {0}, restored[16] = {0};
+        mode(targets[stack]);
+        load(identity);
+        frustum(record[0], -1, 1, -1, 1, 1, 5);
+        translate(record[0], 0.25, -0.5, -2);
+        multiply(record[0], scale);
+        get(queries[stack], saved);
+        load(identity);
+        load(saved);
+        get(queries[stack], restored);
+        load(identity);
+        Boolean match = true;
+        for (unsigned i = 0; i < 16; ++i)
+            match = match && saved[i] == expected[i] && restored[i] == expected[i];
+        tb_log_line(journal, "matrix-roundtrip mode=%04x result=%s", targets[stack], match ? "pass" : "fail");
+        valid = valid && match;
+    }
+    mode(modelview);
     tb_log_line(journal, "glu-table=%s", valid ? "pass" : "fail");
     return valid;
 }

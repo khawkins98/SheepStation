@@ -46,7 +46,7 @@ void SharedDelete(Shared *s);
 constexpr int kLightCount = 8;
 
 struct Context;
-Context *ContextNew(Shared *s, const Format &f);
+Context *ContextNew(Shared *s, const Format &f, bool trace_draws);
 void ContextDelete(Context *c);
 
 // The size of the drawable. The picture is lost when it changes. False
@@ -60,6 +60,9 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr);
 // Whether glFlush and glFinish should show the picture: the context
 // draws to the front buffer
 bool ContextDrawsToFront(const Context *c);
+
+// End the diagnostic interval at a guest swap, with an optional bounded receipt.
+void ContextTraceFrame(Context *c, bool report);
 
 // Draw what is pending and read the picture: w * h pixels of 0xAARRGGBB,
 // top row first
