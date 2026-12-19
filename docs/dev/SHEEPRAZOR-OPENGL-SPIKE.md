@@ -184,22 +184,35 @@ are startup and menu aggregates before the replay. They establish the cost
 of those swaps. Timedemo needs its own swap measurements before choosing a
 performance optimization.
 
-### VM-off replay
+### Matched VM-on and VM-off replays
 
-An exclusive VM-off run on the branch-prepared fixture reported **1,346 frames in
-16.2 seconds (83.1 fps)**. The hybrid policy declined the disk's saved VM request
-and the guest confirmed VM was off. The raster crop showed rendered arena geometry
-and textured characters in ten of twelve tiles. The benchmark needed one manual
-console toggle after playback to expose the score. The harness then read it,
-recorded zero rejected swaps and clean guest shutdown, and returned PASS.
-The 64,133-swap totals include the menu and the time waiting for the console, so
-they are process totals rather than timedemo-only measurements.
+These single runs used private clones of the same prepared game disk, the same
+SheepStation binary, Mac OS 9.2.2 v02.28, 640×480 SDL GPU Metal and SLIRP. Both
+ran under the exclusive host gate. The guest confirmed each VM state. Both arms
+rendered textured arena scenes, completed the replay, recorded zero rejected
+window swaps, and shut down cleanly.
 
-The private score is `gl-spike.q4PrHt/vm-off-score-assisted.png` under the Quake
-workload directory. Its SHA-256 is
+| Guest Virtual Memory | Frames | Seconds | FPS | Result |
+|---|---:|---:|---:|---|
+| On | 1,346 | 68.8 | 19.6 | Automated PASS |
+| Off, hybrid policy declined the disk's request | 1,346 | 16.2 | 83.1 | PASS after manually reopening the console for the score |
+
+The VM-off sample was 4.2× faster. The all-session mean swap duration was
+1.35 ms with VM on and 1.20 ms with VM off. Those durations include menu draws,
+and the VM-off arm spent longer in the menu while the score was being recovered.
+The corresponding result and score files are retained privately under the Quake
+workload directory `gl-spike.q4PrHt`. The two JSON receipts are
+`benchmark-vm-on-result.json` and `benchmark-vm-off-result.json`. The VM-off
+score crop, `vm-off-score-assisted.png`, has SHA-256
 `eb74f33576339a6f4f003edf49a5c59a835fcf2e813d10543485fb41d704aa42`.
-The corresponding VM-on test using the same prepared fixture is needed for a
-matched comparison.
+
+An eight-second VM-on host process sample during arena playback found the PPC
+CPU thread in the translation-safe decoded instruction loop in 1,179 of 1,710
+samples (69%). The SDL GPU readback call was on that thread in 89 samples (5%).
+The exact PPC sites responsible for the decoded work are still unmeasured.
+The exit receipt confirmed that the JIT fast path was active elsewhere in the
+VM-on run. The profile was a separate functional run and excluded from the
+exclusive benchmark table.
 
 ### Running the hosted Quake lane
 
