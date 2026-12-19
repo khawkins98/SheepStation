@@ -435,6 +435,9 @@ The managed launcher accepted the installed and restored images for the
 corresponding settings and rejected both mismatches. A cold boot of the
 restored disk on Standard Display found the Apple software renderer and a
 zero hosted entry word, recorded `stock=pass`, and shut down cleanly.
+Repeating each helper on a separate clone already in its requested state
+recorded `exchange-forks=unchanged`. Read-only checks confirmed all four
+fork checksums for each result.
 The first restore attempt inserted immediately after the Finder-ready marker
 and stalled before opening the helper. The successful run let Finder settle before inserting.
 The original Quake disk and archive both passed their recorded SHA-256 checks.
