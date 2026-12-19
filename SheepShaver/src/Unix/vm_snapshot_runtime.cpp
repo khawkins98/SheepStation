@@ -18,6 +18,7 @@
 #include "timer.h"
 #include "macos_util.h"
 #include "rom_patches.h"
+#include "thunks.h"
 
 #include "machine_profile.h"
 #include "newworld_machine.h"
@@ -1186,6 +1187,11 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("empty output_dir");
 	if ((clock_policy_mode & ~3) != 0)
 		return fail("invalid clock_policy_mode flags (bit0=resync_rtc, bit1=keep_quiesced)");
+#if EMULATED_PPC
+	// GPU context and drawable state live in the host process, outside the snapshot.
+	if (OpenGLSpikeEnabled())
+		return fail("Hosted OpenGL is enabled. Turn it off before saving a session.");
+#endif
 	const bool resync_rtc = (clock_policy_mode & 1) != 0;
 	const bool keep_quiesced = (clock_policy_mode & 2) != 0;
 	if (!MachineProfileIsNewWorld())
@@ -1588,6 +1594,14 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 {
 	if (!g_cfg.restoring)
 		return true;
+
+#if EMULATED_PPC
+	if (OpenGLSpikeEnabled()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Hosted OpenGL is enabled. Turn it off before restoring a session.\n");
+		fflush(stderr);
+		return false;
+	}
+#endif
 
 	g_restore.restore_start = std::chrono::steady_clock::now();
 

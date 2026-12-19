@@ -693,6 +693,16 @@ impl Drop for FullStateSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_state_restores_the_hosted_opengl_choice_with_the_disk() {
+        use serde_json::json;
+
+        let hosted = json!({"hosted_opengl": true});
+        let stock = json!({});
+        assert_eq!(super::restored_config_fields(&stock, &hosted).unwrap()["hosted_opengl"], Some(json!(true)));
+        assert_eq!(super::restored_config_fields(&hosted, &stock).unwrap()["hosted_opengl"], None);
+    }
+
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
@@ -2469,6 +2479,7 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "ati_graphics",
     "r100_graphics",
     "graphics_policy_version",
+    "hosted_opengl",
     "seamless",
     "microphone_enabled",
     "microphone_device",

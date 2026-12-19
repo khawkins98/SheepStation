@@ -5708,7 +5708,9 @@ fn update_vm_setting_for_state(
         if profile.hosted_opengl == enabled {
             return Ok(());
         }
-        require_hosted_opengl_profile(&profile)?;
+        if enabled {
+            require_hosted_opengl_profile(&profile)?;
+        }
         let other_running_ids = running.keys().cloned().collect::<Vec<_>>();
         check_disk_not_in_use_by_ids(id, &profile, &other_running_ids)?;
         let binding = resolve_profile_rom(&profile, None)?;
@@ -7520,6 +7522,8 @@ fn spawn_vm_with_companion_and_ids(
     }
     cmd.env_remove("NS_STATION_INBOX");
     cmd.env_remove(HOSTED_OPENGL_ENV);
+    // Managed restores are supplied by the app-owned launch arguments, never the login shell.
+    cmd.env_remove("NS_RESTORE_SNAPSHOT");
     if let Some(session) = &guest_services {
         let session = session.lock().map_err(|e| e.to_string())?;
         cmd.arg("--setenv").arg(format!("NS_STATION_INBOX={}", session.path.display()));
@@ -12539,7 +12543,7 @@ fn save_vm_snapshot_impl_with_flags(
         if rv._companion.is_some() {
             return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
         }
-        if rv.env_vars.as_ref().is_some_and(|vars| vars.contains_key(HOSTED_OPENGL_ENV)) {
+        if rv.env_vars.as_ref().and_then(|vars| vars.get(HOSTED_OPENGL_ENV)).is_some_and(|value| value == "1") {
             return Err("Shut down this Mac and turn off Hosted OpenGL before saving or suspending a session.".into());
         }
         Ok(())

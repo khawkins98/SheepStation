@@ -580,6 +580,8 @@ pub struct DiskBackup {
     pub installed_partition: Option<u32>,
     pub active_boot_partition: Option<u32>,
     pub newworld_boot_role: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hosted_opengl: bool,
 }
 
 fn default_backup_reason() -> String {
@@ -3927,6 +3929,9 @@ pub fn return_to_native_installer(id: &str) -> Result<VmProfile, String> {
     if !vm.is_native_separate_newworld() {
         return Err("This Mac does not use a separate native installer".to_string());
     }
+    if vm.hosted_opengl {
+        return Err("Restore Apple OpenGL in this Mac, then turn off Hosted OpenGL before starting the installer.".into());
+    }
     if vm.installer_media.as_deref().map_or(true, str::is_empty) {
         return Err("This Mac's installer ISO is no longer available in its manifest".to_string());
     }
@@ -3971,6 +3976,9 @@ pub fn set_native_installer_media(id: &str, path: String) -> Result<VmProfile, S
         .ok_or_else(|| format!("Mac '{}' not found", id))?;
     if !vm.is_native_separate_newworld() {
         return Err("This Mac does not use a separate native installer".to_string());
+    }
+    if vm.hosted_opengl {
+        return Err("Restore Apple OpenGL in this Mac, then turn off Hosted OpenGL before starting the installer.".into());
     }
     vm.installer_media = Some(path);
     vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.to_string());
@@ -5640,6 +5648,7 @@ fn create_disk_backup_with_reason(
             installed_partition: profile.installed_partition,
             active_boot_partition: profile.active_boot_partition,
             newworld_boot_role: profile.newworld_boot_role.clone(),
+            hosted_opengl: profile.hosted_opengl,
         };
         let metadata_path = staging.join("backup.json");
         let metadata = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
@@ -5781,6 +5790,9 @@ fn restore_disk_backup_owned(id: &str, backup_id: &str) -> Result<String, String
     vms[index].active_boot_partition = record.active_boot_partition;
     vms[index].newworld_boot_role = record.newworld_boot_role.clone();
     vms[index].newworld_boot_detail = None;
+    // Older backups default to the Apple path. A disk-only restore cannot opt
+    // the user in, and an installer cannot own the hosted bridge.
+    vms[index].hosted_opengl &= record.hosted_opengl && vms[index].is_installed_newworld();
     vms[index].disk_paths[0] = staged.to_string_lossy().into_owned();
     if vms[index].is_native_separate_newworld() {
         vms[index].system_disk = Some(staged.to_string_lossy().into_owned());
@@ -8149,6 +8161,14 @@ mod tests {
                 verified.newworld_boot_role.as_deref(),
                 Some(NEWWORLD_BOOT_INSTALLED)
             );
+            update_metadata(&profile.id, |vm| vm.hosted_opengl = true).unwrap();
+            assert!(return_to_native_installer(&profile.id).unwrap_err().contains("Restore Apple OpenGL"));
+            assert!(set_native_installer_media(&profile.id, "/new.iso".into())
+                .unwrap_err().contains("Restore Apple OpenGL"));
+            let unchanged = get_profile(&profile.id).unwrap();
+            assert_eq!(unchanged.newworld_boot_role, verified.newworld_boot_role);
+            assert_eq!(unchanged.installer_media, verified.installer_media);
+            update_metadata(&profile.id, |vm| vm.hosted_opengl = false).unwrap();
             let repair = return_to_native_installer(&profile.id).unwrap();
             assert_eq!(
                 repair.newworld_boot_role.as_deref(),
@@ -9383,10 +9403,12 @@ mod tests {
             drop(file);
             update_metadata(&profile.id, |vm| {
                 vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.to_string());
+                vm.hosted_opengl = true;
             })
             .unwrap();
             restore_disk_backup(&profile.id, &backup.id).unwrap();
             let restored = get_profile(&profile.id).unwrap();
+            assert!(!restored.hosted_opengl);
             assert_eq!(
                 restored.newworld_boot_role.as_deref(),
                 Some(NEWWORLD_BOOT_INSTALLER)

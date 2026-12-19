@@ -307,7 +307,11 @@ static native_op_t native_op[NATIVE_OP_MAX];
 bool ThunksInit(void)
 {
 #if EMULATED_PPC
+	const bool hosted_opengl = OpenGLSpikeEnabled();
 	for (int i = 0; i < NATIVE_OP_MAX; i++) {
+		// Older snapshots have Resource Manager TVECTs pointing into this layout.
+		if (i == NATIVE_OPENGL_SPIKE && !hosted_opengl)
+			continue;
 		uintptr base = SheepMem::Reserve(16);
 		WriteMacInt32(base + 0, base + 8);
 		WriteMacInt32(base + 4, 0); // Fake TVECT
@@ -316,7 +320,7 @@ bool ThunksInit(void)
 		native_op[i].tvect = base;
 		native_op[i].func  = base + 8;
 	}
-	if (OpenGLSpikeEnabled())
+	if (hosted_opengl)
 		OpenGLSpikeInitialize();
 #if POWERPC_GET_RESOURCE_THUNKS
 	generate_powerpc_thunks();
