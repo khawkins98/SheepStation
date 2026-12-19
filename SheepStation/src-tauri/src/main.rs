@@ -5517,6 +5517,55 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
 // Both Display settings and the pre-start choice use the same stopped/storage
 // admission. Persist adapter and Remember together while the launch map is held;
 // a choice never hot-swaps an active PCI topology or skips resolution consent.
+const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
+
+fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || !profile.is_installed_newworld()
+        || system_architecture::effective(profile) != system_architecture::COHERENT
+        || profile.os_target.as_deref().is_some_and(|target| target != "macos922")
+        || !profile.ati_graphics
+        || profile.r100_graphics
+    {
+        return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and ATI Rage 128 Pro on Apple silicon.".into());
+    }
+    Ok(())
+}
+
+fn apply_hosted_opengl_env(
+    profile: &VmProfile,
+    binding: Option<&vm::MediaRom>,
+    vars: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    vars.remove(HOSTED_OPENGL_ENV);
+    if !profile.hosted_opengl {
+        return Ok(());
+    }
+    require_hosted_opengl_profile(profile)?;
+    if vars.contains_key("NS_RESTORE_SNAPSHOT") {
+        return Err("Turn off Hosted OpenGL before restoring a saved session.".into());
+    }
+    let rom = binding.filter(|rom| rom.family == "v02.28")
+        .ok_or("Hosted OpenGL requires the universal Mac OS 9.2.2 ROM (v02.28).")?;
+    let disk = media_rom_source(profile)?;
+    let partition = if profile.is_native_separate_newworld() {
+        rom.partition_index
+    } else {
+        profile.active_boot_partition
+    }.ok_or("Hosted OpenGL needs a verified startup partition.")?;
+
+    // The resolved ROM must name this exact startup partition. A standalone ROM
+    // or a ROM extracted from a second System Folder cannot prove which library will load.
+    let source = std::fs::canonicalize(&rom.source_path).ok();
+    if rom.partition_index != Some(partition) || source.is_none() || source != std::fs::canonicalize(disk).ok() {
+        return Err("Use the ROM discovered on this Mac's startup partition for Hosted OpenGL.".into());
+    }
+    guest_tools::verify_hosted_opengl_library(Path::new(disk), partition)
+        .map_err(|detail| format!("Hosted OpenGL could not verify the startup disk. {detail}"))?;
+    vars.insert(HOSTED_OPENGL_ENV.into(), "1".into());
+    Ok(())
+}
+
 fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: &AppState) -> Result<(), String> {
     let (rage128, r100) = match value {
         "default" => (false, false),
@@ -5534,6 +5583,9 @@ fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: 
     let profile = vm::get_profile(id)?;
     if (rage128 || r100) && profile.machine_target != "newworld" {
         return Err("Native ATI graphics is available only for NewWorld Macs.".to_string());
+    }
+    if profile.hosted_opengl && !rage128 {
+        return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
     }
     if r100 {
         let prefs_path = vm::vm_dir_for(id).join("prefs");
@@ -5625,6 +5677,22 @@ fn update_vm_setting_for_state(
     if key == "graphics_adapter" {
         return apply_graphics_adapter(id, value, None, state);
     }
+    if key == "hosted_opengl" {
+        let enabled = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err("Hosted OpenGL must be true or false.".into()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing Hosted OpenGL.".into());
+        }
+        let _storage = vm::lock_storage(id)?;
+        if enabled {
+            require_hosted_opengl_profile(&vm::get_profile(id)?)?;
+        }
+        return vm::update_metadata(id, |vm| vm.hosted_opengl = enabled);
+    }
     if key == "graphics_choice_remembered" {
         let remember = match value {
             "true" => true, "false" => false,
@@ -5662,6 +5730,9 @@ fn update_vm_setting_for_state(
             return Err("Shut down this Mac before changing its system architecture.".to_string());
         }
         let parsed = system_architecture::parse_setting(value)?;
+        if parsed.as_deref() == Some(system_architecture::NEWCLASSIC) && vm::get_profile(id)?.hosted_opengl {
+            return Err("Turn off Hosted OpenGL before switching to New Classic.".into());
+        }
         let result = vm::set_system_architecture(id, parsed);
         drop(running);
         return result;
@@ -7193,6 +7264,12 @@ fn spawn_vm_with_companion_and_ids(
         );
         apply_writable_volumes_env(id, &profile, &mut resolved_env_vars)?;
     }
+    check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
+    apply_hosted_opengl_env(
+        &profile,
+        rom_selection.as_ref().map(|(binding, _)| binding),
+        &mut resolved_env_vars,
+    )?;
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
     let launched_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -7211,7 +7288,6 @@ fn spawn_vm_with_companion_and_ids(
         ..GuestVmRuntimeStatus::default()
     }));
     vm::sync_profile_display_title(&profile)?;
-    check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
     let vm_dir = vm::vm_dir_for(id);
     let console_transport = vm::effective_console_transport(&profile);
     let initial_window_title = if let Some(os) = profile.os_version.as_deref() {
@@ -7418,6 +7494,7 @@ fn spawn_vm_with_companion_and_ids(
         unclassic_mac::attach_managed_runtime(&mut cmd, &vm_dir)?;
     }
     cmd.env_remove("NS_STATION_INBOX");
+    cmd.env_remove(HOSTED_OPENGL_ENV);
     if let Some(session) = &guest_services {
         let session = session.lock().map_err(|e| e.to_string())?;
         cmd.arg("--setenv").arg(format!("NS_STATION_INBOX={}", session.path.display()));
@@ -12437,6 +12514,9 @@ fn save_vm_snapshot_impl_with_flags(
         if rv._companion.is_some() {
             return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
         }
+        if rv.env_vars.as_ref().is_some_and(|vars| vars.contains_key(HOSTED_OPENGL_ENV)) {
+            return Err("Shut down this Mac and turn off Hosted OpenGL before saving or suspending a session.".into());
+        }
         Ok(())
     }, |client| {
         client.save_snapshot(&output_dir_str, clock_policy_mode)
@@ -12574,6 +12654,9 @@ fn restore_vm_snapshot_impl(
     let profile = vm::get_profile(id)?;
     if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
         return Err(reason.into());
+    }
+    if profile.hosted_opengl {
+        return Err("Turn off Hosted OpenGL before restoring a saved session.".into());
     }
     let mac_dir = vm::vm_dir_for(id);
     let root = snapshots::snapshots_root(&mac_dir);
@@ -13967,6 +14050,54 @@ mod main_tests {
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
     }
+
+    #[test]
+    fn hosted_opengl_defaults_off_and_scrubs_unowned_launch_flag() {
+        let mut profile = profile_from_json(serde_json::json!({}));
+        assert!(!profile.hosted_opengl);
+        let mut env = std::collections::HashMap::from([(super::HOSTED_OPENGL_ENV.into(), "1".into())]);
+        super::apply_hosted_opengl_env(&profile, None, &mut env).unwrap();
+        assert!(!env.contains_key(super::HOSTED_OPENGL_ENV));
+        profile.hosted_opengl = true;
+        assert!(super::apply_hosted_opengl_env(&profile, None, &mut env).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the private prepared and stock Quake startup disks"]
+    fn hosted_opengl_routes_the_prepared_fixture_through_the_managed_launcher() {
+        let prepared = std::env::var("SS_OPENGL_PREPARED_FIXTURE").unwrap();
+        let stock = std::env::var("SS_OPENGL_STOCK_FIXTURE").unwrap();
+        let partition: u32 = std::env::var("SS_OPENGL_FIXTURE_PARTITION").unwrap().parse().unwrap();
+        let mut profile = profile_from_json(serde_json::json!({
+            "disk_paths": [prepared],
+            "installed_partition": partition,
+            "active_boot_partition": partition,
+            "ati_graphics": true,
+            "hosted_opengl": true
+        }));
+        let prepared = &profile.disk_paths[0];
+        let binding = super::resolve_media_rom_partition(prepared, Some(partition)).unwrap();
+        let mut env = std::collections::HashMap::new();
+        super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env).unwrap();
+        let cmd = super::build_newworld_persistent_boot_command_with_transport(
+            "sheep", "SheepShaver", prepared, None, partition, std::path::Path::new("/tmp/Mac.sheepvm"),
+            Some(&env), super::vm::ConsoleTransport::Sdl3, "Test Mac",
+        ).unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
+
+        env.insert("NS_RESTORE_SNAPSHOT".into(), "/tmp/snapshot".into());
+        assert!(super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env)
+            .unwrap_err().contains("saved session"));
+        env.remove("NS_RESTORE_SNAPSHOT");
+        let stock_binding = super::resolve_media_rom_partition(&stock, Some(partition)).unwrap();
+        profile.disk_paths[0] = stock;
+        assert!(super::apply_hosted_opengl_env(&profile, Some(&stock_binding), &mut env)
+            .unwrap_err().contains("does not match the SheepRazor 0.2.2 release"));
+
+        assert!(!env.contains_key(super::HOSTED_OPENGL_ENV));
+    }
+
 
     #[test]
     fn guest_updates_prepare_before_finder_but_insert_only_on_confirmed_run() {

@@ -5,8 +5,8 @@ export interface GraphicsStartChoice { adapter: GraphicsAdapter; remember: boole
 export function currentGraphicsAdapter(vm: Pick<VmProfile, "ati_graphics" | "r100_graphics">): GraphicsAdapter {
   return vm.r100_graphics ? "r100" : vm.ati_graphics ? "rage128" : "default";
 }
-export function asksForGraphics(vm: Pick<VmProfile, "machine_target" | "graphics_choice_remembered">): boolean {
-  return vm.machine_target === "newworld" && vm.graphics_choice_remembered !== true;
+export function asksForGraphics(vm: Pick<VmProfile, "machine_target" | "graphics_choice_remembered" | "hosted_opengl">): boolean {
+  return vm.machine_target === "newworld" && vm.graphics_choice_remembered !== true && !vm.hosted_opengl;
 }
 
 export function renderGraphicsStartChoice(current: GraphicsAdapter): string {

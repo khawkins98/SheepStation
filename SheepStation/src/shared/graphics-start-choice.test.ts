@@ -7,6 +7,7 @@ describe("fresh-start graphics choice", () => {
     expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: false })).toBe(true);
     expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: true })).toBe(false);
     expect(asksForGraphics({ machine_target: "oldworld" })).toBe(false);
+    expect(asksForGraphics({ machine_target: "newworld", hosted_opengl: true })).toBe(false);
   });
   it("preselects the actual adapter and preserves an existing experimental choice", () => {
     expect(currentGraphicsAdapter({ ati_graphics: false })).toBe("default");

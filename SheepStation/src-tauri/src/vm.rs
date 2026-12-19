@@ -212,6 +212,9 @@ pub struct VmProfile {
     /// booleans again represent an explicit, stable user choice.
     #[serde(default)]
     pub graphics_policy_version: u8,
+    /// Route guest OpenGL calls through the optional SheepRazor library on the startup disk.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hosted_opengl: bool,
     /// Per-Mac opt-in to start in Seamless windowing mode (macOS); default off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub seamless: bool,
@@ -3034,6 +3037,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         microphone_device: None,
         camera_enabled: false,
         camera_device: None,
+        hosted_opengl: false,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -3276,6 +3280,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         microphone_device: pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
         camera_enabled: pf.get_bool("camera").unwrap_or(false),
         camera_device: pf.get("cameradevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
+        hosted_opengl: false,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -4206,6 +4211,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         microphone_device: source.microphone_device.clone(),
         camera_enabled: source.camera_enabled,
         camera_device: source.camera_device.clone(),
+        hosted_opengl: source.hosted_opengl,
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
@@ -6267,6 +6273,7 @@ mod tests {
             microphone_device: None,
             camera_enabled: false,
             camera_device: None,
+            hosted_opengl: false,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,

@@ -609,6 +609,7 @@ pub(crate) fn import_sheepvm_bundle(
             microphone_device: None,
             camera_enabled: false,
             camera_device: None,
+            hosted_opengl: false,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,

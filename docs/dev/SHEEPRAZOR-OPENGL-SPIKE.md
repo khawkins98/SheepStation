@@ -374,20 +374,34 @@ setting in the app.
 [App graphics policy](../../SheepStation/src-tauri/src/main.rs)
 [Persisted formats](PERSISTENT-FORMATS.md)
 
-The launch seam is small. The Rust NewWorld command builder already forwards
-eligible per-Mac settings as explicit `--setenv` arguments. The WebKit
-Diagnostics filter omitted `NS_OPENGL_SPIKE` when tested with a control flag
-that it accepts. A product preview
-would add a typed, default-off profile setting and pass it through that existing
-managed launch seam. The first eligibility check can require the tested
-NewWorld 9.2.2, Rage 128 Pro scanout and a verified installed guest library.
-The installer and rollback tests validate the guest file exchange. The app
-still needs to own the manifest update and verify recovery after interrupted
-guest installation. A local launch-plumbing prototype is roughly one to two
-working days. The separate install, recovery, and compatibility work is the
-larger part of the product estimate.
+The managed NewWorld launcher forwards the default-off setting from the Mac's
+manifest as an explicit launch argument. The general Diagnostics filter omits
+the bridge flag. The launch guard requires the tested NewWorld 9.2.2 ROM,
+Rage 128 Pro scanout and an installed guest library. The remaining app work
+centres on installing and restoring the library through the app and recording
+recovery after an interrupted exchange.
 [Managed launch builder](../../SheepStation/src-tauri/src/main.rs)
 [Diagnostics allowlist](../../SheepStation/src/shared/debug-env.ts)
+
+### App preview on an already prepared disk
+
+SheepStation exposes **Hosted OpenGL Preview** in Display settings on an installed
+Rage 128 Pro Mac. The setting is per Mac and defaults to Off for existing
+manifests. Select it with the Mac shut down after preparing a private clone with
+`OpenGLSpikeFixture_APPL`. The app uses the ROM discovery result to identify
+the startup partition, then reads its HFS+ catalogue without mounting it. It
+compares both active library forks against SheepRazor 0.2.2 and checks for a
+separate PowerPC library in `OpenGL Spike Backup`. Launch is refused if
+these checks fail. The app forwards the native bridge switch through its managed
+launcher and reserves the Rage 128 Pro adapter while the preview is enabled.
+
+The guest's Finder Restart uses the existing bridge lifecycle. SheepStation
+refuses saved-session creation, suspend and restore with the preview enabled
+because GPU contexts are process-local. To return to Apple OpenGL, run
+`OpenGLSpikeRestore_APPL` in the guest, shut down and turn the setting off.
+The guest helper still performs the file exchange. A packaged managed installer
+would need to stage the helper, consume a completion receipt and recover an
+interrupted exchange before updating the profile.
 
 ## Estimate
 

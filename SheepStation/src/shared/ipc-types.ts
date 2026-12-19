@@ -61,6 +61,7 @@ export interface VmProfile {
    * settings/guest-vm-choice.ts for what each one writes at launch.
    */
   guest_virtual_memory?: boolean | null;
+  hosted_opengl?: boolean;
   /** #2871: Settings → Advanced → System architecture. Absent is Coherent Memory, the default. */
   system_architecture?: "newclassic" | null;
   /** Per-Mac Machine type (`auto`, `laptop`, `desktop`). Absent legacy manifests stay Desktop. */

@@ -2331,11 +2331,31 @@ fn hfsplus_btree_records(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     Ok(out)
 }
 
-fn check_ati_hfsplus<R: ReadSeek>(
+struct PlusItem {
+    cnid: u32,
+    parent: u32,
+    name: String,
+    is_folder: bool,
+    ftype: [u8; 4],
+    creator: [u8; 4],
+    data_fork: Option<[u8; 80]>,
+    rsrc: Option<HfsPlusFork>,
+}
+
+struct HfsPlusCatalog {
+    base: u64,
+    block_size: u64,
+    total_blocks: u32,
+    blessed_cnid: u32,
+    overflow: HashMap<(u32, u8, u32), Vec<(u32, u32)>>,
+    items: Vec<PlusItem>,
+}
+
+fn read_hfsplus_catalog<R: ReadSeek>(
     r: &mut R,
     part_base: u64,
     part_bytes: u64,
-) -> Result<Option<AtiExtensionReport>, String> {
+) -> Result<Option<HfsPlusCatalog>, String> {
     if part_bytes < 1536 {
         return Ok(None);
     }
@@ -2355,6 +2375,9 @@ fn check_ati_hfsplus<R: ReadSeek>(
         return Ok(None);
     };
 
+    if base.checked_add(1536).is_none_or(|end| end > part_base + part_bytes) {
+        return Ok(None);
+    }
     let vh = read_exact_at(r, base + 1024, 512)?;
     if !matches!(be16(&vh, 0)?, 0x482b | 0x4858) {
         return Ok(None);
@@ -2364,12 +2387,18 @@ fn check_ati_hfsplus<R: ReadSeek>(
     if block_size < 512 || block_size % 512 != 0 {
         return Ok(None);
     }
+    if block_size.checked_mul(u64::from(total_blocks))
+        .and_then(|bytes| base.checked_add(bytes))
+        .is_none_or(|end| end > part_base + part_bytes)
+    {
+        return Ok(None);
+    }
     let blessed_cnid = be32(&vh, 80)?;
     let extents_fork = parse_hfsplus_fork(&vh, 192)?;
     let catalog_fork = parse_hfsplus_fork(&vh, 272)?;
 
     let mut overflow: HashMap<(u32, u8, u32), Vec<(u32, u32)>> = HashMap::new();
-    if catalog_fork.extents.iter().map(|&(_, c)| c).sum::<u32>() < catalog_fork.total_blocks
+    if catalog_fork.extents.iter().map(|&(_, c)| u64::from(c)).sum::<u64>() < u64::from(catalog_fork.total_blocks)
         || extents_fork.logical_size > 0
     {
         if let Ok(ext_bytes) = read_hfsplus_fork(r, base, block_size, total_blocks, &extents_fork, 16 * 1024 * 1024) {
@@ -2399,17 +2428,6 @@ fn check_ati_hfsplus<R: ReadSeek>(
     let resolved_cat = resolve_hfsplus_fork(&catalog_fork, 4, 0x00, &overflow)?;
     let cat_bytes = read_hfsplus_fork(r, base, block_size, total_blocks, &resolved_cat, 64 * 1024 * 1024)?;
 
-    #[derive(Clone)]
-    struct PlusItem {
-        cnid: u32,
-        parent: u32,
-        name: String,
-        is_folder: bool,
-        ftype: [u8; 4],
-        creator: [u8; 4],
-        rsrc: Option<HfsPlusFork>,
-    }
-
     let mut items = Vec::new();
     for rec in hfsplus_btree_records(&cat_bytes)? {
         if rec.len() < 10 {
@@ -2438,6 +2456,7 @@ fn check_ati_hfsplus<R: ReadSeek>(
                 is_folder: true,
                 ftype: [0; 4],
                 creator: [0; 4],
+                data_fork: None,
                 rsrc: None,
             });
         } else if rtype == 2 && value_at + 248 <= rec.len() {
@@ -2448,11 +2467,25 @@ fn check_ati_hfsplus<R: ReadSeek>(
                 is_folder: false,
                 ftype: rec[value_at + 48..value_at + 52].try_into().unwrap(),
                 creator: rec[value_at + 52..value_at + 56].try_into().unwrap(),
+                data_fork: rec[value_at + 88..value_at + 168].try_into().ok(),
                 rsrc: Some(parse_hfsplus_fork(&rec, value_at + 168)?),
             });
         }
     }
 
+    Ok(Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, overflow, items }))
+}
+
+fn check_ati_hfsplus<R: ReadSeek>(
+    r: &mut R,
+    part_base: u64,
+    part_bytes: u64,
+) -> Result<Option<AtiExtensionReport>, String> {
+    let Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, overflow, items }) =
+        read_hfsplus_catalog(r, part_base, part_bytes)?
+    else {
+        return Ok(None);
+    };
     let sys_candidates: Vec<&PlusItem> = items
         .iter()
         .filter(|it| !it.is_folder && &it.ftype == b"zsys" && &it.creator == b"MACS")
@@ -2610,6 +2643,81 @@ fn check_ati_hfsplus<R: ReadSeek>(
         script_code,
         detail: format!("ATI Graphics Accelerator not found in {ext_loc}"),
     }))
+}
+
+const SHEEPRAZOR_DATA_SHA256: &str =
+    "e10697354ea82f4443c85149084af57be784689927fcac6cee8cbca7f35747ba";
+const SHEEPRAZOR_RESOURCE_SHA256: &str =
+    "f973402ae80bc6f4c9df68175a000c7dd961496061a78d6bc1b90f376eaeacec";
+
+/// Read only the boot partition selected by the managed launcher. A second System
+/// Folder elsewhere on the disk cannot satisfy the preview preflight.
+pub fn verify_hosted_opengl_library(path: &Path, partition: u32) -> Result<(), String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read the startup disk: {e}"))?;
+    verify_hosted_opengl_reader(&mut file, partition)
+}
+
+fn verify_hosted_opengl_reader<R: ReadSeek>(r: &mut R, partition: u32) -> Result<(), String> {
+    let size = r.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    if !(1..=63).contains(&partition) || &read_exact_at(r, 0, 2)? != b"ER" {
+        return Err("Hosted OpenGL requires an HFS+ startup partition on an Apple Partition Map disk.".into());
+    }
+    let entry = read_exact_at(r, u64::from(partition) * 512, 512)?;
+    let kind = entry[48..80].split(|&byte| byte == 0).next().unwrap_or_default();
+    if &entry[..2] != b"PM" || partition > be32(&entry, 4)? || !matches!(kind, b"Apple_HFS" | b"Apple_HFSX") {
+        return Err("The selected startup partition is not an Apple HFS volume.".into());
+    }
+    let base = u64::from(be32(&entry, 8)?) * 512;
+    let bytes = u64::from(be32(&entry, 12)?) * 512;
+    if base + bytes > size {
+        return Err("The startup partition exceeds the disk image.".into());
+    }
+    let cat = read_hfsplus_catalog(r, base, bytes)?
+        .ok_or("Hosted OpenGL requires a readable HFS+ startup volume.")?;
+    let system_folder = cat.items.iter().find(|item| {
+        item.parent == cat.blessed_cnid && &item.ftype == b"zsys" && &item.creator == b"MACS"
+    }).ok_or("The startup volume has no blessed Mac OS System Folder.")?;
+    let find_child = |parent, name: &str, folder| {
+        let mut matches = cat.items.iter().filter(|item| {
+            item.parent == parent && item.is_folder == folder && item.name.eq_ignore_ascii_case(name)
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    };
+    let extensions_name = system_folder.rsrc.as_ref()
+        .and_then(|fork| resolve_hfsplus_fork(fork, system_folder.cnid, 0xff, &cat.overflow).ok())
+        .and_then(|fork| read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &fork, 16 * 1024 * 1024).ok())
+        .and_then(|bytes| {
+            let (script, names) = extract_system_folder_map(&bytes);
+            names.get(b"extn").map(|name| decode_mac_name(name, script))
+        })
+        .unwrap_or_else(|| "Extensions".into());
+    let extensions = find_child(system_folder.parent, &extensions_name, true)
+        .ok_or("The blessed System Folder needs an Extensions folder for this preview.")?;
+    let active = find_child(extensions.cnid, "OpenGLLibrary", false)
+        .ok_or("Install the SheepRazor 0.2.2 OpenGLLibrary on this Mac's private startup disk first.")?;
+    let backup_dir = find_child(system_folder.parent, "OpenGL Spike Backup", true)
+        .ok_or("Keep the Apple library in OpenGL Spike Backup before enabling hosted OpenGL.")?;
+    let backup = find_child(backup_dir.cnid, "OpenGLLibrary", false)
+        .ok_or("Keep the Apple library in OpenGL Spike Backup before enabling hosted OpenGL.")?;
+    let data = |r: &mut R, item: &PlusItem| {
+        let fork = parse_hfsplus_fork(item.data_fork.as_ref().ok_or("Missing OpenGL data fork")?, 0)?;
+        let fork = resolve_hfsplus_fork(&fork, item.cnid, 0, &cat.overflow)?;
+        read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &fork, 4 * 1024 * 1024)
+    };
+    let active_data = data(r, active)?;
+    let resource = resolve_hfsplus_fork(
+        active.rsrc.as_ref().ok_or("Missing OpenGL resource fork")?, active.cnid, 0xff, &cat.overflow,
+    )?;
+    let active_resource = read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &resource, 64 * 1024)?;
+    if sha256_hex(&active_data) != SHEEPRAZOR_DATA_SHA256 || sha256_hex(&active_resource) != SHEEPRAZOR_RESOURCE_SHA256 {
+        return Err("The active OpenGLLibrary does not match the SheepRazor 0.2.2 release.".into());
+    }
+    let backup_data = data(r, backup)?;
+    if !backup_data.starts_with(b"Joy!peffpwpc") || backup_data == active_data {
+        return Err("The backup must contain the original PowerPC OpenGLLibrary.".into());
+    }
+    Ok(())
 }
 
 fn inspect_ati_reader<R: ReadSeek>(r: &mut R) -> AtiExtensionReport {
@@ -3854,6 +3962,21 @@ pub(crate) mod tests {
             img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i].copy_from_slice(&(off as u16).to_be_bytes());
         }
         img
+    }
+
+    #[test]
+    fn hosted_opengl_rejects_wrong_partition_and_truncated_disk() {
+        let mut bytes = vec![0; 4096];
+        bytes[..2].copy_from_slice(b"ER");
+        bytes[512..514].copy_from_slice(b"PM");
+        bytes[516..520].copy_from_slice(&1u32.to_be_bytes());
+        bytes[520..524].copy_from_slice(&4u32.to_be_bytes());
+        bytes[524..528].copy_from_slice(&8u32.to_be_bytes());
+        bytes[560..569].copy_from_slice(b"Apple_HFS");
+        assert!(verify_hosted_opengl_reader(&mut std::io::Cursor::new(&bytes), 2)
+            .unwrap_err().contains("selected startup partition"));
+        assert!(verify_hosted_opengl_reader(&mut std::io::Cursor::new(&bytes), 1)
+            .unwrap_err().contains("exceeds the disk image"));
     }
 
     #[test]

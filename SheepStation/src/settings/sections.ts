@@ -751,7 +751,7 @@ export function renderSettingsSectionContent(
       </div>`}
       ${isNewWorld ? `<div class="form-group">
         <label for="setting-graphics-adapter">Adapter</label>
-        <select class="input" id="setting-graphics-adapter" ${isRunning ? "disabled" : ""}>
+        <select class="input" id="setting-graphics-adapter" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
           <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro — 3D</option>
           <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display — 2D and more sizes</option>
           <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 — experimental</option>
@@ -764,11 +764,19 @@ export function renderSettingsSectionContent(
       </div>` : ""}
       ${isNewWorld ? `<div class="form-group">
         <label for="setting-graphics-choice">Graphics at startup</label>
-        <select class="input" id="setting-graphics-choice" ${isRunning ? "disabled" : ""}>
+        <select class="input" id="setting-graphics-choice" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
           <option value="ask" ${!vm.graphics_choice_remembered ? "selected" : ""}>Ask each time this Mac starts</option>
           <option value="remember" ${vm.graphics_choice_remembered ? "selected" : ""}>Remember the current adapter</option>
         </select>
         <p class="ss-text-muted">Guest Restart keeps the current adapter. Resolution changes still ask for confirmation.</p>
+      </div>` : ""}
+      ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && graphicsAdapter === "rage128") ? `<div class="form-group">
+        <label for="setting-hosted-opengl">Hosted OpenGL Preview</label>
+        <select class="input" id="setting-hosted-opengl" ${isRunning ? "disabled" : ""}>
+          <option value="false" ${!vm.hosted_opengl ? "selected" : ""}>Off</option>
+          <option value="true" ${vm.hosted_opengl ? "selected" : ""}>On</option>
+        </select>
+        <p class="ss-text-muted">Requires a private startup disk prepared with the SheepRazor 0.2.2 library and an Apple OpenGL backup. Shut down and restore the Apple library before switching off. Saved sessions are unavailable while this preview is on.</p>
       </div>` : ""}
       ${isNewWorld && graphicsAdapter === "rage128" ? `<div class="form-group">
         <div class="settings-field-heading"><label for="setting-host-3d-backend">Host 3D Renderer</label>${settingsHelpButton("host-3d")}</div>

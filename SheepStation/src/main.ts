@@ -5153,6 +5153,7 @@ function bindEvents() {
         "setting-gfxaccel": ["gfxaccel", (v) => v],
         "setting-graphics-adapter": ["graphics_adapter", (v) => v],
         "setting-graphics-choice": ["graphics_choice_remembered", (v) => v === "remember" ? "true" : "false"],
+        "setting-hosted-opengl": ["hosted_opengl", (v) => v],
         "setting-host-3d-backend": ["host_3d_backend", (v) => v === "cpu" ? "cpu" : "auto"],
         "setting-disk-transfer-mode": ["disk_transfer_mode", normalizeDiskTransferMode],
         "setting-auto_confirm_repair": ["auto_confirm_repair", (v) => v],
