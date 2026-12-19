@@ -19918,6 +19918,17 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 	return true;
 }
 
+// Allocate only after the faultable load, including when rD aliases
+// the base or index. Segmented loops prove the region fits, so allocating
+// the destination cannot evict a live operand before sign extension.
+static void emit_signed_halfword_result(int rd, bool segmented)
+{
+	const int dst = segmented ? ra_store(rd) : RTMP1;
+	emit32(0x13003C00 | (RTMP1 << 5) | dst); /* SXTH Wd, W1 */
+	if (!segmented)
+		a64_mov_reg(ra_store(rd), RTMP1);
+}
+
 /* ---- Compile one PPC instruction ---- */
 static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool segmented = false) {
 	// Initial active policy bridges every memory word, before any native bytes
@@ -21040,16 +21051,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool seg
 		{	if (ra != 0) { int hA = ra_load(ra); int hB = ra_load(rb); emit32(0x0B000000 | (hB << 16) | (hA << 5) | RTMP0); /* EA = rA + rB */ }
 			else { int hB = ra_load(rb); a64_mov_reg(RTMP0, hB); }
 			emit_guest_ldrh_rev(RTMP1, RTMP0); /* LDRH Wt, [RMEMBASE, X0] + REV16 */
-			// A segmented loop has already proved that all operands fit.
-			// Allocate after the faultable load so a miss sees the old rD,
-			// even when the index is also the destination.
-			if (segmented) {
-				const int hD = ra_store(rd);
-				emit32(0x13003C00 | (RTMP1 << 5) | hD); /* SXTH Wd, W1 */
-				return true;
-			}
-			emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
-			int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+			emit_signed_halfword_result(rd, segmented);
 			return true;
 		}
 		case 371: /* mftb rD,TBR — move from time base (268=TBL, 269=TBU) */
@@ -23013,8 +23015,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool seg
 			emit_add_imm32(RTMP0, hA, (int32_t)simm);
 		}
 		emit_guest_ldrh_rev(RTMP1, RTMP0); /* LDRH Wt, [Xn] + REV16 */
-		emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH Wd, Wn */
-		int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+		emit_signed_halfword_result(rd, segmented);
 		return true;
 	}
 

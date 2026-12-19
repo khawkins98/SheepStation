@@ -116,6 +116,9 @@ seg_rc, seg_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1'})
 (out / 'segmented.log').write_text(seg_text)
 for ro in (0, 1):
     assert f'case=segmented ro={ro} PASS' in seg_text, (ro, out, seg_text[-1500:])
+assert "case=segmented-load-fault PASS" in seg_text, (out, seg_text[-1500:])
+for iteration in (5, 6):
+    assert f'case=segmented-poll iter={iteration} PASS' in seg_text, (iteration, out, seg_text[-1500:])
 assert seg_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in seg_text, (out, seg_rc)
 if a.wp3_arena_census:
     wp3_rc, wp3_text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1'})

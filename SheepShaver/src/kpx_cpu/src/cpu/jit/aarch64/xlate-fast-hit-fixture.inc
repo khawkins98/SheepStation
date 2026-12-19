@@ -34,6 +34,9 @@ bool ns_xlate_jit_test_flush(const char *kind, uint32_t ea, uint32_t msr);
 static bool wp3_canonical_direct_fixture(uint8_t *ram, powerpc_registers *regs);
 static uint32_t s_xlfh_fx_page[2];      /* EA pages the fixture map serves */
 static uint8_t *s_xlfh_fx_frame[2];     /* their host frames */
+// Fixture only. Arm a back-edge poll after entry via a real translation miss.
+static uint32_t *s_xlfh_fx_poll_flags;
+static uint32_t s_xlfh_fx_poll_ea;
 static bool s_xlfh_fx_readonly;         /* refuse stores (protection fault) */
 static bool s_xlfh_fx_aperture;         /* return GUEST_XLATE_APERTURE (-> keep_beq) */
 static uint32_t s_xlfh_fx_span_aperture_ea; /* return GUEST_XLATE_APERTURE only on wide span probe */
@@ -53,6 +56,8 @@ static guest_xlate_status_t xlfh_fx_data(uint32_t ea, uint32_t width, bool store
                                          uint8_t **host)
 {
 	(void)msr;
+	if (s_xlfh_fx_poll_flags && !store && ea == s_xlfh_fx_poll_ea)
+		*s_xlfh_fx_poll_flags |= 1u;
 	if (s_xlfh_fx_span_aperture_ea && ea == s_xlfh_fx_span_aperture_ea && width > s_xlfh_fx_span_min_width)
 		return GUEST_XLATE_APERTURE;
 	if ((ea & 0xfffu) + width > 0x1000u)
@@ -1851,7 +1856,8 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				                             bool ro_mode, int sl_on,
 				                             uint32_t regs_out[PPCR_MSR / 4 + 1],
 				                             uint8_t f_out[4096], uint8_t f2_out[4096],
-				                             uint64_t &slow_delta, bool stop_at_fault = false) -> bool {
+				                             uint64_t &slow_delta, bool stop_at_fault = false,
+				                             unsigned poll_iter = 0, bool fault_load = false) -> bool {
 					s_jit_self_loop_persist = sl_on;
 					s_jit_self_loop_diamond = sl_on;
 					s_xl_cold_flush = 1;
@@ -1875,7 +1881,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					s_xlfh_fx_page[0] = P;  s_xlfh_fx_frame[0] = host_of + F;
 					s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
 					s_xlfh_fx_readonly = ro_mode;
-					s_xlfh_fx_fault_ea = 0;
+					s_xlfh_fx_fault_ea = fault_load ? P2 : 0;
 					s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
 					tlb_clear();
 					fill_entry(P, MSR_BASE, F, false);
@@ -1890,6 +1896,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					raw[PPCR_PC / 4] = CODE;
 					raw[PPCR_MSR / 4] = MSR_BASE;
 					ns_xlate_armed = 1;
+					bool saw_poll = false;
 					ppc_jit_block blk_cache[16] = {};
 					uint64_t m0, fi0, sl0, m1, fi1, sl1;
 					counts(m0, fi0, sl0);
@@ -1904,7 +1911,28 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 							ppc_jit_aarch64_xlate_done(cur, (CODE & 0xfffff000u) | 1u);
 							if (!cok) return false;
 						}
+						if (poll_iter && !saw_poll) {
+							s_xlfh_fx_poll_flags = &raw[PPCR_SPCFLAGS / 4];
+							s_xlfh_fx_poll_ea = P2;
+						}
 						ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_cache[bidx].code, regs);
+						s_xlfh_fx_poll_flags = nullptr;
+						if (poll_iter && (raw[PPCR_SPCFLAGS / 4] & 1u)) {
+							// Iteration five swaps 100 and 80. Six skips the stores
+							// on equality and must retain the previous swap's r7.
+							const bool swap = poll_iter == 5;
+							if (saw_poll || raw[PPCR_PC / 4] != CODE ||
+							    raw[PPCR_GPR(3) / 4] != P2 ||
+							    raw[PPCR_GPR(4) / 4] != r4_i + poll_iter * 2 ||
+							    raw[PPCR_GPR(7) / 4] != 100 ||
+							    raw[PPCR_GPR(10) / 4] != poll_iter ||
+							    raw[PPCR_GPR(12) / 4] != poll_iter + 2 ||
+							    (raw[PPCR_CR / 4] >> 28) != 8 ||
+							    host_of[F2] != 0 || host_of[F2 + 1] != (swap ? 80 : 15))
+								return false;
+							saw_poll = true;
+							raw[PPCR_SPCFLAGS / 4] &= ~1u;
+						}
 						// The fault fixture clears MSR.DR. Re-entering here would
 						// execute the remaining guest instructions in real mode.
 						if (stop_at_fault && !(raw[PPCR_MSR / 4] & 0x10u))
@@ -1915,8 +1943,9 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					memcpy(regs_out, raw, PPCR_MSR + 4);
 					memcpy(f_out, host_of + F, 4096);
 					memcpy(f2_out, host_of + F2, 4096);
+					s_xlfh_fx_fault_ea = 0;
 					s_xlfh_fx_readonly = false;
-					return true;
+					return !poll_iter || saw_poll;
 				};
 				static uint8_t df_off[4096], df2_off[4096], df_on[4096], df2_on[4096];
 				uint32_t dr_off[PPCR_MSR / 4 + 1], dr_on[PPCR_MSR / 4 + 1];
@@ -1973,6 +2002,52 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=segmented ro=%d %s slow=%llu count=%u\n",
 						        ro, ok ? "PASS" : "FAIL",
 						        (unsigned long long)dsl_on, dr_on[PPCR_GPR(10) / 4]);
+						if (!ok) mh_ok = false;
+					}
+					// On the fifth iteration force lha r5,0(r5) through the
+					// slow exit. The fixture replays the load with DR clear, so
+					// it needs the old r5 (P2) as its base and must read the
+					// flat sentinel 0xc0c5, not the translated value 100.
+					const uint32_t loads[] = {
+						wide[0], wide[1], D(14, 5, 3, 0), D(42, 5, 5, 0),
+						wide[3], wide[4], (16u << 26) | (4u << 21) | (1u << 16) | 20u,
+						wide[6], wide[7], wide[9], D(44, 7, 4, 0),
+						wide[11], wide[12], wide[13], wide[14], wide[15],
+					};
+					auto load_fault = [&](int enabled, uint32_t *r, uint8_t *f, uint8_t *f2, uint64_t &slow) {
+						return run_diamond_xlate(loads, sizeof loads / sizeof *loads,
+						                         P + 0xff6u, P + 0xfd4u, 0, false, enabled, r, f, f2, slow, true, 0, true);
+					};
+					const uint64_t load_before = s_sl_segmented_blocks;
+					const bool load_ok = load_fault(0, dr_off, df_off, df2_off, dsl_off) &&
+					    load_fault(1, dr_on, df_on, df2_on, dsl_on) &&
+					    s_sl_segmented_blocks == load_before + 1 && dsl_off == 1 && dsl_on == 1 &&
+					    dr_on[PPCR_GPR(3) / 4] == P2 && dr_on[PPCR_GPR(5) / 4] == 0xffffc0c5u &&
+					    dr_on[PPCR_GPR(10) / 4] == 4 &&
+					    !memcmp(dr_on, dr_off, sizeof dr_on) &&
+					    !memcmp(df_on, df_off, sizeof df_on) && !memcmp(df2_on, df2_off, sizeof df2_on);
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=segmented-load-fault %s r5=%08x/%08x count=%u\n",
+					        load_ok ? "PASS" : "FAIL", dr_on[PPCR_GPR(5) / 4], dr_off[PPCR_GPR(5) / 4],
+					        dr_on[PPCR_GPR(10) / 4]);
+					if (!load_ok) mh_ok = false;
+					// Shift the data-page crossing by one iteration to exercise
+					// both paths. Compare resumed execution to the uninterrupted
+					// nonpersistent loop, including both complete data pages.
+					for (unsigned iter : {5u, 6u}) {
+						const uint32_t start = P2 - 2 * iter;
+						const unsigned n = sizeof wide / sizeof *wide;
+						const uint64_t before = s_sl_segmented_blocks;
+						const bool ok =
+						    run_diamond_xlate(wide, n, start, P + 0xfd4u, 0, false, 0,
+						                      dr_off, df_off, df2_off, dsl_off) &&
+						    run_diamond_xlate(wide, n, start, P + 0xfd4u, 0, false, 1,
+						                      dr_on, df_on, df2_on, dsl_on, false, iter) &&
+						    s_sl_segmented_blocks == before + 1 && !dsl_on && !dsl_off &&
+						    dr_on[PPCR_GPR(10) / 4] == 8 && dr_on[PPCR_PC / 4] == CODE + n * 4 &&
+						    !memcmp(dr_on, dr_off, sizeof dr_on) &&
+						    !memcmp(df_on, df_off, sizeof df_on) && !memcmp(df2_on, df2_off, sizeof df2_on);
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=segmented-poll iter=%u %s\n",
+						        iter, ok ? "PASS" : "FAIL");
 						if (!ok) mh_ok = false;
 					}
 				}

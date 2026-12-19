@@ -600,6 +600,33 @@ def main():
             raise AssertionError(f"{name}: unexpected admission {report}")
         passed += 1
 
+    # lha replaces its own base. On the skip path the previous loaded
+    # value must survive. Check the two signed boundaries independently.
+    for value, threshold in ((-32768, 1), (32767, 1), (-32768, 0)):
+        setup = load_u32(25, DATA_BASE) + [
+            li(26, 0), li(22, 3), li(4, value), sth(4, 25, 2), li(7, 55),
+        ]
+        body = [
+            addi(5, 26, 1), addi(6, 5, 2), cmpwi(0, 26, threshold),
+            bc(4, 0, 20), addi(7, 25, 4), lha(7, 7, -2),
+            addi(8, 7, 1), addi(9, 8, 2),
+            addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2),
+            cmpw(0, 26, 22), bc(12, 0, -48),
+        ]
+        words, lpc = build_split_program(setup, body)
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        got, log = run_prog(binary, prefs, home, words, lpc,
+                            extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": "1"})
+        name = f"segmented lha value={value} threshold={threshold}"
+        assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 13), 22, 25, 26]] + ["cr"])
+        if int(got["r7"], 16) != ((value if threshold else 55) & 0xFFFFFFFF):
+            raise AssertionError(f"{name}: incorrect sign extension or skip")
+        code = dump_arm64_words(log, lpc)
+        targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+        if " segmented=1 " not in log or len(targets) != 1 or targets[0] not in range(21, 29):
+            raise AssertionError(f"{name}: unexpected SXTH destinations {targets}")
+        passed += 1
+
     # 13. Speedometer CPU bubble-sort diamond shape (lhau + lhau + cmpw + ble -> bdnz + swap sthu)
     # Seed 8 alternating sorted/unsorted/equal 16-bit elements at DATA_BASE+0x200 and +0x400.
     vals_a = [10, 50, 20, -3 & 0xFFFF, 100, 15, 7, 99]
