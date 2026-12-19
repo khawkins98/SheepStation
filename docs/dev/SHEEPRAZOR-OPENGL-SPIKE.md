@@ -301,7 +301,8 @@ lane and `--guest-vm off` to test the hybrid VM policy. Both targets clone
 Add `--display standard` to `E2E_QUAKE3_ARGS` to run hosted OpenGL on Standard
 Display. The runner explicitly switches off the ATI device and its apertures
 and requires an emulator receipt for the mapped Standard Display framebuffer.
-Use `--guest-vm on` on the prepared fixture for this arm.
+Use `--guest-vm on` on the prepared fixture, or `--guest-vm disk` on a
+private clone with Virtual Memory switched off in the guest Memory panel.
 
 ### Preparing another private preview disk
 
@@ -425,6 +426,15 @@ With `NS_M18_GUEST_VM_OFF=1` on the same VM-requesting fixture, the Standard
 Display boot stalled before Finder. The bridge-off control reproduced the
 stall. The QEMU early-boot trajectory comparison lacked the guest reach
 measurements needed to identify the first divergent landmark.
+
+A separate v02.28 clone saved VM Off through the guest Memory panel and
+shut down cleanly. Cold boot controls on that clone reached Finder with
+the bridge on and off. A shared Quake attempt stalled before Finder, then
+an exclusive rerun following the guest setting rendered all 1,346 frames
+with zero rejected swaps and shut down cleanly. The Memory panel reported
+Off before shutdown and the replay log recorded no VM start. The different
+boot outcomes leave VM-off reliability open. The installed Quake fixture
+and its archive both passed their recorded SHA-256 checks again.
 
 ## Estimate
 

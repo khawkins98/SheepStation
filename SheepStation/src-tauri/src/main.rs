@@ -5862,6 +5862,9 @@ fn update_vm_setting_for_state(
         if profile.machine_target != "newworld" {
             return Err("ATI Rage 128 graphics is available only for NewWorld Macs.".to_string());
         }
+        if enabled && profile.hosted_opengl {
+            return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
+        }
         // Store hardware intent in the manifest rather than an emulator preference: the shared
         // NewWorld launcher consumes three environment inputs as one indivisible machine shape.
         // Legacy callers only knew the Rage 128 boolean; keep that contract unambiguous.
