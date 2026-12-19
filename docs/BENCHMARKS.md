@@ -902,6 +902,7 @@ were excluded. SheepStation and QEMU results elsewhere on this page come from ea
 | Fractal Carbon (MFlops) | 4968.9, 4628.2 | 4968.9, 4938.6 | 4,798.5 | 4,953.8 | +3.2% |
 | Photoshop Unsharp Mask | 2.510, 2.546 | 2.434, 2.663 | 2.53 s | 2.55 s | +0.8% |
 | iMovie H.263 export | 2.808, 2.612 | 2.954, 2.976 | 2.71 s | 2.97 s | +9.4% |
+| iTunes 2.0.4 MP3 encode | 2.886, 2.932 | 2.956, 3.160 | 2.91 s | 3.06 s | +5.1% |
 | MacBench Processor | 18723, 18501 | 18538, 18545 | 18,612.0 | 18,541.5 | −0.4% |
 | MacBench Disk | 8057, 5452 | 6541, 5810 | 6,754.5 | 6,175.5 | −8.6% |
 | MacBench Graphics | 7091, 26439 | 25447, 22155 | 16,765.0 | 23,801.0 | +42.0% |
@@ -939,6 +940,14 @@ using CD-ROM Movie, Medium. Timing runs from Save until the main window
 returns. All four 396,520-byte movies matched the reference H.263 stream
 and decoded video and audio hashes. Both tests used separate prepared disks.
 Frame polling limits precision, especially on these short tasks.
+
+On December 19, iTunes 2.0.4 converted a 30-second AIFF to a 160 kbps MP3
+in each of four runs. We timed the Choose click to the first frame after
+conversion where the Converting banner was gone and the library showed
+two tracks totaling 1:00. The mean gap of 0.15 s was smaller than the
+0.21–0.28 s between the final two sampled frames of each conversion.
+All four 603,433-byte files matched the reference MP3 byte for byte
+(SHA-256 `d8d3cbd0e53aa4b3951c18e09e2759a8c001af6c7ccd46332d7c9971171d9682`).
 
 MacBench 5.0 ran on December 19 at 800×600 with its own CD and a fresh clone
 of the installed system for each run. Scores are relative to a Power Macintosh
