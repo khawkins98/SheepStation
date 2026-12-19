@@ -242,6 +242,14 @@ JIT dispatch in both exclusive runs. The exact guest sites driving the increased
 decoded execution remain unmeasured. Both host samples ran during separate
 functional replays outside the exclusive benchmark table.
 
+A separate paired JIT-exit census found 16.64 million scalar FP slow calls
+with VM on and zero with VM off. Nearly all of the VM-on calls classified their
+result as subnormal. Both census arms completed the 1,346-frame replay. These
+are whole-session counters, including boot and menus, and the census can alter
+execution timing. The counts identify a floating-point difference to localize
+alongside the CPU profiles. They do not prove which guest routine produced it
+or how much of the VM-on slowdown it explains.
+
 ### Running the hosted Quake lane
 
 ```sh
@@ -279,7 +287,11 @@ To test recovery on a clone of that prepared disk, build and launch
 `OpenGLSpikeRestore_APPL` in the same way. It verifies both active forks against
 the release before exchanging them with the backup. The recovery arm recorded
 `active-hosted-forks=0`, `exchange-forks=0`, `restore=0` and a clean shutdown.
-The next boot can use the Apple library with the bridge disabled.
+The next cold boot verified the Apple shared library with the bridge disabled.
+The guest saw a zero bridge entry word and enumerated the Apple software and
+accelerated ATI renderers. It then shut down cleanly. The canonical installed
+Quake disk and its December 18 archive both retained SHA-256
+`3b63bc5f7ab9605fb6cd479204f7addfead3d063eb20d7b8603a79957f82983f`.
 [Exchange disk and journal helpers](../../SheepShaver/e2e/run_ati_pixel_witness.py)
 [Guest fixture source](../../SheepShaver/tools/guest-testbench/opengl_fixture.c)
 
