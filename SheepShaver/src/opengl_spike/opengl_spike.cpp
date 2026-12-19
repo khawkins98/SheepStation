@@ -28,6 +28,8 @@ constexpr uint32_t kRendererMemory = 32u << 20;
 constexpr uint32_t kMaxSize = 1024;
 constexpr uint32_t kMaxVertices = 16384;
 constexpr size_t kMaxProcesses = 8;
+constexpr unsigned kStartupTraceLimit = 128;
+unsigned startup_trace_count = 0;
 enum {
 	kRGBA = 4, kDoubleBuffer = 5, kRedSize = 8, kGreenSize = 9, kBlueSize = 10,
 	kAlphaSize = 11, kDepthSize = 12, kStencilSize = 13, kNoRecovery = 72,
@@ -56,6 +58,15 @@ bool timings_enabled()
 	static const bool enabled = [] {
 		const char *timings = getenv("NS_OPENGL_SPIKE_TIMINGS");
 		return timings && strcmp(timings, "1") == 0;
+	}();
+	return enabled;
+}
+
+bool startup_trace_enabled()
+{
+	static const bool enabled = [] {
+		const char *trace = getenv("NS_OPENGL_SPIKE_STARTUP_TRACE");
+		return trace && strcmp(trace, "1") == 0;
 	}();
 	return enabled;
 }
@@ -141,7 +152,7 @@ bool device_list(const OpenGLSpikeCall &call)
 	return call.gpr[1] == 1 && opengl_spike::ReadWord(call.msr, call.gpr[0], device) && device;
 }
 
-uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
+uint32_t choose_format(const OpenGLSpikeCall &call, Process &process, unsigned trace)
 {
 	if (!device_list(call))
 		return report_agl_error(process, kBadDevice);
@@ -155,6 +166,8 @@ uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
 		uint32_t attr, value;
 		if (!opengl_spike::ReadWord(call.msr, call.gpr[2] + i * 4, attr))
 			return report_agl_error(process, kBadPointer);
+		if (trace)
+			fprintf(stderr, "[OPENGL-STARTUP] call=%u attribute[%u]=%u\n", trace, i, attr);
 		switch (attr) {
 		case 0:
 			if (!rgba)
@@ -175,6 +188,8 @@ uint32_t choose_format(const OpenGLSpikeCall &call, Process &process)
 		case kAlphaSize: case kDepthSize: case kStencilSize:
 			if (++i == 32 || !opengl_spike::ReadWord(call.msr, call.gpr[2] + i * 4, value))
 				return report_agl_error(process, kBadPointer);
+			if (trace)
+				fprintf(stderr, "[OPENGL-STARTUP] call=%u value[%u]=%u\n", trace, i, value);
 			if (attr == kDepthSize) {
 				if (value > 24)
 					return report_agl_error(process, kBadAttribute);
@@ -507,7 +522,7 @@ void Missing(const char *what)
 
 }
 
-uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
+static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace)
 {
 	if (call.selector == gl::F_INIT) {
 		auto previous = processes.find(call.toc);
@@ -584,7 +599,7 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 			process.renderer = false;
 		return 0;
 	case gl::F_aglChoosePixelFormat:
-		return choose_format(call, process);
+		return choose_format(call, process, trace);
 	case gl::F_aglDescribePixelFormat:
 		return describe_format(call, process);
 	case gl::F_aglDestroyPixelFormat:
@@ -657,11 +672,39 @@ uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
 	}
 }
 
+uint32_t OpenGLSpikeDispatch(const OpenGLSpikeCall &call)
+{
+	if (!startup_trace_enabled() || startup_trace_count >= kStartupTraceLimit)
+		return dispatch(call, 0);
+
+	// Trace before filtering so a dropped selector and a zero return are visible.
+	// The per-boot cap prevents an active draw loop from flooding the log.
+	const unsigned trace = ++startup_trace_count;
+	static const char *const names[] = {
+#define GL_FUNCTION(index, name, result, args) #name,
+#include "opengl/gl_functions.inc"
+#undef GL_FUNCTION
+		"CFMInit", "CFMTerm",
+	};
+	static_assert(sizeof(names) / sizeof(*names) == gl::F_TERM + 1);
+	const char *name = call.selector < sizeof(names) / sizeof(*names) ? names[call.selector] : "unknown";
+	fprintf(stderr, "[OPENGL-STARTUP] call=%u selector=%u name=%s toc=%08x args=%08x,%08x,%08x,%08x,%08x\n",
+	        trace, call.selector, name, call.toc, call.gpr[0], call.gpr[1], call.gpr[2], call.gpr[3], call.gpr[4]);
+	const uint32_t result = dispatch(call, trace);
+	const auto found = processes.find(call.toc);
+	const Process *process = found == processes.end() ? nullptr : &found->second;
+	fprintf(stderr, "[OPENGL-STARTUP] call=%u result=%08x process=%u error=%u context=%u current=%u port=%08x\n",
+	        trace, result, unsigned(process != nullptr), process ? process->agl_error : 0,
+	        unsigned(process && process->context), unsigned(process && process->current), process ? process->window_port : 0);
+	return result;
+}
+
 void OpenGLSpikeReset()
 {
 	for (auto &entry : processes)
 		destroy_context(entry.second);
 	processes.clear();
+	startup_trace_count = 0;
 }
 
 void OpenGLSpikeInitialize()

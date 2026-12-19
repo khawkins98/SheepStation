@@ -465,6 +465,15 @@ and scene content. This was a shared functional run.
   HFS+ volume reproduced the result seen on read-only optical media.
   [Upstream Mac OS 9 release](https://sourceforge.net/projects/gltron/files/gltron-mac/0.70/gltron-0.70-macos9.sit/download)
 
+For startup diagnostics, use `NS_OPENGL_SPIKE_STARTUP_TRACE=1`. The per-boot
+trace records the first 128 calls, including dispatched names, arguments,
+results, AGL errors and context state. It records the attribute words the
+pixel-format parser reads. On the v02.28, VM-on, ATI-disabled clone, Quake
+filled the trace, completed all 1,346 frames and shut down cleanly. The same
+trace on GLTron recorded only library init and termination. A guest CFM
+probe resolved the 14 requested GL and AGL exports, including all seven
+AGL entry names listed by GLTron's bundled SDL, as transition vectors.
+
 ## Estimate
 
 These are cumulative estimates for one developer on macOS, assuming a reviewed, attributed
