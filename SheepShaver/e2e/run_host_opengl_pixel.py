@@ -20,21 +20,23 @@ from sse2e.driver import UiDriver
 from sse2e.session import GuestSession, file_sha256
 
 APP = "OpenGLTexturedProbe"
+FRONT_APP = "OpenGLFrontProbe"
 DEFAULT_PROBE = Path(__file__).resolve().parents[1] / "build" / "guest-testbench" / f"{APP}.bin"
 
 
-def check_journal(journal: str) -> None:
+def check_journal(journal: str, front_buffer: bool = False) -> None:
     # Each TestOut starts empty. Require the complete app lifecycle as well as
     # individual pixel checks so a partial run cannot pass on an early sample.
-    required = {
-        "triangle-metadata=pass", "lights=8", "glu-table=pass", "indexed-lighting=pass",
-        "sequential-lighting=pass", "texture-inputs=cross-page", "gl-error=0",
-        "buffer-rect=pass", "triangle=pass", "closeconnection=0",
-    }
+    required = {"triangle-metadata=pass", "lights=8", "triangle=pass", "closeconnection=0"}
+    if front_buffer:
+        required.add("front-finish=pass")
+    else:
+        required.update({"glu-table=pass", "indexed-lighting=pass", "sequential-lighting=pass",
+                         "texture-inputs=cross-page", "gl-error=0", "buffer-rect=pass"})
     missing = required.difference(journal.split())
     if missing:
         raise RuntimeError(f"missing guest receipts: {sorted(missing)}")
-    for mode in ("1700", "1701", "1702"):
+    for mode in (() if front_buffer else ("1700", "1701", "1702")):
         if f"matrix-roundtrip mode={mode} result=pass" not in journal.splitlines():
             raise RuntimeError(f"missing matrix round-trip receipt for mode {mode}")
     if (not journal.startswith("app-entry\n") or not journal.rstrip().endswith("\napp-exit")
@@ -42,8 +44,9 @@ def check_journal(journal: str) -> None:
         raise RuntimeError("failed or incomplete OpenGL probe journal")
 
 
-def run(system: Path, probe: Path, guest_vm: str, work: Path) -> None:
-    exchange = build_testout_disk(work, probe, app_name=APP)
+def run(system: Path, probe: Path, guest_vm: str, work: Path, front_buffer: bool = False) -> None:
+    app = FRONT_APP if front_buffer else APP
+    exchange = build_testout_disk(work, probe, app_name=app)
     env = {
         **STANDARD_DISPLAY_ENV,
         "NS_OPENGL_SPIKE": "1", "NS_OPENGL_SPIKE_TIMINGS": "1", "NS_UI_AUTH": "1",
@@ -70,12 +73,12 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path) -> None:
             finder.open_path(driver, ("TestOut",), focus_desktop=True, timeout=30,
                              settle_restore=waits.DEFAULT_RESTORE_SETTLE_S)
             driver.key("esc")
-            driver.type_text(APP, delay=0.07)
+            driver.type_text(app, delay=0.07)
             time.sleep(0.7)
             offset = len(guest.log_text())
             driver.key("super-o")
             deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and not HOST_SUMMARY.search(guest.log_text(), offset):
+            while time.monotonic() < deadline and "[OPENGL-SPIKE] selector=408 " not in guest.log_text()[offset:]:
                 time.sleep(0.4)
             snapshot = driver.wait_for(finder.is_finder_owner, timeout=25, step="probe exited to Finder")
             outcome = guest.shutdown(timeout=60)
@@ -96,11 +99,14 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path) -> None:
     ):
         raise RuntimeError(f"guest VM {guest_vm} was not confirmed")
     summaries = HOST_SUMMARY.findall(log, offset)
-    if len(summaries) != 1 or summaries[0][:2] != ("6", "0"):
-        raise RuntimeError(f"expected six swaps and zero rejects, got {summaries}")
+    swaps = 0 if front_buffer else 6
+    actual = [summary[:2] for summary in summaries]
+    expected = [(str(swaps), "0")] if swaps else []
+    if actual != expected:
+        raise RuntimeError(f"expected {swaps} swaps and zero rejects, got {summaries}")
     journal = read_testout_journal(exchange, work, journal_name="opengl_abi_probe.txt")
     print(journal)
-    check_journal(journal)
+    check_journal(journal, front_buffer)
     result = {
         "verdict": "PASS",
         "binary_sha256": binary_sha256,
@@ -110,7 +116,7 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path) -> None:
         "guest_vm": guest_vm,
         "guest_vm_witness": vm.to_dict(),
         "dserr": dserr.to_dict(),
-        "host_opengl": {"swaps": 6, "rejected": 0},
+        "host_opengl": {"swaps": swaps, "rejected": 0, "front_buffer": front_buffer},
         "shutdown": outcome,
     }
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -119,19 +125,22 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--system", type=Path, required=True, help="Prepared Mac OS 9.2.2 disk")
-    parser.add_argument("--probe", type=Path, default=DEFAULT_PROBE,
-                        help="OpenGLTexturedProbe.bin built with SHEEPRAZOR_OPENGL_MACBINARY")
+    parser.add_argument("--probe", type=Path, help="Probe MacBinary built with SHEEPRAZOR_OPENGL_MACBINARY")
+    parser.add_argument("--front-buffer", action="store_true", help="Test single-buffer glFinish and glFlush without swaps")
     parser.add_argument("--guest-vm", choices=("on", "off"), required=True,
                         help="on requires VM enabled in the guest Memory control panel")
     args = parser.parse_args()
+    if args.probe is None:
+        args.probe = DEFAULT_PROBE.with_name(f"{FRONT_APP}.bin") if args.front_buffer else DEFAULT_PROBE
     for path in (args.system, args.probe):
         if not path.is_file():
             parser.error(f"missing file: {path}")
     work = Path(tempfile.mkdtemp(prefix="sheep-opengl-pixel-")).resolve()
     print(f"artifacts={work} system={args.system.resolve()} probe_sha256={file_sha256(args.probe)}",
           flush=True)
-    run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work)
-    print(f"PASS Standard Display guest VM {args.guest_vm}, six swaps, zero rejects")
+    run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work, args.front_buffer)
+    witness = "front-buffer finish and flush" if args.front_buffer else "six swaps, zero rejects"
+    print(f"PASS Standard Display guest VM {args.guest_vm}, {witness}")
 
 
 if __name__ == "__main__":

@@ -177,6 +177,9 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     FnGlBegin begin = NULL;
     Color3f color = NULL;
     FnGlEnd end = NULL;
+#ifdef OPENGL_FRONT_BUFFER_PROBE
+    void (*flush)(void) = NULL, (*finish)(void) = NULL;
+#endif
     typedef void (*Vertex2f)(GLfloat, GLfloat);
     Vertex2f vertex = NULL;
 
@@ -190,13 +193,23 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
         tb_log_line(journal, "triangle-bind=fail");
         return false;
     }
+#ifdef OPENGL_FRONT_BUFFER_PROBE
+    if (!GL_PROBE_BIND(glFlush, flush) || !GL_PROBE_BIND(glFinish, finish)) {
+        tb_log_line(journal, "front-bind=fail");
+        return false;
+    }
+#endif
 #undef GL_PROBE_BIND
 
     enum { size = 128 };
     const Rect pixels = {0, 0, size, size};
     const Rect placement = {100, 100, 100 + size, 100 + size};
     Rect left_only = {0, 0, size, size / 2};
-    const GLint attrs[] = {AGL_RGBA, AGL_DOUBLEBUFFER, 72, AGL_ACCELERATED, AGL_RED_SIZE, 5,
+    const GLint attrs[] = {AGL_RGBA,
+#ifndef OPENGL_FRONT_BUFFER_PROBE
+                           AGL_DOUBLEBUFFER,
+#endif
+                           72, AGL_ACCELERATED, AGL_RED_SIZE, 5,
                            AGL_GREEN_SIZE, 5, AGL_BLUE_SIZE, 5, AGL_ALPHA_SIZE, 0,
                            13, 8, AGL_DEPTH_SIZE, 16, AGL_NONE};
     AGLDevice device = GetMainDevice();
@@ -236,6 +249,18 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
         }
     }
 
+#ifdef OPENGL_FRONT_BUFFER_PROBE
+    // Neither test uses aglSwapBuffers. The first call must write through to
+    // the front GWorld before the subsequent flush draws over it.
+    clear_color(0.0f, 1.0f, 0.0f, 1.0f);
+    clear(GL_COLOR_BUFFER_BIT);
+    finish();
+    const unsigned char *first_pixel = (const unsigned char *)GetPixBaseAddr(source);
+    Boolean finished = first_pixel[1] <= 4 && first_pixel[2] >= 240 && first_pixel[3] <= 4;
+    tb_log_line(journal, "front-finish=%s", finished ? "pass" : "fail");
+    if (!finished)
+        goto done;
+#endif
     clear_color(0.0f, 0.0f, 0.25f, 1.0f);
     clear(GL_COLOR_BUFFER_BIT);
 #ifdef OPENGL_TEXTURED_PROBE
@@ -253,7 +278,11 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     vertex(0.0f, 0.8f);
     end();
 #endif
+#ifdef OPENGL_FRONT_BUFFER_PROBE
+    flush();
+#else
     swap(context);
+#endif
     if (!direct) {
         const unsigned char *image = (const unsigned char *)GetPixBaseAddr(source);
         const unsigned char *center = image + 76 * ((*source)->rowBytes & 0x3fff) + 48 * 4;

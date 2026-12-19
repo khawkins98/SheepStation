@@ -359,9 +359,9 @@ bool frame_trace_due(const Process &process)
 	return frame <= 4 || (frame <= 1024 && !(frame & (frame - 1)));
 }
 
-bool present_window(const OpenGLSpikeCall &call, Process &process, bool trace)
+bool present_window(const OpenGLSpikeCall &call, Process &process, bool trace, bool wait_if_clipped = false)
 {
-	if (call.gpr[0] != kContext || !process.context || process.drawing)
+	if (!process.context || process.drawing)
 		return false;
 	opengl_spike::WindowTarget window;
 	if (!opengl_spike::ReadWindowTarget(call, process.window_port, window,
@@ -372,8 +372,12 @@ bool present_window(const OpenGLSpikeCall &call, Process &process, bool trace)
 	    window.drawable.bottom - window.drawable.top != int(height))
 		return false;
 	const auto &clip = window.clip;
-	if (clip.right <= clip.left || clip.bottom <= clip.top)
-		return true;
+	if (clip.right <= clip.left || clip.bottom <= clip.top) {
+		// Hidden drawables still advance the GPU target without touching scanout.
+		if (wait_if_clipped && !gl::ContextReadLater(process.context))
+			return false;
+		return gl::ContextRead(process.context, nullptr);
+	}
 
 	if (!read_pixels(process, width, height))
 		return false;
@@ -420,7 +424,7 @@ struct RowChunk {
 bool present(const OpenGLSpikeCall &call, Process &process)
 {
 	const Offscreen &target = process.target;
-	if (call.gpr[0] != kContext || !process.context || !target.base || process.drawing)
+	if (!process.context || !target.base || process.drawing)
 		return false;
 
 	// Resolve every guest destination in this trap before modifying the first
@@ -519,6 +523,22 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 	// pointer-taking case in this set uses translated, checked guest copies.
 	// Keep the other donor cases inaccessible while their memory ABI is unported.
 	switch (call.selector) {
+	case gl::F_glFlush:
+	case gl::F_glFinish:
+		if (!process.context || process.drawing)
+			return 0;
+		if (gl::ContextDrawsToFront(process.context)) {
+			if (process.window_port)
+				present_window(call, process, false, call.selector == gl::F_glFinish);
+			else
+				present(call, process);
+		} else if (call.selector == gl::F_glFinish) {
+			if (gl::ContextReadLater(process.context))
+				gl::ContextRead(process.context, nullptr);
+		} else {
+			gl::ContextRead(process.context, nullptr);
+		}
+		return 0;
 	case gl::F_glBegin:
 		if (process.drawing || call.gpr[0] > 9)
 			return 0;
@@ -613,7 +633,6 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 	case gl::F_glDrawBuffer:
 	case gl::F_glEnable:
 	case gl::F_glEnableClientState:
-	case gl::F_glFinish:
 	case gl::F_glFrustum:
 	case gl::F_glGetError:
 	case gl::F_glGenTextures:
@@ -858,7 +877,8 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		const bool timed = timings_enabled();
 		const uint64_t start = timed ? clock_us() : 0;
 		const bool trace_frame = startup_trace_enabled() && frame_trace_due(process);
-		const bool drawn = window ? present_window(call, process, trace_frame) : present(call, process);
+		const bool drawn = call.gpr[0] == kContext &&
+		                   (window ? present_window(call, process, trace_frame) : present(call, process));
 		if (startup_trace_enabled() && process.context)
 			gl::ContextTraceFrame(process.context, trace_frame);
 		const uint64_t count = drawn ? ++process.swaps : ++process.rejected_swaps;
