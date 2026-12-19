@@ -163,6 +163,7 @@ describe("disclosure inventory", () => {
         "display:setting-gfxaccel",
         "display:setting-graphics-adapter",
         "display:setting-graphics-choice",
+        "display:setting-hosted-opengl",
         "display:setting-scale_integer",
         "display:setting-scale_nearest",
         "display:setting-screen-h",
