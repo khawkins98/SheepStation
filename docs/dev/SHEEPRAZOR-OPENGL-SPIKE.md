@@ -104,6 +104,12 @@ of the earlier first-vertex failure remains unidentified. The private evidence
 is in `gl-spike.q4PrHt/launch-triangle-vm-off-{slow-control,fast-paired}.log` under
 the Quake workload directory.
 
+A same-PID Finder restart also passed on VM-on. Two separately named copies
+of the drawable probe recorded the same triangle and overlap results, one before
+and one after Restart. Both CFM connections closed, the second boot republished
+the thunk entry, and Finder shut down cleanly. The private journals are in
+`gl-spike.q4PrHt/triangle-vm-on-restart/`.
+
 ### Quake III renderer discovery
 
 A local SheepRazor 0.2.2 reference run with OpenGL logging enabled captured the demo's
@@ -209,10 +215,14 @@ score crop, `vm-off-score-assisted.png`, has SHA-256
 An eight-second VM-on host process sample during arena playback found the PPC
 CPU thread in the translation-safe decoded instruction loop in 1,179 of 1,710
 samples (69%). The SDL GPU readback call was on that thread in 89 samples (5%).
-The exact PPC sites responsible for the decoded work are still unmeasured.
-The exit receipt confirmed that the JIT fast path was active elsewhere in the
-VM-on run. The profile was a separate functional run and excluded from the
-exclusive benchmark table.
+The matching VM-off host sample found the decoded loop in 459 of 1,618 samples
+(28%), including 456 in its nested SheepShaver dispatch handler. VM-on had 151 samples
+under that handler within the same loop. The guest instruction handlers account
+for most of the remaining VM-on samples in the loop. The SDL GPU readback call
+was present in 275 VM-off samples (17%). The exit receipt confirmed active native
+JIT dispatch in both exclusive runs. The exact guest sites driving the increased
+decoded execution remain unmeasured. Both host samples ran during separate
+functional replays outside the exclusive benchmark table.
 
 ### Running the hosted Quake lane
 
