@@ -2030,6 +2030,33 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					        load_ok ? "PASS" : "FAIL", dr_on[PPCR_GPR(5) / 4], dr_off[PPCR_GPR(5) / 4],
 					        dr_on[PPCR_GPR(10) / 4]);
 					if (!load_ok) mh_ok = false;
+					// The load now advances r3 itself. Replay must see the
+					// pre-update base (P2-2) and, for lhaux, the old index in r5.
+					for (bool indexed : {false, true}) {
+						const uint32_t update[] = {
+							wide[1], D(14, 5, 0, 2),
+							indexed ? ((31u << 26) | (5u << 21) | (3u << 16) | (5u << 11) | (375u << 1))
+							        : D(43, 5, 3, 2),
+							wide[3], wide[4], wide[5], wide[6], wide[7], wide[8], wide[9], wide[10],
+							wide[11], wide[12], wide[13], wide[14], wide[15],
+						};
+						auto fault = [&](int enabled, uint32_t *r, uint8_t *f, uint8_t *f2, uint64_t &slow) {
+							return run_diamond_xlate(update, sizeof update / sizeof *update,
+							                         P2 - 10u, P + 0xfd4u, 0, false, enabled, r, f, f2, slow, true, 0, true);
+						};
+						const uint64_t before = s_sl_segmented_blocks;
+						const bool ok = fault(0, dr_off, df_off, df2_off, dsl_off) &&
+						    fault(1, dr_on, df_on, df2_on, dsl_on) &&
+						    s_sl_segmented_blocks == before + 1 && dsl_off == 1 && dsl_on == 1 &&
+						    dr_on[PPCR_GPR(3) / 4] == P2 && dr_on[PPCR_GPR(5) / 4] == 0xffffc0c5u &&
+						    dr_on[PPCR_GPR(10) / 4] == 4 &&
+						    !memcmp(dr_on, dr_off, sizeof dr_on) &&
+						    !memcmp(df_on, df_off, sizeof df_on) && !memcmp(df2_on, df2_off, sizeof df2_on);
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=update-fault indexed=%d %s base=%08x result=%08x count=%u\n",
+						        indexed, ok ? "PASS" : "FAIL", dr_on[PPCR_GPR(3) / 4],
+						        dr_on[PPCR_GPR(5) / 4], dr_on[PPCR_GPR(10) / 4]);
+						if (!ok) mh_ok = false;
+					}
 					// Shift the data-page crossing by one iteration to exercise
 					// both paths. Compare resumed execution to the uninterrupted
 					// nonpersistent loop, including both complete data pages.

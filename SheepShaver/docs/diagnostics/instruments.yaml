@@ -1908,8 +1908,8 @@ records:
     receipt: null
   - name: "NS_JIT_BLOCK_POOL"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_block_pool_configure"
-    purpose: "Block-metadata pool cap (entries; physical capacity 262144). A full pool forces a full JIT cache flush, which also discards every dormant [#2601](https://github.com/khawkins98/NewSheep/issues/2601) content-reuse record. An explicit positive value always wins (clamped to 262144); NS_JIT_BLOCK_POOL=131072 is the rollback for the [#2601](https://github.com/khawkins98/NewSheep/issues/2601) reuse-coupled default."
-    default: "262144 when NS_JIT_CONTENT_REUSE is effectively on (1 or shadow, after observer refusal); 131072 when reuse is off. Invalid values fall back to that default with a receipt."
+    purpose: "Block-metadata pool cap (entries; physical capacity 524288). A full pool forces a full JIT cache flush, which also discards every dormant [#2601](https://github.com/khawkins98/NewSheep/issues/2601) content-reuse record. An explicit positive value always wins (clamped to 524288); NS_JIT_BLOCK_POOL=131072 is the rollback for the [#2601](https://github.com/khawkins98/NewSheep/issues/2601) reuse-coupled default."
+    default: "524288 when NS_JIT_CONTENT_REUSE is effectively on (1 or shadow, after observer refusal); 131072 when reuse is off. Invalid values fall back to that default with a receipt."
     off_state: "receipt-only"
     couples_behaviour: "true"
     output_marker: "PPC-JIT-A64: code cache ... (effective N source=default|default-reuse|env content_reuse=1|shadow|0)"
@@ -2579,8 +2579,8 @@ records:
     receipt: null
   - name: "NS_JIT_INVALIDATION_BLOCK_INDEXED"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
-    purpose: "Default-off target-chain (`1`) and block-leader (`2` or separate flag) invalidation experiments"
-    default: null
+    purpose: "Add bounded block-leader lookup to NS_JIT_INVALIDATION_INDEXED modes 0 or 1 with any nonempty value except literal 0. Mode 2 always includes it, even with this override set to 0."
+    default: "Unset. The default invalidation mode (2) already includes block-leader lookup."
     output_marker: null
     output_marker_source_file: null
     lane_visibility: null
@@ -13043,7 +13043,7 @@ records:
   - name: "NS_JIT_CONTENT_REUSE"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_content_reuse_init"
     purpose: "[#2601](https://github.com/khawkins98/NewSheep/issues/2601) content-validated reuse of invalidated ordinary-RAM translations on the main compile path. Literal 1 revives a dormant same-generation body when the exact consumed source words (memcmp), host fetch pointer, interned compile context and chain/MMIO eligibility all match; literal shadow compiles fresh, publishes the fresh block and compares it with the would-be revived body. Invalidation and incoming-chain restoration always run; outgoing edges are reverted and released at retire and re-registered at revive."
-    default: "on since 2026-10-25 (maintainer decision, [#2601](https://github.com/khawkins98/NewSheep/issues/2601)): unset or empty -> on (source=default); literal 1 -> on, shadow -> comparator (source=env); literal 0 -> off (rollback, source=env); any other value -> off (source=env-malformed). Any armed diagnostic observer refuses it (effective=0). Effective on also raises the NS_JIT_BLOCK_POOL default to 262144."
+    default: "on since 2026-10-25 (maintainer decision, [#2601](https://github.com/khawkins98/NewSheep/issues/2601)): unset or empty -> on (source=default); literal 1 -> on, shadow -> comparator (source=env); literal 0 -> off (rollback, source=env); any other value -> off (source=env-malformed). Conflicting observers such as NS_JIT_DUMP_ARM64 force effective=0. Check refused_by in the init receipt. Effective on also raises the NS_JIT_BLOCK_POOL default to 524288."
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-CONTENT-REUSE]"
@@ -13919,6 +13919,20 @@ records:
     added: "2026-12-10"
     superseded_by: null
     receipt: "jit-test/run-self-loop-persist.py; jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_SIGNED_UPDATE_DIRECT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_signed_update_direct"
+    purpose: "Sign-extend lhau and lhaux into the allocated destination after memory access and base update. Saves one register move per native execution. Independent of segmented loops."
+    default: "off, only literal 1 enables. Unset or use 0 and restart to roll back."
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-SIGNED-UPDATE]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 JIT update-form signed halfword loads"
+    blind_to: "The marker reports policy selection only. It cannot count executed loads or show a timing gain."
+    issue: null
+    added: "2026-12-20"
+    superseded_by: null
+    receipt: "jit-test/run-self-loop-persist.py and jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_SELF_LOOP_SEGMENTED"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_segmented_enabled"
     purpose: "Allow an integer loop with one forward skip to retain shared GPRs when its three regions each fit the allocator but the whole loop does not. Writes local values back at region boundaries."

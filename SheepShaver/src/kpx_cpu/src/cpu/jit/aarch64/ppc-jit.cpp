@@ -1444,7 +1444,7 @@ static bool jit_bc_ready = false;
 
 /* Block-metadata pool cap. Resolution order (#2601, maintainer decision
  * 2026-10-25): an explicit valid NS_JIT_BLOCK_POOL always wins (so
- * NS_JIT_BLOCK_POOL=131072 is the pool rollback); otherwise 262144 when
+ * NS_JIT_BLOCK_POOL=131072 is the pool rollback); otherwise the full 524288 when
  * content-validated reuse is EFFECTIVELY on (1 or shadow, i.e. after observer
  * refusal), else the characterized 131072.
  * Why: reuse keeps the installer's ~945k recompiles down to ~135k, but the
@@ -19938,14 +19938,25 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 	return true;
 }
 
-// Allocate only after the faultable load, including when rD aliases
-// the base or index. Segmented loops prove the region fits, so allocating
-// the destination cannot evict a live operand before sign extension.
-static void emit_signed_halfword_result(int rd, bool segmented)
+static bool jit_signed_update_direct()
 {
-	const int dst = segmented ? ra_store(rd) : RTMP1;
+	static const bool enabled = [] {
+		const char *e = getenv("NS_JIT_SIGNED_UPDATE_DIRECT");
+		const bool on = e && !strcmp(e, "1");
+		if (on) fprintf(stderr, "[JIT-SIGNED-UPDATE] direct=1\n");
+		return on;
+	}();
+	return enabled;
+}
+
+// Allocate only after the load and any deferred base writeback. rD may
+// alias an input. Both paths keep W1 live across ra_store (including
+// eviction), and SXTH writes a zero-extended host W register like MOV.
+static void emit_signed_halfword_result(int rd, bool direct)
+{
+	const int dst = direct ? ra_store(rd) : RTMP1;
 	emit32(0x13003C00 | (RTMP1 << 5) | dst); /* SXTH Wd, W1 */
-	if (!segmented)
+	if (!direct)
 		a64_mov_reg(ra_store(rd), RTMP1);
 }
 
@@ -21170,8 +21181,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool seg
 			if (!defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
 			emit_guest_ldrh_rev(RTMP1, RTMP0);
 			if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
-			emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
-			int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+			emit_signed_halfword_result(rd, jit_signed_update_direct());
 			return true;
 		}
 		case 55: /* lwzux rD,rA,rB */
@@ -23666,8 +23676,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool seg
 		if (!defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); /* update rA */ }
 		emit_guest_ldrh_rev(RTMP1, RTMP0);
 		if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
-		emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
-		int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+		emit_signed_halfword_result(rd, jit_signed_update_direct());
 		return true;
 	}
 
@@ -29228,7 +29237,7 @@ struct JitContentReuseContext {
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, mftb_fast, mftb_pair, isync_fast;
+    bool sl_diamond, signed_update_direct, mftb_fast, mftb_pair, isync_fast;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -29346,6 +29355,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.vfp_nj1_mode = vfp_spec_compile_vscr_nj1();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
     c.sl_diamond = jit_self_loop_diamond_enabled();
+    c.signed_update_direct = jit_signed_update_direct();
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
     c.mftb_fast = jit_mftb_enabled();
     c.mftb_pair = jit_mftb_pair_enabled();
@@ -29392,7 +29402,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.icount == b.icount && a.self_loop_persist == b.self_loop_persist &&
         a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
-        a.sl_diamond == b.sl_diamond &&
+        a.sl_diamond == b.sl_diamond && a.signed_update_direct == b.signed_update_direct &&
         a.mftb_fast == b.mftb_fast && a.mftb_pair == b.mftb_pair && a.isync_fast == b.isync_fast;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */

@@ -600,6 +600,34 @@ def main():
             raise AssertionError(f"{name}: unexpected admission {report}")
         passed += 1
 
+    # All eight slots are needed in the middle region (three shared
+    # inputs and five locals). The skip tests a deferred CR0 result.
+    # r14 must survive repeated read-modify-writes and skipped iterations,
+    # including a carry out of the last update that reaches the exit.
+    for threshold in (0, 32, 65):
+        setup = load_u32(25, DATA_BASE) + [
+            li(26, 0), li(22, 65), li(14, -65), li(4, 11), stw(4, 25, 0),
+        ]
+        middle = [
+            lwz(7, 25, 0), addi(8, 7, 1), addi(9, 8, 2), addi(10, 9, 3),
+            stw(10, 25, 0), addic_dot(14, 14, 1),
+        ]
+        body = [
+            addi(5, 26, 1), addic_dot(6, 26, -threshold),
+            bc(4, 0, 4 * (len(middle) + 1)), *middle,
+            addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2), cmpw(0, 26, 22),
+        ]
+        body.append(bc(12, 0, -4 * len(body)))
+        words, lpc = build_split_program(setup, body, [lwz(13, 25, 0)])
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        got, log = run_prog(binary, prefs, home, words, lpc,
+                            extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": "1"})
+        name = f"segmented full region threshold={threshold}"
+        assert_parity(name, ref, got, [f"r{i}" for i in [*range(5, 15), 22, 25, 26]] + ["cr", "xer"])
+        if " segmented=1 " not in log or int(got["r14"], 16) != ((threshold - 65) & 0xFFFFFFFF):
+            raise AssertionError(f"{name}: wrong admission or update count")
+        passed += 1
+
     # lha replaces its own base. On the skip path the previous loaded
     # value must survive. Check the two signed boundaries independently.
     for value, threshold in ((-32768, 1), (32767, 1), (-32768, 0)):
@@ -626,6 +654,29 @@ def main():
         if " segmented=1 " not in log or len(targets) != 1 or targets[0] not in range(21, 29):
             raise AssertionError(f"{name}: unexpected SXTH destinations {targets}")
         passed += 1
+
+    # Fill all slots before allocating the load result. For lhaux the
+    # index is also the destination, so it must be consumed before SXTH.
+    for indexed, value in ((False, -32768), (True, 32767)):
+        setup = load_u32(25, DATA_BASE) + [li(4, value), sth(4, 25, 2), li(7, 2)]
+        lhaux = (31 << 26) | (7 << 21) | (25 << 16) | (7 << 11) | (375 << 1)
+        body = [addi(i, 25, i) for i in range(8, 16)]
+        body += [lhaux if indexed else lhau(7, 25, 2), addi(16, 7, 1)]
+        words, lpc = build_split_program(setup, body)
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        for mode in ("0", "01", "1"):
+            got, log = run_prog(binary, prefs, home, words, lpc,
+                                extra_env={"NS_JIT_SIGNED_UPDATE_DIRECT": mode})
+            name = f"signed update indexed={indexed} mode={mode}"
+            assert_parity(name, ref, got, [f"r{i}" for i in range(7, 17)] + ["r25", "cr", "xer"])
+            code = dump_arm64_words(log, lpc)
+            targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+            if mode == "0":
+                baseline_size = len(code)
+            if (len(targets) != 1 or targets[0] not in (range(21, 29) if mode == "1" else (1,))
+                    or len(code) != baseline_size - int(mode == "1")):
+                raise AssertionError(f"{name}: unexpected SXTH destinations {targets}, size {len(code)}")
+            passed += 1
 
     # 13. Speedometer CPU bubble-sort diamond shape (lhau + lhau + cmpw + ble -> bdnz + swap sthu)
     # Seed 8 alternating sorted/unsorted/equal 16-bit elements at DATA_BASE+0x200 and +0x400.
