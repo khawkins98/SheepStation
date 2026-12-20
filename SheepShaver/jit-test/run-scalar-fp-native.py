@@ -563,46 +563,55 @@ def check_dead_fprf_nan_only(binary, prefs, home):
 
     # 2. Reuse the same subroutine across mtfsfi NI changes in both directions.
     #    Subroutine at START+4 executes dead-FPRF subnormal fadd + live fadd + blr.
-    prefix = [
-        0x48000010,                           # b +16 (skip 3-word subroutine)
+    sub = [
         enc_a(63, 10, 1, 1, 0, 21),           # fadd f10, f1, f1 (dead FPRF -> subn or +0)
         enc_a(63, 11, 2, 2, 0, 21),           # fadd f11, f2, f2 (live FPRF)
         0x4E800020,                           # blr
+    ]
+    prefix = [
+        0x4800001C, *sub, *sub,               # skip two identical bodies at distinct PCs
         0x7D4802A6,                           # mflr r10 (save harness LR)
         *MOVES["load_fpr"](1, SUBN_F64, LOAD32),
         *MOVES["load_fpr"](2, d2u(1.0), LOAD32),
     ]
-    # A block first compiled with NI clear must guard the middle call.
-    # Starting with NI set should use general native code on all three calls.
-    for first, expected_cold in ((0, 1), (4, 0)):
+    # After the second miss, re-enter in IEEE mode. A compile-time hint
+    # alone would reinstall the failing specialization. The last case then
+    # checks that another PC still specializes and takes its own first miss.
+    for modes, second_site, expected_cold in (
+        ((0, 4, 0), None, 1),
+        ((4, 0, 4), None, 0),
+        ((0, 4, 4, 4), None, 2),
+        ((0, 4, 0, 4, 0, 4, 0), None, 2),
+        ((0, 4, 0, 4, 0, 4, 0, 4), 6, 3),
+    ):
         sub_prog = prefix.copy()
-        for fpscr_lo, dst_r, off in ((first, 14, 0x180), (first ^ 4, 16, 0x188), (first, 18, 0x190)):
+        for i, fpscr_lo in enumerate(modes):
+            dst_r, off = 14 + 2 * i, 0x180 + 8 * i
             sub_prog += [mtfsfi(7, fpscr_lo)]
-            rel = 4 * (1 - len(sub_prog))
+            target = 4 if second_site is not None and i >= second_site else 1
+            rel = 4 * (target - len(sub_prog))
             sub_prog += [
-                0x48000001 | (rel & 0x03FFFFFC),  # bl START+4
+                0x48000001 | (rel & 0x03FFFFFC),  # bl subroutine
                 *MOVES["save_fpr"](10, dst_r, off),
             ]
         sub_prog += [0x7D4803A6]                  # mtlr r10
         interp_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="interp")
         nan1_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
                              extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
-        for r in (14, 15, 16, 17, 18, 19):
-            if interp_s[r] != nan1_s[r]:
-                raise AssertionError(
-                    f"reused-pc-ni-flip: GPR{r} mismatch interp={interp_s[r]:08x} nan1={nan1_s[r]:08x}"
-                )
-        if nan1_s[15] == nan1_s[17] or nan1_s[15] != nan1_s[19]:
-            raise AssertionError(
-                f"reused-pc-ni-flip weak control: first={nan1_s[15]:08x} second={nan1_s[17]:08x} third={nan1_s[19]:08x}"
-            )
+        for i, mode in enumerate(modes):
+            r = 14 + 2 * i
+            expected = 0 if mode & 4 else 2 * SUBN_F64
+            for label, regs in (("interp", interp_s), ("jit", nan1_s)):
+                value = (regs[r] << 32) | regs[r + 1]
+                if value != expected:
+                    raise AssertionError(f"{label} call {i} modes={modes}: {value:#x} != {expected:#x}")
         # Keep the parity run above free of the exit tags emitted for the census.
         _, log = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
                           extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1", "NS_JIT_EXIT_CENSUS": "1"})
         cold = re.search(r"\[JIT-EXIT-CENSUS\] causes .*?fp_ni_cold=(\d+)", log)
         actual_cold = int(cold[1]) if cold else None
         if actual_cold != expected_cold:
-            raise AssertionError(f"initial FPSCR={first}: expected {expected_cold} NI bailouts, got {actual_cold}")
+            raise AssertionError(f"modes={modes}: expected {expected_cold} NI bailouts, got {actual_cold}")
         checks += 1
 
     # 3. 64-bit NaN payload precedence (low 29 bits!) on dead-FPRF double AND single ops,
