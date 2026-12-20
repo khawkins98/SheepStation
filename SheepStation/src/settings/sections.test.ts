@@ -62,17 +62,33 @@ function profile(startupSoundName?: string): VmProfile {
 }
 
 describe("Hosted OpenGL Preview", () => {
-  it("offers the preview on an installed Standard Display Mac and locks it while running", () => {
+  it("offers the preview on installed Standard Display and SheepStation Display Macs and locks it while running", () => {
     const mac = { ...profile(), installed_partition: 6, active_boot_partition: 6 };
-    const settings = (vm: VmProfile, running = false) =>
-      renderSettingsSectionContent(vm, running, "display", context);
+    const sheepstationMac: VmProfile = {
+      ...mac,
+      graphics_adapter: "sheepstation",
+    };
+    const settings = (vm: VmProfile, running = false, devTools = false) =>
+      renderSettingsSectionContent(vm, running, "display", { ...context, developerTools: devTools });
 
     expect(settings(profile())).not.toContain('id="setting-hosted-opengl"');
     expect(settings({ ...mac, ati_graphics: true })).not.toContain('id="setting-hosted-opengl"');
+    expect(settings({ ...mac, r100_graphics: true })).not.toContain('id="setting-hosted-opengl"');
+    expect(settings({ ...sheepstationMac, system_architecture: "newclassic" })).not.toContain('id="setting-hosted-opengl"');
     expect(settings(mac)).toContain('id="setting-hosted-opengl"');
+    expect(settings(mac)).toContain('<option value="false" selected>Off</option>');
+    expect(settings(sheepstationMac)).toContain('id="setting-hosted-opengl"');
+    expect(settings(sheepstationMac, false, true)).toContain('id="setting-hosted-opengl"');
+    expect(settings(sheepstationMac)).toContain('<option value="false" selected>Off</option>');
+    expect(settings(sheepstationMac)).toContain("SheepRazor 0.2.2");
+    expect(settings(sheepstationMac)).toContain("Isaac Braud");
     expect(settings({ ...mac, hosted_opengl: true }, true))
       .toContain('id="setting-hosted-opengl" disabled');
+    expect(settings({ ...sheepstationMac, hosted_opengl: true }, true))
+      .toContain('id="setting-hosted-opengl" disabled');
     expect(settings({ ...mac, hosted_opengl: true }))
+      .toContain('id="setting-graphics-adapter" disabled');
+    expect(settings({ ...sheepstationMac, hosted_opengl: true }))
       .toContain('id="setting-graphics-adapter" disabled');
   });
 });

@@ -1769,6 +1769,11 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         return [f"Guest Tools bundle {bundle} lacks {', '.join(missing)} "
                 "(make -C SheepShaver guest-tools-launcher, then "
                 "python3 SheepShaver/tools/make-guest-tools-disc.py --release-bundle)"]
+    if require_notice:
+        notice_text = (bundle / GUEST_TOOLS_NOTICE).read_text(errors="replace")
+        for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
+            if required not in notice_text:
+                problems.append(f"Guest Tools {GUEST_TOOLS_NOTICE} lacks {required!r} attribution")
     gt = _guest_tools_builder()
     try:
         manifest = gt.load_manifest(bundle / "guest-tools.json")
@@ -1835,6 +1840,12 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
     if vol.volname != manifest["volume_name"]:
         problems.append(f"Guest Tools template volume is {vol.volname!r}, "
                         f"not {manifest['volume_name']!r}")
+    for rec in files:
+        if rec.ftype == b"shlb" or rec.name.lower() == "opengllibrary":
+            problems.append(
+                f"Guest Tools template bundles forbidden library {':'.join(vol.path_of(rec))} "
+                "(Apple OpenGLLibrary or shlb binaries must never ship)"
+            )
     if any("wizard_entry" in c for c in manifest["components"]):
         index_rec = by_path.get((gt.WIZARD_INDEX,))
         if index_rec is None or index_rec.ftype + index_rec.creator != b"TEXTttxt":
@@ -1926,10 +1937,12 @@ def stage_guest_tools(bundle: Path, stage_dir: Path) -> dict[str, Path]:
             "----------------",
             "guest-tools/",
             f"  Provides: Contents/{GUEST_TOOLS_DIR} (the disc SheepStation puts in a running Mac)",
-            "  The disc's Install Certificate program is SheepStation's own code (GPL-2.0-or-later),",
-            "  built with Retro68. NOTICE.txt names the Retro68, libgcc and newlib runtime pieces",
-            "  linked into it and their licences (GPL-3.0-or-later with the GCC Runtime Library",
-            "  Exception 3.1; newlib's BSD-style licences).",
+            "  The disc's helper programs are SheepStation's own code (GPL-2.0-or-later), built",
+            "  with Retro68. The opt-in Hosted OpenGL setup helpers embed the SheepRazor v0.2.2",
+            "  PowerPC CFM guest OpenGL shim by Isaac Braud (GPL-2.0-or-later; zero Apple binaries",
+            "  are bundled). NOTICE.txt names SheepRazor v0.2.2 and the Retro68, libgcc and newlib",
+            "  runtime pieces linked into the helpers (GPL-3.0-or-later with the GCC Runtime",
+            "  Library Exception 3.1; newlib's BSD-style licences).",
             "",
         ]))
     return staged
@@ -1943,8 +1956,16 @@ def guest_tools_problems(app: Path) -> list[str]:
         return [f"no Guest Tools bundle at {GUEST_TOOLS_DIR} (#3757)"]
     # In the app the program's notice lives with the other notices, not beside the bundle.
     problems = guest_tools_bundle_problems(shipped, require_notice=False)
-    if not (contents / GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt").is_file():
+    notice_file = contents / GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt"
+    if not notice_file.is_file():
         problems.append(f"no Guest Tools program notice at {GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt")
+    else:
+        notice_text = notice_file.read_text(errors="replace")
+        for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
+            if required not in notice_text:
+                problems.append(
+                    f"{GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt lacks {required!r} attribution"
+                )
     index = contents / LICENCE_DIR / LICENCE_INDEX
     if "guest-tools/" not in (index.read_text(errors="replace") if index.is_file() else ""):
         problems.append(f"{LICENCE_DIR}/{LICENCE_INDEX} has no entry for guest-tools/")

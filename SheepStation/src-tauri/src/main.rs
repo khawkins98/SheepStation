@@ -3272,6 +3272,7 @@ fn guest_tools_mac_facts_with_printer(
             network_ok,
             printer_built,
         ),
+        hosted_opengl_display: false,
     }
 }
 
@@ -3293,9 +3294,13 @@ fn guest_tools_status_for(id: &str, unclassic_disk_attached: bool) -> guest_tool
         &guest_tools_disc_dir(),
         bundle.as_ref().ok(),
     );
+    let mut facts = guest_tools_mac_facts(id);
+    facts.hosted_opengl_display = profile
+        .as_ref()
+        .is_some_and(|p| require_hosted_opengl_profile(p).is_ok());
     let mut out = guest_tools::status(
         bundle.as_ref().map_err(String::clone),
-        guest_tools_mac_facts(id),
+        facts,
         seen,
         installed,
         holding_older,
@@ -5542,17 +5547,20 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
 const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
 
 fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
-    // Phase 1 keeps Hosted OpenGL Preview qualified on Standard Display only;
-    // SheepStation Display qualifies hosted rendering separately in Phase 4.
-    let is_standard_display =
-        vm::resolve_graphics_adapter(profile)? == vm::GraphicsAdapter::Default;
+    // Phase 4 qualifies Hosted OpenGL Preview on both native framebuffer
+    // routes (Standard Display and SheepStation Display); ATI Rage 128 Pro
+    // and Radeon R100 remain excluded.
+    let is_hosted_opengl_display = matches!(
+        vm::resolve_graphics_adapter(profile)?,
+        vm::GraphicsAdapter::Default | vm::GraphicsAdapter::Sheepstation
+    );
     if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
         || !profile.is_installed_newworld()
         || system_architecture::effective(profile) != system_architecture::COHERENT
         || profile.os_target.as_deref().is_some_and(|target| target != "macos922")
-        || !is_standard_display
+        || !is_hosted_opengl_display
     {
-        return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and Standard Display on Apple silicon.".into());
+        return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and Standard Display or SheepStation Display on Apple silicon.".into());
     }
     Ok(())
 }
@@ -14235,7 +14243,17 @@ mod main_tests {
         profile.hosted_opengl = true;
         assert!(super::apply_hosted_opengl_env(&profile, None, &mut env).is_err());
 
-        // SheepStation Display is not eligible for Hosted OpenGL Preview in Phase 1.
+        let standard_installed = profile_from_json(serde_json::json!({
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "os_target": "macos922",
+            "ati_graphics": false,
+            "r100_graphics": false,
+        }));
+        assert!(super::require_hosted_opengl_profile(&standard_installed).is_ok());
+
+        // Phase 4 admits SheepStation Display alongside Standard Display while keeping
+        // Hosted OpenGL off by default and excluding ATI Rage 128 Pro, R100, and non-Coherent/non-9.2.2 Macs.
         let sheepstation_installed = profile_from_json(serde_json::json!({
             "storage_topology": "native-separate-v1",
             "newworld_boot_role": "installed",
@@ -14244,7 +14262,75 @@ mod main_tests {
             "r100_graphics": false,
             "graphics_adapter": "sheepstation",
         }));
-        assert!(super::require_hosted_opengl_profile(&sheepstation_installed).is_err());
+        assert!(!sheepstation_installed.hosted_opengl);
+        assert!(super::require_hosted_opengl_profile(&sheepstation_installed).is_ok());
+
+        let mut ss_env = std::collections::HashMap::new();
+        super::apply_newworld_graphics_env(
+            crate::vm::resolve_graphics_adapter(&sheepstation_installed).unwrap(),
+            false,
+            &mut ss_env,
+        )
+        .unwrap();
+        ss_env.insert(super::HOSTED_OPENGL_ENV.into(), "1".into());
+        let ss_cmd = super::build_newworld_persistent_boot_command_with_transport(
+            "sheep",
+            "SheepShaver",
+            "/tmp/system.dsk",
+            None,
+            6,
+            std::path::Path::new("/tmp/Mac.sheepvm"),
+            Some(&ss_env),
+            super::vm::ConsoleTransport::Sdl3,
+            "SheepStation GL Mac",
+        )
+        .unwrap();
+        let ss_args: Vec<_> = ss_cmd.get_args().collect();
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_SHEEPSTATION_DISPLAY=1"]));
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_ATI_APERTURES=0"]));
+
+        for ineligible in [
+            serde_json::json!({
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": "installed",
+                "os_target": "macos922",
+                "ati_graphics": true,
+            }),
+            serde_json::json!({
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": "installed",
+                "os_target": "macos922",
+                "ati_graphics": false,
+                "r100_graphics": true,
+            }),
+            serde_json::json!({
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": "installer",
+                "os_target": "macos922",
+                "ati_graphics": false,
+                "graphics_adapter": "sheepstation",
+            }),
+            serde_json::json!({
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": "installed",
+                "os_target": "macos922",
+                "system_architecture": "newclassic",
+                "ati_graphics": false,
+                "graphics_adapter": "sheepstation",
+            }),
+            serde_json::json!({
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": "installed",
+                "os_target": "macos921",
+                "ati_graphics": false,
+                "graphics_adapter": "sheepstation",
+            }),
+        ] {
+            let candidate = profile_from_json(ineligible);
+            assert!(super::require_hosted_opengl_profile(&candidate).is_err());
+        }
     }
 
     #[test]
@@ -14282,6 +14368,39 @@ mod main_tests {
         assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
         assert!(args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_ATI_APERTURES=0"]));
 
+        let mut ss_profile = profile.clone();
+        ss_profile.graphics_adapter = Some("sheepstation".into());
+        let mut ss_env = std::collections::HashMap::new();
+        super::apply_newworld_graphics_env(
+            crate::vm::resolve_graphics_adapter(&ss_profile).unwrap(),
+            false,
+            &mut ss_env,
+        )
+        .unwrap();
+        super::apply_hosted_opengl_env(&ss_profile, Some(&binding), &mut ss_env).unwrap();
+        let ss_cmd = super::build_newworld_persistent_boot_command_with_transport(
+            "sheep", "SheepShaver", prepared, None, partition, std::path::Path::new("/tmp/Mac.sheepvm"),
+            Some(&ss_env), super::vm::ConsoleTransport::Sdl3, "Test Mac",
+        ).unwrap();
+        let ss_args: Vec<_> = ss_cmd.get_args().collect();
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_SHEEPSTATION_DISPLAY=1"]));
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
+        assert!(ss_args.windows(2).any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
+
+        let mut ati_profile = profile.clone();
+        ati_profile.ati_graphics = true;
+        let mut ati_env = std::collections::HashMap::new();
+        assert!(super::apply_hosted_opengl_env(&ati_profile, Some(&binding), &mut ati_env)
+            .unwrap_err()
+            .contains("Standard Display or SheepStation Display"));
+
+        let mut r100_profile = profile.clone();
+        r100_profile.r100_graphics = true;
+        let mut r100_env = std::collections::HashMap::new();
+        assert!(super::apply_hosted_opengl_env(&r100_profile, Some(&binding), &mut r100_env)
+            .unwrap_err()
+            .contains("Standard Display or SheepStation Display"));
+
         env.insert("NS_RESTORE_SNAPSHOT".into(), "/tmp/snapshot".into());
         assert!(super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env)
             .unwrap_err().contains("saved session"));
@@ -14291,8 +14410,32 @@ mod main_tests {
         assert!(super::verify_hosted_opengl_setting(&profile, Some(&stock_binding), false).is_ok());
         assert!(super::apply_hosted_opengl_env(&profile, Some(&stock_binding), &mut env)
             .unwrap_err().contains("does not match the SheepRazor 0.2.2 release"));
-
         assert!(!env.contains_key(super::HOSTED_OPENGL_ENV));
+
+        ss_profile.disk_paths[0] = profile.disk_paths[0].clone();
+        assert!(super::verify_hosted_opengl_setting(&ss_profile, Some(&stock_binding), false).is_ok());
+        assert!(super::apply_hosted_opengl_env(&ss_profile, Some(&stock_binding), &mut ss_env)
+            .unwrap_err().contains("does not match the SheepRazor 0.2.2 release"));
+
+        if let Ok(staged) = std::env::var("SS_OPENGL_STAGED_FIXTURE") {
+            let staged_binding = super::resolve_media_rom_partition(&staged, Some(partition)).unwrap();
+            ss_profile.disk_paths[0] = staged;
+            assert!(super::verify_hosted_opengl_setting(&ss_profile, Some(&staged_binding), false).is_ok());
+            assert!(super::apply_hosted_opengl_env(&ss_profile, Some(&staged_binding), &mut ss_env)
+                .unwrap_err()
+                .contains("Install Hosted OpenGL"));
+        }
+
+        if let Ok(damaged) = std::env::var("SS_OPENGL_DAMAGED_FIXTURE") {
+            let damaged_binding = super::resolve_media_rom_partition(&damaged, Some(partition)).unwrap();
+            ss_profile.disk_paths[0] = damaged;
+            assert!(super::verify_hosted_opengl_setting(&ss_profile, Some(&damaged_binding), true)
+                .unwrap_err()
+                .contains("incomplete or unrecognized forks"));
+            assert!(super::verify_hosted_opengl_setting(&ss_profile, Some(&damaged_binding), false)
+                .unwrap_err()
+                .contains("incomplete or unrecognized forks"));
+        }
     }
 
 

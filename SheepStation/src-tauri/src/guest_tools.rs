@@ -60,6 +60,10 @@ pub const HOST_GENERATORS: [&str; 3] =
 pub const MAX_INSTALLED_DISC_VERSION: u32 = 65535;
 pub const CHECK_SHEEPSSL_ON: &str = "sheepssl-on";
 pub const CHECK_PRINTER_ON: &str = "printer-on";
+pub const CHECK_HOSTED_OPENGL_DISPLAY: &str = "hosted-opengl-display";
+/// Individually opted-in system-library replacement components excluded from routine
+/// Guest Tools update prompts so `OpenGLLibrary` stays untouched unless explicitly selected.
+pub const OPT_IN_ONLY_COMPONENTS: [&str; 1] = ["hosted-opengl"];
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct WizardEntry {
@@ -1332,6 +1336,7 @@ pub struct GuestToolsStatus {
 pub struct MacFacts {
     pub sheepssl_on: bool,
     pub printer_on: bool,
+    pub hosted_opengl_display: bool,
 }
 
 pub fn status(
@@ -1369,6 +1374,7 @@ pub fn status(
                     .manifest
                     .components
                     .iter()
+                    .filter(|c| !OPT_IN_ONLY_COMPONENTS.contains(&c.id.as_str()))
                     .filter(|c| match s.components.get(&c.id) {
                         None => true,
                         Some(&prev) => c.version > prev,
@@ -1398,6 +1404,7 @@ pub fn status(
                         let applies = match c.applies_when.as_deref() {
                             Some(CHECK_SHEEPSSL_ON) => Some(facts.sheepssl_on),
                             Some(CHECK_PRINTER_ON) => Some(facts.printer_on),
+                            Some(CHECK_HOSTED_OPENGL_DISPLAY) => Some(facts.hosted_opengl_display),
                             _ => None,
                         };
                         ComponentStatus {
@@ -1462,10 +1469,15 @@ pub fn has_tools_digest_upgrade(
     let inst_ver = installed.and_then(|i| i.disc_version);
     match (seen, inst_ver) {
         (Some(s), inst_opt) => {
-            let comp_changed = bundle.manifest.components.iter().any(|c| match s.components.get(&c.id) {
-                None => true,
-                Some(&prev) => c.version > prev,
-            });
+            let comp_changed = bundle
+                .manifest
+                .components
+                .iter()
+                .filter(|c| !OPT_IN_ONLY_COMPONENTS.contains(&c.id.as_str()))
+                .any(|c| match s.components.get(&c.id) {
+                    None => true,
+                    Some(&prev) => c.version > prev,
+                });
             (bundle.manifest.disc_version > s.disc_version || comp_changed)
                 && inst_opt.is_none_or(|v| bundle.manifest.disc_version > v)
         }
@@ -2958,7 +2970,7 @@ pub(crate) mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 12);
+        assert_eq!(manifest.disc_version, 13);
         let dock_comp = manifest.components.iter().find(|c| c.id == "sheepstation-dock").unwrap();
         assert_eq!(dock_comp.folder, "SheepStation Dock");
         assert_eq!(dock_comp.wizard_order, Some(70));
@@ -2966,6 +2978,17 @@ pub(crate) mod tests {
         assert_eq!(dock_comp.wizard_entry.as_deref(), Some("SheepStation Dock"));
         assert_eq!(dock_comp.wizard_mode.as_deref(), Some("interactive"));
         assert!(dock_comp.files.iter().any(|f| f.artifact.as_deref() == Some("sheepstation-dock")));
+        let gl_comp = manifest.components.iter().find(|c| c.id == "hosted-opengl").unwrap();
+        assert_eq!(gl_comp.folder, "Hosted OpenGL");
+        assert_eq!(gl_comp.applies_when.as_deref(), Some(CHECK_HOSTED_OPENGL_DISPLAY));
+        assert_eq!(gl_comp.wizard_order, Some(75));
+        assert_eq!(gl_comp.wizard_default, Some(false));
+        assert_eq!(gl_comp.wizard_entry.as_deref(), Some("Install Hosted OpenGL"));
+        assert_eq!(gl_comp.wizard_mode.as_deref(), Some("run"));
+        assert!(gl_comp.description.contains("Isaac Braud"));
+        assert!(gl_comp.description.contains("SheepRazor 0.2.2"));
+        assert!(gl_comp.files.iter().any(|f| f.artifact.as_deref() == Some("install-hosted-opengl")));
+        assert!(gl_comp.files.iter().any(|f| f.artifact.as_deref() == Some("restore-apple-opengl")));
         let settings_comp = manifest.components.iter().find(|c| c.id == "sheepstation-settings").unwrap();
         assert_eq!(settings_comp.folder, "SheepStation Settings");
         assert_eq!(settings_comp.wizard_order, Some(65));
@@ -3097,7 +3120,7 @@ pub(crate) mod tests {
         m["components"][1]["applies_when"] = "future-check".into();
         let manifest = parse(&m).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let st = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, None, false);
+        let st = status(Ok(&bundle), MacFacts::default(), None, None, false);
         assert_eq!(st.components[1].applies, None);
     }
 
@@ -3518,7 +3541,13 @@ pub(crate) mod tests {
     fn applicability_and_effective_sheepssl() {
         let manifest = parse(&manifest_json()).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let off = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, None, false);
+        let off = status(
+            Ok(&bundle),
+            MacFacts { sheepssl_on: false, printer_on: false, hosted_opengl_display: false },
+            None,
+            None,
+            false,
+        );
         assert!(off.available);
         assert!(!off.update_available);
         assert_eq!(off.seen_disc_version, None);
@@ -3527,9 +3556,64 @@ pub(crate) mod tests {
         assert_eq!(off.components[0].applies, None);
         assert_eq!(off.components[1].applies, Some(false));
         assert_eq!(off.components[1].note.as_deref(), Some("Off."));
-        let on = status(Ok(&bundle), MacFacts { sheepssl_on: true, printer_on: true }, None, None, false);
+        let on = status(
+            Ok(&bundle),
+            MacFacts { sheepssl_on: true, printer_on: true, hosted_opengl_display: true },
+            None,
+            None,
+            false,
+        );
         assert_eq!(on.components[1].applies, Some(true));
         assert_eq!(on.components[1].note, None);
+
+        let mut gl_m = manifest_json();
+        gl_m["components"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "hosted-opengl",
+            "name": "Hosted OpenGL Preview",
+            "version": 2,
+            "description": "Opt-in SheepRazor 0.2.2 setup.",
+            "folder": "Hosted OpenGL",
+            "applies_when": CHECK_HOSTED_OPENGL_DISPLAY,
+            "not_applicable_note": "Needs Standard Display or SheepStation Display.",
+            "wizard_order": 75,
+            "wizard_default": false,
+            "wizard_entry": "Install Hosted OpenGL",
+            "wizard_mode": "run",
+            "files": [{"name": "Install Hosted OpenGL", "artifact": "install-hosted-opengl", "type": "APPL", "creator": "NSGT"}]
+        }));
+        let gl_bundle = fake_bundle_from(&parse(&gl_m).unwrap());
+        let gl_ati = status(
+            Ok(&gl_bundle),
+            MacFacts { sheepssl_on: false, printer_on: false, hosted_opengl_display: false },
+            None,
+            None,
+            false,
+        );
+        assert_eq!(gl_ati.components[2].applies, Some(false));
+        assert_eq!(
+            gl_ati.components[2].note.as_deref(),
+            Some("Needs Standard Display or SheepStation Display.")
+        );
+        let gl_ss = status(
+            Ok(&gl_bundle),
+            MacFacts { sheepssl_on: false, printer_on: false, hosted_opengl_display: true },
+            None,
+            None,
+            false,
+        );
+        assert_eq!(gl_ss.components[2].applies, Some(true));
+        assert_eq!(gl_ss.components[2].note, None);
+
+        // A seen disc at the same disc_version does NOT report a routine Guest Tools update
+        // solely because the opt-in `hosted-opengl` component was added or bumped.
+        let seen_without_gl = SeenGuestTools {
+            disc_version: 2,
+            components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 4)]),
+        };
+        let routine_st = status(Ok(&gl_bundle), MacFacts::default(), Some(&seen_without_gl), None, false);
+        assert!(routine_st.updated_components.is_empty());
+        assert!(!routine_st.update_available);
+        assert!(!has_tools_digest_upgrade(None, Some(&seen_without_gl), None, &gl_bundle));
         let missing = status(Err("no bundle".into()), MacFacts::default(), None, None, false);
         assert!(!missing.available);
 

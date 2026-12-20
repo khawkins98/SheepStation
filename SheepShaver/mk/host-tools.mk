@@ -34,13 +34,45 @@ GUEST_TOOLS_IMG ?= build/guest-tools/sheepstation-guest-tools.img
 GUEST_TOOLS_LAUNCHER_DIR ?= build/guest-tools/launcher
 GUEST_TOOLS_LAUNCHER ?= $(GUEST_TOOLS_LAUNCHER_DIR)/InstallCertificate.bin
 RETRO68_IMAGE ?= ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b
+SHEEPRAZOR_OPENGL_SHA256 := b2feb15c5984ec4b29678de4f122bec3e92d0dde4841fd58fb0b1d8c35c925cf
+define RESOLVE_SHEEPRAZOR_OPENGL_MACBINARY
+gl_bin="$(SHEEPRAZOR_OPENGL_MACBINARY)"; \
+if [ -z "$$gl_bin" ]; then \
+	for cand in \
+	    "$$NS_SHEEPRAZOR_OPENGL_MACBINARY" \
+	    "$$HOME/Library/Caches/SheepStation/sheeprazor-0.2.2/SheepRazor OpenGL.bin" \
+	    "/Users/Shared/macemu/workloads/sheeprazor-quake3.q7uCqC/release/SheepRazor-0.2.2-macOS-universal/Guest Extensions/SheepRazor OpenGL.bin"; do \
+		if [ -n "$$cand" ] && [ -f "$$cand" ]; then gl_bin="$$cand"; break; fi; \
+	done; \
+fi; \
+test -n "$$gl_bin" && test -f "$$gl_bin" || { echo "Set SHEEPRAZOR_OPENGL_MACBINARY to the v0.2.2 release's SheepRazor OpenGL.bin (sha256 $(SHEEPRAZOR_OPENGL_SHA256))" >&2; exit 1; }; \
+test "$$(shasum -a 256 "$$gl_bin" | awk '{print $$1}')" = "$(SHEEPRAZOR_OPENGL_SHA256)" || { echo "SHEEPRAZOR_OPENGL_MACBINARY sha256 mismatch (expected $(SHEEPRAZOR_OPENGL_SHA256))" >&2; exit 1; }
+endef
+
+define STAMP_GUEST_TOOLS_NSGT_MACBINARY
+python3 -c 'import importlib.util, pathlib, sys; \
+spec = importlib.util.spec_from_file_location("gt", "tools/make-guest-tools-disc.py"); \
+gt = importlib.util.module_from_spec(spec); spec.loader.exec_module(gt); \
+[p.write_bytes((lambda d: (lambda h: bytes(h) + d[128:])((lambda h: (h.__setitem__(slice(69, 73), b"NSGT"), h.__setitem__(slice(122, 124), b"\x81\x81"), h.__setitem__(slice(124, 126), gt._macbinary_crc16(h[:124]).to_bytes(2, "big")), h)[-1])(bytearray(d[:128]))))(p.read_bytes())) for p in map(pathlib.Path, sys.argv[1:])]'
+endef
+
 guest-tools-launcher:
-	mkdir -p "$(GUEST_TOOLS_LAUNCHER_DIR)"
-	docker run --rm --platform linux/amd64 -v "$(CURDIR)/tools/guest-tools-launcher:/src:ro" \
+	@$(RESOLVE_SHEEPRAZOR_OPENGL_MACBINARY); \
+	mkdir -p "$(GUEST_TOOLS_LAUNCHER_DIR)"; \
+	docker run --rm --platform linux/amd64 \
+	    -v "$(CURDIR)/tools/guest-tools-launcher:/src:ro" \
+	    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
+	    -v "$(CURDIR)/tools/guest-testbench:/testbench:ro" \
+	    -v "$$(realpath "$$gl_bin"):/release/OpenGL.bin:ro" \
 	    -v "$(abspath $(GUEST_TOOLS_LAUNCHER_DIR)):/out" $(RETRO68_IMAGE) sh -lc \
 	    'set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
 	     -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
 	     && cmake --build /out \
+	     && cmake -S /testbench -B /tmp/gl-setup -DCMAKE_BUILD_TYPE=Release \
+	        -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+	        -DSHEEPRAZOR_OPENGL_MACBINARY=/release/OpenGL.bin \
+	     && cmake --build /tmp/gl-setup --target OpenGLSetupInstall_APPL OpenGLSetupRestore_APPL \
+	     && cp /tmp/gl-setup/OpenGLSetupInstall.bin /tmp/gl-setup/OpenGLSetupRestore.bin /out/ \
 	     && /Retro68-build/toolchain/bin/m68k-apple-macos-gcc -Os -m68020 -mpcrel -fno-builtin -ffreestanding -Wall -Wextra -Werror -c /src/hibernate-init/hibernate_init.c -o /out/hibernate_init.o \
 	     && /Retro68-build/toolchain/bin/m68k-apple-macos-ld -T /src/hibernate-init/hibernate_init.ld /out/hibernate_init.o -o /out/hibernate_init.elf \
 	     && test -z "$$(/Retro68-build/toolchain/bin/m68k-apple-macos-readelf -r /out/hibernate_init.elf | grep -E "R_68K_")" \
@@ -62,21 +94,52 @@ guest-tools-launcher:
 	     && /Retro68-build/toolchain/bin/powerpc-apple-macos-gcc -Os -Wall -Wextra -Werror -nostartfiles -nodefaultlibs -Wl,-e,pointer_patch_main /src/pointer-init/pointer_ppc.c -lInterfaceLib -o /out/pointer_patch.xcoff \
 	     && /Retro68-build/toolchain/bin/MakePEF /out/pointer_patch.xcoff -o /out/pointer_patch.pef \
 	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/pointer-init/pointer_init.r -o /out/PointerExtension.bin -t INIT -c NSGT)'
+	$(STAMP_GUEST_TOOLS_NSGT_MACBINARY) \
+	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin" \
+	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupGuestTools.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationDock.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupPointer.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/PointerExtension.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin"
 	shasum -a 256 "$(GUEST_TOOLS_LAUNCHER_DIR)"/*.bin
 GUEST_TESTBENCH_DIR ?= build/guest-testbench
 guest-testbench:
-	mkdir -p "$(GUEST_TESTBENCH_DIR)"
-	docker run --rm --platform linux/amd64 \
-	    -v "$(CURDIR)/tools/guest-testbench:/src:ro" \
-	    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
-	    -v "$(abspath $(GUEST_TESTBENCH_DIR)):/out" $(RETRO68_IMAGE) sh -lc \
-	    'set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
-	     -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
-	     && cmake --build /out'
+	@mkdir -p "$(GUEST_TESTBENCH_DIR)"; \
+	gl_bin="$(SHEEPRAZOR_OPENGL_MACBINARY)"; \
+	if [ -z "$$gl_bin" ]; then \
+		for cand in \
+		    "$$NS_SHEEPRAZOR_OPENGL_MACBINARY" \
+		    "$$HOME/Library/Caches/SheepStation/sheeprazor-0.2.2/SheepRazor OpenGL.bin" \
+		    "/Users/Shared/macemu/workloads/sheeprazor-quake3.q7uCqC/release/SheepRazor-0.2.2-macOS-universal/Guest Extensions/SheepRazor OpenGL.bin"; do \
+			if [ -n "$$cand" ] && [ -f "$$cand" ]; then gl_bin="$$cand"; break; fi; \
+		done; \
+	fi; \
+	gl_mount=""; gl_cmake=""; \
+	if [ -n "$$gl_bin" ] && [ -f "$$gl_bin" ]; then \
+		test "$$(shasum -a 256 "$$gl_bin" | awk '{print $$1}')" = "$(SHEEPRAZOR_OPENGL_SHA256)" || { echo "SHEEPRAZOR_OPENGL_MACBINARY sha256 mismatch (expected $(SHEEPRAZOR_OPENGL_SHA256))" >&2; exit 1; }; \
+		gl_mount="-v $$(realpath "$$gl_bin"):/release/OpenGL.bin:ro"; \
+		gl_cmake="-DSHEEPRAZOR_OPENGL_MACBINARY=/release/OpenGL.bin"; \
+	fi; \
+	if [ -n "$$gl_bin" ] && [ -f "$$gl_bin" ]; then \
+		docker run --rm --platform linux/amd64 \
+		    -v "$(CURDIR)/tools/guest-testbench:/src:ro" \
+		    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
+		    -v "$$(realpath "$$gl_bin"):/release/OpenGL.bin:ro" \
+		    -v "$(abspath $(GUEST_TESTBENCH_DIR)):/out" $(RETRO68_IMAGE) sh -lc \
+		    "set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
+		     -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+		     $$gl_cmake && cmake --build /out"; \
+	else \
+		docker run --rm --platform linux/amd64 \
+		    -v "$(CURDIR)/tools/guest-testbench:/src:ro" \
+		    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
+		    -v "$(abspath $(GUEST_TESTBENCH_DIR)):/out" $(RETRO68_IMAGE) sh -lc \
+		    'set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
+		     -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+		     && cmake --build /out'; \
+	fi
 	shasum -a 256 "$(GUEST_TESTBENCH_DIR)"/*.bin
 
 guest-tools-disc:
@@ -86,16 +149,20 @@ guest-tools-disc:
 
 HOSTED_OPENGL_SETUP_DIR ?= build/hosted-opengl-setup
 hosted-opengl-setup-disc:
-	@test -f "$(SHEEPRAZOR_OPENGL_MACBINARY)" || (echo "Set SHEEPRAZOR_OPENGL_MACBINARY to the v0.2.2 release's SheepRazor OpenGL.bin" >&2; exit 1)
-	mkdir -p "$(HOSTED_OPENGL_SETUP_DIR)"
+	@$(RESOLVE_SHEEPRAZOR_OPENGL_MACBINARY); \
+	mkdir -p "$(HOSTED_OPENGL_SETUP_DIR)"; \
 	docker run --rm --platform linux/amd64 \
 	    -v "$(CURDIR)/tools/guest-testbench:/src:ro" \
 	    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
-	    -v "$$(realpath "$(SHEEPRAZOR_OPENGL_MACBINARY)"):/release/OpenGL.bin:ro" \
+	    -v "$$(realpath "$$gl_bin"):/release/OpenGL.bin:ro" \
 	    -v "$$(realpath "$(HOSTED_OPENGL_SETUP_DIR)"):/out" $(RETRO68_IMAGE) sh -lc \
-	    'cmake -S /src -B /out -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+	    'set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
+	      -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
 	      -DSHEEPRAZOR_OPENGL_MACBINARY=/release/OpenGL.bin && \
 	      cmake --build /out --target OpenGLSetupInstall_APPL OpenGLSetupRestore_APPL'
+	$(STAMP_GUEST_TOOLS_NSGT_MACBINARY) \
+	    "$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \
+	    "$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupRestore.bin"
 	python3 tools/make-guest-tools-disc.py --without-launcher --without-ca --manifest tools/guest-tools/hosted-opengl-setup.json \
 	    --out "$(HOSTED_OPENGL_SETUP_DIR)/Hosted OpenGL Setup.iso" \
 	    --artifact "install-hosted-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \

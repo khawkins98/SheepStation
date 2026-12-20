@@ -9,6 +9,7 @@
 #include "quickdraw_target.h"
 #include "guest_buffers.h"
 #include "machine_profile.h"
+#include "video.h"
 
 #include <algorithm>
 #include <climits>
@@ -25,6 +26,25 @@ uint32_t be16(const uint8_t *p)
 uint32_t be32(const uint8_t *p)
 {
 	return (be16(p) << 16) | be16(p + 2);
+}
+
+uint32_t apple_mode_depth(uint32_t apple_mode)
+{
+	switch (apple_mode) {
+	case APPLE_1_BIT: return 1;
+	case APPLE_2_BIT: return 2;
+	case APPLE_4_BIT: return 4;
+	case APPLE_8_BIT: return 8;
+	case APPLE_16_BIT: return 16;
+	case APPLE_32_BIT: return 32;
+	default: return 0;
+	}
+}
+
+bool display_scanout_admitted()
+{
+	return MachineNativeDisplayEnabled() && !MachineAtiR100IdentityEnabled() &&
+	       fb_aperture_mapped && fb_scanout_base && fb_scanout_base >= fb_aperture_base;
 }
 
 bool read_handle(const OpenGLSpikeCall &call, uint32_t handle, uint32_t &pointer)
@@ -158,47 +178,152 @@ bool apply_region(const Region &region, WindowTarget &target)
 	return pos == region.transitions.size();
 }
 
+bool fail_with(TargetStatus reason, TargetStatus *out_status)
+{
+	if (out_status)
+		*out_status = reason;
+	return false;
+}
+
+}
+
+bool ReadActiveDisplayMode(DisplayModeGeometry &mode)
+{
+	mode = {};
+	if (!display_scanout_admitted())
+		return false;
+	if (MachineAtiAperturesEnabled()) {
+		mode.screen_base = fb_scanout_base;
+		mode.cur_mode = cur_mode >= 0 ? cur_mode : 0;
+		return true;
+	}
+	if (cur_mode < 0 || cur_mode >= NS_VMODES_CAPACITY ||
+	    VModes[cur_mode].viType == DIS_INVALID || screen_base != fb_scanout_base)
+		return false;
+	const VideoInfo &vm = VModes[cur_mode];
+	mode = {
+		screen_base,
+		cur_mode,
+		vm.viXsize,
+		vm.viYsize,
+		vm.viRowBytes,
+		apple_mode_depth(vm.viAppleMode),
+	};
+	return mode.valid();
 }
 
 bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTarget &target,
-                      const BufferRect *buffer, bool trace)
+                      const BufferRect *buffer, bool trace,
+                      TargetStatus *out_status,
+                      DisplayModeGeometry *out_active_mode)
 {
-	if (!MachineNativeDisplayEnabled() || MachineAtiR100IdentityEnabled() || !fb_aperture_mapped ||
-	    !fb_scanout_base || fb_scanout_base < fb_aperture_base)
-		return false;
+	if (out_active_mode)
+		*out_active_mode = {};
+	if (!display_scanout_admitted())
+		return fail_with(TargetStatus::UnsupportedDisplay, out_status);
+
+	DisplayModeGeometry active_mode;
+	if (!ReadActiveDisplayMode(active_mode))
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
+	if (out_active_mode)
+		*out_active_mode = active_mode;
+
+	// Standard Display and SheepStation Display update VModes[cur_mode] synchronously
+	// in video_mode_change. Refuse non-32-bit host modes immediately before touching
+	// any PixMap fields so an indexed or 16-bit desktop never silently drops frames.
+	const bool native_framebuffer = !MachineAtiAperturesEnabled();
+	if (native_framebuffer && active_mode.depth != 32)
+		return fail_with(TargetStatus::UnsupportedDepth, out_status);
+
 	uint8_t port[32];
 	if (!ReadRam(call.msr, guest_port, port, sizeof(port)) ||
 	    (be16(port + 6) & 0xc000) != 0xc000)
-		return false;
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
 	uint32_t pixmap;
 	uint8_t pixels[38];
 	if (!read_handle(call, be32(port + 2), pixmap) || !ReadRam(call.msr, pixmap, pixels, sizeof(pixels)))
-		return false;
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
 
 	// This adapter accepts only the active 32-bit scanout PixMap. The exact
-	// base and span keep the write inside the display's mapped framebuffer.
+	// base, active mode tuple, and span keep writes inside the mapped framebuffer.
 	const uint32_t base = be32(pixels);
-	const uint32_t pitch = be16(pixels + 4) & 0x3fff;
-	if (base != fb_scanout_base || (base & 3) || (pitch & 3) ||
-	    be16(pixels + 30) != 16 || be16(pixels + 32) != 32 ||
-	    be16(pixels + 34) != 3 || be16(pixels + 36) != 8)
-		return false;
+	const uint32_t raw_row_bytes = be16(pixels + 4);
+	if ((raw_row_bytes & 0x8000) == 0 || base != fb_scanout_base)
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
+
+	const Rect raw_bounds = read_rect(pixels + 6);
+	Rect bounds = raw_bounds;
+	int width = raw_bounds.right - raw_bounds.left;
+	int height = raw_bounds.bottom - raw_bounds.top;
+	uint32_t pitch = raw_row_bytes & 0x3fff;
+
+	if (native_framebuffer) {
+		// In Classic Mac OS Color QuickDraw, CGrafPort->portPixMap is a per-port copy
+		// whose bounds.{left,top} track -window_screen_origin via MovePortTo, while
+		// rowBytes, bounds.{right,bottom}, and pixelSize are refreshed from gdPMap
+		// lazily only when a QuickDraw primitive draws into the port. By contrast,
+		// video_mode_change updates VModes[cur_mode] (active_mode) synchronously on
+		// every Display Manager resolution or depth change. Once base == fb_scanout_base
+		// and active_mode.depth == 32 are verified above, use active_mode's stride and
+		// dimensions so an existing WindowPtr can rebind immediately via aglSetDrawable
+		// after a mode or 16->32-bit depth switch without reading stale cached stride.
+		if (base != active_mode.screen_base ||
+		    active_mode.width > 16384 || active_mode.height > 16384 ||
+		    raw_bounds.left < -16384 || raw_bounds.left > 16384 ||
+		    raw_bounds.top < -16384 || raw_bounds.top > 16384)
+			return fail_with(TargetStatus::InvalidDrawable, out_status);
+		pitch = active_mode.row_bytes;
+		width = int(active_mode.width);
+		height = int(active_mode.height);
+		bounds = {
+			raw_bounds.left,
+			raw_bounds.top,
+			raw_bounds.left + width,
+			raw_bounds.top + height,
+		};
+	} else {
+		const uint32_t pixel_type = be16(pixels + 30);
+		const uint32_t pixel_size = be16(pixels + 32);
+		const uint32_t cmp_count = be16(pixels + 34);
+		const uint32_t cmp_size = be16(pixels + 36);
+		if (width > 0 && height > 0) {
+			active_mode = {
+				base,
+				active_mode.cur_mode,
+				uint32_t(width),
+				uint32_t(height),
+				pitch,
+				pixel_size,
+			};
+			if (out_active_mode)
+				*out_active_mode = active_mode;
+		}
+		if (pixel_size != 32 || pixel_type != 16 || cmp_count != 3 || cmp_size != 8) {
+			if (pixel_size != 32 && pixel_size != 0)
+				active_mode.depth = pixel_size;
+			if (out_active_mode)
+				*out_active_mode = active_mode;
+			return fail_with(TargetStatus::UnsupportedDepth, out_status);
+		}
+	}
+
+	if ((base & 3) || (pitch & 3))
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
+
 	const Rect port_rect = read_rect(port + 16);
-	target = {base, pitch, read_rect(pixels + 6), port_rect, {}, {}};
+	target = {base, pitch, bounds, port_rect, {}, {}, active_mode};
 	if (buffer && !apply_buffer_rect(call, guest_port, port_rect, *buffer, target.drawable))
-		return false;
-	const int width = target.bounds.right - target.bounds.left;
-	const int height = target.bounds.bottom - target.bounds.top;
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
 	const uint64_t available = uint64_t(fb_aperture_base) + fb_aperture_size;
 	if (width <= 0 || height <= 0 || uint32_t(width) * 4 > pitch ||
 	    uint64_t(base) + uint64_t(height - 1) * pitch + uint32_t(width) * 4 > available)
-		return false;
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
 	target.clip = port_rect;
 	intersect(target.clip, target.drawable);
 	intersect(target.clip, target.bounds);
 	Region visible, clip;
 	if (!read_region(call, be32(port + 24), visible) || !read_region(call, be32(port + 28), clip))
-		return false;
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
 	intersect(target.clip, visible.bounds);
 	intersect(target.clip, clip.bounds);
 	if (trace) {
@@ -211,12 +336,19 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 	const int visible_width = target.clip.right - target.clip.left;
 	const int visible_height = target.clip.bottom - target.clip.top;
 	if (visible_width <= 0 || visible_height <= 0 ||
-	    (visible.transitions.empty() && clip.transitions.empty()))
+	    (visible.transitions.empty() && clip.transitions.empty())) {
+		if (out_status)
+			*out_status = TargetStatus::Ok;
 		return true;
+	}
 	if (visible_width > 1024 || visible_height > 1024)
-		return false;
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
 	target.coverage.assign(size_t(visible_width) * visible_height, 1);
-	return apply_region(visible, target) && apply_region(clip, target);
+	if (!apply_region(visible, target) || !apply_region(clip, target))
+		return fail_with(TargetStatus::InvalidDrawable, out_status);
+	if (out_status)
+		*out_status = TargetStatus::Ok;
+	return true;
 }
 
 }

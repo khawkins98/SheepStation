@@ -88,7 +88,7 @@ MAX_NAME = 31          # HFS file and folder names
 MAX_VOLUME_NAME = 27   # HFS volume names
 MAX_RESERVE = 64 * 1024
 HOST_GENERATORS = ("sheepssl-ca-der", "sheepssl-ca-fingerprints", "host-timezone")
-APPLICABILITY_CHECKS = ("sheepssl-on", "printer-on")
+APPLICABILITY_CHECKS = ("sheepssl-on", "printer-on", "hosted-opengl-display")
 LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
 WIZARD_MODES = ("run", "interactive")
 WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
@@ -116,6 +116,8 @@ ARTIFACT_FILENAMES = {
     "setup-pointer": "SetupPointer.bin",
     "pointer-extension": "PointerExtension.bin",
     "sheepstation-dock": "SheepStationDock.bin",
+    "install-hosted-opengl": "OpenGLSetupInstall.bin",
+    "restore-apple-opengl": "OpenGLSetupRestore.bin",
 }
 
 FORK_LOCK = LAUNCHER_NOTICE.with_name("forks.json")
@@ -333,6 +335,10 @@ def validate_manifest(m):
             names.add(f["name"].lower())
             _check_code(f"{cid}/{f['name']}", f.get("type"))
             _check_code(f"{cid}/{f['name']}", f.get("creator"))
+            if f.get("type") == "shlb" or f["name"].lower() == "opengllibrary":
+                raise ManifestError(
+                    f"{cid}/{f['name']}: Guest Tools must never bundle shlb or OpenGLLibrary files"
+                )
             kinds = [k for k in ("source", "artifact", "host") if k in f]
             if len(kinds) != 1:
                 raise ManifestError(f"{cid}/{f['name']}: exactly one of source, artifact, host")
