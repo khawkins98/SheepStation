@@ -375,6 +375,8 @@ const char *MachineSheepStationDisplayAccelName(
 	switch (mode) {
 	case MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE:
 		return "probe";
+	case MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON:
+		return "on";
 	default:
 		return "off";
 	}
@@ -417,19 +419,23 @@ void MachineSheepStationDisplayResolve(
 	if (env_accel != NULL && *env_accel != '\0') {
 		if (strcasecmp(env_accel, "probe") == 0) {
 			want_accel = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE;
+		} else if (strcasecmp(env_accel, "on") == 0 ||
+		           strcmp(env_accel, "1") == 0) {
+			want_accel = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON;
 		} else if (!MachineEnvValueIsOff(env_accel)) {
 			if (warning && *warning == NULL)
-				*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL has an unknown value (expected off|probe) - using off";
+				*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL has an unknown value (expected off|probe|on) - using off";
 		}
 	}
 
-	// Standard Display stays strictly unprobed: an explicit NS_SHEEPSTATION_DISPLAY=0|off
-	// (or invalid value) vetoes NS_SHEEPSTATION_DISPLAY_ACCEL=probe, whereas
-	// NS_SHEEPSTATION_DISPLAY_ACCEL=probe alone implies SheepStation Display identity.
+	// Standard Display stays strictly unprobed and unaccelerated: an explicit
+	// NS_SHEEPSTATION_DISPLAY=0|off (or invalid value) vetoes
+	// NS_SHEEPSTATION_DISPLAY_ACCEL=probe|on, whereas ACCEL=probe|on alone
+	// implies SheepStation Display identity.
 	if (display_explicit_off) {
 		if (want_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF &&
 		    warning && *warning == NULL)
-			*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL=probe ignored because NS_SHEEPSTATION_DISPLAY is explicitly off";
+			*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL ignored because NS_SHEEPSTATION_DISPLAY is explicitly off";
 		return;
 	}
 	if (display_invalid)
@@ -503,6 +509,13 @@ bool MachineSheepStationDisplayAccelProbeEnabled(void)
 	return MachineSheepStationDisplayEnabled() &&
 	       MachineSheepStationDisplayAccelMode() ==
 	       MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE;
+}
+
+bool MachineSheepStationDisplayAccelEnabled(void)
+{
+	return MachineSheepStationDisplayEnabled() &&
+	       MachineSheepStationDisplayAccelMode() ==
+	       MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON;
 }
 
 bool MachineDevAwacsEnabled(void)

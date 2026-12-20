@@ -838,6 +838,50 @@ int main()
 			CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
 		}
 
+		// ACCEL=on|1 implies SheepStation Display identity and enables bounded 2D accel.
+		for (const char *on_val : { "on", "ON", "1" }) {
+			unsetenv("NS_SHEEPSTATION_DISPLAY");
+			setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", on_val, 1);
+			dw = (const char *)1;
+			c = MachineConfigResolve(ss_nw, &dw);
+			CHECK(dw == NULL);
+			CHECK(c.sheepstation_display == true);
+			CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON);
+			CHECK(strcmp(MachineSheepStationDisplayAccelName(c.sheepstation_display_accel), "on") == 0);
+			setenv("NS_M18_DISPLAY_DEVICE", "1", 1);
+			CHECK(MachineSheepStationDisplayEnabled() == true);
+			CHECK(MachineSheepStationDisplayAccelEnabled() == true);
+			CHECK(MachineSheepStationDisplayAccelProbeEnabled() == false);
+			unsetenv("NS_M18_DISPLAY_DEVICE");
+		}
+
+		// Explicit NS_SHEEPSTATION_DISPLAY=0|off vetoes ACCEL=on so Standard Display stays unaccelerated.
+		for (const char *veto_val : { "0", "off", "false", "no" }) {
+			setenv("NS_SHEEPSTATION_DISPLAY", veto_val, 1);
+			setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "on", 1);
+			dw = NULL;
+			c = MachineConfigResolve(ss_nw, &dw);
+			CHECK(dw != NULL);
+			CHECK(c.sheepstation_display == false);
+			CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+			setenv("NS_M18_DISPLAY_DEVICE", "1", 1);
+			CHECK(MachineSheepStationDisplayEnabled() == false);
+			CHECK(MachineSheepStationDisplayAccelEnabled() == false);
+			unsetenv("NS_M18_DISPLAY_DEVICE");
+		}
+
+		// Mutual exclusion of ACCEL=on with MachineAtiDisplayProbeEnabled() (NS_M18_DEV_ATI=1).
+		setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "on", 1);
+		setenv("NS_M18_DEV_ATI", "1", 1);
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL);
+		CHECK(c.ati_display_probe == true);
+		CHECK(c.sheepstation_display == false);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		unsetenv("NS_M18_DEV_ATI");
+
 		// Mutual exclusion with MachineAtiDisplayProbeEnabled() (NS_M18_DEV_ATI=1).
 		setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
 		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "probe", 1);
