@@ -41,7 +41,8 @@ enum MachineFormFactor {
 
 enum MachineSheepStationDisplayAccel {
 	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF   = 0,
-	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE = 1
+	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE = 1,
+	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON    = 2
 };
 
 // Immutable machine-policy snapshot. Diagnostic observers are deliberately
@@ -173,7 +174,8 @@ extern bool MachineAtiR100IdentityEnabled(void);
 extern bool MachineAtiRage128PsIdentityEnabled(void);
 
 // Default-off SheepStation Display identity (NS_SHEEPSTATION_DISPLAY=1) and
-// count-and-decline QuickDraw dispatch probe (NS_SHEEPSTATION_DISPLAY_ACCEL=probe|off).
+// QuickDraw dispatch probe / bounded 2D acceleration
+// (NS_SHEEPSTATION_DISPLAY_ACCEL=off|probe|on).
 // Scoped strictly to NewWorld with the native display device enabled, and
 // mutually exclusive with MachineAtiDisplayProbeEnabled() so one cold boot
 // never mixes ATI and SheepStation Display policies.
@@ -191,6 +193,7 @@ extern const char *MachineSheepStationDisplayAccelName(
 extern bool MachineSheepStationDisplayEnabled(void);
 extern MachineSheepStationDisplayAccel MachineSheepStationDisplayAccelMode(void);
 extern bool MachineSheepStationDisplayAccelProbeEnabled(void);
+extern bool MachineSheepStationDisplayAccelEnabled(void);
 
 // Graduated NewWorld-default-on Screamer/AWACS + KeyLargo DBDMA audio engine.
 extern bool MachineDevAwacsEnabled(void);

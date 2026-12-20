@@ -3792,10 +3792,12 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 			static const char SHEEPSTATION_DISPLAY_COMPAT[] =
 			        "SheepStation,Display\0NewSheep,Display";
 			const bool accel_probe = MachineSheepStationDisplayAccelProbeEnabled();
+			const bool accel_2d = MachineSheepStationDisplayAccelEnabled();
 			const uint32_t features =
 			        NS_SHEEPSTATION_DISPLAY_CAP_SCANOUT_BAR0 |
 			        NS_SHEEPSTATION_DISPLAY_CAP_VBL_IRQ_BAR1 |
-			        (accel_probe ? NS_SHEEPSTATION_DISPLAY_CAP_NQD_PROBE : 0u);
+			        (accel_probe ? NS_SHEEPSTATION_DISPLAY_CAP_NQD_PROBE : 0u) |
+			        (accel_2d ? NS_SHEEPSTATION_DISPLAY_CAP_NQD_2D : 0u);
 			const uint32_t caps_cells[NS_SHEEPSTATION_DISPLAY_CAPS_CELLS] = {
 				NS_SHEEPSTATION_DISPLAY_CAPS_MAGIC,
 				NS_SHEEPSTATION_DISPLAY_CAPS_VERSION_1,

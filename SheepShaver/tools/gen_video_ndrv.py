@@ -342,6 +342,21 @@ NQD_PROBE_LAST_PARAMS_OFFSET = NQD_PROBE_FIRST_PARAMS_OFFSET + 4
 NQD_PROBE_OP_CALLS_OFFSET = NQD_PROBE_LAST_PARAMS_OFFSET + 4
 NQD_PROBE_OP_CALLS_SIZE = NQD_DRAW_OP_COUNT * 4
 
+# NB2 resident trampoline & Phase 3 bounded 2D acceleration registration table.
+# Populated by the host before NQD_PROBE_ARMED is asserted so NQDMisc(6, &hook)
+# receives resident TVectors outside this unloadable PEF container and
+# cleanup_lifecycle (kClose/kFinalize/kSuperseded) disarms bridge->active=0 and
+# bridge->pef_data_ptr=0 at any execution level without touching unloaded PEF code.
+NQD_RESIDENT_BRIDGE_PTR_OFFSET = (
+    NQD_PROBE_OP_CALLS_OFFSET + NQD_PROBE_OP_CALLS_SIZE
+)
+NQD_REG_SYNC_TVECTOR_PTR_OFFSET = NQD_RESIDENT_BRIDGE_PTR_OFFSET + 4
+NQD_REG_DRAW_TVECTOR_PTRS_OFFSET = NQD_REG_SYNC_TVECTOR_PTR_OFFSET + 4
+NQD_REG_DRAW_TVECTOR_PTRS_SIZE = NQD_DRAW_OP_COUNT * 4
+NQD_DISARM_COUNT_OFFSET = (
+    NQD_REG_DRAW_TVECTOR_PTRS_OFFSET + NQD_REG_DRAW_TVECTOR_PTRS_SIZE
+)
+
 NQD_PROBE_STATE_IDLE = 0
 NQD_PROBE_STATE_REGISTERING = 1
 NQD_PROBE_STATE_REGISTERED = 2
@@ -349,7 +364,7 @@ NQD_PROBE_STATE_REGISTERED = 2
 DRIVER_IST_NAME = b"driver-ist\0"
 AAPL_ADDRESS_NAME = b"AAPL,address\0"
 ASSIGNED_ADDRESSES_NAME = b"assigned-addresses\0"
-DRIVER_IST_NAME_OFFSET = NQD_PROBE_OP_CALLS_OFFSET + NQD_PROBE_OP_CALLS_SIZE
+DRIVER_IST_NAME_OFFSET = NQD_DISARM_COUNT_OFFSET + 4
 AAPL_ADDRESS_NAME_OFFSET = (
     DRIVER_IST_NAME_OFFSET + len(DRIVER_IST_NAME)
 )
@@ -1019,22 +1034,53 @@ def build_blob() -> bytes:
     main.emit(ppc_d(36, 0, 2, NQD_PROBE_STATE_OFFSET))
     main.emit(ppc_d(14, 0, 0, 1))
     main.emit(ppc_d(36, 0, 2, NQD_PROBE_ACTIVE_OFFSET))
+    # Activate the resident trampoline bridge (if bound by host) with this
+    # instance's live data/TOC pointer before registering any NQDMisc hooks.
+    main.emit(ppc_d(32, 9, 2, NQD_RESIDENT_BRIDGE_PTR_OFFSET))
+    main.emit(ppc_d(11, 0, 9, 0))
+    main.branch_conditional(12, 2, "nqd_probe_bridge_ready")
+    main.emit(ppc_d(36, 2, 9, 4))         # bridge->pef_data_ptr = r2
+    main.emit(0x7C0004AC)                 # sync
+    main.emit(ppc_d(14, 0, 0, 1))
+    main.emit(ppc_d(36, 0, 9, 0))         # bridge->active = 1
+    main.emit(0x7C0004AC)                 # sync
+    main.label("nqd_probe_bridge_ready")
     main.emit(ppc_d(14, 9, 0, 0))
     main.emit(ppc_d(36, 9, 1, 64))        # op index above 24..55 parameter area
 
     main.label("nqd_probe_reg_loop")
     main.emit(ppc_d(32, 9, 1, 64))
+    main.emit(ppc_d(32, 11, 2, NQD_RESIDENT_BRIDGE_PTR_OFFSET))
+    main.emit(ppc_d(11, 0, 11, 0))
+    main.branch_conditional(12, 2, "nqd_probe_use_pef_tvec")
+    # Resident NB2 path: register only non-zero draw TVectors supplied in the
+    # resident bridge table (all 8 for probe; opcodes 0 and 2 only for 2D accel).
+    main.emit(ppc_rlwinm(10, 9, 2, 0, 29))  # slwi r10,r9,2 (op * 4)
+    main.emit(ppc_d(14, 10, 10, NQD_REG_DRAW_TVECTOR_PTRS_OFFSET))
+    main.emit(ppc_x(31, 10, 2, 10, 23))     # lwzx r10,r2,r10
+    main.emit(ppc_d(11, 0, 10, 0))
+    main.branch_conditional(12, 2, "nqd_probe_skip_op")
+    main.emit(ppc_d(32, 11, 2, NQD_REG_SYNC_TVECTOR_PTR_OFFSET))
+    main.emit(ppc_d(11, 0, 11, 0))
+    main.branch_conditional(12, 2, "nqd_probe_skip_op")
+    main.branch("nqd_probe_install_one")
+
+    main.label("nqd_probe_use_pef_tvec")
     main.emit(ppc_rlwinm(10, 9, 3, 0, 28))  # slwi r10,r9,3 (op * 8)
     main.emit(ppc_d(14, 10, 10, NQD_DRAW_TVECTORS_OFFSET))
     main.emit(ppc_x(31, 10, 2, 10, 266))    # add r10,r2,r10
+    main.emit(ppc_d(14, 11, 2, NQD_SYNC_TVECTOR_OFFSET))
+
+    main.label("nqd_probe_install_one")
     main.emit(ppc_d(36, 10, 2, NQD_HOOK_INFO_OFFSET))
-    main.emit(ppc_d(14, 10, 2, NQD_SYNC_TVECTOR_OFFSET))
-    main.emit(ppc_d(36, 10, 2, NQD_HOOK_INFO_OFFSET + 4))
+    main.emit(ppc_d(36, 11, 2, NQD_HOOK_INFO_OFFSET + 4))
     main.emit(ppc_d(36, 9, 2, NQD_HOOK_INFO_OFFSET + 8))
     main.emit(ppc_d(14, 3, 0, 6))           # NQDMisc(6, &hook_info)
     main.emit(ppc_d(14, 4, 2, NQD_HOOK_INFO_OFFSET))
     emit_import_call(main, "NQDMisc")
     emit_increment(main, NQD_PROBE_HOOKS_INSTALLED_OFFSET)
+
+    main.label("nqd_probe_skip_op")
     main.emit(ppc_d(32, 9, 1, 64))
     main.emit(ppc_d(14, 9, 9, 1))
     main.emit(ppc_d(36, 9, 1, 64))
@@ -1049,7 +1095,22 @@ def build_blob() -> bytes:
     main.label("cleanup_lifecycle")
     main.emit(ppc_d(14, 0, 0, 0))
     main.emit(ppc_d(36, 0, 2, NQD_PROBE_ACTIVE_OFFSET))
+    main.emit(ppc_d(36, 0, 2, NQD_PROBE_ARMED_OFFSET))
+    main.emit(ppc_d(36, 0, 2, NQD_PROBE_STATE_OFFSET))
     main.emit(ppc_d(36, 0, 2, VBL_ENABLED_OFFSET))
+    # NB2 teardown: disarm the resident trampoline bridge and sever its pointer
+    # back to this PEF's data section before kClose/kFinalize/kSuperseded can
+    # allow CFM to unload the driver fragment.
+    main.emit(ppc_d(32, 9, 2, NQD_RESIDENT_BRIDGE_PTR_OFFSET))
+    main.emit(ppc_d(11, 0, 9, 0))
+    main.branch_conditional(12, 2, "cleanup_after_nqd_bridge")
+    main.emit(ppc_d(14, 0, 0, 0))
+    main.emit(ppc_d(36, 0, 9, 0))         # bridge->active = 0
+    main.emit(0x7C0004AC)                 # sync
+    main.emit(ppc_d(36, 0, 9, 4))         # bridge->pef_data_ptr = 0
+    main.emit(0x7C0004AC)                 # sync
+    emit_increment(main, NQD_DISARM_COUNT_OFFSET)
+    main.label("cleanup_after_nqd_bridge")
     emit_quiesce_bar(main)
 
     # Disable the currently-installed source only once.
@@ -1945,6 +2006,10 @@ def render_abi_header() -> str:
         "NQD_PROBE_FIRST_PARAMS_OFFSET": NQD_PROBE_FIRST_PARAMS_OFFSET,
         "NQD_PROBE_LAST_PARAMS_OFFSET": NQD_PROBE_LAST_PARAMS_OFFSET,
         "NQD_PROBE_OP_CALLS_OFFSET": NQD_PROBE_OP_CALLS_OFFSET,
+        "NQD_RESIDENT_BRIDGE_PTR_OFFSET": NQD_RESIDENT_BRIDGE_PTR_OFFSET,
+        "NQD_REG_SYNC_TVECTOR_PTR_OFFSET": NQD_REG_SYNC_TVECTOR_PTR_OFFSET,
+        "NQD_REG_DRAW_TVECTOR_PTRS_OFFSET": NQD_REG_DRAW_TVECTOR_PTRS_OFFSET,
+        "NQD_DISARM_COUNT_OFFSET": NQD_DISARM_COUNT_OFFSET,
         "NQD_PROBE_STATE_IDLE": NQD_PROBE_STATE_IDLE,
         "NQD_PROBE_STATE_REGISTERING": NQD_PROBE_STATE_REGISTERING,
         "NQD_PROBE_STATE_REGISTERED": NQD_PROBE_STATE_REGISTERED,
