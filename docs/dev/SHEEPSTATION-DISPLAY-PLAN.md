@@ -15,7 +15,7 @@ opt-in release). **Hosted OpenGL** stays off by default under either policy. Sel
 a display never installs software, moves ATI extensions or changes the guest's Virtual
 Memory setting.
 
-**Wave 1-3 evidence notes:**
+**Wave 1-4 evidence notes:**
 [W1 dispatch and identity](SHEEPSTATION-DISPLAY-W1-DISPATCH.md) ·
 [W1 matched baseline](SHEEPSTATION-DISPLAY-W1-BASELINE.md) ·
 [W2 modes and SDL3 recovery](SHEEPSTATION-DISPLAY-W2-MODES.md) ·

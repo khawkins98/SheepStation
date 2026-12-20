@@ -5650,12 +5650,12 @@ fn set_graphics_adapter_stopped_with_lock(
             _ => "Native ATI graphics is available only for NewWorld Macs.".to_string(),
         });
     }
-    if profile.hosted_opengl && adapter != vm::GraphicsAdapter::Default {
+    let outgoing = vm::resolve_graphics_adapter(&profile).ok();
+    if profile.hosted_opengl && outgoing != Some(adapter) {
         return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
     }
     let prefs_path = vm::vm_dir_for(id).join("prefs");
     let mut pf = prefs::load_prefs(&prefs_path)?;
-    let outgoing = vm::resolve_graphics_adapter(&profile).ok();
     let current_screen = pf.get("screen").unwrap_or(&profile.screen).to_string();
     let mut next_adapter_screens = profile.graphics_adapter_screens.clone();
     let next_screen = vm::transition_adapter_geometries(
