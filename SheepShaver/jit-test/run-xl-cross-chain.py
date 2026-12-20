@@ -26,15 +26,25 @@ clean['HOME'] = str(home)
 CASES = ('positive', 'stale-epoch', 'other-key', 'pr-flip', 'ir-off', 'other-page',
          'deferred', 'relink', 'ir0', 'disabled')
 
-for name, extra in (('default', {}),
-                    ('reuse-off', {'NS_JIT_CONTENT_REUSE': '0'}),
-                    ('indexed-2', {'NS_JIT_INVALIDATION_INDEXED': '2'})):
+settings = (('default', {}),
+            ('reuse-off', {'NS_JIT_CONTENT_REUSE': '0'}),
+            ('exhaustive', {'NS_JIT_INVALIDATION_INDEXED': '0'}))
+trials = list(settings) + [(name + '-ccmp', {**env, 'NS_XLATE_CROSS_PAGE_CCMP': '1'})
+                           for name, env in settings]
+trials.append(('rollback', {'NS_XLATE_CROSS_PAGE_CCMP': '0'}))
+trials.append(('invalid', {'NS_XLATE_CROSS_PAGE_CCMP': '01'}))
+for name, extra in trials:
     q = subprocess.run([str(binary), '--config', str(prefs)], env={**clean, **base, **extra},
                        capture_output=True, text=True, timeout=120)
     text = q.stdout + q.stderr
     (out / (name + '.log')).write_text(text)
     assert q.returncode == 0, (name, q.returncode, text[-2000:])
     assert '[JIT-XL-CROSS-SELFTEST] PASS\n' in text, (name, text[-3000:])
+    mode = extra.get('NS_JIT_INVALIDATION_INDEXED', '2')
+    assert any(line.startswith('[JIT-INVALIDATION]') and f' mode={mode} ' in line
+               for line in text.splitlines()), (name, mode, out)
+    expected = int(extra.get('NS_XLATE_CROSS_PAGE_CCMP') == '1')
+    assert f'[JIT-XL-CROSS-SELFTEST] emitted-ccmp={expected}' in text, name
     assert 'GPR3=00000001' in text, name
     for case in CASES:
         assert f'[JIT-XL-CROSS-SELFTEST] case={case} PASS' in text, (name, case)

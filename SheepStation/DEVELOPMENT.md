@@ -73,6 +73,8 @@ binary, SheepStation offers **Clear Quarantine** before launch.
 
 ## Release app with a built-in engine
 
+Before tagging a release, review the [optimization defaults and open candidates](../docs/dev/OPTIMIZATION-STATUS.md#release-review).
+
 `pnpm build:release` builds a standalone release app carrying its own engine, libraries, and Python
 3.13:
 

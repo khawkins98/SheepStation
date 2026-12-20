@@ -1444,7 +1444,7 @@ static bool jit_bc_ready = false;
 
 /* Block-metadata pool cap. Resolution order (#2601, maintainer decision
  * 2026-10-25): an explicit valid NS_JIT_BLOCK_POOL always wins (so
- * NS_JIT_BLOCK_POOL=131072 is the pool rollback); otherwise 262144 when
+ * NS_JIT_BLOCK_POOL=131072 is the pool rollback); otherwise the full 524288 when
  * content-validated reuse is EFFECTIVELY on (1 or shadow, i.e. after observer
  * refusal), else the characterized 131072.
  * Why: reuse keeps the installer's ~945k recompiles down to ~135k, but the
@@ -6611,6 +6611,16 @@ static inline bool ns_xl_cross_chain_enabled(void)
 	}
 	return s_xl_cross_enabled == 1;
 }
+static bool ns_xl_cross_ccmp_enabled()
+{
+	static const bool enabled = [] {
+		const char *e = getenv("NS_XLATE_CROSS_PAGE_CCMP");
+		const bool on = e && !strcmp(e, "1");
+		if (on) fprintf(stderr, "[XLATE] cross-page CCMP armed=1\n");
+		return on;
+	}();
+	return enabled;
+}
 /* Guard kind for an edge from the block being compiled (key s_xl_compile_key) to target_pc;
  * 0 = not a guarded cross-page edge (the old rules apply). */
 static inline uint8_t ns_xl_cross_guard_kind(uint32_t owner_pc, uint32_t target_pc)
@@ -6685,8 +6695,11 @@ static void emit_xl_cross_chain_guard(XlCrossGuard &g, uint32_t target_pc)
 	}
 	g.lit_load = jit_code_ptr; emit32(0x18000002u);                       /* LDR W2,=key literal */
 	emit32(0xAA000000u | (2u << 16) | (32u << 10) | (0u << 5) | 0u);     /* ORR X0,X0,X2,LSL #32 */
-	emit32(0xEB00001Fu | (0u << 16) | (1u << 5));                         /* CMP X1,X0 ({key,tag}) */
-	g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u);               /* B.NE slow */
+	const bool combine = ns_xl_cross_ccmp_enabled();
+	if (!combine) {
+		emit32(0xEB00003Fu); /* CMP X1,X0 ({key,tag}) */
+		g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u); /* B.NE slow */
+	}
 	emit32(0x92400000u | ((uint32_t)(NS_XL_FC_EPOCH_BITS - 1) << 10) | (3u << 5) | 3u); /* AND X3,X3,#0xffffffffffff */
 	const uintptr_t epoch_addr = (uintptr_t)&g_guest_tlb_fetch_epoch;
 	const uint32_t epoch_pgoff = (uint32_t)(epoch_addr & 0xfffu);
@@ -6696,7 +6709,14 @@ static void emit_xl_cross_chain_guard(XlCrossGuard &g, uint32_t target_pc)
 		emit_load_imm64(2, (uint64_t)epoch_addr);
 		emit32(0xF9400000u | (2u << 5) | 2u);                             /* LDR X2,[X2] */
 	}
-	emit32(0xEB00001Fu | (2u << 16) | (3u << 5));                         /* CMP X3,X2 */
+	if (combine) {
+		// IR=1 only. A tag/key miss now also reads the host epoch. Force Z=0
+		// on that miss so an equal epoch can never admit the wrong page.
+		emit32(0xEB00003Fu); /* CMP X1,X0 */
+		emit32(0xFA420060u); /* CCMP X3,X2,#0,EQ */
+	} else {
+		emit32(0xEB02007Fu); /* CMP X3,X2 */
+	}
 	g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u);               /* B.NE slow */
 }
 /* After the epilogue's RET: slow: LDP x27,x28 ; B patch_loc+1 ; key literal ; [census bump].
@@ -8931,7 +8951,7 @@ static bool cr0w_enabled(void) {
  *    instruction finished emitting (emit_cr_field_from_nzcv_core preserves NZCV).
  *  - A following branch may branch directly on NZCV only when
  *    jit_code_ptr == s_live_nzcv_code_ptr (proving zero ARM64 instructions,
- *    including pre-instruction observers or flushes, ran in between) and the
+ *    except explicitly tracked flag-preserving flushes, ran in between) and the
  *    branch tests a non-SO bit of s_live_nzcv_crd.
  *  - JIT_NZCV_RESULT_NZ comes from ADDS/SUBS/NEGS where V may be 1 on signed
  *    overflow, so only LT (MI, N==1) and EQ (Z==1) and their complements fuse;
@@ -19918,8 +19938,30 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 	return true;
 }
 
+static bool jit_signed_update_direct()
+{
+	static const bool enabled = [] {
+		const char *e = getenv("NS_JIT_SIGNED_UPDATE_DIRECT");
+		const bool on = e && !strcmp(e, "1");
+		if (on) fprintf(stderr, "[JIT-SIGNED-UPDATE] direct=1\n");
+		return on;
+	}();
+	return enabled;
+}
+
+// Allocate only after the load and any deferred base writeback. rD may
+// alias an input. Both paths keep W1 live across ra_store (including
+// eviction), and SXTH writes a zero-extended host W register like MOV.
+static void emit_signed_halfword_result(int rd, bool direct)
+{
+	const int dst = direct ? ra_store(rd) : RTMP1;
+	emit32(0x13003C00 | (RTMP1 << 5) | dst); /* SXTH Wd, W1 */
+	if (!direct)
+		a64_mov_reg(ra_store(rd), RTMP1);
+}
+
 /* ---- Compile one PPC instruction ---- */
-static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
+static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool segmented = false) {
 	// Initial active policy bridges every memory word, before any native bytes
 	// or EA-MMIO backpatch can be emitted. Interpreter exclusion keeps ordinary
 	// RAM semantics; the bridge cost is deliberate and not performance-qualified.
@@ -21040,8 +21082,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		{	if (ra != 0) { int hA = ra_load(ra); int hB = ra_load(rb); emit32(0x0B000000 | (hB << 16) | (hA << 5) | RTMP0); /* EA = rA + rB */ }
 			else { int hB = ra_load(rb); a64_mov_reg(RTMP0, hB); }
 			emit_guest_ldrh_rev(RTMP1, RTMP0); /* LDRH Wt, [RMEMBASE, X0] + REV16 */
-			emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
-			int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+			emit_signed_halfword_result(rd, segmented);
 			return true;
 		}
 		case 371: /* mftb rD,TBR — move from time base (268=TBL, 269=TBU) */
@@ -21140,8 +21181,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			if (!defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
 			emit_guest_ldrh_rev(RTMP1, RTMP0);
 			if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
-			emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
-			int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+			emit_signed_halfword_result(rd, jit_signed_update_direct());
 			return true;
 		}
 		case 55: /* lwzux rD,rA,rB */
@@ -23005,8 +23045,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			emit_add_imm32(RTMP0, hA, (int32_t)simm);
 		}
 		emit_guest_ldrh_rev(RTMP1, RTMP0); /* LDRH Wt, [Xn] + REV16 */
-		emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH Wd, Wn */
-		int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+		emit_signed_halfword_result(rd, segmented);
 		return true;
 	}
 
@@ -23637,8 +23676,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		if (!defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); /* update rA */ }
 		emit_guest_ldrh_rev(RTMP1, RTMP0);
 		if (defer_ra) { int hAw = ra_store(ra); a64_mov_reg(hAw, RTMP0); }
-		emit32(0x13003C00 | (RTMP1 << 5) | RTMP1); /* SXTH */
-		int hD = ra_store(rd); a64_mov_reg(hD, RTMP1);
+		emit_signed_halfword_result(rd, jit_signed_update_direct());
 		return true;
 	}
 
@@ -29197,9 +29235,9 @@ struct JitContentReuseContext {
     uint32_t insn_limit; size_t reserve;
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
-    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
+    bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, mftb_fast, mftb_pair, isync_fast;
+    bool sl_diamond, sl_segmented, signed_update_direct, mftb_fast, mftb_pair, isync_fast;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -29301,6 +29339,7 @@ static inline JitContentReuseRecord *jit_cr_slot(uint32_t pc, uint32_t xl_key = 
     return &jit_cr_table[h & (JIT_CR_TABLE - 1u)];
 }
 static bool jit_self_loop_diamond_enabled(void);
+static bool jit_self_loop_segmented_enabled();
 static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size_t size)
 {
     JitContentReuseContext c = {};
@@ -29317,6 +29356,8 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.vfp_nj1_mode = vfp_spec_compile_vscr_nj1();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
     c.sl_diamond = jit_self_loop_diamond_enabled();
+    c.sl_segmented = jit_self_loop_segmented_enabled();
+    c.signed_update_direct = jit_signed_update_direct();
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
     c.mftb_fast = jit_mftb_enabled();
     c.mftb_pair = jit_mftb_pair_enabled();
@@ -29335,6 +29376,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
         c.xl_ool_legacy = ns_xl_ool_legacy_enabled();
         c.xl_seq_coalesce = jit_seq_span_coalesce_enabled();
         c.xl_cross_chain = ns_xl_cross_chain_enabled();
+        c.xl_cross_ccmp = c.xl_cross_chain && ns_xl_cross_ccmp_enabled();
         c.xl_msr_hoist = ns_xl_msr_hoist_enabled();
         c.xl_multi_fast = ns_jit_multi_xlate_fast_enabled();
         c.xl_vec_fast = ns_jit_vec_xlate_fast_enabled();
@@ -29355,13 +29397,15 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_fast_tight == b.xl_fast_tight &&
         a.xl_hot_cold == b.xl_hot_cold && a.xl_ool_legacy == b.xl_ool_legacy &&
         a.xl_seq_coalesce == b.xl_seq_coalesce && a.xl_cross_chain == b.xl_cross_chain &&
+        a.xl_cross_ccmp == b.xl_cross_ccmp &&
         a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
         a.xl_vec_fast == b.xl_vec_fast && a.xl_cold_flush == b.xl_cold_flush &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
         a.icount == b.icount && a.self_loop_persist == b.self_loop_persist &&
         a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
-        a.sl_diamond == b.sl_diamond &&
+        a.sl_diamond == b.sl_diamond && a.sl_segmented == b.sl_segmented &&
+        a.signed_update_direct == b.signed_update_direct &&
         a.mftb_fast == b.mftb_fast && a.mftb_pair == b.mftb_pair && a.isync_fast == b.isync_fast;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
@@ -31817,6 +31861,16 @@ static int s_jit_self_loop_diamond = -1;
 static uint64_t s_sl_blocks = 0, s_sl_bdnz = 0, s_sl_bc = 0, s_sl_bdnzc = 0;
 static uint64_t s_sl_ctr_reg = 0, s_sl_poll_reg = 0, s_sl_mem_loops = 0;
 static uint64_t s_sl_diamond_blocks = 0;
+static uint64_t s_sl_segmented_blocks = 0;
+
+static bool jit_self_loop_segmented_enabled()
+{
+	static const bool enabled = [] {
+		const char *e = getenv("NS_JIT_SELF_LOOP_SEGMENTED");
+		return e && !strcmp(e, "1");
+	}();
+	return enabled;
+}
 static uint64_t s_sl_refused_ra = 0, s_sl_refused_regs = 0;
 
 static void jit_self_loop_report_atexit(void)
@@ -31834,6 +31888,8 @@ static void jit_self_loop_report_atexit(void)
 	        (unsigned long long)s_sl_mem_loops, (unsigned long long)s_sl_refused_ra,
 	        (unsigned long long)s_sl_refused_regs,
 	        (unsigned long long)s_sl_diamond_blocks);
+	if (jit_self_loop_segmented_enabled())
+		fprintf(stderr, " segmented=%llu", (unsigned long long)s_sl_segmented_blocks);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	fprintf(stderr, " ctr_cold=%llu",
 	        (unsigned long long)s_sl_ctr_cold_flush_blocks);
@@ -31903,6 +31959,7 @@ struct SlFwdSkip {
 };
 
 struct SelfLoopPlan {
+	bool segmented;
 	bool active;
 	SelfLoopKind kind;
 	int branch_idx;
@@ -32353,6 +32410,43 @@ static bool jit_self_loop_scan_op(uint32_t op, SelfLoopPlan &p)
 	}
 }
 
+/* An integer loop with one forward skip has three straight-line regions.
+ * Keep shared registers and invariant inputs resident. Each local has a
+ * single region, so committing it at that region's end makes the memory
+ * image authoritative on both incoming edges, including zero executions
+ * of the skipped region. Never reserve a poll register for these loops. */
+static bool sl_plan_segments(SelfLoopPlan &plan, const uint32_t regions[3])
+{
+	const uint32_t shared = (regions[0] & regions[1]) | (regions[1] & regions[2]) |
+	                        (regions[0] & regions[2]);
+	if (!shared) return false;
+	const uint32_t keep = shared | (plan.gpr_mask & ~plan.written_gpr_mask);
+	for (int i = 0; i < 3; ++i)
+		if (__builtin_popcount(keep | regions[i]) > RA_NUM_REGS)
+			return false;
+	plan.gpr_mask = keep;
+	plan.segmented = true;
+	return true;
+}
+
+static void sl_release_locals(const SelfLoopPlan &plan)
+{
+	if (!plan.segmented) return;
+	// Without pending CR0 materialization, ra_evict emits only STRs.
+	// These preserve NZCV, so a following branch can still consume an
+	// immediately preceding compare. Never revive stale flags across
+	// intervening code or assume that a lazy CR0 flush preserves them.
+	const bool preserve_nzcv = !lazy_cr0_valid && s_live_nzcv_kind != JIT_NZCV_NONE &&
+	                           jit_code_ptr == s_live_nzcv_code_ptr;
+	for (int i = 0; i < RA_NUM_REGS; ++i) {
+		const int r = ra_host_to_ppc[i];
+		if (r >= 0 && !(plan.gpr_mask & (1u << r)))
+			ra_evict(i);
+	}
+	if (preserve_nzcv)
+		s_live_nzcv_code_ptr = jit_code_ptr;
+}
+
 static bool jit_self_loop_prescan(
 	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
 	bool in_dr_emulator, bool in_arena_emulator, int s_max_insns,
@@ -32396,6 +32490,7 @@ static bool jit_self_loop_prescan(
 	if (ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled()) return false;
 #endif
 
+	uint32_t regions[3] = {};
 	const int max_scan = (compile_insn_limit < 64) ? compile_insn_limit : 64;
 	uint32_t scan_pc = pc;
 	for (int idx = 0; idx < max_scan; ++idx, scan_pc += 4u) {
@@ -32455,6 +32550,13 @@ static bool jit_self_loop_prescan(
 						return false;
 				}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+				// Canonical lwz/stw and native-engine memory operations can
+				// end the block in the interpreter before a skip is patched.
+				// Refuse memory diamonds on either route, including narrow ones.
+				if ((plan.load_ops || plan.store_ops) &&
+				    (newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
+				     ns_core99_native_engine_active()))
+					return false;
 				if (s_xl_jit_emit && (plan.load_ops + plan.store_ops) > 0 &&
 				    (!ns_xl_cold_flush_enabled() || !plan.all_mem_cold_flush))
 					return false;
@@ -32468,6 +32570,13 @@ static bool jit_self_loop_prescan(
 			const int fpr_cnt = __builtin_popcount(plan.fpr_mask);
 			const int vr_cnt = jit_vr_ra_enabled() ? __builtin_popcount(plan.vr_mask) : 0;
 			bool regs_ok = (gpr_cnt <= RA_NUM_REGS);
+			// Only relax the capacity refusal. All existing observer, translation
+			// and cold-exit checks above still apply. Keep gpr_cnt at its original
+			// value so the auxiliary slot stays available for local registers.
+			if (!regs_ok && plan.n_fwd == 1 && plan.kind == SL_BC &&
+			    !plan.has_fp && !plan.has_vec && plan.all_mem_cold_flush &&
+			    (pc >> 12) == (scan_pc >> 12) && jit_self_loop_segmented_enabled())
+				regs_ok = sl_plan_segments(plan, regions);
 			if (regs_ok) {
 				if (jit_fp_vr_unified_enabled()) {
 					int lo, hi;
@@ -32499,8 +32608,13 @@ static bool jit_self_loop_prescan(
 			return true;
 		}
 		const int prev_mem = plan.load_ops + plan.store_ops;
+		const uint32_t previous = plan.gpr_mask;
+		plan.gpr_mask = 0;
 		if (!jit_self_loop_scan_op(sop, plan))
 			return false;
+		const int region = !plan.n_fwd ? 0 : (scan_pc < plan.fwd[0].target_pc ? 1 : 2);
+		regions[region] |= plan.gpr_mask;
+		plan.gpr_mask |= previous;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		if ((plan.load_ops + plan.store_ops) > prev_mem) {
 			if (!ns_xl_op_supports_cold_flush(sop))
@@ -32668,6 +32782,7 @@ static void emit_self_loop_closing_branch(
 	/* Telemetry counters. */
 	++s_sl_blocks;
 	if (plan.n_fwd > 0) ++s_sl_diamond_blocks;
+	if (plan.segmented) ++s_sl_segmented_blocks;
 	if (plan.kind == SL_BDNZ) ++s_sl_bdnz;
 	else if (plan.kind == SL_BC) ++s_sl_bc;
 	else ++s_sl_bdnzc;
@@ -34406,6 +34521,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 			if (any_merge) {
 				emit_vfp_spec_flush_nan();
+				sl_release_locals(sl_plan);
 				lazy_flush_cr0();
 				s_live_nzcv_kind = JIT_NZCV_NONE;
 				s_live_nzcv_code_ptr = NULL;
@@ -34751,6 +34867,7 @@ bool ppc_jit_aarch64_compile_body(
 			for (int f = 0; f < sl_plan.n_fwd; ++f) {
 				if (sl_plan.fwd[f].idx == i && sl_plan.fwd[f].pc == cur_pc) {
 					emit_vfp_spec_flush_nan();
+					sl_release_locals(sl_plan);
 					emit_flush_live_ca();
 					lazy_flush_cr0();
 					s_lr_shadow_ppc = -1;
@@ -34778,6 +34895,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 		if (sl_plan.active && i == sl_plan.branch_idx && cur_pc == sl_plan.branch_pc && !vm_data_deopt) {
+			sl_release_locals(sl_plan);
 			const bool ra_invariant_ok =
 			    (sl_pending_fwd_n == 0) &&
 			    memcmp(ra_ppc_to_host, sl_entry_gpr, sizeof(sl_entry_gpr)) == 0 &&
@@ -34825,7 +34943,7 @@ bool ppc_jit_aarch64_compile_body(
 					s_arena_bcctr_ft_can_continue = true;
 			}
 		}
-		if (!sl_handled && (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits))) {
+		if (!sl_handled && (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented))) {
 			s_dead_cr_mask = 0;
 			s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -34994,10 +35112,15 @@ bool ppc_jit_aarch64_compile_body(
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
-	if (code_bytes > compile_reserve) {
+	if (code_bytes > compile_reserve || sl_pending_fwd_n != 0) {
 		// Diagnostic certificate failure, not the safety guard above. Never
 		// publish this block if a future emitter invalidates the source bound.
-		fprintf(stderr,"[JIT] emission bound violated: bytes=%zu reserve=%zu\n",code_bytes,compile_reserve);
+		// Even an otherwise complete inline fallback must never publish
+		// a zero branch placeholder if a future emitter exits early.
+		if (sl_pending_fwd_n)
+			fprintf(stderr, "[JIT] unresolved forward branches: %d\n", sl_pending_fwd_n);
+		else
+			fprintf(stderr,"[JIT] emission bound violated: bytes=%zu reserve=%zu\n",code_bytes,compile_reserve);
 		jit_cache_end_write(code_start,code_bytes);
 		gs_r24_block_abort();
 		jit_code_ptr=code_start;

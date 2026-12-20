@@ -29,6 +29,9 @@ A step that cannot be done is **UNMEASURED**. Report every row.
 
 ## 1. Release operator — prepare the candidate and record its identity
 
+Before tagging, the release owner reviews the [optimization register](OPTIMIZATION-STATUS.md#release-review)
+and records the default decisions in the release PR. Run this clean Mac test without experimental overrides.
+
 For the public RC, start from a clean checkout of the exact **public** release tag after the
 release owner has pushed it. Packaging checks the repository and tag anonymously and requires the
 tag to match the app version (`1.0.0` for `v1.0.0-rc.3`). If the public tag or matching version
