@@ -1484,6 +1484,17 @@ bool DiskDriverIsOpen(void)
 	return disk_driver_opened;
 }
 
+bool DiskRestoreEmptyDriver(int16 refnum)
+{
+	// An open DCE proves nothing about the identity or registration of
+	// individual media. Never synthesize drive numbers or DrvSts pointers.
+	if (disk_driver_opened || !drives.empty() || refnum >= 0 || refnum == DiskRefNum)
+		return false;
+	DiskDrvrRefNum = refnum;
+	disk_driver_opened = true;
+	return true;
+}
+
 void DiskResetGuestDriverState(bool clear_relocated_icon)
 {
 	// #3360: same-PID Restart wipes guest RAM, invalidating every Gen-1

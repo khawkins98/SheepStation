@@ -5942,8 +5942,8 @@ async function handleAction(e: Event) {
           id: "remove-unclassic-modal",
           title: "Remove UnClassic Linux Runtime?",
           body: `
-            <p>This removes the local UnClassic Linux Runtime download. Your Mac startup disks, saved Linux files, and app shortcuts are kept.</p>
-            <p class="ss-text-muted">You can download and install it again later from Settings.</p>`,
+            <p>SheepStation moves the runtime and saved Linux files into an UnClassic Recovery folder beside the runtime location. Your Mac startup disks and shortcuts stay in place.</p>
+            <p class="ss-text-muted">The recovery folder still uses disk space. Reinstalling starts with a fresh Linux disk. It won’t restore your old files automatically.</p>`,
           confirmLabel: "Remove Runtime",
           destructive: true,
           opener: target,

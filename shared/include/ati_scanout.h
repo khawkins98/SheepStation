@@ -48,6 +48,13 @@ inline bool ati_scanout_is_measured_xrgb8888(const AtiScanoutDescriptor &d)
 	       d.component_count == 3 && d.component_size == 8;
 }
 
+// A bootstrap PixMap can match this format before the native driver owns it.
+inline bool ati_scanout_accept_xrgb8888(const AtiScanoutDescriptor &d,
+                                       bool native_active, bool restored_driver)
+{
+	return (native_active || restored_driver) && ati_scanout_is_measured_xrgb8888(d);
+}
+
 inline bool ati_scanout_is_measured_indexed8(const AtiScanoutDescriptor &d)
 {
 	return d.width > 0 && d.height > 0 && d.row_bytes >= d.width &&

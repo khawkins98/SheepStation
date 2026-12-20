@@ -547,6 +547,12 @@ the release manifest and artifact hashes to check which program each choice laun
 Standalone development discs (`--out`) can use
 experimental binaries. Custom manifest templates are also available for tests.
 
+Release packaging checks the original forks, then fixes the MacBinary creation and
+modification dates in memory before staging and hashing. The fixed build epochs match
+the published RC2 helpers so an unchanged rebuild keeps the installed update digest.
+The bundle records SHA-256 values of these normalized MacBinary inputs. Cached files
+stay untouched. Keep the epochs fixed when reviewing new payloads.
+
 When changing a launcher or icon, build twice from clean sources in the pinned Retro68 image.
 From the repository root, run these commands for each build.
 

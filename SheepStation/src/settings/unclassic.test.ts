@@ -38,6 +38,14 @@ const notInstalled: UnclassicRuntimeStatus = {
   managedInstalled: false,
 };
 
+it("explains recovery before removal or repair", () => {
+  for (const status of [installed, notInstalled]) {
+    const html = renderUnclassic({ status, pending: null, error: null });
+    expect(html).toContain("UnClassic Recovery");
+    expect(html).toContain("starts fresh");
+  }
+});
+
 describe("unclassicSettings controller", () => {
   it("loads runtime status, skips redundant renders, and updates after install/remove", async () => {
     const request = vi.fn().mockResolvedValue(notInstalled);

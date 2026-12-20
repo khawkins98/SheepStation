@@ -1632,6 +1632,20 @@ bool ADBGetGuestCursor(int *cursor_x, int *cursor_y, uint32 *seq)
 	return ok;
 }
 
+// Called before the restored tick thread starts. A saved hardware bridge
+// has already completed both Talk-R3 exchanges. Cold/reset buses still wait
+// for real enumeration. No key edges or guest commands are replayed.
+void ADBRestoreHardwareInputBridge(uint8 keyboard_addr, uint8 mouse_addr)
+{
+	if (mouse_lock)
+		B2_lock_mutex(mouse_lock);
+	key_reg_3[0] = (key_reg_3[0] & 0xf0) | keyboard_addr;
+	mouse_reg_3[0] = (mouse_reg_3[0] & 0xf0) | mouse_addr;
+	hle_key_r3_seen = hle_mouse_r3_seen = hle_input_bridge_ready = true;
+	if (mouse_lock)
+		B2_unlock_mutex(mouse_lock);
+}
+
 bool ADBGetHardwareInputBridge(uint8 *keyboard_addr, uint8 *mouse_addr)
 {
 	if (!keyboard_addr || !mouse_addr)

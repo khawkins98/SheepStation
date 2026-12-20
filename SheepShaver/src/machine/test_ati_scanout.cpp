@@ -27,6 +27,13 @@ static void test_measured_descriptor_only(void)
 	d.component_size = 5;
 	CHECK(!ati_scanout_is_measured_xrgb8888(d));
 
+	d = (AtiScanoutDescriptor){1024, 768, 4096, 16, 32, 3, 8};
+	CHECK(!ati_scanout_accept_xrgb8888(d, false, false));
+	CHECK(ati_scanout_accept_xrgb8888(d, true, false));
+	CHECK(ati_scanout_accept_xrgb8888(d, false, true));
+	d.row_bytes = 3200;
+	CHECK(!ati_scanout_accept_xrgb8888(d, false, true));
+
 	d = (AtiScanoutDescriptor){1024, 768, 1024, 0, 8, 1, 8};
 	CHECK(ati_scanout_is_measured_indexed8(d));
 	d.pixel_type = 16;
