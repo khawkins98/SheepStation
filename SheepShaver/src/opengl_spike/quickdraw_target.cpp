@@ -192,9 +192,13 @@ bool ReadActiveDisplayMode(DisplayModeGeometry &mode)
 	mode = {};
 	if (!display_scanout_admitted())
 		return false;
+	const uint64_t live_gen = VideoDisplayModeGeneration();
+	if (live_gen == 0)
+		return false;
 	if (MachineAtiAperturesEnabled()) {
 		mode.screen_base = fb_scanout_base;
 		mode.cur_mode = cur_mode >= 0 ? cur_mode : 0;
+		mode.mode_generation = live_gen;
 		return true;
 	}
 	if (cur_mode < 0 || cur_mode >= NS_VMODES_CAPACITY ||
@@ -208,6 +212,7 @@ bool ReadActiveDisplayMode(DisplayModeGeometry &mode)
 		vm.viYsize,
 		vm.viRowBytes,
 		apple_mode_depth(vm.viAppleMode),
+		live_gen,
 	};
 	return mode.valid();
 }
@@ -294,6 +299,7 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 				uint32_t(height),
 				pitch,
 				pixel_size,
+				active_mode.mode_generation,
 			};
 			if (out_active_mode)
 				*out_active_mode = active_mode;
@@ -346,6 +352,8 @@ bool ReadWindowTarget(const OpenGLSpikeCall &call, uint32_t guest_port, WindowTa
 	target.coverage.assign(size_t(visible_width) * visible_height, 1);
 	if (!apply_region(visible, target) || !apply_region(clip, target))
 		return fail_with(TargetStatus::InvalidDrawable, out_status);
+	if (VideoDisplayModeGeneration() != active_mode.mode_generation)
+		return fail_with(TargetStatus::ModeMismatch, out_status);
 	if (out_status)
 		*out_status = TargetStatus::Ok;
 	return true;

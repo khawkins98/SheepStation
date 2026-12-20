@@ -30,11 +30,12 @@ struct DisplayModeGeometry {
 	uint32_t height = 0;
 	uint32_t row_bytes = 0;
 	uint32_t depth = 0;
+	uint64_t mode_generation = 0;
 
 	bool valid() const
 	{
 		return screen_base != 0 && cur_mode >= 0 && width > 0 && height > 0 &&
-		       row_bytes > 0 && depth > 0;
+		       row_bytes > 0 && depth > 0 && mode_generation > 0;
 	}
 
 	bool operator==(const DisplayModeGeometry &other) const
@@ -44,7 +45,8 @@ struct DisplayModeGeometry {
 		       width == other.width &&
 		       height == other.height &&
 		       row_bytes == other.row_bytes &&
-		       depth == other.depth;
+		       depth == other.depth &&
+		       mode_generation == other.mode_generation;
 	}
 
 	bool operator!=(const DisplayModeGeometry &other) const

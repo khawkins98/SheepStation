@@ -69,6 +69,7 @@ struct NqdActiveFramebuffer {
 	uint32_t width;
 	uint32_t height;
 	uint32_t stride;
+	uint64_t mode_generation;
 };
 
 // Resident SheepMem trampoline block (allocated once via SheepMem::ReserveProc).
@@ -132,9 +133,26 @@ static NqdResidentBridgeAddrs s_bridge = {};
 static bool s_driver_armed = false;
 static uint32_t s_armed_import_table = 0;
 static uint32_t s_armed_generation = 0;
+static uint64_t s_armed_mode_gen = 0;
+static NqdActiveFramebuffer s_cached_fb = {};
+static bool s_cached_fb_valid = false;
+static uint64_t s_cached_fb_mode_gen = 0;
+static uint32_t s_cached_fb_boot_gen = 0;
+static uint64_t s_pending_fill_mode_gen = 0;
+static uint64_t s_pending_bitblt_mode_gen = 0;
 static NqdAccelStats s_stats = {};
 static bool s_exit_dump_registered = false;
 static unsigned char s_exit_reported = 0;
+
+static void nqd_invalidate_cached_accel_state(void)
+{
+	s_cached_fb_valid = false;
+	s_cached_fb = {};
+	s_cached_fb_mode_gen = 0;
+	s_cached_fb_boot_gen = 0;
+	s_pending_fill_mode_gen = 0;
+	s_pending_bitblt_mode_gen = 0;
+}
 
 static NqdForceFallbackMode nqd_force_fallback_mode(void)
 {
@@ -504,6 +522,8 @@ static bool ensure_resident_bridge_built(void)
 static void disarm_resident_bridge(const char *reason, uint32_t command_code)
 {
 	snapshot_resident_counters();
+	nqd_invalidate_cached_accel_state();
+	s_armed_mode_gen = 0;
 	if (s_bridge.initialized && s_bridge.state_addr != 0) {
 		WriteMacInt32(s_bridge.state_addr + 0u, 0u); // active = 0
 		WriteMacInt32(s_bridge.state_addr + 4u, 0u); // pef_data_ptr = 0
@@ -596,39 +616,83 @@ static bool nqd_validate_active_framebuffer(NqdActiveFramebuffer *out)
 	// Note: `video_activated` is an X11-only FocusIn flag (video_x.cpp) that
 	// stays false on macOS SDL2/SDL3; on NewWorld native display, active BAR0
 	// scanout ownership is attested by MachineNativeDisplayEnabled(), non-ATI
-	// mode, ns_m11_fb, fb_aperture_mapped, and screen_base == fb_scanout_base.
+	// mode, ns_m11_fb, fb_aperture_mapped, screen_base == fb_scanout_base,
+	// and a live non-zero VideoDisplayModeGeneration() matching cached state.
+	const uint64_t live_mode_gen = VideoDisplayModeGeneration();
+	const uint32_t live_boot_gen = current_boot_generation();
+	if (live_mode_gen == 0) {
+		nqd_invalidate_cached_accel_state();
+		return false;
+	}
+	if (s_cached_fb_valid &&
+	    (s_cached_fb_mode_gen != live_mode_gen ||
+	     s_cached_fb_boot_gen != live_boot_gen)) {
+		nqd_invalidate_cached_accel_state();
+	}
+
 	if (!MachineNativeDisplayEnabled() || MachineAtiDisplayProbeEnabled() ||
 	    !ns_m11_fb || !fb_aperture_mapped ||
-	    fb_aperture_base == 0 || fb_aperture_size == 0)
+	    fb_aperture_base == 0 || fb_aperture_size == 0) {
+		nqd_invalidate_cached_accel_state();
 		return false;
-	if (cur_mode < 0 || cur_mode >= NS_VMODES_CAPACITY)
+	}
+	if (cur_mode < 0 || cur_mode >= NS_VMODES_CAPACITY) {
+		nqd_invalidate_cached_accel_state();
 		return false;
+	}
 	const VideoInfo &vm = VModes[cur_mode];
 	if (vm.viType == DIS_INVALID || vm.viAppleMode != APPLE_32_BIT ||
-	    vm.viXsize == 0 || vm.viYsize == 0)
+	    vm.viXsize == 0 || vm.viYsize == 0) {
+		nqd_invalidate_cached_accel_state();
 		return false;
-	const uint64_t min_row_bytes = (uint64_t)vm.viXsize * 4u;
-	if (vm.viRowBytes < min_row_bytes || (vm.viRowBytes & 3u) != 0)
-		return false;
-	const uint64_t fb_bytes = (uint64_t)vm.viRowBytes * (uint64_t)vm.viYsize;
-	if (fb_bytes == 0 || fb_bytes > UINT32_MAX)
-		return false;
-	if (screen_base == 0 || screen_base != fb_scanout_base ||
-	    fb_scanout_base < fb_aperture_base)
-		return false;
-	const uint64_t scanout_off = (uint64_t)(fb_scanout_base - fb_aperture_base);
-	if (scanout_off + fb_bytes > (uint64_t)fb_aperture_size)
-		return false;
-
-	if (out) {
-		out->bar0_base = fb_aperture_base;
-		out->bar0_size = fb_aperture_size;
-		out->scanout_base = fb_scanout_base;
-		out->scanout_size = (uint32_t)fb_bytes;
-		out->width = vm.viXsize;
-		out->height = vm.viYsize;
-		out->stride = vm.viRowBytes;
 	}
+	if (s_cached_fb_valid &&
+	    s_cached_fb.bar0_base == fb_aperture_base &&
+	    s_cached_fb.bar0_size == fb_aperture_size &&
+	    s_cached_fb.scanout_base == fb_scanout_base &&
+	    screen_base == fb_scanout_base &&
+	    s_cached_fb.width == vm.viXsize &&
+	    s_cached_fb.height == vm.viYsize &&
+	    s_cached_fb.stride == vm.viRowBytes) {
+		if (out)
+			*out = s_cached_fb;
+		return true;
+	}
+	const uint64_t min_row_bytes = (uint64_t)vm.viXsize * 4u;
+	if (vm.viRowBytes < min_row_bytes || (vm.viRowBytes & 3u) != 0) {
+		nqd_invalidate_cached_accel_state();
+		return false;
+	}
+	const uint64_t fb_bytes = (uint64_t)vm.viRowBytes * (uint64_t)vm.viYsize;
+	if (fb_bytes == 0 || fb_bytes > UINT32_MAX) {
+		nqd_invalidate_cached_accel_state();
+		return false;
+	}
+	if (screen_base == 0 || screen_base != fb_scanout_base ||
+	    fb_scanout_base < fb_aperture_base) {
+		nqd_invalidate_cached_accel_state();
+		return false;
+	}
+	const uint64_t scanout_off = (uint64_t)(fb_scanout_base - fb_aperture_base);
+	if (scanout_off + fb_bytes > (uint64_t)fb_aperture_size) {
+		nqd_invalidate_cached_accel_state();
+		return false;
+	}
+
+	s_cached_fb.bar0_base = fb_aperture_base;
+	s_cached_fb.bar0_size = fb_aperture_size;
+	s_cached_fb.scanout_base = fb_scanout_base;
+	s_cached_fb.scanout_size = (uint32_t)fb_bytes;
+	s_cached_fb.width = vm.viXsize;
+	s_cached_fb.height = vm.viYsize;
+	s_cached_fb.stride = vm.viRowBytes;
+	s_cached_fb.mode_generation = live_mode_gen;
+	s_cached_fb_mode_gen = live_mode_gen;
+	s_cached_fb_boot_gen = live_boot_gen;
+	s_cached_fb_valid = true;
+
+	if (out)
+		*out = s_cached_fb;
 	return true;
 }
 
@@ -1156,6 +1220,12 @@ void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
 	ensure_exit_dump_registered();
 	snapshot_resident_counters();
 
+	const uint64_t live_mode_gen = VideoDisplayModeGeneration();
+	if (live_mode_gen != s_armed_mode_gen) {
+		nqd_invalidate_cached_accel_state();
+		s_armed_mode_gen = live_mode_gen;
+	}
+
 	if (command_code == kCloseCommand ||
 	    command_code == kFinalizeCommand ||
 	    command_code == kSupersededCommand ||
@@ -1276,6 +1346,7 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 		record_reject(NQD_REJECT_XLATE);
 		return false;
 	}
+	s_pending_fill_mode_gen = op.fb.mode_generation;
 	++s_stats.admitted_total;
 	++s_stats.admitted_fillrect;
 	return true;
@@ -1283,10 +1354,20 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 
 bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 {
+	const uint64_t expected_mode_gen = s_pending_fill_mode_gen;
+	s_pending_fill_mode_gen = 0;
+
 	ParsedFillOperation op = {};
 	const NqdRejectReason geo_why = validate_fill_operation(p, msr, false, &op);
 	if (geo_why != NQD_REJECT_NONE) {
 		record_reject(geo_why);
+		++s_stats.draw_fallbacks;
+		return false;
+	}
+	if (expected_mode_gen == 0 ||
+	    op.fb.mode_generation != expected_mode_gen ||
+	    VideoDisplayModeGeneration() != expected_mode_gen) {
+		record_reject(NQD_REJECT_MODE);
 		++s_stats.draw_fallbacks;
 		return false;
 	}
@@ -1361,6 +1442,7 @@ bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 		record_reject(NQD_REJECT_XLATE);
 		return false;
 	}
+	s_pending_bitblt_mode_gen = op.fb.mode_generation;
 	++s_stats.admitted_total;
 	++s_stats.admitted_bitblt;
 	return true;
@@ -1368,10 +1450,20 @@ bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 
 bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 {
+	const uint64_t expected_mode_gen = s_pending_bitblt_mode_gen;
+	s_pending_bitblt_mode_gen = 0;
+
 	ParsedBitBltOperation op = {};
 	const NqdRejectReason geo_why = validate_bitblt_operation(p, msr, false, &op);
 	if (geo_why != NQD_REJECT_NONE) {
 		record_reject(geo_why);
+		++s_stats.draw_fallbacks;
+		return false;
+	}
+	if (expected_mode_gen == 0 ||
+	    op.fb.mode_generation != expected_mode_gen ||
+	    VideoDisplayModeGeneration() != expected_mode_gen) {
+		record_reject(NQD_REJECT_MODE);
 		++s_stats.draw_fallbacks;
 		return false;
 	}

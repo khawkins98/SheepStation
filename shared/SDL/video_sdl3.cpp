@@ -5857,6 +5857,9 @@ void SDL_monitor_desc::video_close(void)
 	// Close display
 	delete drv;
 	drv = NULL;
+#ifdef SHEEPSHAVER
+	VideoBumpDisplayModeGeneration();
+#endif
 }
 
 void VideoExit(void)
@@ -6437,6 +6440,11 @@ bool SDL_monitor_desc::try_switch_to_mode(int target_mode, int prior_mode,
 
 	LOCK_EVENTS;
 	video_close();
+#ifdef SHEEPSHAVER
+	// Invalidate cached 2D accel and Hosted OpenGL drawables as soon as the
+	// display closes, so even a reopen recovery back to prior_mode bumps gen.
+	VideoBumpDisplayModeGeneration();
+#endif
 
 	// 1. Attempt requested target mode.
 	cur_mode = target_mode;
@@ -6692,6 +6700,11 @@ void SDL_monitor_desc::switch_to_current_mode(void)
 	// Close and reopen display
 	LOCK_EVENTS;
 	video_close();
+#ifdef SHEEPSHAVER
+	// Invalidate cached 2D accel and Hosted OpenGL drawables as soon as the
+	// display closes, so even a reopen recovery back to prior_mode bumps gen.
+	VideoBumpDisplayModeGeneration();
+#endif
 	video_open();
 	UNLOCK_EVENTS;
 

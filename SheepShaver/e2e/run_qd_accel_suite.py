@@ -36,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,44 @@ def _unique_stall_dir(parent: Path, prefix: str) -> Path:
     while (parent / f"{prefix}-attempt{n}").exists():
         n += 1
     return parent / f"{prefix}-attempt{n}"
+
+
+def _terminate_bound_lease_if_unclean(
+    guest: Any,
+    slot_run_dir: Path | None,
+    outcome: dict[str, Any] | None,
+    start_floor: int,
+) -> None:
+    """Terminate only our own bound-lease wrapper/emulator pair on timeout or exception."""
+    if outcome is not None and outcome.get("powerdown"):
+        return
+    lease_obj = getattr(guest, "lease_identity", None)
+    run_dir_text = (
+        str(slot_run_dir)
+        if slot_run_dir is not None
+        else getattr(lease_obj, "rundir_text", None)
+        or (str(lease_obj.run_dir) if getattr(lease_obj, "run_dir", None) else None)
+    )
+    if not run_dir_text:
+        return
+    lease_file = Path(run_dir_text).parents[1] / "lease"
+    if not lease_file.is_file():
+        return
+    lkv = nw_mod.key_value_file(lease_file)
+    if lkv.get("rundir") != run_dir_text:
+        return
+    start_raw = lkv.get("start", "")
+    if not start_raw.isdigit() or int(start_raw) < start_floor:
+        return
+    for key in ("emu_pid", "wrapper_pid"):
+        raw_pid = lkv.get(key, "")
+        if raw_pid.isdigit() and int(raw_pid) > 1:
+            try:
+                os.kill(int(raw_pid), signal.SIGTERM)
+            except OSError:
+                pass
+    time.sleep(0.8)
+    subprocess.run([str(TOOLS / "ss-reap.sh")], capture_output=True)
 
 ALL_BENCH_ARMS = ("standard", "rage128", "sheepstation_off", "sheepstation_on")
 SCHEDULE_TOKEN_MAP = {
@@ -732,7 +771,7 @@ def run_single_equivalence_case(
     }
 
     try:
-        shutdown_completed = False
+        shutdown: dict[str, Any] | None = None
         slot_run_dir: Path | None = None
         with GuestSession(
             boot_source,
@@ -957,12 +996,10 @@ def run_single_equivalence_case(
 
                 base.exact_lease_identity(slot_run_dir, min_start=invocation_start, require_live=True)
                 shutdown = guest.shutdown(timeout=90.0)
-                shutdown_completed = True
                 record["shutdown"] = shutdown
             finally:
                 base._safe_copy_artifacts(guest, slot_run_dir, run_dir)
-                if not shutdown_completed:
-                    base._terminate_own_slot_if_live(guest, invocation_start)
+                _terminate_bound_lease_if_unclean(guest, slot_run_dir, shutdown, invocation_start)
     finally:
         if not keep_clones:
             clone_disk.unlink(missing_ok=True)
@@ -1109,7 +1146,8 @@ def prepare_symmetric_vm_off_seed(
         "NS_TERM_DUMP": "1",
     }
     seed_start = int(time.time()) - 2
-    seed_shutdown_done = False
+    seed_shutdown: dict[str, Any] | None = None
+    seed_slot_run_dir: Path | None = None
     with GuestSession(
         source,
         work_dir / "ui",
@@ -1125,6 +1163,7 @@ def prepare_symmetric_vm_off_seed(
         emulator_args=("--ether", "slirp", "--screen", "win/640/480"),
     ) as guest:
         try:
+            seed_slot_run_dir = guest.lease_identity.run_dir
             if not wait_for_desktop(guest.guard, 120.0):
                 raise RuntimeError("VM-off seed boot did not reach Finder desktop")
             vnc = guest.attach_vnc()
@@ -1183,14 +1222,12 @@ def prepare_symmetric_vm_off_seed(
             driver.key("super-w")
             driver.wait_for(finder.is_finder_owner, step="finder-after-memory", timeout=25.0)
             finder.close_to_desktop(driver, timeout=25.0)
-            shutdown = guest.shutdown(timeout=90.0)
-            seed_shutdown_done = True
-            if shutdown["exit_code"] != 0 or not shutdown["powerdown"]:
-                raise RuntimeError(f"VM-off seed shutdown failed: {shutdown}")
+            seed_shutdown = guest.shutdown(timeout=90.0)
+            if seed_shutdown["exit_code"] != 0 or not seed_shutdown["powerdown"]:
+                raise RuntimeError(f"VM-off seed shutdown failed: {seed_shutdown}")
         finally:
             guest.runner.copy_artifacts(work_dir)
-            if not seed_shutdown_done:
-                base._terminate_own_slot_if_live(guest, seed_start)
+            _terminate_bound_lease_if_unclean(guest, seed_slot_run_dir, seed_shutdown, seed_start)
     seed_sha = file_sha256(seed_dest)
     receipt = {
         "adapter": "standard",
@@ -1199,7 +1236,7 @@ def prepare_symmetric_vm_off_seed(
         "seed_sha256": seed_sha,
         "memory_before": before,
         "memory_after": after,
-        "shutdown": shutdown,
+        "shutdown": seed_shutdown,
     }
     (work_dir / "vm-off-seed-receipt.json").write_text(
         json.dumps(receipt, indent=2, sort_keys=True) + "\n"
@@ -1453,7 +1490,7 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
     }
 
     try:
-        shutdown_completed = False
+        bench_shutdown: dict[str, Any] | None = None
         slot_run_dir: Path | None = None
         with GuestSession(
             boot_source,
@@ -1662,13 +1699,11 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                 )
 
                 base.exact_lease_identity(slot_run_dir, min_start=invocation_start, require_live=True)
-                shutdown = guest.shutdown(timeout=90.0)
-                shutdown_completed = True
-                record["shutdown"] = shutdown
+                bench_shutdown = guest.shutdown(timeout=90.0)
+                record["shutdown"] = bench_shutdown
             finally:
                 base._safe_copy_artifacts(guest, slot_run_dir, run_dir)
-                if not shutdown_completed:
-                    base._terminate_own_slot_if_live(guest, invocation_start)
+                _terminate_bound_lease_if_unclean(guest, slot_run_dir, bench_shutdown, invocation_start)
     finally:
         if not args.keep_clones:
             clone_disk.unlink(missing_ok=True)

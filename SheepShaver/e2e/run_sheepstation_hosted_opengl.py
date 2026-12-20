@@ -42,6 +42,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -146,6 +147,44 @@ def verify_live_exact_lease(run_dir: Path, start_floor: int) -> dict[str, Any]:
         raise RuntimeError(f"FATAL-HARNESS: stale lease start={start_ts} < floor={start_floor}")
     os.kill(emu_pid, 0)
     return {"emu_pid": emu_pid, "start_token": start_token, "rundir": str(run_dir)}
+
+
+def _terminate_bound_lease_if_unclean(
+    guest: Any,
+    exact_lease: dict[str, Any] | None,
+    outcome: dict[str, Any] | None,
+    start_floor: int,
+) -> None:
+    """Terminate only our own bound-lease wrapper/emulator pair on timeout or exception."""
+    if outcome is not None and outcome.get("powerdown"):
+        return
+    lease_obj = getattr(guest, "lease_identity", None)
+    run_dir_text = (
+        exact_lease.get("rundir")
+        if exact_lease and exact_lease.get("rundir")
+        else getattr(lease_obj, "rundir_text", None)
+        or (str(lease_obj.run_dir) if getattr(lease_obj, "run_dir", None) else None)
+    )
+    if not run_dir_text:
+        return
+    lease_file = Path(run_dir_text).parents[1] / "lease"
+    if not lease_file.is_file():
+        return
+    lkv = newworld.key_value_file(lease_file)
+    if lkv.get("rundir") != run_dir_text:
+        return
+    start_raw = lkv.get("start", "")
+    if not start_raw.isdigit() or int(start_raw) < start_floor:
+        return
+    for key in ("emu_pid", "wrapper_pid"):
+        raw_pid = lkv.get(key, "")
+        if raw_pid.isdigit() and int(raw_pid) > 1:
+            try:
+                os.kill(int(raw_pid), signal.SIGTERM)
+            except OSError:
+                pass
+    time.sleep(0.8)
+    subprocess.run([str(TOOLS_DIR / "ss-reap.sh")], capture_output=True)
 
 
 def binary_build_id(binary_path: Path, launch_path: Path) -> str:
@@ -940,6 +979,8 @@ def run_testout_app_boot(
     start_floor = int(time.time()) - 2
     staging_disk = dest_disk.with_suffix(".staging.dsk")
     staging_disk.unlink(missing_ok=True)
+    exact_lease: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
     try:
         with GuestSession(
             source_disk,
@@ -1002,6 +1043,7 @@ def run_testout_app_boot(
                 outcome = guest.shutdown(timeout=70)
             finally:
                 guest.runner.copy_artifacts(run_dir)
+                _terminate_bound_lease_if_unclean(guest, exact_lease, outcome, start_floor)
 
         health = verify_boot_health(
             run_dir,
@@ -1061,6 +1103,8 @@ def run_disc_opengl_setup_boot(
     start_floor = int(time.time()) - 2
     staging_disk = dest_disk.with_suffix(".staging.dsk")
     staging_disk.unlink(missing_ok=True)
+    exact_lease: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
     try:
         with GuestSession(
             source_disk,
@@ -1137,6 +1181,7 @@ def run_disc_opengl_setup_boot(
                 outcome = guest.shutdown(timeout=70)
             finally:
                 guest.runner.copy_artifacts(run_dir)
+                _terminate_bound_lease_if_unclean(guest, exact_lease, outcome, start_floor)
 
         health = verify_boot_health(
             run_dir, outcome, expect_sheepstation=True, guest_vm="on", snapshot=snap
@@ -1185,6 +1230,8 @@ def run_routine_guest_tools_update_boot(
     start_floor = int(time.time()) - 2
     staging_disk = dest_disk.with_suffix(".staging.dsk")
     staging_disk.unlink(missing_ok=True)
+    exact_lease: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
     try:
         with GuestSession(
             source_disk,
@@ -1361,6 +1408,7 @@ def run_routine_guest_tools_update_boot(
                 outcome = guest.shutdown(timeout=70)
             finally:
                 guest.runner.copy_artifacts(run_dir)
+                _terminate_bound_lease_if_unclean(guest, exact_lease, outcome, start_floor)
 
         health = verify_boot_health(
             run_dir, outcome, expect_sheepstation=True, guest_vm="on", snapshot=snap
@@ -1425,6 +1473,8 @@ def run_mode_probe_arm(
         "NS_M18_DISK_CLASSIC_IMAGE": str(exchange),
     }
     start_floor = int(time.time()) - 2
+    exact_lease: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
     with GuestSession(
         source_disk,
         run_dir / "ui",
@@ -1500,6 +1550,7 @@ def run_mode_probe_arm(
             outcome = guest.shutdown(timeout=70)
         finally:
             guest.runner.copy_artifacts(run_dir)
+            _terminate_bound_lease_if_unclean(guest, exact_lease, outcome, start_floor)
 
     health = verify_boot_health(
         run_dir, outcome, expect_sheepstation=True, guest_vm=guest_vm, snapshot=snap
@@ -1573,6 +1624,8 @@ def run_gltron_arm(
         "NS_M18_DISK_CLASSIC_IMAGE": str(gltron_disk),
     }
     start_floor = int(time.time()) - 2
+    exact_lease: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
     with GuestSession(
         source_disk,
         run_dir / "ui",
@@ -1659,6 +1712,7 @@ def run_gltron_arm(
             outcome = guest.shutdown(timeout=70)
         finally:
             guest.runner.copy_artifacts(run_dir)
+            _terminate_bound_lease_if_unclean(guest, exact_lease, outcome, start_floor)
 
     health = verify_boot_health(
         run_dir, outcome, expect_sheepstation=True, guest_vm=guest_vm, snapshot=snap
@@ -1730,6 +1784,8 @@ def run_cinebench_arm(
         "NS_M18_ATAPI_IMAGE": str(CLASSIC_BENCH_CDR),
     }
     start_floor = int(time.time()) - 2
+    exact_lease: dict[str, Any] | None = None
+    outcome: dict[str, Any] | None = None
     with GuestSession(
         source_disk,
         run_dir / "ui",
@@ -1820,6 +1876,7 @@ def run_cinebench_arm(
             outcome = guest.shutdown(timeout=70)
         finally:
             guest.runner.copy_artifacts(run_dir)
+            _terminate_bound_lease_if_unclean(guest, exact_lease, outcome, start_floor)
 
     health = verify_boot_health(
         run_dir, outcome, expect_sheepstation=True, guest_vm=guest_vm, snapshot=snap

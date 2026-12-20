@@ -680,6 +680,7 @@ int main() {
     assert(display_resize_control.snapshot().applied_mode == APPLE_1024x768);
 
     // 2. Target reopen failure (1280x800:once): rolls back to 1024x768x32 without QuitEmulator()!
+    //    Reopen recovery to prior_mode must still bump VideoDisplayModeGeneration().
     setenv("NS_VIDEO_REOPEN_FAIL_TEST", "1280x800:once", 1);
     ns_video_reopen_should_fail(0, 0, true);
     WriteMacInt16(0x20 + csMode, APPLE_32_BIT);
@@ -691,6 +692,8 @@ int main() {
     assert(!thread_stop_req.load() && redraw_thread_active && g_irq_disable_depth == 0 && g_events_lock_depth == 0);
     assert(display_resize_control.snapshot().reopen_failed && display_resize_control.snapshot().reopen_recovered);
     assert(display_resize_control.snapshot().stride == 4096);
+    const uint64_t gen_reopen_prior = VideoDisplayModeGeneration();
+    assert(gen_reopen_prior > gen1);
 
     // Retry 1280x800x32 now that :once is consumed -> succeeds!
     WriteMacInt16(0x20 + csPage, 0);
@@ -698,7 +701,7 @@ int main() {
     assert(cur_mode == 3 && drv != nullptr && drv->mode_idx == 3);
     assert(cs.saveData == APPLE_1280x800 && display_resize_control.snapshot().stride == 5120);
     const uint64_t gen2 = VideoDisplayModeGeneration();
-    assert(gen2 > gen1);
+    assert(gen2 > gen_reopen_prior);
 
     // 3. Double reopen failure (1440x900:twice -> both target 1440x900 and prior 1280x800 fail):
     //    recovers to safe 640x480x32 fallback without QuitEmulator()!
@@ -710,18 +713,21 @@ int main() {
     assert(cur_mode == 0 && drv != nullptr && drv->mode_idx == 0);
     assert(cs.saveData == APPLE_640x480 && cs.saveMode == APPLE_32_BIT);
     assert(!thread_stop_req.load() && redraw_thread_active && g_irq_disable_depth == 0);
-    assert(VideoDisplayModeGeneration() > gen2);
+    const uint64_t gen3 = VideoDisplayModeGeneration();
+    assert(gen3 > gen2);
     assert(display_resize_control.snapshot().stride == 2560);
 
-    // 4. Snapshot mode switch reopen failure recovers to prior working mode and returns false.
+    // 4. Snapshot mode switch reopen failure recovers to prior working mode, advances generation, and returns false.
     setenv("NS_VIDEO_REOPEN_FAIL_TEST", "once", 1);
     ns_video_reopen_should_fail(0, 0, true);
     cur_mode = 2; // Snapshot caller requested 1024x768 while last_working_vmode == 0 (640x480)
     assert(!VideoSwitchToCurrentModeForSnapshot());
     assert(cur_mode == 0 && drv != nullptr && drv->mode_idx == 0);
     assert(!thread_stop_req.load() && redraw_thread_active);
+    const uint64_t gen4 = VideoDisplayModeGeneration();
+    assert(gen4 > gen3);
 
-    // 5. Redraw pause timeout refuses cleanly before closing drv or mutating csSave/cur_mode.
+    // 5. Redraw pause timeout refuses cleanly before closing drv or mutating csSave/cur_mode or bumping gen.
     unsetenv("NS_VIDEO_REOPEN_FAIL_TEST");
     ns_video_reopen_should_fail(0, 0, true);
     g_simulate_ack_timeout = true;
@@ -733,6 +739,7 @@ int main() {
     assert(g_close_calls == closes_before);
     assert(cur_mode == 0 && cs.saveData == APPLE_640x480);
     assert(!thread_stop_req.load() && g_irq_disable_depth == 0);
+    assert(VideoDisplayModeGeneration() == gen4);
 
     delete drv;
     drv = nullptr;
@@ -746,6 +753,133 @@ int main() {
             compiled = subprocess.run(
                 [
                     "c++", "-std=c++17", "-Wall", "-Wextra",
+                    "-I", str(ROOT / "SheepShaver/src/include"),
+                    str(fixture), "-o", str(binary),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
+
+    def test_mode_generation_invalidates_display_mode_geometry_and_gfxaccel_cache(self) -> None:
+        gfxaccel_cpp = (ROOT / "SheepShaver/src/gfxaccel.cpp").read_text()
+        fb_struct_start = gfxaccel_cpp.index("struct NqdActiveFramebuffer {")
+        fb_struct_end = gfxaccel_cpp.index("};", fb_struct_start) + 2
+        fb_struct = gfxaccel_cpp[fb_struct_start:fb_struct_end]
+
+        fb_fn_start = gfxaccel_cpp.index("static bool nqd_validate_active_framebuffer(")
+        fb_fn_end = gfxaccel_cpp.index("static bool spans_overlap(", fb_fn_start)
+        fb_validate_fn = gfxaccel_cpp[fb_fn_start:fb_fn_end]
+
+        fixture_code = f"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include "opengl_spike/quickdraw_target.h"
+
+#define NS_VMODES_CAPACITY 256
+enum {{ DIS_INVALID = 0, DIS_WINDOW = 2 }};
+enum {{ APPLE_8_BIT = 0x83, APPLE_16_BIT = 0x84, APPLE_32_BIT = 0x85 }};
+struct VideoInfo {{
+    int viType;
+    uint32_t viRowBytes;
+    uint16_t viXsize, viYsize;
+    uint32_t viAppleMode;
+    uint32_t viAppleID;
+}};
+static VideoInfo VModes[NS_VMODES_CAPACITY];
+static int cur_mode = 0;
+static uint32_t screen_base = 0x81000000u;
+static uint32_t fb_scanout_base = 0x81000000u;
+static uint32_t fb_aperture_base = 0x81000000u;
+static uint32_t fb_aperture_size = 0x01000000u;
+static bool fb_aperture_mapped = true;
+static bool ns_m11_fb = true;
+static bool g_native_display = true;
+static bool g_ati_probe = false;
+static uint64_t g_mode_gen = 0;
+static uint32_t g_boot_gen = 1;
+
+static bool MachineNativeDisplayEnabled() {{ return g_native_display; }}
+static bool MachineAtiDisplayProbeEnabled() {{ return g_ati_probe; }}
+static uint64_t VideoDisplayModeGeneration() {{ return g_mode_gen; }}
+static uint32_t current_boot_generation() {{ return g_boot_gen; }}
+
+{fb_struct}
+
+static NqdActiveFramebuffer s_cached_fb = {{}};
+static bool s_cached_fb_valid = false;
+static uint64_t s_cached_fb_mode_gen = 0;
+static uint32_t s_cached_fb_boot_gen = 0;
+static uint64_t s_pending_fill_mode_gen = 0;
+static uint64_t s_pending_bitblt_mode_gen = 0;
+
+static void nqd_invalidate_cached_accel_state(void)
+{{
+    s_cached_fb_valid = false;
+    s_cached_fb = {{}};
+    s_cached_fb_mode_gen = 0;
+    s_cached_fb_boot_gen = 0;
+    s_pending_fill_mode_gen = 0;
+    s_pending_bitblt_mode_gen = 0;
+}}
+
+{fb_validate_fn}
+
+int main() {{
+    // 1. DisplayModeGeometry includes mode_generation in valid() and ==/!=.
+    opengl_spike::DisplayModeGeometry zero_gen{{0x81000000u, 0, 800, 600, 3200, 32, 0}};
+    assert(!zero_gen.valid());
+    opengl_spike::DisplayModeGeometry g1{{0x81000000u, 0, 800, 600, 3200, 32, 1}};
+    opengl_spike::DisplayModeGeometry g1_copy{{0x81000000u, 0, 800, 600, 3200, 32, 1}};
+    opengl_spike::DisplayModeGeometry g2_same_dims{{0x81000000u, 0, 800, 600, 3200, 32, 2}};
+    assert(g1.valid() && g1 == g1_copy);
+    assert(g1 != g2_same_dims);
+
+    // 2. gfxaccel framebuffer cache tracks and invalidates on VideoDisplayModeGeneration().
+    VModes[0] = {{DIS_WINDOW, 3200, 800, 600, APPLE_32_BIT, 0x83}};
+    VModes[1] = {{DIS_WINDOW, 1600, 800, 600, APPLE_16_BIT, 0x83}};
+    VModes[2] = {{DIS_WINDOW, 4096, 1024, 768, APPLE_32_BIT, 0x85}};
+    NqdActiveFramebuffer fb = {{}};
+
+    g_mode_gen = 0;
+    assert(!nqd_validate_active_framebuffer(&fb));
+    assert(!s_cached_fb_valid);
+
+    g_mode_gen = 1;
+    assert(nqd_validate_active_framebuffer(&fb));
+    assert(s_cached_fb_valid && fb.mode_generation == 1 && fb.stride == 3200);
+
+    // Pending Stage-1 -> Stage-2 generation clears immediately when generation bumps.
+    s_pending_fill_mode_gen = 1;
+    g_mode_gen = 2;
+    cur_mode = 2;
+    assert(nqd_validate_active_framebuffer(&fb));
+    assert(fb.mode_generation == 2 && fb.stride == 4096);
+    assert(s_pending_fill_mode_gen == 0);
+
+    // Non-32-bit depth switch invalidates cached accel state immediately.
+    g_mode_gen = 3;
+    cur_mode = 1;
+    assert(!nqd_validate_active_framebuffer(&fb));
+    assert(!s_cached_fb_valid);
+
+    // Recovery back to 32-bit repopulates with new generation.
+    g_mode_gen = 4;
+    cur_mode = 0;
+    assert(nqd_validate_active_framebuffer(&fb));
+    assert(s_cached_fb_valid && fb.mode_generation == 4 && fb.stride == 3200);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "mode_gen_sync.cpp"
+            binary = Path(directory) / "mode_gen_sync"
+            fixture.write_text(fixture_code)
+            compiled = subprocess.run(
+                [
+                    "c++", "-std=c++17", "-Wall", "-Wextra",
+                    "-I", str(ROOT / "SheepShaver/src"),
                     "-I", str(ROOT / "SheepShaver/src/include"),
                     str(fixture), "-o", str(binary),
                 ],

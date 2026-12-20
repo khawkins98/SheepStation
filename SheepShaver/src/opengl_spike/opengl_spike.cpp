@@ -322,11 +322,13 @@ void note_mode_invalidation(const char *caller,
 {
 	fprintf(stderr,
 	        "[OPENGL-SPIKE] invalidated stale window drawable on %s: "
-	        "bound=(base=0x%08x mode=%d %ux%u row_bytes=%u depth=%u) "
-	        "active=(base=0x%08x mode=%d %ux%u row_bytes=%u depth=%u)\n",
+	        "bound=(base=0x%08x mode=%d %ux%u row_bytes=%u depth=%u gen=%llu) "
+	        "active=(base=0x%08x mode=%d %ux%u row_bytes=%u depth=%u gen=%llu)\n",
 	        caller,
 	        bound.screen_base, bound.cur_mode, bound.width, bound.height, bound.row_bytes, bound.depth,
-	        active.screen_base, active.cur_mode, active.width, active.height, active.row_bytes, active.depth);
+	        (unsigned long long)bound.mode_generation,
+	        active.screen_base, active.cur_mode, active.width, active.height, active.row_bytes, active.depth,
+	        (unsigned long long)active.mode_generation);
 }
 
 bool resize_window_target(const OpenGLSpikeCall &call, Process &process, uint32_t port,
@@ -387,7 +389,8 @@ uint32_t set_drawable(const OpenGLSpikeCall &call, Process &process)
 	if (process.window_port && process.window_mode.valid()) {
 		opengl_spike::DisplayModeGeometry active_now;
 		if (opengl_spike::ReadActiveDisplayMode(active_now) &&
-		    active_now.width && active_now != process.window_mode) {
+		    (active_now.mode_generation != process.window_mode.mode_generation ||
+		     (active_now.width && active_now != process.window_mode))) {
 			note_mode_invalidation("aglSetDrawable", process.window_mode, active_now);
 			clear_window_drawable(process);
 		}
