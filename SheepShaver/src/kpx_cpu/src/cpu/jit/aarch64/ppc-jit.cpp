@@ -30194,6 +30194,35 @@ int ppc_jit_aarch64_lookup_n_insns(uint32_t pc)
 static uint32_t jit_ram_base_cached = 0;
 static uint32_t jit_ram_size_cached = 0;
 
+/* NS_JIT_INTERP_RANGE: force interpreter for bounded PC ranges (binary search aid).
+ * Usage: NS_JIT_INTERP_RANGE=10650000-10700000[,START-END...]. Shared by
+ * compile_body() and the decode-cache -> JIT handoff predicates so excluded PCs
+ * neither compile nor bounce out of skip_jit on every block boundary. */
+static bool jit_interp_ranges_excluded(uint32_t pc)
+{
+	static JitInterpRanges interp_ranges = {};
+	static int checked = 0;
+	if (__builtin_expect(!checked, 0)) {
+		checked = 1;
+		const char *env = getenv("NS_JIT_INTERP_RANGE");
+		if (env && *env) {
+			const char *error_at = NULL;
+			if (!jit_interp_ranges_parse(env, &interp_ranges, &error_at)) {
+				fprintf(stderr,
+				        "[JIT] invalid NS_JIT_INTERP_RANGE='%s' near '%s' "
+				        "(expected up to %d comma-separated START-END hex ranges; none applied)\n",
+				        env, error_at ? error_at : env, JIT_INTERP_RANGE_MAX);
+			} else {
+				for (unsigned i = 0; i < interp_ranges.count; i++)
+					fprintf(stderr,
+					        "[JIT] NS_JIT_INTERP_RANGE: [%08x..%08x) forced to interpreter\n",
+					        interp_ranges.ranges[i].lo, interp_ranges.ranges[i].hi);
+			}
+		}
+	}
+	return interp_ranges.count != 0 && jit_interp_ranges_contains(interp_ranges, pc);
+}
+
 bool ppc_jit_aarch64_is_compilable(uint32_t pc)
 {
 	/* Range check only (2-4 compares).  Called from the interpreter inner loop
@@ -30210,9 +30239,9 @@ bool ppc_jit_aarch64_is_compilable(uint32_t pc)
 	if (jit_boot_owned_contains(pc))
 		return false;
 	if (jit_ram_size_cached != 0 &&
-	    pc >= jit_ram_base_cached && pc < jit_ram_base_cached + jit_ram_size_cached)
+	    pc >= jit_ram_base_cached && pc - jit_ram_base_cached < jit_ram_size_cached)
 		return true;
-	if (jit_rom_size != 0 && pc >= jit_rom_base && pc < jit_rom_base + jit_rom_size)
+	if (jit_rom_size != 0 && pc >= jit_rom_base && pc - jit_rom_base < jit_rom_size)
 		return true;
 	/* B2 step 4: hand the arena 68LC040 emulator window to the JIT (HEAVY only) so
 	 * its low-mem accesses go through the W2 NATMEM_EMU base instead of interpreted
@@ -30221,6 +30250,179 @@ bool ppc_jit_aarch64_is_compilable(uint32_t pc)
 	    pc >= 0x68000000u && pc < 0x68100000u)
 		return true;
 	return false;
+}
+
+/* ---- High-VA XLATE decode-cache -> JIT handoff (NS_JIT_XLATE_HIGH_VA_HANDOFF) ------------
+ * WHY (technical): on a 256 MiB guest with Mac OS 9 Virtual Memory ON, the VM Manager maps
+ * file-backed CFM code fragments (shared libraries and large applications such as Quake III
+ * at 0x3e4e0000..0x3fdf0000) at virtual addresses >= RAMSize (pc in [RAMSize, 0x50000000)),
+ * backed by physical RAM frames < RAMSize.  Coherent Memory (NS_M18_XLATE=1) already admits,
+ * compiles and chains those blocks (ppc-execute.cpp ns_xlate_jit_fetch_class returns class 2
+ * for any pc < 0x50000000 whose translated PA lies in [RAMBase, RAMBase+RAMSize)).  However,
+ * whenever execution enters skip_jit for one uncompilable block -- most commonly any SheepMem
+ * native thunk in [0x50500000, 0x50590000) (audio, video NDRV, ExtFS, Ethernet, Mixed Mode or
+ * Hosted OpenGL), which sits above jit_rom_base + jit_rom_size -- and returns (`blr`) to its
+ * high-VA caller, skip_jit's handoff previously called ppc_jit_aarch64_is_compilable(pc),
+ * which tested only static physical RAM [jit_ram_base_cached, +jit_ram_size_cached) and
+ * returned false.  Once those high-VA blocks entered my_block_cache, skip_jit remained
+ * trapped in the C++ decode-cache loop until control happened to enter low RAM or ROM.
+ * In addition, when skip_jit's handoff DID fire, `break` re-entered the outer decode loop
+ * below pdi_decode_entry without checking my_block_cache.find(pc()), allocating a duplicate
+ * block_info and re-decoding the block on every thunk return.
+ *
+ * Contract and bounds (deliberate):
+ *  1. ppc_jit_aarch64_is_compilable_at(pc, msr) never calls guest_xlate_fetch_pa(), because a
+ *     speculative TLB fill sets PTE[R] and a miss increments tlb{faults_f} (guest_xlate.h).
+ *     Instead it performs a pure read-only peek of s_xl_fc (the 2048-entry fetch-class memo)
+ *     requiring: armed XLATE, 4-byte aligned pc < 0x50000000, MSR[IR]=1 and MSR[LE]=0, not
+ *     boot-owned or NS_JIT_INTERP_RANGE-excluded, live memo tag (page | MSR[PR] | valid) at
+ *     ns_xl_fc_epoch_held(g_guest_tlb_fetch_epoch), class == NS_XL_FC_CLS_JIT_KEY, frame page
+ *     in [jit_ram_base_cached, +jit_ram_size_cached), and not already cached incomplete under
+ *     that exact xl_key.
+ *  2. When s_xl_fc is cold/evicted and pc is not yet in my_block_cache, skip_jit's existing
+ *     `my_block_cache.find(pc()) == NULL -> break` decodes once and enters pdi_execute, which
+ *     populates s_xl_fc and compiles the block.  When pc IS already in my_block_cache and
+ *     s_xl_fc was cold/stale, skip_jit's existing ns_xlate_dcache_gate() already translates
+ *     pc anyway; ppc_jit_aarch64_is_xlate_mapped_compilable() piggybacks on that validated
+ *     (NS_XL_IR1_MAPPED, xl_pa) result to jump to pdi_execute with zero extra TLB walks.
+ *     Direct skip_jit -> pdi_execute handoffs defer pdi_execute's decode-cache gate unless
+ *     Site 1 declines back into skip_jit, avoiding redundant C-TLB walks, duplicate block_info
+ *     allocations, and phantom ir1_hits on native JIT targets.
+ *  3. Scoped strictly to armed XLATE with a live code cache: NS_USE_JIT=0 and non-XLATE runs
+ *     neither resolve the switch nor alter dispatch.  NS_JIT_XLATE_HIGH_VA_HANDOFF=0 restores
+ *     both the static range-only handoff check and the historical `break` edge out of skip_jit.
+ * What this does NOT establish: JIT admission for unmapped faults, MMIO/ROM-above-limit
+ * thunks (>= 0x50000000), MSR[LE]=1, or blocks cached with complete == false under the active
+ * xl_key (all of which intentionally remain in the interpreter/decode-cache lane). */
+static int s_xl_high_va_handoff = -1;
+static uint64_t s_xl_high_va_memo_hits = 0;
+static uint64_t s_xl_high_va_gate_hits = 0;
+static uint64_t s_xl_dcache_handoff_reused = 0;
+
+bool ppc_jit_aarch64_xlate_handoff_enabled(void)
+{
+	if (__builtin_expect(s_xl_high_va_handoff < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_HIGH_VA_HANDOFF");
+		s_xl_high_va_handoff = (e && strcmp(e, "0") == 0) ? 0 : 1;
+		fprintf(stderr,
+		        "[XLATE] high-VA decode-cache handoff armed=%d source=%s "
+		        "(NS_JIT_XLATE_HIGH_VA_HANDOFF=0 disables)\n",
+		        s_xl_high_va_handoff, (e && *e) ? "env" : "default");
+	}
+	return s_xl_high_va_handoff != 0;
+}
+
+bool ppc_jit_aarch64_xlate_handoff_active(void)
+{
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (!jit_cache_base || ns_xlate_armed == 0)
+		return false;
+	return ppc_jit_aarch64_xlate_handoff_enabled();
+#else
+	return false;
+#endif
+}
+
+void ppc_jit_aarch64_xlate_handoff_reload(void)
+{
+	s_xl_high_va_handoff = -1;
+	(void)ppc_jit_aarch64_xlate_handoff_enabled();
+}
+
+void ppc_jit_aarch64_note_dcache_handoff_reuse(void)
+{
+	++s_xl_dcache_handoff_reused;
+}
+
+void ppc_jit_aarch64_xlate_handoff_counts(uint64_t *out_memo_hits,
+                                          uint64_t *out_gate_hits,
+                                          uint64_t *out_dcache_reused)
+{
+	if (out_memo_hits) *out_memo_hits = s_xl_high_va_memo_hits;
+	if (out_gate_hits) *out_gate_hits = s_xl_high_va_gate_hits;
+	if (out_dcache_reused) *out_dcache_reused = s_xl_dcache_handoff_reused;
+}
+
+extern "C" void ppc_jit_aarch64_xlate_handoff_report(void)
+{
+	const int armed = ppc_jit_aarch64_xlate_handoff_enabled() ? 1 : 0;
+	fprintf(stderr,
+	        "[XLATE] REPORT high_va_handoff{armed=%d memo_hits=%llu gate_hits=%llu dcache_reused=%llu}\n",
+	        armed,
+	        (unsigned long long)s_xl_high_va_memo_hits,
+	        (unsigned long long)s_xl_high_va_gate_hits,
+	        (unsigned long long)s_xl_dcache_handoff_reused);
+}
+
+bool ppc_jit_aarch64_is_compilable_at(uint32_t pc, uint32_t msr)
+{
+	if (!jit_cache_base)
+		return false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (ns_xlate_armed == 0 || !ppc_jit_aarch64_xlate_handoff_enabled())
+		return ppc_jit_aarch64_is_compilable(pc);
+#else
+	if (!ppc_jit_aarch64_xlate_handoff_enabled())
+		return ppc_jit_aarch64_is_compilable(pc);
+#endif
+	if ((pc & 3u) != 0 || (msr & 1u) != 0 || jit_interp_ranges_excluded(pc))
+		return false;
+	if (ppc_jit_aarch64_is_compilable(pc))
+		return true;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (jit_ram_size_cached == 0)
+		return false;
+	if ((msr & 0x20u) == 0 || pc >= 0x50000000u || jit_boot_owned_contains(pc))
+		return false;
+	const ns_xl_fc_entry *fe = (const ns_xl_fc_entry *)ns_xlate_jit_fetch_memo_entry(pc);
+	if (!fe)
+		return false;
+	if (fe->tag != ns_xl_fc_tag(pc, msr) ||
+	    ns_xl_fc_epoch(*fe) != ns_xl_fc_epoch_held(g_guest_tlb_fetch_epoch) ||
+	    ns_xl_fc_cls(*fe) != NS_XL_FC_CLS_JIT_KEY)
+		return false;
+	const uint32_t frame_pa = fe->key & 0xfffff000u;
+	if (frame_pa < jit_ram_base_cached ||
+	    frame_pa - jit_ram_base_cached >= jit_ram_size_cached)
+		return false;
+	const struct jit_bc_entry *e = jit_bc_lookup(pc);
+	if (e != NULL && e->xl_key == fe->key && !e->complete)
+		return false;
+	++s_xl_high_va_memo_hits;
+	return true;
+#else
+	(void)msr;
+	return false;
+#endif
+}
+
+bool ppc_jit_aarch64_is_xlate_mapped_compilable(uint32_t pc, uint32_t msr, uint32_t xl_pa)
+{
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (!jit_cache_base || jit_ram_size_cached == 0 || ns_xlate_armed == 0)
+		return false;
+	if (!ppc_jit_aarch64_xlate_handoff_enabled())
+		return false;
+	if ((pc & 3u) != 0 || (msr & 0x21u) != 0x20u || pc >= 0x50000000u)
+		return false;
+	if (jit_boot_owned_contains(pc) || jit_interp_ranges_excluded(pc))
+		return false;
+	const uint32_t frame_pa = xl_pa & 0xfffff000u;
+	if (frame_pa < jit_ram_base_cached ||
+	    frame_pa - jit_ram_base_cached >= jit_ram_size_cached)
+		return false;
+	const uint32_t xl_key = frame_pa | 1u;
+	const struct jit_bc_entry *e = jit_bc_lookup(pc);
+	if (e != NULL && e->xl_key == xl_key && !e->complete)
+		return false;
+	++s_xl_high_va_gate_hits;
+	return true;
+#else
+	(void)pc;
+	(void)msr;
+	(void)xl_pa;
+	return false;
+#endif
 }
 
 void ppc_jit_aarch64_invalidate_range(uint32_t start, uint32_t end)
@@ -32958,32 +33160,9 @@ bool ppc_jit_aarch64_compile_body(
 		return false;
 
 	/* NS_JIT_INTERP_RANGE: force interpreter for bounded PC ranges (binary
-	 * search aid). Usage: NS_JIT_INTERP_RANGE=10650000-10700000[,START-END...]
-	 * Any block with start PC in an admitted [lo, hi) is NOT JIT-compiled. */
-	{
-		static JitInterpRanges interp_ranges = {};
-		static int checked = 0;
-		if (!checked) {
-			checked = 1;
-			const char *env = getenv("NS_JIT_INTERP_RANGE");
-			if (env && *env) {
-				const char *error_at = NULL;
-				if (!jit_interp_ranges_parse(env, &interp_ranges, &error_at)) {
-					fprintf(stderr,
-					        "[JIT] invalid NS_JIT_INTERP_RANGE='%s' near '%s' "
-					        "(expected up to %d comma-separated START-END hex ranges; none applied)\n",
-					        env, error_at ? error_at : env, JIT_INTERP_RANGE_MAX);
-				} else {
-					for (unsigned i = 0; i < interp_ranges.count; i++)
-						fprintf(stderr,
-						        "[JIT] NS_JIT_INTERP_RANGE: [%08x..%08x) forced to interpreter\n",
-						        interp_ranges.ranges[i].lo, interp_ranges.ranges[i].hi);
-				}
-			}
-		}
-		if (jit_interp_ranges_contains(interp_ranges, pc))
-			return false;
-	}
+	 * search aid). Shared helper parses once and rejects atomically. */
+	if (jit_interp_ranges_excluded(pc))
+		return false;
 
 	/* Cache the RAM range for ppc_jit_aarch64_is_compilable() (the interpreter
 	 * handoff check, which has no access to the compile parameters). */
@@ -35283,6 +35462,7 @@ bool ppc_jit_aarch64_retry_tail_leader(unsigned i, uint32_t *pc, unsigned *n, ui
 #include "content-reuse-fixture.inc"
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 #include "xl-cross-chain-fixture.inc"   /* #2871 perf3 */
+#include "xl-high-va-handoff-fixture.inc"   /* NS_TEST_JIT_XL_HIGH_VA_HANDOFF */
 #include "xlate-fast-hit-fixture.inc"   /* #3174 WP6 */
 #include "xlate-stwcx-fixture.inc"      /* Wave 2 2A: stwcx. XLATE slow-exit + RO fault + CR0 */
 #include "ea-wrap-fixture.inc"          /* #3730 32-bit EA wrap across 2^32 */

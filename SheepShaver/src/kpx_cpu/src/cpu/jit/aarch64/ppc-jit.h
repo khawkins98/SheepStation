@@ -121,6 +121,8 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size,
     powerpc_registers *regs);
 bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2871 perf3, NS_TEST_JIT_XL_CROSS_CHAIN=1 */
+bool ppc_jit_aarch64_test_xl_high_va_handoff(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* NS_TEST_JIT_XL_HIGH_VA_HANDOFF=1 */
 bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram, size_t size,
     powerpc_registers *regs);
 bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size,
@@ -169,6 +171,31 @@ bool ppc_jit_aarch64_has_block(uint32_t pc);
 /* Cheap query: is this PC in the JIT's compilable domain (RAM or registered ROM)?
  * Used by the interpreter inner loop to hand execution back to the dispatcher. */
 bool ppc_jit_aarch64_is_compilable(uint32_t pc);
+/* Coherent-Memory (XLATE) high-VA decode-cache -> JIT handoff (default ON;
+ * NS_JIT_XLATE_HIGH_VA_HANDOFF=0 restores the static range-only handoff and
+ * outer-loop redecode edge).
+ *  - ppc_jit_aarch64_xlate_handoff_active(): true iff the native code cache is
+ *    live, Coherent Memory (ns_xlate_armed) is active, and the switch is enabled.
+ *  - ppc_jit_aarch64_is_compilable_at(pc, msr): extends ppc_jit_aarch64_is_compilable(pc)
+ *    with a pure read-only peek of the 2048-entry XLATE fetch-class memo for mapped
+ *    guest VAs in [0, 0x50000000) backed by physical frames in [RAMBase, RAMBase+RAMSize).
+ *    Never calls guest_xlate_fetch_pa (zero PTE R-bit or TLB fault side effects).
+ *  - ppc_jit_aarch64_is_xlate_mapped_compilable(pc, msr, xl_pa): cold/evicted-memo
+ *    companion called only after skip_jit's ns_xlate_dcache_gate() has already validated
+ *    an existing NS_XL_IR1_MAPPED decode-cache block at `pc` with physical address `xl_pa`. */
+bool ppc_jit_aarch64_xlate_handoff_enabled(void);
+bool ppc_jit_aarch64_xlate_handoff_active(void);
+void ppc_jit_aarch64_xlate_handoff_reload(void);
+bool ppc_jit_aarch64_is_compilable_at(uint32_t pc, uint32_t msr);
+bool ppc_jit_aarch64_is_xlate_mapped_compilable(uint32_t pc, uint32_t msr, uint32_t xl_pa);
+void ppc_jit_aarch64_note_dcache_handoff_reuse(void);
+void ppc_jit_aarch64_xlate_handoff_counts(uint64_t *out_memo_hits,
+                                          uint64_t *out_gate_hits,
+                                          uint64_t *out_dcache_reused);
+extern "C" void ppc_jit_aarch64_xlate_handoff_report(void);
+bool ppc_jit_aarch64_test_seed_xl_deferred_decline(uint32_t pc,
+                                                   uint32_t real_frame_pa,
+                                                   uint32_t fake_frame_pa);
 
 typedef void (*ppc_jit_entry_fn)(void *regs);
 

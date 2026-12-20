@@ -9479,6 +9479,7 @@ extern "C" guest_xlate_status_t ns_xlate_jit_resolve_byte(
 void ppc_jit_aarch64_flush(void);
 extern "C" void ppc_jit_aarch64_xlate_counts(uint64_t out[8]);
 extern "C" void ppc_jit_aarch64_xlate_cross_report(void);   /* #2871 perf3 */
+extern "C" void ppc_jit_aarch64_xlate_handoff_report(void);
 extern "C" void ppc_jit_aarch64_xlate_prof_report(void);
 #endif
 /* The fetch half of the JIT lane (see the block comment above).  Returns
@@ -9868,6 +9869,7 @@ static void ns_xlate_report(void)
 	        (unsigned long long)s_xl_jit_mmio_clears);
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	ppc_jit_aarch64_xlate_cross_report();
+	ppc_jit_aarch64_xlate_handoff_report();
 #endif
 	fprintf(stderr, "[XLATE] REPORT fetch_memo{misses=%llu stale_epoch=%llu aperture=%llu arena=%llu "
 	        "mapped=%llu epoch=%llu} (IR=1 C dispatches that asked guest_xlate_fetch_pa; the rest were "

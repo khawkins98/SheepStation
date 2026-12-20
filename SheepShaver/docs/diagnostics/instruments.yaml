@@ -14429,3 +14429,31 @@ records:
     added: "2026-12-17"
     superseded_by: null
     receipt: "[CPU-PACE] ARMED speed=...% (4 ms duty cycle; VirtClock unscaled); test_cpu_pace"
+  - name: "NS_JIT_XLATE_HIGH_VA_HANDOFF"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:ppc_jit_aarch64_xlate_handoff_enabled"
+    purpose: "Coherent-Memory (ns_xlate_armed != 0) decode-cache -> AArch64 JIT handoff for mapped high-VA guest code pages in [0, 0x50000000) backed by physical frames in [RAMBase, RAMBase+RAMSize), plus direct goto pdi_execute dispatch with deferred ns_xlate_dcache_gate on interpreter->JIT transitions (DEFAULT ON). Prevents VM-on CFM code mapped above RAMSize (0x3e4e0000..0x3fdf0000) from staying trapped in skip_jit after returning from uncompilable SheepMem native thunks (>= 0x50500000) and stops duplicate block_info allocations and redundant C-TLB walks on thunk returns. Scoped strictly to armed XLATE with a live code cache; literal 0 rolls back to static range-only ppc_jit_aarch64_is_compilable() and the outer-loop break edge."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XLATE] high-VA decode-cache handoff armed="
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "ppc-cpu.cpp skip_jit interpreter->JIT handoff when ns_xlate_armed != 0 (ppc_jit_aarch64_is_compilable_at and ns_xlate_dcache_gate cold-memo fallback ppc_jit_aarch64_is_xlate_mapped_compilable); reported in [XLATE] REPORT high_va_handoff{...}"
+    blind_to: "Interpreter-only runs (NS_USE_JIT=0), OldWorld/Routed/unarmed XLATE boots (entire switch inert when ns_xlate_armed == 0 or jit_cache_base == NULL), and PCs >= 0x50000000."
+    issue: null
+    added: "2026-12-20"
+    superseded_by: null
+    receipt: "[XLATE] high-VA decode-cache handoff armed=1|0; [XLATE] REPORT high_va_handoff{armed=1|0 memo_hits=... gate_hits=... dcache_reused=...}; jit-test/run-xl-high-va-handoff.py"
+  - name: "NS_TEST_JIT_XL_HIGH_VA_HANDOFF"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT (single mode, NS_MACHINE=newworld; values 1 or interp_range), runs the asset-free high-VA XLATE decode-cache -> JIT handoff fixture (xl-high-va-handoff-fixture.inc 16 predicate/boundary cases plus live powerpc_cpu::execute() SheepMem thunk -> 0x3e500000 high-VA caller warm handoff, zero duplicate decode-cache allocations, cold-memo ns_xlate_dcache_gate fallback, =0 rollback reproduction, deferred-dcache Site-1-decline recovery, and NS_JIT_INTERP_RANGE exclusion)."
+    default: "off (1 or interp_range enables in NS_TEST_HEX single mode)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-XL-HIGH-VA-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "jit-test/run-xl-high-va-handoff.py only; never set in a guest boot"
+    blind_to: "Guest ROMs, disk images, and wall-clock speed"
+    issue: null
+    added: "2026-12-20"
+    superseded_by: null
+    receipt: "jit-test/run-xl-high-va-handoff.py"
