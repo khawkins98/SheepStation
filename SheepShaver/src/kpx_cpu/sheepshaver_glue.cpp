@@ -15590,7 +15590,12 @@ void FlushCodeCache(uintptr start, uintptr end)
 {
 	NS_ASSERT_CPU_THREAD();
 	D(bug("FlushCodeCache(%08x, %08x)\n", start, end));
-	ppc_cpu->invalidate_cache_range(start, end);
+	// InitAll()->ThunksInit()->NQDInitResidentBridge() flushes resident
+	// SheepMem thunks before init_emul_ppc() creates ppc_cpu; guard on live CPU.
+	NsCpuRef cpu;
+	if (!cpu)
+		return;
+	cpu->invalidate_cache_range(start, end);
 }
 
 /* Dump PPC registers / the emulation log of the CPU the caller already holds.  #2985 residue
