@@ -143,6 +143,26 @@ ATI_2D_RE = re.compile(
     r"paint_multi=\{acc:(\d+),rej:(\d+)\}",
     re.M,
 )
+QD_READY_RE = re.compile(
+    r"^\[APP\] frontApp='QdBaselineProbe' modal=0 win=0x[0-9a-fA-F]+ "
+    r"title='QD Baseline Ready' ticks=(\d+)$",
+    re.M,
+)
+QD_RUNNING_RE = re.compile(
+    r"^\[APP\] frontApp='QdBaselineProbe' modal=0 win=0x[0-9a-fA-F]+ "
+    r"title='QD Baseline Running' ticks=(\d+)$",
+    re.M,
+)
+QD_DONE_RE = re.compile(
+    r"^\[APP\] frontApp='QdBaselineProbe' modal=0 win=0x[0-9a-fA-F]+ "
+    r"title='(QD Baseline Done|QD Baseline Fail)' ticks=(\d+)$",
+    re.M,
+)
+FINDER_RETURN_RE = re.compile(
+    r"^\[APP\] frontApp='Finder' modal=0 win=0x[0-9a-fA-F]+ "
+    r"title='[^']*' ticks=(\d+)$",
+    re.M,
+)
 
 RPC_METHOD_DISPLAY_RESIZE = 45
 RUSAGE_INFO_V4 = 4
@@ -636,6 +656,8 @@ def parse_qd_journal(journal: str, *, expected_w: int, expected_h: int, arm: str
     )
     if not sum_m:
         raise RuntimeError(f"QdBaselineProbe missing SUMMARY probe=pass:\n{journal}")
+    if "PASS HANDSHAKE start=g done=title quit=q" not in journal:
+        raise RuntimeError(f"QdBaselineProbe missing PASS HANDSHAKE receipt:\n{journal}")
     return {
         "depth": depth,
         "mode": f"{mw}x{mh}",
@@ -1071,12 +1093,19 @@ def run_single_arm(args: argparse.Namespace) -> int:
                     ),
                 )
 
+                ready_ticks = 0
+                done_ticks = 0
                 if args.workload == "quickdraw":
                     mount_deadline = time.monotonic() + 40.0
                     while time.monotonic() < mount_deadline:
                         if "[DISK-CLASSIC] MOUNTED " in guest.log_text():
                             break
                         time.sleep(0.3)
+                    else:
+                        raise RuntimeError("TestOut exchange disk did not mount within 40s")
+                    # Navigate to TestOut, then launch QdBaselineProbe via Control-Strip-aware
+                    # finder.open_app (select_settle=2.0s) and require foreground
+                    # 'QD Baseline Ready' BEFORE opening the measured QuickDraw phase window.
                     finder.open_path(
                         driver,
                         ("TestOut",),
@@ -1084,9 +1113,38 @@ def run_single_arm(args: argparse.Namespace) -> int:
                         timeout=35.0,
                         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                     )
-                    driver.key("esc")
-                    driver.type_text("QdBaselineProbe", delay=0.06)
-                    time.sleep(0.6)
+                    launch_offset = len(guest.log_text())
+                    for launch_try in range(2):
+                        try:
+                            finder.open_app(
+                                driver,
+                                "QdBaselineProbe",
+                                parent_title="TestOut",
+                                window_title="QD Baseline Ready",
+                                timeout=35.0,
+                            )
+                            break
+                        except finder.FinderOpenError:
+                            if launch_try == 1:
+                                raise
+                            driver.key("ret")
+                            time.sleep(0.5)
+                            driver.key("esc")
+                            time.sleep(0.4)
+
+                    ready_deadline = time.monotonic() + 15.0
+                    ready_match = None
+                    while time.monotonic() < ready_deadline:
+                        ready_match = QD_READY_RE.search(guest.log_text()[launch_offset:])
+                        if ready_match is not None:
+                            break
+                        time.sleep(0.05)
+                    if ready_match is None:
+                        raise RuntimeError(
+                            "QdBaselineProbe did not emit [APP] 'QD Baseline Ready' within 15s"
+                        )
+                    ready_ticks = int(ready_match.group(1))
+                    time.sleep(0.15)
 
                 # Bracket the measured workload phase with RPC ledger + proc_pid_rusage.
                 with rpc.RpcClient.connect(endpoint, timeout=5.0) as pclient:
@@ -1097,34 +1155,32 @@ def run_single_arm(args: argparse.Namespace) -> int:
                     rusage_before = sample_pid_rusage(emu_pid)
 
                     if args.workload == "quickdraw":
-                        log_offset = len(guest.log_text())
-                        driver.key("super-o")
-                        app_deadline = time.monotonic() + 60.0
-                        saw_probe = False
-                        returned_finder = False
-                        while time.monotonic() < app_deadline:
-                            events = re.findall(
-                                r"^\[APP\] frontApp='([^']+)'",
-                                guest.log_text()[log_offset:],
-                                re.M,
+                        phase_offset = len(guest.log_text())
+                        done_deadline = time.monotonic() + 30.0
+                        last_send = 0.0
+                        done_match = None
+                        while time.monotonic() < done_deadline:
+                            slice_text = guest.log_text()[phase_offset:]
+                            done_match = QD_DONE_RE.search(slice_text)
+                            if done_match is not None:
+                                break
+                            now = time.monotonic()
+                            if (
+                                (now - last_send) >= 2.0
+                                and QD_RUNNING_RE.search(slice_text) is None
+                            ):
+                                driver.type_text("g", delay=0.02)
+                                last_send = now
+                            time.sleep(0.01)
+                        if done_match is None:
+                            raise RuntimeError(
+                                "QdBaselineProbe did not emit foreground 'QD Baseline Done' within 30s"
                             )
-                            if "QdBaselineProbe" in events:
-                                saw_probe = True
-                                idx = events.index("QdBaselineProbe")
-                                if "Finder" in events[idx + 1 :]:
-                                    returned_finder = True
-                                    break
-                            time.sleep(0.15)
-                        if not (saw_probe and returned_finder):
-                            driver.wait_for(
-                                finder.is_finder_owner,
-                                step="qd_probe_return_to_finder",
-                                timeout=20.0,
+                        if done_match.group(1) != "QD Baseline Done":
+                            raise RuntimeError(
+                                f"QdBaselineProbe reported in-band failure title: {done_match.group(1)!r}"
                             )
-                        record["probe_focus"] = {
-                            "saw_probe_front": saw_probe,
-                            "returned_finder_event": returned_finder,
-                        }
+                        done_ticks = int(done_match.group(2))
                     else:
                         record["finder_workload"] = run_finder_workload(
                             driver, vnc, run_dir, target_w, target_h
@@ -1144,8 +1200,34 @@ def run_single_arm(args: argparse.Namespace) -> int:
                         raise RuntimeError(
                             f"VNC size after QuickDraw {qd_cap_size} != ({target_w}, {target_h})"
                         )
-                    driver.key("super-w")
-                    time.sleep(0.4)
+                    quit_offset = len(guest.log_text())
+                    quit_deadline = time.monotonic() + 15.0
+                    last_quit_send = 0.0
+                    finder_match = None
+                    while time.monotonic() < quit_deadline:
+                        finder_match = FINDER_RETURN_RE.search(guest.log_text()[quit_offset:])
+                        if finder_match is not None:
+                            break
+                        now = time.monotonic()
+                        if (now - last_quit_send) >= 2.0:
+                            driver.type_text("q", delay=0.02)
+                            last_quit_send = now
+                        time.sleep(0.05)
+                    if finder_match is None:
+                        raise RuntimeError(
+                            "QdBaselineProbe did not return foreground ownership to Finder within 15s"
+                        )
+                    record["probe_focus"] = {
+                        "saw_probe_front": True,
+                        "saw_probe_ready": True,
+                        "saw_probe_done": True,
+                        "returned_finder_event": True,
+                        "ready_ticks": ready_ticks,
+                        "done_ticks": done_ticks,
+                        "finder_return_ticks": int(finder_match.group(1)),
+                        "guest_phase_ticks": done_ticks - ready_ticks,
+                    }
+                    finder.close_to_desktop(driver, timeout=20.0)
 
                 record["phase_rusage"] = delta_rusage(rusage_before, rusage_after)
                 record["pre_shutdown_rusage"] = sample_pid_rusage(emu_pid)

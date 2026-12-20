@@ -7,9 +7,20 @@
  * Strip (y<444), so 640x480x32 and 1024x768x32 execute the exact same unclipped
  * pixel spans rather than clipping the right edge at 640 px.
  *
- * Note: this probe returns normally to Finder instead of calling tb_report_auto,
- * allowing the host runner to bracket the QuickDraw phase window and then test
- * authentic Cuda powerdown rather than forced testbench termination.
+ * Handshake contract with run_display_baseline.py (un-padded phase window):
+ *   1. Creates frontmost window titled "QD Baseline Ready", records GDevice mode,
+ *      paints the 16-px magenta guard ring, executes the 1-pixel NEG_CONTROL
+ *      check, validates the window update region, and idles in WaitNextEvent
+ *      until the host sees [APP] frontApp='QdBaselineProbe' title='QD Baseline Ready',
+ *      starts phase counters, and sends 'g'.
+ *   2. Executes 4 x 512 opaque solid PaintRect pairs (4,096 fills) and 4 x 256
+ *      overlapping screen-to-screen CopyBits (1,024 blits + 2,048 setup fills)
+ *      with per-batch GetCPixel interior + guard-ring oracle checks, commits
+ *      SUMMARY to TestOut:qd_baseline.txt, sets window title to "QD Baseline Done"
+ *      (or "QD Baseline Fail"), and idles in WaitNextEvent so [APP] immediately
+ *      emits title='QD Baseline Done' with zero 0.5s debounce.
+ *   3. Holds foreground idle until the host stops phase counters, captures VNC
+ *      output, and sends 'q', then logs PASS HANDSHAKE and returns to Finder.
  */
 #include "testbench_io.h"
 
@@ -19,7 +30,9 @@ enum {
     kFillBatches = 4u,
     kFillPairsPerBatch = 512u,
     kCopyBatches = 4u,
-    kCopyOpsPerBatch = 256u
+    kCopyOpsPerBatch = 256u,
+    kStartWaitTicks = 3600u, /* 60s failsafe waiting for host 'g' trigger */
+    kQuitWaitTicks = 1800u   /* 30s failsafe waiting for host 'q' trigger */
 };
 
 static Boolean sample_rgb(short x, short y, UInt16 r, UInt16 g, UInt16 b)
@@ -37,6 +50,34 @@ static Boolean guard_ring_intact(void)
            sample_rgb(568, 352, 0xffff, 0x0000, 0xffff);
 }
 
+/*
+ * Pump WaitNextEvent so Mac OS 9 grants foreground ownership, services window
+ * updates (clearing updateRgn so WaitNextEvent enters OP_IDLE_TIME and emits
+ * [APP] frontApp='QdBaselineProbe' title='...'), and awaits a host key trigger.
+ */
+static Boolean wait_for_key_char(WindowPtr window, char lo, char hi,
+                                 unsigned long timeout_ticks)
+{
+    unsigned long deadline = TickCount() + timeout_ticks;
+    while ((long)(TickCount() - deadline) < 0) {
+        EventRecord ev;
+        if (WaitNextEvent(everyEvent, &ev, 4, NULL)) {
+            if (ev.what == updateEvt) {
+                WindowPtr w = (WindowPtr)ev.message;
+                BeginUpdate(w);
+                EndUpdate(w);
+                SetPort(window);
+            } else if (ev.what == keyDown || ev.what == autoKey) {
+                char ch = (char)(ev.message & charCodeMask);
+                if (ch == lo || ch == hi) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 int main(void)
 {
     TbLog journal;
@@ -47,14 +88,14 @@ int main(void)
     RGBColor black = { 0x0000, 0x0000, 0x0000 };
 
     /* 576x360 content window inside 640x480 safe desktop area. */
-    const Rect win_bounds = { 44, 32, 404, 608 };
-    const Rect full_port = { 0, 0, 360, 576 };
-    const Rect canvas = { 16, 16, 344, 560 };
-    const Rect accent = { 48, 48, 280, 480 };
-    const Rect neg_box = { 20, 20, 28, 28 };
-    const Rect tile = { 32, 32, 128, 160 };
-    const Rect copy_src = { 32, 32, 224, 416 };
-    const Rect copy_dst = { 96, 128, 288, 512 };
+    Rect win_bounds = { 44, 32, 404, 608 };
+    Rect full_port = { 0, 0, 360, 576 };
+    Rect canvas = { 16, 16, 344, 560 };
+    Rect accent = { 48, 48, 280, 480 };
+    Rect neg_box = { 20, 20, 28, 28 };
+    Rect tile = { 32, 32, 128, 160 };
+    Rect copy_src = { 32, 32, 224, 416 };
+    Rect copy_dst = { 96, 128, 288, 512 };
 
     long jpos = 0;
     char detail[256];
@@ -68,13 +109,14 @@ int main(void)
         return 1;
     }
 
-    WindowPtr window = NewCWindow(NULL, &win_bounds, "\pQD Baseline Probe", true,
+    WindowPtr window = NewCWindow(NULL, &win_bounds, "\pQD Baseline Ready", true,
                                   documentProc, (WindowPtr)-1, false, 0);
     if (!window) {
         tb_log_line(&journal, "FAIL WINDOW create");
         tb_log_close(&journal);
         return 2;
     }
+    SelectWindow(window);
     SetPort(window);
 
     GDHandle dev = GetMainDevice();
@@ -115,6 +157,21 @@ int main(void)
              (int)mismatch_rejected, (int)exact_accepted);
     (void)tb_journal_commit(&journal, jpos, neg_ok ? "PASS" : "FAIL", detail);
     all_ok = all_ok && neg_ok;
+
+    /* Clear neg_box back to canvas navy and validate updateRgn before idling. */
+    RGBForeColor(&navy);
+    PaintRect(&canvas);
+    ValidRect(&full_port);
+
+    /* Park in WaitNextEvent until host observes 'QD Baseline Ready' and sends 'g'. */
+    if (!wait_for_key_char(window, 'g', 'G', kStartWaitTicks)) {
+        tb_log_line(&journal, "FAIL HANDSHAKE start_timeout");
+        DisposeWindow(window);
+        tb_log_close(&journal);
+        return 6;
+    }
+    SetWTitle(window, "\pQD Baseline Running");
+    SetPort(window);
 
     /* Sub-workload 1: deterministic opaque solid fills (4 x 512 pairs = 4,096 fills). */
     for (batch = 0; batch < kFillBatches; ++batch) {
@@ -196,6 +253,21 @@ int main(void)
                 (unsigned long)fill_ticks_total,
                 (unsigned)(kCopyBatches * kCopyOpsPerBatch),
                 (unsigned long)copy_ticks_total);
+    tb_log_flush(&journal);
+
+    /*
+     * Signal authentic in-band completion via immediate title-change [APP] emit
+     * and remain idle in foreground until host stops phase counters and sends 'q'.
+     */
+    ValidRect(&full_port);
+    SetWTitle(window, all_ok ? "\pQD Baseline Done" : "\pQD Baseline Fail");
+    if (!wait_for_key_char(window, 'q', 'Q', kQuitWaitTicks)) {
+        tb_log_line(&journal, "FAIL HANDSHAKE quit_timeout");
+        DisposeWindow(window);
+        tb_log_close(&journal);
+        return 7;
+    }
+    tb_log_line(&journal, "PASS HANDSHAKE start=g done=title quit=q");
 
     DisposeWindow(window);
     tb_log_close(&journal);

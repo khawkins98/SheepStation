@@ -7,12 +7,14 @@ for the [SheepStation Display project plan](SHEEPSTATION-DISPLAY-PLAN.md):
    `n=2` interleaved `C,T,C,T` campaigns (`32` passing runs across `8` cells:
    `2` workloads x `2` 32-bit resolutions x `2` guest Virtual Memory states) on universal
    Mac OS 9.2.2 (`v02.28` ROM, `newworld-native-product-v0228`, Coherent Memory, Apple
-   silicon macOS) using one identical emulator binary.
+   silicon macOS) using one identical emulator binary and an un-padded, fail-closed
+   foreground QuickDraw phase window.
 2. Live cross-build resume verification on `1644569e` from prior-build (`fa0d937e`)
    stock-OpenGL saved sessions on both Standard Display and ATI Rage 128 Pro, plus
    Hosted-OpenGL and cross-adapter refusal controls.
 3. Baseline variance analysis and pre-registered **Gate 1** (Phase 3 opt-in 2D value gate)
-   saving and whole-workload non-regression thresholds grounded in the measured noise
+   saving and whole-workload non-regression thresholds (both relative `%` and absolute
+   host retired instructions and guest QuickDraw ticks) grounded in the measured noise
    floor, per [performance rules](HOW-WE-WORK.md#accepting-performance-work).
 
 Related code and retained evidence:
@@ -30,12 +32,12 @@ isolation, `NATIVE_NVRAM=off`, and `NS_RTC_EPOCH=3879871200`.
 
 | Artifact | Identity / Digest | Role |
 | --- | --- | --- |
-| Primary emulator (`1644569e`) | `binary_build_id`: `macho-loaded-v1:ae1a75adcc1f8a04fcac8d898f2425a13cc0d4b12cf4cc54ba07d2d089576268`<br>`sha256`: `991755387ac5a5be235fbe0094340b3fa36ad064e0b6b7524a33dd9112958f1d`<br>Snapshot `build_id`: `sheepstation-dev-Dec 20 2026-03:41:31` | Used for all 32 Goal 1 matched-control runs, VM-off seed preparation, and all 4 Goal 2 snapshot resume/refusal target runs |
+| Primary emulator (`1644569e`) | `binary_build_id`: `macho-loaded-v1:ae1a75adcc1f8a04fcac8d898f2425a13cc0d4b12cf4cc54ba07d2d089576268`<br>`sha256`: `991755387ac5a5be235fbe0094340b3fa36ad064e0b6b7524a33dd9112958f1d`<br>Snapshot `build_id`: `sheepstation-dev-Dec 20 2026-03:41:31` | Used for all 32 Goal 1 matched-control runs, VM-off seed preparations, and all 4 Goal 2 snapshot resume/refusal target runs |
 | Prior-build emulator (`fa0d937e`, `origin/main`) | `binary_build_id`: `macho-loaded-v1:09a07acaaa44f1b6fb7e368db4c712b35d50bbacbb380da45fedfc1a48f515c1`<br>`sha256`: `1ee06fecc467b350974e702133495136c5abb35a43cd221cc97cd1ed2e4734f8`<br>Snapshot `build_id`: `sheepstation-dev-Dec 20 2026-03:37:41` | Used only to capture the two prior-build stock-OpenGL saved sessions for Goal 2 |
-| Guest QuickDraw probe (`QdBaselineProbe.bin`) | `sha256`: `332364e1bde7a7850a09c2fae3168fad198e65f89e8a59a6722b9d4cc11e994d`<br>Retro68 Docker image: `ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b` | Staged onto a fresh per-run writable `TestOut` HFS exchange disk for `quickdraw` runs |
+| Guest QuickDraw probe (`QdBaselineProbe.bin`) | `sha256`: `c525c73051238eb89a12695c658aebbe62f97c1c550f6bb39ceb0c18cefaa35e`<br>Retro68 Docker image: `ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b` | Staged onto a fresh per-run writable `TestOut` HFS exchange disk for `quickdraw` runs |
 | Canonical installed 9.2.2 fixture | `/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk`<br>`sha256`: `3b63bc5f7ab9605fb6cd479204f7addfead3d063eb20d7b8603a79957f82983f` | Read-only cloning source for all VM-on runs, Goal 2 captures, and VM-off seed creation (verified unchanged before and after) |
 | Archived installed 9.2.2 fixture | `/Users/Shared/macemu/workloads/quake3-demo/archive-2026-12-18/quake3-installed.dsk`<br>`sha256`: `3b63bc5f7ab9605fb6cd479204f7addfead3d063eb20d7b8603a79957f82983f` | Untouched recovery archive (verified unchanged before and after) |
-| Private VM-off seed clone | `vm-off-seed.dsk` (`prepare-run` token `1797737717:20261220-043516.84002`)<br>`sha256`: `6a57a289c03c0f03fb5f2d7067da7597ce6cc96c21d896790df635cc74fcce9c` | Derived privately from `quake3-installed.dsk` by selecting Virtual Memory `Off` in the guest `Memory` control panel and powering down cleanly; cloned per run for `off-guest` campaigns |
+| Private VM-off seed clones | `vm-off-seed` (`prepare-run` token `1797737717:20261220-043516.84002`, `sha256`: `6a57a289c03c0f03fb5f2d7067da7597ce6cc96c21d896790df635cc74fcce9c`, Finder `off-guest` runs)<br>`vm-off-seed-qd` (`prepare-run` token `1797742810:20261220-060010.20581`, `sha256`: `2d27d40bc6350f68b1b7810dca129efafe2a5bb6dd94b2fe07282cd7ea5d4ccd`, QuickDraw `off-guest` runs) | Derived privately from `quake3-installed.dsk` by selecting Virtual Memory `Off` in the guest `Memory` control panel and powering down cleanly; cloned per run for `off-guest` campaigns |
 
 ### Matched profile, mode attainment, and workload definitions
 
@@ -67,17 +69,27 @@ isolation, `NATIVE_NVRAM=off`, and `NS_RTC_EPOCH=3879871200`.
   reaches `phase="complete"` at `1024x768x32`. Both VNC framebuffer geometry and
   in-band `GetMainDevice()` (`depth=32`, `mode=640x480` with `rowBytes=2560`, or
   `mode=1024x768` with `rowBytes=4096`) verify the exact attained mode on every run.
-- **Workload A (`quickdraw` / `QdBaselineProbe`):** Opens `TestOut`, selects
-  `QdBaselineProbe`, then brackets `Cmd-O` launch through settled Finder return with C2.0
-  `NS_JIT_PHASE_LEDGER` (`PROFILE_START` / `PROFILE_STOP`) and host
-  `proc_pid_rusage(RUSAGE_INFO_V4)`. Inside an unclipped `576x360` window
-  `{44, 32, 404, 608}` valid at both `640x480` and `1024x768`, the probe paints a 16-px
-  magenta guard ring (`0xCC00,0x1100,0x9900`), executes a mandatory 1-pixel mismatch
-  negative control (`NEG_CONTROL status=pass`) before restoring the pixel, executes `4`
-  batches of `512` opaque solid `PaintRect` pairs (`4,096` timed fills), executes `4`
-  batches of `256` overlapping screen-to-screen `CopyBits` (`srcCopy`, `1,024` timed
-  blits plus `2,048` 2-band setup fills), verifies 4 interior pixels plus 4 guard-ring
-  pixels per batch via `GetCPixel`, writes `qd_baseline.txt`, and quits to Finder.
+- **Workload A (`quickdraw` / `QdBaselineProbe`, un-padded foreground phase window):**
+  Opens `TestOut` and launches `QdBaselineProbe` via `finder.open_app()` **before**
+  starting phase counters. Inside an unclipped `576x360` window `{44, 32, 404, 608}` valid
+  at both `640x480` and `1024x768`, `QdBaselineProbe` creates `"QD Baseline Ready"`,
+  records `GetMainDevice()`, paints a 16-px magenta guard ring (`0xffff,0x0000,0xffff`),
+  executes a mandatory 1-pixel mismatch negative control (`PASS NEG_CONTROL`), clears the
+  canvas, validates `updateRgn`, and idles in `WaitNextEvent` until the host observes
+  `[APP] frontApp='QdBaselineProbe' ... title='QD Baseline Ready'` (fail-closed). Only
+  then does the host start C2.0 `NS_JIT_PHASE_LEDGER` (`PROFILE_START`) and
+  `proc_pid_rusage(RUSAGE_INFO_V4)` and send `'g'`. Upon receiving `'g'`, the probe sets
+  `"QD Baseline Running"`, runs `4` batches of `512` opaque solid `PaintRect` pairs
+  (`4,096` timed fills: `544x328` navy canvas + `432x232` gold accent) and `4` batches of
+  `256` overlapping screen-to-screen `CopyBits` (`srcCopy`, `1,024` timed `384x192` blits
+  plus `2,048` setup fills), verifies 4 interior pixels plus 4 guard-ring pixels per batch
+  via `GetCPixel`, commits `SUMMARY probe=pass` to `TestOut:qd_baseline.txt`, sets
+  `"QD Baseline Done"`, and enters `WaitNextEvent` so `[APP]` immediately emits
+  `title='QD Baseline Done'` with zero 0.5 s debounce. The host polls at `10 ms`, stops
+  `proc_pid_rusage` and `PROFILE_STOP` immediately on `'QD Baseline Done'` (fail-closed,
+  `wall_s = 0.37..1.41 s`), captures `quickdraw-post.png` while the window is still live,
+  sends `'q'`, requires `[APP] frontApp='Finder'` return and `PASS HANDSHAKE start=g done=title quit=q`,
+  and closes `TestOut` to `Desktop`.
 - **Workload B (`finder` / `run_finder_workload`):** Brackets an identical scripted
   Finder sequence from settled Desktop: `finder.open_path(("untitled", "System Folder"))`,
   two 7-prefix type-to-select scroll sweeps (`14` sweeps across distant `System Folder`
@@ -93,7 +105,7 @@ isolation, `NATIVE_NVRAM=off`, and `NS_RTC_EPOCH=3879871200`.
 All `32` passing runs below used `ROM v02.28` (`osVersion=0x0922`, Coherent Memory),
 primary binary `macho-loaded-v1:ae1a75adcc1f8a04fcac8d898f2425a13cc0d4b12cf4cc54ba07d2d089576268`
 (`sha256: 991755387ac5a5be235fbe0094340b3fa36ad064e0b6b7524a33dd9112958f1d`), private
-clones of `quake3-installed.dsk` (`VM on`: `vmStarted=true`) or `vm-off-seed.dsk`
+clones of `quake3-installed.dsk` (`VM on`: `vmStarted=true`) or `vm-off-seed*.dsk`
 (`VM off-guest`: `vmStarted=false`, `NS_M18_GUEST_VM_OFF=0`), recorded
 `ss-fastpath.py` `LIVE` (`held_while_off=none`), `DSErrCode [$AF0]` `clean`
 (`0000 -> ffff -> 0000` boot/shutdown transitions only), and authentic `CUDA POWERDOWN`
@@ -101,57 +113,66 @@ clones of `quake3-installed.dsk` (`VM on`: `vmStarted=true`) or `vm-off-seed.dsk
 
 ### Campaign summary across all 8 cells (`VERIFIED`)
 
-| Campaign (`ROM v02.28`) | VM state & medium | Standard `phase_ri` mean | Rage 128 `phase_ri` mean | Mean delta (`T vs C`) | Paired `C,T` deltas (`#1, #2`) | Max arm `CV%` / `Range%` (`phase_ri`) | Post-ready `ilookup` delta | `[READY-WORK]` blocks delta | Whole-run `total_ri` delta | In-band guest probe / UI witness |
+| Campaign (`ROM v02.28`) | VM state & medium | Standard `phase_ri` mean | Rage 128 `phase_ri` mean | Mean delta (`T vs C`, `%` & abs) | Paired `C,T` deltas (`#1, #2`) | Max arm `CV%` / `Range%` (`phase_ri`) | Post-ready `ilookup` delta | `[READY-WORK]` blocks delta | Whole-run `total_ri` delta | In-band guest probe / UI witness |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `qd-640x480-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `51.29B` | `29.59B` | **`-42.31%`** | `-43.94%`, `-40.64%` | `2.19%` / `3.10%` | `-1.80%` | `+14.48%` | `+3.80%` | `qd_ticks`: `48.0 -> 7.5` (`-84.38%`), `blit92=1024`, `rej=0` |
-| `qd-1024x768-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `55.92B` | `31.97B` | **`-42.82%`** | `-45.29%`, `-40.23%` | `3.18%` / `4.50%` | `+4.96%` | `+13.23%` | `+32.86%` | `qd_ticks`: `56.5 -> 12.0` (`-78.76%`), `blit92=1024`, `rej=0` |
-| `qd-640x480-vmoff` | VM off (`vmStarted=false`), `vm-off-seed.dsk` clone | `48.00B` | `27.01B` | **`-43.74%`** | `-44.19%`, `-43.30%` | `2.47%` / `3.49%` | `+7.46%` | `+22.90%` | `+11.90%` | `qd_ticks`: `95.5 -> 12.5` (`-86.91%`), `blit92=1024`, `rej=0` |
-| `qd-1024x768-vmoff` | VM off (`vmStarted=false`), `vm-off-seed.dsk` clone | `51.98B` | `30.36B` | **`-41.59%`** | `-41.09%`, `-42.10%` | `1.32%` / `1.86%` | `+8.06%` | `+20.51%` | `+40.02%` | `qd_ticks`: `78.5 -> 17.5` (`-77.71%`), `blit92=1024`, `rej=0` |
-| `finder-640x480-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `171.37B` | `170.67B` | **`-0.41%`** | `-2.00%`, `+1.20%` | `1.24%` / `1.76%` | `-5.79%` | `+15.22%` | `+3.55%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
-| `finder-1024x768-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `176.94B` | `196.47B` | **`+11.04%`** | `+13.31%`, `+8.79%` | `2.20%` / `3.11%` | `+5.85%` | `+15.18%` | `+35.33%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
-| `finder-640x480-vmoff` | VM off (`vmStarted=false`), `vm-off-seed.dsk` clone | `164.57B` | `156.49B` | **`-4.91%`** | `-7.12%`, `-2.18%` | `15.00%` / `21.21%` | `-5.21%` | `+20.49%` | `+5.03%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
-| `finder-1024x768-vmoff` | VM off (`vmStarted=false`), `vm-off-seed.dsk` clone | `188.35B` | `181.25B` | **`-3.77%`** | `-9.56%`, `+2.47%` | `5.39%` / `7.62%` | `-0.23%` | `+21.94%` | `+29.27%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
+| `qd-640x480-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `24.94B` (`1.32 s`) | `3.05B` (`0.43 s`) | **`-87.79%`** (`-21.89B`) | `-87.71%`, `-87.86%` | **`0.53%`** / `0.74%` | `-4.79%` | `+16.00%` | `+5.77%` | `qd_ticks`: `62.0 -> 9.5` (`-84.68%`: `fill 38.5->7.0`, `copy 23.5->2.5`), `blit92=1024`, `rej=0` |
+| `qd-1024x768-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `24.58B` (`1.17 s`) | `3.09B` (`0.46 s`) | **`-87.43%`** (`-21.49B`) | `-87.44%`, `-87.42%` | **`0.32%`** / `0.45%` | `+7.28%` | `+14.54%` | `+40.86%` | `qd_ticks`: `53.5 -> 11.5` (`-78.50%`: `fill 33.5->7.5`, `copy 20.0->4.0`), `blit92=1027`, `rej=0` |
+| `qd-640x480-vmoff` | VM off (`vmStarted=false`), `vm-off-seed-qd` clone | `24.86B` (`1.07 s`) | `3.00B` (`0.37 s`) | **`-87.91%`** (`-21.85B`) | `-87.91%`, `-87.92%` | **`0.12%`** / `0.17%` | `+3.27%` | `+16.06%` | `+9.77%` | `qd_ticks`: `48.5 -> 7.0` (`-85.57%`: `fill 30.0->5.0`, `copy 18.5->2.0`), `blit92=1024`, `rej=0` |
+| `qd-1024x768-vmoff` | VM off (`vmStarted=false`), `vm-off-seed-qd` clone | `24.52B` (`1.02 s`) | `3.08B` (`0.45 s`) | **`-87.45%`** (`-21.44B`) | `-87.46%`, `-87.44%` | **`0.29%`** / `0.41%` | `+11.13%` | `+19.77%` | `+41.30%` | `qd_ticks`: `45.5 -> 9.5` (`-79.12%`: `fill 28.0->6.5`, `copy 17.5->3.0`), `blit92=1027`, `rej=0` |
+| `finder-640x480-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `171.37B` | `170.67B` | **`-0.41%`** (`-0.71B`) | `-2.00%`, `+1.20%` | `1.24%` / `1.76%` | `-5.79%` | `+15.22%` | `+3.55%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
+| `finder-1024x768-vmon` | VM on (`vmStarted=true`), `quake3-installed.dsk` clone | `176.94B` | `196.47B` | **`+11.04%`** (`+19.53B`) | `+13.31%`, `+8.79%` | `2.20%` / `3.11%` | `+5.85%` | `+15.18%` | `+35.33%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
+| `finder-640x480-vmoff` | VM off (`vmStarted=false`), `vm-off-seed` clone | `164.57B` | `156.49B` | **`-4.91%`** (`-8.08B`) | `-7.12%`, `-2.18%` | `15.00%` / `21.21%` | `-5.21%` | `+20.49%` | `+5.03%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
+| `finder-1024x768-vmoff` | VM off (`vmStarted=false`), `vm-off-seed` clone | `188.35B` | `181.25B` | **`-3.77%`** (`-7.10B`) | `-9.56%`, `+2.47%` | `5.39%` / `7.62%` | `-0.23%` | `+21.94%` | `+29.27%` | `drag=[56,36]`, `vscroll=-4->162`, `blit92=15`, `hostdata=460` |
 
 ### Key empirical findings (`VERIFIED` and `SUSPECTED`)
 
-- **`VERIFIED` (`ROM v02.28 x VM on & off-guest x quake3-installed.dsk / vm-off-seed.dsk clones`):**
-  On bulk opaque solid fills and screen-to-screen `CopyBits` (`QdBaselineProbe`), ATI
-  Rage 128 Pro reduces measured phase host retired instructions by **`41.59%` to `43.74%`**
-  (`-20.99B` to `-23.94B` retired instructions across the `~60.8 s` bracketed launch-to-Finder
-  window, with `max_arm_cv_pct <= 3.18%`) and reduces in-guest QuickDraw elapsed ticks by
-  **`77.71%` to `86.91%`** (`48.0 -> 7.5` ticks at `640x480x32` VM-on; `56.5 -> 12.0`
-  ticks at `1024x768x32` VM-on; `95.5 -> 12.5` ticks at `640x480x32` VM-off;
-  `78.5 -> 17.5` ticks at `1024x768x32` VM-off). Every Rage 128 `QdBaselineProbe` run
-  logged `blit92={acc:1024,rej:0}` and `total=0` 2D rejects (`[ATI-2D-REJECTS]`).
+- **`VERIFIED` (`ROM v02.28 x VM on & off-guest x quake3-installed.dsk / vm-off-seed-qd.dsk clones`):**
+  On the un-padded foreground QuickDraw batch (`QdBaselineProbe`: `4,096` opaque solid
+  `PaintRect`s + `1,024` overlapping `CopyBits` + `2,048` setup fills, `16/16` runs
+  confirming `saw_probe_ready=true`, `saw_probe_done=true`, `returned_finder_event=true`,
+  and `PASS HANDSHAKE`), Standard Display retires **`24.52B` to `24.94B`** host
+  instructions (`1.02..1.32 s` wall, `45.5..62.0` guest ticks), whereas ATI Rage 128 Pro
+  retires **`3.00B` to `3.09B`** host instructions (`0.37..0.46 s` wall, `7.0..11.5` guest
+  ticks): an **`87.43%` to `87.91%` (`-21.44B` to `-21.89B` retired host instructions,
+  `8.0x` to `8.3x`)** reduction with within-arm `CV` of **`0.12%` to `0.53%`** and paired
+  `C,T` deltas agreeing to `0.01..0.15` percentage points! Guest QuickDraw ticks drop by
+  **`78.50%` to `85.57%`** (`fill_ticks` `-76.8%` to `-83.3%`, `copy_ticks` `-80.0%` to
+  `-89.4%`), with `blit92={acc:1024..1027,rej:0}` and `total=0` 2D rejects
+  (`[ATI-2D-REJECTS]`). Because the `576x360` probe window sits wholly unclipped inside
+  both `640x480` and `1024x768`, both resolutions execute nearly identical pixel work
+  (`24.52B..24.94B` on Standard Display; `3.00B..3.09B` on Rage 128 Pro).
 - **`VERIFIED` (`ROM v02.28 x VM on & off-guest x quake3-installed.dsk / vm-off-seed.dsk clones`):**
   On the whole-workload Finder scroll, window-drag, and `Extensions` icon-grid sequence,
   ATI Rage 128 Pro does **not** deliver a material phase host-instruction saving over
-  unaccelerated Standard Display: at `640x480x32` VM-on it is flat (`-0.41%`, pairs
-  `-2.00%` and `+1.20%`), at `1024x768x32` VM-on it costs **`+11.04%` more** phase host
-  retired instructions (`196.47B` vs `176.94B`, pairs `+13.31%` and `+8.79%`,
-  `post_ready_ilookup_hits +5.85%`), and on VM-off its paired deltas span `-7.12% .. -2.18%`
-  (`640x480x32`) and `-9.56% .. +2.47%` (`1024x768x32`). `[ATI-2D-REJECTS]` explains why:
-  across an entire Finder run, `ATY,Rage128Ps` submits `7,758..8,842` PM4 ring launches
-  (`~5,004` type-0 MMIO `0x1748` triggers, `paint={acc:5693}`, `hostdata_general_acc=460`,
-  `paint_multi={acc:255}`) for only **`15`** `blit92` screen-to-screen copies.
-- **`VERIFIED` (`ROM v02.28 x VM on & off-guest x quake3-installed.dsk / vm-off-seed.dsk clones`):**
-  ATI Rage 128 Pro consistently executes **`+13.23%` to `+15.22%`** more `[READY-WORK]`
-  guest JIT blocks before settled Finder on VM-on (`17.83M..19.27M` vs `15.47M..16.83M`)
-  and **`+20.49%` to `+22.90%`** more `[READY-WORK]` blocks on VM-off (`15.14M..15.74M`
-  vs `12.56M..13.06M`). At `1024x768x32`, whole-session `total_ri_instructions` is
-  **`+29.27%` to `+40.02%`** higher on Rage 128 Pro because Standard Display boots
-  directly into `--screen win/1024/768` (`baseAddr=0x81000000`) while `ATY,Rage128Ps`
-  boots at `640x480x32` and executes a full guest Display Manager mode switch to
-  `1024x768x32`.
-- **`VERIFIED` stall incidence / `SUSPECTED` race mechanism (`ROM v02.28 x VM off-guest x vm-off-seed.dsk clones`):**
-  Across `19` cold boots of private clones of `vm-off-seed.dsk` (`vmStarted=false` under
-  `NS_M18_GUEST_VM_OFF=0`), `8/8` ATI Rage 128 Pro boots reached settled Finder on
-  attempt 1, whereas `8/11` Standard Display boots reached settled Finder and `3/11`
-  stalled pre-Finder in the identical early-boot Sound Manager `'aaud'` busy loop
-  (`HOT-PC pc=00d3d04c`, `HOT-68K r24=22000407`, `a4=0x61617564`, `AF0=ffff`). All three
-  stalled boots are retained in full under `/Users/Shared/macemu/dumps/w1-bench-baseline-20261220/`:
+  unaccelerated Standard Display: at `640x480x32` VM-on it is flat (`-0.41%`, `-0.71B`,
+  pairs `-2.00%` and `+1.20%`), at `1024x768x32` VM-on it costs **`+11.04%` (`+19.53B`)
+  more** phase host retired instructions (`196.47B` vs `176.94B`, pairs `+13.31%` and
+  `+8.79%`, `post_ready_ilookup_hits +5.85%`), and on VM-off its paired deltas span
+  `-7.12% .. -2.18%` (`640x480x32`) and `-9.56% .. +2.47%` (`1024x768x32`).
+  `[ATI-2D-REJECTS]` explains why: across an entire Finder run, `ATY,Rage128Ps` submits
+  `7,758..8,842` PM4 ring launches (`~5,004` type-0 MMIO `0x1748` triggers,
+  `paint={acc:5693}`, `hostdata_general_acc=460`, `paint_multi={acc:255}`) for only
+  **`15`** `blit92` screen-to-screen copies.
+- **`VERIFIED` (`ROM v02.28 x VM on & off-guest x quake3-installed.dsk / vm-off-seed*.dsk clones`):**
+  ATI Rage 128 Pro consistently executes **`+14.54%` to `+16.00%`** more `[READY-WORK]`
+  guest JIT blocks before settled Finder on VM-on (`18.77M..19.31M` vs `15.47M..16.86M` on
+  the final runs) and **`+16.06%` to `+21.94%`** more `[READY-WORK]` blocks on VM-off
+  (`15.14M..17.10M` vs `12.56M..14.47M`). At `1024x768x32`, whole-session
+  `total_ri_instructions` is **`+29.27%` to `+41.30%`** higher on Rage 128 Pro because
+  Standard Display boots directly into `--screen win/1024/768` (`baseAddr=0x81000000`)
+  while `ATY,Rage128Ps` boots at `640x480x32` and executes a full guest Display Manager
+  mode switch to `1024x768x32`.
+- **`VERIFIED` stall incidence / `SUSPECTED` race mechanism (`ROM v02.28 x VM off-guest x vm-off-seed*.dsk clones`):**
+  Across `27` cold boots of private clones of the guest-Memory-VM-Off seeds
+  (`vmStarted=false` under `NS_M18_GUEST_VM_OFF=0`, including all `8/8` attempt-1 passes
+  in the un-padded `qd-*-vmoff` campaigns plus the `Finder` and superseded trials),
+  `12/12` ATI Rage 128 Pro boots reached settled Finder on attempt 1, whereas `12/15`
+  Standard Display boots reached settled Finder and `3/15` stalled pre-Finder in the
+  identical early-boot Sound Manager `'aaud'` busy loop (`HOT-PC pc=00d3d04c`,
+  `HOT-68K r24=22000407`, `a4=0x61617564`, `AF0=ffff`). All three stalled boots are
+  retained in full under `/Users/Shared/macemu/dumps/w1-bench-baseline-20261220/`:
   `vmoff-stall-receipt-01/run-01-C-standard` (`boot_sig=606c54e2c51f`, rundir
-  `20261220-043626.86624`), `qd-640x480-vmoff/stalled-run-01-C-standard-attempt1`
+  `20261220-043626.86624`), `superseded-60s-padded-qd/qd-640x480-vmoff/stalled-run-01-C-standard-attempt1`
   (`boot_sig=aafc7f762f37`, rundir `20261220-045137.11416`), and
   `finder-1024x768-vmoff/stalled-run-03-C-standard-attempt1` (`boot_sig=45677cff0d20`,
   rundir `20261220-051559.97205`). This reproduces the intermittent VM-off pre-Finder
@@ -163,25 +184,27 @@ clones of `quake3-installed.dsk` (`VM on`: `vmStarted=true`) or `vm-off-seed.dsk
 Every row below recorded `fastpath=LIVE` (`ss-fastpath.py`), `dserr=clean`
 (`[$AF0]` transitions `0000 -> ffff -> 0000 -> ffff -> 0000`), `powerdown=true`, and
 `exit_code=0` on binary `macho-loaded-v1:ae1a75adcc1f8a04fcac8d898f2425a13cc0d4b12cf4cc54ba07d2d089576268`.
+Every `qd-*` row also verified `saw_probe_ready=true`, `saw_probe_done=true`,
+`returned_finder_event=true`, `PASS NEG_CONTROL`, and `PASS HANDSHAKE start=g done=title quit=q`.
 
-| Campaign | Slot & arm | `exact_lease_identity()` token | `[BOOT-SIG]` | `phase_ri_instructions` | `total_ri_instructions` | `[READY-WORK]` blocks | `[JIT-ILOOKUP*]` ready / post-ready | Post-ready `[EXC]` `dec` / `ext` | In-band witness (`qd` ticks or `finder` motion / PM4) |
+| Campaign | Slot & arm | `exact_lease_identity()` token | `[BOOT-SIG]` | `phase_ri_instructions` (`wall_s`) | `total_ri_instructions` | `[READY-WORK]` blocks | `[JIT-ILOOKUP*]` ready / post-ready | Post-ready `[EXC]` `dec` / `ext` | In-band witness (`qd` ticks & `[APP]` ticks, or `finder` motion / PM4) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `qd-640x480-vmon` | `#1 C` (`standard`) | `1797735144:20261220-035224.81851` | `b3423c0fcd87` | `51,967,255,832` | `316,138,133,968` | `16,695,296` | `303,313,849` / `211,854,294` | `12,260` / `19,299` | `0x81000000`, `fill=29`, `copy=20` (`49` ticks), `NEG_CONTROL=pass` |
-| `qd-640x480-vmon` | `#2 T` (`rage128`) | `1797735245:20261220-035405.83750` | `4f855305b96d` | `29,130,513,927` | `326,922,902,528` | `19,251,200` | `333,979,127` / `201,409,711` | `12,108` / `19,393` | `0x82008000`, `fill=5`, `copy=2` (`7` ticks), `pm4=18496`, `blit92=1024` |
-| `qd-640x480-vmon` | `#3 C` (`standard`) | `1797735349:20261220-035548.85519` | `633fe56ee368` | `50,620,695,189` | `310,214,093,267` | `16,961,536` | `297,980,562` / `207,167,583` | `12,049` / `19,203` | `0x81000000`, `fill=29`, `copy=18` (`47` ticks), `NEG_CONTROL=pass` |
-| `qd-640x480-vmon` | `#4 T` (`rage128`) | `1797735449:20261220-035729.93610` | `77375f5df572` | `30,047,639,378` | `323,246,755,042` | `19,279,872` | `323,453,575` / `210,058,623` | `12,314` / `19,315` | `0x82008000`, `fill=5`, `copy=3` (`8` ticks), `pm4=18500`, `blit92=1024` |
-| `qd-1024x768-vmon` | `#1 C` (`standard`) | `1797735569:20261220-035929.1934` | `231bb8e05573` | `57,131,316,342` | `295,242,412,176` | `16,932,864` | `285,756,266` / `186,147,388` | `12,400` / `19,297` | `0x81000000`, `fill=35`, `copy=24` (`59` ticks), `NEG_CONTROL=pass` |
-| `qd-1024x768-vmon` | `#2 T` (`rage128`) | `1797735671:20261220-040111.5984` | `d4b05390ee8e` | `31,255,101,539` | `388,507,149,626` | `18,640,896` | `315,465,241` / `192,392,766` | `12,829` / `20,290` | `0x82008000`, `fill=8`, `copy=4` (`12` ticks), `pm4=18906`, `blit92=1024` |
-| `qd-1024x768-vmon` | `#3 C` (`standard`) | `1797735787:20261220-040307.8848` | `eb66cdb4b74f` | `54,701,427,866` | `282,115,482,802` | `16,007,168` | `280,673,555` / `181,897,388` | `12,555` / `19,456` | `0x81000000`, `fill=34`, `copy=20` (`54` ticks), `NEG_CONTROL=pass` |
-| `qd-1024x768-vmon` | `#4 T` (`rage128`) | `1797735891:20261220-040451.12999` | `a14eade7173d` | `32,693,140,408` | `378,584,728,964` | `18,657,280` | `301,795,584` / `193,923,194` | `13,649` / `20,196` | `0x82008000`, `fill=8`, `copy=4` (`12` ticks), `pm4=18906`, `blit92=1024` |
-| `qd-640x480-vmoff` | `#1 C` (`standard`) | `1797738863:20261220-045422.28443` | `aafc7f762f37` | `47,541,413,420` | `237,246,271,574` | `12,943,360` | `234,410,761` / `134,214,589` | `12,196` / `18,766` | `0x81000000`, `fill=58`, `copy=36` (`94` ticks), `vmStarted=false` |
-| `qd-640x480-vmoff` | `#2 T` (`rage128`) | `1797738972:20261220-045612.47835` | `24b3e9361029` | `26,534,060,787` | `248,255,436,184` | `15,417,344` | `255,447,438` / `143,974,855` | `12,112` / `17,611` | `0x82008000`, `fill=9`, `copy=4` (`13` ticks), `pm4=17885`, `vmStarted=false` |
-| `qd-640x480-vmoff` | `#3 C` (`standard`) | `1797739084:20261220-045804.69028` | `d7f1a7d89fa0` | `48,456,750,676` | `216,600,139,086` | `12,509,184` | `207,154,656` / `142,406,164` | `12,219` / `18,791` | `0x81000000`, `fill=60`, `copy=37` (`97` ticks), `vmStarted=false` |
-| `qd-640x480-vmoff` | `#4 T` (`rage128`) | `1797739195:20261220-045955.75306` | `0e7ed84a79c0` | `27,477,000,065` | `259,599,786,250` | `15,863,808` | `263,319,923` / `153,270,414` | `12,070` / `17,596` | `0x82008000`, `fill=9`, `copy=3` (`12` ticks), `pm4=17881`, `vmStarted=false` |
-| `qd-1024x768-vmoff` | `#1 C` (`standard`) | `1797739326:20261220-050206.76877` | `0676c5902520` | `52,013,711,752` | `253,257,296,646` | `13,172,736` | `222,872,373` / `143,585,562` | `11,646` / `18,403` | `0x81000000`, `fill=50`, `copy=30` (`80` ticks), `vmStarted=false` |
-| `qd-1024x768-vmoff` | `#2 T` (`rage128`) | `1797739432:20261220-050352.78669` | `d0dc13a58cae` | `30,642,512,822` | `351,082,718,408` | `15,781,888` | `271,966,860` / `157,891,522` | `12,634` / `18,165` | `0x82008000`, `fill=12`, `copy=5` (`17` ticks), `pm4=18286`, `vmStarted=false` |
-| `qd-1024x768-vmoff` | `#3 C` (`standard`) | `1797739735:20261220-050855.85347` | `c2691778de21` | `51,943,615,072` | `244,303,350,501` | `12,951,552` | `224,442,713` / `141,202,899` | `12,125` / `18,622` | `0x81000000`, `fill=48`, `copy=29` (`77` ticks), `vmStarted=false` |
-| `qd-1024x768-vmoff` | `#4 T` (`rage128`) | `1797739843:20261220-051043.88602` | `668fa11a759d` | `30,076,868,674` | `345,585,517,716` | `15,699,968` | `272,961,332` / `149,851,631` | `13,623` / `18,193` | `0x82008000`, `fill=13`, `copy=5` (`18` ticks), `pm4=18286`, `vmStarted=false` |
+| `qd-640x480-vmon` | `#1 C` (`standard`) | `1797742219:20261220-055019.12390` | `b3423c0fcd87` | `24,847,163,931` (`1.24 s`) | `262,650,563,117` | `16,281,600` | `278,847,622` / `182,004,942` | `3,829` / `12,362` | `0x81000000`, `fill=37`, `copy=23` (`60` ticks), `[APP] 2309->2398->2423` |
+| `qd-640x480-vmon` | `#2 T` (`rage128`) | `1797742265:20261220-055105.26185` | `4f855305b96d` | `3,052,541,206` (`0.42 s`) | `281,147,339,002` | `18,644,992` | `320,010,326` / `172,669,276` | `3,716` / `12,265` | `0x82008000`, `fill=7`, `copy=2` (`9` ticks), `[APP] 2322->2363->2388`, `pm4=18578`, `blit92=1024` |
+| `qd-640x480-vmon` | `#3 C` (`standard`) | `1797742311:20261220-055150.40219` | `633fe56ee368` | `25,032,682,948` (`1.41 s`) | `262,620,072,780` | `16,080,896` | `278,492,461` / `180,404,070` | `3,633` / `12,209` | `0x81000000`, `fill=40`, `copy=24` (`64` ticks), `[APP] 2125->2220->2251` |
+| `qd-640x480-vmon` | `#4 T` (`rage128`) | `1797742354:20261220-055234.51975` | `77375f5df572` | `3,038,322,303` (`0.44 s`) | `274,440,660,502` | `18,894,848` | `307,344,391` / `172,387,778` | `3,593` / `12,144` | `0x82008000`, `fill=7`, `copy=3` (`10` ticks), `[APP] 2284->2326->2353`, `pm4=18578`, `blit92=1024` |
+| `qd-1024x768-vmon` | `#1 C` (`standard`) | `1797742400:20261220-055320.57587` | `231bb8e05573` | `24,636,852,092` (`1.29 s`) | `259,900,060,572` | `16,506,880` | `279,293,750` / `170,614,799` | `3,592` / `12,209` | `0x81000000`, `fill=37`, `copy=22` (`59` ticks), `[APP] 2131->2220->2250` |
+| `qd-1024x768-vmon` | `#2 T` (`rage128`) | `1797742443:20261220-055403.61758` | `d4b05390ee8e` | `3,093,747,168` (`0.48 s`) | `370,385,120,673` | `18,862,080` | `318,182,421` / `180,209,998` | `4,907` / `13,193` | `0x82008000`, `fill=8`, `copy=4` (`12` ticks), `[APP] 2943->2985->3013`, `pm4=18985`, `blit92=1027` |
+| `qd-1024x768-vmon` | `#3 C` (`standard`) | `1797742693:20261220-055813.18497` | `eb66cdb4b74f` | `24,525,221,687` (`1.05 s`) | `290,268,968,521` | `17,215,488` | `298,560,123` / `186,648,532` | `3,988` / `12,597` | `0x81000000`, `fill=30`, `copy=18` (`48` ticks), `[APP] 2207->2341->2365` |
+| `qd-1024x768-vmon` | `#4 T` (`rage128`) | `1797742738:20261220-055858.19669` | `a14eade7173d` | `3,084,280,849` (`0.43 s`) | `404,593,816,066` | `19,763,200` | `335,128,445` / `203,043,766` | `5,258` / `13,460` | `0x82008000`, `fill=7`, `copy=4` (`11` ticks), `[APP] 2942->3038->3098`, `pm4=18985`, `blit92=1027` |
+| `qd-640x480-vmoff` | `#1 C` (`standard`) | `1797742866:20261220-060105.21514` | `aeffb5b67b70` | `24,837,740,980` (`1.11 s`) | `268,567,276,124` | `14,618,624` | `234,027,480` / `167,169,597` | `4,400` / `11,815` | `0x81000000`, `fill=31`, `copy=19` (`50` ticks), `[APP] 2406->2543->2567`, `vmStarted=false` |
+| `qd-640x480-vmoff` | `#2 T` (`rage128`) | `1797742912:20261220-060152.22331` | `c5ddae389cd5` | `3,003,537,497` (`0.38 s`) | `290,768,717,707` | `16,785,408` | `291,658,209` / `169,490,274` | `4,430` / `10,757` | `0x82008000`, `fill=5`, `copy=1` (`6` ticks), `[APP] 2433->2530->2551`, `pm4=17963`, `vmStarted=false` |
+| `qd-640x480-vmoff` | `#3 C` (`standard`) | `1797742960:20261220-060240.23119` | `67f5cdff5c5e` | `24,879,957,782` (`1.04 s`) | `266,218,476,721` | `14,311,424` | `239,283,697` / `161,908,943` | `4,580` / `11,898` | `0x81000000`, `fill=29`, `copy=18` (`47` ticks), `[APP] 2344->2475->2498`, `vmStarted=false` |
+| `qd-640x480-vmoff` | `#4 T` (`rage128`) | `1797743007:20261220-060327.23943` | `b75fd9af892c` | `3,005,517,545` (`0.36 s`) | `296,236,306,528` | `16,789,504` | `296,731,360` / `170,367,156` | `4,402` / `10,679` | `0x82008000`, `fill=5`, `copy=3` (`8` ticks), `[APP] 2424->2517->2539`, `pm4=17963`, `vmStarted=false` |
+| `qd-1024x768-vmoff` | `#1 C` (`standard`) | `1797743055:20261220-060415.24743` | `1d78545c7a09` | `24,477,567,154` (`1.00 s`) | `271,303,918,988` | `14,176,256` | `240,118,718` / `158,135,367` | `3,731` / `11,645` | `0x81000000`, `fill=28`, `copy=17` (`45` ticks), `[APP] 2248->2380->2403`, `vmStarted=false` |
+| `qd-1024x768-vmoff` | `#2 T` (`rage128`) | `1797743100:20261220-060500.25562` | `ec066a48f6b5` | `3,070,545,185` (`0.44 s`) | `377,602,062,677` | `16,826,368` | `293,540,051` / `174,426,749` | `5,252` / `11,483` | `0x82008000`, `fill=6`, `copy=3` (`9` ticks), `[APP] 2889->2982->3007`, `pm4=18365`, `vmStarted=false` |
+| `qd-1024x768-vmoff` | `#3 C` (`standard`) | `1797743156:20261220-060556.26351` | `1bf7421a63f4` | `24,554,656,972` (`1.05 s`) | `267,836,360,072` | `14,372,864` | `237,730,490` / `156,599,129` | `4,488` / `11,890` | `0x81000000`, `fill=28`, `copy=18` (`46` ticks), `[APP] 2286->2416->2442`, `vmStarted=false` |
+| `qd-1024x768-vmoff` | `#4 T` (`rage128`) | `1797743201:20261220-060641.27151` | `a10da65ebb63` | `3,083,068,475` (`0.45 s`) | `384,211,842,440` | `17,367,040` | `291,255,427` / `175,325,107` | `5,288` / `11,504` | `0x82008000`, `fill=7`, `copy=3` (`10` ticks), `[APP] 2896->2995->3019`, `pm4=18365`, `vmStarted=false` |
 | `finder-640x480-vmon` | `#1 C` (`standard`) | `1797736667:20261220-041747.49910` | `3674067d46c4` | `172,623,740,828` | `376,671,475,626` | `15,532,032` | `282,644,504` / `333,181,171` | `9,506` / `23,789` | `640x480`, `drag=[56,36]`, `vscroll=-4->162`, `scroll_changed=true` |
 | `finder-640x480-vmon` | `#2 T` (`rage128`) | `1797736766:20261220-041926.52466` | `f835dea95f6f` | `169,164,512,208` | `380,973,684,968` | `17,731,584` | `293,889,763` / `310,278,319` | `10,173` / `24,082` | `640x480`, `drag=[56,36]`, `vscroll=-4->162`, `pm4=8483` |
 | `finder-640x480-vmon` | `#3 C` (`standard`) | `1797736870:20261220-042110.55416` | `06022e16965a` | `170,118,194,893` | `361,679,680,658` | `15,409,152` | `274,240,972` / `336,131,876` | `9,671` / `23,790` | `640x480`, `drag=[56,36]`, `vscroll=-4->162`, `scroll_changed=true` |
@@ -243,14 +266,19 @@ sections and full-state manifests must explicitly persist and validate the resol
 display adapter identity (`standard` vs `sheepstation`) and active capability version so
 cross-adapter restores fail closed without relying on AGP enablement mismatch.
 
-## 4. Goal 3: Baseline variance and pre-registered Gate 1 threshold proposal
+## 4. Goal 3: Baseline variance and recalibrated pre-registered Gate 1 thresholds
 
 ### Baseline variance synthesis (`VERIFIED`)
 
-1. **`QdBaselineProbe` (`phase_ri_instructions`):** Across all four cells (`640x480x32`
-   and `1024x768x32`, VM on and VM off), within-arm `CV` is **`1.32%` to `3.18%`** and
-   within-arm full range is **`1.86%` to `4.50%`**. Paired `C,T` block deltas agree to
-   within `0.89` to `5.06` percentage points.
+1. **Un-padded `QdBaselineProbe` (`phase_ri_instructions`):** Across all four cells
+   (`640x480x32` and `1024x768x32`, VM on and VM off), within-arm `CV` is **`0.12%` to
+   `0.53%`** (`<= 0.13B` retired host instructions on a `24.52B..24.94B` Standard Display
+   baseline) and within-arm full range is **`0.17%` to `0.74%`** (`<= 0.19B` retired host
+   instructions). Paired `C,T` block deltas agree to within **`0.01` to `0.15` percentage
+   points** (`-87.42%` to `-87.92%`, saving `21.44B..21.89B` retired host instructions on
+   ATI Rage 128 Pro). Guest `qd_total_ticks` (`45.5..62.0` ticks on Standard Display:
+   `fill_ticks = 28.0..38.5`, `copy_ticks = 17.5..23.5`) has `1..9` tick within-arm range
+   at `1/60 s` tick quantization (`7.0..11.5` total ticks on Rage 128 Pro).
 2. **`finder_workload` (`phase_ri_instructions`):** On **VM-on**, within-arm `CV` is
    **`1.24%` (`640x480x32`)** and **`2.20%` (`1024x768x32`)** (`max_range <= 3.11%`). On
    **VM-off** under shared host admission (`ns-host-lease shared` while concurrent slots
@@ -259,42 +287,51 @@ cross-adapter restores fail closed without relying on AGP enablement mismatch.
    at `1024x768x32`), whereas **interleaved paired deltas** `(T_i - C_i) / C_i` absorbed
    most of that host-load drift (`-7.12%` and `-2.18%` at `640x480x32`, spread `4.94 pp`).
 3. **Boot and jump-cache counters:** `[READY-WORK]` `ready_blocks` within-arm `CV` is
-   **`0.75%` to `3.97%`** across all 8 cells (`<= 2.41%` in 7 of 8 cells). Post-ready
-   `[JIT-ILOOKUP*]` within-arm `CV` is **`1.19%` to `4.42%`** in 7 of 8 cells (`6.67%` on
-   `finder-640x480-vmoff`).
+   **`0.75%` to `3.30%`** across all 8 cells. Post-ready `[JIT-ILOOKUP*]` within-arm `CV`
+   is **`0.62%` to `8.43%`**.
 
-### Proposed pre-registered Gate 1 (Phase 3 opt-in 2D value gate) thresholds
+### Recalibrated pre-registered Gate 1 (Phase 3 opt-in 2D value gate) thresholds
 
 Gate 1 compares **`SheepStation Display` with Phase 3 2D acceleration enabled (`T`)**
 against **matched unaccelerated `Standard Display` (`C`)** (and against
 `SheepStation Display` with its 2D acceleration switch set to `0`, once Phase 2 confirms
-`SheepStation Display (accel=0)` is within `+-3.5%` of `Standard Display`) on identical
-`binary_build_id`, `newworld-native-product-v0228` (`v02.28` ROM, Coherent Memory),
-private clones of `quake3-installed.dsk`, and `n=2` interleaved `C,T,C,T` runs per cell:
+`SheepStation Display (accel=0)` is within `+-2.0%` of `Standard Display` on un-padded
+`QdBaselineProbe` and `+-3.5%` on `finder_workload`) on identical `binary_build_id`,
+`newworld-native-product-v0228` (`v02.28` ROM, Coherent Memory), private clones of
+`quake3-installed.dsk`, and `n=2` interleaved `C,T,C,T` runs per cell:
 
-1. **Repeatable target-operation work saving (`QdBaselineProbe`, `640x480x32` and `1024x768x32`):**
-   - **Primary VM-on requirement:** Mean `phase_ri_instructions` reduction **`>= 10.0%`**
-     (`delta <= -10.0%`, exceeding `3.1x` the `3.18%` worst-case baseline `CV` and `2.2x`
-     the `4.50%` worst-case baseline range), **every** individual interleaved pair must
-     achieve **`(T_i - C_i) / C_i <= -7.5%`** (no single-pair outlier rescue), and mean
-     in-guest `qd_total_ticks` must drop by **`>= 25.0%`** at both `640x480x32` and
-     `1024x768x32`. (If Phase 3 initially accelerates only one of `PaintRect` or
-     `CopyBits`, the unaccelerated sub-batch's ticks must not regress by `> +10%` and
-     the accelerated sub-batch must drive the `>= 10.0%` whole-probe `phase_ri_instructions`
-     reduction.)
-   - **Secondary VM-off (`off-guest`) requirement:** Same **`>= 10.0%`** mean
-     `phase_ri_instructions` reduction and **`<= -7.5%`** per interleaved pair on
-     completed boots, logging any pre-Finder `'aaud'` boot stalls in
-     `stalled_boot_attempts`.
+1. **Repeatable target-operation work saving (`QdBaselineProbe`, `640x480x32` and `1024x768x32`, VM on and VM off-guest):**
+   - **If Phase 3 accelerates a single first primitive (`CopyBits`-only OR `PaintRect`-only):**
+     - Mean `phase_ri_instructions` reduction **`>= 12.0%` AND `>= 3.0B` (`3,000,000,000`)
+       fewer retired host instructions** (`> 22x` the `0.53%` / `0.13B` worst-case
+       un-padded baseline `CV`), with **every** individual interleaved `C,T` pair saving
+       **`>= 10.0%` AND `>= 2.5B` instructions**; AND
+     - Targeted sub-batch guest ticks (`qd_copy_ticks` for `CopyBits`-first, or
+       `qd_fill_ticks` for `PaintRect`-first) reduced by **`>= 20.0%` AND `>= 4.0` ticks**,
+       with the untargeted sub-batch regressing by **`<= +2.0` ticks (`<= +10.0%`)**.
+       (Rationale: in `QdBaselineProbe`'s `24.52B..24.94B` Standard Display total, the
+       `6,144` `PaintRect` calls across both loops account for `~20.5B..21.0B` and the
+       `1,024` `CopyBits` blits account for `~3.5B..4.0B`, so `>= 12.0%` / `>= 3.0B` is
+       `> 22x` outside baseline noise while remaining reachable by a `CopyBits`-only slice.)
+   - **If Phase 3 accelerates both opaque 32-bit `PaintRect` and same-format screen `CopyBits`:**
+     - Mean `phase_ri_instructions` reduction **`>= 50.0%` AND `>= 12.0B` (`12,000,000,000`)
+       fewer retired host instructions** (`> 90x` baseline noise, compared against ATI
+       Rage 128 Pro's `-87.43%..-87.91%` / `-21.44B..-21.89B` reference ceiling), with
+       **every** individual interleaved `C,T` pair saving **`>= 45.0%` AND `>= 11.0B`
+       instructions**; AND
+     - Mean guest `qd_total_ticks` reduced by **`>= 50.0%` AND `>= 22.0` ticks**
+       (`qd_fill_ticks` saving `>= 15.0` ticks and `qd_copy_ticks` saving `>= 7.0` ticks)
+       at both `640x480x32` and `1024x768x32`.
 2. **Whole-workload Finder and boot non-regression (`finder_workload`, `640x480x32` and `1024x768x32`):**
-   - **VM-on `finder_workload`:** Mean `phase_ri_instructions` regression **`<= +3.5%`**
-     (just outside the `2.20%` `CV` / `3.11%` range noise floor, with no individual
-     interleaved pair exceeding **`+5.0%`**), mean `post_ready_ilookup_hits` delta
-     **`<= +5.0%`**, `[READY-WORK]` `ready_blocks` delta **`<= +5.0%`**, and whole-session
-     `total_ri_instructions` delta **`<= +5.0%`**. Unlike ATI Rage 128 Pro (`+11.04%`
-     Finder phase tax and `+35.33%` session tax at `1024x768x32`), `SheepStation Display`
-     must avoid per-small-rect dispatch tax (for example via a minimum pixel-area cutoff)
-     and boot directly into the requested desktop resolution.
+   - **VM-on `finder_workload`:** Mean `phase_ri_instructions` regression **`<= +3.5%`
+     (`<= +6.2B` instructions)** (outside the `2.20%` `CV` / `3.11%` range noise floor,
+     with no individual interleaved pair exceeding **`+5.0%`**), mean
+     `post_ready_ilookup_hits` delta **`<= +5.0%`**, `[READY-WORK]` `ready_blocks` delta
+     **`<= +5.0%`**, and whole-session `total_ri_instructions` delta **`<= +5.0%`**.
+     Unlike ATI Rage 128 Pro (`+11.04%` / `+19.53B` Finder phase tax and `+35.33%` session
+     tax at `1024x768x32`), `SheepStation Display` must avoid per-small-rect dispatch tax
+     (for example via a minimum pixel-area cutoff) and boot directly into the requested
+     desktop resolution.
    - **VM-off `finder_workload`:** Mean paired block delta `mean((T_i - C_i) / C_i)`
      **`<= +5.0%`** and `[READY-WORK]` `ready_blocks` delta **`<= +5.0%`** under
      `ns-host-lease shared` (if shared-host load drift pushes within-arm `CV > 6.0%` and
@@ -303,7 +340,8 @@ private clones of `quake3-installed.dsk`, and `n=2` interleaved `C,T,C,T` runs p
 3. **Equivalence, dispatch authenticity, and health hard vetoes (0 tolerance):**
    - `100%` pixel oracle and 16-px guard-ring parity (`pixels=pass`, `guard=pass`), live
      1-pixel negative control (`NEG_CONTROL status=pass`), forced-fallback parity (`0`
-     dropped draws), non-zero in-band admitted-operation counters matching the workload,
-     `ss-fastpath.py` **`LIVE`** (`held_while_off=none`), `DSErrCode [$AF0]` **`clean`**,
-     verified `exact_lease_identity()`, and authentic `CUDA POWERDOWN` (`exit_code=0`) on
-     every run.
+     dropped draws), fail-closed foreground `[APP]` handshake (`saw_probe_ready=true`,
+     `saw_probe_done=true`, `returned_finder_event=true`, `PASS HANDSHAKE`), non-zero
+     in-band admitted-operation counters matching the workload, `ss-fastpath.py`
+     **`LIVE`** (`held_while_off=none`), `DSErrCode [$AF0]` **`clean`**, verified
+     `exact_lease_identity()`, and authentic `CUDA POWERDOWN` (`exit_code=0`) on every run.

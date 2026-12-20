@@ -30,9 +30,14 @@ docker run --rm --platform linux/amd64 \
   menu bar and above the Control Strip without right-edge clipping.
 - Logs active `GetMainDevice()` `depth`, `mode`, `rowBytes`, `baseAddr`, and
   `gdRefNum` to `TestOut:qd_baseline.txt`.
-- Runs a mandatory 1-pixel negative control (`PASS NEG_CONTROL`) and verifies
-  an untouched 16-pixel magenta outer guard ring after every batch.
+- Runs a mandatory 1-pixel negative control (`PASS NEG_CONTROL`), verifies an
+  untouched 16-pixel magenta outer guard ring after every batch, and parks in
+  `WaitNextEvent` with window title `"QD Baseline Ready"` until the host
+  observes foreground `[APP]` ownership, opens its phase counters, and sends
+  `'g'`.
 - Runs 4 batches of 512 opaque solid `PaintRect` pairs (`4,096` fills) and 4
   batches of 256 overlapping screen-to-screen `CopyBits` operations (`1,024`
   blits + `2,048` setup fills) using pre-commit interrupted-journal sentinels,
-  then exits cleanly to Finder so the host runner can verify authentic shutdown.
+  commits `SUMMARY`, sets window title `"QD Baseline Done"` while idling in
+  `WaitNextEvent` until the host closes its phase counters and sends `'q'`,
+  logs `PASS HANDSHAKE start=g done=title quit=q`, and exits cleanly to Finder.
