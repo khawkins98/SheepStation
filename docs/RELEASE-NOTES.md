@@ -25,13 +25,12 @@ They are absent from the RC2 download.
 - **Japanese filenames.** With MacJapanese selected on macOS, Shared Folders distinguish names such as ア and ヂ. Shortened names keep double-byte characters together.
 - **Exchange Disk.** Importing a file checks its data and resource forks and the Finder type and creator. If verification fails, the previous disk stays active.
 - **Guest Tools.** The release build checks the contents of every program and verifies that each setup choice opens the intended tool. Rebuilding after an icon edit refreshes the artwork.
-
-The [Guest Tools update fix](https://github.com/khawkins98/SheepStation/pull/145) is also being tested for RC3. It keeps an unchanged rebuild from offering an update from version 12 to version 12.
+  [Rebuilding unchanged tools](https://github.com/khawkins98/SheepStation/pull/145) no longer prompts you to update from version 12 to version 12.
+- **Snapshots and resume.** The engine now [reconnects shared folders, keyboard input and the saved display](https://github.com/khawkins98/SheepStation/pull/148). When the classic disk driver is open with no media attached, [repeated restores reuse it](https://github.com/khawkins98/SheepStation/pull/149) so more disks can be attached later. The snapshot format is unchanged. Engine tests passed, including restores at matching and changed resolutions. Testing the packaged app on a second Mac is still pending.
 
 **RC2 caution.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
 
-The [UnClassic recovery fix](https://github.com/khawkins98/SheepStation/pull/146) is being tested for RC3.
-It moves the old runtime into a private `UnClassic Recovery …` folder in
+The [UnClassic recovery fix](https://github.com/khawkins98/SheepStation/pull/146) on main moves the old runtime into a private `UnClassic Recovery …` folder in
 `~/Library/Application Support/SheepStation/tools/` before removal or replacement.
 The previous disk stays in `unclassic/debian/appliance.qcow2` inside that folder.
 A fresh install does not import it automatically. Keep the folder until you have recovered any files you need.
@@ -139,8 +138,8 @@ certificate rather than the site's, and complex modern web apps still need a mod
   CPU PVR, RAM layout, network mode, and disk SHA-256 digests match (fail-closed on mismatch).
   A successful compatibility check does not guarantee a usable display. In an RC2 engine test,
   Mac OS switched from 800×600 to 1024×768 before saving. Restoring the snapshot showed stripes
-  and the desktop did not respond. With matching 1024×768 settings, the RC3 test engine also
-  restored a Finder snapshot to an unresponsive desktop on the same test disk.
+  and the desktop did not respond. With matching 1024×768 settings, an early RC3 test build also
+  restored a Finder snapshot to an unresponsive desktop on the same test disk. Both tests predate the [restore fixes](#rc3-preview).
   Before upgrading, shut down Mac OS and back up the stopped Mac.
 - **Library and bundle formats:** `vms.json` uses `schema: 2`, native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use

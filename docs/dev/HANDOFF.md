@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 107c831ca77ed16af27e1e366181ffed580d9e5d -->
+<!-- RIGHT-NOW-VERIFIED-AT: fa0d937e377b74697b47b698d488defc9342e05a -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026.
-> This handoff covers main through `107c831c` (#144). Older commit IDs missing from
+> This handoff covers main through `fa0d937e` (#149). Older commit IDs missing from
 > this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 107c831ca77ed16af27e1e366181ffed580d9e5d..origin/main
+> git fetch && git log --oneline fa0d937e377b74697b47b698d488defc9342e05a..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -68,8 +68,10 @@
   (`#134`); and the `v1.0.0-rc.2` website, user docs and release notes (`#96`, `#136`). RC2 shipped after
   setup and documentation fixes (`#138`, `#139`).
 - **RC3 preparation.** Since RC2, main includes the small-window display fix (`#141`),
-  MacJapanese filename handling (`#142`), Exchange Disk import verification (`#143`)
-  and Guest Tools packaging checks (`#144`). Use the
+  MacJapanese filename handling (`#142`), Exchange Disk import verification (`#143`),
+  Guest Tools packaging and update checks (`#144`, `#145`), UnClassic recovery (`#146`)
+  and snapshot fixes for shared folders, input, ATI scanout and disk driver reuse
+  (`#148`, `#149`). Packaged resume on a second Mac remains unmeasured. Use the
   [clean Mac checklist](RELEASE-CLEAN-MAC-TEST.md) for a browser download and an
   RC2 upgrade. Record any startup storage warning separately from early SIGTRAP exits.
 - **Near-term post-1.0 areas:** `#11` physical webcam / iMovie 2 live check, `#2524` guest

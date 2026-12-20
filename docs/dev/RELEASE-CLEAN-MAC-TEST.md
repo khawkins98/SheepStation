@@ -408,8 +408,9 @@ release (`v1.0.0-rc.2`) to the `v1.0.0-rc.3` candidate:
    SheepStation. Confirm `~/Library/Application Support/SheepStation/VMs/vms.json`, the Mac's
    `nvram-state/` directory, and its `prefs` file are present on disk.
 2. Before upgrading, prepare two more disposable RC2 Macs with UnClassic off.
-   Save a document and a preference in each. Take a snapshot on one and shut it down.
-   Suspend the other. Quit SheepStation and back up the test library.
+   Save a document and a preference in each. Keep the startup resolution on one Mac,
+   take a snapshot and shut it down. On the other, change resolution in Mac OS before
+   suspending. Record the startup and saved resolutions for each. Quit SheepStation and back up the test library.
 3. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.3` candidate (via Finder move from the
    extracted release zip) and open the new app.
 4. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
@@ -417,7 +418,9 @@ release (`v1.0.0-rc.2`) to the `v1.0.0-rc.3` candidate:
    start the Mac, and verify it boots to Finder cleanly with its native NVRAM (`nvram-state/`) and
    saved `prefs` intact (including remembered PRAM settings and display/memory choices).
 5. Restore the snapshot and resume the suspended Mac. Check the saved document and
-   preference in each. Record these outcomes separately from the cold boot.
+   preference in each. Verify that Finder draws at the saved resolution and accepts
+   typing in SimpleText. Repeat suspend and resume, then attach a disposable writable
+   Work Disk and save a file to it. Record these outcomes separately from the cold boot.
 6. On a Mac with a Guest Tools 12 receipt from RC2, insert the candidate disc and open
    Setup Guest Tools. Check that unchanged tools do not prompt for a v12 to v12 update.
    Clear all selections, choose Guest System Report alone and review the selection.

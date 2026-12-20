@@ -11,7 +11,9 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 - **Display** ([#141](https://github.com/khawkins98/SheepStation/pull/141)). The whole desktop stays visible when you shrink the SDL3 window.
 - **Shared folders** ([#142](https://github.com/khawkins98/SheepStation/pull/142)). With MacJapanese selected on macOS, lookups distinguish names that previously collided. Shortened names keep double-byte characters intact.
 - **Exchange Disk** ([#143](https://github.com/khawkins98/SheepStation/pull/143)). Imports verify both forks and Finder type and creator before replacing the disk.
-- **Guest Tools** ([#144](https://github.com/khawkins98/SheepStation/pull/144)). Release packaging verifies the tool in each slot and the setup wizard’s launch destinations. Incremental builds pick up icon edits.
+- **Guest Tools** ([#144](https://github.com/khawkins98/SheepStation/pull/144)). Release packaging verifies the tool in each slot and the setup wizard’s launch destinations. Incremental builds pick up icon edits. [Unchanged rebuilds](https://github.com/khawkins98/SheepStation/pull/145) no longer prompt for the same version again.
+- **UnClassic** ([#146](https://github.com/khawkins98/SheepStation/pull/146)). Removal and repair preserve the old Linux runtime in a recovery folder. A fresh install does not automatically import those files.
+- **Snapshots and resume** ([#148](https://github.com/khawkins98/SheepStation/pull/148), [#149](https://github.com/khawkins98/SheepStation/pull/149)). The engine reconnects shared folders, keyboard input and the saved display. Repeated restores reuse the open classic disk driver when it has no media attached.
 
 ## [v1.0.0-rc.2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2) (2026-12-18)
 
