@@ -601,7 +601,7 @@ def main():
         passed += 1
 
     # All eight slots are needed in the middle region (three shared
-    # inputs and five locals). The skip tests a deferred CR0 result.
+    # inputs and five locals). The skip consumes CR0 set by addic.
     # r14 must survive repeated read-modify-writes and skipped iterations,
     # including a carry out of the last update that reaches the exit.
     for threshold in (0, 32, 65):
@@ -626,6 +626,10 @@ def main():
         assert_parity(name, ref, got, [f"r{i}" for i in [*range(5, 15), 22, 25, 26]] + ["cr", "xer"])
         if " segmented=1 " not in log or int(got["r14"], 16) != ((threshold - 65) & 0xFFFFFFFF):
             raise AssertionError(f"{name}: wrong admission or update count")
+        # At 65 the final increment wraps -1 to zero. At 32 the last
+        # comparison adds -32 to 64. Adding zero never produces a carry.
+        if bool(int(got["xer"], 16) & (1 << 29)) != (threshold != 0):
+            raise AssertionError(f"{name}: incorrect final XER carry")
         passed += 1
 
     # lha replaces its own base. On the skip path the previous loaded
@@ -657,7 +661,7 @@ def main():
 
     # Fill all slots before allocating the load result. For lhaux the
     # index is also the destination, so it must be consumed before SXTH.
-    for indexed, value in ((False, -32768), (True, 32767)):
+    for indexed, value in ((False, -32768), (False, 32767), (True, -32768), (True, 32767)):
         setup = load_u32(25, DATA_BASE) + [li(4, value), sth(4, 25, 2), li(7, 2)]
         lhaux = (31 << 26) | (7 << 21) | (25 << 16) | (7 << 11) | (375 << 1)
         body = [addi(i, 25, i) for i in range(8, 16)]
@@ -667,10 +671,12 @@ def main():
         for mode in ("0", "01", "1"):
             got, log = run_prog(binary, prefs, home, words, lpc,
                                 extra_env={"NS_JIT_SIGNED_UPDATE_DIRECT": mode})
-            name = f"signed update indexed={indexed} mode={mode}"
+            name = f"signed update indexed={indexed} value={value} mode={mode}"
             assert_parity(name, ref, got, [f"r{i}" for i in range(7, 17)] + ["r25", "cr", "xer"])
             code = dump_arm64_words(log, lpc)
             targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+            if int(got["r25"], 16) != DATA_BASE + 2 or int(got["r7"], 16) != (value & 0xFFFFFFFF):
+                raise AssertionError(f"{name}: incorrect base update or sign extension")
             if mode == "0":
                 baseline_size = len(code)
             if (len(targets) != 1 or targets[0] not in (range(21, 29) if mode == "1" else (1,))
