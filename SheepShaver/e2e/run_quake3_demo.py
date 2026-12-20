@@ -2,12 +2,14 @@
 """Run the classic Mac Quake III Arena demo on a private games disk clone."""
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,9 +17,47 @@ import time
 from PIL import Image, ImageChops, ImageOps
 
 from run_ati_video import PROFILE, wait_for_desktop
-from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, observe, ocr, vm_policy, waits
+from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, newworld, observe, ocr, vm_policy, waits
 from sse2e.driver import UiDriver
 from sse2e.session import GuestSession, file_sha256
+
+TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
+
+
+def _load_exact_lease_identity():
+    script = TOOLS_DIR / "guest-file-mapping-probe" / "run_acceptance.py"
+    spec = importlib.util.spec_from_file_location("_gfm_acceptance_q3", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load exact_lease_identity from {script}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod.exact_lease_identity
+
+
+EXACT_LEASE_IDENTITY = _load_exact_lease_identity()
+
+
+def _verify_live_exact_lease(run_dir: Path, start_floor: int) -> dict:
+    emu_pid, start_token = EXACT_LEASE_IDENTITY(run_dir)
+    start_ts = int(start_token.split(":", 1)[0])
+    if start_ts < start_floor:
+        raise RuntimeError(f"FATAL-HARNESS: stale lease start={start_ts} < floor={start_floor}")
+    os.kill(emu_pid, 0)
+    return {"emu_pid": emu_pid, "start_token": start_token, "rundir": str(run_dir)}
+
+
+def _binary_build_id(binary_path: Path, launch_path: Path) -> str:
+    if launch_path.is_file():
+        kv = newworld.key_value_file(launch_path)
+        bid = kv.get("binary_build_id", "")
+        if bid.startswith("macho-loaded-v1:"):
+            return bid
+    proc = subprocess.run(
+        [str(TOOLS_DIR / "build-identity"), str(binary_path)],
+        capture_output=True, text=True, check=True,
+    )
+    return proc.stdout.strip().split()[0]
 
 TIMING = re.compile(
     r"\b(\d+)\s+frames[.,: ]+(\d+[.,]\d+)\s+seconds[.,: ]+(\d+[.,]\d+)\s+fps\b",
@@ -40,7 +80,42 @@ STANDARD_DISPLAY_ENV = dict.fromkeys((
     "NS_M18_ATI_PM4_2D", "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY",
     "NS_M18_RAGE128PS_FINDER_HOSTDATA", "NS_EXPERIMENTAL_ATI_R100_IDENTITY",
 ), "0")
+SHEEPSTATION_DISPLAY_ENV = {**STANDARD_DISPLAY_ENV, "NS_SHEEPSTATION_DISPLAY": "1"}
 STANDARD_SCANOUT = re.compile(r"^\[M11-FB\] aperture mapped: .*\(NewSheep display, quiet\)$", re.M)
+SHEEPSTATION_OF_WITNESS = re.compile(
+    r"^\[SHEEPSTATION-DISPLAY\] authored OF identity on video@e: model=SheepStation,Display\b.*",
+    re.M,
+)
+
+
+def wait_for_desktop_or_aaud(guard, timeout: float) -> bool:
+    """Wait for settled Finder desktop, failing fast on the known pre-Finder VM-off 'aaud' spin."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            text = guard.read_text(guard.identity.run_dir / "boot.log")
+            lines = text.splitlines()
+            if any(
+                line.startswith("[READY] desktop settled frontApp='Finder' ")
+                and "modal=0" in line
+                for line in lines
+            ):
+                return True
+            if (
+                "68kPC(r24)=22000407" in text
+                and "61617564" in text
+                and (
+                    "[ALARM] boot stalled" in text
+                    or "sampled 4 consecutive heartbeats" in text
+                )
+            ):
+                raise RuntimeError(
+                    "pre-Finder Apple Audio Extension ('aaud') spin at 68kPC=22000407"
+                )
+        except FileNotFoundError:
+            pass
+        time.sleep(2.0)
+    return False
 
 
 def timing_result(text: str, marker: str | None) -> dict | None:
@@ -283,12 +358,15 @@ def run(args, artifacts: Path, report: dict) -> int:
         "NS_M18_GUEST_VM_OFF": "1" if args.guest_vm == "off" else "0",
     }
     host_opengl = args.renderer == "host-opengl"
-    if args.display == "standard":
+    if args.display == "sheepstation":
+        extra_env.update(SHEEPSTATION_DISPLAY_ENV)
+    elif args.display == "standard":
         extra_env.update(STANDARD_DISPLAY_ENV)
     else:
         extra_env.update(NS_M18_RAGE128PS_3D_BACKEND="metal", NS_M18_RAGE128PS_TOPOLOGY_EXPAND="1")
     if host_opengl:
         extra_env.update(NS_OPENGL_SPIKE="1", NS_OPENGL_SPIKE_TIMINGS="1")
+    start_floor = int(time.time()) - 2
     with GuestSession(
         args.system, artifacts / "ui", profile=report["profile"], clone_dest=private_disk,
         extra_env=extra_env, foreground_qualified=True, console_transport="vnc",
@@ -297,9 +375,13 @@ def run(args, artifacts: Path, report: dict) -> int:
         timeout=int(420 + args.runs * args.demo_timeout), measured=args.benchmark,
     ) as guest:
         report["lease"] = guest.lease_identity.to_dict()
-        report["binary_sha256"] = file_sha256(Path(guest.lease_identity.binary))
+        report["exact_lease_identity"] = _verify_live_exact_lease(
+            Path(guest.lease_identity.rundir_text), start_floor
+        )
+        binary_path = Path(guest.lease_identity.binary)
+        report["binary_sha256"] = file_sha256(binary_path)
         try:
-            if not wait_for_desktop(guest.guard, 240):
+            if not wait_for_desktop_or_aaud(guest.guard, 240):
                 raise ocr.OcrUnmeasured("Finder desktop readiness was not observed")
             vnc = guest.attach_vnc()
             driver = UiDriver(
@@ -333,22 +415,32 @@ def run(args, artifacts: Path, report: dict) -> int:
         finally:
             guest.runner.copy_artifacts(artifacts)
     log = (artifacts / "boot.log").read_text()
-    if observe.saw_guest_crash(log) or failure_bundle.analyze_dserr(log).status == "error":
+    dserr = failure_bundle.analyze_dserr(log)
+    report["dserr"] = dserr.to_dict()
+    report["binary_build_id"] = _binary_build_id(binary_path, artifacts / "launch")
+    if observe.saw_guest_crash(log) or dserr.status == "error":
         raise RuntimeError("guest crash or system error recorded")
     if (not observe.saw_clean_shutdown(log) or not report["shutdown"]["powerdown"]
             or report["shutdown"]["exit_code"] != 0):
         raise RuntimeError("guest did not shut down cleanly")
-    if failure_bundle.analyze_dserr(log).status != "clean":
+    if dserr.status != "clean":
         raise ocr.OcrUnmeasured("guest system-error state was unmeasured")
     nvram = native_nvram.witness(log, args.native_nvram)
     if not nvram["ok"]:
         raise ocr.OcrUnmeasured(nvram["reason"])
     if host_opengl:
-        if args.display == "standard":
+        if args.display in ("standard", "sheepstation"):
             scanout = STANDARD_SCANOUT.search(log)
             if not scanout:
-                raise ocr.OcrUnmeasured("the Standard Display framebuffer was not confirmed")
+                raise ocr.OcrUnmeasured("the native display framebuffer was not confirmed")
             report["display_witness"] = scanout[0]
+            of_identity = SHEEPSTATION_OF_WITNESS.search(log)
+            if args.display == "sheepstation":
+                if not of_identity:
+                    raise ocr.OcrUnmeasured("SheepStation Display OF identity was not confirmed")
+                report["of_identity_witness"] = of_identity[0]
+            elif of_identity:
+                raise RuntimeError("unexpected SheepStation Display OF identity on Standard Display")
         vm = vm_policy.read(log)
         report["guest_vm_witness"] = vm.to_dict()
         if args.guest_vm == "on" and not vm.vm_started:
@@ -399,25 +491,32 @@ def main() -> int:
     parser.add_argument("--app", default="MacQuake3", help="Finder name of the installed demo")
     parser.add_argument("--renderer", choices=("rage128", "host-opengl"), default="rage128",
                         help="host-opengl requires a private disk with the SheepRazor 0.2.2 library installed")
-    parser.add_argument("--display", choices=("rage128", "standard"), default="rage128",
+    parser.add_argument("--display", choices=("rage128", "standard", "sheepstation"), default="rage128",
                         help="Select the guest display adapter for hosted OpenGL")
     parser.add_argument("--guest-vm", choices=("disk", "on", "off"), default="disk",
                         help="Hosted OpenGL VM policy. On requires the disk's saved VM setting to be on")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--benchmark", action="store_true", help="Require an exclusive performance boot")
     parser.add_argument("--demo-timeout", type=float, default=120)
+    parser.add_argument("--artifacts-dir", type=Path, help="Optional output directory for retained artifacts")
+    parser.add_argument("--cleanup-clone", action="store_true",
+                        help="Remove temporary system.dsk clone after recording result.json")
     native_nvram.add_argument(parser, default="off")
     args = parser.parse_args()
     if not args.system.is_file() or args.runs < 1 or not 0 < args.demo_timeout <= 600:
         parser.error("--system must exist, --runs must be positive, and --demo-timeout must be in (0, 600]")
     if args.renderer != "host-opengl" and args.guest_vm != "disk":
         parser.error("--guest-vm on/off applies to --renderer host-opengl")
-    if args.renderer != "host-opengl" and args.display == "standard":
-        parser.error("--display standard requires --renderer host-opengl")
+    if args.renderer != "host-opengl" and args.display in ("standard", "sheepstation"):
+        parser.error("--display standard/sheepstation requires --renderer host-opengl")
     args.system = args.system.resolve()
     if args.folder is None:
         args.folder = ["Quake 3 Demo"]
-    artifacts = Path(tempfile.mkdtemp(prefix="sheep-quake3-")).resolve()
+    if args.artifacts_dir is not None:
+        artifacts = args.artifacts_dir.resolve()
+        artifacts.mkdir(parents=True, exist_ok=True)
+    else:
+        artifacts = Path(tempfile.mkdtemp(prefix="sheep-quake3-")).resolve()
     if args.native_nvram == "on" and not native_nvram.wrapped():
         try:
             code = native_nvram.wrap(sys.argv[1:], Path(__file__).resolve(), artifacts)
@@ -427,7 +526,8 @@ def main() -> int:
             return 4
     print(f"Quake III artifacts: {artifacts}", flush=True)
     report = {
-        "system": str(args.system), "profile": STANDARD_DISPLAY_PROFILE if args.display == "standard" else PROFILE,
+        "system": str(args.system),
+        "profile": STANDARD_DISPLAY_PROFILE if args.display in ("standard", "sheepstation") else PROFILE,
         "display": args.display, "native_nvram": args.native_nvram,
         "disk_size": args.system.stat().st_size, "disk_mtime_ns": args.system.stat().st_mtime_ns,
         "app_path": [args.volume, *args.folder, args.app],
@@ -459,6 +559,8 @@ def main() -> int:
         report.update(verdict="FAIL", reason=str(exc))
         code = 1
     finally:
+        if args.cleanup_clone and (artifacts / "system.dsk").is_file():
+            (artifacts / "system.dsk").unlink()
         boot_log = artifacts / "boot.log"
         if boot_log.is_file():
             report.update(fast_path.receipts(boot_log.read_text(), runner="quake3-demo"))

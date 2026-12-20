@@ -293,16 +293,17 @@ export function hardwareSummary(
       return `${(hasPrimary ? 1 : 0) + extra.length} folders`;
     }
     case "display": {
+      const hostedSuffix = vm.hosted_opengl ? " · Hosted OpenGL" : "";
       if (vm.machine_target === "newworld") {
         const adapter = currentGraphicsAdapter(vm);
         if (adapter === "r100") return "ATI Radeon R100 · 640 × 480";
         if (adapter === "rage128") return "ATI Rage 128 Pro";
         if (adapter === "sheepstation") {
           const res = (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
-          return `SheepStation Display · ${res}`;
+          return `SheepStation Display · ${res}${hostedSuffix}`;
         }
       }
-      return (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+      return `${(getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ")}${vm.machine_target === "newworld" ? hostedSuffix : ""}`;
     }
     case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";

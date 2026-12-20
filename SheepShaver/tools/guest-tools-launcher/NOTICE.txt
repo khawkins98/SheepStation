@@ -12,13 +12,41 @@ These programs are on the SheepStation Guest Tools disc:
 - System Preset
 - Desktop Setup
 - Setup Printer
+- Setup Hibernate / SheepStation Hibernate
+- Setup Webcam / SheepStation Webcam
+- Setup Pointer / SheepStation Pointer
 - SheepStation Settings
+- SheepStation Dock
+- Install Hosted OpenGL / Restore Apple OpenGL
 
-Their source is SheepShaver/tools/guest-tools-launcher/ in the SheepStation source, under the
+Their source is SheepShaver/tools/guest-tools-launcher/ (and SheepShaver/tools/guest-testbench/opengl_fixture.c
+for Install Hosted OpenGL and Restore Apple OpenGL) in the SheepStation source, under the
 same licence as SheepStation (GNU GPL version 2 or later). They are built with Retro68
 (https://github.com/autc04/Retro68) in the container image
 
   ghcr.io/autc04/retro68@sha256:e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b
+
+Hosted OpenGL Preview (SheepRazor v0.2.2)
+-----------------------------------------
+
+- Install Hosted OpenGL embeds the PowerPC CFM guest OpenGL shim library ("SheepRazor OpenGL.bin")
+  from SheepRazor v0.2.2 (commit 781c3606810c3a98819b356e72b8605e73cb8994), and Restore Apple OpenGL
+  verifies both forks of that shim before exchanging back.
+  Copyright (C) 2026 Isaac Braud (https://github.com/ibraud/SheepRazor/tree/781c3606810c3a98819b356e72b8605e73cb8994).
+  Licensed under the GNU General Public License, version 2 or (at your option) any later version
+  (GPL-2.0-or-later).
+- Upstream guest shim source: tools/gl/mkgllib.py and tools/gl/functions.txt in SheepRazor v0.2.2.
+  Host renderer port in SheepShaver/src/opengl_spike/: SheepRazor/src/opengl/gl_context.{cpp,h},
+  generated gl_functions.inc, and SheepRazor/src/rave/rave_gpu.{cpp,h} with tools/rave/shaders/,
+  modified by SheepStation (GPLv2 section 2(a)) for checked guest-page translation, native display
+  mode/depth tracking, and per-Mac activation.
+- Zero Apple binaries, headers, or ROM bytes are included on this disc or in SheepStation. Apple's
+  OpenGLLibrary comes solely from the user's own Mac OS 9.2.2 startup volume and is backed up in
+  place at System Folder:OpenGL Spike Backup:OpenGLLibrary only when Install Hosted OpenGL is
+  explicitly run.
+
+Retro68 toolchain runtime libraries and import stubs
+----------------------------------------------------
 
 The launcher programs use these runtime libraries and import stubs from the toolchain:
 

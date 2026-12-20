@@ -1,27 +1,76 @@
 #!/usr/bin/env python3
-"""Check hosted OpenGL pixels on Standard Display using a private system clone.
+"""Check hosted OpenGL pixels on Standard or SheepStation Display using a private system clone.
 
 From SheepShaver, use tools/ns-boot-lock.sh shared -- e2e/.venv/bin/python
-e2e/run_host_opengl_pixel.py --system PATH --probe PATH --guest-vm on
+e2e/run_host_opengl_pixel.py --system PATH --probe PATH --display sheepstation --guest-vm on
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 
 from run_ati_pixel_witness import build_testout_disk, read_testout_journal
 from run_ati_video import wait_for_desktop
-from run_quake3_demo import HOST_SUMMARY, STANDARD_DISPLAY_ENV, STANDARD_DISPLAY_PROFILE, STANDARD_SCANOUT
-from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, observe, vm_policy, waits
+from run_quake3_demo import (
+    HOST_SUMMARY,
+    SHEEPSTATION_DISPLAY_ENV,
+    SHEEPSTATION_OF_WITNESS,
+    STANDARD_DISPLAY_ENV,
+    STANDARD_DISPLAY_PROFILE,
+    STANDARD_SCANOUT,
+    wait_for_desktop_or_aaud,
+)
+from sse2e import failure_bundle, fast_path, finder, guards, native_nvram, newworld, observe, vm_policy, waits
 from sse2e.driver import UiDriver
 from sse2e.session import GuestSession, file_sha256
 
 APP = "OpenGLTexturedProbe"
 FRONT_APP = "OpenGLFrontProbe"
+TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 DEFAULT_PROBE = Path(__file__).resolve().parents[1] / "build" / "guest-testbench" / f"{APP}.bin"
+
+
+def _load_exact_lease_identity():
+    script = TOOLS_DIR / "guest-file-mapping-probe" / "run_acceptance.py"
+    spec = importlib.util.spec_from_file_location("_gfm_acceptance_gl_pixel", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load exact_lease_identity from {script}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod.exact_lease_identity
+
+
+EXACT_LEASE_IDENTITY = _load_exact_lease_identity()
+
+
+def _verify_live_exact_lease(run_dir: Path, start_floor: int) -> dict:
+    emu_pid, start_token = EXACT_LEASE_IDENTITY(run_dir)
+    start_ts = int(start_token.split(":", 1)[0])
+    if start_ts < start_floor:
+        raise RuntimeError(f"FATAL-HARNESS: stale lease start={start_ts} < floor={start_floor}")
+    os.kill(emu_pid, 0)
+    return {"emu_pid": emu_pid, "start_token": start_token, "rundir": str(run_dir)}
+
+
+def _binary_build_id(binary_path: Path, launch_path: Path) -> str:
+    if launch_path.is_file():
+        kv = newworld.key_value_file(launch_path)
+        bid = kv.get("binary_build_id", "")
+        if bid.startswith("macho-loaded-v1:"):
+            return bid
+    proc = subprocess.run(
+        [str(TOOLS_DIR / "build-identity"), str(binary_path)],
+        capture_output=True, text=True, check=True,
+    )
+    return proc.stdout.strip().split()[0]
 
 
 def check_journal(journal: str, front_buffer: bool = False) -> None:
@@ -44,16 +93,26 @@ def check_journal(journal: str, front_buffer: bool = False) -> None:
         raise RuntimeError("failed or incomplete OpenGL probe journal")
 
 
-def run(system: Path, probe: Path, guest_vm: str, work: Path, front_buffer: bool = False) -> None:
+def run(
+    system: Path,
+    probe: Path,
+    guest_vm: str,
+    work: Path,
+    front_buffer: bool = False,
+    display: str = "standard",
+) -> None:
     app = FRONT_APP if front_buffer else APP
     exchange = build_testout_disk(work, probe, app_name=app)
+    display_env = SHEEPSTATION_DISPLAY_ENV if display == "sheepstation" else STANDARD_DISPLAY_ENV
     env = {
-        **STANDARD_DISPLAY_ENV,
+        **display_env,
         "NS_OPENGL_SPIKE": "1", "NS_OPENGL_SPIKE_TIMINGS": "1", "NS_UI_AUTH": "1",
         "NS_M18_GUEST_VM_OFF": "1" if guest_vm == "off" else "0",
-        "NS_M18_DISK_CLASSIC": "1", "NS_M18_DISK_CLASSIC_DELAY": "2",
+        "NS_M18_DISK_CLASSIC": "1",
+        "NS_M18_DISK_CLASSIC_DELAY": "2" if guest_vm == "on" else "12",
         "NS_M18_DISK_CLASSIC_IMAGE": str(exchange),
     }
+    start_floor = int(time.time()) - 2
     with GuestSession(
         system, work / "ui", profile=STANDARD_DISPLAY_PROFILE, clone_dest=work / "system.dsk",
         extra_env=env, native=native_nvram.launch_inputs("off"), admission_mode="shared",
@@ -61,9 +120,11 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path, front_buffer: bool
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
         try:
-            binary_sha256 = file_sha256(Path(guest.lease_identity.binary))
-            print(f"binary_sha256={binary_sha256}", flush=True)
-            if not wait_for_desktop(guest.guard, 100):
+            exact_lease = _verify_live_exact_lease(Path(guest.lease_identity.rundir_text), start_floor)
+            binary_path = Path(guest.lease_identity.binary)
+            binary_sha256 = file_sha256(binary_path)
+            print(f"binary_sha256={binary_sha256} lease={exact_lease}", flush=True)
+            if not wait_for_desktop_or_aaud(guest.guard, 110):
                 raise RuntimeError("Finder desktop readiness was not observed")
             driver = UiDriver(
                 session=guest, vnc=guest.attach_vnc(), snapshot_transport=guest.snapshot_transport,
@@ -91,11 +152,19 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path, front_buffer: bool
             or observe.saw_guest_crash(log) or dserr.status != "clean"):
         raise RuntimeError(f"guest health or shutdown was not confirmed: {outcome}")
     if not STANDARD_SCANOUT.search(log):
-        raise RuntimeError("Standard Display scanout was not confirmed")
+        raise RuntimeError("native display scanout was not confirmed")
+    of_identity = SHEEPSTATION_OF_WITNESS.search(log)
+    if display == "sheepstation" and not of_identity:
+        raise RuntimeError("SheepStation Display OF identity was not confirmed")
+    if display == "standard" and of_identity:
+        raise RuntimeError("unexpected SheepStation Display OF identity on Standard Display")
+    binary_build_id = _binary_build_id(binary_path, work / "launch")
     vm = vm_policy.read(log)
     print(vm.to_dict())
     if (guest_vm == "on" and not vm.vm_started) or (
         guest_vm == "off" and (vm.vm_started or vm.state != vm_policy.HYBRID)
+    ) or (
+        guest_vm == "disk" and vm.vm_started
     ):
         raise RuntimeError(f"guest VM {guest_vm} was not confirmed")
     summaries = HOST_SUMMARY.findall(log, offset)
@@ -110,9 +179,12 @@ def run(system: Path, probe: Path, guest_vm: str, work: Path, front_buffer: bool
     result = {
         "verdict": "PASS",
         "binary_sha256": binary_sha256,
+        "binary_build_id": binary_build_id,
+        "exact_lease_identity": exact_lease,
         "system": str(system),
         "probe_sha256": file_sha256(probe),
-        "display": "standard",
+        "display": display,
+        "of_identity_witness": of_identity[0] if of_identity else None,
         "guest_vm": guest_vm,
         "guest_vm_witness": vm.to_dict(),
         "dserr": dserr.to_dict(),
@@ -127,21 +199,35 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--system", type=Path, required=True, help="Prepared Mac OS 9.2.2 disk")
     parser.add_argument("--probe", type=Path, help="Probe MacBinary built with SHEEPRAZOR_OPENGL_MACBINARY")
+    parser.add_argument("--display", choices=("standard", "sheepstation"), default="standard",
+                        help="Select Standard Display or SheepStation Display")
     parser.add_argument("--front-buffer", action="store_true", help="Test single-buffer glFinish and glFlush without swaps")
-    parser.add_argument("--guest-vm", choices=("on", "off"), required=True,
-                        help="on requires VM enabled in the guest Memory control panel")
+    parser.add_argument("--guest-vm", choices=("on", "off", "disk"), required=True,
+                        help="on requires VM enabled; off forces hybrid VM off; disk expects saved VM off in Memory")
+    parser.add_argument("--artifacts-dir", type=Path,
+                        help="Optional output directory for retained artifacts")
+    parser.add_argument("--cleanup-clone", action="store_true",
+                        help="Remove temporary system.dsk clone after recording result.json")
     args = parser.parse_args()
     if args.probe is None:
         args.probe = DEFAULT_PROBE.with_name(f"{FRONT_APP}.bin") if args.front_buffer else DEFAULT_PROBE
     for path in (args.system, args.probe):
         if not path.is_file():
             parser.error(f"missing file: {path}")
-    work = Path(tempfile.mkdtemp(prefix="sheep-opengl-pixel-")).resolve()
-    print(f"artifacts={work} system={args.system.resolve()} probe_sha256={file_sha256(args.probe)}",
+    if args.artifacts_dir is not None:
+        work = args.artifacts_dir.resolve()
+        work.mkdir(parents=True, exist_ok=True)
+    else:
+        work = Path(tempfile.mkdtemp(prefix="sheep-opengl-pixel-")).resolve()
+    print(f"artifacts={work} system={args.system.resolve()} display={args.display} "
+          f"probe_sha256={file_sha256(args.probe)}",
           flush=True)
-    run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work, args.front_buffer)
+    run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work, args.front_buffer, args.display)
+    if args.cleanup_clone and (work / "system.dsk").is_file():
+        (work / "system.dsk").unlink()
     witness = "front-buffer finish and flush" if args.front_buffer else "six swaps, zero rejects"
-    print(f"PASS Standard Display guest VM {args.guest_vm}, {witness}")
+    label = "SheepStation Display" if args.display == "sheepstation" else "Standard Display"
+    print(f"PASS {label} guest VM {args.guest_vm}, {witness}")
 
 
 if __name__ == "__main__":

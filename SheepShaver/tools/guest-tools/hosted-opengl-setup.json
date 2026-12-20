@@ -7,20 +7,20 @@
       "id": "hosted-opengl",
       "name": "Hosted OpenGL Preview",
       "version": 1,
-      "description": "Set up or restore OpenGL for a Mac OS 9.2.2 Mac on Standard Display. Hosted OpenGL uses the SheepRazor 0.2.2 library by Isaac Braud.",
+      "description": "Reversibly exchanges OpenGLLibrary on Mac OS 9.2.2 (Standard Display or SheepStation Display, 32-bit color) with the SheepRazor 0.2.2 library by Isaac Braud (GPL-2.0-or-later).",
       "folder": "Hosted OpenGL",
-      "instructions": "To enable the preview, run Install Hosted OpenGL. To turn it off, run Restore Apple OpenGL. After the helper finishes, shut down the Mac, eject the setup disc, and change Hosted OpenGL Preview in SheepStation.",
+      "instructions": "Use 32-bit color. Install Hosted OpenGL backs up Apple's OpenGLLibrary in System Folder:OpenGL Spike Backup and exchanges it with the SheepRazor 0.2.2 library by Isaac Braud. Restore Apple OpenGL swaps Apple's OpenGLLibrary back. After either helper finishes, shut down the Mac, eject the setup disc, and change Hosted OpenGL Preview in SheepStation.",
       "files": [
         {
           "name": "Install Hosted OpenGL",
           "type": "APPL",
-          "creator": "NSTB",
+          "creator": "NSGT",
           "artifact": "install-hosted-opengl"
         },
         {
           "name": "Restore Apple OpenGL",
           "type": "APPL",
-          "creator": "NSTB",
+          "creator": "NSGT",
           "artifact": "restore-apple-opengl"
         }
       ]

@@ -114,6 +114,9 @@ struct Process {
 	gl::Context *context = nullptr;
 	Offscreen target;
 	uint32_t window_port = 0;
+	opengl_spike::DisplayModeGeometry window_mode;
+	opengl_spike::DisplayModeGeometry last_refused_depth_mode;
+	uint32_t last_refused_depth_selector = UINT32_MAX;
 	opengl_spike::BufferRect buffer_rect;
 	bool buffer_rect_enabled = false;
 	std::vector<uint32_t> readback;
@@ -281,6 +284,7 @@ bool set_target(const OpenGLSpikeCall &call, Process &process)
 		return false;
 	process.target = next;
 	process.window_port = 0;
+	process.window_mode = {};
 	return true;
 }
 
@@ -289,11 +293,67 @@ const opengl_spike::BufferRect *window_buffer(const opengl_spike::BufferRect &re
 	return enabled && rect.width ? &rect : nullptr;
 }
 
+void clear_window_drawable(Process &process)
+{
+	process.window_port = 0;
+	process.window_mode = {};
+	if (!process.target.base)
+		process.target = {};
+}
+
+void note_depth_refusal(Process &process, const char *caller, uint32_t selector,
+                        const opengl_spike::DisplayModeGeometry &mode)
+{
+	if (process.last_refused_depth_selector == selector &&
+	    process.last_refused_depth_mode == mode)
+		return;
+	process.last_refused_depth_selector = selector;
+	process.last_refused_depth_mode = mode;
+	fprintf(stderr,
+	        "[OPENGL-SPIKE] refused window drawable on %s: non-32-bit depth=%u "
+	        "(base=0x%08x mode=%d %ux%u row_bytes=%u); Hosted OpenGL requires 32-bit color\n",
+	        caller, mode.depth, mode.screen_base, mode.cur_mode,
+	        mode.width, mode.height, mode.row_bytes);
+}
+
+void note_mode_invalidation(const char *caller,
+                            const opengl_spike::DisplayModeGeometry &bound,
+                            const opengl_spike::DisplayModeGeometry &active)
+{
+	fprintf(stderr,
+	        "[OPENGL-SPIKE] invalidated stale window drawable on %s: "
+	        "bound=(base=0x%08x mode=%d %ux%u row_bytes=%u depth=%u) "
+	        "active=(base=0x%08x mode=%d %ux%u row_bytes=%u depth=%u)\n",
+	        caller,
+	        bound.screen_base, bound.cur_mode, bound.width, bound.height, bound.row_bytes, bound.depth,
+	        active.screen_base, active.cur_mode, active.width, active.height, active.row_bytes, active.depth);
+}
+
 bool resize_window_target(const OpenGLSpikeCall &call, Process &process, uint32_t port,
-                          const opengl_spike::BufferRect *buffer)
+                          const opengl_spike::BufferRect *buffer, const char *caller,
+                          bool require_bound_mode, opengl_spike::DisplayModeGeometry *out_mode = nullptr)
 {
 	opengl_spike::WindowTarget window;
-	if (!opengl_spike::ReadWindowTarget(call, port, window, buffer))
+	opengl_spike::TargetStatus status = opengl_spike::TargetStatus::InvalidDrawable;
+	opengl_spike::DisplayModeGeometry active_mode;
+	const bool ok = opengl_spike::ReadWindowTarget(call, port, window, buffer, false,
+	                                               &status, &active_mode);
+	if (status == opengl_spike::TargetStatus::UnsupportedDepth) {
+		if (require_bound_mode && process.window_mode.valid() && active_mode != process.window_mode)
+			note_mode_invalidation(caller, process.window_mode, active_mode);
+		note_depth_refusal(process, caller, call.selector, active_mode);
+		if (require_bound_mode)
+			clear_window_drawable(process);
+		return false;
+	}
+	if (require_bound_mode &&
+	    (status == opengl_spike::TargetStatus::ModeMismatch ||
+	     (ok && window.mode != process.window_mode))) {
+		note_mode_invalidation(caller, process.window_mode, ok ? window.mode : active_mode);
+		clear_window_drawable(process);
+		return false;
+	}
+	if (!ok)
 		return false;
 	const uint32_t width = window.drawable.right - window.drawable.left;
 	const uint32_t height = window.drawable.bottom - window.drawable.top;
@@ -301,6 +361,10 @@ bool resize_window_target(const OpenGLSpikeCall &call, Process &process, uint32_
 	    !gl::ContextSetSize(process.context, width, height))
 		return false;
 	process.target = {width, height, 0, 0};
+	process.last_refused_depth_selector = UINT32_MAX;
+	process.last_refused_depth_mode = {};
+	if (out_mode)
+		*out_mode = window.mode;
 	return true;
 }
 
@@ -308,27 +372,40 @@ bool apply_window_buffer(const OpenGLSpikeCall &call, Process &process,
                          const opengl_spike::BufferRect &rect, bool enabled)
 {
 	if (process.window_port &&
-	    !resize_window_target(call, process, process.window_port, window_buffer(rect, enabled)))
+	    !resize_window_target(call, process, process.window_port,
+	                          window_buffer(rect, enabled), "aglUpdateContext", true))
 		return false;
 	process.buffer_rect = rect;
 	process.buffer_rect_enabled = enabled;
 	return true;
 }
 
-bool set_drawable(const OpenGLSpikeCall &call, Process &process)
+uint32_t set_drawable(const OpenGLSpikeCall &call, Process &process)
 {
 	if (!process.context || call.gpr[0] != kContext)
-		return false;
-	if (call.gpr[1] == 0) {
-		process.window_port = 0;
-		process.target = {};
-		return true;
+		return report_agl_error(process, kBadContext);
+	if (process.window_port && process.window_mode.valid()) {
+		opengl_spike::DisplayModeGeometry active_now;
+		if (opengl_spike::ReadActiveDisplayMode(active_now) &&
+		    active_now.width && active_now != process.window_mode) {
+			note_mode_invalidation("aglSetDrawable", process.window_mode, active_now);
+			clear_window_drawable(process);
+		}
 	}
+	if (call.gpr[1] == 0) {
+		clear_window_drawable(process);
+		return 1;
+	}
+	opengl_spike::DisplayModeGeometry bound_mode;
 	if (!resize_window_target(call, process, call.gpr[1],
-	                          window_buffer(process.buffer_rect, process.buffer_rect_enabled)))
-		return false;
+	                          window_buffer(process.buffer_rect, process.buffer_rect_enabled),
+	                          "aglSetDrawable", false, &bound_mode)) {
+		clear_window_drawable(process);
+		return report_agl_error(process, kBadDrawable);
+	}
 	process.window_port = call.gpr[1];
-	return true;
+	process.window_mode = bound_mode;
+	return 1;
 }
 
 bool read_pixels(Process &process, uint32_t width, uint32_t height)
@@ -359,18 +436,46 @@ bool frame_trace_due(const Process &process)
 	return frame <= 4 || (frame <= 1024 && !(frame & (frame - 1)));
 }
 
-bool present_window(const OpenGLSpikeCall &call, Process &process, bool trace, bool wait_if_clipped = false)
+bool present_window(const OpenGLSpikeCall &call, Process &process, bool trace,
+                    bool wait_if_clipped = false, const char *caller = "aglSwapBuffers")
 {
-	if (!process.context || process.drawing)
+	if (!process.context || process.drawing || !process.window_port) {
+		if (!process.window_port)
+			process.agl_error = kBadDrawable;
 		return false;
+	}
 	opengl_spike::WindowTarget window;
-	if (!opengl_spike::ReadWindowTarget(call, process.window_port, window,
-	                                  window_buffer(process.buffer_rect, process.buffer_rect_enabled), trace))
+	opengl_spike::TargetStatus status = opengl_spike::TargetStatus::InvalidDrawable;
+	opengl_spike::DisplayModeGeometry active_mode;
+	const bool ok = opengl_spike::ReadWindowTarget(
+	    call, process.window_port, window,
+	    window_buffer(process.buffer_rect, process.buffer_rect_enabled), trace,
+	    &status, &active_mode);
+	if (status == opengl_spike::TargetStatus::UnsupportedDepth) {
+		if (process.window_mode.valid() && active_mode != process.window_mode)
+			note_mode_invalidation(caller, process.window_mode, active_mode);
+		note_depth_refusal(process, caller, call.selector, active_mode);
+		clear_window_drawable(process);
+		process.agl_error = kBadDrawable;
 		return false;
+	}
+	if (status == opengl_spike::TargetStatus::ModeMismatch ||
+	    (ok && window.mode != process.window_mode)) {
+		note_mode_invalidation(caller, process.window_mode, ok ? window.mode : active_mode);
+		clear_window_drawable(process);
+		process.agl_error = kBadDrawable;
+		return false;
+	}
+	if (!ok) {
+		process.agl_error = kBadDrawable;
+		return false;
+	}
 	const uint32_t width = process.target.width, height = process.target.height;
 	if (window.drawable.right - window.drawable.left != int(width) ||
-	    window.drawable.bottom - window.drawable.top != int(height))
+	    window.drawable.bottom - window.drawable.top != int(height)) {
+		process.agl_error = kBadDrawable;
 		return false;
+	}
 	const auto &clip = window.clip;
 	if (clip.right <= clip.left || clip.bottom <= clip.top) {
 		// Hidden drawables still advance the GPU target without touching scanout.
@@ -529,7 +634,8 @@ uint32_t gl_call(const OpenGLSpikeCall &call, Process &process, unsigned registe
 			return 0;
 		if (gl::ContextDrawsToFront(process.context)) {
 			if (process.window_port)
-				present_window(call, process, false, call.selector == gl::F_glFinish);
+				present_window(call, process, false, call.selector == gl::F_glFinish,
+				               call.selector == gl::F_glFinish ? "glFinish" : "glFlush");
 			else
 				present(call, process);
 		} else if (call.selector == gl::F_glFinish) {
@@ -807,6 +913,9 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		process.current = false;
 		process.drawing = false;
 		process.window_port = 0;
+		process.window_mode = {};
+		process.last_refused_depth_mode = {};
+		process.last_refused_depth_selector = UINT32_MAX;
 		process.target = {};
 		process.buffer_rect = {};
 		process.buffer_rect_enabled = false;
@@ -861,7 +970,8 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		if (!process.window_port)
 			return process.target.base ? 1 : report_agl_error(process, kBadDrawable);
 		return resize_window_target(call, process, process.window_port,
-		                            window_buffer(process.buffer_rect, process.buffer_rect_enabled))
+		                            window_buffer(process.buffer_rect, process.buffer_rect_enabled),
+		                            "aglUpdateContext", true)
 		    ? 1 : report_agl_error(process, kBadDrawable);
 	case gl::F_aglSetCurrentContext:
 		if (call.gpr[0] && (call.gpr[0] != kContext || !process.context))
@@ -878,7 +988,14 @@ static uint32_t dispatch(const OpenGLSpikeCall &call, unsigned trace, unsigned r
 		const uint64_t start = timed ? clock_us() : 0;
 		const bool trace_frame = startup_trace_enabled() && frame_trace_due(process);
 		const bool drawn = call.gpr[0] == kContext &&
-		                   (window ? present_window(call, process, trace_frame) : present(call, process));
+		                   (window ? present_window(call, process, trace_frame, false, "aglSwapBuffers")
+		                           : present(call, process));
+		if (!drawn) {
+			if (call.gpr[0] != kContext || !process.context)
+				process.agl_error = kBadContext;
+			else if (!window && !process.target.base)
+				process.agl_error = kBadDrawable;
+		}
 		if (startup_trace_enabled() && process.context)
 			gl::ContextTraceFrame(process.context, trace_frame);
 		const uint64_t count = drawn ? ++process.swaps : ++process.rejected_swaps;

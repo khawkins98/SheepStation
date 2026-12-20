@@ -784,13 +784,13 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Guest Restart keeps the current adapter. Resolution changes still ask for confirmation.</p>
       </div>` : ""}
-      ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && graphicsAdapter === "default") ? `<div class="form-group">
+      ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && (graphicsAdapter === "default" || graphicsAdapter === "sheepstation")) ? `<div class="form-group">
         <label for="setting-hosted-opengl">Hosted OpenGL Preview</label>
         <select class="input" id="setting-hosted-opengl" ${isRunning ? "disabled" : ""}>
           <option value="false" ${!vm.hosted_opengl ? "selected" : ""}>Off</option>
           <option value="true" ${vm.hosted_opengl ? "selected" : ""}>On</option>
         </select>
-        <p class="ss-text-muted">Use 32-bit color. Run Install Hosted OpenGL or Restore Apple OpenGL from the Hosted OpenGL Setup disc. Shut down this Mac and eject the disc before changing the setting. SheepStation checks the active library and its backup before saving. Saved sessions are unavailable while the preview is on.</p>
+        <p class="ss-text-muted">Use 32-bit color. Run Install Hosted OpenGL or Restore Apple OpenGL from Guest Tools (Hosted OpenGL folder) or the Hosted OpenGL Setup disc. Shut down this Mac and eject the disc before changing the setting. SheepStation checks the active SheepRazor 0.2.2 library (by Isaac Braud, GPL-2.0-or-later) and the Apple OpenGL backup before saving. Saved sessions are unavailable while the preview is on.</p>
       </div>` : ""}
       ${isNewWorld && graphicsAdapter === "rage128" ? `<div class="form-group">
         <div class="settings-field-heading"><label for="setting-host-3d-backend">Host 3D Renderer</label>${settingsHelpButton("host-3d")}</div>

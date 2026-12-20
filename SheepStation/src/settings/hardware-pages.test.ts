@@ -183,6 +183,7 @@ describe("focused hardware editors", () => {
     expect(hardwareSummary(r100, "display")).not.toContain("1280");
     const def = { ...mac, screen: "win/1024/768", ati_graphics: false, r100_graphics: false };
     expect(hardwareSummary(def, "display")).toBe("1024 × 768");
+    expect(hardwareSummary({ ...def, hosted_opengl: true }, "display")).toBe("1024 × 768 · Hosted OpenGL");
     const ss = {
       ...mac,
       screen: "win/1024/768",
@@ -191,6 +192,62 @@ describe("focused hardware editors", () => {
       graphics_adapter: "sheepstation" as const,
     };
     expect(hardwareSummary(ss, "display")).toBe("SheepStation Display · 1024 × 768");
+    expect(hardwareSummary({ ...ss, hosted_opengl: true }, "display")).toBe("SheepStation Display · 1024 × 768 · Hosted OpenGL");
+  });
+
+  it("offers Hosted OpenGL Preview on Display and Guest Tools notes on Optical for Standard and SheepStation Display", () => {
+    const installedBase: VmProfile = {
+      ...mac,
+      storage_topology: "native-separate-v1",
+      newworld_boot_role: "installed",
+      ati_graphics: false,
+      r100_graphics: false,
+    };
+    const installedSs: VmProfile = { ...installedBase, graphics_adapter: "sheepstation" };
+    expect(renderHardwarePage(installedBase, false, "display", context)).toContain('id="setting-hosted-opengl"');
+    expect(renderHardwarePage(installedSs, false, "display", { ...context, developerTools: true }))
+      .toContain('id="setting-hosted-opengl"');
+    expect(renderHardwarePage({ ...installedBase, ati_graphics: true }, false, "display", context))
+      .not.toContain('id="setting-hosted-opengl"');
+    expect(renderHardwarePage({ ...installedBase, r100_graphics: true }, false, "display", context))
+      .not.toContain('id="setting-hosted-opengl"');
+
+    const glToolStatus = (applies: boolean): GuestToolsStatus => ({
+      available: true,
+      unavailableReason: null,
+      volumeName: "SheepStation Guest Tools",
+      discVersion: 13,
+      components: [{
+        id: "hosted-opengl",
+        name: "Hosted OpenGL Preview",
+        version: 1,
+        description: "Reversible SheepRazor 0.2.2 OpenGL setup by Isaac Braud.",
+        folder: "Hosted OpenGL",
+        instructions: "Run Install Hosted OpenGL or Restore Apple OpenGL.",
+        guideUrl: null,
+        applies,
+        note: applies ? null : "Choose Standard Display or SheepStation Display in Display settings to use it.",
+        wizardOrder: 75,
+        wizardDefault: false,
+        wizardEntry: "Install Hosted OpenGL",
+        wizardMode: "run",
+      }],
+      updateAvailable: false,
+      seenDiscVersion: null,
+      updatedComponents: [],
+      holdingOlderDisc: false,
+    });
+    const ssOptical = renderHardwarePage(installedSs, true, "optical", {
+      ...context,
+      guestTools: glToolStatus(true),
+    });
+    expect(ssOptical).toContain("Hosted OpenGL Preview:");
+    expect(ssOptical).not.toContain("Choose Standard Display or SheepStation Display");
+    const atiOptical = renderHardwarePage({ ...installedBase, ati_graphics: true }, true, "optical", {
+      ...context,
+      guestTools: glToolStatus(false),
+    });
+    expect(atiOptical).toContain("Choose Standard Display or SheepStation Display");
   });
 
   it("includes Virtual Memory choice in memory summary, New Classic in advanced, and Internet (NAT) in network", () => {
