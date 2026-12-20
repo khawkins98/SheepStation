@@ -8954,6 +8954,20 @@ records:
     added: "2026-11-06"
     superseded_by: null
     receipt: "[XLATE-PROF] ARMED / compile_reasons{...} / samples= jit_code= compile= host_other= / host sym n= / host pc n= off="
+  - name: "NS_XLATE_CROSS_PAGE_CCMP"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:ns_xl_cross_ccmp_enabled"
+    purpose: "Combine translated tag/key and epoch checks into one conditional branch. An early mismatch also reads the host epoch. All mismatches still return to the dispatcher."
+    default: "off, only literal 1 enables"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[XLATE] cross-page CCMP armed=1"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 translated IR=1 cross-page RAM chains. Fixture reports the emitted comparison pair."
+    blind_to: "IR=0, same-page edges and disabled cross-page chaining. No dynamic counts."
+    issue: null
+    added: "2026-12-20"
+    superseded_by: null
+    receipt: "jit-test/run-xl-cross-chain.py checks the default, explicit rollback and enabled code."
   - name: "NS_XLATE_CROSS_PAGE_CHAIN"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "[#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf3 Coherent Memory (XLATE) cross-page RAM chains, DEFAULT ON. A static JIT edge between two RAM-PC blocks on different 4 KiB pages chains behind an inline guard that re-asks the fetch-class memo (IR=1: MSR[IR]=1, memo tag = target page|PR, current fetch epoch, key = the target block's compile key) or checks MSR[IR]=0 (IR=0 owner, key = own page); any mismatch returns to the dispatcher. Literal 0 restores the earlier refusal (no cross-page RAM chain). Latched at first use. Unarmed XLATE (Routed) emits nothing."

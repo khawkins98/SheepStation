@@ -6611,6 +6611,16 @@ static inline bool ns_xl_cross_chain_enabled(void)
 	}
 	return s_xl_cross_enabled == 1;
 }
+static bool ns_xl_cross_ccmp_enabled()
+{
+	static const bool enabled = [] {
+		const char *e = getenv("NS_XLATE_CROSS_PAGE_CCMP");
+		const bool on = e && !strcmp(e, "1");
+		if (on) fprintf(stderr, "[XLATE] cross-page CCMP armed=1\n");
+		return on;
+	}();
+	return enabled;
+}
 /* Guard kind for an edge from the block being compiled (key s_xl_compile_key) to target_pc;
  * 0 = not a guarded cross-page edge (the old rules apply). */
 static inline uint8_t ns_xl_cross_guard_kind(uint32_t owner_pc, uint32_t target_pc)
@@ -6685,8 +6695,11 @@ static void emit_xl_cross_chain_guard(XlCrossGuard &g, uint32_t target_pc)
 	}
 	g.lit_load = jit_code_ptr; emit32(0x18000002u);                       /* LDR W2,=key literal */
 	emit32(0xAA000000u | (2u << 16) | (32u << 10) | (0u << 5) | 0u);     /* ORR X0,X0,X2,LSL #32 */
-	emit32(0xEB00001Fu | (0u << 16) | (1u << 5));                         /* CMP X1,X0 ({key,tag}) */
-	g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u);               /* B.NE slow */
+	const bool combine = ns_xl_cross_ccmp_enabled();
+	if (!combine) {
+		emit32(0xEB00003Fu); /* CMP X1,X0 ({key,tag}) */
+		g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u); /* B.NE slow */
+	}
 	emit32(0x92400000u | ((uint32_t)(NS_XL_FC_EPOCH_BITS - 1) << 10) | (3u << 5) | 3u); /* AND X3,X3,#0xffffffffffff */
 	const uintptr_t epoch_addr = (uintptr_t)&g_guest_tlb_fetch_epoch;
 	const uint32_t epoch_pgoff = (uint32_t)(epoch_addr & 0xfffu);
@@ -6696,7 +6709,14 @@ static void emit_xl_cross_chain_guard(XlCrossGuard &g, uint32_t target_pc)
 		emit_load_imm64(2, (uint64_t)epoch_addr);
 		emit32(0xF9400000u | (2u << 5) | 2u);                             /* LDR X2,[X2] */
 	}
-	emit32(0xEB00001Fu | (2u << 16) | (3u << 5));                         /* CMP X3,X2 */
+	if (combine) {
+		// IR=1 only. A tag/key miss now also reads the host epoch. Force Z=0
+		// on that miss so an equal epoch can never admit the wrong page.
+		emit32(0xEB00003Fu); /* CMP X1,X0 */
+		emit32(0xFA420060u); /* CCMP X3,X2,#0,EQ */
+	} else {
+		emit32(0xEB02007Fu); /* CMP X3,X2 */
+	}
 	g.fail[g.n_fail++] = jit_code_ptr; emit32(0x54000001u);               /* B.NE slow */
 }
 /* After the epilogue's RET: slow: LDP x27,x28 ; B patch_loc+1 ; key literal ; [census bump].
@@ -29206,7 +29226,7 @@ struct JitContentReuseContext {
     uint32_t insn_limit; size_t reserve;
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
-    bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
+    bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
     bool sl_diamond, mftb_fast, mftb_pair, isync_fast;
 };
@@ -29344,6 +29364,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
         c.xl_ool_legacy = ns_xl_ool_legacy_enabled();
         c.xl_seq_coalesce = jit_seq_span_coalesce_enabled();
         c.xl_cross_chain = ns_xl_cross_chain_enabled();
+        c.xl_cross_ccmp = c.xl_cross_chain && ns_xl_cross_ccmp_enabled();
         c.xl_msr_hoist = ns_xl_msr_hoist_enabled();
         c.xl_multi_fast = ns_jit_multi_xlate_fast_enabled();
         c.xl_vec_fast = ns_jit_vec_xlate_fast_enabled();
@@ -29364,6 +29385,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_fast_tight == b.xl_fast_tight &&
         a.xl_hot_cold == b.xl_hot_cold && a.xl_ool_legacy == b.xl_ool_legacy &&
         a.xl_seq_coalesce == b.xl_seq_coalesce && a.xl_cross_chain == b.xl_cross_chain &&
+        a.xl_cross_ccmp == b.xl_cross_ccmp &&
         a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
         a.xl_vec_fast == b.xl_vec_fast && a.xl_cold_flush == b.xl_cold_flush &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
