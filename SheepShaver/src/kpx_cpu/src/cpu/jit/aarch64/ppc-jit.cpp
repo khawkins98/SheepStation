@@ -11705,15 +11705,14 @@ static inline bool vfp_spec_compile_vscr_nj1(void)
 	return false;
 }
 
-static inline bool vfp_spec_compile_fpscr_rn_nonzero(void)
+static inline uint32_t compile_fpscr_hint(void)
 {
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (void *cur_regs = __atomic_load_n(&gs_regs_ptr, __ATOMIC_ACQUIRE)) {
-		const uint32_t fpscr = *(const uint32_t *)((const uint8_t *)cur_regs + PPCR_FPSCR);
-		return (fpscr & 3u) != 0u;
+		return *(const uint32_t *)((const uint8_t *)cur_regs + PPCR_FPSCR);
 	}
 #endif
-	return false;
+	return 0u;
 }
 
 static bool vfp_spec_pc_is_deopted(uint32_t pc)
@@ -33915,7 +33914,11 @@ bool ppc_jit_aarch64_compile_body(
 					}
 				}
 			}
-			if (has_dead_fprf_arith && word0 != 0) {
+			/* iMovie exports with NI set. Specializing for NI=0 there would
+			 * interpret one instruction per block entry. Prefer the general native
+			 * path in that case. The hint cannot prove NI at execution time, so
+			 * every specialized block still needs the runtime guard below. */
+			if (has_dead_fprf_arith && word0 != 0 && (compile_fpscr_hint() & 4u) == 0u) {
 				a64_ldr_w_imm(16, RSTATE, PPCR_FPSCR);
 				s_fp_ni_cold.active = true;
 				s_fp_ni_cold.block_start_pc = pc;
@@ -33998,7 +34001,7 @@ bool ppc_jit_aarch64_compile_body(
 	const bool want_vscr_hoist = jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled();
 	const bool want_vfp_spec =
 		want_vscr_hoist && jit_altivec_fp_spec_enabled() &&
-		!vfp_spec_compile_vscr_nj1() && !vfp_spec_compile_fpscr_rn_nonzero() &&
+		!vfp_spec_compile_vscr_nj1() && (compile_fpscr_hint() & 3u) == 0u &&
 		!vfp_spec_pc_is_deopted(pc) &&
 		!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
 		!s_jit_skip_any_armed && s_max_insns <= 0 &&

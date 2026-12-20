@@ -561,9 +561,9 @@ def check_dead_fprf_nan_only(binary, prefs, home):
                 raise AssertionError(f"ni1 single subn not flushed: +={nan1[16]:08x}{nan1[17]:08x} -={nan1[18]:08x}{nan1[19]:08x}")
         checks += 1
 
-    # 2. Reused compiled block across mtfsfi NI=0 -> NI=1 -> NI=0 flips!
+    # 2. Reuse the same subroutine across mtfsfi NI changes in both directions.
     #    Subroutine at START+4 executes dead-FPRF subnormal fadd + live fadd + blr.
-    sub_prog = [
+    prefix = [
         0x48000010,                           # b +16 (skip 3-word subroutine)
         enc_a(63, 10, 1, 1, 0, 21),           # fadd f10, f1, f1 (dead FPRF -> subn or +0)
         enc_a(63, 11, 2, 2, 0, 21),           # fadd f11, f2, f2 (live FPRF)
@@ -572,27 +572,38 @@ def check_dead_fprf_nan_only(binary, prefs, home):
         *MOVES["load_fpr"](1, SUBN_F64, LOAD32),
         *MOVES["load_fpr"](2, d2u(1.0), LOAD32),
     ]
-    for fpscr_lo, dst_r, off in ((0, 14, 0x180), (4, 16, 0x188), (0, 18, 0x190)):
-        sub_prog += [mtfsfi(7, fpscr_lo)]
-        rel = 4 * (1 - len(sub_prog))
-        sub_prog += [
-            0x48000001 | (rel & 0x03FFFFFC),  # bl START+4
-            *MOVES["save_fpr"](10, dst_r, off),
-        ]
-    sub_prog += [0x7D4803A6]                  # mtlr r10
-    interp_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="interp")
-    nan1_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
-                         extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
-    for r in (14, 15, 16, 17, 18, 19):
-        if interp_s[r] != nan1_s[r]:
+    # A block first compiled with NI clear must guard the middle call.
+    # Starting with NI set should use general native code on all three calls.
+    for first, expected_cold in ((0, 1), (4, 0)):
+        sub_prog = prefix.copy()
+        for fpscr_lo, dst_r, off in ((first, 14, 0x180), (first ^ 4, 16, 0x188), (first, 18, 0x190)):
+            sub_prog += [mtfsfi(7, fpscr_lo)]
+            rel = 4 * (1 - len(sub_prog))
+            sub_prog += [
+                0x48000001 | (rel & 0x03FFFFFC),  # bl START+4
+                *MOVES["save_fpr"](10, dst_r, off),
+            ]
+        sub_prog += [0x7D4803A6]                  # mtlr r10
+        interp_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="interp")
+        nan1_s, _ = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
+                             extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1"})
+        for r in (14, 15, 16, 17, 18, 19):
+            if interp_s[r] != nan1_s[r]:
+                raise AssertionError(
+                    f"reused-pc-ni-flip: GPR{r} mismatch interp={interp_s[r]:08x} nan1={nan1_s[r]:08x}"
+                )
+        if nan1_s[15] == nan1_s[17] or nan1_s[15] != nan1_s[19]:
             raise AssertionError(
-                f"reused-pc-ni-flip: GPR{r} mismatch interp={interp_s[r]:08x} nan1={nan1_s[r]:08x}"
+                f"reused-pc-ni-flip weak control: first={nan1_s[15]:08x} second={nan1_s[17]:08x} third={nan1_s[19]:08x}"
             )
-    if nan1_s[15] == nan1_s[17] or nan1_s[15] != nan1_s[19]:
-        raise AssertionError(
-            f"reused-pc-ni-flip weak control: ni0_1={nan1_s[15]:08x} ni1={nan1_s[17]:08x} ni0_2={nan1_s[19]:08x}"
-        )
-    checks += 1
+        # Keep the parity run above free of the exit tags emitted for the census.
+        _, log = run_prog(binary, prefs, home, sub_prog, START + 4, route="jit",
+                          extra_env={"NS_JIT_SCALAR_FP_NAN_ONLY": "1", "NS_JIT_EXIT_CENSUS": "1"})
+        cold = re.search(r"\[JIT-EXIT-CENSUS\] causes .*?fp_ni_cold=(\d+)", log)
+        actual_cold = int(cold[1]) if cold else None
+        if actual_cold != expected_cold:
+            raise AssertionError(f"initial FPSCR={first}: expected {expected_cold} NI bailouts, got {actual_cold}")
+        checks += 1
 
     # 3. 64-bit NaN payload precedence (low 29 bits!) on dead-FPRF double AND single ops,
     #    distinct AND aliased (dest==A, dest==B, dest==C), PLUS live XER[CA] and lazy CR0
