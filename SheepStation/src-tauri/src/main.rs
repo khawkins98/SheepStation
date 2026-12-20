@@ -5551,7 +5551,10 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
 
 const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
 
-fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
+fn require_hosted_opengl_profile_for_host(
+    profile: &VmProfile,
+    supported_host: bool,
+) -> Result<(), String> {
     // Phase 4 qualifies Hosted OpenGL Preview on both native framebuffer
     // routes (Standard Display and SheepStation Display); ATI Rage 128 Pro
     // and Radeon R100 remain excluded.
@@ -5559,7 +5562,7 @@ fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
         vm::resolve_graphics_adapter(profile)?,
         vm::GraphicsAdapter::Default | vm::GraphicsAdapter::Sheepstation
     );
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    if !supported_host
         || !profile.is_installed_newworld()
         || system_architecture::effective(profile) != system_architecture::COHERENT
         || profile.os_target.as_deref().is_some_and(|target| target != "macos922")
@@ -5568,6 +5571,13 @@ fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
         return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and Standard Display or SheepStation Display on Apple silicon.".into());
     }
     Ok(())
+}
+
+fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
+    require_hosted_opengl_profile_for_host(
+        profile,
+        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+    )
 }
 
 fn apply_hosted_opengl_env(
@@ -14248,6 +14258,7 @@ mod main_tests {
         profile.hosted_opengl = true;
         assert!(super::apply_hosted_opengl_env(&profile, None, &mut env).is_err());
 
+        let is_apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         let standard_installed = profile_from_json(serde_json::json!({
             "storage_topology": "native-separate-v1",
             "newworld_boot_role": "installed",
@@ -14255,7 +14266,12 @@ mod main_tests {
             "ati_graphics": false,
             "r100_graphics": false,
         }));
-        assert!(super::require_hosted_opengl_profile(&standard_installed).is_ok());
+        assert!(super::require_hosted_opengl_profile_for_host(&standard_installed, true).is_ok());
+        assert!(super::require_hosted_opengl_profile_for_host(&standard_installed, false).is_err());
+        assert_eq!(
+            super::require_hosted_opengl_profile(&standard_installed).is_ok(),
+            is_apple_silicon
+        );
 
         // Phase 4 admits SheepStation Display alongside Standard Display while keeping
         // Hosted OpenGL off by default and excluding ATI Rage 128 Pro, R100, and non-Coherent/non-9.2.2 Macs.
@@ -14268,7 +14284,12 @@ mod main_tests {
             "graphics_adapter": "sheepstation",
         }));
         assert!(!sheepstation_installed.hosted_opengl);
-        assert!(super::require_hosted_opengl_profile(&sheepstation_installed).is_ok());
+        assert!(super::require_hosted_opengl_profile_for_host(&sheepstation_installed, true).is_ok());
+        assert!(super::require_hosted_opengl_profile_for_host(&sheepstation_installed, false).is_err());
+        assert_eq!(
+            super::require_hosted_opengl_profile(&sheepstation_installed).is_ok(),
+            is_apple_silicon
+        );
 
         let mut ss_env = std::collections::HashMap::new();
         super::apply_newworld_graphics_env(
@@ -14334,6 +14355,7 @@ mod main_tests {
             }),
         ] {
             let candidate = profile_from_json(ineligible);
+            assert!(super::require_hosted_opengl_profile_for_host(&candidate, true).is_err());
             assert!(super::require_hosted_opengl_profile(&candidate).is_err());
         }
     }

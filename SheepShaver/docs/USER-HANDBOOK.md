@@ -36,7 +36,8 @@ they have worked in testing, but your mileage may vary; the
 
 Use [SheepStation's setup guide](../../SheepStation/README.md#create-your-first-vm) for universal
 Mac OS 9.2.2 installation or a supported installed ATA disk. Boot media supplies its exact
-`v02.28` ROM automatically, and managed ATI Rage 128 Pro is the default display. Virtual Memory follows Mac
+`v02.28` ROM automatically, and **SheepStation Display** is the default display for new Macs (with
+accelerated 2D QuickDraw, Follow Window Size on, and optional Hosted OpenGL Preview via Guest Tools). Virtual Memory follows Mac
 OS's Memory control panel at 128, 256, 512, and 768 MB (fresh/unconfigured 9.2.2 disks default to VM
 on) and stays off at 64 MB and 1024 MB (matching real 1 GB Power Macs); override per Mac in **Mac
 Settings → Mac Memory** (**Follow Mac OS**, **On**, or **Off**; VM costs ~11% more host CPU work).
@@ -87,17 +88,18 @@ login require restarting the computer. Launcher failures quote the last launcher
 below startup size (`NS_VIDEO_MODE_LIST=legacy|full` overrides, invalid values fall back to legacy).
 Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600 host=2560x1600: ...`.
 
-- **Display adapters (NewWorld):** Managed 9.2.2 VMs offer **ATI Rage 128 Pro**
-  (`1002:5046 / ATY,Rage128Ps`; default, sole ATI 3D option, rendering still in development; follows
-  host window changes using valid native modes on 9.2.2/v02.28), **ATI Radeon R100 / 7200-class**
-  (needs extracted `ATY,Rage6ag`, fixed at `640x480`, boots Finder with repaint, driver-wait, and
-  unaccepted-3D limits), and **Standard Display** (2D compatibility fallback
-  with broader sizes and custom startup sizes within host limits; live switches stay a bounded list).
-  Before each fresh **Start** of a stopped NewWorld Mac, SheepStation asks which adapter to use
-  (saved preselected; **Remember for this Mac** skips future prompts, restore **Ask** in Display
-  settings; guest **Restart** keeps current hardware and remembering does not skip resize
-  confirmation).
-- **Follow Window Size (`dynamic_resize`):** Enabled by default on new managed ATI Rage 128 Pro Macs
+- **Display adapters (NewWorld):** New managed 9.2.2 VMs default to **SheepStation Display**
+  (native framebuffer with accelerated 2D QuickDraw enabled by default, desktop and widescreen
+  modes, custom startup sizes within host limits, **Follow Window Size** on by default, and optional
+  **Hosted OpenGL Preview** via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` disc).
+  Existing Macs keep their saved adapter; the pre-start graphics chooser modal is retired. Under
+  `Deprecated` in **Mac Settings → Display**, three manual options remain: **Standard Display**
+  (unaccelerated 2D compatibility option with desktop/widescreen and custom sizes), **ATI Rage 128
+  Pro** (`1002:5046 / ATY,Rage128Ps`; sole ATI 3D option, rendering still in development; follows
+  host window changes using valid native modes on 9.2.2/v02.28), and experimental **ATI Radeon R100
+  / 7200-class** (needs extracted `ATY,Rage6ag`, fixed at `640x480`, with repaint, driver-wait, and
+  unaccepted-3D limits).
+- **Follow Window Size (`dynamic_resize`):** Enabled by default on new managed SheepStation Display Macs
   (existing prefs kept; set `dynamic_resize false` or `NS_DYNAMIC_RESIZE=0` for fixed resolution +
   scaling/letterboxing; fullscreen and chroma-key overlays stay fixed). After a running Mac window
   drag settles for `NS_DYNAMIC_RESIZE_SETTLE_MS` (350 ms), SheepStation previews current/selected
@@ -109,7 +111,7 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
   several seconds (classic gray desktop; safety wait requires 300 advancing guest Ticks + qualified
   End IRQ). Larger ATI modes may drop colour depth (retained until changed in Monitors). Standalone
   native window following remains automatic when enabled. **Available Resolutions** configures
-  Standard Display independently of Follow.
+  SheepStation Display and Standard Display independently of Follow.
 - **Input capture & edge release:** With the software cursor, one click inside a released guest
   window captures relative input (click is not forwarded); focus loss or `Ctrl-F5` (default hotkey)
   releases. Hardware-cursor and VNC input remain absolute. Pushing off any screen edge releases
@@ -871,7 +873,7 @@ One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` su
 | `mouseedgedwell` | int | 250 | Sticky edge dwell (ms) before pushing counts, preventing accidental release on fast arrival |
 | `mouseedgepush` | int | 80 | Required push strength in guest pixels (pressure drains continuously, requiring sustained speed rather than resting pressure) |
 | `adbpollhz` | int | 0 | **Advanced.** NewWorld ADB poll rate in Hz (`0` = device autopoll ~91 Hz, recommended; nonzero values clamp at device rate to slow polling, or `-1` to disable; lower values degrade input — see `DIAGNOSTICS.md`) |
-| `dynamic_resize` | bool | false | Ask Classic Mac OS to follow settled running Mac window resizes via nearest mode (enabled on new ATI Rage 128 Pro Macs; existing choices kept; R100 and standalone profiles stay fixed unless enabled) |
+| `dynamic_resize` | bool | false | Ask Classic Mac OS to follow settled running Mac window resizes via nearest mode (enabled on new SheepStation Display Macs; existing choices kept; R100 and standalone profiles stay fixed unless enabled) |
 | `video_mode_list` | string | `legacy` | Available resolutions: `legacy` caps the list below startup size; `full` advertises every host-fitting catalogue mode (new SheepStation VMs use `full`) |
 | `altivec` | bool | true | Advertise AltiVec (`'ppcf'` gestalt; JIT always compiles AltiVec→NEON, OldWorld lacks gestalt without it). Default on — see caveat below |
 | `autorepair` | bool | true | Auto-confirm completed unclean-shutdown "Disk First Aid" alert via ADB Return (never dismisses an in-progress repair; override with `NS_AUTO_CONFIRM_REPAIR=0`; see `DIAGNOSTICS.md` for logs and tick-thread polling) |
