@@ -65,9 +65,18 @@ bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size, powerpc_regi
     const uint32_t IR = 0x20u, PR = 0x4000u;
     bool ok = true, at_y = false;
     ppc_jit_block x = {}, y = {};
+    // Check the emitted pair as well as behavior. A silently ignored switch
+    // would otherwise pass every translation and invalidation test.
+    auto combined = [](const ppc_jit_block &block) {
+        const auto *words = (const uint32_t *)(const void *)block.code;
+        for (size_t i = 1; i < block.code_size / 4; ++i)
+            if (words[i-1] == 0xEB00003Fu && words[i] == 0xFA420060u) return true;
+        return false;
+    };
     /* positive + refusals, target compiled first (compile-time direct chain). */
     seed();
     ok = ok && require(compile_keyed(Y, KY, y) && compile_keyed(X, KX, x), "compile-direct");
+    if (ok) fprintf(stderr, "[JIT-XL-CROSS-SELFTEST] emitted-ccmp=%d\n", int(combined(x)));
     const uint64_t direct_before = s_xl_cross_direct;
     (void)direct_before;
     set_memo(PY | 1u, KY, g_guest_tlb_fetch_epoch);
@@ -110,6 +119,7 @@ bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size, powerpc_regi
     seed();
     memo[0] = 0;
     ok = ok && require(compile_keyed(Y, PY, y) && compile_keyed(X, PX, x), "compile-ir0");
+    ok = ok && require(!combined(x), "ir0-no-ccmp");
     ok = ok && require(run_x(x, 0, &at_y), "ir0-chained");
     ok = ok && require(!run_x(x, IR, &at_y) && at_y, "ir0-at-ir1-refused");
     if (ok) fprintf(stderr, "[JIT-XL-CROSS-SELFTEST] case=ir0 PASS\n");

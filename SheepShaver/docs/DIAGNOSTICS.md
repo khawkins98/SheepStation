@@ -6330,7 +6330,7 @@ and wait for the map output and DUMP-DONE before cleanup. Plain SIGTERM uses the
 default signal disposition and may leave no map; SIGKILL also produces no dump.
 Missing output is UNMEASURED, not an empty owner map.
 
-Both endpoint buffers are bounded by the physical `JIT_BC_POOL` (262144 slots),
+Both endpoint buffers are bounded by the physical `JIT_BC_POOL` (524288 slots),
 allocated only when armed. The flag does not enable detailed profiling, record
 compiles, keep code alive, change rollover, or enable canonical-JIT authority.
 Keep the older `NS_JIT_NATIVE_MAP` off: its lifetime capture has different cache

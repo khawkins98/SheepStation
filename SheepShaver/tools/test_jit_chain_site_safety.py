@@ -246,7 +246,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         compile_body = self.source[compile_start:]
         self.assertIn("bool emitted_exit = false;", compile_body)
         self.assertIn("bool compile_one_exits = false;", compile_body)
-        self.assertIn("compile_one(op, cur_pc, &compile_one_exits)", compile_body)
+        self.assertIn("compile_one(op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented)", compile_body)
         self.assertIn("if (!emitted_exit)", compile_body)
         self.assertNotIn("bool ends_with_ret", compile_body)
 

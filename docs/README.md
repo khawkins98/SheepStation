@@ -68,6 +68,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/NESTED-EMULOP-AUDIT.md`](dev/NESTED-EMULOP-AUDIT.md) | Nested guest calls under interrupt deferral ([#3752](https://github.com/khawkins98/NewSheep/issues/3752)), measured workloads and open coverage. |
 | [`dev/PRODUCER-SIDE-DEFECTS.md`](dev/PRODUCER-SIDE-DEFECTS.md) | The most expensive recurring bug class: the defect is in what *we* publish to a faithful guest and ROM, and the differential to run first. |
 | [`dev/DOCS-REVIEW-METHODOLOGY.md`](dev/DOCS-REVIEW-METHODOLOGY.md) | Repeatable method for bounded documentation tightening. |
+| [`dev/OPTIMIZATION-STATUS.md`](dev/OPTIMIZATION-STATUS.md) | Performance switches, evidence, default decisions and pre-tag review. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
 | [`dev/SHEEPRAZOR-OPENGL-SPIKE.md`](dev/SHEEPRAZOR-OPENGL-SPIKE.md) | OpenGL guest library bridge prototype and estimate for a per-VM option. |
 | [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | New-Mac default native display adapter (SheepStation Display): design, Waves 1-4 receipts, new-Mac default cutover, and deprecated manual adapter options. |
