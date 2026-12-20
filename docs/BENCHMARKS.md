@@ -702,6 +702,12 @@ QuickDraw on `be08f383` (PR #49 / #36 Wave 2), CPU + 8-bit QuickDraw updated on 
 | Full suite wall time / host CPU | **`34.37 s`** / **`30.90 s`** | `35.99 s` / `32.50 s` | **`~1.05× faster`** |
 | Cold boot to Finder (`640×480×32`) | **`13.93–14.16 s`** (mean `14.04 s`, `0a5ac363`) | `30.20–31.04 s` | **`~2.19× faster`** |
 
+The Speedometer CPU score of **234.5** comes from one full-suite run before
+[#150](https://github.com/khawkins98/SheepStation/pull/150). The three new
+[JIT experiments](dev/OPTIMIZATION-STATUS.md#opt-in-decisions) are off by default.
+Running Bubble Sort or Sieve alone measures one part of Benchmark Mix and cannot
+update the full-suite CPU score.
+
 Note on Benchmark Mix: `KWhetstones/sec` jumped **`+47.5%`** (`3,303 → 4,872`) and FPU Whetstones
 jumped **`+59.2%`** (`230.0 → 366.2`) from `27e047f8` to `be08f383`; Host RAS logged `1.07B` native
 hits (`97.5%` hit rate), cutting `ilookup_ram_hits` `-91.9%` and JIT TLB fills `-43.4%`.

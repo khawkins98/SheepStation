@@ -14,6 +14,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 - **Guest Tools** ([#144](https://github.com/khawkins98/SheepStation/pull/144)). Release packaging verifies the tool in each slot and the setup wizard’s launch destinations. Incremental builds pick up icon edits. [Unchanged rebuilds](https://github.com/khawkins98/SheepStation/pull/145) no longer prompt for the same version again.
 - **UnClassic** ([#146](https://github.com/khawkins98/SheepStation/pull/146)). Removal and repair preserve the old Linux runtime in a recovery folder. A fresh install does not automatically import those files.
 - **Snapshots and resume** ([#148](https://github.com/khawkins98/SheepStation/pull/148), [#149](https://github.com/khawkins98/SheepStation/pull/149)). The engine reconnects shared folders, keyboard input and the saved display. Repeated restores reuse the open classic disk driver when it has no media attached.
+- **PowerPC emulation** ([#150](https://github.com/khawkins98/SheepStation/pull/150)). The JIT now discards compiled code if a forward branch still lacks a destination. Three experimental speed optimizations are off by default.
 
 ## [v1.0.0-rc.2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2) (2026-12-18)
 

@@ -1,8 +1,8 @@
 # Optimization status for release review
 
 **1.0 recommendation, reviewed 2026-12-20.** Keep all five tracked switches off.
-Three are proposed in [PR #150](https://github.com/khawkins98/SheepStation/pull/150).
-Two already exist on main. Of the five, two are candidates, two are experimental and
+[PR #150](https://github.com/khawkins98/SheepStation/pull/150) added three JIT switches
+alongside two existing Metal switches. Of the five, two are candidates, two are experimental and
 one is parked. Ordered Metal chaining still has a switch, so it counts once.
 
 This register covers the AArch64 JIT and Rage128Ps Metal experiments reviewed for

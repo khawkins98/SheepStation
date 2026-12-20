@@ -27,6 +27,7 @@ They are absent from the RC2 download.
 - **Guest Tools.** The release build checks the contents of every program and verifies that each setup choice opens the intended tool. Rebuilding after an icon edit refreshes the artwork.
   [Rebuilding unchanged tools](https://github.com/khawkins98/SheepStation/pull/145) no longer prompts you to update from version 12 to version 12.
 - **Snapshots and resume.** The engine now [reconnects shared folders, keyboard input and the saved display](https://github.com/khawkins98/SheepStation/pull/148). When the classic disk driver is open with no media attached, [repeated restores reuse it](https://github.com/khawkins98/SheepStation/pull/149) so more disks can be attached later. The snapshot format is unchanged. Engine tests passed, including restores at matching and changed resolutions. Testing the packaged app on a second Mac is still pending.
+- **PowerPC emulation.** A handoff to the interpreter during a memory operation could leave a jump in a PowerPC loop without a destination. The JIT now rejects that incomplete code before it can run. The [three performance experiments](dev/OPTIMIZATION-STATUS.md#opt-in-decisions) in [#150](https://github.com/khawkins98/SheepStation/pull/150) remain off by default.
 
 **RC2 caution.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
 

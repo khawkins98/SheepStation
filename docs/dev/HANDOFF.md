@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: fa0d937e377b74697b47b698d488defc9342e05a -->
+<!-- RIGHT-NOW-VERIFIED-AT: cad959d06361f107ec63345acbc089cfb4138c68 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026.
-> This handoff covers main through `fa0d937e` (#149). Older commit IDs missing from
+> This handoff covers main through `cad959d0` (#150). Older commit IDs missing from
 > this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline fa0d937e377b74697b47b698d488defc9342e05a..origin/main
+> git fetch && git log --oneline cad959d06361f107ec63345acbc089cfb4138c68..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -71,7 +71,9 @@
   MacJapanese filename handling (`#142`), Exchange Disk import verification (`#143`),
   Guest Tools packaging and update checks (`#144`, `#145`), UnClassic recovery (`#146`)
   and snapshot fixes for shared folders, input, ATI scanout and disk driver reuse
-  (`#148`, `#149`). Packaged resume on a second Mac remains unmeasured. Use the
+  (`#148`, `#149`). The JIT now rejects unresolved forward branches (`#150`).
+  Keep the [three performance experiments](OPTIMIZATION-STATUS.md#opt-in-decisions) off
+  for release measurements. Packaged resume on a second Mac remains unmeasured. Use the
   [clean Mac checklist](RELEASE-CLEAN-MAC-TEST.md) for a browser download and an
   RC2 upgrade. Record any startup storage warning separately from early SIGTRAP exits.
 - **Near-term post-1.0 areas:** `#11` physical webcam / iMovie 2 live check, `#2524` guest
