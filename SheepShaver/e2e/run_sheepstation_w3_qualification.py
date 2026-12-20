@@ -99,6 +99,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from sheeplib import preformat  # noqa: E402
+from sheeplib.dumps import dumps_root  # noqa: E402
 from sse2e.harness_boot import mark_test_boot  # noqa: E402
 from sse2e import (  # noqa: E402
     failure_bundle,
@@ -137,7 +138,7 @@ import run_sheepstation_hosted_opengl as gl_matrix  # noqa: E402
 import run_siliconsheep_install as installer  # noqa: E402
 
 PROFILE = "newworld-native-product-v0228"
-DEFAULT_ARTIFACTS = Path("/Users/Shared/macemu/dumps/w3-qualification-20261220")
+DEFAULT_ARTIFACTS = dumps_root() / "w3-qualification-20261220"
 
 CANONICAL_FIXTURE = Path(
     "/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk"

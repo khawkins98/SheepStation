@@ -54,7 +54,6 @@ TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
 BUILD_IDENTITY = TOOLS / "build-identity"
 SS_FASTPATH = TOOLS / "ss-fastpath.py"
-DUMPS_ROOT = Path("/Users/Shared/macemu/dumps")
 DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
 DEFAULT_NQD_PROBE = SHEEPSHAVER / "build" / "guest-testbench" / "NqdDispatchProbe.bin"
 DEFAULT_NODE_PROBE = SHEEPSHAVER / "build" / "guest-testbench" / "DisplayNodeProbe.bin"
@@ -62,6 +61,10 @@ PROFILE = "newworld-native-product-v0228"
 
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
+
+from sheeplib.dumps import dumps_root  # noqa: E402
+
+DUMPS_ROOT = dumps_root()
 
 import test_testbench_io as tb_io  # noqa: E402
 from run_ati_video import wait_for_desktop  # noqa: E402

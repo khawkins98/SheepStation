@@ -59,13 +59,16 @@ BUILD_IDENTITY = TOOLS / "build-identity"
 SS_FASTPATH = TOOLS / "ss-fastpath.py"
 DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
 DEFAULT_PROBE = SHEEPSHAVER / "build" / "mode-qual-probe" / "ModeQualProbe.bin"
-DEFAULT_ARTIFACTS = Path("/Users/Shared/macemu/dumps/w2-mode-qual-20261220")
 PROFILE = "newworld-native-product-v0228"
 
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+
+from sheeplib.dumps import dumps_root  # noqa: E402
+
+DEFAULT_ARTIFACTS = dumps_root() / "w2-mode-qual-20261220"
 
 from run_ati_video import wait_for_desktop  # noqa: E402
 from sse2e import (  # noqa: E402

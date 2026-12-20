@@ -52,6 +52,9 @@ struct M68kRegisters;
 // Exercise the stock ThunksInit path and fail if it initializes the optional renderer.
 static bool OpenGLSpikeEnabled() { return false; }
 static void OpenGLSpikeInitialize() { std::abort(); }
+static bool MachineProfileIsNewWorld() { return false; }
+static bool MachineNativeDisplayEnabled() { return false; }
+static void NQDInitResidentBridge() {}
 static bool paired=false;
 static bool NsVMHybridShortDeferRequested() { return paired; }
 static unsigned char memory[65536];

@@ -58,6 +58,8 @@ TOOLS_DIR = SHEEPSHAVER_DIR / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from sheeplib.dumps import dumps_root  # noqa: E402
+
 import ns_hfs_disk_receipt as plus  # noqa: E402
 from sheeplib import hfsplus_rom  # noqa: E402
 
@@ -2121,7 +2123,7 @@ def main() -> int:
     parser.add_argument(
         "--artifacts-dir",
         type=Path,
-        default=Path("/Users/Shared/macemu/dumps/w2-hosted-opengl-20261220"),
+        default=dumps_root() / "w2-hosted-opengl-20261220",
     )
     parser.add_argument(
         "--phase",
