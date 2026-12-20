@@ -28,6 +28,8 @@
 // Native function declarations
 #include "main.h"
 #include "video.h"
+#include "gfxaccel.h"
+#include "machine_profile.h"
 #include "name_registry.h"
 #include "serial.h"
 #include "ether.h"
@@ -332,6 +334,8 @@ bool ThunksInit(void)
 	native_op[NATIVE_GET_NAMED_RESOURCE].func = get_named_resource_func;
 	native_op[NATIVE_GET_1_NAMED_RESOURCE].func = get_1_named_resource_func;
 #endif
+	if (MachineProfileIsNewWorld() && MachineNativeDisplayEnabled())
+		NQDInitResidentBridge();
 #else
 #if defined(__linux__) || defined(__NetBSD__) || (defined(__APPLE__) && defined(__MACH__))
 #define DEFINE_NATIVE_OP(ID, FUNC) do {				\

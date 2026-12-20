@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import statistics
 import subprocess
 import sys
@@ -45,6 +46,44 @@ def _verify_live_exact_lease(run_dir: Path, start_floor: int) -> dict:
         raise RuntimeError(f"FATAL-HARNESS: stale lease start={start_ts} < floor={start_floor}")
     os.kill(emu_pid, 0)
     return {"emu_pid": emu_pid, "start_token": start_token, "rundir": str(run_dir)}
+
+
+def _terminate_bound_lease_if_unclean(
+    guest: object,
+    exact_lease: dict | None,
+    outcome: dict | None,
+    start_floor: int,
+) -> None:
+    """Terminate only our own bound-lease wrapper/emulator pair on timeout or exception."""
+    if outcome is not None and outcome.get("powerdown"):
+        return
+    lease_obj = getattr(guest, "lease_identity", None)
+    run_dir_text = (
+        exact_lease.get("rundir")
+        if exact_lease and exact_lease.get("rundir")
+        else getattr(lease_obj, "rundir_text", None)
+        or (str(lease_obj.run_dir) if getattr(lease_obj, "run_dir", None) else None)
+    )
+    if not run_dir_text:
+        return
+    lease_file = Path(run_dir_text).parents[1] / "lease"
+    if not lease_file.is_file():
+        return
+    lkv = newworld.key_value_file(lease_file)
+    if lkv.get("rundir") != run_dir_text:
+        return
+    start_raw = lkv.get("start", "")
+    if not start_raw.isdigit() or int(start_raw) < start_floor:
+        return
+    for key in ("emu_pid", "wrapper_pid"):
+        raw_pid = lkv.get(key, "")
+        if raw_pid.isdigit() and int(raw_pid) > 1:
+            try:
+                os.kill(int(raw_pid), signal.SIGTERM)
+            except OSError:
+                pass
+    time.sleep(0.8)
+    subprocess.run([str(TOOLS_DIR / "ss-reap.sh")], capture_output=True)
 
 
 def _binary_build_id(binary_path: Path, launch_path: Path) -> str:
@@ -374,13 +413,13 @@ def run(args, artifacts: Path, report: dict) -> int:
         admission_mode="exclusive" if args.benchmark else "shared", native=native,
         timeout=int(420 + args.runs * args.demo_timeout), measured=args.benchmark,
     ) as guest:
-        report["lease"] = guest.lease_identity.to_dict()
-        report["exact_lease_identity"] = _verify_live_exact_lease(
-            Path(guest.lease_identity.rundir_text), start_floor
-        )
-        binary_path = Path(guest.lease_identity.binary)
-        report["binary_sha256"] = file_sha256(binary_path)
         try:
+            report["lease"] = guest.lease_identity.to_dict()
+            report["exact_lease_identity"] = _verify_live_exact_lease(
+                Path(guest.lease_identity.rundir_text), start_floor
+            )
+            binary_path = Path(guest.lease_identity.binary)
+            report["binary_sha256"] = file_sha256(binary_path)
             if not wait_for_desktop_or_aaud(guest.guard, 240):
                 raise ocr.OcrUnmeasured("Finder desktop readiness was not observed")
             vnc = guest.attach_vnc()
@@ -414,6 +453,9 @@ def run(args, artifacts: Path, report: dict) -> int:
             report["shutdown"] = guest.shutdown(timeout=60)
         finally:
             guest.runner.copy_artifacts(artifacts)
+            _terminate_bound_lease_if_unclean(
+                guest, report.get("exact_lease_identity"), report.get("shutdown"), start_floor
+            )
     log = (artifacts / "boot.log").read_text()
     dserr = failure_bundle.analyze_dserr(log)
     report["dserr"] = dserr.to_dict()

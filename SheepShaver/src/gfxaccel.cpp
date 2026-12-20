@@ -947,6 +947,7 @@ struct ParsedFillOperation {
 	NqdActiveFramebuffer fb;
 	NQDRowPlan dst_plan;
 	NqdSurfaceClass dst_cls;
+	int32_t dst_row_bytes;
 	uint32_t color_be;
 	uint64_t pixels;
 };
@@ -998,16 +999,11 @@ static void nqd_guest_ram_window(uint32_t *out_base, uint32_t *out_size)
 	}
 }
 
-static NqdRejectReason validate_fill_operation(uint32_t p, uint32_t msr,
-                                               bool check_ram_xlate,
-                                               ParsedFillOperation *out)
+static NqdRejectReason parse_fill_operation(uint32_t p, uint32_t msr,
+                                            ParsedFillOperation *out)
 {
-	if (!nqd_driver_ready_for_2d())
-		return NQD_REJECT_INACTIVE;
 	if (p == 0 || (p & 1u) != 0)
 		return NQD_REJECT_INVALID_REQ;
-	if (!nqd_validate_active_framebuffer(&out->fb))
-		return NQD_REJECT_MODE;
 
 	uint8_t pb[kAcclParamsReadBytes];
 	if (!nqd_read_guest_ram(msr, p, pb, sizeof(pb)))
@@ -1051,30 +1047,38 @@ static NqdRejectReason validate_fill_operation(uint32_t p, uint32_t msr,
 	const int32_t dst_x = dst_left - bnd_left;
 	const int32_t dst_y = dst_top - bnd_top;
 
-	NQDFillRectInput fin = {};
-	fin.dst_base = dst_base;
-	fin.dst_row_bytes = dst_row_bytes;
-	fin.dst_x = dst_x;
-	fin.dst_y = dst_y;
-	fin.dst_depth = 32;
-	fin.width = width;
-	fin.height = height;
-	nqd_guest_ram_window(&fin.ram_base, &fin.ram_size);
-	fin.framebuffer_base = out->fb.scanout_base;
-	fin.framebuffer_size = out->fb.scanout_size;
-	if (!NQDPlanFillRect(fin, &out->dst_plan))
+	if (!NQDMakeRowPlan(dst_base, dst_x, dst_y, width, height, 4,
+	                    dst_row_bytes, &out->dst_plan))
+		return NQD_REJECT_GEOMETRY;
+
+	out->dst_row_bytes = dst_row_bytes;
+	out->color_be = pen_mode == 8u
+		? read_be32(pb + acclForePen) : read_be32(pb + acclBackPen);
+	return NQD_REJECT_NONE;
+}
+
+static NqdRejectReason check_fill_host_eligibility(uint32_t msr,
+                                                   bool check_ram_xlate,
+                                                   ParsedFillOperation *op)
+{
+	if (!nqd_driver_ready_for_2d())
+		return NQD_REJECT_INACTIVE;
+	if (!nqd_validate_active_framebuffer(&op->fb))
+		return NQD_REJECT_MODE;
+
+	uint32_t ram_base = 0, ram_size = 0;
+	nqd_guest_ram_window(&ram_base, &ram_size);
+	if (!NQDPlanWithinGuestStorage(op->dst_plan, ram_base, ram_size,
+	                               op->fb.scanout_base, op->fb.scanout_size))
 		return NQD_REJECT_GEOMETRY;
 
 	bool invalid_req = false;
-	out->dst_cls = nqd_classify_surface(out->dst_plan, dst_row_bytes, out->fb, &invalid_req);
-	if (out->dst_cls == NQD_SURFACE_INVALID)
+	op->dst_cls = nqd_classify_surface(op->dst_plan, op->dst_row_bytes, op->fb, &invalid_req);
+	if (op->dst_cls == NQD_SURFACE_INVALID)
 		return invalid_req ? NQD_REJECT_INVALID_REQ : NQD_REJECT_GEOMETRY;
 
-	out->color_be = pen_mode == 8u
-		? read_be32(pb + acclForePen) : read_be32(pb + acclBackPen);
-
-	if (check_ram_xlate && out->dst_cls == NQD_SURFACE_RAM &&
-	    !nqd_prevalidate_ram_plan(msr, out->dst_plan, true))
+	if (check_ram_xlate && op->dst_cls == NQD_SURFACE_RAM &&
+	    !nqd_prevalidate_ram_plan(msr, op->dst_plan, true))
 		return NQD_REJECT_XLATE;
 
 	return NQD_REJECT_NONE;
@@ -1086,19 +1090,16 @@ struct ParsedBitBltOperation {
 	NQDRowPlan dst_plan;
 	NqdSurfaceClass src_cls;
 	NqdSurfaceClass dst_cls;
+	int32_t src_row_bytes;
+	int32_t dst_row_bytes;
 	uint64_t pixels;
 };
 
-static NqdRejectReason validate_bitblt_operation(uint32_t p, uint32_t msr,
-                                                 bool check_ram_xlate,
-                                                 ParsedBitBltOperation *out)
+static NqdRejectReason parse_bitblt_operation(uint32_t p, uint32_t msr,
+                                              ParsedBitBltOperation *out)
 {
-	if (!nqd_driver_ready_for_2d())
-		return NQD_REJECT_INACTIVE;
 	if (p == 0 || (p & 1u) != 0)
 		return NQD_REJECT_INVALID_REQ;
-	if (!nqd_validate_active_framebuffer(&out->fb))
-		return NQD_REJECT_MODE;
 
 	uint8_t pb[kAcclParamsReadBytes];
 	if (!nqd_read_guest_ram(msr, p, pb, sizeof(pb)))
@@ -1158,40 +1159,51 @@ static NqdRejectReason validate_bitblt_operation(uint32_t p, uint32_t msr,
 	const int32_t dst_bnd_top = read_be16s(pb + acclDestBoundsRect + 0u);
 	const int32_t dst_bnd_left = read_be16s(pb + acclDestBoundsRect + 2u);
 
-	NQDBitBltHookInput bin = {};
-	bin.simple_shape = true;
-	bin.transfer_mode = 0;
-	bin.route_count = route_count;
-	bin.src_base = read_be32(pb + acclSrcBaseAddr);
-	bin.src_row_bytes = (int32_t)read_be32(pb + acclSrcRowBytes);
-	bin.src_x = src_left - src_bnd_left;
-	bin.src_y = src_top - src_bnd_top;
-	bin.src_depth = 32;
-	bin.dst_base = read_be32(pb + acclDestBaseAddr);
-	bin.dst_row_bytes = (int32_t)read_be32(pb + acclDestRowBytes);
-	bin.dst_x = dst_left - dst_bnd_left;
-	bin.dst_y = dst_top - dst_bnd_top;
-	bin.dst_depth = 32;
-	bin.width = dst_w;
-	bin.height = dst_h;
-	nqd_guest_ram_window(&bin.ram_base, &bin.ram_size);
-	bin.framebuffer_base = out->fb.scanout_base;
-	bin.framebuffer_size = out->fb.scanout_size;
-	if (!NQDPlanBitBltHook(bin, &out->src_plan, &out->dst_plan))
+	const uint32_t src_base = read_be32(pb + acclSrcBaseAddr);
+	const int32_t src_row_bytes = (int32_t)read_be32(pb + acclSrcRowBytes);
+	const uint32_t dst_base = read_be32(pb + acclDestBaseAddr);
+	const int32_t dst_row_bytes = (int32_t)read_be32(pb + acclDestRowBytes);
+
+	if (!NQDMakeBitBltPlans(src_base, src_left - src_bnd_left, src_top - src_bnd_top,
+	                        src_row_bytes, dst_base, dst_left - dst_bnd_left,
+	                        dst_top - dst_bnd_top, dst_row_bytes,
+	                        dst_w, dst_h, 4, &out->src_plan, &out->dst_plan) ||
+	    !NQDPlanOverlapTraversalSafe(out->src_plan, out->dst_plan))
+		return NQD_REJECT_GEOMETRY;
+
+	out->src_row_bytes = src_row_bytes;
+	out->dst_row_bytes = dst_row_bytes;
+	return NQD_REJECT_NONE;
+}
+
+static NqdRejectReason check_bitblt_host_eligibility(uint32_t msr,
+                                                     bool check_ram_xlate,
+                                                     ParsedBitBltOperation *op)
+{
+	if (!nqd_driver_ready_for_2d())
+		return NQD_REJECT_INACTIVE;
+	if (!nqd_validate_active_framebuffer(&op->fb))
+		return NQD_REJECT_MODE;
+
+	uint32_t ram_base = 0, ram_size = 0;
+	nqd_guest_ram_window(&ram_base, &ram_size);
+	if (!NQDBitBltPlansWithinGuestStorage(op->src_plan, op->dst_plan,
+	                                      ram_base, ram_size,
+	                                      op->fb.scanout_base, op->fb.scanout_size))
 		return NQD_REJECT_GEOMETRY;
 
 	bool src_invalid = false, dst_invalid = false;
-	out->src_cls = nqd_classify_surface(out->src_plan, bin.src_row_bytes, out->fb, &src_invalid);
-	out->dst_cls = nqd_classify_surface(out->dst_plan, bin.dst_row_bytes, out->fb, &dst_invalid);
-	if (out->src_cls == NQD_SURFACE_INVALID || out->dst_cls == NQD_SURFACE_INVALID)
+	op->src_cls = nqd_classify_surface(op->src_plan, op->src_row_bytes, op->fb, &src_invalid);
+	op->dst_cls = nqd_classify_surface(op->dst_plan, op->dst_row_bytes, op->fb, &dst_invalid);
+	if (op->src_cls == NQD_SURFACE_INVALID || op->dst_cls == NQD_SURFACE_INVALID)
 		return (src_invalid || dst_invalid) ? NQD_REJECT_INVALID_REQ : NQD_REJECT_GEOMETRY;
 
 	if (check_ram_xlate) {
-		if (out->src_cls == NQD_SURFACE_RAM &&
-		    !nqd_prevalidate_ram_plan(msr, out->src_plan, false))
+		if (op->src_cls == NQD_SURFACE_RAM &&
+		    !nqd_prevalidate_ram_plan(msr, op->src_plan, false))
 			return NQD_REJECT_XLATE;
-		if (out->dst_cls == NQD_SURFACE_RAM &&
-		    !nqd_prevalidate_ram_plan(msr, out->dst_plan, true))
+		if (op->dst_cls == NQD_SURFACE_RAM &&
+		    !nqd_prevalidate_ram_plan(msr, op->dst_plan, true))
 			return NQD_REJECT_XLATE;
 	}
 	return NQD_REJECT_NONE;
@@ -1204,12 +1216,78 @@ static NqdRejectReason validate_bitblt_operation(uint32_t p, uint32_t msr,
  *  Driver lifecycle & NB2 resident-trampoline wiring
  */
 
+bool NQDInitResidentBridge(void)
+{
+	ensure_exit_dump_registered();
+	return ensure_resident_bridge_built();
+}
+
 void NQDResetForRestart(void)
 {
 	ensure_exit_dump_registered();
 	disarm_resident_bridge("same_pid_restart", 0u);
 	s_armed_generation = 0;
 	++s_stats.restart_resets;
+}
+
+void NQDOnSnapshotRestore(uint32 import_table)
+{
+	ensure_exit_dump_registered();
+	nqd_invalidate_cached_accel_state();
+	s_armed_mode_gen = VideoDisplayModeGeneration();
+	s_driver_armed = false;
+	s_armed_import_table = 0;
+	s_armed_generation = 0;
+
+	if (s_bridge.initialized && s_bridge.state_addr != 0) {
+		WriteMacInt32(s_bridge.state_addr + 0u, 0u); // active = 0
+		WriteMacInt32(s_bridge.state_addr + 4u, 0u); // pef_data_ptr = 0
+	}
+
+	const bool want_probe = MachineSheepStationDisplayAccelProbeEnabled();
+	const bool want_accel = MachineSheepStationDisplayAccelEnabled();
+	if (!MachineProfileIsNewWorld() || !MachineNativeDisplayEnabled() ||
+	    !MachineSheepStationDisplayEnabled() || (!want_probe && !want_accel) ||
+	    import_table == 0 || !ensure_resident_bridge_built()) {
+		return;
+	}
+
+	const uint32_t probe_active = ReadMacInt32(
+		ndrv_data_addr(import_table, NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET));
+	const uint32_t restored_bridge_ptr = ReadMacInt32(
+		ndrv_data_addr(import_table, NS_VIDEO_NDRV_NQD_RESIDENT_BRIDGE_PTR_OFFSET));
+	if (probe_active != 1u || restored_bridge_ptr != s_bridge.state_addr)
+		return;
+
+	const uint32_t sync_ptr_addr =
+		ndrv_data_addr(import_table, NS_VIDEO_NDRV_NQD_REG_SYNC_TVECTOR_PTR_OFFSET);
+	const uint32_t draw_ptrs_addr =
+		ndrv_data_addr(import_table, NS_VIDEO_NDRV_NQD_REG_DRAW_TVECTOR_PTRS_OFFSET);
+	const uint32_t armed_addr =
+		ndrv_data_addr(import_table, NS_VIDEO_NDRV_NQD_PROBE_ARMED_OFFSET);
+
+	WriteMacInt32(sync_ptr_addr, s_bridge.sync_tvector);
+	for (unsigned op = 0; op < NS_VIDEO_NDRV_NQD_DRAW_OP_COUNT; ++op) {
+		uint32_t tvec = 0;
+		if (want_probe) {
+			tvec = s_bridge.probe_draw_tvectors[op];
+		} else if (want_accel) {
+			if (op == ACCL_BITBLT)
+				tvec = s_bridge.accel_bitblt_hook_tvector;
+			else if (op == ACCL_FILLRECT)
+				tvec = s_bridge.accel_fillrect_hook_tvector;
+		}
+		WriteMacInt32(draw_ptrs_addr + op * 4u, tvec);
+	}
+	if (ReadMacInt32(armed_addr) == 0u)
+		WriteMacInt32(armed_addr, 1u);
+
+	WriteMacInt32(s_bridge.state_addr + 4u, import_table); // pef_data_ptr
+	WriteMacInt32(s_bridge.state_addr + 0u, 1u);           // active = 1
+	s_driver_armed = true;
+	s_armed_import_table = import_table;
+	s_armed_generation = current_boot_generation();
+	++s_stats.arm_events;
 }
 
 void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
@@ -1331,8 +1409,14 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 	++s_stats.attempts_fillrect;
 	snapshot_resident_counters();
 
+	if (!nqd_driver_ready_for_2d()) {
+		record_reject(NQD_REJECT_INACTIVE);
+		return false;
+	}
 	ParsedFillOperation op = {};
-	const NqdRejectReason why = validate_fill_operation(p, msr, true, &op);
+	NqdRejectReason why = parse_fill_operation(p, msr, &op);
+	if (why == NQD_REJECT_NONE)
+		why = check_fill_host_eligibility(msr, true, &op);
 	if (why != NQD_REJECT_NONE) {
 		record_reject(why);
 		return false;
@@ -1358,24 +1442,17 @@ bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 	s_pending_fill_mode_gen = 0;
 
 	ParsedFillOperation op = {};
-	const NqdRejectReason geo_why = validate_fill_operation(p, msr, false, &op);
-	if (geo_why != NQD_REJECT_NONE) {
-		record_reject(geo_why);
-		++s_stats.draw_fallbacks;
-		return false;
-	}
-	if (expected_mode_gen == 0 ||
-	    op.fb.mode_generation != expected_mode_gen ||
-	    VideoDisplayModeGeneration() != expected_mode_gen) {
-		record_reject(NQD_REJECT_MODE);
+	const NqdRejectReason parse_why = parse_fill_operation(p, msr, &op);
+	if (parse_why != NQD_REJECT_NONE) {
+		record_reject(parse_why);
 		++s_stats.draw_fallbacks;
 		return false;
 	}
 
-	auto trigger_guest_fallback = [&](NqdRejectReason why) -> bool {
+	auto trigger_guest_fallback = [&](NqdRejectReason why, bool fb_valid) -> bool {
 		record_reject(why);
 		++s_stats.draw_fallbacks;
-		if (op.dst_cls == NQD_SURFACE_BAR0_FB)
+		if (fb_valid && op.dst_cls == NQD_SURFACE_BAR0_FB)
 			mark_screen_dirty(op.fb, op.dst_plan);
 		if (fb_out != nullptr) {
 			fb_out->r4 = op.dst_plan.first_addr;
@@ -1388,12 +1465,20 @@ bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		return true;
 	};
 
+	const NqdRejectReason host_why = check_fill_host_eligibility(msr, false, &op);
+	if (host_why != NQD_REJECT_NONE)
+		return trigger_guest_fallback(host_why, false);
+	if (expected_mode_gen == 0 ||
+	    op.fb.mode_generation != expected_mode_gen ||
+	    VideoDisplayModeGeneration() != expected_mode_gen)
+		return trigger_guest_fallback(NQD_REJECT_MODE, false);
 	if (nqd_force_fallback_mode() == NQD_FORCE_FALLBACK_DRAW)
-		return trigger_guest_fallback(NQD_REJECT_FORCED);
-
+		return trigger_guest_fallback(NQD_REJECT_FORCED, true);
 	if (op.dst_cls == NQD_SURFACE_RAM &&
 	    !nqd_prevalidate_ram_plan(msr, op.dst_plan, true))
-		return trigger_guest_fallback(NQD_REJECT_XLATE);
+		return trigger_guest_fallback(NQD_REJECT_XLATE, true);
+	if (VideoDisplayModeGeneration() != expected_mode_gen)
+		return trigger_guest_fallback(NQD_REJECT_MODE, false);
 
 	if (op.dst_cls == NQD_SURFACE_BAR0_FB) {
 		const uint32_t color_host = htonl(op.color_be);
@@ -1427,8 +1512,14 @@ bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 	++s_stats.attempts_bitblt;
 	snapshot_resident_counters();
 
+	if (!nqd_driver_ready_for_2d()) {
+		record_reject(NQD_REJECT_INACTIVE);
+		return false;
+	}
 	ParsedBitBltOperation op = {};
-	const NqdRejectReason why = validate_bitblt_operation(p, msr, true, &op);
+	NqdRejectReason why = parse_bitblt_operation(p, msr, &op);
+	if (why == NQD_REJECT_NONE)
+		why = check_bitblt_host_eligibility(msr, true, &op);
 	if (why != NQD_REJECT_NONE) {
 		record_reject(why);
 		return false;
@@ -1454,24 +1545,17 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 	s_pending_bitblt_mode_gen = 0;
 
 	ParsedBitBltOperation op = {};
-	const NqdRejectReason geo_why = validate_bitblt_operation(p, msr, false, &op);
-	if (geo_why != NQD_REJECT_NONE) {
-		record_reject(geo_why);
-		++s_stats.draw_fallbacks;
-		return false;
-	}
-	if (expected_mode_gen == 0 ||
-	    op.fb.mode_generation != expected_mode_gen ||
-	    VideoDisplayModeGeneration() != expected_mode_gen) {
-		record_reject(NQD_REJECT_MODE);
+	const NqdRejectReason parse_why = parse_bitblt_operation(p, msr, &op);
+	if (parse_why != NQD_REJECT_NONE) {
+		record_reject(parse_why);
 		++s_stats.draw_fallbacks;
 		return false;
 	}
 
-	auto trigger_guest_fallback = [&](NqdRejectReason why) -> bool {
+	auto trigger_guest_fallback = [&](NqdRejectReason why, bool fb_valid) -> bool {
 		record_reject(why);
 		++s_stats.draw_fallbacks;
-		if (op.dst_cls == NQD_SURFACE_BAR0_FB)
+		if (fb_valid && op.dst_cls == NQD_SURFACE_BAR0_FB)
 			mark_screen_dirty(op.fb, op.dst_plan);
 		if (fb_out != nullptr) {
 			fb_out->r4 = op.src_plan.first_addr;
@@ -1484,14 +1568,22 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 		return true;
 	};
 
+	const NqdRejectReason host_why = check_bitblt_host_eligibility(msr, false, &op);
+	if (host_why != NQD_REJECT_NONE)
+		return trigger_guest_fallback(host_why, false);
+	if (expected_mode_gen == 0 ||
+	    op.fb.mode_generation != expected_mode_gen ||
+	    VideoDisplayModeGeneration() != expected_mode_gen)
+		return trigger_guest_fallback(NQD_REJECT_MODE, false);
 	if (nqd_force_fallback_mode() == NQD_FORCE_FALLBACK_DRAW)
-		return trigger_guest_fallback(NQD_REJECT_FORCED);
-
+		return trigger_guest_fallback(NQD_REJECT_FORCED, true);
 	if ((op.src_cls == NQD_SURFACE_RAM &&
 	     !nqd_prevalidate_ram_plan(msr, op.src_plan, false)) ||
 	    (op.dst_cls == NQD_SURFACE_RAM &&
 	     !nqd_prevalidate_ram_plan(msr, op.dst_plan, true)))
-		return trigger_guest_fallback(NQD_REJECT_XLATE);
+		return trigger_guest_fallback(NQD_REJECT_XLATE, true);
+	if (VideoDisplayModeGeneration() != expected_mode_gen)
+		return trigger_guest_fallback(NQD_REJECT_MODE, false);
 
 	copy_32bpp_mixed_plans(msr, op.src_plan, op.src_cls, op.dst_plan, op.dst_cls);
 	if (op.dst_cls == NQD_SURFACE_BAR0_FB)

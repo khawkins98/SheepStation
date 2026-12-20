@@ -55,22 +55,22 @@ Memory, `NATIVE_NVRAM=off`, `NS_RTC_EPOCH=3879871200`, `NS_OPENGL_SPIKE=0`,
 
 ### 8x4 geometry planner fix (`SheepShaver/src/include/nqd_geometry.h`)
 
-- `nqd_plan_rect_span()` previously validated `first_offset >= 0` and
-  `last_offset + width_bytes <= span.size`, which allowed a single-row out-of-pitch
-  request (`x=7, width=2` on an `8x4` surface with `pitch=32`, `size=128`) on row `0`
-  to spill `4` bytes into row `1` while rejecting the same `x=7, width=2` request on
-  row `3`.
-- `nqd_plan_rect_span()` now requires `row_offset >= 0` (`(y + bounds_top) >= 0` and
-  `(x + bounds_left) >= 0`), `row_bytes <= row_limit` (`row_x_bytes + width_bytes <= abs_pitch`),
-  and total surface-span containment (`last_end <= span.size`). Valid negative relative
-  coordinates inside a positive `bounds_left`/`bounds_top` origin (such as
-  `bounds_left=-10, x=-10 -> rel_x=0`) remain admitted (`162/162` unit assertions in
+- `NQDMakeRowPlan()` previously validated `low >= 0` and
+  `high + width_bytes <= (int64_t)UINT32_MAX + 1` without per-row pitch checks, which
+  allowed a single-row out-of-pitch request (`x=7, width=2` on an `8x4` surface with
+  `pitch=32`, `size=128`) on row `0` to spill `4` bytes into row `1` while rejecting
+  the same `x=7, width=2` request on row `3`.
+- `NQDMakeRowPlan()` now requires per-row pitch containment (`row_offset >= -stride` and
+  `row_end <= stride`, with `width_bytes <= stride`) alongside total guest address-space
+  and storage-range containment (`NQDPlanWithinGuestStorage()`). Valid signed negative
+  relative coordinates within one shifted row (`[-stride, 0)`) remain admitted for
+  backward scroll and sub-PixMap origins (`162/162` unit assertions in
   `test_nqd_geometry.cpp`).
 
 ### Adapter isolation, Open Firmware capabilities, and NB2 resident bridge
 
 - **Policy latch (`machine_profile.*`):** `NS_SHEEPSTATION_DISPLAY_ACCEL` accepts
-  `off`/`0`, `probe`/`1`, and `on`/`2d`/`2`. When `NS_SHEEPSTATION_DISPLAY` is unset or
+  `off`/`0`, `probe`, and `on`/`1`. When `NS_SHEEPSTATION_DISPLAY` is unset or
   `0`, any `probe` or `on` request is vetoed to `off` with an explicit warning, leaving
   `Standard Display` completely unaccelerated (`0` `[SHEEPSTATION-QD2D]` arming events,
   verified in `vmon-03-sheepstation-veto`).
@@ -86,28 +86,32 @@ Memory, `NATIVE_NVRAM=off`, `NS_RTC_EPOCH=3879871200`, `NS_OPENGL_SPIKE=0`,
     **uninitialized output slot** on QuickDraw's guest stack (reading it at hook entry
     observed `0` on `424/704` valid fills).
   - Instead of pointing `NQDMisc(6)` TVectors into the unloadable NDRV PEF fragment, the
-    host allocates a 256-byte resident `SheepMem` block (`nqd_ensure_resident_bridge()`)
-    containing `active` and `generation` words, TVectors (`hook[0]`, `hook[2]`, `draw`,
-    `sync`, `wait`), EmulOp stubs, and byte-safe pure-guest PowerPC (`MSR[DR]=1`) 32-bit
-    solid-fill and bidirectional overlap-safe `BitBlt` fallback loops.
-  - On `kCloseCommand`, `kFinalizeCommand`, and `kSupersededCommand`, the NDRV clears its
-    local state and notifies `VIDEO_DOIO_NQD_HOOK_EVENT` (`disarm`), which zeroes
-    `resident.active` and increments `generation`; any stale QuickDraw call into the
+    host allocates a resident `SheepMem` block (`ensure_resident_bridge_built()`,
+    deterministic at `ThunksInit()` via `NQDInitResidentBridge()`) containing `active`,
+    `pef_data_ptr`, `inactive_calls`, and `sync_calls` words, TVectors (`probe_draw_tvectors[0..7]`,
+    `sync_tvector`, `accel_bitblt_hook_tvector`, `accel_fillrect_hook_tvector`,
+    `accel_bitblt_draw_tvector`, `accel_fillrect_draw_tvector`), `NativeOpcode` stubs, and
+    byte-safe pure-guest PowerPC (`MSR[DR]=1`) 32-bit solid-fill and bidirectional
+    overlap-safe `BitBlt` fallback loops.
+  - On `kCloseCommand`, `kFinalizeCommand`, `kSupersededCommand`, `kInitializeCommand`, and
+    `kReplaceCommand`, the NDRV clears its local state (`active=0`, `pef_data_ptr=0`) and
+    `NQDOnNativeDriverIO()` disarms the resident bridge; any stale QuickDraw call into the
     resident TVectors fast-returns `r3=0` in pure guest instructions without touching the
-    NDRV PEF. Across same-PID `Special -> Restart`, `NQDResetOnRestart()` disarms Gen 1
+    NDRV PEF. Across same-PID `Special -> Restart`, `NQDResetForRestart()` disarms Gen 1
     and re-arms Gen 2 cleanly (`vmon-08-restart-nb2`: `generation=2, arms=2, disarms=1, restarts=1`).
-  - **Two-stage no-dropped-draw contract:** Stage 1 (`NQDPrepareHook`) validates active
-    BAR0 (`screen_base == fb_scanout_base`, `cur_mode` 32-bit bounds/stride/span), pixel
-    format (`32-bit RGBDirect`, `srcCopy`, zero mask/pattern/clip asymmetry, `1:1` scale,
-    `pixels >= 64`), and every 4 KiB page via `guest_xlate_data(ea, live_msr, false/true, ...)`
-    (using `ns_guest_msr_ppc()` plumbed from `sheepshaver_glue.cpp` without modifying
-    `guest_xlate.h`) **before** writing `p + acclDrawProc`. Unsupported operations
-    decline cleanly (`return false`) before `acclDrawProc` is touched. Once admitted,
-    Stage 2 (`NQDDrawExec`) either completes all rows on the host (`r12 = 0 -> blr`) or,
-    if mid-flight state changes or `NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=draw` is set,
-    loads the validated guest EA row plan into volatile `r4..r9` with `r12 = 1` so the
-    resident `SheepMem` pure-guest PowerPC loop completes every pixel under `MSR[DR]=1`
-    with `0` `CallMacOS` host re-entry and `0` dropped draws.
+  - **Two-stage no-dropped-draw contract:** Stage 1 (`NQD_*_hook_ctx()`) validates active
+    BAR0 (`screen_base == fb_scanout_base`, `cur_mode` 32-bit bounds/stride/span,
+    `VideoDisplayModeGeneration()`), pixel format (`32-bit RGBDirect`, `srcCopy`, zero
+    mask/pattern/clip asymmetry, `1:1` scale, `pixels >= 64`), and every 4 KiB page via
+    `guest_xlate_data()` (using `ns_guest_msr_ppc()` plumbed from `sheepshaver_glue.cpp`
+    without modifying `guest_xlate.h`) **before** writing `p + acclDrawProc`. Unsupported
+    operations decline cleanly (`return false`) before `acclDrawProc` is touched. Once
+    admitted, Stage 2 (`NQD_*_ctx()`) either completes all rows on the host (`r12 = 0 -> blr`)
+    or, if mid-flight state/generation changes, the driver disarms, a RAM page declines, or
+    `NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=draw` is set, loads the parsed guest EA row plan
+    into volatile `r4..r9` with `r12 = 1` so the resident `SheepMem` pure-guest PowerPC loop
+    completes every pixel under `MSR[DR]=1` with `0` `CallMacOS` host re-entry and `0`
+    dropped draws.
 
 ## 3. Goal 3A: 13-boot pixel equivalence, mode-switch, and NB2 Restart suite (`VERIFIED`)
 

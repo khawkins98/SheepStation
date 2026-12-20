@@ -140,14 +140,20 @@ fn apply_newworld_graphics_env(
             env_vars.insert(SHEEPSTATION_DISPLAY_ENV.to_string(), "1".to_string());
             if developer_tools {
                 if let Some(val) = dev_accel {
-                    if matches!(
-                        val.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "on" | "yes"
-                    ) {
-                        env_vars.insert(
-                            SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(),
-                            val.trim().to_string(),
-                        );
+                    match val.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "on" | "yes" => {
+                            env_vars.insert(
+                                SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(),
+                                "on".to_string(),
+                            );
+                        }
+                        "probe" => {
+                            env_vars.insert(
+                                SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(),
+                                "probe".to_string(),
+                            );
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -23343,7 +23349,7 @@ mod tests {
         }
         assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
 
-        // With developer_tools=true and explicit ACCEL=1, ACCEL is preserved.
+        // With developer_tools=true, explicit ACCEL aliases normalize cleanly while off/0 stays omitted.
         vars.insert(SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(), "1".to_string());
         apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Sheepstation, true, &mut vars)
             .unwrap();
@@ -23353,8 +23359,34 @@ mod tests {
         );
         assert_eq!(
             vars.get(SHEEPSTATION_DISPLAY_ACCEL_ENV).map(String::as_str),
-            Some("1")
+            Some("on")
         );
+
+        vars.insert(SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(), "true".to_string());
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Sheepstation, true, &mut vars)
+            .unwrap();
+        assert_eq!(
+            vars.get(SHEEPSTATION_DISPLAY_ACCEL_ENV).map(String::as_str),
+            Some("on")
+        );
+
+        vars.insert(SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(), "probe".to_string());
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Sheepstation, true, &mut vars)
+            .unwrap();
+        assert_eq!(
+            vars.get(SHEEPSTATION_DISPLAY_ACCEL_ENV).map(String::as_str),
+            Some("probe")
+        );
+
+        for off_val in ["off", "0"] {
+            vars.insert(
+                SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(),
+                off_val.to_string(),
+            );
+            apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Sheepstation, true, &mut vars)
+                .unwrap();
+            assert!(!vars.contains_key(SHEEPSTATION_DISPLAY_ACCEL_ENV));
+        }
 
         // Switching to Default or Rage128 scrubs both NS_SHEEPSTATION_DISPLAY and ACCEL.
         for other in [

@@ -38,10 +38,13 @@ extern bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out);
 extern bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out);
 extern bool NQD_invrect_ctx(uint32 p, uint32 msr);
 
-// Lifecycle hooks wired at the native video DoDriverIO ABI boundary and
-// same-PID NewWorld machine restart (SheepResetNewWorldBootLatches).
+// Lifecycle hooks wired at ThunksInit(), the native video DoDriverIO ABI
+// boundary, VM snapshot restore, and same-PID NewWorld machine restart
+// (SheepResetNewWorldBootLatches).
+extern bool NQDInitResidentBridge(void);
 extern void NQDOnNativeDriverIO(uint32 import_table, uint32 command_code,
                                 uint32 command_kind, int16 driver_err);
+extern void NQDOnSnapshotRestore(uint32 import_table);
 extern void NQDResetForRestart(void);
 
 #endif /* GFXACCEL_H */

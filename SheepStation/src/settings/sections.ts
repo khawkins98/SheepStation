@@ -765,7 +765,7 @@ export function renderSettingsSectionContent(
         <select class="input" id="setting-graphics-adapter" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
           <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro — 3D</option>
           <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display — 2D and more sizes</option>
-          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display — development</option>` : ""}
+          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display: development</option>` : ""}
           <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 — experimental</option>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "rage128"

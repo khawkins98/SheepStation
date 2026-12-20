@@ -246,7 +246,7 @@ static std::string ActiveRuntimeGraphicsAdapter()
 		return "r100";
 	if (MachineAtiRage128PsIdentityEnabled() || MachineAtiDisplayProbeEnabled())
 		return "rage128";
-	if (MachineEnvFlag("NS_SHEEPSTATION_DISPLAY"))
+	if (MachineSheepStationDisplayEnabled())
 		return "sheepstation";
 	return "default";
 }

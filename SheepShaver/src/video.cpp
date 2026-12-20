@@ -28,6 +28,7 @@
 
 #include "sysdeps.h"
 #include "video.h"
+#include "gfxaccel.h"
 #include "video_defs.h"
 #include "prefs.h"
 #include "main.h"
@@ -4785,5 +4786,6 @@ bool VideoLoadNdrvSnapshotState(const uint8 *buf, size_t len)
 	video_stats_secondary_toc = st[7];
 	video_stats_ist_set = st[8];
 	VideoBumpDisplayModeGeneration();
+	NQDOnSnapshotRestore(video_import_table);
 	return true;
 }

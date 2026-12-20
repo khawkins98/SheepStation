@@ -888,6 +888,336 @@ int main() {{
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
             subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
 
+    def test_gfxaccel_stage2_fallback_and_snapshot_restore(self) -> None:
+        """Compile real SheepShaver/src/gfxaccel.cpp (-DEMULATED_PPC=1) and verify:
+        (a) NQD_fillrect_ctx / NQD_bitblt_ctx return true with valid fb_out (never
+            dropping pixels via return false) when VideoBumpDisplayModeGeneration()
+            occurs between hook and draw or when driver disarms before draw;
+        (b) NQDInitResidentBridge() + NQDOnSnapshotRestore() re-arm cleanly under
+            ACCEL=on and stay disarmed (active=0, pef_data_ptr=0) under ACCEL=off.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            stub_inc = tmp / "stub_inc"
+            (stub_inc / "cpu").mkdir(parents=True)
+
+            # Minimal cpu/vm.hpp stub mapping guest addresses >= 0x10000 inside a
+            # host buffer so real gfxaccel.cpp compiles and executes with EMULATED_PPC=1.
+            (stub_inc / "cpu" / "vm.hpp").write_text(r"""
+#ifndef STUB_CPU_VM_HPP
+#define STUB_CPU_VM_HPP
+#include <cstdint>
+#include <cstring>
+#include <cstdlib>
+extern uint8_t *g_test_guest_mem;
+extern uint32_t g_test_guest_base;
+extern uint32_t g_test_guest_size;
+static inline uint8_t *vm_do_get_real_address(uint32_t addr) {
+    if (addr < g_test_guest_base || addr >= g_test_guest_base + g_test_guest_size)
+        return g_test_guest_mem;
+    return g_test_guest_mem + (addr - g_test_guest_base);
+}
+static inline uint32_t vm_do_get_virtual_address(uint8_t *ptr) {
+    return g_test_guest_base + (uint32_t)(ptr - g_test_guest_mem);
+}
+static inline bool vm_is_mmio(uint32_t) { return false; }
+static inline uint32_t vm_read_memory_1(uint32_t a) { return *vm_do_get_real_address(a); }
+static inline void vm_write_memory_1(uint32_t a, uint32_t v) { *vm_do_get_real_address(a) = (uint8_t)v; }
+static inline uint32_t vm_read_memory_2(uint32_t a) {
+    const uint8_t *p = vm_do_get_real_address(a);
+    return ((uint32_t)p[0] << 8) | p[1];
+}
+static inline void vm_write_memory_2(uint32_t a, uint32_t v) {
+    uint8_t *p = vm_do_get_real_address(a);
+    p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v;
+}
+static inline uint32_t vm_read_memory_4(uint32_t a) {
+    const uint8_t *p = vm_do_get_real_address(a);
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+static inline void vm_write_memory_4(uint32_t a, uint32_t v) {
+    uint8_t *p = vm_do_get_real_address(a);
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+static inline uint64_t vm_read_memory_8(uint32_t a) {
+    return ((uint64_t)vm_read_memory_4(a) << 32) | vm_read_memory_4(a + 4);
+}
+static inline void vm_write_memory_8(uint32_t a, uint64_t v) {
+    vm_write_memory_4(a, (uint32_t)(v >> 32)); vm_write_memory_4(a + 4, (uint32_t)v);
+}
+static inline void *vm_memset(uint32_t a, int c, size_t n) { return std::memset(vm_do_get_real_address(a), c, n); }
+static inline void *vm_memcpy(void *d, uint32_t s, size_t n) { return std::memcpy(d, vm_do_get_real_address(s), n); }
+static inline void *vm_memcpy(uint32_t d, const void *s, size_t n) { return std::memcpy(vm_do_get_real_address(d), s, n); }
+static inline void *vm_memcpy(uint32_t d, uint32_t s, size_t n) { return std::memcpy(vm_do_get_real_address(d), vm_do_get_real_address(s), n); }
+#endif
+""")
+
+            driver_cpp = tmp / "test_gfxaccel_driver.cpp"
+            driver_cpp.write_text(r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "sysdeps.h"
+#include "cpu_emulation.h"
+#include "main.h"
+#include "macos_util.h"
+#include "thunks.h"
+#include "video.h"
+#include "video_defs.h"
+#include "video_ndrv_abi.h"
+#include "machine_profile.h"
+#include "guest_xlate.h"
+#include "gfxaccel.h"
+
+// Backing guest memory window [0x00010000 .. 0x00210000) + BAR0 at [0x81000000 .. 0x81100000)
+static uint8_t g_ram_buf[2u * 1024u * 1024u];
+static uint8_t g_vram_buf[1u * 1024u * 1024u];
+uint8_t *g_test_guest_mem = g_ram_buf;
+uint32_t g_test_guest_base = 0x00010000u;
+uint32_t g_test_guest_size = sizeof(g_ram_buf);
+
+extern "C" volatile uint32_t g_ns_boot_generation = 1;
+uint32 RAMBase = 0x00010000u;
+uint32 RAMSize = sizeof(g_ram_buf);
+uint8 *RAMBaseHost = g_ram_buf;
+uint32 ROMBase = 0x50000000u;
+uint8 *ROMBaseHost = nullptr;
+volatile uint32_t ns_xlate_armed = 1;
+bool ns_m11_fb = true;
+bool fb_aperture_mapped = true;
+uint32_t fb_aperture_base = 0x81000000u;
+uint32_t fb_aperture_size = 0x01000000u;
+uint32_t fb_scanout_base = 0x81000000u;
+uint32 screen_base = 0x81000000u;
+int cur_mode = 0;
+struct VideoInfo VModes[NS_VMODES_CAPACITY] = {};
+static uint64_t g_mode_gen = 1;
+static bool g_desktop_ready = true;
+
+uint32 SheepMem::page_size = 4096u;
+uintptr SheepMem::zero_page = 0u;
+uintptr SheepMem::base = 0x00020000u;
+uintptr SheepMem::data = 0x00030000u;
+uintptr SheepMem::proc = 0x00020000u;
+
+const char *PrefsFindString(const char *name, int) {
+    if (name && std::strcmp(name, "machine") == 0) return "newworld";
+    return nullptr;
+}
+bool PrefsFindBool(const char *) { return false; }
+bool EmulOpGuestDesktopReady(void) { return g_desktop_ready; }
+void FlushCodeCache(uintptr, uintptr) {}
+uint32 NativeOpcode(int selector) { return 0x18000000u | (uint32)selector; }
+void video_set_dirty_area(int, int, int, int) {}
+void mmio_mac2host_abort(uint32) { std::abort(); }
+uint64_t VideoDisplayModeGeneration(void) { return g_mode_gen; }
+uint64_t VideoBumpDisplayModeGeneration(void) { return ++g_mode_gen; }
+
+guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t size, bool, uint32_t,
+                                      uint8_t **out_host, uint32_t *, uint32_t *) {
+    if (ea >= 0x00010000u && (uint64_t)ea + size <= 0x00010000u + sizeof(g_ram_buf)) {
+        *out_host = g_ram_buf + (ea - 0x00010000u);
+        return GUEST_XLATE_OK;
+    }
+    if (ea >= 0x81000000u && (uint64_t)ea + size <= 0x81000000u + sizeof(g_vram_buf)) {
+        *out_host = g_vram_buf + (ea - 0x81000000u);
+        return GUEST_XLATE_OK;
+    }
+    *out_host = nullptr;
+    return GUEST_XLATE_FAULT;
+}
+
+static void be32_w(uint32_t ea, uint32_t v) { WriteMacInt32(ea, v); }
+static void be16_w(uint32_t ea, uint16_t v) { WriteMacInt16(ea, v); }
+
+static void init_fill_params(uint32_t p, uint32_t dst_base, int32_t row_bytes,
+                             int16_t l, int16_t t, int16_t r, int16_t b, uint32_t color) {
+    std::memset(vm_do_get_real_address(p), 0, 0x290u);
+    be32_w(p + acclDestPixelType, 16u);
+    be32_w(p + acclDestPixelSize, 32u);
+    be32_w(p + acclDestCmpCount, 3u);
+    be32_w(p + acclDestCmpSize, 8u);
+    be32_w(p + 0x284u, 1u); // solid_pat
+    be32_w(p + acclTransferMode, 8u);
+    be32_w(p + acclPenMode, 8u);
+    be16_w(p + acclDestRect + 0u, (uint16_t)t);
+    be16_w(p + acclDestRect + 2u, (uint16_t)l);
+    be16_w(p + acclDestRect + 4u, (uint16_t)b);
+    be16_w(p + acclDestRect + 6u, (uint16_t)r);
+    be16_w(p + acclDestBoundsRect + 0u, 0);
+    be16_w(p + acclDestBoundsRect + 2u, 0);
+    be16_w(p + acclDestBoundsRect + 4u, 480);
+    be16_w(p + acclDestBoundsRect + 6u, 640);
+    be32_w(p + acclDestBaseAddr, dst_base);
+    be32_w(p + acclDestRowBytes, (uint32_t)row_bytes);
+    be32_w(p + acclForePen, color);
+}
+
+static void init_bitblt_params(uint32_t p, uint32_t src_base, int32_t src_rb,
+                               uint32_t dst_base, int32_t dst_rb,
+                               int16_t l, int16_t t, int16_t r, int16_t b) {
+    std::memset(vm_do_get_real_address(p), 0, 0x290u);
+    be32_w(p + acclSrcPixelType, 16u);
+    be32_w(p + acclSrcPixelSize, 32u);
+    be32_w(p + acclSrcCmpCount, 3u);
+    be32_w(p + acclSrcCmpSize, 8u);
+    be32_w(p + acclDestPixelType, 16u);
+    be32_w(p + acclDestPixelSize, 32u);
+    be32_w(p + acclDestCmpCount, 3u);
+    be32_w(p + acclDestCmpSize, 8u);
+    be32_w(p + 0x15cu, 1u); // route_count
+    be32_w(p + acclTransferMode, 0u); // srcCopy
+    be16_w(p + acclSrcRect + 0u, (uint16_t)t);
+    be16_w(p + acclSrcRect + 2u, (uint16_t)l);
+    be16_w(p + acclSrcRect + 4u, (uint16_t)b);
+    be16_w(p + acclSrcRect + 6u, (uint16_t)r);
+    be16_w(p + acclDestRect + 0u, (uint16_t)t);
+    be16_w(p + acclDestRect + 2u, (uint16_t)l);
+    be16_w(p + acclDestRect + 4u, (uint16_t)b);
+    be16_w(p + acclDestRect + 6u, (uint16_t)r);
+    be32_w(p + acclSrcBaseAddr, src_base);
+    be32_w(p + acclSrcRowBytes, (uint32_t)src_rb);
+    be32_w(p + acclDestBaseAddr, dst_base);
+    be32_w(p + acclDestRowBytes, (uint32_t)dst_rb);
+}
+
+static uint32_t ndrv_off(uint32_t import_table, uint32_t off) {
+    return import_table + off - NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET;
+}
+
+int main() {
+    setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
+    setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "on", 1);
+    MachineConfigInit();
+
+    VModes[0] = {DIS_WINDOW, 3200, 800, 600, APPLE_32_BIT, APPLE_800x600};
+    VModes[1] = {DIS_INVALID, 0, 0, 0, 0, 0};
+
+    // 1. NQDInitResidentBridge allocates deterministic SheepMem state with active=0, pef_data_ptr=0.
+    assert(NQDInitResidentBridge());
+    const uint32_t bridge_addr = 0x00020000u;
+    assert(ReadMacInt32(bridge_addr + 0u) == 0u);
+    assert(ReadMacInt32(bridge_addr + 4u) == 0u);
+
+    const uint32_t import_table = 0x00080000u;
+    NQDOnNativeDriverIO(import_table, kControlCommand, 0, 0);
+    const uint32_t recorded_bridge = ReadMacInt32(
+        ndrv_off(import_table, NS_VIDEO_NDRV_NQD_RESIDENT_BRIDGE_PTR_OFFSET));
+    assert(recorded_bridge == bridge_addr);
+    // Simulate guest PEF arming: NQD_PROBE_ACTIVE=1, bridge.pef_data_ptr=import_table, bridge.active=1.
+    WriteMacInt32(ndrv_off(import_table, NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET), 1u);
+    WriteMacInt32(bridge_addr + 4u, import_table);
+    WriteMacInt32(bridge_addr + 0u, 1u);
+
+    // 2. Stage-1 -> Stage-2 FillRect fallback when VideoBumpDisplayModeGeneration() fires mid-op.
+    const uint32_t fill_pb = 0x00090000u;
+    const uint32_t dst_offscreen = 0x00100000u;
+    init_fill_params(fill_pb, dst_offscreen, 256, 4, 2, 20, 18, 0x11223344u);
+    const uint32_t msr = 0x00000010u; // MSR[DR]=1
+    assert(NQD_fillrect_hook_ctx(fill_pb, msr));
+    VideoBumpDisplayModeGeneration();
+    NqdGuestFallbackRegs fb = {};
+    assert(NQD_fillrect_ctx(fill_pb, msr, &fb)); // MUST return true (fallback) with valid fb_out!
+    assert(fb.r4 == dst_offscreen + 2u * 256u + 4u * 4u);
+    assert(fb.r5 == 256u);
+    assert(fb.r6 == 16u * 4u);
+    assert(fb.r7 == 16u);
+    assert(fb.r8 == 0x11223344u);
+
+    // 3. Stage-1 -> Stage-2 BitBlt fallback when driver disarms (kCloseCommand) between hook & draw.
+    const uint32_t blit_pb = 0x00091000u;
+    const uint32_t src_offscreen = 0x00120000u;
+    init_bitblt_params(blit_pb, src_offscreen, 256, dst_offscreen, 256, 2, 3, 18, 19);
+    assert(NQD_bitblt_hook_ctx(blit_pb, msr));
+    NQDOnNativeDriverIO(import_table, kCloseCommand, 0, 0);
+    assert(ReadMacInt32(bridge_addr + 0u) == 0u);
+    fb = {};
+    assert(NQD_bitblt_ctx(blit_pb, msr, &fb)); // MUST return true (fallback), never drop pixels!
+    assert(fb.r4 == src_offscreen + 3u * 256u + 2u * 4u);
+    assert(fb.r5 == dst_offscreen + 3u * 256u + 2u * 4u);
+    assert(fb.r6 == 256u && fb.r7 == 256u);
+    assert(fb.r8 == 16u * 4u && fb.r9 == 16u);
+
+    // 4. Snapshot restore re-arm under ACCEL=on vs disarm under ACCEL=off.
+    WriteMacInt32(ndrv_off(import_table, NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET), 1u);
+    WriteMacInt32(ndrv_off(import_table, NS_VIDEO_NDRV_NQD_RESIDENT_BRIDGE_PTR_OFFSET), bridge_addr);
+    NQDOnSnapshotRestore(import_table);
+    assert(ReadMacInt32(bridge_addr + 0u) == 1u);
+    assert(ReadMacInt32(bridge_addr + 4u) == import_table);
+    assert(NQD_fillrect_hook_ctx(fill_pb, msr));
+    fb = {};
+    assert(!NQD_fillrect_ctx(fill_pb, msr, &fb)); // Completed on host cleanly after restore!
+
+    // Restore same snapshot state under ACCEL=off -> must disarm bridge (active=0, pef_data_ptr=0).
+    // (Reset standalone env via fresh process or simulate NQD_PROBE_ACTIVE=0 / ACCEL=off check:)
+    WriteMacInt32(ndrv_off(import_table, NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET), 0u);
+    NQDOnSnapshotRestore(import_table);
+    assert(ReadMacInt32(bridge_addr + 0u) == 0u);
+    assert(ReadMacInt32(bridge_addr + 4u) == 0u);
+    return 0;
+}
+""")
+
+            # Also verify ACCEL=off restores an ACCEL=on snapshot with bridge active=0 in a clean process.
+            driver_src = driver_cpp.read_text()
+            driver_head = driver_src[: driver_src.index("int main() {")]
+            driver_off_cpp = tmp / "test_gfxaccel_off_restore.cpp"
+            driver_off_cpp.write_text(
+                driver_head
+                + r"""int main() {
+    setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
+    setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "off", 1);
+    MachineConfigInit();
+    assert(NQDInitResidentBridge());
+    const uint32_t bridge_addr = 0x00020000u;
+    const uint32_t import_table = 0x00080000u;
+    // Simulate snapshot taken with ACCEL=on (bridge & NDRV PEF had active=1).
+    WriteMacInt32(ndrv_off(import_table, NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET), 1u);
+    WriteMacInt32(ndrv_off(import_table, NS_VIDEO_NDRV_NQD_RESIDENT_BRIDGE_PTR_OFFSET), bridge_addr);
+    WriteMacInt32(bridge_addr + 0u, 1u);
+    WriteMacInt32(bridge_addr + 4u, import_table);
+    NQDOnSnapshotRestore(import_table);
+    assert(ReadMacInt32(bridge_addr + 0u) == 0u);
+    assert(ReadMacInt32(bridge_addr + 4u) == 0u);
+    return 0;
+}
+"""
+            )
+
+            common_sources = [
+                str(ROOT / "SheepShaver/src/gfxaccel.cpp"),
+                str(ROOT / "SheepShaver/src/machine/machine_profile.cpp"),
+                str(ROOT / "SheepShaver/src/machine/ns_exit_dumps.cpp"),
+                str(ROOT / "SheepShaver/src/machine/ns_trace_buffer.cpp"),
+            ]
+            common_flags = [
+                "c++", "-std=c++17", "-Wall", "-Wextra",
+                "-DEMULATED_PPC=1",
+                "-DNS_EXIT_DUMPS_NO_DLADDR",
+                "-I", str(stub_inc),
+                "-I", str(ROOT / "SheepShaver/src/include"),
+                "-I", str(ROOT / "SheepShaver/src/Unix"),
+            ]
+            bin_on = tmp / "test_gfxaccel_on"
+            comp_on = subprocess.run(
+                common_flags + [str(driver_cpp)] + common_sources + ["-o", str(bin_on)],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(comp_on.returncode, 0, comp_on.stderr)
+            run_on = subprocess.run([str(bin_on)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(run_on.returncode, 0, run_on.stderr)
+
+            bin_off = tmp / "test_gfxaccel_off"
+            comp_off = subprocess.run(
+                common_flags + [str(driver_off_cpp)] + common_sources + ["-o", str(bin_off)],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(comp_off.returncode, 0, comp_off.stderr)
+            run_off = subprocess.run([str(bin_off)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(run_off.returncode, 0, run_off.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
