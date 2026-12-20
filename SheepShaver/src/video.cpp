@@ -4786,6 +4786,13 @@ bool VideoLoadNdrvSnapshotState(const uint8 *buf, size_t len)
 	video_stats_secondary_toc = st[7];
 	video_stats_ist_set = st[8];
 	VideoBumpDisplayModeGeneration();
-	NQDOnSnapshotRestore(video_import_table);
+	// Step 5 runs before Step 7 maps S1a low memory to restored ram.bin pages;
+	// clear/disarm now and re-arm once RAM/lowmem restore completes.
+	NQDOnSnapshotRestore(0u);
 	return true;
+}
+
+void VideoReconcileNdrvSnapshotAfterRamRestore(void)
+{
+	NQDOnSnapshotRestore(video_import_table);
 }

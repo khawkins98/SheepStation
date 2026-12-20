@@ -2493,10 +2493,11 @@ def _run_s4_resume_sheepstation_leg(
             s2d["accel"] != "on"
             or s2d["arms"] < 1
             or s2d["draw_fallbacks"] != 0
-            or (s2d["completed"]["total"] <= 0 and s2d["resident_inactive"] <= 0)
+            or (captured_with_accel and s2d["completed"]["total"] <= 0)
+            or (not captured_with_accel and s2d["completed"]["total"] <= 0 and s2d["resident_inactive"] <= 0)
         ):
             raise RuntimeError(
-                f"expected active post-restore 2D draws or resident fast-decline on ACCEL=on, got: {s2d}"
+                f"expected active post-restore host 2D draws on ACCEL=on, got: {s2d}"
             )
         post_restore_qd_path = (
             "host_accelerated"

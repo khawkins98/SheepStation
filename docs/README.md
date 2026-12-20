@@ -70,7 +70,13 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/DOCS-REVIEW-METHODOLOGY.md`](dev/DOCS-REVIEW-METHODOLOGY.md) | Repeatable method for bounded documentation tightening. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
 | [`dev/SHEEPRAZOR-OPENGL-SPIKE.md`](dev/SHEEPRAZOR-OPENGL-SPIKE.md) | OpenGL guest library bridge prototype and estimate for a per-VM option. |
-| [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | Proposed native display option, qualification milestones, and criteria for making it the default for new Macs. |
+| [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | Qualified opt-in native display adapter (SheepStation Display): design, Waves 1-4 receipts, and criteria for future Phase 5 default evaluation. |
+| [`dev/SHEEPSTATION-DISPLAY-W1-DISPATCH.md`](dev/SHEEPSTATION-DISPLAY-W1-DISPATCH.md) | Wave 1 device identity, `NQDMisc(6)` dispatch proof, and NameRegistry probe receipts. |
+| [`dev/SHEEPSTATION-DISPLAY-W1-BASELINE.md`](dev/SHEEPSTATION-DISPLAY-W1-BASELINE.md) | Wave 1 matched Standard vs. Rage 128 work-count baseline and prior-build snapshot check. |
+| [`dev/SHEEPSTATION-DISPLAY-W2-MODES.md`](dev/SHEEPSTATION-DISPLAY-W2-MODES.md) | Wave 2 BAR0/14-bit pitch mode filtering, transactional SDL3 reopen recovery, and 11-boot mode matrix. |
+| [`dev/SHEEPSTATION-DISPLAY-W2-2D.md`](dev/SHEEPSTATION-DISPLAY-W2-2D.md) | Wave 2 bounded 2D QuickDraw acceleration, equivalence suite, and work-count benchmarks. |
+| [`dev/SHEEPSTATION-DISPLAY-W2-OPENGL.md`](dev/SHEEPSTATION-DISPLAY-W2-OPENGL.md) | Wave 2 Hosted OpenGL on SheepStation Display, Guest Tools v13 setup, and title matrix. |
+| [`dev/SHEEPSTATION-DISPLAY-W3-QUALIFICATION.md`](dev/SHEEPSTATION-DISPLAY-W3-QUALIFICATION.md) | Wave 3 integrated end-to-end qualification (install, reopen recovery, Restart/Shutdown, snapshots, rollback) and Wave 4 post-RAM-restore re-arming receipts. |
 | [`dev/EXPLORATORY-APP-TESTING.md`](dev/EXPLORATORY-APP-TESTING.md) | Repeatable free-form app testing playbook with phase separation, isolation, preflight and participant prompt. |
 | [`dev/POINTER-INPUT-TRACE.md`](dev/POINTER-INPUT-TRACE.md) | Default-off `NS_NATIVE_POINTER_TRACE` observer linking SDL absolute input, USB DMA and cursor samples. |
 | [`dev/SHARED-FOLDER-SINGLE-OWNER.md`](dev/SHARED-FOLDER-SINGLE-OWNER.md) | `NS_EXTFS_SINGLE_DISK_OWNER` single-driver Shared Folder mode (free-unit owner since #38, app default on, classic fallback) and receipts. |

@@ -137,7 +137,7 @@ describe("disclosure inventory", () => {
       expect(on.has(id), `${id} should exist with expert mode on`).toBe(true);
       expect(off.has(id), `${id} should be hidden with expert mode off`).toBe(false);
     }
-    expect(renderHardwarePage(mac(), false, "display", context(false))).not.toContain('value="sheepstation"');
+    expect(renderHardwarePage(mac(), false, "display", context(false))).toContain('value="sheepstation"');
     expect(renderHardwarePage(mac(), false, "display", context(true))).toContain('value="sheepstation"');
     expect(
       renderHardwarePage(

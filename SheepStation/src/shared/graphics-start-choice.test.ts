@@ -45,12 +45,19 @@ describe("fresh-start graphics choice", () => {
     expect(renderGraphicsStartChoice("rage128")).toContain('value="rage128" checked');
   });
 
-  it("hides sheepstation from public picker unless developerTools is enabled or profile already stores sheepstation", () => {
+  it("offers sheepstation as a public opt-in adapter while keeping rage128 default and r100 hidden", () => {
     for (const current of ["default", "rage128", "r100"] as const) {
-      expect(offersSheepStationAdapter(current, false)).toBe(false);
-      expect(renderGraphicsStartChoice(current)).not.toContain('value="sheepstation"');
-      expect(renderGraphicsStartChoice(current, { developerTools: false })).not.toContain('value="sheepstation"');
+      expect(offersSheepStationAdapter(current, false)).toBe(true);
+      const html = renderGraphicsStartChoice(current);
+      expect(html).toContain('value="sheepstation"');
+      expect(html).toContain("Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.");
+      expect(html).not.toContain("Development");
+      expect(html).not.toContain("—");
+      expect(renderGraphicsStartChoice(current, { developerTools: false })).toContain('value="sheepstation"');
       expect(renderGraphicsStartChoice(current, { developerTools: true })).toContain('value="sheepstation"');
+      if (current !== "r100") {
+        expect(html).not.toContain('value="r100"');
+      }
     }
     expect(offersSheepStationAdapter("sheepstation", false)).toBe(true);
     expect(renderGraphicsStartChoice("sheepstation", { developerTools: false })).toContain(

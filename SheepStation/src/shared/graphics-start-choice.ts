@@ -68,16 +68,17 @@ export function graphicsAdapterRecordConflict(
 }
 
 /**
- * SheepStation Display remains hidden from public UI unless developer tools are enabled OR
- * the profile already stores `"sheepstation"` (so an existing dev profile is never silently
- * demoted or hidden).
+ * SheepStation Display is offered as a public opt-in adapter on NewWorld Macs alongside
+ * Standard Display and ATI Rage 128 Pro. Keeping this helper preserves caller compatibility
+ * while `NEW_MAC_DEFAULT_GRAPHICS_ADAPTER` stays `"rage128"`, legacy profiles with two false
+ * booleans never infer `"sheepstation"`, and `"r100"` stays retention-only.
  */
 export function offersSheepStationAdapter(
-  current: GraphicsAdapter,
-  developerTools = false,
-  rawStoredAdapter?: string | null,
+  _current?: GraphicsAdapter,
+  _developerTools = false,
+  _rawStoredAdapter?: string | null,
 ): boolean {
-  return developerTools || current === "sheepstation" || rawStoredAdapter === "sheepstation";
+  return true;
 }
 
 export function asksForGraphics(
@@ -104,7 +105,7 @@ export function renderGraphicsStartChoice(
       value: "sheepstation",
       title: "SheepStation Display",
       mark: "2D",
-      description: "Development native framebuffer adapter. Uses startup sizing and Follow Window Size; no hardware 3D acceleration.",
+      description: "Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.",
     });
   }
   // Retain an existing experimental choice rather than silently demoting it.

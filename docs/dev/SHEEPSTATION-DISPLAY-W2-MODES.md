@@ -100,4 +100,3 @@ All 11 scored runs booted on the first attempt (`boot_attempts=1`), confirmed `s
 - `./SheepShaver/e2e/.venv/bin/pytest SheepShaver/e2e/tests/test_video_same_pid_reset.py` (8 tests): `8 passed`
 - `python3 tools/env_inventory.py check-anchors` and `python3 tools/env_inventory.py check-generated` (1,161 records): `PASS`
 - `tools/gates.sh task-observer` (shared host lock, single transaction `/tmp/gates.qbKe43/invocation.json`): `PASS` (`14/14 gates`, `test-jit` `1487/1487 score=100`, `e2e-test` offline `5367 passed, 28 skipped`, host integration `34 passed`)
-

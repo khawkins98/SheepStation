@@ -765,7 +765,7 @@ export function renderSettingsSectionContent(
         <select class="input" id="setting-graphics-adapter" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
           <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro — 3D</option>
           <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display — 2D and more sizes</option>
-          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display: development</option>` : ""}
+          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display: 2D accelerated</option>` : ""}
           <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 — experimental</option>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "rage128"
@@ -773,7 +773,7 @@ export function renderSettingsSectionContent(
           : graphicsAdapter === "r100"
             ? "Experimental 2D only, no 3D. Requires ATY,Rage6ag; fixed at 640×480. Repaints may be incomplete or the driver may wait."
             : graphicsAdapter === "sheepstation"
-              ? "Development native framebuffer path. Uses startup resolution, offered resolutions and Follow Window Size without hardware 3D acceleration."
+              ? "Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size. Optional Hosted OpenGL Preview is available via Guest Tools."
               : "More desktop and widescreen sizes, without hardware 3D acceleration."}</p>
       </div>` : ""}
       ${isNewWorld ? `<div class="form-group">

@@ -319,6 +319,7 @@ extern void VideoRecordModeReopenFailure(int error, bool recovered,
 extern void VideoRestoreAtiScanout(void);
 extern bool VideoSaveNdrvSnapshotState(uint8 *buf, size_t cap, size_t *out_len);
 extern bool VideoLoadNdrvSnapshotState(const uint8 *buf, size_t len);
+extern void VideoReconcileNdrvSnapshotAfterRamRestore(void);
 extern void video_set_dirty_area(int x, int y, int w, int h);
 
 extern int16 VSLDoInterruptService(uint32 arg1);

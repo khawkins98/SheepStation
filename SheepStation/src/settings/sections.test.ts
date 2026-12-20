@@ -1161,14 +1161,16 @@ describe("graphics startup preference", () => {
     expect(running).toContain("Resolution changes still ask for confirmation.");
   });
 
-  it("gates sheepstation in Display settings behind developerTools or an existing sheepstation profile", () => {
+  it("offers sheepstation publicly in Display settings with user-facing copy and keeps conflict detection", () => {
     const publicDefault = renderSettingsSectionContent(
       { ...profile(), ati_graphics: false, r100_graphics: false },
       false,
       "display",
       { ...context, developerTools: false },
     );
-    expect(publicDefault).not.toContain('value="sheepstation"');
+    expect(publicDefault).toContain('<option value="sheepstation" >SheepStation Display: 2D accelerated</option>');
+    expect(publicDefault).not.toContain("SheepStation Display: development");
+    expect(publicDefault).toContain('<option value="default" selected>');
 
     const devDefault = renderSettingsSectionContent(
       { ...profile(), ati_graphics: false, r100_graphics: false },
@@ -1191,6 +1193,8 @@ describe("graphics startup preference", () => {
       { ...context, developerTools: false },
     );
     expect(storedSheepStation).toContain('<option value="sheepstation" selected>');
+    expect(storedSheepStation).toContain("Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size.");
+    expect(storedSheepStation).not.toContain("Development native framebuffer path");
     expect(storedSheepStation).not.toMatch(/id="setting-screen-preset"[^>]*disabled/);
     expect(storedSheepStation).toContain("Custom startup sizes belong to SheepStation Display");
     expect(storedSheepStation).not.toContain("Default graphics adapter");

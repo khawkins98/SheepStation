@@ -1967,6 +1967,12 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		       emu_bytes.data(), kEmuLowmemPayloadBytes);
 	}
 
+	// Reconcile the resident 2D QuickDraw bridge after Step 7 maps S1a low memory
+	// [0..0x00bfc000) to restored ram.bin pages so video_import_table reads the
+	// snapshot's probe_active flag accurately: ACCEL=on -> on re-arms state.active=1,
+	// while ACCEL=on -> off keeps the safe resident fast-decline leaf (state.active=0).
+	VideoReconcileNdrvSnapshotAfterRamRestore();
+
 	// 8. Canonical CPU / MMU / Shadow / PK / Coherent aperture restore order:
 	//    1) ss_ppc_cpu_load (establishes SDR1/BATs/SRs/MSR first)
 	//    2) ss_mmu_load + ss_vm_shadow_load + ss_pk_load

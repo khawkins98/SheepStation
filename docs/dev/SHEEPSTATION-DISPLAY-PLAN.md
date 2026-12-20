@@ -1,15 +1,27 @@
 # SheepStation Display project plan
 
-**Proposal, 19 December 2026.** Add **SheepStation Display** as a third, opt-in adapter
-for universal Mac OS 9.2.2 (v02.28, Coherent Memory, Apple silicon macOS). Its first job
-is to run the installer and Finder on a clean disk, with reliable resolution changes
-and less work for everyday QuickDraw operations. No Guest Tools or replacement system
-library should be needed for that experience.
+**Status: Qualified user-facing opt-in (Waves 1-4, 20 December 2026).** **SheepStation
+Display** is available as a third, opt-in display adapter for universal Mac OS 9.2.2
+(v02.28, Coherent Memory, Apple silicon macOS) with accelerated 2D QuickDraw enabled by
+default (`NS_SHEEPSTATION_DISPLAY_ACCEL=on`), filtered BAR0/14-bit pitch modes,
+recoverable SDL3 mode switching, and optional Hosted OpenGL Preview via Guest Tools v13.
+No Guest Tools or replacement system library is required for stock OS 9 install, boot,
+Finder, mode recovery, or 2D acceleration.
 
-Keep **ATI Rage 128 Pro** as the current new-Mac default. Consider changing the
-preselection for **new supported Macs only** after a separate release decision.
-**Hosted OpenGL** stays off by default under either policy. Selecting a display never
-installs software, moves ATI extensions or changes the guest's Virtual Memory setting.
+Keep **ATI Rage 128 Pro** as the current new-Mac default (`NEW_MAC_DEFAULT_GRAPHICS_ADAPTER = "rage128"`).
+Phase 5 evaluation of changing the preselection for **new supported Macs only** remains
+future work pending a separate release decision (two Apple silicon hosts, at least one
+opt-in release). **Hosted OpenGL** stays off by default under either policy. Selecting
+a display never installs software, moves ATI extensions or changes the guest's Virtual
+Memory setting.
+
+**Wave 1-3 evidence notes:**
+[W1 dispatch and identity](SHEEPSTATION-DISPLAY-W1-DISPATCH.md) ·
+[W1 matched baseline](SHEEPSTATION-DISPLAY-W1-BASELINE.md) ·
+[W2 modes and SDL3 recovery](SHEEPSTATION-DISPLAY-W2-MODES.md) ·
+[W2 2D QuickDraw acceleration](SHEEPSTATION-DISPLAY-W2-2D.md) ·
+[W2 Hosted OpenGL and Guest Tools v13](SHEEPSTATION-DISPLAY-W2-OPENGL.md) ·
+[W3 integrated qualification](SHEEPSTATION-DISPLAY-W3-QUALIFICATION.md)
 
 | Choice | What users get | Contract to preserve |
 | --- | --- | --- |
