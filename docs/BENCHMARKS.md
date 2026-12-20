@@ -995,6 +995,36 @@ The guest returned to Finder and shut down cleanly. The result and the graphics-
 are recorded in [PR #44](https://github.com/khawkins98/SheepStation/pull/44#issuecomment-7854698721).
 The [integration spike](dev/SHEEPRAZOR-OPENGL-SPIKE.md) tracks the Mac OS 9.2.2 bridge and product work.
 
+### SheepStation Display & Hosted OpenGL Preview Benchmarks (2026-12-20, `8f9e43e1`)
+
+Out-of-tree validation campaign against PR #151 (`git_head=8f9e43e1729ab364eb9d12642df39a659247efc3`,
+`binary_build_id=macho-loaded-v1:45c8e11573a17159c4b8d0f48ada7282200d1adb0c6c1617237015c5007456f1`)
+on Apple M5 (macOS arm64), Mac OS 9.2.2 (`osVersion=0x0922`), Coherent Memory, with every timed run
+serialized under `SheepShaver/tools/ns-boot-lock.sh exclusive`. Arms `1a..5` ran on `ROM v02.28`
+(`newworld-native-product-v0228` / `newworld-ati-rage128ps-spike-v0228`); Arms `6a..6b` ran on
+`ROM v02.27` (`newworld-audio.prefs`, `policy=hybrid`, `VM off`). Every arm logged
+`JIT-FASTPATH state=LIVE (off_checks=0)`, `DSErrCode [$AF0] clean`, `nosound=false`, and live
+44.1 kHz 16-bit LE stereo capture (`NS_E2E_SOUND=1`, `NS_AUDIO_OUT_RECEIPT=1`,
+`SDL_AUDIODRIVER=disk`, `afinfo` exit `0`). See
+[SHEEPSTATION-DISPLAY-PLAN.md](dev/SHEEPSTATION-DISPLAY-PLAN.md) and
+[SHEEPRAZOR-OPENGL-SPIKE.md](dev/SHEEPRAZOR-OPENGL-SPIKE.md) for architecture and qualification scope.
+
+| Workload | Adapter / Renderer | Res / Depth | ROM / Guest VM | Measured Result | Audio / Notes |
+| --- | --- | --- | --- | --- | --- |
+| **Quake III Arena v1.11** (`demo001`, 1,346 frames) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `640×480×32` | `v02.28` / `VM off` | **`96.85` median FPS** (`98.3`, `95.4`; `10,597` swaps, `0` rejected, `1.73–1.95 ms/swap` readback) | `PASS` (44.1 kHz stereo, `5` audible bursts) |
+| **Quake III Arena v1.11** (`demo001`, 1,346 frames) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM off` | **`71.2` FPS** (`5,658` swaps, `0` rejected, `2.18 ms/swap` readback) | `PASS` (44.1 kHz stereo, `6` audible bursts) |
+| **Quake III Arena v1.11** (`demo001`, 1,346 frames) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `640×480×32` | `v02.28` / `VM on` | **`28.05` median FPS** (`27.8`, `28.3`; `6,715` swaps, `0` rejected, `1.76–1.92 ms/swap` readback) | `PASS` (44.1 kHz stereo, `5` audible bursts) |
+| **CINEBENCH 2003** (`CB-GFX` OpenGL Hardware Lighting) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM on` | **`1,212 CB-GFX`** (`395` swaps, `0` rejected, `29.1 s` wall) | Silent app (CINEBENCH emits no audio); score visually verified |
+| **CINEBENCH 2003** (`CB-GFX` OpenGL Hardware Lighting) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM off` | **`913 CB-GFX`** (`292` swaps, `0` rejected, `29.9 s` wall) | Silent app (CINEBENCH emits no audio); score visually verified |
+| **GLTron 0.70** (20 s active race) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM on` | **`321.52` swaps/s** (`6,432` in `20.01 s`, `1.08 ms` readback, `0` rejected, `0` unhandled GL selectors) | `PASS` (44.1 kHz stereo) |
+| **GLTron 0.70** (20 s active race) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM off` | **`345.6` swaps/s** (`6,912` in `20.00 s`, `1.05 ms` readback, `0` rejected, `0` unhandled GL selectors) | `PASS` (44.1 kHz stereo) |
+| **Stock 2D QuickDraw** (`QdBaselineProbe`, Wave 2, no Guest Tools) | **SheepStation Display** (`ACCEL=on`) vs. deprecated **ATI Rage 128 Pro** vs. **Standard Display** | `640×480` / `1024×768` | `v02.28` / `VM on & off` | **`~1.86B`** vs. `~3.05B` (Rage 128) vs. `~24.9B` (Standard) retired host instructions (`-92.5%` vs. Standard) | `13/13` pixel-exact equivalence checks, `32/32` `QdBaselineProbe` boots |
+| **3D Ultra Pinball** (`pinball-smoke`) | **SheepStation Display** (`ACCEL=on`) vs. deprecated **Standard Display** | `640×480` | `v02.27` / `VM off` | **`3.97`** changed FPS (`128` QD2D ops, `907,286` px, `0` invalid) vs. `3.85` changed FPS (Standard) | `PASS` (4-phase mute/unmute audio parity on both) |
+| **Deus Ex** (`00_Training`) | Deprecated **ATI Rage 128 Pro** (`RaveDrv`) vs. **SheepStation Display** (`SoftDrv`) | `640×480×32` | `v02.28` / `VM on` | **`16.52`** updates/s (RAVE: `754,048` accepted / `93,595` rejected PM4 draws) vs. **`1.86`** updates/s (`SoftDrv`, `415` QD2D ops) | `PASS` on both; RAVE HUD over dark world (census `rc=0` exit, no Cuda `POWERDOWN`), `SoftDrv` rendered lit/textured UNATCO training room with clean `POWERDOWN` |
+| **Bugdom 1.2.1** (Level 1 Lawn) | Deprecated **ATI Rage 128 Pro** (`QD3D/RAVE`) | `640×480×32` | `v02.28` / `VM on` | `2.18` updates/s (`2,123,126` accepted / `0` rejected PM4 draws, `malformed=0`) | `PASS` (`ima4` reject `0`, timer arc advancing); 3D menu & `LEVEL 1` marching-ant intro rendered cleanly, middle 3D gameplay viewport rendered black (tracked for separate Rage 128 Pro follow-up) |
+
+Scope notes: **Hosted OpenGL Preview** is an opt-in Guest Tools component on Apple silicon (SDL3 GPU/Metal) and pauses saved-session snapshots while enabled because host GPU contexts are process-local. Stock 2D QuickDraw acceleration covers 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`) without Guest Tools; 8/16-bit depths, masked/blended transfers, and complex clips fall back transparently to stock Color QuickDraw. Direct RAVE titles stay on the deprecated **ATI Rage 128 Pro** adapter in Display settings.
+
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
 For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
