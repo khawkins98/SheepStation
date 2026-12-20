@@ -2052,9 +2052,22 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						    dr_on[PPCR_GPR(10) / 4] == 4 &&
 						    !memcmp(dr_on, dr_off, sizeof dr_on) &&
 						    !memcmp(df_on, df_off, sizeof df_on) && !memcmp(df2_on, df2_off, sizeof df2_on);
-						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=update-fault indexed=%d %s base=%08x result=%08x count=%u\n",
+						// Both runs above share the same signed-load policy. Compare
+						// the complete synthetic snapshot across processes as well.
+						uint64_t digest = 14695981039346656037ull;
+						auto mix = [&](const void *data, size_t size) {
+							const uint8_t *bytes = static_cast<const uint8_t *>(data);
+							for (size_t i = 0; i < size; ++i)
+								digest = (digest ^ bytes[i]) * 1099511628211ull;
+						};
+						if (ok) {
+							mix(dr_on, sizeof dr_on);
+							mix(df_on, sizeof df_on);
+							mix(df2_on, sizeof df2_on);
+						}
+						fprintf(stderr, "[JIT-XLFH-SELFTEST] case=update-fault indexed=%d %s base=%08x result=%08x count=%u digest=%016llx\n",
 						        indexed, ok ? "PASS" : "FAIL", dr_on[PPCR_GPR(3) / 4],
-						        dr_on[PPCR_GPR(5) / 4], dr_on[PPCR_GPR(10) / 4]);
+						        dr_on[PPCR_GPR(5) / 4], dr_on[PPCR_GPR(10) / 4], (unsigned long long)digest);
 						if (!ok) mh_ok = false;
 					}
 					// Shift the data-page crossing by one iteration to exercise

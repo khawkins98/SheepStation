@@ -549,6 +549,7 @@ def main():
     # counter and both invariant inputs resident. Observe skipped writes
     # through the destination register and a load after the loop.
     for threshold, mode, pressure, clobber, aliased_load in (
+        (0, None, False, False, False), (0, "01", False, False, False),
         (0, "1", False, False, False), (32, "1", False, False, False),
         (66, "1", False, False, False), (32, "0", False, False, False),
         (32, "1", True, False, False), (32, "1", False, True, False),
@@ -579,10 +580,12 @@ def main():
         words, lpc = build_split_program(setup, body, [lwz(13, 25, 0)])
         ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
         got, log = run_prog(binary, prefs, home, words, lpc,
-                            extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": mode})
+                            extra_env={} if mode is None else {"NS_JIT_SELF_LOOP_SEGMENTED": mode})
         name = f"segmented threshold={threshold} mode={mode} pressure={pressure} clobber={clobber} alias={aliased_load}"
         assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 16), 22, 25, 26]] + ["cr"])
         report = parse_report(log)
+        if mode != "1" and " segmented=" in log:
+            raise AssertionError(f"{name}: unexpected segmented policy")
         expected = int(mode == "1" and not pressure)
         if expected:
             # Both signed LT tests exit on GE. A CR reload plus TST/bit

@@ -366,16 +366,16 @@ barrier-and-helper framework.
 
 **Status**: ✅ IMPLEMENTED (Phase 4b, 2026-04).
 
-The JIT uses a hash block cache with **65,536** buckets (`JIT_BC_BUCKETS`) and a **262,144**-entry
-physical metadata pool (`JIT_BC_POOL`; default active cap `JIT_BC_POOL_REUSE_DEFAULT = 262,144` when
+The JIT uses a hash block cache with **65,536** buckets (`JIT_BC_BUCKETS`) and a **524,288**-entry
+physical metadata pool (`JIT_BC_POOL`; default active cap `JIT_BC_POOL_REUSE_DEFAULT = 524,288` when
 content reuse `#2601` is on, `JIT_BC_POOL_DEFAULT = 131,072` when off, overridable via
 `NS_JIT_BLOCK_POOL`), alongside fixed direct lookup arrays `g_direct_rom` (`1M` entries) and
 `g_direct_arena` (`256K` entries). Lookup is keyed by `uint32_t ppc_pc` (or `(xl_key, xl_host)`
 via `ppc_jit_aarch64_xlate_lookup()` for translated RAM blocks); each entry also retains the number
 of contiguous PPC source instructions represented by the generated block.
 
-Direct block chaining has a separate **524,288**-site registry (`JIT_CHAIN_SITE_POOL` /
-`JIT_CHAIN_SITE_POOL_DEFAULT = 524,288`, overridable via `NS_JIT_CHAIN_POOL`). Every chainable exit
+Direct block chaining has a separate **1,048,576**-site registry (`JIT_CHAIN_SITE_POOL` /
+`JIT_CHAIN_SITE_POOL_DEFAULT = 1,048,576`, overridable via `NS_JIT_CHAIN_POOL`). Every chainable exit
 is a reversible seven-word island: slot 0 is either `B chain_code` or the first
 standard epilogue `LDP`, and the remaining five `LDP`s plus `RET` are always
 present. Compile-time chains and later back-patches therefore share the same
@@ -553,8 +553,8 @@ Implemented in two forms in `ppc-jit.cpp`:
 
 ### Weak seam 1: ~~No block address cache~~ ✅ RESOLVED (Phase 4b)
 
-Hash block cache (`JIT_BC_BUCKETS = 65,536` buckets / `JIT_BC_POOL = 262,144` physical entries;
-default active cap `262,144` with content reuse on, `131,072` when off) implemented alongside direct
+Hash block cache (`JIT_BC_BUCKETS = 65,536` buckets / `JIT_BC_POOL = 524,288` physical entries;
+default active cap `524,288` with content reuse on, `131,072` when off) implemented alongside direct
 `g_direct_rom` (`1M`) / `g_direct_arena` (`256K`) tables. Compiled blocks are reused on subsequent
 visits. See `jit_bc_heads` / `jit_bc_pool` in `ppc-jit.cpp`.
 

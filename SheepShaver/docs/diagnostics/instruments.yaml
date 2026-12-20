@@ -13939,7 +13939,7 @@ records:
     default: "off, only literal 1 enables"
     off_state: "absent-line"
     couples_behaviour: "true"
-    output_marker: "[JIT-SELF-LOOP]"
+    output_marker: " segmented="
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     lane_visibility: "AArch64 persistent diamond loops with a condition-only back edge"
     blind_to: "Cross-page loops, CTR branches, FP, vectors and observer exclusions. Counts compiled sites only."

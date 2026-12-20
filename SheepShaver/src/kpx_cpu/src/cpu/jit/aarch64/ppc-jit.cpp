@@ -29237,7 +29237,7 @@ struct JitContentReuseContext {
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, signed_update_direct, mftb_fast, mftb_pair, isync_fast;
+    bool sl_diamond, sl_segmented, signed_update_direct, mftb_fast, mftb_pair, isync_fast;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -29339,6 +29339,7 @@ static inline JitContentReuseRecord *jit_cr_slot(uint32_t pc, uint32_t xl_key = 
     return &jit_cr_table[h & (JIT_CR_TABLE - 1u)];
 }
 static bool jit_self_loop_diamond_enabled(void);
+static bool jit_self_loop_segmented_enabled();
 static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size_t size)
 {
     JitContentReuseContext c = {};
@@ -29355,6 +29356,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.vfp_nj1_mode = vfp_spec_compile_vscr_nj1();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
     c.sl_diamond = jit_self_loop_diamond_enabled();
+    c.sl_segmented = jit_self_loop_segmented_enabled();
     c.signed_update_direct = jit_signed_update_direct();
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
     c.mftb_fast = jit_mftb_enabled();
@@ -29402,7 +29404,8 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.icount == b.icount && a.self_loop_persist == b.self_loop_persist &&
         a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
-        a.sl_diamond == b.sl_diamond && a.signed_update_direct == b.signed_update_direct &&
+        a.sl_diamond == b.sl_diamond && a.sl_segmented == b.sl_segmented &&
+        a.signed_update_direct == b.signed_update_direct &&
         a.mftb_fast == b.mftb_fast && a.mftb_pair == b.mftb_pair && a.isync_fast == b.isync_fast;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
@@ -32547,6 +32550,13 @@ static bool jit_self_loop_prescan(
 						return false;
 				}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+				// Canonical lwz/stw and native-engine memory operations can
+				// end the block in the interpreter before a skip is patched.
+				// Refuse memory diamonds on either route, including narrow ones.
+				if ((plan.load_ops || plan.store_ops) &&
+				    (newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
+				     ns_core99_native_engine_active()))
+					return false;
 				if (s_xl_jit_emit && (plan.load_ops + plan.store_ops) > 0 &&
 				    (!ns_xl_cold_flush_enabled() || !plan.all_mem_cold_flush))
 					return false;
@@ -35102,10 +35112,15 @@ bool ppc_jit_aarch64_compile_body(
 	}
 
 	size_t code_bytes = (uint8_t *)jit_code_ptr - (uint8_t *)code_start;
-	if (code_bytes > compile_reserve) {
+	if (code_bytes > compile_reserve || sl_pending_fwd_n != 0) {
 		// Diagnostic certificate failure, not the safety guard above. Never
 		// publish this block if a future emitter invalidates the source bound.
-		fprintf(stderr,"[JIT] emission bound violated: bytes=%zu reserve=%zu\n",code_bytes,compile_reserve);
+		// Even an otherwise complete inline fallback must never publish
+		// a zero branch placeholder if a future emitter exits early.
+		if (sl_pending_fwd_n)
+			fprintf(stderr, "[JIT] unresolved forward branches: %d\n", sl_pending_fwd_n);
+		else
+			fprintf(stderr,"[JIT] emission bound violated: bytes=%zu reserve=%zu\n",code_bytes,compile_reserve);
 		jit_cache_end_write(code_start,code_bytes);
 		gs_r24_block_abort();
 		jit_code_ptr=code_start;

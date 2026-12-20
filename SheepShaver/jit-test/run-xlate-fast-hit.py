@@ -124,8 +124,9 @@ update_rc, update_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1', 'NS_JIT_SIGNED_
 (out / 'signed-update.log').write_text(update_text)
 assert '[JIT-SIGNED-UPDATE] direct=1' in update_text and '[JIT-SIGNED-UPDATE]' not in text
 for indexed in (0, 1):
-    for log in (seg_text, update_text):
-        assert f'case=update-fault indexed={indexed} PASS' in log, (indexed, out)
+    pattern = rf'case=update-fault indexed={indexed} PASS .* digest=([0-9a-f]{{16}})'
+    baseline = re.findall(pattern, seg_text)
+    assert len(baseline) == 1 and baseline == re.findall(pattern, update_text), (indexed, out)
 assert update_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in update_text, (out, update_rc)
 if a.wp3_arena_census:
     wp3_rc, wp3_text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1'})
