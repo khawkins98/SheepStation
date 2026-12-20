@@ -343,6 +343,417 @@ int main() {
             "pref-policy.ts must keep typed 'sheepstation' GraphicsAdapterChoice support.",
         )
 
+    def test_sdl3_catalogue_and_add_mode_refuse_bar0_and_14bit_rowbytes_overflows(self):
+        """Verify 3840x2160x32 (BAR0 > 16 MiB) and 4096x32 (rowBytes > 0x3fff) refusal while keeping valid modes."""
+        header = read_source(ROOT / "SheepShaver/src/include/video.h")
+        start = header.index("enum {\t// viAppleID")
+        apple_ids = header[start:header.index("};", start) + 2]
+        depth_start = header.index("enum {\t// viAppleMode")
+        apple_depths = header[depth_start:header.index("inline bool IsDirectMode", depth_start)]
+        bpr_start = header.index("inline uint32 TrivialBytesPerRow(")
+        bpr_fn = header[bpr_start:header.index("\n}", bpr_start) + 2]
+
+        def extract_fn(source, signature):
+            idx = source.index(signature)
+            brace = source.index("{", idx)
+            depth = 0
+            for pos in range(brace, len(source)):
+                if source[pos] == "{":
+                    depth += 1
+                elif source[pos] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return source[idx:pos + 1]
+            raise AssertionError(f"unclosed {signature}")
+
+        harness = r"""
+#include <vector>
+#include <cassert>
+#include <cstdint>
+#include "display_modes.h"
+#define SHEEPSHAVER 1
+using uint32 = uint32_t;
+typedef int video_depth;
+struct VIDEO_MODE { int viType, x, y, resolution, row_bytes, depth; };
+std::vector<VIDEO_MODE> VideoModes;
+#define VIDEO_MODE_X mode.x
+#define VIDEO_MODE_Y mode.y
+#define VIDEO_MODE_RESOLUTION mode.resolution
+#define VIDEO_MODE_ROW_BYTES mode.row_bytes
+#define VIDEO_MODE_DEPTH mode.depth
+static bool has_mode(int, int, int, int) { return true; }
+"""
+        checks = r"""
+static bool present(int w, int h, int depth_mode) {
+    for (const auto &m : VideoModes)
+        if (m.x == w && m.y == h && m.depth == depth_mode)
+            return true;
+    return false;
+}
+int main() {
+    // 3840x2160: 32-bit exceeds 16 MiB BAR0 (33,177,600 > 16,777,216), 1..16-bit fit.
+    for (int d = APPLE_1_BIT; d <= APPLE_32_BIT; ++d)
+        add_mode(1, 3840, 2160, 0x80, TrivialBytesPerRow(3840, d), d);
+    assert(!present(3840, 2160, APPLE_32_BIT));
+    assert(present(3840, 2160, APPLE_16_BIT));
+    assert(present(3840, 2160, APPLE_8_BIT));
+    assert(present(3840, 2160, APPLE_1_BIT));
+
+    // 4096x1024: 32-bit rowBytes=16384 > 0x3fff (14-bit PixMap mask), 1..16-bit fit.
+    for (int d = APPLE_1_BIT; d <= APPLE_32_BIT; ++d)
+        add_mode(1, 4096, 1024, 0x80, TrivialBytesPerRow(4096, d), d);
+    assert(!present(4096, 1024, APPLE_32_BIT));
+    assert(present(4096, 1024, APPLE_16_BIT));
+    assert(present(4096, 1024, APPLE_8_BIT));
+
+    // 4096x2160: 32-bit exceeds 0x3fff rowBytes and 16-bit exceeds 16 MiB BAR0; 1..8-bit fit.
+    for (int d = APPLE_1_BIT; d <= APPLE_32_BIT; ++d)
+        add_mode(1, 4096, 2160, 0x80, TrivialBytesPerRow(4096, d), d);
+    assert(!present(4096, 2160, APPLE_32_BIT));
+    assert(!present(4096, 2160, APPLE_16_BIT));
+    assert(present(4096, 2160, APPLE_8_BIT));
+
+    // Standard catalogue + custom valid modes remain intact at 8/16/32-bit.
+    NSDisplayModeEntry cat[NS_DISPLAY_MAX_MODES];
+    const int n = NSDisplayBuildModeList(960, 600, 3840, 2160, cat, NS_DISPLAY_MAX_MODES);
+    assert(n >= 10 && cat[0].width == 960 && cat[0].height == 600 && cat[0].apple_id == APPLE_CUSTOM);
+    for (int i = 0; i < n; ++i) {
+        for (int d = APPLE_8_BIT; d <= APPLE_32_BIT; ++d)
+            add_mode(1, cat[i].width, cat[i].height, cat[i].apple_id, TrivialBytesPerRow(cat[i].width, d), d);
+        assert(present(cat[i].width, cat[i].height, APPLE_8_BIT));
+        assert(present(cat[i].width, cat[i].height, APPLE_16_BIT));
+        assert(present(cat[i].width, cat[i].height, APPLE_32_BIT));
+    }
+
+    // Configured 3840x2160 is preserved in NSDisplayBuildModeList for its valid lower depths,
+    // whereas an impossible geometry (65536x480) falls back to 640x480.
+    const int n4k = NSDisplayBuildModeList(3840, 2160, 3840, 2160, cat, NS_DISPLAY_MAX_MODES);
+    assert(n4k >= 1 && cat[0].width == 3840 && cat[0].height == 2160);
+    const int nbad = NSDisplayBuildModeList(65536, 480, 3840, 2160, cat, NS_DISPLAY_MAX_MODES);
+    assert(nbad >= 1 && cat[0].width == 640 && cat[0].height == 480);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "mode_filter.cpp"
+            binary = Path(directory) / "mode_filter"
+            fixture.write_text(
+                harness + apple_depths + "\n" + bpr_fn + "\n" + apple_ids + "\n" +
+                extract_fn(self.sdl3, "static int find_apple_resolution(") + "\n" +
+                extract_fn(self.sdl3, "static void add_mode(") + "\n" + checks
+            )
+            compiled = subprocess.run(
+                [
+                    "c++", "-std=c++17",
+                    "-I", str(ROOT / "SheepShaver/src/include"),
+                    str(fixture),
+                    str(ROOT / "SheepShaver/src/machine/display_modes.cpp"),
+                    "-o", str(binary),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
+
+    def test_sdl3_transactional_mode_switch_and_reopen_recovery_without_exit(self):
+        """Compile verbatim SDL3 switch/reopen recovery and prove failure recovers without QuitEmulator()/exit()."""
+        video_cpp = read_source(ROOT / "SheepShaver/src/video.cpp")
+
+        def extract_fn(source, signature):
+            idx = source.index(signature)
+            brace = source.index("{", idx)
+            depth = 0
+            for pos in range(brace, len(source)):
+                if source[pos] == "{":
+                    depth += 1
+                elif source[pos] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return source[idx:pos + 1]
+            raise AssertionError(f"unclosed {signature}")
+
+        sdl_fns = "\n\n".join(
+            extract_fn(self.sdl3, sig)
+            for sig in (
+                "static int mac_depth_of_video_depth(",
+                "static bool ns_video_reopen_should_fail(",
+                "static bool vmode_index_valid(",
+                "static int find_safe_fallback_vmode(",
+                "static bool pause_redraw_for_mode_switch(",
+                "bool SDL_monitor_desc::try_switch_to_mode(",
+                "int16 video_mode_change(",
+                "void SDL_monitor_desc::switch_to_current_mode(",
+                "bool VideoSwitchToCurrentModeForSnapshot(",
+            )
+        )
+        gen_block = video_cpp[
+            video_cpp.index("static NSDisplayResizeControl display_resize_control;") :
+            video_cpp.index("static uint64 display_resize_now()")
+        ]
+
+        harness = r"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <vector>
+#include "display_modes.h"
+#include "display_resize_control.h"
+
+#define SHEEPSHAVER 1
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using uint32 = uint32_t;
+using uint64 = uint64_t;
+using int16 = int16_t;
+using int32 = int32_t;
+
+static const int16 noErr = 0;
+static const int16 paramErr = -50;
+static const int16 controlErr = -17;
+enum {
+    APPLE_1_BIT = 0x80, APPLE_2_BIT, APPLE_4_BIT, APPLE_8_BIT, APPLE_16_BIT, APPLE_32_BIT
+};
+enum {
+    VIDEO_DEPTH_1BIT = APPLE_1_BIT, VIDEO_DEPTH_2BIT = APPLE_2_BIT,
+    VIDEO_DEPTH_4BIT = APPLE_4_BIT, VIDEO_DEPTH_8BIT = APPLE_8_BIT,
+    VIDEO_DEPTH_16BIT = APPLE_16_BIT, VIDEO_DEPTH_32BIT = APPLE_32_BIT
+};
+enum {
+    APPLE_640x480 = 0x81, APPLE_800x600 = 0x83, APPLE_1024x768 = 0x85,
+    APPLE_1280x800 = 0x8b, APPLE_1440x900 = 0x8c
+};
+enum { DIS_INVALID = 0, DIS_WINDOW = 2 };
+enum { csMode = 0, csData = 2, csPage = 6, csBaseAddr = 8 };
+#define NS_VMODES_CAPACITY 256
+
+struct VideoInfo {
+    int viType;
+    uint32 viRowBytes;
+    uint16 viXsize, viYsize;
+    uint32 viAppleMode;
+    uint32 viAppleID;
+};
+using VIDEO_MODE = VideoInfo;
+static VideoInfo VModes[NS_VMODES_CAPACITY];
+static int cur_mode = 0;
+static uint32 screen_base = 0x81000000u;
+
+struct VidLocals {
+    uint16 saveMode = 0;
+    uint32 saveData = 0;
+    uint16 savePage = 0;
+    uint32 saveBaseAddr = 0;
+};
+
+static uint8 guest_mem[256];
+static uint16 ReadMacInt16(uint32 p) { return (uint16(guest_mem[p]) << 8) | guest_mem[p + 1]; }
+static uint32 ReadMacInt32(uint32 p) { return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
+static void WriteMacInt16(uint32 p, uint16 v) { guest_mem[p] = v >> 8; guest_mem[p + 1] = v & 0xff; }
+static void WriteMacInt32(uint32 p, uint32 v) { WriteMacInt16(p, v >> 16); WriteMacInt16(p + 2, v & 0xffff); }
+
+// If QuitEmulator() is ever called on reopen failure, abort immediately.
+static void QuitEmulator(void) { std::abort(); }
+static void ErrorAlert(int) { std::abort(); }
+enum { STR_OPEN_WINDOW_ERR = 1 };
+
+static int g_irq_disable_depth = 0;
+static void DisableInterrupt(void) { ++g_irq_disable_depth; }
+static void EnableInterrupt(void) { --g_irq_disable_depth; assert(g_irq_disable_depth >= 0); }
+
+static int g_events_lock_depth = 0;
+#define LOCK_EVENTS (++g_events_lock_depth)
+#define UNLOCK_EVENTS do { --g_events_lock_depth; assert(g_events_lock_depth >= 0); } while (0)
+
+static bool redraw_thread_active = true;
+static volatile bool redraw_thread_cancel = false;
+static std::atomic<bool> thread_stop_req{false};
+static std::atomic<bool> thread_stop_ack{false};
+static bool g_simulate_ack_timeout = false;
+static uint64 g_fake_now_us = 1000;
+static uint64 GetTicks_usec(void) { return g_fake_now_us; }
+static void Delay_usec(uint32 us) {
+    g_fake_now_us += us;
+    if (!g_simulate_ack_timeout && thread_stop_req.load(std::memory_order_acquire))
+        thread_stop_ack.store(true, std::memory_order_release);
+}
+
+struct DriverMock {
+    int mode_idx = -1;
+    int palette_updates = 0;
+    void update_palette(void) { ++palette_updates; }
+};
+static DriverMock *drv = nullptr;
+static int g_palette_sets = 0, g_gamma_applies = 0;
+static void video_set_palette(void) { ++g_palette_sets; }
+static void ApplyGammaRamp(void) { ++g_gamma_applies; }
+
+static int s_last_working_vmode = -1;
+static VidLocals *g_live_cssave_observer = nullptr;
+static uint16 g_expected_staged_mode = 0;
+static uint32 g_expected_staged_data = 0;
+static bool g_verify_staging_in_open = false;
+static int g_open_calls = 0, g_close_calls = 0;
+
+class monitor_desc {
+public:
+    virtual ~monitor_desc() {}
+    virtual void switch_to_current_mode(void) = 0;
+};
+
+class SDL_monitor_desc : public monitor_desc {
+public:
+    virtual void switch_to_current_mode(void) override;
+    bool try_switch_to_mode(int target_mode, int prior_mode,
+                            int *out_active_mode, bool *out_target_opened);
+    bool video_open(void) {
+        ++g_open_calls;
+        if (g_verify_staging_in_open && g_live_cssave_observer) {
+            // Live csSave must NOT have been mutated yet while video_open() runs!
+            assert(g_live_cssave_observer->saveMode == g_expected_staged_mode);
+            assert(g_live_cssave_observer->saveData == g_expected_staged_data);
+            assert(g_live_cssave_observer->savePage == 0);
+        }
+        delete drv;
+        drv = new DriverMock{cur_mode, 0};
+        redraw_thread_cancel = false;
+        redraw_thread_active = true;
+        s_last_working_vmode = cur_mode;
+        return true;
+    }
+    void video_close(void) {
+        ++g_close_calls;
+        redraw_thread_active = false;
+        delete drv;
+        drv = nullptr;
+    }
+};
+static std::vector<monitor_desc *> VideoMonitors;
+"""
+        main_fn = r"""
+int main() {
+    VModes[0] = {DIS_WINDOW, 2560, 640, 480, APPLE_32_BIT, APPLE_640x480};
+    VModes[1] = {DIS_WINDOW, 3200, 800, 600, APPLE_32_BIT, APPLE_800x600};
+    VModes[2] = {DIS_WINDOW, 4096, 1024, 768, APPLE_32_BIT, APPLE_1024x768};
+    VModes[3] = {DIS_WINDOW, 5120, 1280, 800, APPLE_32_BIT, APPLE_1280x800};
+    VModes[4] = {DIS_WINDOW, 5760, 1440, 900, APPLE_32_BIT, APPLE_1440x900};
+    VModes[5] = {DIS_WINDOW, 800, 800, 600, APPLE_8_BIT, APPLE_800x600};
+    VModes[6] = {DIS_INVALID, 0, 0, 0, 0, 0};
+
+    SDL_monitor_desc mon;
+    VideoMonitors.push_back(&mon);
+    cur_mode = 1; // Booted at 800x600x32
+    assert(mon.video_open());
+    VideoRecordConfirmedModeSwitch(APPLE_800x600, APPLE_32_BIT, 32, 32, 3200, 800, 600, screen_base);
+    const uint64_t gen0 = VideoDisplayModeGeneration();
+    assert(gen0 == 1);
+
+    VidLocals cs;
+    cs.saveMode = APPLE_32_BIT;
+    cs.saveData = APPLE_800x600;
+    cs.savePage = 0;
+    cs.saveBaseAddr = screen_base;
+    g_live_cssave_observer = &cs;
+
+    // 1. Normal switch 800x600x32 -> 1024x768x32: verify csSave is staged until reopen succeeds.
+    unsetenv("NS_VIDEO_REOPEN_FAIL_TEST");
+    ns_video_reopen_should_fail(0, 0, true);
+    g_verify_staging_in_open = true;
+    g_expected_staged_mode = APPLE_32_BIT;
+    g_expected_staged_data = APPLE_800x600;
+    WriteMacInt16(0x20 + csMode, APPLE_32_BIT);
+    WriteMacInt32(0x20 + csData, APPLE_1024x768);
+    WriteMacInt16(0x20 + csPage, 0);
+    WriteMacInt32(0x20 + csBaseAddr, 0);
+    assert(video_mode_change(&cs, 0x20) == noErr);
+    g_verify_staging_in_open = false;
+    assert(cur_mode == 2 && drv != nullptr && drv->mode_idx == 2);
+    assert(cs.saveData == APPLE_1024x768 && cs.saveMode == APPLE_32_BIT);
+    assert(ReadMacInt32(0x20 + csBaseAddr) == screen_base);
+    assert(!thread_stop_req.load() && redraw_thread_active && g_irq_disable_depth == 0 && g_events_lock_depth == 0);
+    const uint64_t gen1 = VideoDisplayModeGeneration();
+    assert(gen1 > gen0);
+    assert(display_resize_control.snapshot().stride == 4096);
+    assert(display_resize_control.snapshot().applied_mode == APPLE_1024x768);
+
+    // 2. Target reopen failure (1280x800:once): rolls back to 1024x768x32 without QuitEmulator()!
+    setenv("NS_VIDEO_REOPEN_FAIL_TEST", "1280x800:once", 1);
+    ns_video_reopen_should_fail(0, 0, true);
+    WriteMacInt16(0x20 + csMode, APPLE_32_BIT);
+    WriteMacInt32(0x20 + csData, APPLE_1280x800);
+    WriteMacInt16(0x20 + csPage, 7);
+    assert(video_mode_change(&cs, 0x20) == controlErr);
+    assert(cur_mode == 2 && drv != nullptr && drv->mode_idx == 2);
+    assert(cs.saveData == APPLE_1024x768 && cs.saveMode == APPLE_32_BIT && cs.savePage == 0);
+    assert(!thread_stop_req.load() && redraw_thread_active && g_irq_disable_depth == 0 && g_events_lock_depth == 0);
+    assert(display_resize_control.snapshot().reopen_failed && display_resize_control.snapshot().reopen_recovered);
+    assert(display_resize_control.snapshot().stride == 4096);
+
+    // Retry 1280x800x32 now that :once is consumed -> succeeds!
+    WriteMacInt16(0x20 + csPage, 0);
+    assert(video_mode_change(&cs, 0x20) == noErr);
+    assert(cur_mode == 3 && drv != nullptr && drv->mode_idx == 3);
+    assert(cs.saveData == APPLE_1280x800 && display_resize_control.snapshot().stride == 5120);
+    const uint64_t gen2 = VideoDisplayModeGeneration();
+    assert(gen2 > gen1);
+
+    // 3. Double reopen failure (1440x900:twice -> both target 1440x900 and prior 1280x800 fail):
+    //    recovers to safe 640x480x32 fallback without QuitEmulator()!
+    setenv("NS_VIDEO_REOPEN_FAIL_TEST", "1440x900:twice", 1);
+    ns_video_reopen_should_fail(0, 0, true);
+    WriteMacInt16(0x20 + csMode, APPLE_32_BIT);
+    WriteMacInt32(0x20 + csData, APPLE_1440x900);
+    assert(video_mode_change(&cs, 0x20) == controlErr);
+    assert(cur_mode == 0 && drv != nullptr && drv->mode_idx == 0);
+    assert(cs.saveData == APPLE_640x480 && cs.saveMode == APPLE_32_BIT);
+    assert(!thread_stop_req.load() && redraw_thread_active && g_irq_disable_depth == 0);
+    assert(VideoDisplayModeGeneration() > gen2);
+    assert(display_resize_control.snapshot().stride == 2560);
+
+    // 4. Snapshot mode switch reopen failure recovers to prior working mode and returns false.
+    setenv("NS_VIDEO_REOPEN_FAIL_TEST", "once", 1);
+    ns_video_reopen_should_fail(0, 0, true);
+    cur_mode = 2; // Snapshot caller requested 1024x768 while last_working_vmode == 0 (640x480)
+    assert(!VideoSwitchToCurrentModeForSnapshot());
+    assert(cur_mode == 0 && drv != nullptr && drv->mode_idx == 0);
+    assert(!thread_stop_req.load() && redraw_thread_active);
+
+    // 5. Redraw pause timeout refuses cleanly before closing drv or mutating csSave/cur_mode.
+    unsetenv("NS_VIDEO_REOPEN_FAIL_TEST");
+    ns_video_reopen_should_fail(0, 0, true);
+    g_simulate_ack_timeout = true;
+    const int closes_before = g_close_calls;
+    WriteMacInt16(0x20 + csMode, APPLE_32_BIT);
+    WriteMacInt32(0x20 + csData, APPLE_1024x768);
+    assert(video_mode_change(&cs, 0x20) == controlErr);
+    g_simulate_ack_timeout = false;
+    assert(g_close_calls == closes_before);
+    assert(cur_mode == 0 && cs.saveData == APPLE_640x480);
+    assert(!thread_stop_req.load() && g_irq_disable_depth == 0);
+
+    delete drv;
+    drv = nullptr;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "reopen_recovery.cpp"
+            binary = Path(directory) / "reopen_recovery"
+            fixture.write_text(harness + "\n" + gen_block + "\n" + sdl_fns + "\n" + main_fn)
+            compiled = subprocess.run(
+                [
+                    "c++", "-std=c++17", "-Wall", "-Wextra",
+                    "-I", str(ROOT / "SheepShaver/src/include"),
+                    str(fixture), "-o", str(binary),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

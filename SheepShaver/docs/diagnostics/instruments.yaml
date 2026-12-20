@@ -29,6 +29,20 @@ records:
     added: "2026-12-20"
     superseded_by: null
     receipt: "[SHEEPSTATION-QDDISP] ndrv_armed ..., [SHEEPSTATION-QDDISP] ndrv_state state=2 hooks=8 exec_level=0 ..., and [SHEEPSTATION-QDDISP] ndrv_summary ... draw_calls=... ops=[...] host_reentry_calls=0."
+  - name: "NS_VIDEO_REOPEN_FAIL_TEST"
+    source_anchor: "shared/SDL/video_sdl3.cpp:ns_video_reopen_should_fail"
+    purpose: "Deterministic fault-injection hook for transactional SDL3 display mode-reopen recovery tests (once|1, twice|2, <W>x<H>:once, <W>x<H>:twice, or <W>x<H>). Injects reopen failure after video_close() during post-init mode switches so rollback to prior working mode or safe 640x480 fallback and non-exiting controlErr recovery can be verified deterministically."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[VIDEO-REOPEN-RECOVERY]"
+    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
+    lane_visibility: "SDL_monitor_desc::try_switch_to_mode() during post-init video_mode_change() and VideoSwitchToCurrentModeForSnapshot() in shared/SDL/video_sdl3.cpp; never consulted during initial VideoInit() window creation."
+    blind_to: "SDL2/X11 backends and native ATI PixMap-follow staging resizes that do not invoke VModes switch_to_current_mode()."
+    issue: null
+    added: "2026-12-20"
+    superseded_by: null
+    receipt: "[VIDEO-REOPEN-RECOVERY] injected reopen failure for WxH (remaining=...) followed by [VIDEO-REOPEN-RECOVERY] reopen failed for target=...; recovered=prior|safe_fallback active=..."
   - name: "NS_SLIRP_ALLOW_HOST_LOOPBACK"
     source_anchor: "shared/slirp/tcp_subr.c:slirp_allow_host_loopback"
     purpose: "Opt-in compatibility override allowing guest TCP, UDP, and ICMP traffic to slirp 10.0.2.x aliases (other than CTL_DNS port 53 for TCP/UDP and synthetic 10.0.2.2 echo / intercepted SheepSSL/LPD services), direct 127.0.0.0/8 host loopback, and 0.0.0.0/8. Default off refuses them."
