@@ -17,7 +17,7 @@ records:
     receipt: "[SHEEPSTATION-DISPLAY] policy latched: identity=SheepStation,Display accel=... and [SHEEPSTATION-DISPLAY] authored OF identity on video@e: model=SheepStation,Display caps_version=1.0 features=0x... control_abi=0x00010000 accel=..."
   - name: "NS_SHEEPSTATION_DISPLAY_ACCEL"
     source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
-    purpose: "Opt-in QuickDraw dispatch probe selector for the native display NDRV (probe|off; default off). Literal 'probe' arms post-startup kTaskLevel InterfaceLib!NQDMisc(6, &hook) registration inside the stock NDRV's guest-PPC DoDriverIO epilogue (zero host CallMacOS2 re-entry, never kInitialize or VBL ISR) using relocated pure-guest count-and-decline callbacks across opcodes 0..7."
+    purpose: "Opt-in QuickDraw dispatch probe selector for the SheepStation Display NDRV (probe|off; default off). Literal 'probe' implies NS_SHEEPSTATION_DISPLAY=1 unless NS_SHEEPSTATION_DISPLAY=0|off explicitly vetoes both (keeping Standard Display unprobed), and arms post-startup kTaskLevel InterfaceLib!NQDMisc(6, &hook) registration inside the stock NDRV's guest-PPC DoDriverIO epilogue (zero host CallMacOS2 re-entry, never kInitialize or VBL ISR) using relocated pure-guest count-and-decline callbacks across opcodes 0..7."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"

@@ -819,22 +819,24 @@ int main()
 		CHECK(c.sheepstation_display == true);
 		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE);
 
-		// Probe alone on Standard Display (NS_SHEEPSTATION_DISPLAY unset, ACCEL=probe).
+		// Probe alone implies SheepStation Display identity (Standard Display stays unprobed).
 		unsetenv("NS_SHEEPSTATION_DISPLAY");
 		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "probe", 1);
 		dw = (const char *)1;
 		c = MachineConfigResolve(ss_nw, &dw);
 		CHECK(dw == NULL);
-		CHECK(c.sheepstation_display == false);
+		CHECK(c.sheepstation_display == true);
 		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE);
 
-		// Explicit NS_SHEEPSTATION_DISPLAY=off vetoes ACCEL=probe with a warning.
-		setenv("NS_SHEEPSTATION_DISPLAY", "off", 1);
-		dw = NULL;
-		c = MachineConfigResolve(ss_nw, &dw);
-		CHECK(dw != NULL);
-		CHECK(c.sheepstation_display == false);
-		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		// Explicit NS_SHEEPSTATION_DISPLAY=0|off vetoes ACCEL=probe with a warning.
+		for (const char *veto_val : { "0", "off" }) {
+			setenv("NS_SHEEPSTATION_DISPLAY", veto_val, 1);
+			dw = NULL;
+			c = MachineConfigResolve(ss_nw, &dw);
+			CHECK(dw != NULL);
+			CHECK(c.sheepstation_display == false);
+			CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		}
 
 		// Mutual exclusion with MachineAtiDisplayProbeEnabled() (NS_M18_DEV_ATI=1).
 		setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
@@ -864,9 +866,15 @@ int main()
 		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
 		unsetenv("NS_M18_DISPLAY_DEVICE");
 
-		// Unknown values fail closed with a warning.
+		// Unknown values fail closed with a warning (even if ACCEL=probe is also set).
 		setenv("NS_SHEEPSTATION_DISPLAY", "bogus", 1);
 		unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL && !c.sheepstation_display &&
+		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		setenv("NS_SHEEPSTATION_DISPLAY", "bogus", 1);
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "probe", 1);
 		dw = NULL;
 		c = MachineConfigResolve(ss_nw, &dw);
 		CHECK(dw != NULL && !c.sheepstation_display &&

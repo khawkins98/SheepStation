@@ -4491,6 +4491,7 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 	 * CurrentExecutionLevel() == kTaskLevel after this leaf returns. */
 	if (err == noErr && video_private_native && video_closure_live &&
 	    video_import_table != 0 &&
+	    MachineSheepStationDisplayEnabled() &&
 	    MachineSheepStationDisplayAccelProbeEnabled() &&
 	    (commandCode == kControlCommand || commandCode == kStatusCommand) &&
 	    EmulOpGuestDesktopReady()) {

@@ -399,13 +399,16 @@ void MachineSheepStationDisplayResolve(
 
 	bool want_display = false;
 	bool display_explicit_off = false;
+	bool display_invalid = false;
 	if (env_display != NULL && *env_display != '\0') {
 		if (strcmp(env_display, "1") == 0) {
 			want_display = true;
 		} else if (MachineEnvValueIsOff(env_display)) {
 			display_explicit_off = true;
-		} else if (warning) {
-			*warning = "NS_SHEEPSTATION_DISPLAY has an unknown value (expected 0|1|off) - using off";
+		} else {
+			display_invalid = true;
+			if (warning)
+				*warning = "NS_SHEEPSTATION_DISPLAY has an unknown value (expected 0|1|off) - using off";
 		}
 	}
 
@@ -420,16 +423,22 @@ void MachineSheepStationDisplayResolve(
 		}
 	}
 
-	if (!want_display &&
-	    want_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF)
-		return;
-
-	if (display_explicit_off &&
-	    want_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF) {
-		if (warning && *warning == NULL)
+	// Standard Display stays strictly unprobed: an explicit NS_SHEEPSTATION_DISPLAY=0|off
+	// (or invalid value) vetoes NS_SHEEPSTATION_DISPLAY_ACCEL=probe, whereas
+	// NS_SHEEPSTATION_DISPLAY_ACCEL=probe alone implies SheepStation Display identity.
+	if (display_explicit_off) {
+		if (want_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF &&
+		    warning && *warning == NULL)
 			*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL=probe ignored because NS_SHEEPSTATION_DISPLAY is explicitly off";
 		return;
 	}
+	if (display_invalid)
+		return;
+	if (want_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF)
+		want_display = true;
+
+	if (!want_display)
+		return;
 
 	if (profile != MACHINE_NEWWORLD || !native_display_enabled) {
 		if (warning && *warning == NULL)
@@ -491,7 +500,8 @@ MachineSheepStationDisplayAccel MachineSheepStationDisplayAccelMode(void)
 
 bool MachineSheepStationDisplayAccelProbeEnabled(void)
 {
-	return MachineSheepStationDisplayAccelMode() ==
+	return MachineSheepStationDisplayEnabled() &&
+	       MachineSheepStationDisplayAccelMode() ==
 	       MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE;
 }
 
