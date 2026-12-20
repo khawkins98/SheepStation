@@ -11080,6 +11080,8 @@ mod tests {
         let p = create_profile(&req).unwrap();
         update_metadata(&p.id, |p| {
             p.ati_graphics = false;
+            p.graphics_adapter = None;
+            p.graphics_choice_remembered = false;
             p.graphics_policy_version = 0;
         })
         .unwrap();
@@ -11350,6 +11352,8 @@ mod tests {
             let profile = create_profile(&req).unwrap();
             update_metadata(&profile.id, |vm| {
                 vm.ati_graphics = false;
+                vm.graphics_adapter = None;
+                vm.graphics_choice_remembered = false;
                 vm.graphics_policy_version = 0;
             })
             .unwrap();

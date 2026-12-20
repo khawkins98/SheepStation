@@ -684,7 +684,7 @@ export function renderSettingsSectionContent(
           <option value="false" ${!adapterDisplay.followsHostWindow || !followWindowOn ? "selected" : ""}>Off — scale the existing desktop</option>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "r100"
-          ? "The experimental Radeon R100 display uses a fixed guest mode. Select ATI Rage 128 Pro or Standard Display to follow window changes."
+          ? "The experimental Radeon R100 display uses a fixed guest mode. Select SheepStation Display, ATI Rage 128 Pro, or Standard Display to follow window changes."
           : graphicsAdapter === "rage128"
           ? "A Console drag previews the nearest valid ATI mode and asks before switching. Applying it can pause and redraw Mac OS for several seconds. Larger modes may use fewer colours."
           : "A Console drag asks before changing to the nearest offered resolution. Applying it can pause and redraw Mac OS for several seconds. Turn this off for a fixed desktop that scales to fit."}</p>

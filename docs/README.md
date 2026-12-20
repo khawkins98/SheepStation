@@ -70,7 +70,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/DOCS-REVIEW-METHODOLOGY.md`](dev/DOCS-REVIEW-METHODOLOGY.md) | Repeatable method for bounded documentation tightening. |
 | [`dev/RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md) | Manual test of the SheepStation release `.app` on a clean second Mac. |
 | [`dev/SHEEPRAZOR-OPENGL-SPIKE.md`](dev/SHEEPRAZOR-OPENGL-SPIKE.md) | OpenGL guest library bridge prototype and estimate for a per-VM option. |
-| [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | New-Mac default native display adapter (SheepStation Display): design, Waves 1-5 receipts, and deprecated manual adapter options. |
+| [`dev/SHEEPSTATION-DISPLAY-PLAN.md`](dev/SHEEPSTATION-DISPLAY-PLAN.md) | New-Mac default native display adapter (SheepStation Display): design, Waves 1-4 receipts, new-Mac default cutover, and deprecated manual adapter options. |
 | [`dev/SHEEPSTATION-DISPLAY-W1-DISPATCH.md`](dev/SHEEPSTATION-DISPLAY-W1-DISPATCH.md) | Wave 1 device identity, `NQDMisc(6)` dispatch proof, and NameRegistry probe receipts. |
 | [`dev/SHEEPSTATION-DISPLAY-W1-BASELINE.md`](dev/SHEEPSTATION-DISPLAY-W1-BASELINE.md) | Wave 1 matched Standard vs. Rage 128 work-count baseline and prior-build snapshot check. |
 | [`dev/SHEEPSTATION-DISPLAY-W2-MODES.md`](dev/SHEEPSTATION-DISPLAY-W2-MODES.md) | Wave 2 BAR0/14-bit pitch mode filtering, transactional SDL3 reopen recovery, and 11-boot mode matrix. |

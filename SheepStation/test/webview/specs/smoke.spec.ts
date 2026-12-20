@@ -1054,8 +1054,8 @@ describe("SheepStation packaged WebView", () => {
     });
     await browser.waitUntil(() => {
       const saved = readManifest(library);
-      return saved[0]?.ati_graphics === false && saved[0]?.r100_graphics === false;
-    }, { timeoutMsg: "Default Display option did not persist from the Ps default" });
+      return saved[0]?.ati_graphics === false && saved[0]?.r100_graphics === false && saved[0]?.graphics_adapter == null;
+    }, { timeoutMsg: "Default Display option did not persist from the SheepStation Display default" });
     await expectValue("#setting-graphics-adapter", "default");
     await browser.execute(() => {
       const select = document.querySelector<HTMLSelectElement>("#setting-graphics-adapter");
@@ -1120,7 +1120,7 @@ describe("SheepStation packaged WebView", () => {
     fs.mkdirSync(artifacts, { recursive: true });
     fs.writeFileSync(path.join(artifacts, "ati-settings.json"), `${JSON.stringify({
       vmId,
-      persistedChoices: ["rage128:default", "default", "rage128:auto", "rage128:cpu", "rage128:auto", "r100", "default"],
+      persistedChoices: ["sheepstation:default", "default", "rage128:auto", "rage128:cpu", "rage128:auto", "r100", "default"],
       finalChoice: "default",
     }, null, 2)}\n`);
   });
@@ -1148,7 +1148,7 @@ describe("SheepStation packaged WebView", () => {
     settings.startupChooserRetired=true;
     fs.writeFileSync(settingsEvidence,JSON.stringify(settings,null,2)+"\n");
     fs.writeFileSync(path.join(artifacts,"startup-graphics-choice.json"),JSON.stringify({
-      scope:"assets-free UI/persistence only; actual launch refused",cancelUnchanged:true,
+      scope:"assets-free UI/persistence only; actual launch refused",launchRefusalUnchanged:true,
       startupChooserRetired:true,
     },null,2)+"\n");
   });
