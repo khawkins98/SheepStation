@@ -47,6 +47,29 @@ enum {
 #define NS_DISPLAY_CONTROL_ENABLE 0x00000001u
 #define NS_DISPLAY_IRQ_VBL        0x00000001u
 
+/*
+ * Opt-in SheepStation Display Open Firmware identity and versioned capability
+ * record (NS_SHEEPSTATION_DISPLAY=1). Published on the existing /pci@f2000000/
+ * video@e node without changing PCI IDs, BAR0/BAR1 layout, or VBL semantics.
+ *
+ * Property "SheepStation,display-caps" carries four big-endian 32-bit cells:
+ *   cell 0: MAGIC       "SSDC" (0x53534443)
+ *   cell 1: VERSION     major:minor (0x00010000 = 1.0)
+ *   cell 2: FEATURES    implemented capability bitmap (never advertises
+ *                       unimplemented 2D/3D operations)
+ *   cell 3: CONTROL_ABI BAR1 control-plane version (NS_DISPLAY_VERSION)
+ */
+#define NS_SHEEPSTATION_DISPLAY_MODEL          "SheepStation,Display"
+#define NS_SHEEPSTATION_DISPLAY_CAPS_PROP      "SheepStation,display-caps"
+#define NS_SHEEPSTATION_DISPLAY_CAPS_MAGIC     0x53534443u /* "SSDC" */
+#define NS_SHEEPSTATION_DISPLAY_CAPS_VERSION_1 0x00010000u /* 1.0 */
+#define NS_SHEEPSTATION_DISPLAY_CAPS_CELLS     4u
+#define NS_SHEEPSTATION_DISPLAY_CAPS_BYTES     16u
+
+#define NS_SHEEPSTATION_DISPLAY_CAP_SCANOUT_BAR0 0x00000001u
+#define NS_SHEEPSTATION_DISPLAY_CAP_VBL_IRQ_BAR1 0x00000002u
+#define NS_SHEEPSTATION_DISPLAY_CAP_NQD_PROBE    0x00000004u
+
 typedef void (*NSDisplayIRQOutputFn)(void *opaque, bool asserted);
 
 class DeviceStateWriter;

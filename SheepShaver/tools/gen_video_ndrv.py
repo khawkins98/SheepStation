@@ -229,6 +229,7 @@ IMPORT_LIBRARIES = (
             "GetInterruptFunctions",
             "InstallInterruptFunctions",
             "QueueSecondaryInterruptHandler",
+            "CurrentExecutionLevel",
         ),
     ),
     (
@@ -253,10 +254,11 @@ IMPORT_LIBRARIES = (
 )
 
 IMPORT_MAGIC = fourcc("NSDI")
-# Version 3 moves VSL dispatch from the primary PCI ISR to a coalesced native
-# DriverServices secondary interrupt handler.
-IMPORT_VERSION = 3
+# Version 4 adds CurrentExecutionLevel and relocated guest-PPC count-and-decline
+# QuickDraw hook TVectors for post-startup kTaskLevel NQDMisc(6, &hook) probing.
+IMPORT_VERSION = 4
 IMPORT_COUNT = sum(len(symbols) for _, symbols in IMPORT_LIBRARIES)
+NQD_DRAW_OP_COUNT = 8
 DRIVER_IO_TVECTOR_OFFSET = 0
 DRIVER_DESCRIPTION_OFFSET = 8
 IMPORT_HEADER_OFFSET = 136
@@ -272,7 +274,11 @@ ISR_TVECTOR_OFFSET = align(SOURCE_ENABLED_OFFSET + 4, 3)
 ISR_TVECTOR_SIZE = 8
 SECONDARY_TVECTOR_OFFSET = ISR_TVECTOR_OFFSET + ISR_TVECTOR_SIZE
 SECONDARY_TVECTOR_SIZE = 8
-DRIVER_IST_OFFSET = SECONDARY_TVECTOR_OFFSET + SECONDARY_TVECTOR_SIZE
+NQD_DRAW_TVECTORS_OFFSET = SECONDARY_TVECTOR_OFFSET + SECONDARY_TVECTOR_SIZE
+NQD_DRAW_TVECTORS_SIZE = NQD_DRAW_OP_COUNT * 8
+NQD_SYNC_TVECTOR_OFFSET = NQD_DRAW_TVECTORS_OFFSET + NQD_DRAW_TVECTORS_SIZE
+NQD_SYNC_TVECTOR_SIZE = 8
+DRIVER_IST_OFFSET = NQD_SYNC_TVECTOR_OFFSET + NQD_SYNC_TVECTOR_SIZE
 DRIVER_IST_SIZE = 24
 PROPERTY_SIZE_OFFSET = DRIVER_IST_OFFSET + DRIVER_IST_SIZE
 AAPL_ADDRESS_OFFSET = PROPERTY_SIZE_OFFSET + 4
@@ -317,10 +323,33 @@ FIRST_ISR_COMMAND_OFFSET = FIRST_ISR_DEPTH_OFFSET + 4
 OPEN_STAGE_OFFSET = FIRST_ISR_COMMAND_OFFSET + 4
 OPEN_FAILURE_STATUS_OFFSET = OPEN_STAGE_OFFSET + 4
 
+NQD_HOOK_INFO_OFFSET = OPEN_FAILURE_STATUS_OFFSET + 4
+NQD_HOOK_INFO_SIZE = 12
+NQD_PROBE_ARMED_OFFSET = NQD_HOOK_INFO_OFFSET + NQD_HOOK_INFO_SIZE
+NQD_PROBE_STATE_OFFSET = NQD_PROBE_ARMED_OFFSET + 4
+NQD_PROBE_ACTIVE_OFFSET = NQD_PROBE_STATE_OFFSET + 4
+NQD_PROBE_TASK_ATTEMPTS_OFFSET = NQD_PROBE_ACTIVE_OFFSET + 4
+NQD_PROBE_NON_TASK_SKIPS_OFFSET = NQD_PROBE_TASK_ATTEMPTS_OFFSET + 4
+NQD_PROBE_LAST_EXEC_LEVEL_OFFSET = NQD_PROBE_NON_TASK_SKIPS_OFFSET + 4
+NQD_PROBE_REG_COMMAND_OFFSET = NQD_PROBE_LAST_EXEC_LEVEL_OFFSET + 4
+NQD_PROBE_REG_KIND_OFFSET = NQD_PROBE_REG_COMMAND_OFFSET + 4
+NQD_PROBE_HOOKS_INSTALLED_OFFSET = NQD_PROBE_REG_KIND_OFFSET + 4
+NQD_PROBE_DRAW_CALLS_OFFSET = NQD_PROBE_HOOKS_INSTALLED_OFFSET + 4
+NQD_PROBE_SYNC_CALLS_OFFSET = NQD_PROBE_DRAW_CALLS_OFFSET + 4
+NQD_PROBE_INACTIVE_CALLS_OFFSET = NQD_PROBE_SYNC_CALLS_OFFSET + 4
+NQD_PROBE_FIRST_PARAMS_OFFSET = NQD_PROBE_INACTIVE_CALLS_OFFSET + 4
+NQD_PROBE_LAST_PARAMS_OFFSET = NQD_PROBE_FIRST_PARAMS_OFFSET + 4
+NQD_PROBE_OP_CALLS_OFFSET = NQD_PROBE_LAST_PARAMS_OFFSET + 4
+NQD_PROBE_OP_CALLS_SIZE = NQD_DRAW_OP_COUNT * 4
+
+NQD_PROBE_STATE_IDLE = 0
+NQD_PROBE_STATE_REGISTERING = 1
+NQD_PROBE_STATE_REGISTERED = 2
+
 DRIVER_IST_NAME = b"driver-ist\0"
 AAPL_ADDRESS_NAME = b"AAPL,address\0"
 ASSIGNED_ADDRESSES_NAME = b"assigned-addresses\0"
-DRIVER_IST_NAME_OFFSET = OPEN_FAILURE_STATUS_OFFSET + 4
+DRIVER_IST_NAME_OFFSET = NQD_PROBE_OP_CALLS_OFFSET + NQD_PROBE_OP_CALLS_SIZE
 AAPL_ADDRESS_NAME_OFFSET = (
     DRIVER_IST_NAME_OFFSET + len(DRIVER_IST_NAME)
 )
@@ -384,12 +413,13 @@ IMPORT_OFFSETS = {
     "GetInterruptFunctions": IMPORT_POINTERS_OFFSET + 1 * 4,
     "InstallInterruptFunctions": IMPORT_POINTERS_OFFSET + 2 * 4,
     "QueueSecondaryInterruptHandler": IMPORT_POINTERS_OFFSET + 3 * 4,
-    "RegistryPropertyGetSize": IMPORT_POINTERS_OFFSET + 4 * 4,
-    "RegistryPropertyGet": IMPORT_POINTERS_OFFSET + 5 * 4,
-    "VSLNewInterruptService": IMPORT_POINTERS_OFFSET + 6 * 4,
-    "VSLDisposeInterruptService": IMPORT_POINTERS_OFFSET + 7 * 4,
-    "VSLDoInterruptService": IMPORT_POINTERS_OFFSET + 8 * 4,
-    "NQDMisc": IMPORT_POINTERS_OFFSET + 9 * 4,
+    "CurrentExecutionLevel": IMPORT_POINTERS_OFFSET + 4 * 4,
+    "RegistryPropertyGetSize": IMPORT_POINTERS_OFFSET + 5 * 4,
+    "RegistryPropertyGet": IMPORT_POINTERS_OFFSET + 6 * 4,
+    "VSLNewInterruptService": IMPORT_POINTERS_OFFSET + 7 * 4,
+    "VSLDisposeInterruptService": IMPORT_POINTERS_OFFSET + 8 * 4,
+    "VSLDoInterruptService": IMPORT_POINTERS_OFFSET + 9 * 4,
+    "NQDMisc": IMPORT_POINTERS_OFFSET + 10 * 4,
 }
 
 
@@ -443,13 +473,17 @@ def build_loader(
     )
     assert isr_delta > 0
     assert secondary_tvector_offset == isr_tvector_offset + 8
+    assert NQD_DRAW_TVECTORS_OFFSET == secondary_tvector_offset + 8
+    assert NQD_SYNC_TVECTOR_OFFSET == (
+        NQD_DRAW_TVECTORS_OFFSET + NQD_DRAW_TVECTORS_SIZE
+    )
+    callback_tvector_relocs = (0x4600,) * (2 + NQD_DRAW_OP_COUNT + 1)
     reloc_chunks = (
         0x4600,  # RelocTVector8(1): {code section, data/TOC section}
         0x8000 | ((import_table_offset - 8) - 1),  # RelocIncrPosition
         0x4A00 | (IMPORT_COUNT - 1),  # RelocImportRun(IMPORT_COUNT)
         0x8000 | (isr_delta - 1),  # RelocIncrPosition
-        0x4600,  # ISR {code section, data/TOC section}
-        0x4600,  # secondary {code section, data/TOC section}
+        *callback_tvector_relocs,
     )
     reloc_instructions = b"".join(u16(chunk) for chunk in reloc_chunks)
 
@@ -937,10 +971,84 @@ def build_blob() -> bytes:
     main.emit(ppc_d(14, 0, 0, 0))
     main.emit(ppc_d(36, 0, 2, OPEN_ARM_PENDING_OFFSET))
     emit_sync_vbl(main, "after_lifecycle")
+
+    # Optional count-and-decline QuickDraw dispatch probe
+    # (NS_SHEEPSTATION_DISPLAY_ACCEL=probe). The host arms NQD_PROBE_ARMED only
+    # after EmulOpGuestDesktopReady() on a runtime Control/Status command, never
+    # during kInitialize or kOpen. Registration executes strictly in guest PPC
+    # when CurrentExecutionLevel() == kTaskLevel (0), inside an 80-byte outgoing
+    # sub-frame so Mixed Mode's variadic parameter spills inside NQDMisc cannot
+    # overwrite DoDriverIO's saved commandID/commandKind/err slots.
+    main.emit(ppc_d(32, 0, 2, NQD_PROBE_ARMED_OFFSET))
+    main.emit(ppc_d(11, 0, 0, 0))
+    main.branch_conditional(12, 2, "after_lifecycle")
+    main.emit(ppc_d(32, 0, 2, NQD_PROBE_STATE_OFFSET))
+    main.emit(ppc_d(11, 0, 0, NQD_PROBE_STATE_IDLE))
+    main.branch_conditional(4, 2, "after_lifecycle")
+    main.emit(ppc_d(32, 0, 1, 44))        # saved err == noErr?
+    main.emit(ppc_d(11, 0, 0, 0))
+    main.branch_conditional(4, 2, "after_lifecycle")
+    main.emit(ppc_d(32, 0, 2, DRIVER_IO_DEPTH_OFFSET))
+    main.emit(ppc_d(11, 0, 0, 1))
+    main.branch_conditional(4, 2, "after_lifecycle")
+    main.emit(ppc_d(32, 0, 2, SECONDARY_RUNNING_OFFSET))
+    main.emit(ppc_d(11, 0, 0, 0))
+    main.branch_conditional(4, 2, "after_lifecycle")
+    main.emit(ppc_d(11, 0, 6, 4))         # kControlCommand
+    main.branch_conditional(12, 2, "nqd_probe_check_level")
+    main.emit(ppc_d(11, 0, 6, 5))         # kStatusCommand
+    main.branch_conditional(4, 2, "after_lifecycle")
+
+    main.label("nqd_probe_check_level")
+    main.emit(ppc_d(37, 1, 1, -80))       # stwu r1,-80(r1): protect parent frame
+    emit_import_call(main, "CurrentExecutionLevel")
+    main.emit(ppc_d(36, 3, 2, NQD_PROBE_LAST_EXEC_LEVEL_OFFSET))
+    main.emit(ppc_d(11, 0, 3, 0))         # kTaskLevel == 0
+    main.branch_conditional(12, 2, "nqd_probe_register")
+    emit_increment(main, NQD_PROBE_NON_TASK_SKIPS_OFFSET)
+    main.emit(ppc_d(14, 1, 1, 80))
+    main.branch("after_lifecycle")
+
+    main.label("nqd_probe_register")
+    emit_increment(main, NQD_PROBE_TASK_ATTEMPTS_OFFSET)
+    main.emit(ppc_d(32, 9, 1, 80 + 36))   # saved commandCode
+    main.emit(ppc_d(36, 9, 2, NQD_PROBE_REG_COMMAND_OFFSET))
+    main.emit(ppc_d(32, 9, 1, 80 + 40))   # saved commandKind
+    main.emit(ppc_d(36, 9, 2, NQD_PROBE_REG_KIND_OFFSET))
+    main.emit(ppc_d(14, 0, 0, NQD_PROBE_STATE_REGISTERING))
+    main.emit(ppc_d(36, 0, 2, NQD_PROBE_STATE_OFFSET))
+    main.emit(ppc_d(14, 0, 0, 1))
+    main.emit(ppc_d(36, 0, 2, NQD_PROBE_ACTIVE_OFFSET))
+    main.emit(ppc_d(14, 9, 0, 0))
+    main.emit(ppc_d(36, 9, 1, 64))        # op index above 24..55 parameter area
+
+    main.label("nqd_probe_reg_loop")
+    main.emit(ppc_d(32, 9, 1, 64))
+    main.emit(ppc_rlwinm(10, 9, 3, 0, 28))  # slwi r10,r9,3 (op * 8)
+    main.emit(ppc_d(14, 10, 10, NQD_DRAW_TVECTORS_OFFSET))
+    main.emit(ppc_x(31, 10, 2, 10, 266))    # add r10,r2,r10
+    main.emit(ppc_d(36, 10, 2, NQD_HOOK_INFO_OFFSET))
+    main.emit(ppc_d(14, 10, 2, NQD_SYNC_TVECTOR_OFFSET))
+    main.emit(ppc_d(36, 10, 2, NQD_HOOK_INFO_OFFSET + 4))
+    main.emit(ppc_d(36, 9, 2, NQD_HOOK_INFO_OFFSET + 8))
+    main.emit(ppc_d(14, 3, 0, 6))           # NQDMisc(6, &hook_info)
+    main.emit(ppc_d(14, 4, 2, NQD_HOOK_INFO_OFFSET))
+    emit_import_call(main, "NQDMisc")
+    emit_increment(main, NQD_PROBE_HOOKS_INSTALLED_OFFSET)
+    main.emit(ppc_d(32, 9, 1, 64))
+    main.emit(ppc_d(14, 9, 9, 1))
+    main.emit(ppc_d(36, 9, 1, 64))
+    main.emit(ppc_d(11, 0, 9, NQD_DRAW_OP_COUNT))
+    main.branch_conditional(12, 0, "nqd_probe_reg_loop")  # blt
+
+    main.emit(ppc_d(14, 0, 0, NQD_PROBE_STATE_REGISTERED))
+    main.emit(ppc_d(36, 0, 2, NQD_PROBE_STATE_OFFSET))
+    main.emit(ppc_d(14, 1, 1, 80))
     main.branch("after_lifecycle")
 
     main.label("cleanup_lifecycle")
     main.emit(ppc_d(14, 0, 0, 0))
+    main.emit(ppc_d(36, 0, 2, NQD_PROBE_ACTIVE_OFFSET))
     main.emit(ppc_d(36, 0, 2, VBL_ENABLED_OFFSET))
     emit_quiesce_bar(main)
 
@@ -1272,9 +1380,52 @@ def build_blob() -> bytes:
     secondary.emit(0x4E800020)
     secondary_code = secondary.finish()
 
+    # Pure-guest leaf count-and-decline QuickDraw callbacks. Each opcode entry
+    # tags r0 with its accl_hook_info index (0..7), records invocation counts
+    # and parameter pointers in this NDRV's data section, leaves acclDrawProc
+    # untouched, and returns r3=0 so stock QuickDraw draws every pixel.
+    nqd = PPCCode()
+    for op in range(NQD_DRAW_OP_COUNT):
+        nqd.label(f"nqd_draw_op_{op}")
+        nqd.emit(ppc_d(14, 0, 0, op))
+        nqd.branch("nqd_draw_common")
+    nqd.label("nqd_draw_common")
+    nqd.emit(ppc_d(32, 9, 2, NQD_PROBE_ACTIVE_OFFSET))
+    nqd.emit(ppc_d(11, 0, 9, 0))
+    nqd.branch_conditional(12, 2, "nqd_draw_inactive")
+    emit_increment(nqd, NQD_PROBE_DRAW_CALLS_OFFSET)
+    nqd.emit(ppc_rlwinm(10, 0, 2, 0, 29))
+    nqd.emit(ppc_d(14, 10, 10, NQD_PROBE_OP_CALLS_OFFSET))
+    nqd.emit(ppc_x(31, 9, 2, 10, 23))     # lwzx r9,r2,r10
+    nqd.emit(ppc_d(14, 9, 9, 1))
+    nqd.emit(ppc_x(31, 9, 2, 10, 151))    # stwx r9,r2,r10
+    nqd.emit(ppc_d(32, 9, 2, NQD_PROBE_FIRST_PARAMS_OFFSET))
+    nqd.emit(ppc_d(11, 0, 9, 0))
+    nqd.branch_conditional(4, 2, "nqd_draw_have_first")
+    nqd.emit(ppc_d(36, 3, 2, NQD_PROBE_FIRST_PARAMS_OFFSET))
+    nqd.label("nqd_draw_have_first")
+    nqd.emit(ppc_d(36, 3, 2, NQD_PROBE_LAST_PARAMS_OFFSET))
+    nqd.emit(ppc_d(14, 3, 0, 0))
+    nqd.emit(0x4E800020)
+    nqd.label("nqd_draw_inactive")
+    emit_increment(nqd, NQD_PROBE_INACTIVE_CALLS_OFFSET)
+    nqd.emit(ppc_d(14, 3, 0, 0))
+    nqd.emit(0x4E800020)
+    nqd.label("nqd_sync")
+    emit_increment(nqd, NQD_PROBE_SYNC_CALLS_OFFSET)
+    nqd.emit(ppc_d(14, 3, 0, 1))
+    nqd.emit(0x4E800020)
+    nqd_code = nqd.finish()
+
     isr_code_offset = len(main_code)
     secondary_code_offset = isr_code_offset + len(isr_code)
-    code = main_code + isr_code + secondary_code
+    nqd_code_offset = secondary_code_offset + len(secondary_code)
+    nqd_draw_op_offsets = tuple(
+        nqd_code_offset + nqd.labels[f"nqd_draw_op_{op}"] * 4
+        for op in range(NQD_DRAW_OP_COUNT)
+    )
+    nqd_sync_code_offset = nqd_code_offset + nqd.labels["nqd_sync"] * 4
+    code = main_code + isr_code + secondary_code + nqd_code
 
     # data+0 is DoDriverIO's TVector and data+8 is DriverDescription.
     import_header = IMPORT_MAGIC + u32(IMPORT_VERSION) + u32(IMPORT_COUNT)
@@ -1290,6 +1441,11 @@ def build_blob() -> bytes:
     data += u32(isr_code_offset) + u32(0)
     assert len(data) == SECONDARY_TVECTOR_OFFSET
     data += u32(secondary_code_offset) + u32(0)
+    assert len(data) == NQD_DRAW_TVECTORS_OFFSET
+    for op_code_offset in nqd_draw_op_offsets:
+        data += u32(op_code_offset) + u32(0)
+    assert len(data) == NQD_SYNC_TVECTOR_OFFSET
+    data += u32(nqd_sync_code_offset) + u32(0)
     data += bytes(DRIVER_IST_NAME_OFFSET - len(data))
     data += DRIVER_IST_NAME + AAPL_ADDRESS_NAME + ASSIGNED_ADDRESSES_NAME
     data += bytes(GAMMA_OFFSET + GAMMA_SCRATCH_SIZE - len(data))
@@ -1385,6 +1541,22 @@ def validate_blob(blob: bytes) -> None:
     )
     assert secondary_toc == 0
     assert isr_code_offset < secondary_code_offset < sections[0][2]
+    prev_nqd_offset = secondary_code_offset
+    for op in range(NQD_DRAW_OP_COUNT):
+        op_offset, op_toc = struct.unpack_from(
+            ">II", blob, data_offset + NQD_DRAW_TVECTORS_OFFSET + op * 8
+        )
+        assert op_toc == 0
+        assert prev_nqd_offset < op_offset < sections[0][2]
+        prev_nqd_offset = op_offset
+    nqd_sync_offset, nqd_sync_toc = struct.unpack_from(
+        ">II", blob, data_offset + NQD_SYNC_TVECTOR_OFFSET
+    )
+    assert nqd_sync_toc == 0
+    assert prev_nqd_offset < nqd_sync_offset < sections[0][2]
+    nqd_code_offset = struct.unpack_from(
+        ">I", blob, data_offset + NQD_DRAW_TVECTORS_OFFSET
+    )[0]
     isr_prologue = (
         0x7C0802A6,
         ppc_d(36, 2, 1, 12),
@@ -1460,6 +1632,8 @@ def validate_blob(blob: bytes) -> None:
         ("GetInterruptFunctions", 1),
         ("InstallInterruptFunctions", 2),
         ("QueueSecondaryInterruptHandler", 2),
+        ("CurrentExecutionLevel", 1),
+        ("NQDMisc", 1),
     ):
         assert code.count(words(*import_call_words(api))) == expected
 
@@ -1537,9 +1711,12 @@ def validate_blob(blob: bytes) -> None:
 
     # ISR ownership is decided from IRQ_STATUS. It W1C-acknowledges and orders
     # the device before coalescing one native DriverServices secondary call.
-    # Only the secondary callback may enter VideoServices.
+    # Only the secondary callback may enter VideoServices. Neither ISR nor
+    # secondary may call NQDMisc.
     isr_code = code[isr_code_offset:secondary_code_offset]
-    secondary_code = code[secondary_code_offset:]
+    secondary_code = code[secondary_code_offset:nqd_code_offset]
+    assert isr_code.count(words(*import_call_words("NQDMisc"))) == 0
+    assert secondary_code.count(words(*import_call_words("NQDMisc"))) == 0
     status_ack = words(
         ppc_d(32, 0, 9, DISPLAY_REG_IRQ_STATUS),
         ppc_d(28, 0, 0, DISPLAY_IRQ_VBL),
@@ -1627,20 +1804,25 @@ def validate_blob(blob: bytes) -> None:
     section_index, reserved, chunks, first = struct.unpack_from(
         ">HHII", blob, relocation_headers_offset
     )
-    assert (section_index, reserved, chunks, first) == (1, 0, 6, 0)
-    relocation_offset = loader_offset + loader_header[9]
-    isr_delta = (
-        ISR_TVECTOR_OFFSET
-        - (IMPORT_POINTERS_OFFSET + IMPORT_COUNT * 4)
-    )
-    assert struct.unpack_from(">6H", blob, relocation_offset) == (
+    expected_reloc_chunks = (
         0x4600,
         0x8000 | ((IMPORT_POINTERS_OFFSET - 8) - 1),
         0x4A00 | (IMPORT_COUNT - 1),
-        0x8000 | (isr_delta - 1),
-        0x4600,
-        0x4600,
+        0x8000
+        | (
+            ISR_TVECTOR_OFFSET
+            - (IMPORT_POINTERS_OFFSET + IMPORT_COUNT * 4)
+            - 1
+        ),
+        *(0x4600,) * (2 + NQD_DRAW_OP_COUNT + 1),
     )
+    assert (section_index, reserved, chunks, first) == (
+        1, 0, len(expected_reloc_chunks), 0,
+    )
+    relocation_offset = loader_offset + loader_header[9]
+    assert struct.unpack_from(
+        f">{len(expected_reloc_chunks)}H", blob, relocation_offset
+    ) == expected_reloc_chunks
 
 
 def render_include(blob: bytes) -> str:
@@ -1666,6 +1848,8 @@ def render_abi_header() -> str:
             IMPORT_OFFSETS["InstallInterruptFunctions"],
         "QUEUE_SECONDARY_INTERRUPT_HANDLER_OFFSET":
             IMPORT_OFFSETS["QueueSecondaryInterruptHandler"],
+        "CURRENT_EXECUTION_LEVEL_OFFSET":
+            IMPORT_OFFSETS["CurrentExecutionLevel"],
         "REGISTRY_PROPERTY_GET_SIZE_OFFSET":
             IMPORT_OFFSETS["RegistryPropertyGetSize"],
         "REGISTRY_PROPERTY_GET_OFFSET":
@@ -1681,6 +1865,9 @@ def render_abi_header() -> str:
         "SOURCE_ENABLED_OFFSET": SOURCE_ENABLED_OFFSET,
         "ISR_TVECTOR_OFFSET": ISR_TVECTOR_OFFSET,
         "SECONDARY_TVECTOR_OFFSET": SECONDARY_TVECTOR_OFFSET,
+        "NQD_DRAW_OP_COUNT": NQD_DRAW_OP_COUNT,
+        "NQD_DRAW_TVECTORS_OFFSET": NQD_DRAW_TVECTORS_OFFSET,
+        "NQD_SYNC_TVECTOR_OFFSET": NQD_SYNC_TVECTOR_OFFSET,
         "DRIVER_IST_OFFSET": DRIVER_IST_OFFSET,
         "BAR1_BASE_OFFSET": BAR1_BASE_OFFSET,
         "OLD_REFCON_OFFSET": OLD_REFCON_OFFSET,
@@ -1742,6 +1929,25 @@ def render_abi_header() -> str:
         "OPEN_STAGE_COMPLETE": OPEN_STAGE_COMPLETE,
         "OPEN_STAGE_COMPLETE_NO_INTERRUPTS":
             OPEN_STAGE_COMPLETE_NO_INTERRUPTS,
+        "NQD_HOOK_INFO_OFFSET": NQD_HOOK_INFO_OFFSET,
+        "NQD_PROBE_ARMED_OFFSET": NQD_PROBE_ARMED_OFFSET,
+        "NQD_PROBE_STATE_OFFSET": NQD_PROBE_STATE_OFFSET,
+        "NQD_PROBE_ACTIVE_OFFSET": NQD_PROBE_ACTIVE_OFFSET,
+        "NQD_PROBE_TASK_ATTEMPTS_OFFSET": NQD_PROBE_TASK_ATTEMPTS_OFFSET,
+        "NQD_PROBE_NON_TASK_SKIPS_OFFSET": NQD_PROBE_NON_TASK_SKIPS_OFFSET,
+        "NQD_PROBE_LAST_EXEC_LEVEL_OFFSET": NQD_PROBE_LAST_EXEC_LEVEL_OFFSET,
+        "NQD_PROBE_REG_COMMAND_OFFSET": NQD_PROBE_REG_COMMAND_OFFSET,
+        "NQD_PROBE_REG_KIND_OFFSET": NQD_PROBE_REG_KIND_OFFSET,
+        "NQD_PROBE_HOOKS_INSTALLED_OFFSET": NQD_PROBE_HOOKS_INSTALLED_OFFSET,
+        "NQD_PROBE_DRAW_CALLS_OFFSET": NQD_PROBE_DRAW_CALLS_OFFSET,
+        "NQD_PROBE_SYNC_CALLS_OFFSET": NQD_PROBE_SYNC_CALLS_OFFSET,
+        "NQD_PROBE_INACTIVE_CALLS_OFFSET": NQD_PROBE_INACTIVE_CALLS_OFFSET,
+        "NQD_PROBE_FIRST_PARAMS_OFFSET": NQD_PROBE_FIRST_PARAMS_OFFSET,
+        "NQD_PROBE_LAST_PARAMS_OFFSET": NQD_PROBE_LAST_PARAMS_OFFSET,
+        "NQD_PROBE_OP_CALLS_OFFSET": NQD_PROBE_OP_CALLS_OFFSET,
+        "NQD_PROBE_STATE_IDLE": NQD_PROBE_STATE_IDLE,
+        "NQD_PROBE_STATE_REGISTERING": NQD_PROBE_STATE_REGISTERING,
+        "NQD_PROBE_STATE_REGISTERED": NQD_PROBE_STATE_REGISTERED,
         "GAMMA_OFFSET": GAMMA_OFFSET,
         "GAMMA_SIZE": GAMMA_SCRATCH_SIZE,
     }

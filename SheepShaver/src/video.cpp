@@ -266,8 +266,10 @@ int16 VSLDoInterruptService(uint32 service_id)
 
 typedef void (*nqdmisc_ptr)(uint32, void *);
 static uint32 nqdmisc_tvect = 0;
+static uint64 video_host_nqdmisc_calls = 0;
 void NQDMisc(uint32 arg1, uintptr arg2)
 {
+	video_host_nqdmisc_calls++;
 	CallMacOS2(nqdmisc_ptr, nqdmisc_tvect, arg1, (void *)arg2);
 }
 static uint32 video_import_table = 0;
@@ -324,6 +326,23 @@ static uint32 video_stats_open_stage = 0;
 static uint32 video_stats_property_size = 0;
 static int32 video_stats_open_failure_status = 0;
 static uint32 video_stats_reg_entry[4] = {0, 0, 0, 0};
+static uint32 video_stats_nqd_probe_armed = 0;
+static uint32 video_stats_nqd_probe_state = 0;
+static uint32 video_stats_nqd_probe_active = 0;
+static uint32 video_stats_nqd_probe_task_attempts = 0;
+static uint32 video_stats_nqd_probe_non_task_skips = 0;
+static uint32 video_stats_nqd_probe_last_exec_level = 0;
+static uint32 video_stats_nqd_probe_reg_command = 0;
+static uint32 video_stats_nqd_probe_reg_kind = 0;
+static uint32 video_stats_nqd_probe_hooks_installed = 0;
+static uint32 video_stats_nqd_probe_draw_calls = 0;
+static uint32 video_stats_nqd_probe_sync_calls = 0;
+static uint32 video_stats_nqd_probe_inactive_calls = 0;
+static uint32 video_stats_nqd_probe_first_params = 0;
+static uint32 video_stats_nqd_probe_last_params = 0;
+static uint32 video_stats_nqd_probe_op_calls[NS_VIDEO_NDRV_NQD_DRAW_OP_COUNT] = {};
+static uint32 video_nqd_probe_logged_table = 0;
+static uint32 video_nqd_probe_logged_state = 0;
 
 static const char *VideoNativeOpenStageName(uint32 stage)
 {
@@ -470,6 +489,67 @@ static void VideoCaptureNativeDriverStats(void)
 	for (unsigned i = 0; i < 4; ++i)
 		video_stats_reg_entry[i] = ReadMacInt32(
 		    video_driver_data(NS_VIDEO_NDRV_REG_ENTRY_OFFSET + i * 4));
+	video_stats_nqd_probe_armed = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_ARMED_OFFSET));
+	video_stats_nqd_probe_state = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_STATE_OFFSET));
+	video_stats_nqd_probe_active = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET));
+	video_stats_nqd_probe_task_attempts = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_TASK_ATTEMPTS_OFFSET));
+	video_stats_nqd_probe_non_task_skips = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_NON_TASK_SKIPS_OFFSET));
+	video_stats_nqd_probe_last_exec_level = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_LAST_EXEC_LEVEL_OFFSET));
+	video_stats_nqd_probe_reg_command = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_REG_COMMAND_OFFSET));
+	video_stats_nqd_probe_reg_kind = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_REG_KIND_OFFSET));
+	video_stats_nqd_probe_hooks_installed = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_HOOKS_INSTALLED_OFFSET));
+	video_stats_nqd_probe_draw_calls = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_DRAW_CALLS_OFFSET));
+	video_stats_nqd_probe_sync_calls = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_SYNC_CALLS_OFFSET));
+	video_stats_nqd_probe_inactive_calls = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_INACTIVE_CALLS_OFFSET));
+	video_stats_nqd_probe_first_params = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_FIRST_PARAMS_OFFSET));
+	video_stats_nqd_probe_last_params = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_LAST_PARAMS_OFFSET));
+	for (unsigned op = 0; op < NS_VIDEO_NDRV_NQD_DRAW_OP_COUNT; ++op)
+		video_stats_nqd_probe_op_calls[op] = ReadMacInt32(
+		    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_OP_CALLS_OFFSET + op * 4));
+}
+
+static void VideoObserveNativeNqdProbe(void)
+{
+	if (!video_closure_live || video_import_table == 0 ||
+	    !MachineSheepStationDisplayAccelProbeEnabled())
+		return;
+	if (video_nqd_probe_logged_table != video_import_table) {
+		video_nqd_probe_logged_table = video_import_table;
+		video_nqd_probe_logged_state = 0;
+	}
+	const uint32 state = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_STATE_OFFSET));
+	if (state != video_nqd_probe_logged_state) {
+		video_nqd_probe_logged_state = state;
+		VideoCaptureNativeDriverStats();
+		fprintf(stderr,
+		        "[SHEEPSTATION-QDDISP] ndrv_state state=%u hooks=%u "
+		        "exec_level=%u reg_cmd=%u reg_kind=%u task_attempts=%u "
+		        "non_task_skips=%u host_reentry_calls=%llu\n",
+		        (unsigned)video_stats_nqd_probe_state,
+		        (unsigned)video_stats_nqd_probe_hooks_installed,
+		        (unsigned)video_stats_nqd_probe_last_exec_level,
+		        (unsigned)video_stats_nqd_probe_reg_command,
+		        (unsigned)video_stats_nqd_probe_reg_kind,
+		        (unsigned)video_stats_nqd_probe_task_attempts,
+		        (unsigned)video_stats_nqd_probe_non_task_skips,
+		        (unsigned long long)video_host_nqdmisc_calls);
+		fflush(stderr);
+	}
 }
 
 static void VideoNativeDriverDumpStats(void)
@@ -561,6 +641,41 @@ static void VideoNativeDriverDumpStats(void)
 	        (unsigned long long)video_vsl_do_calls,
 	        (unsigned long long)video_vsl_do_errors,
 	        (int)video_vsl_do_last_status);
+	if (MachineSheepStationDisplayAccelProbeEnabled() ||
+	    video_stats_nqd_probe_armed != 0 ||
+	    video_stats_nqd_probe_state != 0) {
+		fprintf(stderr,
+		        "[SHEEPSTATION-QDDISP] ndrv_summary armed=%u state=%u "
+		        "active=%u hooks=%u exec_level=%u reg_cmd=%u reg_kind=%u "
+		        "task_attempts=%u non_task_skips=%u draw_calls=%u "
+		        "sync_calls=%u inactive_calls=%u first_params=0x%08x "
+		        "last_params=0x%08x ops=[%u,%u,%u,%u,%u,%u,%u,%u] "
+		        "host_reentry_calls=%llu\n",
+		        (unsigned)video_stats_nqd_probe_armed,
+		        (unsigned)video_stats_nqd_probe_state,
+		        (unsigned)video_stats_nqd_probe_active,
+		        (unsigned)video_stats_nqd_probe_hooks_installed,
+		        (unsigned)video_stats_nqd_probe_last_exec_level,
+		        (unsigned)video_stats_nqd_probe_reg_command,
+		        (unsigned)video_stats_nqd_probe_reg_kind,
+		        (unsigned)video_stats_nqd_probe_task_attempts,
+		        (unsigned)video_stats_nqd_probe_non_task_skips,
+		        (unsigned)video_stats_nqd_probe_draw_calls,
+		        (unsigned)video_stats_nqd_probe_sync_calls,
+		        (unsigned)video_stats_nqd_probe_inactive_calls,
+		        (unsigned)video_stats_nqd_probe_first_params,
+		        (unsigned)video_stats_nqd_probe_last_params,
+		        (unsigned)video_stats_nqd_probe_op_calls[0],
+		        (unsigned)video_stats_nqd_probe_op_calls[1],
+		        (unsigned)video_stats_nqd_probe_op_calls[2],
+		        (unsigned)video_stats_nqd_probe_op_calls[3],
+		        (unsigned)video_stats_nqd_probe_op_calls[4],
+		        (unsigned)video_stats_nqd_probe_op_calls[5],
+		        (unsigned)video_stats_nqd_probe_op_calls[6],
+		        (unsigned)video_stats_nqd_probe_op_calls[7],
+		        (unsigned long long)video_host_nqdmisc_calls);
+		fflush(stderr);
+	}
 }
 
 void VideoNativeDriverPrepareShutdown(void)
@@ -586,6 +701,7 @@ static void VideoSyncDriverVBLState(void)
 {
 	if (video_import_table != 0)
 		VideoCaptureNativeDriverStats();
+	VideoObserveNativeNqdProbe();
 	if (private_data != NULL && video_import_table != 0)
 		private_data->vslServiceID =
 		    video_stats_service;
@@ -631,6 +747,8 @@ bool VideoSetDriverImports(uint32 table)
 		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
 		ReadMacInt32(table + NS_VIDEO_NDRV_QUEUE_SECONDARY_INTERRUPT_HANDLER_OFFSET -
 		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
+		ReadMacInt32(table + NS_VIDEO_NDRV_CURRENT_EXECUTION_LEVEL_OFFSET -
+		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
 		ReadMacInt32(table + NS_VIDEO_NDRV_REGISTRY_PROPERTY_GET_SIZE_OFFSET -
 		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
 		ReadMacInt32(table + NS_VIDEO_NDRV_REGISTRY_PROPERTY_GET_OFFSET -
@@ -657,11 +775,16 @@ bool VideoSetDriverImports(uint32 table)
 	}
 
 	const bool changed =
-		vsldois_tvect != imports[8] ||
-		nqdmisc_tvect != imports[9] ||
+		vsldois_tvect != imports[9] ||
+		nqdmisc_tvect != imports[10] ||
 		video_import_table != table;
-	vsldois_tvect = imports[8];
-	nqdmisc_tvect = imports[9];
+	vsldois_tvect = imports[9];
+	nqdmisc_tvect = imports[10];
+	if (video_import_table != table) {
+		video_nqd_probe_logged_table = table;
+		video_nqd_probe_logged_state = 0;
+		video_host_nqdmisc_calls = 0;
+	}
 	video_import_table = table;
 	if (!video_stats_registered) {
 		atexit(VideoNativeDriverDumpStats);
@@ -672,7 +795,8 @@ bool VideoSetDriverImports(uint32 table)
 		fprintf(stderr,
 		        "[VIDEO-NDRV] accepted CFM import table @0x%08x: "
 		        "IOComplete=%08x DriverServices={GetInterruptFunctions=%08x "
-		        "InstallInterruptFunctions=%08x QueueSecondary=%08x} "
+		        "InstallInterruptFunctions=%08x QueueSecondary=%08x "
+		        "CurrentExecutionLevel=%08x} "
 		        "NameRegistry={GetSize=%08x Get=%08x} "
 		        "VSL={%08x,%08x,%08x} "
 		        "NQDMisc=%08x gamma_scratch=%u\n",
@@ -681,6 +805,7 @@ bool VideoSetDriverImports(uint32 table)
 		        (unsigned)imports[3], (unsigned)imports[4],
 		        (unsigned)imports[5], (unsigned)imports[6],
 		        (unsigned)imports[7], (unsigned)imports[8],
+		        (unsigned)imports[9],
 		        (unsigned)nqdmisc_tvect,
 		        (unsigned)NS_VIDEO_NDRV_GAMMA_SIZE);
 
@@ -693,9 +818,9 @@ bool VideoSetDriverImports(uint32 table)
 		 * table therefore never appears. */
 		fprintf(stderr, "[VIDEO-NDRV] VSL TVector -> code: new=%08x->%08x "
 		        "dispose=%08x->%08x do=%08x->%08x\n",
-		        (unsigned)imports[6], (unsigned)ReadMacInt32(imports[6]),
 		        (unsigned)imports[7], (unsigned)ReadMacInt32(imports[7]),
-		        (unsigned)imports[8], (unsigned)ReadMacInt32(imports[8]));
+		        (unsigned)imports[8], (unsigned)ReadMacInt32(imports[8]),
+		        (unsigned)imports[9], (unsigned)ReadMacInt32(imports[9]));
 	}
 	return true;
 }
@@ -2893,6 +3018,7 @@ static void service_dynamic_mode(bool from_checkload, uint32 caller_a5);
 
 void VideoServiceDynamicMode(uint32 caller_a5)
 {
+	VideoObserveNativeNqdProbe();
 	if (dynamic_mode_seam_is_checkload())
 		return;						// the CHECKLOAD entry owns it
 	service_dynamic_mode(false, caller_a5);
@@ -4357,6 +4483,30 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 		default:
 			err = paramErr;
 			break;
+	}
+
+	/* Arm the generated PEF's pure-guest post-startup kTaskLevel NQDMisc(6, &hook)
+	 * registration only after desktop READY on a runtime Control/Status command.
+	 * The host leaf performs zero CallMacOS2 re-entry; the PEF checks
+	 * CurrentExecutionLevel() == kTaskLevel after this leaf returns. */
+	if (err == noErr && video_private_native && video_closure_live &&
+	    video_import_table != 0 &&
+	    MachineSheepStationDisplayAccelProbeEnabled() &&
+	    (commandCode == kControlCommand || commandCode == kStatusCommand) &&
+	    EmulOpGuestDesktopReady()) {
+		const uint32 armed_addr =
+		    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_ARMED_OFFSET);
+		if (ReadMacInt32(armed_addr) == 0) {
+			WriteMacInt32(armed_addr, 1);
+			fprintf(stderr,
+			        "[SHEEPSTATION-QDDISP] ndrv_armed table=0x%08x "
+			        "trigger_cmd=%u trigger_kind=%u desktop_ready=1 "
+			        "host_reentry_calls=%llu\n",
+			        (unsigned)video_import_table, (unsigned)commandCode,
+			        (unsigned)commandKind,
+			        (unsigned long long)video_host_nqdmisc_calls);
+			fflush(stderr);
+		}
 	}
 
 	if (video_import_table != 0)

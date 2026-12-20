@@ -338,6 +338,8 @@ int main()
 	unsetenv("NS_M18_ATI_AGP_TOPOLOGY");
 	unsetenv("NS_EXPERIMENTAL_ATI_R100_IDENTITY");
 	unsetenv("NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY");
+	unsetenv("NS_SHEEPSTATION_DISPLAY");
+	unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
 	unsetenv("NS_RAGE128_MONO_INVERT32");
 	MachineConfigInputs config_inputs = {
 		"newworld", test_env_lookup, NULL
@@ -353,6 +355,8 @@ int main()
 	CHECK(config.ati_display_probe == false);
 	CHECK(config.ati_apertures == false);
 	CHECK(config.ati_agp_topology == false);
+	CHECK(config.sheepstation_display == false);
+	CHECK(config.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
 	CHECK(MachineConfigGraduatedGateEnabled(config, "NS_RAGE128_MONO_INVERT32") == true);
 
 	// Exercise the actual latched resolver, not just its profile predicate:
@@ -759,6 +763,124 @@ int main()
 	CHECK(SheepShaverParseRamSizePref(1024 * 1024, &clamped) == 0x01000000u && clamped);
 	CHECK(SheepShaverParseRamSizePref(0, &clamped) == 0x01000000u && clamped);
 	CHECK(SheepShaverParseRamSizePref(-1, &clamped) == 0x01000000u && clamped);
+
+	// --- SheepStation Display identity & QuickDraw dispatch probe policy ---
+	unsetenv("NS_SHEEPSTATION_DISPLAY");
+	unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
+	unsetenv("NS_M18_DEV_ATI");
+	unsetenv("NS_M18_DISPLAY_DEVICE");
+	{
+		MachineConfigInputs ss_nw = { "newworld", test_env_lookup, NULL };
+		MachineConfigInputs ss_pv = { "paravirtual", test_env_lookup, NULL };
+		MachineConfigInputs ss_nc = { "newclassic", test_env_lookup, NULL };
+		const char *dw = (const char *)1;
+
+		// Default unset: inert (Standard Display, accel off, no warning).
+		MachineConfig c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw == NULL);
+		CHECK(c.sheepstation_display == false);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		CHECK(strcmp(MachineSheepStationDisplayAccelName(c.sheepstation_display_accel), "off") == 0);
+
+		// Explicit off spellings stay inert with no warning.
+		for (const char *off_val : { "0", "off", "FALSE", "No" }) {
+			setenv("NS_SHEEPSTATION_DISPLAY", off_val, 1);
+			setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", off_val, 1);
+			dw = (const char *)1;
+			c = MachineConfigResolve(ss_nw, &dw);
+			CHECK(dw == NULL);
+			CHECK(c.sheepstation_display == false);
+			CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		}
+		unsetenv("NS_SHEEPSTATION_DISPLAY");
+		unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
+
+		// Identity only (NS_SHEEPSTATION_DISPLAY=1, accel unset).
+		setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
+		dw = (const char *)1;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw == NULL);
+		CHECK(c.sheepstation_display == true);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		CHECK(c.ati_display_probe == false);
+
+		// Identity + probe (NS_SHEEPSTATION_DISPLAY=1, NS_SHEEPSTATION_DISPLAY_ACCEL=probe).
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "PROBE", 1);
+		dw = (const char *)1;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw == NULL);
+		CHECK(c.sheepstation_display == true);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE);
+		CHECK(strcmp(MachineSheepStationDisplayAccelName(c.sheepstation_display_accel), "probe") == 0);
+
+		// Latched immutability: post-resolve env edits cannot mutate snapshot.
+		setenv("NS_SHEEPSTATION_DISPLAY", "0", 1);
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "off", 1);
+		CHECK(c.sheepstation_display == true);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE);
+
+		// Probe alone on Standard Display (NS_SHEEPSTATION_DISPLAY unset, ACCEL=probe).
+		unsetenv("NS_SHEEPSTATION_DISPLAY");
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "probe", 1);
+		dw = (const char *)1;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw == NULL);
+		CHECK(c.sheepstation_display == false);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE);
+
+		// Explicit NS_SHEEPSTATION_DISPLAY=off vetoes ACCEL=probe with a warning.
+		setenv("NS_SHEEPSTATION_DISPLAY", "off", 1);
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL);
+		CHECK(c.sheepstation_display == false);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+
+		// Mutual exclusion with MachineAtiDisplayProbeEnabled() (NS_M18_DEV_ATI=1).
+		setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "probe", 1);
+		setenv("NS_M18_DEV_ATI", "1", 1);
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL);
+		CHECK(c.ati_display_probe == true);
+		CHECK(c.sheepstation_display == false);
+		CHECK(c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		unsetenv("NS_M18_DEV_ATI");
+
+		// Non-NewWorld profiles (paravirtual / newclassic) and NS_M18_DISPLAY_DEVICE=0 fail closed.
+		dw = NULL;
+		c = MachineConfigResolve(ss_pv, &dw);
+		CHECK(dw != NULL && !c.sheepstation_display &&
+		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		dw = NULL;
+		c = MachineConfigResolve(ss_nc, &dw);
+		CHECK(dw != NULL && !c.sheepstation_display &&
+		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		setenv("NS_M18_DISPLAY_DEVICE", "0", 1);
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL && !c.sheepstation_display &&
+		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		unsetenv("NS_M18_DISPLAY_DEVICE");
+
+		// Unknown values fail closed with a warning.
+		setenv("NS_SHEEPSTATION_DISPLAY", "bogus", 1);
+		unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL && !c.sheepstation_display &&
+		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+		setenv("NS_SHEEPSTATION_DISPLAY", "1", 1);
+		setenv("NS_SHEEPSTATION_DISPLAY_ACCEL", "2d_blit", 1);
+		dw = NULL;
+		c = MachineConfigResolve(ss_nw, &dw);
+		CHECK(dw != NULL && c.sheepstation_display &&
+		      c.sheepstation_display_accel == MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF);
+
+		unsetenv("NS_SHEEPSTATION_DISPLAY");
+		unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
+	}
 
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;

@@ -110,3 +110,12 @@ if(SHEEPRAZOR_OPENGL_MACBINARY)
     endforeach()
     target_compile_definitions(OpenGLSetupRestore PRIVATE OPENGL_FIXTURE_RESTORE)
 endif()
+
+add_testbench_app(NqdDispatchProbe
+    nqd_dispatch_probe.c
+    testbench_common.r)
+
+add_testbench_app(DisplayNodeProbe
+    display_node_probe.c
+    testbench_common.r)
+target_link_libraries(DisplayNodeProbe NameRegistryLib)

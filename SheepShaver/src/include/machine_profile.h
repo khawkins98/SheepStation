@@ -39,6 +39,11 @@ enum MachineFormFactor {
 	MACHINE_FORM_LAPTOP  = 1
 };
 
+enum MachineSheepStationDisplayAccel {
+	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF   = 0,
+	MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE = 1
+};
+
 // Immutable machine-policy snapshot. Diagnostic observers are deliberately
 // absent: they may control capture, but they must not become inputs to guest-
 // visible machine construction. The bitset covers the reviewed graduated-gate
@@ -54,6 +59,8 @@ struct MachineConfig {
 	bool ati_r100_identity;
 	bool ati_rage128ps_identity;
 	MachineFormFactor form_factor;
+	bool sheepstation_display;
+	MachineSheepStationDisplayAccel sheepstation_display_accel;
 };
 
 typedef const char *(*MachineConfigEnvLookup)(const char *name, void *opaque);
@@ -164,6 +171,27 @@ extern bool MachineAtiAgpTopologyEnabled(void);
 // diagnostics cannot observe different identities within one run.
 extern bool MachineAtiR100IdentityEnabled(void);
 extern bool MachineAtiRage128PsIdentityEnabled(void);
+
+// Default-off SheepStation Display identity (NS_SHEEPSTATION_DISPLAY=1) and
+// count-and-decline QuickDraw dispatch probe (NS_SHEEPSTATION_DISPLAY_ACCEL=probe|off).
+// Scoped strictly to NewWorld with the native display device enabled, and
+// mutually exclusive with MachineAtiDisplayProbeEnabled() so one cold boot
+// never mixes ATI and SheepStation Display policies.
+extern void MachineSheepStationDisplayResolve(
+	MachineProfile profile,
+	bool native_display_enabled,
+	bool ati_display_probe_enabled,
+	const char *env_display,
+	const char *env_accel,
+	bool *out_display_enabled,
+	MachineSheepStationDisplayAccel *out_accel_mode,
+	const char **warning);
+extern const char *MachineSheepStationDisplayAccelName(
+	MachineSheepStationDisplayAccel mode);
+extern bool MachineSheepStationDisplayEnabled(void);
+extern MachineSheepStationDisplayAccel MachineSheepStationDisplayAccelMode(void);
+extern bool MachineSheepStationDisplayAccelProbeEnabled(void);
+
 // Graduated NewWorld-default-on Screamer/AWACS + KeyLargo DBDMA audio engine.
 extern bool MachineDevAwacsEnabled(void);
 
