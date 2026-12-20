@@ -545,6 +545,148 @@ def main():
             raise AssertionError(f"refusal-{env_key}: expected blocks=0, got {rep}")
         passed += 1
 
+    # The body exceeds eight GPRs, but each path fits with the shared
+    # counter and both invariant inputs resident. Observe skipped writes
+    # through the destination register and a load after the loop.
+    for threshold, mode, pressure, clobber, aliased_load in (
+        (0, None, False, False, False), (0, "01", False, False, False),
+        (0, "1", False, False, False), (32, "1", False, False, False),
+        (66, "1", False, False, False), (32, "0", False, False, False),
+        (32, "1", True, False, False), (32, "1", False, True, False),
+        (32, "1", False, False, True),
+    ):
+        setup = load_u32(25, DATA_BASE) + [
+            li(26, 0), li(22, 65), li(4, 11), stw(4, 25, 0), li(10, 55),
+        ]
+        swap = [lwz(7, 25, 0), addi(8, 7, 1), addi(9, 8, 2),
+                addi(10, 9, 3), stw(10, 25, 0)]
+        # lhax r7,r25,r7 reads the index before replacing it with the
+        # signed low halfword. Exercise both signs over repeated swaps.
+        if aliased_load:
+            setup += [li(4, -11), stw(4, 25, 0)]
+            lhax = (31 << 26) | (7 << 21) | (25 << 16) | (7 << 11) | (343 << 1)
+            swap[:1] = [li(7, 2), lhax]
+        if pressure:
+            swap += [addi(14, 10, 1), addi(15, 14, 1)]
+        body = [
+            addi(5, 26, 1), addi(6, 5, 2), cmpwi(0, 26, threshold),
+            # A compare into CR1 overwrites host flags but must leave
+            # the branch testing CR0 on the materialized guest path.
+            *([cmpwi(1, 26, -1)] if clobber else []),
+            bc(4, 0, 4 * (len(swap) + 1)), *swap,
+            addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2), cmpw(0, 26, 22),
+        ]
+        body.append(bc(12, 0, -4 * len(body)))
+        words, lpc = build_split_program(setup, body, [lwz(13, 25, 0)])
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        got, log = run_prog(binary, prefs, home, words, lpc,
+                            extra_env={} if mode is None else {"NS_JIT_SELF_LOOP_SEGMENTED": mode})
+        name = f"segmented threshold={threshold} mode={mode} pressure={pressure} clobber={clobber} alias={aliased_load}"
+        assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 16), 22, 25, 26]] + ["cr"])
+        report = parse_report(log)
+        if mode != "1" and " segmented=" in log:
+            raise AssertionError(f"{name}: unexpected segmented policy")
+        expected = int(mode == "1" and not pressure)
+        if expected:
+            # Both signed LT tests exit on GE. A CR reload plus TST/bit
+            # branch would lose one or both direct B.GE instructions.
+            code = dump_arm64_words(log, lpc)
+            if aliased_load:
+                # SXTH Wd,W1 must target the allocated slot directly.
+                targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+                if len(targets) != 1 or targets[0] not in range(21, 29):
+                    raise AssertionError(f"{name}: unexpected SXTH destinations {targets}")
+            fused = sum((w & 0xFF00001F) == 0x5400000A for w in code)
+            if fused != (1 if clobber else 2):
+                raise AssertionError(f"{name}: unexpected fused B.GE count {fused}")
+        if report["diamond"] != expected or (mode == "1" and f" segmented={expected}" not in log):
+            raise AssertionError(f"{name}: unexpected admission {report}")
+        passed += 1
+
+    # All eight slots are needed in the middle region (three shared
+    # inputs and five locals). The skip consumes CR0 set by addic.
+    # r14 must survive repeated read-modify-writes and skipped iterations,
+    # including a carry out of the last update that reaches the exit.
+    for threshold in (0, 32, 65):
+        setup = load_u32(25, DATA_BASE) + [
+            li(26, 0), li(22, 65), li(14, -65), li(4, 11), stw(4, 25, 0),
+        ]
+        middle = [
+            lwz(7, 25, 0), addi(8, 7, 1), addi(9, 8, 2), addi(10, 9, 3),
+            stw(10, 25, 0), addic_dot(14, 14, 1),
+        ]
+        body = [
+            addi(5, 26, 1), addic_dot(6, 26, -threshold),
+            bc(4, 0, 4 * (len(middle) + 1)), *middle,
+            addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2), cmpw(0, 26, 22),
+        ]
+        body.append(bc(12, 0, -4 * len(body)))
+        words, lpc = build_split_program(setup, body, [lwz(13, 25, 0)])
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        got, log = run_prog(binary, prefs, home, words, lpc,
+                            extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": "1"})
+        name = f"segmented full region threshold={threshold}"
+        assert_parity(name, ref, got, [f"r{i}" for i in [*range(5, 15), 22, 25, 26]] + ["cr", "xer"])
+        if " segmented=1 " not in log or int(got["r14"], 16) != ((threshold - 65) & 0xFFFFFFFF):
+            raise AssertionError(f"{name}: wrong admission or update count")
+        # At 65 the final increment wraps -1 to zero. At 32 the last
+        # comparison adds -32 to 64. Adding zero never produces a carry.
+        if bool(int(got["xer"], 16) & (1 << 29)) != (threshold != 0):
+            raise AssertionError(f"{name}: incorrect final XER carry")
+        passed += 1
+
+    # lha replaces its own base. On the skip path the previous loaded
+    # value must survive. Check the two signed boundaries independently.
+    for value, threshold in ((-32768, 1), (32767, 1), (-32768, 0)):
+        setup = load_u32(25, DATA_BASE) + [
+            li(26, 0), li(22, 3), li(4, value), sth(4, 25, 2), li(7, 55),
+        ]
+        body = [
+            addi(5, 26, 1), addi(6, 5, 2), cmpwi(0, 26, threshold),
+            bc(4, 0, 20), addi(7, 25, 4), lha(7, 7, -2),
+            addi(8, 7, 1), addi(9, 8, 2),
+            addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2),
+            cmpw(0, 26, 22), bc(12, 0, -48),
+        ]
+        words, lpc = build_split_program(setup, body)
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        got, log = run_prog(binary, prefs, home, words, lpc,
+                            extra_env={"NS_JIT_SELF_LOOP_SEGMENTED": "1"})
+        name = f"segmented lha value={value} threshold={threshold}"
+        assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 13), 22, 25, 26]] + ["cr"])
+        if int(got["r7"], 16) != ((value if threshold else 55) & 0xFFFFFFFF):
+            raise AssertionError(f"{name}: incorrect sign extension or skip")
+        code = dump_arm64_words(log, lpc)
+        targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+        if " segmented=1 " not in log or len(targets) != 1 or targets[0] not in range(21, 29):
+            raise AssertionError(f"{name}: unexpected SXTH destinations {targets}")
+        passed += 1
+
+    # Fill all slots before allocating the load result. For lhaux the
+    # index is also the destination, so it must be consumed before SXTH.
+    for indexed, value in ((False, -32768), (False, 32767), (True, -32768), (True, 32767)):
+        setup = load_u32(25, DATA_BASE) + [li(4, value), sth(4, 25, 2), li(7, 2)]
+        lhaux = (31 << 26) | (7 << 21) | (25 << 16) | (7 << 11) | (375 << 1)
+        body = [addi(i, 25, i) for i in range(8, 16)]
+        body += [lhaux if indexed else lhau(7, 25, 2), addi(16, 7, 1)]
+        words, lpc = build_split_program(setup, body)
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        for mode in ("0", "01", "1"):
+            got, log = run_prog(binary, prefs, home, words, lpc,
+                                extra_env={"NS_JIT_SIGNED_UPDATE_DIRECT": mode})
+            name = f"signed update indexed={indexed} value={value} mode={mode}"
+            assert_parity(name, ref, got, [f"r{i}" for i in range(7, 17)] + ["r25", "cr", "xer"])
+            code = dump_arm64_words(log, lpc)
+            targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
+            if int(got["r25"], 16) != DATA_BASE + 2 or int(got["r7"], 16) != (value & 0xFFFFFFFF):
+                raise AssertionError(f"{name}: incorrect base update or sign extension")
+            if mode == "0":
+                baseline_size = len(code)
+            if (len(targets) != 1 or targets[0] not in (range(21, 29) if mode == "1" else (1,))
+                    or len(code) != baseline_size - int(mode == "1")):
+                raise AssertionError(f"{name}: unexpected SXTH destinations {targets}, size {len(code)}")
+            passed += 1
+
     # 13. Speedometer CPU bubble-sort diamond shape (lhau + lhau + cmpw + ble -> bdnz + swap sthu)
     # Seed 8 alternating sorted/unsorted/equal 16-bit elements at DATA_BASE+0x200 and +0x400.
     vals_a = [10, 50, 20, -3 & 0xFFFF, 100, 15, 7, 99]
