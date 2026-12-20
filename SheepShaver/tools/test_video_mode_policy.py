@@ -330,11 +330,18 @@ int main() {
         )
         suite = POLICY_TEST.read_text()
         for name in ("followWindowSizeOn", "hardwareCursorOn", "videoModeListIsFull",
-                     "consoleShouldFollowGuestSize"):
+                     "consoleShouldFollowGuestSize", "graphicsAdapterDisplayPolicy",
+                     "sheepstation"):
             self.assertIn(
                 name, suite,
                 "{} is no longer exercised by {}.".format(name, POLICY_TEST.relative_to(ROOT)),
             )
+        policy_src = POLICY.read_text()
+        self.assertIn(
+            '"sheepstation"',
+            policy_src,
+            "pref-policy.ts must keep typed 'sheepstation' GraphicsAdapterChoice support.",
+        )
 
 
 if __name__ == "__main__":

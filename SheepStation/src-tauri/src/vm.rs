@@ -170,6 +170,330 @@ pub fn effective_console_transport(profile: &VmProfile) -> ConsoleTransport {
     ConsoleTransport::resolve(env_raw.as_deref(), profile.console_transport)
 }
 
+pub const SAFE_MODE_SCREEN: &str = "win/640/480";
+pub const NATIVE_DISPLAY_BAR0_BYTES: u64 = 16 * 1024 * 1024;
+pub const ATI_RAGE128_VRAM_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsAdapter {
+    Default,
+    Rage128,
+    R100,
+    Sheepstation,
+}
+
+impl GraphicsAdapter {
+    pub const ID_DEFAULT: &'static str = "default";
+    pub const ID_RAGE128: &'static str = "rage128";
+    pub const ID_R100: &'static str = "r100";
+    pub const ID_SHEEPSTATION: &'static str = "sheepstation";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => Self::ID_DEFAULT,
+            Self::Rage128 => Self::ID_RAGE128,
+            Self::R100 => Self::ID_R100,
+            Self::Sheepstation => Self::ID_SHEEPSTATION,
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            Self::ID_DEFAULT => Ok(Self::Default),
+            Self::ID_RAGE128 => Ok(Self::Rage128),
+            Self::ID_R100 => Ok(Self::R100),
+            Self::ID_SHEEPSTATION => Ok(Self::Sheepstation),
+            _ => Err(
+                "Graphics adapter must be 'default', 'rage128', 'r100', or 'sheepstation'."
+                    .to_string(),
+            ),
+        }
+    }
+
+    pub fn requires_newworld(self) -> bool {
+        matches!(self, Self::Rage128 | Self::R100 | Self::Sheepstation)
+    }
+
+    pub fn manages_startup_screen(self) -> bool {
+        matches!(self, Self::Default | Self::Sheepstation)
+    }
+
+    pub fn supports_dynamic_resize(self) -> bool {
+        !matches!(self, Self::R100)
+    }
+
+    pub fn safe_mode_screen(self) -> &'static str {
+        SAFE_MODE_SCREEN
+    }
+
+    /// Write downgrade-compatible legacy booleans and explicit identifier together.
+    ///
+    /// When SheepStation Display is active, both legacy ATI bits are written false with
+    /// `graphics_policy_version = 1` and `graphics_adapter = Some("sheepstation")`, so an
+    /// older reader sees Standard Display rather than booting an experimental ATI card.
+    /// Returning to Standard, Rage 128, or R100 clears `graphics_adapter` so an older
+    /// reader rewriting legacy booleans cannot leave a conflicting stale identifier behind.
+    pub fn apply_to_profile(self, profile: &mut VmProfile) {
+        let (ati, r100, explicit) = match self {
+            Self::Default => (false, false, None),
+            Self::Rage128 => (true, false, None),
+            Self::R100 => (false, true, None),
+            Self::Sheepstation => (false, false, Some(Self::ID_SHEEPSTATION.to_string())),
+        };
+        profile.ati_graphics = ati;
+        profile.r100_graphics = r100;
+        profile.graphics_policy_version = 1;
+        profile.graphics_adapter = explicit;
+    }
+}
+
+/// Resolve the active graphics adapter from `profile`, rejecting unknown identifiers or
+/// conflicting combinations (for example when an older build toggled `ati_graphics` while
+/// preserving an unknown `graphics_adapter` raw field).
+///
+/// Never infers `GraphicsAdapter::Sheepstation` from `ati_graphics == false && r100_graphics == false`,
+/// from an unset `graphics_choice_remembered`, or from a `graphics_policy_version` 0-to-1 migration.
+pub fn resolve_graphics_adapter(profile: &VmProfile) -> Result<GraphicsAdapter, String> {
+    if profile.ati_graphics && profile.r100_graphics {
+        return Err(
+            "This Mac's saved graphics settings enable both ATI Rage 128 Pro and Radeon R100. \
+             Choose one adapter in Mac Settings -> Display to repair this Mac."
+                .to_string(),
+        );
+    }
+    match profile.graphics_adapter.as_deref() {
+        None => {
+            if profile.machine_target != "newworld"
+                && (profile.ati_graphics || profile.r100_graphics)
+            {
+                return Err(
+                    "This Old World Mac has conflicting ATI graphics flags. \
+                     Choose Standard Display in Mac Settings -> Display to repair this Mac."
+                        .to_string(),
+                );
+            }
+            if profile.machine_target == "newworld" && profile.graphics_policy_version < 1 {
+                return Ok(if profile.r100_graphics {
+                    GraphicsAdapter::R100
+                } else {
+                    GraphicsAdapter::Rage128
+                });
+            }
+            if profile.r100_graphics {
+                Ok(GraphicsAdapter::R100)
+            } else if profile.ati_graphics {
+                Ok(GraphicsAdapter::Rage128)
+            } else {
+                Ok(GraphicsAdapter::Default)
+            }
+        }
+        Some(raw) => {
+            let explicit = GraphicsAdapter::parse(raw).map_err(|_| {
+                format!(
+                    "This Mac has an unrecognized graphics adapter ('{raw}'). \
+                     Choose ATI Rage 128 Pro or Standard Display in Mac Settings -> Display to repair this Mac."
+                )
+            })?;
+            if profile.machine_target != "newworld" && explicit.requires_newworld() {
+                return Err(format!(
+                    "This Old World Mac has an incompatible graphics adapter ('{raw}'). \
+                     Choose Standard Display in Mac Settings -> Display to repair this Mac."
+                ));
+            }
+            let consistent = match explicit {
+                GraphicsAdapter::Sheepstation => {
+                    !profile.ati_graphics
+                        && !profile.r100_graphics
+                        && profile.graphics_policy_version >= 1
+                }
+                GraphicsAdapter::Default => {
+                    !profile.ati_graphics
+                        && !profile.r100_graphics
+                        && (profile.machine_target != "newworld"
+                            || profile.graphics_policy_version >= 1)
+                }
+                GraphicsAdapter::Rage128 => profile.ati_graphics && !profile.r100_graphics,
+                GraphicsAdapter::R100 => !profile.ati_graphics && profile.r100_graphics,
+            };
+            if !consistent {
+                return Err(format!(
+                    "This Mac's saved graphics adapter settings conflict \
+                     (adapter='{raw}', ati_graphics={}, r100_graphics={}, policy_version={}). \
+                     Choose an adapter in Mac Settings -> Display to repair this Mac.",
+                    profile.ati_graphics, profile.r100_graphics, profile.graphics_policy_version
+                ));
+            }
+            Ok(explicit)
+        }
+    }
+}
+
+pub fn parse_screen_geometry(screen: &str) -> Result<(&'static str, u32, u32), String> {
+    let parts: Vec<&str> = screen.trim().split('/').collect();
+    if parts.len() != 3 {
+        return Err(format!("Invalid screen geometry '{screen}'."));
+    }
+    let prefix = match parts[0] {
+        "win" => "win",
+        "dga" => "dga",
+        _ => return Err(format!("Unsupported screen mode '{}' in '{screen}'.", parts[0])),
+    };
+    if parts[1].is_empty()
+        || parts[2].is_empty()
+        || !parts[1].bytes().all(|b| b.is_ascii_digit())
+        || !parts[2].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("Invalid screen dimensions in '{screen}'."));
+    }
+    let width = parts[1]
+        .parse::<u32>()
+        .map_err(|_| format!("Invalid screen width in '{screen}'."))?;
+    let height = parts[2]
+        .parse::<u32>()
+        .map_err(|_| format!("Invalid screen height in '{screen}'."))?;
+    if !(320..=4095).contains(&width) || !(240..=3000).contains(&height) {
+        return Err(format!(
+            "Screen geometry {width}x{height} is outside classic QuickDraw bounds (320..=4095 x 240..=3000)."
+        ));
+    }
+    // Classic QuickDraw 14-bit PixMap rowBytes limit (0x3ffc bytes at 32 bpp).
+    if (width as u64) * 4 > 0x3ffc {
+        return Err(format!(
+            "Screen width {width} exceeds classic QuickDraw 14-bit rowBytes pitch."
+        ));
+    }
+    Ok((prefix, width, height))
+}
+
+pub fn validate_screen_for_adapter(
+    adapter: GraphicsAdapter,
+    screen: &str,
+) -> Result<String, String> {
+    let (prefix, width, height) = parse_screen_geometry(screen)?;
+    let bytes_32bpp = (width as u64) * 4 * (height as u64);
+    match adapter {
+        GraphicsAdapter::Default | GraphicsAdapter::Sheepstation => {
+            if bytes_32bpp > NATIVE_DISPLAY_BAR0_BYTES {
+                return Err(format!(
+                    "Screen geometry {width}x{height} requires {bytes_32bpp} bytes at 32-bit colour, \
+                     exceeding the 16 MiB native framebuffer aperture."
+                ));
+            }
+        }
+        GraphicsAdapter::Rage128 => {
+            if bytes_32bpp > ATI_RAGE128_VRAM_BYTES {
+                return Err(format!(
+                    "Screen geometry {width}x{height} exceeds the 32 MiB Rage 128 framebuffer aperture."
+                ));
+            }
+        }
+        GraphicsAdapter::R100 => {
+            if width != 640 || height != 480 {
+                return Err(format!(
+                    "Radeon R100 uses a fixed 640x480 geometry; '{screen}' is unavailable."
+                ));
+            }
+        }
+    }
+    Ok(format!("{prefix}/{width}/{height}"))
+}
+
+pub fn resolve_screen_for_adapter_return(
+    adapter: GraphicsAdapter,
+    adapter_screens: &std::collections::BTreeMap<String, String>,
+    fallback_screen: &str,
+) -> String {
+    if let Some(saved) = adapter_screens.get(adapter.as_str()) {
+        return validate_screen_for_adapter(adapter, saved)
+            .unwrap_or_else(|_| adapter.safe_mode_screen().to_string());
+    }
+    validate_screen_for_adapter(adapter, fallback_screen)
+        .unwrap_or_else(|_| adapter.safe_mode_screen().to_string())
+}
+
+/// Update `adapter_screens` across an adapter switch, saving the outgoing adapter's confirmed
+/// startup geometry (when valid) and returning the validated startup `screen` string to apply
+/// for `incoming` (or `None` when `incoming` is an ATI driver that preserves Standard Display's
+/// `screen` preference untouched).
+pub fn transition_adapter_geometries(
+    outgoing: Option<GraphicsAdapter>,
+    incoming: GraphicsAdapter,
+    current_screen: &str,
+    adapter_screens: &mut std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    if let Some(out) = outgoing {
+        if out.manages_startup_screen() {
+            if let Ok(valid_out) = validate_screen_for_adapter(out, current_screen) {
+                adapter_screens.insert(out.as_str().to_string(), valid_out);
+            }
+        }
+    }
+    if incoming.manages_startup_screen() {
+        let resolved = resolve_screen_for_adapter_return(incoming, adapter_screens, current_screen);
+        adapter_screens.insert(incoming.as_str().to_string(), resolved.clone());
+        Some(resolved)
+    } else {
+        if let Some(saved) = adapter_screens.get(incoming.as_str()).cloned() {
+            if validate_screen_for_adapter(incoming, &saved).is_err() {
+                adapter_screens.insert(
+                    incoming.as_str().to_string(),
+                    incoming.safe_mode_screen().to_string(),
+                );
+            }
+        }
+        None
+    }
+}
+
+pub fn record_confirmed_adapter_geometry(
+    id: &str,
+    width: u32,
+    height: u32,
+) -> Result<String, String> {
+    let profile = get_profile(id)?;
+    let adapter = resolve_graphics_adapter(&profile)?;
+    let prefs_path = vm_dir_for(id).join("prefs");
+    let existing_pf = if prefs_path.exists() {
+        Some(crate::prefs::load_prefs(&prefs_path)?)
+    } else {
+        None
+    };
+    let active_screen = existing_pf
+        .as_ref()
+        .and_then(|pf| pf.get("screen"))
+        .or_else(|| {
+            profile
+                .graphics_adapter_screens
+                .get(adapter.as_str())
+                .map(String::as_str)
+        })
+        .unwrap_or(&profile.screen);
+    let prefix = parse_screen_geometry(active_screen)
+        .map(|(p, _, _)| p)
+        .unwrap_or("win");
+    let candidate = format!("{prefix}/{width}/{height}");
+    let validated = validate_screen_for_adapter(adapter, &candidate)?;
+    let update_screen = adapter.manages_startup_screen();
+    if update_screen {
+        if let Some(mut pf) = existing_pf {
+            if pf.get("screen") != Some(validated.as_str()) {
+                pf.set("screen", &validated);
+                crate::prefs::save_prefs(&prefs_path, &pf)?;
+            }
+        }
+    }
+    let key = adapter.as_str().to_string();
+    let saved = validated.clone();
+    update_metadata(id, move |mac| {
+        mac.graphics_adapter_screens.insert(key, saved.clone());
+        if update_screen {
+            mac.screen = saved;
+        }
+    })?;
+    Ok(validated)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmProfile {
     pub id: String,
@@ -199,12 +523,17 @@ pub struct VmProfile {
     // framebuffer opt-out after that one-time migration.
     #[serde(default)]
     pub ati_graphics: bool,
+    /// Explicit graphics adapter identifier for selections outside the two legacy ATI bits
+    /// (currently `"sheepstation"`). Kept as `Option<String>` so a damaged or downgraded
+    /// record refuses only that Mac's launch with a repair choice instead of failing library load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_adapter: Option<String>,
     /// Only skips the fresh-start adapter question; it never suppresses resolution consent.
     /// Default false keeps older profiles asking without a manifest migration.
     #[serde(default, skip_serializing_if = "is_false")]
     pub graphics_choice_remembered: bool,
     // R100 needs a separate default-false bit so adding it cannot reinterpret the older Rage 128
-    // preview choice or move an existing Default VM onto experimental hardware.
+    // preview choice or move an existing Default Mac onto experimental hardware.
     #[serde(default)]
     pub r100_graphics: bool,
     /// One-time product-default migration marker. Version 1 makes exact
@@ -215,6 +544,10 @@ pub struct VmProfile {
     /// Route guest OpenGL calls through the optional SheepRazor library on the startup disk.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hosted_opengl: bool,
+    /// Per-adapter last confirmed `screen` geometry (`"win/W/H"` or `"dga/W/H"`),
+    /// validated on adapter return with safe-mode fallback if unavailable.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub graphics_adapter_screens: std::collections::BTreeMap<String, String>,
     /// Per-Mac opt-in to start in Seamless windowing mode (macOS); default off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub seamless: bool,
@@ -2001,7 +2334,9 @@ fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profil
     if let Some(binding) = &profile.media_rom {
         pf.set("rom", &binding.path);
     }
-    if profile.r100_graphics {
+    if matches!(resolve_graphics_adapter(profile), Ok(GraphicsAdapter::R100))
+        || profile.r100_graphics
+    {
         pf.set("dynamic_resize", "false");
     }
     if profile.is_native_separate_newworld() {
@@ -2079,7 +2414,7 @@ pub fn enforce_newworld_prefs_file(id: &str) -> Result<(), String> {
 fn normalize_profile_view(profile:&mut VmProfile,prefs:Option<&crate::prefs::PrefsFile>){
     if profile.machine_target=="oldworld" && prefs.is_some_and(|p|p.get("machine")==Some("newworld")){profile.machine_target="newworld".into();}
     if profile.machine_target=="newworld" {
-        if profile.graphics_policy_version<1 {if !profile.r100_graphics{profile.ati_graphics=true;}profile.graphics_policy_version=1;}
+        if profile.graphics_policy_version<1 && profile.graphics_adapter.is_none() {if !profile.r100_graphics{profile.ati_graphics=true;}profile.graphics_policy_version=1;}
         if let Some(prefs)=prefs {
             if let Some(source)=profile.disk_paths.first().cloned().or_else(||prefs.get("disk").map(str::to_string)).or_else(||prefs.get("cdrom").map(str::to_string)){profile.disk_paths=vec![source];}
             if !profile.is_native_separate_newworld(){profile.cd_path.clear();}
@@ -3031,9 +3366,11 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         },
         machine_target: req.machine_target.clone(),
         ati_graphics: req.machine_target == "newworld",
+        graphics_adapter: None,
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        graphics_adapter_screens: std::collections::BTreeMap::new(),
         seamless: false,
         microphone_enabled: false,
         microphone_device: None,
@@ -3274,9 +3611,11 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
             "oldworld".to_string()
         },
         ati_graphics: is_newworld,
+        graphics_adapter: None,
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        graphics_adapter_screens: std::collections::BTreeMap::new(),
         seamless: pf.get_bool("seamless").unwrap_or(false),
         microphone_enabled: pf.get_bool("soundin").unwrap_or(false),
         microphone_device: pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
@@ -4211,9 +4550,11 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         os_target: source.os_target,
         machine_target: source.machine_target,
         ati_graphics: source.ati_graphics,
+        graphics_adapter: source.graphics_adapter.clone(),
         graphics_choice_remembered: source.graphics_choice_remembered,
         r100_graphics: source.r100_graphics,
         graphics_policy_version: source.graphics_policy_version,
+        graphics_adapter_screens: source.graphics_adapter_screens.clone(),
         seamless: source.seamless,
         microphone_enabled: source.microphone_enabled,
         microphone_device: source.microphone_device.clone(),
@@ -4307,6 +4648,14 @@ pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
         // NewWorld disk_paths is the immutable --media source, deliberately absent from
         // prefs. Preserve it when a RAM/display/etc. edit syncs the slot template.
         vm.machine_target = if is_newworld { "newworld" } else { "oldworld" }.to_string();
+        if let Ok(active_adapter) = resolve_graphics_adapter(vm) {
+            if active_adapter.manages_startup_screen() {
+                if let Ok(valid_screen) = validate_screen_for_adapter(active_adapter, &vm.screen) {
+                    vm.graphics_adapter_screens
+                        .insert(active_adapter.as_str().to_string(), valid_screen);
+                }
+            }
+        }
         vm.last_modified = Some(now_timestamp());
         save_manifest_checked(&vms)?;
     }
@@ -5975,7 +6324,7 @@ mod tests {
         }
     }
 
-    fn with_temp_dir<F: FnOnce(&Path)>(f: F) {
+    pub(super) fn with_temp_dir<F: FnOnce(&Path)>(f: F) {
         // Several VM tests also temporarily set process-wide launcher environment
         // variables. Keep the whole fixture lifetime exclusive as well as keeping the
         // path override thread-local, so neither resource can leak between tests.
@@ -6070,7 +6419,7 @@ mod tests {
         with_temp_dir(|_| assert!(TEST_DIR_OVERRIDE.lock().unwrap().is_some()));
     }
 
-    fn sample_request() -> CreateVmRequest {
+    pub(super) fn sample_request() -> CreateVmRequest {
         CreateVmRequest {
             name: "Test Mac".to_string(),
             rom_path: "/Users/Shared/macemu/test.rom".to_string(),
@@ -6277,9 +6626,11 @@ mod tests {
             os_target: Some("macos922".to_string()),
             machine_target: "newworld".to_string(),
             ati_graphics: false,
+            graphics_adapter: None,
         graphics_choice_remembered: false,
             r100_graphics: false,
             graphics_policy_version: 1,
+            graphics_adapter_screens: std::collections::BTreeMap::new(),
             seamless: false,
             microphone_enabled: false,
             microphone_device: None,
@@ -11393,6 +11744,223 @@ mod system_disk_file_name_tests {
         apply_console_transport_prefs(&mut oldworld_pf, ConsoleTransport::Sdl3);
         assert_eq!(oldworld_pf.get("vncserver"), None);
         assert_eq!(oldworld_pf.get("vncport"), None);
+    }
+
+    #[test]
+    fn sheepstation_adapter_persistence_downgrade_and_policy_v0_migration() {
+        // 1. Legacy v0-to-v1 migration never infers SheepStation Display.
+        let v0_standard: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "v0.sheepvm",
+            "name": "Legacy v0",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "ati_graphics": false,
+            "r100_graphics": false,
+            "graphics_policy_version": 0,
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_graphics_adapter(&v0_standard).unwrap(),
+            GraphicsAdapter::Rage128
+        );
+
+        let v0_r100: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "v0-r100.sheepvm",
+            "name": "Legacy v0 R100",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/640/480",
+            "machine_target": "newworld",
+            "ati_graphics": false,
+            "r100_graphics": true,
+            "graphics_policy_version": 0,
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_graphics_adapter(&v0_r100).unwrap(),
+            GraphicsAdapter::R100
+        );
+
+        // 2. Two false legacy bits at v1 (with or without Remember) always mean Default, never SheepStation.
+        for remembered in [false, true] {
+            let v1_default: VmProfile = serde_json::from_value(serde_json::json!({
+                "id": "v1-default.sheepvm",
+                "name": "Standard",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [],
+                "cd_path": "",
+                "screen": "win/1024/768",
+                "machine_target": "newworld",
+                "ati_graphics": false,
+                "r100_graphics": false,
+                "graphics_choice_remembered": remembered,
+                "graphics_policy_version": 1,
+            }))
+            .unwrap();
+            assert_eq!(
+                resolve_graphics_adapter(&v1_default).unwrap(),
+                GraphicsAdapter::Default
+            );
+        }
+
+        // 3. Downgrade-compatible fields written for SheepStation Display.
+        let mut mac = v0_standard.clone();
+        GraphicsAdapter::Sheepstation.apply_to_profile(&mut mac);
+        assert!(!mac.ati_graphics);
+        assert!(!mac.r100_graphics);
+        assert_eq!(mac.graphics_policy_version, 1);
+        assert_eq!(mac.graphics_adapter.as_deref(), Some("sheepstation"));
+        assert_eq!(
+            resolve_graphics_adapter(&mac).unwrap(),
+            GraphicsAdapter::Sheepstation
+        );
+
+        // Simulate an older full-struct reader rewriting the record without unknown fields:
+        // legacy bits see Standard Display and re-upgrading resolves to Default (never SheepStation).
+        let mut older_json = serde_json::to_value(&mac).unwrap();
+        older_json.as_object_mut().unwrap().remove("graphics_adapter");
+        let after_older_rewrite: VmProfile = serde_json::from_value(older_json).unwrap();
+        assert_eq!(
+            resolve_graphics_adapter(&after_older_rewrite).unwrap(),
+            GraphicsAdapter::Default
+        );
+
+        // Simulate an older field-delta reader toggling `ati_graphics = true` while preserving
+        // unknown `"graphics_adapter": "sheepstation"`: current build rejects the conflict cleanly.
+        let mut delta_conflict = mac.clone();
+        delta_conflict.ati_graphics = true;
+        let conflict_err = resolve_graphics_adapter(&delta_conflict).unwrap_err();
+        assert!(conflict_err.contains("conflict"), "{conflict_err}");
+        assert!(conflict_err.contains("Display"), "{conflict_err}");
+
+        // Unknown adapter identifier and dual-true ATI booleans also fail closed with repair advice.
+        let mut unknown = mac.clone();
+        unknown.graphics_adapter = Some("voodoo5".to_string());
+        let unknown_err = resolve_graphics_adapter(&unknown).unwrap_err();
+        assert!(unknown_err.contains("unrecognized"), "{unknown_err}");
+
+        let mut both_ati = v0_standard;
+        both_ati.ati_graphics = true;
+        both_ati.r100_graphics = true;
+        both_ati.graphics_policy_version = 1;
+        assert!(resolve_graphics_adapter(&both_ati).unwrap_err().contains("both"));
+    }
+
+    #[test]
+    fn per_adapter_geometry_retention_validation_and_safe_mode_fallback() {
+        let mut screens = std::collections::BTreeMap::new();
+
+        // Standard ("win/1440/900") -> SheepStation inherits valid screen, then user picks 1280x800.
+        let to_ss = transition_adapter_geometries(
+            Some(GraphicsAdapter::Default),
+            GraphicsAdapter::Sheepstation,
+            "win/1440/900",
+            &mut screens,
+        );
+        assert_eq!(to_ss.as_deref(), Some("win/1440/900"));
+        assert_eq!(screens.get("default").map(String::as_str), Some("win/1440/900"));
+
+        // SheepStation switches to Rage128 after confirming 1280x800.
+        let to_rage = transition_adapter_geometries(
+            Some(GraphicsAdapter::Sheepstation),
+            GraphicsAdapter::Rage128,
+            "win/1280/800",
+            &mut screens,
+        );
+        assert_eq!(to_rage, None, "ATI transition leaves prefs screen untouched");
+        assert_eq!(
+            screens.get("sheepstation").map(String::as_str),
+            Some("win/1280/800")
+        );
+
+        // Returning to Default restores 1440x900; returning to SheepStation restores 1280x800.
+        let back_default = transition_adapter_geometries(
+            Some(GraphicsAdapter::Rage128),
+            GraphicsAdapter::Default,
+            "win/1280/800",
+            &mut screens,
+        );
+        assert_eq!(back_default.as_deref(), Some("win/1440/900"));
+
+        let back_ss = transition_adapter_geometries(
+            Some(GraphicsAdapter::Default),
+            GraphicsAdapter::Sheepstation,
+            "win/1440/900",
+            &mut screens,
+        );
+        assert_eq!(back_ss.as_deref(), Some("win/1280/800"));
+
+        // Invalid or over-BAR0 remembered geometries (e.g. 3840x2160 > 16 MiB BAR0, 4096 > 14-bit pitch)
+        // are rejected by validate_screen_for_adapter and fall back to safe mode (win/640/480).
+        for bad in ["win/3840/2160", "win/4096/768", "win/100/100", "fullscreen", ""] {
+            assert!(
+                validate_screen_for_adapter(GraphicsAdapter::Sheepstation, bad).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+        screens.insert("sheepstation".to_string(), "win/3840/2160".to_string());
+        let safe_fallback = transition_adapter_geometries(
+            Some(GraphicsAdapter::Default),
+            GraphicsAdapter::Sheepstation,
+            "win/1440/900",
+            &mut screens,
+        );
+        assert_eq!(safe_fallback.as_deref(), Some(SAFE_MODE_SCREEN));
+        assert_eq!(
+            screens.get("sheepstation").map(String::as_str),
+            Some(SAFE_MODE_SCREEN)
+        );
+    }
+
+    #[test]
+    fn duplicate_profile_preserves_sheepstation_adapter_remember_and_geometries() {
+        super::tests::with_temp_dir(|_| {
+            let mut req = super::tests::sample_request();
+            req.machine_target = "newworld".to_string();
+            req.disk_mode = "existing".to_string();
+            req.disk_path = "/media/managed-source.iso".to_string();
+            let original = create_profile(&req).unwrap();
+            update_metadata(&original.id, |mac| {
+                GraphicsAdapter::Sheepstation.apply_to_profile(mac);
+                mac.graphics_choice_remembered = true;
+                mac.screen = "win/1280/800".to_string();
+                mac.graphics_adapter_screens
+                    .insert("default".to_string(), "win/1024/768".to_string());
+                mac.graphics_adapter_screens
+                    .insert("sheepstation".to_string(), "win/1280/800".to_string());
+            })
+            .unwrap();
+
+            let cloned = duplicate_profile(&original.id, "Cloned SheepStation Mac").unwrap();
+            assert_eq!(
+                resolve_graphics_adapter(&cloned).unwrap(),
+                GraphicsAdapter::Sheepstation
+            );
+            assert_eq!(cloned.graphics_adapter.as_deref(), Some("sheepstation"));
+            assert!(!cloned.ati_graphics);
+            assert!(!cloned.r100_graphics);
+            assert!(cloned.graphics_choice_remembered);
+            assert_eq!(cloned.graphics_policy_version, 1);
+            assert_eq!(cloned.screen, "win/1280/800");
+            assert_eq!(
+                cloned.graphics_adapter_screens.get("default").map(String::as_str),
+                Some("win/1024/768")
+            );
+            assert_eq!(
+                cloned
+                    .graphics_adapter_screens
+                    .get("sheepstation")
+                    .map(String::as_str),
+                Some("win/1280/800")
+            );
+        });
     }
 }
 

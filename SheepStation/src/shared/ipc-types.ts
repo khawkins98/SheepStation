@@ -32,12 +32,16 @@ export interface VmProfile {
   machine_target: "oldworld" | "newworld";
   /** Stable legacy key: true maps only to exact Ps, the supported ATI 3D command path. */
   ati_graphics: boolean;
+  /** Explicit persisted graphics adapter identifier ("sheepstation", or optional canonical id). */
+  graphics_adapter?: "default" | "rage128" | "r100" | "sheepstation" | string | null;
   /** Skip only the fresh-start graphics question; absent means ask each start. */
   graphics_choice_remembered?: boolean;
   /** Separate experimental R100 choice; the legacy Ps key must never migrate to it. */
   r100_graphics?: boolean;
   /** One-time exact-Ps product-default migration marker. */
   graphics_policy_version?: number;
+  /** Per-adapter last confirmed `screen` geometry ("win/W/H" or "dga/W/H"). */
+  graphics_adapter_screens?: Record<string, string> | null;
   /** Per-Mac opt-in to start in Seamless windowing mode (macOS); default false. */
   seamless?: boolean;
   /** Per-Mac opt-in for microphone capture (.AppleSoundInput) and preferred host device. */
@@ -362,6 +366,8 @@ export interface SnapshotSummary {
   macAddress: string;
   diskCount: number;
   writableDiskCount: number;
+  graphicsAdapter?: string | null;
+  graphicsCapabilityVersion?: number | null;
 }
 
 export interface AffectedVmSnapshots {

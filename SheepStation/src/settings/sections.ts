@@ -14,6 +14,11 @@
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { settingsEditorGroup, settingsHelpButton } from "./context-help.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
+import {
+  currentGraphicsAdapter,
+  graphicsAdapterRecordConflict,
+  offersSheepStationAdapter,
+} from "../shared/graphics-start-choice.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { formatGiB } from "../shared/format.ts";
 import type {
@@ -651,7 +656,13 @@ export function renderSettingsSectionContent(
   const hardCursorOn = hardwareCursorOn(getPref("hardcursor"), isNewWorld);
   const followWindowOn = followWindowSizeOn(getPref("dynamic_resize"));
   const modeListPolicy = videoModeListPolicy(getPref("video_mode_list"));
-  const graphicsAdapter = vm.r100_graphics ? "r100" : vm.ati_graphics ? "rage128" : "default";
+  const graphicsAdapter = currentGraphicsAdapter(vm);
+  const showSheepStationAdapter = offersSheepStationAdapter(
+    graphicsAdapter,
+    context.developerTools,
+    vm.graphics_adapter,
+  );
+  const adapterConflict = isNewWorld ? graphicsAdapterRecordConflict(vm) : null;
   const adapterDisplay = graphicsAdapterDisplayPolicy(graphicsAdapter);
 
   const sections: Record<string, string> = {
@@ -704,7 +715,7 @@ export function renderSettingsSectionContent(
                  min="240" max="3000" style="width: 100px;" ${isRunning || !adapterDisplay.managesStartupResolution ? "disabled" : ""} />
           <button type="button" class="btn btn-secondary btn-sm" id="btn-match-device-res" ${isRunning || !adapterDisplay.managesStartupResolution ? "disabled" : ""}>Match Device Display</button>
         </div>
-        <p class="ss-text-muted">Custom startup sizes belong to the Default graphics adapter (up to 4095×3000). Click Match Device Display to match the host screen's viewport.</p>
+        <p class="ss-text-muted">Custom startup sizes belong to ${graphicsAdapter === "sheepstation" ? "SheepStation Display" : "Standard Display"} (up to 4095×3000). Click Match Device Display to match the host screen's viewport.</p>
       </div>
       <div class="form-group">
         <label for="setting-video_mode_list">Available Resolutions </label>
@@ -749,18 +760,21 @@ export function renderSettingsSectionContent(
           <option value="false" ${getPref("gfxaccel") === "false" ? "selected" : ""}>Disabled</option>
         </select>
       </div>`}
-      ${isNewWorld ? `<div class="form-group">
+      ${isNewWorld ? `${adapterConflict ? `<div class="setup-callout error" role="alert">${escapeHtml(adapterConflict)}</div>` : ""}<div class="form-group">
         <label for="setting-graphics-adapter">Adapter</label>
         <select class="input" id="setting-graphics-adapter" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
           <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro — 3D</option>
           <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display — 2D and more sizes</option>
+          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display — development</option>` : ""}
           <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 — experimental</option>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "rage128"
           ? "Mac OS 9.2.2 default with 3D. Follow Window Size asks before changing the Mac resolution; applying it can take several seconds. Rendering remains incomplete."
           : graphicsAdapter === "r100"
             ? "Experimental 2D only, no 3D. Requires ATY,Rage6ag; fixed at 640×480. Repaints may be incomplete or the driver may wait."
-            : "More desktop and widescreen sizes, without hardware 3D acceleration."}</p>
+            : graphicsAdapter === "sheepstation"
+              ? "Development native framebuffer path. Uses startup resolution, offered resolutions and Follow Window Size without hardware 3D acceleration."
+              : "More desktop and widescreen sizes, without hardware 3D acceleration."}</p>
       </div>` : ""}
       ${isNewWorld ? `<div class="form-group">
         <label for="setting-graphics-choice">Graphics at startup</label>

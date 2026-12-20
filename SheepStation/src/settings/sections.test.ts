@@ -1144,6 +1144,50 @@ describe("graphics startup preference", () => {
     expect(running).toMatch(/id="setting-graphics-adapter"[^>]*disabled/);
     expect(running).toContain("Resolution changes still ask for confirmation.");
   });
+
+  it("gates sheepstation in Display settings behind developerTools or an existing sheepstation profile", () => {
+    const publicDefault = renderSettingsSectionContent(
+      { ...profile(), ati_graphics: false, r100_graphics: false },
+      false,
+      "display",
+      { ...context, developerTools: false },
+    );
+    expect(publicDefault).not.toContain('value="sheepstation"');
+
+    const devDefault = renderSettingsSectionContent(
+      { ...profile(), ati_graphics: false, r100_graphics: false },
+      false,
+      "display",
+      { ...context, developerTools: true },
+    );
+    expect(devDefault).toContain('value="sheepstation"');
+
+    const storedSheepStation = renderSettingsSectionContent(
+      {
+        ...profile(),
+        ati_graphics: false,
+        r100_graphics: false,
+        graphics_adapter: "sheepstation",
+        graphics_policy_version: 1,
+      },
+      false,
+      "display",
+      { ...context, developerTools: false },
+    );
+    expect(storedSheepStation).toContain('<option value="sheepstation" selected>');
+    expect(storedSheepStation).not.toMatch(/id="setting-screen-preset"[^>]*disabled/);
+    expect(storedSheepStation).toContain("Custom startup sizes belong to SheepStation Display");
+    expect(storedSheepStation).not.toContain("Default graphics adapter");
+
+    const conflicting = renderSettingsSectionContent(
+      { ...profile(), ati_graphics: true, r100_graphics: false, graphics_adapter: "sheepstation" },
+      false,
+      "display",
+      { ...context, developerTools: false },
+    );
+    expect(conflicting).toContain('role="alert"');
+    expect(conflicting).toContain("conflict");
+  });
 });
 
 describe("release chord and same-PID restart copy in sections", () => {

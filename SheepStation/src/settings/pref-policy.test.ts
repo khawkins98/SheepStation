@@ -72,14 +72,17 @@ describe("videoModeListPolicy", () => {
 });
 
 describe("graphicsAdapterDisplayPolicy", () => {
-  it("gives the Default driver all host-managed mode controls", () => {
-    // Positive control: the ATI restrictions below must not disable the established display path.
-    expect(graphicsAdapterDisplayPolicy("default")).toEqual({
-      managesStartupResolution: true,
-      managesAvailableResolutions: true,
-      followsHostWindow: true,
-    });
-  });
+  it.each(["default", "sheepstation"] as const)(
+    "gives %s all host-managed mode controls",
+    (adapter) => {
+      // Positive control: the ATI restrictions below must not disable native framebuffer paths.
+      expect(graphicsAdapterDisplayPolicy(adapter)).toEqual({
+        managesStartupResolution: true,
+        managesAvailableResolutions: true,
+        followsHostWindow: true,
+      });
+    },
+  );
 
   it.each(["rage128", "r100"] as const)(
     "keeps generated-driver mode controls away from %s",
@@ -104,6 +107,7 @@ describe("consoleShouldFollowGuestSize", () => {
     // The positive control. Without it, every assertion below passes on a function that is
     // hardwired to false.
     expect(consoleShouldFollowGuestSize(following)).toBe(true);
+    expect(consoleShouldFollowGuestSize({ ...following, adapter: "sheepstation" })).toBe(true);
   });
 
   it("fails safe while another VM's prefs are loaded", () => {
@@ -111,14 +115,16 @@ describe("consoleShouldFollowGuestSize", () => {
     expect(consoleShouldFollowGuestSize({ ...following, prefsLoadedForThisVm: false })).toBe(false);
   });
 
-  it("follows Rage128 with its driver-backed catalogue but excludes R100", () => {
-    // The resize RPC owns only the compatibility display, so this gate outranks the preference.
-    expect(consoleShouldFollowGuestSize({ ...following, atiGraphics: true })).toBe(true);
+  it("follows Rage128 and SheepStation Display but excludes R100", () => {
+    expect(consoleShouldFollowGuestSize({ ...following, atiGraphics: true, adapter: "rage128" })).toBe(true);
+    expect(consoleShouldFollowGuestSize({ ...following, atiGraphics: false, adapter: "sheepstation" })).toBe(true);
     expect(consoleShouldFollowGuestSize({ ...following, atiGraphics: true, r100Graphics: true })).toBe(false);
+    expect(consoleShouldFollowGuestSize({ ...following, atiGraphics: false, adapter: "r100" })).toBe(false);
   });
 
   it("does not follow for a Mac missing the key, even with both gates clear", () => {
     expect(consoleShouldFollowGuestSize({ ...following, storedDynamicResize: "" })).toBe(false);
+    expect(consoleShouldFollowGuestSize({ ...following, adapter: "sheepstation", storedDynamicResize: "" })).toBe(false);
   });
 });
 
@@ -131,9 +137,11 @@ describe("consoleFitsWindowToFramebuffer (#2660)", () => {
     expect(consoleFitsWindowToFramebuffer(ati)).toBe(true);
   });
 
-  it("matches follow mode for the default display", () => {
+  it("matches follow mode for Standard Display and SheepStation Display", () => {
     expect(consoleFitsWindowToFramebuffer(base)).toBe(true);
+    expect(consoleFitsWindowToFramebuffer({ ...base, adapter: "sheepstation" })).toBe(true);
     expect(consoleFitsWindowToFramebuffer({ ...base, storedDynamicResize: "" })).toBe(false);
+    expect(consoleFitsWindowToFramebuffer({ ...base, adapter: "sheepstation", storedDynamicResize: "" })).toBe(false);
     expect(consoleFitsWindowToFramebuffer({ ...base, prefsLoadedForThisVm: false })).toBe(false);
   });
 });

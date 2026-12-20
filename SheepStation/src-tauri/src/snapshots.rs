@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+pub const SHEEPSTATION_DISPLAY_CAPABILITY_VERSION: u32 = 1;
 pub const SNAPSHOTS_DIR_NAME: &str = "snapshots";
 pub const RESTORE_OVERLAYS_DIR_NAME: &str = "snapshot-overlays";
 pub const MANIFEST_FILENAME: &str = "manifest.json";
@@ -97,6 +98,10 @@ pub struct SnapshotManifest {
     pub machine_form_factor: String,
     #[serde(default)]
     pub pvr: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_capability_version: Option<u32>,
     pub ram_size_bytes: u64,
     pub ram_page_size: u64,
     pub ram_offset: u64,
@@ -125,6 +130,10 @@ pub struct SnapshotSummary {
     pub mac_address: String,
     pub disk_count: usize,
     pub writable_disk_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_capability_version: Option<u32>,
 }
 
 pub const SUSPENDED_SNAPSHOT_NAME: &str = "Suspended";
@@ -279,6 +288,18 @@ pub fn parse_manifest_json(raw: &str) -> Result<SnapshotManifest, String> {
     {
         return Err("Snapshot manifest has invalid RAM alignment metadata.".to_string());
     }
+    if let Some(adapter) = manifest.graphics_adapter.as_deref() {
+        if adapter.is_empty() || adapter.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Snapshot manifest has an invalid graphics_adapter.".to_string());
+        }
+    }
+    if manifest.graphics_capability_version.unwrap_or(0) != 0 && manifest.graphics_adapter.is_none()
+    {
+        return Err(
+            "Snapshot manifest sets graphics_capability_version without graphics_adapter."
+                .to_string(),
+        );
+    }
     Ok(manifest)
 }
 
@@ -348,6 +369,8 @@ pub fn summary_from_manifest(
         mac_address: manifest.network.mac_address.clone(),
         disk_count: manifest.disks.len(),
         writable_disk_count,
+        graphics_adapter: manifest.graphics_adapter.clone(),
+        graphics_capability_version: manifest.graphics_capability_version,
     }
 }
 
@@ -775,6 +798,101 @@ pub fn is_suspended_snapshot(summary: &SnapshotSummary) -> bool {
     summary.name.as_deref() == Some(SUSPENDED_SNAPSHOT_NAME)
 }
 
+/// Returns true when `snapshots_root` currently holds an active `"Suspended"` snapshot
+/// bundle on disk (checked via `.labels.json` + existing directory so even a suspended
+/// snapshot whose manifest comes from another build blocks incompatible hardware changes).
+pub fn has_suspended_snapshot(snapshots_root: &Path) -> Result<bool, String> {
+    if !snapshots_root.exists() {
+        return Ok(false);
+    }
+    for (snap_id, label) in load_labels(snapshots_root) {
+        if label.trim() != SUSPENDED_SNAPSHOT_NAME {
+            continue;
+        }
+        if validate_snapshot_id(&snap_id).is_err() {
+            continue;
+        }
+        let dir = snapshots_root.join(&snap_id);
+        if fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub fn expected_capability_version_for_adapter(
+    adapter: crate::vm::GraphicsAdapter,
+) -> Option<u32> {
+    match adapter {
+        crate::vm::GraphicsAdapter::Sheepstation => Some(SHEEPSTATION_DISPLAY_CAPABILITY_VERSION),
+        crate::vm::GraphicsAdapter::Default
+        | crate::vm::GraphicsAdapter::Rage128
+        | crate::vm::GraphicsAdapter::R100 => None,
+    }
+}
+
+/// Pre-launch snapshot graphics-adapter and capability-version compatibility check.
+///
+/// Legacy v1 manifests without `graphics_adapter` remain compatible with `default`,
+/// `rage128`, and `r100` (whose device state is verified inside `kDevices`), and are
+/// refused on `sheepstation`. Snapshots recording `graphics_adapter` require an exact
+/// adapter match and, for `sheepstation` (or any non-zero capability version), an exact
+/// capability-version match.
+pub fn verify_manifest_graphics_compat(
+    manifest: &SnapshotManifest,
+    active_adapter: crate::vm::GraphicsAdapter,
+) -> Result<(), String> {
+    let snap_adapter = manifest.graphics_adapter.as_deref();
+    let snap_cap = manifest.graphics_capability_version.unwrap_or(0);
+    if snap_cap != 0 && snap_adapter.is_none() {
+        return Err(
+            "Snapshot manifest sets graphics_capability_version without graphics_adapter."
+                .to_string(),
+        );
+    }
+    match snap_adapter {
+        None => {
+            if active_adapter == crate::vm::GraphicsAdapter::Sheepstation {
+                return Err(
+                    "Graphics adapter mismatch: this snapshot was saved on another graphics \
+                     adapter and cannot be restored while SheepStation Display is selected. \
+                     Switch back to its original adapter in Mac Settings -> Display while stopped."
+                        .to_string(),
+                );
+            }
+            Ok(())
+        }
+        Some(saved_adapter) => {
+            if saved_adapter != active_adapter.as_str() {
+                return Err(format!(
+                    "Graphics adapter mismatch: this snapshot requires '{}', but this Mac is \
+                     configured for '{}'. Switch the adapter in Mac Settings -> Display while \
+                     stopped before restoring.",
+                    saved_adapter,
+                    active_adapter.as_str()
+                ));
+            }
+            let expected_cap = expected_capability_version_for_adapter(active_adapter);
+            if let Some(req_cap) = expected_cap {
+                if snap_cap == 0 || snap_cap != req_cap {
+                    return Err(format!(
+                        "Graphics adapter capability version mismatch for '{}': snapshot has \
+                         version {}, supported version is {}.",
+                        saved_adapter, snap_cap, req_cap
+                    ));
+                }
+            } else if snap_cap != 0 && snap_cap != 1 {
+                return Err(format!(
+                    "Graphics adapter capability version mismatch for '{}': snapshot has \
+                     version {}, supported version is 1.",
+                    saved_adapter, snap_cap
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Removes any `"Suspended"` snapshots under `snapshots_root` other than `keep_id`
 /// (or removes all of them when `keep_id` is `None`), leaving explicit named/unnamed
 /// snapshots intact. Returns the number deleted.
@@ -1171,6 +1289,8 @@ mod tests {
             rom_version: "v02.28".to_string(),
             machine_form_factor: "desktop".to_string(),
             pvr: 0x000c_0000,
+            graphics_adapter: None,
+            graphics_capability_version: None,
             ram_size_bytes: 256 * 1024 * 1024,
             ram_page_size: 16384,
             ram_offset: 0,
@@ -1657,5 +1777,71 @@ mod tests {
         let after_resume = list_snapshots(&root).unwrap();
         let ids_after: Vec<&str> = after_resume.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids_after, vec!["snap-unnamed", "snap-regular"]);
+        assert!(!has_suspended_snapshot(&root).unwrap());
+    }
+
+    #[test]
+    fn snapshot_graphics_adapter_and_capability_compat_with_legacy_v1_fixture() {
+        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+        let raw_fixture = fs::read_to_string(&fixture_path).unwrap();
+        let legacy = parse_manifest_json(&raw_fixture).unwrap();
+        assert_eq!(legacy.format_version, SNAPSHOT_FORMAT_VERSION);
+        assert_eq!(legacy.graphics_adapter, None);
+        assert_eq!(legacy.graphics_capability_version, None);
+
+        // Legacy v1 manifests pass on Default and Rage128, and are refused on SheepStation Display.
+        assert!(verify_manifest_graphics_compat(&legacy, crate::vm::GraphicsAdapter::Default).is_ok());
+        assert!(verify_manifest_graphics_compat(&legacy, crate::vm::GraphicsAdapter::Rage128).is_ok());
+        let legacy_on_ss =
+            verify_manifest_graphics_compat(&legacy, crate::vm::GraphicsAdapter::Sheepstation)
+                .unwrap_err();
+        assert!(
+            legacy_on_ss.contains("Graphics adapter mismatch"),
+            "{legacy_on_ss}"
+        );
+
+        // SheepStation Display snapshot records adapter + capability version 1.
+        let mut ss_manifest = sample_manifest("uuid-ss", 1_750_000_000_100, vec![]);
+        ss_manifest.graphics_adapter = Some("sheepstation".to_string());
+        ss_manifest.graphics_capability_version = Some(SHEEPSTATION_DISPLAY_CAPABILITY_VERSION);
+        let encoded = serde_json::to_string(&ss_manifest).unwrap();
+        let decoded = parse_manifest_json(&encoded).unwrap();
+        assert_eq!(decoded, ss_manifest);
+
+        assert!(
+            verify_manifest_graphics_compat(&decoded, crate::vm::GraphicsAdapter::Sheepstation)
+                .is_ok()
+        );
+        for other in [
+            crate::vm::GraphicsAdapter::Default,
+            crate::vm::GraphicsAdapter::Rage128,
+            crate::vm::GraphicsAdapter::R100,
+        ] {
+            let err = verify_manifest_graphics_compat(&decoded, other).unwrap_err();
+            assert!(err.contains("Graphics adapter mismatch"), "{err}");
+        }
+
+        // Missing or mismatched capability version on SheepStation Display is refused.
+        let mut missing_cap = ss_manifest.clone();
+        missing_cap.graphics_capability_version = None;
+        assert!(
+            verify_manifest_graphics_compat(&missing_cap, crate::vm::GraphicsAdapter::Sheepstation)
+                .unwrap_err()
+                .contains("capability version mismatch")
+        );
+
+        let mut future_cap = ss_manifest;
+        future_cap.graphics_capability_version = Some(2);
+        assert!(
+            verify_manifest_graphics_compat(&future_cap, crate::vm::GraphicsAdapter::Sheepstation)
+                .unwrap_err()
+                .contains("capability version mismatch")
+        );
+
+        // Setting capability version without graphics_adapter is rejected at parse time.
+        let mut orphan_cap = legacy;
+        orphan_cap.graphics_capability_version = Some(1);
+        assert!(parse_manifest_json(&serde_json::to_string(&orphan_cap).unwrap()).is_err());
     }
 }

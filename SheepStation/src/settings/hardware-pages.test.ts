@@ -174,7 +174,7 @@ describe("focused hardware editors", () => {
     expect(hardwareSummary(mac, "optical", () => "Glider PRO")).toBe("No disc");
   });
 
-  it("omits inert vm.screen on ATI displays and formats Default Display", () => {
+  it("omits inert vm.screen on ATI displays and formats Default and SheepStation Display", () => {
     const ati = { ...mac, screen: "win/1280/720", ati_graphics: true };
     expect(hardwareSummary(ati, "display")).toBe("ATI Rage 128 Pro");
     expect(hardwareSummary(ati, "display")).not.toContain("1280");
@@ -183,6 +183,14 @@ describe("focused hardware editors", () => {
     expect(hardwareSummary(r100, "display")).not.toContain("1280");
     const def = { ...mac, screen: "win/1024/768", ati_graphics: false, r100_graphics: false };
     expect(hardwareSummary(def, "display")).toBe("1024 × 768");
+    const ss = {
+      ...mac,
+      screen: "win/1024/768",
+      ati_graphics: false,
+      r100_graphics: false,
+      graphics_adapter: "sheepstation" as const,
+    };
+    expect(hardwareSummary(ss, "display")).toBe("SheepStation Display · 1024 × 768");
   });
 
   it("includes Virtual Memory choice in memory summary, New Classic in advanced, and Internet (NAT) in network", () => {
