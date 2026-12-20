@@ -73,7 +73,15 @@ static inline bool NQDMakeRowPlan(uint32_t base_addr, int32_t x, int32_t y,
 
 	const int64_t stride = row_bytes < 0 ? -(int64_t)row_bytes : (int64_t)row_bytes;
 	const int64_t width_bytes = (int64_t)width * bytes_per_pixel;
-	if (width_bytes <= 0 || width_bytes > stride || width_bytes > UINT32_MAX)
+	const int64_t row_offset = (int64_t)x * bytes_per_pixel;
+	const int64_t row_end = row_offset + width_bytes;
+	// Enforce per-row pitch bounds alongside the total-span check below so a row
+	// span starting inside a scanline (e.g. x=7, width=2 on an 8x4 surface) cannot
+	// wrap into the next scanline on row 0 while failing only on the final row.
+	// Signed negative relative X within one shifted row ([-stride, 0)) remains
+	// admitted for backward scroll and sub-PixMap origins.
+	if (width_bytes <= 0 || width_bytes > stride || width_bytes > UINT32_MAX ||
+		row_offset < -stride || row_end > stride)
 		return false;
 
 	const int64_t first_y = row_bytes < 0 ? (int64_t)y + height - 1 : y;
@@ -165,6 +173,46 @@ static inline int32_t NQDBytesPerPixelForDepth(int32_t depth)
 	}
 }
 
+static inline bool NQDPlanOverlapTraversalSafe(const NQDRowPlan &src_plan,
+	const NQDRowPlan &dst_plan)
+{
+	if (src_plan.row_count <= 0 || src_plan.row_count != dst_plan.row_count ||
+		src_plan.width_bytes == 0 || src_plan.width_bytes != dst_plan.width_bytes)
+		return false;
+	if (src_plan.row_count == 1)
+		return true; // single-row overlap is handled atomically by memmove
+
+	const int64_t w = (int64_t)src_plan.width_bytes;
+	const int64_t src_last = (int64_t)src_plan.first_addr +
+		(int64_t)(src_plan.row_count - 1) * src_plan.row_step;
+	const int64_t dst_last = (int64_t)dst_plan.first_addr +
+		(int64_t)(dst_plan.row_count - 1) * dst_plan.row_step;
+	const int64_t src_low = src_plan.first_addr < src_last ? src_plan.first_addr : src_last;
+	const int64_t src_high_end = (src_plan.first_addr > src_last ? src_plan.first_addr : src_last) + w;
+	const int64_t dst_low = dst_plan.first_addr < dst_last ? dst_plan.first_addr : dst_last;
+	const int64_t dst_high_end = (dst_plan.first_addr > dst_last ? dst_plan.first_addr : dst_last) + w;
+	if (dst_high_end <= src_low || src_high_end <= dst_low)
+		return true; // non-overlapping spans
+
+	if (src_plan.row_step != dst_plan.row_step || src_plan.row_step == 0)
+		return false;
+	const int64_t stride = src_plan.row_step > 0
+		? (int64_t)src_plan.row_step : -(int64_t)src_plan.row_step;
+	const int64_t delta = (int64_t)dst_plan.first_addr - (int64_t)src_plan.first_addr;
+	const int64_t dir_delta = src_plan.row_step > 0 ? delta : -delta;
+	if (dir_delta <= stride - w)
+		return true;
+	const int64_t m0 = dir_delta / stride;
+	for (int64_t m = m0; m <= m0 + 1; ++m) {
+		if (m >= 1 && m < src_plan.row_count) {
+			const int64_t diff = dir_delta - m * stride;
+			if ((diff < 0 ? -diff : diff) < w)
+				return false;
+		}
+	}
+	return true;
+}
+
 static inline bool NQDPlanBitBltHook(const NQDBitBltHookInput &in,
 	NQDRowPlan *src_plan, NQDRowPlan *dst_plan)
 {
@@ -175,6 +223,7 @@ static inline bool NQDPlanBitBltHook(const NQDBitBltHookInput &in,
 	return NQDMakeBitBltPlans(in.src_base, in.src_x, in.src_y, in.src_row_bytes,
 			in.dst_base, in.dst_x, in.dst_y, in.dst_row_bytes,
 			in.width, in.height, bpp, src_plan, dst_plan) &&
+		NQDPlanOverlapTraversalSafe(*src_plan, *dst_plan) &&
 		NQDBitBltPlansWithinGuestStorage(*src_plan, *dst_plan,
 			in.ram_base, in.ram_size, in.framebuffer_base, in.framebuffer_size);
 }

@@ -12859,6 +12859,15 @@ CHECK(strstr(ring_stats,
 		CHECK(!AtiRage128FpuSetupStateSupported(0x0000415cu));
 		CHECK(AtiRage128CombineSupported(ATI_RAGE128_COMBINE_GL_DECAL));
 		CHECK(AtiRage128TexFilterDecode((5u << 1u) | (1u << 4u)) == 2);
+		CHECK(AtiRage128TexFilterDecode(0x010f0016u) == 3);
+		CHECK(AtiRage128TexFilterDecode(0x010f0096u) < 0);
+		const uint8_t argb4444[] = {0x3bu, 0x71u};
+		CHECK(AtiRage128RenderTexelBytes(15u) == 2u);
+		CHECK(AtiRage128DecodeTexel(argb4444, 15u) == 0x771133bbu);
+		AtiRage128MipSelection mip = {};
+		CHECK(AtiRage128SelectMips(0x00005666u, 0.75f, 1u, &mip, true));
+		CHECK(mip.first_index == 0u && mip.second_index == 0u && mip.blend == 0.0f);
+		CHECK(!AtiRage128SelectMips(0x00005666u, 0.75f, 1u, &mip));
 
 		static AtiRage128ProbeDevice dev = {};
 		static MockGuestMemory mem;

@@ -4,7 +4,7 @@
 > **Why this doc exists:** User guide for the SheepStation macOS desktop app (Tauri v2 launcher and VM manager for the [SheepStation engine](../README.md)). Building, packaging, testing and internals are in [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 SheepStation targets **Mac OS 9.2.2 on Apple Silicon** with thin emulation, guest execution
-optimizations, and managed ATI Rage 128 Pro graphics. Older Classic Mac OS releases remain available
+optimizations, and **SheepStation Display** graphics (with optional Hosted OpenGL Preview). Older Classic Mac OS releases remain available
 but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
@@ -99,8 +99,10 @@ tested)** disclosure; they are less tested, so your mileage may vary:
 | **Mac OS 9.2.2 or its installer (recommended)** | **Install Mac OS onto a new Mac** or **Use an existing Mac OS system disk** under **Mac OS 9.2.2 (recommended)** (NewWorld) | Universal 9.2.2 installer ISO for a fresh install, or a writable ATA/APM system disk to import into a managed copy |
 | System 7.5 through Mac OS 9.0.4 (softly deprecated, less tested) | **Advanced: older Mac OS releases (less tested) → System 7.5 to Mac OS 9.0.4** (OldWorld) | A compatible Power Macintosh ROM, plus a new or existing writable disk; an install CD is optional |
 
-Default 9.2.2 settings: **ATI Rage 128 Pro** graphics (**Mac Settings → Display**; 3D
-acceleration on, **Standard Display** turns it off) and **Virtual Memory** (**Mac Settings → Mac
+Default 9.2.2 settings: **SheepStation Display** graphics (**Mac Settings → Display**; 2D
+QuickDraw acceleration on, optional **Hosted OpenGL Preview** via Guest Tools, and deprecated
+**Standard Display**, **ATI Rage 128 Pro**, and **Radeon R100** options available manually in Display
+settings) and **Virtual Memory** (**Mac Settings → Mac
 Memory**; locked while running), shown as **Follow Mac OS** on **Review Your Mac**:
 
 - **Follow Mac OS** (default): uses Mac OS's Memory control panel setting (starts VM on Mac OS
@@ -138,9 +140,10 @@ generation.
 
 Earlier-release VMs keep their bootable HFS/APM source or combined-disk topology without disk
 reinterpretation; ROM selection becomes automatic unless overridden (see
-[ROM selection](#automatic-newworld-rom-selection)). Display config migrates once to managed
-ATI Rage 128 Pro with Follow Window Size off unless experimental R100 was already selected; picking
-Standard Display afterward stays sticky.
+[ROM selection](#automatic-newworld-rom-selection)). Existing Macs, clones, and imports keep their
+configured adapter (never silently migrated to **SheepStation Display**); only pre-`policy_version=1`
+legacy profiles migrate once to ATI Rage 128 Pro with Follow Window Size off unless experimental R100
+was already selected. Raw `sheep boot` CLI `newworld-native-product-v0228` defaults are unchanged.
 
 ### Import an existing Mac OS 9.2.2 system disk
 
@@ -696,30 +699,44 @@ best effort and not a safety filter; see
 
 ### Graphics adapters and input
 
-- **NewWorld Display adapters (`Mac Settings → Display`):** Three mutually exclusive options:
-  - **ATI Rage 128 Pro** (`ati_graphics`, default for 9.2.2; sole 3D-capable option): exposes
-    an ATI Rage 128 Pro that Mac OS 9.2.2's own ATI drivers support (nothing extra to install).
-    Existing NewWorld VMs migrate once to this default unless R100 was already selected; an explicit
-    choice afterward persists. Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal
-    when available, combining compatible draws with per-draw CPU fallback) or **CPU only** (Linux
-    and non-Metal hosts stay on CPU). Experimental Metal handles a bounded
-    nearest-texture/depth/blend/perspective subset seen in Deus Ex, measuring 37.5% higher
-    authenticated viewport presentation cadence under comparable host contention (not engine FPS,
-    quiet-host benefit, or general acceleration).
-  - **Standard Display:** 2D compatibility fallback for customized systems lacking
-    stock ATI software. Arbitrary custom modes and the independent **Available Resolutions**
-    setting (whether Mac OS Monitors sees the full host-fitting catalogue or the startup-size-capped
-    list) belong to Standard Display.
-  - **ATI Radeon R100 / Radeon 7200** (`r100_graphics`, experimental, 2D only): models Apple's OEM
-    Radeon 7200, requires a user-supplied extracted `ATY,Rage6ag` driver, stays fixed at
-    `640x480`, and can still leave incomplete repaints or enter a driver wait after unsupported work.
+- **NewWorld Display adapters (`Mac Settings → Display`):** New 9.2.2 Macs default to
+  **SheepStation Display**; the pre-start graphics chooser modal is retired, and raw `sheep boot`
+  CLI `newworld-native-product-v0228` defaults are unchanged. Deprecated manual options live under
+  **Deprecated** in Display settings:
+  - **SheepStation Display (default):** native framebuffer with accelerated 2D QuickDraw enabled by
+    default (stock NDRV accelerates 32-bit opaque rectangle fills and `srcCopy` blits `>= 64 px`
+    with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
+    non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
+    resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
+    **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL
+    Preview** (default Off, via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` recovery
+    disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
+    Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
+    Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots
+    while enabled (because host GPU contexts are process-local).
+  - **Standard Display (deprecated):** unaccelerated 2D compatibility option with desktop and
+    widescreen modes, custom startup sizes, **Available Resolutions**, and optional **Hosted OpenGL
+    Preview**.
+  - **ATI Rage 128 Pro (deprecated):** manual compatibility option (`ati_graphics`; sole ATI 3D
+    option) under `Deprecated` in `Mac Settings -> Display` for direct **RAVE**-only titles (such as
+    RAVE-renderer Deus Ex) and software requiring Mac OS 9.2.2's own emulated ATI hardware drivers
+    (nothing extra to install).
+    Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal when available, combining
+    compatible draws with per-draw CPU fallback) or **CPU only** (Linux and non-Metal hosts stay on
+    CPU). Experimental Metal handles a bounded nearest-texture/depth/blend/perspective subset seen
+    in Deus Ex, measuring 37.5% higher authenticated viewport presentation cadence under comparable
+    host contention (not engine FPS, quiet-host benefit, or general acceleration).
+  - **ATI Radeon R100 / Radeon 7200 (experimental, deprecated):** manual 2D-only option
+    (`r100_graphics`) modeling Apple's OEM Radeon 7200; requires a user-supplied extracted
+    `ATY,Rage6ag` driver, stays fixed at `640x480`, and can still leave incomplete repaints or enter
+    a driver wait after unsupported work.
 - **Follow Window Size & SDL3 sizing:** With **Follow Window Size** enabled (default on new managed
-  9.2.2 ATI Rage 128 Pro VMs; existing stored choices survive migration, absent pref remains Off;
-  supported by ATI Rage 128 Pro and Standard Display, disabled/fixed `640x480` on R100), a settled
-  SDL3 window resize asks Classic Mac OS for the nearest mode (ATI Rage 128 Pro selects the largest
-  valid mode from its live catalogue, lowering colour depth if required). Turning Follow off keeps
-  the guest mode fixed and preserves aspect-ratio scaling inside the resizable native SDL3 guest
-  window.
+  9.2.2 SheepStation Display Macs; existing stored choices survive migration, absent pref remains
+  Off; supported by SheepStation Display, Standard Display, and ATI Rage 128 Pro, disabled/fixed
+  `640x480` on R100), a settled SDL3 window resize asks Classic Mac OS for the nearest mode (ATI
+  Rage 128 Pro selects the largest valid mode from its live catalogue, lowering colour depth if
+  required). Turning Follow off keeps the guest mode fixed and preserves aspect-ratio scaling inside
+  the resizable native SDL3 guest window.
 - **Input & Mouse speed:** **Mac Settings → Mouse & Keyboard** sets captured pointer speed
   (`mousegrabscale`, 25–400%, default 150%; applies only while captured, takes effect next start).
   With the software cursor, the first click inside a released guest window captures relative input

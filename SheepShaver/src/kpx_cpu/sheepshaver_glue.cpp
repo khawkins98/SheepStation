@@ -74,6 +74,8 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "ns_wp3_line_witness.h"
 #include "ns_wp3.h"	// #2927 WP3 DEC copy and exception-entry selectors
 #include "guest_xlate.h"
+#include "opengl_spike.h"
+#include "gfxaccel.h"
 #include "ns_architecture.h"
 #include "ns_kdp_inforec_alias.h"
 #include "ns_irp_redirect.h"
@@ -1546,6 +1548,7 @@ extern "C" void SheepResetNewWorldBootLatches(void)
 	g_nw_dtbase_done = false;
 	g_nw_uit_done = false;
 	g_nw_native_driver_bridge_published = false;
+	NQDResetForRestart();
 	g_ns_legacy_inforecord_not_applicable = false;
 	g_ns_processor_info_not_applicable = false;
 	ns_wp3_trap_latch_reset_boot(ns_wp3_trap_latch_state());
@@ -3578,44 +3581,20 @@ int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_SYNC_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_sync_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_BITBLT_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_bitblt_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_FILLRECT_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_fillrect_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_UNKNOWN_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_unknown_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_BITBLT:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0((void (*)(uint32))NQD_bitblt);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_INVRECT:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0((void (*)(uint32))NQD_invrect);
+		case NATIVE_NQD_FILLRECT: {
+			// Route through execute_native_op with dyngen_cpu_base so NQD hooks and
+			// replacement draw procs always receive NksNativeOpScope and live MSR.
+			typedef void (*func_t)(dyngen_cpu_base, uint32);
+			func_t func = &sheepshaver_cpu::call_execute_native_op;
+			dg.gen_invoke_CPU_im(func, selector);
 			status = COMPILE_CODE_OK;
 			break;
-		case NATIVE_NQD_FILLRECT:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0((void (*)(uint32))NQD_fillrect);
-			status = COMPILE_CODE_OK;
-			break;
+		}
 		}
 		// Could we fully translate this NativeOp?
 		if (status == COMPILE_CODE_OK) {
@@ -15611,7 +15590,12 @@ void FlushCodeCache(uintptr start, uintptr end)
 {
 	NS_ASSERT_CPU_THREAD();
 	D(bug("FlushCodeCache(%08x, %08x)\n", start, end));
-	ppc_cpu->invalidate_cache_range(start, end);
+	// InitAll()->ThunksInit()->NQDInitResidentBridge() flushes resident
+	// SheepMem thunks before init_emul_ppc() creates ppc_cpu; guard on live CPU.
+	NsCpuRef cpu;
+	if (!cpu)
+		return;
+	cpu->invalidate_cache_range(start, end);
 }
 
 /* Dump PPC registers / the emulation log of the CPU the caller already holds.  #2985 residue
@@ -25668,7 +25652,23 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		}
 		gpr(3) = (int32)(int16)VideoDoDriverIO(
 		    gpr(3), gpr(4), gpr(5), gpr(6), gpr(7));
+		if (MachineProfileIsNewWorld() && MachineNativeDisplayEnabled())
+			NQDOnNativeDriverIO(gpr(8), gpr(6), gpr(7), (int16)gpr(3));
 		break;
+	case NATIVE_OPENGL_SPIKE: {
+		if (!OpenGLSpikeEnabled()) {
+			gpr(3) = -1;
+			break;
+		}
+		const OpenGLSpikeCall call{
+			gpr(12), gpr(2), ns_guest_msr_ppc(), gpr(1),
+			{gpr(3), gpr(4), gpr(5), gpr(6), gpr(7), gpr(8), gpr(9), gpr(10)},
+			{fpr(1), fpr(2), fpr(3), fpr(4), fpr(5), fpr(6), fpr(7),
+			 fpr(8), fpr(9), fpr(10), fpr(11), fpr(12), fpr(13)},
+		};
+		gpr(3) = OpenGLSpikeDispatch(call);
+		break;
+	}
 	case NATIVE_ETHER_PCI_SERVICE:
 		static_assert(NATIVE_ETHER_PCI_SERVICE == 47, "PEF PCI service opcode mismatch");
 #if defined(__APPLE__) && !defined(_WIN32)
@@ -25731,26 +25731,49 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
 		break;
 	case NATIVE_NQD_SYNC_HOOK:
-		gpr(3) = NQD_sync_hook(gpr(3));
+		gpr(3) = NQD_sync_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
 	case NATIVE_NQD_UNKNOWN_HOOK:
-		gpr(3) = NQD_unknown_hook(gpr(3));
+		gpr(3) = NQD_unknown_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
 	case NATIVE_NQD_BITBLT_HOOK:
-		gpr(3) = NQD_bitblt_hook(gpr(3));
+		gpr(3) = NQD_bitblt_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
-	case NATIVE_NQD_BITBLT:
-		NQD_bitblt(gpr(3));
+	case NATIVE_NQD_BITBLT: {
+		NqdGuestFallbackRegs fb = {};
+		if (NQD_bitblt_ctx(gpr(3), ns_guest_msr_ppc(), &fb)) {
+			gpr(4) = fb.r4;
+			gpr(5) = fb.r5;
+			gpr(6) = fb.r6;
+			gpr(7) = fb.r7;
+			gpr(8) = fb.r8;
+			gpr(9) = fb.r9;
+			gpr(12) = 1u;
+		} else {
+			gpr(12) = 0u;
+		}
 		break;
+	}
 	case NATIVE_NQD_FILLRECT_HOOK:
-		gpr(3) = NQD_fillrect_hook(gpr(3));
+		gpr(3) = NQD_fillrect_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
 	case NATIVE_NQD_INVRECT:
-		NQD_invrect(gpr(3));
+		gpr(12) = NQD_invrect_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
-	case NATIVE_NQD_FILLRECT:
-		NQD_fillrect(gpr(3));
+	case NATIVE_NQD_FILLRECT: {
+		NqdGuestFallbackRegs fb = {};
+		if (NQD_fillrect_ctx(gpr(3), ns_guest_msr_ppc(), &fb)) {
+			gpr(4) = fb.r4;
+			gpr(5) = fb.r5;
+			gpr(6) = fb.r6;
+			gpr(7) = fb.r7;
+			gpr(8) = fb.r8;
+			gpr(12) = 1u;
+		} else {
+			gpr(12) = 0u;
+		}
 		break;
+	}
 	case NATIVE_SERIAL_NOTHING:
 	case NATIVE_SERIAL_OPEN:
 	case NATIVE_SERIAL_PRIME_IN:

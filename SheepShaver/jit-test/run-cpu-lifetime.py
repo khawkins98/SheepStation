@@ -226,7 +226,6 @@ RAW_ALLOWED = {
     'Execute68k': 'CPU thread (runs guest code)',
     **{f'call_macos{n}': 'CPU thread (runs guest code)' for n in ('', 1, 2, 3, 4, 5, 6, 7)},
     'NksNativeOpScope::NksNativeOpScope': 'CPU thread (native-op thunk scope)',
-    'FlushCodeCache': 'CPU thread (MakeExecutable native op, EmulOps)',
     'SheepExcDeliverPending': 'CPU thread (exception delivery)',
     'SheepExcDeliverExtInjection': 'CPU thread (exception delivery)',
     'SheepExcDeliverDecInjection': 'CPU thread (exception delivery)',
@@ -304,7 +303,8 @@ CROSS_THREAD = ('NsDisplayResizeOuterDepth', 'ns_request_jit_sfx_capsule', 'ns_r
                 'ns_m18_v0213_irq_cell', 'ns_m18_cpu_execute_depth', 'ns_m18_usb_guest_gpr',
                 'SheepJitFlushRequest', 'TriggerInterrupt', 'TriggerInterruptBackstop',
                 'ns_dump_registers_json',
-                'ns_cpu_guest_pc_or_zero')
+                'ns_cpu_guest_pc_or_zero',
+                'FlushCodeCache')
 DEFINITION = re.compile(r'static\s+sheepshaver_cpu\s*\*\s*ppc_cpu\s*=\s*NULL\s*;')
 LAMBDA_TAIL = re.compile(r'\[(?:[^\[\];]|\{[^{};]*\})*\]\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*(?:mutable\b\s*)?'
                          r'(?:noexcept\b\s*)?(?:->\s*[\w:<>,\s*&]+?)?\s*$')

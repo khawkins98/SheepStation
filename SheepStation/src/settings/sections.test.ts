@@ -61,6 +61,38 @@ function profile(startupSoundName?: string): VmProfile {
   };
 }
 
+describe("Hosted OpenGL Preview", () => {
+  it("offers the preview on installed Standard Display and SheepStation Display Macs and locks it while running", () => {
+    const mac = { ...profile(), installed_partition: 6, active_boot_partition: 6 };
+    const sheepstationMac: VmProfile = {
+      ...mac,
+      graphics_adapter: "sheepstation",
+    };
+    const settings = (vm: VmProfile, running = false, devTools = false) =>
+      renderSettingsSectionContent(vm, running, "display", { ...context, developerTools: devTools });
+
+    expect(settings(profile())).not.toContain('id="setting-hosted-opengl"');
+    expect(settings({ ...mac, ati_graphics: true })).not.toContain('id="setting-hosted-opengl"');
+    expect(settings({ ...mac, r100_graphics: true })).not.toContain('id="setting-hosted-opengl"');
+    expect(settings({ ...sheepstationMac, system_architecture: "newclassic" })).not.toContain('id="setting-hosted-opengl"');
+    expect(settings(mac)).toContain('id="setting-hosted-opengl"');
+    expect(settings(mac)).toContain('<option value="false" selected>Off</option>');
+    expect(settings(sheepstationMac)).toContain('id="setting-hosted-opengl"');
+    expect(settings(sheepstationMac, false, true)).toContain('id="setting-hosted-opengl"');
+    expect(settings(sheepstationMac)).toContain('<option value="false" selected>Off</option>');
+    expect(settings(sheepstationMac)).toContain("SheepRazor 0.2.2");
+    expect(settings(sheepstationMac)).toContain("Isaac Braud");
+    expect(settings({ ...mac, hosted_opengl: true }, true))
+      .toContain('id="setting-hosted-opengl" disabled');
+    expect(settings({ ...sheepstationMac, hosted_opengl: true }, true))
+      .toContain('id="setting-hosted-opengl" disabled');
+    expect(settings({ ...mac, hosted_opengl: true }))
+      .toContain('id="setting-graphics-adapter" disabled');
+    expect(settings({ ...sheepstationMac, hosted_opengl: true }))
+      .toContain('id="setting-graphics-adapter" disabled');
+  });
+});
+
 describe("Audio settings", () => {
   it("labels startup playback honestly and renders an unchanged existing Mac", () => {
     const html = renderSettingsSectionContent(profile(), false, "sound", context);
@@ -1117,16 +1149,67 @@ describe("preference availability by launch path", () => {
 });
 
 
-describe("graphics startup preference", () => {
-  it("offers ask-again while stopped and locks the hardware choice while running", () => {
-    const ask = renderSettingsSectionContent(profile(), false, "display", context);
-    expect(ask).toContain('<option value="ask" selected>Ask each time this Mac starts</option>');
-    const remembered = renderSettingsSectionContent({ ...profile(), graphics_choice_remembered: true }, false, "display", context);
-    expect(remembered).toContain('<option value="remember" selected>Remember the current adapter</option>');
+describe("graphics adapter settings", () => {
+  it("retires the startup Ask/Remember selector and locks the adapter choice while running", () => {
+    const stopped = renderSettingsSectionContent(profile(), false, "display", context);
+    expect(stopped).not.toContain('id="setting-graphics-choice"');
+    expect(stopped).toContain('<optgroup label="Deprecated">');
+    expect(stopped).toContain('<option value="sheepstation" >SheepStation Display (default)</option>');
+    expect(stopped).toContain('<option value="default" selected>Standard Display (deprecated)</option>');
+    expect(stopped).toContain('<option value="rage128" >ATI Rage 128 Pro (deprecated)</option>');
+    expect(stopped).toContain('<option value="r100" >Radeon R100 (experimental, deprecated)</option>');
+    const adapterBlock = stopped.match(/<select[^>]*id="setting-graphics-adapter"[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(adapterBlock).not.toContain("—");
     const running = renderSettingsSectionContent(profile(), true, "display", context);
-    expect(running).toMatch(/id="setting-graphics-choice"[^>]*disabled/);
     expect(running).toMatch(/id="setting-graphics-adapter"[^>]*disabled/);
-    expect(running).toContain("Resolution changes still ask for confirmation.");
+  });
+
+  it("offers sheepstation as default in Display settings with deprecated optgroup and keeps conflict detection", () => {
+    const publicDefault = renderSettingsSectionContent(
+      { ...profile(), ati_graphics: false, r100_graphics: false },
+      false,
+      "display",
+      { ...context, developerTools: false },
+    );
+    expect(publicDefault).toContain('<option value="sheepstation" >SheepStation Display (default)</option>');
+    expect(publicDefault).not.toContain("SheepStation Display: development");
+    expect(publicDefault).toContain('<option value="default" selected>Standard Display (deprecated)</option>');
+
+    const devDefault = renderSettingsSectionContent(
+      { ...profile(), ati_graphics: false, r100_graphics: false },
+      false,
+      "display",
+      { ...context, developerTools: true },
+    );
+    expect(devDefault).toContain('value="sheepstation"');
+
+    const storedSheepStation = renderSettingsSectionContent(
+      {
+        ...profile(),
+        ati_graphics: false,
+        r100_graphics: false,
+        graphics_adapter: "sheepstation",
+        graphics_policy_version: 1,
+      },
+      false,
+      "display",
+      { ...context, developerTools: false },
+    );
+    expect(storedSheepStation).toContain('<option value="sheepstation" selected>');
+    expect(storedSheepStation).toContain("Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size.");
+    expect(storedSheepStation).not.toContain("Development native framebuffer path");
+    expect(storedSheepStation).not.toMatch(/id="setting-screen-preset"[^>]*disabled/);
+    expect(storedSheepStation).toContain("Custom startup sizes belong to SheepStation Display");
+    expect(storedSheepStation).not.toContain("Default graphics adapter");
+
+    const conflicting = renderSettingsSectionContent(
+      { ...profile(), ati_graphics: true, r100_graphics: false, graphics_adapter: "sheepstation" },
+      false,
+      "display",
+      { ...context, developerTools: false },
+    );
+    expect(conflicting).toContain('role="alert"');
+    expect(conflicting).toContain("conflict");
   });
 });
 

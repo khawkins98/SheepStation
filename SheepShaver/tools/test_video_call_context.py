@@ -49,6 +49,12 @@ struct M68kRegisters;
 #define EMULATED_PPC 1
 #define POWERPC_GET_RESOURCE_THUNKS 1
 #define PL(X) htonl(X)
+// Exercise the stock ThunksInit path and fail if it initializes the optional renderer.
+static bool OpenGLSpikeEnabled() { return false; }
+static void OpenGLSpikeInitialize() { std::abort(); }
+static bool MachineProfileIsNewWorld() { return false; }
+static bool MachineNativeDisplayEnabled() { return false; }
+static void NQDInitResidentBridge() {}
 static bool paired=false;
 static bool NsVMHybridShortDeferRequested() { return paired; }
 static unsigned char memory[65536];
@@ -65,6 +71,9 @@ int main() {
  const uint32 targets[]={XLM_GET_RESOURCE,XLM_GET_1_RESOURCE,XLM_GET_IND_RESOURCE,XLM_GET_1_IND_RESOURCE,XLM_R_GET_RESOURCE};
  for(int enabled=0;enabled<2;++enabled) {
  paired=enabled;assert(ThunksInit());
+ assert(native_op[NATIVE_OPENGL_SPIKE].func==0);
+ if(!paired)
+  assert(NativeFunction(NATIVE_GET_RESOURCE)==0x100+16*NATIVE_OPENGL_SPIKE);
  for(unsigned i=0;i<5;++i) {
   const uint32 p=NativeFunction(selectors[i]);
   assert(ReadMacInt32(p)==0x7c0802a6 && ReadMacInt32(p+4)==0x90010008);

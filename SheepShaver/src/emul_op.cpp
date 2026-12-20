@@ -57,6 +57,7 @@
 extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "pseudo_kernel.h"
 #include "thunks.h"
+#include "opengl_spike.h"
 #include "ui_introspect.h"
 #include "process_census_guest.h"
 #include "machine_profile.h"	// NewWorld gate for the classic driver-install (Operation NewSheep #42)
@@ -1223,6 +1224,21 @@ static void ns_publish_guest_host_signatures(void)
 	    (prev_sig2 == 0 || prev_sig2 == want_sig2)) {
 		write_be32(p_sig1, want_sig1);
 		write_be32(p_sig2, want_sig2);
+#if EMULATED_PPC
+		// NewWorld overwrites the cold-boot low-memory seed. Publish in the
+		// active guest mapping alongside the other host-owned bridge words.
+		if (OpenGLSpikeEnabled()) {
+			uint8 *p_entry = vm_guest_buffer_host_access_ex(
+			    XLM_OPENGL_SPIKE, 4, VMGB_ACCESS_READWRITE, nullptr, nullptr, nullptr);
+			const uint32 entry = NativeFunction(NATIVE_OPENGL_SPIKE);
+			if (p_entry && (read_be32(p_entry) == 0 || read_be32(p_entry) == entry)) {
+				write_be32(p_entry, entry);
+				fprintf(stderr, "[OPENGL-SPIKE] published guest logical entry=%08x\n", entry);
+			} else {
+				fprintf(stderr, "[OPENGL-SPIKE] refused guest logical entry publication\n");
+			}
+		}
+#endif
 		g_host_sigs_published = true;
 		fprintf(stderr,
 		        "[HOST-SIG] published guest logical 0x%04x=%08x->%08x "
@@ -1254,6 +1270,7 @@ void ns_reset_boot_observers(void) {
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
 	g_guest_desktop_ready.store(false, std::memory_order_release);
 	g_host_sigs_published = false;
+	OpenGLSpikeReset();
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
 	++g_fm_gestalt_generation;

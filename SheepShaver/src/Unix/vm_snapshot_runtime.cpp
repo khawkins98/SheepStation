@@ -18,6 +18,7 @@
 #include "timer.h"
 #include "macos_util.h"
 #include "rom_patches.h"
+#include "thunks.h"
 
 #include "machine_profile.h"
 #include "newworld_machine.h"
@@ -237,6 +238,24 @@ static std::string ActiveMachineFormFactor()
 	if (g_host_registered && g_host.newworld_machine)
 		return g_host.newworld_machine->use_pmu() ? "laptop" : "desktop";
 	return "desktop";
+}
+
+static std::string ActiveRuntimeGraphicsAdapter()
+{
+	if (MachineAtiR100IdentityEnabled())
+		return "r100";
+	if (MachineAtiRage128PsIdentityEnabled() || MachineAtiDisplayProbeEnabled())
+		return "rage128";
+	if (MachineSheepStationDisplayEnabled())
+		return "sheepstation";
+	return "default";
+}
+
+static uint32_t ActiveRuntimeGraphicsCapabilityVersion(const std::string &adapter)
+{
+	if (adapter == "sheepstation")
+		return kSheepStationDisplayCapabilityVersion;
+	return 0u;
 }
 
 static uint32_t AppleModeToDepthBits(uint32 apple_mode)
@@ -1186,6 +1205,11 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("empty output_dir");
 	if ((clock_policy_mode & ~3) != 0)
 		return fail("invalid clock_policy_mode flags (bit0=resync_rtc, bit1=keep_quiesced)");
+#if EMULATED_PPC
+	// GPU context and drawable state live in the host process, outside the snapshot.
+	if (OpenGLSpikeEnabled())
+		return fail("Hosted OpenGL is enabled. Turn it off before saving a session.");
+#endif
 	const bool resync_rtc = (clock_policy_mode & 1) != 0;
 	const bool keep_quiesced = (clock_policy_mode & 2) != 0;
 	if (!MachineProfileIsNewWorld())
@@ -1344,6 +1368,12 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	m.rom_version = ActiveRomVersionString();
 	m.machine_form_factor = ActiveMachineFormFactor();
 	m.pvr = PVR;
+	const std::string active_graphics_adapter = ActiveRuntimeGraphicsAdapter();
+	if (active_graphics_adapter == "sheepstation") {
+		m.graphics_adapter = active_graphics_adapter;
+		m.graphics_capability_version =
+		    ActiveRuntimeGraphicsCapabilityVersion(active_graphics_adapter);
+	}
 	m.ram_size_bytes = RAMSize;
 	m.ram_page_size = (uint64_t)getpagesize();
 	m.ram_offset = RAMBase;
@@ -1589,6 +1619,14 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 	if (!g_cfg.restoring)
 		return true;
 
+#if EMULATED_PPC
+	if (OpenGLSpikeEnabled()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Hosted OpenGL is enabled. Turn it off before restoring a session.\n");
+		fflush(stderr);
+		return false;
+	}
+#endif
+
 	g_restore.restore_start = std::chrono::steady_clock::now();
 
 	if (g_cfg.has_mac_override) {
@@ -1762,6 +1800,9 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	expected.check_ram_offset = true;
 	expected.host_page_size = (uint64_t)getpagesize();
 	expected.network_mode = NormalizedNetworkMode();
+	expected.graphics_adapter = ActiveRuntimeGraphicsAdapter();
+	expected.graphics_capability_version =
+	    ActiveRuntimeGraphicsCapabilityVersion(expected.graphics_adapter);
 
 	const std::vector<RuntimeDiskEntry> runtime_disks = CollectRuntimeDisks();
 	for (const auto &d : runtime_disks) {
@@ -1925,6 +1966,12 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		memcpy(reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(emu_base_u)),
 		       emu_bytes.data(), kEmuLowmemPayloadBytes);
 	}
+
+	// Reconcile the resident 2D QuickDraw bridge after Step 7 maps S1a low memory
+	// [0..0x00bfc000) to restored ram.bin pages so video_import_table reads the
+	// snapshot's probe_active flag accurately: ACCEL=on -> on re-arms state.active=1,
+	// while ACCEL=on -> off keeps the safe resident fast-decline leaf (state.active=0).
+	VideoReconcileNdrvSnapshotAfterRamRestore();
 
 	// 8. Canonical CPU / MMU / Shadow / PK / Coherent aperture restore order:
 	//    1) ss_ppc_cpu_load (establishes SDR1/BATs/SRs/MSR first)

@@ -72,9 +72,14 @@ int NSDisplayBuildModeList(int configured_w, int configured_h,
 	if (max_modes > NS_DISPLAY_MAX_MODES)
 		max_modes = NS_DISPLAY_MAX_MODES;
 
-	/* A nonsense configured geometry must not produce an empty list -- the
-	 * driver would have no mode to boot in at all. Fall back to 640x480. */
-	if (configured_w <= 0 || configured_h <= 0) {
+	/* A nonsense configured geometry -- or one where even 1-bit exceeds the
+	 * 14-bit PixMap rowBytes limit, signed-16-bit Rect bounds, or 16 MiB BAR0 --
+	 * must not produce an empty or unbootable list. Fall back to 640x480.
+	 * Geometries like 3840x2160 or 4096x2160 that fit at lower depths (16-bit /
+	 * 8-bit) remain valid here and have only their over-limit depths filtered
+	 * per-(mode, depth) pair. */
+	if (configured_w <= 0 || configured_h <= 0 ||
+	    NSDisplayMaxValidBitsForMode(configured_w, configured_h) == 0) {
 		configured_w = 640;
 		configured_h = 480;
 	}
@@ -99,6 +104,8 @@ int NSDisplayBuildModeList(int configured_w, int configured_h,
 		if (filter == NS_DISPLAY_FILTER_AUTHENTIC_ONLY && !is_authentic_catalog_mode(kCatalog[i].width, kCatalog[i].height))
 			continue;
 		if (!fits_host(kCatalog[i].width, kCatalog[i].height, host_max_w, host_max_h))
+			continue;
+		if (NSDisplayMaxValidBitsForMode(kCatalog[i].width, kCatalog[i].height) == 0)
 			continue;
 		out[count++] = kCatalog[i];
 	}

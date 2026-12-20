@@ -67,6 +67,7 @@
 #include "rom_decode.hpp"
 #include "ether_ndrv_patch.h"
 #include "machine_profile.h"
+#include "dev_display.h"
 
 /*
  * The established SheepShaver native display NDRV. NewWorld deliberately
@@ -3781,6 +3782,46 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 			        "BAR2 is capture-only pending measured driver traffic\n",
 			        (unsigned)DISPLAY_PCI_DEVNUM);
 			}
+		} else if (MachineSheepStationDisplayEnabled()) {
+			/* Opt-in SheepStation Display identity (NS_SHEEPSTATION_DISPLAY=1).
+			 * Keep PCI 1234:1111, BAR0/BAR1 layout, OpenPIC 0x1d VBL routing, and
+			 * the generated native NDRV unchanged so stock Mac OS 9.2.2 driver
+			 * matching and scanout keep working while guest NameRegistry sees a
+			 * distinct model and versioned capability record advertising only
+			 * implemented features. */
+			static const char SHEEPSTATION_DISPLAY_COMPAT[] =
+			        "SheepStation,Display\0NewSheep,Display";
+			const bool accel_probe = MachineSheepStationDisplayAccelProbeEnabled();
+			const bool accel_2d = MachineSheepStationDisplayAccelEnabled();
+			const uint32_t features =
+			        NS_SHEEPSTATION_DISPLAY_CAP_SCANOUT_BAR0 |
+			        NS_SHEEPSTATION_DISPLAY_CAP_VBL_IRQ_BAR1 |
+			        (accel_probe ? NS_SHEEPSTATION_DISPLAY_CAP_NQD_PROBE : 0u) |
+			        (accel_2d ? NS_SHEEPSTATION_DISPLAY_CAP_NQD_2D : 0u);
+			const uint32_t caps_cells[NS_SHEEPSTATION_DISPLAY_CAPS_CELLS] = {
+				NS_SHEEPSTATION_DISPLAY_CAPS_MAGIC,
+				NS_SHEEPSTATION_DISPLAY_CAPS_VERSION_1,
+				features,
+				NS_DISPLAY_VERSION
+			};
+			node_add_prop(video, "compatible", SHEEPSTATION_DISPLAY_COMPAT,
+			              (int)sizeof(SHEEPSTATION_DISPLAY_COMPAT), false);
+			node_add_str(video, "model", NS_SHEEPSTATION_DISPLAY_MODEL);
+			node_add_cellsN(video, NS_SHEEPSTATION_DISPLAY_CAPS_PROP, caps_cells,
+			                (int)NS_SHEEPSTATION_DISPLAY_CAPS_CELLS);
+			node_add_prop(video, "driver,AAPL,MacOS,PowerPC", video_ndrv_blob(),
+			              (int)sizeof(sheep_video_ndrv), false);
+			fprintf(stderr, "[DISPLAY-DEVICE] authored authoritative video@e with "
+			        "%u-byte Sheep native NDRV, BAR0 VRAM, BAR1 control, and "
+			        "PCI INTA -> OpenPIC source 0x1d\n",
+			        (unsigned)sizeof(sheep_video_ndrv));
+			fprintf(stderr, "[SHEEPSTATION-DISPLAY] authored OF identity on video@e: "
+			        "model=%s caps_version=1.0 features=0x%08x control_abi=0x%08x "
+			        "accel=%s\n",
+			        NS_SHEEPSTATION_DISPLAY_MODEL, (unsigned)features,
+			        (unsigned)NS_DISPLAY_VERSION,
+			        MachineSheepStationDisplayAccelName(
+			                MachineSheepStationDisplayAccelMode()));
 		} else {
 			node_add_str(video, "compatible", "NewSheep,Display");
 			node_add_str(video, "model", "NewSheep Virtual Display");

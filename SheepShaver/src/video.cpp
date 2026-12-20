@@ -28,6 +28,7 @@
 
 #include "sysdeps.h"
 #include "video.h"
+#include "gfxaccel.h"
 #include "video_defs.h"
 #include "prefs.h"
 #include "main.h"
@@ -266,8 +267,10 @@ int16 VSLDoInterruptService(uint32 service_id)
 
 typedef void (*nqdmisc_ptr)(uint32, void *);
 static uint32 nqdmisc_tvect = 0;
+static uint64 video_host_nqdmisc_calls = 0;
 void NQDMisc(uint32 arg1, uintptr arg2)
 {
+	video_host_nqdmisc_calls++;
 	CallMacOS2(nqdmisc_ptr, nqdmisc_tvect, arg1, (void *)arg2);
 }
 static uint32 video_import_table = 0;
@@ -324,6 +327,23 @@ static uint32 video_stats_open_stage = 0;
 static uint32 video_stats_property_size = 0;
 static int32 video_stats_open_failure_status = 0;
 static uint32 video_stats_reg_entry[4] = {0, 0, 0, 0};
+static uint32 video_stats_nqd_probe_armed = 0;
+static uint32 video_stats_nqd_probe_state = 0;
+static uint32 video_stats_nqd_probe_active = 0;
+static uint32 video_stats_nqd_probe_task_attempts = 0;
+static uint32 video_stats_nqd_probe_non_task_skips = 0;
+static uint32 video_stats_nqd_probe_last_exec_level = 0;
+static uint32 video_stats_nqd_probe_reg_command = 0;
+static uint32 video_stats_nqd_probe_reg_kind = 0;
+static uint32 video_stats_nqd_probe_hooks_installed = 0;
+static uint32 video_stats_nqd_probe_draw_calls = 0;
+static uint32 video_stats_nqd_probe_sync_calls = 0;
+static uint32 video_stats_nqd_probe_inactive_calls = 0;
+static uint32 video_stats_nqd_probe_first_params = 0;
+static uint32 video_stats_nqd_probe_last_params = 0;
+static uint32 video_stats_nqd_probe_op_calls[NS_VIDEO_NDRV_NQD_DRAW_OP_COUNT] = {};
+static uint32 video_nqd_probe_logged_table = 0;
+static uint32 video_nqd_probe_logged_state = 0;
 
 static const char *VideoNativeOpenStageName(uint32 stage)
 {
@@ -470,6 +490,67 @@ static void VideoCaptureNativeDriverStats(void)
 	for (unsigned i = 0; i < 4; ++i)
 		video_stats_reg_entry[i] = ReadMacInt32(
 		    video_driver_data(NS_VIDEO_NDRV_REG_ENTRY_OFFSET + i * 4));
+	video_stats_nqd_probe_armed = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_ARMED_OFFSET));
+	video_stats_nqd_probe_state = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_STATE_OFFSET));
+	video_stats_nqd_probe_active = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_ACTIVE_OFFSET));
+	video_stats_nqd_probe_task_attempts = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_TASK_ATTEMPTS_OFFSET));
+	video_stats_nqd_probe_non_task_skips = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_NON_TASK_SKIPS_OFFSET));
+	video_stats_nqd_probe_last_exec_level = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_LAST_EXEC_LEVEL_OFFSET));
+	video_stats_nqd_probe_reg_command = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_REG_COMMAND_OFFSET));
+	video_stats_nqd_probe_reg_kind = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_REG_KIND_OFFSET));
+	video_stats_nqd_probe_hooks_installed = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_HOOKS_INSTALLED_OFFSET));
+	video_stats_nqd_probe_draw_calls = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_DRAW_CALLS_OFFSET));
+	video_stats_nqd_probe_sync_calls = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_SYNC_CALLS_OFFSET));
+	video_stats_nqd_probe_inactive_calls = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_INACTIVE_CALLS_OFFSET));
+	video_stats_nqd_probe_first_params = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_FIRST_PARAMS_OFFSET));
+	video_stats_nqd_probe_last_params = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_LAST_PARAMS_OFFSET));
+	for (unsigned op = 0; op < NS_VIDEO_NDRV_NQD_DRAW_OP_COUNT; ++op)
+		video_stats_nqd_probe_op_calls[op] = ReadMacInt32(
+		    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_OP_CALLS_OFFSET + op * 4));
+}
+
+static void VideoObserveNativeNqdProbe(void)
+{
+	if (!video_closure_live || video_import_table == 0 ||
+	    !MachineSheepStationDisplayAccelProbeEnabled())
+		return;
+	if (video_nqd_probe_logged_table != video_import_table) {
+		video_nqd_probe_logged_table = video_import_table;
+		video_nqd_probe_logged_state = 0;
+	}
+	const uint32 state = ReadMacInt32(
+	    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_STATE_OFFSET));
+	if (state != video_nqd_probe_logged_state) {
+		video_nqd_probe_logged_state = state;
+		VideoCaptureNativeDriverStats();
+		fprintf(stderr,
+		        "[SHEEPSTATION-QDDISP] ndrv_state state=%u hooks=%u "
+		        "exec_level=%u reg_cmd=%u reg_kind=%u task_attempts=%u "
+		        "non_task_skips=%u host_reentry_calls=%llu\n",
+		        (unsigned)video_stats_nqd_probe_state,
+		        (unsigned)video_stats_nqd_probe_hooks_installed,
+		        (unsigned)video_stats_nqd_probe_last_exec_level,
+		        (unsigned)video_stats_nqd_probe_reg_command,
+		        (unsigned)video_stats_nqd_probe_reg_kind,
+		        (unsigned)video_stats_nqd_probe_task_attempts,
+		        (unsigned)video_stats_nqd_probe_non_task_skips,
+		        (unsigned long long)video_host_nqdmisc_calls);
+		fflush(stderr);
+	}
 }
 
 static void VideoNativeDriverDumpStats(void)
@@ -561,6 +642,41 @@ static void VideoNativeDriverDumpStats(void)
 	        (unsigned long long)video_vsl_do_calls,
 	        (unsigned long long)video_vsl_do_errors,
 	        (int)video_vsl_do_last_status);
+	if (MachineSheepStationDisplayAccelProbeEnabled() ||
+	    video_stats_nqd_probe_armed != 0 ||
+	    video_stats_nqd_probe_state != 0) {
+		fprintf(stderr,
+		        "[SHEEPSTATION-QDDISP] ndrv_summary armed=%u state=%u "
+		        "active=%u hooks=%u exec_level=%u reg_cmd=%u reg_kind=%u "
+		        "task_attempts=%u non_task_skips=%u draw_calls=%u "
+		        "sync_calls=%u inactive_calls=%u first_params=0x%08x "
+		        "last_params=0x%08x ops=[%u,%u,%u,%u,%u,%u,%u,%u] "
+		        "host_reentry_calls=%llu\n",
+		        (unsigned)video_stats_nqd_probe_armed,
+		        (unsigned)video_stats_nqd_probe_state,
+		        (unsigned)video_stats_nqd_probe_active,
+		        (unsigned)video_stats_nqd_probe_hooks_installed,
+		        (unsigned)video_stats_nqd_probe_last_exec_level,
+		        (unsigned)video_stats_nqd_probe_reg_command,
+		        (unsigned)video_stats_nqd_probe_reg_kind,
+		        (unsigned)video_stats_nqd_probe_task_attempts,
+		        (unsigned)video_stats_nqd_probe_non_task_skips,
+		        (unsigned)video_stats_nqd_probe_draw_calls,
+		        (unsigned)video_stats_nqd_probe_sync_calls,
+		        (unsigned)video_stats_nqd_probe_inactive_calls,
+		        (unsigned)video_stats_nqd_probe_first_params,
+		        (unsigned)video_stats_nqd_probe_last_params,
+		        (unsigned)video_stats_nqd_probe_op_calls[0],
+		        (unsigned)video_stats_nqd_probe_op_calls[1],
+		        (unsigned)video_stats_nqd_probe_op_calls[2],
+		        (unsigned)video_stats_nqd_probe_op_calls[3],
+		        (unsigned)video_stats_nqd_probe_op_calls[4],
+		        (unsigned)video_stats_nqd_probe_op_calls[5],
+		        (unsigned)video_stats_nqd_probe_op_calls[6],
+		        (unsigned)video_stats_nqd_probe_op_calls[7],
+		        (unsigned long long)video_host_nqdmisc_calls);
+		fflush(stderr);
+	}
 }
 
 void VideoNativeDriverPrepareShutdown(void)
@@ -586,6 +702,7 @@ static void VideoSyncDriverVBLState(void)
 {
 	if (video_import_table != 0)
 		VideoCaptureNativeDriverStats();
+	VideoObserveNativeNqdProbe();
 	if (private_data != NULL && video_import_table != 0)
 		private_data->vslServiceID =
 		    video_stats_service;
@@ -631,6 +748,8 @@ bool VideoSetDriverImports(uint32 table)
 		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
 		ReadMacInt32(table + NS_VIDEO_NDRV_QUEUE_SECONDARY_INTERRUPT_HANDLER_OFFSET -
 		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
+		ReadMacInt32(table + NS_VIDEO_NDRV_CURRENT_EXECUTION_LEVEL_OFFSET -
+		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
 		ReadMacInt32(table + NS_VIDEO_NDRV_REGISTRY_PROPERTY_GET_SIZE_OFFSET -
 		             NS_VIDEO_NDRV_IMPORT_HEADER_OFFSET),
 		ReadMacInt32(table + NS_VIDEO_NDRV_REGISTRY_PROPERTY_GET_OFFSET -
@@ -657,11 +776,16 @@ bool VideoSetDriverImports(uint32 table)
 	}
 
 	const bool changed =
-		vsldois_tvect != imports[8] ||
-		nqdmisc_tvect != imports[9] ||
+		vsldois_tvect != imports[9] ||
+		nqdmisc_tvect != imports[10] ||
 		video_import_table != table;
-	vsldois_tvect = imports[8];
-	nqdmisc_tvect = imports[9];
+	vsldois_tvect = imports[9];
+	nqdmisc_tvect = imports[10];
+	if (video_import_table != table) {
+		video_nqd_probe_logged_table = table;
+		video_nqd_probe_logged_state = 0;
+		video_host_nqdmisc_calls = 0;
+	}
 	video_import_table = table;
 	if (!video_stats_registered) {
 		atexit(VideoNativeDriverDumpStats);
@@ -672,7 +796,8 @@ bool VideoSetDriverImports(uint32 table)
 		fprintf(stderr,
 		        "[VIDEO-NDRV] accepted CFM import table @0x%08x: "
 		        "IOComplete=%08x DriverServices={GetInterruptFunctions=%08x "
-		        "InstallInterruptFunctions=%08x QueueSecondary=%08x} "
+		        "InstallInterruptFunctions=%08x QueueSecondary=%08x "
+		        "CurrentExecutionLevel=%08x} "
 		        "NameRegistry={GetSize=%08x Get=%08x} "
 		        "VSL={%08x,%08x,%08x} "
 		        "NQDMisc=%08x gamma_scratch=%u\n",
@@ -681,6 +806,7 @@ bool VideoSetDriverImports(uint32 table)
 		        (unsigned)imports[3], (unsigned)imports[4],
 		        (unsigned)imports[5], (unsigned)imports[6],
 		        (unsigned)imports[7], (unsigned)imports[8],
+		        (unsigned)imports[9],
 		        (unsigned)nqdmisc_tvect,
 		        (unsigned)NS_VIDEO_NDRV_GAMMA_SIZE);
 
@@ -693,9 +819,9 @@ bool VideoSetDriverImports(uint32 table)
 		 * table therefore never appears. */
 		fprintf(stderr, "[VIDEO-NDRV] VSL TVector -> code: new=%08x->%08x "
 		        "dispose=%08x->%08x do=%08x->%08x\n",
-		        (unsigned)imports[6], (unsigned)ReadMacInt32(imports[6]),
 		        (unsigned)imports[7], (unsigned)ReadMacInt32(imports[7]),
-		        (unsigned)imports[8], (unsigned)ReadMacInt32(imports[8]));
+		        (unsigned)imports[8], (unsigned)ReadMacInt32(imports[8]),
+		        (unsigned)imports[9], (unsigned)ReadMacInt32(imports[9]));
 	}
 	return true;
 }
@@ -771,6 +897,17 @@ static int16 VideoOpen(uint32 pb, VidLocals *csSave)
 	csSave->saveData = VModes[cur_mode].viAppleID;// First mode ...
 	csSave->saveMode = VModes[cur_mode].viAppleMode;
 	csSave->savePage = 0;
+	{
+		const uint32 open_mode = VModes[cur_mode].viAppleMode;
+		const uint32 open_bits = (open_mode >= APPLE_1_BIT && open_mode <= APPLE_32_BIT)
+			? (1u << (open_mode - APPLE_1_BIT)) : 0;
+		VideoRecordConfirmedModeSwitch(VModes[cur_mode].viAppleID, open_mode,
+		                               open_bits, open_bits,
+		                               VModes[cur_mode].viRowBytes,
+		                               (int)VModes[cur_mode].viXsize,
+		                               (int)VModes[cur_mode].viYsize,
+		                               screen_base);
+	}
 	csSave->saveVidParms = 0;			// Add the right table
 	csSave->luminanceMapping = false;
 	csSave->cursorHardware = UseHardwareCursor();
@@ -1762,12 +1899,35 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
  *  Video driver status routine
  */
 
+static inline int bits_for_apple_mode(uint32 apple_mode)
+{
+	switch (apple_mode) {
+	case APPLE_1_BIT:  return 1;
+	case APPLE_2_BIT:  return 2;
+	case APPLE_4_BIT:  return 4;
+	case APPLE_8_BIT:  return 8;
+	case APPLE_16_BIT: return 16;
+	case APPLE_32_BIT: return 32;
+	default:           return 0;
+	}
+}
+
+static inline bool vmode_entry_valid(const VideoInfo &v)
+{
+	if (v.viType == DIS_INVALID)
+		return false;
+	const int bpp = bits_for_apple_mode(v.viAppleMode);
+	return bpp > 0 &&
+	       NSDisplayModePairValid((int)v.viXsize, (int)v.viYsize, bpp,
+	                              v.viRowBytes, NS_DISPLAY_BAR0_APERTURE_BYTES);
+}
+
 // Search for given AppleID in mode table
 static bool has_mode(uint32 id)
 {
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
-		if (p->viAppleID == id)
+		if (p->viAppleID == id && vmode_entry_valid(*p))
 			return true;
 		p++;
 	}
@@ -1780,7 +1940,7 @@ static uint32 max_depth(uint32 id)
 	uint32 max = APPLE_1_BIT;
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
-		if (p->viAppleID == id && p->viAppleMode > max)
+		if (p->viAppleID == id && vmode_entry_valid(*p) && p->viAppleMode > max)
 			max = p->viAppleMode;
 		p++;
 	}
@@ -1792,7 +1952,7 @@ static void get_size_of_resolution(int id, uint32 &x, uint32 &y)
 {
 	VideoInfo *p = VModes;
 	while (p->viType != DIS_INVALID) {
-		if (p->viAppleID == id) {
+		if (p->viAppleID == id && vmode_entry_valid(*p)) {
 			x = p->viXsize;
 			y = p->viYsize;
 			return;
@@ -1838,6 +1998,114 @@ static std::atomic<uint32_t> diagnostic_dm_depth(0);
 static std::atomic<bool> diagnostic_ati_live(false);
 static bool native_dm_resize_call_active = false;
 static NSDisplayResizeControl display_resize_control;
+static std::atomic<uint64_t> s_video_display_mode_generation{0};
+static std::mutex s_video_mode_gen_mutex;
+struct VideoModeGenState {
+	bool valid = false;
+	uint32 mode_id = 0;
+	uint32 depth_mode = 0;
+	uint32 bits = 0;
+	uint32 pixel_size = 0;
+	uint32 row_bytes = 0;
+	int width = 0;
+	int height = 0;
+	uint32 base_addr = 0;
+};
+static VideoModeGenState s_video_mode_gen_state;
+
+uint64_t VideoDisplayModeGeneration(void)
+{
+	return s_video_display_mode_generation.load(std::memory_order_acquire);
+}
+
+uint64_t VideoBumpDisplayModeGeneration(void)
+{
+	std::lock_guard<std::mutex> lock(s_video_mode_gen_mutex);
+	s_video_mode_gen_state.valid = false;
+	return s_video_display_mode_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+void VideoRecordConfirmedModeSwitch(uint32 mode_id, uint32 depth_mode,
+                                    uint32 bits, uint32 pixel_size,
+                                    uint32 row_bytes, int width, int height,
+                                    uint32 base_addr)
+{
+	uint64_t gen = 0;
+	{
+		std::lock_guard<std::mutex> lock(s_video_mode_gen_mutex);
+		const uint32 eff_ps = pixel_size ? pixel_size : bits;
+		const bool changed =
+			!s_video_mode_gen_state.valid ||
+			s_video_mode_gen_state.mode_id != mode_id ||
+			s_video_mode_gen_state.depth_mode != depth_mode ||
+			s_video_mode_gen_state.bits != bits ||
+			s_video_mode_gen_state.pixel_size != eff_ps ||
+			s_video_mode_gen_state.row_bytes != row_bytes ||
+			s_video_mode_gen_state.width != width ||
+			s_video_mode_gen_state.height != height ||
+			s_video_mode_gen_state.base_addr != base_addr;
+		if (changed) {
+			s_video_mode_gen_state.valid = true;
+			s_video_mode_gen_state.mode_id = mode_id;
+			s_video_mode_gen_state.depth_mode = depth_mode;
+			s_video_mode_gen_state.bits = bits;
+			s_video_mode_gen_state.pixel_size = eff_ps;
+			s_video_mode_gen_state.row_bytes = row_bytes;
+			s_video_mode_gen_state.width = width;
+			s_video_mode_gen_state.height = height;
+			s_video_mode_gen_state.base_addr = base_addr;
+			gen = s_video_display_mode_generation.fetch_add(
+			    1, std::memory_order_acq_rel) + 1;
+		} else {
+			gen = s_video_display_mode_generation.load(std::memory_order_acquire);
+		}
+	}
+	display_resize_control.record_mode_commit(
+		mode_id, depth_mode, bits, pixel_size, row_bytes, width, height, base_addr, gen);
+}
+
+void VideoRecordModeReopenFailure(int error, bool recovered,
+                                  uint32 active_mode_id, uint32 active_depth_mode,
+                                  uint32 active_bits, uint32 active_pixel_size,
+                                  uint32 active_row_bytes, int active_width,
+                                  int active_height, uint32 active_base_addr)
+{
+	uint64_t gen = 0;
+	{
+		std::lock_guard<std::mutex> lock(s_video_mode_gen_mutex);
+		const uint32 eff_ps = active_pixel_size ? active_pixel_size : active_bits;
+		const bool changed = recovered && active_row_bytes != 0 && (
+			!s_video_mode_gen_state.valid ||
+			s_video_mode_gen_state.mode_id != active_mode_id ||
+			s_video_mode_gen_state.depth_mode != active_depth_mode ||
+			s_video_mode_gen_state.bits != active_bits ||
+			s_video_mode_gen_state.pixel_size != eff_ps ||
+			s_video_mode_gen_state.row_bytes != active_row_bytes ||
+			s_video_mode_gen_state.width != active_width ||
+			s_video_mode_gen_state.height != active_height ||
+			s_video_mode_gen_state.base_addr != active_base_addr);
+		if (changed) {
+			s_video_mode_gen_state.valid = true;
+			s_video_mode_gen_state.mode_id = active_mode_id;
+			s_video_mode_gen_state.depth_mode = active_depth_mode;
+			s_video_mode_gen_state.bits = active_bits;
+			s_video_mode_gen_state.pixel_size = eff_ps;
+			s_video_mode_gen_state.row_bytes = active_row_bytes;
+			s_video_mode_gen_state.width = active_width;
+			s_video_mode_gen_state.height = active_height;
+			s_video_mode_gen_state.base_addr = active_base_addr;
+			gen = s_video_display_mode_generation.fetch_add(
+			    1, std::memory_order_acq_rel) + 1;
+		} else {
+			gen = s_video_display_mode_generation.load(std::memory_order_acquire);
+		}
+	}
+	display_resize_control.record_reopen_failure(
+		error, recovered, active_mode_id, active_depth_mode, active_bits,
+		active_pixel_size, active_row_bytes, active_width, active_height,
+		active_base_addr, gen);
+}
+
 static uint64 display_resize_now()
 {
  return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -1870,12 +2138,22 @@ void VideoDisplayResizeCommand(int action, uint32 sequence, int width, int heigh
  if(s.set_return_us && s.begin_return_us) snprintf(set,sizeof set,"%llu",(unsigned long long)((s.set_return_us-s.begin_return_us)/1000));
  if(s.end_enter_us && s.set_return_us) snprintf(deferred,sizeof deferred,"%llu",(unsigned long long)((s.end_enter_us-s.set_return_us)/1000));
  if(s.finished_us && s.end_enter_us) snprintf(end,sizeof end,"%llu",(unsigned long long)((s.finished_us-s.end_enter_us)/1000));
+ const uint64_t live_gen = VideoDisplayModeGeneration();
  snprintf(reply,capacity,"{\"sequence\":%u,\"phase\":\"%s\",\"viewportWidth\":%d,\"viewportHeight\":%d,"
-  "\"currentWidth\":%d,\"currentHeight\":%d,\"targetWidth\":%d,\"targetHeight\":%d,\"depth\":%u,\"error\":%d,"
+  "\"currentWidth\":%d,\"currentHeight\":%d,\"targetWidth\":%d,\"targetHeight\":%d,\"mode\":%u,\"depth\":%u,\"error\":%d,"
+  "\"stride\":%u,\"rowBytes\":%u,\"pixelSize\":%u,\"currentRowBytes\":%u,\"targetRowBytes\":%u,"
+  "\"appliedMode\":%u,\"appliedDepth\":%u,\"appliedBits\":%u,\"appliedPixelSize\":%u,\"appliedRowBytes\":%u,"
+  "\"appliedWidth\":%d,\"appliedHeight\":%d,\"modeGeneration\":%llu,"
+  "\"reopenFailed\":%s,\"reopenRecovered\":%s,"
   "\"queueMs\":%s,\"beginMs\":%s,\"setMs\":%s,\"deferredMs\":%s,\"endMs\":%s,"
   "\"currentBits\":%u,\"targetBits\":%u,\"allChoices\":%s,\"choices\":[%s]}",
   s.sequence,phases[s.phase],s.width,s.height,s.current_width,s.current_height,
-  s.target_width,s.target_height,s.depth,s.error,queue,begin,set,deferred,end,
+  s.target_width,s.target_height,s.mode,s.depth,s.error,
+  s.stride,s.row_bytes,s.pixel_size,s.current_row_bytes,s.target_row_bytes,
+  s.applied_mode,s.applied_depth,s.applied_bits,s.applied_pixel_size,s.applied_row_bytes,
+  s.applied_width,s.applied_height,(unsigned long long)(live_gen ? live_gen : s.mode_generation),
+  s.reopen_failed?"true":"false",s.reopen_recovered?"true":"false",
+  queue,begin,set,deferred,end,
   s.current_bits,s.target_bits,s.explicit_choices?"true":"false",choices);
 }
 
@@ -2324,6 +2602,7 @@ extern "C" __attribute__((weak)) void VideoPlatformResumeAfterRestart(void) {}
 
 void VideoPauseForRestart(void)
 {
+	VideoBumpDisplayModeGeneration();
 	VideoPlatformPauseForRestart();
 }
 
@@ -2893,6 +3172,7 @@ static void service_dynamic_mode(bool from_checkload, uint32 caller_a5);
 
 void VideoServiceDynamicMode(uint32 caller_a5)
 {
+	VideoObserveNativeNqdProbe();
 	if (dynamic_mode_seam_is_checkload())
 		return;						// the CHECKLOAD entry owns it
 	service_dynamic_mode(false, caller_a5);
@@ -3417,10 +3697,10 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
 {
  out = request;
  out.choice_count=0;
- auto add_choice=[&](int w,int h,uint32 mode,uint32 depth,uint32 bits) {
+ auto add_choice=[&](int w,int h,uint32 mode,uint32 depth,uint32 bits,uint32 row_bytes=0,uint32 pixel_size=0) {
   for(unsigned i=0;i<out.choice_count;++i) if(out.choices[i].width==w && out.choices[i].height==h) return true;
   if(out.choice_count>=NS_RESIZE_MAX_CHOICES) return false;
-  out.choices[out.choice_count++]={w,h,mode,depth,bits};return true;
+  out.choices[out.choice_count++]={w,h,mode,depth,bits,row_bytes,pixel_size?pixel_size:bits};return true;
  };
  if (!VideoDynamicModeEnabled()) { out.error=-1; return NS_RESIZE_REFUSED; }
  // A native card may be installed before SDL publishes its first validated
@@ -3444,6 +3724,8 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
   out.current_mode=current_id;out.current_depth=current_depth;
   out.current_width=current.right;out.current_height=current.bottom;
   out.current_bits=current.pixel_size;
+  out.current_pixel_size=current.pixel_size;
+  out.current_row_bytes=current.row_bytes & 0x3fffu;
   // An exact fitted-window echo requests no change. Fresh current VP bounds and
   // owner checks suffice to keep that mode; they do NOT license a different mode
   // or establish any other catalogue member. Keeping the ticket path also
@@ -3451,6 +3733,11 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
   if(!request.explicit_choices && request.width==out.current_width && request.height==out.current_height) {
    out.mode=current_id;out.depth=current_depth;
    out.target_width=out.current_width;out.target_height=out.current_height;
+   out.target_bits=out.current_bits;
+   out.target_pixel_size=out.current_pixel_size;
+   out.target_row_bytes=out.current_row_bytes;
+   out.stride=out.current_row_bytes;out.row_bytes=out.current_row_bytes;
+   out.pixel_size=out.current_pixel_size;
    out.driver_status_calls=status.status_calls();
    return NS_RESIZE_UNCHANGED;
   }
@@ -3468,6 +3755,10 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
   out.mode=modes[pick].id;out.depth=modes[pick].depth;
   out.target_width=modes[pick].width;out.target_height=modes[pick].height;
   out.target_bits=modes[pick].pixel_size;
+  out.target_pixel_size=modes[pick].pixel_size;
+  out.target_row_bytes=modes[pick].row_bytes & 0x3fffu;
+  out.stride=out.target_row_bytes;out.row_bytes=out.target_row_bytes;
+  out.pixel_size=out.target_pixel_size;
   if(request.explicit_choices) {
    // Browsing is explicit: validate one best timing per distinct geometry.
    // No result is cached across requests or presented from metadata alone.
@@ -3480,7 +3771,7 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
       [&](NSNativeDisplayMode &m) { status.parameters(m); });
     if(selected>=0) {
      const auto &m=group[selected];
-     if(!add_choice(m.width,m.height,m.id,m.depth,m.pixel_size)) return refuse(-6);
+     if(!add_choice(m.width,m.height,m.id,m.depth,m.pixel_size,m.row_bytes&0x3fffu,m.pixel_size)) return refuse(-6);
     }
    }
    if(!status.current() || status.id!=current_id || status.depth!=current_depth) return refuse(-2);
@@ -3490,6 +3781,8 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
   if (VModes[0].viType==DIS_INVALID) { out.error=-2; return NS_RESIZE_REFUSED; }
   NSDisplayModeEntry entries[NS_DISPLAY_MAX_MODES]; int count=0;
   for(VideoInfo *p=VModes;p->viType!=DIS_INVALID && count<NS_DISPLAY_MAX_MODES;++p) {
+   const int bpp=p->viAppleMode>=128 && p->viAppleMode<=133 ? int(1u<<(p->viAppleMode-128)) : 0;
+   if(!NSDisplayModePairValid(int(p->viXsize),int(p->viYsize),bpp)) continue;
    bool seen=false;
    for(int i=0;i<count;++i) if(entries[i].apple_id==(int)p->viAppleID) seen=true;
    if(!seen) entries[count++]={(int)p->viXsize,(int)p->viYsize,(int)p->viAppleID};
@@ -3504,17 +3797,25 @@ static NSResizePhase plan_console_resize(const NSDisplayResizeState &request,
   out.target_width=entries[pick].width; out.target_height=entries[pick].height;
   out.current_bits=out.current_depth>=128 && out.current_depth<=133 ? (1u<<(out.current_depth-128)) : 0;
   out.target_bits=out.depth>=128 && out.depth<=133 ? (1u<<(out.depth-128)) : 0;
+  out.current_pixel_size=out.current_bits;
+  out.target_pixel_size=out.target_bits;
+  out.current_row_bytes=NSDisplayBytesPerRowForBits(out.current_width,int(out.current_bits));
+  out.target_row_bytes=NSDisplayBytesPerRowForBits(out.target_width,int(out.target_bits));
+  out.stride=out.target_row_bytes; out.row_bytes=out.target_row_bytes;
+  out.pixel_size=out.target_pixel_size;
   if(request.explicit_choices) for(int i=0;i<count;++i) {
    uint32 depth=out.current_depth;if(depth>max_depth(entries[i].apple_id)) depth=max_depth(entries[i].apple_id);
-   if(depth<128 || depth>133 || !add_choice(entries[i].width,entries[i].height,entries[i].apple_id,depth,1u<<(depth-128))) {
+   const uint32 bits=depth>=128 && depth<=133 ? (1u<<(depth-128)) : 0;
+   const uint32 rb=NSDisplayBytesPerRowForBits(entries[i].width,int(bits));
+   if(depth<128 || depth>133 || !add_choice(entries[i].width,entries[i].height,entries[i].apple_id,depth,bits,rb,bits)) {
     out.error=-6;return NS_RESIZE_REFUSED;
    }
   }
  }
- if(!add_choice(out.target_width,out.target_height,out.mode,out.depth,out.target_bits)) { out.error=-6;return NS_RESIZE_REFUSED; }
+ if(!add_choice(out.target_width,out.target_height,out.mode,out.depth,out.target_bits,out.target_row_bytes,out.target_pixel_size)) { out.error=-6;return NS_RESIZE_REFUSED; }
  if(request.explicit_choices) {
   for(unsigned i=0;i<out.choice_count;++i) if(out.choices[i].width==out.current_width && out.choices[i].height==out.current_height)
-   out.choices[i]={out.current_width,out.current_height,out.current_mode,out.current_depth,out.current_bits};
+   out.choices[i]={out.current_width,out.current_height,out.current_mode,out.current_depth,out.current_bits,out.current_row_bytes,out.current_pixel_size};
   return NS_RESIZE_READY;
  }
  if(out.mode==out.current_mode ||
@@ -3534,9 +3835,15 @@ static NSResizePhase revalidate_console_resize(const NSDisplayResizeState &reque
   out.device=ReadMacInt32(LMEM_MAIN_DEVICE);
   out.current_mode=VModes[cur_mode].viAppleID;out.current_depth=VModes[cur_mode].viAppleMode;
   out.current_width=VModes[cur_mode].viXsize;out.current_height=VModes[cur_mode].viYsize;
+  out.current_row_bytes=VModes[cur_mode].viRowBytes;
   for(VideoInfo *p=VModes;p->viType!=DIS_INVALID;++p)
-   if(p->viAppleID==request.mode && p->viAppleMode==request.depth &&
-      p->viXsize==request.target_width && p->viYsize==request.target_height) return NS_RESIZE_READY;
+   if(vmode_entry_valid(*p) &&
+      p->viAppleID==request.mode && p->viAppleMode==request.depth &&
+      p->viXsize==request.target_width && p->viYsize==request.target_height) {
+    out.target_row_bytes=p->viRowBytes;
+    out.stride=p->viRowBytes;out.row_bytes=p->viRowBytes;
+    return NS_RESIZE_READY;
+   }
   out.error=-4;return NS_RESIZE_REFUSED;
  }
  out=request; out.driver_status_calls=0;
@@ -3556,8 +3863,14 @@ static NSResizePhase revalidate_console_resize(const NSDisplayResizeState &reque
  out.device=status.device; out.device_record=status.owner_record(); out.refnum=status.refnum;
  out.current_mode=status.id; out.current_depth=status.depth;
  out.current_width=current.right; out.current_height=current.bottom;
+ out.current_bits=current.pixel_size; out.current_pixel_size=current.pixel_size;
+ out.current_row_bytes=current.row_bytes & 0x3fffu;
  out.mode=selected.id; out.depth=selected.depth;
  out.target_width=selected.width; out.target_height=selected.height;
+ out.target_bits=selected.pixel_size; out.target_pixel_size=selected.pixel_size;
+ out.target_row_bytes=selected.row_bytes & 0x3fffu;
+ out.stride=out.target_row_bytes; out.row_bytes=out.target_row_bytes;
+ out.pixel_size=out.target_pixel_size;
  return NS_RESIZE_READY;
 }
 
@@ -3726,6 +4039,8 @@ static void service_dynamic_mode(bool from_checkload, uint32 caller_a5)
 	NSDisplayModeEntry entries[NS_DISPLAY_MAX_MODES];
 	int count = 0;
 	for (VideoInfo *p = VModes; p->viType != DIS_INVALID && count < NS_DISPLAY_MAX_MODES; p++) {
+		if (!vmode_entry_valid(*p))
+			continue;
 		bool seen = false;
 		for (int i = 0; i < count; i++)
 			if (entries[i].apple_id == (int)p->viAppleID) { seen = true; break; }
@@ -3974,19 +4289,22 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 					break;
 				case kDisplayModeIDFindFirstResolution:
 					work_id = APPLE_ID_MIN;
-					while (!has_mode(work_id))
-						work_id ++;
+					while (work_id <= APPLE_ID_MAX && !has_mode(work_id))
+						work_id++;
+					if (work_id > APPLE_ID_MAX) {
+						WriteMacInt32(param + csRIDisplayModeID, kDisplayModeIDNoMoreResolutions);
+						return noErr;
+					}
 					break;
 				default:
 					if (!has_mode(work_id))
 						return paramErr;
 					work_id++;
-					while (!has_mode(work_id)) {
+					while (work_id <= APPLE_ID_MAX && !has_mode(work_id))
 						work_id++;
-						if (work_id > APPLE_ID_MAX) {
-							WriteMacInt32(param + csRIDisplayModeID, kDisplayModeIDNoMoreResolutions);
-							return noErr;
-						}
+					if (work_id > APPLE_ID_MAX) {
+						WriteMacInt32(param + csRIDisplayModeID, kDisplayModeIDNoMoreResolutions);
+						return noErr;
 					}
 					break;
 			}
@@ -4058,7 +4376,8 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 
 			// find right video mode						
 			for (int i=0; VModes[i].viType!=DIS_INVALID; i++) {
-				if ((ReadMacInt16(param + csDepthMode) == VModes[i].viAppleMode) &&
+				if (vmode_entry_valid(VModes[i]) &&
+					(ReadMacInt16(param + csDepthMode) == VModes[i].viAppleMode) &&
 					(ReadMacInt32(param + csDisplayModeID) == VModes[i].viAppleID)) {
 					uint32 vpb = ReadMacInt32(param + csVPBlockPtr);
 					/* #1695: csVPBlockPtr is a guest-stored pointer (#1759
@@ -4133,7 +4452,8 @@ static int16 VideoStatus(uint32 pb, VidLocals *csSave)
 			WriteMacInt32(param + csTimingFormat, kDeclROMtables);
 			WriteMacInt32(param + csTimingFlags, (1<<kModeValid)|(1<<kModeSafe)|(1<<kShowModeNow));		// Mode valid, safe, default and shown in Monitors panel
 			for (int i=0; VModes[i].viType!=DIS_INVALID; i++) {
-				if (ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID) {
+				if (vmode_entry_valid(VModes[i]) &&
+					ReadMacInt32(param + csTimingMode) == VModes[i].viAppleID) {
 					uint32 timing = timingUnknown;
 					uint32 flags = (1<<kModeValid) | (1<<kShowModeNow);
 					switch (VModes[i].viAppleID) {
@@ -4359,6 +4679,31 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			break;
 	}
 
+	/* Arm the generated PEF's pure-guest post-startup kTaskLevel NQDMisc(6, &hook)
+	 * registration only after desktop READY on a runtime Control/Status command.
+	 * The host leaf performs zero CallMacOS2 re-entry; the PEF checks
+	 * CurrentExecutionLevel() == kTaskLevel after this leaf returns. */
+	if (err == noErr && video_private_native && video_closure_live &&
+	    video_import_table != 0 &&
+	    MachineSheepStationDisplayEnabled() &&
+	    MachineSheepStationDisplayAccelProbeEnabled() &&
+	    (commandCode == kControlCommand || commandCode == kStatusCommand) &&
+	    EmulOpGuestDesktopReady()) {
+		const uint32 armed_addr =
+		    video_driver_data(NS_VIDEO_NDRV_NQD_PROBE_ARMED_OFFSET);
+		if (ReadMacInt32(armed_addr) == 0) {
+			WriteMacInt32(armed_addr, 1);
+			fprintf(stderr,
+			        "[SHEEPSTATION-QDDISP] ndrv_armed table=0x%08x "
+			        "trigger_cmd=%u trigger_kind=%u desktop_ready=1 "
+			        "host_reentry_calls=%llu\n",
+			        (unsigned)video_import_table, (unsigned)commandCode,
+			        (unsigned)commandKind,
+			        (unsigned long long)video_host_nqdmisc_calls);
+			fflush(stderr);
+		}
+	}
+
 	if (video_import_table != 0)
 		return err; // generated PEF owns asynchronous completion
 	return commandKind == kImmediateIOCommandKind
@@ -4440,5 +4785,14 @@ bool VideoLoadNdrvSnapshotState(const uint8 *buf, size_t len)
 	video_stats_secondary_code = st[6];
 	video_stats_secondary_toc = st[7];
 	video_stats_ist_set = st[8];
+	VideoBumpDisplayModeGeneration();
+	// Step 5 runs before Step 7 maps S1a low memory to restored ram.bin pages;
+	// clear/disarm now and re-arm once RAM/lowmem restore completes.
+	NQDOnSnapshotRestore(0u);
 	return true;
+}
+
+void VideoReconcileNdrvSnapshotAfterRamRestore(void)
+{
+	NQDOnSnapshotRestore(video_import_table);
 }
