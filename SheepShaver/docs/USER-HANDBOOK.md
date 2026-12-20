@@ -92,13 +92,20 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
   (native framebuffer with accelerated 2D QuickDraw enabled by default, desktop and widescreen
   modes, custom startup sizes within host limits, **Follow Window Size** on by default, and optional
   **Hosted OpenGL Preview** via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` disc).
-  Existing Macs keep their saved adapter; the pre-start graphics chooser modal is retired. Under
-  `Deprecated` in **Mac Settings → Display**, three manual options remain: **Standard Display**
-  (unaccelerated 2D compatibility option with desktop/widescreen and custom sizes), **ATI Rage 128
-  Pro** (`1002:5046 / ATY,Rage128Ps`; sole ATI 3D option, rendering still in development; follows
-  host window changes using valid native modes on 9.2.2/v02.28), and experimental **ATI Radeon R100
-  / 7200-class** (needs extracted `ATY,Rage6ag`, fixed at `640x480`, with repaint, driver-wait, and
-  unaccepted-3D limits).
+  Stock NDRV 2D acceleration handles 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`)
+  with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
+  non-rectangular clips fall back transparently to stock Color QuickDraw. **Hosted OpenGL Preview**
+  accelerates OpenGL 1.1 / AGL applications (such as Quake III Arena, GLTron, and CINEBENCH) on
+  SDL3 GPU/Metal via an opt-in Guest Tools library exchange and pauses saved-session snapshots while
+  enabled (because host GPU contexts are process-local). Existing Macs keep their saved adapter;
+  the pre-start graphics chooser modal is retired. Under `Deprecated` in **Mac Settings → Display**,
+  three manual options remain: **Standard Display** (unaccelerated 2D compatibility option with
+  desktop/widescreen and custom sizes), **ATI Rage 128 Pro** (`1002:5046 / ATY,Rage128Ps`; sole ATI
+  3D option, rendering still in development; used by direct **RAVE**-only titles such as
+  RAVE-renderer Deus Ex and software requiring emulated ATI hardware drivers; follows host window
+  changes using valid native modes on 9.2.2/v02.28), and experimental **ATI Radeon R100 / 7200-class**
+  (needs extracted `ATY,Rage6ag`, fixed at `640x480`, with repaint, driver-wait, and unaccepted-3D
+  limits).
 - **Follow Window Size (`dynamic_resize`):** Enabled by default on new managed SheepStation Display Macs
   (existing prefs kept; set `dynamic_resize false` or `NS_DYNAMIC_RESIZE=0` for fixed resolution +
   scaling/letterboxing; fullscreen and chroma-key overlays stay fixed). After a running Mac window

@@ -704,16 +704,23 @@ best effort and not a safety filter; see
   CLI `newworld-native-product-v0228` defaults are unchanged. Deprecated manual options live under
   **Deprecated** in Display settings:
   - **SheepStation Display (default):** native framebuffer with accelerated 2D QuickDraw enabled by
-    default, desktop and widescreen resolutions (filtered for BAR0 and classic 14-bit PixMap
-    pitch), custom startup sizes, **Available Resolutions**, **Follow Window Size** on by default,
-    and optional **Hosted OpenGL Preview** (default Off, via Guest Tools v13 or the standalone
-    `Hosted OpenGL Setup.iso` recovery disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later,
-    with reversible backup/restore of Apple's `OpenGLLibrary`).
+    default (stock NDRV accelerates 32-bit opaque rectangle fills and `srcCopy` blits `>= 64 px`
+    with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
+    non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
+    resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
+    **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL
+    Preview** (default Off, via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` recovery
+    disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
+    Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
+    Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots
+    while enabled (because host GPU contexts are process-local).
   - **Standard Display (deprecated):** unaccelerated 2D compatibility option with desktop and
     widescreen modes, custom startup sizes, **Available Resolutions**, and optional **Hosted OpenGL
     Preview**.
   - **ATI Rage 128 Pro (deprecated):** manual compatibility option (`ati_graphics`; sole ATI 3D
-    option) for software requiring Mac OS 9.2.2's own ATI drivers (nothing extra to install).
+    option) under `Deprecated` in `Mac Settings -> Display` for direct **RAVE**-only titles (such as
+    RAVE-renderer Deus Ex) and software requiring Mac OS 9.2.2's own emulated ATI hardware drivers
+    (nothing extra to install).
     Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal when available, combining
     compatible draws with per-draw CPU fallback) or **CPU only** (Linux and non-Metal hosts stay on
     CPU). Experimental Metal handles a bounded nearest-texture/depth/blend/perspective subset seen

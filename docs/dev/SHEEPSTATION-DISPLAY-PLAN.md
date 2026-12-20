@@ -15,6 +15,24 @@ migrated to `"sheepstation"`). **Hosted OpenGL** stays off by default. Selecting
 display never installs software, moves ATI extensions or changes the guest's Virtual
 Memory setting.
 
+**Architectural synthesis and boundaries.** SheepStation Display replaces the retired
+pre-start chooser split by keeping Standard Display's flexible widescreen/custom modes and
+fast startup (avoiding ATI Rage 128 Pro's fixed driver mode list and `+11.04%` Finder PM4
+ring overhead at `1024x768x32`: `196.47B` vs. `176.94B` retired host instructions on
+`ROM v02.28 x VM on x quake3-installed.dsk CoW clone`, W1 baseline) while adding stock NDRV
+32-bit QuickDraw 2D acceleration (`>= 64 px` opaque `FillRect` and `srcCopy` `BitBlt` with
+zero Guest Tools; 8/16-bit depths, masked or blended transfer modes, and complex
+non-rectangular clips fall back transparently to stock Color QuickDraw). On `QdBaselineProbe`
+(`ROM v02.28 x VM on x quake3-installed.dsk CoW clone`), SheepStation Display (`accel=on`)
+outperforms ATI Rage 128 Pro and Standard Display (`1.86B` vs. `3.23B` Rage 128 Pro vs.
+`25.30B` Standard Display retired host instructions on W2 `qd-640x480-vmon`, and `1.26B` to
+`1.86B` across all four W2 cells; W1 baseline `3.05B` Rage 128 Pro vs. `24.94B` Standard
+Display). Optional **Hosted OpenGL Preview** (Guest Tools v13) covers OpenGL 1.1 / AGL
+applications (such as Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses
+saved-session snapshots while enabled because host GPU contexts are process-local. Direct
+**RAVE**-only titles (such as RAVE-renderer Deus Ex) and software requiring emulated ATI
+hardware drivers stay on **ATI Rage 128 Pro** under `Deprecated` in `Mac Settings -> Display`.
+
 **Wave 1-4 evidence notes:**
 [W1 dispatch and identity](SHEEPSTATION-DISPLAY-W1-DISPATCH.md) ·
 [W1 matched baseline](SHEEPSTATION-DISPLAY-W1-BASELINE.md) ·
