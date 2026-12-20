@@ -213,14 +213,8 @@ import {
 import { resolutionPreview, colourLabel } from "./shared/resolution-preview.ts";
 import {
   NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
-  asksForGraphics,
-  currentGraphicsAdapter,
-  isGraphicsAdapter,
-  offersSheepStationAdapter,
-  renderGraphicsStartChoice,
   wizardDisplaySummary,
   wizardTargetSummary,
-  type GraphicsStartChoice,
 } from "./shared/graphics-start-choice.ts";
 import { setPopupExpanded } from "./shared/opener.ts";
 import { startBlockedAttributes } from "./shared/start-blocked.ts";
@@ -852,7 +846,8 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
         render();
         return;
       }
-      if (!await prepareGraphicsForStart(id)) return;
+      vms = await loadVms();
+      if (!vms.find((item) => item.id === id)) throw new Error("This Mac is no longer available.");
       const launchEnvVars = { ...getDebugEnvVars(id) };
       if (vms.find((vm) => vm.id === id)?.machine_target === "newworld") {
         delete launchEnvVars.NS_JIT_DIAG_LOG;
@@ -946,39 +941,6 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
       pendingStarts.delete(id);
     }
   }
-}
-
-async function prepareGraphicsForStart(id: string): Promise<boolean> {
-  vms = await loadVms();
-  const vm = vms.find((item) => item.id === id);
-  if (!vm) throw new Error("This Mac is no longer available.");
-  if (!asksForGraphics(vm)) return true;
-  const current = currentGraphicsAdapter(vm);
-  const allowSheepStation = offersSheepStationAdapter(current, developerToolsEnabled, vm.graphics_adapter);
-  const submit = (shell: ModalShell<GraphicsStartChoice | null>) => {
-    if (shell.isBlocked()) return;
-    const adapter = shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked')?.value;
-    if (!isGraphicsAdapter(adapter)) return;
-    if (adapter === "sheepstation" && !allowSheepStation) return;
-    shell.resolveWith({ adapter, remember: shell.query<HTMLInputElement>("#graphics-start-remember")?.checked === true });
-  };
-  const choice = await openModal<GraphicsStartChoice | null>({
-    id: "graphics-start-modal", title: "Choose graphics", cancelValue: null, busy: () => storageBusy,
-    body: `<p>Graphics for <strong>${escapeHtml(vm.name)}</strong> on this start.</p>
-      ${renderGraphicsStartChoice(current, { developerTools: developerToolsEnabled, rawStoredAdapter: vm.graphics_adapter })}
-      <div class="modal-panel__actions"><button class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button class="btn btn-primary" data-modal="start">Start Mac</button></div>`,
-    onSubmit: submit,
-    wire: (shell) => {
-      shell.query<HTMLElement>('[data-modal="start"]')?.addEventListener("click", () => submit(shell));
-      return shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked');
-    },
-  });
-  if (!choice) return false;
-  await invoke("choose_start_graphics", { id, adapter: choice.adapter, remember: choice.remember });
-  vms = await loadVms();
-  await emit("vm-updated", { id });
-  return true;
 }
 
 function showRenameModal(vm: VmProfile, opener: HTMLElement | null): Promise<string | null> {
@@ -3622,8 +3584,8 @@ function renderWizardStep(): string {
               <div class="review-item">
                 <span class="review-label">Display</span>
                 <span class="review-value">${
-                  // Under Rage 128 the startup size is not used (graphicsAdapterDisplayPolicy); say
-                  // where the size is really chosen rather than quote an inert value (#2531).
+                  // Render the startup size or adapter note per graphicsAdapterDisplayPolicy for
+                  // NEW_MAC_DEFAULT_GRAPHICS_ADAPTER (SheepStation Display uses the startup size; Rage 128 does not, #2531).
                   wizardDisplaySummary(
                     wizardState.machineTarget,
                     escapeHtml(displayResolution(wizardState.screen)),
@@ -5168,7 +5130,6 @@ function bindEvents() {
         "setting-cpuspeed": ["cpuspeed", (v) => String(normalizeCpuSpeedPct(v))],
         "setting-gfxaccel": ["gfxaccel", (v) => v],
         "setting-graphics-adapter": ["graphics_adapter", (v) => v],
-        "setting-graphics-choice": ["graphics_choice_remembered", (v) => v === "remember" ? "true" : "false"],
         "setting-hosted-opengl": ["hosted_opengl", (v) => v],
         "setting-host-3d-backend": ["host_3d_backend", (v) => v === "cpu" ? "cpu" : "auto"],
         "setting-disk-transfer-mode": ["disk_transfer_mode", normalizeDiskTransferMode],
@@ -6338,11 +6299,6 @@ async function handleAction(e: Event) {
         vms = await loadVms();
 
         try {
-          if (!await prepareGraphicsForStart(vm.id)) {
-            wizardBusy = false;
-            await finishSetupAssistant(vm.id);
-            break;
-          }
           await invoke("launch_vm", { id: vm.id, envVars: null });
           vms = await loadVms();
           await emit("vm-updated", { id: vm.id });

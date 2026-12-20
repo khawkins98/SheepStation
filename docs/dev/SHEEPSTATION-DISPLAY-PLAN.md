@@ -25,9 +25,9 @@ Memory setting.
 
 | Choice | What users get | Contract to preserve |
 | --- | --- | --- |
-| Standard Display | Existing native framebuffer, desktop and widescreen modes | Stable compatibility option and independent control for every new feature. Preserve this branch's optional Hosted OpenGL Preview. |
-| ATI Rage 128 Pro | Emulated ATI hardware, guest ATI drivers, their mode list and 2D/3D paths | Retain for driver-dependent software and comparison. Leave the ATI device and PM4 implementation alone. |
-| SheepStation Display | Native framebuffer with separately qualified mode handling and targeted 2D acceleration | New persistent identity, feature switches and diagnostics. Offer optional hosted rendering only after its own qualification. |
+| Standard Display (deprecated) | Existing native framebuffer, desktop and widescreen modes | Deprecated manual choice in `Mac Settings -> Display`. Stable compatibility option and independent control without 2D QuickDraw acceleration. |
+| ATI Rage 128 Pro (deprecated) | Emulated ATI hardware, guest ATI drivers, their mode list and 2D/3D paths | Deprecated manual choice in `Mac Settings -> Display`. Retain for driver-dependent software and comparison. Leave the ATI device and PM4 implementation alone. |
+| SheepStation Display (default) | Native framebuffer with qualified BAR0/14-bit pitch mode filtering, SDL3 recovery, bounded 2D QuickDraw acceleration, and optional Hosted OpenGL Preview via Guest Tools v13 | Default for newly created universal Mac OS 9.2.2 Macs (`graphics_adapter: "sheepstation"`). Existing Macs, clones, and imports keep their stored adapter untouched. |
 
 Preserve the existing experimental Radeon R100 choice and restrictions where available.
 No R100 changes, new ATI emulation, general RAVE or Glide support are in scope.
@@ -50,9 +50,11 @@ No R100 changes, new ATI emulation, general RAVE or Glide support are in scope.
   rejected swaps and clean shutdown on the prepared installed 9.2.2 disk, v02.28,
   VM on and off, Standard Display at 32 bits, ATI hardware and guest ATI extensions
   disabled. The [setup trials](SHEEPRAZOR-OPENGL-SPIKE.md#app-preview-and-reversible-setup)
-  cover install, restart, restore and repeat operations. These are controls for future
-  work. The proposed adapter has **no measurements**. Pixel equivalence across titles,
-  2D speedup, mode-change safety and a default recommendation remain open.
+  cover install, restart, restore and repeat operations. These are the historical spike controls.
+  Waves 1-5 completed the SheepStation Display measurements (pixel equivalence across titles,
+  2D speedup, mode-change safety, end-to-end qualification, and default cutover) linked in the
+  W1-W3 evidence notes above. Symmetric `n=2` `finder-{640x480,1024x768}-vmoff` cells remain
+  explicitly `UNMEASURED`, and multi-host release-candidate soak remains future work.
 
 ## Feasibility review
 
@@ -164,19 +166,18 @@ launcher, starting from the existing spike. They assume access to private test m
 reuse of the existing NDRV and renderer, and no new hardware emulation. Re-estimate if
 QuickDraw needs an entirely new guest driver or the library cannot be distributed.
 
-| Phase | Deliverable | Exit decision | Effort |
+| Phase | Deliverable | Exit decision / status | Effort |
 | --- | --- | --- | ---: |
-| 0. Establish controls | Matched Standard and Rage runs, shared pixel and mode probes, baseline variance and a count-and-decline QuickDraw callback | Identify a frequent costly 2D operation and a reproducible resize or recovery test. Prove live dispatch before accepting the stock acceleration estimate. Record acceptance thresholds before implementation. | 1–2 |
-| 1. Separate identity | Development-only third selection, profile round trips, guest identity probe, unchanged scanout | Prove all three routes in one binary, including switching back, cold install and clean Finder shutdown without Tools. Keep an alias out of the public picker. | 1–2 |
-| 2. Qualify modes | Confirmed guest mode transactions, timeout recovery, restart and restore tests | Pass the mode matrix below. Prove a failed request leaves a usable desktop and valid next boot. | 2–3 |
-| 3. Prove 2D value | First bounded QuickDraw operation with fallback, pixel oracle and matched work counts | Open the third choice only after the opt-in gate below. If dispatch is sparse or work increases, stop expansion and revisit the measured bottleneck. | 2–4 |
-| 4. Qualify Hosted OpenGL | Independent optional setting, recovery flow, distribution review and application regressions | Enable separately on this adapter when both setup and rendering pass. Can proceed after phase 2 without blocking stock 2D. | 2–4 |
-| 5. Evaluate default | Release-candidate comparison, known gaps, support guide and rollback rehearsal | Maintainer decides whether to change only the new-Mac preselection. | 1–2 |
+| 0. Establish controls | Matched Standard and Rage runs, shared pixel and mode probes, baseline variance and a count-and-decline QuickDraw callback | Done (Wave 1): live dispatch and matched baselines recorded in W1 evidence notes. | 1–2 |
+| 1. Separate identity | Development-only third selection, profile round trips, guest identity probe, unchanged scanout | Done (Wave 1): `sheepstation` adapter identity, Open Firmware record, and profile round trips verified. | 1–2 |
+| 2. Qualify modes | Confirmed guest mode transactions, timeout recovery, restart and restore tests | Done (Wave 2): BAR0/14-bit pitch filtering, `VideoDisplayModeGeneration()`, and SDL3 reopen recovery qualified. | 2–3 |
+| 3. Prove 2D value | First bounded QuickDraw operation with fallback, pixel oracle and matched work counts | Done (Wave 2-3): 13/13 equivalence suite and 32/32 `QdBaselineProbe` passes; symmetric `n=2` `finder-*-vmoff` cells remain `UNMEASURED`. | 2–4 |
+| 4. Qualify Hosted OpenGL | Independent optional setting, recovery flow, distribution review and application regressions | Done (Wave 2-3): SheepRazor v0.2.2 preview via Guest Tools v13 qualified on SheepStation Display with Apple OpenGL restore. | 2–4 |
+| 5. Evaluate default | Release-candidate comparison, known gaps, support guide and rollback rehearsal | Default cutover applied (Wave 5): new NewWorld Macs default to `sheepstation`; existing Macs, clones, and imports stay untouched; multi-host soak remains future work. | 1–2 |
 
-Budget roughly **6–11 engineer-weeks to a useful third choice** if the dispatch probe
-passes, then another
-**1–2** for default evaluation, plus the independent **2–4** for hosted integration.
-Calendar time for a release of opt-in use, external testing and licence review is extra.
+Original planning budget was roughly **6–11 engineer-weeks to a useful third choice**, plus
+**1–2** for default evaluation and **2–4** for hosted integration. Phases 0-4 completed in
+Waves 1-4 and Phase 5's new-Mac default cutover landed in Wave 5.
 
 ### Mode and 2D acceptance tests
 
@@ -244,21 +245,21 @@ calls and compare reference scenes before claiming fidelity.
 
 ## Release decisions
 
-**Offer the third choice.** Require a demonstrated benefit over Standard with stock
-guest software, independent selection in the packaged app, passing mode and 2D tests,
-the installer-to-Finder journey and a tested return to each existing adapter. Run
-profile, IPC, picker, clone, import, downgrade, saved-session and stale environment
-tests. Retain [ATI regressions](../../SheepShaver/e2e/run_ati_video.py) and verify
-R100 retention. If these conditions fail, keep the option development-only.
+**Offer the adapter (Wave 4 outcome).** Wave 3 qualified the stock journey, mode recovery,
+bounded 2D acceleration, Hosted OpenGL preview, rollback to Standard Display and ATI Rage 128 Pro,
+and `R100` retention (`27/27` Wave 3 qualification passes, plus post-Step-7 snapshot
+reconciliation re-verified in Wave 4). Symmetric `n=2` `finder-{640x480,1024x768}-vmoff` cells
+remain `UNMEASURED`. Wave 4 promoted SheepStation Display to user-facing opt-in with
+`NS_SHEEPSTATION_DISPLAY_ACCEL=on` by default.
 
-**Consider preselecting it.** After at least one opt-in release, repeat the stock
-journey on two Apple silicon hosts, including small windows, high-density screens,
-restart, shutdown, snapshots and recovery. Compare against both established adapters.
-Document software that loses ATI 3D without extra installation and make the Rage
-choice clear before first launch. If representative compatibility, stability or work
-regresses beyond the agreed limits, keep Rage as the default. A positive decision
-changes only new supported Mac creation. Test rollback by reverting that single policy
-and verifying that previously created Macs, imports and clones keep their selections.
+**Preselect for new Macs (Wave 5 outcome).** Per maintainer direction, Wave 5 made
+**SheepStation Display** the default adapter for newly created universal Mac OS 9.2.2 Macs
+(`graphics_adapter: "sheepstation"`, `graphics_choice_remembered: true`), retired the pre-start
+graphics chooser modal, and grouped **Standard Display**, **ATI Rage 128 Pro**, and experimental
+**Radeon R100** under `Deprecated` in `Mac Settings -> Display`. Previously created Macs, clones,
+and legacy imports keep their stored adapter untouched. Rollback reverts only the new-Mac creation
+policy without affecting existing Macs, clones, or imports. Multi-host soak across two Apple
+silicon hosts remains a future release check.
 
 For both decisions use `newworld-native-product-v0228`, the universal installer and
 a separately identified installed 9.2.2 disk with guest VM on and off where supported.

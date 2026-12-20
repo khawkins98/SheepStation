@@ -1,24 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
-  asksForGraphics,
   currentGraphicsAdapter,
   graphicsAdapterRecordConflict,
   isGraphicsAdapter,
   offersSheepStationAdapter,
-  renderGraphicsStartChoice,
   wizardDisplaySummary,
   wizardTargetSummary,
 } from "./graphics-start-choice.ts";
 
 describe("fresh-start graphics choice", () => {
-  it("retires the pre-start chooser modal and defaults new Macs to sheepstation", () => {
+  it("defaults new Macs to sheepstation", () => {
     expect(NEW_MAC_DEFAULT_GRAPHICS_ADAPTER).toBe("sheepstation");
-    expect(asksForGraphics({ machine_target: "newworld" })).toBe(false);
-    expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: false })).toBe(false);
-    expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: true })).toBe(false);
-    expect(asksForGraphics({ machine_target: "oldworld" })).toBe(false);
-    expect(asksForGraphics({ machine_target: "newworld", hosted_opengl: true })).toBe(false);
   });
 
   it("preselects the actual adapter, never infers sheepstation from false legacy bits, and preserves experimental choices", () => {
@@ -41,36 +34,14 @@ describe("fresh-start graphics choice", () => {
         graphics_adapter: "sheepstation",
       }),
     ).toBe("rage128");
-
-    expect(renderGraphicsStartChoice("r100")).toContain('value="r100" checked');
-    expect(renderGraphicsStartChoice("default")).not.toContain('value="r100"');
-    expect(renderGraphicsStartChoice("rage128")).toContain('value="rage128" checked');
   });
 
-  it("offers sheepstation first as the new-Mac default, marks standard/rage128 deprecated, and keeps r100 hidden", () => {
-    for (const current of ["default", "rage128", "r100"] as const) {
+  it("offers sheepstation regardless of developerTools flag", () => {
+    for (const current of ["default", "rage128", "r100", "sheepstation"] as const) {
       expect(offersSheepStationAdapter(current, false)).toBe(true);
-      const html = renderGraphicsStartChoice(current);
-      expect(html).toContain('value="sheepstation"');
-      expect(html).toContain("Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.");
-      expect(html).toContain("Standard Display (deprecated)");
-      expect(html).toContain("ATI Rage 128 Pro (deprecated)");
-      expect(html).not.toContain("Development");
-      expect(html).not.toContain("—");
-      expect(html.indexOf('value="sheepstation"')).toBeLessThan(html.indexOf('value="default"'));
-      expect(renderGraphicsStartChoice(current, { developerTools: false })).toContain('value="sheepstation"');
-      expect(renderGraphicsStartChoice(current, { developerTools: true })).toContain('value="sheepstation"');
-      if (current !== "r100") {
-        expect(html).not.toContain('value="r100"');
-      }
+      expect(offersSheepStationAdapter(current, true)).toBe(true);
     }
-    expect(offersSheepStationAdapter("sheepstation", false)).toBe(true);
-    expect(renderGraphicsStartChoice("sheepstation", { developerTools: false })).toContain(
-      'value="sheepstation" checked',
-    );
-    expect(
-      renderGraphicsStartChoice("rage128", { developerTools: false, rawStoredAdapter: "sheepstation" }),
-    ).toContain('value="sheepstation"');
+    expect(offersSheepStationAdapter("rage128", false, "sheepstation")).toBe(true);
   });
 
   it("flags conflicting and unknown persisted adapter records with a repair prompt", () => {

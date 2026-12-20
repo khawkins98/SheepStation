@@ -191,7 +191,7 @@ describe("Guest Tools at installer ejection", () => {
   it("defers UnClassic disk attachment on setup-disc first boot", () => {
     const startFn = mainTs.slice(
       mainTs.indexOf("async function startMac(id: string, insertAfterInstall?: SetupDisc)"),
-      mainTs.indexOf("async function prepareGraphicsForStart"),
+      mainTs.indexOf("function showRenameModal("),
     );
     expect(startFn).toContain("skipUnclassicDisk: Boolean(insertAfterInstall)");
     expect(startFn).toContain("!insertAfterInstall && selected?.unclassic?.enabled");
