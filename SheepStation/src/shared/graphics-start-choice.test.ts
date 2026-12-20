@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
   asksForGraphics,
   currentGraphicsAdapter,
   graphicsAdapterRecordConflict,
@@ -11,9 +12,10 @@ import {
 } from "./graphics-start-choice.ts";
 
 describe("fresh-start graphics choice", () => {
-  it("asks older and new NewWorld profiles until explicitly remembered", () => {
-    expect(asksForGraphics({ machine_target: "newworld" })).toBe(true);
-    expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: false })).toBe(true);
+  it("retires the pre-start chooser modal and defaults new Macs to sheepstation", () => {
+    expect(NEW_MAC_DEFAULT_GRAPHICS_ADAPTER).toBe("sheepstation");
+    expect(asksForGraphics({ machine_target: "newworld" })).toBe(false);
+    expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: false })).toBe(false);
     expect(asksForGraphics({ machine_target: "newworld", graphics_choice_remembered: true })).toBe(false);
     expect(asksForGraphics({ machine_target: "oldworld" })).toBe(false);
     expect(asksForGraphics({ machine_target: "newworld", hosted_opengl: true })).toBe(false);
@@ -45,14 +47,17 @@ describe("fresh-start graphics choice", () => {
     expect(renderGraphicsStartChoice("rage128")).toContain('value="rage128" checked');
   });
 
-  it("offers sheepstation as a public opt-in adapter while keeping rage128 default and r100 hidden", () => {
+  it("offers sheepstation first as the new-Mac default, marks standard/rage128 deprecated, and keeps r100 hidden", () => {
     for (const current of ["default", "rage128", "r100"] as const) {
       expect(offersSheepStationAdapter(current, false)).toBe(true);
       const html = renderGraphicsStartChoice(current);
       expect(html).toContain('value="sheepstation"');
-      expect(html).toContain("Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.");
+      expect(html).toContain("Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.");
+      expect(html).toContain("Standard Display (deprecated)");
+      expect(html).toContain("ATI Rage 128 Pro (deprecated)");
       expect(html).not.toContain("Development");
       expect(html).not.toContain("—");
+      expect(html.indexOf('value="sheepstation"')).toBeLessThan(html.indexOf('value="default"'));
       expect(renderGraphicsStartChoice(current, { developerTools: false })).toContain('value="sheepstation"');
       expect(renderGraphicsStartChoice(current, { developerTools: true })).toContain('value="sheepstation"');
       if (current !== "r100") {
@@ -152,6 +157,10 @@ describe("fresh-start graphics choice", () => {
   });
 
   it("formats Wizard Review target and display summaries for every typed adapter", () => {
+    expect(wizardTargetSummary("Mac OS 9.2.2")).toBe("Mac OS 9.2.2 · SheepStation Display");
+    expect(wizardDisplaySummary("newworld", "1024 × 768")).toBe(
+      "SheepStation Display · Windowed 1024 × 768",
+    );
     expect(wizardTargetSummary("Mac OS 9.2.2", "rage128")).toBe("Mac OS 9.2.2 · ATI Rage 128 Pro Ps");
     expect(wizardTargetSummary("Mac OS 9.2.2", "sheepstation")).toBe("Mac OS 9.2.2 · SheepStation Display");
     expect(wizardTargetSummary("Mac OS 9.2.2", "default")).toBe("Mac OS 9.2.2 · Standard Display");

@@ -2,7 +2,7 @@ import { graphicsAdapterDisplayPolicy } from "../settings/pref-policy.ts";
 import type { VmProfile } from "./ipc-types.ts";
 
 export type GraphicsAdapter = "default" | "rage128" | "r100" | "sheepstation";
-export const NEW_MAC_DEFAULT_GRAPHICS_ADAPTER: GraphicsAdapter = "rage128";
+export const NEW_MAC_DEFAULT_GRAPHICS_ADAPTER: GraphicsAdapter = "sheepstation";
 
 export interface GraphicsStartChoice { adapter: GraphicsAdapter; remember: boolean }
 
@@ -68,10 +68,10 @@ export function graphicsAdapterRecordConflict(
 }
 
 /**
- * SheepStation Display is offered as a public opt-in adapter on NewWorld Macs alongside
- * Standard Display and ATI Rage 128 Pro. Keeping this helper preserves caller compatibility
- * while `NEW_MAC_DEFAULT_GRAPHICS_ADAPTER` stays `"rage128"`, legacy profiles with two false
- * booleans never infer `"sheepstation"`, and `"r100"` stays retention-only.
+ * SheepStation Display is the default adapter on new NewWorld Macs alongside deprecated
+ * Standard Display, ATI Rage 128 Pro, and Radeon R100 choices in Mac Settings -> Display.
+ * Legacy profiles with two false booleans never infer `"sheepstation"`, and `"r100"` stays
+ * retention-only in this helper.
  */
 export function offersSheepStationAdapter(
   _current?: GraphicsAdapter,
@@ -82,9 +82,11 @@ export function offersSheepStationAdapter(
 }
 
 export function asksForGraphics(
-  vm: Pick<VmProfile, "machine_target" | "graphics_choice_remembered" | "hosted_opengl">,
+  _vm: Pick<VmProfile, "machine_target" | "graphics_choice_remembered" | "hosted_opengl">,
 ): boolean {
-  return vm.machine_target === "newworld" && vm.graphics_choice_remembered !== true && !vm.hosted_opengl;
+  // The pre-start chooser modal is retired: new Macs default to SheepStation Display, and
+  // deprecated adapters are changed manually in Mac Settings -> Display.
+  return false;
 }
 
 export function renderGraphicsStartChoice(
@@ -96,21 +98,21 @@ export function renderGraphicsStartChoice(
     options?.developerTools ?? false,
     options?.rawStoredAdapter,
   );
-  const cards: Array<{ value: GraphicsAdapter; title: string; description: string; mark: string }> = [
-    { value: "default", title: "Standard Display", mark: "2D", description: "More desktop and widescreen sizes. For 2D applications and games; no hardware 3D acceleration." },
-    { value: "rage128", title: "ATI Rage 128 Pro", mark: "3D", description: "For applications and games that need ATI 3D. Uses the guest driver's fixed sizes and colour depths; rendering remains incomplete." },
-  ];
+  const cards: Array<{ value: GraphicsAdapter; title: string; description: string; mark: string }> = [];
   if (showSheepStation) {
     cards.push({
       value: "sheepstation",
       title: "SheepStation Display",
       mark: "2D",
-      description: "Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.",
+      description: "Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, Follow Window Size, and optional Hosted OpenGL Preview via Guest Tools.",
     });
   }
+  cards.push(
+    { value: "default", title: "Standard Display (deprecated)", mark: "2D", description: "Deprecated compatibility option. Desktop and widescreen sizes without 2D QuickDraw acceleration or hardware 3D." },
+    { value: "rage128", title: "ATI Rage 128 Pro (deprecated)", mark: "3D", description: "Deprecated compatibility option for software requiring ATI 3D. Uses the guest driver's fixed sizes and colour depths; rendering remains incomplete." },
+  );
   // Retain an existing experimental choice rather than silently demoting it.
-  // This does not promote a Standard or Rage128 Mac to the unqualified R100 path.
-  if (current === "r100") cards.push({ value: "r100", title: "Keep Radeon R100", mark: "2D", description: "Your current experimental adapter. Fixed resolution; no qualified 3D support." });
+  if (current === "r100") cards.push({ value: "r100", title: "Keep Radeon R100", mark: "2D", description: "Deprecated experimental adapter. Fixed resolution; no qualified 3D support." });
   return `<fieldset class="graphics-start-options"><legend class="ss-sr-only">Graphics adapter</legend>${cards.map((c) => `
     <label class="graphics-start-option"><input type="radio" name="graphics-start-adapter" value="${c.value}" ${c.value === current ? "checked" : ""}>
       <span class="graphics-start-option__icon" aria-hidden="true">${c.mark}</span><span><strong>${c.title}</strong><span>${c.description}</span></span></label>`).join("")}</fieldset>

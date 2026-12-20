@@ -763,26 +763,20 @@ export function renderSettingsSectionContent(
       ${isNewWorld ? `${adapterConflict ? `<div class="setup-callout error" role="alert">${escapeHtml(adapterConflict)}</div>` : ""}<div class="form-group">
         <label for="setting-graphics-adapter">Adapter</label>
         <select class="input" id="setting-graphics-adapter" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
-          <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro — 3D</option>
-          <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display — 2D and more sizes</option>
-          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display: 2D accelerated</option>` : ""}
-          <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 — experimental</option>
+          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display (default)</option>` : ""}
+          <optgroup label="Deprecated">
+            <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display (deprecated)</option>
+            <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro (deprecated)</option>
+            <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 (experimental, deprecated)</option>
+          </optgroup>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "rage128"
-          ? "Mac OS 9.2.2 default with 3D. Follow Window Size asks before changing the Mac resolution; applying it can take several seconds. Rendering remains incomplete."
+          ? "Deprecated compatibility option for software requiring ATI 3D. Uses the guest ATI driver's fixed modes; rendering remains incomplete."
           : graphicsAdapter === "r100"
-            ? "Experimental 2D only, no 3D. Requires ATY,Rage6ag; fixed at 640×480. Repaints may be incomplete or the driver may wait."
+            ? "Deprecated. Experimental 2D only, no 3D. Requires ATY,Rage6ag; fixed at 640x480. Repaints may be incomplete or the driver may wait."
             : graphicsAdapter === "sheepstation"
-              ? "Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size. Optional Hosted OpenGL Preview is available via Guest Tools."
-              : "More desktop and widescreen sizes, without hardware 3D acceleration."}</p>
-      </div>` : ""}
-      ${isNewWorld ? `<div class="form-group">
-        <label for="setting-graphics-choice">Graphics at startup</label>
-        <select class="input" id="setting-graphics-choice" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
-          <option value="ask" ${!vm.graphics_choice_remembered ? "selected" : ""}>Ask each time this Mac starts</option>
-          <option value="remember" ${vm.graphics_choice_remembered ? "selected" : ""}>Remember the current adapter</option>
-        </select>
-        <p class="ss-text-muted">Guest Restart keeps the current adapter. Resolution changes still ask for confirmation.</p>
+              ? "Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size. Optional Hosted OpenGL Preview is available via Guest Tools."
+              : "Deprecated compatibility option. Desktop and widescreen resolutions without 2D QuickDraw acceleration or hardware 3D."}</p>
       </div>` : ""}
       ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && (graphicsAdapter === "default" || graphicsAdapter === "sheepstation")) ? `<div class="form-group">
         <label for="setting-hosted-opengl">Hosted OpenGL Preview</label>

@@ -1149,28 +1149,31 @@ describe("preference availability by launch path", () => {
 });
 
 
-describe("graphics startup preference", () => {
-  it("offers ask-again while stopped and locks the hardware choice while running", () => {
-    const ask = renderSettingsSectionContent(profile(), false, "display", context);
-    expect(ask).toContain('<option value="ask" selected>Ask each time this Mac starts</option>');
-    const remembered = renderSettingsSectionContent({ ...profile(), graphics_choice_remembered: true }, false, "display", context);
-    expect(remembered).toContain('<option value="remember" selected>Remember the current adapter</option>');
+describe("graphics adapter settings", () => {
+  it("retires the startup Ask/Remember selector and locks the adapter choice while running", () => {
+    const stopped = renderSettingsSectionContent(profile(), false, "display", context);
+    expect(stopped).not.toContain('id="setting-graphics-choice"');
+    expect(stopped).toContain('<optgroup label="Deprecated">');
+    expect(stopped).toContain('<option value="sheepstation" >SheepStation Display (default)</option>');
+    expect(stopped).toContain('<option value="default" selected>Standard Display (deprecated)</option>');
+    expect(stopped).toContain('<option value="rage128" >ATI Rage 128 Pro (deprecated)</option>');
+    expect(stopped).toContain('<option value="r100" >Radeon R100 (experimental, deprecated)</option>');
+    const adapterBlock = stopped.match(/<select[^>]*id="setting-graphics-adapter"[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(adapterBlock).not.toContain("—");
     const running = renderSettingsSectionContent(profile(), true, "display", context);
-    expect(running).toMatch(/id="setting-graphics-choice"[^>]*disabled/);
     expect(running).toMatch(/id="setting-graphics-adapter"[^>]*disabled/);
-    expect(running).toContain("Resolution changes still ask for confirmation.");
   });
 
-  it("offers sheepstation publicly in Display settings with user-facing copy and keeps conflict detection", () => {
+  it("offers sheepstation as default in Display settings with deprecated optgroup and keeps conflict detection", () => {
     const publicDefault = renderSettingsSectionContent(
       { ...profile(), ati_graphics: false, r100_graphics: false },
       false,
       "display",
       { ...context, developerTools: false },
     );
-    expect(publicDefault).toContain('<option value="sheepstation" >SheepStation Display: 2D accelerated</option>');
+    expect(publicDefault).toContain('<option value="sheepstation" >SheepStation Display (default)</option>');
     expect(publicDefault).not.toContain("SheepStation Display: development");
-    expect(publicDefault).toContain('<option value="default" selected>');
+    expect(publicDefault).toContain('<option value="default" selected>Standard Display (deprecated)</option>');
 
     const devDefault = renderSettingsSectionContent(
       { ...profile(), ati_graphics: false, r100_graphics: false },
@@ -1193,7 +1196,7 @@ describe("graphics startup preference", () => {
       { ...context, developerTools: false },
     );
     expect(storedSheepStation).toContain('<option value="sheepstation" selected>');
-    expect(storedSheepStation).toContain("Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size.");
+    expect(storedSheepStation).toContain("Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size.");
     expect(storedSheepStation).not.toContain("Development native framebuffer path");
     expect(storedSheepStation).not.toMatch(/id="setting-screen-preset"[^>]*disabled/);
     expect(storedSheepStation).toContain("Custom startup sizes belong to SheepStation Display");

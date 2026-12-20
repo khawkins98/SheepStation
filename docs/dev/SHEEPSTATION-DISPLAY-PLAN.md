@@ -1,18 +1,18 @@
 # SheepStation Display project plan
 
-**Status: Qualified user-facing opt-in (Waves 1-4, 20 December 2026).** **SheepStation
-Display** is available as a third, opt-in display adapter for universal Mac OS 9.2.2
-(v02.28, Coherent Memory, Apple silicon macOS) with accelerated 2D QuickDraw enabled by
-default (`NS_SHEEPSTATION_DISPLAY_ACCEL=on`), filtered BAR0/14-bit pitch modes,
-recoverable SDL3 mode switching, and optional Hosted OpenGL Preview via Guest Tools v13.
-No Guest Tools or replacement system library is required for stock OS 9 install, boot,
-Finder, mode recovery, or 2D acceleration.
+**Status: Default for new NewWorld Macs (Waves 1-5, 20 December 2026).** **SheepStation
+Display** is the default display adapter for newly created universal Mac OS 9.2.2 Macs
+(v02.28, Coherent Memory, Apple silicon macOS; `graphics_adapter: "sheepstation"`,
+`graphics_choice_remembered: true`, `NS_SHEEPSTATION_DISPLAY_ACCEL=on`), with filtered
+BAR0/14-bit pitch modes, recoverable SDL3 mode switching, and optional Hosted OpenGL
+Preview via Guest Tools v13. No Guest Tools or replacement system library is required
+for stock OS 9 install, boot, Finder, mode recovery, or 2D acceleration.
 
-Keep **ATI Rage 128 Pro** as the current new-Mac default (`NEW_MAC_DEFAULT_GRAPHICS_ADAPTER = "rage128"`).
-Phase 5 evaluation of changing the preselection for **new supported Macs only** remains
-future work pending a separate release decision (two Apple silicon hosts, at least one
-opt-in release). **Hosted OpenGL** stays off by default under either policy. Selecting
-a display never installs software, moves ATI extensions or changes the guest's Virtual
+**Standard Display**, **ATI Rage 128 Pro**, and experimental **Radeon R100** remain
+available as deprecated manual choices in Mac Settings -> Display. Existing Macs,
+clones, and legacy imports keep their configured adapter untouched (never silently
+migrated to `"sheepstation"`). **Hosted OpenGL** stays off by default. Selecting a
+display never installs software, moves ATI extensions or changes the guest's Virtual
 Memory setting.
 
 **Wave 1-4 evidence notes:**

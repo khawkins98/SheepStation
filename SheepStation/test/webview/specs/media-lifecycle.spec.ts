@@ -76,15 +76,8 @@ describe("SheepStation 9.2.2 media coexistence and lifecycle (#1009)", () => {
   const vmStateElement = () => $(`.vm-row[data-id="${vmId}"] .vm-row__state`);
 
   const acceptStartupGraphics = async () => {
-    const profiles = readManifest(library);
-    const profile = profiles.find((entry) => entry.id === vmId);
-    if (!profile) throw new Error(`Profile ${vmId} missing from manifest`);
-    if (profile.machine_target !== "newworld" || profile.graphics_choice_remembered === true) return;
-    await waitForFreshDisplayed("#graphics-start-modal", { timeout: 15_000 });
-    await freshClick('#graphics-start-modal [data-modal="start"]');
-    await browser.waitUntil(async () => !(await $("#graphics-start-modal").isExisting()), {
-      timeout: 15_000,
-    });
+    // The pre-start graphics chooser modal is retired; verify it does not appear.
+    expect(await $("#graphics-start-modal").isExisting()).toBe(false);
   };
 
   const getWritableVolumes = async (): Promise<WritableVolumesStatus> => {

@@ -3365,9 +3365,10 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
             Some(req.os_target.clone())
         },
         machine_target: req.machine_target.clone(),
-        ati_graphics: req.machine_target == "newworld",
-        graphics_adapter: None,
-        graphics_choice_remembered: false,
+        ati_graphics: false,
+        graphics_adapter: (req.machine_target == "newworld")
+            .then(|| "sheepstation".to_string()),
+        graphics_choice_remembered: req.machine_target == "newworld",
         r100_graphics: false,
         graphics_policy_version: 1,
         graphics_adapter_screens: std::collections::BTreeMap::new(),
@@ -8373,7 +8374,10 @@ mod tests {
             let pf = crate::prefs::load_prefs(&prefs_path).unwrap();
 
             assert_eq!(profile.machine_target, "newworld");
-            assert!(profile.ati_graphics);
+            assert!(!profile.ati_graphics);
+            assert!(!profile.r100_graphics);
+            assert_eq!(profile.graphics_adapter.as_deref(), Some("sheepstation"));
+            assert!(profile.graphics_choice_remembered);
             assert_eq!(profile.graphics_policy_version, 1);
             assert_eq!(profile.disk_paths, vec!["/path/to/macos-9.2.1.iso"]);
             assert_eq!(pf.get("machine"), Some("newworld"));
