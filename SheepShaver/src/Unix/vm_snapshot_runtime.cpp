@@ -240,6 +240,24 @@ static std::string ActiveMachineFormFactor()
 	return "desktop";
 }
 
+static std::string ActiveRuntimeGraphicsAdapter()
+{
+	if (MachineAtiR100IdentityEnabled())
+		return "r100";
+	if (MachineAtiRage128PsIdentityEnabled() || MachineAtiDisplayProbeEnabled())
+		return "rage128";
+	if (MachineEnvFlag("NS_SHEEPSTATION_DISPLAY"))
+		return "sheepstation";
+	return "default";
+}
+
+static uint32_t ActiveRuntimeGraphicsCapabilityVersion(const std::string &adapter)
+{
+	if (adapter == "sheepstation")
+		return kSheepStationDisplayCapabilityVersion;
+	return 0u;
+}
+
 static uint32_t AppleModeToDepthBits(uint32 apple_mode)
 {
 	switch (apple_mode) {
@@ -1350,6 +1368,12 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	m.rom_version = ActiveRomVersionString();
 	m.machine_form_factor = ActiveMachineFormFactor();
 	m.pvr = PVR;
+	const std::string active_graphics_adapter = ActiveRuntimeGraphicsAdapter();
+	if (active_graphics_adapter == "sheepstation") {
+		m.graphics_adapter = active_graphics_adapter;
+		m.graphics_capability_version =
+		    ActiveRuntimeGraphicsCapabilityVersion(active_graphics_adapter);
+	}
 	m.ram_size_bytes = RAMSize;
 	m.ram_page_size = (uint64_t)getpagesize();
 	m.ram_offset = RAMBase;
@@ -1776,6 +1800,9 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	expected.check_ram_offset = true;
 	expected.host_page_size = (uint64_t)getpagesize();
 	expected.network_mode = NormalizedNetworkMode();
+	expected.graphics_adapter = ActiveRuntimeGraphicsAdapter();
+	expected.graphics_capability_version =
+	    ActiveRuntimeGraphicsCapabilityVersion(expected.graphics_adapter);
 
 	const std::vector<RuntimeDiskEntry> runtime_disks = CollectRuntimeDisks();
 	for (const auto &d : runtime_disks) {

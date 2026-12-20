@@ -3,6 +3,7 @@ import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-cho
 /** Focused editors for the item/value settings list, using the existing save actions. */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
+import { currentGraphicsAdapter } from "../shared/graphics-start-choice.ts";
 import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { refusalText } from "../shared/refusals.ts";
@@ -293,8 +294,13 @@ export function hardwareSummary(
     }
     case "display": {
       if (vm.machine_target === "newworld") {
-        if (vm.r100_graphics) return "ATI Radeon R100 · 640 × 480";
-        if (vm.ati_graphics) return "ATI Rage 128 Pro";
+        const adapter = currentGraphicsAdapter(vm);
+        if (adapter === "r100") return "ATI Radeon R100 · 640 × 480";
+        if (adapter === "rage128") return "ATI Rage 128 Pro";
+        if (adapter === "sheepstation") {
+          const res = (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+          return `SheepStation Display · ${res}`;
+        }
       }
       return (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
     }

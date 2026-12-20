@@ -2208,6 +2208,75 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
         manifest_store::test_fork_control_complete();
     }
+
+    #[test]
+    fn restore_config_fields_restores_sheepstation_adapter_remember_and_geometries() {
+        let archived = serde_json::json!({
+            "id": "fixture.sheepvm",
+            "name": "Archived Name",
+            "rom_path": "/rom",
+            "ram_mb": 256,
+            "disk_paths": ["/disk.dsk"],
+            "cd_path": "",
+            "screen": "win/1280/800",
+            "machine_target": "newworld",
+            "ati_graphics": false,
+            "r100_graphics": false,
+            "graphics_policy_version": 1,
+            "graphics_adapter": "sheepstation",
+            "graphics_choice_remembered": true,
+            "graphics_adapter_screens": {
+                "default": "win/1024/768",
+                "sheepstation": "win/1280/800"
+            },
+            "writable_volumes": []
+        });
+        let current = serde_json::json!({
+            "id": "fixture.sheepvm",
+            "name": "Current Name",
+            "rom_path": "/rom",
+            "ram_mb": 256,
+            "disk_paths": ["/disk.dsk"],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "ati_graphics": true,
+            "r100_graphics": false,
+            "graphics_policy_version": 1,
+            "writable_volumes": []
+        });
+
+        let restored = restored_config_fields(&current, &archived).unwrap();
+        assert_eq!(
+            restored.get("graphics_adapter"),
+            Some(&Some(serde_json::json!("sheepstation")))
+        );
+        assert_eq!(
+            restored.get("graphics_choice_remembered"),
+            Some(&Some(serde_json::json!(true)))
+        );
+        assert_eq!(
+            restored.get("graphics_adapter_screens"),
+            Some(&Some(serde_json::json!({
+                "default": "win/1024/768",
+                "sheepstation": "win/1280/800"
+            })))
+        );
+        assert_eq!(
+            restored.get("ati_graphics"),
+            Some(&Some(serde_json::json!(false)))
+        );
+
+        // Restoring back to a pre-SheepStation archive removes optional adapter keys cleanly.
+        let reverted = restored_config_fields(&archived, &current).unwrap();
+        assert_eq!(reverted.get("graphics_adapter"), Some(&None));
+        assert_eq!(reverted.get("graphics_choice_remembered"), Some(&None));
+        assert_eq!(reverted.get("graphics_adapter_screens"), Some(&None));
+        assert_eq!(
+            reverted.get("ati_graphics"),
+            Some(&Some(serde_json::json!(true)))
+        );
+    }
 }
 
 // Stream existing Sha256 over an actual native-owned descriptor. This is a
@@ -2477,9 +2546,12 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "os_target",
     "machine_target",
     "ati_graphics",
+    "graphics_adapter",
+    "graphics_choice_remembered",
     "r100_graphics",
     "graphics_policy_version",
     "hosted_opengl",
+    "graphics_adapter_screens",
     "seamless",
     "microphone_enabled",
     "microphone_device",

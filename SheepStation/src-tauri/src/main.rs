@@ -78,15 +78,23 @@ const RAGE128PS_HOST_3D_BACKEND_ENV: &str = "NS_M18_RAGE128PS_3D_BACKEND";
 const RAGE128PS_HOST_3D_DEFER_ENV: &str = "NS_M18_RAGE128PS_3D_DEFER";
 const R100_IDENTITY_ENV: &str = "NS_EXPERIMENTAL_ATI_R100_IDENTITY";
 const R100_NDRV_ENV: &str = "NS_EXPERIMENTAL_ATI_R100_NDRV";
+const SHEEPSTATION_DISPLAY_ENV: &str = "NS_SHEEPSTATION_DISPLAY";
+const SHEEPSTATION_DISPLAY_ACCEL_ENV: &str = "NS_SHEEPSTATION_DISPLAY_ACCEL";
+
+fn scrub_inherited_sheepstation_display_env(cmd: &mut Command) {
+    cmd.env_remove(SHEEPSTATION_DISPLAY_ENV)
+        .env_remove(SHEEPSTATION_DISPLAY_ACCEL_ENV);
+}
 
 fn apply_newworld_graphics_env(
-    rage128_enabled: bool,
-    r100_enabled: bool,
+    adapter: vm::GraphicsAdapter,
+    developer_tools: bool,
     env_vars: &mut HashMap<String, String>,
 ) -> Result<(), String> {
-    // Preserve the user-supplied proprietary driver path before clearing stale adapter state.
+    // Preserve caller-supplied experimental inputs only before scrubbing stale adapter state.
     // R100 must fail explicitly, not boot a Rage 128 while the product still labels it R100.
     let r100_ndrv = env_vars.get(R100_NDRV_ENV).cloned();
+    let dev_accel = env_vars.get(SHEEPSTATION_DISPLAY_ACCEL_ENV).cloned();
     // The saved product choice owns the complete device and 2D command path verified by the ATI
     // gate. Removing every flag when disabled prevents a stale debug overlay from making the UI
     // say "compatible" while booting a partial ATI machine that the gate never exercised.
@@ -107,51 +115,68 @@ fn apply_newworld_graphics_env(
     env_vars.remove(RAGE128PS_GEOM_STAGES_ENV);
     env_vars.remove(R100_IDENTITY_ENV);
     env_vars.remove(R100_NDRV_ENV);
-    if rage128_enabled && r100_enabled {
-        return Err(
-            "Invalid graphics profile: Rage 128 and Radeon R100 cannot both be enabled."
-                .to_string(),
-        );
-    }
-    if !rage128_enabled && !r100_enabled {
-        // Product profiles now default to exact Ps. Explicit Default Display
-        // must therefore publish 0 overlays; merely removing stale caller
-        // values would let the profile default win behind the saved UI choice.
-        for key in ATI_GRAPHICS_ENV {
-            env_vars.insert((*key).to_string(), "0".to_string());
+    env_vars.remove(SHEEPSTATION_DISPLAY_ENV);
+    env_vars.remove(SHEEPSTATION_DISPLAY_ACCEL_ENV);
+
+    match adapter {
+        vm::GraphicsAdapter::Default => {
+            // Product profiles now default to exact Ps. Explicit Default Display
+            // must therefore publish 0 overlays; merely removing stale caller
+            // values would let the profile default win behind the saved UI choice.
+            for key in ATI_GRAPHICS_ENV {
+                env_vars.insert((*key).to_string(), "0".to_string());
+            }
+            env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
+            env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
+            env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
         }
-        env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
-        env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
-        env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
-        return Ok(());
-    }
-    for key in ATI_GRAPHICS_ENV {
-        env_vars.insert((*key).to_string(), "1".to_string());
-    }
-    // Keep the serialized booleans and public setting values stable, but author an exact identity.
-    // Otherwise an old `ati_graphics: true` profile can silently fall back to a different Rage 128
-    // board while the product promises the supported 1002:5046 / ATY,Rage128Ps configuration.
-    if rage128_enabled {
-        env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "1".to_string());
-        env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "1".to_string());
-        env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
-        // The causally verified split upload is owned by the Ps identity in the emulator.
-        // Do not inject broader experiments: lower and non-split large families have not earned
-        // the same frame-level result. The scrub above still removes stale saved opt-ins.
-    }
-    if r100_enabled {
-        env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
-        env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
-        env_vars.insert(R100_IDENTITY_ENV.to_string(), "1".to_string());
-        let path = r100_ndrv.ok_or_else(|| {
-            "Radeon R100 requires an extracted ATY,Rage6ag NDRV. Set NS_EXPERIMENTAL_ATI_R100_NDRV in Diagnostics before launch.".to_string()
-        })?;
-        if !Path::new(&path).is_file() {
-            return Err(format!(
-                "Radeon R100 NDRV was not found at {path}. Set NS_EXPERIMENTAL_ATI_R100_NDRV to an extracted ATY,Rage6ag PEF."
-            ));
+        vm::GraphicsAdapter::Sheepstation => {
+            for key in ATI_GRAPHICS_ENV {
+                env_vars.insert((*key).to_string(), "0".to_string());
+            }
+            env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
+            env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
+            env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
+            env_vars.insert(SHEEPSTATION_DISPLAY_ENV.to_string(), "1".to_string());
+            if developer_tools {
+                if let Some(val) = dev_accel {
+                    if matches!(
+                        val.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "on" | "yes"
+                    ) {
+                        env_vars.insert(
+                            SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(),
+                            val.trim().to_string(),
+                        );
+                    }
+                }
+            }
         }
-        env_vars.insert(R100_NDRV_ENV.to_string(), path);
+        vm::GraphicsAdapter::Rage128 => {
+            for key in ATI_GRAPHICS_ENV {
+                env_vars.insert((*key).to_string(), "1".to_string());
+            }
+            env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "1".to_string());
+            env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "1".to_string());
+            env_vars.insert(R100_IDENTITY_ENV.to_string(), "0".to_string());
+        }
+        vm::GraphicsAdapter::R100 => {
+            for key in ATI_GRAPHICS_ENV {
+                env_vars.insert((*key).to_string(), "1".to_string());
+            }
+            env_vars.insert(RAGE128PS_IDENTITY_ENV.to_string(), "0".to_string());
+            env_vars.insert(RAGE128PS_FINDER_HOSTDATA_ENV.to_string(), "0".to_string());
+            env_vars.insert(R100_IDENTITY_ENV.to_string(), "1".to_string());
+            let path = r100_ndrv.ok_or_else(|| {
+                "Radeon R100 requires an extracted ATY,Rage6ag NDRV. Set NS_EXPERIMENTAL_ATI_R100_NDRV in Diagnostics before launch.".to_string()
+            })?;
+            if !Path::new(&path).is_file() {
+                return Err(format!(
+                    "Radeon R100 NDRV was not found at {path}. Set NS_EXPERIMENTAL_ATI_R100_NDRV to an extracted ATY,Rage6ag PEF."
+                ));
+            }
+            env_vars.insert(R100_NDRV_ENV.to_string(), path);
+        }
     }
     Ok(())
 }
@@ -5517,12 +5542,15 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
 const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
 
 fn require_hosted_opengl_profile(profile: &VmProfile) -> Result<(), String> {
+    // Phase 1 keeps Hosted OpenGL Preview qualified on Standard Display only;
+    // SheepStation Display qualifies hosted rendering separately in Phase 4.
+    let is_standard_display =
+        vm::resolve_graphics_adapter(profile)? == vm::GraphicsAdapter::Default;
     if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
         || !profile.is_installed_newworld()
         || system_architecture::effective(profile) != system_architecture::COHERENT
         || profile.os_target.as_deref().is_some_and(|target| target != "macos922")
-        || profile.ati_graphics
-        || profile.r100_graphics
+        || !is_standard_display
     {
         return Err("Hosted OpenGL requires an installed Mac OS 9.2.2 Mac with Coherent Memory and Standard Display on Apple silicon.".into());
     }
@@ -5581,44 +5609,99 @@ fn verify_hosted_opengl_setting(
     }
 }
 
-// Persist adapter and Remember under the same stopped/storage admission as launch.
-fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: &AppState) -> Result<(), String> {
-    let (rage128, r100) = match value {
-        "default" => (false, false),
-        "rage128" => (true, false),
-        "r100" => (false, true),
-        _ => {
-            return Err("Graphics adapter must be 'default', 'rage128', or 'r100'.".to_string())
+fn require_no_suspended_snapshot_for_adapter_change(id: &str) -> Result<(), String> {
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(id));
+    if snapshots::has_suspended_snapshot(&root)? {
+        return Err(
+            "Cannot change the graphics adapter while this Mac is suspended. \
+             Resume and shut down this Mac, or delete its Suspended snapshot first."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn set_graphics_adapter_stopped_with_lock(
+    id: &str,
+    adapter: vm::GraphicsAdapter,
+    remember: Option<bool>,
+    _storage: &vm::StorageLock,
+) -> Result<vm::VmProfile, String> {
+    require_no_suspended_snapshot_for_adapter_change(id)?;
+    let profile = vm::get_profile(id)?;
+    if adapter.requires_newworld() && profile.machine_target != "newworld" {
+        return Err(match adapter {
+            vm::GraphicsAdapter::Sheepstation => {
+                "SheepStation Display is available only for NewWorld Macs.".to_string()
+            }
+            _ => "Native ATI graphics is available only for NewWorld Macs.".to_string(),
+        });
+    }
+    if profile.hosted_opengl && adapter != vm::GraphicsAdapter::Default {
+        return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
+    }
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    let outgoing = vm::resolve_graphics_adapter(&profile).ok();
+    let current_screen = pf.get("screen").unwrap_or(&profile.screen).to_string();
+    let mut next_adapter_screens = profile.graphics_adapter_screens.clone();
+    let next_screen = vm::transition_adapter_geometries(
+        outgoing,
+        adapter,
+        &current_screen,
+        &mut next_adapter_screens,
+    );
+    let mut prefs_dirty = false;
+    if let Some(ref resolved_screen) = next_screen {
+        if pf.get("screen") != Some(resolved_screen.as_str()) {
+            pf.set("screen", resolved_screen);
+            prefs_dirty = true;
         }
-    };
+    }
+    // R100 has no qualified live mode contract. Rage128Ps and SheepStation Display
+    // support Follow Window Size and preserve the user's Follow preference.
+    if adapter == vm::GraphicsAdapter::R100 && pf.get("dynamic_resize") == Some("true") {
+        pf.set("dynamic_resize", "false");
+        prefs_dirty = true;
+    }
+    if prefs_dirty {
+        prefs::save_prefs(&prefs_path, &pf)?;
+    }
+    vm::update_metadata(id, |mac| {
+        adapter.apply_to_profile(mac);
+        mac.graphics_adapter_screens = next_adapter_screens.clone();
+        if let Some(ref resolved_screen) = next_screen {
+            mac.screen = resolved_screen.clone();
+        }
+        if let Some(remember) = remember {
+            mac.graphics_choice_remembered = remember;
+        }
+    })?;
+    vm::get_profile(id)
+}
+
+fn set_graphics_adapter_stopped(
+    id: &str,
+    value: &str,
+    remember: Option<bool>,
+) -> Result<vm::VmProfile, String> {
+    let adapter = vm::GraphicsAdapter::parse(value)?;
+    let storage = vm::lock_storage(id)?;
+    set_graphics_adapter_stopped_with_lock(id, adapter, remember, &storage)
+}
+
+// Both Display settings and the pre-start choice use the same stopped/storage
+// admission. Persist adapter and Remember together while the launch map is held;
+// a choice never hot-swaps an active PCI topology or skips resolution consent.
+fn apply_graphics_adapter(id: &str, value: &str, remember: Option<bool>, state: &AppState) -> Result<(), String> {
+    let adapter = vm::GraphicsAdapter::parse(value)?;
     let running = state.running.lock().map_err(|e| e.to_string())?;
     if running.contains_key(id) {
         return Err("Shut down this Mac before changing its graphics adapter.".to_string());
     }
-    let _storage = vm::lock_storage(id)?;
-    let profile = vm::get_profile(id)?;
-    if (rage128 || r100) && profile.machine_target != "newworld" {
-        return Err("Native ATI graphics is available only for NewWorld Macs.".to_string());
-    }
-    if profile.hosted_opengl && (rage128 || r100) {
-        return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
-    }
-    if r100 {
-        let prefs_path = vm::vm_dir_for(id).join("prefs");
-        let mut pf = prefs::load_prefs(&prefs_path)?;
-        // R100 has no qualified live mode contract. Rage128Ps uses its
-        // own public catalogue and keeps the user's Follow preference.
-        if pf.get("dynamic_resize") == Some("true") {
-            pf.set("dynamic_resize", "false");
-            prefs::save_prefs(&prefs_path, &pf)?;
-        }
-    }
-    return vm::update_metadata(id, |vm| {
-        vm.ati_graphics = rage128;
-        vm.r100_graphics = r100;
-        vm.graphics_policy_version = 1;
-        if let Some(remember) = remember { vm.graphics_choice_remembered = remember; }
-    });
+    let storage = vm::lock_storage(id)?;
+    set_graphics_adapter_stopped_with_lock(id, adapter, remember, &storage)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -5841,7 +5924,8 @@ fn update_vm_setting_for_state(
         }
         let _storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
-        if profile.machine_target != "newworld" || !profile.ati_graphics {
+        let resolved_adapter = vm::resolve_graphics_adapter(&profile)?;
+        if profile.machine_target != "newworld" || resolved_adapter != vm::GraphicsAdapter::Rage128 {
             return Err(
                 "Host 3D rendering is available only for the ATI Rage 128 Pro Ps adapter."
                     .to_string(),
@@ -5883,22 +5967,21 @@ fn update_vm_setting_for_state(
         if running.contains_key(id) {
             return Err("Shut down this Mac before changing ATI graphics.".to_string());
         }
-        let _storage = vm::lock_storage(id)?;
+        let storage = vm::lock_storage(id)?;
         let profile = vm::get_profile(id)?;
         if profile.machine_target != "newworld" {
             return Err("ATI Rage 128 graphics is available only for NewWorld Macs.".to_string());
         }
-        if enabled && profile.hosted_opengl {
-            return Err("Turn off Hosted OpenGL before changing the display adapter.".into());
-        }
-        // Store hardware intent in the manifest rather than an emulator preference: the shared
-        // NewWorld launcher consumes three environment inputs as one indivisible machine shape.
-        // Legacy callers only knew the Rage 128 boolean; keep that contract unambiguous.
-        return vm::update_metadata(id, |vm| {
-            vm.ati_graphics = enabled;
-            vm.r100_graphics = false;
-            vm.graphics_policy_version = 1;
-        });
+        // Store hardware intent in the manifest through the single typed adapter transition so
+        // toggling legacy `ati_graphics` clears any prior `"sheepstation"` or `"r100"` selection,
+        // enforces the Hosted OpenGL and Suspended-snapshot guards, and preserves geometries.
+        let target = if enabled {
+            vm::GraphicsAdapter::Rage128
+        } else {
+            vm::GraphicsAdapter::Default
+        };
+        set_graphics_adapter_stopped_with_lock(id, target, None, &storage)?;
+        return Ok(());
     }
     if key == "auto_confirm_repair" {
         let enabled = match value {
@@ -5973,10 +6056,14 @@ fn update_vm_setting_for_state(
         {
             return Err(HOST_CALL_REFUSAL.into());
         }
+        let is_r100 = matches!(
+            vm::resolve_graphics_adapter(&profile),
+            Ok(vm::GraphicsAdapter::R100)
+        ) || profile.r100_graphics;
         validate_display_setting_combination(
             key,
             value,
-            profile.r100_graphics,
+            is_r100,
             None,
         )?;
         if profile.machine_target == "newworld" && vm::is_newworld_profile_owned_pref(key) {
@@ -7274,14 +7361,26 @@ fn spawn_vm_with_companion_and_ids(
         profile.disk_transfer_mode.as_deref(),
         &mut resolved_env_vars,
     )?;
+    // Resolve the persisted graphics adapter unconditionally before launch so an unknown or
+    // conflicting record refuses startup cleanly with a repair message on every target.
+    let resolved_graphics_adapter = vm::resolve_graphics_adapter(&profile)?;
+    if newclassic {
+        resolved_env_vars.remove(SHEEPSTATION_DISPLAY_ENV);
+        resolved_env_vars.remove(SHEEPSTATION_DISPLAY_ACCEL_ENV);
+    }
     if !newclassic {
+        let launch_adapter = if profile.machine_target == "newworld" {
+            resolved_graphics_adapter
+        } else {
+            vm::GraphicsAdapter::Default
+        };
         apply_newworld_graphics_env(
-            profile.machine_target == "newworld" && profile.ati_graphics,
-            profile.machine_target == "newworld" && profile.r100_graphics,
+            launch_adapter,
+            get_developer_tools(),
             &mut resolved_env_vars,
         )?;
         apply_host_3d_backend_env(
-            profile.machine_target == "newworld" && profile.ati_graphics,
+            launch_adapter == vm::GraphicsAdapter::Rage128,
             profile.host_3d_backend.as_deref(),
             &mut resolved_env_vars,
         )?;
@@ -7522,6 +7621,7 @@ fn spawn_vm_with_companion_and_ids(
     }
     cmd.env_remove("NS_STATION_INBOX");
     cmd.env_remove(HOSTED_OPENGL_ENV);
+    scrub_inherited_sheepstation_display_env(&mut cmd);
     // Managed restores are supplied by the app-owned launch arguments, never the login shell.
     cmd.env_remove("NS_RESTORE_SNAPSHOT");
     if let Some(session) = &guest_services {
@@ -9814,8 +9914,27 @@ fn rpc_display_resize_for_state(
     // guest is building the catalogue. Losing that poll abandons Browse.
     // Wait only before dispatch, on the blocking worker, outside running.
     // A lost reply (especially Confirm) must never replay a command.
-    console_with_admission(state, id, wait_for_display_rpc,
-        |client| client.display_resize(action, ticket, width, height))
+    let reply = console_with_admission(
+        state,
+        id,
+        wait_for_display_rpc,
+        |client| client.display_resize(action, ticket, width, height),
+    )?;
+    if reply.contains("\"complete\"") {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&reply) {
+            if parsed.get("phase").and_then(|v| v.as_str()) == Some("complete") {
+                if let (Some(w), Some(h)) = (
+                    parsed.get("currentWidth").and_then(|v| v.as_u64()),
+                    parsed.get("currentHeight").and_then(|v| v.as_u64()),
+                ) {
+                    if let (Ok(w32), Ok(h32)) = (u32::try_from(w), u32::try_from(h)) {
+                        let _ = vm::record_confirmed_adapter_geometry(id, w32, h32);
+                    }
+                }
+            }
+        }
+    }
+    Ok(reply)
 }
 
 fn wait_for_display_rpc() {
@@ -11063,20 +11182,23 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         "set-graphics-adapter" => {
             let id = acceptance_arg(args, "--id")?;
             let adapter = acceptance_arg(args, "--adapter")?;
-            if adapter != "default" {
-                return Err("acceptance graphics adapter currently supports only 'default'".into());
-            }
-            // #1148's lightweight VM lane must use the same persisted product choice as the
-            // Configuration UI. Launch-time zero overlays are intentionally scrubbed and rebuilt
-            // from this manifest, so relying on them would label an ATI boot as a default display.
-            vm::update_metadata(&id, |profile| {
-                profile.ati_graphics = false;
-                profile.r100_graphics = false;
-                profile.graphics_policy_version = 1;
-            })?;
-            let profile = vm::get_profile(&id)?;
+            let remember = match args
+                .windows(2)
+                .find(|p| p[0] == "--remember")
+                .map(|p| p[1].as_str())
+            {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                Some(_) => {
+                    return Err("--remember must be 'true' or 'false'".to_string());
+                }
+                None => None,
+            };
+            let profile = set_graphics_adapter_stopped(&id, &adapter, remember)?;
             acceptance_emit(serde_json::json!({
-                "event": "graphicsAdapterSet", "adapter": adapter, "profile": profile
+                "event": "graphicsAdapterSet",
+                "adapter": vm::resolve_graphics_adapter(&profile)?,
+                "profile": profile
             }));
             Ok(0)
         }
@@ -12671,6 +12793,38 @@ fn snapshot_restore_unclassic_refusal(profile: &vm::VmProfile) -> Option<&'stati
     })
 }
 
+fn preflight_restore_vm_snapshot(
+    id: &str,
+    snapshot_id: &str,
+) -> Result<
+    (
+        vm::VmProfile,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        snapshots::SnapshotSummary,
+    ),
+    String,
+> {
+    let profile = vm::get_profile(id)?;
+    if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
+        return Err(reason.into());
+    }
+    if profile.hosted_opengl {
+        return Err("Turn off Hosted OpenGL before restoring a saved session.".into());
+    }
+    let active_adapter = vm::resolve_graphics_adapter(&profile)?;
+    let mac_dir = vm::vm_dir_for(id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    let bundle_dir = snapshots::snapshot_dir_for(&root, snapshot_id)?;
+    let manifest = snapshots::load_manifest(&bundle_dir)?;
+    // Refuse cross-adapter or capability-mismatched restores pre-launch, before
+    // preparing CoW disk overlays or pruning any Suspended snapshot.
+    snapshots::verify_manifest_graphics_compat(&manifest, active_adapter)?;
+    let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
+    Ok((profile, mac_dir, root, bundle_dir, summary))
+}
+
 fn restore_vm_snapshot_impl(
     id: &str,
     snapshot_id: &str,
@@ -12680,17 +12834,8 @@ fn restore_vm_snapshot_impl(
     state: &AppState,
     app: &tauri::AppHandle,
 ) -> Result<(), String> {
-    let profile = vm::get_profile(id)?;
-    if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
-        return Err(reason.into());
-    }
-    if profile.hosted_opengl {
-        return Err("Turn off Hosted OpenGL before restoring a saved session.".into());
-    }
-    let mac_dir = vm::vm_dir_for(id);
-    let root = snapshots::snapshots_root(&mac_dir);
-    let bundle_dir = snapshots::snapshot_dir_for(&root, snapshot_id)?;
-    let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
+    let (profile, mac_dir, root, bundle_dir, summary) =
+        preflight_restore_vm_snapshot(id, snapshot_id)?;
     let is_suspended = snapshots::is_suspended_snapshot(&summary);
     let restore_env = build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override)?;
 
@@ -14089,6 +14234,17 @@ mod main_tests {
         assert!(!env.contains_key(super::HOSTED_OPENGL_ENV));
         profile.hosted_opengl = true;
         assert!(super::apply_hosted_opengl_env(&profile, None, &mut env).is_err());
+
+        // SheepStation Display is not eligible for Hosted OpenGL Preview in Phase 1.
+        let sheepstation_installed = profile_from_json(serde_json::json!({
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "os_target": "macos922",
+            "ati_graphics": false,
+            "r100_graphics": false,
+            "graphics_adapter": "sheepstation",
+        }));
+        assert!(super::require_hosted_opengl_profile(&sheepstation_installed).is_err());
     }
 
     #[test]
@@ -14110,7 +14266,12 @@ mod main_tests {
         assert!(super::verify_hosted_opengl_setting(&profile, Some(&binding), false)
             .unwrap_err().contains("Restore Apple OpenGL"));
         let mut env = std::collections::HashMap::new();
-        super::apply_newworld_graphics_env(profile.ati_graphics, profile.r100_graphics, &mut env).unwrap();
+        super::apply_newworld_graphics_env(
+            crate::vm::resolve_graphics_adapter(&profile).unwrap(),
+            false,
+            &mut env,
+        )
+        .unwrap();
         super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env).unwrap();
         let cmd = super::build_newworld_persistent_boot_command_with_transport(
             "sheep", "SheepShaver", prepared, None, partition, std::path::Path::new("/tmp/Mac.sheepvm"),
@@ -15174,7 +15335,7 @@ sys.exit(cli.main(sys.argv[1:]))
             (super::R100_IDENTITY_ENV.to_string(), "stale".to_string()),
         ]);
 
-        apply_newworld_graphics_env(false, false, &mut vars).unwrap();
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Default, false, &mut vars).unwrap();
         assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
         assert!(!vars.contains_key(super::ATI_PM4_TRACE_ENV));
         for key in super::ATI_GRAPHICS_ENV {
@@ -15194,7 +15355,7 @@ sys.exit(cli.main(sys.argv[1:]))
             Some("0")
         );
 
-        apply_newworld_graphics_env(true, false, &mut vars).unwrap();
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Rage128, false, &mut vars).unwrap();
         assert!(!vars.contains_key(super::ATI_PM4_TRACE_ENV));
         for key in super::ATI_GRAPHICS_ENV {
             assert_eq!(vars.get(*key).map(String::as_str), Some("1"));
@@ -15222,7 +15383,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
         let ndrv = std::env::current_exe().unwrap();
         vars.insert(super::R100_NDRV_ENV.to_string(), ndrv.display().to_string());
-        apply_newworld_graphics_env(false, true, &mut vars).unwrap();
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::R100, false, &mut vars).unwrap();
         assert!(!vars.contains_key(super::ATI_PM4_TRACE_ENV));
         for key in super::ATI_GRAPHICS_ENV {
             assert_eq!(vars.get(*key).map(String::as_str), Some("1"));
@@ -15250,7 +15411,8 @@ sys.exit(cli.main(sys.argv[1:]))
         );
 
         vars.remove(super::R100_NDRV_ENV);
-        let error = apply_newworld_graphics_env(false, true, &mut vars).unwrap_err();
+        let error =
+            apply_newworld_graphics_env(crate::vm::GraphicsAdapter::R100, false, &mut vars).unwrap_err();
         assert!(error.contains("ATY,Rage6ag"));
     }
 
@@ -23013,6 +23175,328 @@ mod tests {
                 "expected inner create_managed_exchange_disk result, got: {topology_err}"
             );
             assert!(state.running.try_lock().is_ok());
+        });
+    }
+
+    #[test]
+    fn test_sheepstation_graphics_env_sets_display_flag_and_gates_dev_accel() {
+        let mut vars = std::collections::HashMap::from([
+            ("NS_JIT_VERIFY".to_string(), "1".to_string()),
+            (SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(), "1".to_string()),
+            (ATI_PM4_TRACE_ENV.to_string(), "1".to_string()),
+        ]);
+
+        // Without developer_tools, NS_SHEEPSTATION_DISPLAY=1 is set and ACCEL is scrubbed.
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Sheepstation, false, &mut vars)
+            .unwrap();
+        assert_eq!(
+            vars.get(SHEEPSTATION_DISPLAY_ENV).map(String::as_str),
+            Some("1")
+        );
+        assert!(!vars.contains_key(SHEEPSTATION_DISPLAY_ACCEL_ENV));
+        assert!(!vars.contains_key(ATI_PM4_TRACE_ENV));
+        for key in ATI_GRAPHICS_ENV {
+            assert_eq!(vars.get(*key).map(String::as_str), Some("0"));
+        }
+        assert_eq!(vars.get("NS_JIT_VERIFY").map(String::as_str), Some("1"));
+
+        // With developer_tools=true and explicit ACCEL=1, ACCEL is preserved.
+        vars.insert(SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(), "1".to_string());
+        apply_newworld_graphics_env(crate::vm::GraphicsAdapter::Sheepstation, true, &mut vars)
+            .unwrap();
+        assert_eq!(
+            vars.get(SHEEPSTATION_DISPLAY_ENV).map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            vars.get(SHEEPSTATION_DISPLAY_ACCEL_ENV).map(String::as_str),
+            Some("1")
+        );
+
+        // Switching to Default or Rage128 scrubs both NS_SHEEPSTATION_DISPLAY and ACCEL.
+        for other in [
+            crate::vm::GraphicsAdapter::Default,
+            crate::vm::GraphicsAdapter::Rage128,
+        ] {
+            vars.insert(SHEEPSTATION_DISPLAY_ENV.to_string(), "1".to_string());
+            vars.insert(SHEEPSTATION_DISPLAY_ACCEL_ENV.to_string(), "1".to_string());
+            apply_newworld_graphics_env(other, true, &mut vars).unwrap();
+            assert!(!vars.contains_key(SHEEPSTATION_DISPLAY_ENV));
+            assert!(!vars.contains_key(SHEEPSTATION_DISPLAY_ACCEL_ENV));
+        }
+    }
+
+    #[test]
+    fn test_graphics_adapter_atomic_save_remember_legacy_toggle_repair_and_suspended_block() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-gfx-adapter-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let vm_id = "gfx-mac.sheepvm";
+        let vm_dir = root.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        std::fs::write(
+            vm_dir.join("prefs"),
+            "machine newworld\nscreen win/1280/800\ndynamic_resize true\n",
+        )
+        .unwrap();
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id,
+            "name": "Graphics Mac",
+            "machine_target": "newworld",
+            "screen": "win/1280/800",
+            "ati_graphics": false,
+            "r100_graphics": false,
+            "graphics_policy_version": 1,
+        }));
+        std::fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        vm::test_with_library_root(&root, || {
+            let state = test_app_state();
+
+            // Atomic stopped-only save + Remember via apply_graphics_adapter.
+            apply_graphics_adapter(vm_id, "sheepstation", Some(true), &state).unwrap();
+            let saved = vm::get_profile(vm_id).unwrap();
+            assert_eq!(
+                vm::resolve_graphics_adapter(&saved).unwrap(),
+                vm::GraphicsAdapter::Sheepstation
+            );
+            assert_eq!(saved.graphics_adapter.as_deref(), Some("sheepstation"));
+            assert!(!saved.ati_graphics);
+            assert!(!saved.r100_graphics);
+            assert_eq!(saved.graphics_policy_version, 1);
+            assert!(saved.graphics_choice_remembered);
+            assert_eq!(saved.screen, "win/1280/800");
+
+            // Change SheepStation Display geometry, then toggle legacy `ati_graphics`:
+            // clears `"sheepstation"` and switches cleanly to Rage 128, then back to Default.
+            update_vm_setting_for_state(vm_id, "screen", "win/1024/768", &state).unwrap();
+            update_vm_setting_for_state(vm_id, "ati_graphics", "true", &state).unwrap();
+            let after_ati = vm::get_profile(vm_id).unwrap();
+            assert_eq!(after_ati.graphics_adapter, None);
+            assert!(after_ati.ati_graphics);
+            assert!(!after_ati.r100_graphics);
+            assert_eq!(
+                vm::resolve_graphics_adapter(&after_ati).unwrap(),
+                vm::GraphicsAdapter::Rage128
+            );
+
+            // Returning to Default restores Default's remembered 1280x800 geometry;
+            // returning to SheepStation restores SheepStation's remembered 1024x768 geometry.
+            set_graphics_adapter_stopped(vm_id, "default", None).unwrap();
+            assert_eq!(vm::get_profile(vm_id).unwrap().screen, "win/1280/800");
+            assert_eq!(
+                prefs::load_prefs(&vm_dir.join("prefs")).unwrap().get("screen"),
+                Some("win/1280/800")
+            );
+            let returned_ss = set_graphics_adapter_stopped(vm_id, "sheepstation", None).unwrap();
+            assert_eq!(returned_ss.screen, "win/1024/768");
+            assert_eq!(
+                prefs::load_prefs(&vm_dir.join("prefs")).unwrap().get("screen"),
+                Some("win/1024/768")
+            );
+
+            // Live confirmed display resize updates both `vm_dir/prefs` and `vms.json`
+            // (preserving `win/` vs `dga/` prefix), survives `sync_profile_from_prefs`,
+            // and round-trips across adapter switches and return.
+            let recorded = vm::record_confirmed_adapter_geometry(vm_id, 1440, 900).unwrap();
+            assert_eq!(recorded, "win/1440/900");
+            assert_eq!(
+                prefs::load_prefs(&vm_dir.join("prefs")).unwrap().get("screen"),
+                Some("win/1440/900")
+            );
+            vm::sync_profile_from_prefs(vm_id).unwrap();
+            assert_eq!(vm::get_profile(vm_id).unwrap().screen, "win/1440/900");
+
+            // Also verify `dga/` fullscreen prefix preservation across confirmed resize + switch + return.
+            let mut pf = prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
+            pf.set("screen", "dga/1440/900");
+            prefs::save_prefs(&vm_dir.join("prefs"), &pf).unwrap();
+            let dga_recorded = vm::record_confirmed_adapter_geometry(vm_id, 1366, 768).unwrap();
+            assert_eq!(dga_recorded, "dga/1366/768");
+            assert_eq!(
+                prefs::load_prefs(&vm_dir.join("prefs")).unwrap().get("screen"),
+                Some("dga/1366/768")
+            );
+
+            set_graphics_adapter_stopped(vm_id, "rage128", None).unwrap();
+            set_graphics_adapter_stopped(vm_id, "default", None).unwrap();
+            assert_eq!(vm::get_profile(vm_id).unwrap().screen, "win/1280/800");
+            assert_eq!(
+                prefs::load_prefs(&vm_dir.join("prefs")).unwrap().get("screen"),
+                Some("win/1280/800")
+            );
+            let roundtripped_ss =
+                set_graphics_adapter_stopped(vm_id, "sheepstation", None).unwrap();
+            assert_eq!(roundtripped_ss.screen, "dga/1366/768");
+            assert_eq!(
+                prefs::load_prefs(&vm_dir.join("prefs")).unwrap().get("screen"),
+                Some("dga/1366/768")
+            );
+
+            // Inherited parent-shell SheepStation Display env vars are explicitly removed on child Command.
+            let mut spawn_cmd = Command::new("true");
+            scrub_inherited_sheepstation_display_env(&mut spawn_cmd);
+            let removed: Vec<_> = spawn_cmd
+                .get_envs()
+                .filter_map(|(k, v)| v.is_none().then(|| k.to_string_lossy().into_owned()))
+                .collect();
+            assert!(removed.iter().any(|k| k == SHEEPSTATION_DISPLAY_ENV));
+            assert!(removed.iter().any(|k| k == SHEEPSTATION_DISPLAY_ACCEL_ENV));
+
+            // Repairing a conflicting downgraded record works through the same stopped setter.
+            vm::update_metadata(vm_id, |mac| {
+                mac.ati_graphics = true;
+                mac.graphics_adapter = Some("sheepstation".to_string());
+            })
+            .unwrap();
+            assert!(vm::resolve_graphics_adapter(&vm::get_profile(vm_id).unwrap()).is_err());
+            let repaired = set_graphics_adapter_stopped(vm_id, "default", Some(false)).unwrap();
+            assert_eq!(
+                vm::resolve_graphics_adapter(&repaired).unwrap(),
+                vm::GraphicsAdapter::Default
+            );
+            assert!(!repaired.graphics_choice_remembered);
+
+            // Suspended snapshot blocks adapter changes across every entry point.
+            let snaps_root = snapshots::snapshots_root(&vm_dir);
+            let susp_dir = snaps_root.join("snap-1-suspended");
+            std::fs::create_dir_all(&susp_dir).unwrap();
+            snapshots::set_snapshot_label(
+                &snaps_root,
+                "snap-1-suspended",
+                snapshots::SUSPENDED_SNAPSHOT_NAME,
+            )
+            .unwrap();
+
+            for attempt in [
+                apply_graphics_adapter(vm_id, "sheepstation", Some(true), &state),
+                update_vm_setting_for_state(vm_id, "graphics_adapter", "rage128", &state),
+                update_vm_setting_for_state(vm_id, "ati_graphics", "true", &state),
+                set_graphics_adapter_stopped(vm_id, "sheepstation", None).map(|_| ()),
+            ] {
+                let err = attempt.unwrap_err();
+                assert!(err.contains("suspended"), "unexpected error: {err}");
+            }
+            assert_eq!(
+                vm::resolve_graphics_adapter(&vm::get_profile(vm_id).unwrap()).unwrap(),
+                vm::GraphicsAdapter::Default
+            );
+        });
+    }
+
+    #[test]
+    fn test_prelaunch_snapshot_compat_refuses_without_deleting_snapshot_or_creating_overlays() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-snap-gfx-refusal-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let vm_id = "snap-mac.sheepvm";
+        let vm_dir = root.join(vm_id);
+        let active_disk = vm_dir.join("system.dsk");
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        std::fs::write(&active_disk, b"live-active-disk-bytes").unwrap();
+        std::fs::write(vm_dir.join("prefs"), "machine newworld\nnocdrom true\n").unwrap();
+
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id,
+            "name": "Snapshot Mac",
+            "machine_target": "newworld",
+            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+            "system_disk": active_disk,
+            "disk_paths": [active_disk],
+            "newworld_boot_role": crate::vm::NEWWORLD_BOOT_INSTALLED,
+            "ati_graphics": false,
+            "r100_graphics": false,
+            "graphics_policy_version": 1,
+        }));
+        std::fs::write(
+            root.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json");
+        let base_manifest =
+            snapshots::parse_manifest_json(&std::fs::read_to_string(&fixture_path).unwrap())
+                .unwrap();
+
+        let snaps_root = snapshots::snapshots_root(&vm_dir);
+        let ss_snap_id = "snap-100-sheepstation";
+        let ss_snap_dir = snaps_root.join(ss_snap_id);
+        std::fs::create_dir_all(ss_snap_dir.join("disks")).unwrap();
+        std::fs::write(ss_snap_dir.join("disks/hd0.img"), b"golden-snap-disk").unwrap();
+        let mut ss_manifest = base_manifest.clone();
+        ss_manifest.graphics_adapter = Some("sheepstation".to_string());
+        ss_manifest.graphics_capability_version =
+            Some(snapshots::SHEEPSTATION_DISPLAY_CAPABILITY_VERSION);
+        std::fs::write(
+            ss_snap_dir.join(snapshots::MANIFEST_FILENAME),
+            serde_json::to_vec_pretty(&ss_manifest).unwrap(),
+        )
+        .unwrap();
+        snapshots::set_snapshot_label(
+            &snaps_root,
+            ss_snap_id,
+            snapshots::SUSPENDED_SNAPSHOT_NAME,
+        )
+        .unwrap();
+
+        vm::test_with_library_root(&root, || {
+            // Exercise restore_vm_snapshot_impl's exact pre-overlay admission barrier on a
+            // Default Mac: must refuse cross-adapter restore before prepare_restore_disk_overlays
+            // and without deleting the Suspended snapshot bundle or its label.
+            let err = preflight_restore_vm_snapshot(vm_id, ss_snap_id).unwrap_err();
+            assert!(err.contains("Graphics adapter mismatch"), "{err}");
+
+            assert!(!snapshots::restore_overlays_dir(&vm_dir).exists());
+            assert_eq!(std::fs::read(&active_disk).unwrap(), b"live-active-disk-bytes");
+            assert!(ss_snap_dir.join(snapshots::MANIFEST_FILENAME).is_file());
+            assert!(ss_snap_dir.join("disks/hd0.img").is_file());
+            assert!(snapshots::has_suspended_snapshot(&snaps_root).unwrap());
+
+            // Also verify legacy v1 snapshot is refused when Mac is switched (after clearing
+            // Suspended label) to SheepStation Display, without deleting the legacy snapshot.
+            let legacy_snap_id = "snap-200-legacy";
+            let legacy_snap_dir = snaps_root.join(legacy_snap_id);
+            std::fs::create_dir_all(legacy_snap_dir.join("disks")).unwrap();
+            std::fs::write(legacy_snap_dir.join("disks/hd0.img"), b"legacy-disk").unwrap();
+            std::fs::write(
+                legacy_snap_dir.join(snapshots::MANIFEST_FILENAME),
+                serde_json::to_vec_pretty(&base_manifest).unwrap(),
+            )
+            .unwrap();
+            snapshots::delete_snapshot(&snaps_root, ss_snap_id).unwrap();
+            set_graphics_adapter_stopped(vm_id, "sheepstation", Some(true)).unwrap();
+
+            let legacy_err = preflight_restore_vm_snapshot(vm_id, legacy_snap_id).unwrap_err();
+            assert!(legacy_err.contains("Graphics adapter mismatch"), "{legacy_err}");
+            assert!(!snapshots::restore_overlays_dir(&vm_dir).exists());
+            assert!(legacy_snap_dir.join(snapshots::MANIFEST_FILENAME).is_file());
+            assert!(legacy_snap_dir.join("disks/hd0.img").is_file());
         });
     }
 }

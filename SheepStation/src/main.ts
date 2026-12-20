@@ -211,7 +211,17 @@ import {
   type ThirdPartyAcknowledgements,
 } from "./shared/acknowledgements.ts";
 import { resolutionPreview, colourLabel } from "./shared/resolution-preview.ts";
-import { asksForGraphics, currentGraphicsAdapter, renderGraphicsStartChoice, type GraphicsStartChoice } from "./shared/graphics-start-choice.ts";
+import {
+  NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
+  asksForGraphics,
+  currentGraphicsAdapter,
+  isGraphicsAdapter,
+  offersSheepStationAdapter,
+  renderGraphicsStartChoice,
+  wizardDisplaySummary,
+  wizardTargetSummary,
+  type GraphicsStartChoice,
+} from "./shared/graphics-start-choice.ts";
 import { setPopupExpanded } from "./shared/opener.ts";
 import { startBlockedAttributes } from "./shared/start-blocked.ts";
 import { renderDropZone } from "./shared/drop-zone.ts";
@@ -943,16 +953,19 @@ async function prepareGraphicsForStart(id: string): Promise<boolean> {
   const vm = vms.find((item) => item.id === id);
   if (!vm) throw new Error("This Mac is no longer available.");
   if (!asksForGraphics(vm)) return true;
+  const current = currentGraphicsAdapter(vm);
+  const allowSheepStation = offersSheepStationAdapter(current, developerToolsEnabled, vm.graphics_adapter);
   const submit = (shell: ModalShell<GraphicsStartChoice | null>) => {
     if (shell.isBlocked()) return;
     const adapter = shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked')?.value;
-    if (adapter !== "default" && adapter !== "rage128" && adapter !== "r100") return;
+    if (!isGraphicsAdapter(adapter)) return;
+    if (adapter === "sheepstation" && !allowSheepStation) return;
     shell.resolveWith({ adapter, remember: shell.query<HTMLInputElement>("#graphics-start-remember")?.checked === true });
   };
   const choice = await openModal<GraphicsStartChoice | null>({
     id: "graphics-start-modal", title: "Choose graphics", cancelValue: null, busy: () => storageBusy,
     body: `<p>Graphics for <strong>${escapeHtml(vm.name)}</strong> on this start.</p>
-      ${renderGraphicsStartChoice(currentGraphicsAdapter(vm))}
+      ${renderGraphicsStartChoice(current, { developerTools: developerToolsEnabled, rawStoredAdapter: vm.graphics_adapter })}
       <div class="modal-panel__actions"><button class="btn btn-secondary" data-modal="cancel">Cancel</button>
         <button class="btn btn-primary" data-modal="start">Start Mac</button></div>`,
     onSubmit: submit,
@@ -3561,7 +3574,7 @@ function renderWizardStep(): string {
             <div class="review-grid">
               <div class="review-item">
                 <span class="review-label">Target</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : oldWorldTargetLabel(wizardState.osTarget)}</span>
+                <span class="review-value">${wizardState.machineTarget === "newworld" ? wizardTargetSummary(nativeSystemTarget(wizardState.osTarget).name, NEW_MAC_DEFAULT_GRAPHICS_ADAPTER) : oldWorldTargetLabel(wizardState.osTarget)}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">ROM</span>
@@ -3608,11 +3621,14 @@ function renderWizardStep(): string {
               </div>
               <div class="review-item">
                 <span class="review-label">Display</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld"
+                <span class="review-value">${
                   // Under Rage 128 the startup size is not used (graphicsAdapterDisplayPolicy); say
                   // where the size is really chosen rather than quote an inert value (#2531).
-                  ? "ATI Rage 128 · choose the screen size in Mac OS Monitors"
-                  : `Windowed ${escapeHtml(displayResolution(wizardState.screen))}`}</span>
+                  wizardDisplaySummary(
+                    wizardState.machineTarget,
+                    escapeHtml(displayResolution(wizardState.screen)),
+                    NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
+                  )}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">Network</span>

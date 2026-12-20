@@ -59,7 +59,7 @@ export function videoModeListPolicy(storedVideoModeList: string): "full" | "auth
   return "legacy";
 }
 
-export type GraphicsAdapterChoice = "default" | "rage128" | "r100";
+export type GraphicsAdapterChoice = "default" | "rage128" | "r100" | "sheepstation";
 
 export interface GraphicsAdapterDisplayPolicy {
   /** The startup `screen` preference configures this adapter. */
@@ -73,15 +73,17 @@ export interface GraphicsAdapterDisplayPolicy {
 /**
  * Which display controls actually belong to the selected adapter.
  *
- * The Default driver consumes SheepShaver's VMode IDs. The ATI NDRVs instead own their mode and
- * timing IDs: Rage128Ps follows the window using its live, validated catalogue. Its startup and
- * available modes still belong to Mac OS Monitors. R100 remains bounded to 640x480; sharing ATI
- * identity does not establish support for the Ps mode-switch contract.
+ * Both Standard Display ("default") and SheepStation Display ("sheepstation") run on the native
+ * PCI framebuffer and consume SheepShaver's startup `screen` and `video_mode_list` VMode IDs.
+ * The ATI NDRVs instead own their mode and timing IDs: Rage128Ps follows the window using its
+ * live, validated catalogue while its startup and available modes belong to Mac OS Monitors.
+ * R100 remains bounded to 640x480; sharing ATI identity does not establish support for the Ps
+ * mode-switch contract.
  */
 export function graphicsAdapterDisplayPolicy(
   adapter: GraphicsAdapterChoice,
 ): GraphicsAdapterDisplayPolicy {
-  if (adapter === "default") {
+  if (adapter === "default" || adapter === "sheepstation") {
     return {
       managesStartupResolution: true,
       managesAvailableResolutions: true,
@@ -96,9 +98,11 @@ export function graphicsAdapterDisplayPolicy(
 }
 
 export interface ConsoleFollowInput {
-  /** Whether the prefs cache currently holds THIS VM's prefs. */
+  /** Whether the prefs cache currently holds THIS Mac's prefs. */
   prefsLoadedForThisVm: boolean;
-  /** Whether a native ATI adapter owns the visible framebuffer for this VM. */
+  /** Resolved graphics adapter when available; optional so legacy boolean callers continue to work. */
+  adapter?: GraphicsAdapterChoice;
+  /** Whether a native ATI adapter owns the visible framebuffer for this Mac. */
   atiGraphics: boolean;
   /** The experimental R100 path has no qualified host resize contract. */
   r100Graphics?: boolean;
@@ -110,14 +114,14 @@ export interface ConsoleFollowInput {
  * Whether the Console may ask the guest to change resolution when a window drag settles.
  *
  * The two gates in front of the preference are not preferences themselves:
- *  - Prefs not loaded for this VM: fail safe to local scaling. Assuming the emulator default here
+ *  - Prefs not loaded for this Mac: fail safe to local scaling. Assuming the emulator default here
  *    can resize the guest from an unrelated or stale view.
- *  - R100 remains fixed. Rage128Ps uses its live driver catalogue and native
- *    transaction path; generated Default Display IDs never reach that driver.
+ *  - R100 remains fixed. Standard Display, SheepStation Display, and Rage128Ps support window
+ *    following when `dynamic_resize` is explicitly enabled.
  */
 export function consoleShouldFollowGuestSize(input: ConsoleFollowInput): boolean {
   if (!input.prefsLoadedForThisVm) return false;
-  if (input.r100Graphics) return false;
+  if (input.adapter === "r100" || input.r100Graphics) return false;
   return followWindowSizeOn(input.storedDynamicResize);
 }
 
@@ -131,7 +135,10 @@ export function consoleShouldFollowGuestSize(input: ConsoleFollowInput): boolean
  * guest pixels without a second resample. With ATI that is safe whatever the preference says.
  */
 export function consoleFitsWindowToFramebuffer(input: ConsoleFollowInput): boolean {
-  if (input.atiGraphics) return true;
+  const usesNativeAti = input.adapter
+    ? input.adapter === "rage128" || input.adapter === "r100"
+    : input.atiGraphics || Boolean(input.r100Graphics);
+  if (usesNativeAti) return true;
   return consoleShouldFollowGuestSize(input);
 }
 
