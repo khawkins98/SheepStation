@@ -67,8 +67,8 @@ Credits
 
 CREDITS.md lists everyone whose code SheepStation has copied or adapted since
 June 2026, and the people and projects whose ideas, tests and research helped.
-The adapted code is GPL-2.0-or-later, and SheepStation has modified it.
-Comments beside the code give the exact source and revision.
+The adapted code is GPL-2.0-or-later unless CREDITS.md says otherwise, and
+SheepStation has modified it. Comments beside the code give the source.
 
 Behavioral references only (no code copied)
 -------------------------------------------

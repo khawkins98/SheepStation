@@ -180,7 +180,7 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
 - **Licence notices (`Contents/Resources/Licenses/`):** `package-release.py` copies each bundled
   library's and `unar`'s Homebrew keg notices (`LICENSE*`/`COPYING*`/`NOTICE*`) into
   `Licenses/<formula>-<version>/`, [`../COPYING`](../COPYING), [`../COPYRIGHT`](../COPYRIGHT)
-  and [`../CREDITS.md`](../CREDITS.md) into `Licenses/NewSheep/`, and writes `Licenses/README.txt` (package, Homebrew SBOM licence,
+  and [`../CREDITS.md`](../CREDITS.md), plus slirp's notice, into `Licenses/NewSheep/`, and writes `Licenses/README.txt` (package, Homebrew SBOM licence,
   upstream source URL). The closure comes from the bundled binaries and fails on any missing keg or
   licence file; users can read the bundled notices offline inside the app via **Help → Third-Party
   Acknowledgements…** (or inspect **Show Package Contents → Contents → Resources → Licenses**).

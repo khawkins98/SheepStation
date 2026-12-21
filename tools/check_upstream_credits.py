@@ -7,7 +7,7 @@ credited beside the code but left out of that list for two weeks. This makes the
 
 A port is a comment that uses a phrase such as "Tier 3 port", "port of" or "adapted from" within
 WINDOW_LINES of an upstream project. An upstream project is an `owner/repo` that is a macemu fork,
-is written as a GitHub URL, or is linked from the lineage ledger or the sources page. Paths such
+is written as a GitHub URL, or is linked from CREDITS.md, the lineage ledger or the sources page. Paths such
 as `shared/extfs.cpp` match none of those and are ignored.
 
 LIMITS: this reads comments, so it cannot find a port nobody labelled, a project named without its
@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIRS = ("shared", "SheepShaver", "SheepStation")
 SOURCE_SUFFIXES = {".c", ".cpp", ".h", ".hpp", ".hlsl", ".inc", ".m", ".mm", ".py", ".rs", ".sh", ".ts"}
 PROJECT_DOCS = (
+    "CREDITS.md",
     "docs/UPSTREAM-LINEAGE-SYNC.md",
     "docs/FORK-ECOSYSTEM.md",
     "docs/newworld-boot/glossary-and-sources.md",

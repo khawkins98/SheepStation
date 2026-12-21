@@ -23,16 +23,17 @@ SheepStation is a fork of SheepShaver. Its code passed through these projects:
 - **Rui Carmo and the macemu-jit contributors** started the ARM64 translator on Linux.
 
 The code we inherited also includes work by Alexei Svitkine, Danny Gasparovski (slirp networking),
-Fabrice Bellard (dyngen), Daniel Sumorok (macOS sound and networking), Charles Srstka (macOS
-clipboard), Michael Z. Sliczniak (macOS memory layout), Geoffrey Brown (CD images), Rob Hall
-(color schemes), robxnano (keyboard grab) and David Ludwig (SDL 2 fixes). Each file names its own
-authors.
+Fabrice Bellard (dyngen), Daniel Sumorok (macOS sound and networking), Jean-Pierre Stierlin and
+Charles Srstka (macOS clipboard), Dave Vasilevsky (sparse disk images), Michael Z. Sliczniak
+(macOS memory layout), Geoffrey Brown (CD images), Rob Hall (color schemes), robxnano (keyboard
+grab) and David Ludwig (SDL 2 fixes). Each file names its own authors.
 
 ## Code we adapted
 
-Since the fork in June 2026, we have copied or adapted code from these people. All of it is
-licensed GPL-2.0-or-later, and we have changed it to fit. Comments beside the code give the exact
-source, and the [lineage ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
+Since the fork in June 2026, we have copied or adapted code from these people. It is licensed
+GPL-2.0-or-later unless an entry says otherwise, and we have changed it to fit. Comments beside
+the code give the exact source, and the [lineage ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records
+the review.
 
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor)
   - The renderer and guest library behind the optional
@@ -63,6 +64,14 @@ source, and the [lineage ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the revi
     silicon.
 - **Jesús A. Álvarez**, [zydeco/macemu](https://github.com/zydeco/macemu/tree/rootless)
   - Transparent window support on macOS.
+- **dadanobel**, [Ptolemy](https://github.com/dadanobel/ptolemy)
+  - The timing arithmetic that [slows old games](SheepShaver/src/include/cpu_pace.h) without
+    slowing the Mac's clock.
+- **The Copland OS Research Contributors**,
+  [Copland-Revamped](https://github.com/SamwiseMerriadoc/Copland-Revamped) (MIT)
+  - The scan that recovers function names from classic Mac programs, in a
+    [developer tool](SheepShaver/tools/pef_traceback_scan.py). Their work also informed our tests
+    for system errors and Mac OS features.
 - **Rui Carmo**, [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit)
   - Checks for floating-point status handling in the ARM64 translator.
 - **kanjitalk755, Quentin Smith, Dave Vasilevsky and matthewcroughan**, through
@@ -73,14 +82,16 @@ source, and the [lineage ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the revi
 ## Ideas, tests and research
 
 These people and projects taught us how something works, suggested an approach or gave us a test.
-We wrote our own implementations and copied none of their code.
+We wrote our own versions of what we used.
 
 ### Other emulators
 
 - **[QEMU](https://www.qemu.org/) and OpenBIOS**: a working Mac OS 9 boot to
   [compare against](docs/newworld-boot/BOOTSTATE-DIVERGENCE-PLAYBOOK.md) when ours stalled. The
   Ethernet card model by Benjamin Herrenschmidt and Mark Cave-Ayland was the reference for
-  [ours](SheepShaver/src/include/dev_gmac.h). QEMU's direct block chaining informed how we
+  [ours](SheepShaver/src/include/dev_gmac.h). OpenBIOS, along with
+  **[MAME](https://www.mamedev.org/)** and the Linux sound driver, helped us model the
+  [sound chip](SheepShaver/src/include/dev_awacs.h). QEMU's direct block chaining informed how we
   [measure the translator](docs/BENCHMARKS.md).
 - **[DingusPPC](https://github.com/dingusdev/dingusppc)**: how Mac hardware
   [holds an interrupt](SheepShaver/src/machine/test_dev_cuda.cpp) and schedules events.
@@ -89,34 +100,40 @@ We wrote our own implementations and copied none of their code.
   [ATA](SheepShaver/src/machine/dev_ata.cpp) code.
 - **[Dolphin](https://github.com/dolphin-emu/dolphin)**: mapping PowerPC memory,
   [encoding ARM64 constants](SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-logical-imm.hpp) and
-  handling device access in translated code. AdmiralCurtiss's work on
+  handling device access in translated code. Geotale and JosJuice worked out accurate rounding for
+  combined multiply and add, and JosJuice a faster way to return from functions. AdmiralCurtiss's work on
   [reusing code space](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/)
-  and Leoetlino's on
-  [block links](https://dolphin-emu.org/blog/2021/06/06/dolphin-progress-report-april-and-may-2021/),
-  described by JMC47 and MayImilae, shaped how we judge changes to our translator.
+  (described by JMC47 and MayImilae) and Leoetlino's on
+  [block links](https://dolphin-emu.org/blog/2021/06/06/dolphin-progress-report-april-and-may-2021/)
+  shaped how we judge changes to our translator.
 - **dadanobel**, [Ptolemy](https://github.com/dadanobel/ptolemy) and its Epicycle CPU core:
   [trying Epicycle](docs/planning/EPICYCLE-DECISION.md) showed us where our own translator spent
-  its time. Ptolemy also suggested [slowing old games](SheepShaver/src/include/cpu_pace.h) without
-  slowing the clock, quieter USB polling, and several measurements and tests.
+  its time. Ptolemy also suggested quieter USB polling, and several measurements and tests.
 - **Em Adespoton**, through Ptolemy: Dock icon badges, and opening a Mac from Finder without
   starting it.
 - **carbjo (Carl Björkman) and Sierra Burkhart**,
   [PocketShaver](https://github.com/carbjo/PocketShaver): smooth trackpad scrolling, sound format
-  reporting, and tricky cases for copying rectangles in QuickDraw.
-- **Benjamin Herrenschmidt**, [Snow](https://github.com/twvd/snow): keeping
-  [long shared-folder names](shared/extfs.cpp) distinct, and following
-  [DNS changes](shared/slirp/slirp.c) when your Mac switches networks.
+  reporting, a startup check for translated code, and tricky cases for copying rectangles in QuickDraw.
+- **Benjamin Herrenschmidt and Glenn Schmidt**, [Snow](https://github.com/twvd/snow): keeping
+  [long shared-folder names](shared/extfs.cpp) distinct and following
+  [DNS changes](shared/slirp/slirp.c) when your Mac switches networks (Benjamin Herrenschmidt), and
+  catching [quick mouse clicks](shared/include/mouse_button_queue.h) (Glenn Schmidt).
 - **Bill Cavalieri**, [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce):
-  clearing queued [audio](shared/SDL/audio_sdl3.cpp) on pause, and a stress test for programs that
+  clearing queued [audio](shared/SDL/audio_sdl3.cpp) on pause, keeping the host's and the Mac's
+  rounding modes apart, and a stress test for programs that
   rewrite their own code.
 - **[xenia-canary](https://github.com/xenia-canary/xenia-canary)** and
   **[FEX-Emu](https://github.com/FEX-Emu/FEX)** (Sonicadvance1 and contributors): faster vector
   arithmetic, and counting the instructions our translator produces.
+- **[Box64](https://github.com/ptitSeb/box64)** (ptitSeb and ksco): faster returns from functions in
+  translated code.
+- **[oaknut](https://github.com/merryhime/oaknut)**: a cross-check for encoding ARM64 constants.
 - **[OpenPowerMac](https://github.com/codingncaffeine/OpenPowerMac)** and
   **amcchord**'s [ClassicMac](https://github.com/amcchord/ClassicMac): transparency and fog tests
-  for our [Rage 128 graphics](SheepShaver/src/MacOSX/ati_pm4_metal.mm).
+  for our [Rage 128 graphics](SheepShaver/src/MacOSX/ati_pm4_metal.mm). **RandoOnSteam**,
+  Cronocide, Alexei Svitkine and Sierra Burkhart also suggested fog tests.
 - **alollini**, [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver): checking
-  AltiVec rounding.
+  AltiVec rounding, and a lead on a network packet overflow.
 - **nerdistmonk**, [basilisk68k](https://github.com/nerdistmonk/basilisk68k): the correct
   [serial parity](shared/Unix/serial_unix.cpp) settings.
 - **[Cronocide](https://github.com/Cronocide/macemu)**: a separate fix for the same ARM64 lock.
