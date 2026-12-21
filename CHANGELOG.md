@@ -14,6 +14,26 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 - **SheepStation Display** matches the previous default desktop tones in 32-bit color mode.
 - **Setup and resume.** The Library identifies the startup installer disc, and the import assistant explains how to recover from ambiguous or locked system partitions. Installer-boot snapshots restore the system disk in its original slot.
 - **Hosted OpenGL Preview.** Macs using a separate ROM file get startup-partition guidance in Display and Guest Tools before making changes inside Mac OS.
+
+- **Virtual Memory** ([#153](https://github.com/khawkins98/SheepStation/pull/153)). Games and apps can resume compiled PowerPC code after calling host services. This speeds up Quake III Arena with Hosted OpenGL Preview and Virtual Memory on.
+- **SheepStation Display** ([#151](https://github.com/khawkins98/SheepStation/pull/151)). New Macs get accelerated 2D QuickDraw by default. Guest Tools 13 offers Hosted OpenGL Preview as an option.
+- **iMovie export** ([#152](https://github.com/khawkins98/SheepStation/pull/152)). The JIT adapts to changes in floating-point mode, reducing repeated calls to the interpreter.
+
+- **Display** ([#141](https://github.com/khawkins98/SheepStation/pull/141)). The whole desktop stays visible when you shrink the SDL3 window.
+- **Shared folders** ([#142](https://github.com/khawkins98/SheepStation/pull/142)). With MacJapanese selected on macOS, lookups distinguish names that previously collided. Shortened names keep double-byte characters intact.
+- **Exchange Disk** ([#143](https://github.com/khawkins98/SheepStation/pull/143)). Imports verify both forks and Finder type and creator before replacing the disk.
+- **Guest Tools** ([#144](https://github.com/khawkins98/SheepStation/pull/144)). Release packaging verifies the tool in each slot and the setup wizard’s launch destinations. Incremental builds pick up icon edits. [Unchanged rebuilds](https://github.com/khawkins98/SheepStation/pull/145) no longer prompt for the same version again.
+- **UnClassic** ([#146](https://github.com/khawkins98/SheepStation/pull/146)). Removal and repair preserve the old Linux runtime in a recovery folder. A fresh install does not automatically import those files.
+- **Snapshots and resume** ([#148](https://github.com/khawkins98/SheepStation/pull/148), [#149](https://github.com/khawkins98/SheepStation/pull/149)). The engine reconnects shared folders, keyboard input and the saved display. Repeated restores reuse the open classic disk driver when it has no media attached.
+- **PowerPC emulation** ([#150](https://github.com/khawkins98/SheepStation/pull/150)). The JIT now discards compiled code if a forward branch still lacks a destination. Three experimental speed optimizations are off by default.
+
+## [v1.0.0-rc.2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2) (2026-12-18)
+
+- **UnClassic.** Run Linux applications in Mac OS 9 windows with the optional ARM64 runtime.
+- **Guest Tools 12.** Set up Direct Pointer and the optional SheepStation Dock. Review selected tools before running them.
+- **Snapshots and Hibernate.** Save a running Mac, suspend it when closing the window, or hibernate from Finder. These features are unavailable while UnClassic is enabled.
+- **Everyday use.** Improved printing, keyboard navigation and first-run setup.
+
 ### Compatibility
 
 - **Data folders (`v1.0.0-rc.1` onward):** App data lives in

@@ -1,8 +1,8 @@
 # Public release candidate: manual test on a clean Mac
 
 > **Status:** Active · **Created:** 2026-10-19 · **Private tracking:** [#2597](https://github.com/khawkins98/NewSheep/issues/2597) (continuation of [#2529](https://github.com/khawkins98/NewSheep/issues/2529))
-> **Target** is SheepStation `v1.0.0-rc.2` in `khawkins98/SheepStation`.
-> Test the final RC2 zip on a clean second Mac. Use RC1 as the starting point for the
+> **Target** is SheepStation `v1.0.0-rc.3` in `khawkins98/SheepStation`.
+> Test the final RC3 zip on a clean second Mac. Use RC2 as the starting point for the
 > separate upgrade check. The October alpha simulation is historical evidence.
 
 What the release app is and how it is packaged:
@@ -23,7 +23,7 @@ Mac OS 9.2.2 installer image
 | Q1 | A browser-quarantined engine selected as an override offers **Clear Quarantine** in Settings. | [#2597](https://github.com/khawkins98/NewSheep/issues/2597), UNMEASURED |
 | S1 | The bundled engine's SheepSSL works on that Mac: the setting offers **Automatic (default)**, **On**, and **Off**, `boot.log` shows `[SHEEPSSL] state=on`, and a classic browser loads an `https://` page through it, with no GnuTLS or other library from outside the app. | [#3757](https://github.com/khawkins98/NewSheep/issues/3757), UNMEASURED |
 | G1 | A running Mac that has seen an older Guest Tools disc shows an update cue and can insert the newer disc. | Optional if an older disc can be staged ([#2597](https://github.com/khawkins98/NewSheep/issues/2597), [#3769](https://github.com/khawkins98/NewSheep/issues/3769), [#3796](https://github.com/khawkins98/NewSheep/issues/3796)), UNMEASURED |
-| U1 | Upgrading an existing `v1.0.0-rc.1` install to `v1.0.0-rc.2` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
+| U1 | Upgrading an existing `v1.0.0-rc.2` install to `v1.0.0-rc.3` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
 
 A step that cannot be done is **UNMEASURED**. Report every row.
 
@@ -34,7 +34,7 @@ and records the default decisions in the release PR. Run this clean Mac test wit
 
 For the public RC, start from a clean checkout of the exact **public** release tag after the
 release owner has pushed it. Packaging checks the repository and tag anonymously and requires the
-tag to match the app version (`1.0.0` for `v1.0.0-rc.2`). If the public tag or matching version
+tag to match the app version (`1.0.0` for `v1.0.0-rc.3`). If the public tag or matching version
 is missing, wait for the release owner. The packaging preflight checks that the tag exists. Verify
 the checkout separately with the commands below. Record the public checkout SHA as the build
 commit.
@@ -46,13 +46,19 @@ running Docker for the Retro68 build or `NS_GUEST_TOOLS_LAUNCHER_DIR` pointing t
 launcher directory. From the repository root in that checkout:
 
 ```sh
-tag=v1.0.0-rc.2
-git status --porcelain
-git rev-parse HEAD "${tag}^{commit}"
-# Continue only with an empty status and two identical full SHAs.
-cd SheepStation
-pnpm install --frozen-lockfile
-env -u NS_SOURCE_OFFER_URL NS_RELEASE_TAG="$tag" pnpm build:release
+tag=v1.0.0-rc.3
+(
+  set -eu
+  git fetch origin "refs/tags/$tag:refs/tags/$tag"
+  status=$(git status --porcelain)
+  test -z "$status"
+  head=$(git rev-parse HEAD)
+  test "$head" = "$(git rev-parse "${tag}^{commit}")"
+  printf 'Building %s at %s\n' "$tag" "$head"
+  cd SheepStation
+  pnpm install --frozen-lockfile
+  env -u NS_SOURCE_OFFER_URL NS_RELEASE_TAG="$tag" pnpm build:release
+)
 ```
 
 Require `VERIFY PASS` for `src-tauri/target/release/bundle/release-app/SheepStation.app`.
@@ -60,7 +66,7 @@ Require `VERIFY PASS` for `src-tauri/target/release/bundle/release-app/SheepStat
 belongs to [#2548](https://github.com/khawkins98/NewSheep/issues/2548). Collect this evidence from
 the **final** app after any release-owner signing and stapling. Check the bundle's GPL source
 offer in `Licenses/README.txt` against the build tag and open the
-[tagged public source](https://github.com/khawkins98/sheepstation/tree/v1.0.0-rc.2) while signed out
+[tagged public source](https://github.com/khawkins98/sheepstation/tree/v1.0.0-rc.3) while signed out
 for the public RC. Check that the tag points to the recorded build commit.
 
 ```sh
@@ -115,7 +121,7 @@ The release stamp says whether the GnuTLS-stack tarballs were signature-checked
 ## 2. Test Mac — download the zip in a browser
 
 Download the exact RC asset in Safari (or another browser that applies quarantine) from the
-[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2) once published.
+[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.3) once published.
 Before publication, only testers signed in with push access to the release repository can use
 a GitHub draft. For other testers, the release operator supplies an authorised browser download
 link to the same zip, for example on a temporary HTTPS file host. Compare its SHA-256 with step 1.
@@ -125,7 +131,7 @@ Record the asset URL, browser and version. In Safari, turn off **Open “safe”
 downloading** so you can check the zip before extraction.
 
 ```sh
-zip="$HOME/Downloads/SheepStation-v1.0.0-rc.2-macos-arm64.zip"
+zip="$HOME/Downloads/SheepStation-v1.0.0-rc.3-macos-arm64.zip"
 shasum -a 256 "$zip"
 xattr -p com.apple.quarantine "$zip"
 ```
@@ -395,24 +401,39 @@ the selected binary with `xattr -p com.apple.quarantine` again (expect an attrib
 error), verify the button disappears, then select
 **Use Built-in Engine**. Record Q1 as UNMEASURED if the downloaded override lacks quarantine.
 
-## 8a. Upgrade from v1.0.0-rc.1 to v1.0.0-rc.2 (U1)
+## 8a. Upgrade from v1.0.0-rc.2 to v1.0.0-rc.3 (U1)
 
 Before resetting the test Mac for a fresh run, verify an in-place upgrade from the previous public
-release (`v1.0.0-rc.1`) to the `v1.0.0-rc.2` candidate:
+release (`v1.0.0-rc.2`) to the `v1.0.0-rc.3` candidate:
 
-1. Start from a clean test Mac with `v1.0.0-rc.1` installed, create a Mac OS 9.2.2 Mac, boot it to
+1. Start from a clean test Mac with `v1.0.0-rc.2` installed, create a Mac OS 9.2.2 Mac, boot it to
    the Finder desktop, then shut down the guest cleanly and quit
    SheepStation. Confirm `~/Library/Application Support/SheepStation/VMs/vms.json`, the Mac's
    `nvram-state/` directory, and its `prefs` file are present on disk.
-2. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.2` candidate (via Finder move from the
+2. Before upgrading, prepare two more disposable RC2 Macs with UnClassic off.
+   Save a document and a preference in each. Keep the startup resolution on one Mac,
+   take a snapshot and shut it down. On the other, change resolution in Mac OS before
+   suspending. Record the startup and saved resolutions for each. Quit SheepStation and back up the test library.
+3. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.3` candidate (via Finder move from the
    extracted release zip) and open the new app.
-3. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
+4. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
    upgraded from an older schema, exact original bytes are retained under `.manifest-originals/`),
    start the Mac, and verify it boots to Finder cleanly with its native NVRAM (`nvram-state/`) and
    saved `prefs` intact (including remembered PRAM settings and display/memory choices).
+5. Restore the snapshot and resume the suspended Mac. Check the saved document and
+   preference in each. Verify that Finder draws at the saved resolution and accepts
+   typing in SimpleText. Repeat suspend and resume, then attach a disposable writable
+   Work Disk and save a file to it. Record these outcomes separately from the cold boot.
+6. On a Mac with a Guest Tools 12 receipt from RC2, insert the candidate disc and open
+   Setup Guest Tools. Verify the v12 to v13 prompt. Complete a routine upgrade and
+   check that Hosted OpenGL Preview stays off and Apple's OpenGLLibrary is unchanged.
+   Reopen Setup Guest Tools and check that it does not offer a v13 to v13 update.
+   Clear all selections, choose Guest System Report alone and review the selection.
+   Create the report, choose Done and check the Desktop file. The wizard can show
+   **Unconfirmed** because this utility does not send its result to the wizard.
 
-PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `v1.0.0-rc.2` with
-no data loss or format refusal. If no prior `v1.0.0-rc.1` build is staged, record U1 as UNMEASURED.
+PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `v1.0.0-rc.3` with
+no data loss or format refusal. If no prior `v1.0.0-rc.2` build is staged, record U1 as UNMEASURED.
 
 ## 9. Reporting
 
@@ -457,7 +478,8 @@ To repeat a run on the same Mac, quit the app and remove `/Applications/SheepSta
 - **arm64 only.** An Intel Mac is out of scope.
 - **Minimum macOS** is the `LSMinimumSystemVersion` recorded in step 1. Use a test Mac running
   that version or later.
-- **Graphics and VM:** a new 9.2.2 Mac starts with ATI Rage 128 Pro Ps graphics and Virtual
+- **Graphics and VM:** a new RC3 candidate Mac starts with SheepStation Display, Hosted OpenGL
+  Preview off and Virtual
   Memory set to Follow Mac OS ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)). The C2 installer CD arm runs with guest VM off. An
   installed guest used for S1 may start VM, so report its separate witnesses.
 - **Networking:** the default `slirp` needs nothing on the host; VDE networking still needs a
