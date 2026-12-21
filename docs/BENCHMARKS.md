@@ -114,6 +114,30 @@ The dated studies below retain their original binaries, test conditions and scor
 The [PR verification notes](https://github.com/khawkins98/SheepStation/pull/140)
 record host load, shutdown and exclusions for this sweep.
 
+### MacBench Disk and DMA
+
+The December 20 SheepStation mean of 24,387.5 is 2.87× QEMU’s earlier 8,493.
+MacBench scores the whole disk workload. It does not measure DMA bandwidth in isolation.
+In Speedometer’s disk test the same emulators scored much closer together (4.916 and 4.81).
+
+Direct memory access (DMA) lets the guest describe a transfer and let the controller
+move the bytes. A single write can draw on several separate regions of guest memory.
+[SheepStation’s ATA controller](../SheepShaver/src/machine/dev_ata.cpp) collects those
+regions in a buffer and passes the entire command to the disk image writer at once.
+In **each** December 20 MacBench session, the ATA log recorded 226,026 sectors written
+by DMA across 3,194 write commands (70.8 sectors per command), with zero DMA aborts.
+These counts cover startup through shutdown, including the other subtests.
+
+The QEMU 11.0.2 runs used `-M mac99` with a raw disk image on the
+[default MacIO IDE controller](https://github.com/qemu/qemu/blob/v11.0.2/hw/ppc/mac_newworld.c#L372-L378).
+Its [DMA path](https://github.com/qemu/qemu/blob/v11.0.2/hw/ide/macio.c#L146-L197)
+submits a separate block request for each DMA buffer. Combining buffers can save
+request setup and completion work, at the cost of copying data into a staging buffer.
+We did not trace QEMU’s negotiated transfer mode or request counts. Neither the
+number of guest commands nor the number of block requests tells us how many writes
+reached physical storage. The separate installer comparison below measures the
+effect of switching SheepStation from programmed I/O to DMA.
+
 ## Work, reuse and capacity
 
 The acceptance method is owned by
@@ -831,7 +855,7 @@ against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4`):
 | **Photoshop 7.0.1 35.3 MB LZW TIFF open** (`4096×4096`, `a8a2f4ea`) | **`1.78–1.86 s`** (mean `1.82 s`, **`-10.94%`** vs. `b01f7f4c` `2.04 s`) | `4.73 s` (range `3.34–4.73 s`) | **`2.60× faster`** (vs. `4.73 s`) | Identical `6.25%` canvas |
 | **Photoshop 7.0.1 cold app launch** (`a8a2f4ea`) | **`10.86–10.92 s`** (mean `10.89 s`, **`-11.59%`** vs. `b01f7f4c` `12.32 s`; boot `12.22–12.26 s`, mean `12.24 s`) | `15.28–21.69 s` (boot `30.38 s`) | **`~1.4–2.0× faster`** (`2.48×` boot) | Same Color Settings modal |
 | **MacBench 5.0 CD-ROM** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`63,882`** (`61,902–65,862`; Wave 3 `a8a2f4ea`: `68,753`) | `19,717` (`19,261–20,172`) | **`3.24× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
-| **MacBench 5.0 Disk** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`24,378`** (`24,339–24,417`) | `8,493` (`8,155–8,830`) | **`2.87× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
+| **MacBench 5.0 Disk** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`24,378`** (`24,339–24,417`) | `8,493` (`8,155–8,830`) | **`2.87× the score`** | [KeyLargo MWDMA vs. QEMU MacIO IDE](#macbench-disk-and-dma) |
 | **MacBench 5.0 Graphics** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`32,015`** (`31,902–32,127`, **`+12.3%`** vs. Wave 3 `28,499`) | `15,529` (`15,312–15,746`) | **`2.06× faster`** | Same 800×600×32 QuickDraw suite |
 | **MacBench 5.0 Processor** (`800×600×32`, integer/memory mix, `#15 Phase 4`) | **`9,494`** (`9,480–9,508`, **`+3.6%`** vs. Wave 2 `9,162`) | `5,153` (`5,133–5,172`) | **`1.84× faster`** | Same `MacBench5.toast` main suite |
 | **MacBench 5.0 full 4-test suite** (wall / host CPU, `#15 Phase 4`) | **`96.74 s`** / **`58.63 s`** (`58.20–59.05 s`) | `205.26 s` / `179.31 s` | **`2.12× faster` (`3.06×` less CPU)** | All 4 main tests completed (`DSErrCode [$AF0]=0000`) |

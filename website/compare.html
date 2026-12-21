@@ -222,7 +222,7 @@
 <span class="bench-val">18.7 s</span>
 </div>
 </div>
-<p class="bench-note">We timed Command-D until the copy dialog closed. Copying many small files adds directory work to the raw transfer time. SheepStation moves data in batches with KeyLargo DMA. QEMU also uses DMA, so the transfer method alone cannot explain the lead.</p>
+<p class="bench-note">We timed Command-D until the copy dialog closed. SheepStation batches disk transfers, but this test also times Finder’s work on 1,855 items. See <a href="#macbench-disk">how the disk controllers differ</a>.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -543,14 +543,14 @@
 </div>
 <p class="bench-note">SheepStation transfers CD data in blocks using ATAPI DMA. Its scores ranged from 63,840 to 69,727. Reading a disc image avoids the physical drive’s seek and spin delays. Ptolemy 1.0 scored 31,218 and 32,308.</p>
 </div>
-<div class="bench-group">
+<div class="bench-group" id="macbench-disk">
 <div class="bench-group-head">
 <h3 class="bench-group-title">MacBench 5.0: Disk<span class="bench-group-meta">Power Macintosh G3/300 = 1,000 (800×600×32, Macintosh HD)</span></h3>
-<span class="bench-callout">2.87× QEMU</span>
+<span class="bench-callout">2.87× QEMU’s disk score</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5, Multiword DMA)</span>
+<span class="bench-label bench-label-ours">SheepStation (KeyLargo Multiword DMA)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100.0%"></span></div>
 <span class="bench-val bench-val-ours">24,388</span>
 </div>
@@ -560,7 +560,7 @@
 <span class="bench-val">12,118</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class, CMD646 DMA)</span>
+<span class="bench-label">QEMU 11.0.2 (MacIO IDE)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:34.8%"></span></div>
 <span class="bench-val">8,493</span>
 </div>
@@ -590,7 +590,8 @@
 <span class="bench-val">1,000</span>
 </div>
 </div>
-<p class="bench-note">SheepStation’s DMA path cuts the number of times the guest has to talk to the disk controller. QEMU also uses DMA. The G4 results show how much storage matters even with the same CPU, with an SSD scoring more than twice as high as a hard drive.</p>
+<p class="bench-note"><strong>Why can two DMA controllers score differently?</strong> Direct memory access (DMA) lets the guest CPU hand off a transfer. The emulator still has to move the data. SheepStation gathers the pieces of each write into one batch before sending it to the disk image. Each full MacBench run averaged 71 sectors per write command.</p>
+<p class="bench-note">QEMU’s MacIO DMA code sends each memory segment to its storage layer separately. When a command spans several segments, SheepStation can save work by combining them. We didn’t trace QEMU’s transfers, so we can’t say how much of the 2.87× lead came from batching. In Speedometer’s disk test the scores were much closer (4.916 vs. 4.81). <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#macbench-disk-and-dma">Disk measurements and sources ↗</a></p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
