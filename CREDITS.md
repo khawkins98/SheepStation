@@ -157,8 +157,8 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
 ### From other projects
 
 - **[QEMU](https://www.qemu.org/)**: several models of the Mac's hardware closely follow QEMU's.
-  The files are MIT-licensed except for the Ethernet card.
-  - Interrupt controller: Jocelyn Mayer.
+  The code files are MIT-licensed except for the Ethernet card.
+  - Interrupt controller: Jocelyn Mayer and Alexander Graf.
     Source: [`openpic.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/intc/openpic.c).
     Ours: [`dev_openpic.cpp`](SheepShaver/src/machine/dev_openpic.cpp).
   - Cuda controller for the keyboard, mouse and power: Fabrice Bellard and Jocelyn Mayer, with
@@ -166,8 +166,11 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     Source: [`cuda.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/cuda.c).
     Ours: [`dev_cuda.cpp`](SheepShaver/src/machine/dev_cuda.cpp).
   - Power manager: Benjamin Herrenschmidt, Mark Cave-Ayland, Fabrice Bellard and Jocelyn Mayer.
-    Source: [`pmu.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/pmu.c).
-    Ours: [`dev_pmu.cpp`](SheepShaver/src/machine/dev_pmu.cpp).
+    The command names come from Paul Mackerras's header.
+    Source: [`pmu.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/pmu.c),
+    [`pmu.h`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/include/hw/misc/macio/pmu.h).
+    Ours: [`dev_pmu.cpp`](SheepShaver/src/machine/dev_pmu.cpp),
+    [`dev_pmu.h`](SheepShaver/src/include/dev_pmu.h).
   - Hardware control lines (GPIO): Benjamin Herrenschmidt and Mark Cave-Ayland.
     Source: [`gpio.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/gpio.c).
     Ours: [`dev_keylargo_gpio.cpp`](SheepShaver/src/machine/dev_keylargo_gpio.cpp).
@@ -246,10 +249,11 @@ We wrote our own versions of what we used.
   [returns on ARM64](https://github.com/dolphin-emu/dolphin/commit/384efb0cb204676dd53e6216aa8dcc537cc039e8).
 - **AdmiralCurtiss** and **Leoetlino**, also at Dolphin: reusing code space and tracking block
   links, which shaped how we judge changes to our translator. JMC47 and MayImilae described the
-  first in Dolphin's progress report.
+  first in Dolphin's progress report. **SuperSamus** showed when a followed branch can be trusted.
   Source: [code space](https://github.com/dolphin-emu/dolphin/commit/306a5e69900a04d1cd55198022c07f24bf74d8b0),
   [block links](https://github.com/dolphin-emu/dolphin/commit/c812ab6a633b985f0c765428acf1062b4929a9c0),
-  [report](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/).
+  [report](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/),
+  [branches](https://github.com/dolphin-emu/dolphin/pull/14388).
 - **dadanobel**, [Ptolemy](https://github.com/dadanobel/ptolemy) and its Epicycle CPU core:
   [trying Epicycle](docs/planning/EPICYCLE-DECISION.md) showed us where our own translator spent
   its time. Ptolemy also suggested quieter USB polling, a check for cut-off disc images, ideas for

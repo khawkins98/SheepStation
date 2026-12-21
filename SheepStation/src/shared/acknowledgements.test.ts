@@ -88,6 +88,13 @@ describe("acknowledgements viewer", () => {
     expect(text).toMatch(/^Credits\s+One\n\n- Ann, proj\n  - A timer fix\.\n- Bo: Source: kept\.$/);
   });
 
+  it("replaces the paragraph about links with the page address", () => {
+    const text = creditsAsText(
+      "Please\n[open an issue](https://e.org/i).\n\nIn the [online version](https://e.org/c), each name\nlinks. \"Ours\" links here.\n\n## Next\n",
+    );
+    expect(text).toBe("Please\nopen an issue at https://e.org/i.\n\nWith links: https://e.org/c\n\nNext");
+  });
+
   it("opens the bundled index when an older bundle has no credits", () => {
     const html = renderAcknowledgementsBody({ ...PACKAGED_FIXTURE, credits: null });
     expect(html).not.toContain("(CREDITS.md)");

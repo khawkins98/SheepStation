@@ -55,6 +55,16 @@ class UpstreamCreditsCase(unittest.TestCase):
         self.assertEqual(credits.problems({"SheepShaver/src/Unix/sysdeps.h": text}, known, credited), [])
         self.assertEqual(len(credits.problems({"shared/other.cpp": text}, known, credited)), 1)
 
+    def test_other_hosts_and_wrapped_phrases_are_ports(self):
+        gitlab = "// Ported from https://gitlab.example.org/group/lib/-/commit/abc"
+        self.assertEqual(credits.ports_in(gitlab, set()), [(1, "gitlab.example.org/group/lib")])
+        self.assertEqual(credits.known_projects([gitlab]), {"gitlab.example.org/group/lib"})
+        wrapped = " * This was ported\n * from https://github.com/foo/bar"
+        self.assertEqual([slug for _, slug in credits.ports_in(wrapped, set())], ["foo/bar"])
+
+    def test_denied_copying_is_not_a_port(self):
+        self.assertEqual(credits.ports_in("// No code was copied from https://github.com/foo/bar", set()), [])
+
     def test_missing_section_is_an_error(self):
         with self.assertRaises(ValueError):
             credits.credited_projects("no headings")

@@ -8,6 +8,7 @@
  *
  *  PROVENANCE: the handshake and byte-transfer state machine is adapted from
  *  QEMU hw/misc/macio/pmu.c (MIT; notice in the top-level COPYRIGHT file).
+ *  Command names follow QEMU's pmu.h (Paul Mackerras, Benjamin Herrenschmidt).
  *  Command lengths come from Apple's via-pmu driver in the v02.28 ROM. Linux
  *  drivers/macintosh/via-pmu.c was a reference for command meanings and
  *  smart-battery layouts; no Linux code or table is used.

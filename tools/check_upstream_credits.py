@@ -11,7 +11,7 @@ is written as a GitHub URL, or is linked from CREDITS.md, the lineage ledger or 
 as `shared/extfs.cpp` match none of those and are ignored.
 
 LIMITS: this reads comments, so it cannot find a port nobody labelled, a project named without its
-owner, or a second author in a project that is already listed. A PASS is not a licence review.
+owner, a new project written as bare `owner/repo` instead of a URL, or a second author in a project that is already listed. A PASS is not a licence review.
 """
 from __future__ import annotations
 
@@ -60,9 +60,13 @@ NOT_COPIED = {
 
 PORT = re.compile(
     r"\btier 3\b(?! technique)|\bport(?:ed)? (?:from|of)\b"
-    r"|\b(?:backported|adapted|derived|copied) from\b",
+    r"|\b(?:backported|adapted|derived|copied|taken) from\b",
     re.IGNORECASE,
 )
+# "No code was copied from X" and "not derived from X" are the opposite of a port.
+DENIED = re.compile(r"\b(?:no|not|never|zero|nothing)\b[^.;]{0,40}$", re.IGNORECASE)
+# Any other host counts only as a full URL: https://gitlab.example.org/group/repo.
+OTHER_HOST = re.compile(r"https?://(?!github\.com/)([\w.-]*(?:gitlab|codeberg|sr\.ht|bitbucket)[\w.-]*/[\w.~-]+/[\w.-]+)")
 SLUG = re.compile(r"(?<![\w./-])(https?://github\.com/)?([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][\w.-]*)")
 GITHUB_LINK = re.compile(r"github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][\w.-]*)")
 COMMENT_LEAD = re.compile(r"^[\s*/#;]+")
@@ -74,7 +78,7 @@ def normalise(slug: str) -> str:
 
 
 def known_projects(texts: list[str]) -> set[str]:
-    return {normalise(m) for text in texts for m in GITHUB_LINK.findall(text)}
+    return {normalise(m) for text in texts for link in (GITHUB_LINK, OTHER_HOST) for m in link.findall(text)}
 
 
 def credited_projects(credits_text: str) -> set[str]:
@@ -90,8 +94,11 @@ def ports_in(text: str, known: set[str]) -> list[tuple[int, str]]:
     lines = text.splitlines()
     found: dict[str, int] = {}
     for number, line in enumerate(lines):
-        match = PORT.search(line)
-        if not match:
+        # Join the next line so that "ported" / "from" split by a line break still matches here.
+        following = COMMENT_LEAD.sub("", lines[number + 1]) if number + 1 < len(lines) else ""
+        joined = f"{line.rstrip()} {following}"
+        if not any(m.start() < len(line) and not DENIED.search(joined[:m.start()])
+                   for m in PORT.finditer(joined)):
             continue
         # Look back one line because "owner/repo hash, Tier 3" often wraps before the phrase.
         nearby = lines[max(0, number - 1):number + WINDOW_LINES]
@@ -102,6 +109,8 @@ def ports_in(text: str, known: set[str]) -> list[tuple[int, str]]:
             upstream = bool(hit.group(1)) or slug in known or re.fullmatch(r"macemu(?:-[\w-]+)?", repo)
             if upstream and owner != OWN_OWNER:
                 found.setdefault(slug, number + 1)
+        for link in OTHER_HOST.findall(window):
+            found.setdefault(normalise(link), number + 1)
     return sorted((line, slug) for slug, line in found.items())
 
 

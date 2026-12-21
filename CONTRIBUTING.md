@@ -710,14 +710,17 @@ app. Update it in the same PR as the change:
 | Review history, commits and decisions | [`UPSTREAM-LINEAGE-SYNC.md`](docs/UPSTREAM-LINEAGE-SYNC.md) |
 
 In `CREDITS.md`, link the name to the project, then add a separate `Source:` line that links the
-exact file or commit by its full commit id. File links can rot; the project link should survive.
+exact file or commit by its full commit id. File links can rot; the project link should survive. For an idea, add
+`Source:` only when there is an exact file or commit to point to.
 Check who first wrote the code: if the project took it from somewhere else, credit the original
 author too. Copy any notice that its licence requires into `COPYRIGHT`.
 
 The README and the website's credits page are short summaries that link to `CREDITS.md`. Do not
 start another list of thanks.
 [`check_upstream_credits.py`](tools/check_upstream_credits.py) fails when a source comment records
-a port from a project that "Code we adapted" does not list. It cannot find a port without such a comment.
+a port from a project that "Code we adapted" does not list. Write "Adapted from" and the project's
+full URL in that comment: the check cannot see an unlabelled port, or a new project written as bare
+`owner/repo`. It also cannot tell whether every author is named, so reviewers still check that.
 
 ## Documentation discipline
 

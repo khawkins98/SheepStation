@@ -114,10 +114,13 @@ export function renderAcknowledgementsSearchStatus(
 
 /**
  * Show CREDITS.md as plain text: drop Markdown marks and link targets, keep the words.
- * Section links and "Source:"/"Ours:" lines go too, because they are only links.
+ * Section links, "Source:"/"Ours:" lines and the paragraph about them go too, because they are
+ * only links. The page address stays, so readers can open the linked version.
  */
 export function creditsAsText(markdown: string): string {
   return markdown
+    .replace(/^In the \[online version\]\(([^)]*)\)[\s\S]*?\n\n/m, "With links: $1\n\n")
+    .replace(/\[open an issue\]\(([^)]*)\)/, "open an issue at $1")
     .replace(/^(?:\[[^\]]+\]\(#[^)]*\)(?: ·)?\s*)+$/gm, "")
     .replace(/^ +(?:Source|Ours): \[[\s\S]*?\)\.\n/gm, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
