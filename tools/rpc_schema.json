@@ -568,7 +568,7 @@
       "short_name": "METHOD_GET_MEDIA_CAPTURE",
       "capability_tier": "host_observed_readonly",
       "in_scope_read": true,
-      "comment": "() -> JSON {\"mic_enabled\":bool,\"mic_active\":bool,\"mic_device\":str,\"camera_enabled\":bool,\"camera_device\":str,\"restart_required\":bool}",
+      "comment": "() -> JSON {\"mic_enabled\":bool,\"mic_active\":bool,\"mic_device\":str,\"camera_enabled\":bool,\"camera_active\":bool,\"camera_device\":str,\"restart_required\":bool}",
       "refusal_meaning": "Missing required fields or malformed/empty payload fails closed.",
       "timeout_meaning": "Socket timeout means media capture state is unmeasured."
     },

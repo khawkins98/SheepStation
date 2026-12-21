@@ -250,7 +250,7 @@ pub const METHOD_GET_SEAMLESS: i32 = 68;
 /// [host_control] (int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON
 #[allow(dead_code)]
 pub const METHOD_SET_MEDIA_CAPTURE: i32 = 69;
-/// [host_observed_readonly] () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_device":str,"restart_required":bool}
+/// [host_observed_readonly] () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_active":bool,"camera_device":str,"restart_required":bool}
 #[allow(dead_code)]
 pub const METHOD_GET_MEDIA_CAPTURE: i32 = 70;
 /// [host_observed_readonly] () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
@@ -410,6 +410,7 @@ pub struct UiSnapshotReply {
     pub raw: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleFrameStatus {
     Pending,
     Ready,
@@ -864,10 +865,7 @@ impl RpcClient {
 
     #[allow(dead_code)]
     pub fn get_vm_sleep(&mut self) -> Result<bool, String> {
-        let raw = self.invoke_get_string(METHOD_GET_VM_SLEEP)?;
-        let v: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid get_vm_sleep JSON: {}", e))?;
-        Ok(v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false))
+        self.read_vm_sleep().map_err(String::from)
     }
 
     pub fn save_snapshot(
@@ -1163,8 +1161,7 @@ impl RpcClient {
         Ok(String::from_utf8_lossy(&buf).to_string())
     }
 
-    fn read_string_reply_typed(&mut self, method: i32) -> Result<String, RpcReadError> {
-        let marker = self.read_i32_typed()?;
+    fn finish_string_reply_typed(&mut self, method: i32, marker: i32) -> Result<String, RpcReadError> {
         if marker == RPC_MESSAGE_FAILURE {
             return Err(RpcReadError::Refused(format!(
                 "RPC method {method} returned RPC_MESSAGE_FAILURE"
@@ -1200,6 +1197,43 @@ impl RpcClient {
             )));
         }
         Ok(payload)
+    }
+
+    fn read_string_reply_typed(&mut self, method: i32) -> Result<String, RpcReadError> {
+        let marker = self.read_i32_typed()?;
+        self.finish_string_reply_typed(method, marker)
+    }
+
+    fn read_ack_typed(&mut self, method: i32) -> Result<(), RpcReadError> {
+        let first = self.read_i32_typed()?;
+        if first == RPC_MESSAGE_FAILURE {
+            return Err(RpcReadError::Refused(format!(
+                "RPC method {method} refused with RPC_MESSAGE_FAILURE"
+            )));
+        }
+        let ack = if first == RPC_MESSAGE_REPLY {
+            let end = self.read_i32_typed()?;
+            if end != RPC_MESSAGE_END {
+                return Err(RpcReadError::Protocol(format!(
+                    "RPC method {method} expected empty reply END, got {end}"
+                )));
+            }
+            let next = self.read_i32_typed()?;
+            if next == RPC_MESSAGE_FAILURE {
+                return Err(RpcReadError::Refused(format!(
+                    "RPC method {method} refused with RPC_MESSAGE_FAILURE"
+                )));
+            }
+            next
+        } else {
+            first
+        };
+        if ack != RPC_MESSAGE_ACK {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC method {method} expected ACK, got {ack}"
+            )));
+        }
+        Ok(())
     }
 
     fn invoke_no_args_string_typed(&mut self, method: i32) -> Result<String, RpcReadError> {
@@ -1518,14 +1552,29 @@ impl RpcClient {
     #[allow(dead_code)]
     pub fn read_extfs_list_roots(&mut self) -> Result<ExtfsRootsStatus, RpcReadError> {
         let raw = self.invoke_no_args_string_typed(METHOD_EXTFS_LIST_ROOTS)?;
-        serde_json::from_str::<ExtfsRootsStatus>(&raw).map_err(|e| {
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
             RpcReadError::InvalidPayload(format!("EXTFS_LIST_ROOTS invalid JSON: {e}"))
+        })?;
+        let obj = value.as_object().ok_or_else(|| {
+            RpcReadError::InvalidPayload("EXTFS_LIST_ROOTS reply must be a JSON object".to_string())
+        })?;
+        if !obj.get("mounted").is_some_and(|v| v.is_boolean())
+            || !obj.get("virtual_root").is_some_and(|v| v.is_boolean())
+            || !obj.get("roots").is_some_and(|v| v.is_array())
+        {
+            return Err(RpcReadError::InvalidPayload(format!(
+                "EXTFS_LIST_ROOTS missing 'mounted', 'virtual_root', or 'roots' array: {raw}"
+            )));
+        }
+        serde_json::from_value::<ExtfsRootsStatus>(value).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("EXTFS_LIST_ROOTS invalid schema: {e}"))
         })
     }
 
     /// Negotiate one SHM console frame status (`RPC_METHOD_CONSOLE_FRAME`, id=46).
     ///
-    /// Tier: `host_observed_readonly`. Maps socket timeout to `RpcReadError::Timeout`.
+    /// Tier: `host_observed_readonly`. Maps socket timeout to `RpcReadError::Timeout`
+    /// and 4-byte `RPC_MESSAGE_FAILURE` to `RpcReadError::Refused`.
     #[allow(dead_code)]
     pub fn read_console_frame_status(
         &mut self,
@@ -1547,9 +1596,7 @@ impl RpcClient {
         request.extend(RPC_MESSAGE_END.to_be_bytes());
 
         let deadline = std::time::Instant::now() + Duration::from_millis(CONSOLE_RPC_BUDGET_MS);
-        let words = self
-            .exchange_console_status(&request, deadline)
-            .map_err(|e| Self::classify_io_err("CONSOLE_FRAME", e))?;
+        let words = self.exchange_console_status_checked(&request, deadline)?;
         match words {
             [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 0, RPC_MESSAGE_END, RPC_MESSAGE_ACK] => {
                 Ok(ConsoleFrameStatus::Pending)
@@ -1568,64 +1615,98 @@ impl RpcClient {
 
     #[allow(dead_code)]
     pub fn console_frame(&mut self, session: u32, path: &str) -> Result<ConsoleFrameStatus, String> {
-        let mut request = Vec::with_capacity(28 + path.len());
-        for word in [RPC_MESSAGE_START, METHOD_CONSOLE_FRAME, RPC_TYPE_UINT32,
-            session as i32, RPC_TYPE_STRING, path.len() as i32] {
-            request.extend(word.to_be_bytes());
-        }
-        request.extend(path.as_bytes());
-        request.extend(RPC_MESSAGE_END.to_be_bytes());
-
-        let deadline = std::time::Instant::now() + Duration::from_millis(CONSOLE_RPC_BUDGET_MS);
-        let result = self.exchange_console_status(&request, deadline).map_err(|error| error.to_string());
-        match result? {
-            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 0, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
-                Ok(ConsoleFrameStatus::Pending),
-            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
-                Ok(ConsoleFrameStatus::Ready),
-            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, -1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
-                Ok(ConsoleFrameStatus::Unavailable),
-            _ => Err("Invalid frame status reply".into()),
-        }
+        self.read_console_frame_status(session, path)
+            .map_err(String::from)
     }
 
     #[allow(dead_code)]
-    fn exchange_console_status(
-        &mut self, request: &[u8], deadline: std::time::Instant,
-    ) -> std::io::Result<[i32; 5]> {
+    fn exchange_console_status_checked(
+        &mut self,
+        request: &[u8],
+        deadline: std::time::Instant,
+    ) -> Result<[i32; 5], RpcReadError> {
         use std::{io, time::Instant};
 
-        let previous_write = self.stream.write_timeout()?;
-        let previous_read = self.stream.read_timeout()?;
-        let remaining = || deadline.checked_duration_since(Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .map(Some).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut));
-        let result = (|| {
+        let previous_write = self
+            .stream
+            .write_timeout()
+            .map_err(|e| Self::classify_io_err("CONSOLE_FRAME write_timeout", e))?;
+        let previous_read = self
+            .stream
+            .read_timeout()
+            .map_err(|e| Self::classify_io_err("CONSOLE_FRAME read_timeout", e))?;
+        let remaining = || -> Result<Option<Duration>, RpcReadError> {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|duration| !duration.is_zero())
+                .map(|d| Ok(Some(d)))
+                .unwrap_or_else(|| Err(RpcReadError::Timeout("CONSOLE_FRAME budget exceeded".to_string())))
+        };
+        let read_exact_deadline =
+            |stream: &mut UnixStream, mut buf: &mut [u8]| -> Result<(), RpcReadError> {
+                while !buf.is_empty() {
+                    let rem = remaining()?;
+                    stream
+                        .set_read_timeout(rem)
+                        .map_err(|e| Self::classify_io_err("CONSOLE_FRAME set_read_timeout", e))?;
+                    match stream.read(buf) {
+                        Ok(0) => {
+                            return Err(RpcReadError::Transport(
+                                io::Error::from(io::ErrorKind::UnexpectedEof).to_string(),
+                            ));
+                        }
+                        Ok(count) => buf = &mut buf[count..],
+                        Err(e) => return Err(Self::classify_io_err("CONSOLE_FRAME read", e)),
+                    }
+                }
+                Ok(())
+            };
+        let result = (|| -> Result<[i32; 5], RpcReadError> {
             let mut pending = request;
             while !pending.is_empty() {
-                self.stream.set_write_timeout(remaining()?)?;
-                let count = self.stream.write(pending)?;
-                if count == 0 {
-                    return Err(io::ErrorKind::WriteZero.into());
+                let rem = remaining()?;
+                self.stream
+                    .set_write_timeout(rem)
+                    .map_err(|e| Self::classify_io_err("CONSOLE_FRAME set_write_timeout", e))?;
+                match self.stream.write(pending) {
+                    Ok(0) => {
+                        return Err(RpcReadError::Transport(
+                            io::Error::from(io::ErrorKind::WriteZero).to_string(),
+                        ));
+                    }
+                    Ok(count) => pending = &pending[count..],
+                    Err(e) => return Err(Self::classify_io_err("CONSOLE_FRAME write", e)),
                 }
-                pending = &pending[count..];
             }
-            let mut reply = [0; 20];
-            let mut pending = &mut reply[..];
-            while !pending.is_empty() {
-                self.stream.set_read_timeout(remaining()?)?;
-                let count = self.stream.read(pending)?;
-                if count == 0 {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                pending = &mut pending[count..];
+            let mut first_buf = [0u8; 4];
+            read_exact_deadline(&mut self.stream, &mut first_buf)?;
+            let first_word = i32::from_be_bytes(first_buf);
+            if first_word == RPC_MESSAGE_FAILURE {
+                return Err(RpcReadError::Refused(
+                    "CONSOLE_FRAME refused with RPC_MESSAGE_FAILURE".to_string(),
+                ));
             }
-            Ok(std::array::from_fn(|i|
-                i32::from_be_bytes(reply[4 * i..4 * i + 4].try_into().unwrap())))
+            if first_word != RPC_MESSAGE_REPLY {
+                return Err(RpcReadError::Protocol(format!(
+                    "CONSOLE_FRAME expected REPLY, got {first_word}"
+                )));
+            }
+            let mut tail_buf = [0u8; 16];
+            read_exact_deadline(&mut self.stream, &mut tail_buf)?;
+            Ok([
+                first_word,
+                i32::from_be_bytes(tail_buf[0..4].try_into().unwrap()),
+                i32::from_be_bytes(tail_buf[4..8].try_into().unwrap()),
+                i32::from_be_bytes(tail_buf[8..12].try_into().unwrap()),
+                i32::from_be_bytes(tail_buf[12..16].try_into().unwrap()),
+            ])
         })();
         let write_restored = self.stream.set_write_timeout(previous_write);
         let read_restored = self.stream.set_read_timeout(previous_read);
-        result.and_then(|reply| write_restored.and(read_restored).map(|_| reply))
+        let reply = result?;
+        write_restored.map_err(|e| Self::classify_io_err("CONSOLE_FRAME restore write_timeout", e))?;
+        read_restored.map_err(|e| Self::classify_io_err("CONSOLE_FRAME restore read_timeout", e))?;
+        Ok(reply)
     }
 
     /// Send a method with one string argument and receive a string reply.
@@ -1720,31 +1801,33 @@ impl RpcClient {
         self.finish_string_reply(reply_marker)
     }
 
-    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames.
+    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames
+    /// (`RPC_METHOD_SUBSCRIBE_EVENTS`, id=48). Tier: `host_observed_readonly`.
     #[allow(dead_code)]
-    pub fn subscribe_events(&mut self) -> Result<(), String> {
-        self.write_i32(RPC_MESSAGE_START)?;
-        self.write_i32(METHOD_SUBSCRIBE_EVENTS)?;
-        self.write_i32(RPC_MESSAGE_END)?;
-
-        self.read_ack()
+    pub fn subscribe_events_checked(&mut self) -> Result<(), RpcReadError> {
+        self.write_i32_typed(RPC_MESSAGE_START)?;
+        self.write_i32_typed(METHOD_SUBSCRIBE_EVENTS)?;
+        self.write_i32_typed(RPC_MESSAGE_END)?;
+        self.read_ack_typed(METHOD_SUBSCRIBE_EVENTS)
     }
 
-    /// Read one reverse-pushed ConsoleEvent frame from a subscribed connection.
+    /// Read one reverse-pushed ConsoleEvent frame (`RpcReadError`-typed).
     #[allow(dead_code)]
-    pub fn read_event(&mut self) -> Result<ConsoleEvent, String> {
-        let raw = self.read_string_reply()?;
-        if raw.is_empty() {
-            return Err("Unexpected empty event frame".to_string());
+    pub fn read_event_checked(&mut self) -> Result<ConsoleEvent, RpcReadError> {
+        let raw = self.read_string_reply_typed(METHOD_SUBSCRIBE_EVENTS)?;
+        if raw.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "Unexpected empty event frame".to_string(),
+            ));
         }
         serde_json::from_str::<ConsoleEvent>(&raw)
-            .map_err(|e| format!("Invalid console event JSON: {}", e))
+            .map_err(|e| RpcReadError::InvalidPayload(format!("Invalid console event JSON: {e}")))
     }
 
-    /// Wait up to the configured socket read timeout for one ConsoleEvent frame.
-    /// Returns Ok(None) cleanly on read timeout without consuming partial frame bytes.
+    /// Wait up to the configured socket read timeout for one ConsoleEvent frame (`RpcReadError`-typed).
+    /// Returns `Ok(None)` cleanly on read timeout without consuming partial frame bytes.
     #[allow(dead_code)]
-    pub fn read_event_or_timeout(&mut self) -> Result<Option<ConsoleEvent>, String> {
+    pub fn read_event_or_timeout_checked(&mut self) -> Result<Option<ConsoleEvent>, RpcReadError> {
         let mut buf = [0u8; 4];
         match self.stream.read_exact(&mut buf) {
             Ok(()) => {}
@@ -1756,20 +1839,41 @@ impl RpcClient {
             {
                 return Ok(None);
             }
-            Err(e) => return Err(format!("RPC read: {}", e)),
+            Err(e) => return Err(Self::classify_io_err("RPC read", e)),
         }
         let reply_marker = i32::from_be_bytes(buf);
         let previous_timeout = self.stream.read_timeout().ok().flatten();
         let _ = self.stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let raw = self.finish_string_reply(reply_marker);
+        let raw_res = self.finish_string_reply_typed(METHOD_SUBSCRIBE_EVENTS, reply_marker);
         let _ = self.stream.set_read_timeout(previous_timeout);
-        let raw = raw?;
-        if raw.is_empty() {
-            return Err("Unexpected empty event frame".to_string());
+        let raw = raw_res?;
+        if raw.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "Unexpected empty event frame".to_string(),
+            ));
         }
         serde_json::from_str::<ConsoleEvent>(&raw)
             .map(Some)
-            .map_err(|e| format!("Invalid console event JSON: {}", e))
+            .map_err(|e| RpcReadError::InvalidPayload(format!("Invalid console event JSON: {e}")))
+    }
+
+    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames.
+    #[allow(dead_code)]
+    pub fn subscribe_events(&mut self) -> Result<(), String> {
+        self.subscribe_events_checked().map_err(String::from)
+    }
+
+    /// Read one reverse-pushed ConsoleEvent frame from a subscribed connection.
+    #[allow(dead_code)]
+    pub fn read_event(&mut self) -> Result<ConsoleEvent, String> {
+        self.read_event_checked().map_err(String::from)
+    }
+
+    /// Wait up to the configured socket read timeout for one ConsoleEvent frame.
+    /// Returns Ok(None) cleanly on read timeout without consuming partial frame bytes.
+    #[allow(dead_code)]
+    pub fn read_event_or_timeout(&mut self) -> Result<Option<ConsoleEvent>, String> {
+        self.read_event_or_timeout_checked().map_err(String::from)
     }
 
     /// Send READ_MEMORY(addr, len) and receive bytes back as hex string
@@ -3209,5 +3313,134 @@ mod tests {
             Some(RpcCapabilityTier::DevOnly)
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn red_team_regressions_subscribe_events_console_failure_and_extfs_roots() {
+        // 1. 4-byte RPC_MESSAGE_FAILURE followed by immediate EOF on read_console_frame_status -> Refused
+        {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 38];
+                server_stream.read_exact(&mut req).unwrap();
+                server_stream
+                    .write_all(&RPC_MESSAGE_FAILURE.to_be_bytes())
+                    .unwrap();
+                drop(server_stream);
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            let err = client
+                .read_console_frame_status(7, "/tmp/frame")
+                .unwrap_err();
+            assert!(
+                matches!(err, RpcReadError::Refused(_)),
+                "expected RpcReadError::Refused, got {err:?}"
+            );
+            server.join().unwrap();
+        }
+
+        // 2. subscribe_events_checked maps RPC_MESSAGE_FAILURE -> Refused and timeout -> Timeout;
+        //    read_event_checked & read_event_or_timeout_checked preserve typed errors
+        {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 12];
+                server_stream.read_exact(&mut req).unwrap();
+                server_stream
+                    .write_all(&RPC_MESSAGE_FAILURE.to_be_bytes())
+                    .unwrap();
+
+                server_stream.read_exact(&mut req).unwrap();
+                server_stream
+                    .write_all(&RPC_MESSAGE_ACK.to_be_bytes())
+                    .unwrap();
+
+                let json = br#"{"event":"close_requested","seq":11}"#;
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, json.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(json).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                let _ = done_rx.recv();
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert!(matches!(
+                client.subscribe_events_checked().unwrap_err(),
+                RpcReadError::Refused(_)
+            ));
+            client.subscribe_events_checked().unwrap();
+            assert_eq!(
+                client.read_event_checked().unwrap(),
+                ConsoleEvent::CloseRequested { seq: 11 }
+            );
+            client.set_read_timeout(Some(Duration::from_millis(20)));
+            assert_eq!(client.read_event_or_timeout_checked().unwrap(), None);
+            assert!(matches!(
+                client.read_event_checked().unwrap_err(),
+                RpcReadError::Timeout(_)
+            ));
+            let _ = done_tx.send(());
+            server.join().unwrap();
+        }
+
+        // 3. read_extfs_list_roots fails closed when 'roots' is omitted or null
+        for bad_json in [
+            r#"{"mounted":true,"virtual_root":true}"#,
+            r#"{"mounted":true,"virtual_root":true,"roots":null}"#,
+        ] {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let payload = bad_json.as_bytes().to_vec();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 12];
+                server_stream.read_exact(&mut req).unwrap();
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, payload.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(&payload).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert!(
+                matches!(
+                    client.read_extfs_list_roots().unwrap_err(),
+                    RpcReadError::InvalidPayload(_)
+                ),
+                "expected InvalidPayload for {bad_json}"
+            );
+            server.join().unwrap();
+        }
+
+        // 4. Legacy get_vm_sleep fails closed when 'sleeping' is missing
+        {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 12];
+                server_stream.read_exact(&mut req).unwrap();
+                let payload = b"{}";
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, payload.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(payload).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert!(client.get_vm_sleep().is_err());
+            server.join().unwrap();
+        }
     }
 }

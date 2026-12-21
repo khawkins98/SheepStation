@@ -186,7 +186,7 @@ enum {
   RPC_METHOD_SET_SEAMLESS = 67,  // [host_control] (int32 want: 1=enter, 0=exit, -1=toggle) -> JSON {"ok":bool,"seamless":bool}
   RPC_METHOD_GET_SEAMLESS = 68,  // [host_observed_readonly] () -> JSON {"seamless":bool}
   RPC_METHOD_SET_MEDIA_CAPTURE = 69,  // [host_control] (int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON
-  RPC_METHOD_GET_MEDIA_CAPTURE = 70,  // [host_observed_readonly] () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_device":str,"restart_required":bool}
+  RPC_METHOD_GET_MEDIA_CAPTURE = 70,  // [host_observed_readonly] () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_active":bool,"camera_device":str,"restart_required":bool}
   RPC_METHOD_EXTFS_LIST_ROOTS = 71,  // [host_observed_readonly] () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
   RPC_METHOD_EXTFS_ADD_ROOT = 72,  // [host_control] (string path, string label, int32 read_only) -> JSON {"ok":bool,...}
   RPC_METHOD_EXTFS_REMOVE_ROOT = 73,  // [host_control] (string path) -> JSON {"ok":bool,...}

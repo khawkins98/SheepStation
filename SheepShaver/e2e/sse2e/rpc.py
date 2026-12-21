@@ -192,14 +192,28 @@ class VolumeList:
         try:
             raw: dict[str, Any] = json.loads(payload)
         except ValueError as exc:
-            raise RpcError(f"volume list is not JSON: {payload!r}") from exc
+            raise RpcRefusalError(f"volume list is not JSON: {payload!r}") from exc
         if not isinstance(raw, dict):
-            raise RpcError(f"volume list expected JSON object: {payload!r}")
+            raise RpcRefusalError(f"volume list expected JSON object: {payload!r}")
+        driver_open = raw.get("driver_open")
+        refnum = raw.get("refnum")
+        window_refusals = raw.get("window_refusals")
+        volumes_raw = raw.get("volumes")
+        if type(driver_open) is not bool:
+            raise RpcRefusalError(f"volume list missing 'driver_open' bool: {payload!r}")
+        if type(refnum) is not int or type(window_refusals) is not int:
+            raise RpcRefusalError(
+                f"volume list missing integer 'refnum'/'window_refusals': {payload!r}"
+            )
+        if not isinstance(volumes_raw, list):
+            raise RpcRefusalError(f"volume list missing 'volumes' list: {payload!r}")
         entries = []
-        for item in raw.get("volumes", ()):
-            state = str(item.get("mount_state", ""))
+        for item in volumes_raw:
+            if not isinstance(item, dict):
+                raise RpcRefusalError(f"volume list entry must be JSON object: {item!r}")
+            state = item.get("mount_state")
             if state not in MOUNT_STATES:
-                raise RpcError(f"volume list carries unknown mount_state {state!r}")
+                raise RpcRefusalError(f"volume list carries unknown mount_state {state!r}")
             entries.append(VolumeEntry(
                 path=str(item.get("path", "")),
                 drive=int(item.get("drive", 0)),
@@ -211,9 +225,9 @@ class VolumeList:
                 volume_name=str(item.get("volume_name", "")),
             ))
         return cls(
-            driver_open=bool(raw.get("driver_open", False)),
-            refnum=int(raw.get("refnum", 0)),
-            window_refusals=int(raw.get("window_refusals", 0)),
+            driver_open=driver_open,
+            refnum=refnum,
+            window_refusals=window_refusals,
             volumes=tuple(entries),
         )
 
@@ -502,7 +516,18 @@ class RpcClient:
     def read_event(self) -> dict[str, Any]:
         """Read one reverse-pushed ConsoleEvent JSON object from a subscribed socket."""
         payload = self._recv_reply_string(METHOD_SUBSCRIBE_EVENTS)
-        return self._parse_json_object(METHOD_SUBSCRIBE_EVENTS, payload)
+        data = self._parse_json_object(METHOD_SUBSCRIBE_EVENTS, payload)
+        event = data.get("event")
+        seq = data.get("seq")
+        if not isinstance(event, str) or not event:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_SUBSCRIBE_EVENTS} missing non-empty 'event' str: {payload!r}"
+            )
+        if type(seq) is not int:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_SUBSCRIBE_EVENTS} missing integer 'seq': {payload!r}"
+            )
+        return data
 
     def _parse_json_object(self, method: int, payload: str) -> dict[str, Any]:
         if not payload or not payload.strip():
@@ -695,13 +720,13 @@ class RpcClient:
             arg = nonce
         payload = self.invoke_optional_string_get_string(METHOD_UI_SNAPSHOT, arg)
         if not payload or not payload.strip():
-            raise RpcError(f"RPC method {METHOD_UI_SNAPSHOT} returned empty UI snapshot")
+            raise RpcRefusalError(f"RPC method {METHOD_UI_SNAPSHOT} returned empty UI snapshot")
         try:
             data = json.loads(payload)
         except ValueError as exc:
-            raise RpcError(f"RPC method {METHOD_UI_SNAPSHOT} returned invalid JSON: {exc}") from exc
+            raise RpcRefusalError(f"RPC method {METHOD_UI_SNAPSHOT} returned invalid JSON: {exc}") from exc
         if not isinstance(data, dict):
-            raise RpcError(
+            raise RpcRefusalError(
                 f"RPC method {METHOD_UI_SNAPSHOT} expected JSON object, got {type(data).__name__}"
             )
         if nonce is not None and nonce != "":

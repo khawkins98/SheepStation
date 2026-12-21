@@ -395,6 +395,23 @@ def test_read_wrappers_refuse_rpc_message_failure_and_malformed_fields():
             # 4. unreadable on input_cursor_point -> RpcUnavailableError
             _read_request(server_sock)
             _send_string_reply(server_sock, "unreadable")
+
+            # 5. VolumeList {} -> RpcRefusalError (never empty list)
+            _read_request(server_sock)
+            _send_string_reply(server_sock, "{}")
+
+            # 6. VolumeList volumes=null -> RpcRefusalError
+            _read_request(server_sock)
+            _send_string_reply(
+                server_sock,
+                json.dumps({"driver_open": True, "refnum": -96, "window_refusals": 0, "volumes": None}),
+            )
+
+            # 7. read_event missing event/seq -> RpcRefusalError
+            _read_request(server_sock)
+            server_sock.sendall(struct.pack("!i", rpc.RPC_MESSAGE_ACK))
+            _send_string_reply(server_sock, json.dumps({"seq": 1}))
+            _send_string_reply(server_sock, json.dumps({"event": "guest_ready"}))
         finally:
             server_sock.close()
 
@@ -410,5 +427,29 @@ def test_read_wrappers_refuse_rpc_message_failure_and_malformed_fields():
                 client.get_vm_sleep()
             with pytest.raises(rpc.RpcUnavailableError, match="unreadable"):
                 client.input_cursor_point()
+            with pytest.raises(rpc.RpcRefusalError, match="driver_open"):
+                client.volume_list()
+            with pytest.raises(rpc.RpcRefusalError, match="volumes"):
+                client.volume_list()
+            client.subscribe_events()
+            with pytest.raises(rpc.RpcRefusalError, match="event"):
+                client.read_event()
+            with pytest.raises(rpc.RpcRefusalError, match="seq"):
+                client.read_event()
     finally:
         t.join(timeout=2.0)
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        "{}",
+        json.dumps({"driver_open": True, "refnum": -96, "window_refusals": 0}),
+        json.dumps({"driver_open": True, "refnum": -96, "window_refusals": 0, "volumes": None}),
+        json.dumps({"driver_open": True, "refnum": -96, "window_refusals": 0, "volumes": ["bad"]}),
+        json.dumps({"refnum": -96, "window_refusals": 0, "volumes": []}),
+    ],
+)
+def test_volume_list_parse_fails_closed_on_missing_or_null_fields(bad_payload):
+    with pytest.raises(rpc.RpcRefusalError):
+        rpc.VolumeList.parse(bad_payload)
