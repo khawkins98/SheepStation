@@ -114,7 +114,7 @@
 <h2>SheepStation vs. QEMU, UTM, Ptolemy &amp; real PowerPC Macs.</h2>
 <p>Except for iMovie and the <a href="#display-opengl">display tests</a>, the SheepStation app and startup charts use the December 20 sweep at <a href="https://github.com/khawkins98/SheepStation/commit/cad959d06361f107ec63345acbc089cfb4138c68">source revision cad959d0</a>. The three experimental JIT optimizations stayed off. UTM uses the same class of QEMU Power Mac emulation. We tested QEMU directly. Ptolemy and QEMU ran in separate sessions on the same Apple M5. Ptolemy used 512 MiB of guest memory and SheepStation used 256 MiB. The charts also include <a href="#fine-print">published results from real Macs</a>.</p>
 <p>The chart notes draw on <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md">earlier tests of SheepStation optimizations</a>. Those tests show what helped SheepStation. We did not isolate the cost of each emulator’s design.</p>
-<p>Finder duplicated 1,855 items in 5.30 seconds. After a JIT fix, the December 21 iMovie retest averaged 3.67 seconds per export, down from 9.74 seconds.</p>
+<p>Finder duplicated 1,855 items in 5.30 seconds. After a JIT fix, the <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#december-21-imovie-retest">December 21 iMovie retest</a> averaged 3.67 seconds per export, down from 9.74 seconds.</p>
 <div class="bench-panel" id="ptolemy-results">
 <div class="bench-group">
 <h3 class="bench-group-title">Mac OS 9.2.2 results by emulator</h3>
@@ -127,7 +127,7 @@
 <tbody>
 <tr><th scope="row">Finder</th><td class="compare-ours">12.91 s</td><td>30.80 s</td><td>26.09 s</td></tr>
 <tr><th scope="row">Control Strip</th><td class="compare-ours">14.84 s</td><td>33.81 s</td><td>28.56 s</td></tr>
-<tr><th scope="row">Host CPU to Control Strip</th><td class="compare-ours">9.42 s</td><td>Unmeasured</td><td>22.88 s</td></tr>
+<tr><th scope="row">Host CPU to Control Strip</th><td class="compare-ours">9.42 s</td><td>27.12 s</td><td>22.88 s</td></tr>
 <tr><th scope="row">Speedometer CPU</th><td class="compare-ours">232.7</td><td>195.5</td><td>353.3</td></tr>
 <tr><th scope="row">Speedometer Disk</th><td class="compare-ours">4.916</td><td>4.81</td><td>4.675</td></tr>
 <tr><th scope="row">Speedometer Math</th><td class="compare-ours">23,197.1</td><td>5,958</td><td>24,269.9</td></tr>
@@ -151,7 +151,7 @@
 </div>
 <p class="bench-note"><strong>Why do the graphics results change places?</strong> Ptolemy leads on Speedometer’s 8-bit and 16-bit QuickDraw tests. SheepStation leads on MacBench’s 32-bit test. Changing the color depth changes how pixels are stored and copied, and the suites draw different things. These SheepStation runs predate the new SheepStation Display adapter.</p>
 <p class="bench-note">MacBench 5.0 scores a Power Macintosh G3/300 at 1,000. The table shows two-run means. Ptolemy’s Graphics scores varied from 25,447 to 22,155, then dropped to 19,534 in a follow-up. The median of all three runs was 22,155.</p>
-<p class="bench-note">Ptolemy startup figures are medians of three boots. Other Ptolemy results average two runs each. Speedometer 4.02 uses a Quadra 605 as 1.0. CINEBENCH used one CPU. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#ptolemy-10-benchmarks">Individual runs and test conditions ↗</a></p>
+<p class="bench-note">The first three rows show medians of three boots per emulator. Finder and Control Strip measure elapsed time. Host CPU time counts only the time the processor spent running the emulator. Other Ptolemy results average two runs each. Speedometer 4.02 uses a Quadra 605 as 1.0. CINEBENCH used one CPU. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#ptolemy-10-benchmarks">Individual runs and test conditions ↗</a></p>
 </div>
 </div>
 <h3 id="everyday-tasks">Time to complete everyday tasks</h3>
@@ -198,7 +198,7 @@
 <span class="bench-val">47.0 s</span>
 </div>
 </div>
-<p class="bench-note">We stopped at the menu bar and Trash. SheepStation reached Finder sooner and used less host CPU time through the next milestone, the Control Strip (9.42 s vs. 22.88 s for Ptolemy 1.0). Guest RAM also differed. Physical Macs spend part of startup checking hardware and memory.</p>
+<p class="bench-note">We timed Finder until the menu bar and Trash appeared. By the time the Control Strip appeared, SheepStation had used 9.42 seconds of host CPU time, compared with 22.88 for Ptolemy 1.0 and <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#mac-os-922-cold-startup-3-interleaved-pairs-same-2-gib-clean-installed-disk">27.12 for QEMU</a>. SheepStation and QEMU had 256 MiB of guest RAM and Ptolemy had 512 MiB. Physical Macs spend part of startup checking hardware and memory.</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
@@ -590,7 +590,7 @@
 <span class="bench-val">1,000</span>
 </div>
 </div>
-<p class="bench-note"><strong>Both emulators use DMA.</strong> When a write spans several parts of memory, SheepStation combines them into one request to the disk image. QEMU sends each part separately. Batching can save work. We haven’t measured how much of the 2.87× gap it explains. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#macbench-disk-and-dma">Disk measurements and sources ↗</a></p>
+<p class="bench-note"><strong>SheepStation and QEMU both use DMA.</strong> When a write spans several parts of memory, SheepStation combines them into one request to the disk image. QEMU’s MacIO controller submits one request per DMA buffer. Batching can save work. We haven’t measured how much of the 2.87× gap it explains. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#macbench-disk-and-dma">Disk measurements and sources ↗</a></p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">

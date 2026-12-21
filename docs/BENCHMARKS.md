@@ -501,11 +501,12 @@ multiple subsystems. For a memory access hypothesis, try this sequence.
    fixed between arms and vary whether each chain stays on one guest page or visits
    several. Keep the direct version confined to the fixture. A live guest also needs
    permissions, invalidation, page boundaries, fault handling and device access.
-4. **Confirm in the guest.** Alternate the arms, repeat the control and report retired
-   host instructions and cycles per completed access. If the controls drift more
-   than the effect, report the timing as inconclusive. Confirm a promising change
-   with the affected guest subtest under the admission rules above. Record the
-   guest RAM, VM state, medium and display settings alongside the host load.
+4. **Compare the standalone loops.** Alternate the two versions, repeat the control
+   and report retired host instructions and cycles per completed access. If the
+   controls drift more than the effect, report the timing as inconclusive.
+5. **Confirm in the guest.** Only test a JIT change that preserves all guest memory
+   checks and fault handling. Run the affected guest subtest under the admission
+   rules above. Record guest RAM, VM state, medium, display settings and host load.
 
 The [S1 microbenchmark](#s1-paged-mmu-fast-path-microbenchmark-memory-translation-strategy)
 is an earlier example of varying the working set. Its historical numbers apply only
