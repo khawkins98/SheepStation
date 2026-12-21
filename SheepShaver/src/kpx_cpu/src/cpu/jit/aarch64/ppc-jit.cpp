@@ -11705,15 +11705,14 @@ static inline bool vfp_spec_compile_vscr_nj1(void)
 	return false;
 }
 
-static inline bool vfp_spec_compile_fpscr_rn_nonzero(void)
+static inline uint32_t compile_fpscr_hint(void)
 {
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (void *cur_regs = __atomic_load_n(&gs_regs_ptr, __ATOMIC_ACQUIRE)) {
-		const uint32_t fpscr = *(const uint32_t *)((const uint8_t *)cur_regs + PPCR_FPSCR);
-		return (fpscr & 3u) != 0u;
+		return *(const uint32_t *)((const uint8_t *)cur_regs + PPCR_FPSCR);
 	}
 #endif
-	return false;
+	return 0u;
 }
 
 static bool vfp_spec_pc_is_deopted(uint32_t pc)
@@ -17939,6 +17938,37 @@ static void emit_fptb_native_note(uint32_t op, uint32_t pc, bool is_load, int rb
 #endif
 }
 
+/* CPU-owner-only hints, never a proof of guest state. PPC instruction PCs
+ * are word aligned, so the low bits distinguish a first miss from a repeat.
+ * A collision evicts history, never a translation. Keep this independent of
+ * vector specialization and out of the normal dispatch path. */
+static uint32_t fp_ni_history[1024];
+static uint32_t &fp_ni_slot(uint32_t pc)
+{
+	return fp_ni_history[((pc >> 2) ^ (pc >> 12)) & 1023u];
+}
+
+static void interp_after_ni_miss(uint32_t op, uint32_t pc)
+{
+	uint32_t &tag = fp_ni_slot(pc);
+	if (tag == (pc | 1u) || tag == (pc | 2u)) {
+		/* A single mode switch need not evict a hot IEEE block. On a
+		 * repeat, retire incoming chains before discarding the dormant
+		 * copy for this translation. Otherwise ordinary content reuse
+		 * can immediately reinstall the same failing guard. The range
+		 * invalidator leaves the executing cold tail intact. */
+		tag = pc | 2u;
+		if (jit_bc_entry *entry = jit_bc_find_entry(pc)) {
+			const uint32_t key = entry->xl_key;
+			ppc_jit_aarch64_invalidate_pc(pc);
+			jit_content_reuse_forget_pc(pc, key);
+		}
+	} else {
+		tag = pc | 1u;
+	}
+	ppc_jit_interp_one(op, pc);
+}
+
 /* Emit an inline call to the interpreter handler for one opcode at cur_pc,
  * then a bare epilogue. ABI: the BLR clobbers x0-x17 and NZCV but preserves
  * x19-x28, so RSTATE (x20) and RMEMBASE (x19) survive.
@@ -17990,7 +18020,10 @@ static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_ca
 	emit_load_imm32(RTMP1, (int32_t)cur_pc); /* w1 = cur_pc */
 	/* Load the bridge address into x16 (intra-procedure-call scratch, safe to
 	 * clobber across the call) and call it. */
-	emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_interp_one);
+	if (why_cause == JIT_EXIT_WHY_FP_NI_COLD)
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&interp_after_ni_miss);
+	else
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_interp_one);
 	a64_blr(16);
 	/* The bridge advanced regs->pc; do not store a new PC, do not chain. */
 	emit_bare_epilogue();
@@ -28396,6 +28429,7 @@ void ppc_jit_aarch64_exit(void)
 		s_vfp_spec_deopt_count = 0u;
 	}
 	vfp_spec_deopt_reset();
+	memset(fp_ni_history, 0, sizeof(fp_ni_history));
 	jit_chain_stats_dump();
 	jit_profile_dump();
 	jit_report_misses();
@@ -28894,6 +28928,7 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 	__atomic_add_fetch(&jit_cache_flushes, 1u, __ATOMIC_ACQ_REL);
 	jit_cache_wp = (uint32_t *)jit_cache_base;
 	vfp_spec_deopt_reset();
+	memset(fp_ni_history, 0, sizeof(fp_ni_history));
 	if (reason == JIT_CACHE_EXPLICIT)
 		s_vfp_spec_deopt_count = 0u;
 	s_ras_census.jit_depth = 0;
@@ -33915,7 +33950,12 @@ bool ppc_jit_aarch64_compile_body(
 					}
 				}
 			}
-			if (has_dead_fprf_arith && word0 != 0) {
+			/* iMovie exports with NI set. Specializing for NI=0 there would
+			 * interpret one instruction per block entry. Prefer the general native
+			 * path in that case. The hint cannot prove NI at execution time, so
+			 * every specialized block still needs the runtime guard below. */
+			if (has_dead_fprf_arith && word0 != 0 && (compile_fpscr_hint() & 4u) == 0u &&
+			    fp_ni_slot(pc) != (pc | 2u)) {
 				a64_ldr_w_imm(16, RSTATE, PPCR_FPSCR);
 				s_fp_ni_cold.active = true;
 				s_fp_ni_cold.block_start_pc = pc;
@@ -33998,7 +34038,7 @@ bool ppc_jit_aarch64_compile_body(
 	const bool want_vscr_hoist = jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled();
 	const bool want_vfp_spec =
 		want_vscr_hoist && jit_altivec_fp_spec_enabled() &&
-		!vfp_spec_compile_vscr_nj1() && !vfp_spec_compile_fpscr_rn_nonzero() &&
+		!vfp_spec_compile_vscr_nj1() && (compile_fpscr_hint() & 3u) == 0u &&
 		!vfp_spec_pc_is_deopted(pc) &&
 		!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
 		!s_jit_skip_any_armed && s_max_insns <= 0 &&

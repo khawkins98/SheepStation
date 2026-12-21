@@ -13991,7 +13991,7 @@ records:
     receipt: "jit-test/run-scalar-fp-native.py; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_SCALAR_FP_NAN_ONLY"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_scalar_fp_nan_only_enabled"
-    purpose: "Dead-FPRF scalar FP NaN-only guard with hoisted per-block FPSCR[NI]==0 check (#36 Wave 2 GO #1, inspired by #286 retrospective and Ptolemy fp_owe): when FPRF is dead and FPSCR[NI]==0 is proven at block entry, replaces the 5-insn GPR-domain FMOV/UBFX/SUB/CMP/B.HI finish in emit_scalar_fp_finish_double and emit_scalar_fp_finish_single with 2-insn FCMP; B.VS cold_nan while preserving 64-bit PPC NaN payload precedence and FPSCR[NI]==1 subnormal flushing. Literal 0 rolls back to the full exponent-range check while keeping NS_JIT_SCALAR_FP_FAST. Latched at first compile."
+    purpose: "Dead-FPRF scalar FP NaN-only guard with hoisted per-block FPSCR[NI]==0 check (#36 Wave 2 GO #1, inspired by #286 retrospective and Ptolemy fp_owe): when FPRF is dead and FPSCR[NI]==0 is proven at block entry, replaces the 5-insn GPR-domain FMOV/UBFX/SUB/CMP/B.HI finish in emit_scalar_fp_finish_double and emit_scalar_fp_finish_single with 2-insn FCMP; B.VS cold_nan while preserving 64-bit PPC NaN payload precedence and FPSCR[NI]==1 subnormal flushing. Compile with the general native path if NI is set. A second NI guard miss at the same PC retires that specialization. A 1024-slot hint table forgets history on collision or cache reset. Literal 0 rolls back to the full exponent-range check while keeping NS_JIT_SCALAR_FP_FAST. Latched at first compile."
     default: "on (unset); 0 = off (rollback); any other value = on"
     off_state: "absent-line"
     couples_behaviour: "true"
