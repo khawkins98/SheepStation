@@ -3003,7 +3003,7 @@ fn insert_runtime_optical_for_state(
             Ok(current.rom_selection.clone())
         },
         |client, rom_selection| {
-            insert_runtime_optical_impl(id, path, Some(client), rom_selection.as_ref(), None)
+            insert_runtime_optical_impl(id, path, Some(client), rom_selection.as_ref(), None, None)
         },
     )? {
         return Ok(profile);
@@ -3014,7 +3014,7 @@ fn insert_runtime_optical_for_state(
         "That Mac started while inserting the disc. Try inserting the disc again.",
         "Wait for startup to finish before inserting this disc.",
         "Wait for the current disk operation on this Mac to finish before inserting this disc.",
-        |vm_id| insert_runtime_optical_impl(vm_id, path, None, None, None),
+        |vm_id| insert_runtime_optical_impl(vm_id, path, None, None, None, None),
     )
 }
 
@@ -3090,12 +3090,35 @@ fn live_optical_preflight(
     Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into())
 }
 
+struct SessionOpticalOwner<'a> {
+    state: &'a AppState,
+    run_id: &'a Arc<AtomicU64>,
+    epoch: u64,
+}
+
+impl SessionOpticalOwner<'_> {
+    fn publish(&self, id: &str, path: &str) -> Result<VmProfile, String> {
+        // Serialize the final manifest write with the reaper. If the run still
+        // owns the drive, a subsequent stop will see and clear the selection.
+        // Never hold the running map while waiting for the optical RPC.
+        let running = self.state.running.lock().map_err(|e| e.to_string())?;
+        if !running.get(id).is_some_and(|vm| {
+            Arc::ptr_eq(&vm.run_id, self.run_id)
+                && vm.run_id.load(Ordering::Acquire) == self.epoch
+        }) {
+            return Err("Guest session changed.".into());
+        }
+        vm::set_runtime_optical_media(id, Some(path.to_string()))
+    }
+}
+
 fn insert_runtime_optical_impl(
     id: &str,
     path: &str,
     mut rpc: Option<&mut rpc_client::RpcClient>,
     live_rom: Option<&vm::MediaRom>,
     guard: Option<OpticalGuard<'_>>,
+    session_owner: Option<SessionOpticalOwner<'_>>,
 ) -> Result<VmProfile, String> {
     let profile = vm::get_profile(&id)?;
     if let Some(reason) = profile.optical_device_topology_reason() {
@@ -3147,7 +3170,11 @@ fn insert_runtime_optical_impl(
     } else {
         validate()?;
     }
-    match vm::set_runtime_optical_media(&id, Some(path.to_string())) {
+    let published = match session_owner {
+        Some(owner) => owner.publish(id, path),
+        None => vm::set_runtime_optical_media(id, Some(path.to_string())),
+    };
+    match published {
         Ok(updated) => Ok(updated),
         Err(error) if rpc.is_some() => {
             let rollback = rollback_runtime_optical_guest(
@@ -3395,9 +3422,9 @@ fn insert_guest_tools_for_state(
                     return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
                 }
             }
-            Ok((current.rom_selection.clone(), current.run_id.clone()))
+            Ok((current.rom_selection.clone(), current.run_id.clone(), current.run_id.load(Ordering::Acquire)))
         },
-        |client, (rom_selection, run_id)| {
+        |client, (rom_selection, run_id, epoch)| {
             let profile = vm::get_profile(id)?;
             if let Some(reason) = guest_tools_insert_refusal_for_run(true, false, &profile) {
                 return Err(reason);
@@ -3413,6 +3440,7 @@ fn insert_guest_tools_for_state(
                 Some(client),
                 rom_selection.as_ref(),
                 expected_run_id.map(|run| OpticalGuard::Startup(run_id.as_ref(), run)),
+                Some(SessionOpticalOwner { state, run_id: &run_id, epoch }),
             )?;
             vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
         },
@@ -6525,11 +6553,11 @@ async fn guest_depot(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let (service, initial_run) = {
+        let (service, run_id, initial_run) = {
             let running = state.running.lock().map_err(|e| e.to_string())?;
             let current = running.get(&id).ok_or("Start this Mac first.")?;
             (current.guest_services.clone().ok_or("Start this Mac first.")?,
-             current.run_id.load(Ordering::Acquire))
+             current.run_id.clone(), current.run_id.load(Ordering::Acquire))
         };
         let disc = service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
         let path = disc.to_str().ok_or("Invalid service path")?;
@@ -6594,7 +6622,9 @@ async fn guest_depot(
                             check_run().map(|_| ())
                         };
                         insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref(),
-                            Some(OpticalGuard::Private(&authorize))).map(|_| ())
+                            Some(OpticalGuard::Private(&authorize)), Some(SessionOpticalOwner {
+                                state: &state, run_id: &run_id, epoch: initial_run,
+                            })).map(|_| ())
                     })
                 } else {
                     eject_runtime_optical_impl(&id, Some(client))?;
@@ -11404,7 +11434,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let path = acceptance_arg(args, "--path")?;
             let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
             let selection = external_live_rom(&id, &client)?;
-            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None)?;
+            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None, None)?;
             acceptance_emit(serde_json::json!({"event": "opticalInserted", "profile": profile}));
             Ok(0)
         }
@@ -11421,7 +11451,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let disc = prepare_guest_tools_disc(false)?;
             let selection = external_live_rom(&id, &client)?;
             let path = disc.path.to_string_lossy().into_owned();
-            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None)?;
+            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None, None)?;
             let profile = vm::set_guest_tools_seen(
                 &id,
                 guest_tools::SeenGuestTools::from_stamp(&disc.stamp),
@@ -22293,20 +22323,36 @@ mod tests {
             let session = guest_services::Session::new().unwrap();
             let updates = session.disc(guest_services::Disc::Updates);
             fs::write(&updates, b"session disc").unwrap();
-            vm::set_runtime_optical_media(vm_id, Some(updates.to_string_lossy().into_owned()))
-                .unwrap();
             exited.guest_services = Some(Arc::new(Mutex::new(session)));
+            let run_id = exited.run_id.clone();
+            exited.child.wait().unwrap();
             state.running.lock().unwrap().insert(vm_id.to_string(), exited);
-            std::thread::sleep(Duration::from_millis(80));
-            assert!(
-                active_running_vm_ids_for_quit(&state).is_empty(),
-                "exited child must not block app.quit"
-            );
+            let owner = SessionOpticalOwner { state: &state, run_id: &run_id, epoch: 1 };
+
+            // If publication wins, the reaper must see and clear the selection.
+            owner.publish(vm_id, updates.to_str().unwrap()).unwrap();
+            assert!(active_running_vm_ids_for_quit(&state).is_empty());
             assert!(!updates.exists(), "reaping must remove the staged image");
-            assert!(
-                vm::get_profile(vm_id).unwrap().runtime_optical_media.is_none(),
-                "reaping must clear the stopped Mac's reference to the removed image"
-            );
+            assert!(vm::get_profile(vm_id).unwrap().runtime_optical_media.is_none());
+
+            // If exit wins after the insert RPC, a late publication must fail
+            // and the staged image must still be removed by its caller.
+            let mut exiting = make_rv("exit 0");
+            let session = Arc::new(Mutex::new(guest_services::Session::new().unwrap()));
+            let updates = session.lock().unwrap().disc(guest_services::Disc::Updates);
+            exiting.guest_services = Some(session.clone());
+            exiting.rpc_borrowed = true;
+            let run_id = exiting.run_id.clone();
+            exiting.child.wait().unwrap();
+            state.running.lock().unwrap().insert(vm_id.to_string(), exiting);
+            let owner = SessionOpticalOwner { state: &state, run_id: &run_id, epoch: 1 };
+            let result = guest_services::stage_and_insert(&updates, b"session disc", || {
+                assert!(active_running_vm_ids_for_quit(&state).is_empty());
+                owner.publish(vm_id, updates.to_str().unwrap()).map(|_| ())
+            });
+            assert_eq!(result.unwrap_err(), "Guest session changed.");
+            assert!(!updates.exists());
+            assert!(vm::get_profile(vm_id).unwrap().runtime_optical_media.is_none());
 
             // Live child must gate app.quit, and stop_running_vms_for_quit drains it cleanly.
             let live = make_rv("sleep 30");
