@@ -288,6 +288,7 @@ import {
   machineTargetSummary,
   newWorldInstallPhase,
   opticalDeviceReadiness,
+  startupInstallerPath,
 } from "./shared/vm-state.ts";
 import {
   normalizeAdbPollHz,
@@ -4622,11 +4623,14 @@ async function refreshVdeLaunchReport(id: string): Promise<void> {
 
 function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
   const unclassicHoldsOptical = isRunning && !vm.runtime_optical_media && unclassicDiskAttachedVmIds.has(vm.id);
+  const installer = startupInstallerPath(vm);
   const discLabel = vm.runtime_optical_media
     ? discLabelFor(vm.runtime_optical_media)
-    : unclassicHoldsOptical
-      ? "In use by UnClassic"
-      : "No disc inserted";
+    : installer
+      ? `Startup disc · ${discLabelFor(installer)}`
+      : unclassicHoldsOptical
+        ? "In use by UnClassic"
+        : "No disc inserted";
   const activityAttrs = (kind: "system" | "exchange" | "optical") => {
     const saved = consoleDeviceActivitySnapshot.get(`${vm.id}:${kind}`);
     const events = saved?.events ?? 0;

@@ -7,7 +7,7 @@ import { currentGraphicsAdapter } from "../shared/graphics-start-choice.ts";
 import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { refusalText } from "../shared/refusals.ts";
-import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
+import { hasPersistentNewWorldDisk, newWorldInstallPhase, startupInstallerPath } from "../shared/vm-state.ts";
 import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
@@ -178,11 +178,14 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
     case "optical": {
       const unclassicHoldsSlot = Boolean(running && context.unclassicDiskAttached);
       const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+      const installer = startupInstallerPath(vm);
       const discLabel = vm.runtime_optical_media
         ? context.discLabelFor(vm.runtime_optical_media)
-        : unclassicHoldsSlot
-          ? "In use by UnClassic volume"
-          : "No disc inserted";
+        : installer
+          ? `Startup disc · ${context.discLabelFor(installer)}`
+          : unclassicHoldsSlot
+            ? "In use by UnClassic volume"
+            : "No disc inserted";
       const opticalNote = vm.exchange_disk
         ? "Disconnect the removable disk before inserting a disc."
         : unclassicHoldsSlot
@@ -283,7 +286,12 @@ export function hardwareSummary(
     }
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
-    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : unclassicDiskAttached ? "In use by UnClassic" : "No disc";
+    case "optical": {
+      if (vm.runtime_optical_media) return discLabelFor(vm.runtime_optical_media);
+      const installer = startupInstallerPath(vm);
+      if (installer) return `Startup disc · ${discLabelFor(installer)}`;
+      return unclassicDiskAttached ? "In use by UnClassic" : "No disc";
+    }
     case "shared-folder": {
       const folder = getPref("extfs");
       const hasPrimary = Boolean(folder && folder !== "false");

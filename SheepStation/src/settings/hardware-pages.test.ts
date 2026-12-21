@@ -18,6 +18,23 @@ const context: SettingsRenderContext = { developerTools: false, mediaCheck: null
 const page = (key: string, running = false) => renderHardwarePage(mac, running, key, context);
 
 describe("focused hardware editors", () => {
+  it("shows a configured startup installer through installer mode and clears the label for target startup", () => {
+    const installer: VmProfile = {
+      ...mac,
+      storage_topology: "native-separate-v1",
+      newworld_boot_role: "installer",
+      installer_media: "/media/Mac OS 9.2.2.iso",
+    };
+    const label = "Startup disc · Mac OS 9.2.2.iso";
+    const opticalContext = { ...context, discLabelFor: () => "Mac OS 9.2.2.iso" };
+    expect(hardwareSummary(installer, "optical")).toBe(label);
+    expect(renderHardwarePage(installer, true, "optical", opticalContext)).toContain(label);
+
+    const target: VmProfile = { ...installer, newworld_boot_role: "target-pending" };
+    expect(hardwareSummary(target, "optical")).toBe("No disc");
+    expect(renderHardwarePage(target, true, "optical", opticalContext)).toContain("No disc inserted");
+  });
+
   it("offers Guest Tools in CD/DVD Settings with shared readiness and update reasons", () => {
     const installed = { ...mac, storage_topology: "native-separate-v1" as const, newworld_boot_role: "installed" as const };
     const status: GuestToolsStatus = {
