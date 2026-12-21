@@ -98,8 +98,33 @@ def _tokens(text):
 # question is "does any recipe MENTION this module", not "what would make do".
 RULE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._/-]*)\s*:{1,2}(?!=)(.*)$")
 INCLUDE = re.compile(r"^(-?)include\s+(.+)$")
+VAR_ASSIGN = re.compile(r"^([A-Za-z0-9_]+)\s*(?::=|\?=|\+=|=)\s*(.*)$")
+VAR_REF = re.compile(r"\$\(([A-Za-z0-9_]+)\)")
+MANIFEST_REF = re.compile(r"\b(mk/[A-Za-z0-9._/-]+\.txt)\b")
 # `make -C SheepShaver test-foo`, `make test-foo`, `$(MAKE) -C ... test-foo`.
 MAKE_CALL = re.compile(r"(?:\$\(MAKE\)|\bmake\b)((?:\s+-[A-Za-z]\S*|\s+-C\s+\S+|\s+[A-Za-z0-9][A-Za-z0-9._/-]*)+)")
+
+
+def _read_manifest_tokens(base, rel_path):
+    """Read a `mk/*.txt` module manifest relative to *base*, ignoring `#` comments."""
+    inc = os.path.realpath(os.path.join(base, rel_path))
+    if os.path.commonpath([base, inc]) != base:
+        raise ValueError(f"manifest escapes Makefile directory: {rel_path}")
+    if not os.path.exists(inc):
+        raise FileNotFoundError(inc)
+    with open(inc, errors="replace") as fh:
+        stripped = "\n".join(line.split("#", 1)[0] for line in fh.read().splitlines())
+    return _tokens(stripped)
+
+
+def _expand_vars(raw, vars_map, seen=None):
+    seen = seen or set()
+    def repl(match):
+        name = match.group(1)
+        if name in seen or name not in vars_map:
+            return match.group(0)
+        return _expand_vars(vars_map[name], vars_map, seen | {name})
+    return VAR_REF.sub(repl, raw)
 
 
 def _load_makefile_texts(entry):
@@ -138,13 +163,19 @@ def _load_makefile_texts(entry):
 
 def parse_makefile():
     """-> (target -> (prereqs, recipe_text), all test_* tokens anywhere)."""
-    rules, order = {}, []
+    base = os.path.realpath(os.path.dirname(os.path.abspath(MAKEFILE)))
+    rules, order, vars_map = {}, [], {}
     texts = _load_makefile_texts(MAKEFILE)
     for text in texts:
         cur = None
         for line in text.splitlines():
             if line.startswith("\t") and cur:
                 rules[cur][1].append(line)
+                continue
+            vm = VAR_ASSIGN.match(line.strip()) if not line.startswith("\t") else None
+            if vm and not line.strip().startswith("#"):
+                vars_map[vm.group(1)] = vm.group(2)
+                cur = None
                 continue
             m = RULE.match(line)
             if m and not line.startswith("\t"):
@@ -157,7 +188,27 @@ def parse_makefile():
                 rules[cur] = (sorted(set(prereqs) | set(m.group(2).split())), recipe)
             elif not line.startswith("\t"):
                 cur = None
-    return {k: (v[0], "\n".join(v[1])) for k, v in rules.items()}, _tokens("\n".join(texts))
+    manifest_cache = {}
+    all_tokens = _tokens("\n".join(texts))
+    for vname in list(vars_map):
+        expanded = _expand_vars(vars_map[vname], vars_map)
+        vars_map[vname] = expanded
+        for mpath in MANIFEST_REF.findall(expanded):
+            manifest_cache.setdefault(mpath, _read_manifest_tokens(base, mpath))
+            all_tokens |= manifest_cache[mpath]
+    resolved_rules = {}
+    for k, (prereqs, recipe_lines) in rules.items():
+        recipe = "\n".join(recipe_lines)
+        expanded_recipe = _expand_vars(recipe, vars_map)
+        extra_tokens = set()
+        for mpath in MANIFEST_REF.findall(expanded_recipe):
+            manifest_cache.setdefault(mpath, _read_manifest_tokens(base, mpath))
+            extra_tokens |= manifest_cache[mpath]
+            all_tokens |= manifest_cache[mpath]
+        if extra_tokens:
+            recipe = recipe + "\n" + " ".join(sorted(extra_tokens))
+        resolved_rules[k] = (prereqs, recipe)
+    return resolved_rules, all_tokens
 
 
 def modules_reached_by(targets, rules):
@@ -374,6 +425,23 @@ class WorkflowTriggerControls(unittest.TestCase):
         self.assertIn("tgt-b", rules)
         self.assertEqual(tokens, {"test_gamma", "test_delta"})
 
+    def test_manifest_txt_is_discovered_and_comments_ignored(self):
+        root = Path(MAKEFILE).parent
+        mk = root / "mk"
+        mk.mkdir()
+        (mk / "outer.txt").write_text("# test_commented_out\ntest_gamma\ntest_delta # inline\n")
+        (root / "test_gamma.py").touch()
+        (root / "test_delta.py").touch()
+        Path(MAKEFILE).write_text(
+            "TEST_OUTER_MODULES = $(shell cat mk/outer.txt)\n"
+            "outer:\n\tpython3 -m unittest $(TEST_OUTER_MODULES)\n"
+            "local:\n\tpython3 -m unittest test_beta\n"
+        )
+        self.write_workflow("on: pull_request")
+        self.assertEqual(makefile_tokens(), {"test_beta", "test_gamma", "test_delta"})
+        self.assertEqual(workflow_tokens(), {"test_gamma", "test_delta"})
+        self.assertEqual(classify(), (["test_alpha"], ["test_beta"]))
+
 
 class FrontierScreenAutomaticRoute(unittest.TestCase):
     def test_screen_modules_are_reached_by_the_pull_request_workflow(self):
@@ -421,10 +489,22 @@ class FrontierScreenAutomaticRoute(unittest.TestCase):
             mk_dir = Path(MAKEFILE).parent / "mk"
             if mk_dir.is_dir():
                 shutil.copytree(mk_dir, Path(tmp) / "mk")
-            text = Path(MAKEFILE).read_text()
-            row = "\t    test_ss_screen_verdict test_ss_visual_capture_region \\\n"
-            self.assertIn(row, text)
-            altered.write_text(text.replace(row, "", 1))
+            altered.write_text(Path(MAKEFILE).read_text())
+            manifest = Path(tmp) / "mk/test-tools-ci.txt"
+            target_file = manifest if manifest.is_file() else altered
+            text = target_file.read_text()
+            self.assertIn("test_ss_screen_verdict", text)
+            self.assertIn("test_ss_visual_capture_region", text)
+            if manifest.is_file():
+                target_file.write_text("\n".join(
+                    line for line in text.splitlines()
+                    if line.strip() not in ("test_ss_screen_verdict", "test_ss_visual_capture_region")
+                ) + "\n")
+            else:
+                target_file.write_text(
+                    text.replace("test_ss_screen_verdict", "test_other_verdict")
+                        .replace("test_ss_visual_capture_region", "test_other_region")
+                )
             with mock.patch.dict(globals(), MAKEFILE=str(altered)):
                 with self.assertRaises(AssertionError):
                     self.test_screen_modules_are_reached_by_the_pull_request_workflow()

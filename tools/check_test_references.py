@@ -60,6 +60,7 @@ def runner_files(paths: list[str]) -> list[str]:
     def wanted(p: str) -> bool:
         name = p.rsplit("/", 1)[-1]
         return (name in ("Makefile", "GNUmakefile") or name.endswith(".mk")
+                or (p.startswith("SheepShaver/mk/") and name.endswith(".txt"))
                 or p == "tools/gates.sh"
                 or (p.startswith(".github/workflows/") and name.endswith((".yml", ".yaml"))))
     return sorted(p for p in paths if wanted(p))
@@ -142,6 +143,17 @@ def check(root: Path) -> list[str]:
     for rel in runner_files(paths):
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
         own = (root / rel).parent
+        if rel.startswith("SheepShaver/mk/") and rel.endswith(".txt"):
+            bases = [root / "SheepShaver/tools", own, root]
+            for lineno, line in enumerate(text.splitlines(), 1):
+                body = line.split("#", 1)[0].strip()
+                if not body:
+                    continue
+                for name in body.split():
+                    if skip(name) or resolves(root, bases, name, basenames):
+                        continue
+                    misses.append(f"{rel}:{lineno}: {name}")
+            continue
         workdirs = [root / m.group(1) for m in map(WORKDIR.match, text.splitlines()) if m]
         for lineno, line in logical_lines(text):
             if line.lstrip().startswith("#"):

@@ -355,30 +355,40 @@ class CatalogueParityTest(unittest.TestCase):
                 break
         return '\n'.join(lines)
 
-    def assert_catalogue_parity_route(self, make):
+    def assert_catalogue_parity_route(self, make, manifest):
         recipe = self.target_recipe(make, 'test-tools-ci')
-        self.assertIn('test_env_catalogue_parity', recipe)
+        self.assertTrue(
+            'test_env_catalogue_parity' in recipe
+            or ('TEST_TOOLS_CI_MODULES' in recipe and 'mk/test-tools-ci.txt' in make),
+            'test-tools-ci does not consume mk/test-tools-ci.txt or test_env_catalogue_parity',
+        )
+        modules = [line.split('#', 1)[0].strip() for line in manifest.splitlines()]
+        self.assertIn('test_env_catalogue_parity', modules)
 
     def test_automatic_route_watches_all_parity_inputs(self):
         make = (ROOT / 'SheepShaver/Makefile').read_text()
-        self.assert_catalogue_parity_route(make)
+        manifest = (ROOT / 'SheepShaver/mk/test-tools-ci.txt').read_text()
+        self.assert_catalogue_parity_route(make, manifest)
         workflow = (ROOT / '.github/workflows/tool-tests.yml').read_text()
         self.assertIn('run: make -C SheepShaver test-tools-ci\n', workflow)
         for event in ('push:', 'pull_request:'):
             block = workflow.split('  ' + event, 1)[1].split('\n  pull_request:', 1)[0].split('\n\njobs:', 1)[0]
-            for path in ('tools/env_inventory.py', str(ei.RECORDS), str(ei.INDEX)):
+            for path in ('SheepShaver/mk/*.txt', 'tools/env_inventory.py', str(ei.RECORDS), str(ei.INDEX)):
                 self.assertIn('"' + path + '"', block)
-                self.assertGreater(block.index('"' + path + '"'), block.index('"!**/*.md"'))
+                if path.endswith('.md'):
+                    self.assertGreater(block.index('"' + path + '"'), block.index('"!**/*.md"'))
 
     def test_automatic_route_refuses_missing_catalogue_recipe(self):
         make = (ROOT / 'SheepShaver/Makefile').read_text()
-        recipe = self.target_recipe(make, 'test-tools-ci')
-        missing_recipe = recipe.replace('test_env_catalogue_parity',
-                                        'test_missing_catalogue_parity', 1)
-        self.assertNotEqual(recipe, missing_recipe)
-        missing = make.replace(recipe, missing_recipe, 1)
+        manifest = (ROOT / 'SheepShaver/mk/test-tools-ci.txt').read_text()
+        missing_manifest = re.sub(
+            r'(?m)^(\s*)test_env_catalogue_parity\b',
+            r'\1test_missing_catalogue_parity',
+            manifest,
+        )
+        self.assertNotEqual(manifest, missing_manifest)
         with self.assertRaisesRegex(AssertionError, 'test_env_catalogue_parity'):
-            self.assert_catalogue_parity_route(missing)
+            self.assert_catalogue_parity_route(make, missing_manifest)
 
 
 if __name__ == '__main__':

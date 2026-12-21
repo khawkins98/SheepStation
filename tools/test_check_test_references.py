@@ -16,14 +16,19 @@ ctr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ctr)
 
 MAKEFILE = """\
+TEST_TOOLS_CI_MODULES = $(shell awk '{sub(/\\043.*/,"")} NF{print}' mk/test-tools-ci.txt)
 test-tools-ci:
-\t@cd tools && python3 -m unittest -v test_a \\
-\t    test_b fixture-dir.test_c
+\t@cd tools && python3 -m unittest -v $(TEST_TOOLS_CI_MODULES)
 check-one:
 \t@cd .. && python3 -m unittest discover -s tools -p test_root.py -v
 # a comment naming test_commented_gone.py is ignored
 glob:
 \tpython3 -m unittest discover -s tools -p 'test_*.py'
+"""
+MANIFEST = """\
+# comment naming test_commented_gone should be ignored
+test_a
+test_b fixture-dir.test_c # inline comment with test_commented_inline
 """
 WORKFLOW = """\
 jobs:
@@ -43,6 +48,7 @@ class CheckTestReferencesTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         files = {
             "SheepShaver/Makefile": MAKEFILE,
+            "SheepShaver/mk/test-tools-ci.txt": MANIFEST,
             "SheepShaver/tools/test_a.py": "",
             "SheepShaver/tools/test_b.py": "",
             "SheepShaver/tools/fixture-dir/test_c.py": "",
@@ -76,17 +82,17 @@ class CheckTestReferencesTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("PASS missing=0", out)
 
-    def test_removed_module_named_by_makefile_fails(self):
+    def test_removed_module_named_by_manifest_fails(self):
         self.remove("SheepShaver/tools/fixture-dir/test_c.py")
         rc, out = self.run_check()
         self.assertEqual(rc, 1, out)
-        self.assertIn("SheepShaver/Makefile:2: fixture-dir.test_c", out)
+        self.assertIn("SheepShaver/mk/test-tools-ci.txt:3: fixture-dir.test_c", out)
 
-    def test_continuation_line_module_fails_and_backlog_entry_fails(self):
+    def test_manifest_module_and_backlog_entry_fail(self):
         self.remove("SheepShaver/tools/test_b.py")
         rc, out = self.run_check()
         self.assertEqual(rc, 1, out)
-        self.assertIn("SheepShaver/Makefile:2: test_b", out)
+        self.assertIn("SheepShaver/mk/test-tools-ci.txt:3: test_b", out)
         self.assertIn("tool-test-runner-backlog.json: no_ci_runner: test_b", out)
 
     def test_discover_pattern_dotted_module_and_workflow_path_fail(self):
@@ -102,6 +108,7 @@ class CheckTestReferencesTests(unittest.TestCase):
     def test_comments_and_globs_are_not_judged(self):
         rc, out = self.run_check()
         self.assertNotIn("test_commented_gone", out)
+        self.assertNotIn("test_commented_inline", out)
         self.assertNotIn("test_*", out)
 
     def test_unittest_argument_parsing(self):

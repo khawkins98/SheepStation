@@ -634,8 +634,7 @@ class TempProfileCase(unittest.TestCase):
                 self.assertNotIn("NS_M18_ATA_ACCEPT", child.env_map)
 
     def test_setenv_takes_one_token_and_does_not_word_split(self):
-        """Asset paths contain spaces ('2001-12-19 - Mac OS ROM 9.0.1.rom'), which --env would
-        shred into bogus tokens. --setenv exists for exactly that; caught by a live run."""
+        """Asset paths contain spaces ('2001-12-19 - Mac OS ROM 9.0.1.rom'); --setenv keeps one token."""
         p = self.write("p", "ENV='A=1'\n")
         out = subprocess.run(
             ["bash", str(TOOLS / "ss-slot-boot.sh"), "--print-resolved", "--profile", str(p),
@@ -644,16 +643,29 @@ class TempProfileCase(unittest.TestCase):
         fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         self.assertIn("ROMPATH=/a b/Mac OS ROM 9.0.1.rom", fields["env"])
 
-    def test_env_would_have_rejected_a_spacey_value(self):
-        """Positive control for the above: prove --env genuinely cannot carry such a value,
-        so --setenv is necessary rather than decorative."""
+    def test_env_is_repeatable_single_assignment_and_preserves_spaces(self):
+        """#98 5D: ss-slot-boot.sh --env now takes repeatable single-assignment K=V like sheep."""
         p = self.write("p", "ENV='A=1'\n")
         proc = subprocess.run(
             ["bash", str(TOOLS / "ss-slot-boot.sh"), "--print-resolved", "--profile", str(p),
-             "--env", "ROMPATH=/a b/Mac OS ROM.rom"],
-            capture_output=True, text=True, timeout=120)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("not K=V", proc.stderr)
+             "--env", "ROMPATH=/a b/Mac OS ROM.rom", "--env", "EXTRA=2"],
+            capture_output=True, text=True, check=True, timeout=120)
+        self.assertEqual(proc.stderr, "", "single-assignment --env must not emit deprecation warning")
+        fields = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+        self.assertIn("ROMPATH=/a b/Mac OS ROM.rom", fields["env"])
+        self.assertIn("EXTRA=2", fields["env"])
+
+    def test_legacy_multi_assignment_env_warns_deprecated_and_splits(self):
+        """Legacy space-separated multi-var --env emits a deprecation warning and still splits."""
+        p = self.write("p", "ENV='A=1'\n")
+        proc = subprocess.run(
+            ["bash", str(TOOLS / "ss-slot-boot.sh"), "--print-resolved", "--profile", str(p),
+             "--env", "NS_X=1 NS_Y=2"],
+            capture_output=True, text=True, check=True, timeout=120)
+        self.assertIn("DEPRECATED", proc.stderr)
+        fields = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+        self.assertIn("NS_X=1", fields["env"])
+        self.assertIn("NS_Y=2", fields["env"])
 
     def test_asset_keys_are_accepted_silently_by_the_shell(self):
         """ASSETS=/ATA_IMAGE= are for `sheep`; ss-slot-boot.sh must not warn about them,

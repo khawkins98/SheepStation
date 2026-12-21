@@ -3,14 +3,12 @@
 # the composite until a reviewed content classifier exists. This finite list is
 # not an exhaustive semantic-observer detector; unregistered edits are
 # observer-coverage UNMEASURED rather than observer-cleared.
-# One reviewed content classifier exists: a SheepShaver/Makefile change that only
-# ADDS test modules to a pure test-list line takes the tools tier and the FAST
-# observer route (tools/makefile_list_edit.py, #2227). The classifier is listed
-# here so an edit to its rule is itself an observer-policy change.
+# Tool-test module inventories live in SheepShaver/mk/*.txt (admitted to the
+# tools tier) so registering a new tool test does not touch SheepShaver/Makefile.
 tools/observer-tier-surfaces.txt
 tools/gates.sh
-tools/makefile_list_edit.py
 SheepShaver/Makefile
+SheepShaver/mk/microtests.mk
 SheepShaver/tools/lane-visibility-audit-test.py
 SheepShaver/tools/test_lane_visibility_audit.py
 SheepShaver/tools/lane-visibility-audit.py

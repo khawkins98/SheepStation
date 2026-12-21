@@ -1865,9 +1865,9 @@ def refuse_multi_assignment_env(env_tokens: list[str] | None) -> bool:
             name = tok.partition("=")[0]
             print(f"sheep: --env {tok!r} packs a second assignment ({embedded}...) into "
                   f"{name}'s value.\n"
-                  "sheep: `sheep --env` takes exactly ONE KEY=VALUE per flag (unlike "
-                  "ss-slot-boot.sh --env, which word-splits); pass one --env per variable, "
-                  "e.g. --env A=1 --env B=2.", file=sys.stderr)
+                  "sheep: `sheep --env` takes exactly ONE KEY=VALUE per flag "
+                  "(space-separated multi-var --env is deprecated in ss-slot-boot.sh too); "
+                  "pass one --env per variable, e.g. --env A=1 --env B=2.", file=sys.stderr)
             return True
     return False
 
@@ -3272,8 +3272,8 @@ def main(argv: list[str] | None = None) -> int:
                         "ss-slot-boot.sh). Explicit here because forwarding it as an unknown "
                         "flag used to silently reorder it -- see _forward_in_argv_order.")
     b.add_argument("--env", action="append", metavar="K=V",
-                   help="extra emulator env var, ONE K=V per flag, not word-split like ss-slot-boot.sh "
-                        "--env (repeatable; overlays the profile)")
+                   help="extra emulator env var, ONE K=V per flag "
+                        "(repeatable; overlays the profile)")
     b.add_argument("--deep", action="store_true", help="md5 the big assets during preflight")
     b.add_argument("--skip-build-check", action="store_true",
                    help="do not fail on a stale binary (you are asserting you know)")

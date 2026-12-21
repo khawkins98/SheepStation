@@ -2,9 +2,13 @@
 # gates.sh — run a gate tier and report ONE line per gate. See docs/HOW-WE-WORK.md.
 #
 # Usage:
-#   tools/gates.sh <docs|tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|full|full-observer|product-smoke|golden|nvram> [--reason "why this tier"]
+#   tools/gates.sh <auto|docs|tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|full|full-observer|product-smoke|golden|nvram> [--reason "why this tier"] [--base <ref>] [--print-only]
 #
 # Tiers:
+#   auto   deterministically select (and run, or print with --print-only) the
+#            narrowest sound gate tier from changed paths against --base <ref>
+#            (default: origin/main) plus tools/observer-tier-surfaces.txt:
+#            docs -> tools -> host-cpp -> e2e-offline -> product-smoke -> task -> task-observer.
 #   docs   documentation-only change (~seconds, NO build, NO boot):
 #            broken links + conflict markers. That is the whole list, on purpose
 #            (2026-09 freeze): a gate that reddens on an ordinary source edit
@@ -15,10 +19,10 @@
 #   tools  tooling-only change (NO emulator build, NO test-jit, NO boot): doc gates
 #            + root tools/ unit tests + poke lint + runner inventory + CI
 #            test-tools-ci. REFUSES unless every changed path (committed, staged,
-#            unstaged, untracked) is documentation, tools/**, or SheepShaver/tools/**
-#            other than the emulator build's own inputs; REFUSES a registered
-#            observer surface (use task-observer). No override: a change it refuses
-#            needs the tier it names.
+#            unstaged, untracked) is documentation, tools/**, SheepShaver/mk/*.txt,
+#            or SheepShaver/tools/** other than the emulator build's own inputs;
+#            REFUSES a registered observer surface (use task-observer). No override:
+#            a change it refuses needs the tier it names.
 #   e2e-offline  e2e harness + docs only (NO emulator build, NO test-jit, NO boot):
 #            doc gates + offline harness tests (fast and host stages on macOS).
 #            REFUSES unless every
@@ -126,20 +130,35 @@ fi
 ORIG_ARGS=("$@")
 TIER="${1:-}"
 REASON=""
+AUTO_BASE="origin/main"
+AUTO_BASE_SET=0
+AUTO_PRINT_ONLY=0
 if [[ "$_gates_lib_only" == 0 ]]; then
+    if [[ "$TIER" == "-h" || "$TIER" == "--help" ]]; then
+        sed -n '2,/^# Output contract/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+        exit 0
+    fi
     shift 2>/dev/null || true
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --reason) REASON="${2:-}"; shift 2 ;;
-            -h|--help) sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+            --base)
+                [[ -n "${2:-}" ]] || { echo "gates.sh: --base requires a ref" >&2; exit 2; }
+                AUTO_BASE="$2"; AUTO_BASE_SET=1; shift 2 ;;
+            --print-only|--dry-run) AUTO_PRINT_ONLY=1; shift ;;
+            -h|--help) sed -n '2,/^# Output contract/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
             *) echo "gates.sh: unknown argument: $1" >&2; exit 2 ;;
         esac
     done
 
     case "$TIER" in
-        docs|tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|full|full-observer|product-smoke|golden|nvram) ;;
-        *) echo "usage: tools/gates.sh <docs|tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|full|full-observer|product-smoke|golden|nvram> [--reason \"...\"]" >&2; exit 2 ;;
+        auto|docs|tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|full|full-observer|product-smoke|golden|nvram) ;;
+        *) echo "usage: tools/gates.sh <auto|docs|tools|host-cpp|e2e-offline|observer|observer-fast|observer-full|inner|task|task-observer|full|full-observer|product-smoke|golden|nvram> [--reason \"...\"] [--base <ref>] [--print-only]" >&2; exit 2 ;;
     esac
+    if [[ "$TIER" != "auto" && ( "$AUTO_BASE_SET" == 1 || "$AUTO_PRINT_ONLY" == 1 ) ]]; then
+        echo "gates.sh: --base and --print-only are only valid with the 'auto' tier" >&2
+        exit 2
+    fi
 
     # Opt-in background QoS. Re-exec (rather than wrapping each step) because
     # several gates are shell functions that taskpolicy cannot exec; a clamp on
@@ -147,7 +166,7 @@ if [[ "$_gates_lib_only" == 0 ]]; then
     # scheduling only, never what a gate runs or how it is scored. It does NOT
     # make a concurrent gate harmless to a scored measurement -- the lease hold
     # below is what protects those; the clamp only lowers the interference.
-    if [[ -n "${NS_GATES_QOS:-}" ]]; then
+    if [[ -n "${NS_GATES_QOS:-}" && ! ( "$TIER" == "auto" && "$AUTO_PRINT_ONLY" == 1 ) ]]; then
         case "$NS_GATES_QOS" in
             utility|background) ;;
             *) echo "gates.sh: NS_GATES_QOS must be 'utility' or 'background' (got '$NS_GATES_QOS')" >&2; exit 2 ;;
@@ -545,23 +564,6 @@ gates_run_observer_full_gates() {
      && run_gate "observer tool units (CI test-tools-ci)" observer-tools gates_observer_tools
 }
 
-# gates_makefile_list_only <base> -- #2227: 0 when the SheepShaver/Makefile change against
-# <base> only ADDS test modules to existing pure test-list lines (tools/makefile_list_edit.py
-# owns the rule), printing its `MAKEFILE-LIST-ONLY added=...` line; 1 otherwise.
-# WHY: a new tool test must be named in those lists (test_tool_test_runner_inventory), and
-# that one-token edit used to cost the FULL observer route or a task-observer run (~30-55 min).
-# FAIL CLOSED: any other exit, a missing helper, or output without that exact line (an empty
-# stub such as the test fixtures materialise for registry paths) is "not list-only". The
-# helper is itself a policy surface (literal list below and the registry), so an edit to the
-# rule escalates like any other selector change.
-gates_makefile_list_only() {
-    local base="$1" out
-    [[ -f "$REPO_ROOT/tools/makefile_list_edit.py" ]] || return 1
-    out="$(python3 "$REPO_ROOT/tools/makefile_list_edit.py" "$REPO_ROOT" "$base" 2>/dev/null)" || return 1
-    [[ $'\n'"$out" == *$'\n'"MAKEFILE-LIST-ONLY added="* ]] || return 1
-    printf '%s\n' "$out"
-}
-
 # The files below decide either which observer work executes or whether CI has
 # a full witness. They are intentionally a literal, independently inspected
 # set rather than entries read from observer-tier-surfaces.txt: deleting an
@@ -569,7 +571,7 @@ gates_makefile_list_only() {
 # with the short route. A missing origin/main or an unreadable diff is likewise
 # not permission to choose FAST.
 gates_observer_select_mode() {
-    local requested="$1" base committed staged unstaged untracked changed path selected="" list_only=""
+    local requested="$1" base committed staged unstaged untracked changed path selected=""
     OBSERVER_MODE=""
     if [[ "$requested" == "full" ]]; then
         OBSERVER_MODE="FULL (explicit full route)"
@@ -596,27 +598,23 @@ gates_observer_select_mode() {
         || { echo "changed policy paths could not be assembled"; return 2; }
     local gate_tests=""
     # #4 (Ken, 2026-11-07): an edit to the gate's own test module is a test edit, so
-    # it takes FAST like a test-list addition, but that ONE module also runs here
+    # it takes FAST like a test-manifest addition, but that ONE module also runs here
     # (gates_run_observer_route), so the edit is still executed before CI. Any
     # other policy path in the same diff still escalates to FULL.
     if grep -qx 'SheepShaver/tools/test_gates_task_portable.py' <<<"$changed"; then
         gate_tests=1
     fi
     for path in tools/gates.sh tools/observer-tier-surfaces.txt \
-        SheepShaver/Makefile \
+        SheepShaver/Makefile SheepShaver/mk/microtests.mk \
         .github/workflows/tool-tests.yml .github/workflows/machine-tests.yml \
         SheepShaver/tools/lane-visibility-audit-test.py \
         SheepShaver/tools/test_lane_visibility_audit.py \
         SheepShaver/tools/lane-visibility-audit.py \
         SheepShaver/tools/test_tool_test_runner_inventory.py \
-        tools/makefile_list_edit.py tools/test_observer_registry.py; do
+        tools/test_observer_registry.py; do
         local changed_path
         while IFS= read -r changed_path; do
             if [[ "$changed_path" == "$path" ]]; then
-                # #2227: adding test modules to a runner list is registration, not policy.
-                if [[ "$path" == SheepShaver/Makefile ]] && list_only="$(gates_makefile_list_only "$base")"; then
-                    break
-                fi
                 selected+="${selected:+, }$path"
                 break
             fi
@@ -625,8 +623,6 @@ gates_observer_select_mode() {
     OBSERVER_GATE_TESTS=""
     if [[ -n "$selected" ]]; then
         OBSERVER_MODE="FULL (policy surface changed: $selected)"
-    elif [[ -n "$list_only" ]]; then
-        OBSERVER_MODE="FAST (SheepShaver/Makefile change is test-list additions only: ${list_only#MAKEFILE-LIST-ONLY }; tool-unit aggregate remains CI/full-only)"
     else
         OBSERVER_MODE="FAST (ordinary observer surface; tool-unit aggregate remains CI/full-only)"
     fi
@@ -687,9 +683,10 @@ gates_observer_registry_validate() {
     entries="$(gates_observer_registry_entries)" || { echo "observer surface registry could not be read: $registry"; return 2; }
     [[ -n "$entries" ]] || { echo "observer surface registry has no policy entries: $registry"; return 2; }
     # These anchors make a partially restored registry fail closed. They cover
-    # the selector itself, its test, lane route and compiled-driver class.
+    # the selector itself, its test, build Makefiles, lane route and compiled-driver class.
     for required in \
         tools/observer-tier-surfaces.txt tools/gates.sh \
+        SheepShaver/Makefile SheepShaver/mk/microtests.mk \
         SheepShaver/tools/test_gates_task_portable.py \
         SheepShaver/tools/lane-visibility-audit.py \
         SheepShaver/tools/bridge-operand-binding-test.cpp \
@@ -1030,7 +1027,7 @@ GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/gen_video_ndrv.py
 # because nothing changed, 1 a non-tool path changed, 3 a registered observer
 # surface changed, 2 the scope could not be established (never eligible).
 gates_tools_scope() {
-    local base committed staged unstaged untracked changed path entries observer="" nontool="" input list_only
+    local base committed staged unstaged untracked changed path entries observer="" nontool="" input
     gates_observer_registry_validate || return 2
     entries="$(gates_observer_registry_entries)" || return 2
     git -C "$REPO_ROOT" rev-parse --verify -q origin/main >/dev/null \
@@ -1056,17 +1053,11 @@ gates_tools_scope() {
     while IFS= read -r path; do
         [[ -z "$path" ]] && continue
         if gates_observer_registry_has_entry "$path" <<<"$entries"; then
-            # #2227: a Makefile edit that only adds test modules to a runner list is
-            # covered by what this tier runs (test-tools-ci and the runner inventory).
-            if [[ "$path" == SheepShaver/Makefile ]] && list_only="$(gates_makefile_list_only "$base")"; then
-                echo "gates.sh: SheepShaver/Makefile admitted to the tools tier: ${list_only#MAKEFILE-LIST-ONLY } (#2227)" >&2
-                continue
-            fi
             observer+="${observer:+$'\n'}$path"
             continue
         fi
         case "$path" in
-            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*) continue ;;
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt) continue ;;
             SheepShaver/tools/*)
                 for input in $GATES_TOOLS_BUILD_INPUTS; do
                     [[ "$path" == "$input" ]] && { nontool+="${nontool:+$'\n'}$path (executed by build-ss/test-jit)"; continue 2; }
@@ -1189,6 +1180,98 @@ _gates_is_host_cpp_path() {
 
 gates_host_cpp_scope() {
     gates_allowlist_scope "host-cpp" _gates_is_host_cpp_path
+}
+
+# ---- auto tier selection (#98 5D) --------------------------------------------
+# Deterministically select the narrowest sound gate tier from changed paths
+# against <base_ref> (default: origin/main) + tools/observer-tier-surfaces.txt:
+#   docs -> tools -> host-cpp -> e2e-offline -> product-smoke -> task -> task-observer
+# Fails closed (returns 2) if base_ref/merge-base/git state cannot be inspected
+# or the observer surface registry fails validation.
+gates_auto_select_tier() {
+    local base_ref="${1:-origin/main}"
+    local base committed staged unstaged untracked changed path entries input
+    local has_observer=0 all_docs=1 all_tools=1 all_host_cpp=1 all_e2e_offline=1 all_product_smoke=1
+    local is_doc is_tools is_host_cpp is_e2e_offline is_product_smoke
+    gates_observer_registry_validate || return 2
+    entries="$(gates_observer_registry_entries)" || return 2
+    git -C "$REPO_ROOT" rev-parse --verify -q "$base_ref" >/dev/null \
+        || { echo "base ref '$base_ref' is unavailable for auto tier selection" >&2; return 2; }
+    base="$(git -C "$REPO_ROOT" merge-base "$base_ref" HEAD 2>/dev/null)" \
+        || { echo "HEAD has no merge base with '$base_ref' for auto tier selection" >&2; return 2; }
+    [[ -n "$base" ]] || { echo "HEAD has no merge base with '$base_ref' for auto tier selection" >&2; return 2; }
+    committed="$(git -C "$REPO_ROOT" diff --no-renames --name-only "$base"..HEAD -- .)" \
+        || { echo "committed changes could not be inspected for auto tier selection" >&2; return 2; }
+    staged="$(git -C "$REPO_ROOT" diff --no-renames --cached --name-only -- .)" \
+        || { echo "staged changes could not be inspected for auto tier selection" >&2; return 2; }
+    unstaged="$(git -C "$REPO_ROOT" diff --no-renames --name-only -- .)" \
+        || { echo "unstaged changes could not be inspected for auto tier selection" >&2; return 2; }
+    untracked="$(git -C "$REPO_ROOT" ls-files --others --exclude-standard -- .)" \
+        || { echo "untracked changes could not be inspected for auto tier selection" >&2; return 2; }
+    changed="$(printf '%s\n%s\n%s\n%s\n' "$committed" "$staged" "$unstaged" "$untracked")" \
+        || { echo "changed paths could not be assembled for auto tier selection" >&2; return 2; }
+    if [[ -z "$(printf '%s' "$changed" | tr -d '[:space:]')" ]]; then
+        printf 'docs\n'
+        return 0
+    fi
+    while IFS= read -r path; do
+        [[ -z "$path" ]] && continue
+        if gates_observer_registry_has_entry "$path" <<<"$entries"; then
+            has_observer=1
+        fi
+        is_doc=0
+        case "$path" in
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml)
+                [[ "$path" != "docs/newworld-boot/addresses.tsv" ]] && is_doc=1 ;;
+        esac
+        is_tools=0
+        case "$path" in
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt)
+                is_tools=1 ;;
+            SheepShaver/tools/*)
+                is_tools=1
+                for input in $GATES_TOOLS_BUILD_INPUTS; do
+                    [[ "$path" == "$input" ]] && { is_tools=0; break; }
+                done ;;
+        esac
+        is_host_cpp=0
+        if [[ $is_doc -eq 1 ]] || _gates_is_host_cpp_path "$path"; then
+            is_host_cpp=1
+        fi
+        is_e2e_offline=0
+        if [[ $is_doc -eq 1 ]] || _gates_is_e2e_offline_path "$path"; then
+            is_e2e_offline=1
+        fi
+        is_product_smoke=0
+        if [[ $is_doc -eq 1 ]]; then
+            is_product_smoke=1
+        else
+            case "$path" in
+                SheepStation/*) is_product_smoke=1 ;;
+            esac
+        fi
+        [[ $is_doc -eq 1 ]] || all_docs=0
+        [[ $is_tools -eq 1 ]] || all_tools=0
+        [[ $is_host_cpp -eq 1 ]] || all_host_cpp=0
+        [[ $is_e2e_offline -eq 1 ]] || all_e2e_offline=0
+        [[ $is_product_smoke -eq 1 ]] || all_product_smoke=0
+    done <<<"$changed"
+    if [[ $has_observer -eq 1 ]]; then
+        printf 'task-observer\n'
+    elif [[ $all_docs -eq 1 ]]; then
+        printf 'docs\n'
+    elif [[ $all_tools -eq 1 ]]; then
+        printf 'tools\n'
+    elif [[ $all_host_cpp -eq 1 ]]; then
+        printf 'host-cpp\n'
+    elif [[ $all_e2e_offline -eq 1 ]]; then
+        printf 'e2e-offline\n'
+    elif [[ $all_product_smoke -eq 1 ]]; then
+        printf 'product-smoke\n'
+    else
+        printf 'task\n'
+    fi
+    return 0
 }
 
 # gates_history_gate <name> <status> <seconds> -- one `event=gate` line per gate in
@@ -1536,6 +1619,20 @@ verdict() {
 
 # Sourced for its scorers only: stop here, before any tier does work.
 [[ "$_gates_lib_only" == 1 ]] && return 0
+
+if [[ "$TIER" == "auto" ]]; then
+    _auto_tier="$(gates_auto_select_tier "$AUTO_BASE")" || exit $?
+    echo "gates.sh: auto selected tier '$_auto_tier' (base: $AUTO_BASE)" >&2
+    if [[ "$AUTO_PRINT_ONLY" == 1 ]]; then
+        printf '%s\n' "$_auto_tier"
+        exit 0
+    fi
+    if [[ -n "$REASON" ]]; then
+        exec bash "${BASH_SOURCE[0]}" "$_auto_tier" --reason "$REASON"
+    else
+        exec bash "${BASH_SOURCE[0]}" "$_auto_tier"
+    fi
+fi
 
 TMPDIR_GATES="${GATES_TMPDIR:-$(mktemp -d /tmp/gates.XXXXXX)}"
 mkdir -p "$TMPDIR_GATES"
