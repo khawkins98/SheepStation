@@ -418,14 +418,31 @@ class NkDrStackTransitionInventoryTests(unittest.TestCase):
         # is what #1326's `test-tools-ci` did. Assert the named targets instead,
         # so the test breaks only when a gate actually stops running it.
         makefile = (SHEEPSHAVER / "Makefile").read_text(encoding="utf-8")
-        for target in ("test-nk-dr-seam-manifest", "test-sheep"):
-            recipe = re.search(r"^%s:.*?(?=\n[^\t\n#])" % re.escape(target),
-                               makefile, re.S | re.M)
-            self.assertIsNotNone(
-                recipe, "Makefile target %r is gone -- this gate lost its "
-                        "runner rather than its assertion" % target)
-            self.assertIn("test_nk_dr_stack_transition_inventory", recipe.group(0),
-                          "%r no longer runs the inventory gate" % target)
+        seam_recipe = re.search(r"^test-nk-dr-seam-manifest:.*?(?=\n[^\t\n#])",
+                                makefile, re.S | re.M)
+        self.assertIsNotNone(
+            seam_recipe, "Makefile target 'test-nk-dr-seam-manifest' is gone -- this "
+                         "gate lost its runner rather than its assertion")
+        self.assertIn("test_nk_dr_stack_transition_inventory", seam_recipe.group(0),
+                      "'test-nk-dr-seam-manifest' no longer runs the inventory gate")
+
+        sheep_recipe = re.search(r"^test-sheep:.*?(?=\n[^\t\n#])",
+                                 makefile, re.S | re.M)
+        self.assertIsNotNone(
+            sheep_recipe, "Makefile target 'test-sheep' is gone -- this gate lost its "
+                          "runner rather than its assertion")
+        self.assertIn("TEST_SHEEP_MANIFEST := mk/test-sheep.txt", makefile,
+                      "Makefile no longer binds TEST_SHEEP_MANIFEST to mk/test-sheep.txt")
+        self.assertIn("$(TEST_SHEEP_MODULES)", sheep_recipe.group(0),
+                      "'test-sheep' no longer consumes $(TEST_SHEEP_MODULES)")
+        manifest = (SHEEPSHAVER / "mk/test-sheep.txt").read_text(encoding="utf-8")
+        sheep_modules = [
+            tok
+            for line in manifest.splitlines()
+            for tok in line.split("#", 1)[0].split()
+        ]
+        self.assertIn("test_nk_dr_stack_transition_inventory", sheep_modules,
+                      "'test-sheep' (mk/test-sheep.txt) no longer runs the inventory gate")
 
 
 if __name__ == "__main__":
