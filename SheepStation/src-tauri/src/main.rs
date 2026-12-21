@@ -7488,11 +7488,7 @@ fn spawn_vm_with_companion_and_ids(
                 .system_disk
                 .as_deref()
                 .ok_or("This New World Mac is missing its standalone system disk")?;
-            let role = profile
-                .newworld_boot_role
-                .as_deref()
-                .unwrap_or(vm::NEWWORLD_BOOT_INSTALLER);
-            if role == vm::NEWWORLD_BOOT_INSTALLER {
+            if profile.boots_native_newworld_installer() {
                 let optical = profile
                     .installer_media
                     .as_deref()
@@ -12816,6 +12812,40 @@ fn snapshot_restore_unclassic_refusal(profile: &vm::VmProfile) -> Option<&'stati
     })
 }
 
+fn snapshot_restore_ata_disks(profile: &vm::VmProfile) -> (Option<&str>, Option<&str>) {
+    if profile.boots_native_newworld_installer() {
+        // The installer CD boots as device 0, placing the writable system target at ata1.
+        (None, profile.system_disk.as_deref())
+    } else if profile.is_native_separate_newworld() {
+        (profile.system_disk.as_deref(), profile.exchange_disk.as_deref())
+    } else {
+        (
+            profile.system_disk.as_deref().or_else(|| profile.disk_paths.first().map(String::as_str)),
+            profile.exchange_disk.as_deref().or_else(|| profile.disk_paths.get(1).map(String::as_str)),
+        )
+    }
+}
+
+fn verify_snapshot_installer_topology(
+    profile: &vm::VmProfile,
+    disks: &[snapshots::SnapshotDisk],
+) -> Result<(), String> {
+    if profile.is_native_separate_newworld() {
+        // Reject an installer/installed topology change before a saved ata1 target can
+        // be staged over an exchange disk. The engine verifies the optical media identity.
+        let was_installer = disks.iter().any(|disk| disk.role == "atapi0" && disk.read_only)
+            && disks.iter().any(|disk| disk.role == "ata1" && !disk.read_only)
+            && !disks.iter().any(|disk| disk.role == "ata0");
+        if was_installer != profile.boots_native_newworld_installer() {
+            return Err(
+                "This snapshot needs the same startup mode (installer CD or installed system disk) used when it was saved."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn preflight_restore_vm_snapshot(
     id: &str,
     snapshot_id: &str,
@@ -12844,6 +12874,7 @@ fn preflight_restore_vm_snapshot(
     // Refuse cross-adapter or capability-mismatched restores pre-launch, before
     // preparing CoW disk overlays or pruning any Suspended snapshot.
     snapshots::verify_manifest_graphics_compat(&manifest, active_adapter)?;
+    verify_snapshot_installer_topology(&profile, &manifest.disks)?;
     let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
     Ok((profile, mac_dir, root, bundle_dir, summary))
 }
@@ -12876,14 +12907,7 @@ fn restore_vm_snapshot_impl(
         if overlays.is_empty() && !has_nvram_state {
             None
         } else {
-            let primary_disk = profile
-                .system_disk
-                .as_deref()
-                .or_else(|| profile.disk_paths.first().map(String::as_str));
-            let secondary_disk = profile
-                .exchange_disk
-                .as_deref()
-                .or_else(|| profile.disk_paths.get(1).map(String::as_str));
+            let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(&profile);
             let mut writable_volume_paths: Vec<String> = Vec::new();
             if let Some(first) = first_launch_writable_volume(&mac_dir, &profile) {
                 writable_volume_paths.push(first.path.clone());
@@ -23611,6 +23635,84 @@ mod tests {
                 vm::GraphicsAdapter::Default
             );
         });
+    }
+
+    #[test]
+    fn installer_snapshot_restores_ata1_to_its_system_target() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-installer-snapshot-disks-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let overlays = snapshots::restore_overlays_dir(&root);
+        std::fs::create_dir_all(&overlays).unwrap();
+        let system_disk = root.join("system.dsk");
+        let exchange_disk = root.join("exchange.dsk");
+        std::fs::write(&system_disk, b"before").unwrap();
+        std::fs::write(&exchange_disk, b"exchange").unwrap();
+        let disk = |role: &str, read_only| snapshots::SnapshotDisk {
+            role: role.to_string(),
+            path: format!("{role}.img"),
+            size_bytes: 0,
+            sha256: String::new(),
+            read_only,
+            mounted: true,
+        };
+        let installer_disks = [disk("atapi0", true), disk("ata1", false)];
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "storage_topology": vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+            "system_disk": system_disk,
+            "exchange_disk": exchange_disk,
+            "disk_paths": [system_disk],
+            "newworld_boot_role": vm::NEWWORLD_BOOT_INSTALLER
+        }));
+        let system = system_disk.to_str();
+        let exchange = exchange_disk.to_str();
+        assert!(verify_snapshot_installer_topology(&profile, &installer_disks).is_ok());
+        let (primary, secondary) = snapshot_restore_ata_disks(&profile);
+        assert_eq!((primary, secondary), (None, system));
+        let overlay = overlays.join("installer-ata1.img");
+        std::fs::write(&overlay, b"saved").unwrap();
+        let guard = snapshots::RestoredDiskSwapGuard::apply(
+            &root,
+            overlays,
+            "installer",
+            vec![("ata1".to_string(), overlay)],
+            primary,
+            secondary,
+            &profile.disk_paths,
+            &[],
+        ).unwrap();
+        assert_eq!(std::fs::read(&system_disk).unwrap(), b"saved");
+        assert_eq!(std::fs::read(&exchange_disk).unwrap(), b"exchange");
+        drop(guard);
+        assert_eq!(std::fs::read(&system_disk).unwrap(), b"before");
+
+        let installed_disks = [disk("ata0", false), disk("ata1", false)];
+        let mut installed = profile;
+        installed.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLED.to_string());
+        assert_eq!(snapshot_restore_ata_disks(&installed), (system, exchange));
+        assert!(verify_snapshot_installer_topology(&installed, &installed_disks).is_ok());
+        assert!(verify_snapshot_installer_topology(&installed, &installer_disks).is_err());
+        installed.exchange_disk = None;
+        assert_eq!(snapshot_restore_ata_disks(&installed), (system, None));
+        installed.newworld_boot_role = None;
+        assert_eq!(snapshot_restore_ata_disks(&installed), (None, system));
+        assert!(verify_snapshot_installer_topology(&installed, &installed_disks).is_err());
+        assert!(verify_snapshot_installer_topology(&installed, &[disk("hd0", false)]).is_err());
+
+        let legacy = super::main_tests::profile_from_json(serde_json::json!({
+            "disk_paths": [system_disk, exchange_disk],
+        }));
+        assert_eq!(snapshot_restore_ata_disks(&legacy), (system, exchange));
+        assert!(verify_snapshot_installer_topology(&legacy, &[disk("hd0", false)]).is_ok());
     }
 
     #[test]
