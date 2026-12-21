@@ -34,7 +34,7 @@ tips are in [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md).
 | Outcome | Source | Status |
 |---|---|---|
 | FPSCR/CR1 semantic family | [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit) | ✅ [#889](https://github.com/khawkins98/NewSheep/issues/889) via [#896](https://github.com/khawkins98/NewSheep/issues/896)/[#897](https://github.com/khawkins98/NewSheep/issues/897); whole harness plus bounded exact-QEMU assertions pass. |
-| Host-accelerated graphics study | PocketShaver/Cronocide | ✅ [#888](https://github.com/khawkins98/NewSheep/issues/888) closed 2026-08-14 (authentic Rage128 PM4 to Metal route; see `CHANGELOG.md`). December 2026: the HLE line continues as kanjitalk755 PR #332, which its maintainer does not expect to merge; SheepStation does not adopt it. |
+| Host-accelerated graphics study | PocketShaver/Cronocide | ✅ [#888](https://github.com/khawkins98/NewSheep/issues/888) closed 2026-08-14 (authentic Rage128 PM4 to Metal route; see `CHANGELOG.md`). December 2026: kanjitalk755 PR #332 closed unmerged on 2026-12-11. The HLE line continues in draft `asvitkine/macemu#15`, and a RAVE subset merged in `asvitkine/macemu#25`. SheepStation does not adopt it. |
 | Small red-first pickups, beginning with input edges | Snow and other audited sources | ✅ [#890](https://github.com/khawkins98/NewSheep/issues/890) closed (all six checklist items). |
 | VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ✅ [#891](https://github.com/khawkins98/NewSheep/issues/891) closed after [#898](https://github.com/khawkins98/NewSheep/issues/898) proved host transport; whether guest-authored traffic recovery was separately measured is unverified (see the ledger). |
 | `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. Its premise that `InterruptFlags` was locked was false on arm64 until [#51](https://github.com/khawkins98/SheepStation/pull/51) made the atomics real (2026-12-11), and [#87](https://github.com/khawkins98/SheepStation/pull/87) added the CAS-retry counter telemetry and re-derived the relaxed-reader proof (2026-12-12; see the #717 entry below). |
@@ -75,7 +75,7 @@ Upstream merge: kanjitalk755/macemu@e2a210ef
 |------------|--------|----------|
 | [`7c6abd69`](https://github.com/khawkins98/NewSheep/commit/7c6abd69001279bb0db194db1e265fae744c26dc) — keyboard grab tracks mouse grab state | [robxnano keyboard-grab branch](https://github.com/robxnano/macemu/tree/keyboard-grab) | [kanjitalk755@e2a210ef](https://github.com/kanjitalk755/macemu/commit/e2a210ef3d7e6bf8d78323570f8c3b3ba4f8c037) |
 | [`5ac6396c`](https://github.com/khawkins98/NewSheep/commit/5ac6396c11d70efaf5dc85ea4c16da9a95dc29e9) — VDE bridge networking exposed as UI option | [quentinmit VDE work](https://github.com/quentinmit/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) | [kanjitalk755@06d8bc02 (PR #298, merged 2026-04-19)](https://github.com/kanjitalk755/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) |
-| [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) — SDL3 default backend + `UnlockTexture` blit-removal | [amcchord SDL3 fix](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) | [kanjitalk755@e596e215](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) |
+| [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) — SDL3 default backend + `UnlockTexture` blit-removal | [kanjitalk755's SDL3 fix, first seen in amcchord's fork](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) | [kanjitalk755@e596e215](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) |
 
 *For the December 2026 landings (`#48`, `#51`, `#52`, `#86`, `#87`, `#89`, `#91`, `#94`, `#99`, `#100`, `#101`, `#102`, `#103`, `#104`, `#105`, `#106`, `#107`, `#108`, `#109`, `#110`), exact credits, and the 2026-12-13 delta refresh, see [December 2026 findings](UPSTREAM-LINEAGE-SYNC.md#december-2026-findings) and [2026-12-13 Delta & Mac OS 9 Renaissance Refresh](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh).*
 
@@ -258,7 +258,7 @@ portable work. The table is the quick answer; later sections give commit-level d
 
 ### [amcchord/macemu](https://github.com/amcchord/macemu) — SDL3 `UnlockTexture` fix
 - **Status**: ✅ Integrated as [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) (cited in `SheepShaver/src/SDL/video_sdl3.cpp:945`); also ⬆ upstream.
-- **Commit**: [`e596e21583e4`](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) (2026-01-31)
+- **Commit**: [`e596e21583e4`](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) (2026-01-31), written by kanjitalk755 and also present in this fork
 - "SDL3: Fixed so that blit is not required in `SDL_UnlockTexture()`"
 - We use SDL3 by default for SheepShaver — backported with the SDL3-default switch.
 

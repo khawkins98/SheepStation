@@ -49,7 +49,7 @@ Re-checked against `origin/main` (`docs/UPSTREAM-LINEAGE-SYNC.md`) to verify no 
 
 ## 3. Ptolemy 1.0 (v1.0-gold) Addendum (2026-12-17)
 
-Re-checked against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-14`, `GPL-2.0-or-later`; zero Ptolemy source imported):
+Re-checked against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-16`, `GPL-2.0-or-later`; zero Ptolemy source imported):
 
 1. **Quiet CINEBENCH 2003 A/B resolution (`a8a2f4ea` vs `5722f765`):**
    An earlier contended check had shown `5722f765` lower (`182..226` / `313 CB-CPU`) under `load1 = 9..82`. A quiet (`load5 < 2.5`) 3-round interleaved measurement (`SheepShaver/e2e/run_cinebench_ab.py`, exclusive lock) measured `a8a2f4ea` (`348, 346, 328 CB-CPU`, `79.642 s` median wall), `5722f765` `NS_UI_AUTH=0` (`344, 331, 345 CB-CPU`, `79.609 s` median wall), and `5722f765` `NS_UI_AUTH=1` (`348, 343, 345 CB-CPU`, `79.557 s` median wall) with `9/9` identical 3D castle crop SHA-256 (`max_abs_diff = 0`) and `[JIT-FASTPATH] state=LIVE`. See [`BENCHMARKS.md`](../BENCHMARKS.md#ptolemy-10-v10-gold-and-quiet-cinebench-2003-re-verification-2026-12-17).
