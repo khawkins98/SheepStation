@@ -9,7 +9,7 @@ but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-M
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
 
-See the [RC2 release notes](../docs/RELEASE-NOTES.md) for changes and known issues.
+See the [release notes](../docs/RELEASE-NOTES.md) for changes and known issues.
 The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.2.2 installer.
 For quick answers (also readable offline inside the app via **Help → SheepStation Help**), see the
 [FAQ](../docs/FAQ.md).
@@ -291,6 +291,7 @@ lazily on demand when you open a Linux app and shuts down automatically after id
   bundle (~678 MiB / ~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or
   toggle it on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves
   your files and app choices).
+- **Protect your Linux files.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
 - **Software Center & shortcuts:** In Finder, open the **UnClassic** volume (type **UnClassic**
   on the desktop and press **Command-O**). Open **Software Center** to launch
   pre-installed Firefox and Geany, install and remove Flathub apps such as GIMP (Flathub changes

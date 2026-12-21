@@ -211,6 +211,13 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .compare-table th,.compare-table td{border-bottom:1px solid #ddd;padding:9px 12px;text-align:left;vertical-align:top}
 .compare-table thead th{background:var(--site-panel);font-size:12px;text-transform:uppercase;letter-spacing:.8px}
 .compare-table tbody th{font-weight:bold;background:var(--site-panel);min-width:120px}
+.compare-table.bench-pairs{width:100%;min-width:460px;font-variant-numeric:tabular-nums}
+.bench-pairs tr th:first-child{position:sticky;left:0;min-width:110px;box-shadow:1px 0 #ccc}
+.bench-pairs :is(td,th:not(:first-child)){text-align:right;white-space:nowrap}
+@media(max-width:520px){
+.bench-pairs th,.bench-pairs td{padding:6px 4px;font-size:12px}
+.bench-pairs thead th{letter-spacing:0;font-size:11px}
+}
 .compare-table .compare-ours{background:var(--site-panel);box-shadow:inset 3px 0 var(--site-accent);font-weight:bold}
 .compare-table thead .compare-ours{background:var(--site-accent);color:#fff}
 .compare-fine-print{max-width:none;margin-bottom:25px}
@@ -238,6 +245,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .bench-swatch{display:inline-block;width:14px;height:10px;border:1px solid #00000026}
 .bench-swatch-ours{background:linear-gradient(#427699,#2b526d)}
 .bench-swatch-ref{background:linear-gradient(#bcc6cf,#98a5b0)}
+.bench-swatch-ptolemy,.bench-bar-ptolemy{background:linear-gradient(#619f87,#34745f)}
 .bench-swatch-vintage{background:linear-gradient(#c68642,#9b6127)}
 .bench-direction{font-weight:bold;text-transform:uppercase;letter-spacing:.7px;font-size:11px;color:var(--site-accent)}
 .bench-group{padding:16px 18px 18px;border-bottom:1px solid #ddd}

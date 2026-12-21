@@ -6,16 +6,18 @@
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue)](COPYING)
 [![Website](https://img.shields.io/badge/website-SheepStation-orange)](https://khawkins98.github.io/SheepStation/)
 
-**A classic Mac. With rocket boots.** Mac OS 9.2.2, at home on Apple silicon.
+**Mac OS 9. Better than it ever was.**
 
-SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu) that runs Mac OS
-9.2.2 in a native macOS app. Classic SheepShaver stopped at Mac OS 9.0.4; SheepStation keeps its
-lightweight, host-integrated design, adds a PowerPC-to-ARM64 JIT, and boots Apple's real New World
-startup ROM.
+SheepStation runs Apple’s Mac OS 9.2.2 on Apple silicon. Open a document in your favorite
+classic app, paste in text from macOS, then save it in a folder both Macs share.
 
-| Mac OS 9.2.2 with the optional SheepStation Dock | GIMP 3.2 running through UnClassic |
+SheepStation is a hard fork of [SheepShaver](https://github.com/cebix/macemu). Classic SheepShaver
+stopped at Mac OS 9.0.4. SheepStation keeps its lightweight design, adds a PowerPC-to-ARM64 JIT
+and boots Apple’s real New World ROM.
+
+| Finder with the optional Dock | Internet Explorer 5 with SheepSSL |
 |:---:|:---:|
-| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp) | ![GIMP toolbox, canvas and layers in a Mac OS 9 window](https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp) |
+| ![Finder showing Classic Mac Links above the SheepStation Dock](https://media.allaboutken.com/n/sheepstation/website/gt12-dock.webp?v=rc2) | ![Internet Explorer 5 displaying a simplified Hacker News page over HTTPS](https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp) |
 
 > [!IMPORTANT]
 > **Bring your own media.** SheepStation ships no Apple ROMs or Mac OS software. Supply a legally
@@ -36,7 +38,7 @@ Anyway**.
 
 Follow the [setup guide](https://khawkins98.github.io/SheepStation/setup.html) to create your
 first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
-[RC2 release notes](docs/RELEASE-NOTES.md) for changes and known issues.
+[release notes](docs/RELEASE-NOTES.md) for changes and known issues.
 
 ## Features
 
@@ -47,42 +49,47 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
   Mode** to float Mac OS 9 windows over macOS.
 - **Behaves like a real Mac.** Up to 1 GB RAM (Virtual Memory at 128–768 MB from the Memory control
   panel), in-place Restart, persistent PRAM, whole-machine Snapshots, **Suspend & Close**, and
-  **Finder Hibernate**.
+  **Finder Hibernate**. Live snapshots and Hibernate require both UnClassic and Hosted
+  OpenGL Preview to be off.
 - **PowerPC-to-ARM64 JIT.** AltiVec vector code compiles to ARM NEON where it can.
 - **Graphics, sound, mic & camera.** **SheepStation Display** is the default for new Macs
   (accelerated 2D QuickDraw, **Follow Window Size**, and optional **Hosted OpenGL Preview** via
-  Guest Tools; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
+  Guest Tools 13 in source builds; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
   settings), with KeyLargo Screamer sound, startup chime, and opt-in macOS microphone and QuickTime
   webcam bridges.
-- **Files, printing & Guest Tools 12.** A Work Disk that keeps resource forks, live multi-root
+- **Files, printing & Guest Tools.** A Work Disk that keeps resource forks, live multi-root
   Shared Folders, one-click PDF & macOS CUPS printing, the curated Software Library, and **Guest
-  Tools 12** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).
+  Tools** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).
 - **Classic web & UnClassic.** Experimental HTTPS browsing with simplified HTML 4 pages through
   SheepSSL, plus opt-in **UnClassic** to run modern Debian 13 ARM64 Linux apps (Firefox, Geany,
   GIMP, Flathub) inside Mac OS 9 windows.
+
+<img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp?v=rc2" width="400" alt="GIMP 3.2 running through UnClassic with its toolbox, canvas and layers in a Mac OS 9 window">
 
 [See all features →](https://khawkins98.github.io/SheepStation/product.html)
 
 ## Performance
 
-Measured head-to-head on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads
-(256 MB RAM, G4, Virtual Memory on) against QEMU 11.0.2 (`mac99`, G4; the same emulator engine used
-under UTM):
+We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtual Memory on.
+The [December 20 source build](docs/BENCHMARKS.md#december-20-rc3-source-build) supplied the
+results below except for [iMovie, retested December 21](docs/BENCHMARKS.md#december-21-imovie-retest).
+The RC2 download predates these builds. QEMU 11.0.2 and Ptolemy ran separately
+on the same host. [Ptolemy 1.0](docs/BENCHMARKS.md#ptolemy-10-benchmarks) used a G4 7455 with 512 MiB.
 
-| Workload (Mac OS 9.2.2) | SheepStation | QEMU 11.0.2 (UTM class) | Relative speed |
-|---|---:|---:|---:|
-| **AltiVec Fractal Carbon 1.3** (G4 vector) | **1.0 s** (`13,499 MFlops`) | 34.8 s (`388 MFlops`) | **~35× faster** |
-| **CINEBENCH 2003 3D render** (1 CPU) | **78.8 s** (`350 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~6.1× faster** (`6.25×` score) |
-| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **1.33–1.41 s CPU** (`3.07–3.20 s` wall) | 11.3–11.7 s | **~3.7× faster** |
-| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.12 s** (`1.72 s` CPU) | 5.03 s (`5.05 s` CPU) | **2.38× faster** (`2.94×` less CPU) |
-| **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
-| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **13.9–14.2 s** | 30.2–31.0 s | **~2.2× faster** |
-| **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
+| Workload | SheepStation | Ptolemy 1.0 | QEMU 11.0.2 | SheepStation vs. QEMU |
+|---|---:|---:|---:|---:|
+| Fractal Carbon 1.3 | 13,727.7 MFlops | 4,953.8 MFlops | 388 MFlops | 35.4× |
+| CINEBENCH 2003 single-CPU render | 359 CB-CPU | 358 CB-CPU | 56 CB-CPU | 6.41× |
+| iTunes 2.0.4 MP3 encode (30 s AIFF) | 3.71 s | 3.06 s | 11.34–11.66 s | ~3.1× |
+| Photoshop 7.0.1 Unsharp Mask (4096×4096 TIFF) | 2.12 s | 2.55 s | 5.03 s | 2.37× |
+| Finder System Folder duplicate (1,855 items) | 5.30 s | 11.22 s | 18.7 s | 3.53× |
+| Cold startup to Finder | 12.91 s | 26.09 s | 30.80 s | 2.39× |
+| iMovie 2.0.1 H.263 export (5 s DV) | 3.67 s | 2.97 s | 6.20–6.64 s | 1.69–1.81× |
 
-- **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `40.36B` retired ARM64 instructions in Wave 3) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
-- **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 averages `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU and `1.45×` Ptolemy 1.0b6), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
-- **Faster real apps & low idle power:** Bit-exact Photoshop 7.0.1 Unsharp Mask (`2.12 s`, `10.89 s` cold launch, `-11.6%` in Wave 3) and iTunes 2.0.4 MP3 encoding (`3.14 s`, `32.91B` insns); quiescent Finder idle drops to `4.0–5.1%` host CPU with `-76.3%` interrupt wakeups (`1,588/s`) and `-97–98%` package-idle wakeups (`65–99/s`).
-- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.84×` to `3.24×` QEMU: Graphics `32,015` [`2.06×`], Processor `9,494` [`1.84×`], Disk `24,378` [`2.87×`], CD-ROM `63,882` [`3.24×`]) and every Speedometer 4.02 subtest: FPU (`6.42×`), Math (`3.86×`), Mix (`2.94×`, `910.9`), CPU (`234.5` vs. `195.5`, `1.20×`), 16-bit QuickDraw (`228.05` vs. `180.0`, `1.27×`), 8-bit QuickDraw (`100.58` vs. `86.1`, `1.17×`), and Disk (`4.89` vs. `4.81`, `1.02×`).
+The [full results](docs/BENCHMARKS.md) include MacBench 5.0, Speedometer 4.02 and separate
+graphics tests for SheepStation Display and the opt-in Hosted OpenGL Preview.
+In a [Quake III test with Virtual Memory on](docs/BENCHMARKS.md#quake-iii-with-virtual-memory-on),
+resuming compiled game code after OpenGL calls raised the median from 31.25 to 139.90 FPS.
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
@@ -146,9 +153,20 @@ SheepStation descends from [`cebix/macemu`](https://github.com/cebix/macemu) →
 and the app's earlier name was *SiliconSheep*, which is why `NS_*` and `ns-*` names still appear
 ([glossary](docs/GLOSSARY.md#the-project-and-its-tools)).
 
-Thanks to Christian Bauer, Gwenolé Beauchesne, Marc Hellwig and the macemu contributors,
-kanjitalk755, Rui Carmo, and the Classic Mac researchers whose work made this possible, including
-QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPYRIGHT), on the
+Christian Bauer, Gwenolé Beauchesne, Marc Hellwig, kanjitalk755, Rui Carmo and the macemu
+contributors built the foundations of SheepStation. [QEMU](https://www.qemu.org/) gave us a
+working Mac OS 9 boot to compare against. We learned from how
+[DingusPPC](https://github.com/dingusdev/dingusppc) handles device interrupts, how
+[Dolphin](https://github.com/dolphin-emu/dolphin) maps PowerPC memory, and how
+[Elliot Nunn](https://github.com/elliotnunn/NanoKernel) documented Apple's NanoKernel.
+
+The people who wrote classic Mac software gave us a reason to do this work. Our tests include
+applying Unsharp Mask in Adobe Photoshop and encoding audio in Apple's iTunes.
+Thanks to the volunteers at [Macintosh Garden](https://macintoshgarden.org/) for preserving
+the applications and games you can rediscover through the
+[Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
+
+You can find more credits in [`COPYRIGHT`](COPYRIGHT), on the
 [credits page](https://khawkins98.github.io/SheepStation/story.html#credits), and in
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
 [August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)

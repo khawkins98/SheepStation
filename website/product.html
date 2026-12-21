@@ -182,7 +182,7 @@
 <circle cx="20" cy="20" r="17" fill="#fff1e5" stroke="#d45507" stroke-width="2"/>
 <path d="M20 11v9l6 4" fill="none" stroke="#b84908" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
-<span>~2 s Hibernate</span>
+<span>2.1 s in our restore test</span>
 </a>
 <a class="ad-tech-badge" href="https://github.com/khawkins98/SheepStation/blob/main/COPYING">
 <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
@@ -310,7 +310,7 @@
 <h3>Mac Library, Snapshots &amp; Backups</h3>
 <ul>
 <li>Create fresh 2–32 GB Macs, duplicate existing ones, or import a bootable partitioned Mac OS 9 disk image (such as a QEMU/UTM or real-Mac ATA/APM image) as a managed copy.</li>
-<li id="snapshots"><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable snapshots, use <strong>Suspend &amp; Close</strong>, or install <strong>Setup Hibernate</strong> for <strong>Finder → Special → Hibernate</strong>. In our Hibernate test on APFS, the Finder was ready in 2.1 seconds.</li>
+<li id="snapshots"><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable snapshots, use <strong>Suspend &amp; Close</strong>, or install <strong>Setup Hibernate</strong> for <strong>Finder → Special → Hibernate</strong>. In our Hibernate test on APFS, the Finder was ready in 2.1 seconds. Turn off UnClassic and Hosted OpenGL Preview to use live snapshots and Hibernate.</li>
 <li><strong>Storage &amp; Recovery</strong> keeps the newest five shut-down system-disk backups and creates a rollback copy before restoring.</li>
 </ul>
 </div>
@@ -319,7 +319,7 @@
 <h3>Native Windows, Graphics, Sound &amp; Input</h3>
 <ul>
 <li>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a> in Command-Tab, remembering window size and full-screen state, showing the active Mac OS app in the title bar, and supporting 32×32 color cursors, <strong>Direct Pointer</strong>, USB HID gamepads, and opt-in <strong>Seamless Mode</strong>.</li>
-<li><strong>SheepStation Display</strong> is the default graphics adapter for new Macs (accelerated 2D QuickDraw, <strong>Follow Window Size</strong>, and optional <strong>Hosted OpenGL Preview</strong> via Guest Tools); deprecated <strong>Standard Display</strong> and <strong>ATI Rage 128 Pro</strong> options remain available in Display settings. <a href="compare.html#display-opengl">2D &amp; OpenGL benchmarks →</a></li>
+<li><strong>SheepStation Display</strong> is the default graphics adapter for new Macs (accelerated 2D QuickDraw, <strong>Follow Window Size</strong>, and optional <strong>Hosted OpenGL Preview</strong> via Guest Tools 13 in source builds); deprecated <strong>Standard Display</strong> and <strong>ATI Rage 128 Pro</strong> options remain available in Display settings. <a href="compare.html#display-opengl">2D &amp; OpenGL benchmarks →</a></li>
 <li id="personal"><strong>Sound, Mic, Camera &amp; Memory:</strong> Power Mac audio (startup chime included), optional macOS microphone and QuickTime webcam support behind standard macOS privacy prompts, persistent PRAM, in-place <strong>Special → Restart</strong>, and <code>64 MB</code> to <code>1 GB</code> of RAM (Virtual Memory works at <code>128–768 MB</code>; off at <code>1024 MB</code>).</li>
 </ul>
 </div>
@@ -386,7 +386,7 @@
 </details>
 <details>
 <summary>Can I back up or snapshot my Mac?</summary>
-<p>Yes: both shut-down and live. For shut-down Macs, open <strong>Mac Settings → Storage &amp; Recovery</strong> (SheepStation keeps the newest five managed system-disk backups, creates a rollback copy before restoring, and exports copies anywhere). For running sessions, use <strong>Save Snapshot…</strong>, <strong>Suspend &amp; Close</strong>, or <strong>Finder → Special → Hibernate</strong> to capture the entire live machine and restore it in ~2 seconds via APFS copy-on-write and SHA-256 verification. Note that live snapshots and Hibernate stay disabled while UnClassic is turned on.</p>
+<p>Yes: both shut-down and live. For shut-down Macs, open <strong>Mac Settings → Storage &amp; Recovery</strong> (SheepStation keeps the newest five managed system-disk backups, creates a rollback copy before restoring, and exports copies anywhere). For running sessions, use <strong>Save Snapshot…</strong>, <strong>Suspend &amp; Close</strong>, or <strong>Finder → Special → Hibernate</strong> to capture the entire live machine and restore it later. Note that live snapshots and Hibernate stay disabled while either UnClassic or Hosted OpenGL Preview is turned on.</p>
 </details>
 <details id="faq-unclassic">
 <summary>What is UnClassic, and how do I run Linux apps inside Mac OS 9?</summary>
