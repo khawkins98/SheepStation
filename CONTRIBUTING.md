@@ -709,6 +709,11 @@ app. Update it in the same PR as the change:
 | Code in a Guest Tools program | [`NOTICE.txt`](SheepShaver/tools/guest-tools-launcher/NOTICE.txt), as well as the entry above |
 | Review history, commits and decisions | [`UPSTREAM-LINEAGE-SYNC.md`](docs/UPSTREAM-LINEAGE-SYNC.md) |
 
+In `CREDITS.md`, link the name to the project, then add a separate `Source:` line that links the
+exact file or commit by its full commit id. File links can rot; the project link should survive.
+Check who first wrote the code: if the project took it from somewhere else, credit the original
+author too. Copy any notice that its licence requires into `COPYRIGHT`.
+
 The README and the website's credits page are short summaries that link to `CREDITS.md`. Do not
 start another list of thanks.
 [`check_upstream_credits.py`](tools/check_upstream_credits.py) fails when a source comment records

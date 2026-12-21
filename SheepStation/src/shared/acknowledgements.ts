@@ -112,9 +112,14 @@ export function renderAcknowledgementsSearchStatus(
   return `Showing ${cargo.length} ${crateNoun} and ${npm.length} ${npmNoun} matching "${needle}".`;
 }
 
-/** Show CREDITS.md as plain text: drop Markdown marks and link targets, keep the words. */
+/**
+ * Show CREDITS.md as plain text: drop Markdown marks and link targets, keep the words.
+ * Section links and "Source:"/"Ours:" lines go too, because they are only links.
+ */
 export function creditsAsText(markdown: string): string {
   return markdown
+    .replace(/^(?:\[[^\]]+\]\(#[^)]*\)(?: ·)?\s*)+$/gm, "")
+    .replace(/^ +(?:Source|Ours): \[[\s\S]*?\)\.\n/gm, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^#+ /gm, "")
     .replace(/\*\*|`/g, "")

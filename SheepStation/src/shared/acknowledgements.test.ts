@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  creditsAsText,
   filterThirdPartyPackages,
   renderAcknowledgementsBody,
   renderAcknowledgementsPackagesHtml,
@@ -71,6 +72,20 @@ describe("acknowledgements viewer", () => {
     expect(html).toContain("Code we adapted\n- Isaac Braud, SheepRazor: &lt;OpenGL&gt;</pre>");
     expect(html.indexOf("(CREDITS.md)")).toBeLessThan(html.indexOf("(README.txt)"));
     expect(html.match(/<details class="ack-readme-wrap" open>/g)).toHaveLength(1);
+  });
+
+  it("leaves out section links and source lines, which are only links", () => {
+    const credits = [
+      "# Credits", "", "[One](#one) · [Two](#two) ·", "[Three](#three)", "", "## One", "",
+      "- **Ann**, [proj](https://example.org/p)",
+      "  - A timer fix.",
+      "    Source: [`a.c`](https://example.org/a.c),",
+      "    [`b.c`](https://example.org/b.c).",
+      "    Ours: [`c.c`](shared/c.c).",
+      "- **Bo**: Source: kept.", "",
+    ].join("\n");
+    const text = creditsAsText(credits);
+    expect(text).toMatch(/^Credits\s+One\n\n- Ann, proj\n  - A timer fix\.\n- Bo: Source: kept\.$/);
   });
 
   it("opens the bundled index when an older bundle has no credits", () => {
