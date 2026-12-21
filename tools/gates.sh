@@ -1145,6 +1145,7 @@ gates_allowlist_scope() {
 # SheepShaver/e2e/tests/test_uidump_dialog_text.py or ui-dialog-text-schema.json)
 # is refused and directed to `tools/gates.sh task-observer`.
 _gates_is_e2e_offline_path() {
+    [[ "$1" == "docs/newworld-boot/addresses.tsv" ]] && return 1
     case "$1" in
         SheepShaver/e2e/*|*.md|docs/*|.github/ISSUE_TEMPLATE/config.yml) return 0 ;;
     esac
@@ -1163,6 +1164,7 @@ gates_e2e_offline_scope() {
 # launcher/disc scripts, mk/host-tools.mk, and non-gate docs (never addresses.tsv
 # and never any registered observer surface or SheepShaver/Makefile).
 _gates_is_host_cpp_path() {
+    [[ "$1" == "docs/newworld-boot/addresses.tsv" ]] && return 1
     case "$1" in
         SheepShaver/tools/test-vde-*/*) return 1 ;;
         SheepShaver/src/sheepssl/*|\

@@ -362,7 +362,11 @@ class CatalogueParityTest(unittest.TestCase):
             or ('TEST_TOOLS_CI_MODULES' in recipe and 'mk/test-tools-ci.txt' in make),
             'test-tools-ci does not consume mk/test-tools-ci.txt or test_env_catalogue_parity',
         )
-        modules = [line.split('#', 1)[0].strip() for line in manifest.splitlines()]
+        modules = [
+            tok
+            for line in manifest.splitlines()
+            for tok in line.split('#', 1)[0].split()
+        ]
         self.assertIn('test_env_catalogue_parity', modules)
 
     def test_automatic_route_watches_all_parity_inputs(self):

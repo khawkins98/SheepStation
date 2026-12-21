@@ -159,6 +159,8 @@ def check(root: Path) -> list[str]:
             if line.lstrip().startswith("#"):
                 continue
             bases = [own / d for d in CD.findall(line)] + [root / d for d in CD.findall(line)]
+            if rel.endswith(".mk") and own.name == "mk":
+                bases += [own.parent]
             bases += workdirs + [own, root]
             names = []
             for m in UNITTEST.finditer(line):

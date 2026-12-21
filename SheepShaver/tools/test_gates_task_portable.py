@@ -3309,7 +3309,8 @@ class ToolsTierScope(unittest.TestCase):
             with (root / rel).open("a") as fh:
                 fh.write("# new case\n")
             mode = self.select_mode(root)
-            (root / "tools/gates.sh").open("a").write("\n# policy edit\n")
+            with (root / "tools/gates.sh").open("a") as fh:
+                fh.write("\n# policy edit\n")
             both = self.select_mode(root)
         finally:
             tmp.cleanup()
@@ -3827,6 +3828,10 @@ class AutoTierSelection(unittest.TestCase):
             # e2e-offline + docs -> e2e-offline
             (("SheepShaver/e2e/sse2e/helper.py", "SheepShaver/e2e/tests/test_sample.py",
               "docs/guide.md"), "e2e-offline"),
+            # Mixed addresses.tsv + e2e-offline or host-cpp falls back to task
+            # (matching gates_allowlist_scope refusal of addresses.tsv).
+            (("docs/newworld-boot/addresses.tsv", "SheepShaver/e2e/sse2e/helper.py"), "task"),
+            (("docs/newworld-boot/addresses.tsv", "SheepShaver/src/sheepssl/sheepssl_policy.cpp"), "task"),
             # SheepStation + docs -> product-smoke
             (("SheepStation/src/main.ts", "SheepStation/src-tauri/src/lib.rs", "README.md"),
              "product-smoke"),

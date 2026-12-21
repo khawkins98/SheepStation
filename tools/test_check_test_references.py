@@ -30,6 +30,10 @@ MANIFEST = """\
 test_a
 test_b fixture-dir.test_c # inline comment with test_commented_inline
 """
+MICROTESTS_MK = """\
+test-micro:
+\t@python3 tools/test_a.py
+"""
 WORKFLOW = """\
 jobs:
   t:
@@ -48,6 +52,7 @@ class CheckTestReferencesTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         files = {
             "SheepShaver/Makefile": MAKEFILE,
+            "SheepShaver/mk/microtests.mk": MICROTESTS_MK,
             "SheepShaver/mk/test-tools-ci.txt": MANIFEST,
             "SheepShaver/tools/test_a.py": "",
             "SheepShaver/tools/test_b.py": "",
@@ -87,6 +92,12 @@ class CheckTestReferencesTests(unittest.TestCase):
         rc, out = self.run_check()
         self.assertEqual(rc, 1, out)
         self.assertIn("SheepShaver/mk/test-tools-ci.txt:3: fixture-dir.test_c", out)
+
+    def test_mk_include_resolves_parent_dir_and_catches_deletion(self):
+        self.remove("SheepShaver/tools/test_a.py")
+        rc, out = self.run_check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("SheepShaver/mk/microtests.mk:2: tools/test_a.py", out)
 
     def test_manifest_module_and_backlog_entry_fail(self):
         self.remove("SheepShaver/tools/test_b.py")

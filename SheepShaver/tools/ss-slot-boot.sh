@@ -772,7 +772,7 @@ elif [[ "$(_resolve_ns_env_var NS_TESTBENCH)" == "1" ]]; then
 fi
 
 # Validate caller env tokens early (K=V form).
-# --env is SPACE-separated (parsed via `read -a` above). A ';'-joined string is a
+# --env accepts repeatable single-assignment K=V tokens. A ';'-joined string is a
 # COMMON MISTAKE: it arrives as ONE token like 'A=1;B=1;C=1', passes the *=* check
 # (it contains '='), and silently sets only A=1 (to the garbage value '1;B=1;C=1') —
 # so you unknowingly run the wrong gate config. Catch it loudly. (See the 2026-06-17
@@ -784,11 +784,12 @@ for kv in "${ENV_EXTRA[@]:-}"; do
     # no '=' after the ';', so it's allowed.
     if [[ "$kv" == *";"*"="* && "${kv#*;}" == *"="* ]]; then
         die "--env token looks like ';'-joined vars: $kv
-       --env is SPACE-separated, not ';'-separated. A ';'-joined string sets only the
-       first var (silently running the wrong config). Use spaces between vars:
-         --env 'NS_M18_TRAMPOLINE=1 NS_M18_NK_SUPERVISOR=1 NS_M18_PAGED_MMU=1'
+       --env expects repeatable single-assignment K=V flags, not ';'-separated strings.
+       A ';'-joined string sets only the first var (silently running the wrong config).
+       Pass one --env flag per assignment:
+         --env NS_M18_TRAMPOLINE=1 --env NS_M18_NK_SUPERVISOR=1 --env NS_M18_PAGED_MMU=1
        (A single value that itself needs ';' — e.g. NS_M18_PAGED_READ=0xA:1;0xB:1 —
-       is fine as ONE space-token; the emulator parses the internal ';'.)"
+       is fine as ONE --env token; the emulator parses the internal ';'.)"
     fi
 done
 
