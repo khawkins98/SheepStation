@@ -33,37 +33,73 @@ Having the **guest agent allocate and own the request buffer** keeps address-spa
 
 The guest agent constructs a 68k Mixed Mode stub identical in calling convention to `gt_emit_guest_tools_installed()` (`SheepShaver/tools/guest-tools-launcher/guest_tools_common.h:392-458`):
 
-- `0xfe67` (`M68K_EMUL_OP_DEBUG_STR`) receives the Pascal string pointer on the 68k stack (`a7 + 4`), validated page-wise by `emul_op.cpp:3559-3569` (`NS_HLE_SITE(EMULOP_STACK)` and `NS_HLE_SITE(DEBUG_STR)`).
+- `0xfe67` (`M68K_EMUL_OP_DEBUG_STR`) receives the Pascal string pointer on the 68k stack (`a7 + 4`), validated page-wise by `emul_op.cpp:3557-3566` (`NS_HLE_SITE(EMULOP_STACK)` and `NS_HLE_SITE(DEBUG_STR)`).
 - Prefix: `"[SHEEPSTATION-AGENT]"` (20 bytes), dispatched in `emul_op.cpp` before `WarningAlert()` so no agent string can leak to `WarningAlert` even when malformed or refused.
 - Register inputs at `0xfe67` entry (preserved/loaded by the 68k stub):
-  - `D0`: Protocol magic/version `0x47410100` (`'GA'`, version `1`, `0x00`) for poll/reply calls.
-  - `D1`: `guest_buf_ptr` (`uint32_t`, guest logical address of the agent's request/payload buffer).
-  - `D2`: `guest_buf_max_len` (`uint32_t`, byte capacity of `guest_buf_ptr`).
-  - `D3`: For `poll`: `0` (or last completed `seq` ack). For `reply`: `request_seq` (`uint32_t`), while `D1`/`D2` point to the agent's reply buffer (read-only from host perspective).
+  - `D0`: Protocol magic/version `0x47410100` (`'GA'`, version `1`, `0x00`) for `poll` and `reply` calls (ignored/unused on `nonce` queries, which only read `D0..D3` outputs).
+  - `D1`: `guest_buf_ptr` (`uint32_t`, guest logical address of the agent's request/reply buffer). On `reply` with no payload (e.g. `open`, `quit`, `activate`, or error replies), the agent MUST pass `D1 = 0, D2 = 0` so the host skips `VMGB_ACCESS_READ` buffer validation completely.
+  - `D2`: `guest_buf_max_len` (`uint32_t`, byte capacity on `poll` in `[64, 2048]`; on `reply`, exact payload length in `[0, 2048]`).
+  - `D3`: `0` on `poll`; `request_seq` (`uint32_t`) on `reply`.
 - Command Pascal string forms (all <= 255 bytes):
-  - `"[SHEEPSTATION-AGENT]poll nonce=<session_nonce_hex>"`
-  - `"[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<session_nonce_hex>"` (with optional bounded payload in `[D1, D1+D2)` for `list Finder windows`, read by the host via `NS_HLE_SITE_GUEST_AGENT_BUF` `VMGB_ACCESS_READ`).
+  - `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"` (zero guest RAM writes; returns up to 12 ASCII hex chars per part of the 32-char `NS_GUEST_AGENT_NONCE` in `D1..D3` when `NS_GUEST_AGENT_ARM=1`, else `0`).
+  - `"[SHEEPSTATION-AGENT]poll nonce=<32-hex>"`
+  - `"[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>"`
+
+#### Exact `D0..D3` Output Register Contract
+
+Numeric status constants (`NS_GA_RESULT_*` returned in `D0`):
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `NS_GA_RESULT_IDLE` | `0` | `poll` succeeded; no request pending (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_OK` | `1` | On `poll`: request written to `[ptr, ptr + payload_len)` (`D1 = request_seq`, `D2 = payload_len`, `D3 = (verb_id << 16) | flags`). On `reply`: reply accepted (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_UNARMED` | `2` | `NS_GUEST_AGENT_ARM != 1` or missing nonce; zero guest RAM written (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_BAD_NONCE` | `3` | Armed, but `nonce=` mismatches `NS_GUEST_AGENT_NONCE` (e.g. post-snapshot restore or rogue caller); zero guest RAM written (`D1=D2=D3=0`). Agent re-syncs via `[SHEEPSTATION-AGENT]nonce part=<0|1|2>`. |
+| `NS_GA_RESULT_RATE_LIMITED` | `4` | Guest polled faster than `10 ms` or over-rate reply; zero guest RAM written (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_INVALID_BUF` | `5` | Invalid `(ptr, max_len)` or VM/bounds/span check failed; zero guest RAM written (`D1=D2=D3=0`). |
+| `NS_GA_RESULT_REJECTED` | `6` | Malformed Pascal string, unknown subcommand, or stale/unmatched `reply` `seq` (`D1=D2=D3=0`). |
+
+For `"[SHEEPSTATION-AGENT]nonce part=<0|1|2>"`:
+- When `NS_GUEST_AGENT_ARM=1` and `part` is `0`, `1`, or `2`: `D0 = 0x47410000u | (part << 8) | chunk_len` (`chunk_len` is `12` for parts `0` and `1`, `8` for part `2` of the 32-hex nonce), and `D1..D3` hold 4 big-endian ASCII bytes per register (matching `ns_testbench_pack_nonce_regs()` in `testbench_bridge.h:69-84`, zero-padded in `D3` for `part=2`).
+- When unarmed or `part` is invalid: `D0 = D1 = D2 = D3 = 0`.
+
+#### Fixed-Endian Binary Buffer Payload Format (No Guest JSON Parser)
+
+Retro68 guest C applications in `SheepShaver/tools/guest-tools-launcher/` link only Classic Toolbox libraries (`InterfaceLib`, `AppearanceLib`, `ObjectSupportLib`, `NavigationLib`) and carry no JSON parser. To keep the guest binary small and eliminate string-escape parsing bugs inside Mac OS 9, the **host C++ bridge** parses/validates RPC JSON and packs a fixed big-endian binary request into `[ptr, ptr + payload_len)`, and parses the binary `list Finder windows` reply back into JSON:
+
+- **Host-to-guest request packet (`poll` output, `payload_len <= 2048`):**
+  - **Header (16 bytes, big-endian):** `magic: uint32_t` (`0x47415251`, `'GARQ'`), `version: uint16_t` (`1`), `verb_id: uint16_t` (`1=open, 2=quit, 3=activate, 4=list_finder_windows`), `seq: uint32_t` (equals `D1`), `flags: uint16_t`, `body_len: uint16_t` (`payload_len - 16`, `<= 2032`).
+  - **Verb bodies (strings encoded as MacRoman via `guest_settings_bridge.cpp`'s `utf8_to_macroman` table, rejecting control bytes `< 0x20` and `0x7f`):**
+    - `verb_id=1` (`open`, `flags=0` app): `creator: uint32_t` (`0` if by name), `name_len: uint8_t` (`0..63`), `name_macroman[name_len]`.
+    - `verb_id=1` (`open`, `flags=1` doc): `app_creator: uint32_t` (`0` = Finder `'MACS'`), `app_name_len: uint8_t` (`0..63`), `hfs_path_len: uint8_t` (`1..255`), `app_name_macroman[app_name_len]`, `hfs_path_macroman[hfs_path_len]`.
+    - `verb_id=2` (`quit`) / `verb_id=3` (`activate`): `flags=0`, `creator: uint32_t` (`0` if by name), `name_len: uint8_t` (`0..63`), `name_macroman[name_len]`.
+    - `verb_id=4` (`list Finder windows`): `flags=0`, `max_windows: uint8_t` (`1..32`), `body_len = 1`.
+- **Guest-to-host reply packet (`list Finder windows` only, `reply_len <= 2048`):**
+  - **Header (8 bytes, big-endian):** `magic: uint32_t` (`0x47415250`, `'GARP'`), `version: uint16_t` (`1`), `count: uint8_t` (`0..32`), `truncated: uint8_t` (`0|1`).
+  - **Entries (`count` records, packed sequentially):** `index: int16_t`, `visible: uint8_t`, `bounds_top: int16_t`, `bounds_left: int16_t`, `bounds_bottom: int16_t`, `bounds_right: int16_t`, `name_len: uint8_t` (`0..127`), `name_macroman[name_len]`. Host verifies exact byte exhaustion (`offset == reply_len`) and converts `name_macroman` to UTF-8 via `guest_settings_bridge.cpp`'s `kMacRomanToUnicode` table. If `32` windows would exceed `2048` bytes, the agent stops appending and sets `truncated = 1`.
 
 ### 1.3 Buffer bounds, pointer validation, and VM-on page presence
 
 - **Allocator & size limits:**
-  - The guest agent allocates a single fixed **2048-byte (`NS_GA_BUF_MAX_LEN = 2048`)** request/reply buffer once at startup, **4 KiB page-aligned** (or `NewPtr(4096)` sliced to a 2048-byte region that does **not** cross a 4 KiB page boundary: `(ptr & 0xfffu) + max_len <= 0x1000u`).
-  - Host enforces `NS_GA_BUF_MIN_LEN = 64` and `NS_GA_BUF_MAX_LEN = 2048`. Requests with `max_len < 64` or `max_len > 2048` are refused immediately before any address lookup.
+  - The guest agent allocates a single fixed **2048-byte (`NS_GA_BUF_MAX_LEN = 2048`)** request/reply buffer once at startup, **contained strictly inside one 4 KiB page** (`(ptr & 0xfffu) + max_len <= 0x1000u`, e.g., `NewPtr(4096)` rounded up to a 4 KiB boundary).
+  - Host enforces `NS_GA_BUF_MIN_LEN = 64` and `NS_GA_BUF_MAX_LEN = 2048` on `poll` (and `0 <= reply_len <= 2048` on `reply`, skipping buffer checks entirely when `D1 == 0 && D2 == 0`).
 - **Zero-fault host validation (reusing `guest_ptr_bounds.h` + `hle_guest_span.h`):**
-  1. **Arithmetic & alignment guard (`guest_ptr_bounds.h`):**
-     - Check `(ptr & 1u) == 0` (word-aligned guest buffer).
+  1. **Alignment, wrapping, and VM-off bounds (`guest_ptr_bounds.h`):**
+     - Check `(ptr & 1u) == 0` and `(ptr & 0xfffu) + max_len <= 0x1000u` (single-page containment).
      - Check 64-bit non-wrapping extent: `(uint64_t)ptr + (uint64_t)max_len <= 0x100000000ULL`.
-     - Under `!PagedMmuEnabled()` (VM off), `vm_guest_buffer_policy.h` step 4 (`VMGB_SERVED_FLAT_NO_MMU`) does **not** reject out-of-RAM pointers by itself (`vm_guest_buffer_policy.h:69-71`). Therefore, the bridge MUST first check `guest_ptr_ok_vm(ptr, RAMBase, RAMSize, paged_vm_active, logical_mapped)` and `guest_range_ok_vm(ptr + max_len - 1, RAMBase, RAMSize, paged_vm_active, logical_mapped)` (`SheepShaver/src/guest_ptr_bounds.h:50-61`), rejecting `< 0x100`, ROM, SheepMem, and anything outside `[RAMBase, RAMBase + RAMSize)` when `!paged_vm_active`.
-     - Also reject overlap with emulator-invented/kernel apertures (`ROMBase..+ROM_AREA_SIZE`, `ns_sheepmem_data_base..+ns_sheepmem_data_size`, `KERNEL_DATA_BASE`, `KERNEL_DATA2_BASE`, and `mmio_bus` ranges).
+     - Under `!PagedMmuEnabled()` (VM off), `vm_guest_buffer_policy.h` step 4 (`VMGB_SERVED_FLAT_NO_MMU`) does **not** reject out-of-RAM pointers by itself (`vm_guest_buffer_policy.h:69-71`). Therefore, the bridge calls `guest_ptr_ok_vm(ptr, RAMBase, RAMSize, paged_vm_active, logical_mapped)` and `guest_range_ok_vm(ptr + max_len - 1, RAMBase, RAMSize, paged_vm_active, logical_mapped)` (`SheepShaver/src/guest_ptr_bounds.h:50-61`), where under `!paged_vm_active` they enforce `[0x100, RAMBase + RAMSize)` (rejecting `< 0x100` and past-RAM pointers), and under `paged_vm_active` `logical_mapped` is supplied from a non-faulting MMU translation probe before/alongside `ns_hle_guest_span_access()` so `< 0x100` and unmapped logical addresses are refused cleanly.
+     - Explicitly reject overlap with emulator-invented/kernel apertures (`ROMBase..+ROM_AREA_SIZE`, `ns_sheepmem_data_base..+ns_sheepmem_data_size`, `KERNEL_DATA_BASE`, `KERNEL_DATA2_BASE`, and `mmio_bus` ranges).
   2. **Contiguous host-backing & VM-on page-presence check (`hle_guest_span.h` / `vm_guest_buffer.cpp`):**
      - Add `NS_HLE_SITE_GUEST_AGENT_BUF` (append-only) to `enum` in `SheepShaver/src/include/hle_guest_span.h` and `k_site_names[]` in `SheepShaver/src/machine/hle_guest_span.cpp`.
-     - Call `ns_hle_guest_span_access(NS_HLE_SITE_GUEST_AGENT_BUF, ptr, max_len, VMGB_ACCESS_WRITE)`.
+     - Call `ns_hle_guest_span_access(NS_HLE_SITE_GUEST_AGENT_BUF, ptr, max_len, VMGB_ACCESS_WRITE)` (or `VMGB_ACCESS_READ` for `reply` when `D2 > 0`).
      - Under Coherent Memory VM-on (`NS_M18_XLATE=1`), `vm_guest_buffer_host_access_ex()` runs:
        - Refusal checks for `len == 0`, 32-bit wrap, `is_mmio()` endpoints, and `VMGB_REFUSED_ROM_WRITE` (`vm_guest_buffer.cpp:609-612`).
-       - `vmgb_hle_span_precheck` (`ns_xlate_vmgb_precheck` in `ppc-execute.cpp:8406`) / `translate_span()` verifying `MSR[DR] == 1`, active BAT/HTAB translation on every page of `[ptr, ptr + max_len)`, physical contiguity (`VMGB_REFUSED_DISCONTIGUOUS` if straddling non-adjacent frames), and physical backing inside `[RAMBase, RAMBase + RAMSize)` (`VMGB_REFUSED_PHYS_UNBACKED`).
-       - **Paging under Mac OS 9 Virtual Memory:** If the guest buffer's page is currently paged out to the VM backing file, `translate_span()` / `ns_xlate_vmgb_precheck()` finds no present translation and returns `NULL` (`VMGB_REFUSED_NO_TRANSLATION`). The host **never touches guest memory and never takes a SIGSEGV**.
-       - **Guest-side residency requirement:** Immediately before entering the `0xfe67` trap for `poll` or `reply`, the agent writes a sentinel pattern (e.g., `memset(buf, 0, 4)` / touches the first and last byte of `[ptr, ptr + max_len)` in guest code, or pins the small 2 KiB buffer via `HoldMemory()` if Virtual Memory is active, releasing on quit). Touching the buffer page(s) in user mode immediately prior to `0xfe67` triggers any normal guest DSI page-in cleanly in PPC mode before the EmulOp runs, ensuring `ns_hle_guest_span_access` finds a resident, translated page with `zero` host-write faults. Because `max_len <= 2048` fits inside one 4 KiB page (when aligned as required above), `VMGB_REFUSED_DISCONTIGUOUS` cannot occur for valid agent buffers.
-     - **Page-protection caveat (`vm_guest_buffer.h:20-23`):** `vm_guest_buffer_host_access_ex` does not consult guest PTE `PP` bits, only host-owned RAM backing. Because the buffer is guest-allocated heap (`NewPtr`) and touched writable by the agent before trapping, and because the host rejects `< 0x100`, ROM, SheepMem, KDP/EDP, and MMIO, a rogue guest cannot aim the host write at ROM or host structures. (A guest aiming `ptr` at its own writable heap can overwrite its own heap, which it already has privilege to do directly.)
+       - `vmgb_hle_span_precheck` (`ns_xlate_vmgb_precheck` in `ppc-execute.cpp:8999-9035`) / `translate_span()` verifying `MSR[DR] == 1`, active BAT/HTAB translation on the page (`VMGB_REFUSED_NO_TRANSLATION` if paged out), physical contiguity (`VMGB_REFUSED_DISCONTIGUOUS`), and physical backing inside `[RAMBase, RAMBase + RAMSize)` (`VMGB_REFUSED_PHYS_UNBACKED`).
+       - **Paging under Mac OS 9 Virtual Memory:** If the guest buffer's page is currently paged out to the VM backing file, `ns_xlate_vmgb_precheck()` / `translate_span()` finds no present translation and returns `NULL` (`VMGB_REFUSED_NO_TRANSLATION`). The host **never touches guest memory and never takes a SIGSEGV**.
+     - **Important existing `VMGB_ACCESS_WRITE` gap (`vm_guest_buffer.cpp:495-507, 602-618` and `ppc-execute.cpp:8810-8852, 9021`):**
+       - Today, `vm_guest_buffer_host_access_ex()` checks `ROMBase` overlap for `VMGB_ACCESS_WRITE` (`:609-612`), then delegates to `vm_guest_buffer_host_ex()`, which does **not** forward `VMGB_ACCESS_WRITE`: `ns_xlate_vmgb_precheck()` calls `guest_xlate_hle_resolve(addr, false, ...)` (`write = false`), and `vm_do_get_real_address_width()` / `vm_do_get_real_address_intent(..., NS_XL_HLE_UNKNOWN)` do not enforce `PP` or mark guest PTE `C=1` (dirty). (Reading or `HoldMemory()` alone would leave `C=0`, allowing the Mac OS 9 VM pager to discard host-written bytes on eviction!)
+       - **Mandatory guest write-touch rule:** Immediately before **every** `0xfe67` `poll` trap, the guest agent MUST execute an unconditional **guest write store** into the single-page buffer (`*(volatile uint32_t *)ptr = 0` and touch the tail word `*(volatile uint32_t *)(ptr + max_len - 4) = 0`). In PPC user mode, that store faults in any paged-out page (`DSI`), verifies guest `PP` writability natively, and sets `R=1, C=1` in the guest's `FlatPageList`/HTAB PTE **before** `0xfe67` enters the host. (`HoldMemory()` or a read-only touch is NOT sufficient as a standalone alternative.)
+       - **C2 host defense-in-depth:** In Wave 4 C2 (`#159`), extend `vm_guest_buffer_host_access_ex()` / `ns_xlate_vmgb_precheck()` to propagate `NS_XL_HLE_WRITE` (`write = true`) when `VMGB_ACCESS_WRITE` is passed, checking `PP` writability and setting `C=1` on the host side as well.
 
 ### 1.4 Host failure handling when validation fails
 
@@ -74,20 +110,18 @@ If **any** check above fails (unaligned `ptr`, `max_len` out of `[64, 2048]`, `g
 
 ### 1.5 Chunked `D0`-`D3` fallback specification (if buffer write is rejected)
 
-If maintainer review or future policy rejects **all** host writes to guest RAM on `0xfe67`, the exact fallback transfers host-to-guest request payloads exclusively through 68k registers `D0`-`D3` (mirroring `ns_guest_settings_read_name_chunk` in `guest_settings_bridge.cpp:526-557` and `ns_testbench_pack_nonce_regs` in `testbench_bridge.h:69-84`):
+If maintainer review or future policy rejects **all** host writes to guest RAM on `0xfe67`, the exact fallback transfers the identical fixed-endian binary request packet (§1.2) exclusively through 68k registers `D0`-`D3` (mirroring `ns_guest_settings_read_name_chunk` in `guest_settings_bridge.cpp:526-557` and `ns_testbench_pack_nonce_regs` in `testbench_bridge.h:69-84`):
 
 - **Guest poll command:**
-  `"[SHEEPSTATION-AGENT]poll-chunk seq=<u32> chunk=<0..15> nonce=<session_nonce_hex>"`
-  (Pass `seq=0, chunk=0` when idle to check whether a new request is pending.)
+  `"[SHEEPSTATION-AGENT]poll-chunk seq=<u32> chunk=<0..64> nonce=<32-hex>"`
+  (Pass `seq=0, chunk=0` when idle to check whether a new request is pending; `D1=D2=0`.)
 - **Register layout returned in `D0`-`D3` (zero guest RAM writes):**
-  - **Chunk 0 (header + first 8 payload bytes, or 12 bytes with compact header):**
-    - `D0`: `[31:24] = 0x47 ('G')`, `[23:16] = 0x02 (chunked proto v2)`, `[15:8] = status` (`0 = idle/none`, `1 = chunk_ok`, `2 = unarmed`, `3 = bad_nonce`, `4 = busy/stale`), `[7:0] = chunk_index (0..15)`.
-    - For `chunk == 0` when `status == 1`:
-      - `D1`: `[31:16] = total_bytes (1..192)` (or `<= 192` across 16 chunks of 12 bytes), `[15:0] = request_seq_low16` (or full `D1 = request_seq` and `D2[31:16] = total_bytes`, `D2[15:0] = crc16`, carrying 12 payload bytes per chunk in chunks `1..16`). Using chunk `0` solely as metadata (`D1 = request_seq`, `D2 = (total_bytes << 16) | crc16`, `D3 = (verb_id << 16) | max_chunk`) and chunks `1..N` (`1 <= N <= 64`, 12 bytes/chunk, up to 768 bytes) in `D1..D3` gives clean framing:
-        - Chunk `k >= 1`: `D0 = 0x47020100 | k`, `D1` = bytes `0..3` big-endian, `D2` = bytes `4..7` big-endian, `D3` = bytes `8..11` big-endian (zero-padded at tail).
-    - **Integrity & concurrency:** If `request_seq` changes or cancels mid-transfer, `D0` reports `status = 4 (stale)` so the agent discards partial chunks cleanly. The agent verifies `crc16` across `total_bytes` before executing.
-  - **Guest-to-host replies in fallback mode:** Small fixed replies (`ok` / `OSErr`) fit directly in the Pascal string `"[SHEEPSTATION-AGENT]reply seq=<u32> oserr=<i16> nonce=<X>"`. Larger replies (`list Finder windows`) stream guest-to-host via consecutive `"[SHEEPSTATION-AGENT]reply-chunk seq=<u32> idx=<k> total=<n> data=<hex_or_b64> nonce=<X>"` Pascal strings (each <= 255 bytes, zero host reads of arbitrary pointers needed).
-  - **Latency cost:** A 256-byte verb request takes ~22 synchronous `0xfe67` calls inside one `WaitNextEvent` turn (~<1 ms total inside one idle slice, no extra `WaitNextEvent` tick needed between chunks).
+  - `D0`: `[31:24] = 0x47 ('G')`, `[23:16] = 0x02 (chunked proto v2)`, `[15:8] = status` (`0 = idle`, `1 = chunk_ok`, `2 = unarmed`, `3 = bad_nonce`, `4 = rate_limited`, `5 = stale_seq`, `6 = rejected`), `[7:0] = chunk_index (0..64)`.
+  - For `chunk == 0` when `status == 1` (request pending): `D1 = request_seq`, `D2 = (total_bytes << 16) | crc16` (`total_bytes <= 768`, CRC-16/CCITT over the binary request packet), `D3 = (verb_id << 16) | total_chunks` (`1 <= total_chunks <= 64`).
+  - For `chunk == k` (`1 <= k <= total_chunks`): `D0 = 0x47020100u | k`, `D1` = bytes `0..3` big-endian, `D2` = bytes `4..7` big-endian, `D3` = bytes `8..11` big-endian (zero-padded at tail).
+  - **Integrity & concurrency:** If `request_seq` changes or cancels mid-transfer, `D0` reports `status = 5 (stale_seq)` so the agent discards partial chunks cleanly. The agent verifies `crc16` across `total_bytes` before executing.
+- **Guest-to-host replies in fallback mode:** Small fixed replies (`open`, `quit`, `activate`, errors) carry `D1 = 0, D2 = 0` in the existing Pascal string `"[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>"`. Larger replies (`list Finder windows`) stream guest-to-host via consecutive `"[SHEEPSTATION-AGENT]reply-chunk seq=<u32> idx=<k> total=<n> data=<hex> nonce=<32-hex>"` Pascal strings (each <= 255 bytes, zero host reads of guest pointers needed).
+- **Latency cost:** A typical 64-byte verb request takes 7 synchronous `0xfe67` calls (a 256-byte request takes 23 calls) inside one `WaitNextEvent` turn (~<1 ms total inside one idle slice, no extra `WaitNextEvent` tick needed between chunks).
 
 ---
 
@@ -121,16 +155,12 @@ If maintainer review or future policy rejects **all** host writes to guest RAM o
 
 - **Warm or cold Guest Restart (`Special -> Restart` / same-PID Restart):**
   - Mac OS 9 quits all running background apps (including `SheepStation Agent`) during Shutdown/Restart, resets guest RAM, and re-launches `SheepStation Agent` from `Startup Items` on the next boot.
-  - On the host side, `EmulOpResetGuestServices()` (`SheepShaver/src/emul_op.cpp:427-449`) calls `ns_guest_agent_reset()`: clears any in-flight mailbox request (returning `stale-session` to any waiting RPC caller), clears rate-limiter timestamps, resets `agent_present = false`, and **retains** the launch-session `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` (since same-PID Restart keeps the same VM session; or rotates if `Supervisor` relaunches). Wait-for-agent polls return `agent-absent` until the new generation's agent starts up and sends its first `poll`.
+  - On the host side, `EmulOpResetGuestServices()` (`SheepShaver/src/emul_op.cpp:427-449`) calls `ns_guest_agent_reset()`: clears any in-flight mailbox request (returning `stale-session` to any waiting RPC caller), clears rate-limiter timestamps, resets `agent_present = false`, and **retains** the launch-session `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` (since same-PID Restart keeps the same VM session; or rotates if `main.rs` / `supervisor.rs` relaunches). Wait-for-agent polls return `agent-absent` until the new generation's agent starts up and sends its first `poll`.
 - **Hibernate (`0xfe7f` / `hibernate_requested`) and Snapshot Restore (`RPC_METHOD_SAVE_SNAPSHOT` / `RPC_METHOD_GET_SNAPSHOT_STATUS`):**
   - During Hibernate or VM snapshot save, guest RAM (including the running agent's `WaitNextEvent` stack, buffer pointer, and last `seq`) is frozen and saved to disk.
-  - When restored later (possibly in a brand-new host PID with a **new** `NS_GUEST_AGENT_NONCE`!):
-    1. **Nonce refresh:** The guest agent does **not** cache the session nonce across polls indefinitely if a poll returns `bad_nonce`; or better: the guest agent queries the current session nonce only if/when armed? Wait: **security invariant check!** If any guest app could query the nonce at any time without restriction, a rogue guest process could also read it! Wait: let's think carefully about this!
-       - Under Classic Mac OS 9, there is no per-process isolation inside the guest. The session nonce (`NS_GUEST_AGENT_NONCE`) is a **host-to-launch-instance** binding (preventing a stale guest snapshot, pre-authored disk image, or un-armed emulator launch from matching a different session, and binding guest poll/reply logs to the active session). Wait: if the snapshot was taken while armed with nonce `N1`, and later restored in a new host session with `NS_GUEST_AGENT_ARM=1` and new nonce `N2`:
-         - If the guest agent hardcoded/cached `N1` forever at startup, every poll after snapshot restore would carry `N1 != N2` and fail permanently!
-         - Conversely, if the guest agent can query `[SHEEPSTATION-AGENT]nonce` only when `NS_GUEST_AGENT_ARM=1` (exactly like `[SHEEPSTATION-TESTBENCH]nonce` in `testbench_bridge.h:111-114`), OR if the host hands `N2` via a `resync` / `nonce` query gated on `NS_GUEST_AGENT_ARM=1`, then after snapshot restore (when `restoring` clears and the user has MCP automation enabled on that Mac), the agent sees `bad_nonce` on its first post-restore poll and re-fetches the active session nonce (while unarmed sessions refuse `[SHEEPSTATION-AGENT]nonce` with `0`!).
-         - **Even simpler and safer:** In `poll`, the agent does NOT need to guess `N2` on startup; on startup (and on `NS_GA_RESULT_NONCE_STALE` returned after a snapshot restore), if `NS_GUEST_AGENT_ARM=1` is active for this VM launch, `[SHEEPSTATION-AGENT]nonce` returns the current session's nonce in `D0..D3` (zero guest RAM writes, identical to `ns_testbench_pack_nonce_regs` in `testbench_bridge.h`). If `NS_GUEST_AGENT_ARM` is **not** set (default off), `[SHEEPSTATION-AGENT]nonce` returns `0` (`refused`).
-    2. **Epoch / sequence fencing across snapshot restore:** Host bridge tracks a monotonic `host_epoch` (random 32-bit epoch generated at host process start + snapshot restore notification from `ss_vm_snapshot_restore_status`) and `request_seq` starting from a fresh random/monotonic counter. Any guest `reply` whose `seq` does not match the currently active `in_flight_seq` (for example, a pre-snapshot `reply` arriving right after restore) is discarded cleanly as stale without completing any new request.
+  - When restored later (possibly in a new host PID with a **new** 32-hex `NS_GUEST_AGENT_NONCE`), the agent cannot keep a stale pre-snapshot nonce hardcoded forever, yet an unarmed session must never reveal a nonce:
+    1. **Chunked nonce resync (`[SHEEPSTATION-AGENT]nonce part=<0|1|2>`):** Because `ns_testbench_pack_nonce_regs()` (`SheepShaver/src/include/testbench_bridge.h:29, 70-84`) enforces `NS_TB_NONCE_REG_MAX_LEN = 12u` and zeroes `out_regs[0..3]` for `len > 12`, the full 128-bit (`32`-hex) `NS_GUEST_AGENT_NONCE` is read across 3 zero-RAM register calls (`part=0` bytes `0..11`, `part=1` bytes `12..23`, `part=2` bytes `24..31`). On startup, and whenever a `poll` returns `NS_GA_RESULT_BAD_NONCE (3)` after a snapshot restore, the agent queries `part=0..2`; if `NS_GUEST_AGENT_ARM != 1`, all three calls return `0` (`refused`) without revealing anything.
+    2. **Epoch / sequence fencing across snapshot restore:** Host bridge tracks a monotonic `host_epoch` (random 32-bit epoch generated at host process start and bumped on `ss_vm_snapshot_restore_status` completion) and `request_seq` starting from a fresh counter. Any guest `reply` whose `seq` does not match the currently active `in_flight_seq` (for example, a pre-snapshot `reply` arriving right after restore) is discarded cleanly as `NS_GA_RESULT_REJECTED (6)` without completing any new request.
     3. **In-flight RPC during snapshot save:** Before `ss_vm_snapshot_save()` quiesces the guest, any pending agent RPC is either drained or cancelled with `stale-session` / `timeout` so no pre-snapshot RPC blocks indefinitely across save/restore.
 
 ---
@@ -173,16 +203,16 @@ The host-side agent bridge is **default OFF** at both compile-time configuration
 1. **Per-Mac setting (`VmProfile` in `SheepStation/src-tauri/src/vm.rs`):**
    - `allow_mcp_automation: bool` (`#[serde(default, skip_serializing_if = "is_false")]`), `false` by default on fresh installs and upgraded profiles.
    - Controlled exclusively in **Mac Settings** (`"Allow automation (MCP)"` switch).
-2. **Per-session CSPRNG nonce (`supervisor.rs` -> `SheepShaver` launch contract):**
+2. **Per-session CSPRNG nonce (current `main.rs` / planned `supervisor.rs` post-`#98` 4D -> `SheepShaver` launch contract):**
    - When launching a Mac with `allow_mcp_automation == true`, `SheepStation` generates a fresh 128-bit (32 lowercase hex chars) CSPRNG nonce via OS entropy (`getrandom` / `SecRandomCopyBytes` / `/dev/urandom`) and passes `NS_GUEST_AGENT_ARM=1` and `NS_GUEST_AGENT_NONCE=<32-hex>` in the child `SheepShaver` launch environment (and records both in immutable `MachineConfig` at startup).
    - When `allow_mcp_automation == false`, `SheepStation` **scrubs** `NS_GUEST_AGENT_ARM` and `NS_GUEST_AGENT_NONCE` (same scrubbing pattern as `scrub_console_transport_env` in `main.rs:622-633`) and keeps them rejected in `validate_newworld_env_vars` (`LAUNCHER_OWNED`).
-   - Note: `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` stay compiled into release builds (`NS_ENABLE_DIAGNOSTICS=0` does **not** strip `guest_agent_bridge` or `RPC_METHOD_GUEST_AGENT_REQUEST`, per `#159` and `SPEC.md` §3.2) so opt-in automation works in `SheepStation.app`.
+   - Note: `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` stay compiled into release builds (`NS_ENABLE_DIAGNOSTICS=0` does **not** strip `guest_agent_bridge` or `RPC_METHOD_GUEST_AGENT_REQUEST`, per `#154` and `#159`) so opt-in automation works in `SheepStation.app`.
 
 ### 4.2 Unarmed behavior
 
 - **If `NS_GUEST_AGENT_ARM != 1` or `NS_GUEST_AGENT_NONCE` is empty/invalid:**
   - Any `RPC_METHOD_GUEST_AGENT_REQUEST` (75) call from an RPC client returns immediately with outcome `"refused"` (`reason: "agent-unarmed"`), without queueing anything to the guest.
-  - Any `[SHEEPSTATION-AGENT]nonce` call from the guest returns `D0..D3 = 0` (`refused`).
+  - Any `[SHEEPSTATION-AGENT]nonce part=<0|1|2>` call from the guest returns `D0..D3 = 0` (`refused`).
   - Any `[SHEEPSTATION-AGENT]poll` or `reply` call from the guest returns `D0 = NS_GA_RESULT_UNARMED` (`2`), writes **zero** bytes to guest RAM, and emits no RPC events.
 - **If armed (`NS_GUEST_AGENT_ARM == 1`), but guest sends wrong/missing nonce:**
   - Host returns `D0 = NS_GA_RESULT_BAD_NONCE` (`3`), writes zero bytes to guest RAM, and increments a bounded refusal counter (rate-limited logging).

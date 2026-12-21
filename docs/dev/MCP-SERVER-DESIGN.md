@@ -14,7 +14,7 @@ One Rust implementation lives under `SheepStation/src-tauri/src/mcp/` (or a sub-
 
 - **Core responsibilities:** Session binding, tool registry, policy & capability consent engine, pairing token store, audit sink, user-input priority latch, and hand-written JSON-RPC 2.0 MCP protocol engine.
 - **Two consumers linking the exact same core:**
-  1. **`SheepStation.app`** embeds the core, wires UI consent prompts, Settings toggles, active-control indicator, and `supervisor.rs` VM lifecycle hooks, and starts the listener **only** when at least one Mac has `"Allow automation (MCP)"` enabled.
+  1. **`SheepStation.app`** embeds the core, wires UI consent prompts, Settings toggles, active-control indicator, and VM lifecycle hooks (in current `main.rs`, and planned `supervisor.rs` post-`#98` 4D), and starts the listener **only** when at least one Mac has `"Allow automation (MCP)"` enabled.
   2. **Headless dev/CI binary (`mcp-headless`)** links the exact same core for developer and offline test workflows against an owned slot session (excluded from packaged `.app` bundles).
 
 **Why this placement is mandatory in shipping builds:**
@@ -22,7 +22,7 @@ One Rust implementation lives under `SheepStation/src-tauri/src/mcp/` (or a sub-
 
 **Gesture parity mitigation (`#156` Step 2):** `SheepShaver/e2e/sse2e/console_frame.py` keeps Python `RpcConsole` driving code for deterministic E2E gates (`click_when_converged`, `held_menu_review_select`, `capture_region`). Both `src/mcp/` and `sse2e` must pass shared behavior fixtures defined in `#156` Step 2 (`w1-console-facade`). Also, aligned with `#98` item 4D (`main.rs` decomposition), `src/mcp/` starts as a clean standalone module tree rather than adding more code to `main.rs`.
 
-### 0.2 Pre-Approved Defaults (binding, `SPEC.md` §2)
+### 0.2 Pre-Approved Defaults (binding, `#154` / `#160`)
 
 1. **Q1 (v1 transport):** `0600` Unix domain socket in SheepStation's Application Support directory + a thin stdio bridge binary (`mcp-stdio-bridge`) launched by MCP clients; loopback HTTP is deferred.
 2. **Q2 (Screen-content consent):** Separate `"share screen content"` consent capability from `"observe UI structure"` by default.
@@ -59,7 +59,8 @@ Static audit of `SheepStation/src-tauri/src/` confirms **zero production TCP/UDP
 - **Thin stdio bridge (`mcp-stdio-bridge`):**
   - Bundled inside `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` (signed with the app bundle, zero Tauri/WebView dependencies).
   - MCP clients (Claude Desktop, Cursor, Codex, etc.) spawn `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` with newline-delimited JSON-RPC 2.0 on `stdin`/`stdout` (and `--token-file` or `SHEEPSTATION_MCP_TOKEN` / Keychain lookup).
-  - The bridge connects to `mcp.sock`, authenticates with the pairing token (`mcp/authenticate` or `_meta.auth_token` / initial handshake frame), and forwards JSON-RPC 2.0 frames 1:1. Zero business logic or policy lives in the bridge.
+  - **Endpoint resolution & peer verification:** To handle `$HOME` paths whose `.../SheepStation/mcp/mcp.sock` exceeds the Darwin 104-byte `sun_path` limit, `mcp-stdio-bridge` checks `.../SheepStation/mcp/endpoint` first (opening with `O_NOFOLLOW`, verifying `uid == geteuid()` and `0600` inside `0700` `mcp/`) and falls back to `mcp.sock` when no `endpoint` file exists. Immediately after `connect()` and **before** sending any pairing token, `mcp-stdio-bridge` verifies same-UID ownership on the connected socket (`getpeereid()` on macOS, `SO_PEERCRED` on Linux, matching `rpc_client.rs:274-312`), failing closed if the server UID does not match `geteuid()`.
+  - Once verified, the bridge authenticates with the pairing token (`mcp/authenticate` or initial handshake frame) and forwards JSON-RPC 2.0 frames 1:1. Zero business logic or policy lives in the bridge.
 
 ### 1.3 Deferred loopback HTTP (future hardening rules if ever enabled)
 
@@ -128,7 +129,7 @@ When a paired client invokes a tool requiring a capability not yet granted for `
 
 ## 5. Tool List v1, Capability Tiers, and Stale-Session Checks
 
-Every v1 tool carries an explicit **trust tier** matching `SPEC.md` §3.2 (`Host-observed read-only`, `Host-initiated guest query`, `Guest-cooperative`), its required consent capability, and whether it requires the C2 guest agent. Every tool re-validates `(vm_id, engine_pid, session_id, frame_generation)` before and after execution; a Restart, display resize, or engine exit yields `"stale-session"`.
+Every v1 tool carries an explicit **trust tier** matching `#154` ("Layering" / "Capability tiers") and `#160` (`Host-observed read-only`, `Host-initiated guest query`, `Guest-cooperative`), its required consent capability, and whether it requires the C2 guest agent. Every tool re-validates `(vm_id, engine_pid, session_id, frame_generation)` before and after execution; a Restart, display resize, or engine exit yields `"stale-session"`.
 
 | MCP Tool Name | Inputs (summary) | Capability Tier | Consent Capability | Needs Guest Agent? | Underlying Engine / App Seam |
 |---|---|---|---|---|---|
@@ -148,8 +149,8 @@ Every v1 tool carries an explicit **trust tier** matching `SPEC.md` §3.2 (`Host
 | `held_menu_select` | `{ vm_id, menu_title, item_title }` | Host-observed action | `control_input` (+ `observe_ui` check) | No | `UI_SNAPSHOT` (17) `menuBar` bounds + held mouse sequence (`#156` Step 2 fixture parity) |
 | `pause_vm` / `resume_vm` | `{ vm_id, paused }` | Host-observed lifecycle | `lifecycle` | No | `RPC_METHOD_SET_VM_SLEEP` (60) |
 | `save_snapshot` | `{ vm_id, label? }` | Host-observed lifecycle | `lifecycle` | No | `RPC_METHOD_SAVE_SNAPSHOT` (65) (host path stripped) |
-| `restart_vm` | `{ vm_id }` | Host-observed lifecycle | `lifecycle` | No | App `supervisor.rs` restart flow (clean guest Restart) |
-| `shutdown_vm` | `{ vm_id }` | Host-observed lifecycle | `lifecycle` | No | App `supervisor.rs` shutdown flow (`power` key / clean OS shutdown, never force-kill unless explicit separate action) |
+| `restart_vm` | `{ vm_id }` | Host-observed lifecycle | `lifecycle` | No | App lifecycle flow (current `main.rs` / planned `supervisor.rs` post-`#98` 4D: clean guest Restart) |
+| `shutdown_vm` | `{ vm_id }` | Host-observed lifecycle | `lifecycle` | No | App lifecycle flow (current `main.rs` / planned `supervisor.rs` post-`#98` 4D: `power` key / clean OS shutdown, never force-kill unless explicit separate action) |
 | `agent_open` | `{ vm_id, kind, target... }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "open"`, tagged `trust: "guest-cooperative"` |
 | `agent_quit` | `{ vm_id, name \| creator }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "quit"` (refuses Finder `'MACS'`), tagged `trust: "guest-cooperative"` |
 | `agent_activate` | `{ vm_id, name \| creator }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "activate"`, tagged `trust: "guest-cooperative"` |
@@ -176,7 +177,8 @@ Every v1 tool carries an explicit **trust tier** matching `SPEC.md` §3.2 (`Host
 1. **Visible active-control indicator in the running Mac window:**
    - Whenever any MCP client holds an active session with `control_input`, `agent_verbs`, or `share_screen` granted on a running Mac, SheepStation renders a clear, persistent indicator in the running Mac's `SheepStation Machine.app` window chrome/title (via `RPC_METHOD_SYNC_CHROME` / `RPC_METHOD_SET_WINDOW_TITLE`, e.g., `[Remote Control: <Client Name>]` banner/badge) **and** a matching badge + **"Stop Control"** button on the Mac's card in the main SheepStation window.
 2. **User input always wins or pauses the client:**
-   - Physical mouse motion/clicks or keyboard presses in `SheepStation Machine.app` (observed via `SDL3` input events / `SUBSCRIBE_EVENTS` stream) **immediately pause** MCP input/agent dispatch for that Mac (moving the active control lease into `PausedByUser` state).
+   - Physical mouse motion/clicks or keyboard presses in `SheepStation Machine.app` (observed via `SDL3` input events in `video_sdl3.cpp`, delivered over `RPC_METHOD_SUBSCRIBE_EVENTS` (48) via a new coalesced `ConsoleEvent::UserInputObserved { seq }` event added in `#161` D2 so high-rate pointer motion does not flood `ns_rpc_event_queue`) **immediately pause** MCP input/agent dispatch for that Mac (moving the active control lease into `PausedByUser` state).
+   - **Clean release on interruption:** If `PausedByUser` or `stale-session` interrupts an in-progress multi-step gesture (`converged_click`, `held_menu_select`, `type_text`), the gesture executor tracks any MCP-pressed mouse buttons and modifier/character keys and immediately issues compensating `INPUT_BUTTON(..., down=false)` / `INPUT_KEY(..., down=false)` releases (whenever the engine session is still alive) before returning `-32005 paused-by-user` or `-32004 stale-session`, so no stuck button or modifier key is ever left down in the guest.
    - While paused by user input, any MCP `control_input` or `agent_verbs` call returns `-32005 paused-by-user` (`"User is interacting with the Mac; automation paused"`).
    - Automation resumes only after a configurable quiet window (e.g., 5 s after last user input) or an explicit **"Resume"** click by the user in the indicator banner.
    - `RPC_METHOD_INPUT_LOCKOUT` (11) must **never** be used by MCP to lock out the local physical user.
