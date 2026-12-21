@@ -1,0 +1,263 @@
+# In-App MCP Server Design: Threat Model and Architecture (`#160` / D1)
+
+> **Status:** Design for maintainer sign-off (`#160` D1, Wave 0). No Wave 4 MCP code (`#161` D2 / `#162` D3) starts until explicit maintainer approval of transport, consent capabilities, and placement.
+> **Parent epic:** `#154` (guest-driving API) under `#98`.
+> **Supersedes:** The early `"lifecycle verbs only"` placeholder item in closed `#78` (while retaining its `127.0.0.1`, `Origin`, and token rules from Ptolemy `dadanobel/ptolemy#14` as the HTTP threat baseline).
+
+---
+
+## 0. Placement Confirmation, Pre-Approved Defaults, and Rejected Alternatives
+
+### 0.1 Confirmed placement: Tauri-free Rust core in `SheepStation/src-tauri`
+
+One Rust implementation lives under `SheepStation/src-tauri/src/mcp/` (or a sub-crate in the Cargo workspace) with **zero `tauri` imports**:
+
+- **Core responsibilities:** Session binding, tool registry, policy & capability consent engine, pairing token store, audit sink, user-input priority latch, and hand-written JSON-RPC 2.0 MCP protocol engine.
+- **Two consumers linking the exact same core:**
+  1. **`SheepStation.app`** embeds the core, wires UI consent prompts, Settings toggles, active-control indicator, and `supervisor.rs` VM lifecycle hooks, and starts the listener **only** when at least one Mac has `"Allow automation (MCP)"` enabled.
+  2. **Headless dev/CI binary (`mcp-headless`)** links the exact same core for developer and offline test workflows against an owned slot session (excluded from packaged `.app` bundles).
+
+**Why this placement is mandatory in shipping builds:**
+`SheepShaver/src/Unix/rpc_server.cpp:111-125, 321-330, 2541` authorizes console input (`RPC_METHOD_INPUT_POINTER` 56, `INPUT_BUTTON` 57, `INPUT_KEY` 58), frame capture (`RPC_METHOD_CONSOLE_FRAME` 46), and control RPCs strictly against `NS_CONSOLE_OWNER_PID`. In shipping builds of `SheepStation.app`, `console_owner_pid()` (`SheepStation/src-tauri/src/main.rs:533-539`) always resolves to `std::process::id()` (the Tauri app PID; `--console-owner-pid` is compiled only under `#[cfg(feature = "ui-test")]`). Furthermore, `SheepStation/src-tauri/src/rpc_client.rs` and `console_frame.rs` already implement the engine RPC and SHM frame receiver in Rust.
+
+**Gesture parity mitigation (`#156` Step 2):** `SheepShaver/e2e/sse2e/console_frame.py` keeps Python `RpcConsole` driving code for deterministic E2E gates (`click_when_converged`, `held_menu_review_select`, `capture_region`). Both `src/mcp/` and `sse2e` must pass shared behavior fixtures defined in `#156` Step 2 (`w1-console-facade`). Also, aligned with `#98` item 4D (`main.rs` decomposition), `src/mcp/` starts as a clean standalone module tree rather than adding more code to `main.rs`.
+
+### 0.2 Pre-Approved Defaults (binding, `SPEC.md` §2)
+
+1. **Q1 (v1 transport):** `0600` Unix domain socket in SheepStation's Application Support directory + a thin stdio bridge binary (`mcp-stdio-bridge`) launched by MCP clients; loopback HTTP is deferred.
+2. **Q2 (Screen-content consent):** Separate `"share screen content"` consent capability from `"observe UI structure"` by default.
+3. **Q3 (MCP protocol dependency):** Hand-write the minimal JSON-RPC 2.0 MCP surface over existing `serde_json` (`SheepStation/src-tauri/Cargo.toml:17`); do **not** add `tokio` or async MCP SDKs (avoids compile-time bloat and keeps `package-release.py` GPLv2 dependency licence closure clean).
+
+### 0.3 Rejected Alternatives
+
+| Alternative | Why rejected |
+|---|---|
+| **Python MCP server** | `#98` Stream 1B retires the ~39 MB bundled CPython 3.13 runtime (`Contents/Resources/python/`) from `SheepStation.app`. A Python server cannot ship in the release app and would create two divergent tool registries/policies. |
+| **Listener inside the engine (`SheepShaver` / `SheepStation Machine.app`)** | Violates `#154` Non-goals and `docs/ARCHITECTURE.md` ("App and display processes"): the helper holds the `com.apple.security.cs.allow-jit` and media TCC entitlements (`SheepShaver.entitlements`, `package-release.py:72-78`). Adding an external client listener there widens the JIT/TCC attack surface and bypasses per-Mac app-level consent, pairing, and audit UI. |
+| **Separate background daemon** | Cannot hold `NS_CONSOLE_OWNER_PID` in shipping builds (`main.rs:533-539`), cannot present AppKit/WebView consent prompts or window indicators natively, and creates split lifecycle/revocation state. |
+| **Async Rust MCP SDK (`tokio` + `rmcp` etc.)** | Pulls dozens of crates into `Cargo.lock` and `app_dependency_problems` / `gplv2_licence_problems` in `SheepStation/tools/package-release.py:1139, 2967`, slows builds, and is unnecessary for a local Unix-socket JSON-RPC 2.0 loop. |
+
+---
+
+## 1. Transport (Q1 Pre-Approved) and Network Listener Audit
+
+### 1.1 Codebase confirmation: zero production network listeners today
+
+Static audit of `SheepStation/src-tauri/src/` confirms **zero production TCP/UDP/HTTP listeners** exist in `src-tauri`:
+- `TcpListener::bind("127.0.0.1:0")` appears **only** inside `#[cfg(test)]` unit tests in `printer.rs:1828-1830` and `unclassic_runtime.rs:806, 936` (plus HTTPS test URL assertions in `guest_services/update_cache.rs:72, 247` and loopback download URL tests in `printer.rs:224` and `unclassic_runtime.rs:111`).
+- Every production listener in SheepStation and SheepShaver is a local Unix domain socket (`console_frame.rs:15, 64` inside a `0700` temp dir; `rpc_unix.cpp:231, 356` inside a `0700` dir with `0600` socket chmod).
+
+### 1.2 v1 Unix socket + `mcp-stdio-bridge`
+
+- **Socket directory & path:**
+  - App Support root: `dirs::data_dir().join("SheepStation")` (`~/Library/Application Support/SheepStation`, consistent with `vm.rs:2123`, `printer.rs:256`, `unclassic_runtime.rs:147`).
+  - Create directory `.../SheepStation/mcp/` with mode `0700` (verify `uid == geteuid()` and `(mode & 0o777) == 0o700`, refusing symlinks, matching `rpc_unix.cpp:225-240`).
+  - Socket path: `.../SheepStation/mcp/mcp.sock` (check total path length `< 104` bytes for Darwin `sockaddr_un.sun_path`; if `$HOME` exceeds the 104-byte limit, bind in a `0700` per-user directory under `$TMPDIR` or `/tmp/ss-mcp-<uid>/mcp.sock` and publish the verified path in `.../SheepStation/mcp/endpoint` mode `0600` `O_NOFOLLOW`, mirroring `console_frame.rs:47-51` and `rpc_server.cpp:2601-2610`).
+  - Permissions: `fchmod`/`chmod(0600)` on the socket so only the same user can connect.
+  - **Peer credential verification at `accept()`:** Check `getpeereid(fd)` (`uid == geteuid()`) on macOS (`SO_PEERCRED` on Linux), matching `rpc_server.cpp:2492-2501` and `rpc_client.rs:274-312`.
+- **Disabled state:** If **no** Mac has `"Allow automation (MCP)"` enabled, the listener does not start and `mcp.sock` (and `endpoint`) must not exist on disk (`unlink` if stale).
+- **Thin stdio bridge (`mcp-stdio-bridge`):**
+  - Bundled inside `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` (signed with the app bundle, zero Tauri/WebView dependencies).
+  - MCP clients (Claude Desktop, Cursor, Codex, etc.) spawn `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` with newline-delimited JSON-RPC 2.0 on `stdin`/`stdout` (and `--token-file` or `SHEEPSTATION_MCP_TOKEN` / Keychain lookup).
+  - The bridge connects to `mcp.sock`, authenticates with the pairing token (`mcp/authenticate` or `_meta.auth_token` / initial handshake frame), and forwards JSON-RPC 2.0 frames 1:1. Zero business logic or policy lives in the bridge.
+
+### 1.3 Deferred loopback HTTP (future hardening rules if ever enabled)
+
+Loopback HTTP is **not** shipped in v1. If a future client requires HTTP/SSE, it must remain opt-in off by default and enforce all of:
+1. Bind strictly to `127.0.0.1:<ephemeral_or_configured_port>` (never `0.0.0.0`, never `::`).
+2. Reject any request with a browser `Origin` header not on an explicit allowlist (deny all `http://`, `https://`, `null`, `file://`, `chrome-extension://` origins by default), and reject `OPTIONS` CORS preflights.
+3. Require `Authorization: Bearer <token>` on every HTTP request (no query-string tokens, no cookies) compared in constant time, and enforce `Content-Type: application/json` to block HTML form CSRF.
+
+---
+
+## 2. Pairing, Token Issuance, Storage, and Rotation
+
+- **Token format:** 256-bit (32-byte) CSPRNG secret (`SecRandomCopyBytes` / `getrandom`), encoded as `ssmcp_v1_<64-hex>` (or base64url).
+- **Client identity & issuance:**
+  - User clicks **"Pair New Client..."** in **Settings -> Automation (MCP)** (or the Settings panel of a Mac with MCP enabled), enters a human-readable client label (e.g., `"Claude Desktop"`), and SheepStation creates a `PairedClient { client_id: UUID, name, token_sha256, token_prefix, created_at, last_used_at, grants }`.
+  - The raw token is shown **once** in a copyable sheet (and optional `mcp-stdio-bridge` JSON config snippet) and never stored in plaintext in `clients.json`.
+  - Optional un-paired handshake UX: if an unknown client connects with no token, the server immediately refuses (`-32001 unauthorized: pair client in SheepStation Settings first`); it never auto-pairs silently on background connection.
+- **Storage:**
+  - Metadata + SHA-256 hash of each token live in `~/Library/Application Support/SheepStation/mcp/clients.json` inside the `0700` `mcp/` directory, written atomically (`tmp` + `0600` + `rename`), or the token secret itself is placed in macOS Keychain (`service = "com.allaboutken.sheepstation.mcp"`, `account = <client_id>`) when the user copies/saves a bridge profile. Storing only `SHA-256(token)` on the server side (`clients.json`, `0600`) and verifying incoming tokens with constant-time byte comparison ensures reading `clients.json` does not reveal active tokens.
+- **Rotation:**
+  - Per-client **"Rotate Token"** action in Settings generates a fresh 256-bit token, immediately replaces `token_sha256`, and closes any active socket connections authenticated under the old token.
+
+---
+
+## 3. Consent Capabilities and Prompt Model (Q2 Pre-Approved)
+
+### 3.1 Five distinct capabilities
+
+Every paired client starts with **zero** capabilities granted for any Mac. Consent is evaluated on `(client_id, vm_id, capability)`:
+
+| Capability ID | User-facing name | What it covers | Risk note |
+|---|---|---|---|
+| `observe_ui` | **Observe UI structure** | Window titles/bounds, menu bar items, dialog text/items, foreground app, process list, volumes, ExtFS share names, sleep/snapshot status. | **Separated from screen content (Q2).** Text in window titles or dialog boxes may still contain document names or status text. |
+| `share_screen` | **Share screen content** | Full console framebuffer capture (`capture_frame`) and regional capture (`capture_region`). | Pixels can contain open user documents, images, email, or passwords shown on screen. |
+| `control_input` | **Control keyboard and mouse** | Pointer moves, clicks, converged clicks, held-menu selection, key presses, typed text. | Can interact with any open classic Mac application or Finder window. |
+| `agent_verbs` | **Run Guest Agent actions** | `open`, `quit`, `activate`, `list Finder windows` (requires `"Allow automation (MCP)"` + Guest Agent installed). | Sends Apple Events to launch/quit apps or inspect Finder windows. |
+| `lifecycle` | **Control Mac lifecycle** | `pause_vm` / `resume_vm`, `save_snapshot`, `restart_vm`, `shutdown_vm`. | Can restart, suspend, or shut down the running Mac (unsaved work inside Mac OS 9 could be affected). |
+
+### 3.2 Prompt wording and grant choices
+
+When a paired client invokes a tool requiring a capability not yet granted for `(client_id, vm_id)`:
+1. The in-flight MCP call blocks on a bounded approval prompt (e.g., 60 s timeout; if no user responds, fail closed as `consent-timeout` / `refused`), while **other** concurrent UI actions stay responsive.
+2. SheepStation presents an accessible native/Settings-styled prompt (with VoiceOver labels and keyboard shortcuts):
+   - **Title:** `"<Client Name>" wants to <capability phrase> on "<Mac Name>"`
+   - **Body (example for `share_screen`):** `"This lets <Client Name> capture images of what is currently on <Mac Name>'s screen. Screen images can contain open documents, files, or private information, and will be sent outside SheepStation to <Client Name>."`
+   - **Body (example for `observe_ui`):** `"This lets <Client Name> read open window titles, menus, button labels, and running application names on <Mac Name>. It does not share screen images."`
+   - **Buttons:**
+     - **"Deny"** (default focused / Escape): refuses this call (`-32003 consent-denied`) and optionally sets a short per-session cooldown so repeated retries do not spam prompts.
+     - **"Allow This Session"**: grants `(client_id, vm_id, capability)` in memory only until the Mac stops/restarts or the app quits.
+     - **"Always Allow"**: persists `(client_id, vm_id, capability)` in the per-client grant record, revocable at any time in Settings.
+
+---
+
+## 4. Data Leaving the App and Path Sanitization
+
+- **User data warning:** Both `share_screen` (PNG frames) and `observe_ui` / `agent_verbs` (`UI_SNAPSHOT`, `census-v1`, `list Finder windows`) can carry user document names, dialog text, or screen pixels outside SheepStation to whichever external LLM/tool runs the MCP client. Consent prompts state explicitly that data leaves SheepStation and goes to `<Client Name>`.
+- **Zero host paths in MCP replies:**
+  - Engine RPCs such as `VOLUME_LIST` (37), `EXTFS_LIST_ROOTS` (71), and `SAVE_SNAPSHOT` (65) return host filesystem paths internally (`rpc_client.rs:125-171`, `main.rs` bundle paths).
+  - The MCP serialization layer **strips/redacts all host paths** before returning any tool result or error message to an MCP client:
+    - `volume_list` returns logical volume name, drive/unit label, read-only flag, mount state, and an opaque `volume_id` (hash/index); **never** `/Users/.../*.dsk`.
+    - `extfs_list_roots` returns share `name`, `cnid`, `read_only`, `open_handles`, and opaque `root_id`; **never** host directory paths.
+    - `save_snapshot` returns `snapshot_uuid`, `snapshot_digest`, and timestamp; **never** the host snapshot directory path.
+    - Error messages scrubbed so `std::io::Error` / socket paths never leak host usernames or directory layouts.
+
+---
+
+## 5. Tool List v1, Capability Tiers, and Stale-Session Checks
+
+Every v1 tool carries an explicit **trust tier** matching `SPEC.md` §3.2 (`Host-observed read-only`, `Host-initiated guest query`, `Guest-cooperative`), its required consent capability, and whether it requires the C2 guest agent. Every tool re-validates `(vm_id, engine_pid, session_id, frame_generation)` before and after execution; a Restart, display resize, or engine exit yields `"stale-session"`.
+
+| MCP Tool Name | Inputs (summary) | Capability Tier | Consent Capability | Needs Guest Agent? | Underlying Engine / App Seam |
+|---|---|---|---|---|---|
+| `list_macs` | `{}` | Host-observed read-only | *(none: only lists VMs with MCP enabled & running/available, no host paths)* | No | App library metadata (sanitized: `vm_id`, `name`, `state`, `mcp_enabled`) |
+| `ui_snapshot` | `{ vm_id, mode?: "plain" \| "foreground" }` | `plain`: Host-observed read-only; `foreground`: Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17), returning `tier` label (`host-observed` or `host-initiated-query`) |
+| `process_list` | `{ vm_id }` | Host-initiated guest query | `observe_ui` | No | `RPC_METHOD_UI_SNAPSHOT` (17) with `processes:"census-v1"` (`#157` B) |
+| `volume_list` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_VOLUME_LIST` (37) (host paths stripped) |
+| `extfs_list_roots` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `RPC_METHOD_EXTFS_LIST_ROOTS` (71) (host paths stripped) |
+| `get_vm_status` | `{ vm_id }` | Host-observed read-only | `observe_ui` | No | `GET_VM_SLEEP` (61), `GET_SNAPSHOT_STATUS` (66), `GET_WINDOW_FRAME` (51), `GET_SEAMLESS` (68) |
+| `capture_frame` | `{ vm_id }` | Host-observed read-only | `share_screen` | No | `RPC_METHOD_CONSOLE_FRAME` (46) + `console_frame::capture_frame_to_png` |
+| `capture_region` | `{ vm_id, x, y, width, height }` | Host-observed read-only | `share_screen` | No | `CONSOLE_FRAME` (46) cropped to validated guest rect (`#156` Step 2 contract) |
+| `input_pointer` | `{ vm_id, x, y }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_POINTER` (56) |
+| `input_button` | `{ vm_id, button, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_BUTTON` (57) |
+| `input_key` | `{ vm_id, mac_keycode, down }` | Host-observed action | `control_input` | No | `RPC_METHOD_INPUT_KEY` (58) |
+| `type_text` | `{ vm_id, text }` | Host-observed action | `control_input` | No | Sequence of `INPUT_KEY` (58) using `#156` Step 2 Mac keymap |
+| `converged_click` | `{ vm_id, x, y, button? }` | Host-observed action | `control_input` | No | `INPUT_POINTER` (56) + `INPUT_CURSOR_POINT` (41) convergence + `INPUT_BUTTON` (57) (`#156` Step 2 fixture parity) |
+| `held_menu_select` | `{ vm_id, menu_title, item_title }` | Host-observed action | `control_input` (+ `observe_ui` check) | No | `UI_SNAPSHOT` (17) `menuBar` bounds + held mouse sequence (`#156` Step 2 fixture parity) |
+| `pause_vm` / `resume_vm` | `{ vm_id, paused }` | Host-observed lifecycle | `lifecycle` | No | `RPC_METHOD_SET_VM_SLEEP` (60) |
+| `save_snapshot` | `{ vm_id, label? }` | Host-observed lifecycle | `lifecycle` | No | `RPC_METHOD_SAVE_SNAPSHOT` (65) (host path stripped) |
+| `restart_vm` | `{ vm_id }` | Host-observed lifecycle | `lifecycle` | No | App `supervisor.rs` restart flow (clean guest Restart) |
+| `shutdown_vm` | `{ vm_id }` | Host-observed lifecycle | `lifecycle` | No | App `supervisor.rs` shutdown flow (`power` key / clean OS shutdown, never force-kill unless explicit separate action) |
+| `agent_open` | `{ vm_id, kind, target... }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "open"`, tagged `trust: "guest-cooperative"` |
+| `agent_quit` | `{ vm_id, name \| creator }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "quit"` (refuses Finder `'MACS'`), tagged `trust: "guest-cooperative"` |
+| `agent_activate` | `{ vm_id, name \| creator }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "activate"`, tagged `trust: "guest-cooperative"` |
+| `agent_list_finder_windows` | `{ vm_id }` | Guest-cooperative | `agent_verbs` | **Yes (C2)** | `RPC_METHOD_GUEST_AGENT_REQUEST` (75), `verb: "list Finder windows"`, tagged `trust: "guest-cooperative"` |
+
+*(Stale-session invariant: if `engine_pid` changes, `vm_id` stops, display dimensions `width`/`height` or `generation` change mid-gesture, or `GET_SNAPSHOT_STATUS` reports restore transition, the current call fails cleanly with `-32004 stale-session`.)*
+
+---
+
+## 6. Abuse Cases and Mitigations
+
+| Abuse case | Mitigation |
+|---|---|
+| **Paired client driving destructive guest actions** | Destructive actions are blocked by three layers: (1) `lifecycle` consent is separate from `observe_ui`, `share_screen`, and `control_input`; (2) `agent_verbs` enforces the strict 4-verb allowlist (`quit` refuses Finder `'MACS'`, no arbitrary AppleScript/file deletion); (3) MCP exposes no host-disk erase, format, or VM deletion tools. |
+| **Prompt fatigue (spamming consent requests)** | Only one consent prompt per `(client_id, vm_id, capability)` may be active at a time; concurrent calls for the same ungranted capability queue behind that single prompt or fail with `consent-pending`. Clicking **"Deny"** starts a per-session cooldown (e.g., 30 s, or `"Deny for This Session"` option) so a client loop cannot repeatedly modal-spam the user. |
+| **Local process on the Mac replaying a stolen token** | (1) Token file / Keychain item and `mcp.sock` are `0600` inside `0700` dirs (`uid == geteuid()` enforced at `accept()`). (2) Any active control displays the visible indicator in the running Mac window (§7), so unexpected automation is immediately visible. (3) One-click **"Revoke"** or disabling MCP terminates live sessions at once. |
+| **Browser page reaching a loopback port** | Eliminated in v1 because **no HTTP/TCP listener exists** (Unix domain sockets cannot be reached by browser `fetch`/WebSocket/img tags). If loopback HTTP is ever added later, §1.3 enforces strict `Origin` rejection, `OPTIONS` refusal, `Bearer` auth, and `127.0.0.1`-only bind. |
+| **Second MCP client racing the user's own input (or another client)** | Single-writer **input control lease** per Mac: at most one MCP client holds active control at a time (a second client receives `control-busy`), and **physical user input always wins or pauses the client** (§7). |
+
+---
+
+## 7. Interaction with the User
+
+1. **Visible active-control indicator in the running Mac window:**
+   - Whenever any MCP client holds an active session with `control_input`, `agent_verbs`, or `share_screen` granted on a running Mac, SheepStation renders a clear, persistent indicator in the running Mac's `SheepStation Machine.app` window chrome/title (via `RPC_METHOD_SYNC_CHROME` / `RPC_METHOD_SET_WINDOW_TITLE`, e.g., `[Remote Control: <Client Name>]` banner/badge) **and** a matching badge + **"Stop Control"** button on the Mac's card in the main SheepStation window.
+2. **User input always wins or pauses the client:**
+   - Physical mouse motion/clicks or keyboard presses in `SheepStation Machine.app` (observed via `SDL3` input events / `SUBSCRIBE_EVENTS` stream) **immediately pause** MCP input/agent dispatch for that Mac (moving the active control lease into `PausedByUser` state).
+   - While paused by user input, any MCP `control_input` or `agent_verbs` call returns `-32005 paused-by-user` (`"User is interacting with the Mac; automation paused"`).
+   - Automation resumes only after a configurable quiet window (e.g., 5 s after last user input) or an explicit **"Resume"** click by the user in the indicator banner.
+   - `RPC_METHOD_INPUT_LOCKOUT` (11) must **never** be used by MCP to lock out the local physical user.
+
+---
+
+## 8. Audit Record Schema and Retention
+
+Every MCP tool call, including **every refusal** (unpaired, revoked, wrong token, consent denied, stale session, paused by user, agent refused, rate limited), writes one append-only audit record through the core's `AuditSink` before returning to the caller.
+
+### 8.1 Record schema (JSON Lines, `mcp/audit.jsonl`, mode `0600`)
+
+```json
+{
+  "seq": 42,
+  "timestamp_utc": "2026-12-21T23:15:04.123Z",
+  "client_id": "a9c1...e4",
+  "client_name": "Claude Desktop",
+  "vm_id": "mac-922-main",
+  "vm_name": "Mac OS 9.2.2",
+  "tool": "agent_open",
+  "tier": "guest-cooperative",
+  "capability": "agent_verbs",
+  "args_summary": "{\"kind\":\"app\",\"name\":\"SimpleText\"}",
+  "outcome": "ok",
+  "reason": null,
+  "duration_ms": 48
+}
+```
+
+- **Redaction rules:** `args_summary` is truncated to 256 bytes, never logs tokens or secrets, never logs pixel buffers, and never logs host filesystem paths.
+- **Persistence & retention:** Stored in `~/Library/Application Support/SheepStation/mcp/audit.jsonl` (`0600`), surviving app restarts. Bounded rotation: rotate at `10 MiB` (keeping 1 rotated archive `audit.1.jsonl`, max ~20 MiB total on disk) and prune entries older than `30 days` on startup.
+- **App UI (`#162` D3):** Viewable in Settings -> Automation (MCP) -> Audit Log with filters by `client_id` and `vm_id`, a **"Clear Log"** button, and **"Export as Text..."** (writing sanitized readable lines via NSSavePanel).
+
+---
+
+## 9. Revocation Semantics
+
+Revocation is synchronous and immediate across three levels:
+
+1. **Revoke one client:** Deletes the client's `token_sha256` and grants from `clients.json`, closes all open `UnixStream` connections authenticated as that `client_id` immediately, cancels any pending consent prompt for that client, and writes an audit entry (`tool: "session.revoked"`). Any subsequent call with that token fails immediately with `-32001 unauthorized`.
+2. **Revoke all clients:** Clears all paired clients and persistent grants, closes every active MCP socket connection immediately, and writes an audit entry.
+3. **Turn off per-Mac `"Allow automation (MCP)"` switch:**
+   - Immediately closes every active MCP session bound to that `vm_id` and clears its session grants.
+   - If no other Mac in the library has `"Allow automation (MCP)"` enabled, the MCP socket listener shuts down and **unlinks `mcp.sock` and `endpoint` from disk**.
+   - Updates `VmProfile.allow_mcp_automation = false` so the next launch of that Mac will omit `NS_GUEST_AGENT_ARM` / `NS_GUEST_AGENT_NONCE` (disarming the C2 agent channel; if currently running, host-side `agent_verbs` calls are immediately refused at the app MCP layer).
+
+---
+
+## 10. Dev-Only Tool Exclusion, Packaging Check, and Q3 JSON-RPC Choice
+
+### 10.1 Non-default compile-time Cargo feature (`mcp-dev-tools`)
+
+Dev-only inspection/mutation RPCs (`READ_MEMORY` 15, `DUMP_REGISTERS` 16, `MEM_SEARCH` 23, `MEM_READ_JSON` 24, `RUNTIME_PC_PROBE` 43, `CPU_STATE_SNAPSHOT` 44, `SET_PREF` 10, profiler methods `18..22, 25..26`) are **never** part of the shipping MCP tool registry:
+
+- In `SheepStation/src-tauri/Cargo.toml`, define `[features] mcp-dev-tools = []` (strictly **off** by default and never enabled in `tauri build` / release builds).
+- In `SheepStation/src-tauri/src/mcp/`, all dev-only tool registrations, dispatch arms, and name constants sit behind `#[cfg(feature = "mcp-dev-tools")]`.
+- When `mcp-dev-tools` is disabled (release builds), those tool names and handlers **do not compile into the binary at all** (a runtime switch cannot re-enable a missing symbol).
+
+### 10.2 `package-release.py --verify` enforcement
+
+Extend `SheepStation/tools/package-release.py` (following the existing `NS_UNCLASSIC_KIT` binary marker check in `app_dependency_problems()` at `package-release.py:2998-3004`) to enforce all of:
+1. **Dev-only MCP symbol/name ban:** Scan `Contents/MacOS/SheepStation` and `Contents/MacOS/mcp-stdio-bridge` and fail if any dev-only MCP tool name or feature marker (e.g., `b"mcp_dev_read_memory"`, `b"mcp_dev_dump_registers"`, `b"mcp_dev_mem_search"`, `b"mcp_dev_set_pref"`, `b"NS_MCP_DEV_TOOLS"`) appears in the shipped Mach-O bytes.
+2. **Bridge bundled & signed:** Verify `Contents/MacOS/mcp-stdio-bridge` is present, executable, Mach-O `minos <= 26.2`, ad-hoc signed (`codesign --verify`), and has zero `/opt/homebrew` or `/usr/local` dylib references.
+3. **Headless binary excluded:** Verify `mcp-headless` is **not** present anywhere inside `SheepStation.app/Contents/`.
+4. **Licence closure:** `gplv2_licence_problems` and `app_dependency_problems` continue to verify Cargo.lock/binary crates against `Contents/Resources/Licenses/` (no `tokio` or non-GPLv2-compatible dependencies).
+
+Test coverage in `SheepStation/test/test_package_release.py` must include both positive control (clean release app passes) and negative control (a test binary containing a dev-only MCP symbol or bundled `mcp-headless` fails `--verify`).
+
+### 10.3 Hand-written JSON-RPC 2.0 over `serde_json` (Q3)
+
+The MCP server speaks standard MCP over JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) using synchronous `std::os::unix::net::{UnixListener, UnixStream}` + scoped worker threads and `serde` / `serde_json` already in `SheepStation/src-tauri/Cargo.toml:16-17`. Zero new network or async runtime crates are added.
+
+---
+
+## 11. Headless Dev/CI Binary (`mcp-headless`) Console Ownership
+
+In shipping `SheepStation.app`, `console_owner_pid()` (`SheepStation/src-tauri/src/main.rs:533-539`) returns `std::process::id()`, and `--console-owner-pid` is restricted to `#[cfg(feature = "ui-test")]` parent/grandparent custody (`check_console_owner_pid` at `main.rs:589-597`). That shipping invariant must **not** be widened.
+
+`mcp-headless` (compiled as a separate dev/CI Cargo binary target, excluded from `.app` bundles) obtains console ownership for a slot session cleanly in one of two ways without modifying the shipping app's ownership rule:
+
+1. **Direct launch custody (primary):** `mcp-headless` spawns the slot session (`SheepShaver` / `ss-slot-boot.sh` under a valid slot lease) itself and publishes `NS_CONSOLE_OWNER_PID=<mcp_headless_pid>` directly in the child engine environment, identical to `SheepShaver/e2e/sse2e/session.py:1713` (`extra_env.setdefault("NS_CONSOLE_OWNER_PID", str(os.getpid()))`). Because `mcp-headless` is the direct parent/launcher of that slot's `SheepShaver`, `rpc_server.cpp:119-125` authenticates `mcp-headless` via `LOCAL_PEERPID` / `SO_PEERCRED` with zero weakening of `NS_CONSOLE_OWNER_PID`.
+2. **Pre-launched dev slot owned by a caller wrapper:** If a developer/CI wrapper launches `SheepShaver` and spawns `mcp-headless` as its child/service, the wrapper sets `NS_CONSOLE_OWNER_PID=<mcp_headless_pid>` (or `mcp-headless` wraps the launch via `exec` / slot wrapper so its own PID is the registered owner).
+3. **Never a shipping bypass:** Neither `SheepShaver` (`rpc_server.cpp`) nor `SheepStation.app` (`main.rs`) adds any fallback allowing an unowned external PID to claim `CONSOLE_FRAME` or `INPUT_*` RPCs.
