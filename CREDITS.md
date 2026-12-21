@@ -182,11 +182,6 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
   - Ethernet card (GMAC): Benjamin Herrenschmidt and Mark Cave-Ayland. GPL-2.0-or-later.
     Source: [`sungem.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/net/sungem.c).
     Ours: [`dev_gmac.cpp`](SheepShaver/src/machine/dev_gmac.cpp).
-- **Mark Cave-Ayland**, [OpenBIOS](https://github.com/mcayland/openbios) (GPL version 2)
-  - The description of the sound hardware that Mac OS reads at startup. The file it comes from
-    also credits Samuel Rydh's Mac-on-Linux.
-    Source: [`macio.c`](https://github.com/mcayland/openbios/blob/e1e703ac0ad615ab0d7edea54db600aaa629bf07/drivers/macio.c).
-    Ours: [`openfirmware_ci.cpp`](SheepShaver/src/machine/openfirmware_ci.cpp).
 - **R. Belmont**, [MAME](https://github.com/mamedev/mame) (BSD-3-Clause)
   - How the sound chip reports its status.
     Source: [`awacs_macrisc.cpp`](https://github.com/mamedev/mame/blob/55d4cd5fd1d7c63682d70281ddca29457c4e621b/src/mame/apple/awacs_macrisc.cpp).
@@ -223,10 +218,15 @@ We wrote our own versions of what we used.
 
 - **[QEMU](https://www.qemu.org/)** and **[OpenBIOS](https://www.openbios.org/)**: a working Mac
   OS 9 boot to [compare against](docs/newworld-boot/BOOTSTATE-DIVERGENCE-PLAYBOOK.md) when ours
-  stalled, and references for USB, PCI, saved settings and the Rage 128 (BALATON Zoltan). QEMU's
-  block chaining informed how we [measure the translator](docs/BENCHMARKS.md).
+  stalled, and references for USB, PCI, saved settings and the Rage 128 (BALATON Zoltan). Mark
+  Cave-Ayland's OpenBIOS work showed us how to describe the sound chip to Mac OS. QEMU's block
+  chaining informed how we [measure the translator](docs/BENCHMARKS.md).
   Source: [Rage 128 drawing](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/display/ati_2d.c),
+  [sound chip](https://github.com/mcayland/openbios/blob/e1e703ac0ad615ab0d7edea54db600aaa629bf07/drivers/macio.c),
   [block chaining](https://www.qemu.org/docs/master/devel/tcg.html).
+- **Austin McChord**, [ClassicMac](https://github.com/amcchord/ClassicMac): the missing end marker
+  that made Apple's sound software read too far.
+  Source: [patch](https://github.com/amcchord/ClassicMac/blob/88e9c39b6d2463832f653c0ab407508c99ca6161/powermac/openbios-sound-objects-terminator.patch).
 - **[DingusPPC](https://github.com/dingusdev/dingusppc)** (Maxim Poliakovski, joevt and
   contributors): how the Mac's Cuda controller answers commands and holds an interrupt, how disks
   behave, and how to schedule hardware events. Mihai Parparita's disc fix there gave us a test.
