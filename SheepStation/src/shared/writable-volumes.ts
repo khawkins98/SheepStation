@@ -247,6 +247,27 @@ export function volumeActionToast(result: VolumeActionResult): {
 }
 
 /**
+ * A missing guest driver is an attachment refusal. The creation command has
+ * already recorded the disk, so give the user its next step from Drive 2.
+ */
+export function workDiskCreationToast(
+  result: VolumeActionResult,
+  name: string,
+  status: Pick<WritableVolumesStatus, "running" | "armedAtLaunch"> | null,
+): ReturnType<typeof volumeActionToast> {
+  if (result.outcome !== "driver-not-installed") {
+    return volumeActionToast({
+      ...result,
+      message: result.message || (result.ok ? `"${name}" is ready.` : ""),
+    });
+  }
+  const next = status?.running && !status.armedAtLaunch
+    ? "Restart this Mac to use it."
+    : "Check Drive 2 for its connection status.";
+  return { message: `"${name}" was created. ${next}`, tone: "info", durationMs: 12000 };
+}
+
+/**
  * Whether the Software Library may offer a writable mount for this Mac right now,
  * and what to say when it may not.
  */

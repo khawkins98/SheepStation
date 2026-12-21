@@ -56,6 +56,13 @@ export function newWorldInstallPhase(vm: VmProfile): "source" | "installer" | "p
     : "installer";
 }
 
+/** Startup installer selection lives separately from discs inserted while the Mac runs. */
+export function startupInstallerPath(vm: VmProfile): string | null {
+  return vm.storage_topology === "native-separate-v1" && newWorldInstallPhase(vm) === "installer"
+    ? vm.installer_media || null
+    : null;
+}
+
 /**
  * Whether this Mac provisions the runtime optical device and is ready to use it.
  *

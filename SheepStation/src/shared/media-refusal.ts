@@ -43,6 +43,22 @@ export function describeMediaRefusal(raw: unknown, context: "installer" | "impor
   // Import checks describe a readable original and a future managed copy. Installer
   // advice would misidentify both the user's task and a host permission failure.
   if (context === "import") {
+    if (/ROM discovery requires one unambiguous Apple_HFS boot partition/i.test(mechanism)) {
+      return {
+        headline: "SheepStation couldn't identify a single startup partition for this system disk.",
+        guidance: "Choose a system disk image with one Mac OS partition, or open “Advanced: use a different ROM” and choose a supported ROM file for this system.",
+        mechanism,
+        linkGuide: false,
+      };
+    }
+    if (/import source must have an unlocked ATA\/APM system partition/i.test(mechanism)) {
+      return {
+        headline: "This disk image needs an unlocked system partition.",
+        guidance: "Choose an ATA disk image with a writable Mac OS partition. The original file has not been changed.",
+        mechanism,
+        linkGuide: false,
+      };
+    }
     const capacity = /Free space.*before importing|worst-case copy plus safety headroom/i.test(mechanism);
     return {
       headline: capacity ? "There is not enough free space to copy this system disk."

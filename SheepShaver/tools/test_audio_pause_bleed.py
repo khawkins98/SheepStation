@@ -489,7 +489,7 @@ class AudioPauseBleedTest(unittest.TestCase):
         self.assertGreater(stop_pos, 0, "close_sdl_audio missing stop_threads()")
         self.assertLess(destroy_pos, stop_pos, "close_sdl_audio calls stop_threads() before destroying main_open_sdl_stream")
 
-        # 2. ASan stress test: model async SDL_PauseAudioDevice vs synchronous SDL_DestroyAudioStream fence.
+        # 2. ASan stress test with an explicit callback-fence check at producer destruction.
         stress_cpp = r'''
 #include <stdint.h>
 #include <stdio.h>
@@ -529,6 +529,7 @@ struct SDL_AudioStream {
 static SDL_AudioStream *interrupt_stream = nullptr;
 static SDL_AudioStream *native_stream = nullptr;
 static SDL_AudioStream *main_open_sdl_stream = nullptr;
+static bool callback_joined = true;
 static SDL_Thread *startup_thread = nullptr;
 static SDL_Thread *interrupt_thread = nullptr;
 static SDL_Semaphore *audio_irq_done_sem = nullptr;
@@ -592,12 +593,20 @@ static void SDL_DestroyAudioStream(SDL_AudioStream *s) {
     if (s->is_owner) {
         s->stop_cb.store(true, std::memory_order_release);
         if (s->cb_thread.joinable()) s->cb_thread.join();
+        callback_joined = true;
+    } else if (!callback_joined) {
+        // Report the order violation before freeing anything. A dangling stream
+        // access can hang inside the mutex instead of producing a useful ASan report.
+        fputs("PRODUCER-DESTROYED-BEFORE-CALLBACK-FENCE\n", stderr);
+        fflush(stderr);
+        _Exit(42);
     }
     delete s;
 }
 ''' + "\n" + stream_fn + "\n" + stop_fn + "\n" + close_fn + r'''
 
-int main() {
+int main(int argc, char **) {
+    const bool producers_first = argc > 1;
     for (int iter = 0; iter < 40; ++iter) {
         interrupt_stream = new SDL_AudioStream();
         native_stream = new SDL_AudioStream();
@@ -608,6 +617,7 @@ int main() {
         SDL_AudioStream *owner = new SDL_AudioStream();
         owner->is_owner = true;
         main_open_sdl_stream = owner;
+        callback_joined = false;
         std::atomic<bool> entered_cb{false};
         owner->cb_thread = std::thread([owner, &entered_cb]() {
             while (!owner->stop_cb.load(std::memory_order_acquire)) {
@@ -618,6 +628,10 @@ int main() {
         });
         while (!entered_cb.load(std::memory_order_acquire))
             std::this_thread::yield();
+        if (producers_first) {
+            SDL_PauseAudioDevice(SDL_GetAudioStreamDevice(owner));
+            stop_threads();
+        }
         close_sdl_audio();
     }
     printf("CLOSE-AUDIO-LIFECYCLE-OK\n");
@@ -639,23 +653,14 @@ int main() {
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("CLOSE-AUDIO-LIFECYCLE-OK", run.stdout)
 
-            # Verify the ASan stress test catches the UAF when stop_threads() precedes SDL_DestroyAudioStream.
-            broken_close = """static bool close_sdl_audio() {
-                if (main_open_sdl_stream) SDL_PauseAudioDevice(SDL_GetAudioStreamDevice(main_open_sdl_stream));
-                stop_threads();
-                if (main_open_sdl_stream) { SDL_DestroyAudioStream(main_open_sdl_stream); main_open_sdl_stream = NULL; return true; }
-                return false;
-            }"""
-            (p / "close_broken.cpp").write_text(stress_cpp.replace(close_fn, broken_close), encoding="utf-8")
-            cc_b = subprocess.run(
-                [cxx, "-std=c++17", "-O1", "-g", "-fno-omit-frame-pointer",
-                 "-fsanitize=address", "-pthread", str(p / "close_broken.cpp"),
-                 "-o", str(p / "close_broken")],
-                capture_output=True, text=True, timeout=120,
+            # Pause alone does not join the callback. Exercise the reversed order
+            # in the same binary and require the specific fixture verdict.
+            run_b = subprocess.run(
+                [str(p / "close_test"), "--producers-first"],
+                capture_output=True, text=True, timeout=30,
             )
-            self.assertEqual(cc_b.returncode, 0, cc_b.stdout + cc_b.stderr)
-            run_b = subprocess.run([str(p / "close_broken")], capture_output=True, text=True, timeout=30)
-            self.assertNotEqual(run_b.returncode, 0, "ASan stress test did not catch UAF in broken close_sdl_audio")
+            self.assertEqual(run_b.returncode, 42, run_b.stdout + run_b.stderr)
+            self.assertIn("PRODUCER-DESTROYED-BEFORE-CALLBACK-FENCE", run_b.stderr)
 
 
 if __name__ == "__main__":

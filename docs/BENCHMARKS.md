@@ -1201,6 +1201,14 @@ Git. The runner clones the fixture for each boot. It defaults to `untitled:Quake
 For another Finder path, set `--volume`, `--folder`, and `--app` through `E2E_QUAKE3_ARGS`.
 Use `NATIVE_NVRAM=off` on hosts without the native NVRAM creator.
 
+If the demo installer reports **IO Error (Bad Disk)** after a long idle period, boot
+the Mac again and retry the installer promptly. In a VNC-enabled diagnostic run,
+the same disc and a private copy of the affected system disk installed successfully
+after a cold boot. The delayed run rejected the first optical packet command at
+Install while the drive was asleep. The drive sleep and wake sequence still needs
+investigation.
+
+
 ```sh
 make -C SheepShaver e2e-quake3-demo SYSTEM=/path/to/quake3-fixture/quake3-system.dsk
 make -C SheepShaver bench-quake3-demo SYSTEM=/path/to/quake3-fixture/quake3-system.dsk RUNS=3

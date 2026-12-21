@@ -742,6 +742,11 @@ impl VmProfile {
             && self.storage_topology.as_deref() == Some(NEWWORLD_STORAGE_NATIVE_SEPARATE_V1)
     }
 
+    pub fn boots_native_newworld_installer(&self) -> bool {
+        self.is_native_separate_newworld()
+            && matches!(self.newworld_boot_role.as_deref(), None | Some(NEWWORLD_BOOT_INSTALLER))
+    }
+
     /// The durable installed-state contract shared by native-separate and legacy-combined Macs.
     /// Native storage records a verified role; combined storage records the exact active and
     /// installed partition on the unchanged device-0 image.

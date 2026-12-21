@@ -3003,7 +3003,7 @@ fn insert_runtime_optical_for_state(
             Ok(current.rom_selection.clone())
         },
         |client, rom_selection| {
-            insert_runtime_optical_impl(id, path, Some(client), rom_selection.as_ref(), None)
+            insert_runtime_optical_impl(id, path, Some(client), rom_selection.as_ref(), None, None)
         },
     )? {
         return Ok(profile);
@@ -3014,7 +3014,7 @@ fn insert_runtime_optical_for_state(
         "That Mac started while inserting the disc. Try inserting the disc again.",
         "Wait for startup to finish before inserting this disc.",
         "Wait for the current disk operation on this Mac to finish before inserting this disc.",
-        |vm_id| insert_runtime_optical_impl(vm_id, path, None, None, None),
+        |vm_id| insert_runtime_optical_impl(vm_id, path, None, None, None, None),
     )
 }
 
@@ -3090,12 +3090,35 @@ fn live_optical_preflight(
     Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into())
 }
 
+struct SessionOpticalOwner<'a> {
+    state: &'a AppState,
+    run_id: &'a Arc<AtomicU64>,
+    epoch: u64,
+}
+
+impl SessionOpticalOwner<'_> {
+    fn publish(&self, id: &str, path: &str) -> Result<VmProfile, String> {
+        // Serialize the final manifest write with the reaper. If the run still
+        // owns the drive, a subsequent stop will see and clear the selection.
+        // Never hold the running map while waiting for the optical RPC.
+        let running = self.state.running.lock().map_err(|e| e.to_string())?;
+        if !running.get(id).is_some_and(|vm| {
+            Arc::ptr_eq(&vm.run_id, self.run_id)
+                && vm.run_id.load(Ordering::Acquire) == self.epoch
+        }) {
+            return Err("Guest session changed.".into());
+        }
+        vm::set_runtime_optical_media(id, Some(path.to_string()))
+    }
+}
+
 fn insert_runtime_optical_impl(
     id: &str,
     path: &str,
     mut rpc: Option<&mut rpc_client::RpcClient>,
     live_rom: Option<&vm::MediaRom>,
     guard: Option<OpticalGuard<'_>>,
+    session_owner: Option<SessionOpticalOwner<'_>>,
 ) -> Result<VmProfile, String> {
     let profile = vm::get_profile(&id)?;
     if let Some(reason) = profile.optical_device_topology_reason() {
@@ -3147,7 +3170,11 @@ fn insert_runtime_optical_impl(
     } else {
         validate()?;
     }
-    match vm::set_runtime_optical_media(&id, Some(path.to_string())) {
+    let published = match session_owner {
+        Some(owner) => owner.publish(id, path),
+        None => vm::set_runtime_optical_media(id, Some(path.to_string())),
+    };
+    match published {
         Ok(updated) => Ok(updated),
         Err(error) if rpc.is_some() => {
             let rollback = rollback_runtime_optical_guest(
@@ -3241,6 +3268,20 @@ fn is_guest_tools_disc(path: &Path) -> bool {
     guest_tools::is_guest_tools_disc_in(path, &guest_tools_disc_dir())
 }
 
+// Call under the Mac's storage lease. These discs belong to a live session. Leaving
+// their selection in the profile after teardown makes the Library report missing media.
+fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::VmProfile, String> {
+    if profile
+        .runtime_optical_media
+        .as_deref()
+        .map(Path::new)
+        .is_some_and(|path| is_guest_tools_disc(path) || guest_services::is_session_disc(path))
+    {
+        return vm::set_runtime_optical_media(&profile.id, None);
+    }
+    Ok(profile)
+}
+
 fn load_guest_tools_bundle() -> Result<guest_tools::Bundle, String> {
     let dir = guest_tools::locate_bundle_dir()
         .ok_or("This SheepStation build does not include the Guest Tools disc.")?;
@@ -3300,9 +3341,9 @@ fn guest_tools_status_for(id: &str, unclassic_disk_attached: bool) -> guest_tool
         bundle.as_ref().ok(),
     );
     let mut facts = guest_tools_mac_facts(id);
-    facts.hosted_opengl_display = profile
-        .as_ref()
-        .is_some_and(|p| require_hosted_opengl_profile(p).is_ok());
+    let hosted_opengl_rom_requirement = profile.as_ref().and_then(hosted_opengl_rom_requirement);
+    facts.hosted_opengl_display = hosted_opengl_rom_requirement.is_none()
+        && profile.as_ref().is_some_and(|p| require_hosted_opengl_profile(p).is_ok());
     let mut out = guest_tools::status(
         bundle.as_ref().map_err(String::clone),
         facts,
@@ -3311,6 +3352,11 @@ fn guest_tools_status_for(id: &str, unclassic_disk_attached: bool) -> guest_tool
         holding_older,
     );
     out.unclassic_disk_attached = unclassic_disk_attached;
+    if let Some(reason) = hosted_opengl_rom_requirement {
+        if let Some(component) = out.components.iter_mut().find(|c| c.id == "hosted-opengl") {
+            component.note = Some(reason.into());
+        }
+    }
     out
 }
 
@@ -3376,9 +3422,9 @@ fn insert_guest_tools_for_state(
                     return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
                 }
             }
-            Ok((current.rom_selection.clone(), current.run_id.clone()))
+            Ok((current.rom_selection.clone(), current.run_id.clone(), current.run_id.load(Ordering::Acquire)))
         },
-        |client, (rom_selection, run_id)| {
+        |client, (rom_selection, run_id, epoch)| {
             let profile = vm::get_profile(id)?;
             if let Some(reason) = guest_tools_insert_refusal_for_run(true, false, &profile) {
                 return Err(reason);
@@ -3394,6 +3440,7 @@ fn insert_guest_tools_for_state(
                 Some(client),
                 rom_selection.as_ref(),
                 expected_run_id.map(|run| OpticalGuard::Startup(run_id.as_ref(), run)),
+                Some(SessionOpticalOwner { state, run_id: &run_id, epoch }),
             )?;
             vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
         },
@@ -5550,6 +5597,13 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
 }
 
 const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
+const HOSTED_OPENGL_BOOT_MEDIA_ROM: &str = "Hosted OpenGL needs the ROM from this Mac's startup partition. In Mac Settings → ROM & Compatibility, choose Use Boot Media ROM. If SheepStation cannot identify the startup partition, use a disk image with one bootable Mac OS 9.2.2 partition. If you already ran Install Hosted OpenGL, run Restore Apple OpenGL from Guest Tools or the Hosted OpenGL Setup disc.";
+
+fn hosted_opengl_rom_requirement(profile: &VmProfile) -> Option<&'static str> {
+    // An override has no partition provenance even if its ROM bytes match v02.28.
+    profile.rom_override.as_deref().filter(|path| !path.is_empty())
+        .map(|_| HOSTED_OPENGL_BOOT_MEDIA_ROM)
+}
 
 fn require_hosted_opengl_profile_for_host(
     profile: &VmProfile,
@@ -5603,6 +5657,9 @@ fn verify_hosted_opengl_setting(
     binding: Option<&vm::MediaRom>,
     enabled: bool,
 ) -> Result<(), String> {
+    if let Some(reason) = hosted_opengl_rom_requirement(profile) {
+        return Err(reason.into());
+    }
     let rom = binding.filter(|rom| rom.family == "v02.28")
         .ok_or("Hosted OpenGL requires the universal Mac OS 9.2.2 ROM (v02.28).")?;
     let disk = media_rom_source(profile)?;
@@ -6496,11 +6553,11 @@ async fn guest_depot(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let (service, initial_run) = {
+        let (service, run_id, initial_run) = {
             let running = state.running.lock().map_err(|e| e.to_string())?;
             let current = running.get(&id).ok_or("Start this Mac first.")?;
             (current.guest_services.clone().ok_or("Start this Mac first.")?,
-             current.run_id.load(Ordering::Acquire))
+             current.run_id.clone(), current.run_id.load(Ordering::Acquire))
         };
         let disc = service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
         let path = disc.to_str().ok_or("Invalid service path")?;
@@ -6565,7 +6622,9 @@ async fn guest_depot(
                             check_run().map(|_| ())
                         };
                         insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref(),
-                            Some(OpticalGuard::Private(&authorize))).map(|_| ())
+                            Some(OpticalGuard::Private(&authorize)), Some(SessionOpticalOwner {
+                                state: &state, run_id: &run_id, epoch: initial_run,
+                            })).map(|_| ())
                     })
                 } else {
                     eject_runtime_optical_impl(&id, Some(client))?;
@@ -6987,7 +7046,7 @@ fn apply_auto_confirm_repair_env(
     }
 }
 
-/// Arm one supplementary `.Disk` instance on an eligible installed NewWorld Mac.
+/// Arm the supplementary `.Disk` driver for an installed Mac or a preflighted import.
 /// The driver starts empty when no launch volume is available, so runtime attach
 /// still works. Startup Work is verified before it enters the launch environment;
 /// later volumes use RPC. Shared Folder's unit-62 choice is made only after the
@@ -6995,9 +7054,10 @@ fn apply_auto_confirm_repair_env(
 fn apply_writable_volumes_env(
     id: &str,
     profile: &VmProfile,
+    resolved_rom_family: Option<&str>,
     env_vars: &mut std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    apply_writable_volumes_env_with_verifier(id, profile, env_vars, |image| {
+    apply_writable_volumes_env_with_verifier(id, profile, resolved_rom_family, env_vars, |image| {
         volumes::verify_native_hfsplus(image)
     })
 }
@@ -7005,16 +7065,29 @@ fn apply_writable_volumes_env(
 fn apply_writable_volumes_env_with_verifier(
     id: &str,
     profile: &VmProfile,
+    resolved_rom_family: Option<&str>,
     env_vars: &mut std::collections::HashMap<String, String>,
     verify: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    // Only arm `.Disk` (Option 1A) on installed, persistent NewWorld Macs. Uninstalled
-    // installer media (e.g. iso-922) has UT[62]==0 and aborts Shut Down if armed.
-    if vm::writable_volumes_reason(profile).is_some() {
+    let can_use_writable_volumes = vm::writable_volumes_reason(profile).is_none();
+    // An imported system already passed media preflight. Its first boot changes
+    // target-pending to installed at Finder, after the driver must have been armed.
+    // Arm only the empty driver on this exact product path. The installer and any
+    // persisted launch volumes still require the existing installed-state checks.
+    let first_supported_import_boot = profile.is_native_separate_newworld()
+        && profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_PENDING)
+        && profile.system_disk_import.is_some()
+        && profile.system_disk.as_deref().is_some_and(|path| !path.is_empty())
+        && native_target::NativeTarget::declared(profile.os_target.as_deref())
+            == Ok(native_target::NativeTarget::MacOs922)
+        && resolved_rom_family == Some("v02.28");
+    if !can_use_writable_volumes && !first_supported_import_boot {
         return Ok(());
     }
-    let vm_dir = vm::vm_dir_for(id);
-    if let Some(volume) = first_launch_writable_volume(&vm_dir, profile) {
+    let startup_volume = can_use_writable_volumes
+        .then(|| first_launch_writable_volume(&vm::vm_dir_for(id), profile))
+        .flatten();
+    if let Some(volume) = startup_volume {
         // A persisted record names mutable host bytes, not an admission receipt. Recheck the
         // exact selected image before publishing any launch variable so post-record tampering
         // cannot reach the guest and a failed check leaves no partial image/RO environment.
@@ -7269,18 +7342,10 @@ fn spawn_vm_with_companion_and_ids(
     // Resolve interrupted setting edits and scrub any stale session-only disks left by a
     // crash or Force Stop before reading launch profile state or attaching volumes.
     software_update::recover_before_start(id, &storage_lock)?;
-    let mut profile = vm::prune_session_only_volumes_with_lock(id, &storage_lock)?;
-    // #3757: a Guest Tools disc left in the drive at Shut Down is forgotten, not attached at the
-    // next start. With a disc present at startup the ROM tries to boot it (measured on #3755, r3),
-    // and Guest Tools is only ever meant to go in while Mac OS runs. Bounded to discs inside the
-    // app's Guest Tools or per-run software directories. Ordinary user discs still persist.
-    if profile
-        .runtime_optical_media
-        .as_deref()
-        .is_some_and(|path| is_guest_tools_disc(Path::new(path)) || guest_services::is_session_disc(Path::new(path)))
-    {
-        profile = vm::set_runtime_optical_media(id, None)?;
-    }
+    // #3757: clear leftovers from interrupted teardown before the ROM can try to boot them.
+    let mut profile = prune_session_optical_media(
+        vm::prune_session_only_volumes_with_lock(id, &storage_lock)?,
+    )?;
     // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
     // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
     // created with the native-NVRAM opt-in must present its own canonical device and
@@ -7411,7 +7476,12 @@ fn spawn_vm_with_companion_and_ids(
             (profile.machine_target == "newworld").then_some(profile.guest_virtual_memory).flatten(),
             &mut resolved_env_vars,
         );
-        apply_writable_volumes_env(id, &profile, &mut resolved_env_vars)?;
+        apply_writable_volumes_env(
+            id,
+            &profile,
+            rom_selection.as_ref().map(|(binding, _)| binding.family.as_str()),
+            &mut resolved_env_vars,
+        )?;
     }
     check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
     apply_hosted_opengl_env(
@@ -7488,11 +7558,7 @@ fn spawn_vm_with_companion_and_ids(
                 .system_disk
                 .as_deref()
                 .ok_or("This New World Mac is missing its standalone system disk")?;
-            let role = profile
-                .newworld_boot_role
-                .as_deref()
-                .unwrap_or(vm::NEWWORLD_BOOT_INSTALLER);
-            if role == vm::NEWWORLD_BOOT_INSTALLER {
+            if profile.boots_native_newworld_installer() {
                 let optical = profile
                     .installer_media
                     .as_deref()
@@ -10575,6 +10641,11 @@ fn request_guest_shutdown(id: String, state: State<AppState>) -> Result<(), Stri
     // #3013: start the wait only once the request really went out; a refused signal must not
     // later claim "Mac OS has not shut down yet" about a request that never reached it.
     if sent.is_ok() {
+        // Pair this with the emulator's ADB Power and PMU receipts to locate a stalled request.
+        eprintln!(
+            "[SHUTDOWN] host request sent: emulator_pid={pid} run_id={}",
+            vm.run_id.load(Ordering::Acquire)
+        );
         if let Ok(mut watch) = vm.shutdown_watch.lock() {
             watch.request(now_unix_ms());
         }
@@ -11015,13 +11086,14 @@ fn refresh_running_vms_collecting(
             removed.push((id.clone(), rv));
         }
     }
-    // Prune session-only disks while still holding the reaped child's bundle storage lock,
-    // before dropping RunningVm releases `.storage.lock`.
+    // Clear session media before dropping RunningVm releases the storage lock and deletes
+    // the staged Guest Services disc. Stopped observers then see an empty optical drive.
     for (id, rv) in &removed {
         record_background_manifest_result(
             id,
-            "prune session-only disks",
-            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock),
+            "prune session media",
+            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock)
+                .and_then(prune_session_optical_media),
             inspector,
             None,
         );
@@ -11362,7 +11434,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let path = acceptance_arg(args, "--path")?;
             let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
             let selection = external_live_rom(&id, &client)?;
-            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None)?;
+            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None, None)?;
             acceptance_emit(serde_json::json!({"event": "opticalInserted", "profile": profile}));
             Ok(0)
         }
@@ -11379,7 +11451,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let disc = prepare_guest_tools_disc(false)?;
             let selection = external_live_rom(&id, &client)?;
             let path = disc.path.to_string_lossy().into_owned();
-            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None)?;
+            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None, None)?;
             let profile = vm::set_guest_tools_seen(
                 &id,
                 guest_tools::SeenGuestTools::from_stamp(&disc.stamp),
@@ -12816,6 +12888,40 @@ fn snapshot_restore_unclassic_refusal(profile: &vm::VmProfile) -> Option<&'stati
     })
 }
 
+fn snapshot_restore_ata_disks(profile: &vm::VmProfile) -> (Option<&str>, Option<&str>) {
+    if profile.boots_native_newworld_installer() {
+        // The installer CD boots as device 0, placing the writable system target at ata1.
+        (None, profile.system_disk.as_deref())
+    } else if profile.is_native_separate_newworld() {
+        (profile.system_disk.as_deref(), profile.exchange_disk.as_deref())
+    } else {
+        (
+            profile.system_disk.as_deref().or_else(|| profile.disk_paths.first().map(String::as_str)),
+            profile.exchange_disk.as_deref().or_else(|| profile.disk_paths.get(1).map(String::as_str)),
+        )
+    }
+}
+
+fn verify_snapshot_installer_topology(
+    profile: &vm::VmProfile,
+    disks: &[snapshots::SnapshotDisk],
+) -> Result<(), String> {
+    if profile.is_native_separate_newworld() {
+        // Reject an installer/installed topology change before a saved ata1 target can
+        // be staged over an exchange disk. The engine verifies the optical media identity.
+        let was_installer = disks.iter().any(|disk| disk.role == "atapi0" && disk.read_only)
+            && disks.iter().any(|disk| disk.role == "ata1" && !disk.read_only)
+            && !disks.iter().any(|disk| disk.role == "ata0");
+        if was_installer != profile.boots_native_newworld_installer() {
+            return Err(
+                "This snapshot needs the same startup mode (installer CD or installed system disk) used when it was saved."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn preflight_restore_vm_snapshot(
     id: &str,
     snapshot_id: &str,
@@ -12844,6 +12950,7 @@ fn preflight_restore_vm_snapshot(
     // Refuse cross-adapter or capability-mismatched restores pre-launch, before
     // preparing CoW disk overlays or pruning any Suspended snapshot.
     snapshots::verify_manifest_graphics_compat(&manifest, active_adapter)?;
+    verify_snapshot_installer_topology(&profile, &manifest.disks)?;
     let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
     Ok((profile, mac_dir, root, bundle_dir, summary))
 }
@@ -12876,14 +12983,7 @@ fn restore_vm_snapshot_impl(
         if overlays.is_empty() && !has_nvram_state {
             None
         } else {
-            let primary_disk = profile
-                .system_disk
-                .as_deref()
-                .or_else(|| profile.disk_paths.first().map(String::as_str));
-            let secondary_disk = profile
-                .exchange_disk
-                .as_deref()
-                .or_else(|| profile.disk_paths.get(1).map(String::as_str));
+            let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(&profile);
             let mut writable_volume_paths: Vec<String> = Vec::new();
             if let Some(first) = first_launch_writable_volume(&mac_dir, &profile) {
                 writable_volume_paths.push(first.path.clone());
@@ -13958,7 +14058,7 @@ mod main_tests {
         profile: &super::VmProfile,
         env: &mut HashMap<String, String>,
     ) {
-        apply_writable_volumes_env_with_verifier(id, profile, env, |_| Ok(())).unwrap();
+        apply_writable_volumes_env_with_verifier(id, profile, None, env, |_| Ok(())).unwrap();
     }
 
     /// An eligible NewWorld Mac starts the backend empty when no Work volume is
@@ -13973,6 +14073,51 @@ mod main_tests {
             Some("1")
         );
         assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+    }
+
+    #[test]
+    fn first_supported_import_boot_arms_only_the_empty_driver() {
+        let import = serde_json::json!({
+            "source_path": "/tmp/source.dsk",
+            "source_sha256": "test-hash",
+            "logical_bytes": 2147483648u64,
+            "allocated_bytes": 2147483648u64,
+            "copy_method": "clone",
+            "volume": "Mac OS",
+            "imported_at": "test"
+        });
+        for (role, has_import, target, rom, should_arm) in [
+            ("target-pending", true, "macos922", Some("v02.28"), true),
+            ("target-pending", false, "macos922", Some("v02.28"), false),
+            ("installer", true, "macos922", Some("v02.28"), false),
+            ("target-pending", true, "macos921", Some("v02.28"), false),
+            ("target-pending", true, "macos922", Some("v02.27"), false),
+            ("target-pending", true, "macos922", None, false),
+        ] {
+            let profile = profile_from_json(serde_json::json!({
+                "machine_target": "newworld",
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": role,
+                "os_target": target,
+                "system_disk": "/tmp/test.sheepvm/system.dsk",
+                "system_disk_import": has_import.then(|| import.clone()),
+                "writable_volumes": [writable_volume_json(
+                    "work-disk", "/tmp/test.sheepvm/volumes/work.dsk", serde_json::json!({})
+                )],
+            }));
+            assert!(super::vm::writable_volumes_reason(&profile).is_some());
+            let mut env = HashMap::new();
+            apply_writable_volumes_env_with_verifier("test-vm", &profile, rom, &mut env, |_| {
+                panic!("an unconfirmed Mac must not present persisted writable media")
+            })
+            .unwrap();
+            assert_eq!(
+                env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+                should_arm.then_some("1"),
+                "role={role}, import={has_import}, target={target}, rom={rom:?}"
+            );
+            assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+        }
     }
 
     #[test]
@@ -14111,7 +14256,7 @@ mod main_tests {
                     serde_json::json!({"read_only": kind == "library"}))]
             }));
             let mut env = HashMap::new();
-            let error = super::apply_writable_volumes_env("test-vm", &profile, &mut env)
+            let error = super::apply_writable_volumes_env("test-vm", &profile, None, &mut env)
                 .expect_err("tampered persisted image must fail the launch boundary");
             assert!(error.contains("nothing was attached"), "{error}");
             assert!(
@@ -14134,7 +14279,7 @@ mod main_tests {
         }));
         let mut env = HashMap::new();
         let mut verified = None;
-        apply_writable_volumes_env_with_verifier("test-vm", &profile, &mut env, |selected| {
+        apply_writable_volumes_env_with_verifier("test-vm", &profile, None, &mut env, |selected| {
             verified = Some(selected.to_path_buf());
             Ok(())
         })
@@ -14246,6 +14391,20 @@ mod main_tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn hosted_opengl_explains_how_to_recover_from_a_rom_override() {
+        let mut profile = profile_from_json(serde_json::json!({ "rom_override": "/tmp/custom.rom" }));
+        let requirement = super::hosted_opengl_rom_requirement(&profile).unwrap();
+        assert!(requirement.contains("Use Boot Media ROM"));
+        assert!(super::verify_hosted_opengl_setting(&profile, None, true)
+            .unwrap_err().contains(requirement));
+
+        profile.rom_override = None;
+        assert!(super::hosted_opengl_rom_requirement(&profile).is_none());
+        assert!(super::verify_hosted_opengl_setting(&profile, None, true)
+            .unwrap_err().contains("v02.28"));
     }
 
     #[test]
@@ -22160,18 +22319,53 @@ mod tests {
             };
 
             // Exited child must be reaped before deciding whether app.quit needs confirmation.
-            state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("exit 0"));
-            std::thread::sleep(Duration::from_millis(80));
-            assert!(
-                active_running_vm_ids_for_quit(&state).is_empty(),
-                "exited child must not block app.quit"
-            );
+            let mut exited = make_rv("exit 0");
+            let session = guest_services::Session::new().unwrap();
+            let updates = session.disc(guest_services::Disc::Updates);
+            fs::write(&updates, b"session disc").unwrap();
+            exited.guest_services = Some(Arc::new(Mutex::new(session)));
+            let run_id = exited.run_id.clone();
+            exited.child.wait().unwrap();
+            state.running.lock().unwrap().insert(vm_id.to_string(), exited);
+            let owner = SessionOpticalOwner { state: &state, run_id: &run_id, epoch: 1 };
+
+            // If publication wins, the reaper must see and clear the selection.
+            owner.publish(vm_id, updates.to_str().unwrap()).unwrap();
+            assert!(active_running_vm_ids_for_quit(&state).is_empty());
+            assert!(!updates.exists(), "reaping must remove the staged image");
+            assert!(vm::get_profile(vm_id).unwrap().runtime_optical_media.is_none());
+
+            // If exit wins after the insert RPC, a late publication must fail
+            // and the staged image must still be removed by its caller.
+            let mut exiting = make_rv("exit 0");
+            let session = Arc::new(Mutex::new(guest_services::Session::new().unwrap()));
+            let updates = session.lock().unwrap().disc(guest_services::Disc::Updates);
+            exiting.guest_services = Some(session.clone());
+            exiting.rpc_borrowed = true;
+            let run_id = exiting.run_id.clone();
+            exiting.child.wait().unwrap();
+            state.running.lock().unwrap().insert(vm_id.to_string(), exiting);
+            let owner = SessionOpticalOwner { state: &state, run_id: &run_id, epoch: 1 };
+            let result = guest_services::stage_and_insert(&updates, b"session disc", || {
+                assert!(active_running_vm_ids_for_quit(&state).is_empty());
+                owner.publish(vm_id, updates.to_str().unwrap()).map(|_| ())
+            });
+            assert_eq!(result.unwrap_err(), "Guest session changed.");
+            assert!(!updates.exists());
+            assert!(vm::get_profile(vm_id).unwrap().runtime_optical_media.is_none());
 
             // Live child must gate app.quit, and stop_running_vms_for_quit drains it cleanly.
-            state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("sleep 30"));
+            let live = make_rv("sleep 30");
+            let ordinary = root_dir.join("Sheep Updates.dsk");
+            fs::write(&ordinary, b"user disc").unwrap();
+            let ordinary_path = ordinary.to_string_lossy().into_owned();
+            vm::set_runtime_optical_media(vm_id, Some(ordinary_path.clone())).unwrap();
+            state.running.lock().unwrap().insert(vm_id.to_string(), live);
             assert_eq!(active_running_vm_ids_for_quit(&state), vec![vm_id.to_string()]);
             assert!(stop_running_vms_for_quit(&state, Duration::from_secs(3)).is_ok());
             assert!(state.running.lock().unwrap().is_empty());
+            assert_eq!(fs::read(&ordinary).unwrap(), b"user disc");
+            assert_eq!(vm::get_profile(vm_id).unwrap().runtime_optical_media, Some(ordinary_path));
 
             // In-flight launch reservation must gate app.quit and late-inserted children must be signaled.
             let state = Arc::new(state);
@@ -23611,6 +23805,84 @@ mod tests {
                 vm::GraphicsAdapter::Default
             );
         });
+    }
+
+    #[test]
+    fn installer_snapshot_restores_ata1_to_its_system_target() {
+        let root = std::env::temp_dir().join(format!(
+            "ns-installer-snapshot-disks-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let overlays = snapshots::restore_overlays_dir(&root);
+        std::fs::create_dir_all(&overlays).unwrap();
+        let system_disk = root.join("system.dsk");
+        let exchange_disk = root.join("exchange.dsk");
+        std::fs::write(&system_disk, b"before").unwrap();
+        std::fs::write(&exchange_disk, b"exchange").unwrap();
+        let disk = |role: &str, read_only| snapshots::SnapshotDisk {
+            role: role.to_string(),
+            path: format!("{role}.img"),
+            size_bytes: 0,
+            sha256: String::new(),
+            read_only,
+            mounted: true,
+        };
+        let installer_disks = [disk("atapi0", true), disk("ata1", false)];
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "storage_topology": vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+            "system_disk": system_disk,
+            "exchange_disk": exchange_disk,
+            "disk_paths": [system_disk],
+            "newworld_boot_role": vm::NEWWORLD_BOOT_INSTALLER
+        }));
+        let system = system_disk.to_str();
+        let exchange = exchange_disk.to_str();
+        assert!(verify_snapshot_installer_topology(&profile, &installer_disks).is_ok());
+        let (primary, secondary) = snapshot_restore_ata_disks(&profile);
+        assert_eq!((primary, secondary), (None, system));
+        let overlay = overlays.join("installer-ata1.img");
+        std::fs::write(&overlay, b"saved").unwrap();
+        let guard = snapshots::RestoredDiskSwapGuard::apply(
+            &root,
+            overlays,
+            "installer",
+            vec![("ata1".to_string(), overlay)],
+            primary,
+            secondary,
+            &profile.disk_paths,
+            &[],
+        ).unwrap();
+        assert_eq!(std::fs::read(&system_disk).unwrap(), b"saved");
+        assert_eq!(std::fs::read(&exchange_disk).unwrap(), b"exchange");
+        drop(guard);
+        assert_eq!(std::fs::read(&system_disk).unwrap(), b"before");
+
+        let installed_disks = [disk("ata0", false), disk("ata1", false)];
+        let mut installed = profile;
+        installed.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLED.to_string());
+        assert_eq!(snapshot_restore_ata_disks(&installed), (system, exchange));
+        assert!(verify_snapshot_installer_topology(&installed, &installed_disks).is_ok());
+        assert!(verify_snapshot_installer_topology(&installed, &installer_disks).is_err());
+        installed.exchange_disk = None;
+        assert_eq!(snapshot_restore_ata_disks(&installed), (system, None));
+        installed.newworld_boot_role = None;
+        assert_eq!(snapshot_restore_ata_disks(&installed), (None, system));
+        assert!(verify_snapshot_installer_topology(&installed, &installed_disks).is_err());
+        assert!(verify_snapshot_installer_topology(&installed, &[disk("hd0", false)]).is_err());
+
+        let legacy = super::main_tests::profile_from_json(serde_json::json!({
+            "disk_paths": [system_disk, exchange_disk],
+        }));
+        assert_eq!(snapshot_restore_ata_disks(&legacy), (system, exchange));
+        assert!(verify_snapshot_installer_topology(&legacy, &[disk("hd0", false)]).is_ok());
     }
 
     #[test]

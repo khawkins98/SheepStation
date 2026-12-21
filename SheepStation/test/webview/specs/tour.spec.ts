@@ -413,6 +413,16 @@ describe("SheepStation surface tour", () => {
       await resize(640, 520);
       await assertContained(".help-reading");
       await shoot("03b-help-compact", "Topic sidebar and expandable answers at the minimum Help width");
+      if (hasVms) {
+        await freshSetValue("#help-search", "CueSheet");
+        await freshClick('.help-reading a[href="#sheep-apps"]');
+        await browser.switchToWindow("main");
+        await waitShown("#catalog-sheep-apps-heading");
+        expect(await freshText("#catalog-sheep-apps-heading")).toBe("Sheep Apps");
+        expect(await $("#catalog-tab-apps").getAttribute("aria-selected")).toBe("true");
+        expect(await freshText("#catalog-tabpanel")).toContain("Start this Mac");
+        await freshClick('#catalog-modal [aria-label="Close"]');
+      }
       // Help remains independent while the Library is usable, and a second
       // click reuses the existing native window instead of opening a duplicate.
       await browser.switchToWindow("main");

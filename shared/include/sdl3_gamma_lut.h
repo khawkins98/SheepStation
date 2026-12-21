@@ -13,6 +13,8 @@
  * so both L5 IOSurface and SDL_LockTexture work uniformly with zero identity cost.
  */
 
+#include <array>
+#include <cmath>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -45,20 +47,39 @@ inline Sdl3GammaLut sdl3_gamma_lut_identity(void)
 	return lut;
 }
 
+inline const std::array<uint8_t, 256> &sdl3_rage128_output_curve()
+{
+	// An exponent of 1.5 matches the measured Rage 128 desktop tones after
+	// the default Mac OS 9.2.2 gamma ramp. Compose it at upload so the guest
+	// can still supply its own gamma tables and fades.
+	static const auto curve = [] {
+		std::array<uint8_t, 256> values{};
+		for (size_t i = 0; i < values.size(); ++i)
+			values[i] = static_cast<uint8_t>(std::lround(255.0 * std::pow(i / 255.0, 1.5)));
+		return values;
+	}();
+	return curve;
+}
+
 inline bool sdl3_gamma_lut_update(Sdl3GammaLut *lut,
                                   const uint16_t red[256],
                                   const uint16_t green[256],
-                                  const uint16_t blue[256])
+                                  const uint16_t blue[256],
+                                  bool match_rage128 = false)
 {
 	if (!lut || !red || !green || !blue)
 		return false;
 
+	const auto output = [match_rage128](uint16_t entry) {
+		const uint8_t level = static_cast<uint8_t>(entry >> 8);
+		return match_rage128 ? sdl3_rage128_output_curve()[level] : level;
+	};
 	bool next_non_identity = false;
 	bool changed = false;
 	for (int i = 0; i < 256; ++i) {
-		const uint8_t nr = static_cast<uint8_t>((red[i] >> 8) & 0xffu);
-		const uint8_t ng = static_cast<uint8_t>((green[i] >> 8) & 0xffu);
-		const uint8_t nb = static_cast<uint8_t>((blue[i] >> 8) & 0xffu);
+		const uint8_t nr = output(red[i]);
+		const uint8_t ng = output(green[i]);
+		const uint8_t nb = output(blue[i]);
 		if (nr != static_cast<uint8_t>(i) ||
 		    ng != static_cast<uint8_t>(i) ||
 		    nb != static_cast<uint8_t>(i)) {

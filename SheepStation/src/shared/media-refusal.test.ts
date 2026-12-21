@@ -47,6 +47,19 @@ describe("describeMediaRefusal", () => {
     expect(r.guidance).toContain("Free up space");
     expect(r.linkGuide).toBe(false);
   });
+  it("points an ambiguous system disk to the ROM picker or a single-partition image", () => {
+    const raw = "ROM discovery requires one unambiguous Apple_HFS boot partition. Select its partition or explicitly supply a supported ROM.";
+    const refusal = describeMediaRefusal(raw, "import");
+    expect(refusal.guidance).toContain("one Mac OS partition");
+    expect(refusal.guidance).toContain("Advanced: use a different ROM");
+    expect(refusal.mechanism).toBe(raw);
+  });
+  it("explains that a locked system partition needs a different import image", () => {
+    const raw = "import source must have an unlocked ATA/APM system partition: /Disk.dsk";
+    const refusal = describeMediaRefusal(raw, "import");
+    expect(refusal.guidance).toContain("writable Mac OS partition");
+    expect(refusal.mechanism).toBe(raw);
+  });
   it.each([
     "sheep: timed out resolving profile 'newworld-native-product-v0228' after 60s",
     "sheep: could not resolve profile 'newworld-native-product-v0228': unavailable",

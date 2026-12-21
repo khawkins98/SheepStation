@@ -4957,6 +4957,8 @@ static void keycode_init(void)
 static int s_last_working_vmode = -1;
 #endif
 
+static void ApplyGammaRamp();
+
 // Open display for current mode
 bool SDL_monitor_desc::video_open(void)
 {
@@ -4999,6 +5001,12 @@ bool SDL_monitor_desc::video_open(void)
 	// reopen deadlocks. SDL3 has no legacy Ctrl-Tab lock consumer; staging and
 	// presentation use sdl_update_video_mutex, and video_close joins redraw
 	// before destroying the driver.
+
+#ifdef SHEEPSHAVER
+	// A mode reopen can change whether 32-bit output calibration applies.
+	if (MachineSheepStationDisplayEnabled())
+		ApplyGammaRamp();
+#endif
 
 	// Start redraw/input thread
 #ifndef USE_CPU_EMUL_SERVICES
@@ -5910,7 +5918,16 @@ static void apply_gamma_ramp_locked(void)
 {
 	if (!s_last_gamma_valid)
 		return;
-	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green, last_gamma_blue);
+	bool match_rage128 = false;
+#ifdef SHEEPSHAVER
+	// The RC3 default changed from Rage 128 to SheepStation Display. Match
+	// the former 32-bit presentation without changing guest gamma or the
+	// indexed palette path, which already applies gamma in the guest driver.
+	match_rage128 = MachineSheepStationDisplayEnabled() && drv &&
+	                drv->mode.viAppleMode == APPLE_32_BIT;
+#endif
+	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green,
+	                     last_gamma_blue, match_rage128);
 }
 
 static void ApplyGammaRamp()

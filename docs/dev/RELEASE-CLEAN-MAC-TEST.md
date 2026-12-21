@@ -455,6 +455,20 @@ Before posting, review logs and screenshots for private paths and personal data.
 with sensitive data removed and keep private download links and unredacted diagnostics off the
 public tracker.
 
+For a local Optional Apps check, boot an installed disposable Mac with Shared Folders disconnected
+and an empty optical drive. Verify the approved disc digest before using the Guest Services picker.
+Close unrelated guest windows before copying anything from the disc in Finder. Verify the source
+selection and a clear Desktop destination from a window capture, then wait for the copy to appear
+before opening it. When a synthetic click misses, short Finder key presses followed by a fresh
+capture help confirm focus. Pace text entry and check short chunks before sending more.
+
+If Shut Down stalls, retain the host `[SHUTDOWN] host request sent` line and the matching owned
+boot log. Check separately for the emulator's ADB Power press and the guest's PMU POWERDOWN.
+Preserve the final guest window and the post-exit `[ADB-KEY]` summary. A keyboard queue overflow
+can explain dropped input and does not establish why shutdown stalled. Repeat with Finder active
+and the same disc still mounted to test whether insertion alone reproduces the stall. After a
+normal stop with the disc still mounted, check that the Library reports an empty optical drive.
+
 To repeat a run on the same Mac, quit the app and remove `/Applications/SheepStation.app`,
 `~/Library/Application Support/SheepStation` and `~/Library/WebKit/com.allaboutken.sheepstation`; then
 `find ~/Library -maxdepth 3 -iname '*sheepstation*'` should print nothing.

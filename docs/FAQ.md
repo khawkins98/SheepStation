@@ -288,7 +288,8 @@ Raw `NS_*` variables are developer diagnostics.
 
 After installing Mac OS 9, choose **Devices → Optical Drive → Software Library…** in the Mac
 window (or the toolbar's **Devices** menu). It prepares freeware and demo classics; for titles
-available only from their source, the Library says so and opens that page.
+available only from their source, the Library says so and opens that page. For CueSheet and
+SheepDisk, see [Sheep Apps](#sheep-apps) in **Apps & Utilities**.
 
 To add your own, choose **Insert Optical Disc…** (in the running Mac window's **Devices → Optical
 Drive** menu) or **Insert Disc…** / **Insert Folder…** (in SheepStation's menu bar or **Mac
@@ -297,6 +298,17 @@ window. SheepStation unpacks it and mounts it as a disc on the Mac's desktop.
 
 Library titles are writable copies by default; to run a title as published, untick **Keep what I
 do with these titles** before fetching it. The original download is always kept.
+
+### Sheep Apps
+
+For CueSheet and SheepDisk, start your Mac OS 9.2.2 guest with Shared Folders disconnected and an
+empty CD/DVD drive. Open **Software Library → Apps & Utilities → Sheep Apps** and choose
+**Download and Insert Sheep Apps**. If your build has no download channel, open **Guest Services**
+from the entry and choose **Insert Sheep Updates…** with your trusted local disc image.
+
+In Finder, open the **Sheep Updates** disc and copy the entire **Sheep Updates** folder to the Mac
+OS Desktop. Keep any existing copy. Open **Sheep Update** from the copy, choose **Update Now**, and
+select the apps you want to install.
 
 ### What is a Work Disk?
 
