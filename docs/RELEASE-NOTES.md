@@ -4,11 +4,11 @@
 Status: Active. Owner: the maintainer publishes each release; each known issue links its tracking issue.
 Why this doc exists: one plain-language page for someone downloading SheepStation: what it supports,
 how to open it, what can still go wrong and what to do about it.
-Rewrite when: the next release replaces rc.2. When a known issue's tracking issue closes, remove its
+Rewrite when: the next release replaces rc.3. When a known issue's tracking issue closes, remove its
 row here in the same PR.
 -->
 
-[Download the published app](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1)
+[Download the published app](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3)
 and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
 The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
 
@@ -16,10 +16,11 @@ Before replacing the app, shut down your guests, quit SheepStation and back up y
 Keep your existing library in place. If SheepStation reports that storage is busy at startup,
 wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
 
-## RC3 preview
+## What's new in v1.0.0-rc.3
 
-These changes are in the source tree after [RC2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2).
-They are absent from the RC2 download.
+RC3 is available as a manual download. In-app update downloads remain disabled for this
+ad-hoc-signed release. See [RC2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2)
+for the previous package.
 
 - **SheepStation Display.** New Macs use accelerated 2D QuickDraw by default. Upgrading to Guest Tools 13 leaves Hosted OpenGL Preview off. If you enable it, turn it off before saving or restoring a live session.
 - **Games with Virtual Memory on.** SheepStation now returns to compiled game code after OpenGL calls when Mac OS 9 maps that code above physical RAM. In the [Quake III test](BENCHMARKS.md#quake-iii-with-virtual-memory-on), the same demo ran at 139.90 FPS instead of 31.25 FPS. This fix is automatic. Hosted OpenGL Preview remains optional.
@@ -31,6 +32,12 @@ They are absent from the RC2 download.
   [Rebuilding unchanged tools](https://github.com/khawkins98/SheepStation/pull/145) no longer prompts you to update from version 12 to version 12.
 - **Snapshots and resume.** The engine now [reconnects shared folders, keyboard input and the saved display](https://github.com/khawkins98/SheepStation/pull/148). When the classic disk driver is open with no media attached, [repeated restores reuse it](https://github.com/khawkins98/SheepStation/pull/149) so more disks can be attached later. The snapshot format is unchanged. Engine tests passed, including restores at matching and changed resolutions. Testing the packaged app on a second Mac is still pending.
 - **PowerPC emulation.** A handoff to the interpreter during a memory operation could leave a jump in a PowerPC loop without a destination. The JIT now rejects that incomplete code before it can run. The [three performance experiments](dev/OPTIMIZATION-STATUS.md#opt-in-decisions) in [#150](https://github.com/khawkins98/SheepStation/pull/150) remain off by default.
+
+- **Setup and storage.** Installer snapshots restore the system disk to its original slot. A newly
+  imported Mac OS 9.2.2 system can attach a Work Disk on its first boot. Stopping a Mac clears
+  temporary Guest Tools and Guest Services discs.
+- **Sheep Apps.** Find CueSheet and SheepDisk under **Software Library → Apps & Utilities** or
+  through Help. This release offers the trusted local disc picker in Guest Services.
 
 **RC2 caution.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
 
@@ -143,7 +150,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
   A successful compatibility check does not guarantee a usable display. In an RC2 engine test,
   Mac OS switched from 800×600 to 1024×768 before saving. Restoring the snapshot showed stripes
   and the desktop did not respond. With matching 1024×768 settings, an early RC3 test build also
-  restored a Finder snapshot to an unresponsive desktop on the same test disk. Both tests predate the [restore fixes](#rc3-preview).
+  restored a Finder snapshot to an unresponsive desktop on the same test disk. Both tests predate the [restore fixes](#whats-new-in-v100-rc3).
   Before upgrading, shut down Mac OS and back up the stopped Mac.
 - **Library and bundle formats:** `vms.json` uses `schema: 2`, native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
@@ -152,7 +159,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 ## Opening the app the first time
 
-`v1.0.0-rc.2` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
+`v1.0.0-rc.3` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
 downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
 Trash**. That can happen with an ad hoc signature. To open it anyway:
 
@@ -172,8 +179,8 @@ xattr -dr com.apple.quarantine /Applications/SheepStation.app
 ```
 
 Only do either for a copy downloaded from the
-[release page](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1), whose
-SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.2-macos-arm64.zip`. More detail:
+[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3), whose
+SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.3-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 
 ## Known issues
