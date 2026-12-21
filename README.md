@@ -73,17 +73,18 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtual Memory on.
 The [December 20 source build](docs/BENCHMARKS.md#december-20-rc3-source-build) supplied the
 results below except for [iMovie, retested December 21](docs/BENCHMARKS.md#december-21-imovie-retest).
-The RC2 download predates these builds. QEMU 11.0.2 ran separately on the same host.
+The RC2 download predates these builds. QEMU 11.0.2 and Ptolemy ran separately
+on the same host. Ptolemy used a G4 7455 with 512 MiB.
 
-| Workload | SheepStation | QEMU 11.0.2 | Relative speed |
-|---|---:|---:|---:|
-| Fractal Carbon 1.3 | 13,727.7 MFlops | 388 MFlops | 35.4× |
-| CINEBENCH 2003 single-CPU render | 359 CB-CPU | 56 CB-CPU | 6.41× |
-| iTunes 2.0.4 MP3 encode (30 s AIFF) | 3.71 s | 11.34–11.66 s | ~3.1× |
-| Photoshop 7.0.1 Unsharp Mask (4096×4096 TIFF) | 2.12 s | 5.03 s | 2.37× |
-| Finder System Folder duplicate (1,855 items) | 5.30 s | 18.7 s | 3.53× |
-| Cold startup to Finder | 12.91 s | 30.80 s | 2.39× |
-| iMovie 2.0.1 H.263 export (5 s DV) | 3.67 s | 6.20–6.64 s | 1.69–1.81× |
+| Workload | SheepStation | Ptolemy 1.0 | QEMU 11.0.2 | SheepStation vs. QEMU |
+|---|---:|---:|---:|---:|
+| Fractal Carbon 1.3 | 13,727.7 MFlops | 4,953.8 MFlops | 388 MFlops | 35.4× |
+| CINEBENCH 2003 single-CPU render | 359 CB-CPU | 358 CB-CPU | 56 CB-CPU | 6.41× |
+| iTunes 2.0.4 MP3 encode (30 s AIFF) | 3.71 s | 3.06 s | 11.34–11.66 s | ~3.1× |
+| Photoshop 7.0.1 Unsharp Mask (4096×4096 TIFF) | 2.12 s | 2.55 s | 5.03 s | 2.37× |
+| Finder System Folder duplicate (1,855 items) | 5.30 s | 11.22 s | 18.7 s | 3.53× |
+| Cold startup to Finder | 12.91 s | 26.09 s | 30.80 s | 2.39× |
+| iMovie 2.0.1 H.263 export (5 s DV) | 3.67 s | 2.97 s | 6.20–6.64 s | 1.69–1.81× |
 
 The [full results](docs/BENCHMARKS.md) include MacBench 5.0, Speedometer 4.02 and separate
 graphics tests for SheepStation Display and the opt-in Hosted OpenGL Preview.
