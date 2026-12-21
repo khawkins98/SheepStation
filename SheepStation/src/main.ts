@@ -244,7 +244,7 @@ import { renameOutcome } from "./shared/rename.ts";
 import { bindMatchDeviceDisplay, customScreenPreference } from "./settings/custom-resolution.ts";
 import { normalizeCpuClockMhz } from "./settings/cpu-clock.ts";
 import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
-import { diskSummary, RUNTIME_STEPS, UPDATE_STEPS, type DiskService } from "./settings/guest-services.ts";
+import { diskSummary, renderSheepAppsEntry, RUNTIME_STEPS, UPDATE_STEPS, type DiskService } from "./settings/guest-services.ts";
 import { hardwareSummary, renderHardwarePage, unclassicSummary } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
@@ -308,7 +308,7 @@ import {
   type SystemArchitecture,
 } from "./settings/system-architecture.ts";
 import { renderRunsWindow } from "./runs/window.ts";
-import { renderHelpWindow } from "./help/window.ts";
+import { OPEN_SHEEP_APPS_EVENT, renderHelpWindow } from "./help/window.ts";
 import {
   guestVmChoice,
   planLegacyGuestVmMigration,
@@ -1449,7 +1449,7 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
     else if (insert && kind === "updates") showToast(UPDATE_STEPS, "success", 25000);
     else showToast(`${name} ${insert ? "inserted" : "ejected"}`, "success");
   } catch (error) {
-    const recovery = updateSource === "download" && expectedRunId !== undefined
+    const recovery = updateSource === "download"
       ? " In Mac Settings → Guest Services, retry the download, insert a verified cached copy, or choose a local disc."
       : "";
     showToast(`Could not ${insert ? "insert" : "eject"} ${name}. ${error}${recovery}`, "error", 12000);
@@ -1749,6 +1749,7 @@ async function showCatalogModal(
   let classicEntries: ClassicSoftwareEntry[] = [];
   let classicGroups: ClassicSoftwareGroups = { apps: [], themes: [], addons: [], linkOuts: [] };
   let classicError: { headline: string; detail?: string } | null = null;
+  let sheepAppsService: DiskService | null = null;
   let catalogEntries: CatalogEntry[] = [];
   let catalogError: { headline: string; detail?: string } | null = null;
   let selectedIds = new Set<string>();
@@ -1937,8 +1938,13 @@ async function showCatalogModal(
       return;
     }
 
+    const mac = vms.find((vm) => vm.id === vmId);
+    const sheepAppsEntry = activeTab === "apps"
+      ? renderSheepAppsEntry(sheepAppsService, runningVmIds.has(vmId), Boolean(mac?.runtime_optical_media || mac?.exchange_disk))
+      : "";
     if (classicError) {
       body.innerHTML = `
+        ${sheepAppsEntry}
         <p>Could not load Classic Software. ${escapeHtml(classicError.headline)}</p>
         ${classicError.detail ? `<p class="ss-text-muted">${escapeHtml(classicError.detail)}</p>` : ""}`;
       prependFailureBannerIfNeeded();
@@ -1946,10 +1952,11 @@ async function showCatalogModal(
     }
 
     if (activeTab === "apps") {
-      body.innerHTML = classicGroups.apps.length === 0
+      const apps = classicGroups.apps.length === 0
         ? `<p>No Classic Applications are available.</p>`
         : `<p class="catalog-tab-note">${escapeHtml(CLASSIC_SOFTWARE_MODAL_NOTE)}</p>
            <ul class="classic-software-list">${classicGroups.apps.map(renderSelectableRow).join("")}</ul>`;
+      body.innerHTML = sheepAppsEntry + apps;
       wireSelectableCheckboxes();
       prependFailureBannerIfNeeded();
       return;
@@ -2041,13 +2048,28 @@ async function showCatalogModal(
     void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab, classicEntries);
   });
 
-  const [writableResult, classicResult, catalogResult] = await Promise.allSettled([
+  body.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-catalog-sheep-apps]");
+    if (!button || storageBusy) return;
+    if (button.dataset.catalogSheepApps === "settings") {
+      close();
+      void openMacSettings(vmId, "guest-services")
+        .catch((err) => showToast(`Could not open Guest Services: ${err}`, "error"));
+    } else if (button.dataset.catalogSheepApps === "download" && sheepAppsService?.ready) {
+      close();
+      void changeSoftwareDisc(vmId, "updates", true, sheepAppsService.token, undefined, "download");
+    }
+  });
+
+  const [writableResult, classicResult, catalogResult, sheepAppsResult] = await Promise.allSettled([
     refreshWritableVolumes(vmId),
     invoke<ClassicSoftwareEntry[]>("list_classic_software"),
     invoke<CatalogEntry[]>("list_catalog"),
+    runningVmIds.has(vmId) ? invoke<DiskService | null>("guest_services_status", { id: vmId }) : null,
   ]);
 
   if (!overlay.isConnected) return;
+  if (sheepAppsResult.status === "fulfilled") sheepAppsService = sheepAppsResult.value;
 
   const writableState = writableResult.status === "fulfilled" ? writableResult.value : null;
   writableAvailability = libraryWritableAvailability(
@@ -9317,7 +9339,14 @@ async function init() {
   // Help owns its document and must not initialize a second Library, its
   // polling, or its application-wide render listeners.
   if (new URLSearchParams(window.location.search).get("help")) {
-    await renderHelpWindow();
+    await renderHelpWindow(async () => {
+      const library = await WebviewWindow.getByLabel("main");
+      if (!library) return false;
+      await library.show();
+      await library.setFocus();
+      await emit(OPEN_SHEEP_APPS_EVENT);
+      return true;
+    });
     return;
   }
   await loadDeveloperTools();
@@ -9680,6 +9709,23 @@ async function init() {
     document.querySelectorAll(".drop-zone").forEach((zone) => zone.classList.toggle("drag-over", type === "enter" || type === "over"));
     if (type === "drop" && event.payload.paths.length) void handleFileDrop(event.payload.paths);
   });
+
+  if (!isAssistantWindow) {
+    listen(OPEN_SHEEP_APPS_EVENT, () => {
+      const openCatalog = document.querySelector<HTMLElement>("#catalog-modal");
+      if (openCatalog && !storageBusy) {
+        const appsTab = openCatalog.querySelector<HTMLButtonElement>('[data-library-tab="apps"]');
+        appsTab?.click();
+        appsTab?.focus();
+      } else if (storageBusy || document.querySelector(".modal-overlay")) {
+        showToast("Finish the current operation or close the open dialog first.", "info");
+      } else if (selectedVmId && currentView === "library") {
+        void showCatalogModal(selectedVmId, { initialTab: "apps" });
+      } else {
+        showToast("Select a Mac in the Library to open Sheep Apps.", "info");
+      }
+    });
+  }
 
   listen("vm-updated", async (event) => {
     const updatedId = (event.payload as { id?: string })?.id;

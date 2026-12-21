@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { hardwareSummary, renderHardwarePage } from "./hardware-pages.ts";
+import { renderSheepAppsEntry } from "./guest-services.ts";
 import type { SettingsRenderContext } from "./sections.ts";
 import type { GuestToolsStatus } from "../shared/guest-tools.ts";
 
@@ -579,6 +580,19 @@ describe("Guest Services", () => {
     expect(page({})).toContain("Insert Sheep Updates…");
     expect(page({ private_updates: true })).toContain("Download and Insert Sheep Apps");
     expect(page({ private_updates: true })).toContain("Insert Sheep Updates…");
+  });
+  it("shows Sheep Apps in the catalog and only enables delivery for an eligible drive", () => {
+    const channel = { ...diskService, private_updates: true };
+    const download = "Download and Insert Sheep Apps";
+    expect(renderSheepAppsEntry(channel, true, false)).toContain(download);
+    expect(renderSheepAppsEntry(diskService, true, false)).toContain("Open Guest Services");
+    const mounted = renderSheepAppsEntry({ ...channel, updates: true }, true, true);
+    expect(mounted).toContain("copy the entire Sheep Updates folder");
+    expect(mounted).not.toContain(download);
+    expect(renderSheepAppsEntry(channel, true, true)).not.toContain(download);
+    expect(renderSheepAppsEntry({ ...channel, unclassic_disk_attached: true }, true, false)).not.toContain(download);
+    expect(renderSheepAppsEntry({ ...channel, ready: false }, true, false)).not.toContain(download);
+    expect(renderSheepAppsEntry(null, false, false)).toContain("Start this Mac");
   });
   it("only offers access after a live handshake", () => {
     for (const [running, ready] of [[false, true], [true, false]]) {

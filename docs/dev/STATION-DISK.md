@@ -100,6 +100,10 @@ opens the trusted local disc picker. If the first-start download or insertion
 fails, retry from Guest Services after the system disk is idle. A verified
 cached copy can be inserted there without repeating the download.
 
+On an existing Mac, **Software Library → Apps & Utilities → Sheep Apps** uses
+the same Guest Services download and insertion path. Without a configured
+channel, the entry opens Guest Services for the trusted local disc picker.
+
 **Download and Insert Sheep Apps** uses the host's curl, rejects redirects, bounds
 the transfer and verifies both the digest and HFS structure before replacing
 the private cache. **Insert Cached Copy** repeats both checks offline. The

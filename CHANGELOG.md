@@ -8,7 +8,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased (towards v1.0.0)
 
-- **Recommended applications** can download a verified Sheep Apps disc after installation when a trusted channel is configured. Local discs can still be selected in setup or Guest Services.
+- **Recommended applications** can download a verified Sheep Apps disc after installation when a trusted channel is configured. On an existing Mac, open **Software Library → Apps & Utilities → Sheep Apps**, or follow the Sheep Apps link in Help. Local discs can be selected in setup or Guest Services.
 - **Guest Services** clears temporary discs when a Mac stops, so the Library no longer reports a missing disc.
 - **Work Disk** can attach while a newly imported Mac OS 9.2.2 system is running.
 - **SheepStation Display** matches the previous default desktop tones in 32-bit color mode.

@@ -28,6 +28,39 @@ export function diskSummary(service: DiskService | null | undefined, running: bo
   return service.depot ? service.mode === "off" ? "Depot" : "Disk + Depot" : modes[service.mode];
 }
 
+export function renderSheepAppsEntry(
+  service: DiskService | null,
+  running: boolean,
+  driveOccupied: boolean,
+): string {
+  let note = "Start this Mac to insert the Sheep Apps disc.";
+  let button = "";
+  if (service?.updates) {
+    note = UPDATE_STEPS;
+  } else if (running) {
+    if (driveOccupied || service?.unclassic_disk_attached) {
+      note = "Free the CD/DVD drive before inserting Sheep Apps.";
+    } else if (!service?.ready) {
+      note = "Use an installed Mac OS 9.2.2 guest with Shared Folders disconnected.";
+    } else if (service.private_updates) {
+      note = "SheepStation verifies the Sheep Apps disc before inserting it.";
+      button = '<button type="button" class="btn btn-secondary btn-sm" data-catalog-sheep-apps="download">Download and Insert Sheep Apps</button>';
+    } else {
+      note = "Choose a trusted Sheep Updates disc in Guest Services.";
+      button = '<button type="button" class="btn btn-secondary btn-sm" data-catalog-sheep-apps="settings">Open Guest Services</button>';
+    }
+  }
+
+  return `<section class="catalog-list__item" aria-labelledby="catalog-sheep-apps-heading">
+    <div class="catalog-list__info">
+      <strong id="catalog-sheep-apps-heading">Sheep Apps</strong>
+      <p class="catalog-list__notes">Includes CueSheet and SheepDisk.</p>
+      <p class="catalog-list__notes">${note}</p>
+    </div>
+    ${button}
+  </section>`;
+}
+
 export function renderGuestServices(service: DiskService | null | undefined, running: boolean) {
   const active = running && service?.ready;
   const summary = diskSummary(service, running);

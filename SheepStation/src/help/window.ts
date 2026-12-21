@@ -46,7 +46,9 @@ export function parseHelpTopics(markdown: string): HelpTopic[] {
   });
 }
 
-export async function renderHelpWindow(): Promise<void> {
+export const OPEN_SHEEP_APPS_EVENT = "open-sheep-apps";
+
+export async function renderHelpWindow(openSheepApps?: () => Promise<boolean>): Promise<void> {
   const app = document.getElementById("app")!;
   // Keep #help-search-status outside #help-reading so replacing reading.innerHTML
   // updates the live region's textContent without destroying the node VoiceOver tracks.
@@ -163,9 +165,10 @@ export async function renderHelpWindow(): Promise<void> {
       const link = (event.target as HTMLElement).closest<HTMLAnchorElement>("a[href]");
       if (!link) return;
       const href = link.getAttribute("href")!;
-      if (href.startsWith("#")) {
-        event.preventDefault();
-        const anchor = href.slice(1);
+      if (!href.startsWith("#")) return;
+      event.preventDefault();
+      const anchor = href.slice(1);
+      const showAnswer = () => {
         const index = topics.findIndex((topic) => topic.answers.some((answer) => helpAnswerAnchor(answer.question) === anchor));
         if (index < 0) return;
         selectTopic(index);
@@ -175,6 +178,14 @@ export async function renderHelpWindow(): Promise<void> {
           answer.scrollIntoView({ block: "start" });
           answer.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
         }
+      };
+      // The same FAQ link opens written instructions outside the app or when the Library is closed.
+      if (anchor === "sheep-apps" && openSheepApps) {
+        void openSheepApps().then((opened) => {
+          if (!opened) showAnswer();
+        }, showAnswer);
+      } else {
+        showAnswer();
       }
     });
     selectTopic(0);
