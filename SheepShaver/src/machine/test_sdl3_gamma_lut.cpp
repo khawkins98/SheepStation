@@ -141,11 +141,35 @@ static void test_fade_to_black_and_bounds(void)
 	sdl3_gamma_lut_apply_rgba8888_to_argb8888_row(NULL, &src, 1, lut);
 }
 
+static void test_rage128_output_curve(void)
+{
+	Sdl3GammaLut lut = sdl3_gamma_lut_identity();
+	uint16_t r[256], g[256], b[256];
+	fill_identity_16(r, g, b);
+	r[99] = g[99] = 136 << 8;
+	b[156] = 184 << 8;
+
+	const uint32_t wallpaper = 0xaa63639cu;
+	CHECK(sdl3_gamma_lut_update(&lut, r, g, b));
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == 0xaa8888b8u);
+	CHECK(sdl3_gamma_lut_update(&lut, r, g, b, true));
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == wallpaper);
+	CHECK(!sdl3_gamma_lut_update(&lut, r, g, b, true));
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(0xaa0000ffu, lut) == 0xaa0000ffu);
+
+	r[99] = 0;
+	CHECK(sdl3_gamma_lut_update(&lut, r, g, b, true));
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == 0xaa00639cu);
+	CHECK(sdl3_gamma_lut_update(&lut, r, g, b));
+	CHECK(sdl3_gamma_lut_apply_argb8888_pixel(wallpaper, lut) == 0xaa0088b8u);
+}
+
 int main(void)
 {
 	test_identity_fast_path_and_generation();
 	test_non_identity_channels_alpha_and_indexed_path();
 	test_fade_to_black_and_bounds();
+	test_rage128_output_curve();
 
 	if (failures) {
 		printf("test_sdl3_gamma_lut: %d FAILURE(S)\n", failures);
