@@ -1,8 +1,8 @@
 # Optimization status for release review
 
 **1.0 recommendation, reviewed 2026-12-20.** Keep all five tracked switches off.
-Three are proposed in [PR #150](https://github.com/khawkins98/SheepStation/pull/150).
-Two already exist on main. Of the five, two are candidates, two are experimental and
+Three landed in [PR #150](https://github.com/khawkins98/SheepStation/pull/150).
+Two predate that change. Of the five, two are candidates, two are experimental and
 one is parked. Ordered Metal chaining still has a switch, so it counts once.
 
 This register covers the AArch64 JIT and Rage128Ps Metal experiments reviewed for
@@ -37,7 +37,7 @@ These examples keep historical experiments out of the opt-in count. Last checked
 
 | Optimization | State and control | Reason to retain or revisit |
 |---|---|---|
-| High-VA translated decode-cache handoff | **Default**, `NS_JIT_XLATE_HIGH_VA_HANDOFF` | Reviewed 2026-12-20. Hands VM-on CFM code mapped above `RAMSize` (`< 0x50000000`) from `skip_jit` back to `pdi_execute` after `SheepMem` thunk returns with deferred decode-cache gating (zero extra C-TLB walks or duplicate `block_info` allocations). Interleaved `n=2` VM-on checks (`ROM v02.28`) cut `SimpleText` lifecycle `dcache{ir1_hits}` by 53.8% (`63,577` to `29,372.5`) and `ir1_blocks_decoded` by 82.7% (`4,736` to `818.5`); paired with SheepStation Display Hosted OpenGL, `Quake III demo001` (`640x480x32`, VM on) rose from `31.25` to `139.9` FPS while cutting `ir1_hits` by 88.4% (`374.5M` to `43.5M`), `tlb{hits_rw}` by 90.7% (`1.153B` to `106.9M`), and `ir1_blocks_decoded` by 97.7% (`28,076` to `635.5`). Scoped strictly to armed XLATE; keep `=0` rollback and `jit-test/run-xl-high-va-handoff.py` green. |
+| High-VA translated decode-cache handoff [#153](https://github.com/khawkins98/SheepStation/pull/153) | **Default**, `NS_JIT_XLATE_HIGH_VA_HANDOFF` | Reviewed 2026-12-20. Hands VM-on CFM code mapped above `RAMSize` (`< NS_XL_RAM_PC_LIMIT`, `0x50000000`) from `skip_jit` back to `pdi_execute` after `SheepMem` thunk returns with deferred decode-cache gating (zero extra C-TLB walks or duplicate `block_info` allocations). Interleaved `n=2` VM-on checks (`ROM v02.28`) cut `SimpleText` lifecycle `dcache{ir1_hits}` by 53.8% (`63,577` to `29,372.5`) and `ir1_blocks_decoded` by 82.7% (`4,736` to `818.5`); paired with SheepStation Display Hosted OpenGL, `Quake III demo001` (`640x480x32`, VM on) rose from `31.25` to `139.9` FPS while cutting `ir1_hits` by 88.4% (`374.5M` to `43.5M`), `tlb{hits_rw}` by 90.7% (`1.153B` to `106.9M`), and `ir1_blocks_decoded` by 97.7% (`28,076` to `635.5`). Scoped strictly to armed XLATE; keep `=0` rollback and `jit-test/run-xl-high-va-handoff.py` green. |
 | Persistent diamond loops [#94](https://github.com/khawkins98/SheepStation/pull/94) | **Default**, `NS_JIT_SELF_LOOP_DIAMOND` | Already retains values for loops that fit. Segmentation above addresses wider loops. |
 | Leaf translation fast-fill [#49](https://github.com/khawkins98/SheepStation/pull/49) | **Default**, `NS_JIT_XLATE_LEAF_FASTFILL` | Handles eligible translations without the general slow path. Distinguish device bounds and page crossings from actual capacity misses. |
 | Paired time-base reads [#115](https://github.com/khawkins98/SheepStation/pull/115) | **Default**, `NS_JIT_MFTB_PAIR` | Shares work across eligible reads. Preserve clock and interrupt behavior when revisiting. |
@@ -50,6 +50,63 @@ regressed Photoshop CPU time and MacBench graphics. Reopen with evidence of capa
 pressure. Revisit rare floating-point and vector operations only when an application
 frequently takes those interpreter exits. See [#36](https://github.com/khawkins98/SheepStation/issues/36)
 for the costs of direct 68k compilation, host-page mapping and trace cloning.
+
+## Repeated JIT exits
+
+[PR #152](https://github.com/khawkins98/SheepStation/pull/152) reviewed the AArch64 interpreter
+exits on 2026-12-20. The question was whether a cached block keeps testing an assumption
+that the guest repeatedly violates. A high count alone cannot identify such a block.
+Check what happens on the next visit to the same instruction.
+
+| Path | Decision and evidence |
+|---|---|
+| Scalar floating point, FPSCR NI | **Adapt.** When the guest requests non-IEEE arithmetic, compile the general native path. For a block first compiled in IEEE mode, keep the runtime guard. A second miss at the same address retires the block and prevents immediate reuse of the failed specialization. The next compile can use the general path even if the mode has switched back. |
+| AltiVec arithmetic, VSCR NJ and FPSCR rounding | **Keep.** Already checks both settings before specializing. A runtime mismatch retires the specialization on the first miss. The AltiVec parity fixture exercises the mode change and checks for one retirement. |
+| FP and vector availability | **Keep.** The guest can turn a unit off between calls. It must still get its unavailable exception. The cached-block fixture exercises both units, including handler return and retry. A loop entry may also exit before reaching a gated instruction. Separate that case before attributing costs to exceptions. |
+| Address translation and device access | **Measure by reason.** A leaf lookup can fall back to the full translator and still execute natively. Count interpreter exits separately. The [#150 review](https://github.com/khawkins98/SheepStation/pull/150) found graphics address bounds and second-page checks dominating different workloads. Neither justifies removing the check. |
+| Indirect branches, returns and chained blocks | **Keep.** A missed return prediction can try an indirect lookup. A rejected chain can return to dispatch. Neither necessarily runs the interpreter. Preserve target, mapping and interrupt checks. Treat an odd count-register target in the 68k arena separately from a cache miss. |
+| VM, canonical compiler and unsupported instructions | **Keep separate.** A forced memory exit, an intentional block terminator and a missing native implementation require different fixes. Break down the broad unhandled category by instruction and site before choosing a new lowering. |
+| Code reuse after invalidation | **Retain normal reuse.** The scalar change forgets the retired translation's matching reuse record. Other code remains eligible under the usual checks. The reuse fixture covers disabled, shadow and enabled modes. |
+
+The scalar history uses 1,024 tagged slots (4 KiB). Collisions and code cache resets
+can lose history. A reused address can inherit a preference for general code. Neither
+case permits skipping a correctness check. Use `NS_JIT_SCALAR_FP_NAN_ONLY=0` for a
+general-path comparison. This is an existing rollback switch, so the opt-in count is unchanged.
+
+### What the counters showed
+
+**VERIFIED, v02.28, VM on, Mac OS 9.2.2, private installed benchmark disk clones.**
+Each row is one diagnostic run. The two suite windows include launch and shutdown,
+so compare causes within a row. These are counts of calls into the single-instruction
+interpreter, not scores or total guest instructions.
+
+| Window | All calls | Scalar NI | Vector mode | Translation | Unit unavailable |
+|---|---:|---:|---:|---:|---:|
+| iMovie export, compile hint alone | 7,164,432 | 1,137,961 | 0 | 19,672 | 429,406 |
+| iMovie export, adaptive | 6,030,259 | 39 | 0 | 18,369 | 439,569 |
+| iTunes encode, adaptive | 466,387 | 0 | 0 | 2,169 | 4,674 |
+| Speedometer, ready to exit | 9,675,974 | 0 | 0 | 47,382 | 53,128 |
+| MacBench, ready to exit | 31,831,810 | 0 | 0 | 2,259,052 | 470,270 |
+
+The selected columns omit unhandled instructions and odd branch targets. Forced VM,
+canonical and unknown causes each counted zero in these windows. A second iMovie
+comparison recorded 1,137,326 versus 39 scalar misses. A synthetic alternating loop
+recorded 16,384 versus two, and both steady modes recorded zero. The test in
+[`run-scalar-fp-native.py`](../../SheepShaver/jit-test/run-scalar-fp-native.py)
+also checks that a second address retains the shortcut.
+
+For attribution, local diagnostic builds sampled the existing `NS_JIT_EXIT_CENSUS`
+totals at the window boundaries and skipped the per-opcode bucket scan. All cause
+counts summed to the corresponding total. The census changes translation exit code.
+The iMovie and iTunes phase ledger also disables content reuse. Separate uninstrumented
+iMovie exports verified reuse hits and the same reference audio and video. See
+[PR #152](https://github.com/khawkins98/SheepStation/pull/152) for controls and limits.
+
+**Next investigation.** Split MacBench translation exits by test and address class.
+The direct MMIO sites in its final cache generation reported 5,912,870 hits and zero
+misses. That does not cover unpatched accesses. Check device boundaries and page
+crossings before considering a larger cache. For iMovie, separate actual unavailable
+exceptions from loop-entry retries before changing the unit checks.
 
 ## Release review
 

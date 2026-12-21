@@ -137,6 +137,16 @@ describe("disclosure inventory", () => {
       expect(on.has(id), `${id} should exist with expert mode on`).toBe(true);
       expect(off.has(id), `${id} should be hidden with expert mode off`).toBe(false);
     }
+    expect(renderHardwarePage(mac(), false, "display", context(false))).toContain('value="sheepstation"');
+    expect(renderHardwarePage(mac(), false, "display", context(true))).toContain('value="sheepstation"');
+    expect(
+      renderHardwarePage(
+        mac({ ati_graphics: false, r100_graphics: false, graphics_adapter: "sheepstation" }),
+        false,
+        "display",
+        context(false),
+      ),
+    ).toContain('value="sheepstation"');
   });
 
   it("keeps a renamed Mac and disk repair reachable without expert mode", () => {
@@ -162,7 +172,7 @@ describe("disclosure inventory", () => {
         "display:setting-frameskip",
         "display:setting-gfxaccel",
         "display:setting-graphics-adapter",
-        "display:setting-graphics-choice",
+        "display:setting-hosted-opengl",
         "display:setting-scale_integer",
         "display:setting-scale_nearest",
         "display:setting-screen-h",

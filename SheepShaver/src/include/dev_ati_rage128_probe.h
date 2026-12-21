@@ -820,7 +820,42 @@ static inline uint32_t AtiRage128TexelIndex(int32_t coord, uint32_t dim,
 	return (uint32_t)w;
 }
 
-/* Returns 0 (nearest), 1 (bilinear), 2 (trilinear), or -1 (unsupported). */
+static inline uint32_t AtiRage128RenderTexelBytes(uint32_t format)
+{
+	if (format == 3u || format == 4u || format == 15u)
+		return 2u;
+	return format == 6u ? 4u : 0u;
+}
+
+static inline uint32_t AtiRage128DecodeTexel(const uint8_t *texel, uint32_t format)
+{
+	if (format == 15u) {
+		/* R128 SDK table 6-3 stores A:R:G:B from high to low nibble.
+		 * Expand each component before filtering so alpha keeps all 16 steps. */
+		const uint32_t packed = texel[0] | ((uint32_t)texel[1] << 8u);
+		const uint32_t channels = ((packed & 0xf000u) << 12u) |
+		    ((packed & 0x0f00u) << 8u) | ((packed & 0x00f0u) << 4u) |
+		    (packed & 0x000fu);
+		return channels * 17u;
+	}
+	if (format == 3u || format == 4u) {
+		const uint16_t packed = (uint16_t)(texel[0] |
+		    ((uint16_t)texel[1] << 8u));
+		const uint32_t green_mask = format == 4u ? 0x3fu : 0x1fu;
+		const uint32_t red_shift = format == 4u ? 11u : 10u;
+		const uint8_t r = (uint8_t)(((packed >> red_shift) & 0x1fu) * 255u / 31u);
+		const uint8_t g = (uint8_t)(((packed >> 5u) & green_mask) * 255u /
+		                            green_mask);
+		const uint8_t b = (uint8_t)((packed & 0x1fu) * 255u / 31u);
+		const uint8_t a = format == 3u && (packed & 0x8000u) == 0u ? 0u : 255u;
+		return ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
+		       ((uint32_t)g << 8u) | b;
+	}
+	return (uint32_t)texel[0] | ((uint32_t)texel[1] << 8u) |
+	       ((uint32_t)texel[2] << 16u) | ((uint32_t)texel[3] << 24u);
+}
+/* 0/1 sample the largest map, 2 blends mip levels, 3 bilinearly samples
+ * the nearest mip level, and -1 leaves unsupported register tuples rejected. */
 static inline int AtiRage128TexFilterDecode(uint32_t prim_tex_cntl)
 {
 	const uint32_t min_filter = (prim_tex_cntl >> 1u) & 7u;
@@ -830,6 +865,10 @@ static inline int AtiRage128TexFilterDecode(uint32_t prim_tex_cntl)
 	if ((min_filter == 1u && mag_filter == 1u) ||
 	    (min_filter == 2u && mag_filter == 2u))
 		return 1;
+	/* SDK tables 6-4/6-5: min=3 selects the nearest mip with bilinear
+	 * sampling, while mag=1 is bilinear in the largest map. */
+	if (min_filter == 3u && mag_filter == 1u && (prim_tex_cntl & (1u << 7u)) == 0u)
+		return 3;
 	if ((min_filter == 5u && mag_filter == 5u) ||
 	    (min_filter == 5u && mag_filter == 1u))
 		return 2;
@@ -1308,7 +1347,8 @@ static inline bool AtiRage128SelectLargestMip(uint32_t tex_size_pitch,
 
 static inline bool AtiRage128SelectMips(uint32_t tex_size_pitch, float lod,
                                        uint16_t offset_valid,
-                                       AtiRage128MipSelection *selection)
+                                       AtiRage128MipSelection *selection,
+                                       bool nearest_only = false)
 {
 	if (selection == NULL || !(lod > -1048576.0f) || !(lod < 1048576.0f))
 		return false;
@@ -1326,13 +1366,13 @@ static inline bool AtiRage128SelectMips(uint32_t tex_size_pitch, float lod,
 	float clamped = lod;
 	if (clamped < 0.0f) clamped = 0.0f;
 	if (clamped > (float)base) clamped = (float)base;
-	const uint32_t first_level = (uint32_t)clamped;
+	const uint32_t nearest_level = (uint32_t)(clamped + 0.5f);
+	const uint32_t first_level = nearest_only ? nearest_level : (uint32_t)clamped;
 	/* Magnification and exact LOD zero use only the largest map. Requiring the
 	 * next register there would reject a valid one-level texture even though its
 	 * trilinear weight is zero. Positive minification selects both neighbors. */
-	const uint32_t second_level = lod > 0.0f && first_level < base
+	const uint32_t second_level = !nearest_only && lod > 0.0f && first_level < base
 	    ? first_level + 1u : first_level;
-	const uint32_t nearest_level = (uint32_t)(clamped + 0.5f);
 	const uint32_t first_index = base - first_level;
 	const uint32_t second_index = base - second_level;
 	const uint32_t nearest_index = base - nearest_level;
@@ -1363,7 +1403,7 @@ static inline bool AtiRage128SelectMips(uint32_t tex_size_pitch, float lod,
 	    ? pitch_exp - second_level : 0u;
 	selection->first_pitch = (uint16_t)(1u << first_pitch_exp);
 	selection->second_pitch = (uint16_t)(1u << second_pitch_exp);
-	selection->blend = clamped - (float)first_level;
+	selection->blend = nearest_only ? 0.0f : clamped - (float)first_level;
 	return true;
 }
 

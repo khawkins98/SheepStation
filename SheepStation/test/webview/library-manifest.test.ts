@@ -65,7 +65,8 @@ describe("read-only Rust manifest format contract", () => {
       const disk = path.join(home, "My Mac.dsk");
       fs.writeFileSync(disk, "fixture disk, never launched");
       fs.writeFileSync(path.join(home, "prefs"), "screen win/800/600\ndynamic_resize true\nvideo_mode_list full\n");
-      const profile: Record<string, unknown> = { id, machine_target: "newworld", ati_graphics: true, r100_graphics: false,
+      const profile: Record<string, unknown> = { id, machine_target: "newworld", ati_graphics: false, r100_graphics: false,
+        graphics_adapter: "sheepstation", graphics_choice_remembered: true,
         graphics_policy_version: 1, storage_topology: "native-separate-v1", installer_media: iso,
         os_target: guest.id, media_rom: { family: guest.family, source_path: fs.realpathSync(iso),
           md5: guest.romMd5, path: "private-rom" }, rom_path: "private-rom",

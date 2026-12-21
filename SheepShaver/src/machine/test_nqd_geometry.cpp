@@ -154,6 +154,76 @@ int main()
 	fill.dst_row_bytes = 0;
 	CHECK(!NQDPlanFillRect(fill, &fp));
 
+	// 8x4 fill-planner last-row asymmetry regression: require both per-row pitch
+	// bounds and total-span checks so x=7, width=2 on an 8x4 surface is rejected
+	// on row 0 (and interior rows) just like the last row, across 8/16/32-bit
+	// depths and both positive and negative strides.
+	static const int depths[] = { 8, 16, 32 };
+	for (unsigned di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di) {
+		const int depth = depths[di];
+		const int32_t bpp = NQDBytesPerPixelForDepth(depth);
+		const int32_t stride = 8 * bpp;
+		const uint32_t fb_size = (uint32_t)(4 * stride);
+		const int32_t strides[2] = { stride, -stride };
+		for (unsigned si = 0; si < 2; ++si) {
+			const int32_t signed_stride = strides[si];
+			NQDFillRectInput f84 = {};
+			f84.dst_base = 0x3000;
+			f84.dst_row_bytes = signed_stride;
+			f84.dst_depth = depth;
+			f84.width = 2;
+			f84.height = 1;
+			f84.ram_base = 0x0800;
+			f84.ram_size = 0x1000;
+			f84.framebuffer_base = 0x3000;
+			f84.framebuffer_size = fb_size;
+			for (int32_t row = 0; row < 4; ++row) {
+				f84.dst_x = 7;
+				f84.dst_y = row;
+				CHECK(!NQDPlanFillRect(f84, &fp));
+				f84.dst_x = 8;
+				f84.width = 1;
+				CHECK(!NQDPlanFillRect(f84, &fp));
+				// In-row boundary spans (x=6,width=2 and x=7,width=1) remain valid on every row.
+				f84.dst_x = 6;
+				f84.width = 2;
+				CHECK(NQDPlanFillRect(f84, &fp));
+				f84.dst_x = 7;
+				f84.width = 1;
+				CHECK(NQDPlanFillRect(f84, &fp));
+				f84.width = 2;
+			}
+			// Total-span check still rejects a valid-width row run that extends past row 3.
+			f84.dst_x = 0;
+			f84.dst_y = 3;
+			f84.width = 8;
+			f84.height = 2;
+			CHECK(!NQDPlanFillRect(f84, &fp));
+			// Out-of-row negative X (< -8 pixels) is rejected even when inside total RAM span.
+			f84.dst_base = 0x1100;
+			f84.dst_x = -9;
+			f84.dst_y = 0;
+			f84.width = 2;
+			f84.height = 1;
+			CHECK(!NQDPlanFillRect(f84, &fp));
+		}
+	}
+
+	// Same-surface overlap traversal direction checks: downward scroll with
+	// positive stride (or upward scroll with negative stride) would clobber
+	// unread rows and must fail closed, while matching traversal and same-row
+	// horizontal overlaps remain admitted.
+	CHECK(NQDMakeBitBltPlans(0x3000, 0, 0, -32, 0x3000, 0, 1, -32, 4, 3, 4, &src, &dst));
+	CHECK(NQDPlanOverlapTraversalSafe(src, dst));
+	CHECK(NQDMakeBitBltPlans(0x3000, 0, 0, 32, 0x3000, 0, 1, 32, 4, 3, 4, &src, &dst));
+	CHECK(!NQDPlanOverlapTraversalSafe(src, dst));
+	CHECK(NQDMakeBitBltPlans(0x3000, 0, 1, 32, 0x3000, 0, 0, 32, 4, 3, 4, &src, &dst));
+	CHECK(NQDPlanOverlapTraversalSafe(src, dst));
+	CHECK(NQDMakeBitBltPlans(0x3000, 0, 1, -32, 0x3000, 0, 0, -32, 4, 3, 4, &src, &dst));
+	CHECK(!NQDPlanOverlapTraversalSafe(src, dst));
+	CHECK(NQDMakeBitBltPlans(0x3000, 0, 0, 32, 0x3000, 2, 0, 32, 4, 3, 4, &src, &dst));
+	CHECK(NQDPlanOverlapTraversalSafe(src, dst));
+
 	printf("test_nqd_geometry: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

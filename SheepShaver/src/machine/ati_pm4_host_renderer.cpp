@@ -490,25 +490,6 @@ static inline uint32_t cpu_lerp_rgba(uint32_t first, uint32_t second,
 	return out;
 }
 
-static inline uint32_t cpu_decode_texel(const uint8_t *texel, uint32_t format)
-{
-	if (format == 3u || format == 4u) {
-		const uint16_t packed = (uint16_t)(texel[0] |
-		    ((uint16_t)texel[1] << 8u));
-		const uint32_t green_mask = format == 4u ? 0x3fu : 0x1fu;
-		const uint32_t red_shift = format == 4u ? 11u : 10u;
-		const uint8_t r = (uint8_t)(((packed >> red_shift) & 0x1fu) * 255u / 31u);
-		const uint8_t g = (uint8_t)(((packed >> 5u) & green_mask) * 255u /
-		                            green_mask);
-		const uint8_t b = (uint8_t)((packed & 0x1fu) * 255u / 31u);
-		const uint8_t a = format == 3u && (packed & 0x8000u) == 0u ? 0u : 255u;
-		return ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
-		       ((uint32_t)g << 8u) | b;
-	}
-	return (uint32_t)texel[0] | ((uint32_t)texel[1] << 8u) |
-	       ((uint32_t)texel[2] << 16u) | ((uint32_t)texel[3] << 24u);
-}
-
 static inline bool cpu_alpha_compare(uint32_t function, uint32_t alpha,
                                      uint32_t ref)
 {
@@ -617,7 +598,8 @@ struct CpuResourcePreflight {
 	uint32_t texture_width, texture_height;
 	uint32_t texture_cntl, misc_3d_state, z_func;
 	uint32_t z_offset, z_pitch_pixels, z_bytes, z_mask;
-	bool z_test_enabled, z_write_enabled, z_tiled, texture_trilinear, texture_bilinear;
+	bool z_test_enabled, z_write_enabled, z_tiled;
+	uint32_t texture_filter;
 	uint32_t mip_base;
 	uint32_t mip_offsets[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	uint32_t mip_widths[ATI_RAGE128_TEXTURE_PAIR_MIPS];
@@ -830,11 +812,8 @@ static bool cpu_preflight_resource_ranges(
 	if (tex_enabled) {
 		const int filter_mode = AtiRage128TexFilterDecode(request->prim_tex_cntl);
 		preflight->tex_format = (request->prim_tex_cntl >> 16u) & 0xfu;
-		preflight->texel_bytes =
-		    preflight->tex_format == 3u || preflight->tex_format == 4u ? 2u :
-		    preflight->tex_format == 6u ? 4u : 0u;
-		preflight->texture_trilinear = filter_mode == 2;
-		preflight->texture_bilinear = filter_mode == 1;
+		preflight->texel_bytes = AtiRage128RenderTexelBytes(preflight->tex_format);
+		preflight->texture_filter = filter_mode < 0 ? 0u : (uint32_t)filter_mode;
 		AtiRage128LargestMipSelection largest_mip = {};
 		if (request->tex_offsets == NULL ||
 		    filter_mode < 0 ||
@@ -854,7 +833,7 @@ static bool cpu_preflight_resource_ranges(
 		const uint32_t height_exp = (request->tex_size_pitch >> 8u) & 0x0fu;
 		const uint32_t min_exp = (request->tex_size_pitch >> 12u) & 0x0fu;
 		preflight->mip_base = largest_exp - min_exp;
-		const uint32_t last_level = preflight->texture_trilinear
+		const uint32_t last_level = preflight->texture_filter >= 2u
 		    ? preflight->mip_base : 0u;
 		for (uint32_t level = 0u; level <= last_level; ++level) {
 			const uint32_t index = preflight->mip_base - level;
@@ -1116,7 +1095,7 @@ static bool cpu_decode_texture(const AtiPM4HostRenderRequest *request,
 	} catch (...) {
 		return false;
 	}
-	const uint32_t last_level = res.texture_trilinear ? res.mip_base : 0u;
+	const uint32_t last_level = res.texture_filter >= 2u ? res.mip_base : 0u;
 	for (uint32_t level = 0u; level <= last_level; ++level) {
 		const uint32_t index = res.mip_base - level;
 		const uint32_t width = res.mip_widths[index];
@@ -1138,7 +1117,7 @@ static bool cpu_decode_texture(const AtiPM4HostRenderRequest *request,
 				const size_t logical_texel = logical_texel_base +
 				    (size_t)y * width + (x_bytes / texel_bytes);
 				for (uint32_t t = 0u; t < texels_in_chunk; ++t) {
-					(*out)[logical_texel + t] = cpu_decode_texel(
+					(*out)[logical_texel + t] = AtiRage128DecodeTexel(
 					    source + (size_t)t * texel_bytes, res.tex_format);
 				}
 				x_bytes += chunk;
@@ -1203,8 +1182,7 @@ static bool cpu_execute_draw(const AtiPM4HostRenderRequest *request,
 	const uint32_t constant_color = request->constant_color;
 	const uint32_t fpu_setup = request->fpu_setup;
 	const CpuResourcePreflight &res = preflight.resource;
-	const uint32_t texture_filter = res.texture_trilinear ? 5u
-	    : (res.texture_bilinear ? 1u : 0u);
+	const uint32_t texture_filter = res.texture_filter;
 	const float lod_bias =
 	    (float)(int8_t)(request->prim_tex_cntl >> 24u) / 16.0f;
 	const bool draw_tex_enabled =
@@ -1437,7 +1415,7 @@ static bool cpu_execute_draw(const AtiPM4HostRenderRequest *request,
 						    (int32_t)floorf(tv * (float)res.texture_height),
 						    res.texture_height, clamp_t);
 						texture_color = texture[ty * res.texture_width + tx];
-					} else if (texture_filter == 1u || texture_filter == 2u) {
+					} else if (texture_filter == 1u) {
 						texture_color = cpu_sample_bilinear(
 						    texture, res, res.mip_base, clamp_s, clamp_t,
 						    tu, tv);
@@ -1466,19 +1444,25 @@ static bool cpu_execute_draw(const AtiPM4HostRenderRequest *request,
 							continue;
 						const float clamped = cpu_clampf(
 						    lambda, 0.0f, (float)res.mip_base);
-						const uint32_t first_level = (uint32_t)clamped;
-						const uint32_t second_level =
-						    lambda > 0.0f && first_level < res.mip_base
-						    ? first_level + 1u : first_level;
-						const uint32_t first = cpu_sample_bilinear(
-						    texture, res, res.mip_base - first_level,
-						    clamp_s, clamp_t, tu, tv);
-						const uint32_t second = cpu_sample_bilinear(
-						    texture, res, res.mip_base - second_level,
-						    clamp_s, clamp_t, tu, tv);
-						texture_color = lambda <= 0.0f ? first :
-						    cpu_lerp_rgba(first, second,
-						        clamped - (float)first_level);
+						if (texture_filter == 3u) {
+							const uint32_t level = (uint32_t)(clamped + 0.5f);
+							texture_color = cpu_sample_bilinear(texture, res,
+							    res.mip_base - level, clamp_s, clamp_t, tu, tv);
+						} else {
+							const uint32_t first_level = (uint32_t)clamped;
+							const uint32_t second_level =
+							    lambda > 0.0f && first_level < res.mip_base
+							    ? first_level + 1u : first_level;
+							const uint32_t first = cpu_sample_bilinear(
+							    texture, res, res.mip_base - first_level,
+							    clamp_s, clamp_t, tu, tv);
+							const uint32_t second = cpu_sample_bilinear(
+							    texture, res, res.mip_base - second_level,
+							    clamp_s, clamp_t, tu, tv);
+							texture_color = lambda <= 0.0f ? first :
+							    cpu_lerp_rgba(first, second,
+							        clamped - (float)first_level);
+						}
 					}
 					if ((flags & 64u) != 0u &&
 					    cpu_channel(texture_color, 24u) == 0u)

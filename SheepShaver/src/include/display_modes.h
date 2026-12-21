@@ -17,6 +17,8 @@
 #ifndef DISPLAY_MODES_H
 #define DISPLAY_MODES_H
 
+#include <stdint.h>
+
 /* Upper bound on advertised resolutions. VModes[] in video.cpp holds 256
  * entries total and the driver emits one entry per (resolution, depth) pair
  * with up to 6 depths, so the resolution count must stay <= 32. */
@@ -25,6 +27,67 @@
 /* Depths advertised per resolution (1/2/4/8/16/32-bit) -- the VModes[] budget
  * divisor. Kept here so the bound above is checkable in one place. */
 #define NS_DISPLAY_MAX_DEPTHS 6
+
+/* Native display BAR0 scanout aperture (16 MiB, matching PCI_DISPLAY_BAR0_SIZE
+ * in dev_pci_config.h) and classic QuickDraw 14-bit PixMap rowBytes mask
+ * (0x3fff = 16383 bytes). Pairs whose rowBytes exceeds 0x3fff (e.g. 4096x32 =
+ * 16384) or whose rowBytes * height exceeds 16 MiB (e.g. 3840x2160x32 =
+ * 33,177,600) must be filtered before publication while preserving valid lower
+ * depths of the same resolution. Dimensions are also bounded by signed 16-bit
+ * QuickDraw Rect coordinates (0x7fff). */
+#define NS_DISPLAY_BAR0_APERTURE_BYTES (16u * 1024u * 1024u)
+#define NS_DISPLAY_MAX_PIXMAP_ROWBYTES 0x3fffu
+#define NS_DISPLAY_MAX_DIMENSION       0x7fff
+
+inline uint32_t NSDisplayBytesPerRowForBits(int width, int bits_per_pixel)
+{
+	if (width <= 0 || width > NS_DISPLAY_MAX_DIMENSION)
+		return 0;
+	const uint64_t w = (uint64_t)width;
+	uint64_t rb = 0;
+	switch (bits_per_pixel) {
+	case 1:  rb = (w + 7u) / 8u; break;
+	case 2:  rb = (w + 3u) / 4u; break;
+	case 4:  rb = (w + 1u) / 2u; break;
+	case 8:  rb = w; break;
+	case 15:
+	case 16: rb = w * 2u; break;
+	case 24:
+	case 32: rb = w * 4u; break;
+	default: return 0;
+	}
+	return rb <= 0xffffffffULL ? (uint32_t)rb : 0;
+}
+
+inline bool NSDisplayModePairValid(int width, int height, int bits_per_pixel,
+                                   uint32_t row_bytes = 0,
+                                   uint32_t aperture_bytes = NS_DISPLAY_BAR0_APERTURE_BYTES)
+{
+	if (width <= 0 || height <= 0 ||
+	    width > NS_DISPLAY_MAX_DIMENSION || height > NS_DISPLAY_MAX_DIMENSION)
+		return false;
+	const uint32_t min_rb = NSDisplayBytesPerRowForBits(width, bits_per_pixel);
+	if (min_rb == 0)
+		return false;
+	const uint64_t rb = (row_bytes != 0) ? (uint64_t)row_bytes : (uint64_t)min_rb;
+	if (rb < (uint64_t)min_rb || rb > (uint64_t)NS_DISPLAY_MAX_PIXMAP_ROWBYTES)
+		return false;
+	const uint64_t span = rb * (uint64_t)height;
+	if (aperture_bytes != 0 && span > (uint64_t)aperture_bytes)
+		return false;
+	return true;
+}
+
+inline int NSDisplayMaxValidBitsForMode(int width, int height,
+                                        uint32_t aperture_bytes = NS_DISPLAY_BAR0_APERTURE_BYTES)
+{
+	const int depths[] = { 32, 16, 8, 4, 2, 1 };
+	for (unsigned i = 0; i < sizeof(depths) / sizeof(depths[0]); ++i) {
+		if (NSDisplayModePairValid(width, height, depths[i], 0, aperture_bytes))
+			return depths[i];
+	}
+	return 0;
+}
 
 struct NSDisplayModeEntry {
 	int width;

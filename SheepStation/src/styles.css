@@ -3303,15 +3303,6 @@ textarea.input { resize: vertical; min-height: 50px; }
 .console-resize-status--planning { top: auto; bottom: 14px; transform: translateX(-50%); }
 .console-resize-confirm .btn { min-height: 40px; }
 
-/* Whole radio cards are clickable, with a visible keyboard focus target. */
-.graphics-start-options { border: 0; padding: 0; margin: 16px 0; display: grid; gap: 10px; }
-.graphics-start-option { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: var(--ss-radius-lg); background: var(--ss-surface); box-shadow: inset 0 0 0 1px var(--ss-border); cursor: pointer; }
-.graphics-start-option:has(input:checked) { background: var(--ss-accent-dim); box-shadow: inset 0 0 0 2px var(--ss-accent); }
-.graphics-start-option:focus-within { outline: 2px solid var(--ss-accent); outline-offset: 3px; }
-.graphics-start-option input { margin-top: 4px; flex: 0 0 auto; }
-.graphics-start-option strong, .graphics-start-option strong + span { display: block; }
-.graphics-start-option strong + span { margin-top: 4px; color: var(--ss-text-muted); line-height: 1.5; text-wrap: pretty; }
-.graphics-start-option__icon { min-width: 32px; padding: 6px 0; font-weight: 600; text-align: center; color: var(--ss-accent); }
 /* #2871 System architecture: the explanations under the select wrap inside the editor. */
 .system-architecture-choices { margin: 8px 0; min-width: 0; }
 .system-architecture-choices dt { font-weight: 600; margin-top: 8px; }
@@ -3324,7 +3315,6 @@ textarea.input { resize: vertical; min-height: 50px; }
 .newclassic-snapshot__summary { margin: 0 0 6px; color: var(--ss-text-muted); line-height: 1.5; overflow-wrap: anywhere; }
 .newclassic-snapshot__actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .newclassic-snapshot__actions .btn { white-space: normal; max-width: 100%; text-align: start; }
-.graphics-start-remember,
 .guest-tools-prompt-remember { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
 
 .resolution-preview { display: flex; align-items: center; justify-content: center; gap: 16px; margin: 16px 0; }

@@ -211,7 +211,11 @@ import {
   type ThirdPartyAcknowledgements,
 } from "./shared/acknowledgements.ts";
 import { resolutionPreview, colourLabel } from "./shared/resolution-preview.ts";
-import { asksForGraphics, currentGraphicsAdapter, renderGraphicsStartChoice, type GraphicsStartChoice } from "./shared/graphics-start-choice.ts";
+import {
+  NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
+  wizardDisplaySummary,
+  wizardTargetSummary,
+} from "./shared/graphics-start-choice.ts";
 import { setPopupExpanded } from "./shared/opener.ts";
 import { startBlockedAttributes } from "./shared/start-blocked.ts";
 import { renderDropZone } from "./shared/drop-zone.ts";
@@ -842,7 +846,8 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
         render();
         return;
       }
-      if (!await prepareGraphicsForStart(id)) return;
+      vms = await loadVms();
+      if (!vms.find((item) => item.id === id)) throw new Error("This Mac is no longer available.");
       const launchEnvVars = { ...getDebugEnvVars(id) };
       if (vms.find((vm) => vm.id === id)?.machine_target === "newworld") {
         delete launchEnvVars.NS_JIT_DIAG_LOG;
@@ -936,36 +941,6 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
       pendingStarts.delete(id);
     }
   }
-}
-
-async function prepareGraphicsForStart(id: string): Promise<boolean> {
-  vms = await loadVms();
-  const vm = vms.find((item) => item.id === id);
-  if (!vm) throw new Error("This Mac is no longer available.");
-  if (!asksForGraphics(vm)) return true;
-  const submit = (shell: ModalShell<GraphicsStartChoice | null>) => {
-    if (shell.isBlocked()) return;
-    const adapter = shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked')?.value;
-    if (adapter !== "default" && adapter !== "rage128" && adapter !== "r100") return;
-    shell.resolveWith({ adapter, remember: shell.query<HTMLInputElement>("#graphics-start-remember")?.checked === true });
-  };
-  const choice = await openModal<GraphicsStartChoice | null>({
-    id: "graphics-start-modal", title: "Choose graphics", cancelValue: null, busy: () => storageBusy,
-    body: `<p>Graphics for <strong>${escapeHtml(vm.name)}</strong> on this start.</p>
-      ${renderGraphicsStartChoice(currentGraphicsAdapter(vm))}
-      <div class="modal-panel__actions"><button class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button class="btn btn-primary" data-modal="start">Start Mac</button></div>`,
-    onSubmit: submit,
-    wire: (shell) => {
-      shell.query<HTMLElement>('[data-modal="start"]')?.addEventListener("click", () => submit(shell));
-      return shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked');
-    },
-  });
-  if (!choice) return false;
-  await invoke("choose_start_graphics", { id, adapter: choice.adapter, remember: choice.remember });
-  vms = await loadVms();
-  await emit("vm-updated", { id });
-  return true;
 }
 
 function showRenameModal(vm: VmProfile, opener: HTMLElement | null): Promise<string | null> {
@@ -3561,7 +3536,7 @@ function renderWizardStep(): string {
             <div class="review-grid">
               <div class="review-item">
                 <span class="review-label">Target</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : oldWorldTargetLabel(wizardState.osTarget)}</span>
+                <span class="review-value">${wizardState.machineTarget === "newworld" ? wizardTargetSummary(nativeSystemTarget(wizardState.osTarget).name, NEW_MAC_DEFAULT_GRAPHICS_ADAPTER) : oldWorldTargetLabel(wizardState.osTarget)}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">ROM</span>
@@ -3608,11 +3583,14 @@ function renderWizardStep(): string {
               </div>
               <div class="review-item">
                 <span class="review-label">Display</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld"
-                  // Under Rage 128 the startup size is not used (graphicsAdapterDisplayPolicy); say
-                  // where the size is really chosen rather than quote an inert value (#2531).
-                  ? "ATI Rage 128 · choose the screen size in Mac OS Monitors"
-                  : `Windowed ${escapeHtml(displayResolution(wizardState.screen))}`}</span>
+                <span class="review-value">${
+                  // Render the startup size or adapter note per graphicsAdapterDisplayPolicy for
+                  // NEW_MAC_DEFAULT_GRAPHICS_ADAPTER (SheepStation Display uses the startup size; Rage 128 does not, #2531).
+                  wizardDisplaySummary(
+                    wizardState.machineTarget,
+                    escapeHtml(displayResolution(wizardState.screen)),
+                    NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
+                  )}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">Network</span>
@@ -5152,7 +5130,7 @@ function bindEvents() {
         "setting-cpuspeed": ["cpuspeed", (v) => String(normalizeCpuSpeedPct(v))],
         "setting-gfxaccel": ["gfxaccel", (v) => v],
         "setting-graphics-adapter": ["graphics_adapter", (v) => v],
-        "setting-graphics-choice": ["graphics_choice_remembered", (v) => v === "remember" ? "true" : "false"],
+        "setting-hosted-opengl": ["hosted_opengl", (v) => v],
         "setting-host-3d-backend": ["host_3d_backend", (v) => v === "cpu" ? "cpu" : "auto"],
         "setting-disk-transfer-mode": ["disk_transfer_mode", normalizeDiskTransferMode],
         "setting-auto_confirm_repair": ["auto_confirm_repair", (v) => v],
@@ -6321,11 +6299,6 @@ async function handleAction(e: Event) {
         vms = await loadVms();
 
         try {
-          if (!await prepareGraphicsForStart(vm.id)) {
-            wizardBusy = false;
-            await finishSetupAssistant(vm.id);
-            break;
-          }
           await invoke("launch_vm", { id: vm.id, envVars: null });
           vms = await loadVms();
           await emit("vm-updated", { id: vm.id });

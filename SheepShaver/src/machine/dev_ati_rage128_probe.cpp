@@ -6877,9 +6877,9 @@ static uint32_t pm4_texture_bytes_per_pixel(uint32_t datatype)
 {
 	switch (datatype & 0x0fu) {
 	case 2u: case 7u: case 8u: case 9u: return 1u;
-	case 3u: case 4u: case 10u: case 11u: case 12u: return 2u;
+	case 3u: case 4u: case 10u: case 11u: case 12u: case 15u: return 2u;
 	case 5u: return 3u;
-	case 6u: case 14u: case 15u: return 4u;
+	case 6u: case 14u: return 4u;
 	default: return 0u;
 	}
 }

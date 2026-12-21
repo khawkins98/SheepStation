@@ -60,6 +60,10 @@ pub const HOST_GENERATORS: [&str; 3] =
 pub const MAX_INSTALLED_DISC_VERSION: u32 = 65535;
 pub const CHECK_SHEEPSSL_ON: &str = "sheepssl-on";
 pub const CHECK_PRINTER_ON: &str = "printer-on";
+pub const CHECK_HOSTED_OPENGL_DISPLAY: &str = "hosted-opengl-display";
+/// Individually opted-in system-library replacement components excluded from routine
+/// Guest Tools update prompts so `OpenGLLibrary` stays untouched unless explicitly selected.
+pub const OPT_IN_ONLY_COMPONENTS: [&str; 1] = ["hosted-opengl"];
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct WizardEntry {
@@ -1332,6 +1336,7 @@ pub struct GuestToolsStatus {
 pub struct MacFacts {
     pub sheepssl_on: bool,
     pub printer_on: bool,
+    pub hosted_opengl_display: bool,
 }
 
 pub fn status(
@@ -1369,6 +1374,7 @@ pub fn status(
                     .manifest
                     .components
                     .iter()
+                    .filter(|c| !OPT_IN_ONLY_COMPONENTS.contains(&c.id.as_str()))
                     .filter(|c| match s.components.get(&c.id) {
                         None => true,
                         Some(&prev) => c.version > prev,
@@ -1398,6 +1404,7 @@ pub fn status(
                         let applies = match c.applies_when.as_deref() {
                             Some(CHECK_SHEEPSSL_ON) => Some(facts.sheepssl_on),
                             Some(CHECK_PRINTER_ON) => Some(facts.printer_on),
+                            Some(CHECK_HOSTED_OPENGL_DISPLAY) => Some(facts.hosted_opengl_display),
                             _ => None,
                         };
                         ComponentStatus {
@@ -1462,10 +1469,15 @@ pub fn has_tools_digest_upgrade(
     let inst_ver = installed.and_then(|i| i.disc_version);
     match (seen, inst_ver) {
         (Some(s), inst_opt) => {
-            let comp_changed = bundle.manifest.components.iter().any(|c| match s.components.get(&c.id) {
-                None => true,
-                Some(&prev) => c.version > prev,
-            });
+            let comp_changed = bundle
+                .manifest
+                .components
+                .iter()
+                .filter(|c| !OPT_IN_ONLY_COMPONENTS.contains(&c.id.as_str()))
+                .any(|c| match s.components.get(&c.id) {
+                    None => true,
+                    Some(&prev) => c.version > prev,
+                });
             (bundle.manifest.disc_version > s.disc_version || comp_changed)
                 && inst_opt.is_none_or(|v| bundle.manifest.disc_version > v)
         }
@@ -2331,11 +2343,32 @@ fn hfsplus_btree_records(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     Ok(out)
 }
 
-fn check_ati_hfsplus<R: ReadSeek>(
+struct PlusItem {
+    cnid: u32,
+    parent: u32,
+    name: String,
+    is_folder: bool,
+    ftype: [u8; 4],
+    creator: [u8; 4],
+    data_fork: Option<[u8; 80]>,
+    rsrc: Option<HfsPlusFork>,
+}
+
+struct HfsPlusCatalog {
+    base: u64,
+    block_size: u64,
+    total_blocks: u32,
+    blessed_cnid: u32,
+    classic_system_folder_cnid: u32,
+    overflow: HashMap<(u32, u8, u32), Vec<(u32, u32)>>,
+    items: Vec<PlusItem>,
+}
+
+fn read_hfsplus_catalog<R: ReadSeek>(
     r: &mut R,
     part_base: u64,
     part_bytes: u64,
-) -> Result<Option<AtiExtensionReport>, String> {
+) -> Result<Option<HfsPlusCatalog>, String> {
     if part_bytes < 1536 {
         return Ok(None);
     }
@@ -2355,6 +2388,9 @@ fn check_ati_hfsplus<R: ReadSeek>(
         return Ok(None);
     };
 
+    if base.checked_add(1536).is_none_or(|end| end > part_base + part_bytes) {
+        return Ok(None);
+    }
     let vh = read_exact_at(r, base + 1024, 512)?;
     if !matches!(be16(&vh, 0)?, 0x482b | 0x4858) {
         return Ok(None);
@@ -2364,12 +2400,21 @@ fn check_ati_hfsplus<R: ReadSeek>(
     if block_size < 512 || block_size % 512 != 0 {
         return Ok(None);
     }
+    if block_size.checked_mul(u64::from(total_blocks))
+        .and_then(|bytes| base.checked_add(bytes))
+        .is_none_or(|end| end > part_base + part_bytes)
+    {
+        return Ok(None);
+    }
     let blessed_cnid = be32(&vh, 80)?;
+    // Keep Finder's selected startup folder separate from the Mac OS 8/9
+    // System Folder used by NewWorld ROM discovery (finderInfo[3]).
+    let classic_system_folder_cnid = be32(&vh, 92)?;
     let extents_fork = parse_hfsplus_fork(&vh, 192)?;
     let catalog_fork = parse_hfsplus_fork(&vh, 272)?;
 
     let mut overflow: HashMap<(u32, u8, u32), Vec<(u32, u32)>> = HashMap::new();
-    if catalog_fork.extents.iter().map(|&(_, c)| c).sum::<u32>() < catalog_fork.total_blocks
+    if catalog_fork.extents.iter().map(|&(_, c)| u64::from(c)).sum::<u64>() < u64::from(catalog_fork.total_blocks)
         || extents_fork.logical_size > 0
     {
         if let Ok(ext_bytes) = read_hfsplus_fork(r, base, block_size, total_blocks, &extents_fork, 16 * 1024 * 1024) {
@@ -2399,17 +2444,6 @@ fn check_ati_hfsplus<R: ReadSeek>(
     let resolved_cat = resolve_hfsplus_fork(&catalog_fork, 4, 0x00, &overflow)?;
     let cat_bytes = read_hfsplus_fork(r, base, block_size, total_blocks, &resolved_cat, 64 * 1024 * 1024)?;
 
-    #[derive(Clone)]
-    struct PlusItem {
-        cnid: u32,
-        parent: u32,
-        name: String,
-        is_folder: bool,
-        ftype: [u8; 4],
-        creator: [u8; 4],
-        rsrc: Option<HfsPlusFork>,
-    }
-
     let mut items = Vec::new();
     for rec in hfsplus_btree_records(&cat_bytes)? {
         if rec.len() < 10 {
@@ -2438,6 +2472,7 @@ fn check_ati_hfsplus<R: ReadSeek>(
                 is_folder: true,
                 ftype: [0; 4],
                 creator: [0; 4],
+                data_fork: None,
                 rsrc: None,
             });
         } else if rtype == 2 && value_at + 248 <= rec.len() {
@@ -2448,11 +2483,25 @@ fn check_ati_hfsplus<R: ReadSeek>(
                 is_folder: false,
                 ftype: rec[value_at + 48..value_at + 52].try_into().unwrap(),
                 creator: rec[value_at + 52..value_at + 56].try_into().unwrap(),
+                data_fork: rec[value_at + 88..value_at + 168].try_into().ok(),
                 rsrc: Some(parse_hfsplus_fork(&rec, value_at + 168)?),
             });
         }
     }
 
+    Ok(Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, classic_system_folder_cnid, overflow, items }))
+}
+
+fn check_ati_hfsplus<R: ReadSeek>(
+    r: &mut R,
+    part_base: u64,
+    part_bytes: u64,
+) -> Result<Option<AtiExtensionReport>, String> {
+    let Some(HfsPlusCatalog { base, block_size, total_blocks, blessed_cnid, overflow, items, .. }) =
+        read_hfsplus_catalog(r, part_base, part_bytes)?
+    else {
+        return Ok(None);
+    };
     let sys_candidates: Vec<&PlusItem> = items
         .iter()
         .filter(|it| !it.is_folder && &it.ftype == b"zsys" && &it.creator == b"MACS")
@@ -2610,6 +2659,134 @@ fn check_ati_hfsplus<R: ReadSeek>(
         script_code,
         detail: format!("ATI Graphics Accelerator not found in {ext_loc}"),
     }))
+}
+
+const SHEEPRAZOR_DATA_SHA256: &str =
+    "e10697354ea82f4443c85149084af57be784689927fcac6cee8cbca7f35747ba";
+const SHEEPRAZOR_RESOURCE_SHA256: &str =
+    "f973402ae80bc6f4c9df68175a000c7dd961496061a78d6bc1b90f376eaeacec";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenGlStartupLibrary {
+    Apple,
+    Hosted,
+}
+
+// Apple revisions and localizations can have different bytes. Require a bounded
+// PowerPC container and its fragment resource before treating it as restorable.
+fn is_classic_opengl_library(data: &[u8], resource: &[u8]) -> bool {
+    if data.len() < 40 || !data.starts_with(b"Joy!peffpwpc") || be32(data, 12) != Ok(1) {
+        return false;
+    }
+    let sections = u16::from_be_bytes([data[32], data[33]]) as usize;
+    let table_end = 40 + sections * 28;
+    let Some(table) = data.get(40..table_end) else { return false };
+    let mut code = false;
+    for section in table.chunks_exact(28) {
+        let packed = u32::from_be_bytes(section[16..20].try_into().unwrap()) as usize;
+        let offset = u32::from_be_bytes(section[20..24].try_into().unwrap()) as usize;
+        if packed != 0 && (offset < table_end || offset.checked_add(packed).is_none_or(|end| end > data.len())) {
+            return false;
+        }
+        code |= section[24] == 0 && packed != 0;
+    }
+    code && parse_resource_fork(resource).ok().and_then(|mut map| map.remove(&(*b"cfrg", 0)))
+        .is_some_and(|fragments| {
+            fragments.len() >= 76 && be32(&fragments, 28).is_ok_and(|count| {
+                count != 0 && count as usize <= (fragments.len() - 32) / 44
+            })
+        })
+}
+
+/// Read only the boot partition selected by the managed launcher. A second System
+/// Folder elsewhere on the disk cannot satisfy the preview preflight.
+pub fn open_gl_startup_library(path: &Path, partition: u32) -> Result<OpenGlStartupLibrary, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read the startup disk: {e}"))?;
+    open_gl_startup_reader(&mut file, partition)
+}
+
+fn open_gl_startup_reader<R: ReadSeek>(
+    r: &mut R,
+    partition: u32,
+) -> Result<OpenGlStartupLibrary, String> {
+    let size = r.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    if !(1..=63).contains(&partition) || &read_exact_at(r, 0, 2)? != b"ER" {
+        return Err("Hosted OpenGL requires an HFS+ startup partition on an Apple Partition Map disk.".into());
+    }
+    let entry = read_exact_at(r, u64::from(partition) * 512, 512)?;
+    let kind = entry[48..80].split(|&byte| byte == 0).next().unwrap_or_default();
+    if &entry[..2] != b"PM" || partition > be32(&entry, 4)? || !matches!(kind, b"Apple_HFS" | b"Apple_HFSX") {
+        return Err("The selected startup partition is not an Apple HFS volume.".into());
+    }
+    let base = u64::from(be32(&entry, 8)?) * 512;
+    let bytes = u64::from(be32(&entry, 12)?) * 512;
+    if base + bytes > size {
+        return Err("The startup partition exceeds the disk image.".into());
+    }
+    let cat = read_hfsplus_catalog(r, base, bytes)?
+        .ok_or("Hosted OpenGL requires a readable HFS+ startup volume.")?;
+    let mut system_files = cat.items.iter().filter(|item| {
+        cat.classic_system_folder_cnid != 0 && item.parent == cat.classic_system_folder_cnid
+            && &item.ftype == b"zsys" && &item.creator == b"MACS"
+    });
+    let system_folder = system_files.next()
+        .ok_or("The startup volume has no blessed Mac OS System Folder.")?;
+    if system_files.next().is_some() {
+        return Err("The blessed Mac OS System Folder has more than one System file.".into());
+    }
+    let find_child = |parent, name: &str, folder| -> Result<Option<&PlusItem>, String> {
+        let mut matches = cat.items.iter().filter(|item| {
+            item.parent == parent && item.name.eq_ignore_ascii_case(name)
+        });
+        let first = matches.next();
+        if matches.next().is_some() || first.is_some_and(|item| item.is_folder != folder) {
+            return Err(format!("Unexpected item at {name} in the OpenGL setup paths."));
+        }
+        Ok(first)
+    };
+    let extensions_name = system_folder.rsrc.as_ref()
+        .and_then(|fork| resolve_hfsplus_fork(fork, system_folder.cnid, 0xff, &cat.overflow).ok())
+        .and_then(|fork| read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &fork, 16 * 1024 * 1024).ok())
+        .and_then(|bytes| {
+            let (script, names) = extract_system_folder_map(&bytes);
+            names.get(b"extn").map(|name| decode_mac_name(name, script))
+        })
+        .unwrap_or_else(|| "Extensions".into());
+    let extensions = find_child(system_folder.parent, &extensions_name, true)?
+        .ok_or("The blessed System Folder needs an Extensions folder for Hosted OpenGL.")?;
+    let active = find_child(extensions.cnid, "OpenGLLibrary", false)?
+        .ok_or("The active OpenGLLibrary is missing from Extensions.")?;
+    let backup_dir = find_child(system_folder.parent, "OpenGL Spike Backup", true)?;
+    let backup = backup_dir
+        .map(|dir| find_child(dir.cnid, "OpenGLLibrary", false))
+        .transpose()?
+        .flatten();
+
+    let read_fork = |r: &mut R, item: &PlusItem, fork_type, fork: &HfsPlusFork| {
+        let fork = resolve_hfsplus_fork(fork, item.cnid, fork_type, &cat.overflow)?;
+        read_hfsplus_fork(r, cat.base, cat.block_size, cat.total_blocks, &fork, 4 * 1024 * 1024)
+    };
+    let identify = |r: &mut R, item: &PlusItem| -> Result<OpenGlStartupLibrary, String> {
+        let fork = parse_hfsplus_fork(item.data_fork.as_ref().ok_or("Missing OpenGL data fork")?, 0)?;
+        let data = read_fork(r, item, 0, &fork)?;
+        let resource = read_fork(r, item, 0xff, item.rsrc.as_ref().ok_or("Missing OpenGL resource fork")?)?;
+        let data_matches = sha256_hex(&data) == SHEEPRAZOR_DATA_SHA256;
+        let resource_matches = sha256_hex(&resource) == SHEEPRAZOR_RESOURCE_SHA256;
+        match (data_matches, resource_matches) {
+            (true, true) => Ok(OpenGlStartupLibrary::Hosted),
+            (false, false) if is_classic_opengl_library(&data, &resource) => Ok(OpenGlStartupLibrary::Apple),
+            _ => Err("OpenGLLibrary contains incomplete or unrecognized forks.".into()),
+        }
+    };
+    let active = identify(r, active)?;
+    let backup = backup.map(|item| identify(r, item)).transpose()?;
+    match (active, backup) {
+        (OpenGlStartupLibrary::Hosted, Some(OpenGlStartupLibrary::Apple))
+        | (OpenGlStartupLibrary::Apple, Some(OpenGlStartupLibrary::Hosted) | None) => Ok(active),
+        (OpenGlStartupLibrary::Hosted, None) =>
+            Err("Keep the Apple OpenGLLibrary backup before enabling Hosted OpenGL.".into()),
+        _ => Err("The active and backup OpenGLLibrary must contain different releases.".into()),
+    }
 }
 
 fn inspect_ati_reader<R: ReadSeek>(r: &mut R) -> AtiExtensionReport {
@@ -2793,7 +2970,7 @@ pub(crate) mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 12);
+        assert_eq!(manifest.disc_version, 13);
         let dock_comp = manifest.components.iter().find(|c| c.id == "sheepstation-dock").unwrap();
         assert_eq!(dock_comp.folder, "SheepStation Dock");
         assert_eq!(dock_comp.wizard_order, Some(70));
@@ -2801,6 +2978,17 @@ pub(crate) mod tests {
         assert_eq!(dock_comp.wizard_entry.as_deref(), Some("SheepStation Dock"));
         assert_eq!(dock_comp.wizard_mode.as_deref(), Some("interactive"));
         assert!(dock_comp.files.iter().any(|f| f.artifact.as_deref() == Some("sheepstation-dock")));
+        let gl_comp = manifest.components.iter().find(|c| c.id == "hosted-opengl").unwrap();
+        assert_eq!(gl_comp.folder, "Hosted OpenGL");
+        assert_eq!(gl_comp.applies_when.as_deref(), Some(CHECK_HOSTED_OPENGL_DISPLAY));
+        assert_eq!(gl_comp.wizard_order, Some(75));
+        assert_eq!(gl_comp.wizard_default, Some(false));
+        assert_eq!(gl_comp.wizard_entry.as_deref(), Some("Install Hosted OpenGL"));
+        assert_eq!(gl_comp.wizard_mode.as_deref(), Some("run"));
+        assert!(gl_comp.description.contains("Isaac Braud"));
+        assert!(gl_comp.description.contains("SheepRazor 0.2.2"));
+        assert!(gl_comp.files.iter().any(|f| f.artifact.as_deref() == Some("install-hosted-opengl")));
+        assert!(gl_comp.files.iter().any(|f| f.artifact.as_deref() == Some("restore-apple-opengl")));
         let settings_comp = manifest.components.iter().find(|c| c.id == "sheepstation-settings").unwrap();
         assert_eq!(settings_comp.folder, "SheepStation Settings");
         assert_eq!(settings_comp.wizard_order, Some(65));
@@ -2932,7 +3120,7 @@ pub(crate) mod tests {
         m["components"][1]["applies_when"] = "future-check".into();
         let manifest = parse(&m).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let st = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, None, false);
+        let st = status(Ok(&bundle), MacFacts::default(), None, None, false);
         assert_eq!(st.components[1].applies, None);
     }
 
@@ -3353,7 +3541,13 @@ pub(crate) mod tests {
     fn applicability_and_effective_sheepssl() {
         let manifest = parse(&manifest_json()).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let off = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, None, false);
+        let off = status(
+            Ok(&bundle),
+            MacFacts { sheepssl_on: false, printer_on: false, hosted_opengl_display: false },
+            None,
+            None,
+            false,
+        );
         assert!(off.available);
         assert!(!off.update_available);
         assert_eq!(off.seen_disc_version, None);
@@ -3362,9 +3556,64 @@ pub(crate) mod tests {
         assert_eq!(off.components[0].applies, None);
         assert_eq!(off.components[1].applies, Some(false));
         assert_eq!(off.components[1].note.as_deref(), Some("Off."));
-        let on = status(Ok(&bundle), MacFacts { sheepssl_on: true, printer_on: true }, None, None, false);
+        let on = status(
+            Ok(&bundle),
+            MacFacts { sheepssl_on: true, printer_on: true, hosted_opengl_display: true },
+            None,
+            None,
+            false,
+        );
         assert_eq!(on.components[1].applies, Some(true));
         assert_eq!(on.components[1].note, None);
+
+        let mut gl_m = manifest_json();
+        gl_m["components"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "hosted-opengl",
+            "name": "Hosted OpenGL Preview",
+            "version": 2,
+            "description": "Opt-in SheepRazor 0.2.2 setup.",
+            "folder": "Hosted OpenGL",
+            "applies_when": CHECK_HOSTED_OPENGL_DISPLAY,
+            "not_applicable_note": "Needs Standard Display or SheepStation Display.",
+            "wizard_order": 75,
+            "wizard_default": false,
+            "wizard_entry": "Install Hosted OpenGL",
+            "wizard_mode": "run",
+            "files": [{"name": "Install Hosted OpenGL", "artifact": "install-hosted-opengl", "type": "APPL", "creator": "NSGT"}]
+        }));
+        let gl_bundle = fake_bundle_from(&parse(&gl_m).unwrap());
+        let gl_ati = status(
+            Ok(&gl_bundle),
+            MacFacts { sheepssl_on: false, printer_on: false, hosted_opengl_display: false },
+            None,
+            None,
+            false,
+        );
+        assert_eq!(gl_ati.components[2].applies, Some(false));
+        assert_eq!(
+            gl_ati.components[2].note.as_deref(),
+            Some("Needs Standard Display or SheepStation Display.")
+        );
+        let gl_ss = status(
+            Ok(&gl_bundle),
+            MacFacts { sheepssl_on: false, printer_on: false, hosted_opengl_display: true },
+            None,
+            None,
+            false,
+        );
+        assert_eq!(gl_ss.components[2].applies, Some(true));
+        assert_eq!(gl_ss.components[2].note, None);
+
+        // A seen disc at the same disc_version does NOT report a routine Guest Tools update
+        // solely because the opt-in `hosted-opengl` component was added or bumped.
+        let seen_without_gl = SeenGuestTools {
+            disc_version: 2,
+            components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 4)]),
+        };
+        let routine_st = status(Ok(&gl_bundle), MacFacts::default(), Some(&seen_without_gl), None, false);
+        assert!(routine_st.updated_components.is_empty());
+        assert!(!routine_st.update_available);
+        assert!(!has_tools_digest_upgrade(None, Some(&seen_without_gl), None, &gl_bundle));
         let missing = status(Err("no bundle".into()), MacFacts::default(), None, None, false);
         assert!(!missing.available);
 
@@ -3854,6 +4103,81 @@ pub(crate) mod tests {
             img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i].copy_from_slice(&(off as u16).to_be_bytes());
         }
         img
+    }
+
+    #[test]
+    fn hosted_opengl_rejects_wrong_partition_and_truncated_disk() {
+        let mut bytes = vec![0; 4096];
+        bytes[..2].copy_from_slice(b"ER");
+        bytes[512..514].copy_from_slice(b"PM");
+        bytes[516..520].copy_from_slice(&1u32.to_be_bytes());
+        bytes[520..524].copy_from_slice(&4u32.to_be_bytes());
+        bytes[524..528].copy_from_slice(&8u32.to_be_bytes());
+        bytes[560..569].copy_from_slice(b"Apple_HFS");
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 2)
+            .unwrap_err().contains("selected startup partition"));
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
+            .unwrap_err().contains("exceeds the disk image"));
+    }
+
+    #[test]
+    fn hosted_opengl_uses_the_classic_blessing_on_a_dual_boot_volume() {
+        let mut bytes = vec![0; 8 * 512];
+        bytes[..2].copy_from_slice(b"ER");
+        bytes[512..514].copy_from_slice(b"PM");
+        bytes[516..520].copy_from_slice(&1u32.to_be_bytes());
+        bytes[520..524].copy_from_slice(&2u32.to_be_bytes());
+        bytes[524..528].copy_from_slice(&6u32.to_be_bytes());
+        bytes[560..569].copy_from_slice(b"Apple_HFS");
+        let header = &mut bytes[2048..2560];
+        header[..2].copy_from_slice(b"H+");
+        header[40..44].copy_from_slice(&512u32.to_be_bytes());
+        header[44..48].copy_from_slice(&6u32.to_be_bytes());
+        header[80..84].copy_from_slice(&24u32.to_be_bytes());
+        header[92..96].copy_from_slice(&16u32.to_be_bytes());
+        header[272..280].copy_from_slice(&1024u64.to_be_bytes());
+        header[284..288].copy_from_slice(&2u32.to_be_bytes());
+        header[288..292].copy_from_slice(&3u32.to_be_bytes());
+        header[292..296].copy_from_slice(&2u32.to_be_bytes());
+        let catalog = &mut bytes[2560..3584];
+        catalog[24..28].copy_from_slice(&1u32.to_be_bytes());
+        catalog[28..32].copy_from_slice(&1u32.to_be_bytes());
+        catalog[32..34].copy_from_slice(&512u16.to_be_bytes());
+        let leaf = &mut catalog[512..];
+        leaf[8] = 0xff;
+        leaf[10..12].copy_from_slice(&1u16.to_be_bytes());
+        let record = &mut leaf[14..270];
+        record[..2].copy_from_slice(&6u16.to_be_bytes());
+        record[2..6].copy_from_slice(&16u32.to_be_bytes());
+        record[8..10].copy_from_slice(&2u16.to_be_bytes());
+        record[56..64].copy_from_slice(b"zsysMACS");
+        leaf[510..512].copy_from_slice(&14u16.to_be_bytes());
+        leaf[508..510].copy_from_slice(&270u16.to_be_bytes());
+
+        // The classic System file is reached even when another startup folder is selected.
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
+            .unwrap_err().contains("needs an Extensions folder"));
+        bytes[2048 + 92..2048 + 96].fill(0);
+        assert!(open_gl_startup_reader(&mut std::io::Cursor::new(&bytes), 1)
+            .unwrap_err().contains("no blessed Mac OS System Folder"));
+    }
+
+    #[test]
+    fn hosted_opengl_classic_backup_needs_both_intact_fork_structures() {
+        let mut pef = vec![0; 72];
+        pef[..12].copy_from_slice(b"Joy!peffpwpc");
+        pef[12..16].copy_from_slice(&1u32.to_be_bytes());
+        pef[32..34].copy_from_slice(&1u16.to_be_bytes());
+        pef[56..60].copy_from_slice(&4u32.to_be_bytes());
+        pef[60..64].copy_from_slice(&68u32.to_be_bytes());
+        let empty = build_rsrc_fork(&[(*b"cfrg", 0, &[0; 76])]);
+        assert!(!is_classic_opengl_library(&pef, &empty));
+        let mut fragments = vec![0; 76];
+        fragments[28..32].copy_from_slice(&1u32.to_be_bytes());
+        let resource = build_rsrc_fork(&[(*b"cfrg", 0, &fragments)]);
+        assert!(is_classic_opengl_library(&pef, &resource));
+        assert!(!is_classic_opengl_library(&pef[..71], &resource));
+        assert!(!is_classic_opengl_library(&pef, &[]));
     }
 
     #[test]

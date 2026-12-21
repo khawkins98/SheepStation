@@ -26,6 +26,7 @@ namespace vm_snapshot {
 static const uint32_t kFormatVersion = 1u;
 static const uint32_t kEmuLowmemPayloadBytes = 0x3000u;
 static const uint32_t kNvramBytes = 8192u;
+static const uint32_t kSheepStationDisplayCapabilityVersion = 1u;
 
 static const char *const kManifestFilename = "manifest.json";
 static const char *const kStateFilename = "state.bin";
@@ -144,6 +145,11 @@ struct SnapshotManifest {
 	std::string rom_version;
 	std::string machine_form_factor; // "laptop" or "desktop"
 	uint32_t pvr;
+	// Optional graphics adapter identity ("default", "rage128", "r100",
+	// "sheepstation") and capability version. Empty / 0 on legacy v1 manifests
+	// so pre-existing canonical snapshot_digest values stay bit-identical.
+	std::string graphics_adapter;
+	uint32_t graphics_capability_version;
 	uint64_t ram_size_bytes;
 	uint64_t ram_page_size;
 	uint64_t ram_offset;
@@ -162,6 +168,7 @@ struct SnapshotManifest {
 		: format_version(kFormatVersion),
 		  created_unix_ms(0),
 		  pvr(0),
+		  graphics_capability_version(0),
 		  ram_size_bytes(0),
 		  ram_page_size(0),
 		  ram_offset(0) {}
@@ -187,6 +194,8 @@ struct RuntimeCompatExpectation {
 	bool check_ram_offset;
 	uint64_t host_page_size; // Optional; if non-zero, requires alignment.
 	std::string network_mode; // Optional; if non-empty, requires exact network.mode match.
+	std::string graphics_adapter; // Optional; active runtime graphics adapter ("default", "rage128", "r100", "sheepstation").
+	uint32_t graphics_capability_version; // Optional; required capability version for graphics_adapter (e.g. 1 for "sheepstation").
 	std::vector<DiskDescriptor> disks;
 
 	RuntimeCompatExpectation()
@@ -195,7 +204,8 @@ struct RuntimeCompatExpectation {
 		  ram_size_bytes(0),
 		  ram_offset(0),
 		  check_ram_offset(false),
-		  host_page_size(0) {}
+		  host_page_size(0),
+		  graphics_capability_version(0) {}
 };
 
 // ---------------------------------------------------------------------------

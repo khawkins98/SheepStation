@@ -815,6 +815,21 @@ bool ValidateFormFactor(const std::string &ff)
 	return ff == "laptop" || ff == "desktop";
 }
 
+bool IsValidAdapterToken(const std::string &s)
+{
+	if (s.empty() || s.size() > 64u)
+		return false;
+	for (size_t i = 0; i < s.size(); ++i) {
+		const char c = s[i];
+		const bool ok = (c >= 'a' && c <= 'z') ||
+		                (c >= '0' && c <= '9') ||
+		                c == '-' || c == '_';
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
 bool IsSafeBundleRelPath(const std::string &rel)
 {
 	if (rel.empty() || rel[0] == '/' || rel[rel.size() - 1u] == '/')
@@ -1798,6 +1813,13 @@ std::string ComputeCanonicalSnapshotDigest(const SnapshotManifest &m)
 	h.Update(m.network.mac_address.data(), m.network.mac_address.size());
 	h.UpdateLengthPrefixedString(m.network.mode);
 
+	if (!m.graphics_adapter.empty() || m.graphics_capability_version != 0u) {
+		static const char kGraphicsDomainTag[] = "SSVM-GRAPHICS-V1";
+		h.Update(kGraphicsDomainTag, sizeof(kGraphicsDomainTag) - 1u);
+		h.UpdateLengthPrefixedString(m.graphics_adapter);
+		h.UpdateU32LE(m.graphics_capability_version);
+	}
+
 	return h.FinalHex();
 }
 
@@ -1840,6 +1862,14 @@ bool SerializeManifestJson(const SnapshotManifest &m,
 		SetError(error_out, "manifest snapshot_digest must be 64 lowercase hex chars");
 		return false;
 	}
+	if (!m.graphics_adapter.empty() && !IsValidAdapterToken(m.graphics_adapter)) {
+		SetError(error_out, "manifest graphics_adapter contains invalid characters");
+		return false;
+	}
+	if (m.graphics_capability_version != 0u && m.graphics_adapter.empty()) {
+		SetError(error_out, "manifest sets graphics_capability_version without graphics_adapter");
+		return false;
+	}
 
 	std::string mac_str;
 	FormatMacAddress(m.network.mac_address, &mac_str);
@@ -1856,6 +1886,10 @@ bool SerializeManifestJson(const SnapshotManifest &m,
 	os << "  \"machine_form_factor\": " << JsonEscapeString(m.machine_form_factor) << ",\n";
 	if (m.pvr != 0u)
 		os << "  \"pvr\": " << m.pvr << ",\n";
+	if (!m.graphics_adapter.empty())
+		os << "  \"graphics_adapter\": " << JsonEscapeString(m.graphics_adapter) << ",\n";
+	if (m.graphics_capability_version != 0u)
+		os << "  \"graphics_capability_version\": " << m.graphics_capability_version << ",\n";
 	os << "  \"ram_size_bytes\": " << m.ram_size_bytes << ",\n";
 	os << "  \"ram_page_size\": " << m.ram_page_size << ",\n";
 	os << "  \"ram_offset\": " << m.ram_offset << ",\n";
@@ -1948,6 +1982,21 @@ bool ParseManifestJson(const std::string &json,
 		return false;
 	if (GetField(root, "pvr") != nullptr && !RequireUint32(root, "pvr", &m.pvr, error_out))
 		return false;
+	if (GetField(root, "graphics_adapter") != nullptr) {
+		if (!RequireString(root, "graphics_adapter", &m.graphics_adapter, error_out))
+			return false;
+		if (!IsValidAdapterToken(m.graphics_adapter)) {
+			SetError(error_out, "manifest invalid graphics_adapter: " + m.graphics_adapter);
+			return false;
+		}
+	}
+	if (GetField(root, "graphics_capability_version") != nullptr &&
+	    !RequireUint32(root, "graphics_capability_version", &m.graphics_capability_version, error_out))
+		return false;
+	if (m.graphics_capability_version != 0u && m.graphics_adapter.empty()) {
+		SetError(error_out, "manifest sets graphics_capability_version without graphics_adapter");
+		return false;
+	}
 
 	m.rom_digest_sha256 = ToLowerAscii(m.rom_digest_sha256);
 	m.snapshot_digest = ToLowerAscii(m.snapshot_digest);
@@ -2163,6 +2212,60 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 	if (ToLowerAscii(manifest.snapshot_digest) != recomputed) {
 		SetError(error_out, "manifest snapshot_digest inconsistent with canonical fields");
 		return false;
+	}
+
+	// Verify graphics adapter & capability version compatibility.
+	if (manifest.graphics_capability_version != 0u && manifest.graphics_adapter.empty()) {
+		SetError(error_out, "manifest sets graphics_capability_version without graphics_adapter");
+		return false;
+	}
+	if (!manifest.graphics_adapter.empty() && expected.graphics_adapter.empty()) {
+		SetError(error_out, "graphics_adapter mismatch: snapshot='" +
+		                    manifest.graphics_adapter + "' runtime='<unspecified>'");
+		return false;
+	}
+	if (!expected.graphics_adapter.empty()) {
+		if (manifest.graphics_adapter.empty()) {
+			// Legacy v1 manifest without graphics_adapter: valid on default/rage128/r100
+			// (where kDevices checks ATI hardware state), refused on sheepstation.
+			if (expected.graphics_adapter == "sheepstation") {
+				SetError(error_out,
+				         "graphics_adapter mismatch: legacy snapshot without graphics_adapter "
+				         "cannot be restored on 'sheepstation'");
+				return false;
+			}
+		} else {
+			if (manifest.graphics_adapter != expected.graphics_adapter) {
+				SetError(error_out, "graphics_adapter mismatch: snapshot='" +
+				                    manifest.graphics_adapter + "' runtime='" +
+				                    expected.graphics_adapter + "'");
+				return false;
+			}
+			const uint32_t req_cap = (expected.graphics_capability_version != 0u)
+			    ? expected.graphics_capability_version
+			    : ((expected.graphics_adapter == "sheepstation")
+			           ? kSheepStationDisplayCapabilityVersion
+			           : 0u);
+			if (req_cap != 0u) {
+				if (manifest.graphics_capability_version == 0u ||
+				    manifest.graphics_capability_version != req_cap) {
+					SetError(error_out,
+					         "graphics_capability_version mismatch for '" +
+					         manifest.graphics_adapter + "': snapshot=" +
+					         std::to_string(manifest.graphics_capability_version) +
+					         " runtime=" + std::to_string(req_cap));
+					return false;
+				}
+			} else if (manifest.graphics_capability_version != 0u &&
+			           manifest.graphics_capability_version != 1u) {
+				SetError(error_out,
+				         "graphics_capability_version mismatch for '" +
+				         manifest.graphics_adapter + "': snapshot=" +
+				         std::to_string(manifest.graphics_capability_version) +
+				         " runtime=1");
+				return false;
+			}
+		}
 	}
 
 	// Verify exact disk inventory and digests (refuse any same-size modified disk).

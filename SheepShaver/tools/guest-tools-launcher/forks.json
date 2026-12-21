@@ -19,6 +19,10 @@
     "data": "70976476a870aa5d4e4c4996dffdbfe89865f3a0fb8facf899f72b80d3af0baa",
     "resource": "50816af5838ca4483ee94ae690debe6709242be652c3488d97f34d9753b9eb68"
   },
+  "install-hosted-opengl": {
+    "data": "8d766c1580e699a542176b3282ca040f8cd840f7d51dc1ada4e805aa542e7ac6",
+    "resource": "6775cdeb449434f3d8e03380f60e8772da4089356f348b9cc9325efc3817ff9b"
+  },
   "network-check": {
     "data": "890eba588a3cd0e8fcca6752a335075e8be7e827061a3d4d9ddcb96c8ce93c7b",
     "resource": "375723046304aca18d892b9ea49a30245f9a2093086e49aa4ab5f0e409d9a6d0"
@@ -30,6 +34,10 @@
   "pointer-extension": {
     "data": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "resource": "e28cc80ef762241d9ab35144c070cba94cc27f31f7edb0174e15f7616dedad32"
+  },
+  "restore-apple-opengl": {
+    "data": "934d5cfcfd3d2185d742fe0021788c081c2ca042644f960cd2a0d359caba3c0a",
+    "resource": "56482174294600bdeb9e3916f4012b2b67e67be974219f27af538a51e0883908"
   },
   "set-time-zone": {
     "data": "7487971e38d82056265c8e0fc202e683f703ce05f3d33dd49c011d8f1d0d7627",

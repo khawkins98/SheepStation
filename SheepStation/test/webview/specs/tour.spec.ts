@@ -271,8 +271,9 @@ describe("SheepStation surface tour", () => {
       expect(await $('[data-action="import-prefs"]').isExisting()).toBe(false);
       await expect($('[data-action="settings"]')).toHaveText("Mac Settings…");
       await shoot("01-library-detail", "Compact Mac Library with a Mac selected");
-      // The populated fixture is a stopped NewWorld Mac with no remembered
-      // adapter. Cancel must neither start it nor mutate its configuration.
+      // The populated fixture is a stopped NewWorld Mac. The pre-start graphics
+      // chooser modal is retired: launching starts directly (here showing the
+      // synthetic disk-less launch refusal modal without mutating vms.json).
       if (fixtureState === "populated") {
         // Let the detail pane repaint before Enter. That used to move focus back
         // to the first row while leaving the second Mac visibly selected.
@@ -281,10 +282,10 @@ describe("SheepStation surface tour", () => {
         await waitShown('.vm-row[aria-selected="true"][data-id="backup.sheepvm"]');
         expect(await browser.execute(() => (document.activeElement as HTMLElement)?.dataset.id)).toBe("backup.sheepvm");
         await browser.keys("Enter");
-        await waitShown("#graphics-start-modal");
-        expect(await freshText("#graphics-start-modal")).toContain("Graphics for Backup Mac");
-        await freshClick('#graphics-start-modal [data-modal="cancel"]');
-        await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
+        await waitShown("#error-modal");
+        expect(await $("#graphics-start-modal").isExisting()).toBe(false);
+        await freshClick('#error-modal [data-modal="cancel"]');
+        await browser.waitUntil(async () => !await $("#error-modal").isExisting());
 
         const search = (query: string) => browser.execute((value: string) => {
           const field = document.querySelector<HTMLInputElement>("#library-search")!;
@@ -312,33 +313,10 @@ describe("SheepStation surface tour", () => {
         await waitShown('.vm-row[aria-selected="true"][data-id="tour-mac.sheepvm"]');
         await resize(560, 440);
         await freshClick('.detail-header button[data-action="launch"]');
-        await waitShown("#graphics-start-modal");
-        expect(await $('#graphics-start-modal input[value="rage128"]').isSelected()).toBe(true);
-        expect(await $('#graphics-start-remember').isSelected()).toBe(false);
-        await assertContained('#graphics-start-modal [data-modal="start"]');
-        await assertContained('#graphics-start-modal [data-modal="cancel"]');
-        await shoot("01a-graphics-start-choice", "Fresh start offers Standard 2D or ATI 3D, with per-Mac Remember");
-        await resize(520, 320);
-        await assertContained('#graphics-start-modal [data-modal="start"]');
-        await assertContained('#graphics-start-modal [data-modal="cancel"]');
-        // Scrolling the choices must not scroll the decisions out of reach.
-        const footerStaysVisible = await browser.execute(() => {
-          const modal = document.querySelector('#graphics-start-modal')!;
-          const body = modal.querySelector<HTMLElement>('.modal-panel__body')!;
-          const start = modal.querySelector<HTMLElement>('[data-modal="start"]')!;
-          const before = start.getBoundingClientRect().top;
-          body.scrollTop = body.scrollHeight;
-          return body.scrollHeight > body.clientHeight &&
-            Math.abs(start.getBoundingClientRect().top - before) <= 1;
-        });
-        expect(footerStaysVisible).toBe(true);
-        await shoot("01a-graphics-start-minimum", "Start and Cancel stay visible at the minimum Library size");
+        await waitShown("#error-modal");
+        expect(await $("#graphics-start-modal").isExisting()).toBe(false);
         await browser.keys("Escape");
-        await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
-        await freshClick('.detail-header button[data-action="launch"]');
-        await waitShown("#graphics-start-modal");
-        await freshClick('#graphics-start-modal [data-modal="cancel"]');
-        await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
+        await browser.waitUntil(async () => !await $("#error-modal").isExisting());
       }
 
       // Setup has its own window; the compact chooser no longer has to fit its forms.

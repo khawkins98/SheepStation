@@ -74,6 +74,7 @@ extern "C" void ns_xlate_hle_scope_leave(uint32_t token);
 #include "dev_openpic.h"       /* Wave-2 W2-3: pic= brief on the heartbeat (registered instance) */
 #include "ns_2043_pio_observer.h"
 #include "ns_wp3_line_witness.h"
+#include "ns_xlate_fetch_memo.h"
 #include "ns_wp4_program_exc.h"   /* #3117: armed causes can move PC mid-block */
 #include "ns_wp3.h"
 #include "virt_clock.h"       /* passive async-delivery DEC pending predicate */
@@ -40164,7 +40165,7 @@ static inline bool ns_xl_ends_block(uint32 op)
 static inline bool ns_xl_expected_key(uint32 pc, uint32 msr, uint8 *mode, uint32 *pa)
 {
 	if ((msr & 0x20u) == 0) {
-		if (pc < 0x50000000u && pc >= 0x3000u && !(pc >= 0x00eff000u && pc < 0x01000000u))
+		if (ns_xl_is_ram_pc(pc) && pc >= 0x3000u && !(pc >= 0x00eff000u && pc < 0x01000000u))
 			guest_xlate_pa_index_record(pc, pc);
 		*mode = NS_XL_IR0;
 		*pa = pc;

@@ -86,7 +86,9 @@ SLOT_TIMEOUT = 300
 RUN_TIMEOUT = 330.0
 
 
-def build_testout_disk(work: Path, app_bin: Path) -> Path:
+def build_testout_disk(
+    work: Path, app_bin: Path, *, app_name: str = "RaveGlWitness",
+) -> Path:
     tools = {
         name: shutil.which(name)
         for name in ("hformat", "hmount", "hcopy", "humount")
@@ -96,7 +98,7 @@ def build_testout_disk(work: Path, app_bin: Path) -> Path:
         raise RuntimeError(f"missing hfsutils tools: {', '.join(missing)}")
     if not app_bin.is_file():
         raise FileNotFoundError(
-            f"missing RaveGlWitness.bin ({app_bin}); run make -C SheepShaver guest-testbench"
+            f"missing {app_name} binary ({app_bin}); run make -C SheepShaver guest-testbench"
         )
 
     bare = work / "testout.hfs"
@@ -122,7 +124,7 @@ def build_testout_disk(work: Path, app_bin: Path) -> Path:
         raise RuntimeError(f"hmount failed: {mnt.stdout}{mnt.stderr}")
     try:
         cp = subprocess.run(
-            [str(tools["hcopy"]), "-m", str(app_bin), ":RaveGlWitness"],
+            [str(tools["hcopy"]), "-m", str(app_bin), f":{app_name}"],
             env=env, text=True, capture_output=True,
         )
         if cp.returncode != 0:
@@ -139,7 +141,9 @@ def build_testout_disk(work: Path, app_bin: Path) -> Path:
     return wrapped
 
 
-def read_testout_journal(disk: Path, work: Path) -> str:
+def read_testout_journal(
+    disk: Path, work: Path, *, journal_name: str = "rave_gl_witness.txt",
+) -> str:
     tools = {name: shutil.which(name) for name in ("hmount", "hcopy", "humount")}
     missing = [name for name, path in tools.items() if path is None]
     if missing:
@@ -152,14 +156,14 @@ def read_testout_journal(disk: Path, work: Path) -> str:
     )
     if mnt.returncode != 0:
         raise RuntimeError(f"hmount TestOut failed: {mnt.stdout}{mnt.stderr}")
-    out_txt = work / "rave_gl_witness.txt"
+    out_txt = work / journal_name
     try:
         cp = subprocess.run(
-            [str(tools["hcopy"]), "-r", ":rave_gl_witness.txt", str(out_txt)],
+            [str(tools["hcopy"]), "-r", f":{journal_name}", str(out_txt)],
             env=env, text=True, capture_output=True,
         )
         if cp.returncode != 0:
-            raise RuntimeError(f"hcopy rave_gl_witness.txt failed: {cp.stdout}{cp.stderr}")
+            raise RuntimeError(f"hcopy {journal_name} failed: {cp.stdout}{cp.stderr}")
     finally:
         subprocess.run([str(tools["humount"])], env=env, text=True, capture_output=True)
     return out_txt.read_text(encoding="utf-8", errors="replace")

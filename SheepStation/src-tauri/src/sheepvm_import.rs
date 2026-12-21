@@ -577,7 +577,16 @@ pub(crate) fn import_sheepvm_bundle(
             .get_int("ramsize")
             .map(|v| (v / (1024 * 1024)) as u32)
             .unwrap_or(256);
-        let screen = pf.get("screen").unwrap_or("win/800/600").to_string();
+        let raw_screen = pf.get("screen").unwrap_or("win/800/600").to_string();
+        let screen = crate::vm::validate_screen_for_adapter(
+            crate::vm::GraphicsAdapter::Default,
+            &raw_screen,
+        )
+        .unwrap_or_else(|_| {
+            let safe = crate::vm::SAFE_MODE_SCREEN.to_string();
+            pf.set("screen", &safe);
+            safe
+        });
 
         crate::prefs::save_prefs(&vm_dir.join("prefs"), &pf)?;
 
@@ -601,14 +610,17 @@ pub(crate) fn import_sheepvm_bundle(
                 "oldworld".to_string()
             },
             ati_graphics: is_newworld,
+            graphics_adapter: None,
             graphics_choice_remembered: false,
             r100_graphics: false,
             graphics_policy_version: 1,
+            graphics_adapter_screens: std::collections::BTreeMap::new(),
             seamless: false,
             microphone_enabled: false,
             microphone_device: None,
             camera_enabled: false,
             camera_device: None,
+            hosted_opengl: false,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,
@@ -907,6 +919,51 @@ mod tests {
             let imported = import_sheepvm_bundle(&bundle, None, true, &[]).unwrap();
             assert!(imported.quarantined);
             assert_eq!(imported.profile.name, "Imported: Downloaded");
+        });
+    }
+
+    #[test]
+    fn sheepvm_import_never_infers_sheepstation_and_falls_back_on_oversized_geometry() {
+        with_temp_lib(|root, lib| {
+            let nw_bundle = create_sample_bundle(
+                root,
+                "NewWorld Import.sheepvm",
+                "machine newworld\ndisk MacOS922.dsk\nramsize 256M\nscreen win/3840/2160\n",
+            );
+            fs::write(nw_bundle.join("MacOS922.dsk"), vec![0u8; 4096]).unwrap();
+
+            let imported_nw = import_sheepvm_bundle(&nw_bundle, None, false, &[]).unwrap();
+            assert_eq!(imported_nw.profile.machine_target, "newworld");
+            assert_eq!(imported_nw.profile.graphics_adapter, None);
+            assert!(imported_nw.profile.ati_graphics);
+            assert!(!imported_nw.profile.r100_graphics);
+            assert_eq!(imported_nw.profile.graphics_policy_version, 1);
+            assert_eq!(
+                crate::vm::resolve_graphics_adapter(&imported_nw.profile).unwrap(),
+                crate::vm::GraphicsAdapter::Rage128
+            );
+            assert_eq!(imported_nw.profile.screen, crate::vm::SAFE_MODE_SCREEN);
+            let nw_prefs =
+                crate::prefs::load_prefs(&lib.join(&imported_nw.profile.id).join("prefs")).unwrap();
+            assert_eq!(nw_prefs.get("screen"), Some(crate::vm::SAFE_MODE_SCREEN));
+
+            let ow_bundle = create_sample_bundle(
+                root,
+                "OldWorld Import.sheepvm",
+                "rom MacROM\ndisk MacOS86.dsk\nramsize 128M\nscreen win/1024/768\n",
+            );
+            fs::write(ow_bundle.join("MacROM"), vec![0u8; 4096]).unwrap();
+            fs::write(ow_bundle.join("MacOS86.dsk"), vec![0u8; 4096]).unwrap();
+
+            let imported_ow = import_sheepvm_bundle(&ow_bundle, None, false, &[]).unwrap();
+            assert_eq!(imported_ow.profile.graphics_adapter, None);
+            assert!(!imported_ow.profile.ati_graphics);
+            assert!(!imported_ow.profile.r100_graphics);
+            assert_eq!(
+                crate::vm::resolve_graphics_adapter(&imported_ow.profile).unwrap(),
+                crate::vm::GraphicsAdapter::Default
+            );
+            assert_eq!(imported_ow.profile.screen, "win/1024/768");
         });
     }
 }

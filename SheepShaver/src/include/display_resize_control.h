@@ -12,8 +12,10 @@ enum NSResizePhase {
 
 struct NSDisplayResizeChoice {
  int width=0, height=0;
- uint32_t mode=0, depth=0, bits=0;
- NSDisplayResizeChoice(int w=0,int h=0,uint32_t m=0,uint32_t d=0,uint32_t b=0):width(w),height(h),mode(m),depth(d),bits(b) {}
+ uint32_t mode=0, depth=0, bits=0, row_bytes=0, pixel_size=0;
+ NSDisplayResizeChoice(int w=0,int h=0,uint32_t m=0,uint32_t d=0,uint32_t b=0,
+                       uint32_t rb=0,uint32_t ps=0)
+  :width(w),height(h),mode(m),depth(d),bits(b),row_bytes(rb),pixel_size(ps?ps:b) {}
 };
 static const unsigned NS_RESIZE_MAX_CHOICES=32;
 struct NSDisplayResizeState {
@@ -29,6 +31,19 @@ struct NSDisplayResizeState {
  // nearest fit. The SDL3 Console keeps its window for these; see keeps_host_window().
  bool manual_choice = false;
  uint32_t current_bits=0, target_bits=0;
+ uint32_t current_pixel_size=0, target_pixel_size=0;
+ uint32_t current_row_bytes=0, target_row_bytes=0;
+ // Active/target stride and pixel format plus confirmed driver-switch receipt.
+ // Standard/SheepStation and ATI tables use distinct mode/depth IDs (0x80..0x85
+ // vs 128..130 and padded CRTC pitches), so stride/row_bytes and pixel_size are
+ // recorded explicitly rather than inferred from width * bits / 8.
+ uint32_t stride = 0, row_bytes = 0, pixel_size = 0;
+ uint32_t applied_mode = 0, applied_depth = 0, applied_bits = 0;
+ uint32_t applied_pixel_size = 0, applied_row_bytes = 0, applied_base_addr = 0;
+ int applied_width = 0, applied_height = 0;
+ uint64_t mode_generation = 0;
+ bool reopen_failed = false, reopen_recovered = false;
+ int reopen_error = 0;
  unsigned choice_count=0;
  NSDisplayResizeChoice choices[NS_RESIZE_MAX_CHOICES] = {};
  uint64_t planned_us = 0, confirmed_us = 0, begin_us = 0, begin_return_us = 0, set_return_us = 0;
@@ -58,6 +73,16 @@ class NSDisplayResizeControl {
   state_.refnum = 0; state_.error = 0;
   state_.native = false; state_.explicit_choices = false; state_.manual_choice = false;
   state_.current_bits = 0; state_.target_bits = 0;
+  state_.current_pixel_size = 0; state_.target_pixel_size = 0;
+  state_.current_row_bytes = 0; state_.target_row_bytes = 0;
+  state_.stride = 0; state_.row_bytes = 0; state_.pixel_size = 0;
+  state_.applied_mode = 0; state_.applied_depth = 0; state_.applied_bits = 0;
+  state_.applied_pixel_size = 0; state_.applied_row_bytes = 0;
+  state_.applied_base_addr = 0;
+  state_.applied_width = 0; state_.applied_height = 0;
+  state_.mode_generation = 0;
+  state_.reopen_failed = false; state_.reopen_recovered = false;
+  state_.reopen_error = 0;
   state_.choice_count = 0;
   for (unsigned i = 0; i < NS_RESIZE_MAX_CHOICES; ++i)
    state_.choices[i] = NSDisplayResizeChoice();
@@ -65,6 +90,22 @@ class NSDisplayResizeControl {
   state_.begin_us = 0; state_.begin_return_us = 0;
   state_.set_return_us = 0; state_.end_enter_us = 0;
   state_.finished_us = 0;
+ }
+ void copy_applied_locked(const NSDisplayResizeState &src) {
+  state_.applied_mode = src.applied_mode;
+  state_.applied_depth = src.applied_depth;
+  state_.applied_bits = src.applied_bits;
+  state_.applied_pixel_size = src.applied_pixel_size;
+  state_.applied_row_bytes = src.applied_row_bytes;
+  state_.applied_base_addr = src.applied_base_addr;
+  state_.applied_width = src.applied_width;
+  state_.applied_height = src.applied_height;
+  state_.mode_generation = src.mode_generation;
+  if (!state_.row_bytes && src.applied_row_bytes) {
+   state_.stride = src.applied_row_bytes;
+   state_.row_bytes = src.applied_row_bytes;
+   state_.pixel_size = src.applied_pixel_size;
+  }
  }
 public:
  // True while a manual pick's transaction is queued or switching, and for 2 s after it
@@ -89,8 +130,10 @@ public:
  NSDisplayResizeState request(int action, uint32_t sequence, int width, int height, uint64_t now) {
   std::lock_guard<std::mutex> lock(mutex_);
   if ((action == 1 || action == 4) && !active(state_.phase) && state_.phase != NS_RESIZE_QUEUED) {
+   const auto prior = state_;
    uint32_t next = state_.sequence + 1;
    clear_state_locked();
+   copy_applied_locked(prior);
    state_.sequence = next ? next : 1;
    state_.phase = NS_RESIZE_PLANNING;
    state_.width = width; state_.height = height; state_.planned_us = now;
@@ -105,6 +148,13 @@ public:
      // unoffered size as permission to find and apply some other resolution.
      if(!selected) { state_.phase=NS_RESIZE_REFUSED;state_.error=-5;return state_; }
      state_.mode=selected->mode;state_.depth=selected->depth;state_.target_bits=selected->bits;
+     state_.target_pixel_size=selected->pixel_size?selected->pixel_size:selected->bits;
+     state_.target_row_bytes=selected->row_bytes;
+     if(selected->row_bytes) {
+      state_.stride=selected->row_bytes;
+      state_.row_bytes=selected->row_bytes;
+     }
+     state_.pixel_size=state_.target_pixel_size;
      state_.target_width=width;state_.target_height=height;
      state_.manual_choice=true;
     }
@@ -129,6 +179,8 @@ public:
   if (state_.sequence != sequence || state_.phase != NS_RESIZE_PLANNING) return false;
   const auto request = state_;
   state_ = proposal;
+  if (!state_.applied_mode && request.applied_mode)
+   copy_applied_locked(request);
   state_.sequence = sequence; state_.phase = phase;
   state_.width = request.width; state_.height = request.height;
   state_.planned_us = request.planned_us;
@@ -138,6 +190,7 @@ public:
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_.sequence != sequence || state_.phase != NS_RESIZE_QUEUED) return false;
   state_.phase = NS_RESIZE_SWITCHING; state_.begin_us = now;
+  state_.reopen_failed = false; state_.reopen_recovered = false; state_.reopen_error = 0;
   return true;
  }
  void begun(uint64_t now) {
@@ -151,13 +204,74 @@ public:
   if (phase == NS_RESIZE_DEFERRED) state_.set_return_us = now;
   if (phase == NS_RESIZE_COMPLETING) state_.end_enter_us = now;
  }
+ void record_mode_commit(uint32_t mode_id, uint32_t depth_mode, uint32_t bits,
+                         uint32_t pixel_sz, uint32_t row_b, int w, int h,
+                         uint32_t base_addr, uint64_t gen) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  state_.applied_mode = mode_id;
+  state_.applied_depth = depth_mode;
+  state_.applied_bits = bits;
+  state_.applied_pixel_size = pixel_sz ? pixel_sz : bits;
+  state_.applied_row_bytes = row_b;
+  state_.applied_width = w;
+  state_.applied_height = h;
+  state_.applied_base_addr = base_addr;
+  state_.mode_generation = gen;
+  state_.stride = row_b;
+  state_.row_bytes = row_b;
+  state_.pixel_size = state_.applied_pixel_size;
+  state_.reopen_failed = false;
+  state_.reopen_recovered = false;
+  state_.reopen_error = 0;
+ }
+ void record_reopen_failure(int error, bool recovered,
+                            uint32_t active_mode_id, uint32_t active_depth_mode,
+                            uint32_t active_bits, uint32_t active_pixel_sz,
+                            uint32_t active_row_b, int active_w, int active_h,
+                            uint32_t active_base_addr, uint64_t gen) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  state_.reopen_failed = true;
+  state_.reopen_recovered = recovered;
+  state_.reopen_error = error ? error : -17;
+  if (recovered && active_row_b) {
+   state_.applied_mode = active_mode_id;
+   state_.applied_depth = active_depth_mode;
+   state_.applied_bits = active_bits;
+   state_.applied_pixel_size = active_pixel_sz ? active_pixel_sz : active_bits;
+   state_.applied_row_bytes = active_row_b;
+   state_.applied_width = active_w;
+   state_.applied_height = active_h;
+   state_.applied_base_addr = active_base_addr;
+   state_.stride = active_row_b;
+   state_.row_bytes = active_row_b;
+   state_.pixel_size = state_.applied_pixel_size;
+  }
+  if (gen)
+   state_.mode_generation = gen;
+  if (active(state_.phase) && !state_.error)
+   state_.error = state_.reopen_error;
+ }
  void finish(int error, uint64_t now) {
   std::lock_guard<std::mutex> lock(mutex_);
   // An older, unrelated DM transaction may finish while this ticket is
   // merely queued. Its End cannot complete a switch we have not begun.
   if (!active(state_.phase)) return;
-  state_.error = error; state_.finished_us = now;
-  state_.phase = error ? NS_RESIZE_REFUSED : NS_RESIZE_COMPLETE;
+  const int effective_error = error ? error :
+   (state_.reopen_failed ? (state_.reopen_error ? state_.reopen_error : -17) : 0);
+  state_.error = effective_error; state_.finished_us = now;
+  state_.phase = effective_error ? NS_RESIZE_REFUSED : NS_RESIZE_COMPLETE;
+  if (!effective_error && state_.native && state_.target_row_bytes) {
+   state_.applied_mode = state_.mode;
+   state_.applied_depth = state_.depth;
+   state_.applied_bits = state_.target_bits;
+   state_.applied_pixel_size = state_.target_pixel_size ? state_.target_pixel_size : state_.target_bits;
+   state_.applied_row_bytes = state_.target_row_bytes;
+   state_.applied_width = state_.target_width;
+   state_.applied_height = state_.target_height;
+   state_.stride = state_.target_row_bytes;
+   state_.row_bytes = state_.target_row_bytes;
+   state_.pixel_size = state_.applied_pixel_size;
+  }
  }
  void refuse(uint32_t sequence, int error, uint64_t now) {
   std::lock_guard<std::mutex> lock(mutex_);
