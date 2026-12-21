@@ -31,16 +31,11 @@ baseline_file="test/vocabulary-baseline.txt"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 
-# Everything after `#[cfg(test)]` in a Rust file is test code. Drop it, then drop
-# comment lines, then pull the string literals that still say VM.
-scan() {
-  local file="$1"
-  awk '/^#\[cfg\(test\)\]/ { exit } { print FILENAME ":" FNR ":" $0 }' "$file"
-}
-
+# Skip only Rust `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` items so production code
+# after an inline `#[cfg(test)]` helper continues to be scanned.
 {
   find src -name '*.ts' ! -name '*.test.ts' -print0 | xargs -0 -I{} awk '{ print FILENAME ":" FNR ":" $0 }' {}
-  find src-tauri/src -name '*.rs' -print0 | xargs -0 -I{} sh -c 'awk "/^#\\[cfg\\(test\\)\\]/ { exit } { print FILENAME \":\" FNR \":\" \$0 }" "$1"' _ {}
+  find src-tauri/src -name '*.rs' -print0 | sort -z | xargs -0 python3 test/strip_rust_cfg_test.py
 } \
   | grep -vE '^[^:]+:[0-9]+: *(\*|//|/\*)' \
   | grep -E '\bVMs?\b' \
@@ -48,6 +43,7 @@ scan() {
   | grep -v '\[NW-VM-' \
   | grep -v '\[XLATE\] VM-SHADOW' \
   | grep -v '\[VM-STATE\]' \
+  | grep -vF 'err.replace("VM ", "Mac ").replace(" VM", " Mac")' \
   | grep -v '"VMs"' \
   | sort > "$tmp" || true
 # `|| true` is load-bearing: under `set -o pipefail` a grep that matches nothing returns 1,

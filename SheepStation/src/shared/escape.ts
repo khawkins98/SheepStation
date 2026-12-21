@@ -10,7 +10,8 @@
  * Pure character-level HTML escaping safe for both text nodes and quoted attributes.
  * Does not rely on `document`, so callers and tests work without a DOM.
  */
-export function escapeHtml(str: string): string {
+export function escapeHtml(val: unknown): string {
+  const str = val == null ? "" : String(val);
   return str
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -20,8 +21,54 @@ export function escapeHtml(str: string): string {
 }
 
 /** Escape HTML attribute values (same quote-safe character set as `escapeHtml`). */
-export function escapeAttr(str: string): string {
-  return escapeHtml(str);
+export function escapeAttr(val: unknown): string {
+  return escapeHtml(val);
+}
+
+/**
+ * Escape a value for safe interpolation inside a CSS attribute selector (`[data-x="..."]`).
+ * Delegates to `CSS.escape` when available and falls back to CSSOM-compatible escaping
+ * when running in a plain-Node test environment without global `CSS`.
+ */
+export function escapeCssValue(val: unknown): string {
+  const str = val == null ? "" : String(val);
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(str);
+  }
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code === 0x0000) {
+      out += "\ufffd";
+      continue;
+    }
+    if (
+      (code >= 0x0001 && code <= 0x001f) ||
+      code === 0x007f ||
+      (i === 0 && code >= 0x0030 && code <= 0x0039) ||
+      (i === 1 && code >= 0x0030 && code <= 0x0039 && str.charCodeAt(0) === 0x002d)
+    ) {
+      out += `\\${code.toString(16)} `;
+      continue;
+    }
+    if (i === 0 && str.length === 1 && code === 0x002d) {
+      out += `\\${str[i]}`;
+      continue;
+    }
+    if (
+      code >= 0x0080 ||
+      code === 0x002d ||
+      code === 0x005f ||
+      (code >= 0x0030 && code <= 0x0039) ||
+      (code >= 0x0041 && code <= 0x005a) ||
+      (code >= 0x0061 && code <= 0x007a)
+    ) {
+      out += str[i];
+      continue;
+    }
+    out += `\\${str[i]}`;
+  }
+  return out;
 }
 
 // Minimal, safe Markdown -> HTML for FAQ.md: escapes everything first, then only

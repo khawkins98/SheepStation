@@ -406,7 +406,7 @@ class WebcamVdigTests(unittest.TestCase):
 
     def test_guest_tools_and_rpc_and_diagnostics_contracts(self):
         manifest = json.loads((ROOT / "SheepShaver/tools/guest-tools/guest-tools.json").read_text())
-        self.assertEqual(manifest["disc_version"], 12)
+        self.assertEqual(manifest["disc_version"], 13)
         comp_ids = {c["id"] for c in manifest["components"]}
         self.assertIn("webcam", comp_ids)
         webcam_comp = next(c for c in manifest["components"] if c["id"] == "webcam")

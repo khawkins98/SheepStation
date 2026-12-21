@@ -49,6 +49,7 @@ for fast_hit, cold_flush in ARMS:
         'NS_M18_PAGED_MMU': '1',
         'NS_XLATE': '1',
         'NS_GUEST_DATA_MMU': '1',
+        'NS_JIT_SELF_LOOP_SEGMENTED': '1',
         'NS_TEST_JIT_XLATE_STWCX': '1',
         'NS_JIT_XLATE_FAST_HIT': fast_hit,
         'NS_JIT_XLATE_COLD_FLUSH': cold_flush,
@@ -58,6 +59,7 @@ for fast_hit, cold_flush in ARMS:
     text = (res.stdout or '') + (res.stderr or '')
     ok = (
         res.returncode == 0
+        and '[JIT-XLSTWCX-SELFTEST] dsi=1 control=1 lwz=0 stw=0' in text
         and f'[JIT-XLSTWCX-SELFTEST] config fast_hit={fast_hit} cold_flush={cold_flush}' in text
         and '[JIT-XLSTWCX-SELFTEST] summary pass=11 fail=0' in text
         and '[JIT-XLSTWCX-SELFTEST] PASS' in text

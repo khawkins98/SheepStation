@@ -117,6 +117,10 @@ static_assert(APPLE_640x480 == 0x81 && APPLE_800x600 == 0x83 &&
               "display_modes.cpp catalogue IDs must match video.h viAppleID enum");
 static_assert(NS_DISPLAY_MAX_MODES * NS_DISPLAY_MAX_DEPTHS + 1 <= NS_VMODES_CAPACITY,
               "advertised modes x depths must fit VModes[] with room for the end marker");
+static_assert(NS_DISPLAY_MAX_PIXMAP_ROWBYTES == 0x3fffu &&
+              NS_DISPLAY_BAR0_APERTURE_BYTES == 0x01000000u &&
+              NS_DISPLAY_MAX_DIMENSION == 0x7fff,
+              "add_mode standalone BAR0/rowBytes literals must match display_modes.h");
 #endif
 #include "video_blit.h"
 #include "vnc_server.h"		// VNC server (ported to SDL3 2026-06-05; mirrors video_sdl2.cpp)
@@ -697,6 +701,12 @@ static bool s_native_bar0_staging = false;
  * The texture then needs an explicit RRGGBBAA -> AARRGGBB conversion; the
  * legacy raw guest-32 path still needs its full byte swap. */
 static bool s_ati_native_scanout_active = false;
+static std::atomic<bool> s_ati_restored_scanout{false};
+
+void VideoRestoreAtiScanout(void)
+{
+	s_ati_restored_scanout.store(true, std::memory_order_release);
+}
 // Set under sdl_update_video_mutex when VideoPlatformResetForRestart() restores
 // drv->s/host_surface back to VIDEO_MODE_X x VIDEO_MODE_Y while clearing
 // s_ati_native_scanout_active, so ati_follow_staging_on_renderer_locked() still
@@ -1522,6 +1532,10 @@ public:
 
 	bool video_open(void);
 	void video_close(void);
+#ifdef SHEEPSHAVER
+	bool try_switch_to_mode(int target_mode, int prior_mode,
+	                        int *out_active_mode, bool *out_target_opened);
+#endif
 };
 
 
@@ -1625,6 +1639,16 @@ static void add_mode(int type, int width, int height, int resolution_id, int byt
 	// Fill in VideoMode entry
 	VIDEO_MODE mode;
 #ifdef SHEEPSHAVER
+	// Refuse (width, height, depth) pairs that exceed the classic 14-bit PixMap
+	// rowBytes pitch limit (0x3fff = 16383, e.g. 4096x32 -> 16384) or the 16 MiB
+	// native BAR0 aperture (0x01000000, e.g. 3840x2160x32 -> 33,177,600), while
+	// preserving valid lower-depth pairs of the same resolution. Kept literal and
+	// pinned by static_assert above so test_video_mode_policy.py can compile
+	// find_apple_resolution() + add_mode() standalone.
+	if (width <= 0 || height <= 0 || width > 0x7fff || height > 0x7fff ||
+	    bytes_per_row <= 0 || bytes_per_row > 0x3fff ||
+	    (unsigned long long)bytes_per_row * (unsigned long long)height > 0x01000000ULL)
+		return;
 	// Legacy callers pass table indices, not viAppleID values (e.g. 0x82
 	// means 800x600 there but APPLE_W_640x480 to Display Manager). Resolve
 	// every geometry here; catalogue modes have the same IDs in this map.
@@ -2064,8 +2088,15 @@ static float get_mag_rate()
 
 static bool apply_logical_presentation(int width, int height)
 {
+	// SDL integer presentation never shrinks below 1x. On small windows it
+	// crops the menu bar and leaves those guest coordinates unreachable.
+	// Use output pixels (not points) so Retina still gets integer multiples.
+	int output_width = 0, output_height = 0;
+	const bool integer = PrefsFindBool("scale_integer") &&
+		SDL_GetRenderOutputSize(sdl_renderer, &output_width, &output_height) &&
+		output_width >= width && output_height >= height;
 	if (SDL_SetRenderLogicalPresentation(sdl_renderer, width, height,
-		PrefsFindBool("scale_integer") ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX))
+		integer ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX))
 		return true;
 
 	fprintf(stderr, "ERROR: Unable to set SDL renderer's logical size (to %dx%d): %s\n",
@@ -4922,6 +4953,12 @@ static void keycode_init(void)
 	}
 }
 
+#ifdef SHEEPSHAVER
+static int s_last_working_vmode = -1;
+#endif
+
+static void ApplyGammaRamp();
+
 // Open display for current mode
 bool SDL_monitor_desc::video_open(void)
 {
@@ -4965,16 +5002,27 @@ bool SDL_monitor_desc::video_open(void)
 	// presentation use sdl_update_video_mutex, and video_close joins redraw
 	// before destroying the driver.
 
+#ifdef SHEEPSHAVER
+	// A mode reopen can change whether 32-bit output calibration applies.
+	if (MachineSheepStationDisplayEnabled())
+		ApplyGammaRamp();
+#endif
+
 	// Start redraw/input thread
 #ifndef USE_CPU_EMUL_SERVICES
 	redraw_thread_cancel = false;
 	redraw_thread_active = ((redraw_thread = SDL_CreateThread(redraw_func, "Redraw Thread", NULL)) != NULL);
 	if (!redraw_thread_active) {
 		printf("FATAL: cannot create redraw thread\n");
+		delete drv;
+		drv = NULL;
 		return false;
 	}
 #else
 	redraw_thread_active = true;
+#endif
+#ifdef SHEEPSHAVER
+	s_last_working_vmode = cur_mode;
 #endif
 	return true;
 }
@@ -5687,27 +5735,46 @@ bool VideoInit(bool classic)
 		return false;
 	}
 
-	// Find requested default mode with specified dimensions
+	// Find requested default mode with specified dimensions. When the host depth
+	// (e.g. 32-bit) was filtered out for a wide/4K boot size (e.g. 3840x2160),
+	// select the deepest valid mode at those dimensions rather than falling back
+	// to VideoModes[0] (1-bit).
 	uint32 default_id;
 	std::vector<VIDEO_MODE>::const_iterator i, end = VideoModes.end();
+	std::vector<VIDEO_MODE>::const_iterator best_same_dim = end;
 	for (i = VideoModes.begin(); i != end; ++i) {
 		const VIDEO_MODE & mode = (*i);
-		if (VIDEO_MODE_X == default_width && VIDEO_MODE_Y == default_height && VIDEO_MODE_DEPTH == default_depth) {
+		if (VIDEO_MODE_X == default_width && VIDEO_MODE_Y == default_height) {
+			if (VIDEO_MODE_DEPTH == default_depth) {
+				default_id = VIDEO_MODE_RESOLUTION;
+#ifdef SHEEPSHAVER
+				std::vector<VIDEO_MODE>::const_iterator begin = VideoModes.begin();
+				cur_mode = distance(begin, i);
+#endif
+				break;
+			}
+			if (best_same_dim == end || VIDEO_MODE_DEPTH > (*best_same_dim).viAppleMode) {
+				best_same_dim = i;
+			}
+		}
+	}
+	if (i == end) {
+		if (best_same_dim != end) {
+			const VIDEO_MODE & mode = (*best_same_dim);
+			default_depth = VIDEO_MODE_DEPTH;
 			default_id = VIDEO_MODE_RESOLUTION;
 #ifdef SHEEPSHAVER
 			std::vector<VIDEO_MODE>::const_iterator begin = VideoModes.begin();
-			cur_mode = distance(begin, i);
+			cur_mode = distance(begin, best_same_dim);
 #endif
-			break;
-		}
-	}
-	if (i == end) { // not found, use first available mode
-		const VIDEO_MODE & mode = VideoModes[0];
-		default_depth = VIDEO_MODE_DEPTH;
-		default_id = VIDEO_MODE_RESOLUTION;
+		} else { // not found, use first available mode
+			const VIDEO_MODE & mode = VideoModes[0];
+			default_depth = VIDEO_MODE_DEPTH;
+			default_id = VIDEO_MODE_RESOLUTION;
 #ifdef SHEEPSHAVER
-		cur_mode = 0;
+			cur_mode = 0;
 #endif
+		}
 	}
 
 #ifdef SHEEPSHAVER
@@ -5753,7 +5820,21 @@ bool VideoInit(bool classic)
 	VideoMonitors.push_back(monitor);
 
 	// Open display
-	return monitor->video_open();
+	if (!monitor->video_open())
+		return false;
+#ifdef SHEEPSHAVER
+	{
+		const uint32 bpp = (uint32)mac_depth_of_video_depth(VModes[cur_mode].viAppleMode);
+		VideoRecordConfirmedModeSwitch(VModes[cur_mode].viAppleID,
+		                               VModes[cur_mode].viAppleMode,
+		                               bpp, bpp,
+		                               VModes[cur_mode].viRowBytes,
+		                               (int)VModes[cur_mode].viXsize,
+		                               (int)VModes[cur_mode].viYsize,
+		                               screen_base);
+	}
+#endif
+	return true;
 }
 
 
@@ -5784,6 +5865,9 @@ void SDL_monitor_desc::video_close(void)
 	// Close display
 	delete drv;
 	drv = NULL;
+#ifdef SHEEPSHAVER
+	VideoBumpDisplayModeGeneration();
+#endif
 }
 
 void VideoExit(void)
@@ -5834,7 +5918,16 @@ static void apply_gamma_ramp_locked(void)
 {
 	if (!s_last_gamma_valid)
 		return;
-	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green, last_gamma_blue);
+	bool match_rage128 = false;
+#ifdef SHEEPSHAVER
+	// The RC3 default changed from Rage 128 to SheepStation Display. Match
+	// the former 32-bit presentation without changing guest gamma or the
+	// indexed palette path, which already applies gamma in the guest driver.
+	match_rage128 = MachineSheepStationDisplayEnabled() && drv &&
+	                drv->mode.viAppleMode == APPLE_32_BIT;
+#endif
+	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green,
+	                     last_gamma_blue, match_rage128);
 }
 
 static void ApplyGammaRamp()
@@ -6210,44 +6303,362 @@ void SDL_monitor_desc::set_gamma(uint8 *gamma, int num_in)
  */
 
 #ifdef SHEEPSHAVER
+// Deterministic fault-injection hook for transactional SDL3 mode-reopen
+// recovery tests (NS_VIDEO_REOPEN_FAIL_TEST). Evaluated only during post-init
+// mode switches, never during initial VideoInit() window creation.
+//   unset / "0"      : disabled
+//   "once" / "1"     : fail the next 1 reopen attempt (tests rollback to prior_mode)
+//   "twice" / "2"    : fail the next 2 reopen attempts (tests safe 640x480 fallback)
+//   "<W>x<H>:once"   : fail 1 reopen attempt when target geometry is WxH
+//   "<W>x<H>:twice"  : fail 2 consecutive reopen attempts starting when target is WxH
+//   "<W>x<H>"        : fail every reopen attempt for WxH
+static bool ns_video_reopen_should_fail(int width, int height, bool reset_for_test = false)
+{
+	static bool parsed = false;
+	static int target_w = 0, target_h = 0;
+	static int remaining = 0;
+	static bool armed = false;
+	static bool always_for_target = false;
+	if (reset_for_test) {
+		parsed = false;
+		target_w = 0;
+		target_h = 0;
+		remaining = 0;
+		armed = false;
+		always_for_target = false;
+		return false;
+	}
+	if (!parsed) {
+		parsed = true;
+		const char *e = getenv("NS_VIDEO_REOPEN_FAIL_TEST");
+		if (e && e[0] && strcmp(e, "0") != 0) {
+			int w = 0, h = 0;
+			char suffix[32] = "";
+			if (strcmp(e, "once") == 0 || strcmp(e, "1") == 0) {
+				armed = true;
+				remaining = 1;
+			} else if (strcmp(e, "twice") == 0 || strcmp(e, "2") == 0) {
+				armed = true;
+				remaining = 2;
+			} else if (sscanf(e, "%dx%d:%31s", &w, &h, suffix) == 3 && w > 0 && h > 0) {
+				target_w = w;
+				target_h = h;
+				if (strcmp(suffix, "once") == 0 || strcmp(suffix, "1") == 0) {
+					remaining = 1;
+				} else if (strcmp(suffix, "twice") == 0 || strcmp(suffix, "2") == 0) {
+					remaining = 2;
+				} else if (strcmp(suffix, "always") == 0) {
+					always_for_target = true;
+				}
+			} else if (sscanf(e, "%dx%d", &w, &h) == 2 && w > 0 && h > 0 &&
+			           strchr(e, ':') == NULL) {
+				target_w = w;
+				target_h = h;
+				always_for_target = true;
+			}
+		}
+	}
+	if (always_for_target)
+		return width == target_w && height == target_h;
+	if (!armed && target_w > 0 && target_h > 0 && remaining > 0) {
+		if (width == target_w && height == target_h)
+			armed = true;
+	}
+	if (armed && remaining > 0) {
+		--remaining;
+		fprintf(stderr,
+		        "[VIDEO-REOPEN-RECOVERY] injected reopen failure for %dx%d "
+		        "(remaining=%d)\n",
+		        width, height, remaining);
+		fflush(stderr);
+		return true;
+	}
+	return false;
+}
+
+static bool vmode_index_valid(int idx)
+{
+	if (idx < 0 || idx >= NS_VMODES_CAPACITY || VModes[idx].viType == DIS_INVALID)
+		return false;
+	const uint32 am = VModes[idx].viAppleMode;
+	if (am < APPLE_1_BIT || am > APPLE_32_BIT)
+		return false;
+	const int bpp = 1 << (am - APPLE_1_BIT);
+	return NSDisplayModePairValid((int)VModes[idx].viXsize, (int)VModes[idx].viYsize,
+	                              bpp, VModes[idx].viRowBytes,
+	                              NS_DISPLAY_BAR0_APERTURE_BYTES);
+}
+
+static int find_safe_fallback_vmode(uint32 preferred_apple_mode)
+{
+	int best_640 = -1;
+	uint32 best_640_depth = 0;
+	int smallest = -1;
+	uint64 smallest_area = UINT64_MAX;
+	uint32 smallest_depth = 0;
+	for (int i = 0; i < NS_VMODES_CAPACITY && VModes[i].viType != DIS_INVALID; ++i) {
+		if (!vmode_index_valid(i))
+			continue;
+		if (VModes[i].viXsize == 640 && VModes[i].viYsize == 480) {
+			if (VModes[i].viAppleMode == preferred_apple_mode)
+				return i;
+			if (best_640 < 0 || VModes[i].viAppleMode > best_640_depth) {
+				best_640 = i;
+				best_640_depth = VModes[i].viAppleMode;
+			}
+		}
+		const uint64 area = (uint64)VModes[i].viXsize * (uint64)VModes[i].viYsize;
+		if (smallest < 0 || area < smallest_area ||
+		    (area == smallest_area && VModes[i].viAppleMode > smallest_depth)) {
+			smallest = i;
+			smallest_area = area;
+			smallest_depth = VModes[i].viAppleMode;
+		}
+	}
+	return best_640 >= 0 ? best_640 : smallest;
+}
+
+static bool pause_redraw_for_mode_switch(uint32 timeout_us = 2000000u)
+{
+#ifndef USE_CPU_EMUL_SERVICES
+	if (!redraw_thread_active || redraw_thread_cancel)
+		return true;
+	thread_stop_ack.store(false, std::memory_order_release);
+	thread_stop_req.store(true, std::memory_order_release);
+	const uint64 deadline = GetTicks_usec() + (uint64)timeout_us;
+	while (!thread_stop_ack.load(std::memory_order_acquire)) {
+		if (!redraw_thread_active || redraw_thread_cancel)
+			return true;
+		if (GetTicks_usec() >= deadline) {
+			thread_stop_req.store(false, std::memory_order_release);
+			return false;
+		}
+		Delay_usec(250);
+	}
+#else
+	(void)timeout_us;
+#endif
+	return true;
+}
+
+bool SDL_monitor_desc::try_switch_to_mode(int target_mode, int prior_mode,
+                                          int *out_active_mode, bool *out_target_opened)
+{
+	if (out_target_opened)
+		*out_target_opened = false;
+	if (out_active_mode)
+		*out_active_mode = prior_mode;
+	if (!vmode_index_valid(target_mode))
+		return false;
+
+	const uint32 prior_screen_base = screen_base;
+	const uint32 preferred_depth = vmode_index_valid(prior_mode)
+		? VModes[prior_mode].viAppleMode : VModes[target_mode].viAppleMode;
+
+	LOCK_EVENTS;
+	video_close();
+#ifdef SHEEPSHAVER
+	// Invalidate cached 2D accel and Hosted OpenGL drawables as soon as the
+	// display closes, so even a reopen recovery back to prior_mode bumps gen.
+	VideoBumpDisplayModeGeneration();
+#endif
+
+	// 1. Attempt requested target mode.
+	cur_mode = target_mode;
+	const int target_w = (int)VModes[target_mode].viXsize;
+	const int target_h = (int)VModes[target_mode].viYsize;
+	if (!ns_video_reopen_should_fail(target_w, target_h) && video_open() && drv != NULL) {
+		UNLOCK_EVENTS;
+		if (out_active_mode)
+			*out_active_mode = target_mode;
+		if (out_target_opened)
+			*out_target_opened = true;
+		return true;
+	}
+	video_close();
+
+	// 2. Target reopen failed: never call QuitEmulator()/exit(). Attempt rollback
+	//    to the prior working mode first.
+	if (vmode_index_valid(prior_mode)) {
+		cur_mode = prior_mode;
+		const int prior_w = (int)VModes[prior_mode].viXsize;
+		const int prior_h = (int)VModes[prior_mode].viYsize;
+		if (!ns_video_reopen_should_fail(prior_w, prior_h) && video_open() && drv != NULL) {
+			UNLOCK_EVENTS;
+			fprintf(stderr,
+			        "[VIDEO-REOPEN-RECOVERY] reopen failed for target=%dx%d"
+			        "(id=0x%02x,depth=0x%02x); recovered=prior active=%dx%d"
+			        "(id=0x%02x,depth=0x%02x,stride=%u)\n",
+			        target_w, target_h,
+			        (unsigned)VModes[target_mode].viAppleID,
+			        (unsigned)VModes[target_mode].viAppleMode,
+			        prior_w, prior_h,
+			        (unsigned)VModes[prior_mode].viAppleID,
+			        (unsigned)VModes[prior_mode].viAppleMode,
+			        (unsigned)VModes[prior_mode].viRowBytes);
+			fflush(stderr);
+			if (out_active_mode)
+				*out_active_mode = prior_mode;
+			return false;
+		}
+		video_close();
+	}
+
+	// 3. Prior mode also failed: fall back to safe 640x480 (or smallest valid mode).
+	const int safe_mode = find_safe_fallback_vmode(preferred_depth);
+	if (vmode_index_valid(safe_mode)) {
+		cur_mode = safe_mode;
+		const int safe_w = (int)VModes[safe_mode].viXsize;
+		const int safe_h = (int)VModes[safe_mode].viYsize;
+		if (!ns_video_reopen_should_fail(safe_w, safe_h) && video_open() && drv != NULL) {
+			UNLOCK_EVENTS;
+			fprintf(stderr,
+			        "[VIDEO-REOPEN-RECOVERY] reopen failed for target=%dx%d"
+			        "(id=0x%02x,depth=0x%02x); recovered=safe_fallback active=%dx%d"
+			        "(id=0x%02x,depth=0x%02x,stride=%u)\n",
+			        target_w, target_h,
+			        (unsigned)VModes[target_mode].viAppleID,
+			        (unsigned)VModes[target_mode].viAppleMode,
+			        safe_w, safe_h,
+			        (unsigned)VModes[safe_mode].viAppleID,
+			        (unsigned)VModes[safe_mode].viAppleMode,
+			        (unsigned)VModes[safe_mode].viRowBytes);
+			fflush(stderr);
+			if (out_active_mode)
+				*out_active_mode = safe_mode;
+			return false;
+		}
+		video_close();
+	}
+
+	// 4. Even safe 640x480 reopen failed: restore prior cur_mode/screen_base and
+	//    keep the emulator alive rather than calling QuitEmulator()/exit().
+	cur_mode = vmode_index_valid(prior_mode) ? prior_mode : 0;
+	if (prior_screen_base != 0)
+		screen_base = prior_screen_base;
+	UNLOCK_EVENTS;
+	fprintf(stderr,
+	        "[VIDEO-REOPEN-RECOVERY] reopen and safe fallback failed for "
+	        "target=%dx%d(id=0x%02x,depth=0x%02x); recovered=none (staying alive)\n",
+	        target_w, target_h,
+	        (unsigned)VModes[target_mode].viAppleID,
+	        (unsigned)VModes[target_mode].viAppleMode);
+	fflush(stderr);
+	if (out_active_mode)
+		*out_active_mode = cur_mode;
+	return false;
+}
+
 int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr)
 {
+	const uint16 req_mode = ReadMacInt16(ParamPtr + csMode);
+	const uint32 req_data = ReadMacInt32(ParamPtr + csData);
+
 	/* return if no mode change */
-	if ((csSave->saveData == ReadMacInt32(ParamPtr + csData)) &&
-	    (csSave->saveMode == ReadMacInt16(ParamPtr + csMode))) return noErr;
+	if ((csSave->saveData == req_data) &&
+	    (csSave->saveMode == req_mode)) return noErr;
 
-	/* first find video mode in table */
+	/* first find and validate video mode in table without mutating csSave/cur_mode */
 	for (int i=0; VModes[i].viType != DIS_INVALID; i++) {
-		if ((ReadMacInt16(ParamPtr + csMode) == VModes[i].viAppleMode) &&
-		    (ReadMacInt32(ParamPtr + csData) == VModes[i].viAppleID)) {
-			csSave->saveMode = ReadMacInt16(ParamPtr + csMode);
-			csSave->saveData = ReadMacInt32(ParamPtr + csData);
-			csSave->savePage = ReadMacInt16(ParamPtr + csPage);
+		if ((req_mode == VModes[i].viAppleMode) &&
+		    (req_data == VModes[i].viAppleID)) {
+			if (!vmode_index_valid(i) || VideoMonitors.empty())
+				return paramErr;
 
-			// Disable interrupts and pause redraw thread
+			const int prior_mode = vmode_index_valid(cur_mode)
+				? cur_mode : (vmode_index_valid(s_last_working_vmode) ? s_last_working_vmode : 0);
+
+			// Disable interrupts and pause redraw thread before mutating cur_mode or csSave.
 			fprintf(stderr, "[RESIZE] driver stage=stopping-redraw-thread\n");
 			fflush(stderr);
 			DisableInterrupt();
-			thread_stop_ack = false;
-			thread_stop_req = true;
-			while (!thread_stop_ack) ;
+			if (!pause_redraw_for_mode_switch()) {
+				fprintf(stderr,
+				        "[VIDEO-REOPEN-RECOVERY] redraw thread pause timed out before "
+				        "switch to %dx%d(id=0x%02x,depth=0x%02x); refusing cleanly\n",
+				        (int)VModes[i].viXsize, (int)VModes[i].viYsize,
+				        (unsigned)VModes[i].viAppleID, (unsigned)VModes[i].viAppleMode);
+				fflush(stderr);
+				const uint32 active_bpp = vmode_index_valid(prior_mode)
+					? (uint32)mac_depth_of_video_depth(VModes[prior_mode].viAppleMode) : 0;
+				VideoRecordModeReopenFailure(
+					controlErr, drv != NULL,
+					vmode_index_valid(prior_mode) ? VModes[prior_mode].viAppleID : 0,
+					vmode_index_valid(prior_mode) ? VModes[prior_mode].viAppleMode : 0,
+					active_bpp, active_bpp,
+					vmode_index_valid(prior_mode) ? VModes[prior_mode].viRowBytes : 0,
+					vmode_index_valid(prior_mode) ? (int)VModes[prior_mode].viXsize : 0,
+					vmode_index_valid(prior_mode) ? (int)VModes[prior_mode].viYsize : 0,
+					screen_base);
+				EnableInterrupt();
+				return controlErr;
+			}
 			fprintf(stderr, "[RESIZE] driver stage=redraw-thread-stopped\n");
 			fflush(stderr);
 
-			cur_mode = i;
-			monitor_desc *monitor = VideoMonitors[0];
-			monitor->switch_to_current_mode();
+			SDL_monitor_desc *monitor = static_cast<SDL_monitor_desc *>(VideoMonitors[0]);
+			int active_mode = prior_mode;
+			bool target_opened = false;
+			monitor->try_switch_to_mode(i, prior_mode, &active_mode, &target_opened);
+			if (!target_opened) {
+				if (drv != NULL) {
+					csSave->saveBaseAddr = screen_base;
+					if (active_mode != prior_mode && vmode_index_valid(active_mode)) {
+						csSave->saveData = VModes[active_mode].viAppleID;
+						csSave->saveMode = VModes[active_mode].viAppleMode;
+					}
+					video_set_palette();
+					ApplyGammaRamp();
+					drv->update_palette();
+				}
+				const uint32 active_bpp = vmode_index_valid(active_mode)
+					? (uint32)mac_depth_of_video_depth(VModes[active_mode].viAppleMode) : 0;
+				VideoRecordModeReopenFailure(
+					controlErr, drv != NULL,
+					vmode_index_valid(active_mode) ? VModes[active_mode].viAppleID : 0,
+					vmode_index_valid(active_mode) ? VModes[active_mode].viAppleMode : 0,
+					active_bpp, active_bpp,
+					vmode_index_valid(active_mode) ? VModes[active_mode].viRowBytes : 0,
+					vmode_index_valid(active_mode) ? (int)VModes[active_mode].viXsize : 0,
+					vmode_index_valid(active_mode) ? (int)VModes[active_mode].viYsize : 0,
+					screen_base);
+#ifndef USE_CPU_EMUL_SERVICES
+				thread_stop_req.store(false, std::memory_order_release);
+#endif
+				EnableInterrupt();
+				return controlErr;
+			}
+
 			fprintf(stderr, "[RESIZE] driver stage=mode-reopened %dx%d\n",
 			        (int)VModes[cur_mode].viXsize, (int)VModes[cur_mode].viYsize);
 			fflush(stderr);
 
 			WriteMacInt32(ParamPtr + csBaseAddr, screen_base);
-			csSave->saveBaseAddr=screen_base;
-			csSave->saveData=VModes[cur_mode].viAppleID;/* First mode ... */
-			csSave->saveMode=VModes[cur_mode].viAppleMode;
+			csSave->saveBaseAddr = screen_base;
+			csSave->saveData = VModes[cur_mode].viAppleID;
+			csSave->saveMode = VModes[cur_mode].viAppleMode;
+			csSave->savePage = ReadMacInt16(ParamPtr + csPage);
+
+			if (drv != NULL) {
+				video_set_palette();
+				ApplyGammaRamp();
+				drv->update_palette();
+			}
+			{
+				const uint32 bpp = (uint32)mac_depth_of_video_depth(VModes[cur_mode].viAppleMode);
+				VideoRecordConfirmedModeSwitch(VModes[cur_mode].viAppleID,
+				                               VModes[cur_mode].viAppleMode,
+				                               bpp, bpp,
+				                               VModes[cur_mode].viRowBytes,
+				                               (int)VModes[cur_mode].viXsize,
+				                               (int)VModes[cur_mode].viYsize,
+				                               screen_base);
+			}
 
 			// Enable interrupts and resume redraw thread
-			thread_stop_req = false;
+#ifndef USE_CPU_EMUL_SERVICES
+			thread_stop_req.store(false, std::memory_order_release);
+#endif
 			EnableInterrupt();
 			return noErr;
 		}
@@ -6296,9 +6707,21 @@ static bool is_cursor_in_mac_screen()
 	
 void SDL_monitor_desc::switch_to_current_mode(void)
 {
+#ifdef SHEEPSHAVER
+	const int prior_mode = vmode_index_valid(s_last_working_vmode)
+		? s_last_working_vmode : cur_mode;
+	int active_mode = prior_mode;
+	bool target_opened = false;
+	try_switch_to_mode(cur_mode, prior_mode, &active_mode, &target_opened);
+#else
 	// Close and reopen display
 	LOCK_EVENTS;
 	video_close();
+#ifdef SHEEPSHAVER
+	// Invalidate cached 2D accel and Hosted OpenGL drawables as soon as the
+	// display closes, so even a reopen recovery back to prior_mode bumps gen.
+	VideoBumpDisplayModeGeneration();
+#endif
 	video_open();
 	UNLOCK_EVENTS;
 
@@ -6306,12 +6729,55 @@ void SDL_monitor_desc::switch_to_current_mode(void)
 		ErrorAlert(STR_OPEN_WINDOW_ERR);
 		QuitEmulator();
 	}
+#endif
 }
 
 bool VideoSwitchToCurrentModeForSnapshot(void)
 {
 	if (VideoMonitors.empty())
 		return false;
+#ifdef SHEEPSHAVER
+	const int requested_mode = cur_mode;
+	const int prior_mode = vmode_index_valid(s_last_working_vmode)
+		? s_last_working_vmode : cur_mode;
+	const bool had_redraw = redraw_thread_active;
+	if (had_redraw && !pause_redraw_for_mode_switch()) {
+		cur_mode = prior_mode;
+		return false;
+	}
+	SDL_monitor_desc *monitor = static_cast<SDL_monitor_desc *>(VideoMonitors[0]);
+	int active_mode = prior_mode;
+	bool target_opened = false;
+	monitor->try_switch_to_mode(requested_mode, prior_mode, &active_mode, &target_opened);
+	if (target_opened && drv != NULL) {
+		const uint32 bpp = (uint32)mac_depth_of_video_depth(VModes[cur_mode].viAppleMode);
+		VideoRecordConfirmedModeSwitch(VModes[cur_mode].viAppleID,
+		                               VModes[cur_mode].viAppleMode,
+		                               bpp, bpp,
+		                               VModes[cur_mode].viRowBytes,
+		                               (int)VModes[cur_mode].viXsize,
+		                               (int)VModes[cur_mode].viYsize,
+		                               screen_base);
+	} else {
+		const uint32 active_bpp = vmode_index_valid(active_mode)
+			? (uint32)mac_depth_of_video_depth(VModes[active_mode].viAppleMode) : 0;
+		VideoRecordModeReopenFailure(
+			controlErr, drv != NULL,
+			vmode_index_valid(active_mode) ? VModes[active_mode].viAppleID : 0,
+			vmode_index_valid(active_mode) ? VModes[active_mode].viAppleMode : 0,
+			active_bpp, active_bpp,
+			vmode_index_valid(active_mode) ? VModes[active_mode].viRowBytes : 0,
+			vmode_index_valid(active_mode) ? (int)VModes[active_mode].viXsize : 0,
+			vmode_index_valid(active_mode) ? (int)VModes[active_mode].viYsize : 0,
+			screen_base);
+	}
+	if (had_redraw || redraw_thread_active) {
+#ifndef USE_CPU_EMUL_SERVICES
+		thread_stop_req.store(false, std::memory_order_release);
+#endif
+	}
+	return target_opened && drv != NULL;
+#else
 	const bool had_redraw = redraw_thread_active;
 	if (had_redraw) {
 		thread_stop_ack = false;
@@ -6323,6 +6789,7 @@ bool VideoSwitchToCurrentModeForSnapshot(void)
 		thread_stop_req = false;
 	}
 	return drv != NULL;
+#endif
 }
 
 
@@ -9145,9 +9612,12 @@ static bool ns_ati_native_scanout_tick(void)
 	/* The bootstrap VModes PixMap is also 32-bit, but it predates native ATI
 	 * ownership and already has a correct raw presentation path. The measured
 	 * xRGB8888 mode is the NDRV transition after RGB555 takeover, so require
-	 * that takeover instead of broadening this adapter to a lookalike record. */
-	const bool is_xrgb8888 = s_ati_native_scanout_active &&
-	                         ati_scanout_is_measured_xrgb8888(descriptor);
+	 * that takeover on cold boot. A restored driver can skip the transition.
+	 * Even then, publish nothing until the live descriptor, BAR extent and
+	 * staging copy below have passed the same checks as a mode change. */
+	const bool is_xrgb8888 = ati_scanout_accept_xrgb8888(
+		descriptor, s_ati_native_scanout_active,
+		s_ati_restored_scanout.load(std::memory_order_acquire));
 	uint32_t indexed_clut[256];
 	uint32 indexed_clut_seed = 0;
 	const bool is_indexed8 = ati_scanout_is_measured_indexed8(descriptor);
@@ -9386,6 +9856,7 @@ static bool ns_ati_native_scanout_tick(void)
 		refresh_generation, std::memory_order_release);
 	const bool was_active = s_ati_native_scanout_active;
 	s_ati_native_scanout_active = true;
+	if (!was_active) s_ati_restored_scanout.store(false, std::memory_order_release);
 	if (console_frame_enabled()) {
 		if (!was_active || width != last_width || height != last_height ||
 		    pixel_size != last_pixel_size)
@@ -9410,6 +9881,7 @@ static bool ns_ati_native_scanout_tick(void)
 
 	if (!was_active || base != last_base || row_bytes != last_row_bytes ||
 	    width != last_width || height != last_height || pixel_size != last_pixel_size) {
+		VideoBumpDisplayModeGeneration();
 		fprintf(stderr,
 		        "[ATI-MODE] live PixMap: base=0x%08x rowBytes=%d "
 		        "guest=%dx%dx%d %s -> host=%dx%dx32 (%s)\n",
@@ -10110,6 +10582,7 @@ extern "C" void VideoPlatformResetForRestart(void)
 	s_seamless_mask_w = 0;
 	s_seamless_mask_h = 0;
 #endif
+	s_ati_restored_scanout.store(false, std::memory_order_release);
 	s_ati_native_scanout_reset_requested.store(true, std::memory_order_release);
 	s_ati_native_scanout_active = false;
 	if (console_frame_enabled())

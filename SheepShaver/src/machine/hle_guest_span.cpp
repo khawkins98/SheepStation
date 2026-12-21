@@ -101,6 +101,12 @@ static const char *const k_site_names[] = {
 	"soundin-info-list",
 	"webcam-param",
 	"webcam-buf",
+	"xpram-buf",
+	"scsi-stack",
+	"scsi-cdb",
+	"scsi-tib",
+	"scsi-buf",
+	"audio-params",
 };
 /* One name per enum value: an unnamed site would print "(null)" in every
  * witness, and a reader grepping for it would find nothing (#1967). */

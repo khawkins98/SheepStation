@@ -6,6 +6,14 @@
  */
 
 #include "vm_snapshot.h"
+#include "device_state_codec.h"
+#include "dev_ata.h"
+#include "dev_awacs.h"
+#include "dev_dbdma.h"
+#include "event_sched.h"
+#include "mmio_bus.h"
+#include "newworld_machine.h"
+#include "virt_clock.h"
 
 #include <cassert>
 #include <cstdio>
@@ -953,6 +961,418 @@ static void TestRedTeamCompatAndFilenameRefusals()
 	std::printf("  PASS test_red_team_compat_and_filename_refusals\n");
 }
 
+static int StubDbdmaMem(void *, uint32_t, void *buf, size_t len, int write)
+{
+	if (!write && buf && len)
+		memset(buf, 0, len);
+	return 0;
+}
+static uint64_t StubNowNs(void *) { return 1000000000ull; }
+static uint64_t StubViaTicks(void *) { return 783360ull; }
+static uint32_t StubMacSec(void *) { return 3800000000u; }
+static bool StubLockedCall(uint32_t, void (*fn)(void *), void *opaque)
+{
+	fn(opaque);
+	return true;
+}
+
+void TestAtaOverlayV1RestoreDisarmsAndV2Mismatch()
+{
+	TempDirGuard tmp;
+	const std::string disk_path = tmp.path + "/disk.img";
+	const unsigned kSectors = 160u;
+	std::vector<uint8_t> raw_disk(kSectors * ATA_SECTOR_SIZE, 0x11u);
+	raw_disk[0] = 0x45u;
+	raw_disk[1] = 0x52u;
+	raw_disk[2 * ATA_SECTOR_SIZE] = 0x50u;
+	raw_disk[64 * ATA_SECTOR_SIZE] = 0x22u;
+	WriteBytesFile(disk_path, raw_disk);
+
+	// 1. Capture an "ATA0" v1 snapshot from a device with no overlay active.
+	DeviceStateWriter w_v1;
+	{
+		AtaBackend be_raw = {};
+		CHECK(AtaBackendOpenFile(disk_path.c_str(), &be_raw) == 0);
+		CHECK(!AtaBackendOverlayActive(&be_raw));
+		AtaDevice dev_raw = {};
+		AtaReset(&dev_raw, 0xf301f000u, &be_raw);
+		CHECK(dev_raw.SaveState(w_v1));
+		CHECK(w_v1.Size() >= 5u && w_v1.Bytes()[4] == 1u);
+		AtaBackendCloseFile(&be_raw);
+	}
+
+	// 2. Restore that v1 snapshot onto a device whose backend initially armed
+	//    an overlay (simulating a newer build's auto-armed ATA overlay).
+	std::vector<uint8_t> overlay_a(80u * ATA_SECTOR_SIZE, 0xA5u);
+	overlay_a[0] = 0x99u;
+	overlay_a[2 * ATA_SECTOR_SIZE] = 0x88u;
+	overlay_a[64 * ATA_SECTOR_SIZE] = 0x77u;
+
+	AtaBackend be_armed = {};
+	CHECK(AtaBackendOpenFile(disk_path.c_str(), &be_armed) == 0);
+	CHECK(AtaBackendArmTestOverlay(&be_armed, overlay_a.data(), 80u));
+	CHECK(AtaBackendOverlayActive(&be_armed));
+
+	uint8_t sector[ATA_SECTOR_SIZE] = {};
+	CHECK(be_armed.read_sector(be_armed.opaque, 64u, sector) == 0);
+	CHECK(sector[0] == 0x77u);
+
+	AtaDevice dev_armed = {};
+	AtaReset(&dev_armed, 0xf301f000u, &be_armed);
+	{
+		DeviceStateReader r_v1(w_v1.Data());
+		CHECK(dev_armed.LoadState(r_v1));
+		CHECK(r_v1.ExpectEOF());
+	}
+	// Overlay must be disarmed so guest sees raw on-disk sectors matching its
+	// already-loaded in-RAM driver, and re-saving emits v1 again.
+	CHECK(!AtaBackendOverlayActive(&dev_armed.backend));
+	CHECK(dev_armed.backend.read_sector(dev_armed.backend.opaque, 0u, sector) == 0);
+	CHECK(sector[0] == 0x45u && sector[1] == 0x52u);
+	CHECK(dev_armed.backend.read_sector(dev_armed.backend.opaque, 64u, sector) == 0);
+	CHECK(sector[0] == 0x22u);
+
+	DeviceStateWriter w_resaved;
+	CHECK(dev_armed.SaveState(w_resaved));
+	CHECK(w_resaved.Size() >= 5u && w_resaved.Bytes()[4] == 1u);
+
+	// 3. v2 overlay checks: exact digest succeeds; absent or mismatched digest refuses.
+	CHECK(AtaBackendArmTestOverlay(&dev_armed.backend, overlay_a.data(), 80u));
+	CHECK(AtaBackendOverlayActive(&dev_armed.backend));
+	DeviceStateWriter w_v2;
+	CHECK(dev_armed.SaveState(w_v2));
+	CHECK(w_v2.Size() >= 5u && w_v2.Bytes()[4] == 2u);
+
+	{
+		DeviceStateReader r_match(w_v2.Data());
+		CHECK(dev_armed.LoadState(r_match));
+		CHECK(r_match.ExpectEOF());
+		CHECK(AtaBackendOverlayActive(&dev_armed.backend));
+	}
+	{
+		std::vector<uint8_t> overlay_b = overlay_a;
+		overlay_b[65u * ATA_SECTOR_SIZE] ^= 0x01u;
+		CHECK(AtaBackendArmTestOverlay(&dev_armed.backend, overlay_b.data(), 80u));
+		DeviceStateReader r_diff(w_v2.Data());
+		CHECK(!dev_armed.LoadState(r_diff));
+	}
+	{
+		AtaBackendDisarmOverlay(&dev_armed.backend);
+		CHECK(!AtaBackendOverlayActive(&dev_armed.backend));
+		DeviceStateReader r_raw(w_v2.Data());
+		CHECK(!dev_armed.LoadState(r_raw));
+	}
+
+	AtaBackendCloseFile(&dev_armed.backend);
+
+	++g_passed;
+	std::printf("  PASS test_ata_overlay_v1_restore_disarms_and_v2_mismatch\n");
+}
+
+void ConfigureSnapshotMachine(NewWorldMachine &m, EventScheduler &sched, bool use_pmu = false)
+{
+	NewWorldCoreConfig core = {};
+	core.openpic_enabled = true;
+	core.use_pmu = use_pmu;
+	core.via_now_ticks = StubViaTicks;
+	core.cuda_now_mac = StubMacSec;
+	core.scheduler = &sched;
+	core.locked_call = StubLockedCall;
+	CHECK(m.ConfigureCore(core));
+	NewWorldStorageConfig st = {};
+	CHECK(m.ConfigureStorage(st));
+	NewWorldUSBConfig uc = {};
+	uc.enabled = true;
+	uc.now_ns = StubNowNs;
+	uc.memory = StubDbdmaMem;
+	CHECK(m.ConfigureUSB(uc));
+	NewWorldDisplayConfig dc = {};
+	dc.enabled = true;
+	CHECK(m.ConfigureDisplay(dc));
+	NewWorldAwacsConfig ac = {};
+	ac.enabled = true;
+	ac.dbdma_memory = StubDbdmaMem;
+	CHECK(m.ConfigureAwacs(ac));
+	NewWorldProducerConfig pc = {};
+	pc.scheduler = &sched;
+	pc.now_ns = StubNowNs;
+	pc.locked_call = StubLockedCall;
+	CHECK(m.ConfigureProducers(pc));
+	NewWorldRuntimeConfig rc = {};
+	CHECK(m.ConfigureRuntime(rc));
+	m.BindRuntime();
+}
+
+void TestAdbBridgeSaveRestore()
+{
+	for (bool portable : {false, true}) {
+		EventScheduler sched;
+		sched.set_clock_source([]() -> uint64_t { return 1000000000ull; });
+		NewWorldMachine before, after;
+		ConfigureSnapshotMachine(before, sched, portable);
+		CHECK(!before.HasEnumeratedAdbBridge());
+		if (portable)
+			PmuSyncADBFromHLE(&before.pmu(), 1, 0x0c);
+		else
+			CudaSyncADBFromHLE(&before.cuda(), 1, 0x0c);
+		CHECK(before.HasEnumeratedAdbBridge());
+		DeviceStateWriter w;
+		CHECK(before.SaveState(w));
+		ConfigureSnapshotMachine(after, sched, portable);
+		DeviceStateReader r(w.Data());
+		CHECK(after.LoadState(r, StubNowNs(nullptr)) && r.ExpectEOF());
+		CHECK(after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 16;
+		CHECK(!after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 3;
+		CHECK(!after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 4;
+		CHECK(!after.HasEnumeratedAdbBridge());
+		after.adb().kbd_addr = 2;
+		after.pmu().hle_adb_active = 0;
+		after.cuda().hle_adb_syncs = 0;
+		CHECK(!after.HasEnumeratedAdbBridge());
+	}
+	++g_passed;
+	std::printf("  PASS test_adb_bridge_save_restore\n");
+}
+
+void TestAwacsDbdmaCircularRingAndBudgetSaveRestore()
+{
+	EventScheduler sched;
+	sched.set_clock_source([]() -> uint64_t { return 1000000000ull; });
+
+	NewWorldMachine m1;
+	ConfigureSnapshotMachine(m1, sched);
+
+	// Sound Manager keeps AWACS TX circular ring in RUN | ACTIVE whenever audio
+	// output is open; snapshot admission must NOT reject it as in-flight DMA.
+	m1.awacs_tx_dbdma().regs[DBDMA_REG_STATUS >> 2] = DBDMA_RUN | DBDMA_ACTIVE;
+	m1.awacs_tx_dbdma().executing = false;
+	m1.awacs_rx_dbdma().executing = false;
+	CHECK(!m1.HasInFlightDMA());
+
+	// Transient mid-callback execution must still quiesce before capture.
+	m1.awacs_tx_dbdma().executing = true;
+	CHECK(m1.HasInFlightDMA());
+	m1.awacs_tx_dbdma().executing = false;
+	m1.awacs_rx_dbdma().executing = true;
+	CHECK(m1.HasInFlightDMA());
+	m1.awacs_rx_dbdma().executing = false;
+	CHECK(!m1.HasInFlightDMA());
+
+	m1.awacs().tx_byte_budget = -512;
+	m1.awacs().tx_budget_rem = 333u;
+	m1.awacs().rx_burst_pending = 0u;
+
+	DeviceStateWriter w;
+	CHECK(m1.SaveState(w));
+
+	NewWorldMachine m2;
+	ConfigureSnapshotMachine(m2, sched);
+	DeviceStateReader r(w.Data());
+	CHECK(m2.LoadState(r, StubNowNs(nullptr)));
+	CHECK(r.ExpectEOF());
+	CHECK((m2.awacs_tx_dbdma().regs[DBDMA_REG_STATUS >> 2] & (DBDMA_RUN | DBDMA_ACTIVE)) ==
+	      (DBDMA_RUN | DBDMA_ACTIVE));
+	CHECK(m2.awacs().tx_byte_budget == -512);
+	CHECK(m2.awacs().tx_budget_rem == 333u);
+	CHECK(m2.awacs().rx_burst_pending == 0u);
+
+	// Legacy "AWAC" v1 payload (no pacing fields) still restores cleanly with Reset defaults.
+	DeviceStateWriter w_v1;
+	CHECK(w_v1.BeginBlock(0x43415741u /* "AWAC" */, 1u));
+	CHECK(w_v1.WriteU32(AWACS_CORE99_BASE) &&
+	      w_v1.WriteU32(0x100u) &&
+	      w_v1.WriteU32(0x200u) &&
+	      w_v1.WriteU32(3u) &&
+	      w_v1.WriteU32(1u) &&
+	      w_v1.WriteU32(4096u) &&
+	      w_v1.WriteU8(0u));
+	for (int i = 0; i < 8; ++i)
+		CHECK(w_v1.WriteU16(static_cast<uint16_t>(i)));
+	CHECK(w_v1.EndBlock());
+
+	AwacsDevice legacy_awacs = {};
+	DevAwacsReset(&legacy_awacs, AWACS_CORE99_BASE);
+	legacy_awacs.tx_byte_budget = -999;
+	DeviceStateReader r_v1(w_v1.Data());
+	CHECK(legacy_awacs.LoadState(r_v1));
+	CHECK(r_v1.ExpectEOF());
+	CHECK(legacy_awacs.frame_count == 4096u);
+	CHECK(legacy_awacs.tx_byte_budget == AWACS_TX_MAX_CREDIT_BYTES);
+
+	++g_passed;
+	std::printf("  PASS test_awacs_dbdma_circular_ring_and_budget_save_restore\n");
+}
+
+void TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches()
+{
+	OpenPICDevice pic1 = {};
+	OpenPICReset(&pic1, OPENPIC_CORE99_BASE);
+	OpenPICWrite(&pic1, OPENPIC_CORE99_BASE + 0x20080u, 4u, 0u); // CTPR = 0
+
+	// Configure OPENPIC_IRQ_DISPLAY as edge-triggered (SENSE=0) and retire one IRQ
+	// so raises[0x1d] == 1 while pending[0x1d] == 0 before capture.
+	const uint32_t disp_ivpr = OPENPIC_CORE99_BASE + 0x10000u + OPENPIC_IRQ_DISPLAY * 0x20u;
+	const uint32_t disp_idr  = disp_ivpr + 0x10u;
+	OpenPICWrite(&pic1, disp_idr, 4u, 1u);
+	OpenPICWrite(&pic1, disp_ivpr, 4u, (8u << OPENPIC_IVPR_PRIO_SHIFT) | 0x1du);
+	OpenPICRaiseInput(&pic1, OPENPIC_IRQ_DISPLAY);
+	CHECK(OpenPICOutputAsserted(&pic1));
+	const uint64_t vec = OpenPICRead(&pic1, OPENPIC_CORE99_BASE + 0x200A0u, 4u); // IACK
+	CHECK((vec & OPENPIC_VECTOR_MASK) == 0x1du);
+	OpenPICWrite(&pic1, OPENPIC_CORE99_BASE + 0x200B0u, 4u, 0u); // EOI
+	CHECK(!OpenPICOutputAsserted(&pic1));
+	CHECK(pic1.raises[OPENPIC_IRQ_DISPLAY] == 1u);
+	CHECK(pic1.pending[OPENPIC_IRQ_DISPLAY] == 0u);
+	CHECK(pic1.lowers == 0u);
+
+	// Keep another source asserted (level-triggered) across save/restore.
+	const uint32_t awacs_ivpr = OPENPIC_CORE99_BASE + 0x10000u + OPENPIC_IRQ_AWACS * 0x20u;
+	const uint32_t awacs_idr  = awacs_ivpr + 0x10u;
+	OpenPICWrite(&pic1, awacs_idr, 4u, 1u);
+	OpenPICWrite(&pic1, awacs_ivpr, 4u, OPENPIC_IVPR_SENSE | (6u << OPENPIC_IVPR_PRIO_SHIFT) | 0x18u);
+	OpenPICRaiseInput(&pic1, OPENPIC_IRQ_AWACS);
+	CHECK(OpenPICOutputAsserted(&pic1));
+
+	DeviceStateWriter w;
+	CHECK(pic1.SaveState(w));
+
+	OpenPICDevice pic2 = {};
+	OpenPICReset(&pic2, OPENPIC_CORE99_BASE);
+	DeviceStateReader r(w.Data());
+	CHECK(pic2.LoadState(r));
+	CHECK(r.ExpectEOF());
+
+	// LoadState() already restores pending[], ivpr[], out_asserted, and counters verbatim;
+	// syncing only host wire-OR levels leaves all OpenPIC state untouched.
+	CHECK(pic2.raises[OPENPIC_IRQ_DISPLAY] == 1u);
+	CHECK(pic2.lowers == 0u);
+	CHECK(pic2.pending[OPENPIC_IRQ_DISPLAY] == 0u);
+	CHECK(pic2.ivpr[OPENPIC_IRQ_DISPLAY] == pic1.ivpr[OPENPIC_IRQ_DISPLAY]);
+	CHECK(pic2.out_asserted == 1u);
+	CHECK(pic2.out_raises == pic1.out_raises);
+	CHECK(pic2.out_lowers == pic1.out_lowers);
+
+	// Prove why pci_shared_irq_sync_locked() must NOT invoke OpenPICRaiseInput/LowerInput:
+	// calling them on restore would double-count and spuriously latch edge sources.
+	OpenPICRaiseInput(&pic2, OPENPIC_IRQ_DISPLAY);
+	CHECK(pic2.raises[OPENPIC_IRQ_DISPLAY] == 2u);
+	CHECK(pic2.pending[OPENPIC_IRQ_DISPLAY] == 1u);
+
+	++g_passed;
+	std::printf("  PASS test_openpic_shared_irq_restore_preserves_counters_and_edge_latches\n");
+}
+
+void TestGraphicsAdapterAndCapabilityCompat()
+{
+	using namespace vm_snapshot;
+
+	TempDirGuard tmp;
+	const std::string disk_path = tmp.path + "/ata0.img";
+	std::vector<uint8_t> disk_bytes(4096u, 0x42u);
+	WriteBytesFile(disk_path, disk_bytes);
+	std::string disk_sha, err;
+	uint64_t disk_size = 0;
+	CHECK(Sha256File(disk_path, &disk_sha, &disk_size, &err));
+
+	// 1. Legacy v1 bundle (empty graphics_adapter, graphics_capability_version == 0).
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput legacy_in = MakeSampleBundleInput(disk_path, disk_sha, disk_size,
+	                                                   ram, emu, nvram, vram);
+	CHECK(legacy_in.manifest_template.graphics_adapter.empty());
+	CHECK(legacy_in.manifest_template.graphics_capability_version == 0u);
+	const std::string legacy_dir = tmp.path + "/snap-legacy";
+	SnapshotManifest legacy_written;
+	CHECK(VmSnapshotWriteBundle(legacy_dir, legacy_in, &legacy_written, &err));
+	CHECK(legacy_written.format_version == 1u);
+	CHECK(legacy_written.graphics_adapter.empty());
+	CHECK(legacy_written.graphics_capability_version == 0u);
+
+	std::string legacy_json;
+	CHECK(SerializeManifestJson(legacy_written, &legacy_json, &err));
+	CHECK(legacy_json.find("graphics_adapter") == std::string::npos);
+	CHECK(legacy_json.find("graphics_capability_version") == std::string::npos);
+
+	RuntimeCompatExpectation exp;
+	exp.build_id = legacy_written.build_id;
+	exp.profile = legacy_written.profile;
+	exp.rom_digest_sha256 = legacy_written.rom_digest_sha256;
+	exp.rom_version = legacy_written.rom_version;
+	exp.machine_form_factor = legacy_written.machine_form_factor;
+	exp.pvr = legacy_written.pvr;
+	exp.ram_size_bytes = legacy_written.ram_size_bytes;
+	exp.ram_offset = legacy_written.ram_offset;
+	exp.check_ram_offset = true;
+	exp.host_page_size = legacy_written.ram_page_size;
+	exp.network_mode = legacy_written.network.mode;
+	exp.disks = legacy_written.disks;
+
+	// Legacy v1 bundle passes on unspecified, default, and rage128, and is refused on sheepstation.
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.graphics_adapter = "default";
+	exp.graphics_capability_version = 0u;
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.graphics_adapter = "rage128";
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.graphics_adapter = "sheepstation";
+	exp.graphics_capability_version = kSheepStationDisplayCapabilityVersion;
+	CHECK(!VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	CHECK(err.find("graphics_adapter mismatch") != std::string::npos);
+	// Non-destructive refusal: legacy bundle remains intact on disk.
+	CHECK(VmSnapshotVerifyBundleIntegrity(legacy_dir, nullptr, nullptr, &err));
+
+	// 2. SheepStation Display bundle records graphics_adapter + graphics_capability_version.
+	BundleWriteInput ss_in = legacy_in;
+	ss_in.manifest_template.graphics_adapter = "sheepstation";
+	ss_in.manifest_template.graphics_capability_version = kSheepStationDisplayCapabilityVersion;
+	const std::string ss_dir = tmp.path + "/snap-sheepstation";
+	SnapshotManifest ss_written;
+	CHECK(VmSnapshotWriteBundle(ss_dir, ss_in, &ss_written, &err));
+	CHECK(ss_written.format_version == 1u);
+	CHECK(ss_written.graphics_adapter == "sheepstation");
+	CHECK(ss_written.graphics_capability_version == kSheepStationDisplayCapabilityVersion);
+	CHECK(ss_written.snapshot_digest != legacy_written.snapshot_digest);
+
+	// Passes when runtime is sheepstation v1.
+	exp.graphics_adapter = "sheepstation";
+	exp.graphics_capability_version = kSheepStationDisplayCapabilityVersion;
+	CHECK(VmSnapshotVerifyCompat(ss_written, exp, &err));
+
+	// Refuses cross-adapter restore onto default, rage128, r100, or unspecified runtime.
+	for (const char *other : {"", "default", "rage128", "r100"}) {
+		exp.graphics_adapter = other;
+		exp.graphics_capability_version = 0u;
+		CHECK(!VmSnapshotVerifyCompat(ss_written, exp, &err));
+		CHECK(err.find("graphics_adapter mismatch") != std::string::npos);
+	}
+
+	// Refuses mismatched capability version without deleting the bundle.
+	exp.graphics_adapter = "sheepstation";
+	exp.graphics_capability_version = 2u;
+	CHECK(!VmSnapshotVerifyCompat(ss_written, exp, &err));
+	CHECK(err.find("graphics_capability_version mismatch") != std::string::npos);
+	CHECK(VmSnapshotVerifyBundleIntegrity(ss_dir, nullptr, nullptr, &err));
+
+	// Tampering with graphics_adapter or graphics_capability_version invalidates snapshot_digest.
+	SnapshotManifest tampered = ss_written;
+	tampered.graphics_adapter = "default";
+	exp.graphics_adapter = "default";
+	exp.graphics_capability_version = 1u;
+	CHECK(!VmSnapshotVerifyCompat(tampered, exp, &err));
+	CHECK(err.find("snapshot_digest") != std::string::npos);
+
+	// Setting graphics_capability_version without graphics_adapter is rejected on parse.
+	SnapshotManifest orphan_cap = legacy_written;
+	orphan_cap.graphics_capability_version = 1u;
+	std::string bad_out;
+	CHECK(!SerializeManifestJson(orphan_cap, &bad_out, &err));
+
+	++g_passed;
+	std::printf("  PASS test_graphics_adapter_and_capability_compat\n");
+}
+
 } // namespace
 
 int main()
@@ -967,6 +1387,11 @@ int main()
 	TestBundledDiskClonesAndCompat();
 	TestParallelMultiDiskCompat();
 	TestRedTeamCompatAndFilenameRefusals();
+	TestAtaOverlayV1RestoreDisarmsAndV2Mismatch();
+	TestAdbBridgeSaveRestore();
+	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
+	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
+	TestGraphicsAdapterAndCapabilityCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

@@ -20,6 +20,7 @@
 
 #include "sysdeps.h"
 #include "thunks.h"
+#include "opengl_spike.h"
 #include "emul_op.h"
 #include "cpu_emulation.h"
 #include "xlowmem.h"
@@ -27,6 +28,8 @@
 // Native function declarations
 #include "main.h"
 #include "video.h"
+#include "gfxaccel.h"
+#include "machine_profile.h"
 #include "name_registry.h"
 #include "serial.h"
 #include "ether.h"
@@ -54,6 +57,15 @@ static_assert(NATIVE_OP_MAX<=64,"NativeOp selector exceeds its six-bit field");
  */
 
 #if EMULATED_PPC
+bool OpenGLSpikeEnabled()
+{
+	static const bool enabled = [] {
+		const char *value = getenv("NS_OPENGL_SPIKE");
+		return value && strcmp(value, "1") == 0;
+	}();
+	return enabled;
+}
+
 uint32 NativeOpcode(int selector)
 {
 	uint32 opcode;
@@ -78,6 +90,7 @@ uint32 NativeOpcode(int selector)
   	case NATIVE_VIDEO_INSTALL_ACCEL:
   	case NATIVE_VIDEO_VBL:
   	case NATIVE_VIDEO_DO_DRIVER_IO:
+	case NATIVE_OPENGL_SPIKE:
 	case NATIVE_ETHER_PCI_SERVICE:
 	case NATIVE_ETHER_INIT_RETURN:
 	case NATIVE_ETHER_DISCOVERY_RETURN:
@@ -296,7 +309,11 @@ static native_op_t native_op[NATIVE_OP_MAX];
 bool ThunksInit(void)
 {
 #if EMULATED_PPC
+	const bool hosted_opengl = OpenGLSpikeEnabled();
 	for (int i = 0; i < NATIVE_OP_MAX; i++) {
+		// Older snapshots have Resource Manager TVECTs pointing into this layout.
+		if (i == NATIVE_OPENGL_SPIKE && !hosted_opengl)
+			continue;
 		uintptr base = SheepMem::Reserve(16);
 		WriteMacInt32(base + 0, base + 8);
 		WriteMacInt32(base + 4, 0); // Fake TVECT
@@ -305,6 +322,8 @@ bool ThunksInit(void)
 		native_op[i].tvect = base;
 		native_op[i].func  = base + 8;
 	}
+	if (hosted_opengl)
+		OpenGLSpikeInitialize();
 #if POWERPC_GET_RESOURCE_THUNKS
 	generate_powerpc_thunks();
 	native_op[NATIVE_GET_RESOURCE].func = get_resource_func;
@@ -315,6 +334,8 @@ bool ThunksInit(void)
 	native_op[NATIVE_GET_NAMED_RESOURCE].func = get_named_resource_func;
 	native_op[NATIVE_GET_1_NAMED_RESOURCE].func = get_1_named_resource_func;
 #endif
+	if (MachineProfileIsNewWorld() && MachineNativeDisplayEnabled())
+		NQDInitResidentBridge();
 #else
 #if defined(__linux__) || defined(__NetBSD__) || (defined(__APPLE__) && defined(__MACH__))
 #define DEFINE_NATIVE_OP(ID, FUNC) do {				\

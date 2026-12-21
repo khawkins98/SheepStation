@@ -3,7 +3,7 @@
 > **Status:** Active · **Created:** 2026-12-09
 > **Why this doc exists:** How to build, package, test and change the SheepStation macOS app; the user guide is [`README.md`](README.md).
 
-SheepStation is built from the NewSheep source tree. Using the app (creating Macs, media, ROM
+SheepStation is built from the SheepStation source tree. Using the app (creating Macs, media, ROM
 selection, settings, networking) is covered in the [user guide](README.md).
 
 ## Prerequisites
@@ -57,39 +57,53 @@ intentional classic-Mac guest conventions.
 
 1. `$NS_SLOT_BINARY` (developer and test-harness override)
 2. **Choose SheepShaver…** selection (`~/Library/Application Support/SheepStation/emulator-path`)
-3. Built-in engine inside a release app (`Contents/MacOS/SheepShaver`)
-4. Enclosing NewSheep checkout, then `PATH`, `/opt/homebrew/bin`, and `/usr/local/bin`
+3. Built-in engine inside a release app (`Contents/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver`)
+4. Enclosing SheepStation checkout, then `PATH`, `/opt/homebrew/bin`, and `/usr/local/bin`
 
 **SheepStation → Settings… → Emulator engine** shows the active path and source
 ([user guide](README.md#emulator-engine)).
 
 **Engine marker check (`engine_identity.rs`).** SheepStation inspects binary bytes (without executing
 the file) for `NewSheep-Engine-Marker/1` (`ns_newsheep_engine_marker` in
-`SheepShaver/src/Unix/user_strings_unix.cpp`). If missing (upstream SheepShaver, pre-[#2529](https://github.com/khawkins98/NewSheep/issues/2529) builds,
-or other binaries), the app still uses it ([#2529](https://github.com/khawkins98/NewSheep/issues/2529)) while showing an **Unverified** badge and
-warnings in the library banner, Settings, and picker. The marker confirms NewSheep provenance, not
-freshness (`binary_build_id`, [#1957](https://github.com/khawkins98/NewSheep/issues/1957), checks exact build identity). For a quarantined `SheepShaver`
+`SheepShaver/src/Unix/user_strings_unix.cpp`). If missing (upstream SheepShaver, older builds,
+or other binaries), the app still uses it while showing an **Unverified** badge and
+warnings in the library banner, Settings, and picker. The marker confirms SheepStation provenance,
+not freshness (`binary_build_id` checks exact build identity). For a quarantined `SheepShaver`
 binary, SheepStation offers **Clear Quarantine** before launch.
 
 ## Release app with a built-in engine
 
+Before tagging a release, review the [optimization defaults and open candidates](../docs/dev/OPTIMIZATION-STATUS.md#release-review).
+
 `pnpm build:release` builds a standalone release app carrying its own engine, libraries, and Python
-3.13 ([#2529](https://github.com/khawkins98/NewSheep/issues/2529)):
+3.13:
 
 ```bash
-cd SheepStation && pnpm install && NS_RELEASE_TAG=v0.1.0-alpha.N pnpm build:release
+# Start at the clean, tagged repository root. Stop on any failure.
+(
+  set -eu
+  tag=$(git describe --tags --exact-match --match 'v[0-9]*' HEAD)
+  status=$(git status --porcelain)
+  test -z "$status"
+  cd SheepStation
+  pnpm install --frozen-lockfile
+  env -u NS_SOURCE_OFFER_URL NS_RELEASE_TAG="$tag" pnpm build:release
+)
 # -> src-tauri/target/release/bundle/release-app/SheepStation.app
-# To name another source location (for example the private archive), add:
-#   NS_SOURCE_OFFER_URL=https://github.com/khawkins98/NewSheep
+# To name another source location (for example a private mirror), add:
+#   NS_SOURCE_OFFER_URL=https://github.com/<owner>/<repo>
 ```
+
+Verify the public tag points at the reviewed commit using the
+[release checklist](../docs/dev/RELEASE-CLEAN-MAC-TEST.md#1-release-operator--prepare-the-candidate-and-record-its-identity).
+The preflight checks public availability. It cannot establish that the checkout matches the tag.
 
 A release build must name its tag (`NS_RELEASE_TAG` or `--release-tag`, the same string as
 the release zip). Its GPL source offer must resolve, and is checked before the engine build. The
-default is the public repository ([`khawkins98/sheepstation`](https://github.com/khawkins98/sheepstation),
-created at cutover, [#3646](https://github.com/khawkins98/NewSheep/issues/3646)), checked
+default is the public repository ([`khawkins98/SheepStation`](https://github.com/khawkins98/SheepStation)), checked
 anonymously for both the repository and the release tag, so the tag must already be published
 there. `NS_SOURCE_OFFER_URL` (or `--source-offer-url`) names another source location instead, such
-as the private archive for invited testers; a GitHub override is checked with your `gh`
+as a private mirror for invited testers; a GitHub override is checked with your `gh`
 credentials.
 
 A downloaded release app needs the one-time Gatekeeper steps in the
@@ -127,7 +141,7 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `arm64_tahoe` bottles) so `package-release.py` stages and notices those kegs instead while
   preserving `LSMinimumSystemVersion = 26.2` and failing closed on missing, ambiguous, escaping,
   `> 26.2`, or GPLv2-incompatible dependencies.
-- **SheepSSL ([#3757](https://github.com/khawkins98/NewSheep/issues/3757)):** release engines are built `--with-sheepssl` (the per-Mac setting defaults
+- **SheepSSL:** release engines are built `--with-sheepssl` (the per-Mac setting defaults
   to **Automatic (default)**, which is on with `SHEEPSSL_PRODUCT_DEFAULT_ON` = `1` (`#3757`), with
   **On** and **Off** overrides). `build-release.sh` builds the pinned, patched GnuTLS 3.8.14 stack
   (gmp 6.3.0, nettle 4.0, libtasn1 4.21.0; [`build-gnutls.sh`](../SheepShaver/src/sheepssl/build-gnutls.sh))
@@ -147,9 +161,9 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `off` (release builds ship the simplifier on by default), and
   `--verify` also fails if the engine links any GnuTLS/nettle/gmp/libtasn1 dylib, links
   `libssl`/`libcrypto` itself, defines an OpenSSL symbol, or defines no `gnutls_*` symbol. Release
-  builds configure `--without-vnc` (`#3813`, `#3815`) so neither `libvncserver` nor OpenSSL enters
-  the bundle ([#3740](https://github.com/khawkins98/NewSheep/issues/3740)); SheepSSL adds none.
-- **Guest Tools ([#3757](https://github.com/khawkins98/NewSheep/issues/3757), [#3769](https://github.com/khawkins98/NewSheep/issues/3769)):** `build-release.sh` first builds the Guest Tools PowerPC helper
+  builds configure `--without-vnc` so neither `libvncserver` nor OpenSSL enters
+  the bundle; SheepSSL adds none.
+- **Guest Tools:** `build-release.sh` first builds the Guest Tools PowerPC helper
   and wizard programs ([`guest-tools-launcher`](../SheepShaver/tools/guest-tools-launcher/)) in the
   pinned Retro68 image (`make -C SheepShaver guest-tools-launcher`; **Docker must be running**), or
   takes a cached artifact directory from `NS_GUEST_TOOLS_LAUNCHER_DIR` (or a single cached
@@ -168,8 +182,9 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `Licenses/<formula>-<version>/`, [`../COPYING`](../COPYING) and [`../COPYRIGHT`](../COPYRIGHT)
   into `Licenses/NewSheep/`, and writes `Licenses/README.txt` (package, Homebrew SBOM licence,
   upstream source URL). The closure comes from the bundled binaries and fails on any missing keg or
-  licence file; there is no in-app acknowledgements view yet (**Show Package Contents → Contents →
-  Resources → Licenses**). SheepStation and SheepShaver are GPL-2.0-or-later; bundled Homebrew
+  licence file; users can read the bundled notices offline inside the app via **Help → Third-Party
+  Acknowledgements…** (or inspect **Show Package Contents → Contents → Resources → Licenses**).
+  SheepStation and SheepShaver are GPL-2.0-or-later; bundled Homebrew
   packages are unmodified upstream builds whose matching source lives at each upstream URL (with
   SheepStation's source in this repo). Release builds ship `--without-vnc` (`#3813`, `#3815`),
   dropping `libvncserver` and `openssl@4` (`Apache-2.0`) from the engine closure (`#3740`), and
@@ -180,7 +195,7 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   re-hashed against `build-gnutls.sh`): the top-level `COPYING*`/`LICENSE*` files go into
   `Licenses/gnutls-3.8.14/`, `libtasn1-4.21.0/`, `nettle-4.0/` and `gmp-6.3.0/`, and
   `Licenses/sheepssl/` holds our `gnutls-sslv2-hello-resume.patch` and `build-gnutls.sh`. The
-  licences taken (recorded on [#3740](https://github.com/khawkins98/NewSheep/issues/3740)): **LGPL-2.1-or-later** for GnuTLS and libtasn1; the
+  licences taken: **LGPL-2.1-or-later** for GnuTLS and libtasn1; the
   **GPL-2.0-or-later** option for gmp, nettle and GnuTLS's included libunistring, so the engine stays
   GPL-2.0-or-later. `Licenses/README.txt` gives each one's licence, upstream URL and SHA-256.
   **Source offer:** the README names the four tarballs, the patch and the build script (also under
@@ -188,7 +203,7 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `release-app/SheepStation-<tag>-sheepssl-sources.tar` (tarballs, their `.sig` files, patch,
   script, `SHA256SUMS`). **Attach that tar to the GitHub release** beside the app zip: the shipped
   README says the release carries it.
-- **App dependencies ([#2549](https://github.com/khawkins98/NewSheep/issues/2549)):** `Licenses/rust/<crate>-<version>/` covers normal `cargo metadata`
+- **App dependencies:** `Licenses/rust/<crate>-<version>/` covers normal `cargo metadata`
   dependencies from `src-tauri/Cargo.lock` for `aarch64-apple-darwin` default features (no build/dev
   deps); `Licenses/npm/<package>-<version>/` covers `vite build` output chunks via
   [`vite.config.ts`](vite.config.ts) plus `pnpm list --prod` (for `html2canvas` and vite/rolldown
@@ -201,10 +216,10 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-shell`, `html2canvas` with its inlined
   dependencies, and vite/rolldown runtime helpers) include 5 `MPL-2.0` Rust crates (`cssparser`,
   `cssparser-macros`, `dtoa-short`, `option-ext`, `selectors`), whose source remains available on
-  crates.io (`@novnc/novnc` was retired in `#3815`). See
-  [Bundled component licence closure](#bundled-component-licence-closure-3740)
+  crates.io (`@novnc/novnc` is retired). See
+  [Bundled component licence closure](#bundled-component-licence-closure)
   for the GPLv2-compatibility analysis across processes and crates.
-- **Bundled Python ([#2543](https://github.com/khawkins98/NewSheep/issues/2543)):** Installs relocatable arm64 CPython (`python-build-standalone`,
+- **Bundled Python:** Installs relocatable arm64 CPython (`python-build-standalone`,
   `install_only_stripped`; version and sha256 pinned in `package-release.py`) into
   `Contents/Resources/python/`, with notices in `Licenses/python-<version>/` and `Licenses/README.txt`
   (CPython PSF plus linked OpenSSL, SQLite, libffi from the matching `full` archive, since
@@ -214,7 +229,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   stdlib. At launch, `src-tauri/src/python_runtime.rs` prepends `bin/` to `PATH` so `sheep` avoids
   launchd's `/usr/bin/python3` (dev apps still use `python3` on `PATH`).
 
-#### Bundled component licence closure ([#3740](https://github.com/khawkins98/NewSheep/issues/3740))
+<a id="bundled-component-licence-closure-3740"></a>
+#### Bundled component licence closure
 
 This table is the single reference for every non-system component shipped in a release
 `SheepStation.app`, verified against Homebrew formula/SBOM metadata, `SheepShaver/src/sheepssl/build-gnutls.sh`,
@@ -281,8 +297,8 @@ texts and package metadata, not legal advice.**
 
 ### Other release-app limits
 
-- **arm64 only; minimum macOS set by bundled `minos`** (`26.2` on the build host as of 2026-10-19,
-  from `SheepShaver` and `silicon-sheep` SDK defaults; Homebrew dylibs were `minos 26.0`). Supporting older
+- **arm64 only; minimum macOS set by bundled `minos`** (`26.2` on the build host,
+  from `SheepShaver` and `SheepStation` SDK defaults; Homebrew dylibs were `minos 26.0`). Supporting older
   macOS requires rebuilding all binaries with a lower deployment target.
 - **Pinned Python adds ~39 MB** (`31 MB` to `70 MB` on the build host); updates require changing
   release, version, and both sha256 constants together in `package-release.py`.
@@ -305,15 +321,15 @@ texts and package metadata, not legal advice.**
   `guest_tools::check_unclassic_disc` (`SheepShaver/tools/unclassic/check.sh` tests host C++/Go/Rust
   and Retro68 shared helpers, while `SheepShaver/e2e/run_golden_path.py --stage unclassic` exercises
   the live WebView UnClassic lane).
-- **Not yet tested on a clean second Mac:** see [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-MAC-TEST.md) ([#2597](https://github.com/khawkins98/NewSheep/issues/2597)).
+- **Not yet tested on a clean second Mac:** see [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-MAC-TEST.md).
 - **Engine `binary_build_id` differs** from the checkout binary because rewritten dylib references are
-  part of what dyld loads ([#1957](https://github.com/khawkins98/NewSheep/issues/1957)).
+  part of what dyld loads.
 
 ## Architecture
 
 SheepStation is a **Tauri v2** app (Rust backend + HTML/CSS/TypeScript frontend) managing VM
 profiles and supervising SheepShaver child processes inside the Option B helper bundle
-(`SheepStation Machine.app`) using the Native SDL3 Console (`#3815`, `#3816`). The Rust supervisor
+(`SheepStation Machine.app`) using the native SDL3 display window. The Rust supervisor
 communicates with the engine over the Unix-domain RPC socket and POSIX shared-memory frame snapshots
 (`ConsoleFrameHeader`); `@novnc/novnc` and the runtime Console WebView are retired.
 
@@ -329,11 +345,11 @@ SheepStation/
 │   ├── tauri.conf.json
 │   └── build.rs
 ├── src/                # Web frontend (TypeScript + CSS)
-│   ├── main.ts         # Library + wizard + Console window, and the shared render/action loop
+│   ├── main.ts         # Library + wizard + Mac Settings windows, and the shared render/action loop
 │   ├── inspector/
 │   │   └── window.ts   # The Inspector window (own Tauri window, own module state)
 │   ├── settings/
-│   │   ├── sections.ts       # The eight Console settings sections (pure; takes a context object)
+│   │   ├── sections.ts       # The Mac Settings sections (pure; takes a context object)
 │   │   ├── prefs-cache.ts    # The loaded VM's prefs, and read access to them
 │   │   ├── pref-policy.ts    # What an ABSENT pref means (pure; the answer differs per key)
 │   │   └── pref-policy.test.ts  # vitest — the behavioural half of that gate
@@ -347,11 +363,12 @@ SheepStation/
 ```
 
 **Frontend module boundary.** `index.html` loads in *every* Tauri window, and `init()` branches on
-URL params (`?console=`, `?settings=`, `?assistant=1`, `?inspector=`, else Mac List). Each window
-holds isolated module state; cross-window state belongs in the Rust supervisor. `inspector/` and
-`settings/` follow the same seam, and `shared/` must not import back into any window.
+URL params (`?settings=`, `?assistant=1`, `?appsettings=1`, `?inspector=`, `?help=1`, else Mac
+List). Each window holds isolated module state; cross-window state belongs in the Rust supervisor.
+`inspector/`, `help/`, and `settings/` follow the same seam, and `shared/` must not import back into
+any window.
 
-**Boundary rule:** SheepStation never `#include`s emulator headers or reimplements NewSheep's
+**Boundary rule:** SheepStation never `#include`s emulator headers or reimplements SheepStation's
 asset/media logic; it talks to the runtime only via plain-text prefs, process lifecycle, the
 Unix-domain RPC socket, and `SheepShaver/tools/sheep`.
 
@@ -376,10 +393,10 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
   selection). Managed prefs materialize required ROM, machine, boot-driver, 32-bit-display,
   headless-host-GUI, and CD-driver settings while keeping user prefs (RAM, display size, networking,
   AppleTalk startup, sound, idle wait, NVRAM, `mousegrabscale`) and seeding missing defaults
-  (`Full Available Resolutions`, `Follow Window Size` on for new Rage128Ps / preserved on
-  migration / forced off for R100). Rage128Ps applies device, aperture, AGP, and execution gates
-  together; Default Display clears them together so partial overrides cannot leak. Read-only PM4
-  tracing stays off unless requested by test profiles or Diagnostics.
+  (`Full Available Resolutions`, `Follow Window Size` on for new ATI Rage 128 Pro Macs / preserved
+  on migration / forced off for R100). ATI Rage 128 Pro applies device, aperture, AGP, and execution
+  gates together; Standard Display clears them together so partial overrides cannot leak. Read-only
+  PM4 tracing stays off unless requested by test profiles or Diagnostics.
 - **Bundling, wrapper hints, and shutdown:** Production `.app` bundles embed `sheep`, profiles,
   asset manifest, and media adapter (never Apple ROM/media). Release builds (`pnpm build:release`)
   bundle the `--without-vnc` `SheepShaver` engine inside `SheepStation Machine.app` + its GPLv2-clean
@@ -392,10 +409,14 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
 
 ### Feature internals
 
-- **Inspector window** (🔬, Expert mode) — separate DevTools-style window with 6 panels: Overview
-  (guest state + JIT gauges), Timeline (events + session replay sparklines), Log (emulator stderr),
-  Registers (GPR/SPR snapshot + change highlighting), Memory (hex+ASCII dump), and Debug (RPC
-  controls for input lockout, frameskip).
+- **Inspector window** (🔬, Expert mode) — per-Mac DevTools-style window (`inspector-<slug>-<hash>`)
+  with 6 panels: Overview (guest state + JIT gauges), Timeline (events + session replay sparklines),
+  Log (emulator stderr), Registers (GPR/SPR snapshot + change highlighting), Memory (hex+ASCII
+  dump), and Debug (RPC controls for input lockout, frameskip).
+- **Acknowledgements & quit guard** — `Help → Third-Party Acknowledgements…`
+  (`src-tauri/src/acknowledgements.rs`, `src/shared/acknowledgements.ts`) renders bundled licence
+  notices offline; `Cmd+Q` (`app.quit` → `confirmAndQuitWithRunningMacs`) prompts before quitting
+  while Macs are running while closing the Library window keeps active Macs alive in the Dock.
 - **Session recording & C2.0 RPC** — captures events/stats/snapshots to `.sheepshaver-profile`
   over a bidirectional Unix domain socket IPC (<16 ms latency) for live register dumps, memory reads,
   stats queries, and instant control toggles.
@@ -414,10 +435,10 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
   output-folder `kqueue` watcher while the Mac runs. Quiet shutdown mutes host audio while the
   Power beep is dismissed (`NS_QUIET_SHUTDOWN=0` keeps the beep; `#2560`, `#2561`).
 - **Windows and devices.** The Mac window is the `SheepStation Machine.app` helper running the
-  Native SDL3 Console (`#3816`, `#3815`; `@novnc/novnc` and the Console WebView are retired). Setup
+  native SDL3 display window (`@novnc/novnc` and the Console WebView are retired). Setup
   Assistant 600 × 660 (min 560 × 540); Mac Settings 780 × 740 (min 700 × 460, 40-pt inventory rows).
-  ATI Rage 128 Pro Ps is PCI `1002:5046 / ATY,Rage128Ps`; Radeon R100 models `1002:5144 /
-  ATY,Rage6ag`. Legacy combined-disk Macs replace an exact known pre-`#526` generated ATA driver via
+  ATI Rage 128 Pro is PCI `1002:5046 / ATY,Rage128Ps`; Radeon R100 models `1002:5144 /
+  ATY,Rage6ag`. Legacy combined-disk Macs replace an exact known legacy generated ATA driver via
   a verified copy-on-write clone, retiring its StartLib timeout. Host-call Ethernet measurements are
   in the [spike report](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/dev/ETHERNET-NDRV-SPIKE.md).
 - **Work Disk HFS+ naming verification:** Verified 2026-10-09 (`f7a432875` + HFS+ repair): all 6
@@ -517,6 +538,38 @@ Rust or UI change unless the component introduces a new `host` generator or `app
 which must be added to both `make-guest-tools-disc.py` and `guest_tools.rs`. Development builds
 pick up `SheepShaver/build/guest-tools/bundle` automatically (`NS_GUEST_TOOLS_BUNDLE` overrides).
 
+### Review Guest Tools payload changes
+
+Many helpers share the Finder codes APPL/NSGT. The release builder and packager use
+[reviewed fork hashes](../SheepShaver/tools/guest-tools-launcher/forks.json) to distinguish
+them. The builder checks inputs before creating the template and reads both forks back from
+HFS. Packaging checks the template against this checkout’s manifest and fork hashes, even
+when a cached bundle has a matching receipt. It also regenerates the wizard index from
+the release manifest and artifact hashes to check which program each choice launches.
+Standalone development discs (`--out`) can use
+experimental binaries. Custom manifest templates are also available for tests.
+
+Release packaging checks the original forks, then fixes the MacBinary creation and
+modification dates in memory before staging and hashing. The fixed build epochs match
+the published RC2 helpers so an unchanged rebuild keeps the installed update digest.
+The bundle records SHA-256 values of these normalized MacBinary inputs. Cached files
+stay untouched. Keep the epochs fixed when reviewing new payloads.
+
+When changing a launcher or icon, build twice from clean sources in the pinned Retro68 image.
+From the repository root, run these commands for each build.
+
+```bash
+make -C SheepShaver guest-tools-launcher
+python3 SheepShaver/tools/make-guest-tools-disc.py --print-fork-pins > candidate.json
+diff -u SheepShaver/tools/guest-tools-launcher/forks.json candidate.json
+```
+
+Compare the two candidate files. MacBinary timestamps and header CRC can change, while both
+fork hashes should repeat. Review every changed entry against the intended source edits.
+A small icon can also change the setup wizard. Copy the reviewed candidate over `forks.json`,
+remove the temporary candidate and rebuild the release bundle. Commit the pins alongside the
+source change. Never generate pins from a cache or as part of release packaging.
+
 ## Test
 
 ```bash
@@ -529,8 +582,8 @@ pnpm typecheck     # TypeScript only
 **What belongs in `pnpm test:unit`.** Vitest runs in Node with no DOM or Tauri host, keeping
 decision logic out of renderers — e.g. `src/settings/pref-policy.ts`, which owns what an *absent*
 pref means (while the emulator retains final authority). Previously, inline ternaries guarded by a
-source-text assertion broke when the renderer moved ([#814](https://github.com/khawkins98/NewSheep/issues/814)) and let regression [#855](https://github.com/khawkins98/NewSheep/issues/855) ship (Follow
-Window Size shown On where the emulator ignored it). The gate is therefore two-sided:
+source-text assertion broke when the renderer moved and let a Follow Window Size regression ship
+(shown On where the emulator ignored it). The gate is therefore two-sided:
 
 | Gate | Runs | Catches |
 |---|---|---|
@@ -538,11 +591,11 @@ Window Size shown On where the emulator ignored it). The gate is therefore two-s
 | `SheepShaver/tools/test_video_mode_policy.py` (`make test-sheep`, stdlib-only) | anywhere | a renderer re-deriving the rule for itself, and the vitest suite going missing |
 
 The Python check enforces two rules: every read goes straight to a policy function, **and** each
-policy call stands alone (one pref key, no `||`/`&&`/ternary, preventing [#855](https://github.com/khawkins98/NewSheep/issues/855)-style combined bugs).
+policy call stands alone (one pref key, no `||`/`&&`/ternary, preventing combined-condition bugs).
 
 **Rust `TransitionLease` tests run isolated.** `pnpm test` runs one test thread, whereas under
 multi-threaded Linux CI a parallel fork can hold a close-only lease's FD open until `exec`, causing
-`EAGAIN` ([#2739](https://github.com/khawkins98/NewSheep/issues/2739)). Put test bodies in an
+`EAGAIN`. Put test bodies in an
 `#[ignore]`d `*_isolated_worker` invoked by `manifest_store::test_run_isolated_fork_control`.
 `pnpm check:lease-isolation` (in `pnpm check` and Linux units) runs
 [`tools/check_rust_lease_isolation.py`](../tools/check_rust_lease_isolation.py), failing bare lease
@@ -556,17 +609,15 @@ clone).
 
 **SheepSSL in app-launched e2e lanes.** App launches drop `NS_SHEEPSSL`, so app-launched e2e lanes
 pin the per-Mac SheepSSL setting with
-`silicon-sheep --acceptance set-sheepssl --library L --id ID --choice off`, or with
-`"sheepssl": "off"` in a create request
-([#3725](https://github.com/khawkins98/NewSheep/issues/3725),
-[#3757](https://github.com/khawkins98/NewSheep/issues/3757)).
+`SheepStation --acceptance set-sheepssl --library L --id ID --choice off`, or with
+`"sheepssl": "off"` in a create request.
 
 ### Look at it
 
 ```bash
 pnpm build:ui-test                                  # once
 ./test/webview/run-tour.sh                          # first-run surfaces (empty library)
-./test/webview/run-tour.sh --all-states             # assets-free smoke fixtures + Console
+./test/webview/run-tour.sh --all-states             # assets-free smoke fixtures + running Mac states
 ./test/webview/run-tour.sh --seed-from <library>    # populated surfaces (APFS clone)
 ```
 
@@ -592,7 +643,7 @@ Unit gates cover pure restore policy (display removal, work-area shrink, Retina 
 monitor choice, no-monitor race), but native display/Space ownership requires this macOS check when
 changing window-restoration code (headless WebDriver focus is not sufficient):
 
-1. Open two VM Consoles: put A on a secondary display, B on primary, close A, disconnect the
+1. Open two running Mac windows: put A on a secondary display, B on primary, close A, disconnect the
    secondary display, and reopen A. A must center on primary; B stays put; both
    `siliconsheep.console-window.<vmId>` records stay distinct.
 2. With A near an edge, shrink that display's resolution/work area and reopen A; its entire frame
@@ -612,26 +663,21 @@ The first verified SheepStation NewWorld envelope was narrow: Apple Silicon macO
 `newworld-e2e`, pinned `v02.27` Mac OS ROM 9.0.1, and pinned Mac OS 9.2.1 media in
 [`newworld-921.toml`](../SheepShaver/tools/baselines/newworld-921.toml). It passed five
 Finder/input/clock/shutdown lifecycles, a writable persistence/reboot test, and a 34m50.077s
-physical interaction soak (`#381` hashes/evidence:
-[#381 release record](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/planning/newsheep/2026-07-27-381-release-evidence.md)).
+physical interaction soak.
 This diagnostic arm remains pinned (ordinary boots use
 [automatic selection](README.md#automatic-newworld-rom-selection)) and does not qualify other pairings, host
-architectures, or broad software. It boots through a disposable locked ATA wrapper (PR [#386](https://github.com/khawkins98/NewSheep/issues/386)'s
-sibling-volume scenario proves bounded durable writes); `#397` /
-[PR #400](https://github.com/khawkins98/NewSheep/pull/400) corrected memory presentation (`255.9 MB`
-built-in, `29.4 MB` used, `226.4 MB` unused under 256 MiB). **Force Stop** is host termination;
-**Special → Shut Down** is the verified power path.
+architectures, or broad software. It boots through a disposable locked ATA wrapper (proving bounded
+durable writes) and corrected memory presentation (`255.9 MB` built-in, `29.4 MB` used, `226.4 MB`
+unused under 256 MiB). **Force Stop** is host termination; **Special → Shut Down** is the verified
+power path.
 
 Packaged gates: `make e2e-siliconsheep-install` (alias `e2e-siliconsheep-native-install`) and
 legacy `make e2e-siliconsheep-combined-compat` (fresh 9.2.2 installer + blank target → **Finish
-Installation…** / legacy Mark as Installed → two consecutive same-PID Restarts `#3360` → Power
-Down with System-folder discriminator; `#460` exit-75 relaunch and `NS_NEWWORLD_RESTART` are
-retired, `#3505`/`#3507`).
+Installation…** → two consecutive same-PID Restarts → Power Down with System-folder discriminator;
+legacy exit-75 relaunch and `NS_NEWWORLD_RESTART` are retired).
 
 The current independent-window workspace (Mac List, Setup Assistant, Mac Settings, lower strip)
-revises [#1781](https://github.com/khawkins98/NewSheep/issues/1781) and the
-[workspace design review](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/2026-09-20-silicon-sheep-workspace.md), superseding the
-historical settings drawer, striped headings, and bevelled controls.
+supersedes the historical settings drawer, striped headings, and bevelled controls.
 
 ## Relation to SheepShaver
 
@@ -662,9 +708,4 @@ use macOS-only native HFS+ mounts via `SheepShaver/tools/native-hfsplus.py`, but
 preparation (`qemu-rig.sh`, `ss-rage128ps-game-census.py`, `run_newworld_workload.py`,
 `run_modifier_fidelity.py`), e2e/test fixtures, and the legacy HFS-only `install-hfs-tree.py` (with
 [`HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](../docs/dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md)) still use HFS
-Standard via hfsutils ([#1018](https://github.com/khawkins98/NewSheep/issues/1018)).
-
-## Feature Plan
-
-See [`docs/planning/DESKTOP_INTEGRATION_PLAN.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/DESKTOP_INTEGRATION_PLAN.md)
-(Tier 1: wizard + VM library, Tier 2: hot-reload + multi-folder, Tier 3: coherence-lite).
+Standard via hfsutils.

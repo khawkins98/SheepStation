@@ -32,6 +32,7 @@
 #include "main.h"
 #include "user_strings.h"
 #include "scsi.h"
+#include "hle_guest_guard.h"
 
 #define DEBUG 1
 #include "debug.h"
@@ -89,9 +90,17 @@ static uint32 sg_total_length;			// Total data length
 
 static int16 exec_tib(uint32 tib)
 {
+	// Bound TIB execution so crafted scLoop chains cannot spin or wrap indefinitely.
+	static constexpr uint32 kMaxTibSteps = 65536u;
+	uint32 steps = 0;
 	for (;;) {
+		if (++steps > kMaxTibSteps)
+			return scBadParmsErr;
+		if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), tib, 10, VMGB_ACCESS_READ))
+			return scBadParmsErr;
 
 		// Read next opcode and parameters
+		const uint32 cmd_tib = tib;
 		uint16 cmd = ReadMacInt16(tib); tib += 2;
 		uint32 ptr = ReadMacInt32(tib); tib += 4;
 		uint32 len = ReadMacInt32(tib); tib += 4;
@@ -114,35 +123,57 @@ static int16 exec_tib(uint32 tib)
 
 		switch (cmd) {
 			case scInc:
-				WriteMacInt32(tib - 8, ptr + len);
-				// fall through to scNoInc
-			case scNoInc:
-				if ((sg_index > 0) && (Mac2HostAddr(ptr) == sg_ptr[sg_index-1] + sg_len[sg_index-1])) {
-					sg_len[sg_index-1] += len;				// Merge to previous entry
-				} else {
-					if (sg_index == SG_TABLE_SIZE) {
-						ErrorAlert(GetString(STR_SCSI_SG_FULL_ERR));
-						return -108;
-					}
-					sg_ptr[sg_index] = Mac2HostAddr(ptr);	// Create new entry
-					sg_len[sg_index] = len;
-					sg_index++;
+			case scNoInc: {
+				if (cmd == scInc &&
+				    !hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), cmd_tib + 2, 4, VMGB_ACCESS_WRITE)) {
+					return scBadParmsErr;
 				}
-				sg_total_length += len;
+				if (len > 0) {
+					const int access = reading ? VMGB_ACCESS_WRITE : VMGB_ACCESS_READ;
+					uint8 *host_ptr = hle_guest_span_access(NS_HLE_SITE(SCSI_BUF), ptr, len, access);
+					if (host_ptr == NULL)
+						return scBadParmsErr;
+					if (len > UINT32_MAX - sg_total_length)
+						return scBadParmsErr;
+					if ((sg_index > 0) && (host_ptr == sg_ptr[sg_index-1] + sg_len[sg_index-1])) {
+						if (len > UINT32_MAX - sg_len[sg_index-1])
+							return scBadParmsErr;
+						sg_len[sg_index-1] += len;				// Merge to previous entry
+					} else {
+						if (sg_index == SG_TABLE_SIZE) {
+							ErrorAlert(GetString(STR_SCSI_SG_FULL_ERR));
+							return -108;
+						}
+						sg_ptr[sg_index] = host_ptr;			// Create new entry
+						sg_len[sg_index] = len;
+						sg_index++;
+					}
+					sg_total_length += len;
+				}
+				if (cmd == scInc)
+					WriteMacInt32(cmd_tib + 2, ptr + len);
 				break;
+			}
 
 			case scAdd:
+				if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), ptr, 4, VMGB_ACCESS_READWRITE))
+					return scBadParmsErr;
 				WriteMacInt32(ptr, ReadMacInt32(ptr) + len);
 				break;
 
 			case scMove:
+				if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), ptr, 4, VMGB_ACCESS_READ) ||
+				    !hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), len, 4, VMGB_ACCESS_WRITE))
+					return scBadParmsErr;
 				WriteMacInt32(len, ReadMacInt32(ptr));
 				break;
 
 			case scLoop:
-				WriteMacInt32(tib - 4, len - 1);
+				if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), cmd_tib + 6, 4, VMGB_ACCESS_WRITE))
+					return scBadParmsErr;
+				WriteMacInt32(cmd_tib + 6, len - 1);
 				if (len - 1 > 0)
-					tib += (int32)ptr - 10;
+					tib = (uint32)(cmd_tib + ptr);
 				break;
 
 			case scNop:
@@ -310,6 +341,9 @@ int16 SCSIWrite(uint32 tib)
 int16 SCSIComplete(uint32 timeout, uint32 message, uint32 stat)
 {
 	D(bug("SCSIComplete wait %d, msg %08lx, stat %08lx\n", timeout, message, stat));
+	if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), message, 2, VMGB_ACCESS_WRITE) ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_TIB), stat, 2, VMGB_ACCESS_WRITE))
+		return scBadParmsErr;
 	WriteMacInt16(message, 0);
 	if (phase != PH_TRANSFER)
 		return scPhaseErr;

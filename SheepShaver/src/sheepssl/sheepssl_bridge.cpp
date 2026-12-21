@@ -98,6 +98,7 @@ constexpr size_t kMaxConns = 32;
 constexpr size_t kLeafCacheMax = 128;
 constexpr int kSocketBuf = 256 * 1024; // AF_UNIX defaults to 8 KiB on macOS
 constexpr unsigned kLogBudget = 4000;
+std::atomic<bool> g_test_anchors_loaded{false};
 constexpr int kStopWaitMs = 3000;
 
 // ---------------------------------------------------------------- logging
@@ -568,6 +569,13 @@ HelloInfo peek_client_hello(Conn &c)
 // client that half-closes after its request still receives the reply.
 void serve_plain_relay(Conn &c, const char *why, unsigned char first)
 {
+    const uint32_t faddr_host = ntohl(c.faddr);
+    if ((faddr_host >> 24) == 127u || (faddr_host >> 24) == 0u ||
+        (faddr_host & 0xffffff00u) == 0x0a000200u) {
+        LOG("conn=%u outcome=plain-relay-refused why=%s dst=%s:%u", c.id, why,
+            dotted(c.faddr).c_str(), unsigned(ntohs(c.fport)));
+        return;
+    }
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) { LOG("conn=%u outcome=plain-relay-failed why=%s detail=socket", c.id, why); return; }
     int one = 1;
@@ -750,13 +758,13 @@ void serve_tls(Core &core, Conn &c)
         request_log_fields(first_head, full_urls).c_str(), host.empty() ? "-" : log_safe(host, 100).c_str(),
         in_leaf, seq,
         host_field == HostField::absent ? " host_from=dns" : host_field == HostField::invalid ? " host_field=invalid" : "");
-    if (host.empty()) {
-        const bool bad = host_field == HostField::invalid;
-        const std::string page = bad ? error_page("(invalid host name)", "bad-host")
+    if (host.empty() || !upstream_host_allowed(host, g_test_anchors_loaded.load())) {
+        const bool bad = !host.empty() || host_field == HostField::invalid;
+        const std::string page = bad ? error_page(host.empty() ? "(invalid host name)" : host, "bad-host")
                                      : error_page("(no host name)", "no-host");
         tls_write_all(s, c.fd, page.data(), page.size(), kStallMs);
-        LOG("conn=%u upstream=failed host=- reason=%s connect_ms=0 policy=page upstream_bytes_to_guest=0",
-            c.id, bad ? "bad-host" : "no-host");
+        LOG("conn=%u upstream=failed host=%s reason=%s connect_ms=0 policy=page upstream_bytes_to_guest=0",
+            c.id, host.empty() ? "-" : log_safe(host, 100).c_str(), bad ? "bad-host" : "no-host");
         tls_bye(s, c.fd);
         return;
     }
@@ -845,16 +853,23 @@ void serve_tls(Core &core, Conn &c)
     // Accept-Encoding so bodies arrive rewritable; a "View original" mark is
     // removed and remembered), and the response stream learns the request
     // order and which ones were HEAD.
-    auto send_head = [&](const std::string &head) {
+    auto send_head = [&](const std::string &head) -> bool {
         std::vector<std::string> events;
         const std::string sent = stream_on ? stream.request(head, &events) : head;
         for (auto &e : events) LOG("conn=%u %s", c.id, e.c_str());
-        up.send(sent);
+        if (!up.send(sent)) {
+            end_reason = "tx-failed";
+            return false;
+        }
         to_up += sent.size();
+        return true;
     };
     auto forward = [&](const RequestStream::Item &it, bool is_first) -> bool {
         if (!it.is_head) {
-            up.send(it.bytes);
+            if (!up.send(it.bytes)) {
+                end_reason = "tx-failed";
+                return false;
+            }
             to_up += it.bytes.size();
             return true;
         }
@@ -871,8 +886,7 @@ void serve_tls(Core &core, Conn &c)
                 return false;
             }
         }
-        send_head(it.bytes);
-        return true;
+        return send_head(it.bytes);
     };
     bool live = true;
     for (size_t i = 0; i < items.size() && live; ++i) live = forward(items[i], i == 0);
@@ -1021,7 +1035,6 @@ bool make_state_dir(const std::string &dir, std::string &why)
 
 std::once_flag g_gnutls_once;
 int g_gnutls_init_rc = 0;
-std::atomic<bool> g_test_anchors_loaded{false};
 
 } // namespace
 

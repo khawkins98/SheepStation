@@ -1,15 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 820f1c6a354eef5e5935f076a516d81977359d1d -->
+<!-- RIGHT-NOW-VERIFIED-AT: f1d97ddbf278368b39158fcbdb721fcb076acb4f -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
-> **Public import.** RIGHT NOW reflects `origin/main` at
-> `820f1c6a354eef5e5935f076a516d81977359d1d` (PRs `#1`–`#126`).
-> Commit IDs below that this history lacks name the private archive.
-
-> **Current `origin/main` baseline: `820f1c6a` (`#126`, 2026-12-17).**
+> **Public baseline.** RC2 shipped on 18 December 2026.
+> This handoff covers main through `f1d97ddb` (#153). Older commit IDs missing from
+> this history refer to the private archive.
+>
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 820f1c6a354eef5e5935f076a516d81977359d1d..origin/main
+> git fetch && git log --oneline f1d97ddbf278368b39158fcbdb721fcb076acb4f..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -59,12 +58,34 @@
 - **Build and test entry points:** Run `SheepShaver/tools/sheep doctor` (`make -C SheepShaver doctor`)
   first. Offline suites need no Apple ROMs or OS media: `tools/gates.sh tools`,
   `make -C SheepShaver test-jit`, `make -C SheepShaver test-powerpc`, and `cd SheepStation && pnpm check`.
+- **Pre-RC2 hardening and docs (2026-12-17/18):** project-review P0/P1 fixes for ExtFS restore,
+  HLE spans, slirp, SheepSSL, snapshot compatibility, restart resets, disk, JIT wrap and Tauri
+  concurrency (`#127`, `#129`, `#133`); `Cmd+Q` guard and async Tauri commands off the AppKit main
+  thread, IPC type parity, 4096 x 2160 SHM frame caps and an honest `check:vocabulary` (`#128`,
+  `#135`); **Help → Third-Party Acknowledgements…** (`#131`); print watcher rescans on `kevent`
+  timeout (`#132`); Library **Open Mac** shutdown-recovery guidance for a lingering Network Time
+  Error, bounded Console RPC admission and power-receipt epoch reset on generation reset
+  (`#134`); and the `v1.0.0-rc.2` website, user docs and release notes (`#96`, `#136`). RC2 shipped after
+  setup and documentation fixes (`#138`, `#139`).
+- **RC3 preparation.** Since RC2, main includes the small-window display fix (`#141`),
+  MacJapanese filename handling (`#142`), Exchange Disk import verification (`#143`),
+  Guest Tools packaging and update checks (`#144`, `#145`), UnClassic recovery (`#146`)
+  and snapshot fixes for shared folders, input, ATI scanout and disk driver reuse
+  (`#148`, `#149`). The JIT now rejects unresolved forward branches (`#150`).
+  New Macs use SheepStation Display with optional Hosted OpenGL Preview via Guest Tools 13
+  (`#151`). The JIT adapts to floating-point mode changes (`#152`). See the
+  [iMovie retest](../BENCHMARKS.md#december-21-imovie-retest).
+  With guest VM on, mapped application code can return to the JIT after host calls
+  (`#153`, on by default). See the [Quake III comparison](../BENCHMARKS.md#quake-iii-with-virtual-memory-on).
+  Keep the [three performance experiments](OPTIMIZATION-STATUS.md#opt-in-decisions) off
+  for release measurements. Packaged resume on a second Mac remains unmeasured. Use the
+  [clean Mac checklist](RELEASE-CLEAN-MAC-TEST.md) for a browser download and an
+  RC2 upgrade. Record any startup storage warning separately from early SIGTRAP exits.
 - **Near-term post-1.0 areas:** `#11` physical webcam / iMovie 2 live check, `#2524` guest
   `Installer Engine` trap trace at `'fovr' -20157` `18+11` split
   ([`ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)),
   compressed QuickTime audio (`'QDM2'`), Rage 128 Pro next-tranche 3D (2nd TMU / `TOPOLOGY_EXPAND`),
-  `#2` Third-Party Acknowledgements viewer, `#3` Bug Report summary copy, `#98` launcher/`NS_*`
-  retirement, and `M3-4` Apple notarisation.
+  `#3` Bug Report summary copy, `#98` launcher/`NS_*` retirement, and `M3-4` Apple notarisation.
 
 ### 3 — What not to trust
 

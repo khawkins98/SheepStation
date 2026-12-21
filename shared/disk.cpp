@@ -28,6 +28,7 @@
 
 #include "sysdeps.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -48,6 +49,7 @@ using std::vector;
 #include "disk.h"
 #include "disk_mount_state.h"
 #include "extfs_unit62_state.h"
+#include "hle_guest_guard.h"
 #include "hle_prime_buffer.h"	// #1958: Prime ioBuffer resolve-or-refuse
 
 #define DEBUG 1
@@ -599,26 +601,47 @@ static int16 disk_prime_impl(uint32 pb, uint32 dce)
 		position = ((loff_t)ReadMacInt32(pb + ioWPosOffset) << 32) | ReadMacInt32(pb + ioWPosOffset + 4);
 	if ((length & 0x1ff) || (position & 0x1ff))
 		return paramErr;
+	if (length > 0 && (uint64)buffer_addr + (uint64)length > UINT64_C(0x100000000))
+		return paramErr;
 	size_t actual = 0;
 	if (disk_span_staging_hook && length && disk_span_staging_hook(buffer_addr, (uint32)length)) {
-		std::vector<uint8> staged(length);
 		const bool is_read = (ReadMacInt16(pb + ioTrap) & 0xff) == aRdCmd;
 		if (!is_read && info->read_only)
 			return wPrErr;
-		if (!is_read)
-			Mac2Host_memcpy(&staged[0], buffer_addr, length);
-		pthread_mutex_lock(&disk_block_io_mutex);
-		if (info->host_window || info->fh == NULL) {
-			pthread_mutex_unlock(&disk_block_io_mutex);
-			return offLinErr;
+		const int access = is_read ? VMGB_ACCESS_WRITE : VMGB_ACCESS_READ;
+		constexpr size_t kStageChunk = 1u << 20;	// 1 MiB (512 B aligned)
+		// Pre-check every chunk's guest span BEFORE allocating or performing any disk I/O
+		// so an unmapped/oversized ioReqCount returns paramErr with zero OOM or partial I/O.
+		for (size_t off = 0; off < length; ) {
+			const size_t chunk = (length - off > kStageChunk) ? kStageChunk : (length - off);
+			if (!hle_guest_fields_ok_access(NS_HLE_SITE(DISK_PRIME_BUF),
+			                                (uint32)(buffer_addr + off),
+			                                (uint32)chunk, access))
+				return paramErr;
+			off += chunk;
 		}
-		actual = is_read ? Sys_read(info->fh, &staged[0], position + info->start_byte, length)
-		                 : Sys_write(info->fh, &staged[0], position + info->start_byte, length);
-		pthread_mutex_unlock(&disk_block_io_mutex);
-		if (actual != length)
-			return is_read ? readErr : writErr;
-		if (is_read)
-			Host2Mac_memcpy(buffer_addr, &staged[0], length);
+		const size_t buf_cap = (length < kStageChunk) ? length : kStageChunk;
+		std::vector<uint8> staged(buf_cap);
+		while (actual < length) {
+			const size_t chunk = (length - actual > buf_cap) ? buf_cap : (length - actual);
+			const uint32 chunk_addr = (uint32)(buffer_addr + actual);
+			if (!is_read)
+				Mac2Host_memcpy(&staged[0], chunk_addr, chunk);
+			pthread_mutex_lock(&disk_block_io_mutex);
+			if (info->host_window || info->fh == NULL) {
+				pthread_mutex_unlock(&disk_block_io_mutex);
+				return offLinErr;
+			}
+			const size_t xferred = is_read
+				? Sys_read(info->fh, &staged[0], position + info->start_byte + (loff_t)actual, chunk)
+				: Sys_write(info->fh, &staged[0], position + info->start_byte + (loff_t)actual, chunk);
+			pthread_mutex_unlock(&disk_block_io_mutex);
+			if (xferred != chunk)
+				return is_read ? readErr : writErr;
+			if (is_read)
+				Host2Mac_memcpy(chunk_addr, &staged[0], chunk);
+			actual += xferred;
+		}
 		disk_prime_span_staged++;
 		goto prime_done;
 	}
@@ -1459,6 +1482,17 @@ bool DiskAttachHostVolume(const char *path, bool read_only)
 bool DiskDriverIsOpen(void)
 {
 	return disk_driver_opened;
+}
+
+bool DiskRestoreEmptyDriver(int16 refnum)
+{
+	// An open DCE proves nothing about the identity or registration of
+	// individual media. Never synthesize drive numbers or DrvSts pointers.
+	if (disk_driver_opened || !drives.empty() || refnum >= 0 || refnum == DiskRefNum)
+		return false;
+	DiskDrvrRefNum = refnum;
+	disk_driver_opened = true;
+	return true;
 }
 
 void DiskResetGuestDriverState(bool clear_relocated_icon)

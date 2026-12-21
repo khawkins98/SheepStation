@@ -167,13 +167,28 @@ describe("Guest Tools at installer ejection", () => {
     const picker = change.indexOf("await openDialog");
     const insert = change.indexOf('invoke<void>("guest_depot"');
     expect(insert).toBeGreaterThan(picker);
-    expect(change.slice(insert)).toContain("if (storageBusy) return;");
+    expect(change.slice(insert)).toContain("if (storageBusy) {");
+    expect(change.slice(insert)).toContain("if (expectedRunId === undefined) return;");
     expect(change.slice(insert)).toContain("await withStorageBusy(id, updateSource");
     expect(question).toBeGreaterThan(0);
     expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
     expect(change.slice(question, picker)).toContain("})) return;");
     expect(change.slice(picker, insert)).toContain('if (insert && !updateSource && typeof source !== "string") return;');
     expect(change.slice(insert)).toContain("kind, token, source, expectedRunId, updateSource");
+  });
+
+  it("selects the verified channel only for a configured first-run apps request", () => {
+    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
+    const session = change.indexOf('if (!token)');
+    const download = change.indexOf('if (insert && kind === "updates" && expectedRunId !== undefined && session.private_updates)');
+    const picker = change.indexOf('insert && !updateSource ? await openDialog');
+    expect(session).toBeGreaterThan(0);
+    expect(download).toBeGreaterThan(session);
+    expect(picker).toBeGreaterThan(download);
+    expect(change.slice(download, picker)).toContain('updateSource = "download"');
+    expect(change).toContain('kind, token, source, expectedRunId, updateSource');
+    expect(change).toContain("Wait for the current storage operation to finish.");
+    expect(change).toContain('insert a verified cached copy, or choose a local disc');
   });
 
   it("counts a confirmed setup offer once for this Mac even when skipped", () => {
@@ -191,7 +206,7 @@ describe("Guest Tools at installer ejection", () => {
   it("defers UnClassic disk attachment on setup-disc first boot", () => {
     const startFn = mainTs.slice(
       mainTs.indexOf("async function startMac(id: string, insertAfterInstall?: SetupDisc)"),
-      mainTs.indexOf("async function prepareGraphicsForStart"),
+      mainTs.indexOf("function showRenameModal("),
     );
     expect(startFn).toContain("skipUnclassicDisk: Boolean(insertAfterInstall)");
     expect(startFn).toContain("!insertAfterInstall && selected?.unclassic?.enabled");
@@ -276,6 +291,24 @@ describe("shouldPromptGuestTools", () => {
 });
 
 describe("Guest Tools notes come from the manifest", () => {
+  it("shows Hosted OpenGL prerequisites without suggesting an unsupported guest install", () => {
+    const hosted = {
+      ...status(true).components[0],
+      id: "hosted-opengl",
+      name: "Hosted OpenGL Preview",
+      instructions: "Run Install Hosted OpenGL.",
+      guideUrl: null,
+      applies: false,
+      note: "Choose Use Boot Media ROM first.",
+    };
+    expect(guestToolsNotes(status(true, { components: [hosted] }))[0]).toMatchObject({
+      text: "Choose Use Boot Media ROM first.",
+      notApplicable: true,
+    });
+    expect(guestToolsNotes(status(true, { components: [{ ...hosted, applies: true }] }))[0].text)
+      .toBe("Run Install Hosted OpenGL.");
+  });
+
   it("gives each component its instructions, guide page and not-applicable note", () => {
     const notes = guestToolsNotes(status(false));
     expect(notes.map((n) => n.component)).toEqual(["Secure Web Certificate", "Dummy Tool"]);

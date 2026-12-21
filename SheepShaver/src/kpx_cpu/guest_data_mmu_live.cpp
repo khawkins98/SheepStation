@@ -1749,9 +1749,9 @@ DataCompositeTransactionResult guest_data_mmu_execute_composite_live(
 	     request.kind != AccessKind::DataWrite) ||
 	    !access_kind_matches(request.source.intent(), request.kind) ||
 	    request.width == 0 || request.width > 32 ||
-	    end > UINT64_C(0x100000000)) {
+	    (!request.wrap_32bit && end > UINT64_C(0x100000000))) {
 		out.status = DataTransactionStatus::Rejected;
-		out.reject = end > UINT64_C(0x100000000)
+		out.reject = (!request.wrap_32bit && end > UINT64_C(0x100000000))
 			? DataRejectCause::AddressOverflow : DataRejectCause::InvalidClaim;
 		return out;
 	}
@@ -1789,7 +1789,7 @@ DataCompositeTransactionResult guest_data_mmu_execute_composite_live(
 
 		DataAccessRequest byte;
 		byte.source = GuestAddress::claim_effective(
-			request.source.bits() + i,
+			static_cast<uint32_t>(request.source.bits() + i),
 			request.kind == AccessKind::DataRead
 				? AccessIntent::DataRead : AccessIntent::DataWrite);
 		byte.kind = request.kind;
@@ -1940,7 +1940,8 @@ DataCompositeTransactionResult guest_data_mmu_execute_composite_live(
 			/* #1959: composite RAM bytes never pass live_write_endpoint (see the count
 			 * below), so the aliased-write observer is fed here, one byte at a time. */
 			if (__builtin_expect(ns_lmwo_hook_gdm != 0, 0) && !aperture)
-				ns_lmwo_hook_gdm(NS_LMWO_AGENT_PTE, request.source.bits() + i,
+				ns_lmwo_hook_gdm(NS_LMWO_AGENT_PTE,
+				                 static_cast<uint32_t>(request.source.bits() + i),
 				                 stages[i].live.endpoint.pa, 1, request.fault_pc);
 			/* Counted here, not in live_write_endpoint: a composite commits its
 			 * bytes through this loop and never through that shim, so without this

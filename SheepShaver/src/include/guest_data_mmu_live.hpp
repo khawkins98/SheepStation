@@ -85,10 +85,15 @@ admission::SpanEvaluation guest_data_mmu_live_evaluate_span(
  * Composite MMIO is rejected because device reads/writes cannot be rolled back. */
 struct DataCompositeAccessRequest {
 	DataCompositeAccessRequest()
-		: source(), kind(AccessKind::Unknown), width(0), fault_pc(0), bytes() {}
+		: source(), kind(AccessKind::Unknown), width(0), wrap_32bit(false),
+		  fault_pc(0), bytes() {}
 	GuestAddress source;
 	AccessKind kind;
 	uint8_t width;
+	/* 32-bit PowerPC scalar/FP/multiple accesses wrap effective addresses
+	 * modulo 2^32 across 0xffffffff -> 0x00000000; default callers keep false
+	 * so explicit overflow rejection (AddressOverflow) remains intact. */
+	bool wrap_32bit;
 	uint32_t fault_pc;
 	uint8_t bytes[32];
 };

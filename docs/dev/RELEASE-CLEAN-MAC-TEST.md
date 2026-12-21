@@ -1,10 +1,9 @@
 # Public release candidate: manual test on a clean Mac
 
 > **Status:** Active · **Created:** 2026-10-19 · **Private tracking:** [#2597](https://github.com/khawkins98/NewSheep/issues/2597) (continuation of [#2529](https://github.com/khawkins98/NewSheep/issues/2529))
-> **Target:** the first public SheepStation RC, `v1.0.0-rc.1`, in
-> `khawkins98/sheepstation` (see [#3646](https://github.com/khawkins98/NewSheep/issues/3646)).
-> [#2597](https://github.com/khawkins98/NewSheep/issues/2597) needs the RC zip and a genuinely clean second Mac. The October alpha simulation is
-> historical evidence. Use the private path below for pre-cutover rehearsals.
+> **Target** is SheepStation `v1.0.0-rc.3` in `khawkins98/SheepStation`.
+> Test the final RC3 zip on a clean second Mac. Use RC2 as the starting point for the
+> separate upgrade check. The October alpha simulation is historical evidence.
 
 What the release app is and how it is packaged:
 [SheepStation README, Release app with a built-in engine](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine).
@@ -24,18 +23,21 @@ Mac OS 9.2.2 installer image
 | Q1 | A browser-quarantined engine selected as an override offers **Clear Quarantine** in Settings. | [#2597](https://github.com/khawkins98/NewSheep/issues/2597), UNMEASURED |
 | S1 | The bundled engine's SheepSSL works on that Mac: the setting offers **Automatic (default)**, **On**, and **Off**, `boot.log` shows `[SHEEPSSL] state=on`, and a classic browser loads an `https://` page through it, with no GnuTLS or other library from outside the app. | [#3757](https://github.com/khawkins98/NewSheep/issues/3757), UNMEASURED |
 | G1 | A running Mac that has seen an older Guest Tools disc shows an update cue and can insert the newer disc. | Optional if an older disc can be staged ([#2597](https://github.com/khawkins98/NewSheep/issues/2597), [#3769](https://github.com/khawkins98/NewSheep/issues/3769), [#3796](https://github.com/khawkins98/NewSheep/issues/3796)), UNMEASURED |
-| U1 | Upgrading an existing `v1.0.0-rc.1` install to `1.0` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
+| U1 | Upgrading an existing `v1.0.0-rc.2` install to `v1.0.0-rc.3` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
 
 A step that cannot be done is **UNMEASURED**. Report every row.
 
 ## 1. Release operator — prepare the candidate and record its identity
 
+Before tagging, the release owner reviews the [optimization register](OPTIMIZATION-STATUS.md#release-review)
+and records the default decisions in the release PR. Run this clean Mac test without experimental overrides.
+
 For the public RC, start from a clean checkout of the exact **public** release tag after the
-cutover owner has pushed it. Packaging checks the repository and tag anonymously and requires the
-tag to match the app version (`1.0.0` for `v1.0.0-rc.1`). If the public tag or matching version
+release owner has pushed it. Packaging checks the repository and tag anonymously and requires the
+tag to match the app version (`1.0.0` for `v1.0.0-rc.3`). If the public tag or matching version
 is missing, wait for the release owner. The packaging preflight checks that the tag exists. Verify
 the checkout separately with the commands below. Record the public checkout SHA as the build
-commit. The public import's commit message records the private source SHA for provenance.
+commit.
 
 Install the [toolchain](../GETTING-STARTED.md#toolchain) and the
 [release packaging prerequisites](../../SheepStation/DEVELOPMENT.md#release-app-with-a-built-in-engine).
@@ -44,27 +46,27 @@ running Docker for the Retro68 build or `NS_GUEST_TOOLS_LAUNCHER_DIR` pointing t
 launcher directory. From the repository root in that checkout:
 
 ```sh
-tag=v1.0.0-rc.1
-git status --porcelain
-git rev-parse HEAD "${tag}^{commit}"
-# Continue only with an empty status and two identical full SHAs.
-cd SheepStation
-pnpm install --frozen-lockfile
-env -u NS_SOURCE_OFFER_URL NS_RELEASE_TAG="$tag" pnpm build:release
+tag=v1.0.0-rc.3
+(
+  set -eu
+  git fetch origin "refs/tags/$tag:refs/tags/$tag"
+  status=$(git status --porcelain)
+  test -z "$status"
+  head=$(git rev-parse HEAD)
+  test "$head" = "$(git rev-parse "${tag}^{commit}")"
+  printf 'Building %s at %s\n' "$tag" "$head"
+  cd SheepStation
+  pnpm install --frozen-lockfile
+  env -u NS_SOURCE_OFFER_URL NS_RELEASE_TAG="$tag" pnpm build:release
+)
 ```
-
-**Private rehearsal before cutover.** Use the actual private test tag matching that checkout
-and its app version. Make the same clean-checkout and SHA checks, then run
-`NS_RELEASE_TAG="$tag" NS_SOURCE_OFFER_URL=https://github.com/khawkins98/NewSheep pnpm build:release`.
-Packaging checks the private repo and tag with the operator's `gh` credentials. Confirm that
-invited testers can access the tagged source and label all results PRIVATE REHEARSAL.
 
 Require `VERIFY PASS` for `src-tauri/target/release/bundle/release-app/SheepStation.app`.
 `pnpm build:release` packages an ad-hoc signature. The public signing and notarisation decision
 belongs to [#2548](https://github.com/khawkins98/NewSheep/issues/2548). Collect this evidence from
 the **final** app after any release-owner signing and stapling. Check the bundle's GPL source
 offer in `Licenses/README.txt` against the build tag and open the
-[tagged public source](https://github.com/khawkins98/sheepstation/tree/v1.0.0-rc.1) while signed out
+[tagged public source](https://github.com/khawkins98/sheepstation/tree/v1.0.0-rc.3) while signed out
 for the public RC. Check that the tag points to the recorded build commit.
 
 ```sh
@@ -74,11 +76,13 @@ uname -m
 sw_vers -productVersion
 /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' SheepStation.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' SheepStation.app/Contents/Info.plist
-otool -l SheepStation.app/Contents/MacOS/SheepShaver SheepStation.app/Contents/MacOS/SheepStation \
+helper="SheepStation.app/Contents/Helpers/SheepStation Machine.app/Contents"
+engine="$helper/MacOS/SheepShaver"
+otool -l "$engine" "$helper"/Frameworks/*.dylib SheepStation.app/Contents/MacOS/SheepStation \
   SheepStation.app/Contents/MacOS/unar SheepStation.app/Contents/Frameworks/*.dylib | grep -E '^[^ ].*:$|minos'
 codesign --verify --deep --strict --verbose=2 SheepStation.app
 codesign -dv --verbose=4 SheepStation.app 2>&1
-"$(git rev-parse --show-toplevel)/SheepShaver/tools/build-identity" SheepStation.app/Contents/MacOS/SheepShaver
+"$(git rev-parse --show-toplevel)/SheepShaver/tools/build-identity" "$engine"
 cat SheepStation.app/Contents/Resources/Licenses/README.txt
 zip="SheepStation-${tag}-macos-arm64.zip"
 ditto -c -k --keepParent SheepStation.app "$zip"
@@ -101,11 +105,11 @@ SheepSSL build checks ([#3757](https://github.com/khawkins98/NewSheep/issues/375
 make the evidence visible:
 
 ```sh
-grep -c 'NewSheep-Engine-Capability/sheepssl/2' SheepStation.app/Contents/MacOS/SheepShaver   # 1 or more
-grep -c 'NewSheep-Engine-SheepSSL-Auto/on' SheepStation.app/Contents/MacOS/SheepShaver      # 1 or more for the RC
-otool -L SheepStation.app/Contents/MacOS/SheepShaver | grep -Ei 'gnutls|nettle|hogweed|gmp|tasn1|libssl|libcrypto' \
+grep -c 'NewSheep-Engine-Capability/sheepssl/2' "$engine"   # 1 or more
+grep -c 'NewSheep-Engine-SheepSSL-Auto/on' "$engine"      # 1 or more for the RC
+otool -L "$engine" | grep -Ei 'gnutls|nettle|hogweed|gmp|tasn1|libssl|libcrypto' \
   || echo "no SheepSSL or OpenSSL dylib linked by the engine"
-nm -U -j SheepStation.app/Contents/MacOS/SheepShaver | grep -c '^_gnutls_'                     # static GnuTLS
+nm -U -j "$engine" | grep -c '^_gnutls_'                     # static GnuTLS
 ls SheepStation.app/Contents/Resources/Licenses/{gnutls-3.8.14,libtasn1-4.21.0,nettle-4.0,gmp-6.3.0,sheepssl}
 cat "${SHEEPSSL_DEPS_ROOT:-$HOME/Library/Caches/SheepStation/sheepssl-deps}/release-macos-26.2/gnutls-3.8.14-p1/share/sheepssl-release.stamp"
 ls "SheepStation-${tag}-sheepssl-sources.tar"      # attach this to the GitHub release beside the zip
@@ -117,7 +121,7 @@ The release stamp says whether the GnuTLS-stack tarballs were signature-checked
 ## 2. Test Mac — download the zip in a browser
 
 Download the exact RC asset in Safari (or another browser that applies quarantine) from the
-[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1) once published.
+[release page](https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.3) once published.
 Before publication, only testers signed in with push access to the release repository can use
 a GitHub draft. For other testers, the release operator supplies an authorised browser download
 link to the same zip, for example on a temporary HTTPS file host. Compare its SHA-256 with step 1.
@@ -127,7 +131,7 @@ Record the asset URL, browser and version. In Safari, turn off **Open “safe”
 downloading** so you can check the zip before extraction.
 
 ```sh
-zip="$HOME/Downloads/SheepStation-v1.0.0-rc.1-macos-arm64.zip"
+zip="$HOME/Downloads/SheepStation-v1.0.0-rc.3-macos-arm64.zip"
 shasum -a 256 "$zip"
 xattr -p com.apple.quarantine "$zip"
 ```
@@ -207,7 +211,7 @@ In order, from the first open:
    enabled. **FAIL if it shows Choose the emulator** (the engine was not found in the bundle).
    Screenshot.
 2. **SheepStation → Settings…** (Cmd-,), section **Emulator engine**:
-   - the **SheepShaver** path is `/Applications/SheepStation.app/Contents/MacOS/SheepShaver`
+   - the **SheepShaver** path is `/Applications/SheepStation.app/Contents/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver`
      (a path under `AppTranslocation` means step 4.2 was skipped);
    - the badge reads **Built in** (not **Unverified** or **Missing**);
    - the line under it reads "Using the SheepShaver engine built into SheepStation.";
@@ -272,7 +276,7 @@ ps -axo pid,ppid,command | grep -F 'SheepStation.app/Contents' | grep -v grep
 Require an absolute `boot.log` target under the slot's `runs` directory and a lease whose
 `rundir` exactly equals that directory. Match its `emu_pid` to the live SheepShaver process in
 `ps` and its `wrapper_pid` to that process's parent. In `launch`, require `dry_run=0` and
-`binary=/Applications/SheepStation.app/Contents/MacOS/SheepShaver`, matching the built-in engine
+`binary=/Applications/SheepStation.app/Contents/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver`, matching the built-in engine
 selected in step 5 and the live process. The receipt's full `binary_build_id` must be a measured
 `macho-loaded-v1:<sha256>` and exactly equal the operator's measured engine ID from step 1.
 A confirmed mismatch fails C2. Missing or unbound evidence leaves C2 UNMEASURED.
@@ -289,8 +293,8 @@ grep -E '^\[ARCHITECTURE\] architecture=|^\[SYSV\] osVersion=|^\[VM-STATE\] (pol
 
 Expected: the `ps` lines show `/Applications/SheepStation.app/Contents/MacOS/SheepStation`, a
 `python3 …/Contents/Resources/launcher/SheepShaver/tools/sheep boot …`, `/bin/bash
-…/ss-slot-boot.sh` and `…/Contents/MacOS/SheepShaver`. The engine's `txt` images are
-`Contents/MacOS/SheepShaver`, `Contents/Frameworks/*.dylib` and system libraries only. The
+…/ss-slot-boot.sh` and `…/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver`. The engine’s loaded images should
+include only the helper’s executable, its bundled frameworks and system libraries. The
 interpreter is under `Contents/Resources/python/bin/`. Require a live listing for both.
 
 Require the final `[ARCHITECTURE] architecture=coherent` line to name `rom=v02.28` and
@@ -390,31 +394,46 @@ button. Click it: the badge returns to **Built in**. PASS for A2: the warning ap
 Mac was started.
 
 For Q1, extract a second browser download of the same zip in a separate folder. Select its
-`SheepStation.app/Contents/MacOS/SheepShaver` directly as the override (use **Go to Folder** in
+`SheepStation.app/Contents/Helpers/SheepStation Machine.app/Contents/MacOS/SheepShaver` directly as the override (use **Go to Folder** in
 the picker). First check that this exact binary prints a value for `xattr -p com.apple.quarantine`.
 With the override selected and the guest stopped, expect **Clear Quarantine**. Click it, check
 the selected binary with `xattr -p com.apple.quarantine` again (expect an attribute-not-found
 error), verify the button disappears, then select
 **Use Built-in Engine**. Record Q1 as UNMEASURED if the downloaded override lacks quarantine.
 
-## 8a. Upgrade from v1.0.0-rc.1 to 1.0 (U1)
+## 8a. Upgrade from v1.0.0-rc.2 to v1.0.0-rc.3 (U1)
 
 Before resetting the test Mac for a fresh run, verify an in-place upgrade from the previous public
-release (`v1.0.0-rc.1`) to the `1.0` candidate:
+release (`v1.0.0-rc.2`) to the `v1.0.0-rc.3` candidate:
 
-1. Start from a clean test Mac with `v1.0.0-rc.1` installed, create a Mac OS 9.2.2 Mac, boot it to
-   the Finder desktop (or use the Mac created in C2), then shut down the guest cleanly and quit
+1. Start from a clean test Mac with `v1.0.0-rc.2` installed, create a Mac OS 9.2.2 Mac, boot it to
+   the Finder desktop, then shut down the guest cleanly and quit
    SheepStation. Confirm `~/Library/Application Support/SheepStation/VMs/vms.json`, the Mac's
    `nvram-state/` directory, and its `prefs` file are present on disk.
-2. Replace `/Applications/SheepStation.app` with the `1.0` candidate (via Finder move from the
+2. Before upgrading, prepare two more disposable RC2 Macs with UnClassic off.
+   Save a document and a preference in each. Keep the startup resolution on one Mac,
+   take a snapshot and shut it down. On the other, change resolution in Mac OS before
+   suspending. Record the startup and saved resolutions for each. Quit SheepStation and back up the test library.
+3. Replace `/Applications/SheepStation.app` with the `v1.0.0-rc.3` candidate (via Finder move from the
    extracted release zip) and open the new app.
-3. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
+4. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
    upgraded from an older schema, exact original bytes are retained under `.manifest-originals/`),
    start the Mac, and verify it boots to Finder cleanly with its native NVRAM (`nvram-state/`) and
    saved `prefs` intact (including remembered PRAM settings and display/memory choices).
+5. Restore the snapshot and resume the suspended Mac. Check the saved document and
+   preference in each. Verify that Finder draws at the saved resolution and accepts
+   typing in SimpleText. Repeat suspend and resume, then attach a disposable writable
+   Work Disk and save a file to it. Record these outcomes separately from the cold boot.
+6. On a Mac with a Guest Tools 12 receipt from RC2, insert the candidate disc and open
+   Setup Guest Tools. Verify the v12 to v13 prompt. Complete a routine upgrade and
+   check that Hosted OpenGL Preview stays off and Apple's OpenGLLibrary is unchanged.
+   Reopen Setup Guest Tools and check that it does not offer a v13 to v13 update.
+   Clear all selections, choose Guest System Report alone and review the selection.
+   Create the report, choose Done and check the Desktop file. The wizard can show
+   **Unconfirmed** because this utility does not send its result to the wizard.
 
-PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `1.0` with
-no data loss or format refusal. If no prior `v1.0.0-rc.1` build is staged, record U1 as UNMEASURED.
+PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `v1.0.0-rc.3` with
+no data loss or format refusal. If no prior `v1.0.0-rc.2` build is staged, record U1 as UNMEASURED.
 
 ## 9. Reporting
 
@@ -436,6 +455,20 @@ Before posting, review logs and screenshots for private paths and personal data.
 with sensitive data removed and keep private download links and unredacted diagnostics off the
 public tracker.
 
+For a local Optional Apps check, boot an installed disposable Mac with Shared Folders disconnected
+and an empty optical drive. Verify the approved disc digest before using the Guest Services picker.
+Close unrelated guest windows before copying anything from the disc in Finder. Verify the source
+selection and a clear Desktop destination from a window capture, then wait for the copy to appear
+before opening it. When a synthetic click misses, short Finder key presses followed by a fresh
+capture help confirm focus. Pace text entry and check short chunks before sending more.
+
+If Shut Down stalls, retain the host `[SHUTDOWN] host request sent` line and the matching owned
+boot log. Check separately for the emulator's ADB Power press and the guest's PMU POWERDOWN.
+Preserve the final guest window and the post-exit `[ADB-KEY]` summary. A keyboard queue overflow
+can explain dropped input and does not establish why shutdown stalled. Repeat with Finder active
+and the same disc still mounted to test whether insertion alone reproduces the stall. After a
+normal stop with the disc still mounted, check that the Library reports an empty optical drive.
+
 To repeat a run on the same Mac, quit the app and remove `/Applications/SheepStation.app`,
 `~/Library/Application Support/SheepStation` and `~/Library/WebKit/com.allaboutken.sheepstation`; then
 `find ~/Library -maxdepth 3 -iname '*sheepstation*'` should print nothing.
@@ -445,7 +478,8 @@ To repeat a run on the same Mac, quit the app and remove `/Applications/SheepSta
 - **arm64 only.** An Intel Mac is out of scope.
 - **Minimum macOS** is the `LSMinimumSystemVersion` recorded in step 1. Use a test Mac running
   that version or later.
-- **Graphics and VM:** a new 9.2.2 Mac starts with ATI Rage 128 Pro Ps graphics and Virtual
+- **Graphics and VM:** a new RC3 candidate Mac starts with SheepStation Display, Hosted OpenGL
+  Preview off and Virtual
   Memory set to Follow Mac OS ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)). The C2 installer CD arm runs with guest VM off. An
   installed guest used for S1 may start VM, so report its separate witnesses.
 - **Networking:** the default `slirp` needs nothing on the host; VDE networking still needs a

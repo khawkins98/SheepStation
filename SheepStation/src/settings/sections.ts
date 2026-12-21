@@ -14,6 +14,11 @@
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { settingsEditorGroup, settingsHelpButton } from "./context-help.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
+import {
+  currentGraphicsAdapter,
+  graphicsAdapterRecordConflict,
+  offersSheepStationAdapter,
+} from "../shared/graphics-start-choice.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { formatGiB } from "../shared/format.ts";
 import type {
@@ -186,7 +191,7 @@ export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status:
       ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
-      <p class="ss-text-muted">Guest Tools is a SheepStation disc of extras for Mac OS. It goes in while this Mac is running and appears on its desktop. Double-click "Setup Guest Tools" on the disc for guided setup, or open any tool’s folder and its Read Me directly.</p>
+      <p class="ss-text-muted">With the Mac running, insert Guest Tools, open the disc on its desktop and double-click "Setup Guest Tools". If you can’t see it, type “setup” in the disc window and press Command-O. Each tool’s folder also has a Read Me.</p>
       ${notes}
     </div>`;
 }
@@ -427,10 +432,10 @@ export function vdeHostStatusText(status: VdeHostStatus, custom: boolean): strin
  */
 export function renderGuestVmStateNotice(vmState: string | null | undefined): string {
   if (vmState === "forced-zero") {
-    return `<p class="ss-text-muted"><strong>Warning: Virtual Memory is forced off for this run, not switched off.</strong> Mac OS sees this as Virtual Memory that failed to start: it shows two memory alerts at startup and runs with extensions disabled, so features such as File Exchange and CD drivers may be missing. This is a diagnostic opt-in, not a SheepStation setting (issue #1897).</p>`;
+    return `<p class="ss-text-muted"><strong>Warning: Virtual Memory is forced off for this run, not switched off.</strong> Mac OS sees this as Virtual Memory that failed to start: it shows two memory alerts at startup and runs with extensions disabled, so features such as File Exchange and CD drivers may be missing. This is a diagnostic opt-in, not a SheepStation setting.</p>`;
   }
   if (vmState === "hybrid") {
-    return `<p class="ss-text-muted"><strong>Virtual Memory stays off for this run.</strong> If the Mac's Memory control panel has Virtual Memory off, startup runs exactly as on real hardware. If it asks for Virtual Memory, SheepShaver declines and Mac OS starts the way it does with Virtual Memory switched off: no warnings, extensions load. This is the Off setting, or the default outside Virtual Memory's supported setup (64 MB, New Classic or another ROM) (issues #1897, #3451).</p>`;
+    return `<p class="ss-text-muted"><strong>Virtual Memory stays off for this run.</strong> If the Mac's Memory control panel has Virtual Memory off, startup runs exactly as on real hardware. If it asks for Virtual Memory, SheepShaver declines and Mac OS starts the way it does with Virtual Memory switched off: no warnings, extensions load. This is the Off setting, or the default outside Virtual Memory's supported setup (64 MB, 1024 MB, New Classic or another ROM).</p>`;
   }
   if (vmState === "switched-off") {
     return `<p class="ss-text-muted"><strong>Virtual Memory is switched off for this run</strong>, the way the Memory control panel turns it off. Extensions load normally.</p>`;
@@ -618,6 +623,7 @@ export function renderSettingsSectionContent(
     && vm.media_rom?.family === "v02.28";
   const hostCallAvailable = usesProductRom && vm.storage_topology === "native-separate-v1"
     && (!vm.os_target || vm.os_target === "macos922");
+  const hostedOpenGlNeedsBootMediaRom = Boolean(vm.rom_override) && !vm.hosted_opengl;
   const hasPersistentDisk = hasPersistentNewWorldDisk(vm);
   const installPhase = newWorldInstallPhase(vm);
   const currentScreen = getPref("screen") || vm.screen;
@@ -651,7 +657,13 @@ export function renderSettingsSectionContent(
   const hardCursorOn = hardwareCursorOn(getPref("hardcursor"), isNewWorld);
   const followWindowOn = followWindowSizeOn(getPref("dynamic_resize"));
   const modeListPolicy = videoModeListPolicy(getPref("video_mode_list"));
-  const graphicsAdapter = vm.r100_graphics ? "r100" : vm.ati_graphics ? "rage128" : "default";
+  const graphicsAdapter = currentGraphicsAdapter(vm);
+  const showSheepStationAdapter = offersSheepStationAdapter(
+    graphicsAdapter,
+    context.developerTools,
+    vm.graphics_adapter,
+  );
+  const adapterConflict = isNewWorld ? graphicsAdapterRecordConflict(vm) : null;
   const adapterDisplay = graphicsAdapterDisplayPolicy(graphicsAdapter);
 
   const sections: Record<string, string> = {
@@ -673,7 +685,7 @@ export function renderSettingsSectionContent(
           <option value="false" ${!adapterDisplay.followsHostWindow || !followWindowOn ? "selected" : ""}>Off — scale the existing desktop</option>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "r100"
-          ? "The experimental Radeon R100 display uses a fixed guest mode. Select Rage 128 Pro or Default Display to follow window changes."
+          ? "The experimental Radeon R100 display uses a fixed guest mode. Select SheepStation Display, ATI Rage 128 Pro, or Standard Display to follow window changes."
           : graphicsAdapter === "rage128"
           ? "A Console drag previews the nearest valid ATI mode and asks before switching. Applying it can pause and redraw Mac OS for several seconds. Larger modes may use fewer colours."
           : "A Console drag asks before changing to the nearest offered resolution. Applying it can pause and redraw Mac OS for several seconds. Turn this off for a fixed desktop that scales to fit."}</p>
@@ -704,7 +716,7 @@ export function renderSettingsSectionContent(
                  min="240" max="3000" style="width: 100px;" ${isRunning || !adapterDisplay.managesStartupResolution ? "disabled" : ""} />
           <button type="button" class="btn btn-secondary btn-sm" id="btn-match-device-res" ${isRunning || !adapterDisplay.managesStartupResolution ? "disabled" : ""}>Match Device Display</button>
         </div>
-        <p class="ss-text-muted">Custom startup sizes belong to the Default graphics adapter (up to 4095×3000). Click Match Device Display to match the host screen's viewport.</p>
+        <p class="ss-text-muted">Custom startup sizes belong to ${graphicsAdapter === "sheepstation" ? "SheepStation Display" : "Standard Display"} (up to 4095×3000). Click Match Device Display to match the host screen's viewport.</p>
       </div>
       <div class="form-group">
         <label for="setting-video_mode_list">Available Resolutions </label>
@@ -727,7 +739,7 @@ export function renderSettingsSectionContent(
             ? "The experimental Radeon display is fixed at <strong>640×480</strong>."
             : "Choose a screen size in Mac OS: <strong>Apple menu → Control Panels → Monitors</strong>."}</p>
             ${graphicsAdapter === "rage128" ? '<p class="ss-text-muted">640×480, 800×600 and 1024×768 are verified.</p>' : ""}</div>
-          ${renderDisclosure({ className: "display-sizing-fold", summary: "Default Display options", body: `<div class="expert-content"><p class="ss-text-muted">These controls apply only to Default Display. Their stored values are preserved when ATI graphics is selected.</p>${sizingControls}</div>` })}`;
+          ${renderDisclosure({ className: "display-sizing-fold", summary: "Standard Display options", body: `<div class="expert-content"><p class="ss-text-muted">These controls apply only to Standard Display. Their stored values are preserved when ATI graphics is selected.</p>${sizingControls}</div>` })}`;
       const updates = `<div class="form-group">
         <label for="setting-frameskip">Refresh Rate</label>
         <select class="input" id="setting-frameskip">
@@ -749,26 +761,33 @@ export function renderSettingsSectionContent(
           <option value="false" ${getPref("gfxaccel") === "false" ? "selected" : ""}>Disabled</option>
         </select>
       </div>`}
-      ${isNewWorld ? `<div class="form-group">
+      ${isNewWorld ? `${adapterConflict ? `<div class="setup-callout error" role="alert">${escapeHtml(adapterConflict)}</div>` : ""}<div class="form-group">
         <label for="setting-graphics-adapter">Adapter</label>
-        <select class="input" id="setting-graphics-adapter" ${isRunning ? "disabled" : ""}>
-          <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro — 3D</option>
-          <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display — 2D and more sizes</option>
-          <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 — experimental</option>
+        <select class="input" id="setting-graphics-adapter" ${isRunning || vm.hosted_opengl ? "disabled" : ""}>
+          ${showSheepStationAdapter ? `<option value="sheepstation" ${graphicsAdapter === "sheepstation" ? "selected" : ""}>SheepStation Display (default)</option>` : ""}
+          <optgroup label="Deprecated">
+            <option value="default" ${graphicsAdapter === "default" ? "selected" : ""}>Standard Display (deprecated)</option>
+            <option value="rage128" ${graphicsAdapter === "rage128" ? "selected" : ""}>ATI Rage 128 Pro (deprecated)</option>
+            <option value="r100" ${graphicsAdapter === "r100" ? "selected" : ""}>Radeon R100 (experimental, deprecated)</option>
+          </optgroup>
         </select>
         <p class="ss-text-muted">${graphicsAdapter === "rage128"
-          ? "Mac OS 9.2.2 default with 3D. Follow Window Size asks before changing the Mac resolution; applying it can take several seconds. Rendering remains incomplete."
+          ? "Deprecated compatibility option for software requiring ATI 3D. Uses the guest ATI driver's fixed modes; rendering remains incomplete."
           : graphicsAdapter === "r100"
-            ? "Experimental 2D only, no 3D. Requires ATY,Rage6ag; fixed at 640×480. Repaints may be incomplete or the driver may wait."
-            : "More desktop and widescreen sizes, without hardware 3D acceleration."}</p>
+            ? "Deprecated. Experimental 2D only, no 3D. Requires ATY,Rage6ag; fixed at 640x480. Repaints may be incomplete or the driver may wait."
+            : graphicsAdapter === "sheepstation"
+              ? "Default for new Mac OS 9.2.2 Macs. Accelerated 2D QuickDraw, desktop and widescreen resolutions, and Follow Window Size. Optional Hosted OpenGL Preview is available via Guest Tools."
+              : "Deprecated compatibility option. Desktop and widescreen resolutions without 2D QuickDraw acceleration or hardware 3D."}</p>
       </div>` : ""}
-      ${isNewWorld ? `<div class="form-group">
-        <label for="setting-graphics-choice">Graphics at startup</label>
-        <select class="input" id="setting-graphics-choice" ${isRunning ? "disabled" : ""}>
-          <option value="ask" ${!vm.graphics_choice_remembered ? "selected" : ""}>Ask each time this Mac starts</option>
-          <option value="remember" ${vm.graphics_choice_remembered ? "selected" : ""}>Remember the current adapter</option>
+      ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && (graphicsAdapter === "default" || graphicsAdapter === "sheepstation")) ? `<div class="form-group">
+        <label for="setting-hosted-opengl">Hosted OpenGL Preview</label>
+        <select class="input" id="setting-hosted-opengl" ${isRunning || hostedOpenGlNeedsBootMediaRom ? "disabled" : ""}${hostedOpenGlNeedsBootMediaRom ? ' aria-describedby="hosted-opengl-rom-requirement"' : ""}>
+          <option value="false" ${!vm.hosted_opengl ? "selected" : ""}>Off</option>
+          <option value="true" ${vm.hosted_opengl ? "selected" : ""}>On</option>
         </select>
-        <p class="ss-text-muted">Guest Restart keeps the current adapter. Resolution changes still ask for confirmation.</p>
+        ${hostedOpenGlNeedsBootMediaRom
+          ? `<p class="ss-text-muted" id="hosted-opengl-rom-requirement">Before installing Hosted OpenGL in this Mac, open ROM &amp; Compatibility and choose Use Boot Media ROM. Hosted OpenGL needs the ROM from this Mac's startup partition. If SheepStation cannot identify it, use a disk image with one bootable Mac OS 9.2.2 partition. If you already ran Install Hosted OpenGL, run Restore Apple OpenGL from Guest Tools or the Hosted OpenGL Setup disc.</p>`
+          : `<p class="ss-text-muted">Use 32-bit color. Run Install Hosted OpenGL or Restore Apple OpenGL from Guest Tools (Hosted OpenGL folder) or the Hosted OpenGL Setup disc. Shut down this Mac and eject the disc before changing the setting. SheepStation checks the active SheepRazor 0.2.2 library (by Isaac Braud, GPL-2.0-or-later) and the Apple OpenGL backup before saving. Saved sessions are unavailable while the preview is on.</p>`}
       </div>` : ""}
       ${isNewWorld && graphicsAdapter === "rage128" ? `<div class="form-group">
         <div class="settings-field-heading"><label for="setting-host-3d-backend">Host 3D Renderer</label>${settingsHelpButton("host-3d")}</div>
@@ -1034,7 +1053,7 @@ export function renderSettingsSectionContent(
       const ambiguousVde = savedConnections.length > 1
         && savedConnections.some(value => value === "vde" || value.startsWith("vde:"));
       return `
-      ${isNewWorld ? '<p class="ss-text-muted" id="network-922-note">This Mac has an Ethernet adapter. With Internet (NAT) it gets its address automatically (TCP/IP set to "Using DHCP Server"), and can reach the internet but cannot be reached from outside. AppleTalk starts on Ethernet at startup, though Internet (NAT) cannot carry AppleTalk between Macs (#2670, #2790).</p>' : ""}
+      ${isNewWorld ? '<p class="ss-text-muted" id="network-922-note">This Mac has an Ethernet adapter. With Internet (NAT) it gets its address automatically (TCP/IP set to "Using DHCP Server"), and can reach the internet but cannot be reached from outside. AppleTalk starts on Ethernet at startup, though Internet (NAT) cannot carry AppleTalk between Macs.</p>' : ""}
       <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="network-lock-note"' : ""}>
       ${isRunning ? '<p class="configuration-lock-note" id="network-lock-note">Shut down this Mac to change its network configuration.</p>' : ""}
       ${hostCallAvailable || getPref("ethernet_adapter") === "host-call" ? `<div class="form-group">
@@ -1077,17 +1096,18 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Fast keeps Open Transport and TCP/IP enabled, but shortens the AppleTalk router-discovery cadence. It reduced that measured startup phase by about 2.7 seconds. Choose Compatible for any network where you use AppleTalk; selecting VDE does this automatically because Fast may miss a slow router.</p>
       </div>` : ""}
-      <div class="form-group">
+      ${context.developerTools ? `<div class="form-group">
         <label for="setting-vncserver">VNC Server</label>
         <select class="input" id="setting-vncserver">
           <option value="true" ${getPref("vncserver") === "true" ? "selected" : ""}>Enabled</option>
           <option value="false" ${getPref("vncserver") !== "true" ? "selected" : ""}>Disabled</option>
         </select>
+        <p class="ss-text-muted">Requires a developer engine built with <code>--with-vnc</code> (release builds compile without VNC).</p>
       </div>
       <div class="form-group">
         <label for="setting-vncport">VNC Port</label>
         <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
-      </div>
+      </div>` : ""}
       ${renderPrinterSetting(context)}
       </fieldset>
       ${renderPrinterOpenPreviewSetting(vm, context)}
@@ -1417,7 +1437,7 @@ export function renderSettingsSectionContent(
           <option value="0" ${debugEnv.NS_USE_JIT === "0" ? "selected" : ""}>Force interpreter (NS_USE_JIT=0)</option>
         </select>
         <p class="ss-text-muted">Completely disables the JIT. The emulator runs in pure interpreter mode.</p>
-        <p class="ss-text-muted"><strong>Warning:</strong> Under the #3451 Follow Mac OS Virtual Memory default (or Virtual Memory On), <code>NS_USE_JIT=0</code> aborts with <code>[GUEST-IJIT] FATAL</code> once Virtual Memory routes to the instruction JIT. Set <strong>Mac Memory → Virtual Memory</strong> to <strong>Off</strong> before starting with Force Interpreter.</p>
+        <p class="ss-text-muted"><strong>Warning:</strong> Under the Follow Mac OS Virtual Memory default (or Virtual Memory On), <code>NS_USE_JIT=0</code> aborts with <code>[GUEST-IJIT] FATAL</code> once Virtual Memory routes to the instruction JIT. Set <strong>Mac Memory → Virtual Memory</strong> to <strong>Off</strong> before starting with Force Interpreter.</p>
       </div>
       <div class="form-group">
         <label for="debug-NS_JIT_PROFILE">Execution Profiler</label>

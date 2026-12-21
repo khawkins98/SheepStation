@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Download · SheepStation</title>
-<meta name="description" content="Get SheepStation v1.0.0-rc.2 or build from source on GitHub: requirements, finding a universal Mac OS 9.2.2 installer, what’s new, first-launch steps, and known limits.">
+<meta name="description" content="Get SheepStation v1.0.0-rc.3 or build from source on GitHub: requirements, finding a universal Mac OS 9.2.2 installer, what’s new, first-launch steps, and known limits.">
 <link rel="stylesheet" href="styles.css">
 <script src="site.js" defer></script>
 <script src="cd-case.js" defer></script>
@@ -16,26 +16,45 @@
 <header class="mast">
 <a class="brand" href="index.html">
 <img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
-<nav aria-label="Main navigation">
-<a href="product.html">Features</a>
-<a href="setup.html">Get started</a>
-<a href="compare.html">Compare</a>
-<a href="architecture.html">How it works</a>
-<a href="download.html" aria-current="page">Download</a>
+<nav class="site-nav" aria-label="Main navigation">
+<button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Menu</span></button>
+<ul id="site-menu" class="site-menu" popover="auto">
+<li class="nav-dropdown">
+<button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<ul id="nav-features-menu" class="dropdown-list">
+<li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
+<li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
+<li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
+</ul>
+</li>
+<li><a href="setup.html">Get started</a></li>
+<li><a href="compare.html">Compare</a></li>
+<li class="nav-dropdown">
+<button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-about-menu" popovertarget="nav-about-menu"><span>About</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<ul id="nav-about-menu" class="dropdown-list">
+<li><a href="story.html"><strong>Story &amp; Credits</strong><span class="nav-sub">SheepShaver lineage, history, and licenses</span></a></li>
+<li><a href="brand.html"><strong>Brand Lookbook</strong><span class="nav-sub">Mascot marks, campaign art, and palettes</span></a></li>
+<li><a href="cd-case.html"><strong>3D CD Artwork</strong><span class="nav-sub">Interactive concept jewel case viewer</span></a></li>
+<li><a href="sitemap.html"><strong>Site Map</strong><span class="nav-sub">Complete index of every page</span></a></li>
+</ul>
+</li>
+<li><a class="nav-download-link" href="download.html" aria-current="page">Download</a></li>
+</ul>
 </nav>
 </header>
 <main id="main">
 <section class="alpha-story" aria-label="SheepStation release candidate">
 <div class="alpha-story-copy">
 <div class="alpha-story-step subhero">
-<p class="kicker">Pre-release · v1.0.0-rc.2</p>
+<p class="kicker">Pre-release · v1.0.0-rc.3</p>
 <h1>Ready to roll. <br>Boots on.</h1>
 <p class="lede">An early public release for curious testers who don’t mind rough edges and are happy to report what they find.</p>
 <div class="actions">
-<a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2" class="button">Download v1.0.0-rc.2 ↗</a>
-<a href="https://github.com/khawkins98/sheepstation#build">Build from source ↗</a>
+<a href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3" class="button">Download v1.0.0-rc.3 ↗</a>
+<a href="https://github.com/khawkins98/SheepStation#build">Build from source ↗</a>
 </div>
-<p class="alpha-scroll-cue"><span class="alpha-scroll-cue-text">Scroll to unpack ↓ · </span><a href="#whats-new">What’s new in rc.2 ↓</a></p>
+<p class="alpha-scroll-cue"><span class="alpha-scroll-cue-text">Scroll to unpack ↓ · </span><a href="#whats-new">What’s new in rc.3 ↓</a></p>
 </div>
 <div class="alpha-story-step">
 <p class="kicker">A familiar feeling · 02</p>
@@ -48,9 +67,9 @@
 <h2>No CD drive required.</h2>
 <p class="lede">Bring your own Mac OS 9.2.2 installer, a little curiosity, and a willingness to help shape what comes next.</p>
 <p>
-<a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2" class="button">Download v1.0.0-rc.2 ↗</a>
+<a href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3" class="button">Download v1.0.0-rc.3 ↗</a>
 </p>
-<p>The packaged <code>v1.0.0-rc.2</code> release candidate is on <a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2">GitHub Releases ↗</a>, or <a href="https://github.com/khawkins98/sheepstation#build">build from source ↗</a>. Free and open source under <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a>.</p>
+<p>The packaged <code>v1.0.0-rc.3</code> release candidate is on <a href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3">GitHub Releases ↗</a>, or <a href="https://github.com/khawkins98/SheepStation#build">build from source ↗</a>. Free and open source under <a href="https://github.com/khawkins98/SheepStation/blob/main/COPYING">GPL-2.0-or-later ↗</a>.</p>
 <p>
 <a href="cd-case.html">Explore the CD artwork →</a> · <a href="product.html#tear-sheet">See 9 ways it’s different →</a>
 </p>
@@ -58,22 +77,22 @@
 </div>
 <figure class="alpha-story-art">
 <sheepstation-cd-case design="silicon" scroll-driven>
-<a href="https://github.com/khawkins98/sheepstation/releases"><img src="assets/cd-case/front-silicon.svg" width="1400" height="1250" alt="SheepStation CD cover; visit GitHub Releases"></a></sheepstation-cd-case>
+<a href="https://github.com/khawkins98/SheepStation/releases"><img src="assets/cd-case/front-silicon.svg" width="1400" height="1250" alt="SheepStation CD cover; visit GitHub Releases"></a></sheepstation-cd-case>
 </figure>
 </section>
 <p class="alpha-art-credit">Packaging inspired by <cite>Copland Developer Release: Tools Edition</cite>. Thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple ↗</a> for sharing the original cover.</p>
 <section class="section columns" id="download-access">
 <div>
 <div class="alpha-box">
-<p class="kicker">Release candidate · v1.0.0-rc.2</p>
+<p class="kicker">Release candidate · v1.0.0-rc.3</p>
 <h2>Get the app, or build it today.</h2>
-<p>Download <code>SheepStation-v1.0.0-rc.2-macos-arm64.zip</code> from <a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2">GitHub Releases ↗</a>, unzip it, and move SheepStation to Applications. Developers can also build the full app and engine from source with no proprietary files needed for compilation or offline tests.</p>
-<p>SheepStation is a release candidate; keep separate backups of any disks you care about.</p>
+<p>Download <code>SheepStation-v1.0.0-rc.3-macos-arm64.zip</code> from <a href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3">GitHub Releases ↗</a>, unzip it, and move SheepStation to Applications. Developers can also build the full app and engine from source with no proprietary files needed for compilation or offline tests.</p>
+<p>Upgrading? Shut down your guests, quit SheepStation and back up your Macs before replacing the app. Keep your existing library in place.</p>
 <p>
-<a class="button" href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2">Download v1.0.0-rc.2 ↗</a> <a class="button" href="https://github.com/khawkins98/sheepstation#build">Build from source ↗</a>
+<a class="button" href="https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3">Download v1.0.0-rc.3 ↗</a> <a class="button" href="https://github.com/khawkins98/SheepStation#build">Build from source ↗</a>
 </p>
 <p>
-<a href="#whats-new">See what’s new in rc.2 ↓</a> · <a href="setup.html">Follow the setup guide →</a>
+<a href="#whats-new">See what’s new in rc.3 ↓</a> · <a href="setup.html">Follow the setup guide →</a>
 </p>
 </div>
 </div>
@@ -87,44 +106,74 @@
 </ul>
 <div id="installer" class="installer-note">
 <h3>Finding the installer</h3>
-<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads. The universal Mac OS 9.2.2 installer remains the tested, recommended gold-standard disc; MacOS9Lives “Unsupported G4s” discs (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel; installed via Drive Setup and Apple Software Restore) are also admitted by the assistant, while older 9.2.2 discs carrying ROM <code>8.8.1</code> (<code>v02.27</code>) require manual/CLI ROM selection and keep Virtual Memory off by default. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first and select the disc image inside. Licensing for any copy is your responsibility.</p>
+<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Supply your own legally obtained <strong>Mac OS 9.2.2 Universal</strong> installer ISO (extract compressed <code>.zip</code> or <code>.7z</code> archives first); images are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads, and licensing for any copy is your responsibility.</p>
+<details>
+<summary>Using localized, MacOS9Lives, or older 9.2.2 discs?</summary>
+<p>Localized Mac OS 9 installer CDs (including Japanese Shift-JIS and Traditional Chinese Big5 volumes) are supported automatically. MacOS9Lives “Unsupported G4s” discs (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel; installed via Drive Setup and Apple Software Restore) are also accepted by the assistant. Older 9.2.2 discs carrying ROM <code>8.8.1</code> (<code>v02.27</code>) require manual/CLI ROM selection and keep Virtual Memory off by default.</p>
+</details>
 </div>
 <h3 id="first-launch">First launch</h3>
 <p>Pre-release bundles aren’t notarized by Apple yet (they are ad-hoc signed). If macOS blocks the first launch, click <strong>Done</strong>, then open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.</p>
 </div>
 </section>
 <section class="section">
-<h2 id="whats-new">What’s new in v1.0.0-rc.2.</h2>
+<h2 id="whats-new">What’s new in v1.0.0-rc.3</h2>
+<p>RC3 is a manual download. Before updating, shut down your guests, quit SheepStation, and back up your Macs. Keep your existing library in place.</p>
 <ul>
-<li><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable live snapshots, use <strong>Suspend &amp; Close</strong>, or choose <strong>Finder → Special → Hibernate</strong> (~2.1 s APFS copy-on-write restore). <a href="product.html#snapshots">Details →</a></li>
-<li><strong>SheepSSL simplified pages &amp; CSS reduction:</strong> rewrites modern pages into clean HTML 4 for Netscape 4.77 and IE 5 with WebP/AVIF image conversion and a one-click <em>View original</em> bar. <a href="product.html#secure-web">Setup →</a></li>
-<li><strong>Built-in PDF Printer:</strong> print via stock <strong>LaserWriter 8</strong> straight to named macOS PDFs (optional Preview auto-open) using an on-demand SHA-256-verified Ghostscript 10.08.0 binary. <a href="product.html#pdf-printer">Details →</a></li>
-<li><strong>PowerBook mode &amp; Host Sleep/Wake:</strong> boots MacBooks as <code>PowerBook3,2</code> with live Control Strip battery telemetry and dims/sleeps cleanly (~1.5% idle host CPU when asleep). <a href="product.html#powerbook">Details →</a></li>
-<li><strong>In-guest SheepStation Settings control panel:</strong> zero-extension 3-tab Mac OS 9 control panel for live rename, RAM slider (64–512 MB), host toggles, and full-screen deep-links to Mac Settings. <a href="product.html#settings-cp">Details →</a></li>
-<li><strong>Updated Shared Folder driver &amp; lone dropped files:</strong> when you opt into sharing a host folder (nothing is shared by default), the single-owner Shared Folder driver claims a free unit alongside <code>.AppleCD</code> (with classic fallback); dropping even a single classic file onto a window stages it with its resource fork intact. <a href="product.html#files">Details →</a></li>
-<li><strong>Faster ARM64 JIT &amp; lower idle CPU:</strong> Wave 2, Wave 3, and Wave 5 wins lift AltiVec Fractal Carbon to 13,499 MFlops (~35× QEMU), CINEBENCH 2003 to 350 CB-CPU (6.25× QEMU), Speedometer 4.02 CPU to 234.0 (+32% over rc.1, 1.16× QEMU), cold boot to ~14 s, and Finder idle CPU to 4.0–5.1%. <a href="compare.html#performance">Benchmarks →</a></li>
+<li><strong>SheepStation Display:</strong> new Macs use accelerated 2D QuickDraw by default. Guest Tools 13 offers opt-in Hosted OpenGL Preview.</li>
+<li><strong>Setup and storage:</strong> installer snapshots restore the system disk to its original slot. Newly imported Mac OS 9.2.2 systems can attach a Work Disk on first boot.</li>
+<li><strong>Sheep Apps:</strong> find the trusted local disc path under Software Library or through Help.</li>
+</ul>
+<p><a href="https://github.com/khawkins98/SheepStation/blob/main/docs/RELEASE-NOTES.md#whats-new-in-v100-rc3">Read the RC3 release notes ↗</a></p>
+<h3>Highlights from RC2</h3>
+<h3>Modern apps &amp; classic web</h3>
+<ul>
+<li><strong>UnClassic (Linux apps in Mac OS 9 windows):</strong> opt-in Debian 13 ARM64 runtime (~678 MiB / ~711 MB, checksum-verified) lets you launch pre-installed Firefox and Geany or install Flathub apps like GIMP on demand from the in-guest <strong>Software Center</strong> inside resizable Platinum windows with clipboard sharing, drag-and-drop, and automatic idle shutdown. <a href="unclassic.html">Meet UnClassic →</a></li>
+<li><strong>SheepSSL simplified pages:</strong> rewrites modern HTTPS pages into clean HTML 4 for Netscape 4.77 and IE 5 with WebP/AVIF image conversion and a one-click <em>View original</em> bar. <a href="product.html#secure-web">Setup →</a></li>
 <li><strong>Virtual PC 6.1 (FreeDOS) via G4 little-endian mode:</strong> automatic PowerPC little-endian execution lets Virtual PC 6.1 boot FreeDOS 1.2 inside Mac OS 9.2.2 with no flags. <a href="product.html#virtual-pc">Test scope →</a></li>
-<li><strong>Runtime, audio &amp; macOS polish:</strong> cuts audio pause tail from ~0.5 s to ≤3 ms, adds Rage 128 per-vertex fog, and registers macOS file associations for <code>.sheepstation</code>, <code>.sheepvm</code>, and disk images.</li>
+</ul>
+<h3>Speed, graphics &amp; PowerBook mode</h3>
+<ul>
+<li><strong>Faster graphics &amp; CPU speed:</strong> a direct 2D graphics path and faster JIT lowering double QEMU’s MacBench Graphics score (32,015) and lift Processor (9,494), CINEBENCH 2003 (350), and Speedometer 4.02 Math (23,001) alongside ~35× faster AltiVec vector math. <a href="compare.html#performance">Benchmarks →</a></li>
+<li><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable live snapshots, use <strong>Suspend &amp; Close</strong>, or choose <strong>Finder → Special → Hibernate</strong> (2.1 s to restore the Finder in our APFS test). <a href="product.html#snapshots">Details →</a></li>
+<li><strong>PowerBook mode &amp; Host Sleep/Wake:</strong> boots MacBooks as a PowerBook G4 with live Control Strip battery telemetry and drops CPU use to ~1.5% while asleep. <a href="product.html#powerbook">Details →</a></li>
+<li><strong>Up to 1 GB Mac Memory &amp; localized installer CDs:</strong> select <strong>768 MB</strong> (Virtual Memory on or off) or <strong>1024 MB</strong> (VM off, matching real 1 GB Macs), and install from localized non-English Mac OS 9 CDs.</li>
+</ul>
+<h3>Guest Tools 12, files &amp; printing</h3>
+<ul>
+<li><strong>Upgraded Guest Tools 12 &amp; SheepStation Settings:</strong> adds smooth 1-to-1 <strong>Direct Pointer</strong> tracking, a <strong>Review</strong> confirmation checklist with single combined Restart, optional floating <strong>SheepStation Dock</strong>, checksum-verified upgrades, Finish Installation auto-launch, and the 3-tab in-guest <strong>SheepStation Settings</strong> control panel. <a href="software.html">Tour Guest Tools &amp; apps →</a></li>
+<li><strong>PDF &amp; direct CUPS printing:</strong> print via stock <strong>LaserWriter 8</strong> straight to named macOS PDFs (optional Preview auto-open, no Homebrew required) or direct host CUPS printers. <a href="product.html#pdf-printer">Details →</a></li>
+<li><strong>Multi-root Shared Folders, USB gamepads &amp; Seamless Mode:</strong> mount multiple opt-in host folders live, drop single classic files with resource forks intact, plug in USB gamepads, or toggle opt-in Seamless Mode. <a href="product.html#files">Details →</a></li>
+</ul>
+<h3>Audio, media &amp; macOS polish</h3>
+<ul>
+<li><strong>Power Mac audio, opt-in mic &amp; QuickTime webcam:</strong> adds KeyLargo Screamer audio, opt-in macOS microphone recording, and an opt-in QuickTime webcam bridge behind standard macOS privacy prompts. <a href="product.html#display">Details →</a></li>
+<li><strong>Cursors, accessibility &amp; disk polish:</strong> adds 32×32 color cursors, improved Rage 128 3D rendering, JIS/ISO keyboard support, VoiceOver/<code>outSPOKEN 9.0</code> guidance, an in-app <strong>Third-Party Acknowledgements</strong> viewer under <strong>Help</strong>, automatic ATA disk driver updates for faster DMA on older images, and Finder double-click support for <code>.sheepstation</code> and <code>.sheepvm</code> files.</li>
+<li><strong>Quit protection &amp; reliability hardening:</strong> confirms <strong>Command-Q</strong> before quitting while Macs are running, keeps the Library responsive during long disk and snapshot tasks, preserves compatibility with older snapshots, and hardens shared-folder restores and outbound-only networking.</li>
 </ul>
 <h3 id="limits">Known limits</h3>
 <ul class="requirements">
+<li><strong>Startup.</strong> If SheepStation reports that storage is busy, wait for disk activity to finish and try again. If the warning persists, create a bug report.</li>
 <li><strong>Pre-release stability.</strong> Installer edge cases and app compatibility issues remain possible; keep backups of disks you care about.</li>
-<li><strong>Virtual Memory.</strong> Requires 128 MB RAM or more; 64 MB Macs and non-9.2.2 ROMs keep Virtual Memory off.</li>
+<li><strong>Snapshots.</strong> In RC2, a restored Mac can stop responding or show a striped desktop after a resolution change. Matching resolutions alone may not prevent a freeze. Before upgrading, shut down Mac OS and back up the stopped Mac.</li>
+<li><strong>Virtual Memory.</strong> Works at 128–768 MB RAM; 64 MB Macs, 1024 MB Macs (matching retail 1 GB Macs), and non-9.2.2 ROMs keep Virtual Memory off.</li>
+<li><strong>Protect your Linux files.</strong> In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.</li>
+<li><strong>UnClassic limits.</strong> Requires Mac OS 9.2.2, Coherent Memory, automatic <code>v02.28</code> ROM, and at least 128 MB RAM; one UnClassic Mac runs at a time, snapshots and Hibernate stay off while UnClassic is enabled, and right-click uses <strong>Control-click</strong>.</li>
 <li><strong>AltiVec &amp; 3D compatibility.</strong> NEON-accelerated AltiVec and ATI Rage 128 Pro 3D support are both experimental; compatibility varies by title.</li>
 <li><strong>Virtual PC 6.1 scope.</strong> G4 little-endian mode is verified booting FreeDOS to the DOS prompt in Virtual PC 6.1; Windows 98/XP is not verified yet.</li>
-<li><strong>Networking.</strong> Default internet sharing is outbound-only (no inbound connections or AppleTalk). SheepSSL page simplification is best effort: complex modern web apps can still fail in Netscape 4.77 and IE 5.</li>
-<li><strong>Audio.</strong> Some older compressed QuickTime audio (<code>QDM2</code>) currently plays silently, and sound recording isn’t implemented yet.</li>
+<li><strong>Networking.</strong> Default internet sharing is outbound-only (no inbound connections or AppleTalk). SheepSSL page simplification is best effort: complex modern web apps can still fail in Netscape 4.77 and IE 5 (use <a href="unclassic.html">UnClassic</a> for modern Firefox).</li>
+<li><strong>Audio &amp; media.</strong> Some older compressed QuickTime audio (<code>QDM2</code>) currently plays silently. Microphone input and QuickTime webcam are opt-in per Mac and require macOS privacy permission.</li>
 <li><strong>Platform.</strong> macOS on Apple silicon is the supported desktop platform; Linux desktop isn’t supported yet.</li>
 </ul>
 <h3>Reporting a problem</h3>
 <p>Choose <strong>Help → Create Bug Report</strong> in SheepStation and include your Mac model, macOS version, and what you were doing when the issue appeared.</p>
 <p>
-<a href="https://github.com/khawkins98/sheepstation/releases">Follow releases on GitHub ↗</a> · <a href="https://github.com/khawkins98/sheepstation#readme">GitHub README ↗</a> · <a href="product.html#faq">Read the FAQ →</a>
+<a href="https://github.com/khawkins98/SheepStation/releases">Follow releases on GitHub ↗</a> · <a href="https://github.com/khawkins98/SheepStation#readme">GitHub README ↗</a> · <a href="product.html#faq">Read the FAQ →</a>
 </p>
 </section>
 </main>
 <footer class="footer">
-<span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
+<span>SheepStation · <a href="https://github.com/khawkins98/SheepStation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple Inc. or the original SheepShaver authors and maintainers. “SheepStation” and its logo are trademarks of Ken Hawkins; Mac OS and Macintosh are trademarks of Apple Inc. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span class="footer-links">
 <a href="product.html">Features</a>
@@ -134,7 +183,7 @@
 <a href="download.html" aria-current="page">Download</a>
 <a href="story.html">Story &amp; credits</a>
 <a href="sitemap.html">Site map</a>
-<a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
+<a href="https://github.com/khawkins98/SheepStation#readme">GitHub ↗</a>
 </span>
 </footer>
 </div>

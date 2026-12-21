@@ -4,16 +4,25 @@
 > **Why this doc exists:** User guide for the SheepStation macOS desktop app (Tauri v2 launcher and VM manager for the [SheepStation engine](../README.md)). Building, packaging, testing and internals are in [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 SheepStation targets **Mac OS 9.2.2 on Apple Silicon** with thin emulation, guest execution
-optimizations, and managed ATI Rage128Ps graphics. Older Classic Mac OS releases remain available
+optimizations, and **SheepStation Display** graphics (with optional Hosted OpenGL Preview). Older Classic Mac OS releases remain available
 but are [softly deprecated and less tested](../docs/newworld-boot/BOOT-PAIRING-MATRIX.md#soft-deprecation-policy).
 For broad compatibility through a conventional full-machine model, consider
 [QEMU](https://www.qemu.org/docs/master/system/ppc/powermac.html).
 
-The current release, `v1.0.0-rc.1`, and its known issues are in the
-[release notes](../docs/RELEASE-NOTES.md).
+See the [release notes](../docs/RELEASE-NOTES.md) for changes and known issues.
 The app never includes Apple ROMs or Mac OS media; you supply your own Mac OS 9.2.2 installer.
+For quick answers (also readable offline inside the app via **Help → SheepStation Help**), see the
+[FAQ](../docs/FAQ.md).
+
+**Jump to:** [Install and open](#install-and-open-the-app) · [Create your first VM](#create-your-first-vm) ·
+[Guest Tools 12](#guest-tools) · [UnClassic (Linux apps)](#unclassic-debian-13-linux-apps) ·
+[Files, snapshots & windows](#files-settings-and-recovery) · [Sound, mic & camera](#sound-microphone-camera-and-startup-chime) ·
+[Networking & SheepSSL](#networking-and-appletalk) · [Common remedies](#common-remedies)
 
 ## Install and open the app
+
+Download the file ending in `-macos-arm64.zip` from [SheepStation releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1),
+unzip it and move **SheepStation.app** to Applications.
 
 A release app carries its own emulator engine, libraries and Python, so it needs no source
 checkout or Homebrew. It is arm64-only and needs macOS 26.2 or later (see the
@@ -33,21 +42,19 @@ British English); there is no **Open**.
    **Open Anyway**.
 3. Confirm the second prompt if shown, and authenticate with your password or Touch ID.
 
-macOS remembers the choice for later launches. Verified on macOS 27.0 on 2026-10-21 ([#2529](https://github.com/khawkins98/NewSheep/issues/2529)); macOS
-15 and later removed the older Control-click → **Open** bypass. Terminal alternative for the whole
-bundle:
+macOS remembers the choice for later launches (macOS 15 and later removed the older
+Control-click → **Open** bypass). Terminal alternative for the whole bundle:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/SheepStation.app
 ```
 
 Use either only on a copy from this project's releases. Developer ID signing and notarisation require
-the maintainer's Apple credentials and hardened-runtime JIT entitlements; deferred on 2026-10-19
-([#2529](https://github.com/khawkins98/NewSheep/issues/2529)), tracked in [#2548](https://github.com/khawkins98/NewSheep/issues/2548).
+Apple Developer credentials and hardened-runtime JIT entitlements and are deferred for pre-releases.
 
 ### Upgrading from SiliconSheep
 
-**Renamed from SiliconSheep ([#3651](https://github.com/khawkins98/NewSheep/issues/3651)).** There is no automatic data migration. If you ran an
+**Renamed from SiliconSheep.** There is no automatic data migration. If you ran an
 earlier alpha, quit it before the first SheepStation launch and move both folders, then leave a
 compatibility symlink behind each one. Existing Macs store absolute paths (`disk_paths`,
 `system_disk` and `rom_path` in `VMs/vms.json`, and the `rom` line in each Mac's `prefs`) that still
@@ -92,16 +99,22 @@ tested)** disclosure; they are less tested, so your mileage may vary:
 | **Mac OS 9.2.2 or its installer (recommended)** | **Install Mac OS onto a new Mac** or **Use an existing Mac OS system disk** under **Mac OS 9.2.2 (recommended)** (NewWorld) | Universal 9.2.2 installer ISO for a fresh install, or a writable ATA/APM system disk to import into a managed copy |
 | System 7.5 through Mac OS 9.0.4 (softly deprecated, less tested) | **Advanced: older Mac OS releases (less tested) → System 7.5 to Mac OS 9.0.4** (OldWorld) | A compatible Power Macintosh ROM, plus a new or existing writable disk; an install CD is optional |
 
-Default 9.2.2 settings: **ATI Rage 128 Pro Ps** graphics (**Mac Settings → Display**; 3D
-acceleration on, **Default Display** turns it off) and **Virtual Memory** (**Mac Settings → Mac
+Default 9.2.2 settings: **SheepStation Display** graphics (**Mac Settings → Display**; 2D
+QuickDraw acceleration on, optional **Hosted OpenGL Preview** via Guest Tools, and deprecated
+**Standard Display**, **ATI Rage 128 Pro**, and **Radeon R100** options available manually in Display
+settings) and **Virtual Memory** (**Mac Settings → Mac
 Memory**; locked while running), shown as **Follow Mac OS** on **Review Your Mac**:
 
 - **Follow Mac OS** (default): uses Mac OS's Memory control panel setting (starts VM on Mac OS
-  9.2.2's own ROM and Coherent Memory at 128, 256, or 512 MB; stays off at 64 MB, under New
-  Classic, or with another ROM).
-- **On**: lets Mac OS's Memory control panel turn it on outside the default setup too.
+  9.2.2's own ROM and Coherent Memory at **128, 256, 512, or 768 MB**; stays off at **64 MB**, at
+  **1024 MB** matching real 1 GB Power Macs, under New Classic, or with another ROM).
+- **On**: lets Mac OS's Memory control panel turn it on outside the default setup too (unavailable at
+  64 MB and 1024 MB).
 - **Off**: keeps Virtual Memory off even if Mac OS asks for it.
 
+New World Macs support **64, 128, 256, 512, 768, or 1024 MB** of RAM in **Mac Settings → Mac
+Memory** (the Setup Assistant starts new Macs at `256 MB`, and the in-guest **SheepStation
+Settings** slider stops at `512 MB`, so pick `768 MB` or `1024 MB` in host **Mac Settings**).
 Virtual Memory uses ~11% more host instructions (measured). The choice lives in `vms.json`
 (`guest_virtual_memory`: absent = Follow Mac OS, `true` = On, `false` = Off), so **Duplicate**
 carries it and Diagnostics reports it. Earlier builds stored Off as an absent key (those Macs now
@@ -114,7 +127,10 @@ generation.
 - **OldWorld:** expand **Advanced: older Mac OS releases (less tested)** → **System 7.5 to Mac OS
   9.0.4**, complete **Select a Setup Method → Macintosh ROM File → Choose a Disk Image → Select a
   Mac Name → Review Your Mac**, and click **Create & Start**. The disk remains directly writable
-  with ordinary SheepShaver semantics.
+  with ordinary SheepShaver semantics. For Mac OS 8.6, use a copy of your existing startup disk
+  and choose **Mac OS 8.6** under **Target Mac OS Version** on **Select a Mac Name**. Check the
+  preset on **Review Your Mac**. In Finder, open **Apple menu → About This Computer** to confirm
+  which system actually started.
 - **NewWorld:** pick universal Mac OS 9.2.2 media on **Choose Your Mac OS Installer** (validated
   with its embedded ROM; no separate ROM file needed). **Advanced: use a different ROM (optional)**
   allows a manual override, but only Mac OS 9.2.2/v02.28 with Follow Mac OS Virtual Memory is the
@@ -124,9 +140,10 @@ generation.
 
 Earlier-release VMs keep their bootable HFS/APM source or combined-disk topology without disk
 reinterpretation; ROM selection becomes automatic unless overridden (see
-[ROM selection](#automatic-newworld-rom-selection)). Display config migrates once to managed
-Rage128Ps with Follow Window Size off unless experimental R100 was already selected; picking
-Default Display afterward stays sticky.
+[ROM selection](#automatic-newworld-rom-selection)). Existing Macs, clones, and imports keep their
+configured adapter (never silently migrated to **SheepStation Display**); only pre-`policy_version=1`
+legacy profiles migrate once to ATI Rage 128 Pro with Follow Window Size off unless experimental R100
+was already selected. Raw `sheep boot` CLI `newworld-native-product-v0228` defaults are unchanged.
 
 ### Import an existing Mac OS 9.2.2 system disk
 
@@ -152,37 +169,45 @@ Default Display afterward stays sticky.
 3. If prompted, initialize the disk in **Utilities → Drive Setup**, run **Install Mac OS**, and
    finish Setup (click **Continue** if the in-app Help driver-update notice appears).
 4. Choose **Special → Shut Down** inside Mac OS, then in SheepStation choose **Eject Installer
-   CD…** (or **Actions → Finish Installation…**). To set up Guest Tools on this startup,
-   select **Start Guest Tools setup when Finder opens** if offered. Choose **Eject CD & Start Mac**.
+   CD…** (or **Actions → Finish Installation…** / **Machine → Finish Installation…**). To set up
+   Guest Tools on this startup, select **Start Guest Tools setup when Finder opens** if offered.
+   Choose **Eject CD & Start Mac**.
 5. Mac OS 9.2.2 boots from its new disk and shows **Installation complete** at the Finder desktop.
-   Use **Boot Installer Again** to repair or **Locate Installer ISO…** if the ISO moved.
+   To repair later, choose **Machine → Boot Installer Again** in SheepStation's menu bar or open
+   **Mac Settings → Storage & Recovery → Use Installer Next Time…** (use **Choose Another
+   Installer…** or **Choose Installer for Next Start…** if the ISO moved).
+
+Localized Mac OS 9.2.2 installer discs (including Japanese Shift-JIS and Traditional Chinese Big5
+volumes) are also accepted automatically.
 
 **A ~10-second pause at "Updating Apple hard disk drivers" is normal.** Apple's installer has a
 timing bug triggered by fast emulated Macs (over half of installs on a fast, idle host; rare on slow
-or busy ones) that otherwise hangs indefinitely. The emulator patches the installer as it loads
-([#3245](https://github.com/khawkins98/NewSheep/issues/3245)), so the installer resumes after its
-own 10-second timer expires:
+or busy ones) that otherwise hangs indefinitely. The emulator patches English installers as they load,
+so the installer resumes after its own 10-second timer expires:
 
 - **Tested:** universal Mac OS 9.2.2 installer.
 - **Recognised, untested:** US Mac OS 9.0.4, 9.1, and 9.2.1 installers (identical code).
-- **Unknown:** translated or machine-specific Mac OS 9 installers (patch does not apply).
+- **Localized / machine-specific installers:** accepted for installation, but the automatic driver-update
+  patch does not apply — if installation pauses past one minute, use the manual workaround below.
 
-If the message sticks past one minute, choose **Actions → Force Stop**, boot the installer CD again,
+If the message sticks past one minute, choose **Actions → Force Stop…** (or **Machine → Force
+Stop…**), boot the installer CD again,
 and on the final **Install Macintosh Software** screen open **Options…**, uncheck **Update Apple
 Hard Disk Drivers**, click **OK**, and click **Start** (safe for SheepStation-prepared disks,
 which already carry drivers; untested on user-initialized/imported disks).
 
 SheepStation verifies the installed disk before marking installation complete; ejecting the
 installer selects the system disk without modifying either image. The installer stays read-only
-outside the bundle, while guest writes go to the bundle's `My Mac.dsk` (`system.dsk` pre-[#2653](https://github.com/khawkins98/NewSheep/issues/2653) and
-for imports), resolved via the manifest's `system_disk`. Use **Mac Settings → Storage & Recovery →
-Back Up Now…** to back up (see [Back up and restore](#back-up-and-restore)), or **Mac List →
-Actions → Show Files** to open the bundle. Backups live inside the VM bundle and are deleted with
+outside the bundle, while guest writes go to the bundle's `My Mac.dsk` (or `system.dsk` on earlier
+Macs and imports), resolved via the manifest's `system_disk`. Use **Mac Settings → Storage & Recovery →
+Back Up Now…** to back up (see [Back up and restore](#back-up-and-restore)), or **Machine → Show
+Files in Finder** (or **Actions → Show Files**) to open the bundle. Backups live inside the VM bundle and are deleted with
 it; restore transactionally through Recovery rather than copying over `system.dsk`.
 
 ### Use a disc after installation
 
-Use **Insert Disc…** in the Console or **Mac Settings → CD/DVD** to attach a read-only disc image
+Use **Devices → Optical Drive → Insert Optical Disc…** in the running Mac window (**Insert
+Disc…** in SheepStation's menu bar or **Mac Settings → CD/DVD**) to attach a read-only disc image
 through the normal ATAPI path (persisted across starts; separate from the repair-installer ISO and
 writable `system.dsk`). To swap discs, quit any app running from the CD and select
 the CD in Finder. Press **Command-Y** (Put Away) and wait for its icon to disappear and
@@ -204,10 +229,12 @@ for this startup. You can insert another later after ejecting the first.
 
 1. For a new Mac OS 9.2.2 installation with separate disks and Shared Folders disconnected,
    select **Choose recommended applications…**, then **Eject CD & Start Mac**.
-2. When Finder opens, choose a trusted local `Sheep Updates.dsk` or the matching
-   `Sheep Updates-<catalog hash>.dsk` from your private feed builder. Cancel to skip.
-   You can also use **Mac Settings → Guest Services → Insert Sheep Updates…** while
-   the Mac is running. Leave SheepDisk access off.
+2. When Finder opens, SheepStation downloads and verifies the disc if an Apps
+   channel is configured. Otherwise, choose a trusted local `Sheep Updates.dsk`
+   or the matching `Sheep Updates-<catalog hash>.dsk`. Cancel to skip.
+   For a Mac that is already installed, open **Mac Settings → Guest Services**
+   while it is running and choose **Download and Insert Sheep Apps**, when
+   available, or **Insert Sheep Updates…** for a local file. Leave SheepDisk access off.
 3. In Finder, open the read-only disc. Drag the entire **Sheep Updates** folder to the
    writable Mac OS desktop. Keep **SheepPkg** and **Packages** beside **Sheep Update**.
    For an upgrade, quit the apps and back up the entire existing folder. Replace
@@ -220,7 +247,7 @@ for this startup. You can insert another later after ejecting the first.
    and wait for its icon to disappear. Reserve **Force Eject** for a stuck disc.
 
 The catalog works offline. Only use local media you trust. The optional
-[private channel](../docs/dev/STATION-DISK.md#private-full-disc-channel) checks the
+[download channel](../docs/dev/STATION-DISK.md#private-full-disc-channel) checks the
 entire disc against a configured SHA-256 digest on download and on each cached use.
 The catalog hash in a filename covers only the catalog. No Apple software is included. See
 [private disc checks and limits](../docs/dev/STATION-DISK.md#sheep-updates).
@@ -263,14 +290,16 @@ lazily on demand when you open a Linux app and shuts down automatically after id
   is enabled). Only one UnClassic Mac may run at a time.
 - **Setup:** Open **SheepStation → Settings… → UnClassic Linux Runtime** (`Cmd+,`) and click
   **Install Linux Runtime** to download and SHA-256-verify the optional `GPL-2.0-or-later` runtime
-  bundle (~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or toggle it
-  on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves your
-  files and app choices).
-- **Software Center & shortcuts:** Open **Software Center** on the **UnClassic** volume to browse,
-  install, and remove apps (Flathub changes require native macOS confirmation dialogs) or run
-  **Sync Shortcuts** (`Cmd+U`) to refresh app shortcuts copied onto your Desktop or Startup Disk.
-  Shortcuts copied onto your Startup Disk continue to launch UnClassic even when a CD/DVD or
-  Exchange disk uses the second disk slot.
+  bundle (~678 MiB / ~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or
+  toggle it on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves
+  your files and app choices).
+- **Protect your Linux files.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
+- **Software Center & shortcuts:** In Finder, open the **UnClassic** volume (type **UnClassic**
+  on the desktop and press **Command-O**). Open **Software Center** to launch
+  pre-installed Firefox and Geany, install and remove Flathub apps such as GIMP (Flathub changes
+  require native macOS confirmation dialogs), or choose **File → Update Shortcuts** (`Cmd+U`) to
+  refresh app shortcuts copied onto your Desktop or Startup Disk. Shortcuts copied onto your Startup
+  Disk continue to launch UnClassic even when a CD/DVD or Exchange disk uses the second disk slot.
 - **Second disk slot sharing:** When UnClassic is enabled and no CD/DVD, Exchange disk, or
   **Finish Installation** disc is attached, the `UnClassic` volume occupies device 1. Live
   **Insert Disc…**, **Insert Guest Tools**, and **Guest Services** disc inserts are unavailable
@@ -298,26 +327,30 @@ then choose **Insert Guest Tools** in the optical drive menu. Manual insertion r
 another click after a busy warning. To change discs, select the current disc in Finder
 and press **Command-Y** before inserting the next one.
 
-If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
-**Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
+If **Insert Guest Tools** is unavailable because the UnClassic volume is mounted, shut down
+the Mac and turn off **Mac Settings → UnClassic**. Start the Mac and insert Guest Tools.
+To bring the UnClassic volume back, eject Guest Tools, shut down, turn UnClassic back on
+and start the Mac with the second disk slot free. Your Linux files and app choices are preserved.
 
-The automatic wizard leaves Network Check and Shared Folder Helper unchecked.
-You can select them once you have configured networking or shared folders.
-The manual wizard keeps its usual defaults. On Guest Tools 10 and later, click a tool name or use
-Up and Down to read its description beneath the list. This leaves the checkboxes
-unchanged. Press Space or click a checkbox to toggle a tool. **Clear All** lets you
-start with one tool. **Defaults** restores the choices for the way you opened the wizard.
+If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
+**Setup Guest Tools**. If the icon is out of view, click inside the disc window, type
+**setup** to select it and press **Command-O**. SheepStation leaves the AutoPlay preference alone.
+
+When opened automatically on first start (`Start Setup`), the wizard leaves **Network Check**,
+**Shared Folder Helper**, and optional extras unchecked by default; opening **Setup Guest Tools**
+manually checks its full default set. In **Guest Tools 12**, click a tool name or use Up and Down
+to read its description beneath the list without changing checkboxes. Press Space or click a
+checkbox to toggle a tool. **Clear All** lets you start with one tool. **Defaults** restores the
+choices for the way you opened the wizard.
 
 Choose **Review** to see the tools in launch order. **Back** preserves your choices.
 Only **Run Tools** opens the selected tools. Escape cancels before launch.
 Older discs may have a single **Continue** button.
-Guest Tools 11 shows **Installed**, **Removed**, **Canceled** or **Failed**
-when Finder Hibernate Menu or QuickTime Webcam reports a result.
-**Unconfirmed** means setup received no result. Check the tool before trying again.
-On older discs, **Ran** means only that the tool opened.
-Unchecked tools stay out of the summary.
-Finder Hibernate Menu and
-QuickTime Webcam install system extensions. If tools report changes that need a restart,
+The completion summary reports **Installed**, **Removed**, **Canceled**, or **Failed**
+for tools that return a status (**Unconfirmed** means setup received no result; on older discs,
+**Ran** means only that the tool opened). Unchecked tools stay out of the summary.
+**Direct Pointer** (`SheepStation Pointer`), **Finder Hibernate Menu**, and
+**QuickTime Webcam** install system extensions. If tools report changes that need a restart,
 the summary offers **Restart** and **Later**. One restart applies those changes together.
 Save open work first. Pressing Return chooses **Later**. On a restart, SheepStation attempts to
 eject the first-start disc so the wizard stays closed. If it opens again, choose **Cancel**.
@@ -328,27 +361,33 @@ to clear. If that times out, choose **Insert Guest Tools** manually.
 If you cancel startup, the drive is in use, or the
 option is unavailable (for example, on an imported Mac), use the drive menu when ready.
 
-**Insert Guest Tools** (the Console's Optical Drive menu, or **Mac Settings → CD/DVD**) puts the
-*SheepStation Guest Tools* disc in a running Mac. It is enabled only while the Mac is running, its
-drive is empty, and the **UnClassic** volume does not occupy the second disk slot. Otherwise the
-menu explains why the option is disabled. (When **Finish Installation** queues Guest Tools setup
-with an UnClassic Mac, SheepStation automatically defers the UnClassic volume for that startup.)
+**Insert Guest Tools** (**Devices → Optical Drive → Insert Guest Tools** in the running Mac window,
+or **Mac Settings → CD/DVD**) puts the *SheepStation Guest Tools 12* disc in a running Mac. It is
+enabled only while the Mac is running, its drive is empty, and the **UnClassic** volume does not
+occupy the second disk slot. Otherwise the menu explains why the option is disabled. (When **Finish
+Installation** queues Guest Tools setup with an UnClassic Mac, SheepStation automatically defers the
+UnClassic volume for that startup.)
 SheepStation removes Guest Tools from the boot configuration before the next start so the ROM boots
-from the hard disk. The disc carries a generated
-top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
-folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
-**SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
-**Guest System Report**, **System Preset**, **Get Classic Software**, and **SheepStation Settings**).
+from the hard disk. The disc carries a generated top-level `Read Me`, `Setup Guest Tools` (the
+guided wizard app), `Guest Tools Index`, and one folder for each of its **15 components**:
+**Direct Pointer**, **Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
+**SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**,
+**Shared Folder Helper**, **Desktop Setup**, **Guest System Report**, **System Preset**,
+**Get Classic Software**, **SheepStation Settings**, and **SheepStation Dock**.
 
+- **Direct Pointer** installs the `SheepStation Pointer` extension into `System Folder:Extensions`
+  so your host macOS cursor tracks 1-to-1 inside Mac OS 9 without relative-mouse capture (requires
+  a restart).
 - **SheepStation Printer** installs the `SheepStation PDF` PPD into
   `System Folder:Extensions:Printer Descriptions:`, creates the `SheepStation PDF` LPR desktop
-  printer pointing at `10.0.2.2` (in-process slirp route on port 515, no host port bound), sets it
+  printer pointing at `10.0.2.2` (in-process route on port 515, no host port bound), sets it
   as the default printer, and offers **Print Test Page**. Press Return for **Done**. Jobs are converted with Ghostscript
   (`gs -dSAFER`, using system `gs` or SheepStation's optional one-click PDF converter installed into
   `~/Library/Application Support/SheepStation/tools/ghostscript/`, and falling back to `.ps` if
   neither is installed) and saved into your chosen prints folder (default
-  `~/Documents/SheepStation Prints/`).
-
+  `~/Documents/SheepStation Prints/`). Click **Print…** on the finished print notification to open
+  **Print to macOS Printer** and forward the job straight to your **System Default Printer** or any
+  macOS CUPS printer.
 - **Desktop Setup** optionally adds a `Classic Mac Links` folder on the Desktop (Macintosh Garden,
   Mac OS 9 Lives, FrogFind, 68k.news, and SheepStation), reversibly moves stock Mac OS 9 Desktop
   aliases into `Unused Desktop Items`, and installs four SheepStation wallpapers into
@@ -365,11 +404,14 @@ folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set
 - **SheepStation Settings:** period-authentic 3-tab Mac OS 9 control panel (**General**,
   **Hardware**, and **Sharing & Network**) that lets you rename your Mac live, toggle host-parity
   settings on the fly (host audio mute, display resolution lock, PDF Printer **Open in Preview**),
-  stage next-restart RAM (`64 / 128 / 256 / 512 MB`) with a native Platinum slider, inspect live
-  host integration status (works with Networking Off, VDE Bridge, or Internet NAT), and jump
-  straight to the matching section of **Mac Settings** with clean pointer release and macOS focus
-  handoff. Optionally copies a self-contained application into `Control Panels` (also reachable
-  via **Apple menu → Control Panels**) or `Apple Menu Items` with zero extensions or INITs.
+  stage next-restart RAM (`64 / 128 / 256 / 512 MB` — choose `768` or `1024 MB` in host **Mac
+  Settings → Mac Memory**), inspect live host integration status (works with Networking Off, VDE
+  Bridge, or Internet NAT), and jump straight to the matching section of **Mac Settings** with clean
+  pointer release and macOS focus handoff. Optionally copies a self-contained application into
+  `Control Panels` (also reachable via **Apple menu → Control Panels**) or `Apple Menu Items` with
+  zero extensions or INITs.
+- **SheepStation Dock:** optional floating classic dock for Mac OS 9 giving quick access to your
+  pinned apps and desktop items without modifying the System Folder.
 
 When a newer app ships an updated Guest Tools disc or component, the Optical Drive menu shows
 **Insert Guest Tools (Update Available)** and **Mac Settings → CD/DVD** shows an **Update
@@ -390,10 +432,11 @@ and `sheep media inspect`, `wrap`, and `create` CLI equivalents.
 
 | Action | What it accepts | Where writes go |
 |---|---|---|
-| **Import** in the Library | A SheepShaver preferences file | Imports configuration; it is not a disk-image importer |
+| **Import** in the Library (**File → Import SheepShaver Settings…** / **Import Mac…**) | A SheepShaver preferences file | Imports configuration; it is not a disk-image importer |
+| **Finder double-click** or drop onto SheepStation | A `.sheepvm` Mac bundle or `.sheepstation` file | Opens or imports the Mac bundle directly |
 | NewWorld guided **Mac OS 9.2.2 installer** | A compatible CD/APM ISO | ISO stays read-only; guest writes go to the Mac's own system disk (2–32 GiB, default 4 GiB, named after the Mac) |
 | NewWorld guided **Import Existing System Disk** | A writable bootable ATA/APM disk | A verified clone/copy becomes the Mac's own system disk; the selected source is never attached or changed |
-| **Mac Settings → Shared Folders** (`Choose Shared Folder…`) | One explicit host directory | Appears in the guest as `Unix`; guest writes and deletes immediately affect only that selected folder (including symlink targets) |
+| **Mac Settings → Shared Folders** | Primary folder (`Choose Shared Folder…`, while shut down) plus **Additional Shared Folders (Live Mounts)** (`Add Shared Folder…` / `Add Read-Only Folder…`, live while running) | Appears in the guest under `Unix`; guest writes and deletes immediately affect read/write folders (including symlink targets) |
 | Existing legacy NewWorld media VM | Its previously recorded HFS/APM/ISO source | Compatibility wrapper/copy behavior is preserved |
 | OldWorld **Use Existing** / Add Disk | A directly attached disk image | The selected file itself is writable and must not be shared by running VMs |
 
@@ -448,29 +491,49 @@ no Apple ROM bytes are included in the app or repository.
 
 ## Files, settings, and recovery
 
-### Library, windows, and Console
+### Library and running Mac windows
 
 - **Bundles and manifest (`vms.json`):** VM bundles live in
-  `~/Library/Application Support/SheepStation/VMs/`. Use **Show VM Files** instead of editing
-  `vms.json` by hand. If `vms.json` is damaged, SheepStation refuses writes rather than showing an
-  empty library, keeps your Macs on disk, and offers **Try Again** and **Show Library in Finder**
-  until you repair or move it aside.
-- **Library and Console lifecycle:** **Mac List** (inspired by Connectix Virtual PC 6; 1000 × 720
-  pt, min 520 × 320) lists Macs on the left beside **New Mac**, **Mac Settings**, and **Start Up**
-  (replaced by **Open Mac** while running; **Shut Down** and **Force Stop** stay in **Actions**;
-  install guidance shows here only while unfinished or needing recovery). It stays open while
-  other windows are active. Closing the Library while Macs run prompts to stop or stay (quitting
-  does not stop supervised Macs). Use guest **Special → Shut Down** for the only clean power path.
-  Starting a Mac opens it in its own window (the `SheepStation Machine.app` helper).
-  **Open Mac** in the Library or **View > Show/Hide Emulator Window** brings the guest display forward
-  without stopping the guest.
-- **Console geometry and zoom:** Each Console saves its normal frame and fullscreen choice by VM
-  ID. If its display vanishes, the normal frame centers/fits on the primary display; if only the work
-  area shrinks, it clamps on its original display. Fullscreen restores the normal frame first, then
-  asks macOS to enter fullscreen rather than saving Space-specific coordinates; pre-mixed-DPI-safe
-  states reset once to the centered default. **Scale to Fit** toggles display scaling (off uses
-  Actual Size with scrolling; remembered per Mac without altering Follow Window Size); **Fit
-  Window** restores normal zoom and resizes the host window around the guest.
+  `~/Library/Application Support/SheepStation/VMs/`. Use **Machine → Show Files in Finder** in
+  SheepStation's Library menu bar (or **Actions → Show Files**) instead of editing `vms.json` by
+  hand. You can also double-click `.sheepvm` bundles or `.sheepstation` files in Finder to open or
+  import them. If `vms.json` is damaged, SheepStation refuses writes rather than showing an empty
+  library, keeps your Macs on disk, and offers **Try Again** and **Show Library in Finder** until
+  you repair or move it aside.
+- **Library and running Mac lifecycle:** **Mac List** (inspired by Connectix Virtual PC 6; 1000 × 720
+  pt on first open, min 520 × 320, reopening at 560 × 440 after closing) lists Macs on the left
+  beside **New Mac**, **Mac Settings…**, and **Start Up** (while running, the detail header shows
+  **Mac Settings…**, **Power…**, and **Bring Display to Front**; **Open Mac**, **Shut Down**,
+  **Restart**, **Finish Installation…**, **Show Files**, **Create Bug Report…**, and **Force
+  Stop…** live in **Actions** and SheepStation's **Machine** menu; install guidance shows here only
+  while unfinished or needing recovery). Closing the Library window keeps SheepStation and any
+  running Macs alive in the Dock (reopen via Dock click, **Window → Mac List** in SheepStation, or
+  **Window → Show Library** in `SheepStation Machine.app`). Quitting SheepStation (`Cmd+Q` or
+  **SheepStation → Quit SheepStation**) while Macs are running prompts with **Force Them to Stop
+  and Quit** or **Go Back** so active sessions are not lost by accident. Starting a Mac opens its
+  display in `SheepStation Machine.app` (showing a booted-OS Dock badge); **Bring Display to
+  Front** in the Library or **View → Show Emulator Window** / **Hide Emulator Window** in
+  SheepStation's menu bar raises or hides the guest display without stopping Mac OS. If a confirmed
+  shutdown lingers and SheepStation sees Time Synchronizer running repeatedly, it may suggest
+  checking for a yellow **Network Time Error**. Choose **Open Mac** (in **Actions**) and close
+  the warning if present, then let shutdown finish. If the warning mentioned an invalid time zone,
+  select your city in **Control Panels → Date & Time** on the next boot; SheepStation leaves
+  guest dialogs and time settings under your control.
+- **Snapshots, Suspend & Close, and Finder Hibernate:** On supported Mac OS 9.2.2 Macs (**Coherent
+  Memory**, UnClassic off), choose **Machine → Save Snapshot** (or use the **Snapshots** card in
+  the Library detail pane) to save immutable whole-machine snapshots, **Machine → Suspend & Close**
+  to hibernate the Mac and close its window (**Resume** restores where you left off), or **Special
+  → Hibernate** inside the Mac OS 9 Finder after installing **Finder Hibernate Menu** from Guest
+  Tools. Otherwise use **Special → Shut Down** inside Mac OS (or **Machine → Shut Down…**) for a
+  clean shutdown.
+- **Running Mac window, toolbar, and Seamless Mode:** Each running Mac window (`SheepStation
+  Machine.app`) saves its normal frame and fullscreen choice by VM ID. If its display vanishes, the
+  normal frame centers/fits on the primary display; if only the work area shrinks, it clamps on its
+  original display. Its **View** menu provides **Lock Resolution**, **Display & Resolution…**,
+  **Seamless Mode** / **Exit Seamless Mode** (floating Mac OS 9 windows directly over your macOS
+  desktop, with a macOS menu-bar item and **Exit Seamless** Library button to switch back), and
+  **Enter Full Screen**; its toolbar mirrors **Power**, **Devices**, **Lock** (Lock Resolution),
+  **Display**, **Seamless**, **Mute**, **Pointer**, **CPU**, and **Library**.
 - **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, UnClassic when installed on 9.2.2, Review Your Mac; Old World adds the
   ROM page; Cancel/Close confirm before discarding and refuse to interrupt creation). **Mac
   Settings…** opens a separate window for that Mac without moving or covering its display. Left-hand
@@ -478,11 +541,11 @@ no Apple ROM bytes are included in the app or repository.
   explain why shutdown is required; **?** buttons open contextual help; Display and Advanced use
   flat aligned groups, with disclosures only for actual optional controls): **Mac Name**, **Mac
   Memory**, **Drive 1 · System Disk** (startup image + disk details), **Drive 2 · Work Disk** (work
-  and removable disks), **CD/DVD** (inserted discs), **Shared Folders**, **Mouse & Keyboard**,
-  **Networking**, **Sound**, **Display**, **PRAM**, **Guest Services** (SheepDisk / local software discs),
-  **UnClassic** (per-Mac Linux toggle and runtime installer), **Storage & Recovery** (backup/restore/repair;
-  Old World combined disk controls), **ROM & Compatibility**, **Advanced**, and expert-only
-  **Diagnostics**. Closing waits for in-flight saves without stopping the guest.
+  and removable disks), **CD/DVD** (inserted discs), **Guest Services** (SheepDisk / local software
+  discs), **Shared Folders**, **Mouse & Keyboard**, **Networking**, **Sound**, **Display**,
+  **PRAM**, **UnClassic** (per-Mac Linux toggle and runtime installer), **Storage & Recovery**
+  (backup/restore/repair; Old World combined disk controls), **ROM & Compatibility**, **Advanced**,
+  and expert-only **Diagnostics**. Closing waits for in-flight saves without stopping the guest.
 - **Auto-save & media topology:** Settings save automatically (no Save button; the supported
   refresh-rate control applies live). Each VM keeps prefs, logs, screenshots, and bug-report bundles
   together. NewWorld boot sources stay outside the bundle as immutable input; current NewWorld
@@ -495,11 +558,17 @@ no Apple ROM bytes are included in the app or repository.
   [make and verify an updated copy](../SheepShaver/docs/DEV-ATA.md#upgrade-an-existing-image)
   while the Mac is shut down.
 - **Disk management:** APFS `clonefile` backup, duplicate, resize, add, and remove.
-- **Shared Folders and clipboard:** one stopped-only host directory exposed as `Unix` (off by
-  default). **Clipboard Sharing** in **Shared Folders** (`noclipboard`) is bidirectional and
-  requires shutdown to change; Mac Roman text is verified, images and styled text are not.
-- **Bug reports:** the bug-report zip (🐛) collects UI and guest screenshots, logs, stats, prefs,
-  and `graphics-route.txt` (separating resolved host-3D policy from completed-draw evidence).
+- **Shared Folders and clipboard:** **Mac Settings → Shared Folders** exposes a primary host folder
+  (`Choose Shared Folder…`, changed while shut down) as `Unix` (off by default), plus **Additional
+  Shared Folders (Live Mounts)** (`Add Shared Folder…`, `Add Read-Only Folder…`, `Remove`) that
+  mount and unmount inside `Unix` immediately while Mac OS 9 is running. **Clipboard Sharing** in
+  **Shared Folders** (`noclipboard`) is bidirectional and requires shutdown to change; Mac Roman
+  text is verified, images and styled text are not.
+- **Help, acknowledgements, and bug reports:** In SheepStation's Library menu bar, choose **Help →
+  SheepStation Help** for the offline searchable FAQ, **Help → Third-Party Acknowledgements…** for
+  offline bundled open-source notices, and **Help → Create Bug Report…** (or the Mac's **Actions**
+  menu) to collect a redacted diagnostic ZIP (`graphics-route.txt`, logs, stats, prefs, and
+  screenshots).
 - **System architecture (`Mac Settings → Advanced`):** Choose **Coherent Memory** (default,
   recommended) or **New Classic** (experimental; offered only for installed 9.2.2 system disks
   with VM off; writes the real disk after taking an instant APFS snapshot that **Revert to before
@@ -508,8 +577,8 @@ no Apple ROM bytes are included in the app or repository.
 - **Hidden developer tools & naming:** **Expert mode** in App Settings (shared across VMs, stored
   beside the library so isolated acceptance libraries never touch the real one) reveals Diagnostics,
   JIT cache/expert settings, **Inspector** ([panels](DEVELOPMENT.md#feature-internals)), and **Host
-  Runs…** (live emulators + recent slot runs with `DSErrCode [$AF0]`, matching `sheep runs --json`,
-  [#2207](https://github.com/khawkins98/NewSheep/issues/2207)). These cannot fix an unbootable Mac.
+  Runs…** (live emulators + recent slot runs with `DSErrCode [$AF0]`, matching `sheep runs --json`).
+  These cannot fix an unbootable Mac.
   *Old World / New World* appear only with context (in the Advanced fold and **Mac Settings → Mac
   Name**); Macs that have reported an OS version show that instead. The host UI uses system
   typography, light/dark appearance, line icons, and native title bars.
@@ -541,7 +610,7 @@ modified).
   refuse symlinks/special objects, preserve resource forks + type/creator, and refuse calmly if
   Mac OS holds an open file.
 - **Dropping onto a running Mac's window:** readable disc images and Mac archives are inserted as
-  discs (an unreadable image is refused with the reason); other files (not folders) are copied
+  discs (an unreadable image is refused with the reason); other host files and folders are copied
   onto the Work Disk (or another writable disk) when one is attached. Without one, the Mac takes
   one item per drop: the first file or folder arrives as a read-only disc holding it, with its
   resource fork and type/creator, and the rest are reported as not added. Drag it to your hard disk
@@ -560,14 +629,28 @@ modified).
   materialized copy and launch/attach validates full HFS+ product shape (refusing malformed, HFS
   Standard, HFSX, journaled, locked, multi-partition, overlapping, or out-of-bounds images).
 
-### Sound and Startup Chime
+### Sound, Microphone, Camera, and Startup Chime
 
-`Mac Settings → Sound` configures a per-Mac **Startup Chime** (new Macs get SheepStation's 3-second
-chime from `tools/generate_default_startup_chime.py`; existing manifests keep their prior choice).
-Reversible choices: restore SheepStation chime, no chime, or copy a WAV/AIFF/AIFC file (verified by
-file signature and macOS decoder, up to 32 MiB, copied into the bundle so Duplicate/Delete match).
-Plays once per supervised boot generation and stops on shutdown, Force Stop, Restart, or process
-exit.
+`Mac Settings → Sound` controls guest audio output, opt-in microphone and camera bridges, and the
+per-Mac **Startup Chime**:
+
+- **Audio output & quick mute:** New World Mac OS 9.2.2 Macs use KeyLargo Screamer audio. Use
+  **Machine → Mute Audio** in the running Mac's menu bar (or **Mute Sound** in the Library panel)
+  to silence host output temporarily without changing Mac OS 9's own Sound control panel.
+- **Microphone Input (opt-in):** enable **Enabled (.AppleSoundInput)** and choose a **Microphone
+  Device** (backed by standard macOS Microphone privacy permission) so classic Mac OS audio apps can
+  record. Click **Disconnect Microphone** in the Library panel to cut access immediately while the
+  Mac is running.
+- **Camera Input (opt-in):** enable **Enabled (QuickTime Camera)**, choose a **Camera Device** (or
+  **Test Pattern (Color Bars)**, backed by standard macOS Camera privacy permission), and run
+  **QuickTime Webcam** (`Setup Webcam`) from **Guest Tools** so QuickTime apps can capture video.
+  Click **Disconnect Camera** in the Library panel to cut access live.
+- **Startup Chime:** new Macs get SheepStation's 3-second chime from
+  `tools/generate_default_startup_chime.py`; existing manifests keep their prior choice. Reversible
+  choices: restore SheepStation chime, no chime, or copy a WAV/AIFF/AIFC file (verified by file
+  signature and macOS decoder, up to 32 MiB, copied into the bundle so Duplicate/Delete match).
+  Plays once per supervised boot generation and stops on shutdown, Force Stop, Restart, or process
+  exit.
 
 Labelled **host-timed** because SheepStation direct-boots the Mac OS ROM without running the hardware
 BootROM. No Apple chime is bundled, working-directory `startup.wav` is unused, and disabling guest
@@ -619,30 +702,49 @@ best effort and not a safety filter; see
 
 ### Graphics adapters and input
 
-- **NewWorld Display adapters (`Mac Settings → Display`):** Three mutually exclusive options:
-  - **ATI Rage 128 Pro Ps** (`ati_graphics`, default for 9.2.2; sole 3D-capable option): exposes
-    an ATI Rage 128 Pro that Mac OS 9.2.2's own ATI drivers support (nothing extra to install).
-    Existing NewWorld VMs migrate once to this default unless R100 was already selected; an explicit
-    choice afterward persists. Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal
-    when available, combining compatible draws with per-draw CPU fallback) or **CPU only** (Linux
-    and non-Metal hosts stay on CPU). Experimental Metal handles a bounded
-    nearest-texture/depth/blend/perspective subset seen in Deus Ex, measuring 37.5% higher
-    authenticated viewport presentation cadence under comparable host contention (not engine FPS,
-    quiet-host benefit, or general acceleration; see
-    [issue #681](https://github.com/khawkins98/NewSheep/issues/681)).
-  - **Standard Display** (Default Display): 2D compatibility fallback for customized systems lacking
-    stock ATI software. Arbitrary custom modes and the independent **Available Resolutions**
-    setting (whether Mac OS Monitors sees the full host-fitting catalogue or the startup-size-capped
-    list) belong to Default Display.
-  - **ATI Radeon R100 / Radeon 7200** (`r100_graphics`, experimental, 2D only): models Apple's OEM
-    Radeon 7200, requires a user-supplied extracted `ATY,Rage6ag` driver, stays fixed at
-    `640x480`, and can still leave incomplete repaints or enter a driver wait after unsupported work.
+- **NewWorld Display adapters (`Mac Settings → Display`):** New 9.2.2 Macs default to
+  **SheepStation Display**; the pre-start graphics chooser modal is retired, and raw `sheep boot`
+  CLI `newworld-native-product-v0228` defaults are unchanged. Deprecated manual options live under
+  **Deprecated** in Display settings:
+  - **SheepStation Display (default):** native framebuffer with accelerated 2D QuickDraw enabled by
+    default (stock NDRV accelerates 32-bit opaque rectangle fills and `srcCopy` blits `>= 64 px`
+    with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
+    non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
+    resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
+    **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL
+    Preview** (default Off, via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` recovery
+    disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
+    Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
+    Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots
+    while enabled (because host GPU contexts are process-local). Before running Install Hosted
+    OpenGL in the guest, check **Mac Settings → Display**. Hosted OpenGL needs the ROM discovered
+    on the startup partition. If this Mac uses a custom ROM, choose **Use Boot Media ROM** under
+    **ROM & Compatibility**. If discovery cannot identify the partition, use a disk image with
+    one bootable Mac OS 9.2.2 partition. If you already ran the guest installer, **Restore Apple
+    OpenGL** on either setup disc restores the backed-up library.
+  - **Standard Display (deprecated):** unaccelerated 2D compatibility option with desktop and
+    widescreen modes, custom startup sizes, **Available Resolutions**, and optional **Hosted OpenGL
+    Preview**.
+  - **ATI Rage 128 Pro (deprecated):** manual compatibility option (`ati_graphics`; sole ATI 3D
+    option) under `Deprecated` in `Mac Settings -> Display` for direct **RAVE**-only titles (such as
+    RAVE-renderer Deus Ex) and software requiring Mac OS 9.2.2's own emulated ATI hardware drivers
+    (nothing extra to install).
+    Exposes persisted **Host 3D Renderer**: **Automatic** (uses Metal when available, combining
+    compatible draws with per-draw CPU fallback) or **CPU only** (Linux and non-Metal hosts stay on
+    CPU). Experimental Metal handles a bounded nearest-texture/depth/blend/perspective subset seen
+    in Deus Ex, measuring 37.5% higher authenticated viewport presentation cadence under comparable
+    host contention (not engine FPS, quiet-host benefit, or general acceleration).
+  - **ATI Radeon R100 / Radeon 7200 (experimental, deprecated):** manual 2D-only option
+    (`r100_graphics`) modeling Apple's OEM Radeon 7200; requires a user-supplied extracted
+    `ATY,Rage6ag` driver, stays fixed at `640x480`, and can still leave incomplete repaints or enter
+    a driver wait after unsupported work.
 - **Follow Window Size & SDL3 sizing:** With **Follow Window Size** enabled (default on new managed
-  9.2.2 Rage128Ps VMs; existing stored choices survive migration, absent pref remains Off; supported
-  by Rage128Ps and Default Display, disabled/fixed `640x480` on R100), a settled SDL3 window resize
-  asks Classic Mac OS for the nearest mode (Rage128Ps selects the largest valid mode from its live
-  catalogue, lowering colour depth if required). Turning Follow off keeps the guest mode fixed and
-  preserves aspect-ratio scaling inside the resizable native SDL3 guest window.
+  9.2.2 SheepStation Display Macs; existing stored choices survive migration, absent pref remains
+  Off; supported by SheepStation Display, Standard Display, and ATI Rage 128 Pro, disabled/fixed
+  `640x480` on R100), a settled SDL3 window resize asks Classic Mac OS for the nearest mode (ATI
+  Rage 128 Pro selects the largest valid mode from its live catalogue, lowering colour depth if
+  required). Turning Follow off keeps the guest mode fixed and preserves aspect-ratio scaling inside
+  the resizable native SDL3 guest window.
 - **Input & Mouse speed:** **Mac Settings → Mouse & Keyboard** sets captured pointer speed
   (`mousegrabscale`, 25–400%, default 150%; applies only while captured, takes effect next start).
   With the software cursor, the first click inside a released guest window captures relative input
@@ -675,7 +777,7 @@ over each other (workflow notes from Edward Mendelson's `macos9osx.html`; full d
 | **…has an out-of-date built-in disk driver from an earlier SheepStation build** | A Removable Disk or system disk made by an older development build ([#58](https://github.com/khawkins98/SheepStation/issues/58)). SheepStation could not safely supply the current driver in memory and left the disk unchanged. Run the Terminal command shown to make a refreshed copy, then disconnect the old Removable Disk and reconnect the copy, or import the refreshed system disk as a new Mac |
 | VM was created but did not start | Use **Retry Start**, or **Review Media** if preflight identifies the source image |
 | Gatekeeper quarantine warning | Use SheepStation's **Clear Quarantine** button for the detected SheepShaver binary |
-| A launch still fails | Open the VM's Inspector/Log or use **Show VM Files** and inspect `last_run.log`; create a bug-report bundle from the VM actions |
+| A launch still fails | Open the VM's Inspector/Log or use **Machine → Show Files in Finder** (**Actions → Show Files**) and inspect `last_run.log`; create a bug-report bundle from **Help → Create Bug Report…** or the Mac's **Actions** menu |
 
 ## Developing SheepStation
 

@@ -1689,16 +1689,16 @@ class SourceOffer(unittest.TestCase):
         return status, seen
 
     def test_reachable_repository_and_tag_pass(self):
-        status, seen = self.statuses({"/sheepstation": 200, "/git/ref/tags/v0.1.0": 200})
+        status, seen = self.statuses({"/SheepStation": 200, "/git/ref/tags/v0.1.0": 200})
         pr.check_source_offer(pr.REPO_URL, "v0.1.0", status=status)
-        self.assertEqual(seen, ["https://api.github.com/repos/khawkins98/sheepstation",
-                                "https://api.github.com/repos/khawkins98/sheepstation/git/ref/tags/v0.1.0"])
+        self.assertEqual(seen, ["https://api.github.com/repos/khawkins98/SheepStation",
+                                "https://api.github.com/repos/khawkins98/SheepStation/git/ref/tags/v0.1.0"])
 
     def test_missing_repository_tag_or_network_refuses_with_the_override(self):
-        cases = (({"/sheepstation": 404}, "repository of https://github.com/khawkins98/sheepstation "
+        cases = (({"/SheepStation": 404}, "repository of https://github.com/khawkins98/SheepStation "
                   "is not publicly reachable (HTTP 404)"),
-                 ({"/sheepstation": 200, "/git/ref/tags/v0.1.0": 404}, "release tag v0.1.0 of"),
-                 ({"/sheepstation": "unreachable: no route"}, "(unreachable: no route)"))
+                 ({"/SheepStation": 200, "/git/ref/tags/v0.1.0": 404}, "release tag v0.1.0 of"),
+                 ({"/SheepStation": "unreachable: no route"}, "(unreachable: no route)"))
         for mapping, needle in cases:
             with self.subTest(mapping=mapping):
                 status, _ = self.statuses(mapping)
@@ -1878,6 +1878,16 @@ class GuestTools(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="sheepssl-gtapp-pkg-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+        # Exercise the actual fork checks with a synthetic reviewed baseline.
+        gt = pr._guest_tools_builder()
+        fixture = self.tmp / "forks.json"
+        fixture.write_text(json.dumps({key: gt.fork_hashes(b"", bytes(256))
+                                       for key in gt.ARTIFACT_FILENAMES}))
+        gt.FORK_LOCK = fixture
+        builder = patch.object(pr, "_guest_tools_builder", return_value=gt)
+        builder.start()
+        self.addCleanup(builder.stop)
+
     def build_bundle(self) -> Path:
         gt = pr._guest_tools_builder()
         manifest = gt.load_manifest(gt.DEFAULT_MANIFEST)
@@ -1928,7 +1938,10 @@ class GuestTools(unittest.TestCase):
         base = gt.apm_hfs_base(disc)
         vol = hfs.HfsVolume(io.BytesIO(disc), base=base)
         hidden = next(r for r in vol.catalog_records()[0] if r.name == "Start Setup")
+        report = next(r for r in vol.catalog_records()[0] if r.name == "Guest System Report")
         for offset, reason in [(base + 107, "AutoStart slot"),
+                               (vol.fork_extents(report, resource=True)[0].image_offset,
+                                "fork mismatch for guest-system-report"),
                                (vol.fork_extents(hidden, resource=True)[0].image_offset,
                                 "hidden Start Setup")]:
             changed = bytearray(disc)
@@ -1937,6 +1950,49 @@ class GuestTools(unittest.TestCase):
             record["template_sha256"] = hashlib.sha256(changed).hexdigest()
             record_path.write_text(json.dumps(record))
             self.assertIn(reason, " ".join(pr.guest_tools_bundle_problems(bundle)))
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_rejects_redirected_wizard_even_with_intact_programs(self):
+        import hashlib
+        bundle = self.build_bundle()
+        receipt = bundle / "guest-tools-bundle.json"
+        record = json.loads(receipt.read_text())
+        template = bundle / record["template"]
+        disc = template.read_bytes()
+        # Change only the folder and entry fields. Pad the summary so the
+        # report label, index length, HFS layout and program forks stay intact.
+        route = b"|Guest System Report|Guest System Report|-|"
+        self.assertEqual(disc.count(route), 1)
+        changed = disc.replace(route, b"|Network Check|Network Check|-|".ljust(len(route)))
+        template.write_bytes(changed)
+        record["template_sha256"] = hashlib.sha256(changed).hexdigest()
+        receipt.write_text(json.dumps(record))
+        self.assertIn("wizard index", " ".join(pr.guest_tools_bundle_problems(bundle)))
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_rejects_invalid_guest_tools_receipt(self):
+        bundle = self.build_bundle()
+        receipt = bundle / "guest-tools-bundle.json"
+        record = json.loads(receipt.read_text())
+        for field, value in (("tools_digest", "0" * 64), ("artifacts", None),
+                             ("artifacts", dict.fromkeys(record["artifacts"], "bad"))):
+            with self.subTest(field=field, value=value):
+                receipt.write_text(json.dumps({**record, field: value}))
+                self.assertIn(field, " ".join(pr.guest_tools_bundle_problems(bundle)))
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
+    def test_stale_manifest_with_matching_receipt_is_refused(self):
+        import hashlib
+        bundle = self.build_bundle()
+        path = bundle / "guest-tools.json"
+        m = json.loads(path.read_text())
+        m["components"][0]["description"] += " (stale)"
+        path.write_text(json.dumps(m))
+        receipt = bundle / "guest-tools-bundle.json"
+        record = json.loads(receipt.read_text())
+        record["manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        receipt.write_text(json.dumps(record))
+        self.assertIn("manifest differs", " ".join(pr.guest_tools_bundle_problems(bundle)))
 
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
     def test_stage_and_verify_a_built_bundle(self):

@@ -1672,10 +1672,15 @@ static bool LoadUsbMassStorage(UsbMassStorage &s, DeviceStateReader &r)
 
 bool NewWorldMachine::HasInFlightDMA() const
 {
+	// Sound Manager keeps AWACS circular audio rings in DBDMA_RUN | DBDMA_ACTIVE
+	// whenever audio is open, so check only transient mid-callback execution
+	// rather than DbdmaHasInFlightDMA() on AWACS channels.
 	return AtaHasInFlightDMA(&ata_) ||
 	       AtapiHasInFlightDMA(&atapi_) ||
 	       DbdmaHasInFlightDMA(&ata_dbdma_) ||
-	       UsbOhciHasInFlightDMA(&usb_ohci_);
+	       UsbOhciHasInFlightDMA(&usb_ohci_) ||
+	       awacs_tx_dbdma_.executing ||
+	       awacs_rx_dbdma_.executing;
 }
 
 static const uint32_t kNewWorldMachineStateTag = 0x434D574Eu; /* "NWMC" */

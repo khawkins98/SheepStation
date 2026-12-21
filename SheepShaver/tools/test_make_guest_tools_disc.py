@@ -63,6 +63,7 @@ SYS_PRESET = next(c for c in MANIFEST["components"] if c["id"] == "system-preset
 CLASSIC_SW = next(c for c in MANIFEST["components"] if c["id"] == "get-classic-software")
 SETTINGS_APP = next(c for c in MANIFEST["components"] if c["id"] == "sheepstation-settings")
 DOCK_APP = next(c for c in MANIFEST["components"] if c["id"] == "sheepstation-dock")
+HOSTED_GL = next(c for c in MANIFEST["components"] if c["id"] == "hosted-opengl")
 
 CLASSIC_WEB_URLS = (
     "http://10.0.2.2:4430/",
@@ -218,7 +219,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 12)
+        self.assertEqual(MANIFEST["disc_version"], 13)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -227,6 +228,21 @@ class Manifest(unittest.TestCase):
         self.assertIs(DOCK_APP["wizard_default"], False)
         self.assertEqual(DOCK_APP["wizard_entry"], "SheepStation Dock")
         self.assertEqual(DOCK_APP["wizard_mode"], "interactive")
+        self.assertEqual(HOSTED_GL["folder"], "Hosted OpenGL")
+        self.assertEqual(HOSTED_GL["wizard_order"], 75)
+        self.assertIs(HOSTED_GL["wizard_default"], False)
+        self.assertEqual(HOSTED_GL["wizard_entry"], "Install Hosted OpenGL")
+        self.assertEqual(HOSTED_GL["wizard_mode"], "run")
+        self.assertEqual(HOSTED_GL["applies_when"], "hosted-opengl-display")
+        self.assertIn("Isaac Braud", HOSTED_GL["description"])
+        self.assertIn("SheepRazor 0.2.2", HOSTED_GL["description"])
+        self.assertIn("GPL-2.0-or-later", HOSTED_GL["description"])
+        gl_files = {f["name"]: f for f in HOSTED_GL["files"]}
+        self.assertEqual(gl_files["Install Hosted OpenGL"]["artifact"], "install-hosted-opengl")
+        self.assertEqual(gl_files["Restore Apple OpenGL"]["artifact"], "restore-apple-opengl")
+        standalone_gl = gt.load_manifest(gt.DEFAULT_MANIFEST.with_name("hosted-opengl-setup.json"))
+        self.assertEqual(standalone_gl["volume_name"], "Hosted OpenGL Setup")
+        self.assertIn("Isaac Braud", standalone_gl["components"][0]["description"])
         self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
         self.assertEqual(MANIFEST["wizard"], {
             "name": "Setup Guest Tools",
@@ -347,6 +363,11 @@ class Manifest(unittest.TestCase):
         self.assertIn("ITEM|55|0|run|system-preset|", index_text)
         self.assertIn("ITEM|60|0|run|get-classic-software|", index_text)
         self.assertIn("ITEM|70|0|interactive|sheepstation-dock|", index_text)
+        self.assertIn(
+            "ITEM|75|0|run|hosted-opengl|Hosted OpenGL Preview|Hosted OpenGL|"
+            "Install Hosted OpenGL|hosted-opengl-display|",
+            index_text,
+        )
         self.assertNotIn("classic-web-starter", index_text)
 
     def test_sheepstation_dock_read_me_and_tools_digest_golden(self):
@@ -448,6 +469,8 @@ class Manifest(unittest.TestCase):
         bad(lambda m: m.update(wizard={"name": "Secure Web Certificate", "artifact": "setup-guest-tools", "type": "APPL", "creator": "NSGT"}), "already used")
         bad(lambda m: m.update(wizard={"name": "Setup Guest Tools", "artifact": "", "type": "APPL", "creator": "NSGT"}), "artifact")
         bad(lambda m: m.update(wizard={"name": "Setup Guest Tools", "artifact": "setup-guest-tools", "type": "APP", "creator": "NSGT"}), "4 characters")
+        bad(lambda m: m["components"][0]["files"][0].update(type="shlb"), "never bundle shlb or OpenGLLibrary")
+        bad(lambda m: m["components"][0]["files"][0].update(name="OpenGLLibrary"), "never bundle shlb or OpenGLLibrary")
 
     def test_wizard_capacity_and_legacy_fallback(self):
         manifest = copy.deepcopy(MANIFEST)
@@ -606,6 +629,57 @@ class Build(unittest.TestCase):
             if old is not None:
                 os.environ["NS_SHEEPSSL_DIR"] = old
 
+    def test_release_identity_ignores_only_dates_and_crc(self):
+        key = "guest-system-report"
+        raw = macbinary(rsrc=b"report")
+        dated = bytearray(raw)
+        dated[91:99] = bytes.fromhex("e74af06fe74af06f")  # RC2 GuestSystemReport
+        with self.assertRaisesRegex(SystemExit, "header CRC"):
+            gt.release_macbinary(key, bytes(dated))
+        dated[124:126] = gt._macbinary_crc16(dated[:124]).to_bytes(2, "big")
+        self.assertEqual(gt.release_macbinary(key, raw), dated)
+        self.assertEqual(gt.release_macbinary(key, bytes(dated)), dated)
+
+        def digest(data):
+            artifact = gt.sha256_hex(gt.release_macbinary(key, data))
+            return gt.compute_tools_digest(MANIFEST, {key: artifact})
+
+        self.assertNotEqual(digest(raw), digest(macbinary(rsrc=b"Report")))
+        self.assertNotEqual(digest(raw), digest(macbinary(creator=b"TEST", rsrc=b"report")))
+
+    def test_reviewed_forks_ignore_dates_but_detect_wrong_program_and_changed_bytes(self):
+        key = "guest-system-report"
+        pins = gt.release_forks()
+        self.assertIn(key, pins)
+        self.assertNotEqual(pins[key], pins["network-check"])
+        raw = bytearray(macbinary(rsrc=b"report"))
+        raw[83:87] = (3).to_bytes(4, "big")
+        raw[128:128] = b"app" + bytes(125)
+        pins[key] = gt.fork_hashes(b"app", b"report")
+        with mock.patch.object(gt, "release_forks", return_value=pins):
+            raw[94] ^= 1
+            gt.check_release_inputs({key: raw})
+            for offset in (128, 256):
+                changed = raw.copy()
+                changed[offset] ^= 1
+                with self.assertRaisesRegex(SystemExit, "fork mismatch for guest-system-report"):
+                    gt.check_release_inputs({key: changed})
+            with self.assertRaisesRegex(SystemExit, "fork mismatch for network-check"):
+                gt.check_release_inputs({"network-check": raw})
+
+    def test_release_override_rejected_before_staging(self):
+        for key in gt.known_artifacts(MANIFEST):
+            (self.tmp / gt.ARTIFACT_FILENAMES[key]).write_bytes(macbinary())
+        changed = self.tmp / "changed.bin"
+        changed.write_bytes(macbinary(rsrc=b"!" + bytes(255)))
+        pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
+        bundle = self.tmp / "bundle"
+        with mock.patch.object(gt, "release_forks", return_value=pins):
+            with self.assertRaisesRegex(SystemExit, "fork mismatch for guest-system-report"):
+                gt.main(["--release-bundle", "--artifact-dir", str(self.tmp),
+                         "--artifact", f"guest-system-report={changed}", "--bundle-dir", str(bundle)])
+        self.assertFalse(bundle.exists())
+
     def test_template_needs_a_bundle_dir_and_every_artifact(self):
         with self.assertRaises(SystemExit) as cm:
             gt.main(["--template", "--out", str(self.tmp / "x.img")])
@@ -672,7 +746,9 @@ class Build(unittest.TestCase):
             ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
         bundle = self.tmp / "bundle"
-        with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir):
+        pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
+        with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir), \
+                mock.patch.object(gt, "release_forks", return_value=pins):
             gt.main(["--release-bundle", "--bundle-dir", str(bundle)])
         record = json.loads((bundle / gt.BUNDLE_RECORD).read_text())
         self.assertEqual(
@@ -683,9 +759,11 @@ class Build(unittest.TestCase):
                 "guest-system-report",
                 "hibernate-extension",
                 "install-certificate",
+                "install-hosted-opengl",
                 "network-check",
                 "open-start-page",
                 "pointer-extension",
+                "restore-apple-opengl",
                 "set-time-zone",
                 "setup-guest-tools",
                 "setup-hibernate",
@@ -699,6 +777,12 @@ class Build(unittest.TestCase):
                 "webcam-extension",
             ],
         )
+        key = "guest-system-report"
+        raw = (art_dir / gt.ARTIFACT_FILENAMES[key]).read_bytes()
+        self.assertEqual(raw, macbinary())
+        self.assertEqual(record["artifacts"][key], gt.sha256_hex(gt.release_macbinary(key, raw)))
+        index = self._files((bundle / gt.TEMPLATE_NAME).read_bytes())[("Guest Tools Index",)]
+        self.assertIn(b"TOOLS_DIGEST=" + record["tools_digest"].encode() + b"\r", index)
         self.assertIn("tools_digest", record)
         self.assertEqual(
             record["tools_digest"],
@@ -710,6 +794,7 @@ class Build(unittest.TestCase):
             "set-time-zone": 1,
             "sheepstation-printer": 1,
             "hibernate": 2,
+            "hosted-opengl": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
             "desktop-setup": 1,
@@ -777,6 +862,9 @@ class Build(unittest.TestCase):
         self.assertIn(b"ITEM|55|0|run|system-preset|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|60|0|run|get-classic-software|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|70|0|interactive|sheepstation-dock|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|75|0|run|hosted-opengl|", files[("Guest Tools Index",)])
+        self.assertIn(("Hosted OpenGL", "Install Hosted OpenGL"), files)
+        self.assertIn(("Hosted OpenGL", "Restore Apple OpenGL"), files)
         self.assertIn(b"TOOLS_DIGEST=" + record["tools_digest"].encode("ascii") + b"\r",
                       files[("Guest Tools Index",)])
         self.assertIn(("SheepStation Dock", "SheepStation Dock"), files)

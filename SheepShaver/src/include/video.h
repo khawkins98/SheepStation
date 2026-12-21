@@ -21,6 +21,8 @@
 #ifndef VIDEO_H
 #define VIDEO_H
 
+#include <stdint.h>
+
 extern bool VideoActivated(void);
 extern bool VideoSnapshot(int xsize, int ysize, uint8 *p);
 
@@ -298,8 +300,26 @@ extern bool video_can_change_cursor(void);
 extern void video_set_cursor_position(int x, int y, bool visible);
 extern int16 video_mode_change(VidLocals *csSave, uint32 ParamPtr);
 extern bool VideoSwitchToCurrentModeForSnapshot(void);
+// Monotonic generation counter incremented whenever display mode, depth,
+// stride (rowBytes), or framebuffer base changes (including cold open, snapshot
+// mode switch, ATI live PixMap transition, and same-PID Restart). Consumers
+// (2D QuickDraw acceleration and Hosted OpenGL) compare cached generations to
+// invalidate stale geometry/drawables across switches.
+extern uint64_t VideoDisplayModeGeneration(void);
+extern uint64_t VideoBumpDisplayModeGeneration(void);
+extern void VideoRecordConfirmedModeSwitch(uint32 mode_id, uint32 depth_mode,
+                                           uint32 bits, uint32 pixel_size,
+                                           uint32 row_bytes, int width, int height,
+                                           uint32 base_addr);
+extern void VideoRecordModeReopenFailure(int error, bool recovered,
+                                         uint32 active_mode_id, uint32 active_depth_mode,
+                                         uint32 active_bits, uint32 active_pixel_size,
+                                         uint32 active_row_bytes, int active_width,
+                                         int active_height, uint32 active_base_addr);
+extern void VideoRestoreAtiScanout(void);
 extern bool VideoSaveNdrvSnapshotState(uint8 *buf, size_t cap, size_t *out_len);
 extern bool VideoLoadNdrvSnapshotState(const uint8 *buf, size_t len);
+extern void VideoReconcileNdrvSnapshotAfterRamRestore(void);
 extern void video_set_dirty_area(int x, int y, int w, int h);
 
 extern int16 VSLDoInterruptService(uint32 arg1);

@@ -111,7 +111,7 @@ describe("renderSystemArchitectureGroup", () => {
     expect(selected(html)).toEqual(["coherent"]);
     expect(html).not.toContain("aria-pressed");
     const coherentDesc = SYSTEM_ARCHITECTURE_CHOICES.find((c) => c.value === "coherent")!.description;
-    expect(coherentDesc).toContain("Virtual Memory (128, 256 or 512 MB)");
+    expect(coherentDesc).toContain("Virtual Memory (128, 256, 512 or 768 MB");
   });
 
   it("names New Classic's known gaps, that changes persist, and the snapshot", () => {

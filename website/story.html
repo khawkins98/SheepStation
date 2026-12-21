@@ -7,6 +7,7 @@
 <title>Story &amp; credits · SheepStation</title>
 <meta name="description" content="Why SheepStation exists, its SheepShaver lineage, GPL-2.0-or-later licensing, period design inspiration, and artwork credits.">
 <link rel="stylesheet" href="styles.css">
+<script src="site.js" defer></script>
 </head>
 <body data-page="story">
 <a href="#main" class="skip">Skip to content</a>
@@ -14,31 +15,50 @@
 <header class="mast">
 <a class="brand" href="index.html">
 <img src="assets/sheep.png" alt="" width="52" height="52">SheepStation</a>
-<nav aria-label="Main navigation">
-<a href="product.html">Features</a>
-<a href="setup.html">Get started</a>
-<a href="compare.html">Compare</a>
-<a href="architecture.html">How it works</a>
-<a href="download.html">Download</a>
+<nav class="site-nav" aria-label="Main navigation">
+<button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Menu</span></button>
+<ul id="site-menu" class="site-menu" popover="auto">
+<li class="nav-dropdown">
+<button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<ul id="nav-features-menu" class="dropdown-list">
+<li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
+<li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
+<li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
+</ul>
+</li>
+<li><a href="setup.html">Get started</a></li>
+<li><a href="compare.html">Compare</a></li>
+<li class="nav-dropdown">
+<button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-about-menu" popovertarget="nav-about-menu"><span>About</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<ul id="nav-about-menu" class="dropdown-list">
+<li><a href="story.html" aria-current="page"><strong>Story &amp; Credits</strong><span class="nav-sub">SheepShaver lineage, history, and licenses</span></a></li>
+<li><a href="brand.html"><strong>Brand Lookbook</strong><span class="nav-sub">Mascot marks, campaign art, and palettes</span></a></li>
+<li><a href="cd-case.html"><strong>3D CD Artwork</strong><span class="nav-sub">Interactive concept jewel case viewer</span></a></li>
+<li><a href="sitemap.html"><strong>Site Map</strong><span class="nav-sub">Complete index of every page</span></a></li>
+</ul>
+</li>
+<li><a class="nav-download-link" href="download.html">Download</a></li>
+</ul>
 </nav>
 </header>
 <main id="main">
 <section class="story-hero legacy-hero">
 <div class="subhero">
-<p class="kicker">Why SheepStation exists</p>
-<h1>An old friend. <br>A new chapter.</h1>
-<p class="lede">The little utilities. The games. The documents that still matter. Classic Mac OS deserves more than a screenshot of how things used to look.</p>
+<p class="kicker">A note from Ken Hawkins</p>
+<h1>Why build another Mac&nbsp;OS&nbsp;9 emulator?</h1>
+<p class="lede">The day I published SheepStation’s release candidate, I came across <a href="https://github.com/ibraud/SheepRazor">SheepRazor&nbsp;↗</a>, another SheepShaver fork for Apple silicon. That same day, Ptolemy added support for Mac OS 9.2.2. I started making a list.</p>
 </div>
 <figure>
 <img src="assets/sheep.png" width="1254" height="1254" alt="The familiar half-shorn pixel sheep, now flying in four rocket boots" fetchpriority="high">
-<figcaption>The sheep keeps its sense of humor. The boots are new.</figcaption>
+<figcaption>The sheep goes back to SheepShaver. The rocket boots are new.</figcaption>
 </figure>
 </section>
 <section class="section story-opening">
-<p class="kicker">A living desktop</p>
-<h2>Keep the software in the story.</h2>
-<p>Seeing a familiar desktop is only the start. The real joy is opening an old document, poking around a forgotten app, hearing its sound, and discovering what you can still build with it.</p>
-<p>SheepStation exists to make that return feel like opening an app, not maintaining a weekend configuration project. The engine handles translation; the macOS app takes care of the rest.</p>
+<p class="kicker">Mac OS 9 is having a renaissance</p>
+<h2>I kept finding more.</h2>
+<p>For years, <a href="https://github.com/cebix/macemu">SheepShaver&nbsp;↗</a> and <a href="https://www.qemu.org/">QEMU&nbsp;↗</a> have offered different ways back to the classic desktop. Today you can carry one on an iPhone with <a href="https://github.com/carbjo/PocketShaver">PocketShaver&nbsp;↗</a> or open one in a browser with <a href="https://github.com/pappadf/granny-smith">Granny Smith&nbsp;↗</a>.</p>
+<p>AI tools helped me get SheepStation this far. I was curious where else people were using them. Even an H.264 decoder for QuickTime 6 credited an AI assistant. I collected my finds in <a href="https://www.allaboutken.com/posts/20261211-digesting-sheeprazor-mac-os-9-emulation/">Mac OS 9 is having a renaissance&nbsp;↗</a>.</p>
 </section>
 <section class="section story-campaign" id="departure-and-arrival">
 <h2>Departure and arrival.</h2>
@@ -54,39 +74,51 @@
 </div>
 </section>
 <section class="section story-opening">
-<p class="kicker">Standing on sheep-shaped shoulders</p>
-<h2>A hard fork, with a long memory.</h2>
-<p>SheepStation is a hard fork of SheepShaver, standing on decades of work across the <a href="https://github.com/cebix/macemu">cebix/macemu ↗</a>, <a href="https://github.com/kanjitalk755/macemu">kanjitalk755/macemu ↗</a>, and <a href="https://github.com/rcarmo/macemu-jit">rcarmo/macemu-jit ↗</a> branches. During development, the engine was called NewSheep and the app SiliconSheep; today both go by SheepStation. Its thin, host-cooperative architecture is what lets an old Mac borrow so cleanly from a modern one.</p>
-<p>The new chapter adds a native Apple silicon JIT, New World Mac OS 9.2.2 support, and a macOS app designed around it. The rocket sheep is our playful nod to that lineage.</p>
-<p>
-<a href="architecture.html">See what changed under the hood →</a>
-</p>
+<p class="kicker">A living desktop</p>
+<h2>What did you do with your Mac?</h2>
+<p>Maybe you spent an afternoon coaxing a paper plane past the vents in Glider PRO. Maybe you laid out a school newspaper in QuarkXPress. Open the document today and you’ll want the fonts, the tools and the little tricks you remember from the last time you were on deadline.</p>
+<p>We owe that experience to the people who wrote the software and the communities who kept it available. Explore the <a href="software.html#library">Software Library</a> for games from Pangea, Ambrosia and other Mac studios. People are still writing new software for these Macs, too. I wrote about <a href="https://www.allaboutken.com/posts/20261215-compiling-powerpc-apps-mac-os-9-retro68/">building PowerPC apps with Retro68&nbsp;↗</a>.</p>
 </section>
-<section class="section story-focus">
-<h2>A smaller promise, worth keeping.</h2>
-<p>Focusing on Mac OS 9.2.2 on Apple silicon lets the installer, engine, graphics, sound, and app improve together, aiming for one coherent experience rather than claiming to run everything.</p>
-<p>
-<a href="product.html">Explore features &amp; live gallery →</a> · <a href="download.html">Download &amp; source →</a>
-</p>
+<section class="section story-opening" id="why-sheepshaver">
+<p class="kicker">Why SheepShaver?</p>
+<h2>How much of a Power Mac do you need?</h2>
+<p>Take <a href="https://github.com/dadanobel/ptolemy">Ptolemy&nbsp;↗</a>. It translates PowerPC instructions to ARM64 and runs the translated code under Apple’s Hypervisor.framework. That lets the virtual machine’s page tables translate PowerPC memory addresses. Ptolemy can boot both Mac OS 9 and Mac OS X. Its own Classic extension brings files and clipboard contents across to the host.</p>
+<p>My bet was that SheepShaver’s lightweight design had more to give. What if we put all that effort into one system, Mac OS 9.2.2? Our translator handles PowerPC addresses in software. In return, when translated code needs a host service, it can call the emulator directly in the same process. Apple’s New World ROM starts up the Mac, and we can choose where to hand work directly to macOS.</p>
+<p>You can see the choice in something as ordinary as an Ethernet card. Mac OS can send it through an emulated Ethernet card, or our experimental driver can skip the card and hand it straight to the host. That shortcut can save emulation work, but it takes a driver that understands both sides. Software that expects to talk to a particular piece of hardware still needs that hardware’s behavior.</p>
+<p>Once you can work on both sides, you can get a little inventive. <a href="architecture.html#sheepssl">SheepSSL</a> lets an old browser leave modern TLS to the host. For <a href="unclassic.html">UnClassic</a>, we imagined a 64-bit coprocessor card. In practice, Firefox runs in an optional Linux environment while Mac OS 9 draws the window around it.</p>
+<p><a href="architecture.html">See how it works →</a> · <a href="compare.html#benchmarks">Compare results in classic apps →</a></p>
 </section>
 <section class="section story-reading">
 <p class="kicker">From the workbench</p>
 <h2>How this chapter began.</h2>
-<p>Ken’s August 2026 post chronicles why he embarked on bringing SheepShaver’s design to New World Mac OS 9.2 on Apple silicon, followed by the December 2026 release-candidate writeup.</p>
-<p><a href="https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/">Read the August 2026 development story ↗</a> · <a href="https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/">Read the December 2026 release post ↗</a></p>
+<p>I wrote about getting Mac OS 9.2 to boot in August. By December, you could try it on your own Mac.</p>
+<p><a href="https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/">Read the August 2026 development story&nbsp;↗</a> · <a href="https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/">Read the December 2026 release candidate post&nbsp;↗</a></p>
 </section>
 <section class="section copy-limit" id="credits">
 <p class="kicker">Sources &amp; credits</p>
+<h2>Who helped us get here?</h2>
+<p><strong>The Mac at the heart of SheepStation.</strong> Christian Bauer, Marc Hellwig and the <a href="https://github.com/cebix/macemu">macemu contributors&nbsp;↗</a> gave us Basilisk II and SheepShaver. Gwenolé Beauchesne built the Kheperix PowerPC core and recorded test results on real PowerPC hardware that we still use today. Our fork comes through <a href="https://github.com/kanjitalk755/macemu">kanjitalk755’s community branch&nbsp;↗</a> and Rui Carmo’s <a href="https://github.com/rcarmo/macemu-jit">work on ARM64 Linux&nbsp;↗</a>.</p>
+<p><strong>Getting to the desktop.</strong> Elliot Nunn’s <a href="https://github.com/elliotnunn/NanoKernel">NanoKernel research&nbsp;↗</a> helped us follow the handoff from PowerPC to 68k code. When startup stalled, we could trace a working boot in <a href="https://www.qemu.org/">QEMU&nbsp;↗</a> with OpenBIOS and see where our Mac took a different turn. We checked our reading of Apple’s disk partition format against <a href="https://github.com/dingusdev/dingusppc">DingusPPC&nbsp;↗</a> and <a href="https://pearpc.sourceforge.net/">PearPC&nbsp;↗</a>.</p>
+<p><strong>Sharing a desktop.</strong> We adapted the way Isaac Braud’s <a href="https://github.com/ibraud/SheepRazor">SheepRazor&nbsp;↗</a> reads QuickDraw regions to work out which parts of the desktop belong to Mac OS windows and menus. <a href="https://github.com/mcbridet/Blue">Blue&nbsp;↗</a> and <a href="https://github.com/chromasystemprofessional/Zac-OS-9">Zac-OS-9&nbsp;↗</a> also helped shape the design of Seamless Mode.</p>
+<h3>Everyday details</h3>
+<p><strong>Opening an MP3.</strong> Why would QuickTime and Audion both ignore a song in a shared folder? Classic apps look at the Mac file type. We brought over <a href="https://github.com/mihaip/macemu">Mihai Parparita’s fix&nbsp;↗</a> to give MP3s the four letters those players expect, <code>MPEG</code>. Once the music starts, <a href="https://github.com/billcavalieri/macemu/tree/sheepforce">Bill Cavalieri’s sheepforce&nbsp;↗</a> helped us get Pause right by clearing audio still waiting to play.</p>
+<p><strong>Scrolling and playing.</strong> We learned from carbjo’s work on PocketShaver how to add up small trackpad movements until they make a full scroll step. SheepRazor also showed us how to translate the sticks, triggers and buttons on modern gamepads into input a classic game can use.</p>
+<h3>Checking the results</h3>
+<p><strong>Which file did you open?</strong> <a href="https://github.com/mihaip/macemu/pull/1">seishun’s work on Japanese filenames&nbsp;↗</a> gave us a test for shared folders. With MacJapanese selected, we looked up two files named ア and ヂ. Whichever we asked for first came back twice. Our <a href="https://github.com/khawkins98/SheepStation/pull/142">fix after RC2&nbsp;↗</a> keeps the names distinct and preserves whole characters when shortening long names.</p>
+<p><strong>Did it actually print?</strong> Seeing a printer in the Chooser is a good start. The <a href="https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md">Granny Smith team’s LaserWriter notes&nbsp;↗</a> helped us follow what happens next. In a separate <a href="https://github.com/khawkins98/SheepStation/pull/44">AppleTalk experiment&nbsp;↗</a>, we sent 80 numbered lines from SimpleText. All 80 came out in order across two PDF pages. That prototype ran on a private network. SheepStation’s built-in PDF printer uses LPR.</p>
+<p><strong>Drawing the right pixels.</strong> Sierra Burkhart’s work on <a href="https://github.com/carbjo/PocketShaver">PocketShaver&nbsp;↗</a> pointed us to tricky cases when QuickDraw copies a rectangle of pixels. We took a testing tip from dadanobel’s <a href="https://github.com/dadanobel/ptolemy">Ptolemy&nbsp;↗</a>, too. We write the name of each 3D test to disk before asking the Mac to draw, so even a crash leaves a clue.</p>
+<p><strong>Translating PowerPC instructions.</strong> We studied how the <a href="https://github.com/dolphin-emu/dolphin">Dolphin emulator&nbsp;↗</a> encodes constants in ARM64 instructions. Our <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/planning/EPICYCLE-DECISION.md">experiments with Ptolemy’s Epicycle core&nbsp;↗</a> helped us see where our own translator was spending time between blocks of code. Epicycle also inspired <a href="https://github.com/khawkins98/SheepStation/pull/150">an experiment with loops&nbsp;↗</a>. Can we keep the values a loop uses most in the processor’s registers instead of reloading them on every pass?</p>
+<p>See the <a href="https://github.com/khawkins98/SheepStation/blob/main/COPYRIGHT">code credits&nbsp;↗</a> for what we inherited and the <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/newworld-boot/glossary-and-sources.md">glossary and sources&nbsp;↗</a> for the research behind the machine.</p>
 <h2>Licensing, trademarks &amp; artwork.</h2>
-<p>SheepStation builds on SheepShaver’s original authors (Christian Bauer and Gwenolé Beauchesne) and the <a href="https://github.com/cebix/macemu">cebix/macemu ↗</a>, <a href="https://github.com/kanjitalk755/macemu">kanjitalk755/macemu ↗</a>, and <a href="https://github.com/rcarmo/macemu-jit">rcarmo/macemu-jit ↗</a> branches. It is free software under <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a> (<a href="https://github.com/khawkins98/sheepstation">project repository ↗</a>).</p>
+<p>SheepStation is free software under <a href="https://github.com/khawkins98/SheepStation/blob/main/COPYING">GPL-2.0-or-later&nbsp;↗</a> (<a href="https://github.com/khawkins98/SheepStation">project repository&nbsp;↗</a>). Full open-source notices for bundled components are also readable offline inside the app via <strong>Help → Third-Party Acknowledgements…</strong>.</p>
 <p>The GPL covers the code, not the name: “SheepStation” and the SheepStation logo are trademarks of Ken Hawkins. Forks are welcome; if you distribute a modified version, please give it a different name so it isn’t mistaken for official SheepStation releases. This is a trademark request, not an additional condition on the GPL. Mac OS and Macintosh are trademarks of Apple Inc.</p>
-<p>The <a href="product.html#tear-sheet">9-feature print spread</a> draws inspiration from Apple’s 1999 Mac OS 9 retail box and feature sheet preserved on <a href="https://www.apfelwiki.de/Main/MacOS9">ApfelWiki ↗</a>. The <a href="cd-case.html">3D CD packaging</a> takes inspiration from <cite>Copland Developer Release: Tools Edition</cite> (thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple ↗</a>), and the <a href="setup.html">setup booklet</a> takes cues from the <a href="https://archive.org/details/imacbooklet/mode/2up">original iMac booklet on Internet Archive ↗</a>.</p>
-<p>Object cutouts, the Collector’s Box, G4 processor illustration, rocket campaign panels, and CD art are generated concept illustrations, not photos of physical products for sale. App screenshots are genuine, unmodified interface captures (wrapped in CSS framing on hero pages). Arne Claus designed the Simple DirectMedia Layer logo (<a href="https://wiki.libsdl.org/SDL3/FAQGeneral#is-there-an-official-logo">SDL logo credit ↗</a>). See the <a href="brand.html">brand lookbook →</a> for typography, palette, and mascot notes.</p>
-<p>Site copy is grounded in the repository’s <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/RELEASE-NOTES.md">release notes ↗</a>, <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/FAQ.md">FAQ ↗</a>, and <a href="https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md">app guide ↗</a>.</p>
+<p>The <a href="product.html#tear-sheet">9-feature print spread</a> draws inspiration from Apple’s 1999 Mac OS 9 retail box and feature sheet preserved on <a href="https://www.apfelwiki.de/Main/MacOS9">ApfelWiki&nbsp;↗</a>. The <a href="cd-case.html">3D CD packaging</a> takes inspiration from <cite>Copland Developer Release: Tools Edition</cite> (thanks to <a href="https://www.reddit.com/r/VintageApple/comments/1g08bni/we_dreamed_about_this_os_for_years_in_the_90s/">u/MrFahrenheit_451 on r/VintageApple&nbsp;↗</a>), and the <a href="setup.html">setup booklet</a> takes cues from the <a href="https://archive.org/details/imacbooklet/mode/2up">original iMac booklet on Internet Archive&nbsp;↗</a>.</p>
+<p>Object cutouts, the Collector’s Box, G4 processor illustration, UnClassic 64 card and concept box, rocket campaign panels, and CD art are generated concept illustrations, not photos of physical products for sale. App screenshots are genuine, unmodified interface captures (wrapped in CSS framing on hero pages). Arne Claus designed the Simple DirectMedia Layer logo (<a href="https://wiki.libsdl.org/SDL3/FAQGeneral#is-there-an-official-logo">SDL logo credit&nbsp;↗</a>). See the <a href="brand.html">brand lookbook →</a> for typography, palette, and mascot notes.</p>
+<p>Site copy is grounded in the repository’s <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/RELEASE-NOTES.md">release notes&nbsp;↗</a>, <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/FAQ.md">FAQ&nbsp;↗</a>, and <a href="https://github.com/khawkins98/SheepStation/blob/main/SheepStation/README.md">app guide&nbsp;↗</a>.</p>
 </section>
 </main>
 <footer class="footer">
-<span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
+<span>SheepStation · <a href="https://github.com/khawkins98/SheepStation/blob/main/COPYING">GPL-2.0-or-later&nbsp;↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple Inc. or the original SheepShaver authors and maintainers. “SheepStation” and its logo are trademarks of Ken Hawkins; Mac OS and Macintosh are trademarks of Apple Inc. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span class="footer-links">
 <a href="product.html">Features</a>
@@ -96,7 +128,7 @@
 <a href="download.html">Download</a>
 <a href="story.html" aria-current="page">Story &amp; credits</a>
 <a href="sitemap.html">Site map</a>
-<a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
+<a href="https://github.com/khawkins98/SheepStation#readme">GitHub&nbsp;↗</a>
 </span>
 </footer>
 </div>

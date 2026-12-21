@@ -537,6 +537,34 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (strcmp(mode, "case_e") == 0) {
+        /* Cooperative teardown while receive_func is blocked in sem_wait(&int_ack). */
+        g_pref_nonet = false;
+        g_pref_ether = "slirp";
+        g_slirp_init_ret = 0;
+        g_pipe_calls = 0;
+        g_fail_pipe_on_call = 0;
+        g_close_ebadf = 0;
+        const int fds_before = count_open_fds();
+        ether_driver_opened = true;
+        EtherInit();
+        assert(net_open);
+        const uint8 pkt[4] = {0xaa, 0xbb, 0xcc, 0xdd};
+        assert(write(slirp_output_fd, pkt, sizeof(pkt)) == (ssize_t)sizeof(pkt));
+        usleep(20000);
+        EtherExit();
+        ether_driver_opened = false;
+        assert(!net_open);
+        const int fds_after = count_open_fds();
+        if (fds_after != fds_before || g_close_ebadf != 0) {
+            fprintf(stderr, "FAIL Case E: fds before=%d after=%d ebadf=%d\n",
+                    fds_before, fds_after, g_close_ebadf);
+            return 1;
+        }
+        printf("PASS Case E\n");
+        return 0;
+    }
+
     return 2;
 }
 """
@@ -779,6 +807,17 @@ class EtherTeardownAndUbTest(unittest.TestCase):
         misc_h = (ROOT / "shared/slirp/misc.h").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"(?m)^\s*add_emu\s*\(", misc_c))
         self.assertIsNone(re.search(r"(?m)\badd_emu\b", misc_h))
+
+    def test_case_e_cooperative_shutdown_without_pthread_cancel(self):
+        ether_src = ETHER_UNIX_CPP.read_text(encoding="utf-8")
+        self.assertNotIn("pthread_cancel(", ether_src)
+        self.assertNotIn("pthread_testcancel(", ether_src)
+        self.assertNotIn("pthread_setcancelstate(", ether_src)
+        with tempfile.TemporaryDirectory() as td:
+            exe = self._compile_ether_harness(Path(td))
+            res = subprocess.run([str(exe), "case_e"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("PASS Case E", res.stdout)
 
 
 if __name__ == "__main__":

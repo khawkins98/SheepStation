@@ -687,17 +687,18 @@ static void stop_threads() {
 }
 
 static bool close_sdl_audio() {
-	/* stream_func reads both producer streams. Stop its device before tearing
-	 * either dependency down, then destroy the callback owner after the join. */
-	if (main_open_sdl_stream)
-		SDL_PauseAudioDevice(SDL_GetAudioStreamDevice(main_open_sdl_stream));
-	stop_threads();
+	/* stream_func reads both producer streams. Pause and destroy the callback
+	 * owner first so SDL drains and fences any in-flight stream_func() before
+	 * stop_threads() tears down interrupt_stream and native_stream. */
+	bool had_stream = false;
 	if (main_open_sdl_stream) {
+		SDL_PauseAudioDevice(SDL_GetAudioStreamDevice(main_open_sdl_stream));
 		SDL_DestroyAudioStream(main_open_sdl_stream);
 		main_open_sdl_stream = NULL;
-		return true;
+		had_stream = true;
 	}
-	return false;
+	stop_threads();
+	return had_stream;
 }
 
 static bool open_audio(void)

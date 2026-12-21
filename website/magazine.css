@@ -334,6 +334,58 @@ body[data-page="product"] .footer {
   max-inline-size: none;
 }
 
+/* Two-card v1.0.0-rc.2 spotlight below the 9-tile tear-sheet */
+.rc2-spotlight {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem 1.5rem;
+  margin-block-start: clamp(1.5rem, 3vw, 2.25rem);
+}
+
+.rc2-spotlight-card {
+  background: var(--ad-paper);
+  border-top: 3px solid var(--site-accent);
+  padding: clamp(1.25rem, 2.5vw, 1.75rem);
+  box-shadow:
+    0 1px 2px rgba(15, 25, 38, 0.08),
+    0 12px 30px -16px rgba(15, 25, 38, 0.15),
+    0 0 0 1px rgba(0, 0, 0, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.rc2-spotlight-card .kicker {
+  margin: 0;
+}
+
+.rc2-spotlight-card h2 {
+  margin: 0;
+  font: normal clamp(1.3rem, 1.05rem + 0.9vw, 1.65rem)/1.16 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.02em;
+  color: var(--ad-ink);
+}
+
+.rc2-spotlight-card p {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.56;
+  color: var(--ad-body);
+}
+
+.rc2-spotlight-card a {
+  margin-top: auto;
+  padding-top: 0.4rem;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+@media (max-width: 780px) {
+  .rc2-spotlight {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Dedicated live screenshot gallery beneath the 3x3 print sheet */
 .ad-gallery-band {
   margin-block-start: clamp(2rem, 4vw, 3rem);

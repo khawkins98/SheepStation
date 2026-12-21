@@ -39,6 +39,8 @@
  */
 
 #define WANT_SYS_IOCTL_H
+#include <limits.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <slirp.h>
 #include "printer.h"
@@ -390,6 +392,33 @@ tcp_sockclosed(tp)
  * nonblocking.  Connect returns after the SYN is sent, and does 
  * not wait for ACK+SYN.
  */
+static int slirp_allow_host_loopback(void)
+{
+  const char *e = getenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
+  return (e != NULL && e[0] == '1' && e[1] == '\0') ? 1 : 0;
+}
+
+/*
+ * Default-refuse direct guest traffic to 10.0.2.x aliases (except CTL_DNS
+ * port 53 when allow_dns_53 != 0), host loopback 127.0.0.0/8, and unspecified
+ * 0.0.0.0/8 unless NS_SLIRP_ALLOW_HOST_LOOPBACK=1. Shared across TCP, UDP,
+ * and ICMP echo forwarding.
+ */
+int slirp_dest_blocked(uint32_t faddr_net, uint16_t fport_net, int allow_dns_53)
+{
+  const uint32_t faddr_h = ntohl(faddr_net);
+  const int is_alias = (faddr_net & htonl(0xffffff00u)) == special_addr.s_addr;
+  const int is_dns_53 = is_alias && ((faddr_h & 0xffu) == CTL_DNS) &&
+                        allow_dns_53 && (fport_net == htons(53));
+  const int is_host_loopback = (faddr_h >> 24) == 127u;
+  const int is_unspecified = (faddr_h >> 24) == 0u;
+  if (((is_alias && !is_dns_53) || is_host_loopback || is_unspecified) &&
+      !slirp_allow_host_loopback()) {
+    return 1;
+  }
+  return 0;
+}
+
 int tcp_fconnect(so)
      struct socket *so;
 {
@@ -442,6 +471,17 @@ int tcp_fconnect(so)
       errno = ECONNREFUSED;
       return -1;
     }
+  }
+
+  /*
+   * Default-refuse direct guest TCP connections to 10.0.2.x aliases (other
+   * than CTL_DNS port 53 and services intercepted above), host loopback
+   * (127.0.0.0/8), and unspecified 0.0.0.0/8 so guest code cannot reach host
+   * loopback daemons unless NS_SLIRP_ALLOW_HOST_LOOPBACK=1.
+   */
+  if (slirp_dest_blocked(so->so_faddr.s_addr, so->so_fport, 1)) {
+    errno = ECONNREFUSED;
+    return -1;
   }
 
   if( (ret=so->s=socket(AF_INET,SOCK_STREAM,0)) >= 0) {
@@ -603,17 +643,17 @@ tcp_attach(so)
  */
 struct tos_t tcptos[] = {
 	  {0, 20, IPTOS_THROUGHPUT, 0},	/* ftp data */
-	  {21, 21, IPTOS_LOWDELAY,  EMU_FTP},	/* ftp control */
+	  {21, 21, IPTOS_LOWDELAY,  0},	/* ftp control (legacy EMU_FTP disabled) */
 	  {0, 23, IPTOS_LOWDELAY, 0},	/* telnet */
 	  {0, 80, IPTOS_THROUGHPUT, 0},	/* WWW */
 	  {0, 513, IPTOS_LOWDELAY, EMU_RLOGIN|EMU_NOCONNECT},	/* rlogin */
 	  {0, 514, IPTOS_LOWDELAY, EMU_RSH|EMU_NOCONNECT},	/* shell */
 	  {0, 544, IPTOS_LOWDELAY, EMU_KSH},		/* kshell */
 	  {0, 543, IPTOS_LOWDELAY, 0},	/* klogin */
-	  {0, 6667, IPTOS_THROUGHPUT, EMU_IRC},	/* IRC */
-	  {0, 6668, IPTOS_THROUGHPUT, EMU_IRC},	/* IRC undernet */
-	  {0, 7070, IPTOS_LOWDELAY, EMU_REALAUDIO }, /* RealAudio control */
-	  {0, 113, IPTOS_LOWDELAY, EMU_IDENT }, /* identd protocol */
+	  {0, 6667, IPTOS_THROUGHPUT, 0},	/* IRC (legacy EMU_IRC disabled) */
+	  {0, 6668, IPTOS_THROUGHPUT, 0},	/* IRC undernet (legacy EMU_IRC disabled) */
+	  {0, 7070, IPTOS_LOWDELAY, 0}, /* RealAudio control (legacy EMU_REALAUDIO disabled) */
+	  {0, 113, IPTOS_LOWDELAY, 0}, /* identd protocol (legacy EMU_IDENT disabled) */
 	  {0, 0, 0, 0}
 };
 
@@ -676,6 +716,46 @@ int do_echo = -1;
  * 
  * NOTE: if you return 0 you MUST m_free() the mbuf!
  */
+static char *
+slirp_memmem_cstr(const char *hay, size_t haylen, const char *needle)
+{
+	size_t nlen = strlen(needle);
+	if (nlen == 0)
+		return (char *)hay;
+	if (hay == NULL || haylen < nlen)
+		return NULL;
+	for (size_t i = 0; i <= haylen - nlen; ++i) {
+		if (memcmp(hay + i, needle, nlen) == 0)
+			return (char *)(hay + i);
+	}
+	return NULL;
+}
+
+/*
+ * Rewrite m->m_data[prefix_len ..] with repl[0 .. repl_len) without any
+ * out-of-bounds trailing NUL write, growing the mbuf via m_inc if needed.
+ */
+static int
+slirp_mbuf_replace(struct mbuf *m, size_t prefix_len, const char *repl, size_t repl_len)
+{
+	const char *base = (m->m_flags & M_EXT) ? m->m_ext : m->m_dat;
+	ptrdiff_t headroom = m->m_data - base;
+	if (headroom < 0 || prefix_len > (size_t)INT_MAX || repl_len > (size_t)INT_MAX - prefix_len)
+		return -1;
+	size_t new_len = prefix_len + repl_len;
+	if ((size_t)M_ROOM(m) < new_len) {
+		if ((size_t)headroom > (size_t)INT_MAX - new_len)
+			return -1;
+		m_inc(m, (int)((size_t)headroom + new_len));
+		if ((size_t)M_ROOM(m) < new_len)
+			return -1;
+	}
+	if (repl_len > 0)
+		memcpy(m->m_data + prefix_len, repl, repl_len);
+	m->m_len = (int)new_len;
+	return 0;
+}
+
 int
 tcp_emu(so, m)
 	struct socket *so;
@@ -692,6 +772,8 @@ tcp_emu(so, m)
 	DEBUG_ARG("m = %lx", (long)m);
 	
 	int x, i;
+	if (m == NULL || m->m_data == NULL || m->m_len < 0)
+		return 1;
 	switch(so->so_emu) {
 		
 	 case EMU_IDENT:
@@ -704,13 +786,41 @@ tcp_emu(so, m)
 			struct sockaddr_in addr;
 			socklen_t addrlen = sizeof(struct sockaddr_in);
 			struct sbuf *so_rcv = &so->so_rcv;
-			
-			memcpy(so_rcv->sb_wptr, m->m_data, m->m_len);
-			so_rcv->sb_wptr += m->m_len;
-			so_rcv->sb_rptr += m->m_len;
-			m->m_data[m->m_len] = 0; /* NULL terminate */
-			if (strchr(m->m_data, '\r') || strchr(m->m_data, '\n')) {
-				if (sscanf(so_rcv->sb_data, "%d%*[ ,]%d", &n1, &n2) == 2) {
+			size_t avail;
+
+			if (so_rcv->sb_data == NULL || so_rcv->sb_datalen == 0 ||
+			    so_rcv->sb_wptr < so_rcv->sb_data ||
+			    so_rcv->sb_wptr >= so_rcv->sb_data + so_rcv->sb_datalen) {
+				if (so_rcv->sb_data != NULL) {
+					so_rcv->sb_cc = 0;
+					so_rcv->sb_rptr = so_rcv->sb_wptr = so_rcv->sb_data;
+				}
+				so->so_emu = 0;
+				m_free(m);
+				return 0;
+			}
+			/* Reserve 1 byte at the tail for NUL-termination before sscanf(). */
+			avail = (size_t)((so_rcv->sb_data + so_rcv->sb_datalen) - so_rcv->sb_wptr);
+			if ((size_t)m->m_len >= avail) {
+				so_rcv->sb_cc = 0;
+				so_rcv->sb_rptr = so_rcv->sb_wptr = so_rcv->sb_data;
+				so->so_emu = 0;
+				if (sototcpcb(so) && sototcpcb(so)->t_state == TCPS_ESTABLISHED)
+					tcp_sockclosed(sototcpcb(so));
+				m_free(m);
+				return 0;
+			}
+			if (m->m_len > 0) {
+				memcpy(so_rcv->sb_wptr, m->m_data, (size_t)m->m_len);
+				so_rcv->sb_wptr += m->m_len;
+				so_rcv->sb_rptr = so_rcv->sb_wptr;
+			}
+			*so_rcv->sb_wptr = '\0';
+			if (memchr(m->m_data, '\r', (size_t)m->m_len) != NULL ||
+			    memchr(m->m_data, '\n', (size_t)m->m_len) != NULL) {
+				n1 = 0;
+				n2 = 0;
+				if (sscanf(so_rcv->sb_data, "%u%*[ ,]%u", &n1, &n2) == 2) {
 					HTONS(n1);
 					HTONS(n2);
 					/* n2 is the one on our host */
@@ -726,9 +836,17 @@ tcp_emu(so, m)
 						}
 					}
 				}
-				so_rcv->sb_cc = sprintf(so_rcv->sb_data, "%d,%d\r\n", n1, n2);
-				so_rcv->sb_rptr = so_rcv->sb_data;
-				so_rcv->sb_wptr = so_rcv->sb_data + so_rcv->sb_cc;
+				{
+					int written = snprintf(so_rcv->sb_data, so_rcv->sb_datalen,
+					                       "%u,%u\r\n", n1, n2);
+					if (written < 0)
+						written = 0;
+					else if ((u_int)written >= so_rcv->sb_datalen)
+						written = (int)(so_rcv->sb_datalen - 1);
+					so_rcv->sb_cc = (u_int)written;
+					so_rcv->sb_rptr = so_rcv->sb_data;
+					so_rcv->sb_wptr = so_rcv->sb_data + so_rcv->sb_cc;
+				}
 			}
 			m_free(m);
 			return 0;
@@ -1031,25 +1149,35 @@ do_prompt:
 		}
 #endif		
         case EMU_FTP: /* ftp */
-		*(m->m_data+m->m_len) = 0; /* NULL terminate for strstr */
-		if ((bptr = (char *)strstr(m->m_data, "ORT")) != NULL) {
+		if (m->m_len <= 0)
+			return 1;
+		if ((bptr = slirp_memmem_cstr(m->m_data, (size_t)m->m_len, "ORT")) != NULL) {
 			struct socket * control_so = so;
+			size_t prefix_len = (size_t)(bptr - m->m_data);
+			size_t rem = (size_t)m->m_len - prefix_len;
+			char scanbuf[512];
+			char outbuf[512];
+			size_t copy_len = rem < sizeof(scanbuf) - 1 ? rem : sizeof(scanbuf) - 1;
+			memcpy(scanbuf, bptr, copy_len);
+			scanbuf[copy_len] = '\0';
+			buff[0] = '\0';
 			/*
 			 * Need to emulate the PORT command
-			 */			
-			x = sscanf(bptr, "ORT %d,%d,%d,%d,%d,%d\r\n%255[^\177]", 
+			 */
+			x = sscanf(scanbuf, "ORT %u,%u,%u,%u,%u,%u\r\n%255[^\177]",
 				   &n1, &n2, &n3, &n4, &n5, &n6, buff);
 			if (x < 6)
 			   return 1;
-			
-			laddr = htonl((n1 << 24) | (n2 << 16) | (n3 << 8) | (n4));
-			lport = htons((n5 << 8) | (n6));
-			
+
+			laddr = htonl(((n1 & 0xffu) << 24) | ((n2 & 0xffu) << 16) |
+			              ((n3 & 0xffu) << 8) | (n4 & 0xffu));
+			lport = htons(((n5 & 0xffu) << 8) | (n6 & 0xffu));
+
 			if ((so = solisten(0, laddr, lport, SS_FACCEPTONCE)) == NULL)
 			   return 1;
-			
+
 			n6 = ntohs(so->so_fport);
-			
+
 			n5 = (n6 >> 8) & 0xff;
 			n6 &= 0xff;
 
@@ -1066,47 +1194,69 @@ do_prompt:
 					laddr = ntohl(our_addr.s_addr);
 				}
 			}
-			
+
 			n1 = ((laddr >> 24) & 0xff);
 			n2 = ((laddr >> 16) & 0xff);
 			n3 = ((laddr >> 8)  & 0xff);
 			n4 =  (laddr & 0xff);
-			
-			m->m_len = bptr - m->m_data; /* Adjust length */
-			m->m_len += sprintf(bptr,"ORT %d,%d,%d,%d,%d,%d\r\n%s", 
-					    n1, n2, n3, n4, n5, n6, x==7?buff:"");
+
+			{
+				int out_len = snprintf(outbuf, sizeof(outbuf),
+				                       "ORT %u,%u,%u,%u,%u,%u\r\n%s",
+				                       n1, n2, n3, n4, n5, n6, x == 7 ? buff : "");
+				if (out_len < 0 || (size_t)out_len >= sizeof(outbuf) ||
+				    slirp_mbuf_replace(m, prefix_len, outbuf, (size_t)out_len) != 0) {
+					m_free(m);
+					return 0;
+				}
+			}
 			return 1;
-		} else if ((bptr = (char *)strstr(m->m_data, "27 Entering")) != NULL) {
+		} else if ((bptr = slirp_memmem_cstr(m->m_data, (size_t)m->m_len, "27 Entering")) != NULL) {
+			size_t prefix_len = (size_t)(bptr - m->m_data);
+			size_t rem = (size_t)m->m_len - prefix_len;
+			char scanbuf[512];
+			char outbuf[512];
+			size_t copy_len = rem < sizeof(scanbuf) - 1 ? rem : sizeof(scanbuf) - 1;
+			memcpy(scanbuf, bptr, copy_len);
+			scanbuf[copy_len] = '\0';
+			buff[0] = '\0';
 			/*
 			 * Need to emulate the PASV response
 			 */
-			x = sscanf(bptr, "27 Entering Passive Mode (%d,%d,%d,%d,%d,%d)\r\n%255[^\177]",
+			x = sscanf(scanbuf, "27 Entering Passive Mode (%u,%u,%u,%u,%u,%u)\r\n%255[^\177]",
 				   &n1, &n2, &n3, &n4, &n5, &n6, buff);
 			if (x < 6)
 			   return 1;
-			
-			laddr = htonl((n1 << 24) | (n2 << 16) | (n3 << 8) | (n4));
-			lport = htons((n5 << 8) | (n6));
-			
+
+			laddr = htonl(((n1 & 0xffu) << 24) | ((n2 & 0xffu) << 16) |
+			              ((n3 & 0xffu) << 8) | (n4 & 0xffu));
+			lport = htons(((n5 & 0xffu) << 8) | (n6 & 0xffu));
+
 			if ((so = solisten(0, laddr, lport, SS_FACCEPTONCE)) == NULL)
 			   return 1;
-			
+
 			n6 = ntohs(so->so_fport);
-			
+
 			n5 = (n6 >> 8) & 0xff;
 			n6 &= 0xff;
-			
+
 			laddr = ntohl(so->so_faddr.s_addr);
-			
+
 			n1 = ((laddr >> 24) & 0xff);
 			n2 = ((laddr >> 16) & 0xff);
 			n3 = ((laddr >> 8)  & 0xff);
 			n4 =  (laddr & 0xff);
-			
-			m->m_len = bptr - m->m_data; /* Adjust length */
-			m->m_len += sprintf(bptr,"27 Entering Passive Mode (%d,%d,%d,%d,%d,%d)\r\n%s",
-					    n1, n2, n3, n4, n5, n6, x==7?buff:"");
-			
+
+			{
+				int out_len = snprintf(outbuf, sizeof(outbuf),
+				                       "27 Entering Passive Mode (%u,%u,%u,%u,%u,%u)\r\n%s",
+				                       n1, n2, n3, n4, n5, n6, x == 7 ? buff : "");
+				if (out_len < 0 || (size_t)out_len >= sizeof(outbuf) ||
+				    slirp_mbuf_replace(m, prefix_len, outbuf, (size_t)out_len) != 0) {
+					m_free(m);
+					return 0;
+				}
+			}
 			return 1;
 		}
 		
@@ -1120,6 +1270,8 @@ do_prompt:
 		 * of the connection as a NUL-terminated decimal ASCII string.
 		 */
 		so->so_emu = 0;
+		if (m->m_len <= 0)
+			return 1;
 		for (lport = 0, i = 0; i < m->m_len-1; ++i) {
 			if (m->m_data[i] < '0' || m->m_data[i] > '9')
 				return 1;       /* invalid number */
@@ -1127,43 +1279,69 @@ do_prompt:
 			lport += m->m_data[i] - '0';
 		}
 		if (m->m_data[m->m_len-1] == '\0' && lport != 0 &&
-		    (so = solisten(0, so->so_laddr.s_addr, htons(lport), SS_FACCEPTONCE)) != NULL)
-			m->m_len = sprintf(m->m_data, "%d", ntohs(so->so_fport))+1;
+		    (so = solisten(0, so->so_laddr.s_addr, htons(lport), SS_FACCEPTONCE)) != NULL) {
+			int out_len = snprintf(m->m_data, (size_t)M_ROOM(m), "%d", ntohs(so->so_fport));
+			if (out_len >= 0 && out_len < M_ROOM(m))
+				m->m_len = out_len + 1;
+		}
 		return 1;
 		
 	 case EMU_IRC:
 		/*
 		 * Need to emulate DCC CHAT, DCC SEND and DCC MOVE
 		 */
-		*(m->m_data+m->m_len) = 0; /* NULL terminate the string for strstr */
-		if ((bptr = (char *)strstr(m->m_data, "DCC")) == NULL)
+		if (m->m_len <= 0)
+			return 1;
+		if ((bptr = slirp_memmem_cstr(m->m_data, (size_t)m->m_len, "DCC")) == NULL)
 			 return 1;
-		
-		/* The %255s is for the broken mIRC */
-		if (sscanf(bptr, "DCC CHAT %255s %u %u", buff, &laddr, &lport) == 3) {
-			if ((so = solisten(0, htonl(laddr), htons(lport), SS_FACCEPTONCE)) == NULL)
-				return 1;
-			
-			m->m_len = bptr - m->m_data; /* Adjust length */
-			m->m_len += sprintf(bptr, "DCC CHAT chat %lu %u%c\n",
-			     (unsigned long)ntohl(so->so_faddr.s_addr),
-			     ntohs(so->so_fport), 1);
-		} else if (sscanf(bptr, "DCC SEND %255s %u %u %u", buff, &laddr, &lport, &n1) == 4) {
-			if ((so = solisten(0, htonl(laddr), htons(lport), SS_FACCEPTONCE)) == NULL)
-				return 1;
-			
-			m->m_len = bptr - m->m_data; /* Adjust length */
-			m->m_len += sprintf(bptr, "DCC SEND %s %lu %u %u%c\n", 
-			      buff, (unsigned long)ntohl(so->so_faddr.s_addr),
-			      ntohs(so->so_fport), n1, 1);
-		} else if (sscanf(bptr, "DCC MOVE %255s %u %u %u", buff, &laddr, &lport, &n1) == 4) {
-			if ((so = solisten(0, htonl(laddr), htons(lport), SS_FACCEPTONCE)) == NULL)
-				return 1;
-			
-			m->m_len = bptr - m->m_data; /* Adjust length */
-			m->m_len += sprintf(bptr, "DCC MOVE %s %lu %u %u%c\n",
-			      buff, (unsigned long)ntohl(so->so_faddr.s_addr),
-			      ntohs(so->so_fport), n1, 1);
+		{
+			size_t prefix_len = (size_t)(bptr - m->m_data);
+			size_t rem = (size_t)m->m_len - prefix_len;
+			char scanbuf[512];
+			char outbuf[512];
+			size_t copy_len = rem < sizeof(scanbuf) - 1 ? rem : sizeof(scanbuf) - 1;
+			memcpy(scanbuf, bptr, copy_len);
+			scanbuf[copy_len] = '\0';
+			buff[0] = '\0';
+
+			/* The %255s is for the broken mIRC */
+			if (sscanf(scanbuf, "DCC CHAT %255s %u %u", buff, &laddr, &lport) == 3) {
+				if ((so = solisten(0, htonl(laddr), htons(lport), SS_FACCEPTONCE)) == NULL)
+					return 1;
+
+				int out_len = snprintf(outbuf, sizeof(outbuf), "DCC CHAT chat %lu %u%c\n",
+				                       (unsigned long)ntohl(so->so_faddr.s_addr),
+				                       ntohs(so->so_fport), 1);
+				if (out_len < 0 || (size_t)out_len >= sizeof(outbuf) ||
+				    slirp_mbuf_replace(m, prefix_len, outbuf, (size_t)out_len) != 0) {
+					m_free(m);
+					return 0;
+				}
+			} else if (sscanf(scanbuf, "DCC SEND %255s %u %u %u", buff, &laddr, &lport, &n1) == 4) {
+				if ((so = solisten(0, htonl(laddr), htons(lport), SS_FACCEPTONCE)) == NULL)
+					return 1;
+
+				int out_len = snprintf(outbuf, sizeof(outbuf), "DCC SEND %s %lu %u %u%c\n",
+				                       buff, (unsigned long)ntohl(so->so_faddr.s_addr),
+				                       ntohs(so->so_fport), n1, 1);
+				if (out_len < 0 || (size_t)out_len >= sizeof(outbuf) ||
+				    slirp_mbuf_replace(m, prefix_len, outbuf, (size_t)out_len) != 0) {
+					m_free(m);
+					return 0;
+				}
+			} else if (sscanf(scanbuf, "DCC MOVE %255s %u %u %u", buff, &laddr, &lport, &n1) == 4) {
+				if ((so = solisten(0, htonl(laddr), htons(lport), SS_FACCEPTONCE)) == NULL)
+					return 1;
+
+				int out_len = snprintf(outbuf, sizeof(outbuf), "DCC MOVE %s %lu %u %u%c\n",
+				                       buff, (unsigned long)ntohl(so->so_faddr.s_addr),
+				                       ntohs(so->so_fport), n1, 1);
+				if (out_len < 0 || (size_t)out_len >= sizeof(outbuf) ||
+				    slirp_mbuf_replace(m, prefix_len, outbuf, (size_t)out_len) != 0) {
+					m_free(m);
+					return 0;
+				}
+			}
 		}
 		return 1;
 
@@ -1203,93 +1381,106 @@ do_prompt:
 		 * This is just a horrible switch statement. Variable ra tells
 		 * us where we're going.
 		 */
-		
+		if (m->m_len <= 0)
+			return 1;
 		bptr = m->m_data;
-		while (bptr < m->m_data + m->m_len) {
-			u_short p;
-			static int ra = 0;
-			char ra_tbl[4]; 
-			
-			ra_tbl[0] = 0x50;
-			ra_tbl[1] = 0x4e;
-			ra_tbl[2] = 0x41;
-			ra_tbl[3] = 0;
-			
-			switch (ra) {
-			 case 0:
-			 case 2:
-			 case 3:
-				if (*bptr++ != ra_tbl[ra]) {
-					ra = 0;
-					continue;
-				}
-				break;
-				
-			 case 1:
-				/*
-				 * We may get 0x50 several times, ignore them
-				 */
-				if (*bptr == 0x50) {
-					ra = 1;
-					bptr++;
-					continue;
-				} else if (*bptr++ != ra_tbl[ra]) {
-					ra = 0;
-					continue;
-				}
-				break;
-				
-			 case 4: 
-				/* 
-				 * skip version number
-				 */
-				bptr++;
-				break;
-				
-			 case 5: 
-				/*
-				 * The difference between versions 1.0 and
-				 * 2.0 is here. For future versions of
-				 * the player this may need to be modified.
-				 */
-				if (*(bptr + 1) == 0x02)
-				   bptr += 8;
-				else
-				   bptr += 4;
-				break;                          
-				
-			 case 6:
-				/* This is the field containing the port
-				 * number that RA-player is listening to.
-				 */
-				lport = (((u_char*)bptr)[0] << 8) 
-				+ ((u_char *)bptr)[1];
-				if (lport < 6970)      
-				   lport += 256;   /* don't know why */
-				if (lport < 6970 || lport > 7170)
-				   return 1;       /* failed */
-				
-				/* try to get udp port between 6970 - 7170 */
-				for (p = 6970; p < 7071; p++) {
-					if (udp_listen( htons(p),
-						       so->so_laddr.s_addr,
-						       htons(lport),
-						       SS_FACCEPTONCE)) {
-						break;
+		{
+			char * const end = m->m_data + m->m_len;
+			while (bptr < end) {
+				u_short p;
+				static int ra = 0;
+				char ra_tbl[4];
+
+				ra_tbl[0] = 0x50;
+				ra_tbl[1] = 0x4e;
+				ra_tbl[2] = 0x41;
+				ra_tbl[3] = 0;
+
+				switch (ra) {
+				 case 0:
+				 case 2:
+				 case 3:
+					if (*bptr++ != ra_tbl[ra]) {
+						ra = 0;
+						continue;
 					}
+					break;
+
+				 case 1:
+					/*
+					 * We may get 0x50 several times, ignore them
+					 */
+					if (*bptr == 0x50) {
+						ra = 1;
+						bptr++;
+						continue;
+					} else if (*bptr++ != ra_tbl[ra]) {
+						ra = 0;
+						continue;
+					}
+					break;
+
+				 case 4:
+					/*
+					 * skip version number
+					 */
+					bptr++;
+					break;
+
+				 case 5:
+					/*
+					 * The difference between versions 1.0 and
+					 * 2.0 is here. For future versions of the
+					 * player this may need to be modified.
+					 */
+					if (end - bptr < 2) {
+						ra = 0;
+						return 1;
+					}
+					if (*(bptr + 1) == 0x02)
+					   bptr += 8;
+					else
+					   bptr += 4;
+					break;
+
+				 case 6:
+					/* This is the field containing the port
+					 * number that RA-player is listening to.
+					 */
+					if (end - bptr < 2) {
+						ra = 0;
+						return 1;
+					}
+					lport = (((u_char*)bptr)[0] << 8)
+					+ ((u_char *)bptr)[1];
+					if (lport < 6970)
+					   lport += 256;   /* don't know why */
+					if (lport < 6970 || lport > 7170) {
+					   ra = 0;
+					   return 1;       /* failed */
+					}
+
+					/* try to get udp port between 6970 - 7170 */
+					for (p = 6970; p < 7071; p++) {
+						if (udp_listen( htons(p),
+							       so->so_laddr.s_addr,
+							       htons(lport),
+							       SS_FACCEPTONCE)) {
+							break;
+						}
+					}
+					if (p == 7071)
+					   p = 0;
+					*(u_char *)bptr++ = (p >> 8) & 0xff;
+					*(u_char *)bptr++ = p & 0xff;
+					ra = 0;
+					return 1;   /* port redirected, we're done */
+
+				 default:
+					ra = 0;
 				}
-				if (p == 7071)
-				   p = 0;
-				*(u_char *)bptr++ = (p >> 8) & 0xff;
-				*(u_char *)bptr++ = p & 0xff;
-				ra = 0; 
-				return 1;   /* port redirected, we're done */
-				break;  
-				
-			 default:
-				ra = 0;                         
+				ra++;
 			}
-			ra++;
 		}
 		return 1;                                
 		

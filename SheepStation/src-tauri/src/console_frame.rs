@@ -153,13 +153,31 @@ pub fn exchange<T>(
     result.map(Some)
 }
 
-pub fn encode_bgra_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+pub const CONSOLE_FRAME_MAX_DIMENSION: u32 = 4096;
+pub const CONSOLE_FRAME_MAX_PIXELS: u64 = 4096 * 2160;
+
+fn validate_frame_dimensions(width: u32, height: u32) -> Result<usize, String> {
+    if width == 0
+        || height == 0
+        || width > CONSOLE_FRAME_MAX_DIMENSION
+        || height > CONSOLE_FRAME_MAX_DIMENSION
+    {
         return Err(format!("Invalid console frame dimensions: {width}x{height}"));
     }
-    let pixel_count = (width as usize)
-        .checked_mul(height as usize)
+    let pixel_count_u64 = (width as u64)
+        .checked_mul(height as u64)
         .ok_or_else(|| "Console frame pixel count overflow".to_string())?;
+    if pixel_count_u64 > CONSOLE_FRAME_MAX_PIXELS {
+        return Err(format!(
+            "Console frame pixel count {pixel_count_u64} exceeds cap {CONSOLE_FRAME_MAX_PIXELS}"
+        ));
+    }
+    usize::try_from(pixel_count_u64)
+        .map_err(|_| "Console frame pixel count overflow".to_string())
+}
+
+pub fn encode_bgra_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    let pixel_count = validate_frame_dimensions(width, height)?;
     let expected_len = pixel_count
         .checked_mul(4)
         .ok_or_else(|| "Console frame byte length overflow".to_string())?;
@@ -206,9 +224,7 @@ pub fn capture_frame_to_png(frame: &Frame) -> Result<Vec<u8>, String> {
         .map_err(|_| "Console frame width out of range".to_string())?;
     let height = u32::try_from(frame.header.height)
         .map_err(|_| "Console frame height out of range".to_string())?;
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
-        return Err(format!("Invalid console frame dimensions: {width}x{height}"));
-    }
+    let _ = validate_frame_dimensions(width, height)?;
     let stride = usize::try_from(frame.header.stride)
         .map_err(|_| "Console frame stride out of range".to_string())?;
     let size = usize::try_from(frame.header.size)
@@ -333,8 +349,38 @@ mod tests {
     #[test]
     fn encode_bgra_png_rejects_zero_oversized_and_mismatched_buffers() {
         assert!(encode_bgra_png(0, 10, &[]).is_err());
+        assert!(encode_bgra_png(4097, 1, &[]).is_err());
+        assert!(encode_bgra_png(1, 4097, &[]).is_err());
+        assert!(encode_bgra_png(4096, 2161, &[]).is_err());
+        assert!(encode_bgra_png(4096, 4096, &[]).is_err());
         assert!(encode_bgra_png(20000, 10, &[]).is_err());
         assert!(encode_bgra_png(2, 2, &[0u8; 12]).is_err());
+    }
+
+    #[test]
+    fn validate_frame_dimensions_and_capture_enforce_4k_and_pixel_caps() {
+        assert!(validate_frame_dimensions(4096, 2160).is_ok());
+        assert!(validate_frame_dimensions(4097, 1).is_err());
+        assert!(validate_frame_dimensions(4096, 2161).is_err());
+
+        for (w, h) in [(4097u64, 1u64), (1, 4097), (4096, 2161), (4096, 4096)] {
+            let file = fs::File::open("/dev/null").unwrap();
+            let frame = Frame {
+                header: Header {
+                    version: 1,
+                    session: 1,
+                    generation: 1,
+                    sequence: 1,
+                    width: w,
+                    height: h,
+                    stride: w * 4,
+                    size: w * h * 4,
+                },
+                fd: file.into(),
+                peer: 1,
+            };
+            assert!(capture_frame_to_png(&frame).is_err(), "{w}x{h} must be rejected");
+        }
     }
 
     #[test]

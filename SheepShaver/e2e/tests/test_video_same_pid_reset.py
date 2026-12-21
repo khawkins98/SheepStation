@@ -1,6 +1,7 @@
 """#3360: Compiled C++ behavioral + wiring tests for VideoResetForRestart()."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,8 @@ VIDEO_H = REPO / "SheepShaver/src/include/video.h"
 RESIZE_H = REPO / "SheepShaver/src/include/display_resize_control.h"
 VIDEO_SDL3 = REPO / "shared/SDL/video_sdl3.cpp"
 MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
+GLUE_CPP = REPO / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+VM_SNAPSHOT_RT = REPO / "SheepShaver/src/Unix/vm_snapshot_runtime.cpp"
 EMUL_OP = REPO / "SheepShaver/src/emul_op.cpp"
 
 
@@ -365,6 +368,50 @@ int main() {{
 
 
 @pytest.mark.host_integration
+def test_sdl3_integer_scale_fits_both_axes_and_recovers(tmp_path):
+    """Integer presentation clips below 1x. Reevaluate the preference on every resize."""
+    cxx = shutil.which("c++")
+    if not cxx:
+        pytest.skip("no host C++ compiler available")
+    presentation = _extract_fn(VIDEO_SDL3.read_text(), "static bool apply_logical_presentation(")
+    src = tmp_path / "presentation.cpp"
+    src.write_text("""
+#include <cassert>
+#include <cstdio>
+static int sdl_renderer, w, h, mode;
+static bool integer = true, available = true;
+enum { SDL_LOGICAL_PRESENTATION_INTEGER_SCALE, SDL_LOGICAL_PRESENTATION_LETTERBOX };
+static bool PrefsFindBool(const char *) { return integer; }
+static bool SDL_GetRenderOutputSize(int, int *x, int *y) {
+    *x = w; *y = h; return available;
+}
+static bool SDL_SetRenderLogicalPresentation(int, int, int, int m) { mode = m; return true; }
+static const char *SDL_GetError() { return ""; }
+""" + presentation + """
+static void resize(int width, int height, int expected) {
+    w = width; h = height;
+    assert(apply_logical_presentation(1152, 900));
+    assert(mode == expected);
+}
+int main() {
+    resize(1152, 900, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+    resize(1151, 900, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    resize(1152, 899, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    resize(640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    resize(2304, 1800, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+    available = false;
+    resize(2304, 1800, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    available = true;
+    integer = false;
+    resize(2304, 1800, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+}
+""")
+    exe = tmp_path / "presentation"
+    subprocess.run([cxx, str(src), "-o", str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=10)
+
+
+@pytest.mark.host_integration
 def test_compiled_sdl3_platform_restart_restores_followed_surface_geometry(tmp_path):
     """Compile and execute verbatim SDL3 VideoPlatformPause/Reset/ResumeForRestart(), verifying 640x480 -> 800x600 restoration."""
     cxx = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
@@ -415,6 +462,7 @@ static uint8_t *the_buffer_copy = g_buffer_copy_storage;
 static uint32_t the_buffer_size = sizeof(g_buffer_copy_storage);
 
 static bool s_ati_native_scanout_active = false;
+static std::atomic<bool> s_ati_restored_scanout{{false}};
 static bool s_ati_texture_resync_needed = false;
 static std::atomic<bool> s_ati_native_scanout_reset_requested{{false}};
 static std::atomic<int> s_ati_guest_width{{0}};
@@ -492,6 +540,7 @@ int main() {{
     drv = &driver;
     guest_surface = host_surface = followed;
     s_ati_native_scanout_active = true;
+    s_ati_restored_scanout.store(true);
     s_ati_guest_width.store(640);
     s_ati_guest_height.store(480);
     s_ati_host_width.store(640);
@@ -517,6 +566,7 @@ int main() {{
     for (uint8_t b : g_buffer_copy_storage) assert(b == 0u);
     assert(s_ati_native_scanout_reset_requested.load());
     assert(!s_ati_native_scanout_active);
+    assert(!s_ati_restored_scanout.load());
     assert(s_ati_texture_resync_needed);
     assert(s_ati_guest_width.load() == 0 && s_ati_guest_height.load() == 0);
     assert(s_ati_host_width.load() == 0 && s_ati_host_height.load() == 0);
@@ -774,3 +824,41 @@ def test_video_reset_wiring_after_ram_wipe_and_never_in_emul_op():
     tick_fn = _extract_fn(sdl3_src, "static bool ns_ati_native_scanout_tick(void)")
     assert "s_ati_native_scanout_reset_requested.exchange(false" in tick_fn
     assert "s_ati_native_scanout_active = false;" in tick_fn
+
+
+def test_newworld_reset_clears_webcam_irp_staged_and_no_pthread_cancel():
+    """Same-PID Restart resets webcam capture, irp_staged, and g_nw_live_irp; Quit uses cooperative shutdown."""
+    main_src = MAIN_UNIX.read_text()
+    reset_machine = _extract_fn(main_src, "static bool ns_newworld_reset_machine()")
+    assert "SheepResetNewWorldBootLatches();" in reset_machine
+    assert "webcam_reset();" in reset_machine
+    assert "g_nw_irp_staged.store(false" in reset_machine
+
+    glue_src = GLUE_CPP.read_text()
+    reset_latches = _extract_fn(glue_src, 'extern "C" void SheepResetNewWorldBootLatches(void)')
+    assert "g_nw_live_kdp = 0;" in reset_latches
+    assert "__atomic_store_n(&g_nw_live_irp, 0u, __ATOMIC_RELEASE);" in reset_latches
+    restore_exc = _extract_fn(glue_src, "static void ss_restore_exc_from(const SsExcCoreSnapshot *in)")
+    assert "nw_live_irp" in restore_exc
+
+    webcam_h = (REPO / "SheepShaver/src/include/webcam.h").read_text()
+    assert "extern void webcam_reset(void);" in webcam_h
+    assert "extern void webcam_stop_capture(void);" in webcam_h
+
+    assert "pthread_cancel(" not in main_src
+
+
+def test_snapshot_pci_shared_irq_sync_preserves_openpic_and_checks_ati_irq_fn():
+    """Snapshot PCI wire-OR sync updates only host levels and gates ATI on irq_fn != nullptr."""
+    main_src = MAIN_UNIX.read_text()
+    sync_fn = _extract_fn(main_src, "static void pci_shared_irq_sync_locked(void *opaque)")
+    sync_code = re.sub(r"//.*?$|/\*.*?\*/", "", sync_fn, flags=re.MULTILINE | re.DOTALL)
+    assert "pci_shared_display_level = s->display;" in sync_code
+    assert "pci_shared_usb_level = s->usb;" in sync_code
+    assert "OpenPICRaiseInput" not in sync_code
+    assert "OpenPICLowerInput" not in sync_code
+
+    snap_src = VM_SNAPSHOT_RT.read_text()
+    restore_devs = _extract_fn(snap_src, "static bool RestoreDevicesSection(")
+    assert "g_host.ati_rage128_probe->irq_fn != nullptr" in restore_devs
+    assert "g_host.sync_pci_shared_irq_levels(display_asserted, usb_asserted);" in restore_devs

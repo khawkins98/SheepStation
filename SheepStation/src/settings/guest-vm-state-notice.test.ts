@@ -4,12 +4,12 @@ import { renderGuestVmStateNotice } from "./sections.ts";
 // #1897: the default VM stub ($B78 = 0) is not "VM off"; Mac OS treats it as failed VM and
 // disables extensions. The UI must warn on that receipt and never describe it as plain "off".
 describe("renderGuestVmStateNotice", () => {
-  it("warns loudly for the forced-zero default and names the issue", () => {
+  it("warns loudly for the forced-zero default without leaking internal issue numbers", () => {
     const html = renderGuestVmStateNotice("forced-zero");
     expect(html).toContain("Warning");
     expect(html).toContain("not switched off");
     expect(html).toContain("extensions disabled");
-    expect(html).toContain("#1897");
+    expect(html).not.toContain("#1897");
   });
 
   it("describes the faithful switched-off state without a warning", () => {
@@ -23,6 +23,9 @@ describe("renderGuestVmStateNotice", () => {
     expect(html).toContain("stays off for this run");
     expect(html).toContain("declines");
     expect(html).toContain("64 MB");
+    expect(html).toContain("1024 MB");
+    expect(html).not.toContain("#1897");
+    expect(html).not.toContain("#3451");
     expect(html).not.toContain("Warning");
     // #3451: hybrid is no longer described as the default everywhere, nor VM-on as experimental.
     expect(html).not.toMatch(/experimental/i);

@@ -189,22 +189,28 @@ class ProvenanceFieldsAreCorrect(DryRunCase):
     def test_src_tree_from_names_the_binarys_repo_when_there_is_one(self):
         """A binary inside a checkout must be attributed to THAT checkout (#1351: the
         measured binary was built in a different worktree from the launcher)."""
-        binary = self.tmp / "in-repo-stub"
+        # The launcher checkout is shared by the parallel shards. Putting the
+        # stub in its source tree changes the hash observed by the clean-tree test.
+        binary_repo = self.tmp / "binary-repo"
+        binary = binary_repo / "SheepShaver/src/Unix/stub-emulator"
+        binary.parent.mkdir(parents=True)
         binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         binary.chmod(0o755)
-        placed = REPO / "SheepShaver" / "src" / "Unix" / ".i1362-dry-run-stub"
-        shutil.copy2(binary, placed)
-        placed.chmod(0o755)
-        self.addCleanup(placed.unlink, True)
-        env = dict(os.environ, NS_SLOTS_ROOT=str(self.slots_root),
-                   NS_HOST_EXCLUSIVE_ROOT=str(self.tmp / "hostx"))
-        rundir = self.tmp / "inrepo"
-        proc = subprocess.run(
-            [str(SLOT_BOOT), f"--dry-run={rundir}", "--binary", str(placed)],
-            capture_output=True, text=True, env=env, timeout=120)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        rec = parse_record(rundir / "launch")
+        shared = binary_repo / "shared/fixture.c"
+        shared.parent.mkdir()
+        shared.write_text("int fixture_source;\n", encoding="utf-8")
+        for args in (
+            ("init", "-q"),
+            ("add", "--", "SheepShaver/src", "shared"),
+            ("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"),
+        ):
+            subprocess.run(("git", *args), cwd=binary_repo, check=True, timeout=60)
+
+        rec = self.record("--binary", str(binary), out="inrepo")
         self.assertEqual(rec["src_tree_from"], "binary-repo")
+        self.assertRegex(rec["src_tree_hash"], GIT_OID)
+        self.assertEqual(rec["src_tree_dirty"], "no")
 
     def test_git_dirty_agrees_with_the_working_tree(self):
         rec = self.record()

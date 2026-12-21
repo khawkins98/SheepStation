@@ -26,7 +26,7 @@ import {
   waitForSdl3RunningPanel,
 } from "../console-transport.ts";
 import { recordConsoleHarnessRefusal } from "../console-harness-refusal.ts";
-import { openAssistant, waitForAssistantClosed, focusMacSettings, focusMacList, focusLibraryRunningPanel } from "../workspace.ts";
+import { openAssistant, selectAssistantTarget, waitForAssistantClosed, focusMacSettings, focusMacList, focusLibraryRunningPanel } from "../workspace.ts";
 import { expect } from "@wdio/globals";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -91,17 +91,8 @@ async function latchedToastLines(): Promise<string[]> {
 // whether the question is expected from the exact selected profile, rather than
 // racing an asynchronous modal against an unrelated row's Running label.
 async function acceptStartupGraphics(): Promise<void> {
-  const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
-  const selectedId = await browser.execute(() => document.querySelector(".vm-row--selected")?.getAttribute("data-id"));
-  const profiles = readManifest(library);
-  const profile = profiles.find((p) => p.id === selectedId) ?? (profiles.length === 1 ? profiles[0] : undefined);
-  if (!profile) throw new Error("Start lacks an exact selected profile");
-  if (profile.machine_target !== "newworld" || profile.graphics_choice_remembered === true) return;
-  await waitForFreshDisplayed("#graphics-start-modal", { timeout: 15_000 });
-  const adapter = profile.r100_graphics ? "r100" : profile.ati_graphics ? "rage128" : "default";
-  expect(await $(`#graphics-start-modal input[value="${adapter}"]`).isSelected()).toBe(true);
-  await freshClick('#graphics-start-modal [data-modal="start"]');
-  await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
+  // The pre-start graphics chooser modal is retired; verify it does not appear.
+  expect(await $("#graphics-start-modal").isExisting()).toBe(false);
 }
 
 // Lifecycle and interaction can run against the same installed library in separate
@@ -581,7 +572,10 @@ async function establishPacingDesktop(vmId: string, dumpDir: string, artifacts: 
   // input or convergence after this shared observation deadline.
   const deadline = Date.now() + 8 * (3_000 + 700);
   try {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    // Six restored windows otherwise leave just two of eight observations
+    // for the three required confirmations. Bound input separately from reads.
+    let closes = 0;
+    while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       const snapshot = await requestGuestUiSnapshot(dumpDir, remaining, true);
@@ -622,6 +616,8 @@ async function establishPacingDesktop(vmId: string, dumpDir: string, artifacts: 
         if (!windows.some((window) => window.index === snapshot.frontWindowIndex && window.title)) {
           throw new Error("Pacing Desktop has no positively identified front Finder window to close");
         }
+        if (closes >= 8) break;
+        closes += 1;
         await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0d]);
       }
       await browser.pause(700);
@@ -875,7 +871,7 @@ describe("SheepStation packaged WebView", () => {
     await freshSetValue("#vm-name", guest.journeyName, { what: "Mac Name field" });
     if (guest.release === "921") {
       await freshClick("[data-native-target-choice] summary");
-      await $("#vm-os-target").selectByAttribute("value", guest.id);
+      await selectAssistantTarget(guest.id);
       await expect($("#wizard-target-version")).toHaveText(expect.stringContaining(guest.name));
     }
     // #2681: Remember PRAM settings is offered and ticked by default for 9.2.2; the golden
@@ -931,8 +927,10 @@ describe("SheepStation packaged WebView", () => {
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
     expect(manifest[0].machine_target).toBe("newworld");
-    expect(manifest[0].ati_graphics).toBe(true);
+    expect(manifest[0].graphics_adapter).toBe("sheepstation");
+    expect(manifest[0].ati_graphics).toBe(false);
     expect(manifest[0].r100_graphics).toBe(false);
+    expect(manifest[0].graphics_choice_remembered).toBe(true);
     expect(manifest[0].graphics_policy_version).toBe(1);
     if (apps === "on" && guest.release === "922") {
       expect(manifest[0].unclassic.enabled).toBe(true);
@@ -1032,8 +1030,9 @@ describe("SheepStation packaged WebView", () => {
     await freshClick('button[data-action="settings"]', { what: "Library Configure button" });
     await focusMacSettings(vmId);
     await freshClick('button[data-action="switch-section"][data-section="display"]', { what: "Display settings section" });
-    await expect($("#setting-graphics-adapter")).toHaveText(expect.stringContaining("Standard Display — 2D and more sizes"));
-    await expect($("#setting-graphics-adapter")).toHaveText(expect.stringContaining("ATI Rage 128 Pro — 3D"));
+    await expect($("#setting-graphics-adapter")).toHaveText(expect.stringContaining("SheepStation Display (default)"));
+    await expect($("#setting-graphics-adapter")).toHaveText(expect.stringContaining("Standard Display (deprecated)"));
+    await expect($("#setting-graphics-adapter")).toHaveText(expect.stringContaining("ATI Rage 128 Pro (deprecated)"));
     await freshClick("#settings-help-graphics-adapters");
     await waitForFreshDisplayed("#settings-help-modal");
     await expect($("#settings-help-modal")).toHaveText(expect.stringContaining("1002:5046 / ATY,Rage128Ps"));
@@ -1046,7 +1045,7 @@ describe("SheepStation packaged WebView", () => {
         document.querySelector<HTMLSelectElement>(query)?.value, selector).then((seen) => seen === value),
       { timeoutMsg: `${selector} did not render persisted value ${value}` },
     );
-    await expectValue("#setting-graphics-adapter", "rage128");
+    await expectValue("#setting-graphics-adapter", "sheepstation");
     await browser.execute(() => {
       const select = document.querySelector<HTMLSelectElement>("#setting-graphics-adapter");
       if (!select) throw new Error("graphics adapter selector is absent");
@@ -1055,8 +1054,8 @@ describe("SheepStation packaged WebView", () => {
     });
     await browser.waitUntil(() => {
       const saved = readManifest(library);
-      return saved[0]?.ati_graphics === false && saved[0]?.r100_graphics === false;
-    }, { timeoutMsg: "Default Display option did not persist from the Ps default" });
+      return saved[0]?.ati_graphics === false && saved[0]?.r100_graphics === false && saved[0]?.graphics_adapter == null;
+    }, { timeoutMsg: "Default Display option did not persist from the SheepStation Display default" });
     await expectValue("#setting-graphics-adapter", "default");
     await browser.execute(() => {
       const select = document.querySelector<HTMLSelectElement>("#setting-graphics-adapter");
@@ -1121,59 +1120,36 @@ describe("SheepStation packaged WebView", () => {
     fs.mkdirSync(artifacts, { recursive: true });
     fs.writeFileSync(path.join(artifacts, "ati-settings.json"), `${JSON.stringify({
       vmId,
-      persistedChoices: ["rage128:default", "default", "rage128:auto", "rage128:cpu", "rage128:auto", "r100", "default"],
+      persistedChoices: ["sheepstation:default", "default", "rage128:auto", "rage128:cpu", "rage128:auto", "r100", "default"],
       finalChoice: "default",
     }, null, 2)}\n`);
   });
 
-  (phase === "ati-settings" ? it : it.skip)("remembers startup graphics and restores Ask without launching the invalid fixture", async () => {
+  (phase === "ati-settings" ? it : it.skip)("starts directly without the retired graphics chooser modal on the invalid fixture", async () => {
     const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
     const profile = readManifest(library)[0];const vmId = profile.id;
     await freshClick('[data-action="back-to-library"]');
     await browser.tauri.switchWindow("main");
     const start = `.detail-header button[data-action="launch"][data-id="${vmId}"]`;
-    const beforeCancel = fs.readFileSync(path.join(library, "vms.json"), "utf8");
-    await freshClick(start);await waitForFreshDisplayed("#graphics-start-modal");
-    expect(await $('#graphics-start-modal input[value="default"]').isSelected()).toBe(true);
-    await freshClick('#graphics-start-modal [data-modal="cancel"]');
-    await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
-    expect(fs.readFileSync(path.join(library, "vms.json"), "utf8")).toBe(beforeCancel);
-    await freshClick(start);await waitForFreshDisplayed("#graphics-start-modal");
-    await freshClick('#graphics-start-modal input[value="rage128"]');
-    await freshClick('#graphics-start-remember');
-    await freshClick('#graphics-start-modal [data-modal="start"]');
+    const beforeLaunch = fs.readFileSync(path.join(library, "vms.json"), "utf8");
+    await freshClick(start);
     // This deliberately assets-free fixture has no bootable disk. Its real
-    // launch refusal tests the UI/persistence boundary, not guest acceptance.
+    // launch refusal tests the UI/persistence boundary without the retired modal.
     await waitForFreshDisplayed("#error-modal", { timeout: 15_000 });
-    const remembered = readManifest(library)[0];
-    expect(remembered.ati_graphics).toBe(true);expect(remembered.graphics_choice_remembered).toBe(true);
-    await freshClick('#error-modal [data-modal="cancel"]');
-    await browser.refresh();await waitForFreshDisplayed(start);
-    await freshClick(start);await waitForFreshDisplayed("#error-modal", { timeout: 15_000 });
     expect(await $("#graphics-start-modal").isExisting()).toBe(false);
     await freshClick('#error-modal [data-modal="cancel"]');
-    await freshClick('button[data-action="settings"]');await focusMacSettings(vmId);
-    await freshClick('button[data-action="switch-section"][data-section="display"]');
-    await browser.execute(() => {
-      const select=document.querySelector<HTMLSelectElement>("#setting-graphics-choice");
-      if(!select || select.disabled) throw new Error("Startup choice is unavailable");
-      select.value="ask";select.dispatchEvent(new Event("change",{bubbles:true}));
-    });
-    await browser.waitUntil(() => readManifest(library)[0].graphics_choice_remembered !== true);
-    await freshClick('[data-action="back-to-library"]');await browser.tauri.switchWindow("main");
-    await freshClick(start);await waitForFreshDisplayed("#graphics-start-modal");
-    expect(await $('#graphics-start-modal input[value="rage128"]').isSelected()).toBe(true);
-    await freshClick('#graphics-start-modal [data-modal="cancel"]');
+    await browser.waitUntil(async () => !await $("#error-modal").isExisting());
+    expect(fs.readFileSync(path.join(library, "vms.json"), "utf8")).toBe(beforeLaunch);
     expect(fs.existsSync(path.join(library, vmId, "last_run.log"))).toBe(false);
     const artifacts=phaseArtifactRoot(library);
     const settingsEvidence=path.join(artifacts,"ati-settings.json");
     const settings=JSON.parse(fs.readFileSync(settingsEvidence,"utf8"));
-    settings.adapterPersistenceFinalChoice=settings.finalChoice;settings.finalChoice="rage128";
-    settings.startupChoiceRestoredAsk=true;
+    settings.adapterPersistenceFinalChoice=settings.finalChoice;settings.finalChoice="default";
+    settings.startupChooserRetired=true;
     fs.writeFileSync(settingsEvidence,JSON.stringify(settings,null,2)+"\n");
     fs.writeFileSync(path.join(artifacts,"startup-graphics-choice.json"),JSON.stringify({
-      scope:"assets-free UI/persistence only; actual launch refused",cancelUnchanged:true,
-      rememberedAdapter:"rage128",rememberedBypassesQuestion:true,settingsRestoreAsk:true,
+      scope:"assets-free UI/persistence only; actual launch refused",launchRefusalUnchanged:true,
+      startupChooserRetired:true,
     },null,2)+"\n");
   });
 
@@ -4357,16 +4333,6 @@ describe("SheepStation packaged WebView", () => {
     await openCompletion();
     await freshClick('#mark-installed-confirm [data-modal="cancel"]');
     expect(fs.readFileSync(path.join(library, "vms.json"))).toEqual(beforeCancel);
-    expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
-
-    // A cancelled graphics choice must leave an ejected, stopped Mac that can still start.
-    expect(readManifest(library)[0].graphics_choice_remembered).not.toBe(true);
-    await confirmCompletion();
-    await waitForFreshDisplayed("#graphics-start-modal");
-    await freshClick('#graphics-start-modal [data-modal="cancel"]');
-    expect(readManifest(library)[0].newworld_boot_role).toBe("target-pending");
-    await expect((await libraryVmState())).toHaveText("Stopped");
-    await waitForFreshEnabled(`button[data-action="launch"][data-id="${vmId}"]`);
     expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
 
     // Exercise the SAME recovery path as Start, including a durable retry after the error closes.

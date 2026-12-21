@@ -1,4 +1,4 @@
-import { openAssistant, waitForAssistantClosed, focusMacSettings } from "../workspace.ts";
+import { openAssistant, selectAssistantTarget, waitForAssistantClosed, focusMacSettings } from "../workspace.ts";
 import { expect } from "@wdio/globals";
 import fs from "node:fs";
 import path from "node:path";
@@ -187,7 +187,7 @@ describe("SheepStation surface tour", () => {
       expect(loadFailed).toBe(false);
       expect(await $(".empty-state:not([role='alert'])").isDisplayed()).toBe(true);
     } else if (fixtureState === "populated") {
-      expect(rows).toHaveLength(1);
+      expect(rows).toHaveLength(2);
       expect(await $('.vm-row[data-id="tour-mac.sheepvm"]').isDisplayed()).toBe(true);
       expect(loadFailed).toBe(false);
     } else if (fixtureState === "unreadable") {
@@ -271,38 +271,52 @@ describe("SheepStation surface tour", () => {
       expect(await $('[data-action="import-prefs"]').isExisting()).toBe(false);
       await expect($('[data-action="settings"]')).toHaveText("Mac Settings…");
       await shoot("01-library-detail", "Compact Mac Library with a Mac selected");
-      // The populated fixture is a stopped NewWorld Mac with no remembered
-      // adapter. Cancel must neither start it nor mutate its configuration.
+      // The populated fixture is a stopped NewWorld Mac. The pre-start graphics
+      // chooser modal is retired: launching starts directly (here showing the
+      // synthetic disk-less launch refusal modal without mutating vms.json).
       if (fixtureState === "populated") {
+        // Let the detail pane repaint before Enter. That used to move focus back
+        // to the first row while leaving the second Mac visibly selected.
+        await browser.execute(() => document.querySelector<HTMLElement>(".vm-row")!.focus());
+        await browser.keys("ArrowDown");
+        await waitShown('.vm-row[aria-selected="true"][data-id="backup.sheepvm"]');
+        expect(await browser.execute(() => (document.activeElement as HTMLElement)?.dataset.id)).toBe("backup.sheepvm");
+        await browser.keys("Enter");
+        await waitShown("#error-modal");
+        expect(await $("#graphics-start-modal").isExisting()).toBe(false);
+        await freshClick('#error-modal [data-modal="cancel"]');
+        await browser.waitUntil(async () => !await $("#error-modal").isExisting());
+
+        const search = (query: string) => browser.execute((value: string) => {
+          const field = document.querySelector<HTMLInputElement>("#library-search")!;
+          field.value = value;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }, query);
+        await search("Tour");
+        await waitShown('.detail-header [data-action="launch"][data-id="tour-mac.sheepvm"]');
+        // A dropped Mac pointer explicitly requests a different, currently hidden Mac.
+        const pointer = path.join(artifacts, "backup.sheepstation");
+        fs.writeFileSync(pointer, JSON.stringify({ schema: "sheepstation-mac-pointer/1", id: "backup.sheepvm" }));
+        await browser.execute(async (filename: string) => {
+          const api = (window as any).__TAURI_INTERNALS__;
+          await api.invoke("plugin:event|emit_to", {
+            target: { kind: "Webview", label: api.metadata.currentWebview.label },
+            event: "tauri://drag-drop", payload: { paths: [filename], position: { x: 10, y: 10 } },
+          });
+        }, pointer);
+        await waitShown('.vm-row[aria-selected="true"][data-id="backup.sheepvm"]');
+        await expect($("#library-search")).toHaveValue("");
+        await search("no matching name");
+        await waitShown(".library-filter-empty");
+        expect(await $(".cc-detail [data-id]").isExisting()).toBe(false);
+        await freshClick('[data-action="clear-library-filter"]');
+        await waitShown('.vm-row[aria-selected="true"][data-id="tour-mac.sheepvm"]');
         await resize(560, 440);
         await freshClick('.detail-header button[data-action="launch"]');
-        await waitShown("#graphics-start-modal");
-        expect(await $('#graphics-start-modal input[value="rage128"]').isSelected()).toBe(true);
-        expect(await $('#graphics-start-remember').isSelected()).toBe(false);
-        await assertContained('#graphics-start-modal [data-modal="start"]');
-        await assertContained('#graphics-start-modal [data-modal="cancel"]');
-        await shoot("01a-graphics-start-choice", "Fresh start offers Standard 2D or ATI 3D, with per-Mac Remember");
-        await resize(520, 320);
-        await assertContained('#graphics-start-modal [data-modal="start"]');
-        await assertContained('#graphics-start-modal [data-modal="cancel"]');
-        // Scrolling the choices must not scroll the decisions out of reach.
-        const footerStaysVisible = await browser.execute(() => {
-          const modal = document.querySelector('#graphics-start-modal')!;
-          const body = modal.querySelector<HTMLElement>('.modal-panel__body')!;
-          const start = modal.querySelector<HTMLElement>('[data-modal="start"]')!;
-          const before = start.getBoundingClientRect().top;
-          body.scrollTop = body.scrollHeight;
-          return body.scrollHeight > body.clientHeight &&
-            Math.abs(start.getBoundingClientRect().top - before) <= 1;
-        });
-        expect(footerStaysVisible).toBe(true);
-        await shoot("01a-graphics-start-minimum", "Start and Cancel stay visible at the minimum Library size");
+        await waitShown("#error-modal");
+        expect(await $("#graphics-start-modal").isExisting()).toBe(false);
         await browser.keys("Escape");
-        await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
-        await freshClick('.detail-header button[data-action="launch"]');
-        await waitShown("#graphics-start-modal");
-        await freshClick('#graphics-start-modal [data-modal="cancel"]');
-        await browser.waitUntil(async () => !await $("#graphics-start-modal").isExisting());
+        await browser.waitUntil(async () => !await $("#error-modal").isExisting());
       }
 
       // Setup has its own window; the compact chooser no longer has to fit its forms.
@@ -399,6 +413,16 @@ describe("SheepStation surface tour", () => {
       await resize(640, 520);
       await assertContained(".help-reading");
       await shoot("03b-help-compact", "Topic sidebar and expandable answers at the minimum Help width");
+      if (hasVms) {
+        await freshSetValue("#help-search", "CueSheet");
+        await freshClick('.help-reading a[href="#sheep-apps"]');
+        await browser.switchToWindow("main");
+        await waitShown("#catalog-sheep-apps-heading");
+        expect(await freshText("#catalog-sheep-apps-heading")).toBe("Sheep Apps");
+        expect(await $("#catalog-tab-apps").getAttribute("aria-selected")).toBe("true");
+        expect(await freshText("#catalog-tabpanel")).toContain("Start this Mac");
+        await freshClick('#catalog-modal [aria-label="Close"]');
+      }
       // Help remains independent while the Library is usable, and a second
       // click reuses the existing native window instead of opening a duplicate.
       await browser.switchToWindow("main");
@@ -487,7 +511,15 @@ describe("SheepStation surface tour", () => {
         expect(await freshText(".setup-callout.error")).toContain("couldn't read this file as a Mac OS install disc");
         expect(await freshEnabled('[data-action="wizard-next"]')).toBe(false);
         await shoot("04c-assistant-refusal", "Invalid media remains refused in the new layout");
+        await freshClick(".wizard-section details > summary");
+        await freshClick('[data-action="pick-rom-override"]');
+        await waitShown('[data-action="clear-rom-override"]');
         await picker.mockRestore();
+        await freshClick('[data-action="wizard-back"]');
+        await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
+        await freshClick('[data-action="wizard-next"]');
+        await waitShown('[data-action="pick-target-disk"]');
+        expect(await $("[data-installer-help]").isExisting()).toBe(false);
         await freshClick('[data-action="wizard-back"]');
       }
       // Nonbootable files exercise only the advanced UI's explicit proceed-anyway path.
@@ -496,6 +528,19 @@ describe("SheepStation surface tour", () => {
       await freshClick('[data-action="target-system"][data-target="oldworld"]');
       await freshClick('[data-action="wizard-next"]');
       expect(await freshText("#wizard-step-title")).toBe("Macintosh ROM File");
+      if (ready) {
+        await freshClick('[data-action="wizard-back"]');
+        await freshClick('[data-target="newworld"]');
+        await freshClick('[data-action="target-disk-mode"][data-mode="existing"]');
+        await browser.waitUntil(async () => freshEnabled('[data-action="wizard-next"]'));
+        await freshClick('[data-action="wizard-next"]');
+        await waitShown('[data-action="pick-target-disk"]');
+        expect(await $('[data-action="clear-rom-override"]').isExisting()).toBe(false);
+        await freshClick('[data-action="wizard-back"]');
+        if (!await $('[data-target="oldworld"]').isDisplayed()) await freshClick("[data-wizard-advanced-targets] > summary");
+        await freshClick('[data-target="oldworld"]');
+        await freshClick('[data-action="wizard-next"]');
+      }
       const rom = path.join(artifacts, "ui-only-invalid.rom");
       const disk = path.join(artifacts, "ui-only-nonbootable.dsk");
       fs.writeFileSync(rom, Buffer.alloc(4 * 1024 * 1024)); fs.writeFileSync(disk, Buffer.alloc(4096));
@@ -513,10 +558,20 @@ describe("SheepStation surface tour", () => {
       await (await $("#vm-name")).setValue("");
       expect(await freshEnabled('[data-action="wizard-next"]')).toBe(false);
       await (await $("#vm-name")).setValue("UI Tour Mac");
+      await selectAssistantTarget("macos86");
+      await browser.execute(() => {
+        const ram = document.querySelector<HTMLSelectElement>("#ram-select")!;
+        ram.value = "512";
+        ram.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await freshClick('[data-action="wizard-back"]');
+      await freshClick('[data-action="wizard-next"]');
+      await expect($("#ram-select")).toHaveValue("512");
       await shoot("06-assistant-name", "Name and memory are chosen before the conclusion");
       await freshClick('[data-action="wizard-next"]');
       expect(await freshText("#wizard-step-title")).toBe("Review Your Mac");
       expect(await freshText(".review-card")).toContain("UI Tour Mac");
+      expect(await freshText(".review-card")).toContain("Mac OS 8.6");
       expect(await $("#vm-name").isExisting()).toBe(false);
       expect(await browser.execute(() => { const el = document.querySelector(".review-card")!; return el.scrollWidth - el.clientWidth; })).toBeLessThanOrEqual(1);
       expect(await $(".review-card input, .review-card select").isExisting()).toBe(false);

@@ -15,7 +15,7 @@
  * repository (its history starts fresh), so a link to a pre-cutover issue would 404 now and point
  * at an unrelated issue later. Cite such issues as plain text.
  */
-export const PROJECT_REPO_URL = "https://github.com/khawkins98/sheepstation";
+export const PROJECT_REPO_URL = "https://github.com/khawkins98/SheepStation";
 
 /** The public issue tracker. */
 export const PROJECT_ISSUES_URL = `${PROJECT_REPO_URL}/issues`;

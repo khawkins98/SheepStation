@@ -1,7 +1,8 @@
-//! Private maintainer channel. The webview and guest supply neither URLs nor pins.
+//! Host-configured Sheep Apps channel. The webview and guest supply neither URLs nor pins.
 use super::{private, read_image, root, write_new};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsStr,
     fs,
     io::Read,
     os::unix::fs::DirBuilderExt,
@@ -24,9 +25,27 @@ struct Channel {
 }
 
 fn channel() -> Option<Channel> {
-    let url = std::env::var("SHEEPSTATION_UPDATES_URL").ok()?;
-    let pin = std::env::var("SHEEPSTATION_UPDATES_SHA256").ok()?;
-    let parsed = tauri::Url::parse(&url).ok()?;
+    select_channel(
+        std::env::var_os("SHEEPSTATION_UPDATES_URL").as_deref(),
+        std::env::var_os("SHEEPSTATION_UPDATES_SHA256").as_deref(),
+        option_env!("SHEEPSTATION_BUNDLED_UPDATES_URL")
+            .zip(option_env!("SHEEPSTATION_BUNDLED_UPDATES_SHA256")),
+    )
+}
+
+fn select_channel(
+    override_url: Option<&OsStr>,
+    override_pin: Option<&OsStr>,
+    bundled: Option<(&str, &str)>,
+) -> Option<Channel> {
+    // A trial endpoint and its pin replace the release pair together. A partial
+    // override must never pair a new URL with a different disc's checksum.
+    let (url, pin) = match (override_url, override_pin) {
+        (None, None) => bundled?,
+        (Some(url), Some(pin)) => (url.to_str()?, pin.to_str()?),
+        _ => return None,
+    };
+    let parsed = tauri::Url::parse(url).ok()?;
     (url.starts_with("https://")
         && parsed.has_host()
         && parsed.username().is_empty()
@@ -36,7 +55,7 @@ fn channel() -> Option<Channel> {
         && url.bytes().all(|c| c.is_ascii_graphic())
         && pin.len() == 64
         && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    .then_some(Channel { url, pin })
+    .then(|| Channel { url: url.into(), pin: pin.into() })
 }
 
 pub fn configured() -> bool {
@@ -92,7 +111,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
 
 impl UpdateSource {
     pub fn read(self) -> Result<Vec<u8>, String> {
-        let config = channel().ok_or("Private updates are not configured.")?;
+        let config = channel().ok_or("Sheep Apps downloads are not configured.")?;
         let directory = root()
             .map_err(|e| e.to_string())?
             .with_file_name("Sheep Updates");
@@ -142,6 +161,28 @@ impl UpdateSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_and_override_channels_use_complete_verified_pairs() {
+        let bundled_url = "https://example.com/apps/v1/Sheep%20Updates.dsk";
+        let bundled_pin = "a".repeat(64);
+        let bundled = Some((bundled_url, bundled_pin.as_str()));
+        let config = select_channel(None, None, bundled).unwrap();
+        assert_eq!((config.url.as_str(), config.pin.as_str()), bundled.unwrap());
+        assert!(select_channel(None, None, None).is_none());
+        assert!(select_channel(None, None, Some((bundled_url, "invalid"))).is_none());
+
+        let override_url = OsStr::new("https://example.org/trial.dsk");
+        let override_pin = "b".repeat(64);
+        let pin = OsStr::new(&override_pin);
+        let config = select_channel(Some(override_url), Some(pin), bundled).unwrap();
+        assert_eq!(config.url, override_url.to_str().unwrap());
+        assert_eq!(config.pin, override_pin);
+        assert!(select_channel(Some(override_url), None, bundled).is_none());
+        assert!(select_channel(None, Some(pin), bundled).is_none());
+        assert!(select_channel(Some(OsStr::new("http://example.org/trial.dsk")), Some(pin), bundled).is_none());
+    }
+
     #[test]
     fn rejects_offline_corrupt_and_wrong_layout_without_replacement() {
         let session = super::super::Session::new_in(&std::env::temp_dir()).unwrap();

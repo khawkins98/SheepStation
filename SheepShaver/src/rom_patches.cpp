@@ -634,13 +634,22 @@ struct sift_entry {
 	uint32 type;
 	int16 id;
 };
-static sift_entry sifter_list[32];
-static int num_sifters;
+constexpr int kMaxSifters = 256;
+static sift_entry sifter_list[kMaxSifters];
+static int num_sifters = 0;
 
 void AddSifter(uint32 type, int16 id)
 {
 	if (FindSifter(type, id))
 		return;
+	if (num_sifters < 0 || num_sifters >= kMaxSifters) {
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			fprintf(stderr, "[ROMPATCH] sifter_list full (%d entries); ignoring further sifters\n", kMaxSifters);
+		}
+		return;
+	}
 	D(bug(" adding sifter type %c%c%c%c (%08x), id %d\n", type >> 24, (type >> 16) & 0xff, (type >> 8) & 0xff, type & 0xff, type, id));
 	sifter_list[num_sifters].type = type;
 	sifter_list[num_sifters].id = id;
@@ -649,7 +658,8 @@ void AddSifter(uint32 type, int16 id)
 
 bool FindSifter(uint32 type, int16 id)
 {
-	for (int i=0; i<num_sifters; i++) {
+	const int limit = (num_sifters < 0) ? 0 : (num_sifters > kMaxSifters ? kMaxSifters : num_sifters);
+	for (int i=0; i<limit; i++) {
 		if (sifter_list[i].type == type && sifter_list[i].id == id)
 			return true;
 	}
@@ -6061,7 +6071,8 @@ static bool patch_68k(void)
 
 	// Patch component code
 	D(bug("Patching sifters in ROM\n"));
-	for (int i=0; i<num_sifters; i++) {
+	const int sifter_limit = (num_sifters < 0) ? 0 : (num_sifters > kMaxSifters ? kMaxSifters : num_sifters);
+	for (int i=0; i<sifter_limit; i++) {
 		if ((thing = find_rom_resource(sifter_list[i].type, sifter_list[i].id)) != 0) {
 			D(bug(" patching type %08x, id %d\n", sifter_list[i].type, sifter_list[i].id));
 			// Install 68k glue code
@@ -6477,6 +6488,20 @@ uint32 InstallDiskClassicNW(void)
 	return ns_disk_classic_install_at(refnum);
 }
 
+// A guest trap can reset the Mac. Never write into a previous generation's
+// allocation, even when the trap appears to have succeeded.
+static bool ns_disk_classic_allocate_icon(uint32 generation)
+{
+	M68kRegisters r = {};
+	r.d[0] = sizeof(DiskIcon);
+	Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
+	if (generation != g_shared_owner_generation || (int16)r.d[0] != noErr ||
+	    !ns_shared_owner_ram((uint32)r.a[0], sizeof(DiskIcon))) return false;
+	Host2Mac_memcpy((uint32)r.a[0], DiskIcon, sizeof(DiskIcon));
+	DiskIconAddr = (uint32)r.a[0];
+	return true;
+}
+
 static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 {
 	const uint32 generation = g_shared_owner_generation;
@@ -6521,13 +6546,7 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 		//     the icon appears in arm C with exactly this relocation).  Same problem and
 		//     same fix as the stub above, so it lives beside it.
 		if (checked) {
-			// Check the reset epoch before publishing a pointer returned by a trap.
-			r.d[0] = sizeof(DiskIcon);
-			Execute68kTrap(0xa71e, &r);
-			if (generation != g_shared_owner_generation || (int16)r.d[0] != noErr ||
-			    !ns_shared_owner_ram((uint32)r.a[0], sizeof(DiskIcon))) return 0;
-			Host2Mac_memcpy((uint32)r.a[0], DiskIcon, sizeof(DiskIcon));
-			DiskIconAddr = (uint32)r.a[0];
+			if (!ns_disk_classic_allocate_icon(generation)) return 0;
 		} else {
 			DiskRelocateIcon();
 		}
@@ -6952,13 +6971,69 @@ static int ns_disk_classic_env_int(const char *name, int fallback)
 	return atoi(v);
 }
 
+// Only a restored process starts with live guest units but cold host latches.
+// A normal boot (including same-process Restart) must still install from scratch.
+static bool g_disk_classic_restore_pending = false;
+
+void ns_disk_classic_snapshot_restored(void)
+{
+	g_disk_classic_restore_pending = true;
+}
+
 enum DiskClassicNwInstallState {
 	DISK_CLASSIC_NW_UNREAD = -1,
 	DISK_CLASSIC_NW_OFF = 0,
 	DISK_CLASSIC_NW_ARMED = 1,
 	DISK_CLASSIC_NW_OBSERVING = 2,
-	DISK_CLASSIC_NW_DONE = 3
+	DISK_CLASSIC_NW_DONE = 3,
+	DISK_CLASSIC_NW_RESTORED = 4
 };
+
+// Snapshots have no host-side .Disk record. Match the entire
+// relocated EMUL_OP driver, never a name, a preferred unit or a free slot.
+static DiskClassicNwInstallState ns_disk_classic_resume_empty(bool shared_owner)
+{
+	const uint32 count = ReadMacInt16(0x1d2);
+	if (!count || count > 512 || !ns_shared_owner_ram(ReadMacInt32(0x11c), count * 4)) {
+		if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+		fprintf(stderr, "[DISK-CLASSIC] restore refused: unreadable unit table\n");
+		return DISK_CLASSIC_NW_DONE;
+	}
+
+	NsSharedOwnerRecord saved = {};
+	bool ambiguous = false;
+	for (uint32 unit = 0; unit < count; ++unit) {
+		const int16 refnum = (int16)~unit;
+		uint32 handle = 0, dce = 0;
+		if (!ns_shared_owner_slot(refnum, &handle, &dce) || !dce)
+			continue; // includes reserved unit 62
+		const uint32 stub = ReadMacInt32(dce + dCtlDriver);
+		if (!ns_shared_owner_ram(stub, sizeof(disk_driver)))
+			continue;
+		uint8 bytes[sizeof(disk_driver)];
+		Mac2Host_memcpy(bytes, stub, sizeof(bytes));
+		if (memcmp(bytes, disk_driver, sizeof(bytes)) != 0)
+			continue;
+		if (saved.refnum || (int16)ReadMacInt16(dce + dCtlRefNum) != refnum ||
+		    !ns_shared_owner_dce_flags(ReadMacInt16(dce + dCtlFlags), DiskDriverFlags)) {
+			ambiguous = true;
+			break;
+		}
+		saved = { NS_SHARED_OWNER_VERIFIED, g_shared_owner_generation, handle, dce, stub, refnum };
+	}
+	if (!ambiguous && !saved.refnum)
+		return DISK_CLASSIC_NW_ARMED; // saved before the first installation
+	if (ambiguous || !DiskRestoreEmptyDriver(saved.refnum)) {
+		if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+		fprintf(stderr, "[DISK-CLASSIC] restore refused: conflicting driver or backend state\n");
+		return DISK_CLASSIC_NW_DONE;
+	}
+	if (shared_owner) g_shared_owner = saved;
+	fprintf(stderr, "[DISK-CLASSIC] restored open driver refnum=%d unit=%u stub=%08x\n",
+	        (int)saved.refnum, (unsigned)~saved.refnum, (unsigned)saved.stub);
+	return DISK_CLASSIC_NW_RESTORED;
+}
+
 static int g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
 static time_t g_disk_classic_nw_installed_at = 0;
 static time_t g_disk_classic_nw_ready_at = 0;
@@ -7068,6 +7143,15 @@ void ns_disk_classic_nw_install_tick(void)
 			        "(CANNOT MEASURE, not a measured zero)\n");
 		}
 		return;
+	}
+
+	if (g_disk_classic_restore_pending) {
+		g_disk_classic_restore_pending = false;
+		if (!image && !sony_offset) {
+			g_disk_classic_nw_state = ns_disk_classic_resume_empty(shared_owner);
+			if (g_disk_classic_nw_state != DISK_CLASSIC_NW_ARMED)
+				return;
+		}
 	}
 
 	const time_t now = time(NULL);
@@ -7665,6 +7749,7 @@ void ns_extfs_disk_unit62_reset(void)
 
 	g_extfs_unit62_state = EXTFS_UNIT62_ST_UNREAD;
 	g_extfs_unit62_mounted_at = 0;
+	g_disk_classic_restore_pending = false;
 	g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
 	g_disk_classic_nw_installed_at = 0;
 	g_disk_classic_nw_ready_at = 0;
@@ -8073,6 +8158,14 @@ static void ns_vol_execute_attach(const char *path, bool read_only, NsVolumeResu
 			DiskFindVolumeForDrive(state.drive, out->volume_name,
 			                       sizeof(out->volume_name));
 		return;
+	}
+	// Restoring an empty driver loses the process-local icon pointer. Defer
+	// relocation until a real attach so idle resumes allocate no guest memory.
+	if (!DiskIconAddr && g_disk_classic_nw_state == DISK_CLASSIC_NW_RESTORED) {
+		if (!ns_disk_classic_allocate_icon(g_shared_owner_generation) || !DiskDriverIsOpen()) {
+			out->outcome = NS_VOL_NOT_INSTALLED;
+			return;
+		}
 	}
 	if (!DiskAttachHostVolume(path, read_only)) {
 		out->outcome = NS_VOL_OPEN_FAILED;

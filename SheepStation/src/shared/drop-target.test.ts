@@ -25,6 +25,12 @@ describe("chooseDropTargetVm", () => {
     ).toEqual({ kind: "vm", id: "a" });
   });
 
+  it("refuses a filtered drop without a visible selection even if one Mac is running", () => {
+    expect(chooseDropTargetVm({
+      vms, runningVmIds: new Set(["b"]), selectedVmId: null, filtered: true,
+    })).toEqual({ kind: "refuse", reason: "filtered" });
+  });
+
   it("targets the sole running VM when nothing is selected", () => {
     expect(
       chooseDropTargetVm({ vms, runningVmIds: new Set(["b"]), selectedVmId: null }),

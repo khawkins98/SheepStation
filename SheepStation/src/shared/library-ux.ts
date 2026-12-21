@@ -35,7 +35,7 @@ export function filterAndSortMacs(
   vms: readonly VmProfile[],
   options: LibraryFilterOptions,
 ): VmProfile[] {
-  const words = options.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const words = options.query.trim().normalize("NFC").toLowerCase().split(/\s+/).filter(Boolean);
   const filtered = vms.filter((vm) => {
     if (options.targetFilter === "newworld" && vm.machine_target !== "newworld") return false;
     if (options.targetFilter === "oldworld" && vm.machine_target !== "oldworld") return false;
@@ -46,7 +46,7 @@ export function filterAndSortMacs(
       vm.os_version || "",
       machineTargetSummary(vm),
       vm.description || "",
-    ].join(" ").toLowerCase();
+    ].join(" ").normalize("NFC").toLowerCase();
     return words.every((word) => haystack.includes(word));
   });
 
@@ -74,6 +74,7 @@ export function filterAndSortMacs(
 export interface LaunchRecoveryBannerInput {
   errorBanner: string | null;
   errorBannerVmId: string | null;
+  errorMacName?: string;
   selectedVmId: string | null;
   emulatorUnavailable: boolean;
   buildGuideUrl: string;
@@ -86,14 +87,18 @@ export interface LaunchRecoveryBannerInput {
 export function renderLaunchRecoveryBanner(input: LaunchRecoveryBannerInput): string {
   const { errorBanner, errorBannerVmId, selectedVmId, emulatorUnavailable, buildGuideUrl } = input;
   if (!errorBanner) return "";
-  const reportVmId = errorBannerVmId || selectedVmId || "";
+  // A timeout can remove the failed Mac from the Running filter. Keep its
+  // explanation visible, but require a deliberate reveal before offering Retry.
+  const otherMac = errorBannerVmId && errorBannerVmId !== selectedVmId;
+  const reportVmId = otherMac ? null : errorBannerVmId || selectedVmId;
   return `<div class="error-banner" id="launch-recovery" role="region" aria-label="Launch recovery" tabindex="-1">
       <span>${escapeHtml(errorBanner)}</span>
       <span class="error-banner__actions">
         ${emulatorUnavailable ? `<button class="btn btn-primary btn-sm" data-action="choose-emulator">Choose SheepShaver…</button>
         <a class="btn btn-secondary btn-sm" href="${escapeAttr(buildGuideUrl)}" target="_blank" rel="noopener noreferrer">How to Build SheepShaver</a>
         <button class="btn btn-secondary btn-sm" data-action="show-help">Help</button>` : ""}
-        ${errorBannerVmId ? `<button class="btn btn-secondary btn-sm" data-action="launch" data-id="${escapeAttr(errorBannerVmId)}">Retry Start</button>
+        ${otherMac && input.errorMacName ? `<button class="btn btn-secondary btn-sm" data-action="show-recovery-mac" data-id="${escapeAttr(errorBannerVmId)}">Show “${escapeHtml(input.errorMacName)}”</button>` : ""}
+        ${errorBannerVmId && !otherMac ? `<button class="btn btn-secondary btn-sm" data-action="launch" data-id="${escapeAttr(errorBannerVmId)}">Retry Start</button>
         <button class="btn btn-secondary btn-sm" data-action="open-storage-recovery" data-id="${escapeAttr(errorBannerVmId)}">Review Media</button>` : ""}
         ${reportVmId ? `<button class="btn btn-secondary btn-sm" data-action="bug-report" data-id="${escapeAttr(reportVmId)}">Create Bug Report…</button>` : ""}
       </span>

@@ -1,5 +1,6 @@
-# Object files
+# Object files and compiler dependency files
 *.o
+*.d
 
 # Backups
 *~

@@ -41,3 +41,15 @@ export async function focusLibraryRunningPanel(id: string): Promise<void> {
     timeout: 20_000, timeoutMsg: "The Library running Mac controls panel did not render",
   });
 }
+
+// selectByAttribute in the Tauri WebKit driver omits the change event that
+// commits a native menu choice. Exercise the real control and its listener.
+export async function selectAssistantTarget(target: string): Promise<void> {
+  await browser.execute((value: string) => {
+    const select = document.querySelector<HTMLSelectElement>("#vm-os-target");
+    if (!select) throw new Error("Target Mac OS Version is absent");
+    select.value = value;
+    if (select.value !== value) throw new Error(`Missing Mac OS preset: ${value}`);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }, target);
+}

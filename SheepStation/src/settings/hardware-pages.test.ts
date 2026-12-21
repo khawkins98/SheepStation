@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { hardwareSummary, renderHardwarePage } from "./hardware-pages.ts";
+import { renderSheepAppsEntry } from "./guest-services.ts";
 import type { SettingsRenderContext } from "./sections.ts";
 import type { GuestToolsStatus } from "../shared/guest-tools.ts";
 
@@ -18,6 +19,23 @@ const context: SettingsRenderContext = { developerTools: false, mediaCheck: null
 const page = (key: string, running = false) => renderHardwarePage(mac, running, key, context);
 
 describe("focused hardware editors", () => {
+  it("shows a configured startup installer through installer mode and clears the label for target startup", () => {
+    const installer: VmProfile = {
+      ...mac,
+      storage_topology: "native-separate-v1",
+      newworld_boot_role: "installer",
+      installer_media: "/media/Mac OS 9.2.2.iso",
+    };
+    const label = "Startup disc · Mac OS 9.2.2.iso";
+    const opticalContext = { ...context, discLabelFor: () => "Mac OS 9.2.2.iso" };
+    expect(hardwareSummary(installer, "optical")).toBe(label);
+    expect(renderHardwarePage(installer, true, "optical", opticalContext)).toContain(label);
+
+    const target: VmProfile = { ...installer, newworld_boot_role: "target-pending" };
+    expect(hardwareSummary(target, "optical")).toBe("No disc");
+    expect(renderHardwarePage(target, true, "optical", opticalContext)).toContain("No disc inserted");
+  });
+
   it("offers Guest Tools in CD/DVD Settings with shared readiness and update reasons", () => {
     const installed = { ...mac, storage_topology: "native-separate-v1" as const, newworld_boot_role: "installed" as const };
     const status: GuestToolsStatus = {
@@ -174,7 +192,7 @@ describe("focused hardware editors", () => {
     expect(hardwareSummary(mac, "optical", () => "Glider PRO")).toBe("No disc");
   });
 
-  it("omits inert vm.screen on ATI displays and formats Default Display", () => {
+  it("omits inert vm.screen on ATI displays and formats Default and SheepStation Display", () => {
     const ati = { ...mac, screen: "win/1280/720", ati_graphics: true };
     expect(hardwareSummary(ati, "display")).toBe("ATI Rage 128 Pro");
     expect(hardwareSummary(ati, "display")).not.toContain("1280");
@@ -183,6 +201,71 @@ describe("focused hardware editors", () => {
     expect(hardwareSummary(r100, "display")).not.toContain("1280");
     const def = { ...mac, screen: "win/1024/768", ati_graphics: false, r100_graphics: false };
     expect(hardwareSummary(def, "display")).toBe("1024 × 768");
+    expect(hardwareSummary({ ...def, hosted_opengl: true }, "display")).toBe("1024 × 768 · Hosted OpenGL");
+    const ss = {
+      ...mac,
+      screen: "win/1024/768",
+      ati_graphics: false,
+      r100_graphics: false,
+      graphics_adapter: "sheepstation" as const,
+    };
+    expect(hardwareSummary(ss, "display")).toBe("SheepStation Display · 1024 × 768");
+    expect(hardwareSummary({ ...ss, hosted_opengl: true }, "display")).toBe("SheepStation Display · 1024 × 768 · Hosted OpenGL");
+  });
+
+  it("offers Hosted OpenGL Preview on Display and Guest Tools notes on Optical for Standard and SheepStation Display", () => {
+    const installedBase: VmProfile = {
+      ...mac,
+      storage_topology: "native-separate-v1",
+      newworld_boot_role: "installed",
+      ati_graphics: false,
+      r100_graphics: false,
+    };
+    const installedSs: VmProfile = { ...installedBase, graphics_adapter: "sheepstation" };
+    expect(renderHardwarePage(installedBase, false, "display", context)).toContain('id="setting-hosted-opengl"');
+    expect(renderHardwarePage(installedSs, false, "display", { ...context, developerTools: true }))
+      .toContain('id="setting-hosted-opengl"');
+    expect(renderHardwarePage({ ...installedBase, ati_graphics: true }, false, "display", context))
+      .not.toContain('id="setting-hosted-opengl"');
+    expect(renderHardwarePage({ ...installedBase, r100_graphics: true }, false, "display", context))
+      .not.toContain('id="setting-hosted-opengl"');
+
+    const glToolStatus = (applies: boolean): GuestToolsStatus => ({
+      available: true,
+      unavailableReason: null,
+      volumeName: "SheepStation Guest Tools",
+      discVersion: 13,
+      components: [{
+        id: "hosted-opengl",
+        name: "Hosted OpenGL Preview",
+        version: 1,
+        description: "Reversible SheepRazor 0.2.2 OpenGL setup by Isaac Braud.",
+        folder: "Hosted OpenGL",
+        instructions: "Run Install Hosted OpenGL or Restore Apple OpenGL.",
+        guideUrl: null,
+        applies,
+        note: applies ? null : "Choose Standard Display or SheepStation Display in Display settings to use it.",
+        wizardOrder: 75,
+        wizardDefault: false,
+        wizardEntry: "Install Hosted OpenGL",
+        wizardMode: "run",
+      }],
+      updateAvailable: false,
+      seenDiscVersion: null,
+      updatedComponents: [],
+      holdingOlderDisc: false,
+    });
+    const ssOptical = renderHardwarePage(installedSs, true, "optical", {
+      ...context,
+      guestTools: glToolStatus(true),
+    });
+    expect(ssOptical).toContain("Hosted OpenGL Preview:");
+    expect(ssOptical).not.toContain("Choose Standard Display or SheepStation Display");
+    const atiOptical = renderHardwarePage({ ...installedBase, ati_graphics: true }, true, "optical", {
+      ...context,
+      guestTools: glToolStatus(false),
+    });
+    expect(atiOptical).toContain("Choose Standard Display or SheepStation Display");
   });
 
   it("includes Virtual Memory choice in memory summary, New Classic in advanced, and Internet (NAT) in network", () => {
@@ -445,6 +528,7 @@ describe("focused hardware editors", () => {
     });
     expect(opticalNoticeHtml).toContain("data-unclassic-slot-notice");
     expect(opticalNoticeHtml).toContain("Glider PRO");
+    expect(opticalNoticeHtml).toContain("start this Mac from SheepStation");
     expect(opticalNoticeHtml).toContain("Shortcuts copied onto your Mac startup disk still launch UnClassic normally");
     expect(hardwareSummary(withOptical, "unclassic", (p) => p, true)).toBe("On · Slot in use");
 
@@ -454,6 +538,7 @@ describe("focused hardware editors", () => {
       unclassicRuntimeAvailable: true,
     });
     expect(opticalPageHtml).toContain("data-unclassic-slot-notice");
+    expect(opticalPageHtml).toContain("start this Mac from SheepStation");
 
     const withExchange: VmProfile = {
       ...enabledMissingRuntime,
@@ -483,7 +568,7 @@ describe("focused hardware editors", () => {
 
 describe("Guest Services", () => {
   const diskService = { token: "run", runtime: false, updates: false, depot: false, ready: true, mode: "info" as const, report: "/private/<report>" };
-  it("limits private downloads to a configured, ready Mac with no service disc", () => {
+  it("offers Sheep Apps downloads only when configured and keeps the local picker", () => {
     const page = (changes: Partial<typeof diskService> & { private_updates?: boolean }) =>
       renderHardwarePage(mac, true, "guest-services", { ...context, diskService: { ...diskService, ...changes } });
     for (const action of ["guest-updates-download", "guest-updates-cached"]) {
@@ -492,6 +577,22 @@ describe("Guest Services", () => {
       expect(page({ private_updates: true, ready: false })).not.toContain(action);
       expect(page({ private_updates: true, updates: true })).not.toContain(action);
     }
+    expect(page({})).toContain("Insert Sheep Updates…");
+    expect(page({ private_updates: true })).toContain("Download and Insert Sheep Apps");
+    expect(page({ private_updates: true })).toContain("Insert Sheep Updates…");
+  });
+  it("shows Sheep Apps in the catalog and only enables delivery for an eligible drive", () => {
+    const channel = { ...diskService, private_updates: true };
+    const download = "Download and Insert Sheep Apps";
+    expect(renderSheepAppsEntry(channel, true, false)).toContain(download);
+    expect(renderSheepAppsEntry(diskService, true, false)).toContain("Open Guest Services");
+    const mounted = renderSheepAppsEntry({ ...channel, updates: true }, true, true);
+    expect(mounted).toContain("copy the entire Sheep Updates folder");
+    expect(mounted).not.toContain(download);
+    expect(renderSheepAppsEntry(channel, true, true)).not.toContain(download);
+    expect(renderSheepAppsEntry({ ...channel, unclassic_disk_attached: true }, true, false)).not.toContain(download);
+    expect(renderSheepAppsEntry({ ...channel, ready: false }, true, false)).not.toContain(download);
+    expect(renderSheepAppsEntry(null, false, false)).toContain("Start this Mac");
   });
   it("only offers access after a live handshake", () => {
     for (const [running, ready] of [[false, true], [true, false]]) {

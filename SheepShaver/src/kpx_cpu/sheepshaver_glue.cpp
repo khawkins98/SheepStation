@@ -74,6 +74,8 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "ns_wp3_line_witness.h"
 #include "ns_wp3.h"	// #2927 WP3 DEC copy and exception-entry selectors
 #include "guest_xlate.h"
+#include "opengl_spike.h"
+#include "gfxaccel.h"
 #include "ns_architecture.h"
 #include "ns_kdp_inforec_alias.h"
 #include "ns_irp_redirect.h"
@@ -1472,6 +1474,11 @@ static void ns_gap2ww_arm(uint32 live_kdp, uint32 live_ext);
  * benign. Read-only observability — set here, never consumed by any boot path. */
 static volatile uint32 g_nw_live_kdp = 0;
 extern "C" uint32_t SheepGetLiveKDPBase(void) { return g_nw_live_kdp; }
+// Live IRP base -- captured from deliver_ext_injection_nk() on first EXT delivery,
+// where ns_nk_live_kdp_base(sdr1) gives the real KDP page the NK wrote to.
+// The forge KDP page (0x68ffe000) is a DIFFERENT host page from the live KDP, so
+// ReadMacInt32(g_nw_kdp - 0x20) reads the stale forge value, not the NK's update.
+static uint32_t g_nw_live_irp = 0;
 static bool g_nw_ecb_republish_done = false;
 static bool g_nw_hwinfo_publish_done = false;
 static bool g_nw_dtbase_done = false;
@@ -1498,6 +1505,7 @@ static int g_ns_vm_page_coord_state = -1;
  * may lift it is unit 62's decision, not this seam's. */
 static bool g_ns_lowmem_zero_latched = false;
 static uint64_t g_ns_lowmem_zero_rewrites = 0;
+static bool g_ss_nk_identity_seeded = false;
 extern "C" void SheepResetNewWorldBootLatches(void)
 {
 	if (ns_edp_redirect_reset_stage6())
@@ -1526,15 +1534,21 @@ extern "C" void SheepResetNewWorldBootLatches(void)
 		ns_rtbg_disarm("newworld-boot-latch-reset");
 	g_nk_ext_vector_live = 0;
 	g_nw_live_kdp = 0;
+	// Warm Restart resets g_nw_irp_staged and re-runs NK cold init, which
+	// allocates a fresh IRP; clear g_nw_live_irp so SheepGetLiveIRPBase()
+	// never hands Gen-2's stager Gen-1's stale IRP address.
+	__atomic_store_n(&g_nw_live_irp, 0u, __ATOMIC_RELEASE);
 	/* Restart re-runs the NanoKernel's cold init, which installs SDR1 (and so
 	 * the KDP identity) afresh; RAM size or geometry may differ, so the next
 	 * generation must establish its own identity rather than inherit this one. */
 	ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
+	g_ss_nk_identity_seeded = false;
 	g_nw_ecb_republish_done = false;
 	g_nw_hwinfo_publish_done = false;
 	g_nw_dtbase_done = false;
 	g_nw_uit_done = false;
 	g_nw_native_driver_bridge_published = false;
+	NQDResetForRestart();
 	g_ns_legacy_inforecord_not_applicable = false;
 	g_ns_processor_info_not_applicable = false;
 	ns_wp3_trap_latch_reset_boot(ns_wp3_trap_latch_state());
@@ -2003,11 +2017,6 @@ extern "C" uint64_t ns_ext_slot4_audit_count()
 // register writeback: the retired S61 intervention corrupted guest register state.
 // NW trampoline KDP address — set once when the trampoline block runs.
 static uint32_t g_nw_kdp = 0;
-// Live IRP base — captured from deliver_ext_injection_nk() on first EXT delivery,
-// where ns_nk_live_kdp_base(sdr1) gives the real KDP page the NK wrote to.
-// The forge KDP page (0x68ffe000) is a DIFFERENT host page from the live KDP, so
-// ReadMacInt32(g_nw_kdp - 0x20) reads the stale forge value, not the NK's update.
-static uint32_t g_nw_live_irp = 0;
 
 extern "C" int SheepExcHostIrqPending(void)
 {
@@ -3572,44 +3581,20 @@ int sheepshaver_cpu::compile1(codegen_context_t & cg_context)
 			status = COMPILE_CODE_OK;
 			break;
 		case NATIVE_NQD_SYNC_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_sync_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_BITBLT_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_bitblt_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_FILLRECT_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_fillrect_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_UNKNOWN_HOOK:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0_ret_T0((uint32 (*)(uint32))NQD_unknown_hook);
-			dg.gen_store_T0_GPR(3);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_BITBLT:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0((void (*)(uint32))NQD_bitblt);
-			status = COMPILE_CODE_OK;
-			break;
 		case NATIVE_NQD_INVRECT:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0((void (*)(uint32))NQD_invrect);
+		case NATIVE_NQD_FILLRECT: {
+			// Route through execute_native_op with dyngen_cpu_base so NQD hooks and
+			// replacement draw procs always receive NksNativeOpScope and live MSR.
+			typedef void (*func_t)(dyngen_cpu_base, uint32);
+			func_t func = &sheepshaver_cpu::call_execute_native_op;
+			dg.gen_invoke_CPU_im(func, selector);
 			status = COMPILE_CODE_OK;
 			break;
-		case NATIVE_NQD_FILLRECT:
-			dg.gen_load_T0_GPR(3);
-			dg.gen_invoke_T0((void (*)(uint32))NQD_fillrect);
-			status = COMPILE_CODE_OK;
-			break;
+		}
 		}
 		// Could we fully translate this NativeOp?
 		if (status == COMPILE_CODE_OK) {
@@ -15605,7 +15590,12 @@ void FlushCodeCache(uintptr start, uintptr end)
 {
 	NS_ASSERT_CPU_THREAD();
 	D(bug("FlushCodeCache(%08x, %08x)\n", start, end));
-	ppc_cpu->invalidate_cache_range(start, end);
+	// InitAll()->ThunksInit()->NQDInitResidentBridge() flushes resident
+	// SheepMem thunks before init_emul_ppc() creates ppc_cpu; guard on live CPU.
+	NsCpuRef cpu;
+	if (!cpu)
+		return;
+	cpu->invalidate_cache_range(start, end);
 }
 
 /* Dump PPC registers / the emulation log of the CPU the caller already holds.  #2985 residue
@@ -17215,6 +17205,9 @@ extern "C" bool ns_opcode_test_v0227_authority_dispatch_scope_active(void)
 	return s_opcode_test_v0227_authority_dispatch_scope;
 }
 
+extern "C" void ns_xlate_dcache_counts(uint64_t out[11]);
+extern "C" void *ns_xlate_jit_fetch_memo_entry(uint32_t pc);
+
 enum NsTestDataMmuScenario {
 	NS_TEST_DATA_MMU_NONE = 0,
 	NS_TEST_DATA_MMU_TRANSLATED_RW,
@@ -17354,7 +17347,8 @@ public:
 			      fixture.vector_case &&
 			      strcmp(fixture.vector_case, "store-authority") == 0) ||
 			     (fixture.vector_case &&
-			      strcmp(fixture.vector_case, "xlate-stwcx") == 0)) &&
+			      (strcmp(fixture.vector_case, "xlate-stwcx") == 0 ||
+			       strcmp(fixture.vector_case, "xlate-high-va-handoff") == 0))) &&
 			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
 				instr_armed_ = true;
@@ -21919,7 +21913,8 @@ have_ram:
 	}
 #endif
 
-	if (getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0)
+	if ((getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0) ||
+	    (getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF") && *getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF")))
 		MachineConfigInit();
 
 	/* Create CPU (batch: reuse the session CPU, resetting its caches + spcflags so
@@ -22578,6 +22573,442 @@ have_ram:
 			munmap(rom_ram, rom_sz);
 			munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
 			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
+			cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
+			ppc_jit_aarch64_exit();
+			goto regdump;
+#endif
+		}
+	}
+	{
+		const char *xl_handoff = getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF");
+		if (xl_handoff && (strcmp(xl_handoff, "1") == 0 || strcmp(xl_handoff, "interp_range") == 0)) {
+			const bool interp_range_mode = strcmp(xl_handoff, "interp_range") == 0;
+			if (s_in_batch || test_ram_size != NS_TEST_RAM_SIZE) {
+				fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] REJECT requires single mode\n");
+				return true;
+			}
+#if REAL_ADDRESSING
+			fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] REJECT requires disjoint low/direct mappings\n");
+			return true;
+#else
+			uint8 *low_host = Mac2HostAddr(0);
+			uint8 *low_ram = static_cast<uint8 *>(mmap(
+				low_host, NS_TEST_DATA_MMU_LOW_SIZE, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (low_ram == MAP_FAILED || low_ram != low_host) {
+				fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] REJECT low-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			const size_t rom_sz = 0x00500000u;
+			uint8 *rom_ram = static_cast<uint8 *>(mmap(
+				Mac2HostAddr(NS_TEST_DATA_MMU_ROM_BASE), rom_sz, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (rom_ram == MAP_FAILED) {
+				munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+				fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] REJECT rom-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			const uint32 sheepmem_ea = 0x50510000u; /* above ROMBase + 0x500000 JIT ROM window */
+			const size_t sheepmem_sz = 0x00001000u;
+			uint8 *sheepmem_ram = static_cast<uint8 *>(mmap(
+				Mac2HostAddr(sheepmem_ea), sheepmem_sz, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (sheepmem_ram == MAP_FAILED) {
+				munmap(rom_ram, rom_sz);
+				munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+				fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] REJECT sheepmem-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			memset(low_ram, 0, NS_TEST_DATA_MMU_LOW_SIZE);
+			memset(rom_ram, 0, rom_sz);
+			memset(sheepmem_ram, 0, sheepmem_sz);
+
+			const uint32 saved_rom_base = ROMBase;
+			uint8 *const saved_rom_host = ROMBaseHost;
+			const uint32 saved_pvr = PVR;
+			ROMBase = NS_TEST_DATA_MMU_ROM_BASE;
+			ROMBaseHost = rom_ram;
+			PVR = 0x000c0209u;
+
+			const char *orig_switch_ptr = getenv("NS_JIT_XLATE_HIGH_VA_HANDOFF");
+			char orig_switch_buf[64] = {};
+			const bool had_orig_switch = (orig_switch_ptr != NULL);
+			if (had_orig_switch)
+				snprintf(orig_switch_buf, sizeof orig_switch_buf, "%s", orig_switch_ptr);
+			/* Sample the startup env latch before any subcase mutates NS_JIT_XLATE_HIGH_VA_HANDOFF. */
+			const int startup_armed = ppc_jit_aarch64_xlate_handoff_enabled() ? 1 : 0;
+			fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] startup_armed=%d\n", startup_armed);
+
+			using namespace newsheep::nkdr::internal;
+			guest_data_mmu_live_reset_geometry();
+			GuestDataMmuPhysicalGeometry geometry;
+			geometry.ram[geometry.ram_count++] = GuestDataMmuPhysicalExtent(
+				0u, NS_TEST_DATA_MMU_LOW_SIZE, reinterpret_cast<uintptr_t>(low_ram));
+			geometry.ram[geometry.ram_count++] = GuestDataMmuPhysicalExtent(
+				RAMBase, (uint32)test_ram_size, reinterpret_cast<uintptr_t>(test_ram));
+			geometry.rom = GuestDataMmuPhysicalExtent(
+				NS_TEST_DATA_MMU_ROM_BASE, (uint32)rom_sz, reinterpret_cast<uintptr_t>(rom_ram));
+
+			bool ok = false;
+			if (guest_data_mmu_live_register_geometry(geometry)) {
+				struct XlHiCtx { uint8 *low_ram; } hi_ctx = { low_ram };
+				auto phys_rd32 = [](uint32 pa, void *opaque) -> uint32 {
+					const XlHiCtx *c = static_cast<const XlHiCtx *>(opaque);
+					if (!c || !c->low_ram || pa > NS_TEST_DATA_MMU_LOW_SIZE - 4u)
+						return 0u;
+					return ns_test_data_mmu_load_be32(c->low_ram + pa);
+				};
+
+				/* Map high-VA code page EA_HI = 0x3e500000 (>= RAMBase+RAMSize) to physical
+				 * frame PA_HI = RAMBase + 0x00220000 in segment 3 (N=0 executable). */
+				const uint32 ea_hi = 0x3e500000u;
+				const uint32 pa_hi = RAMBase + 0x00220000u;
+				const uint32 vsid_hi = 0x0013e5u; /* N=0, Ks=0, Kp=0 */
+				const uint32 page_idx_hi = (ea_hi >> 12) & 0xffffu;
+				const uint32 pte0_pa = ns_test_data_mmu_pteg(vsid_hi, page_idx_hi, NS_TEST_DATA_MMU_SDR1);
+				const uint32 pte0_val = 0x80000000u | (vsid_hi << 7) | ((page_idx_hi >> 10) & 0x3fu);
+				const uint32 pte1_val = (pa_hi & 0xfffff000u) | 0x102u; /* R=1, PP=2 */
+				ns_test_data_mmu_store_be32(low_ram + pte0_pa, pte0_val);
+				ns_test_data_mmu_store_be32(low_ram + pte0_pa + 4u, pte1_val);
+
+				NsTestDataMmuFixture xl_scope_fixture;
+				xl_scope_fixture.validated = true;
+				xl_scope_fixture.vector_case = "xlate-high-va-handoff";
+				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
+
+				pml_live_reset();
+				pml_set_phys_reader_flat(1);
+				paged_mmu_set_phys_reader(phys_rd32, &hi_ctx);
+				cpu->configure_data_mmu_for_test(
+					0x00000000u, NS_TEST_DATA_MMU_SDR1,
+					ea_hi >> 28, vsid_hi,
+					NS_TEST_DATA_MMU_KDP, NS_TEST_DATA_MMU_TABLE);
+				pml_live_notify_sr(ea_hi >> 28, vsid_hi);
+				pml_live_notify_sdr1(NS_TEST_DATA_MMU_SDR1);
+				pml_live_notify_msr(0x00000000u);
+
+				/* Warm up lazy JIT init in real mode before arming XLATE. */
+				const uint32 ret_stub_pc = RAMBase + 0x8000u;
+				ns_test_data_mmu_store_be32(test_ram + 0x8000u, POWERPC_EXEC_RETURN);
+				ns_test_data_mmu_store_be32(test_ram + 0x8004u, 0x4e800020u); /* blr */
+				cpu->set_register(powerpc_registers::LR, any_register(ret_stub_pc));
+				cpu->execute(RAMBase + 0x8004u);
+
+				ns_xlate_requested = 1u;
+				if (!RomCompatIsV0227() &&
+				    ns_xlate_try_arm(0x00000020u, ea_hi, "xlate-high-va-handoff-fixture") &&
+				    ns_xlate_armed != 0u &&
+				    guest_xlate_add_aperture("sheepmem-thunk-fixture", sheepmem_ea, sheepmem_sz) >= 0 &&
+				    guest_xlate_add_aperture("exec-return-fixture", ret_stub_pc, 0x1000u) >= 0) {
+					auto *xl_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
+
+					/* Part A: 16 boundary/mutant-killing unit cases on the real compiler state. */
+					const bool unit_ok = interp_range_mode
+						? true
+						: ppc_jit_aarch64_test_xl_high_va_handoff(test_ram, test_ram_size, xl_regs);
+
+					/* Part B: live cpu->execute() loop calling uncompilable SheepMem thunk
+					 * (0x50510000, >32 MiB away so called via bctrl like CFM TVector glue,
+					 * executed in skip_jit) and blr-returning to high-VA 0x3e500014.
+					 *   +0x00: li r6, 32           (loop trip count in r6; CTR holds thunk target)
+					 *   +0x04: li r3, 0
+					 *   +0x08: mflr r5
+					 *   +0x0c: mtctr r7            (r7 = 0x50510000 SheepMem thunk)
+					 *   +0x10: bctrl               (-> 0x50510000: addi r3,r3,1 ; blr)
+					 *   +0x14: addi r3, r3, 10     (high-VA return block after skip_jit!)
+					 *   +0x18: addic. r6, r6, -1
+					 *   +0x1c: bne 0x3e50000c      (-16)
+					 *   +0x20: mtlr r5
+					 *   +0x24: blr                 (-> ret_stub_pc POWERPC_EXEC_RETURN) */
+					uint8 *hi_host = test_ram + (pa_hi - RAMBase);
+					ns_test_data_mmu_store_be32(hi_host + 0x00u, 0x38c00020u); /* li r6, 32 */
+					ns_test_data_mmu_store_be32(hi_host + 0x04u, 0x38600000u); /* li r3, 0 */
+					ns_test_data_mmu_store_be32(hi_host + 0x08u, 0x7ca802a6u); /* mflr r5 */
+					ns_test_data_mmu_store_be32(hi_host + 0x0cu, 0x7ce903a6u); /* mtctr r7 */
+					ns_test_data_mmu_store_be32(hi_host + 0x10u, 0x4e800421u); /* bctrl */
+					ns_test_data_mmu_store_be32(hi_host + 0x14u, 0x3863000au); /* addi r3, r3, 10 */
+					ns_test_data_mmu_store_be32(hi_host + 0x18u, 0x34c6ffffu); /* addic. r6, r6, -1 */
+					ns_test_data_mmu_store_be32(hi_host + 0x1cu, 0x4082fff0u); /* bne -16 -> +0x0c */
+					ns_test_data_mmu_store_be32(hi_host + 0x20u, 0x7ca803a6u); /* mtlr r5 */
+					ns_test_data_mmu_store_be32(hi_host + 0x24u, 0x4e800020u); /* blr */
+
+					ns_test_data_mmu_store_be32(sheepmem_ram + 0x00u, 0x38630001u); /* addi r3, r3, 1 */
+					ns_test_data_mmu_store_be32(sheepmem_ram + 0x04u, 0x4e800020u); /* blr */
+
+					auto prep_cpu_ir1 = [&]() {
+						cpu->configure_data_mmu_for_test(
+							0x00000020u, NS_TEST_DATA_MMU_SDR1,
+							ea_hi >> 28, vsid_hi,
+							NS_TEST_DATA_MMU_KDP, NS_TEST_DATA_MMU_TABLE);
+						pml_live_notify_sr(ea_hi >> 28, vsid_hi);
+						pml_live_notify_sdr1(NS_TEST_DATA_MMU_SDR1);
+						pml_live_notify_msr(0x00000020u);
+						cpu->set_register(powerpc_registers::LR, any_register(ret_stub_pc));
+						cpu->set_register(powerpc_registers::GPR(3), any_register(0u));
+						cpu->set_register(powerpc_registers::GPR(7), any_register(sheepmem_ea));
+					};
+
+					auto require_live = [](bool cond, const char *why) {
+						if (!cond)
+							fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] FAIL reason=%s\n", why);
+						return cond;
+					};
+					bool live_ok = unit_ok;
+
+					if (interp_range_mode) {
+						/* Dedicated NS_JIT_INTERP_RANGE=3e50000c-3e500028,10100000-10100008,20100000-20100008
+						 * trial: entry 0x3e500000 compiles in the JIT while the excluded loop/return
+						 * range [0x3e50000c, 0x3e500028) and low-RAM RAMBase+0x100000 stay uncompiled
+						 * and zero handoff counters fire on excluded PCs. */
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "1", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						ppc_jit_aarch64_flush();
+						cpu->invalidate_cache();
+						cpu->reset_spcflags_for_test();
+						guest_xlate_flush_all("fixture-interp-range");
+						uint64_t m0 = 0, g0 = 0, r0 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m0, &g0, &r0);
+						prep_cpu_ir1();
+						cpu->execute(ea_hi);
+						const uint32 r3_ir = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+						uint64_t m1 = 0, g1 = 0, r1 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m1, &g1, &r1);
+						live_ok = live_ok &&
+							require_live(r3_ir == 352u, "interp-range-r3") &&
+							require_live(ppc_jit_aarch64_has_block(ea_hi), "interp-range-entry-compiled") &&
+							require_live(!ppc_jit_aarch64_has_block(ea_hi + 0x14u),
+							             "interp-range-return-excluded") &&
+							require_live(!ppc_jit_aarch64_is_compilable_at(RAMBase + 0x00100000u, 0x20u),
+							             "interp-range-low-ram-excluded") &&
+							require_live(m1 == m0 && g1 == g0 && (r1 - r0) == 1u,
+							             "interp-range-no-handoff-bounce");
+						if (live_ok)
+							fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] case=live-exec-interp-range PASS\n");
+					}
+
+					/* 17. live-exec-warm-and-no-dup-decode: with handoff=1, returning from
+					 * SheepMem thunk 0x50510000 to high-VA 0x3e500014 compiles 0x3e500014 in
+					 * the native JIT, and a second 32-call run decodes ZERO new IR=1 blocks
+					 * (reusing existing decode-cache entries via goto pdi_execute). */
+					if (!interp_range_mode && live_ok) {
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "1", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						ppc_jit_aarch64_flush();
+						cpu->invalidate_cache();
+						cpu->reset_spcflags_for_test();
+						guest_xlate_flush_all("fixture-warm");
+
+						uint64_t m0 = 0, g0 = 0, r0 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m0, &g0, &r0);
+						prep_cpu_ir1();
+						cpu->execute(ea_hi);
+						const uint32 r3_run1 = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+						uint64_t m1 = 0, g1 = 0, r1 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m1, &g1, &r1);
+						live_ok = live_ok &&
+							require_live(r3_run1 == 352u, "live-run1-r3") &&
+							require_live(ppc_jit_aarch64_has_block(ea_hi + 0x14u), "live-return-compiled") &&
+							require_live((m1 - m0) >= 31u, "live-memo-hits");
+
+						uint64_t dc_before[11] = {};
+						ns_xlate_dcache_counts(dc_before);
+						prep_cpu_ir1();
+						cpu->execute(ea_hi);
+						const uint32 r3_run2 = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+						uint64_t dc_after[11] = {};
+						ns_xlate_dcache_counts(dc_after);
+						uint64_t m2 = 0, g2 = 0, r2 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m2, &g2, &r2);
+						live_ok = live_ok &&
+							require_live(r3_run2 == 352u, "live-run2-r3") &&
+							require_live(dc_after[2] == dc_before[2], "live-zero-duplicate-ir1-decodes");
+						if (live_ok)
+							fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] case=live-exec-warm PASS\n");
+					}
+
+					/* 18. live-exec-gate-fallback: warm 0x3e500014 into my_block_cache (deferred
+					 * handoff in Case 17 intentionally avoided decoding 0x3e500014 into
+					 * my_block_cache at all), then flush the JIT code cache while keeping
+					 * my_block_cache warm. With handoff=0, a full 32-iteration run stays trapped
+					 * in skip_jit and leaves 0x3e500014 uncompiled. With handoff=1 and a cold
+					 * fetch-class memo slot, skip_jit's ns_xlate_dcache_gate fallback hands
+					 * 0x3e500014 to pdi_execute (gate_hits +1, dcache_reused +1, compiled). */
+					if (!interp_range_mode && live_ok) {
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "0", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						ppc_jit_aarch64_flush();
+						cpu->reset_spcflags_for_test();
+						prep_cpu_ir1();
+						cpu->execute(ea_hi); /* decodes 0x3e500014 into my_block_cache on iter 1 */
+
+						ppc_jit_aarch64_flush(); /* keeps my_block_cache warm, clears jit_bc */
+						cpu->reset_spcflags_for_test();
+						prep_cpu_ir1();
+						cpu->execute(ea_hi);
+						const uint32 r3_trapped = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+						live_ok = live_ok &&
+							require_live(r3_trapped == 352u, "rollback-warm-dcache-r3") &&
+							require_live(!ppc_jit_aarch64_has_block(ea_hi + 0x14u),
+							             "rollback-leaves-warm-dcache-return-uncompiled");
+
+						/* Now arm handoff=1, evict s_xl_fc slot for ea_hi+0x14 while keeping
+						 * 0x3e500014 cached in my_block_cache, and enter directly at sheepmem_ea
+						 * with LR=ea_hi+0x14 so ea_hi does not warm s_xl_fc first. */
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "1", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						void *memo_slot = ns_xlate_jit_fetch_memo_entry(ea_hi + 0x14u);
+						if (memo_slot)
+							memset(memo_slot, 0, 16);
+						uint64_t m0 = 0, g0 = 0, r0 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m0, &g0, &r0);
+
+						prep_cpu_ir1();
+						cpu->set_register(powerpc_registers::GPR(6), any_register(1u));
+						cpu->set_register(powerpc_registers::GPR(5), any_register(ret_stub_pc));
+						cpu->set_register(powerpc_registers::LR, any_register(ea_hi + 0x14u));
+						cpu->execute(sheepmem_ea);
+						const uint32 r3_gate = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+						uint64_t m1 = 0, g1 = 0, r1 = 0;
+						ppc_jit_aarch64_xlate_handoff_counts(&m1, &g1, &r1);
+						live_ok = live_ok &&
+							require_live(r3_gate == 11u, "live-gate-r3") &&
+							require_live((g1 - g0) == 1u, "live-gate-hit-once") &&
+							require_live((r1 - r0) >= 1u, "live-gate-dcache-reused") &&
+							require_live(ppc_jit_aarch64_has_block(ea_hi + 0x14u),
+							             "live-gate-compiled-return");
+						if (live_ok)
+							fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] case=live-exec-gate-fallback PASS\n");
+					}
+
+					/* 19. live-exec-rollback: even when native JIT blocks ALREADY exist for
+					 * 0x3e50000c and 0x3e500014, setting handoff=0 traps both blocks inside
+					 * skip_jit once they are in my_block_cache (zero memo_hits/gate_hits and
+					 * +31 extra decode-cache ir1_hits from 0x3e50000c running interpreted
+					 * instead of chaining natively from 0x3e500014). */
+					if (!interp_range_mode && live_ok) {
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "1", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						prep_cpu_ir1();
+						cpu->execute(ea_hi); /* ensure both 0x3e50000c and 0x3e500014 are JIT-compiled */
+
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "0", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						prep_cpu_ir1();
+						cpu->execute(ea_hi); /* warm 0x3e50000c into my_block_cache as well */
+
+						uint64_t dc_off0[11] = {}, dc_off1[11] = {};
+						uint64_t m_off0 = 0, g_off0 = 0, r_off0 = 0, m_off1 = 0, g_off1 = 0, r_off1 = 0;
+						ns_xlate_dcache_counts(dc_off0);
+						ppc_jit_aarch64_xlate_handoff_counts(&m_off0, &g_off0, &r_off0);
+						prep_cpu_ir1();
+						cpu->execute(ea_hi);
+						ns_xlate_dcache_counts(dc_off1);
+						ppc_jit_aarch64_xlate_handoff_counts(&m_off1, &g_off1, &r_off1);
+						const uint64_t hits_off = dc_off1[0] - dc_off0[0];
+						const uint32 r3_off = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "1", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						uint64_t dc_on0[11] = {}, dc_on1[11] = {};
+						uint64_t m_on0 = 0, g_on0 = 0, r_on0 = 0, m_on1 = 0, g_on1 = 0, r_on1 = 0;
+						ns_xlate_dcache_counts(dc_on0);
+						ppc_jit_aarch64_xlate_handoff_counts(&m_on0, &g_on0, &r_on0);
+						prep_cpu_ir1();
+						cpu->execute(ea_hi);
+						ns_xlate_dcache_counts(dc_on1);
+						ppc_jit_aarch64_xlate_handoff_counts(&m_on1, &g_on1, &r_on1);
+						const uint64_t hits_on = dc_on1[0] - dc_on0[0];
+						const uint32 r3_on = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+
+						live_ok = live_ok &&
+							require_live(r3_off == 352u && r3_on == 352u, "live-rollback-r3") &&
+							require_live(m_off1 == m_off0 && g_off1 == g_off0 && r_off1 == r_off0,
+							             "live-rollback-zero-handoffs") &&
+							require_live((m_on1 - m_on0) == 32u && (r_on1 - r_on0) >= 32u,
+							             "live-armed-32-handoffs") &&
+							require_live(hits_on <= 35u, "live-deferred-dcache-zero-phantom-hits") &&
+							require_live(hits_off >= hits_on + 60u,
+							             "live-rollback-traps-even-compiled-blocks");
+						if (live_ok)
+							fprintf(stderr,
+							        "[JIT-XL-HIGH-VA-SELFTEST] case=live-exec-rollback PASS "
+							        "(ir1_hits_on=%llu ir1_hits_off=%llu)\n",
+							        (unsigned long long)hits_on, (unsigned long long)hits_off);
+					}
+
+					/* 20. live-exec-deferred-dcache-decline: exercise the rare path where Site A
+					 * jumps to pdi_execute with deferred_dcache=true, and Site 1 declines back
+					 * into skip_jit: (fn == NULL because the real PTE frame maps to an incomplete
+					 * cached block), verifying both cold (!bi -> decode) and warm (bi != NULL ->
+					 * ns_xlate_dcache_gate) recovery at skip_jit:. */
+					if (!interp_range_mode && live_ok) {
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", "1", 1);
+						ppc_jit_aarch64_xlate_handoff_reload();
+						ppc_jit_aarch64_flush();
+						cpu->invalidate_cache();
+						cpu->reset_spcflags_for_test();
+
+						/* Sub-run A: my_block_cache is cold (!bi at skip_jit:). */
+						live_ok = live_ok &&
+							require_live(ppc_jit_aarch64_test_seed_xl_deferred_decline(
+							                 ea_hi + 0x14u, pa_hi, pa_hi + 0x1000u),
+							             "seed-deferred-decline-cold");
+						prep_cpu_ir1();
+						cpu->set_register(powerpc_registers::GPR(6), any_register(1u));
+						cpu->set_register(powerpc_registers::GPR(5), any_register(ret_stub_pc));
+						cpu->set_register(powerpc_registers::LR, any_register(ea_hi + 0x14u));
+						cpu->execute(sheepmem_ea);
+						const uint32 r3_cold_dec = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+
+						/* Sub-run B: my_block_cache is warm (bi != NULL at skip_jit:). */
+						uint64_t dc_w0[11] = {}, dc_w1[11] = {};
+						ns_xlate_dcache_counts(dc_w0);
+						live_ok = live_ok &&
+							require_live(ppc_jit_aarch64_test_seed_xl_deferred_decline(
+							                 ea_hi + 0x14u, pa_hi, pa_hi + 0x1000u),
+							             "seed-deferred-decline-warm");
+						prep_cpu_ir1();
+						cpu->set_register(powerpc_registers::GPR(6), any_register(1u));
+						cpu->set_register(powerpc_registers::GPR(5), any_register(ret_stub_pc));
+						cpu->set_register(powerpc_registers::LR, any_register(ea_hi + 0x14u));
+						cpu->execute(sheepmem_ea);
+						ns_xlate_dcache_counts(dc_w1);
+						const uint32 r3_warm_dec = (uint32)cpu->get_register(powerpc_registers::GPR(3)).i;
+
+						live_ok = live_ok &&
+							require_live(r3_cold_dec == 11u, "deferred-decline-cold-r3") &&
+							require_live(r3_warm_dec == 11u, "deferred-decline-warm-r3") &&
+							require_live(dc_w1[2] == dc_w0[2], "deferred-decline-warm-no-redecode");
+						ppc_jit_aarch64_flush();
+						if (live_ok)
+							fprintf(stderr,
+							        "[JIT-XL-HIGH-VA-SELFTEST] case=live-exec-deferred-dcache-decline PASS\n");
+					}
+
+					/* Restore original NS_JIT_XLATE_HIGH_VA_HANDOFF env and latch; atexit
+					 * ns_xlate_report() emits the final [XLATE] REPORT high_va_handoff{...}. */
+					if (had_orig_switch)
+						setenv("NS_JIT_XLATE_HIGH_VA_HANDOFF", orig_switch_buf, 1);
+					else
+						unsetenv("NS_JIT_XLATE_HIGH_VA_HANDOFF");
+					ppc_jit_aarch64_xlate_handoff_reload();
+					ok = live_ok;
+				} else {
+					fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] REJECT xlate arm failed\n");
+				}
+				paged_mmu_set_phys_reader(NULL, NULL);
+				pml_set_phys_reader_flat(0);
+				pml_live_reset();
+			}
+
+			guest_data_mmu_live_reset_geometry();
+			ROMBase = saved_rom_base;
+			ROMBaseHost = saved_rom_host;
+			PVR = saved_pvr;
+			munmap(sheepmem_ram, sheepmem_sz);
+			munmap(rom_ram, rom_sz);
+			munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+			fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
 			cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
 			ppc_jit_aarch64_exit();
 			goto regdump;
@@ -25662,7 +26093,23 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		}
 		gpr(3) = (int32)(int16)VideoDoDriverIO(
 		    gpr(3), gpr(4), gpr(5), gpr(6), gpr(7));
+		if (MachineProfileIsNewWorld() && MachineNativeDisplayEnabled())
+			NQDOnNativeDriverIO(gpr(8), gpr(6), gpr(7), (int16)gpr(3));
 		break;
+	case NATIVE_OPENGL_SPIKE: {
+		if (!OpenGLSpikeEnabled()) {
+			gpr(3) = -1;
+			break;
+		}
+		const OpenGLSpikeCall call{
+			gpr(12), gpr(2), ns_guest_msr_ppc(), gpr(1),
+			{gpr(3), gpr(4), gpr(5), gpr(6), gpr(7), gpr(8), gpr(9), gpr(10)},
+			{fpr(1), fpr(2), fpr(3), fpr(4), fpr(5), fpr(6), fpr(7),
+			 fpr(8), fpr(9), fpr(10), fpr(11), fpr(12), fpr(13)},
+		};
+		gpr(3) = OpenGLSpikeDispatch(call);
+		break;
+	}
 	case NATIVE_ETHER_PCI_SERVICE:
 		static_assert(NATIVE_ETHER_PCI_SERVICE == 47, "PEF PCI service opcode mismatch");
 #if defined(__APPLE__) && !defined(_WIN32)
@@ -25725,26 +26172,49 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
 		break;
 	case NATIVE_NQD_SYNC_HOOK:
-		gpr(3) = NQD_sync_hook(gpr(3));
+		gpr(3) = NQD_sync_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
 	case NATIVE_NQD_UNKNOWN_HOOK:
-		gpr(3) = NQD_unknown_hook(gpr(3));
+		gpr(3) = NQD_unknown_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
 	case NATIVE_NQD_BITBLT_HOOK:
-		gpr(3) = NQD_bitblt_hook(gpr(3));
+		gpr(3) = NQD_bitblt_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
-	case NATIVE_NQD_BITBLT:
-		NQD_bitblt(gpr(3));
+	case NATIVE_NQD_BITBLT: {
+		NqdGuestFallbackRegs fb = {};
+		if (NQD_bitblt_ctx(gpr(3), ns_guest_msr_ppc(), &fb)) {
+			gpr(4) = fb.r4;
+			gpr(5) = fb.r5;
+			gpr(6) = fb.r6;
+			gpr(7) = fb.r7;
+			gpr(8) = fb.r8;
+			gpr(9) = fb.r9;
+			gpr(12) = 1u;
+		} else {
+			gpr(12) = 0u;
+		}
 		break;
+	}
 	case NATIVE_NQD_FILLRECT_HOOK:
-		gpr(3) = NQD_fillrect_hook(gpr(3));
+		gpr(3) = NQD_fillrect_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
 	case NATIVE_NQD_INVRECT:
-		NQD_invrect(gpr(3));
+		gpr(12) = NQD_invrect_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;
 		break;
-	case NATIVE_NQD_FILLRECT:
-		NQD_fillrect(gpr(3));
+	case NATIVE_NQD_FILLRECT: {
+		NqdGuestFallbackRegs fb = {};
+		if (NQD_fillrect_ctx(gpr(3), ns_guest_msr_ppc(), &fb)) {
+			gpr(4) = fb.r4;
+			gpr(5) = fb.r5;
+			gpr(6) = fb.r6;
+			gpr(7) = fb.r7;
+			gpr(8) = fb.r8;
+			gpr(12) = 1u;
+		} else {
+			gpr(12) = 0u;
+		}
 		break;
+	}
 	case NATIVE_SERIAL_NOTHING:
 	case NATIVE_SERIAL_OPEN:
 	case NATIVE_SERIAL_PRIME_IN:
@@ -26164,7 +26634,7 @@ static void ss_restore_exc_from(const SsExcCoreSnapshot *in)
 		(void)exc_host_irq_input.assert_edge();
 	__atomic_store_n(&InterruptFlags, in->interrupt_flags, __ATOMIC_RELEASE);
 	g_nw_kdp = in->nw_kdp;
-	g_nw_live_irp = in->nw_live_irp;
+	__atomic_store_n(&g_nw_live_irp, in->nw_live_irp, __ATOMIC_RELEASE);
 }
 
 extern "C" int ss_ppc_cpu_execute_depth(void)
@@ -26542,7 +27012,11 @@ extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
  * the kernel's own pointer -- picks between them.  Runs once per restore: the
  * runtime calls it before ss_mmu_load, and the aperture loader skips its own
  * call when that already happened. */
-static bool g_ss_nk_identity_seeded = false;
+extern "C" void ss_snapshot_reset_glue_state(void)
+{
+	g_ss_nk_identity_seeded = false;
+}
+
 extern "C" void ss_snapshot_seed_nk_identity(uint32_t live_kdp)
 {
 	NsCpuRef cpu;

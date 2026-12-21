@@ -501,5 +501,114 @@ class DoctorStaleAdvancedAsset(unittest.TestCase):
         self.assertIn("media refresh-driver /m/bench.dsk -o /m/bench-refreshed.dsk", text)
 
 
+class DoctorUnreadableAssetResilience(unittest.TestCase):
+    """Unreadable / macOS TCC-blocked files must warn for [advanced], fail for [boot], never crash."""
+
+    def test_asset_driver_checks_distinguishes_media_read_error_by_tier(self):
+        A = sheep_cli.assets_mod
+        perm = PermissionError(1, "Operation not permitted", "/m/disk.dsk")
+
+        def raise_read_error(_path):
+            try:
+                raise perm
+            except PermissionError as exc:
+                raise sheep_cli.media_mod.MediaReadError("cannot read media") from exc
+
+        adv_spec = A.AssetSpec(name="disk-copland-753", tier=A.TIER_ADVANCED)
+        boot_spec = A.AssetSpec(name="boot-disk", tier=A.TIER_SUPPORTED)
+        with mock.patch.object(sheep_cli.media_mod, "generated_driver_identity",
+                               side_effect=raise_read_error):
+            adv_checks = sheep_cli.asset_driver_checks({
+                "disk-copland-753": A.Resolution(spec=adv_spec, path=Path("/m/adv.dsk"), source="legacy"),
+            })
+            boot_checks = sheep_cli.asset_driver_checks({
+                "boot-disk": A.Resolution(spec=boot_spec, path=Path("/m/boot.dsk"), source="legacy"),
+            })
+
+        self.assertEqual(len(adv_checks), 1)
+        self.assertEqual(adv_checks[0].status, sheep_cli.preflight_mod.WARN)
+        self.assertEqual(adv_checks[0].scope, sheep_cli.SCOPE_ADVANCED)
+        self.assertIn("TCC", adv_checks[0].detail)
+
+        self.assertEqual(len(boot_checks), 1)
+        self.assertEqual(boot_checks[0].status, sheep_cli.preflight_mod.FAIL)
+        self.assertEqual(boot_checks[0].scope, sheep_cli.preflight_mod.SCOPE_BOOT)
+        self.assertIn("TCC", boot_checks[0].detail)
+
+    def test_cmd_doctor_exits_zero_when_only_advanced_asset_hits_permission_error_on_open(self):
+        import tempfile
+        A = sheep_cli.assets_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            locked = Path(tmp) / "copland-753.dsk"
+            locked.write_bytes(b"placeholder")
+            adv_spec = A.AssetSpec(name="disk-copland-753", tier=A.TIER_ADVANCED)
+            results = {
+                "disk-copland-753": A.Resolution(spec=adv_spec, path=locked, source="user-config"),
+            }
+            ok = sheep_cli.preflight_mod.Check("stub", sheep_cli.preflight_mod.OK, "")
+            out = io.StringIO()
+            real_open = Path.open
+
+            def deny_locked(path_self, mode="r", *args, **kwargs):
+                if path_self == locked.resolve() and "r" in mode:
+                    raise PermissionError(1, "Operation not permitted", str(path_self))
+                return real_open(path_self, mode, *args, **kwargs)
+
+            patches = [
+                mock.patch.object(A, "resolve_all", return_value=results),
+                mock.patch.object(Path, "open", deny_locked),
+                mock.patch.object(sheep_cli.readiness_mod, "check_configured", return_value=ok),
+                mock.patch.object(sheep_cli.readiness_mod, "check_binary", return_value=[]),
+                mock.patch.object(sheep_cli.readiness_mod, "check_dylibs", return_value=[]),
+                mock.patch.object(sheep_cli.readiness_mod, "check_sheepssl", return_value=ok),
+                mock.patch.object(sheep_cli.readiness_mod, "check_compile_cache", return_value=ok),
+                mock.patch.object(sheep_cli.readiness_mod, "check_rage128ps_assets", return_value=[]),
+                mock.patch.object(sheep_cli.readiness_mod, "check_gui_session", return_value=ok),
+                mock.patch.object(sheep_cli, "check_prefs", return_value=ok),
+                mock.patch.object(sheep_cli, "check_frontend_toolchain", return_value=ok),
+                mock.patch.object(sheep_cli.dumps_mod, "doctor_check", return_value=ok),
+                mock.patch.object(sheep_cli.readiness_e2e_mod, "all_checks", return_value=[]),
+                mock.patch.object(sheep_cli.golden_path_mod, "receipt_summary",
+                                  return_value=("receipt", False)),
+            ]
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                stack.enter_context(contextlib.redirect_stdout(out))
+                rc = sheep_cli.cmd_doctor(SimpleNamespace(
+                    require=sheep_cli.preflight_mod.SCOPE_BOOT, deep=False, fix=False))
+        text = out.getvalue()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("ata-driver:disk-copland-753", text)
+        self.assertIn("TCC", text)
+
+    def test_assets_resolve_guards_is_file_oserror(self):
+        A = sheep_cli.assets_mod
+        spec = A.AssetSpec(name="disk-copland-753", env=("NS_TEST_COPLAND",),
+                           legacy=("/unreadable/dir/copland.dsk",))
+        real_is_file = Path.is_file
+
+        def deny_dir(path_self):
+            if str(path_self).startswith("/unreadable/dir"):
+                raise PermissionError(13, "Permission denied", str(path_self))
+            return real_is_file(path_self)
+
+        with mock.patch.object(Path, "is_file", deny_dir), \
+                mock.patch.dict("os.environ", {}, clear=True):
+            res = A.resolve("disk-copland-753", specs={"disk-copland-753": spec},
+                            md5_max=0, user_paths={}, repo_assets_dir=Path("/nonexistent"))
+        self.assertFalse(res.found)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("cannot access" in p for p in res.problems))
+
+        with mock.patch.object(Path, "is_file", deny_dir), \
+                mock.patch.dict("os.environ", {"NS_TEST_COPLAND": "/unreadable/dir/env.dsk"}, clear=True):
+            env_res = A.resolve("disk-copland-753", specs={"disk-copland-753": spec},
+                                md5_max=0, user_paths={}, repo_assets_dir=Path("/nonexistent"))
+        self.assertFalse(env_res.found)
+        self.assertFalse(env_res.ok)
+        self.assertTrue(any("NS_TEST_COPLAND" in p for p in env_res.problems))
+
+
 if __name__ == "__main__":
     unittest.main()

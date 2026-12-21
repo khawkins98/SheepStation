@@ -52,7 +52,7 @@ pub const CLEARED_MARKER: &str = "[BOOT] dialog cleared; awaiting guest OP_POWER
 /// Shut Downs would have been told "has not shut down yet"; at 60 s none of the 1,027 would.
 /// The stalled Software Update case never finishes (still running at 240 s), so waiting 60 s
 /// instead of 30 s costs that user half a minute and spares a slow healthy one a false notice.
-/// The state only informs and offers Force Stop; it never takes it.
+/// The earlier conditional clock hint offers only Open Mac. This watch never stops a guest.
 pub const STALL_AFTER_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,6 +64,10 @@ pub struct ShutdownWatch {
     pub dialog_cleared: bool,
     /// Software Update Engine sampled after the request ([APP] or a POWER-RECEIPT).
     pub engine_after_request: u32,
+    // Background process slices are a reason to check for a warning, never
+    // proof that a notification exists or that it prevented power-off.
+    time_samples: u8,
+    confirmed_wait: bool,
     /// The harness refuses attribution if the panel appeared before the request. Retain it
     /// for this run so a later Engine sample cannot override that conservative refusal.
     pub panel_before_request: bool,
@@ -77,6 +81,7 @@ pub struct ShutdownWatchView {
     pub requested_at_ms: u64,
     /// Milliseconds after the request at which the app calls it not finished.
     pub stall_after_ms: u64,
+    pub check_network_time: bool,
     pub dialog_cleared: bool,
     /// The cause the copy may name: `software-update` or `unknown`.
     pub cause: &'static str,
@@ -112,6 +117,14 @@ impl ShutdownWatch {
             // The emulator's own line also covers a request that did not come through
             // `request_guest_shutdown` (e.g. a second app instance): start the clock if unset.
             self.request(now_ms);
+            // The first marker can arrive after the dialog line. Only a
+            // second Power key needs fresh evidence. Keep the original deadline.
+            if self.power_key_sent {
+                self.dialog_cleared = false;
+                self.engine_after_request = 0;
+                self.time_samples = 0;
+                self.confirmed_wait = false;
+            }
             self.power_key_sent = true;
             return;
         }
@@ -125,7 +138,14 @@ impl ShutdownWatch {
             self.dialog_cleared = true;
             return;
         }
+        if self.dialog_cleared && line.starts_with("[POWER-RECEIPT] when=confirmed+")
+            && line.contains(" kind=shutdown ") {
+            self.confirmed_wait = true;
+        }
         match sampled_app(line) {
+            Some("Time Synchronizer") if self.dialog_cleared => {
+                self.time_samples = self.time_samples.saturating_add(1);
+            }
             Some(ENGINE) => self.engine_after_request += 1,
             Some(UI_APP) => self.panel_after_request += 1,
             _ => {}
@@ -148,6 +168,7 @@ impl ShutdownWatch {
         Some(ShutdownWatchView {
             requested_at_ms,
             stall_after_ms: STALL_AFTER_MS,
+            check_network_time: self.confirmed_wait && self.time_samples >= 2,
             dialog_cleared: self.dialog_cleared,
             cause: if self.software_update_cause() { "software-update" } else { "unknown" },
         })
@@ -174,6 +195,26 @@ mod tests {
             w.observe(l, 1000 + i as u64);
         }
         w
+    }
+
+    #[test]
+    fn network_time_hint_requires_repeated_post_dialog_samples_and_a_wait() {
+        let clock = app("Time Synchronizer");
+        let mut w = feed(&[clock.clone(), REQUEST.into(), clock.clone(), CLEARED.into(),
+                           app("Time Synchronizer Helper"), clock.clone(), receipt("Finder")]);
+        assert!(!w.view().unwrap().check_network_time);
+        w.observe(&clock, 25000);
+        let view = w.view().unwrap();
+        assert!(view.check_network_time);
+        assert_eq!(view.cause, "unknown");
+        w.observe(REQUEST, 26000);
+        w.observe(&clock, 27000);
+        w.observe(&clock, 28000);
+        w.observe(&receipt("Finder"), 49000);
+        assert!(!w.view().unwrap().dialog_cleared);
+        assert!(!w.view().unwrap().check_network_time);
+        let w = feed(&[REQUEST.into(), CLEARED.into(), clock.clone(), clock]);
+        assert!(!w.view().unwrap().check_network_time);
     }
 
     #[test]

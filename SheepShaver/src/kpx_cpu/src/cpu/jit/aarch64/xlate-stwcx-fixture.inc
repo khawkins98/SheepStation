@@ -56,6 +56,33 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 		p[0] = (uint8_t)(w >> 24); p[1] = (uint8_t)(w >> 16);
 		p[2] = (uint8_t)(w >> 8);  p[3] = (uint8_t)w;
 	};
+	// This fixture holds a real data-MMU test lease. An environment flag
+	// alone cannot exercise the canonical lwz/stw fallback in NS_TEST_HEX.
+	if (jit_self_loop_segmented_enabled()) {
+		const uint32_t pc = base + 0x7400u;
+		auto scan = [&](uint32_t opcode) {
+			auto add = [](unsigned rd, unsigned ra) {
+				return (14u << 26) | (rd << 21) | (ra << 16) | 1u;
+			};
+			const uint32_t loop[] = {
+				add(5, 26), add(6, 5), (11u << 26) | (26u << 16), // cmpwi r26,0
+				0x40800010u, // bge over the memory arm
+				(opcode << 26) | (7u << 21) | (25u << 16), add(8, 7), add(9, 8),
+				add(26, 26), add(11, 26), add(12, 11),
+				(11u << 26) | (26u << 16) | 65u, 0x4180ffd4u // blt to header
+			};
+			for (unsigned i = 0; i < sizeof loop / sizeof *loop; ++i)
+				put_ram(pc + i * 4, loop[i]);
+			SelfLoopPlan plan = {};
+			return jit_self_loop_prescan(pc, 64, ram, size, false, false, 0, 0, plan)
+			       && plan.segmented;
+		};
+		const bool route = newsheep::nkdr::internal::guest_dsi_live_route_enabled();
+		const bool control = scan(14), load = scan(32), store = scan(36);
+		fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] dsi=%d control=%d lwz=%d stw=%d\n",
+		        route, control, load, store);
+		if (!route || !control || load || store) return false;
+	}
 	auto put_low = [&](uint32_t pa, uint32_t w) {
 		uint8_t *p = h->low_ram + pa;
 		p[0] = (uint8_t)(w >> 24); p[1] = (uint8_t)(w >> 16);

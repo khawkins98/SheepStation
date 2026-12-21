@@ -106,6 +106,8 @@ def extract_catalog_sources(source):
         'static int extfs_handle_lookup(',
         'static bool extfs_handle_close(',
         'static void extfs_handle_table_reset(',
+        'static bool extfs_mac_japanese(',
+        'static bool extfs_japanese_lead(',
         'static std::string extfs_fold_mac_name(',
         'static uint32 extfs_fnv1a_32(',
         'static void extfs_index_attach_parent(',
@@ -138,6 +140,7 @@ def extract_catalog_sources(source):
         'static void extfs_set_err(',
         'static std::string extfs_sanitize_mount_label(',
         'static void extfs_fill_root_info(',
+        'static bool extfs_canonical_dir(',
         'bool ss_extfs_has_roots(',
         'bool ss_extfs_is_mounted(',
         'bool ss_extfs_is_virtual_root(',
@@ -298,6 +301,7 @@ void ss_extfs_note_handle_open(void) {}
 void ss_extfs_note_handle_close(void) {}
 void ss_extfs_reset_open_handles(void) {}
 
+static int32 PrefsFindInt32(const char *) { return 0; }
 const char *host_encoding_to_macroman(const char *s) { return s; }
 const char *macroman_to_host_encoding(const char *s) { return s; }
 void add_path_component(char *path, const char *comp) {

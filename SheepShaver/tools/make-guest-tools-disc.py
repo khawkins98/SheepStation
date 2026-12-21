@@ -88,7 +88,7 @@ MAX_NAME = 31          # HFS file and folder names
 MAX_VOLUME_NAME = 27   # HFS volume names
 MAX_RESERVE = 64 * 1024
 HOST_GENERATORS = ("sheepssl-ca-der", "sheepssl-ca-fingerprints", "host-timezone")
-APPLICABILITY_CHECKS = ("sheepssl-on", "printer-on")
+APPLICABILITY_CHECKS = ("sheepssl-on", "printer-on", "hosted-opengl-display")
 LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
 WIZARD_MODES = ("run", "interactive")
 WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
@@ -116,7 +116,101 @@ ARTIFACT_FILENAMES = {
     "setup-pointer": "SetupPointer.bin",
     "pointer-extension": "PointerExtension.bin",
     "sheepstation-dock": "SheepStationDock.bin",
+    "install-hosted-opengl": "OpenGLSetupInstall.bin",
+    "restore-apple-opengl": "OpenGLSetupRestore.bin",
 }
+
+FORK_LOCK = LAUNCHER_NOTICE.with_name("forks.json")
+
+
+# Retro68 stamps both dates at build time. The wizard compares whole-file
+# digests, so an unchanged rebuild used to offer "v12 -> v12". Use the
+# original v1.0.0-rc.2 MacBinary dates (seconds since 1904) as fixed build
+# epochs so existing receipts stay valid. These are never payload hashes.
+# New tools use the earliest epoch. Keep these constants across pin refreshes.
+RC2_BUILD_EPOCHS = {
+    "desktop-setup": 3880448122,
+    "get-classic-software": 3880448118,
+    "guest-system-report": 3880448111,
+    "hibernate-extension": 3880448152,
+    "install-certificate": 3880448104,
+    "network-check": 3880448107,
+    "open-start-page": 3880448115,
+    "pointer-extension": 3880448155,
+    "set-time-zone": 3880448106,
+    "setup-guest-tools": 3880448114,
+    "setup-hibernate": 3880448131,
+    "setup-pointer": 3880448144,
+    "setup-printer": 3880448123,
+    "setup-webcam": 3880448137,
+    "shared-folder-helper": 3880448109,
+    "sheepstation-dock": 3880448150,
+    "sheepstation-settings": 3880448125,
+    "system-preset": 3880448120,
+    "webcam-extension": 3880448154,
+}
+
+
+def release_macbinary(key, data):
+    """Normalize only dates and their dependent CRC on a private staging copy."""
+    if len(data) < 128 or _macbinary_crc16(data[:124]) != int.from_bytes(data[124:126], "big"):
+        sys.exit(f"invalid Guest Tools MacBinary header CRC for {key}")
+    header = bytearray(data[:128])
+    epoch = RC2_BUILD_EPOCHS.get(key, min(RC2_BUILD_EPOCHS.values()))
+    header[91:99] = epoch.to_bytes(4, "big") * 2
+    header[124:126] = _macbinary_crc16(header[:124]).to_bytes(2, "big")
+    return bytes(header) + data[128:]
+
+
+def macbinary_forks(data):
+    """Retro68 writes two 128-byte-aligned forks with no secondary header."""
+    if len(data) < 128 or any(data[120:122]):
+        sys.exit("invalid or unsupported Guest Tools MacBinary header")
+    size = int.from_bytes(data[83:87], "big")
+    resource_size = int.from_bytes(data[87:91], "big")
+    start = 128 + (size + 127) // 128 * 128
+    if start + resource_size > len(data):
+        sys.exit("truncated Guest Tools MacBinary forks")
+    return data[128:128 + size], data[start:start + resource_size]
+
+
+def fork_hashes(data, resource):
+    # MacBinary dates and their header CRC vary across clean Retro68 builds.
+    # Both payloads, including an INIT's empty data fork, must match exactly.
+    return {"data": sha256_hex(data), "resource": sha256_hex(resource)}
+
+
+def release_forks():
+    pins = json.loads(FORK_LOCK.read_text())
+    if not isinstance(pins, dict) or set(pins) != known_artifacts(load_manifest(DEFAULT_MANIFEST)):
+        raise ValueError("Guest Tools fork lock does not cover the current manifest")
+    return pins
+
+
+def check_release_inputs(inputs):
+    try:
+        pins = release_forks()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"cannot read Guest Tools fork lock: {exc}")
+    for key, data in inputs.items():
+        if fork_hashes(*macbinary_forks(data)) != pins.get(key):
+            sys.exit(f"Guest Tools fork mismatch for {key}. Rebuild guest-tools-launcher "
+                     "and review forks.json for intentional changes.")
+
+
+def candidate_forks():
+    """Print candidates only from a maintainer's default build, never from overrides."""
+    pins = {}
+    for key in sorted(known_artifacts(load_manifest(DEFAULT_MANIFEST))):
+        path = DEFAULT_LAUNCHER_DIR / ARTIFACT_FILENAMES[key]
+        if not path.is_file():
+            sys.exit(f"missing {path}. Run make -C SheepShaver guest-tools-launcher first.")
+        data = path.read_bytes()
+        if len(data) < 128 or data[2:2 + data[1]] != path.stem.encode("ascii"):
+            sys.exit(f"unexpected MacBinary name in {path}")
+        pins[key] = fork_hashes(*macbinary_forks(data))
+    return json.dumps(pins, sort_keys=True, indent=2)
+
 
 # Clean-room Guest Tools digest computation (WC-3a).
 # Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
@@ -124,15 +218,6 @@ ARTIFACT_FILENAMES = {
 # GPL-2.0-or-later), product/InstallCore.swift (classicVersion, installClassicATI,
 # toolsDigest, L814-836, 1367-1387).
 # Implemented independently for SheepStation's manifest, bundle record, and Guest Tools Index.
-
-
-def artifact_hashes_from_paths(artifacts):
-    """Map artifact ID -> lowercase SHA-256 hex digest from {id: Path}."""
-    if not artifacts:
-        return {}
-    return {k: sha256_hex(Path(v).read_bytes()) for k, v in sorted(artifacts.items())}
-
-
 def compute_tools_digest(m, artifact_hashes=None):
     """Deterministic SHA-256 over schema, disc_version, components, and artifact hashes.
 
@@ -250,6 +335,10 @@ def validate_manifest(m):
             names.add(f["name"].lower())
             _check_code(f"{cid}/{f['name']}", f.get("type"))
             _check_code(f"{cid}/{f['name']}", f.get("creator"))
+            if f.get("type") == "shlb" or f["name"].lower() == "opengllibrary":
+                raise ManifestError(
+                    f"{cid}/{f['name']}: Guest Tools must never bundle shlb or OpenGLLibrary files"
+                )
             kinds = [k for k in ("source", "artifact", "host") if k in f]
             if len(kinds) != 1:
                 raise ManifestError(f"{cid}/{f['name']}: exactly one of source, artifact, host")
@@ -543,21 +632,25 @@ def apply_macbinary_icon_flags(data):
 
 
 def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
+    inputs = {k: Path(v).read_bytes() for k, v in artifacts.items()}
+    return _plan_inputs(m, manifest_dir, inputs, host_mode, der, timezone)
+
+
+def _plan_inputs(m, manifest_dir, inputs, host_mode, der, timezone):
     """[(folder, name, kind, payload, type, creator)] in manifest order; payload is bytes, or
     for MacBinary artifacts the raw MacBinary (decoded by hcopy -m)."""
     out = [("", TOP_READ_ME, "data", top_read_me(m), "TEXT", "ttxt")]
     if any(c.get("wizard_entry") is not None for c in m["components"]):
-        digest = compute_tools_digest(m, artifact_hashes_from_paths(artifacts))
+        digest = compute_tools_digest(m, {k: sha256_hex(v) for k, v in inputs.items()})
         out.append(("", WIZARD_INDEX, "data", wizard_index(m, tools_digest=digest), "TEXT", "ttxt"))
     wizard = m.get("wizard")
     if wizard is not None:
-        wpath = artifacts.get(wizard["artifact"])
-        if wpath is None:
+        wdata = inputs.get(wizard["artifact"])
+        if wdata is None:
             print(f"note: artifact {wizard['artifact']!r} not given; :{wizard['name']} "
                   "is left off this disc")
         else:
-            wdata = Path(wpath).read_bytes()
-            check_macbinary(wdata, wizard["type"], wizard["creator"], wpath)
+            check_macbinary(wdata, wizard["type"], wizard["creator"], wizard["artifact"])
             wdata = apply_macbinary_icon_flags(wdata)
             out.append(("", wizard["name"], "macbinary", wdata, wizard["type"], wizard["creator"]))
             # Classic CD AutoStart accepts at most eleven bytes. Keep the descriptive
@@ -580,13 +673,12 @@ def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
                         "\n", LINE_ENDINGS[ending]).encode("ascii")
                 out.append((c["folder"], f["name"], "data", raw, ftype, creator))
             elif "artifact" in f:
-                path = artifacts.get(f["artifact"])
-                if path is None:
+                data = inputs.get(f["artifact"])
+                if data is None:
                     print(f"note: artifact {f['artifact']!r} not given; {c['folder']}:{f['name']} "
                           "is left off this disc")
                     continue
-                data = Path(path).read_bytes()
-                check_macbinary(data, ftype, creator, path)
+                check_macbinary(data, ftype, creator, f["artifact"])
                 data = apply_macbinary_icon_flags(data)
                 out.append((c["folder"], f["name"], "macbinary", data, ftype, creator))
             else:
@@ -630,6 +722,10 @@ def verify_image(disc, m, planned, template):
         if kind == "macbinary" and (rec.fd_flags >> 8) != data[73]:
             sys.exit(f"self-check failed: {':'.join(key)} Finder flags 0x{rec.fd_flags:04x} "
                      f"do not match MacBinary fdFlags_hi 0x{data[73]:02x}")
+        if kind == "macbinary":
+            forks = vol.read_fork(rec), vol.read_fork(rec, resource=True)
+            if forks != macbinary_forks(data):
+                sys.exit(f"self-check failed: {':'.join(key)} file forks differ from input")
         reserve = reserves.get((folder, name))
         if template and reserve is not None:
             if rec.dlen != reserve or len(rec.dext) != 1 \
@@ -647,10 +743,10 @@ def apm_hfs_base(disc):
     return hfs_parts[0].start * apm.BS
 
 
-def build(out, m, manifest_dir, artifacts, host_mode="fill", der=None, timezone=None):
+def build(out, m, manifest_dir, inputs, host_mode="fill", der=None, timezone=None):
     # Validate manifest, source files, MacBinary headers, and host reserves before requiring
     # hfsutils so input-validation paths fail closed identically even where hformat is absent.
-    planned = plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=timezone)
+    planned = _plan_inputs(m, manifest_dir, inputs, host_mode, der, timezone=timezone)
     for tool in ("hformat", "hmkdir", "hcopy", "hattrib", "hls", "humount"):
         if not shutil.which(tool):
             sys.exit(f"{tool} not found: brew install hfsutils (see Brewfile)")
@@ -694,19 +790,28 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_bundle(bundle_dir, manifest_path, m, artifacts):
+def write_bundle(bundle_dir, manifest_path, m, inputs):
     """Template + manifest + record, the directory package-release.py ships as
     Contents/Resources/guest-tools and guest_tools.rs reads."""
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-    missing = sorted(known_artifacts(m) - set(artifacts))
+    missing = sorted(known_artifacts(m) - set(inputs))
     if missing:
         sys.exit(f"a release bundle needs every artifact; missing: {', '.join(missing)}")
+    # Custom manifests are for fixtures. Staging independently enforces the
+    # shipped manifest, so custom templates cannot become release bundles.
+    if m == load_manifest(DEFAULT_MANIFEST):
+        check_release_inputs(inputs)
+        # Feed the same normalized snapshot to both the wizard index and
+        # bundle receipt. Never rewrite a caller's cached launchers.
+        inputs = {k: release_macbinary(k, v) for k, v in inputs.items()}
+    if bundle_dir.exists():
+        shutil.rmtree(bundle_dir)  # never ship a stale file from an earlier bundle
+    bundle_dir.mkdir(parents=True)
     template = bundle_dir / TEMPLATE_NAME
-    disc, _ = build(template, m, manifest_path.parent, artifacts, host_mode="template")
+    disc, _ = build(template, m, manifest_path.parent, inputs, host_mode="template")
     manifest_bytes = manifest_path.read_bytes()
     (bundle_dir / "guest-tools.json").write_bytes(manifest_bytes)
     shutil.copyfile(LAUNCHER_NOTICE, bundle_dir / BUNDLE_NOTICE)
-    artifact_hashes = artifact_hashes_from_paths(artifacts)
+    artifact_hashes = {k: sha256_hex(v) for k, v in inputs.items()}
     tools_digest = compute_tools_digest(m, artifact_hashes)
     record = {
         "schema": BUNDLE_SCHEMA,
@@ -750,7 +855,12 @@ def main(argv=None):
                     help=f"same as --artifact {LAUNCHER_ARTIFACT}=PATH (make guest-tools-launcher)")
     lg.add_argument("--without-launcher", action="store_true",
                     help="build without the Install Certificate program")
+    ap.add_argument("--print-fork-pins", action="store_true",
+                    help="print candidate fork hashes from a clean default launcher build")
     a = ap.parse_args(argv)
+    if a.print_fork_pins:
+        print(candidate_forks())
+        return
     if a.without_launcher and a.artifact_dir:
         sys.exit("cannot combine --artifact-dir with --without-launcher")
     artifact_dir = a.artifact_dir
@@ -790,12 +900,12 @@ def main(argv=None):
             sys.exit(f"--artifact {key}: the manifest names no such artifact")
         if not path.is_file():
             sys.exit(f"--artifact {key}: no file at {path}")
+    # Hash, verify and stage one snapshot even if a concurrent build replaces files.
+    inputs = {k: path.read_bytes() for k, path in artifacts.items()}
     if a.template:
         if not a.bundle_dir or a.out:
             sys.exit("--template writes a release bundle: give --bundle-dir and not --out")
-        if a.bundle_dir.exists():
-            shutil.rmtree(a.bundle_dir)  # never ship a stale file from an earlier bundle
-        write_bundle(a.bundle_dir, a.manifest, m, artifacts)
+        write_bundle(a.bundle_dir, a.manifest, m, inputs)
         return
     if not a.out:
         sys.exit("--out is required (or --template --bundle-dir)")
@@ -812,7 +922,7 @@ def main(argv=None):
     if a.without_launcher:
         print("note: no Install Certificate program (--without-launcher); build it with "
               "make -C SheepShaver guest-tools-launcher")
-    _, planned = build(a.out, m, a.manifest.parent, artifacts, host_mode, der)
+    _, planned = build(a.out, m, a.manifest.parent, inputs, host_mode, der)
     if der:
         print("CA sha1={} md5={}".format(*fingerprints(der)))
 

@@ -5,7 +5,30 @@ CXXFLAGS = -std=c++11 -Wall -g
 # would have provided so the suite builds under strict (Linux/libstdc++) includes too — not
 # just macOS/libc++ where these come in transitively. (Fixes the CI portability gap, #283.)
 CPPFLAGS = -I../include -I../../../shared/include -DMACHINE_PROFILE_STANDALONE_TEST \
-           -include cstdint -include cstring -include cstdlib -include cstdio -include cassert
+           -include cstdint -include cstring -include cstdlib -include cstdio -include cassert \
+           -MMD -MP
+
+# Compile multi-source targets one TU at a time so -MMD -MP captures headers
+# for every input (a single `$(CXX) -MMD -MP -o $@ a.cpp b.cpp` overwrites $@.d
+# with only the final TU).
+define link_with_deps
+	@mkdir -p build/obj/$@
+	@objs=""; deps=""; \
+	for src in $(2); do \
+	  case "$$src" in \
+	    *.o) objs="$$objs $$src" ;; \
+	    *) \
+	      key=$$(printf '%s' "$$src" | tr '/.' '_-'); \
+	      obj="build/obj/$@/$$key.o"; \
+	      dep="build/obj/$@/$$key.d"; \
+	      $(CXX) $(CXXFLAGS) $(CPPFLAGS) $(1) -MF "$$dep" -MT "$@" -c "$$src" -o "$$obj" || exit $$?; \
+	      objs="$$objs $$obj"; \
+	      deps="$$deps $$dep" ;; \
+	  esac; \
+	done; \
+	$(CXX) $(CXXFLAGS) $(1) $(3) -o "$@" $$objs && \
+	cat $$deps > "$@.d"
+endef
 
 TESTS = test_nvram_native_wire test_nvram_bank_checkpoint test_ofci_nvram_legacy test_ofci_nvram_strict test_machine_profile test_newworld_machine test_s4_cgrp_gate test_disk_mount_state test_mmio_bus test_mmio_aperture test_dev_scc8530 test_dev_via6522 test_a64_mmio_decode test_mmio_machfault test_virt_clock test_event_sched test_nk_supervisor_yield test_exc_core test_exc_chain test_exc_inject test_host_ext_input test_dev_cuda test_adb_stub test_dev_openpic test_dev_display test_ati_pm4_host_renderer test_ati_pm4_metal test_dev_ati_rage128_probe test_ati_scanout test_dev_ata test_dev_atapi test_dev_dbdma test_dev_ata_dbdma_bridge test_dev_atapi_dma test_dev_ata_disk_dma test_dev_usb_ohci test_usb_mass_storage test_usb_hid_gamepad test_dev_gmac test_dev_pci_config test_disk_partmap test_guest_address test_nk_dr_boundary_state test_guest_data_mmu test_guest_instruction_mmu test_guest_data_mmu_live test_guest_instruction_mmu_live test_guest_instruction_jit_live test_guest_dsi_live test_guest_isi_live test_paged_mmu test_guest_tlb test_guest_xlate_adapter test_openfirmware_ci test_trampoline_loader test_trampoline_ofci_shim test_trampoline_launch test_trampoline_ofci_wiring test_shm_arena_spike test_arena_alias test_emu_lowmem_alias test_vm_shadow_map_spike test_vm_data_realm test_vm_instruction_realm test_shm_arena_multientry test_nk_mmu_trace test_dolphin_bat_arena test_nk_checkpoint test_paged_mmu_live test_ns_interp_window test_ns_rage128ps_producer_trace test_ns_trace_buffer test_ns_bootstate test_motion_accum test_edge_release test_edge_release_over_adb test_overcap_policy test_usb_hid_mouse test_mouse_button_queue test_display_modes test_adb_modifier_keycodes test_adb_hle_key_ring test_host_page_prot test_nqd_geometry test_host_force_quit
 
@@ -460,7 +483,7 @@ test_nqd_geometry: test_nqd_geometry.cpp ../include/nqd_geometry.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nqd_geometry.cpp
 
 test_seamless_regions: test_seamless_regions.cpp ../seamless_regions.cpp ../include/seamless_regions.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DSEAMLESS_NO_GUEST -Wall -Wextra -Werror -o $@ test_seamless_regions.cpp ../seamless_regions.cpp
+	$(call link_with_deps,-DSEAMLESS_NO_GUEST -Wall -Wextra -Werror,test_seamless_regions.cpp ../seamless_regions.cpp)
 
 test_ns_time_mode: test_ns_time_mode.cpp ../include/ns_time_mode.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_time_mode.cpp
@@ -502,10 +525,10 @@ test_ns_term_dump_drain: test_ns_term_dump_drain.cpp ../include/ns_term_dump_dra
 $(sort $(TESTS) $(TESTS_PORTABLE)): ../include/newworld_nk_layout.h ../include/newworld_ram_capacity.h
 
 test_machine_profile: test_machine_profile.cpp machine_profile.cpp ../include/machine_profile.h ../include/ns_sysinfo_prefix.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_machine_profile.cpp machine_profile.cpp
+	$(call link_with_deps,,test_machine_profile.cpp machine_profile.cpp)
 
 test_natmem_logical_alias: test_natmem_logical_alias.cpp machine_profile.cpp ../include/machine_profile.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_natmem_logical_alias.cpp machine_profile.cpp
+	$(call link_with_deps,,test_natmem_logical_alias.cpp machine_profile.cpp)
 
 test_ppc_memory_realm: test_ppc_memory_realm.cpp ../include/ppc_memory_realm.h ../include/vm_packed_ambiguity.h ../include/ppc_legacy_jit_data_policy.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ppc_memory_realm.cpp
@@ -523,14 +546,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	                   dev_display.cpp \
                        event_sched.cpp mmio_bus.cpp \
                        ../include/newworld_machine.h ../../../shared/include/native_pointer_trace.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_machine.cpp \
-	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
-	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
-	    dev_usb_ohci.cpp \
-	    usb_mass_storage.cpp \
-	    dev_display.cpp \
-	    event_sched.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_newworld_machine.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
                        virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
@@ -540,13 +556,7 @@ test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworl
                        dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
                        mmio_bus.cpp machine_profile.cpp \
                        ../include/device_state_codec.h ../include/newworld_machine.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_newworld_device_save_restore.cpp \
-	    newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
-	    dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
-	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
-	    dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
-	    mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,-pthread,test_newworld_device_save_restore.cpp newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp mmio_bus.cpp machine_profile.cpp)
 
 # Same device set as test_newworld_machine, deliberately WITHOUT event_sched.cpp: the test
 # defines the EventScheduler members itself to record which timer IDs the production
@@ -556,50 +566,44 @@ test_newworld_timer_identities: test_newworld_timer_identities.cpp newworld_mach
                        dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
                        mmio_bus.cpp ../include/newworld_machine.h ../include/event_sched.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_timer_identities.cpp \
-	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
-	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
-	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
-	    mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_newworld_timer_identities.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_bus: test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_access_pc: test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_access_pc.h ../include/mmio_bus.h ../include/machine_profile.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_mmio_access_pc.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_span_scan: test_mmio_span_scan.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mmio_span_scan.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_mmio_span_scan.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_span_hull: test_mmio_span_hull.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mmio_span_hull.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_mmio_span_hull.cpp mmio_bus.cpp machine_profile.cpp)
 
 # T-F6: aperture must not extend the trap hull (fails before Task B, passes after)
 test_mmio_aperture: test_mmio_aperture.cpp mmio_bus.cpp ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mmio_aperture.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_mmio_aperture.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_dev_scc8530: test_dev_scc8530.cpp dev_scc8530.cpp mmio_bus.cpp ../include/dev_scc8530.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_scc8530.cpp dev_scc8530.cpp
+	$(call link_with_deps,,test_dev_scc8530.cpp dev_scc8530.cpp)
 
 test_dev_via6522: ../include/adb_hle_callback_bytes.hpp test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp host_battery.cpp event_sched.cpp mmio_bus.cpp \
                   ../include/dev_via6522.h ../include/dev_cuda.h ../include/dev_pmu.h ../include/event_sched.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp host_battery.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp
+	$(call link_with_deps,,test_dev_via6522.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp host_battery.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_a64_mmio_decode: test_a64_mmio_decode.cpp a64_mmio_decode.cpp ../include/a64_mmio_decode.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_a64_mmio_decode.cpp a64_mmio_decode.cpp
+	$(call link_with_deps,,test_a64_mmio_decode.cpp a64_mmio_decode.cpp)
 
 test_mmio_machfault: test_mmio_machfault.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp \
     ../include/mmio_bus.h ../include/a64_mmio_decode.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mmio_machfault.cpp mmio_machfault.cpp \
-	    mmio_bus.cpp a64_mmio_decode.cpp machine_profile.cpp
+	$(call link_with_deps,,test_mmio_machfault.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp machine_profile.cpp)
 
 test_virt_clock: test_virt_clock.cpp virt_clock.cpp ../include/virt_clock.h ../include/ns_virt_tick.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_virt_clock.cpp virt_clock.cpp
+	$(call link_with_deps,,test_virt_clock.cpp virt_clock.cpp)
 
 test_event_sched: test_event_sched.cpp event_sched.cpp virt_clock.cpp \
     ../include/event_sched.h ../include/virt_clock.h ../../../shared/include/timer_scale.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_event_sched.cpp event_sched.cpp virt_clock.cpp
+	$(call link_with_deps,,test_event_sched.cpp event_sched.cpp virt_clock.cpp)
 
 # NS_M18 S3 T3: gated-ON static assertion for the synthetic-supervisor scheduler
 # YIELD (VirtClockSuppressHostDEC + EventSchedulerYield). Pure modules only — no
@@ -607,7 +611,7 @@ test_event_sched: test_event_sched.cpp event_sched.cpp virt_clock.cpp \
 # default-OFF byte-identical.
 test_nk_supervisor_yield: test_nk_supervisor_yield.cpp virt_clock.cpp event_sched.cpp \
                           ../include/virt_clock.h ../include/event_sched.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nk_supervisor_yield.cpp virt_clock.cpp event_sched.cpp
+	$(call link_with_deps,,test_nk_supervisor_yield.cpp virt_clock.cpp event_sched.cpp)
 
 test_ns_chrp_transition_receipt: test_ns_chrp_transition_receipt.cpp ../include/ns_chrp_transition_receipt.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra -Werror -o $@ test_ns_chrp_transition_receipt.cpp
@@ -627,17 +631,17 @@ test_ns_chrp_transition_normal_exit: test_ns_chrp_transition_normal_exit.cpp ../
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra -Werror -o $@ test_ns_chrp_transition_normal_exit.cpp
 
 test_exc_core: test_exc_core.cpp exc_core.cpp ../include/exc_core.h ../include/ppc_encode.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_exc_core.cpp exc_core.cpp
+	$(call link_with_deps,,test_exc_core.cpp exc_core.cpp)
 
 # #1286 prototype (NS_VEC_GATE): opcode set, env policy, and F20 plan.
 test_vec_unavailable_nk: test_vec_unavailable_nk.cpp exc_core.cpp ../include/vec_unavailable_nk.h ../include/exc_core.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wextra -Werror -o $@ test_vec_unavailable_nk.cpp exc_core.cpp
+	$(call link_with_deps,-Wextra -Werror,test_vec_unavailable_nk.cpp exc_core.cpp)
 
 # Operation NewSheep S4 (Track A TESTER): the three serial gates the NK->68k
 # level-1 delivery must clear (CGRP count / CGRP handler-table / 68k SR IPL mask),
 # each transcribed from a MEASURED disasm. Pure module + ExcEnter, no kpx_cpu link.
 test_s4_cgrp_gate: test_s4_cgrp_gate.cpp exc_core.cpp ../include/exc_core.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_s4_cgrp_gate.cpp exc_core.cpp
+	$(call link_with_deps,,test_s4_cgrp_gate.cpp exc_core.cpp)
 
 test_disk_mount_state: test_disk_mount_state.cpp ../../../shared/include/disk_mount_state.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_disk_mount_state.cpp
@@ -668,7 +672,7 @@ test_motion_accum: test_motion_accum.cpp ../../../shared/include/motion_accumula
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_motion_accum.cpp
 
 test_display_modes: test_display_modes.cpp display_modes.cpp ../include/display_modes.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_display_modes.cpp display_modes.cpp
+	$(call link_with_deps,,test_display_modes.cpp display_modes.cpp)
 
 test_sdl3_gamma_lut: test_sdl3_gamma_lut.cpp ../../../shared/include/sdl3_gamma_lut.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_sdl3_gamma_lut.cpp
@@ -690,12 +694,12 @@ test_usb_hid_mouse: test_usb_hid_mouse.cpp ../../../shared/include/usb_hid_mouse
 
 # USB HID gamepad device + OHCI port 2 transport/hotplug/precedence/snapshot checks.
 test_usb_hid_gamepad: test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../include/device_state_codec.h ../../../shared/include/usb_hid_gamepad.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h ../../../shared/include/native_pointer_trace.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp
+	$(call link_with_deps,,test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp)
 
 # Device-side USB Mass Storage Bulk-Only/SCSI contract. OHCI owns DMA and list
 # traversal separately; this gate proves media semantics without a guest or file.
 test_usb_mass_storage: test_usb_mass_storage.cpp usb_mass_storage.cpp ../include/usb_mass_storage.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_usb_mass_storage.cpp usb_mass_storage.cpp
+	$(call link_with_deps,,test_usb_mass_storage.cpp usb_mass_storage.cpp)
 
 # Apple Extended Keyboard II left/right modifier distinctness on the ADB bus, and
 # the ADB-vs-Carbon keycode collision guard (header-only, SDL-free). #570 Gap B.
@@ -712,45 +716,44 @@ test_adb_hle_key_ring: test_adb_hle_key_ring.cpp ../../../shared/include/adb_hle
 # Also hosts the WP3 Stage 4 offline fixture (#3269): OpenPIC + HostExtInputLatch
 # composed with ExcDeliveryDecision / ExcEdgeReRaise / ExcInjectExternal.
 test_exc_inject: test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp ../include/exc_inject.h ../include/exc_core.h ../include/dev_openpic.h ../include/host_ext_input.hpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp
+	$(call link_with_deps,,test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp)
 
 test_host_ext_input: test_host_ext_input.cpp host_ext_input.cpp ../include/host_ext_input.hpp ../../../shared/include/native_pointer_trace.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_host_ext_input.cpp host_ext_input.cpp
+	$(call link_with_deps,-pthread,test_host_ext_input.cpp host_ext_input.cpp)
 
 # M3b Wave 2 W2-0: the delivery-decision chain (ExcDeliveryDecision/ExcEdgeReRaise)
 # composed with the real VirtClock latch (U1-U13, EE-CHAIN-RECON.md §C.1 + rev 2).
 test_exc_chain: test_exc_chain.cpp exc_core.cpp virt_clock.cpp ../include/exc_core.h ../include/virt_clock.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_exc_chain.cpp exc_core.cpp virt_clock.cpp
+	$(call link_with_deps,,test_exc_chain.cpp exc_core.cpp virt_clock.cpp)
 
 # M3b Wave 1 (Tasks 1+2). test_dev_cuda mocks the ADB handler (injected callback)
 # so it does NOT link adb_stub.cpp — the two modules build/test independently.
 # (No event_sched link either: dev_cuda is lazy-only, plan rev 2 M4.)
 test_dev_cuda: test_dev_cuda.cpp dev_cuda.cpp ../include/dev_cuda.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_cuda.cpp dev_cuda.cpp
+	$(call link_with_deps,,test_dev_cuda.cpp dev_cuda.cpp)
 
 test_host_battery: test_host_battery.cpp host_battery.cpp ../include/host_battery.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_host_battery.cpp host_battery.cpp
+	$(call link_with_deps,,test_host_battery.cpp host_battery.cpp)
 
 test_dev_pmu: test_dev_pmu.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp ../include/dev_pmu.h ../include/dev_keylargo_gpio.h ../include/host_battery.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_pmu.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp
+	$(call link_with_deps,,test_dev_pmu.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp)
 
 test_adb_stub: test_adb_stub.cpp adb_stub.cpp ../include/adb_stub.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_adb_stub.cpp adb_stub.cpp
+	$(call link_with_deps,,test_adb_stub.cpp adb_stub.cpp)
 
 # M3b Wave 2 (stop-rule disposition: model + unit tests, EXC_EXTERNAL wiring deferred)
 test_dev_openpic: test_dev_openpic.cpp dev_openpic.cpp ../include/dev_openpic.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_openpic.cpp dev_openpic.cpp
+	$(call link_with_deps,,test_dev_openpic.cpp dev_openpic.cpp)
 
 test_dev_display: test_dev_display.cpp dev_display.cpp dev_openpic.cpp \
                   ../include/dev_display.h ../include/dev_openpic.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_display.cpp dev_display.cpp dev_openpic.cpp
+	$(call link_with_deps,,test_dev_display.cpp dev_display.cpp dev_openpic.cpp)
 
 test_ati_pm4_host_renderer: test_ati_pm4_host_renderer.cpp \
                             ati_pm4_host_renderer.cpp \
                             ../dummy/ati_pm4_host_platform_dummy.cpp \
                             ../include/ati_pm4_host_renderer.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ati_pm4_host_renderer.cpp \
-	    ati_pm4_host_renderer.cpp ../dummy/ati_pm4_host_platform_dummy.cpp
+	$(call link_with_deps,,test_ati_pm4_host_renderer.cpp ati_pm4_host_renderer.cpp ../dummy/ati_pm4_host_platform_dummy.cpp)
 
 test_ati_pm4_metal: test_ati_pm4_metal.mm ati_pm4_host_renderer.cpp \
                     ../MacOSX/ati_pm4_metal.mm \
@@ -758,10 +761,7 @@ test_ati_pm4_metal: test_ati_pm4_metal.mm ati_pm4_host_renderer.cpp \
 	            ../MacOSX/ati_pm4_opengl.mm \
                     ../include/ati_pm4_host_renderer.h \
                     ../include/dev_ati_rage128_probe.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ati_pm4_metal.mm \
-	    ati_pm4_host_renderer.cpp ../MacOSX/ati_pm4_host_platform_macos.mm \
-	    ../MacOSX/ati_pm4_metal.mm ../MacOSX/ati_pm4_opengl.mm \
-	    -framework Foundation -framework Metal -framework OpenGL
+	$(call link_with_deps,,test_ati_pm4_metal.mm ati_pm4_host_renderer.cpp ../MacOSX/ati_pm4_host_platform_macos.mm ../MacOSX/ati_pm4_metal.mm ../MacOSX/ati_pm4_opengl.mm,-framework Foundation -framework Metal -framework OpenGL)
 
 test_ati_pm4_fog: test_ati_pm4_fog.mm ati_pm4_host_renderer.cpp \
                   ../MacOSX/ati_pm4_metal.mm \
@@ -769,17 +769,13 @@ test_ati_pm4_fog: test_ati_pm4_fog.mm ati_pm4_host_renderer.cpp \
                   ../MacOSX/ati_pm4_opengl.mm \
                   ../include/ati_pm4_host_renderer.h \
                   ../include/dev_ati_rage128_probe.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ati_pm4_fog.mm \
-	    ati_pm4_host_renderer.cpp ../MacOSX/ati_pm4_host_platform_macos.mm \
-	    ../MacOSX/ati_pm4_metal.mm ../MacOSX/ati_pm4_opengl.mm \
-	    -framework Foundation -framework Metal -framework OpenGL
+	$(call link_with_deps,,test_ati_pm4_fog.mm ati_pm4_host_renderer.cpp ../MacOSX/ati_pm4_host_platform_macos.mm ../MacOSX/ati_pm4_metal.mm ../MacOSX/ati_pm4_opengl.mm,-framework Foundation -framework Metal -framework OpenGL)
 
 test_dev_ati_rage128_probe: test_dev_ati_rage128_probe.cpp \
                             dev_ati_rage128_probe.cpp \
                             ../include/dev_ati_rage128_probe.h \
                             ../include/ati_r128_2d.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_ati_rage128_probe.cpp \
-	    dev_ati_rage128_probe.cpp
+	$(call link_with_deps,,test_dev_ati_rage128_probe.cpp dev_ati_rage128_probe.cpp)
 
 # Host-only presentation adapter for the measured 800x600x16 native ATI mode.
 test_ati_scanout: test_ati_scanout.cpp ../../../shared/include/ati_scanout.h ../../../shared/include/vnc_pixel_order.h
@@ -790,51 +786,51 @@ test_ati_scanout: test_ati_scanout.cpp ../../../shared/include/ati_scanout.h ../
 # module; an in-memory backend stands in for the HFS image). Proves the transport
 # without a boot. NOT wired into the boot-device decision (that is T0-2).
 test_dev_ata: test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp ../include/dev_ata.h ../include/dev_atapi.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp
+	$(call link_with_deps,,test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp)
 
 test_ns_2043_cdef_observer: test_ns_2043_cdef_observer.cpp ../include/ns_2043_cdef_observer.h ../include/ns_2043_pio_observer.h ../kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_2043_cdef_observer.cpp
 
 test_ns_2043_pio_observer: test_ns_2043_pio_observer.cpp dev_ata.cpp dev_atapi.cpp ../include/ns_2043_pio_observer.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_2043_pio_observer.cpp dev_ata.cpp dev_atapi.cpp
+	$(call link_with_deps,,test_ns_2043_pio_observer.cpp dev_ata.cpp dev_atapi.cpp)
 
 test_dev_atapi: test_dev_atapi.cpp dev_atapi.cpp ../include/dev_atapi.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_atapi.cpp dev_atapi.cpp
+	$(call link_with_deps,,test_dev_atapi.cpp dev_atapi.cpp)
 
 test_dev_dbdma: test_dev_dbdma.cpp dev_dbdma.cpp ../include/dev_dbdma.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_dbdma.cpp dev_dbdma.cpp
+	$(call link_with_deps,,test_dev_dbdma.cpp dev_dbdma.cpp)
 
 test_dev_awacs: test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp ../include/dev_awacs.h ../include/dev_dbdma.h ../include/audio_awacs_dispatch.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp
+	$(call link_with_deps,,test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp)
 
 # #449 exploration: proves the ata_dbdma_transfer/ata_dbdma_memory bridge shape
 # (main_unix.cpp's real bridge is not unit-testable in isolation — see the file
 # header). NOT a captured real-guest DBDMA descriptor contract.
 # #2524: packet DMA through the shared taskfile + ATA DBDMA channel (NS_M18_ATAPI_DMA).
 test_dev_atapi_dma: test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp
+	$(call link_with_deps,,test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp)
 
 test_dev_ata_disk_dma: test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp
+	$(call link_with_deps,,test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp)
 
 test_dev_ata_dbdma_bridge: test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp
+	$(call link_with_deps,,test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp)
 
 # #2670 B1: GMAC (Sun GEM) register/PHY/ring model, host-free.
 test_dev_gmac: test_dev_gmac.cpp dev_gmac.cpp ../include/dev_gmac.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_gmac.cpp dev_gmac.cpp
+	$(call link_with_deps,,test_dev_gmac.cpp dev_gmac.cpp)
 
 test_dev_usb_ohci: test_dev_usb_ohci.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h ../../../shared/include/native_pointer_trace.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_usb_ohci.cpp dev_usb_ohci.cpp usb_mass_storage.cpp
+	$(call link_with_deps,,test_dev_usb_ohci.cpp dev_usb_ohci.cpp usb_mass_storage.cpp)
 
 test_dev_pci_config: test_dev_pci_config.cpp dev_pci_config.cpp ../include/dev_pci_config.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_pci_config.cpp dev_pci_config.cpp
+	$(call link_with_deps,,test_dev_pci_config.cpp dev_pci_config.cpp)
 
 # APM/DDR partition-map reader (epic #194): pure data-interpretation layer above
 # the block transport. Offline unit test only -- NOT linked into the emulator yet
 # (integration-blocked on the #201 mount seam), so the boot path is byte-identical.
 test_disk_partmap: test_disk_partmap.cpp disk_partmap.cpp ../include/disk_partmap.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_disk_partmap.cpp disk_partmap.cpp
+	$(call link_with_deps,,test_disk_partmap.cpp disk_partmap.cpp)
 
 # #1055: typed NanoKernel/DR address claims and sealed-witness contract.
 # Header-only and standalone; deliberately links no CPU, MMU, VM, or JIT code.
@@ -853,18 +849,18 @@ test_chrp_access_ledger: test_chrp_access_ledger.cpp ../include/ns_chrp_access_l
 # #1061: pure realm-native Effective data transaction. The backend is injected
 # for exhaustive mechanism tests and can return only an unresolved witness.
 test_nk_dr_boundary_state: test_nk_dr_boundary_state.cpp nk_dr_boundary_state.cpp test_nk_dr_boundary_fixtures.h ../include/nk_dr_boundary_state.hpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nk_dr_boundary_state.cpp nk_dr_boundary_state.cpp
+	$(call link_with_deps,,test_nk_dr_boundary_state.cpp nk_dr_boundary_state.cpp)
 
 test_guest_data_mmu: test_guest_data_mmu.cpp guest_data_mmu.cpp paged_mmu.cpp guest_data_mmu_backend.h ../include/guest_data_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_guest_data_mmu.cpp guest_data_mmu.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_guest_data_mmu.cpp guest_data_mmu.cpp paged_mmu.cpp)
 
 test_guest_instruction_mmu: test_guest_instruction_mmu.cpp guest_instruction_mmu.cpp paged_mmu.cpp guest_instruction_mmu_backend.h ../include/guest_instruction_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_guest_instruction_mmu.cpp guest_instruction_mmu.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_guest_instruction_mmu.cpp guest_instruction_mmu.cpp paged_mmu.cpp)
 
 # #1068: request-only live instruction transaction. CPU registers remain
 # authority, PML is parity only, and no CPU/JIT consumer exists in this PR.
 test_guest_instruction_mmu_live: namespace_admission.cpp vm_data_realm.cpp test_guest_instruction_mmu_live.cpp guest_instruction_mmu.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live_platform.h guest_instruction_mmu_backend.h ../include/guest_instruction_mmu_live.hpp ../include/guest_instruction_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu_live.h ../include/paged_mmu.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_instruction_mmu.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_instruction_mmu.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 
 test_ns_m18_bomb_frame: test_ns_m18_bomb_frame.cpp ../include/ns_m18_bomb_frame.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_m18_bomb_frame.cpp
@@ -873,7 +869,7 @@ test_ns_m18_bomb_frame: test_ns_m18_bomb_frame.cpp ../include/ns_m18_bomb_frame.
 # private CPU/PML/physical providers and proves that future words never set R,
 # stage ISI, or outlive the immediate-use session.
 test_guest_instruction_jit_live: test_guest_instruction_jit_live.cpp paged_mmu.cpp vm_instruction_realm.cpp ../kpx_cpu/guest_instruction_jit_live.cpp ../kpx_cpu/guest_instruction_jit_live.h ../include/ns_chrp_execution_authority.h ../kpx_cpu/guest_isi_live.h ../kpx_cpu/guest_data_mmu_live_platform.h ../include/guest_instruction_mmu_live.hpp ../include/guest_instruction_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu_live.h ../include/paged_mmu.h ../include/vm_instruction_realm.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_guest_instruction_jit_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp paged_mmu.cpp vm_instruction_realm.cpp machine_profile.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_guest_instruction_jit_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp paged_mmu.cpp vm_instruction_realm.cpp machine_profile.cpp)
 
 # Fixture-only timing: both binaries use identical -O2 flags. The second
 # adds clock reads inside the IJIT hit, so use its stage mix and the plain
@@ -910,19 +906,19 @@ bench-pte-read-now:
 # #1061: request-only production adapter over live PML and sealed RAM/MMIO
 # endpoints. Still has no CPU/JIT caller; this gate proves the authority closure.
 test_gdm_span_once: namespace_admission.cpp vm_data_realm.cpp test_gdm_span_once.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live_platform.h guest_data_mmu_backend.h ../include/guest_data_mmu_live.hpp ../include/guest_data_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu_live.h ../include/paged_mmu.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_gdm_span_once.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_gdm_span_once.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 
 test_guest_data_mmu_live: namespace_admission.cpp vm_data_realm.cpp test_guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live_platform.h guest_data_mmu_backend.h ../include/guest_data_mmu_live.hpp ../include/guest_data_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu_live.h ../include/paged_mmu.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_guest_data_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_guest_data_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 
 # #1061: exact-v02.27 DSI preflight and non-mutating delivery-plan staging.
 # The test supplies sealed CPU/physical/MMU-result providers; there is no route
 # injection API and no CPU/JIT state application in this checkpoint.
 test_guest_dsi_live: test_guest_dsi_live.cpp ../kpx_cpu/guest_dsi_live.cpp ../kpx_cpu/guest_dsi_live.h ../kpx_cpu/opcode_test_authority.h ../kpx_cpu/guest_data_mmu_live_platform.h ../include/guest_data_mmu_live.hpp ../include/guest_data_mmu.hpp ../include/guest_address.hpp ../include/exc_core.h exc_core.cpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_guest_dsi_live.cpp ../kpx_cpu/guest_dsi_live.cpp exc_core.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_guest_dsi_live.cpp ../kpx_cpu/guest_dsi_live.cpp exc_core.cpp)
 
 test_guest_isi_live: test_guest_isi_live.cpp ../kpx_cpu/guest_isi_live.cpp ../kpx_cpu/guest_isi_live.h ../kpx_cpu/guest_data_mmu_live_platform.h ../kpx_cpu/opcode_test_authority.h ../include/guest_instruction_mmu_live.hpp ../include/guest_instruction_mmu.hpp ../include/guest_address.hpp ../include/paged_mmu.h ../include/exc_core.h exc_core.cpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_guest_isi_live.cpp ../kpx_cpu/guest_isi_live.cpp exc_core.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_guest_isi_live.cpp ../kpx_cpu/guest_isi_live.cpp exc_core.cpp)
 
 .PHONY: test_native_copy_entry_typed
 test_native_copy_entry_typed:
@@ -946,19 +942,19 @@ test_ata_production_memory_join:
 # NS_M18 S1 Task A2: mechanism-agnostic PPC classic MMU translation core.
 # Standalone (no kpx_cpu link); spec-derived differential-implementation oracle.
 test_paged_mmu: test_paged_mmu.cpp paged_mmu.cpp ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_paged_mmu.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_paged_mmu.cpp paged_mmu.cpp)
 
 # #1621 S2: software TLB core over the paged_mmu walkers (no emulator caller yet).
 test_guest_tlb: test_guest_tlb.cpp guest_tlb.cpp paged_mmu.cpp ../include/guest_tlb.h ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_guest_tlb.cpp guest_tlb.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_guest_tlb.cpp guest_tlb.cpp paged_mmu.cpp)
 
 # #1621 S3 PR1: the live XLATE adapter, compiled out of guest_data_mmu_live.cpp unless
 # NS_XLATE_ADAPTER_TEST is defined (only here), linked with the real live facade.
 test_guest_xlate_adapter: test_guest_xlate_adapter.cpp core99_native_aperture.cpp guest_tlb.cpp paged_mmu.cpp paged_mmu_live.cpp guest_data_mmu.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live_platform.h ../include/guest_xlate.h ../include/guest_tlb.h ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_XLATE_ADAPTER_TEST -I../kpx_cpu -o $@ test_guest_xlate_adapter.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_tlb.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
+	$(call link_with_deps,-DNS_XLATE_ADAPTER_TEST -I../kpx_cpu,test_guest_xlate_adapter.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_tlb.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 
 test_paged_mmu_live: test_paged_mmu_live.cpp paged_mmu_live.cpp paged_mmu.cpp ../include/paged_mmu_live.h ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_paged_mmu_live.cpp paged_mmu_live.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_paged_mmu_live.cpp paged_mmu_live.cpp paged_mmu.cpp)
 
 # NS_M18 S2a: OF-CI callback + Core99 device-tree model.
 # Standalone (no kpx_cpu link); structurally inert (no emulator caller).
@@ -966,14 +962,14 @@ test_paged_mmu_live: test_paged_mmu_live.cpp paged_mmu_live.cpp paged_mmu.cpp ..
 # so --bad-ihandles can pin the ihandle bound (see the hook's comment).
 test_openfirmware_ci: test_openfirmware_ci.cpp test_openfirmware_ci_stubs.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp \
                       ../include/openfirmware_ci.h ../include/machine_profile.h ../include/ns_cpu_model.h ../VideoDriverNativeStub.i
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_EXIT_DUMPS_NO_DLADDR -DNS_OFCI_TEST_HOOKS -I../Unix -o $@ test_openfirmware_ci.cpp test_openfirmware_ci_stubs.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR -DNS_OFCI_TEST_HOOKS -I../Unix,test_openfirmware_ci.cpp test_openfirmware_ci_stubs.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp)
 
 # NS_M18 S2b T1: staged-asset MacOS.elf ELF loader. Standalone (no kpx_cpu link);
 # the pure parse/place core is compiled with TRAMPOLINE_LOADER_STANDALONE_TEST
 # (the emulator wrapper is excluded). Placement half of G2b.a.
 test_trampoline_loader: test_trampoline_loader.cpp trampoline_loader.cpp ../include/trampoline_loader.h \
                         ../include/rom_decode.hpp ../include/rom_identity_digest.hpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DTRAMPOLINE_LOADER_STANDALONE_TEST -o $@ test_trampoline_loader.cpp trampoline_loader.cpp
+	$(call link_with_deps,-DTRAMPOLINE_LOADER_STANDALONE_TEST,test_trampoline_loader.cpp trampoline_loader.cpp)
 
 # NS_M18 S2b T2: the guest-callable r5 OF-CI marshalling shim (LOAD-BEARING).
 # Standalone (no kpx_cpu link): the pure marshalling core is compiled with
@@ -984,8 +980,7 @@ test_trampoline_ofci_shim: test_trampoline_ofci_shim.cpp test_openfirmware_ci_st
                            machine_profile.cpp \
                            ../include/trampoline_ofci_shim.h ../include/openfirmware_ci.h ../include/machine_profile.h \
                            ../VideoDriverNativeStub.i
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -o $@ \
-	    test_trampoline_ofci_shim.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST,test_trampoline_ofci_shim.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp)
 
 # NS_M18 S2b T3: the CHRP launch-seam static assertion (the gated-ON checkable
 # half of G(T3) — the live launch is DEFERRED-TO-post-S1). Standalone: pins the
@@ -993,9 +988,7 @@ test_trampoline_ofci_shim: test_trampoline_ofci_shim.cpp test_openfirmware_ci_st
 # pinned CHRP entry ABI (r2/entry). Both emulator wrappers excluded.
 test_trampoline_launch: test_trampoline_launch.cpp trampoline_ofci_shim.cpp \
                         ../include/trampoline_loader.h ../include/trampoline_ofci_shim.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST \
-	    -DTRAMPOLINE_LOADER_STANDALONE_TEST -o $@ \
-	    test_trampoline_launch.cpp trampoline_ofci_shim.cpp
+	$(call link_with_deps,-DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -DTRAMPOLINE_LOADER_STANDALONE_TEST,test_trampoline_launch.cpp trampoline_ofci_shim.cpp)
 
 # NS_M18 S2b T4: the OF-CI wiring micro-test (G(T4)). Standalone: links the pure
 # marshalling core + openfirmware_ci.cpp + the T4 call-method backends; drives a
@@ -1010,9 +1003,7 @@ test_trampoline_ofci_wiring: test_trampoline_ofci_wiring.cpp test_openfirmware_c
                              ../include/trampoline_loader.h ../include/openfirmware_ci.h \
                              ../include/paged_mmu_live.h ../include/paged_mmu.h ../include/machine_profile.h \
                              ../VideoDriverNativeStub.i
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -o $@ \
-	    test_trampoline_ofci_wiring.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp \
-	    trampoline_ofci_backends.cpp paged_mmu_live.cpp paged_mmu.cpp machine_profile.cpp
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST,test_trampoline_ofci_wiring.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp trampoline_ofci_backends.cpp paged_mmu_live.cpp paged_mmu.cpp machine_profile.cpp)
 
 # NS_M18 S3-Task-0 item-0: Dolphin SHM-arena platform-feasibility spike.
 # Standalone (no kpx_cpu, no paged_mmu link); proves the mach VM aliasing/remap
@@ -1046,24 +1037,24 @@ test_ns_nk_memretry_q7_mutations:
 	python3 test_ns_nk_memretry_q7_mutations.py
 
 test_vm_data_realm: test_vm_data_realm.cpp vm_data_realm.cpp ../include/vm_data_realm.h ../include/vm_shadow_map.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_vm_data_realm.cpp vm_data_realm.cpp
+	$(call link_with_deps,,test_vm_data_realm.cpp vm_data_realm.cpp)
 
 NAMESPACE_ADMISSION_DEPS = namespace_admission.cpp ../include/namespace_admission.h \
  ../include/ns_nk_copy_access.h ../include/ppc_memory_realm.h \
  ../include/paged_mmu.h ../include/vm_data_realm.h ../include/vm_shadow_map.h ../include/vm_irp_aperture.h
 test_namespace_admission: test_namespace_admission.cpp $(NAMESPACE_ADMISSION_DEPS) vm_data_realm.cpp paged_mmu.cpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_namespace_admission.cpp namespace_admission.cpp vm_data_realm.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_namespace_admission.cpp namespace_admission.cpp vm_data_realm.cpp paged_mmu.cpp)
 
 # The dedicated fixture includes actual namespace_admission.cpp once to exercise
 # its private fixed limiter. Do not also link that implementation as an object.
 test_namespace_admission_budget: test_namespace_admission_budget.cpp $(NAMESPACE_ADMISSION_DEPS) vm_data_realm.cpp paged_mmu.cpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_namespace_admission_budget.cpp vm_data_realm.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_namespace_admission_budget.cpp vm_data_realm.cpp paged_mmu.cpp)
 
 test_c5_ptch_handle_extent: test_c5_ptch_handle_extent.cpp ../include/c5_ptch_handle_extent.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_c5_ptch_handle_extent.cpp
 
 test_vm_instruction_realm: test_vm_instruction_realm.cpp vm_instruction_realm.cpp ../include/vm_instruction_realm.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_vm_instruction_realm.cpp vm_instruction_realm.cpp
+	$(call link_with_deps,,test_vm_instruction_realm.cpp vm_instruction_realm.cpp)
 
 # NS_M18 S3-Task-0 (live-MMU de-risk follow-on): multi-entry transaction spike.
 # Standalone (no kpx_cpu, no paged_mmu link); proves the SET re-alias / cross-region
@@ -1073,26 +1064,26 @@ test_shm_arena_multientry: test_shm_arena_multientry.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_shm_arena_multientry.cpp
 
 clean:
-	rm -f $(TESTS) test_nvram_native_wire_shim.o
-	rm -rf $(addsuffix .dSYM,$(TESTS))
+	rm -f $(TESTS) $(TESTS:=.d) *.d test_nvram_native_wire_shim.o
+	rm -rf $(addsuffix .dSYM,$(TESTS)) build/obj
 
 .PHONY: test clean
 
 test_nk_mmu_trace: test_nk_mmu_trace.cpp nk_mmu_trace.cpp ../include/nk_mmu_trace.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nk_mmu_trace.cpp nk_mmu_trace.cpp
+	$(call link_with_deps,,test_nk_mmu_trace.cpp nk_mmu_trace.cpp)
 
 test_nk_checkpoint: test_nk_checkpoint.cpp nk_checkpoint.cpp ../include/nk_checkpoint.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nk_checkpoint.cpp nk_checkpoint.cpp
+	$(call link_with_deps,,test_nk_checkpoint.cpp nk_checkpoint.cpp)
 
 test_bootstack_resource_contract: test_bootstack_resource_contract.cpp ../include/ns_bootstack_resource_contract.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_bootstack_resource_contract.cpp
 
 test_bootstack_resource_runtime: test_bootstack_resource_runtime.cpp ../ns_bootstack_resource_runtime.cpp ../include/ns_bootstack_resource_contract.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o test_bootstack_resource_runtime test_bootstack_resource_runtime.cpp ../ns_bootstack_resource_runtime.cpp
+	$(call link_with_deps,,test_bootstack_resource_runtime.cpp ../ns_bootstack_resource_runtime.cpp)
 
 # Investigation-tooling item 1: fast-forward-via-JIT then interpret-a-window switch (#201).
 test_ns_interp_window: test_ns_interp_window.cpp ns_interp_window.cpp ../include/ns_interp_window.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_interp_window.cpp ns_interp_window.cpp
+	$(call link_with_deps,,test_ns_interp_window.cpp ns_interp_window.cpp)
 
 # Read-only exact executable identity/producer observer for stock ATi3D128 6.4.2.
 test_ns_rage128ps_producer_trace: test_ns_rage128ps_producer_trace.cpp ../include/ns_rage128ps_producer_trace.h
@@ -1100,17 +1091,17 @@ test_ns_rage128ps_producer_trace: test_ns_rage128ps_producer_trace.cpp ../includ
 
 # Investigation-tooling item 2: VBL-safe in-memory trace ring (#194/#201).
 test_ns_trace_buffer: test_ns_trace_buffer.cpp ns_trace_buffer.cpp ../include/ns_trace_buffer.h ../include/ns_exit_dumps.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_trace_buffer.cpp ns_trace_buffer.cpp
+	$(call link_with_deps,,test_ns_trace_buffer.cpp ns_trace_buffer.cpp)
 
 test_ns_bootstate: test_ns_bootstate.cpp ns_bootstate.cpp ../include/ns_bootstate.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_bootstate.cpp ns_bootstate.cpp
+	$(call link_with_deps,,test_ns_bootstate.cpp ns_bootstate.cpp)
 
 test_ns_exit_dumps: test_ns_exit_dumps.cpp ns_exit_dumps.cpp ../include/ns_exit_dumps.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_exit_dumps.cpp ns_exit_dumps.cpp
+	$(call link_with_deps,,test_ns_exit_dumps.cpp ns_exit_dumps.cpp)
 
 # #1605: the [HTAB-FAULT] exit line must print on UNARMED runs (child-process cases).
 test_htab_fault_exit_line: test_htab_fault_exit_line.cpp paged_mmu_live.cpp paged_mmu.cpp ../include/paged_mmu_live.h ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_htab_fault_exit_line.cpp paged_mmu_live.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_htab_fault_exit_line.cpp paged_mmu_live.cpp paged_mmu.cpp)
 
 # NS_M18 S1 (standalone): Dolphin Dynamic-BAT shadow-arena. Links the BAT
 # shadow-arena (mach_vm_map FIXED|OVERWRITE re-alias, proven by the SHM spikes) +
@@ -1118,17 +1109,17 @@ test_htab_fault_exit_line: test_htab_fault_exit_line.cpp paged_mmu_live.cpp page
 # in the binary until S1 integration. Dolphin GPLv2 SHA 144d19433aa734c1.
 test_dolphin_bat_arena: test_dolphin_bat_arena.cpp dolphin_bat_arena.cpp paged_mmu.cpp paged_mmu_live.cpp \
                         ../include/dolphin_bat_arena.h ../include/paged_mmu.h ../include/paged_mmu_live.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dolphin_bat_arena.cpp dolphin_bat_arena.cpp paged_mmu.cpp paged_mmu_live.cpp
+	$(call link_with_deps,,test_dolphin_bat_arena.cpp dolphin_bat_arena.cpp paged_mmu.cpp paged_mmu_live.cpp)
 
 # ---- Salvaged tests (origin branches recorded in docs/newworld-boot/SALVAGE-INDEX.md) ----
 
 # #911 observer offload spike: bounded producer/consumer ring, off-thread consumer.
 test_obs_ring: test_obs_ring.cpp obs_ring.cpp ../include/obs_ring.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_obs_ring.cpp obs_ring.cpp
+	$(call link_with_deps,-pthread,test_obs_ring.cpp obs_ring.cpp)
 
 # #911 observer offload spike: speculative sector readahead on a helper thread.
 test_io_readahead: test_io_readahead.cpp io_readahead.cpp ../include/io_readahead.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_io_readahead.cpp io_readahead.cpp
+	$(call link_with_deps,-pthread,test_io_readahead.cpp io_readahead.cpp)
 
 # #1151 guest page-table census: pure, allocation-free, fails closed on any uncertainty.
 # #1620 T1a forge EmulatorData page redirect (NS_M18_EDP_REDIRECT): mapping, seed
@@ -1156,7 +1147,7 @@ test_guest_vec_route: test_guest_vec_route.cpp ../include/guest_vec_route.h ../i
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_guest_vec_route.cpp
 
 test_ns_wp3_rfi_latch: test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp ../include/ns_wp3_rfi_latch.h ../include/exc_core.h ../include/paged_mmu_live.h ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp
+	$(call link_with_deps,,test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp)
 
 test_wp4_poll_return_lease: test_wp4_poll_return_lease.cpp wp4_poll_return_lease_model.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_wp4_poll_return_lease.cpp
@@ -1165,7 +1156,7 @@ test_wp4_context_return: test_wp4_context_return.cpp ../include/wp4_context_retu
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_wp4_context_return.cpp
 
 test_ns_wp4_program_exc: test_ns_wp4_program_exc.cpp exc_core.cpp ../include/ns_wp4_program_exc.h ../include/exc_core.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_wp4_program_exc.cpp exc_core.cpp
+	$(call link_with_deps,,test_ns_wp4_program_exc.cpp exc_core.cpp)
 
 test_ns_nested_stuck: test_ns_nested_stuck.cpp ../include/ns_nested_stuck.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_nested_stuck.cpp
@@ -1180,15 +1171,15 @@ test_ns_rtc_clock: test_ns_rtc_clock.cpp ../include/ns_rtc_clock.h ../include/ns
 
 # #1959 NS_LOWMEM_WRITE_OBS recorder + predicate mutation check, standalone (no ns_exit_dumps).
 test_ns_lowmem_write_obs: test_ns_lowmem_write_obs.cpp ns_lowmem_write_obs.cpp ../include/ns_lowmem_write_obs.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_LMWO_STANDALONE_TEST -o $@ test_ns_lowmem_write_obs.cpp ns_lowmem_write_obs.cpp
+	$(call link_with_deps,-DNS_LMWO_STANDALONE_TEST,test_ns_lowmem_write_obs.cpp ns_lowmem_write_obs.cpp)
 
 # #1959 step 2: NS_FP_TBSTORE_WATCH shape/op/low predicates + mutation check + recorder.
 test_ns_fp_tbstore_watch: test_ns_fp_tbstore_watch.cpp ns_fp_tbstore_watch.cpp ../include/ns_fp_tbstore_watch.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_FPTB_STANDALONE_TEST -o $@ test_ns_fp_tbstore_watch.cpp ns_fp_tbstore_watch.cpp
+	$(call link_with_deps,-DNS_FPTB_STANDALONE_TEST,test_ns_fp_tbstore_watch.cpp ns_fp_tbstore_watch.cpp)
 
 # #1938 Stage A NS_DETLOG rings + writer, standalone (no ns_exit_dumps registration).
 test_ns_detlog: test_ns_detlog.cpp ns_detlog.cpp ../include/ns_detlog.h ../include/ns_guest_cap.h ../include/ns_virt_tick.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_DETLOG_STANDALONE_TEST -o $@ test_ns_detlog.cpp ns_detlog.cpp
+	$(call link_with_deps,-DNS_DETLOG_STANDALONE_TEST,test_ns_detlog.cpp ns_detlog.cpp)
 
 # #1950 NS_VIRT_TICK deadline arithmetic + parse contract (header-only, ns_virt_tick.h).
 # #2003 NS_GUEST_CAP / detlog budget parser and stop predicate (header-only).
@@ -1196,41 +1187,41 @@ test_ns_guest_cap: test_ns_guest_cap.cpp ../include/ns_guest_cap.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_guest_cap.cpp
 
 test_ns_virt_tick: test_ns_virt_tick.cpp test_ns_virt_tick_tu2.cpp ../include/ns_virt_tick.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_virt_tick.cpp test_ns_virt_tick_tu2.cpp
+	$(call link_with_deps,,test_ns_virt_tick.cpp test_ns_virt_tick_tu2.cpp)
 
 # #1999/#2000 NS_VIRT_EVENTS=cpu: MPSC ring (FIFO, overflow coalesce + count, stress) and
 # CPU-thread EventScheduler servicing on work deadlines.  -pthread: the stress test runs
 # producer threads against a concurrent consumer.
 test_ns_virt_events: test_ns_virt_events.cpp event_sched.cpp ../include/ns_virt_events.h ../include/ns_virt_tick.h ../include/event_sched.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_ns_virt_events.cpp event_sched.cpp
+	$(call link_with_deps,-pthread,test_ns_virt_events.cpp event_sched.cpp)
 
 # #1981 NS_GUEST_CLOCK=cpu paced guest clock (credit, cap, monotonicity, cross-thread
 # publish, idle ceiling, simulated SIGSTOP).  -pthread: one test runs a reader thread.
 test_guest_clock: test_guest_clock.cpp guest_clock.cpp ../include/guest_clock.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_guest_clock.cpp guest_clock.cpp
+	$(call link_with_deps,-pthread,test_guest_clock.cpp guest_clock.cpp)
 
 test_ns_diag_guest_span: test_ns_diag_guest_span.cpp ../include/ns_diag_guest_span.h ../include/host_mapping_probe.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_diag_guest_span.cpp
 
 test_edp_redirect: test_edp_redirect.cpp edp_redirect.cpp ../include/edp_redirect.h ../include/host_mapping_probe.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_edp_redirect.cpp edp_redirect.cpp
+	$(call link_with_deps,,test_edp_redirect.cpp edp_redirect.cpp)
 
 test_kdp_inforec_alias: test_kdp_inforec_alias.cpp ../include/ns_kdp_inforec_alias.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_kdp_inforec_alias.cpp
 
 test_irp_redirect: test_irp_redirect.cpp edp_redirect.cpp ../include/ns_irp_redirect.h ../include/ns_wp3.h ../include/edp_redirect.h ../include/host_mapping_probe.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wextra -Werror -o $@ test_irp_redirect.cpp edp_redirect.cpp
+	$(call link_with_deps,-Wextra -Werror,test_irp_redirect.cpp edp_redirect.cpp)
 
 test_wp4_arena_poll_budget: test_wp4_arena_poll_budget.cpp ../include/wp4_arena_poll_budget.h ../include/wp4_ext_trial.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wextra -Werror -o $@ test_wp4_arena_poll_budget.cpp
 
 test_vm_page_census: test_vm_page_census.cpp vm_page_census.cpp ../include/vm_page_census.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_vm_page_census.cpp vm_page_census.cpp
+	$(call link_with_deps,,test_vm_page_census.cpp vm_page_census.cpp)
 
 # #1151 MixedMode long-BSR continuation return route.
 test_mixedmode_return_route: test_mixedmode_return_route.cpp mixedmode_return_route.cpp \
                              ../include/mixedmode_return_route.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mixedmode_return_route.cpp mixedmode_return_route.cpp
+	$(call link_with_deps,,test_mixedmode_return_route.cpp mixedmode_return_route.cpp)
 
 # #1151 offline adjudication of the JIT/interpreter data-view split (self-contained model).
 test_vm_lane_router_equivalence: test_vm_lane_router_equivalence.cpp
@@ -1239,19 +1230,16 @@ test_vm_lane_router_equivalence: test_vm_lane_router_equivalence.cpp
 test_ofci_claim_epoch_observer: test_ofci_claim_epoch_observer.cpp \
                                 ofci_claim_epoch_observer.cpp \
                                 ../include/ofci_claim_epoch_observer.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_EXIT_DUMPS_NO_DLADDR -o $@ test_ofci_claim_epoch_observer.cpp \
-	    ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR,test_ofci_claim_epoch_observer.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp)
 
 test_nk_integrity_observer: test_nk_integrity_observer.cpp \
                             nk_integrity_observer.cpp \
                             ../include/nk_integrity_observer.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_EXIT_DUMPS_NO_DLADDR -o $@ \
-	    test_nk_integrity_observer.cpp nk_integrity_observer.cpp \
-	    ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR,test_nk_integrity_observer.cpp nk_integrity_observer.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp)
 
 # Real landed resolver prerequisite; deliberately not linked into the emulator.
 test_disk_prime_transaction: test_disk_prime_transaction.cpp disk_prime_transaction.cpp guest_tlb.cpp paged_mmu.cpp ../include/disk_prime_transaction.h ../include/guest_tlb.h ../include/paged_mmu.h
-	$(CXX) $(CXXFLAGS) -std=c++11 -Wall -Wextra -Werror -I../include -o $@ test_disk_prime_transaction.cpp disk_prime_transaction.cpp guest_tlb.cpp paged_mmu.cpp
+	$(call link_with_deps,-std=c++11 -Wall -Wextra -Werror -I../include,test_disk_prime_transaction.cpp disk_prime_transaction.cpp guest_tlb.cpp paged_mmu.cpp)
 
 # Real GDM source with synthetic RAM/ROM. Includes the caller's post-load
 # validation; this is endpoint cost, not a guest throughput measurement.
@@ -1271,70 +1259,70 @@ test_ns_loader_read_observer: test_ns_loader_read_observer.cpp ../include/ns_loa
 
 # Opaque host storage tests have no ROM or emulator runtime dependencies.
 test_nvram_image: test_nvram_image.cpp nvram_image.cpp ../include/nvram_store.h ../include/rom_identity_digest.hpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_nvram_image.cpp nvram_image.cpp -o $@
+	$(call link_with_deps,,test_nvram_image.cpp nvram_image.cpp)
 
 test_nvram_store_unix: test_nvram_store_unix.cpp nvram_image.cpp ../Unix/nvram_store_unix.cpp ../include/nvram_store.h ../include/rom_identity_digest.hpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_nvram_store_unix.cpp nvram_image.cpp ../Unix/nvram_store_unix.cpp -o $@
+	$(call link_with_deps,,test_nvram_store_unix.cpp nvram_image.cpp ../Unix/nvram_store_unix.cpp)
 
 # Fixed physical-only Core99 route; synthetic CPU/device, real live facade.
 test_core99_native_route: test_core99_native_route.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp ../include/core99_native_aperture.h ../include/core99_native_route.hpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_core99_native_route.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_core99_native_route.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 # Synthetic ROM-client contract only; no production device or store linkage.
 test_core99_rom_algorithm: test_core99_rom_algorithm.cpp core99_rom_client_test.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 
 test_nvram_micron_flash: test_nvram_micron_flash.cpp nvram_micron_flash.cpp ../include/nvram_micron_flash.h
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_nvram_micron_flash.cpp nvram_micron_flash.cpp -o $@
+	$(call link_with_deps,,test_nvram_micron_flash.cpp nvram_micron_flash.cpp)
 
 # Test-only composition. Full 1 MiB candidate/complement checks for each of
 # 8192 byte writes need optimization to stay practical under the CI default -O0.
 # CHECK assertions remain active; this sets no emulator optimization policy.
 test_core99_client_device: test_core99_client_device.cpp core99_rom_client_test.h nvram_micron_flash.cpp ../include/nvram_micron_flash.h
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -O2 test_core99_client_device.cpp nvram_micron_flash.cpp -o $@
+	$(call link_with_deps,-O2,test_core99_client_device.cpp nvram_micron_flash.cpp)
 
 # Real host durability adapter, still independent of emulator/ROM execution.
 test_nvram_durable_flash: nvram_firmware_transaction.cpp ../include/nvram_firmware_transaction.h test_nvram_durable_flash.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp ../include/nvram_store.h ../include/nvram_durable_flash.h ../include/nvram_micron_flash.h ../include/rom_identity_digest.hpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread nvram_firmware_transaction.cpp test_nvram_durable_flash.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp -o $@
+	$(call link_with_deps,-pthread,nvram_firmware_transaction.cpp test_nvram_durable_flash.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 # Pre-native virtual firmware transactions use the same real Store owner.
 test_nvram_firmware_transaction: test_nvram_firmware_transaction.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp ../include/nvram_firmware_transaction.h ../include/nvram_durable_flash.h
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread test_nvram_firmware_transaction.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp -o $@
+	$(call link_with_deps,-pthread,test_nvram_firmware_transaction.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 # Explicit new-device virtual firmware producer; no runtime publication.
 test_nvram_firmware_format: test_nvram_firmware_format.cpp nvram_firmware_format.cpp ../include/nvram_firmware_format.h
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) test_nvram_firmware_format.cpp nvram_firmware_format.cpp -o $@
+	$(call link_with_deps,,test_nvram_firmware_format.cpp nvram_firmware_format.cpp)
 
 # Explicit lifecycle owner uses actual Store/bridge and inherited OS file locks.
 test_nvram_launch_owner: ../include/rom_identity_digest.hpp $(wildcard ../include/nvram*.h) test_nvram_launch_owner.cpp ../Unix/nvram_launch_owner.cpp ../include/nvram_launch_owner.h nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread test_nvram_launch_owner.cpp ../Unix/nvram_launch_owner.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp -o $@
+	$(call link_with_deps,-pthread,test_nvram_launch_owner.cpp ../Unix/nvram_launch_owner.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 # Neutral cold ownership and independent facts; no formatter or repair in production recovery code.
 test_nvram_recovery_owner: test_nvram_recovery_owner.cpp test_nvram_launch_owner.cpp ../Unix/nvram_recovery_owner.cpp ../include/nvram_recovery_owner.h ../include/rom_identity_digest.hpp $(wildcard ../include/nvram*.h) ../Unix/nvram_launch_owner.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread test_nvram_recovery_owner.cpp ../Unix/nvram_recovery_owner.cpp ../Unix/nvram_launch_owner.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp -o $@
+	$(call link_with_deps,-pthread,test_nvram_recovery_owner.cpp ../Unix/nvram_recovery_owner.cpp ../Unix/nvram_launch_owner.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 # Real single executor and borrowed native x8 endpoint; no emulator activation.
 test_nvram_native_bridge: test_nvram_native_bridge.cpp ../Unix/nvram_native_bridge.cpp ../include/nvram_native_bridge.h ../include/core99_native_aperture.h ../include/nvram_durable_flash.h ../include/nvram_store.h ../include/nvram_micron_flash.h nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread test_nvram_native_bridge.cpp ../Unix/nvram_native_bridge.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp -o $@
+	$(call link_with_deps,-pthread,test_nvram_native_bridge.cpp ../Unix/nvram_native_bridge.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 # Strict admitted OF + real durable owner; no emulator launch or CPU provider.
 test_ofci_nvram_strict: ../include/ofci_effect_authority.h ../include/ofci_interval_allocator.h test_ofci_nvram_strict.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp trampoline_ofci_strict.cpp openfirmware_ci.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp ../include/ofci_guest_memory.h ../include/nvram_ofci_bridge.h ../include/openfirmware_ci.h ../include/trampoline_ofci_shim.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -o $@ test_ofci_nvram_strict.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp trampoline_ofci_strict.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp
+	$(call link_with_deps,-pthread -DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST,test_ofci_nvram_strict.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_shim.cpp trampoline_ofci_strict.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 # Closed live CPU RAM provider; synthetic CPU authority, no ROM or launch.
 test_ofci_cpu_memory: test_ofci_cpu_memory.cpp test_core99_native_route.cpp ../kpx_cpu/ofci_guest_memory_live.hpp ../include/ofci_guest_memory.h core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu -o $@ test_ofci_cpu_memory.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp
+	$(call link_with_deps,-I../kpx_cpu,test_ofci_cpu_memory.cpp core99_native_aperture.cpp ../kpx_cpu/guest_data_mmu_live.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 
 # Real platform allocation/helper test; no replacement creator definitions.
 test_fresh_placement_history: test_fresh_placement_history.cpp fresh_placement_platform.cpp trampoline_loader.cpp ../include/fresh_placement_history.hpp ../include/trampoline_loader.h ../Unix/config.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DTRAMPOLINE_LOADER_STANDALONE_TEST -DNS_PLACEMENT_REDUCER_TEST -DHAVE_CONFIG_H -I../Unix -I../../../shared/CrossPlatform -o $@ test_fresh_placement_history.cpp fresh_placement_platform.cpp trampoline_loader.cpp ../../../shared/CrossPlatform/vm_alloc.cpp
+	$(call link_with_deps,-DTRAMPOLINE_LOADER_STANDALONE_TEST -DNS_PLACEMENT_REDUCER_TEST -DHAVE_CONFIG_H -I../Unix -I../../../shared/CrossPlatform,test_fresh_placement_history.cpp fresh_placement_platform.cpp trampoline_loader.cpp ../../../shared/CrossPlatform/vm_alloc.cpp)
 
 # Legacy nvram-only boundary + actual DurableFlash/Store; no CPU provider.
 test_ofci_nvram_legacy: test_ofci_nvram_legacy.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_legacy_nvram.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp ../include/trampoline_ofci_shim.h ../include/openfirmware_ci.h ../include/nvram_ofci_bridge.h ../include/nvram_durable_flash.h ../include/nvram_firmware_format.h ../include/nvram_firmware_transaction.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -o $@ test_ofci_nvram_legacy.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_legacy_nvram.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp
+	$(call link_with_deps,-pthread -DNS_EXIT_DUMPS_NO_DLADDR -I../Unix -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST,test_ofci_nvram_legacy.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_legacy_nvram.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp)
 
 CHECKPOINT_SRC = ../Unix/nvram_bank_checkpoint.cpp ../Unix/nvram_durable_flash.cpp ../Unix/nvram_store_unix.cpp nvram_micron_flash.cpp nvram_image.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp core99_native_aperture.cpp mmio_bus.cpp mmio_machfault.cpp a64_mmio_decode.cpp machine_profile.cpp
 test_nvram_bank_checkpoint: test_nvram_bank_checkpoint.cpp $(CHECKPOINT_SRC) ../include/nvram_bank_checkpoint.h ../include/nvram_durable_flash.h ../include/nvram_micron_flash.h ../include/mmio_bus.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../kpx_cpu/src -pthread -o $@ test_nvram_bank_checkpoint.cpp $(CHECKPOINT_SRC)
+	$(call link_with_deps,-I../kpx_cpu/src -pthread,test_nvram_bank_checkpoint.cpp $(CHECKPOINT_SRC))
 
 
 # Composite lifecycle fixture, excluding the emulator wrapper only; binding is captured.
@@ -1342,7 +1330,7 @@ test_nvram_native_wire_shim.o: trampoline_ofci_shim.cpp ../include/trampoline_of
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -c $< -o $@
 WIRE_SRC = ../Unix/nvram_native_wire.cpp ../Unix/nvram_launch_owner.cpp trampoline_ofci_legacy_nvram.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp test_openfirmware_ci_stubs.cpp
 test_nvram_native_wire: test_nvram_native_wire.cpp test_nvram_launch_owner.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../include/nvram_native_wire.h ../include/mmio_bus.h ../include/core99_native_aperture.h ../../../shared/CrossPlatform/vm_alloc.cpp ../Unix/config.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DNS_EXIT_DUMPS_NO_DLADDR -DHAVE_CONFIG_H -I../Unix -I../../../shared/CrossPlatform -pthread -o $@ test_nvram_native_wire.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../../../shared/CrossPlatform/vm_alloc.cpp
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR -DHAVE_CONFIG_H -I../Unix -I../../../shared/CrossPlatform -pthread,test_nvram_native_wire.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../../../shared/CrossPlatform/vm_alloc.cpp)
 
 # CheckLoad resource-loader bounds: actual-source guard-page regressions for
 # find_rsrc_data, every patch's extent and the logical handle size.
@@ -1420,10 +1408,10 @@ test_pk_vec_state: test_pk_vec_state.cpp ../include/pk_vec_state.h
 
 # #3736: New Classic pure packed device-tree builder/serializer and diagnostics.
 test_pk_device_tree: test_pk_device_tree.cpp pk_device_tree.cpp pk_device_tree.h ../include/ether_ndrv_patch.h ../EthernetDriverFull.i
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_pk_device_tree.cpp pk_device_tree.cpp
+	$(call link_with_deps,-Wall -Wextra -Werror,test_pk_device_tree.cpp pk_device_tree.cpp)
 
 test_pk_diagnostics: test_pk_diagnostics.cpp pk_diagnostics.cpp pk_diagnostics.h ../include/pk_vec_state.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_pk_diagnostics.cpp pk_diagnostics.cpp
+	$(call link_with_deps,-Wall -Wextra -Werror,test_pk_diagnostics.cpp pk_diagnostics.cpp)
 
 # #3492: Single-page execute_load_string / execute_store_string fast-path equivalence & mutation checks.
 .PHONY: check-string-fastpath
@@ -1437,11 +1425,18 @@ check-machine-py-timeouts:
 
 # Capture-only pointer provenance shares the actual TLS definition across TUs.
 test_native_pointer_trace: test_native_pointer_trace.cpp host_ext_input.cpp ../../../shared/include/native_pointer_trace.h ../include/host_ext_input.hpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_native_pointer_trace.cpp host_ext_input.cpp
+	$(call link_with_deps,-pthread,test_native_pointer_trace.cpp host_ext_input.cpp)
 
 # Whole-machine VM snapshot bundle format, TLV container, disk binding, and CoW dual-alias proof.
-test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp ../include/vm_snapshot.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -pthread -o $@ test_vm_snapshot.cpp vm_snapshot.cpp
+test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp newworld_machine.cpp \
+                  virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
+                  dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
+                  dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
+                  dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+                  dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
+                  mmio_bus.cpp machine_profile.cpp \
+                  ../include/vm_snapshot.h ../include/device_state_codec.h ../include/newworld_machine.h ../include/dev_ata.h ../include/dev_awacs.h
+	$(call link_with_deps,-pthread,test_vm_snapshot.cpp vm_snapshot.cpp newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_ram_cow_alias: test_ram_cow_alias.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_ram_cow_alias.cpp
@@ -1449,10 +1444,12 @@ test_ram_cow_alias: test_ram_cow_alias.cpp
 test_cpu_mmu_snapshot: test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp \
                        ../include/cpu_mmu_snapshot.h ../include/paged_mmu.h ../include/paged_mmu_live.h \
                        ../include/guest_tlb.h ../include/exc_core.h ../include/vm_shadow_map.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp
+	$(call link_with_deps,-Wall -Wextra -Werror,test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp)
 
 test_cpu_pace: test_cpu_pace.cpp ../include/cpu_pace.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_pace.cpp
 
 test_classic_watch: test_classic_watch.cpp ../include/classic_watch.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_classic_watch.cpp
+
+-include $(wildcard *.d)

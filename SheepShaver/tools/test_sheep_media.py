@@ -527,6 +527,35 @@ class MediaCase(unittest.TestCase):
         ddr_blocks, _ = apm.parse(output.read_bytes())
         self.assertEqual(ddr_blocks, len(output.read_bytes()) // apm.BS)
 
+    def test_permission_error_raises_media_read_error_not_unmanaged_or_raw_oserror(self):
+        disk = self.put(
+            "tcc.dsk",
+            apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image(), writable=True))
+        real_open = Path.open
+
+        def deny_target(path_self, mode="r", *args, **kwargs):
+            if path_self.resolve() == disk.resolve() and "r" in mode:
+                raise PermissionError(1, "Operation not permitted", str(path_self))
+            return real_open(path_self, mode, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", deny_target):
+            with self.assertRaises(media.MediaReadError) as ctx:
+                media.generated_driver_identity(disk)
+            self.assertIsInstance(ctx.exception.__cause__, PermissionError)
+            with self.assertRaises(media.MediaReadError):
+                media.inspect(disk)
+            with self.assertRaises(media.MediaReadError):
+                media.overlay_eligible(disk, "0" * 64)
+
+        def deny_is_file(path_self):
+            if path_self == disk.resolve():
+                raise PermissionError(13, "Permission denied", str(path_self))
+            return True
+
+        with mock.patch.object(Path, "is_file", deny_is_file):
+            with self.assertRaises(media.MediaReadError):
+                media.generated_driver_identity(disk)
+
 
 if __name__ == "__main__":
     unittest.main()

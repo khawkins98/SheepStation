@@ -40,12 +40,13 @@ import { requestSoftwareCancellation } from "./shared/software-cancellation.ts";
 import { nativeSystemTarget } from "./shared/native-system-target.ts";
 import { RunningPoller } from "./shared/running-poll.ts";
 import { NATIVE_NVRAM_RESET_CONFIRM, NATIVE_NVRAM_CONFIRM, NATIVE_NVRAM_DUPLICATE_NOTE, NATIVE_NVRAM_RESTORE_NOTE, NATIVE_NVRAM_LABEL, NATIVE_NVRAM_NOTE, nativeNvramConfirmFor, nativeNvramRequestValue, nativeNvramSettingState, nativeNvramUnavailableReason } from "./shared/native-nvram-choice.ts";
-import { changeWizardSystemTarget } from "./shared/wizard-system-target.ts";
+import { bindWizardSystemTarget, oldWorldTargetLabel } from "./shared/wizard-system-target.ts";
 import { DEFAULT_WIZARD_TARGET, isWizardTargetReselect, wizardHasProgress } from "./shared/wizard-progress.ts";
 import { workspaceIcon } from "./shared/workspace-icons.ts";
 
 import {
   escapeAttr,
+  escapeCssValue,
   escapeHtml,
 } from "./shared/escape.ts";
 import { engineWarning, renderEngineWarningBanner, renderQuarantineBanner } from "./shared/engine-warning.ts";
@@ -135,6 +136,7 @@ import {
   volumeActionToast,
   volumeIsStranded,
   volumeStateLabel,
+  workDiskCreationToast,
   type VolumeActionResult,
   type WritableVolumesStatus,
 } from "./shared/writable-volumes.ts";
@@ -210,7 +212,11 @@ import {
   type ThirdPartyAcknowledgements,
 } from "./shared/acknowledgements.ts";
 import { resolutionPreview, colourLabel } from "./shared/resolution-preview.ts";
-import { asksForGraphics, currentGraphicsAdapter, renderGraphicsStartChoice, type GraphicsStartChoice } from "./shared/graphics-start-choice.ts";
+import {
+  NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
+  wizardDisplaySummary,
+  wizardTargetSummary,
+} from "./shared/graphics-start-choice.ts";
 import { setPopupExpanded } from "./shared/opener.ts";
 import { startBlockedAttributes } from "./shared/start-blocked.ts";
 import { renderDropZone } from "./shared/drop-zone.ts";
@@ -238,7 +244,7 @@ import { renameOutcome } from "./shared/rename.ts";
 import { bindMatchDeviceDisplay, customScreenPreference } from "./settings/custom-resolution.ts";
 import { normalizeCpuClockMhz } from "./settings/cpu-clock.ts";
 import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
-import { diskSummary, RUNTIME_STEPS, UPDATE_STEPS, type DiskService } from "./settings/guest-services.ts";
+import { diskSummary, renderSheepAppsEntry, RUNTIME_STEPS, UPDATE_STEPS, type DiskService } from "./settings/guest-services.ts";
 import { hardwareSummary, renderHardwarePage, unclassicSummary } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
@@ -283,6 +289,7 @@ import {
   machineTargetSummary,
   newWorldInstallPhase,
   opticalDeviceReadiness,
+  startupInstallerPath,
 } from "./shared/vm-state.ts";
 import {
   normalizeAdbPollHz,
@@ -301,7 +308,7 @@ import {
   type SystemArchitecture,
 } from "./settings/system-architecture.ts";
 import { renderRunsWindow } from "./runs/window.ts";
-import { renderHelpWindow } from "./help/window.ts";
+import { OPEN_SHEEP_APPS_EVENT, renderHelpWindow } from "./help/window.ts";
 import {
   guestVmChoice,
   planLegacyGuestVmMigration,
@@ -841,7 +848,8 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
         render();
         return;
       }
-      if (!await prepareGraphicsForStart(id)) return;
+      vms = await loadVms();
+      if (!vms.find((item) => item.id === id)) throw new Error("This Mac is no longer available.");
       const launchEnvVars = { ...getDebugEnvVars(id) };
       if (vms.find((vm) => vm.id === id)?.machine_target === "newworld") {
         delete launchEnvVars.NS_JIT_DIAG_LOG;
@@ -935,36 +943,6 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
       pendingStarts.delete(id);
     }
   }
-}
-
-async function prepareGraphicsForStart(id: string): Promise<boolean> {
-  vms = await loadVms();
-  const vm = vms.find((item) => item.id === id);
-  if (!vm) throw new Error("This Mac is no longer available.");
-  if (!asksForGraphics(vm)) return true;
-  const submit = (shell: ModalShell<GraphicsStartChoice | null>) => {
-    if (shell.isBlocked()) return;
-    const adapter = shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked')?.value;
-    if (adapter !== "default" && adapter !== "rage128" && adapter !== "r100") return;
-    shell.resolveWith({ adapter, remember: shell.query<HTMLInputElement>("#graphics-start-remember")?.checked === true });
-  };
-  const choice = await openModal<GraphicsStartChoice | null>({
-    id: "graphics-start-modal", title: "Choose graphics", cancelValue: null, busy: () => storageBusy,
-    body: `<p>Graphics for <strong>${escapeHtml(vm.name)}</strong> on this start.</p>
-      ${renderGraphicsStartChoice(currentGraphicsAdapter(vm))}
-      <div class="modal-panel__actions"><button class="btn btn-secondary" data-modal="cancel">Cancel</button>
-        <button class="btn btn-primary" data-modal="start">Start Mac</button></div>`,
-    onSubmit: submit,
-    wire: (shell) => {
-      shell.query<HTMLElement>('[data-modal="start"]')?.addEventListener("click", () => submit(shell));
-      return shell.query<HTMLInputElement>('input[name="graphics-start-adapter"]:checked');
-    },
-  });
-  if (!choice) return false;
-  await invoke("choose_start_graphics", { id, adapter: choice.adapter, remember: choice.remember });
-  vms = await loadVms();
-  await emit("vm-updated", { id });
-  return true;
 }
 
 function showRenameModal(vm: VmProfile, opener: HTMLElement | null): Promise<string | null> {
@@ -1431,6 +1409,11 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
       const session = await invoke<DiskService | null>("guest_services_status", { id });
       if (!session?.ready) throw new Error("Check Guest Services in Mac Settings. Shared Folders must be disconnected.");
       token = session.token;
+      // Choosing recommended apps at Finish Installation authorizes the
+      // configured channel for this run. Other entry points specify their source.
+      if (insert && kind === "updates" && expectedRunId !== undefined && session.private_updates) {
+        updateSource = "download";
+      }
     }
     const mac = vms.find(vm => vm.id === id);
     if (!mac) return;
@@ -1450,7 +1433,10 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
     if (!insert && !await confirmForceEject()) return;
     const changeDisc = () => invoke<void>("guest_depot", { id, kind, token, source, expectedRunId, updateSource });
     if (updateSource) {
-      if (storageBusy) return;
+      if (storageBusy) {
+        if (expectedRunId === undefined) return;
+        throw new Error("Wait for the current storage operation to finish.");
+      }
       await withStorageBusy(id, updateSource === "download"
         ? "Downloading and verifying Sheep Updates…" : "Verifying cached Sheep Updates…",
         changeDisc, "The disc will be inserted after verification. Installation starts only when you choose it in Mac OS.");
@@ -1463,7 +1449,10 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
     else if (insert && kind === "updates") showToast(UPDATE_STEPS, "success", 25000);
     else showToast(`${name} ${insert ? "inserted" : "ejected"}`, "success");
   } catch (error) {
-    showToast(`Could not ${insert ? "insert" : "eject"} ${name}. ${error}`, "error", 12000);
+    const recovery = updateSource === "download"
+      ? " In Mac Settings → Guest Services, retry the download, insert a verified cached copy, or choose a local disc."
+      : "";
+    showToast(`Could not ${insert ? "insert" : "eject"} ${name}. ${error}${recovery}`, "error", 12000);
   }
 }
 
@@ -1760,6 +1749,7 @@ async function showCatalogModal(
   let classicEntries: ClassicSoftwareEntry[] = [];
   let classicGroups: ClassicSoftwareGroups = { apps: [], themes: [], addons: [], linkOuts: [] };
   let classicError: { headline: string; detail?: string } | null = null;
+  let sheepAppsService: DiskService | null = null;
   let catalogEntries: CatalogEntry[] = [];
   let catalogError: { headline: string; detail?: string } | null = null;
   let selectedIds = new Set<string>();
@@ -1948,8 +1938,13 @@ async function showCatalogModal(
       return;
     }
 
+    const mac = vms.find((vm) => vm.id === vmId);
+    const sheepAppsEntry = activeTab === "apps"
+      ? renderSheepAppsEntry(sheepAppsService, runningVmIds.has(vmId), Boolean(mac?.runtime_optical_media || mac?.exchange_disk))
+      : "";
     if (classicError) {
       body.innerHTML = `
+        ${sheepAppsEntry}
         <p>Could not load Classic Software. ${escapeHtml(classicError.headline)}</p>
         ${classicError.detail ? `<p class="ss-text-muted">${escapeHtml(classicError.detail)}</p>` : ""}`;
       prependFailureBannerIfNeeded();
@@ -1957,10 +1952,11 @@ async function showCatalogModal(
     }
 
     if (activeTab === "apps") {
-      body.innerHTML = classicGroups.apps.length === 0
+      const apps = classicGroups.apps.length === 0
         ? `<p>No Classic Applications are available.</p>`
         : `<p class="catalog-tab-note">${escapeHtml(CLASSIC_SOFTWARE_MODAL_NOTE)}</p>
            <ul class="classic-software-list">${classicGroups.apps.map(renderSelectableRow).join("")}</ul>`;
+      body.innerHTML = sheepAppsEntry + apps;
       wireSelectableCheckboxes();
       prependFailureBannerIfNeeded();
       return;
@@ -2052,13 +2048,28 @@ async function showCatalogModal(
     void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab, classicEntries);
   });
 
-  const [writableResult, classicResult, catalogResult] = await Promise.allSettled([
+  body.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-catalog-sheep-apps]");
+    if (!button || storageBusy) return;
+    if (button.dataset.catalogSheepApps === "settings") {
+      close();
+      void openMacSettings(vmId, "guest-services")
+        .catch((err) => showToast(`Could not open Guest Services: ${err}`, "error"));
+    } else if (button.dataset.catalogSheepApps === "download" && sheepAppsService?.ready) {
+      close();
+      void changeSoftwareDisc(vmId, "updates", true, sheepAppsService.token, undefined, "download");
+    }
+  });
+
+  const [writableResult, classicResult, catalogResult, sheepAppsResult] = await Promise.allSettled([
     refreshWritableVolumes(vmId),
     invoke<ClassicSoftwareEntry[]>("list_classic_software"),
     invoke<CatalogEntry[]>("list_catalog"),
+    runningVmIds.has(vmId) ? invoke<DiskService | null>("guest_services_status", { id: vmId }) : null,
   ]);
 
   if (!overlay.isConnected) return;
+  if (sheepAppsResult.status === "fulfilled") sheepAppsService = sheepAppsResult.value;
 
   const writableState = writableResult.status === "fulfilled" ? writableResult.value : null;
   writableAvailability = libraryWritableAvailability(
@@ -2834,6 +2845,8 @@ async function selectWizardTarget(machineTarget: "oldworld" | "newworld") {
   wizardState.targetReady = machineTarget === "oldworld" ? true : null;
   wizardState.targetDetail = machineTarget === "newworld" ? "Checking that this computer is ready for Mac OS 9.2.2…" : "";
   wizardState.romPath = "";
+  wizardState.romOverride = false;
+  wizardState.romName = "";
   wizardState.romStatus = "";
   wizardState.diskPath = "";
   wizardState.cdPath = "";
@@ -3029,6 +3042,7 @@ function renderErrorBanner(): string {
   let html = renderLaunchRecoveryBanner({
     errorBanner,
     errorBannerVmId,
+    errorMacName: errorBannerVmId ? vms.find((vm) => vm.id === errorBannerVmId)?.name : undefined,
     selectedVmId,
     emulatorUnavailable,
     buildGuideUrl: EMULATOR_BUILD_GUIDE_URL,
@@ -3040,21 +3054,36 @@ function renderErrorBanner(): string {
   return html;
 }
 
-function renderLibrary(): string {
-  const previewNotice = import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1"
-    ? `<aside class="ui-preview-notice" role="note"><strong>UI preview build.</strong> File choosers are simulated here. Use the desktop build to select files.</aside>` : "";
-  if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
-  if (vms.length && (!selectedVmId || !vms.some((vm) => vm.id === selectedVmId))) selectedVmId = vms[0].id;
-  if (vms.length) ensurePrefsLoaded();
-  const visibleVms = filterAndSortMacs(vms, {
+function visibleLibraryMacs(): VmProfile[] {
+  return filterAndSortMacs(vms, {
     query: libraryQuery,
     targetFilter: libraryTargetFilter,
     sortOrder: librarySortOrder,
     runningVmIds,
   });
+}
+
+// Opening a pointer or a Console command names a specific Mac. Do not let
+// an old search silently redirect that explicit selection to the first match.
+function revealLibraryMac(id: string) {
+  if ((libraryQuery.trim() || libraryTargetFilter !== "all") && !visibleLibraryMacs().some((vm) => vm.id === id)) {
+    libraryQuery = "";
+    libraryTargetFilter = "all";
+  }
+  selectedVmId = id;
+}
+
+function renderLibrary(): string {
+  const previewNotice = import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1"
+    ? `<aside class="ui-preview-notice" role="note"><strong>UI preview build.</strong> File choosers are simulated here. Use the desktop build to select files.</aside>` : "";
+  if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
+  const visibleVms = visibleLibraryMacs();
   const countLabel = visibleVms.length === vms.length ? `${vms.length}` : `${visibleVms.length} of ${vms.length}`;
   const hasActiveFilter = Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all";
-  const selected = vms.find((vm) => vm.id === selectedVmId);
+  // The detail pane and keyboard actions must never point outside the filtered list.
+  const selected = visibleVms.find((vm) => vm.id === selectedVmId) ?? visibleVms[0];
+  selectedVmId = selected?.id ?? null;
+  ensurePrefsLoaded();
   // The chooser surfaces unfinished installation and recovery, not a permanent
   // success report. Installed-disk details and repair actions live in Settings.
   const recovery = selected?.machine_target === "newworld" && newWorldInstallPhase(selected) !== "installed" ? renderInstallCallout({
@@ -3387,7 +3416,7 @@ function renderWizardStep(): string {
                `.wizard-section details > summary`, so a disclosure above it would capture that click.
                Content mirrors docs/INSTALLER-MEDIA.md (which links no download); keep the two in step.
             */""}
-            ${renderDisclosure({ className: "installer-help", attrs: "data-installer-help", open: wizardState.mediaReady === false, summary: `Don't have a Mac OS 9.2.2 installer?`, body: `
+            ${wizardState.targetDiskMode === "create" ? renderDisclosure({ className: "installer-help", attrs: "data-installer-help", open: wizardState.mediaReady === false, summary: `Don't have a Mac OS 9.2.2 installer?`, body: `
               <p>SheepStation needs the <strong>universal Mac OS 9.2.2 install CD</strong> as a disc image. Apple no
                  longer offers it, and SheepStation cannot include it. No separate ROM file is needed.</p>
               <ul>
@@ -3401,7 +3430,7 @@ function renderWizardStep(): string {
                 <li>You are responsible for having the right to use the software you supply.</li>
               </ul>
               <p><a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installer guide: which image works and how to check it</a></p>
-            ` })}
+            ` }) : ""}
           ` : `
           <div class="disk-mode-toggle" role="radiogroup" aria-label="Disk source">
             <button class="btn ${wizardState.diskMode === "create" ? "btn-primary" : "btn-secondary"}"
@@ -3487,13 +3516,13 @@ function renderWizardStep(): string {
                 ? `<p id="wizard-target-version">${nativeSystemTarget(wizardState.osTarget).name}</p>
                    ${renderDisclosure({ attrs: "data-native-target-choice", summary: `Advanced: using Mac OS 9.2.1 media? (less tested)`, body: `
                      <label for="vm-os-target">Version on your selected boot media</label>
-                     <select class="input" id="vm-os-target" data-action="os-target-change">
+                     <select class="input" id="vm-os-target">
                        <option value="macos922" ${wizardState.osTarget !== "macos921" ? "selected" : ""}>Mac OS 9.2.2</option>
                        <option value="macos921" ${wizardState.osTarget === "macos921" ? "selected" : ""}>Mac OS 9.2.1 (less tested)</option>
                      </select>
                      <p>The ROM does not establish the installed OS version. SheepStation checks the actual guest version before accepting this disk.</p>
                    ` })}`
-                : `<select class="input" id="vm-os-target" data-action="os-target-change">
+                : `<select class="input" id="vm-os-target">
                      <option value="" ${!wizardState.osTarget ? "selected" : ""}>Auto-detect on boot</option>
                      <option value="system7" ${wizardState.osTarget === "system7" ? "selected" : ""}>System 7 (64 MB RAM, 640×480)</option>
                      <option value="macos8" ${wizardState.osTarget === "macos8" ? "selected" : ""}>Mac OS 8 (128 MB RAM, 800×600)</option>
@@ -3542,7 +3571,7 @@ function renderWizardStep(): string {
             <div class="review-grid">
               <div class="review-item">
                 <span class="review-label">Target</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld" ? `${nativeSystemTarget(wizardState.osTarget).name} · ATI Rage 128 Pro Ps` : "System 7.5–Mac OS 9.0.4"}</span>
+                <span class="review-value">${wizardState.machineTarget === "newworld" ? wizardTargetSummary(nativeSystemTarget(wizardState.osTarget).name, NEW_MAC_DEFAULT_GRAPHICS_ADAPTER) : oldWorldTargetLabel(wizardState.osTarget)}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">ROM</span>
@@ -3589,11 +3618,14 @@ function renderWizardStep(): string {
               </div>
               <div class="review-item">
                 <span class="review-label">Display</span>
-                <span class="review-value">${wizardState.machineTarget === "newworld"
-                  // Under Rage 128 the startup size is not used (graphicsAdapterDisplayPolicy); say
-                  // where the size is really chosen rather than quote an inert value (#2531).
-                  ? "ATI Rage 128 · choose the screen size in Mac OS Monitors"
-                  : `Windowed ${escapeHtml(displayResolution(wizardState.screen))}`}</span>
+                <span class="review-value">${
+                  // Render the startup size or adapter note per graphicsAdapterDisplayPolicy for
+                  // NEW_MAC_DEFAULT_GRAPHICS_ADAPTER (SheepStation Display uses the startup size; Rage 128 does not, #2531).
+                  wizardDisplaySummary(
+                    wizardState.machineTarget,
+                    escapeHtml(displayResolution(wizardState.screen)),
+                    NEW_MAC_DEFAULT_GRAPHICS_ADAPTER,
+                  )}</span>
               </div>
               <div class="review-item">
                 <span class="review-label">Network</span>
@@ -3987,7 +4019,7 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
   try {
     const vm = vms.find((candidate) => candidate.id === vmId);
     if (!vm) return;
-    selectedVmId = vm.id;
+    revealLibraryMac(vm.id);
     render();
     const thisWindow = getCurrentWindow();
     await thisWindow.show().catch(() => {});
@@ -4151,7 +4183,7 @@ async function handleSdl3ResizeRequested(vmId: string, width: number, height: nu
       },
       fail: (message) => showToast(message.replace(/^Error: /, ""), "error"),
       askApproval: async (plan, signal) => {
-        selectedVmId = vmId;
+        revealLibraryMac(vmId);
         render();
         const thisWindow = getCurrentWindow();
         await thisWindow.show().catch(() => {});
@@ -4211,7 +4243,11 @@ async function handleSdl3FilesDropped(vmId: string, paths: string[]): Promise<vo
   }
 }
 
-async function bringLibraryWindowToFront(): Promise<void> {
+async function bringLibraryWindowToFront(vmId?: string): Promise<void> {
+  if (vmId) {
+    revealLibraryMac(vmId);
+    render();
+  }
   const thisWindow = getCurrentWindow();
   await thisWindow.show().catch(() => {});
   await thisWindow.unminimize().catch(() => {});
@@ -4232,7 +4268,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
   switch (command) {
     case "window.library":
       currentView = "library";
-      if (vmId) selectedVmId = vmId;
+      if (vmId) revealLibraryMac(vmId);
       render();
       await bringLibraryWindowToFront();
       return;
@@ -4254,8 +4290,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     case "help.bug_report":
     case "help.bugreport":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("bug-report", vmId);
       return;
     case "view.lock_resolution":
@@ -4322,9 +4357,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "mac.forcestop": {
       const targetVm = vms.find((candidate) => candidate.id === vmId);
       if (!targetVm) return;
-      selectedVmId = vmId;
-      render();
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       if (!await askConfirm({
         id: "sdl3-force-stop-confirm",
         title: `Force Stop “${targetVm.name}”?`,
@@ -4342,41 +4375,34 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     }
     case "devices.optical.insert":
     case "devices.insertdisc":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("insert-runtime-optical", vmId);
       return;
     case "devices.optical.eject":
     case "devices.ejectdisc":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("eject-runtime-optical", vmId);
       return;
     case "devices.optical.library":
     case "devices.softwarelibrary":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("show-catalog", vmId);
       return;
     case "devices.classicsoftware":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("show-classic-software", vmId);
       return;
     case "devices.optical.guesttools":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       await insertGuestTools(vmId);
       return;
     case "devices.stage":
     case "devices.insertfolder":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("insert-software-folder", vmId);
       return;
     case "devices.workdisk.open": {
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       const workDisk = workDiskVolume(vmId);
       if (workDisk?.present) {
         const button = document.createElement("button");
@@ -4390,13 +4416,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     }
     case "devices.workdisk.attach":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("work-disk-attach", vmId);
       return;
     case "devices.workdisk.attachimage":
-      selectedVmId = vmId;
-      await bringLibraryWindowToFront();
+      await bringLibraryWindowToFront(vmId);
       triggerVmAction("attach-writable-disk-image", vmId);
       return;
     case "devices.workdisk.detach":
@@ -4416,7 +4440,7 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
 
 async function handleGuestSettingsAction(
   vmId: string,
-  event: { kind: string; target: string; value?: boolean },
+  event: { kind: string; target: string; value?: boolean | null; value_str?: string | null },
 ): Promise<void> {
   const parsed = parseGuestSettingsAction(event);
   if (!parsed) return;
@@ -4633,11 +4657,14 @@ async function refreshVdeLaunchReport(id: string): Promise<void> {
 
 function renderConsoleDeviceStatuses(vm: VmProfile, isRunning: boolean): string {
   const unclassicHoldsOptical = isRunning && !vm.runtime_optical_media && unclassicDiskAttachedVmIds.has(vm.id);
+  const installer = startupInstallerPath(vm);
   const discLabel = vm.runtime_optical_media
     ? discLabelFor(vm.runtime_optical_media)
-    : unclassicHoldsOptical
-      ? "In use by UnClassic"
-      : "No disc inserted";
+    : installer
+      ? `Startup disc · ${discLabelFor(installer)}`
+      : unclassicHoldsOptical
+        ? "In use by UnClassic"
+        : "No disc inserted";
   const activityAttrs = (kind: "system" | "exchange" | "optical") => {
     const saved = consoleDeviceActivitySnapshot.get(`${vm.id}:${kind}`);
     const events = saved?.events ?? 0;
@@ -4889,6 +4916,7 @@ function render() {
     ? { start: active.selectionStart, end: active.selectionEnd }
     : null;
   const activeAction = active?.dataset.action || "";
+  const activeMac = active?.dataset.id;
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
   const activeSection = active?.dataset.section || "";
@@ -4940,10 +4968,12 @@ function render() {
     restore = document.getElementById(activeId);
     if (!restore && activeAction === "unclassic") restore = document.getElementById("unclassic-primary");
   } else if (activeAction) {
-    const targetPart = activeTarget ? `[data-target="${activeTarget}"]` : "";
-    const modePart = activeMode ? `[data-mode="${activeMode}"]` : "";
-    const sectionPart = activeSection ? `[data-section="${activeSection}"]` : "";
-    restore = document.querySelector(`[data-action="${activeAction}"]${targetPart}${modePart}${sectionPart}`);
+    // Repeated rows share an action. Restoring the first match sends Enter to the wrong Mac.
+    const macPart = activeMac ? `[data-id="${escapeCssValue(activeMac)}"]` : "";
+    const targetPart = activeTarget ? `[data-target="${escapeCssValue(activeTarget)}"]` : "";
+    const modePart = activeMode ? `[data-mode="${escapeCssValue(activeMode)}"]` : "";
+    const sectionPart = activeSection ? `[data-section="${escapeCssValue(activeSection)}"]` : "";
+    restore = document.querySelector(`[data-action="${escapeCssValue(activeAction)}"]${macPart}${targetPart}${modePart}${sectionPart}`);
   }
   restore?.focus({ preventScroll: true });
   if (activeSelection && restore instanceof HTMLInputElement) {
@@ -5002,6 +5032,13 @@ function bindEvents() {
       next.click();
     });
   });
+
+  // Save immediately because Back and step navigation can leave without Continue.
+  document.getElementById("ram-select")?.addEventListener("change", (event) => {
+    wizardState.ramMb = Number((event.currentTarget as HTMLSelectElement).value);
+  });
+  const osTarget = document.querySelector<HTMLSelectElement>("#vm-os-target");
+  if (osTarget) bindWizardSystemTarget(osTarget, wizardState, render);
 
   // Remember the Advanced fold's state without repainting: render() would otherwise rebuild it
   // closed. Recorded only, never acted on here, so this cannot loop with render().
@@ -5131,7 +5168,7 @@ function bindEvents() {
         "setting-cpuspeed": ["cpuspeed", (v) => String(normalizeCpuSpeedPct(v))],
         "setting-gfxaccel": ["gfxaccel", (v) => v],
         "setting-graphics-adapter": ["graphics_adapter", (v) => v],
-        "setting-graphics-choice": ["graphics_choice_remembered", (v) => v === "remember" ? "true" : "false"],
+        "setting-hosted-opengl": ["hosted_opengl", (v) => v],
         "setting-host-3d-backend": ["host_3d_backend", (v) => v === "cpu" ? "cpu" : "auto"],
         "setting-disk-transfer-mode": ["disk_transfer_mode", normalizeDiskTransferMode],
         "setting-auto_confirm_repair": ["auto_confirm_repair", (v) => v],
@@ -5694,9 +5731,13 @@ async function handleAction(e: Event) {
 
     case "open-inspector":
       if (id) {
+        const slug = id.replace(/[^a-zA-Z0-9_-]/g, "-");
+        const label = `inspector-${slug}-${shortLabelHash(id)}`;
         try {
-          const existing = await WebviewWindow.getByLabel("inspector");
+          const existing = await WebviewWindow.getByLabel(label);
           if (existing) {
+            await existing.unminimize().catch(() => {});
+            await existing.show().catch(() => {});
             await existing.setFocus();
             break;
           }
@@ -5704,7 +5745,7 @@ async function handleAction(e: Event) {
 
         const vmName = vms.find(v => v.id === id)?.name || "this Mac";
         try {
-          new WebviewWindow("inspector", {
+          const inspectorWin = new WebviewWindow(label, {
             url: `index.html?inspector=${encodeURIComponent(id)}`,
             title: `${vmName} — Inspector`,
             width: 900,
@@ -5713,10 +5754,17 @@ async function handleAction(e: Event) {
             minWidth: 700,
             minHeight: 500,
           });
+          void inspectorWin.once("tauri://error", (event) => {
+            showToast(`Failed to open Inspector: ${String(event.payload)}`, "error");
+          });
         } catch (err) {
           showToast(`Failed to open Inspector: ${err}`, "error");
         }
       }
+      break;
+
+    case "show-recovery-mac":
+      if (id) await selectLibraryMacWithoutBoot(id);
       break;
 
     case "clear-library-filter":
@@ -5910,8 +5958,8 @@ async function handleAction(e: Event) {
           id: "remove-unclassic-modal",
           title: "Remove UnClassic Linux Runtime?",
           body: `
-            <p>This removes the local UnClassic Linux Runtime download. Your Mac startup disks, saved Linux files, and app shortcuts are kept.</p>
-            <p class="ss-text-muted">You can download and install it again later from Settings.</p>`,
+            <p>SheepStation moves the runtime and saved Linux files into an UnClassic Recovery folder beside the runtime location. Your Mac startup disks and shortcuts stay in place.</p>
+            <p class="ss-text-muted">The recovery folder still uses disk space. Reinstalling starts with a fresh Linux disk. It won’t restore your old files automatically.</p>`,
           confirmLabel: "Remove Runtime",
           destructive: true,
           opener: target,
@@ -6041,14 +6089,6 @@ async function handleAction(e: Event) {
       break;
     }
 
-    case "os-target-change": {
-      const sel = document.getElementById("vm-os-target") as HTMLSelectElement;
-      if (sel) {
-        changeWizardSystemTarget(wizardState, sel.value, render);
-      }
-      break;
-    }
-
     case "wizard-cancel":
       await cancelWizard();
       break;
@@ -6096,9 +6136,11 @@ async function handleAction(e: Event) {
         render();
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as typeof wizardState.romStatus;
           wizardState.romName = info.name;
         } catch (err) {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "error";
           showToast(`Could not read that ROM: ${err}`, "error");
         }
@@ -6122,9 +6164,11 @@ async function handleAction(e: Event) {
         wizardState.romPath = path;
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "accepted";
         }
         render();
@@ -6293,11 +6337,6 @@ async function handleAction(e: Event) {
         vms = await loadVms();
 
         try {
-          if (!await prepareGraphicsForStart(vm.id)) {
-            wizardBusy = false;
-            await finishSetupAssistant(vm.id);
-            break;
-          }
           await invoke("launch_vm", { id: vm.id, envVars: null });
           vms = await loadVms();
           await emit("vm-updated", { id: vm.id });
@@ -7726,9 +7765,10 @@ async function handleAction(e: Event) {
           const result = await invoke<VolumeActionResult>("create_work_disk", {
             id, name, sizeMb,
           });
-          announceVolumeAction(result, `"${name}" is ready.`);
           vms = await loadVms();
-          await refreshWritableVolumes(id);
+          const status = await refreshWritableVolumes(id);
+          const { message, tone, durationMs } = workDiskCreationToast(result, name, status);
+          showToast(message, tone, durationMs);
           await emit("vm-updated", { id });
         }, "Formatting an HFS volume Mac OS can use.");
       } catch (err) {
@@ -9126,7 +9166,7 @@ function showContextMenu(e: MouseEvent, vmId: string, vmName: string) {
 
 async function selectLibraryMacWithoutBoot(id: string): Promise<void> {
   vms = await loadVms();
-  selectedVmId = id;
+  revealLibraryMac(id);
   currentView = "library";
   await loadVmPrefs(id);
   render();
@@ -9194,9 +9234,11 @@ async function handleFileDrop(paths: string[]) {
         wizardState.romPath = path;
         try {
           const info = (await invoke("verify_rom", { path })) as RomInfo;
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = info.status as "" | "verified" | "accepted" | "error";
           wizardState.romName = info.name;
         } catch {
+          if (wizardState.romPath !== path) return;
           wizardState.romStatus = "accepted";
         }
         render();
@@ -9220,10 +9262,14 @@ async function handleFileDrop(paths: string[]) {
           render();
         showToast("CD image dropped", "info");
     } else if (currentView === "library") {
-      // See chooseDropTargetVm's own doc comment for the targeting rationale
-      // (selected VM wins regardless of running state; otherwise the sole
-      // running VM; otherwise refuse rather than guess).
-      const target = chooseDropTargetVm({ vms, runningVmIds, selectedVmId });
+      // A selection change can await preferences before it repaints. Target
+      // the row the user actually sees, even during that transition.
+      const target = chooseDropTargetVm({
+        vms: visibleLibraryMacs(),
+        runningVmIds,
+        selectedVmId: document.querySelector<HTMLElement>('.vm-row[aria-selected="true"]')?.dataset.id ?? null,
+        filtered: Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all",
+      });
       if (target.kind === "vm") {
         const quarantined = await invoke<boolean>("check_file_quarantine", { path }).catch(() => false);
         if (quarantined) {
@@ -9234,6 +9280,8 @@ async function handleFileDrop(paths: string[]) {
           );
         }
         await stageAndInsert(target.id, path, { title: titleFromFileName(fileName(path)) });
+      } else if (target.reason === "filtered") {
+        showToast("Select a visible Mac or clear the filter before dropping software.", "error");
       } else if (target.reason === "none-running") {
         showToast("Start a Mac before dropping software onto it", "error");
       } else {
@@ -9264,6 +9312,8 @@ async function offerSoftwareUpdateChanges(): Promise<void> {
   const offers = await invoke<ScheduleOffer[]>("software_update_offers").catch(() => []);
   if (!offers.length) return;
   await runSoftwareUpdateOffers(offers, {
+    // The disk scan or a preceding offer may have outlasted the stopped state.
+    canAsk: (id) => !pendingStarts.has(id) && !runningVmIds.has(id),
     ask: (offer) => {
       const copy = offerCopy(offer);
       return openModal<OfferAnswer>({
@@ -9289,7 +9339,14 @@ async function init() {
   // Help owns its document and must not initialize a second Library, its
   // polling, or its application-wide render listeners.
   if (new URLSearchParams(window.location.search).get("help")) {
-    await renderHelpWindow();
+    await renderHelpWindow(async () => {
+      const library = await WebviewWindow.getByLabel("main");
+      if (!library) return false;
+      await library.show();
+      await library.setFocus();
+      await emit(OPEN_SHEEP_APPS_EVENT);
+      return true;
+    });
     return;
   }
   await loadDeveloperTools();
@@ -9308,7 +9365,7 @@ async function init() {
     nativeSystemDiskChoices = acceptSystemDiskChoices(await invoke<unknown>("native_system_disk_choices"));
     wizardState.systemDiskGiB = normalizeSystemDiskGiB(wizardState.systemDiskGiB, nativeSystemDiskChoices);
   } catch { /* keep the shipped list rather than showing nothing */ }
-  bindMenuCommands();
+  await bindMenuCommands();
   listen("developer-tools-changed", (event) => {
     const enabled = (event.payload as { enabled?: boolean })?.enabled;
     if (typeof enabled !== "boolean" || enabled === developerToolsEnabled) return;
@@ -9653,6 +9710,23 @@ async function init() {
     if (type === "drop" && event.payload.paths.length) void handleFileDrop(event.payload.paths);
   });
 
+  if (!isAssistantWindow) {
+    listen(OPEN_SHEEP_APPS_EVENT, () => {
+      const openCatalog = document.querySelector<HTMLElement>("#catalog-modal");
+      if (openCatalog && !storageBusy) {
+        const appsTab = openCatalog.querySelector<HTMLButtonElement>('[data-library-tab="apps"]');
+        appsTab?.click();
+        appsTab?.focus();
+      } else if (storageBusy || document.querySelector(".modal-overlay")) {
+        showToast("Finish the current operation or close the open dialog first.", "info");
+      } else if (selectedVmId && currentView === "library") {
+        void showCatalogModal(selectedVmId, { initialTab: "apps" });
+      } else {
+        showToast("Select a Mac in the Library to open Sheep Apps.", "info");
+      }
+    });
+  }
+
   listen("vm-updated", async (event) => {
     const updatedId = (event.payload as { id?: string })?.id;
     const setup = event.payload as { created?: boolean; setupError?: string; reason?: string; runId?: number };
@@ -9671,7 +9745,7 @@ async function init() {
             : "Guest Tools setup timed out. Choose Insert Guest Tools when you’re ready.", "error", 10000);
         });
     }
-    if (setup.created && updatedId) selectedVmId = updatedId;
+    if (setup.created && updatedId) revealLibraryMac(updatedId);
     if (setup.setupError) { errorBanner = setup.setupError; errorBannerVmId = updatedId || null; }
     if (updatedId) vmMediaHealth.delete(updatedId);
     else vmMediaHealth.clear();
@@ -9760,7 +9834,7 @@ async function init() {
   listen<{ id?: string; menuId?: string }>("sdl3-menu-command", (event) => {
     const { id: targetId, menuId } = event.payload ?? {};
     if (!targetId || !menuId) return;
-    selectedVmId = targetId;
+    // A Console-only command must not change the Library selection behind its visible pane.
     void dispatchSdl3MenuCommand(targetId, menuId);
   });
 
@@ -9834,6 +9908,9 @@ async function init() {
       void drainPendingOpenPaths();
     });
     void drainPendingOpenPaths();
+    if (await invoke<boolean>("take_pending_app_quit").catch(() => false)) {
+      void confirmAndQuitWithRunningMacs();
+    }
     const startupCommand = params.get("library-menu");
     if (libraryMenuAction(startupCommand)) {
       // Consume the cold-window handoff once, after state and handlers are ready.
@@ -9984,7 +10061,7 @@ function dispatchLibraryMenuCommand(command: string | null): boolean {
   return true;
 }
 
-function bindMenuCommands(): void {
+async function bindMenuCommands(): Promise<void> {
   // Regaining focus has to resync even when this window's own state is unchanged: another
   // window may have spoken since, and the dedup key only records what THIS window last sent.
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -9992,8 +10069,12 @@ function bindMenuCommands(): void {
     menuFocusChanged = true;
     void syncMacMenu();
   });
-  listen("menu-command", (event) => {
+  await listen("menu-command", (event) => {
     const command = String(event.payload);
+    if (command === "app.quit") {
+      void confirmAndQuitWithRunningMacs();
+      return;
+    }
     // App-global commands act without a Mac. Handled before the per-Mac guard below, which
     // would otherwise drop them whenever the library happens to be empty.
     if (dispatchLibraryMenuCommand(command)) return;
@@ -10007,7 +10088,82 @@ function bindMenuCommands(): void {
   });
 }
 
+function shortLabelHash(id: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+let quitConfirmInFlight = false;
+
+async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
+  if (quitConfirmInFlight) return false;
+  quitConfirmInFlight = true;
+  try {
+    const liveRunningIds = await invoke<string[]>("get_quit_blocking_vm_ids").catch(() => [...runningVmIds]);
+    if (liveRunningIds.length === 0) {
+      if (exitApp) {
+        try {
+          await invoke("confirm_app_quit", { confirmedRunningIds: [] });
+        } catch (err) {
+          showToast(`Could not quit: ${String(err)}`, "error");
+          return false;
+        }
+      }
+      return true;
+    }
+
+    const running = liveRunningIds.map((id) => ({
+      id,
+      name: vms.find((vm) => vm.id === id)?.name ?? id,
+    }));
+    const names = running.map((vm) => `“${vm.name}”`).join(", ");
+    const plural = running.length === 1 ? "Mac is" : "Macs are";
+    const proceed = await askConfirm({
+      id: "quit-with-running-macs-confirm",
+      title: `${running.length} ${plural} still running`,
+      confirmLabel: "Force Them to Stop and Quit",
+      cancelLabel: "Go Back",
+      destructive: true,
+      busy: () => storageBusy,
+      body: `
+        <p>${escapeHtml(names)}</p>
+        <p>Quitting SheepStation forces running Macs to stop, losing anything they have not saved.</p>
+        <p class="ss-text-muted">Going back lets you shut them down from inside Mac OS
+          (Special → Shut Down), which is the only way to be sure their disks are written out.</p>`,
+    });
+    if (!proceed) return false;
+
+    for (const vm of running) {
+      await invoke("force_stop_vm", { id: vm.id }).catch((err) =>
+        console.error(`force stop of ${vm.id} during quit failed: ${String(err)}`),
+      );
+    }
+    if (exitApp) {
+      try {
+        await invoke("confirm_app_quit", { confirmedRunningIds: liveRunningIds });
+      } catch (err) {
+        showToast(`Could not quit: ${String(err)}`, "error");
+        return false;
+      }
+    }
+    return true;
+  } finally {
+    quitConfirmInFlight = false;
+  }
+}
+
+function isMacOsHost(): boolean {
+  return typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent || "");
+}
+
 async function guardLibraryCloseWhileMacsRun(): Promise<void> {
+  // On macOS, closing the Library window keeps the app and any running Macs alive in the Dock
+  // (reopenable via Dock click or Window -> Mac List); only Cmd+Q (app.quit) quits.
+  if (isMacOsHost()) return;
   const thisWindow = getCurrentWindow();
   let closeAuthorized = false;
   await thisWindow.onCloseRequested(async (event) => {
@@ -10018,33 +10174,9 @@ async function guardLibraryCloseWhileMacsRun(): Promise<void> {
     if (running.length === 0) return;
 
     event.preventDefault();
-    const names = running.map((vm) => `“${vm.name}”`).join(", ");
-    const plural = running.length === 1 ? "Mac is" : "Macs are";
-    // This guard sat after preventDefault(), and a bare confirm() always answered "no" -- so
-    // while any Mac was running this window could not be closed AT ALL (#1015). Quitting was
-    // not merely awkward, it was impossible, with nothing on screen saying why.
-    const proceed = await askConfirm({
-      id: "quit-with-running-macs-confirm",
-      title: `${running.length} ${plural} still running`,
-      confirmLabel: "Force Them to Stop and Quit",
-      cancelLabel: "Go Back",
-      destructive: true,
-      busy: () => storageBusy,
-      body: `
-        <p>${escapeHtml(names)}</p>
-        <p>Quitting SheepStation does not stop them, and once this window is gone there is no way
-          to reach them again — you would have to end them from Activity Monitor.</p>
-        <p class="ss-text-muted">Going back lets you shut them down from inside Mac OS
-          (Special → Shut Down), which is the only way to be sure their disks are written out.
-          Forcing them to stop loses anything the guests have not already saved.</p>`,
-    });
-    if (!proceed) return;
+    const confirmed = await confirmAndQuitWithRunningMacs(false);
+    if (!confirmed) return;
 
-    for (const vm of running) {
-      await invoke("force_stop_vm", { id: vm.id }).catch((err) =>
-        console.error(`force stop of ${vm.id} during quit failed: ${String(err)}`),
-      );
-    }
     closeAuthorized = true;
     await thisWindow.close();
   });

@@ -3,10 +3,11 @@ import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-cho
 /** Focused editors for the item/value settings list, using the existing save actions. */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
+import { currentGraphicsAdapter } from "../shared/graphics-start-choice.ts";
 import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { refusalText } from "../shared/refusals.ts";
-import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
+import { hasPersistentNewWorldDisk, newWorldInstallPhase, startupInstallerPath } from "../shared/vm-state.ts";
 import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
@@ -73,11 +74,11 @@ function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsR
       warnings.push(`<div class="setup-callout" role="status" style="margin-top: 10px;">The UnClassic Linux Runtime is not installed. Install it below, or turn off UnClassic to start this Mac without Linux apps.</div>`);
     }
     if (vm.exchange_disk) {
-      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">A removable disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the removable disk to mount the UnClassic volume again.</div>`);
+      warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">A removable disk currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Disconnect the removable disk before the next start to mount the UnClassic volume.</div>`);
     } else if (vm.runtime_optical_media) {
       warnings.push(`<div class="setup-callout" role="status" data-unclassic-slot-notice style="margin-top: 10px;">
           <div class="settings-editor-link-row">
-            <p style="margin: 0;">CD/DVD image “${escapeHtml(context.discLabelFor(vm.runtime_optical_media))}” currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Eject the disc to mount the UnClassic volume again.</p>
+            <p style="margin: 0;">CD/DVD image “${escapeHtml(context.discLabelFor(vm.runtime_optical_media))}” currently occupies the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally. Eject the disc, then start this Mac from SheepStation to mount the UnClassic volume.</p>
             <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="optical">CD/DVD…</button>
           </div>
         </div>`);
@@ -177,11 +178,14 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
     case "optical": {
       const unclassicHoldsSlot = Boolean(running && context.unclassicDiskAttached);
       const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+      const installer = startupInstallerPath(vm);
       const discLabel = vm.runtime_optical_media
         ? context.discLabelFor(vm.runtime_optical_media)
-        : unclassicHoldsSlot
-          ? "In use by UnClassic volume"
-          : "No disc inserted";
+        : installer
+          ? `Startup disc · ${context.discLabelFor(installer)}`
+          : unclassicHoldsSlot
+            ? "In use by UnClassic volume"
+            : "No disc inserted";
       const opticalNote = vm.exchange_disk
         ? "Disconnect the removable disk before inserting a disc."
         : unclassicHoldsSlot
@@ -197,7 +201,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
           <button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
         </div>
         <p class="ss-text-muted"${unclassicHoldsSlot && !vm.exchange_disk ? ' role="status" data-unclassic-slot-notice' : ""}>${escapeHtml(opticalNote)}</p>
-        ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>While a disc is inserted, it uses the second disk slot instead of the UnClassic volume. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
+        ${vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>To mount the UnClassic volume, eject the disc and start this Mac from SheepStation with the second disk slot free. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
@@ -282,7 +286,12 @@ export function hardwareSummary(
     }
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
-    case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : unclassicDiskAttached ? "In use by UnClassic" : "No disc";
+    case "optical": {
+      if (vm.runtime_optical_media) return discLabelFor(vm.runtime_optical_media);
+      const installer = startupInstallerPath(vm);
+      if (installer) return `Startup disc · ${discLabelFor(installer)}`;
+      return unclassicDiskAttached ? "In use by UnClassic" : "No disc";
+    }
     case "shared-folder": {
       const folder = getPref("extfs");
       const hasPrimary = Boolean(folder && folder !== "false");
@@ -292,11 +301,17 @@ export function hardwareSummary(
       return `${(hasPrimary ? 1 : 0) + extra.length} folders`;
     }
     case "display": {
+      const hostedSuffix = vm.hosted_opengl ? " · Hosted OpenGL" : "";
       if (vm.machine_target === "newworld") {
-        if (vm.r100_graphics) return "ATI Radeon R100 · 640 × 480";
-        if (vm.ati_graphics) return "ATI Rage 128 Pro";
+        const adapter = currentGraphicsAdapter(vm);
+        if (adapter === "r100") return "ATI Radeon R100 · 640 × 480";
+        if (adapter === "rage128") return "ATI Rage 128 Pro";
+        if (adapter === "sheepstation") {
+          const res = (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+          return `SheepStation Display · ${res}${hostedSuffix}`;
+        }
       }
-      return (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+      return `${(getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ")}${vm.machine_target === "newworld" ? hostedSuffix : ""}`;
     }
     case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";

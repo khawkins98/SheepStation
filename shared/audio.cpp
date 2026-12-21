@@ -378,12 +378,38 @@ static int32 AudioSetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
  *  Sound output component dispatch
  */
 
+static uint32 audio_dispatch_arg_bytes(int16 selector)
+{
+	if (selector == kComponentCanDoSelect)
+		return 2;
+	if (selector == kSoundComponentGetSourceSelect)
+		return 4;
+	if (selector == kSoundComponentStartSourceSelect)
+		return 6;
+	if (selector == kSoundComponentGetInfoSelect ||
+	    selector == kSoundComponentSetInfoSelect ||
+	    selector == kSoundComponentPlaySourceBufferSelect)
+		return 12;
+	return 0;
+}
+
 int32 AudioDispatch(uint32 params, uint32 globals)
 {
-	D(bug("AudioDispatch params %08lx (size %d), what %d\n", params, ReadMacInt8(params + cp_paramSize), (int16)ReadMacInt16(params + cp_what)));
+	if (params > UINT32_MAX - (uint32)cp_params ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(AUDIO_PARAMS), params, cp_params, VMGB_ACCESS_READ))
+		return paramErr;
+	const uint8 param_size = ReadMacInt8(params + cp_paramSize);
+	if (param_size > 0 &&
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(AUDIO_PARAMS), params, cp_params + (uint32)param_size, VMGB_ACCESS_READ))
+		return paramErr;
+	D(bug("AudioDispatch params %08lx (size %d), what %d\n", params, param_size, (int16)ReadMacInt16(params + cp_what)));
 	M68kRegisters r = {};
 	uint32 p = params + cp_params;
 	int16 selector = (int16)ReadMacInt16(params + cp_what);
+	const uint32 need_arg_bytes = audio_dispatch_arg_bytes(selector);
+	if (need_arg_bytes > 0 &&
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(AUDIO_PARAMS), p, need_arg_bytes, VMGB_ACCESS_READ))
+		return paramErr;
 
 	switch (selector) {
 

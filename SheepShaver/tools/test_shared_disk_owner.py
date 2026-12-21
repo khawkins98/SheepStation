@@ -44,6 +44,7 @@ enum { DiskRefNum=-63, EMULATOR_ID_2=25185, dsQLink=6, dsQDrive=12,
        dsQRefNum=14, dsQFSID=16, qLink=0, SIZEOF_DrvSts=30 };
 static std::vector<uint8_t> ram(65536);
 static bool disk_driver_opened=false;
+static int16 DiskDrvrRefNum=DiskRefNum;
 struct disk_drive_info {
  void *fh; uint32 status; int num; bool host_window; std::string path;
 };
@@ -78,6 +79,14 @@ static void dqe(uint32 status,int drive,int ref,int fsid,uint32 next) {
 
 MAIN = r'''
 int main() {
+ drives.push_back({reinterpret_cast<void*>(1),16000,2,false,"owned-work"});
+ assert(!DiskRestoreEmptyDriver(-95));
+ drives.clear();
+ assert(!DiskRestoreEmptyDriver(-63)&&!DiskRestoreEmptyDriver(0));
+ assert(!disk_driver_opened&&DiskDrvrRefNum==-63);
+ assert(DiskRestoreEmptyDriver(-95)&&disk_driver_opened&&DiskDrvrRefNum==-95);
+ assert(!DiskRestoreEmptyDriver(-94)&&DiskDrvrRefNum==-95);
+ disk_driver_opened=false;
  // The shared observers are refnum-generic: Unix and Work share whatever refnum the
  // owner holds. -63 is the historical value; -128 is a #38 free-unit owner.
  for(int16 R:{int16(-63),int16(-128)})
@@ -155,7 +164,7 @@ int main() {
 class SharedOwnerQueues(unittest.TestCase):
     def test_actual_production_observers(self):
         source = (ROOT / "src/disk.cpp").read_text()
-        names = ["disk_find_shared_volume", "DiskBackendsAwaitFreshRegistration",
+        names = ["DiskRestoreEmptyDriver", "disk_find_shared_volume", "DiskBackendsAwaitFreshRegistration",
                  "DiskRegisteredVolumesMatchRefNum", "DiskFindMountedVolumeForPath",
                  "DiskFindExtfsVolume"]
         body = "\n".join(function(source, name) for name in names)
@@ -195,7 +204,10 @@ struct M68kRegisters { uint32 a[8],d[8]; };
 static uint32 sheep_next=32768;
 template<unsigned N> struct SheepArray { uint32 p; SheepArray():p(sheep_next) { sheep_next+=N+16; } uint32 addr()const{return p;} };
 struct SheepString { uint32 p; explicit SheepString(const char *s):p(sheep_next) { sheep_next+=strlen(s)+16; Host2Mac_memcpy(p,s,strlen(s)+1); } uint32 addr()const{return p;} };
-static const uint8 disk_driver[64]={}, DiskIcon[258]={};
+static void Mac2Host_memcpy(void *dst,uint32 p,unsigned n){
+ assert(!stale&&uint64(p)+n<=RAMSize);memcpy(dst,ram.data()+p,n);
+}
+static const uint8 disk_driver[64]={0x6f,0x04}, DiskIcon[258]={};
 static const uint16 DiskDriverFlags=0x6f04;
 static int16 DiskDrvrRefNum=-63;
 static uint32 DiskIconAddr=0, sony_offset=0;
@@ -210,6 +222,10 @@ static bool MachineFrontierGate(const char *s){assert(!strcmp(s,"NS_EXTFS_DISK_U
 [[maybe_unused]] static const char *PrefsFindString(const char *s){assert(!strcmp(s,"extfs"));return configured?"owned-shared":"false";}
 static bool ss_extfs_has_roots(void){return configured;}
 static bool DiskDriverIsOpen(){return driver_open;}
+static bool DiskRestoreEmptyDriver(int16 refnum){
+ if(driver_open||!backend_ready)return false;
+ driver_open=true;DiskDrvrRefNum=refnum;return true;
+}
 static bool DiskBackendsAwaitFreshRegistration(){return backend_ready&&!driver_open;}
 static bool DiskRegisteredVolumesMatchRefNum(int16 r){assert(r==installed_ref&&r!=-63);return backend_registered;}
 static uint32 DiskRelocateIcon(){DiskIconAddr=0x1800;return DiskIconAddr;}
@@ -291,6 +307,41 @@ int main(int argc,char **argv) {
  unsetenv("NS_M18_DISK_CLASSIC_EXTFS_PROBE");
  if(mode=="attach-fail")setenv("NS_M18_DISK_CLASSIC_IMAGE","owned-work",1);
  WriteMacInt32(0x11c,0x400);WriteMacInt16(0x1d2,128);
+ if(mode.rfind("resume-",0)==0){
+  if(mode=="resume-classic")unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
+  ns_shared_disk_owner_status(0x0922);
+  occupy_unit62();
+  auto put=[](uint32 unit,uint32 h,uint32 d,uint32 stub){
+   WriteMacInt32(0x400+unit*4,h);WriteMacInt32(h,d);
+   WriteMacInt32(d+dCtlDriver,stub);WriteMacInt16(d+dCtlFlags,DiskDriverFlags|0x20);
+   WriteMacInt16(d+dCtlRefNum,~unit);Host2Mac_memcpy(stub,disk_driver,sizeof(disk_driver));
+  };
+  put(94,0x2400,0x2500,0x2600);
+  if(mode=="resume-duplicate")put(93,0x2700,0x2800,0x2900);
+  if(mode=="resume-closed")WriteMacInt16(0x2500+dCtlFlags,DiskDriverFlags);
+  if(mode=="resume-mismatch")WriteMacInt16(0x2500+dCtlRefNum,-94);
+  if(mode=="resume-table")WriteMacInt32(0x11c,RAMSize-1);
+  if(mode=="resume-busy")backend_ready=false;
+  if(mode=="resume-foreign")WriteMacInt8(0x2600+sizeof(disk_driver)-1,1);
+  if(mode=="resume-span")WriteMacInt32(0x2500+dCtlDriver,RAMSize-1);
+  const auto saved=ram;
+  for(int n=0;n<3;++n){
+   ns_disk_classic_snapshot_restored();
+   if(mode=="resume-reset"){ns_extfs_disk_unit62_reset();ns_shared_disk_owner_status(0x0922);}
+   ns_disk_classic_nw_install_tick();ns_disk_classic_nw_install_tick();
+   if(mode=="resume-foreign"||mode=="resume-span"||mode=="resume-reset"){
+    assert(installs==1&&opens==1&&DiskDrvrRefNum==OWNER_REF);return 0;
+   }
+   assert(ram==saved&&trap_count==0&&picks==0);
+   if(mode!="resume-ok"&&mode!="resume-classic"){
+    assert(!driver_open&&ns_shared_disk_owner_status(0x0922)==NS_SHARED_OWNER_FAILED);return 0;
+   }
+   assert(driver_open&&DiskDrvrRefNum==-95);
+   assert(ns_shared_disk_owner_status(0x0922)==(mode=="resume-ok"?NS_SHARED_OWNER_VERIFIED:NS_SHARED_OWNER_OFF));
+   ns_extfs_disk_unit62_reset();ns_shared_disk_owner_status(0x0922);
+  }
+  return 0;
+ }
  if(mode=="gate-off")unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
  if(mode=="other-rom")exact_rom=false;
  if(mode=="other-profile")newworld=false;
@@ -386,7 +437,7 @@ def installer_fixture_source(source=None):
         name + "=" + re.search(r"\b"+name+r"\s*=\s*(\d+)", defs)[1] for name in names) + "};\n"
     globals_start = source.index("static uint32 g_shared_owner_generation")
     globals_end = source.index("uint32 ns_shared_disk_owner_generation", globals_start)
-    states_start = source.index("enum DiskClassicNwInstallState")
+    states_start = source.index("static bool g_disk_classic_restore_pending")
     states_end = source.index("void ns_disk_classic_nw_install_tick", states_start)
     body = source[globals_start:globals_end] + "\n".join(function(source, name) for name in [
         "ns_shared_disk_owner_generation", "ns_shared_disk_owner_requested",
@@ -396,6 +447,7 @@ def installer_fixture_source(source=None):
         "ns_disk_classic_pick_refnum(void)", "ns_disk_classic_pick_refnum_real(void)", 1)
     body += "\n" + function(source, "ns_shared_owner_preflight")
     body += "\n" + function(source, "ns_shared_owner_fall_back")
+    body += "\n" + function(source, "ns_disk_classic_allocate_icon")
     body += "\n" + function(source, "ns_disk_classic_install_at")
     body += "\n" + function(source, "InstallDiskClassicNW")
     # The production declaration supplies the default argument to the legacy caller.
@@ -451,6 +503,7 @@ namespace ns_ui_dialog_text { static void guest_dialog_text(){} }
 static void ui_introspect_service(void(*)(),void(*)(),void(*)()){}
 static void ns_ui_snapshot_mailbox_service_idle(void(*)(),void(*)(),void(*)()){}
 static void idle_wait(){}
+static bool ss_extfs_is_mounted(){return mode=="idle-restored";}
 static int16 extfs_label=0;
 static bool DiskFindExtfsVolume(int16 refnum,int16 *drive,char*,unsigned){
  assert(refnum==extfs_label);*drive=1;return true;}
@@ -476,6 +529,13 @@ int main(int argc,char **argv){
  setenv("NS_M18_DISK_CLASSIC","1",1);setenv("NS_M18_DISK_CLASSIC_DELAY","0",1);
  unsetenv("NS_M18_DISK_CLASSIC_IMAGE");unsetenv("NS_M18_DISK_CLASSIC_EXTFS_PROBE");
  WriteMacInt32(0x11c,0x400);WriteMacInt16(0x1d2,128);
+ if(mode=="idle-restored"){
+  unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
+  // A restored guest already has a Unix mount. Neither idle may reinstall it.
+  ns_idle_time_service(0);ns_idle_time_service(0);
+  assert(idle_calls==2&&extfs_installs==0&&g_newworld_extfs_state==EXTFS_IDLE_MOUNTED);
+  return 0;
+ }
  if(mode=="idle-other-os"){
   g_detected_sysv=0x0921;depth=2;ns_idle_time_service(0);
   assert(idle_calls==1); // ordinary nested idle is preserved outside supported scope
@@ -578,7 +638,9 @@ int main(int argc,char **argv){
 class SharedOwnerInstallation(unittest.TestCase):
     def test_actual_installer_status_reset_and_tick(self):
         fixture_source = installer_fixture_source()
-        modes = ["success", "nested", "unit62-occupied", "occupied-after-alloc", "alloc-fail",
+        modes = ["resume-ok", "resume-classic", "resume-duplicate", "resume-mismatch",
+                 "resume-closed", "resume-table", "resume-busy", "resume-foreign", "resume-span", "resume-reset",
+                 "success", "nested", "unit62-occupied", "occupied-after-alloc", "alloc-fail",
                  "icon-fail", "alloc-error", "alloc-span", "install-error", "install-empty",
                  "handle-span", "dce-span", "install-wrong-ref", "lock-error", "lock-d0-error", "lock-a0-clobber", "lock-swap", "open-error",
                  "wrong-open", "open-latch", "closed-dce", "wrong-flags", "wrong-dce-ref",
@@ -685,7 +747,7 @@ class SharedOwnerInstallation(unittest.TestCase):
                                      "-I", str(ROOT / "src/include"), str(cpp), "-o", str(path / "fixture")],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for mode in ["idle-success", "idle-nested", "idle-reset", "idle-other-os",
+            for mode in ["idle-success", "idle-restored", "idle-nested", "idle-reset", "idle-other-os",
                          "idle-gate-off", "idle-depth", "idle-wait", "idle-unit62-occupied",
                          "idle-no-free-unit", "idle-owner-failed"]:
                 with self.subTest(mode=mode):

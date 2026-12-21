@@ -78,8 +78,15 @@ and receipts when trying another release set.
 
 #### Private full-disc channel
 
-By default Guest Services only offers the file picker. For a private trial,
-launch the wrapper with both of these host environment variables set.
+With no channel configured, Guest Services offers the local file picker.
+To ship a trusted channel in a release build, set
+`SHEEPSTATION_BUNDLED_UPDATES_URL` and `SHEEPSTATION_BUNDLED_UPDATES_SHA256`
+when building the host application. Use an approved, versioned HTTPS URL
+and the SHA-256 of the final disc. Users of that build can download without
+setting environment variables. Leave both unset for builds with no hosted disc.
+
+For a private trial, launch the wrapper with both host environment variables
+below to replace the bundled URL and pin together.
 
 * `SHEEPSTATION_UPDATES_URL` is a direct HTTPS URL for the final partitioned
   disc. Do not use credentials or secrets in this URL.
@@ -87,7 +94,17 @@ launch the wrapper with both of these host environment variables set.
   exact bytes from a trusted independent source. Pin after building the final
   image. Rebuilding the HFS volume can change timestamps.
 
-**Download and Insert** uses the host's curl, rejects redirects, bounds
+Choosing recommended applications in Finish Installation also uses the configured
+channel after the confirmed Finder startup. When the channel is absent, setup
+opens the trusted local disc picker. If the first-start download or insertion
+fails, retry from Guest Services after the system disk is idle. A verified
+cached copy can be inserted there without repeating the download.
+
+On an existing Mac, **Software Library → Apps & Utilities → Sheep Apps** uses
+the same Guest Services download and insertion path. Without a configured
+channel, the entry opens Guest Services for the trusted local disc picker.
+
+**Download and Insert Sheep Apps** uses the host's curl, rejects redirects, bounds
 the transfer and verifies both the digest and HFS structure before replacing
 the private cache. **Insert Cached Copy** repeats both checks offline. The
 cache is `SheepStation/Sheep Updates/Current.dsk` in Application Support.

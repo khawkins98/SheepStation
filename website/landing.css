@@ -20,7 +20,7 @@
 .engineering-entry h3::after{content:' ';white-space:pre}
 .engineering-entry p{display:inline;font:17px/1.65 Georgia,'Times New Roman',serif;margin:0;text-wrap:pretty}
 :where(.engineering-entry.entry-jit) .entry-art{width:128px;height:128px}
-:where(.engineering-entry.entry-window) .entry-art{width:170px;height:138px;border-radius:6px;box-shadow:0 4px 12px #0000001a;outline:1px solid #00000014}
+:where(.engineering-entry.entry-powerbook) .entry-art{width:146px;height:146px}
 :where(.engineering-entry.entry-setup) .entry-art{width:160px;height:105px}
 :where(.engineering-entry.entry-software) .entry-art{width:121px;height:170px}
 :where(.engineering-entry.entry-backup) .entry-art{width:137px;height:157px}
@@ -58,4 +58,146 @@
 }
 @media(max-width:580px){
   .engineering-tail nav{flex-direction:column;align-items:flex-start;gap:2px}
+}
+
+/* Optical scale balance so the Unclassic PCI card matches sibling hardware cutouts. */
+#story-promo img{transform:scale(1.14)}
+
+/* Old-school Mac OS 9 Ice Platinum release announcement modal on the homepage. */
+.news-promo-btn{
+  appearance:none;border:0;padding:0;background:transparent;
+  font:inherit;color:var(--site-accent);text-decoration:underline;
+  text-underline-offset:3px;cursor:pointer;
+}
+.news-promo-btn:hover{color:var(--site-ink)}
+.promo-modal{
+  padding:0;border:0;background:transparent;max-width:min(680px,calc(100vw - 28px));
+  width:100%;color:var(--site-ink);overflow:visible;
+}
+.promo-modal:modal{
+  overscroll-behavior:contain;
+}
+.promo-modal::backdrop{
+  background:rgba(22,32,42,.52);
+  backdrop-filter:blur(2px);
+  overflow:hidden;
+  overscroll-behavior:contain;
+}
+.promo-chrome{
+  background:#dfe6ec;
+  border:1px solid #1f272f;
+  box-shadow:inset 1px 1px 0 #ffffff,inset -1px -1px 0 #95a2ae,0 24px 54px rgba(10,18,26,.42);
+  padding:4px;
+}
+.promo-titlebar{
+  display:grid;
+  grid-template-columns:auto 1fr auto 1fr;
+  align-items:center;
+  gap:8px;
+  padding:4px 6px 5px;
+  background:#dfe6ec;
+  border-bottom:1px solid #9aa7b3;
+  user-select:none;
+}
+.promo-titlebar form{margin:0;display:flex;align-items:center}
+.promo-close-box{
+  position:relative;
+  width:15px;height:15px;padding:0;
+  border:1px solid #39444e;
+  background:linear-gradient(135deg,#b5c0ca 0%,#f7f9fb 100%);
+  box-shadow:inset 1px 1px 0 #fff,1px 1px 0 #f4f7f9;
+  cursor:pointer;
+}
+.promo-close-box::before{
+  content:"";position:absolute;inset:-12px;
+}
+.promo-close-box:hover{background:linear-gradient(135deg,#99a7b4 0%,#e5ebf0 100%)}
+.promo-close-box:active{background:#8b99a6}
+.promo-pinstripes{
+  height:12px;
+  background:repeating-linear-gradient(180deg,#ffffff 0 1px,#8995a0 1px 2px);
+}
+.promo-window-title{
+  font:700 12.5px/1 Arial,Helvetica,sans-serif;
+  color:#111;
+  letter-spacing:.1px;
+  white-space:nowrap;
+  padding:0 4px;
+}
+.promo-body{
+  background:#fff;
+  border:1px solid #8f9da9;
+  display:grid;
+  grid-template-columns:minmax(210px,255px) minmax(0,1fr);
+  gap:24px;
+  align-items:center;
+  padding:24px 26px;
+}
+.promo-art{margin:0;text-align:center}
+.promo-art img{display:block;width:100%;height:auto;transform:scale(1.06)}
+.promo-art figcaption{
+  margin-top:6px;
+  font:italic 11.5px/1.4 Georgia,'Times New Roman',serif;
+  color:#606f7d;
+}
+.promo-copy .kicker{
+  font:700 11px/1.3 Arial,Helvetica,sans-serif;
+  text-transform:uppercase;
+  letter-spacing:1.25px;
+  color:var(--site-accent);
+  margin:0 0 8px;
+}
+.promo-copy h2{
+  font:normal clamp(23px,3.2vw,29px)/1.1 Georgia,'Times New Roman',serif;
+  letter-spacing:-.02em;
+  color:#1c2630;
+  margin:0 0 12px;
+  text-wrap:balance;
+}
+.promo-copy p{
+  margin:0 0 10px;
+  font:14px/1.55 Arial,Helvetica,sans-serif;
+  color:var(--site-ink);
+  text-wrap:pretty;
+}
+.promo-copy p:last-child{margin-bottom:0}
+.promo-footer{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:12px 16px;
+  padding:14px 20px;
+  background:#e6edf2;
+  border:1px solid #8f9da9;
+  border-top:0;
+}
+.promo-footer form{margin:0}
+.promo-footer-actions{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px 14px;
+  margin-left:auto;
+}
+.promo-footer .button{
+  display:inline-flex;align-items:center;min-height:38px;padding:7px 15px;
+}
+.promo-primary{
+  font-weight:700;
+  border-color:#26323d;
+  margin:4px 4px 4px 6px;
+  box-shadow:inset 0 1px #fff,0 0 0 2px #e6edf2,0 0 0 4px #26323d;
+}
+.promo-dismiss{
+  appearance:none;border:0;background:transparent;padding:8px 2px;min-height:38px;
+  font:13.5px/1 Arial,Helvetica,sans-serif;color:#4a5866;
+  text-decoration:underline;text-underline-offset:3px;cursor:pointer;
+}
+.promo-dismiss:hover{color:var(--site-ink)}
+@media(max-width:640px){
+  .promo-body{grid-template-columns:1fr;gap:14px;padding:18px 18px 16px}
+  .promo-art{max-width:225px;margin:0 auto}
+  .promo-footer{padding:14px 16px;flex-direction:column-reverse;align-items:stretch}
+  .promo-footer-actions{margin-left:0;justify-content:flex-end}
 }

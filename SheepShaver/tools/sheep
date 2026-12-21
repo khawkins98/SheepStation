@@ -150,13 +150,30 @@ def asset_driver_checks(results) -> list:
     for name, res in results.items():
         if not res.found or res.path is None:
             continue
-        try:
-            state, sha256 = media_mod.generated_driver_identity(res.path)
-        except media_mod.MediaError:
-            continue
         supported = is_supported_asset(res)
         scope = preflight_mod.SCOPE_BOOT if supported else SCOPE_ADVANCED
         check_name = f"ata-driver:{name}"
+        try:
+            state, sha256 = media_mod.generated_driver_identity(res.path)
+        except media_mod.MediaReadError as exc:
+            perm = isinstance(exc.__cause__, PermissionError)
+            detail = (
+                ("" if supported else "optional, ")
+                + ("cannot inspect driver (permission denied / macOS TCC): "
+                   if perm else "cannot inspect driver: ")
+                + str(exc)
+            )
+            remedy = (
+                "grant macOS TCC / Files & Folders permission or adjust file permissions so "
+                f"Python can read {res.path}"
+                if perm else f"ensure {res.path} is readable"
+            )
+            checks.append(preflight_mod.Check(
+                check_name, preflight_mod.FAIL if supported else preflight_mod.WARN,
+                detail, remedy, scope=scope))
+            continue
+        except media_mod.MediaError:
+            continue
         short = (sha256 or "")[:12]
         if state == "current":
             checks.append(preflight_mod.Check(

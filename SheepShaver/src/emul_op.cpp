@@ -57,6 +57,7 @@
 extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "pseudo_kernel.h"
 #include "thunks.h"
+#include "opengl_spike.h"
 #include "ui_introspect.h"
 #include "process_census_guest.h"
 #include "machine_profile.h"	// NewWorld gate for the classic driver-install (Operation NewSheep #42)
@@ -1223,6 +1224,21 @@ static void ns_publish_guest_host_signatures(void)
 	    (prev_sig2 == 0 || prev_sig2 == want_sig2)) {
 		write_be32(p_sig1, want_sig1);
 		write_be32(p_sig2, want_sig2);
+#if EMULATED_PPC
+		// NewWorld overwrites the cold-boot low-memory seed. Publish in the
+		// active guest mapping alongside the other host-owned bridge words.
+		if (OpenGLSpikeEnabled()) {
+			uint8 *p_entry = vm_guest_buffer_host_access_ex(
+			    XLM_OPENGL_SPIKE, 4, VMGB_ACCESS_READWRITE, nullptr, nullptr, nullptr);
+			const uint32 entry = NativeFunction(NATIVE_OPENGL_SPIKE);
+			if (p_entry && (read_be32(p_entry) == 0 || read_be32(p_entry) == entry)) {
+				write_be32(p_entry, entry);
+				fprintf(stderr, "[OPENGL-SPIKE] published guest logical entry=%08x\n", entry);
+			} else {
+				fprintf(stderr, "[OPENGL-SPIKE] refused guest logical entry publication\n");
+			}
+		}
+#endif
 		g_host_sigs_published = true;
 		fprintf(stderr,
 		        "[HOST-SIG] published guest logical 0x%04x=%08x->%08x "
@@ -1254,6 +1270,7 @@ void ns_reset_boot_observers(void) {
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
 	g_guest_desktop_ready.store(false, std::memory_order_release);
 	g_host_sigs_published = false;
+	OpenGLSpikeReset();
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
 	++g_fm_gestalt_generation;
@@ -1635,11 +1652,14 @@ static void quiet_shutdown_cleanup(void)
 	}
 }
 
+static void power_receipt_reset(void);
+
 // State cleanup is also used when an explicit pre-confirm retry supersedes an
 // attempt. That retry still owns the pending signal intent until admission.
 static void e2e_clear_shutdown_state(void)
 {
 	quiet_shutdown_cleanup();
+	power_receipt_reset();
 	s_shutdown_phase = 0;
 	s_shutdown_counter = 0;
 	s_returns_sent = 0;
@@ -1814,7 +1834,7 @@ extern "C" void ns_power_receipt_at_exit(const char *why)
 	if (s_power_exit_receipt_done)
 		return;
 	s_power_exit_receipt_done = true;	// claimed first: Quit() and atexit never both read
-	if (!s_power_request_seen || power_off_requested || restart_requested)
+	if (!s_power_request_seen || s_power_request_t < 0.0 || power_off_requested || restart_requested)
 		return;
 	char when[32];
 	snprintf(when, sizeof when, "exit-%s", why ? why : "unknown");
@@ -1824,6 +1844,14 @@ extern "C" void ns_power_receipt_at_exit(const char *why)
 static void power_receipt_exit_dump(void)
 {
 	ns_power_receipt_at_exit("atexit");
+}
+
+static void power_receipt_reset(void)
+{
+	s_power_request_t = -1.0;
+	s_power_receipts_after = 0;
+	s_power_confirm_t = -1.0;
+	s_power_confirm_receipts = 0;
 }
 
 static void power_receipt_begin(void)
@@ -1919,10 +1947,18 @@ static void power_receipt_heartbeat(void)
 			}
 		}
 	}
+	if (s_shutdown_phase == 0) {
+		s_power_request_t = -1.0;
+		s_power_receipts_after = 0;
+		return;
+	}
 	if (s_power_request_t < 0.0 || s_power_receipts_after >= 4)
 		return;
 	if (s_shutdown_phase != 1 && s_shutdown_phase != 2) {
-		s_power_request_t = -1.0;	// dialog reached (or machine reset): nothing to explain
+		// End only the waiting schedule while this attempt stays active.
+		// Confirmed and exit receipts still measure elapsed time from
+		// this same request.
+		s_power_receipts_after = 4;
 		return;
 	}
 	const double due = 20.0 * (s_power_receipts_after + 1);
@@ -2857,6 +2893,13 @@ static void ns_idle_time_service(uint32 caller_a5)
                                 owner_status == NS_SHARED_OWNER_VERIFIED ||
                                 owner_status == NS_SHARED_OWNER_FAILED;
 	const bool boot_emitted = g_boot_emitted;
+	// Snapshot restore reloads the ExtFS guest allocation and CNIDs before
+	// the first idle, but this process starts with a cold installer latch.
+	// A second InstallFS fails with -435 and clears fs_data while the guest
+	// still calls the original stubs. Adopt only an existing live mount.
+	if (g_newworld_extfs_state == EXTFS_IDLE_DISABLED &&
+	    (is_newworld || is_newclassic) && ss_extfs_is_mounted())
+		g_newworld_extfs_state = EXTFS_IDLE_MOUNTED;
 	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
@@ -3098,19 +3141,30 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 
 		case OP_XPRAM1: {			// Read/write from/to XPRam
 			uint32 len = r->d[3];
-			uint8 *adr = Mac2HostAddr(r->a[3]);
-			D(bug("XPRAMReadWrite d3: %08lx, a3: %p\n", len, adr));
 			int ofs = len & 0xffff;
 			len >>= 16;
-			if (len & 0x8000) {
-				len &= 0x7fff;
-				xpram_trace("XPRAM1-write", pc, ofs, len, adr, true);
-				for (uint32 i=0; i<len; i++)
-					XPRAM[((ofs + i) & 0xff) + 0x1300] = *adr++;
+			const bool is_write = (len & 0x8000u) != 0;
+			const uint32 actual_len = is_write ? (len & 0x7fffu) : len;
+			const uint32 buf_addr = r->a[3];
+			D(bug("XPRAMReadWrite d3: %08lx, a3: %08lx\n", (unsigned long)r->d[3], (unsigned long)buf_addr));
+			if (actual_len > 0 &&
+			    !hle_guest_fields_ok_access(NS_HLE_SITE(XPRAM_BUF), buf_addr, actual_len,
+			                                is_write ? VMGB_ACCESS_READ : VMGB_ACCESS_WRITE)) {
+				r->d[0] = (uint32)-50;	// paramErr: refuse out-of-bounds/unmapped guest buffer
+				break;
+			}
+			if (is_write) {
+				uint8 trace_bytes[32];
+				const uint32 trace_len = actual_len < 32u ? actual_len : 32u;
+				for (uint32 i = 0; i < trace_len; i++)
+					trace_bytes[i] = ReadMacInt8(buf_addr + i);
+				xpram_trace("XPRAM1-write", pc, ofs, actual_len, trace_bytes, true);
+				for (uint32 i = 0; i < actual_len; i++)
+					XPRAM[((ofs + i) & 0xff) + 0x1300] = ReadMacInt8(buf_addr + i);
 			} else {
-				xpram_trace("XPRAM1-read", pc, ofs, len, XPRAM + ((ofs & 0xff) + 0x1300), false);
-				for (uint32 i=0; i<len; i++)
-					*adr++ = XPRAM[((ofs + i) & 0xff) + 0x1300];
+				xpram_trace("XPRAM1-read", pc, ofs, actual_len, XPRAM + ((ofs & 0xff) + 0x1300), false);
+				for (uint32 i = 0; i < actual_len; i++)
+					WriteMacInt8(buf_addr + i, XPRAM[((ofs + i) & 0xff) + 0x1300]);
 			}
 			break;
 		}
@@ -4009,58 +4063,92 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 		}
 
 		case OP_SCSI_DISPATCH: {	// SCSIDispatch() replacement
+			if (!hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_STACK), r->a[7], 6, VMGB_ACCESS_READ) ||
+			    r->a[7] > UINT32_MAX - 6u) {
+				r->d[0] = (uint32)-50;
+				break;
+			}
 			uint32 ret = ReadMacInt32(r->a[7]);
 			uint16 sel = ReadMacInt16(r->a[7] + 4);
 			r->a[7] += 6;
 //			D(bug("SCSIDispatch(%d)\n", sel));
 			int stack;
+			auto stack_rw_ok = [&](uint32 arg_bytes) -> bool {
+				if (r->a[7] > UINT32_MAX - arg_bytes - 2u)
+					return false;
+				if (arg_bytes > 0 &&
+				    !hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_STACK), r->a[7], arg_bytes, VMGB_ACCESS_READ))
+					return false;
+				return hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_STACK), r->a[7] + arg_bytes, 2, VMGB_ACCESS_WRITE);
+			};
 			switch (sel) {
 				case 0:		// SCSIReset
-					WriteMacInt16(r->a[7], SCSIReset());
 					stack = 0;
+					if (stack_rw_ok(0))
+						WriteMacInt16(r->a[7], SCSIReset());
 					break;
 				case 1:		// SCSIGet
-					WriteMacInt16(r->a[7], SCSIGet());
 					stack = 0;
+					if (stack_rw_ok(0))
+						WriteMacInt16(r->a[7], SCSIGet());
 					break;
 				case 2:		// SCSISelect
 				case 11:	// SCSISelAtn
-					WriteMacInt16(r->a[7] + 2, SCSISelect(ReadMacInt8(r->a[7] + 1)));
 					stack = 2;
+					if (stack_rw_ok(2))
+						WriteMacInt16(r->a[7] + 2, SCSISelect(ReadMacInt8(r->a[7] + 1)));
 					break;
 				case 3:		// SCSICmd
-					WriteMacInt16(r->a[7] + 6, SCSICmd(ReadMacInt16(r->a[7]), Mac2HostAddr(ReadMacInt32(r->a[7] + 2))));
 					stack = 6;
+					if (stack_rw_ok(6)) {
+						const int cmd_len = (int)(int16)ReadMacInt16(r->a[7]);
+						const uint32 cmd_addr = ReadMacInt32(r->a[7] + 2);
+						int16 err;
+						if (cmd_len != 6 && cmd_len != 10 && cmd_len != 12) {
+							err = SCSICmd(cmd_len, nullptr);
+						} else {
+							uint8 *cmd_host = hle_guest_span_access(NS_HLE_SITE(SCSI_CDB), cmd_addr, (uint32)cmd_len, VMGB_ACCESS_READ);
+							err = cmd_host ? SCSICmd(cmd_len, cmd_host) : 4; // scBadParmsErr
+						}
+						WriteMacInt16(r->a[7] + 6, err);
+					}
 					break;
 				case 4:		// SCSIComplete
-					WriteMacInt16(r->a[7] + 12, SCSIComplete(ReadMacInt32(r->a[7]), ReadMacInt32(r->a[7] + 4), ReadMacInt32(r->a[7] + 8)));
 					stack = 12;
+					if (stack_rw_ok(12))
+						WriteMacInt16(r->a[7] + 12, SCSIComplete(ReadMacInt32(r->a[7]), ReadMacInt32(r->a[7] + 4), ReadMacInt32(r->a[7] + 8)));
 					break;
 				case 5:		// SCSIRead
 				case 8:		// SCSIRBlind
-					WriteMacInt16(r->a[7] + 4, SCSIRead(ReadMacInt32(r->a[7])));
 					stack = 4;
+					if (stack_rw_ok(4))
+						WriteMacInt16(r->a[7] + 4, SCSIRead(ReadMacInt32(r->a[7])));
 					break;
 				case 6:		// SCSIWrite
 				case 9:		// SCSIWBlind
-					WriteMacInt16(r->a[7] + 4, SCSIWrite(ReadMacInt32(r->a[7])));
 					stack = 4;
+					if (stack_rw_ok(4))
+						WriteMacInt16(r->a[7] + 4, SCSIWrite(ReadMacInt32(r->a[7])));
 					break;
 				case 10:	// SCSIStat
-					WriteMacInt16(r->a[7], SCSIStat());
 					stack = 0;
+					if (stack_rw_ok(0))
+						WriteMacInt16(r->a[7], SCSIStat());
 					break;
 				case 12:	// SCSIMsgIn
-					WriteMacInt16(r->a[7] + 4, 0);
 					stack = 4;
+					if (stack_rw_ok(4))
+						WriteMacInt16(r->a[7] + 4, 0);
 					break;
 				case 13:	// SCSIMsgOut
-					WriteMacInt16(r->a[7] + 2, 0);
 					stack = 2;
+					if (stack_rw_ok(2))
+						WriteMacInt16(r->a[7] + 2, 0);
 					break;
 				case 14:	// SCSIMgrBusy
-					WriteMacInt16(r->a[7], SCSIMgrBusy());
 					stack = 0;
+					if (stack_rw_ok(0))
+						WriteMacInt16(r->a[7], SCSIMgrBusy());
 					break;
 				default:
 					printf("FATAL: SCSIDispatch: illegal selector\n");
@@ -4068,7 +4156,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					//!! SysError(12)
 			}
 			r->a[0] = ret;
-			r->a[7] += stack;
+			if (r->a[7] <= UINT32_MAX - (uint32)stack)
+				r->a[7] += stack;
 			break;
 		}
 

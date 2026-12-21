@@ -17,6 +17,10 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: listenMock,
 }));
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async () => "/tmp/bad.sheepshaver-profile"),
+}));
+
 import { renderInspectorWindow } from "./window.ts";
 
 interface FakeElement {
@@ -292,6 +296,178 @@ describe("Inspector NS_JIT_PROFILE wiring", () => {
     expect(elements.get("insp-guest-state")!.innerHTML).toContain(
       '<span class="inspector-gauge__label">Front</span><span class="inspector-gauge__value">—</span>',
     );
+  });
+
+  it("escapes untrusted HTML payloads in opcode mix, fallbacks, and guest UI snapshot fields", async () => {
+    const xss = `<img src=x onerror="alert(1)">`;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "rpc_get_stats") return "blocks=1";
+      if (cmd === "rpc_get_opcode_mix") {
+        return JSON.stringify({
+          enabled: true,
+          opcodes: [{ opc: xss, name: "add", count: 10, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_fallbacks") {
+        return JSON.stringify({
+          enabled: true,
+          total: 1,
+          uniqueBlocks: 1,
+          blocks: [{ pc: "0x5000", count: 1, opcode: "mfspr", primary: xss, xo: xss }],
+        });
+      }
+      if (cmd === "rpc_ui_snapshot") {
+        return JSON.stringify({
+          schemaVersion: 1,
+          sysVersion: "9.2.2",
+          ticks: xss,
+          screen: { width: xss, height: "<svg onload=alert(2)>" },
+          modalActive: false,
+          windows: [
+            {
+              title: "Desktop",
+              role: "desktop",
+              bounds: { x: xss, y: "<b>2</b>", w: 800, h: "<script>" },
+              visible: true,
+            },
+          ],
+          frontApp: "Finder",
+        });
+      }
+      if (cmd === "get_vm_inspector") {
+        return { stats: {}, signals: [], log_tail: [] };
+      }
+      return "";
+    });
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+
+    elements.get("insp-refresh-opcmix")!.dispatch("click");
+    await vi.waitFor(() => expect(elements.get("insp-opcmix")!.innerHTML).toContain("&lt;img"));
+    expect(elements.get("insp-opcmix")!.innerHTML).not.toContain("<img");
+
+    elements.get("insp-refresh-fallbacks")!.dispatch("click");
+    await vi.waitFor(() => expect(elements.get("insp-fallbacks")!.innerHTML).toContain("op&lt;img"));
+    expect(elements.get("insp-fallbacks")!.innerHTML).not.toContain("<img");
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const guestHtml = elements.get("insp-guest-state")!.innerHTML;
+    expect(guestHtml).toContain("&lt;img");
+    expect(guestHtml).toContain("&lt;svg");
+    expect(guestHtml).toContain("&lt;b&gt;2&lt;/b&gt;");
+    expect(guestHtml).toContain("&lt;script&gt;");
+    expect(guestHtml).not.toContain("<img");
+    expect(guestHtml).not.toContain("<svg");
+    expect(guestHtml).not.toContain("<b>2</b>");
+    expect(guestHtml).not.toContain("<script>");
+  });
+
+  it("escapes XSS strings in profiler .total / .uniqueBlocks / .count fields and preserves ticks=0", async () => {
+    const xss = `<img src=x onerror="alert(1)">`;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "rpc_get_stats") return "blocks=1";
+      if (cmd === "rpc_get_profile") {
+        return JSON.stringify({
+          enabled: true,
+          total: xss,
+          uniqueBlocks: xss,
+          blocks: [{ pc: "0x5000", count: xss, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_opcode_mix") {
+        return JSON.stringify({
+          enabled: true,
+          opcodes: [{ opc: "31", name: "add", count: xss, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_heatmap") {
+        return JSON.stringify({
+          enabled: true,
+          regions: [{ base: "0x10000000", label: "RAM", count: xss, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_timing") {
+        return JSON.stringify({
+          enabled: true,
+          totalTimeNs: 1_000_000,
+          blocks: [{ pc: "0x5000", timeNs: 1_000_000, pct: 50.0, count: xss, avgNs: 100 }],
+        });
+      }
+      if (cmd === "rpc_get_fallbacks") {
+        return JSON.stringify({
+          enabled: true,
+          total: xss,
+          uniqueBlocks: xss,
+          blocks: [{ pc: "0x5000", count: xss, opcode: "mfspr", primary: "31", xo: "339" }],
+        });
+      }
+      if (cmd === "rpc_ui_snapshot") {
+        return JSON.stringify({
+          schemaVersion: 1,
+          sysVersion: "9.2.2",
+          ticks: 0,
+          screen: { width: 800, height: 600 },
+          modalActive: false,
+          windows: [],
+          frontApp: "Finder",
+        });
+      }
+      if (cmd === "get_vm_inspector") {
+        return { stats: {}, signals: [], log_tail: [] };
+      }
+      return "";
+    });
+
+    const flameEl = makeFakeElement("insp-flame");
+    elements.set("insp-flame", flameEl);
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+
+    for (const [btnId, targetId] of [
+      ["insp-refresh-profile", "insp-hotblocks"],
+      ["insp-refresh-opcmix", "insp-opcmix"],
+      ["insp-refresh-heatmap", "insp-heatmap"],
+      ["insp-refresh-timing", "insp-timing"],
+      ["insp-refresh-fallbacks", "insp-fallbacks"],
+    ]) {
+      elements.get(btnId)!.dispatch("click");
+      await vi.waitFor(() => expect(elements.get(targetId)!.innerHTML).toContain("&lt;img"));
+      expect(elements.get(targetId)!.innerHTML).not.toContain("<img");
+    }
+    expect(flameEl.innerHTML).toContain("&lt;img");
+    expect(flameEl.innerHTML).not.toContain("<img");
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(elements.get("insp-guest-state")!.innerHTML).toContain(
+      '<span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">0</span>',
+    );
+  });
+
+  it("handles malformed loaded session arrays and escapes vmName in renderLoadedSession", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "plugin:dialog|open") return "/tmp/bad.sheepshaver-profile";
+      if (cmd === "read_file_contents") {
+        return JSON.stringify({
+          vmId: "mac-1",
+          vmName: `<img src=x onerror="alert(1)">`,
+          startTime: 1000,
+          endTime: 3500,
+          events: "not-an-array",
+          statsSnapshots: null,
+        });
+      }
+      return "";
+    });
+
+    const loadBtn = makeFakeElement("inspector-load-session");
+    const infoEl = makeFakeElement("insp-session-info");
+    elements.set("inspector-load-session", loadBtn);
+    elements.set("insp-session-info", infoEl);
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+    loadBtn.dispatch("click");
+    await vi.waitFor(() => expect(infoEl.innerHTML).toContain("&lt;img"));
+    expect(infoEl.innerHTML).not.toContain("<img");
+    expect(infoEl.innerHTML).toContain("0 events · 0 stats snapshots");
   });
 });
 

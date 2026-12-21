@@ -162,6 +162,20 @@ static Uint32 vnc_window_id = 0;
 #endif
 
 // --- Background thread state ---
+// Lock order: vnc_reconfig_mutex -> vnc_lifecycle_mutex -> vnc_server_mutex -> vnc_mutex.
+// vnc_lifecycle_mutex is persistent (never destroyed across vnc_shutdown_server)
+// and guards vnc_server publication/nullification for concurrent cursor calls.
+// vnc_shutdown_server() snaps vnc_server = NULL and unlocks vnc_lifecycle_mutex
+// before SDL_WaitThread() so vnc_thread_func cannot deadlock on lifecycle/server locks.
+static std::recursive_mutex vnc_reconfig_mutex;
+static std::mutex vnc_lifecycle_mutex;
+struct VNCWorkerState {
+	rfbScreenInfoPtr server;
+	SDL_mutex *mutex;
+	SDL_mutex *server_mutex;
+	SDL_cond *cond;
+};
+static VNCWorkerState *vnc_worker_ctx = NULL;
 static SDL_Thread *vnc_thread = NULL;
 static SDL_mutex *vnc_mutex = NULL;		// Protects pending_* fields
 /* #2660: held by the worker around every libvncserver call that reads the
@@ -1503,8 +1517,13 @@ static void vnc_convert_region(const SDL_Rect &rect, int bpp, int pitch,
 }
 
 // Background VNC thread: waits for new frames and processes them
-static int vnc_thread_func(void *)
+static int vnc_thread_func(void *arg)
 {
+	VNCWorkerState *ctx = static_cast<VNCWorkerState *>(arg);
+	rfbScreenInfoPtr worker_server = ctx ? ctx->server : vnc_server;
+	SDL_mutex *worker_mutex = ctx ? ctx->mutex : vnc_mutex;
+	SDL_mutex *worker_server_mutex = ctx ? ctx->server_mutex : vnc_server_mutex;
+	SDL_cond *worker_cond = ctx ? ctx->cond : vnc_cond;
 	/* #863 diagnostic counterpart to video_sdl3.cpp's BAR0/staging hashes.
 	 * The historical R100 flag/prefix is retained for boot-script compatibility,
 	 * but this measures the adapter-neutral xRGB presentation path. VNC owns
@@ -1611,13 +1630,13 @@ static int vnc_thread_func(void *)
 		VNCSourceByteOrder source_byte_order = VNC_SOURCE_SURFACE_MASKS;
 		uint64_t refresh_generation = 0;
 
-		SDL_LockMutex(vnc_mutex);
+		SDL_LockMutex(worker_mutex);
 		if (!vnc_pending_frame && !vnc_thread_quit.load(std::memory_order_relaxed))
-			SDL_CondWaitTimeout(vnc_cond, vnc_mutex, 16);  // Idle protocol service; frames signal sooner.
+			SDL_CondWaitTimeout(worker_cond, worker_mutex, 16);  // Idle protocol service; frames signal sooner.
 		const uint64_t frame_resize_generation = vnc_resize_generation;
 
 		if (vnc_thread_quit.load(std::memory_order_relaxed)) {
-			SDL_UnlockMutex(vnc_mutex);
+			SDL_UnlockMutex(worker_mutex);
 			break;
 		}
 
@@ -1678,41 +1697,67 @@ static int vnc_thread_func(void *)
 				have_frame = true;
 			}
 		}
-		SDL_UnlockMutex(vnc_mutex);
+		SDL_UnlockMutex(worker_mutex);
 
-		if (vnc_server_mutex)
-			SDL_LockMutex(vnc_server_mutex);
+		if (worker_server_mutex)
+			SDL_LockMutex(worker_server_mutex);
 		if (have_frame && frame_resize_generation == vnc_resize_generation) {
-			rfbMarkRectAsModified(vnc_server, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+			rfbMarkRectAsModified(worker_server, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
 		}
 
 		// Service queued ordinary input without an idle wait per message. The
 		// bounded batch returns here for the next frame and shutdown check.
-		ns_m18_vnc_process_event_batch(vnc_server, vnc_thread_quit);
-		if (vnc_server_mutex)
-			SDL_UnlockMutex(vnc_server_mutex);
+		ns_m18_vnc_process_event_batch(worker_server, vnc_thread_quit);
+		if (worker_server_mutex)
+			SDL_UnlockMutex(worker_server_mutex);
 	}
 	return 0;
 }
 
 static void vnc_shutdown_server()
 {
-	if (vnc_thread) {
-		vnc_thread_quit.store(true, std::memory_order_release);
-		if (vnc_cond) SDL_CondSignal(vnc_cond);
-		SDL_WaitThread(vnc_thread, NULL);
+	std::lock_guard<std::recursive_mutex> reconfig_lock(vnc_reconfig_mutex);
+	SDL_Thread *thread_to_join = NULL;
+	VNCWorkerState *ctx_to_destroy = NULL;
+	SDL_cond *cond_to_destroy = NULL;
+	SDL_mutex *mutex_to_destroy = NULL;
+	SDL_mutex *server_mutex_to_destroy = NULL;
+	rfbScreenInfoPtr server_to_destroy = NULL;
+
+	{
+		std::lock_guard<std::mutex> lifecycle_lock(vnc_lifecycle_mutex);
+		thread_to_join = vnc_thread;
+		ctx_to_destroy = vnc_worker_ctx;
+		cond_to_destroy = vnc_cond;
+		mutex_to_destroy = vnc_mutex;
+		server_mutex_to_destroy = vnc_server_mutex;
+		server_to_destroy = vnc_server;
+
 		vnc_thread = NULL;
+		vnc_worker_ctx = NULL;
+		vnc_cond = NULL;
+		vnc_mutex = NULL;
+		vnc_server_mutex = NULL;
+		vnc_server = NULL;
+
+		if (thread_to_join) {
+			vnc_thread_quit.store(true, std::memory_order_release);
+			if (cond_to_destroy)
+				SDL_CondSignal(cond_to_destroy);
+		}
 	}
-	if (vnc_cond) { SDL_DestroyCond(vnc_cond); vnc_cond = NULL; }
-	if (vnc_mutex) { SDL_DestroyMutex(vnc_mutex); vnc_mutex = NULL; }
-	if (vnc_server_mutex) { SDL_DestroyMutex(vnc_server_mutex); vnc_server_mutex = NULL; }
 
-	if (!vnc_server)
-		return;
+	if (thread_to_join)
+		SDL_WaitThread(thread_to_join, NULL);
+	delete ctx_to_destroy;
+	if (cond_to_destroy) SDL_DestroyCond(cond_to_destroy);
+	if (mutex_to_destroy) SDL_DestroyMutex(mutex_to_destroy);
+	if (server_mutex_to_destroy) SDL_DestroyMutex(server_mutex_to_destroy);
 
-	rfbShutdownServer(vnc_server, TRUE);
-	rfbScreenCleanup(vnc_server);
-	vnc_server = NULL;
+	if (server_to_destroy) {
+		rfbShutdownServer(server_to_destroy, TRUE);
+		rfbScreenCleanup(server_to_destroy);
+	}
 	vnc_framebuffer.clear();
 	vnc_snapshot.clear();
 	vnc_width = 0;
@@ -1790,16 +1835,20 @@ static bool vnc_resize_in_place(int width, int height, int bpp, int pitch)
 
 static bool vnc_ensure_server(int width, int height, int bpp, int pitch)
 {
+	std::lock_guard<std::recursive_mutex> reconfig_lock(vnc_reconfig_mutex);
 	vnc_frame_lifecycle_init();
 	if (!vnc_enabled)
 		return false;
 
-	if (vnc_server && vnc_width == width && vnc_height == height &&
-		vnc_snapshot_bpp == bpp && vnc_snapshot_pitch == pitch)
-		return true;
+	{
+		std::lock_guard<std::mutex> lifecycle_lock(vnc_lifecycle_mutex);
+		if (vnc_server && vnc_width == width && vnc_height == height &&
+			vnc_snapshot_bpp == bpp && vnc_snapshot_pitch == pitch)
+			return true;
 
-	if (vnc_resize_in_place(width, height, bpp, pitch))
-		return true;
+		if (vnc_resize_in_place(width, height, bpp, pitch))
+			return true;
+	}
 
 	/* A resolution change lands here and rebuilds the server against a ZEROED framebuffer, and
 	 * nothing else repaints it. VNCServerUpdate is told what changed by its caller, so a settled
@@ -1828,8 +1877,8 @@ static bool vnc_ensure_server(int width, int height, int bpp, int pitch)
 	char arg0[] = "SheepShaver";
 	char *argv[] = { arg0 };
 	int argc = 1;
-	vnc_server = rfbGetScreen(&argc, argv, width, height, 8, 3, 4);
-	if (!vnc_server) {
+	rfbScreenInfoPtr new_server = rfbGetScreen(&argc, argv, width, height, 8, 3, 4);
+	if (!new_server) {
 		printf("WARNING: Failed to initialize libvncserver instance\n");
 		vnc_framebuffer.clear();
 		vnc_snapshot.clear();
@@ -1839,15 +1888,15 @@ static bool vnc_ensure_server(int width, int height, int bpp, int pitch)
 	}
 	// The scheduler bounds separate library passes; eager draining inside one
 	// pass would defeat frame/shutdown fairness under continuous input.
-	vnc_server->handleEventsEagerly = FALSE;
+	new_server->handleEventsEagerly = FALSE;
 
 	// The VNC desktop name is what the viewer shows in its title bar.  BasiliskII was
 	// RETIRED from this repo (PR #1, commit d812a258) -- a "BasiliskII" title on a
 	// SheepShaver session is just confusing to anyone screenshotting a boot.
-	vnc_server->desktopName = const_cast<char *>("SheepShaver");
-	vnc_server->alwaysShared = TRUE;
-	vnc_server->autoPort = FALSE;
-	vnc_server->port = vnc_port;
+	new_server->desktopName = const_cast<char *>("SheepShaver");
+	new_server->alwaysShared = TRUE;
+	new_server->autoPort = FALSE;
+	new_server->port = vnc_port;
 	/* WHY this overrides rfbGetScreen's defaults: vnc_convert_region() packs
 	 * each pixel as byte-addressed R,G,B,0xff, whose little-endian numeric form
 	 * is 0xffBBGGRR. noVNC 1.7 requests this same 32-bpp/depth-24 little-endian
@@ -1856,17 +1905,17 @@ static bool vnc_ensure_server(int width, int height, int bpp, int pitch)
 	 * shifts reinterpret byte 0 as blue and turn the blue Finder palette red.
 	 * Do not compensate by swapping the already-correct SDL RRGGBBAA staging
 	 * pixels: shared/include/ati_scanout.h tests that separate source contract. */
-	vnc_apply_server_format(vnc_server);
+	vnc_apply_server_format(new_server);
 	/* SiliconSheep assigns one unauthenticated VNC endpoint per local VM for
 	 * screenshots, packaged acceptance, and the #570 Console transport.  It is
 	 * a process-local integration seam, never a LAN remote-access service. */
-	vnc_server->listenInterface = htonl(INADDR_LOOPBACK);
+	new_server->listenInterface = htonl(INADDR_LOOPBACK);
 	/* Use the explicit IPv4 loopback endpoint above rather than also opening
 	 * libvncserver's default IPv6 wildcard listener. */
-	vnc_server->ipv6port = 0;
-	vnc_server->frameBuffer = reinterpret_cast<char *>(vnc_framebuffer.data());
-	vnc_server->kbdAddEvent = vnc_keyboard_callback;
-	vnc_server->ptrAddEvent = vnc_pointer_callback;
+	new_server->ipv6port = 0;
+	new_server->frameBuffer = reinterpret_cast<char *>(vnc_framebuffer.data());
+	new_server->kbdAddEvent = vnc_keyboard_callback;
+	new_server->ptrAddEvent = vnc_pointer_callback;
 	#if SDL_VERSION_ATLEAST(3, 0, 0)
     if (NSInputPhaseEnabled()) {
         if (!ns_phase_event) {
@@ -1875,16 +1924,16 @@ static bool vnc_ensure_server(int width, int height, int bpp, int pitch)
             ns_phase_event=SDL_RegisterEvents(1);
             if (!ns_phase_event) ns_phase_transport.fail("register-events");
         }
-        vnc_server->newClientHook=vnc_frame_new_client;
-        vnc_server->setXCutText=vnc_frame_cut_text;
+        new_server->newClientHook=vnc_frame_new_client;
+        new_server->setXCutText=vnc_frame_cut_text;
         fprintf(stderr,"[INPUT-PHASE] armed run=%s records=4096 phases=32 lane=SDL3-hardware-ADB\n",ns_phase_run);
     }
 #endif
     if (vnc_frame_lifecycle_enabled) {
-		vnc_server->newClientHook = vnc_frame_new_client;
-		vnc_server->setXCutText = vnc_frame_cut_text;
-		vnc_server->displayHook = vnc_frame_display;
-		vnc_server->displayFinishedHook = vnc_frame_display_finished;
+		new_server->newClientHook = vnc_frame_new_client;
+		new_server->setXCutText = vnc_frame_cut_text;
+		new_server->displayHook = vnc_frame_display;
+		new_server->displayFinishedHook = vnc_frame_display_finished;
 	}
 	vnc_pointer_x = 0;
 	vnc_pointer_y = 0;
@@ -1895,24 +1944,37 @@ static bool vnc_ensure_server(int width, int height, int bpp, int pitch)
 	 * asks for this encoding unconditionally — already finds the handler. */
 	rfbRegisterProtocolExtension(&vnc_qemu_extension);
 
-	rfbInitServer(vnc_server);
+	rfbInitServer(new_server);
 	printf("VNC server enabled on port %d (%dx%d)\n", vnc_port, width, height);
 	fprintf(stderr, "[input] VNC QEMU extended key event offered — physical key positions\n");
 
-	// Start background VNC thread
-	vnc_mutex = SDL_CreateMutex();
-	vnc_server_mutex = SDL_CreateMutex();
-	vnc_cond = SDL_CreateCond();
-	vnc_thread_quit.store(false, std::memory_order_release);
-	vnc_pending_frame = false;
-	if (vnc_mutex && vnc_cond) {
-		vnc_thread = SDL_CreateThread(vnc_thread_func, "VNCThread", NULL);
-		if (!vnc_thread)
-			printf("WARNING: Failed to create VNC background thread, using synchronous VNC updates\n");
-	} else {
+	// Start background VNC thread and publish server/locks atomically under vnc_lifecycle_mutex.
+	SDL_mutex *new_mutex = SDL_CreateMutex();
+	SDL_mutex *new_server_mutex = SDL_CreateMutex();
+	SDL_cond *new_cond = SDL_CreateCond();
+	if (!new_mutex || !new_cond) {
 		printf("WARNING: Failed to initialize VNC thread synchronization, using synchronous VNC updates\n");
-		if (vnc_cond) { SDL_DestroyCond(vnc_cond); vnc_cond = NULL; }
-		if (vnc_mutex) { SDL_DestroyMutex(vnc_mutex); vnc_mutex = NULL; }
+		if (new_cond) { SDL_DestroyCond(new_cond); new_cond = NULL; }
+		if (new_mutex) { SDL_DestroyMutex(new_mutex); new_mutex = NULL; }
+	}
+	{
+		std::lock_guard<std::mutex> lifecycle_lock(vnc_lifecycle_mutex);
+		vnc_server = new_server;
+		vnc_mutex = new_mutex;
+		vnc_server_mutex = new_server_mutex;
+		vnc_cond = new_cond;
+		vnc_thread_quit.store(false, std::memory_order_release);
+		vnc_pending_frame = false;
+		if (vnc_mutex && vnc_cond) {
+			VNCWorkerState *ctx = new VNCWorkerState{new_server, new_mutex, new_server_mutex, new_cond};
+			vnc_thread = SDL_CreateThread(vnc_thread_func, "VNCThread", ctx);
+			if (!vnc_thread) {
+				delete ctx;
+				printf("WARNING: Failed to create VNC background thread, using synchronous VNC updates\n");
+			} else {
+				vnc_worker_ctx = ctx;
+			}
+		}
 	}
 
 	return true;
@@ -2057,6 +2119,8 @@ void VNCServerUpdate(SDL_Surface *surface, const SDL_Rect &updated_rect,
 	// Don't access surfaces during video mode switch (prevents double-free/UAF)
 	if (video_mode_changing.load(std::memory_order_acquire))
 		return;
+
+	std::lock_guard<std::recursive_mutex> reconfig_lock(vnc_reconfig_mutex);
 
 	// Pixel format. SDL2: surface->format is a SDL_PixelFormat* struct. SDL3: it's an enum value
 	// and the masks/bpp come from SDL_GetPixelFormatDetails().
@@ -2214,25 +2278,27 @@ void VNCServerProcessEvents()
 /* Counters, reported at exit. The failure this guards against is silent: every call here
  * can succeed while a client that never negotiated the cursor pseudo-encoding shows
  * nothing, so "we sent it" and "they can render it" are counted separately. */
-static uint64_t vnc_cursor_images = 0;
-static uint64_t vnc_cursor_positions = 0;
-static uint64_t vnc_cursor_hidden = 0;
-static uint64_t vnc_cursor_alloc_failed = 0;
+static std::atomic<uint64_t> vnc_cursor_images{0};
+static std::atomic<uint64_t> vnc_cursor_positions{0};
+static std::atomic<uint64_t> vnc_cursor_hidden{0};
+static std::atomic<uint64_t> vnc_cursor_alloc_failed{0};
 static bool vnc_cursor_report_armed = false;
 
 static void vnc_cursor_report(void)
 {
-	if (!vnc_cursor_images && !vnc_cursor_positions) {
+	const uint64_t imgs = vnc_cursor_images.load(std::memory_order_relaxed);
+	const uint64_t pos = vnc_cursor_positions.load(std::memory_order_relaxed);
+	if (!imgs && !pos) {
 		fprintf(stderr, "[VNC-CURSOR] never pushed -- the guest never set a hardware "
 		                "cursor (a measured zero, not a missing instrument)\n");
 		return;
 	}
 	fprintf(stderr, "[VNC-CURSOR] pushed images=%llu positions=%llu hidden=%llu "
 	        "alloc-failed=%llu\n",
-	        (unsigned long long)vnc_cursor_images,
-	        (unsigned long long)vnc_cursor_positions,
-	        (unsigned long long)vnc_cursor_hidden,
-	        (unsigned long long)vnc_cursor_alloc_failed);
+	        (unsigned long long)imgs,
+	        (unsigned long long)pos,
+	        (unsigned long long)vnc_cursor_hidden.load(std::memory_order_relaxed),
+	        (unsigned long long)vnc_cursor_alloc_failed.load(std::memory_order_relaxed));
 }
 
 static inline void vnc_cursor_arm_report(void)
@@ -2271,7 +2337,10 @@ void VNCServerSetCursorImage(const uint8 *image, const uint8 *mask,
 	int w, int h, int hot_x, int hot_y)
 {
 #ifdef HAVE_LIBVNCSERVER
-	if (!vnc_server || !image || !mask || w <= 0 || h <= 0)
+	if (!image || !mask || w <= 0 || h <= 0)
+		return;
+	std::lock_guard<std::mutex> lifecycle_lock(vnc_lifecycle_mutex);
+	if (!vnc_server)
 		return;
 	vnc_cursor_arm_report();
 
@@ -2286,7 +2355,7 @@ void VNCServerSetCursorImage(const uint8 *image, const uint8 *mask,
 	unsigned char *msk = (unsigned char *)malloc(bytes);
 	if (!c || !src || !msk) {
 		free(c); free(src); free(msk);
-		vnc_cursor_alloc_failed++;
+		vnc_cursor_alloc_failed.fetch_add(1, std::memory_order_relaxed);
 		return;
 	}
 	memcpy(src, image, bytes);
@@ -2305,8 +2374,12 @@ void VNCServerSetCursorImage(const uint8 *image, const uint8 *mask,
 	c->cleanupRichSource = FALSE;
 
 	/* Replaces and frees any previous cursor, and marks it for re-send to every client. */
+	if (vnc_server_mutex)
+		SDL_LockMutex(vnc_server_mutex);
 	rfbSetCursor(vnc_server, c);
-	vnc_cursor_images++;
+	if (vnc_server_mutex)
+		SDL_UnlockMutex(vnc_server_mutex);
+	vnc_cursor_images.fetch_add(1, std::memory_order_relaxed);
 #else
 	(void)image; (void)mask; (void)w; (void)h; (void)hot_x; (void)hot_y;
 #endif
@@ -2315,19 +2388,24 @@ void VNCServerSetCursorImage(const uint8 *image, const uint8 *mask,
 void VNCServerSetCursorPosition(int x, int y, bool visible)
 {
 #ifdef HAVE_LIBVNCSERVER
+	std::lock_guard<std::mutex> lifecycle_lock(vnc_lifecycle_mutex);
 	if (!vnc_server)
 		return;
 	vnc_cursor_arm_report();
+	if (vnc_server_mutex)
+		SDL_LockMutex(vnc_server_mutex);
 	if (!visible) {
 		/* Park it outside the framebuffer rather than dropping the image: the guest
 		 * hides the cursor mid-shape-change and immediately re-shows it, and
 		 * discarding the image would make every shape change flicker. */
-		vnc_cursor_hidden++;
+		vnc_cursor_hidden.fetch_add(1, std::memory_order_relaxed);
 		LOCK(vnc_server->cursorMutex);
 		vnc_server->cursorX = -64;
 		vnc_server->cursorY = -64;
 		UNLOCK(vnc_server->cursorMutex);
 		vnc_mark_cursor_moved();
+		if (vnc_server_mutex)
+			SDL_UnlockMutex(vnc_server_mutex);
 		return;
 	}
 	LOCK(vnc_server->cursorMutex);
@@ -2335,7 +2413,9 @@ void VNCServerSetCursorPosition(int x, int y, bool visible)
 	vnc_server->cursorY = y;
 	UNLOCK(vnc_server->cursorMutex);
 	vnc_mark_cursor_moved();
-	vnc_cursor_positions++;
+	if (vnc_server_mutex)
+		SDL_UnlockMutex(vnc_server_mutex);
+	vnc_cursor_positions.fetch_add(1, std::memory_order_relaxed);
 #else
 	(void)x; (void)y; (void)visible;
 #endif

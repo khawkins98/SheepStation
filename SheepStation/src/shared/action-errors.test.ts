@@ -11,6 +11,7 @@ import {
 describe("explainStartError (#2574)", () => {
   // Each string below is one the backend produces today; the source is cited in action-errors.ts.
   const cases: Array<[string, RegExp, RegExp]> = [
+    ["Another storage transition is active or ownership cannot be validated: Resource temporarily unavailable (os error 35)", /could not reserve/, /Wait for disk operations.*Retry Start/],
     ["SheepShaver binary does not exist: /x/SheepShaver", /cannot find the SheepShaver emulator engine/, /Choose SheepShaver….*SheepStation → Settings…/],
     ["'mac-1' is already running", /already running/, /Open Mac/],
     ["Cannot start: disk 'system.dsk' is in use by 'Other Mac'", /“Other Mac”, is using this Mac's disk “system.dsk”/, /Shut down “Other Mac”/],

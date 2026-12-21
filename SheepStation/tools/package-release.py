@@ -558,7 +558,7 @@ LICENCE_INDEX = "README.txt"
 # three identical. WHY (plain): a source offer must name a repository every recipient can open;
 # the private development repository (`khawkins98/NewSheep`) is not one. Limit: the public
 # repository is created at the cutover (#3646); until then this URL 404s.
-REPO_URL = "https://github.com/khawkins98/sheepstation"
+REPO_URL = "https://github.com/khawkins98/SheepStation"
 # Release packaging refuses to ship a GPL source offer nobody can follow (#3646 red-team).
 # WHY (technical): REPO_URL 404s until the cutover, so a pre-cutover release would carry a dead
 # offer. Before staging, `check_source_offer` asks the GitHub API, ANONYMOUSLY (a recipient has no
@@ -1769,6 +1769,11 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         return [f"Guest Tools bundle {bundle} lacks {', '.join(missing)} "
                 "(make -C SheepShaver guest-tools-launcher, then "
                 "python3 SheepShaver/tools/make-guest-tools-disc.py --release-bundle)"]
+    if require_notice:
+        notice_text = (bundle / GUEST_TOOLS_NOTICE).read_text(errors="replace")
+        for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
+            if required not in notice_text:
+                problems.append(f"Guest Tools {GUEST_TOOLS_NOTICE} lacks {required!r} attribution")
     gt = _guest_tools_builder()
     try:
         manifest = gt.load_manifest(bundle / "guest-tools.json")
@@ -1794,9 +1799,18 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
     if record.get("template_sha256") != hashlib.sha256(disc).hexdigest():
         problems.append("Guest Tools template does not match its bundle record")
     wanted_artifacts = gt.known_artifacts(manifest)
-    if set(record.get("artifacts", {})) != wanted_artifacts:
-        problems.append(f"Guest Tools bundle artifacts {sorted(record.get('artifacts', {}))} "
-                        f"are not the manifest's {sorted(wanted_artifacts)}")
+    artifacts = record.get("artifacts")
+    if not isinstance(artifacts, dict):
+        return problems + ["Guest Tools bundle artifacts must be a mapping"]
+    if set(artifacts) != wanted_artifacts:
+        return problems + [f"Guest Tools bundle artifacts missing {sorted(wanted_artifacts - set(artifacts))}, "
+                           f"unexpected {sorted(set(artifacts) - wanted_artifacts)}"]
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+           for value in artifacts.values()):
+        return problems + ["Guest Tools bundle artifacts must include one SHA-256 per manifest program"]
+    digest = gt.compute_tools_digest(manifest, artifacts)
+    if record.get("tools_digest") != digest:
+        problems.append("Guest Tools bundle tools_digest does not match the manifest and artifacts")
     try:
         from sheeplib import hfs  # SheepShaver/tools is on sys.path once the builder loaded
         vol = hfs.HfsVolume(io.BytesIO(disc), base=gt.apm_hfs_base(disc))
@@ -1804,13 +1818,46 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         by_path = {vol.path_of(r): r for r in files}
     except (Exception, SystemExit) as exc:  # the reader raises HfsError; apm_hfs_base exits
         return problems + [f"Guest Tools template is not a readable APM+HFS disc: {exc}"]
+    # A bundle can be internally consistent yet contain another APPL/NSGT
+    # program. Trust this checkout's slot mapping and reviewed payloads,
+    # independently of the supplied template and its self-reported digests.
+    try:
+        if manifest != gt.load_manifest(gt.DEFAULT_MANIFEST):
+            return problems + ["Guest Tools manifest differs from the release source"]
+        pins = gt.release_forks()
+    except (OSError, ValueError) as exc:
+        return problems + [f"Cannot validate Guest Tools fork lock: {exc}"]
+
+    def check_forks(rec, artifact):
+        try:
+            actual = gt.fork_hashes(vol.read_fork(rec), vol.read_fork(rec, resource=True))
+        except hfs.HfsError as exc:
+            problems.append(f"Cannot read Guest Tools {artifact}: {exc}")
+            return
+        if actual != pins[artifact]:
+            problems.append(f"Guest Tools fork mismatch for {artifact}")
+
     if vol.volname != manifest["volume_name"]:
         problems.append(f"Guest Tools template volume is {vol.volname!r}, "
                         f"not {manifest['volume_name']!r}")
+    for rec in files:
+        if rec.ftype == b"shlb" or rec.name.lower() == "opengllibrary":
+            problems.append(
+                f"Guest Tools template bundles forbidden library {':'.join(vol.path_of(rec))} "
+                "(Apple OpenGLLibrary or shlb binaries must never ship)"
+            )
     if any("wizard_entry" in c for c in manifest["components"]):
         index_rec = by_path.get((gt.WIZARD_INDEX,))
         if index_rec is None or index_rec.ftype + index_rec.creator != b"TEXTttxt":
             problems.append(f"Guest Tools template lacks {gt.WIZARD_INDEX} (TEXT/ttxt)")
+        else:
+            # Setup launches the folder and entry named in this index. Even
+            # intact programs can run under the wrong label if a row is stale.
+            try:
+                if vol.read_fork(index_rec) != gt.wizard_index(manifest, digest):
+                    problems.append("Guest Tools wizard index differs from the release manifest")
+            except hfs.HfsError as exc:
+                problems.append(f"Cannot read Guest Tools wizard index: {exc}")
     wizard = manifest.get("wizard")
     if wizard is not None:
         wpath = (wizard["name"],)
@@ -1822,6 +1869,8 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         elif wrec.rlen == 0:
             problems.append(f"Guest Tools template {wizard['name']} has no resource fork; "
                             "the wizard program was not built into it")
+        else:
+            check_forks(wrec, wizard["artifact"])
         if manifest["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
             # The ordinary disc must never auto-launch. Only the verified wrapper
             # variant opts in, and its short target must be the same application.
@@ -1851,6 +1900,8 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
             elif "artifact" in entry and rec.rlen == 0:
                 problems.append(f"Guest Tools template {':'.join(path)} has no resource fork; "
                                 "the program was not built into it")
+            elif "artifact" in entry:
+                check_forks(rec, entry["artifact"])
     return problems
 
 
@@ -1886,10 +1937,12 @@ def stage_guest_tools(bundle: Path, stage_dir: Path) -> dict[str, Path]:
             "----------------",
             "guest-tools/",
             f"  Provides: Contents/{GUEST_TOOLS_DIR} (the disc SheepStation puts in a running Mac)",
-            "  The disc's Install Certificate program is SheepStation's own code (GPL-2.0-or-later),",
-            "  built with Retro68. NOTICE.txt names the Retro68, libgcc and newlib runtime pieces",
-            "  linked into it and their licences (GPL-3.0-or-later with the GCC Runtime Library",
-            "  Exception 3.1; newlib's BSD-style licences).",
+            "  The disc's helper programs are SheepStation's own code (GPL-2.0-or-later), built",
+            "  with Retro68. The opt-in Hosted OpenGL setup helpers embed the SheepRazor v0.2.2",
+            "  PowerPC CFM guest OpenGL shim by Isaac Braud (GPL-2.0-or-later; zero Apple binaries",
+            "  are bundled). NOTICE.txt names SheepRazor v0.2.2 and the Retro68, libgcc and newlib",
+            "  runtime pieces linked into the helpers (GPL-3.0-or-later with the GCC Runtime",
+            "  Library Exception 3.1; newlib's BSD-style licences).",
             "",
         ]))
     return staged
@@ -1903,8 +1956,16 @@ def guest_tools_problems(app: Path) -> list[str]:
         return [f"no Guest Tools bundle at {GUEST_TOOLS_DIR} (#3757)"]
     # In the app the program's notice lives with the other notices, not beside the bundle.
     problems = guest_tools_bundle_problems(shipped, require_notice=False)
-    if not (contents / GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt").is_file():
+    notice_file = contents / GUEST_TOOLS_LICENCE_DIR / "NOTICE.txt"
+    if not notice_file.is_file():
         problems.append(f"no Guest Tools program notice at {GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt")
+    else:
+        notice_text = notice_file.read_text(errors="replace")
+        for required in ("Isaac Braud", "SheepRazor", "GPL-2.0-or-later"):
+            if required not in notice_text:
+                problems.append(
+                    f"{GUEST_TOOLS_LICENCE_DIR}/NOTICE.txt lacks {required!r} attribution"
+                )
     index = contents / LICENCE_DIR / LICENCE_INDEX
     if "guest-tools/" not in (index.read_text(errors="replace") if index.is_file() else ""):
         problems.append(f"{LICENCE_DIR}/{LICENCE_INDEX} has no entry for guest-tools/")

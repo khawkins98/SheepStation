@@ -919,6 +919,11 @@ sosendto(so, m)
 	DEBUG_CALL("sosendto");
 	DEBUG_ARG("so = %lx", (long)so);
 	DEBUG_ARG("m = %lx", (long)m);
+
+	if (slirp_dest_blocked(so->so_faddr.s_addr, so->so_fport, 1)) {
+		errno = ECONNREFUSED;
+		return -1;
+	}
 	
         addr.sin_family = AF_INET;
 	if ((so->so_faddr.s_addr & htonl(0xffffff00)) == special_addr.s_addr) {

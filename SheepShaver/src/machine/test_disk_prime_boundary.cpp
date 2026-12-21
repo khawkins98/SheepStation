@@ -133,6 +133,15 @@ uint8_t *ns_hle_guest_span(int site, uint32_t addr, uint32_t len)
     if (uint64(mapped) + len > sizeof(memory)) return NULL;
     return memory + mapped;
 }
+int ns_hle_guest_fields_ok_access(int site, uint32_t addr, uint32_t len, int /*access*/)
+{
+    assert(site == NS_HLE_SITE_DISK_PRIME_BUF);
+    if (span_refused || uint64(addr) + len > 0x100000000ULL)
+        return 0;
+    const uint32 mapped = addr == logical_buffer || addr == in_ram_logical_buffer
+        ? buffer : addr;
+    return (uint64(mapped) + len <= sizeof(memory)) ? 1 : 0;
+}
 size_t Sys_read(void *, void *out, loff_t, size_t len)
 {
     events.push_back("backend-read"); ++backend_calls; backend_pointer = out;
@@ -215,7 +224,7 @@ int main()
     case_done("KNOWN-GAP", "injected whole-span refusal prevents I/O after an early PB write");
 
     reset(true, 0xffffff00, 512);
-    assert(DiskPrime(pb, dce) == paramErr && backend_calls == 0 && span_calls == 1);
+    assert(DiskPrime(pb, dce) == paramErr && backend_calls == 0 && span_calls == 0);
     assert(ReadMacInt32(pb + ioActCount) == 0 && field_writes == 1);
     case_done("KNOWN-GAP", "overflow refusal still follows early result write");
 
