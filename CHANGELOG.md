@@ -8,6 +8,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased (towards v1.0.0)
 
+- **Virtual Memory** ([#153](https://github.com/khawkins98/SheepStation/pull/153)). Games and apps can resume compiled PowerPC code after calling host services. This speeds up Quake III Arena with Hosted OpenGL Preview and Virtual Memory on.
 - **SheepStation Display** ([#151](https://github.com/khawkins98/SheepStation/pull/151)). New Macs get accelerated 2D QuickDraw by default. Guest Tools 13 offers Hosted OpenGL Preview as an option.
 - **iMovie export** ([#152](https://github.com/khawkins98/SheepStation/pull/152)). The JIT adapts to changes in floating-point mode, reducing repeated calls to the interpreter.
 

@@ -22,6 +22,7 @@ These changes are in the source tree after [RC2](https://github.com/khawkins98/S
 They are absent from the RC2 download.
 
 - **SheepStation Display.** New Macs use accelerated 2D QuickDraw by default. Upgrading to Guest Tools 13 leaves Hosted OpenGL Preview off. If you enable it, turn it off before saving or restoring a live session.
+- **Games with Virtual Memory on.** SheepStation now returns to compiled game code after OpenGL calls when Mac OS 9 maps that code above physical RAM. In the [Quake III test](BENCHMARKS.md#quake-iii-with-virtual-memory-on), the same demo ran at 139.90 FPS instead of 31.25 FPS. This fix is automatic. Hosted OpenGL Preview remains optional.
 - **iMovie export.** The JIT adapts to changes in floating-point mode. The [five-second test clip](BENCHMARKS.md#december-21-imovie-retest) exported in 3.67 seconds on average, down from 9.74 seconds on the earlier source build.
 - **Small windows.** Shrinking the SDL3 window keeps the entire desktop visible, including the menu bar and corners.
 - **Japanese filenames.** With MacJapanese selected on macOS, Shared Folders distinguish names such as ア and ヂ. Shortened names keep double-byte characters together.

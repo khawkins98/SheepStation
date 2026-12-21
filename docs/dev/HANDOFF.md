@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 9e12cfb6c10e9529d6d2072496572bc1252b3cad -->
+<!-- RIGHT-NOW-VERIFIED-AT: f1d97ddbf278368b39158fcbdb721fcb076acb4f -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026.
-> This handoff covers main through `9e12cfb6` (#152). Older commit IDs missing from
+> This handoff covers main through `f1d97ddb` (#153). Older commit IDs missing from
 > this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 9e12cfb6c10e9529d6d2072496572bc1252b3cad..origin/main
+> git fetch && git log --oneline f1d97ddbf278368b39158fcbdb721fcb076acb4f..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -75,6 +75,8 @@
   New Macs use SheepStation Display with optional Hosted OpenGL Preview via Guest Tools 13
   (`#151`). The JIT adapts to floating-point mode changes (`#152`). See the
   [iMovie retest](../BENCHMARKS.md#december-21-imovie-retest).
+  With guest VM on, mapped application code can return to the JIT after host calls
+  (`#153`, on by default). See the [Quake III comparison](../BENCHMARKS.md#quake-iii-with-virtual-memory-on).
   Keep the [three performance experiments](OPTIMIZATION-STATUS.md#opt-in-decisions) off
   for release measurements. Packaged resume on a second Mac remains unmeasured. Use the
   [clean Mac checklist](RELEASE-CLEAN-MAC-TEST.md) for a browser download and an
