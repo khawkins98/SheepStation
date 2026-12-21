@@ -1,8 +1,18 @@
 # macemu Fork Ecosystem Survey
 
-_Last full survey: 2026-06-09. **Delta refresh: 2026-08-11**; see
-[Survey method & refresh](#survey-method--refresh). Covers the kanjitalk755/macemu and
-cebix/macemu networks for changes relevant to this macOS arm64 port._
+_Last full survey: 2026-06-09. **Delta refreshes: 2026-08-11, 2026-12-10, and 2026-12-13** (the
+December 2026 findings and the 2026-12-13 delta & Mac OS 9 renaissance refresh are in
+[`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh));
+see [Survey method & refresh](#survey-method--refresh). Covers the `kanjitalk755/macemu` and
+`cebix/macemu` networks plus non-fork `SheepShaver` / Mac OS 9 siblings for changes relevant to this
+macOS arm64 port._
+
+For the [RC2 feature scan](UPSTREAM-LINEAGE-SYNC.md#rc2-feature-scan-2026-12-18), see the
+results for guest builds, pointer timing, Chooser printing and Retina displays.
+The [December 18 upstream check](UPSTREAM-LINEAGE-SYNC.md#upstream-changes-since-the-scan-2026-12-18)
+updates selected branch tips. The [recursive branch audit](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18)
+covers older branches, draft PRs and closed work. [Future investigations](UPSTREAM-LINEAGE-SYNC.md#future-investigations)
+lists priorities and pass conditions.
 
 **Baseline:** “N commits ahead” is against `kanjitalk755/macemu` `master` at 2026-06-06 unless noted.
 **Related docs:**
@@ -24,10 +34,10 @@ tips are in [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md).
 | Outcome | Source | Status |
 |---|---|---|
 | FPSCR/CR1 semantic family | [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit) | ✅ [#889](https://github.com/khawkins98/NewSheep/issues/889) via [#896](https://github.com/khawkins98/NewSheep/issues/896)/[#897](https://github.com/khawkins98/NewSheep/issues/897); whole harness plus bounded exact-QEMU assertions pass. |
-| Host-accelerated graphics study | PocketShaver/Cronocide | 🚧 [#888](https://github.com/khawkins98/NewSheep/issues/888) / draft [#894](https://github.com/khawkins98/NewSheep/issues/894); bounded authentic Metal handling is proven, controlled performance remains open. |
-| Small red-first pickups, beginning with input edges | Snow and other audited sources | 🚧 [#890](https://github.com/khawkins98/NewSheep/issues/890). |
-| VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ◐ [#898](https://github.com/khawkins98/NewSheep/issues/898) proves host transport; [#891](https://github.com/khawkins98/NewSheep/issues/891) remains open for guest-authored traffic. |
-| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717). |
+| Host-accelerated graphics study | PocketShaver/Cronocide | ✅ [#888](https://github.com/khawkins98/NewSheep/issues/888) closed 2026-08-14 (authentic Rage128 PM4 to Metal route; see `CHANGELOG.md`). December 2026: kanjitalk755 PR #332 closed unmerged on 2026-12-11. The HLE line continues in draft `asvitkine/macemu#15`, and a RAVE subset merged in `asvitkine/macemu#25`. SheepStation does not adopt it. |
+| Small red-first pickups, beginning with input edges | Snow and other audited sources | ✅ [#890](https://github.com/khawkins98/NewSheep/issues/890) closed (all six checklist items). |
+| VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ✅ [#891](https://github.com/khawkins98/NewSheep/issues/891) closed after [#898](https://github.com/khawkins98/NewSheep/issues/898) proved host transport; whether guest-authored traffic recovery was separately measured is unverified (see the ledger). |
+| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. Its premise that `InterruptFlags` was locked was false on arm64 until [#51](https://github.com/khawkins98/SheepStation/pull/51) made the atomics real (2026-12-11), and [#87](https://github.com/khawkins98/SheepStation/pull/87) added the CAS-retry counter telemetry and re-derived the relaxed-reader proof (2026-12-12; see the #717 entry below). |
 | Contiguous-allocation and bulk-memory content comparison | eyeonpower / AndrewNile | Watch; reopen only if a current local seam or failing gate appears. |
 
 > **Already integrated:** baseline VDE and the SDL3 `UnlockTexture` blit removal; see
@@ -65,7 +75,9 @@ Upstream merge: kanjitalk755/macemu@e2a210ef
 |------------|--------|----------|
 | [`7c6abd69`](https://github.com/khawkins98/NewSheep/commit/7c6abd69001279bb0db194db1e265fae744c26dc) — keyboard grab tracks mouse grab state | [robxnano keyboard-grab branch](https://github.com/robxnano/macemu/tree/keyboard-grab) | [kanjitalk755@e2a210ef](https://github.com/kanjitalk755/macemu/commit/e2a210ef3d7e6bf8d78323570f8c3b3ba4f8c037) |
 | [`5ac6396c`](https://github.com/khawkins98/NewSheep/commit/5ac6396c11d70efaf5dc85ea4c16da9a95dc29e9) — VDE bridge networking exposed as UI option | [quentinmit VDE work](https://github.com/quentinmit/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) | [kanjitalk755@06d8bc02 (PR #298, merged 2026-04-19)](https://github.com/kanjitalk755/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) |
-| [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) — SDL3 default backend + `UnlockTexture` blit-removal | [amcchord SDL3 fix](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) | [kanjitalk755@e596e215](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) |
+| [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) — SDL3 default backend + `UnlockTexture` blit-removal | [kanjitalk755's SDL3 fix, first seen in amcchord's fork](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) | [kanjitalk755@e596e215](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) |
+
+*For the December 2026 landings (`#48`, `#51`, `#52`, `#86`, `#87`, `#89`, `#91`, `#94`, `#99`, `#100`, `#101`, `#102`, `#103`, `#104`, `#105`, `#106`, `#107`, `#108`, `#109`, `#110`), exact credits, and the 2026-12-13 delta refresh, see [December 2026 findings](UPSTREAM-LINEAGE-SYNC.md#december-2026-findings) and [2026-12-13 Delta & Mac OS 9 Renaissance Refresh](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh).*
 
 ---
 
@@ -88,11 +100,13 @@ cebix/macemu
 │  ├─ siddhartha77/macemu
 │  ├─ audiocontrol-org/macemu
 │  ├─ mstevenson/macemu
+│  ├─ asvitkine/macemu
+│  ├─ e-z-g/macemu
 │  ├─ DMJC/macemu
 │  └─ many plain mirrors / catch-up forks
 ├─ tjpadula/macemu
 │  └─ carbjo/PocketShaver
-│     └─ RandoOnSteam/PocketShaver (pull request 30 into carbjo)
+│     └─ RandoOnSteam/PocketShaver (continued desktop OpenGL line after carbjo PR 30 closed)
 ├─ zydeco/macemu
 ├─ jsdf/macemu
 ├─ DavidLudwig/macemu
@@ -126,13 +140,17 @@ portable work. The table is the quick answer; later sections give commit-level d
 
 | Fork | Primary goal / theme | What it's really trying to do | Status |
 |------|----------------------|-------------------------------|--------|
-| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) / [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver + accelerated graphics | Metal NQD/RAVE/OpenGL/DSp HLE and dyngen ARM64 JIT; the open PR adds desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media work. High-value technique/test inventory, but not a [#681](https://github.com/khawkins98/NewSheep/issues/681) Rage128 implementation. | 🟡 C6 / [#888](https://github.com/khawkins98/NewSheep/issues/888) |
+| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) / `carbjo/PocketShaver#30` | iOS/Mac Catalyst SheepShaver + accelerated graphics | Metal NQD/RAVE/OpenGL/DSp HLE and dyngen ARM64 JIT (`master` `3f0543e649`, `jit-ios` `8f01b4f830`, new `os-x` `de70894727` PocketShaverX branch). `carbjo/PocketShaver#30` closed unmerged and continues in `RandoOnSteam/PocketShaver`; not a [#681](https://github.com/khawkins98/NewSheep/issues/681) Rage128 implementation. | 🟡 C6 / [#888](https://github.com/khawkins98/NewSheep/issues/888) |
+| [asvitkine/macemu](https://github.com/asvitkine/macemu) | late-2026 upstream & SDL3/ExtFS/OpenGL PRs | Active upstream contributor (`master` `e3a4cd706c`, December 13 snapshot); ExtFS APFS/FinderInfo, `ether_unix` error/exit, compiler-warning hygiene, `.sheepvm`, ImGui prefs, and the `#25` RAVE subset. Broader `#15` remains a draft. | ✅ partial (`#100`) / ❓ active (2026-12-13) |
+| [e-z-g/macemu](https://github.com/e-z-g/macemu) | arm64 atomics & display modes | `master` `0fa1e5d165` (`#51` ported arm64 `testandset`/unlock; Dec 13 16:9 mode IDs already in `display_modes.cpp`; `carmen-android` deleted). | ✅ (`#51`) |
+| [ibraud/SheepRazor](https://github.com/ibraud/SheepRazor) *(non-fork copy)* | SDL3 seamless OS 9, RAVE/GL, ISA tests & 9.2 PK | `GPL-2.0-or-later` (`0/585` AI trailers, Isaac Braud): Layer-1 `0x0A90` seamless windows, `CVPixelBufferRef` texture, 32x32 colour cursors, AltiVec FP rounding fix, pure-fraction ISA verifiers, `Time Manager` UAF note, and `ibraud/SheepRazor#7` 9.1–9.2.2 PK. | ✅ partial (`#99`, `#102`, `#103`, `#105`, `#107`, `#108`, `#151` OpenGL) / ❓ active (2026-12-21) |
+| [chromasystemprofessional/Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9) *(non-fork Linux desktop)* | in-guest PPC `InterfaceLib` seamless window bridge | `GPL-3.0` repo (`GPL-2.0-or-later` `sheepshaver-classic-bridge.patch`, Adam Lawson): Retro68 agent + PPC TVector hooks into offscreen `GWorld`s exported via ExtFS/`OP_CLASSIC_BRIDGE` to Qt/Wayland. **Tier 1 / 2 reference only.** | 🔬 study-only (`GPL-3.0`) |
 | [sgtbilge/macemu](https://github.com/sgtbilge/macemu) | SheepShaver macOS 26 / Xcode 26 / SDL3 Apple Silicon build | Get SheepShaver building on macOS 26 (Tahoe) + Xcode 26 with SDL3 via an `overrides/` shim layer (interpreter/kpx_cpu path, not JIT). | ❓ new |
 | [MatthiasWM/kanjitalk_macemu](https://github.com/MatthiasWM/kanjitalk_macemu) | macOS linker fix | Keep kanjitalk's Unix build working on Darwin by avoiding `--export-dynamic` on macOS. | ⬆ |
 | [eyeonpower/macemu](https://github.com/eyeonpower/macemu) / [amcchord/macemu](https://github.com/amcchord/macemu) | memory layout + SDL3 fixes | Stabilize BasiliskII/SDL paths on newer hosts with contiguous allocation and SDL3 fixes. | ⬆ alloc / ✅ SDL3 |
 | [AndrewNile/macemu](https://github.com/AndrewNile/macemu) | larger VM allocation refactor | Rework memory acquisition more broadly than eyeonpower's BasiliskII-only patch. | ⬆ |
 | [Cronocide/macemu](https://github.com/Cronocide/macemu) | parallel SheepShaver ARM64 JIT bring-up | Add an AArch64 JIT backend and patch resulting freezes/crashes in upstream SheepShaver. | ❓ |
-| [zydeco/macemu](https://github.com/zydeco/macemu) | macOS-native rootless/Xcode build | Make BasiliskII feel like a native macOS app: rootless desktop windows, Xcode/Homebrew fixes, static deps. | ❓ |
+| [zydeco/macemu](https://github.com/zydeco/macemu) | macOS-native rootless/Xcode build | Make **BasiliskII** feel like a native macOS app: 68k rootless desktop windows (`VIDEO_CHROMAKEY` already in SheepStation), Xcode/Homebrew fixes, static deps. For Mac OS 9 window extraction, see `ibraud/SheepRazor`, `mcbridet/Blue`, and `chromasystemprofessional/Zac-OS-9` in `UPSTREAM-LINEAGE-SYNC.md`. | ❓ |
 | [quentinmit/macemu](https://github.com/quentinmit/macemu) | VDE networking | Make SheepShaver networking usable with VDE and persistent pref-driven configuration. | ✅ (also ⬆ upstream [pull request 298](https://github.com/kanjitalk755/macemu/pull/298)) |
 | [audiocontrol-org/macemu](https://github.com/audiocontrol-org/macemu) | networked SCSI bridge lab | Drive external hardware / OS 9 workflows via a `scsi2pi` backend, Docker automation, and deep device-manager tracing. | ❓ |
 | [sirmick/macemu](https://github.com/sirmick/macemu) | Apple Silicon headless/browser streaming | Replace SDL-centric UI assumptions with IPC video and built-in web streaming. | ❓ |
@@ -217,6 +235,13 @@ portable work. The table is the quick answer; later sections give commit-level d
   epoch mailbox; interrupt payloads use atomic/locked source contracts. Relaxed readers are
   therefore correct here. Falsifier: any future flag that solely publishes associated payload
   must acquire at its consumer or give that payload an independent mailbox.
+  **⚠ Premise falsified 2026-12-10, fixed 2026-12-11 by [#51](https://github.com/khawkins98/SheepStation/pull/51) and re-verified 2026-12-12 by [#87](https://github.com/khawkins98/SheepStation/pull/87)** (`#87` added the CAS-retry counter telemetry and re-derived the relaxed-reader argument in `SheepShaver/docs/CONCURRENCY-MODEL.md` now that `InterruptFlags` is atomic):
+  "interrupt payloads use
+  atomic/locked source contracts" is not true on arm64. `Unix/sysdeps.h` has no `__aarch64__`
+  `testandset`, so `spin_lock` compiles to nothing, and `atomic_or`/`atomic_and` on `InterruptFlags`
+  are plain read-modify-writes. The same `ad80ac80` commit fixed exactly this in Cronocide's tree,
+  and e-z-g fixed it again (`2abc99f02e`). Fixed here by
+  [#51](https://github.com/khawkins98/SheepStation/pull/51).
 - **August delta:** the 56-file, 28k-line `35ca6d61` commit is not a Rage128 implementation; its
   synthetic host RAVE/OpenGL engine would bypass SheepStation's authentic NDRV/PM4 producer. Its JIT
   additions are behind SheepStation's native vector work, and its NQD path retains a documented
@@ -228,22 +253,38 @@ portable work. The table is the quick answer; later sections give commit-level d
   route, and bounded explicit macOS OpenGL PM4 as an expert route. Synthetic API HLE is deferred
   to a distinct future product mode; wholesale [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) import is no-go. The conditional OpenGL-only
   game arm is therefore deferred too: without HLE it cannot exercise the authenticated PM4 route.
+  **Update 2026-12-21:** that separate opt-in mode now exists as Hosted OpenGL Preview
+  ([#151](https://github.com/khawkins98/SheepStation/pull/151)). It is ported from Isaac Braud's SheepRazor, not from the Cronocide or PocketShaver work above.
 
 ### [amcchord/macemu](https://github.com/amcchord/macemu) — SDL3 `UnlockTexture` fix
 - **Status**: ✅ Integrated as [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) (cited in `SheepShaver/src/SDL/video_sdl3.cpp:945`); also ⬆ upstream.
-- **Commit**: [`e596e21583e4`](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) (2026-01-31)
+- **Commit**: [`e596e21583e4`](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) (2026-01-31), written by kanjitalk755 and also present in this fork
 - "SDL3: Fixed so that blit is not required in `SDL_UnlockTexture()`"
 - We use SDL3 by default for SheepShaver — backported with the SDL3-default switch.
 
 ### [zydeco/macemu](https://github.com/zydeco/macemu) — macOS aarch64 static link + Xcode build
 - **Status**: ❓
-- **Branch**: [`rootless`](https://github.com/zydeco/macemu/tree/rootless) (last notable macOS activity 2024-03)
+- **Branch**: [`rootless`](https://github.com/zydeco/macemu/tree/rootless) (last notable macOS activity 2024-03; **BasiliskII-only** — SheepShaver excluded at `15cb9068b7`)
 - Notable commits:
   - [`841a7cc04820`](https://github.com/zydeco/macemu/commit/841a7cc048203d52ee84b63eaeb15b59e73f1d68) — rootless: only redraw mask once on show-desktop
   - [`7024200a4970`](https://github.com/zydeco/macemu/commit/7024200a49707090f8e21ba842ab0347de9b28c3) — **macOS/aarch64: statically link gmp and mpfr**
   - [`dbf51450817b`](https://github.com/zydeco/macemu/commit/dbf51450817b88c1d1a31a7bd8ca751637eca263) — xcode: add Homebrew library and header search paths
-- Strongest macOS-native fork outside the kanjitalk tree: rootless desktop windows, Xcode project work, and macOS packaging instincts
-- zydeco also maintains [`sheepshaver_ios`](https://github.com/zydeco/macemu/tree/sheepshaver_ios)
+- Strongest older macOS-native fork outside the kanjitalk tree: rootless 68k desktop windows, Xcode project work, and macOS packaging instincts.
+- Checked `2026-12-13`: live branches are `master` (`806d097e14`), `rootless` (`841a7cc048`), and `ios` (`c4dc239eab`; no separate `sheepshaver_ios` branch exists). SheepStation already carries the `VIDEO_CHROMAKEY` Cocoa helpers under `#ifdef VIDEO_CHROMAKEY` in `utils_macosx.mm`. For **Mac OS 9 / PPC** seamless window architectures (`ibraud/SheepRazor`, `mcbridet/Blue`, and `chromasystemprofessional/Zac-OS-9`), see [2026-12-13 Delta & Mac OS 9 Renaissance Refresh](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh).
+
+### [asvitkine/macemu](https://github.com/asvitkine/macemu) — late-2026 upstream fixes, ExtFS/ether hygiene, and OpenGL `gfxaccel`
+- **Status**: ❓ active (`master` [`e3a4cd706c`](https://github.com/asvitkine/macemu/commit/e3a4cd706c7214b993b936818e1635bd2a0fa7ad), 2026-12-13)
+- The December 13 survey covered `.sheepvm`/`.b2vm` bundles, ExtFS macOS FinderInfo/APFS fixes (`01c0f9ba3e`, `` `asvitkine/macemu#16` ``), `ether_unix` error/exit fixes (`0ee8105d81`, `` `asvitkine/macemu#11` ``), `slirp` bounds (`7a41dca8c3`), macOS/Clang/Linux warning & UB cleanups (`05e530d4db`, `202f4b49be`), Dear ImGui prefs UI (`ecb0ffa02e`), topic-only `udptunnel` AppleTalk mode (`fd79f959de`), and OpenGL/RAVE `gfxaccel` (`a8dc55ca43`, with SDL2 work open in `` `asvitkine/macemu#15` `` at `754a5117c9` after `` `kanjitalk755/macemu#332` `` closed unmerged on 2026-12-11).
+- The [December 18 audit](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18) found that #6 merged into a topic branch, #15 remains a draft and [#18](https://github.com/asvitkine/macemu/pull/18) closed unmerged.
+
+### [e-z-g/macemu](https://github.com/e-z-g/macemu) — arm64 `testandset`/unlock & display modes
+- **Status**: ✅ arm64 atomics integrated via [#51](https://github.com/khawkins98/SheepStation/pull/51) (`master` [`0fa1e5d165`](https://github.com/e-z-g/macemu/commit/0fa1e5d165adf19012e0ea792c0db75f1791bd70), 2026-12-13; `carmen-android` branch deleted)
+- 2026-12-13 commit `a2e42893ee` adds 16:9 display mode IDs (`960x540`..`1920x1080`) that are already covered in SheepStation's `display_modes.cpp`.
+
+### [ibraud/SheepRazor](https://github.com/ibraud/SheepRazor) & [chromasystemprofessional/Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9) — non-fork Mac OS 9 seamless & SheepShaver peers
+- **`ibraud/SheepRazor`** (`main` [`5dfe32ade4`](https://github.com/ibraud/SheepRazor/commit/5dfe32ade4), 2026-12-13; Isaac Braud; `GPL-2.0-or-later`, 0/585 AI trailers): copied SDL3 SheepShaver repo (`created_at 2026-12-10T23:15:55Z`) implementing Layer-1 `0x0A90`/`0x0B5C` seamless OS 9 windows (per-window retained pixels + overlay), `CVPixelBufferRef`/IOSurface textures, 32x32 colour cursors, SDL3 GPU RAVE/OpenGL HLE (`NATIVE_RAVE`/`NATIVE_OPENGL`), InputSprocket gamepad bridge, AltiVec FP rounding fix (landed in [#99](https://github.com/khawkins98/SheepStation/pull/99)) + pure-fraction Python ISA verifiers, `Time Manager` `RmvTime` UAF note (`df1152d2ad`, landed in [#99](https://github.com/khawkins98/SheepStation/pull/99)), and Mac OS 9.1–9.2.2 host PseudoKernel in `` `ibraud/SheepRazor#7` `` (`1aff9884d0`). **Tier 3** source for verified `GPL-2.0-or-later` files. Because its RAVE/OpenGL HLE bypasses hardware registers via guest pointer marshaling (`Mac2HostAddr`), the unmodified engine cannot run safely under Mac OS 9.2.2 VM-on Coherent Memory (`ns_xlate_hle_scope` cannot split bare `width=0` pointers across 4 KiB pages or raise guest DSI faults on paged-out textures/buffers); SheepStation ported the OpenGL renderer from `v0.2.2` as the opt-in Hosted OpenGL Preview ([#151](https://github.com/khawkins98/SheepStation/pull/151)), with its own page-by-page guest copies ([credits and newer upstream work](UPSTREAM-LINEAGE-SYNC.md#landed-in-rc3-2026-12-18-to-2026-12-21)). Meanwhile `tests/opengl/test_pixels.cpp` and `SDL_GPUComputePipeline` (`mkshaders.py`) compute-pipeline scaffolding inform future cross-platform (Linux Vulkan) `AtiPM4HostBackend` work.
+- **`chromasystemprofessional/Zac-OS-9`** (`main` [`63dc4b3a84`](https://github.com/chromasystemprofessional/Zac-OS-9/commit/63dc4b3a84), 2026-12-13; Adam Lawson; **`GPL-3.0`** repo with `GPL-2.0-or-later` `emulation/patches/sheepshaver-classic-bridge.patch`, 0/30 AI trailers): Debian Platinum desktop carrying an in-guest Retro68 `Startup Items` agent + native PPC `InterfaceLib` transition-vector hooks replaying QuickDraw calls into per-window offscreen `GWorld`s (`0x09D6` `LMGetWindowList()`), exported via ExtFS + `OP_CLASSIC_BRIDGE` (`selector 53`) to Qt/Wayland. **Tier 1 / 2 reference only** (`GPL-3.0` repo).
+- **Note on `mcbridet/Blue` (`AGPL-3.0`):** `mcbridet/Blue` (`8b3616fe8c`; Tim McBride; seamless `80bb5a8`, 2026-12-07) is a separate non-`macemu` runtime that also implements zero-guest-patch single-overlay seamless windows on Mac OS 8.5–9.2.2 (`0x0A90`/`0x0B5C`/`0x0BAA`); tracked in [UPSTREAM-LINEAGE-SYNC](UPSTREAM-LINEAGE-SYNC.md#mac-os-9-renaissance--ecosystem-reference-registry) (**Tier 1 / 2 reference only**).
 
 ---
 
@@ -498,7 +539,7 @@ portable work. The table is the quick answer; later sections give commit-level d
 | [ldgarcia/macemu](https://github.com/ldgarcia/macemu) | plain kanjitalk catch-up fork | No unique commits ahead of kanjitalk `master`; same recent commit set as Link4Electronics |
 | [xp5-org/macemu_xp5 `freebsd-timer-thread-fix`](https://github.com/xp5-org/macemu_xp5/tree/freebsd-timer-thread-fix) | upstreamed staging branch | The FreeBSD timer-thread fix was merged into kanjitalk; no remaining delta against current `master` |
 | [clementgallet/macemu](https://github.com/clementgallet/macemu) | behind-only kanjitalk tracker | Interesting owner, but no unique commits ahead of kanjitalk `master`; `always-update` is just a catch-up branch |
-| [PegLeg-Computer/macemu-rootless](https://github.com/PegLeg-Computer/macemu-rootless) | rootless maintenance copy | Carries the older zydeco/mabam/emendelson rootless line, but no clearly new 2024+ direction beyond that |
+| [PegLeg-Computer/macemu-rootless](https://github.com/PegLeg-Computer/macemu-rootless) | rootless maintenance copy (`eb425b6640`, 2024-01-04) | Carries the older zydeco/emendelson **BasiliskII-only** rootless line (alongside standalone [emendelson/macemu-rootless](https://github.com/emendelson/macemu-rootless) at `936aa93bab`, 2026-06-21); zero SheepShaver rootless code |
 | [pfhore-github/macemu](https://github.com/pfhore-github/macemu) | historical branch archive | Has old `DavidLudwig_fix`, `address_translation`, `mmu`, and `newcpu` branches, but `master` itself only adds merge commits |
 | [WarlockD/macemu](https://github.com/WarlockD/macemu) | compile experiment fork | Only three unique commits on `master` (`ok giving up...` / revert / `Ok we compile!`) plus a few test branches |
 | [MatthewCroughan/macemu](https://github.com/MatthewCroughan/macemu) | upstreamed staging fork | Their `module_init` kernel-module fix landed in kanjitalk; no remaining independent delta |
@@ -509,7 +550,7 @@ portable work. The table is the quick answer; later sections give commit-level d
 | [Tevo45/macemu](https://github.com/Tevo45/macemu) | upstreamed portability staging fork | POSIX shell-function syntax fix was merged into kanjitalk; no remaining independent delta |
 | [whimbrels/macemu](https://github.com/whimbrels/macemu) | mirror of jrepp | Same portability-PR line, no independent work |
 | [lubert/macemu](https://github.com/lubert/macemu) | historical branch collection | Has old `ios`, `DavidLudwig_fix`, and `address_translation` branches, but no clearly new 2025–2026 direction beyond merged upstream work |
-| [mabam/macemu](https://github.com/mabam/macemu) | rootless maintenance fork | Mostly a stale updater for zydeco rootless plus older keyboard / ROM-base experiments |
+| `mabam/macemu` | **dead (`HTTP 404` on 2026-12-13)** | Formerly a stale updater for zydeco rootless; deleted or privatized |
 | [uliwitness/macemu](https://github.com/uliwitness/macemu) | historical staging fork | Mostly carries old `zydeco_rootless`, `DavidLudwig_fix`, and `address_translation` branches; only unique modern branch is a one-line Xcode SDK bump |
 | [vaccinemedia/macemu branches](https://github.com/vaccinemedia/macemu/branches) | no extra branches | `master` is the whole story as of this survey |
 | [agranlund/macemu](https://github.com/agranlund/macemu) | unrelated platform fork | Atari ST work, not a Mac emulator improvement line |
@@ -536,7 +577,7 @@ portable work. The table is the quick answer; later sections give commit-level d
 
 | Fork | Why re-open it |
 |------|-----------------|
-| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | Major active sibling: accelerated graphics API/HLE contracts and game scenarios. Its desktop OpenGL [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) is unmerged and study-only; it must not replace [#681](https://github.com/khawkins98/NewSheep/issues/681)'s authentic Rage128 path. |
+| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | Major active sibling: accelerated graphics API/HLE contracts and game scenarios (`master` `3f0543e649`, `jit-ios` `8f01b4f830`, `os-x` `de70894727` PocketShaverX). Its desktop OpenGL `carbjo/PocketShaver#30` closed unmerged and continues in `RandoOnSteam/PocketShaver`; study-only, must not replace [#681](https://github.com/khawkins98/NewSheep/issues/681)'s authentic Rage128 path. |
 | [sgtbilge/macemu](https://github.com/sgtbilge/macemu) | **Closest sibling to our goal** — SheepShaver on macOS 26/Xcode 26/SDL3, Apple Silicon (build-plumbing recon) |
 | [Cronocide/macemu](https://github.com/Cronocide/macemu) | Parallel AArch64 SheepShaver JIT — but *dyngen-retarget*, Linux-only, behind us: **study-only** (spcflags cross-check aside) |
 | [zydeco/macemu](https://github.com/zydeco/macemu) | Best macOS-native/rootless/Xcode branch family outside the kanjitalk tree |
@@ -573,21 +614,28 @@ gh api repos/kanjitalk755/macemu/compare/master...OWNER:macemu:BRANCH --jq '{ahe
 # Inspect intent without cloning:
 gh api 'repos/OWNER/macemu/commits?sha=BRANCH' --jq '.[].commit.message'
 gh api repos/OWNER/macemu/commits/SHA --jq '.files[]|{filename,additions,deletions,status}'
-# A relevant repository's largest delta may live only in an open PR:
-gh api --paginate repos/OWNER/REPO/pulls --jq '.[]|[.number,.head.ref,.head.sha,.updated_at]|@tsv'
+# Include drafts, closed experiments and merges into topic branches.
+gh api --paginate 'repos/OWNER/REPO/pulls?state=all&per_page=100' --jq '.[]|[.number,.state,.draft,.head.sha,.base.ref,.merged_at]|@tsv'
 ```
 Triage bar: ignore 0-ahead mirrors, README/translation-only deltas, committed binaries, and
 anything already covered. The 2026-06-09 baseline covered ~62 owners; the 2026-06-10 sweep over
 ~80 kanjitalk + ~120 cebix forks surfaced exactly one on-target miss (sgtbilge) and one footnote
 (markymark5127).
 
-**Coverage boundary (what was *not* swept).** Forks-of-forks of the *other* active children
+**Historical coverage through December 13.** Forks-of-forks of the *other* active children
 (zydeco, sirmick, audiocontrol-org, robxnano) were not deep-swept — only `rcarmo/macemu-jit` and
 `mihaip/macemu` children were spot-checked (low yield: one was our own repo, one a literal mirror).
-A future refresh wanting exhaustiveness should sweep those children's fork lists too. The initial
-2026-08-11 branch-tip pass also omitted open PR heads and therefore missed [PocketShaver pull request 30](https://github.com/carbjo/PocketShaver/pull/30) until
-the user supplied it. Future refreshes must enumerate open PRs for every durable watch repository
-and inspect recently active forks whose repository name is no longer `macemu`.
+The 2026-12-13 refresh re-enumerated 376 forks across depth 0–2 (`kanjitalk755/macemu`,
+`cebix/macemu`, `rcarmo/macemu-jit`, `carbjo/PocketShaver`, `khawkins98/SheepStation`, and active
+sub-trees; 8 forks active since 2026-12-09; `Shaah/SheepStation` remains the sole mirror of
+`khawkins98/SheepStation`) plus non-fork GitHub searches (`sheepshaver`, `mac os 9 emulator`,
+`powerpc mac emulator`, `mac99`, `macemu`, and targeted `rootless`/`seamless`/`coherence` queries),
+surfacing `ibraud/SheepRazor`, `chromasystemprofessional/Zac-OS-9`, `mcbridet/Blue`,
+`amcchord/ClassicMac`, `emendelson/macemu-rootless`, `Korkman/macemu-appimage-builder`,
+`pkgforge-dev/SheepShaver-AppImage`, `cat7/openbios` (`G4-openbios`/`screamer`), and
+`pappadf/granny-smith`. The [December 18 follow-up](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18) followed
+the fork networks recursively. Use the [refresh procedure](UPSTREAM-LINEAGE-SYNC.md#refresh-procedure)
+for historical branches, contributors, drafts and closed PRs.
 
 **When to refresh.** This is a delta-check, not a from-scratch rebuild: (a) when planning a new
 capability that matches a fork's theme (networking, display, build-system), re-check that fork's

@@ -1159,7 +1159,7 @@ matching 1.0 counters to explain its current boot time.
 
 ### Ptolemy 1.0 (v1.0-gold) and Quiet CINEBENCH 2003 Re-verification (2026-12-17)
 
-Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-14`, `GPL-2.0-or-later`; `MacRISC2` / `7455`, 512 MiB, Radeon 9000 + `classic` NDRV, 640x480x32, `openbios-ppc-v5`) and quiet re-verification of `a8a2f4ea` (Wave 3 baseline above) versus `5722f765` on the same Mac OS 9.2.2 disk (`installed.dsk`, VM on, `ClassicBench` `.cdr` from `cinebench_2003.sit`):
+Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-16`, `GPL-2.0-or-later`; `MacRISC2` / `7455`, 512 MiB, Radeon 9000 + `classic` NDRV, 640x480x32, `openbios-ppc-v5`) and quiet re-verification of `a8a2f4ea` (Wave 3 baseline above) versus `5722f765` on the same Mac OS 9.2.2 disk (`installed.dsk`, VM on, `ClassicBench` `.cdr` from `cinebench_2003.sit`):
 
 | Build / Engine & Condition | `n` | CINEBENCH 2003 1-CPU (`CB-CPU`, visual) | Render Wall (median / mean) | Render CPU (mean) | Notes |
 |---|---:|---|---:|---:|---|
