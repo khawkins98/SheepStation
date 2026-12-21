@@ -6,11 +6,11 @@
  *  and Port-B surface via narrow seam functions (VIABindPmu), plus an external
  *  interrupt output callback wired to KeyLargo extint-gpio1 (OpenPIC 0x2F).
  *
- *  PROVENANCE: independent implementation. Hardware protocol constants,
- *  command-length table, handshake polarity, and smart-battery byte layouts
- *  were verified against Apple Open Firmware / Mac OS ROM v02.28 parcels,
- *  QEMU hw/misc/macio/pmu.c + include/hw/misc/macio/pmu.h, and Linux
- *  drivers/macintosh/via-pmu.c (behavioural references only; no code copied).
+ *  PROVENANCE: the handshake and byte-transfer state machine is adapted from
+ *  QEMU hw/misc/macio/pmu.c (MIT; notice in the top-level COPYRIGHT file).
+ *  Command lengths come from Apple's via-pmu driver in the v02.28 ROM. Linux
+ *  drivers/macintosh/via-pmu.c was a reference for command meanings and
+ *  smart-battery layouts; no Linux code or table is used.
  *
  *  VIA1 Port-B handshake lines (active-LOW):
  *    ORB bit 3 = PMU_TACK (0x08, PMU -> host, INPUT to host)

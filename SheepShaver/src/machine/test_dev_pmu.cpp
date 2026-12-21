@@ -472,6 +472,50 @@ int main()
 	PmuReset(&p, fake_now_mac, NULL);
 	CHECK(PmuBacklightHostColorMod() == 255u);
 
+	/* Packet lengths: a wrong one leaves the state machine waiting and the guest hangs.
+	 * Lengths are Apple's v02.28 via-pmu driver values; -1 means a count byte leads. */
+	{
+		static const struct { uint8_t cmd; int args; int reply; } kShapes[] = {
+			{ PMU_POWER_CTRL, 1, 0 },      { PMU_POWER_READ, 0, 1 },
+			{ PMU_ADB_CMD, -1, 0 },        { PMU_SET_RTC, 4, 0 },
+			{ PMU_READ_RTC, 0, 4 },        { PMU_READ_PRAM, 0, 20 },
+			{ PMU_WRITE_PRAM, 20, 0 },     { PMU_READ_XPRAM, 2, -1 },
+			{ PMU_READ_NVRAM, 2, 1 },      { PMU_BATTERY_STATE, 0, 8 },
+			{ PMU_SMART_BATTERY_STATE, -1, -1 }, { PMU_INT_ACK, 0, -1 },
+			{ PMU_SHUTDOWN, 4, 1 },        { PMU_SLEEP, 4, 1 },
+			{ PMU_GET_WAKEUP_TIME, 0, 5 }, { PMU_DOWNLOAD_STATUS, 0, 1 },
+			/* Not acted on, but still on the wire. */
+			{ 0x07u, -1, 0 }, { 0x08u, -1, -1 }, { 0x29u, -1, -1 }, { 0x2Fu, -1, -1 },
+			{ 0x3Fu, 4, -1 }, { 0xE5u, -1, 0 },  { 0xE6u, 4, 0 },
+		};
+		for (const auto &s : kShapes) {
+			PmuReset(&p, fake_now_mac, &ft);
+			PmuSRWritten(&p, s.cmd);
+			PmuORBWritten(&p, 0x00u, 0x10u);
+			if (p.cmd_len != s.args || p.rsp_len != s.reply)
+				printf("  command 0x%02x: args=%d reply=%d\n", s.cmd, p.cmd_len, p.rsp_len);
+			CHECK(p.cmd_len == s.args && p.rsp_len == s.reply);
+		}
+	}
+
+	/* Every command, sent with the lengths the model asks for, ends back at idle. */
+	for (int cmd = 0; cmd < 256; ++cmd) {
+		PmuReset(&p, fake_now_mac, &ft);
+		PmuSRWritten(&p, (uint8_t)cmd);
+		PmuORBWritten(&p, 0x00u, 0x10u);
+		const int args = p.cmd_len;
+		const int reply = p.rsp_len;
+		PmuReset(&p, fake_now_mac, &ft);
+		const uint8_t zeros[32] = { 0 };
+		uint8_t out[256];
+		int out_len = reply < 0 ? 0 : reply;
+		pmu_xfer(&p, (uint8_t)cmd, zeros, args < 0 ? 2 : args, args < 0,
+		         out, &out_len, reply < 0);
+		if (p.cmd_state != PMU_STATE_IDLE)
+			printf("  command 0x%02x did not finish\n", cmd);
+		CHECK(p.cmd_state == PMU_STATE_IDLE);
+	}
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

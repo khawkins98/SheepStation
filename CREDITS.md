@@ -187,11 +187,6 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     also credits Samuel Rydh's Mac-on-Linux.
     Source: [`macio.c`](https://github.com/mcayland/openbios/blob/e1e703ac0ad615ab0d7edea54db600aaa629bf07/drivers/macio.c).
     Ours: [`openfirmware_ci.cpp`](SheepShaver/src/machine/openfirmware_ci.cpp).
-- **The [Linux](https://www.kernel.org/) PowerMac developers**, including Paul Mackerras and
-  Benjamin Herrenschmidt (GPL version 2)
-  - The table of power manager command lengths.
-    Source: [`via-pmu.c`](https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/drivers/macintosh/via-pmu.c#L242-L276).
-    Ours: [`dev_pmu.cpp`](SheepShaver/src/machine/dev_pmu.cpp).
 - **R. Belmont**, [MAME](https://github.com/mamedev/mame) (BSD-3-Clause)
   - How the sound chip reports its status.
     Source: [`awacs_macrisc.cpp`](https://github.com/mamedev/mame/blob/55d4cd5fd1d7c63682d70281ddca29457c4e621b/src/mame/apple/awacs_macrisc.cpp).
@@ -284,6 +279,11 @@ We wrote our own versions of what we used.
   transparency case, which reached us through
   [ClassicMac](https://github.com/amcchord/ClassicMac).
   Source: [commit](https://github.com/amcchord/RetroBoot/commit/df8d7d3c724bc411bcf2045ccba7c8955ea2cff9).
+- **The [Linux](https://www.kernel.org/) PowerMac developers**, including Paul Mackerras and
+  Benjamin Herrenschmidt: what the PowerBook's power manager commands mean, and how the sound chip
+  is laid out.
+  Source: [`via-pmu.c`](https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/drivers/macintosh/via-pmu.c),
+  [`awacs.h`](https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/sound/ppc/awacs.h).
 - **The [X.Org](https://www.x.org/) and [Mesa](https://www.mesa3d.org/) Rage 128 driver authors**:
   what the graphics chip's registers mean.
   Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
