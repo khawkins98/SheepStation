@@ -3300,9 +3300,9 @@ fn guest_tools_status_for(id: &str, unclassic_disk_attached: bool) -> guest_tool
         bundle.as_ref().ok(),
     );
     let mut facts = guest_tools_mac_facts(id);
-    facts.hosted_opengl_display = profile
-        .as_ref()
-        .is_some_and(|p| require_hosted_opengl_profile(p).is_ok());
+    let hosted_opengl_rom_requirement = profile.as_ref().and_then(hosted_opengl_rom_requirement);
+    facts.hosted_opengl_display = hosted_opengl_rom_requirement.is_none()
+        && profile.as_ref().is_some_and(|p| require_hosted_opengl_profile(p).is_ok());
     let mut out = guest_tools::status(
         bundle.as_ref().map_err(String::clone),
         facts,
@@ -3311,6 +3311,11 @@ fn guest_tools_status_for(id: &str, unclassic_disk_attached: bool) -> guest_tool
         holding_older,
     );
     out.unclassic_disk_attached = unclassic_disk_attached;
+    if let Some(reason) = hosted_opengl_rom_requirement {
+        if let Some(component) = out.components.iter_mut().find(|c| c.id == "hosted-opengl") {
+            component.note = Some(reason.into());
+        }
+    }
     out
 }
 
@@ -5550,6 +5555,13 @@ fn reset_stopped_native_nvram(id: &str) -> Result<nvram_reset::ResetResult, Stri
 }
 
 const HOSTED_OPENGL_ENV: &str = "NS_OPENGL_SPIKE";
+const HOSTED_OPENGL_BOOT_MEDIA_ROM: &str = "Hosted OpenGL needs the ROM from this Mac's startup partition. In Mac Settings → ROM & Compatibility, choose Use Boot Media ROM. If SheepStation cannot identify the startup partition, use a disk image with one bootable Mac OS 9.2.2 partition. If you already ran Install Hosted OpenGL, run Restore Apple OpenGL from Guest Tools or the Hosted OpenGL Setup disc.";
+
+fn hosted_opengl_rom_requirement(profile: &VmProfile) -> Option<&'static str> {
+    // An override has no partition provenance even if its ROM bytes match v02.28.
+    profile.rom_override.as_deref().filter(|path| !path.is_empty())
+        .map(|_| HOSTED_OPENGL_BOOT_MEDIA_ROM)
+}
 
 fn require_hosted_opengl_profile_for_host(
     profile: &VmProfile,
@@ -5603,6 +5615,9 @@ fn verify_hosted_opengl_setting(
     binding: Option<&vm::MediaRom>,
     enabled: bool,
 ) -> Result<(), String> {
+    if let Some(reason) = hosted_opengl_rom_requirement(profile) {
+        return Err(reason.into());
+    }
     let rom = binding.filter(|rom| rom.family == "v02.28")
         .ok_or("Hosted OpenGL requires the universal Mac OS 9.2.2 ROM (v02.28).")?;
     let disk = media_rom_source(profile)?;
@@ -14270,6 +14285,20 @@ mod main_tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn hosted_opengl_explains_how_to_recover_from_a_rom_override() {
+        let mut profile = profile_from_json(serde_json::json!({ "rom_override": "/tmp/custom.rom" }));
+        let requirement = super::hosted_opengl_rom_requirement(&profile).unwrap();
+        assert!(requirement.contains("Use Boot Media ROM"));
+        assert!(super::verify_hosted_opengl_setting(&profile, None, true)
+            .unwrap_err().contains(requirement));
+
+        profile.rom_override = None;
+        assert!(super::hosted_opengl_rom_requirement(&profile).is_none());
+        assert!(super::verify_hosted_opengl_setting(&profile, None, true)
+            .unwrap_err().contains("v02.28"));
     }
 
     #[test]

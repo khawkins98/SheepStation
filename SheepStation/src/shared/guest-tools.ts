@@ -194,8 +194,10 @@ export interface GuestToolsNote {
 export function guestToolsNotes(status: GuestToolsStatus | null | undefined): GuestToolsNote[] {
   return (status?.components ?? []).map((component) => ({
     component: component.name,
-    text: [component.instructions ?? component.description,
-      component.applies === false ? component.note : null].filter(Boolean).join(" "),
+    text: component.id === "hosted-opengl" && component.applies === false && component.note
+      ? component.note
+      : [component.instructions ?? component.description,
+        component.applies === false ? component.note : null].filter(Boolean).join(" "),
     guideUrl: component.guideUrl,
     notApplicable: component.applies === false,
   }));

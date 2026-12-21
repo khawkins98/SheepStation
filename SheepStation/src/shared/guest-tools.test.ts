@@ -276,6 +276,24 @@ describe("shouldPromptGuestTools", () => {
 });
 
 describe("Guest Tools notes come from the manifest", () => {
+  it("shows Hosted OpenGL prerequisites without suggesting an unsupported guest install", () => {
+    const hosted = {
+      ...status(true).components[0],
+      id: "hosted-opengl",
+      name: "Hosted OpenGL Preview",
+      instructions: "Run Install Hosted OpenGL.",
+      guideUrl: null,
+      applies: false,
+      note: "Choose Use Boot Media ROM first.",
+    };
+    expect(guestToolsNotes(status(true, { components: [hosted] }))[0]).toMatchObject({
+      text: "Choose Use Boot Media ROM first.",
+      notApplicable: true,
+    });
+    expect(guestToolsNotes(status(true, { components: [{ ...hosted, applies: true }] }))[0].text)
+      .toBe("Run Install Hosted OpenGL.");
+  });
+
   it("gives each component its instructions, guide page and not-applicable note", () => {
     const notes = guestToolsNotes(status(false));
     expect(notes.map((n) => n.component)).toEqual(["Secure Web Certificate", "Dummy Tool"]);

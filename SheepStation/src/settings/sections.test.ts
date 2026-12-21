@@ -62,6 +62,21 @@ function profile(startupSoundName?: string): VmProfile {
 }
 
 describe("Hosted OpenGL Preview", () => {
+  it("explains the startup partition requirement before directing a Mac with a custom ROM to Guest Tools", () => {
+    const mac: VmProfile = {
+      ...profile(),
+      storage_topology: "native-separate-v1",
+      newworld_boot_role: "installed",
+      rom_override: "/media/Mac OS ROM",
+    };
+    const html = renderSettingsSectionContent(mac, false, "display", context);
+    expect(html).toContain('id="setting-hosted-opengl" disabled aria-describedby="hosted-opengl-rom-requirement"');
+    expect(html).toContain("Use Boot Media ROM");
+    expect(html).toContain("one bootable Mac OS 9.2.2 partition");
+    expect(html).toContain("run Restore Apple OpenGL");
+    expect(html).not.toContain("Run Install Hosted OpenGL");
+  });
+
   it("offers the preview on installed Standard Display and SheepStation Display Macs and locks it while running", () => {
     const mac = { ...profile(), installed_partition: 6, active_boot_partition: 6 };
     const sheepstationMac: VmProfile = {

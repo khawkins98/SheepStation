@@ -623,6 +623,7 @@ export function renderSettingsSectionContent(
     && vm.media_rom?.family === "v02.28";
   const hostCallAvailable = usesProductRom && vm.storage_topology === "native-separate-v1"
     && (!vm.os_target || vm.os_target === "macos922");
+  const hostedOpenGlNeedsBootMediaRom = Boolean(vm.rom_override) && !vm.hosted_opengl;
   const hasPersistentDisk = hasPersistentNewWorldDisk(vm);
   const installPhase = newWorldInstallPhase(vm);
   const currentScreen = getPref("screen") || vm.screen;
@@ -780,11 +781,13 @@ export function renderSettingsSectionContent(
       </div>` : ""}
       ${vm.hosted_opengl || (isNewWorld && !isNewClassic && installPhase === "installed" && (graphicsAdapter === "default" || graphicsAdapter === "sheepstation")) ? `<div class="form-group">
         <label for="setting-hosted-opengl">Hosted OpenGL Preview</label>
-        <select class="input" id="setting-hosted-opengl" ${isRunning ? "disabled" : ""}>
+        <select class="input" id="setting-hosted-opengl" ${isRunning || hostedOpenGlNeedsBootMediaRom ? "disabled" : ""}${hostedOpenGlNeedsBootMediaRom ? ' aria-describedby="hosted-opengl-rom-requirement"' : ""}>
           <option value="false" ${!vm.hosted_opengl ? "selected" : ""}>Off</option>
           <option value="true" ${vm.hosted_opengl ? "selected" : ""}>On</option>
         </select>
-        <p class="ss-text-muted">Use 32-bit color. Run Install Hosted OpenGL or Restore Apple OpenGL from Guest Tools (Hosted OpenGL folder) or the Hosted OpenGL Setup disc. Shut down this Mac and eject the disc before changing the setting. SheepStation checks the active SheepRazor 0.2.2 library (by Isaac Braud, GPL-2.0-or-later) and the Apple OpenGL backup before saving. Saved sessions are unavailable while the preview is on.</p>
+        ${hostedOpenGlNeedsBootMediaRom
+          ? `<p class="ss-text-muted" id="hosted-opengl-rom-requirement">Before installing Hosted OpenGL in this Mac, open ROM &amp; Compatibility and choose Use Boot Media ROM. Hosted OpenGL needs the ROM from this Mac's startup partition. If SheepStation cannot identify it, use a disk image with one bootable Mac OS 9.2.2 partition. If you already ran Install Hosted OpenGL, run Restore Apple OpenGL from Guest Tools or the Hosted OpenGL Setup disc.</p>`
+          : `<p class="ss-text-muted">Use 32-bit color. Run Install Hosted OpenGL or Restore Apple OpenGL from Guest Tools (Hosted OpenGL folder) or the Hosted OpenGL Setup disc. Shut down this Mac and eject the disc before changing the setting. SheepStation checks the active SheepRazor 0.2.2 library (by Isaac Braud, GPL-2.0-or-later) and the Apple OpenGL backup before saving. Saved sessions are unavailable while the preview is on.</p>`}
       </div>` : ""}
       ${isNewWorld && graphicsAdapter === "rage128" ? `<div class="form-group">
         <div class="settings-field-heading"><label for="setting-host-3d-backend">Host 3D Renderer</label>${settingsHelpButton("host-3d")}</div>

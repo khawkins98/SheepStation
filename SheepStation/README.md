@@ -713,7 +713,12 @@ best effort and not a safety filter; see
     disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
     Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
     Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots
-    while enabled (because host GPU contexts are process-local).
+    while enabled (because host GPU contexts are process-local). Before running Install Hosted
+    OpenGL in the guest, check **Mac Settings → Display**. Hosted OpenGL needs the ROM discovered
+    on the startup partition. If this Mac uses a custom ROM, choose **Use Boot Media ROM** under
+    **ROM & Compatibility**. If discovery cannot identify the partition, use a disk image with
+    one bootable Mac OS 9.2.2 partition. If you already ran the guest installer, **Restore Apple
+    OpenGL** on either setup disc restores the backed-up library.
   - **Standard Display (deprecated):** unaccelerated 2D compatibility option with desktop and
     widescreen modes, custom startup sizes, **Available Resolutions**, and optional **Hosted OpenGL
     Preview**.
