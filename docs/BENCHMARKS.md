@@ -478,6 +478,39 @@ Performance acceptance and boot discipline live in
    cleanly. Confirm desktop/error state with `SheepShaver/tools/ss-visual-capture.py` /
    `ss-screen-verdict.py` (reading `DSErrCode [$AF0]` alongside pixels).
 
+### Testing a CPU bottleneck without a full MacBench run
+
+Start with a fixed amount of work. Use the full suite only when the question spans
+multiple subsystems. For a memory access hypothesis, try this sequence.
+
+1. **Locate the work.** Sample only while the Processor test is visible. Compare the
+   sample share for each instruction family with its execution frequency. A common
+   instruction can attract many samples even when each execution is cheap.
+2. **Test sensitivity.** Reserve equal space at both sites in a diagnostic build.
+   In the control, fill both with no-ops. At one site at a time, replace two or four
+   no-ops with dependent pairs of XORs that restore the input and preserve flags.
+   For example, delay the translation tag comparison result before the miss branch,
+   then try the event flags at block entry. Verify the selected code actually ran.
+   This measures sensitivity to *added latency at that point*. A small slowdown
+   cannot bound the benefit of removing the entire lookup.
+3. **Isolate the cost.** In a standalone loop over owned RAM, compare the normal
+   translation hit sequence with a direct load and byte swap. Feed both the same
+   shuffled addresses and verify the final values against a reference. Deliberately
+   corrupt a test tag to confirm that the checked version takes the miss path.
+   Try one dependent chain and several independent chains. Keep the data footprint
+   fixed between arms and vary whether each chain stays on one guest page or visits
+   several. Keep the direct version confined to the fixture. A live guest also needs
+   permissions, invalidation, page boundaries, fault handling and device access.
+4. **Confirm in the guest.** Alternate the arms, repeat the control and report retired
+   host instructions and cycles per completed access. If the controls drift more
+   than the effect, report the timing as inconclusive. Confirm a promising change
+   with the affected guest subtest under the admission rules above. Record the
+   guest RAM, VM state, medium and display settings alongside the host load.
+
+The [S1 microbenchmark](#s1-paged-mmu-fast-path-microbenchmark-memory-translation-strategy)
+is an earlier example of varying the working set. Its historical numbers apply only
+to that fixture. Measure the current JIT separately.
+
 ### Quick commands
 
 - **Quick A/B (no boot):**
