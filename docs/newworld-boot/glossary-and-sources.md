@@ -51,6 +51,16 @@ For [Seamless Mode](../../SheepShaver/src/seamless_regions.cpp), we adapted Isaa
 into a mask of visible windows and menus. SheepStation translates each memory read so the
 mask still works when Mac OS maps those regions across noncontiguous pages.
 
+The optional Hosted OpenGL Preview is also Isaac Braud's work. We ported the
+[renderer](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp) and guest library from
+SheepRazor 0.2.2. SheepStation copies textures and other inputs
+[page by page](../../SheepShaver/src/opengl_spike/guest_buffers.h), so games can use it with
+Virtual Memory on. The [port notes](../dev/SHEEPRAZOR-OPENGL-SPIKE.md#renderer-provenance)
+list the files.
+
+[`COPYRIGHT`](../../COPYRIGHT) lists everyone whose code we copied or adapted. This page
+explains what some of that work does and credits ideas and tests.
+
 ### Fixes from the wider macemu family
 
 | What you might notice | Where the fix came from |
@@ -79,6 +89,10 @@ implementations of the behaviours below are independent.
   Isaac Braud’s SheepRazor informed the way we [map gamepad controls](../../shared/SDL/video_sdl3.cpp).
   [nerdistmonk’s serial work](https://github.com/nerdistmonk/basilisk68k) pointed to the correct
   [parity settings](../../shared/Unix/serial_unix.cpp).
+- **Networking and files.** Benjamin Herrenschmidt's work in
+  [Snow](https://github.com/twvd/snow) suggested how to keep
+  [long shared-folder names distinct](../../shared/extfs.cpp) and how to
+  [follow DNS changes](../../shared/slirp/slirp.c) when the host switches networks.
 - **Arithmetic.** SheepRazor and [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver)
   helped us check that [AltiVec rounding](../../SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp)
   stays independent of the scalar rounding mode.
@@ -88,8 +102,8 @@ implementations of the behaviours below are independent.
   work suggested QuickDraw rectangle-copy tests. [OpenPowerMac](https://github.com/codingncaffeine/OpenPowerMac)
   and [ClassicMac](https://github.com/amcchord/ClassicMac) suggested cases for testing transparency
   and fog in our [Rage 128 renderer](../../SheepShaver/src/MacOSX/ati_pm4_metal.mm).
-- **Sound.** [macemu-cat7](https://github.com/cat7/macemu-cat7) provided a precedent for
-  [substituting a sound input driver](../../SheepShaver/src/rsrc_patches.cpp) when the user
+- **Sound.** We ported the [microphone driver](../../shared/audio.cpp) from
+  [macemu-cat7](https://github.com/cat7/macemu-cat7). SheepStation leaves it off until the user
   enables microphone access. Bill Cavalieri’s [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce)
   showed how to [limit queued audio](../../shared/SDL/audio_sdl3.cpp) and clear it on pause or stop.
 

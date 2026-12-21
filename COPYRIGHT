@@ -35,6 +35,10 @@ authoritative record):
   * Rui Carmo and the macemu-jit contributors
       ARM64 JIT bring-up, originally for Linux/ARM64
       (https://github.com/rcarmo/macemu-jit)
+  * Isaac Braud
+      OpenGL renderer and guest OpenGL library from SheepRazor, plus the
+      other SheepRazor work listed below (https://github.com/ibraud/SheepRazor)
+  * The authors listed under "Upstream work ported since June 2026" below
   * Ken Hawkins
       macOS Apple Silicon (arm64) port, the AArch64 JIT for this fork, the
       New World ROM support effort (Operation NewSheep), the Native SDL3
@@ -61,8 +65,10 @@ as a squashed import. CHANGELOG.md summarises the changes.
 Upstream work ported since June 2026
 ------------------------------------
 
-Changes taken from GPL-2.0-or-later forks, each cited in CHANGELOG.md or
-docs/UPSTREAM-LINEAGE-SYNC.md:
+This is the project's list of people whose code SheepStation has copied or
+adapted since the fork. All of it is GPL-2.0-or-later, and SheepStation has
+modified it. Comments beside the code give the source and local changes.
+docs/UPSTREAM-LINEAGE-SYNC.md records the review history.
 
   * kanjitalk755/macemu: VDE networking (06d8bc02, Quentin Smith); Wayland
     detection without GTK (91d58b12, Dave Vasilevsky); SDL3 texture-unlock
@@ -70,10 +76,38 @@ docs/UPSTREAM-LINEAGE-SYNC.md:
     (4ccfe1631, matthewcroughan).
   * rcarmo/macemu-jit: the FPSCR/CR1 floating-point delegation audit adapted
     from commits f4c218443, c76712abb and 2912bb378 (Rui Carmo).
+  * ibraud/SheepRazor (Isaac Braud): the optional Hosted OpenGL Preview, from
+    v0.2.2 (781c360681), in SheepShaver/src/opengl_spike/ and the "SheepRazor
+    OpenGL.bin" guest library on the Guest Tools disc; the QuickDraw region
+    and window-mask algorithm in seamless_regions.cpp; IOSurface frame upload
+    in video_sdl3.cpp and utils_macosx.mm; color cursors (74d93b1250); AltiVec
+    rounding (c663492868, 0d9adb6795); and the floating-point test oracle in
+    isa_fp_oracle.py (310e219e91, e0509299ed).
+  * asvitkine/macemu, kanjitalk755/macemu and cebix/macemu (Alexei Svitkine):
+    shared-folder fixes for Mac OS 9 and APFS (9107beb254, 32b0e8757a,
+    e6d6dd5187, 01c0f9ba3e); preference removal (052ed9c02f); Ethernet
+    cleanup (0ee8105d81); and compiler and safety fixes (05e530d4db,
+    202f4b49be, 7a41dca8c3).
+  * invariablyafk/macemu: the macOS timer wake-up fix (c338b1edab), with
+    Alexei Svitkine's timer shutdown work (92f6dd6a75), and the TCP header
+    template fix (143db2951b).
+  * e-z-g/macemu: the ARM64 lock in sysdeps.h (2abc99f02e).
+  * cat7/macemu-cat7: the microphone input driver (fba7fde7e2, ac37c7685e,
+    2e99ca59a2, f180f531) and shared-folder date handling (e4af3fa079).
+  * Photosounder/macemu: masked rotate operations (3d20150d57) and the
+    large-file size clamp (6ee810156b).
+  * mihaip/macemu (Mihai Parparita): the MPEG file type for .mp3 files
+    (8a0941a1c7) and the interpreter's isync handling (f44bedce69).
+  * zydeco/macemu, rootless branch (Jesús A. Álvarez): transparent window
+    support on macOS, in utils_macosx.mm.
 
-PocketShaver (carbjo/PocketShaver, GPL-2.0-or-later) supplied technique and
-test-scenario leads only: NQD BitBlt geometry from commit ab461cfa by Sierra
-Burkhart. No PocketShaver code was copied.
+PocketShaver (carbjo/PocketShaver, GPL-2.0-or-later) supplied techniques and
+test scenarios only, from Carl Björkman (carbjo) and Sierra Burkhart. They
+include NQD BitBlt geometry (ab461cfa), trackpad scrolling (761d66fcb1) and
+sound format reporting (89e8932167). No PocketShaver code was copied.
+
+Contributors whose ideas or tests helped, without code being copied, are
+credited in docs/newworld-boot/glossary-and-sources.md.
 
 Behavioral references only (no code copied)
 -------------------------------------------

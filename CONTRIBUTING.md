@@ -696,9 +696,18 @@ be deliberate and documented. Ptolemy's Epicycle CPU core was vendored as a Tier
 experimental branches, and that work is closed. None of it is on `main`; what carried over is the
 measurement that shaped JIT dispatch thinning (see
 [`docs/planning/EPICYCLE-DECISION.md`](docs/planning/EPICYCLE-DECISION.md)). Credit borrowed
-techniques in code where they are used, not only in a PR description. See
-[`COPYRIGHT`](COPYRIGHT) and
-[`docs/newworld-boot/glossary-and-sources.md`](docs/newworld-boot/glossary-and-sources.md).
+techniques in code where they are used, not only in a PR description.
+
+Each kind of credit has one home. Update it in the same PR as the change:
+
+| What you used | Where to credit it |
+|---|---|
+| Copied or adapted code (Tier 3) | [`COPYRIGHT`](COPYRIGHT), under "Upstream work ported since June 2026", as well as the comment beside the code. This file ships inside the app. |
+| An idea, test or reference (Tier 1 or 2) | [`glossary-and-sources.md`](docs/newworld-boot/glossary-and-sources.md) |
+| Code in a Guest Tools program | [`NOTICE.txt`](SheepShaver/tools/guest-tools-launcher/NOTICE.txt), as well as the entry above |
+| Review history, commits and decisions | [`UPSTREAM-LINEAGE-SYNC.md`](docs/UPSTREAM-LINEAGE-SYNC.md) |
+
+The README and the website's credits page are short summaries that link to these lists.
 
 ## Documentation discipline
 
