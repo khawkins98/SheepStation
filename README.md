@@ -49,16 +49,17 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
   Mode** to float Mac OS 9 windows over macOS.
 - **Behaves like a real Mac.** Up to 1 GB RAM (Virtual Memory at 128–768 MB from the Memory control
   panel), in-place Restart, persistent PRAM, whole-machine Snapshots, **Suspend & Close**, and
-  **Finder Hibernate**.
+  **Finder Hibernate**. Live snapshots and Hibernate require both UnClassic and Hosted
+  OpenGL Preview to be off.
 - **PowerPC-to-ARM64 JIT.** AltiVec vector code compiles to ARM NEON where it can.
 - **Graphics, sound, mic & camera.** **SheepStation Display** is the default for new Macs
   (accelerated 2D QuickDraw, **Follow Window Size**, and optional **Hosted OpenGL Preview** via
-  Guest Tools; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
+  Guest Tools 13 in source builds; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
   settings), with KeyLargo Screamer sound, startup chime, and opt-in macOS microphone and QuickTime
   webcam bridges.
-- **Files, printing & Guest Tools 12.** A Work Disk that keeps resource forks, live multi-root
+- **Files, printing & Guest Tools.** A Work Disk that keeps resource forks, live multi-root
   Shared Folders, one-click PDF & macOS CUPS printing, the curated Software Library, and **Guest
-  Tools 12** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).
+  Tools** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).
 - **Classic web & UnClassic.** Experimental HTTPS browsing with simplified HTML 4 pages through
   SheepSSL, plus opt-in **UnClassic** to run modern Debian 13 ARM64 Linux apps (Firefox, Geany,
   GIMP, Flathub) inside Mac OS 9 windows.
@@ -69,24 +70,23 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 
 ## Performance
 
-December 2026 results from multiple builds on Apple silicon (Apple M5, macOS) running the same Mac OS 9.2.2 workloads
-(256 MB RAM, G4, Virtual Memory on) against QEMU 11.0.2 (`mac99`, G4; the same emulator engine used
-under UTM):
+We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtual Memory on.
+The [December 20 source build](docs/BENCHMARKS.md#december-20-rc3-source-build) supplied the
+results below except for [iMovie, retested December 21](docs/BENCHMARKS.md#december-21-imovie-retest).
+The RC2 download predates these builds. QEMU 11.0.2 ran separately on the same host.
 
-| Workload (Mac OS 9.2.2) | SheepStation | QEMU 11.0.2 (UTM class) | Relative speed |
+| Workload | SheepStation | QEMU 11.0.2 | Relative speed |
 |---|---:|---:|---:|
-| **AltiVec Fractal Carbon 1.3** (G4 vector) | **1.0 s** (`13,499 MFlops`) | 34.8 s (`388 MFlops`) | **~35× faster** |
-| **CINEBENCH 2003 3D render** (1 CPU) | **78.8 s** (`350 CB-CPU`) | 478.8 s (`56 CB-CPU`) | **~6.1× faster** (`6.25×` score) |
-| **iTunes 2.0.4 MP3 encode** (30 s AIFF → 160 kbps) | **1.33–1.41 s CPU** (`3.07–3.20 s` wall) | 11.3–11.7 s | **~3.7× faster** |
-| **Photoshop 7.0.1 Unsharp Mask** (4096×4096 TIFF) | **2.12 s** (`1.72 s` CPU) | 5.03 s (`5.05 s` CPU) | **2.38× faster** (`2.94×` less CPU) |
-| **Finder `System Folder` duplicate** (1,855 items) | **8.6 s** | 18.7 s | **~2.2× faster** |
-| **Mac OS 9.2.2 cold startup** (Launch → Finder) | **13.9–14.2 s** | 30.2–31.0 s | **~2.2× faster** |
-| **iMovie 2.0.1 H.263 export** (5 s DV → CD-ROM) | **3.1–3.7 s** | 6.2–6.6 s | **~1.7–2.0× faster** |
+| Fractal Carbon 1.3 | 13,727.7 MFlops | 388 MFlops | 35.4× |
+| CINEBENCH 2003 single-CPU render | 359 CB-CPU | 56 CB-CPU | 6.41× |
+| iTunes 2.0.4 MP3 encode (30 s AIFF) | 3.71 s | 11.34–11.66 s | ~3.1× |
+| Photoshop 7.0.1 Unsharp Mask (4096×4096 TIFF) | 2.12 s | 5.03 s | 2.37× |
+| Finder System Folder duplicate (1,855 items) | 5.30 s | 18.7 s | 3.53× |
+| Cold startup to Finder | 12.91 s | 30.80 s | 2.39× |
+| iMovie 2.0.1 H.263 export (5 s DV) | 3.67 s | 6.20–6.64 s | 1.69–1.81× |
 
-- **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `40.36B` retired ARM64 instructions in Wave 3) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
-- **G5-class 3D rendering:** The original two-run CINEBENCH 2003 single-CPU test averaged `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
-- **Faster real apps & low idle power:** Bit-exact Photoshop 7.0.1 Unsharp Mask (`2.12 s`, `10.89 s` cold launch, `-11.6%` in Wave 3) and iTunes 2.0.4 MP3 encoding (`3.14 s`, `32.91B` insns); quiescent Finder idle drops to `4.0–5.1%` host CPU with `-76.3%` interrupt wakeups (`1,588/s`) and `-97–98%` package-idle wakeups (`65–99/s`).
-- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.84×` to `3.24×` QEMU: Graphics `32,015` [`2.06×`], Processor `9,494` [`1.84×`], Disk `24,378` [`2.87×`], CD-ROM `63,882` [`3.24×`]) in the December comparison. Speedometer 4.02 results include FPU (`6.42×`), Math (`3.86×`), Mix (`2.94×`, `910.9`), CPU (`234.5` vs. `195.5`, `1.20×`), 16-bit QuickDraw (`228.05` vs. `180.0`, `1.27×`), standalone 8-bit QuickDraw (`100.58` vs. `86.1`, `1.17×`, compared with `93.67` vs. `94.53` in the full suite), and Disk (`4.89` vs. `4.81`, `1.02×`).
+The [full results](docs/BENCHMARKS.md) include MacBench 5.0, Speedometer 4.02 and separate
+graphics tests for SheepStation Display and the opt-in Hosted OpenGL Preview.
 
 **Ptolemy beta 6 vs. 1.0.** In six alternating boots on the same M5, median time to
 Finder fell from **28.31 to 26.09 seconds**. In Speedometer 4.02, 8-bit QuickDraw rose

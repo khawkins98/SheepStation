@@ -8,6 +8,9 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased (towards v1.0.0)
 
+- **SheepStation Display** ([#151](https://github.com/khawkins98/SheepStation/pull/151)). New Macs get accelerated 2D QuickDraw by default. Guest Tools 13 offers Hosted OpenGL Preview as an option.
+- **iMovie export** ([#152](https://github.com/khawkins98/SheepStation/pull/152)). The JIT adapts to changes in floating-point mode, reducing repeated calls to the interpreter.
+
 - **Display** ([#141](https://github.com/khawkins98/SheepStation/pull/141)). The whole desktop stays visible when you shrink the SDL3 window.
 - **Shared folders** ([#142](https://github.com/khawkins98/SheepStation/pull/142)). With MacJapanese selected on macOS, lookups distinguish names that previously collided. Shortened names keep double-byte characters intact.
 - **Exchange Disk** ([#143](https://github.com/khawkins98/SheepStation/pull/143)). Imports verify both forks and Finder type and creator before replacing the disk.

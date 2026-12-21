@@ -1,6 +1,6 @@
 # SheepStation ARM64 JIT benchmarks
 
-For the latest Mac OS 9.2.2 measurements, see the [December 20 RC3 source build](#december-20-rc3-source-build).
+For Mac OS 9.2.2, see the [December 21 iMovie retest](#december-21-imovie-retest) and the [December 20 RC3 source build](#december-20-rc3-source-build).
 
 Performance data for the macOS ARM64 JIT. Unless a section says otherwise, the figures come from
 the 2026 Mac OS 8.6 Internal Edition / OldWorld ROM / 256 MB setup, which is now
@@ -15,6 +15,25 @@ relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should
 > **NewWorld VM-on boot time** (Mac OS 9.2 with virtual memory, not the 8.6 setup below) roughly halved on
 > 2026-09-29/30: median time to Finder about 242 s vs about 448 s. Numbers, method and evidence strength:
 > [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md#vm-on-time-to-finder-campaign-2026-09-2930-1164).
+
+## December 21 iMovie retest
+
+On [9e12cfb6](https://github.com/khawkins98/SheepStation/commit/9e12cfb6c10e9529d6d2072496572bc1252b3cad),
+iMovie 2.0.1 exported the five-second NTSC DV project in **3.67 s** on average
+(3.680 and 3.663 s). We timed Save to the first visible return of the main window,
+sampling about every 0.6 s at 1024×768 with the CD-ROM Movie preset. Both 396,520-byte
+exports matched the QEMU H.263 stream and decoded video and audio. QEMU 11.0.2 took
+6.20–6.64 s in an earlier session.
+
+We used the same M5, G4 guest, 256 MiB, Mac OS 9.2.2, ROM `v02.28` and guest VM on
+as in the December 20 sweep. Both quiet runs used private disk copies, normal JIT
+code reuse, default disk DMA and no profiler.
+
+**Why the time changed.** The old JIT kept handing work back to the interpreter
+when iMovie changed floating-point modes. [PR #152](https://github.com/khawkins98/SheepStation/pull/152)
+lets it adapt the affected code blocks. In a separate controlled test, exports took
+3.604 and 3.677 s with the fix versus 9.673 and 9.722 s without it. DMA was active
+in both builds. The December 20 results below preserve the pre-fix measurements.
 
 ## December 20 RC3 source build
 
@@ -81,8 +100,8 @@ as 1.0. MacBench 5.0 uses a Power Macintosh G3/300 as 1,000.
   preset. We timed Save to the first visible return of the main window. The final
   samples bracketed completion at 8.87–9.46 s and 9.42–10.02 s. Both 396,520-byte
   movies matched the reference H.263 stream and decoded audio and video. The earlier
-  3.09–3.72 s result was a disk DMA prototype. The current runs also used DMA.
-  The difference warrants a controlled comparison before attributing it to a code change.
+  3.09–3.72 s result was a disk DMA prototype. The December 20 runs also used DMA.
+  The [December 21 retest](#december-21-imovie-retest) covers the subsequent JIT fix.
 
 **Installer check.** One separate run from the universal installer on a fresh
 2 GiB target took 55.05 s for the copy phase (22.03 s emulator CPU). The guest

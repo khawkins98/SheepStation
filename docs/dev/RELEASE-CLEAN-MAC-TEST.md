@@ -425,7 +425,9 @@ release (`v1.0.0-rc.2`) to the `v1.0.0-rc.3` candidate:
    typing in SimpleText. Repeat suspend and resume, then attach a disposable writable
    Work Disk and save a file to it. Record these outcomes separately from the cold boot.
 6. On a Mac with a Guest Tools 12 receipt from RC2, insert the candidate disc and open
-   Setup Guest Tools. Check that unchanged tools do not prompt for a v12 to v12 update.
+   Setup Guest Tools. Verify the v12 to v13 prompt. Complete a routine upgrade and
+   check that Hosted OpenGL Preview stays off and Apple's OpenGLLibrary is unchanged.
+   Reopen Setup Guest Tools and check that it does not offer a v13 to v13 update.
    Clear all selections, choose Guest System Report alone and review the selection.
    Create the report, choose Done and check the Desktop file. The wizard can show
    **Unconfirmed** because this utility does not send its result to the wizard.
@@ -462,7 +464,8 @@ To repeat a run on the same Mac, quit the app and remove `/Applications/SheepSta
 - **arm64 only.** An Intel Mac is out of scope.
 - **Minimum macOS** is the `LSMinimumSystemVersion` recorded in step 1. Use a test Mac running
   that version or later.
-- **Graphics and VM:** a new 9.2.2 Mac starts with ATI Rage 128 Pro Ps graphics and Virtual
+- **Graphics and VM:** a new RC3 candidate Mac starts with SheepStation Display, Hosted OpenGL
+  Preview off and Virtual
   Memory set to Follow Mac OS ([#3451](https://github.com/khawkins98/NewSheep/issues/3451)). The C2 installer CD arm runs with guest VM off. An
   installed guest used for S1 may start VM, so report its separate witnesses.
 - **Networking:** the default `slirp` needs nothing on the host; VDE networking still needs a

@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: cad959d06361f107ec63345acbc089cfb4138c68 -->
+<!-- RIGHT-NOW-VERIFIED-AT: 9e12cfb6c10e9529d6d2072496572bc1252b3cad -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026.
-> This handoff covers main through `cad959d0` (#150). Older commit IDs missing from
+> This handoff covers main through `9e12cfb6` (#152). Older commit IDs missing from
 > this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline cad959d06361f107ec63345acbc089cfb4138c68..origin/main
+> git fetch && git log --oneline 9e12cfb6c10e9529d6d2072496572bc1252b3cad..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -72,6 +72,9 @@
   Guest Tools packaging and update checks (`#144`, `#145`), UnClassic recovery (`#146`)
   and snapshot fixes for shared folders, input, ATI scanout and disk driver reuse
   (`#148`, `#149`). The JIT now rejects unresolved forward branches (`#150`).
+  New Macs use SheepStation Display with optional Hosted OpenGL Preview via Guest Tools 13
+  (`#151`). The JIT adapts to floating-point mode changes (`#152`). See the
+  [iMovie retest](../BENCHMARKS.md#december-21-imovie-retest).
   Keep the [three performance experiments](OPTIMIZATION-STATUS.md#opt-in-decisions) off
   for release measurements. Packaged resume on a second Mac remains unmeasured. Use the
   [clean Mac checklist](RELEASE-CLEAN-MAC-TEST.md) for a browser download and an

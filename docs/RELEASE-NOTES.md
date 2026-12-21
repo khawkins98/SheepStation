@@ -21,6 +21,8 @@ wait for disk activity to finish and try again. If it persists, use **Help → C
 These changes are in the source tree after [RC2](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.2).
 They are absent from the RC2 download.
 
+- **SheepStation Display.** New Macs use accelerated 2D QuickDraw by default. Upgrading to Guest Tools 13 leaves Hosted OpenGL Preview off. If you enable it, turn it off before saving or restoring a live session.
+- **iMovie export.** The JIT adapts to changes in floating-point mode. The [five-second test clip](BENCHMARKS.md#december-21-imovie-retest) exported in 3.67 seconds on average, down from 9.74 seconds on the earlier source build.
 - **Small windows.** Shrinking the SDL3 window keeps the entire desktop visible, including the menu bar and corners.
 - **Japanese filenames.** With MacJapanese selected on macOS, Shared Folders distinguish names such as ア and ヂ. Shortened names keep double-byte characters together.
 - **Exchange Disk.** Importing a file checks its data and resource forks and the Finder type and creator. If verification fails, the previous disk stays active.
