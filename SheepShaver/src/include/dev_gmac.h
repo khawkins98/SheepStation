@@ -11,12 +11,11 @@
  *    the chip, the way dev_ata serves Apple's AIM and the ATI device serves Apple's
  *    NDRV, and let Apple's driver run unmodified.
  *
- *  SOURCE / LICENSING (CONTRIBUTING "Sources and donor policy", Tier 2):
- *    Behavioural reference: QEMU hw/net/sungem.c (Ben Herrenschmidt 2016, Mark
- *    Cave-Ayland 2017; GPL-2.0-or-later), read at qemu/qemu master 2026-10-27.
- *    This file is an independent re-implementation of that file's observable
- *    register semantics: register offsets, reset values, read/write side effects,
- *    descriptor layouts and the BCM5201 PHY answers. No code was copied. Register
+ *  SOURCE / LICENSING (CONTRIBUTING "Sources and donor policy", Tier 3):
+ *    Adapted from QEMU hw/net/sungem.c (Copyright 2016 Ben Herrenschmidt,
+ *    Copyright 2017 Mark Cave-Ayland; GPL-2.0-or-later), read at qemu/qemu master
+ *    2026-10-27: register offsets, reset values, read/write side effects,
+ *    descriptor layouts and the BCM5201 PHY answers. Register
  *    names follow the GEM/QEMU/Linux naming so a reader can cross-check offsets.
  *
  *  SCOPE (B1): register file + MIF/PHY + descriptor-ring engines, all host-free.

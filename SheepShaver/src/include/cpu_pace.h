@@ -1,6 +1,6 @@
 /*
- * Clean-room CPU duty-cycle pacer and masked-DEC hang watchdog.
- * Technique / contract inspiration (zero code imported): Ptolemy v1.0-gold
+ * CPU duty-cycle pacer and masked-DEC hang watchdog.
+ * Adapted from Ptolemy v1.0-gold
  * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
  * include/cpu_pace.h, include/classic_watch.h, src/firmware.c, GPL-2.0-or-later):
  *   - 4 ms duty-cycle slice with clamped late-wakeup / catch-up credit,

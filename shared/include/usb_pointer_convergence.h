@@ -1,8 +1,8 @@
 /*
- * Clean-room closed-loop USB pointer convergence, button-edge synchronization,
+ * Closed-loop USB pointer convergence, button-edge synchronization,
  * and Phase 2 Guest Tools CursorDeviceMoveTo suppression.
  *
- * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * The convergence rules are adapted (Tier 3) from Ptolemy v1.0-gold
  * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
  * GPL-2.0-or-later):
  *   - src/devices.c & src/input.c: bounded button-edge queue holding transitions
@@ -12,7 +12,7 @@
  *   - guest/tools-classic/agent.c (agent_pointer, agent_init, L777-816): 60 Hz
  *     CursorDeviceMoveTo placement pausing relative USB deltas while active and
  *     bypassing when cursor hidden (CrsrState/CrsrCouple).
- * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock
+ * Rebuilt over SheepStation's UsbHidMouse / OHCI region lock
  * and OP_DEBUG_STR (0xfe67), leaving F5 relative capture, ADB fallback, and
  * NS_NATIVE_POINTER_TRACE semantics intact.
  */

@@ -347,11 +347,7 @@ rpc_connection_t *rpc_init_server(const char *ident)
 
   // Restrict filesystem sockets to owner-only access before listen() so
   // non-owner local UIDs cannot connect during startup.
-  // Design reference: `insidegui/VirtualBuddy`
-  // `VirtualCore/Source/Security/ServiceTunnelSecurity.swift`
-  // (Guilherme Rambo, `8534c995fe`, Tier 2 BSD-2-Clause), verified against
-  // local `console_frame.rs` parity; locally adapted to chmod the per-user
-  // UDS path directly after retiring Linux abstract namespaces.
+  // Same rule as `console_frame.rs`: chmod the per-user UDS path directly.
   if (connection->socket_path && connection->socket_path[0] != '\0') {
 	if (chmod(connection->socket_path, 0600) < 0) {
 	  perror("server chmod");
@@ -1413,9 +1409,7 @@ int rpc_dispatch(rpc_connection_t *connection)
 
   D(bug("receiving message\n"));
   if (rpc_message_recv_int32(&message, &method) == RPC_ERROR_NO_ERROR) {
-	// Central per-dispatch peer gate (adapted from `insidegui/VirtualBuddy`
-	// `ServiceTunnelSecurity.swift`, Tier 2 BSD-2-Clause design reference;
-	// verified against `console_frame.rs` parity): enforce peer credentials
+	// Central per-dispatch peer gate (same rule as `console_frame.rs`): enforce peer credentials
 	// before any handler reads arguments or mutates emulator state.
 	if (connection->authorize_callback &&
 		connection->authorize_callback(connection) <= 0) {

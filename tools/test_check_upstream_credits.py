@@ -50,9 +50,9 @@ class UpstreamCreditsCase(unittest.TestCase):
         self.assertEqual(self.check("// Tier 3 technique from newauthor/macemu"), [])
 
     def test_exception_covers_only_its_own_file(self):
-        text, known = "// adapted from `insidegui/VirtualBuddy`", {"insidegui/virtualbuddy"}
+        text, known = "// adapted from `Cronocide/macemu`", {"cronocide/macemu"}
         credited = credits.credited_projects(CREDITS)
-        self.assertEqual(credits.problems({"shared/Unix/rpc_unix.cpp": text}, known, credited), [])
+        self.assertEqual(credits.problems({"SheepShaver/src/Unix/sysdeps.h": text}, known, credited), [])
         self.assertEqual(len(credits.problems({"shared/other.cpp": text}, known, credited)), 1)
 
     def test_missing_section_is_an_error(self):

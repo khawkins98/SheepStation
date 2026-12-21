@@ -56,11 +56,6 @@ NOT_COPIED = {
     "cronocide/macemu": {"SheepShaver/src/Unix/sysdeps.h"},
     # Slot names only, cited as a reverse-engineering reference.
     "elliotnunn/powermac-rom": {"SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_m18_addresses.inc"},
-    # Swift design reference for the C++ RPC peer check.
-    "insidegui/virtualbuddy": {
-        "SheepShaver/src/Unix/rpc_server.cpp",
-        "shared/Unix/rpc_unix.cpp",
-    },
 }
 
 PORT = re.compile(

@@ -1,8 +1,8 @@
 /*
  *  dev_dbdma.cpp - Apple DBDMA channel register model.
  *
- *  Behavior is independently reimplemented from the public Apple DBDMA register
- *  contract and checked against QEMU's mac_dbdma model.  No QEMU source is copied.
+ *  The control/status logic is adapted from QEMU hw/misc/macio/mac_dbdma.c (MIT; authors
+ *  and notice in the top-level COPYRIGHT file).  The descriptor executor is our own.
  */
 
 #include "dev_dbdma.h"
