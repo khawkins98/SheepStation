@@ -9553,7 +9553,7 @@ extern "C" int ns_xlate_jit_fetch_class(uint32_t pc, uint32_t msr, uint32_t *key
 			guest_xlate_pa_index_reset();
 		}
 	}
-	const bool ram_pc = pc < 0x50000000u;
+	const bool ram_pc = ns_xl_is_ram_pc(pc);
 	if ((msr & 0x20u) == 0) {
 		++s_xl_fetch_admit_ir0;
 		if (!ram_pc)
@@ -9665,7 +9665,7 @@ extern "C" void ns_xlate_test_consume(uint32_t msr)
 	ns_xlate_armed = 1;
 	uint32_t key = 0;
 	const uint8_t *host = NULL;
-	(void)ns_xlate_jit_fetch_class(0x50000000u, msr, &key, &host);
+	(void)ns_xlate_jit_fetch_class(NS_XL_RAM_PC_LIMIT, msr, &key, &host);
 	ns_xlate_armed = armed;
 }
 

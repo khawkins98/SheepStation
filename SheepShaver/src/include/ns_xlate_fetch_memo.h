@@ -104,13 +104,26 @@ static inline void ns_xl_fc_record(ns_xl_fc_entry &e, uint32_t tag, uint32_t key
  * the PC.  The C writer (its IR=0 branch) and the RAM-target stub's IR=0 arm (emit_ilk_ram_stub,
  * one AND with NS_XL_IR0_KEY_PAGE_MASK, pinned there by a static_assert) both use this one
  * definition, so a change to the rule cannot leave the stub keying another way.  Plain terms:
- * with address translation off, a code page is named by its own address.  NOT established
- * here: when the IR=0 key applies (only for a RAM PC; the range rule lives with the writer). */
+ * with address translation off, a code page is named by its own address (for RAM PCs; see
+ * ns_xl_is_ram_pc below). */
 #define NS_XL_IR0_KEY_PAGE_MASK 0xfffff000u
 #define NS_XL_IR0_KEY_MODE 0u
 static inline uint32_t ns_xl_ir0_key(uint32_t pc)
 {
 	return (pc & NS_XL_IR0_KEY_PAGE_MASK) | NS_XL_IR0_KEY_MODE;
+}
+
+/* The XLATE RAM-PC domain ceiling (ROMBase = 0x50000000).  Guest virtual PCs below
+ * NS_XL_RAM_PC_LIMIT (including high-VA CFM pages mapped above physical RAMSize under
+ * Virtual Memory) are keyed by (frame page, mode) through ns_xlate_jit_fetch_class,
+ * while PCs >= NS_XL_RAM_PC_LIMIT belong to the ROM, SheepMem, or 68k-arena windows.
+ * Centralised here so the C fetch classifier, the decode-cache -> JIT handoff
+ * predicates, chain/RAS guards, content-reuse, and the RAM-target jump-cache stub
+ * read one threshold instead of repeating raw 0x50000000 literals. */
+#define NS_XL_RAM_PC_LIMIT 0x50000000u
+static inline constexpr bool ns_xl_is_ram_pc(uint32_t pc)
+{
+	return pc < NS_XL_RAM_PC_LIMIT;
 }
 
 #endif /* NS_XLATE_FETCH_MEMO_H */

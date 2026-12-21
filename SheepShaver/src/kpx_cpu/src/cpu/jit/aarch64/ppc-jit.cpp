@@ -6532,7 +6532,7 @@ static inline uint32_t ns_xl_insert_key(uint32_t pc)
 {
 	/* Only a block in the EA page xlate_prepare() admitted (s_xl_fetch_page) carries its key;
 	 * anything else published meanwhile stays unkeyed, as xlate_done() would leave it. */
-	return (s_xl_compile_key != 0xffffffffu && pc < 0x50000000u &&
+	return (s_xl_compile_key != 0xffffffffu && ns_xl_is_ram_pc(pc) &&
 	        s_xl_fetch_page == (pc & 0xfffff000u)) ? s_xl_compile_key : 0xffffffffu;
 }
 /* E5 (#1621 B-prime): a RAM-PC chain site re-patched by patch_chain_sites().  Under XLATE the only
@@ -6625,8 +6625,8 @@ static bool ns_xl_cross_ccmp_enabled()
  * 0 = not a guarded cross-page edge (the old rules apply). */
 static inline uint8_t ns_xl_cross_guard_kind(uint32_t owner_pc, uint32_t target_pc)
 {
-	if (!s_xl_jit_emit || s_xl_compile_key == 0xffffffffu || owner_pc >= 0x50000000u ||
-	    target_pc >= 0x50000000u || (owner_pc & 0xfffff000u) == (target_pc & 0xfffff000u) ||
+	if (!s_xl_jit_emit || s_xl_compile_key == 0xffffffffu || !ns_xl_is_ram_pc(owner_pc) ||
+	    !ns_xl_is_ram_pc(target_pc) || (owner_pc & 0xfffff000u) == (target_pc & 0xfffff000u) ||
 	    (target_pc & 3u) != 0 || !ns_xl_cross_chain_enabled())
 		return 0;
 	const uint32_t mode = s_xl_compile_key & 3u;
@@ -6766,7 +6766,7 @@ static uint64_t s_xl_repatch_ram = 0, s_xl_repatch_cross = 0, s_xl_repatch_refus
 static bool ns_xl_repatch_refused(const struct jit_chain_site *site, uint32_t target_pc,
                                   uint32_t **defer_lit_out, uint32_t *defer_tk_out)
 {
-	if (site->owner_pc >= 0x50000000u && target_pc >= 0x50000000u)
+	if (!ns_xl_is_ram_pc(site->owner_pc) && !ns_xl_is_ram_pc(target_pc))
 		return false;
 	if (site->xl_guard != 0) {
 		/* #2871 perf3: a guarded cross-page site links to any target compiled under a key its
@@ -13306,7 +13306,7 @@ static void emit_epilogue_with_pc(uint32_t next_pc,int passive_taken=1) {
 	 * (heartbeat jRAM), so the CPU-heavy startup verify ran ~3x slower. */
 	bool xl_chain_intrapage = false, xl_chain_deferred = false;
 	if (__builtin_expect(s_xl_jit_emit, false) && s_xl_compile_key != 0xffffffffu &&
-	    chain_site_compile_owner_pc < 0x50000000u && next_pc < 0x50000000u &&
+	    ns_xl_is_ram_pc(chain_site_compile_owner_pc) && ns_xl_is_ram_pc(next_pc) &&
 	    (chain_site_compile_owner_pc & 0xfffff000u) == (next_pc & 0xfffff000u)) {
 		/* Key probe only: no chain is decided here.  The chain-break guard
 		 * (jit_chain_break_target) still runs below before any chain is emitted or
@@ -13345,7 +13345,7 @@ static void emit_epilogue_with_pc(uint32_t next_pc,int passive_taken=1) {
 	}
 	const bool xl_chain_forbidden = __builtin_expect(s_xl_jit_emit, false) && !xl_chain_intrapage &&
 		!xl_chain_deferred && !xl_cross.kind &&
-		(chain_site_compile_owner_pc < 0x50000000u || next_pc < 0x50000000u);
+		(ns_xl_is_ram_pc(chain_site_compile_owner_pc) || ns_xl_is_ram_pc(next_pc));
 	if (xl_chain_forbidden)
 		++s_xl_chain_suppressed;
 	if (xl_chain_intrapage)
@@ -14009,7 +14009,7 @@ static inline bool jit_indirect_lookup_site_ok(uint32_t pc)
 	 * registered, so the two cannot drift), because only inside it is a ROM PC's dispatch
 	 * PC-keyed whatever the source.  Does NOT establish anything for a RAM or arena TARGET:
 	 * the emitted range test still sends every target outside the span to today's exit. */
-	if (s_xl_jit_emit && pc < 0x50000000u) {
+	if (s_xl_jit_emit && ns_xl_is_ram_pc(pc)) {
 		const uint64_t ap_lo = ns_xlate_rom_area_base;
 		const uint64_t ap_end = ap_lo + ns_xlate_rom_area_size;
 		const bool in_aperture = ns_xlate_rom_area_size != 0 && ap_lo <= 0x50000000ull &&
@@ -15009,9 +15009,9 @@ static void emit_ilk_ram_stub(void)
 			emit32(0xB9400000u | ((uint32_t)rd << 5) | (uint32_t)rd);
 		}
 	};
-	/* not_ram: target < 0x50000000 (when arena_cross is laid, >= 0x50000000 checks 0x680xxxxx
+	/* not_ram: target < NS_XL_RAM_PC_LIMIT (when arena_cross is laid, >= NS_XL_RAM_PC_LIMIT checks 0x680xxxxx
 	 * out of line before joining miss_not_ram, adding zero instructions to the hot RAM hit path). */
-	emit_load_imm32(RTMP1, (int32_t)0x50000000u);
+	emit_load_imm32(RTMP1, (int32_t)NS_XL_RAM_PC_LIMIT);
 	emit32(0x6B00001Fu | (RTMP1 << 16) | (RTMP2 << 5));               /* CMP w2, w1 */
 	uint32_t *not_ram_arena_bhs = NULL;
 	if (arena_cross) {
@@ -15890,15 +15890,17 @@ static inline bool jit_host_ras_bl_ok(uint32_t pc, uint32_t target)
 	     s1::chain_forbidden(chain_site_compile_owner_pc, ret_pc)))
 		return false;
 	if (__builtin_expect(s_xl_jit_emit, false)) {
-		if (pc < 0x50000000u) {
+		if (ns_xl_is_ram_pc(pc)) {
 			/* Caller continuation ret_pc must share the caller's 4 KiB page and xl_key. */
 			if (s_xl_compile_key == 0xffffffffu ||
 			    (chain_site_compile_owner_pc & 0xfffff000u) != (ret_pc & 0xfffff000u))
 				return false;
 		}
 		/* Reject cross-realm RAM<->ROM bl under XLATE (cannot direct-chain). */
-		const bool both_rom = (chain_site_compile_owner_pc >= 0x50000000u && target >= 0x50000000u);
-		const bool same_ram_pg = (chain_site_compile_owner_pc < 0x50000000u && target < 0x50000000u &&
+		const bool both_rom = (!ns_xl_is_ram_pc(chain_site_compile_owner_pc) &&
+		                       !ns_xl_is_ram_pc(target));
+		const bool same_ram_pg = (ns_xl_is_ram_pc(chain_site_compile_owner_pc) &&
+		                          ns_xl_is_ram_pc(target) &&
 		                          (chain_site_compile_owner_pc & 0xfffff000u) == (target & 0xfffff000u));
 		const uint8_t cross_k = ns_xl_cross_guard_kind(chain_site_compile_owner_pc, target);
 		if (!both_rom && !same_ram_pg && cross_k == 0)
@@ -16007,7 +16009,7 @@ static void emit_ras_call_epilogue(uint32_t pc, uint32_t target)
 
 	bool xl_chain_intrapage = false, xl_chain_deferred = false;
 	if (__builtin_expect(s_xl_jit_emit, false) && s_xl_compile_key != 0xffffffffu &&
-	    chain_site_compile_owner_pc < 0x50000000u && target < 0x50000000u &&
+	    ns_xl_is_ram_pc(chain_site_compile_owner_pc) && ns_xl_is_ram_pc(target) &&
 	    (chain_site_compile_owner_pc & 0xfffff000u) == (target & 0xfffff000u)) {
 		const struct jit_bc_entry *t = ns_xl_chain_key_probe(target);
 		xl_chain_intrapage = t && t->complete && t->chain_code && t->xl_key == s_xl_compile_key;
@@ -16084,7 +16086,7 @@ static void emit_ras_call_epilogue(uint32_t pc, uint32_t target)
 		             ((((uint32_t)adr_off >> 2) & 0x7ffffu) << 5) | RTMP1; /* ADR X1, cont_patch_loc */
 	}
 	bool cont_xl_ok = true;
-	if (__builtin_expect(s_xl_jit_emit, false) && ret_pc < 0x50000000u) {
+	if (__builtin_expect(s_xl_jit_emit, false) && ns_xl_is_ram_pc(ret_pc)) {
 		const struct jit_bc_entry *ct = ns_xl_chain_key_probe(ret_pc);
 		cont_xl_ok = ct && ct->complete && ct->chain_code && ct->xl_key == s_xl_compile_key;
 	}
@@ -16628,7 +16630,7 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 static void emit_indirect_lookup(uint32_t pc, bool lk, int charge, bool bclr_site = false)
 {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	const bool xl_ram_src = s_xl_jit_emit && pc < 0x50000000u;
+	const bool xl_ram_src = s_xl_jit_emit && ns_xl_is_ram_pc(pc);
 	/* #2927 C4 stage 4 + RAM bcctr: bclr and even-CTR bcctr sites may call the RAM-target stub. */
 	const bool ram_tgt = bclr_site ? (!lk && jit_indirect_lookup_ram_tgt_site())
 	                               : jit_indirect_lookup_ram_bcctr_site();
@@ -29279,7 +29281,7 @@ static inline uint32_t jit_cr_current_xl_key(uint32_t pc) {
 static inline bool jit_cr_xl_fetch_active(uint32_t pc) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
     return s_xl_jit_emit && s_xl_fetch_page != 0xffffffffu &&
-           s_xl_compile_key != 0xffffffffu && pc < 0x50000000u &&
+           s_xl_compile_key != 0xffffffffu && ns_xl_is_ram_pc(pc) &&
            (pc & 0xfffff000u) == s_xl_fetch_page;
 #else
     (void)pc;
@@ -29650,7 +29652,7 @@ static bool jit_content_reuse_try(uint32_t pc, const uint8_t *ram, size_t size,
         uint32_t *lit_loc = NULL;
         uint32_t lit_val = 0;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-        if (s_xl_jit_emit && (pc < 0x50000000u || target < 0x50000000u)) {
+        if (s_xl_jit_emit && (ns_xl_is_ram_pc(pc) || ns_xl_is_ram_pc(target))) {
             if (s->xl_guard != 0) {
                 if (!ns_xl_cross_target_key_ok(s->xl_guard, target, t->xl_key))
                     continue;
@@ -30372,7 +30374,7 @@ bool ppc_jit_aarch64_is_compilable_at(uint32_t pc, uint32_t msr)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (jit_ram_size_cached == 0)
 		return false;
-	if ((msr & 0x20u) == 0 || pc >= 0x50000000u || jit_boot_owned_contains(pc))
+	if ((msr & 0x20u) == 0 || !ns_xl_is_ram_pc(pc) || jit_boot_owned_contains(pc))
 		return false;
 	const ns_xl_fc_entry *fe = (const ns_xl_fc_entry *)ns_xlate_jit_fetch_memo_entry(pc);
 	if (!fe)
@@ -30403,7 +30405,7 @@ bool ppc_jit_aarch64_is_xlate_mapped_compilable(uint32_t pc, uint32_t msr, uint3
 		return false;
 	if (!ppc_jit_aarch64_xlate_handoff_enabled())
 		return false;
-	if ((pc & 3u) != 0 || (msr & 0x21u) != 0x20u || pc >= 0x50000000u)
+	if ((pc & 3u) != 0 || (msr & 0x21u) != 0x20u || !ns_xl_is_ram_pc(pc))
 		return false;
 	if (jit_boot_owned_contains(pc) || jit_interp_ranges_excluded(pc))
 		return false;

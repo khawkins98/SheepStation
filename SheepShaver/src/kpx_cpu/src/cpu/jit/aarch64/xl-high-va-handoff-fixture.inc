@@ -180,8 +180,9 @@ bool ppc_jit_aarch64_test_xl_high_va_handoff(uint8_t *ram, size_t size, powerpc_
 	}
 	if (ok) fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] case=pa-out-of-ram PASS\n");
 
-	/* 11. upper-bound: 0x4ffff000 is the highest valid RAM-PC page; >= 0x50000000 (incl. SheepMem) is refused. */
-	const uint32_t max_hi_pc = 0x4ffff000u;
+	/* 11. upper-bound: NS_XL_RAM_PC_LIMIT - 0x1000 is the highest valid RAM-PC page;
+	 * >= NS_XL_RAM_PC_LIMIT (incl. SheepMem) is refused. */
+	const uint32_t max_hi_pc = NS_XL_RAM_PC_LIMIT - 0x1000u;
 	ns_xl_fc_entry *max_memo = (ns_xl_fc_entry *)ns_xlate_jit_fetch_memo_entry(max_hi_pc);
 	ns_xl_fc_record(*max_memo, ns_xl_fc_tag(max_hi_pc, IR), xl_key,
 	                g_guest_tlb_fetch_epoch, NS_XL_FC_CLS_JIT_KEY, 2u);
@@ -195,7 +196,8 @@ bool ppc_jit_aarch64_test_xl_high_va_handoff(uint8_t *ram, size_t size, powerpc_
 	                g_guest_tlb_fetch_epoch, NS_XL_FC_CLS_JIT_KEY, 2u);
 	ok = ok && require(!ppc_jit_aarch64_is_compilable_at(sheepmem_pc, IR), "sheepmem-memo-refused") &&
 	     require(!ppc_jit_aarch64_is_xlate_mapped_compilable(sheepmem_pc, IR, frame_pa), "sheepmem-gate-refused") &&
-	     require(!ppc_jit_aarch64_is_xlate_mapped_compilable(0x50000000u, IR, frame_pa), "0x50000000-gate-refused");
+	     require(!ppc_jit_aarch64_is_xlate_mapped_compilable(NS_XL_RAM_PC_LIMIT, IR, frame_pa),
+	             "ram-pc-limit-gate-refused");
 	memset(sm_memo, 0, sizeof(*sm_memo));
 	if (ok) fprintf(stderr, "[JIT-XL-HIGH-VA-SELFTEST] case=upper-bound PASS\n");
 
