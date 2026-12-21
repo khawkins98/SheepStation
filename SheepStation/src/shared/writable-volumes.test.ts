@@ -16,6 +16,7 @@ import {
   volumeRowSummary,
   volumeStateLabel,
   volumeWhere,
+  workDiskCreationToast,
   type VolumeActionResult,
   type WritableVolumeView,
 } from "./writable-volumes.ts";
@@ -208,6 +209,22 @@ describe("how an outcome is announced", () => {
     const busy = volumeActionToast(result({ ok: false, busy: true, outcome: "refused-busy" }));
     expect(busy.tone).toBe("info");
     expect(busy.message).toContain("Quit the application");
+  });
+
+  it("acknowledges a created Work Disk when live attachment needs the driver", () => {
+    const refusal = result({
+      ok: false,
+      outcome: "driver-not-installed",
+      message: "Mac OS is not ready for a new disk yet. Wait for the desktop, then try again.",
+    });
+    expect(workDiskCreationToast(refusal, "Work Disk", {
+      running: true, armedAtLaunch: false,
+    })).toMatchObject({ tone: "info", message: '"Work Disk" was created. Restart this Mac to use it.' });
+    expect(workDiskCreationToast(refusal, "Work Disk", {
+      running: true, armedAtLaunch: true,
+    })).toMatchObject({ tone: "info", message: '"Work Disk" was created. Check Drive 2 for its connection status.' });
+    expect(workDiskCreationToast(result({ ok: false, outcome: "open-failed" }), "Work Disk", null).tone)
+      .toBe("error");
   });
 
   it("reports a real failure as an error", () => {

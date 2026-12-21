@@ -8,6 +8,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased (towards v1.0.0)
 
+- **Work Disk** can attach while a newly imported Mac OS 9.2.2 system is running.
 - **SheepStation Display** matches the previous default desktop tones in 32-bit color mode.
 - **Setup and resume.** The Library identifies the startup installer disc, and the import assistant explains how to recover from ambiguous or locked system partitions. Installer-boot snapshots restore the system disk in its original slot.
 - **Hosted OpenGL Preview.** Macs using a separate ROM file get startup-partition guidance in Display and Guest Tools before making changes inside Mac OS.

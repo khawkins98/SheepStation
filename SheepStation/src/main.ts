@@ -136,6 +136,7 @@ import {
   volumeActionToast,
   volumeIsStranded,
   volumeStateLabel,
+  workDiskCreationToast,
   type VolumeActionResult,
   type WritableVolumesStatus,
 } from "./shared/writable-volumes.ts";
@@ -7731,9 +7732,10 @@ async function handleAction(e: Event) {
           const result = await invoke<VolumeActionResult>("create_work_disk", {
             id, name, sizeMb,
           });
-          announceVolumeAction(result, `"${name}" is ready.`);
           vms = await loadVms();
-          await refreshWritableVolumes(id);
+          const status = await refreshWritableVolumes(id);
+          const { message, tone, durationMs } = workDiskCreationToast(result, name, status);
+          showToast(message, tone, durationMs);
           await emit("vm-updated", { id });
         }, "Formatting an HFS volume Mac OS can use.");
       } catch (err) {

@@ -7002,7 +7002,7 @@ fn apply_auto_confirm_repair_env(
     }
 }
 
-/// Arm one supplementary `.Disk` instance on an eligible installed NewWorld Mac.
+/// Arm the supplementary `.Disk` driver for an installed Mac or a preflighted import.
 /// The driver starts empty when no launch volume is available, so runtime attach
 /// still works. Startup Work is verified before it enters the launch environment;
 /// later volumes use RPC. Shared Folder's unit-62 choice is made only after the
@@ -7010,9 +7010,10 @@ fn apply_auto_confirm_repair_env(
 fn apply_writable_volumes_env(
     id: &str,
     profile: &VmProfile,
+    resolved_rom_family: Option<&str>,
     env_vars: &mut std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    apply_writable_volumes_env_with_verifier(id, profile, env_vars, |image| {
+    apply_writable_volumes_env_with_verifier(id, profile, resolved_rom_family, env_vars, |image| {
         volumes::verify_native_hfsplus(image)
     })
 }
@@ -7020,16 +7021,29 @@ fn apply_writable_volumes_env(
 fn apply_writable_volumes_env_with_verifier(
     id: &str,
     profile: &VmProfile,
+    resolved_rom_family: Option<&str>,
     env_vars: &mut std::collections::HashMap<String, String>,
     verify: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    // Only arm `.Disk` (Option 1A) on installed, persistent NewWorld Macs. Uninstalled
-    // installer media (e.g. iso-922) has UT[62]==0 and aborts Shut Down if armed.
-    if vm::writable_volumes_reason(profile).is_some() {
+    let can_use_writable_volumes = vm::writable_volumes_reason(profile).is_none();
+    // An imported system already passed media preflight. Its first boot changes
+    // target-pending to installed at Finder, after the driver must have been armed.
+    // Arm only the empty driver on this exact product path. The installer and any
+    // persisted launch volumes still require the existing installed-state checks.
+    let first_supported_import_boot = profile.is_native_separate_newworld()
+        && profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_PENDING)
+        && profile.system_disk_import.is_some()
+        && profile.system_disk.as_deref().is_some_and(|path| !path.is_empty())
+        && native_target::NativeTarget::declared(profile.os_target.as_deref())
+            == Ok(native_target::NativeTarget::MacOs922)
+        && resolved_rom_family == Some("v02.28");
+    if !can_use_writable_volumes && !first_supported_import_boot {
         return Ok(());
     }
-    let vm_dir = vm::vm_dir_for(id);
-    if let Some(volume) = first_launch_writable_volume(&vm_dir, profile) {
+    let startup_volume = can_use_writable_volumes
+        .then(|| first_launch_writable_volume(&vm::vm_dir_for(id), profile))
+        .flatten();
+    if let Some(volume) = startup_volume {
         // A persisted record names mutable host bytes, not an admission receipt. Recheck the
         // exact selected image before publishing any launch variable so post-record tampering
         // cannot reach the guest and a failed check leaves no partial image/RO environment.
@@ -7426,7 +7440,12 @@ fn spawn_vm_with_companion_and_ids(
             (profile.machine_target == "newworld").then_some(profile.guest_virtual_memory).flatten(),
             &mut resolved_env_vars,
         );
-        apply_writable_volumes_env(id, &profile, &mut resolved_env_vars)?;
+        apply_writable_volumes_env(
+            id,
+            &profile,
+            rom_selection.as_ref().map(|(binding, _)| binding.family.as_str()),
+            &mut resolved_env_vars,
+        )?;
     }
     check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
     apply_hosted_opengl_env(
@@ -13997,7 +14016,7 @@ mod main_tests {
         profile: &super::VmProfile,
         env: &mut HashMap<String, String>,
     ) {
-        apply_writable_volumes_env_with_verifier(id, profile, env, |_| Ok(())).unwrap();
+        apply_writable_volumes_env_with_verifier(id, profile, None, env, |_| Ok(())).unwrap();
     }
 
     /// An eligible NewWorld Mac starts the backend empty when no Work volume is
@@ -14012,6 +14031,51 @@ mod main_tests {
             Some("1")
         );
         assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+    }
+
+    #[test]
+    fn first_supported_import_boot_arms_only_the_empty_driver() {
+        let import = serde_json::json!({
+            "source_path": "/tmp/source.dsk",
+            "source_sha256": "test-hash",
+            "logical_bytes": 2147483648u64,
+            "allocated_bytes": 2147483648u64,
+            "copy_method": "clone",
+            "volume": "Mac OS",
+            "imported_at": "test"
+        });
+        for (role, has_import, target, rom, should_arm) in [
+            ("target-pending", true, "macos922", Some("v02.28"), true),
+            ("target-pending", false, "macos922", Some("v02.28"), false),
+            ("installer", true, "macos922", Some("v02.28"), false),
+            ("target-pending", true, "macos921", Some("v02.28"), false),
+            ("target-pending", true, "macos922", Some("v02.27"), false),
+            ("target-pending", true, "macos922", None, false),
+        ] {
+            let profile = profile_from_json(serde_json::json!({
+                "machine_target": "newworld",
+                "storage_topology": "native-separate-v1",
+                "newworld_boot_role": role,
+                "os_target": target,
+                "system_disk": "/tmp/test.sheepvm/system.dsk",
+                "system_disk_import": has_import.then(|| import.clone()),
+                "writable_volumes": [writable_volume_json(
+                    "work-disk", "/tmp/test.sheepvm/volumes/work.dsk", serde_json::json!({})
+                )],
+            }));
+            assert!(super::vm::writable_volumes_reason(&profile).is_some());
+            let mut env = HashMap::new();
+            apply_writable_volumes_env_with_verifier("test-vm", &profile, rom, &mut env, |_| {
+                panic!("an unconfirmed Mac must not present persisted writable media")
+            })
+            .unwrap();
+            assert_eq!(
+                env.get("NS_M18_DISK_CLASSIC").map(String::as_str),
+                should_arm.then_some("1"),
+                "role={role}, import={has_import}, target={target}, rom={rom:?}"
+            );
+            assert!(!env.contains_key("NS_M18_DISK_CLASSIC_IMAGE"));
+        }
     }
 
     #[test]
@@ -14150,7 +14214,7 @@ mod main_tests {
                     serde_json::json!({"read_only": kind == "library"}))]
             }));
             let mut env = HashMap::new();
-            let error = super::apply_writable_volumes_env("test-vm", &profile, &mut env)
+            let error = super::apply_writable_volumes_env("test-vm", &profile, None, &mut env)
                 .expect_err("tampered persisted image must fail the launch boundary");
             assert!(error.contains("nothing was attached"), "{error}");
             assert!(
@@ -14173,7 +14237,7 @@ mod main_tests {
         }));
         let mut env = HashMap::new();
         let mut verified = None;
-        apply_writable_volumes_env_with_verifier("test-vm", &profile, &mut env, |selected| {
+        apply_writable_volumes_env_with_verifier("test-vm", &profile, None, &mut env, |selected| {
             verified = Some(selected.to_path_buf());
             Ok(())
         })
