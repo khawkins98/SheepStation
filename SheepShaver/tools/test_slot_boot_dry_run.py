@@ -196,9 +196,12 @@ class ProvenanceFieldsAreCorrect(DryRunCase):
         binary.parent.mkdir(parents=True)
         binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         binary.chmod(0o755)
+        shared = binary_repo / "shared/fixture.c"
+        shared.parent.mkdir()
+        shared.write_text("int fixture_source;\n", encoding="utf-8")
         for args in (
             ("init", "-q"),
-            ("add", "--", str(binary.relative_to(binary_repo))),
+            ("add", "--", "SheepShaver/src", "shared"),
             ("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
              "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"),
         ):
