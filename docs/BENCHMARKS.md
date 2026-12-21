@@ -48,7 +48,7 @@ We ran Mac OS 9.2.2 with ROM `v02.28`, a G4, 256 MiB and guest VM on an Apple M5
 on AC power. Each launch had a private disk copy and exclusive measurement access.
 We kept normal code reuse and left all [three JIT experiments](dev/OPTIMIZATION-STATUS.md#opt-in-decisions)
 off. The runner sampled compiler activity and five-minute host load. Each included
-run passed the quiet-load check. The [Ptolemy beta 6 and 1.0 results](#ptolemy-beta-6-and-10-side-by-side)
+run passed the quiet-load check. The [Ptolemy 1.0 results](#ptolemy-10-benchmarks)
 and QEMU figures come from separate sessions.
 
 Finder startup, Control Strip and host CPU to Control Strip use medians of three boots. Other rows use arithmetic means.
@@ -938,7 +938,7 @@ visually verified score PNGs, and 100% bit-exact parity across all four cryptogr
 | Benchmark (`b01f7f4c` → `a8a2f4ea`) | Primary work / capacity delta | Measured delta |
 |---|---|---|
 | **Finder Idle Power (120 s, `installed.dsk`, quiet `load=1.19–1.82`)** | `NS_GCLK_IDLE_RELAX=1` + `NS_USB_OHCI_QUIET=1` (`hcca-frame` writes `-74.8%`, `schedule eds -74.9%`, `naks -88.3%`, `hid-retired=1`) | `intr_wkups/s` `6,700.4 → 1,587.8/s` (**`-76.3%`**, `4.22×` fewer); `pkg_idle_wkups/s` `3,450.1 → 579.1/s` (**`-83.2%`**, `5.96×` fewer; quiescent Finder `64.9–98.5/s`, **`-97.1%` to `-98.1%`**); `Sys%` `4.54% → 2.56%` (**`-43.6%`**); quiescent Finder total CPU `10.89% → 4.03–5.08%` (**`-63.0%`** in 4-arm W3-A isolation) |
-| **CINEBENCH 2003 (1 CPU, quiet `load=1.80`)** | Leaf contiguous-PA straddle fast path (`NS_JIT_XLATE_LEAF_STRADDLE`) + 4-way C-TLB (`NS_GUEST_TLB_4WAY`) + 68k arena dispatch hoisting | `328.0 → 350.0 CB-CPU` (`347, 353`, peak `353`, **`+6.71%`**, `6.25×` QEMU, `1.45×` Ptolemy 1.0b6); wall `84.04 → 78.83 s` (**`-6.21%`**); zero straddle cliff |
+| **CINEBENCH 2003 (1 CPU, quiet `load=1.80`)** | Leaf contiguous-PA straddle fast path (`NS_JIT_XLATE_LEAF_STRADDLE`) + 4-way C-TLB (`NS_GUEST_TLB_4WAY`) + 68k arena dispatch hoisting | `328.0 → 350.0 CB-CPU` (`347, 353`, peak `353`, **`+6.71%`**, `6.25×` QEMU); wall `84.04 → 78.83 s` (**`-6.21%`**); zero straddle cliff |
 | **Photoshop 7.0.1 Unsharp Mask (quiet `load=1.86`)** | `tlb misses_r` `8.05M → 1.62M` (**`-79.9%`**), `leaf_fastfill fallbacks` `9.38M → 2.96M` (**`-68.4%`**), `straddle_hits=57.9k`, `bcctr_ft_sites=123`, `sites_bclr=865` | Filter `2.219 → 2.116 s` (**`-4.64%`**, `1.72 s` CPU); cold launch `12.32 → 10.89 s` (**`-11.59%`**); TIFF open `2.04 → 1.82 s` (**`-10.94%`**) |
 | **MacBench 5.0 (`800×600×32`, quiet `load=1.67`)** | 4-way C-TLB + leaf straddle + 68k arena `bcctr` fall-through + quiet OHCI | CD-ROM `63,100 → 68,753` (**`+8.96%`**, `3.44×` QEMU), Disk `23,073 → 24,756` (**`+7.29%`**, `2.78×` QEMU), Graphics `28,209 → 28,499` (`+1.03%`, `1.83×` QEMU), suite CPU `57.77 → 56.91 s`; Processor bimodal parity (`5,717` vs. `5,636`, quiet headline `9,162` retained) |
 | **iTunes 2.0.4 MP3 160k (`load=1.32–3.91`)** | Retired ARM64 insns `33.24B → 32.91B` (**`-1.00%`**) | UI latency `3.219 → 3.136 s` (**`-2.58%`**, `1.33–1.41 s` CPU) |
@@ -977,168 +977,114 @@ Counterbalanced AC-power A/B packets on Apple M5 (`ns-host-lease exclusive --mea
 | **Speedometer 4.02 Full Suite** (`Cmd+A`, `640×480×32`, AC power, `n=2`) | Same `NS_JIT_MFTB_PAIR` + ATI Rage128 2D PM4 fast-paths | 8-bit QD `93.67` vs. QEMU `94.53` in the full suite, 16-bit QD `228.05` (`227.0–229.1`, **`1.27×` QEMU** `180.0`), Mix **`910.9`** (`2.94×` QEMU), FPU **`425.2`** (`6.42×` QEMU), Math **`23,001`** (`3.86×` QEMU), CPU `234.5` (`n=1`, `1.20×` QEMU `195.5`) |
 | **MacBench 5.0** (`800×600×32`, AC power, `n=2`) | Same ATI Rage128 2D PM4 + `mftb` pairing suite | Graphics **`32,015`** (`31,902–32,127`, **`+12.3%`** vs. Wave 3 `28,499`, **`2.06×` QEMU** `15,529`), Processor **`9,494`** (**`1.84×` QEMU** `5,153`), Disk **`24,378`** (`2.87×`), CD-ROM **`63,882`** (`3.24×`), `96.74 s` / `58.63 s` vs. `205.26 s` / `179.31 s` (`3.06×` less CPU) |
 
-### Ptolemy beta 6 and 1.0 side by side
+### Ptolemy 1.0 benchmarks
 
-**December 18–19, 2026 · Apple M5 on AC power.** Ptolemy 1.0 reached Finder 2.22 seconds
-sooner at the median. Speedometer’s largest gain was in 8-bit QuickDraw (+10.7%).
-Math and floating point went the other way. With two samples per release, small
-differences can reflect run-to-run variation.
+**December 18–19, 2026 · Apple M5 on AC power.** We tested
+[Ptolemy 1.0](https://github.com/dadanobel/ptolemy/releases/tag/v1.0-gold) with Mac OS 9.2.2,
+G4 7455, 512 MiB, Radeon 9000 with Classic NDRV and user networking.
+The display was 640×480×32 unless noted. Each launch used its own disk clone and
+fresh NVRAM. We checked the release ZIP against its published SHA-256 digest,
+used the exclusive measurement lock and recorded load with `ns-loadgate.sh`.
+We excluded runs with compiler activity or a load verdict other than QUIET.
+The SheepStation and QEMU results come from separate sessions.
 
-Both releases used Mac OS 9.2.2, G4 7455, 512 MiB,
-640×480×32 unless noted, Radeon 9000 with Classic NDRV and user networking. Each launch used its
-own disk clone and fresh NVRAM. We checked both release ZIPs against the published
-SHA-256 digests, used the exclusive measurement lock and recorded load with
-`ns-loadgate.sh`. Runs with a compiler detected or a load verdict other than QUIET
-were excluded. The SheepStation and QEMU results elsewhere on this page come from separate sessions.
+Lower times and higher scores are better. The first three rows use medians of
+the same three boots. The remaining rows use two-run means.
 
-| Test | Beta 6 runs | 1.0 runs | Beta 6 | 1.0 | Change |
-|---|---:|---:|---:|---:|---:|
-| Finder | 26.824, 28.311, 28.326 | 25.074, 26.088, 27.582 | 28.31 s | 26.09 s | −7.9% |
-| Control Strip | 29.588, 30.846, 31.116 | 27.596, 28.560, 29.851 | 30.85 s | 28.56 s | −7.4% |
-| Host CPU to Control Strip | 23.640, 24.740, 25.030 | 21.620, 22.880, 24.260 | 24.74 s | 22.88 s | −7.5% |
-| Speedometer CPU | 332.984, 359.530 | 367.098, 339.459 | 346.3 | 353.3 | +2.0% |
-| Speedometer Disk | 4.711, 4.564 | 4.818, 4.532 | 4.638 | 4.675 | +0.8% |
-| Speedometer Math | 25353.246, 25889.075 | 25882.285, 22657.465 | 25,621.2 | 24,269.9 | −5.3% |
-| Speedometer Mix | 910.416, 888.382 | 867.102, 898.772 | 899.4 | 882.9 | −1.8% |
-| Speedometer FPU | 573.921, 577.989 | 542.636, 550.624 | 576.0 | 546.6 | −5.1% |
-| Speedometer 8-bit QuickDraw | 221.035, 223.367 | 243.215, 248.797 | 222.2 | 246.0 | +10.7% |
-| Speedometer 16-bit QuickDraw | 354.672, 338.666 | 318.642, 354.599 | 346.7 | 336.6 | −2.9% |
-| CINEBENCH 2003 (CB-CPU) | 356, 358 | 360, 356 | 357.0 | 358.0 | +0.3% |
-| Render wall time | 78.253, 78.210 | 78.018, 78.513 | 78.23 s | 78.27 s | +0.04% |
-| Finder duplicate | 11.937, 11.231 | 11.266, 11.168 | 11.58 s | 11.22 s | −3.2% |
-| Fractal Carbon (MFlops) | 4968.9, 4628.2 | 4968.9, 4938.6 | 4,798.5 | 4,953.8 | +3.2% |
-| Photoshop Unsharp Mask | 2.510, 2.546 | 2.434, 2.663 | 2.53 s | 2.55 s | +0.8% |
-| iMovie H.263 export | 2.808, 2.612 | 2.954, 2.976 | 2.71 s | 2.97 s | +9.4% |
-| iTunes 2.0.4 MP3 encode | 2.886, 2.932 | 2.956, 3.160 | 2.91 s | 3.06 s | +5.1% |
-| MacBench Processor | 18723, 18501 | 18538, 18545 | 18,612.0 | 18,541.5 | −0.4% |
-| MacBench Disk | 8057, 5452 | 6541, 5810 | 6,754.5 | 6,175.5 | −8.6% |
-| MacBench Graphics | 7091, 26439 | 25447, 22155 | 16,765.0 | 23,801.0 | +42.0% |
-| MacBench CD-ROM | 13848, 32937 | 31218, 32308 | 23,392.5 | 31,763.0 | +35.8% |
+| Test | Ptolemy 1.0 runs | Summary |
+|---|---:|---:|
+| Finder | 25.074, 26.088, 27.582 | 26.09 s |
+| Control Strip | 27.596, 28.560, 29.851 | 28.56 s |
+| Host CPU to Control Strip | 21.620, 22.880, 24.260 | 22.88 s |
+| Speedometer CPU | 367.098, 339.459 | 353.3 |
+| Speedometer Disk | 4.818, 4.532 | 4.675 |
+| Speedometer Math | 25882.285, 22657.465 | 24,269.9 |
+| Speedometer Mix | 867.102, 898.772 | 882.9 |
+| Speedometer FPU | 542.636, 550.624 | 546.6 |
+| Speedometer 8-bit QuickDraw | 243.215, 248.797 | 246.0 |
+| Speedometer 16-bit QuickDraw | 318.642, 354.599 | 336.6 |
+| CINEBENCH 2003 (CB-CPU) | 360, 356 | 358.0 |
+| Render wall time | 78.018, 78.513 | 78.27 s |
+| Finder duplicate | 11.266, 11.168 | 11.22 s |
+| Fractal Carbon (MFlops) | 4968.9, 4938.6 | 4,953.8 |
+| Photoshop Unsharp Mask | 2.434, 2.663 | 2.55 s |
+| iMovie H.263 export | 2.954, 2.976 | 2.97 s |
+| iTunes 2.0.4 MP3 encode | 2.956, 3.160 | 3.06 s |
+| MacBench Processor | 18538, 18545 | 18,541.5 |
+| MacBench Disk | 6541, 5810 | 6,175.5 |
+| MacBench Graphics | 25447, 22155 | 23,801.0 |
+| MacBench CD-ROM | 31218, 32308 | 31,763.0 |
 
-Change is 1.0 relative to beta 6, calculated before rounding. Lower times and higher
-scores are better. The first three rows use medians of the same three alternating
-boot pairs (five-minute load 2.49–2.80). The clean install used ROM v02.28 with guest VM on. Finder requires the menu bar and Trash.
+The clean install used ROM v02.28 with guest VM on. Finder requires the menu bar and Trash.
 The next milestone also requires the Control Strip. Engine screenshots sampled
 both at 0.25 s intervals with the ClassicBench CD attached.
 
-The seven Speedometer 4.02 rows use arithmetic means, Quadra 605 = 1. We ran the
-full suite (Cmd+A) in beta / 1.0 / 1.0 / beta order with the benchmark disc and
-Macintosh HD as the writable target (five-minute load 2.80–3.48). We read both
-the detailed panels and foreground CPU panel. Compare 8-bit results with the
-full-suite scores above, not the standalone Cmd+G run.
+Speedometer 4.02 uses a Quadra 605 as 1.0. We ran the full suite (Cmd+A) with the
+benchmark disc and Macintosh HD as the writable target. We read the detailed
+panels and foreground CPU panel. Compare 8-bit results with the full-suite
+scores above. The standalone Cmd+G test runs separately.
 
-CINEBENCH 2003 used one CPU, the same ABBA order and the ClassicBench disc
-(five-minute load 2.40–2.78). The wall interval includes pointer positioning and
-polling for the result. We read the final panels visually because OCR mistook
-some leading 3s for 5s. All four 300×305 RGB crops matched the castle hash below.
-The 0.3% score difference is smaller than the spread of the 1.0 runs.
+CINEBENCH 2003 used one CPU and the ClassicBench disc. The wall interval includes
+pointer positioning and polling for the result. We read the final panels visually
+because OCR mistook some leading 3s for 5s. Both 300×305 RGB crops matched the
+castle hash below.
 
-For the remaining tests we also report means in the same ABBA order. Finder
-duplicated the System Folder on the clean install. Timing starts at Cmd+D and
+Finder duplicated the System Folder on the clean install. Timing starts at Cmd+D and
 ends when the copy dialog disappears. We verified the copy in the disk window.
 AltiVec Fractal Carbon 1.3 ran from its own prepared image and disc. Its window
-title reports MFlops. The slowest beta run accounts for most of the difference.
+title reports MFlops.
 
 For Photoshop 7.0.1 we timed Return in the Unsharp Mask dialog to the first
 frame with enabled menus and a repainted canvas (4096×4096 TIFF, 150%, 5 px,
-threshold 0). The 230×230 RGB preview crop matched SheepStation in all four
-runs. For iMovie 2.0.1 we exported the five-second DV fixture at 1024×768
+threshold 0). The 230×230 RGB preview crop matched SheepStation in both runs.
+For iMovie 2.0.1 we exported the five-second DV fixture at 1024×768
 using CD-ROM Movie, Medium. Timing runs from Save until the main window
-returns. All four 396,520-byte movies matched the reference H.263 stream
+returns. Both 396,520-byte movies matched the reference H.263 stream
 and decoded video and audio hashes. Both tests used separate prepared disks.
 Frame polling limits precision, especially on these short tasks.
 
-On December 19, iTunes 2.0.4 converted a 30-second AIFF to a 160 kbps MP3
-in each of four runs. We timed the Choose click to the first frame after
-conversion where the Converting banner was gone and the library showed
-two tracks totaling 1:00. The mean gap of 0.15 s was smaller than the
-0.21–0.28 s between the final two sampled frames of each conversion.
-All four 603,433-byte files matched the reference MP3 byte for byte
+On December 19, iTunes 2.0.4 converted a 30-second AIFF to a 160 kbps MP3.
+We timed the Choose click to the first frame after conversion where the Converting
+banner was gone and the library showed two tracks totaling 1:00.
+Both 603,433-byte files matched the reference MP3 byte for byte
 (SHA-256 `d8d3cbd0e53aa4b3951c18e09e2759a8c001af6c7ccd46332d7c9971171d9682`).
 
 MacBench 5.0 ran on December 19 at 800×600 with its own CD and a fresh clone
 of the installed system for each run. Scores are relative to a Power Macintosh
 G3/300 at 1,000. We read all four scores from each completed main test panel.
-The first beta run was overnight and the remaining three were in the morning.
-Processor scores differed by less than 1% on average. For Disk, Graphics and
-CD-ROM, both 1.0 results fell within the wide range of the two beta runs.
-Those means alone cannot establish a release gain or regression.
+The table above keeps the original two-run means. The medians below include a
+third run, with five-minute host load ranging from 1.31 to 1.58 over 33 samples
+and no compiler activity detected.
 
-We repeated the same suite once per release on December 19. The table above
-keeps the original two-run means. The medians below include all three runs.
-
-| MacBench 5.0 | Beta 6 repeat | 1.0 repeat | Beta 6 median | 1.0 median |
-|---|---:|---:|---:|---:|
-| Processor | 18,698 | 18,676 | 18,698 | 18,545 |
-| Disk | 7,844 | 7,320 | 7,844 | 6,541 |
-| Graphics | 27,767 | 19,534 | 26,439 | 22,155 |
-| CD-ROM | 28,799 | 32,758 | 28,799 | 32,308 |
-
-Five-minute host load ranged from 1.86 to 2.29 for the beta 6 repeat and
-1.31 to 1.58 for 1.0 (33 samples each, no compiler activity detected).
-The low first beta 6 Graphics score of 7,091 pulls its original mean down.
-The three-run median puts beta 6 ahead, reversing the order. The cause of
-the variation remains unknown.
+| MacBench 5.0 | Third run | Three-run median |
+|---|---:|---:|
+| Processor | 18,676 | 18,545 |
+| Disk | 7,320 | 6,541 |
+| Graphics | 19,534 | 22,155 |
+| CD-ROM | 32,758 | 32,308 |
 
 ### Earlier Ptolemy sessions under different loads
 
-These December 2026 observations use the same Apple M5, 512 MiB G4 7455 configuration,
-Mac OS 9.2.2 disk and 640×480 display. The engines came from the
-[beta 6](https://github.com/dadanobel/ptolemy/releases/tag/v1.0-beta6) and
-[1.0](https://github.com/dadanobel/ptolemy/releases/tag/v1.0-gold) releases.
-The sessions differed in host load and sample count.
+On December 16, Ptolemy 1.0 rendered the CINEBENCH scene at 266 and 275 CB-CPU
+(mean 270.5) under contention. Starting five-minute loads were 9.45 and 8.37.
+Three boots averaged 39.7 s to Finder and 44.1 s to the Control Strip, with
+starting loads of 15.00, 23.26 and 22.00. SheepStation averaged 37.0 s to Finder
+in that session. The quiet nine-run repeat below covered SheepStation only.
 
-| Workload | Beta 6 (Dec 10–11) | 1.0 (Dec 16) |
-|---|---:|---:|
-| CINEBENCH 2003, one CPU, higher is better | 242 CB-CPU (one manual run) | 266, 275 CB-CPU (mean 270.5) |
-| Launch to Finder, mean | 27.5 s (7 boots) | 39.7 s (3 boots) |
-| Launch to Control Strip, mean | 30.1 s (same boots) | 44.1 s (same boots) |
-
-The beta run was manual and the two 1.0
-renders ran under contention (starting five-minute loads of 9.45 and 8.37).
-The 1.0 boot trials started at five-minute loads of 15.00, 23.26 and 22.00.
-Even SheepStation took 37.0 s on average to reach Finder in that session.
-These samples cannot isolate a release speedup or a startup regression.
-
-Both 1.0 renders matched both SheepStation renders from the same session across
+Both Ptolemy renders matched both SheepStation renders from the same session across
 the 300×305 RGB castle crop (SHA-256 `971cb0539557f803049ddd82c43518a001149f353bfccb29567dbcf7dd022dfd`).
-The quiet nine-run repeat below covered SheepStation only.
 
-### Ptolemy 1.0 beta 6 on the Same Mac OS 9.2.2 Disk (2026-12-10/11)
+On December 10–11, SheepStation `07c6343a` with 256 MiB reached Finder in 13.1,
+13.3 and 14.2 s, and the Control Strip in 15.2, 15.2 and 16.3 s (10.0–11.4 s host CPU).
+CINEBENCH scored 270.5 CB-CPU on that build.
 
-[Ptolemy](https://github.com/dadanobel/ptolemy) is a third-party PowerPC Mac emulator for Apple
-silicon (GPL-2.0-or-later). Its CPU core, Epicycle, translates PowerPC to ARM64 and runs the result
-inside a Hypervisor.framework vCPU ([evaluation history](planning/EPICYCLE-DECISION.md)).
-Beta 6 (`v1.0-beta6`, release `Ptolemy-1.0b6.zip`) added native Mac OS 9.2.2. All runs were on the
-same Apple M5 under the host boot lock (`ns_flock.py --mode exclusive`), each from a fresh APFS clone of
-the clean-installed 2 GiB disk used above, with the ClassicBench disc
-(`classic-bench-cd.cdr`) attached.
-
-| Arm | Engine and configuration |
-|---|---|
-| SheepStation | `07c6343a` (`main` before PR #36), `newworld-native-product-v0228`, 256 MiB, G4, 640×480×32, VNC |
-| Ptolemy | 1.0b6 release `ptolemy-engine`, launched with the arguments Ptolemy.app uses for Mac OS 9 (`openbios-ppc-v5`, `--cpu 7455`, `--radeon-fast`, Radeon 9000 `--radeon-id 4966`, `--vram-mb 64`, GMAC + user NAT, `PT_DISPLAY_NDRV=classic`) except the display mode, pinned to `PT_EDID_MODE=640x480` to match the suite (the app uses `screen/1.5`, full screen); **512 MiB** (its minimum), booting `hd:6` directly; the disk was not modified and Ptolemy Tools Classic was not installed |
-
-| Measurement | SheepStation | Ptolemy 1.0b6 | Ratio |
-|---|---:|---:|---:|
-| Cold boot to Finder desktop (launch → menu bar + Trash, the suite's `desktop_s`) | **13.1 / 13.3 / 14.2 s** (3 runs, interleaved with Ptolemy); 13.9–14.2 s on `0a5ac363` | 28.3, 26.8, 27.8, 28.5, 27.5, 27.5, 26.0 s (mean **27.5 s**, 7 runs) | **~2.0×** |
-| Cold boot to desktop with Control Strip drawn (launch → menu bar + Trash + Control Strip, same detectors) | **15.2 / 15.2 / 16.3 s** (3 runs, interleaved with Ptolemy) | 31.0, 29.5, 30.5, 31.5, 30.0, 29.8, 28.5 s (mean **30.1 s**, 7 runs) | **~1.9×** |
-| Host CPU to that desktop | **10.0–11.4 s** | 21.6–25.9 s | **~2.2×** |
-| CINEBENCH 2003, Rendering (1 CPU) | **350 CB-CPU** 2-run mean on `a8a2f4ea` (`347, 353`, table above); 270.5 on `07c6343a` | **242 CB-CPU** (1 run, driven by hand in Ptolemy's window; host load 4–6) | **1.45×** (`1.12×` vs. `07c6343a`) |
-
-- **Boot milestone.** Ptolemy is timed from 0.25 s engine screenshots; SheepStation from VNC polling.
-  Both use the `is_menubar_candidate` / `is_trash_drawn` / `is_control_strip_drawn` detectors of the
-  suite above. Three further Ptolemy boots ran while other sessions loaded the host (34.8 s, and two of about 53 s at load average above 100) and are excluded.
-- **QEMU at the same milestones.** 30.8 s (Finder desktop) and 33.8 s (Control Strip), from the cold-startup table above: Ptolemy boots Mac OS 9 about 10% faster than QEMU.
-- **Where Ptolemy's boot time goes.** Its `PT_STATS` show Mac OS 9's NanoKernel `sc` (250k–654k per
-  10 s) and `mtmsr`/`mtsr` (582k in the first 10 s) leaving the vCPU for its host interpreter, and up
-  to 4.5 s per 10 s in that interpreter. This looks like untuned Mac OS 9 trap handling rather than a limit
-  of the hypervisor design; we did not measure that.
-- **CINEBENCH.** Ptolemy's `--input-script` pointer path did not reach Mac OS 9 reliably, so the
-  render was run by hand. It is one sample with other sessions active (load average 4–6) and may read
-  a few percent low.
-- **Not compared.** Ptolemy's Mac OS 9 hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) goes
-  beyond SheepStation's experimental Rage 128 Pro 3D; no 3D benchmark was run.
+**Earlier diagnostic only.** Ptolemy’s [Epicycle CPU core](planning/EPICYCLE-DECISION.md)
+translates PowerPC to ARM64 and runs the result inside a Hypervisor.framework vCPU.
+Ptolemy beta 6 exposed boot-time `PT_STATS` for
+PowerPC instructions that left the vCPU. Its host interpreter
+handled 250k–654k NanoKernel `sc` calls per 10 s and 582k `mtmsr`/`mtsr` operations
+in the first 10 s. It spent up to 4.5 s per 10 s in the interpreter. We have no
+matching 1.0 counters to explain its current boot time.
 
 ### Ptolemy 1.0 (v1.0-gold) and Quiet CINEBENCH 2003 Re-verification (2026-12-17)
 

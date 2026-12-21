@@ -211,7 +211,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .compare-table th,.compare-table td{border-bottom:1px solid #ddd;padding:9px 12px;text-align:left;vertical-align:top}
 .compare-table thead th{background:var(--site-panel);font-size:12px;text-transform:uppercase;letter-spacing:.8px}
 .compare-table tbody th{font-weight:bold;background:var(--site-panel);min-width:120px}
-.compare-table.bench-pairs{width:100%;min-width:680px;font-variant-numeric:tabular-nums}
+.compare-table.bench-pairs{width:100%;min-width:460px;font-variant-numeric:tabular-nums}
 .bench-pairs tr th:first-child{position:sticky;left:0;min-width:110px;box-shadow:1px 0 #ccc}
 .bench-pairs :is(td,th:not(:first-child)){text-align:right;white-space:nowrap}
 @media(max-width:520px){

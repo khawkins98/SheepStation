@@ -74,7 +74,7 @@ We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtua
 The [December 20 source build](docs/BENCHMARKS.md#december-20-rc3-source-build) supplied the
 results below except for [iMovie, retested December 21](docs/BENCHMARKS.md#december-21-imovie-retest).
 The RC2 download predates these builds. QEMU 11.0.2 and Ptolemy ran separately
-on the same host. Ptolemy used a G4 7455 with 512 MiB.
+on the same host. [Ptolemy 1.0](docs/BENCHMARKS.md#ptolemy-10-benchmarks) used a G4 7455 with 512 MiB.
 
 | Workload | SheepStation | Ptolemy 1.0 | QEMU 11.0.2 | SheepStation vs. QEMU |
 |---|---:|---:|---:|---:|
@@ -90,10 +90,6 @@ The [full results](docs/BENCHMARKS.md) include MacBench 5.0, Speedometer 4.02 an
 graphics tests for SheepStation Display and the opt-in Hosted OpenGL Preview.
 In a [Quake III test with Virtual Memory on](docs/BENCHMARKS.md#quake-iii-with-virtual-memory-on),
 resuming compiled game code after OpenGL calls raised the median from 31.25 to 139.90 FPS.
-
-**Ptolemy beta 6 vs. 1.0.** In six alternating boots on the same M5, median time to
-Finder fell from **28.31 to 26.09 seconds**. In Speedometer 4.02, 8-bit QuickDraw rose
-10.7% and FPU fell 5.1%. CINEBENCH was nearly unchanged at 357 vs. 358 CB-CPU. [See the paired results and earlier samples](docs/BENCHMARKS.md#ptolemy-beta-6-and-10-side-by-side).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
