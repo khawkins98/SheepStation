@@ -80,7 +80,7 @@ docs/UPSTREAM-LINEAGE-SYNC.md records the review history.
     v0.2.2 (781c360681), in SheepShaver/src/opengl_spike/ and the "SheepRazor
     OpenGL.bin" guest library on the Guest Tools disc; the QuickDraw region
     and window-mask algorithm in seamless_regions.cpp; IOSurface frame upload
-    in video_sdl3.cpp and utils_macosx.mm; color cursors (74d93b1250); AltiVec
+    in video_sdl3.cpp and utils_macosx.mm; color cursors (fc296c63c6); AltiVec
     rounding (c663492868, 0d9adb6795); and the floating-point test oracle in
     isa_fp_oracle.py (310e219e91, e0509299ed).
   * asvitkine/macemu, kanjitalk755/macemu and cebix/macemu (Alexei Svitkine):
