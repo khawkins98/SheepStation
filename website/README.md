@@ -66,7 +66,7 @@ selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github
 artifact/deployment model. Download buttons point to the `v1.0.0-rc.3` release page
 (`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.3`), with build-from-source
 pointers to the public README. Verify the tag exists on GitHub Releases before deploying, and update
-the links when a newer release replaces rc.2. The live hero captures show the native SDL3 Console from a development build.
+the links when a newer release replaces rc.3. The live hero captures show the native SDL3 Console from a development build.
 
 Still to do for the 1.0 release (the `v1.0.0-rc.3` download links are prepared):
 
