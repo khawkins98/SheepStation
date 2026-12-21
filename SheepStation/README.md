@@ -229,10 +229,12 @@ for this startup. You can insert another later after ejecting the first.
 
 1. For a new Mac OS 9.2.2 installation with separate disks and Shared Folders disconnected,
    select **Choose recommended applications…**, then **Eject CD & Start Mac**.
-2. When Finder opens, choose a trusted local `Sheep Updates.dsk` or the matching
-   `Sheep Updates-<catalog hash>.dsk` from your private feed builder. Cancel to skip.
-   You can also use **Mac Settings → Guest Services → Insert Sheep Updates…** while
-   the Mac is running. Leave SheepDisk access off.
+2. When Finder opens, SheepStation downloads and verifies the disc if an Apps
+   channel is configured. Otherwise, choose a trusted local `Sheep Updates.dsk`
+   or the matching `Sheep Updates-<catalog hash>.dsk`. Cancel to skip.
+   For a Mac that is already installed, open **Mac Settings → Guest Services**
+   while it is running and choose **Download and Insert Sheep Apps**, when
+   available, or **Insert Sheep Updates…** for a local file. Leave SheepDisk access off.
 3. In Finder, open the read-only disc. Drag the entire **Sheep Updates** folder to the
    writable Mac OS desktop. Keep **SheepPkg** and **Packages** beside **Sheep Update**.
    For an upgrade, quit the apps and back up the entire existing folder. Replace
@@ -245,7 +247,7 @@ for this startup. You can insert another later after ejecting the first.
    and wait for its icon to disappear. Reserve **Force Eject** for a stuck disc.
 
 The catalog works offline. Only use local media you trust. The optional
-[private channel](../docs/dev/STATION-DISK.md#private-full-disc-channel) checks the
+[download channel](../docs/dev/STATION-DISK.md#private-full-disc-channel) checks the
 entire disc against a configured SHA-256 digest on download and on each cached use.
 The catalog hash in a filename covers only the catalog. No Apple software is included. See
 [private disc checks and limits](../docs/dev/STATION-DISK.md#sheep-updates).

@@ -1409,6 +1409,11 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
       const session = await invoke<DiskService | null>("guest_services_status", { id });
       if (!session?.ready) throw new Error("Check Guest Services in Mac Settings. Shared Folders must be disconnected.");
       token = session.token;
+      // Choosing recommended apps at Finish Installation authorizes the
+      // configured channel for this run. Other entry points specify their source.
+      if (insert && kind === "updates" && expectedRunId !== undefined && session.private_updates) {
+        updateSource = "download";
+      }
     }
     const mac = vms.find(vm => vm.id === id);
     if (!mac) return;
@@ -1428,7 +1433,10 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
     if (!insert && !await confirmForceEject()) return;
     const changeDisc = () => invoke<void>("guest_depot", { id, kind, token, source, expectedRunId, updateSource });
     if (updateSource) {
-      if (storageBusy) return;
+      if (storageBusy) {
+        if (expectedRunId === undefined) return;
+        throw new Error("Wait for the current storage operation to finish.");
+      }
       await withStorageBusy(id, updateSource === "download"
         ? "Downloading and verifying Sheep Updates…" : "Verifying cached Sheep Updates…",
         changeDisc, "The disc will be inserted after verification. Installation starts only when you choose it in Mac OS.");
@@ -1441,7 +1449,10 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
     else if (insert && kind === "updates") showToast(UPDATE_STEPS, "success", 25000);
     else showToast(`${name} ${insert ? "inserted" : "ejected"}`, "success");
   } catch (error) {
-    showToast(`Could not ${insert ? "insert" : "eject"} ${name}. ${error}`, "error", 12000);
+    const recovery = updateSource === "download" && expectedRunId !== undefined
+      ? " In Mac Settings → Guest Services, retry the download, insert a verified cached copy, or choose a local disc."
+      : "";
+    showToast(`Could not ${insert ? "insert" : "eject"} ${name}. ${error}${recovery}`, "error", 12000);
   }
 }
 

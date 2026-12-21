@@ -567,7 +567,7 @@ describe("focused hardware editors", () => {
 
 describe("Guest Services", () => {
   const diskService = { token: "run", runtime: false, updates: false, depot: false, ready: true, mode: "info" as const, report: "/private/<report>" };
-  it("limits private downloads to a configured, ready Mac with no service disc", () => {
+  it("offers Sheep Apps downloads only when configured and keeps the local picker", () => {
     const page = (changes: Partial<typeof diskService> & { private_updates?: boolean }) =>
       renderHardwarePage(mac, true, "guest-services", { ...context, diskService: { ...diskService, ...changes } });
     for (const action of ["guest-updates-download", "guest-updates-cached"]) {
@@ -576,6 +576,9 @@ describe("Guest Services", () => {
       expect(page({ private_updates: true, ready: false })).not.toContain(action);
       expect(page({ private_updates: true, updates: true })).not.toContain(action);
     }
+    expect(page({})).toContain("Insert Sheep Updates…");
+    expect(page({ private_updates: true })).toContain("Download and Insert Sheep Apps");
+    expect(page({ private_updates: true })).toContain("Insert Sheep Updates…");
   });
   it("only offers access after a live handshake", () => {
     for (const [running, ready] of [[false, true], [true, false]]) {
