@@ -77,7 +77,7 @@ assert 'MachineProfileIsNewClassic()' in ok_body, 'NewClassic (PkCountHook) not 
 # rom-area aperture and with its switch on; the fixture drives both behaviourally (xlate arms).  The
 # pins name what the fixture cannot see: the record is written by the registration itself, from the
 # same two values, and the predicate reads that record (not a constant of its own).
-xl = re.search(r'if \(s_xl_jit_emit && pc < 0x50000000u\) \{(.*?)\n\t\}', ok_body, re.S)
+xl = re.search(r'if \(s_xl_jit_emit && ns_xl_is_ram_pc\(pc\)\) \{(.*?)\n\t\}', ok_body, re.S)
 assert xl, 'RAM-source-under-XLATE branch missing from jit_indirect_lookup_site_ok'
 xl_body = xl.group(1)
 for needle in ('ns_xlate_rom_area_size != 0', 'ap_lo <= 0x50000000ull', '0x50000000ull + span <= ap_end',
@@ -117,6 +117,8 @@ assert re.search(r'jit_runtime_enabled\(\) &&\s*!ns_nk_copy_access_active\(regs_
 #     route and #3380 retired ns_vector_route and ns_vector_custody_latched, so neither may
 #     reappear; the lay-time v02.27 refusal is kept unchanged; the arm reads RAMBase/RAMSize now.
 assert '*key = ns_xl_ir0_key(pc);' in exe, 'C writer no longer keys IR=0 through ns_xl_ir0_key'
+assert 'const bool ram_pc = ns_xl_is_ram_pc(pc);' in exe, 'C writer no longer reads ns_xl_is_ram_pc'
+assert 'emit_load_imm32(RTMP1, (int32_t)NS_XL_RAM_PC_LIMIT);' in stub_body, 'RAM stub limit drifted from NS_XL_RAM_PC_LIMIT'
 cpu = strip_comments(read('kpx_cpu/src/cpu/ppc/ppc-cpu.cpp'))
 assert 'ns_vector_route' not in cpu, 'retired ns_vector_route reappeared in ppc-cpu.cpp'
 assert 'ns_vector_custody_latched' not in cpu, 'retired ns_vector_custody_latched reappeared in ppc-cpu.cpp'
