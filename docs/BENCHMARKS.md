@@ -133,9 +133,22 @@ The QEMU 11.0.2 runs used `-M mac99` with a raw disk image on the
 Its [DMA path](https://github.com/qemu/qemu/blob/v11.0.2/hw/ide/macio.c#L146-L197)
 submits a separate block request for each DMA buffer. Combining buffers can save
 request setup and completion work, at the cost of copying data into a staging buffer.
-We did not trace QEMU’s negotiated transfer mode or request counts. Neither the
-number of guest commands nor the number of block requests tells us how many writes
-reached physical storage. The separate installer comparison below measures the
+
+**December 21 DMA check.** We repeated the QEMU runs with the same machine settings
+and traced `ide_bus_exec_cmd` and `ide_atapi_cmd_read`. After startup reads using
+programmed I/O, Mac OS 9 issued DMA reads and writes. No extra DMA switch was needed.
+
+| QEMU MacBench session | Disk DMA reads (`0xc8`) | Disk DMA writes (`0xca`) | ATAPI DMA reads |
+|---|---:|---:|---:|
+| 1 | 18,066 | 3,230 | 32,215 |
+| 2 | 18,063 | 3,230 | 32,215 |
+
+These counts cover whole sessions. A guest command can span several DMA buffers,
+so the traces cannot tell us how many storage requests batching saved or how much
+of the score gap it explains. We kept the original scores because tracing adds work
+and host load varied between runs.
+
+The separate installer comparison below measures the
 effect of switching SheepStation from programmed I/O to DMA.
 
 ## Work, reuse and capacity

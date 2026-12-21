@@ -560,7 +560,7 @@
 <span class="bench-val">12,118</span>
 </div>
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (MacIO IDE)</span>
+<span class="bench-label">QEMU 11.0.2 (MacIO IDE DMA)</span>
 <div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:34.8%"></span></div>
 <span class="bench-val">8,493</span>
 </div>
@@ -590,8 +590,7 @@
 <span class="bench-val">1,000</span>
 </div>
 </div>
-<p class="bench-note"><strong>Why can two DMA controllers score differently?</strong> Direct memory access (DMA) lets the guest CPU hand off a transfer. The emulator still has to move the data. SheepStation gathers the pieces of each write into one batch before sending it to the disk image. Each full MacBench run averaged 71 sectors per write command.</p>
-<p class="bench-note">QEMU’s MacIO DMA code sends each memory segment to its storage layer separately. When a command spans several segments, SheepStation can save work by combining them. We didn’t trace QEMU’s transfers, so we can’t say how much of the 2.87× lead came from batching. In Speedometer’s disk test the scores were much closer (4.916 vs. 4.81). <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#macbench-disk-and-dma">Disk measurements and sources ↗</a></p>
+<p class="bench-note"><strong>Both emulators use DMA.</strong> When a write spans several parts of memory, SheepStation combines them into one request to the disk image. QEMU sends each part separately. Batching can save work. We haven’t measured how much of the 2.87× gap it explains. <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md#macbench-disk-and-dma">Disk measurements and sources ↗</a></p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
