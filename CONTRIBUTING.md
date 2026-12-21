@@ -708,6 +708,8 @@ Each kind of credit has one home. Update it in the same PR as the change:
 | Review history, commits and decisions | [`UPSTREAM-LINEAGE-SYNC.md`](docs/UPSTREAM-LINEAGE-SYNC.md) |
 
 The README and the website's credits page are short summaries that link to these lists.
+[`check_upstream_credits.py`](tools/check_upstream_credits.py) fails when a source comment records
+a port from a project that `COPYRIGHT` does not list. It cannot find a port without such a comment.
 
 ## Documentation discipline
 

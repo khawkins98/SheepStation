@@ -8689,6 +8689,7 @@ async function showAcknowledgementsModal(): Promise<void> {
   } catch (err) {
     data = {
       packaged: false,
+      copyright: null,
       readme: null,
       manifest: null,
       warnings: [`Could not load third-party acknowledgements: ${String(err)}`],

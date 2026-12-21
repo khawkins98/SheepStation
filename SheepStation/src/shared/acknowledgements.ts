@@ -26,6 +26,7 @@ export interface ThirdPartyManifest {
 
 export interface ThirdPartyAcknowledgements {
   packaged: boolean;
+  copyright: string | null;
   readme: string | null;
   manifest: ThirdPartyManifest | null;
   warnings: string[];
@@ -123,8 +124,14 @@ export function renderAcknowledgementsBody(
 
   const content = data.packaged
     ? `
-      ${data.readme
+      ${data.copyright
         ? `<details class="ack-readme-wrap" open>
+            <summary>People and projects behind SheepStation (COPYRIGHT)</summary>
+            <pre class="ack-readme" tabindex="0">${escapeHtml(data.copyright)}</pre>
+          </details>`
+        : ""}
+      ${data.readme
+        ? `<details class="ack-readme-wrap"${data.copyright ? "" : " open"}>
             <summary>Bundled licence index (README.txt)</summary>
             <pre class="ack-readme" tabindex="0">${escapeHtml(data.readme)}</pre>
           </details>`
