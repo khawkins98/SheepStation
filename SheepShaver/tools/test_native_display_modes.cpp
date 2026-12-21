@@ -1,6 +1,7 @@
 #include "native_display_modes.h"
 #include "native_window_fit_echo.h"
 #include "display_resize_control.h"
+#include "display_modes.h"
 #include <cassert>
 #include <cstdio>
 #include <future>
@@ -229,5 +230,67 @@ int main() {
  assert(ignored && consumed.load());
  echo.record_fit([](int &, int &, uint64_t &started) { started = 700*ms; });
  assert(!echo.consume(832,624,701*ms)); // Failed fits leave no phantom echo.
+
+ // Phase 2 (w2-mode-qual): BAR0 16 MiB aperture and 14-bit PixMap rowBytes (0x3fff) filtering.
+ assert(!NSDisplayModePairValid(3840, 2160, 32)); // 15360 * 2160 = 33,177,600 > 16 MiB BAR0
+ assert(NSDisplayModePairValid(3840, 2160, 16));  // 7680 * 2160 = 16,588,800 <= 16 MiB BAR0
+ assert(NSDisplayModePairValid(3840, 2160, 8));   // 3840 * 2160 = 8,294,400 <= 16 MiB BAR0
+ assert(NSDisplayMaxValidBitsForMode(3840, 2160) == 16);
+
+ assert(!NSDisplayModePairValid(4096, 2160, 32)); // 16384 > 0x3fff 14-bit PixMap rowBytes
+ assert(!NSDisplayModePairValid(4096, 1024, 32)); // 16384 > 0x3fff even when total <= 16 MiB
+ assert(NSDisplayModePairValid(4096, 1024, 16));  // 8192 <= 0x3fff and 8 MiB <= 16 MiB
+ assert(!NSDisplayModePairValid(4096, 2160, 16)); // 8192 * 2160 = 17,694,720 > 16 MiB BAR0
+ assert(NSDisplayModePairValid(4096, 2160, 8));   // 4096 <= 0x3fff and 8,847,360 <= 16 MiB
+ assert(NSDisplayMaxValidBitsForMode(4096, 2160) == 8);
+ assert(NSDisplayMaxValidBitsForMode(4096, 1024) == 16);
+
+ // Exact boundaries: 4095x1024x32 (rowBytes=16380 <= 0x3fff) and 2048x2048x32 (exact 16 MiB).
+ assert(NSDisplayModePairValid(4095, 1024, 32));
+ assert(NSDisplayModePairValid(2048, 2048, 32));
+ assert(!NSDisplayModePairValid(2048, 2049, 32));
+ assert(!NSDisplayModePairValid(800, 600, 32, 0x4000)); // padded stride > 0x3fff refused
+ assert(NSDisplayModePairValid(2560, 1600, 32));        // 16,384,000 <= 16 MiB
+ assert(NSDisplayModePairValid(1920, 1080, 32));
+ assert(NSDisplayModePairValid(1440, 900, 32));
+ assert(NSDisplayModePairValid(640, 480, 8));
+ assert(NSDisplayMaxValidBitsForMode(65536, 480) == 0); // exceeds signed 16-bit Rect
+
+ // Phase 2 (w2-mode-qual): stride/mode/pixel_size tracking & reopen failure refusal in NSDisplayResizeControl.
+ NSDisplayResizeControl rc;
+ rc.record_mode_commit(0x83, 0x85, 32, 32, 3200, 800, 600, 0x81000000u, 1);
+ auto snap = rc.snapshot();
+ assert(snap.applied_mode == 0x83 && snap.applied_depth == 0x85);
+ assert(snap.applied_bits == 32 && snap.applied_pixel_size == 32);
+ assert(snap.applied_row_bytes == 3200 && snap.stride == 3200 && snap.row_bytes == 3200);
+ assert(snap.applied_width == 800 && snap.applied_height == 600);
+ assert(snap.applied_base_addr == 0x81000000u && snap.mode_generation == 1);
+
+ auto req_fail = rc.request(1, 0, 1280, 800, 7000000);
+ assert(req_fail.applied_mode == 0x83 && req_fail.applied_row_bytes == 3200);
+ NSDisplayResizeState prop_fail = req_fail;
+ prop_fail.current_mode = 0x83; prop_fail.current_depth = 0x85;
+ prop_fail.current_width = 800; prop_fail.current_height = 600;
+ prop_fail.current_bits = 32; prop_fail.current_pixel_size = 32; prop_fail.current_row_bytes = 3200;
+ prop_fail.mode = 0x8b; prop_fail.depth = 0x85;
+ prop_fail.target_width = 1280; prop_fail.target_height = 800;
+ prop_fail.target_bits = 32; prop_fail.target_pixel_size = 32; prop_fail.target_row_bytes = 5120;
+ prop_fail.stride = 5120; prop_fail.row_bytes = 5120; prop_fail.pixel_size = 32;
+ assert(rc.planned(req_fail.sequence, prop_fail, NS_RESIZE_READY));
+ assert(rc.request(2, req_fail.sequence, 0, 0, 7000010).phase == NS_RESIZE_QUEUED);
+ assert(rc.begin(req_fail.sequence, 7000020));
+ rc.record_reopen_failure(-17, true, 0x83, 0x85, 32, 32, 3200, 800, 600, 0x81000000u, 1);
+ rc.step(NS_RESIZE_DEFERRED, 7000030);
+ rc.step(NS_RESIZE_COMPLETING, 7000040);
+ rc.finish(0, 7000050); // Even if DM returned 0 after driver controlErr, ticket must refuse!
+ snap = rc.snapshot();
+ assert(snap.phase == NS_RESIZE_REFUSED && snap.error == -17);
+ assert(snap.reopen_failed && snap.reopen_recovered);
+ assert(snap.applied_mode == 0x83 && snap.stride == 3200 && snap.applied_width == 800);
+
+ rc.reset_for_restart();
+ snap = rc.snapshot();
+ assert(snap.phase == NS_RESIZE_IDLE && snap.applied_mode == 0 && snap.stride == 0 && !snap.reopen_failed);
+
  puts("PASS native ATI mode policy: real classic/depth modes, placeholders, malformed output, refresh stability");
 }

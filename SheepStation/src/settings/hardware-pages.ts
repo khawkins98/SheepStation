@@ -3,6 +3,7 @@ import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-cho
 /** Focused editors for the item/value settings list, using the existing save actions. */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
+import { currentGraphicsAdapter } from "../shared/graphics-start-choice.ts";
 import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { refusalText } from "../shared/refusals.ts";
@@ -292,11 +293,17 @@ export function hardwareSummary(
       return `${(hasPrimary ? 1 : 0) + extra.length} folders`;
     }
     case "display": {
+      const hostedSuffix = vm.hosted_opengl ? " · Hosted OpenGL" : "";
       if (vm.machine_target === "newworld") {
-        if (vm.r100_graphics) return "ATI Radeon R100 · 640 × 480";
-        if (vm.ati_graphics) return "ATI Rage 128 Pro";
+        const adapter = currentGraphicsAdapter(vm);
+        if (adapter === "r100") return "ATI Radeon R100 · 640 × 480";
+        if (adapter === "rage128") return "ATI Rage 128 Pro";
+        if (adapter === "sheepstation") {
+          const res = (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+          return `SheepStation Display · ${res}${hostedSuffix}`;
+        }
       }
-      return (getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ");
+      return `${(getPref("screen") || vm.screen).replace("win/", "").replace("/", " × ")}${vm.machine_target === "newworld" ? hostedSuffix : ""}`;
     }
     case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";

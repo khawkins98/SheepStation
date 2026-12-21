@@ -76,6 +76,7 @@ enum {
   NATIVE_ETHER_DISCOVERY_RETURN,  // #2853 trace-only leaf return
   NATIVE_ETHER_INIT_RETURN,
   NATIVE_ETHER_PCI_SERVICE,
+  NATIVE_OPENGL_SPIKE,
   NATIVE_OP_MAX
 };
 
@@ -88,6 +89,7 @@ extern void ThunksExit(void);
 // Return the fake PowerPC opcode to handle specified native code
 #if EMULATED_PPC
 extern uint32 NativeOpcode(int selector);
+extern bool OpenGLSpikeEnabled();
 #endif
 
 // Return the native function descriptor (TVECT)

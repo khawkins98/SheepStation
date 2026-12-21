@@ -1265,6 +1265,114 @@ void TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches()
 	std::printf("  PASS test_openpic_shared_irq_restore_preserves_counters_and_edge_latches\n");
 }
 
+void TestGraphicsAdapterAndCapabilityCompat()
+{
+	using namespace vm_snapshot;
+
+	TempDirGuard tmp;
+	const std::string disk_path = tmp.path + "/ata0.img";
+	std::vector<uint8_t> disk_bytes(4096u, 0x42u);
+	WriteBytesFile(disk_path, disk_bytes);
+	std::string disk_sha, err;
+	uint64_t disk_size = 0;
+	CHECK(Sha256File(disk_path, &disk_sha, &disk_size, &err));
+
+	// 1. Legacy v1 bundle (empty graphics_adapter, graphics_capability_version == 0).
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput legacy_in = MakeSampleBundleInput(disk_path, disk_sha, disk_size,
+	                                                   ram, emu, nvram, vram);
+	CHECK(legacy_in.manifest_template.graphics_adapter.empty());
+	CHECK(legacy_in.manifest_template.graphics_capability_version == 0u);
+	const std::string legacy_dir = tmp.path + "/snap-legacy";
+	SnapshotManifest legacy_written;
+	CHECK(VmSnapshotWriteBundle(legacy_dir, legacy_in, &legacy_written, &err));
+	CHECK(legacy_written.format_version == 1u);
+	CHECK(legacy_written.graphics_adapter.empty());
+	CHECK(legacy_written.graphics_capability_version == 0u);
+
+	std::string legacy_json;
+	CHECK(SerializeManifestJson(legacy_written, &legacy_json, &err));
+	CHECK(legacy_json.find("graphics_adapter") == std::string::npos);
+	CHECK(legacy_json.find("graphics_capability_version") == std::string::npos);
+
+	RuntimeCompatExpectation exp;
+	exp.build_id = legacy_written.build_id;
+	exp.profile = legacy_written.profile;
+	exp.rom_digest_sha256 = legacy_written.rom_digest_sha256;
+	exp.rom_version = legacy_written.rom_version;
+	exp.machine_form_factor = legacy_written.machine_form_factor;
+	exp.pvr = legacy_written.pvr;
+	exp.ram_size_bytes = legacy_written.ram_size_bytes;
+	exp.ram_offset = legacy_written.ram_offset;
+	exp.check_ram_offset = true;
+	exp.host_page_size = legacy_written.ram_page_size;
+	exp.network_mode = legacy_written.network.mode;
+	exp.disks = legacy_written.disks;
+
+	// Legacy v1 bundle passes on unspecified, default, and rage128, and is refused on sheepstation.
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.graphics_adapter = "default";
+	exp.graphics_capability_version = 0u;
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.graphics_adapter = "rage128";
+	CHECK(VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	exp.graphics_adapter = "sheepstation";
+	exp.graphics_capability_version = kSheepStationDisplayCapabilityVersion;
+	CHECK(!VmSnapshotVerifyCompat(legacy_written, exp, &err));
+	CHECK(err.find("graphics_adapter mismatch") != std::string::npos);
+	// Non-destructive refusal: legacy bundle remains intact on disk.
+	CHECK(VmSnapshotVerifyBundleIntegrity(legacy_dir, nullptr, nullptr, &err));
+
+	// 2. SheepStation Display bundle records graphics_adapter + graphics_capability_version.
+	BundleWriteInput ss_in = legacy_in;
+	ss_in.manifest_template.graphics_adapter = "sheepstation";
+	ss_in.manifest_template.graphics_capability_version = kSheepStationDisplayCapabilityVersion;
+	const std::string ss_dir = tmp.path + "/snap-sheepstation";
+	SnapshotManifest ss_written;
+	CHECK(VmSnapshotWriteBundle(ss_dir, ss_in, &ss_written, &err));
+	CHECK(ss_written.format_version == 1u);
+	CHECK(ss_written.graphics_adapter == "sheepstation");
+	CHECK(ss_written.graphics_capability_version == kSheepStationDisplayCapabilityVersion);
+	CHECK(ss_written.snapshot_digest != legacy_written.snapshot_digest);
+
+	// Passes when runtime is sheepstation v1.
+	exp.graphics_adapter = "sheepstation";
+	exp.graphics_capability_version = kSheepStationDisplayCapabilityVersion;
+	CHECK(VmSnapshotVerifyCompat(ss_written, exp, &err));
+
+	// Refuses cross-adapter restore onto default, rage128, r100, or unspecified runtime.
+	for (const char *other : {"", "default", "rage128", "r100"}) {
+		exp.graphics_adapter = other;
+		exp.graphics_capability_version = 0u;
+		CHECK(!VmSnapshotVerifyCompat(ss_written, exp, &err));
+		CHECK(err.find("graphics_adapter mismatch") != std::string::npos);
+	}
+
+	// Refuses mismatched capability version without deleting the bundle.
+	exp.graphics_adapter = "sheepstation";
+	exp.graphics_capability_version = 2u;
+	CHECK(!VmSnapshotVerifyCompat(ss_written, exp, &err));
+	CHECK(err.find("graphics_capability_version mismatch") != std::string::npos);
+	CHECK(VmSnapshotVerifyBundleIntegrity(ss_dir, nullptr, nullptr, &err));
+
+	// Tampering with graphics_adapter or graphics_capability_version invalidates snapshot_digest.
+	SnapshotManifest tampered = ss_written;
+	tampered.graphics_adapter = "default";
+	exp.graphics_adapter = "default";
+	exp.graphics_capability_version = 1u;
+	CHECK(!VmSnapshotVerifyCompat(tampered, exp, &err));
+	CHECK(err.find("snapshot_digest") != std::string::npos);
+
+	// Setting graphics_capability_version without graphics_adapter is rejected on parse.
+	SnapshotManifest orphan_cap = legacy_written;
+	orphan_cap.graphics_capability_version = 1u;
+	std::string bad_out;
+	CHECK(!SerializeManifestJson(orphan_cap, &bad_out, &err));
+
+	++g_passed;
+	std::printf("  PASS test_graphics_adapter_and_capability_compat\n");
+}
+
 } // namespace
 
 int main()
@@ -1283,6 +1391,7 @@ int main()
 	TestAdbBridgeSaveRestore();
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
+	TestGraphicsAdapterAndCapabilityCompat();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

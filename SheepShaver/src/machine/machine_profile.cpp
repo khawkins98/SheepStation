@@ -19,7 +19,7 @@
 
 static MachineConfig g_config = {
 	MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
-	MACHINE_FORM_DESKTOP
+	MACHINE_FORM_DESKTOP, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF
 };
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 static bool g_config_initialized = false;
@@ -369,6 +369,155 @@ bool MachineAtiRage128PsIdentityEnabled(void)
 #endif
 }
 
+const char *MachineSheepStationDisplayAccelName(
+	MachineSheepStationDisplayAccel mode)
+{
+	switch (mode) {
+	case MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE:
+		return "probe";
+	case MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON:
+		return "on";
+	default:
+		return "off";
+	}
+}
+
+void MachineSheepStationDisplayResolve(
+	MachineProfile profile,
+	bool native_display_enabled,
+	bool ati_display_probe_enabled,
+	const char *env_display,
+	const char *env_accel,
+	bool *out_display_enabled,
+	MachineSheepStationDisplayAccel *out_accel_mode,
+	const char **warning)
+{
+	if (warning)
+		*warning = NULL;
+	if (out_display_enabled)
+		*out_display_enabled = false;
+	if (out_accel_mode)
+		*out_accel_mode = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF;
+
+	bool want_display = false;
+	bool display_explicit_off = false;
+	bool display_invalid = false;
+	if (env_display != NULL && *env_display != '\0') {
+		if (strcmp(env_display, "1") == 0) {
+			want_display = true;
+		} else if (MachineEnvValueIsOff(env_display)) {
+			display_explicit_off = true;
+		} else {
+			display_invalid = true;
+			if (warning)
+				*warning = "NS_SHEEPSTATION_DISPLAY has an unknown value (expected 0|1|off) - using off";
+		}
+	}
+
+	MachineSheepStationDisplayAccel want_accel =
+	        MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF;
+	if (env_accel != NULL && *env_accel != '\0') {
+		if (strcasecmp(env_accel, "probe") == 0) {
+			want_accel = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE;
+		} else if (strcasecmp(env_accel, "on") == 0 ||
+		           strcmp(env_accel, "1") == 0) {
+			want_accel = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON;
+		} else if (!MachineEnvValueIsOff(env_accel)) {
+			if (warning && *warning == NULL)
+				*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL has an unknown value (expected off|probe|on) - using off";
+		}
+	}
+
+	// Standard Display stays strictly unprobed and unaccelerated: an explicit
+	// NS_SHEEPSTATION_DISPLAY=0|off (or invalid value) vetoes
+	// NS_SHEEPSTATION_DISPLAY_ACCEL=probe|on, whereas ACCEL=probe|on alone
+	// implies SheepStation Display identity.
+	if (display_explicit_off) {
+		if (want_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF &&
+		    warning && *warning == NULL)
+			*warning = "NS_SHEEPSTATION_DISPLAY_ACCEL ignored because NS_SHEEPSTATION_DISPLAY is explicitly off";
+		return;
+	}
+	if (display_invalid)
+		return;
+	if (want_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF)
+		want_display = true;
+
+	if (!want_display)
+		return;
+
+	if (profile != MACHINE_NEWWORLD || !native_display_enabled) {
+		if (warning && *warning == NULL)
+			*warning = "SheepStation Display requires the newworld profile with NS_M18_DISPLAY_DEVICE enabled - forcing off";
+		return;
+	}
+
+	// Enforce one display adapter policy per cold boot: ATI probe ownership
+	// WITHHOLDS the Sheep native NDRV, so SheepStation Display identity or NDRV
+	// dispatch probing cannot run alongside NS_M18_DEV_ATI=1.
+	if (ati_display_probe_enabled) {
+		if (warning && *warning == NULL)
+			*warning = "NS_SHEEPSTATION_DISPLAY/ACCEL conflicts with NS_M18_DEV_ATI=1 - keeping ATI display probe and forcing SheepStation Display off";
+		return;
+	}
+
+	if (out_display_enabled)
+		*out_display_enabled = want_display;
+	if (out_accel_mode)
+		*out_accel_mode = want_accel;
+}
+
+bool MachineSheepStationDisplayEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	bool display_on = false;
+	const MachineProfile effective_profile =
+	        MachineNativeDisplayEnabled() ? MACHINE_NEWWORLD : CurrentMachineProfile();
+	MachineSheepStationDisplayResolve(
+	        effective_profile, MachineNativeDisplayEnabled(),
+	        MachineAtiDisplayProbeEnabled(),
+	        getenv("NS_SHEEPSTATION_DISPLAY"),
+	        getenv("NS_SHEEPSTATION_DISPLAY_ACCEL"),
+	        &display_on, NULL, NULL);
+	return display_on;
+#else
+	return g_config.sheepstation_display;
+#endif
+}
+
+MachineSheepStationDisplayAccel MachineSheepStationDisplayAccelMode(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	MachineSheepStationDisplayAccel accel =
+	        MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF;
+	const MachineProfile effective_profile =
+	        MachineNativeDisplayEnabled() ? MACHINE_NEWWORLD : CurrentMachineProfile();
+	MachineSheepStationDisplayResolve(
+	        effective_profile, MachineNativeDisplayEnabled(),
+	        MachineAtiDisplayProbeEnabled(),
+	        getenv("NS_SHEEPSTATION_DISPLAY"),
+	        getenv("NS_SHEEPSTATION_DISPLAY_ACCEL"),
+	        NULL, &accel, NULL);
+	return accel;
+#else
+	return g_config.sheepstation_display_accel;
+#endif
+}
+
+bool MachineSheepStationDisplayAccelProbeEnabled(void)
+{
+	return MachineSheepStationDisplayEnabled() &&
+	       MachineSheepStationDisplayAccelMode() ==
+	       MACHINE_SHEEPSTATION_DISPLAY_ACCEL_PROBE;
+}
+
+bool MachineSheepStationDisplayAccelEnabled(void)
+{
+	return MachineSheepStationDisplayEnabled() &&
+	       MachineSheepStationDisplayAccelMode() ==
+	       MACHINE_SHEEPSTATION_DISPLAY_ACCEL_ON;
+}
+
 bool MachineDevAwacsEnabled(void)
 {
 	return MachineFrontierGate("NS_M18_DEV_AWACS");
@@ -636,7 +785,7 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 {
 	MachineConfig config = {
 		MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
-		MACHINE_FORM_DESKTOP
+		MACHINE_FORM_DESKTOP, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF
 	};
 	config.profile = MachineProfileParse(
 	        inputs.machine_pref, lookup_env(inputs, "NS_MACHINE"),
@@ -697,6 +846,18 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	        config.profile, &form_warning);
 	if (warning && *warning == NULL && form_warning != NULL)
 		*warning = form_warning;
+	const char *display_warning = NULL;
+	MachineSheepStationDisplayResolve(
+	        config.profile,
+	        MachineConfigGraduatedGateEnabled(config, "NS_M18_DISPLAY_DEVICE"),
+	        config.ati_display_probe,
+	        lookup_env(inputs, "NS_SHEEPSTATION_DISPLAY"),
+	        lookup_env(inputs, "NS_SHEEPSTATION_DISPLAY_ACCEL"),
+	        &config.sheepstation_display,
+	        &config.sheepstation_display_accel,
+	        &display_warning);
+	if (warning && *warning == NULL && display_warning != NULL)
+		*warning = display_warning;
 	return config;
 }
 
@@ -753,6 +914,12 @@ void MachineConfigInit(void)
 	if (g_config.profile == MACHINE_NEWWORLD)
 		fprintf(stderr, "[MACHINE] NewWorld: HEAVY/LLE frontier DEFAULT-ON "
 		        "(per-gate NS_M18_<gate>=0 for A/B; NS_M18_HEAVY_68K=0 = the LIGHT contingency)\n");
+	if (g_config.sheepstation_display ||
+	    g_config.sheepstation_display_accel != MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF)
+		fprintf(stderr, "[SHEEPSTATION-DISPLAY] policy latched: identity=%s accel=%s "
+		        "(ati_probe=0)\n",
+		        g_config.sheepstation_display ? "SheepStation,Display" : "standard",
+		        MachineSheepStationDisplayAccelName(g_config.sheepstation_display_accel));
 }
 #endif
 

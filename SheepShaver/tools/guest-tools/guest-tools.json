@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 12,
+  "disc_version": 13,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -535,6 +535,35 @@
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "hosted-opengl",
+      "name": "Hosted OpenGL Preview",
+      "version": 1,
+      "description": "Reversibly exchanges OpenGLLibrary on Mac OS 9.2.2 (Standard Display or SheepStation Display, 32-bit color) with the SheepRazor 0.2.2 library by Isaac Braud (GPL-2.0-or-later).",
+      "folder": "Hosted OpenGL",
+      "wizard_summary": "Opt-in: exchange OpenGLLibrary with SheepRazor 0.2.2 (by Isaac Braud) for 32-bit Hosted OpenGL.",
+      "wizard_order": 75,
+      "wizard_default": false,
+      "wizard_entry": "Install Hosted OpenGL",
+      "wizard_mode": "run",
+      "applies_when": "hosted-opengl-display",
+      "not_applicable_note": "Hosted OpenGL Preview requires an installed Mac OS 9.2.2 Mac using Standard Display or SheepStation Display (32-bit color). Choose Standard Display or SheepStation Display in Display settings to use it.",
+      "instructions": "Use 32-bit color. Open the Hosted OpenGL folder and run \"Install Hosted OpenGL\" (backs up Apple's OpenGLLibrary in System Folder:OpenGL Spike Backup and exchanges it with SheepRazor 0.2.2 by Isaac Braud) or \"Restore Apple OpenGL\" to swap Apple's OpenGLLibrary back, then shut down, eject the disc, and change Hosted OpenGL Preview in Display settings.",
+      "files": [
+        {
+          "name": "Install Hosted OpenGL",
+          "artifact": "install-hosted-opengl",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Restore Apple OpenGL",
+          "artifact": "restore-apple-opengl",
+          "type": "APPL",
+          "creator": "NSGT"
         }
       ]
     }

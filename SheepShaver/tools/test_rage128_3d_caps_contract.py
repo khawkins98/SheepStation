@@ -439,7 +439,7 @@ for token in (
     "mixed_texture_pool=",
     "g_mixed_texture_pool_failures != g_mixed_texture_pool_acquires",
     "uint32_t *decoded = (uint32_t *)[selected contents]",
-    "decode_texel(source + byte, resource.tex_format)",
+    "AtiRage128DecodeTexel(source + byte, resource.tex_format)",
     "mixed_texture_decode=",
     "g_mixed_texture_direct_decode_texels * sizeof(uint32_t)",
     "depth_direct_upload=",

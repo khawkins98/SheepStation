@@ -51,9 +51,11 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
   panel), in-place Restart, persistent PRAM, whole-machine Snapshots, **Suspend & Close**, and
   **Finder Hibernate**.
 - **PowerPC-to-ARM64 JIT.** AltiVec vector code compiles to ARM NEON where it can.
-- **Graphics, sound, mic & camera.** ATI Rage 128 Pro graphics that follow the window size (3D is
-  experimental and varies by title), KeyLargo Screamer sound with startup chime, and opt-in macOS
-  microphone and QuickTime webcam bridges.
+- **Graphics, sound, mic & camera.** **SheepStation Display** is the default for new Macs
+  (accelerated 2D QuickDraw, **Follow Window Size**, and optional **Hosted OpenGL Preview** via
+  Guest Tools; deprecated **Standard Display** and **ATI Rage 128 Pro** options remain in Display
+  settings), with KeyLargo Screamer sound, startup chime, and opt-in macOS microphone and QuickTime
+  webcam bridges.
 - **Files, printing & Guest Tools 12.** A Work Disk that keeps resource forks, live multi-root
   Shared Folders, one-click PDF & macOS CUPS printing, the curated Software Library, and **Guest
   Tools 12** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).

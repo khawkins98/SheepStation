@@ -863,6 +863,34 @@ int main(void)
 	CHECK(reason == ATI_PM4_HOST_FALLBACK_NONE);
 	CHECK(vram[full_inside + 0u] == 0x00u);
 	CHECK(vram[full_inside + 1u] == 0x10u);
+	/* Quake III's 3/1 tuple rounds the LOD before bilinear sampling.
+	 * A footprint of 1.5 selects the blue mip without mixing in red. */
+	{
+		uint8_t gpu_vram[sizeof(vram)] = {};
+		uint8_t cpu_vram[sizeof(vram)] = {};
+		memset(gpu_vram + depth_offset, 0xff, width * height * 2u);
+		for (uint32_t i = 0u; i < width * height; ++i)
+			gpu_vram[texture_offset + i * 2u + 1u] = 0xffu; /* ARGB4444 red */
+		for (uint32_t i = 0u; i < (width / 2u) * (height / 2u); ++i) {
+			gpu_vram[small_texture_offset + i * 2u] = 0x0fu;
+			gpu_vram[small_texture_offset + i * 2u + 1u] = 0xf0u; /* opaque blue */
+		}
+		memcpy(cpu_vram, gpu_vram, sizeof(gpu_vram));
+		uint32_t mip_vertices[21];
+		memcpy(mip_vertices, vertices, sizeof(mip_vertices));
+		mip_vertices[7u + 5u] = float_word(1.125f);
+		mip_vertices[14u + 6u] = float_word(1.125f);
+		AtiPM4HostRenderRequest mip_request = request;
+		mip_request.vram = gpu_vram;
+		mip_request.vertex_words = mip_vertices;
+		mip_request.prim_tex_cntl = (15u << 16u) | (1u << 4u) | (3u << 1u);
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &mip_request, &reason) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(gpu_vram[full_inside] == 0x00u && gpu_vram[full_inside + 1u] == 0x10u);
+		mip_request.vram = cpu_vram;
+		CHECK(AtiPM4HostRenderCpuOracle(&mip_request, &reason) == ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(cpu_vram, gpu_vram, sizeof(gpu_vram)) == 0);
+	}
 	const char *benchmark_value = getenv("ATI_PM4_METAL_BENCH_DRAWS");
 	const unsigned long benchmark_draws = benchmark_value != NULL
 	    ? strtoul(benchmark_value, NULL, 10) : 0u;

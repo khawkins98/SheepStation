@@ -489,8 +489,13 @@ pub fn build_guest_status_inputs(
         .unwrap_or(false);
     let shared_folder_configured = primary_shared_folder || extra_shared_folder;
 
-    // R100 Macs disable Follow Window Size in pref-policy.ts; match host parity.
-    let dynamic_resize_enabled = !profile.r100_graphics
+    // Match pref-policy.ts: Default, Rage128, and SheepStation Display enable
+    // Follow Window Size when `dynamic_resize` is true; R100 and invalid/conflicting
+    // adapter records fail closed to disabled.
+    let adapter_supports_dynamic_resize = crate::vm::resolve_graphics_adapter(profile)
+        .map(|adapter| adapter.supports_dynamic_resize())
+        .unwrap_or(false);
+    let dynamic_resize_enabled = adapter_supports_dynamic_resize
         && prefs_map
             .get("dynamic_resize")
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1"))
@@ -803,5 +808,83 @@ mod tests {
         assert_ne!(d0_off & FLAG_CAN_OPEN_HOST_SETTINGS, 0);
         assert_eq!(d1_off & 0x3, NET_VDE);
         assert_eq!(d2_off, 0);
+    }
+
+    #[test]
+    fn build_guest_status_inputs_enables_dynamic_resize_for_sheepstation_and_blocks_r100_or_conflict() {
+        let mut prefs_map = std::collections::HashMap::new();
+        prefs_map.insert("dynamic_resize".to_string(), "true".to_string());
+
+        let base_profile = |extra: serde_json::Value| -> crate::vm::VmProfile {
+            let mut v = serde_json::json!({
+                "id": "gs.sheepvm",
+                "name": "Guest Settings Mac",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [],
+                "cd_path": "",
+                "screen": "win/1024/768",
+                "machine_target": "newworld",
+                "ati_graphics": false,
+                "r100_graphics": false,
+                "graphics_policy_version": 1,
+            });
+            for (k, val) in extra.as_object().unwrap() {
+                v[k] = val.clone();
+            }
+            serde_json::from_value(v).unwrap()
+        };
+
+        let sheepstation = base_profile(serde_json::json!({
+            "graphics_adapter": "sheepstation",
+        }));
+        let ss_inputs = build_guest_status_inputs(
+            &sheepstation,
+            &prefs_map,
+            true,
+            true,
+            true,
+            "none",
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(ss_inputs.dynamic_resize_enabled);
+
+        let r100 = base_profile(serde_json::json!({
+            "r100_graphics": true,
+        }));
+        let r100_inputs = build_guest_status_inputs(
+            &r100,
+            &prefs_map,
+            true,
+            true,
+            true,
+            "none",
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(!r100_inputs.dynamic_resize_enabled);
+
+        let conflicting = base_profile(serde_json::json!({
+            "ati_graphics": true,
+            "graphics_adapter": "sheepstation",
+        }));
+        let conflict_inputs = build_guest_status_inputs(
+            &conflicting,
+            &prefs_map,
+            true,
+            true,
+            true,
+            "none",
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(!conflict_inputs.dynamic_resize_enabled);
     }
 }

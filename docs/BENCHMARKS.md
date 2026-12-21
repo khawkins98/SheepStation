@@ -1135,6 +1135,110 @@ Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/
 - **Installer `#2524` (`Big System Morsels`) note:** Ptolemy `v1.0-gold` also reproduces the Mac OS 9.2.2 Universal installer `#2524` abort (`0/2` unpaced, `1/3` at `PT_CPU_SPEED=25`, `1/4` CD-paced; see [`dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)).
 - **Not compared (3D performance).** Ptolemy `v1.0-gold` hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) was not benchmarked against SheepStation's Rage 128 Pro path here. On this branch, SheepStation's Rage 128 Pro 2D/3D path adds brush 0 (`MONO_FG_BG`), general multi-rect `0x9b`, color-key `0x9c`, `WRAP`/`MIRROR`/`CLAMP_TO_EDGE`, bilinear `1/1` and `2/2`, extended `prim_tex_combine` / `CONSTANT_COLOR_C`, and face-culling/flat-shading `FPU_SETUP` verified byte-identical against the shared CPU oracle in offline tests (`test_ati_pm4_metal`, `test_dev_ati_rage128_probe`), alongside the new in-guest OS 9 RAVE/OpenGL pixel-witness harness (`RaveGlWitness`, `make -C SheepShaver e2e-ati-pixel-witness`; covered by the live Mac OS 9 RAVE/OpenGL and 1-pixel negative-control suite).
 
+### Quake III Arena demo on the ATI games disk
+
+Use the classic Mac **v1.11 demo** (`MacQuake3Demo.bin`, about 46 MiB). The
+[archived id Software demo](https://github.com/Jason2Brownlee/Quake3OfficialArchive/blob/main/bin/MacQuake3Demo.bin)
+is available separately. The preparation tool verifies the installer hash and
+preserves the MacBinary resource fork and Finder type when making the installer disc.
+
+From the repository root, prepare a new local fixture based on the existing ATI
+9.2.2 games disk. This needs macOS `hdiutil` and room for a copy or APFS clone.
+
+```sh
+python3 SheepShaver/e2e/prepare_quake3_demo.py \
+  --system /Users/Shared/macemu/macos922-games-installed.dsk \
+  --demo /path/to/MacQuake3Demo.bin \
+  --output /path/to/quake3-fixture
+
+SheepShaver/tools/ns-boot-lock.sh shared --purpose 'Prepare Quake III demo fixture' -- \
+  SheepShaver/tools/sheep boot --profile newworld-ati-cursor-v0228 --gui \
+  --system /path/to/quake3-fixture/quake3-system.dsk \
+  --optical /path/to/quake3-fixture/quake3-setup.cdr
+```
+
+Open **Quake3 Setup**, launch **Quake 3 Demo Install**, and review the demo license.
+Install the demo on the system volume, then shut down from Finder and use the
+private system disk as the test fixture. Keep the fixture and installer outside
+Git. The runner clones the fixture for each boot. It defaults to `untitled:Quake 3 Demo:MacQuake3`.
+For another Finder path, set `--volume`, `--folder`, and `--app` through `E2E_QUAKE3_ARGS`.
+Use `NATIVE_NVRAM=off` on hosts without the native NVRAM creator.
+
+```sh
+make -C SheepShaver e2e-quake3-demo SYSTEM=/path/to/quake3-fixture/quake3-system.dsk
+make -C SheepShaver bench-quake3-demo SYSTEM=/path/to/quake3-fixture/quake3-system.dsk RUNS=3
+```
+
+The opt-in smoke target runs one `demo001` timedemo. The benchmark target takes
+exclusive boot admission and reports individual guest timings and median FPS.
+Both retain the same-run console frame and OCR text, `boot.log`, and `result.json`.
+The run needs affirmative timing text, accepted ATI 3D primitives, and a clean
+guest shutdown. A workload-period ATI primitive rejection fails the run.
+Unreadable timing text alone is unmeasured. Use the same demo build,
+screen mode, game graphics settings, and host load conditions for comparisons.
+The FPS reports end-to-end rendering speed. Inspect rendered scenes separately
+when checking visual correctness.
+
+Initial smoke result on `c3998eeb` with the installed ATI games disk derivative, Mac OS 9.2.2
+(`v02.28` ROM), 256 MiB RAM, guest-controlled Virtual Memory, and the Metal Rage 128 backend.
+`MacQuake3` launched, but the display showed a largely orange frame with corrupted textures.
+The live 3D trace recorded at least 65,536 `texture-state` rejections. No valid FPS baseline
+was established. The trace isolates two missing Rage 128 texture states. `PRIM_TEX_CNTL_C`
+format `0xf` (ARGB4444) was rejected even with supported `1/1` filtering. The `3/1`
+filter tuple was also rejected with supported format `0x3` (ARGB1555). ATI's programming guide
+specifies minification mode `3` as bilinear sampling in the nearest mip level and magnification
+mode `1` as bilinear sampling in the largest level. These independent misses explain why
+adding just one state would leave submitted draws rejected. The run also logged four `context`
+rejections whose cause still needs isolation.
+[ATI programming guide, tables 6-3 through 6-5](https://edbatalha.info/compaq-n610c/sdk-g04000_rage_128_software_development_guide_aug99_1403388320.pdf#page=152)
+
+The local `feat/rage128-quake3-textures` experiment added both states to the CPU and Metal
+renderers. The same installed fixture no longer emitted `texture-state` rejections in the
+Quake III smoke window. The captured frame was black, four `context` rejections remained for
+`SCALE_3D_CNTL=0x80000200`, and the console yielded no valid timing result. The Metal regression
+fixture verifies that the new sampler chooses a single ARGB4444 mip and matches the CPU output.
+A control with the existing opt-in `NS_M18_RAGE128PS_TEX_CACHE_SPLIT=1` also emitted no
+primitive rejection lines, yet captured a byte-identical black frame without a timing result.
+
+Reference trial on Apple M5 with SheepRazor v0.2.2, Mac OS 9.0, ROM 1.6, 256 MiB RAM,
+AArch64 JIT, SheepRazor's OpenGLLibrary, and SLIRP. The same classic Mac demo installer
+(v1.11) yielded a textured `demo001` at 640×480 and 32-bit color. The guest console dump
+recorded **1,346 frames in 6.0 s, 223.7 fps** in one run. This confirms a working reference
+path. The guest OS, graphics path, and networking settings differ from the SheepStation run.
+The guest returned to Finder and shut down cleanly. The result and the graphics-path context
+are recorded in [PR #44](https://github.com/khawkins98/SheepStation/pull/44#issuecomment-7854698721).
+The [integration spike](dev/SHEEPRAZOR-OPENGL-SPIKE.md) tracks the Mac OS 9.2.2 bridge and product work.
+
+### SheepStation Display & Hosted OpenGL Preview Benchmarks (2026-12-20, `8f9e43e1`)
+
+Out-of-tree validation campaign against PR #151 (`git_head=8f9e43e1729ab364eb9d12642df39a659247efc3`,
+`binary_build_id=macho-loaded-v1:45c8e11573a17159c4b8d0f48ada7282200d1adb0c6c1617237015c5007456f1`)
+on Apple M5 (macOS arm64), Mac OS 9.2.2 (`osVersion=0x0922`), Coherent Memory, with every timed run
+serialized under `SheepShaver/tools/ns-boot-lock.sh exclusive`. Arms `1a..5` ran on `ROM v02.28`
+(`newworld-native-product-v0228` / `newworld-ati-rage128ps-spike-v0228`); Arms `6a..6b` ran on
+`ROM v02.27` (`newworld-audio.prefs`, `policy=hybrid`, `VM off`). Every arm logged
+`JIT-FASTPATH state=LIVE (off_checks=0)`, `DSErrCode [$AF0] clean`, `nosound=false`, and live
+44.1 kHz 16-bit LE stereo capture (`NS_E2E_SOUND=1`, `NS_AUDIO_OUT_RECEIPT=1`,
+`SDL_AUDIODRIVER=disk`, `afinfo` exit `0`). See
+[SHEEPSTATION-DISPLAY-PLAN.md](dev/SHEEPSTATION-DISPLAY-PLAN.md) and
+[SHEEPRAZOR-OPENGL-SPIKE.md](dev/SHEEPRAZOR-OPENGL-SPIKE.md) for architecture and qualification scope.
+
+| Workload | Adapter / Renderer | Res / Depth | ROM / Guest VM | Measured Result | Audio / Notes |
+| --- | --- | --- | --- | --- | --- |
+| **Quake III Arena v1.11** (`demo001`, 1,346 frames) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `640×480×32` | `v02.28` / `VM off` | **`96.85` median FPS** (`98.3`, `95.4`; `10,597` swaps, `0` rejected, `1.73–1.95 ms/swap` readback) | `PASS` (44.1 kHz stereo, `5` audible bursts) |
+| **Quake III Arena v1.11** (`demo001`, 1,346 frames) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM off` | **`71.2` FPS** (`5,658` swaps, `0` rejected, `2.18 ms/swap` readback) | `PASS` (44.1 kHz stereo, `6` audible bursts) |
+| **Quake III Arena v1.11** (`demo001`, 1,346 frames) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `640×480×32` | `v02.28` / `VM on` | **`28.05` median FPS** (`27.8`, `28.3`; `6,715` swaps, `0` rejected, `1.76–1.92 ms/swap` readback) | `PASS` (44.1 kHz stereo, `5` audible bursts) |
+| **CINEBENCH 2003** (`CB-GFX` OpenGL Hardware Lighting) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM on` | **`1,212 CB-GFX`** (`395` swaps, `0` rejected, `29.1 s` wall) | Silent app (CINEBENCH emits no audio); score visually verified |
+| **CINEBENCH 2003** (`CB-GFX` OpenGL Hardware Lighting) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM off` | **`913 CB-GFX`** (`292` swaps, `0` rejected, `29.9 s` wall) | Silent app (CINEBENCH emits no audio); score visually verified |
+| **GLTron 0.70** (20 s active race) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM on` | **`321.52` swaps/s** (`6,432` in `20.01 s`, `1.08 ms` readback, `0` rejected, `0` unhandled GL selectors) | `PASS` (44.1 kHz stereo) |
+| **GLTron 0.70** (20 s active race) | **SheepStation Display** + Hosted OpenGL Preview (SDL3 GPU/Metal) | `800×600×32` | `v02.28` / `VM off` | **`345.6` swaps/s** (`6,912` in `20.00 s`, `1.05 ms` readback, `0` rejected, `0` unhandled GL selectors) | `PASS` (44.1 kHz stereo) |
+| **Stock 2D QuickDraw** (`QdBaselineProbe`, Wave 2, no Guest Tools) | **SheepStation Display** (`ACCEL=on`) vs. deprecated **ATI Rage 128 Pro** vs. **Standard Display** | `640×480` / `1024×768` | `v02.28` / `VM on & off` | **`~1.86B`** vs. `~3.05B` (Rage 128) vs. `~24.9B` (Standard) retired host instructions (`-92.5%` vs. Standard) | `13/13` pixel-exact equivalence checks, `32/32` `QdBaselineProbe` boots |
+| **3D Ultra Pinball** (`pinball-smoke`) | **SheepStation Display** (`ACCEL=on`) vs. deprecated **Standard Display** | `640×480` | `v02.27` / `VM off` | **`3.97`** changed FPS (`128` QD2D ops, `907,286` px, `0` invalid) vs. `3.85` changed FPS (Standard) | `PASS` (4-phase mute/unmute audio parity on both) |
+| **Deus Ex** (`00_Training`) | Deprecated **ATI Rage 128 Pro** (`RaveDrv`) vs. **SheepStation Display** (`SoftDrv`) | `640×480×32` | `v02.28` / `VM on` | **`16.52`** updates/s (RAVE: `754,048` accepted / `93,595` rejected PM4 draws) vs. **`1.86`** updates/s (`SoftDrv`, `415` QD2D ops) | `PASS` on both; RAVE HUD over dark world (census `rc=0` exit, no Cuda `POWERDOWN`), `SoftDrv` rendered lit/textured UNATCO training room with clean `POWERDOWN` |
+| **Bugdom 1.2.1** (Level 1 Lawn) | Deprecated **ATI Rage 128 Pro** (`QD3D/RAVE`) | `640×480×32` | `v02.28` / `VM on` | `2.18` updates/s (`2,123,126` accepted / `0` rejected PM4 draws, `malformed=0`) | `PASS` (`ima4` reject `0`, timer arc advancing); 3D menu & `LEVEL 1` marching-ant intro rendered cleanly, middle 3D gameplay viewport rendered black (tracked for separate Rage 128 Pro follow-up) |
+
+Scope notes: **Hosted OpenGL Preview** is an opt-in Guest Tools component on Apple silicon (SDL3 GPU/Metal) and pauses saved-session snapshots while enabled because host GPU contexts are process-local. Stock 2D QuickDraw acceleration covers 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`) without Guest Tools; 8/16-bit depths, masked/blended transfers, and complex clips fall back transparently to stock Color QuickDraw. Direct RAVE titles stay on the deprecated **ATI Rage 128 Pro** adapter in Display settings.
+
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
 For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
