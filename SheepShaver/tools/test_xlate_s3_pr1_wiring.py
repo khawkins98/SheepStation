@@ -148,13 +148,18 @@ class XlateS3DecodeCacheWiring(unittest.TestCase):
 
     def test_gate_at_decode_and_both_reuse_sites(self):
         self.assertEqual(self.cpu.count("ns_xlate_dcache_gate(NULL, &xl_mode, &xl_pa)"), 1)
-        self.assertEqual(self.cpu.count("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)"), 2)
+        self.assertEqual(self.cpu.count("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)"), 3)
         pdi = self.cpu.index("\t\t  pdi_execute:")
-        first_reuse = self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)")
-        self.assertLess(pdi, first_reuse)
+        skip_jit = self.cpu.index("\t\t  skip_jit:")
         edge = self.cpu.index("if ((block_pc != pc() || spcflags_ran) && ((bi = my_block_cache.find(pc())) == NULL))")
-        self.assertLess(edge, self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)",
-                                             first_reuse + 1))
+        first_reuse = self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)")
+        second_reuse = self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)", first_reuse + 1)
+        third_reuse = self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)", second_reuse + 1)
+        self.assertLess(pdi, first_reuse)
+        self.assertLess(first_reuse, skip_jit)
+        self.assertLess(skip_jit, second_reuse)
+        self.assertLess(second_reuse, edge)
+        self.assertLess(edge, third_reuse)
 
     def test_pending_invalidation_set_by_every_mapping_change(self):
         flush = _body(self.execute, 'extern "C" void ns_xlate_flush(const char *why)')

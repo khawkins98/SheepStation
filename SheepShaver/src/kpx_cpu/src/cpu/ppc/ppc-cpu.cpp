@@ -74,6 +74,7 @@ extern "C" void ns_xlate_hle_scope_leave(uint32_t token);
 #include "dev_openpic.h"       /* Wave-2 W2-3: pic= brief on the heartbeat (registered instance) */
 #include "ns_2043_pio_observer.h"
 #include "ns_wp3_line_witness.h"
+#include "ns_xlate_fetch_memo.h"
 #include "ns_wp4_program_exc.h"   /* #3117: armed causes can move PC mid-block */
 #include "ns_wp3.h"
 #include "virt_clock.h"       /* passive async-delivery DEC pending predicate */
@@ -40164,7 +40165,7 @@ static inline bool ns_xl_ends_block(uint32 op)
 static inline bool ns_xl_expected_key(uint32 pc, uint32 msr, uint8 *mode, uint32 *pa)
 {
 	if ((msr & 0x20u) == 0) {
-		if (pc < 0x50000000u && pc >= 0x3000u && !(pc >= 0x00eff000u && pc < 0x01000000u))
+		if (ns_xl_is_ram_pc(pc) && pc >= 0x3000u && !(pc >= 0x00eff000u && pc < 0x01000000u))
 			guest_xlate_pa_index_record(pc, pc);
 		*mode = NS_XL_IR0;
 		*pa = pc;
@@ -40767,6 +40768,8 @@ void powerpc_cpu::execute(uint32 entry)
 	ns_ppc_active_cache_range_ptr = cache_range_addr();
 	FILE *jit_trace_fp_for_cpu = NULL; /* set by trace block at pdi_execute, read by JIT gate */
 #endif
+	bool handoff_deferred_dcache = false;
+	bool deferred_dcache = false;
 #if PPC_EXECUTE_DUMP_STATE
 	const bool dump_state = true;
 #endif
@@ -41090,10 +41093,13 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 #if PPC_DECODE_CACHE
 	  pdi_decode_entry:
+		handoff_deferred_dcache = false;
+		deferred_dcache = false;
 		bi = my_block_cache.find(pc());
 		if (bi != NULL)
 			goto pdi_execute;
 		for (;;) {
+			deferred_dcache = false;
 #ifdef SHEEPSHAVER
 			/* #1621 S1a: this loop decodes the next block without passing
 			 * vector_rfi_dispatch, so it repeats the IR=0 low divert before any
@@ -41268,6 +41274,8 @@ void powerpc_cpu::execute(uint32 entry)
 
 			// Execute all cached blocks
 		  pdi_execute:
+			deferred_dcache = handoff_deferred_dcache;
+			handoff_deferred_dcache = false;
 #ifdef SHEEPSHAVER
 			/* VM publication can occur inside this long-lived execute() scope.  Its
 			 * full JIT flush returns here, so re-sample the immutable one-way latch
@@ -41291,8 +41299,11 @@ void powerpc_cpu::execute(uint32 entry)
 				goto do_interpret;
 			}
 			/* #1621 S3: reuse this block only under the translation it was decoded under;
-			 * a stale block is dropped and the loop top redecodes this PC. */
-			if (__builtin_expect(ns_xlate_requested != 0, 0)) {
+			 * a stale block is dropped and the loop top redecodes this PC.  Direct
+			 * skip_jit -> pdi_execute JIT handoffs defer this decode-cache check unless
+			 * Site 1 declines back into skip_jit, so native JIT entries pay zero extra
+			 * guest_xlate_fetch_pa walks or phantom ir1_hits. */
+			if (!deferred_dcache && __builtin_expect(ns_xlate_requested != 0, 0)) {
 				const int xl_gate = ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa);
 				if (xl_gate < 0) {
 					s1_phys_interp = true;
@@ -43043,6 +43054,7 @@ void powerpc_cpu::execute(uint32 entry)
 					ns_nk_copy_entry_audit(regs_ptr(), jit_block_start_pc);
 					ppc_jit_invoke(fn, (void*)regs_ptr());
 				  pdi_jit_post:
+					deferred_dcache = false;
 					/* Publication runs inside generated code.  Flushing there would unmap
 					 * the instructions whose epilogue still has to return; this is the
 					 * first dispatcher-owned safe boundary after the EMUL_OP. */
@@ -43487,6 +43499,23 @@ void powerpc_cpu::execute(uint32 entry)
 			}
 #endif
 		  skip_jit:
+			if (__builtin_expect(deferred_dcache, false)) {
+				deferred_dcache = false;
+				bi = my_block_cache.find(pc());
+				if (!bi)
+					continue;
+#ifdef SHEEPSHAVER
+				if (__builtin_expect(ns_xlate_requested != 0, 0)) {
+					const int xl_gate = ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa);
+					if (xl_gate < 0) {
+						s1_phys_interp = true;
+						goto do_interpret;
+					}
+					if (xl_gate == 0)
+						continue;
+				}
+#endif
+			}
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 			/* #3218 shadow verify: GATE 1 (NS_USE_JIT=0 or #1170 NK copy-access custody) or another skip. */
 			if (__builtin_expect(ns_ilk_verify.arm != 0, 0))
@@ -44120,17 +44149,22 @@ void powerpc_cpu::execute(uint32 entry)
 
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 				/* JIT handoff: exit the interpreter loop when the next PC is in the
-				 * JIT's compilable domain (RAM / registered ROM), so the outer
-				 * dispatch compiles and runs it natively.  This must test
-				 * compilABILITY, not "already compiled": code first reached from
-				 * inside an interpreter session (e.g. toolbox routines called by the
-				 * interpreter-only 68k emulator) has no block yet and would otherwise
-				 * never meet the compiler — leaving most of the OS interpreted and
-				 * JIT mode slower than pure interpreter mode.
-				 * Cost: 2-4 compares per interpreted block. */
-				if (block_pc != pc() && ppc_jit_aarch64_is_compilable(pc())) {
+				 * JIT's compilable domain (RAM / registered ROM, or under Coherent
+				 * Memory a mapped high-VA code page < 0x50000000 whose live memo
+				 * entry resolves to a guest RAM frame), so the outer dispatch
+				 * compiles and runs it natively.  When XLATE handoff is active, jump
+				 * straight to pdi_execute with deferred decode-cache gating instead of
+				 * breaking into the outer decode loop below pdi_decode_entry, which
+				 * would otherwise allocate a duplicate block_info on every transition. */
+				if (block_pc != pc() &&
+				    ppc_jit_aarch64_is_compilable_at((uint32)pc(), (uint32)regs().msr)) {
 					if (__builtin_expect(jit_phase_cpu_active, false))
 						jit_phase_interpreter_to_jit++;
+					if (ppc_jit_aarch64_xlate_handoff_active()) {
+						handoff_deferred_dcache = true;
+						ppc_jit_aarch64_note_dcache_handoff_reuse();
+						goto pdi_execute;
+					}
 					break;
 				}
 #endif
@@ -44157,6 +44191,23 @@ void powerpc_cpu::execute(uint32 entry)
 					}
 					if (xl_gate == 0)
 						break;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+					/* Cold/evicted fetch-memo companion to ppc_jit_aarch64_is_compilable_at:
+					 * ns_xlate_dcache_gate() just validated bi against the live guest map
+					 * (xl_mode, xl_pa) with zero extra TLB walk.  If this already-decoded
+					 * block is a mapped RAM-backed VA < 0x50000000 (e.g. a high-VA CFM page
+					 * whose s_xl_fc slot was cold or evicted), hand off to pdi_execute so
+					 * the JIT dispatcher refreshes s_xl_fc and runs the native block. */
+					if (block_pc != pc() && xl_mode == NS_XL_IR1_MAPPED &&
+					    ppc_jit_aarch64_is_xlate_mapped_compilable(
+					        (uint32)pc(), (uint32)regs().msr, xl_pa)) {
+						if (__builtin_expect(jit_phase_cpu_active, false))
+							jit_phase_interpreter_to_jit++;
+						handoff_deferred_dcache = true;
+						ppc_jit_aarch64_note_dcache_handoff_reuse();
+						goto pdi_execute;
+					}
+#endif
 				}
 #endif
 			}

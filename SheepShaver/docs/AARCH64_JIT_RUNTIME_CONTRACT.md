@@ -277,6 +277,16 @@ the JIT only modifies the code cache, not the register struct, during compilatio
 The interpreter starts from the same `pc()` value the JIT would have started from.
 The two paths are observationally equivalent for any block that reaches this fallback.
 
+When `skip_jit` completes an interpreted block (`block_pc != pc()`), it hands execution back to
+`pdi_execute` as soon as `pc()` re-enters the JIT's compilable domain: static RAM/ROM/arena via
+`ppc_jit_aarch64_is_compilable()`, or under armed Coherent Memory (`NS_M18_XLATE=1`,
+`NS_JIT_XLATE_HIGH_VA_HANDOFF` default on) any 4-byte-aligned `MSR[IR]=1, MSR[LE]=0` mapped guest
+VA `< 0x50000000` whose live fetch-class memo entry (or `ns_xlate_dcache_gate` cold-memo validation)
+resolves to a guest RAM frame and is not cached incomplete under that `xl_key`. Jumping directly to
+`pdi_execute` with deferred `ns_xlate_dcache_gate` (resolved only if Site 1 declines back into
+`skip_jit`) avoids both duplicate `block_info` allocations and redundant C-TLB walks on repeated
+returns from `SheepMem` native thunks.
+
 ---
 
 ## Gates — ownership and intent
