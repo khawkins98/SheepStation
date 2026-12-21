@@ -3241,6 +3241,20 @@ fn is_guest_tools_disc(path: &Path) -> bool {
     guest_tools::is_guest_tools_disc_in(path, &guest_tools_disc_dir())
 }
 
+// Call under the Mac's storage lease. These discs belong to a live session. Leaving
+// their selection in the profile after teardown makes the Library report missing media.
+fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::VmProfile, String> {
+    if profile
+        .runtime_optical_media
+        .as_deref()
+        .map(Path::new)
+        .is_some_and(|path| is_guest_tools_disc(path) || guest_services::is_session_disc(path))
+    {
+        return vm::set_runtime_optical_media(&profile.id, None);
+    }
+    Ok(profile)
+}
+
 fn load_guest_tools_bundle() -> Result<guest_tools::Bundle, String> {
     let dir = guest_tools::locate_bundle_dir()
         .ok_or("This SheepStation build does not include the Guest Tools disc.")?;
@@ -7298,18 +7312,10 @@ fn spawn_vm_with_companion_and_ids(
     // Resolve interrupted setting edits and scrub any stale session-only disks left by a
     // crash or Force Stop before reading launch profile state or attaching volumes.
     software_update::recover_before_start(id, &storage_lock)?;
-    let mut profile = vm::prune_session_only_volumes_with_lock(id, &storage_lock)?;
-    // #3757: a Guest Tools disc left in the drive at Shut Down is forgotten, not attached at the
-    // next start. With a disc present at startup the ROM tries to boot it (measured on #3755, r3),
-    // and Guest Tools is only ever meant to go in while Mac OS runs. Bounded to discs inside the
-    // app's Guest Tools or per-run software directories. Ordinary user discs still persist.
-    if profile
-        .runtime_optical_media
-        .as_deref()
-        .is_some_and(|path| is_guest_tools_disc(Path::new(path)) || guest_services::is_session_disc(Path::new(path)))
-    {
-        profile = vm::set_runtime_optical_media(id, None)?;
-    }
+    // #3757: clear leftovers from interrupted teardown before the ROM can try to boot them.
+    let mut profile = prune_session_optical_media(
+        vm::prune_session_only_volumes_with_lock(id, &storage_lock)?,
+    )?;
     // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
     // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
     // created with the native-NVRAM opt-in must present its own canonical device and
@@ -10605,6 +10611,11 @@ fn request_guest_shutdown(id: String, state: State<AppState>) -> Result<(), Stri
     // #3013: start the wait only once the request really went out; a refused signal must not
     // later claim "Mac OS has not shut down yet" about a request that never reached it.
     if sent.is_ok() {
+        // Pair this with the emulator's ADB Power and PMU receipts to locate a stalled request.
+        eprintln!(
+            "[SHUTDOWN] host request sent: emulator_pid={pid} run_id={}",
+            vm.run_id.load(Ordering::Acquire)
+        );
         if let Ok(mut watch) = vm.shutdown_watch.lock() {
             watch.request(now_unix_ms());
         }
@@ -11045,13 +11056,14 @@ fn refresh_running_vms_collecting(
             removed.push((id.clone(), rv));
         }
     }
-    // Prune session-only disks while still holding the reaped child's bundle storage lock,
-    // before dropping RunningVm releases `.storage.lock`.
+    // Clear session media before dropping RunningVm releases the storage lock and deletes
+    // the staged Guest Services disc. Stopped observers then see an empty optical drive.
     for (id, rv) in &removed {
         record_background_manifest_result(
             id,
-            "prune session-only disks",
-            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock),
+            "prune session media",
+            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock)
+                .and_then(prune_session_optical_media),
             inspector,
             None,
         );
@@ -22277,18 +22289,37 @@ mod tests {
             };
 
             // Exited child must be reaped before deciding whether app.quit needs confirmation.
-            state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("exit 0"));
+            let mut exited = make_rv("exit 0");
+            let session = guest_services::Session::new().unwrap();
+            let updates = session.disc(guest_services::Disc::Updates);
+            fs::write(&updates, b"session disc").unwrap();
+            vm::set_runtime_optical_media(vm_id, Some(updates.to_string_lossy().into_owned()))
+                .unwrap();
+            exited.guest_services = Some(Arc::new(Mutex::new(session)));
+            state.running.lock().unwrap().insert(vm_id.to_string(), exited);
             std::thread::sleep(Duration::from_millis(80));
             assert!(
                 active_running_vm_ids_for_quit(&state).is_empty(),
                 "exited child must not block app.quit"
             );
+            assert!(!updates.exists(), "reaping must remove the staged image");
+            assert!(
+                vm::get_profile(vm_id).unwrap().runtime_optical_media.is_none(),
+                "reaping must clear the stopped Mac's reference to the removed image"
+            );
 
             // Live child must gate app.quit, and stop_running_vms_for_quit drains it cleanly.
-            state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("sleep 30"));
+            let live = make_rv("sleep 30");
+            let ordinary = root_dir.join("Sheep Updates.dsk");
+            fs::write(&ordinary, b"user disc").unwrap();
+            let ordinary_path = ordinary.to_string_lossy().into_owned();
+            vm::set_runtime_optical_media(vm_id, Some(ordinary_path.clone())).unwrap();
+            state.running.lock().unwrap().insert(vm_id.to_string(), live);
             assert_eq!(active_running_vm_ids_for_quit(&state), vec![vm_id.to_string()]);
             assert!(stop_running_vms_for_quit(&state, Duration::from_secs(3)).is_ok());
             assert!(state.running.lock().unwrap().is_empty());
+            assert_eq!(fs::read(&ordinary).unwrap(), b"user disc");
+            assert_eq!(vm::get_profile(vm_id).unwrap().runtime_optical_media, Some(ordinary_path));
 
             // In-flight launch reservation must gate app.quit and late-inserted children must be signaled.
             let state = Arc::new(state);
