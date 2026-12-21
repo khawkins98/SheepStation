@@ -17,6 +17,12 @@ pub struct Channel {
     last_frame: Option<Header>,
 }
 
+// BEGIN GENERATED SHM SCHEMA (tools/rpc_schema_gen.py)
+pub const CONSOLE_FRAME_VERSION: u64 = 1;
+pub const CONSOLE_FRAME_MAX_DIMENSION: u32 = 4096;
+pub const CONSOLE_FRAME_MAX_PIXELS: u64 = 8847360;
+pub const CONSOLE_FRAME_MAX_BYTES: usize = 268435456;
+
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct Header {
@@ -29,6 +35,7 @@ pub struct Header {
     pub stride: u64,
     pub size: u64,
 }
+// END GENERATED SHM SCHEMA (tools/rpc_schema_gen.py)
 
 pub struct Frame {
     pub header: Header,
@@ -153,9 +160,6 @@ pub fn exchange<T>(
     result.map(Some)
 }
 
-pub const CONSOLE_FRAME_MAX_DIMENSION: u32 = 4096;
-pub const CONSOLE_FRAME_MAX_PIXELS: u64 = 4096 * 2160;
-
 fn validate_frame_dimensions(width: u32, height: u32) -> Result<usize, String> {
     if width == 0
         || height == 0
@@ -240,8 +244,7 @@ pub fn capture_frame_to_png(frame: &Frame) -> Result<Vec<u8>, String> {
     let required_bytes = stride
         .checked_mul(height as usize)
         .ok_or_else(|| "Console frame mapped span overflow".to_string())?;
-    const MAX_SHM_FRAME_BYTES: usize = 256 * 1024 * 1024;
-    if size == 0 || size < required_bytes || size > MAX_SHM_FRAME_BYTES {
+    if size == 0 || size < required_bytes || size > CONSOLE_FRAME_MAX_BYTES {
         return Err(format!(
             "Console frame SHM size {size} invalid for {width}x{height} stride {stride}"
         ));
@@ -306,6 +309,16 @@ impl Drop for Channel {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn header_layout_and_schema_constants_match_c_abi() {
+        assert_eq!(std::mem::size_of::<Header>(), 64);
+        assert_eq!(std::mem::align_of::<Header>(), 8);
+        assert_eq!(CONSOLE_FRAME_VERSION, 1);
+        assert_eq!(CONSOLE_FRAME_MAX_DIMENSION, 4096);
+        assert_eq!(CONSOLE_FRAME_MAX_PIXELS, 4096 * 2160);
+        assert_eq!(CONSOLE_FRAME_MAX_BYTES, 256 * 1024 * 1024);
+    }
 
     #[test]
     fn channel_creates_private_socket_dir_and_cleans_up_on_drop() {

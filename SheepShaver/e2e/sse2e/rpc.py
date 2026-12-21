@@ -12,9 +12,109 @@ import re
 import socket
 import struct
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
+from . import _rpc_schema
+from ._rpc_schema import (
+    CAPABILITY_TIERS,
+    MAX_RPC_ARRAY_BYTES,
+    MAX_RPC_STRING_BYTES,
+    MAX_STRING_REPLY_BYTES,
+    METHOD_AUDIO_MUTE,
+    METHOD_CONSOLE_FRAME,
+    METHOD_CPU_STATE_SNAPSHOT,
+    METHOD_DISPLAY_RESIZE,
+    METHOD_DISPLAY_SIZE,
+    METHOD_DUMP_REGISTERS,
+    METHOD_ERROR_ALERT,
+    METHOD_EXIT,
+    METHOD_EXTFS_ADD_ROOT,
+    METHOD_EXTFS_LIST_ROOTS,
+    METHOD_EXTFS_REMOVE_ROOT,
+    METHOD_EXTFS_SAVE_TRACE,
+    METHOD_FRAMESKIP,
+    METHOD_GET_FALLBACKS,
+    METHOD_GET_HEATMAP,
+    METHOD_GET_MEDIA_CAPTURE,
+    METHOD_GET_OPCODE_MIX,
+    METHOD_GET_PHASE_PROFILE,
+    METHOD_GET_PROFILE,
+    METHOD_GET_SEAMLESS,
+    METHOD_GET_SFX_CAPSULE,
+    METHOD_GET_SNAPSHOT_STATUS,
+    METHOD_GET_STATS,
+    METHOD_GET_TIMING,
+    METHOD_GET_VM_SLEEP,
+    METHOD_GET_WINDOW_FRAME,
+    METHOD_GUEST_AGENT_REQUEST,
+    METHOD_HOST_AUDIO_QUIET,
+    METHOD_INPUT_BUTTON,
+    METHOD_INPUT_CURSOR_POINT,
+    METHOD_INPUT_KEY,
+    METHOD_INPUT_LOCKOUT,
+    METHOD_INPUT_POINTER,
+    METHOD_INPUT_TRACE_PHASE,
+    METHOD_MEM_READ_JSON,
+    METHOD_MEM_SEARCH,
+    METHOD_MOUSE_GRAB,
+    METHOD_MOUSE_MOTION_REL,
+    METHOD_MOUSE_REL_MODE,
+    METHOD_OPTICAL_EJECT,
+    METHOD_OPTICAL_INSERT,
+    METHOD_PROFILE_PHASE,
+    METHOD_RAISE_WINDOW,
+    METHOD_READ_MEMORY,
+    METHOD_RUNTIME_PC_PROBE,
+    METHOD_SAVE_SNAPSHOT,
+    METHOD_SET_CPU_SPEED,
+    METHOD_SET_FULLSCREEN,
+    METHOD_SET_MEDIA_CAPTURE,
+    METHOD_SET_PREF,
+    METHOD_SET_SEAMLESS,
+    METHOD_SET_VM_SLEEP,
+    METHOD_SET_WINDOW_FRAME,
+    METHOD_SET_WINDOW_TITLE,
+    METHOD_SFX_CAPSULE_CONTROL,
+    METHOD_SUBSCRIBE_EVENTS,
+    METHOD_SYNC_CHROME,
+    METHOD_SYNC_GUEST_NAME,
+    METHOD_SYNC_GUEST_STATUS,
+    METHOD_UI_SNAPSHOT,
+    METHOD_VOLUME_ATTACH,
+    METHOD_VOLUME_DETACH,
+    METHOD_VOLUME_LIST,
+    METHOD_VOLUME_WINDOW_CLOSE,
+    METHOD_VOLUME_WINDOW_OPEN,
+    METHOD_WARNING_ALERT,
+    METHOD_WINDOW_VISIBLE,
+    METHOD_YIELD_ACTIVATION,
+    RPC_ERROR_CONNECTION_NULL,
+    RPC_ERROR_CONNECTION_TYPE_MISMATCH,
+    RPC_ERROR_ERRNO_SET,
+    RPC_ERROR_GENERIC,
+    RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH,
+    RPC_ERROR_MESSAGE_ARGUMENT_UNKNOWN,
+    RPC_ERROR_MESSAGE_TRUNCATED,
+    RPC_ERROR_NO_ERROR,
+    RPC_ERROR_NO_MEMORY,
+    RPC_MESSAGE_ACK,
+    RPC_MESSAGE_END,
+    RPC_MESSAGE_FAILURE,
+    RPC_MESSAGE_REPLY,
+    RPC_MESSAGE_START,
+    RPC_METHOD_TIERS,
+    RPC_METHOD_UI_SNAPSHOT,
+    RPC_READ_METHOD_SPECS,
+    RPC_TYPE_ARRAY,
+    RPC_TYPE_BOOLEAN,
+    RPC_TYPE_CHAR,
+    RPC_TYPE_INT32,
+    RPC_TYPE_INVALID,
+    RPC_TYPE_STRING,
+    RPC_TYPE_UINT32,
+)
 from .console_frame import (
     ConsoleFrameClient,
     ConsoleFrameError,
@@ -23,46 +123,110 @@ from .console_frame import (
     RpcConsole,
     peer_credentials,
 )
+from .uidump import SnapshotUnavailable
 
-
-RPC_MESSAGE_START = -3000
-RPC_MESSAGE_END = -3001
-RPC_MESSAGE_ACK = -3002
-RPC_MESSAGE_REPLY = -3003
-RPC_TYPE_INT32 = -2002
-RPC_TYPE_UINT32 = -2003
-RPC_TYPE_STRING = -2004
-
-METHOD_MOUSE_GRAB = 13
-METHOD_GET_STATS = 14
-METHOD_UI_SNAPSHOT = 17
-RPC_METHOD_UI_SNAPSHOT = METHOD_UI_SNAPSHOT
-METHOD_CPU_STATE_SNAPSHOT = 44
-METHOD_PROFILE_PHASE = 25
-METHOD_GET_PHASE_PROFILE = 26
-METHOD_SFX_CAPSULE_CONTROL = 31
-METHOD_GET_SFX_CAPSULE = 32
-METHOD_MOUSE_MOTION_REL = 38
-METHOD_MOUSE_REL_MODE = 39
-METHOD_INPUT_CURSOR_POINT = 41
-# #1041: host-injected mute/unmute at the audio_set_main_mute() HLE seam --
-# NOT a guest control-panel click. See rpc.h's RPC_METHOD_AUDIO_MUTE comment
-# for the exact claim boundary.
-METHOD_AUDIO_MUTE = 42
-METHOD_CONSOLE_FRAME = 46
-METHOD_GET_WINDOW_FRAME = 51
-METHOD_SET_WINDOW_FRAME = 52
-METHOD_SET_FULLSCREEN = 53
-METHOD_INPUT_POINTER = 56
-METHOD_INPUT_BUTTON = 57
-METHOD_INPUT_KEY = 58
-MAX_STRING_REPLY_BYTES = 64 * 1024 * 1024
 _LISTEN_RE = re.compile(r"^\[RPC\] C2\.0 server listening at (?P<path>/\S+)$", re.MULTILINE)
 _CURSOR_POINT_RE = re.compile(r"^(-?\d+),(-?\d+)$")
+MOUNT_STATES = frozenset({"mounted", "not-mounted", "cannot-measure"})
 
 
 class RpcError(RuntimeError):
     """The emulator RPC endpoint was absent or returned an invalid response."""
+
+
+class RpcTimeoutError(RpcError, TimeoutError):
+    """An RPC exchange timed out before receiving a complete reply."""
+
+
+class RpcRefusalError(RpcError):
+    """The emulator refused the RPC call or returned an invalid/uncorrelated reply."""
+
+
+class RpcUnavailableError(RpcRefusalError, SnapshotUnavailable):
+    """An RPC read returned an explicit unavailable status (e.g. snapshotStatus='UNAVAILABLE')."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        raw: dict[str, Any] | None = None,
+        method: int | None = None,
+    ) -> None:
+        self.method = method
+        SnapshotUnavailable.__init__(self, reason, raw=raw)
+
+
+@dataclass(frozen=True)
+class VolumeEntry:
+    path: str
+    drive: int
+    read_only: bool
+    installed: bool
+    host_window: bool
+    blocks: int
+    mount_state: str
+    volume_name: str
+
+    @property
+    def mounted(self) -> bool:
+        """True only when the guest's own VCB was SEEN. ``cannot-measure`` is False
+        here, so read ``mount_state`` when the difference matters."""
+        return self.mount_state == "mounted"
+
+
+@dataclass(frozen=True)
+class VolumeList:
+    driver_open: bool
+    refnum: int
+    window_refusals: int
+    volumes: tuple[VolumeEntry, ...]
+
+    def by_path(self, path: str) -> VolumeEntry | None:
+        for entry in self.volumes:
+            if entry.path == path:
+                return entry
+        return None
+
+    @classmethod
+    def parse(cls, payload: str) -> "VolumeList":
+        try:
+            raw: dict[str, Any] = json.loads(payload)
+        except ValueError as exc:
+            raise RpcError(f"volume list is not JSON: {payload!r}") from exc
+        if not isinstance(raw, dict):
+            raise RpcError(f"volume list expected JSON object: {payload!r}")
+        entries = []
+        for item in raw.get("volumes", ()):
+            state = str(item.get("mount_state", ""))
+            if state not in MOUNT_STATES:
+                raise RpcError(f"volume list carries unknown mount_state {state!r}")
+            entries.append(VolumeEntry(
+                path=str(item.get("path", "")),
+                drive=int(item.get("drive", 0)),
+                read_only=bool(item.get("read_only", False)),
+                installed=bool(item.get("installed", False)),
+                host_window=bool(item.get("host_window", False)),
+                blocks=int(item.get("blocks", 0)),
+                mount_state=state,
+                volume_name=str(item.get("volume_name", "")),
+            ))
+        return cls(
+            driver_open=bool(raw.get("driver_open", False)),
+            refnum=int(raw.get("refnum", 0)),
+            window_refusals=int(raw.get("window_refusals", 0)),
+            volumes=tuple(entries),
+        )
+
+
+def method_capability_tier(method: int) -> str | None:
+    """Return the capability tier for ``method`` from the generated schema."""
+    return RPC_METHOD_TIERS.get(method)
+
+
+def read_method_spec(method: int) -> dict[str, Any] | None:
+    """Return the read-method contract metadata (tier, refusal, timeout) if in scope."""
+    spec = RPC_READ_METHOD_SPECS.get(method)
+    return dict(spec) if spec is not None else None
 
 
 class RpcClient:
@@ -126,8 +290,12 @@ class RpcClient:
         try:
             self._stream.sendall(frame)
             response = self._recv_i32()
+        except (socket.timeout, TimeoutError) as exc:
+            raise RpcTimeoutError(f"RPC method {method} timed out: {exc}") from exc
         except OSError as exc:
             raise RpcError(f"RPC method {method} transport failed: {exc}") from exc
+        if response == RPC_MESSAGE_FAILURE:
+            raise RpcRefusalError(f"RPC method {method} refused with RPC_MESSAGE_FAILURE")
         if response != RPC_MESSAGE_ACK:
             raise RpcError(f"RPC method {method} expected ACK, got {response}")
 
@@ -157,7 +325,10 @@ class RpcClient:
         return pid
 
     def invoke_console_frame(self, session: int, socket_path: Path | str) -> int:
-        """Invoke ``RPC_METHOD_CONSOLE_FRAME`` (46) and return status (-1, 0, or 1)."""
+        """Invoke ``RPC_METHOD_CONSOLE_FRAME`` (46) and return status (-1, 0, or 1).
+
+        Capability tier: ``host_observed_readonly``.
+        """
         if not isinstance(session, int) or isinstance(session, bool) or not (0 <= session <= 0xFFFFFFFF):
             raise ValueError(f"session must be uint32, got {session!r}")
         encoded_path = os.fspath(socket_path).encode("utf-8")
@@ -177,6 +348,10 @@ class RpcClient:
         try:
             self._stream.sendall(frame)
             marker = self._recv_i32()
+            if marker == RPC_MESSAGE_FAILURE:
+                raise RpcRefusalError(
+                    f"RPC method {METHOD_CONSOLE_FRAME} refused with RPC_MESSAGE_FAILURE"
+                )
             if marker != RPC_MESSAGE_REPLY:
                 raise RpcError(f"RPC method {METHOD_CONSOLE_FRAME} expected REPLY, got {marker}")
             type_tag = self._recv_i32()
@@ -185,6 +360,10 @@ class RpcClient:
                     f"RPC method {METHOD_CONSOLE_FRAME} expected INT32, got {type_tag}"
                 )
             status = self._recv_i32()
+            if status not in (-1, 0, 1):
+                raise RpcRefusalError(
+                    f"RPC method {METHOD_CONSOLE_FRAME} returned invalid status {status}"
+                )
             end_marker = self._recv_i32()
             if end_marker != RPC_MESSAGE_END:
                 raise RpcError(
@@ -196,6 +375,10 @@ class RpcClient:
                     f"RPC method {METHOD_CONSOLE_FRAME} reply omitted ACK (got {ack_marker})"
                 )
             return status
+        except (socket.timeout, TimeoutError) as exc:
+            raise RpcTimeoutError(
+                f"RPC method {METHOD_CONSOLE_FRAME} timed out: {exc}"
+            ) from exc
         except OSError as exc:
             raise RpcError(f"RPC method {METHOD_CONSOLE_FRAME} transport failed: {exc}") from exc
 
@@ -206,6 +389,7 @@ class RpcClient:
         self.invoke_int32(METHOD_MOUSE_REL_MODE, 1 if enabled else 0)
 
     def cursor_point(self) -> tuple[int, int] | None:
+        """Read guest cursor point (``host_observed_readonly``). Returns ``None`` on ``unreadable``."""
         raw = self.invoke_get_string(METHOD_INPUT_CURSOR_POINT).strip()
         if raw == "unreadable":
             return None
@@ -216,20 +400,137 @@ class RpcClient:
             )
         return int(match.group(1)), int(match.group(2))
 
-    def get_window_frame(self) -> dict[str, Any]:
-        payload = self.invoke_get_string(METHOD_GET_WINDOW_FRAME)
+    def input_cursor_point(self) -> tuple[int, int]:
+        """Typed read wrapper for ``METHOD_INPUT_CURSOR_POINT`` (``host_observed_readonly``).
+
+        Raises ``RpcUnavailableError`` instead of returning ``None`` when ``unreadable``.
+        """
+        point = self.cursor_point()
+        if point is None:
+            raise RpcUnavailableError("unreadable", method=METHOD_INPUT_CURSOR_POINT)
+        return point
+
+    def get_stats(self) -> str:
+        """Typed read wrapper for ``METHOD_GET_STATS`` (``host_observed_readonly``).
+
+        Refuses empty replies explicitly so a missing read never reads as zero counters.
+        """
+        payload = self.invoke_get_string(METHOD_GET_STATS)
         if not payload or not payload.strip():
-            raise RpcError(f"RPC method {METHOD_GET_WINDOW_FRAME} returned empty payload")
+            raise RpcRefusalError(f"RPC method {METHOD_GET_STATS} returned empty stats")
+        return payload
+
+    def volume_list(self) -> VolumeList:
+        """Typed read wrapper for ``METHOD_VOLUME_LIST`` (``host_observed_readonly``).
+
+        Preserves ``cannot-measure`` distinct from ``not-mounted`` and fails closed on
+        timeout, refusal, or unknown ``mount_state``.
+        """
+        payload = self.invoke_get_string(METHOD_VOLUME_LIST)
+        if not payload or not payload.strip():
+            raise RpcRefusalError(f"RPC method {METHOD_VOLUME_LIST} returned empty payload")
+        return VolumeList.parse(payload)
+
+    def get_vm_sleep(self) -> bool:
+        """Typed read wrapper for ``METHOD_GET_VM_SLEEP`` (``host_observed_readonly``)."""
+        payload = self.invoke_get_string(METHOD_GET_VM_SLEEP)
+        data = self._parse_json_object(METHOD_GET_VM_SLEEP, payload)
+        sleeping = data.get("sleeping")
+        if type(sleeping) is not bool:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_GET_VM_SLEEP} missing 'sleeping' bool: {payload!r}"
+            )
+        return sleeping
+
+    def get_snapshot_status(self) -> dict[str, bool]:
+        """Typed read wrapper for ``METHOD_GET_SNAPSHOT_STATUS`` (``host_observed_readonly``)."""
+        payload = self.invoke_get_string(METHOD_GET_SNAPSHOT_STATUS)
+        data = self._parse_json_object(METHOD_GET_SNAPSHOT_STATUS, payload)
+        restoring = data.get("restoring")
+        restore_completed = data.get("restore_completed")
+        if type(restoring) is not bool or type(restore_completed) is not bool:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_GET_SNAPSHOT_STATUS} missing boolean fields: {payload!r}"
+            )
+        return {"restoring": restoring, "restore_completed": restore_completed}
+
+    def get_seamless(self) -> bool:
+        """Typed read wrapper for ``METHOD_GET_SEAMLESS`` (``host_observed_readonly``)."""
+        payload = self.invoke_get_string(METHOD_GET_SEAMLESS)
+        data = self._parse_json_object(METHOD_GET_SEAMLESS, payload)
+        seamless = data.get("seamless")
+        if type(seamless) is not bool:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_GET_SEAMLESS} missing 'seamless' bool: {payload!r}"
+            )
+        return seamless
+
+    def get_media_capture(self) -> dict[str, Any]:
+        """Typed read wrapper for ``METHOD_GET_MEDIA_CAPTURE`` (``host_observed_readonly``)."""
+        payload = self.invoke_get_string(METHOD_GET_MEDIA_CAPTURE)
+        data = self._parse_json_object(METHOD_GET_MEDIA_CAPTURE, payload)
+        for bool_key in ("mic_enabled", "mic_active", "camera_enabled"):
+            if type(data.get(bool_key)) is not bool:
+                raise RpcRefusalError(
+                    f"RPC method {METHOD_GET_MEDIA_CAPTURE} missing bool {bool_key!r}"
+                )
+        for str_key in ("mic_device", "camera_device"):
+            if not isinstance(data.get(str_key), str):
+                raise RpcRefusalError(
+                    f"RPC method {METHOD_GET_MEDIA_CAPTURE} missing str {str_key!r}"
+                )
+        return data
+
+    def extfs_list_roots(self) -> dict[str, Any]:
+        """Typed read wrapper for ``METHOD_EXTFS_LIST_ROOTS`` (``host_observed_readonly``)."""
+        payload = self.invoke_get_string(METHOD_EXTFS_LIST_ROOTS)
+        data = self._parse_json_object(METHOD_EXTFS_LIST_ROOTS, payload)
+        if type(data.get("mounted")) is not bool or type(data.get("virtual_root")) is not bool:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_EXTFS_LIST_ROOTS} missing boolean status fields"
+            )
+        if not isinstance(data.get("roots"), list):
+            raise RpcRefusalError(
+                f"RPC method {METHOD_EXTFS_LIST_ROOTS} missing 'roots' list"
+            )
+        return data
+
+    def subscribe_events(self) -> None:
+        """Subscribe to ConsoleEvent frames (``METHOD_SUBSCRIBE_EVENTS``, ``host_observed_readonly``)."""
+        self.invoke_int32_many(METHOD_SUBSCRIBE_EVENTS, ())
+
+    def read_event(self) -> dict[str, Any]:
+        """Read one reverse-pushed ConsoleEvent JSON object from a subscribed socket."""
+        payload = self._recv_reply_string(METHOD_SUBSCRIBE_EVENTS)
+        return self._parse_json_object(METHOD_SUBSCRIBE_EVENTS, payload)
+
+    def _parse_json_object(self, method: int, payload: str) -> dict[str, Any]:
+        if not payload or not payload.strip():
+            raise RpcRefusalError(f"RPC method {method} returned empty payload")
         try:
             data = json.loads(payload)
         except ValueError as exc:
-            raise RpcError(
-                f"RPC method {METHOD_GET_WINDOW_FRAME} returned invalid JSON: {exc}"
-            ) from exc
+            raise RpcRefusalError(f"RPC method {method} returned invalid JSON: {exc}") from exc
         if not isinstance(data, dict):
-            raise RpcError(
-                f"RPC method {METHOD_GET_WINDOW_FRAME} expected JSON object, got {type(data).__name__}"
+            raise RpcRefusalError(
+                f"RPC method {method} expected JSON object, got {type(data).__name__}"
             )
+        return data
+
+    def get_window_frame(self) -> dict[str, Any]:
+        """Typed read wrapper for ``METHOD_GET_WINDOW_FRAME`` (``host_observed_readonly``)."""
+        payload = self.invoke_get_string(METHOD_GET_WINDOW_FRAME)
+        data = self._parse_json_object(METHOD_GET_WINDOW_FRAME, payload)
+        for int_key in ("x", "y", "width", "height"):
+            if type(data.get(int_key)) is not int:
+                raise RpcRefusalError(
+                    f"RPC method {METHOD_GET_WINDOW_FRAME} missing int {int_key!r}"
+                )
+        for bool_key in ("position_valid", "fullscreen"):
+            if type(data.get(bool_key)) is not bool:
+                raise RpcRefusalError(
+                    f"RPC method {METHOD_GET_WINDOW_FRAME} missing bool {bool_key!r}"
+                )
         return data
 
     def set_window_frame(
@@ -272,11 +573,13 @@ class RpcClient:
             raise ValueError(f"input_key expected Mac ADB keycode 0..0x7f, got {mac_keycode!r}")
         self.invoke_int32_pair(METHOD_INPUT_KEY, code, 1 if down else 0)
 
-    def _invoke_string_frame(self, method: int, frame: bytes) -> str:
-        """Send a pre-packed RPC frame and decode its string reply."""
+    def _recv_reply_string(self, method: int) -> str:
         try:
-            self._stream.sendall(frame)
             marker = self._recv_i32()
+            if marker == RPC_MESSAGE_FAILURE:
+                raise RpcRefusalError(
+                    f"RPC method {method} refused with RPC_MESSAGE_FAILURE"
+                )
             if marker == RPC_MESSAGE_ACK:
                 return ""
             if marker != RPC_MESSAGE_REPLY:
@@ -293,8 +596,20 @@ class RpcClient:
             if self._recv_i32() != RPC_MESSAGE_ACK:
                 raise RpcError(f"RPC method {method} reply omitted ACK")
             return payload.decode("utf-8", errors="replace")
+        except (socket.timeout, TimeoutError) as exc:
+            raise RpcTimeoutError(f"RPC method {method} timed out: {exc}") from exc
         except OSError as exc:
             raise RpcError(f"RPC method {method} transport failed: {exc}") from exc
+
+    def _invoke_string_frame(self, method: int, frame: bytes) -> str:
+        """Send a pre-packed RPC frame and decode its string reply."""
+        try:
+            self._stream.sendall(frame)
+        except (socket.timeout, TimeoutError) as exc:
+            raise RpcTimeoutError(f"RPC method {method} send timed out: {exc}") from exc
+        except OSError as exc:
+            raise RpcError(f"RPC method {method} transport failed: {exc}") from exc
+        return self._recv_reply_string(method)
 
     def invoke_get_string(self, method: int) -> str:
         """Invoke a no-argument method and decode its legacy string reply."""
@@ -329,10 +644,16 @@ class RpcClient:
     ) -> dict[str, Any]:
         """Call ``RPC_METHOD_UI_SNAPSHOT`` (id=17) and parse its JSON object reply.
 
+        Capability tier: ``host_observed_readonly`` for plain snapshots, or
+        ``host_initiated_guest_query`` when ``ownership='foreground-v1'`` or
+        ``processes='census-v1'`` is requested.
+
         Preserves 0-arg wire compatibility when neither options nor ``nonce`` are
         supplied, legacy plain-nonce compatibility when only ``nonce`` is given, and
         optioned JSON requests (``ownership``, ``processes``, ``dialogText``,
         ``contractPhase``, ``backends``, ``screenshot``) when any option is set.
+        Raises ``RpcUnavailableError`` when ``snapshotStatus == 'UNAVAILABLE'`` and
+        ``RpcRefusalError`` on nonce mismatch or malformed payload.
         """
         has_options = any(
             opt is not None
@@ -387,9 +708,12 @@ class RpcClient:
             expected_nonce = nonce.encode("utf-8")[:64].decode("utf-8", errors="ignore")
             actual_nonce = data.get("nonce")
             if actual_nonce != expected_nonce:
-                raise RpcError(
+                raise RpcRefusalError(
                     f"RPC ui_snapshot nonce mismatch: expected {expected_nonce!r}, got {actual_nonce!r}"
                 )
+        if data.get("snapshotStatus") == "UNAVAILABLE":
+            reason = str(data.get("snapshotReason") or "read-refused")
+            raise RpcUnavailableError(reason, raw=data, method=METHOD_UI_SNAPSHOT)
         return data
 
 

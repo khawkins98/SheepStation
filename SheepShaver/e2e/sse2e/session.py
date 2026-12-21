@@ -83,8 +83,7 @@ HOST_EXCLUSIVE_PLUMBING_ENV = frozenset({
 FULL_COPY_HEADROOM = 8 << 30
 SU_MODES = ("off", "as-installed")
 
-# C2.0 RPC method ID for CPU-thread atomic UI snapshot mailbox (PR 1c).
-METHOD_UI_SNAPSHOT = 17
+from sse2e._rpc_schema import METHOD_UI_SNAPSHOT  # noqa: E402
 
 READY_MARKER = "[READY] desktop settled"
 RESET_ACK_MARKER = "[CUDA] authentic guest RESET acknowledged"

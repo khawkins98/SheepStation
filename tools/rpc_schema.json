@@ -1,0 +1,636 @@
+{
+  "schema_version": 1,
+  "rpc_errors": [
+    {"name": "RPC_ERROR_NO_ERROR", "value": 0},
+    {"name": "RPC_ERROR_GENERIC", "value": -1000},
+    {"name": "RPC_ERROR_ERRNO_SET", "value": -1001},
+    {"name": "RPC_ERROR_NO_MEMORY", "value": -1002},
+    {"name": "RPC_ERROR_CONNECTION_NULL", "value": -1003},
+    {"name": "RPC_ERROR_CONNECTION_TYPE_MISMATCH", "value": -1004},
+    {"name": "RPC_ERROR_MESSAGE_TRUNCATED", "value": -1005},
+    {"name": "RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH", "value": -1006},
+    {"name": "RPC_ERROR_MESSAGE_ARGUMENT_UNKNOWN", "value": -1007}
+  ],
+  "rpc_types": [
+    {"name": "RPC_TYPE_INVALID", "value": 0},
+    {"name": "RPC_TYPE_CHAR", "value": -2000},
+    {"name": "RPC_TYPE_BOOLEAN", "value": -2001},
+    {"name": "RPC_TYPE_INT32", "value": -2002},
+    {"name": "RPC_TYPE_UINT32", "value": -2003},
+    {"name": "RPC_TYPE_STRING", "value": -2004},
+    {"name": "RPC_TYPE_ARRAY", "value": -2005}
+  ],
+  "rpc_messages": [
+    {"name": "RPC_MESSAGE_START", "value": -3000},
+    {"name": "RPC_MESSAGE_END", "value": -3001},
+    {"name": "RPC_MESSAGE_ACK", "value": -3002},
+    {"name": "RPC_MESSAGE_REPLY", "value": -3003},
+    {"name": "RPC_MESSAGE_FAILURE", "value": -3004}
+  ],
+  "framing_bounds": {
+    "MAX_RPC_STRING_BYTES": 67108864,
+    "MAX_RPC_ARRAY_BYTES": 16777216
+  },
+  "capability_tiers": {
+    "host_observed_readonly": "Host-observed, read-only (witness-grade). Reads host or memory-walked state without calling guest Toolbox APIs.",
+    "host_initiated_guest_query": "Host-initiated guest query (witness-grade only with nonce, guards, and receipts; arm-specific).",
+    "guest_cooperative": "Guest-cooperative (setup and convenience only; NEVER a gate verdict).",
+    "host_control": "Host-side control or input action (non-read).",
+    "dev_only": "Dev/diagnostic-only (compiled out of shipping release product builds)."
+  },
+  "retired_methods": [
+    {"id": 47, "comment": "47 was retired with Metal console (#3811)."}
+  ],
+  "rpc_methods": [
+    {
+      "id": 1,
+      "c_name": "RPC_METHOD_ERROR_ALERT",
+      "short_name": "METHOD_ERROR_ALERT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "legacy emulator -> GUI error alert"
+    },
+    {
+      "id": 2,
+      "c_name": "RPC_METHOD_WARNING_ALERT",
+      "short_name": "METHOD_WARNING_ALERT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "legacy emulator -> GUI warning alert"
+    },
+    {
+      "id": 3,
+      "c_name": "RPC_METHOD_EXIT",
+      "short_name": "METHOD_EXIT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "legacy emulator -> GUI exit"
+    },
+    {
+      "id": 10,
+      "c_name": "RPC_METHOD_SET_PREF",
+      "short_name": "METHOD_SET_PREF",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(string key, string value) -> ACK"
+    },
+    {
+      "id": 11,
+      "c_name": "RPC_METHOD_INPUT_LOCKOUT",
+      "short_name": "METHOD_INPUT_LOCKOUT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 on_off) -> ACK — immediate toggle"
+    },
+    {
+      "id": 12,
+      "c_name": "RPC_METHOD_FRAMESKIP",
+      "short_name": "METHOD_FRAMESKIP",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 value) -> ACK — immediate change"
+    },
+    {
+      "id": 13,
+      "c_name": "RPC_METHOD_MOUSE_GRAB",
+      "short_name": "METHOD_MOUSE_GRAB",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 on_off) -> ACK — immediate toggle"
+    },
+    {
+      "id": 14,
+      "c_name": "RPC_METHOD_GET_STATS",
+      "short_name": "METHOD_GET_STATS",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> reply with stats string",
+      "refusal_meaning": "Empty or malformed reply indicates an incomplete stats read or protocol mismatch.",
+      "timeout_meaning": "Socket timeout means the stats read did not complete in budget; never treat as zero counters."
+    },
+    {
+      "id": 15,
+      "c_name": "RPC_METHOD_READ_MEMORY",
+      "short_name": "METHOD_READ_MEMORY",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(uint32 addr, uint32 len) -> reply with bytes"
+    },
+    {
+      "id": 16,
+      "c_name": "RPC_METHOD_DUMP_REGISTERS",
+      "short_name": "METHOD_DUMP_REGISTERS",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> register state JSON (dev-only)"
+    },
+    {
+      "id": 17,
+      "c_name": "RPC_METHOD_UI_SNAPSHOT",
+      "short_name": "METHOD_UI_SNAPSHOT",
+      "capability_tier": "host_observed_readonly",
+      "option_tiers": {
+        "ownership:foreground-v1": "host_initiated_guest_query",
+        "processes:census-v1": "host_initiated_guest_query"
+      },
+      "in_scope_read": true,
+      "comment": "([optional string nonce or JSON options]) -> reply with guest UI state JSON",
+      "refusal_meaning": "snapshotStatus='UNAVAILABLE' (e.g. guest-read-refused, snapshot-busy, cpu-not-running, snapshot-timeout, invalid-request) or nonce mismatch must raise an explicit refusal error, never an empty window/process list.",
+      "timeout_meaning": "RPC timeout leaves guest UI/process state unmeasured and must raise an explicit timeout error."
+    },
+    {
+      "id": 18,
+      "c_name": "RPC_METHOD_GET_PROFILE",
+      "short_name": "METHOD_GET_PROFILE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> reply with B1 profiler hot blocks JSON"
+    },
+    {
+      "id": 19,
+      "c_name": "RPC_METHOD_GET_FALLBACKS",
+      "short_name": "METHOD_GET_FALLBACKS",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> reply with B1 fallback trace JSON"
+    },
+    {
+      "id": 20,
+      "c_name": "RPC_METHOD_GET_TIMING",
+      "short_name": "METHOD_GET_TIMING",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> reply with P3 per-block timing JSON"
+    },
+    {
+      "id": 21,
+      "c_name": "RPC_METHOD_GET_OPCODE_MIX",
+      "short_name": "METHOD_GET_OPCODE_MIX",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> reply with instruction mix JSON"
+    },
+    {
+      "id": 22,
+      "c_name": "RPC_METHOD_GET_HEATMAP",
+      "short_name": "METHOD_GET_HEATMAP",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> reply with region heat map JSON"
+    },
+    {
+      "id": 23,
+      "c_name": "RPC_METHOD_MEM_SEARCH",
+      "short_name": "METHOD_MEM_SEARCH",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(uint32 value, uint32 start, uint32 end) -> reply with JSON {matches,count,truncated}"
+    },
+    {
+      "id": 24,
+      "c_name": "RPC_METHOD_MEM_READ_JSON",
+      "short_name": "METHOD_MEM_READ_JSON",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(uint32 addr, uint32 count) -> reply with JSON {addr,hex}"
+    },
+    {
+      "id": 25,
+      "c_name": "RPC_METHOD_PROFILE_PHASE",
+      "short_name": "METHOD_PROFILE_PHASE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(int32 START=1|STOP=2) -> ACK when queued"
+    },
+    {
+      "id": 26,
+      "c_name": "RPC_METHOD_GET_PHASE_PROFILE",
+      "short_name": "METHOD_GET_PHASE_PROFILE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> frozen chain-entry profile JSON"
+    },
+    {
+      "id": 27,
+      "c_name": "RPC_METHOD_OPTICAL_INSERT",
+      "short_name": "METHOD_OPTICAL_INSERT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string read-only image path) -> status string"
+    },
+    {
+      "id": 28,
+      "c_name": "RPC_METHOD_OPTICAL_EJECT",
+      "short_name": "METHOD_OPTICAL_EJECT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "() -> status string"
+    },
+    {
+      "id": 29,
+      "c_name": "RPC_METHOD_WINDOW_VISIBLE",
+      "short_name": "METHOD_WINDOW_VISIBLE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 visible) -> ACK — native SDL fallback"
+    },
+    {
+      "id": 30,
+      "c_name": "RPC_METHOD_DISPLAY_SIZE",
+      "short_name": "METHOD_DISPLAY_SIZE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 width, int32 height) -> ACK — settled host viewport"
+    },
+    {
+      "id": 31,
+      "c_name": "RPC_METHOD_SFX_CAPSULE_CONTROL",
+      "short_name": "METHOD_SFX_CAPSULE_CONTROL",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(int32 ARM=1|FREEZE=2) -> ACK when queued"
+    },
+    {
+      "id": 32,
+      "c_name": "RPC_METHOD_GET_SFX_CAPSULE",
+      "short_name": "METHOD_GET_SFX_CAPSULE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> frozen Deus Ex SFX postmortem JSON"
+    },
+    {
+      "id": 33,
+      "c_name": "RPC_METHOD_VOLUME_ATTACH",
+      "short_name": "METHOD_VOLUME_ATTACH",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string path, int32 read_only, int32 request_id) -> status JSON"
+    },
+    {
+      "id": 34,
+      "c_name": "RPC_METHOD_VOLUME_DETACH",
+      "short_name": "METHOD_VOLUME_DETACH",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string path, int32 request_id) -> status JSON"
+    },
+    {
+      "id": 35,
+      "c_name": "RPC_METHOD_VOLUME_WINDOW_OPEN",
+      "short_name": "METHOD_VOLUME_WINDOW_OPEN",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string path, int32 request_id) -> unmount, deny guest I/O"
+    },
+    {
+      "id": 36,
+      "c_name": "RPC_METHOD_VOLUME_WINDOW_CLOSE",
+      "short_name": "METHOD_VOLUME_WINDOW_CLOSE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string path, int32 request_id) -> re-present"
+    },
+    {
+      "id": 37,
+      "c_name": "RPC_METHOD_VOLUME_LIST",
+      "short_name": "METHOD_VOLUME_LIST",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {driver_open,refnum,volumes:[...]}",
+      "refusal_meaning": "Unknown mount_state or missing/malformed JSON fields fail closed; 'cannot-measure' is preserved distinct from 'not-mounted'.",
+      "timeout_meaning": "Socket timeout means volume listing is unmeasured and must raise an explicit error."
+    },
+    {
+      "id": 38,
+      "c_name": "RPC_METHOD_MOUSE_MOTION_REL",
+      "short_name": "METHOD_MOUSE_MOTION_REL",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 dx, int32 dy) -> ACK"
+    },
+    {
+      "id": 39,
+      "c_name": "RPC_METHOD_MOUSE_REL_MODE",
+      "short_name": "METHOD_MOUSE_REL_MODE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 on_off) -> ACK"
+    },
+    {
+      "id": 40,
+      "c_name": "RPC_METHOD_INPUT_TRACE_PHASE",
+      "short_name": "METHOD_INPUT_TRACE_PHASE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(int32 phase) -> ACK"
+    },
+    {
+      "id": 41,
+      "c_name": "RPC_METHOD_INPUT_CURSOR_POINT",
+      "short_name": "METHOD_INPUT_CURSOR_POINT",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> \"x,y\" string",
+      "refusal_meaning": "'unreadable' means guest low-memory cursor state could not be read (returned as None / Unavailable, never (0,0)); malformed text raises protocol error.",
+      "timeout_meaning": "Socket timeout raises an explicit timeout error."
+    },
+    {
+      "id": 42,
+      "c_name": "RPC_METHOD_AUDIO_MUTE",
+      "short_name": "METHOD_AUDIO_MUTE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(int32 on_off) -> ACK"
+    },
+    {
+      "id": 43,
+      "c_name": "RPC_METHOD_RUNTIME_PC_PROBE",
+      "short_name": "METHOD_RUNTIME_PC_PROBE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(uint32 pc, uint32 nonce) -> JSON status"
+    },
+    {
+      "id": 44,
+      "c_name": "RPC_METHOD_CPU_STATE_SNAPSHOT",
+      "short_name": "METHOD_CPU_STATE_SNAPSHOT",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "() -> snapshot or explicit non-measurement JSON"
+    },
+    {
+      "id": 45,
+      "c_name": "RPC_METHOD_DISPLAY_RESIZE",
+      "short_name": "METHOD_DISPLAY_RESIZE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(action, ticket, width, height) -> host preview/confirmation/status JSON"
+    },
+    {
+      "id": 46,
+      "c_name": "RPC_METHOD_CONSOLE_FRAME",
+      "short_name": "METHOD_CONSOLE_FRAME",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "(session, socket path) -> status; frame and FD use separate socket",
+      "refusal_meaning": "Status -1 (Unavailable) or RPC_MESSAGE_FAILURE (unauthorized peer / disabled console frame) means no frame is available; 0 means Pending.",
+      "timeout_meaning": "Budget/socket timeout means frame negotiation did not complete and leaves no frame."
+    },
+    {
+      "id": 48,
+      "c_name": "RPC_METHOD_SUBSCRIBE_EVENTS",
+      "short_name": "METHOD_SUBSCRIBE_EVENTS",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> ACK, then streams ConsoleEvent JSON replies",
+      "refusal_meaning": "RPC_MESSAGE_FAILURE / non-ACK means peer is unauthorized or server rejected subscription.",
+      "timeout_meaning": "Event-read timeout means no event arrived in the wait window (distinct from stream EOF/error)."
+    },
+    {
+      "id": 49,
+      "c_name": "RPC_METHOD_SET_WINDOW_TITLE",
+      "short_name": "METHOD_SET_WINDOW_TITLE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string title) -> ACK"
+    },
+    {
+      "id": 50,
+      "c_name": "RPC_METHOD_HOST_AUDIO_QUIET",
+      "short_name": "METHOD_HOST_AUDIO_QUIET",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 quiet) -> ACK"
+    },
+    {
+      "id": 51,
+      "c_name": "RPC_METHOD_GET_WINDOW_FRAME",
+      "short_name": "METHOD_GET_WINDOW_FRAME",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {x,y,width,height,position_valid,fullscreen}",
+      "refusal_meaning": "RPC_MESSAGE_FAILURE or empty/malformed JSON indicates window frame could not be read.",
+      "timeout_meaning": "Socket timeout means window frame was not observed."
+    },
+    {
+      "id": 52,
+      "c_name": "RPC_METHOD_SET_WINDOW_FRAME",
+      "short_name": "METHOD_SET_WINDOW_FRAME",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 x, int32 y, int32 w, int32 h, int32 set_pos) -> ACK"
+    },
+    {
+      "id": 53,
+      "c_name": "RPC_METHOD_SET_FULLSCREEN",
+      "short_name": "METHOD_SET_FULLSCREEN",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 want: 1=enter, 0=exit, -1=toggle) -> ACK"
+    },
+    {
+      "id": 54,
+      "c_name": "RPC_METHOD_SYNC_CHROME",
+      "short_name": "METHOD_SYNC_CHROME",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string json) -> ACK"
+    },
+    {
+      "id": 55,
+      "c_name": "RPC_METHOD_RAISE_WINDOW",
+      "short_name": "METHOD_RAISE_WINDOW",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string activation_token) -> ACK"
+    },
+    {
+      "id": 56,
+      "c_name": "RPC_METHOD_INPUT_POINTER",
+      "short_name": "METHOD_INPUT_POINTER",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 x, int32 y) -> ACK"
+    },
+    {
+      "id": 57,
+      "c_name": "RPC_METHOD_INPUT_BUTTON",
+      "short_name": "METHOD_INPUT_BUTTON",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 button [0=left,1=right,2=middle], int32 down [0|1]) -> ACK"
+    },
+    {
+      "id": 58,
+      "c_name": "RPC_METHOD_INPUT_KEY",
+      "short_name": "METHOD_INPUT_KEY",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 mac_keycode [0..0x7f], int32 down [0|1]) -> ACK"
+    },
+    {
+      "id": 59,
+      "c_name": "RPC_METHOD_EXTFS_SAVE_TRACE",
+      "short_name": "METHOD_EXTFS_SAVE_TRACE",
+      "capability_tier": "dev_only",
+      "in_scope_read": false,
+      "comment": "(string arm:<nonce>:<leaf>|status:<nonce>|stop:<nonce>) -> JSON + ACK"
+    },
+    {
+      "id": 60,
+      "c_name": "RPC_METHOD_SET_VM_SLEEP",
+      "short_name": "METHOD_SET_VM_SLEEP",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 sleeping, string reason) -> JSON {\"ok\":bool,\"sleeping\":bool}"
+    },
+    {
+      "id": 61,
+      "c_name": "RPC_METHOD_GET_VM_SLEEP",
+      "short_name": "METHOD_GET_VM_SLEEP",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {\"sleeping\":bool}",
+      "refusal_meaning": "Missing 'sleeping' boolean or malformed/empty payload fails closed rather than defaulting to false.",
+      "timeout_meaning": "Socket timeout means VM sleep state is unknown and raises an explicit timeout error."
+    },
+    {
+      "id": 62,
+      "c_name": "RPC_METHOD_SYNC_GUEST_STATUS",
+      "short_name": "METHOD_SYNC_GUEST_STATUS",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 word0_flags, int32 word1_details, int32 word2_extra) -> ACK"
+    },
+    {
+      "id": 63,
+      "c_name": "RPC_METHOD_YIELD_ACTIVATION",
+      "short_name": "METHOD_YIELD_ACTIVATION",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 target_pid) -> ACK"
+    },
+    {
+      "id": 64,
+      "c_name": "RPC_METHOD_SYNC_GUEST_NAME",
+      "short_name": "METHOD_SYNC_GUEST_NAME",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string vm_name_utf8) -> ACK"
+    },
+    {
+      "id": 65,
+      "c_name": "RPC_METHOD_SAVE_SNAPSHOT",
+      "short_name": "METHOD_SAVE_SNAPSHOT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string output_dir, int32 clock_policy_mode) -> JSON {\"ok\":bool,...}"
+    },
+    {
+      "id": 66,
+      "c_name": "RPC_METHOD_GET_SNAPSHOT_STATUS",
+      "short_name": "METHOD_GET_SNAPSHOT_STATUS",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {\"restoring\":bool,\"restore_completed\":bool}",
+      "refusal_meaning": "Missing boolean fields or malformed/empty JSON fails closed.",
+      "timeout_meaning": "Socket timeout means snapshot restore status is unmeasured."
+    },
+    {
+      "id": 67,
+      "c_name": "RPC_METHOD_SET_SEAMLESS",
+      "short_name": "METHOD_SET_SEAMLESS",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 want: 1=enter, 0=exit, -1=toggle) -> JSON {\"ok\":bool,\"seamless\":bool}"
+    },
+    {
+      "id": 68,
+      "c_name": "RPC_METHOD_GET_SEAMLESS",
+      "short_name": "METHOD_GET_SEAMLESS",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {\"seamless\":bool}",
+      "refusal_meaning": "Missing 'seamless' boolean or malformed/empty payload fails closed.",
+      "timeout_meaning": "Socket timeout means seamless state is unmeasured."
+    },
+    {
+      "id": 69,
+      "c_name": "RPC_METHOD_SET_MEDIA_CAPTURE",
+      "short_name": "METHOD_SET_MEDIA_CAPTURE",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON"
+    },
+    {
+      "id": 70,
+      "c_name": "RPC_METHOD_GET_MEDIA_CAPTURE",
+      "short_name": "METHOD_GET_MEDIA_CAPTURE",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {\"mic_enabled\":bool,\"mic_active\":bool,\"mic_device\":str,\"camera_enabled\":bool,\"camera_device\":str,\"restart_required\":bool}",
+      "refusal_meaning": "Missing required fields or malformed/empty payload fails closed.",
+      "timeout_meaning": "Socket timeout means media capture state is unmeasured."
+    },
+    {
+      "id": 71,
+      "c_name": "RPC_METHOD_EXTFS_LIST_ROOTS",
+      "short_name": "METHOD_EXTFS_LIST_ROOTS",
+      "capability_tier": "host_observed_readonly",
+      "in_scope_read": true,
+      "comment": "() -> JSON {\"mounted\":bool,\"virtual_root\":bool,\"primary\":str,\"roots\":[...]}",
+      "refusal_meaning": "RPC_MESSAGE_FAILURE (unauthorized peer) or missing/malformed fields fails closed rather than returning empty roots.",
+      "timeout_meaning": "Socket timeout means ExtFS root listing is unmeasured."
+    },
+    {
+      "id": 72,
+      "c_name": "RPC_METHOD_EXTFS_ADD_ROOT",
+      "short_name": "METHOD_EXTFS_ADD_ROOT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string path, string label, int32 read_only) -> JSON {\"ok\":bool,...}"
+    },
+    {
+      "id": 73,
+      "c_name": "RPC_METHOD_EXTFS_REMOVE_ROOT",
+      "short_name": "METHOD_EXTFS_REMOVE_ROOT",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(string path) -> JSON {\"ok\":bool,...}"
+    },
+    {
+      "id": 74,
+      "c_name": "RPC_METHOD_SET_CPU_SPEED",
+      "short_name": "METHOD_SET_CPU_SPEED",
+      "capability_tier": "host_control",
+      "in_scope_read": false,
+      "comment": "(int32 percent [1..100]) -> ACK"
+    },
+    {
+      "id": 75,
+      "c_name": "RPC_METHOD_GUEST_AGENT_REQUEST",
+      "short_name": "METHOD_GUEST_AGENT_REQUEST",
+      "capability_tier": "guest_cooperative",
+      "in_scope_read": false,
+      "comment": "Reserved for #159 C2 guest agent verbs (cooperative; never a gate verdict)"
+    }
+  ],
+  "console_frame": {
+    "version": 1,
+    "max_dimension": 4096,
+    "max_pixels": 8847360,
+    "max_bytes": 268435456,
+    "header_struct_format": "<8Q",
+    "header_size_bytes": 64,
+    "header_fields": [
+      "version",
+      "session",
+      "generation",
+      "sequence",
+      "width",
+      "height",
+      "stride",
+      "size"
+    ]
+  }
+}
