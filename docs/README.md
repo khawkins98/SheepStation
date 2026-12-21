@@ -51,6 +51,7 @@ records and evidence ledgers live in the private development archive, which is s
 | [`TESTING.md`](TESTING.md) | Test tiers, the e2e harness, the verification oracle, coverage gaps and workload shortlist. |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | Performance data, JIT vs interpreter. |
 | [`PPC-ARM64-JIT-LESSONS.md`](PPC-ARM64-JIT-LESSONS.md) | What the PPC→ARM64 port taught us, written for someone attempting something similar. |
+| [`../CREDITS.md`](../CREDITS.md) | Everyone we have to thank: whose code we adapted, and whose ideas, tests and research helped. The only such list. |
 | [`FORK-ECOSYSTEM.md`](FORK-ECOSYSTEM.md) | Survey of the macemu fork landscape and what each fork is for. |
 | [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md) | Fork and related-project provenance registry, upstream content diff, and pickup queue. |
 

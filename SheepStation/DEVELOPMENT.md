@@ -179,8 +179,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   [Guest Tools disc internals](#guest-tools-disc-internals).
 - **Licence notices (`Contents/Resources/Licenses/`):** `package-release.py` copies each bundled
   library's and `unar`'s Homebrew keg notices (`LICENSE*`/`COPYING*`/`NOTICE*`) into
-  `Licenses/<formula>-<version>/`, [`../COPYING`](../COPYING) and [`../COPYRIGHT`](../COPYRIGHT)
-  into `Licenses/NewSheep/`, and writes `Licenses/README.txt` (package, Homebrew SBOM licence,
+  `Licenses/<formula>-<version>/`, [`../COPYING`](../COPYING), [`../COPYRIGHT`](../COPYRIGHT)
+  and [`../CREDITS.md`](../CREDITS.md) into `Licenses/NewSheep/`, and writes `Licenses/README.txt` (package, Homebrew SBOM licence,
   upstream source URL). The closure comes from the bundled binaries and fails on any missing keg or
   licence file; users can read the bundled notices offline inside the app via **Help → Third-Party
   Acknowledgements…** (or inspect **Show Package Contents → Contents → Resources → Licenses**).
@@ -693,7 +693,8 @@ history); see [the project glossary](../docs/GLOSSARY.md#the-project-and-its-too
 
 SheepStation is licensed under the GNU GPL, version 2 or (at your option) any later
 version (`GPL-2.0-or-later`), the same terms as the emulator. [`COPYING`](COPYING) here is a copy of
-the root [`../COPYING`](../COPYING); copyright and attribution are in [`../COPYRIGHT`](../COPYRIGHT).
+the root [`../COPYING`](../COPYING); copyright notices are in [`../COPYRIGHT`](../COPYRIGHT)
+and the people to thank are in [`../CREDITS.md`](../CREDITS.md).
 
 ### Inspiration for the Software Library
 

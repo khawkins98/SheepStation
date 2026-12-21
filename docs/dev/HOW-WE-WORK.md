@@ -272,7 +272,7 @@ For default promotion, state the repeated measured benefit, remaining cost uncer
 correctness limits and rollback. A benefit proven only in a fixture or one medium stays scoped
 there. Required lifecycle failures remain failures; a large operation count cannot waive them.
 Report whether the change is enabled on an isolated candidate, a PR branch, or merged main.
-Design precedents and credit are in [BENCHMARKS](../BENCHMARKS.md#design-precedents-and-credit).
+Design precedents are in [BENCHMARKS](../BENCHMARKS.md#design-precedents).
 
 **Quote command output; do not recall it.** Paste the log line, count or `git` output a claim rests
 on. A remembered number is a guess.

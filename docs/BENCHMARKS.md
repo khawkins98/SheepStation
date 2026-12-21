@@ -174,27 +174,22 @@ precise time benefit remains unknown; the correctness and rollback requirements 
 Current campaign results belong in their owning issue or PR, rather than being converted into
 standing benchmark promises.
 
-## Design precedents and credit
+## Design precedents
 
-We credit these projects and contributors for public design precedents informing this evaluation
-method. These are references to techniques, not claims that SheepStation has their implementation,
-costs or correctness guarantees. No upstream code is imported by this documentation change.
-The [donor policy](../CONTRIBUTING.md#sources-and-donor-policy) still applies to code adaptations.
+Three public techniques inform this evaluation method. SheepStation does not claim their
+implementation, costs or correctness guarantees. [`CREDITS.md`](../CREDITS.md#other-emulators)
+names the people behind them.
 
-- **Dolphin / AdmiralCurtiss, JIT Codegen Space Reuse (5.0-12575):** reclaiming invalidated native
-  code space reduced full-cache flushes and recompilation stalls. Enlarging the cache delayed
-  exhaustion but could lengthen pauses. This is a useful capacity/stutter precedent; SheepStation's
-  bounded chain-metadata recycling does not reclaim native code.
-  [Dolphin's July-September 2020 report, by JMC47 and MayImilae](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/).
-- **Dolphin / Leoetlino, block-link hash tables (5.0-14068):** profiling exposed repeated tree
-  traversal during bulk block invalidation; changing the bookkeeping structure reduced that
-  maintenance cost. This supports measuring actual visits and invalidation bursts, alongside
-  application behavior and net cost.
-  [Dolphin's April-May 2021 report](https://dolphin-emu.org/blog/2021/06/06/dolphin-progress-report-april-and-may-2021/).
-- **QEMU developers, TCG direct block chaining:** translated blocks can bypass the main dispatch
-  loop, with CPU-state/page restrictions and invalidation/unlink bookkeeping. Avoided dispatcher
-  work must be considered together with maintaining safe links.
-  [QEMU Translator Internals](https://www.qemu.org/docs/master/devel/tcg.html).
+- **[Code space reuse in Dolphin](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/) (5.0-12575):**
+  reclaiming invalidated native code reduced full-cache flushes and stalls. A larger cache delayed
+  exhaustion but could lengthen pauses. SheepStation's bounded chain-metadata recycling does not
+  reclaim native code.
+- **[Block-link hash tables in Dolphin](https://dolphin-emu.org/blog/2021/06/06/dolphin-progress-report-april-and-may-2021/) (5.0-14068):**
+  profiling exposed repeated tree traversal during bulk invalidation. This supports measuring
+  actual visits and invalidation bursts alongside application behavior and net cost.
+- **[Direct block chaining in QEMU](https://www.qemu.org/docs/master/devel/tcg.html):** translated
+  blocks can bypass the main dispatch loop. Weigh the avoided dispatcher work against the cost of
+  keeping links safe.
 
 ## Test Configuration
 

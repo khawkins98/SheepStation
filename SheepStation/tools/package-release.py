@@ -996,7 +996,7 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
         staged[f"{LICENCE_DIR}/{relative}"] = target
 
     own_dir = "NewSheep"
-    own = [repo_root / "COPYING", repo_root / "COPYRIGHT"]
+    own = [repo_root / name for name in ("COPYING", "COPYRIGHT", "CREDITS.md")]
     absent = [str(p) for p in own if not p.is_file()]
     if absent:
         raise PackagingError(f"NewSheep's own licence is missing: {', '.join(absent)}")

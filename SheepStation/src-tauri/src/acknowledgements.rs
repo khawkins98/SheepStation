@@ -1,6 +1,6 @@
 //! Third-Party Acknowledgements loader for `Help -> Third-Party Acknowledgements...` (#2).
 //!
-//! Reads the packaged `Contents/Resources/Licenses/{NewSheep/COPYRIGHT,README.txt,third-party.json}` written by
+//! Reads the packaged `Contents/Resources/Licenses/{NewSheep/CREDITS.md,README.txt,third-party.json}` written by
 //! `SheepStation/tools/package-release.py` (`install_app_dependency_notices`), and falls back
 //! cleanly when running an unpackaged development build where `Resources/Licenses` does not exist.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 const MAX_NOTICE_BYTES: usize = 4 * 1024 * 1024;
-const FALLBACK_MESSAGE: &str = "Third-party licence notices are packaged into Contents/Resources/Licenses in release builds of SheepStation. In development builds, see COPYING, COPYRIGHT, and SheepStation/DEVELOPMENT.md in the source repository.";
+const FALLBACK_MESSAGE: &str = "Third-party licence notices are packaged into Contents/Resources/Licenses in release builds of SheepStation. In development builds, see COPYING, COPYRIGHT, CREDITS.md, and SheepStation/DEVELOPMENT.md in the source repository.";
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawThirdPartyPackage {
@@ -86,7 +86,7 @@ impl From<RawThirdPartyManifest> for ThirdPartyManifest {
 #[serde(rename_all = "camelCase")]
 pub struct ThirdPartyAcknowledgements {
     pub packaged: bool,
-    pub copyright: Option<String>,
+    pub credits: Option<String>,
     pub readme: Option<String>,
     pub manifest: Option<ThirdPartyManifest>,
     pub warnings: Vec<String>,
@@ -161,7 +161,7 @@ pub fn load_third_party_acknowledgements_from_dir_with_limit(
     let Some(dir) = licenses_dir.filter(|p| p.is_dir()) else {
         return ThirdPartyAcknowledgements {
             packaged: false,
-            copyright: None,
+            credits: None,
             readme: None,
             manifest: None,
             warnings: Vec::new(),
@@ -171,9 +171,9 @@ pub fn load_third_party_acknowledgements_from_dir_with_limit(
 
     let mut warnings = Vec::new();
 
-    // People first: COPYRIGHT names whose code SheepStation adapted. The packager stages it here
+    // People first: CREDITS.md names whose code SheepStation adapted. The packager stages it here
     // (`package-release.py`, `stage_licences`); an older bundle without it still loads.
-    let copyright = read_notice_text(&dir.join("NewSheep/COPYRIGHT"), max_bytes, &mut warnings);
+    let credits = read_notice_text(&dir.join("NewSheep/CREDITS.md"), max_bytes, &mut warnings);
     let readme = read_notice_text(&dir.join("README.txt"), max_bytes, &mut warnings);
 
     let manifest_path = dir.join("third-party.json");
@@ -212,7 +212,7 @@ pub fn load_third_party_acknowledgements_from_dir_with_limit(
         None
     };
 
-    let packaged = copyright.is_some() || readme.is_some() || manifest.is_some();
+    let packaged = credits.is_some() || readme.is_some() || manifest.is_some();
     let fallback_message = if packaged {
         None
     } else {
@@ -221,7 +221,7 @@ pub fn load_third_party_acknowledgements_from_dir_with_limit(
 
     ThirdPartyAcknowledgements {
         packaged,
-        copyright,
+        credits,
         readme,
         manifest,
         warnings,
@@ -330,18 +330,18 @@ mod tests {
     }
 
     #[test]
-    fn copyright_loads_with_accented_names_and_is_optional() {
-        let dir = TempDir::new("copyright");
+    fn credits_load_with_accented_names_and_is_optional() {
+        let dir = TempDir::new("credits");
         std::fs::write(dir.path.join("README.txt"), "Bundled notices").unwrap();
         let without = load_third_party_acknowledgements_from_dir(Some(&dir.path));
-        assert_eq!(without.copyright, None);
+        assert_eq!(without.credits, None);
         assert!(without.warnings.is_empty());
 
         std::fs::create_dir(dir.path.join("NewSheep")).unwrap();
-        std::fs::write(dir.path.join("NewSheep/COPYRIGHT"), "Jesús A. Álvarez\n").unwrap();
+        std::fs::write(dir.path.join("NewSheep/CREDITS.md"), "Jesús A. Álvarez\n").unwrap();
         let with = load_third_party_acknowledgements_from_dir(Some(&dir.path));
         assert!(with.packaged);
-        assert_eq!(with.copyright.as_deref(), Some("Jesús A. Álvarez\n"));
+        assert_eq!(with.credits.as_deref(), Some("Jesús A. Álvarez\n"));
         assert_eq!(with.readme.as_deref(), Some("Bundled notices"));
         assert!(with.warnings.is_empty());
     }

@@ -9,7 +9,7 @@ import {
 
 const PACKAGED_FIXTURE: ThirdPartyAcknowledgements = {
   packaged: true,
-  copyright: "SheepRazor (Isaac Braud): <OpenGL>\n",
+  credits: "## Code we adapted\n- **Isaac Braud**, [SheepRazor](https://example.org/x): `<OpenGL>`\n",
   readme: "SheepStation Third-Party Licences\nSDL3 (Zlib)\n",
   manifest: {
     schema: 1,
@@ -66,16 +66,16 @@ describe("acknowledgements viewer", () => {
     expect(html).not.toContain("data-action");
   });
 
-  it("shows COPYRIGHT first and open, with the bundled index collapsed below it", () => {
+  it("shows the credits first, as plain text and open, with the bundled index collapsed below it", () => {
     const html = renderAcknowledgementsBody(PACKAGED_FIXTURE);
-    expect(html).toContain("SheepRazor (Isaac Braud): &lt;OpenGL&gt;");
-    expect(html.indexOf("(COPYRIGHT)")).toBeLessThan(html.indexOf("(README.txt)"));
+    expect(html).toContain("Code we adapted\n- Isaac Braud, SheepRazor: &lt;OpenGL&gt;</pre>");
+    expect(html.indexOf("(CREDITS.md)")).toBeLessThan(html.indexOf("(README.txt)"));
     expect(html.match(/<details class="ack-readme-wrap" open>/g)).toHaveLength(1);
   });
 
-  it("opens the bundled index when an older bundle has no COPYRIGHT", () => {
-    const html = renderAcknowledgementsBody({ ...PACKAGED_FIXTURE, copyright: null });
-    expect(html).not.toContain("(COPYRIGHT)");
+  it("opens the bundled index when an older bundle has no credits", () => {
+    const html = renderAcknowledgementsBody({ ...PACKAGED_FIXTURE, credits: null });
+    expect(html).not.toContain("(CREDITS.md)");
     expect(html).toContain('<details class="ack-readme-wrap" open>');
   });
 
@@ -105,7 +105,7 @@ describe("acknowledgements viewer", () => {
   it("renders a clean read-only fallback when packaged notices are absent (dev build)", () => {
     const devFallback: ThirdPartyAcknowledgements = {
       packaged: false,
-      copyright: null,
+      credits: null,
       readme: null,
       manifest: null,
       warnings: [],
@@ -122,7 +122,7 @@ describe("acknowledgements viewer", () => {
   it("escapes untrusted text and surfaces manifest parse warnings safely", () => {
     const unsafeData: ThirdPartyAcknowledgements = {
       packaged: true,
-      copyright: null,
+      credits: null,
       readme: "<script>alert(1)</script>",
       manifest: null,
       warnings: ["Could not parse <third-party.json>"],

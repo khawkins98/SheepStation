@@ -26,7 +26,7 @@ export interface ThirdPartyManifest {
 
 export interface ThirdPartyAcknowledgements {
   packaged: boolean;
-  copyright: string | null;
+  credits: string | null;
   readme: string | null;
   manifest: ThirdPartyManifest | null;
   warnings: string[];
@@ -112,6 +112,15 @@ export function renderAcknowledgementsSearchStatus(
   return `Showing ${cargo.length} ${crateNoun} and ${npm.length} ${npmNoun} matching "${needle}".`;
 }
 
+/** Show CREDITS.md as plain text: drop Markdown marks and link targets, keep the words. */
+export function creditsAsText(markdown: string): string {
+  return markdown
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#+ /gm, "")
+    .replace(/\*\*|`/g, "")
+    .trim();
+}
+
 export function renderAcknowledgementsBody(
   data: ThirdPartyAcknowledgements,
   query = "",
@@ -124,14 +133,14 @@ export function renderAcknowledgementsBody(
 
   const content = data.packaged
     ? `
-      ${data.copyright
+      ${data.credits
         ? `<details class="ack-readme-wrap" open>
-            <summary>People and projects behind SheepStation (COPYRIGHT)</summary>
-            <pre class="ack-readme" tabindex="0">${escapeHtml(data.copyright)}</pre>
+            <summary>People and projects behind SheepStation (CREDITS.md)</summary>
+            <pre class="ack-readme" tabindex="0">${escapeHtml(creditsAsText(data.credits))}</pre>
           </details>`
         : ""}
       ${data.readme
-        ? `<details class="ack-readme-wrap"${data.copyright ? "" : " open"}>
+        ? `<details class="ack-readme-wrap"${data.credits ? "" : " open"}>
             <summary>Bundled licence index (README.txt)</summary>
             <pre class="ack-readme" tabindex="0">${escapeHtml(data.readme)}</pre>
           </details>`

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Refuse source comments that record a code port from a project COPYRIGHT does not list.
+"""Refuse source comments that record a code port from a project CREDITS.md does not list.
 
-WHY: COPYRIGHT ships inside the app and is the one list of people whose code SheepStation
+WHY: CREDITS.md ships inside the app and is the one list of people whose code SheepStation
 copied or adapted (CONTRIBUTING.md, "Sources and donor policy"). The December 2026 ports were
 credited beside the code but left out of that list for two weeks. This makes the omission fail.
 
@@ -29,13 +29,13 @@ PROJECT_DOCS = (
     "docs/FORK-ECOSYSTEM.md",
     "docs/newworld-boot/glossary-and-sources.md",
 )
-SECTION_START = "Upstream work ported since June 2026"
-SECTION_END = "Behavioral references only"
+SECTION_START = "## Code we adapted\n"
+SECTION_END = "\n## "
 OWN_OWNER = "khawkins98"
 WINDOW_LINES = 4
 
 # Projects named beside a port phrase without their code being copied, per file so that a real port
-# elsewhere still fails. Keep the reason: an entry claims that no COPYRIGHT line is needed.
+# elsewhere still fails. Keep the reason: an entry claims that no such credit is needed.
 NOT_COPIED = {
     # Test oracle that confirmed the AltiVec rounding fix.
     "alollini/shapeshiftshaver": {
@@ -79,13 +79,13 @@ def known_projects(texts: list[str]) -> set[str]:
     return {normalise(m) for text in texts for m in GITHUB_LINK.findall(text)}
 
 
-def credited_projects(copyright_text: str) -> set[str]:
-    """Projects in COPYRIGHT's ported-work section only; a mention elsewhere is not a port credit."""
-    start = copyright_text.find(SECTION_START)
-    end = copyright_text.find(SECTION_END, start)
+def credited_projects(credits_text: str) -> set[str]:
+    """Projects linked under "Code we adapted"; a mention elsewhere is not a port credit."""
+    start = credits_text.find(SECTION_START)
+    end = credits_text.find(SECTION_END, start + 1)
     if start < 0 or end < 0:
-        raise ValueError(f"COPYRIGHT needs the headings {SECTION_START!r} and {SECTION_END!r}")
-    return {normalise(m.group(2)) for m in SLUG.finditer(copyright_text[start:end])}
+        raise ValueError(f"CREDITS.md needs a {SECTION_START.strip()!r} section with another section after it")
+    return known_projects([credits_text[start:end]])
 
 
 def ports_in(text: str, known: set[str]) -> list[tuple[int, str]]:
@@ -109,7 +109,7 @@ def ports_in(text: str, known: set[str]) -> list[tuple[int, str]]:
 
 def problems(sources: dict[str, str], known: set[str], credited: set[str]) -> list[str]:
     return [
-        f"{path}:{line}: records a port from {slug}, which COPYRIGHT does not list"
+        f"{path}:{line}: records a port from {slug}, which CREDITS.md does not list"
         for path, text in sorted(sources.items())
         for line, slug in ports_in(text, known)
         if slug not in credited and path not in NOT_COPIED.get(slug, ())
@@ -134,14 +134,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     root = parser.parse_args(argv).root
     known = known_projects([(root / name).read_text(encoding="utf-8") for name in PROJECT_DOCS])
-    credited = credited_projects((root / "COPYRIGHT").read_text(encoding="utf-8"))
+    credited = credited_projects((root / "CREDITS.md").read_text(encoding="utf-8"))
     sources = tracked_sources(root)
     found = problems(sources, known, credited)
     for problem in found:
         print(problem, file=sys.stderr)
     if found:
-        print("Add the author to COPYRIGHT under "
-              f"{SECTION_START!r}, or explain in NOT_COPIED why no code was copied.", file=sys.stderr)
+        print("Add the author and a link to the project under 'Code we adapted' in CREDITS.md, "
+              "or explain in NOT_COPIED why no code was copied.", file=sys.stderr)
     ports = sum(len(ports_in(text, known)) for text in sources.values())
     print(f"upstream-credits: {'FAIL' if found else 'PASS'} files={len(sources)} ports={ports} "
           "scope=labelled_ports_only")

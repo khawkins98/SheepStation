@@ -6,24 +6,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_upstream_credits as credits  # noqa: E402
 
-COPYRIGHT = """Lineage: cebix/macemu
-Upstream work ported since June 2026
-  * e-z-g/macemu: the ARM64 lock.
-Behavioral references only (no code copied)
-  * someone/macemu
+CREDITS = """# Credits
+From [cebix/macemu](https://github.com/cebix/macemu)
+## Code we adapted
+- **e-z-g**, [e-z-g/macemu](https://github.com/e-z-g/macemu): the ARM64 lock.
+## Ideas, tests and research
+- [someone](https://github.com/someone/macemu)
 """
 
 
 class UpstreamCreditsCase(unittest.TestCase):
     def check(self, text: str, known: set[str] = frozenset()) -> list[str]:
-        return credits.problems({"a.cpp": text}, set(known), credits.credited_projects(COPYRIGHT))
+        return credits.problems({"a.cpp": text}, set(known), credits.credited_projects(CREDITS))
 
     def test_listed_port_passes(self):
         self.assertEqual(self.check("// Port of e-z-g/macemu sysdeps.h at 2abc99f02e"), [])
 
     def test_unlisted_port_fails_with_its_line(self):
         found = self.check("int a;\n// Tier 3 port of newauthor/macemu 1234567")
-        self.assertEqual(found, ["a.cpp:2: records a port from newauthor/macemu, which COPYRIGHT does not list"])
+        self.assertEqual(found, ["a.cpp:2: records a port from newauthor/macemu, which CREDITS.md does not list"])
 
     def test_project_wrapped_across_comment_lines(self):
         self.assertEqual(len(self.check(" * Tier 3 port from upstream\n *  newauthor/macemu-x, file y")), 1)
@@ -32,7 +33,7 @@ class UpstreamCreditsCase(unittest.TestCase):
     def test_every_project_beside_a_port_is_checked(self):
         self.assertEqual(len(self.check("// Port of newauthor/macemu (also e-z-g/macemu)")), 1)
 
-    def test_mention_outside_the_ported_section_is_not_a_credit(self):
+    def test_mention_outside_the_adapted_section_is_not_a_credit(self):
         self.assertEqual(len(self.check("// ported from someone/macemu")), 1)
         self.assertEqual(len(self.check("// ported from cebix/macemu")), 1)
 
@@ -50,7 +51,7 @@ class UpstreamCreditsCase(unittest.TestCase):
 
     def test_exception_covers_only_its_own_file(self):
         text, known = "// adapted from `insidegui/VirtualBuddy`", {"insidegui/virtualbuddy"}
-        credited = credits.credited_projects(COPYRIGHT)
+        credited = credits.credited_projects(CREDITS)
         self.assertEqual(credits.problems({"shared/Unix/rpc_unix.cpp": text}, known, credited), [])
         self.assertEqual(len(credits.problems({"shared/other.cpp": text}, known, credited)), 1)
 

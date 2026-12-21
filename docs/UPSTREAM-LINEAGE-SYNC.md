@@ -1,5 +1,7 @@
 # Upstream Lineage and Pickup Ledger
 
+> Looking for who to thank? See [`CREDITS.md`](../CREDITS.md). This page is the maintainers' research log.
+
 **2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
 
 **Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
@@ -219,10 +221,10 @@ These independent Mac OS 9 emulators, host integrations, and native OS 9 guest p
 | [ptrickyy/macsurf](https://github.com/ptrickyy/macsurf), [matjam/aura](https://github.com/matjam/aura) | `MacSurf Homepage Publisher` (`ptrickyy/macsurf`), `matjam` (`aura`) | `macsurf` `master` [`a67cda7956`](https://github.com/ptrickyy/macsurf/commit/a67cda7956) (2026-10-22); `aura` `main` [`5c7cf764cd`](https://github.com/matjam/aura/commit/5c7cf764cd) (2026-11-23) | Native Mac OS 9 web browsers (`macsurf` formerly `mplsllc/macsurf`, CodeWarrior Carbon + BearSSL; `aura` portable C + QuickJS-ng + MbedTLS). | `NOASSERTION`/`MIT` (`aura` `11/30` recent AI trailers) — **Guest compatibility & HTTPS/SheepSSL test targets** | 2026-12-13 |
 | [smithwicks-red/classic-media-center](https://github.com/smithwicks-red/classic-media-center), [smithwicks-red/h264-classic](https://github.com/smithwicks-red/h264-classic) | `smithwicks-red` | `classic-media-center` `main` [`6a6aafc4c5`](https://github.com/smithwicks-red/classic-media-center/commit/6a6aafc4c5) (2026-12-11); `h264-classic` `main` [`08afec8279`](https://github.com/smithwicks-red/h264-classic/commit/08afec8279) (2026-12-11) | Native Mac OS 9 QuickTime 6 streaming proxy (BearSSL `127.0.0.1:8080`) and QuickTime 6 H.264/AAC AltiVec decoder (`h264bsd`/FFmpeg). | `NOASSERTION`/`MIT` (`h264-classic` includes `LGPL`/`Apache-2.0`/`BSD`; `6/11` & `10/18` AI trailers) — **Guest AltiVec & QT6 media targets** | 2026-12-13 |
 
-QEMU, Dolphin, Elliot Nunn's NanoKernel/OldKern/tbxi work and the other specification sources are
-catalogued at finer granularity in
-[`newworld-boot/glossary-and-sources.md`](newworld-boot/glossary-and-sources.md). Do not duplicate
-their per-finding source boundaries here.
+QEMU, Dolphin and the other projects we learned from are credited in
+[`CREDITS.md`](../CREDITS.md#ideas-tests-and-research). Elliot Nunn's NanoKernel/OldKern/tbxi work and
+the published specifications are catalogued in
+[`newworld-boot/glossary-and-sources.md`](newworld-boot/glossary-and-sources.md#published-sources).
 
 License compatibility is not the same as permission to preserve SheepStation's current license choice.
 Snow's MIT and VirtualBuddy's BSD-2-Clause code can be incorporated with notices. Ptolemy's code is GPL-compatible, but its GPL-2.0-only files would narrow the
