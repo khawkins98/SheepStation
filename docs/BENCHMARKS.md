@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [December 21 iMovie retest](#december-21-imovie-retest) and the [December 20 RC3 source build](#december-20-rc3-source-build).
+For Mac OS 9.2.2, see the [Quake III JIT comparison](#quake-iii-with-virtual-memory-on),
+the [December 21 iMovie retest](#december-21-imovie-retest) and the [December 20 RC3 source build](#december-20-rc3-source-build).
 
 Performance data for the macOS ARM64 JIT. Unless a section says otherwise, the figures come from
 the 2026 Mac OS 8.6 Internal Edition / OldWorld ROM / 256 MB setup, which is now
@@ -1227,6 +1228,30 @@ path. The guest OS, graphics path, and networking settings differ from the Sheep
 The guest returned to Finder and shut down cleanly. The result and the graphics-path context
 are recorded in [PR #44](https://github.com/khawkins98/SheepStation/pull/44#issuecomment-7854698721).
 The [integration spike](dev/SHEEPRAZOR-OPENGL-SPIKE.md) tracks the Mac OS 9.2.2 bridge and product work.
+
+### Quake III with Virtual Memory on
+
+[PR #153](https://github.com/khawkins98/SheepStation/pull/153) changed how SheepStation resumes
+PowerPC code after a call to a host service. With Virtual Memory on, Mac OS 9 can load
+game code at addresses above the size of physical RAM. After an OpenGL call, the
+interpreter could keep running that code even when the JIT could compile it.
+Returning to compiled code raised the median frame rate **4.48×** in this test.
+
+We ran Quake III Arena v1.11 `demo001` (1,346 frames, 640×480×32) on Mac OS 9.2.2,
+ROM `v02.28`, 256 MiB, guest VM on, SheepStation Display and Hosted OpenGL Preview.
+One test binary combined the #151 display build (`8f9e43e1`) with the #153 JIT changes.
+We alternated `NS_JIT_XLATE_HIGH_VA_HANDOFF` in the order 0, 1, 0, 1.
+
+| Return path | Individual FPS | Median FPS | Median demo time | Median interpreter cache hits |
+|---|---:|---:|---:|---:|
+| Earlier path (0) | 31.3, 31.2 | 31.25 | 43.05 s | 374.46 million |
+| Resume compiled code (1) | 139.6, 140.2 | 139.90 | 9.60 s | 43.51 million |
+
+Interpreter cache hits (`dcache.ir1_hits`) fell 88.4%. All four runs produced PCM
+audio through SDL disk output, recorded zero rejected swaps and shut down cleanly.
+The JIT fast path was live and the source disk hash stayed unchanged.
+The earlier 28.05 FPS result below used a different binary. Only the two rows
+above isolate the change. We did not repeat the VM-off tests in this comparison.
 
 ### SheepStation Display & Hosted OpenGL Preview Benchmarks (2026-12-20, `8f9e43e1`)
 

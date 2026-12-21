@@ -806,9 +806,29 @@
 </div>
 <p class="bench-note">Measured on SheepStation Display with the opt-in Hosted OpenGL Preview Guest Tools component (SDL3 GPU/Metal on Apple silicon; 395 swaps / 29.1 s wall VM on, 292 swaps / 29.9 s wall VM off, 0 rejected swaps). Saved-session snapshots pause while Hosted OpenGL Preview is enabled because host GPU contexts are process-local.</p>
 </div>
+<div class="bench-group" id="quake3-jit">
+<div class="bench-group-head">
+<h3 class="bench-group-title">Quake III Arena v1.11 with Virtual Memory on<span class="bench-group-meta">Hosted OpenGL Preview, demo001, 1,346 frames at 640×480×32. Higher FPS is better.</span></h3>
+<span class="bench-callout">4.48× the frame rate</span>
+</div>
+<div class="bench-rows">
+<div class="bench-row">
+<span class="bench-label bench-label-ours">Return to compiled code</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
+<span class="bench-val bench-val-ours">139.90 FPS</span>
+</div>
+<div class="bench-row">
+<span class="bench-label">Earlier interpreter path</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:22.3%"></span></div>
+<span class="bench-val">31.25 FPS</span>
+</div>
+</div>
+<p class="bench-note">After an OpenGL call, SheepStation could get stuck running the game one instruction at a time. The <a href="https://github.com/khawkins98/SheepStation/pull/153">JIT change in #153</a> lets it resume compiled game code. The same demo took 9.60 seconds instead of 43.05 seconds.</p>
+<p class="bench-note">We alternated the two paths on one test build. The earlier path scored 31.3 and 31.2 FPS. The new path scored 139.6 and 140.2 FPS. The bars show the median for each pair. All four runs kept Virtual Memory on. The earlier display tests below used a different build.</p>
+</div>
 <div class="bench-group">
 <div class="bench-group-head">
-<h3 class="bench-group-title">Quake III Arena v1.11 (demo001)<span class="bench-group-meta">1,346 frames, Hosted OpenGL Preview, live 44.1 kHz audio (longer bars are faster)</span></h3>
+<h3 class="bench-group-title">Earlier Quake III Arena display tests (demo001)<span class="bench-group-meta">1,346 frames, Hosted OpenGL Preview, live 44.1 kHz audio (longer bars are faster)</span></h3>
 <span class="bench-callout">Up to 96.9 FPS · 0 rejected swaps</span>
 </div>
 <div class="bench-rows">
@@ -865,7 +885,7 @@
 <li><strong>QEMU &amp; UTM scope.</strong> QEMU is broader and more general: it models a complete Power Mac motherboard (including exact softfloat math and a full MMU) and boots many more operating systems. UTM wraps QEMU on macOS, so it shares QEMU’s emulator engine and performance class; UTM was not benchmarked separately.</li>
 <li><strong>Top real Mac OS 9 hardware context.</strong> The fastest stock factory Mac OS 9-bootable Mac Apple shipped was the Power Mac G4 Dual 1.25 GHz Mirrored Drive Doors (FireWire 400, August 2002; <a href="https://everymac.com/mac-answers/mac-os-9-classic-support-faq/last-macs-to-boot-startup-macos-9.html">EveryMac OS 9 FAQ ↗</a>). Later FireWire 800 MDD towers (up to Dual 1.42 GHz) officially required Mac OS X.</li>
 <li><strong>Pre-release &amp; feature-grid scope.</strong> SheepStation focuses on Mac OS 9.2.2 on Apple silicon (<a href="download.html">pre-release notes &amp; known limits →</a>). Other feature-grid columns reflect public documentation as of November 2026 (<a href="https://github.com/cebix/macemu#what-is-sheepshaver">SheepShaver ↗</a>, <a href="https://www.qemu.org/download/">QEMU ↗</a>, and Apple’s Classic Environment documentation). Apple and Mac OS are trademarks of Apple Inc.; SheepStation is an independent project.</li>
-<li><strong>SheepStation Display &amp; Hosted OpenGL Preview scope.</strong> The <code>8f9e43e1</code> display/OpenGL benchmarks ran on a single Apple M5 host with Mac OS 9.2.2 (<code>ROM v02.28</code>, Coherent Memory, live 44.1 kHz stereo audio verified via SDL3 disk output). They are internal adapter measurements, not cross-emulator bars; full receipts and caveats live in <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</li>
+<li><strong>SheepStation Display &amp; Hosted OpenGL Preview scope.</strong> The <code>8f9e43e1</code> display/OpenGL benchmarks ran on a single Apple M5 host with Mac OS 9.2.2 (<code>ROM v02.28</code>, Coherent Memory, live 44.1 kHz stereo audio verified via SDL3 disk output). The separate <a href="#quake3-jit">Quake III JIT test</a> combined that display build with the changes from #153. See the individual runs in <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md ↗</a>.</li>
 </ul>
 <h3>Real PowerPC Mac benchmark sources</h3>
 <ol class="bench-sources">

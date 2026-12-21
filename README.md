@@ -88,6 +88,8 @@ on the same host. Ptolemy used a G4 7455 with 512 MiB.
 
 The [full results](docs/BENCHMARKS.md) include MacBench 5.0, Speedometer 4.02 and separate
 graphics tests for SheepStation Display and the opt-in Hosted OpenGL Preview.
+In a [Quake III test with Virtual Memory on](docs/BENCHMARKS.md#quake-iii-with-virtual-memory-on),
+resuming compiled game code after OpenGL calls raised the median from 31.25 to 139.90 FPS.
 
 **Ptolemy beta 6 vs. 1.0.** In six alternating boots on the same M5, median time to
 Finder fell from **28.31 to 26.09 seconds**. In Speedometer 4.02, 8-bit QuickDraw rose
