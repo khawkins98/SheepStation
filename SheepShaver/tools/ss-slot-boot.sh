@@ -33,12 +33,13 @@
 #                      neither has one; the branch is the binary's checkout), so concurrent boots are
 #                      tellable apart on screen and traceable to the work that launched them. Override with --env NS_WINDOW_TITLE=..., drop
 #                      with --unset NS_WINDOW_TITLE, or declare `title` in a --prefs template.
-#   --env 'K=V K=V'    Extra env vars for the emulator (repeatable; space-separated)
-#   --setenv 'K=V'     ONE env var, NOT word-split. Use this whenever the VALUE can contain
-#                      spaces -- notably any asset path: the real ROM is
-#                      '2001-12-19 - Mac OS ROM 9.0.1.rom', which --env would shred into
-#                      three bogus tokens. `sheep` uses --setenv for every path it injects.
-#                      A value containing ' NAME=' (a second assignment) is refused (#1938).
+#   --env K=V          Extra env var for the emulator (repeatable; ONE K=V per flag,
+#                      matching `sheep boot --env` and E2E runners; values with spaces
+#                      are preserved without word-splitting). Legacy space-separated
+#                      multi-var `--env 'K=V K=V'` is deprecated (emits a warning) and
+#                      retained temporarily for backwards compatibility.
+#   --setenv 'K=V'     Alias for single-assignment `--env K=V` (refuses a second
+#                      ' NAME=' assignment in the value, #1938).
 #   --profile NAME     THE canonical launch flag. A named, committed, self-documenting
 #                      launch bundle from tools/boot-profiles/ = ONE file describing the
 #                      WHOLE launch (gate-env + machine + timeout + intent). A bare NAME
@@ -433,21 +434,40 @@ load_profile() {  # $1 = name|path
     unset 'PROFILE_STACK[${#PROFILE_STACK[@]}-1]'
 }
 
+# #98 5D: unify `--env` with `sheep boot --env` and E2E runners: repeatable single-assignment
+# `--env K=V` (values with spaces stay intact without word-splitting).
+# Legacy deprecation shim: if a caller still passes a space-separated multi-var string
+# `--env "A=1 B=2"` (detected by whitespace followed by `[A-Z][A-Z0-9_]*=`), emit a
+# clear deprecation warning on stderr and split it for backwards compatibility.
+parse_cli_env_token() {  # $1 = the --env argument
+    local _val _multi_re='[[:space:]]+[A-Z][A-Z0-9_]*='
+    if [[ "$1" == *=* ]]; then
+        _val="${1#*=}"
+        if [[ "$_val" =~ $_multi_re ]]; then
+            echo "ss-slot-boot: DEPRECATED: space-separated multi-var --env is deprecated; repeat --env K=V instead (e.g. --env A=1 --env B=2)." >&2
+            read -r -a _kv <<<"$1"
+            ENV_CLI+=("${_kv[@]}")
+            return 0
+        fi
+    fi
+    ENV_CLI+=("$1")
+}
+
 # #1938: --setenv is ONE token, so a value shaped like `A=1 B=2` sets A to "1 B=2" and never
-# sets B. That is the exact shape a caller carrying the --env word-split habit produces, and
-# `sheep boot --env` relays every token here via --setenv (sheep refuses it first; this covers
+# sets B. That is the exact shape a caller carrying the legacy --env word-split habit produces,
+# and `sheep boot --env` relays every token here via --setenv (sheep refuses it first; this covers
 # direct callers). Plain terms: refuse the shape rather than silently run the wrong config.
 # DELIBERATE LIMIT, kept identical to sheep's _SMUGGLED_ASSIGNMENT: only whitespace + an
 # UPPERCASE identifier + '=' in the VALUE is refused, so asset paths with ordinary spaces
 # ('2001-12-19 - Mac OS ROM 9.0.1.rom') still pass. It does not catch a lowercase or
-# `;`-joined second assignment. --env is not checked: it word-splits, so it cannot smuggle.
+# `;`-joined second assignment.
 refuse_setenv_multi_assignment() {  # $1 = the --setenv token
     local _val _re='[[:space:]]+[A-Z][A-Z0-9_]*='
     [[ "$1" == *=* ]] || return 0
     _val="${1#*=}"
     if [[ "$_val" =~ $_re ]]; then
         echo "ss-slot-boot: --setenv '$1' packs a second assignment into ${1%%=*}'s value." >&2
-        echo "ss-slot-boot: --setenv takes exactly ONE K=V; pass one --setenv per variable (or use --env, which word-splits)." >&2
+        echo "ss-slot-boot: --setenv takes exactly ONE K=V; pass one --setenv or --env per variable (e.g. --env A=1 --env B=2)." >&2
         exit 2
     fi
 }
@@ -458,7 +478,7 @@ while [[ $# -gt 0 ]]; do
         --gui)     GUI_MODE=1; shift ;;
         --gui-with-vnc) GUI_MODE=1; GUI_WITH_VNC=1; shift ;;
         --label)   LABEL="$2"; LABEL_EXPLICIT=1; shift 2 ;;
-        --env)     read -r -a _kv <<<"$2"; ENV_CLI+=("${_kv[@]}"); shift 2 ;;
+        --env)     parse_cli_env_token "$2"; shift 2 ;;
         --setenv)  refuse_setenv_multi_assignment "$2"
                    ENV_CLI+=("$2"); shift 2 ;;   # exactly ONE token; NOT word-split
         --prefs)   TEMPLATE="$2"; shift 2 ;;
@@ -752,7 +772,7 @@ elif [[ "$(_resolve_ns_env_var NS_TESTBENCH)" == "1" ]]; then
 fi
 
 # Validate caller env tokens early (K=V form).
-# --env is SPACE-separated (parsed via `read -a` above). A ';'-joined string is a
+# --env accepts repeatable single-assignment K=V tokens. A ';'-joined string is a
 # COMMON MISTAKE: it arrives as ONE token like 'A=1;B=1;C=1', passes the *=* check
 # (it contains '='), and silently sets only A=1 (to the garbage value '1;B=1;C=1') —
 # so you unknowingly run the wrong gate config. Catch it loudly. (See the 2026-06-17
@@ -764,11 +784,12 @@ for kv in "${ENV_EXTRA[@]:-}"; do
     # no '=' after the ';', so it's allowed.
     if [[ "$kv" == *";"*"="* && "${kv#*;}" == *"="* ]]; then
         die "--env token looks like ';'-joined vars: $kv
-       --env is SPACE-separated, not ';'-separated. A ';'-joined string sets only the
-       first var (silently running the wrong config). Use spaces between vars:
-         --env 'NS_M18_TRAMPOLINE=1 NS_M18_NK_SUPERVISOR=1 NS_M18_PAGED_MMU=1'
+       --env expects repeatable single-assignment K=V flags, not ';'-separated strings.
+       A ';'-joined string sets only the first var (silently running the wrong config).
+       Pass one --env flag per assignment:
+         --env NS_M18_TRAMPOLINE=1 --env NS_M18_NK_SUPERVISOR=1 --env NS_M18_PAGED_MMU=1
        (A single value that itself needs ';' — e.g. NS_M18_PAGED_READ=0xA:1;0xB:1 —
-       is fine as ONE space-token; the emulator parses the internal ';'.)"
+       is fine as ONE --env token; the emulator parses the internal ';'.)"
     fi
 done
 

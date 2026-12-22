@@ -1312,9 +1312,21 @@ class SetenvKeepsSpacedValues(DryRunCase):
         rec = self.record("--setenv", value)
         self.assertIn(value, rec["env"])
 
-    def test_env_still_word_splits(self):
-        """--env is deliberately NOT checked: it splits, so it cannot smuggle."""
-        rec = self.record("--env", "NS_VM_SELECTOR_CENSUS=1 NS_DETLOG_BUDGET=800000")
+    def test_env_repeatable_single_assignment_preserves_spaces(self):
+        """#98 5D: --env accepts repeatable single-assignment K=V and preserves spaces without warning."""
+        rom_val = "NS_SLOT_ROM_NOTE=/Users/Shared/macemu/2001-12-19 - Mac OS ROM 9.0.1.rom"
+        app_val = "NS_DETLOG=~/Library/Application Support/NewSheep/detlog.bin"
+        rundir, proc = self.dry_run("--env", rom_val, "--env", app_val)
+        self.assertNotIn("DEPRECATED", proc.stderr)
+        rec = parse_record(rundir / "launch")
+        self.assertIn(rom_val, rec["env"])
+        self.assertIn(app_val, rec["env"])
+
+    def test_legacy_multi_var_env_warns_deprecated_and_splits(self):
+        """Legacy space-separated multi-var --env emits a deprecation warning while still splitting."""
+        rundir, proc = self.dry_run("--env", "NS_VM_SELECTOR_CENSUS=1 NS_DETLOG_BUDGET=800000")
+        self.assertIn("DEPRECATED", proc.stderr)
+        rec = parse_record(rundir / "launch")
         self.assertIn("NS_VM_SELECTOR_CENSUS=1", rec["env"])
         self.assertIn("NS_DETLOG_BUDGET=800000", rec["env"])
 

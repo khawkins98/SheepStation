@@ -70,6 +70,7 @@ on:
       - "shared/**"
       - "SheepShaver/Makefile"
       - "SheepShaver/mk/*.mk"
+      - "SheepShaver/mk/*.txt"
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
       # launcher's run-time file references; a change to the list alone must re-run it.
       - "SheepStation/src-tauri/tauri.conf.json"
@@ -122,6 +123,7 @@ on:
       - "SheepShaver/tools/guest-tools-launcher/forks.json"
       - "SheepShaver/Makefile"
       - "SheepShaver/mk/*.mk"
+      - "SheepShaver/mk/*.txt"
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
       # launcher's run-time file references; a change to the list alone must re-run it.
       - "SheepStation/src-tauri/tauri.conf.json"
@@ -248,8 +250,8 @@ jobs:
         run: make -C SheepShaver test-tools-ci-strict
 
       - name: sheep substrate + apm-tool unit tests
-        # THE MODULE LIST LIVES IN SheepShaver/Makefile (target test-tools-ci),
-        # not here (#1326). This file used to carry a hand-written copy, and the
+        # THE MODULE LIST LIVES IN SheepShaver/mk/test-tools-ci.txt (wired via
+        # SheepShaver/Makefile target test-tools-ci), not here (#1326, #98 5B). This file used to carry a hand-written copy, and the
         # copy drifted in both directions: test_jit_chain_site_safety was RED
         # from 4919cd5ba with no job that could run it, and eleven modules were
         # named here and in no Makefile target, so CI could not be reproduced on

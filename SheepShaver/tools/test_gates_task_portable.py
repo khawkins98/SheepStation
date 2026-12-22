@@ -3177,13 +3177,16 @@ class ToolsTierScope(unittest.TestCase):
         cases = [
             ((), 4, ""),
             (("tools/check_doc_links.py", "SheepShaver/tools/ss-slot-boot.sh", "docs/guide.md",
-              "SheepShaver/tools/new_tool.py"), 0, ""),
+              "SheepShaver/tools/new_tool.py", "SheepShaver/mk/test-tools-ci.txt",
+              "SheepShaver/mk/test-sheep.txt"), 0, ""),
             (("tools/check_doc_links.py", "SheepShaver/src/Unix/about_window_unix.cpp"), 1,
              "SheepShaver/src/Unix/about_window_unix.cpp\n"),
             # The publisher is a registered observer owner. Preserve a
             # general-source negative and explicitly test its stronger route.
             (("tools/check_doc_links.py", "SheepShaver/src/Unix/main_unix.cpp"), 3,
              "SheepShaver/src/Unix/main_unix.cpp\n"),
+            (("SheepShaver/mk/microtests.mk",), 3,
+             "SheepShaver/mk/microtests.mk\n"),
             (("SheepShaver/tools/gen_video_ndrv.py",), 1,
              "SheepShaver/tools/gen_video_ndrv.py (executed by build-ss/test-jit)\n"),
             (("SheepShaver/tools/check_jit_codegen.py",), 1,
@@ -3245,18 +3248,20 @@ class ToolsTierScope(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("tools/gates.sh task-observer", result.stderr)
 
-    LIST_MAKEFILE = ("test-tools-ci: test-addresses-tsv\n"
-                     "\t@cd tools && python3 -m unittest \\\n"
-                     "\t    test_a test_b\n")
-
-    def makefile_fixture(self, helper="real"):
-        """A fixture whose SheepShaver/Makefile has a test-tools-ci list (#2227)."""
+    def makefile_fixture(self):
+        """A fixture whose test manifests live in SheepShaver/mk/*.txt (#98 5B)."""
         tmp, root = self.fixture()
-        if helper == "real":
-            shutil.copy2(ROOT / "tools/makefile_list_edit.py", root / "tools/makefile_list_edit.py")
-        (root / "SheepShaver/Makefile").write_text(self.LIST_MAKEFILE)
+        (root / "SheepShaver/mk").mkdir(parents=True, exist_ok=True)
+        (root / "SheepShaver/mk/test-tools-ci.txt").write_text("test_a\ntest_b\n")
+        (root / "SheepShaver/mk/test-sheep.txt").write_text("test_a\n")
+        (root / "SheepShaver/mk/microtests.mk").write_text("test-heartbeat:\n\t@true\n")
+        (root / "SheepShaver/Makefile").write_text(
+            "TEST_TOOLS_CI_MODULES = $(shell cat mk/test-tools-ci.txt)\n"
+            "test-tools-ci: test-addresses-tsv\n"
+            "\t@cd tools && python3 -m unittest $(TEST_TOOLS_CI_MODULES)\n"
+        )
         subprocess.run(["git", "add", "-A"], cwd=root, check=True, timeout=60)
-        subprocess.run(["git", "commit", "-qm", "list makefile"], cwd=root, check=True, timeout=60)
+        subprocess.run(["git", "commit", "-qm", "manifest makefile"], cwd=root, check=True, timeout=60)
         subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=root, check=True, timeout=60)
         return tmp, root
 
@@ -3265,63 +3270,36 @@ class ToolsTierScope(unittest.TestCase):
                                str(root / "tools/gates.sh")],
                               cwd=root, env={**os.environ, "GATES_LIB_ONLY": "1"}, text=True, capture_output=True, timeout=120)
 
-    def test_makefile_test_list_addition_takes_tools_tier_and_fast_route(self):
-        # #2227: registering a new tool test is not an observer-policy change.
+    def test_manifest_test_list_edit_takes_tools_tier_and_fast_route(self):
+        # #98 5B: registering a new tool test in mk/*.txt is admitted to tools tier and stays FAST.
         for commit in (False, True):
             with self.subTest(commit=commit):
                 tmp, root = self.makefile_fixture()
                 try:
-                    mk = root / "SheepShaver/Makefile"
-                    mk.write_text(self.LIST_MAKEFILE.replace("test_a test_b", "test_a test_b test_new"))
+                    manifest = root / "SheepShaver/mk/test-tools-ci.txt"
+                    manifest.write_text("test_a\ntest_b\ntest_new\n")
                     if commit:
                         subprocess.run(["git", "commit", "-qam", "add test"], cwd=root, check=True, timeout=60)
                     scope, mode = self.scope(root), self.select_mode(root)
                 finally:
                     tmp.cleanup()
                 self.assertEqual(scope.returncode, 0, scope.stdout + scope.stderr)
-                self.assertIn("admitted to the tools tier: added=test_new", scope.stderr)
-                self.assertIn("FAST (SheepShaver/Makefile change is test-list additions only: added=test_new",
-                              mode.stdout, mode.stdout + mode.stderr)
+                self.assertEqual(scope.stdout, "")
+                self.assertIn("FAST (ordinary observer surface", mode.stdout, mode.stdout + mode.stderr)
 
-    def test_makefile_policy_edits_still_refuse_tools_and_select_full(self):
-        cases = {
-            "recipe": self.LIST_MAKEFILE.replace("python3 -m unittest", "python3 -W error -m unittest"),
-            "removal": self.LIST_MAKEFILE.replace("test_a test_b", "test_a"),
-            "target": self.LIST_MAKEFILE.replace("test-addresses-tsv", "test-addresses-tsv extra"),
-            "variable": "NS_X := 1\n" + self.LIST_MAKEFILE,
-        }
-        for name, text in cases.items():
-            with self.subTest(name=name):
+    def test_makefile_and_microtests_edits_refuse_tools_and_select_full(self):
+        for rel in ("SheepShaver/Makefile", "SheepShaver/mk/microtests.mk"):
+            with self.subTest(rel=rel):
                 tmp, root = self.makefile_fixture()
                 try:
-                    (root / "SheepShaver/Makefile").write_text(text)
+                    with (root / rel).open("a") as fh:
+                        fh.write("\n# policy/microtest edit\n")
                     scope, mode = self.scope(root), self.select_mode(root)
                 finally:
                     tmp.cleanup()
                 self.assertEqual(scope.returncode, 3, scope.stdout + scope.stderr)
-                self.assertEqual(scope.stdout, "SheepShaver/Makefile\n")
-                self.assertIn("FULL (policy surface changed: SheepShaver/Makefile)", mode.stdout)
-
-    def test_list_exemption_fails_closed_without_a_real_classifier(self):
-        # materialize_observer_registry leaves an EMPTY stub at the helper's path; an empty
-        # script exits 0 and prints nothing, which must not read as "list-only".
-        for helper in ("stub", "absent"):
-            with self.subTest(helper=helper):
-                tmp, root = self.makefile_fixture(helper="stub")
-                try:
-                    if helper == "absent":
-                        (root / "tools/makefile_list_edit.py").unlink()
-                    (root / "SheepShaver/Makefile").write_text(
-                        self.LIST_MAKEFILE.replace("test_a test_b", "test_a test_b test_new"))
-                    mode = self.select_mode(root)
-                    scope = self.scope(root) if helper == "stub" else None
-                finally:
-                    tmp.cleanup()
-                # Deleting the classifier is itself selected, so match the prefix only.
-                self.assertIn("FULL (policy surface changed: SheepShaver/Makefile", mode.stdout,
-                              mode.stdout + mode.stderr)
-                if scope is not None:
-                    self.assertEqual(scope.returncode, 3, scope.stdout + scope.stderr)
+                self.assertEqual(scope.stdout, f"{rel}\n")
+                self.assertIn(f"FULL (policy surface changed: {rel})", mode.stdout)
 
     def test_gate_test_edit_takes_fast_route_and_runs_its_module(self):
         # Ken, 2026-11-07 (#4): editing the gate's own test module is a test edit.
@@ -3331,7 +3309,8 @@ class ToolsTierScope(unittest.TestCase):
             with (root / rel).open("a") as fh:
                 fh.write("# new case\n")
             mode = self.select_mode(root)
-            (root / "tools/gates.sh").open("a").write("\n# policy edit\n")
+            with (root / "tools/gates.sh").open("a") as fh:
+                fh.write("\n# policy edit\n")
             both = self.select_mode(root)
         finally:
             tmp.cleanup()
@@ -3340,18 +3319,6 @@ class ToolsTierScope(unittest.TestCase):
         # Any other policy path in the same diff still escalates.
         self.assertIn("FULL (policy surface changed: tools/gates.sh)", both.stdout)
         self.assertNotIn("gate selector tests", both.stdout)
-
-    def test_classifier_edit_is_itself_a_policy_change(self):
-        tmp, root = self.makefile_fixture()
-        try:
-            with (root / "tools/makefile_list_edit.py").open("a") as fh:
-                fh.write("# widened\n")
-            scope, mode = self.scope(root), self.select_mode(root)
-        finally:
-            tmp.cleanup()
-        self.assertEqual(scope.returncode, 3, scope.stdout + scope.stderr)
-        self.assertIn("tools/makefile_list_edit.py", scope.stdout)
-        self.assertIn("FULL (policy surface changed: tools/makefile_list_edit.py)", mode.stdout)
 
     def test_build_inputs_list_covers_every_tool_the_build_executes(self):
         # The allow-list trusts that no SheepShaver/tools file feeds build-ss or
@@ -3780,6 +3747,166 @@ class HostCppTierScope(unittest.TestCase):
             self.assertIn(f"GATE {gate_name}: PASS", result.stdout)
         self.assertIn("GATES host-cpp: PASS (5/5 gates)", result.stdout)
         self.assertEqual(receipt.get("status"), "PASS")
+
+
+class AutoTierSelection(unittest.TestCase):
+    """#98 5D: `tools/gates.sh auto` deterministically picks the narrowest sound tier."""
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        (root / "tools").mkdir()
+        shutil.copy2(GATES, root / "tools/gates.sh")
+        shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
+        shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt", root / "tools/observer-tier-surfaces.txt")
+        materialize_observer_registry(root)
+        for rel in (
+            "README.md",
+            "docs/guide.md",
+            "docs/newworld-boot/addresses.tsv",
+            ".github/ISSUE_TEMPLATE/config.yml",
+            "tools/check_doc_links.py",
+            "SheepShaver/tools/ss-slot-boot.sh",
+            "SheepShaver/tools/gen_video_ndrv.py",
+            "SheepShaver/mk/test-tools-ci.txt",
+            "SheepShaver/mk/test-sheep.txt",
+            "SheepShaver/mk/host-tools.mk",
+            "SheepShaver/mk/e2e.mk",
+            "SheepShaver/src/sheepssl/sheepssl_policy.cpp",
+            "SheepShaver/src/Unix/vde_reconnect_test.cpp",
+            "shared/Unix/vde_reconnect.h",
+            "SheepShaver/tools/guest-tools-launcher/main.c",
+            "SheepShaver/e2e/sse2e/helper.py",
+            "SheepShaver/e2e/tests/test_sample.py",
+            "SheepStation/src/main.ts",
+            "SheepStation/src-tauri/src/lib.rs",
+            "SheepShaver/src/Unix/about_window_unix.cpp",
+        ):
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("baseline\n")
+        init_fixture_repo(root)
+        return tmp, root
+
+    def edit(self, root, rel, *, state="unstaged"):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if rel == "tools/gates.sh":
+            with p.open("a") as fh:
+                fh.write("\n# edit\n")
+        else:
+            p.write_text("changed\n")
+        if state in ("staged", "committed"):
+            subprocess.run(["git", "add", rel], cwd=root, check=True, timeout=60)
+        if state == "committed":
+            subprocess.run(["git", "commit", "-qm", f"edit {rel}"], cwd=root, check=True, timeout=60)
+
+    def select(self, root, *extra):
+        env = {**os.environ}
+        env.pop("GATES_LIB_ONLY", None)
+        return subprocess.run(
+            ["bash", str(root / "tools/gates.sh"), "auto", "--print-only", *extra],
+            cwd=root, env=env, text=True, capture_output=True, timeout=120,
+        )
+
+    def test_every_tier_boundary(self):
+        cases = [
+            # Empty diff -> docs
+            ((), "docs"),
+            # Pure docs -> docs
+            (("README.md", "docs/guide.md", ".github/ISSUE_TEMPLATE/config.yml"), "docs"),
+            # addresses.tsv is refused by docs, admitted by tools (runs test-addresses-tsv)
+            (("docs/newworld-boot/addresses.tsv",), "tools"),
+            # Tools + manifests + docs -> tools
+            (("tools/check_doc_links.py", "SheepShaver/tools/ss-slot-boot.sh",
+              "SheepShaver/mk/test-tools-ci.txt", "SheepShaver/mk/test-sheep.txt",
+              "docs/guide.md"), "tools"),
+            # host-cpp + docs -> host-cpp
+            (("SheepShaver/src/sheepssl/sheepssl_policy.cpp", "SheepShaver/mk/host-tools.mk",
+              "shared/Unix/vde_reconnect.h", "SheepShaver/tools/guest-tools-launcher/main.c",
+              "docs/guide.md"), "host-cpp"),
+            # e2e-offline + docs -> e2e-offline
+            (("SheepShaver/e2e/sse2e/helper.py", "SheepShaver/e2e/tests/test_sample.py",
+              "docs/guide.md"), "e2e-offline"),
+            # Mixed addresses.tsv + e2e-offline or host-cpp falls back to task
+            # (matching gates_allowlist_scope refusal of addresses.tsv).
+            (("docs/newworld-boot/addresses.tsv", "SheepShaver/e2e/sse2e/helper.py"), "task"),
+            (("docs/newworld-boot/addresses.tsv", "SheepShaver/src/sheepssl/sheepssl_policy.cpp"), "task"),
+            # SheepStation + docs -> product-smoke
+            (("SheepStation/src/main.ts", "SheepStation/src-tauri/src/lib.rs", "README.md"),
+             "product-smoke"),
+            # Emulator C++ / build inputs / mk/e2e.mk / cross-subsystem mixes -> task
+            (("SheepShaver/src/Unix/about_window_unix.cpp",), "task"),
+            (("SheepShaver/tools/gen_video_ndrv.py",), "task"),
+            (("SheepShaver/mk/e2e.mk",), "task"),
+            (("SheepShaver/tools/ss-slot-boot.sh", "SheepShaver/e2e/tests/test_sample.py"), "task"),
+            (("SheepStation/src/main.ts", "SheepShaver/src/Unix/about_window_unix.cpp"), "task"),
+            # Any registered observer surface -> task-observer (overrides docs/tools/host-cpp/e2e)
+            (("README.md", "SheepShaver/Makefile"), "task-observer"),
+            (("SheepShaver/mk/microtests.mk",), "task-observer"),
+            (("SheepShaver/tools/test_bridge_operands.py",), "task-observer"),
+            (("SheepShaver/e2e/tests/test_uidump_dialog_text.py",), "task-observer"),
+            (("SheepShaver/src/Unix/main_unix.cpp",), "task-observer"),
+        ]
+        for paths, want_tier in cases:
+            for state in ("unstaged", "committed"):
+                if not paths and state == "committed":
+                    continue
+                with self.subTest(paths=paths, state=state):
+                    tmp, root = self.fixture()
+                    try:
+                        for rel in paths:
+                            self.edit(root, rel, state=state)
+                        got = self.select(root)
+                    finally:
+                        tmp.cleanup()
+                    self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+                    self.assertEqual(got.stdout.strip(), want_tier, got.stderr)
+
+    def test_base_ref_and_help_and_fail_closed(self):
+        tmp, root = self.fixture()
+        try:
+            # Commit a docs change and an emulator change in separate commits.
+            self.edit(root, "docs/guide.md", state="committed")
+            subprocess.run(["git", "branch", "docs-only-base"], cwd=root, check=True, timeout=60)
+            self.edit(root, "SheepShaver/e2e/tests/test_sample.py", state="committed")
+            # Relative to origin/main (before both commits): e2e-offline.
+            self.assertEqual(self.select(root).stdout.strip(), "e2e-offline")
+            # Relative to docs-only-base: still e2e-offline.
+            self.assertEqual(self.select(root, "--base", "docs-only-base").stdout.strip(), "e2e-offline")
+            # Missing base ref fails closed with exit 2.
+            bad = self.select(root, "--base", "nonexistent-ref")
+            self.assertEqual(bad.returncode, 2)
+            # --help mentions auto and exits 0.
+            hlp = subprocess.run(["bash", str(root / "tools/gates.sh"), "--help"],
+                                 cwd=root, text=True, capture_output=True, timeout=60)
+            self.assertEqual(hlp.returncode, 0)
+            self.assertIn("auto", hlp.stdout)
+            # --print-only on a non-auto tier is refused.
+            bad_flag = subprocess.run(["bash", str(root / "tools/gates.sh"), "docs", "--print-only"],
+                                      cwd=root, text=True, capture_output=True, timeout=60)
+            self.assertEqual(bad_flag.returncode, 2)
+        finally:
+            tmp.cleanup()
+
+    def test_auto_executes_selected_tier(self):
+        tmp, root = self.fixture()
+        try:
+            for doc in ("check_doc_links.py", "check_no_conflict_markers.py",
+                        "check_claim_references.py", "check_handoff_freshness.py", "check_recipes.py"):
+                (root / "tools" / doc).write_text("pass\n")
+            init_fixture_repo(root)
+            self.edit(root, "docs/guide.md", state="committed")
+            logs = root / ".git/auto-logs"
+            env = {**os.environ, "GATES_TMPDIR": str(logs)}
+            env.pop("GATES_LIB_ONLY", None)
+            got = subprocess.run(["bash", str(root / "tools/gates.sh"), "auto"],
+                                 cwd=root, env=env, text=True, capture_output=True, timeout=120)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            self.assertIn("auto selected tier 'docs'", got.stderr)
+            self.assertIn("GATES docs: PASS", got.stdout)
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":
