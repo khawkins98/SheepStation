@@ -29,8 +29,8 @@ def bodies():
     vm = (ROOT/'SheepShaver/src/machine/vm_guest_buffer.cpp').read_text()
     emul = (ROOT/'SheepShaver/src/emul_op.cpp').read_text()
     guard = (INC/'hle_guest_guard.h').read_text()
-    mac = (ROOT/'shared/MacOSX/extfs_macosx.cpp').read_text()
-    defs = (ROOT/'shared/include/extfs_defs.h').read_text()
+    mac = (ROOT/'SheepShaver/src/MacOSX/extfs_macosx.cpp').read_text()
+    defs = (ROOT/'SheepShaver/src/include/extfs_defs.h').read_text()
     finfo = defs[defs.index('// Finder Flags'):defs.index('enum {\t// HFileParam')]
     finfo += '\nconst uint16 DEFAULT_FINDER_FLAGS = kHasBeenInited;\n'
     finfo += mac[mac.index('typedef uint8 FinderInfo'):mac.index('/*\n *  Finder info are kept')]
@@ -174,11 +174,11 @@ def execute(parts):
 
 class ProductBuffers(unittest.TestCase):
     def test_no_research_dependency(self):
-        for name in ['SheepShaver/src/machine/vm_guest_buffer.cpp', 'SheepShaver/src/machine/hle_guest_span.cpp', 'SheepShaver/src/include/hle_guest_guard.h', 'shared/extfs.cpp']:
+        for name in ['SheepShaver/src/machine/vm_guest_buffer.cpp', 'SheepShaver/src/machine/hle_guest_span.cpp', 'SheepShaver/src/include/hle_guest_guard.h', 'SheepShaver/src/extfs.cpp']:
             text=(ROOT/name).read_text()
             self.assertNotIn('ns_xlate',text)
             self.assertNotIn('guest_xlate',text)
-        text=(ROOT/'shared/extfs.cpp').read_text()
+        text=(ROOT/'SheepShaver/src/extfs.cpp').read_text()
         self.assertNotIn('static inline bool ns_m18_hle_guest_buffer_xlate_on',text)
     def test_production_bodies(self):
         run=execute(bodies());self.assertEqual(run.returncode,0,run.stderr);print(run.stdout.strip())

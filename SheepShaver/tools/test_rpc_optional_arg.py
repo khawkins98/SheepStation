@@ -6,8 +6,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-RPC_CPP = ROOT / "shared/Unix/rpc_unix.cpp"
-RPC_DIR = ROOT / "shared/Unix"
+RPC_CPP = ROOT / "SheepShaver/src/Unix/rpc_unix.cpp"
+RPC_DIR = ROOT / "SheepShaver/src/Unix"
 
 SYSDEPS_H = """#ifndef TEST_SYSDEPS_H
 #define TEST_SYSDEPS_H

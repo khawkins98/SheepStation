@@ -349,21 +349,21 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="extfs_cnid_save_version",
-        source_path="shared/extfs.cpp",
+        source_path="SheepShaver/src/extfs.cpp",
         pattern=r"extfs_put_u32\(buf,\s*&pos,\s*use_v2\s*\?\s*(\d+)u\s*:\s*1u\);",
         expected="2",
         row_prefix=ROW_EXTFS_CNID,
         row_column="version",
-        inventory_tokens=("shared/extfs.cpp", "`1`", "`2`"),
+        inventory_tokens=("SheepShaver/src/extfs.cpp", "`1`", "`2`"),
     ),
     FormatSpec(
         format_id="extfs_cnid_load_version",
-        source_path="shared/extfs.cpp",
+        source_path="SheepShaver/src/extfs.cpp",
         pattern=r"\(ver != 1u && ver != (\d+)u\)",
         expected="2",
         row_prefix=ROW_EXTFS_CNID,
         row_column="version",
-        inventory_tokens=("shared/extfs.cpp", "`1`", "`2`"),
+        inventory_tokens=("SheepShaver/src/extfs.cpp", "`1`", "`2`"),
     ),
 )
 

@@ -301,10 +301,10 @@ class MigrationBlueprintDocTests(unittest.TestCase):
         text = MIGRATION_DOC.read_text(encoding="utf8")
         self.assertNotIn("slirp_add_guest_service", text)
         required_tokens = [
-            "shared/slirp/libslirp.h",
-            "shared/slirp/slirp.c",
-            "shared/slirp/tcp_subr.c",
-            "shared/Unix/ether_unix.cpp",
+            "SheepShaver/src/slirp/libslirp.h",
+            "SheepShaver/src/slirp/slirp.c",
+            "SheepShaver/src/slirp/tcp_subr.c",
+            "SheepShaver/src/Unix/ether_unix.cpp",
             "SheepShaver/src/sheepssl/sheepssl_bridge.cpp",
             "SheepStation/src-tauri/src/printer.rs",
             "host_service_attach",

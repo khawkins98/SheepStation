@@ -22,7 +22,7 @@ PROFILE_DIR = ROOT / "SheepShaver/tools/boot-profiles"
 FLEET_BOOT = ROOT / "SheepShaver/tools/fleet-boot.py"
 FLEET_DOC = ROOT / "SheepShaver/tools/README-fleet-boot.md"
 CONVERGE = ROOT / "SheepShaver/tools/ss-converge.py"
-PRODUCTION_ROOTS = (ROOT / "SheepShaver/src", ROOT / "shared")
+PRODUCTION_ROOTS = (ROOT / "SheepShaver/src",)
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hpp", ".m", ".mm"}
 
 

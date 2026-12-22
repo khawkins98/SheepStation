@@ -32,14 +32,14 @@
 // dependency graph just to reach two functions that are themselves emulator-independent
 // (they touch only SDL3 API + <atomic>, no globals, no macros from the rest of the file)
 // would not be a small test -- it would mean re-deriving most of video_sdl3.cpp's build
-// environment. So the mechanism is copied here VERBATIM from shared/SDL/video_sdl3.cpp
+// environment. So the mechanism is copied here VERBATIM from SheepShaver/src/SDL/video_sdl3.cpp
 // (as of commit e5ac32b8a, "fix(1129): marshal SDL2 window ops; bound SDL3 wait timeout") --
 // see create_sdl_window_on_main()/destroy_window_on_main() there for the canonical version and
 // its full design rationale. If that mechanism changes, re-sync this copy by eye; there is no
 // automated drift check.
 //
 // Build/run: c++ -std=c++17 $(pkg-config --cflags sdl3) -o /tmp/video_sdl3_mainthread_test \
-//              shared/SDL/video_sdl3_mainthread_test.cpp $(pkg-config --libs sdl3)
+//              SheepShaver/src/SDL/video_sdl3_mainthread_test.cpp $(pkg-config --libs sdl3)
 //            /tmp/video_sdl3_mainthread_test
 //   (or: make -C SheepShaver test-sdl-mainthread)
 
@@ -49,7 +49,7 @@
 #include <cstdio>
 #include <thread>
 
-// ---- BEGIN verbatim copy of the marshaling mechanism (shared/SDL/video_sdl3.cpp) ----
+// ---- BEGIN verbatim copy of the marshaling mechanism (SheepShaver/src/SDL/video_sdl3.cpp) ----
 
 static constexpr Uint64 CREATE_WINDOW_TIMEOUT_MS = 5000;
 

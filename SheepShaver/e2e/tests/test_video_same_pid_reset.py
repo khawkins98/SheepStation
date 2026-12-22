@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[3]
 VIDEO_CPP = REPO / "SheepShaver/src/video.cpp"
 VIDEO_H = REPO / "SheepShaver/src/include/video.h"
 RESIZE_H = REPO / "SheepShaver/src/include/display_resize_control.h"
-VIDEO_SDL3 = REPO / "shared/SDL/video_sdl3.cpp"
+VIDEO_SDL3 = REPO / "SheepShaver/src/SDL/video_sdl3.cpp"
 MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
 GLUE_CPP = REPO / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
 VM_SNAPSHOT_RT = REPO / "SheepShaver/src/Unix/vm_snapshot_runtime.cpp"
@@ -614,7 +614,6 @@ int main() {{
     src.write_text(harness)
     subprocess.run(
         [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-         f"-I{REPO / 'shared/include'}",
          f"-I{REPO / 'SheepShaver/src/include'}",
          str(src),
          str(REPO / "SheepShaver/src/machine/display_modes.cpp"),

@@ -1,4 +1,4 @@
-#include "../../../shared/include/disk_mount_state.h"
+#include "../include/disk_mount_state.h"
 
 #include <assert.h>
 #include <stdio.h>

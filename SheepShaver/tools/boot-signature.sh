@@ -154,10 +154,13 @@ _src_tree_scope_hash() {
 
 # Hash both source roots as they exist now without touching the user's index.
 _src_tree_worktree_hash() {
-    local repo="$1" idx out=""
+    local repo="$1" idx out="" paths=(SheepShaver/src)
+    if [ -e "$repo/shared" ] || git -C "$repo" cat-file -e "HEAD:shared" 2>/dev/null; then
+        paths+=(shared)
+    fi
     idx="$(mktemp -u "${TMPDIR:-/tmp}/boot-sig-index.XXXXXX")"
     if GIT_INDEX_FILE="$idx" git -C "$repo" read-tree HEAD 2>/dev/null &&
-       GIT_INDEX_FILE="$idx" git -C "$repo" add -A -- SheepShaver/src shared 2>/dev/null; then
+       GIT_INDEX_FILE="$idx" git -C "$repo" add -A -- "${paths[@]}" 2>/dev/null; then
         out="$(GIT_INDEX_FILE="$idx" git -C "$repo" write-tree 2>/dev/null || true)"
         [ -z "$out" ] || out="$(_src_tree_scope_hash "$repo" "$out")"
     fi

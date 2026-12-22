@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ExtFSMultiRootContractTest(unittest.TestCase):
     def test_rpc_method_ids_match_across_c_and_rust(self):
-        rpc_h = (ROOT / 'shared/Unix/rpc.h').read_text(encoding='utf-8')
+        rpc_h = (ROOT / 'SheepShaver/src/Unix/rpc.h').read_text(encoding='utf-8')
         rpc_srv = (ROOT / 'SheepShaver/src/Unix/rpc_server.cpp').read_text(encoding='utf-8')
         rpc_rs = (ROOT / 'SheepStation/src-tauri/src/rpc_client.rs').read_text(encoding='utf-8')
 
@@ -56,7 +56,7 @@ class ExtFSMultiRootContractTest(unittest.TestCase):
             self.assertIn(cmd, main_rs.split('generate_handler![', 1)[1])
 
     def test_provenance_comments_and_mutex_in_extfs_cpp(self):
-        extfs_cpp = (ROOT / 'shared/extfs.cpp').read_text(encoding='latin-1')
+        extfs_cpp = (ROOT / 'SheepShaver/src/extfs.cpp').read_text(encoding='latin-1')
         self.assertIn('g_extfs_mutex', extfs_cpp)
         self.assertIn('VirtualBuddy', extfs_cpp)
         self.assertIn('ff855c2808', extfs_cpp)

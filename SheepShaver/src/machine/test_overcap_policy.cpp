@@ -18,7 +18,7 @@
  *      is not convergence). The flag's CONTRACT is still tested here; the
  *      absolute-mode caller is gone.
  */
-#include "../../../shared/include/overcap_policy.h"
+#include "../include/overcap_policy.h"
 
 #include <assert.h>
 #include <stdio.h>

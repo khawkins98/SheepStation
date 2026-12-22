@@ -37,7 +37,6 @@ test_video_mode_policy
 test_native_display_modes
 test_heartbeat_site_consistency
 test_window_title
-test_sdl2_mainthread_contract
 test_jit_indirect_profile
 test_jit_invalidation_profile
 test_jit_dispatch_profile

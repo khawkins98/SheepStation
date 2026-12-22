@@ -13,8 +13,8 @@
  */
 #include "dev_usb_ohci.h"
 #include "usb_mass_storage.h"
-#include "../../../shared/include/usb_hid_mouse.h"
-#include "../../../shared/include/native_pointer_trace.h"
+#include "../include/usb_hid_mouse.h"
+#include "../include/native_pointer_trace.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

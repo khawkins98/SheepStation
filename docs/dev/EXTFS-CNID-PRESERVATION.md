@@ -12,7 +12,7 @@ Classic Mac OS Finder, open file control blocks (`fcbFlNm`), working directory c
 2. **Surviving roots keep identical CNIDs.** Every `FSItem` under any surviving shared-folder root MUST keep its exact `FSItem::id`, `parent_id`, `parent` pointer, and `g_cnid_index` entry bit-for-bit across live additions, removals, renames, and moves.
 3. **Scoped retirement with no CNID reuse.** Removing a live shared-folder root retires ONLY the `FSItem` subtree under that removed root (`retire_fsitem()` semantics). Retired CNIDs are tombstoned (removed from `g_cnid_index`) and MUST NEVER be reissued to new files or newly added roots (`next_cnid` stays strictly monotonic).
 4. **Global collision-free allocation.** Newly added live shared-folder roots and entries inside them allocate from the shared monotonic `next_cnid` counter (or per-volume isolated CNID namespaces only if mounted on separate VCBs), guaranteeing no `FSItem::id` collision within a catalog.
-5. **Snapshot round-trip.** `ss_extfs_save_cnids()` and `ss_extfs_load_cnids()` in [`shared/extfs.cpp`](../../shared/extfs.cpp) MUST preserve all surviving `FSItem` records and `next_cnid` across snapshot save/restore, clearing and repopulating `g_cnid_index` before inserting child entries so parent lookups remain valid regardless of restore order.
+5. **Snapshot round-trip.** `ss_extfs_save_cnids()` and `ss_extfs_load_cnids()` in [`SheepShaver/src/extfs.cpp`](../../SheepShaver/src/extfs.cpp) MUST preserve all surviving `FSItem` records and `next_cnid` across snapshot save/restore, clearing and repopulating `g_cnid_index` before inserting child entries so parent lookups remain valid regardless of restore order.
 
 ## Verification
 

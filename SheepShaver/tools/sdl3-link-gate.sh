@@ -3,11 +3,12 @@ set -euo pipefail
 
 usage() {
 	cat <<'EOF'
-Usage: tools/sdl2-link-gate.sh [--enable-vosf]
+Usage: tools/sdl3-link-gate.sh [--enable-vosf]
 
-Regenerate and configure the Unix build for the SDL2 API/ABI, compile every
+Regenerate and configure the Unix build for the SDL3 API/ABI, compile every
 object afresh, link the real SheepShaver executable, and inspect its direct SDL
-load identity. The optional leg also requires ENABLE_VOSF in the resulting build.
+load identity plus NATMEM/addressing macros in config.h. The optional leg also
+requires ENABLE_VOSF in the resulting build.
 EOF
 }
 
@@ -28,8 +29,8 @@ unix_dir=$(CDPATH= cd -- "$script_dir/../src/Unix" && pwd)
 config_h="$unix_dir/config.h"
 binary="$unix_dir/SheepShaver"
 obj_dir="$unix_dir/obj"
-build_log=$(mktemp "${TMPDIR:-/tmp}/newsheep-sdl2-link.XXXXXX")
-fresh_marker=$(mktemp "${TMPDIR:-/tmp}/newsheep-sdl2-fresh.XXXXXX")
+build_log=$(mktemp "${TMPDIR:-/tmp}/newsheep-sdl3-link.XXXXXX")
+fresh_marker=$(mktemp "${TMPDIR:-/tmp}/newsheep-sdl3-fresh.XXXXXX")
 cleanup() {
 	rm -f "$build_log" "$fresh_marker"
 }
@@ -47,7 +48,7 @@ configure_args=(
 	--enable-sdl-video
 	--enable-sdl-audio
 	--enable-jit
-	--with-sdl2
+	--with-sdl3
 	--without-gtk
 	--without-x
 	--without-esd
@@ -63,22 +64,31 @@ if (( vosf )); then
 fi
 /bin/bash ./configure "${configure_args[@]}"
 
-grep -Eq '^#define USE_SDL2 1$' "$config_h" || {
-	echo "FAIL: configure did not select USE_SDL2" >&2
+grep -Eq '^#define USE_SDL3 1$' "$config_h" || {
+	echo "FAIL: configure did not select USE_SDL3" >&2
 	exit 1
 }
+grep -Eq '^#define NATMEM_OFFSET ' "$config_h" || {
+	echo "FAIL: configure did not define NATMEM_OFFSET" >&2
+	exit 1
+}
+if [[ "$(uname -s)" == Linux ]]; then
+	grep -Eq '^#define DIRECT_ADDRESSING 1$' "$config_h" || {
+		echo "FAIL: Linux configure did not define DIRECT_ADDRESSING" >&2
+		exit 1
+	}
+fi
 if (( vosf )); then
 	grep -Eq '^#define ENABLE_VOSF 1$' "$config_h" || {
 		echo "FAIL: --enable-vosf did not select ENABLE_VOSF" >&2
 		exit 1
 	}
 elif grep -Eq '^#define ENABLE_VOSF 1$' "$config_h"; then
-	echo "FAIL: normal SDL2 leg unexpectedly selected ENABLE_VOSF" >&2
+	echo "FAIL: normal SDL3 leg unexpectedly selected ENABLE_VOSF" >&2
 	exit 1
 fi
 
-# A compile-only gate missed #1033 because the undefined reference lived in the
-# main target. Capture the commands and require fresh objects plus one real link,
+# Capture compile/link commands and require fresh objects plus one real link,
 # leaving a reviewable receipt instead of trusting make's exit status alone.
 make -j"${NS_BUILD_JOBS:-2}" SheepShaver 2>&1 | tee "$build_log"
 [[ -x "$binary" ]] || {
@@ -116,29 +126,20 @@ case "$(uname -s)" in
 		;;
 esac
 printf '%s\n' "$linked"
-grep -Eqi 'libSDL2([.-]|$)|SDL2\.framework' <<<"$linked" || {
-	echo "FAIL: linked executable does not expose an SDL2 API/ABI load identity" >&2
+grep -Eqi 'libSDL3([.-]|$)|SDL3\.framework' <<<"$linked" || {
+	echo "FAIL: linked executable does not expose an SDL3 API/ABI load identity" >&2
 	exit 1
 }
-if grep -Eqi 'libSDL3([.-]|$)|SDL3\.framework' <<<"$linked"; then
-	echo "FAIL: SDL2 API/ABI executable also has a direct SDL3 load command" >&2
+if grep -Eqi 'libSDL2([.-]|$)|SDL2\.framework' <<<"$linked"; then
+	echo "FAIL: SDL3 executable unexpectedly has a direct SDL2 load command" >&2
 	exit 1
 fi
 
-# sdl2-compat deliberately presents an SDL2 load name while using SDL3 behind
-# it. Report that implementation honestly; load-command inspection can assert
-# the consumer ABI, not that the provider is a native SDL2 implementation.
-if grep -Eqi 'sdl2-compat' <<<"$linked"; then
-	sdl_implementation=sdl2-compat-over-sdl3
-else
-	sdl_implementation=not-determined-from-load-name
-fi
-
-echo "EVIDENCE: config.use_sdl2=1 config.vosf=$vosf compile.objects=$object_count compile.fresh=$fresh_object_count link.commands=$link_count"
-echo "EVIDENCE: sdl.api_abi=SDL2 sdl.direct_sdl3=absent sdl.implementation=$sdl_implementation"
+echo "EVIDENCE: config.use_sdl3=1 config.vosf=$vosf compile.objects=$object_count compile.fresh=$fresh_object_count link.commands=$link_count"
+echo "EVIDENCE: sdl.api_abi=SDL3 sdl.direct_sdl2=absent"
 
 if (( vosf )); then
-	echo "PASS: freshly compiled and linked SheepShaver with USE_SDL2 and ENABLE_VOSF through the SDL2 API/ABI"
+	echo "PASS: freshly compiled and linked SheepShaver with USE_SDL3 and ENABLE_VOSF through the SDL3 API/ABI"
 else
-	echo "PASS: freshly compiled and linked SheepShaver with USE_SDL2, without ENABLE_VOSF, through the SDL2 API/ABI"
+	echo "PASS: freshly compiled and linked SheepShaver with USE_SDL3, without ENABLE_VOSF, through the SDL3 API/ABI"
 fi

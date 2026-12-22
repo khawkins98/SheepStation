@@ -21,13 +21,9 @@ ENTRY_POINTS = (
     "SheepShaver/tools/test_lane_visibility_audit.py",
 )
 REGISTRY = "tools/observer-tier-surfaces.txt"
-RPC_LINKS = {
-    "SheepShaver/src/Unix/rpc.h": "shared/Unix/rpc.h",
-    "SheepShaver/src/Unix/rpc_unix.cpp": "shared/Unix/rpc_unix.cpp",
-}
 CPP_CONTROLS = (
-    *RPC_LINKS,
-    *RPC_LINKS.values(),
+    "SheepShaver/src/Unix/rpc.h",
+    "SheepShaver/src/Unix/rpc_unix.cpp",
     "SheepShaver/src/ui_introspect_text.h",
     "SheepShaver/src/ui_introspect_test.cpp",
     "SheepShaver/src/include/ns_observer_snapshot_lock.h",
@@ -191,10 +187,7 @@ class ObserverRegistryCoverage(unittest.TestCase):
         for name in sorted(entries.union(CPP_CONTROLS, DISK_REPAIR_TOOL_CONTROLS)):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            if name in RPC_LINKS:
-                shutil.copy2(ROOT / name, path, follow_symlinks=False)
-            else:
-                path.touch(exist_ok=True)
+            path.touch(exist_ok=True)
         for args in (("init", "-q"), ("config", "user.email", "fixture@example.invalid"),
                      ("config", "user.name", "Fixture"), ("add", "."),
                      ("commit", "-qm", "fixture"),
@@ -231,17 +224,8 @@ class ObserverRegistryCoverage(unittest.TestCase):
                 # has no Git restore step that can hide it.
                 root = self.selector_fixture()
                 path = root / name
-                if name in RPC_LINKS:
-                    self.assertTrue(path.is_symlink())
-                    self.assertEqual(path.resolve(strict=True), (root / RPC_LINKS[name]).resolve())
-                    # Writing through a link would exercise the shared owner again.
-                    replacement = path.with_name("replacement-rpc.h")
-                    replacement.touch()
-                    path.unlink()
-                    path.symlink_to(replacement.name)
-                else:
-                    with path.open("a") as source:
-                        source.write("\n")
+                with path.open("a") as source:
+                    source.write("\n")
                 self.assertEqual(self.select(root, "gates_task_observer_scope", 0), name + "\n")
                 self.assertIn("tools/gates.sh task-observer",
                               self.select(root, "gates_task_requires_observer task", 2))
@@ -264,7 +248,7 @@ class ObserverRegistryCoverage(unittest.TestCase):
         root = self.selector_fixture()
         registry = root / REGISTRY
         # A registration can disappear from the data without hiding the policy edit.
-        name = RPC_LINKS["SheepShaver/src/Unix/rpc.h"]
+        name = "SheepShaver/src/Unix/rpc.h"
         lines = registry.read_text().splitlines(keepends=True)
         lines.remove(name + "\n")
         registry.write_text("".join(lines))

@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[3]
-s=(ROOT/'shared/SDL/video_sdl3.cpp').read_text()
+s=(ROOT/'SheepShaver/src/SDL/video_sdl3.cpp').read_text()
 a=s.index('static inline bool ns_bridge_span_ok(');b=s.index('\n}',a)+2;helper=s[a:b]
 a=s.index('gdH = ns_bridge_read_lowmem32(',s.index('static void ns_display_bridge_tick(void)'));b=s.index('\n\n\t\tbaseAddr ',a);bridge=s[a:b]
 def function(marker):

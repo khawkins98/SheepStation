@@ -17,8 +17,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-TIMER_CPP = ROOT / "shared/timer.cpp"
-TIMER_UNIX_CPP = ROOT / "shared/Unix/timer_unix.cpp"
+TIMER_CPP = ROOT / "SheepShaver/src/timer.cpp"
+TIMER_UNIX_CPP = ROOT / "SheepShaver/src/Unix/timer_unix.cpp"
 INC_DIR = ROOT / "SheepShaver/src/include"
 
 

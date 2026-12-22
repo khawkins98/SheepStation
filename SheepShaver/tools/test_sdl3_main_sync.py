@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'shared/SDL/video_sdl3.cpp'
+SOURCE = ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp'
 FIXTURE = ROOT / 'SheepShaver/tools/sdl3_main_sync_fixture.cpp'
 
 

@@ -328,7 +328,7 @@ class ExtFSDatesTest(unittest.TestCase):
         macos_util = (ROOT / 'SheepShaver/src/macos_util.cpp').read_text(encoding='latin-1')
         time_funcs = (extract_fn(macos_util, 'uint32 TimeToMacTime(') + '\n\n' +
                       extract_fn(macos_util, 'time_t MacTimeToTime('))
-        extfs_src = (ROOT / 'shared/extfs.cpp').read_text(encoding='latin-1')
+        extfs_src = (ROOT / 'SheepShaver/src/extfs.cpp').read_text(encoding='latin-1')
         set_funcs = (extract_fn(extfs_src, 'static int16 fs_set_file_info(') + '\n\n' +
                      extract_fn(extfs_src, 'static int16 fs_set_cat_info('))
         with tempfile.TemporaryDirectory(prefix='extfs-dates-apfs-') as d:
@@ -340,9 +340,9 @@ class ExtFSDatesTest(unittest.TestCase):
                                               .replace('@SET_FUNCS@', set_funcs))
             subprocess.run(
                 [cxx, '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-deprecated-declarations',
-                 '-I', str(FIXTURE_INC), '-I', str(ROOT / 'shared/include'),
+                 '-I', str(FIXTURE_INC), '-I', str(ROOT / 'SheepShaver/src/include'),
                  '-I', str(ROOT / 'SheepShaver/src/include'),
-                 str(cpp), str(ROOT / 'shared/MacOSX/extfs_macosx.cpp'),
+                 str(cpp), str(ROOT / 'SheepShaver/src/MacOSX/extfs_macosx.cpp'),
                  '-framework', 'CoreFoundation', '-o', str(exe)],
                 check=True, capture_output=True, text=True, timeout=120)
             res = subprocess.run([str(exe), str(root)], capture_output=True, text=True, timeout=30)

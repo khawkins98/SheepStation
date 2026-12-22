@@ -116,7 +116,7 @@ void Execute68kTrap(uint16, M68kRegisters *);
 #define DEBUG_H
 #define D(x)
 // Include the real implementation; no extracted copies or regex transcriptions.
-#include "../../../shared/disk.cpp"
+#include "../disk.cpp"
 
 int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
 uint8_t *ns_hle_guest_span(int site, uint32_t addr, uint32_t len)

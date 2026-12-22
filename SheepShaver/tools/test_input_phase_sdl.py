@@ -130,12 +130,12 @@ int main(int argc,char **argv) {
 
 class RealSDL(unittest.TestCase):
     def test_marker_local_watcher_and_controls(self):
-        source=(ROOT/'shared/SDL/vnc_server.cpp').read_text()
+        source=(ROOT/'SheepShaver/src/SDL/vnc_server.cpp').read_text()
         flags=optional_sdl_vnc_flags(self, libs=True)
         with tempfile.TemporaryDirectory(prefix='phase-real-sdl-') as directory:
             path=Path(directory); cpp=path/'test.cpp'; cpp.write_text(fixture(source))
             build=subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',
-                '-I'+str(ROOT/'shared/include'),str(cpp),'-o',str(path/'test'),*flags],
+                '-I'+str(ROOT/'SheepShaver/src/include'),str(cpp),'-o',str(path/'test'),*flags],
                 capture_output=True,text=True, timeout=120)
             self.assertEqual(build.returncode,0,build.stdout+build.stderr)
             for mode in ('control','concurrent','filter','foreign-filter'):

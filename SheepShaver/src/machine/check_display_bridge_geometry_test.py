@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE = ROOT / 'shared/SDL/video_sdl3.cpp'
+SOURCE = ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp'
 
 class DisplayBridgeGeometryTest(unittest.TestCase):
  def test_row_extent_and_mutation(self):

@@ -38,7 +38,7 @@ concurrency:
 # guest-file-mapping-probe/README.md, nk-dr-seams/README.md, oracle-corpus/README.md,
 # qemu-observer-patches/README.md, vm-shadow-alias-poc/README.md, the ppc-testresults
 # provenance record (now held only in the private archive), and
-# shared/Unix/Linux/NetDriver/README.md), and editing any one of them used to run
+# SheepShaver/src/Unix/Linux/NetDriver/README.md), and editing any one of them used to run
 # the whole suite. The trailing `!**/*.md` closes exactly that hole.
 #
 # WHY THIS IS SAFE, and why it is deliberately not cleverer. GitHub applies these
@@ -67,7 +67,6 @@ on:
     paths:
       - "SheepShaver/tools/**"
       - "SheepShaver/src/**"
-      - "shared/**"
       - "SheepShaver/Makefile"
       - "SheepShaver/mk/*.mk"
       - "SheepShaver/mk/*.txt"
@@ -108,16 +107,15 @@ on:
   pull_request:
     paths:
       - "SheepShaver/tools/**"
-      # src/ and shared/ are here on purpose: the profile tests encode a coupling to the C++
+      # src/** is here on purpose: the profile tests encode a coupling to the C++
       # gate resolvers (which explicit value equals "unset"), so a change there must re-run them.
       - "SheepShaver/src/**"
-      - "shared/**"
       # Standalone host-cpp leaves run fast PR checks in source-contracts.yml instead; keep
       # main push coverage unfiltered above, and re-include NOTICE.txt and forks.json because
       # test_make_guest_tools_disc reads them via make-guest-tools-disc.py.
       - "!SheepShaver/src/sheepssl/**"
       - "!SheepShaver/src/Unix/vde_reconnect_test.cpp"
-      - "!shared/Unix/vde_reconnect.h"
+      - "!SheepShaver/src/Unix/vde_reconnect.h"
       - "!SheepShaver/tools/guest-tools-launcher/**"
       - "SheepShaver/tools/guest-tools-launcher/NOTICE.txt"
       - "SheepShaver/tools/guest-tools-launcher/forks.json"
@@ -228,11 +226,8 @@ jobs:
           python3 -m pip install --disable-pip-version-check --only-binary=:all: "numpy>=1.26,<3"
           python3 -c "import numpy; print('numpy.__version__ =', numpy.__version__)"
       - name: install lifecycle parser imports
-        # test_sdl2_finder_handoff.py invokes run_newworld.py itself to ask
-        # argparse which --artifact-dir abbreviations it accepts.  The runner
-        # imports these e2e dependencies before parsing, so provision the
-        # minimal declared imports rather than mistaking an import failure for
-        # an unrecognized option or replacing the production probe with a stub.
+        # Any test importing SheepShaver/e2e/run_newworld.py expects declared e2e imports
+        # (vncdotool, imagehash) to be present rather than failing on ModuleNotFoundError.
         run: |
           set -euo pipefail
           python3 -m pip install --disable-pip-version-check "vncdotool==1.3.0" "imagehash>=4.3"

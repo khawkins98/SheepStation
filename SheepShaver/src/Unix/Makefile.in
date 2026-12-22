@@ -32,13 +32,6 @@ XLATE_LEAF_SRCS = ../kpx_cpu/src/cpu/jit/aarch64/ns_xlate_jit_leaf.c
 # If they appear to be missing at link time, the generated Makefile is stale: rerun
 # configure (#1197), do not add them to a SRCS list.
 PERL = @PERL@
-USE_DYNGEN = @USE_DYNGEN@
-USE_DYNGEN_PRECOMPILED = @USE_DYNGEN_PRECOMPILED@
-DYNGENSRCS = @DYNGENSRCS@
-DYNGEN_CC = @DYNGEN_CC@
-DYNGEN_CFLAGS = @DYNGEN_CFLAGS@
-DYNGEN_CXXFLAGS = @DYNGEN_CXXFLAGS@
-DYNGEN_OP_FLAGS = @DYNGEN_OP_FLAGS@
 BLESS = @BLESS@
 EXEEXT = @EXEEXT@
 KEYCODES = @KEYCODES@
@@ -63,9 +56,9 @@ PRINTER_SRCS = ../printer/printer_policy.cpp ../printer/printer_lpd.cpp
 STANDALONE_GUI = @STANDALONE_GUI@
 GUI_CFLAGS = @GUI_CFLAGS@
 GUI_LIBS = @GUI_LIBS@
-GUI_SRCS = ../prefs.cpp prefs_unix.cpp prefs_editor_gtk.cpp ../prefs_items.cpp \
+GUI_SRCS = ../prefs.cpp prefs_unix.cpp ../prefs_items.cpp \
 	../user_strings.cpp user_strings_unix.cpp xpram_unix.cpp sys_unix.cpp rpc_unix.cpp \
-	../dummy/prefs_dummy.cpp
+	../dummy/prefs_dummy.cpp ../dummy/prefs_editor_dummy.cpp
 
 GRESOURCE_SRCS = ui/help-overlay.ui ui/menu.ui ui/prefs-editor.ui
 GRESOURCE_XML = ui/sheepshaver.gresource.xml
@@ -209,12 +202,6 @@ define GUI_SRCS_LIST_TO_OBJS
 endef
 GUI_OBJS = $(GUI_SRCS_LIST_TO_OBJS)
 
-define DYNGENSRCS_LIST_TO_OBJS
-	$(addprefix $(OBJ_DIR)/, $(addsuffix .dgo, $(foreach file, $(DYNGENSRCS), \
-	$(basename $(notdir $(file))))))
-endef
-DYNGENOBJS = $(DYNGENSRCS_LIST_TO_OBJS)
-
 SRC_PATHS += $(sort $(foreach file, $(SRCS), $(dir $(file))))
 VPATH :=
 VPATH += $(addprefix :, $(subst  ,:, $(filter-out $($(subst, :, ,$(VPATH))), $(SRC_PATHS))))
@@ -292,7 +279,7 @@ uninstall:
 clean:
 	rm -f $(PROGS) $(OBJ_DIR)/* core* *.core *~ *.bak ui/*~ ui/*.bak ppc-execute-impl.cpp g_resource.cpp
 	rm -f $(OBJ_DIR)/*.d
-	rm -f dyngen {basic,ppc}-dyngen-ops*.hpp ppc_asm.out.s
+	rm -f ppc_asm.out.s
 	rm -rf $(APP_APP) $(GUI_APP_APP)
 
 distclean: clean
@@ -322,8 +309,6 @@ depend dep:
 # seconds with ccache, so correct dependencies cost nothing worth saving.
 DEPFLAGS = -MMD -MP
 
-$(OBJ_DIR)/SDLMain.o : SDLMain.m
-	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 # Only the bridge units see the GnuTLS prefix's headers (its gmp.h and
 # nettle/ must not shadow anything else), and they see them FIRST: user
 # CPPFLAGS such as -I/opt/homebrew/include would otherwise supply Homebrew's
@@ -368,56 +353,9 @@ $(OBJ_DIR)/%.guio : %.cpp
 # Kheperix CPU emulator
 kpxsrcdir = ../kpx_cpu/src
 GENEXECPL = $(kpxsrcdir)/cpu/ppc/genexec.pl
-DYNGEN    = dyngen$(EXEEXT)
-
-ifeq ($(USE_DYNGEN),yes)
-DYNGENDEPS = basic-dyngen-ops.hpp ppc-dyngen-ops.hpp
-
-ifeq ($(USE_DYNGEN_PRECOMPILED),yes)
-basic-dyngen-ops.hpp: dyngen_precompiled/basic-dyngen-ops.hpp basic-dyngen-ops-x86_32.hpp basic-dyngen-ops-x86_64.hpp basic-dyngen-ops-x86_64_macos.hpp
-	cp -f $< $@
-basic-dyngen-ops-x86_32.hpp: dyngen_precompiled/basic-dyngen-ops-x86_32.hpp
-	cp -f $< $@
-basic-dyngen-ops-x86_64.hpp: dyngen_precompiled/basic-dyngen-ops-x86_64.hpp
-	cp -f $< $@
-basic-dyngen-ops-x86_64_macos.hpp: dyngen_precompiled/basic-dyngen-ops-x86_64_macos.hpp
-	cp -f $< $@
-ppc-dyngen-ops.hpp: dyngen_precompiled/ppc-dyngen-ops.hpp ppc-dyngen-ops-x86_32.hpp ppc-dyngen-ops-x86_64.hpp ppc-dyngen-ops-x86_64_macos.hpp
-	cp -f $< $@
-ppc-dyngen-ops-x86_32.hpp: dyngen_precompiled/ppc-dyngen-ops-x86_32.hpp
-	cp -f $< $@
-ppc-dyngen-ops-x86_64.hpp: dyngen_precompiled/ppc-dyngen-ops-x86_64.hpp
-	cp -f $< $@
-ppc-dyngen-ops-x86_64_macos.hpp: dyngen_precompiled/ppc-dyngen-ops-x86_64_macos.hpp
-	cp -f $< $@
-else
-# Only GCC is supported for generating synthetic opcodes
-$(DYNGEN): $(DYNGENOBJS)
-	$(DYNGEN_CC) -o $@ $(LDFLAGS) $(DYNGENOBJS)
-basic-dyngen-ops.hpp: $(OBJ_DIR)/basic-dyngen-ops.o $(DYNGEN)
-	./$(DYNGEN) -o $@ $<
-ppc-dyngen-ops.hpp: $(OBJ_DIR)/ppc-dyngen-ops.o $(DYNGEN)
-	./$(DYNGEN) -o $@ $<
-endif
-
-$(OBJ_DIR)/%.dgo : %.c
-	$(DYNGEN_CC) -xc $(CPPFLAGS) $(DEFS) $(DYNGEN_CFLAGS) -c $< -o $@
-$(OBJ_DIR)/%.dgo : %.cpp
-	$(DYNGEN_CC) $(CPPFLAGS) $(DEFS) $(DYNGEN_CXXFLAGS) -c $< -o $@
-
-$(OBJ_DIR)/basic-dyngen.o: basic-dyngen-ops.hpp
-$(OBJ_DIR)/basic-dyngen-ops.o: $(kpxsrcdir)/cpu/jit/basic-dyngen-ops.cpp
-	$(DYNGEN_CC) $(CPPFLAGS) $(DEFS) $(DYNGEN_CXXFLAGS) $(DYNGEN_OP_FLAGS) -c $< -o $@
-
-$(OBJ_DIR)/ppc-dyngen.o: ppc-dyngen-ops.hpp
-$(OBJ_DIR)/ppc-dyngen-ops.o: $(kpxsrcdir)/cpu/ppc/ppc-dyngen-ops.cpp basic-dyngen-ops.hpp
-	$(DYNGEN_CC) $(CPPFLAGS) $(DEFS) $(DYNGEN_CXXFLAGS) $(DYNGEN_OP_FLAGS) -c $< -o $@
-
-$(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o $(OBJ_DIR)/ppc-decode.o $(OBJ_DIR)/ppc-translate.o $(OBJ_DIR)/ppc-jit.o: basic-dyngen-ops.hpp ppc-dyngen-ops.hpp
-endif
 
 # ppc-jit.cpp includes the TraceDB implementation directly. Keep this rule
-# outside USE_DYNGEN so arm64 builds cannot silently relink a stale object.
+# outside legacy JIT so arm64 builds cannot silently relink a stale object.
 $(OBJ_DIR)/ppc-jit.o: $(kpxsrcdir)/cpu/jit/aarch64/arena_tracedb.h
 $(OBJ_DIR)/nk_dr_boundary_observer.o: ../include/nk_dr_boundary_observer.h \
 	../machine/nk_dr_stack_transition_table.inc
@@ -433,11 +371,11 @@ PPC_CPU_LAYOUT_HEADERS = $(kpxsrcdir)/cpu/ppc/ppc-cpu.hpp \
 $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o \
 $(OBJ_DIR)/ppc-decode.o $(OBJ_DIR)/ppc-execute.o \
 $(OBJ_DIR)/ppc-translate.o $(OBJ_DIR)/ppc-jit.o \
-$(OBJ_DIR)/ppc-dyngen-ops.o $(OBJ_DIR)/test-powerpc.o: \
+$(OBJ_DIR)/test-powerpc.o: \
 	$(PPC_CPU_LAYOUT_HEADERS)
 
 $(OBJ_DIR)/ppc-execute.o: ppc-execute-impl.cpp
-ppc-execute-impl.cpp: $(kpxsrcdir)/cpu/ppc/ppc-decode.cpp $(GENEXECPL) $(DYNGENDEPS)
+ppc-execute-impl.cpp: $(kpxsrcdir)/cpu/ppc/ppc-decode.cpp $(GENEXECPL)
 	$(CXX) -E $(CPPFLAGS) -DGENEXEC $< | $(PERL) $(GENEXECPL) > $@
 
 # PowerPC CPU tester
@@ -556,11 +494,11 @@ $(OBJ_DIR)/dev_ati_rage128_probe.o: ../machine/dev_ati_rage128_probe.cpp
 $(OBJ_DIR)/name_registry.o: ../VideoDriverStub.i
 $(OBJ_DIR)/video.o: ../include/video_ndrv_abi.h
 $(OBJ_DIR)/gfxaccel.o: ../include/nqd_geometry.h
-$(OBJ_DIR)/adb.o: ../../../shared/include/adb_button_queue.h \
-	../../../shared/include/mouse_button_queue.h
+$(OBJ_DIR)/adb.o: ../include/adb_button_queue.h \
+	../include/mouse_button_queue.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o $(OBJ_DIR)/newworld_machine.o: \
-	../../../shared/include/mouse_button_queue.h \
-	../../../shared/include/usb_hid_gamepad.h
+	../include/mouse_button_queue.h \
+	../include/usb_hid_gamepad.h
 
 # Pulled in last so the generated rules extend the ones above rather than
 # replacing them. Missing on a fresh tree, which is why this is -include.
@@ -574,7 +512,7 @@ $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
 $(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h ../include/vm_snapshot_runtime.h rpc_server.h
 $(OBJ_DIR)/vm_snapshot_runtime.o: vm_snapshot_runtime.cpp ../include/vm_snapshot_runtime.h ../include/vm_snapshot.h ../include/device_state_codec.h ../include/cpu_mmu_snapshot.h ../include/vm_sleep.h
-$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h ../../../shared/Unix/rpc.h
+$(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h rpc.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
 $(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h

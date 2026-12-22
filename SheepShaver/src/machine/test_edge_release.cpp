@@ -21,7 +21,7 @@
  *  through. Judged by hand on Mac OS 9.2.1, 2026-08-01 -- a gesture has no
  *  instrument, and nothing in this file can substitute for that.
  */
-#include "../../../shared/include/edge_release.h"
+#include "../include/edge_release.h"
 
 #include <assert.h>
 #include <stdio.h>

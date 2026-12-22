@@ -417,7 +417,7 @@ Mac OS 9.2.2, v02.28, 256 MiB and guest-controlled VM on the RC2 baseline `b641d
 The guest probes and display patch are separate experiments. No third-party emulator code
 was imported. Use these projects as behavioral references only.
 
-**Integer scaling can hide the Finder menu bar.** The [SDL3 presentation path](../shared/SDL/video_sdl3.cpp)
+**Integer scaling can hide the Finder menu bar.** The [SDL3 presentation path](../SheepShaver/src/SDL/video_sdl3.cpp)
 reproduced the software probe’s clipping on Metal with the RC2 engine and a UI-test launcher.
 With Standard Display fixed at 1152 × 900 and integer scaling enabled, a 320 × 240 point
 Retina window gave 640 × 480 output pixels. The image began at (−256, −210). The guest still
@@ -497,7 +497,7 @@ the host and test cancellation and retries. Default NAT discovery remains unveri
 **Display and compatibility comparisons**
 
 - **Two kinds of Retina support.** Lee JunHaeng’s [macos9.sh QEMU patch](https://github.com/rainygirl/macos9-sh/blob/c732134d61a24c36d708084fcbed2af9b8e515db/patches/qemu-11.1.3-macos9.patch)
-  puts a 2× image into the notch row. RC2 has [SDL3 integer scaling](../shared/SDL/video_sdl3.cpp).
+  puts a 2× image into the notch row. RC2 has [SDL3 integer scaling](../SheepShaver/src/SDL/video_sdl3.cpp).
   Test menu visibility and pointer alignment at both top corners, across displays and after
   leaving fullscreen. Keep the menu accessible even when it runs under the camera housing.
   [MacPhoenix’s Executor](https://github.com/sirmick/mac-phoenix/blob/77de42c2e93a703845e2dcc784f4d252ec45c722/docs/executor/HiDPI.md)
@@ -528,8 +528,8 @@ expanded this to forks of forks and resolved the initial `cat7/classicvirtio` RE
 
 | Branch and comparison | Finding | SheepStation decision |
 |---|---|---|
-| [kanjitalk755/macemu master](https://github.com/kanjitalk755/macemu/compare/78c5a920df...734d56f7a9) | [#341](https://github.com/kanjitalk755/macemu/pull/341) merged ekoeppen’s Unix serial cancellation fix. | [Serial workers](../shared/Unix/serial_unix.cpp) already poll cancellation pipes. Check blocked reads and writes on close if a hang recurs. |
-| [asvitkine/macemu master](https://github.com/asvitkine/macemu/compare/e3a4cd706c...fa159d5610) | 18 commits including launcher, sandbox, ExtFS and cache work. | [ExtFS](../shared/Unix/extfs_unix.cpp) already guards unchanged dates across daylight saving transitions. Evaluate print conversion isolation separately from emulator sandboxing. |
+| [kanjitalk755/macemu master](https://github.com/kanjitalk755/macemu/compare/78c5a920df...734d56f7a9) | [#341](https://github.com/kanjitalk755/macemu/pull/341) merged ekoeppen’s Unix serial cancellation fix. | [Serial workers](../SheepShaver/src/Unix/serial_unix.cpp) already poll cancellation pipes. Check blocked reads and writes on close if a hang recurs. |
+| [asvitkine/macemu master](https://github.com/asvitkine/macemu/compare/e3a4cd706c...fa159d5610) | 18 commits including launcher, sandbox, ExtFS and cache work. | [ExtFS](../SheepShaver/src/Unix/extfs_unix.cpp) already guards unchanged dates across daylight saving transitions. Evaluate print conversion isolation separately from emulator sandboxing. |
 | [cat7/macemu-cat7 usb-passthrough](https://github.com/cat7/macemu-cat7/compare/66e7f4867f...6d6924169d) | A cache invalidation could miss overlapping blocks or wrap over 128 KiB. | Our [block cache](../SheepShaver/src/kpx_cpu/src/cpu/block-cache.hpp) already checks earlier starts and scans active blocks for large ranges. |
 | [PocketShaver os-x](https://github.com/carbjo/PocketShaver/compare/de70894727...7fed435f90) | [Startup Disk persistence](https://github.com/carbjo/PocketShaver/commit/617dea8aec) and [OpenGL lighting](https://github.com/carbjo/PocketShaver/commit/7fed435f90) changed on this branch only. | Compare restart and cold boot after choosing the second of two private bootable volumes. The G5 firmware and lighting changes have different hardware assumptions. |
 
@@ -551,7 +551,7 @@ and [#432](https://github.com/LoetLuemmel/AppleBridge/pull/432) added a wired Et
 and daemon after our pointer scan (`f3d0840c59` to `55d2409022`). Their Chooser result used
 a custom PocketShaver build and privileged LAN access. Keep printer trials isolated.
 [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver/commit/230fbe6871) splits
-large relative moves, as [our ADB code](../shared/adb.cpp) already does. Its
+large relative moves, as [our ADB code](../SheepShaver/src/adb.cpp) already does. Its
 [capture restoration](https://github.com/alollini/ShapeShiftShaver/commit/f0433fe6cf)
 suggests testing a captured drag across a fullscreen toggle and focus loss.
 
@@ -606,7 +606,7 @@ surveyed default. Treat the remaining branches as leads until the actual code is
 [macemu #1](https://github.com/mihaip/macemu/pull/1) and [Infinite Mac #179](https://github.com/mihaip/infinite-mac/pull/179#issuecomment-2780231443)
 led to a [Script Manager solution](https://github.com/mihaip/macemu/commit/b7b5cb4a102c3cd9054f2667a6e4e71194a569d3).
 Before considering automatic encoding selection, we tested SheepStation’s own
-[macOS conversion](../shared/MacOSX/extfs_macosx.cpp) and [guest naming](../shared/extfs.cpp)
+[macOS conversion](../SheepShaver/src/MacOSX/extfs_macosx.cpp) and [guest naming](../SheepShaver/src/extfs.cpp)
 functions extracted from `62dd1b5c` in a host C++ fixture. With empty sibling indexes and
 `name_encoding` simulated as MacJapanese, thirteen copies of 日 followed by `.txt` decoded
 at 30 bytes. Fourteen copies produced a 32-byte candidate. Keeping 21 stem bytes before

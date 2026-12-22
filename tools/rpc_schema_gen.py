@@ -3,7 +3,7 @@
 
 Single source of truth: tools/rpc_schema.json.
 Generated targets:
-  - shared/Unix/rpc.h
+  - SheepShaver/src/Unix/rpc.h
   - SheepShaver/src/include/console_frame.h
   - SheepStation/src-tauri/src/rpc_client.rs (marked generated block)
   - SheepStation/src-tauri/src/console_frame.rs (marked generated block)
@@ -450,7 +450,7 @@ def replace_marked_block(text: str, begin_marker: str, end_marker: str, new_bloc
 
 
 def compute_targets(root: Path, schema: dict[str, Any]) -> dict[Path, str]:
-    rpc_h_path = root / "shared" / "Unix" / "rpc.h"
+    rpc_h_path = root / "SheepShaver" / "src" / "Unix" / "rpc.h"
     console_h_path = root / "SheepShaver" / "src" / "include" / "console_frame.h"
     py_schema_path = root / "SheepShaver" / "e2e" / "sse2e" / "_rpc_schema.py"
     rs_rpc_path = root / "SheepStation" / "src-tauri" / "src" / "rpc_client.rs"

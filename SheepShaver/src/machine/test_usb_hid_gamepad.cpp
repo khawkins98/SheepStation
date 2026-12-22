@@ -11,8 +11,8 @@
  *    - "OHCI" SaveState/LoadState round-trip compatibility.
  */
 
-#include "../../../shared/include/usb_hid_gamepad.h"
-#include "../../../shared/include/usb_hid_mouse.h"
+#include "../include/usb_hid_gamepad.h"
+#include "../include/usb_hid_mouse.h"
 #include "dev_usb_ohci.h"
 #include "usb_mass_storage.h"
 #include "device_state_codec.h"

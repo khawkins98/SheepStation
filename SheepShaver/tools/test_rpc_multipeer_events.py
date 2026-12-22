@@ -10,8 +10,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SHARED_UNIX = ROOT / "shared/Unix"
 SHAVER_UNIX = ROOT / "SheepShaver/src/Unix"
+SHARED_UNIX = SHAVER_UNIX
 SHAVER_INCLUDE = ROOT / "SheepShaver/src/include"
 
 
@@ -1134,9 +1134,9 @@ class RpcMultipeerEventsTest(unittest.TestCase):
             # Preserve production relative includes entirely inside this fixture.
             sub = tdir / "SheepShaver" / "src" / "Unix"
             sub.mkdir(parents=True)
-            shared_include = tdir / "shared" / "include"
+            shared_include = sub.parent / "include"
             shared_include.mkdir(parents=True)
-            metadata_header = ROOT / "shared" / "include" / "host_logical_ram_read.h"
+            metadata_header = SHAVER_INCLUDE / "host_logical_ram_read.h"
             copied_header = shared_include / metadata_header.name
             shutil.copy2(metadata_header, copied_header)
             self.assertEqual(copied_header.read_bytes(), metadata_header.read_bytes())

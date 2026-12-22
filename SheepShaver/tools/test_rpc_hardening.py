@@ -11,8 +11,8 @@ import unittest
 from test_rpc_multipeer_events import STUB_HEADERS
 
 ROOT = Path(__file__).resolve().parents[2]
-SHARED_UNIX = ROOT / "shared/Unix"
 SHAVER_UNIX = ROOT / "SheepShaver/src/Unix"
+SHARED_UNIX = SHAVER_UNIX
 
 
 TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
@@ -384,9 +384,9 @@ class RpcHardeningTest(unittest.TestCase):
             tdir = Path(tmp)
             sub = tdir / "SheepShaver" / "src" / "Unix"
             sub.mkdir(parents=True)
-            shared_include = tdir / "shared" / "include"
+            shared_include = sub.parent / "include"
             shared_include.mkdir(parents=True)
-            metadata_header = ROOT / "shared" / "include" / "host_logical_ram_read.h"
+            metadata_header = SHAVER_UNIX.parent / "include" / "host_logical_ram_read.h"
             shutil.copy2(metadata_header, shared_include / metadata_header.name)
             sdl_dir = sub.parent / "SDL"
             sdl_dir.mkdir()

@@ -889,9 +889,9 @@ esac
                               ("SheepShaver/src/macos_util.cpp", 0),
                               ("SheepShaver/src/EthernetDriverFull.i", 0),
                               ("SheepShaver/src/VideoDriverNativeStub.i", 0),
-                              ("shared/disk.cpp", 0),
-                              ("shared/CrossPlatform/vm_alloc.cpp", 0),
-                              ("shared/SDL/video_sdl3.cpp", 0),
+                              ("SheepShaver/src/disk.cpp", 0),
+                              ("SheepShaver/src/CrossPlatform/vm_alloc.cpp", 0),
+                              ("SheepShaver/src/SDL/video_sdl3.cpp", 0),
                               ("docs/newworld-boot/fixtures/nvram-recovery-plan-v1.bin", 0),
                               ("docs/newworld-boot/fixtures/nvram-recovery-resume-v1.bin", 0),
                               ("SheepShaver/src/machine/NOTES.md", 3),       # !**/*.md
@@ -3509,7 +3509,7 @@ class HostCppTierScope(unittest.TestCase):
         for rel in (
             "SheepShaver/src/sheepssl/sheepssl_policy.cpp",
             "SheepShaver/src/Unix/vde_reconnect_test.cpp",
-            "shared/Unix/vde_reconnect.h",
+            "SheepShaver/src/Unix/vde_reconnect.h",
             "SheepShaver/tools/vde-guest-peer.cpp",
             "SheepShaver/tools/test-vde-reconnect.sh",
             "SheepShaver/tools/guest-tools-launcher/main.c",
@@ -3557,7 +3557,7 @@ class HostCppTierScope(unittest.TestCase):
             (("SheepShaver/src/sheepssl/sheepssl_policy.cpp",
               "SheepShaver/src/sheepssl/new_test.cpp",
               "SheepShaver/src/Unix/vde_reconnect_test.cpp",
-              "shared/Unix/vde_reconnect.h",
+              "SheepShaver/src/Unix/vde_reconnect.h",
               "SheepShaver/tools/vde-guest-peer.cpp",
               "SheepShaver/tools/test-vde-reconnect.sh",
               "SheepShaver/tools/test-vde-guest-recovery.sh",
@@ -3774,7 +3774,7 @@ class AutoTierSelection(unittest.TestCase):
             "SheepShaver/mk/e2e.mk",
             "SheepShaver/src/sheepssl/sheepssl_policy.cpp",
             "SheepShaver/src/Unix/vde_reconnect_test.cpp",
-            "shared/Unix/vde_reconnect.h",
+            "SheepShaver/src/Unix/vde_reconnect.h",
             "SheepShaver/tools/guest-tools-launcher/main.c",
             "SheepShaver/e2e/sse2e/helper.py",
             "SheepShaver/e2e/tests/test_sample.py",
@@ -3823,7 +3823,7 @@ class AutoTierSelection(unittest.TestCase):
               "docs/guide.md"), "tools"),
             # host-cpp + docs -> host-cpp
             (("SheepShaver/src/sheepssl/sheepssl_policy.cpp", "SheepShaver/mk/host-tools.mk",
-              "shared/Unix/vde_reconnect.h", "SheepShaver/tools/guest-tools-launcher/main.c",
+              "SheepShaver/src/Unix/vde_reconnect.h", "SheepShaver/tools/guest-tools-launcher/main.c",
               "docs/guide.md"), "host-cpp"),
             # e2e-offline + docs -> e2e-offline
             (("SheepShaver/e2e/sse2e/helper.py", "SheepShaver/e2e/tests/test_sample.py",

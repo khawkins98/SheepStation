@@ -11,12 +11,12 @@ REPO = Path(__file__).resolve().parents[3]
 EMUL_OP = REPO / "SheepShaver/src/emul_op.cpp"
 ROM_PATCHES = REPO / "SheepShaver/src/rom_patches.cpp"
 ROM_PATCHES_H = REPO / "SheepShaver/src/include/rom_patches.h"
-DISK_CPP = REPO / "shared/disk.cpp"
-DISK_H = REPO / "shared/include/disk.h"
-ADB_CPP = REPO / "shared/adb.cpp"
-ADB_H = REPO / "shared/include/adb.h"
-EXTFS_CPP = REPO / "shared/extfs.cpp"
-EXTFS_H = REPO / "shared/include/extfs.h"
+DISK_CPP = REPO / "SheepShaver/src/disk.cpp"
+DISK_H = REPO / "SheepShaver/src/include/disk.h"
+ADB_CPP = REPO / "SheepShaver/src/adb.cpp"
+ADB_H = REPO / "SheepShaver/src/include/adb.h"
+EXTFS_CPP = REPO / "SheepShaver/src/extfs.cpp"
+EXTFS_H = REPO / "SheepShaver/src/include/extfs.h"
 MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
 
 

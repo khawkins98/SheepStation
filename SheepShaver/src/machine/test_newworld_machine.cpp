@@ -3,7 +3,7 @@
 #include <string>
 
 #include "newworld_machine.h"
-#include "../../../shared/include/native_pointer_trace.h"
+#include "../include/native_pointer_trace.h"
 #include "event_sched.h"
 
 static uint64_t fake_via_now(void *) { return 123; }

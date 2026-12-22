@@ -1,5 +1,5 @@
 // Host-only LibVNCServer fixture. No emulator, guest, SDL or external listener.
-#include "../../../shared/SDL/vnc_event_scheduler.h"
+#include "../../src/SDL/vnc_event_scheduler.h"
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>

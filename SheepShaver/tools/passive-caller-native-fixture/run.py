@@ -17,7 +17,7 @@ ROOT=Path(__file__).resolve().parents[3]
 HERE=Path(__file__).resolve().parent
 JIT=Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp')
 CPU=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp')
-INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','shared/include','shared/CrossPlatform']
+INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','SheepShaver/src/CrossPlatform']
 
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 

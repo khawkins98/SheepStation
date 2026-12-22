@@ -241,7 +241,7 @@ READERS = re.compile(
     + NAME + rb')"'
 )
 DIRECT_READERS = READERS
-IN_SCOPE = ("SheepShaver/src/", "shared/")
+IN_SCOPE = ("SheepShaver/src/",)
 OUT_OF_SCOPE = ("SheepShaver/src/machine/test_", "/tests/", "_test.cpp", "_test.h")
 
 

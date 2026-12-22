@@ -13,8 +13,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INC = ROOT / "SheepShaver/src/include"
-AUDIO_CPP = ROOT / "shared/audio.cpp"
-AUDIO_DEFS_H = ROOT / "shared/include/audio_defs.h"
+AUDIO_CPP = ROOT / "SheepShaver/src/audio.cpp"
+AUDIO_DEFS_H = ROOT / "SheepShaver/src/include/audio_defs.h"
 
 
 def function(source, signature):
@@ -217,7 +217,7 @@ def execute(audio_src):
         (path / "test.cpp").write_text(cpp)
         build = subprocess.run(
             [os.environ.get("CXX", "c++"), "-std=c++17",
-             "-I", str(INC), "-I", str(ROOT / "shared/include"),
+             "-I", str(INC), "-I", str(ROOT / "SheepShaver/src/include"),
              str(path / "test.cpp"), "-o", str(path / "test")],
             capture_output=True, text=True, timeout=60,
         )

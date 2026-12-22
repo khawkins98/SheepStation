@@ -15,9 +15,9 @@
 #include "dev_usb_ohci.h"
 #include "device_state_codec.h"
 #include "usb_mass_storage.h"
-#include "../../../shared/include/usb_hid_mouse.h"
-#include "../../../shared/include/usb_hid_gamepad.h"
-#include "../../../shared/include/native_pointer_trace.h"
+#include "../include/usb_hid_mouse.h"
+#include "../include/usb_hid_gamepad.h"
+#include "../include/native_pointer_trace.h"
 #include <string.h>
 
 /* The controller unit test has no CPU or guest address space.  Production's strong

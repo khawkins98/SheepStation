@@ -58,7 +58,7 @@ class Production(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='phase-fixture-') as directory:
             path=Path(directory); cpp=path/'test.cpp'; cpp.write_text(text)
             run=subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',
-                '-I'+str(ROOT/'shared/include'),*flags,str(cpp),'-o',str(path/'test')],
+                '-I'+str(ROOT/'SheepShaver/src/include'),*flags,str(cpp),'-o',str(path/'test')],
                 capture_output=True,text=True, timeout=120)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             run=subprocess.run([str(path/'test')],capture_output=True,text=True, timeout=30)
@@ -98,7 +98,7 @@ int main() {
 ''')
 
     def test_real_vnc_owners(self):
-        source=(ROOT/'shared/SDL/vnc_server.cpp').read_text()
+        source=(ROOT/'SheepShaver/src/SDL/vnc_server.cpp').read_text()
         state=source[source.index('static std::mutex ns_phase_mutex;'):source.index('#endif',source.index('static void ns_phase_push_failed'))]
         # State includes exact real parser/source helpers, not copied replicas.
         owners='\n'.join(function(source,n) for n in
@@ -199,7 +199,7 @@ int main(){
         self.assertIn('status=accounted',output)
 
     def test_atomic_snapshot_owner(self):
-        source=(ROOT/'shared/adb.cpp').read_text()
+        source=(ROOT/'SheepShaver/src/adb.cpp').read_text()
         actual='\n'.join(function(source,n) for n in
                          ('NSInputPhaseEnabled','NSInputPhaseSnapshotRead','hw_key_pending','hw_key_reset_queue'))
         talk=function(source,'ADBHardwareInputTalk')

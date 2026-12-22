@@ -195,12 +195,12 @@ FUZZ_FLAGS ?= -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address
 FUZZ_RUNS ?= 1000
 
 FUZZ_SLIRP_SRCS := \
-	../shared/slirp/bootp.c ../shared/slirp/cksum.c ../shared/slirp/debug.c \
-	../shared/slirp/if.c ../shared/slirp/ip_icmp.c ../shared/slirp/ip_input.c \
-	../shared/slirp/ip_output.c ../shared/slirp/mbuf.c ../shared/slirp/misc.c \
-	../shared/slirp/sbuf.c ../shared/slirp/slirp.c ../shared/slirp/socket.c \
-	../shared/slirp/tcp_input.c ../shared/slirp/tcp_output.c ../shared/slirp/tcp_subr.c \
-	../shared/slirp/tcp_timer.c ../shared/slirp/tftp.c ../shared/slirp/udp.c
+	src/slirp/bootp.c src/slirp/cksum.c src/slirp/debug.c \
+	src/slirp/if.c src/slirp/ip_icmp.c src/slirp/ip_input.c \
+	src/slirp/ip_output.c src/slirp/mbuf.c src/slirp/misc.c \
+	src/slirp/sbuf.c src/slirp/slirp.c src/slirp/socket.c \
+	src/slirp/tcp_input.c src/slirp/tcp_output.c src/slirp/tcp_subr.c \
+	src/slirp/tcp_timer.c src/slirp/tftp.c src/slirp/udp.c
 
 .PHONY: fuzz-slirp-input fuzz-lpd-control fuzz-sheepssl-html build-fuzzers fuzz-smoke
 
@@ -210,10 +210,10 @@ $(FUZZ_BUILD_DIR)/fuzz_slirp_input: tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_SLIRP
 	@mkdir -p $(FUZZ_BUILD_DIR)/slirp_objs
 	@for src in $(FUZZ_SLIRP_SRCS); do \
 		obj="$(FUZZ_BUILD_DIR)/slirp_objs/$$(basename "$$src" .c).o"; \
-		"$(FUZZ_CC)" $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -I../shared/slirp -Isrc/printer \
+		"$(FUZZ_CC)" $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -Isrc/slirp -Isrc/printer \
 			-Wno-deprecated-non-prototype -Wno-pointer-sign -Wno-deprecated-declarations -c "$$src" -o "$$obj"; \
 	done
-	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -I../shared/slirp \
+	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -Isrc/slirp \
 		tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_BUILD_DIR)/slirp_objs/*.o -o $@
 
 fuzz-lpd-control: $(FUZZ_BUILD_DIR)/fuzz_lpd_control

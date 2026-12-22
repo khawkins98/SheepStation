@@ -140,7 +140,7 @@ class NativePointerTrace(unittest.TestCase):
             cpp = path / "fixture.cpp"
             cpp.write_text(PRELUDE + structs + functions + drain + MAIN)
             result = subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                                     "-I", str(ROOT.parent / "shared/include"), str(cpp),
+                                     "-I", str(ROOT / "src/include"), str(cpp),
                                      "-o", str(path / "fixture")],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -31,8 +31,8 @@ HEARTBEAT_TEST := tools/hb-test
 HEARTBEAT_CXXFLAGS := $(filter-out -g,$(JIT_CXXFLAGS))
 HOST_TEST_BIN_DIR := build/host-tests
 
-.PHONY: all build build-ss test-sdl2-link test-sdl2-link-vosf test-sdl2-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
-        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
+.PHONY: all build build-ss test-sdl3-link test-sdl3-link-vosf test-sdl3-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
+        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread \
 		e2e e2e-oldworld e2e-smoke e2e-golden-path e2e-test e2e-setup e2e-clean ui-dump \
 		test-phase-attempt-e2e \
         of-audit bootstate-diff disk-substrate-test disk-substrate-audit disk-substrate-mountseq \
@@ -60,9 +60,9 @@ help:
 	@echo "  Build:"
 	@echo "    make build          Build SheepShaver + rom-harness"
 	@echo "    make build-ss       Build SheepShaver only"
-	@echo "    make test-sdl2-link Regenerate/configure and link the real SDL2 executable"
-	@echo "    make test-sdl2-link-vosf  Same gate in a separate ENABLE_VOSF configuration"
-	@echo "    make test-sdl2-link-freshness  Reject both opposite-polarity stale-object controls"
+	@echo "    make test-sdl3-link Regenerate/configure and link the real SDL3 executable"
+	@echo "    make test-sdl3-link-vosf  Same gate in a separate ENABLE_VOSF configuration"
+	@echo "    make test-sdl3-link-freshness  Reject both opposite-polarity stale-object controls"
 	@echo "    make video-ndrv-check  Verify generated native display NDRV artifacts"
 	@echo "    make build-rom-harness / build-rom-inspect"
 	@echo "    make clean          Remove configured build products (does not kill instances)"
@@ -127,8 +127,6 @@ help:
 	@echo "                        asset linking, and the e2e findings gate the exit code"
 	@echo "    make e2e            Mac OS 9.2.2 ISO -> Finder -> authentic Cuda powerdown (~1 min)"
 	@echo "    make e2e-newworld [RUNS=N]  Mac OS 9.2 Finder lifecycle (successor to #21 smoke)"
-	@echo "    make e2e-sdl2-finder  fresh SDL2 build + retained NewWorld Finder presentation receipt"
-	@echo "    make e2e-sdl2-audio   fresh SDL2 (+SDL3 control) build + audio play/mute/unmute receipt"
 	@echo "    make e2e-sound-panel-922  9.2.2 Sound control panel sound reaches host output (#2087)"
 	@echo "    make e2e-simpletext-922   9.2.2 SimpleText launch, type, save, Quit, Shut Down (default VM policy)"
 	@echo "    make e2e-clipboard-922    9.2.2 long, styled, image host copies -> SimpleText Paste + Copy back, sharing ON (#3741; private named pasteboard)"
@@ -418,14 +416,14 @@ test-siliconsheep-tour-if-installed:
 
 build: build-ss build-rom-harness
 
-test-sdl2-link:
-	@tools/sdl2-link-gate.sh
+test-sdl3-link:
+	@tools/sdl3-link-gate.sh
 
-test-sdl2-link-vosf:
-	@tools/sdl2-link-gate.sh --enable-vosf
+test-sdl3-link-vosf:
+	@tools/sdl3-link-gate.sh --enable-vosf
 
-test-sdl2-link-freshness:
-	@tools/sdl2-link-freshness-test.sh
+test-sdl3-link-freshness:
+	@tools/sdl3-link-freshness-test.sh
 
 # --- build-ss: configure owns sources and libraries on every host ------------
 # configure.ac now selects the AArch64 JIT on ARM64 Linux and macOS. Delegating
@@ -1837,14 +1835,6 @@ check-docs-safety:
 # #1221 source contract: SDL2 must call window create/destroy inline when its
 # normal lifecycle is already on the process main thread. This is deliberately
 # offline; the SDL2 link and Finder journeys cover the real backend separately.
-test-sdl2-mainthread-contract:
-	python3 tools/test_sdl2_mainthread_contract.py
-
-# #1221 wrapper contract: a caller may select the retained Finder artifact
-# location without leaking that wrapper-only control into the runner baseline.
-test-sdl2-finder-handoff-contract:
-	python3 tools/test_sdl2_finder_handoff.py
-
 ensure-xvfb:
 	@pgrep -x Xvfb > /dev/null 2>&1 || \
 		{ Xvfb :99 -screen 0 800x600x24 & sleep 1; echo "Started Xvfb :99"; }

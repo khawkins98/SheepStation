@@ -19,7 +19,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-TIMER_CPP = ROOT / "shared/timer.cpp"
+TIMER_CPP = ROOT / "SheepShaver/src/timer.cpp"
 INC_DIR = ROOT / "SheepShaver/src/include"
 
 

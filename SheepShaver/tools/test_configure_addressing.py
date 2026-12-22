@@ -16,8 +16,8 @@ import unittest
 
 
 UNIX_SOURCE = Path(__file__).resolve().parents[1] / "src/Unix"
-M4_SOURCE = UNIX_SOURCE.parents[2] / "shared/Unix/m4"
-SHARED_UNIX_SOURCE = UNIX_SOURCE.parents[2] / "shared/Unix"
+M4_SOURCE = UNIX_SOURCE / "m4"
+SHARED_UNIX_SOURCE = UNIX_SOURCE
 # The wrapper's stable parser-only result. It is deliberately a complete
 # literal, so config.h checks cannot pass on a shared prefix.
 CANONICAL_OFFSET = "0x400000000000"

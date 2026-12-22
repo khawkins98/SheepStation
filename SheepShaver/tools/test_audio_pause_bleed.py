@@ -14,8 +14,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INC = ROOT / "SheepShaver/src/include"
-AUDIO_SDL3 = ROOT / "shared/SDL/audio_sdl3.cpp"
-AUDIO_CPP = ROOT / "shared/audio.cpp"
+AUDIO_SDL3 = ROOT / "SheepShaver/src/SDL/audio_sdl3.cpp"
+AUDIO_CPP = ROOT / "SheepShaver/src/audio.cpp"
 GLUE_CPP = ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
 
 
@@ -418,8 +418,8 @@ int main() {
 def execute(sdl3_src, glue_src, audio_src):
     with tempfile.TemporaryDirectory(prefix="audio-pause-bleed-") as directory:
         path = Path(directory)
-        definitions = (ROOT / "shared/include/audio_defs.h").read_text()
-        audio_h = (ROOT / "shared/include/audio.h").read_text()
+        definitions = (ROOT / "SheepShaver/src/include/audio_defs.h").read_text()
+        audio_h = (ROOT / "SheepShaver/src/include/audio.h").read_text()
         layout = function(definitions, "enum {\t// SoundComponentData struct") + ";\n"
         start = audio_h.rfind("enum {", 0, audio_h.index("adatStreamInfo"))
         layout += function(audio_h[start:], "enum {") + ";\n"
@@ -433,7 +433,7 @@ def execute(sdl3_src, glue_src, audio_src):
         (path / "test.cpp").write_text(cpp)
         build = subprocess.run(
             [os.environ.get("CXX", "c++"), "-std=c++17", "-pthread",
-             "-I", str(INC), "-I", str(ROOT / "shared/include"),
+             "-I", str(INC), "-I", str(ROOT / "SheepShaver/src/include"),
              str(path / "test.cpp"), "-o", str(path / "test")],
             capture_output=True, text=True, timeout=120,
         )
@@ -452,8 +452,8 @@ class AudioPauseBleedTest(unittest.TestCase):
         stop_idx = dispatch_body.index("kSoundComponentStopSourceSelect")
         pause_idx = dispatch_body.index("kSoundComponentPauseSourceSelect", stop_idx)
         self.assertIn("audio_stop_native_stream()", dispatch_body[stop_idx:pause_idx + 120])
-        self.assertIn("audio_stop_native_stream()", audio, "shared/audio.cpp missing audio_stop_native_stream()")
-        self.assertIn("audio_start_native_stream()", audio, "shared/audio.cpp missing audio_start_native_stream()")
+        self.assertIn("audio_stop_native_stream()", audio, "SheepShaver/src/audio.cpp missing audio_stop_native_stream()")
+        self.assertIn("audio_start_native_stream()", audio, "SheepShaver/src/audio.cpp missing audio_start_native_stream()")
 
     def test_production_pause_bleed_and_backpressure(self):
         run = execute(AUDIO_SDL3.read_text(), GLUE_CPP.read_text(), AUDIO_CPP.read_text())

@@ -3,7 +3,7 @@
 
 #include "newworld_machine.h"
 #include "device_state_codec.h"
-#include "../../../shared/include/native_pointer_trace.h"
+#include "../include/native_pointer_trace.h"
 #include "event_sched.h"
 
 static const uint32_t kSccCore99Base = 0xF3012000u;

@@ -62,7 +62,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]           # SheepShaver/
 REPO = ROOT.parent
-SHARED = REPO / 'shared'
+SHARED = ROOT / 'src'
 HELPER = ROOT / 'src/machine/hle_guest_span.cpp'
 INCLUDE = ROOT / 'src/include'
 
@@ -1272,8 +1272,7 @@ class ExtfsZeroLengthTest(unittest.TestCase):
 # 6. #1695 video path: SheepShaver/src/video.cpp NDRV Control/Status handlers
 # --------------------------------------------------------------------------
 
-VIDEO_BACKENDS = (SHARED / 'SDL/video_sdl.cpp', SHARED / 'SDL/video_sdl2.cpp',
-                  SHARED / 'SDL/video_sdl3.cpp', ROOT / 'src/Unix/video_x.cpp')
+VIDEO_BACKENDS = (SHARED / 'SDL/video_sdl3.cpp',)
 
 
 def video_defs_values():

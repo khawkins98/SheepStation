@@ -20,8 +20,8 @@ import unittest
 TOOLS_DIR = Path(__file__).resolve().parent
 SHEEPSHAVER_DIR = TOOLS_DIR.parent
 REPO_ROOT = SHEEPSHAVER_DIR.parent
-SDL_DIR = REPO_ROOT / "shared" / "SDL"
-MACOSX_DIR = REPO_ROOT / "shared" / "MacOSX"
+SDL_DIR = REPO_ROOT / "SheepShaver" / "src" / "SDL"
+MACOSX_DIR = REPO_ROOT / "SheepShaver" / "src" / "MacOSX"
 CODEC_HEADER = SDL_DIR / "clip_sdl3_codec.h"
 CLIP_SDL3_CPP = SDL_DIR / "clip_sdl3.cpp"
 UNIX_DIR = SHEEPSHAVER_DIR / "src" / "Unix"

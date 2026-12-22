@@ -173,13 +173,13 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "mac_pointer_schema_rs",
             ),
             (
-                "shared/extfs.cpp",
+                "SheepShaver/src/extfs.cpp",
                 "extfs_put_u32(buf, &pos, use_v2 ? 2u : 1u);",
                 "extfs_put_u32(buf, &pos, use_v2 ? 3u : 1u);",
                 "extfs_cnid_save_version",
             ),
             (
-                "shared/extfs.cpp",
+                "SheepShaver/src/extfs.cpp",
                 "(ver != 1u && ver != 2u)",
                 "(ver != 1u && ver != 3u)",
                 "extfs_cnid_load_version",

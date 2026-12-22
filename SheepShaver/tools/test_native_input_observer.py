@@ -22,7 +22,7 @@ def structure(source, signature):
 class NativeInputObserverTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sdl = (ROOT / 'shared/SDL/video_sdl3.cpp').read_text()
+        cls.sdl = (ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp').read_text()
         cls.main = (ROOT / 'SheepShaver/src/Unix/main_unix.cpp').read_text()
         fixture = (ROOT / 'SheepShaver/tools/native_input_observer_fixture.cpp').read_text()
         start = cls.sdl.index('static bool host_input_trace = false;')
@@ -43,7 +43,7 @@ class NativeInputObserverTest(unittest.TestCase):
         cls.binary = Path(cls.directory.name) / 'fixture'
         cpp.write_text(fixture)
         compiled = subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                        '-I', str(ROOT / 'shared/include'),
+                        '-I', str(ROOT / 'SheepShaver/src/include'),
                         str(cpp), '-o', str(cls.binary)],
                        capture_output=True, text=True, timeout=120)
         if compiled.returncode:

@@ -3,7 +3,7 @@
 # Included from SheepShaver/Makefile after SILICONSHEEP_DIR, NS_E2E_ADMIT,
 # NS_E2E_ADMIT_EXCLUSIVE, NATIVE_NVRAM, NVRAM_CREATOR_BUILD, and NS_NVRAM_CREATOR_PREREQ.
 
-.PHONY: e2e-newworld e2e-newclassic-smoke e2e-sdl2-finder e2e-sdl2-audio \
+.PHONY: e2e-newworld e2e-newclassic-smoke \
 	e2e-audio-922 e2e-sound-panel-922 e2e-simpletext-922 e2e-clipboard-922 \
 	e2e-net-fetch-922 e2e-net-vde-922 e2e-sheepssl-922 e2e-newworld-coherent-vmon e2e-ati-video \
 	e2e-ati-pixel-witness e2e-host-opengl-pixel e2e-isa-conformance e2e-quake3-demo bench-quake3-demo \
@@ -38,18 +38,6 @@ e2e-newworld: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 # #3736: opt-in, non-gating New Classic smoke check on universal 9.2.2 ISO (v02.28).
 e2e-newclassic-smoke: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_newworld.py --profile newclassic-iso-922 --runs 1 --native-nvram off
-
-# #1040 qualifies the secondary backend itself. Do not add build-ss here: the
-# script must configure SDL2 before compiling, or the prerequisite would merely
-# rebuild whichever backend happened to be configured in the worktree.
-e2e-sdl2-finder: e2e/.venv/.installed
-	tools/test-sdl2-finder-presentation.sh $(E2E_SDL2_FINDER_ARGS)
-
-# #1041 qualifies SDL2 native audio (play/mute/unmute/completion/shutdown), with an
-# SDL3 run retained only as a positive control. Like e2e-sdl2-finder, no build-ss
-# prerequisite: the script owns building BOTH backends from a clean object tree.
-e2e-sdl2-audio: e2e/.venv/.installed
-	tools/test-sdl2-audio.sh $(E2E_SDL2_AUDIO_ARGS)
 
 # #2087: the supported 9.2.2 arm's audio-out check. The `make e2e` lifecycle with sound on, the
 # SDL disk driver capturing the host PCM (the speakers stay silent), the [AUDIO-OUT] receipt

@@ -25,11 +25,11 @@ REPO_ROOT = SHEEPSHAVER_DIR.parent
 VIDEO_H = SHEEPSHAVER_DIR / "src" / "include" / "video.h"
 VIDEO_DEFS_H = SHEEPSHAVER_DIR / "src" / "include" / "video_defs.h"
 VIDEO_CPP = SHEEPSHAVER_DIR / "src" / "video.cpp"
-VIDEO_SDL3_CPP = REPO_ROOT / "shared" / "SDL" / "video_sdl3.cpp"
+VIDEO_SDL3_CPP = SHEEPSHAVER_DIR / "src" / "SDL" / "video_sdl3.cpp"
 SNAPSHOT_RT_CPP = SHEEPSHAVER_DIR / "src" / "Unix" / "vm_snapshot_runtime.cpp"
 SNAPSHOT_CPP = SHEEPSHAVER_DIR / "src" / "machine" / "vm_snapshot.cpp"
 SRC_INCLUDE = SHEEPSHAVER_DIR / "src" / "include"
-SHARED_INCLUDE = REPO_ROOT / "shared" / "include"
+SHARED_INCLUDE = SRC_INCLUDE
 
 
 def _cxx() -> list[str]:
@@ -1189,7 +1189,7 @@ int main() {
             self.assertEqual(run.returncode, 0, f"cursor_tsan failed:\n{run.stdout}\n{run.stderr}")
 
     def test_vnc_cursor_concurrent_rebuild_tsan(self):
-        vnc_cpp = (REPO_ROOT / "shared" / "SDL" / "vnc_server.cpp").read_text(encoding="utf-8")
+        vnc_cpp = (SHEEPSHAVER_DIR / "src" / "SDL" / "vnc_server.cpp").read_text(encoding="utf-8")
 
         # 1. Source contract: persistent lifecycle mutex exists and protects cursor calls + teardown/setup.
         self.assertIn("vnc_lifecycle_mutex", vnc_cpp, "vnc_server.cpp missing vnc_lifecycle_mutex")

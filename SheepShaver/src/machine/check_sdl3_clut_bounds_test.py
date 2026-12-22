@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[3]
-SOURCE=(ROOT/'shared/SDL/video_sdl3.cpp').read_text()
+SOURCE=(ROOT/'SheepShaver/src/SDL/video_sdl3.cpp').read_text()
 def function(marker):
  start=SOURCE.index(marker);brace=SOURCE.index('{',start);depth=1;end=brace+1
  while depth:

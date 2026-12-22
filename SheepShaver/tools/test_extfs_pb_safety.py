@@ -99,7 +99,7 @@ def signature_args(source):
 
 @unittest.skipUnless(sys.platform == 'darwin', 'UNMEASURED: requires macOS and APFS')
 class ExtFSParamBlockSafetyTest(unittest.TestCase):
-    source_path = ROOT / 'shared/extfs.cpp'
+    source_path = ROOT / 'SheepShaver/src/extfs.cpp'
 
     @classmethod
     def setUpClass(cls):
@@ -118,9 +118,9 @@ class ExtFSParamBlockSafetyTest(unittest.TestCase):
         compiled = subprocess.run(
             ['c++', '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-function',
              '-Wno-deprecated-declarations',  # the shipped backend calls syscall(2)
-             '-I', str(TOOLS / 'extfs-metadata-fixture'), '-I', str(ROOT / 'shared/include'),
+             '-I', str(TOOLS / 'extfs-metadata-fixture'), '-I', str(ROOT / 'SheepShaver/src/include'),
              '-I', str(ROOT / 'SheepShaver/src/include'),
-             str(cpp), str(ROOT / 'shared/MacOSX/extfs_macosx.cpp'),
+             str(cpp), str(ROOT / 'SheepShaver/src/MacOSX/extfs_macosx.cpp'),
              '-framework', 'CoreFoundation', '-o', str(cls.binary)],
             capture_output=True, text=True, timeout=180)
         if compiled.returncode:

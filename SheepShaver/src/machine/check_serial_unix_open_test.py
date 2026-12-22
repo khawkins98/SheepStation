@@ -321,7 +321,7 @@ class SerialUnixOpenTest(unittest.TestCase):
     def test_configure_sets_parity_in_control_flags(self):
         code = function(SOURCE.read_text(), CONFIGURE).replace(
             'tcsetattr(fd, TCSANOW, &mode)', 'fake_tcsetattr(fd, TCSANOW, &mode)')
-        defs = (SRC_DIR.parents[1] / 'shared' / 'include' / 'serial_defs.h').read_text()
+        defs = (SRC_DIR / 'include' / 'serial_defs.h').read_text()
         prefix = PARITY_PREFIX + defs + '\n'
         with tempfile.TemporaryDirectory() as td:
             run = subprocess.run([str(self.build(td, 'parity', prefix + code + PARITY_MAIN))],

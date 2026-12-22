@@ -370,7 +370,7 @@ class RealSDLInputLockout(unittest.TestCase):
                     "-Wall",
                     "-Wextra",
                     "-Werror",
-                    "-I" + str(ROOT / "shared/SDL"),
+                    "-I" + str(ROOT / "SheepShaver/src/SDL"),
                     str(cpp),
                     "-o",
                     str(path / "test_input_lockout"),
@@ -403,8 +403,8 @@ class RealSDLInputLockout(unittest.TestCase):
 
 class SourceContracts(unittest.TestCase):
     def setUp(self):
-        self.video = (ROOT / "shared/SDL/video_sdl3.cpp").read_text()
-        self.header = (ROOT / "shared/SDL/input_lockout.h").read_text()
+        self.video = (ROOT / "SheepShaver/src/SDL/video_sdl3.cpp").read_text()
+        self.header = (ROOT / "SheepShaver/src/SDL/input_lockout.h").read_text()
         self.main_unix = (ROOT / "SheepShaver/src/Unix/main_unix.cpp").read_text()
         self.rpc_server = (ROOT / "SheepShaver/src/Unix/rpc_server.cpp").read_text()
 

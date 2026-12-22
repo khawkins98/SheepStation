@@ -11,7 +11,7 @@ from source_audit import SourceAuditCase, read_source
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFS = ROOT / "SheepShaver" / "src" / "prefs_items.cpp"
-SDL3 = ROOT / "shared" / "SDL" / "video_sdl3.cpp"
+SDL3 = ROOT / "SheepShaver" / "src" / "SDL" / "video_sdl3.cpp"
 VM = ROOT / "SheepStation" / "src-tauri" / "src" / "vm.rs"
 # The UI half searches the whole TypeScript tree instead of one file. It used to pin
 # SheepStation/src/main.ts; #815 split that file and #828 moved the policy into
@@ -159,9 +159,9 @@ int main() {
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / "mode_ids.cpp"
             binary = Path(directory) / "mode_ids"
-            for backend in ("video_sdl.cpp", "video_sdl2.cpp", "video_sdl3.cpp"):
+            for backend in ("video_sdl3.cpp",):
                 with self.subTest(backend=backend):
-                    source = read_source(ROOT / "shared/SDL" / backend)
+                    source = read_source(ROOT / "SheepShaver/src/SDL" / backend)
                     fixture.write_text(harness + apple_ids + "\n" +
                         function(source, "static int find_apple_resolution(") + "\n" +
                         function(source, "static void add_mode(") + checks)
