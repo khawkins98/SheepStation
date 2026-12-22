@@ -14,6 +14,8 @@
  * without a matching case here still degrades safely to the stripped-prefix fallback.
  */
 
+import { errorMessage } from "./command-error.ts";
+
 export interface HumanizedError {
   /** The one sentence a toast headline should show. */
   headline: string;
@@ -27,8 +29,8 @@ function stripCliPrefix(message: string): string {
   return message.replace(CLI_PREFIX, "").trim();
 }
 
-export function humanizeStageError(rawMessage: string): HumanizedError {
-  const message = stripCliPrefix(String(rawMessage));
+export function humanizeStageError(rawMessage: unknown): HumanizedError {
+  const message = stripCliPrefix(errorMessage(rawMessage));
 
   if (/(?:cannot read|malformed) catalogue manifest/i.test(message)) {
     return {

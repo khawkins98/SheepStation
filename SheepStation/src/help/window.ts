@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openExternal } from "@tauri-apps/plugin-shell";
+import { errorMessage } from "../shared/command-error.ts";
 import { escapeAttr, renderMiniMarkdown, stripDocumentPreamble } from "../shared/escape.ts";
 import { showToast } from "../shared/toast.ts";
 import { PROJECT_ISSUES_URL } from "../shared/project-links.ts";
@@ -192,7 +193,7 @@ export async function renderHelpWindow(openSheepApps?: () => Promise<boolean>): 
     search.disabled = false;
   } catch (err) {
     reading.innerHTML = `<h2 id="help-topic-heading">Help is unavailable</h2>
-      <p>Couldn't load help: ${escapeAttr(String(err))}</p>
+      <p>Couldn't load help: ${escapeAttr(errorMessage(err))}</p>
       <p><a href="${PROJECT_ISSUES_URL}" target="_blank" rel="noopener noreferrer">Get help on GitHub</a></p>`;
   }
 }

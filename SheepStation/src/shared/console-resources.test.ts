@@ -236,13 +236,13 @@ describe("Console resource evidence", () => {
     const settingsWindow = settingsBlockSource();
     expect(settingsWindow).toContain("listen(VM_DEBUG_ENV_UPDATED_EVENT");
     expect(settingsWindow).toContain("cleanupSettingsWindow()");
-    expect(settingsWindow).toContain("clearInterval(statusPollInterval)");
+    expect(settingsWindow).toContain("clearInterval(store.statusPollInterval)");
     expect(settingsWindow).toContain("clearInterval(writableVolumesPollInterval)");
     expect(settingsWindow).toContain("settingsUnlistens.pop()?.()");
 
     const libraryBlock = librarySamePidRestartSource();
     expect(libraryBlock).toContain("handleLibrarySamePidRestart(");
-    expect(libraryBlock).toContain("selectedVmId");
+    expect(libraryBlock).toContain("store.selectedVmId");
     expect(libraryBlock).toContain("refreshLaunchTimes");
     expect(libraryBlock).toContain("refreshGuestVmRuntimeStatus");
     expect(libraryBlock).toContain("refreshShutdownWatch");

@@ -1,3 +1,5 @@
+import { errorMessage } from "./command-error.ts";
+
 export type CancellationOutcome =
   | { kind: "accepted" }
   | { kind: "rejected"; detail: string };
@@ -18,7 +20,7 @@ export async function requestSoftwareCancellation(
   } catch (err) {
     return {
       kind: "rejected",
-      detail: `Cancellation was not accepted: ${String(err)}. You can try Cancel again.`,
+      detail: `Cancellation was not accepted: ${errorMessage(err)}. You can try Cancel again.`,
     };
   }
 }

@@ -11,7 +11,7 @@ describe("Library row running-state matcher (#3684)", () => {
 
   it("matches the separator the product row actually renders", () => {
     // Guard against the product changing its separator while this matcher keeps the old one.
-    const main = fs.readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
-    expect(main).toContain('`Running${elapsed ? " · " + elapsed : ""}`');
+    const libraryView = fs.readFileSync(new URL("../../src/library/library-view.ts", import.meta.url), "utf8");
+    expect(libraryView).toContain('`Running${elapsed ? " · " + elapsed : ""}`');
   });
 });

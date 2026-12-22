@@ -61,7 +61,7 @@ pub(crate) fn wait_for_reapers(timeout: Duration) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installation {
     pub enabled: bool,
-    token: String,
+    pub(crate) token: String,
 }
 
 #[cfg(test)]

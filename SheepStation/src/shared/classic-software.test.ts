@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import mainTs from "../main.ts?raw";
+import catalogModalTs from "../library/catalog-modal.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
 import type { ClassicSoftwareEntry } from "./ipc-types.ts";
 import {
   SOFTWARE_LIBRARY_TABS,
@@ -295,24 +296,24 @@ describe("classic software disc-swap helpers", () => {
 
 describe("unified Software Library modal wiring", () => {
   it("routes both Software Library and guest Classic Software requests to one #catalog-modal with category tabs", () => {
-    expect(mainTs).toContain('overlay.id = "catalog-modal"');
-    expect(mainTs).toContain('role="tablist"');
-    expect(mainTs).toContain('data-action="fetch-catalog-entry"');
-    expect(mainTs).toContain('id="catalog-writable"');
-    expect(mainTs).not.toContain('id = "classic-software-modal"');
-    expect(mainTs).not.toContain("async function showClassicSoftwareModal");
-    expect(mainTs).toMatch(/case "show-classic-software":\s*\{\s*if \(!id\) break;\s*await showCatalogModal\(id, \{ initialTab: "apps" \}\);/);
+    expect(catalogModalTs).toContain('overlay.id = "catalog-modal"');
+    expect(catalogModalTs).toContain('role="tablist"');
+    expect(catalogModalTs).toContain('data-action="fetch-catalog-entry"');
+    expect(catalogModalTs).toContain('id="catalog-writable"');
+    expect(catalogModalTs).not.toContain('id = "classic-software-modal"');
+    expect(catalogModalTs).not.toContain("async function showClassicSoftwareModal");
+    expect(libraryActionsTs).toMatch(/case "show-classic-software":\s*if \(id\) await showCatalogModal\(id, \{ initialTab: "apps" \}\);/);
   });
 
   it("respects roving tabindex in the #catalog-modal Tab focus trap and preserves tab + selection on reopen", () => {
-    expect(mainTs).toContain(
+    expect(catalogModalTs).toContain(
       'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
     );
-    expect(mainTs).toContain("void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab, classicEntries);");
-    expect(mainTs).toContain("initialSelection: ids,");
-    expect(mainTs).toContain('invoke<VolumeActionResult>("attach_classic_software_volume"');
-    expect(mainTs).toContain("showClassicSoftwarePartialFailureModal");
+    expect(catalogModalTs).toContain("void stageAndInsertClassicSoftware(vmId, chosen, close, activeTab, classicEntries);");
+    expect(catalogModalTs).toContain("initialSelection: ids,");
+    expect(catalogModalTs).toContain('invoke<VolumeActionResult>("attach_classic_software_volume"');
+    expect(catalogModalTs).toContain("showClassicSoftwarePartialFailureModal");
     // Swap modal must never offer Force Eject & Insert underneath a mounted Finder volume (-50).
-    expect(mainTs).not.toContain("force-eject-insert");
+    expect(catalogModalTs).not.toContain("force-eject-insert");
   });
 });

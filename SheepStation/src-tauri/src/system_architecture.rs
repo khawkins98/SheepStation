@@ -27,10 +27,44 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use crate::vm::VmProfile;
+use serde::{Deserialize, Serialize};
+
+use crate::{ram_policy, vm::VmProfile};
 
 pub const COHERENT: &str = "coherent";
 pub const NEWCLASSIC: &str = "newclassic";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchitectureChoiceDto {
+    pub value: String,
+    pub title: String,
+    pub badge: String,
+    pub option_label: String,
+    pub description: String,
+    pub available: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewClassicSnapshotDto {
+    pub visible: bool,
+    pub can_revert: bool,
+    pub can_delete: bool,
+    pub taken_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemArchitecturePolicyDto {
+    pub visible: bool,
+    pub effective: String,
+    pub choices: Vec<ArchitectureChoiceDto>,
+    pub newclassic_unavailable_reason: Option<String>,
+    pub requires_256_mb_for_change: bool,
+    pub snapshot: NewClassicSnapshotDto,
+}
 
 /// The launcher profile for a SheepStation New Classic launch
 /// (SheepShaver/tools/boot-profiles/newclassic-product-v0228.profile).
@@ -113,6 +147,72 @@ pub fn newclassic_rom_refusal(family: &str) -> Option<String> {
     (family != NEWCLASSIC_ROM_FAMILY).then(|| format!(
         "Cannot start in New Classic: it needs the Mac OS 9.2.2 ROM ({NEWCLASSIC_ROM_FAMILY}), but this Mac uses {family}. Choose Coherent Memory in Settings → Advanced."
     ))
+}
+
+pub fn evaluate_policy(profile: &VmProfile, is_running: bool) -> SystemArchitecturePolicyDto {
+    let is_newworld = profile.machine_target == "newworld";
+    let current = effective(profile);
+    let nc_reason = newclassic_unavailable_reason(profile);
+    let requires_256 = ram_policy::requires_qualified_configuration_for_profile(profile);
+    let nc_locked = (nc_reason.is_some() && current != NEWCLASSIC) || requires_256;
+
+    let nc_disabled_reason = if requires_256 {
+        Some("Choose 256 MB in Mac Memory before changing the architecture.".to_string())
+    } else if current != NEWCLASSIC {
+        nc_reason.map(str::to_string)
+    } else {
+        None
+    };
+
+    let choices = vec![
+        ArchitectureChoiceDto {
+            value: COHERENT.to_string(),
+            title: "Coherent Memory".to_string(),
+            badge: "Default · recommended".to_string(),
+            option_label: "Coherent Memory (default)".to_string(),
+            description: "The real Mac OS kernel, with one consistent memory map that Mac OS and the emulator always agree on. The supported way to run Mac OS 9.2.2, including Virtual Memory (128, 256, 512 or 768 MB; and 64 or 1024 MB with Virtual Memory off).".to_string(),
+            available: true,
+            disabled_reason: None,
+        },
+        ArchitectureChoiceDto {
+            value: NEWCLASSIC.to_string(),
+            title: "New Classic".to_string(),
+            badge: "Experimental".to_string(),
+            option_label: "New Classic (experimental)".to_string(),
+            description: "A lightweight kernel rebuilt by the host, in the spirit of Apple's Classic environment. It starts quickly, but much is missing or unverified: no ATI 3D acceleration, USB, CD drive or Mac OS virtual memory, and only the first partition of the system disk; shared folder and Internet (NAT) networking are experimental (VDE/AppleTalk and app-launched sessions are unverified); some apps still crash (including Photoshop 7.0.1); the clock can jitter; and it stops if Mac OS asks for something it does not provide yet. Changes you make while using it are kept on this Mac's disk. Before each New Classic session SheepStation takes an instant snapshot of the disk, so you can revert to how it was before the last New Classic session.".to_string(),
+            available: !nc_locked,
+            disabled_reason: nc_disabled_reason,
+        },
+    ];
+
+    let snap = if is_newworld {
+        profile.newclassic_snapshot.as_ref()
+    } else {
+        None
+    };
+    let snapshot = match snap {
+        Some(s) => NewClassicSnapshotDto {
+            visible: true,
+            can_revert: !is_running,
+            can_delete: !is_running,
+            taken_at: Some(s.taken_at.clone()),
+        },
+        None => NewClassicSnapshotDto {
+            visible: is_newworld && current == NEWCLASSIC,
+            can_revert: false,
+            can_delete: false,
+            taken_at: None,
+        },
+    };
+
+    SystemArchitecturePolicyDto {
+        visible: is_newworld,
+        effective: current.to_string(),
+        choices,
+        newclassic_unavailable_reason: nc_reason.map(str::to_string),
+        requires_256_mb_for_change: requires_256,
+        snapshot,
+    }
 }
 
 /// `sheep preflight` for a New Classic launch: the same profile and medium the boot uses.

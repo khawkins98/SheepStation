@@ -1,0 +1,817 @@
+#![allow(unused_imports, dead_code)]
+use crate::boot_admission::LaunchQueueState;
+use crate::commands::{lifecycle::*, menus::*, rpc::*, snapshots::*, staging::*, volumes::*};
+use crate::error::{
+    CommandError, CommandErrorCode, LaunchError, RpcOpError, SnapshotOpError, StagingOpError,
+    VolumeOpError,
+};
+use crate::supervisor::*;
+use crate::vm::{CreateVmRequest, VmProfile};
+use crate::PROJECT_REPO_URL;
+use crate::{
+    acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
+    emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
+    mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer, python_runtime,
+    ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
+    system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
+};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Condvar, Mutex,
+};
+use tauri::{Emitter, Manager, State};
+
+pub(crate) fn optical_rpc_status(response: &str) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_str(response)
+        .map_err(|e| format!("Emulator returned invalid optical status: {}", e))?;
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(())
+    } else {
+        Err(value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("The emulator refused the optical-media change")
+            .to_string())
+    }
+}
+
+pub(crate) fn insert_runtime_optical_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<VmProfile, String> {
+    if let Some(profile) = with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if current.unclassic_disk_attached {
+                return Err(UNCLASSIC_OPTICAL_SLOT_BUSY.to_string());
+            }
+            Ok(current.rom_selection.clone())
+        },
+        |client, rom_selection| {
+            insert_runtime_optical_impl(id, path, Some(client), rom_selection.as_ref(), None, None)
+        },
+    )? {
+        return Ok(profile);
+    }
+    with_stopped_vm_op(
+        state,
+        id,
+        "That Mac started while inserting the disc. Try inserting the disc again.",
+        "Wait for startup to finish before inserting this disc.",
+        "Wait for the current disk operation on this Mac to finish before inserting this disc.",
+        |vm_id| insert_runtime_optical_impl(vm_id, path, None, None, None, None),
+    )
+}
+
+#[tauri::command]
+pub async fn insert_runtime_optical(
+    id: String,
+    path: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_blocking_state(app, "Insert optical disc", move |s| {
+            insert_runtime_optical_for_state(&id, &path, s)
+        })
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+// Finder can report READY while it is still loading the desktop. An optical
+// change raises an interrupt on the system disk's ATA channel. Use the existing
+// image preflight as an observation window, without sleeping or queuing a swap.
+// Quiet counters reduce exposure to startup I/O, but cannot prove the controller
+// is idle or that Finder mounted or released a disc.
+pub(crate) fn optical_system_reads(stats: &str) -> Result<u64, String> {
+    if !stats
+        .split_ascii_whitespace()
+        .any(|field| field == "ready=true")
+    {
+        return Err(
+            "Wait for the Finder desktop to finish loading, then insert the disc again.".into(),
+        );
+    }
+    stats
+        .split_ascii_whitespace()
+        .find_map(|field| field.strip_prefix("system_reads="))
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "Could not check system disk activity. Try inserting the disc again.".into())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum OpticalGuard<'a> {
+    Startup(&'a AtomicU64, u64),
+    Private(&'a dyn Fn() -> Result<(), String>),
+}
+
+// A confirmed first start has no user waiting to click Retry. Recheck only
+// advancing reads, inside the original command's tray reservation. Never retry
+// the insert RPC (even a lost reply may mean the guest has received the disc).
+// Limit work under the running-map lock to two extra preflights and stop
+// scheduling them after two seconds. A same-process Restart can change the
+// atomic run id even while this command owns the map.
+pub(crate) fn live_optical_preflight(
+    guard: Option<OpticalGuard<'_>>,
+    mut reads: impl FnMut() -> Result<u64, String>,
+    mut validate: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut before = reads()?;
+    for attempt in 0..3 {
+        validate()?;
+        let after = reads()?;
+        if let Some(OpticalGuard::Startup(current, expected)) = guard {
+            if current.load(Ordering::Acquire) != expected || started.elapsed().as_secs() >= 2 {
+                return Err(
+                    "Setup changed or timed out. Use Insert Guest Tools in the optical drive menu."
+                        .into(),
+                );
+            }
+        }
+        if after == before {
+            // A restart can leave both samples equal. Recheck the live grant
+            // after the last blocking call, without retrying private requests.
+            if let Some(OpticalGuard::Private(authorize)) = guard {
+                authorize()?;
+            }
+            return Ok(());
+        }
+        if !matches!(guard, Some(OpticalGuard::Startup(..))) || after < before || attempt == 2 {
+            break;
+        }
+        before = after;
+    }
+    Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into())
+}
+
+pub(crate) struct SessionOpticalOwner<'a> {
+    pub(crate) state: &'a AppState,
+    pub(crate) run_id: &'a Arc<AtomicU64>,
+    pub(crate) epoch: u64,
+}
+
+impl SessionOpticalOwner<'_> {
+    pub(crate) fn publish(&self, id: &str, path: &str) -> Result<VmProfile, String> {
+        // Serialize the final manifest write with the reaper. If the run still
+        // owns the drive, a subsequent stop will see and clear the selection.
+        // Never hold the running map while waiting for the optical RPC.
+        let running = self.state.running.lock().map_err(|e| e.to_string())?;
+        if !running.get(id).is_some_and(|vm| {
+            Arc::ptr_eq(&vm.run_id, self.run_id) && vm.run_id.load(Ordering::Acquire) == self.epoch
+        }) {
+            return Err("Guest session changed.".into());
+        }
+        vm::set_runtime_optical_media(id, Some(path.to_string()))
+    }
+}
+
+pub(crate) fn insert_runtime_optical_impl(
+    id: &str,
+    path: &str,
+    mut rpc: Option<&mut rpc_client::RpcClient>,
+    live_rom: Option<&vm::MediaRom>,
+    guard: Option<OpticalGuard<'_>>,
+    session_owner: Option<SessionOpticalOwner<'_>>,
+) -> Result<VmProfile, String> {
+    let profile = vm::get_profile(&id)?;
+    if let Some(reason) = profile.optical_device_topology_reason() {
+        return Err(reason);
+    }
+    if !profile.is_installed_newworld() {
+        return Err(
+            "Insert Disc is available after the managed NewWorld system has been verified"
+                .to_string(),
+        );
+    }
+    // Native and combined topologies share the packet drive, but their device-0 ownership is
+    // deliberately different. Validate against the existing backing image without migrating or
+    // rewriting it: changing that identity would invalidate the combined partition-role record.
+    let system = if profile.is_native_separate_newworld() {
+        profile.system_disk.as_deref()
+    } else {
+        profile.disk_paths.first().map(String::as_str)
+    }
+    .ok_or("This Mac has no managed system disk")?;
+    if profile.exchange_disk.is_some() {
+        return Err(
+            // Reported live as raw text: it named three implementation concepts and called
+            // the disk "Exchange Disk" while the window beside it called the same disk
+            // "Removable Disk". Wording matches src/shared/refusals.ts, so the status bar,
+            // the Optical Drive menu and this error all say one sentence.
+            "The removable disk is in the drive. Disconnect it while this Mac is stopped, and you \
+             can put a disc in instead."
+                .to_string(),
+        );
+    }
+    // Inserting a data CD does not change the boot ROM. A live guest may be writing
+    // its system disk, so preflight must use its launch-bound immutable cache entry.
+    // Never rediscover a ROM from a live writable volume or from the inserted CD.
+    let binding = match live_rom {
+        Some(binding) => resolve_rom_file(&binding.path)?,
+        None if rpc.is_some() => {
+            return Err("Live optical preflight requires this run's ROM selection.".into())
+        }
+        None => resolve_profile_rom(&profile, None)?,
+    };
+    let selected_rom = media_rom_env(&binding)?;
+    let validate = || {
+        run_disc_insert_preflight(path, system, &selected_rom)
+            .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail))
+    };
+    if let Some(client) = rpc.as_deref_mut() {
+        live_optical_preflight(
+            guard,
+            || optical_system_reads(&client.invoke_get_string(rpc_client::METHOD_GET_STATS)?),
+            validate,
+        )?;
+        let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
+        optical_rpc_status(&response)?;
+    } else {
+        validate()?;
+    }
+    let published = match session_owner {
+        Some(owner) => owner.publish(id, path),
+        None => vm::set_runtime_optical_media(id, Some(path.to_string())),
+    };
+    match published {
+        Ok(updated) => Ok(updated),
+        Err(error) if rpc.is_some() => {
+            let rollback = rollback_runtime_optical_guest(
+                rpc.as_deref_mut().unwrap(),
+                profile.runtime_optical_media.as_deref(),
+            );
+            Err(format!(
+                "Could not save the inserted-disc state: {}. {}",
+                error,
+                rollback.unwrap_or_else(|detail| format!(
+                    "Live-drive rollback also failed: {}",
+                    detail
+                ))
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// ------------------------------------------------------------------ Guest Tools (#3757)
+
+/// Refusals for "Insert Guest Tools", worded for the user. src/shared/guest-tools.ts says the
+/// same sentences before the click; these are the backend's own check, so a stale UI cannot
+/// insert into a stopped Mac or over a disc.
+pub(crate) const GUEST_TOOLS_NOT_RUNNING: &str =
+    "Start this Mac first. Guest Tools goes in while Mac OS is running.";
+pub(crate) const GUEST_TOOLS_TRAY_FULL: &str = "Eject the current disc first.";
+pub(crate) const UNCLASSIC_OPTICAL_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac and \
+     insert the disc while stopped so it uses that slot on the next start (shortcuts copied onto \
+     your Mac startup disk still launch UnClassic).";
+pub(crate) const UNCLASSIC_GUEST_TOOLS_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac, \
+     temporarily turn off UnClassic in Mac Settings → UnClassic, start this Mac to insert Guest \
+     Tools, then turn UnClassic back on (your Linux apps and files are kept).";
+pub(crate) const UNCLASSIC_GUEST_SERVICES_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac, \
+     temporarily turn off UnClassic in Mac Settings → UnClassic, start this Mac to insert this \
+     disc, then turn UnClassic back on (your Linux apps and files are kept).";
+
+pub(crate) fn guest_depot_insert_refusal(
+    inserting: bool,
+    unclassic_disk_attached: bool,
+) -> Option<&'static str> {
+    (inserting && unclassic_disk_attached).then_some(UNCLASSIC_GUEST_SERVICES_SLOT_BUSY)
+}
+
+/// Why Guest Tools cannot go in now, or None. Deliberately bounded: it never ejects anything and
+/// never attaches the disc for the next start. A disc present at startup makes the ROM try to
+/// boot it (docs/dev/SHEEPSSL-BRIDGE-SPIKE.md, "How the app should attach it"), so the only path
+/// is the running Mac's optical-insert RPC.
+pub(crate) fn guest_tools_insert_refusal_for_run(
+    running: bool,
+    unclassic_disk_attached: bool,
+    profile: &vm::VmProfile,
+) -> Option<String> {
+    if !running {
+        return Some(GUEST_TOOLS_NOT_RUNNING.into());
+    }
+    if profile.runtime_optical_media.is_some() {
+        return Some(GUEST_TOOLS_TRAY_FULL.into());
+    }
+    if profile.exchange_disk.is_some() {
+        return Some(
+            "The removable disk is in the drive. Disconnect it while this Mac is stopped, and you \
+             can put a disc in instead."
+                .into(),
+        );
+    }
+    if unclassic_disk_attached {
+        return Some(UNCLASSIC_GUEST_TOOLS_SLOT_BUSY.into());
+    }
+    None
+}
+
+pub(crate) fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<String> {
+    guest_tools_insert_refusal_for_run(running, false, profile)
+}
+
+/// Guest Tools discs live beside the staged-software cache, under the same library root, so a
+/// `--ui-acceptance --library` run keeps them out of the real Application Support folder.
+pub(crate) fn guest_tools_disc_dir() -> std::path::PathBuf {
+    vm::vm_library_path()
+        .parent()
+        .map(|parent| parent.join("guest-tools"))
+        .unwrap_or_else(|| std::path::PathBuf::from("guest-tools"))
+}
+
+/// Whether `path` is one of this app's Guest Tools discs (see `spawn_vm`).
+pub(crate) fn is_guest_tools_disc(path: &Path) -> bool {
+    guest_tools::is_guest_tools_disc_in(path, &guest_tools_disc_dir())
+}
+
+// Call under the Mac's storage lease. These discs belong to a live session. Leaving
+// their selection in the profile after teardown makes the Library report missing media.
+pub(crate) fn prune_session_optical_media(profile: vm::VmProfile) -> Result<vm::VmProfile, String> {
+    if profile
+        .runtime_optical_media
+        .as_deref()
+        .map(Path::new)
+        .is_some_and(|path| is_guest_tools_disc(path) || guest_services::is_session_disc(path))
+    {
+        return vm::set_runtime_optical_media(&profile.id, None);
+    }
+    Ok(profile)
+}
+
+pub(crate) fn load_guest_tools_bundle() -> Result<guest_tools::Bundle, String> {
+    let dir = guest_tools::locate_bundle_dir()
+        .ok_or("This SheepStation build does not include the Guest Tools disc.")?;
+    guest_tools::Bundle::load(&dir)
+}
+
+/// The per-Mac facts the components' applicability checks read. SheepSSL counts as on only
+/// where the engine would run it: Internet (NAT), an engine carrying the SheepSSL capability
+/// marker, and either an explicit On pref or Automatic (`unset`/`auto`) when the engine carries
+/// `NewSheep-Engine-SheepSSL-Auto/on`.
+pub(crate) fn guest_tools_mac_facts_for(
+    pf: &prefs::PrefsFile,
+    support: engine_identity::SheepSslSupport,
+) -> guest_tools::MacFacts {
+    guest_tools_mac_facts_with_printer(pf, support, printer_engine_built())
+}
+
+pub(crate) fn guest_tools_mac_facts_with_printer(
+    pf: &prefs::PrefsFile,
+    support: engine_identity::SheepSslSupport,
+    printer_built: bool,
+) -> guest_tools::MacFacts {
+    let network_ok = sheepssl_network_allowed(pf);
+    let pref = pf.get(SHEEPSSL_PREF);
+    guest_tools::MacFacts {
+        sheepssl_on: guest_tools::sheepssl_effective(
+            pref,
+            network_ok,
+            support.contract.is_some(),
+            support.automatic_on,
+        ),
+        printer_on: printer::printer_effective(
+            pf.get(printer::PRINTER_PREF),
+            network_ok,
+            printer_built,
+        ),
+        hosted_opengl_display: false,
+    }
+}
+
+pub(crate) fn guest_tools_mac_facts(id: &str) -> guest_tools::MacFacts {
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let Ok(pf) = prefs::load_prefs(&prefs_path) else {
+        return guest_tools::MacFacts::default();
+    };
+    guest_tools_mac_facts_for(&pf, sheepssl_engine_support())
+}
+
+pub(crate) fn guest_tools_status_for(
+    id: &str,
+    unclassic_disk_attached: bool,
+) -> guest_tools::GuestToolsStatus {
+    let bundle = load_guest_tools_bundle();
+    let profile = vm::get_profile(id).ok();
+    let seen = profile.as_ref().and_then(|p| p.guest_tools_seen.as_ref());
+    let installed = profile
+        .as_ref()
+        .and_then(|p| p.guest_tools_installed.as_ref());
+    let holding_older = guest_tools::holding_older_disc(
+        profile
+            .as_ref()
+            .and_then(|p| p.runtime_optical_media.as_deref()),
+        &guest_tools_disc_dir(),
+        bundle.as_ref().ok(),
+    );
+    let mut facts = guest_tools_mac_facts(id);
+    let hosted_opengl_rom_requirement = profile.as_ref().and_then(hosted_opengl_rom_requirement);
+    facts.hosted_opengl_display = hosted_opengl_rom_requirement.is_none()
+        && profile
+            .as_ref()
+            .is_some_and(|p| require_hosted_opengl_profile(p).is_ok());
+    let mut out = guest_tools::status(
+        bundle.as_ref().map_err(String::clone),
+        facts,
+        seen,
+        installed,
+        holding_older,
+    );
+    out.unclassic_disk_attached = unclassic_disk_attached;
+    if let Some(reason) = hosted_opengl_rom_requirement {
+        if let Some(component) = out.components.iter_mut().find(|c| c.id == "hosted-opengl") {
+            component.note = Some(reason.into());
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn guest_tools_status(id: String, state: State<AppState>) -> guest_tools::GuestToolsStatus {
+    let unclassic_disk_attached = state
+        .running
+        .lock()
+        .ok()
+        .and_then(|running| running.get(&id).map(|rv| rv.unclassic_disk_attached))
+        .unwrap_or(false);
+    guest_tools_status_for(&id, unclassic_disk_attached)
+}
+
+pub(crate) fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u64) -> bool {
+    expected == current
+        && expected != 0
+        && profile.is_native_separate_newworld()
+        && profile.is_installed_newworld()
+        && profile.system_disk_import.is_none()
+        && !profile.guest_tools_prompt_dismissed
+        && profile.guest_tools_seen.is_none()
+        && profile.guest_tools_installed.is_none()
+}
+
+pub(crate) fn insert_guest_tools_for_state(
+    id: &str,
+    expected_run_id: Option<u64>,
+    state: &AppState,
+) -> Result<VmProfile, String> {
+    // Snapshot running state briefly before reading profile JSON or building the Guest Tools ISO.
+    let (is_running, unclassic_disk_attached, current_run_id) = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        match running.get(id) {
+            Some(rv) => (
+                true,
+                rv.unclassic_disk_attached,
+                Some(rv.run_id.load(Ordering::Acquire)),
+            ),
+            None => (false, false, None),
+        }
+    };
+    let profile = vm::get_profile(id)?;
+    if let Some(reason) =
+        guest_tools_insert_refusal_for_run(is_running, unclassic_disk_attached, &profile)
+    {
+        return Err(reason);
+    }
+    // A one-time choice made at installer ejection must never follow a
+    // different launch or displace media inserted during first boot.
+    if let Some(expected) = expected_run_id {
+        let run_id = current_run_id.ok_or(GUEST_TOOLS_NOT_RUNNING)?;
+        if !first_disc_allowed(&profile, expected, run_id) {
+            return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
+        }
+    }
+    let disc = prepare_guest_tools_disc(expected_run_id.is_some())?;
+    with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if current.unclassic_disk_attached {
+                return Err(UNCLASSIC_GUEST_TOOLS_SLOT_BUSY.into());
+            }
+            if let Some(expected) = expected_run_id {
+                if current.run_id.load(Ordering::Acquire) != expected {
+                    return Err(
+                        "Setup changed. Use Insert Guest Tools in the optical drive menu.".into(),
+                    );
+                }
+            }
+            Ok((
+                current.rom_selection.clone(),
+                current.run_id.clone(),
+                current.run_id.load(Ordering::Acquire),
+            ))
+        },
+        |client, (rom_selection, run_id, epoch)| {
+            let profile = vm::get_profile(id)?;
+            if let Some(reason) = guest_tools_insert_refusal_for_run(true, false, &profile) {
+                return Err(reason);
+            }
+            if let Some(expected) = expected_run_id {
+                if !first_disc_allowed(&profile, expected, run_id.load(Ordering::Acquire)) {
+                    return Err(
+                        "Setup changed. Use Insert Guest Tools in the optical drive menu.".into(),
+                    );
+                }
+            }
+            insert_runtime_optical_impl(
+                id,
+                &disc.path.to_string_lossy(),
+                Some(client),
+                rom_selection.as_ref(),
+                expected_run_id.map(|run| OpticalGuard::Startup(run_id.as_ref(), run)),
+                Some(SessionOpticalOwner {
+                    state,
+                    run_id: &run_id,
+                    epoch,
+                }),
+            )?;
+            vm::set_guest_tools_seen(id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
+        },
+    )?
+    .ok_or_else(|| GUEST_TOOLS_NOT_RUNNING.to_string())
+}
+
+/// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
+/// the same runtime optical-insert path the Software Library uses.
+#[tauri::command]
+pub async fn insert_guest_tools(
+    id: String,
+    expected_run_id: Option<u64>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_blocking_state(app, "Insert Guest Tools", move |s| {
+            insert_guest_tools_for_state(&id, expected_run_id, s)
+        })
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub fn set_guest_tools_prompt_dismissed(
+    id: String,
+    dismissed: bool,
+) -> Result<VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = (|| vm::set_guest_tools_prompt_dismissed(&id, dismissed))();
+    result.map_err(crate::error::CommandError::from)
+}
+
+/// Build or reuse this host's disc from the shipped bundle (shared by the command and the
+/// `--acceptance insert-guest-tools` seam, so a live lane measures the same code).
+pub(crate) fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::EnsuredDisc, String> {
+    let bundle = load_guest_tools_bundle()?;
+    let inputs = guest_tools::HostInputs::read(guest_tools::sheepssl_state_dir().as_deref());
+    let build = if startup && bundle.manifest.disc_version >= 9 {
+        guest_tools::ensure_startup_disc
+    } else {
+        guest_tools::ensure_disc
+    };
+    build(
+        &bundle,
+        &guest_tools_disc_dir(),
+        &inputs,
+        &staged_images_in_use(),
+    )
+}
+
+pub(crate) fn retire_startup_disc(
+    app: &tauri::AppHandle,
+    id: &str,
+    run_id: u64,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let session_matches = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        running
+            .get(id)
+            .is_some_and(|current| current.run_id.load(Ordering::Acquire) == run_id)
+    };
+    if !session_matches {
+        return Ok(());
+    }
+    let profile = vm::get_profile(id)?;
+    if !profile
+        .runtime_optical_media
+        .as_deref()
+        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir()))
+    {
+        return Ok(());
+    }
+    let retired = with_checked_rpc_context(
+        &state,
+        id,
+        |current| Ok(current.run_id.load(Ordering::Acquire)),
+        |client, actual_run_id| {
+            if actual_run_id != run_id {
+                return Ok(false);
+            }
+            let profile = vm::get_profile(id)?;
+            if !profile
+                .runtime_optical_media
+                .as_deref()
+                .is_some_and(|path| {
+                    guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir())
+                })
+            {
+                return Ok(false);
+            }
+            eject_runtime_optical_impl(id, Some(client))?;
+            Ok(true)
+        },
+    )?;
+    if retired == Some(true) {
+        let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_eject_selection(
+    expected_path: &str,
+    expected_run: Option<u64>,
+    mounted_path: Option<&str>,
+    current_run: Option<u64>,
+) -> Result<(), String> {
+    if mounted_path != Some(expected_path) || current_run != expected_run {
+        return Err("The disc or Mac session changed. Check the drive before ejecting.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn eject_runtime_optical_for_state(
+    id: &str,
+    expected_path: Option<&str>,
+    expected_run_id: Option<u64>,
+    state: &AppState,
+) -> Result<VmProfile, String> {
+    // Manual selections carry the disc and launch shown before confirmation.
+    // The guest's own ATAPI eject notification does not ask a question.
+    if let Some(expected) = expected_path {
+        let current = state
+            .running
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(id)
+            .map(|vm| vm.run_id.load(Ordering::Acquire));
+        let profile = vm::get_profile(id)?;
+        check_eject_selection(
+            expected,
+            expected_run_id,
+            profile.runtime_optical_media.as_deref(),
+            current,
+        )?;
+    }
+    if let Some(profile) = with_checked_rpc_context(
+        state,
+        id,
+        |current| {
+            if expected_path.is_some()
+                && Some(current.run_id.load(Ordering::Acquire)) != expected_run_id
+            {
+                return Err(
+                    "The disc or Mac session changed. Check the drive before ejecting.".into(),
+                );
+            }
+            Ok(())
+        },
+        |client, ()| eject_runtime_optical_impl(id, Some(client)),
+    )? {
+        return Ok(profile);
+    }
+    with_stopped_vm_op(
+        state,
+        id,
+        "The disc or Mac session changed. Check the drive before ejecting.",
+        "Wait for startup to finish before ejecting this disc.",
+        "Wait for the current disk operation on this Mac to finish before ejecting this disc.",
+        |vm_id| {
+            if let Some(expected) = expected_path {
+                let profile = vm::get_profile(vm_id)?;
+                check_eject_selection(
+                    expected,
+                    expected_run_id,
+                    profile.runtime_optical_media.as_deref(),
+                    None,
+                )?;
+            }
+            eject_runtime_optical_impl(vm_id, None)
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn eject_runtime_optical(
+    id: String,
+    expected_path: Option<String>,
+    expected_run_id: Option<u64>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_blocking_state(app, "Eject optical disc", move |s| {
+            eject_runtime_optical_for_state(&id, expected_path.as_deref(), expected_run_id, s)
+        })
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn rollback_runtime_optical_guest(
+    client: &mut rpc_client::RpcClient,
+    previous: Option<&str>,
+) -> Result<String, String> {
+    let response = match previous {
+        Some(path) => client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, path)?,
+        None => client.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)?,
+    };
+    optical_rpc_status(&response)?;
+    Ok("The live drive was restored to its previous state".to_string())
+}
+
+pub(crate) fn eject_runtime_optical_impl(
+    id: &str,
+    mut rpc: Option<&mut rpc_client::RpcClient>,
+) -> Result<VmProfile, String> {
+    let profile = vm::get_profile(&id)?;
+    if profile.runtime_optical_media.is_none() {
+        return Ok(profile);
+    }
+    if let Some(client) = rpc.as_deref_mut() {
+        let response = client.invoke_get_string(rpc_client::METHOD_OPTICAL_EJECT)?;
+        optical_rpc_status(&response)?;
+    }
+    match vm::set_runtime_optical_media(&id, None) {
+        Ok(updated) => Ok(updated),
+        Err(error) if rpc.is_some() => {
+            let rollback = rollback_runtime_optical_guest(
+                rpc.as_deref_mut().unwrap(),
+                profile.runtime_optical_media.as_deref(),
+            );
+            Err(format!(
+                "Could not save the ejected-disc state: {}. {}",
+                error,
+                rollback.unwrap_or_else(|detail| format!(
+                    "Live-drive rollback also failed: {}",
+                    detail
+                ))
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[tauri::command]
+pub fn set_newworld_media(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<(), crate::error::CommandError> {
+    let result: Result<_, String> = (|| {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(&id) {
+            return Err("Shut down this Mac before replacing its boot media.".into());
+        }
+        let profile = vm::get_profile(&id)?;
+        if profile.machine_target != "newworld" {
+            return Err("This command is only valid for a New World Mac".to_string());
+        }
+
+        // Fail before an expensive preflight and, more importantly, before changing any manifest
+        // state. Installer/installed VMs point at their durable combined disk, not replaceable source
+        // media; its partition-role fields cannot describe an arbitrary replacement file.
+        if profile.has_persistent_newworld_disk() {
+            return Err(
+            "This Mac owns a writable install disk; replacing source media would disconnect its installed system. Use Backup Disk or create another Mac instead."
+                .to_string(),
+        );
+        }
+        run_newworld_preflight(
+            &path,
+            Some(&media_rom_env(&resolve_profile_rom(
+                &profile,
+                Some(&path),
+            )?)?),
+        )?;
+        vm::set_newworld_media_source(&id, path)
+    })();
+    result.map_err(crate::error::CommandError::from)
+}

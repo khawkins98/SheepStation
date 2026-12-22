@@ -1,82 +1,110 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { VmProfile } from "../shared/ipc-types.ts";
-import {
-  guestVmRamUnavailableReason,
-  ramSizeUnavailableReason,
-  renderRamHelp,
-  renderRamOptions,
-  restrictedRamUnavailableReason,
-} from "./ram-choice.ts";
-import { requiresQualifiedRamConfiguration } from "./ram-policy.ts";
+import type { RamPolicyDto, VmProfile } from "../shared/ipc-types.ts";
+import { renderRamHelp, renderRamOptions } from "./ram-choice.ts";
 
 beforeAll(() => {
-  vi.stubGlobal("document", { createElement: () => {
-    let value = "";
-    return {
-      set textContent(text: string) { value = text; },
-      get innerHTML() { return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); },
-    };
-  } });
-});
-const qualified = { machine_target: "newworld", storage_topology: "native-separate-v1",
-  newworld_boot_role: "installed", system_disk: "/managed/system.dsk", ram_mb: 256,
-  media_rom: { family: "v02.28" } } as VmProfile;
-
-describe("bounded New World memory choices", () => {
-  it("offers all qualified sizes only for the installed automatic-ROM contract", () => {
-    expect(restrictedRamUnavailableReason(qualified)).toBeNull();
-    expect([...renderRamOptions(qualified).matchAll(/value="(\d+)"/g)].map(m => Number(m[1])))
-      .toEqual([64, 128, 256, 512, 768, 1024]);
-    expect(renderRamOptions(qualified)).not.toContain("disabled");
-    for (const changed of [{ storage_topology: null }, { newworld_boot_role: "installer" },
-      { system_disk: null }, { system_disk: "" }, { os_target: "macos921" },
-      { media_rom: null }, { media_rom: { family: "v02.27" } },
-      { rom_override: "custom.rom" },
-      { system_architecture: "newclassic" }]) {
-      const vm = { ...qualified, ...changed } as VmProfile;
-      expect(restrictedRamUnavailableReason(vm)).not.toBeNull();
-      const options = renderRamOptions(vm);
-      for (const ram of [64, 128, 512, 768, 1024]) expect(options).toMatch(new RegExp(`value="${ram}"[^>]*disabled`));
-      expect(options).not.toMatch(/value="256"[^>]*disabled/);
-    }
+  vi.stubGlobal("document", {
+    createElement: () => {
+      let value = "";
+      return {
+        set textContent(text: string) {
+          value = text;
+        },
+        get innerHTML() {
+          return value
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;");
+        },
+      };
+    },
   });
-  it("admits 128, 256, 512 and 768 MB under Coherent Virtual Memory while rejecting 64 MB, 1024 MB and New Classic", () => {
-    const coherentVmOn = { ...qualified, guest_virtual_memory: true } as VmProfile;
-    expect(restrictedRamUnavailableReason(coherentVmOn)).toBeNull();
-    expect(ramSizeUnavailableReason(coherentVmOn, 64)).toContain("64 MB does not support Virtual Memory");
-    expect(ramSizeUnavailableReason(coherentVmOn, 1024)).toContain("1024 MB does not support Virtual Memory");
-    // #3451: Follow Mac OS (absent) and an explicit Off both admit 64 MB and 1024 MB.
-    for (const guest_virtual_memory of [undefined, null, false]) {
-      expect(ramSizeUnavailableReason({ ...qualified, guest_virtual_memory } as VmProfile, 64)).toBeNull();
-      expect(ramSizeUnavailableReason({ ...qualified, guest_virtual_memory } as VmProfile, 1024)).toBeNull();
-    }
-    for (const ram of [128, 256, 512, 768]) {
-      expect(ramSizeUnavailableReason(coherentVmOn, ram)).toBeNull();
-      expect(guestVmRamUnavailableReason({ ...qualified, ram_mb: ram })).toBeNull();
-    }
-    expect(guestVmRamUnavailableReason({ ...qualified, ram_mb: 64 })).toContain("64 MB");
-    expect(guestVmRamUnavailableReason({ ...qualified, ram_mb: 1024 })).toContain("1024 MB");
-    const options = renderRamOptions(coherentVmOn);
+});
+
+const qualified = {
+  machine_target: "newworld",
+  storage_topology: "native-separate-v1",
+  newworld_boot_role: "installed",
+  system_disk: "/managed/system.dsk",
+  ram_mb: 256,
+  media_rom: { family: "v02.28" },
+} as VmProfile;
+
+function makePolicy(overrides: Partial<RamPolicyDto> = {}): RamPolicyDto {
+  return {
+    sizes: [64, 128, 256, 512, 768, 1024].map((mb) => ({
+      mb,
+      available: true,
+      unavailableReason: null,
+      requiresQualifiedConfig: mb !== 256,
+      supportsVmOn: [128, 256, 512, 768].includes(mb),
+    })),
+    baseUnavailableReason: null,
+    helpText:
+      "256 MB is the default. 128, 256, 512 and 768 MB support Virtual Memory on Coherent Memory; at 64 MB and 1024 MB Mac OS runs without Virtual Memory.",
+    requires256MbForArchChange: false,
+    guestVm: {
+      choice: "auto",
+      onAvailable: true,
+      onUnavailableReason: null,
+      helpText: "Virtual Memory is a supported Mac OS 9.2.2 feature.",
+    },
+    ...overrides,
+  };
+}
+
+describe("backend-driven New World memory rendering (#98 6B)", () => {
+  it("renders all backend-qualified sizes and selects the Mac's configured RAM", () => {
+    const policy = makePolicy();
+    const html = renderRamOptions(qualified, policy);
+    expect([...html.matchAll(/value="(\d+)"/g)].map((m) => Number(m[1]))).toEqual([
+      64, 128, 256, 512, 768, 1024,
+    ]);
+    expect(html).not.toContain("disabled");
+    expect(html).toContain('<option value="256" selected >256 MB</option>');
+  });
+
+  it("disables options marked unavailable by backend policy and displays backend helpText", () => {
+    const vmOnPolicy = makePolicy({
+      sizes: [64, 128, 256, 512, 768, 1024].map((mb) => ({
+        mb,
+        available: mb !== 64 && mb !== 1024,
+        unavailableReason: mb === 64 || mb === 1024 ? "Requires Virtual Memory Off" : null,
+        requiresQualifiedConfig: mb !== 256,
+        supportsVmOn: mb !== 64 && mb !== 1024,
+      })),
+      helpText:
+        "With Virtual Memory set to On, Coherent Memory supports 128, 256, 512 or 768 MB. 64 MB and 1024 MB do not support Virtual Memory.",
+    });
+    const options = renderRamOptions(qualified, vmOnPolicy);
     expect(options).toMatch(/value="64"[^>]*disabled/);
     expect(options).toMatch(/value="1024"[^>]*disabled/);
-    for (const ram of [128, 256, 512, 768]) expect(options).not.toMatch(new RegExp(`value="${ram}"[^>]*disabled`));
-    expect(renderRamHelp(coherentVmOn)).toContain("128, 256, 512 or 768 MB");
-
-    const newclassicVm = { ...qualified, system_architecture: "newclassic" } as VmProfile;
-    const newclassicOptions = renderRamOptions(newclassicVm);
-    for (const ram of [64, 128, 512, 768, 1024]) expect(newclassicOptions).toMatch(new RegExp(`value="${ram}"[^>]*disabled`));
-    expect(newclassicOptions).not.toMatch(/value="256"[^>]*disabled/);
-    expect(ramSizeUnavailableReason(newclassicVm, 256)).toBeNull();
-    expect(guestVmRamUnavailableReason({ ...qualified, system_architecture: "newclassic", ram_mb: 128 })).not.toBeNull();
-    expect(guestVmRamUnavailableReason({ ...qualified, system_architecture: "newclassic", ram_mb: 256 })).toContain("New Classic");
-  });
-  it("keeps Old World choices independent and identifies every restricted New World choice", () => {
-    for (const ram of [64, 128, 256, 512, 768, 1024]) {
-      const vm = { ...qualified, ram_mb: ram };
-      expect(requiresQualifiedRamConfiguration(vm)).toBe(ram !== 256);
-      const old: VmProfile = { ...vm, machine_target: "oldworld" };
-      expect(requiresQualifiedRamConfiguration(old)).toBe(false);
-      expect(renderRamOptions(old)).not.toContain("disabled");
+    for (const ram of [128, 256, 512, 768]) {
+      expect(options).not.toMatch(new RegExp(`value="${ram}"[^>]*disabled`));
     }
+    expect(renderRamHelp(qualified, vmOnPolicy)).toContain("128, 256, 512 or 768 MB");
+  });
+
+  it("renders Old World sizes cleanly with no New World help paragraph", () => {
+    const old: VmProfile = { ...qualified, machine_target: "oldworld", ram_mb: 128 };
+    const oldPolicy = makePolicy({
+      sizes: [64, 128, 256, 512].map((mb) => ({
+        mb,
+        available: true,
+        unavailableReason: null,
+        requiresQualifiedConfig: false,
+        supportsVmOn: false,
+      })),
+    });
+    expect(renderRamOptions(old, oldPolicy)).not.toContain("disabled");
+    expect(renderRamHelp(old, oldPolicy)).toBe("");
+  });
+
+  it("keeps safe fallback when backend policy has not arrived yet", () => {
+    const html = renderRamOptions({ ...qualified, ram_mb: 512 }, null);
+    expect(html).toContain('<option value="512" selected >512 MB</option>');
+    expect(html).toMatch(/value="64"[^>]*disabled/);
+    expect(html).not.toMatch(/value="256"[^>]*disabled/);
   });
 });

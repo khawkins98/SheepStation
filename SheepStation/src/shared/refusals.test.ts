@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { REFUSALS, refusalText, type RefusalKey } from "./refusals.ts";
 import vmState from "./vm-state.ts?raw";
 import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import libraryViewTs from "../library/library-view.ts?raw";
+import macSettingsTs from "../settings-window/mac-settings.ts?raw";
+import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
 
 const keys = Object.keys(REFUSALS) as RefusalKey[];
 
@@ -51,7 +55,7 @@ describe("refusal copy", () => {
   it("fronts guards that actually exist in the source", () => {
     // The check that would have caught both wrong-mechanism drafts. A guard nobody can find
     // is a refusal describing a rule the app does not have.
-    const source = vmState + mainTs;
+    const source = vmState + mainTs + libraryActionsTs + libraryViewTs + macSettingsTs + consoleControllerTs;
     const checkable: Array<[RefusalKey, string]> = [
       ["opticalOldWorld", 'machine_target !== "newworld"'],
       ["opticalNotInstalled", 'newWorldInstallPhase(vm) !== "installed"'],

@@ -145,15 +145,15 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       <p>Memory is reserved for this Mac when it starts.</p>
       <div class="form-group"><label for="setting-ram">Mac Memory</label>
         <select class="input" id="setting-ram" ${vm.machine_target === "newworld" ? 'aria-describedby="ram-help"' : ""}>
-          ${renderRamOptions(vm)}
+          ${renderRamOptions(vm, context.vmPolicies?.ram)}
         </select>
-        ${renderRamHelp(vm)}
+        ${renderRamHelp(vm, context.vmPolicies?.ram)}
       </div>
       ${vm.machine_target === "newworld" ? `<div class="form-group"><label for="setting-guest-vm">Virtual Memory</label>
         <select class="input" id="setting-guest-vm" aria-describedby="guest-vm-help" ${locked}>
-          ${renderGuestVmOptions(vm)}
+          ${renderGuestVmOptions(vm, context.vmPolicies?.ram?.guestVm)}
         </select>
-        ${renderGuestVmHelp(vm)}
+        ${renderGuestVmHelp(context.vmPolicies?.ram?.guestVm)}
       </div>` : ""}`;
     case "pram": {
       const state = nativeNvramSettingState(vm);
