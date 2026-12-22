@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -122,6 +123,8 @@ def test_productivity_clone_arms_hybrid_prerequisite_without_alert_repair(
     assert runner.extra_env == {
         "NS_ADB_KEY_TRACE": "1",
         "NS_UI_FOREGROUND_SNAPSHOT": "1",
+        "NS_CONSOLE_MANAGED": "1",
+        "NS_CONSOLE_OWNER_PID": str(os.getpid()),
     }
     assert runner.media != tmp_path / "source.dsk"
     assert (tmp_path / "source.dsk").read_bytes() == b"disk"

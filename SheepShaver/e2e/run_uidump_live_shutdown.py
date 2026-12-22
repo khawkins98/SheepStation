@@ -44,7 +44,6 @@ import time
 from pathlib import Path
 
 from sse2e import disk, drive, fast_path, harness, observe, runner as runner_mod, scenario, uidump
-from sse2e.vnc import Vnc
 
 from run_uidump_live_items import nonbackground_fraction, dark_ring_fraction
 
@@ -141,7 +140,7 @@ def main(argv=None) -> int:
         log(f"[timing] boot ready in {boot_elapsed:.1f}s")
         scenario._await_ready(emu, 45.0)  # settle; proceed even if [READY] doesn't arrive
 
-        vnc = Vnc(port=VNCPORT)
+        vnc = emu.attach_console(legacy_port=VNCPORT)
 
         log("[shutdown] requesting clean shutdown via host->guest hook (SIGUSR1)")
         emu.request_shutdown()

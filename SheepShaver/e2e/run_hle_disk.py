@@ -192,12 +192,16 @@ def capture_desktop(run_dir: Path, out: Path) -> None:
     this profile (wrong framebuffer address). Capture over VNC instead.
     """
     try:
-        from sse2e.vnc import Vnc                              # noqa: PLC0415
+        from sse2e import session as session_mod  # noqa: PLC0415
         port_text = newworld.pref_value(run_dir / "prefs", "vncport")
-        if not (port_text and port_text.isdigit()):
+        legacy_port = int(port_text) if port_text and port_text.isdigit() else None
+        if session_mod.resolve_console_transport() == "vnc" and legacy_port is None:
             log("  desktop capture skipped: this run has no VNC listener")
             return
-        vnc = Vnc(port=int(port_text))
+        vnc = session_mod.open_console_for_log(
+            run_dir / "boot.log",
+            legacy_port=legacy_port,
+        )
         try:
             vnc.capture(str(out))
         finally:
@@ -219,6 +223,11 @@ def run_arm(name: str, env_extra: dict[str, str], prefs: Path, artifact_dir: Pat
 
     cmd = [str(SHEEP), "boot", "--profile", PROFILE, "--timeout", str(timeout)]
     for key, value in env_extra.items():
+        cmd += ["--env", f"{key}={value}"]
+    from sse2e import session as session_mod  # noqa: PLC0415
+    console_env: dict[str, str] = {}
+    session_mod.apply_console_transport_env(console_env)
+    for key, value in console_env.items():
         cmd += ["--env", f"{key}={value}"]
     # `--` first: sheep's own parser would otherwise swallow the prefs path as a bare
     # positional and hand ss-slot-boot a dangling `--prefs`.

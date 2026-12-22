@@ -303,7 +303,7 @@ GATES_TRAMP_CHECKSUM_V0228=0xecc6f29a
 # <out dir> (the gates log dir).
 gates_extract_trampoline_v0228() {
     local ns_dir="$1" rom="$2" out="$3/MacOS-v02.28.elf"
-    python3 "$ns_dir/tools/extract-trampoline-elf.py" "$rom" --family v02.28 -o "$out" \
+    python3 "$ns_dir/tools/core/extract-trampoline-elf.py" "$rom" --family v02.28 -o "$out" \
         >/dev/null 2>&1 || return 1
     [[ -s "$out" ]] || return 1
     printf '%s\n' "$out"
@@ -480,7 +480,7 @@ gates_observer_preflight() {
     for program in python3 make cc c++; do
         command -v "$program" >/dev/null || { echo "missing required program: $program"; return 2; }
     done
-    for input in lane-visibility-audit-test.py test_lane_visibility_audit.py lane-visibility-audit.py lane-visibility.json lane-visibility-ratchet.json; do
+    for input in tests/lane-visibility-audit-test.py tests/test_lane_visibility_audit.py diagnostics/lane-visibility-audit.py diagnostics/lane-visibility.json diagnostics/lane-visibility-ratchet.json; do
         [[ -f "$NS_DIR/tools/$input" ]] || { echo "missing required input: $NS_DIR/tools/$input"; return 2; }
     done
     [[ -f "$NS_DIR/Makefile" && -f "$NS_DIR/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp" ]] || { echo "missing tool Makefile or dispatcher source"; return 2; }
@@ -495,7 +495,7 @@ gates_observer_preflight() {
 #     it can stall a waiter for at most 5s, far short of any gate timeout.
 gates_host_lease_owner() {
     local root="${NS_BOOT_FLOCK_ROOT:-${NS_BOOT_SHARED_ROOT:-${NS_HOST_EXCLUSIVE_ROOT:-/tmp/ns-boot-flock}}}" desc pid
-    desc="$(python3 "$NS_DIR/tools/ns_flock.py" describe --root "$root" 2>/dev/null || true)"
+    desc="$(python3 "$NS_DIR/tools/core/ns_flock.py" describe --root "$root" 2>/dev/null || true)"
     if [[ "$desc" =~ pid=([0-9]+) ]]; then
         pid="${BASH_REMATCH[1]}"
         kill -0 "$pid" 2>/dev/null || return 1
@@ -551,11 +551,11 @@ gates_observer_runner_inventory() {
 gates_run_observer_fast_gates() {
     run_gate "observer prerequisites" availability gates_observer_preflight \
      && run_gate "lane audit mutation controls" lane-mutations \
-        python3 "$NS_DIR/tools/lane-visibility-audit-test.py" \
+        python3 "$NS_DIR/tools/tests/lane-visibility-audit-test.py" \
      && run_gate "lane audit unit tests" observer-unit \
-        python3 "$NS_DIR/tools/test_lane_visibility_audit.py" \
+        python3 "$NS_DIR/tools/tests/test_lane_visibility_audit.py" \
      && run_gate "lane declarations" lane-audit \
-        python3 "$NS_DIR/tools/lane-visibility-audit.py" \
+        python3 "$NS_DIR/tools/diagnostics/lane-visibility-audit.py" \
      && run_gate "observer runner inventory" runner-inventory gates_observer_runner_inventory
 }
 
@@ -601,16 +601,16 @@ gates_observer_select_mode() {
     # it takes FAST like a test-manifest addition, but that ONE module also runs here
     # (gates_run_observer_route), so the edit is still executed before CI. Any
     # other policy path in the same diff still escalates to FULL.
-    if grep -qx 'SheepShaver/tools/test_gates_task_portable.py' <<<"$changed"; then
+    if grep -qx 'SheepShaver/tools/tests/test_gates_task_portable.py' <<<"$changed"; then
         gate_tests=1
     fi
     for path in tools/gates.sh tools/observer-tier-surfaces.txt \
         SheepShaver/Makefile SheepShaver/mk/microtests.mk \
         .github/workflows/tool-tests.yml .github/workflows/machine-tests.yml \
-        SheepShaver/tools/lane-visibility-audit-test.py \
-        SheepShaver/tools/test_lane_visibility_audit.py \
-        SheepShaver/tools/lane-visibility-audit.py \
-        SheepShaver/tools/test_tool_test_runner_inventory.py \
+        SheepShaver/tools/tests/lane-visibility-audit-test.py \
+        SheepShaver/tools/tests/test_lane_visibility_audit.py \
+        SheepShaver/tools/diagnostics/lane-visibility-audit.py \
+        SheepShaver/tools/tests/test_tool_test_runner_inventory.py \
         tools/test_observer_registry.py; do
         local changed_path
         while IFS= read -r changed_path; do
@@ -653,8 +653,9 @@ gates_run_observer_route() {
 gates_gate_selector_tests() {
     local iso rc=0
     iso="$(mktemp -d "${TMPDIR_GATES:-/tmp}/gate-selector-XXXXXX")" || return 2
-    ( cd "$NS_DIR/tools" \
-        && NS_HOST_EXCLUSIVE_ROOT="$iso/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= \
+    ( cd "$NS_DIR/tools/tests" \
+        && PYTHONPATH="$NS_DIR/tools/tests:$NS_DIR/tools${PYTHONPATH:+:$PYTHONPATH}" \
+           NS_HOST_EXCLUSIVE_ROOT="$iso/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= \
            NS_BOOT_FLOCK_ROOT="$iso/boot-flock" NS_GUI_LOCK_ROOT="$iso/gui-lock" \
            NS_BOOT_LOCK_ROOT="$iso/no-boot-lock" NS_BOOT_SHARED_ROOT="$iso/boot-shared" \
            NS_BOOT_SHARED_MAX=64 python3 -m unittest -v test_gates_task_portable ) || rc=$?
@@ -687,9 +688,9 @@ gates_observer_registry_validate() {
     for required in \
         tools/observer-tier-surfaces.txt tools/gates.sh \
         SheepShaver/Makefile SheepShaver/mk/microtests.mk \
-        SheepShaver/tools/test_gates_task_portable.py \
-        SheepShaver/tools/lane-visibility-audit.py \
-        SheepShaver/tools/test_nk_dr_stack_transition_observer.py \
+        SheepShaver/tools/tests/test_gates_task_portable.py \
+        SheepShaver/tools/diagnostics/lane-visibility-audit.py \
+        SheepShaver/tools/tests/test_nk_dr_stack_transition_observer.py \
         SheepShaver/src/machine/nk_dr_boundary_observer.cpp; do
         gates_observer_registry_has_entry "$required" <<<"$entries" \
             || { echo "observer surface registry omits required policy entry: $required"; return 2; }
@@ -828,7 +829,7 @@ gates_host_lock_mode() {
 
 gates_host_lock_describe() {
     local root="${GATES_LOCK_ROOT:-${NS_GATES_LOCK_ROOT:-/tmp/ns-gates-lock}}"
-    python3 -I -S "$NS_DIR/tools/ns_flock.py" describe --root "$root" 2>/dev/null || echo "no holder"
+    python3 -I -S "$NS_DIR/tools/core/ns_flock.py" describe --root "$root" 2>/dev/null || echo "no holder"
 }
 
 gates_host_lock_acquire() {
@@ -865,7 +866,7 @@ gates_host_lock_acquire() {
     }
     command -v python3 >/dev/null 2>&1 || { echo "gates.sh: python3 is required for the host gate lock"; return 2; }
     status="$(mktemp "${TMPDIR:-/tmp}/gates-lock-status.XXXXXX")" || return 2
-    python3 -I -S "$NS_DIR/tools/ns_flock.py" hold-for-parent \
+    python3 -I -S "$NS_DIR/tools/core/ns_flock.py" hold-for-parent \
         --root "$GATES_LOCK_ROOT" \
         --mode "$GATES_LOCK_MODE" \
         --cap "$cap" \
@@ -947,7 +948,7 @@ gates_gui_lock_acquire() {
         return 0
     fi
     status="$(mktemp "${TMPDIR:-/tmp}/gates-gui-status.XXXXXX")" || return 2
-    python3 -I -S "$NS_DIR/tools/ns_flock.py" hold-for-parent \
+    python3 -I -S "$NS_DIR/tools/core/ns_flock.py" hold-for-parent \
         --root "$GATES_GUI_LOCK_ROOT" \
         --mode exclusive \
         --cap 1 \
@@ -978,7 +979,7 @@ gates_gui_lock_acquire() {
         now=$(date +%s)
         waited=$((now - start))
         if (( waited >= 2 && queued == 0 )); then
-            echo "gates.sh: QUEUED for GUI focus lock ($GATES_GUI_LOCK_ROOT/lock) held by: $(python3 -I -S "$NS_DIR/tools/ns_flock.py" describe --root "$GATES_GUI_LOCK_ROOT" 2>/dev/null || echo busy)"
+            echo "gates.sh: QUEUED for GUI focus lock ($GATES_GUI_LOCK_ROOT/lock) held by: $(python3 -I -S "$NS_DIR/tools/core/ns_flock.py" describe --root "$GATES_GUI_LOCK_ROOT" 2>/dev/null || echo busy)"
             queued=1
         fi
         sleep 1
@@ -1009,16 +1010,16 @@ gates_gui_lock_release() {
 # keeps its task-observer requirement. It does NOT establish that a tool change
 # is harmless to a boot: a boot-path tool (ss-slot-boot.sh, sheep) is covered by
 # its offline unit tests here, not by a boot.
-GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/gen_video_ndrv.py
-    SheepShaver/tools/gen_ata_overlay.py SheepShaver/tools/apm.py SheepShaver/tools/ata_driver.py
-    SheepShaver/tools/ns-ccache
-    SheepShaver/tools/check_jit_codegen.py SheepShaver/tools/test_xlate_leaf_nosimd.py
-    SheepShaver/tools/jit_dispatch_profile_gate.py SheepShaver/tools/jit_indirect_profile_gate.py
-    SheepShaver/tools/jit_gap_target_live_gate.py
-    SheepShaver/tools/test_bootstack_resource_coupling.py
-    SheepShaver/tools/test_bootstack_resource_runtime_mutations.py
-    SheepShaver/tools/test_jit_fast_dispatch_canonical_handoff.py
-    SheepShaver/tools/test_jit_sfx_queue_probe_codegen.py"
+GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/core/gen_video_ndrv.py
+    SheepShaver/tools/core/gen_ata_overlay.py SheepShaver/tools/core/apm.py SheepShaver/tools/core/ata_driver.py
+    SheepShaver/tools/core/ns-ccache SheepShaver/tools/ns-ccache
+    SheepShaver/tools/diagnostics/check_jit_codegen.py SheepShaver/tools/tests/test_xlate_leaf_nosimd.py
+    SheepShaver/tools/diagnostics/jit_dispatch_profile_gate.py SheepShaver/tools/diagnostics/jit_indirect_profile_gate.py
+    SheepShaver/tools/diagnostics/jit_gap_target_live_gate.py
+    SheepShaver/tools/tests/test_bootstack_resource_coupling.py
+    SheepShaver/tools/tests/test_bootstack_resource_runtime_mutations.py
+    SheepShaver/tools/tests/test_jit_fast_dispatch_canonical_handoff.py
+    SheepShaver/tools/tests/test_jit_sfx_queue_probe_codegen.py"
 
 # gates_tools_scope -- prints the offending paths. Returns 0 eligible, 4 eligible
 # because nothing changed, 1 a non-tool path changed, 3 a registered observer
@@ -1167,10 +1168,10 @@ _gates_is_host_cpp_path() {
         SheepShaver/src/sheepssl/*|\
         SheepShaver/src/Unix/vde_reconnect_test.cpp|\
         SheepShaver/src/Unix/vde_reconnect.h|\
-        SheepShaver/tools/vde-guest-peer.cpp|\
-        SheepShaver/tools/test-vde-*.sh|\
+        SheepShaver/tools/core/vde-guest-peer.cpp|\
+        SheepShaver/tools/tests/test-vde-*.sh|\
         SheepShaver/tools/guest-tools-launcher/*|\
-        SheepShaver/tools/make-guest-tools-disc.py|\
+        SheepShaver/tools/core/make-guest-tools-disc.py|\
         SheepShaver/mk/host-tools.mk|\
         *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml) return 0 ;;
     esac
@@ -1390,7 +1391,7 @@ gates_build_config_preflight() {
     local unix="$NS_DIR/src/Unix" rule tok f stale="" toks=() inputs=() out
     if [[ ! -f "$unix/Makefile" ]]; then
         echo "tree not configured: $unix/Makefile is missing"
-        echo "Remedy: run the configure block in README.md (SheepShaver/tools/sheep doctor names it)."
+        echo "Remedy: run the configure block in README.md (SheepShaver/tools/core/sheep doctor names it)."
         return 2
     fi
     rule="$(sed -n 's/^Makefile:[[:space:]]*//p' "$unix/Makefile" | head -1)"
@@ -1415,7 +1416,7 @@ gates_build_config_preflight() {
         echo "stale configure: $stale newer than the configured SheepShaver/src/Unix/Makefile (#1197)"
         echo "Remedy: cd SheepShaver/src/Unix && rm -rf obj && NO_CONFIGURE=1 ./autogen.sh && ./configure <your flags>"
         echo "        (the README configure block; \`src/Unix/config.status --config\` prints the flags this tree used;"
-        echo "        SheepShaver/tools/sheep doctor reports configure state)"
+        echo "        SheepShaver/tools/core/sheep doctor reports configure state)"
         return 2
     fi
     return 0
@@ -2011,9 +2012,9 @@ fi
 
 if [[ "$TIER" == "golden" ]]; then
     run_gate "golden path readiness" golden-readiness \
-        "$NS_DIR/tools/sheep" doctor --require golden \
+        "$NS_DIR/tools/core/sheep" doctor --require golden \
      && run_gate "e2e-golden-path (SheepStation golden journey)" golden-journey \
-        python3 "$NS_DIR/tools/golden_path_gate.py" -- \
+        python3 "$NS_DIR/tools/core/golden_path_gate.py" -- \
             make -C "$NS_DIR" e2e-golden-path "GOLDEN_ARGS=${NS_GOLDEN_ARGS:-}" \
      || { verdict FAIL; exit 1; }
     verdict PASS || exit $?
@@ -2076,7 +2077,7 @@ _machine_assets=()
 _machine_advisory=""
 if [[ "$TIER" == "docs" ]]; then
     :  # the docs tier builds nothing and runs no machine suite
-elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/sheep" rom-newworld)"; then
+elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/core/sheep" rom-newworld)"; then
     _machine_assets+=("NS_TEST_TRAMP_ROM=$_tramp_rom")
     # Match an explicit sibling override (ROM 8.8.1 via NS_SHEEP_ROM_NEWWORLD) to its own checksum.
     _tramp_md5="$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$_tramp_rom" 2>/dev/null || true)"
@@ -2084,13 +2085,13 @@ elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/sheep" rom-newworld)"; the
         _machine_assets+=("NS_TEST_TRAMP_ROM_CHECKSUM=0xec96aeb6")
     fi
     echo "gates.sh: machine suite asset NS_TEST_TRAMP_ROM <- sheep resolve rom-newworld: $_tramp_rom"
-    if _tramp_elf="$(gates_resolve_asset "$NS_DIR/tools/sheep" trampoline-elf)"; then
+    if _tramp_elf="$(gates_resolve_asset "$NS_DIR/tools/core/sheep" trampoline-elf)"; then
         _machine_assets+=("NS_M18_ASSET=$_tramp_elf")
         echo "gates.sh: machine suite asset NS_M18_ASSET <- sheep resolve trampoline-elf (md5-checked): $_tramp_elf"
     else
         echo "gates.sh: machine suite asset trampoline-elf UNRESOLVED (sheep resolve --deep trampoline-elf); test falls back to the /tmp staged path"
     fi
-elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/sheep" rom-newworld-922)" \
+elif _tramp_rom="$(gates_resolve_asset "$NS_DIR/tools/core/sheep" rom-newworld-922)" \
      && _tramp_elf="$(gates_extract_trampoline_v0228 "$NS_DIR" "$_tramp_rom" "$TMPDIR_GATES")"; then
     # The trampoline-elf asset is the v02.27 payload; never pair it with v02.28.
     _tramp_checksum="$GATES_TRAMP_CHECKSUM_V0228"

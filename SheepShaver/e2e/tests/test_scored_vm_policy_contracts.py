@@ -49,8 +49,8 @@ def statement(body, source):
      "vm_policy.policy_failures(text, expect=expect, disk_asks_for_vm=known_request)"),
     ("run_appleworks_smoke.py", "qualify_workload_vm", APP_POLICY),
     ("run_newworld_workload.py", "qualify_workload_vm", APP_POLICY),
-    ("run_photoshop_smoke.py", "_qualify_vm",
-     "vm_policy.policy_failures(log, expect=policy, disk_asks_for_vm=True if source == DEFAULT_DISK.resolve() else None)"),
+    ("sse2e/photoshop_evidence.py", "_qualify_vm",
+     "_s().vm_policy.policy_failures(log, expect=policy, disk_asks_for_vm=True if source == _s().DEFAULT_DISK.resolve() else None)"),
 ])
 def test_policy_failures_feed_the_scoring_decision(filename, helper, call):
     body = function(filename, helper)

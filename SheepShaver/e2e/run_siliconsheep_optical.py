@@ -11,8 +11,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import fast_path, imagecmp, native_nvram, siliconsheep, uidump, vnc as vnc_driver
+from sse2e import fast_path, imagecmp, native_nvram, session, siliconsheep, uidump
 from sse2e.vnc import Vnc
+from sse2e import vnc as vnc_driver
 
 import run_newworld
 import run_siliconsheep_import as imported
@@ -127,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     adapter = siliconsheep.PackagedAcceptance(
         args.package_binary, library, emulator=args.emulator,
     )
+    if session.resolve_console_transport() != "vnc":
+        adapter.console_owner_pid = os.getpid()
     request = work / "create.json"
     imported.create_request(request, source)
     created = adapter.create(request)
@@ -157,13 +160,14 @@ def main(argv: list[str] | None = None) -> int:
         if ready is None or "[SYSV] osVersion=0x0922" not in text:
             raise siliconsheep.AcceptanceError(f"{label} did not reach Mac OS 9.2.2 Finder")
         port = vnc_port(vm_home)
-        if port != declared_vnc_port:
-            raise siliconsheep.AcceptanceError(
-                f"packaged launch replaced isolated VNC port {declared_vnc_port} with {port}"
-            )
-        if port <= 0 or not run_newworld.wait_for_socket(port, 20.0):
-            raise siliconsheep.AcceptanceError(f"{label} did not expose its VNC endpoint")
-        vnc = Vnc(port=port)
+        if session.resolve_console_transport() == "vnc":
+            if port != declared_vnc_port:
+                raise siliconsheep.AcceptanceError(
+                    f"packaged launch replaced isolated VNC port {declared_vnc_port} with {port}"
+                )
+            if port <= 0 or not run_newworld.wait_for_socket(port, 20.0):
+                raise siliconsheep.AcceptanceError(f"{label} did not expose its VNC endpoint")
+        vnc = session.open_console_for_log(boot_log, legacy_port=port)
         # Import medium: it has no Setup Assistant startup item (see quit_first_boot_assistant).
         installer.quit_first_boot_assistant(vnc, ui, proc, boot_log, required=False)
         return proc, reader, boot_log, vnc

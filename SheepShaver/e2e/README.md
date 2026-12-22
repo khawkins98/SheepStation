@@ -213,13 +213,10 @@ raise `ValueError` locally so the same connection remains usable. With
 Single uppercase keys and `type_text_with_modifier` retain their raw client
 semantics.
 
-Offline controls in `tests/test_vnc_text_wire.py` execute the production wrapper,
-`api.connect`, synchronous proxy, actual factories/client and inherited RFB packet
-writer using a memory transport and immediate reactor callbacks. They verify
-ordinary type-4 wire edges, not a handshake, network delivery, SDL/ADB acceptance
-or guest document bytes. They do not establish a cause or repair of issue [#2435](https://github.com/khawkins98/NewSheep/issues/2435)'s
-original 333 Characters / 43 Words result; full workload and lifecycle acceptance
-remain open. Run `make e2e-test` for the offline harness gate.
+Legacy RFB wire tests (`test_vnc_text_wire.py` and sibling `test_vnc*.py` suites)
+were retired in Wave 4 (#156) once `RpcConsole` (C2.0 RPC + SHM) replaced
+`vncdotool` as the default console transport. Run `make e2e-test` for the
+offline harness gate (including `tests/test_rpc_console_frame.py`).
 
 ## AppleTalk Echo and Restart over private VDE (9.2.2)
 

@@ -16,10 +16,10 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from sse2e import (fast_path, imagecmp, observe, phase_profile, rpc, shutdown_wait, siliconsheep,
-                   uidump, vnc as vnc_driver)
-from sse2e import guest_software_update, install_patch_receipt, install_stall
+from sse2e import (fast_path, imagecmp, observe, phase_profile, rpc, session,
+                   shutdown_wait, siliconsheep, uidump, vnc as vnc_driver)
 from sse2e.vnc import Vnc
+from sse2e import guest_software_update, install_patch_receipt, install_stall
 from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
@@ -1957,6 +1957,8 @@ def main(argv: list[str] | None = None) -> int:
     adapter = siliconsheep.PackagedAcceptance(
         args.package_binary, library, emulator=args.emulator,
     )
+    if session.resolve_console_transport() != "vnc":
+        adapter.console_owner_pid = os.getpid()
     created = adapter.create(request)
     profile = created["profile"]
     vm_id = str(profile["id"])
@@ -1977,14 +1979,16 @@ def main(argv: list[str] | None = None) -> int:
     if sysv_mono is None:
         raise siliconsheep.AcceptanceError("fresh installer did not reach 9.2.2")
 
-    port_text = next(
-        (line.split(None, 1)[1] for line in (vm_home / "prefs").read_text().splitlines()
-         if line.startswith("vncport ")), "0",
-    )
-    port = int(port_text)
-    if not run_newworld.wait_for_socket(port, timeout=20.0):
-        raise siliconsheep.AcceptanceError("packaged VM did not expose its declared VNC port")
-    vnc: Vnc | None = Vnc(port=port)
+    legacy_port: int | None = None
+    if session.resolve_console_transport() == "vnc":
+        port_text = next(
+            (line.split(None, 1)[1] for line in (vm_home / "prefs").read_text().splitlines()
+             if line.startswith("vncport ")), "0",
+        )
+        legacy_port = int(port_text)
+        if not run_newworld.wait_for_socket(legacy_port, timeout=20.0):
+            raise siliconsheep.AcceptanceError("packaged VM did not expose its declared VNC port")
+    vnc = session.open_console_for_log(boot_log, legacy_port=legacy_port)
     try:
         snap, dialog = wait_for_initial_dialog(dump_dir, proc)
         (artifacts / "initial-ui.txt").write_text(snap.render() + "\n")
@@ -2034,7 +2038,7 @@ def main(argv: list[str] | None = None) -> int:
             raise siliconsheep.AcceptanceError(
                 "post-initialization relaunch did not return to the 9.2.2 installer Finder"
             )
-        vnc = Vnc(port=port)
+        vnc = session.open_console_for_log(boot_log, legacy_port=legacy_port)
         volume = uidump.snapshot(dump_dir, timeout=10.0)
         if not volume.find(title="Mac OS 9.2.2"):
             volume = finder_open_and_wait(vnc, dump_dir, proc, "Mac OS 9.2.2")
@@ -2112,7 +2116,7 @@ def main(argv: list[str] | None = None) -> int:
     if ready is None or "[SYSV] osVersion=0x0922" not in target_text:
         raise siliconsheep.AcceptanceError("installed target did not reach 9.2.2 Finder/READY")
 
-    target_vnc = Vnc(port=port)
+    target_vnc = session.open_console_for_log(target_boot, legacy_port=legacy_port)
     try:
         quit_first_boot_assistant(target_vnc, target_dump, target_proc, target_boot)
         # The installed target can open fixed-disk partition windows at Finder startup. Capture

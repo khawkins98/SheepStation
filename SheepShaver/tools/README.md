@@ -752,7 +752,7 @@ vars). Read the plugin header before citing a number — several carry explicit 
 | `qemu-gsl-order-plugin.c` | Ordered `GetSharedLibrary` trace — the by-name CFM request *order* an aggregate census cannot give. |
 | `qemu-lr-probe-plugin.c` / `qemu-r2-probe-plugin.c` | Capture `LR` (+`r2`/`r1`), or `r2` (TOC), at target PCs — names the runtime invoker of a fully dispatched CFM routine. |
 | `qemu-h1-plugin.c` | S1 H1 differential: `mtsr`/`mtsrin` reload rate + EA distribution on a working Finder boot. |
-| `qemu-wp4-program3-plugin.c` + `qemu-wp4-program3.py` | WP4 schema-3 program-vector supplier experiment (one illegal or privileged stimulus); see [`qemu-wp4-program3.md`](qemu-wp4-program3.md). |
+| `qemu-wp4-program3-plugin.c` + `qemu-wp4-program3.py` | WP4 schema-3 program-vector supplier experiment (one illegal or privileged stimulus); see [`qemu_oracle/qemu-wp4-program3.md`](qemu_oracle/qemu-wp4-program3.md). |
 | `qemu-final-selection-rom.h`, `qemu-final-selection-state.h`, `qemu-selector0-bridge-state.h` | Portable state machines shared by the rig, with `qemu-final-selection-rom-test.c`, `qemu-final-selection-state-test.c` and `qemu-selector0-bridge-state-test.c` as their self-tests; build with the tests, not standalone. |
 | `qemu-observer-patches/` | Pinned QEMU source patches + `verify_qemu_observer_build.py` build receipt — see its `README.md`. |
 | `qemu-922-installer-media.py` | Pinned 9.2.2 source ISO + v02.27 ROM admission for a **zero-input** QEMU copy-stage oracle. The rig makes a private COW CD, swaps and reads back the exact ROM, and pairs it with a private 4 GiB target clone at 256 MiB RAM. It does not drive Drive Setup or the installer. |

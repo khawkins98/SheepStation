@@ -647,8 +647,11 @@ class JourneyContext:
                 vnc_or_none() if callable(vnc_or_none) else getattr(self.driver, "vnc", None)
             )
         if vnc_client is None and self.session is not None:
-            vnc_client = getattr(self.session, "vnc", None) or getattr(
-                self.session, "_vnc_client", None
+            vnc_client = (
+                getattr(self.session, "console", None)
+                or getattr(self.session, "vnc", None)
+                or getattr(self.session, "_console_client", None)
+                or getattr(self.session, "_vnc_client", None)
             )
         effective_runner = runner if runner is not None else self.session
         return capture_state(

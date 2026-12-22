@@ -108,7 +108,7 @@ def _check(name: str, status: str, detail: str = "", remedy: str = "") -> Check:
 
 
 def check_venv() -> Check:
-    """The harness runs under its own venv (twisted/vncdotool); `make e2e` bootstraps it."""
+    """The harness runs under its own venv (pytest/Pillow/imagehash); `make e2e` bootstraps it."""
     if VENV_PYTHON.exists():
         return _check("e2e-venv", OK, "e2e/.venv ready")
     return _check("e2e-venv", FAIL, "e2e/.venv missing — the harness cannot start",

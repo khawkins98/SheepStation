@@ -57,8 +57,9 @@ def _run(module, runner, at_launch, source, artifacts, monkeypatch):
         return apps.main(["simpletext", "--native-nvram", "off",
                           "--artifact-dir", str(artifacts)])
 
-    monkeypatch.setattr(module, "wait_for_port", lambda *_: True)
-    monkeypatch.setattr(module, "Vnc", lambda **_: Mock())
+    monkeypatch.setattr(module, "wait_for_port", lambda *_: True, raising=False)
+    monkeypatch.setattr(module, "Vnc", lambda **_: Mock(), raising=False)
+    monkeypatch.setattr(runner, "attach_console", lambda *a, **k: Mock(), raising=False)
     monkeypatch.setattr(module.drive, "_await_ready", lambda *a, **k: True)
     if module is appleworks:
         monkeypatch.setenv("NS_E2E_APPLEWORKS_DISK", str(source))

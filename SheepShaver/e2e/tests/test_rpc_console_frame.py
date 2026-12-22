@@ -811,9 +811,9 @@ def test_rpc_console_held_menu_cleanup_error(tmp_path):
 
 
 def test_session_and_driver_transport_selection_and_owner_pid(tmp_path, monkeypatch):
-    # 1. Default transport stays "vnc" when NS_E2E_CONSOLE_TRANSPORT is unset.
+    # 1. Default transport flips to "shm" when NS_E2E_CONSOLE_TRANSPORT is unset.
     monkeypatch.delenv("NS_E2E_CONSOLE_TRANSPORT", raising=False)
-    assert session_mod.resolve_console_transport() == "vnc"
+    assert session_mod.resolve_console_transport() == "shm"
     with pytest.raises(ValueError, match="unknown console_transport"):
         session_mod.resolve_console_transport("metal")
 
@@ -1069,8 +1069,11 @@ def test_rpc_console_never_initializes_twisted_reactor(tmp_path):
         "    r = c.capture_joined(tmp / 'out.png')\n"
         "    assert r['transport'] == 'shm'\n"
         "assert not vnc.reactor_stopped()\n"
-        "from twisted.internet import reactor\n"
-        "assert not getattr(reactor, '_startedBefore', False)\n"
+        "try:\n"
+        "    from twisted.internet import reactor\n"
+        "    assert not getattr(reactor, '_startedBefore', False)\n"
+        "except ImportError:\n"
+        "    assert 'twisted' not in sys.modules\n"
         "print('NO_REACTOR_OK')\n"
     )
     proc = subprocess.run(
@@ -1090,12 +1093,13 @@ def test_run_newworld_console_transport_selection_and_shm_main(tmp_path, monkeyp
     binary = tmp_path / "SheepShaver"
     binary.write_text("binary")
 
-    # Default stays "vnc" when libvncserver is present or linkage cannot be probed.
+    # Default resolves to "shm" even when libvncserver is present or linkage cannot be probed.
     monkeypatch.delenv("NS_E2E_CONSOLE_TRANSPORT", raising=False)
     monkeypatch.setattr(run_newworld, "binary_supports_vnc", lambda _b: True)
-    assert run_newworld.resolve_newworld_console_transport(SimpleNamespace(console_transport=None, pref=[]), binary) == "vnc"
+    assert run_newworld.resolve_newworld_console_transport(SimpleNamespace(console_transport=None, pref=[]), binary) == "shm"
     monkeypatch.setattr(run_newworld, "binary_supports_vnc", lambda _b: None)
-    assert run_newworld.resolve_newworld_console_transport(SimpleNamespace(console_transport=None, pref=[]), binary) == "vnc"
+    assert run_newworld.resolve_newworld_console_transport(SimpleNamespace(console_transport=None, pref=[]), binary) == "shm"
+    assert run_newworld.resolve_newworld_console_transport(SimpleNamespace(console_transport="vnc", pref=[]), binary) == "vnc"
 
     # --without-vnc binaries and --pref vncserver=false flip automatically to "shm".
     assert run_newworld.resolve_newworld_console_transport(

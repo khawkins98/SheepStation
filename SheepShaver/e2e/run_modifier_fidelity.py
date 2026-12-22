@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 
 from sse2e import config, disk, drive, fast_path, harness, modifier_fidelity, runner, uidump
-from sse2e.runner import Runner
 from sse2e.vnc import Vnc
+from sse2e.runner import Runner
 
 HERE = Path(__file__).parent
 EMULATOR = HERE.parent / "src" / "Unix" / "SheepShaver"
@@ -244,7 +244,7 @@ def main() -> int:
         if not drive._await_ready(emulator, drive.READY_TIMEOUT):
             time.sleep(2.0)
 
-        vnc = Vnc(port=VNCPORT)
+        vnc = emulator.attach_console(legacy_port=VNCPORT)
         try:
             # The benchmark disk auto-launches Speedometer. Typing into it instead of
             # the Finder is exactly how the earlier pixel version fooled itself, so

@@ -32,12 +32,11 @@ TOOLS_DIR = REPO_ROOT / "SheepShaver" / "tools"
 sys.path.insert(0, str(E2E_DIR))
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
+from sse2e import vnc as vnc_mod
 
 from sheeplib.dumps import dumps_root  # noqa: E402
-from sse2e import fast_path, ocr  # noqa: E402
-from sse2e import vnc as vnc_mod  # noqa: E402
+from sse2e import fast_path, ocr, session  # noqa: E402
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 
 SLOT_BOOT = REPO_ROOT / "SheepShaver" / "tools" / "ss-slot-boot.sh"
 SLOTS_ROOT = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
@@ -285,6 +284,8 @@ def run_one(
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True)
     label = f"cb-ab-r{run_idx}-{arm_name}-{uuid.uuid4().hex[:6]}"
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
     cmd = mark_test_boot([
         str(SLOT_BOOT),
         "--profile", "newworld-native-product-v0228",
@@ -298,6 +299,7 @@ def run_one(
         "--env", f"NS_M18_ATAPI_IMAGE={cd_img}",
         "--env", "NS_SDL_HIDE_WINDOW=1",
         "--env", f"NS_UI_AUTH={ui_auth}",
+        *[arg for k, v in console_env.items() for arg in ("--env", f"{k}={v}")],
     ])
     wrap_log = (run_dir / "wrap.log").open("w")
     proc = subprocess.Popen(cmd, stdout=wrap_log, stderr=subprocess.STDOUT)
@@ -312,17 +314,12 @@ def run_one(
         emu_pid = int(lease["emu_pid"])
         vnc_port = vnc_port_from_prefs(slot_rundir / "prefs")
 
-        deadline = t_emu0 + 45.0
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError(f"SheepStation exited early rc={proc.returncode}")
-            try:
-                with socket.create_connection(("127.0.0.1", vnc_port), timeout=0.2):
-                    pass
-                break
-            except OSError:
-                time.sleep(0.1)
-        vnc = Vnc(port=vnc_port)
+        vnc = session.open_console_for_log(
+            slot_rundir / "boot.log",
+            timeout=45.0,
+            expected_peer_pid=emu_pid,
+            legacy_port=vnc_port,
+        )
 
         tmp = run_dir / "_poll.png"
         t_boot = time.monotonic()

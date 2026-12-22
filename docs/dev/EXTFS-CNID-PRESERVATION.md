@@ -16,7 +16,7 @@ Classic Mac OS Finder, open file control blocks (`fcbFlNm`), working directory c
 
 ## Verification
 
-Tested by `test_live_root_cnid_preservation` in [`SheepShaver/tools/test_extfs_catalog.py`](../../SheepShaver/tools/test_extfs_catalog.py), which verifies:
+Tested by `test_live_root_cnid_preservation` in [`SheepShaver/tools/test_extfs_catalog.py`](../../SheepShaver/tools/tests/test_extfs_catalog.py), which verifies:
 
 - Adding a second live root leaves all surviving CNIDs, `parent_id` links, and `kFSMGetCatInfo` lookups intact.
 - Retiring the added root removes only its CNIDs while preserving every surviving CNID and leaving retired CNIDs unissued on subsequent creates (`next_cnid` monotonic).

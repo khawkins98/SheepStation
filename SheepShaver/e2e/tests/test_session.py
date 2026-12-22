@@ -419,6 +419,7 @@ def test_guest_session_lifecycle_attach_restart_and_shutdown(tmp_path, monkeypat
         dump_dir,
         slot=3,
         admission_mode="shared",
+        console_transport="vnc",
         native=native_nvram.LaunchInputs(mode="on", bundle=tmp_path / "vm.sheepvm"),
         runner_factory=FakeSlotRunner,
         vnc_factory=lambda port: SimpleNamespace(port=port, raw=fake_vnc, close=lambda: None),

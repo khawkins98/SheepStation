@@ -17,6 +17,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+_CORE_DIR = str(Path(__file__).resolve().parents[1] / "core")
+if _CORE_DIR not in sys.path:
+    sys.path.insert(0, _CORE_DIR)
 import apm
 
 from . import catalog, hfs, media, software_stage

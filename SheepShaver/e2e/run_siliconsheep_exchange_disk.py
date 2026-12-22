@@ -18,8 +18,8 @@ from typing import Any
 
 from sse2e.library_manifest import read_manifest
 
-from sse2e import fast_path, native_nvram, siliconsheep, uidump, vnc as vnc_driver
-from sse2e.vnc import Vnc
+from sse2e import fast_path, native_nvram, session, siliconsheep, uidump
+from sse2e import vnc as vnc_driver
 from sse2e.console_frame import RpcConsole
 from sse2e.session import powerdown_ack_count, reset_ack_count
 
@@ -310,7 +310,7 @@ def launch_to_finder(
     previous_log: Path | None,
     declared_vnc_port: int | None,
     boot_log_timeout: float = installer.PACKAGED_BOOT_LOG_TIMEOUT_SECONDS,
-) -> tuple[subprocess.Popen[str], run_newworld.OutputReader, Path, Vnc | RpcConsole]:
+) -> tuple[subprocess.Popen[str], run_newworld.OutputReader, Path, Any]:
     proc = adapter.launch(vm_id, {
         **siliconsheep.STARTUP_MEMORY_ALERT_OVERLAY, "NS_INPUT_LOCKOUT": "1",
         "NS_UI_DUMP_DIR": str(ui), "NS_UI_FOREGROUND_SNAPSHOT": "1",
@@ -344,14 +344,15 @@ def launch_to_finder(
     if declared_vnc_port is None:
         return proc, reader, log, qualification_console(adapter, text)
     port = optical.vnc_port(vm_home)
-    if port != declared_vnc_port:
-        raise siliconsheep.AcceptanceError(
-            f"packaged launch replaced isolated VNC port "
-            f"{declared_vnc_port} with {port}"
-        )
-    if not run_newworld.wait_for_socket(port, 20.0):
-        raise siliconsheep.AcceptanceError("Exchange Disk boot did not expose VNC")
-    return proc, reader, log, Vnc(port=port)
+    if session.resolve_console_transport() == "vnc":
+        if port != declared_vnc_port:
+            raise siliconsheep.AcceptanceError(
+                f"packaged launch replaced isolated VNC port "
+                f"{declared_vnc_port} with {port}"
+            )
+        if not run_newworld.wait_for_socket(port, 20.0):
+            raise siliconsheep.AcceptanceError("Exchange Disk boot did not expose VNC")
+    return proc, reader, log, session.open_console_for_log(log, legacy_port=port)
 
 
 def wait_for_content_indexing(dump_dir: Path, proc, *, timeout: float = 180.0) -> None:
@@ -479,6 +480,8 @@ def _main(argv: list[str] | None = None) -> int:
     adapter = siliconsheep.PackagedAcceptance(
         args.package_binary, library, emulator=args.emulator,
     )
+    if session.resolve_console_transport() != "vnc":
+        adapter.console_owner_pid = os.getpid()
     qualification_log = None
     source_disk_sha = imported.sha256(source) if not args.existing_library else None
     if args.existing_library:
@@ -675,7 +678,7 @@ def _main(argv: list[str] | None = None) -> int:
             "restarted exchange guest did not return to 9.2.2 Finder"
         )
     restart_port = optical.vnc_port(vm_home)
-    if restart_port != declared_vnc_port:
+    if session.resolve_console_transport() == "vnc" and restart_port != declared_vnc_port:
         raise siliconsheep.AcceptanceError(
             f"Restart replaced isolated VNC port "
             f"{declared_vnc_port} with {restart_port}"
@@ -683,7 +686,7 @@ def _main(argv: list[str] | None = None) -> int:
     # Eject removes only the medium for that emulator process. A cold relaunch
     # reattaches the configured image; opening the volume again proves both
     # halves rather than treating a retained product preference as reinsertion.
-    restart_vnc = Vnc(port=restart_port)
+    restart_vnc = session.open_console_for_log(restart_log, legacy_port=restart_port)
     wait_for_content_indexing(ui, proc)
     shared_gate.finder_focus_desktop(restart_vnc, ui, proc)
     reopened = installer.finder_open_and_wait(restart_vnc, ui, proc, volume_name)

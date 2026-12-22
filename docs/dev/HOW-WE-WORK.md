@@ -412,7 +412,7 @@ The distinct lease mechanisms and CPU units are owned by README-slots below.
   waiter is never starved by later shared arrivals, and crashed waiters release their ticket
   immediately via kernel `flock`.
 - **Record load for every measured boot; gate admission only when the claim needs it.**
-  Use [`ns-loadgate.sh`](../../SheepShaver/tools/ns-loadgate.sh), not a private substitute.
+  Use [`ns-loadgate.sh`](../../SheepShaver/tools/diagnostics/ns-loadgate.sh), not a private substitute.
   - **Functional correctness:** take `sample --phase pre --log <file>`, run
     `monitor --log <file>` during the guest, and retain `report --phase during --log <file>`.
     These existing commands record load without waiting for a threshold. Do **not** run

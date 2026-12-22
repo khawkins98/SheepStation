@@ -171,6 +171,7 @@ def test_first_vnc_operation_refusal(owned_slot, tmp_path, monkeypatch, operatio
         client = None
     attach = Mock(side_effect=lambda: owner.action(trigger))
     monkeypatch.setattr(guest, "attach_vnc", attach)
+    monkeypatch.setattr(guest, "attach_console", attach)
     driver = UiDriver(guest, vnc=client, artifacts_dir=tmp_path)
     classify = Mock(wraps=session.classify_lease_refusal)
     monkeypatch.setattr(session, "classify_lease_refusal", classify)

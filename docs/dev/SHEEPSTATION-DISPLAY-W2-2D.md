@@ -10,7 +10,7 @@ pre-registered **Gate 1** thresholds from
    now enforces both per-row pitch bounds (`row_offset >= 0 && row_bytes <= row_limit`)
    and total surface span checks, rejecting `x=7, width=2` on row 0 of an 8x4 surface
    identically to the last row while preserving valid negative relative coordinates
-   ([`test_nqd_geometry.cpp`](../../SheepShaver/src/machine/test_nqd_geometry.cpp),
+   ([`test_nqd_geometry.cpp`](../../SheepShaver/src/machine/tests/test_nqd_geometry.cpp),
    `162/162` checks passing).
 2. **Opt-in bounded 32-bit `FillRect` and `BitBlt` on `SheepStation Display` only:**
    `NS_SHEEPSTATION_DISPLAY_ACCEL=on` latches only when `NS_SHEEPSTATION_DISPLAY=1` is
@@ -32,7 +32,7 @@ Related code and retained host evidence:
 
 - Equivalence and 4-arm benchmark runner: [`SheepShaver/e2e/run_qd_accel_suite.py`](../../SheepShaver/e2e/run_qd_accel_suite.py)
 - Standalone Retro68 equivalence oracle: [`SheepShaver/tools/qd-accel-probe/qd_accel_probe.c`](../../SheepShaver/tools/qd-accel-probe/qd_accel_probe.c) and [`CMakeLists.txt`](../../SheepShaver/tools/qd-accel-probe/CMakeLists.txt)
-- Host 2D engine and NB2 resident bridge: [`SheepShaver/src/gfxaccel.cpp`](../../SheepShaver/src/gfxaccel.cpp), [`SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp), [`SheepShaver/tools/gen_video_ndrv.py`](../../SheepShaver/tools/gen_video_ndrv.py)
+- Host 2D engine and NB2 resident bridge: [`SheepShaver/src/gfxaccel.cpp`](../../SheepShaver/src/gfxaccel.cpp), [`SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp), [`SheepShaver/tools/gen_video_ndrv.py`](../../SheepShaver/tools/core/gen_video_ndrv.py)
 - Retained host artifact bundle: `/Users/Shared/macemu/dumps/w2-qd-accel-20261220/`
 
 ## 1. Provenance, build identity, and medium integrity

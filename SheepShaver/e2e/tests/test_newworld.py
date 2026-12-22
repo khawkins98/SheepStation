@@ -1873,6 +1873,7 @@ def test_newclassic_iso_922_guest_clock_na_and_non_newclassic_fail_closed(
     code = run_newworld.main([
         "--profile", profile, "--media", str(media), "--binary", str(binary),
         "--runs", "1", "--artifact-dir", str(artifact_dir), "--native-nvram", "off",
+        "--console-transport", "vnc",
         "--skip-mouse-capture-rpc", "--system-alert", "off",
     ])
     assert code == expected_status

@@ -369,7 +369,7 @@ def build_image_from_directory(source: Path, output: Path, *, volume_name: str,
     size = plan_volume_bytes(source)
     volume_name = unicodedata.normalize("NFC", volume_name)
     _validate_volume_name(volume_name)
-    helper = Path(__file__).resolve().parents[1] / "native-hfsplus.py"
+    helper = Path(__file__).resolve().parents[1] / "core" / "native-hfsplus.py"
     output.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
         [sys.executable, str(helper), "build", "--source", str(source),
@@ -671,7 +671,7 @@ def _normalizer_source_paths() -> tuple[Path, ...]:
     here = Path(__file__).resolve()
     return (
         here,
-        here.parent.parent / "native-hfsplus.py",
+        here.parent.parent / "core" / "native-hfsplus.py",
         Path(apm.__file__).resolve(),
         Path(media.__file__).resolve(),
     )

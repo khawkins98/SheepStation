@@ -667,7 +667,7 @@ def require_process_gone(identity: ProcessIdentity, run_dir: str | Path,
 # Analyzer invocation
 # ---------------------------------------------------------------------------
 
-ANALYZER = (Path(__file__).resolve().parents[1] / "tools" / "ns_hfs_vm_off_delta.py")
+ANALYZER = (Path(__file__).resolve().parents[1] / "tools" / "diagnostics" / "ns_hfs_vm_off_delta.py")
 
 #: The analyzer's exact (exit code, verdict) pairs. Any other combination means
 #: the tool did not answer the question it was asked, so it is INCONCLUSIVE --

@@ -133,7 +133,7 @@ def test_shared_app_admission_is_in_the_make_recipe(target, runner, lane):
     lines = read_makefile_text(apps.HERE.parent / "Makefile").splitlines()
     prefix, = [line for line in lines if line.startswith("NS_E2E_ADMIT = ")]
     assert shlex.split(prefix.split("=", 1)[1]) == [
-        "bash", "../tools/ns-boot-lock.sh", "shared", "--purpose",
+        "bash", "../tools/core/ns-boot-lock.sh", "shared", "--purpose",
         "make $@ ($(CURDIR))", "--",
     ]
     rule, = [i for i, line in enumerate(lines) if line.startswith(f"{target}:")]
@@ -472,11 +472,9 @@ def test_ready_failure_closes_vnc_before_raising(failing_wait, monkeypatch, tmp_
             events.append("close")
 
     class FakeRunner:
-        def vnc_port(self):
-            return 5999
+        def attach_console(self, *_args, **_kwargs):
+            return FakeVnc(5999)
 
-    monkeypatch.setattr(apps, "Vnc", FakeVnc)
-    monkeypatch.setattr(apps, "wait_for_port", lambda port: True)
     monkeypatch.setattr(apps, "_validate_provenance", lambda runner: ({}, {}, {}))
     clock = virtual_time(apps)
     monkeypatch.setattr(apps, "_capture", lambda *a, **kw: None)
@@ -505,11 +503,9 @@ def test_ready_success_leaves_vnc_open_for_the_lane(monkeypatch, tmp_path, virtu
             events.append("close")
 
     class FakeRunner:
-        def vnc_port(self):
-            return 5999
+        def attach_console(self, *_args, **_kwargs):
+            return FakeVnc(5999)
 
-    monkeypatch.setattr(apps, "Vnc", FakeVnc)
-    monkeypatch.setattr(apps, "wait_for_port", lambda port: True)
     monkeypatch.setattr(apps, "_validate_provenance", lambda runner: ({}, {}, {}))
     clock = virtual_time(apps)
     monkeypatch.setattr(apps, "_capture", lambda *a, **kw: None)

@@ -41,7 +41,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BACKLOGS = {"SheepShaver/tools/tool-test-runner-backlog.json": "SheepShaver/tools"}
+BACKLOGS = {"SheepShaver/tools/tool-test-runner-backlog.json": "SheepShaver/tools/tests"}
 UNITTEST = re.compile(r"-m\s+unittest\b(.*)")
 CD = re.compile(r"\bcd\s+([^\s;&|)]+)")
 WORKDIR = re.compile(r"^\s*working-directory:\s*['\"]?([^'\"\s#]+)")
@@ -161,6 +161,8 @@ def check(root: Path) -> list[str]:
             bases = [own / d for d in CD.findall(line)] + [root / d for d in CD.findall(line)]
             if rel.endswith(".mk") and own.name == "mk":
                 bases += [own.parent]
+            elif rel == "tools/gates.sh":
+                bases += [root / "SheepShaver/tools", root / "SheepShaver/e2e"]
             bases += workdirs + [own, root]
             names = []
             for m in UNITTEST.finditer(line):

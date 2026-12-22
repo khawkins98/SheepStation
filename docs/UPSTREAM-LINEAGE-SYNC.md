@@ -615,7 +615,7 @@ at 30 bytes. Fourteen copies produced a 32-byte candidate. Keeping 21 stem bytes
 the six-byte hash tag and extension split a character, leaving byte `0x93` before `#`.
 Core Foundation could not decode the 31-byte result. ASCII controls of 30–36 bytes decoded
 under MacRoman. Separately, ア (`8341`) and ヂ (`8361`) folded to the same lookup key.
-A temporary extension of the [ExtFS harness](../SheepShaver/tools/test_extfs_security.py)
+A temporary extension of the [ExtFS harness](../SheepShaver/tools/tests/test_extfs_security.py)
 used the macOS backend and two real temporary files. With MacJapanese selected, looking up
 ア then ヂ through `find_fsitem_guest` returned the item for ア twice. Reversing the order
 returned ヂ twice. The cached key matched before the second host lookup. After indexing
@@ -676,7 +676,7 @@ describe what already worked. Keep third-party implementations as behavioral ref
 | Medium | **ATI fidelity.** [DingusPPC](https://github.com/dingusdev/dingusppc/commit/1e4014739c4c5f1083ab38bf2c9d154f348609e8) offers fill operations to study. | Select a fill observed in a SheepStation guest trace. Replay a synthetic clipped rectangle at the same pitch and depth. Compare pixels against a software reference and verify untouched borders. |
 | Lower | **Localized filenames.** The [host fixture](#branch-and-pull-request-audit-2026-12-18) reproduced a split character and a wrong sibling lookup before directory enumeration. | With a Japanese guest, list, rename and reopen both boundary names and the two colliding siblings. Require valid distinct names within 31 bytes and unchanged contents. Repeat with MacRoman controls. |
 | Lower | **Work Disk build identity.** The existing shared-folder workflow passed. | Deploy two builds to the same Work Disk path through the app. Launch each from Finder and verify both fork checksums and the new resource marker after replacement. |
-| Lower | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. A temporary [Mach timer fixture](../SheepShaver/tools/test_mach_timer.py) at `62dd1b5c` passed 20 paced-clock cycles. | Retain as a regression case. Postpone 5 ms to 30 ms, reset at 6 ms and clear simulated guest memory. Arm a new 50 ms timer. Manual interrupt delivery produced zero stale callbacks and one fresh callback per cycle. |
+| Lower | **Timer reset.** [spc6486](https://github.com/spc6486/macemu/blob/769ecb34193bcb54b6381529a05d33e07894c0db/SheepShaver/tests/bookmac/timer_regression.cpp) exercises postponed deadlines. A temporary [Mach timer fixture](../SheepShaver/tools/tests/test_mach_timer.py) at `62dd1b5c` passed 20 paced-clock cycles. | Retain as a regression case. Postpone 5 ms to 30 ms, reset at 6 ms and clear simulated guest memory. Arm a new 50 ms timer. Manual interrupt delivery produced zero stale callbacks and one fresh callback per cycle. |
 | Lower | **Boot architecture.** [BeigeBox](https://github.com/AgentiLoop/BeigeBox/tree/9689fe3d10f32f685614451837fbaad376f17b44) and [SheepRazor #7](https://github.com/ibraud/SheepRazor/pull/7) report different guest and kernel paths. | Compare startup milestones only for matched OS and ROM pairs. Record kernel path, Finder interaction and clean shutdown. Mark unmatched cases incomparable. |
 
 ## August 2026 delta (historical)

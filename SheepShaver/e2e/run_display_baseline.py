@@ -294,7 +294,7 @@ def exact_lease_identity(run_dir: Path, *, min_start: int | None = None, require
 
 def build_identity_for(binary: Path) -> str:
     out = subprocess.check_output(
-        [str(TOOLS / "build-identity"), str(binary)], text=True
+        [str(TOOLS / "core" / "build-identity"), str(binary)], text=True
     ).strip()
     token = out.split()[0]
     if not re.fullmatch(r"macho-loaded-v1:[0-9a-f]{64}", token):
@@ -734,7 +734,7 @@ def _terminate_own_slot_if_live(guest: Any, min_start: int) -> None:
         pass
 
 
-def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int, target_h: int) -> dict[str, Any]:
+def run_finder_workload(driver: UiDriver, console: Any, run_dir: Path, target_w: int, target_h: int) -> dict[str, Any]:
     """Drive a fixed Finder scroll, window-drag, and exposed-redraw sequence."""
     snap0 = finder.open_path(
         driver,
@@ -750,17 +750,17 @@ def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int
     sb0 = win0.struct_bounds
 
     full_before = run_dir / "finder-01-open.png"
-    vnc.capture(str(full_before))
+    console.capture(str(full_before))
     _, cap_size = _image_sha256(full_before)
     if cap_size != (target_w, target_h):
-        raise RuntimeError(f"VNC framebuffer size {cap_size} != ({target_w}, {target_h})")
+        raise RuntimeError(f"console framebuffer size {cap_size} != ({target_w}, {target_h})")
 
     crop_w = max(48, min(cb0.right - cb0.left - 36, target_w - cb0.left - 24))
     crop_h = max(48, min(cb0.bottom - cb0.top - 36, target_h - cb0.top - 24))
     crop_x = max(0, cb0.left + 12)
     crop_y = max(0, cb0.top + 12)
     crop_pre = run_dir / "finder-crop-pre-scroll.png"
-    vnc.capture_region(str(crop_pre), crop_x, crop_y, crop_w, crop_h)
+    console.capture_region(str(crop_pre), crop_x, crop_y, crop_w, crop_h)
     pre_hash, _ = _image_sha256(crop_pre)
 
     # Fixed two-pass type-to-select scroll sweep across distant System Folder items
@@ -780,7 +780,7 @@ def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int
     win_top = finder.effective_front_window(snap_top)
     vscroll_top = _extract_vscroll_value(win_top)
     crop_top = run_dir / "finder-crop-top-reset.png"
-    vnc.capture_region(str(crop_top), crop_x, crop_y, crop_w, crop_h)
+    console.capture_region(str(crop_top), crop_x, crop_y, crop_w, crop_h)
     top_hash, _ = _image_sha256(crop_top)
 
     # Vertical scrollbar trough clicks (page-down then page-up) using the 3.0s
@@ -799,7 +799,7 @@ def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int
     win_mid = finder.effective_front_window(snap_mid)
     vscroll_mid = _extract_vscroll_value(win_mid)
     crop_mid = run_dir / "finder-crop-mid-scroll.png"
-    vnc.capture_region(str(crop_mid), crop_x, crop_y, crop_w, crop_h)
+    console.capture_region(str(crop_mid), crop_x, crop_y, crop_w, crop_h)
     mid_hash, _ = _image_sha256(crop_mid)
     driver.click_when_converged(sb_x, sb_pageup_y, settle=3.0)
     time.sleep(0.4)
@@ -809,7 +809,7 @@ def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int
     ty = max(24, min(target_h - 48, (sb0.top + cb0.top) // 2))
     dx = 56 if (sb0.right + 56 < target_w - 8) else -56
     dy = 36 if (sb0.bottom + 36 < target_h - 40) else -36
-    vnc.held_drag(tx, ty, tx + dx, ty + dy, settle=3.0, hold=0.35)
+    console.held_drag(tx, ty, tx + dx, ty + dy, settle=3.0, hold=0.35)
     time.sleep(0.4)
     snap1 = driver.wait_for_window(title="System Folder", timeout=10.0)
     win1 = finder.effective_front_window(snap1)
@@ -822,7 +822,7 @@ def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int
         raise RuntimeError(
             f"Finder window drag produced zero movement from ({cb0.left},{cb0.top})"
         )
-    vnc.held_drag(tx + actual_dx, ty + actual_dy, tx, ty, settle=3.0, hold=0.35)
+    console.held_drag(tx + actual_dx, ty + actual_dy, tx, ty, settle=3.0, hold=0.35)
     time.sleep(0.4)
     snap2 = driver.wait_for_window(title="System Folder", timeout=10.0)
     win2 = finder.effective_front_window(snap2)
@@ -838,7 +838,7 @@ def run_finder_workload(driver: UiDriver, vnc: Any, run_dir: Path, target_w: int
         parent_title="System Folder",
         timeout=25.0,
     )
-    vnc.capture(str(run_dir / "finder-02-extensions.png"))
+    console.capture(str(run_dir / "finder-02-extensions.png"))
     finder.close_to_desktop(driver, timeout=30.0)
 
     return {
@@ -883,7 +883,6 @@ def prepare_vm_off_seed(source: Path, seed_dest: Path, work_dir: Path) -> dict[s
         extra_env=extra_env,
         native=native_nvram.launch_inputs("off"),
         foreground_qualified=True,
-        console_transport="vnc",
         admission_mode="shared",
         timeout=240,
         emulator_args=("--ether", "slirp", "--screen", "win/640/480"),
@@ -891,10 +890,10 @@ def prepare_vm_off_seed(source: Path, seed_dest: Path, work_dir: Path) -> dict[s
         try:
             if not wait_for_desktop(guest.guard, 120.0):
                 raise RuntimeError("VM-off seed boot did not reach Finder desktop")
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=work_dir,
@@ -929,7 +928,7 @@ def prepare_vm_off_seed(source: Path, seed_dest: Path, work_dir: Path) -> dict[s
             if before.get("requestedOn"):
                 click_pt = tuple(before["off"]["clickPoint"])
                 for _attempt in range(4):
-                    uidump.sync_guest_geometry(vnc, before_snap)
+                    uidump.sync_guest_geometry(console, before_snap)
                     driver.click_when_converged(*click_pt, settle=3.0)
                     time.sleep(1.0)
                     try:
@@ -1046,7 +1045,6 @@ def run_single_arm(args: argparse.Namespace) -> int:
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
-            console_transport="vnc",
             admission_mode="shared",
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", f"win/{target_w}/{target_h}"),
@@ -1078,13 +1076,13 @@ def run_single_arm(args: argparse.Namespace) -> int:
                 if endpoint is None:
                     raise RuntimeError("C2.0 RPC endpoint missing from boot.log")
 
-                # Verify or switch guest mode BEFORE attaching VNC or starting phase counters.
+                # Verify or switch guest mode BEFORE attaching console or starting phase counters.
                 record["mode_setup"] = ensure_guest_mode(endpoint, target_w, target_h)
 
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
@@ -1183,7 +1181,7 @@ def run_single_arm(args: argparse.Namespace) -> int:
                         done_ticks = int(done_match.group(2))
                     else:
                         record["finder_workload"] = run_finder_workload(
-                            driver, vnc, run_dir, target_w, target_h
+                            driver, console, run_dir, target_w, target_h
                         )
 
                     rusage_after = sample_pid_rusage(emu_pid)
@@ -1194,11 +1192,11 @@ def run_single_arm(args: argparse.Namespace) -> int:
                     stats_after = parse_rpc_stats(pclient.invoke_get_string(rpc.METHOD_GET_STATS))
 
                 if args.workload == "quickdraw":
-                    vnc.capture(str(run_dir / "quickdraw-post.png"))
+                    console.capture(str(run_dir / "quickdraw-post.png"))
                     _, qd_cap_size = _image_sha256(run_dir / "quickdraw-post.png")
                     if qd_cap_size != (target_w, target_h):
                         raise RuntimeError(
-                            f"VNC size after QuickDraw {qd_cap_size} != ({target_w}, {target_h})"
+                            f"console size after QuickDraw {qd_cap_size} != ({target_w}, {target_h})"
                         )
                     quit_offset = len(guest.log_text())
                     quit_deadline = time.monotonic() + 15.0
@@ -1292,7 +1290,7 @@ def run_single_arm(args: argparse.Namespace) -> int:
 
     fp = fast_path.receipts(boot_log, runner="display-baseline")
     ss_fp_out = subprocess.check_output(
-        [sys.executable, str(TOOLS / "ss-fastpath.py"), str(boot_log_path)],
+        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)],
         text=True,
     ).strip()
     record["fastpath"] = {**fp, "ss_fastpath_cli": ss_fp_out}

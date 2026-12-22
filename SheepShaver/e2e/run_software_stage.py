@@ -36,8 +36,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from sse2e import fast_path, observe, rpc, uidump, vnc as vnc_driver
+from sse2e import fast_path, observe, rpc, session, uidump
 from sse2e.vnc import Vnc
+from sse2e import vnc as vnc_driver
 
 import run_newworld
 import run_siliconsheep_import as imported
@@ -420,6 +421,8 @@ def main(argv: list[str] | None = None) -> int:
     adapter = siliconsheep.PackagedAcceptance(
         args.package_binary, library, emulator=args.emulator,
     )
+    if session.resolve_console_transport() != "vnc":
+        adapter.console_owner_pid = os.getpid()
     request = work / "create.json"
     imported.create_request(request, source)
     created = adapter.create(request)
@@ -447,12 +450,13 @@ def main(argv: list[str] | None = None) -> int:
     if not native["ok"]:
         raise siliconsheep.AcceptanceError(native["reason"])
     port = optical_gate.vnc_port(vm_home)
-    if port != declared_vnc_port:
-        raise siliconsheep.AcceptanceError(
-            f"launch replaced isolated VNC port {declared_vnc_port} with {port}")
-    if port <= 0 or not run_newworld.wait_for_socket(port, 20.0):
-        raise siliconsheep.AcceptanceError("launch did not expose its VNC endpoint")
-    vnc = Vnc(port=port)
+    if session.resolve_console_transport() == "vnc":
+        if port != declared_vnc_port:
+            raise siliconsheep.AcceptanceError(
+                f"launch replaced isolated VNC port {declared_vnc_port} with {port}")
+        if port <= 0 or not run_newworld.wait_for_socket(port, 20.0):
+            raise siliconsheep.AcceptanceError("launch did not expose its VNC endpoint")
+    vnc = session.open_console_for_log(boot_log, legacy_port=port)
     # Import medium: it has no Setup Assistant startup item (see quit_first_boot_assistant).
     installer.quit_first_boot_assistant(vnc, ui, proc, boot_log, required=False)
     print(f"booted Mac OS 9.2.2 to Finder; boot_log={boot_log}")

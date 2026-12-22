@@ -16,7 +16,7 @@ import shutil
 import time
 
 from run_newworld import LifecycleLeaseNotPublished
-from run_newworld_benchmark import SlotRunner, wait_for_port
+from run_newworld_benchmark import SlotRunner
 from sse2e import drive, fast_path, ocr, scenario, uidump, vm_policy
 from sse2e.vnc import Vnc
 
@@ -26,7 +26,7 @@ PROFILE = "newworld-e2e-v0228"
 DEFAULT_DISK = Path("/Users/Shared/macemu/appleworks-install-system.dsk")
 
 
-def _capture(vnc: Vnc, dump_dir: Path, artifacts: Path, stem: str):
+def _capture(vnc, dump_dir: Path, artifacts: Path, stem: str):
     try:
         vnc.capture(str(artifacts / f"{stem}.png"))
     except Exception as exc:
@@ -234,7 +234,7 @@ def main() -> int:
     runner = SlotRunner(media, dump_dir, int(os.environ.get("NS_E2E_SLOT", "3")),
                         profile=PROFILE,
                         emulator_args=("--mousebus", "adb", "--noclipboard", "true"))
-    vnc: Vnc | None = None
+    vnc = None
     # Same precedence as the branches below: PREPARE is checked first.
     if os.environ.get("NS_E2E_APPLEWORKS_PREPARE") == "1":
         mode = "prepare"
@@ -251,10 +251,7 @@ def main() -> int:
     }
     try:
         runner.start()
-        port = runner.vnc_port()
-        if port <= 0 or not wait_for_port(port):
-            raise RuntimeError("emulator did not expose VNC")
-        vnc = Vnc(port=port)
+        vnc = runner.attach_console(guarded=False)
         if not drive._await_ready(runner, 240.0, vnc=vnc, artifacts=artifacts):
             raise RuntimeError("emulator did not reach settled Finder")
         time.sleep(4.0)

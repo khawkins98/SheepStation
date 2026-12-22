@@ -419,6 +419,9 @@ def test_main_arms_provider_and_safety_follows_actionable_desktop_before_disk_in
         def vnc_port(self):
             return 5999
 
+        def attach_console(self, *_args, **_kwargs):
+            return type("Client", (), {"close": lambda s: None})()
+
         def log_text(self):
             return "[NW-VM-SHADOW] INSTALLED test fixture\n"
 

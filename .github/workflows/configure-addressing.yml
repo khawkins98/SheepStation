@@ -17,7 +17,7 @@ on:
       - "SheepShaver/src/Unix/configure.ac"
       - "SheepShaver/src/Unix/m4/**"
       - "SheepShaver/src/Unix/autogen.sh"
-      - "SheepShaver/tools/test_configure_addressing.py"
+      - "SheepShaver/tools/tests/test_configure_addressing.py"
       - "SheepShaver/Makefile"
       - ".github/workflows/configure-addressing.yml"
   pull_request:
@@ -25,7 +25,7 @@ on:
       - "SheepShaver/src/Unix/configure.ac"
       - "SheepShaver/src/Unix/m4/**"
       - "SheepShaver/src/Unix/autogen.sh"
-      - "SheepShaver/tools/test_configure_addressing.py"
+      - "SheepShaver/tools/tests/test_configure_addressing.py"
       - "SheepShaver/Makefile"
       - ".github/workflows/configure-addressing.yml"
 

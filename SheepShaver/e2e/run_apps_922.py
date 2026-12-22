@@ -54,8 +54,9 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+for _p in (TOOLS_DIR, TOOLS_DIR / "core", TOOLS_DIR / "diagnostics"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 import ns_hfs_disk_receipt as hfsplus  # noqa: E402
 from sheeplib import assets as sheep_assets  # noqa: E402
 from sse2e import (
@@ -74,6 +75,7 @@ from sse2e import (
     vm_policy,
     waits,
 )
+from sse2e.vnc import Vnc
 from sse2e import guest_software_update as gsu
 from sse2e import host_pasteboard
 from sse2e.audio_receipt import (
@@ -91,9 +93,7 @@ from sse2e.session import (
     LifecycleLeaseError,
     SlotRunner,
     file_sha256,
-    wait_for_port,
 )
-from sse2e.vnc import Vnc
 
 HERE = Path(__file__).resolve().parent
 PROFILE = "newworld-e2e-v0228"
@@ -1184,21 +1184,14 @@ def _boot(lane: str, artifacts: Path, result: dict, extra_env: dict[str, str],
 
 
 def _ready(runner: SlotRunner, artifacts: Path, result: dict, *, guarded: bool = False,
-           allow_guarded_repair: bool = False) -> Vnc:
+           allow_guarded_repair: bool = False):
     result["launch_provenance"] = dict(zip(("binary", "experiment", "launch"),
                                            map(lambda x: x if isinstance(x, dict) else str(x),
                                                _validate_provenance(runner))))
-    port = runner.vnc_port()
-    if port <= 0 or not wait_for_port(port):
-        raise RuntimeError("emulator did not expose VNC")
-    client = Vnc(port=port)
+    client = runner.attach_console(guarded=False)
     vnc = runner.guarded_client(client) if guarded else client
-    # WHY (technical): Vnc() starts vncdotool's non-daemon Twisted reactor thread, and only
-    # Vnc.close() stops it. main()'s finally closes ctx["vnc"], but the lanes store it there
-    # only after this function returns, so a failure in the waits below (no settled Finder,
-    # Finder not answering) left the reactor running and the process blocked in Py_Finalize
-    # after printing FAIL (#2851 PK-14 st-P: 30 min until killed by PID).
-    # WHY (plain): a failed run must exit, not hang the queue behind it.
+    # WHY (technical): console attach may start a client thread/session that must be
+    # closed if readiness fails before returning ownership to ctx["vnc"].
     # This closes only on the failure path; a successful return hands ownership to the caller.
     try:
         repair_client = vnc if not guarded or allow_guarded_repair else None

@@ -70,14 +70,11 @@ from sse2e.process_census import CensusUnmeasured
 from sse2e.driver import UiDriver
 from sse2e.session import (
     BootAdmissionError,
-    LeaseBoundClient,
     LifecycleLeaseError,
     SlotRunner,
     classify_lease_refusal,
     file_sha256,
-    wait_for_port,
 )
-from sse2e.vnc import Vnc
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent / "tools"
@@ -935,9 +932,9 @@ def run(args) -> int:
             url = f"http://10.0.2.2:{fixture.port}{fixture.path}"
             result.update(url=url, server_port=fixture.port,
                           response_sha256=fixture.body_sha256, response_bytes=len(fixture.body))
-            subprocess.run([str(TOOLS / "ns-loadgate.sh"), "sample", "--phase", "pre",
+            subprocess.run([str(TOOLS / "diagnostics" / "ns-loadgate.sh"), "sample", "--phase", "pre",
                             "--log", str(load)], check=True)
-            monitor = subprocess.Popen([str(TOOLS / "ns-loadgate.sh"), "monitor", "--log",
+            monitor = subprocess.Popen([str(TOOLS / "diagnostics" / "ns-loadgate.sh"), "monitor", "--log",
                                         str(load), "--interval", "5", "--duration", "360"])
             env = arm_launch_env(args.gmac_off, coherent_vmon,
                                  sheepssl=sheepssl_mode, sheepssl_dir=work / "sheepssl")
@@ -962,12 +959,10 @@ def run(args) -> int:
                                ("NS_2853_ETHER_NDRV", "NS_2853_GUEST_IMPORTS", "NS_2853_PCI_PEF")):
                 raise RuntimeError("launch did not record the requested Ethernet PEF")
             _check_dialog_text_gate(launch_env, args.gmac_off)
-            if not wait_for_port(runner.vnc_port()):
-                raise RuntimeError("VNC listener unavailable")
             if not drive._await_ready(runner, 150):
                 raise RuntimeError("Finder READY not observed")
             # The installed disk can switch modes and populate its Desktop after
-            # READY. An early VNC connection retained the old 640x480 request area
+            # READY. An early console connection retained the old 640x480 geometry
             # in discovery, and input before icon restoration opened DC instead.
             # Connect after that transition, then authenticate every folder open.
             waits.restore_settle(
@@ -980,7 +975,7 @@ def run(args) -> int:
                 sleep=time.sleep,
             )
             result["finder_answer_s"] = _await_finder_answers(runner, timeout=30)
-            vnc = LeaseBoundClient(runner, Vnc(port=runner.vnc_port()))
+            vnc = runner.attach_console()
             non_modal_guards = guards.GuardPipeline(
                 [guards.DSErrGuard(), guards.DiskRepairGuard(), guards.SoftwareUpdateGuard()]
             )
@@ -1148,7 +1143,7 @@ def run(args) -> int:
         if monitor is not None:
             monitor.terminate()
             monitor.wait(timeout=10)
-            report = subprocess.run([str(TOOLS / "ns-loadgate.sh"), "report", "--phase", "during",
+            report = subprocess.run([str(TOOLS / "diagnostics" / "ns-loadgate.sh"), "report", "--phase", "during",
                                      "--log", str(load)], capture_output=True, text=True)
             (artifacts / "load-report.txt").write_text(report.stdout + report.stderr)
         if result.get("source_sha256"):

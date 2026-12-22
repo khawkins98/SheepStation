@@ -80,12 +80,12 @@ def test_newworld_rejects_unconditional_refusal_before_crash_decision():
 
 
 def test_installer_bound_verification_keeps_lease_exception():
-    filename = "run_native_atapi_install.py"
+    filename = "sse2e/install_evidence.py"
     verify = function(filename, "remember_installer_launch", "installer_pid")
-    handler = lease_handler(verify, "run_newworld.LifecycleLeaseError")
+    handler = lease_handler(verify, "_n().run_newworld.LifecycleLeaseError")
     direct(handler.body, ast.Raise, exc=f"InstallerLeaseRefusal({handler.name}, owner)")
     init = function(filename, "InstallerLeaseRefusal", "__init__")
-    assignment = direct(init.body, ast.Assign, value="session.classify_lease_refusal(owner, exc)")
+    assignment = direct(init.body, ast.Assign, value="_n().session.classify_lease_refusal(owner, exc)")
     assert [ast.unparse(target) for target in assignment.targets] == ["self.record"]
 
 

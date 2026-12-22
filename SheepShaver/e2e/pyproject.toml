@@ -1,6 +1,13 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [
+  ".",
+  "../tools",
+  "../tools/core",
+  "../tools/diagnostics",
+  "../tools/qemu_oracle",
+  "../tools/tests",
+]
 # Verbose by default: list every test name + PASS/FAIL, and a short summary of any
 # non-passing outcomes (-ra). Gives "what ran / what passed" without extra flags.
 # Keep late custody/resize cases from pinning an entire file to one worker.

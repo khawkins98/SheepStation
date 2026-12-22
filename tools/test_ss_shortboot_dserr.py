@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 
-TOOL = Path(__file__).resolve().parent.parent / "SheepShaver/tools/ss-shortboot.py"
+TOOL = Path(__file__).resolve().parent.parent / "SheepShaver/tools/diagnostics/ss-shortboot.py"
 SPEC = importlib.util.spec_from_file_location("ss_shortboot", TOOL)
 shortboot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(shortboot)

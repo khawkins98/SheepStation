@@ -1228,7 +1228,7 @@ print(f'cpu-lifetime placement: PASS ({len(users) - 1} functions use the plain p
 
 if not a.placement_only:
     # Run the compiled C++ NULL-snapshot fault behavioural test + runtime mutant controls (#3018 item 2).
-    null_test = Path(__file__).resolve().parent.parent / 'tools/test_cpu_fault_null_snapshot.py'
+    null_test = Path(__file__).resolve().parent.parent / 'tools/tests/test_cpu_fault_null_snapshot.py'
     assert null_test.exists(), f'missing behavioural NULL-snapshot test: {null_test}'
     q = subprocess.run([sys.executable, '-m', 'unittest', '-v',
                         'test_cpu_fault_null_snapshot.CpuFaultNullSnapshotBehaviouralTest'],

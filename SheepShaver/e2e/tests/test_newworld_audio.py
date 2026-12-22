@@ -314,7 +314,6 @@ def audio_journey(owned_slot, monkeypatch, tmp_path):
     monkeypatch.setattr(audio.drive, "_await_boot_ready", lambda *a: True)
     monkeypatch.setattr(audio.drive, "_await_ready", lambda *a: True)
     monkeypatch.setattr(audio.drive, "clean_shutdown", lambda *a: True)
-    monkeypatch.setattr(audio, "wait_for_port", lambda *a: True)
     monkeypatch.setattr(audio.rpc, "socket_path_from_log", lambda *a: "fixture.sock")
     monkeypatch.setattr(audio, "validate_launch_provenance", lambda *a: (None, {}))
     class Client:
@@ -324,7 +323,7 @@ def audio_journey(owned_slot, monkeypatch, tmp_path):
             events.append((method, value))
         def close(self):
             events.append("close")
-    monkeypatch.setattr(audio, "Vnc", lambda **kw: Client())
+    monkeypatch.setattr(audio.session.SlotRunner, "attach_console", lambda *_a, **_kw: Client())
     monkeypatch.setattr(audio.rpc.RpcClient, "connect", lambda *a: Client())
     monkeypatch.setattr(audio, "_launch", lambda r, v, *a: v.key("launch"))
     monkeypatch.setattr(audio, "_quit", lambda r, v, *a: v.key("quit"))
@@ -378,7 +377,7 @@ def test_audio_journey_refuses_rollover_at_each_boundary(audio_journey, monkeypa
             return value
         monkeypatch.setattr(owner, name, rollover)
     if boundary == "vnc_connect":
-        wrap(audio, "Vnc")
+        wrap(audio.session.SlotRunner, "attach_console")
     elif boundary == "vnc_action":
         # Lease changes inside a client operation, before its result returns.
         class Client:
@@ -386,7 +385,7 @@ def test_audio_journey_refuses_rollover_at_each_boundary(audio_journey, monkeypa
                 journey.replace()
             def close(self):
                 pass
-        monkeypatch.setattr(audio, "Vnc", lambda **kw: Client())
+        monkeypatch.setattr(audio.session.SlotRunner, "attach_console", lambda *_a, **_kw: Client())
     elif boundary == "rpc_connect":
         wrap(audio.rpc.RpcClient, "connect")
     elif boundary == "rpc_action":
@@ -463,7 +462,7 @@ def test_audio_action_refusal_is_classified(audio_journey, owned_slot, monkeypat
             journey.events.append(args)
         def close(self):
             pass
-    monkeypatch.setattr(audio, "Vnc", lambda **kw: Client())
+    monkeypatch.setattr(audio.session.SlotRunner, "attach_console", lambda *_a, **_kw: Client())
     result = journey.run()
     assert result["verdict"] == verdict
     assert "phases" not in result

@@ -1713,6 +1713,7 @@ def _stub_lifecycle(monkeypatch, tmp_path, leg_texts):
     monkeypatch.setattr(vm, "_coherent_wait_ready_count", lambda *a, **k: "")
     monkeypatch.setattr(vm, "_coherent_vnc_port", lambda _log: 5900)
     monkeypatch.setattr(vm, "Vnc", FakeVnc)
+    monkeypatch.setattr(vm.session, "open_console_for_log", lambda *a, **k: FakeVnc(5900))
     for name in ("_coherent_open_memory", "close_memory_to_finder", "recover_finder_desktop",
                  "_finder_shutdown_select"):
         monkeypatch.setattr(vm, name, lambda *a, **k: None)

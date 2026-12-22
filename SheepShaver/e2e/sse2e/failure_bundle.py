@@ -326,7 +326,7 @@ def capture_failure_bundle(
     prefetched_log_error: str | None = None
     if session is not None:
         if vnc is None:
-            vnc = getattr(session, "vnc", None)
+            vnc = getattr(session, "console", None) or getattr(session, "vnc", None)
         if dump_dir is None:
             dump_dir = getattr(session, "dump_dir", None)
         if snapshot_fn is None:

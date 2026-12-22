@@ -6,8 +6,7 @@ import argparse
 import time
 from pathlib import Path
 
-from sse2e import uidump
-from sse2e.vnc import Vnc
+from sse2e import session, uidump
 
 
 def wait_for_file(path: Path, timeout: float) -> None:
@@ -19,16 +18,46 @@ def wait_for_file(path: Path, timeout: float) -> None:
     raise TimeoutError(f"timed out waiting for {path}")
 
 
+def _read_boot_info(path: Path) -> tuple[Path, int, int | None]:
+    fields: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "=" in raw:
+            key, value = raw.split("=", 1)
+            fields[key.strip()] = value.strip()
+    boot_log = Path(fields["boot_log"])
+    vnc_port = int(fields.get("vnc_port") or 0)
+    emu_text = fields.get("emu_pid", "")
+    emu_pid = int(emu_text) if emu_text.isdigit() else None
+    return boot_log, vnc_port, emu_pid
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump-dir", required=True)
-    parser.add_argument("--vnc-port", required=True, type=int)
+    parser.add_argument("--boot-log", type=Path, default=None)
+    parser.add_argument("--boot-info", type=Path, default=None)
+    parser.add_argument("--vnc-port", type=int, default=0)
     parser.add_argument("--ready-file", required=True, type=Path)
     parser.add_argument("--first-trigger", required=True, type=Path)
     parser.add_argument("--post-trigger", required=True, type=Path)
     args = parser.parse_args()
 
-    vnc = Vnc(port=args.vnc_port)
+    if args.boot_info is not None:
+        wait_for_file(args.boot_info, 180.0)
+        boot_log, vnc_port, emu_pid = _read_boot_info(args.boot_info)
+        vnc = session.open_console_for_log(
+            boot_log,
+            expected_peer_pid=emu_pid,
+            legacy_port=vnc_port or None,
+        )
+    elif args.boot_log is not None:
+        vnc = session.open_console_for_log(
+            args.boot_log, legacy_port=args.vnc_port or None,
+        )
+    else:
+        from sse2e.vnc import Vnc
+
+        vnc = Vnc(port=args.vnc_port)
     try:
         for name, parent in (
             ("emu  mac", None),

@@ -57,7 +57,7 @@ endef
 
 define STAMP_GUEST_TOOLS_NSGT_MACBINARY
 python3 -c 'import importlib.util, pathlib, sys; \
-spec = importlib.util.spec_from_file_location("gt", "tools/make-guest-tools-disc.py"); \
+spec = importlib.util.spec_from_file_location("gt", "tools/core/make-guest-tools-disc.py"); \
 gt = importlib.util.module_from_spec(spec); spec.loader.exec_module(gt); \
 [p.write_bytes((lambda d: (lambda h: bytes(h) + d[128:])((lambda h: (h.__setitem__(slice(69, 73), b"NSGT"), h.__setitem__(slice(122, 124), b"\x81\x81"), h.__setitem__(slice(124, 126), gt._macbinary_crc16(h[:124]).to_bytes(2, "big")), h)[-1])(bytearray(d[:128]))))(p.read_bytes())) for p in map(pathlib.Path, sys.argv[1:])]'
 endef
@@ -152,7 +152,7 @@ guest-testbench:
 	shasum -a 256 "$(GUEST_TESTBENCH_DIR)"/*.bin
 
 guest-tools-disc:
-	python3 tools/make-guest-tools-disc.py --out "$(GUEST_TOOLS_IMG)" \
+	python3 tools/core/make-guest-tools-disc.py --out "$(GUEST_TOOLS_IMG)" \
 	    $(if $(wildcard $(GUEST_TOOLS_LAUNCHER_DIR)/*.bin),--artifact-dir "$(GUEST_TOOLS_LAUNCHER_DIR)",--without-launcher) \
 	    $(GUEST_TOOLS_ARGS)
 
@@ -172,7 +172,7 @@ hosted-opengl-setup-disc:
 	$(STAMP_GUEST_TOOLS_NSGT_MACBINARY) \
 	    "$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \
 	    "$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupRestore.bin"
-	python3 tools/make-guest-tools-disc.py --without-launcher --without-ca --manifest tools/guest-tools/hosted-opengl-setup.json \
+	python3 tools/core/make-guest-tools-disc.py --without-launcher --without-ca --manifest tools/guest-tools/hosted-opengl-setup.json \
 	    --out "$(HOSTED_OPENGL_SETUP_DIR)/Hosted OpenGL Setup.iso" \
 	    --artifact "install-hosted-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \
 	    --artifact "restore-apple-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupRestore.bin"
@@ -186,13 +186,13 @@ vde-reconnect-policy-test:
 # VDE switch and a boot whose guest networking provider is known to be active.
 build-vde-guest-peer:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
-	$(CXX) -std=c++11 -Wall -Wextra $$(pkg-config --cflags vdeplug) -o $(HOST_TEST_BIN_DIR)/vde_guest_peer tools/vde-guest-peer.cpp $$(pkg-config --libs vdeplug)
+	$(CXX) -std=c++11 -Wall -Wextra $$(pkg-config --cflags vdeplug) -o $(HOST_TEST_BIN_DIR)/vde_guest_peer tools/core/vde-guest-peer.cpp $$(pkg-config --libs vdeplug)
 
 test-vde-reconnect: build-ss vde-reconnect-policy-test
-	@tools/test-vde-reconnect.sh
+	@tools/tests/test-vde-reconnect.sh
 
 test-vde-guest-recovery: test-vde-reconnect build-vde-guest-peer
-	@tools/test-vde-guest-recovery.sh
+	@tools/tests/test-vde-guest-recovery.sh
 
 # --- LibFuzzer + ASan targets (SavantEnvs/macemu 274123c42c reference) ---
 # Apple Clang lacks libclang_rt.fuzzer_osx.a; prefer Homebrew LLVM on macOS.

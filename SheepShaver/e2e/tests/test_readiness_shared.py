@@ -497,8 +497,8 @@ def test_deferred_findings_keep_their_remedy_when_something_else_blocks(monkeypa
 
 
 def test_e2e_verdict_does_not_promise_what_it_cannot_check(monkeypatch):
-    """`make e2e` drives the emulator over VNC. libvncserver and the Aqua session are WARNs by
-    design (they cannot gate), so the verdict must not claim the harness will run without them."""
+    """`make e2e` drives over SHM + RPC without requiring libvncserver, while the Aqua GUI
+    session remains a WARN-level soft prereq so the verdict must not claim READY while degraded."""
     _build_is_fine(monkeypatch)
     monkeypatch.setattr(readiness, "check_dylibs",
                         lambda *a, **k: [Check("lib:libvncserver", WARN, "not linked",
@@ -506,9 +506,17 @@ def test_e2e_verdict_does_not_promise_what_it_cannot_check(monkeypatch):
     monkeypatch.setattr(readiness_e2e, "all_checks", lambda: [])
     out, rc = _run_doctor(monkeypatch, require="e2e")
     assert rc == 0, "a WARN must not fail the check"
+    assert "READY — boot and the e2e harness" in out, (
+        "a --without-vnc build must still report e2e readiness over SHM + RPC")
+
+    monkeypatch.setattr(readiness, "check_gui_session",
+                        lambda *a, **k: Check("gui-session", WARN, "not Aqua",
+                                              scope=SCOPE_BUILD))
+    out, rc = _run_doctor(monkeypatch, require="e2e")
+    assert rc == 0, "a WARN must not fail the check"
     assert "READY — boot and the e2e harness" not in out, (
-        "claimed the harness is ready while the library it drives the emulator through is missing")
-    assert "lib:libvncserver" in out
+        "claimed the harness is ready while the GUI session it needs is absent")
+    assert "gui-session" in out
 
 
 # ──────────────────────────────────── --fix: the interactive remediation, preserved

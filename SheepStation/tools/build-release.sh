@@ -20,7 +20,7 @@ guest_tools_launcher_dir="${NS_GUEST_TOOLS_LAUNCHER_DIR:-}"
 guest_tools_launcher="${NS_GUEST_TOOLS_LAUNCHER:-}"
 if [[ -n "$guest_tools_launcher_dir" ]]; then
   echo "Guest Tools: using cached launcher directory $guest_tools_launcher_dir"
-  python3 tools/make-guest-tools-disc.py --release-bundle --artifact-dir "$guest_tools_launcher_dir"
+  python3 tools/core/make-guest-tools-disc.py --release-bundle --artifact-dir "$guest_tools_launcher_dir"
 elif [[ -n "$guest_tools_launcher" ]]; then
   echo "NS_GUEST_TOOLS_LAUNCHER only names a single Install Certificate binary" \
     "($guest_tools_launcher), but the Guest Tools release bundle requires all helper artifacts." \
@@ -28,7 +28,7 @@ elif [[ -n "$guest_tools_launcher" ]]; then
   exit 1
 else
   make guest-tools-launcher
-  python3 tools/make-guest-tools-disc.py --release-bundle --artifact-dir "$PWD/build/guest-tools/launcher"
+  python3 tools/core/make-guest-tools-disc.py --release-bundle --artifact-dir "$PWD/build/guest-tools/launcher"
 fi
 guest_tools_bundle="$PWD/build/guest-tools/bundle"
 
@@ -76,7 +76,7 @@ NO_CONFIGURE=1 ./autogen.sh
   --without-gtk --without-x --without-esd --with-vdeplug --without-vnc \
   --with-sheepssl="$sheepssl_prefix" \
   CPPFLAGS="-I/opt/homebrew/include -DNS_ENABLE_DIAGNOSTICS=0" LDFLAGS=-L/opt/homebrew/lib \
-  CC="$PWD/../../tools/ns-ccache gcc" CXX="$PWD/../../tools/ns-ccache g++"
+  CC="$PWD/../../tools/core/ns-ccache gcc" CXX="$PWD/../../tools/core/ns-ccache g++"
 # Autoconf does not track an environment-only deployment target in object ages.
 # Drop previous objects so a host-SDK build cannot survive inside the release.
 make clean

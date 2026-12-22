@@ -63,7 +63,7 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
   - Tests for floating-point arithmetic.
     Source: [`altivec_fp.py`](https://github.com/ibraud/SheepRazor/blob/310e219e918989f4e651f8db089a3a8a7084d595/tests/isa/altivec_fp.py),
     [`fp_estimate.py`](https://github.com/ibraud/SheepRazor/blob/e0509299ed7148fe8bd12c74b7971ad1d942bf01/tests/isa/fp_estimate.py).
-    Ours: [`isa_fp_oracle.py`](SheepShaver/tools/isa_fp_oracle.py).
+    Ours: [`isa_fp_oracle.py`](SheepShaver/tools/diagnostics/isa_fp_oracle.py).
 - **Alexei Svitkine**, [asvitkine/macemu](https://github.com/asvitkine/macemu); some of this work
   came through [cebix/macemu](https://github.com/cebix/macemu) and
   [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu)
@@ -210,7 +210,7 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
   - The scan that recovers function names from classic Mac programs, in a developer tool. Their
     work also informed our tests for system errors and Mac OS features.
     Source: [`tb_names.py`](https://github.com/SamwiseMerriadoc/Copland-Revamped/blob/cc3939ad8cfe134dd4cd41e0e78b808bfe432527/.claude/skills/pef-analysis/scripts/tb_names.py).
-    Ours: [`pef_traceback_scan.py`](SheepShaver/tools/pef_traceback_scan.py).
+    Ours: [`pef_traceback_scan.py`](SheepShaver/tools/diagnostics/pef_traceback_scan.py).
 
 ## Ideas, tests and research
 

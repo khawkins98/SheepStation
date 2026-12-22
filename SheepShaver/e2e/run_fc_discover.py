@@ -87,7 +87,7 @@ def main() -> int:
             return 1
         time.sleep(3.0)
 
-        vnc = Vnc(port=VNCPORT)
+        vnc = runner.attach_runner_console(emu, legacy_port=VNCPORT, vnc_factory=Vnc)
         vnc_closed = True
         try:
             snap = _dump("settled Finder (before launch)", dump_dir)

@@ -1,6 +1,7 @@
 """Offline tests for the uidump consumer (no emulator/boot)."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from sse2e import uidump, vnc as vnc_module
 from sse2e.vnc import Vnc
@@ -125,7 +126,8 @@ def test_click_item_with_clipped_center_fails_before_vnc_pointer_event(monkeypat
             self.calls.append(("press", button))
 
     client = Client()
-    monkeypatch.setattr(vnc_module.api, "connect", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(vnc_module, "_VNCDOTOOL_IMPORT_ERROR", None)
+    monkeypatch.setattr(vnc_module, "api", SimpleNamespace(connect=lambda *_args, **_kwargs: client))
     vnc = Vnc(port=5903)
     snap = _snap_with_items([{
         "index": 1, "type": "button",

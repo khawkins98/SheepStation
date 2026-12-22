@@ -119,7 +119,9 @@ class Guard(Protocol):
 def _resolve_vnc(ctx: GuardContext) -> Any:
     if ctx.vnc is not None:
         return ctx.vnc
-    return getattr(ctx.session, "vnc", None) if ctx.session is not None else None
+    if ctx.session is None:
+        return None
+    return getattr(ctx.session, "console", None) or getattr(ctx.session, "vnc", None)
 
 
 def _resolve_runner(ctx: GuardContext) -> Any:

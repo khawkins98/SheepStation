@@ -68,7 +68,7 @@ historical TSV row as the current boot's result:
 | `0x002d1cb6`, `0x002d532a` / `0x002d532c`, `0x07e13532` / `0x07e13542` / `0x07e135a8` | [Historical trail](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1300-POSTRET-TRAIL.md#4-the-finding) did not measure ownership. The [new live bounds and byte windows](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1300-QEMU-POSTRET-TRAIL.md#the-four-byte-comparisons) place `0x002d1cb6` inside the current payload address extent; the `0x002d532a/c` stub (`+823a/+823c`) and high-RAM points remain outside it. Selected windows match QEMU, but outside-payload allocation identity and a causal branch interpretation remain unmeasured. All these points remain outside the historical extent above. |
 
 **Raw `r24` adjacency cannot establish the first cross-engine instruction divergence.**
-[The leader canonicalizer's measured counterexample](../../SheepShaver/tools/ss-r24-leaders.py)
+[The leader canonicalizer's measured counterexample](../../SheepShaver/tools/diagnostics/ss-r24-leaders.py)
 shows the two PPC backends sampling different fetch positions of the same 68k instruction.
 Subtracting two manufactured another false divergence. Canonicalize against authenticated
 code bytes and control flow before comparing instruction paths; preserve raw trails as
@@ -228,7 +228,7 @@ fetched in real mode. [#1970](https://github.com/khawkins98/NewSheep/issues/1970
 
 > §5d "Trap-word index (A-traps)" was dropped from this file by the W2.1 migration to the
 > generated view below; the lookup itself was not lost. It survives as
-> [`SheepShaver/tools/mac-trap-name.py`](../../SheepShaver/tools/mac-trap-name.py), a standalone
+> [`SheepShaver/tools/mac-trap-name.py`](../../SheepShaver/tools/core/mac-trap-name.py), a standalone
 > A-trap-word (0xAxxx) name resolver. [`I1151-PTCH420-FILE-MAPPING-API.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1151-PTCH420-FILE-MAPPING-API.md)
 > cites this anchor by name, so it is kept (id corrected to match that citation's slug) and
 > repointed here rather than deleted -- an anchor that resolved to an unrelated table would

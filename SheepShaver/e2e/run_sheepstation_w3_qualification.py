@@ -84,8 +84,8 @@ SHEEPSHAVER = HERE.parent
 REPO = SHEEPSHAVER.parent
 TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
-BUILD_IDENTITY = TOOLS / "build-identity"
-SS_FASTPATH = TOOLS / "ss-fastpath.py"
+BUILD_IDENTITY = TOOLS / "core" / "build-identity"
+SS_FASTPATH = TOOLS / "diagnostics" / "ss-fastpath.py"
 SS_REAP = TOOLS / "ss-reap.sh"
 APM_TOOL = TOOLS / "apm-tool"
 EMULATOR_BIN = SHEEPSHAVER / "src" / "Unix" / "SheepShaver"
@@ -124,12 +124,12 @@ from sse2e.session import (  # noqa: E402
     LifecycleLeaseGuard,
     OutputReader,
     _has_powerdown_ack,
+    attach_console,
     clone_disk,
     file_sha256,
     stop_unbound_relay,
     wait_for_lifecycle_lease,
 )
-from sse2e.vnc import Vnc  # noqa: E402
 
 import run_display_baseline as base  # noqa: E402
 import run_display_mode_matrix as mode_matrix  # noqa: E402
@@ -506,7 +506,7 @@ def format_dserr(dserr: Any) -> dict[str, Any]:
 
 
 def collapse_control_strip_if_overlapping(
-    driver: UiDriver, vnc: Any, scratch_png: Path
+    driver: UiDriver, console: Any, scratch_png: Path
 ) -> dict[str, Any]:
     """Collapse Mac OS 9 Control Strip if expanded inside QdAccelProbe's y<=405 band.
 
@@ -518,7 +518,7 @@ def collapse_control_strip_if_overlapping(
     """
     from PIL import Image
 
-    vnc.capture(str(scratch_png))
+    console.capture(str(scratch_png))
     with Image.open(scratch_png) as raw_im:
         im = raw_im.convert("RGB")
         w, h = im.size
@@ -542,21 +542,21 @@ def collapse_control_strip_if_overlapping(
 
     driver.click_when_converged(7, found_y + 11, settle=0.8)
     time.sleep(0.4)
-    vnc.capture(str(scratch_png))
+    console.capture(str(scratch_png))
     return {"collapsed": True, "y_top": found_y, "click": [7, found_y + 11]}
 
 
 def drive_qd_accel_probe_with_journal_flush(
     guest: GuestSession,
     driver: UiDriver,
-    vnc: Any,
+    console: Any,
     screenshot_path: Path,
     expected_w: int,
     expected_h: int,
 ) -> dict[str, Any]:
     """Drive QdAccelProbe g/q handshake; always send 'q' so TestOut flushes even on Fail."""
     cs_info = collapse_control_strip_if_overlapping(
-        driver, vnc, screenshot_path.parent / f".cs-check-{screenshot_path.stem}.png"
+        driver, console, screenshot_path.parent / f".cs-check-{screenshot_path.stem}.png"
     )
     finder.open_path(
         driver,
@@ -615,7 +615,7 @@ def drive_qd_accel_probe_with_journal_flush(
     done_title = done_match.group(1)
     done_ticks = int(done_match.group(2))
 
-    vnc.capture(str(screenshot_path))
+    console.capture(str(screenshot_path))
     _, cap_size = base._image_sha256(screenshot_path)
 
     quit_offset = len(guest.log_text())
@@ -845,6 +845,8 @@ def _run_s1_optical_install_leg(
         "NS_SDL_HIDE_WINDOW": "1",
         "NS_GUEST_CLOCK_TRACE": "1",
         "NS_TIME_SCALE": "1",
+        "NS_CONSOLE_MANAGED": "1",
+        "NS_CONSOLE_OWNER_PID": str(os.getpid()),
     }
     cmd = [
         str(SHEEP),
@@ -908,15 +910,21 @@ def _run_s1_optical_install_leg(
         if not mode_matrix.wait_for_desktop(guard, 180.0):
             raise RuntimeError("optical iso-922 installer boot did not reach Finder [READY]")
 
-        port_text = newworld.pref_value(slot_run_dir / "prefs", "vncport")
-        vnc_port = int(port_text) if port_text and port_text.isdigit() else 0
-        if vnc_port <= 0:
-            raise RuntimeError(f"invalid VNC port {port_text!r} in {slot_run_dir / 'prefs'}")
-
-        vnc = Vnc(port=vnc_port)
+        rpc_endpoint = rpc.socket_path_from_log(
+            (slot_run_dir / "boot.log").read_text(encoding="utf-8", errors="replace")
+        )
+        if rpc_endpoint is None:
+            raise RuntimeError(f"C2.0 RPC endpoint missing in {slot_run_dir / 'boot.log'}")
+        rpc_client = rpc.RpcClient.connect(rpc_endpoint, timeout=5.0)
+        console = attach_console(
+            rpc_client,
+            console_transport="shm",
+            expected_peer_pid=exact_lease["emu_pid"],
+            owns_rpc=True,
+        )
         try:
             snap = uidump.snapshot(ui_dir, timeout=10.0)
-            uidump.sync_guest_geometry(vnc, snap)
+            uidump.sync_guest_geometry(console, snap)
             # Observe for 8s that preformatted target raises no Initialize/unreadable dialog.
             observe_until = time.monotonic() + 8.0
             while True:
@@ -929,7 +937,7 @@ def _run_s1_optical_install_leg(
                     break
                 time.sleep(1.0)
                 snap = uidump.snapshot(ui_dir, timeout=5.0)
-            vnc.capture(str(leg_dir / "01-cd-finder-desktop.png"))
+            console.capture(str(leg_dir / "01-cd-finder-desktop.png"))
 
             # Ensure CD root window 'Mac OS 9.2.2' is frontmost, then launch 'Mac OS Install'.
             focus_deadline = time.monotonic() + 45.0
@@ -939,7 +947,7 @@ def _run_s1_optical_install_leg(
                     break
                 cd_wins = snap.find(title="Mac OS 9.2.2", visible=True)
                 if cd_wins:
-                    vnc.click_when_converged(*cd_wins[0].content_bounds.center)
+                    console.click_when_converged(*cd_wins[0].content_bounds.center)
                 time.sleep(1.0)
                 snap = uidump.snapshot(ui_dir, timeout=5.0)
             else:
@@ -948,16 +956,16 @@ def _run_s1_optical_install_leg(
                 )
 
             installer.finder_open_and_wait(
-                vnc,
+                console,
                 ui_dir,
                 proc,
                 "Mac OS Install",
                 window_title="Install Macintosh Software",
             )
-            vnc.capture(str(leg_dir / "02-installer-welcome.png"))
+            console.capture(str(leg_dir / "02-installer-welcome.png"))
 
             copy_metrics = installer.drive_installer(
-                vnc,
+                console,
                 ui_dir,
                 proc,
                 leg_dir,
@@ -966,9 +974,9 @@ def _run_s1_optical_install_leg(
                 boot_log=slot_run_dir / "boot.log",
                 source_volume_title="Mac OS 9.2.2",
             )
-            vnc.capture(str(leg_dir / "03-post-install-finder.png"))
+            console.capture(str(leg_dir / "03-post-install-finder.png"))
         finally:
-            vnc.close()
+            console.close()
 
         # Request authentic guest shutdown via SIGUSR1 to the guard-verified emulator PID.
         exact_lease_identity(slot_run_dir, min_start=start_floor, require_live=True)
@@ -1101,7 +1109,6 @@ def _run_s1_installed_target_leg(
             native=native_nvram.launch_inputs("on"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
             timeout=360,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -1111,10 +1118,10 @@ def _run_s1_installed_target_leg(
                 if not mode_matrix.wait_for_desktop(guest.guard, 180.0):
                     raise RuntimeError("installed 9.2.2 target did not reach Finder [READY]")
 
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 # First boot of a clean 9.2.2 install launches Mac OS Setup Assistant; quit it cleanly.
                 installer.quit_first_boot_assistant(
-                    vnc, guest.dump_dir, guest.runner.proc, guest.boot_log
+                    console, guest.dump_dir, guest.runner.proc, guest.boot_log
                 )
                 rpc_endpoint = rpc.socket_path_from_log(guest.log_text())
                 if rpc_endpoint is None:
@@ -1131,7 +1138,7 @@ def _run_s1_installed_target_leg(
 
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=leg_dir,
@@ -1142,7 +1149,7 @@ def _run_s1_installed_target_leg(
                 focus_metrics = drive_qd_accel_probe_with_journal_flush(
                     guest,
                     driver,
-                    vnc,
+                    console,
                     leg_dir / "installed-target-qd-accel.png",
                     800,
                     600,
@@ -1273,7 +1280,6 @@ def _run_s2_mode_reopen_accel_leg(
                 ),
                 admission_mode="shared",
                 foreground_qualified=True,
-                console_transport="vnc",
                 timeout=420,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:
@@ -1293,10 +1299,10 @@ def _run_s2_mode_reopen_accel_leg(
                     else:
                         raise RuntimeError("TestOut classic disk did not mount")
 
-                    vnc = guest.attach_vnc()
+                    console = guest.attach_console()
                     driver = UiDriver(
                         session=guest,
-                        vnc=vnc,
+                        console=console,
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=leg_dir,
@@ -1558,13 +1564,11 @@ def _run_s2_mode_reopen_accel_leg(
 
                         mode_matrix.quit_probe_to_finder(guest, driver)
 
-                    # Re-attach VNC after geometry changes so QdAccelProbe screenshot matches 1024x768.
-                    vnc.close(shutdown_reactor=False)
-                    guest._vnc_client = None
-                    vnc = guest.attach_vnc()
+                    # Re-attach console after geometry changes so QdAccelProbe screenshot matches 1024x768.
+                    console = guest.reconnect_console()
                     driver = UiDriver(
                         session=guest,
-                        vnc=vnc,
+                        console=console,
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=leg_dir,
@@ -1575,7 +1579,7 @@ def _run_s2_mode_reopen_accel_leg(
                     qd_focus = drive_qd_accel_probe_with_journal_flush(
                         guest,
                         driver,
-                        vnc,
+                        console,
                         leg_dir / "post-reopen-qd-accel.png",
                         1024,
                         768,
@@ -1724,7 +1728,6 @@ def _run_s3_restart_accel_leg(
                 ),
                 admission_mode="shared",
                 foreground_qualified=True,
-                console_transport="vnc",
                 timeout=450,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:
@@ -1750,10 +1753,10 @@ def _run_s3_restart_accel_leg(
                     else:
                         raise RuntimeError("Gen-1 TestOut disk did not mount")
 
-                    vnc = guest.attach_vnc()
+                    console = guest.attach_console()
                     driver = UiDriver(
                         session=guest,
-                        vnc=vnc,
+                        console=console,
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=leg_dir,
@@ -1763,7 +1766,7 @@ def _run_s3_restart_accel_leg(
                     )
 
                     focus_gen1 = drive_qd_accel_probe_with_journal_flush(
-                        guest, driver, vnc, leg_dir / "qd-accel-gen1.png", 800, 600
+                        guest, driver, console, leg_dir / "qd-accel-gen1.png", 800, 600
                     )
                     if focus_gen1.get("done_title") != "QD Accel Done":
                         raise RuntimeError(f"Gen-1 QdAccelProbe failed: {focus_gen1}")
@@ -1772,7 +1775,7 @@ def _run_s3_restart_accel_leg(
                     )
                     gen2_log_mark = len(guest.log_text())
                     hilite.finder_shutdown_select(
-                        vnc,
+                        console,
                         item_y=hilite.special_item_y(snap_finder, ("Restart",)),
                         confirm=lambda: "[CUDA] authentic guest RESET acknowledged"
                         in guest.current_log_slice(),
@@ -1815,7 +1818,7 @@ def _run_s3_restart_accel_leg(
                         )
 
                     focus_gen2 = drive_qd_accel_probe_with_journal_flush(
-                        guest, driver, vnc, leg_dir / "qd-accel-gen2.png", 800, 600
+                        guest, driver, console, leg_dir / "qd-accel-gen2.png", 800, 600
                     )
                     final_snap = driver.snapshot(timeout=8.0)
                     restart_details = {
@@ -1950,7 +1953,6 @@ def _run_s4_capture_snapshot_leg(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -2080,7 +2082,6 @@ def _run_s4_refuse_save_hosted_opengl_leg(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
             timeout=280,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -2364,7 +2365,6 @@ def _run_s4_resume_sheepstation_leg(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
             timeout=260,
             emulator_args=(
                 "--ether",
@@ -2400,10 +2400,10 @@ def _run_s4_resume_sheepstation_leg(
                     )
 
                 time.sleep(3.0)
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=leg_dir,
@@ -2421,7 +2421,7 @@ def _run_s4_resume_sheepstation_leg(
                 snap1 = driver.snapshot(timeout=10.0)
                 front_titles.append(snap1.front_window().title if snap1.front_window() else None)
                 png1 = leg_dir / f"post-resume-quake3-accel-{resume_accel}.png"
-                vnc.capture(str(png1))
+                console.capture(str(png1))
                 visual_checks["quake3_folder"] = _verify_nonblank_png(png1, 800, 600)
                 finder.close_to_desktop(driver, timeout=25.0)
 
@@ -2435,7 +2435,7 @@ def _run_s4_resume_sheepstation_leg(
                 snap2 = driver.snapshot(timeout=10.0)
                 front_titles.append(snap2.front_window().title if snap2.front_window() else None)
                 png2 = leg_dir / f"post-resume-control-panels-accel-{resume_accel}.png"
-                vnc.capture(str(png2))
+                console.capture(str(png2))
                 visual_checks["control_panels"] = _verify_nonblank_png(png2, 800, 600)
                 finder.close_to_desktop(driver, timeout=25.0)
                 final_snap = driver.snapshot(timeout=8.0)
@@ -2600,7 +2600,6 @@ def _run_s5_disc_exchange_leg(
         native=native_nvram.launch_inputs("off"),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
         timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -2619,10 +2618,10 @@ def _run_s5_disc_exchange_leg(
             if not (inserted.get("ok") and inserted.get("present")):
                 raise RuntimeError(f"optical_insert failed in {leg_name}: {inserted}")
 
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=leg_dir,
@@ -2650,7 +2649,7 @@ def _run_s5_disc_exchange_leg(
             (leg_dir / "completion.json").write_text(
                 json.dumps(modal_snap.raw, indent=2) + "\n", encoding="utf-8"
             )
-            vnc.capture(str(leg_dir / "completion.png"))
+            console.capture(str(leg_dir / "completion.png"))
             dialog_detail = json.dumps(modal_snap.raw)
             if (
                 "Hosted OpenGL setup stopped." in dialog_detail
@@ -2767,7 +2766,6 @@ def _run_s5_hosted_opengl_probe_leg(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -2782,10 +2780,10 @@ def _run_s5_hosted_opengl_probe_leg(
                     raise RuntimeError("C2.0 RPC endpoint missing")
                 base.ensure_guest_mode(rpc_endpoint, 800, 600)
 
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=leg_dir,
@@ -2816,7 +2814,7 @@ def _run_s5_hosted_opengl_probe_leg(
                     timeout=40.0,
                     step="OpenGLTexturedProbe returned to Finder",
                 )
-                vnc.capture(str(leg_dir / "post-opengl-finder.png"))
+                console.capture(str(leg_dir / "post-opengl-finder.png"))
 
                 exact_lease_identity(slot_run_dir, min_start=start_floor, require_live=True)
                 shutdown = guest.shutdown(timeout=90.0)
@@ -2922,7 +2920,6 @@ def _run_s5_rollback_standard_leg(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
             timeout=280,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -2932,10 +2929,10 @@ def _run_s5_rollback_standard_leg(
                 if not mode_matrix.wait_for_desktop(guest.guard, 140.0):
                     raise RuntimeError("Finder [READY] not reached on Standard Display rollback")
 
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=leg_dir,
@@ -2960,7 +2957,7 @@ def _run_s5_rollback_standard_leg(
                     timeout=35.0,
                     step="OpenGLStockProbe returned to Finder",
                 )
-                vnc.capture(str(leg_dir / "rollback-standard-finder.png"))
+                console.capture(str(leg_dir / "rollback-standard-finder.png"))
 
                 exact_lease_identity(slot_run_dir, min_start=start_floor, require_live=True)
                 shutdown = guest.shutdown(timeout=90.0)
@@ -3051,7 +3048,6 @@ def _run_s5_rollback_ati_powerdown_leg(
         native=native_nvram.launch_inputs("on"),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
         timeout=280,
         emulator_args=("--ether", "slirp", "--screen", "win/1024/768"),
     ) as guest:
@@ -3061,10 +3057,10 @@ def _run_s5_rollback_ati_powerdown_leg(
             if not mode_matrix.wait_for_desktop(guest.guard, 160.0):
                 raise RuntimeError("Finder [READY] not reached on ATI Rage 128 Pro rollback")
 
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=leg_dir,
@@ -3075,7 +3071,7 @@ def _run_s5_rollback_ati_powerdown_leg(
             final_snap = driver.wait_for(
                 finder.is_finder_owner, timeout=25.0, step="ATI Rage 128 Pro Finder desktop"
             )
-            vnc.capture(str(leg_dir / "rollback-ati-rage128-finder.png"))
+            console.capture(str(leg_dir / "rollback-ati-rage128-finder.png"))
             exact_lease_identity(slot_run_dir, min_start=start_floor, require_live=True)
             shutdown = guest.shutdown(timeout=90.0)
         finally:
