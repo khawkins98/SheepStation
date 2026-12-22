@@ -103,6 +103,8 @@
 #include "sysdeps.h"
 #include "ofci_claim_epoch_observer.h"
 #include "nk_integrity_observer.h"
+#include "ns_ram_handoff.h"
+#include "ns_ram_producer.h"
 #include "vm_shadow_map.h"
 #include "ns_jit_flush_latch.h"   /* #2967: deferred JIT flush requests */
 #include "main.h"
@@ -1841,21 +1843,10 @@ static void ns_architecture_select(void)
 // mandatory stop, so refuse it instead of extending or replacing it silently.
 static void ns_ram_producer_require_interpreter_entry(void)
 {
-	if (NewWorldRamProducerProbeRequested()) {
-		const uint32_t entry = TrampolineRomVirtPlanned() + 0x310000u;
-		char range[40];
-		snprintf(range, sizeof range, "%08x-%08x", entry, entry + 0x10u);
-		const char *existing = getenv("NS_JIT_INTERP_RANGE");
-		if (existing && strcmp(existing, range) != 0) {
-			fprintf(stderr, "[RAM-PRODUCER] REFUSED: conflicting interpreter range\n");
-			exit(78);
-		}
-		if (setenv("NS_JIT_INTERP_RANGE", range, 1) != 0) {
-			fprintf(stderr, "[RAM-PRODUCER] REFUSED: cannot install mandatory interpreter range\n");
-			exit(78);
-		}
-		fprintf(stderr, "[RAM-PRODUCER] mandatory interpreter entry=%08x range=%s\n", entry, range);
-	}
+	ns_ram_producer_require_interpreter_entry_impl(
+	    NewWorldRamProducerProbeRequested(),
+	    TrampolineRomVirtPlanned(),
+	    [](const char *k, const char *v, int o) { return setenv(k, v, o); });
 }
 
 /* #3451: the one published guest VM policy (ns_guest_vm.h). Defined here because
@@ -23485,16 +23476,12 @@ static bool shm_map_address(int kernel_area, uint32 addr)
 #if EMULATED_PPC
 void jump_to_rom(uint32 entry)
 {
-	init_emul_ppc();
-	/* A close or NS_TERM_DUMP drain can arrive after the window/thread exists
-	 * but before ppc_cpu does. The producer's unwind call is then necessarily a
-	 * no-op, so re-check its sticky intent after CPU construction and do not
-	 * enter guest execution. If the request races after this check, ppc_cpu
-	 * exists and the normal execution-return request owns the remaining window. */
-	if (host_force_quit_request.requested() ||
-	    ns_term_dump_drain_controller().stop_requested())
-		return;
-	emul_ppc(entry);
+	ns_ram_jump_to_rom_impl(
+	    entry,
+	    []() { init_emul_ppc(); },
+	    []() -> bool { return host_force_quit_request.requested(); },
+	    []() -> bool { return ns_term_dump_drain_controller().stop_requested(); },
+	    [](uint32 e) { emul_ppc(e); });
 }
 #endif
 

@@ -239,15 +239,8 @@ RAW_ALLOWED = {
     'ns_m18_dispatch_trace': 'CPU thread (called from generated code)',
     'ns_m18_systask_shim': 'CPU thread (execute seam)',
     'ns_m18_emulop_fline_bridge': 'CPU thread (EmulOp)',
-    'ns_m18_vm_payload_return_stack_transition': 'CPU thread',
     'ns_m18_v0213_interrupt_attach': 'CPU thread (EmulOp)',
-    'ns_m18_nr_usb_populate': 'CPU thread (EmulOp)',
     'ns_m18_nrlib_pef_finalize': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_nrlib_byname': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_nrlib_pumptest': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_romlib_connect': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_rootconnect': 'CPU thread (EmulOp)',
-    **{f'ns_m18_cfm_canary{n}': 'CPU thread (EmulOp)' for n in ('', 2, 3, 4)},
     'ns_run_one_vector': 'opcode harness (single thread)',
     'ns_test_session_end': 'opcode harness',
     'ns_test_cpu_lifetime': 'opcode harness fixture',
@@ -259,7 +252,6 @@ RAW_ALLOWED = {
 ASSIGN_ALLOWED = {'ns_cpu_install', 'exit_emul_ppc', 'ns_run_one_vector', 'ns_test_session_end'}
 # Calls that receive the bare pointer value; each is synchronous and keeps no copy.
 ESCAPE_ALLOWED = {
-    'ns_m18_vm_payload_return_dispatch': 'synchronous helper on the CPU thread; keeps no copy',
     's2b_publish_trampoline_launch_translation': 'synchronous, from init_emul_ppc before guest execution',
 }
 # Functions the crash handler reaches that may take NsCpuRef or branch to non-fatal teardown

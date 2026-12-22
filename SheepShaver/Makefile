@@ -32,11 +32,11 @@ HEARTBEAT_CXXFLAGS := $(filter-out -g,$(JIT_CXXFLAGS))
 HOST_TEST_BIN_DIR := build/host-tests
 
 .PHONY: all build build-ss test-sdl2-link test-sdl2-link-vosf test-sdl2-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
-        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
+        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
 		e2e e2e-oldworld e2e-smoke e2e-golden-path e2e-test e2e-setup e2e-clean ui-dump \
 		test-phase-attempt-e2e \
         of-audit bootstate-diff disk-substrate-test disk-substrate-audit disk-substrate-mountseq \
-        test-source-shape test-all-offline test-all gate-of-audit gate-poke-lint gate-model-tests gate-rom-support-table \
+        test-all-offline test-all gate-of-audit gate-poke-lint gate-model-tests gate-rom-support-table \
         run run-jit run-tmux run-jit-tmux test-restart-contract \
         tmux-attach tmux-log tmux-stop \
         screenshot kill clean help \
@@ -76,7 +76,6 @@ help:
 	@echo "    make test-jit-guest-codegen  Guest-generated code via icbi/isync through the JIT"
 	@echo "    make test-jit-invalidation-profile  Native invalidation observer semantics"
 	@echo "    make test-phase-ledger-state  Native platform phase-delta/report semantics"
-	@echo "    make test-post-makeready-join-state  Post-VM scheduler transaction join semantics"
 	@echo "    make test-jit-phase-work-state  Native JIT phase-work interval semantics"
 	@echo "    make test-jit-phase-span-state  Native inclusive phase-span semantics"
 	@echo "    make test-jit-phase-requested-state  Native requested-block snapshot semantics"
@@ -100,8 +99,6 @@ help:
 	@echo "  Test — tooling + models (offline, fast, no assets):"
 	@echo "    make test-heartbeat Heartbeat warning and line-format regression"
 	@echo "    make test-boot-ladder-state  NewWorld low-memory boot-ladder semantics"
-	@echo "    make test-boot3-tail-reach  Boot3 tail signature/stage observer contract"
-	@echo "    make test-c5-structural-call-receipt  C5 provider/nested return contract"
 	@echo "    make test-sheep     The sheep substrate: assets, profiles, preflight, apm-tool"
 	@echo "    make test-nk-dr-seam-manifest  Versioned NanoKernel/DR adapter, oracle, and r1 inventory"
 	@echo "    make test-mac-trap-name  Classic Mac OS A-trap resolver self-test"
@@ -680,31 +677,9 @@ test-bootstack-resource-contract:
 # target as evidence that a mechanism works -- that is the exact misreading
 # #1307 was filed about.
 #
-# NOT part of test-all-offline, and deliberately so: two of its members already
-# run inside that tier (test-c5-structural-call-receipt, test-nw-vm-range-adapter)
-# and adding the rest would enlarge the share of the default gate that is
-# structural rather than behavioural. This target exists so the category can be
-# run, and read, as a category -- including the two members
-# (test_c5_fetch_observer, test_file_mapping_gestalt_observer) that no tier runs.
-test-source-shape:
-	@cd tools && python3 -m unittest \
-	    test_c5_fetch_observer \
-	    test_c5_ptch_observer \
-	    test_file_mapping_gestalt_observer \
-	    test_memsize_c5_ordering \
-	    test_nw_vm_range_adapter
-	@python3 tools/test_c5_payload_landmark_census.py
-	@python3 tools/test_c5_return_trajectory_latch.py
-	@python3 tools/test_vm_activation_ledger_source.py
-	@python3 tools/test_vm_activation_jit_boundaries.py
-
 test-nw-vm-range-adapter:
-	@# #1151 loose-ends: two source-contract suites that previously had NO runner.
-	@# They pin the ptch420 range/provider OP_FIX_MEMTOP seams, including the
-	@# `continuation != 0` symmetry between the two consumers (defence in depth --
-	@# reachability of the unarmed match was never demonstrated).
+	@# #1151 loose-ends: ptch420 typed range-adapter validity model tests.
 	@python3 tools/test_nw_vm_range_adapter.py
-	@python3 tools/test_memsize_c5_ordering.py
 
 # Clear ambient batch/init knobs below because they can replace the named vector;
 # a green report must belong to these exact native and bridged branch workloads.
@@ -1255,7 +1230,7 @@ endif
 test-vector-to-fixed: build-ss
 	@python3 jit-test/run-merge-unpack-alias.py --family to-fixed
 
-test-jit: test-jit-codegen test-jit-altivec-shift128 test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xl-high-va-handoff test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-ras-edge test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-guest-codegen test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
+test-jit: test-jit-codegen test-jit-altivec-shift128 test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xl-high-va-handoff test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-ras-edge test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-guest-codegen test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
 	@echo ""
 	@echo "=== JIT<->Interpreter Equivalence Harness (codegen correctness gate) ==="
 	@cd jit-test && log="$$(mktemp -t ss-jit-harness.XXXXXX)"; status=0; \
@@ -1703,7 +1678,7 @@ gate-model-tests: test-sysinfo-physical-source
 	@./src/machine/test_disk_mount_state
 
 # --- The two parent commands ---
-test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
+test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
 	@echo ""
 	@echo "===================================================================="
 	@echo "  test-all-offline: ALL EXECUTED OFFLINE GATES GREEN"
@@ -1713,13 +1688,6 @@ test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census 
 	    echo "  SheepStation UI/Rust: SKIPPED (dependencies not installed; tier is incomplete)"; \
 	fi
 	@echo "  (JIT + heartbeat + tools + e2e units + offline audits)"
-	@echo "  --------------------------------------------------------------"
-	@echo "  OF WHICH, STRUCTURAL (#1307): test-c5-structural-call-receipt and"
-	@echo "  test-nw-vm-range-adapter include SOURCE-SHAPE suites. Those assert"
-	@echo "  that a seam is PRESENT IN THE SOURCE TEXT -- not that it executes,"
-	@echo "  is reached on any arm, or returns a correct value. A seam wrapped"
-	@echo "  in 'if (false)' passes them. Green here is NEVER pillar or boot"
-	@echo "  evidence; see 'make test-source-shape' and docs/DIAGNOSTICS.md."
 	@echo "===================================================================="
 
 test-all: test-all-offline e2e

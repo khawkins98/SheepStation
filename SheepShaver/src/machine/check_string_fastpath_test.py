@@ -76,7 +76,6 @@ static bool g_nk_copy_requested = false;
 static inline bool NsNkCopyAccessRequested() __attribute__((unused));
 static inline bool NsNkCopyAccessRequested() { return g_nk_copy_requested; }
 static int s_fmc_armed = 0;
-static bool ns_2043_cdef_armed = false;
 volatile uint32_t ns_m18_vm_shadow_active_flag = 0;
 static bool g_sheepmem_census = false;
 static inline bool sheepmem_data_census_requested() { return g_sheepmem_census; }
@@ -85,7 +84,6 @@ static inline bool ns_shadow_access_interp_enabled() { return g_shadow_access_in
 volatile uint32_t ns_fl_hle_scope = 0;
 static unsigned char g_touch_byte = 0;
 static unsigned char *ns_vm_touch_bitmap = nullptr;
-static bool ns_source_route_access_active = false;
 static bool g_paged_mmu_active = false;
 static bool g_opcode_v0227 = false;
 static inline bool ns_opcode_test_v0227_data_mmu_scope_active() { return g_opcode_v0227; }
@@ -225,14 +223,12 @@ static void reset_guards()
 	ns_lmwo_hook_ppc = 0;
 	g_nk_copy_requested = false;
 	s_fmc_armed = 0;
-	ns_2043_cdef_armed = false;
 	ns_m18_vm_shadow_active_flag = 0;
 	g_sheepmem_census = false;
 	g_shadow_access_interp = false;
 	ns_ct_state().on = 0;
 	ns_fl_hle_scope = 0;
 	ns_vm_touch_bitmap = nullptr;
-	ns_source_route_access_active = false;
 	g_paged_mmu_active = false;
 	g_opcode_v0227 = false;
 	g_opcode_native = false;
@@ -476,10 +472,6 @@ int main()
 	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, false) == nullptr);
 	s_fmc_armed = 0;
 
-	ns_2043_cdef_armed = true;
-	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, false) == nullptr);
-	ns_2043_cdef_armed = false;
-
 	ns_m18_vm_shadow_active_flag = 1;
 	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, false) == nullptr);
 	ns_m18_vm_shadow_active_flag = 0;
@@ -520,11 +512,6 @@ int main()
 	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, false) == nullptr);
 	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, true) == nullptr);
 	ns_vm_touch_bitmap = nullptr;
-
-	ns_source_route_access_active = true;
-	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, false) == nullptr);
-	assert(ppc_data_string_fastpath_host(kMsrDr, 0x10020000u, 16, true) == nullptr);
-	ns_source_route_access_active = false;
 
 	// core99 native engine toggle
 	const long host_page = sysconf(_SC_PAGESIZE);
@@ -574,10 +561,6 @@ int main()
 	ns_vm_touch_bitmap = &g_touch_byte;
 	assert(ppc_data_string_fastpath_host(0, 0x4000u, 8, true) == nullptr);
 	ns_vm_touch_bitmap = nullptr;
-
-	ns_source_route_access_active = true;
-	assert(ppc_data_string_fastpath_host(0, 0x4000u, 8, false) == nullptr);
-	ns_source_route_access_active = false;
 
 	ns_m18_natmem_emu_base = reinterpret_cast<uintptr_t>(g_ram);
 	assert(ppc_data_string_fastpath_host(0, 0x4000u, 8, false) == nullptr);
@@ -648,7 +631,6 @@ MUTATIONS = [
     ("drop_lmwo_guard", "ns_lmwo_hook_ppc != 0 ||", ""),
     ("drop_sheepmem_census_guard", "sheepmem_data_census_requested() ||", ""),
     ("drop_vm_touch_bitmap_guard", "ns_vm_touch_bitmap != nullptr ||", ""),
-    ("drop_source_route_guard", "ns_source_route_access_active ||", ""),
     ("drop_mmio_guard", "if (__builtin_expect(!ppc_data_string_mmio_absent(ea, nb), 0))", "if (false)"),
     ("MUTANT_PAGED_MMU_REFUSES_XLATE", "NsNkCopyDsisrForceAdmitRequested(), 0))", "NsNkCopyDsisrForceAdmitRequested() || g_paged_mmu_active, 0))"),
 ]

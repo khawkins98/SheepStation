@@ -113,10 +113,7 @@ for enabled in ('0', '1'):
     assert (phase['constructors'],phase['revived'],phase['refused'])==((1,1,2) if enabled=='1' else (2,0,0))
     assert '[JIT-RETRY-SC-PHASE-SELFTEST] PASS' in text
 run('ledger-incoming', dict(NS_JIT_RETRY_SC_REUSE='1', NS_JIT_RETRY_SC_INCOMING_DISPATCH='1', NS_JIT_PHASE_LEDGER='1'), 1)
-for control in ('NS_JIT_PROFILE', 'NS_JIT_NATIVE_MAP', 'NS_JIT_FATAL_MAP',
-                'NS_M18_2043_PIO_ASSOC',
-                'NS_M18_2043_CDEF16_PRODUCER', 'NS_M18_2043_WDEF_RETURN',
-                'NS_M18_2043_WDEF_RESOURCE'):
+for control in ('NS_JIT_PROFILE', 'NS_JIT_NATIVE_MAP', 'NS_JIT_FATAL_MAP'):
     value = str(out / control) if control in ('NS_JIT_PROFILE', 'NS_JIT_NATIVE_MAP') else '1'
     run('refuse-' + control, {'NS_JIT_RETRY_SC_REUSE': '1', control: value}, 0)
 for pc in ('0x00f1591c', '0x00f15920'):

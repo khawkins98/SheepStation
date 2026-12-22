@@ -305,7 +305,6 @@ ALLOWLIST: dict[str, tuple[int | None, str]] = {
     "SheepShaver/src/include/ns_memretry_token.h": (1, "comment: #1621 leaf-PC evidence"),
     "SheepShaver/src/include/wp4_ext_trial.h": (1, "comment: #3117 QEMU score evidence"),
     "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp": (1, "comment: 2026-09-17 run citation"),
-    "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp": (1, "comment: #1451 receipt citation"),
     "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp": (1, "comment: #1653 RAM dump citation"),
     "SheepShaver/src/machine/dev_ata.cpp": (2, "comments: #2524 / ATA INTRQ evidence"),
     "SheepShaver/src/machine/test_nk_window_guard.cpp": (1, "comment: #1704 fixture source"),

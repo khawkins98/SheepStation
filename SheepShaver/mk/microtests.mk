@@ -34,30 +34,6 @@ test-phase-ledger-state:
 	trap 'rm -f "$$phase_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I src -o "$$phase_test" \
 		src/phase_ledger_state_test.cpp && "$$phase_test"
-
-# #3646 D9: header-only FE06 segment digest state (src/Unix/fe06_segment_digest_state.h).
-test-fe06-segment-digest-state:
-	@fe06_test="$$(mktemp -t ss-fe06-segment-digest.XXXXXX)"; \
-	trap 'rm -f "$$fe06_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src -o "$$fe06_test" \
-		src/fe06_segment_digest_state_test.cpp && "$$fe06_test"
-
-test-post-makeready-join-state:
-	@join_test="$$(mktemp -t ss-post-makeready-join.XXXXXX)"; \
-	trap 'rm -f "$$join_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src -o "$$join_test" \
-		src/post_makeready_join_state_test.cpp && "$$join_test"
-	@tail_test="$$(mktemp -t ss-vm-postinit-tail.XXXXXX)"; \
-	trap 'rm -f "$$tail_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src -o "$$tail_test" \
-		src/vm_postinit_semantic_tail_test.cpp && "$$tail_test"
-	@payload_test="$$(mktemp -t ss-vm-payload-outcome.XXXXXX)"; \
-	trap 'rm -f "$$payload_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src -o "$$payload_test" \
-		src/vm_payload_outcome_state_test.cpp && "$$payload_test"
-	@python3 tools/test_vm_payload_outcome_source.py
-	@python3 tools/test_vm_payload_return_receipt.py
-	@python3 tools/test_post_makeready_join_source.py
 	@python3 tools/test_jit_fast_dispatch_canonical_handoff.py
 	@$(MAKE) -C src/machine test_guest_instruction_jit_live >/dev/null
 	@src/machine/test_guest_instruction_jit_live
@@ -67,7 +43,6 @@ test-boot-ladder-state:
 	trap 'rm -f "$$ladder_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I src -o "$$ladder_test" \
 		src/boot_ladder_state_test.cpp && "$$ladder_test"
-	@python3 tools/test_boot_ladder_source.py
 
 # #1650: NS_EXTFS_DISK_UNIT62 admission rules and the .Disk call census (header-only logic).
 test-extfs-unit62-state:
@@ -75,20 +50,6 @@ test-extfs-unit62-state:
 	trap 'rm -f "$$u62_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -Werror -I src/include -o "$$u62_test" \
 		src/extfs_unit62_state_test.cpp && "$$u62_test"
-
-test-boot3-tail-reach:
-	@tail_test="$$(mktemp -t ss-boot3-tail-reach.XXXXXX)"; \
-	trap 'rm -f "$$tail_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -I src/kpx_cpu/src/cpu/ppc -o "$$tail_test" \
-		src/kpx_cpu/src/cpu/ppc/boot3_tail_reach_test.cpp && "$$tail_test"
-	@python3 tools/test_boot3_tail_reach_source.py
-
-test-boot3-transaction-receipt:
-	@tx_test="$$(mktemp -t ss-boot3-transaction.XXXXXX)"; \
-	trap 'rm -f "$$tx_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$tx_test" \
-		src/kpx_cpu/src/cpu/ppc/boot3_transaction_receipt_test.cpp && "$$tx_test"
-	@python3 tools/test_boot3_transaction_source.py
 
 test-ijit-68k-owner:
 	@owner_test="$$(mktemp -t ss-ijit-68k-owner.XXXXXX)"; \
@@ -102,36 +63,6 @@ test-ijit-68k-owner-runtime:
 	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$runtime_test" \
 		src/kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime.cpp \
 		src/kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime_test.cpp && "$$runtime_test"
-	@python3 tools/test_ijit_68k_owner_runtime_source.py
-
-test-c5-structural-call-receipt:
-	@receipt_test="$$(mktemp -t ss-c5-structural-receipt.XXXXXX)"; \
-	trap 'rm -f "$$receipt_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$receipt_test" \
-		src/kpx_cpu/src/cpu/ppc/c5_structural_call_receipt_test.cpp && "$$receipt_test"
-	@python3 tools/test_c5_ptch_observer.py
-
-test-vm-activation-ledger:
-	@ledger_test="$$(mktemp -t ss-vm-activation-ledger.XXXXXX)"; \
-	trap 'rm -f "$$ledger_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$ledger_test" \
-		src/kpx_cpu/src/cpu/ppc/vm_activation_ledger_test.cpp && "$$ledger_test"
-	@python3 tools/test_vm_activation_ledger_source.py
-	@python3 tools/test_vm_activation_jit_boundaries.py
-
-test-vm-first-interp-shadow-scalar-load-receipt:
-	@receipt_test="$$(mktemp -t ss-vm-first-interp-shadow-scalar-load.XXXXXX)"; \
-	trap 'rm -f "$$receipt_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -I src/include -o "$$receipt_test" \
-		src/kpx_cpu/src/cpu/ppc/vm_first_interp_shadow_scalar_load_receipt_test.cpp && "$$receipt_test"
-	@python3 tools/test_vm_first_interp_shadow_scalar_load_source.py
-
-test-c5-return-trajectory-latch:
-	@latch_test="$$(mktemp -t ss-c5-return-latch.XXXXXX)"; \
-	trap 'rm -f "$$latch_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$latch_test" \
-		src/kpx_cpu/src/cpu/ppc/c5_return_trajectory_latch_test.cpp && "$$latch_test"
-	@python3 tools/test_c5_return_trajectory_latch.py
 
 test-vm-selector-census:
 	@python3 tools/test_vm_census_arming.py
@@ -176,26 +107,6 @@ test-vm-postret-trail:
 	trap 'rm -f "$$c_test" "$$c_test.c"' EXIT; \
 	printf '#include "vm_postret_trail.h"\nint main(void){struct NsTrailCensus t;uint32_t s=3,a=0xfffc;uint8_t y=0;ns_trail_init(&t,&s,&a,&y,1);ns_trail_arrival(&t,3,0xfffc,0x2d51b4,0x301000,1,1,0);ns_trail_return(&t,0);ns_trail_step(&t,0x301000);ns_trail_finish(&t);return (t.rts_match==1&&t.pred[0].occ[0].n==1)?0:1;}\n' > "$$c_test.c"; \
 	cc -std=c99 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$c_test" "$$c_test.c" && "$$c_test"
-
-test-c5-payload-landmark-census:
-	@census_test="$$(mktemp -t ss-c5-payload-landmarks.XXXXXX)"; \
-	trap 'rm -f "$$census_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$census_test" \
-		src/kpx_cpu/src/cpu/ppc/c5_payload_landmark_census_test.cpp && "$$census_test"
-	@python3 tools/test_c5_payload_landmark_census.py
-
-test-c5-inner-jsr-latch:
-	@inner_test="$$(mktemp -t ss-c5-inner-jsr.XXXXXX)"; \
-	trap 'rm -f "$$inner_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$inner_test" \
-		src/kpx_cpu/src/cpu/ppc/c5_inner_jsr_latch_test.cpp && "$$inner_test"
-
-test-c5-descriptor-lookup-receipt:
-	@receipt_test="$$(mktemp -t ss-c5-descriptor-lookup.XXXXXX)"; \
-	trap 'rm -f "$$receipt_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$receipt_test" \
-		src/kpx_cpu/src/cpu/ppc/c5_descriptor_lookup_receipt_test.cpp && "$$receipt_test"
-	@python3 tools/test_c5_ptch_observer.py
 
 test-jit-phase-work-state:
 	@work_test="$$(mktemp -t ss-jit-phase-work.XXXXXX)"; \

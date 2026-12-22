@@ -41,16 +41,11 @@ RESET_AFTER = {
     "emit_vm_postpublish_producer_receipt:ns_m18_vm_postpublish_receipt_store_value",
     "emit_chrp_access_ledger_instruction_enter:guest_instruction_jit_live_execution_emitted_instruction_enter",
     "emit_loader_read_instruction:ns_loader_read_instruction",
-    "emit_2043_cdef_instruction:ppc_2043_cdef_instruction",
     "emit_copy_call_instruction:ns_copy_call_observe",
-    "emit_2043_pio_instruction:ppc_2043_pio_instruction",
-    "emit_2043_wdef_native_pre_store:ppc_jit_2043_wdef_native_observe",
-    "emit_2043_wdef_resource_native_pre_instruction:ppc_jit_2043_wdef_resource_native_observe",
     "emit_dispatch_trace:ns_m18_dispatch_trace",
     "emit_dr_stack_transition_instruction:ns_dr_stack_transition_instruction",
     "emit_saverec_return_instruction:ns_saverec_return_instruction",
     "emit_emulop_fline_bridge:ns_m18_emulop_fline_bridge",
-    "compile_one:ppc_jit_aarch64_rage128ps_selected_sink_store",
 }
 
 PROLOGUE = "block prologue/entry, before the block-start ra_fp_reset()"
@@ -96,7 +91,6 @@ EXEMPT = {
     "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_auto_boundary": PROLOGUE,
     "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_span_boundary": PROLOGUE,
     "ns_xl_prof_maybe_start:ppc_jit_aarch64_target_words_hit": PROLOGUE,
-    "ns_xl_prof_maybe_start:ppc_sacrifice_vm_decision_hit": PROLOGUE,
     "emit_canonical_scalar_terminator:ppc_jit_canonical_scalar_realm": "ra_fp_reset() runs before the call",
     "emit_canonical_scalar_terminator:ns_m18_2337_history_fatal": "fatal arm; " + NO_RETURN,
     "emit_canonical_scalar_terminator:ppc_jit_canonical_scalar_fatal": NO_RETURN,
@@ -260,7 +254,7 @@ class JitBlrFpCacheTest(unittest.TestCase):
         self.assertNotIn("emit_epilogue_restore_d8_d15", self.text)
 
     def test_block_start_reset_follows_the_prologue_hooks(self):
-        prologue = self.text.index("&ppc_sacrifice_vm_decision_hit")
+        prologue = self.text.index("&ppc_jit_aarch64_target_words_hit")
         self.assertGreater(self.text.index("\tra_fp_reset();\n", prologue), prologue)
 
     def test_mftb_tramp_flushes_and_evicts_fp_vec_cache(self):

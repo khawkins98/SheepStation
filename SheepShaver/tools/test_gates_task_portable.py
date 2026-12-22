@@ -973,7 +973,7 @@ esac
             shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
             shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt",
                          root / "tools/observer-tier-surfaces.txt")
-            selected = root / "SheepShaver/tools/bridge-operand-binding-test.cpp"
+            selected = root / "SheepShaver/tools/test_nk_dr_stack_transition_observer.py"
             selected.parent.mkdir(parents=True)
             selected.write_text("baseline\n")
             materialize_observer_registry(root)
@@ -995,7 +995,7 @@ esac
                                             text=True, capture_output=True, timeout=120)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("GATE observer coverage selection: UNMEASURED", result.stdout)
-                    self.assertIn("bridge-operand-binding-test.cpp", result.stdout)
+                    self.assertIn("test_nk_dr_stack_transition_observer.py", result.stdout)
                     self.assertIn(f"tools/gates.sh {composite}", result.stdout)
                     self.assertNotIn("GATE build-ss", result.stdout)
 
@@ -1540,7 +1540,7 @@ class ObserverCoverageSelection(unittest.TestCase):
             shutil.copy2(ROOT / "SheepShaver/tools/ns_flock.py",
                          root / "SheepShaver/tools/ns_flock.py")
             materialize_observer_registry(root)
-            selected = root / "SheepShaver/tools/bridge-operand-binding-test.cpp"
+            selected = root / "SheepShaver/tools/test_nk_dr_stack_transition_observer.py"
             init_fixture_repo(root)
             subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=root, check=True, timeout=60)
             selected.write_text("selected\n")
@@ -1561,7 +1561,7 @@ class ObserverCoverageSelection(unittest.TestCase):
                                          "PATH": str(bindir) + os.pathsep + os.environ["PATH"]},
                                     text=True, capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout, "SheepShaver/tools/bridge-operand-binding-test.cpp\n")
+            self.assertEqual(result.stdout, "SheepShaver/tools/test_nk_dr_stack_transition_observer.py\n")
 
     def test_registry_validation_rejects_missing_empty_truncated_and_unreadable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3108,7 +3108,7 @@ class HostGateLock(unittest.TestCase):
             shutil.copy2(RECEIPT, root / "tools/gate_receipt.py")
             shutil.copy2(ROOT / "tools/observer-tier-surfaces.txt",
                          root / "tools/observer-tier-surfaces.txt")
-            selected = root / "SheepShaver/tools/bridge-operand-binding-test.cpp"
+            selected = root / "SheepShaver/tools/test_nk_dr_stack_transition_observer.py"
             selected.parent.mkdir(parents=True)
             selected.write_text("baseline\n")
             materialize_observer_registry(root)
@@ -3129,7 +3129,7 @@ class HostGateLock(unittest.TestCase):
             receipt = json.loads((logs_dir / "invocation.json").read_text())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("GATE observer coverage selection: UNMEASURED", result.stdout)
-        self.assertIn("bridge-operand-binding-test.cpp", result.stdout)
+        self.assertIn("test_nk_dr_stack_transition_observer.py", result.stdout)
         self.assertIn("tools/gates.sh task-observer", result.stdout)
         self.assertNotIn("host gate lock", result.stdout)
         self.assertNotIn("QUEUED", result.stdout)
@@ -3193,8 +3193,8 @@ class ToolsTierScope(unittest.TestCase):
              "SheepShaver/tools/check_jit_codegen.py (executed by build-ss/test-jit)\n"),
             (("SheepShaver/tools/test_xlate_leaf_nosimd.py",), 1,
              "SheepShaver/tools/test_xlate_leaf_nosimd.py (executed by build-ss/test-jit)\n"),
-            (("SheepShaver/tools/test_bridge_operands.py", "SheepShaver/src/Unix/about_window_unix.cpp"), 3,
-             "SheepShaver/tools/test_bridge_operands.py\n"),
+            (("SheepShaver/tools/test_nk_dr_stack_transition_observer.py", "SheepShaver/src/Unix/about_window_unix.cpp"), 3,
+             "SheepShaver/tools/test_nk_dr_stack_transition_observer.py\n"),
             ((".github/workflows/tool-tests.yml",), 1, ".github/workflows/tool-tests.yml\n"),
         ]
         for paths, want_rc, want_out in cases:
@@ -3238,7 +3238,7 @@ class ToolsTierScope(unittest.TestCase):
     def test_cli_sends_observer_surface_to_task_observer(self):
         tmp, root = self.fixture()
         try:
-            self.edit(root, "SheepShaver/tools/test_bridge_operands.py")
+            self.edit(root, "SheepShaver/tools/test_nk_dr_stack_transition_observer.py")
             env = {**os.environ, "GATES_TMPDIR": str(root / ".git/gate-logs")}
             env.pop("GATES_LIB_ONLY", None)
             result = subprocess.run(["bash", str(root / "tools/gates.sh"), "tools"], cwd=root, env=env,
@@ -3844,7 +3844,7 @@ class AutoTierSelection(unittest.TestCase):
             # Any registered observer surface -> task-observer (overrides docs/tools/host-cpp/e2e)
             (("README.md", "SheepShaver/Makefile"), "task-observer"),
             (("SheepShaver/mk/microtests.mk",), "task-observer"),
-            (("SheepShaver/tools/test_bridge_operands.py",), "task-observer"),
+            (("SheepShaver/tools/test_nk_dr_stack_transition_observer.py",), "task-observer"),
             (("SheepShaver/e2e/tests/test_uidump_dialog_text.py",), "task-observer"),
             (("SheepShaver/src/Unix/main_unix.cpp",), "task-observer"),
         ]

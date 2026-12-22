@@ -42,7 +42,7 @@ class UiAuthTest(unittest.TestCase):
         # path for the same arena band, and the flag set from both arm branches.
         src = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp').read_text()
         hook = src[src.index('static inline void ns_vm_selector_census_observe('):]
-        hook = hook[:hook.index('if(s_vm_cont_state==1)')]
+        hook = hook[:hook.index('const bool published = ns_m18_vm_shadow_active_flag != 0;')]
         self.assertIn('if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;', hook)
         off = hook[hook.index('if (s_vm_sel_census_state != 1) {'):]
         self.assertIn('if (bpc >= 0x68000000u && bpc < 0x68100000u) ns_ui_auth_observe(r);', off)

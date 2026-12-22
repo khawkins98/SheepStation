@@ -28,7 +28,7 @@ class ActualTailScalar(unittest.TestCase):
         self.assertNotIn('ns_actual_tail_scalar_client_begin(', vector)
         adapter = source.split('static NsActualTailScalarObserver s_actual_tail_scalar;')[1]
         adapter = 'static NsActualTailScalarObserver s_actual_tail_scalar;' + adapter.split(
-            'static NsVmFirstInterpShadowScalarLoadReceipt')[0]
+            'static inline bool ppc_data_arena_shadow_ready_or_fatal(')[0]
         endpoint = source.split('static inline bool ppc_data_arena_shadow_read(')[1]
         endpoint = 'static inline bool ppc_data_arena_shadow_read(' + endpoint.split(
             'static inline bool ppc_data_arena_shadow_write(')[0]

@@ -41,17 +41,12 @@ HB_MIN_BLOCKS_M = 50     # heartbeat-only: C dispatches (millions) before zero h
 BIT_HINTS = {
     "IJIT": "NS_M18 ijit owner forced-exact route",
     "IWIN": "NS_M18_INTERP_WINDOW",
-    "RAGE128PS": "NS_M18_RAGE128PS_PRODUCER_TRACE",
-    "V0213": "NS_M18_V0213_ATA_REQUEST_TRACE",
-    "POST_MR": "NS_M18_POST_MAKEREADY_JOIN",
     "JIT_VERIFY": "NS_JIT_VERIFY",
     "FL_FETCH": "#1621 S0 flat-fetch lane note",
     "Q7": "#1621 Q7 MemRetry census",
     "CHAIN_LOG": "NS_JIT_CHAIN_LOG",
     "SEED": "NS_SEED_MEM (PC-triggered)",
     "SNAPSHOT": "NS_M18_SNAPSHOT_AT",
-    "FE06": "C5 FE06 helper receipt / segment digest",
-    "PAYLOAD": "VM payload outcome poll",
     "BLOCK_OBS": "an NS_M18 block-observer bank (reach latch, r24 ring, 68k tracers)",
     "PK": "#2847 PkBlockHook",
     "BOMBPC": "bomb-PC ring",
@@ -59,7 +54,6 @@ BIT_HINTS = {
     "XCUR": "NS_M18_XCUR_TRACE",
     "PROBE68K": "NS_PROBE_68K / systraj recorder",
     "NM_TRACE": "NS_NM_TRACE",
-    "F2043": "#2043 fetch check",
     "JSRL": "NS_M18_JSR_LEDGER",
     "FW": "NS_M18_FRAME_WATCH",
     "DW": "NS_M18_DWELL_WORK",
@@ -84,6 +78,12 @@ RETIRED_BIT_HINTS = {
     "TRACK_PC": "retired in #3161 (pre-#3161 block-PC tracking; replaced by access-time "
                 "guest PC resolution with no dispatch observer bit)",
     "NATIVE_AB": "retired in #3380 (unused DATA_MMU native A/B test fixture)",
+    "RAGE128PS": "retired in #98 3A (was NS_M18_RAGE128PS_PRODUCER_TRACE)",
+    "V0213": "retired in #98 3A (was NS_M18_V0213_ATA_REQUEST_TRACE)",
+    "POST_MR": "retired in #98 3A (was NS_M18_POST_MAKEREADY_JOIN)",
+    "FE06": "retired in #98 3A (was C5 FE06 helper receipt / segment digest)",
+    "PAYLOAD": "retired in #98 3A (was VM payload outcome poll)",
+    "F2043": "retired in #98 3A (was #2043 fetch check)",
 }
 
 VERDICT = re.compile(

@@ -421,74 +421,6 @@ records:
     added: "2026-10-10"
     superseded_by: null
     receipt: "ARMED or REFUSED; ENTRY/PRE_RETURN metadata, walk and payload rows; CAP/INCOMPLETE/SUMMARY. Missing/truncated payload does not qualify endpoint."
-  - name: "NS_M18_2043_CDEF16_DECISION"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc:cdef_decision_enabled"
-    purpose: "Observe the bounded System CDEF16 Resource Manager handle decision and completed reference binding, independently of the length producer window."
-    default: "off (only literal 1 enables)"
-    off_state: "absent-line"
-    couples_behaviour: "false"
-    output_marker: "[2043-CDEF16-DECISION]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc"
-    lane_visibility: "Exact v02.27 native-JIT decision PCs/opcodes 0x3f8b72ac..0x3f8b73d8; checked System map/ref and paired frame/token; no producer token required"
-    blind_to: "Standalone interpreter, missing/opcode-mismatched sites, calls beyond eight, rows beyond 64, checked-probe versus actual served PA, allocation history, guest task wait; live UNRUN"
-    issue: "2043"
-    added: "2026-10-01"
-    superseded_by: null
-    receipt: "ARMED; BEGIN/POINTEE/RELOAD or RESLOAD-OFF/CONTINUE/REF-STORE-PRE/REF-BOUND, REFUSED and exit SUMMARY; at most eight qualified calls and 64 detail rows"
-  - name: "NS_M18_2043_CDEF16_CANDIDATES"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc:cdef_candidates_enabled"
-    purpose: "Partition CDEF16 candidate identity refusals into independent checked-read failures, value mismatch, ID/map/ref outcomes; preserve admission and producer budgets."
-    default: "off (only literal 1 enables; requires CDEF16_PRODUCER)"
-    off_state: "absent-line"
-    couples_behaviour: "false"
-    output_marker: "[2043-CDEF16-CANDIDATE]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc"
-    lane_visibility: "Existing producer's exact native PC/op boundary 0x3f8b6778/0x38a00000 while armed and uncapped; checked architectural and flat candidate views"
-    blind_to: "Guest served value/PA, resource identity from a hint alone, other boundaries, unavailable or capped producer, hard exit without summary; live UNRUN"
-    issue: "2043"
-    added: "2026-10-01"
-    superseded_by: null
-    receipt: "ARMED; eight reason counters; first/last per reason plus eight target-looking snapshots, at most 24 detail rows and SUMMARY at exit; ADMITTED is candidate identity only"
-  - name: "NS_M18_2043_CDEF16_PRODUCER"
-    source_anchor: "SheepShaver/src/machine/dev_ata.cpp:pio_observer_init"
-    purpose: "Bounded read-only System CDEF16 length producer witness at ATA LBA 0x9f5ee offset 0xa3, dynamic resource-map reference, first File Manager copy, loaded length and handle binding; qualified live coverage UNMEASURED."
-    default: "off (only literal 1 enables; refuses simultaneous PIO_ASSOC)"
-    off_state: "absent-line"
-    couples_behaviour: "false"
-    output_marker: "[2043-CDEF16]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc"
-    lane_visibility: "Exact v02.27 native compiler boundaries; actual Completed load bytes from existing interpreter bridge; ATA FIFO and native/interpreter PIO association"
-    blind_to: "Other ROMs, different resource/PB shapes, standalone interpreter consumer, missing metadata identity, intervening writers, native-only load route, caps; checked probes are not served data"
-    issue: "2043"
-    added: "2026-10-01"
-    superseded_by: null
-    receipt: "ARMED; bounded LENGTH-BEGIN/PBREAD/LSWI/LOAD-BYTE/DEST/LENGTH-READY/REF-BOUND; explicit REFUSED and SUMMARY; producer coverage UNMEASURED in first/extended trials, no crash-fix claim"
-  - name: "NS_M18_2043_PIO_ASSOC"
-    source_anchor: "SheepShaver/src/machine/dev_ata.cpp:pio_observer_init"
-    purpose: "Read-only bounded association of ATA LBA 0x9f207 FIFO offsets 0x12e/0x130 with exact PPC MMIO reads and adjacent halfword stores; no fixed producer PC or cache EA."
-    default: "off (only literal 1 enables)"
-    off_state: "absent-line"
-    couples_behaviour: "false"
-    output_marker: "[2043-PIO-SOURCE]"
-    output_marker_source_file: "SheepShaver/src/machine/dev_ata.cpp"
-    lane_visibility: "ATA successful sector loads and FIFO consumption; CPU companion [2043-PIO-CPU] brackets lhz r0,0(r30) and sth r0,14/16(r31) in legacy/canonical JIT and interpreter"
-    blind_to: "other load/store opcode shapes, non-ATA producers, uncompleted attempts, cap overflow, guest consumer ownership; live guest coverage remains unmeasured"
-    issue: 2043
-    added: "2026-10-01"
-    superseded_by: null
-    receipt: "ARMED, bounded OPEN/CONSUME, exact READ-CALLER/LOAD-AFTER/STORE-PRE/STORE-AFTER, REFUSED, exit SUMMARY/COVERAGE; all joins to File Manager remain unmeasured without same-run consumer receipts"
-  - name: "NS_1170_ROM_WRITE_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "[#1170](https://github.com/khawkins98/NewSheep/issues/1170): default-off, read-only counter/log at the existing \"ignore writes to ROM\" host-level SIGSEGV skip site. Documents that this emulator's ROM write-protection is a silent host-level fold (`SIGSEGV_RETURN_SKIP_INSTRUCTION`) that never constructs a guest DSISR or reaches `guest_dsi_live_execute`, regardless of VM state — a real, disclosed fidelity gap (see design doc's `rom_write_protection_test_2026-09-06` evidence), not fixed by [#1170](https://github.com/khawkins98/NewSheep/issues/1170)."
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_ADB_CARRY_EXCESS"
     source_anchor: "SheepShaver/src/adb.cpp"
     purpose: null
@@ -836,18 +768,6 @@ records:
   - name: "NS_DIAG_SEED_DISPATCH"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Install-flag / seed-dispatch diagnostics"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_DIAG_V0213_ATA_ONLY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -3523,78 +3443,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_2043_FETCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_2043_fetch_check"
-    purpose: "Default-off one-shot [#2043](https://github.com/khawkins98/NewSheep/issues/2043) 68k JSR (a0) and target-fetch comparison between the DR alias and flat view"
-    default: "off (unset)"
-    output_marker: "[2043-FETCH]"
-    output_marker_source_file: null
-    lane_visibility: "Legacy-JIT 68k dispatch sites outside the block-observer guard; may miss chained or fall-through execution"
-    blind_to: "The pointer writer, other indirect calls, and any target not seen at the instrumented dispatch seams"
-    issue: "2043"
-    added: "2026-09-29"
-    superseded_by: null
-    receipt: "Call, target and trailer lines distinguish measured fetch from no target coverage"
-  - name: "NS_M18_2043_PPC_ARGS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:jit_ring_record_armed"
-    purpose: "Default-off bounded [#2043](https://github.com/khawkins98/NewSheep/issues/2043) PPC callback argument and flat handle-chain observation at selected pre-instruction JIT ring entries"
-    default: "off (unset)"
-    output_marker: "[2043-PPC-ARGS]"
-    output_marker_source_file: null
-    lane_visibility: "Pre-instruction JIT trace ring C records; requires NS_JIT_TRACE_RING=1"
-    blind_to: "The handle writer, guest MMU view of flat reads, and execution not entered through the selected ring sites"
-    issue: "2043"
-    added: "2026-09-29"
-    superseded_by: null
-    receipt: "Armed line and up to eight timestamped records at each selected PC"
-  - name: "NS_M18_2043_WDEF_RETURN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_2043_wdef_observe"
-    purpose: "Default-off bounded [#2043](https://github.com/khawkins98/NewSheep/issues/2043) pre-store WDEF handle, virtual wrapper selector, object, checked REL header and SysZone, and flat bytes witness"
-    default: "off (unset)"
-    output_marker: "[2043-WDEF]"
-    output_marker_source_file: null
-    lane_visibility: "Native pre-store callback at PEF 3fa47cfc in canonical and legacy JIT (N), independent of trace ring; ring I/C entries at that PC when NS_JIT_TRACE_RING=1"
-    blind_to: "Resource lookup internals, guest MMU view of low flat fields, whether bytes after a zero logical extent are live payload, and whether the store executed after the callback"
-    issue: "2043"
-    added: "2026-09-29"
-    superseded_by: null
-    receipt: "Armed line, first eight plus logarithmic all-site arrivals, and up to eight exact-handle matches; separate site and target coverage"
-  - name: "NS_M18_2043_WDEF_RESOURCE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_2043_wdef_resource_observe"
-    purpose: "Default-off exact pre/post Resource Manager lookup and bounded inner ResLoad/ref-store/allocation witness for [#2043](https://github.com/khawkins98/NewSheep/issues/2043) WDEF0"
-    default: "off (unset)"
-    output_marker: "[2043-WDEF-RSRC]"
-    output_marker_source_file: null
-    lane_visibility: "Native pre-instruction callback at PEF 3fa47c98/3fa47ca0, Resource Manager 3f8b67e4/3f8b6818/3f8b7154/3f8b72ac/3f8b73d4, and allocator entry 3f93e8e0 in canonical and legacy JIT"
-    blind_to: "Instruction completion, disk I/O, map-chain priority, and Resource Manager's upstream allocation-size calculation"
-    issue: "2043"
-    added: "2026-09-29"
-    superseded_by: null
-    receipt: "Armed line; phase-local pre/post first-eight plus power-of-two rows, first eight ID0 transactions, and at most 32 inner rows per sampled ID0 transaction; explicit low-memory view and unreadable/mismatch labels"
-  - name: "NS_M18_2043_WDEF_HANDLE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_2043_wdef_observe"
-    purpose: "Optional exact hexadecimal returned-handle filter for the [#2043](https://github.com/khawkins98/NewSheep/issues/2043) WDEF witness"
-    default: "all returned handles when witness is armed"
-    output_marker: "[2043-WDEF]"
-    output_marker_source_file: null
-    lane_visibility: "Same native N callback or I/C ring entry as NS_M18_2043_WDEF_RETURN"
-    blind_to: "Other handles and execution outside the exact PEF PC"
-    issue: "2043"
-    added: "2026-09-29"
-    superseded_by: null
-    receipt: "Armed line names the exact filter; malformed input disables the witness"
-  - name: "NS_M18_ACCL_CTL"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_ACCL_DISPOSE"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -3609,30 +3457,6 @@ records:
     receipt: null
   - name: "NS_M18_ACCL_DISPOSE_CADENCE"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_ACCL_IDENTITY"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_ACCL_NEED"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -3693,33 +3517,9 @@ records:
     added: "2026-09-25"
     superseded_by: null
     receipt: "[ALIAS-SUBPAGE] EXACT|WIDENED|REFUSED|GUARD-OFF site=... at each guarded remap; at exit (inside [REALM-SPLIT]) [ALIAS-SUBPAGE] COLLATERAL-ROUTE collateral=[lo,hi)-[req) interp=N ijit=N, or COLLATERAL-ROUTE UNPUBLISHED (NOT a count of 0) when no widened IRP alias was installed."
-  - name: "NS_M18_ALLOCREQ_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_ALT_EDP_TABLE"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_ASYNC_DELIVERY_CAPTURE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -3934,7 +3734,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATI_MODE_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/video.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4017,20 +3817,8 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_ATI_PUBLIC_DM_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_ATI_RESOLUTION_CHAIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/video.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4080,18 +3868,6 @@ records:
   - name: "NS_M18_ATI_WATCH_RUN_NONCE"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_ATRAP_HIST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -4209,18 +3985,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_BLUE37SKIP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_BLUE_ABORT_TRACE"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: null
@@ -4257,30 +4021,6 @@ records:
     added: "2026-09-24"
     superseded_by: null
     receipt: "[S1-LOWMEM] INTERLOCK lanes= verdict=ADMIT|REFUSE <lane>=<state>... and one INTERLOCK line per lane with its source; [S1-LOWMEM] alias built: ... falsifier: ...; [S1-LOWMEM] ARMED source=env NS_M18_BLUE_VIEW value=low ... (or OFF value=off, or REFUSED ...); [S1-LOWMEM] VERIFY first PASS t_ms= pages= ...; [S1-LOWMEM] FAIL-STOP reason= if the map moved or a VM-shadow publish was attempted; at exit [S1-LOWMEM] REPORT mode= verifies= ..., vector_f20{...}, exec_return_0x284c{fetches= opcode_ok= bad=}, resume_redirect_words01{writes= to_phys_0_4= to_alias=}, interp_route{...}, fetch{...} jit{...}"
-  - name: "NS_M18_BOOT3_TAIL_REACH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_BOOT3_TRANSACTION"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_BOOTSTACK_PATCH"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
     purpose: "Opt-IN restore of the CompBootStack HEAVY boot-stack patch (#5, RETIRED default-OFF 2026-07-23 [#276](https://github.com/khawkins98/NewSheep/issues/276) T-5; #9 MemTop covers the SP wall). Legacy opt-out `NS_M18_NO_BOOTSTACK_PATCH` still honored as an explicit no-op."
@@ -4377,187 +4117,7 @@ records:
     added: "2026-09-28"
     superseded_by: null
     receipt: "BOMB-PC summary prints the configured capture bound and observed fires"
-  - name: "NS_M18_C5_FETCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "One-shot Boot3 C5 sequence from the DR's actual NATMEM_EMU fetch view, authenticated by prefetched `r27`, with architectural EA→PA agreement and `$0B20/$0B22`"
-    default: "off (unset)"
-    output_marker: "[C5-FETCH]"
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: "physical-copy proof when translation=UNAVAILABLE; zero candidates without live>0"
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: "one-shot fetch/trailer with liveness and mismatch fields"
-  - name: "NS_M18_C5_INNER_JSR_LATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_C5_INTERP_COMPONENTS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_C5_PTCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Exact-v02.28 C5 lowercase-`ptch` call/return, authenticated entry, bounded payload-relative execution/return, and first organic VM activation result"
-    default: "off (unset)"
-    output_marker: "[C5-PTCH]"
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: "payload/VM result without authenticated resource, continuation, and return pairing"
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: "bounded resource/payload lifecycle, exact return, and organic Gestalt result"
-  - name: "NS_M18_C5_RETURN_LATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_CFMREG_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "[#101](https://github.com/khawkins98/NewSheep/issues/101) wrong-store causality canary — DIAGNOSTIC-ONLY, gated; proved P=`0x500dd560` writes wrong store (`locatorctx+0x24` not `+0x1c`); never land as fix; see DIAGNOSTICS.md"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY2"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY3"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY3_BODY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY4"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY4_INIT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CANARY4_OPTS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CENSUS_HASH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_CLOSURE_WALK"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: null
     default: null
@@ -4581,129 +4141,9 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_CFM_FORGE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_NRLIB_BYNAME"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_NRLIB_BYNAME_FLAGS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_NRLIB_PUMPTEST"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_CFM_PROGRESS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_RESOLVE_LOG"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_ROMLIB_CONNECT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_ROMLIB_CONNECT_FLAGS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_ROOTCONNECT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_ROOTCONNECT_KIND"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_CFM_ROOTCONNECT_REQ"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -5037,31 +4477,7 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_DRIVER_INSTALL_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_DRIVER_IRQ_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_DRIVER_MATCH_CENSUS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
@@ -5229,18 +4645,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_EMDN_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_EMULOP_TRACE"
     source_anchor: "SheepShaver/src/emul_op.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -5268,18 +4672,6 @@ records:
   - name: "NS_M18_EVNT_SIGNAL"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_EWA_FLAGS_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -5363,30 +4755,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_FE06_DEC_LIFECYCLE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_FE06_SEGMENT_DIGEST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_LODR_VALUE_JOURNAL"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp:ns_lodr_value_enabled"
     purpose: "Default-off RAW_DATA lodr CheckLoad candidate-view original scalar-return/copy journal with correlated generic PPC RD/RA commits."
@@ -5415,30 +4783,6 @@ records:
     added: "2026-10-15"
     superseded_by: null
     receipt: "Last 256 overlapping-tail records and last two non-tail controls per DR/publication generation. Overwrites censored; context/refusal gaps incomplete; busy snapshot counts/rows UNPRINTED; absent summary UNPRINTED."
-  - name: "NS_M18_FIRST_INTERP_SHADOW_SCALAR_LOAD"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: "off (unset)"
-    output_marker: "[FIRST-INTERP-SHADOW-SCALAR-LOAD]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp"
-    lane_visibility: "postpublish interpreter scalar-load seam after authenticated StartVM publication"
-    blind_to: "JIT/vector/bulk shadow reads and architectural PA before canonical MMU transaction"
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: "one-shot READY or explicit CLIENT-UNAVAILABLE; silence is INCONCLUSIVE"
-  - name: "NS_M18_2043_CONSUMER_EDGE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "One-shot fault-time DR register snapshot when a heap F-line begins with ffbe"
-    default: "off (unset)"
-    output_marker: "[2043-CONSUMER]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    lane_visibility: "native F-line bridge before the 68k exception-frame builder"
-    blind_to: "the branch instruction that chose the target, other opcodes/heap bands, and faults outside the native bridge"
-    issue: 2043
-    added: "2026-09-29"
-    superseded_by: null
-    receipt: "armed line plus at most one fault/handle/prefetch/register line; silence after arm is no matching native bridge"
   - name: "NS_M18_FLINE_TRACE"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -5586,18 +4930,6 @@ records:
   - name: "NS_M18_HEAVY_VEC_HALT_OFF"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: "Disable HEAVY clean-halt vectors"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_HNFO_PENDING_MIRROR"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Superseded PendingInts split-localizer; default-OFF and excluded from current profile now that the IRP mapping closes ATA EOI without field mirrors (POKE-LEDGER #60)"
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -6223,30 +5555,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_MPP_CONSUMER_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_MPWAIT37"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_MSR_POW"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp"
     purpose: null
@@ -6585,33 +5893,9 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_NO_EF4_GUARD"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Opt-out of the S60 `[KDP+0xEF4]` 0x3f-byte coherence guard ([#276](https://github.com/khawkins98/NewSheep/issues/276) T-17; dormant on healthy baseline, for A/B if the fill-aliasing recurs)"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_NO_EMULOP_BRIDGE"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Disable the EmulOp F-line bridge"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_NO_EXEC_RETURN_FIX"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -6647,30 +5931,6 @@ records:
     receipt: null
   - name: "NS_M18_NO_INFORECS"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_NO_KDP_CANARY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_NRKEY_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6791,42 +6051,6 @@ records:
     receipt: null
   - name: "NS_M18_NR_TRAP"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_NR_USB_PATH"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_NR_USB_POPULATE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_NR_USB_TOC"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -7101,30 +6325,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_POST_MAKEREADY_JOIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_POST_MR_FE01_WINDOW"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_POST_SWEEP_CALLER"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: null
@@ -7251,90 +6451,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_R100_BLOCKMOVE_JOIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R100_CONVERSION_PROBE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Read-only shared-owner join for the four measured Rage128 APER1 cells at QuickDraw conversion sink `+0x39c68`; retains neutral source-stream/conversion-state fields and requires exact TraceDB, close-action, and complete presentation-generation controls"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R100_COPY_ALIAS_PROBE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R100_NDRV_IDENTITY"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R100_PIXMAP_HANDOFF"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Read-only relocation-safe QuickDraw source-owner handoff census; validates unique section-relative signatures, pairs input/output by stack pointer, and requires the exact active Rage6ag NDRV plus ROM QuickDraw controls"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R100_QD_COPY_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Read-only exact-PC six-argument QuickDraw veneer entry/return plus NDRV direct-entry chronology; pairs calls by stack pointer and samples source/destination rectangles with explicit positive controls"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R100_QD_COPY_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "Optional path for an exit-only PPM of the largest 32-bit RAM source addressed to the measured R100 screen while `NS_M18_R100_QD_COPY_CENSUS` is armed; never reads or writes pixels during guest execution"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_R3"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Register seed/fix overrides"
@@ -7348,18 +6464,6 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_R4"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Register seed/fix overrides"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_R7_FIX"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Register seed/fix overrides"
     default: null
@@ -7661,30 +6765,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_RAGE128PS_PRODUCER_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_RAGE128PS_SELECTED_SINK"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
-    purpose: "Exact-Ps read-only immutable-manifest final-writer census; requires the PixMap handoff observer and APER1 TraceDB, authenticates owner-tail TVector calls plus restored SP, and reports sink/PixMap/producer validity separately."
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_RAGE128_PIXEL_LEDGER"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -7709,18 +6789,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_RAGE128_QD_COPY"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_RAMTOP_BAND_GUARD"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "**DEFAULT-OFF ([#2011](https://github.com/khawkins98/NewSheep/issues/2011)).** Observer that names the writer of the flat `ram_top` band. Once the VM shadow is published, at the DEC seam, it write-protects the host pages of `[RAMSize-4MiB, HTABORG)` (`[0x0fc00000,0x0fe00000)` at 256 MiB) in the NATMEM view and in the NATMEM_EMU alias when mapped. The first store to each host page traps and is logged as a `TRAP` row with its lane (`ijit-natmem` when the canonical scalar realm's last NATMEM_DIRECT store resolution covers the EA, `jit-block` / `jit-unknown` from the JIT native-owner map, otherwise `host` = interpreter or host C++ with the host symbol), guest PC, EA, MSR/DR and the word before. The page is then released and the store retries unchanged. A 1 s tick re-protects released pages. An in-band positive control at arm (a host store of the unchanged word at band floor + 0xff000 = `0x0fcff000`) must be the FIRST trap, or the guard prints FATAL-HARNESS and disarms. Never refuses and never redirects. Only `1` arms it; any other non-`0` value is refused with a receipt."
@@ -7733,18 +6801,6 @@ records:
     added: "2026-09-24"
     superseded_by: null
     receipt: "`[RAMTOP-BAND-GUARD] self-test probe=... PASS (fault path LIVE)` or `FATAL-HARNESS`, `[RAMTOP-BAND-GUARD] armed: guarded=[...) ... views=natmem(VMBaseDiff)+emu(...)`, per-store `TRAP #n lane=... ea=... guest_pc=...` rows, `alive` every 30 s with per-lane totals, atexit `summary` with per-lane dr0/dr1 counts and a writer table by (lane, guest pc); `NOT armed: reason=...` on a refused plan"
-  - name: "NS_M18_GAP2_WRITE_WATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "**DEFAULT-OFF ([#2596](https://github.com/khawkins98/NewSheep/issues/2596)).** Observer that names the writer of the NK bank table's second gap (`[0x01181000,0x01184000)` at 256 MiB; it holds the Trampoline-built NKHWInfo record at `0x01183000`). At the DEC seam where the NK publishes its EXT vector, it reads the live bank table (IRP+0xDF0), resolves gap 2 with the NK split's own planners (`NkSplitSecondGapFor`), and write-protects that gap's host pages (widened outward; `[0x01180000,0x01184000)` at 16 KiB) in the NATMEM view and the NATMEM_EMU alias with the [#2011](https://github.com/khawkins98/NewSheep/issues/2011) `NS_M18_RAMTOP_BAND_GUARD` machinery. Every trapped store is logged as a `TRAP` row (lane `jit-block`/`jit-unknown`/`ijit-natmem`/`host`, guest PC, EA, MSR/DR, word before, host symbol, `in_gap=1/0`), released, and retried unchanged; pages are re-protected every 10 ms. An in-band positive control at arm (a host store of the unchanged word at the gap's first word) must be the first trap, or it prints FATAL-HARNESS and disarms. The arm receipt names the record page's `+0x70` tag and whether the NK split has gap 2 armed. Every 10 ms the CPU-thread tick diffs the gap's physical bytes against the arm-time snapshot and prints `FOCUS-CHANGED` once at the first difference; the atexit summary repeats the last diff (never read at atexit, because Quit() releases guest RAM first), so a change with no in-gap trap prints `CHANGED WITH NO TRAP: writer UNOBSERVED`. Bytes changed after the last tick are covered only by the exit RAM image. Exclusive with `NS_M18_RAMTOP_BAND_GUARD` (one trap watch per run). Never refuses and never redirects. Only `1` arms it; any other non-`0` value is refused with a receipt."
-    default: "off (unset); only the literal 1 arms"
-    output_marker: "[GAP2-WRITE-WATCH]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    lane_visibility: "stores through the NATMEM host view (VMBaseDiff+EA) and the NATMEM_EMU alias of gap 2's host pages; JIT attribution from the native-owner map, ijit from the canonical scalar realm snapshot, host rows (interpreter, HLE, device models) by CPU-struct PC plus dladdr symbol"
-    blind_to: "stores before the EXT-vector seam (the Trampoline building the record); stores through any other host mapping, including the NK split's blue_backing2 (with the split armed, blue's DR=1 gap accesses are correctly not trapped); a second store to a page within the same 10 ms re-protect period (the focus diff still counts its bytes); interpreted guest stores vs our own C++ on the host lane beyond the printed symbol; out-of-gap rows past 4000 and in-gap rows past 1024 are counted, not printed; the atexit summary is skipped on a fatal/_exit path"
-    issue: "[#2596](https://github.com/khawkins98/NewSheep/issues/2596)"
-    added: "2026-10-21"
-    superseded_by: null
-    receipt: "`[GAP2-WRITE-WATCH] self-test probe=... PASS (fault path LIVE)` or `FATAL-HARNESS`, `[GAP2-WRITE-WATCH] armed: gap2=[...) guarded=[...) ... record page ... +0x70=... ('Hnfo') ; nk-split gap2 ARMED|NOT armed`, per-store `TRAP #n lane=... ea=... in_gap=1|0` rows, `alive` every 30 s, `FOCUS-CHANGED first seen at ...` at the first gap-byte change, atexit `summary`, lane and writer tables, and `focus [...) bytes-changed-since-arm=N ... checked_at_since_arm=...`; `NOT armed: ...` on a refused plan or a configuration error"
   - name: "NS_M18_RANGE_WATCH"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "[#1208](https://github.com/khawkins98/NewSheep/issues/1208) Task-0 diagnosis-only instrument, default-off: snapshots a bounded guest address range (up to 0x1000 bytes; length defaults to 0x1000 and is clamped/aligned) once at arm time, then diffs it word-by-word at every JIT trace-ring record boundary, reporting each changed word's old/new value plus the observing block's from_pc/to_pc/type/sp/r24/lr. Built because `NS_JIT_WATCH_ADDR`'s 8-word `AWATCH_MAX` cap was too small for the Photoshop e2e host SIGSEGV's ([#1208](https://github.com/khawkins98/NewSheep/issues/1208)) 0x1000-byte fault range. Requires `NS_JIT_TRACE_RING=1`; read-only (never perturbs the race it observes); identifies the block boundary a change became visible at, not necessarily the exact writing instruction."
@@ -7805,18 +6861,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_S90_STACK"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_SDL_CURSOR_TRACE"
     source_anchor: "shared/SDL/video_sdl3.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -7868,18 +6912,6 @@ records:
   - name: "NS_M18_SHADOW_JIT_PROBE"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_SHIM_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -7981,42 +7013,6 @@ records:
     output_marker_source_file: null
     lane_visibility: null
     blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_TICK37MEM"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_TICK_DRIVE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: "off (probe/0 is read-only; a numeric value writes a step)"
-    output_marker: "[TICK-DRIVE] ARMED/ARMED-LIVE and bounded diagnostic lines"
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: "requires NewWorld + paged MMU and blue's first 0x37 wait; no exit marker; the authentic periodic VIA-T1 producer; numeric mode is an intervention"
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_TICK_SUSTAIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: "off (a numeric value enables the bounded intervention)"
-    output_marker: "[TICK-SUSTAIN] bounded DEC-handler write lines"
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: "requires NewWorld + paged MMU and blue's first 0x37 wait; no exit marker; the authentic periodic VIA-T1 producer; this is an intervention"
     issue: null
     added: null
     superseded_by: null
@@ -8273,18 +7269,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_UNREADY_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_USB_ATTACH_TICKS"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: null
@@ -8369,18 +7353,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_V0213_ATA_REQUEST_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_V0213_EXPERIMENTAL"
     source_anchor: "SheepShaver/src/rom_patches.cpp"
     purpose: null
@@ -8407,7 +7379,7 @@ records:
     receipt: null
   - name: "NS_M18_V0213_INTERRUPT_CLOSURE"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Complete the exact-family MotherBoardHAL route table only after both authentic ATA handlers install. Ordinary reconstruction includes display slot 0/vector 29/category-2 member 1; `NS_DIAG_V0213_ATA_ONLY=1` preserves the historical ATA-only discriminator."
+    purpose: "Complete the exact-family MotherBoardHAL route table only after both authentic ATA handlers install. Ordinary reconstruction includes display slot 0/vector 29/category-2 member 1."
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -8420,18 +7392,6 @@ records:
   - name: "NS_M18_V0213_INTERRUPT_HELPER"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Exact-v02.13/v02.21 default-OFF MotherBoardHAL compatibility reconstruction; consumes live properties, low-memory routes, and guest-allocated endpoints, verifies ATA `driver-ist`, and refuses other NK identities. With closure it also supplies the independently verified display member required for the generated NDRV's interrupt/VSL cursor cadence."
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_V0213_INTERRUPT_REPLAY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Negative discriminator: re-run the exact guest `CreateInterruptTree` after registry import; measured returning 0 without attaching the late ATA node"
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -8549,18 +7509,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_VM_MOVEM_FRAME"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_VM_OFF_VMOFFERR"
     source_anchor: "SheepShaver/src/rsrc_patches.cpp"
     purpose: "[#1897](https://github.com/khawkins98/NewSheep/issues/1897): inside the NewWorld VM-off regime, FORCE switched-off: NOP StartVM's two startup-override branches (ptch 420 payload +0x6bac/+0x6bba) so it always takes its own vmOffErr (-630) exit, as a Mac does with Command held at startup, whatever the disk's saved setting says. The default hybrid instead honours a saved OFF and declines only an ON. Every pinned word must match (SheepShaver/src/ptch420_vm_off.h) or it refuses whole and falls back to the [#1198](https://github.com/khawkins98/NewSheep/issues/1198) stub. Does not touch the guest's saved 'vm  ' record and does nothing on VM-on (NS_M18_GUEST_VM_OFF=0)."
@@ -8583,42 +7531,6 @@ records:
     blind_to: null
     issue: "[#1897](https://github.com/khawkins98/NewSheep/issues/1897)"
     added: "2026-10-03"
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_VM_ORGANIC_GESTALT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_VM_PAYLOAD_RETURN_RECEIPT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Literal `1` arms the existing bounded, fail-closed payload-return observer: authenticated payload generation, inner/outer return frames, payload+6 veneer, loader pop and subsequent Gestalt VM result. Requires owned DR-qualified events, not stale native r24. `COMPLETE` stage alone is insufficient: require `vm_result_seen()` and measured err/attrs. Named field mismatch or PENDING is not guest failure; fixed horizons are not enlarged. Historical late runs did not capture a complete result. [Scope and one-run preregistration](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1151-FANOUT-ORACLE-20260907.md#startvm-caller-task-0-correction-and-one-run-preregistration)."
-    default: null
-    output_marker: "`[VM-PAYLOAD-OUTCOME]`"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_VM_POSTPUBLISH_ALINE_CONTEXT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
     superseded_by: null
     receipt: null
   - name: "NS_M18_VM_POSTPUBLISH_BLUE_LEDGER"
@@ -8695,18 +7607,6 @@ records:
     receipt: null
   - name: "NS_M18_VM_POSTPUBLISH_SCHEDULER_RECEIPT"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
-    purpose: null
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_VM_PROVIDER_LOOP_RECEIPT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -9402,18 +8302,6 @@ records:
     added: "2026-11-07"
     superseded_by: null
     receipt: "[JIT-CENSUS] ARMED scope=legacy-aarch64-jit-compiles report=ready,exit; [JIT-CENSUS] when=ready|exit compiles= attempted= distinct_pcs= first= refill_after_flush= ... ; inval_src= blocks_invalidated= regen=; shape{...}; pcs_compiled_3plus=; top pc= n= key="
-  - name: "NS_M18_ZONEWALK_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_ZONE_DUMP"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -10410,7 +9298,7 @@ records:
     purpose: "Literal 1 requests a producer-only base-zero/512 MiB v02.28 Coherent VM-off diagnostic. It supplies no logical RAM alias, admits an exact sealed transaction, forces the real staged NK entry through the cached interpreter, reads the Trampoline's r3/r4/r5 records, and exits 78 before the first NK instruction. Record refusal also stops. This legacy flag remains 512 MiB only even when combined with NS_NW_RAM_PRODUCER_ONLY; it does not change product RAM admission or the 256 MiB default."
     default: "off; only literal 1 requests the mandatory-stop producer diagnostic"
     output_marker: "[RAM-PRODUCER]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/include/ns_ram_producer.h"
     lane_visibility: "Startup admission plus first exact Trampoline-to-NK entry in the forced cached-interpreter lane; no guest memory writes"
     blind_to: "live NK bank modification, usable-top computation, logical aliases, CAFPM, allocation above 256 MiB, guest health, boot and lifecycle support"
     issue: null
@@ -10422,7 +9310,7 @@ records:
     purpose: "Literal 1 requests a producer-only base-zero 64/128/256/512 MiB diagnostic on exact v02.28, Coherent Memory, guest VM off, real Trampoline and default parcel/staging/firmware-claim policy. It supplies no logical RAM alias, forces the real staged NK entry through the cached interpreter, reads the Trampoline r3/r4/r5 records including all 26 raw bank slots, and exits 78 before the first NK instruction even if record bounds refuse. Historical 128 MiB PMDT/alias experiments conflict and are refused. It writes no guest memory and does not admit an ordinary 64/128 MiB boot or change the 256 MiB default."
     default: "off; only literal 1 requests the mandatory-stop producer diagnostic"
     output_marker: "[RAM-PRODUCER]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/include/ns_ram_producer.h"
     lane_visibility: "Startup scope admission and first exact Trampoline-to-NK entry in the forced cached-interpreter lane; read-only records, no guest memory writes"
     blind_to: "post-entry kernel allocations, calculated usable top, guest PageMap validity, physical data integrity, Finder health and authentic lifecycle; capture completion is not boot support"
     issue: null
@@ -10521,18 +9409,6 @@ records:
     purpose: "Benchmark vm-access under S1"
     default: "off (unset)"
     output_marker: "bench line"
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_SACRIFICE_VM_DECISION"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
-    purpose: null
-    default: null
-    output_marker: null
     output_marker_source_file: null
     lane_visibility: null
     blind_to: null
@@ -12486,42 +11362,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_UI_SOURCE_ROUTE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/selection_auth.h:ns_selection_arm"
-    purpose: "[#1440](https://github.com/khawkins98/NewSheep/issues/1440) bounded source/frame route discovery after the second authenticated survey return; current live ROM pins and actual interpreter handler/accessor pairing."
-    default: "OFF"
-    output_marker: "[SELECTION] SOURCE / ACCESS"
-    output_marker_source_file: null
-    lane_visibility: "Requires UI_AUTH and caller continuation; mutually exclusive with UI_SELECTION. Actual interpreter pre/returned-handler seam and scalar resolver PRE_ACCESS selection."
-    blind_to: "Native/cached execution and early MMIO/subpage/canonical bypasses are uncovered. Selected pointer is not architectural PA or completed access; missing, pending, multiple or mismatched receipts refuse attribution."
-    issue: "1440"
-    added: "2026-09-13"
-    superseded_by: null
-    receipt: "At most four candidate windows including refusals, 1024 pairs each, four accesses per pair. Live pins 256+48+16 bytes; CPU snapshot or UNAVAILABLE. See docs/newworld-boot/I1440-SOURCE-FRAME-ROUTE.md (measured bounded event)."
-  - name: "NS_VM_CALLER_CONTINUATION"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_cont_arm"
-    purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300): content-pinned survey caller plus 32 subsequent observed FE06 arrivals, up to four anchors. Explicit caller/bytes/owner/answer validity; accepts validated shrink, never stale-base fallback."
-    default: "OFF"
-    output_marker: "[VM-CONT]"
-    output_marker_source_file: null
-    lane_visibility: "Requires NS_VM_SELECTOR_CENSUS=1 and NS_M18_C5_PTCH=1; POST-publish bridge and arena witness."
-    blind_to: "Not a full instruction trace or proof of guest-call absence. First raw is the next arena sample after answer observation, not an RTS landing. Pending/abandoned answers are not zero returns."
-    issue: "1300"
-    added: "2026-09-12"
-    superseded_by: null
-    receipt: "ARMED or UNARMABLE, bounded CANDIDATE, SUMMARY/WINDOW/EVENT from immutable CPU_SNAPSHOT; request timeout is UNAVAILABLE, never live-state fallback. Overflow and snapshot-scoped witness/loss explicit."
-  - name: "NS_VM_EXECUTION_MAP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_exec_arm"
-    purpose: "[#1416](https://github.com/khawkins98/NewSheep/issues/1416) bounded full-window time-bin map after authenticated survey bridge return, with later markers and per-lane phase witnesses."
-    default: "OFF"
-    output_marker: "[SHEEP-EXEC-MAP] / [EXEC-MAP]"
-    output_marker_source_file: null
-    lane_visibility: "Requires armed NS_VM_CALLER_CONTINUATION; POST arena raw-r24 and canonical native dispatch attempts."
-    blind_to: "Sampled observations, not all instructions. Native bytes UNKNOWN; DR bytes only checked RAM/EMU. CPU_SNAPSHOT timeout is UNAVAILABLE, never a live-state fallback."
-    issue: "1416"
-    added: "2026-09-12"
-    superseded_by: null
-    receipt: "256 two-second bins; clock every4096 callbacks, sample at least100ms apart; unknown/overflow/unplaced-tail/final-partial explicit."
   - name: "NS_UI_AUTH"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_ui_auth_arm"
     purpose: "[#1419](https://github.com/khawkins98/NewSheep/issues/1419) bounded opaque UI candidate state and current ROM-window authentication."
@@ -12534,18 +11374,6 @@ records:
     added: "2026-09-12"
     superseded_by: null
     receipt: "First eligible/100 ms sampled state; 64 changes per phase plus last; first POST and independent first-in-band ROM, 8 changes plus last. Live: one `[UI-AUTH] AF0-LIVE` line per change of the readable $AF0 sample as it happens ([#2235](https://github.com/khawkins98/NewSheep/issues/2235)), capped at 256 plus one CAP line; one `AF0-LIVE HOLD` line per 60 s without a change says sampling is alive."
-  - name: "NS_UI_SELECTION"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/selection_auth.h:ns_selection_arm"
-    purpose: "[#1419](https://github.com/khawkins98/NewSheep/issues/1419) bounded candidate selection producer/context observation."
-    default: "OFF"
-    output_marker: "[SELECTION]"
-    output_marker_source_file: null
-    lane_visibility: "Requires UI_AUTH and caller continuation; actual interpreter pre/returned-handler pairs, separate census witnesses."
-    blind_to: "Other writer routes uncovered; handler return is not retirement. Entry ROM pin, reads, pair validity and observed save path required before naming writer/caller."
-    issue: "1419"
-    added: "2026-09-12"
-    superseded_by: null
-    receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
   - name: "NS_UC3_TRACE_STATS"
     source_anchor: "SheepShaver/src/include/unclassic_sessions.h:traceStatsEnabled"
     purpose: "Enables per-frame FE67 v3 trap/byte snapshot logging and guest VM span/write receipts on stderr for UnClassic sessions."
@@ -12648,18 +11476,6 @@ records:
     added: "2026-10-19"
     superseded_by: null
     receipt: null
-  - name: "NS_BRIDGE_OPERANDS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/bridge_operand_binding.h:ns_bridge_operand_arm"
-    purpose: "[#1444](https://github.com/khawkins98/NewSheep/issues/1444) read-only current bridge-boundary type/ID/master/header capture; no host escape or resource patch."
-    default: "OFF"
-    output_marker: "[BRIDGE-OPERAND]"
-    output_marker_source_file: null
-    lane_visibility: "Exact interpreter pre-bridge-guard callback after second authenticated returned survey anchor; bounded earlier-band association, depth 1, current recipe/opcode/pin."
-    blind_to: "No native/cached coverage or caller proof. DR, legacy host classification and architectural data walk remain separate. No PTE ABA or future lifetime proof; raw header has UNKNOWN logical extent."
-    issue: "1444"
-    added: "2026-09-13"
-    superseded_by: null
-    receipt: "Four candidates including refusals; checked allocated-RAM bytes, retained/rechecked consulted PTE words, CPU snapshot or UNAVAILABLE. See docs/newworld-boot/I1444-BRIDGE-OPERANDS.md; one measured operand-view join, no bridge invocation."
   - name: "NS_M18_INTERP_EMULOP_DEPTH1"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_m18_interp_emulop_depth1_enabled"
     purpose: "[#1451](https://github.com/khawkins98/NewSheep/issues/1451) gate, default ON since [#1883](https://github.com/khawkins98/NewSheep/issues/1883) (unset/empty = ON source=default; 1 = ON source=env; 0 = OFF source=env, a retained rollback control (kept permanently, decided 2026-10-22 under [#1955](https://github.com/khawkins98/NewSheep/issues/1955)) that reproduces the [#1883](https://github.com/khawkins98/NewSheep/issues/1883) TD2 signature; any other value = ON source=default-unrecognised-env): admit the existing interpreter EmulOp F-line bridge at execute_depth==1 while the VM shadow is published. After [NW-VM-SHADOW] INSTALLED the depth-1 68k stream is routed to do_interpret (goto do_interpret), where the bridge was guarded execute_depth>1, so PatchROM's own CHECK_LOAD word (fe73 at 0x502fcf08) raised a genuine F-line (dsLineFErr, $AF0=000a). Admission is opcode-range only (try_fline_emulop_bridge), any fault PC: parity with the pre-publish JIT codegen hook. A ROM-fault-PC-only filter was tried (round 2) and refuted by measurement: it refused the measured live fe4c arrival at NOT-ROM fault PC 0x07e11b6a and the guest bombed at ~16 s. NOT-ROM is not a RAM claim, and that arm did not join the arrival to a writer instance or backing."
@@ -12671,7 +11487,7 @@ records:
     issue: "1451"
     added: "2026-09-13"
     superseded_by: null
-    receipt: "[EMULOP-BRIDGE-D1] ARMED|NOT-REQUESTED: NS_M18_INTERP_EMULOP_DEPTH1=ON|OFF source=default|env|default-unrecognised-env (printed on the first depth-1 post-publish readable arrival; VM-off/OldWorld/paravirtual never reach it and print UNRESOLVED at exit); live arrival#N lines (first 8, powers of two, first 8 NOT-ROM arrivals) with origin=ROM|NOT-ROM and ADMIT|REFUSE; exit: gate line (ends gate_source=...) with refused_gate_off/refused_unreadable/unhandled/pre_publish/nested counts and admission=opcode-range-only, bridged = N [witness depth-1 raise-stub arrivals after publish] or NON-MEASUREMENT, HIST opc= (incl. UNREADABLE bucket) and HIST fault_pc= rows (origin label, admitted/refused) and explicit TABLE-OVERFLOW. Offline control: SheepShaver/tools/test_bridge_operands.py splices the actual admit chain and asserts kernel-copy refusal (gate OFF and ON) plus a test-double mapped fe73 positive; real Darwin kernel controls are retained separately."
+    receipt: "[EMULOP-BRIDGE-D1] ARMED|NOT-REQUESTED: NS_M18_INTERP_EMULOP_DEPTH1=ON|OFF source=default|env|default-unrecognised-env (printed on the first depth-1 post-publish readable arrival; VM-off/OldWorld/paravirtual never reach it and print UNRESOLVED at exit); live arrival#N lines (first 8, powers of two, first 8 NOT-ROM arrivals) with origin=ROM|NOT-ROM and ADMIT|REFUSE; exit: gate line (ends gate_source=...) with refused_gate_off/refused_unreadable/unhandled/pre_publish/nested counts and admission=opcode-range-only, bridged = N [witness depth-1 raise-stub arrivals after publish] or NON-MEASUREMENT, HIST opc= (incl. UNREADABLE bucket) and HIST fault_pc= rows (origin label, admitted/refused) and explicit TABLE-OVERFLOW. Offline control: SheepShaver/tools/test_interp_emulop_depth1.py compiles ns_interp_emulop_depth1.h directly and asserts kernel-copy refusal (gate OFF and ON) plus a test-double mapped fe73 positive and non-Apple #else refusal."
   - name: "NS_M18_BOOTSTACK_RESOURCE_MODE"
     source_anchor: "SheepShaver/src/ns_bootstack_resource_runtime.cpp:ns_bootstack_mode_value"
     purpose: "[#1582](https://github.com/khawkins98/NewSheep/issues/1582)/[#1586](https://github.com/khawkins98/NewSheep/issues/1586) bounded coordinate and handle-slot observer for the boot-3 OP_FIX_BOOTSTACK source patch and candidate consumer. Literal 0/1 request the historical treatments, but incomplete backing authority refuses experimental selection and runs the legacy handler."

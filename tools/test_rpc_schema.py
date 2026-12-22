@@ -40,6 +40,7 @@ class RpcSchemaGenerationTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK (zero drift)", proc.stdout)
@@ -93,6 +94,7 @@ class RpcSchemaGenerationTests(unittest.TestCase):
                         capture_output=True,
                         text=True,
                         check=False,
+                        timeout=60,
                     )
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(rel, proc.stderr)

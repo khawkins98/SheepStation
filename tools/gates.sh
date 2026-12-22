@@ -689,7 +689,7 @@ gates_observer_registry_validate() {
         SheepShaver/Makefile SheepShaver/mk/microtests.mk \
         SheepShaver/tools/test_gates_task_portable.py \
         SheepShaver/tools/lane-visibility-audit.py \
-        SheepShaver/tools/bridge-operand-binding-test.cpp \
+        SheepShaver/tools/test_nk_dr_stack_transition_observer.py \
         SheepShaver/src/machine/nk_dr_boundary_observer.cpp; do
         gates_observer_registry_has_entry "$required" <<<"$entries" \
             || { echo "observer surface registry omits required policy entry: $required"; return 2; }
@@ -1018,10 +1018,7 @@ GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/gen_video_ndrv.py
     SheepShaver/tools/test_bootstack_resource_coupling.py
     SheepShaver/tools/test_bootstack_resource_runtime_mutations.py
     SheepShaver/tools/test_jit_fast_dispatch_canonical_handoff.py
-    SheepShaver/tools/test_jit_sfx_queue_probe_codegen.py
-    SheepShaver/tools/test_post_makeready_join_source.py
-    SheepShaver/tools/test_vm_payload_outcome_source.py
-    SheepShaver/tools/test_vm_payload_return_receipt.py"
+    SheepShaver/tools/test_jit_sfx_queue_probe_codegen.py"
 
 # gates_tools_scope -- prints the offending paths. Returns 0 eligible, 4 eligible
 # because nothing changed, 1 a non-tool path changed, 3 a registered observer

@@ -35,7 +35,7 @@ def body(text, signature):
 
 def program(glue, execute, emul_op, main):
     start = glue.index('static const bool s_ipl_mirror = MachineEnvFlag("NS_M18_IPL_MIRROR");')
-    dec = glue[start:glue.index("/* #314:", start)]
+    dec = glue[start:glue.index("/* Paired observation:", start)]
     rfi = body(execute, "static inline void ns_m18_ipl_mirror_ext_rfi(")
     machine = (ROOT / "src/machine/machine_profile.cpp").read_text()
     env_flag = body(machine, "bool MachineEnvFlag(const char *name)")
