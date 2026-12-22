@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
 	cat <<'EOF'
-Usage: tools/sdl3-link-gate.sh [--enable-vosf]
+Usage: tools/core/sdl3-link-gate.sh [--enable-vosf]
 
 Regenerate and configure the Unix build for the SDL3 API/ABI, compile every
 object afresh, link the real SheepShaver executable, and inspect its direct SDL

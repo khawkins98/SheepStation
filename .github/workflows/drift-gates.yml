@@ -86,7 +86,7 @@ jobs:
 
       - name: Configure and link SheepShaver with SDL3
         working-directory: SheepShaver
-        run: tools/sdl3-link-gate.sh
+        run: tools/core/sdl3-link-gate.sh
 
       - name: Verify the measured 64-bit addressing mode
         run: |
@@ -121,4 +121,4 @@ jobs:
 
       - name: Configure and link the separate SDL3 VOSF leg
         working-directory: SheepShaver
-        run: tools/sdl3-link-gate.sh --enable-vosf
+        run: tools/core/sdl3-link-gate.sh --enable-vosf

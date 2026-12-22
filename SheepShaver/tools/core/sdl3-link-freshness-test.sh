@@ -32,6 +32,6 @@ run_control() {
 	echo "CONTROL PASS: stale $stale_polarity objects cannot false-pass the $requested_polarity configuration"
 }
 
-"$script_dir/sdl3-link-gate.sh" --enable-vosf
+"$script_dir/core/sdl3-link-gate.sh" --enable-vosf
 run_control vosf normal
 run_control normal vosf --enable-vosf
