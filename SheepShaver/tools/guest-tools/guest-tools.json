@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 13,
+  "disc_version": 14,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -564,6 +564,40 @@
           "artifact": "restore-apple-opengl",
           "type": "APPL",
           "creator": "NSGT"
+        }
+      ]
+    },
+    {
+      "id": "guest-agent",
+      "name": "SheepStation Agent",
+      "version": 1,
+      "description": "Opt-in background helper for cooperative host-driven open, activate, quit, and Finder window inspection (off by default unless NS_GUEST_AGENT_ARM=1).",
+      "folder": "SheepStation Agent",
+      "wizard_summary": "Opt-in: install background helper for host-armed automation (off by default).",
+      "wizard_order": 72,
+      "wizard_default": false,
+      "wizard_entry": "Setup Agent",
+      "wizard_mode": "run",
+      "instructions": "Run Setup Agent to install SheepStation Agent into System Folder:Startup Items. It only responds when the host explicitly arms the session.",
+      "files": [
+        {
+          "name": "Setup Agent",
+          "artifact": "setup-agent",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "SheepStation Agent",
+          "artifact": "sheepstation-agent",
+          "type": "APPL",
+          "creator": "NSGA"
+        },
+        {
+          "name": "Read Me",
+          "source": "guest-agent/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
         }
       ]
     }

@@ -61,9 +61,10 @@ pub const MAX_INSTALLED_DISC_VERSION: u32 = 65535;
 pub const CHECK_SHEEPSSL_ON: &str = "sheepssl-on";
 pub const CHECK_PRINTER_ON: &str = "printer-on";
 pub const CHECK_HOSTED_OPENGL_DISPLAY: &str = "hosted-opengl-display";
-/// Individually opted-in system-library replacement components excluded from routine
-/// Guest Tools update prompts so `OpenGLLibrary` stays untouched unless explicitly selected.
-pub const OPT_IN_ONLY_COMPONENTS: [&str; 1] = ["hosted-opengl"];
+/// Individually opted-in system-library or optional-agent components excluded from routine
+/// Guest Tools update prompts so `OpenGLLibrary` and `SheepStation Agent` stay untouched
+/// unless explicitly selected.
+pub const OPT_IN_ONLY_COMPONENTS: [&str; 2] = ["hosted-opengl", "guest-agent"];
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct WizardEntry {
@@ -2970,7 +2971,17 @@ pub(crate) mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 13);
+        assert_eq!(manifest.disc_version, 14);
+        let agent_comp = manifest.components.iter().find(|c| c.id == "guest-agent").unwrap();
+        assert_eq!(agent_comp.folder, "SheepStation Agent");
+        assert_eq!(agent_comp.wizard_order, Some(72));
+        assert_eq!(agent_comp.wizard_default, Some(false));
+        assert_eq!(agent_comp.wizard_entry.as_deref(), Some("Setup Agent"));
+        assert_eq!(agent_comp.wizard_mode.as_deref(), Some("run"));
+        assert!(agent_comp.files.iter().any(|f| {
+            f.artifact.as_deref() == Some("sheepstation-agent") && f.creator == "NSGA"
+        }));
+        assert!(OPT_IN_ONLY_COMPONENTS.contains(&"guest-agent"));
         let dock_comp = manifest.components.iter().find(|c| c.id == "sheepstation-dock").unwrap();
         assert_eq!(dock_comp.folder, "SheepStation Dock");
         assert_eq!(dock_comp.wizard_order, Some(70));

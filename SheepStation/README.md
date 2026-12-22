@@ -369,11 +369,11 @@ Installation** queues Guest Tools setup with an UnClassic Mac, SheepStation auto
 UnClassic volume for that startup.)
 SheepStation removes Guest Tools from the boot configuration before the next start so the ROM boots
 from the hard disk. The disc carries a generated top-level `Read Me`, `Setup Guest Tools` (the
-guided wizard app), `Guest Tools Index`, and one folder for each of its **15 components**:
+guided wizard app), `Guest Tools Index`, and one folder for each of its **17 components** (16 wizard entries):
 **Direct Pointer**, **Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
 **SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**,
 **Shared Folder Helper**, **Desktop Setup**, **Guest System Report**, **System Preset**,
-**Get Classic Software**, **SheepStation Settings**, and **SheepStation Dock**.
+**Get Classic Software**, **SheepStation Settings**, **SheepStation Dock**, **SheepStation Agent**, and **Hosted OpenGL**.
 
 - **Direct Pointer** installs the `SheepStation Pointer` extension into `System Folder:Extensions`
   so your host macOS cursor tracks 1-to-1 inside Mac OS 9 without relative-mouse capture (requires
@@ -412,6 +412,11 @@ guided wizard app), `Guest Tools Index`, and one folder for each of its **15 com
   zero extensions or INITs.
 - **SheepStation Dock:** optional floating classic dock for Mac OS 9 giving quick access to your
   pinned apps and desktop items without modifying the System Folder.
+- **SheepStation Agent:** optional background-only login helper for cooperative host-driven
+  automation (`open`, `activate`, `quit`, and listing Finder windows). Opt-in only (unchecked by
+  default in Setup Guest Tools); only responds when the host explicitly arms the session
+  (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). To reverse, delete **SheepStation Agent** from
+  `System Folder:Startup Items` or re-run **Setup Agent** and choose Uninstall.
 
 When a newer app ships an updated Guest Tools disc or component, the Optical Drive menu shows
 **Insert Guest Tools (Update Available)** and **Mac Settings → CD/DVD** shows an **Update

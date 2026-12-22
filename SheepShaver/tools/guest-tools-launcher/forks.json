@@ -43,9 +43,13 @@
     "data": "7487971e38d82056265c8e0fc202e683f703ce05f3d33dd49c011d8f1d0d7627",
     "resource": "939beeceae05332915b71fa3d5a39dde350697a07944330f44e9a3af17967d3e"
   },
+  "setup-agent": {
+    "data": "32e9a10cea61b50957f7d3b6351a5f5d96762ae74a2b6fff2f512198dbb80f11",
+    "resource": "4776ab69f70150e981bb805f9199943c4d546a17f52a523806c606fb75f5b90d"
+  },
   "setup-guest-tools": {
-    "data": "94a814b90d1e0368cce3b433da81e5f84335dd4c68c6a817e248d61af62b5718",
-    "resource": "6ccf00c90f3eccddfa3a75dc704b0079342f862af608f134f57d62539c00c435"
+    "data": "a4896bcb85156afbe8739f626e6e0487dd8c19fc173184aa024c19163f818db7",
+    "resource": "f5b8e63322879777d17a6030114993b75bd465bc975a02bbc6302950b45acf96"
   },
   "setup-hibernate": {
     "data": "0e80b1e4ff1e2dabe0589b43f4e5b874668561044baa3465e0780e16b39a5135",
@@ -66,6 +70,10 @@
   "shared-folder-helper": {
     "data": "828564b696a261faa0afb1e64a47b14a7183e87b7c4f0edaba5e3a9e409a7b33",
     "resource": "515e8aa91c279dc86623bdbde609f7138bd2226c571d731276b55e9ef1eac6d4"
+  },
+  "sheepstation-agent": {
+    "data": "943852cbb2e587b1ce8785438ceac39af6022056aba81854eea242f4005aff3a",
+    "resource": "060a168f6bf21dd849c9984b52294894b6517596bacca109c1b60c61235465c8"
   },
   "sheepstation-dock": {
     "data": "b9267be73915944062c0251ccd98868def272d3909a4b1ffc1fd674f98d34ad8",

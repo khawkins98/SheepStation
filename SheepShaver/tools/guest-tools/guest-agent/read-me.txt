@@ -1,0 +1,13 @@
+SheepStation Agent
+==================
+
+Installs SheepStation Agent as a background-only login item in
+System Folder:Startup Items.
+
+SheepStation Agent is opt-in and only responds when the host arms it for a
+session (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). Supported actions:
+open, activate, quit, and list Finder windows.
+
+Reversing this installation:
+- Delete "SheepStation Agent" from System Folder:Startup Items.
+- Restart Mac OS 9 (or run Setup Agent again and choose Uninstall).
