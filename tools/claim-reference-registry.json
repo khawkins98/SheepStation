@@ -24,7 +24,7 @@
       "status": "PARTLY_WITHDRAWN",
       "required_references": [
         "SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_postret_trail.h",
-        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp",
         "SheepShaver/docs/diagnostics/instruments.yaml",
         "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
       ]
@@ -33,7 +33,7 @@
       "status": "PARTLY_WITHDRAWN",
       "required_references": [
         "SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_return_values.h",
-        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
+        "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp",
         "SheepShaver/docs/diagnostics/instruments.yaml",
         "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
       ]

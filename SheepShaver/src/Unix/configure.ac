@@ -1555,6 +1555,7 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
     ../kpx_cpu/src/mathlib/ieeefp.cpp \
     ../kpx_cpu/src/mathlib/mathlib.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-cpu.cpp \
+    ../kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-decode.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-execute.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-translate.cpp \
@@ -1587,7 +1588,7 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
   else
     AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
   fi
-  CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/ppc-dis.c ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp ../kpx_cpu/guest_dsi_live.cpp ../kpx_cpu/guest_isi_live.cpp ../kpx_cpu/ns_m18_same_store_query.cpp ../kpx_cpu/ns_m18_same_store_observer.cpp"
+  CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/sheepshaver_glue_tests.cpp ../kpx_cpu/ppc-dis.c ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp ../kpx_cpu/guest_dsi_live.cpp ../kpx_cpu/guest_isi_live.cpp ../kpx_cpu/ns_m18_same_store_query.cpp ../kpx_cpu/ns_m18_same_store_observer.cpp"
 else
   WANT_JIT=no
 fi

@@ -18,7 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TSV = ROOT / "docs/newworld-boot/addresses.tsv"
 MANUAL = ROOT / "docs/newworld-boot/ADDRESS-CODEX.md"
-CPP = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+CPP = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
 HEADER = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_m18_address_records.h"
 INC = ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_m18_addresses.inc"
 
@@ -837,7 +837,7 @@ def main() -> int:
             update_manual(rows, write=False)
             cpp = CPP.read_text(encoding="utf-8")
             if '#include "ns_m18_address_records.h"' not in cpp or "fallbacks[]" in cpp:
-                fail("ppc-cpu.cpp is not using the sole strict TSV consumer")
+                fail("ppc-cpu-observers.cpp is not using the sole strict TSV consumer")
             exercise_consumer()
         if args.write_generated:
             print(f"OK: {len(rows)} semantic address records; generated files written; "
