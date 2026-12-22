@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import type { AppSettingsContext, EmulatorEngineStatus, StagedCacheStatus } from "../settings/app-settings.ts";
 import type { DiskService } from "../settings/guest-services.ts";
 import type { StageProgress } from "../shared/stage-progress.ts";
@@ -10,17 +9,18 @@ import { GuestToolsAfterInstall, type GuestToolsStatus } from "../shared/guest-t
 import { GuestVmStatusCache } from "../shared/guest-vm-status-cache.ts";
 import { HangWatchTracker } from "../shared/hang-watch.ts";
 import type { SetupDisc } from "../shared/guest-tools.ts";
-import type {
-  DiskBackup,
-  EmulatorStatus,
-  HostMediaDevicesSnapshot,
-  ImportPlan,
-  MachineTypeStatus,
-  MediaCaptureStatus,
-  MediaHealthSummary,
-  SnapshotSummary,
-  VmPoliciesDto,
-  VmProfile,
+import {
+  invokeIpc,
+  type DiskBackup,
+  type EmulatorStatus,
+  type HostMediaDevicesSnapshot,
+  type ImportPlan,
+  type MachineTypeStatus,
+  type MediaCaptureStatus,
+  type MediaHealthSummary,
+  type SnapshotSummary,
+  type VmPoliciesDto,
+  type VmProfile,
 } from "../shared/ipc-types.ts";
 import type { LaunchQueueState } from "../shared/console-status.ts";
 import {
@@ -353,7 +353,7 @@ export class AppStore {
   async refreshVmPolicies(
     vmId: string,
     rerender = true,
-    fetcher: (id: string) => Promise<VmPoliciesDto> = (id) => invoke<VmPoliciesDto>("get_vm_policies", { id }),
+    fetcher: (id: string) => Promise<VmPoliciesDto> = (id) => invokeIpc("get_vm_policies", { id }),
   ): Promise<VmPoliciesDto | null> {
     const seq = (this.vmPoliciesSeq.get(vmId) ?? 0) + 1;
     this.vmPoliciesSeq.set(vmId, seq);

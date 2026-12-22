@@ -14,6 +14,7 @@ import { listen } from "@tauri-apps/api/event";
 
 // escapeAttr, not escapeHtml: it is pure string replacement (& < > "), so renderRunsBoard
 // stays testable without a DOM, and it is equally safe for text content.
+import { errorMessage } from "../shared/command-error.ts";
 import { escapeAttr } from "../shared/escape.ts";
 
 /** Null-safe: a drifted schema must cost one empty field, not the whole board. */
@@ -179,7 +180,7 @@ export function renderRunsWindow(): void {
       statusEl.textContent = `Updated ${new Date(board.generated_at * 1000).toLocaleTimeString()}`;
     } catch (err) {
       // Keep the last good board on screen; say plainly that it is no longer current.
-      statusEl.textContent = `Not updating: ${String(err)}`;
+      statusEl.textContent = `Not updating: ${errorMessage(err)}`;
     } finally {
       inFlight = false;
     }

@@ -21,6 +21,7 @@ import {
   type DebugEnvUpdatedPayload,
 } from "../shared/debug-env.ts";
 import { errorCode, errorMessage } from "../shared/command-error.ts";
+import { invokeIpc, type VmInspectorState } from "../shared/ipc-types.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { extractSnapshotFrontApp, formatFrontAppDisplay } from "../shared/front-app.ts";
 import { showToast } from "../shared/toast.ts";
@@ -28,31 +29,6 @@ import { pickFile } from "../shared/pick-file.ts";
 
 // Whether a profiling session is currently recording in this window.
 let inspectorRecording = false;
-
-interface InspectorStats {
-  timestamp: string;
-  blocks: string;
-  rate: string;
-  compiled: string;
-  jnk: string;
-  jdr: string;
-  jram: string;
-  j2i: string;
-  rss: string;
-  cpu: string;
-  warnings: string;
-}
-
-interface InspectorSignal {
-  kind: string;
-  payload: string;
-}
-
-interface InspectorState {
-  stats: InspectorStats;
-  signals: InspectorSignal[];
-  log_tail: string[];
-}
 
 interface ProfileEvent {
   ts: number;
@@ -356,7 +332,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         const path = await invoke("save_profile_session", { session: JSON.stringify(session) }) as string;
         showToast(`Session saved: ${path.split("/").pop()} (${inspectorRecordedEvents.length} events, ${inspectorStatsSnapshots.length} snapshots)`, "success", 8000);
       } catch (err) {
-        showToast(`Failed to save session: ${err}`, "error");
+        showToast(`Failed to save session: ${errorMessage(err)}`, "error");
       }
     }
   });
@@ -489,7 +465,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
       const session = JSON.parse(content) as ProfileSession;
       renderLoadedSession(session);
     } catch (err) {
-      showToast(`Failed to load session: ${err}`, "error");
+      showToast(`Failed to load session: ${errorMessage(err)}`, "error");
     }
   });
 
@@ -640,7 +616,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
       const content = await invoke("read_file_contents", { path }) as string;
       return JSON.parse(content) as ProfileSession;
     } catch (err) {
-      showToast(`Failed to load: ${err}`, "error");
+      showToast(`Failed to load: ${errorMessage(err)}`, "error");
       return null;
     }
   };
@@ -983,7 +959,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
     const len = parseInt(lenSelect.value) || 256;
 
     const result = await rpcCall(
-      () => invoke("rpc_read_memory", { id: vmId, addr, len }) as Promise<string>,
+      () => invokeIpc("rpc_read_memory", { id: vmId, addr, len }),
       "Memory read"
     );
     contentEl.textContent = result || "(Failed — this Mac is not running, or its connection is down)";
@@ -1056,7 +1032,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         }
       } catch { /* UI snapshot not available */ }
 
-      const data = (await invoke("get_vm_inspector", { id: vmId })) as InspectorState;
+      const data: VmInspectorState = await invokeIpc("get_vm_inspector", { id: vmId });
 
       // Overview panel
       const statsEl = document.getElementById("insp-stats");

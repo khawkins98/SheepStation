@@ -17,10 +17,10 @@ pub struct Session {
 }
 #[derive(serde::Serialize, Debug)]
 pub struct Status {
-    token: String,
-    ready: bool,
-    mode: String,
-    report: Option<PathBuf>,
+    pub(crate) token: String,
+    pub(crate) ready: bool,
+    pub(crate) mode: String,
+    pub(crate) report: Option<PathBuf>,
     pub depot: bool,
     pub updates: bool,
     pub runtime: bool,

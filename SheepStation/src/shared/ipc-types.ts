@@ -123,6 +123,28 @@ export interface WritableVolume {
   session_only?: boolean;
 }
 
+export interface SeenGuestTools {
+  disc_version: number;
+  components: Record<string, number>;
+}
+
+export interface InstalledGuestTools {
+  disc_version?: number | null;
+  cert_installed: boolean;
+  tz_installed: boolean;
+}
+
+export interface NewClassicSnapshot {
+  taken_at: string;
+}
+
+export interface UnclassicInstallation {
+  enabled: boolean;
+  token: string;
+}
+
+export type ConsoleTransport = "sdl3";
+
 export interface VmProfile {
   id: string;
   name: string;
@@ -152,12 +174,12 @@ export interface VmProfile {
   disk_transfer_mode?: "dma" | "cd-dma" | "pio" | null;
   auto_confirm_repair?: boolean | null;
   printer_open_preview?: boolean | null;
-  unclassic?: { enabled: boolean } | null;
+  unclassic?: UnclassicInstallation | null;
   guest_virtual_memory?: boolean | null;
   hosted_opengl?: boolean;
   system_architecture?: "newclassic" | null;
   machine_type?: "auto" | "laptop" | "desktop" | null;
-  newclassic_snapshot?: { taken_at: string } | null;
+  newclassic_snapshot?: NewClassicSnapshot | null;
   native_nvram_device?: string | null;
   native_nvram_disabled?: boolean | null;
   startup_sound?: string | null;
@@ -182,42 +204,34 @@ export interface VmProfile {
   system_disk_import?: SystemDiskImport | null;
   system_disk_format?: "preformatted" | "blank" | null;
   system_disk_bytes?: number | null;
-  guest_tools_seen?: {
-    disc_version: number;
-    components: Record<string, number>;
-  } | null;
-  guest_tools_installed?: {
-    disc_version?: number | null;
-    cert_installed: boolean;
-    tz_installed: boolean;
-  } | null;
+  guest_tools_seen?: SeenGuestTools | null;
+  guest_tools_installed?: InstalledGuestTools | null;
   guest_tools_prompt_dismissed?: boolean;
-  console_transport?: "sdl3" | null;
+  console_transport?: ConsoleTransport | null;
 }
 
 export interface CreateVmRequest {
   name: string;
-  rom_path: string;
-  rom_override?: string;
-  media_rom?: MediaRom | null;
-  ram_mb: number;
-  disk_path: string;
-  disk_mode: string;
-  disk_size_gb: number;
-  cd_path: string;
+  romPath: string;
+  romOverride?: string;
+  ramMb: number;
+  diskPath: string;
+  diskMode: string;
+  diskSizeGb: number;
+  cdPath: string;
   screen: string;
-  os_target?: string | null;
-  machine_target?: string;
-  target_disk_mode?: string;
-  target_disk_size_gb?: number;
-  target_disk_path?: string;
-  storage_topology?: string;
-  confirmed_full_copy?: boolean;
-  system_disk_gib?: number | null;
-  install_unclassic?: boolean;
-  native_nvram?: boolean | null;
+  osTarget: string;
+  machineTarget: string;
+  targetDiskMode?: string;
+  targetDiskSizeGb?: number;
+  targetDiskPath?: string;
+  storageTopology?: string;
+  confirmedFullCopy?: boolean;
+  systemDiskGib?: number | null;
+  installUnclassic?: boolean;
+  nativeNvram?: boolean | null;
   sheepssl?: string | null;
-  machine_type?: string | null;
+  machineType?: string | null;
 }
 
 export interface SystemDiskPreformatCheck {
@@ -226,7 +240,7 @@ export interface SystemDiskPreformatCheck {
 }
 
 export interface VmConsoleTransport {
-  consoleTransport: "sdl3";
+  consoleTransport: ConsoleTransport;
 }
 
 export interface WindowFrame {
@@ -495,7 +509,7 @@ export interface ScheduleReceipt {
   afterSchedule?: string | null;
   afterSha256?: string | null;
   detail?: string | null;
-  operation?: unknown;
+  operation?: unknown | null;
   operationVm?: string | null;
 }
 
@@ -530,6 +544,21 @@ export interface GuestToolsStatus {
   tzInstalled: boolean;
   toolsDigest?: string;
   unclassicDiskAttached: boolean;
+}
+
+export type GuestServiceDisc = "depot" | "updates" | "runtime";
+export type GuestUpdateSource = "download" | "cached";
+
+export interface GuestServicesStatus {
+  token: string;
+  ready: boolean;
+  mode: "off" | "info" | "info+export" | string;
+  report: string | null;
+  depot: boolean;
+  updates: boolean;
+  runtime: boolean;
+  unclassic_disk_attached: boolean;
+  private_updates: boolean;
 }
 
 export interface ResetResult {
@@ -626,6 +655,30 @@ export interface NameChange {
   folder: string;
   from: string;
   to: string;
+}
+
+export interface VolumeActionResult {
+  ok: boolean;
+  outcome: string;
+  busy: boolean;
+  message: string;
+  path: string;
+  drive: number;
+  osErr: number;
+  wasMounted: boolean;
+  blocks: number;
+  volumeName: string;
+  elapsedMs: number;
+  files?: string[];
+  folder?: string | null;
+}
+
+export interface StagedMedia {
+  path: string;
+  volume: string;
+  cached: boolean;
+  kind: string;
+  renamed?: NameChange[];
 }
 
 export interface UnclassicRuntimeStatus {
@@ -734,14 +787,6 @@ export interface VmSignal {
   payload: string;
 }
 
-export interface VmInspectorState {
-  stats: VmLiveStats;
-  signals: VmSignal[];
-  log_tail: string[];
-  admission_timeout: LaunchQueueState | null;
-  snapshot_restore_refusal: string | null;
-}
-
 export interface VmLaunchInfo {
   launchedAtMs: number;
   runId: number;
@@ -756,6 +801,14 @@ export interface VdeHostStatus {
 export interface VdeLaunchReport {
   launchId: number;
   detail: string | null;
+}
+
+export interface VmInspectorState {
+  stats: VmLiveStats;
+  signals: VmSignal[];
+  log_tail: string[];
+  vde_launch: VdeLaunchReport | null;
+  admission_timeout: LaunchQueueState | null;
 }
 
 export interface OpenMacWindow {
@@ -807,7 +860,7 @@ export interface IpcCommandMap {
   open_printed_file: { args: { path: string }; result: void };
   reveal_printed_file: { args: { path: string }; result: void };
   list_host_printers: { args: void; result: string[] };
-  print_printed_file: { args: { path: string; printer: string }; result: void };
+  print_printed_file: { args: { path: string; printerName?: string | null; vmId?: string | null }; result: void };
   install_pdf_converter: { args: void; result: EmulatorStatus };
   remove_pdf_converter: { args: void; result: EmulatorStatus };
   reveal_vm_library: { args: void; result: void };
@@ -825,7 +878,7 @@ export interface IpcCommandMap {
   set_developer_tools: { args: { enabled: boolean }; result: void };
   take_pending_app_quit: { args: void; result: boolean };
   get_quit_blocking_vm_ids: { args: void; result: string[] };
-  confirm_app_quit: { args: { force: boolean }; result: void };
+  confirm_app_quit: { args: { confirmedRunningIds: string[] }; result: void };
   disk_size_gb: { args: { path: string }; result: number };
   create_vm: { args: { request: CreateVmRequest }; result: VmProfile };
   delete_vm: { args: { id: string }; result: void };
@@ -834,7 +887,7 @@ export interface IpcCommandMap {
   boot_native_installer_again: { args: { id: string }; result: VmProfile };
   locate_native_installer: { args: { id: string; path: string }; result: VmProfile };
   verify_rom: { args: { path: string }; result: RomInfo };
-  set_newworld_rom_override: { args: { id: string; path: string | null }; result: VmProfile };
+  set_newworld_rom_override: { args: { id: string; path?: string | null }; result: VmProfile };
   get_target_support: { args: { target: string }; result: TargetSupport };
   get_ram_policy: { args: { id: string }; result: RamPolicyDto };
   get_system_architecture_policy: { args: { id: string; isRunning?: boolean | null }; result: SystemArchitecturePolicyDto };
@@ -846,38 +899,38 @@ export interface IpcCommandMap {
   native_system_disk_choices: { args: void; result: number[] };
   check_native_system_disk_capacity: { args: { gib: number }; result: string };
   preflight_newworld_system_disk: { args: { path: string; romOverride?: string | null }; result: ImportPlan };
-  stage_software: { args: { operationId: string; path: string; volumeName?: string | null; allowFile?: boolean | null }; result: string };
+  stage_software: { args: { operationId: string; path: string; volumeName?: string | null; allowFile?: boolean | null }; result: StagedMedia };
   begin_software_operation: { args: { operationId: string }; result: void };
   cancel_software_operation: { args: { operationId: string }; result: boolean };
   close_software_cancellation: { args: { operationId: string }; result: boolean };
   finish_software_operation: { args: { operationId: string }; result: void };
   list_catalog: { args: void; result: CatalogEntry[] };
   list_classic_software: { args: void; result: ClassicSoftwareEntry[] };
-  stage_classic_software: { args: { operationId: string; ids: string[] }; result: string };
+  stage_classic_software: { args: { operationId: string; ids: string[] }; result: StagedMedia };
   list_host_runs: { args: void; result: unknown };
   resolve_catalog_entry: { args: { operationId: string; id: string }; result: CatalogResolution };
   insert_runtime_optical: { args: { id: string; path: string }; result: VmProfile };
-  eject_runtime_optical: { args: { id: string; force?: boolean | null }; result: VmProfile };
+  eject_runtime_optical: { args: { id: string; expectedPath?: string | null; expectedRunId?: number | null }; result: VmProfile };
   guest_tools_status: { args: { id: string }; result: GuestToolsStatus };
   insert_guest_tools: { args: { id: string; expectedRunId?: number | null }; result: VmProfile };
   set_guest_tools_prompt_dismissed: { args: { id: string; dismissed: boolean }; result: VmProfile };
   get_writable_volumes: { args: { id: string }; result: WritableVolumesStatus };
-  resolve_writable_volume_path: { args: { path: string }; result: string };
-  create_work_disk: { args: { id: string; name: string; sizeMb: number }; result: VmProfile };
-  attach_library_volume: { args: { id: string; title: string; stagedPath: string; readOnly: boolean; attachAtStart: boolean; sessionOnly?: boolean | null }; result: VmProfile };
-  attach_classic_software_volume: { args: { id: string; stagedPath: string; label?: string | null }; result: VmProfile };
-  attach_local_writable_volume: { args: { id: string; sourcePath: string; readOnly: boolean; attachAtStart: boolean }; result: VmProfile };
-  attach_writable_volume: { args: { id: string; path: string }; result: VmProfile };
-  detach_writable_volume: { args: { id: string; path: string }; result: VmProfile };
-  forget_writable_volume: { args: { id: string; path: string; deleteFile: boolean }; result: VmProfile };
+  resolve_writable_volume_path: { args: { id: string; sourcePath: string; label: string }; result: string };
+  create_work_disk: { args: { id: string; name: string; sizeMb: number }; result: VolumeActionResult };
+  attach_library_volume: { args: { id: string; sourcePath: string; label: string; readOnly: boolean; sessionOnly?: boolean | null }; result: VolumeActionResult };
+  attach_classic_software_volume: { args: { id: string; sourcePath: string; label: string }; result: VolumeActionResult };
+  attach_local_writable_volume: { args: { id: string; sourcePath: string; label: string; readOnly: boolean; sessionOnly: boolean }; result: VolumeActionResult };
+  attach_writable_volume: { args: { id: string; path: string }; result: VolumeActionResult };
+  detach_writable_volume: { args: { id: string; path: string }; result: VolumeActionResult };
+  forget_writable_volume: { args: { id: string; path: string; deleteImage: boolean }; result: VolumeActionResult };
   discard_retained_handover: { args: { id: string; path: string }; result: void };
-  drop_files_on_volume: { args: { id: string; path: string; files: string[]; applyRenames?: boolean | null }; result: unknown };
+  drop_files_on_volume: { args: { id: string; path: string; files: string[] }; result: VolumeActionResult };
   preview_drop_name_changes: { args: { files: string[] }; result: NameChange[] };
-  preview_put_back_name_changes: { args: { folder: string }; result: NameChange[] };
-  apply_put_back_name_changes: { args: { id: string; folder: string }; result: NameChange[] };
-  hand_over_volume: { args: { id: string; path: string; opener?: unknown }; result: unknown };
-  put_volume_back: { args: { id: string; path: string; allowDelete?: boolean | null; applyRenames?: boolean | null }; result: unknown };
-  retry_retained_put_back: { args: { id: string; path: string; allowDelete?: boolean | null; applyRenames?: boolean | null }; result: unknown };
+  preview_put_back_name_changes: { args: { id: string; path: string }; result: NameChange[] };
+  apply_put_back_name_changes: { args: { id: string; path: string }; result: NameChange[] };
+  hand_over_volume: { args: { id: string; path: string }; result: VolumeActionResult };
+  put_volume_back: { args: { id: string; path: string }; result: VolumeActionResult };
+  retry_retained_put_back: { args: { id: string; path: string }; result: VolumeActionResult };
   reveal_volume_folder: { args: { folder: string }; result: void };
   get_exchange_disk_plan: { args: { id: string }; result: ExchangeDiskPlan };
   create_exchange_disk: { args: { id: string }; result: VmProfile };
@@ -894,11 +947,11 @@ export interface IpcCommandMap {
   update_vm_setting: { args: { id: string; key: string; value: string }; result: void };
   choose_start_graphics: { args: { id: string; adapter: string; remember: boolean }; result: void };
   reset_native_nvram: { args: { id: string }; result: ResetResult };
-  set_startup_sound: { args: { id: string; path: string | null }; result: VmProfile };
+  set_startup_sound: { args: { id: string; path?: string | null }; result: VmProfile };
   use_default_startup_sound: { args: { id: string }; result: VmProfile };
-  guest_depot: { args: { id: string; action: string }; result: unknown };
-  guest_services_status: { args: { id: string; action?: string | null; token?: string | null; folder?: string | null }; result: unknown };
-  set_shared_folder: { args: { id: string; path: string | null }; result: SharedFolderSetting };
+  guest_depot: { args: { id: string; token: string; source?: string | null; kind: GuestServiceDisc; updateSource?: GuestUpdateSource | null; expectedRunId?: number | null }; result: void };
+  guest_services_status: { args: { id: string; action?: string | null; token?: string | null; folder?: string | null }; result: GuestServicesStatus | null };
+  set_shared_folder: { args: { id: string; path?: string | null }; result: SharedFolderSetting };
   list_shared_folder_roots: { args: { id: string }; result: SharedFolderRoot[] };
   add_shared_folder_root: { args: { id: string; path: string; label?: string | null; readOnly: boolean }; result: SharedFolderRoot };
   remove_shared_folder_root: { args: { id: string; path: string }; result: void };
@@ -924,15 +977,15 @@ export interface IpcCommandMap {
   set_vm_sleep: { args: { id: string; sleeping: boolean }; result: boolean };
   get_vm_sleep: { args: { id: string }; result: boolean };
   get_sleeping_vms: { args: void; result: string[] };
-  save_vm_snapshot: { args: { id: string; name?: string | null }; result: SnapshotSummary };
+  save_vm_snapshot: { args: { id: string; name?: string | null; resyncRtc?: boolean | null }; result: SnapshotSummary };
   suspend_vm_to_disk: { args: { id: string }; result: SnapshotSummary };
   list_vm_snapshots: { args: { id: string }; result: SnapshotSummary[] };
-  restore_vm_snapshot: { args: { id: string; snapshotId: string; resyncRtc?: boolean | null }; result: VmProfile };
+  restore_vm_snapshot: { args: { id: string; snapshotId: string; resyncRtc?: boolean | null; macOverride?: string | null; cloneDisks?: boolean | null }; result: void };
   delete_vm_snapshot: { args: { id: string; snapshotId: string }; result: void };
   assess_update_snapshot_impact: { args: void; result: UpdateSnapshotImpact };
   get_vm_window_frame: { args: { id: string }; result: WindowFrame };
-  set_vm_window_frame: { args: { id: string; x?: number | null; y?: number | null; width?: number | null; height?: number | null; fullscreen?: boolean | null }; result: WindowFrame };
-  set_vm_fullscreen: { args: { id: string; fullscreen: boolean }; result: WindowFrame };
+  set_vm_window_frame: { args: { id: string; x: number; y: number; width: number; height: number; setPos: boolean }; result: void };
+  set_vm_fullscreen: { args: { id: string; want?: boolean | null }; result: void };
   set_vm_seamless: { args: { id: string; want?: boolean | null }; result: boolean };
   get_vm_seamless: { args: { id: string }; result: boolean };
   list_host_media_devices: { args: void; result: HostMediaDevicesSnapshot };
@@ -947,10 +1000,10 @@ export interface IpcCommandMap {
   rpc_set_mouse_grab: { args: { id: string; enabled: boolean }; result: void };
   rpc_set_frameskip: { args: { id: string; value: number }; result: void };
   rpc_set_cpu_speed: { args: { id: string; percent: number }; result: void };
-  rpc_display_resize: { args: { id: string; width: number; height: number; reset: boolean; confirm: boolean }; result: string };
+  rpc_display_resize: { args: { id: string; action: number; ticket: number; width: number; height: number }; result: string };
   rpc_get_stats: { args: { id: string }; result: string };
   rpc_dump_registers: { args: { id: string }; result: string };
-  rpc_read_memory: { args: { id: string; addr: number; len: number }; result: number[] };
+  rpc_read_memory: { args: { id: string; addr: number; len: number }; result: string };
   rpc_ui_snapshot: { args: { id: string }; result: string };
   rpc_get_profile: { args: { id: string }; result: string };
   rpc_get_fallbacks: { args: { id: string }; result: string };
@@ -959,7 +1012,7 @@ export interface IpcCommandMap {
   rpc_get_heatmap: { args: { id: string }; result: string };
   read_file_contents: { args: { path: string }; result: string };
   save_profile_session: { args: { session: string }; result: string };
-  generate_bug_report: { args: { id: string; screenshotBase64?: string | null }; result: string };
+  generate_bug_report: { args: { id: string; uiScreenshotB64?: string | null }; result: string };
   open_vm_logs_folder: { args: { id: string }; result: void };
   reveal_vm_in_finder: { args: { id: string }; result: void };
   get_vm_backup_plan: { args: { id: string }; result: BackupPlan };

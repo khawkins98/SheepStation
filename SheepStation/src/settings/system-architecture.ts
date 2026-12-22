@@ -1,6 +1,10 @@
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { formatLastBooted } from "../shared/format.ts";
-import type { SystemArchitecturePolicyDto, VmProfile } from "../shared/ipc-types.ts";
+import type {
+  NewClassicSnapshotDto,
+  SystemArchitecturePolicyDto,
+  VmProfile,
+} from "../shared/ipc-types.ts";
 
 export type SystemArchitecture = "coherent" | "newclassic";
 
@@ -103,7 +107,7 @@ export function renderSystemArchitectureGroup(
       ${newClassicLocked ? `<p class="ss-text-muted system-architecture-reason" id="system-architecture-newclassic-reason">New Classic is not available for this Mac: ${escapeHtml(newClassicReason!)}</p>` : ""}
       <p class="ss-text-muted">Takes effect the next time this Mac starts. The startup log names the architecture that ran.</p>
       ${requires256 ? '<p class="ss-text-muted">Choose 256 MB in Mac Memory before changing the architecture.</p>' : ""}
-      ${renderNewClassicSnapshotControls(vm, isRunning)}
+      ${renderNewClassicSnapshotControls(vm, isRunning, policy?.snapshot ?? null)}
     </fieldset>`;
 }
 
@@ -132,15 +136,14 @@ export function newClassicSnapshotState(
       visible: currentSystemArchitecture(vm) === "newclassic",
       canRevert: false,
       canDelete: false,
-      summary: "No snapshot yet. SheepStation takes one automatically each time New Classic starts.",
+      summary: newClassicSnapshotSummary(null),
     };
   }
-  const when = formatLastBooted(snapshot.taken_at);
   return {
     visible: true,
     canRevert: !isRunning,
     canDelete: !isRunning,
-    summary: `Snapshot taken ${when ? `on ${when}, ` : ""}just before the last New Classic session started. It holds only that one moment.`,
+    summary: newClassicSnapshotSummary(snapshot.taken_at),
   };
 }
 
@@ -158,8 +161,27 @@ export const NEW_CLASSIC_DELETE_CONFIRM = {
   cancelLabel: "Keep Snapshot",
 } as const;
 
-export function renderNewClassicSnapshotControls(vm: VmProfile, isRunning: boolean): string {
-  const state = newClassicSnapshotState(vm, isRunning);
+export function newClassicSnapshotSummary(takenAt: string | null | undefined): string {
+  if (!takenAt) {
+    return "No snapshot yet. SheepStation takes one automatically each time New Classic starts.";
+  }
+  const when = formatLastBooted(takenAt);
+  return `Snapshot taken ${when ? `on ${when}, ` : ""}just before the last New Classic session started. It holds only that one moment.`;
+}
+
+export function renderNewClassicSnapshotControls(
+  vm: VmProfile,
+  isRunning: boolean,
+  snapshotPolicy?: NewClassicSnapshotDto | null,
+): string {
+  const state: NewClassicSnapshotState = snapshotPolicy
+    ? {
+        visible: snapshotPolicy.visible,
+        canRevert: snapshotPolicy.canRevert,
+        canDelete: snapshotPolicy.canDelete,
+        summary: newClassicSnapshotSummary(snapshotPolicy.takenAt),
+      }
+    : newClassicSnapshotState(vm, isRunning);
   if (!state.visible) return "";
   const id = escapeAttr(vm.id);
   return `

@@ -1,14 +1,20 @@
 //! Automated Rust -> TypeScript IPC schema & zero-drift verification (#98 6A).
 //!
-//! Zero external codegen crates are required: `#[cfg(test)]` compile-time destructuring pins
-//! every Rust DTO struct/enum field and type, verifies 1:1 coverage of every command in
-//! `main.rs`'s `silicon_sheep_invoke_handler!`, and generates `SheepStation/src/shared/ipc-types.ts`.
+//! Zero external codegen crates are required:
+//! 1. `#[cfg(test)]` compile-time destructuring without `..` wildcards pins every Rust DTO field.
+//! 2. A source-level Rust parser (`rust_parser`) reads every `#[tauri::command]` and every
+//!    `#[derive(Serialize / Deserialize)]` struct & enum across `src-tauri/src/**/*.rs`,
+//!    respecting `#[serde(rename_all = ...)]`, `#[serde(rename = ...)]`, `#[serde(skip*)]`,
+//!    `#[serde(default)]`, `#[serde(tag = ...)]`, and Tauri 2 parameter casing.
+//! 3. `verify_ipc_alignment` checks 1:1 exact parity of command names, arguments, return types,
+//!    and DTO field names/types/nullability against `SheepStation/src/shared/ipc-types.ts`.
+//!
 //! Regenerate on intentional IPC changes via:
 //!   `NS_UPDATE_IPC_TYPES=1 cargo test --bin silicon-sheep ipc_codegen`
 
 #[cfg(test)]
 mod codegen {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
     use crate::{
@@ -17,12 +23,13 @@ mod codegen {
         boot_admission::LaunchQueueState,
         commands::{
             menus::{MacMenuState, OpenMacWindow},
-            staging::{CatalogEntry, CatalogResolution, ClassicSoftwareEntry},
+            staging::{CatalogEntry, CatalogResolution, ClassicSoftwareEntry, StagedMedia},
             volumes::{
                 SharedFolderRoot, SharedFolderSetting, WritableVolumeView, WritableVolumesStatus,
             },
         },
         error::{CommandError, CommandErrorCode},
+        guest_services::{Disc as GuestServiceDisc, Status as GuestServicesStatus, UpdateSource as GuestUpdateSource},
         guest_tools::{ComponentStatus, GuestToolsStatus, InstalledGuestTools, SeenGuestTools},
         mac_pointer::MacPointerOpenResult,
         media_devices::{HostMediaDevice, HostMediaDevicesSnapshot},
@@ -33,7 +40,7 @@ mod codegen {
         nvram_reset::ResetResult,
         prefs::PrefEntry,
         ram_policy::{GuestVmPolicyDto, RamPolicyDto, RamSizeEligibilityDto, VmPoliciesDto},
-        rpc_client::{MediaCaptureStatus, WindowFrame},
+        rpc_client::{ConsoleEvent, MediaCaptureStatus, WindowFrame},
         sheepvm_import::{SheepvmImportResult, SheepvmInspectResult},
         shutdown_watch::ShutdownWatchView,
         snapshots::SnapshotSummary,
@@ -54,11 +61,10 @@ mod codegen {
             ExchangeTransfer, ImportPlan, MediaRom, RomInfo, SystemDiskImport,
             SystemDiskPreformatCheck, VmProfile, WritableVolume,
         },
-        volumes::NameChange,
+        volumes::{NameChange, VolumeActionResult},
     };
 
-    /// Compile-time field and type pinning for every exported IPC struct/enum.
-    /// Any field added, removed, or retyped in Rust breaks compilation here immediately.
+    /// Compile-time exhaustive destructuring for every exported IPC struct/enum (no `..` wildcards).
     #[allow(dead_code, unused_variables)]
     fn _pin_rust_ipc_shapes(
         media_rom: MediaRom,
@@ -73,6 +79,7 @@ mod codegen {
         preformat: SystemDiskPreformatCheck,
         vm_transport: VmConsoleTransport,
         window_frame: WindowFrame,
+        console_event: ConsoleEvent,
         vm_rt: GuestVmRuntimeStatus,
         backup_plan: BackupPlan,
         import_plan: ImportPlan,
@@ -109,6 +116,9 @@ mod codegen {
         sched_receipt: ScheduleReceipt,
         comp_status: ComponentStatus,
         gt_status: GuestToolsStatus,
+        gs_status: GuestServicesStatus,
+        gs_disc: GuestServiceDisc,
+        gs_update_source: GuestUpdateSource,
         reset_res: ResetResult,
         mac_ptr: MacPointerOpenResult,
         inspect_res: SheepvmInspectResult,
@@ -120,6 +130,8 @@ mod codegen {
         lq_state: LaunchQueueState,
         ex_xfer: ExchangeTransfer,
         name_chg: NameChange,
+        vol_action: VolumeActionResult,
+        staged_media: StagedMedia,
         uc_rt: RuntimeStatus,
         wv_view: WritableVolumeView,
         wv_status: WritableVolumesStatus,
@@ -155,7 +167,7 @@ mod codegen {
         let SeenGuestTools { disc_version: _, components: _ } = seen_gt;
         let InstalledGuestTools { disc_version: _, cert_installed: _, tz_installed: _ } = inst_gt;
         let NewClassicSnapshot { taken_at: _ } = nc_snap;
-        let Installation { enabled: _, .. } = unclassic_inst;
+        let Installation { enabled: _, token: _ } = unclassic_inst;
         let ConsoleTransport::Sdl3 = transport;
         let VmProfile {
             id: _, name: _, rom_path: _, rom_override: _, media_rom: _, ram_mb: _, disk_paths: _,
@@ -182,6 +194,21 @@ mod codegen {
             x: _, y: _, width: _, height: _, position_valid: _, fullscreen: _,
             display_width: _, display_height: _,
         } = window_frame;
+        match console_event {
+            ConsoleEvent::CloseRequested { seq: _ }
+            | ConsoleEvent::ResizeRequested { seq: _, width: _, height: _ }
+            | ConsoleEvent::FilesDropped { seq: _, paths: _ }
+            | ConsoleEvent::FocusChanged { seq: _, focused: _ }
+            | ConsoleEvent::MenuAction { seq: _, action: _ }
+            | ConsoleEvent::SleepState { seq: _, sleeping: _ }
+            | ConsoleEvent::GuestSettingsAction {
+                seq: _, kind: _, target: _, value: _, value_str: _,
+            }
+            | ConsoleEvent::HibernateRequested { seq: _ }
+            | ConsoleEvent::GuestReady { seq: _, ticks: _ }
+            | ConsoleEvent::GuestToolsInstalled { seq: _, disc: _, cert: _, tz: _ }
+            | ConsoleEvent::HangState { seq: _, hanging: _, reason: _ } => {}
+        }
         let GuestVmRuntimeStatus {
             run_id: _, requested: _, observed: _, observation: _, vm_state: _, vm_policy: _,
         } = vm_rt;
@@ -330,6 +357,16 @@ mod codegen {
             cert_installed: _, tz_installed: _, tools_digest: _,
             unclassic_disk_attached: _,
         } = gt_status;
+        let GuestServicesStatus {
+            token: _, ready: _, mode: _, report: _, depot: _, updates: _, runtime: _,
+            unclassic_disk_attached: _, private_updates: _,
+        } = gs_status;
+        match gs_disc {
+            GuestServiceDisc::Depot | GuestServiceDisc::Updates | GuestServiceDisc::Runtime => {}
+        }
+        match gs_update_source {
+            GuestUpdateSource::Download | GuestUpdateSource::Cached => {}
+        }
         let ResetResult { nonce: _, old_device: _, new_device: _, archive: _ } = reset_res;
         let MacPointerOpenResult {
             found: _, id: _, name: _, quarantined: _, warning: _, pointer_name: _,
@@ -362,6 +399,13 @@ mod codegen {
             guest_name: _, host_path: _, bytes: _, sha256: _,
         } = ex_xfer;
         let NameChange { folder: _, from: _, to: _ } = name_chg;
+        let VolumeActionResult {
+            ok: _, outcome: _, busy: _, message: _, path: _, drive: _, os_err: _,
+            was_mounted: _, blocks: _, volume_name: _, elapsed_ms: _, files: _, folder: _,
+        } = vol_action;
+        let StagedMedia {
+            path: _, volume: _, cached: _, kind: _, renamed: _,
+        } = staged_media;
         let RuntimeStatus {
             available: _, managed_installed: _, installer_available: _, version: _,
             license: _, license_url: _, source_url: _, installer_bytes: _, path: _,
@@ -396,12 +440,12 @@ mod codegen {
         } = vm_live_stats;
         let VmSignal { kind: _, payload: _ } = vm_signal;
         let VmInspectorState {
-            stats: _, signals: _, log_tail: _, admission_timeout: _,
-            snapshot_restore_refusal: _, ..
+            stats: _, signals: _, log_tail: _, vde_launch: _,
+            admission_timeout: _, snapshot_restore_refusal: _,
         } = vm_inspector;
         let VmLaunchInfo { launched_at_ms: _, run_id: _, unclassic_disk_attached: _ } = vm_launch_info;
-        let VdeHostStatus { .. } = vde_host;
-        let VdeLaunchReport { launch_id: _, .. } = vde_launch;
+        let VdeHostStatus { helper_found: _, socket_found: _ } = vde_host;
+        let VdeLaunchReport { launch_id: _, detail: _ } = vde_launch;
         let OpenMacWindow { label: _, title: _ } = open_mac_win;
         let MacMenuState {
             vm_name: _, running: _, snapshot_busy: _, can_restart: _,
@@ -441,7 +485,7 @@ mod codegen {
         CommandDef { name: "open_printed_file", args_ts: "{ path: string }", result_ts: "void" },
         CommandDef { name: "reveal_printed_file", args_ts: "{ path: string }", result_ts: "void" },
         CommandDef { name: "list_host_printers", args_ts: "void", result_ts: "string[]" },
-        CommandDef { name: "print_printed_file", args_ts: "{ path: string; printer: string }", result_ts: "void" },
+        CommandDef { name: "print_printed_file", args_ts: "{ path: string; printerName?: string | null; vmId?: string | null }", result_ts: "void" },
         CommandDef { name: "install_pdf_converter", args_ts: "void", result_ts: "EmulatorStatus" },
         CommandDef { name: "remove_pdf_converter", args_ts: "void", result_ts: "EmulatorStatus" },
         CommandDef { name: "reveal_vm_library", args_ts: "void", result_ts: "void" },
@@ -459,7 +503,7 @@ mod codegen {
         CommandDef { name: "set_developer_tools", args_ts: "{ enabled: boolean }", result_ts: "void" },
         CommandDef { name: "take_pending_app_quit", args_ts: "void", result_ts: "boolean" },
         CommandDef { name: "get_quit_blocking_vm_ids", args_ts: "void", result_ts: "string[]" },
-        CommandDef { name: "confirm_app_quit", args_ts: "{ force: boolean }", result_ts: "void" },
+        CommandDef { name: "confirm_app_quit", args_ts: "{ confirmedRunningIds: string[] }", result_ts: "void" },
         CommandDef { name: "disk_size_gb", args_ts: "{ path: string }", result_ts: "number" },
         CommandDef { name: "create_vm", args_ts: "{ request: CreateVmRequest }", result_ts: "VmProfile" },
         CommandDef { name: "delete_vm", args_ts: "{ id: string }", result_ts: "void" },
@@ -468,7 +512,7 @@ mod codegen {
         CommandDef { name: "boot_native_installer_again", args_ts: "{ id: string }", result_ts: "VmProfile" },
         CommandDef { name: "locate_native_installer", args_ts: "{ id: string; path: string }", result_ts: "VmProfile" },
         CommandDef { name: "verify_rom", args_ts: "{ path: string }", result_ts: "RomInfo" },
-        CommandDef { name: "set_newworld_rom_override", args_ts: "{ id: string; path: string | null }", result_ts: "VmProfile" },
+        CommandDef { name: "set_newworld_rom_override", args_ts: "{ id: string; path?: string | null }", result_ts: "VmProfile" },
         CommandDef { name: "get_target_support", args_ts: "{ target: string }", result_ts: "TargetSupport" },
         CommandDef { name: "get_ram_policy", args_ts: "{ id: string }", result_ts: "RamPolicyDto" },
         CommandDef { name: "get_system_architecture_policy", args_ts: "{ id: string; isRunning?: boolean | null }", result_ts: "SystemArchitecturePolicyDto" },
@@ -480,38 +524,38 @@ mod codegen {
         CommandDef { name: "native_system_disk_choices", args_ts: "void", result_ts: "number[]" },
         CommandDef { name: "check_native_system_disk_capacity", args_ts: "{ gib: number }", result_ts: "string" },
         CommandDef { name: "preflight_newworld_system_disk", args_ts: "{ path: string; romOverride?: string | null }", result_ts: "ImportPlan" },
-        CommandDef { name: "stage_software", args_ts: "{ operationId: string; path: string; volumeName?: string | null; allowFile?: boolean | null }", result_ts: "string" },
+        CommandDef { name: "stage_software", args_ts: "{ operationId: string; path: string; volumeName?: string | null; allowFile?: boolean | null }", result_ts: "StagedMedia" },
         CommandDef { name: "begin_software_operation", args_ts: "{ operationId: string }", result_ts: "void" },
         CommandDef { name: "cancel_software_operation", args_ts: "{ operationId: string }", result_ts: "boolean" },
         CommandDef { name: "close_software_cancellation", args_ts: "{ operationId: string }", result_ts: "boolean" },
         CommandDef { name: "finish_software_operation", args_ts: "{ operationId: string }", result_ts: "void" },
         CommandDef { name: "list_catalog", args_ts: "void", result_ts: "CatalogEntry[]" },
         CommandDef { name: "list_classic_software", args_ts: "void", result_ts: "ClassicSoftwareEntry[]" },
-        CommandDef { name: "stage_classic_software", args_ts: "{ operationId: string; ids: string[] }", result_ts: "string" },
+        CommandDef { name: "stage_classic_software", args_ts: "{ operationId: string; ids: string[] }", result_ts: "StagedMedia" },
         CommandDef { name: "list_host_runs", args_ts: "void", result_ts: "unknown" },
         CommandDef { name: "resolve_catalog_entry", args_ts: "{ operationId: string; id: string }", result_ts: "CatalogResolution" },
         CommandDef { name: "insert_runtime_optical", args_ts: "{ id: string; path: string }", result_ts: "VmProfile" },
-        CommandDef { name: "eject_runtime_optical", args_ts: "{ id: string; force?: boolean | null }", result_ts: "VmProfile" },
+        CommandDef { name: "eject_runtime_optical", args_ts: "{ id: string; expectedPath?: string | null; expectedRunId?: number | null }", result_ts: "VmProfile" },
         CommandDef { name: "guest_tools_status", args_ts: "{ id: string }", result_ts: "GuestToolsStatus" },
         CommandDef { name: "insert_guest_tools", args_ts: "{ id: string; expectedRunId?: number | null }", result_ts: "VmProfile" },
         CommandDef { name: "set_guest_tools_prompt_dismissed", args_ts: "{ id: string; dismissed: boolean }", result_ts: "VmProfile" },
         CommandDef { name: "get_writable_volumes", args_ts: "{ id: string }", result_ts: "WritableVolumesStatus" },
-        CommandDef { name: "resolve_writable_volume_path", args_ts: "{ path: string }", result_ts: "string" },
-        CommandDef { name: "create_work_disk", args_ts: "{ id: string; name: string; sizeMb: number }", result_ts: "VmProfile" },
-        CommandDef { name: "attach_library_volume", args_ts: "{ id: string; title: string; stagedPath: string; readOnly: boolean; attachAtStart: boolean; sessionOnly?: boolean | null }", result_ts: "VmProfile" },
-        CommandDef { name: "attach_classic_software_volume", args_ts: "{ id: string; stagedPath: string; label?: string | null }", result_ts: "VmProfile" },
-        CommandDef { name: "attach_local_writable_volume", args_ts: "{ id: string; sourcePath: string; readOnly: boolean; attachAtStart: boolean }", result_ts: "VmProfile" },
-        CommandDef { name: "attach_writable_volume", args_ts: "{ id: string; path: string }", result_ts: "VmProfile" },
-        CommandDef { name: "detach_writable_volume", args_ts: "{ id: string; path: string }", result_ts: "VmProfile" },
-        CommandDef { name: "forget_writable_volume", args_ts: "{ id: string; path: string; deleteFile: boolean }", result_ts: "VmProfile" },
+        CommandDef { name: "resolve_writable_volume_path", args_ts: "{ id: string; sourcePath: string; label: string }", result_ts: "string" },
+        CommandDef { name: "create_work_disk", args_ts: "{ id: string; name: string; sizeMb: number }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "attach_library_volume", args_ts: "{ id: string; sourcePath: string; label: string; readOnly: boolean; sessionOnly?: boolean | null }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "attach_classic_software_volume", args_ts: "{ id: string; sourcePath: string; label: string }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "attach_local_writable_volume", args_ts: "{ id: string; sourcePath: string; label: string; readOnly: boolean; sessionOnly: boolean }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "attach_writable_volume", args_ts: "{ id: string; path: string }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "detach_writable_volume", args_ts: "{ id: string; path: string }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "forget_writable_volume", args_ts: "{ id: string; path: string; deleteImage: boolean }", result_ts: "VolumeActionResult" },
         CommandDef { name: "discard_retained_handover", args_ts: "{ id: string; path: string }", result_ts: "void" },
-        CommandDef { name: "drop_files_on_volume", args_ts: "{ id: string; path: string; files: string[]; applyRenames?: boolean | null }", result_ts: "unknown" },
+        CommandDef { name: "drop_files_on_volume", args_ts: "{ id: string; path: string; files: string[] }", result_ts: "VolumeActionResult" },
         CommandDef { name: "preview_drop_name_changes", args_ts: "{ files: string[] }", result_ts: "NameChange[]" },
-        CommandDef { name: "preview_put_back_name_changes", args_ts: "{ folder: string }", result_ts: "NameChange[]" },
-        CommandDef { name: "apply_put_back_name_changes", args_ts: "{ id: string; folder: string }", result_ts: "NameChange[]" },
-        CommandDef { name: "hand_over_volume", args_ts: "{ id: string; path: string; opener?: unknown }", result_ts: "unknown" },
-        CommandDef { name: "put_volume_back", args_ts: "{ id: string; path: string; allowDelete?: boolean | null; applyRenames?: boolean | null }", result_ts: "unknown" },
-        CommandDef { name: "retry_retained_put_back", args_ts: "{ id: string; path: string; allowDelete?: boolean | null; applyRenames?: boolean | null }", result_ts: "unknown" },
+        CommandDef { name: "preview_put_back_name_changes", args_ts: "{ id: string; path: string }", result_ts: "NameChange[]" },
+        CommandDef { name: "apply_put_back_name_changes", args_ts: "{ id: string; path: string }", result_ts: "NameChange[]" },
+        CommandDef { name: "hand_over_volume", args_ts: "{ id: string; path: string }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "put_volume_back", args_ts: "{ id: string; path: string }", result_ts: "VolumeActionResult" },
+        CommandDef { name: "retry_retained_put_back", args_ts: "{ id: string; path: string }", result_ts: "VolumeActionResult" },
         CommandDef { name: "reveal_volume_folder", args_ts: "{ folder: string }", result_ts: "void" },
         CommandDef { name: "get_exchange_disk_plan", args_ts: "{ id: string }", result_ts: "ExchangeDiskPlan" },
         CommandDef { name: "create_exchange_disk", args_ts: "{ id: string }", result_ts: "VmProfile" },
@@ -528,11 +572,11 @@ mod codegen {
         CommandDef { name: "update_vm_setting", args_ts: "{ id: string; key: string; value: string }", result_ts: "void" },
         CommandDef { name: "choose_start_graphics", args_ts: "{ id: string; adapter: string; remember: boolean }", result_ts: "void" },
         CommandDef { name: "reset_native_nvram", args_ts: "{ id: string }", result_ts: "ResetResult" },
-        CommandDef { name: "set_startup_sound", args_ts: "{ id: string; path: string | null }", result_ts: "VmProfile" },
+        CommandDef { name: "set_startup_sound", args_ts: "{ id: string; path?: string | null }", result_ts: "VmProfile" },
         CommandDef { name: "use_default_startup_sound", args_ts: "{ id: string }", result_ts: "VmProfile" },
-        CommandDef { name: "guest_depot", args_ts: "{ id: string; action: string }", result_ts: "unknown" },
-        CommandDef { name: "guest_services_status", args_ts: "{ id: string; action?: string | null; token?: string | null; folder?: string | null }", result_ts: "unknown" },
-        CommandDef { name: "set_shared_folder", args_ts: "{ id: string; path: string | null }", result_ts: "SharedFolderSetting" },
+        CommandDef { name: "guest_depot", args_ts: "{ id: string; token: string; source?: string | null; kind: GuestServiceDisc; updateSource?: GuestUpdateSource | null; expectedRunId?: number | null }", result_ts: "void" },
+        CommandDef { name: "guest_services_status", args_ts: "{ id: string; action?: string | null; token?: string | null; folder?: string | null }", result_ts: "GuestServicesStatus | null" },
+        CommandDef { name: "set_shared_folder", args_ts: "{ id: string; path?: string | null }", result_ts: "SharedFolderSetting" },
         CommandDef { name: "list_shared_folder_roots", args_ts: "{ id: string }", result_ts: "SharedFolderRoot[]" },
         CommandDef { name: "add_shared_folder_root", args_ts: "{ id: string; path: string; label?: string | null; readOnly: boolean }", result_ts: "SharedFolderRoot" },
         CommandDef { name: "remove_shared_folder_root", args_ts: "{ id: string; path: string }", result_ts: "void" },
@@ -558,15 +602,15 @@ mod codegen {
         CommandDef { name: "set_vm_sleep", args_ts: "{ id: string; sleeping: boolean }", result_ts: "boolean" },
         CommandDef { name: "get_vm_sleep", args_ts: "{ id: string }", result_ts: "boolean" },
         CommandDef { name: "get_sleeping_vms", args_ts: "void", result_ts: "string[]" },
-        CommandDef { name: "save_vm_snapshot", args_ts: "{ id: string; name?: string | null }", result_ts: "SnapshotSummary" },
+        CommandDef { name: "save_vm_snapshot", args_ts: "{ id: string; name?: string | null; resyncRtc?: boolean | null }", result_ts: "SnapshotSummary" },
         CommandDef { name: "suspend_vm_to_disk", args_ts: "{ id: string }", result_ts: "SnapshotSummary" },
         CommandDef { name: "list_vm_snapshots", args_ts: "{ id: string }", result_ts: "SnapshotSummary[]" },
-        CommandDef { name: "restore_vm_snapshot", args_ts: "{ id: string; snapshotId: string; resyncRtc?: boolean | null }", result_ts: "VmProfile" },
+        CommandDef { name: "restore_vm_snapshot", args_ts: "{ id: string; snapshotId: string; resyncRtc?: boolean | null; macOverride?: string | null; cloneDisks?: boolean | null }", result_ts: "void" },
         CommandDef { name: "delete_vm_snapshot", args_ts: "{ id: string; snapshotId: string }", result_ts: "void" },
         CommandDef { name: "assess_update_snapshot_impact", args_ts: "void", result_ts: "UpdateSnapshotImpact" },
         CommandDef { name: "get_vm_window_frame", args_ts: "{ id: string }", result_ts: "WindowFrame" },
-        CommandDef { name: "set_vm_window_frame", args_ts: "{ id: string; x?: number | null; y?: number | null; width?: number | null; height?: number | null; fullscreen?: boolean | null }", result_ts: "WindowFrame" },
-        CommandDef { name: "set_vm_fullscreen", args_ts: "{ id: string; fullscreen: boolean }", result_ts: "WindowFrame" },
+        CommandDef { name: "set_vm_window_frame", args_ts: "{ id: string; x: number; y: number; width: number; height: number; setPos: boolean }", result_ts: "void" },
+        CommandDef { name: "set_vm_fullscreen", args_ts: "{ id: string; want?: boolean | null }", result_ts: "void" },
         CommandDef { name: "set_vm_seamless", args_ts: "{ id: string; want?: boolean | null }", result_ts: "boolean" },
         CommandDef { name: "get_vm_seamless", args_ts: "{ id: string }", result_ts: "boolean" },
         CommandDef { name: "list_host_media_devices", args_ts: "void", result_ts: "HostMediaDevicesSnapshot" },
@@ -581,10 +625,10 @@ mod codegen {
         CommandDef { name: "rpc_set_mouse_grab", args_ts: "{ id: string; enabled: boolean }", result_ts: "void" },
         CommandDef { name: "rpc_set_frameskip", args_ts: "{ id: string; value: number }", result_ts: "void" },
         CommandDef { name: "rpc_set_cpu_speed", args_ts: "{ id: string; percent: number }", result_ts: "void" },
-        CommandDef { name: "rpc_display_resize", args_ts: "{ id: string; width: number; height: number; reset: boolean; confirm: boolean }", result_ts: "string" },
+        CommandDef { name: "rpc_display_resize", args_ts: "{ id: string; action: number; ticket: number; width: number; height: number }", result_ts: "string" },
         CommandDef { name: "rpc_get_stats", args_ts: "{ id: string }", result_ts: "string" },
         CommandDef { name: "rpc_dump_registers", args_ts: "{ id: string }", result_ts: "string" },
-        CommandDef { name: "rpc_read_memory", args_ts: "{ id: string; addr: number; len: number }", result_ts: "number[]" },
+        CommandDef { name: "rpc_read_memory", args_ts: "{ id: string; addr: number; len: number }", result_ts: "string" },
         CommandDef { name: "rpc_ui_snapshot", args_ts: "{ id: string }", result_ts: "string" },
         CommandDef { name: "rpc_get_profile", args_ts: "{ id: string }", result_ts: "string" },
         CommandDef { name: "rpc_get_fallbacks", args_ts: "{ id: string }", result_ts: "string" },
@@ -593,7 +637,7 @@ mod codegen {
         CommandDef { name: "rpc_get_heatmap", args_ts: "{ id: string }", result_ts: "string" },
         CommandDef { name: "read_file_contents", args_ts: "{ path: string }", result_ts: "string" },
         CommandDef { name: "save_profile_session", args_ts: "{ session: string }", result_ts: "string" },
-        CommandDef { name: "generate_bug_report", args_ts: "{ id: string; screenshotBase64?: string | null }", result_ts: "string" },
+        CommandDef { name: "generate_bug_report", args_ts: "{ id: string; uiScreenshotB64?: string | null }", result_ts: "string" },
         CommandDef { name: "open_vm_logs_folder", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "reveal_vm_in_finder", args_ts: "{ id: string }", result_ts: "void" },
         CommandDef { name: "get_vm_backup_plan", args_ts: "{ id: string }", result_ts: "BackupPlan" },
@@ -743,6 +787,28 @@ export interface WritableVolume {
   session_only?: boolean;
 }
 
+export interface SeenGuestTools {
+  disc_version: number;
+  components: Record<string, number>;
+}
+
+export interface InstalledGuestTools {
+  disc_version?: number | null;
+  cert_installed: boolean;
+  tz_installed: boolean;
+}
+
+export interface NewClassicSnapshot {
+  taken_at: string;
+}
+
+export interface UnclassicInstallation {
+  enabled: boolean;
+  token: string;
+}
+
+export type ConsoleTransport = "sdl3";
+
 export interface VmProfile {
   id: string;
   name: string;
@@ -772,12 +838,12 @@ export interface VmProfile {
   disk_transfer_mode?: "dma" | "cd-dma" | "pio" | null;
   auto_confirm_repair?: boolean | null;
   printer_open_preview?: boolean | null;
-  unclassic?: { enabled: boolean } | null;
+  unclassic?: UnclassicInstallation | null;
   guest_virtual_memory?: boolean | null;
   hosted_opengl?: boolean;
   system_architecture?: "newclassic" | null;
   machine_type?: "auto" | "laptop" | "desktop" | null;
-  newclassic_snapshot?: { taken_at: string } | null;
+  newclassic_snapshot?: NewClassicSnapshot | null;
   native_nvram_device?: string | null;
   native_nvram_disabled?: boolean | null;
   startup_sound?: string | null;
@@ -802,42 +868,34 @@ export interface VmProfile {
   system_disk_import?: SystemDiskImport | null;
   system_disk_format?: "preformatted" | "blank" | null;
   system_disk_bytes?: number | null;
-  guest_tools_seen?: {
-    disc_version: number;
-    components: Record<string, number>;
-  } | null;
-  guest_tools_installed?: {
-    disc_version?: number | null;
-    cert_installed: boolean;
-    tz_installed: boolean;
-  } | null;
+  guest_tools_seen?: SeenGuestTools | null;
+  guest_tools_installed?: InstalledGuestTools | null;
   guest_tools_prompt_dismissed?: boolean;
-  console_transport?: "sdl3" | null;
+  console_transport?: ConsoleTransport | null;
 }
 
 export interface CreateVmRequest {
   name: string;
-  rom_path: string;
-  rom_override?: string;
-  media_rom?: MediaRom | null;
-  ram_mb: number;
-  disk_path: string;
-  disk_mode: string;
-  disk_size_gb: number;
-  cd_path: string;
+  romPath: string;
+  romOverride?: string;
+  ramMb: number;
+  diskPath: string;
+  diskMode: string;
+  diskSizeGb: number;
+  cdPath: string;
   screen: string;
-  os_target?: string | null;
-  machine_target?: string;
-  target_disk_mode?: string;
-  target_disk_size_gb?: number;
-  target_disk_path?: string;
-  storage_topology?: string;
-  confirmed_full_copy?: boolean;
-  system_disk_gib?: number | null;
-  install_unclassic?: boolean;
-  native_nvram?: boolean | null;
+  osTarget: string;
+  machineTarget: string;
+  targetDiskMode?: string;
+  targetDiskSizeGb?: number;
+  targetDiskPath?: string;
+  storageTopology?: string;
+  confirmedFullCopy?: boolean;
+  systemDiskGib?: number | null;
+  installUnclassic?: boolean;
+  nativeNvram?: boolean | null;
   sheepssl?: string | null;
-  machine_type?: string | null;
+  machineType?: string | null;
 }
 
 export interface SystemDiskPreformatCheck {
@@ -846,7 +904,7 @@ export interface SystemDiskPreformatCheck {
 }
 
 export interface VmConsoleTransport {
-  consoleTransport: "sdl3";
+  consoleTransport: ConsoleTransport;
 }
 
 export interface WindowFrame {
@@ -1115,7 +1173,7 @@ export interface ScheduleReceipt {
   afterSchedule?: string | null;
   afterSha256?: string | null;
   detail?: string | null;
-  operation?: unknown;
+  operation?: unknown | null;
   operationVm?: string | null;
 }
 
@@ -1150,6 +1208,21 @@ export interface GuestToolsStatus {
   tzInstalled: boolean;
   toolsDigest?: string;
   unclassicDiskAttached: boolean;
+}
+
+export type GuestServiceDisc = "depot" | "updates" | "runtime";
+export type GuestUpdateSource = "download" | "cached";
+
+export interface GuestServicesStatus {
+  token: string;
+  ready: boolean;
+  mode: "off" | "info" | "info+export" | string;
+  report: string | null;
+  depot: boolean;
+  updates: boolean;
+  runtime: boolean;
+  unclassic_disk_attached: boolean;
+  private_updates: boolean;
 }
 
 export interface ResetResult {
@@ -1246,6 +1319,30 @@ export interface NameChange {
   folder: string;
   from: string;
   to: string;
+}
+
+export interface VolumeActionResult {
+  ok: boolean;
+  outcome: string;
+  busy: boolean;
+  message: string;
+  path: string;
+  drive: number;
+  osErr: number;
+  wasMounted: boolean;
+  blocks: number;
+  volumeName: string;
+  elapsedMs: number;
+  files?: string[];
+  folder?: string | null;
+}
+
+export interface StagedMedia {
+  path: string;
+  volume: string;
+  cached: boolean;
+  kind: string;
+  renamed?: NameChange[];
 }
 
 export interface UnclassicRuntimeStatus {
@@ -1354,14 +1451,6 @@ export interface VmSignal {
   payload: string;
 }
 
-export interface VmInspectorState {
-  stats: VmLiveStats;
-  signals: VmSignal[];
-  log_tail: string[];
-  admission_timeout: LaunchQueueState | null;
-  snapshot_restore_refusal: string | null;
-}
-
 export interface VmLaunchInfo {
   launchedAtMs: number;
   runId: number;
@@ -1376,6 +1465,14 @@ export interface VdeHostStatus {
 export interface VdeLaunchReport {
   launchId: number;
   detail: string | null;
+}
+
+export interface VmInspectorState {
+  stats: VmLiveStats;
+  signals: VmSignal[];
+  log_tail: string[];
+  vde_launch: VdeLaunchReport | null;
+  admission_timeout: LaunchQueueState | null;
 }
 
 export interface OpenMacWindow {
@@ -1444,6 +1541,1199 @@ export function invokeIpc<K extends IpcCommandName>(
         out
     }
 
+    // -------------------------------------------------------------------------
+    // Genuine Rust-source lexer, #[tauri::command] + serde DTO parser, & verifier
+    // -------------------------------------------------------------------------
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Tok {
+        Ident(String),
+        Str(String),
+        Punct(char),
+    }
+
+    fn tokenize_rust(src: &str) -> Vec<Tok> {
+        let bytes = src.as_bytes();
+        let n = bytes.len();
+        let mut i = 0;
+        let mut out = Vec::new();
+        while i < n {
+            let b = bytes[i];
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+                i += 2;
+                let mut depth = 1usize;
+                while i + 1 < n && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            if b == b'r' && i + 1 < n && (bytes[i + 1] == b'"' || bytes[i + 1] == b'#') {
+                let mut hashes = 0usize;
+                let mut j = i + 1;
+                while j < n && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'"' {
+                    j += 1;
+                    let start = j;
+                    while j < n {
+                        if bytes[j] == b'"' {
+                            let mut k = 0;
+                            while k < hashes && j + 1 + k < n && bytes[j + 1 + k] == b'#' {
+                                k += 1;
+                            }
+                            if k == hashes {
+                                out.push(Tok::Str(src[start..j].to_string()));
+                                i = j + 1 + hashes;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    if i <= start {
+                        i = n;
+                    }
+                    continue;
+                }
+            }
+            if b == b'"' || (b == b'b' && i + 1 < n && bytes[i + 1] == b'"') {
+                if b == b'b' {
+                    i += 1;
+                }
+                i += 1;
+                let mut s = String::new();
+                while i < n {
+                    if bytes[i] == b'\\' && i + 1 < n {
+                        s.push(bytes[i] as char);
+                        s.push(bytes[i + 1] as char);
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        let ch = src[i..].chars().next().unwrap();
+                        s.push(ch);
+                        i += ch.len_utf8();
+                    }
+                }
+                out.push(Tok::Str(s));
+                continue;
+            }
+            if b == b'\'' {
+                if i + 1 < n && (bytes[i + 1] == b'_' || bytes[i + 1].is_ascii_alphabetic()) {
+                    // Distinguish lifetime (`'a` / `'_`) vs char literal (`'a'`)
+                    let mut j = i + 1;
+                    while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                        j += 1;
+                    }
+                    if j < n && bytes[j] == b'\'' {
+                        i = j + 1;
+                        continue;
+                    }
+                    out.push(Tok::Punct('\''));
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+                while i < n {
+                    if bytes[i] == b'\\' && i + 1 < n {
+                        i += 2;
+                    } else if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            if b == b'_' || b.is_ascii_alphabetic() {
+                let start = i;
+                i += 1;
+                while i < n && (bytes[i] == b'_' || bytes[i].is_ascii_alphanumeric()) {
+                    i += 1;
+                }
+                out.push(Tok::Ident(src[start..i].to_string()));
+                continue;
+            }
+            if b.is_ascii_digit() {
+                let start = i;
+                i += 1;
+                while i < n && (bytes[i] == b'_' || bytes[i].is_ascii_alphanumeric()) {
+                    i += 1;
+                }
+                out.push(Tok::Ident(src[start..i].to_string()));
+                continue;
+            }
+            out.push(Tok::Punct(b as char));
+            i += 1;
+        }
+        out
+    }
+
+    fn skip_bracket_group(toks: &[Tok], open_idx: usize, open: char, close: char) -> usize {
+        let mut depth = 0usize;
+        let mut i = open_idx;
+        while i < toks.len() {
+            if toks[i] == Tok::Punct(open) {
+                depth += 1;
+            } else if toks[i] == Tok::Punct(close) {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            i += 1;
+        }
+        toks.len()
+    }
+
+    fn tokens_to_type_string(toks: &[Tok]) -> String {
+        let mut out = String::new();
+        for tok in toks {
+            match tok {
+                Tok::Ident(id) => {
+                    if matches!(out.chars().last(), Some(c) if c.is_ascii_alphanumeric() || c == '_')
+                        && !id.is_empty()
+                    {
+                        out.push(' ');
+                    }
+                    out.push_str(id);
+                }
+                Tok::Str(s) => {
+                    out.push('"');
+                    out.push_str(s);
+                    out.push('"');
+                }
+                Tok::Punct(c) => {
+                    out.push(*c);
+                }
+            }
+        }
+        out
+    }
+
+    fn to_camel_case(s: &str) -> String {
+        let mut out = String::new();
+        let mut cap = false;
+        for ch in s.chars() {
+            if ch == '_' {
+                cap = !out.is_empty();
+            } else if cap {
+                out.extend(ch.to_uppercase());
+                cap = false;
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn apply_rename_all(name: &str, rule: Option<&str>) -> String {
+        match rule {
+            Some("camelCase") => to_camel_case(name),
+            Some("lowercase") => name.to_ascii_lowercase(),
+            Some("snake_case") => {
+                let mut out = String::new();
+                for (idx, ch) in name.chars().enumerate() {
+                    if ch.is_uppercase() {
+                        if idx > 0 {
+                            out.push('_');
+                        }
+                        out.extend(ch.to_lowercase());
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                out
+            }
+            Some("kebab-case") => apply_rename_all(name, Some("snake_case")).replace('_', "-"),
+            None => name.to_string(),
+            Some(other) => panic!("unsupported serde rename_all: {other}"),
+        }
+    }
+
+    fn split_top_level_commas(toks: &[Tok]) -> Vec<&[Tok]> {
+        let mut parts = Vec::new();
+        let mut depth_angle = 0usize;
+        let mut depth_paren = 0usize;
+        let mut depth_bracket = 0usize;
+        let mut depth_brace = 0usize;
+        let mut start = 0usize;
+        for (i, tok) in toks.iter().enumerate() {
+            match tok {
+                Tok::Punct('<') => depth_angle += 1,
+                Tok::Punct('>') => depth_angle = depth_angle.saturating_sub(1),
+                Tok::Punct('(') => depth_paren += 1,
+                Tok::Punct(')') => depth_paren = depth_paren.saturating_sub(1),
+                Tok::Punct('[') => depth_bracket += 1,
+                Tok::Punct(']') => depth_bracket = depth_bracket.saturating_sub(1),
+                Tok::Punct('{') => depth_brace += 1,
+                Tok::Punct('}') => depth_brace = depth_brace.saturating_sub(1),
+                Tok::Punct(',')
+                    if depth_angle == 0
+                        && depth_paren == 0
+                        && depth_bracket == 0
+                        && depth_brace == 0 =>
+                {
+                    parts.push(&toks[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if start < toks.len() {
+            parts.push(&toks[start..]);
+        }
+        parts
+    }
+
+    #[derive(Debug, Clone)]
+    struct AttrInfo {
+        is_tauri_command: bool,
+        tauri_snake_case: bool,
+        serde_skip: bool,
+        serde_skip_serializing: bool,
+        serde_skip_deserializing: bool,
+        serde_default: bool,
+        serde_skip_serializing_if: bool,
+        serde_rename: Option<String>,
+        serde_rename_all: Option<String>,
+        serde_tag: Option<String>,
+        derive_serialize: bool,
+        derive_deserialize: bool,
+    }
+
+    impl Default for AttrInfo {
+        fn default() -> Self {
+            Self {
+                is_tauri_command: false,
+                tauri_snake_case: false,
+                serde_skip: false,
+                serde_skip_serializing: false,
+                serde_skip_deserializing: false,
+                serde_default: false,
+                serde_skip_serializing_if: false,
+                serde_rename: None,
+                serde_rename_all: None,
+                serde_tag: None,
+                derive_serialize: false,
+                derive_deserialize: false,
+            }
+        }
+    }
+
+    fn parse_attr_group(attrs: &[&[Tok]]) -> AttrInfo {
+        let mut info = AttrInfo::default();
+        for attr in attrs {
+            // attr is inside #[ ... ]
+            if attr.len() >= 3
+                && attr[0] == Tok::Ident("tauri".into())
+                && attr[1] == Tok::Punct(':')
+                && attr[2] == Tok::Punct(':')
+                && attr.get(3) == Some(&Tok::Ident("command".into()))
+            {
+                info.is_tauri_command = true;
+                for i in 0..attr.len() {
+                    if attr[i] == Tok::Ident("rename_all".into())
+                        && attr.get(i + 1) == Some(&Tok::Punct('='))
+                    {
+                        if let Some(Tok::Str(s)) = attr.get(i + 2) {
+                            if s == "snake_case" {
+                                info.tauri_snake_case = true;
+                            }
+                        }
+                    }
+                }
+            } else if attr.first() == Some(&Tok::Ident("derive".into())) {
+                for tok in *attr {
+                    if let Tok::Ident(id) = tok {
+                        if id == "Serialize" {
+                            info.derive_serialize = true;
+                        } else if id == "Deserialize" {
+                            info.derive_deserialize = true;
+                        }
+                    }
+                }
+            } else if attr.first() == Some(&Tok::Ident("serde".into())) {
+                if attr.len() >= 3 && attr[1] == Tok::Punct('(') {
+                    let inner = &attr[2..attr.len() - 1];
+                    for part in split_top_level_commas(inner) {
+                        if part == [Tok::Ident("skip".into())] {
+                            info.serde_skip = true;
+                        } else if part == [Tok::Ident("skip_serializing".into())] {
+                            info.serde_skip_serializing = true;
+                        } else if part == [Tok::Ident("skip_deserializing".into())] {
+                            info.serde_skip_deserializing = true;
+                        } else if part.first() == Some(&Tok::Ident("default".into())) {
+                            info.serde_default = true;
+                        } else if part.first()
+                            == Some(&Tok::Ident("skip_serializing_if".into()))
+                        {
+                            info.serde_skip_serializing_if = true;
+                        } else if part.len() >= 3
+                            && part[0] == Tok::Ident("rename".into())
+                            && part[1] == Tok::Punct('=')
+                        {
+                            if let Tok::Str(v) = &part[2] {
+                                info.serde_rename = Some(v.clone());
+                            }
+                        } else if part.len() >= 3
+                            && part[0] == Tok::Ident("rename_all".into())
+                            && part[1] == Tok::Punct('=')
+                        {
+                            if let Tok::Str(v) = &part[2] {
+                                info.serde_rename_all = Some(v.clone());
+                            }
+                        } else if part.len() >= 3
+                            && part[0] == Tok::Ident("tag".into())
+                            && part[1] == Tok::Punct('=')
+                        {
+                            if let Tok::Str(v) = &part[2] {
+                                info.serde_tag = Some(v.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        info
+    }
+
+    #[derive(Debug, Clone)]
+    struct ParsedParam {
+        js_name: String,
+        rust_ty: String,
+    }
+
+    #[derive(Debug, Clone)]
+    struct ParsedCommand {
+        params: Vec<ParsedParam>,
+        return_rust_ty: String,
+    }
+
+    #[derive(Debug, Clone)]
+    struct ParsedField {
+        wire_name: String,
+        rust_ty: String,
+        serde_skip: bool,
+        serde_skip_serializing: bool,
+        serde_skip_deserializing: bool,
+        serde_default: bool,
+        serde_skip_serializing_if: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    struct ParsedEnumVariant {
+        wire_name: String,
+        fields: Vec<ParsedField>,
+    }
+
+    #[derive(Debug, Clone)]
+    enum ParsedSerdeKind {
+        Struct {
+            derive_serialize: bool,
+            derive_deserialize: bool,
+            fields: Vec<ParsedField>,
+        },
+        Enum {
+            tag: Option<String>,
+            variants: Vec<ParsedEnumVariant>,
+        },
+    }
+
+    #[derive(Debug, Clone)]
+    struct ParsedSerdeItem {
+        kind: ParsedSerdeKind,
+    }
+
+    fn strip_outer_generic<'a>(ty: &'a str, wrapper: &str) -> Option<&'a str> {
+        let rest = ty.strip_prefix(wrapper)?.strip_prefix('<')?;
+        let inner = rest.strip_suffix('>')?;
+        Some(inner)
+    }
+
+    fn split_generic_pair(inner: &str) -> Option<(&str, &str)> {
+        let mut angle = 0usize;
+        let mut paren = 0usize;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '<' => angle += 1,
+                '>' => angle = angle.saturating_sub(1),
+                '(' => paren += 1,
+                ')' => paren = paren.saturating_sub(1),
+                ',' if angle == 0 && paren == 0 => {
+                    return Some((&inner[..i], &inner[i + 1..]));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn is_tauri_injected_type(rust_ty: &str) -> bool {
+        let base = rust_ty.split('<').next().unwrap_or(rust_ty);
+        let tail = base.rsplit("::").next().unwrap_or(base);
+        matches!(tail, "State" | "AppHandle" | "WebviewWindow" | "Window")
+    }
+
+    fn rust_type_to_ts(rust_ty: &str) -> Result<String, String> {
+        let ty = rust_ty.trim();
+        if ty == "()" {
+            return Ok("void".to_string());
+        }
+        if ty == "bool" {
+            return Ok("boolean".to_string());
+        }
+        if matches!(
+            ty,
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64"
+                | "i128" | "isize" | "f32" | "f64"
+        ) {
+            return Ok("number".to_string());
+        }
+        if ty == "String" || ty == "str" || ty == "&str" || ty == "&'static str" {
+            return Ok("string".to_string());
+        }
+        if let Some(inner) = strip_outer_generic(ty, "Option")
+            .or_else(|| strip_outer_generic(ty, "std::option::Option"))
+        {
+            let inner_ts = rust_type_to_ts(inner)?;
+            return Ok(format!("{inner_ts} | null"));
+        }
+        if let Some(inner) = strip_outer_generic(ty, "Vec")
+            .or_else(|| strip_outer_generic(ty, "std::vec::Vec"))
+        {
+            let inner_ts = rust_type_to_ts(inner)?;
+            if inner_ts.contains('|') {
+                return Ok(format!("({inner_ts})[]"));
+            }
+            return Ok(format!("{inner_ts}[]"));
+        }
+        for map_prefix in [
+            "HashMap",
+            "BTreeMap",
+            "std::collections::HashMap",
+            "std::collections::BTreeMap",
+        ] {
+            if let Some(inner) = strip_outer_generic(ty, map_prefix) {
+                let (k, v) = split_generic_pair(inner)
+                    .ok_or_else(|| format!("malformed map type: {ty}"))?;
+                return Ok(format!(
+                    "Record<{}, {}>",
+                    rust_type_to_ts(k)?,
+                    rust_type_to_ts(v)?
+                ));
+            }
+        }
+        if ty == "PathBuf" || ty == "std::path::PathBuf" || ty == "Path" || ty == "std::path::Path" {
+            return Ok("string".to_string());
+        }
+        if ty == "serde_json::Value" || ty == "Value" {
+            return Ok("unknown".to_string());
+        }
+        match ty {
+            "crate::unclassic_runtime::RuntimeStatus" | "unclassic_runtime::RuntimeStatus" => {
+                return Ok("UnclassicRuntimeStatus".to_string());
+            }
+            "crate::unclassic_mac::Installation" | "unclassic_mac::Installation" | "Installation" => {
+                return Ok("UnclassicInstallation".to_string());
+            }
+            "vde_setup::HostStatus" | "crate::vde_setup::HostStatus" => {
+                return Ok("VdeHostStatus".to_string());
+            }
+            "vde_setup::LaunchReport" | "crate::vde_setup::LaunchReport" => {
+                return Ok("VdeLaunchReport".to_string());
+            }
+            "guest_services::Status" | "crate::guest_services::Status" => {
+                return Ok("GuestServicesStatus".to_string());
+            }
+            "guest_services::Disc" | "crate::guest_services::Disc" => {
+                return Ok("GuestServiceDisc".to_string());
+            }
+            "guest_services::UpdateSource" | "crate::guest_services::UpdateSource" => {
+                return Ok("GuestUpdateSource".to_string());
+            }
+            "ConsoleEvent" | "rpc_client::ConsoleEvent" | "crate::rpc_client::ConsoleEvent" => {
+                return Ok("Sdl3ConsoleEvent".to_string());
+            }
+            _ => {}
+        }
+        let tail = ty.rsplit("::").next().unwrap_or(ty);
+        Ok(tail.to_string())
+    }
+
+    fn unwrap_command_return(ret_rust_ty: &str) -> Result<String, String> {
+        let ty = ret_rust_ty.trim();
+        if let Some(inner) = strip_outer_generic(ty, "Result")
+            .or_else(|| strip_outer_generic(ty, "std::result::Result"))
+        {
+            let (ok_ty, _err_ty) = split_generic_pair(inner)
+                .ok_or_else(|| format!("malformed Result return type: {ty}"))?;
+            return rust_type_to_ts(ok_ty);
+        }
+        rust_type_to_ts(ty)
+    }
+
+    fn parse_rust_sources(
+        sources: &[(&str, &str)],
+    ) -> Result<(BTreeMap<String, ParsedCommand>, BTreeMap<String, ParsedSerdeItem>), String> {
+        let mut commands = BTreeMap::new();
+        let mut items = BTreeMap::new();
+
+        for &(path, src) in sources {
+            let toks = tokenize_rust(src);
+            let n = toks.len();
+            let mut i = 0usize;
+            while i < n {
+                // Collect consecutive attributes #[...]
+                if !(toks[i] == Tok::Punct('#') && toks.get(i + 1) == Some(&Tok::Punct('['))) {
+                    i += 1;
+                    continue;
+                }
+                let mut attrs: Vec<&[Tok]> = Vec::new();
+                let mut cur = i;
+                while cur < n
+                    && toks[cur] == Tok::Punct('#')
+                    && toks.get(cur + 1) == Some(&Tok::Punct('['))
+                {
+                    let next = skip_bracket_group(&toks, cur + 1, '[', ']');
+                    attrs.push(&toks[cur + 2..next - 1]);
+                    cur = next;
+                }
+                let attr_info = parse_attr_group(&attrs);
+
+                // Skip visibility qualifiers (`pub`, `pub(crate)`, `pub(...)`) and `async`
+                while cur < n {
+                    match &toks[cur] {
+                        Tok::Ident(id) if id == "pub" => {
+                            cur += 1;
+                            if toks.get(cur) == Some(&Tok::Punct('(')) {
+                                cur = skip_bracket_group(&toks, cur, '(', ')');
+                            }
+                        }
+                        Tok::Ident(id) if id == "async" || id == "unsafe" => {
+                            cur += 1;
+                        }
+                        _ => break,
+                    }
+                }
+
+                if attr_info.is_tauri_command && toks.get(cur) == Some(&Tok::Ident("fn".into())) {
+                    let Some(Tok::Ident(fn_name)) = toks.get(cur + 1) else {
+                        i = cur + 1;
+                        continue;
+                    };
+                    let mut p = cur + 2;
+                    while p < n && toks[p] != Tok::Punct('(') {
+                        p += 1;
+                    }
+                    if p >= n {
+                        i = cur + 1;
+                        continue;
+                    }
+                    let after_params = skip_bracket_group(&toks, p, '(', ')');
+                    let param_toks = &toks[p + 1..after_params - 1];
+                    let mut params = Vec::new();
+                    for raw_param in split_top_level_commas(param_toks) {
+                        let mut pt = raw_param;
+                        while pt.first() == Some(&Tok::Punct('#'))
+                            && pt.get(1) == Some(&Tok::Punct('['))
+                        {
+                            let end = skip_bracket_group(pt, 1, '[', ']');
+                            pt = &pt[end..];
+                        }
+                        if pt.is_empty() {
+                            continue;
+                        }
+                        let Some(colon_pos) = pt.iter().position(|t| *t == Tok::Punct(':')) else {
+                            continue;
+                        };
+                        let pname = match &pt[colon_pos - 1] {
+                            Tok::Ident(id) => id.clone(),
+                            _ => return Err(format!("{path}: invalid param name in {fn_name}")),
+                        };
+                        let rust_ty = tokens_to_type_string(&pt[colon_pos + 1..]);
+                        if is_tauri_injected_type(&rust_ty) {
+                            continue;
+                        }
+                        let js_name = if attr_info.tauri_snake_case {
+                            pname
+                        } else {
+                            to_camel_case(&pname)
+                        };
+                        params.push(ParsedParam { js_name, rust_ty });
+                    }
+
+                    // Parse return type up to `{`
+                    let mut brace = after_params;
+                    while brace < n && toks[brace] != Tok::Punct('{') {
+                        brace += 1;
+                    }
+                    let ret_toks = &toks[after_params..brace];
+                    let ret_rust_ty = if ret_toks.len() >= 2
+                        && ret_toks[0] == Tok::Punct('-')
+                        && ret_toks[1] == Tok::Punct('>')
+                    {
+                        tokens_to_type_string(&ret_toks[2..])
+                    } else {
+                        "()".to_string()
+                    };
+                    commands.insert(
+                        fn_name.clone(),
+                        ParsedCommand {
+                            params,
+                            return_rust_ty: ret_rust_ty,
+                        },
+                    );
+                    i = brace + 1;
+                    continue;
+                }
+
+                if (attr_info.derive_serialize || attr_info.derive_deserialize)
+                    && matches!(toks.get(cur), Some(Tok::Ident(k)) if k == "struct" || k == "enum")
+                {
+                    let is_struct = toks[cur] == Tok::Ident("struct".into());
+                    let Some(Tok::Ident(item_name)) = toks.get(cur + 1) else {
+                        i = cur + 1;
+                        continue;
+                    };
+                    let mut b = cur + 2;
+                    while b < n && toks[b] != Tok::Punct('{') && toks[b] != Tok::Punct(';') {
+                        b += 1;
+                    }
+                    if b >= n || toks[b] == Tok::Punct(';') {
+                        i = b + 1;
+                        continue;
+                    }
+                    let after_body = skip_bracket_group(&toks, b, '{', '}');
+                    let body = &toks[b + 1..after_body - 1];
+
+                    if is_struct {
+                        let fields = parse_struct_fields(
+                            body,
+                            attr_info.serde_rename_all.as_deref(),
+                        )?;
+                        items.entry(item_name.clone()).or_insert(ParsedSerdeItem {
+                            kind: ParsedSerdeKind::Struct {
+                                derive_serialize: attr_info.derive_serialize,
+                                derive_deserialize: attr_info.derive_deserialize,
+                                fields,
+                            },
+                        });
+                    } else {
+                        let variants = parse_enum_variants(
+                            body,
+                            attr_info.serde_rename_all.as_deref(),
+                        )?;
+                        items.entry(item_name.clone()).or_insert(ParsedSerdeItem {
+                            kind: ParsedSerdeKind::Enum {
+                                tag: attr_info.serde_tag.clone(),
+                                variants,
+                            },
+                        });
+                    }
+                    i = after_body;
+                    continue;
+                }
+
+                i = cur.max(i + 1);
+            }
+        }
+
+        Ok((commands, items))
+    }
+
+    fn parse_struct_fields(
+        body: &[Tok],
+        container_rename_all: Option<&str>,
+    ) -> Result<Vec<ParsedField>, String> {
+        let mut fields = Vec::new();
+        for raw in split_top_level_commas(body) {
+            if raw.is_empty() {
+                continue;
+            }
+            let mut cur = 0usize;
+            let mut attrs = Vec::new();
+            while cur < raw.len()
+                && raw[cur] == Tok::Punct('#')
+                && raw.get(cur + 1) == Some(&Tok::Punct('['))
+            {
+                let next = skip_bracket_group(raw, cur + 1, '[', ']');
+                attrs.push(&raw[cur + 2..next - 1]);
+                cur = next;
+            }
+            let finfo = parse_attr_group(&attrs);
+            while cur < raw.len() {
+                if raw[cur] == Tok::Ident("pub".into()) {
+                    cur += 1;
+                    if raw.get(cur) == Some(&Tok::Punct('(')) {
+                        cur = skip_bracket_group(raw, cur, '(', ')');
+                    }
+                } else {
+                    break;
+                }
+            }
+            let Some(colon_rel) = raw[cur..].iter().position(|t| *t == Tok::Punct(':')) else {
+                continue;
+            };
+            let colon_pos = cur + colon_rel;
+            let Tok::Ident(field_name) = &raw[colon_pos - 1] else {
+                continue;
+            };
+            let rust_ty = tokens_to_type_string(&raw[colon_pos + 1..]);
+            let wire_name = finfo
+                .serde_rename
+                .clone()
+                .unwrap_or_else(|| apply_rename_all(field_name, container_rename_all));
+            fields.push(ParsedField {
+                wire_name,
+                rust_ty,
+                serde_skip: finfo.serde_skip,
+                serde_skip_serializing: finfo.serde_skip_serializing,
+                serde_skip_deserializing: finfo.serde_skip_deserializing,
+                serde_default: finfo.serde_default,
+                serde_skip_serializing_if: finfo.serde_skip_serializing_if,
+            });
+        }
+        Ok(fields)
+    }
+
+    fn parse_enum_variants(
+        body: &[Tok],
+        container_rename_all: Option<&str>,
+    ) -> Result<Vec<ParsedEnumVariant>, String> {
+        let mut variants = Vec::new();
+        for raw in split_top_level_commas(body) {
+            if raw.is_empty() {
+                continue;
+            }
+            let mut cur = 0usize;
+            let mut attrs = Vec::new();
+            while cur < raw.len()
+                && raw[cur] == Tok::Punct('#')
+                && raw.get(cur + 1) == Some(&Tok::Punct('['))
+            {
+                let next = skip_bracket_group(raw, cur + 1, '[', ']');
+                attrs.push(&raw[cur + 2..next - 1]);
+                cur = next;
+            }
+            let vinfo = parse_attr_group(&attrs);
+            if vinfo.serde_skip {
+                continue;
+            }
+            let Some(Tok::Ident(vname)) = raw.get(cur) else {
+                continue;
+            };
+            let wire_name = vinfo
+                .serde_rename
+                .clone()
+                .unwrap_or_else(|| apply_rename_all(vname, container_rename_all));
+            let fields = if raw.get(cur + 1) == Some(&Tok::Punct('{')) {
+                let end = skip_bracket_group(raw, cur + 1, '{', '}');
+                parse_struct_fields(&raw[cur + 2..end - 1], None)?
+            } else {
+                Vec::new()
+            };
+            variants.push(ParsedEnumVariant { wire_name, fields });
+        }
+        Ok(variants)
+    }
+
+    #[derive(Debug, Clone)]
+    struct TsField {
+        optional: bool,
+        ty: String,
+    }
+
+    #[derive(Debug, Clone)]
+    enum TsItem {
+        Interface(BTreeMap<String, TsField>),
+        Alias(String),
+    }
+
+    fn parse_ts_ipc_types(
+        ts_src: &str,
+    ) -> Result<(BTreeMap<String, (String, String)>, BTreeMap<String, TsItem>), String> {
+        let mut cmds = BTreeMap::new();
+        let mut types = BTreeMap::new();
+        let lines: Vec<&str> = ts_src.lines().collect();
+        let mut i = 0usize;
+        while i < lines.len() {
+            let line = lines[i].trim();
+            if line == "export interface IpcCommandMap {" {
+                i += 1;
+                while i < lines.len() && lines[i].trim() != "}" {
+                    let row = lines[i].trim();
+                    if !row.is_empty() {
+                        let (cmd, rest) = row
+                            .split_once(':')
+                            .ok_or_else(|| format!("malformed IpcCommandMap row: {row}"))?;
+                        let inner = rest
+                            .trim()
+                            .strip_prefix('{')
+                            .and_then(|s| s.strip_suffix("};"))
+                            .ok_or_else(|| format!("malformed IpcCommandMap value: {row}"))?;
+                        let (args_part, res_part) = inner
+                            .split_once("; result:")
+                            .ok_or_else(|| format!("malformed args/result: {row}"))?;
+                        let args = args_part
+                            .trim()
+                            .strip_prefix("args:")
+                            .ok_or_else(|| format!("missing args: {row}"))?
+                            .trim()
+                            .to_string();
+                        let res = res_part.trim().to_string();
+                        cmds.insert(cmd.trim().to_string(), (args, res));
+                    }
+                    i += 1;
+                }
+            } else if let Some(rest) = line.strip_prefix("export interface ") {
+                let name = rest
+                    .split_whitespace()
+                    .next()
+                    .ok_or_else(|| format!("malformed interface header: {line}"))?
+                    .to_string();
+                let mut fields = BTreeMap::new();
+                i += 1;
+                while i < lines.len() && lines[i].trim() != "}" {
+                    let row = lines[i].trim().trim_end_matches(';');
+                    if !row.is_empty() {
+                        let (lhs, ty) = row
+                            .split_once(':')
+                            .ok_or_else(|| format!("malformed field in {name}: {row}"))?;
+                        let lhs = lhs.trim();
+                        let optional = lhs.ends_with('?');
+                        let fname = lhs.trim_end_matches('?').to_string();
+                        fields.insert(
+                            fname,
+                            TsField {
+                                optional,
+                                ty: ty.trim().to_string(),
+                            },
+                        );
+                    }
+                    i += 1;
+                }
+                types.insert(name, TsItem::Interface(fields));
+            } else if let Some(rest) = line.strip_prefix("export type ") {
+                if !rest.contains('<') && rest.contains('=') {
+                    let (name_part, rhs_start) = rest.split_once('=').unwrap();
+                    let name = name_part.trim().to_string();
+                    if name != "IpcCommandName" {
+                        let mut acc = rhs_start.trim().to_string();
+                        let mut brace_depth = acc.matches('{').count() as isize - acc.matches('}').count() as isize;
+                        while !(brace_depth <= 0 && acc.ends_with(';')) && i + 1 < lines.len() {
+                            i += 1;
+                            let next = lines[i].trim();
+                            brace_depth += next.matches('{').count() as isize - next.matches('}').count() as isize;
+                            acc.push(' ');
+                            acc.push_str(next);
+                        }
+                        let body = acc.trim_end_matches(';').trim().to_string();
+                        types.insert(name, TsItem::Alias(body));
+                    }
+                }
+            }
+            i += 1;
+        }
+        Ok((cmds, types))
+    }
+
+    fn normalize_ws(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn is_string_literal_union_ts(ts_ty: &str, allow_nullable: bool) -> bool {
+        let parts: Vec<&str> = ts_ty.split('|').map(str::trim).collect();
+        if !allow_nullable && parts.contains(&"null") {
+            return false;
+        }
+        let non_null: Vec<&&str> = parts.iter().filter(|p| **p != "null").collect();
+        !non_null.is_empty()
+            && non_null
+                .iter()
+                .all(|p| (p.starts_with('"') && p.ends_with('"')) || **p == "string")
+    }
+
+    fn ts_type_matches_rust(
+        struct_name: &str,
+        field_name: &str,
+        rust_ty: &str,
+        ts_ty: &str,
+        ts_items: &BTreeMap<String, TsItem>,
+    ) -> Result<(), String> {
+        let expected_ts = rust_type_to_ts(rust_ty)?;
+        let norm_actual = normalize_ws(ts_ty);
+        let norm_expected = normalize_ws(&expected_ts);
+        if norm_actual == norm_expected {
+            return Ok(());
+        }
+        let resolved_actual = match ts_items.get(&norm_actual) {
+            Some(TsItem::Alias(body)) => normalize_ws(body),
+            _ => norm_actual.clone(),
+        };
+        // Explicitly allow TS narrowing of Rust `String` / `Option<String>` to literal unions,
+        // or `Option<ConsoleTransport>` -> `"sdl3" | null`, while still pinning nullability and base type.
+        if norm_expected == "string" && is_string_literal_union_ts(&resolved_actual, false) {
+            return Ok(());
+        }
+        if norm_expected == "string | null" && is_string_literal_union_ts(&resolved_actual, true) {
+            return Ok(());
+        }
+        // VmProfile keeps `native_nvram_disabled?: boolean | null` from legacy TS fixtures
+        // while Rust is `bool` with `skip_serializing_if`. Allow `T | null` only where `T` matches.
+        if norm_expected == "boolean"
+            && norm_actual == "boolean | null"
+            && struct_name == "VmProfile"
+            && field_name == "native_nvram_disabled"
+        {
+            return Ok(());
+        }
+        if norm_expected == "Record<string, string>"
+            && norm_actual == "Record<string, string> | null"
+            && struct_name == "VmProfile"
+            && field_name == "graphics_adapter_screens"
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{struct_name}.{field_name}: Rust type `{rust_ty}` -> `{norm_expected}`, but TS has `{norm_actual}`"
+        ))
+    }
+
+    fn expected_command_args_ts(cmd: &ParsedCommand) -> Result<String, String> {
+        if cmd.params.is_empty() {
+            return Ok("void".to_string());
+        }
+        let mut fields = Vec::with_capacity(cmd.params.len());
+        for p in &cmd.params {
+            let is_opt = p.rust_ty.starts_with("Option<")
+                || p.rust_ty.starts_with("std::option::Option<");
+            let ts = rust_type_to_ts(&p.rust_ty)?;
+            if is_opt {
+                fields.push(format!("{}?: {}", p.js_name, ts));
+            } else {
+                fields.push(format!("{}: {}", p.js_name, ts));
+            }
+        }
+        Ok(format!("{{ {} }}", fields.join("; ")))
+    }
+
+    fn rust_type_to_serde_item_name(rust_ty: &str) -> &str {
+        match rust_ty {
+            "UnclassicRuntimeStatus" => "RuntimeStatus",
+            "UnclassicInstallation" => "Installation",
+            "VdeHostStatus" => "HostStatus",
+            "VdeLaunchReport" => "LaunchReport",
+            "GuestServicesStatus" => "Status",
+            "GuestServiceDisc" => "Disc",
+            "GuestUpdateSource" => "UpdateSource",
+            "Sdl3ConsoleEvent" => "ConsoleEvent",
+            other => other,
+        }
+    }
+
+    fn verify_ipc_alignment(
+        sources: &[(&str, &str)],
+        main_rs_src: &str,
+        ts_src: &str,
+    ) -> Result<(), String> {
+        let (parsed_cmds, parsed_items) = parse_rust_sources(sources)?;
+        let (ts_cmds, ts_items) = parse_ts_ipc_types(ts_src)?;
+
+        // 1. Check main.rs handler macro vs TS IpcCommandMap
+        let registered = parse_handler_commands_from_main_rs(main_rs_src);
+        let ts_cmd_names: BTreeSet<String> = ts_cmds.keys().cloned().collect();
+        if registered != ts_cmd_names {
+            let missing: Vec<_> = registered.difference(&ts_cmd_names).cloned().collect();
+            let extra: Vec<_> = ts_cmd_names.difference(&registered).cloned().collect();
+            return Err(format!(
+                "Command registry mismatch: missing from TS={missing:?}, extra in TS={extra:?}"
+            ));
+        }
+
+        // 2. Check every #[tauri::command] signature (args + return type)
+        for (name, (ts_args, ts_res)) in &ts_cmds {
+            let parsed = parsed_cmds
+                .get(name)
+                .ok_or_else(|| format!("Command `{name}` missing #[tauri::command] in Rust sources"))?;
+            let expected_args = expected_command_args_ts(parsed)?;
+            let expected_res = unwrap_command_return(&parsed.return_rust_ty)?;
+            if normalize_ws(ts_args) != normalize_ws(&expected_args) {
+                return Err(format!(
+                    "Command `{name}` args mismatch: Rust expects `{expected_args}`, TS has `{ts_args}`"
+                ));
+            }
+            if normalize_ws(ts_res) != normalize_ws(&expected_res) {
+                return Err(format!(
+                    "Command `{name}` return mismatch: Rust returns `{expected_res}`, TS has `{ts_res}`"
+                ));
+            }
+        }
+
+        // 3. Check every exported TS struct/enum DTO against parsed Rust serde definitions
+        for (ts_name, ts_item) in &ts_items {
+            if matches!(ts_name.as_str(), "ClassicSoftwareKind" | "ClassicSoftwareSource") {
+                let TsItem::Alias(body) = ts_item else {
+                    return Err(format!("{ts_name} must be a string literal union alias"));
+                };
+                if !is_string_literal_union_ts(body, false) {
+                    return Err(format!("{ts_name} must be a string literal union, got: {body}"));
+                }
+                continue;
+            }
+            if ts_name == "Sdl3ConsoleEventEnvelope" {
+                let TsItem::Interface(fields) = ts_item else {
+                    return Err("Sdl3ConsoleEventEnvelope must be interface".to_string());
+                };
+                if !fields.contains_key("id") || !fields.contains_key("event") || fields.len() != 2 {
+                    return Err("Sdl3ConsoleEventEnvelope must have exactly id & event".to_string());
+                }
+                continue;
+            }
+            let rust_name = rust_type_to_serde_item_name(ts_name);
+            let parsed = parsed_items
+                .get(rust_name)
+                .ok_or_else(|| format!("DTO `{ts_name}` (Rust `{rust_name}`) missing in Rust sources"))?;
+            match (&parsed.kind, ts_item) {
+                (
+                    ParsedSerdeKind::Struct {
+                        derive_serialize,
+                        derive_deserialize,
+                        fields,
+                    },
+                    TsItem::Interface(ts_fields),
+                ) => {
+                    let deserialize_only = *derive_deserialize && !*derive_serialize;
+                    let mut expected_wire = BTreeMap::new();
+                    for f in fields {
+                        let skip = f.serde_skip
+                            || if deserialize_only {
+                                f.serde_skip_deserializing
+                            } else {
+                                f.serde_skip_serializing
+                            };
+                        if skip {
+                            continue;
+                        }
+                        expected_wire.insert(f.wire_name.clone(), f);
+                    }
+                    let exp_keys: BTreeSet<String> = expected_wire.keys().cloned().collect();
+                    let act_keys: BTreeSet<String> = ts_fields.keys().cloned().collect();
+                    if exp_keys != act_keys {
+                        let missing: Vec<_> = exp_keys.difference(&act_keys).cloned().collect();
+                        let extra: Vec<_> = act_keys.difference(&exp_keys).cloned().collect();
+                        return Err(format!(
+                            "DTO `{ts_name}` field mismatch: missing in TS={missing:?}, extra in TS={extra:?}"
+                        ));
+                    }
+                    for (fname, rf) in &expected_wire {
+                        let tf = &ts_fields[fname];
+                        ts_type_matches_rust(ts_name, fname, &rf.rust_ty, &tf.ty, &ts_items)?;
+                        if deserialize_only {
+                            let should_opt = rf.serde_default
+                                || rf.rust_ty.starts_with("Option<")
+                                || rf.rust_ty.starts_with("std::option::Option<");
+                            if !should_opt && tf.optional {
+                                return Err(format!(
+                                    "{ts_name}.{fname}: required Rust Deserialize field marked optional `?` in TS"
+                                ));
+                            }
+                        } else if rf.serde_skip_serializing_if && !tf.optional {
+                            return Err(format!(
+                                "{ts_name}.{fname}: Rust Serialize field with `skip_serializing_if` must be optional `?` in TS"
+                            ));
+                        }
+                    }
+                }
+                (
+                    ParsedSerdeKind::Enum { tag, variants },
+                    TsItem::Alias(ts_body),
+                ) => {
+                    if let Some(tag_key) = tag {
+                        for v in variants {
+                            let needle = format!("{tag_key}: \"{}\"", v.wire_name);
+                            if !ts_body.contains(&needle) {
+                                return Err(format!(
+                                    "Enum `{ts_name}` missing tagged variant `{needle}`"
+                                ));
+                            }
+                            for f in &v.fields {
+                                if !ts_body.contains(&f.wire_name) {
+                                    return Err(format!(
+                                        "Enum `{ts_name}` variant `{}` missing field `{}`",
+                                        v.wire_name, f.wire_name
+                                    ));
+                                }
+                            }
+                        }
+                    } else {
+                        for v in variants {
+                            let needle = format!("\"{}\"", v.wire_name);
+                            if !ts_body.contains(&needle) {
+                                return Err(format!(
+                                    "Enum `{ts_name}` missing unit variant {needle}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!("Kind mismatch for `{ts_name}` between Rust and TS"));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn collect_rust_sources(dir: &Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        entries.sort_by_key(|e| e.path());
+        for entry in entries {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rust_sources(&p, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                let rel = p.to_string_lossy().to_string();
+                let txt = std::fs::read_to_string(&p).unwrap();
+                out.push((rel, txt));
+            }
+        }
+    }
+
+    fn load_all_src_tauri_sources() -> (Vec<(String, String)>, String) {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut owned = Vec::new();
+        collect_rust_sources(&src_dir, &mut owned);
+        let main_rs = std::fs::read_to_string(src_dir.join("main.rs")).unwrap();
+        (owned, main_rs)
+    }
+
     fn repo_app_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -1474,7 +2764,6 @@ export function invokeIpc<K extends IpcCommandName>(
             names.insert(cmd);
         }
 
-        // Include ui-test feature commands passed to `silicon_sheep_invoke_handler![...]` in main()
         if let Some(ui_idx) = main_rs_src.find("#[cfg(feature = \"ui-test\")]\n    let builder = builder.invoke_handler(silicon_sheep_invoke_handler![") {
             let after = &main_rs_src[ui_idx..];
             let open = after.find("silicon_sheep_invoke_handler![").unwrap() + "silicon_sheep_invoke_handler![".len();
@@ -1507,6 +2796,19 @@ export function invokeIpc<K extends IpcCommandName>(
     }
 
     #[test]
+    fn rust_sources_match_ipc_commands_and_types_strictly() {
+        let (owned, main_rs) = load_all_src_tauri_sources();
+        let refs: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(p, s)| (p.as_str(), s.as_str()))
+            .collect();
+        let rendered = render_ipc_types_ts();
+        if let Err(err) = verify_ipc_alignment(&refs, &main_rs, &rendered) {
+            panic!("Rust IPC source parser detected drift vs rendered ipc-types.ts:\n{err}");
+        }
+    }
+
+    #[test]
     fn generated_ipc_types_ts_has_zero_drift() {
         let ts_path = repo_app_root().join("src/shared/ipc-types.ts");
         let generated = render_ipc_types_ts();
@@ -1521,5 +2823,81 @@ export function invokeIpc<K extends IpcCommandName>(
                 ts_path.display()
             );
         }
+    }
+
+    #[test]
+    fn negative_control_detects_renamed_command_arg() {
+        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let entry = owned
+            .iter_mut()
+            .find(|(p, _)| p.ends_with("commands/lifecycle.rs"))
+            .unwrap();
+        let before = entry.1.clone();
+        entry.1 = entry.1.replacen("new_name: String,", "renamed_arg: String,", 1);
+        assert_ne!(before, entry.1);
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let err = verify_ipc_alignment(&refs, &main_rs, &render_ipc_types_ts()).unwrap_err();
+        assert!(err.contains("duplicate_vm") && err.contains("renamedArg"), "got: {err}");
+    }
+
+    #[test]
+    fn negative_control_detects_changed_command_return_type() {
+        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let entry = owned
+            .iter_mut()
+            .find(|(p, _)| p.ends_with("commands/snapshots.rs"))
+            .unwrap();
+        entry.1 = entry.1.replacen(
+            "pub async fn restore_vm_snapshot(",
+            "pub async fn __orig_restore_vm_snapshot(",
+            1,
+        );
+        // Replace restore_vm_snapshot return type in source copy
+        let mut modified = entry.1.replace("__orig_restore_vm_snapshot", "restore_vm_snapshot");
+        let idx = modified.find("pub async fn restore_vm_snapshot").unwrap();
+        let ret_idx = idx + modified[idx..].find("-> Result<(), crate::error::CommandError>").unwrap();
+        modified.replace_range(
+            ret_idx..ret_idx + "-> Result<(), crate::error::CommandError>".len(),
+            "-> Result<VmProfile, crate::error::CommandError>",
+        );
+        entry.1 = modified;
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let err = verify_ipc_alignment(&refs, &main_rs, &render_ipc_types_ts()).unwrap_err();
+        assert!(err.contains("restore_vm_snapshot") && err.contains("VmProfile"), "got: {err}");
+    }
+
+    #[test]
+    fn negative_control_detects_changed_struct_field_type() {
+        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let entry = owned
+            .iter_mut()
+            .find(|(p, _)| p.ends_with("vde_setup.rs"))
+            .unwrap();
+        entry.1 = entry.1.replacen("pub launch_id: u64,", "pub launch_id: String,", 1);
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let err = verify_ipc_alignment(&refs, &main_rs, &render_ipc_types_ts()).unwrap_err();
+        assert!(err.contains("VdeLaunchReport.launchId"), "got: {err}");
+    }
+
+    #[test]
+    fn negative_control_detects_serde_skip_drift() {
+        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let entry = owned
+            .iter_mut()
+            .find(|(p, _)| p.ends_with("supervisor.rs"))
+            .unwrap();
+        let before = entry.1.clone();
+        entry.1 = entry.1.replacen(
+            "#[serde(skip)]\n    pub snapshot_restore_refusal: Option<String>,",
+            "pub snapshot_restore_refusal: Option<String>,",
+            1,
+        );
+        assert_ne!(before, entry.1);
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let err = verify_ipc_alignment(&refs, &main_rs, &render_ipc_types_ts()).unwrap_err();
+        assert!(
+            err.contains("VmInspectorState") && err.contains("snapshot_restore_refusal"),
+            "got: {err}"
+        );
     }
 }

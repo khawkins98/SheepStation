@@ -9,7 +9,13 @@ import { explainStartError, startErrorBanner, startErrorDialog } from "../shared
 import { askConfirm } from "../shared/ask.ts";
 import { escapeHtml } from "../shared/escape.ts";
 import { formatGiB } from "../shared/format.ts";
-import type { ImportPlan, RomInfo, SystemDiskPreformatCheck, TargetSupport, VmProfile } from "../shared/ipc-types.ts";
+import {
+  invokeIpc,
+  type ImportPlan,
+  type RomInfo,
+  type SystemDiskPreformatCheck,
+  type TargetSupport,
+} from "../shared/ipc-types.ts";
 import { nativeNvramRequestValue } from "../shared/native-nvram-choice.ts";
 import { pickFile } from "../shared/pick-file.ts";
 import { replaceCapacitySummary } from "../shared/system-disk-size.ts";
@@ -488,7 +494,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
       store.pendingFocusSelector = "#wizard-create-status";
       store.requestRender();
       try {
-        const vm = await invoke<VmProfile>("create_vm", {
+        const vm = await invokeIpc("create_vm", {
           request: {
             name: wizardState.vmName,
             romPath: wizardState.romPath,
@@ -515,7 +521,7 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
 
         if (startAfterCreate) {
           try {
-            await invoke("launch_vm", { id: vm.id, envVars: null });
+            await invokeIpc("launch_vm", { id: vm.id, envVars: null });
             store.vms = await store.hooks.loadVms();
             await emit("vm-updated", { id: vm.id });
             store.runningVmIds.add(vm.id);

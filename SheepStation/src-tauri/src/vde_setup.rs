@@ -9,8 +9,8 @@ const OPEN_FAILURE_PREFIX: &str = "VDE-NET state=open-failed ";
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostStatus {
-    helper_found: bool,
-    socket_found: Option<bool>,
+    pub(crate) helper_found: bool,
+    pub(crate) socket_found: Option<bool>,
 }
 
 pub fn checked_host_status(ethers: &[&str], displayed: &str) -> Option<HostStatus> {
@@ -79,7 +79,7 @@ fn open_failure(line: &str) -> Option<&str> {
 #[serde(rename_all = "camelCase")]
 pub struct LaunchReport {
     pub launch_id: u64,
-    detail: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 impl LaunchReport {

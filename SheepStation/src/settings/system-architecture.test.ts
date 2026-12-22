@@ -257,6 +257,21 @@ describe("New Classic snapshot controls", () => {
     expect(newClassicSnapshotState(installed({ machine_target: "oldworld", newclassic_snapshot: snap }), false).visible).toBe(false);
   });
 
+  it("renders snapshot visibility and button state directly from backend policy.snapshot (#98 6B)", () => {
+    const policy = makeArchPolicy({
+      snapshot: {
+        visible: true,
+        canRevert: false,
+        canDelete: true,
+        takenAt: "1794000000",
+      },
+    });
+    const html = renderSystemArchitectureGroup(installed({ system_architecture: null, newclassic_snapshot: null }), false, policy);
+    expect(html).toContain("newclassic-snapshot");
+    expect(revertButton(html)).toContain("disabled");
+    expect(deleteButton(html)).not.toContain("disabled");
+  });
+
   it("confirm with words that say what a revert discards and that the snapshot is the last session only", () => {
     expect(NEW_CLASSIC_REVERT_CONFIRM.body).toContain("before the last New Classic session");
     expect(NEW_CLASSIC_REVERT_CONFIRM.body).toContain("Coherent Memory");
