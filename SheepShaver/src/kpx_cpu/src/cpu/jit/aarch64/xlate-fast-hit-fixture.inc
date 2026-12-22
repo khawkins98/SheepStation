@@ -31,7 +31,9 @@ extern guest_xlate_status_t (*ns_xlate_jit_test_data)(uint32_t ea, uint32_t widt
 void ns_xlate_jit_test_counts(uint64_t out[4]);
 bool ns_xlate_jit_test_flush(const char *kind, uint32_t ea, uint32_t msr);
 }
-static bool wp3_canonical_direct_fixture(uint8_t *ram, powerpc_registers *regs);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+bool wp3_canonical_direct_fixture(JitCompilerState &jit, uint8_t *ram, powerpc_registers *regs);
+#endif
 static uint32_t s_xlfh_fx_page[2];      /* EA pages the fixture map serves */
 static uint8_t *s_xlfh_fx_frame[2];     /* their host frames */
 // Fixture only. Arm a back-edge poll after entry via a real translation miss.
@@ -79,7 +81,7 @@ static guest_xlate_status_t xlfh_fx_data(uint32_t ea, uint32_t width, bool store
  * guest addresses. Compare its counters to the independent C++ reference and
  * check every scratch register plus NZCV survives. These are host JIT tests,
  * not evidence of a live arena or completed guest memory accesses. */
-static bool wp3_arena_emitter_fixture()
+static bool wp3_arena_emitter_fixture(JitCompilerState &jit)
 {
 	const uint32_t eas[] = {0x68feffffu, 0x68ff0000u, 0x68ffefffu,
 	                        0x68fff000u, 0x68ffffffu, 0x69000000u, 0xffffffffu};
@@ -93,25 +95,25 @@ static bool wp3_arena_emitter_fixture()
 	for (unsigned width : widths) for (int store = 0; store < 2; ++store)
 	for (int ea_reg : regs) for (int canonical = 0; canonical < 2; ++canonical) {
 		jit_cache_begin_write();
-		jit_code_ptr = jit_cache_wp;
-		uint32_t *entry = jit_code_ptr;
-		for (int reg : {9, 10, 11, 16}) emit_load_imm64(reg, sentinel);
-		if (ea_reg != 0) emit32(0x2A0003E0u | (0u << 16) | (uint32_t)ea_reg); /* MOV Wea,W0 */
-		emit32(0xD51B4200u | 2u); /* MSR NZCV,X2 */
-		uint32_t *observer_begin = jit_code_ptr;
-		emit_wp3_arena_attempt(ea_reg, width, store != 0, 0, canonical != 0);
-		const size_t observer_bytes = (jit_code_ptr - observer_begin) * 4u;
+		jit.emit.code_ptr = jit_cache_wp;
+		uint32_t *entry = jit.emit.code_ptr;
+		for (int reg : {9, 10, 11, 16}) emit_load_imm64(jit, reg, sentinel);
+		if (ea_reg != 0) emit32(jit, 0x2A0003E0u | (0u << 16) | (uint32_t)ea_reg); /* MOV Wea,W0 */
+		emit32(jit, 0xD51B4200u | 2u); /* MSR NZCV,X2 */
+		uint32_t *observer_begin = jit.emit.code_ptr;
+		emit_wp3_arena_attempt(jit, ea_reg, width, store != 0, 0, canonical != 0);
+		const size_t observer_bytes = (jit.emit.code_ptr - observer_begin) * 4u;
 		/* The compile-byte reserve is 512 bytes/site; an empty observer is
 		 * also a failure, so this validates the negative control's reach. */
 		if (!observer_bytes || observer_bytes > 512u) ++failures;
-		a64_str_imm(0, 1, 0);
-		a64_str_imm(9, 1, 8); a64_str_imm(10, 1, 16);
-		a64_str_imm(11, 1, 24); a64_str_imm(16, 1, 32);
-		emit32(0xD53B4200u | 2u); /* MRS X2,NZCV */
-		a64_str_imm(2, 1, 40);
-		a64_ret();
-		jit_cache_wp = jit_code_ptr;
-		const size_t bytes = (jit_code_ptr - entry) * 4u;
+		a64_str_imm(jit.emit, 0, 1, 0);
+		a64_str_imm(jit.emit, 9, 1, 8); a64_str_imm(jit.emit, 10, 1, 16);
+		a64_str_imm(jit.emit, 11, 1, 24); a64_str_imm(jit.emit, 16, 1, 32);
+		emit32(jit, 0xD53B4200u | 2u); /* MRS X2,NZCV */
+		a64_str_imm(jit.emit, 2, 1, 40);
+		a64_ret(jit.emit);
+		jit_cache_wp = jit.emit.code_ptr;
+		const size_t bytes = (jit.emit.code_ptr - entry) * 4u;
 		jit_cache_flush(entry, bytes);
 		jit_cache_end_write(entry, bytes);
 		auto fn = (void (*)(uint64_t, uint64_t *, uint64_t))(void *)entry;
@@ -136,11 +138,11 @@ static bool wp3_arena_emitter_fixture()
 	}
 	/* Unsupported sites must report partial coverage and emit no instructions.
 	 * These checks are compile-time only, so do not execute an invalid site. */
-	uint32_t *before_refusals = jit_code_ptr;
-	emit_wp3_arena_attempt(31, 4, false, 0, false);
-	emit_wp3_arena_attempt(0, 0, false, 0, false);
-	emit_wp3_arena_attempt(0, 4096, false, 0, false);
-	if (jit_code_ptr != before_refusals || ns_wp3_arena_census().refused_sites != 3) ++failures;
+	uint32_t *before_refusals = jit.emit.code_ptr;
+	emit_wp3_arena_attempt(jit, 31, 4, false, 0, false);
+	emit_wp3_arena_attempt(jit, 0, 0, false, 0, false);
+	emit_wp3_arena_attempt(jit, 0, 4096, false, 0, false);
+	if (jit.emit.code_ptr != before_refusals || ns_wp3_arena_census().refused_sites != 3) ++failures;
 	const NsWp3ArenaCensus got = ns_wp3_arena_census();
 	for (int i = 0; i < 2; ++i)
 		if (got.attempts[i] != expected.attempts[i] || got.forge_window[i] != expected.forge_window[i] ||
@@ -154,7 +156,7 @@ static bool wp3_arena_emitter_fixture()
 }
 
 bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 	const uint32_t base = jit_ram_guest_base(ram);
 	if (size < 0x00c00000u) return false;
 	const uint32_t CODE = base + 0x00200000u;                 /* the test block */
@@ -283,7 +285,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool old_wp3_drop = s_wp3_arena_fixture_drop;
 	s_wp3_arena_fixture_force = wp3_fixture;
 	s_wp3_arena_fixture_drop = wp3_fixture && getenv("NS_TEST_JIT_WP3_ARENA_DROP");
-	if (wp3_fixture && !wp3_arena_emitter_fixture()) {
+	if (wp3_fixture && !wp3_arena_emitter_fixture(jit)) {
 		s_wp3_arena_fixture_force = old_wp3_force;
 		s_wp3_arena_fixture_drop = old_wp3_drop;
 		return false;
@@ -1004,12 +1006,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				 * what ns_m18_emulop_fline_bridge wrote into RSTATE. */
 				{
 					uint32_t scratch[256];
-					uint32_t *const saved_ptr = jit_code_ptr;
+					uint32_t *const saved_ptr = jit.emit.code_ptr;
 					const uint32_t saved_owner_pc = chain_site_compile_owner_pc;
 					uint32_t *const saved_owner_code = chain_site_compile_owner_code;
 					const int saved_icount_pos = jit_icount_pos;
 					const bool saved_msr_hoisted = s_xl_msr_hoisted;
-					jit_code_ptr = scratch;
+					jit.emit.code_ptr = scratch;
 					chain_site_compile_owner_pc = 0x6806d700u;
 					chain_site_compile_owner_code = scratch;
 					jit_icount_pos = -1;
@@ -1017,19 +1019,19 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					lazy_cr0_valid = false;
 					lazy_cr0_reg = -1;
 					ra_reset();
-					ra_fp_reset();
-					ra_store(24);
-					ra_store(8);
-					emit_emulop_fline_bridge(0x6806db94u);
-					uint32_t *const emitted_end = jit_code_ptr;
+					ra_fp_reset(jit);
+					ra_store(jit, 24);
+					ra_store(jit, 8);
+					emit_emulop_fline_bridge(jit, 0x6806db94u);
+					uint32_t *const emitted_end = jit.emit.code_ptr;
 					const bool ra_cleared = (ra_ppc_to_host[24] == -1 && ra_ppc_to_host[8] == -1);
-					jit_code_ptr = saved_ptr;
+					jit.emit.code_ptr = saved_ptr;
 					chain_site_compile_owner_pc = saved_owner_pc;
 					chain_site_compile_owner_code = saved_owner_code;
 					jit_icount_pos = saved_icount_pos;
 					s_xl_msr_hoisted = saved_msr_hoisted;
 					ra_reset();
-					ra_fp_reset();
+					ra_fp_reset(jit);
 					ppc_jit_aarch64_flush();
 					const uint32_t str_r24_pat = 0xB9000000u | ((PPCR_GPR(24) / 4u) << 10) | (RSTATE << 5);
 					const uint32_t str_r8_pat  = 0xB9000000u | ((PPCR_GPR(8) / 4u) << 10) | (RSTATE << 5);
@@ -2471,44 +2473,44 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			 * Loads sentinels into x5..x8, w12, x13..x15, calls s_xl_legacy_stub, and
 			 * writes out[0]=x10, out[1]=nzcv_out, out[2]=w12, out[3]=x5^x6^x7^x8^x13^x14^x15. */
 			jit_cache_begin_write();
-			jit_code_ptr = jit_cache_wp;
-			uint32_t *tramp = jit_code_ptr;
-			a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
-			a64_stp_pre(19, 20, A64_SP, -16);
-			a64_stp_pre(21, 22, A64_SP, -16);
-			a64_mov_reg(21, 5);                            /* X21 = out */
-			a64_mov_reg(19, 3);                            /* X19 = membase */
-			a64_mov_reg(20, 4);                            /* X20 = regs */
-			emit32(0x2A0003E0u | (0u << 16) | 16u);        /* MOV W16, W0 (zero-ext EA) */
-			emit32(0x2A0003E0u | (1u << 16) | 17u);        /* MOV W17, W1 (desc) */
-			a64_mov_reg(9, 2);                             /* X9 = saved NZCV */
+			jit.emit.code_ptr = jit_cache_wp;
+			uint32_t *tramp = jit.emit.code_ptr;
+			a64_stp_pre(jit.emit, A64_FP, A64_LR, A64_SP, -16);
+			a64_stp_pre(jit.emit, 19, 20, A64_SP, -16);
+			a64_stp_pre(jit.emit, 21, 22, A64_SP, -16);
+			a64_mov_reg(jit.emit, 21, 5);                            /* X21 = out */
+			a64_mov_reg(jit.emit, 19, 3);                            /* X19 = membase */
+			a64_mov_reg(jit.emit, 20, 4);                            /* X20 = regs */
+			emit32(jit, 0x2A0003E0u | (0u << 16) | 16u);        /* MOV W16, W0 (zero-ext EA) */
+			emit32(jit, 0x2A0003E0u | (1u << 16) | 17u);        /* MOV W17, W1 (desc) */
+			a64_mov_reg(jit.emit, 9, 2);                             /* X9 = saved NZCV */
 			/* Poison hardware NZCV with inverted flags before calling stub; stub must restore X9. */
-			emit32(0xCA2203E8u);                           /* MVN X8, X2 */
-			emit32(0xD51B4208u);                           /* MSR NZCV, X8 */
-			emit_load_imm64(12, 0x00000000CAFEBABEull);    /* W12 = hoisted MSR sentinel */
-			emit_load_imm64(6, 0x1122334455667788ull);
-			emit_load_imm64(7, 0x99AABBCCDDEEFF00ull);
-			emit_load_imm64(8, 0x0F1E2D3C4B5A6978ull);
-			emit_load_imm64(13, 0xA1B2C3D4E5F60718ull);
-			emit_load_imm64(14, 0x2468ACE013579BDFull);
-			emit_load_imm64(15, 0xFEDCBA9876543210ull);
-			emit_xl_legacy_stub_call();
-			a64_str_imm(10, 21, 0);                        /* out[0] = X10 (selected base) */
-			emit32(0xD53B4200u | 11u);                     /* MRS X11, NZCV */
-			a64_str_imm(11, 21, 8);                        /* out[1] = NZCV */
-			a64_str_imm(12, 21, 16);                       /* out[2] = X12 */
-			emit32(0xCA0700C6u);                           /* EOR X6, X6, X7 */
-			emit32(0xCA0800C6u);                           /* EOR X6, X6, X8 */
-			emit32(0xCA0D00C6u);                           /* EOR X6, X6, X13 */
-			emit32(0xCA0E00C6u);                           /* EOR X6, X6, X14 */
-			emit32(0xCA0F00C6u);                           /* EOR X6, X6, X15 */
-			a64_str_imm(6, 21, 24);                        /* out[3] = XOR checksum */
-			a64_ldp_post(21, 22, A64_SP, 16);
-			a64_ldp_post(19, 20, A64_SP, 16);
-			a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-			a64_ret();
-			const size_t tramp_bytes = (size_t)(jit_code_ptr - tramp) * 4u;
-			jit_cache_wp = jit_code_ptr;
+			emit32(jit, 0xCA2203E8u);                           /* MVN X8, X2 */
+			emit32(jit, 0xD51B4208u);                           /* MSR NZCV, X8 */
+			emit_load_imm64(jit, 12, 0x00000000CAFEBABEull);    /* W12 = hoisted MSR sentinel */
+			emit_load_imm64(jit, 6, 0x1122334455667788ull);
+			emit_load_imm64(jit, 7, 0x99AABBCCDDEEFF00ull);
+			emit_load_imm64(jit, 8, 0x0F1E2D3C4B5A6978ull);
+			emit_load_imm64(jit, 13, 0xA1B2C3D4E5F60718ull);
+			emit_load_imm64(jit, 14, 0x2468ACE013579BDFull);
+			emit_load_imm64(jit, 15, 0xFEDCBA9876543210ull);
+			emit_xl_legacy_stub_call(jit);
+			a64_str_imm(jit.emit, 10, 21, 0);                        /* out[0] = X10 (selected base) */
+			emit32(jit, 0xD53B4200u | 11u);                     /* MRS X11, NZCV */
+			a64_str_imm(jit.emit, 11, 21, 8);                        /* out[1] = NZCV */
+			a64_str_imm(jit.emit, 12, 21, 16);                       /* out[2] = X12 */
+			emit32(jit, 0xCA0700C6u);                           /* EOR X6, X6, X7 */
+			emit32(jit, 0xCA0800C6u);                           /* EOR X6, X6, X8 */
+			emit32(jit, 0xCA0D00C6u);                           /* EOR X6, X6, X13 */
+			emit32(jit, 0xCA0E00C6u);                           /* EOR X6, X6, X14 */
+			emit32(jit, 0xCA0F00C6u);                           /* EOR X6, X6, X15 */
+			a64_str_imm(jit.emit, 6, 21, 24);                        /* out[3] = XOR checksum */
+			a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
+			a64_ldp_post(jit.emit, 19, 20, A64_SP, 16);
+			a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
+			a64_ret(jit.emit);
+			const size_t tramp_bytes = (size_t)(jit.emit.code_ptr - tramp) * 4u;
+			jit_cache_wp = jit.emit.code_ptr;
 			jit_cache_flush(tramp, tramp_bytes);
 			jit_cache_end_write(tramp, tramp_bytes);
 			using StubCallFn = void (*)(uint64_t, uint64_t, uint64_t, uint64_t,
@@ -3978,7 +3980,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		s_xl_cold_flush = saved_cf;
 	}
 	bool canonical_ok = true;
-	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(ram, regs);
+	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(jit, ram, regs);
 	ppc_jit_aarch64_flush();
 	tlb_clear();
 	ns_xlate_jit_test_data = NULL;

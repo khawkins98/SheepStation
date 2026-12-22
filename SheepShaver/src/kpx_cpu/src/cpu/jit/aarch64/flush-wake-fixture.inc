@@ -52,7 +52,7 @@ extern "C" volatile uint32_t ns_fl_tick_on;                 /* ppc-execute.cpp *
 #endif
 bool ppc_jit_aarch64_test_flush_wake(uint8_t *ram, size_t size, powerpc_registers *regs,
                                      bool (*check_at_depth)(int depth))
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS)
 	(void)ram; (void)size; (void)regs; (void)check_at_depth;
 	return true;

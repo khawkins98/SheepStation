@@ -35,7 +35,7 @@ static guest_xlate_status_t xlstwcx_unserved_once(uint32_t ea, uint32_t width, b
 
 bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registers *regs,
                                       const ppc_jit_xlate_stwcx_host *h)
-{
+{ JitCompilerState jit{};
 	if (!ram || !regs || !h || !h->low_ram || !h->exec || !h->inv_cache ||
 	    !h->set_pte_rw || !h->clear_fault_regs || !h->read_fault_regs)
 		return false;

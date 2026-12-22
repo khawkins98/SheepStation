@@ -44,7 +44,7 @@ extern "C" void ns_vec_gate_request_jit_flush(void);                  /* ppc-cpu
 extern "C" void ns_jit_flush_consume_dispatcher_latches(void);        /* ppc-cpu.cpp */
 #endif
 bool ppc_jit_aarch64_test_flush_gap(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS)
 	(void)ram; (void)size; (void)regs;
 	return true;

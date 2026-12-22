@@ -51,7 +51,7 @@ extern "C" int ns_test_guest_ticks_route_abandoned(int set);
 extern "C" int ns_test_guest_ticks_exit_report(void);
 #endif
 bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS)
 	(void)ram; (void)size; (void)regs;
 	fprintf(stderr, "[GUEST-CLOCK-LATCH-SELFTEST] needs the full binary (ppc-cpu.cpp latch)\n");

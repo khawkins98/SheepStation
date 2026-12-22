@@ -12,12 +12,30 @@
 
 #include <stdint.h>
 
-/* ---- Code emission pointer ---- */
-static uint32_t *jit_code_ptr;
+/* ---- Code emission context (explicit state; no global jit_code_ptr) ---- */
+struct A64EmitContext {
+    uint32_t *code_ptr;
+};
 
-static inline void emit32(uint32_t insn) {
-    *jit_code_ptr++ = insn;
+static inline void a64_emit32(A64EmitContext &ctx, uint32_t insn) {
+    *ctx.code_ptr++ = insn;
 }
+
+static inline uint32_t *a64_cursor(const A64EmitContext &ctx) {
+    return ctx.code_ptr;
+}
+
+static inline void a64_set_cursor(A64EmitContext &ctx, uint32_t *p) {
+    ctx.code_ptr = p;
+}
+
+struct A64Assembler {
+    A64EmitContext &ctx;
+    explicit A64Assembler(A64EmitContext &c) : ctx(c) {}
+    inline void emit32(uint32_t insn) { a64_emit32(ctx, insn); }
+    inline uint32_t *cursor() const { return ctx.code_ptr; }
+    inline void set_cursor(uint32_t *p) { ctx.code_ptr = p; }
+};
 
 /* ---- ARM64 register names ---- */
 #define A64_X0   0
@@ -66,73 +84,73 @@ static inline void emit32(uint32_t insn) {
 /* ---- Basic ARM64 instruction encoding ---- */
 
 /* MOV (register) Xd = Xn */
-static inline void a64_mov_reg(int rd, int rn) {
-    emit32(0xAA0003E0 | (rn << 16) | rd);  /* ORR Xd, XZR, Xn */
+static inline void a64_mov_reg(A64EmitContext &ctx, int rd, int rn) {
+    a64_emit32(ctx, 0xAA0003E0 | (rn << 16) | rd);  /* ORR Xd, XZR, Xn */
 }
 
 /* MOV immediate (16-bit, no shift) */
-static inline void a64_movz(int rd, uint16_t imm16, int shift) {
-    emit32(0xD2800000 | (shift << 21) | ((uint32_t)imm16 << 5) | rd);
+static inline void a64_movz(A64EmitContext &ctx, int rd, uint16_t imm16, int shift) {
+    a64_emit32(ctx, 0xD2800000 | (shift << 21) | ((uint32_t)imm16 << 5) | rd);
 }
 
 /* MOVK (keep other bits) */
-static inline void a64_movk(int rd, uint16_t imm16, int shift) {
-    emit32(0xF2800000 | (shift << 21) | ((uint32_t)imm16 << 5) | rd);
+static inline void a64_movk(A64EmitContext &ctx, int rd, uint16_t imm16, int shift) {
+    a64_emit32(ctx, 0xF2800000 | (shift << 21) | ((uint32_t)imm16 << 5) | rd);
 }
 
 /* ADD Xd, Xn, Xm */
-static inline void a64_add_reg(int rd, int rn, int rm) {
-    emit32(0x8B000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_add_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0x8B000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* ADDS Xd, Xn, Xm (sets flags) */
-static inline void a64_adds_reg(int rd, int rn, int rm) {
-    emit32(0xAB000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_adds_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0xAB000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* SUB Xd, Xn, Xm */
-static inline void a64_sub_reg(int rd, int rn, int rm) {
-    emit32(0xCB000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_sub_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0xCB000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* SUBS Xd, Xn, Xm (sets flags) */
-static inline void a64_subs_reg(int rd, int rn, int rm) {
-    emit32(0xEB000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_subs_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0xEB000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* AND Xd, Xn, Xm */
-static inline void a64_and_reg(int rd, int rn, int rm) {
-    emit32(0x8A000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_and_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0x8A000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* ORR Xd, Xn, Xm */
-static inline void a64_orr_reg(int rd, int rn, int rm) {
-    emit32(0xAA000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_orr_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0xAA000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* EOR Xd, Xn, Xm */
-static inline void a64_eor_reg(int rd, int rn, int rm) {
-    emit32(0xCA000000 | (rm << 16) | (rn << 5) | rd);
+static inline void a64_eor_reg(A64EmitContext &ctx, int rd, int rn, int rm) {
+    a64_emit32(ctx, 0xCA000000 | (rm << 16) | (rn << 5) | rd);
 }
 
 /* LDR Xt, [Xn, #imm12] (unsigned offset, scaled by 8 for 64-bit) */
-static inline void a64_ldr_imm(int rt, int rn, uint32_t offset) {
-    emit32(0xF9400000 | ((offset / 8) << 10) | (rn << 5) | rt);
+static inline void a64_ldr_imm(A64EmitContext &ctx, int rt, int rn, uint32_t offset) {
+    a64_emit32(ctx, 0xF9400000 | ((offset / 8) << 10) | (rn << 5) | rt);
 }
 
 /* STR Xt, [Xn, #imm12] */
-static inline void a64_str_imm(int rt, int rn, uint32_t offset) {
-    emit32(0xF9000000 | ((offset / 8) << 10) | (rn << 5) | rt);
+static inline void a64_str_imm(A64EmitContext &ctx, int rt, int rn, uint32_t offset) {
+    a64_emit32(ctx, 0xF9000000 | ((offset / 8) << 10) | (rn << 5) | rt);
 }
 
 /* LDR Wt, [Xn, #imm12] (32-bit load, unsigned offset scaled by 4) */
-static inline void a64_ldr_w_imm(int rt, int rn, uint32_t offset) {
-    emit32(0xB9400000 | ((offset / 4) << 10) | (rn << 5) | rt);
+static inline void a64_ldr_w_imm(A64EmitContext &ctx, int rt, int rn, uint32_t offset) {
+    a64_emit32(ctx, 0xB9400000 | ((offset / 4) << 10) | (rn << 5) | rt);
 }
 
 /* STR Wt, [Xn, #imm12] (32-bit store) */
-static inline void a64_str_w_imm(int rt, int rn, uint32_t offset) {
-    emit32(0xB9000000 | ((offset / 4) << 10) | (rn << 5) | rt);
+static inline void a64_str_w_imm(A64EmitContext &ctx, int rt, int rn, uint32_t offset) {
+    a64_emit32(ctx, 0xB9000000 | ((offset / 4) << 10) | (rn << 5) | rt);
 }
 
 /* ---- Register-offset loads/stores: <op> Wt/Xt, [Xn, Wm, UXTW] ----
@@ -148,41 +166,41 @@ static inline void a64_str_w_imm(int rt, int rn, uint32_t offset) {
  * corrupting guest memory and hanging the boot. */
 
 /* LDR Wt, [Xn, Wm, UXTW] (32-bit load, 32-bit offset zero-extended) */
-static inline void a64_ldr_w_reg(int rt, int rn, int rm) {
-    emit32(0xB8604800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_ldr_w_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0xB8604800 | (rm << 16) | (rn << 5) | rt);
 }
 /* STR Wt, [Xn, Wm, UXTW] (32-bit store) */
-static inline void a64_str_w_reg(int rt, int rn, int rm) {
-    emit32(0xB8204800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_str_w_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0xB8204800 | (rm << 16) | (rn << 5) | rt);
 }
 /* LDR Xt, [Xn, Wm, UXTW] (64-bit load) */
-static inline void a64_ldr_x_reg(int rt, int rn, int rm) {
-    emit32(0xF8604800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_ldr_x_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0xF8604800 | (rm << 16) | (rn << 5) | rt);
 }
 /* STR Xt, [Xn, Wm, UXTW] (64-bit store) */
-static inline void a64_str_x_reg(int rt, int rn, int rm) {
-    emit32(0xF8204800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_str_x_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0xF8204800 | (rm << 16) | (rn << 5) | rt);
 }
 /* LDRB Wt, [Xn, Wm, UXTW] (8-bit load, zero-extend) */
-static inline void a64_ldrb_reg(int rt, int rn, int rm) {
-    emit32(0x38604800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_ldrb_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0x38604800 | (rm << 16) | (rn << 5) | rt);
 }
 /* STRB Wt, [Xn, Wm, UXTW] (8-bit store) */
-static inline void a64_strb_reg(int rt, int rn, int rm) {
-    emit32(0x38204800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_strb_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0x38204800 | (rm << 16) | (rn << 5) | rt);
 }
 /* LDRH Wt, [Xn, Wm, UXTW] (16-bit load, zero-extend) */
-static inline void a64_ldrh_reg(int rt, int rn, int rm) {
-    emit32(0x78604800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_ldrh_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0x78604800 | (rm << 16) | (rn << 5) | rt);
 }
 /* STRH Wt, [Xn, Wm, UXTW] (16-bit store) */
-static inline void a64_strh_reg(int rt, int rn, int rm) {
-    emit32(0x78204800 | (rm << 16) | (rn << 5) | rt);
+static inline void a64_strh_reg(A64EmitContext &ctx, int rt, int rn, int rm) {
+    a64_emit32(ctx, 0x78204800 | (rm << 16) | (rn << 5) | rt);
 }
 
 /* B (unconditional branch, PC-relative) */
-static inline void a64_b(int32_t offset) {
-    emit32(0x14000000 | ((offset >> 2) & 0x03FFFFFF));
+static inline void a64_b(A64EmitContext &ctx, int32_t offset) {
+    a64_emit32(ctx, 0x14000000 | ((offset >> 2) & 0x03FFFFFF));
 }
 
 /* B.cond (conditional branch, PC-relative) */
@@ -202,58 +220,58 @@ static inline void a64_b(int32_t offset) {
 #define A64_CC_LE  0xD
 #define A64_CC_AL  0xE
 
-static inline void a64_b_cond(int cond, int32_t offset) {
-    emit32(0x54000000 | (((offset >> 2) & 0x7FFFF) << 5) | cond);
+static inline void a64_b_cond(A64EmitContext &ctx, int cond, int32_t offset) {
+    a64_emit32(ctx, 0x54000000 | (((offset >> 2) & 0x7FFFF) << 5) | cond);
 }
 
 /* BLR Xn (branch with link to register) */
-static inline void a64_blr(int rn) {
-    emit32(0xD63F0000 | (rn << 5));
+static inline void a64_blr(A64EmitContext &ctx, int rn) {
+    a64_emit32(ctx, 0xD63F0000 | (rn << 5));
 }
 
 /* BR Xn (branch to register) */
-static inline void a64_br(int rn) {
-    emit32(0xD61F0000 | (rn << 5));
+static inline void a64_br(A64EmitContext &ctx, int rn) {
+    a64_emit32(ctx, 0xD61F0000 | (rn << 5));
 }
 
 /* RET (branch to x30) */
-static inline void a64_ret(void) {
-    emit32(0xD65F03C0);
+static inline void a64_ret(A64EmitContext &ctx) {
+    a64_emit32(ctx, 0xD65F03C0);
 }
 
 /* NOP */
-static inline void a64_nop(void) {
-    emit32(0xD503201F);
+static inline void a64_nop(A64EmitContext &ctx) {
+    a64_emit32(ctx, 0xD503201F);
 }
 
 /* STP Xt1, Xt2, [Xn, #imm7]! (pre-index, for push) */
-static inline void a64_stp_pre(int rt1, int rt2, int rn, int imm7) {
-    emit32(0xA9800000 | (((imm7 / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt1);
+static inline void a64_stp_pre(A64EmitContext &ctx, int rt1, int rt2, int rn, int imm7) {
+    a64_emit32(ctx, 0xA9800000 | (((imm7 / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt1);
 }
 
 /* LDP Xt1, Xt2, [Xn], #imm7 (post-index, for pop) */
-static inline void a64_ldp_post(int rt1, int rt2, int rn, int imm7) {
-    emit32(0xA8C00000 | (((imm7 / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt1);
+static inline void a64_ldp_post(A64EmitContext &ctx, int rt1, int rt2, int rn, int imm7) {
+    a64_emit32(ctx, 0xA8C00000 | (((imm7 / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt1);
 }
 
 /* IC IVAU, Xt (instruction cache invalidate by VA to PoU) */
-static inline void a64_ic_ivau(int rt) {
-    emit32(0xD50B7520 | rt);
+static inline void a64_ic_ivau(A64EmitContext &ctx, int rt) {
+    a64_emit32(ctx, 0xD50B7520 | rt);
 }
 
 /* DC CVAU, Xt (data cache clean by VA to PoU) */
-static inline void a64_dc_cvau(int rt) {
-    emit32(0xD50B7B20 | rt);
+static inline void a64_dc_cvau(A64EmitContext &ctx, int rt) {
+    a64_emit32(ctx, 0xD50B7B20 | rt);
 }
 
 /* DSB ISH */
-static inline void a64_dsb_ish(void) {
-    emit32(0xD5033B9F);
+static inline void a64_dsb_ish(A64EmitContext &ctx) {
+    a64_emit32(ctx, 0xD5033B9F);
 }
 
 /* ISB */
-static inline void a64_isb(void) {
-    emit32(0xD5033FDF);
+static inline void a64_isb(A64EmitContext &ctx) {
+    a64_emit32(ctx, 0xD5033FDF);
 }
 
 #endif /* PPC_CODEGEN_AARCH64_H */

@@ -24,7 +24,7 @@
  * [INSTALL-PSN-FIX-SELFTEST] line per case. Not covered: XLATE frames (the tool unit test
  * covers the translated write and the page cut), the interpreter. */
 bool ppc_jit_aarch64_test_installer_psn_fix(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS)
 	(void)ram; (void)size; (void)regs;
 	return false;

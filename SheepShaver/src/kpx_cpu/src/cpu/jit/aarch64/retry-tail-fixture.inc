@@ -1,6 +1,6 @@
 /* Private opcode fixture only. It owns synthetic RAM, no real guest/media. */
 bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram,size_t size,powerpc_registers *regs,ppc_jit_block *last)
-{
+{ JitCompilerState jit{};
     const uint32_t base=jit_ram_guest_base(ram);
     if(base>0x00f15924u || (uint64_t)base+size<0x00f15b00u)return false;
     auto put=[&](uint32_t pc,uint32_t op){auto *p=ram+pc-base;p[0]=op>>24;p[1]=op>>16;p[2]=op>>8;p[3]=op;};

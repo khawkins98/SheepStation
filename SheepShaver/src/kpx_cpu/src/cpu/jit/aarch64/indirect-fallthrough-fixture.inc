@@ -31,7 +31,7 @@ extern "C" __attribute__((weak)) void ns_m18_vm_shadow_request_jit_flush(void) {
 extern "C" void ns_m18_vm_shadow_request_jit_flush(void);   /* main_unix.cpp */
 #endif
 bool ppc_jit_aarch64_test_indirect_fallthrough(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
     const uint32_t base = jit_ram_guest_base(ram);
     if (size < 0x00400000u) return false;
     const uint32_t A = base + 0x00300000u, S = A + 4u, W = A + 0x100u, T = A + 0x200u;

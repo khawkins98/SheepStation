@@ -77,7 +77,7 @@ static inline uintptr_t ras_edge_read_host_sp(void)
 }
 
 bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 	const uint32_t base = jit_ram_guest_base(ram);
 	if (size < 0x00400000u)
 		return false;

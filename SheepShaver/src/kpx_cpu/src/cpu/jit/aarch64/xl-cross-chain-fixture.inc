@@ -15,7 +15,7 @@
  * Every refused case would CHAIN if the guard were absent (the block is live and the site is
  * linked), so removing or weakening the key check turns this fixture red. */
 bool ppc_jit_aarch64_test_xl_cross_chain(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
     const uint32_t base = jit_ram_guest_base(ram);
     if (size < 0x00400000u) return false;
     const uint32_t PX = base + 0x00300000u, PY = PX + 0x1000u;

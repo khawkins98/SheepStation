@@ -1579,7 +1579,7 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
       dnl guard directly into normal SheepShaver builds.
       AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
       CPPFLAGS="$CPPFLAGS -DUSE_AARCH64_JIT -I../kpx_cpu/src/cpu/jit/aarch64"
-      CPUSRCS="../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp $CPUSRCS"
+      CPUSRCS="../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fp-vec.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fixtures.cpp $CPUSRCS"
     else
       AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
       WANT_JIT=no

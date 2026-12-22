@@ -165,6 +165,8 @@ bool ppc_jit_aarch64_test_installer_psn_fix(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #3245, NS_TEST_JIT_INSTALLER_PSN_FIX=1 */
 bool ppc_jit_aarch64_test_access_pc(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #3161, NS_MMIO_THUNK_SELFTEST=access_pc */
+bool ppc_jit_aarch64_test_skip_poll_cycle(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* #1952, NS_TEST_JIT_SKIP_POLL_CYCLE=1 */
 void ppc_jit_aarch64_test_fail_next_insert(void);
 /* Cheap query: does a complete native block exist for this PC? */
 bool ppc_jit_aarch64_has_block(uint32_t pc);
