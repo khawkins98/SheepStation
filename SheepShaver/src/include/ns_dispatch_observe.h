@@ -60,17 +60,17 @@
 enum : uint64_t {
 	NS_DOBS_IJIT          = 1ull << 0,   /* NS_M18 ijit owner forced-exact route */
 	NS_DOBS_IWIN          = 1ull << 1,   /* NS_M18_INTERP_WINDOW force-interp */
-	NS_DOBS_RAGE128PS     = 1ull << 2,   /* NS_M18_RAGE128PS_PRODUCER_TRACE force-interp */
-	NS_DOBS_V0213         = 1ull << 3,   /* NS_M18_V0213_ATA_REQUEST_TRACE force-interp */
-	NS_DOBS_POST_MR       = 1ull << 4,   /* NS_M18_POST_MAKEREADY_JOIN force-interp + boundary */
+	/* bit 2 retired (#98 3A): was NS_DOBS_RAGE128PS */
+	/* bit 3 retired (#98 3A): was NS_DOBS_V0213 */
+	/* bit 4 retired (#98 3A): was NS_DOBS_POST_MR */
 	NS_DOBS_JIT_VERIFY    = 1ull << 5,   /* NS_JIT_VERIFY pre/post differential */
 	NS_DOBS_FL_FETCH      = 1ull << 6,   /* #1621 S0 flat-fetch lane note */
 	NS_DOBS_Q7            = 1ull << 7,   /* #1621 Q7 MemRetry census PC note */
 	NS_DOBS_CHAIN_LOG     = 1ull << 8,   /* NS_JIT_CHAIN_LOG dispatch ring */
 	NS_DOBS_SEED          = 1ull << 9,   /* NS_SEED_MEM PC-triggered seeds */
 	NS_DOBS_SNAPSHOT      = 1ull << 10,  /* NS_M18_SNAPSHOT_AT */
-	NS_DOBS_FE06          = 1ull << 11,  /* C5 FE06 helper receipt / segment digest poll */
-	NS_DOBS_PAYLOAD       = 1ull << 12,  /* VM payload outcome poll */
+	/* bit 11 retired (was NS_DOBS_FE06) */
+	/* bit 12 retired (#98 3A): was NS_DOBS_PAYLOAD */
 	NS_DOBS_BLOCK_OBS     = 1ull << 13,  /* ns_m18_block_observers_armed() banks */
 	NS_DOBS_PK            = 1ull << 14,  /* #2847 PkBlockHook */
 	NS_DOBS_BOMBPC        = 1ull << 15,  /* bomb-PC ring */
@@ -78,7 +78,7 @@ enum : uint64_t {
 	NS_DOBS_XCUR          = 1ull << 17,  /* NS_M18_XCUR_TRACE first-68k join */
 	NS_DOBS_PROBE68K      = 1ull << 18,  /* NS_PROBE_68K / systraj recorder */
 	NS_DOBS_NM_TRACE      = 1ull << 19,  /* NS_NM_TRACE */
-	NS_DOBS_F2043         = 1ull << 20,  /* #2043 fetch check */
+	/* bit 20 retired (#98 3A): was NS_DOBS_F2043 (#2043 fetch check). */
 	NS_DOBS_JSRL          = 1ull << 21,  /* NS_M18_JSR_LEDGER */
 	NS_DOBS_FW            = 1ull << 22,  /* NS_M18_FRAME_WATCH */
 	NS_DOBS_DW            = 1ull << 23,  /* NS_M18_DWELL_WORK */

@@ -50,8 +50,6 @@ REG = re.compile(r"\b(?:atexit|NS_EXIT_DUMP|NSExitDumpRegisterNamed|NSExitDumpRe
 # handler -> (class, what guards it / why it is safe). Keep in step with the PR #2588 table.
 CLASSIFIED = {
     # --- P: follows a pointer read out of guest memory at exit ---
-    "ns_m18_accl_identity_atexit": ("P", "accl_in_ram RAMSize bound + accl_rd gone-sentinel (#2588)"),
-    "ns_r100_qd_copy_summary_atexit": ("P", "ns_r100_ram_range + guest-memory-gone refusal (#2588)"),
     "ns_m18_blue_ctx_atexit": ("P", "guest-memory-gone + RAMSize bound (pre-existing)"),
     "ns_fault_handoff_report": ("P", "guest-memory-gone refusal + RAMSize bound; forge page probed (#2588)"),
     "mmio_dump_stats_atexit": ("P", "[HWINFO-VEC] tag check + ns_diag_guest_readable (#2582/#2588); "
@@ -68,8 +66,6 @@ CLASSIFIED = {
     "ns_m18_paged_read_atexit": ("F", "env-supplied EAs; fallback only when the CPU-teardown emit did not run"),
     "ns_bombpc_summary": ("F", "kernel-checked copy (mach_vm_read_overwrite)"),
     "ns_m18_emu_lowmem_read_atexit": ("F", "env-supplied offsets on the EMU page; host-probed (#2588)"),
-    "ns_c5_ptch_summary": ("F", "run-latched provider/PC on the NATMEM_EMU view; unprobed, and "
-                                "whether Quit() releases that view is UNMEASURED"),
     "<lambda in ns_register_late_atexit_dumps>": ("F", "[FB-DIRTY] scans the framebuffer aperture "
                                                        "behind fb_aperture_mapped, cleared before release"),
     # --- N: reaches a raw primitive lexically, but not on the exit call ---
@@ -79,7 +75,7 @@ CLASSIFIED = {
 # raw primitive at all, so they are not in CLASSIFIED): handler -> the reader they must use.
 GUARDED_ONLY = {
     "ns_m18_zone_dump": "ns_m18_diag_read32", "ns_m18_rd_dump": "ns_m18_diag_read32",
-    "ns_m18_cfmreg_dump": "ns_m18_diag_read32", "ns_m18_cfm_census": "ns_m18_diag_read32",
+    "ns_m18_cfmreg_dump": "ns_m18_diag_read32",
     "ns_m18_cfm_progress": "ns_m18_diag_read32",
     "ns_vm_page_census_atexit": "ns_vm_census_cell",
     "ns_irq_flight_dump_atexit": "ns_m18_bootstate_read32",

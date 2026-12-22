@@ -57,6 +57,7 @@
 #include "rsrc_patches.h"
 #include "hle_guest_span.h"
 #include "ns_dispatch_observe.h"	// #2927 C4 3a: the Ticks producer route bit
+#include "ns_ram_producer.h"
 
 // NS_M18 S3-impl T4: the NK-supervisor master gate (defined in
 // kpx_cpu/src/cpu/ppc/ppc-cpu.cpp; declared in ppc-cpu.hpp, which is not
@@ -420,10 +421,9 @@ static RomCompatProfile rom_compat_active_production_profile(void)
 	profile.experimental_128m_pmdt = experimental_128m_pmdt != NULL &&
 		strcmp(experimental_128m_pmdt, "1") == 0;
 	profile.ram_producer_only = NewWorldRamProducerProbeRequested();
-	profile.coherent_guest_pagemap = RAMBase == 0 &&
-	        (NewWorldRamRequiresGuestPageMap(RAMSize) ||
-             (profile.ram_producer_only && NewWorldRamProducerProbeAllowedFor(RAMBase, RAMSize))) &&
-	        getenv("NS_M18_XLATE") && strcmp(getenv("NS_M18_XLATE"), "1") == 0;
+	profile.coherent_guest_pagemap = ns_ram_producer_coherent_pagemap_enabled(
+	        RAMBase, RAMSize, profile.ram_producer_only,
+	        NewWorldRamRequiresGuestPageMap, NewWorldRamProducerProbeAllowedFor);
 	return profile;
 }
 

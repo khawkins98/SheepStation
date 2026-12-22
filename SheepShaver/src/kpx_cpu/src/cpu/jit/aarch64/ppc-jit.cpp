@@ -13,8 +13,6 @@
 #include "vm_data_realm.h"
 #include "ppc_legacy_jit_data_policy.h"
 #include "core99_native_route.hpp"
-#include "ns_2043_pio_observer.h"
-#include "ns_2043_cdef_observer.h"
 #include "ns_loader_read_observer.h"
 #include "paged_mmu_live.h"
 #include "ns_memretry_token.h"   /* #1621 Option 1 (NS_MEMRETRY_TOKEN_ROUTE) */
@@ -199,9 +197,6 @@ unsigned long long ns_fptb_jit_native_sites;
 #include "machine_profile.h"
 #include "../../../../guest_instruction_jit_live.h"
 #include "../../../../opcode_test_authority.h"
-extern "C" int ppc_sacrifice_vm_decision_classify(uint32_t pc);
-extern "C" void ppc_sacrifice_vm_decision_hit(uint32_t site, uint32_t engine,
-	uint32_t pc, uint32_t r1, uint32_t r3, uint32_t r4, uint32_t lr);
 #endif
 /* ---- Code cache ---- */
 static uint8_t  *jit_cache_base = NULL;
@@ -456,23 +451,6 @@ extern "C" int ppc_jit_aarch64_chain_break_probe(uint32_t pc, uint32_t *armed_pc
 	if (insertions)    *insertions    = jit_chain_break_insertions;
 	if (single_blocks) *single_blocks = jit_chain_break_single_blocks;
 	return (jit_chain_break_armed && jit_chain_break_pc == pc) ? 1 : 0;
-}
-
-extern "C" void ppc_jit_aarch64_rage128ps_selected_sink_store(
-	powerpc_registers *r, uint32_t pc, uint32_t address, uint32_t value);
-
-/* This is not a second feature gate: it emits the exact-store observer only
- * when the existing Ps selected-sink diagnostic is requested. The literal is
- * the measured `stw r21,0(r25)` writer PC; a range would silently capture other
- * converter stores and corrupt the TraceDB-selected provenance claim. */
-static bool jit_rage128ps_selected_sink_store_enabled(uint32_t pc)
-{
-	static int enabled = -1;
-	if (enabled < 0) {
-		const char *e = getenv("NS_M18_RAGE128PS_SELECTED_SINK");
-		enabled = e && *e && *e != '0';
-	}
-	return enabled && pc == 0x103e6638u;
 }
 
 /* ---- Chain patch-site pool -----------------------------------------------
@@ -10572,31 +10550,6 @@ static JitCompileEmissionPolicy jit_compile_emission_policy()
         (512u+(logging?64u:0u)+(routing?128u:0u))*1024u};
 }
 
-static bool jit_2043_pio_armed()
-{
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	static const bool enabled=[]() {
-		const char *e=getenv("NS_M18_2043_PIO_ASSOC");
-		const char *c=getenv("NS_M18_2043_CDEF16_PRODUCER");
-		return (e && strcmp(e,"1")==0) != (c && strcmp(c,"1")==0);
-	}();
-	return enabled;
-#else
-	return false;
-#endif
-}
-static bool jit_2043_cdef_decision_armed()
-{
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	static const bool enabled=[]() {
-		const char *e=getenv("NS_M18_2043_CDEF16_DECISION");
-		return e && strcmp(e,"1")==0;
-	}();
-	return enabled;
-#else
-	return false;
-#endif
-}
 static size_t jit_compile_byte_limit(size_t reserve)
 {
     size_t limit=reserve-JIT_COMPILE_ITERATION_BOUND-JIT_COMPILE_FINAL_BOUND;
@@ -10616,10 +10569,6 @@ static size_t jit_compile_byte_limit(size_t reserve)
 	 * that below the sealed iteration limit when the opt-in census is armed. */
 	if (__builtin_expect(shadow_census, false))
 		limit -= 4u * 1024u;
-	/* #2043 adds two scalar callback barriers at most per word. Budget 4 KiB
-	 * beyond the sealed caller certificate for both full register flushes and
-	 * calls, even when the runtime token is absent. Gate off retains the limit. */
-	if (jit_2043_pio_armed() || jit_2043_cdef_decision_armed()) limit -= 4u * 1024u;
     /* #1937 NS_FP_TBSTORE_WATCH extension armed: emit_fptb_native_note adds 13 words to each
      * of the eight lfd/stfd emitters (native mode) and the bridge tag adds at most 9 words to
      * the inline-interpreter call (both modes), i.e. <=452 bytes beyond the source certificate
@@ -16793,13 +16742,13 @@ extern "C" int ppc_jit_aarch64_indirect_lookup_hb(char *buf, size_t n)
  * Runs on the CPU thread (the heartbeat and the exit report); reads counters, changes nothing. */
 #define JIT_FASTPATH_MIN_PROBES 1000000ull
 static const struct { uint64_t bit; const char *name; } s_jit_fastpath_bits[] = {
-	{ NS_DOBS_IJIT, "IJIT" }, { NS_DOBS_IWIN, "IWIN" }, { NS_DOBS_RAGE128PS, "RAGE128PS" },
-	{ NS_DOBS_V0213, "V0213" }, { NS_DOBS_POST_MR, "POST_MR" }, { NS_DOBS_JIT_VERIFY, "JIT_VERIFY" },
+	{ NS_DOBS_IJIT, "IJIT" }, { NS_DOBS_IWIN, "IWIN" },
+	{ NS_DOBS_JIT_VERIFY, "JIT_VERIFY" },
 	{ NS_DOBS_FL_FETCH, "FL_FETCH" }, { NS_DOBS_Q7, "Q7" }, { NS_DOBS_CHAIN_LOG, "CHAIN_LOG" },
-	{ NS_DOBS_SEED, "SEED" }, { NS_DOBS_SNAPSHOT, "SNAPSHOT" }, { NS_DOBS_FE06, "FE06" },
-	{ NS_DOBS_PAYLOAD, "PAYLOAD" }, { NS_DOBS_BLOCK_OBS, "BLOCK_OBS" }, { NS_DOBS_PK, "PK" },
+	{ NS_DOBS_SEED, "SEED" }, { NS_DOBS_SNAPSHOT, "SNAPSHOT" },
+	{ NS_DOBS_BLOCK_OBS, "BLOCK_OBS" }, { NS_DOBS_PK, "PK" },
 	{ NS_DOBS_BOMBPC, "BOMBPC" }, { NS_DOBS_MIXEDMODE, "MIXEDMODE" }, { NS_DOBS_XCUR, "XCUR" },
-	{ NS_DOBS_PROBE68K, "PROBE68K" }, { NS_DOBS_NM_TRACE, "NM_TRACE" }, { NS_DOBS_F2043, "F2043" },
+	{ NS_DOBS_PROBE68K, "PROBE68K" }, { NS_DOBS_NM_TRACE, "NM_TRACE" },
 	{ NS_DOBS_JSRL, "JSRL" }, { NS_DOBS_FW, "FW" }, { NS_DOBS_DW, "DW" }, { NS_DOBS_VH, "VH" },
 	{ NS_DOBS_VMCS, "VMCS" }, { NS_DOBS_BOOT_PHASE, "BOOT_PHASE" },
 	{ NS_DOBS_IRING, "IRING" }, { NS_DOBS_ATA_ACCEPT, "ATA_ACCEPT" }, { NS_DOBS_RUNTIME_PC, "RUNTIME_PC" },
@@ -17533,17 +17482,6 @@ static void emit_chrp_access_ledger_instruction_enter(uint32_t pc)
 #endif
 }
 
-/* #2043: the WDEF handle is stored by a native PPC stw at 3fa47cfc. The
- * interpreter ring cannot see that word on the canonical VM-on IJIT path, and
- * NS_JIT_INTERP_RANGE affects only the legacy compiler. At this exact PC,
- * materialize lazy CR/GPR/FPR state before calling the bounded read-only
- * observer, then discard host caches so the original stw still reads the same
- * guest registers. The gate is latched from launch-time env at translation;
- * ordinary blocks emit no callback and the address is ROM-version-specific. */
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-extern "C" void ppc_jit_2043_wdef_native_observe(powerpc_registers *);
-#endif
-extern "C" void ppc_2043_cdef_instruction(powerpc_registers *,uint32_t,uint32_t);
 /* Default-off exact DR table boundary, including chained native blocks.
  * Flush all lazy architectural state before C may clobber caller-saved registers;
  * reset caches afterwards so the original instruction sees unchanged sources. */
@@ -17581,36 +17519,6 @@ static void emit_loader_read_instruction(uint32_t pc,uint32_t op)
 #endif
 }
 
-static void emit_2043_cdef_instruction(uint32_t pc,uint32_t op)
-{
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	const bool decision=ns2043::cdef_decision_opcode(pc)==op;
-	const bool producer=ns2043::cdef_opcode(pc)!=0;
-	if (!(decision && jit_2043_cdef_decision_armed()) &&
-	    !(producer && jit_2043_pio_armed())) return;
-	static const bool enabled=[]() {
-		const char *e=getenv("NS_M18_2043_CDEF16_PRODUCER");
-		return e && strcmp(e,"1")==0;
-	}();
-	if (!decision && !enabled) return;
-	// Architectural registers own the evidence; the callback cannot see lazy
-	// host caches. Reset caches after the read-only helper exactly as W8b did.
-	lazy_flush_cr0(); ra_flush_all();
-	a64_mov_reg(0,RSTATE);
-	emit_load_imm32(1,pc); emit_load_imm32(2,op);
-	emit_load_imm64(16,(uint64_t)(uintptr_t)&ppc_2043_cdef_instruction);
-	a64_blr(16); ra_reset(); ra_fp_reset();
-	if (s_arena_pin_active) { emit_arena_pin_preload(); gs_r24_set(GS_R24_REG_BASE + 21); ra_bind_arena_pins(); }
-	emit_xl_msr_hoist_reload_if_active();
-#else
-	(void)pc; (void)op;
-#endif
-}
-
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-extern "C" void ppc_2043_pio_instruction(powerpc_registers *,uint32_t,uint32_t,uint32_t);
-extern "C" void ppc_2043_pio_classify(uint32_t,uint32_t,uint32_t);
-#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 extern "C" void ns_copy_call_observe(powerpc_registers *,uint32_t,uint32_t,uint32_t);
 #endif
@@ -17633,111 +17541,6 @@ static void emit_copy_call_instruction(uint32_t pc,uint32_t op)
     emit_xl_msr_hoist_reload_if_active();
 #else
     (void)pc;(void)op;
-#endif
-}
-
-static void emit_2043_pio_instruction(uint32_t pc,uint32_t op,uint32_t stage)
-{
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (!ns2043::observed_opcode(op)) return;
-	if (!jit_2043_pio_armed()) return;
-	/* A callback can destroy NZCV and caller-saved FP registers. Flush before
-	 * either boundary and invalidate both maps before native continuation. No
-	 * register fields or offsets change, and disabled code emits no bytes. */
-	lazy_flush_cr0();
-	ra_flush_all();
-	a64_mov_reg(0,RSTATE);
-	emit_load_imm32(1,(int32_t)pc);
-	emit_load_imm32(2,(int32_t)op);
-	emit_load_imm32(3,(int32_t)stage);
-	emit_load_imm64(16,(uint64_t)(uintptr_t)&ppc_2043_pio_instruction);
-	a64_blr(16);
-	ra_reset();
-	ra_fp_reset();
-	if (s_arena_pin_active) {
-		/* Reload W21..W24 from RSTATE (bridge may have updated gpr[24] on handled arm)
-		 * and re-bind pinned RA slots before both handled and unhandled arms. */
-		emit_arena_pin_preload();
-		gs_r24_set(GS_R24_REG_BASE + 21);
-		ra_bind_arena_pins();
-	}
-	emit_xl_msr_hoist_reload_if_active();
-#else
-	(void)pc; (void)op; (void)stage;
-#endif
-}
-
-static void emit_2043_wdef_native_pre_store(uint32_t pc)
-{
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (pc != 0x3fa47cfcu) return;
-	static int enabled = -1;
-	if (enabled < 0) {
-		const char *e = getenv("NS_M18_2043_WDEF_RETURN");
-		enabled = e && e[0] == '1' && e[1] == 0 ? 1 : 0;
-	}
-	if (!enabled) return;
-	lazy_flush_cr0();
-	ra_flush_all();
-	a64_mov_reg(0, RSTATE);
-	emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_2043_wdef_native_observe);
-	a64_blr(16);
-	ra_reset();
-	ra_fp_reset();
-	if (s_arena_pin_active) {
-		/* Reload W21..W24 from RSTATE (bridge may have updated gpr[24] on handled arm)
-		 * and re-bind pinned RA slots before both handled and unhandled arms. */
-		emit_arena_pin_preload();
-		gs_r24_set(GS_R24_REG_BASE + 21);
-		ra_bind_arena_pins();
-	}
-	emit_xl_msr_hoist_reload_if_active();
-#else
-	(void)pc;
-#endif
-}
-
-/* #2043: sample the Resource Manager transaction before/after the WDEF
- * lookup, plus its exact ResLoad and reference-store boundaries. Those guest
- * words execute natively in canonical VM-on IJIT, so the interpreter ring
- * cannot establish the live map state. Flush architectural state before the
- * read-only callback and drop host caches afterward; ordinary translations
- * emit no callback while this diagnostic is off. These PCs are v02.27-only. */
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-extern "C" void ppc_jit_2043_wdef_resource_native_observe(powerpc_registers *, uint32_t);
-#endif
-static void emit_2043_wdef_resource_native_pre_instruction(uint32_t pc)
-{
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (pc != 0x3fa47c98u && pc != 0x3fa47ca0u &&
-	    pc != 0x3f93e8e0u && pc != 0x3f8b67e4u &&
-	    pc != 0x3f8b6818u &&
-	    pc != 0x3f8b7154u && pc != 0x3f8b72acu &&
-	    pc != 0x3f8b73d4u) return;
-	static int enabled = -1;
-	if (enabled < 0) {
-		const char *e = getenv("NS_M18_2043_WDEF_RESOURCE");
-		enabled = e && e[0] == '1' && e[1] == 0 ? 1 : 0;
-	}
-	if (!enabled) return;
-	lazy_flush_cr0();
-	ra_flush_all();
-	a64_mov_reg(0, RSTATE);
-	emit_load_imm32(1, (int32_t)pc);
-	emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_2043_wdef_resource_native_observe);
-	a64_blr(16);
-	ra_reset();
-	ra_fp_reset();
-	if (s_arena_pin_active) {
-		/* Reload W21..W24 from RSTATE (bridge may have updated gpr[24] on handled arm)
-		 * and re-bind pinned RA slots before both handled and unhandled arms. */
-		emit_arena_pin_preload();
-		gs_r24_set(GS_R24_REG_BASE + 21);
-		ra_bind_arena_pins();
-	}
-	emit_xl_msr_hoist_reload_if_active();
-#else
-	(void)pc;
 #endif
 }
 
@@ -18919,8 +18722,7 @@ static inline bool jit_dispatch_trace_armed(void)
 	static int armed = -1;
 	if (__builtin_expect(armed < 0, 0)) {
 		const char *dt = getenv("NS_M18_DISPATCH_TRACE");
-		const char *vr = getenv("NS_M18_VM_PAYLOAD_RETURN_RECEIPT");
-		armed = ((dt && *dt && *dt != '0') || (vr && strcmp(vr, "1") == 0)) ? 1 : 0;
+		armed = (dt && *dt && *dt != '0') ? 1 : 0;
 	}
 	return armed != 0;
 }
@@ -19705,9 +19507,7 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (jit_xlate_multi_lanes_refused(is_store) ||
 	    ns_string_x_observers_active() ||
-	    jit_2043_pio_armed() || jit_2043_cdef_decision_armed() ||
-	    jit_pointer_chase_armed ||
-	    (is_store && jit_rage128ps_selected_sink_store_enabled(pc)))
+	    jit_pointer_chase_armed)
 		return false;
 	const bool use_xlate = s_xl_jit_emit;
 	if (!use_xlate && (!ns_string_x_flat_ram_allowed() || !s_dr0c_block_base_is_jit_mem))
@@ -21938,17 +21738,6 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool seg
 		if (newsheep::nkdr::internal::guest_dsi_live_route_enabled())
 			return false;
 	{	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
-		const bool selected_sink_store =
-		    jit_rage128ps_selected_sink_store_enabled(pc);
-		if (selected_sink_store) {
-			/* The helper reads only call/PixMap context not supplied by the store
-			 * itself. Materialize those four GPRs before the STR; EA/value below are
-			 * passed from the generated operands and never reconstructed from RSTATE. */
-			ra_materialize_gpr(1);
-			ra_materialize_gpr(17);
-			ra_materialize_gpr(29);
-			ra_materialize_gpr(30);
-		}
 		int hS = ra_load(rd);
 		emit32(0x5AC00800 | (hS << 5) | RTMP1); /* REV W1, W(hS) */
 		if (ra == 0) {
@@ -21959,37 +21748,6 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit, bool seg
 		}
 		emit_guest_word_store(RTMP1, RTMP0,0,wp4_native_site(pc)?pc:0,op); /* original selected-base STR */
 		emit_arena_stlog(4, RTMP1, 1);  /* L3: word store, un-REV RTMP1 */
-		if (selected_sink_store) {
-			/* TraceDB appended the actual RTMP0/value immediately above. Pass the
-			 * same operands to the candidate ring, then terminate the block because
-			 * the C ABI clobbers temporaries/NZCV. Cached GPRs live in callee-saved
-			 * x21-x28 and the standard epilogue writes dirty values back. */
-			lazy_flush_cr0();
-			/* The epilogue below runs ra_fp_flush_all(), which would store
-			 * whatever the C call left in V16-V23 over the guest FPRs. Store
-			 * dirty FPRs now, while they are intact, and drop the FP cache
-			 * after the call so the epilogue has nothing stale to write. */
-			ra_fp_flush_all();
-			if (s_arena_disp_opt_active)
-				emit_arena_disp_flush_hits();
-			a64_mov_reg(RTMP1, RTMP0);       /* w1 = exact PPC PC follows below */
-			a64_mov_reg(RTMP2, hS);          /* w2 temporarily holds logical value */
-			a64_mov_reg(RTMP0, RSTATE);      /* x0 = powerpc_registers* */
-			emit_load_imm32(RTMP3, (int32_t)pc);
-			/* ABI: x0=regs, w1=pc, w2=EA, w3=value. Preserve EA before
-			 * replacing w1 with PC and move the logical value last. */
-			a64_mov_reg(RTMP3 + 1, RTMP2);
-			a64_mov_reg(RTMP2, RTMP1);
-			a64_mov_reg(RTMP1, RTMP3);
-			a64_mov_reg(RTMP3, RTMP3 + 1);
-			emit_load_imm64(16, (uint64_t)(uintptr_t)
-			    &ppc_jit_aarch64_rage128ps_selected_sink_store);
-			a64_blr(16);
-			ra_fp_reset();
-			emit_xl_msr_hoist_reload_if_active();
-			emit_epilogue_with_pc(pc + 4u);
-			if (all_paths_exit) *all_paths_exit = true;
-		}
 		return true;
 	}
 
@@ -28102,9 +27860,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
           ns_jit_indirect_site_armed(0x00f1591cu) ||
           ns_jit_indirect_site_armed(0x00f15920u);
       const char *const observer_controls[] = {
-          "NS_M18_2043_PIO_ASSOC",
-          "NS_M18_2043_CDEF16_PRODUCER", "NS_M18_2043_WDEF_RETURN",
-          "NS_M18_2043_WDEF_RESOURCE", "NS_LOADER_READ_OBSERVE"
+          "NS_LOADER_READ_OBSERVE"
       };
       for (const char *name : observer_controls) {
           const char *value = getenv(name);
@@ -28157,9 +27913,7 @@ bool ppc_jit_aarch64_init(size_t cache_size_kb)
           ns_jit_indirect_site_armed(JIT_RETRY_SC_PC) ||
           ns_jit_indirect_site_armed(JIT_RETRY_SC_PC + 4u);
       const char *const observer_controls[] = {
-          "NS_M18_2043_PIO_ASSOC",
-          "NS_M18_2043_CDEF16_PRODUCER", "NS_M18_2043_WDEF_RETURN",
-          "NS_M18_2043_WDEF_RESOURCE", "NS_LOADER_READ_OBSERVE"
+          "NS_LOADER_READ_OBSERVE"
       };
       for (const char *name : observer_controls) {
           const char *value = getenv(name);
@@ -29997,15 +29751,13 @@ static const char *jit_content_reuse_init(void)
           else if (ns_jit_gap_target_armed()) refused_by = "NS_JIT_GAP_TARGET_ONCE";
           static const char *const observer_env[] = {
               "NS_JIT_INDIRECT_PROFILE", "NS_JIT_DUMP_ARM64", "NS_LOG_PPCF", "NS_JIT_DEBUG_PC",
-              "NS_JIT_EMIT_DIGEST", "NS_JIT_INVALIDATION_SHADOW_AUDIT", "NS_SACRIFICE_VM_DECISION",
+              "NS_JIT_EMIT_DIGEST", "NS_JIT_INVALIDATION_SHADOW_AUDIT",
               "NS_JIT_CHAIN_WATCH", "NS_JIT_CHAIN_BREAK_PC", "NS_JIT_CHAIN_OWNER_PROFILE",
               "NS_JIT_COMPILE_CENSUS",
               "NS_JIT_CR_TRACE", "NS_JIT_CR0W_LOG", "NS_JIT_PROFILE_PC", "NS_JIT_PROFILE_DISASM",
               "NS_JIT_PHASE_AUTO", "NS_JIT_PHASE_SPAN", "NS_JIT_PHASE_PC", "NS_JIT_MAX_INSNS",
               "NS_JIT_SKIP_OPC", "NS_JIT_SKIP_XO", "NS_JIT_SKIP_XO19", "NS_JIT_SKIP_XO63",
               "NS_JIT_SKIP_SPR", "NS_JIT_SFX_QUEUE_PROBE", "NS_JIT_MMIO_SITE_CENSUS",
-              "NS_M18_2043_PIO_ASSOC", "NS_M18_2043_CDEF16_PRODUCER",
-              "NS_M18_2043_CDEF16_DECISION", "NS_M18_2043_WDEF_RETURN", "NS_M18_2043_WDEF_RESOURCE",
               "NS_M18_SHADOW_JIT_PROBE", "NS_M18_SHADOW_ACCESS_CENSUS", "NS_M18_PC_SAMPLE",
               "NS_M18_EXT_EOI_RING", "NS_M18_VM_ACTIVATION_LEDGER",
               "NS_M18_VM_POSTPUBLISH_PRODUCER_RECEIPT", "NS_M18_VM_POSTPUBLISH_SCHEDULER_RECEIPT",
@@ -31649,7 +31401,7 @@ static inline bool seq_span_pc_has_observer(uint32_t pc, uint32_t op)
 	    pc == 0x3f93e8e0u || pc == 0x3f8b67e4u || pc == 0x3f8b6818u ||
 	    pc == 0x3f8b7154u || pc == 0x3f8b72acu || pc == 0x3f8b73d4u)
 		return true;
-	if (wp4_native_site(pc) || jit_rage128ps_selected_sink_store_enabled(pc))
+	if (wp4_native_site(pc))
 		return true;
 	if (s_sfx_queue_probe_enabled && jit_sfx_process_probe_matches_runtime(pc, op))
 		return true;
@@ -31685,9 +31437,7 @@ static int try_emit_seq_span_coalesce(
 		return 0;
 	const bool lanes = jit_xlate_multi_lanes_refused(it0.is_store) ||
 	                   seq_span_skip_env_armed() ||
-	                   jit_2043_pio_armed() || jit_2043_cdef_decision_armed() ||
-	                   jit_pointer_chase_armed ||
-	                   jit_rage128ps_selected_sink_store_enabled(cur_pc);
+	                   jit_pointer_chase_armed;
 	if (lanes) {
 		++s_xl_seq_refused;
 		return 0;
@@ -32689,7 +32439,7 @@ static void sl_release_locals(const SelfLoopPlan &plan)
 static bool jit_self_loop_prescan(
 	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
 	bool in_dr_emulator, bool in_arena_emulator, int s_max_insns,
-	int sacrifice_vm_site, SelfLoopPlan &plan)
+	SelfLoopPlan &plan)
 {
 	plan = {};
 	plan.aux_slot = -1;
@@ -32706,14 +32456,14 @@ static bool jit_self_loop_prescan(
 	if (cr0w_enabled() || s_crtrace_pc != 0) return false;
 	if (jit_chain_break_armed || jit_vm_activation_boundaries_armed || jit_input_edge_trace_enabled())
 		return false;
-	if (jit_2043_pio_armed() || jit_2043_cdef_decision_armed() || jit_pointer_chase_armed)
+	if (jit_pointer_chase_armed)
 		return false;
 	if (wp3_arena_census_armed() || wp4_native_requested()) return false;
 	if (ns_virt_tick_armed() || ns_virt_tick_counting()) return false;
 	if (s_sfx_queue_probe_enabled || jit_fatal_map_armed) return false;
 	if (passive_native_emission.active || (s_jit_compile_policy && s_jit_compile_policy->canonical))
 		return false;
-	if (jit_target_words_enabled || sacrifice_vm_site != 0 || ext_eoi_ring_codegen_enabled())
+	if (jit_target_words_enabled || ext_eoi_ring_codegen_enabled())
 		return false;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (ns_cpu_state_snapshot_enabled() || ns_dr_stack_transition_observe_enabled() ||
@@ -33582,16 +33332,6 @@ bool ppc_jit_aarch64_compile_body(
 	 * and before any cache-full reset, which would retire every dormant body. */
 	if (jit_content_reuse_try(pc, ram, ramsize, out)) return true;
 
-	/* Classification reads only exact installed-PEF words and returns zero when
-	 * the explicit gate is off. A helper is emitted solely at an authenticated
-	 * semantic site, so ordinary blocks gain no runtime work and an indirect
-	 * application call is observed just like a direct one. */
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	const int sacrifice_vm_site = ppc_sacrifice_vm_decision_classify(pc);
-#else
-	const int sacrifice_vm_site = 0;
-#endif
-
 	/* A full metadata or chain-site pool must be reset before this block emits
 	 * code or records chain sites.  Resetting inside jit_bc_insert() would strand
 	 * direct branches without invalidation metadata, and letting chain_site_pool
@@ -33946,22 +33686,6 @@ bool ppc_jit_aarch64_compile_body(
 		emit_xl_msr_hoist_reload_if_active();
 	}
 
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (sacrifice_vm_site) {
-		if (s_arena_pin_active) emit_arena_pin_flush(false);
-		emit_load_imm32(0, sacrifice_vm_site);
-		emit_load_imm32(1, 1); /* engine=JIT */
-		emit_load_imm32(2, (int32_t)pc);
-		a64_ldr_w_imm(3, RSTATE, PPCR_GPR(1));
-		a64_ldr_w_imm(4, RSTATE, PPCR_GPR(3));
-		a64_ldr_w_imm(5, RSTATE, PPCR_GPR(4));
-		a64_ldr_w_imm(6, RSTATE, PPCR_LR);
-		emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_sacrifice_vm_decision_hit);
-		a64_blr(16);
-		emit_xl_msr_hoist_reload_if_active();
-	}
-#endif
-
 	/* P0 profiler: emit a per-block exec-count increment at the chain entry (after
 	 * the poll, so it counts blocks that actually run the body). Caught by both
 	 * dispatched and chained entries. RTMP0/RTMP1 are free here (pre-body, pre-RA).
@@ -34042,7 +33766,7 @@ bool ppc_jit_aarch64_compile_body(
 	SelfLoopPlan sl_plan = {};
 	jit_self_loop_prescan(pc, compile_insn_limit, ram, ramsize,
 	                      in_dr_emulator, in_arena_emulator, s_max_insns,
-	                      sacrifice_vm_site, sl_plan);
+	                      sl_plan);
 
 	ra_fp_reset();
 	pjit_unavail_gate_block_reset();   /* #1286/#2053: one MSR test per block */
@@ -34059,7 +33783,6 @@ bool ppc_jit_aarch64_compile_body(
 			!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
 			!s_jit_skip_any_armed && s_max_insns <= 0 &&
 			!jit_chain_break_target(pc) &&
-			!jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
 			!jit_pointer_chase_armed &&
 			!(s_jit_compile_policy && s_jit_compile_policy->canonical) &&
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -34224,7 +33947,6 @@ bool ppc_jit_aarch64_compile_body(
 		!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
 		!s_jit_skip_any_armed && s_max_insns <= 0 &&
 		!jit_chain_break_target(pc) &&
-		!jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
 		!jit_pointer_chase_armed &&
 		!(s_jit_compile_policy && s_jit_compile_policy->canonical) &&
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -34803,11 +34525,7 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_saverec_return_instruction(cur_pc, op);
 #endif
-		emit_2043_wdef_native_pre_store(cur_pc);
-		emit_2043_wdef_resource_native_pre_instruction(cur_pc);
-		emit_2043_pio_instruction(cur_pc,op,0);
 		emit_copy_call_instruction(cur_pc,op);
-		emit_2043_cdef_instruction(cur_pc,op);
 		emit_loader_read_instruction(cur_pc,op);
 
 		bool compile_one_exits = false;
@@ -35046,7 +34764,6 @@ bool ppc_jit_aarch64_compile_body(
 			    !vm_data_deopt && !s_jit_skip_any_armed &&
 			    !(jit_chain_break_target(pc) && n_compiled == 0) &&
 			    !xl_cold_near_tbz_split &&
-			    !jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
 			    !jit_pointer_chase_armed &&
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			    !ns_dr_stack_transition_observe_enabled() &&
@@ -35146,7 +34863,6 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    (s_xl_jit_emit || s_arena_bcctr_ft_allow_no_xlate) &&
 		    !ns_dr_stack_transition_observe_enabled() &&
-		    !jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
 #else
 		    s_arena_bcctr_ft_allow_no_xlate &&
 #endif
@@ -35214,7 +34930,6 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		s_dead_fprf = false;
 #endif
-		if (!compile_one_exits) emit_2043_pio_instruction(cur_pc,op,1);
 		if (jit_code_ptr != s_live_nzcv_code_ptr) {
 			s_live_nzcv_kind = JIT_NZCV_NONE;
 			s_live_nzcv_code_ptr = NULL;
@@ -36228,10 +35943,6 @@ extern "C" uint32_t ppc_jit_canonical_scalar_realm(
 		ns_rtbg_realm.kind = (uint32_t)kind;
 	}
 #endif
-	#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (ns_2043_pio_enabled() && write_access)
-		ppc_2043_pio_classify(instruction_pc,ea,(uint32_t)kind);
-	#endif
 	return (uint32_t)kind;
 }
 
@@ -36517,9 +36228,6 @@ static bool emit_canonical_scalar_terminator(uint32_t op, uint32_t pc,
 	}
 	emit_load_imm32(16, (int32_t)(pc + 4u));
 	a64_str_w_imm(16, RSTATE, PPCR_PC);
-	// This is after the direct host access. SLOW arms skip it and report from
-	// their existing interpreter completion boundary, including guest faults.
-	emit_2043_pio_instruction(pc,op,1);
 	uint32_t *fast_to_join = NULL;
 	if (join) {
 		fast_to_join = jit_code_ptr;
@@ -36847,11 +36555,7 @@ ppc_jit_aarch64_compile_canonical(
 		 * so this single pre-instruction callback is also correct for its inline
 		 * bridge. Never rewind it: the barrier may have spilled live guest state. */
 		emit_chrp_access_ledger_instruction_enter(cur_pc);
-		emit_2043_wdef_native_pre_store(cur_pc);
-		emit_2043_wdef_resource_native_pre_instruction(cur_pc);
-		emit_2043_pio_instruction(cur_pc,op,0);
 		emit_copy_call_instruction(cur_pc,op);
-		emit_2043_cdef_instruction(cur_pc,op);
 		emit_loader_read_instruction(cur_pc,op);
 		bool all_paths_exit = false;
 		/* A canonical instruction mapping alone does not authorize data. The seven
@@ -36885,8 +36589,6 @@ ppc_jit_aarch64_compile_canonical(
 #endif
 		const bool native = scalar_terminated ||
 			(!vm_data_deopt && compile_one(op, cur_pc, &all_paths_exit));
-		if (native && !scalar_terminated && !all_paths_exit)
-			emit_2043_pio_instruction(cur_pc,op,1);
 		if (!native || scalar_terminated || jit_code_ptr != s_live_nzcv_code_ptr) {
 			s_live_nzcv_kind = JIT_NZCV_NONE;
 			s_live_nzcv_code_ptr = NULL;

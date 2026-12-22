@@ -74,7 +74,7 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 			for (unsigned i = 0; i < sizeof loop / sizeof *loop; ++i)
 				put_ram(pc + i * 4, loop[i]);
 			SelfLoopPlan plan = {};
-			return jit_self_loop_prescan(pc, 64, ram, size, false, false, 0, 0, plan)
+			return jit_self_loop_prescan(pc, 64, ram, size, false, false, 0, plan)
 			       && plan.segmented;
 		};
 		const bool route = newsheep::nkdr::internal::guest_dsi_live_route_enabled();

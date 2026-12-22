@@ -86,19 +86,6 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertLess(single, exits)
         self.assertIn("jit_chain_break_single_blocks++;", compile_body[single:exits])
         self.assertIn("emit_epilogue_with_pc(cur_pc);", compile_body[single:exits])
-        case_36 = self.source.index("case 36: /* stw")
-        case_37 = self.source.index("case 37:", case_36)
-        stw = self.source[case_36:case_37]
-        trace = stw.index("emit_arena_stlog(4")
-        callback = stw.index("ppc_jit_aarch64_rage128ps_selected_sink_store", trace)
-        exit_block = stw.index("emit_epilogue_with_pc(pc + 4u)", callback)
-        self.assertLess(trace, callback)
-        self.assertLess(callback, exit_block)
-        self.assertIn("jit_rage128ps_selected_sink_store_enabled(pc)", stw)
-        self.assertIn('getenv("NS_M18_RAGE128PS_SELECTED_SINK")', self.source)
-        self.assertIn("pc == 0x103e6638u", self.source)
-        for reg in (1, 17, 29, 30):
-            self.assertIn(f"ra_materialize_gpr({reg});", stw)
 
         self.assertIn('"NS_JIT_CHAIN_BREAK_PC",', self.census)
         self.assertIn('"NS_M18_TRACEDB",', self.census)

@@ -19,14 +19,10 @@ SheepShaver/tools/lane-visibility-ratchet.json
 SheepShaver/tools/test_tool_test_runner_inventory.py
 SheepShaver/tools/tool-test-runner-backlog.json
 SheepShaver/tools/test_gates_task_portable.py
-SheepShaver/tools/test_jit_observer_gate_consistency.py
 SheepShaver/tools/test_interp_trace_gate_consistency.py
 SheepShaver/tools/test_guest_instruction_mmu_scope.py
 SheepShaver/tools/test_nk_dr_boundary_state_scope.py
 SheepShaver/tools/test_nk_dr_stack_transition_observer.py
-SheepShaver/tools/test_bridge_operands.py
-SheepShaver/tools/bridge-operand-test.cpp
-SheepShaver/tools/bridge-operand-binding-test.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ui_auth.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_caller_continuation.h
 SheepShaver/src/include/paged_mmu_live.h
@@ -52,13 +48,6 @@ SheepShaver/tools/fmc-lanes-core-test.cpp
 SheepShaver/tools/test_fmc_lanes_core.py
 SheepShaver/src/include/fmc_lanes_core.h
 SheepShaver/src/include/fmc_lanes_hooks.h
-
-# #2043 CDEF16 resource/PIO consumer observer and production-body fixture
-SheepShaver/src/include/ns_2043_cdef_observer.h
-SheepShaver/src/include/ns_2043_pio_observer.h
-SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-2043-cdef-observer.inc
-SheepShaver/src/machine/test_ns_2043_cdef_observer.cpp
-SheepShaver/src/machine/test_ns_2043_pio_observer.cpp
 
 # CPU-owned register/Tick snapshot mailbox and production adapter fixture
 SheepShaver/src/include/ns_cpu_state_snapshot.h
@@ -124,8 +113,6 @@ SheepShaver/src/machine/test_nk_mmu_trace.cpp
 SheepShaver/src/include/ns_htab_pte_snapshot_trace.h
 SheepShaver/src/include/ns_nk_copy_dsisr_trace.h
 SheepShaver/src/ns_nk_copy_dsisr_trace_test.cpp
-SheepShaver/src/include/ns_rage128ps_producer_trace.h
-SheepShaver/src/machine/test_ns_rage128ps_producer_trace.cpp
 SheepShaver/src/include/ns_trace_buffer.h
 SheepShaver/src/machine/ns_trace_buffer.cpp
 SheepShaver/src/machine/test_ns_trace_buffer.cpp
@@ -142,8 +129,6 @@ SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/wp4-context-native-fixture.inc
 SheepShaver/src/machine/test_wp4_context_return.cpp
 SheepShaver/src/kpx_cpu/ns_m18_same_store_observer.h
 SheepShaver/src/kpx_cpu/ns_m18_same_store_observer.cpp
-SheepShaver/src/kpx_cpu/src/cpu/ppc/c5_payload_landmark_census.h
-SheepShaver/src/kpx_cpu/src/cpu/ppc/c5_payload_landmark_census_test.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_illegal_opcode_census.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_illegal_opcode_census_test.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_selector_census.h
@@ -205,7 +190,6 @@ SheepShaver/tools/actual-tail-scalar-lanes.json
 SheepShaver/src/include/ns_lodr_value_journal.h
 SheepShaver/tools/test_lodr_value_journal.py
 SheepShaver/tools/checkload-emulop-guard-test.cpp
-SheepShaver/tools/source-route-test.cpp
 
 # Passive actual writer and caller observer with transition producer support.
 SheepShaver/src/include/ns_native_transition_observer.h

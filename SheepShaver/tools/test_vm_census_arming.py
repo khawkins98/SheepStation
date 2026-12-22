@@ -25,17 +25,13 @@ static uint32_t s_vm_sel_census_break_pc;
 static constexpr uint32_t NS_VM_SELECTOR_BRIDGE_PC = 0x6806da44;
 static constexpr uint32_t NS_VM_SEL_SILENCE_TICK_MASK = 1023;
 struct Census { void clear() {} } s_vm_sel_census, s_vm_sel_census_post;
-static int calls[8], states[8];
+static int calls[4], states[4];
 static void helper(unsigned i) { ++calls[i]; states[i] = s_vm_sel_census_state; }
 static void ns_vm_walk_arm() { helper(0); }
 static void ns_vm_ret_arm() { helper(1); }
 static void ns_vm_trail_arm() { helper(2); }
-static void ns_vm_cont_arm() { helper(3); }
-static void ns_vm_exec_arm() { helper(4); }
 static void ns_ui_auth_arm() {   // #2235: arms from NS_UI_AUTH alone, census or not
-    helper(5); const char *e = getenv("NS_UI_AUTH"); s_ui_auth_state = e && !strcmp(e, "1"); }
-static void ns_selection_arm(const char *,const char *) { helper(6); }
-static void ns_bridge_operand_arm(const char *) { helper(7); }
+    helper(3); const char *e = getenv("NS_UI_AUTH"); s_ui_auth_state = e && !strcmp(e, "1"); }
 static void ns_vm_selector_census_summary() {}
 '''
 MAIN = r'''
@@ -43,7 +39,7 @@ int main(int argc, char **argv) {
     assert(argc == 3);
     ns_vm_selector_census_arm();
     ns_vm_selector_census_arm(); // Re-entry must not duplicate initialization.
-    for (unsigned i = 0; i < 8; ++i)
+    for (unsigned i = 0; i < 4; ++i)
         if (calls[i] != 1 || states[i] != atoi(argv[1])) return 42;
     // #2235: the DR-arena hook flag is "census armed, or UI-AUTH armed on its own".
     if (s_dr_arena_hook_armed != atoi(argv[2])) return 43;

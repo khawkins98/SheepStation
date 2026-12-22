@@ -18,8 +18,6 @@ static unsigned foreign=0,reads=0,translations=0;
 static bool ns_dtrace_enabled(){return armed;}
 static bool probe_should_log(uint64 n){return n%16==0;}
 static int ppc_jit_aarch64_lookup_n_insns(uint32){return 4;}
-static void ns_vm_activation_observe_exact(void*,uint32,unsigned){foreign++;}
-static const unsigned NS_VM_ACT_HOOK_JIT_ENTRY=1;
 enum pml_regime_t{PML_IDENTITY,PML_SOFTMMU};
 static void *pml_live(){return nullptr;}
 static int pml_translate(void*,uint32,uint32*,pml_regime_t*){translations++;return 0;}

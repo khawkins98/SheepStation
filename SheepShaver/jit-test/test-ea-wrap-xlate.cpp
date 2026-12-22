@@ -102,7 +102,6 @@ int guest_xlate_add_aperture(const char *, uint32_t, uint32_t) { return 0; }
 bool guest_xlate_arm() { return true; }
 void guest_xlate_flush_all(const char *) {}
 void guest_xlate_reset_boot() {}
-bool ns_2043_pio_armed = false;
 bool ns_core99_native_engine_active() { return false; }
 int ns_detlog_on = 0;
 int ns_dispatch_68k_observers_armed() { return 0; }
@@ -206,11 +205,7 @@ int pml_live_span_dbat_translate() { return 0; }
 int pml_live_span_is_bat_identity() { return 0; }
 int pml_live_span_is_identity() { return 0; }
 int pml_live_translate_arch_data() { return 0; }
-void ppc_2043_cdef_instruction() {}
-int ppc_2043_pio_classify() { return 0; }
-void ppc_2043_pio_instruction() {}
-void ppc_jit_2043_wdef_native_observe() {}
-void ppc_jit_2043_wdef_resource_native_observe() {}
+/* Stubs kept only for standalone JIT harness linkage if referenced. */
 void ppc_jit_aarch64_rage128ps_selected_sink_store() {}
 int ppc_sacrifice_vm_decision_classify() { return 0; }
 void ppc_sacrifice_vm_decision_hit() {}

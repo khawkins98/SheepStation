@@ -75,8 +75,5 @@ require(MAIN, "new_mask = valid_mask & ~row.masks[sid]",
 require(MAIN, "row.counted = true", "completed-generation retention")
 require(MAIN, "ati_pixel_ledger_watch_offsets[index].load(std::memory_order_acquire) == 0u",
         "pre-takeover generation exclusion")
-require(PPC, "row.action_id == action.close_action_id", "authenticated close join")
-if "action_id == 6u" in PPC or "read-only action=6" in PPC:
-    raise AssertionError("hard-coded action 6 survived authenticated close conversion")
 require(INTERP, 'extern "C" bool ppc_interp_tracedb_status', "interpreter status")
 print("PASS: Rage128 pixel ledger source contract")

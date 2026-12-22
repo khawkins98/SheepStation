@@ -18,7 +18,8 @@ class LoaderReadObserverTest(unittest.TestCase):
   self.assertLess(helper.index('if (!enabled) return;'),helper.index('lazy_flush_cr0();'))
   self.assertLess(helper.index('ra_flush_all();'),helper.index('a64_blr(16);'))
   self.assertIn('ra_reset(); ra_fp_reset();',helper)
-  self.assertEqual(s.count('"NS_M18_2043_WDEF_RESOURCE", "NS_LOADER_READ_OBSERVE"'),2)
+  self.assertEqual(s.count('if (!strcmp(name,"NS_LOADER_READ_OBSERVE"))'),2)
+  self.assertIn('"NS_COPY_CALL_OBSERVE", "NS_LOADER_READ_OBSERVE"',s)
   self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),ipc,bi->di[k].opcode,1);')
                    + c.count('ns_loader_read_instruction(regs_ptr(),ipc,block_di[k].opcode,1);'),3)
   self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-'),4)
@@ -153,7 +154,7 @@ static bool RomCompatIsV0228(){return allowed;}
 static bool guest_range_ok(uint32_t ea,uint32_t base,uint32_t size){return uint64_t(ea)>=base&&uint64_t(ea)<uint64_t(base)+size;}
 static bool vm_is_mmio(uint32_t){return mmio;}
 static bool ns_m18_host_read16(uint64_t h,uint16_t *out){++reads;if(!memory.count(h))return false;*out=memory[h];return true;}
-static uint64_t ns_2043_fetch_host_addr(uint32_t ea){return ns_m18_natmem_emu_base+ea;}
+static uint64_t ns_loader_read_host_addr(uint32_t ea){return ns_m18_natmem_emu_base+ea;}
 static bool pml_live_translate_arch_data(uint32_t ea,uint32_t *pa){++dreads;*pa=ea+0x2000+(broken&&(ea&1)?2:0);return allowed;}
 static bool pml_live_translate_arch_instruction(uint32_t ea,uint32_t *pa){++ireads;*pa=ea+0x1000+(broken&&(ea&1)?2:0);return allowed;}
 static uint64_t pml_live_get_mutation_generation(){return 17;}
