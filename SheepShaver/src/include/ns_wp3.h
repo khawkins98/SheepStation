@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct NsWp3State { bool initialized, no_dec_ipl_copy, trap_latch, rfi_latch, edp_one_page, irp_one_page; };
+struct NsWp3State { bool initialized, explicit_list, no_dec_ipl_copy, trap_latch, rfi_latch, edp_one_page, irp_one_page; };
 inline NsWp3State &ns_wp3_state() { static NsWp3State s = {}; return s; }
 
 /* Explicit lists reject unknown, empty, and duplicate stages so a typo cannot
@@ -95,6 +95,7 @@ static inline bool ns_wp3_init_from_env(bool redirect_armed, FILE *out = stderr)
 		fprintf(out, "[WP3] REFUSED: edp-one-page with legacy redirect\n");
 		return false;
 	}
+	s.explicit_list = (value && *value);
 	s.edp_one_page = edp_one_page;
 	s.irp_one_page = irp_one_page;
 	s.no_dec_ipl_copy = no_dec;
@@ -148,6 +149,18 @@ static inline bool ns_wp3_trap_latch() { return ns_wp3_state().trap_latch; }
 static inline bool ns_wp3_rfi_latch() { return ns_wp3_state().rfi_latch; }
 static inline bool ns_wp3_edp_one_page() { return ns_wp3_state().edp_one_page; }
 static inline bool ns_wp3_irp_one_page() { return ns_wp3_state().irp_one_page; }
+
+/* #2041 graduation: under Coherent Memory (xlate_armed == true), Stage 8
+ * irp-one-page defaults ON unless an explicit NS_WP3=... override list omits
+ * irp-one-page. Keeps the [WP3] stages=... startup receipt unchanged while
+ * eliminating the 16 KiB mach_vm_remap and collateral by default. */
+static inline bool ns_wp3_irp_one_page_effective(bool xlate_armed)
+{
+	if (!xlate_armed)
+		return false;
+	const NsWp3State &s = ns_wp3_state();
+	return s.irp_one_page || !s.explicit_list;
+}
 
 /* #3116 Stage 3 applier liveness. The [WP3] selector receipt only says the
  * applier is permanent; these counts show it actually wrote exception entries,

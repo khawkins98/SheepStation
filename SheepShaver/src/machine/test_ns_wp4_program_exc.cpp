@@ -158,7 +158,7 @@ static void test_wiring(void)
 	const size_t duff = cpu.find("const int r = bi->size % 4;", precise);
 	CHECK(duff != std::string::npos);
 
-	const std::string jit = read_file("../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp");
+	const std::string jit = read_file("../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp");
 	const size_t observed = find_once(jit, "static bool jit_sysreg_priv_observed(void)\n{");
 	const size_t armed = jit.find("ns_wp4_program_exc_state().privileged", observed);
 	CHECK(armed != std::string::npos && armed < jit.find("\n}\n", observed));

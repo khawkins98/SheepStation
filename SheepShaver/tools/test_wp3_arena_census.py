@@ -40,12 +40,14 @@ class ArenaCensusBounds(unittest.TestCase):
 
 class ArenaCensusWiring(unittest.TestCase):
     def test_observes_before_translation_split_and_in_canonical_direct_arm(self):
-        text = (ROOT / 'src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp').read_text()
-        common = text.split('static void emit_shadow_base(', 1)[1].split('\n}', 1)[0]
+        jit_dir = ROOT / 'src/kpx_cpu/src/cpu/jit/aarch64'
+        mem_text = (jit_dir / 'ppc-jit-mem.cpp').read_text()
+        canon_text = (jit_dir / 'ppc-jit-canonical.cpp').read_text()
+        common = mem_text.split('void emit_shadow_base(', 1)[1].split('\n}', 1)[0]
         self.assertLess(common.index('emit_wp3_arena_attempt('), common.index('emit_xlate_fast_hit('))
-        canonical = text.split('static bool emit_canonical_scalar_terminator(', 1)[1]
-        direct = canonical.split('uint32_t *access = jit_code_ptr;', 1)[1].split('uint32_t *slow =', 1)[0]
-        self.assertIn('emit_wp3_arena_attempt(21, width, write, pc, true)', direct)
+        canonical = canon_text.split('static bool emit_canonical_scalar_terminator(', 1)[1]
+        direct = canonical.split('uint32_t *access = jit.emit.code_ptr;', 1)[1].split('uint32_t *slow =', 1)[0]
+        self.assertIn('emit_wp3_arena_attempt(jit, 21, width, write, pc, true)', direct)
 
 if __name__ == '__main__':
     unittest.main()

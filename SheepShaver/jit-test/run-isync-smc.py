@@ -45,16 +45,20 @@ SMC_HEX = (
 
 ASAN_CPP_SOURCES = [
     "../kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
+    "../kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp",
     "../kpx_cpu/src/cpu/ppc/ppc-decode.cpp",
     "../kpx_cpu/src/cpu/ppc/ppc-execute.cpp",
     "../kpx_cpu/sheepshaver_glue.cpp",
+    "../kpx_cpu/sheepshaver_glue_tests.cpp",
 ]
 
 ASAN_OBJ_REPLACE = {
     "obj/ppc-cpu.o",
+    "obj/ppc-cpu-observers.o",
     "obj/ppc-decode.o",
     "obj/ppc-execute.o",
     "obj/sheepshaver_glue.o",
+    "obj/sheepshaver_glue_tests.o",
 }
 
 
@@ -113,7 +117,7 @@ def build_asan_binary(tmpdir: str) -> str:
         obj_name = os.path.basename(src).replace(".cpp", ".o")
         obj_path = os.path.join(tmpdir, obj_name)
         cmd = ["clang++"] + cxx_flags + ["-c", src, "-o", obj_path]
-        subprocess.run(cmd, cwd=UNIX_DIR, check=True, capture_output=True, text=True, timeout=60)
+        subprocess.run(cmd, cwd=UNIX_DIR, check=True, capture_output=True, text=True, timeout=180)
         asan_objs.append(obj_path)
 
     makefile_path = os.path.join(UNIX_DIR, "Makefile")

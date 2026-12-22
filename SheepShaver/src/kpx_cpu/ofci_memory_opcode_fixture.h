@@ -7,7 +7,7 @@
  * interception, injected CPU snapshot or flat pointer provider is used. The
  * backend is deliberately unavailable: getprop needs no NVRAM data/persistence. */
 static bool ns_ofci_memory_fixture_active;
-static void ns_ofci_memory_fixture_note(const char *phase,uint32 value) {
+extern "C" void ns_ofci_memory_fixture_note(const char *phase,uint32 value) {
  if(ns_ofci_memory_fixture_active)fprintf(stderr,"[OFCI-CPU-FIXTURE] actual_entry phase=%s value=%08x\n",phase,value);
 }
 class NsOfciMemoryOpcodeFixture {

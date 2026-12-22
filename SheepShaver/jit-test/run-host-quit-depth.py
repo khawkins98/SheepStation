@@ -61,7 +61,7 @@ def strip_comments(t):
 
 
 src = Path(__file__).resolve().parent.parent / 'src'
-gl = strip_comments((src / 'kpx_cpu/sheepshaver_glue.cpp').read_text())
+gl = strip_comments((src / 'kpx_cpu/sheepshaver_glue_internal.h').read_text())
 lc = strip_comments((src / 'Unix/unix_lifecycle.cpp').read_text())
 bw = strip_comments((src / 'Unix/newworld_bus_wiring.cpp').read_text())
 assert re.search(r'void request_exec_return\(\)\s*\{\s*spcflags\(\)\.set\(SPCFLAG_CPU_TERMINAL_UNWIND\);\s*\}', gl), \

@@ -57,7 +57,7 @@ def production_sources():
 # the #402/#928 firewall by choosing its own name. Adding an entry is the
 # reviewed act. Everything else in these files, harness or not, stays policed.
 HARNESS_FIXTURE_FUNCTIONS = {
-    "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp": (
+    "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp": (
         "ns_test_data_mmu_parse_request",
         "ns_run_one_vector",
     ),
@@ -165,7 +165,7 @@ class GraduatedGateConsistencyCase(SourceAuditCase):
                         # its optional machine snapshot and is not a policy
                         # interpretation. The following test pins the adapter.
                         if (
-                            path == ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+                            path == ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
                             and name == "NS_MACHINE"
                         ):
                             continue
@@ -179,7 +179,7 @@ class GraduatedGateConsistencyCase(SourceAuditCase):
 
     def test_machine_config_has_one_boot_initializer_and_harness_adapter(self):
         main = read_source(MAIN_UNIX, errors="replace")
-        glue_path = ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+        glue_path = ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
         glue = read_source(glue_path, errors="replace")
         self.assertEqual(main.count("MachineConfigInit();"), 1)
         # One boot initializer in the glue's PRODUCTION span. The pinned harness

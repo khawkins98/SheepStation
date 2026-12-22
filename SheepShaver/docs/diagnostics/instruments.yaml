@@ -274,7 +274,7 @@ records:
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: "[NM-TRACE]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     lane_visibility: "DR dispatch hook beside NS_PROBE_68K (both execute sites); r24 must be a plausible 68k PC. Armed by --nm-reader trace on run_newworld or run_installed_target_check (run_newworld's auto choice off the *-v0228 profiles) and by WP3 stage 1 by design; holds dispatch observer bit NM_TRACE, so the JIT fast path is OFF ([#3175](https://github.com/khawkins98/NewSheep/issues/3175)). atexit summary installs= is the liveness witness."
     blind_to: "Lanes whose 68k dispatch bypasses the hook (VM-on post-publish); what was drawn, user dismissal, or alerts posted by other means. Removal is matched to install by NMRec address only."
     issue: null
@@ -864,7 +864,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_DR_A7_TRACE_SPONLY"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -912,7 +912,7 @@ records:
     superseded_by: null
     receipt: "atexit/SIGSEGV ring dump; pair with NS_TERM_DUMP for timeout"
   - name: "NS_DR_R24_START_BLOCK_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -924,7 +924,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_DR_R24_START_HOST_SHUTDOWN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -936,7 +936,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_DR_R24_START_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Adjacency-faithful 68k stream; optionally arm at an exact late anchor and cap cleanly"
     default: "off (unset)"
     output_marker: "[R24STREAM] armed/never-fired"
@@ -960,7 +960,7 @@ records:
     superseded_by: null
     receipt: "header reports armed state and postpublish=0/1; ordered tokens counted offline"
   - name: "NS_DR_R24_STREAM_MAX"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Adjacency-faithful 68k stream; optionally arm at an exact late anchor and cap cleanly"
     default: null
     output_marker: null
@@ -972,7 +972,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_DR_R24_STREAM_TMARK"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -1641,7 +1641,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_IJIT_JOIN_SCALAR"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp"
     purpose: "[#1166](https://github.com/khawkins98/NewSheep/issues/1166) R1, DEFAULT OFF: join the two FAST arms (EMU_DIRECT/NATMEM_DIRECT) of the canonical scalar transaction to a continuation instead of returning to the dispatcher, so the seven scalar load/store forms stop terminating the block. Codegen SHAPE only — continuation words ride the same sealed session, record set and per-word revalidation. Receipt `[IJIT] scalar continuation join armed=N`. See DIAGNOSTICS.md §`NS_IJIT_JOIN_SCALAR` and docs/archive/2026-11/newworld-boot/I1166-SCALAR-JOIN.md"
     default: null
     output_marker: null
@@ -1807,7 +1807,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_INTERP_RING"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Interpreter trace ring"
     default: "off (unset)"
     output_marker: "[IRING]"
@@ -1831,7 +1831,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_ITRACE_DUMP_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Interpreter instruction trace range / dump / EA watch"
     default: null
     output_marker: null
@@ -1843,7 +1843,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_ITRACE_HI"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Interpreter instruction trace range / dump / EA watch"
     default: null
     output_marker: null
@@ -1855,7 +1855,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_ITRACE_LO"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Interpreter instruction trace range / dump / EA watch"
     default: null
     output_marker: null
@@ -1867,7 +1867,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_ITRACE_WATCH_EA"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Interpreter instruction trace range / dump / EA watch"
     default: null
     output_marker: null
@@ -2037,7 +2037,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_CHAIN_SKIP_STALE_OWNER"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Default-on suppression of re-patching an exact dead source-translation incarnation; exact `=0` restores the legacy arm"
     default: null
     output_marker: null
@@ -2085,7 +2085,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_DEBUG_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Dump emitted ARM64 for a block / debug PC"
     default: "off (unset)"
     output_marker: "JIT-DBG"
@@ -2182,7 +2182,7 @@ records:
     superseded_by: null
     receipt: "[JIT-POINTER-CHASE] ARMED; MATCH pc=; FIRST-EXEC pc=; at most one OBSERVED source=; HISTORY retained= overwritten=; HOP sample= source= source_cell= raw= memory_word= loaded= cached_r12= r3= lr=; optional FIRST-MISMATCH; summary samples= native_hops=UNMEASURED; TERM-DUMP/DUMP-DONE on packaged timeout"
   - name: "NS_JIT_INDIRECT_FALLTHROUGH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 1, DEFAULT ON. The not-taken arm of a conditional bclr (condition and/or CTR test) or condition-only bcctr continues at pc+4 through the ordinary chained exit a not-taken bc uses, instead of returning to the C dispatcher; the taken arm is unchanged (bcctr: interpreter bridge, odd CTR included; bclr: native exit). The not-taken arm first tests the spcflags word (every bit but SPCFLAG_JIT_EXEC_RETURN) and takes today's unchained exit at PC=pc+4 when anything is pending, so pending interrupts are still serviced at the same PC. Observer-armed branches (NS_JIT_INDIRECT_PROFILE site, gap-target witness, passive caller receipts) keep the old exits. Literal 0 restores the old exits everywhere. Latched at first use."
     default: "on (unset); 0 = off"
     off_state: "printed-with-status"
@@ -2196,13 +2196,13 @@ records:
     superseded_by: null
     receipt: "[JIT-NOTTAKEN-FT] armed=1 sites_bclr=N sites_bcctr=N; jit-test/run-indirect-fallthrough.py"
   - name: "NS_JIT_JUMP_CACHE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 2 (the design's jump cache), DEFAULT ON (JIT_JUMP_CACHE_DEFAULT = 1); literal 0 is the rollback and restores the pre-stage-2 exits. On every default boot [READY-WORK]/[HB] blocks= and [RATE-HEALTH] blocks count C dispatches only: add [JIT-ILOOKUP] hits= (HB ilk_hits=) for the pre-stage-2 count, or compare like arms. The taken arm of bclr (including the exact-blr shortcut) and of an even-CTR branch-always or condition-only bcctr looks its target up in g_direct_rom[] (the dispatcher's own PC-indexed ROM table) and, when the target is a ROM PC with a live complete block, no spcflags bit but JIT_EXEC_RETURN is set (bit 11 = a deferred JIT flush is pending, ns_jit_flush_latch.h) and g_dispatch_observe_mask is zero (read at run time, so late arming is honoured), branches to the target's chain entry instead of returning to the C dispatcher. Any miss takes today's exit (bclr: PC=LR, return; bcctr: interpreter bridge, odd CTR included). Targets ROM only; sources not the arena or the DR window; RAM sources compiled under XLATE only while NS_JIT_JUMP_CACHE_RAM_SRC is on and the probe span lies inside the registered rom-area aperture; no site under NS_JIT_NO_CHAIN, NS_ICOUNT_EXACT=verify, a chain break, 68k dispatcher observers, the input-edge trace, NewClassic, NS_GUEST_INSTRUCTION_A64=1 or a published VM shadow. Under NS_JIT_VERIFY the observer mask is set, so every probe misses. 1 = on, 0 = off, unset = default; latched at first use."
     default: "on (unset); 0 = off (rollback); 1 = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT; [JIT-ILOOKUP] phase=ready|exit armed= sites_bclr= sites_bcctr= refused_xlate_ram_src= hits= ram_src_hits= ram_src_lift= miss_range= miss_mask= miss_flags= miss_flush= miss_tag= (hits and misses are dynamic counts from generated code; hits are NOT in [READY-WORK]/[HB] blocks or [RATE-HEALTH] blocks, which count C dispatches; HB carries ilk_hits= when on; =0 prints [JIT-ILOOKUP] DISABLED); [JIT-FLUSH-WAKE] phase= per-latch request counts and kept_by_check_spcflags= on every run"
     blind_to: "RAM and arena targets (never probed); interrupt delivery PCs; the interpreter and ijit lanes; trace-ring/NS_JIT_TRACE entries for hit transitions; whether a latch request came from generated code"
     issue: "2927"
@@ -2210,13 +2210,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP] ENABLED (or DISABLED under =0) at latch; [JIT-ILOOKUP] phase=ready armed=1 ... hits=N; [JIT-FLUSH-WAKE]; jit-test/run-indirect-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_ARENA"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 3b, DEFAULT ON (JIT_JUMP_CACHE_ARENA_DEFAULT = 1): the taken arm of bclr (the exact-blr shortcut and the general form) compiled from an ARENA source looks its target up in g_direct_arena[] (the dispatcher's own PC-indexed arena table) and, when the target is an arena PC [0x68000000,0x68100000) with a live complete block, no spcflags bit but JIT_EXEC_RETURN is set and g_dispatch_observe_mask is zero (full 64-bit word, read at run time; the Ticks route bit holds it non-zero until the producer latch fires), branches to the target's chain entry. Any miss takes today's exit (PC=LR, return). Sources and targets both arena (same NATMEM_EMU base). Stage 3c extends the same probe to the taken arm of an arena-source bcctr (its own switch NS_JIT_JUMP_CACHE_ARENA_BCCTR, which needs this one on: 0 here turns both arena probes off). Refused at compile time, counted by first reason: either switch off, no chaining, icount verify, chain break / VM-activation ledger / 68k dispatcher observers / input-edge trace, site observers, a published VM shadow, NewClassic, not the HEAVY arena, an NK fetch gap overlapping the arena. Literal 0 is the rollback: arena bclr then emits main's pre-3b exit (the deleted BTB fast path excepted). NS_JIT_JUMP_CACHE=0 also turns it off. 1 = on, 0 = off, unset = default; latched at first use."
     default: "on (unset); 0 = off (rollback of the arena probe only); 1 = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-ARENA]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT, HEAVY arena; [JIT-ILOOKUP-ARENA] arena=0|1 when the latch resolves; [JIT-ILOOKUP-ARENA] phase=ready|exit armed= sites_bclr= hits= miss_range= miss_mask= miss_flags= miss_flush= miss_tag= refused_<reason>= then the stage-3c bcctr_* fields (hits are NOT in [READY-WORK]/[HB] blocks= or jARN, which count C dispatches; HB carries ilk_arena_hits= = bclr + bcctr arena hits)"
     blind_to: "arena bcctr when NS_JIT_JUMP_CACHE_ARENA_BCCTR=0 (see that entry); ROM/RAM targets from arena sources and arena targets from other sources (cross-base, never probed); interrupt delivery PCs; dispatcher block-entry instruments for hit entries (PROGRESS-HWM, UI-AUTH countdown, trace ring); guest VM on (no probe after the VM-shadow publish)"
     issue: "2927"
@@ -2224,13 +2224,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP-ARENA] arena=N; [JIT-ILOOKUP-ARENA] phase=ready ... hits=N; jit-test/run-arena-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_ARENA_BCCTR"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 3c, DEFAULT ON (JIT_JUMP_CACHE_ARENA_BCCTR_DEFAULT = 1): the taken arm of an ARENA-source bcctr, for the forms stage 2 probes (branch always, condition only; CTR-decrementing forms stay on the bridge) and only with CTR even (odd CTR = Mixed Mode, sent to the interpreter bridge before the probe), runs stage 3b's arena probe (same range, full 64-bit observer mask read at run time, every spcflags bit but JIT_EXEC_RETURN incl. flush bit 11, g_direct_arena[] with code and chain_code live) and on a hit sets LR = pc+4 for LK, PC = target and branches to the target's chain entry. Any miss runs today's bridge (the interpreter executes the whole bcctr: PC = CTR & ~3, LR for LK) and returns to C. Same compile-time refusals as the arena bclr probe, counted by first reason in bcctr_refused_<reason>=. Literal 0 is the rollback of 3c alone (arena bcctr then emits main's words; the arena bclr probe stays on), which is also how a same-binary A/B isolates 3c. Needs NS_JIT_JUMP_CACHE_ARENA and NS_JIT_JUMP_CACHE on; either at 0 turns it off. 1 = on, 0 = off, unset = default; latched at first use."
     default: "on (unset); 0 = off (rollback of the arena bcctr probe only); 1 = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-ARENA]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT, HEAVY arena; [JIT-ILOOKUP-ARENA] arena_bcctr=0|1 when the latch resolves; [JIT-ILOOKUP-ARENA] phase=ready|exit ... bcctr_armed= sites_bcctr= bcctr_hits= bcctr_miss_range= bcctr_miss_mask= bcctr_miss_flags= bcctr_miss_flush= bcctr_miss_tag= bcctr_refused_<reason>= (bcctr hits are NOT in [READY-WORK]/[HB] blocks= or jARN; HB ilk_arena_hits= includes them)"
     blind_to: "odd-CTR bcctr (never probed, no counter moves); CTR-decrementing bcctr forms; ROM/RAM targets from arena sources and arena targets from other sources (cross-base, never probed); interrupt delivery PCs; dispatcher block-entry instruments for hit entries; guest VM on (no probe after the VM-shadow publish)"
     issue: "2927"
@@ -2238,13 +2238,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP-ARENA] arena_bcctr=N; [JIT-ILOOKUP-ARENA] phase=ready ... bcctr_hits=N; jit-test/run-arena-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_RAM_SRC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 RAM-to-ROM lift of the jump cache (NS_JIT_JUMP_CACHE), DEFAULT ON (JIT_JUMP_CACHE_RAM_SRC_DEFAULT = 1). Under Coherent Memory (XLATE armed) a RAM-source block's taken bclr/bcctr probes ROM targets too, but only while the probe's target range [0x50000000, +span) lies inside the rom-area aperture as ns_xlate_try_arm registered it (ns_xlate_rom_area_base/size); otherwise the site is refused and counted (refused_xlate_ram_src=). Why safe: rom-area is an XLATE aperture from arming on, so the dispatcher picks a ROM block by PC alone whatever the source; pending deferred-flush latches still send the probe to the dispatcher (bit 11). Literal 0 restores stage 2's refusal of RAM sources under XLATE without turning the jump cache off. No effect when XLATE is not armed (Routed memory already probes RAM sources) or when NS_JIT_JUMP_CACHE=0. 1 = on, 0 = off, unset = default; latched at first use."
     default: "on (unset); 0 = off (rollback of the lift only); 1 = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT under XLATE; [JIT-ILOOKUP] phase=ready|exit ... refused_xlate_ram_src= hits= ram_src_hits= ram_src_lift=0|1 (ram_src_hits is the part of hits= from RAM sources compiled under XLATE; refused_xlate_ram_src counts sites refused at compile time); [JIT-ILOOKUP] xlate_ram_src=0|1 when the latch resolves"
     blind_to: "RAM and arena targets (never probed); direct chains out of RAM (still refused); interrupt delivery PCs; guest VM on (no probe after the VM-shadow publish)"
     issue: "2927"
@@ -2252,13 +2252,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP] phase=ready armed=1 ... refused_xlate_ram_src=0 hits=N ram_src_hits=N ram_src_lift=1; jit-test/run-indirect-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_RAM"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 4 (RAM-target jump cache), DEFAULT ON (JIT_JUMP_CACHE_RAM_DEFAULT = 1). Under Coherent Memory (XLATE armed when the source was compiled), the taken arm of a bclr (the exact-blr shortcut and the general form; never bcctr) from a source that got a stage-2 probe, whose target misses the ROM range, calls ONE shared out-of-line stub laid at the start of the code cache. The stub asks the C dispatcher's IR=1 RAM question at run time and, on a full yes, the site branches to the target's chain entry: target < 0x50000000; observer mask word zero (64-bit, read now); spcflags zero but JIT_EXEC_RETURN (bit 11 = a pending deferred flush, told apart as flush); ns_xlate_requested and ns_xlate_armed non-zero; target outside both NanoKernel fetch gaps; MSR[IR] = 1; the fetch-class memo entry for the target page holds tag = page | PR | valid, the current 48-bit g_guest_tlb_fetch_epoch and class 2, giving key = frame page | mode; and the block-front slot holds an entry with that pc, xl_key equal to the key, complete, code and chain_code live (ppc_jit_aarch64_xlate_lookup's hit condition). Any failure takes today's exit (PC = target, return to C), counted by reason. Off (literal 0, NS_JIT_JUMP_CACHE=0 or NS_JIT_BLOCK_FRONT_CACHE=0) lays no stub and emits no site words. NS_M18_NK_COPY_ACCESS=1 also lays no stub (enforced: the dispatcher's copy-access custody force has no observer-mask bit the stub could test; the JIT reads the dispatcher's own latch at stub-lay time, so the two cannot disagree). 1 = on, 0 = off, unset = default; latched at JIT init (the first code-cache layout)."
     default: "on (unset); 0 = off (rollback of the RAM-target stub only); 1 = on; verify = shadow verify of the IR=1 arm ([#3218](https://github.com/khawkins98/NewSheep/issues/3218) review: the stub predicts and never jumps; the dispatcher grades every prediction, [JIT-ILOOKUP-RAM-VERIFY] arm=ir1; arms no observer bit)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-RAM]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT under Coherent Memory; [JIT-ILOOKUP-RAM] ram_tgt=<effective> (NS_JIT_JUMP_CACHE_RAM=<switch> ...) at JIT init; [JIT-ILOOKUP-RAM] phase=ready|exit armed= sites_bclr= hits= miss_<reason>= (not_ram mask flags flush xlate gap ir memo_tag memo_epoch memo_class front_empty front_pc front_key incomplete code chain) refused_<reason>= (switch nk_copy_access unarmed front_off no_stub) stub_words=; the policy line adds refused=<jump_cache_off|front_off|nk_copy_access> when the switch is on but ram_tgt=0. Hits are in neither [JIT-ILOOKUP] hits= nor miss_range= (its misses are inside miss_range=), and not in [READY-WORK]/[HB] blocks=; HB carries ilk_ram_hits= while the stub is laid; [JIT-FASTPATH] probe_hits= includes them and probe_miss_mask= its mask misses"
     blind_to: "IR=0 RAM targets (the IR=0 arm, NS_JIT_JUMP_CACHE_RAM_IR0, [#3218](https://github.com/khawkins98/NewSheep/issues/3218), has its own entry and fields); bcctr sites; arena sources; the NanoKernel fetch gaps (refused); Routed memory (XLATE not armed); guest VM on (no probe after the VM-shadow publish); targets whose memo entry or block-front slot is cold (they miss until a C dispatch refreshes them); dispatcher block-entry instruments for hit entries (PROGRESS-HWM samples, trace ring)"
     issue: "2927"
@@ -2266,13 +2266,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP-RAM] ram_tgt=1; [JIT-ILOOKUP-RAM] phase=exit armed=1 sites_bclr=N hits=N; jit-test/run-indirect-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_RAM_IR0"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     purpose: "[#3218](https://github.com/khawkins98/NewSheep/issues/3218) RAM jump cache stage 2 (the IR=0 arm of the NS_JIT_JUMP_CACHE_RAM stub), DEFAULT ON (JIT_JUMP_CACHE_RAM_IR0_DEFAULT = 1). When the stage-1 stub's IR test finds MSR[IR] = 0 it no longer refuses (miss_ir) but asks the C dispatcher's IR=0 question (ns_xlate_jit_fetch_class's IR=0 branch: key = page | 0, no memo): after the shared checks (target < 0x50000000, observer mask zero, spcflags zero but JIT_EXEC_RETURN, XLATE requested and armed, outside both NanoKernel fetch gaps) it requires target >= s1::LOW_END 0x00c00000 (the S1 low-memory divert, refused armed or not), target - RAMBase < RAMSize (read now), and the block-front slot holding that pc with xl_key = ns_xl_ir0_key(target), complete, code and chain_code live. ([#3380](https://github.com/khawkins98/NewSheep/issues/3380) item 2 retired the always-zero ns_vector_custody_latched check once the research vector route was deleted by [#2210](https://github.com/khawkins98/NewSheep/issues/2210).) Any failure takes today's exit, counted by reason. Not laid (the stage-1 stub, word for word) when 0, when the committed ROM is v02.27 or a v02.27 opcode-test scope is open at layout, or when the stage-1 stub is not laid (NS_JIT_JUMP_CACHE_RAM=0, NS_JIT_JUMP_CACHE=0, NS_JIT_BLOCK_FRONT_CACHE=0, NS_M18_NK_COPY_ACCESS=1). 1 = on, 0 = off, unset = default; latched at JIT init, the arm decision re-made at every stub layout."
     default: "on (unset); 0 = off (rollback of the IR=0 arm only; the IR=1 stub stays); 1 = on; verify = shadow verify (the arm predicts and never jumps; the dispatcher grades every prediction, [JIT-ILOOKUP-RAM-VERIFY] arm=ir0; arms no observer bit)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-RAM]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT under Coherent Memory; [JIT-ILOOKUP-RAM] ram_ir0=<effective> [refused=v0227|no_stub] (NS_JIT_JUMP_CACHE_RAM_IR0=<switch> ...) at JIT init; on the phase=ready|exit line, after stub_words=: hits_ir0= miss_ir0_<reason>= (low range front_empty front_pc front_key incomplete code chain) ir0=<laid this generation> ir0_refused=<none|switch|v0227|no_stub>. hits= stays IR=1 only; miss_ir= counts only IR=0 targets refused because the arm is not laid. IR=0 hits are not in [READY-WORK]/[HB] blocks= nor jRAM= (the NanoKernel's 0x00fxxxxx code is a RAM PC; jNK= is the ROM), nor in [XLATE] fetch_admit_ir0; HB carries ilk_ram_ir0_hits= while the arm is laid; [JIT-FASTPATH] probe_hits= includes them"
     blind_to: "v02.27 (arm not laid when the ROM is committed as v02.27 at layout); IR=0 targets below 0x00c00000 (the exception vectors, the Trampoline); bcctr sites; arena sources; the NanoKernel fetch gaps (refused); Routed memory; guest VM on; targets whose block-front slot is cold or held by another PC (they miss until C refreshes it); dispatcher block-entry counters for hit entries (jRAM, trace ring)"
     issue: "3218"
@@ -2280,13 +2280,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP-RAM] ram_ir0=1; [JIT-ILOOKUP-RAM] phase=exit ... stub_words=193 hits_ir0=N ... ir0=1 ir0_refused=none; jit-test/run-indirect-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_RAM_BCCTR"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_indirect_lookup_ram_bcctr_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp:jit_indirect_lookup_ram_bcctr_enabled"
     purpose: "Default-ON (1) extension of the validated RAM-target indirect jump cache stub (NS_JIT_JUMP_CACHE_RAM) to taken even-CTR branch-always and condition-only bcctr/bcctrl sites (targeting RAM CFM glue such as 0x000bdb74 under Coherent Memory). Odd CTR (Mixed Mode) bypasses the stub to the interpreter bridge; bcctrl writes LR = pc+4 only on stub hit (leaving LR untouched on miss or shadow-verify prediction). Literal 0 rolls back bcctr RAM probing while keeping bclr RAM probing active."
     default: "on (1)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-RAM]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT under Coherent Memory; [JIT-ILOOKUP-RAM] ram_bcctr=<effective> [refused=...] at JIT init; phase=ready|exit appends bcctr_armed= sites_bcctr= bcctr_refused_<reason>= after ir0_refused="
     blind_to: "odd CTR targets (Mixed Mode, bypassed to bridge); arena sources (handled by NS_JIT_JUMP_CACHE_ARENA_BCCTR); Routed memory (XLATE unarmed); NS_JIT_JUMP_CACHE_RAM=0 or NS_M18_NK_COPY_ACCESS=1"
     issue: "PR #8"
@@ -2300,7 +2300,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-VFP-FAST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "AArch64 JIT AltiVec FP codegen (emit_vfp_fused / emit_vfp_binary / emit_vfp_unary_est); [JIT-VFP-FAST] enabled=<0|1> at first AltiVec FP compile"
     blind_to: "non-AltiVec blocks, integer AltiVec ops, and interpreter execution"
     issue: "#36"
@@ -2328,7 +2328,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-VSAT-QC]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "AArch64 JIT saturating AltiVec codegen; [JIT-VSAT-QC] enabled=<0|1> at first saturating AltiVec compile"
     blind_to: "non-saturating AltiVec ops, vctsxs/vctuxs/vsumsws (non-QC saturation), and interpreter execution"
     issue: "#36"
@@ -2342,7 +2342,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-FP-VR-24REG]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "AArch64 JIT unified FP/VR RA (ra_fp_pool_range / ra_vr_pool_range); [JIT-FP-VR-24REG] enabled=<0|1> pool=<...> at first compile"
     blind_to: "interpreter execution and NS_JIT_FP_VR_UNIFIED=0 legacy split-pool runs"
     issue: "#36"
@@ -2356,7 +2356,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-FP-VR-RA]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "AArch64 JIT FP and AltiVec codegen (ra_fp_load / ra_fp_store / ra_vr_load / ra_vr_store); [JIT-FP-VR-RA] unified=<0|1> pool=<...> at first FP/AltiVec compile"
     blind_to: "integer-only blocks and interpreter execution"
     issue: "#36"
@@ -2370,7 +2370,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-VR-RA]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "AArch64 JIT AltiVec codegen (ra_vr_load_or / ra_vr_store_or / emit_load_vr / emit_store_vr); [JIT-VR-RA] enabled=<0|1> regs=<v8..v31|v16..v31|v24..v31> unified=<0|1> at first AltiVec compile"
     blind_to: "non-AltiVec blocks and interpreter execution"
     issue: "PR #8 / #36"
@@ -2392,12 +2392,12 @@ records:
     superseded_by: null
     receipt: "[EXC-RATE] ARMED (NS_EXC_RATE_SAMPLE=1 ...)"
   - name: "NS_JIT_MMIO_FAST_DISPATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_mmio_fast_dispatch_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp:jit_mmio_fast_dispatch_enabled"
     purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Wave 12 Track 2 default-ON inline steady-state direct-guarded MMIO thunk dispatch in ppc_jit_mmio_thunk_dispatch(). Collapses site-id lookup, direct-guard verification, and 16-bit byte-swap without A64MemAccess copying or out-of-line A64MMIOThunkLoadValue/A64SwapForWidth calls while preserving exact counters, ns_core99_native_engine_active fail-stop guard, MMIOAccessPCScope attribution, and census fallback. Literal 0 restores legacy multi-helper dispatch."
     default: "on (1)"
     couples_behaviour: "true"
     output_marker: "[MMIO-DISPATCH]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     lane_visibility: "AArch64 JIT generic MMIO backpatch thunk dispatch (ppc_jit_mmio_thunk_dispatch) for armed 16-bit direct-guarded sites."
     blind_to: "Cold first hits, direct-guard misses, non-MMIO raw replays, and census-armed runs (all fall through to the generic path)."
     issue: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493)"
@@ -2431,7 +2431,7 @@ records:
     superseded_by: null
     receipt: "[JIT-INVALIDATION] page_index=1 (NS_JIT_INVALIDATION_PAGE_INDEX, [#3493](https://github.com/khawkins98/NewSheep/issues/3493); default)"
   - name: "NS_JIT_MMIO_PATCH_REACH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) MMIO hot-site patching policy, DEFAULT ON (reach). A JIT guest access to device space takes a host Mach fault that mmio_machfault.cpp emulates; at 8 faults per native site the JIT rewrites the site into a BL to the MMIO thunk. Reach: fault counts are keyed by code-cache generation in a 512x8 set-associative table with least-recently-faulting eviction (stale and dead-code entries cannot block a live site; a patched site frees its slot); the compilers lay another copy of the thunk between blocks every 64 MiB so every site is within BL range; the patched-site registry holds 4096 sites per cache generation. Literal 0 (legacy) restores the pre-[#3174](https://github.com/khawkins98/NewSheep/issues/3174) behaviour as rollback and matched control: 1,024-entry never-cleared table that refuses a site once its 8-slot probe neighbourhood is full, one thunk at cache start (sites beyond +-128 MiB refused), 256-site registry. Latched at JIT init. NS_MMIO_THUNK_SELFTEST raises the code cache to 384 MiB for its far-site lane only."
     default: "on (unset); 0 = legacy (rollback/control); 1 = on"
     off_state: "printed-with-status"
@@ -2445,13 +2445,13 @@ records:
     superseded_by: null
     receipt: "[MMIO-SITE-PATCH] policy=reach; exit line with unpatched= and its reasons; jit-test/run-vector-memory-native.sh (far lane, both policies); src/machine test_mmio_machfault"
   - name: "NS_JIT_MMIO_PATCH_RAW_LOAD"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) raw-load MMIO patching, DEFAULT ON. The JIT follows every width>1 guest load with a REV of the same register except the byte-reversed loads lwbrx/lhbrx, which are a bare little-endian LDR/LDRH. The backpatcher used to require that REV (the swap contract: it NOPs the REV and the thunk delivers the architectural value), so every lwbrx/lhbrx device site stayed on the ~7 us host-fault path; on Mac OS 9.2.2 that is the NanoKernel's OpenPIC interrupt-acknowledge read, ~806k faults per install. On: such a site is patched with one word (LDR -> BL, next word untouched) and the thunk delivers exactly what the LDR would have loaded (the raw image, zero-extended) on the device path, the direct-guard path and the non-device raw replay; MMIO_PATCH_MODE_RAW_LOAD. Literal 0 restores the refusal (swap_contract=) as rollback and matched control. Stores (stwbrx/sthbrx included) were always patchable and are unchanged. Latched at JIT init."
     default: "on (unset); 0 = refuse unpaired loads (rollback/control); 1 = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[MMIO-SITE-PATCH]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     lane_visibility: "legacy AArch64 JIT with the MMIO bus (NewWorld); [MMIO-SITE-PATCH] raw_load=<on|off> at JIT init; the exit line's raw_load=<on|off> raw_load_patched=N (sites patched as raw loads, a subset of patched=); with it off, the refused faults are in swap_contract="
     blind_to: "which guest instruction owns a raw-load site (NS_JIT_MMIO_REFUSAL_CENSUS with it off names refused ones); the thunk's own cost per access after patching; per-device split"
     issue: "3174"
@@ -2459,7 +2459,7 @@ records:
     superseded_by: null
     receipt: "[MMIO-SITE-PATCH] raw_load=on; exit raw_load_patched=; jit-test/run-vector-memory-native.sh (brx lanes near and far, negative control, rollback control); src/machine test_mmio_machfault and test_a64_mmio_decode"
   - name: "NS_JIT_MMIO_SITE_ID"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     purpose: "[#3242](https://github.com/khawkins98/NewSheep/issues/3242) O(1) site lookup in the MMIO thunk, DEFAULT ON. Every thunk call must find its patched site's registry record from the return address; that was a binary search over up to 4096 sorted sites (NS_JIT_MMIO_SITE_BINARY_SEARCH), about 1.5% of emulation-thread time in a 9.2.2 install copy ([#3174](https://github.com/khawkins98/NewSheep/issues/3174) census). On: a direct-mapped 8192-slot table keyed by a hash of the site address holds the record index; it is used only when the index is below the live count and that record's site equals this site (the search's own match test), otherwise the search runs and refills the slot. Cleared at every full cache reset. It does not check that the host word is still the BL the record describes (the search never did). Literal 0 restores the search on every call as rollback and matched control. Latched at JIT init."
     default: "on (unset); 0 = search every call (rollback/control); 1 = on"
     off_state: "printed-with-status"
@@ -2473,12 +2473,12 @@ records:
     superseded_by: null
     receipt: "[MMIO-SITE-PATCH] site_id=on; exit [MMIO-SITE-ID]; jit-test/run-vector-memory-native.sh (site-id lane: identity-poison and stale-record bounds cases, rollback control)"
   - name: "NS_JIT_MMIO_SLIM_THUNK"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_mmio_slim_thunk_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp:jit_mmio_slim_thunk_enabled"
     purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Wave 10 Track 2 default-ON slim MMIO backpatch thunk (widened for 24-reg FP/VR RA V8..V31 + FPSR preservation) saving/restoring live full 128-bit FP+VR RA registers q8..q31 (12 STP + 12 LDP, 640 B stack frame) instead of all 32 Q registers (q0..q31, 768 B frame). Literal 0 restores the legacy 32-Q-reg thunk as a rollback and matched control."
     default: "on (1)"
     couples_behaviour: "true"
     output_marker: "[MMIO-THUNK]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     lane_visibility: "AArch64 JIT generic MMIO backpatch thunk (lay_mmio_thunk) at init and full cache resets."
     blind_to: "Direct-guarded MMIO fast paths (NS_JIT_MMIO_SITE_DIRECT) and non-MMIO memory accesses."
     issue: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493)"
@@ -2486,7 +2486,7 @@ records:
     superseded_by: null
     receipt: "[MMIO-THUNK] slim=1 frame=640 qregs=24 (NS_JIT_MMIO_SLIM_THUNK, [#3493](https://github.com/khawkins98/NewSheep/issues/3493); default)"
   - name: "NS_JIT_MMIO_REFUSAL_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) census of refused MMIO patch sites, DEFAULT OFF; literal 1 arms it (latched at JIT init). For each (native site, code generation, refusal reason) that the backpatcher refused: refusal count, the decoded access (load/store, width, rt), the site word and the word after it (paired_swap=), the first and last guest EA, the owning guest block and native offset, and, with NS_JIT_FATAL_MAP=1, the guest instruction (src= src_op=) from the block's compile-time source map. Bounded at 64 keys; faults at keys that do not fit are counted in overflow_faults=. The owner lookup runs once per key on the Mach handler thread; each refused fault also pays a scan of the used keys. A diagnostic arm: it adds work on refused faults only and changes no patch decision."
     default: "off"
     off_state: "absent-line"
@@ -2792,13 +2792,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_NATIVE_SYSREG"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_native_sysreg_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp:jit_native_sysreg_enabled"
     purpose: "[#2927](https://github.com/khawkins98/NewSheep/issues/2927) WP5 C2 kill switch, DEFAULT ON (literal 0 disables): the AArch64 JIT compiles mfspr/mtspr SRR0/SRR1 (SPR 26/27) and SPRG0-3 (SPR 272-275), mfmsr, mfsr and mfsrin as one load/store on the register struct and keeps the block running, instead of bridging each word to the interpreter and ending the block. The default-on retry-tail reuse certificate table follows the same switch (2 NanoKernel leaders with native SPRG, the original 4 with =0). SRR writes still bridge when NS_M18_2337_SHUTDOWN_HISTORY is armed; all classes bridge when NS_CONTRACT_TRIPWIRE or the privileged-exception trial is armed. =0 restores the bridge for every class."
     default: "on (unset; literal 0 disables)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-NATIVE-SYSREG]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp"
     lane_visibility: "legacy AArch64 JIT compile_one (main and canonical block compilers); printed once at the first decision"
     blind_to: "DEC, mftb, SDR1/BAT/DSISR/DAR/PVR and unknown SPRs, mtmsr, mtsr/mtsrin, rfi, sc and tw, which always bridge; the interpreter and the standalone rom-harness. A dispatcher hook keyed on the exact PC after a moved word no longer sees a block start there."
     issue: "2927"
@@ -2806,7 +2806,7 @@ records:
     superseded_by: null
     receipt: "[JIT-NATIVE-SYSREG] on|off"
   - name: "NS_JIT_NO_CHAIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Bug-isolation kill switches. Also forced on by the ROM harness (SheepShaver/rom-harness/rom-harness.cpp, PR [#1913](https://github.com/khawkins98/NewSheep/issues/1913)) before ppc_jit_aarch64_init(): chaining let a tested block run into blocks compiled earlier in the scan, which produced the ROM+0x0760b0 and ROM+0x05133c mismatches (CLAIM-REF: 1902-ROM-HARNESS-0760B0-IS-A-JIT-BRANCH-DEFECT status=WITHDRAWN). The harness prints 'Chain sites recorded: N' and refuses to score (exit 3) unless N is 0; the JIT's own exit line reads [JIT-CHAIN] recorded=0. So make test-rom does not exercise chaining; make test-jit and boots do."
     default: "off (unset)"
     output_marker: null
@@ -2842,7 +2842,7 @@ records:
     superseded_by: null
     receipt: "Actual A64 emission and interpreter/JIT register differential fixtures; live performance UNMEASURED"
   - name: "NS_JIT_NO_OE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Bug-isolation kill switches"
     default: null
     output_marker: null
@@ -3046,18 +3046,18 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_SKIPPOLL_SELF_CHAIN_REFUSE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_chain_refuse_skip_poll_self"
+    source_anchor: null
     purpose: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289) option 2 A/B gate, default-off (only the literal 1 arms). Refuses a direct chain from a block that skips the entry spcflags poll (DR/arena emulator ranges) straight back to ITSELF, at both live-edge points (compile-time chain and back-patch); the refused site keeps its standard epilogue, so each iteration returns to the C dispatcher, which polls. Straight-line skip-poll chains and longer cycles (A->B->A) are untouched. The [JIT-CHAIN-SKIPPOLL] exit line counts self_loops (live skip-poll self-chains) and self_refused. Behaviour-coupling: it changes chaining, so any READY claim needs the pre-registered A/B on [#2289](https://github.com/khawkins98/NewSheep/issues/2289)."
     default: "off (unset; literal 1 arms)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed="
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: null
     lane_visibility: "AArch64 JIT direct chains whose source and target are the same skip-poll block"
     blind_to: "multi-block cycles; interpreter lanes; whether any loop actually delayed an interrupt"
     issue: "[#2289](https://github.com/khawkins98/NewSheep/issues/2289)"
     added: "2026-10-02"
-    superseded_by: null
+    superseded_by: "#1952 structural cycle-safe skip-poll chaining (jit_chain_allow_skip_poll_edge)"
     receipt: "[JIT-CHAIN-SKIPPOLL] self-chain refuse armed=N at first chain attempt; exit line self_loops= self_refused="
   - name: "NS_JIT_SKIP_OPC"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
@@ -4046,7 +4046,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_BOOT_LADDER"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: "off (unset)"
     output_marker: "[BOOT-LADDER] / SUMMARY"
@@ -4058,7 +4058,7 @@ records:
     superseded_by: null
     receipt: "bounded liveness SUMMARY with sample/change/unreadable counts and final values"
   - name: "NS_M18_BOOT_LADDER_CELLS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4070,7 +4070,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_BOOT_LADDER_TICKS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4094,7 +4094,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_BOMB_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_bombpc_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_bombpc_enabled"
     purpose: "Default-off bounded 68k vector-4 frame, r24 transfer, live VM page descriptor/PTE, and selected-view probe for guest-authored ON256"
     default: "off (unset)"
     output_marker: "[BOMB-PC]"
@@ -4106,7 +4106,7 @@ records:
     superseded_by: null
     receipt: "First validated vector-4 frame plus bounded target-stream and explicit READABLE/REFUSED view/map lines"
   - name: "NS_M18_BOMB_PC_MAX"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_bombpc_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_bombpc_enabled"
     purpose: "Bound the number of vector-stub captures in the NS_M18_BOMB_PC diagnostic"
     default: "first capture"
     output_marker: "[BOMB-PC]"
@@ -4118,7 +4118,7 @@ records:
     superseded_by: null
     receipt: "BOMB-PC summary prints the configured capture bound and observed fires"
   - name: "NS_M18_CFMREG_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4538,7 +4538,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DWELL_WORK"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4796,7 +4796,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_FRAME_WATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: "off (unset)"
     output_marker: "[FRAMEW]"
@@ -4808,7 +4808,7 @@ records:
     superseded_by: null
     receipt: "bounded A7/stack/checksum/PC rings plus explicit depth split"
   - name: "NS_M18_FRAME_WATCH_BAND"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4820,7 +4820,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_FRAME_WATCH_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4832,7 +4832,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_FRAME_WATCH_SELFTEST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4844,7 +4844,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_FRAME_WATCH_SPLIT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4856,7 +4856,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_FRAME_WATCH_TOP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: "[FRAMEW]"
@@ -5400,7 +5400,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_JSR_LEDGER_SELFTEST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -5412,7 +5412,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_JSR_LEDGER_WITNESS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -5776,7 +5776,7 @@ records:
     superseded_by: null
     receipt: "`[NK-KDP] FIXTURE edp_live=10dff000 edp_one_page=1`."
   - name: "NS_TEST_FOREIGN_LOWFETCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_foreign_lowfetch_run"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_test_foreign_lowfetch_run"
     purpose: "Opcode-harness fixture, single mode only, values fetch|host-read|handler|cpu-scope0|nonresident (anything else is rejected); cpu-scope0 sets the harness-only ns_xlate_test_cpu_thread_override so the fixture thread classifies as the CPU thread with no DR=1 scope (expected: HOST-LIVE-KEPT and the old fail-stop); nonresident reads a non-resident Mac page on a host thread (expected: resolve -1 and the old fail-stop). Recreates Virtual PC 6.1's foreign-SDR1 state without a guest: S1a and XLATE armed with static low end 0x3000, NanoKernel identity at kernel SDR1 RAMBase+0x00e0001f / KDP RAMBase+0x00dfe000 == SPRG0, live SDR1 00be0000, and a Mac OS FlatPageList mapping logical 00800abc to frame RAMBase+0x00b00abc. fetch: an IR=0 bctrl to physical 00800000 must run without an alias-tail access; host-read: ReadMacInt32(00800abc) on a separate pthread must resolve via the kernel identity; handler: the identified-reader entry inside a DR=1 HLE scope must keep the live (refusing) behaviour. Driven by jit-test/run-host-tail-foreign.sh."
     default: "off (unset)"
     off_state: "absent-line"
@@ -5790,7 +5790,7 @@ records:
     superseded_by: null
     receipt: "`[NK-KDP] FIXTURE-LOWFETCH RESULT mode=... gpr5=00000001 pc=10008000 ...` plus, for host-read/handler, `[NK-KDP] HOST-KERNEL-RESOLVE #1 ea=00800abc resolve=1 pa=10b00abc`."
   - name: "NS_TEST_MACHINE_CONFIG"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:NS_TEST_MACHINE_CONFIG"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:NS_TEST_MACHINE_CONFIG"
     purpose: "Opcode-harness only, single mode, exactly `1` (else the vector is rejected): ns_run_one_vector performs the boot's MachineConfigInit capture before the vector runs, so graduated gates (MachineFrontierGate) resolve from env in the harness as they do at boot. Used by jit-test/run-nk-kdp-identity.sh to honour an explicit NS_M18_NK_KDP_LIVE=1. When unset, ordinary single vectors skip this capture. Other fixtures can still initialize the config."
     default: "off (unset)"
     off_state: "absent-line"
@@ -5804,7 +5804,7 @@ records:
     superseded_by: null
     receipt: "`[MACHINE] profile=... mmio_bus=...` before the vector's receipts."
   - name: "NS_TEST_MMU_FOREIGN_SDR1"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_mmu_foreign_sdr1_requested"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_test_mmu_foreign_sdr1_requested"
     purpose: "Opcode-harness fixture variant, only `1` with NS_TEST_DATA_MMU=stw-protection-rfi or NS_TEST_INSTRUCTION_MMU=protection-rfi or le-protection-rfi (other values or scenarios are rejected): the tested PTE lives in a foreign HTAB at 0x00e00000 while the declared NanoKernel identity stays at SDR1 0x00f00000 / KDP 0x00efe000 == SPRG0, so the fault must reach the kernel handler and rfi must retry through the foreign HTAB. Driven by jit-test/run-nk-kdp-identity.sh."
     default: "off (unset)"
     off_state: "absent-line"
@@ -5818,7 +5818,7 @@ records:
     superseded_by: null
     receipt: "`[NK-KDP] FIXTURE data|instruction foreign-sdr1 ... kernel_context=0 mode=identity` and raw pte*_pa=00e011xx with handler_count=1."
   - name: "NS_TEST_GUEST_VECTORS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_guest_vectors_setup"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_test_guest_vectors_setup"
     purpose: "Opcode-harness fixture, single mode only, values foreign|kernel|badstub|noslot (anything else is rejected). Maps physical [0, 0x10000), admits it to the guest-vector reader and arms S1a, plants the measured stub shapes from ppc_encode mnemonics (full stub at 0x300/0x400/0x500/0x600/0x700/0x800/0x900/0xC00, short stub at 0xF00/0xF20, a 0x180 dispatcher with the measured four-word prefix), a foreign table at RAMBase+0x100000 and one recording handler per vector, and seeds the NanoKernel identity (KDP RAMBase+0xdfe000, kernel SDR1 RAMBase+0xe0001f). foreign: SDR1 00be0000 and SPRG0 RAMBase+0x102000 (Foreign realm); kernel: the kernel's SDR1/SPRG0; badstub: the DEC and sc slot loads altered; noslot: [SPRG3+0x24] and [SPRG3+0x30] zero. Driven by jit-test/run-guest-vectors.sh."
     default: "off (unset)"
     off_state: "absent-line"
@@ -5832,7 +5832,7 @@ records:
     superseded_by: null
     receipt: "`[EXC-GUEST-VEC] FIXTURE mode=foreign realm=foreign sdr1=00be0000 sprg0=10102000 sprg3=10100000 identity_kdp=10dfe000 low=00010000`."
   - name: "NS_TEST_MMU_FOREIGN_VECTORS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_mmu_foreign_vectors_requested"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_test_mmu_foreign_vectors_requested"
     purpose: "Opcode-harness fixture variant, only `1`, honoured with NS_TEST_MMU_FOREIGN_SDR1=1 on NS_TEST_DATA_MMU=stw-protection-rfi or NS_TEST_INSTRUCTION_MMU=protection-rfi or le-protection-rfi: the foreign context also owns SPRG0 (0x00d02000) and SPRG3 (0x00d00000), as Virtual PC 6.1 does, so the fault must enter physical 0x300/0x400 (the full stub planted from mnemonics), whose dispatch reaches a foreign handler at 0x00d01000 that repairs the PTE and rfi's; the retried access completes through the foreign HTAB and the NanoKernel handler never runs. Also arms S1a. Driven by jit-test/run-guest-vectors.sh."
     default: "off (unset)"
     off_state: "absent-line"
@@ -5894,7 +5894,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_NO_EMULOP_BRIDGE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Disable the EmulOp F-line bridge"
     default: null
     output_marker: null
@@ -5906,7 +5906,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_NO_FW_HANDOFF"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Disable FW-handoff patch"
     default: null
     output_marker: null
@@ -6242,7 +6242,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_PC_PROF"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6254,7 +6254,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_PC_PROF_HALT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6270,7 +6270,7 @@ records:
     purpose: "*(undescribed — see handler)*"
     default: "off (any nonempty value enables; 0 or nonnumeric parses as every-entry, not a 256-entry default)"
     output_marker: "[PC-SAMPLE]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     lane_visibility: null
     blind_to: null
     issue: null
@@ -6814,7 +6814,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RD_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -6890,7 +6890,7 @@ records:
     purpose: "Opt-in runtime prevalence census for native JIT shadow-base selection, canonical IJIT scalar realm verdicts and shadow BODY intersections, and interpreted SUBPAGE arena accessor transactions; no per-access clock. These populations are different and must not be summed or treated as timing."
     default: "off (unset; 1 arms at startup before JIT translation)"
     output_marker: "[SHADOW-ACCESS]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     lane_visibility: "Native JIT pre/post active flag: read/write attempted base selections and post selected routes. Canonical IJIT scalar pre/post classifier verdicts by realm, plus postpublish DR=1 BODY intersection attempts by read/write and final verdict with same-lane checked anchors. Interpreter pre/post address-call anchors; SUBPAGE arena successful accessor transactions and BODY/TAIL/EMU bytes. Each phase prints NON-MEASUREMENT without its own anchor."
     blind_to: "Completed JIT loads/stores, cost per access, host C++ vm_* callers, MMIO exits in the interpreted lane, post-selection split/redirects, and Finder timing. IJIT BODY intersection does not establish host backing or cover the physical-only tail. HOST_ALIAS does not use the SUBPAGE byte planner."
     issue: "[#1164](https://github.com/khawkins98/NewSheep/issues/1164)"
@@ -7162,7 +7162,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_TRACE_68K_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "*(undescribed — see handler)*"
     default: "off (unset)"
     output_marker: "68k trace PC filter"
@@ -7174,7 +7174,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_TRACE_68K_WATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7426,7 +7426,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_VECTOR_HIST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7498,7 +7498,7 @@ records:
     superseded_by: null
     receipt: "fail-closed bounded StartVM transaction ledger with authenticated continuation and result"
   - name: "NS_M18_VM_CS_BRACKET"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7570,7 +7570,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_VM_POSTPUBLISH_R24"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7869,13 +7869,13 @@ records:
     superseded_by: null
     receipt: "Phase, PID and counters."
   - name: "NS_TEST_WP3_LINE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_run_one_vector"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_run_one_vector"
     purpose: "Selects the private WP3 line fixture in the AArch64 single-vector opcode harness. The fixture checks actual mtmsr and RFI, restart SRR0, terminal priority and nested IRQ return behavior."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[WP3-LINE-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Synthetic PPC dispatcher and resolved DEC vector in the native JIT and explicit interpreter, with additional forced-interpreter ring coverage."
     blind_to: "ROM execution, installed guest lifecycle and runtime backstop attribution."
     issue: "[#3116](https://github.com/khawkins98/NewSheep/issues/3116)"
@@ -7981,7 +7981,7 @@ records:
     superseded_by: null
     receipt: "jit-test/run-xl-cross-chain.py checks the default, explicit rollback and enabled code."
   - name: "NS_XLATE_CROSS_PAGE_CHAIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf3 Coherent Memory (XLATE) cross-page RAM chains, DEFAULT ON. A static JIT edge between two RAM-PC blocks on different 4 KiB pages chains behind an inline guard that re-asks the fetch-class memo (IR=1: MSR[IR]=1, memo tag = target page|PR, current fetch epoch, key = the target block's compile key) or checks MSR[IR]=0 (IR=0 owner, key = own page); any mismatch returns to the dispatcher. Literal 0 restores the earlier refusal (no cross-page RAM chain). Latched at first use. Unarmed XLATE (Routed) emits nothing."
     default: "on (unset); 0 = off"
     off_state: "printed-with-status"
@@ -7995,7 +7995,7 @@ records:
     superseded_by: null
     receipt: "[XLATE] cross-page RAM chains armed=N (NS_XLATE_CROSS_PAGE_CHAIN, [#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf3); [XLATE] REPORT cross_chain{armed= sites_ir1= sites_ir0= direct= linked= link_refused= guard_fail=}"
   - name: "NS_JIT_XLATE_FAST_HIT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) WP6 Coherent Memory (XLATE) translated-access fast hit path, DEFAULT ON (single default NS_XLATE_FAST_HIT_DEFAULT in ppc-jit.cpp). Every legacy-JIT guest data access emitted while XLATE is armed takes a 13-instruction hit path (12 for a byte access) instead of the 23-instruction overlay: the data-TLB mirror is reached with ADRP, one LDP loads the entry, and one EOR+CBNZ compares a second tag (ftag = page|0xffe|PR, written beside the old tag by ns_xlate_jit_tlb_put) against the page of the access's last byte with MSR[PR] in bit 0, so the page-straddle, privilege and validity checks are one compare and no hit instruction writes NZCV. The route chosen for every access is the overlay's (hit, miss call, keep-route, slow exit); misses, fills and slow exits are its own code. Literal 0 emits the overlay exactly as before (rollback and matched control). Latched at the first XLATE data-access emission. Unarmed XLATE (Routed) emits neither."
     default: "on (unset); 0 = the old overlay (rollback/control); any other value = on"
     off_state: "printed-with-status"
@@ -8009,7 +8009,7 @@ records:
     superseded_by: null
     receipt: "[XLATE] fast hit armed=N (NS_JIT_XLATE_FAST_HIT, [#3174](https://github.com/khawkins98/NewSheep/issues/3174) WP6; default|env); [XLATE] REPORT fast_hit{armed= sites= adrp= abs_table= bytes_per_site= overlay_sites= overlay_bytes_per_site=}; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_DR0_KEEP_COMPACT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) compact real-mode (MSR[DR]=0) keep target on the WP6 fast-hit path, DEFAULT ON (single default NS_JIT_DR0_KEEP_COMPACT_DEFAULT in ppc-jit.cpp). For non-arena blocks (RMEMBASE == JIT_MEM_BASE) with no translation-time overlay/census/VM-shadow/NK-split/EDP-redirect/canonical/mutant lane armed, redirects the fast-hit TBZ W11,#4 (DR=0) directly to MOV X10,X19 ; B done with no NZCV save/restore, replacing the 14-instruction legacy tail. Arena blocks and any armed lane refuse compaction at translation time and keep the legacy tail verbatim. Literal 0 opts out."
     default: "on (unset); 0 = off (legacy DR=0 tail); any other value = on"
     off_state: "printed-with-status"
@@ -8023,7 +8023,7 @@ records:
     superseded_by: null
     receipt: "[DR0-KEEP-COMPACT] armed=N (NS_JIT_DR0_KEEP_COMPACT, [#3174](https://github.com/khawkins98/NewSheep/issues/3174); default|env); [DR0-KEEP-COMPACT] REPORT armed= sites= refused_arena= refused_lane=; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_MSR_HOIST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3174](https://github.com/khawkins98/NewSheep/issues/3174) Direction 2 Stage 1 block-level W12 MSR hoist on the WP6 fast-hit path, DEFAULT ON (single default NS_JIT_MSR_HOIST_DEFAULT in ppc-jit.cpp). For blocks whose pre-scan finds >= 2 memory ops, loads PPCR_MSR once into W12 after chain_entry_start + spcflags poll + pre-body observers (before insn_code_offset[0]) so ABI, chained, and intra-block paths all observe fresh MSR; each emit_xlate_fast_hit site omits its per-site LDR W11,[RSTATE,#MSR] and tests W12 in TBZ and BFXIL. Reloads W12 after unhandled emit_emulop_fline_bridge fallthrough, ppc_jit_aarch64_pointer_chase_hit, and all mid-body diagnostic C-ABI observers (emit_dispatch_trace, emit_saverec_return_instruction, emit_loader_read_instruction, emit_copy_call_instruction, emit_2043_*, emit_chrp_access_ledger_instruction_enter); refuses hoisting when ns_dr_stack_transition_observe_enabled() is armed; blocks with < 2 memory ops and canonical compiles emit zero extra instructions. Literal 0 opts out."
     default: "on (unset); 0 = off (per-site LDR W11); any other value = on"
     off_state: "printed-with-status"
@@ -8037,7 +8037,7 @@ records:
     superseded_by: null
     receipt: "[XL-MSR-HOIST] armed=N (NS_JIT_MSR_HOIST, [#3174](https://github.com/khawkins98/NewSheep/issues/3174); default|env); [XL-MSR-HOIST] REPORT armed= blocks= sites_saved= reloads= refused=; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_MULTI_XLATE_FAST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3492](https://github.com/khawkins98/NewSheep/issues/3492) Candidate 1 single-base XLATE fast path for multi-word lmw/stmw (rd <= 30), DEFAULT ON (single default NS_JIT_MULTI_XLATE_FAST_DEFAULT in ppc-jit.cpp). Emits emit_xlate_fast_hit(RTMP0, width, store, fh) once for the contiguous [EA, EA + (32-rd)*4) span; on hit/fill, serves all (32-rd) words from a single ADD X10,X10,W0,UXTW base with RA-preserving register moves, falling back to the per-word loop on DR=0/aperture/keep without RA divergence. Gated off when per-word observer/test/canonical lanes are armed; Stage 6 EDP transfer preflight still runs up front. Literal 0 opts out."
     default: "on (unset); 0 = off (legacy per-word loop); any other value = on"
     off_state: "printed-with-status"
@@ -8051,13 +8051,13 @@ records:
     superseded_by: null
     receipt: "[XL-MULTI-FAST] armed=N (NS_JIT_MULTI_XLATE_FAST, [#3492](https://github.com/khawkins98/NewSheep/issues/3492); default|env); [XL-MULTI-FAST] REPORT armed= lmw= stmw= words_saved= refused=; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_JUMP_CACHE_RAM_FLAT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Item 10.1 flat 16B RAM front cache, ADRP globals, 64-bit fetch-memo epoch_cls_ctr decode, and RAM-first probe ordering for RAM-source indirect jumps, DEFAULT ON (JIT_JUMP_CACHE_RAM_FLAT_DEFAULT=1). Maintains a 4 KiB-aligned 16B {pc, xl_key, chain_code} front array alongside jit_bc_front[] so emit_ilk_ram_stub loads all three in one LDP without pointer chasing and RAM sources probe RAM straight-line before branching B.EQ to the cold ROM probe. Literal 0 rolls back to legacy pointer-chasing jit_bc_front[] + emit_load_imm64 + ROM-first ordering."
     default: "on (unset); 0 = off (legacy pointer-chasing RAM stub + ROM-first ordering); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-RAM]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT RAM-target indirect jump-cache stub (emit_ilk_ram_stub) and RAM-source bclr/bcctr probes"
     blind_to: "ROM-only and arena-only indirect jumps, shadow verify mode (always uses legacy pointer-chasing front path)"
     issue: "36"
@@ -8065,13 +8065,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP-RAM] ram_flat=N (NS_JIT_JUMP_CACHE_RAM_FLAT, #36; default|env); jit-test/run-indirect-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_ARENA_FLAT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Track 1 Step 1 flat arena chain_code lookup table for emit_indirect_lookup_arena, DEFAULT ON (JIT_JUMP_CACHE_ARENA_FLAT_DEFAULT=1). Maintains a 4 KiB-aligned chain_table[JIT_DIRECT_ARENA_SIZE] alongside g_direct_arena[] (leaving jit_bc_entry and retry-SC/tail untouched) so arena->arena bclr/bcctr probes use ADRP for the observer mask and chain_table and collapse the entry->code/chain_code dependent dereference and 3 CBZs into one LDR + one CBZ. Literal 0 opts out to legacy g_direct_arena[] + emit_ldp_code_chain + emit_load_imm64."
     default: "on (unset); 0 = off (legacy g_direct_arena[] lookup); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-ARENA]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT arena->arena bclr/bcctr inline jump-cache probes"
     blind_to: "non-arena indirect lookups (ROM/RAM probes keep g_direct_rom[] / RAM stub)"
     issue: "3493"
@@ -8093,13 +8093,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ILOOKUP-ARENA-SELFTEST] mutant=<name>; jit-test/run-arena-lookup.py"
   - name: "NS_JIT_ARENA_PIN_GPRS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Track 1 Step 2 + [#36](https://github.com/khawkins98/NewSheep/issues/36) cross-block pinning of hot DR 68k GPRs (r24->x21, r27->x22, r29->x23, r3->x24, r4->x25) across arena->arena chained jumps, DEFAULT ON (JIT_ARENA_PIN_GPRS_DEFAULT=1). Preloads W21..W25 once at ABI entry before chain_entry_start, keeps x26..x28 as 3 dynamic LRU slots, omits pinned stores on chained B and arena jump-cache hits, flushes W21..W25 unconditionally on every non-chained exit / miss / cold XLATE slow exit / C-ABI call, enforces hard arena chain isolation, and defers pinned update-form writebacks until after emit_guest_* under XLATE. Literal 0 opts out to legacy P8-only preload + ra_flush_all()."
     default: "on (unset); 0 = off (legacy P8 preload + ra_flush_all); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ARENA-PIN]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT in_arena_emulator blocks (excluding phase_auto_site)"
     blind_to: "non-arena blocks (ROM/RAM keep standard block-local RA)"
     issue: "3493"
@@ -8107,13 +8107,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ARENA-PIN] armed=N (NS_JIT_ARENA_PIN_GPRS, [#3493](https://github.com/khawkins98/NewSheep/issues/3493) Step 2; default|env); jit-test/run-arena-lookup.py"
   - name: "NS_JIT_LR_FORWARD"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/NewSheep/issues/36) Intra-block mtlr rS -> bclr/blr register forwarding, DEFAULT ON (JIT_LR_FORWARD_DEFAULT=1). Keeps the architectural PPCR_LR store at mtlr rS so intervening faults and observers remain exact, while forwarding the live cached host RA register via MOV at bclr/blr when unmodified since mtlr to avoid the store-to-load forwarding stall. Literal 0 opts out to LDR W0/W2, [RSTATE, #PPCR_LR]."
     default: "on (unset); 0 = off (LDR PPCR_LR from RSTATE); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-LR-FWD]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT blocks with mtlr followed by bclr or blr"
     blind_to: "blocks without an intra-block mtlr before bclr/blr"
     issue: "36"
@@ -8121,13 +8121,13 @@ records:
     superseded_by: null
     receipt: "[JIT-LR-FWD] armed=N (NS_JIT_LR_FORWARD, [#36](https://github.com/khawkins98/NewSheep/issues/36); default|env); jit-test/run-arena-lookup.py"
   - name: "NS_JIT_ARENA_XLATE_HOIST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/NewSheep/issues/36) Cross-block arena XLATE MSR/TLB pinning, DEFAULT ON (JIT_ARENA_XL_HOIST_DEFAULT=1). Preloads packed MSR (W12), load TLB base (X13), and store TLB base (X14) once at ABI entry before chain_entry_start for pinned arena blocks under XLATE fast-tight, eliminating per-op MSR packing and ADRP on 1-load/1-store arena blocks while reloading on every arena-reachable C-ABI call. Literal 0 opts out to per-block >=2-mem-op hoisting."
     default: "on (unset); 0 = off (per-block >=2-mem-op hoist only); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ARENA-XL-HOIST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT pinned arena blocks under XLATE fast-tight"
     blind_to: "non-arena blocks, non-XLATE runs, or NS_JIT_ARENA_PIN_GPRS=0"
     issue: "36"
@@ -8135,13 +8135,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ARENA-XL-HOIST] armed=N (NS_JIT_ARENA_XLATE_HOIST, [#36](https://github.com/khawkins98/NewSheep/issues/36); default|env); jit-test/run-arena-lookup.py"
   - name: "NS_JIT_ARENA_DISPATCH_OPT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 3 W3-C arena indirect-dispatch optimization, DEFAULT ON (JIT_ARENA_DISPATCH_OPT_DEFAULT=1). Preloads X7=&g_dispatch_observe_mask and X8=&s_direct_arena_chain_block.chain_table[0] once at arena ABI entry via shared leaf stub, accumulates bclr hits in X6 (flushed to chain_table[-16] on every arena exit/C-call for exact counts), schedules speculative UBFX+LDR X3 before range/mask/flags checks to hide L2 latency, and fuses observe_mask|masked_spcflags into one hot ORR+CBNZ with exact cold miss attribution. Literal 0 opts out to Wave 2 arena probe."
     default: "on (unset); 0 = off (Wave 2 arena probe); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ARENA-DISP-OPT]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT pinned arena blocks with flat jump cache armed"
     blind_to: "non-arena blocks, NS_JIT_ARENA_PIN_GPRS=0, or NS_JIT_JUMP_CACHE_ARENA_FLAT=0"
     issue: "36"
@@ -8149,13 +8149,13 @@ records:
     superseded_by: null
     receipt: "[JIT-ARENA-DISP-OPT] armed=N (NS_JIT_ARENA_DISPATCH_OPT, #36 Wave 3; default|env); jit-test/run-arena-lookup.py"
   - name: "NS_JIT_ARENA_BCCTR_FT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 3 W3-C arena condition-only non-linking bcctr fallthrough continuation, DEFAULT ON (JIT_ARENA_BCCTR_FT_DEFAULT=1). Keeps the dominant not-taken fallthrough of arena conditional bcctr (such as 68067f64/68067da0 bcctr 12,5 -> bclr 5,8) inline without RA flush or block exit (preserving s_lr_shadow_ppc) while deferring the rare taken bcctr probe+bridge to a cold tail with snapshotted dirty non-pinned GPRs. Literal 0 opts out to terminating blocks at bcctr."
     default: "on (unset); 0 = off (terminate block at bcctr); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ARENA-BCCTR-FT]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT pinned arena blocks with condition-only non-linking bcctr under XLATE"
     blind_to: "non-arena blocks, unconditional/linking bcctr, non-XLATE runs, or NS_JIT_ARENA_BCCTR_FT=0"
     issue: "36"
@@ -8163,7 +8163,7 @@ records:
     superseded_by: null
     receipt: "[JIT-ARENA-BCCTR-FT] armed=N (NS_JIT_ARENA_BCCTR_FT, #36 Wave 3; default|env); jit-test/run-arena-lookup.py"
   - name: "NS_JIT_SEQ_SPAN_COALESCE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#3493](https://github.com/khawkins98/NewSheep/issues/3493) Track 1 Step 3B compile-time contiguous sequential-base XLATE coalescing, DEFAULT ON (NS_JIT_SEQ_SPAN_COALESCE_DEFAULT=1). Coalesces consecutive straight-line D-form loads or stores sharing (rA != 0, is_store) within a <=128 B span (Pattern 1) and non-update + update lwz/lwzu or stw/stwu pairs (Pattern 2) into one upfront emit_xlate_fast_hit(EA_lo, span, is_store) + direct LDUR/STUR fast path with zero-RA-divergence keep: fallback and post-done: update writeback. Literal 0 opts out to per-instruction emit_guest_* translation."
     default: "on (unset); 0 = off (per-instruction emit_guest_*); any other value = on"
     off_state: "printed-with-status"
@@ -8177,7 +8177,7 @@ records:
     superseded_by: null
     receipt: "[XL-SEQ-COALESCE] armed=N (NS_JIT_SEQ_SPAN_COALESCE, [#3493](https://github.com/khawkins98/NewSheep/issues/3493) Step 3B; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_XLATE_OOL_LEGACY"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Out-of-line XLATE legacy base-selection fallback stub (PR #16 / #15), DEFAULT ON (NS_JIT_XLATE_OOL_LEGACY_DEFAULT=1). Moves the inline emit_shadow_base fallback out of every Coherent Memory XLATE fast-hit load/store site into a single shared cache-start AArch64 leaf stub (s_xl_legacy_stub), cutting legacy_bytes_per_site by >90%. Literal 0 opts out to inline emit_shadow_base."
     default: "on (unset); 0 = off (inline emit_shadow_base); any other value = on"
     off_state: "printed-with-status"
@@ -8191,7 +8191,7 @@ records:
     superseded_by: null
     receipt: "[XL-OOL-LEGACY] armed=N (NS_JIT_XLATE_OOL_LEGACY, #15; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_XLATE_HOT_COLD"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Hot/cold split for XLATE fast-hit sites with shared miss and slow-exit trampolines (PR #21 / #15), DEFAULT ON (NS_JIT_XLATE_HOT_COLD_DEFAULT=1). Defers cold miss, slow-exit, DR=0 compact, and OOL-legacy paths into a per-block cold section emitted after the block epilogue so the hot body keeps only the 10-11 insn hit path and falls straight through to LDR/STR. Literal 0 opts out to inline cold tails."
     default: "on (unset); 0 = off (inline cold tail); any other value = on"
     off_state: "printed-with-status"
@@ -8205,7 +8205,7 @@ records:
     superseded_by: null
     receipt: "[XL-HOT-COLD] armed=N (NS_JIT_XLATE_HOT_COLD, #15; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_XLATE_FAST_TIGHT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Tightened XLATE fast-hit hot path (#15), DEFAULT ON (NS_JIT_XLATE_FAST_TIGHT_DEFAULT=1). Packs MSR[DR]/MSR[PR]/0xfee into W12 to fold the DR/PR/valid check into one BFXIL (eliminating hot TBZ), hoists ns_xlate_jit_tlb load/store base pointers into X13/X14 per block, and absorbs scalar 2/4/8-byte EA-wrap guards into the deferred cold tail (cutting total hot overhead from 15 insns / ~84 B / 5 branches down to 7 insns / 28 B / 1 branch). Literal 0 opts out to unpacked W12, per-site ADRP, and inline EA-wrap guards."
     default: "on (unset); 0 = off (unpacked W12, per-site ADRP, inline EA-wrap); any other value = on"
     off_state: "printed-with-status"
@@ -8219,7 +8219,7 @@ records:
     superseded_by: null
     receipt: "[XL-FAST-TIGHT] armed=N (NS_JIT_XLATE_FAST_TIGHT, #15; default|env); jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_VEC_XLATE_FAST"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Single-probe 128-bit XLATE fast path for AltiVec lvx/lvxl/stvx/stvxl (#36), DEFAULT ON (NS_JIT_VEC_XLATE_FAST_DEFAULT=1). Runs emit_xlate_fast_hit(RTMP0, 16, store, fh) once for the 16-byte aligned span (never page-straddling or 2^32-wrapping) and transfers directly into/from VR RA via LDR/STR Q [X10, W0, UXTW] + REV32.16B (~9 hot insns, 0 store-forwarding stalls), routing DR=0/aperture/non-RAM keep to the cold 4-word MMIO-decodable fallback. Literal 0 opts out to the legacy 4-word loop."
     default: "on (unset); 0 = off (legacy 4-word loop); any other value = on"
     off_state: "printed-with-status"
@@ -8233,7 +8233,7 @@ records:
     superseded_by: null
     receipt: "[XL-VEC-FAST] armed=N (NS_JIT_VEC_XLATE_FAST, #36; default|env); [XL-VEC-FAST] REPORT armed= lvx= stvx= probes_saved= cold_split= refused=; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_XLATE_COLD_FLUSH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Move ns_xl_flush_and_clean() out of the XLATE hot path into the cold XLATE slow-exit arm (#36 Item #5), DEFAULT ON (NS_JIT_XLATE_COLD_FLUSH_DEFAULT=1). Defers update-form rA writeback until after emit_guest_* completes for all 32-bit update forms and snapshots dirty GPR/FPR/VR slots for flush only on the cold slow-exit path before ppc_jit_interp_one (plus flushing dirty VR before cold 4-word stvx keep fallback). Literal 0 opts out to hot pre-memory ns_xl_flush_and_clean()."
     default: "on (unset); 0 = off (hot pre-memory ns_xl_flush_and_clean); any other value = on"
     off_state: "printed-with-status"
@@ -8247,13 +8247,13 @@ records:
     superseded_by: null
     receipt: "[XL-COLD-FLUSH] armed=N (NS_JIT_XLATE_COLD_FLUSH, #36; default|env); [XL-COLD-FLUSH] REPORT armed= sites= hot_stores_saved= cold_stores= fallback=; jit-test/run-xlate-fast-hit.py"
   - name: "NS_JIT_XLATE_LEAF_FASTFILL"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "2-tier -mgeneral-regs-only leaf fast-fill for XLATE JIT data-TLB misses (#36 Item 10.2b), DEFAULT ON (NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT=1). Tier-1 (ns_xlate_jit_leaf_fill in dedicated -mgeneral-regs-only TU ns_xlate_jit_leaf.c with zero extern calls and zero FP/SIMD/FPCR/FPSR, objdump-verified) serves the 80-90% C-TLB RAM hit -> asymmetric 2048/512 JIT-TLB fill case while ns_xlate_jit_miss_stub saves only caller-saved GPRs and NZCV, skipping all 32 Q-regs (512 B) and serializing MRS/MSR FPCR/FPSR. C-TLB misses, MMIO, eager apertures, non-contiguous or cold straddles, faults, and literal 0 fall back to Tier-2 full Q+FPCR+FPSR ns_xlate_jit_miss."
     default: "on (unset); 0 = off (Tier-2 full Q0-Q31 + FPCR + FPSR miss path); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[XL-LEAF-FASTFILL]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT data-TLB misses under XLATE (ns_xlate_jit_miss_stub)"
     blind_to: "non-XLATE runs, interpreter lanes, C-TLB misses, MMIO/aperture accesses, and runs with NS_JIT_XLATE_LEAF_FASTFILL=0"
     issue: "36"
@@ -8261,13 +8261,13 @@ records:
     superseded_by: null
     receipt: "[XL-LEAF-FASTFILL] armed=N (NS_JIT_XLATE_LEAF_FASTFILL, #36; default|env); [XLATE] REPORT leaf_fastfill{armed= hits= fallbacks= straddle_armed= straddle_hits= straddle_fallbacks=}; jit-test/run-xlate-fast-hit.py; tools/test_xlate_leaf_nosimd.py"
   - name: "NS_JIT_XLATE_LEAF_STRADDLE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "Tier-1 -mgeneral-regs-only contiguous-PA 4 KiB page-straddle fast path in ns_xlate_jit_leaf_fill (#36 Wave 3 W3-B1), DEFAULT ON (NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT=1). When a scalar, lmw/stmw, or SEQ-SPAN-COALESCE access straddles a 4 KiB boundary and BOTH page0 and page1 already hit the C-TLB with pa1 == pa0 + 0x1000 inside one RAM extent, zero eager-aperture overlap, and S1 consistency, returns the native host base without Q0-Q31/FPCR/FPSR spill, without PTE R/C mutation, and without inserting into the single-page JIT TLB. Eliminates the 53.8M CINEBENCH 2003 heap-straddle cliff and MacBench/Speedometer straddle slow exits. Literal 0 falls back to Tier-2 / interpreter for all straddles."
     default: "on (unset); 0 = off (straddles fall back to Tier-2/interpreter); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[XL-LEAF-STRADDLE]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT 4 KiB page-straddling data accesses under XLATE (ns_xlate_jit_leaf_fill)"
     blind_to: "non-XLATE runs, interpreter lanes, discontiguous PA straddles, cold-page straddles, MMIO/aperture straddles, and runs with NS_JIT_XLATE_LEAF_FASTFILL=0 or NS_JIT_XLATE_LEAF_STRADDLE=0"
     issue: "36"
@@ -8303,7 +8303,7 @@ records:
     superseded_by: null
     receipt: "[JIT-CENSUS] ARMED scope=legacy-aarch64-jit-compiles report=ready,exit; [JIT-CENSUS] when=ready|exit compiles= attempted= distinct_pcs= first= refill_after_flush= ... ; inval_src= blocks_invalidated= regen=; shape{...}; pcs_compiled_3plus=; top pc= n= key="
   - name: "NS_M18_ZONE_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -8339,7 +8339,7 @@ records:
     superseded_by: null
     receipt: "[MEMRETRY-TOKEN] REFUSED: NS_MEMRETRY_TOKEN_ROUTE=1 with NS_MINI_M3=... NS_M3_BAND=..."
   - name: "NS_MACHINE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Machine profile selection: paravirtual (default), newworld, or newclassic (New Classic, experimental, [#2851](https://github.com/khawkins98/NewSheep/issues/2851); also the `machine newclassic` pref). New Classic runs the retail v02.28 ROM with no NanoKernel, no Open Firmware/Trampoline and no device models: the host PseudoKernel (machine/pseudo_kernel.cpp) builds the kernel records with [PK-FORGE] receipts and a small host device tree, serves the emulator KCall slots, sc and the MP calls, schedules MP tasks, and answers devices by HLE (.Disk, Sheep video ndrv, PRAM, Egret/Cuda, VBL rail, ADB). Sealed cutover bypassed; ignoresegv forced off; an unserved kernel call halts with [PK] UNIMPLEMENTED. Unknown values warn and are ignored."
     default: null
     output_marker: null
@@ -8962,7 +8962,7 @@ records:
     purpose: "[#2851](https://github.com/khawkins98/NewSheep/issues/2851) PK-13 newclassic behaviour switch, default ON on newclassic only; =0 opts out. Admits the 68k emulator arena [0x68000000,0x68100000) to the JIT on the ordinary memory base (V=P 68k low memory; no NATMEM_EMU base, no RMEMBASE swap, no EmulOp F-line bridge) and gives arena blocks the existing arena skip-entry-poll. Off, the arena runs in the interpreter as before PK-13."
     default: "on (newclassic only)"
     output_marker: "[PK-ARENA-JIT]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "newclassic JIT admission of arena PCs (jit_fetch_ptr, ppc_jit_aarch64_is_compilable, jit_pc_in_arena_emulator)"
     blind_to: "every other profile (flag 0); HEAVY arena admission keys on ns_m18_natmem_emu_base as before"
     issue: "[#2851](https://github.com/khawkins98/NewSheep/issues/2851)"
@@ -9042,7 +9042,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PROBE_68K_ALLBANDS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -9054,7 +9054,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PROBE_CAP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Probe sampling/cap controls"
     default: null
     output_marker: null
@@ -9066,7 +9066,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PROBE_GATE_CAP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Probe sampling/cap controls"
     default: null
     output_marker: null
@@ -9078,7 +9078,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PROBE_GATE_SKIP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -9090,7 +9090,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PROBE_LINEAR"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Probe sampling/cap controls"
     default: null
     output_marker: null
@@ -9102,7 +9102,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PROBE_PC"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "Register/memory dump at JIT dispatch-boundary PCs; exact GPR/LR or bounded every-visit gates"
     default: "off (unset)"
     output_marker: "[PROBE …] / [PROBE-SUM]"
@@ -9114,11 +9114,11 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_RUNTIME_PC_PROBE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_runtime_pc_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_runtime_pc_enabled"
     purpose: "Literal 1 enables one immutable runtime PC/nonce request via RPC43 after caller-owned code authentication; captures at most16 rows with r0/r2/r3/r31/r1/LR across selected existing seams without guest writes or dispatch changes. Loaded r0 requires an authenticated post-load instruction and an exact preexec lane; a native-entry row alone does not prove a preceding load."
     default: "off (unset or not literal 1)"
     output_marker: "[RUNTIME-PC]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     lane_visibility: "Original native entry, already-selected cached exact preexec, uncached preexec; separate per-lane LIVE receipts after publication"
     blind_to: "Other cached loops, chained native instructions, other native dispatch paths, pre-publication events; probe does not select exact dispatch; registration is not code identity or complete execution coverage"
     issue: "[#1858](https://github.com/khawkins98/NewSheep/issues/1858)"
@@ -9467,7 +9467,7 @@ records:
     superseded_by: null
     receipt: "'[CLIPBOARD] host sharing enabled pasteboard=named:<name>' with the lane's own name, then a host import receipt whose change_count matches the lane's private write."
   - name: "NS_SEED_MEM"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     purpose: "No-recompile guest-memory write (immediate or PC-triggered)"
     default: "off (unset)"
     output_marker: "[SEED]"
@@ -9611,7 +9611,7 @@ records:
     superseded_by: null
     receipt: "[TIME-MODE] preset=<mode> NAME=value(preset|env) ...; [TIME-MODE] UNSUPPORTED combination: ...; [TIME-MODE] FATAL NS_TIME_MODE=<v> is not recognised"
   - name: "NS_TEST_DAR"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9623,7 +9623,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_DATA_MMU"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Process-isolated canonical-data scenarios and their one-line raw state receipt; only `jit-test/run-data-mmu.sh` supplies the lexical synthetic-v02.27 authority, and batch/file mode rejects"
     default: null
     output_marker: null
@@ -9635,7 +9635,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_DATA_MMU_OUT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Process-isolated canonical-data scenarios and their one-line raw state receipt; only `jit-test/run-data-mmu.sh` supplies the lexical synthetic-v02.27 authority, and batch/file mode rejects"
     default: null
     output_marker: null
@@ -9647,7 +9647,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_DEC_PENDING"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9659,7 +9659,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_DSISR"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9685,7 +9685,7 @@ records:
     superseded_by: null
     receipt: "jit-test/run-emulop-fp-rounding.py"
   - name: "NS_TEST_DUMP"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness state / exception-stat dumps"
     default: null
     output_marker: null
@@ -9697,7 +9697,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_EXC_STATS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness state / exception-stat dumps"
     default: null
     output_marker: null
@@ -9709,13 +9709,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_ALIGN_STUB"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_exc_knobs_apply"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_test_exc_knobs_apply"
     purpose: "Opcode-harness only (NS_TEST_HEX): =1 maps the zero lowmem page and plants a big-endian alignment capture handler at physical 0x600 (DAR->r20, DSISR->r21, SRR0->r22, SRR1->r23, MSR->r24, SRR0+=4, rfi), used by jit-test/run-le-mode.py to check the MSR[LE] model's alignment interrupt and the LE->BE->LE round trip. Refused by the data/instruction MMU fixtures."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[EXC-TEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Harness vectors only; no boot path reads it."
     blind_to: "Captures only the last alignment interrupt of a vector (the stub overwrites r20-r25)."
     issue: null
@@ -9723,7 +9723,7 @@ records:
     superseded_by: null
     receipt: "[EXC-TEST] alignment capture stub at physical 0x600"
   - name: "NS_TEST_EXC_STUB"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9735,7 +9735,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_EXT_PENDING"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9747,7 +9747,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_FAULT_HANDLER"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Single-vector opcode-harness knob: installs the production SIGSEGV handler so a vector that branches to an unbacked PC exercises the handler's `[GUEST-FETCH-FAULT]` attribution end to end without a boot (`make guest-fetch-fault-test`). Refused in batch/file mode because the handler ends the process. Proves the attribution line only; the handler's later dumps run on harness state main() never initialised."
     default: "off (unset)"
     output_marker: "[FAULT-HANDLER-TEST]"
@@ -9783,7 +9783,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_HOST_IRQ"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9795,13 +9795,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_HOST_QUIT_DEPTH"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2975](https://github.com/khawkins98/NewSheep/issues/2975) fixture under NS_TEST_HEX/NS_TEST_JIT: a nested routine runs through the real execute_macos_code()/execute_ppc() and execute() one level below a stand-in outer level while RequestHostForceQuit() or the Cuda POWERDOWN path requests an unwind (before the nested entry, or from another thread mid-routine); checks the routine completes (result, loop count, r1) and the outer level's next poll unwinds; plus the flag rule (producers set SPCFLAG_CPU_TERMINAL_UNWIND, depth 1 honours once, deeper polls park and the depth decrement re-raises, a nested EXEC_RETURN still returns) and that a compiled block-entry poll returns for bit 31."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[HOST-QUIT-DEPTH-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; interpreter at depth 2, real check_spcflags and depth decrement, real JIT compile for the entry-poll case."
     blind_to: "execute_68k (needs the ROM 68k emulator), a real EmulOp as the outer level, the depth-1 dispatcher loop itself, arena/DR blocks without an entry poll, guest boot."
     issue: 2975
@@ -9809,13 +9809,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-host-quit-depth.py"
   - name: "NS_TEST_CPU_LIFETIME"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Runs the [#2985](https://github.com/khawkins98/NewSheep/issues/2985) fixture under NS_TEST_HEX: the real exit_emul_ppc() deletes the harness CPU while a second thread calls every cross-thread entry point that reaches the CPU object (stop requests, TriggerInterrupt, request seams, device-model accessors) at a fixed point pinned by a test-only hook. Mode window calls after the delete and requires that no call reaches the object; mode hold has the second thread hold an NsCpuRef from before teardown and requires that new callers see no CPU at once but the delete waits for the holder; mode ordering pauses a guard between counting itself and reading the pointer (test-only template hook) and requires that teardown waits and the guard reads NULL; mode bound holds a guard through teardown with the wait shortened to 300 ms and requires one [CPU-LIFETIME] REFUSED line, the leak hook (not the delete hook) and a wait that backed off into sleeps; mode cycle runs exit_emul_ppc and init_emul_ppc's construction step twice and requires each new CPU to be published; the runner repeats each mode under libgmalloc so a call through freed memory faults. A -DNS_CPU_THREAD_ASSERT=1 build (never a release build) also prints [CPU-THREAD-ASSERT] checks of the CPU-thread-only entry points."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[CPU-LIFETIME-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; real exit_emul_ppc() and real entry points on a second host thread; single-vector mode only."
     blind_to: "How often a request lands in the teardown window during a boot; Quit()'s other teardown steps; the Windows port."
     issue: 2985
@@ -9823,7 +9823,7 @@ records:
     superseded_by: null
     receipt: "jit-test/run-cpu-lifetime.py"
   - name: "NS_TEST_INIT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9835,7 +9835,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
@@ -9847,7 +9847,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU_OUT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
@@ -9859,7 +9859,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_JIT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Use JIT for the test vector"
     default: null
     output_marker: null
@@ -9871,7 +9871,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_JIT_CHRP_CHAIN_ENTRY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Private AArch64 JIT fixture selector. With exact `NS_TEST_JIT=1`, compiles and executes private-RAM block 10002000 plus a predecessor direct chain to exercise the generated relocated-entry callback ABI and post-spcflags-poll boundary. It does not supply loader admission, v02.27 entry materialization, or a guest result."
     default: "off (unset)"
     output_marker: "[JIT-CHRP-CHAIN-SELFTEST]"
@@ -9883,7 +9883,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_JIT_CHAIN_INVALIDATION"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9895,7 +9895,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_JIT_INDEX_PARITY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9907,7 +9907,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_MSR"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
     default: null
     output_marker: null
@@ -9919,7 +9919,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_REQUIRE_FPU_EXCEPTIONS"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Require the separately configured FP-exception harness lane; fail instead of silently running the default build."
     default: null
     output_marker: null
@@ -10237,7 +10237,7 @@ records:
     purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300): per-SELECTOR call counts at the arena $FE06 VMDispatch bridge 0x6806da44. The selector is 68k D0 == r8 (NOT r3: `mr r3,r8` is one instruction later, at 0x6806da48). The gate also arms NS_JIT_CHAIN_BREAK_PC at that exact PC so every arrival is returned to the C dispatcher -- without it the JIT chains into the block and the count reads 1 (chained-block blindness). FE06 and FE0A arrivals are split by CR bit 31 (cr7un) and never summed. Answers whether [#1330](https://github.com/khawkins98/NewSheep/issues/1330)'s mechanistic attribution of 31,747 page-state writes to selector 8 (VMMarkBacking) holds as a per-selector count."
     default: "OFF"
     output_marker: "[VM-SEL-CENSUS]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
     lane_visibility: "legacy-jit block entry, OUTSIDE the ns_m18_block_observers_armed() bank; declared in SheepShaver/tools/lane-visibility.json as ns_vm_selector_census_observe / ns_vm_selector_census_arm."
     blind_to: "Any bridge arrival that does not produce a dispatched block entry, and the arena if it ever leaves the legacy JIT. Both drive the in-band arena witness to zero, so the atexit report renders NON-MEASUREMENT rather than a count of 0."
     issue: 1300
@@ -10245,7 +10245,7 @@ records:
     superseded_by: null
     receipt: "[VM-SEL-CENSUS] ARMED ... / [VM-SEL-CENSUS] TOTALS ... / one [VM-SEL-CENSUS] sel=NN row per selector. SCOPE OF THE COUNTS ([#1351](https://github.com/khawkins98/NewSheep/issues/1351), [#1359](https://github.com/khawkins98/NewSheep/issues/1359), [#1357](https://github.com/khawkins98/NewSheep/issues/1357)): these are NOT 'the arm's numbers'. selector_calls_fe06 has been measured at 195,730 AND 195,712 from the SAME binary, 3/3 each way -- run-level bimodal, reproducible within a mode, mode selector unknown; the discriminator is whether selector 10's first POST call is a0=0000017a (grep it). Selectors 3 and 8 and the zeros hold in both modes; 10/17/19/20 move by <=5 each, so a claim resting on a delta of that order must state its mode AND name its build -- src_tree_hash= in the run's launch record, never binary_md5 (four md5s exist for one tree). Scoped 2026-09-24: that holds for pre-[#1966](https://github.com/khawkins98/NewSheep/issues/1966) builds. Since [#1966](https://github.com/khawkins98/NewSheep/issues/1966) ([#1957](https://github.com/khawkins98/NewSheep/issues/1957)) a clean same-directory rebuild reproduces the whole-file hash, and the launch record's binary_build_id= is a path-independent identity; quote which one you matched on (HOW-WE-WORK §Measuring)."
   - name: "NS_VM_WALK_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_walk_arm"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_vm_walk_arm"
     purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300), after [#1352](https://github.com/khawkins98/NewSheep/issues/1352): the SHAPE of a VM selector's a0 argument stream, as run-length runs. [#1352](https://github.com/khawkins98/NewSheep/issues/1352) measured that our arm's last $FE06 activity is a monotone page-by-page VMIsResident walk (a0 +1 per call) that ceases after a0=0x0000fffc, but through a 16-entry ring over 99,734 calls -- so it could see the END and stated its own limit: where the walk BEGAN and whether 0xfffc is a boundary the ROM chose were UNMEASURED. This segments the stream instead of retaining it: a run is a maximal sequence of calls of the tracked selector whose a0 advances by EXACTLY +1; a gap, a repeat or a backstep breaks a run and is counted separately, and other selectors are counted INSIDE a run as `foreign` without breaking it. Retains the first 24 and last 24 runs plus a 24-slot frequency table of distinct run start and end values, per census window."
     default: "OFF"
     output_marker: "[VM-WALK]"
@@ -10257,7 +10257,7 @@ records:
     superseded_by: null
     receipt: "[VM-WALK] ARMED ... (or UNARMABLE when NS_VM_SELECTOR_CENSUS is not armed -- it shares that observer's arrivals and clock, so without it the tables would be plausible zeros) / per window and selector: one summary row (calls, runs, longest run, a0 range, jump/repeat/backstep breaks), one ENDS and one STARTS frequency line, then HEAD[..] and TAIL[..] run rows."
   - name: "NS_VM_RET_TRACE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_ret_arm"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_vm_ret_arm"
     purpose: "CLAIM-REF: 1300-WALK-FINISHES-WHERE-THE-ORACLE-TURNS-AROUND status=PARTLY_WITHDRAWN; CLAIM-REF: 1300-ISRESIDENT-ANSWERS-NOT-RESIDENT status=PARTLY_WITHDRAWN. [#1300](https://github.com/khawkins98/NewSheep/issues/1300), after [#1368](https://github.com/khawkins98/NewSheep/issues/1368): what the arena $FE06 bridge ANSWERS. Every earlier instrument in this campaign recorded the bridge's ARGUMENTS; [#1368](https://github.com/khawkins98/NewSheep/issues/1368) named that as its own gap after measuring that our VMIsResident traffic is four monotone surveys and that the oracle issues its first VMMarkResident shortly afterwards ([#1368](https://github.com/khawkins98/NewSheep/issues/1368)'s 'last call of its second survey, distance 0' reading was withdrawn 2026-09-13 by [#1402](https://github.com/khawkins98/NewSheep/issues/1402): the a0-only walk encoder records no caller and merged two different callers). Each arrival opens a pair (selector from r8, page from r16) and the return point 0x6806da60 closes it with r3 -- the answer, one instruction before `mr r8,r3` hands it to 68k D0. Keeps a per-selector answer histogram for all 32 slots and answer SEGMENTS (maximal runs of consecutive EQUAL answers, first 16 + last 16) for the tracked selectors, so run 1 and run 4 of the same survey are comparable without retaining 33,245 answers. NS_QEMU_VM_RET_TRACE is the oracle twin over the same pure header."
     default: "OFF"
     output_marker: "[VM-RET]"
@@ -10269,7 +10269,7 @@ records:
     superseded_by: null
     receipt: "[VM-RET] ARMED ... (or UNARMABLE without NS_VM_SELECTOR_CENSUS) / [VM-RET] DECODE VERIFIED|MISMATCH naming the four arena words 0x6806da44/da48/da60/da64 read out of the RUNNING arena on the first arrival -- the register attribution is structurally checked in band, not restated from a brief ([#1340](https://github.com/khawkins98/NewSheep/issues/1340) published a wrong table from a brief that named r3 where the answer was r8) / per window: one PAIRING line, one sel=NN histogram row per paired selector, then answer SEG-HEAD/SEG-TAIL rows."
   - name: "NS_VM_POSTRET_TRAIL"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_trail_arm"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_vm_trail_arm"
     purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300), after [#1372](https://github.com/khawkins98/NewSheep/issues/1372): what the guest DOES with a $FE06 answer. [#1372](https://github.com/khawkins98/NewSheep/issues/1372) measured zero answers but its shared-caller inference was subsequently withdrawn by the QEMU trail; page contiguity does not establish caller identity. Earlier instruments stopped at the bridge. This one steps over it. At each arrival it reads the 68k return address at [r1] (r1 = 68k A7; r24 at the bridge is the CONSTANT $FE06 stub and cannot name a call site), and after the return point it records the guest's 68k PC trajectory. Retains a caller histogram per selector, a per-selector landing check, and the full trail for each occurrence matching a sel:a0 predicate -- so the three occurrences of (sel 3, a0=0x0000fffc, ans=0), two of which continue and one of which is the boot's last $FE06 call, can be compared inside ONE boot with no cross-engine anchor."
     default: "OFF"
     output_marker: "[VM-TRAIL]"
@@ -10281,7 +10281,7 @@ records:
     superseded_by: null
     receipt: "[VM-TRAIL] ARMED ... (or UNARMABLE without NS_VM_SELECTOR_CENSUS) / [VM-TRAIL] A7 PROBE printing r1, r24 and [r1] raw on the first arrival / per window: RTS-CHECK, one LANDING row per selector (the in-band check that [r1] really is where the stub`s rts lands -- it FAILED loudly on its first run against a two-word stub and the residual is now attributed per selector), one CALLER row per selector, then PRED / OCC / DIFF rows. The DIFF row computes the first differing trail index and prints a window around it, so the finding does not depend on a reader counting hex columns."
   - name: "NS_VM_POSTRET_TRAIL_DEPTH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_trail_arm"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_vm_trail_arm"
     purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300): 68k PCs retained per matched occurrence of NS_VM_POSTRET_TRAIL (default 24, cap 8192). It is a runtime choice because 24 was measurably too shallow: at that depth the trails after the boot`s last $FE06 call and after the same call 10.5 s earlier were bit-identical and BOTH flagged TRUNCATED, i.e. a confident-looking non-answer. The divergence is at index 31. A trail that fills still reports TRUNCATED at every depth, so that failure can never be silent."
     default: "24"
     output_marker: null
@@ -10293,7 +10293,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_VM_POSTRET_TRAIL_PRINT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_vm_trail_arm"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_vm_trail_arm"
     purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300): trail entries PRINTED per occurrence (default 64), so a depth of thousands does not turn one finding into a 300 KB log line. It caps only the OCC rows; the DIFF row`s window around a divergence ignores it, so the finding survives a truncated trail line."
     default: "64"
     output_marker: null
@@ -10451,7 +10451,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_MMIO_SITE_BINARY_SEARCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     purpose: "Use sorted patched-site metadata lookup in the shared MMIO thunk; NewWorld defaults on, `=0` is rollback, paravirtual defaults off."
     default: null
     output_marker: null
@@ -10463,7 +10463,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_MMIO_SITE_DIRECT"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp"
     purpose: "Exact-guarded 16-bit ATA Data region specialization; NewWorld defaults on, `=0` is rollback, paravirtual defaults off; reports per-generation hits/misses and retains generic fallback."
     default: null
     output_marker: null
@@ -10499,7 +10499,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_SKIP_XO31"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -11339,7 +11339,7 @@ records:
     superseded_by: null
     receipt: "[FP-GATE] armed: MSR[FP] gates FP decode entries ... at CPU init; [FP-GATE] F800 #n kind=fp pc= op= msr= sprg3= handler= depth= ctx= for the first 16 deliveries; [FP-GATE] UNRESOLVED #n ... for the first 8 refusals; [FP-GATE] summary delivered_fp= ... at exit once any FP=0 FP word ran; no line when unset."
   - name: "NS_TEST_DATA_MMU_CASE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "With `NS_TEST_DATA_MMU=native-vector`, selects one of the 13 declared synthetic native-vector cases driven by `run-native-vector.py` in plain `make test-jit` (listed in `ns_test_data_mmu_parse_request`). Missing/empty/0 parent selector does not activate a fixture. [#2210](https://github.com/khawkins98/NewSheep/issues/2210) step 3 removed the `vector-restart` (17 cases) and `vector-unavailable` (25 cases) scenarios with the retired research vector lane; their runners had gone in step 2 ([#3373](https://github.com/khawkins98/NewSheep/issues/3373)). [#3380](https://github.com/khawkins98/NewSheep/issues/3380) item 3 retired the unused `-vec-` native-A/B and `*-cache-*` native-cache cases and their fixture observers. Historical evidence: [retry evidence](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1151-AREA-RETRY-REPAIR-20260908.md)."
     default: null
     output_marker: "`[VECTOR-RESTART]`, per-case JSONL/checker result"
@@ -11351,7 +11351,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_ROUTING_BOUND"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fixtures.cpp"
     purpose: "Compile-only host fixture, exact route:shape:case; use [pinned driver](../jit-test/README.md#compile-only-cache-bound-fixture). Actual legacy/canonical compiler capacity, byte prefixes and same-address identity; no native/guest execution"
     default: null
     output_marker: "`BOUNDv1`, `BOUND-CONTv1`"
@@ -11363,7 +11363,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_UI_AUTH"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_ui_auth_arm"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_ui_auth_arm"
     purpose: "[#1419](https://github.com/khawkins98/NewSheep/issues/1419) bounded opaque UI candidate state and current ROM-window authentication."
     default: "OFF"
     output_marker: "[UI-AUTH]"
@@ -11477,7 +11477,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_INTERP_EMULOP_DEPTH1"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp:ns_m18_interp_emulop_depth1_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp:ns_m18_interp_emulop_depth1_enabled"
     purpose: "[#1451](https://github.com/khawkins98/NewSheep/issues/1451) gate, default ON since [#1883](https://github.com/khawkins98/NewSheep/issues/1883) (unset/empty = ON source=default; 1 = ON source=env; 0 = OFF source=env, a retained rollback control (kept permanently, decided 2026-10-22 under [#1955](https://github.com/khawkins98/NewSheep/issues/1955)) that reproduces the [#1883](https://github.com/khawkins98/NewSheep/issues/1883) TD2 signature; any other value = ON source=default-unrecognised-env): admit the existing interpreter EmulOp F-line bridge at execute_depth==1 while the VM shadow is published. After [NW-VM-SHADOW] INSTALLED the depth-1 68k stream is routed to do_interpret (goto do_interpret), where the bridge was guarded execute_depth>1, so PatchROM's own CHECK_LOAD word (fe73 at 0x502fcf08) raised a genuine F-line (dsLineFErr, $AF0=000a). Admission is opcode-range only (try_fline_emulop_bridge), any fault PC: parity with the pre-publish JIT codegen hook. A ROM-fault-PC-only filter was tried (round 2) and refuted by measurement: it refused the measured live fe4c arrival at NOT-ROM fault PC 0x07e11b6a and the guest bombed at ~16 s. NOT-ROM is not a RAM claim, and that arm did not join the arrival to a writer instance or backing."
     default: "ON (since [#1883](https://github.com/khawkins98/NewSheep/issues/1883); =0 opts out)"
     output_marker: "[EMULOP-BRIDGE-D1]"
@@ -11501,7 +11501,7 @@ records:
     superseded_by: null
     receipt: "WRITER retains translated patch coordinate plus original resource EA, handle EA, matched offset and header-derived size. OBSERVE reports sample eligibility while treatment remains REFUSE. HANDLE-SLOT and SUMMARY report the sampled address/value classification plus ea_join=SAME|DIFFERENT|UNMEASURED and backing=UNMEASURED. Missing SUMMARY remains INCOMPLETE."
   - name: "NS_TEST_AUTHORITY_BYTE_PAIR"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Private AArch64 JIT execution authority test selector. With exact `NS_TEST_INSTRUCTION_MMU=authority-dispatch` and `NS_TEST_AUTHORITY_BYTE_PAIR=1`, compares canonical code-cache bytes emitted under `NS_CHRP_ACCESS_LEDGER=1` against bytes emitted after flushing and switching `NS_CHRP_ACCESS_LEDGER=0`. Proves byte identity across ledger modes, short-buffer copy refusal, and matched execution observation."
     default: "off (unset)"
     output_marker: "INSTRUCTION-MMU-RAW sidecar authority_code_equal/authority_short_copy_refused/authority_pair_* fields"
@@ -11513,7 +11513,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_AUTHORITY_STATE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Private test control for canonical JIT execution authority register-state preservation. Under `NS_TEST_INSTRUCTION_MMU=authority-dispatch`, selects the multi-instruction `authority_state_program`, seeds GPR, CR, FPR, and VR registers via `seed_authority_preservation_for_test()`, and verifies architectural register preservation across canonical execution boundaries."
     default: "off (unset)"
     output_marker: "INSTRUCTION-MMU-RAW sidecar and REGDUMP log output in authority dispatch test"
@@ -11775,7 +11775,7 @@ records:
     superseded_by: null
     receipt: "[FP-TBSTORE] ARMED-CAPTURE ... images=<prefix>|OFF; at a trigger [FP-TBSTORE] T1|T2 IMAGE BEGIN path= t_ms= / the writer's '[FP-TBSTORE] T1|T2 file=... wrote=... COMPLETE|HOLES|SHORT-WRITE' / [FP-TBSTORE] T1|T2 IMAGE END; exit CAPTURE images{t1=WRITTEN|none t2=WRITTEN|none}."
   - name: "NS_TEST_AUTHORITY_STFD"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Private test selector ([#1937](https://github.com/khawkins98/NewSheep/issues/1937)): under NS_TEST_INSTRUCTION_MMU=authority-dispatch, selects authority_stfd_program -- build Q1c's stamp 41ffb0ab 75a00000 at r1-0x100 with MSR[DR]=0, then N times (N = the value, seeded into r6/CTR) lfd it, stfd it to r1+0x1a0 and stfdx it to r1+0x1a8 -- so jit-test/run-fptb-native.py can prove NS_FP_TBSTORE_WATCH's ijit lane (with NS_GUEST_INSTRUCTION_A64=1) and interp lane (ISI route to do_interpret), and a large N is the unarmed-cost workload for those lanes."
     default: "off (unset)"
     output_marker: null
@@ -11999,13 +11999,13 @@ records:
     receipt: "jit-test/run-retry-tail-reuse.py; native lifecycle, source/context refusals and interpreter differential"
 
   - name: "NS_TEST_JIT_CONTENT_REUSE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2601](https://github.com/khawkins98/NewSheep/issues/2601) content-reuse native lifecycle fixture under NS_TEST_HEX/NS_TEST_JIT: 1000 invalidate/recompile cycles of an unchanged chained block, plus changed-word, full-reset, MMIO back-patch, context-flip and outgoing-retarget cases. Expectations follow the effective NS_JIT_CONTENT_REUSE mode."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-CONTENT-REUSE-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, invalidation walk, chain back-patch and generated code."
     blind_to: "Guest boot, installer workload and speed."
     issue: 2601
@@ -12014,13 +12014,13 @@ records:
     receipt: "jit-test/run-content-reuse.py"
 
   - name: "NS_TEST_JIT_WP4_CONTEXT_NATIVE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Asset-free NS_TEST_HEX fixture: maps private zero-base RAM, compiles pinned full-switch and fast-tail D-form loads/stores, checks operand pointer/value, direct/late joins, fault/patch/cache custody, bounded attempts, active-window suppression, off-byte equality and complete native machine-bank preservation. Run by jit-test/run-wp4-context-native.py; no ROM or guest boot."
     default: "off (literal 1 only)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-WP4-CONTEXT-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Private synthetic fixture only; the runner separately extracts the actual production collector for ownership, pointer and RFI controls."
     blind_to: "Live ROM delivery and CPU lifetime. Private same-value store and PROT_NONE load cases execute real recovered Mach faults through the production handler and RAMTOP guard, retaining original native bytes and cache generation; the ordinal alone refuses completion. The load-only pre-snapshot release requires NS_TEST_HEX=60000000, NS_TEST_JIT_WP4_CONTEXT_NATIVE=1, NS_TEST_FAULT_HANDLER=1, private zero-base 16 MiB RAM, no batch and no existing guard admission; no product boot calls the adapter."
     issue: "[#3256](https://github.com/khawkins98/NewSheep/issues/3256)"
@@ -12040,13 +12040,13 @@ records:
     added: "2026-11-23"
     receipt: "[JIT-WP4-CONTEXT-CUSTODY] case= PASS|FAIL"
   - name: "NS_TEST_JIT_XLATE_FAST_HIT"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#3174](https://github.com/khawkins98/NewSheep/issues/3174) WP6 translated-access fast hit path fixture under NS_TEST_HEX/NS_TEST_JIT: real compiler with the XLATE emission latch armed, 45 access forms through hit, fill-then-hit, DR=0, aperture, both PR flips, another page in the slot, a disagreeing fast tag, seven flush routes, straddle, misalignment, read-only store and a store onto the running block's page, each with the fast path and with the overlay, which must agree in registers, memory and miss/fill/slow-exit counts. Literal switch only resolves and prints the process NS_JIT_XLATE_FAST_HIT value."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-XLFH-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, data-TLB writer, miss stub, flush routes and generated code."
     blind_to: "Guest boot, the guest page table (the fixture names guest_xlate_data's answer through ns_xlate_jit_test_data), the interpreter's own re-run of a slow-exit access (handed MSR[DR]=0 in both arms), and speed."
     issue: 3174
@@ -12054,13 +12054,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-xlate-fast-hit.py"
   - name: "NS_TEST_JIT_XLATE_STWCX"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the Wave 2A lwarx/stwcx. under XLATE fixture (DR=0, translated DR=1 miss/fill/hit, read-only translation/DSI fault preservation, reservation mismatch/clearing, and same-cache-line SMC invalidation)."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-XLSTWCX-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness only; requires single mode and NS_TEST_JIT=1."
     blind_to: "Full guest OS boot and host SMP contention outside the fixture."
     issue: 78
@@ -12068,7 +12068,7 @@ records:
     superseded_by: null
     receipt: "jit-test/run-xlate-stwcx.py"
   - name: "NS_TEST_JIT_EA_WRAP"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Use make test-jit-ea-wrap for both policies. Direct 1/all or lswx_xlate needs NS_PPC_LE_MODEL=stop for the legacy slow-exit assertions. The G4 default rejects the intentionally unfetched LE store. Runs the [#3730](https://github.com/khawkins98/NewSheep/issues/3730) 32-bit guest EA wrap past 2^32 fixture under NS_TEST_HEX/NS_TEST_JIT (literal 1/all runs all cases, list enumerates cases, or a single case name runs that case). Covers loads, stores, update forms, byte-reversed/FP/lwarx/stwcx., lmw/stmw, lswi/stswi, lq under vm_shadow, coalesced sequences, CR0/NZCV preservation, XLATE aperture/paged/mixed routes with NATMEM low/high pages and a 0x400100000000 PROT_NONE guard wall, and interpreter flat parity."
     default: "off"
     off_state: "absent-line"
@@ -12110,13 +12110,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-xlate-fast-hit.py --wp3-arena-census"
   - name: "NS_TEST_JIT_WP3_CANONICAL_DROP"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp"
     purpose: "Fixture-only mutation: presence suppresses the canonical arena observer so its direct-path counter controls must fail."
     default: "off"
     off_state: "printed-zero"
     couples_behaviour: "true"
     output_marker: "[JIT-WP3-CANONICAL]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp"
     lane_visibility: "The canonical-direct host fixture, only when NS_TEST_JIT_WP3_ARENA_CENSUS and NS_CONTRACT_TRIPWIRE=1 arm it; mutant=0 is the off receipt."
     blind_to: "Production admission, guest boot, slow/MMIO/fault arms and performance."
     issue: 3116
@@ -12138,13 +12138,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-xlate-fast-hit.py section 3"
   - name: "NS_TEST_JIT_XL_CROSS_CHAIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2871](https://github.com/khawkins98/NewSheep/issues/2871) perf3 cross-page RAM chain guard fixture under NS_TEST_HEX/NS_TEST_JIT: real compiler with the XLATE emission latch armed, real chain link path and generated guard; positive, stale-epoch, other-key, PR-flip, IR-off, other-page, deferred link, relink under a new key, IR=0 and disabled-latch cases."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-XL-CROSS-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, chain back-patch and generated guard."
     blind_to: "Guest boot, real TLB/memo maintenance (the fixture writes the memo entry and epoch itself), and speed."
     issue: 2871
@@ -12153,13 +12153,13 @@ records:
     receipt: "jit-test/run-xl-cross-chain.py"
 
   - name: "NS_TEST_JIT_RAS_EDGE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT, runs the [#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 2 Ptolemy ras-jit.c edge test fixture (ras-edge-fixture.inc: icbi/isync self-modifying caller, full cache flush during active callee, tlbie/mtsr/MSR[PR] remap before blr, 100-deep recursion, longjmp mismatched mtlr/blr, bcl 20,31,.+4 PIC LR-grab, cross-thread spcflags loop, and NS_JIT_RAS_CENSUS verification)."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-RAS-EDGE-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "jit-test/run-ras-edge.py only; never set in a guest boot"
     blind_to: "guest ROMs and wall-clock speed"
     issue: 36
@@ -12167,13 +12167,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-ras-edge.py"
   - name: "NS_JIT_RAS_CENSUS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 2 default-off telemetry splitting s_ilk_ram_hits and s_ilk_hits into bclr vs bcctr and tracking 64-entry shadow-stack LR == top_bl_pc + 4 match rates (global and within-ppc_jit_invoke) on non-arena bl/bcl/bclr edges (excluding bcl 20,31,.+4 PIC LR-grabs). Literal 1 enables; unset or any other value emits zero instructions and prints no line."
     default: "off (unset or != 1)"
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: "[JIT-RAS-CENSUS]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "AArch64 JIT non-arena bl/bcl/bclr and RAM/ROM inline jump-cache hit paths; printed at ready and exit"
     blind_to: "68k DR arena calls/returns and interpreter-only execution"
     issue: 36
@@ -12181,13 +12181,13 @@ records:
     superseded_by: null
     receipt: "[JIT-RAS-CENSUS] phase=ready|exit|selftest with pushes_bl, skipped_pic_bcl, bclr_total, global_match_pct, injit_match_pct, ilk_ram_bclr/bcctr, and ilk_rom_bclr/bcctr"
   - name: "NS_JIT_HOST_RAS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 2 GO #3 Host Return-Address Stack (RAS) for non-arena bl/blr using a zero-SP-drift 64-entry software ring in RSTATE (ras_top + ras_ring[64]) paired with native ARM64 BL/RET to leverage Apple Silicon's hardware RSB predictor, DEFAULT ON (JIT_HOST_RAS_DEFAULT=1). Validates LR == guest_ret_pc, (fetch_epoch, MSR[IR|PR]) == xl_epoch_mode, g_dispatch_observe_mask == 0, and actionable spcflags == 0 before RET; registers pc+4 continuation in chain_site_pool so icbi safely reverts; resets ras_top = 0 on ppc_jit_invoke exit and jit_cache_full_reset; excludes 68k DR arena and PIC LR-grabs (bcl 20,31,.+4 / bl .+4). Literal 0 rolls back to baseline direct B + indirect jump-cache blr probes."
     default: "on (unset); 0 = off (rollback); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-HOST-RAS]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "AArch64 JIT non-arena bl/blr/bclr sites; printed at ready and exit"
     blind_to: "68k DR arena calls/returns, bcctr indirect jumps, and interpreter-only execution"
     issue: 36
@@ -12196,13 +12196,13 @@ records:
     receipt: "[JIT-HOST-RAS] armed=0|1 and phase=ready|exit|selftest sites_bl/sites_blr/pushes/hits/misses_empty/misses_lr/misses_epoch/misses_flags/hit_pct; jit-test/run-ras-edge.py"
 
   - name: "NS_TEST_JIT_INDIRECT_LOOKUP"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 2 fixture under NS_TEST_HEX/NS_TEST_JIT: registers a zeroed 4 MiB host buffer as the ROM at 0x50000000, compiles real RAM- and ROM-source bctr/bctrl/beqctr/blr/blrl/beqlr blocks and a ROM target, and checks the taken-arm inline lookup (bdnzlr included) hits the target's chain entry, misses on pending spcflags (bits 0-3, 6, 10), on every deferred-flush request (VM-shadow, S1a, and the shared request for each latch id), on an observer mask armed after compile, after range/single-PC/metadata/full invalidation, on an incomplete entry, a neighbour-only entry, out-of-range and odd targets, refuses arena/DR sources and an unbased ROM, and that each miss advances exactly its reason counter. [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 4 adds the RAM-target stub cases under an XLATE-armed fetch-class memo and the real block-front table: hit, every negative control by reason (flags, flush, mask armed after compile, XLATE off, both NK gaps, IR=0, memo tag/epoch/class, remap to another frame, a same-key alias in the front slot, icbi, single-PC kill, forged entry states, metadata flush, a forced pool-full reset, late target), switch-off differential, unarmed compile, bcctr never probed, and the site-word cost."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler and the generated probe."
     blind_to: "Guest boot, the C dispatcher, interrupt delivery PCs, real ROM code, and speed."
     issue: 2927
@@ -12216,7 +12216,7 @@ records:
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: "[JIT-ILOOKUP-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness only."
     blind_to: "Everything outside the fixture."
     issue: 2927
@@ -12230,7 +12230,7 @@ records:
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness only; [JIT-ILOOKUP-SELFTEST] ram-target mutant=<check> (expected to FAIL), then a FAIL reason= naming the case that caught it, or the process dies inside that case."
     blind_to: "Everything outside the fixture."
     issue: 2927
@@ -12238,26 +12238,26 @@ records:
     superseded_by: null
     receipt: "jit-test/run-indirect-lookup.py (mutation controls)"
   - name: "NS_TEST_JIT_ARENA_LOOKUP"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 3b fixture under NS_TEST_HEX/NS_TEST_JIT: maps 1 MiB at the arena's executable alias (NATMEM_OFFSET+0x68000000), sets the HEAVY base for its duration, compiles real arena blr/bgelr/blrl/bdnzlr sources and arena targets, and checks the arena probe hits the target's chain entry with r24/x21 as the dispatcher would leave them; misses on pending spcflags (bits 0-3, 5-11, 31), the real VM-shadow and XLATE alias re-check requests, every observer-mask bit class incl. the guest-ticks bit, range/PC/metadata/full invalidation, incomplete and neighbour entries, targets one word outside the arena and in RAM; rollback emits the cache-off words; VM-shadow refusal; check_spcflags reaches the UI-AUTH service point; the guest-clock latch stream/control/chain/bound on arena targets; each miss advances exactly its reason counter."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-ARENA-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, the generated probe, the real check_spcflags and guest-clock latch."
     blind_to: "Guest boot, the C dispatcher's loop, interrupt delivery PCs, real ROM/arena code, and speed."
     issue: 2927
     added: "2026-11-14"
     superseded_by: null
   - name: "NS_TEST_JIT_GUEST_CLOCK_LATCH"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 step 3a fixture under NS_TEST_HEX/NS_TEST_JIT: with a guest Ticks producer PC published and the latch unseen, every inline-hit entry (the stage-2 probe from RAM and ROM sources, blr and bctr, standing in for the stage-3 arena probe) falls back to the dispatcher's real latch call until r24 equals the producer; the latch fires exactly once, the route bit NS_DOBS_GUEST_TICKS clears through the real settle and later entries hit; wrong PCs never fire; with no producer nothing changes; a direct chain and a stage-1 fall-through (which read no mask) neither fire nor clear; the dispatcher's cold-path predicate keeps the bit alone hot and sends a stale or unwanted bit cold; a forced-clear control shows a hit hiding the producer."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[GUEST-CLOCK-LATCH-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler and probe, the real latch (ns_progress_hwm_record), settle and cold-path predicate."
     blind_to: "The C dispatcher loop itself, the stage-3 arena probe (not built yet), the tick thread's OWNER claim, boot timing and speed."
     issue: 2927
@@ -12265,13 +12265,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-guest-clock-latch.py"
   - name: "NS_TEST_JIT_FLUSH_WAKE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2967](https://github.com/khawkins98/NewSheep/issues/2967) fixture under NS_TEST_HEX/NS_TEST_JIT: for each deferred JIT flush setter (VM-shadow publish, S1a activation, XLATE arming and alias re-check, MMIO-registry hook, NK-split, vec-gate, flat-map census lane) driven through its own request function, checks that the wake bit SPCFLAG_JIT_FLUSH_REQUEST is raised, that a stage-1 not-taken chained exit to a block translated before the request returns to the dispatcher, that the real check_spcflags keeps the bit at execute depth 2 and 1 while the latch is pending, that the dispatcher's own consumer flushes before any block runs again (VM-shadow, NK-split, vec-gate, census), and that the bit clears and chaining resumes afterwards; a direct chain is pinned as the documented residual (it tests no flag). The production log carries the [JIT-FLUSH-WAKE] receipt at READY and exit (requests per setter, requests made with generated code on the stack, wake-driven dispatcher returns, kept)."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-FLUSH-WAKE-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production request functions, the dispatcher's latch consumer and check_spcflags."
     blind_to: "Whether production calls each request (pinned by source in jit-test/run-flush-wake.py), XLATE/S1a consumers (their own reset is used), thread races, guest boot."
     issue: 2967
@@ -12279,13 +12279,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-flush-wake.py"
   - name: "NS_TEST_JIT_FLUSH_GAP"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2967](https://github.com/khawkins98/NewSheep/issues/2967) NS_JIT_FLUSH_GAP_CENSUS fixture under NS_TEST_HEX/NS_TEST_JIT: real compiler and generated code with the census codegen forced on; a compiled mtspr sdr1 whose inline interpreter bridge makes the XLATE alias request from generated code; direct-chained blocks and a poll-less block; the real XLATE consumer with the alias answer forced. Asserts exactly: no census word with the switch off, three counter sequences with it on, identical off words across an on compile, an untouched state with the C switch off; window entries/chains (6/4 and 7/5), classification (jit_direct, jit_nested via a synthetic frame, c), flush vs no-op, exposed and exact, SDR1 trigger old/new and same-value rewrite, net change, a poll return, a coalesced re-request and an empty-window flush."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-FLUSH-GAP-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, emitted counters, request helper, XLATE fetch-class consumer and the census core."
     blind_to: "Production request sites other than mtsdr1, the S1a and dispatcher-latch consumers' census calls, cross-thread classification, guest boot."
     issue: 2967
@@ -12293,13 +12293,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-flush-gap.py"
   - name: "NS_TEST_JIT_GUEST_CODEGEN"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Number of output words (1..65536) for the guest-generated-code fixture under NS_TEST_HEX/NS_TEST_JIT=1, single mode only: maps test RAM at guest 0, compiles a far survivor block, rewrites it with no invalidation, runs the NS_TEST_HEX program through powerpc_cpu::execute() with the AArch64 JIT active (so guest icbi/isync reach the JIT through the interpreter bridge), re-runs the survivor after clearing the decode cache, reports whether the generated buffers at +0x300000/+0x302000 are native JIT blocks, refuses a nonzero RAMBase, and prints native-block, compile, forced/total flush counters, the phase ledger's invalidation work when NS_JIT_PHASE_LEDGER is set, and the output array. The runner judges the values."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-GUEST-CODEGEN-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production dispatcher, compiler, interpreter bridge, execute_icbi/isync coalescing, range invalidation, content reuse and capacity flushes."
     blind_to: "XLATE (arming it here fail-stops: no page table), translated IR=1 code, host FlushCodeCache, real guest JITs, threads, speed, guest boot."
     issue: null
@@ -12307,13 +12307,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-jit-guest-codegen.py"
   - name: "NS_TEST_JIT_INSTALLER_PSN_FIX"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#3245](https://github.com/khawkins98/NewSheep/issues/3245) installer PSN-publish fixture under NS_TEST_HEX/NS_TEST_JIT (installer-psn-fix-fixture.inc): real compiler, real compile hook and generated code over Apple's 17 pinned words plus the loop tail before them in private RAM. Cases: procNotFound timeout, active time 0, the noErr control, both loop-tail entries (pinning the block lengths the reach argument rests on) and a block at anchor+0x0c compiled before the hook. With NS_NW_INSTALLER_PSN_FIX on every exit publishes the launched PSN; with =0 only the control does. The switch is the process's own value, so a runner runs it once per state."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[INSTALL-PSN-FIX-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, compile hook and generated code on flat (non-XLATE) RAM."
     blind_to: "Guest boot and installer timing, XLATE frames and page cuts (tools/test_installer_psn_fix.py covers those), the interpreter."
     issue: 3245
@@ -12321,13 +12321,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-installer-psn-fix.py"
   - name: "NS_TEST_JIT_INDIRECT_FALLTHROUGH"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 runs the [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 1 fixture under NS_TEST_HEX/NS_TEST_JIT: real compiler and generated code for bgtctr, bgtctrl, beqlr, beqlrl and bdnzlr; checks the not-taken arm chains into a compiled successor, returns at pc+4 when an unpolled spcflags bit is pending, ignores SPCFLAG_JIT_EXEC_RETURN, links after a deferred successor compile, leaves the taken arm unchanged, and restores the old exit under the disabled latch."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-NOTTAKEN-FT-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, chain back-patch and the generated not-taken exit."
     blind_to: "Guest boot, the C dispatcher's interrupt service and delivery PCs, arena (skip-poll) blocks, and speed."
     issue: 2927
@@ -12336,13 +12336,13 @@ records:
     receipt: "jit-test/run-indirect-fallthrough.py"
 
   - name: "NS_TEST_JIT_RETRY_TAIL_REUSE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 selects private low test RAM, private 64 MiB cache, and the four-leader retry-tail native lifecycle fixture under NS_TEST_HEX/JIT; 10000 ordinary invalidations and native executions per leader retain actual constructor counts and thread CPU loop intervals; conflicts with batch or MMU fixtures refuse."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-RETRY-TAIL-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler/invalidation/backpatch and private synthetic exception entry."
     blind_to: "Guest boot, authentic NanoKernel SC handler and installer performance."
     issue: null
@@ -12366,13 +12366,13 @@ records:
     receipt: "jit-test/run-retry-sc-reuse.py; native lifecycle, source/context refusals and interpreter differential"
 
   - name: "NS_TEST_JIT_RETRY_SC_REUSE"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 selects private low test RAM and the exact retry-SC native lifecycle fixture under NS_TEST_HEX/JIT; conflicts with batch or MMU fixtures refuse."
     default: "on"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-RETRY-SC-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler/invalidation/backpatch and private synthetic exception entry."
     blind_to: "Guest boot, authentic NanoKernel SC handler and installer performance."
     issue: null
@@ -12498,7 +12498,7 @@ records:
     superseded_by: null
     receipt: "SYNTHETIC callback marker and identical off/on REGDUMP; this fixture must retain issued0 and unsupported context. No guest boot."
   - name: "NS_TEST_NATIVE_GUARD"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Process-isolated native-engine synthetic control with `NS_TEST_DATA_MMU=gate-off`; accepts flash, ram, denied, missing, split, real, literal-ram, prealias, warm and bounded bat variants. Requires a validated private fixture and refuses batch mode. `jit-test/run-native-guard.py` owns prefs, callback counters and state sidecars. No normal-boot enablement or historical mapping/persistence evidence."
     default: null
     output_marker: null
@@ -12510,7 +12510,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TEST_OFCI_CPU"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Process-isolated actual OF SHEEP entry using the strict marshaller and closed CPU RAM provider. getprop and typed exit variants require exact shim/branch source, validated gate-off data fixture, no batch/native-guard overlap. Warm exit cycle executes guest-authored CHRP edits, preserving poison continuation; canonical cache and legacy chain witnesses are explicit. jit-test/run-ofci-cpu.py owns explicit prefs and checks in-band entry/compiler/delivery receipts. No normal binding, ROM, boot, chip I/O or persistence claim."
     default: null
     output_marker: null
@@ -12618,13 +12618,13 @@ records:
     superseded_by: null
     receipt: "[CYCLE-SAMPLER] terminal schema=4 ... valid=1; jit-test/run-guest-cycle-sampler.py"
   - name: "NS_TEST_JIT_GUEST_SAMPLER"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Literal 1 or loop runs the [#3040](https://github.com/khawkins98/NewSheep/issues/3040) passive Mach cycle sampler and GsR24Span selftest under NS_TEST_HEX/NS_TEST_JIT (guest-cycle-sampler-fixture.inc): exercises byte-identical disabled-by-default emission, FASTPATH=LIVE and NS_JIT_CONTENT_REUSE=1 preservation, prologue/preload/ra_evict/ra_load/ra_store pending-promotion, mid-insn lmw eviction, 0x4E800020 blr shortcut GsWord, branch diamonds, and (under =loop with NS_GUEST_SAMPLER_DIR) live Mach suspend readback of r24 from x21, [x20+96] and C++ stack walks."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[GUEST-SAMPLER-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "Asset-free native opcode harness; production compiler, arena alias mapping, and generated code in private RAM."
     blind_to: "Guest boot, installer workload, and cross-device timings."
     issue: "3040"
@@ -12826,7 +12826,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-FPSCR-OPS]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT"
     blind_to: "Rc=1 record forms, mcrfs, compile-time NI=1 writes (mtfsfi 7 with imm&4, mtfsb1 29), and NS_JIT_SKIP_OPC/NS_JIT_SKIP_XO63 forced-interpreter routes"
     issue: "#36"
@@ -12854,7 +12854,7 @@ records:
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-SIGNED-UPDATE]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp"
     lane_visibility: "AArch64 JIT update-form signed halfword loads"
     blind_to: "The marker reports policy selection only. It cannot count executed loads or show a timing gain."
     issue: null
@@ -13080,7 +13080,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-OOL-POLL-MM]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT (non-arena, non-DR entry poll; all bclr/blr sites)"
     blind_to: "compile_canonical blocks, NS_NK_INTEGRITY-armed entry poll (falls back to emit_entry_spcflags_poll), and arena/DR blocks without an entry poll"
     issue: "#36"
@@ -13088,13 +13088,13 @@ records:
     superseded_by: null
     receipt: "jit-test/run-host-quit-depth.py; jit-test/run-indirect-lookup.py; jit-test/run-arena-lookup.py"
   - name: "NS_JIT_JUMP_CACHE_ARENA_CROSS"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_indirect_lookup_arena_cross_enabled"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp:jit_indirect_lookup_arena_cross_enabled"
     purpose: "ROM/RAM -> 68k DR Arena ([0x68000000, 0x68100000)) indirect-branch fallback inside s_ilk_ram_stub (#36 item 10.7): catches >= 0x50000000 targets in the 68k DR arena after verifying observer mask, spcflags, VM shadow, and HEAVY emu base, then pops the caller frame and tail-calls entry->code (ABI entry, never chain_code). Literal 0 restores pure miss_not_ram."
     default: "on (unset); 0 = off (rollback); any other value = on"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-ILOOKUP-RAM]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp"
     lane_visibility: "legacy AArch64 JIT ROM/RAM bclr and bcctr sites reaching s_ilk_ram_stub"
     blind_to: "NS_JIT_JUMP_CACHE=0, NS_JIT_JUMP_CACHE_ARENA=0, NS_JIT_JUMP_CACHE_RAM=0, shadow-verify mode, non-HEAVY boots (ns_m18_natmem_emu_base == 0), and VM-shadow active runs"
     issue: "#36"
@@ -13102,7 +13102,7 @@ records:
     superseded_by: null
     receipt: "jit-test/run-indirect-lookup.py; [JIT-ILOOKUP-RAM] arena_cross= hits_arena="
   - name: "NS_TEST_JIT_CODEGEN_ONLY"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_run_one_vector"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp:ns_run_one_vector"
     purpose: "Offline NS_TEST_JIT=1 harness mode for the FEX InstCountCI-style golden codegen regression gate (#36 Wave 2 GO #5, tools/check_jit_codegen.py). Literal 1 compiles each vector at test_addr and skips execution; literal xlate temporarily sets ns_xlate_armed=1 during compile so XLATE memory codegen (hoisted MSR/TLB, lmw/stmw, lvx/stvx) is dumped via NS_JIT_DUMP_ARM64 without faulting on unmapped guest pages. Harness-only; zero production effect."
     default: "off"
     off_state: "absent-line"
@@ -13122,7 +13122,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-VSHIFT128]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
     lane_visibility: "legacy AArch64 JIT primary-opcode-4 VX forms 452/708/1036/1100 and jit_self_loop_scan_op"
     blind_to: "Per-lane shifts (vslb/vslh/vslw/vsrb/vsrh/vsrw/vsrab/vsrah/vsraw) and vsldoi"
     issue: "#36"
@@ -13372,16 +13372,30 @@ records:
     superseded_by: null
     receipt: "[XLATE] high-VA decode-cache handoff armed=1|0; [XLATE] REPORT high_va_handoff{armed=1|0 memo_hits=... gate_hits=... dcache_reused=...}; jit-test/run-xl-high-va-handoff.py"
   - name: "NS_TEST_JIT_XL_HIGH_VA_HANDOFF"
-    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT (single mode, NS_MACHINE=newworld; values 1 or interp_range), runs the asset-free high-VA XLATE decode-cache -> JIT handoff fixture (xl-high-va-handoff-fixture.inc 16 predicate/boundary cases plus live powerpc_cpu::execute() SheepMem thunk -> 0x3e500000 high-VA caller warm handoff, zero duplicate decode-cache allocations, cold-memo ns_xlate_dcache_gate fallback, =0 rollback reproduction, deferred-dcache Site-1-decline recovery, and NS_JIT_INTERP_RANGE exclusion)."
     default: "off (1 or interp_range enables in NS_TEST_HEX single mode)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[JIT-XL-HIGH-VA-SELFTEST]"
-    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
     lane_visibility: "jit-test/run-xl-high-va-handoff.py only; never set in a guest boot"
     blind_to: "Guest ROMs, disk images, and wall-clock speed"
     issue: null
     added: "2026-12-20"
     superseded_by: null
     receipt: "jit-test/run-xl-high-va-handoff.py"
+  - name: "NS_TEST_JIT_SKIP_POLL_CYCLE"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT (single mode), runs the #1952 cycle-safe skip-poll chaining selftest verifying skip-poll blocks in DR ROM emulator and [0x68000000, 0x68100000) never form direct unpolled self-loops, backward edges, or unknown-owner chains."
+    default: "off (literal 1 enables in NS_TEST_HEX single mode)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-SKIP-POLL-CYCLE-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    lane_visibility: "Asset-free native opcode harness only; never set in a guest boot"
+    blind_to: "Guest ROMs, disk images, and multi-block interpreter dispatch"
+    issue: 1952
+    added: "2026-12-22"
+    superseded_by: null
+    receipt: "NS_TEST_JIT=1 NS_TEST_JIT_SKIP_POLL_CYCLE=1"

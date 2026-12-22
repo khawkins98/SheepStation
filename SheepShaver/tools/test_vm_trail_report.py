@@ -14,7 +14,7 @@ PPC = TOOLS.parent/'src/kpx_cpu/src/cpu/ppc'
 
 class VmTrailReportTest(unittest.TestCase):
     def test_actual_serializer_and_lock_omission(self):
-        cpu = (PPC/'ppc-cpu.cpp').read_text()
+        cpu = (PPC/'ppc-cpu-observers.cpp').read_text()
         start = cpu.index('static void ns_vm_trail_report(')
         report = cpu[start:cpu.index('\nstatic void ns_vm_selector_census_summary', start)]
         template = (TOOLS/'vm-trail-report-test.cpp').read_text()

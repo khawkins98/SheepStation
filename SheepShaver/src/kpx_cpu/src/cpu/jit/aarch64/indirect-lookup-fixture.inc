@@ -60,7 +60,7 @@ extern "C" volatile uint32_t ns_s1_cache_flush_pending;    /* ppc-execute.cpp */
 extern "C" volatile uint32_t ns_s1_low_armed;              /* #3218 ir0-low: S1 armed and not */
 #endif
 bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 	const uint32_t base = jit_ram_guest_base(ram);
 	if (size < 0x00400000u) return false;
 	const uint32_t ROMB = 0x50000000u, ROMSZ = 0x00400000u;

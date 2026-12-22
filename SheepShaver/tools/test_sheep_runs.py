@@ -432,7 +432,7 @@ class LiveAf0Case(unittest.TestCase):
 
     def test_the_emulators_format_strings_match_the_parser(self):
         # Producer pinned to consumer offline, with no boot.
-        src = (TOOLS.parent / "src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text(errors="replace")
+        src = (TOOLS.parent / "src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp").read_text(errors="replace")
         self.assertIn('"[UI-AUTH] AF0-LIVE t_ms=%llu phase=%u from=%s to=%04x\\n"', src)
         self.assertIn('"[UI-AUTH] AF0-LIVE CAP lines=256 further transitions only in the exit block\\n"', src)
         self.assertIn('"[UI-AUTH] AF0-LIVE HOLD t_ms=%llu phase=%u value=%04x samples=%llu\\n"', src)

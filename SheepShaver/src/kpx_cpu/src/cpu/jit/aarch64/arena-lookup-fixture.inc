@@ -63,7 +63,7 @@ extern "C" uint64_t ns_ui_auth_service_calls(void);   /* ppc-cpu.cpp */
 #endif
 bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_registers *regs,
                                        bool (*check_spcflags)(int depth))
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS) || !defined(NATMEM_OFFSET)
 	(void)ram; (void)size; (void)regs; (void)check_spcflags;
 	fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] needs the full binary (NATMEM arena alias)\n");
@@ -370,9 +370,11 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				if (ok) {
 					uint32_t *saved_cc = e->chain_code;
 					jit_cache_begin_write();
-					uint32_t *stub = jit_code_ptr;
-					emit_bare_epilogue();
-					const size_t stub_bytes = (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)stub);
+					jit.emit.code_ptr = jit_cache_wp;
+					uint32_t *stub = jit.emit.code_ptr;
+					emit_bare_epilogue(jit);
+					const size_t stub_bytes = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)stub);
+					jit_cache_wp = jit.emit.code_ptr;
 					jit_cache_flush(stub, stub_bytes);
 					jit_cache_end_write(stub, stub_bytes);
 					e->chain_code = stub;
@@ -866,14 +868,16 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			const uint32_t saved_owner_pc = chain_site_compile_owner_pc;
 			uint32_t *const saved_owner_code = chain_site_compile_owner_code;
 			jit_cache_begin_write();
-			uint32_t *ep_start = jit_code_ptr;
+			jit.emit.code_ptr = jit_cache_wp;
+			uint32_t *ep_start = jit.emit.code_ptr;
 			chain_site_compile_owner_pc = S_RAM;
 			chain_site_compile_owner_code = ep_start;
 			s_arena_pin_active = false;
 			ra_reset();
-			ra_fp_reset();
-			emit_epilogue_with_pc(T);
-			const size_t ep_bytes = (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)ep_start);
+			ra_fp_reset(jit);
+			emit_epilogue_with_pc(jit, T);
+			const size_t ep_bytes = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)ep_start);
+			jit_cache_wp = jit.emit.code_ptr;
 			jit_cache_flush(ep_start, ep_bytes);
 			jit_cache_end_write(ep_start, ep_bytes);
 			chain_site_compile_owner_pc = saved_owner_pc;
@@ -980,7 +984,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			}
 			/* 4c: cross-block arena XLATE MSR/TLB hoist on 1-load -> chained 1-store blocks (kills pin_drop_xl_preload) */
 			if (ok && jit_arena_pin_gprs_enabled() && jit_arena_xl_hoist_enabled()) {
-				const uint32_t SL = AB + 0x00065000u, SS = AB + 0x00066000u;
+				/* Above 0x6806d740 so #1952 cycle-safe chaining permits SE -> SL directly. */
+				const uint32_t SL = AB + 0x0006e000u, SS = AB + 0x0006f000u;
 				/* Map virtual XP -> shifted host page XP2 so DR=0 (flat XP) reads 0, DR=1 reads 0xCAFEBABE. */
 				memset(host_of + XP, 0, 16);
 				host_of[XP2 + 0x000] = 0xca; host_of[XP2 + 0x001] = 0xfe;

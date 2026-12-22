@@ -138,7 +138,7 @@ ARM_SITES = {
     "WP4_EXT": [("kpx_cpu/src/cpu/ppc/ppc-execute.cpp", "++deliveries;\n\tactive = true;")],
     "ICOUNT_VERIFY": [("kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
                        "ns_icount_arm_once(ppc_jit_aarch64_blocks_compiled());")],
-    "PROBE68K": [("kpx_cpu/src/cpu/ppc/ppc-cpu.cpp", "s_probe68k_state = -1;\n")],
+    "PROBE68K": [("kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp", "s_probe68k_state = -1;\n")],
 }
 # latches that live in execute() itself (aliases of file-scope state)
 EXECUTE_LATCHED = {"IWIN", "SNAPSHOT", "CHAIN_LOG", "JIT_VERIFY", "JIT_PROFILE"}
@@ -269,7 +269,7 @@ ARM_DEFINITION = ('extern "C" void ns_dispatch_observe_arm(uint64_t bits)\n{\n'
 MASK_DEFINITION = 'extern "C" volatile uint64_t g_dispatch_observe_mask = NS_DOBS_INITIAL;\n'
 MASK_INITIAL = "NS_DOBS_INITIAL       = ~0ull,"
 SETTLE_BODY = (
-    "static uint64_t ns_dispatch_observe_settle(void)\n{\n"
+    "uint64_t ns_dispatch_observe_settle(void)\n{\n"
     "\tconst uint64_t on = ns_dispatch_observe_peek();\n"
     "\t__atomic_fetch_and(&g_dispatch_observe_mask, on, __ATOMIC_SEQ_CST);\n"
     "\tconst uint64_t again = ns_dispatch_observe_peek();\n"
@@ -613,19 +613,19 @@ class DispatchObserveMaskSource(unittest.TestCase):
     # What this does NOT establish: that the comment's reasoning is right (review), or that the
     # stub behaves as written (jit-test/run-indirect-lookup.py's ram-target cases and mutants).
     def test_ram_target_stub_accounts_for_the_fast_edge(self):
-        jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp").read_text()
+        jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp").read_text()
         start = jit.index("/* ---- #2927 C4 stage 4: TAKEN bclr to IR=1 RAM targets under Coherent Memory")
         skips = jit[jit.index("WHAT A HIT SKIPS", start):jit.index("WHAT THIS DOES NOT ESTABLISH", start)]
         missing = sorted({c for c in FAST_EDGE_INLINE_CALLS if not re.search(r"\b%s\b" % re.escape(c), skips)})
         self.assertEqual(missing, [], "the RAM stub's skip list does not account for %s" % missing)
-        stub = jit[jit.index("static void emit_ilk_ram_stub(void)\n{"):]
+        stub = jit[jit.index("void emit_ilk_ram_stub(JitCompilerState &jit)\n{"):]
         stub = stub[:stub.index("\n}\n")]
         self.assertIn("emit_load_global64(RTMP0, (const void *)ns_dispatch_observe_mask_addr());", stub)
-        self.assertIn("emit32(0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | ((uint32_t)rd << 5) | (uint32_t)rd);",
+        self.assertIn("emit32(jit, 0xF9400000u | ((uint32_t)(pgoff >> 3) << 10) | ((uint32_t)rd << 5) | (uint32_t)rd);",
                       stub, "the ADRP+LDR mask load must stay 64-bit")
-        self.assertIn("emit32(0xF9400000u | ((uint32_t)rd << 5) | (uint32_t)rd);",
+        self.assertIn("emit32(jit, 0xF9400000u | ((uint32_t)rd << 5) | (uint32_t)rd);",
                       stub, "the imm64 fallback mask load must stay 64-bit")
-        self.assertIn("emit_and_imm32(RTMP0, RTMP0, ~JIT_SPCFLAG_JIT_EXEC_RETURN, RTMP3);", stub)
+        self.assertIn("emit_and_imm32(jit, RTMP0, RTMP0, ~JIT_SPCFLAG_JIT_EXEC_RETURN, RTMP3);", stub)
 
     # #3218 (RAM jump cache stage 2): the stub's IR=0 arm is a third inline path past the fast edge,
     # for NanoKernel-style IR=0 RAM targets.  FAST_EDGE_INLINE_CALLS and DEFAULT_ON_CALLS are
@@ -637,15 +637,15 @@ class DispatchObserveMaskSource(unittest.TestCase):
     # reasoning is right (review) or that the arm behaves as written (run-indirect-lookup.py's ir0
     # cases and mutants).
     def test_ram_target_ir0_arm_accounts_for_the_fast_edge(self):
-        jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp").read_text()
+        jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp").read_text()
         start = jit.index("/* ---- #2927 C4 stage 4: TAKEN bclr to IR=1 RAM targets under Coherent Memory")
         skips = jit[jit.index("WHAT AN IR=0 HIT SKIPS", start):jit.index("WHAT THIS DOES NOT ESTABLISH", start)]
         missing = sorted({c for c in FAST_EDGE_INLINE_CALLS + DEFAULT_ON_CALLS
                           if not re.search(r"\b%s\b" % re.escape(c), skips)})
         self.assertEqual(missing, [], "the IR=0 arm's skip list does not account for %s" % missing)
-        stub = jit[jit.index("static void emit_ilk_ram_stub(void)\n{"):]
+        stub = jit[jit.index("void emit_ilk_ram_stub(JitCompilerState &jit)\n{"):]
         stub = stub[:stub.index("\n}\n")]
-        arm = stub[stub.index("if (ir0) {\n\t\tir0_arm = jit_code_ptr;"):]
+        arm = stub[stub.index("if (ir0) {\n\t\tir0_arm = jit.emit.code_ptr;"):]
         for needle in ("s1::LOW_END >> 12",
                        "JIT_ILK_RAM_MISS_IR0_LOW", "&RAMBase", "&RAMSize", "JIT_ILK_RAM_MISS_IR0_RANGE",
                        "emit_front_and_hit(JIT_ILK_RAM_MISS_IR0_FRONT_EMPTY"):

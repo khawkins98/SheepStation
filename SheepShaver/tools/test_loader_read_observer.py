@@ -8,16 +8,17 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 CPU=ROOT/'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp'
 JIT=ROOT/'src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp'
+JIT_CANON=ROOT/'src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp'
 BODY=ROOT/'src/kpx_cpu/src/cpu/ppc/ppc-loader-read-observer.inc'
 
 class LoaderReadObserverTest(unittest.TestCase):
  def test_production_wiring_and_reuse_exclusion(self):
-  s=JIT.read_text();c=CPU.read_text()
-  self.assertEqual(s.count('emit_loader_read_instruction(cur_pc,op);'),2)
-  helper=s.split('static void emit_loader_read_instruction(',1)[1].split('static void emit_2043_cdef_instruction',1)[0]
-  self.assertLess(helper.index('if (!enabled) return;'),helper.index('lazy_flush_cr0();'))
-  self.assertLess(helper.index('ra_flush_all();'),helper.index('a64_blr(16);'))
-  self.assertIn('ra_reset(); ra_fp_reset();',helper)
+  s=JIT.read_text()+'\n'+JIT_CANON.read_text();c=CPU.read_text()
+  self.assertEqual(s.count('emit_loader_read_instruction(jit, cur_pc,op);'),2)
+  helper=s.split('void emit_loader_read_instruction(',1)[1].split('void emit_copy_call_instruction(',1)[0]
+  self.assertLess(helper.index('if (!enabled) return;'),helper.index('lazy_flush_cr0(jit);'))
+  self.assertLess(helper.index('ra_flush_all(jit);'),helper.index('a64_blr(jit.emit, 16);'))
+  self.assertIn('ra_reset(); ra_fp_reset(jit);',helper)
   self.assertEqual(s.count('if (!strcmp(name,"NS_LOADER_READ_OBSERVE"))'),2)
   self.assertIn('"NS_COPY_CALL_OBSERVE", "NS_LOADER_READ_OBSERVE"',s)
   self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),ipc,bi->di[k].opcode,1);')

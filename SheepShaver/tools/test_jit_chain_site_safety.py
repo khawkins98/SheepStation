@@ -32,6 +32,9 @@ class JitChainSiteSafetyCase(SourceAuditCase):
     def setUpClass(cls):
         cls.source = read_source(SOURCE)
         cls.header = read_source(HEADER)
+        cls.internal = read_source(SOURCE.with_name("ppc-jit-internal.h"))
+        cls.alu = read_source(SOURCE.with_name("ppc-jit-alu.cpp"))
+        cls.canonical = read_source(SOURCE.with_name("ppc-jit-canonical.cpp"))
         cls.census = read_source(CENSUS)
 
     def test_exact_chain_break_preserves_jit_and_covers_both_patch_paths(self):
@@ -39,15 +42,15 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("value & 3u", self.source)
         self.assertIn("jit_chain_break_init();", self.source)
 
-        patch_start = self.source.index("static void patch_chain_sites(")
-        patch_end = self.source.index("static void jit_bc_invalidate_pc(", patch_start)
+        patch_start = self.source.index("void patch_chain_sites(")
+        patch_end = self.source.index("void jit_bc_invalidate_pc(", patch_start)
         patch = self.source[patch_start:patch_end]
         target_guard = patch.index("jit_chain_break_target(pc)")
         live_write = patch.index("*site->patch_loc =", target_guard)
         self.assertLess(target_guard, live_write)
         self.assertIn("jit_chain_break_insertions++;", patch)
 
-        epilogue_start = self.source.index("static void emit_epilogue_with_pc(")
+        epilogue_start = self.source.index("void emit_epilogue_with_pc(")
         epilogue_end = self.source.index(
             "/* Inline interpreter-call bridge", epilogue_start)
         epilogue = self.source[epilogue_start:epilogue_end]
@@ -71,10 +74,10 @@ class JitChainSiteSafetyCase(SourceAuditCase):
             "n_compiled > 0 && jit_chain_break_target(cur_pc)", loop
         )
         fetch = compile_body.index("jit_fetch_ptr(cur_pc, ram, ramsize)", loop)
-        compile_one = compile_body.index("compile_one(op, cur_pc", loop)
+        compile_one = compile_body.index("compile_one(jit, op, cur_pc", loop)
         self.assertLess(split, fetch)
         self.assertLess(split, compile_one)
-        self.assertIn("emit_epilogue_with_pc(cur_pc);", compile_body[split:fetch])
+        self.assertIn("emit_epilogue_with_pc(jit, cur_pc);", compile_body[split:fetch])
         # The n_compiled guard is the self-target escape: a block dispatched at
         # the protected PC still reaches native codegen and the arena store log.
         self.assertIn("n_compiled > 0", compile_body[split - 32:split + 80])
@@ -85,7 +88,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         exits = compile_body.index("if (compile_one_exits)", post_compile)
         self.assertLess(single, exits)
         self.assertIn("jit_chain_break_single_blocks++;", compile_body[single:exits])
-        self.assertIn("emit_epilogue_with_pc(cur_pc);", compile_body[single:exits])
+        self.assertIn("emit_epilogue_with_pc(jit, cur_pc);", compile_body[single:exits])
 
         self.assertIn('"NS_JIT_CHAIN_BREAK_PC",', self.census)
         self.assertIn('"NS_M18_TRACEDB",', self.census)
@@ -96,8 +99,8 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         )
 
     def test_chain_site_pool_overflow_fails_closed(self):
-        record_start = self.source.index("static struct jit_chain_site *record_chain_site(")
-        patch_start = self.source.index("static void patch_chain_sites(", record_start)
+        record_start = self.source.index("struct jit_chain_site *record_chain_site(")
+        patch_start = self.source.index("void patch_chain_sites(", record_start)
         record = self.source[record_start:patch_start]
         self.assertIn("chain_site_pool_next >= chain_site_pool_limit", record)
         self.assertIn("return NULL;", record)
@@ -106,7 +109,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("[JIT-CHAIN] SATURATED", record)
 
     def test_chain_site_pool_capacity_and_default(self):
-        self.assertIn("#define JIT_CHAIN_SITE_POOL 1048576", self.source)
+        self.assertIn("#define JIT_CHAIN_SITE_POOL 1048576", self.internal)
         self.assertIn("#define JIT_CHAIN_SITE_POOL_DEFAULT 1048576", self.source)
         self.assertIn('getenv("NS_JIT_CHAIN_POOL")', self.source)
         self.assertIn("chain_site_saturation_logged = false;", self.source)
@@ -125,17 +128,17 @@ class JitChainSiteSafetyCase(SourceAuditCase):
             self.assertIn(field, self.source)
 
     def test_new_site_starts_unpatched(self):
-        record_start = self.source.index("static struct jit_chain_site *record_chain_site(")
-        patch_start = self.source.index("static void patch_chain_sites(", record_start)
+        record_start = self.source.index("struct jit_chain_site *record_chain_site(")
+        patch_start = self.source.index("void patch_chain_sites(", record_start)
         record = self.source[record_start:patch_start]
         self.assertIn("chain_site_pool[idx].patched   = false;", record)
 
     def test_compile_time_and_runtime_sites_share_reversible_epilogue(self):
-        epilogue_start = self.source.index("static void emit_epilogue_with_pc(")
+        epilogue_start = self.source.index("void emit_epilogue_with_pc(")
         epilogue_end = self.source.index(
             "/* Inline interpreter-call bridge", epilogue_start)
         epilogue = self.source[epilogue_start:epilogue_end]
-        self.assertIn("uint32_t *patch_loc = jit_code_ptr;", epilogue)
+        self.assertIn("uint32_t *patch_loc = jit.emit.code_ptr;", epilogue)
         self.assertSourceCount(epilogue, "record_chain_site(next_pc, patch_loc)", 2)
         self.assertIn("bool registration_attempted = false;", epilogue)
         self.assertIn("!emit_direct_chain && !registration_attempted", epilogue)
@@ -143,29 +146,29 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("record_chain_site(next_pc, patch_loc);", epilogue)
         self.assertNotIn("chain_site_pool[chain_site_pool_next - 1]", epilogue)
         self.assertIn("site->patched = true;", epilogue)
-        self.assertIn("emit32(direct_chain_word);", epilogue)
-        self.assertIn("a64_ldp_post(27, 28, A64_SP, 16);", epilogue)
-        self.assertIn("a64_ldp_post(25, 26, A64_SP, 16);", epilogue)
-        self.assertIn("a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);", epilogue)
-        self.assertIn("a64_ret();", epilogue)
+        self.assertIn("emit32(jit, direct_chain_word);", epilogue)
+        self.assertIn("a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);", epilogue)
+        self.assertIn("a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);", epilogue)
+        self.assertIn("a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);", epilogue)
+        self.assertIn("a64_ret(jit.emit);", epilogue)
         self.assertSourceCount(epilogue, "return;", 1)
         # The retained-tail target guard is after the one caller charge. It
         # joins the shared ABI restore, whereas the earlier owner/policy guard
         # uses bare_epilogue before that charge. Neither registers an edge.
         tail = epilogue[epilogue.index("else if (jit_retry_tail_target(next_pc))"):
                         epilogue.index("else if (jit_retry_sc_incoming_target(next_pc))")]
-        self.assertIn("a64_ldp_post(27, 28, A64_SP, 16);", tail)
-        self.assertNotIn("emit_bare_epilogue();", tail)
+        self.assertIn("a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);", tail)
+        self.assertNotIn("emit_bare_epilogue(jit);", tail)
         self.assertNotIn("record_chain_site(", tail)
         self.assertNotIn("return;", tail)
         sc = epilogue[epilogue.index("else if (jit_retry_sc_incoming_target(next_pc))"):
                       epilogue.index("else if (!jit_chain_runtime_disabled())")]
-        self.assertSourceCount(sc, "a64_ldp_post(27, 28, A64_SP, 16);", 1)
-        self.assertNotIn("emit_bare_epilogue();", sc)
+        self.assertSourceCount(sc, "a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);", 1)
+        self.assertNotIn("emit_bare_epilogue(jit);", sc)
         self.assertNotIn("record_chain_site(", sc)
         self.assertNotIn("return;", sc)
         no_chain = epilogue.index("if (!jit_compile_chaining_allowed())")
-        bare = epilogue.index("emit_bare_epilogue();", no_chain)
+        bare = epilogue.index("emit_bare_epilogue(jit);", no_chain)
         early_return = epilogue.index("return;", bare)
         chain_guard = epilogue.index("#if JIT_BLOCK_CHAINING", early_return)
         self.assertLess(no_chain, bare)
@@ -173,7 +176,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertLess(early_return, chain_guard)
 
     def test_block_pool_is_preflighted_before_emission(self):
-        insert_start = self.source.index("static bool jit_bc_insert(")
+        insert_start = self.source.index("bool jit_bc_insert(")
         offsets_start = self.source.index("/* ---- Register offsets", insert_start)
         insert = self.source[insert_start:offsets_start]
         self.assertNotIn("jit_bc_flush();", insert)
@@ -192,7 +195,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("ppc_jit_aarch64_test_fail_next_insert", self.source)
 
     def test_block_pool_has_same_binary_legacy_cap_selector(self):
-        self.assertIn("#define JIT_BC_POOL     524288", self.source)
+        self.assertIn("#define JIT_BC_POOL     524288", self.internal)
         self.assertIn("#define JIT_BC_POOL_DEFAULT 131072", self.source)
         self.assertIn('getenv("NS_JIT_BLOCK_POOL")', self.source)
         self.assertIn("#define JIT_BC_POOL_REUSE_DEFAULT JIT_BC_POOL", self.source)
@@ -206,23 +209,24 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertLess(pool, flush)
 
     def test_midpoint_stub_island_skip_precedes_code_start(self):
-        for fn in ("bool ppc_jit_aarch64_compile(", "ppc_jit_aarch64_compile_canonical("):
-            start = self.source.index(fn)
-            body = self.source[start:]
+        for fn, text in (("bool ppc_jit_aarch64_compile(", self.source),
+                         ("ppc_jit_aarch64_compile_canonical(", self.canonical)):
+            start = text.index(fn)
+            body = text[start:]
             skip = body.index("jit_cache_skip_stub_island(")
             code_start = body.index("uint32_t *code_start = jit_cache_wp;")
             self.assertLess(skip, code_start, fn)
 
     def test_incomplete_blocks_are_never_published_as_chain_targets(self):
-        insert_start = self.source.index("static bool jit_bc_insert(")
+        insert_start = self.source.index("bool jit_bc_insert(")
         offsets_start = self.source.index("/* ---- Register offsets", insert_start)
         insert = self.source[insert_start:offsets_start]
         self.assertSourceCount(insert, "complete ? chain_code : NULL", 2)
         self.assertSourceCount(insert, "if (complete)", 2)
 
-        epilogue_start = self.source.index("static void emit_epilogue_with_pc(")
+        epilogue_start = self.source.index("void emit_epilogue_with_pc(")
         epilogue_end = self.source.index(
-            "static void emit_unchained_epilogue_with_pc(", epilogue_start)
+            "void emit_unchained_epilogue_with_pc(", epilogue_start)
         epilogue = self.source[epilogue_start:epilogue_end]
         self.assertIn(
             "chain_target && chain_target->complete && chain_target->chain_code",
@@ -233,7 +237,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         compile_body = self.source[compile_start:]
         self.assertIn("bool emitted_exit = false;", compile_body)
         self.assertIn("bool compile_one_exits = false;", compile_body)
-        self.assertIn("compile_one(op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented)", compile_body)
+        self.assertIn("compile_one(jit, op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented)", compile_body)
         self.assertIn("if (!emitted_exit)", compile_body)
         self.assertNotIn("bool ends_with_ret", compile_body)
 
@@ -339,8 +343,8 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("jit_cache_end_write(fw_addr, fw_len)", invalidate_range)
 
     def test_owner_observer_uses_exact_translation_identity_without_changing_behavior(self):
-        record_start = self.source.index("static struct jit_chain_site *record_chain_site(")
-        patch_start = self.source.index("static void patch_chain_sites(", record_start)
+        record_start = self.source.index("struct jit_chain_site *record_chain_site(")
+        patch_start = self.source.index("void patch_chain_sites(", record_start)
         record = self.source[record_start:patch_start]
         self.assertIn('getenv("NS_JIT_CHAIN_OWNER_PROFILE")', self.source)
         self.assertIn("owner_pc", record)
@@ -359,7 +363,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertIn("*s->patch_loc = JIT_EPILOGUE_FIRST_LDP", invalidate_range)
 
     def test_stale_owner_treatment_skips_only_runtime_repatch(self):
-        patch_start = self.source.index("static void patch_chain_sites(")
+        patch_start = self.source.index("void patch_chain_sites(")
         invalidate_start = self.source.index(
             "void ppc_jit_aarch64_invalidate_range_profiled(", patch_start
         )
@@ -382,7 +386,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
 
     def test_stale_owner_recycling_unlinks_then_reuses(self):
         self.assertIn('getenv("NS_JIT_CHAIN_RECYCLE_STALE_OWNER")', self.source)
-        patch_start = self.source.index("static void patch_chain_sites(")
+        patch_start = self.source.index("void patch_chain_sites(")
         invalidate_start = self.source.index(
             "void ppc_jit_aarch64_invalidate_range_profiled(", patch_start
         )
@@ -397,7 +401,7 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertLess(unlink, inactive)
         self.assertLess(inactive, free)
 
-        record_start = self.source.index("static struct jit_chain_site *record_chain_site(")
+        record_start = self.source.index("struct jit_chain_site *record_chain_site(")
         record_end = self.source.index("static bool jit_chain_site_owner_is_live", record_start)
         record = self.source[record_start:record_end]
         pop = record.index("idx = chain_site_free_head")
@@ -407,18 +411,18 @@ class JitChainSiteSafetyCase(SourceAuditCase):
         self.assertLess(active, insert)
 
     def test_altivec_opcode_bisection_preserves_decode_order(self):
-        self.assertIn('"NS_JIT_SKIP_VXO"', self.source)
-        self.assertIn('"NS_JIT_SKIP_VAO"', self.source)
-        vxo_skip = self.source.index("if (skip_vxo[vxo]) return false")
-        vxo_switch = self.source.index("switch (vxo)", vxo_skip)
-        vao_skip = self.source.index("if (skip_vao[vao]) return false", vxo_switch)
-        vao_switch = self.source.index("switch (vao)", vao_skip)
+        self.assertIn('"NS_JIT_SKIP_VXO"', self.alu)
+        self.assertIn('"NS_JIT_SKIP_VAO"', self.alu)
+        vxo_skip = self.alu.index("if (skip_vxo[vxo]) return false")
+        vxo_switch = self.alu.index("switch (vxo)", vxo_skip)
+        vao_skip = self.alu.index("if (skip_vao[vao]) return false", vxo_switch)
+        vao_switch = self.alu.index("switch (vao)", vao_skip)
         self.assertLess(vxo_skip, vxo_switch)
         self.assertLess(vxo_switch, vao_skip)
         self.assertLess(vao_skip, vao_switch)
 
 
-GLUE = Path(__file__).resolve().parents[1] / "src/kpx_cpu/sheepshaver_glue.cpp"
+GLUE = Path(__file__).resolve().parents[1] / "src/kpx_cpu/sheepshaver_glue_tests.cpp"
 
 # #2017 (e): the production selector's answers, including the unrecognised
 # values the old glue-fixture atoi() mirror got wrong ("abc" -> 0, "02" -> 2).
@@ -575,8 +579,8 @@ class RecyclingPolicyCase(unittest.TestCase):
         self.assertIn('getenv("NS_JIT_EXACT_ICACHE_FLUSH")', source)
         self.assertIn("invalidation_patch_loc_scratch[JIT_CHAIN_SITE_POOL]", source)
         # patch_chain_sites must close write window before invalidating batch_locs
-        p_start = source.index("static void patch_chain_sites(")
-        p_end = source.index("static void jit_bc_invalidate_pc(", p_start)
+        p_start = source.index("void patch_chain_sites(")
+        p_end = source.index("void jit_bc_invalidate_pc(", p_start)
         patch_body = source[p_start:p_end]
         p_close = patch_body.index("jit_cache_end_write_only();")
         p_inv = patch_body.index("jit_icache_invalidate_locs(batch_locs, batch_count);", p_close)

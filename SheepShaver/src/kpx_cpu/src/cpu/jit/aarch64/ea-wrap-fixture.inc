@@ -62,7 +62,7 @@ static guest_xlate_status_t ea_wrap_fx_data(uint32_t ea, uint32_t width, bool /*
 bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *regs,
                                   void (*interp_one)(void *ctx, uint32_t op, uint32_t pc),
                                   void *interp_ctx)
-{
+{ JitCompilerState jit{};
 	const char *env = getenv("NS_TEST_JIT_EA_WRAP");
 	if (!env || !*env)
 		return false;

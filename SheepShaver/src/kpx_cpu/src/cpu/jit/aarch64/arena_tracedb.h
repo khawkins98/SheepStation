@@ -83,7 +83,7 @@
  * where RAMBase is defined), so it gets a local stand-in -- NS_M18_TRACEDB_JIT is
  * never exercised there anyway. */
 extern uint32_t RAMBase;
-#if defined(PPC_JIT_STANDALONE_HARNESS)
+#if defined(PPC_JIT_STANDALONE_HARNESS) && defined(ARENA_TRACEDB_IMPLEMENTATION)
 uint32_t RAMBase = 0;   // harness has no main_unix.cpp/sheepshaver_glue.cpp definition to link
 #endif
 
@@ -91,27 +91,30 @@ uint32_t RAMBase = 0;   // harness has no main_unix.cpp/sheepshaver_glue.cpp def
  * Fields at byte offsets: 0=pc 4=addr 8=val 12=r24 16=sz ; 20/24/28 reserved. */
 #define ARENA_STLOG_STRIDE_WORDS 8
 
-static uint32_t *g_arena_ring     = NULL;    /* baked as an immediate into codegen */
-static uint64_t  g_arena_head     = 0;       /* &g_arena_head baked into codegen; = record count */
-static uint32_t  g_arena_cap      = 0;       /* baked as an immediate into codegen */
-static uint64_t  s_arena_generation = 1;     /* distinguishes reused sequence numbers after reset */
 enum { NS_M18_TRACEDB_JIT_MAX_REGIONS = 4 };
-static uint32_t  s_arena_region_lo[NS_M18_TRACEDB_JIT_MAX_REGIONS];
-static uint32_t  s_arena_region_hi[NS_M18_TRACEDB_JIT_MAX_REGIONS];
-static int       s_arena_region_count = 1;
-static uint32_t  s_arena_pc_lo    = 0;       /* optional writer-PC filter, codegen-time only */
+enum { NS_M18_TRACEDB_JIT_PREHISTORY_MAX_REGIONS = 8 };
+
+#ifdef ARENA_TRACEDB_IMPLEMENTATION
+uint32_t *g_arena_ring     = NULL;    /* baked as an immediate into codegen */
+uint64_t  g_arena_head     = 0;       /* &g_arena_head baked into codegen; = record count */
+uint32_t  g_arena_cap      = 0;       /* baked as an immediate into codegen */
+uint64_t  s_arena_generation = 1;     /* distinguishes reused sequence numbers after reset */
+uint32_t  s_arena_region_lo[NS_M18_TRACEDB_JIT_MAX_REGIONS];
+uint32_t  s_arena_region_hi[NS_M18_TRACEDB_JIT_MAX_REGIONS];
+int       s_arena_region_count = 1;
+uint32_t  s_arena_pc_lo    = 0;       /* optional writer-PC filter, codegen-time only */
 /* Keep the exclusive endpoint one bit wider than a guest PC.  The valid range
  * fffffffc:4 ends at 0x100000000; truncating that sentinel to zero would make
  * the filter silently reject the final guest word. */
-static uint64_t  s_arena_pc_hi    = 0;
-static uint32_t  s_arena_pc_lo2   = 0;
-static uint64_t  s_arena_pc_hi2   = 0;
-static int       s_arena_pc_count = 1;
-static uint32_t  s_arena_compile_pc = 0;     /* compile_one() PC consumed by emit_arena_stlog() */
-static uint32_t s_arena_compile_opcode = 0;
-static int       s_arena_pc_filter = 0;
-static int       s_arena_state    = -1;      /* -1 unparsed, 0 off, 1 armed */
-static unsigned long long s_arena_overflow = 0;  /* legacy status field; generated appends do not increment it */
+uint64_t  s_arena_pc_hi    = 0;
+uint32_t  s_arena_pc_lo2   = 0;
+uint64_t  s_arena_pc_hi2   = 0;
+int       s_arena_pc_count = 1;
+uint32_t  s_arena_compile_pc = 0;     /* compile_one() PC consumed by emit_arena_stlog() */
+uint32_t  s_arena_compile_opcode = 0;
+int       s_arena_pc_filter = 0;
+int       s_arena_state    = -1;      /* -1 unparsed, 0 off, 1 armed */
+unsigned long long s_arena_overflow = 0;  /* legacy status field; generated appends do not increment it */
 
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 #include "../../../../ns_m18_same_store_observer.h"
@@ -120,10 +123,10 @@ static ns_same_store::Record s_routing_pending;
 static ns_same_store::Input s_routing_pending_identity;
 static volatile sig_atomic_t s_routing_pending_live;
 static uint64_t s_routing_orphans;
-static int s_routing_gate = -1;
+int s_routing_gate = -1;
 static uint64_t s_routing_count;
 static volatile sig_atomic_t s_routing_output_failed;
-static bool arena_routing_enabled()
+bool arena_routing_enabled()
 {
     if (s_routing_gate < 0) {
         const char *e=getenv("NS_M18_TRACEDB_ROUTING");
@@ -156,7 +159,7 @@ static ns_same_store::Input arena_routing_input(const void *regs,uint64_t destin
     return {regs,site,destination,s_arena_generation,g_arena_head,
             uint32_t(pc_op>>32),uint32_t(pc_op),ea,__builtin_bswap32(raw),lane};
 }
-static void arena_routing_before(const void *regs,uint64_t destination,uint32_t ea,
+void arena_routing_before(const void *regs,uint64_t destination,uint32_t ea,
     uint32_t raw,uint64_t pc_op,uint64_t site,uint32_t lane)
 {
     if (!s_routing_records || g_arena_head>=g_arena_cap || !arena_routing_match(ea)) return;
@@ -170,7 +173,7 @@ static void arena_routing_before(const void *regs,uint64_t destination,uint32_t 
     ns_same_store::begin(s_routing_pending,
         arena_routing_input(regs,destination,ea,raw,pc_op,site,lane));
 }
-static void arena_routing_after(const void *regs,uint64_t destination,uint32_t ea,
+void arena_routing_after(const void *regs,uint64_t destination,uint32_t ea,
     uint32_t raw,uint64_t pc_op,uint64_t site,uint32_t lane)
 {
     if (!__atomic_load_n(&s_routing_pending_live,__ATOMIC_ACQUIRE) || !arena_routing_match(ea)) return;
@@ -260,7 +263,7 @@ static void arena_routing_drain(int fd)
     }
 }
 #else
-static bool arena_routing_enabled() { return false; }
+bool arena_routing_enabled() { return false; }
 static void arena_routing_drain(int) {}
 #endif
 
@@ -276,24 +279,23 @@ static const char s_arena_saturation_note[] =
  * regions and capacity prevent primary saturation or filtering from silently
  * erasing pre-reset provenance. It is default-off, so ordinary generated code
  * remains byte-identical when neither TraceDB namespace is armed. */
-enum { NS_M18_TRACEDB_JIT_PREHISTORY_MAX_REGIONS = 8 };
-static uint32_t *s_arena_prehistory_ring = NULL;
-static uint32_t s_arena_prehistory_region_lo[
+uint32_t *s_arena_prehistory_ring = NULL;
+uint32_t s_arena_prehistory_region_lo[
 	NS_M18_TRACEDB_JIT_PREHISTORY_MAX_REGIONS];
-static uint64_t s_arena_prehistory_region_hi[
+uint64_t s_arena_prehistory_region_hi[
 	NS_M18_TRACEDB_JIT_PREHISTORY_MAX_REGIONS];
-static int s_arena_prehistory_region_count = 0;
-static uint64_t s_arena_prehistory_generation_before = 0;
-static uint64_t s_arena_prehistory_generation_after = 0;
-static uint64_t s_arena_prehistory_head = 0;
-static uint64_t s_arena_prehistory_cap = 0;
-static uint64_t s_arena_prehistory_overflow = 0;
-static uint64_t s_arena_prehistory_later_resets = 0;
-static int s_arena_prehistory_state = 0;
-static bool s_arena_prehistory_frozen = false;
-static bool s_arena_prehistory_settled = false;
-static uint32_t s_arena_prehistory_accepting = 0;
-static uint64_t s_arena_prehistory_inflight = 0;
+int s_arena_prehistory_region_count = 0;
+uint64_t s_arena_prehistory_generation_before = 0;
+uint64_t s_arena_prehistory_generation_after = 0;
+uint64_t s_arena_prehistory_head = 0;
+uint64_t s_arena_prehistory_cap = 0;
+uint64_t s_arena_prehistory_overflow = 0;
+uint64_t s_arena_prehistory_later_resets = 0;
+int s_arena_prehistory_state = 0;
+bool s_arena_prehistory_frozen = false;
+bool s_arena_prehistory_settled = false;
+uint32_t s_arena_prehistory_accepting = 0;
+uint64_t s_arena_prehistory_inflight = 0;
 static const char *s_arena_prehistory_reason = "unfrozen";
 static int s_arena_prehistory_crash_fd = -1;
 static volatile sig_atomic_t s_arena_prehistory_drained = 0;
@@ -751,7 +753,7 @@ static bool arena_stlog_parse_pc_range(char *spec, uint32_t *lo, uint64_t *hi)
 	return true;
 }
 
-static int arena_prehistory_armed(void)
+int arena_prehistory_armed(void)
 {
 	if (s_arena_prehistory_state != 0)
 		return s_arena_prehistory_state == 1;
@@ -819,7 +821,7 @@ static int arena_prehistory_armed(void)
 /* Parse-once arm check. Returns 1 when NS_M18_TRACEDB_JIT names a log AND the ring is ready.
  * Called at the top of compile_one(), so the ring/region are finalized BEFORE the first
  * store is compiled (codegen bakes g_arena_ring / g_arena_cap / region as immediates). */
-static int arena_stlog_armed(void)
+int arena_stlog_armed(void)
 {
 	if (__builtin_expect(s_arena_state >= 0, true))
 		return s_arena_state;
@@ -933,6 +935,65 @@ static int arena_stlog_armed(void)
 	s_arena_state = 1;
 	return 1;
 }
+
+#else /* !ARENA_TRACEDB_IMPLEMENTATION */
+
+extern uint32_t *g_arena_ring;
+extern uint64_t  g_arena_head;
+extern uint32_t  g_arena_cap;
+extern uint64_t  s_arena_generation;
+extern uint32_t  s_arena_region_lo[NS_M18_TRACEDB_JIT_MAX_REGIONS];
+extern uint32_t  s_arena_region_hi[NS_M18_TRACEDB_JIT_MAX_REGIONS];
+extern int       s_arena_region_count;
+extern uint32_t  s_arena_pc_lo;
+extern uint64_t  s_arena_pc_hi;
+extern uint32_t  s_arena_pc_lo2;
+extern uint64_t  s_arena_pc_hi2;
+extern int       s_arena_pc_count;
+extern uint32_t  s_arena_compile_pc;
+extern uint32_t  s_arena_compile_opcode;
+extern int       s_arena_pc_filter;
+extern int       s_arena_state;
+extern unsigned long long s_arena_overflow;
+
+extern uint32_t *s_arena_prehistory_ring;
+extern uint32_t  s_arena_prehistory_region_lo[NS_M18_TRACEDB_JIT_PREHISTORY_MAX_REGIONS];
+extern uint64_t  s_arena_prehistory_region_hi[NS_M18_TRACEDB_JIT_PREHISTORY_MAX_REGIONS];
+extern int       s_arena_prehistory_region_count;
+extern uint64_t  s_arena_prehistory_generation_before;
+extern uint64_t  s_arena_prehistory_generation_after;
+extern uint64_t  s_arena_prehistory_head;
+extern uint64_t  s_arena_prehistory_cap;
+extern uint64_t  s_arena_prehistory_overflow;
+extern uint64_t  s_arena_prehistory_later_resets;
+extern int       s_arena_prehistory_state;
+extern bool      s_arena_prehistory_frozen;
+extern bool      s_arena_prehistory_settled;
+extern uint32_t  s_arena_prehistory_accepting;
+extern uint64_t  s_arena_prehistory_inflight;
+
+extern bool arena_routing_enabled(void);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+extern int s_routing_gate;
+extern void arena_routing_before(const void *regs, uint64_t destination, uint32_t ea,
+    uint32_t raw, uint64_t pc_op, uint64_t site, uint32_t lane);
+extern void arena_routing_after(const void *regs, uint64_t destination, uint32_t ea,
+    uint32_t raw, uint64_t pc_op, uint64_t site, uint32_t lane);
+#endif
+extern int arena_prehistory_armed(void);
+extern int arena_stlog_armed(void);
+extern "C" bool ppc_jit_tracedb_status(uint64_t *head, uint64_t *capacity,
+                                        uint64_t *overflow, uint64_t *generation);
+extern "C" bool ppc_jit_tracedb_reset_window(void);
+extern "C" bool ppc_jit_tracedb_match(uint64_t begin, uint64_t end,
+    uint32_t pc, uint32_t address, uint32_t value, uint32_t size,
+    uint64_t *first_sequence, uint32_t *matches);
+extern "C" bool ppc_jit_tracedb_range_count(uint64_t begin, uint64_t end,
+    uint32_t address, uint32_t bytes, uint64_t *last_sequence,
+    uint32_t *last_pc, uint32_t *last_value, uint32_t *matches);
+extern "C" void ppc_jit_tracedb_crash_flush(void);
+
+#endif /* ARENA_TRACEDB_IMPLEMENTATION */
 
 static inline int arena_stlog_pc_allowed(uint32_t pc)
 {

@@ -38,7 +38,7 @@ import sys
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # SheepShaver/
-JIT = os.path.join(ROOT, "src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp")
+JIT = os.path.join(ROOT, "src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp")
 DEC = os.path.join(ROOT, "src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp")
 
 

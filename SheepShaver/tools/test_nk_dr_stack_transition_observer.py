@@ -2792,7 +2792,7 @@ int main(int argc, char **argv)
         # The observer BLR may clobber cached FPRs (V16-V23); the emitter must
         # drop the FP register cache after the call, not before it (#3478).
         emitter = jit.split("static void emit_dr_stack_transition_instruction(", 1)[1].split("\n}", 1)[0]
-        self.assertLess(emitter.index("a64_blr(16);"), emitter.index("ra_fp_reset();"))
+        self.assertLess(emitter.index("a64_blr(jit.emit, 16);"), emitter.index("ra_fp_reset(jit);"))
 
     def test_exact_sequential_event_passes(self):
         report = self.run_case("sequential")

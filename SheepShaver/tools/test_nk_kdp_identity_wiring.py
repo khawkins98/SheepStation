@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 EXECUTE = (SRC / "kpx_cpu/src/cpu/ppc/ppc-execute.cpp").read_text()
 GLUE = (SRC / "kpx_cpu/sheepshaver_glue.cpp").read_text()
+GLUE_INTERNAL = (SRC / "kpx_cpu/sheepshaver_glue_internal.h").read_text()
 RUNTIME = (SRC / "Unix/vm_snapshot_runtime.cpp").read_text()
 ISI = (SRC / "kpx_cpu/guest_isi_live.cpp").read_text()
 DSI = (SRC / "kpx_cpu/guest_dsi_live.cpp").read_text()
@@ -111,7 +112,7 @@ class NkKdpIdentityWiring(unittest.TestCase):
     def test_restart_and_batch_reset(self):
         reset = body(GLUE, 'extern "C" void SheepResetNewWorldBootLatches(void)')
         self.assertIn("ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());", reset)
-        batch = body(GLUE, "void reset_supervisor_for_test()")
+        batch = body(GLUE_INTERNAL, "void reset_supervisor_for_test()")
         self.assertBefore(batch, "sdr1_reg() = 0;", "ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());")
 
     def test_snapshot_seed_order(self):

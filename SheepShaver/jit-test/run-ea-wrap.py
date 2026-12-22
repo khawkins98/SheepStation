@@ -81,6 +81,12 @@ def _run_xlate_fault_wrap(binary: str, timeout: int = 30) -> bool:
         str(obj_dir / name)
         for name in (
             "ppc-jit.o",
+            "ppc-jit-ra.o",
+            "ppc-jit-fp-vec.o",
+            "ppc-jit-mem.o",
+            "ppc-jit-branches.o",
+            "ppc-jit-alu.o",
+            "ppc-jit-canonical.o",
             "edp_redirect.o",
             "mmio_bus.o",
             "a64_mmio_decode.o",

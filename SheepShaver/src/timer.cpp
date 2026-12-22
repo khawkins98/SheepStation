@@ -127,10 +127,11 @@ static int32 timer_func(void *arg);
 #ifdef PRECISE_TIMING_POSIX
 static pthread_t timer_thread;
 static bool timer_thread_active = false;
-static volatile bool timer_thread_cancel = false;
+static bool timer_thread_cancel = false;
 static tm_time_t wakeup_time_max = { 0x7fffffff, 999999999 };
 static tm_time_t wakeup_time = wakeup_time_max;
 static pthread_mutex_t wakeup_time_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wakeup_time_cond = PTHREAD_COND_INITIALIZER;
 static void *timer_func(void *arg);
 #endif
 #ifdef PRECISE_TIMING_MACH
@@ -244,100 +245,29 @@ static void dequeue_tm(uint32 tm)
  */
 
 #ifdef PRECISE_TIMING_POSIX
-const int SIGSUSPEND = SIGRTMIN + 6;
-const int SIGRESUME  = SIGRTMIN + 7;
-static struct sigaction sigsuspend_action;
-static struct sigaction sigresume_action;
-
-static int suspend_count = 0;
-static pthread_mutex_t suspend_count_lock = PTHREAD_MUTEX_INITIALIZER;
-static sem_t suspend_ack_sem;
-static sigset_t suspend_handler_mask;
-
-// Signal handler for suspended thread
-static void sigsuspend_handler(int sig)
-{
-	sem_post(&suspend_ack_sem);
-	sigsuspend(&suspend_handler_mask);
-}
-
-// Signal handler for resumed thread
-static void sigresume_handler(int sig)
-{
-	/* simply trigger a signal to stop clock_nanosleep() */
-}
-
-// Initialize timer thread
+// Initialize timer thread cooperatively (condvar wakeup replaces SIGSUSPEND/pthread_cancel)
 static bool timer_thread_init(void)
 {
-	// Install suspend signal handler
-	sigemptyset(&sigsuspend_action.sa_mask);
-	sigaddset(&sigsuspend_action.sa_mask, SIGRESUME);
-	sigsuspend_action.sa_handler = sigsuspend_handler;
-	sigsuspend_action.sa_flags = SA_RESTART;
-#ifdef HAVE_SIGNAL_SA_RESTORER
-	sigsuspend_action.sa_restorer = NULL;
-#endif
-	if (sigaction(SIGSUSPEND, &sigsuspend_action, NULL) < 0)
-		return false;
-
-	// Install resume signal handler
-	sigemptyset(&sigresume_action.sa_mask);
-	sigresume_action.sa_handler = sigresume_handler;
-	sigresume_action.sa_flags = SA_RESTART;
-#ifdef HAVE_SIGNAL_SA_RESTORER
-	sigresume_action.sa_restorer = NULL;
-#endif
-	if (sigaction(SIGRESUME, &sigresume_action, NULL) < 0)
-		return false;
-
-	// Initialize semaphore
-	if (sem_init(&suspend_ack_sem, 0, 0) < 0)
-		return false;
-
-	// Initialize suspend_handler_mask, it excludes SIGRESUME
-	if (sigfillset(&suspend_handler_mask) != 0)
-		return false;
-	if (sigdelset(&suspend_handler_mask, SIGRESUME) != 0)
-		return false;
-
-	// Create thread in running state
-	suspend_count = 0;
-	return (pthread_create(&timer_thread, NULL, timer_func, NULL) == 0);
+	pthread_mutex_lock(&wakeup_time_lock);
+	wakeup_time = wakeup_time_max;
+	timer_thread_cancel = false;
+	timer_thread_active = true;
+	const int err = pthread_create(&timer_thread, NULL, timer_func, NULL);
+	if (err != 0)
+		timer_thread_active = false;
+	pthread_mutex_unlock(&wakeup_time_lock);
+	return err == 0;
 }
 
-// Kill timer thread
+// Kill timer thread cooperatively via condvar wakeup + join
 static void timer_thread_kill(void)
 {
+	pthread_mutex_lock(&wakeup_time_lock);
 	timer_thread_cancel = true;
-#ifdef HAVE_PTHREAD_CANCEL
-	pthread_cancel(timer_thread);
-#endif
+	timer_thread_active = false;
+	pthread_cond_signal(&wakeup_time_cond);
+	pthread_mutex_unlock(&wakeup_time_lock);
 	pthread_join(timer_thread, NULL);
-}
-
-// Suspend timer thread
-static void timer_thread_suspend(void)
-{
-	pthread_mutex_lock(&suspend_count_lock);
-	if (suspend_count == 0) {
-		suspend_count ++;
-		if (pthread_kill(timer_thread, SIGSUSPEND) == 0)
-			sem_wait(&suspend_ack_sem);
-	}
-	pthread_mutex_unlock(&suspend_count_lock);
-}
-
-// Resume timer thread
-static void timer_thread_resume(void)
-{
-	pthread_mutex_lock(&suspend_count_lock);
-	assert(suspend_count > 0);
-	if (suspend_count == 1) {
-		suspend_count = 0;
-		pthread_kill(timer_thread, SIGRESUME);
-	}
-	pthread_mutex_unlock(&suspend_count_lock);
 }
 #endif
 
@@ -486,9 +416,8 @@ int16 RmvTime(uint32 tm)
 #ifdef PRECISE_TIMING_MACH
 	pthread_mutex_lock(&wakeup_time_lock);
 #endif
-#if PRECISE_TIMING_POSIX
+#ifdef PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
-	timer_thread_suspend();
 #endif
 	if (ReadMacInt16(tm + qType) & 0x8000) {
 
@@ -524,10 +453,9 @@ int16 RmvTime(uint32 tm)
 	pthread_cond_signal(&wakeup_time_cond);
 	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
-#if PRECISE_TIMING_POSIX
+#ifdef PRECISE_TIMING_POSIX
+	pthread_cond_signal(&wakeup_time_cond);
 	pthread_mutex_unlock(&wakeup_time_lock);
-	timer_thread_resume();
-	assert(suspend_count == 0);
 #endif
 
 	/* #1953 (NS_DETLOG, default off): the remaining time just written to tmCount was
@@ -608,9 +536,8 @@ int16 PrimeTime(uint32 tm, int32 time)
 #ifdef PRECISE_TIMING_MACH
 	pthread_mutex_lock(&wakeup_time_lock);
 #endif
-#if PRECISE_TIMING_POSIX
+#ifdef PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
-	timer_thread_suspend();
 #endif
 	WriteMacInt16(tm + qType, ReadMacInt16(tm + qType) | 0x8000);
 	enqueue_tm(tm);
@@ -634,9 +561,8 @@ int16 PrimeTime(uint32 tm, int32 time)
 	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
 #ifdef PRECISE_TIMING_POSIX
+	pthread_cond_signal(&wakeup_time_cond);
 	pthread_mutex_unlock(&wakeup_time_lock);
-	timer_thread_resume();
-	assert(suspend_count == 0);
 #endif
 #endif
 	/* #1953 (NS_DETLOG, default off): WHEN the guest primed which task, keyed on the CPU path.
@@ -741,40 +667,49 @@ static void *timer_func(void *arg)
 #ifdef PRECISE_TIMING_POSIX
 static void *timer_func(void *arg)
 {
-	while (!timer_thread_cancel) {
-		// Wait until time specified by wakeup_time
-		if (TimerPacedClockActive()) {
-			/* #1981: bounded relative re-check sleep in the paced guest domain; see the
-			 * PRECISE_TIMING_MACH timer_func above for why. */
-			tm_time_t now, rem;
-			timer_current_time(now);
-			struct timespec rel = { 0, 10000000 };
-			if (timer_cmp_time(wakeup_time, now) > 0) {
-				timer_sub_time(rem, wakeup_time, now);
-				if (rem.tv_sec == 0 && rem.tv_nsec < 10000000)
-					rel.tv_nsec = rem.tv_nsec;
-			} else {
-				rel.tv_nsec = 0;
-			}
-			if (rel.tv_nsec)
-				nanosleep(&rel, NULL);
-		} else
-		clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &wakeup_time, NULL);
-
+	pthread_mutex_lock(&wakeup_time_lock);
+	while (timer_thread_active && !timer_thread_cancel) {
 		tm_time_t system_time;
 		timer_current_time(system_time);
-		if (timer_cmp_time(wakeup_time, system_time) < 0) {
-
-			// Timer expired, trigger interrupt
-			pthread_mutex_lock(&wakeup_time_lock);
+		if (timer_cmp_time(wakeup_time, system_time) <= 0) {
 			wakeup_time = wakeup_time_max;
 			pthread_mutex_unlock(&wakeup_time_lock);
 			uint32 flags_before = InterruptFlags;
 			SetInterruptFlag(INTFLAG_TIMER);
 			tm_trace_expired(flags_before);
 			TriggerInterrupt();
+			pthread_mutex_lock(&wakeup_time_lock);
+			continue;
+		}
+		if (wakeup_time.tv_sec == wakeup_time_max.tv_sec &&
+		    wakeup_time.tv_nsec == wakeup_time_max.tv_nsec) {
+			pthread_cond_wait(&wakeup_time_cond, &wakeup_time_lock);
+		} else {
+			struct timespec abstime;
+			if (TimerPacedClockActive()) {
+				/* #1981: bounded 10 ms host re-check in the paced guest domain. */
+				tm_time_t rem;
+				timer_sub_time(rem, wakeup_time, system_time);
+				if (rem.tv_sec > 0 || rem.tv_nsec > 10000000) {
+					rem.tv_sec = 0;
+					rem.tv_nsec = 10000000;
+				}
+				struct timespec now_real;
+				clock_gettime(CLOCK_REALTIME, &now_real);
+				abstime.tv_sec = now_real.tv_sec + rem.tv_sec;
+				abstime.tv_nsec = now_real.tv_nsec + rem.tv_nsec;
+				if (abstime.tv_nsec >= 1000000000L) {
+					abstime.tv_sec += 1;
+					abstime.tv_nsec -= 1000000000L;
+				}
+			} else {
+				abstime.tv_sec = wakeup_time.tv_sec;
+				abstime.tv_nsec = wakeup_time.tv_nsec;
+			}
+			pthread_cond_timedwait(&wakeup_time_cond, &wakeup_time_lock, &abstime);
 		}
 	}
+	pthread_mutex_unlock(&wakeup_time_lock);
 	return NULL;
 }
 #endif
@@ -862,9 +797,8 @@ void TimerInterrupt(void)
 #if PRECISE_TIMING_MACH
 	pthread_mutex_lock(&wakeup_time_lock);
 #endif
-#if PRECISE_TIMING_POSIX
+#ifdef PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
-	timer_thread_suspend();
 #endif
 	wakeup_time = wakeup_time_max;
 	for (TMDesc *d = tmDescList; d; d = d->next)
@@ -883,10 +817,9 @@ void TimerInterrupt(void)
 	pthread_cond_signal(&wakeup_time_cond);
 	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
-#if PRECISE_TIMING_POSIX
+#ifdef PRECISE_TIMING_POSIX
+	pthread_cond_signal(&wakeup_time_cond);
 	pthread_mutex_unlock(&wakeup_time_lock);
-	timer_thread_resume();
-	assert(suspend_count == 0);
 #endif
 #endif
 }

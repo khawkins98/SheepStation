@@ -20,7 +20,7 @@
  *   rollback-off        NS_JIT_XLATE_HIGH_VA_HANDOFF=0 refuses high VA while keeping low RAM compilable
  * Paired with sheepshaver_glue.cpp's live cpu->execute() trials (including NS_JIT_INTERP_RANGE). */
 bool ppc_jit_aarch64_test_xl_high_va_handoff(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 	(void)regs;
 	const uint32_t base = jit_ram_guest_base(ram);
 	if (size < 0x00400000u)
