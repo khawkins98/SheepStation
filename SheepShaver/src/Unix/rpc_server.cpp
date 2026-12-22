@@ -29,6 +29,14 @@
 #include <vector>
 
 #include "main.h"
+#ifdef __has_include
+#if __has_include("ns_diagnostics_gate.h")
+#include "ns_diagnostics_gate.h"
+#endif
+#endif
+#ifndef NS_ENABLE_DIAGNOSTICS
+#define NS_ENABLE_DIAGNOSTICS 1
+#endif
 #include "cpu_emulation.h"
 #include "rpc.h"
 #include "rpc_server.h"
@@ -446,6 +454,7 @@ static int ns_rpc_handle_mouse_rel_mode(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_input_trace_phase(rpc_connection_t *conn) {
 	int32_t phase = 0;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &phase, RPC_TYPE_INVALID) < 0 ||
@@ -456,6 +465,7 @@ static int ns_rpc_handle_input_trace_phase(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#endif
 static int ns_rpc_handle_input_cursor_point(rpc_connection_t *conn) {
 #if defined(EMULATED_PPC) && EMULATED_PPC
 	const uint32_t mtemp = ns_m18_bootstate_read32(0x0828u);
@@ -752,6 +762,7 @@ int ns_sample_process_cpu_percent(void) {
 // #1041: SDL2/SDL3 audio journey harness support -- see RPC_METHOD_AUDIO_MUTE's
 // contract comment in rpc.h for why this is a host injection rather than a
 // guest-UI click, and what it does and does not certify.
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
 	int32_t val;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
@@ -764,6 +775,7 @@ static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#endif
 static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
 	int32_t val = 0;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
@@ -1086,6 +1098,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 
 extern "C" int ns_request_jit_profile_phase(int action, uint64 *epoch);
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_profile_phase(rpc_connection_t *conn) {
 	int32_t action;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &action, RPC_TYPE_INVALID) < 0)
@@ -1150,6 +1163,7 @@ static int ns_rpc_handle_get_sfx_capsule(rpc_connection_t *conn) {
 #endif
 }
 
+#endif
 static int ns_rpc_handle_optical_insert(rpc_connection_t *conn) {
 	char *path = NULL;
 	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INVALID) < 0)
@@ -1579,6 +1593,7 @@ static RpcMemGuardOps ns_rpc_build_mem_guard_ops(void) {
 	return ops;
 }
 
+#if NS_ENABLE_DIAGNOSTICS
 static bool ns_rpc_read_guest_bytes(uint32_t addr, uint32_t len, uint8_t *out) {
 	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
 	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
@@ -1597,12 +1612,14 @@ static bool ns_rpc_is_mapped(uint32_t addr, uint32_t len) {
 	return rpc_guard_is_mapped<paged_mmu_arch_state_t>(st, ops, addr, len);
 }
 
+#endif
 static RpcVcbWalkStatus ns_rpc_find_vcb_for_drive(int16_t drive, char *name, unsigned name_size) {
 	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
 	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
 	return rpc_guard_find_vcb_for_drive<paged_mmu_arch_state_t>(st, ops, drive, name, name_size);
 }
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_read_memory(rpc_connection_t *conn) {
 	uint32_t addr, len;
 	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &addr, RPC_TYPE_UINT32, &len, RPC_TYPE_INVALID) < 0)
@@ -1662,6 +1679,8 @@ static int ns_rpc_handle_dump_registers(rpc_connection_t *conn) {
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 }
 
+#endif
+
 // C2.0: defined in ui_introspect.cpp (#3537: CPU-thread atomic mailbox + optional caller nonce)
 extern "C" unsigned ns_m18_cpu_execute_depth(void);
 
@@ -1697,6 +1716,7 @@ extern "C" void jit_profile_time_get_json(char *buf, int bufsz, int top_n);
 extern "C" void jit_profile_opcode_mix_json(char *buf, int bufsz);
 extern "C" void jit_profile_heatmap_json(char *buf, int bufsz);
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_get_profile(rpc_connection_t *conn) {
 	rpc_method_get_args(conn, RPC_TYPE_INVALID);
 	std::vector<char> buf(32768);
@@ -1886,6 +1906,7 @@ static int ns_rpc_handle_extfs_save_trace(rpc_connection_t *conn) {
     return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 
+#endif
 static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
 	if (rpc_method_get_no_args(conn) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
@@ -2245,6 +2266,13 @@ static int ns_rpc_handle_set_cpu_speed(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#if !NS_ENABLE_DIAGNOSTICS
+static int ns_rpc_handle_dev_only_disabled(rpc_connection_t *conn) {
+	(void)conn;
+	return RPC_ERROR_GENERIC;
+}
+#endif
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -2252,8 +2280,13 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_MOUSE_GRAB,     ns_rpc_handle_mouse_grab },
 	{ RPC_METHOD_MOUSE_MOTION_REL, ns_rpc_handle_mouse_motion_rel },
 	{ RPC_METHOD_MOUSE_REL_MODE, ns_rpc_handle_mouse_rel_mode },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_INPUT_TRACE_PHASE, ns_rpc_handle_input_trace_phase },
 	{ RPC_METHOD_EXTFS_SAVE_TRACE, ns_rpc_handle_extfs_save_trace },
+#else
+	{ RPC_METHOD_INPUT_TRACE_PHASE, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_EXTFS_SAVE_TRACE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_INPUT_CURSOR_POINT, ns_rpc_handle_input_cursor_point },
 	{ RPC_METHOD_WINDOW_VISIBLE, ns_rpc_handle_window_visible },
 	{ RPC_METHOD_DISPLAY_SIZE,   ns_rpc_handle_display_size },
@@ -2272,11 +2305,19 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_INPUT_KEY,      ns_rpc_handle_input_key },
 #endif
 	{ RPC_METHOD_GET_STATS,      ns_rpc_handle_get_stats },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_READ_MEMORY,    ns_rpc_handle_read_memory },
 	{ RPC_METHOD_DUMP_REGISTERS, ns_rpc_handle_dump_registers },
 	{ RPC_METHOD_CPU_STATE_SNAPSHOT, ns_rpc_handle_cpu_state_snapshot },
 	{ RPC_METHOD_RUNTIME_PC_PROBE, ns_rpc_handle_runtime_pc_probe },
+#else
+	{ RPC_METHOD_READ_MEMORY,    ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_DUMP_REGISTERS, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_CPU_STATE_SNAPSHOT, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_RUNTIME_PC_PROBE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_UI_SNAPSHOT,    ns_rpc_handle_ui_snapshot },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_GET_PROFILE,    ns_rpc_handle_get_profile },
 	{ RPC_METHOD_GET_FALLBACKS,  ns_rpc_handle_get_fallbacks },
 	{ RPC_METHOD_GET_TIMING,     ns_rpc_handle_get_timing },
@@ -2286,6 +2327,17 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_MEM_READ_JSON,  ns_rpc_handle_mem_read_json },
 	{ RPC_METHOD_PROFILE_PHASE,  ns_rpc_handle_profile_phase },
 	{ RPC_METHOD_GET_PHASE_PROFILE, ns_rpc_handle_get_phase_profile },
+#else
+	{ RPC_METHOD_GET_PROFILE,    ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_FALLBACKS,  ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_TIMING,     ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_OPCODE_MIX, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_HEATMAP,    ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_MEM_SEARCH,     ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_MEM_READ_JSON,  ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_PROFILE_PHASE,  ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_PHASE_PROFILE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_OPTICAL_INSERT, ns_rpc_handle_optical_insert },
 	{ RPC_METHOD_OPTICAL_EJECT, ns_rpc_handle_optical_eject },
 	{ RPC_METHOD_VOLUME_ATTACH, ns_rpc_handle_volume_attach },
@@ -2293,11 +2345,17 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_VOLUME_WINDOW_OPEN, ns_rpc_handle_volume_window_open },
 	{ RPC_METHOD_VOLUME_WINDOW_CLOSE, ns_rpc_handle_volume_window_close },
 	{ RPC_METHOD_VOLUME_LIST, ns_rpc_handle_volume_list },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_SFX_CAPSULE_CONTROL, ns_rpc_handle_sfx_capsule_control },
 	{ RPC_METHOD_GET_SFX_CAPSULE, ns_rpc_handle_get_sfx_capsule },
 	// Unconditional (not gated on SDL_VERSION_ATLEAST(3,0,0) above): #1041's
 	// audio journey needs this on the SDL2 build too.
 	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
+#else
+	{ RPC_METHOD_SFX_CAPSULE_CONTROL, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_SFX_CAPSULE, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
 	{ RPC_METHOD_SET_MEDIA_CAPTURE, ns_rpc_handle_set_media_capture },
 	{ RPC_METHOD_GET_MEDIA_CAPTURE, ns_rpc_handle_get_media_capture },

@@ -168,6 +168,7 @@
 #include "dev_cuda.h"
 #include "adb_retire_gate.h"   // #2565 hold the next ADB report until the previous one retires
 #include "dev_openpic.h"   // Wave-2 W2-3: OpenPIC bus wiring (NS_NW_PIC)
+#include "ns_diagnostics_gate.h"
 #include "dev_awacs.h"
 #include "newworld_machine.h"
 #include "openfirmware_ci.h"
@@ -1962,8 +1963,8 @@ static void ns_architecture_finalize(void)
         // The captured common bank topology is for the default allocator only.
         // This also tightens the previously unqualified 512 MiB override case;
         // custom claim placement needs its own producer/layout qualification.
-        if (!NewWorldRamDefaultClaimPolicyFor(getenv("NS_M18_CLAIM_BASE"),
-                                              getenv("NS_M18_OFCI_CLAIM_TOPDOWN"))) {
+        if (!NewWorldRamDefaultClaimPolicyFor(MachineClaimBaseRaw(),
+                                              MachineOfciClaimTopdownEnabled() ? "1" : NULL)) {
             fprintf(stderr, "[RAM-PRODUCER] REFUSED: default firmware claim policy required\n");
             exit(78);
         }
@@ -4056,6 +4057,7 @@ extern "C" void ns_guest_clock_milestone(const char *name)
  * its wall time as idle). */
 static bool ns_guest_clock_init_from_env(void)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	const char *mode = getenv("NS_GUEST_CLOCK");
 	const bool mode_explicit = mode && *mode;
 	/* #1938 default flip: unset resolves to clamp unless a determinism switch is armed
@@ -4063,6 +4065,11 @@ static bool ns_guest_clock_init_from_env(void)
 	 * test as ns_rtc_clock_init_from_env below, so the two defaults cannot disagree. */
 	const bool determinism = ns_virt_tick_armed() ||
 	    ns_virt_tb_parse_mode(getenv("NS_VIRT_TB")) == NS_VIRT_TICK_ARMED;
+#else
+	const char *mode = NULL;
+	const bool mode_explicit = false;
+	const bool determinism = false;
+#endif
 	const GuestClockMode m = GuestClockResolveMode(mode, determinism);
 	if (m == GUEST_CLOCK_MODE_INVALID) {
 		fprintf(stderr, "[GCLK] FATAL NS_GUEST_CLOCK=%s is not recognised (only 'cpu', "
@@ -4071,10 +4078,17 @@ static bool ns_guest_clock_init_from_env(void)
 		fflush(stderr);
 		exit(2);
 	}
+#if NS_ENABLE_DIAGNOSTICS
 	const char *npu_env = getenv("NS_GUEST_CLOCK_NS_PER_UNIT");
 	const char *ceil_env = getenv("NS_GUEST_CLOCK_WORK_CEILING");
 	const char *calib_env = getenv("NS_GUEST_CLOCK_CALIB_LOG");
 	const char *step_env = getenv("NS_GUEST_CLOCK_MAX_STEP_US");
+#else
+	const char *npu_env = NULL;
+	const char *ceil_env = NULL;
+	const char *calib_env = NULL;
+	const char *step_env = NULL;
+#endif
 	const bool npu_set = npu_env && *npu_env, ceil_set = ceil_env && *ceil_env;
 	const bool step_set = step_env && *step_env;
 	if (m != GUEST_CLOCK_MODE_CPU && m != GUEST_CLOCK_MODE_WORK && m != GUEST_CLOCK_MODE_CLAMP) {
@@ -4112,7 +4126,11 @@ static bool ns_guest_clock_init_from_env(void)
 		/* NS_GCLK_IDLE_RELAX (default ON; tracker #36, census #394): relax clamp heartbeat,
 		 * tick_sleep_paced_until, and pownap_wait while the CPU is napping. 0/off/false/no
 		 * restores the continuous 500 us heartbeat + 1 ms nap/tick slices. */
+#if NS_ENABLE_DIAGNOSTICS
 		const char *relax_env = getenv("NS_GCLK_IDLE_RELAX");
+#else
+		const char *relax_env = NULL;
+#endif
 		const bool relax_off = relax_env && (!strcmp(relax_env, "0") ||
 		    !strcasecmp(relax_env, "off") || !strcasecmp(relax_env, "false") ||
 		    !strcasecmp(relax_env, "no"));
@@ -4511,7 +4529,11 @@ static void VirtClockInitHost(bool prefs_ready)
 		VirtClockInit(&g_virt_clock, (uint32_t)TimebaseSpeed,
 		              virt_now ? vclk_work_now_ns
 		              : paced  ? vclk_gclk_now_ns : vclk_host_now_ns, NULL);
+#if NS_ENABLE_DIAGNOSTICS
 		const char *value = getenv("NS_TIME_SCALE");
+#else
+		const char *value = NULL;
+#endif
 		if (value && *value) {
 			g_time_scale = VirtClockParseTimeScale(value);
 		} else if (prefs_ready) {
@@ -4616,8 +4638,12 @@ static void emit_config_fingerprint(void)
 		         MachineFrontierGate(name) ? 1 : 0);
 		strncat(resolved, item, sizeof(resolved) - strlen(resolved) - 1);
 	}
+#if NS_ENABLE_DIAGNOSTICS
 	const char *uj = getenv("NS_USE_JIT");
 	const char *engine = (uj && strcmp(uj, "0") == 0) ? "interp" : "jit";
+#else
+	const char *engine = "jit";
+#endif
 	const bool nk = NkSupervisorEnabled();
 	const char *kdp = nk ? "live" : "forge";
 	const char *profile = MachineProfileName(CurrentMachineProfile());   // #2847: names newclassic too
@@ -20530,8 +20556,10 @@ int main(int argc, char **argv)
 	 * lane. On an SDL Unix exit that enters the atexit/DUMP-DONE chain, the
 	 * receipt renders NOT ARMED if that lane never starts; _Exit paths remain
 	 * explicitly UNPRINTED. */
+#if NS_ENABLE_DIAGNOSTICS
 	if (getenv("NS_PML_VERIFY_IDENTITY"))
 		ns_vm_verify_expect_and_register_standalone();
+#endif
 	// Register [NW-PROG]/[DUMP-DONE] atexit hooks now (after SDL_Init) so LIFO runs
 	// them before SDL_Quit — see ns_register_late_atexit_dumps() for the full why.
 	ns_register_late_atexit_dumps();
@@ -21982,10 +22010,8 @@ int main(int argc, char **argv)
 		// 16-bit Data FIFO is served LE by the model per its Rule-0 caveat). Register
 		// BEFORE MMIOBusActivate, like every sibling device.
 		{
-			const char *ata_env = getenv(ATA_ENV_GATE);   // "NS_M18_DEV_ATA"
-			ata_on = ata_env && ata_env[0] && ata_env[0] != '0';
-			const char *atapi_env = getenv(ATAPI_ENV_GATE); // "NS_M18_DEV_ATAPI"
-			atapi_on = atapi_env && atapi_env[0] && atapi_env[0] != '0';
+			ata_on = MachineDevAtaEnabled();
+			atapi_on = MachineDevAtapiEnabled();
 			const char *dbdma_bind_env = getenv("NS_M18_ATA_DBDMA_BIND");
 			ata_dbdma_bind_on = dbdma_bind_env && dbdma_bind_env[0] && dbdma_bind_env[0] != '0';
 			ata_atapi_dma_on = ata_on && AtaAtapiDmaRequested();   // #2524

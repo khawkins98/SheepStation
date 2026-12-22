@@ -213,3 +213,4 @@ test_l5_iosurface_frame
 test_seamless_live_toggle
 test_sound_input
 test_webcam_vdig
+test_diagnostics_compile_gate

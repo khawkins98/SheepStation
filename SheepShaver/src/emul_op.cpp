@@ -88,7 +88,10 @@ extern uint64_t ns_station_ata_capacity(bool *);
 #endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
+#include "ns_diagnostics_gate.h"
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 #include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
+#endif
 #if !defined(_WIN32)
 extern bool ns_usb_pointer_guest_poll(uint32_t *out_active, int32_t *out_x, int32_t *out_y)
 	__attribute__((weak));
@@ -472,11 +475,14 @@ static bool e2e_read_bytes(uint32 addr, void *out, uint32 len);
 static bool e2e_read_word(uint32 addr, uint32 len, uint32 *out);
 static bool e2e_read_field(uint32 base, uint32 offset, uint32 len, uint32 *out);
 
-static bool g_copybits_resolved = false;
 static void copybits_probe_install(void)
 {
+#if defined(NS_ENABLE_DIAGNOSTICS) && !NS_ENABLE_DIAGNOSTICS
+	return;
+#else
+	static bool g_copybits_resolved = false;
 	const char *e = getenv("NS_COPYBITS_TRACE");
-	if (g_copybits_resolved || !(e && *e && *e != '0'))
+	if (g_copybits_resolved || !(e && *e && e[0] != '0'))
 		return;
 	g_copybits_resolved = true;
 	M68kRegisters r = {};
@@ -498,6 +504,7 @@ static void copybits_probe_install(void)
 	        ppc_entry ? "" : " (not a RoutineDescriptor / no PPC TVector found)");
 	if (ppc_entry)
 		fprintf(stderr, "[COPYBITS] PPC code entry (the JIT block PC to profile): %08x\n", (unsigned)ppc_entry);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1502,8 +1509,12 @@ extern "C" void ns_boot_stall_check(double now_s, unsigned compiled, double rate
 	static int    s_threshold = -1;		// total seconds of stall before alarming (env-tunable)
 	static double s_grace = 8.0;		// don't judge before this — early boot legitimately compiles
 	if (s_threshold < 0) {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 		const char *e = getenv("NS_BOOT_STALL_SECS");
 		s_threshold = (e && *e) ? atoi(e) : 15;
+#else
+		s_threshold = 0;
+#endif
 	}
 	if (s_threshold == 0)
 		return;					// watchdog disabled
@@ -2495,6 +2506,7 @@ static void e2e_check_host_shutdown(void)
 		// deliberately a pause, not a lifecycle shortcut: no A-trap, button, key,
 		// callback, result, or guest value is synthesized.
 		{
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 			const char *e = getenv("NS_E2E_SHUTDOWN_PAUSE_AT_MODAL");
 			if (dialog_up && e && *e && strcmp(e, "0") != 0) {
 				fprintf(stderr,
@@ -2505,6 +2517,7 @@ static void e2e_check_host_shutdown(void)
 				s_shutdown_phase = PH_PAUSED;
 				break;
 			}
+#endif
 		}
 		if (s_action_kind == 1) {
 			fprintf(stderr,
@@ -2800,6 +2813,7 @@ static inline uint64_t idlestat_clock_ns(clockid_t clk)
 	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static void idlestat_dump(void)
 {
 	if (!idlestat_on || !idlestat_calls)
@@ -2825,6 +2839,7 @@ static void idlestat_dump(void)
 	        (unsigned long long)idlestat_hist[4], (unsigned long long)idlestat_hist[5],
 	        (unsigned long long)idlestat_hist[6], (unsigned long long)idlestat_hist[7]);
 }
+#endif
 
 // Common body of both SynchIdleTime patch variants (they differ only in the
 // register they hand back).  Behaviour is unchanged when NS_IDLE_STAT is unset.
@@ -2850,6 +2865,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 #endif
 	NsSharedOwnerIdleGuard owner_guard(owner_idle_active, owner_requested);
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	static bool inited = false;
 	if (!inited) {
 		inited = true;
@@ -2866,6 +2882,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 			        PrefsFindBool("idlewait") ? "true" : "false");
 		}
 	}
+#endif
 
 	force_altivec_idle_service();
 	ns_m18_memsize_legacy_idle_rebase();
@@ -3068,6 +3085,7 @@ extern bool AudioNativeRefillEmulOp(uint32 tag, uint32 pb_cell);
  * from which 68k PC, so the VM-enable byte can be located from the guest's own
  * traffic instead of assumed. Bounded (first NS_XPRAM_TRACE_MAX lines) and
  * summarised at exit so a silent run is a measured zero, not a missing marker. */
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static unsigned long g_xpram_reads, g_xpram_writes, g_xpram_lines;
 static int g_xpram_trace = -1;
 static void xpram_trace_summary(void)
@@ -3095,6 +3113,9 @@ static void xpram_trace(const char *what, uint32 pc, unsigned ofs, unsigned len,
 	}
 	fprintf(stderr, "\n");
 }
+#else
+static inline void xpram_trace(const char *, uint32, unsigned, unsigned, const uint8 *, bool) {}
+#endif
 
 void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 {
@@ -3104,6 +3125,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 	// window can be inspected for ANY host EMUL_OP context. Correlate against the
 	// loader-walk lines ([S40-NR]). Fires at the real EmulOp dispatch entry, so
 	// absence in the window is a measured NONE, not a missing marker.
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	{
 		static int g = -1;
 		if (g < 0) { const char *o = getenv("NS_M18_EMULOP_TRACE");
@@ -3124,6 +3146,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			        selector, rmode, FE_TONEAREST, rmode == FE_TONEAREST ? 1 : 0);
 		}
 	}
+#endif
 	// NS_M18_MEM_PRUNE (default-off): every EMUL_OP dispatch is genuine EMUL_OP
 	// mode, so this is the widest reachable trigger surface for the guest-reclaim
 	// prune — it covers the VBL EMUL_OP (once the boot warm-starts) AND the
@@ -3636,6 +3659,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				r->d[3] = out_d3;
 				break;
 			}
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 			/* In-guest [SHEEPSTATION-TESTBENCH] verdict channel on OP_DEBUG_STR (0xfe67).
 			 * Gated on NS_TESTBENCH=1 so an ordinary guest cannot quit the emulator. */
 			if (pstr_len >= 24 && memcmp(str, "[SHEEPSTATION-TESTBENCH]", 24) == 0) {
@@ -3661,6 +3685,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				}
 				break;
 			}
+#endif
 			/*
 			 * Clean-room Phase 2 Guest Tools CursorDeviceMoveTo pointer channel on
 			 * OP_DEBUG_STR (0xfe67).
@@ -3853,6 +3878,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			 * level-1)" from "the rail runs but HasMacStarted() gates the body off".
 			 * HasMacStarted() == (ReadMacInt32(0xcfc) == 'WLSC'), the warm-start flag. */
 			{
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 				static int s_irq_trace = -1;
 				if (s_irq_trace < 0) {
 					const char *e = getenv("NS_IRQ_TRACE");
@@ -3867,6 +3893,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					        (unsigned)InterruptFlags, (InterruptFlags & INTFLAG_VIA) ? 1 : 0);
 					fflush(stderr);
 				}
+#endif
 			}
 			/* #2851 PK-10: newclassic reaches OP_IRQ only from the PK's level-1
 			 * stub (0x2fd840, fronting 0x5000ed08 via 0x5000bbc8), on every 68k

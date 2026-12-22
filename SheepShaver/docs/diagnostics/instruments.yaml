@@ -128,7 +128,7 @@ records:
     superseded_by: null
     receipt: "tcp_fconnect() returns -1 (ECONNREFUSED, guest receives TCP RST), sosendto() returns -1 (ECONNREFUSED, guest receives ICMP_UNREACH), and icmp_input() emits ICMP_UNREACH without sendto() for 10.0.2.2:8080, 10.0.2.3:8080, 10.0.2.99, 127.0.0.1, and 0.0.0.0 when unset, and allows them when NS_SLIRP_ALLOW_HOST_LOOPBACK=1."
   - name: "NS_ATAPI_PACING"
-    source_anchor: "SheepShaver/src/machine/dev_atapi.cpp:AtapiReloadPacingFromEnv"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "Opt-in virtual-clock optical transfer and seek pacing fallback for non-universal Mac OS 9 CDs (default off, 0 delay). Literal 1 enables 52x transfer + 20 ms seek latency via ATA_DMA_NOT_READY -> DBDMA_XFER_NOT_READY."
     default: "off"
     off_state: "absent-line"
@@ -170,7 +170,7 @@ records:
     superseded_by: null
     receipt: "[SEAMLESS-PROBE] layers= windows= drawn= mbar_h= open_menu= mask_pixels= refused=."
   - name: "NS_ATA_DRIVER_OVERLAY"
-    source_anchor: "SheepShaver/src/machine/dev_ata.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "Serve the current clean-room ATA driver for exact known stale identities in canonical generated disks. Literal 0 requests raw sectors. Guest writes to substituted sectors invalidate the view."
     default: "on"
     off_state: "absent-line"
@@ -198,7 +198,7 @@ records:
     superseded_by: null
     receipt: "seam PATCHED, the ATA handoff line, seam ENTER and RETURNED with installed=1, and boot-volume served-by=.Disk-HLE with nonzero prime reads in the same run log."
   - name: "NS_II_BOOT_DISK_STARTLIB"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp:of_ci_ii_boot_disk_startlib_on"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "[#2847](https://github.com/khawkins98/NewSheep/issues/2847) option (ii) follow-up, read only when NS_II_BOOT_DISK_HLE is armed on the NewWorld profile; default ON there, 0/off/false/no opts out. Gives StartLib's GetStartupDevice a boot drive it can match so the 68k boot-volume loop at 0x5000362c no longer waits out its 25 s deadline: OF-CI adds /pci/mac-io/disk@0 (name disk, device_type block, reg <0 0>) and sets /chosen bootpath to /pci/mac-io/disk@0:0 in place of the profile's ata-3/ata-disk@0:6; the seam writes a 0x30-byte stub that runs RegistryCStrEntryLookup($ABE9 sel 0x0C) for Devices:device-tree:pci:mac-io:disk in the 68k stream after the .Disk install; .Disk then answers DriverGestalt 'nmrg' with that RegEntryID, 'dvrf' 0, 'intf' 'ata ' and 'ofpt' 4 (not partitioned). 'boot' stays declined. With =0 the lane is exactly the NS_II_BOOT_DISK_HLE lane without this change (8-byte stub, profile bootpath, no node). Ported from newclassic [#2851](https://github.com/khawkins98/NewSheep/issues/2851) PK-7."
     default: "on"
     off_state: "absent-line"
@@ -4178,7 +4178,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_CLAIM_BASE"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "OF claim base"
     default: null
     output_marker: null
@@ -4214,7 +4214,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_COFB_PARCEL"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4322,7 +4322,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DEV_ATA"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: null
     default: "off (unset)"
     output_marker: "[OFCI-ATA]"
@@ -4358,7 +4358,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DISK_BOOTDEV"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4394,7 +4394,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DISK_ISO"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: null
     default: "unset (required with NS_M18_DISK_SERVE)"
     output_marker: "[DISK-MEDIA-MISSING]"
@@ -4418,7 +4418,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DISK_SERVE"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: null
     default: "off (unset)"
     output_marker: "[DISK-OPEN] / [DISK-SERVE] / [DISK-MEDIA-MISSING]"
@@ -4466,7 +4466,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DISPLAY_PCI"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -5424,7 +5424,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_KEYLARGO_ATA_PARCEL"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -5580,7 +5580,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_NDRV_STAGE1"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6086,7 +6086,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_OFCI_BOOTPATH"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6110,7 +6110,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_OFCI_CLAIM_TOPDOWN"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: null
     default: null
     output_marker: null
@@ -6122,7 +6122,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_OFCI_COMPAT_DRIVERS"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6134,7 +6134,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_OFCI_DISPLAY"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6146,7 +6146,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_OFCI_ESCC_TOPOLOGY"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "Publish real `escc-legacy/ch-a/ch-b` Core99 identities and the emulator's modeled 0x25/0x24 interrupt lines; default-OFF producer A/B (POKE-LEDGER #61)"
     default: null
     output_marker: null
@@ -6158,7 +6158,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_OFCI_PATHS"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -7474,7 +7474,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_VIDEO_AAPL_INTERRUPTS"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -10221,7 +10221,7 @@ records:
     superseded_by: null
     receipt: "[HOST-EXEC-WINDOW] rom_area=... thunk=... declared_thunk=0|1 (NS_HOST_EXEC_SEAL_THUNK)"
   - name: "NS_VIDEO_INLINE_ESCAPE"
-    source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "[#1366](https://github.com/khawkins98/NewSheep/issues/1366) E1 EXPERIMENTAL SCAFFOLDING, default OFF. Patches three words into the video NDRV before it is published as the display node's driver property, replacing its XLM_VIDEO_DOIO indirect call into the SheepMem thunk with a local bl/b pair around an inline NATIVE_VIDEO_DO_DRIVER_IO EmulOp word -- so the escape executes inside code CFM already mapped for the guest. NOT the one-word patch the [#1366](https://github.com/khawkins98/NewSheep/issues/1366) review proposed: the call site is bctrl inside a full driver body, and a FN=1 native op returns to LR, so a bare inline word at the load site would skip the rest of DoDriverIO."
     default: "OFF"
     output_marker: "[VIDEO-INLINE-ESCAPE]"
@@ -10559,7 +10559,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_PER_DEVICE_INTRQ"
-    source_anchor: "SheepShaver/src/include/dev_ata.h"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "[#2604](https://github.com/khawkins98/NewSheep/issues/2604)/[#2524](https://github.com/khawkins98/NewSheep/issues/2524) fidelity fix, DEFAULT ON: the shared ATA/ATAPI channel keeps one INTRQ-pending bit per device (ATA-4 section 9). Only the selected device drives INTRQ (OpenPIC source 0x0d); a Status read clears only the selected device's pending; a DEVICE write releases the line for a deselected pending (kept) and re-drives a reselected one; SRST clears both. The host media-change notification ([#657](https://github.com/khawkins98/NewSheep/issues/657)) stays a channel-level edge cleared by either device's Status read. Unset or 1 = per-device; 0 = the legacy single channel latch (a Status read of either device clears it, DEVICE writes change nothing), a retained rollback control ([#2606](https://github.com/khawkins98/NewSheep/issues/2606) policy); anything else is refused with a receipt and stays on. Not the QEMU oracle: QEMU hw/ide/core.c has one bus IRQ lowered by any Status read. Phase 1 (2026-10-23, /Users/Shared/macemu/dumps/ata-intrq-20261023/RESULTS.md) found 0 cross- or same-device Status reads between a raise and its IACK in 119,028 windows, so the guest-visible difference on measured boots is none; that this removes the [#2604](https://github.com/khawkins98/NewSheep/issues/2604)/[#2524](https://github.com/khawkins98/NewSheep/issues/2524) failures is UNMEASURED. Rule and limits: comment above selected_index() in SheepShaver/src/machine/dev_ata.cpp."
     default: "on"
     output_marker: "[ATA-INTRQ]"
@@ -10571,7 +10571,7 @@ records:
     superseded_by: null
     receipt: "Once per process at the first AtaReset: [ATA-INTRQ] per-device NS_M18_ATA_PER_DEVICE_INTRQ=default|1 ..., [ATA-INTRQ] shared NS_M18_ATA_PER_DEVICE_INTRQ=0 ..., or [ATA-INTRQ] REFUSED NS_M18_ATA_PER_DEVICE_INTRQ=<v> ... then per-device. The [ATA] exit summary appends intrq=per-device|shared dev_pending=D0/D1 media_pending=M reselect_raises=N deselect_parks=N."
   - name: "NS_M18_ATA_POWER_CMDS"
-    source_anchor: "SheepShaver/src/include/dev_ata.h"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "[#2524](https://github.com/khawkins98/NewSheep/issues/2524) fidelity fix, DEFAULT ON: the shared dev_ata taskfile accepts the ATA power-management command set instead of aborting it. ATA disk: STANDBY IMMEDIATE E0, IDLE IMMEDIATE E1, STANDBY E2, IDLE E3, CHECK POWER MODE E5, SLEEP E6 and the ATA-3 aliases 0x94-0x99. Packet (ATAPI) device: the ATA/ATAPI-6 section 6.11 packet minimum E0/E1/E5/E6, plus SET FEATURES 03 with a PIO transfer mode (DMA modes still abort: IDENTIFY PACKET advertises none). Power mode (Active/Idle/Standby/Sleep) is tracked per device; CHECK POWER MODE returns Sector Count FFh Active, 80h Idle, 00h Standby; READ/WRITE SECTORS (disk) or PACKET (CD) returns Idle/Standby to Active; after SLEEP every command aborts with INTRQ until SRST, except DEVICE RESET on the packet device, which wakes it with no INTRQ ([#2658](https://github.com/khawkins98/NewSheep/issues/2658)). Unset or 1 = on; 0 = the previous ABRT refusals of the power commands, a retained rollback control ([#2606](https://github.com/khawkins98/NewSheep/issues/2606) policy); packet DEVICE RESET is NOT gated by this switch and is accepted with 0 too ([#2661](https://github.com/khawkins98/NewSheep/issues/2661): it is mandatory per ATA/ATAPI-6 section 8.10, and the 9.2.2 wake path sends it even when SLEEP was refused, so refusing it under 0 brought back the [#2658](https://github.com/khawkins98/NewSheep/issues/2658) wake hang); anything else is refused with a receipt and stays on. Oracle: QEMU hw/ide/core.c accepts these on HD only (cmd_nop, CHECK POWER MODE always FFh) and aborts them on a CD; this follows the spec. Every 9.2.2 golden boot sent E0 to the disk (13x) and E5 to the CD (3x), which printed as [ATA-ERR] unsupported-after-io. Rule and limits: comment above is_power_command() in SheepShaver/src/machine/dev_ata.cpp."
     default: "on"
     output_marker: "[ATA-PM]"
@@ -10583,7 +10583,7 @@ records:
     superseded_by: null
     receipt: "Once per process at the first AtaReset: [ATA-PM] on NS_M18_ATA_POWER_CMDS=default|1 ..., [ATA-PM] off NS_M18_ATA_POWER_CMDS=0 ... packet DEVICE RESET still accepted ([#2661](https://github.com/khawkins98/NewSheep/issues/2661)), or [ATA-PM] REFUSED NS_M18_ATA_POWER_CMDS=<v> ... then on. A command aborted while its device sleeps prints [ATA-ERR] abort-while-asleep cmd= dev= packet_dev= (rate-limited). DEVICE RESET to the packet device wakes it with no INTRQ and prints once: [ATA-PM] DEVICE RESET accepted on packet device dev= woke=0|1 cmd_seq= ([#2658](https://github.com/khawkins98/NewSheep/issues/2658)). The [ATA] exit summary appends pm=on|off pm_state=D0/D1 pm_cmds=N pm_wakes=N pm_sleep_aborts=N pkt_xfer_mode_ok=N."
   - name: "NS_M18_ATAPI_DMA"
-    source_anchor: "SheepShaver/src/include/dev_ata.h"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "[#2524](https://github.com/khawkins98/NewSheep/issues/2524) packet DMA, DEFAULT ON since 2026-10-24 (maintainer decision; =0 is the retained PIO-only rollback, [#2606](https://github.com/khawkins98/NewSheep/issues/2606)): the shared dev_ata taskfile's embedded CD advertises Multiword DMA 0-2 in IDENTIFY PACKET (words 49/53/63/64-68, as QEMU ide_atapi_identify), accepts SET FEATURES 03 MWDMA 0-2, and moves a PACKET whose Features bit 0 is set through the bound KeyLargo ATA DBDMA channel (0xF3008800) with no per-DRQ-block INTRQ; the status phase raises the completion INTRQ. Guest-memory writes use ata_dbdma_memory and so the NK split-gap device-coherence route. NS_M18_ATAPI_DMA=0 is the PIO-only device, byte-identical to before."
     default: "on"
     output_marker: "[ATAPI-DMA]"
@@ -10595,7 +10595,7 @@ records:
     superseded_by: null
     receipt: "Once per process at the first AtaReset: [ATAPI-DMA] on source=default (or source=NS_M18_ATAPI_DMA=1 when set) ... or [ATAPI-DMA] REFUSED NS_M18_ATAPI_DMA=<v> ... (then PIO only); silent when =0. The emulator prints [ATA-DBDMA] bound for packet DMA [NS_M18_ATAPI_DMA on]. Exit summaries append [ATAPI-SHARED] dma=on mwdma=N dma_cmds=N dma_bytes=N and [ATA] atapi_dma=on dma_not_ready=N; [ATA-DBDMA] always carries starts/desc/bytes plus irqs/branches/not_ready/kicks."
   - name: "NS_M18_ATA_DISK_DMA"
-    source_anchor: "SheepShaver/src/include/dev_ata.h"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: "Fixed-disk Multiword DMA 0-2 (DEFAULT ON, =0 PIO rollback): when unset or 1, fixed disks on the shared dev_ata taskfile advertise Multiword DMA 0-2 in IDENTIFY (words 49/53/63/64-68), accept SET FEATURES 03 MWDMA 0-2 and PIO 0-4, and execute READ/WRITE DMA (0xC8-0xCB) through the KeyLargo ATA DBDMA channel (0xF3008800) with atomic write commit on exact full completion and a single completion INTRQ. Setting 0 restores PIO-only fixed disks."
     default: "on"
     output_marker: "[ATA-DISK-DMA]"
@@ -10643,7 +10643,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DEV_ATAPI"
-    source_anchor: "SheepShaver/src/include/dev_atapi.h"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigResolve"
     purpose: null
     default: null
     output_marker: null

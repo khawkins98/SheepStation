@@ -75,7 +75,7 @@ NO_CONFIGURE=1 ./autogen.sh
 ./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
   --without-gtk --without-x --without-esd --with-vdeplug --without-vnc \
   --with-sheepssl="$sheepssl_prefix" \
-  CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib \
+  CPPFLAGS="-I/opt/homebrew/include -DNS_ENABLE_DIAGNOSTICS=0" LDFLAGS=-L/opt/homebrew/lib \
   CC="$PWD/../../tools/ns-ccache gcc" CXX="$PWD/../../tools/ns-ccache g++"
 # Autoconf does not track an environment-only deployment target in object ages.
 # Drop previous objects so a host-SDK build cannot survive inside the release.
