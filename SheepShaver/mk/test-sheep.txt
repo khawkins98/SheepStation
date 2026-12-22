@@ -23,6 +23,7 @@ test_ss_visual_capture_region
 test_display_gate_consistency
 test_video_call_context
 test_graduated_gate_consistency
+test_dispatch_observe_mask_source
 test_interp_trace_gate_consistency
 test_jit_chain_site_safety
 test_source_audit

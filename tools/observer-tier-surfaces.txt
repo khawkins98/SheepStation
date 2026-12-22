@@ -19,10 +19,14 @@ SheepShaver/tools/lane-visibility-ratchet.json
 SheepShaver/tools/test_tool_test_runner_inventory.py
 SheepShaver/tools/tool-test-runner-backlog.json
 SheepShaver/tools/test_gates_task_portable.py
+SheepShaver/tools/test_dispatch_observe_mask_source.py
 SheepShaver/tools/test_interp_trace_gate_consistency.py
 SheepShaver/tools/test_guest_instruction_mmu_scope.py
 SheepShaver/tools/test_nk_dr_boundary_state_scope.py
 SheepShaver/tools/test_nk_dr_stack_transition_observer.py
+SheepShaver/src/include/ns_interp_emulop_depth1.h
+SheepShaver/tools/interp-emulop-depth1-test.cpp
+SheepShaver/tools/test_interp_emulop_depth1.py
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ui_auth.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_caller_continuation.h
 SheepShaver/src/include/paged_mmu_live.h

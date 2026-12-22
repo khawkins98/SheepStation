@@ -205,10 +205,6 @@ int pml_live_span_dbat_translate() { return 0; }
 int pml_live_span_is_bat_identity() { return 0; }
 int pml_live_span_is_identity() { return 0; }
 int pml_live_translate_arch_data() { return 0; }
-/* Stubs kept only for standalone JIT harness linkage if referenced. */
-void ppc_jit_aarch64_rage128ps_selected_sink_store() {}
-int ppc_sacrifice_vm_decision_classify() { return 0; }
-void ppc_sacrifice_vm_decision_hit() {}
 }
 
 extern "C" void ns_xlate_fail_stop(const char *reason)

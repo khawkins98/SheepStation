@@ -42,6 +42,7 @@ test_native_display_modes
 test_video_call_context
 test_graduated_gate_consistency
 test_jit_blr_fp_cache
+test_dispatch_observe_mask_source
 test_ss_fastpath
 test_interp_trace_gate_consistency
 test_cpu_state_snapshot
@@ -130,6 +131,7 @@ test_qemu_postret_wiring
 test_vm_caller_continuation
 test_vm_execution_map
 test_ui_auth
+test_interp_emulop_depth1
 test_checkload_emulop_guard
 test_mem_scan_safe
 test_process_census
