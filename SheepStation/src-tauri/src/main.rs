@@ -52,6 +52,8 @@ mod media_health;
 mod media_devices;
 mod acknowledgements;
 mod ipc_codegen;
+#[allow(dead_code)]
+mod mcp;
 mod supervisor;
 mod acceptance_cli;
 mod commands;

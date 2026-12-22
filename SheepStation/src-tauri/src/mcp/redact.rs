@@ -1,0 +1,300 @@
+//! Host filesystem path redaction and opaque ID mapping (#160 D1 §4).
+//!
+//! No host filesystem path (`/Users/...`, `/tmp/...`, `/var/...`, `/Volumes/...`) may ever
+//! cross the MCP boundary in tool outputs or error strings.
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+fn opaque_id(prefix: &str, raw_path: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_path.as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("{prefix}_{hex}")
+}
+
+fn logical_label(label: Option<&str>, fallback_path: &str, default_label: &str) -> String {
+    if let Some(lbl) = label.map(str::trim).filter(|s| !s.is_empty()) {
+        if !looks_like_host_path(lbl) {
+            return lbl.to_string();
+        }
+    }
+    let leaf = fallback_path
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(default_label);
+    leaf.to_string()
+}
+
+pub fn looks_like_host_path(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.starts_with('/')
+        || trimmed.starts_with("~/")
+        || (trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'))
+}
+
+/// Scrub host paths embedded in OS/IO error strings or free-form messages.
+pub fn scrub_host_paths(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        let starts_unix_path = ch == b'/'
+            && (i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'[' | b':' | b'='
+                ))
+            && bytes.get(i + 1).is_some_and(|next| {
+                next.is_ascii_alphanumeric() || *next == b'.' || *next == b'_' || *next == b'-'
+            });
+        let starts_win_path = ch.is_ascii_alphabetic()
+            && (i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'[' | b'='
+                ))
+            && bytes.get(i + 1) == Some(&b':')
+            && matches!(bytes.get(i + 2), Some(b'\\' | b'/'));
+        if starts_unix_path || starts_win_path {
+            let mut j = i + if starts_win_path { 3 } else { 1 };
+            loop {
+                while j < bytes.len()
+                    && !matches!(
+                        bytes[j],
+                        b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b')' | b']' | b',' | b';'
+                    )
+                {
+                    j += 1;
+                }
+                // Consume space-separated macOS directory segments like "Application Support/..."
+                // if the immediately following token continues the same path (contains '/' without starting with '/').
+                if j < bytes.len() && bytes[j] == b' ' {
+                    let next_start = j + 1;
+                    let mut next_end = next_start;
+                    while next_end < bytes.len()
+                        && !matches!(
+                            bytes[next_end],
+                            b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b')' | b']' | b',' | b';'
+                        )
+                    {
+                        next_end += 1;
+                    }
+                    if next_end > next_start
+                        && bytes[next_start] != b'/'
+                        && bytes[next_start] != b'\\'
+                        && bytes[next_start..next_end]
+                            .iter()
+                            .any(|&b| b == b'/' || b == b'\\')
+                    {
+                        j = next_end;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let slice = &input[i..j];
+            if slice.contains('/') || slice.contains('\\') {
+                out.push_str("<redacted-path>");
+                i = j;
+                continue;
+            }
+        }
+        let ch_str = input[i..].chars().next().unwrap();
+        out.push(ch_str);
+        i += ch_str.len_utf8();
+    }
+    out
+}
+
+/// Sanitize `RPC_METHOD_VOLUME_LIST` JSON by stripping host disk paths and emitting opaque IDs.
+pub fn sanitize_volume_list(raw: &Value) -> Value {
+    let driver_open = raw
+        .get("driver_open")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let refnum = raw.get("refnum").and_then(|v| v.as_i64()).unwrap_or(0);
+    let volumes = raw
+        .get("volumes")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    let volume_name = item
+                        .get("volume_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    let label = logical_label(
+                        volume_name,
+                        path,
+                        &format!("Volume {}", idx + 1),
+                    );
+                    let volume_id = if path.is_empty() {
+                        format!("vol_{idx}")
+                    } else {
+                        opaque_id("vol", path)
+                    };
+                    json!({
+                        "volume_id": volume_id,
+                        "label": label,
+                        "drive": item.get("drive").and_then(|v| v.as_i64()).unwrap_or(0),
+                        "read_only": item.get("read_only").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "installed": item.get("installed").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "host_window": item.get("host_window").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "blocks": item.get("blocks").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "mount_state": item.get("mount_state").and_then(|v| v.as_str()).unwrap_or("cannot-measure"),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    json!({
+        "tier": "host-observed",
+        "driver_open": driver_open,
+        "refnum": refnum,
+        "count": volumes.len(),
+        "volumes": volumes,
+    })
+}
+
+/// Sanitize `RPC_METHOD_EXTFS_LIST_ROOTS` JSON by stripping host directory paths.
+pub fn sanitize_extfs_roots(raw: &Value) -> Value {
+    let mounted = raw
+        .get("mounted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let virtual_root = raw
+        .get("virtual_root")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let roots = raw
+        .get("roots")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = logical_label(
+                        item.get("name").and_then(|v| v.as_str()),
+                        path,
+                        &format!("Share {}", idx + 1),
+                    );
+                    let root_id = if path.is_empty() {
+                        format!("root_{idx}")
+                    } else {
+                        opaque_id("root", path)
+                    };
+                    json!({
+                        "root_id": root_id,
+                        "cnid": item.get("cnid").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "name": name,
+                        "read_only": item.get("read_only").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "open_handles": item.get("open_handles").and_then(|v| v.as_i64()).unwrap_or(0),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    json!({
+        "tier": "host-observed",
+        "mounted": mounted,
+        "virtual_root": virtual_root,
+        "roots": roots,
+    })
+}
+
+/// Sanitize `save_snapshot` reply so host snapshot directory paths are omitted.
+pub fn sanitize_save_snapshot(
+    snapshot_uuid: &str,
+    snapshot_digest: &str,
+    created_unix_ms: u64,
+) -> Value {
+    json!({
+        "ok": true,
+        "tier": "host-control",
+        "snapshot_uuid": snapshot_uuid,
+        "snapshot_digest": snapshot_digest,
+        "created_unix_ms": created_unix_ms,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_list_redacts_all_host_paths() {
+        let raw = json!({
+            "driver_open": true,
+            "refnum": -96,
+            "volumes": [
+                {
+                    "path": "/Users/alice/Library/Application Support/SheepStation/VMs/mac1/work.dsk",
+                    "drive": 3,
+                    "read_only": false,
+                    "installed": true,
+                    "host_window": false,
+                    "blocks": 4096,
+                    "mount_state": "mounted",
+                    "volume_name": "Work"
+                }
+            ]
+        });
+        let sanitized = sanitize_volume_list(&raw);
+        let serialized = sanitized.to_string();
+        assert!(!serialized.contains("/Users/alice"));
+        assert!(!serialized.contains("work.dsk"));
+        assert_eq!(sanitized["volumes"][0]["label"], "Work");
+        assert!(sanitized["volumes"][0]["volume_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("vol_"));
+    }
+
+    #[test]
+    fn extfs_roots_redacts_primary_and_root_paths() {
+        let raw = json!({
+            "mounted": true,
+            "virtual_root": true,
+            "primary": "/Users/alice/Shared",
+            "roots": [
+                {
+                    "cnid": 42,
+                    "name": "Projects",
+                    "path": "/Users/alice/Documents/SecretProjects",
+                    "read_only": true,
+                    "open_handles": 1
+                }
+            ]
+        });
+        let sanitized = sanitize_extfs_roots(&raw);
+        let serialized = sanitized.to_string();
+        assert!(!serialized.contains("/Users/alice"));
+        assert!(!serialized.contains("SecretProjects"));
+        assert!(!serialized.contains("primary"));
+        assert_eq!(sanitized["roots"][0]["name"], "Projects");
+        assert_eq!(sanitized["roots"][0]["cnid"], 42);
+        assert_eq!(sanitized["roots"][0]["read_only"], true);
+    }
+
+    #[test]
+    fn scrub_host_paths_removes_socket_and_home_paths() {
+        let msg = "RPC connect failed: No such file or directory at /Users/bob/Library/Application Support/SheepStation/mcp/mcp.sock";
+        let scrubbed = scrub_host_paths(msg);
+        assert!(!scrubbed.contains("/Users/bob"));
+        assert!(!scrubbed.contains("mcp.sock"));
+        assert!(scrubbed.contains("<redacted-path>"));
+    }
+}
