@@ -12,6 +12,7 @@
  * Credits: Em Adespoton (`adespoton`, `dadanobel/ptolemy#14`) for document/URI open
  * without auto-booting; Christian Bauer (Frodo 4.5 / SheepShaver).
  */
+import { errorMessage } from "./command-error.ts";
 import { fileName } from "./format.ts";
 
 export interface MacPointerOpenResult {
@@ -119,7 +120,7 @@ export async function dispatchSpecialOpenedPath(
         deps.notifySuccess(`Selected “${result.name}” (not started).`);
       }
     } catch (err) {
-      deps.notifyError(`Could not open “${fileName(classified.path)}”: ${String(err)}`, 10000);
+      deps.notifyError(`Could not open “${fileName(classified.path)}”: ${errorMessage(err)}`, 10000);
     }
     return "handled";
   }
@@ -147,7 +148,7 @@ export async function dispatchSpecialOpenedPath(
         `Imported “${imported.profile.name}” from .sheepvm bundle (not started).`,
       );
     } catch (err) {
-      deps.notifyError(`Could not import “${fileName(classified.path)}”: ${String(err)}`, 10000);
+      deps.notifyError(`Could not import “${fileName(classified.path)}”: ${errorMessage(err)}`, 10000);
     }
     return "handled";
   }

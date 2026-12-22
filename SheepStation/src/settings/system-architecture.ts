@@ -1,24 +1,6 @@
-import { requiresQualifiedRamConfiguration } from "./ram-policy.ts";
-/**
- * Settings → Advanced → System architecture (#2871, #2851).
- *
- * Owned by the Mac's manifest (`system_architecture` in the library's vms.json). Absent is
- * Coherent Memory, the default, so every existing Mac keeps running exactly as before. The
- * backend writes the emulator's `architecture` pref from it at launch (SheepStation/src-tauri/
- * src/system_architecture.rs), and the startup log's `[ARCHITECTURE]` line names what ran.
- *
- * New Classic availability is mirrored from the backend's newclassic_unavailable_reason(); the
- * backend re-checks at save and at launch, so this copy only decides what the UI offers.
- * Its words come from the handbook's "New Classic (experimental)" section (known gaps, #2851
- * PK-14); keep the two in step when New Classic gains a feature.
- *
- * Since 2026-11-07 (Ken, "middle path") New Classic writes the Mac's real disk, and the backend
- * takes an APFS snapshot of it before each New Classic session (src-tauri/src/
- * newclassic_snapshot.rs). This module also renders the snapshot's Revert and Delete controls.
- */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { formatLastBooted } from "../shared/format.ts";
-import type { VmProfile } from "../shared/ipc-types.ts";
+import type { SystemArchitecturePolicyDto, VmProfile } from "../shared/ipc-types.ts";
 
 export type SystemArchitecture = "coherent" | "newclassic";
 
@@ -54,19 +36,6 @@ export function currentSystemArchitecture(vm: Pick<VmProfile, "machine_target" |
   return vm.system_architecture === "newclassic" ? "newclassic" : "coherent";
 }
 
-/** Why this Mac cannot use New Classic, or null when it can. Mirrors the backend. */
-export function newClassicUnavailableReason(vm: VmProfile): string | null {
-  if (vm.machine_target !== "newworld") return "New Classic runs Mac OS 9.2.2 only, on a New World Mac.";
-  if (vm.storage_topology !== "native-separate-v1") {
-    return "New Classic needs a Mac with its own Mac OS 9.2.2 system disk. Create one with Fresh Install or by importing a disk.";
-  }
-  if (vm.newworld_boot_role !== "installed") {
-    return "Finish installing Mac OS 9.2.2 and start this Mac once first. New Classic has no CD drive, so it cannot run the installer.";
-  }
-  if (vm.guest_virtual_memory === true) return "Set Virtual Memory to Follow Mac OS or Off first. New Classic does not support Mac OS virtual memory.";
-  return null;
-}
-
 export const NEW_CLASSIC_WARNING = {
   title: "Use New Classic for this Mac?",
   body: "New Classic is experimental. Several features are missing. It writes to this Mac's real disk, so your changes are kept. Before each New Classic session SheepStation takes an instant snapshot of the disk; Settings → Advanced can revert to it. The snapshot holds only the state before the LAST New Classic session. You can switch back to Coherent Memory at any time while the Mac is shut down.",
@@ -89,21 +58,35 @@ export async function resolveSystemArchitectureChange(
 }
 
 /**
- * One native select (the same control as every other Advanced choice) plus a list that explains
- * all three choices in plain words, so each explanation is readable before choosing. The select
- * is described by the list and, when New Classic is unavailable, by the reason. Locked while
- * running, because the emulator reads the choice at launch.
- *
- * The list sits outside the grid row so its long New Classic text wraps at the editor width.
+ * One native select (the same control as every other Advanced choice) plus a list explaining
+ * each choice. Availability and refusal reasons come from the Rust backend
+ * (`system_architecture.rs` via `get_vm_policies` / `get_system_architecture_policy`).
  */
-export function renderSystemArchitectureGroup(vm: VmProfile, isRunning: boolean): string {
-  const current = currentSystemArchitecture(vm);
-  const newClassicReason = newClassicUnavailableReason(vm);
+export function renderSystemArchitectureGroup(
+  vm: VmProfile,
+  isRunning: boolean,
+  policy?: SystemArchitecturePolicyDto | null,
+): string {
+  const current = policy
+    ? (policy.effective === "newclassic" ? "newclassic" : "coherent")
+    : currentSystemArchitecture(vm);
+  const newClassicReason = policy?.newclassicUnavailableReason ?? null;
   const newClassicLocked = newClassicReason !== null && current !== "newclassic";
-  const options = SYSTEM_ARCHITECTURE_CHOICES.map((choice) => {
-    const locked = (choice.value === "newclassic" && newClassicLocked) || (requiresQualifiedRamConfiguration(vm) && choice.value !== "coherent");
-    return `<option value="${choice.value}" ${choice.value === current ? "selected" : ""} ${locked ? "disabled" : ""}>${escapeHtml(choice.option)}</option>`;
-  }).join("");
+  const requires256 = Boolean(policy?.requires256MbForChange);
+  const options = policy && policy.choices.length > 0
+    ? policy.choices
+        .map(
+          (choice) =>
+            `<option value="${escapeAttr(choice.value)}" ${choice.value === current ? "selected" : ""} ${choice.available ? "" : "disabled"}>${escapeHtml(choice.optionLabel)}</option>`,
+        )
+        .join("")
+    : SYSTEM_ARCHITECTURE_CHOICES.map((choice) => {
+        const locked = choice.value === "newclassic" && current !== "newclassic";
+        return `<option value="${choice.value}" ${choice.value === current ? "selected" : ""} ${locked ? "disabled" : ""}>${escapeHtml(choice.option)}</option>`;
+      }).join("");
+  const choicesForList = policy && policy.choices.length > 0
+    ? policy.choices.map((c) => ({ title: c.title, badge: c.badge, description: c.description }))
+    : SYSTEM_ARCHITECTURE_CHOICES;
   // Not `setting-*`: those ids name controls (the disclosure inventory counts them).
   const described = ["system-architecture-choices", ...(newClassicLocked ? ["system-architecture-newclassic-reason"] : [])].join(" ");
   return `
@@ -113,13 +96,13 @@ export function renderSystemArchitectureGroup(vm: VmProfile, isRunning: boolean)
         <select class="input" id="setting-system-architecture" aria-describedby="${described}" ${isRunning ? "disabled" : ""}>${options}</select>
       </div>
       <dl class="system-architecture-choices" id="system-architecture-choices">
-        ${SYSTEM_ARCHITECTURE_CHOICES.map((choice) => `
+        ${choicesForList.map((choice) => `
         <dt>${escapeHtml(choice.title)} <span class="managed-badge">${escapeHtml(choice.badge)}</span></dt>
         <dd>${escapeHtml(choice.description)}</dd>`).join("")}
       </dl>
-      ${newClassicLocked ? `<p class="ss-text-muted system-architecture-reason" id="system-architecture-newclassic-reason">New Classic is not available for this Mac: ${escapeHtml(newClassicReason)}</p>` : ""}
+      ${newClassicLocked ? `<p class="ss-text-muted system-architecture-reason" id="system-architecture-newclassic-reason">New Classic is not available for this Mac: ${escapeHtml(newClassicReason!)}</p>` : ""}
       <p class="ss-text-muted">Takes effect the next time this Mac starts. The startup log names the architecture that ran.</p>
-      ${requiresQualifiedRamConfiguration(vm) ? '<p class="ss-text-muted">Choose 256 MB in Mac Memory before changing the architecture.</p>' : ""}
+      ${requires256 ? '<p class="ss-text-muted">Choose 256 MB in Mac Memory before changing the architecture.</p>' : ""}
       ${renderNewClassicSnapshotControls(vm, isRunning)}
     </fieldset>`;
 }

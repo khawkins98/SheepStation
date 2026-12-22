@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 // Read as text through Vite rather than node:fs, so the suite keeps needing no Node types
 // and stays runnable in the same plain-Node environment as the rest of the unit gate.
 import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import libraryViewTs from "../library/library-view.ts?raw";
 import mainRs from "../../src-tauri/src/main.rs?raw";
+import menusRs from "../../src-tauri/src/commands/menus.rs?raw";
 import {
   APP_GLOBAL_MENU_IDS,
   GUEST_ONLY_MENU_IDS,
@@ -35,10 +38,10 @@ describe("menu / toolbar parity", () => {
   });
 
   it("lists actions for every verb the SDL3 running panel renders", () => {
-    const start = mainTs.indexOf('<section class="sdl3-running-panel"');
-    const detailStart = mainTs.lastIndexOf('<div class="detail-header">', start);
-    const panelEnd = mainTs.indexOf("</section>", start);
-    const runningPanel = mainTs.slice(detailStart, panelEnd);
+    const start = libraryViewTs.indexOf('<section class="sdl3-running-panel"');
+    const detailStart = libraryViewTs.lastIndexOf('<div class="detail-header">', start);
+    const panelEnd = libraryViewTs.indexOf("</section>", start);
+    const runningPanel = libraryViewTs.slice(detailStart, panelEnd);
     expect(runningPanel.length).toBeGreaterThan(100);
     const rendered = new Set(
       [...runningPanel.matchAll(/data-action="\$\{[^}]*\}"|data-action="([a-z0-9-]+)"/g)]
@@ -63,8 +66,9 @@ describe("menu / toolbar parity", () => {
   });
 
   it("declares no route for an id the Rust menu never builds (except guest-emitted actions)", () => {
+    const menuSources = `${mainRs}\n${menusRs}`;
     const declared = new Set(
-      [...mainRs.matchAll(/MenuItemBuilder::with_id\(\s*"([^"]+)"/g)].map((m) => m[1]),
+      [...menuSources.matchAll(/MenuItemBuilder::with_id\(\s*"([^"]+)"/g)].map((m) => m[1]),
     );
     const orphans = Object.keys(MENU_COMMANDS).filter(
       (id) => !declared.has(id) && !GUEST_ONLY_MENU_IDS.includes(id),
@@ -74,7 +78,7 @@ describe("menu / toolbar parity", () => {
   });
 
   it("lets every routed frontend command through the native namespace gate", () => {
-    const namespaces = mainRs.match(/const FRONTEND_MENU_NAMESPACES:[\s\S]*?= &[\s\S]*?;/)?.[0] ?? "";
+    const namespaces = `${mainRs}\n${menusRs}`.match(/const FRONTEND_MENU_NAMESPACES:[\s\S]*?=\s*&[\s\S]*?;/)?.[0] ?? "";
     const allowed = [...namespaces.matchAll(/"([a-z]+\.)"/g)].map((match) => match[1]);
     expect(allowed.length).toBeGreaterThan(0);
     for (const id of Object.keys(MENU_COMMANDS).filter((id) => !APP_GLOBAL_MENU_IDS.includes(id))) {
@@ -104,7 +108,8 @@ describe("menu / toolbar parity", () => {
     expect(mainRs).toContain("confirm_app_quit,");
     expect(mainRs).toContain("take_pending_app_quit,");
     expect(mainRs).toContain("get_quit_blocking_vm_ids,");
-    expect(mainTs).toMatch(/`inspector-\$\{slug\}-\$\{shortLabelHash\(id\)\}`/);
+    expect(libraryActionsTs).toMatch(/`inspector-\$\{slug\}-\$\{shortLabelHash\(id\)\}`/);
+    expect(libraryActionsTs).not.toContain('WebviewWindow("inspector"');
     expect(mainTs).not.toContain('WebviewWindow("inspector"');
     expect(mainTs).toContain("escapeCssValue(activeAction)");
     expect(mainTs).toContain("escapeCssValue(activeTarget)");

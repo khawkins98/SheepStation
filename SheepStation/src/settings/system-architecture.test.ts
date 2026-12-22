@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { VmProfile } from "../shared/ipc-types.ts";
+import type { SystemArchitecturePolicyDto, VmProfile } from "../shared/ipc-types.ts";
 import { renderSettingsSectionContent, type SettingsRenderContext } from "./sections.ts";
 import {
   NEW_CLASSIC_DELETE_CONFIRM,
@@ -8,7 +8,6 @@ import {
   SYSTEM_ARCHITECTURE_CHOICES,
   currentSystemArchitecture,
   newClassicSnapshotState,
-  newClassicUnavailableReason,
   renderSystemArchitectureGroup,
   resolveSystemArchitectureChange,
 } from "./system-architecture.ts";
@@ -63,16 +62,25 @@ describe("currentSystemArchitecture", () => {
   });
 });
 
-describe("newClassicUnavailableReason", () => {
-  it("allows only an installed native Mac with Virtual Memory off", () => {
-    expect(newClassicUnavailableReason(installed())).toBeNull();
-    expect(newClassicUnavailableReason(installed({ storage_topology: null }))).toContain("own Mac OS 9.2.2 system disk");
-    expect(newClassicUnavailableReason(installed({ newworld_boot_role: "installer" }))).toContain("Finish installing");
-    expect(newClassicUnavailableReason(installed({ newworld_boot_role: "target-pending" }))).toContain("Finish installing");
-    expect(newClassicUnavailableReason(installed({ guest_virtual_memory: true }))).toContain("Virtual Memory");
-    expect(newClassicUnavailableReason(installed({ machine_target: "oldworld" }))).toContain("New World");
-  });
-});
+function makeArchPolicy(overrides: Partial<SystemArchitecturePolicyDto> = {}): SystemArchitecturePolicyDto {
+  return {
+    visible: true,
+    effective: "coherent",
+    choices: SYSTEM_ARCHITECTURE_CHOICES.map((c) => ({
+      value: c.value,
+      title: c.title,
+      badge: c.badge,
+      optionLabel: c.option,
+      description: c.description,
+      available: true,
+      disabledReason: null,
+    })),
+    newclassicUnavailableReason: null,
+    requires256MbForChange: false,
+    snapshot: { visible: false, canRevert: false, canDelete: false, takenAt: null },
+    ...overrides,
+  };
+}
 
 describe("resolveSystemArchitectureChange", () => {
   it("asks before New Classic and saves only on an explicit yes", async () => {
@@ -95,7 +103,7 @@ describe("renderSystemArchitectureGroup", () => {
   const selected = (html: string) => [...html.matchAll(/<option value="([a-z]+)"\s+selected/g)].map((m) => m[1]);
 
   it("offers two labelled choices (Coherent and New Classic) and explains each in plain words", () => {
-    const html = renderSystemArchitectureGroup(installed(), false);
+    const html = renderSystemArchitectureGroup(installed(), false, makeArchPolicy());
     expect(html).toContain('<label for="setting-system-architecture">');
     expect(html).toContain('aria-describedby="system-architecture-choices"');
     expect(SYSTEM_ARCHITECTURE_CHOICES.map((c) => c.value)).toEqual(["coherent", "newclassic"]);
@@ -135,31 +143,55 @@ describe("renderSystemArchitectureGroup", () => {
   });
 
   it("disables New Classic with the reason for a Mac that cannot run it", () => {
-    const html = renderSystemArchitectureGroup(installed({ newworld_boot_role: "installer" }), false);
+    const policy = makeArchPolicy({
+      choices: SYSTEM_ARCHITECTURE_CHOICES.map((c) => ({
+        value: c.value,
+        title: c.title,
+        badge: c.badge,
+        optionLabel: c.option,
+        description: c.description,
+        available: c.value !== "newclassic",
+        disabledReason: c.value === "newclassic" ? "Finish installing Mac OS 9.2.2 first." : null,
+      })),
+      newclassicUnavailableReason: "Finish installing Mac OS 9.2.2 first.",
+    });
+    const html = renderSystemArchitectureGroup(installed({ newworld_boot_role: "installer" }), false, policy);
     expect(html).toMatch(/<option value="newclassic"\s+disabled>/);
     expect(html).toContain('aria-describedby="system-architecture-choices system-architecture-newclassic-reason"');
     expect(html).toContain("New Classic is not available for this Mac: Finish installing");
   });
 
   it("keeps a saved New Classic choice selectable so it can be switched back", () => {
-    const html = renderSystemArchitectureGroup(installed({ system_architecture: "newclassic", guest_virtual_memory: true }), false);
+    const policy = makeArchPolicy({
+      effective: "newclassic",
+      newclassicUnavailableReason: null,
+    });
+    const html = renderSystemArchitectureGroup(installed({ system_architecture: "newclassic", guest_virtual_memory: true }), false, policy);
     expect(selected(html)).toEqual(["newclassic"]);
     expect(html).not.toContain("not available for this Mac");
   });
 
-  it("keeps all restricted New World sizes on Coherent Memory without locking Old World", () => {
-    for (const ram of [64, 128, 512]) {
-      const html = renderSystemArchitectureGroup(installed({ ram_mb: ram }), false);
-      expect(html).not.toMatch(/value="coherent"[^>]*disabled/);
-      expect(html).toMatch(/value="newclassic"[^>]*disabled/);
-      expect(html).toContain("Choose 256 MB in Mac Memory");
-      const oldWorld = renderSystemArchitectureGroup(installed({ machine_target: "oldworld", ram_mb: ram }), false);
-      expect(oldWorld).not.toContain("Choose 256 MB in Mac Memory");
-    }
-    expect(renderSystemArchitectureGroup(installed(), false)).not.toMatch(/value="newclassic"[^>]*disabled/);
+  it("renders backend-gated 256 MB prompt when requires256MbForChange=true", () => {
+    const restrictedPolicy = makeArchPolicy({
+      choices: SYSTEM_ARCHITECTURE_CHOICES.map((c) => ({
+        value: c.value,
+        title: c.title,
+        badge: c.badge,
+        optionLabel: c.option,
+        description: c.description,
+        available: c.value === "coherent",
+        disabledReason: c.value === "newclassic" ? "Choose 256 MB" : null,
+      })),
+      requires256MbForChange: true,
+    });
+    const html = renderSystemArchitectureGroup(installed({ ram_mb: 128 }), false, restrictedPolicy);
+    expect(html).not.toMatch(/value="coherent"[^>]*disabled/);
+    expect(html).toMatch(/value="newclassic"[^>]*disabled/);
+    expect(html).toContain("Choose 256 MB in Mac Memory");
+    expect(renderSystemArchitectureGroup(installed(), false, makeArchPolicy())).not.toMatch(/value="newclassic"[^>]*disabled/);
   });
   it("locks the control while the Mac runs", () => {
-    const html = renderSystemArchitectureGroup(installed({ system_architecture: "newclassic" }), true);
+    const html = renderSystemArchitectureGroup(installed({ system_architecture: "newclassic" }), true, makeArchPolicy({ effective: "newclassic" }));
     expect(html).toMatch(/<fieldset class="configuration-lock-group" disabled aria-describedby="advanced-lock-note"/);
     expect(html).toMatch(/id="setting-system-architecture"[^>]*disabled/);
     expect(selected(html)).toEqual(["newclassic"]);

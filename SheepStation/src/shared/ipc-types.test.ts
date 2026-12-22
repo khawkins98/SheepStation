@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import rpcRs from "../../src-tauri/src/rpc_client.rs?raw";
-import vmRs from "../../src-tauri/src/vm.rs?raw";
+import vmWritableVolumesRs from "../../src-tauri/src/vm/writable_volumes.rs?raw";
 import type { Sdl3ConsoleEvent, VmProfile } from "./ipc-types";
 
 describe("ipc-types parity with Rust serde payloads", () => {
@@ -87,8 +87,8 @@ describe("ipc-types parity with Rust serde payloads", () => {
     ]);
   });
 
-  it("stays aligned with WritableVolume fields in vm.rs and ConsoleEvent in rpc_client.rs", () => {
-    const writableBlock = vmRs.match(/pub struct WritableVolume \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  it("stays aligned with WritableVolume fields in vm/writable_volumes.rs and ConsoleEvent in rpc_client.rs", () => {
+    const writableBlock = vmWritableVolumesRs.match(/pub struct WritableVolume \{([\s\S]*?)\n\}/)?.[1] ?? "";
     for (const field of [
       "path",
       "kind",
@@ -106,7 +106,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
     ]) {
       expect(writableBlock).toContain(`pub ${field}:`);
     }
-    expect(vmRs).toContain('pub const WRITABLE_VOLUME_LOCAL: &str = "local";');
+    expect(vmWritableVolumesRs).toContain('pub const WRITABLE_VOLUME_LOCAL: &str = "local";');
 
     const eventBlock = rpcRs.match(/pub enum ConsoleEvent \{([\s\S]*?)\n\}/)?.[1] ?? "";
     for (const variant of [

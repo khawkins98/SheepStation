@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import mainTs from "../main.ts?raw";
+import macSettingsTs from "../settings-window/mac-settings.ts?raw";
 import * as choiceModule from "./guest-vm-choice.ts";
 import {
   GUEST_VM_HELP_BASE,
@@ -11,7 +11,7 @@ import {
   resolveGuestVmChange,
   withoutGuestVmPair,
 } from "./guest-vm-choice.ts";
-import type { VmProfile } from "../shared/ipc-types.ts";
+import type { GuestVmPolicyDto, VmProfile } from "../shared/ipc-types.ts";
 
 /**
  * The per-Mac Virtual Memory setting (#2503), owned by the Mac's manifest, with three meanings
@@ -64,59 +64,66 @@ describe("resolveGuestVmChange", () => {
 describe("the experimental warning is gone (#3451)", () => {
   it("exports no warning and main.ts asks nothing before saving Virtual Memory", () => {
     expect("GUEST_VM_ON_WARNING" in choiceModule).toBe(false);
-    expect(mainTs).not.toContain("guest-vm-on-confirm");
-    expect(mainTs).not.toContain("GUEST_VM_ON_WARNING");
-    const apply = mainTs.slice(mainTs.indexOf("async function applyGuestVmSetting"), mainTs.indexOf("async function applyGuestVmSetting") + 900);
+    expect(macSettingsTs).not.toContain("guest-vm-on-confirm");
+    expect(macSettingsTs).not.toContain("GUEST_VM_ON_WARNING");
+    const apply = macSettingsTs.slice(
+      macSettingsTs.indexOf("export async function applyGuestVmSetting"),
+      macSettingsTs.indexOf("export async function applyGuestVmSetting") + 900,
+    );
     expect(apply).not.toContain("askConfirm");
   });
   it("describes Virtual Memory as supported, with its cost, and never as experimental", () => {
     expect(GUEST_VM_HELP_BASE).toContain("supported Mac OS 9.2.2 feature");
     expect(GUEST_VM_HELP_BASE).toContain("Memory control panel");
     expect(GUEST_VM_HELP_BASE).toContain("about 11% more host instructions");
-    for (const vm of [eligible(), eligible({ ram_mb: 64 }), eligible({ guest_virtual_memory: true })]) {
-      const text = `${guestVmHelp(vm)} ${renderGuestVmOptions(vm)}`;
+    for (const policy of [
+      { choice: "auto", onAvailable: true, onUnavailableReason: null, helpText: GUEST_VM_HELP_BASE },
+      { choice: "auto", onAvailable: false, onUnavailableReason: "64 MB", helpText: `${GUEST_VM_HELP_BASE} It is not available at 64 MB.` },
+    ] satisfies GuestVmPolicyDto[]) {
+      const text = `${guestVmHelp(policy)} ${renderGuestVmOptions(eligible(), policy)}`;
       expect(text).not.toMatch(/experimental|research|may crash|recommended/i);
     }
   });
 });
 
-describe("renderGuestVmOptions and help (#3379 RAM policy)", () => {
+describe("renderGuestVmOptions and help (#3379 / #98 6B backend DTO)", () => {
   it("offers Follow Mac OS (default), On and Off, selecting the stored meaning", () => {
     expect(renderGuestVmOptions(eligible())).toMatch(/<option value="auto" selected>Follow Mac OS \(default\)<\/option>/);
     expect(renderGuestVmOptions(eligible({ guest_virtual_memory: true }))).toMatch(/<option value="on" selected\s*>On<\/option>/);
     expect(renderGuestVmOptions(eligible({ guest_virtual_memory: false }))).toMatch(/<option value="off" selected>Off<\/option>/);
   });
-  it("keeps On unavailable at 64 MB and explains it, while Follow and Off stay available", () => {
-    const html = renderGuestVmOptions(eligible({ ram_mb: 64 }));
+  it("disables On and shows backend help text when backend marks onAvailable=false", () => {
+    const restricted: GuestVmPolicyDto = {
+      choice: "auto",
+      onAvailable: false,
+      onUnavailableReason: "64 MB does not support Virtual Memory.",
+      helpText: `${GUEST_VM_HELP_BASE} It is not available at 64 MB, so Mac OS starts without it.`,
+    };
+    const html = renderGuestVmOptions(eligible({ ram_mb: 64 }), restricted);
     expect(html).toMatch(/value="on"[^>]*disabled/);
     expect(html).not.toMatch(/value="auto"[^>]*disabled/);
     expect(html).not.toMatch(/value="off"[^>]*disabled/);
-    expect(guestVmHelp(eligible({ ram_mb: 64 }))).toContain("not available at 64 MB");
+    expect(guestVmHelp(restricted)).toContain("not available at 64 MB");
   });
-  it("allows On at 128, 256, 512 and 768 MB on Coherent Memory", () => {
-    for (const ram_mb of [128, 256, 512, 768]) {
-      expect(renderGuestVmOptions(eligible({ ram_mb }))).not.toMatch(/value="on"[^>]*disabled/);
-      expect(guestVmHelp(eligible({ ram_mb }))).toBe(GUEST_VM_HELP_BASE);
-    }
+  it("enables On when backend marks onAvailable=true", () => {
+    const allowed: GuestVmPolicyDto = {
+      choice: "auto",
+      onAvailable: true,
+      onUnavailableReason: null,
+      helpText: GUEST_VM_HELP_BASE,
+    };
+    expect(renderGuestVmOptions(eligible({ ram_mb: 256 }), allowed)).not.toMatch(/value="on"[^>]*disabled/);
+    expect(guestVmHelp(allowed)).toBe(GUEST_VM_HELP_BASE);
   });
-  it("migrates a legacy saved routed architecture to Coherent Memory for Virtual Memory", () => {
-    expect(renderGuestVmOptions(eligible({ ram_mb: 128, system_architecture: "routed" as never }))).not.toMatch(/value="on"[^>]*disabled/);
-    expect(guestVmHelp(eligible({ system_architecture: "routed" as never }))).toBe(GUEST_VM_HELP_BASE);
-  });
-  it("says Follow Mac OS does not turn it on with another ROM or under New Classic", () => {
-    expect(guestVmHelp(eligible({ media_rom: { family: "v02.27" } } as Partial<VmProfile>))).toContain("Mac OS 9.2.2's own ROM");
-    expect(guestVmHelp(eligible({ system_architecture: "newclassic" }))).toContain("New Classic does not support");
-  });
-  it("disables On at 256 MB under New Classic while keeping Follow Mac OS and Off selectable", () => {
-    const newclassic256 = eligible({ system_architecture: "newclassic", ram_mb: 256 });
-    const html = renderGuestVmOptions(newclassic256);
-    expect(html).toMatch(/value="on"[^>]*disabled/);
-    expect(html).not.toMatch(/value="auto"[^>]*disabled/);
-    expect(html).not.toMatch(/value="off"[^>]*disabled/);
-
-    // Even if a pre-fix manifest saved guest_virtual_memory=true on 256 MB New Classic, On stays
-    // shown as selected+disabled while Follow Mac OS and Off remain selectable so the user can recover.
-    const stuckHtml = renderGuestVmOptions({ ...newclassic256, guest_virtual_memory: true });
+  it("keeps a previously saved On selectable-to-recover while showing it disabled when backend forbids On", () => {
+    const newclassicBlocked: GuestVmPolicyDto = {
+      choice: "on",
+      onAvailable: false,
+      onUnavailableReason: "New Classic does not support Mac OS virtual memory.",
+      helpText: `${GUEST_VM_HELP_BASE} New Classic does not support Mac OS virtual memory, so it stays off.`,
+    };
+    const newclassic256 = eligible({ system_architecture: "newclassic", ram_mb: 256, guest_virtual_memory: true });
+    const stuckHtml = renderGuestVmOptions(newclassic256, newclassicBlocked);
     expect(stuckHtml).toMatch(/<option value="on" selected\s+disabled>On<\/option>/);
     expect(stuckHtml).not.toMatch(/value="auto"[^>]*disabled/);
     expect(stuckHtml).not.toMatch(/value="off"[^>]*disabled/);

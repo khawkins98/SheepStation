@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
 import {
   OFFER_ANSWER_COMMAND,
   offerCopy,
@@ -132,9 +133,9 @@ describe("existing-Mac Software Update offer (#3013 part 3)", () => {
   });
 
   it("the Library asks once per window, after it renders, and closing the dialog is Not Now", () => {
-    const start = mainTs.indexOf("async function offerSoftwareUpdateChanges");
+    const start = libraryActionsTs.indexOf("export async function offerSoftwareUpdateChanges");
     expect(start).toBeGreaterThan(0);
-    const body = mainTs.slice(start, mainTs.indexOf("\n}\n", start));
+    const body = libraryActionsTs.slice(start, libraryActionsTs.indexOf("\n}\n", start));
     expect(body).toContain('invoke<ScheduleOffer[]>("software_update_offers")');
     expect(body).toContain('cancelValue: "not-now"');
     expect(body).toContain("softwareUpdateOffersAsked");

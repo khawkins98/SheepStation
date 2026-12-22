@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 // Read as text through Vite (see console-status.test.ts): no Node types needed.
-import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import libraryViewTs from "../library/library-view.ts?raw";
+import appStoreTs from "../state/app-store.ts?raw";
 import rustWatch from "../../src-tauri/src/shutdown_watch.rs?raw";
 import {
   FORCE_STOP_NOTE,
@@ -98,15 +100,15 @@ describe("stalled Shut Down (#3013)", () => {
     expect(html).toContain("not shut down cleanly");
     expect(FORCE_STOP_NOTE).toMatch(/Anything not yet saved/);
     // The "force-stop" action opens the confirmation modal before force_stop_vm.
-    const forceStart = mainTs.indexOf('case "force-stop": {');
+    const forceStart = libraryActionsTs.indexOf('case "force-stop": {');
     expect(forceStart).toBeGreaterThan(-1);
-    const forceEnd = mainTs.indexOf("\n    case ", forceStart + 1);
-    const forceCase = mainTs.slice(forceStart, forceEnd);
+    const forceEnd = libraryActionsTs.indexOf("\n      case ", forceStart + 1);
+    const forceCase = libraryActionsTs.slice(forceStart, forceEnd);
     expect(forceCase).toContain('invoke("force_stop_vm", { id })');
     expect(forceCase).not.toContain('"stop_vm"');
     expect(forceCase.indexOf("openModal")).toBeGreaterThan(-1);
     expect(forceCase.indexOf("openModal")).toBeLessThan(forceCase.indexOf('invoke("force_stop_vm"'));
-    expect(mainTs).not.toContain('"stop_vm"');
+    expect(libraryActionsTs).not.toContain('"stop_vm"');
   });
 
   it("never stops the Mac itself", () => {
@@ -116,9 +118,15 @@ describe("stalled Shut Down (#3013)", () => {
     tracker.update("m", "My Mac", watch("software-update", Date.now() - 10 * 60_000), Date.now());
     expect(vi.getTimerCount()).toBe(0);
     // The helpers that the poll and render call contain no stop path.
-    const helpers = mainTs.slice(mainTs.indexOf("const shutdownStalls ="), mainTs.indexOf("async function refreshShutdownWatch"));
-    const refresh = mainTs.slice(mainTs.indexOf("async function refreshShutdownWatch"), mainTs.indexOf("async function refreshShutdownWatch") + 600);
-    for (const src of [helpers, refresh]) {
+    const helpers = libraryViewTs.slice(
+      libraryViewTs.indexOf("export function shutdownStallNoticeFor"),
+      libraryViewTs.indexOf("export async function refreshShutdownWatch"),
+    );
+    const refresh = libraryViewTs.slice(
+      libraryViewTs.indexOf("export async function refreshShutdownWatch"),
+      libraryViewTs.indexOf("export async function refreshShutdownWatch") + 600,
+    );
+    for (const src of [appStoreTs.slice(appStoreTs.indexOf("shutdownStalls ="), appStoreTs.indexOf("shutdownStalls =") + 100), helpers, refresh]) {
       expect(src).not.toMatch(/stop_vm|force_stop_vm|SIGTERM/);
     }
   });
@@ -144,11 +152,11 @@ describe("stalled Shut Down (#3013)", () => {
   });
 
   it("is wired: polled for the front Mac, cleared on stop, shown in Console and Library", () => {
-    expect(mainTs).toContain('"get_shutdown_watch"');
-    expect(mainTs).toMatch(/const statusVmId = selectedVmId;\s*if \(statusVmId && newRunning\.has\(statusVmId\)\)/);
-    expect(mainTs).toMatch(/const stallChanged = await refreshShutdownWatch\(statusVmId\);/);
-    expect(mainTs).toMatch(/launchQueueByVm\.delete\(id\);\s*shutdownStalls\.clear\(id\);/);
-    expect(mainTs).toContain('shutdownStallNoticeFor(selected.id, selected.name, "library")');
+    expect(libraryViewTs).toContain('"get_shutdown_watch"');
+    expect(libraryActionsTs).toMatch(/const statusVmId = store\.selectedVmId;\s*if \(statusVmId && newRunning\.has\(statusVmId\)\)/);
+    expect(libraryActionsTs).toMatch(/const stallChanged = await refreshShutdownWatch\(statusVmId\);/);
+    expect(libraryActionsTs).toMatch(/store\.launchQueueByVm\.delete\(id\);\s*store\.shutdownStalls\.clear\(id\);/);
+    expect(libraryViewTs).toContain('shutdownStallNoticeFor(selected.id, selected.name, "library")');
   });
 
   it("matches the supervisor's bound and cause names", () => {

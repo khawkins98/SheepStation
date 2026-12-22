@@ -1,3 +1,4 @@
+import { errorMessage } from "./command-error.ts";
 import { projectFileUrl } from "./project-links.ts";
 
 /**
@@ -38,7 +39,7 @@ const WANT_922 =
   "Choose the universal Mac OS 9.2.2 install CD image (.iso, .toast, .cdr or .dmg).";
 
 export function describeMediaRefusal(raw: unknown, context: "installer" | "import" = "installer"): MediaRefusal {
-  const mechanism = String(raw ?? "").replace(CLI_PREFIX, "").trim() || "No detail was reported.";
+  const mechanism = errorMessage(raw).replace(CLI_PREFIX, "").trim() || "No detail was reported.";
 
   // Import checks describe a readable original and a future managed copy. Installer
   // advice would misidentify both the user's task and a host permission failure.

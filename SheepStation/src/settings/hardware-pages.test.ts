@@ -97,23 +97,65 @@ describe("focused hardware editors", () => {
     for (const ram of [64, 128, 512]) expect(page("memory")).toMatch(new RegExp(`value="${ram}"[^>]*disabled`));
     expect(page("memory")).toMatch(/value="512"[^>]*disabled/);
     const eligible = { ...mac, storage_topology: "native-separate-v1", newworld_boot_role: "installed", system_disk: "/managed/system.dsk", media_rom: { family: "v02.28" } } as VmProfile;
-    expect(renderHardwarePage(eligible, false, "memory", context)).not.toMatch(/value="512"[^>]*disabled/);
+    const qualifiedPolicies: import("../shared/ipc-types.ts").VmPoliciesDto = {
+      ram: {
+        sizes: [64, 128, 256, 512, 768, 1024].map((mb) => ({
+          mb,
+          available: true,
+          unavailableReason: null,
+          requiresQualifiedConfig: mb !== 256,
+          supportsVmOn: [128, 256, 512, 768].includes(mb),
+        })),
+        baseUnavailableReason: null,
+        helpText: "256 MB is the default.",
+        requires256MbForArchChange: false,
+        guestVm: { choice: "auto", onAvailable: true, onUnavailableReason: null, helpText: "VM help" },
+      },
+      architecture: {
+        visible: true,
+        effective: "coherent",
+        choices: [],
+        newclassicUnavailableReason: null,
+        requires256MbForChange: false,
+        snapshot: { visible: false, canRevert: false, canDelete: false, takenAt: null },
+      },
+    };
+    expect(renderHardwarePage(eligible, false, "memory", { ...context, vmPolicies: qualifiedPolicies })).not.toMatch(/value="512"[^>]*disabled/);
     expect(page("memory", true)).not.toMatch(/id="setting-ram"[^>]*disabled/);
     expect(page("memory", true)).toMatch(/id="setting-guest-vm"[^>]*disabled/);
     expect(page("memory", true)).toContain("Shut down");
   });
-  it("locks Virtual Memory on for unqualified non-256 sizes, 64 MB, and New Classic, while allowing Coherent 128/256/512 MB", () => {
-    for (const ram of [64, 128, 512]) {
-      const vm = { ...mac, ram_mb: ram };
-      expect(renderHardwarePage(vm, false, "memory", context)).toMatch(/value="on"[^>]*disabled/);
-    }
+  it("renders backend Virtual Memory availability across 64 MB, New Classic, and Coherent 128/256/512 MB", () => {
+    const blockedPolicy: import("../shared/ipc-types.ts").VmPoliciesDto = {
+      ram: {
+        sizes: [{ mb: 256, available: true, unavailableReason: null, requiresQualifiedConfig: false, supportsVmOn: true }],
+        baseUnavailableReason: null,
+        helpText: "",
+        requires256MbForArchChange: false,
+        guestVm: { choice: "auto", onAvailable: false, onUnavailableReason: "Not available", helpText: "Blocked" },
+      },
+      architecture: {
+        visible: true,
+        effective: "coherent",
+        choices: [],
+        newclassicUnavailableReason: null,
+        requires256MbForChange: false,
+        snapshot: { visible: false, canRevert: false, canDelete: false, takenAt: null },
+      },
+    };
+    const allowedPolicy: import("../shared/ipc-types.ts").VmPoliciesDto = {
+      ...blockedPolicy,
+      ram: {
+        ...blockedPolicy.ram,
+        guestVm: { choice: "auto", onAvailable: true, onUnavailableReason: null, helpText: "Allowed" },
+      },
+    };
     const eligible = { ...mac, storage_topology: "native-separate-v1", newworld_boot_role: "installed", system_disk: "/managed/system.dsk", media_rom: { family: "v02.28" } } as VmProfile;
-    expect(renderHardwarePage({ ...eligible, ram_mb: 64 }, false, "memory", context)).toMatch(/value="on"[^>]*disabled/);
+    expect(renderHardwarePage({ ...eligible, ram_mb: 64 }, false, "memory", { ...context, vmPolicies: blockedPolicy })).toMatch(/value="on"[^>]*disabled/);
     for (const ram of [128, 256, 512]) {
-      expect(renderHardwarePage({ ...eligible, ram_mb: ram }, false, "memory", context)).not.toMatch(/value="on"[^>]*disabled/);
+      expect(renderHardwarePage({ ...eligible, ram_mb: ram }, false, "memory", { ...context, vmPolicies: allowedPolicy })).not.toMatch(/value="on"[^>]*disabled/);
     }
-    expect(renderHardwarePage({ ...eligible, system_architecture: "newclassic", ram_mb: 128 }, false, "memory", context)).toMatch(/value="on"[^>]*disabled/);
-    expect(page("memory")).not.toMatch(/value="on"[^>]*disabled/);
+    expect(renderHardwarePage({ ...eligible, system_architecture: "newclassic", ram_mb: 128 }, false, "memory", { ...context, vmPolicies: blockedPolicy })).toMatch(/value="on"[^>]*disabled/);
     expect(renderHardwarePage({ ...mac, machine_target: "oldworld", ram_mb: 64 }, false, "memory", context))
       .not.toContain('id="setting-guest-vm"');
   });
@@ -402,16 +444,61 @@ describe("focused hardware editors", () => {
       system_disk: "/tmp/sys.dsk",
       media_rom: { family: "v02.28" },
     } as VmProfile;
+    const basePolicy = {
+      architecture: {
+        visible: true,
+        effective: "coherent",
+        choices: [],
+        newclassicUnavailableReason: null,
+        requires256MbForChange: false,
+        snapshot: { visible: false, canRevert: false, canDelete: false, takenAt: null },
+      },
+    };
     const ramEnabledMemoryHtml = renderHardwarePage(ramQualified, false, "memory", {
       ...context,
       unclassicRuntimeAvailable: true,
+      vmPolicies: {
+        ...basePolicy,
+        ram: {
+          sizes: [64, 128, 256, 512, 768, 1024].map((mb) => ({
+            mb,
+            available: true,
+            unavailableReason: null,
+            requiresQualifiedConfig: mb !== 256,
+            supportsVmOn: [128, 256, 512, 768].includes(mb),
+          })),
+          baseUnavailableReason: null,
+          helpText: "256 MB is the default.",
+          requires256MbForArchChange: false,
+          guestVm: { choice: "auto", onAvailable: true, onUnavailableReason: null, helpText: "VM" },
+        },
+      },
     });
     expect(ramEnabledMemoryHtml).not.toMatch(/value="64"[^>]*disabled/);
     const unclassicOnMemoryHtml = renderHardwarePage(
       { ...ramQualified, unclassic: { enabled: true, token: "t", host_home: "/tmp" } } as VmProfile,
       false,
       "memory",
-      { ...context, unclassicRuntimeAvailable: true },
+      {
+        ...context,
+        unclassicRuntimeAvailable: true,
+        vmPolicies: {
+          ...basePolicy,
+          ram: {
+            sizes: [64, 128, 256, 512, 768, 1024].map((mb) => ({
+              mb,
+              available: mb >= 128,
+              unavailableReason: mb < 128 ? "64 MB is not enough memory for UnClassic." : null,
+              requiresQualifiedConfig: mb !== 256,
+              supportsVmOn: [128, 256, 512, 768].includes(mb),
+            })),
+            baseUnavailableReason: null,
+            helpText: "UnClassic requires at least 128 MB (128, 256, 512, 768 or 1024 MB).",
+            requires256MbForArchChange: false,
+            guestVm: { choice: "auto", onAvailable: true, onUnavailableReason: null, helpText: "VM" },
+          },
+        },
+      },
     );
     expect(unclassicOnMemoryHtml).toMatch(/value="64"[^>]*disabled/);
     expect(unclassicOnMemoryHtml).toContain("UnClassic requires at least 128 MB");

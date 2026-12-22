@@ -20,6 +20,7 @@ import {
   updateDebugEnvVar,
   type DebugEnvUpdatedPayload,
 } from "../shared/debug-env.ts";
+import { errorCode, errorMessage } from "../shared/command-error.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { extractSnapshotFrontApp, formatFrontAppDisplay } from "../shared/front-app.ts";
 import { showToast } from "../shared/toast.ts";
@@ -374,8 +375,16 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
       updateRpcStatus(true);
       return result;
     } catch (err) {
-      const msg = String(err);
-      if (msg.includes("not available") || msg.includes("No such file") || msg.includes("not running")) {
+      const code = errorCode(err);
+      const msg = errorMessage(err);
+      if (
+        code === "rpc_error"
+        || code === "not_found"
+        || code === "not_running"
+        || msg.includes("not available")
+        || msg.includes("No such file")
+        || msg.includes("not running")
+      ) {
         updateRpcStatus(false);
       } else {
         showToast(`${label}: ${msg}`, "error");

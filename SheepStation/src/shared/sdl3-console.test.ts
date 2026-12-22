@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import mainTs from "../main.ts?raw";
-import nativeChrome from "../../../shared/MacOSX/utils_macosx.mm?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import mediaModalsTs from "../library/media-modals.ts?raw";
+import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
+import nativeChrome from "../../../SheepShaver/src/MacOSX/utils_macosx.mm?raw";
 import {
   buildRestoredConsoleWindowState,
   buildSdl3ChromePayload,
@@ -32,9 +35,10 @@ describe("no-Work-Disk drop plan", () => {
   it("opts into lone-file staging only from the Machine-window fallback", () => {
     // Every other stageAndInsert caller (Library drop, picker, catalogue) must keep the
     // `sheep stage` refusal of unrecognised files.
-    const optIns = mainTs.match(/allowFile: true/g) ?? [];
+    const allSources = `${mainTs}\n${libraryActionsTs}\n${mediaModalsTs}\n${consoleControllerTs}`;
+    const optIns = allSources.match(/allowFile: true/g) ?? [];
     expect(optIns).toHaveLength(1);
-    expect(mainTs).toMatch(
+    expect(consoleControllerTs).toMatch(
       /planSdl3NoWorkDiskDrop\(stageable, volumeFiles\);\s*if \(plan\.insert\) await stageAndInsert\(vmId, plan\.insert, \{ allowFile: true \}\);/,
     );
   });
@@ -42,9 +46,9 @@ describe("no-Work-Disk drop plan", () => {
 
 describe("sdl3 console helpers", () => {
   it("routes both native Guest Tools menus through parent readiness and insertion", () => {
-    expect(mainTs).toContain("const guestTools = guestToolsReadinessFor(vm);");
-    expect(mainTs).toContain("guest_tools_enabled: guestTools.enabled");
-    expect(mainTs).toMatch(/case "devices\.optical\.guesttools":[\s\S]*?await insertGuestTools\(vmId\);/);
+    expect(consoleControllerTs).toContain("const guestTools = guestToolsReadinessFor(vm);");
+    expect(consoleControllerTs).toContain("guest_tools_enabled: guestTools.enabled");
+    expect(consoleControllerTs).toMatch(/case "devices\.optical\.guesttools":[\s\S]*?await insertGuestTools\(vmId\);/);
     expect(nativeChrome).toContain('[self appendGuestToolsToMenu:_opticalMenu state:dict]');
     expect(nativeChrome).toContain('[self appendGuestToolsToMenu:nextMenu state:dict]');
     expect(nativeChrome).toContain('ssJsonBool(dict, @"guest_tools_enabled", NO)');
@@ -59,21 +63,21 @@ describe("sdl3 console helpers", () => {
       '[nextMenu addItem:[self makeActionItem:@"Software Library…" actionId:@"devices.optical.library" enabled:YES]];',
     );
     expect(nativeChrome).not.toContain('actionId:@"devices.classicsoftware"');
-    expect(mainTs).toMatch(/case "devices\.classicsoftware":[\s\S]*?triggerVmAction\("show-classic-software", vmId\);/);
+    expect(consoleControllerTs).toMatch(/case "devices\.classicsoftware":[\s\S]*?triggerVmAction\("show-classic-software", vmId\);/);
   });
 
   it("guards syncSdl3ChromeForVm from running in auxiliary settings or wizard windows", () => {
-    const start = mainTs.indexOf("async function syncSdl3ChromeForVm(");
-    const body = mainTs.slice(start, mainTs.indexOf("const vm = vms.find(", start));
-    expect(body).toContain('if (isSettingsWindow || isAssistantWindow || currentView !== "library") return;');
+    const start = consoleControllerTs.indexOf("export async function syncSdl3ChromeForVm(");
+    const body = consoleControllerTs.slice(start, consoleControllerTs.indexOf("const vm = store.vms.find(", start));
+    expect(body).toContain('if (store.isSettingsWindow || store.isAssistantWindow || store.currentView !== "library") return;');
   });
 
   it("exposes Save Snapshot and Suspend & Close in the native Machine menu and routes them", () => {
     expect(nativeChrome).toContain('actionId:@"mac.savesnapshot"');
     expect(nativeChrome).toContain('actionId:@"mac.suspend"');
-    expect(mainTs).toMatch(/case "mac\.savesnapshot":[\s\S]*?triggerVmAction\("save-snapshot", vmId\);/);
-    expect(mainTs).toMatch(/case "mac\.suspend":[\s\S]*?triggerVmAction\("suspend-to-disk", vmId\);/);
-    expect(mainTs).toMatch(/case "hibernate_requested":[\s\S]*?triggerVmAction\("suspend-to-disk", id\);/);
+    expect(consoleControllerTs).toMatch(/case "mac\.savesnapshot":[\s\S]*?triggerVmAction\("save-snapshot", vmId\);/);
+    expect(consoleControllerTs).toMatch(/case "mac\.suspend":[\s\S]*?triggerVmAction\("suspend-to-disk", vmId\);/);
+    expect(consoleControllerTs).toMatch(/case "hibernate_requested":[\s\S]*?triggerVmAction\("suspend-to-disk", id\);/);
   });
 
   it("classifies disk images and Mac OS archives as stageable, regular files as volume copies", () => {

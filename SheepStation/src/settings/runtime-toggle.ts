@@ -11,6 +11,8 @@
  * reverts the control and shows the error honestly; when stopped, it only saves for next Start.
  */
 
+import { errorMessage } from "../shared/command-error.ts";
+
 export type RuntimeToggleToastKind = "info" | "success" | "error";
 
 export interface RuntimeToggleElement {
@@ -66,7 +68,7 @@ export async function applyRuntimeInputLockoutToggle(
     return true;
   } catch (err) {
     onRevert?.();
-    showToast(`Could not toggle input lockout: ${String(err)}`, "error");
+    showToast(`Could not toggle input lockout: ${errorMessage(err)}`, "error");
     return false;
   }
 }

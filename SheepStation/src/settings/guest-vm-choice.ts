@@ -31,9 +31,7 @@
  * which a duplicated Mac did not inherit. planLegacyGuestVmMigration() moves it once.
  */
 import { escapeHtml } from "../shared/escape.ts";
-import type { VmProfile } from "../shared/ipc-types.ts";
-import { guestVmRamUnavailableReason } from "./ram-choice.ts";
-import { currentSystemArchitecture } from "./system-architecture.ts";
+import type { GuestVmPolicyDto, VmProfile } from "../shared/ipc-types.ts";
 
 /**
  * The keys of the OLD webview-stored pair. Deliberately unchanged by #2210: they describe data
@@ -78,30 +76,18 @@ export const GUEST_VM_HELP_BASE =
   "Virtual Memory is a supported Mac OS 9.2.2 feature. Follow Mac OS (the default) uses the setting in this Mac's own Memory control panel, and On does the same even outside the default setup. Off starts Mac OS without Virtual Memory even if its Memory control panel asks for it. Virtual Memory uses some extra host CPU (about 11% more host instructions, measured).";
 
 /**
- * Plain-language help under the Virtual Memory select: the base sentence, then at most one note
- * about why this Mac cannot follow Mac OS into Virtual Memory. The notes mirror the emulator's
- * default scope (#3451) so the copy never promises Virtual Memory where Follow resolves to off.
+ * Plain-language help under the Virtual Memory select, computed by the Rust backend
+ * (`ram_policy.rs`) and forwarded via `GuestVmPolicyDto`. Falls back to the base explanation
+ * until backend policy arrives.
  */
-export function guestVmHelp(vm: VmProfile): string {
-  const architecture = currentSystemArchitecture(vm);
-  const unavailable = guestVmRamUnavailableReason(vm);
-  let note = "";
-  if (vm.ram_mb === 64) {
-    note = "It is not available at 64 MB, so Mac OS starts without it. Choose 128, 256, 512 or 768 MB to use it.";
-  } else if (architecture === "newclassic") {
-    note = "New Classic does not support Mac OS virtual memory, so it stays off.";
-  } else if (unavailable) {
-    note = `On is not available for this Mac: ${unavailable}`;
-  } else if (vm.rom_override || (vm.media_rom?.family && vm.media_rom.family !== "v02.28")) {
-    note = "Follow Mac OS turns it on only with Mac OS 9.2.2's own ROM. With this Mac's ROM, Mac OS starts without it unless you choose On.";
-  }
-  return note ? `${GUEST_VM_HELP_BASE} ${note}` : GUEST_VM_HELP_BASE;
+export function guestVmHelp(policy?: GuestVmPolicyDto | null): string {
+  return policy?.helpText || GUEST_VM_HELP_BASE;
 }
 
-/** The Virtual Memory select's options, disabling On where the RAM or New Classic policy forbids it. */
-export function renderGuestVmOptions(vm: VmProfile): string {
+/** The Virtual Memory select's options, disabling On where backend policy forbids it. */
+export function renderGuestVmOptions(vm: VmProfile, policy?: GuestVmPolicyDto | null): string {
   const choice = guestVmChoice(vm);
-  const onDisabled = guestVmRamUnavailableReason(vm) ? "disabled" : "";
+  const onDisabled = policy ? (policy.onAvailable ? "" : "disabled") : "";
   return [
     `<option value="auto" ${choice === "auto" ? "selected" : ""}>Follow Mac OS (default)</option>`,
     `<option value="on" ${choice === "on" ? "selected" : ""} ${onDisabled}>On</option>`,
@@ -110,8 +96,8 @@ export function renderGuestVmOptions(vm: VmProfile): string {
 }
 
 /** The help paragraph, with the id the select's aria-describedby names. */
-export function renderGuestVmHelp(vm: VmProfile): string {
-  return `<p class="ss-text-muted" id="guest-vm-help">${escapeHtml(guestVmHelp(vm))}</p>`;
+export function renderGuestVmHelp(policy?: GuestVmPolicyDto | null): string {
+  return `<p class="ss-text-muted" id="guest-vm-help">${escapeHtml(guestVmHelp(policy))}</p>`;
 }
 
 /** Remove the Virtual Memory pair from a launch-variable map, keeping everything else. */

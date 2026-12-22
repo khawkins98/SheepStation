@@ -100,4 +100,13 @@ describe("explainMediaError (#2574)", () => {
     expect(text.startsWith("Media rejected. This disc image can't start a Mac by itself.")).toBe(true);
     expect(text.endsWith("\n\nno blessed System Folder")).toBe(true);
   });
+
+  it("extracts typed CommandError codes and messages cleanly", () => {
+    const structured = explainStartError({
+      code: "emulator_unavailable",
+      message: "Configured engine path is missing",
+    });
+    expect(structured.cause).toMatch(/cannot find the SheepShaver emulator engine/);
+    expect(structured.mechanism).toBe("Configured engine path is missing");
+  });
 });
