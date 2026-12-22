@@ -5,7 +5,7 @@
 # hb_tick has no return-value API because its diagnostic text is the product.
 # Exercise the real stderr boundary so formatting or rule drift cannot leave a
 # print-only demo looking green while its promised warning has disappeared.
-$(HEARTBEAT_TEST): tools/hb-test.cpp $(JIT_DIR)/jit-heartbeat.hpp
+$(HEARTBEAT_TEST): tools/tests/hb-test.cpp $(JIT_DIR)/jit-heartbeat.hpp
 	@$(JIT_CXX) $(HEARTBEAT_CXXFLAGS) $(JIT_INCLUDES) -o $@ $<
 
 test-heartbeat: $(HEARTBEAT_TEST)
@@ -34,7 +34,7 @@ test-phase-ledger-state:
 	trap 'rm -f "$$phase_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I src -o "$$phase_test" \
 		src/phase_ledger_state_test.cpp && "$$phase_test"
-	@python3 tools/test_jit_fast_dispatch_canonical_handoff.py
+	@python3 tools/tests/test_jit_fast_dispatch_canonical_handoff.py
 	@$(MAKE) -C src/machine test_guest_instruction_jit_live >/dev/null
 	@src/machine/test_guest_instruction_jit_live
 
@@ -65,7 +65,7 @@ test-ijit-68k-owner-runtime:
 		src/kpx_cpu/src/cpu/ppc/ijit_68k_owner_runtime_test.cpp && "$$runtime_test"
 
 test-vm-selector-census:
-	@python3 tools/test_vm_census_arming.py
+	@python3 tools/tests/test_vm_census_arming.py
 	@census_test="$$(mktemp -t ss-vm-selector-census.XXXXXX)"; \
 	trap 'rm -f "$$census_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$census_test" \
@@ -137,7 +137,7 @@ test-jit-sfx-queue-probe:
 	trap 'rm -f "$$probe_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$probe_test" \
 		src/jit_sfx_queue_probe_test.cpp && "$$probe_test"
-	@python3 tools/test_jit_sfx_queue_probe_codegen.py
+	@python3 tools/tests/test_jit_sfx_queue_probe_codegen.py
 
 test-jit-sfx-queue-capsule-state:
 	@capsule_test="$$(mktemp -t ss-jit-sfx-queue-capsule.XXXXXX)"; \
@@ -260,8 +260,8 @@ disk-repair-test:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
 	$(CXX) -std=c++17 -Wall -o $(HOST_TEST_BIN_DIR)/disk_repair_test src/disk_repair_test.cpp
 	$(HOST_TEST_BIN_DIR)/disk_repair_test
-	python3 tools/test_disk_repair_debug_source.py
-	python3 tools/test_disk_repair_memory.py
+	python3 tools/tests/test_disk_repair_debug_source.py
+	python3 tools/tests/test_disk_repair_memory.py
 
 guest-ptr-bounds-test:
 	@mkdir -p $(HOST_TEST_BIN_DIR)

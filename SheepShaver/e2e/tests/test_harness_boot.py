@@ -64,7 +64,7 @@ KNOWN_LAUNCHERS = {
     "run_input_at_failure.py", "run_hle_disk.py", "run_installed_target_check.py",
     "run_newclassic_volumes.py", "run_newworld_922_coexistence.py",
     "run_newworld_persistence.py", "run_pointer_transport.py",
-    "run_newworld_restart.py", "run_native_atapi_install.py", "run_newworld_virtual_memory.py",
+    "run_newworld_restart.py", "install_lifecycle.py", "run_newworld_virtual_memory.py",
     "run_volume_rust_client.py", "run_writable_volumes.py", "hilite.py",
 }
 

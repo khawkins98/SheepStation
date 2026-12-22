@@ -20,6 +20,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (
@@ -709,7 +710,7 @@ class Run:
         self.proc: subprocess.Popen | None = None
         self.reader = None
         self.boot_log: Path | None = None
-        self.vnc: Vnc | None = None
+        self.vnc: Any | None = None
         self.capture_n = 0
         self.screen_height = 480
         self._gen_offset = 0
@@ -891,7 +892,11 @@ class Run:
             self.finder_desktop()
 
     def _open_console(self, boot_log: Path):
-        return Vnc(port=_HOOKS["vnc_port"](boot_log))  # type: ignore[operator]
+        if session.resolve_console_transport(boot_log=boot_log) == "shm":
+            return session.open_console_for_log(boot_log)
+        return session.open_console_for_log(
+            boot_log, legacy_port=_HOOKS["vnc_port"](boot_log),  # type: ignore[operator]
+        )
 
     def finder_desktop(self) -> None:
         _HOOKS["recover_finder_desktop"](  # type: ignore[operator]

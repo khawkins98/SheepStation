@@ -12,10 +12,10 @@ ROM_HARNESS := rom-harness/rom-harness
 # `run`/`ensure-prefs` recipes resolve the same raw OldWorld TNT ROM through the registry;
 # they used to default to a Raspberry Pi CI host path (#3646 D14). Recursive `=` keeps the
 # resolver out of every other target's parse.
-LEGACY_OLDWORLD_ROM = $(shell tools/sheep resolve rom-copland-tnt 2>/dev/null)
+LEGACY_OLDWORLD_ROM = $(shell tools/core/sheep resolve rom-copland-tnt 2>/dev/null)
 # Resolved through the asset registry (#361) so this works on any machine; falls back to the
 # historical literal if resolution fails, and `?=` still lets the caller override.
-NW_ROM_PATH ?= $(shell tools/sheep resolve rom-newworld 2>/dev/null || echo "/Users/Shared/macemu/2001-12-19 - Mac OS ROM 9.0.1.rom")
+NW_ROM_PATH ?= $(shell tools/core/sheep resolve rom-newworld 2>/dev/null || echo "/Users/Shared/macemu/2001-12-19 - Mac OS ROM 9.0.1.rom")
 DISK        := /workspace/tmp/ss-test-disk.img
 BENCH_DISK  := /workspace/tmp/Benchmark.hda
 PREFS_DIR   := /tmp/ss-desktop
@@ -54,8 +54,8 @@ help:
 	@echo "                        every finding tagged with what it is needed FOR + its remedy"
 	@echo "    make setup          Stage assets + write a working prefs file"
 	@echo "    make boot           One command to a Mac OS 9.2.2 Finder desktop"
-	@echo "                        (= tools/sheep boot; SHEEP_ARGS='--profile ...' overrides)"
-	@echo "    tools/sheep baseline  Measure the committed #381 release contract"
+	@echo "                        (= tools/core/sheep boot; SHEEP_ARGS='--profile ...' overrides)"
+	@echo "    tools/core/sheep baseline  Measure the committed #381 release contract"
 	@echo ""
 	@echo "  Build:"
 	@echo "    make build          Build SheepShaver + rom-harness"
@@ -200,9 +200,9 @@ help:
 	@echo "    make e2e-clean      Remove the harness venv"
 	@echo ""
 	@echo "  NewWorld / NewSheep boots + frontier:"
-	@echo "    tools/sheep profiles          What launch bundles exist and what each needs"
-	@echo "    tools/sheep boot --profile P  Preflighted boot through the slot protocol"
-	@echo "    tools/sheep reap [--list]     Release stale slots (--list for read-only census)"
+	@echo "    tools/core/sheep profiles          What launch bundles exist and what each needs"
+	@echo "    tools/core/sheep boot --profile P  Preflighted boot through the slot protocol"
+	@echo "    tools/core/sheep reap [--list]     Release stale slots (--list for read-only census)"
 	@echo "    make frontier-check  Boot heavy-baseline + heavy-frontier, assert the checkpoint"
 	@echo "    make nw-northstar    NewWorld north-star assertion"
 	@echo "    make cfm-contract-gate     CFM publish-contract gate"
@@ -220,7 +220,7 @@ help:
 	@echo "    ./src/Unix/SheepShaver                           Normal boot (your own prefs)"
 	@echo "    NS_JIT_VERIFY=1 ./src/Unix/SheepShaver           Differential JIT verification"
 	@echo "    ./src/Unix/SheepShaver 2>/tmp/jit.log            Capture JIT miss report on exit"
-	@echo "    make kill            Refuses kill-by-name (exit 2; use tools/ss-reap.sh for stale slots)"
+	@echo "    make kill            Refuses kill-by-name (exit 2; use tools/core/ss-reap.sh for stale slots)"
 	@echo ""
 	@echo "  LINUX-ONLY (upstream's Xvfb dev harness — these do NOT work on macOS, and"
 	@echo "  'ensure-prefs' would overwrite a prefs file with /workspace/tmp paths):"
@@ -237,16 +237,16 @@ help:
 # Pass extra args with SHEEP_ARGS=..., e.g. make boot SHEEP_ARGS='--profile heavy-baseline'.
 # ---------------------------------------------------------------------------
 sheep:
-	@tools/sheep $(SHEEP_ARGS)
+	@tools/core/sheep $(SHEEP_ARGS)
 
 doctor:
-	@tools/sheep doctor $(SHEEP_ARGS)
+	@tools/core/sheep doctor $(SHEEP_ARGS)
 
 setup:
-	@tools/sheep setup $(SHEEP_ARGS)
+	@tools/core/sheep setup $(SHEEP_ARGS)
 
 boot:
-	@tools/sheep boot $(SHEEP_ARGS)
+	@tools/core/sheep boot $(SHEEP_ARGS)
 
 # Offline tests for the launch substrate, plus test_apm_tool.py -- which existed but was
 # wired into NOTHING, so nobody ever ran it. Stdlib unittest: no venv, no assets, no GUI.
@@ -326,7 +326,7 @@ TEST_SHEEP_MODULES = $(strip $(shell awk '{sub(/\043.*/,"")} NF{for(i=1;i<=NF;i+
 # it read an empty recipe and the catalogue-parity route silently stops being
 # checked. That regression was caught here on this very change.
 test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness test-pragmatic-controls
-	@tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/ns-tool-units.XXXXXX")"; trap 'rm -rf "$$tmp"' EXIT; cd tools && NS_HOST_EXCLUSIVE_ROOT="$$tmp/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= NS_BOOT_LOCK_ROOT="$$tmp/no-boot-lock" NS_BOOT_FLOCK_ROOT="$$tmp/boot-flock" NS_BOOT_SHARED_ROOT="$$tmp/boot-shared" NS_BOOT_SHARED_MAX=64 NS_GATES_LOCK_ROOT="$$tmp/gates-lock" NS_GUI_LOCK_ROOT="$$tmp/gui-lock" $(TOOL_UNITTEST_RUNNER) python3 -m unittest -v $(TEST_TOOLS_CI_MODULES)
+	@tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/ns-tool-units.XXXXXX")"; trap 'rm -rf "$$tmp"' EXIT; cd tools && NS_HOST_EXCLUSIVE_ROOT="$$tmp/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= NS_BOOT_LOCK_ROOT="$$tmp/no-boot-lock" NS_BOOT_FLOCK_ROOT="$$tmp/boot-flock" NS_BOOT_SHARED_ROOT="$$tmp/boot-shared" NS_BOOT_SHARED_MAX=64 NS_GATES_LOCK_ROOT="$$tmp/gates-lock" NS_GUI_LOCK_ROOT="$$tmp/gui-lock" PYTHONPATH="$$PWD:$$PWD/core:$$PWD/qemu_oracle:$$PWD/diagnostics:$$PWD/tests" $(TOOL_UNITTEST_RUNNER) python3 -m unittest -v $(TEST_TOOLS_CI_MODULES)
 
 # The two suites that hold QMP sockets and open frame files, run with
 # ResourceWarning fatal: a leaked descriptor there is a real defect in the
@@ -335,7 +335,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 # lane carried #1328's red until it was adjudicated, and a step placed after it
 # would never have run; keep the ordering so the next red cannot hide this one.
 test-tools-ci-strict:
-	@cd tools && python3 -W error::ResourceWarning -m unittest -v \
+	@cd tools && PYTHONPATH="$$PWD:$$PWD/core:$$PWD/qemu_oracle:$$PWD/diagnostics:$$PWD/tests" python3 -W error::ResourceWarning -m unittest -v \
 	    test_qemu_memory_persistence \
 	    test_classic_ui_visual
 
@@ -344,20 +344,20 @@ test-tools-ci-strict:
 # runs it only when autotools/addressing inputs change instead of on every PR
 # and main push; keeping the dedicated target preserves CI/local parity.
 test-configure-addressing:
-	@cd tools && python3 -m unittest -v test_configure_addressing
+	@cd tools && PYTHONPATH="$$PWD:$$PWD/core:$$PWD/qemu_oracle:$$PWD/diagnostics:$$PWD/tests" python3 -m unittest -v test_configure_addressing
 
 # Every test_*.py in tools/ must be reachable from some runner. See the module
 # header for why a shrink-only backlog rather than a one-shot cleanup.
 test-tool-runner-inventory:
-	@python3 tools/test_tool_test_runner_inventory.py
+	@python3 tools/tests/test_tool_test_runner_inventory.py
 
 test-sheep: test-mac-trap-name
-	@cd tools && python3 -m unittest $(TEST_SHEEP_MODULES)
+	@cd tools && PYTHONPATH="$$PWD:$$PWD/core:$$PWD/qemu_oracle:$$PWD/diagnostics:$$PWD/tests" python3 -m unittest $(TEST_SHEEP_MODULES)
 
 # Keep the resolver's curated ABI names mechanically checked without requiring
 # proprietary assets, a configured emulator, or the e2e Python environment.
 test-mac-trap-name:
-	@python3 tools/mac-trap-name.py --self-test
+	@python3 tools/core/mac-trap-name.py --self-test
 
 # SheepStation frontend unit tests (vitest) -- the behavioural half of the settings-policy gate
 # whose source-text half lives in tools/test_video_mode_policy.py.
@@ -417,13 +417,13 @@ test-siliconsheep-tour-if-installed:
 build: build-ss build-rom-harness
 
 test-sdl3-link:
-	@tools/sdl3-link-gate.sh
+	@tools/core/sdl3-link-gate.sh
 
 test-sdl3-link-vosf:
-	@tools/sdl3-link-gate.sh --enable-vosf
+	@tools/core/sdl3-link-gate.sh --enable-vosf
 
 test-sdl3-link-freshness:
-	@tools/sdl3-link-freshness-test.sh
+	@tools/core/sdl3-link-freshness-test.sh
 
 # --- build-ss: configure owns sources and libraries on every host ------------
 # configure.ac now selects the AArch64 JIT on ARM64 Linux and macOS. Delegating
@@ -432,7 +432,7 @@ test-sdl3-link-freshness:
 BUILD_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
 video-ndrv-check:
-	@python3 tools/gen_video_ndrv.py --check
+	@python3 tools/core/gen_video_ndrv.py --check
 
 ijit-runtime-link-audit:
 	@grep -q '^IJIT_OWNER_SRCS = .*ijit_68k_owner_runtime.cpp' src/Unix/Makefile.in
@@ -482,7 +482,7 @@ test-rom-compat-plan:
 # Slice 8's live, pre-guest production oracle. This is intentionally not part of
 # test-all-offline: it needs the pinned NewWorld ROM and a logged-in GUI session.
 test-rom-patch-parity: build-ss
-	@tools/test-rom-patch-parity.sh "$(NW_ROM_PATH)"
+	@tools/tests/test-rom-patch-parity.sh "$(NW_ROM_PATH)"
 
 test: test-opcodes test-jit test-rom
 	@echo ""
@@ -538,7 +538,7 @@ test-powerpc:
 # (direct-drive JIT lane, #1317 -- that one never calls execute() at all, so it needs
 # its own arm site and was totally silent before).
 test-instrument-liveness: build-ss
-	@python3 tools/test_instrument_liveness_verdicts.py
+	@python3 tools/tests/test_instrument_liveness_verdicts.py
 
 # test-jit: the JIT correctness gate.  Runs every vector through BOTH the
 # interpreter (reference) and the aarch64 JIT, and diffs the REGDUMPs
@@ -552,7 +552,7 @@ test-instrument-liveness: build-ss
 # lands; the merge gate for the faithful-fix slice + the regression guard.
 # See tools/cfm-contract-gate.sh + docs/archive/2026-07/planning/newsheep/2026-07-01-cfm-publish-contract.md.
 cfm-contract-gate: build-ss
-	@bash tools/cfm-contract-gate.sh
+	@bash tools/core/cfm-contract-gate.sh
 
 .PHONY: test-jit-retry-sc-reuse
 test-jit-retry-sc-reuse: build-ss
@@ -639,7 +639,7 @@ test-jit-chrp-chain-entry: build-ss
 test-jit-chrp-chain-entry-mutations:
 	@test -n "$(JIT_CHRP_MUTATION_REVISION)" || { echo "REJECT: set JIT_CHRP_MUTATION_REVISION to the fixture commit"; exit 2; }
 	@test -n "$(JIT_CHRP_MUTATION_ARTIFACTS)" || { echo "REJECT: set JIT_CHRP_MUTATION_ARTIFACTS to a fresh receipt directory"; exit 2; }
-	@python3 tools/test_jit_chrp_chain_entry_mutations.py --source .. \
+	@python3 tools/tests/test_jit_chrp_chain_entry_mutations.py --source .. \
 		--revision "$(JIT_CHRP_MUTATION_REVISION)" --artifacts "$(JIT_CHRP_MUTATION_ARTIFACTS)"
 
 # #2601: one private worktree; baseline plus four expected-red mutants of the
@@ -648,7 +648,7 @@ test-jit-chrp-chain-entry-mutations:
 .PHONY: test-jit-content-reuse-mutations
 test-jit-content-reuse-mutations:
 	@test -n "$(JIT_CONTENT_REUSE_MUTATION_ARTIFACTS)" || { echo "REJECT: set JIT_CONTENT_REUSE_MUTATION_ARTIFACTS to a fresh receipt directory"; exit 2; }
-	@python3 tools/test_jit_content_reuse_mutations.py --source .. \
+	@python3 tools/tests/test_jit_content_reuse_mutations.py --source .. \
 		--revision "$(or $(JIT_CONTENT_REUSE_MUTATION_REVISION),HEAD)" --artifacts "$(JIT_CONTENT_REUSE_MUTATION_ARTIFACTS)"
 
 .PHONY: test-bootstack-resource-contract
@@ -659,8 +659,8 @@ test-bootstack-resource-contract:
 	@src/machine/test_bootstack_resource_runtime 1 positive
 	@src/machine/test_bootstack_resource_runtime 1 missing-writer
 	@src/machine/test_bootstack_resource_runtime 1 mismatch
-	@python3 tools/test_bootstack_resource_runtime_mutations.py
-	@python3 tools/test_bootstack_resource_coupling.py
+	@python3 tools/tests/test_bootstack_resource_runtime_mutations.py
+	@python3 tools/tests/test_bootstack_resource_coupling.py
 
 # ---------------------------------------------------------------------------
 # SOURCE-SHAPE (STRUCTURAL) SUITES -- #1307 item 1.
@@ -677,7 +677,7 @@ test-bootstack-resource-contract:
 #
 test-nw-vm-range-adapter:
 	@# #1151 loose-ends: ptch420 typed range-adapter validity model tests.
-	@python3 tools/test_nw_vm_range_adapter.py
+	@python3 tools/tests/test_nw_vm_range_adapter.py
 
 # Clear ambient batch/init knobs below because they can replace the named vector;
 # a green report must belong to these exact native and bridged branch workloads.
@@ -704,7 +704,7 @@ test-jit-indirect-profile-native: build-ss
 			env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0x10004008 \
 				NS_TEST_HEX='7c6802a6 7c6903a6 4e800420' ./src/Unix/SheepShaver \
 				--config e2e/config/test.prefs.template >"$$bridge_log" 2>&1 && \
-			python3 tools/jit_indirect_profile_gate.py --control "$$control_log" \
+			python3 tools/diagnostics/jit_indirect_profile_gate.py --control "$$control_log" \
 				--native "$$native_log" --bridge "$$bridge_log" ;; \
 		*) echo "METRIC indirect_profile_native=skipped (requires native arm64)" ;; \
 	esac
@@ -714,7 +714,7 @@ test-jit-indirect-profile-native: build-ss
 # through native bclr and the shared interpreter branch handler.
 test-jit-gap-target-native: build-ss
 	@case "$$(uname -m)" in \
-		arm64|aarch64) python3 tools/jit_gap_target_live_gate.py ;; \
+		arm64|aarch64) python3 tools/diagnostics/jit_gap_target_live_gate.py ;; \
 		*) echo "METRIC jit_gap_target_native=skipped (requires native arm64)" ;; \
 	esac
 
@@ -735,7 +735,7 @@ test-jit-dispatch-profile-native: build-ss
 				>"$$control_log" 2>&1 && \
 			env $$clean_env $$common_env NS_JIT_PROFILE=1 ./src/Unix/SheepShaver \
 				--config e2e/config/test.prefs.template >"$$armed_log" 2>&1 && \
-			python3 tools/jit_dispatch_profile_gate.py \
+			python3 tools/diagnostics/jit_dispatch_profile_gate.py \
 				--control "$$control_log" --armed "$$armed_log" ;; \
 		*) echo "METRIC dispatch_profile_native=skipped (requires native arm64)" ;; \
 	esac
@@ -1345,7 +1345,7 @@ test-jit-fatal-map-live: build-ss
 # The profile owns a private per-run COW clone of disk-ata-921.
 test-guest-instruction-fetch-default-boot: build-ss
 	@echo "=== Default instruction-fetch nested-execute boot regression (#1080) ==="
-	@tools/sheep boot --profile instruction-fetch-default-regression --timeout 150
+	@tools/core/sheep boot --profile instruction-fetch-default-regression --timeout 150
 
 # test-nw-init: NewWorld nanokernel init regression test.
 # Proves the DR Emulator is reached after nanokernel init — checks for the
@@ -1380,7 +1380,7 @@ test-nw-init: build-ss
 # failing gate, so it surfaces regressions without blocking flow. Add --gate to
 # assert the frontier checkpoint. See SheepShaver/tools/nw-northstar.sh + docs/TESTING.md.
 nw-northstar: build-ss
-	@bash tools/nw-northstar.sh $(NS_ARGS)
+	@bash tools/diagnostics/nw-northstar.sh $(NS_ARGS)
 
 # --- End-to-end VNC harness --------------------------------------------------
 #   make e2e         boot -> clean-shutdown smoke (the system-level regression gate)
@@ -1424,14 +1424,14 @@ e2e-setup: e2e/.venv/.installed
 	    echo "NATIVE-NVRAM: the native-NVRAM lanes (make e2e, e2e-newworld, e2e-installed-target, e2e-*-922, e2e-ati-video, e2e-newworld-native-install, e2e-newworld-coherent-vmon) will report UNMEASURED until it is built; NATIVE_NVRAM=off runs them wire-off."; \
 	  fi; \
 	fi
-	@NATIVE_NVRAM=$(NATIVE_NVRAM) tools/sheep doctor --fix --require e2e $(SHEEP_ARGS)
+	@NATIVE_NVRAM=$(NATIVE_NVRAM) tools/core/sheep doctor --fix --require e2e $(SHEEP_ARGS)
 
 # Direct-launch e2e runners take a shared boot admission (up to NS_BOOT_SHARED_MAX outcome
 # boots at once; HOW-WE-WORK "Boots"). Each claims its own VNC port (sse2e/ports.py). A caller
 # already holding the exclusive lock (or running under ns-boot-lock) passes straight through.
-NS_E2E_ADMIT = bash ../tools/ns-boot-lock.sh shared --purpose "make $@ ($(CURDIR))" --
+NS_E2E_ADMIT = bash ../tools/core/ns-boot-lock.sh shared --purpose "make $@ ($(CURDIR))" --
 # The Speedometer benchmark is a timing claim, so it takes the host exclusively.
-NS_E2E_ADMIT_EXCLUSIVE = bash ../tools/ns-boot-lock.sh exclusive --purpose "make $@ ($(CURDIR))" --
+NS_E2E_ADMIT_EXCLUSIVE = bash ../tools/core/ns-boot-lock.sh exclusive --purpose "make $@ ($(CURDIR))" --
 
 # Native NVRAM on the 9.2.2 lanes (#2681). Since #2759 every eligible new SheepStation 9.2.2
 # Mac boots with a persistent native NVRAM device, so the lanes that stand in for that product
@@ -1454,7 +1454,7 @@ endif
 # builds as before. NOT a shared CARGO_TARGET_DIR, which would let checkouts at different commits
 # overwrite each other's creator. NS_NVRAM_CREATOR_CACHE=off builds without it; the script's
 # header (tools/ns_nvram_creator_cache.py) owns the key and the freshness argument.
-NVRAM_CREATOR_BUILD = python3 tools/ns_nvram_creator_cache.py -- sh -c 'cd ../SheepStation && pnpm vite:build && cd src-tauri && cargo build --locked --release'
+NVRAM_CREATOR_BUILD = python3 tools/core/ns_nvram_creator_cache.py -- sh -c 'cd ../SheepStation && pnpm vite:build && cd src-tauri && cargo build --locked --release'
 NS_NVRAM_CREATOR_PREREQ = $(if $(filter on,$(NATIVE_NVRAM)),nvram-creator,)
 .PHONY: nvram-creator
 # #3422: on failure, name the likeliest cause (no pnpm, no cargo, no node_modules, or a real
@@ -1470,7 +1470,7 @@ nvram-creator:
 	  echo "NATIVE-NVRAM: ================================================================"; \
 	  echo "NATIVE-NVRAM: creator build FAILED: $$why"; \
 	  echo "NATIVE-NVRAM: native-NVRAM lanes will report UNMEASURED, never PASS (this step is lenient on purpose; TESTING.md)."; \
-	  echo "NATIVE-NVRAM: fix it, then rerun make nvram-creator; tools/sheep doctor shows the nvram-creator check."; \
+	  echo "NATIVE-NVRAM: fix it, then rerun make nvram-creator; tools/core/sheep doctor shows the nvram-creator check."; \
 	  echo "NATIVE-NVRAM: ================================================================"; \
 	}
 
@@ -1548,7 +1548,7 @@ e2e-nvram: build-ss e2e/.venv/.installed
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-nvram SYSTEM=<installed 9.2.2 disk> [NVRAM_ARGS=...]"; exit 2; }
 	cd $(SILICONSHEEP_DIR) && pnpm build:ui-test:app && pnpm vite:build
 	$(NVRAM_CREATOR_BUILD)
-	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)
+	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)) && bash ../tools/core/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)
 
 # PowerBook3,2 (via-pmu + host battery) + PowerMac3,1 (desktop) Mac OS 9.2.2 verification.
 e2e-powerbook: build-ss e2e/.venv/.installed
@@ -1631,7 +1631,7 @@ disk-substrate-mountseq:
 #     grep '\[OFCI\]' <boot.log> > tools/oracle-corpus/heavy-of-demand-901.sample.txt
 #   Override inputs with HEAVY_DT=... DEMAND=... to audit a live capture.
 of-audit:
-	python3 tools/of-diff.py \
+	python3 tools/qemu_oracle/of-diff.py \
 	  $(if $(HEAVY_DT),--heavy-dt $(HEAVY_DT),) \
 	  $(if $(DEMAND),--demand $(DEMAND),)
 
@@ -1660,14 +1660,14 @@ gate-poke-lint:
 # Exact supported-ROM identities are duplicated intentionally in user docs and
 # SheepStation. Keep every public surface pinned to the executable C++ manifest.
 gate-rom-support-table:
-	@python3 tools/rom_support_table_audit.py
+	@python3 tools/core/rom_support_table_audit.py
 
 # Gate 4 — INTERRUPT-CHAIN golden model test (offline, no boot). The S4 NK->68k
 # level-1 delivery decision points, transcribed from measured disasm. (The broader
 # src/machine suite is CI-gated separately via `make check-portable` / #319; this
 # gate runs only the targeted S4 model.)
 test-sysinfo-physical-source:
-	@python3 tools/test_sysinfo_physical_source.py
+	@python3 tools/tests/test_sysinfo_physical_source.py
 
 gate-model-tests: test-sysinfo-physical-source
 	@$(MAKE) -s -C src/machine test_s4_cgrp_gate
@@ -1714,7 +1714,7 @@ test-all: test-all-offline e2e
 #   (like of-audit) -- no emulator/assets needed. Override BS_HEAVY to audit a live capture.
 BS_HEAVY ?= tools/oracle-corpus/heavy-bootstate-901.sample.json
 bootstate-diff:
-	python3 tools/ss-bootstate-diff.py --heavy $(BS_HEAVY)
+	python3 tools/diagnostics/ss-bootstate-diff.py --heavy $(BS_HEAVY)
 
 # frontier-check -- THE ANTI-STALENESS MECHANISM for the boot profiles (2026-07-14).
 #
@@ -1737,7 +1737,7 @@ frontier-check:
 	@echo "== frontier-check: booting the two canonical profiles (~2 min) =="
 	@fail=0; \
 	echo "-- heavy-baseline (expect 68k spin PC = 0x500047b0 -- the SysError park, the CONTROL)"; \
-	rd=$$(tools/ss-slot-boot.sh --profile heavy-baseline 2>&1 | grep -oE 'RUNDIR=[^ ]+' | cut -d= -f2); \
+	rd=$$(tools/core/ss-slot-boot.sh --profile heavy-baseline 2>&1 | grep -oE 'RUNDIR=[^ ]+' | cut -d= -f2); \
 	got=$$(grep -oE '68kPC\(r24\)=[0-9a-f]+' $$rd/boot.log | sort | uniq -c | sort -rn | head -1 | grep -oE '[0-9a-f]+$$'); \
 	pm=$$(grep -oE 'program_max=[0-9]+' $$rd/boot.log | tail -1); \
 	if echo "$$got" | grep -qE '^500047b0$$'; then echo "   OK   $$pm  spin=0x$$got"; \
@@ -1745,7 +1745,7 @@ frontier-check:
 	echo "-- heavy-frontier (expect deep-MemMgr compute spin: hwm>=6000 AND old parks GONE)"; \
 	echo "   (OFCI_ADB default-ON clears the Cuda wall -> System-RAM spin has NO 68kPC(r24)"; \
 	echo "    heartbeat, so we assert the plumbing-immune progress high-water mark + park absence)"; \
-	rd=$$(tools/ss-slot-boot.sh --profile heavy-frontier 2>&1 | grep -oE 'RUNDIR=[^ ]+' | cut -d= -f2); \
+	rd=$$(tools/core/ss-slot-boot.sh --profile heavy-frontier 2>&1 | grep -oE 'RUNDIR=[^ ]+' | cut -d= -f2); \
 	pm=$$(grep -oE 'program_max=[0-9]+' $$rd/boot.log | tail -1); \
 	hwm=$$(grep -oE 'hwm=[0-9]+' $$rd/boot.log | grep -oE '[0-9]+' | sort -rn | head -1); \
 	oldpark=$$(grep -cE '68kPC\(r24\)=(500047b0|50009c9e|50009ca4)' $$rd/boot.log); \
@@ -1774,7 +1774,7 @@ ui-dump: e2e/.venv/.installed
 # 9500 ROM's real filename contains spaces and `&`. Exit: 0 PASS, 1 FAIL, 2 REFUSED,
 # 3 UNMEASURED; only 0 is a pass.
 test-rom: build-rom-harness
-	@tools/test-rom.sh
+	@tools/tests/test-rom.sh
 
 # test-rom-oracle: check the rom-harness reference interpreter itself (#1892, #1902,
 # #1914). test-rom treats interpret_block() as the truth, so an oracle bug is
@@ -1799,7 +1799,7 @@ harness-count:
 # 8-gate boot + NS_M18_NR_DEMAND=/path/out.log. Pass NR=... to point at a fresh
 # capture. This is the demand-side companion to make of-audit.
 env-audit:
-	@python3 tools/env-audit.py $(if $(NR),--nr $(NR),)
+	@python3 tools/core/env-audit.py $(if $(NR),--nr $(NR),)
 
 # Semantic address records gate. Validates docs/newworld-boot/addresses.tsv, the
 # generated cross-section and .inc, and COMPILES AND RUNS the real C++ resolver
@@ -1825,12 +1825,12 @@ test-handoff-freshness:
 	@cd .. && python3 -m unittest -v tools/test_handoff_freshness.py
 
 check-addresses-tsv:
-	@tools/check-addresses-tsv.sh
+	@tools/core/check-addresses-tsv.sh
 
 # Doc lint: no tracked (non-archived) doc may instruct a kill-by-name of SheepShaver;
 # that can destroy another agent's/user's live run. See tools/check-docs-safety.sh.
 check-docs-safety:
-	@tools/check-docs-safety.sh
+	@tools/core/check-docs-safety.sh
 
 ensure-xvfb:
 	@pgrep -x Xvfb > /dev/null 2>&1 || \
@@ -1839,7 +1839,7 @@ ensure-xvfb:
 ensure-prefs:
 	@rom='$(or $(ROM),$(LEGACY_OLDWORLD_ROM))'; test -n "$$rom" || { \
 	  echo "ensure-prefs: no OldWorld ROM. Pass ROM=/path, or stage the rom-copland-tnt asset" >&2; \
-	  echo "  declared in tools/assets.toml (tools/sheep resolve rom-copland-tnt; see docs/INSTALLER-MEDIA.md)." >&2; \
+	  echo "  declared in tools/assets.toml (tools/core/sheep resolve rom-copland-tnt; see docs/INSTALLER-MEDIA.md)." >&2; \
 	  exit 2; }
 	@mkdir -p $(PREFS_DIR)
 	@printf 'rom $(or $(ROM),$(LEGACY_OLDWORLD_ROM))\ndisk $(DISK)\nramsize 134217728\nscreen win/640/480\ndisplaycolordepth 8\nnosound true\nnocdrom true\nnogui true\nignoreillegal true\nvncserver true\nvncport $(VNC_PORT)\ncpuclock 500\n' > $(PREFS_FILE)
@@ -1912,7 +1912,7 @@ screenshot:
 
 kill:
 	@echo "Refusing to kill SheepShaver processes by name." >&2
-	@echo "Use tools/ss-reap.sh for a stale slot-owned PID; never terminate another checkout's VM." >&2
+	@echo "Use tools/core/ss-reap.sh for a stale slot-owned PID; never terminate another checkout's VM." >&2
 	@exit 2
 
 # A configured sub-build owns its complete generated-product graph. The bounded
@@ -1960,7 +1960,7 @@ test-jit-xl-high-va-handoff: build-ss
 # (flat + XLATE via SheepShaver NS_TEST_HEX_FILE + NS_JIT_DUMP_ARM64; asset-free, <5s).
 .PHONY: test-jit-codegen
 test-jit-codegen: build-ss
-	@python3 tools/check_jit_codegen.py --binary src/Unix/SheepShaver
+	@python3 tools/diagnostics/check_jit_codegen.py --binary src/Unix/SheepShaver
 
 # #36 Wave 2 Lead 8B: native NEON 128-bit AltiVec shifts (vsl/vsr/vslo/vsro). Asset-free.
 .PHONY: test-jit-altivec-shift128
@@ -1981,7 +1981,7 @@ test-jit-xlate-stwcx: build-ss
 # ZERO FP/SIMD/FPCR/FPSR instructions and ZERO external calls.
 .PHONY: test-jit-xlate-leaf-nosimd
 test-jit-xlate-leaf-nosimd: build-ss
-	@python3 tools/test_xlate_leaf_nosimd.py --obj src/Unix/obj/ns_xlate_jit_leaf.o --binary src/Unix/SheepShaver
+	@python3 tools/tests/test_xlate_leaf_nosimd.py --obj src/Unix/obj/ns_xlate_jit_leaf.o --binary src/Unix/SheepShaver
 
 # #3730: 32-bit guest EA wrap past 2^32 (loads, stores, XLATE aperture/paged/mixed, lq/lmw/stmw/seq, CR0, interp).
 .PHONY: test-jit-ea-wrap

@@ -31,7 +31,7 @@ import os
 import sys
 from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools"
+TOOLS = Path(__file__).resolve().parents[2] / "tools" / "core"
 PREFS_PATH = "/System Folder/Preferences/Internet Preferences"
 RESOURCE = (b"ICRP", 11358)
 RESOURCE_NAME = "WWWHomePage"
@@ -67,8 +67,9 @@ def _parse_resource_fork():
 
 def _forks(image: Path) -> list[tuple[str, bytes, object]]:
     """(fork name, fork bytes, logical->physical span mapper) for both forks of the prefs file."""
-    if str(TOOLS) not in sys.path:
-        sys.path.insert(0, str(TOOLS))
+    for entry in (TOOLS.parent / "diagnostics", TOOLS):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
     import ns_hfs_disk_receipt as hfs  # noqa: PLC0415
 
     try:

@@ -481,7 +481,6 @@ def prepare_no_ati_base_clone(
         native=native_nvram.launch_inputs(native_mode),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
         timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -500,7 +499,7 @@ def prepare_no_ati_base_clone(
                 raise RuntimeError("Finder desktop readiness ([READY]) was not observed during ATI-disable prep")
             driver = UiDriver(
                 session=guest,
-                vnc=guest.attach_vnc(),
+                console=guest.attach_console(),
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=prep_dir,
@@ -638,7 +637,6 @@ def run_single_arm(
                 native=native_nvram.launch_inputs(native_mode),
                 admission_mode="shared",
                 foreground_qualified=True,
-                console_transport="vnc",
                 timeout=300,
                 emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
             ) as guest:
@@ -661,7 +659,7 @@ def run_single_arm(
                         raise RuntimeError("Finder desktop readiness ([READY]) was not observed")
                     driver = UiDriver(
                         session=guest,
-                        vnc=guest.attach_vnc(),
+                        console=guest.attach_console(),
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=arm_dir,

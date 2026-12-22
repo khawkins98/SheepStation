@@ -882,7 +882,7 @@ own until someone pre-registers one.
 
 ### 6.2 The scorer
 
-[`SheepShaver/tools/ss-vmon-census.py`](../../SheepShaver/tools/ss-vmon-census.py) implements §6.1.
+[`SheepShaver/tools/ss-vmon-census.py`](../../SheepShaver/tools/diagnostics/ss-vmon-census.py) implements §6.1.
 It reads the reference env from this file's §1.3 block at run time, so an edit to §1.3 changes what
 counts. Every rate line prints `recipe_env_fp`, which names the §1.3 it was computed against.
 
@@ -892,7 +892,7 @@ python3 SheepShaver/tools/ss-vmon-census.py classify "$(SheepShaver/tools/ns-dum
 ```
 
 With nothing admitted, it prints `RATE …: REFUSED -- admitted=0` and exits 3. Its offline tests,
-[`test_vmon_census.py`](../../SheepShaver/tools/test_vmon_census.py), run in `make test-tools-ci`.
+[`test_vmon_census.py`](../../SheepShaver/tools/tests/test_vmon_census.py), run in `make test-tools-ci`.
 
 ### 6.3 The census on 2026-09-24
 

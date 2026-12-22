@@ -1713,10 +1713,107 @@ def attach_console(
     )
 
 
+def attach_slot_console(
+    runner: Any,
+    *,
+    timeout: float = 15.0,
+    guarded: bool = True,
+    wait_fn: Callable[[int], Any] | None = None,
+    vnc_factory: Callable[..., Any] | None = None,
+    guarded_factory: Callable[[Any, Any], Any] | None = None,
+    missing_vnc_message: str | None = None,
+) -> Any:
+    """Attach the configured console for a ``SlotRunner`` (or mock runner in tests)."""
+    if resolve_console_transport() == "vnc":
+        port = runner.vnc_port()
+        ok = port > 0 and (wait_fn(port) if wait_fn is not None else wait_for_port(port, timeout=timeout))
+        if not ok:
+            raise RuntimeError(missing_vnc_message or f"VNC port {port} did not accept connections")
+        factory = Vnc if vnc_factory is None else vnc_factory
+        if guarded_factory is None and guarded and hasattr(runner, "action"):
+            client = runner.action(lambda: factory(port=port))
+        else:
+            client = factory(port=port)
+        if not guarded:
+            return client
+        if guarded_factory is not None:
+            return guarded_factory(runner, client)
+        return runner.guarded_client(client)
+    return runner.attach_console(timeout=timeout, guarded=guarded)
+
+
 def _apply_console_transport_env(extra_env: dict[str, str], transport: str) -> None:
     if transport in ("shm", "rpc"):
         extra_env.setdefault("NS_CONSOLE_OWNER_PID", str(os.getpid()))
         extra_env.setdefault("NS_CONSOLE_MANAGED", "1")
+
+
+def apply_console_transport_env(
+    extra_env: dict[str, str],
+    console_transport: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve and apply host console-ownership env vars when transport is shm/rpc."""
+    transport = resolve_console_transport(console_transport, environ)
+    _apply_console_transport_env(extra_env, transport)
+    return transport
+
+
+def open_console_for_log(
+    boot_log: Path,
+    *,
+    timeout: float = 15.0,
+    expected_peer_pid: int | None = None,
+    legacy_port: int | None = None,
+    console_transport: str | None = None,
+    session_id: int = 1,
+    epoch: int = 0,
+    environ: Mapping[str, str] | None = None,
+    rpc_console_factory: Callable[..., Any] | None = None,
+    vnc_factory: Callable[..., Any] | None = None,
+    wait_for_vnc: bool = True,
+    port_waiter: Callable[[int, float], bool] | None = None,
+) -> Any:
+    """Attach the active console (``vnc`` or ``shm``/``rpc``) from a boot.log."""
+    transport = resolve_console_transport(console_transport, environ)
+    if transport == "vnc":
+        port = legacy_port if legacy_port is not None else vnc_port_from_log(boot_log)
+        waiter = wait_for_port if port_waiter is None else port_waiter
+        if port <= 0 or (wait_for_vnc and not waiter(port, timeout=timeout)):
+            raise RuntimeError(f"session VNC port {port} did not accept connections")
+        factory = Vnc if vnc_factory is None else vnc_factory
+        return factory(port=port)
+    deadline = time.monotonic() + float(timeout)
+    endpoint: Path | None = None
+    while True:
+        if boot_log.exists():
+            endpoint = rpc.socket_path_from_log(
+                boot_log.read_text(encoding="utf-8", errors="replace")
+            )
+            if endpoint is not None:
+                break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"C2.0 RPC endpoint missing in {boot_log}")
+        time.sleep(0.1)
+    remaining = max(0.5, deadline - time.monotonic())
+    rpc_client = rpc.RpcClient.connect(endpoint, timeout=remaining)
+    try:
+        return attach_console(
+            rpc_client,
+            console_transport=transport,
+            session_id=session_id,
+            expected_peer_pid=expected_peer_pid,
+            timeout=remaining,
+            owns_rpc=True,
+            epoch=epoch,
+            rpc_console_factory=rpc_console_factory,
+        )
+    except Exception:
+        try:
+            rpc_client.close()
+        except Exception:
+            pass
+        raise
 
 
 def _callable_accepts_kwarg(fn: Any, name: str) -> bool:
@@ -2360,6 +2457,28 @@ class SlotRunner:
             "",
         )
         return int(value) if value and value.isdigit() else 0
+
+    def attach_console(
+        self,
+        timeout: float = 15.0,
+        *,
+        guarded: bool = True,
+        legacy_port: int | None = None,
+    ):
+        """Attach the configured console backend (``vnc`` or ``shm``/``rpc``) for this slot."""
+        if self.run_dir is None:
+            raise LifecycleLeaseError("slot run has no bound run_dir")
+        resolved_port = legacy_port
+        if resolved_port is None and self.console_transport == "vnc":
+            resolved_port = self.vnc_port()
+        client = open_console_for_log(
+            self.run_dir / "boot.log",
+            timeout=timeout,
+            expected_peer_pid=self._emulator_pid(),
+            legacy_port=resolved_port,
+            console_transport=self.console_transport,
+        )
+        return self.guarded_client(client) if guarded else client
 
     def _emulator_pid(self) -> int:
         self.verify()

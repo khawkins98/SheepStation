@@ -9,24 +9,24 @@ tools/observer-tier-surfaces.txt
 tools/gates.sh
 SheepShaver/Makefile
 SheepShaver/mk/microtests.mk
-SheepShaver/tools/lane-visibility-audit-test.py
-SheepShaver/tools/test_lane_visibility_audit.py
-SheepShaver/tools/lane-visibility-audit.py
-SheepShaver/tools/lane_source_model.py
+SheepShaver/tools/tests/lane-visibility-audit-test.py
+SheepShaver/tools/tests/test_lane_visibility_audit.py
+SheepShaver/tools/diagnostics/lane-visibility-audit.py
+SheepShaver/tools/diagnostics/lane_source_model.py
 tools/test_observer_registry.py
-SheepShaver/tools/lane-visibility.json
-SheepShaver/tools/lane-visibility-ratchet.json
-SheepShaver/tools/test_tool_test_runner_inventory.py
+SheepShaver/tools/diagnostics/lane-visibility.json
+SheepShaver/tools/diagnostics/lane-visibility-ratchet.json
+SheepShaver/tools/tests/test_tool_test_runner_inventory.py
 SheepShaver/tools/tool-test-runner-backlog.json
-SheepShaver/tools/test_gates_task_portable.py
-SheepShaver/tools/test_dispatch_observe_mask_source.py
-SheepShaver/tools/test_interp_trace_gate_consistency.py
-SheepShaver/tools/test_guest_instruction_mmu_scope.py
-SheepShaver/tools/test_nk_dr_boundary_state_scope.py
-SheepShaver/tools/test_nk_dr_stack_transition_observer.py
+SheepShaver/tools/tests/test_gates_task_portable.py
+SheepShaver/tools/tests/test_dispatch_observe_mask_source.py
+SheepShaver/tools/tests/test_interp_trace_gate_consistency.py
+SheepShaver/tools/tests/test_guest_instruction_mmu_scope.py
+SheepShaver/tools/tests/test_nk_dr_boundary_state_scope.py
+SheepShaver/tools/tests/test_nk_dr_stack_transition_observer.py
 SheepShaver/src/include/ns_interp_emulop_depth1.h
-SheepShaver/tools/interp-emulop-depth1-test.cpp
-SheepShaver/tools/test_interp_emulop_depth1.py
+SheepShaver/tools/tests/interp-emulop-depth1-test.cpp
+SheepShaver/tools/tests/test_interp_emulop_depth1.py
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ui_auth.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_caller_continuation.h
 SheepShaver/src/include/paged_mmu_live.h
@@ -36,8 +36,8 @@ SheepShaver/src/include/nk_dr_boundary_observer.h
 SheepShaver/src/machine/nk_dr_stack_transition_table.inc
 SheepShaver/src/machine/nk_dr_boundary_state.cpp
 SheepShaver/src/include/nk_dr_boundary_state.hpp
-SheepShaver/src/machine/test_nk_dr_boundary_fixtures.h
-SheepShaver/src/machine/test_nk_dr_boundary_state.cpp
+SheepShaver/src/machine/tests/test_nk_dr_boundary_fixtures.h
+SheepShaver/src/machine/tests/test_nk_dr_boundary_state.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.hpp
@@ -55,19 +55,19 @@ SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp
 SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp
 SheepShaver/src/kpx_cpu/sheepshaver_glue_internal.h
 SheepShaver/src/include/ns_saverec_return.h
-SheepShaver/tools/saverec-return-test.cpp
-SheepShaver/tools/test_saverec_return.py
+SheepShaver/tools/tests/saverec-return-test.cpp
+SheepShaver/tools/tests/test_saverec_return.py
 SheepShaver/src/kpx_cpu/pragmatic_cpu_fixture.h
 SheepShaver/src/include/ns_wp3_bridge.h
 SheepShaver/jit-test/run-wp3-bridge-counts.py
-SheepShaver/tools/fmc-lanes-core-test.cpp
-SheepShaver/tools/test_fmc_lanes_core.py
+SheepShaver/tools/tests/fmc-lanes-core-test.cpp
+SheepShaver/tools/tests/test_fmc_lanes_core.py
 SheepShaver/src/include/fmc_lanes_core.h
 SheepShaver/src/include/fmc_lanes_hooks.h
 
 # CPU-owned register/Tick snapshot mailbox and production adapter fixture
 SheepShaver/src/include/ns_cpu_state_snapshot.h
-SheepShaver/tools/test_cpu_state_snapshot.py
+SheepShaver/tools/tests/test_cpu_state_snapshot.py
 
 # Product UI foreground, shutdown readiness and fallible HLE observation
 SheepShaver/src/emul_op.cpp
@@ -84,7 +84,7 @@ SheepShaver/src/ui_dialog_text_guest.h
 SheepShaver/src/ui_dialog_text_test.cpp
 SheepShaver/src/ui_dialog_text_transport_test.cpp
 SheepShaver/src/ui_dialog_text_thunks_test.s
-SheepShaver/tools/test_process_census.py
+SheepShaver/tools/tests/test_process_census.py
 SheepShaver/e2e/tests/test_uidump_dialog_text.py
 SheepShaver/e2e/tests/fixtures/ui-dialog-text-schema.json
 SheepShaver/src/process_census.h
@@ -96,8 +96,8 @@ SheepShaver/src/include/ns_shutdown_dialog_ready.h
 SheepShaver/src/include/hle_guest_span.h
 SheepShaver/src/include/hle_guest_guard.h
 SheepShaver/src/machine/hle_guest_span.cpp
-SheepShaver/tools/test_hle_guest_span.py
-SheepShaver/tools/test_product_hle_buffers.py
+SheepShaver/tools/tests/test_hle_guest_span.py
+SheepShaver/tools/tests/test_product_hle_buffers.py
 
 # Shared UI reader bounds and the disk-repair reader with its direct fixtures.
 SheepShaver/src/guest_ptr_bounds.h
@@ -106,8 +106,8 @@ SheepShaver/src/disk_repair.cpp
 SheepShaver/src/disk_repair.h
 SheepShaver/src/disk_repair_text.h
 SheepShaver/src/disk_repair_test.cpp
-SheepShaver/tools/test_disk_repair_debug_source.py
-SheepShaver/tools/test_disk_repair_memory.py
+SheepShaver/tools/tests/test_disk_repair_debug_source.py
+SheepShaver/tools/tests/test_disk_repair_memory.py
 
 # Snapshot RPC transport.
 SheepShaver/src/Unix/rpc_unix.cpp
@@ -116,31 +116,31 @@ SheepShaver/src/Unix/rpc.h
 # Dedicated native dispatch, observer, census and trace inputs and controls.
 SheepShaver/src/include/ns_dispatch_observe.h
 SheepShaver/src/include/ns_altivec_fallback_census.h
-SheepShaver/src/machine/test_ns_altivec_fallback_census.cpp
+SheepShaver/src/machine/tests/test_ns_altivec_fallback_census.cpp
 SheepShaver/src/include/ns_chrp_transition_observer.h
 SheepShaver/src/include/nk_integrity_observer.h
 SheepShaver/src/machine/nk_integrity_observer.cpp
-SheepShaver/src/machine/test_nk_integrity_observer.cpp
+SheepShaver/src/machine/tests/test_nk_integrity_observer.cpp
 SheepShaver/src/include/nk_mmu_trace.h
 SheepShaver/src/machine/nk_mmu_trace.cpp
-SheepShaver/src/machine/test_nk_mmu_trace.cpp
+SheepShaver/src/machine/tests/test_nk_mmu_trace.cpp
 SheepShaver/src/include/ns_htab_pte_snapshot_trace.h
 SheepShaver/src/include/ns_nk_copy_dsisr_trace.h
 SheepShaver/src/ns_nk_copy_dsisr_trace_test.cpp
 SheepShaver/src/include/ns_trace_buffer.h
 SheepShaver/src/machine/ns_trace_buffer.cpp
-SheepShaver/src/machine/test_ns_trace_buffer.cpp
+SheepShaver/src/machine/tests/test_ns_trace_buffer.cpp
 SheepShaver/src/include/ns_wp3_arena_census.h
 SheepShaver/src/include/ofci_claim_epoch_observer.h
 SheepShaver/src/machine/ofci_claim_epoch_observer.cpp
-SheepShaver/src/machine/test_ofci_claim_epoch_observer.cpp
+SheepShaver/src/machine/tests/test_ofci_claim_epoch_observer.cpp
 SheepShaver/src/include/vm_page_census.h
 SheepShaver/src/machine/vm_page_census.cpp
-SheepShaver/src/machine/test_vm_page_census.cpp
+SheepShaver/src/machine/tests/test_vm_page_census.cpp
 SheepShaver/src/include/wp4_path_census.h
 SheepShaver/src/include/wp4_context_return.h
 SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/wp4-context-native-fixture.inc
-SheepShaver/src/machine/test_wp4_context_return.cpp
+SheepShaver/src/machine/tests/test_wp4_context_return.cpp
 SheepShaver/src/kpx_cpu/ns_m18_same_store_observer.h
 SheepShaver/src/kpx_cpu/ns_m18_same_store_observer.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_illegal_opcode_census.h
@@ -148,69 +148,69 @@ SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_illegal_opcode_census_test.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_selector_census.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/vm_selector_census_test.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/decode_trace_receipt.h
-SheepShaver/tools/decode-trace-test.cpp
+SheepShaver/tools/tests/decode-trace-test.cpp
 SheepShaver/src/kpx_cpu/src/cpu/ppc/store_tracedb.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/tracedb_sigsafe.h
 SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/arena_tracedb.h
-SheepShaver/tools/test_tracedb_saturation.cpp
+SheepShaver/tools/tests/test_tracedb_saturation.cpp
 
 # Bounded copy-call endpoint observer and owning controls
 SheepShaver/src/include/ns_copy_call_observer.h
 SheepShaver/src/include/ns_copy_call_window_model.h
-SheepShaver/src/machine/test_copy_call_window_model.cpp
-SheepShaver/src/machine/test_native_copy_entry_typed.cpp
-SheepShaver/src/machine/test_native_copy_entry_typed.py
+SheepShaver/src/machine/tests/test_copy_call_window_model.cpp
+SheepShaver/src/machine/tests/test_native_copy_entry_typed.cpp
+SheepShaver/src/machine/tests/test_native_copy_entry_typed.py
 SheepShaver/jit-test/test-copy-call-hooks.py
 
 # Copy-call bounded accounting and actual-callback controls
 SheepShaver/src/include/ns_copy_call_counters.h
-SheepShaver/src/machine/test_copy_call_counters.cpp
-SheepShaver/src/machine/test_copy_call_counters.py
+SheepShaver/src/machine/tests/test_copy_call_counters.cpp
+SheepShaver/src/machine/tests/test_copy_call_counters.py
 
 # Ordered hardware-keyboard phase observer, including its real owners.
 SheepShaver/src/adb.cpp
 SheepShaver/src/SDL/vnc_server.cpp
 SheepShaver/src/SDL/vnc_server.h
 SheepShaver/src/SDL/video_sdl3.cpp
-SheepShaver/tools/test_native_input_observer.py
-SheepShaver/tools/test_ati_metadata_read.py
-SheepShaver/tools/test_app_exception_trail.py
+SheepShaver/tools/tests/test_native_input_observer.py
+SheepShaver/tools/tests/test_ati_metadata_read.py
+SheepShaver/tools/tests/test_app_exception_trail.py
 SheepShaver/src/include/host_logical_ram_read.h
-SheepShaver/src/machine/check_sdl3_clut_bounds_test.py
-SheepShaver/src/machine/check_sdl3_pixmap_bounds_test.py
-SheepShaver/tools/test_rpc_multipeer_events.py
-SheepShaver/tools/test_sdl3_managed_controls.py
-SheepShaver/tools/native_input_observer_fixture.cpp
-SheepShaver/tools/test_sdl3_main_sync.py
-SheepShaver/tools/sdl3_main_sync_fixture.cpp
-SheepShaver/tools/sdl3_refresh_present_fixture.cpp
+SheepShaver/src/machine/tests/check_sdl3_clut_bounds_test.py
+SheepShaver/src/machine/tests/check_sdl3_pixmap_bounds_test.py
+SheepShaver/tools/tests/test_rpc_multipeer_events.py
+SheepShaver/tools/tests/test_sdl3_managed_controls.py
+SheepShaver/tools/tests/native_input_observer_fixture.cpp
+SheepShaver/tools/tests/test_sdl3_main_sync.py
+SheepShaver/tools/tests/sdl3_main_sync_fixture.cpp
+SheepShaver/tools/tests/sdl3_refresh_present_fixture.cpp
 SheepShaver/src/include/ns_input_phase.h
 SheepShaver/src/include/ns_input_phase_transport.h
-SheepShaver/tools/input_phase.py
-SheepShaver/tools/test_input_phase.py
-SheepShaver/tools/test_input_phase_sdl.py
-SheepShaver/tools/input-phase-test.cpp
+SheepShaver/tools/diagnostics/input_phase.py
+SheepShaver/tools/tests/test_input_phase.py
+SheepShaver/tools/tests/test_input_phase_sdl.py
+SheepShaver/tools/tests/input-phase-test.cpp
 
 # Actual detached-tail scalar buffer observer and successful-publication identity
 SheepShaver/src/Unix/main_unix.cpp
 SheepShaver/src/include/vm_shadow_map.h
 SheepShaver/src/include/ns_actual_tail_scalar.h
-SheepShaver/tools/test_actual_tail_scalar.py
-SheepShaver/tools/actual-tail-scalar-lanes.json
+SheepShaver/tools/tests/test_actual_tail_scalar.py
+SheepShaver/tools/diagnostics/actual-tail-scalar-lanes.json
 
 # Bounded lodr candidate-view scalar-return journal and production fixture
 SheepShaver/src/include/ns_lodr_value_journal.h
-SheepShaver/tools/test_lodr_value_journal.py
-SheepShaver/tools/checkload-emulop-guard-test.cpp
+SheepShaver/tools/tests/test_lodr_value_journal.py
+SheepShaver/tools/tests/checkload-emulop-guard-test.cpp
 
 # Passive actual writer and caller observer with transition producer support.
 SheepShaver/src/include/ns_native_transition_observer.h
 SheepShaver/src/include/ns_passive_caller_observer.h
-SheepShaver/src/machine/test_ns_passive_caller_observer.cpp
-SheepShaver/tools/test_native_transition_producer.py
+SheepShaver/src/machine/tests/test_ns_passive_caller_observer.cpp
+SheepShaver/tools/tests/test_native_transition_producer.py
 SheepShaver/src/include/ns_wp3_line_witness.h
 SheepShaver/src/include/exc_core.h
-SheepShaver/tools/test_passive_caller_observer.py
+SheepShaver/tools/tests/test_passive_caller_observer.py
 SheepShaver/tools/passive-caller-observer/adapter_fixture.py
 SheepShaver/tools/passive-caller-observer/check_packet.py
 SheepShaver/tools/passive-caller-native-fixture/fixture.cpp
@@ -229,17 +229,17 @@ SheepShaver/tools/passive-caller-chain-fixture/test_native_chain.py
 # Original v02.28 Resource Manager Read endpoint observer.
 SheepShaver/src/include/ns_loader_read_observer.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-loader-read-observer.inc
-SheepShaver/src/machine/test_ns_loader_read_observer.cpp
-SheepShaver/tools/test_loader_read_observer.py
+SheepShaver/src/machine/tests/test_ns_loader_read_observer.cpp
+SheepShaver/tools/tests/test_loader_read_observer.py
 SheepShaver/jit-test/test-loader-read-hooks.py
 
 # Raw accepted DEC entry and immediate RFI observer
 SheepShaver/src/include/wp4_dec_frame.h
 SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-wp4-dec-frame.inc
-SheepShaver/tools/test_wp4_dec_frame.py
+SheepShaver/tools/tests/test_wp4_dec_frame.py
 # #3256: one-attempt program cause, committed entry and returned execution interval.
 SheepShaver/src/include/wp4_program_witness.h
-SheepShaver/tools/test_wp4_program_witness.py
+SheepShaver/tools/tests/test_wp4_program_witness.py
 tools/experimental/wp4-program-stimulus/receipt.py
 
 # Bounded AppKit toolbar lifecycle observation (NS_HOST_INPUT_TRACE)

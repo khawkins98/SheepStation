@@ -196,7 +196,7 @@ def binary_build_id(binary_path: Path, launch_path: Path) -> str:
         if bid.startswith("macho-loaded-v1:"):
             return bid
     proc = subprocess.run(
-        [str(TOOLS_DIR / "build-identity"), str(binary_path)],
+        [str(TOOLS_DIR / "core" / "build-identity"), str(binary_path)],
         capture_output=True,
         text=True,
         check=True,
@@ -993,7 +993,7 @@ def run_testout_app_boot(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
+            console_transport=None,
             timeout=timeout_s,
             emulator_args=("--ether", "slirp", "--screen", screen),
         ) as guest:
@@ -1005,10 +1005,10 @@ def run_testout_app_boot(
                 bin_sha = file_sha256(bin_path)
                 if not wait_for_desktop(guest.guard, 130):
                     raise RuntimeError(f"Finder desktop not reached in {run_dir}")
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
@@ -1036,7 +1036,7 @@ def run_testout_app_boot(
                     (run_dir / "modal.json").write_text(
                         json.dumps(modal_snap.raw, indent=2) + "\n", encoding="utf-8"
                     )
-                    vnc.capture_region(str(run_dir / "modal.png"), 100, 110, 540, 320)
+                    console.capture_region(str(run_dir / "modal.png"), 100, 110, 540, 320)
                     driver.key("return")
                 time.sleep(3.0)
                 snap = driver.wait_for(
@@ -1117,7 +1117,7 @@ def run_disc_opengl_setup_boot(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
+            console_transport=None,
             timeout=280,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -1133,10 +1133,10 @@ def run_disc_opengl_setup_boot(
                 inserted = volumes.optical_insert(guest.attach_rpc(), str(disc_image))
                 if not (inserted.get("ok") and inserted.get("present")):
                     raise RuntimeError(f"optical_insert failed in {run_dir}: {inserted}")
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
@@ -1163,7 +1163,7 @@ def run_disc_opengl_setup_boot(
                 (run_dir / "completion.json").write_text(
                     json.dumps(modal_snap.raw, indent=2) + "\n", encoding="utf-8"
                 )
-                vnc.capture_region(str(run_dir / "completion.png"), 110, 120, 560, 320)
+                console.capture_region(str(run_dir / "completion.png"), 110, 120, 560, 320)
                 detail = json.dumps(modal_snap.raw)
                 if expect_refusal:
                     if "Hosted OpenGL setup stopped." not in detail:
@@ -1244,7 +1244,7 @@ def run_routine_guest_tools_update_boot(
             native=native_nvram.launch_inputs("off"),
             admission_mode="shared",
             foreground_qualified=True,
-            console_transport="vnc",
+            console_transport=None,
             timeout=300,
             emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
         ) as guest:
@@ -1260,10 +1260,10 @@ def run_routine_guest_tools_update_boot(
                 inserted = volumes.optical_insert(guest.attach_rpc(), str(disc_image))
                 if not (inserted.get("ok") and inserted.get("present")):
                     raise RuntimeError(f"optical_insert failed in {run_dir}: {inserted}")
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
@@ -1306,7 +1306,7 @@ def run_routine_guest_tools_update_boot(
                         (run_dir / f"wizard-alert-{alert_idx}.json").write_text(
                             json.dumps(snap_now.raw, indent=2) + "\n", encoding="utf-8"
                         )
-                        vnc.capture_region(
+                        console.capture_region(
                             str(run_dir / f"wizard-alert-{alert_idx}.png"), 120, 120, 560, 280
                         )
                         if "v12 -> v13" in raw_txt:
@@ -1321,7 +1321,7 @@ def run_routine_guest_tools_update_boot(
                 (run_dir / "wizard-choose-defaults.json").write_text(
                     json.dumps(choose_snap.raw, indent=2) + "\n", encoding="utf-8"
                 )
-                vnc.capture(str(run_dir / "wizard-choose-defaults.png"))
+                console.capture(str(run_dir / "wizard-choose-defaults.png"))
 
                 # Verify from UI control items that checkbox #14 (Hosted OpenGL Preview,
                 # wizard_order 75, the 15th checkbox) has value == 0 by default!
@@ -1357,17 +1357,17 @@ def run_routine_guest_tools_update_boot(
                 if clear_btn_pt is None:
                     raise RuntimeError("Clear All button not found in Setup Guest Tools")
                 tz_checkbox_pt = control_rows[1][2]
-                uidump.sync_guest_geometry(vnc, choose_snap)
+                uidump.sync_guest_geometry(console, choose_snap)
                 driver.click_when_converged(*clear_btn_pt, settle=1.5)
                 time.sleep(0.6)
                 driver.click_when_converged(*tz_checkbox_pt, settle=1.5)
                 time.sleep(0.6)
-                vnc.capture(str(run_dir / "wizard-choose-routine.png"))
+                console.capture(str(run_dir / "wizard-choose-routine.png"))
 
                 # Advance to Review..., capture, then Run Tools!
                 driver.key("return")
                 time.sleep(0.9)
-                vnc.capture(str(run_dir / "wizard-review.png"))
+                console.capture(str(run_dir / "wizard-review.png"))
                 driver.key("return")
                 time.sleep(1.2)
 
@@ -1400,7 +1400,7 @@ def run_routine_guest_tools_update_boot(
                 (run_dir / "wizard-results.json").write_text(
                     json.dumps(res_snap.raw, indent=2) + "\n", encoding="utf-8"
                 )
-                vnc.capture(str(run_dir / "wizard-results.png"))
+                console.capture(str(run_dir / "wizard-results.png"))
                 driver.key("return")
                 snap = driver.wait_for(
                     finder.is_finder_owner,
@@ -1486,7 +1486,7 @@ def run_mode_probe_arm(
         native=native_nvram.launch_inputs("off"),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
+        console_transport=None,
         timeout=340,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -1502,10 +1502,10 @@ def run_mode_probe_arm(
             if rpc_endpoint is None:
                 raise RuntimeError(f"C2.0 RPC endpoint missing from boot.log in {run_dir}")
             ensure_guest_mode(rpc_endpoint, 800, 600)
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=run_dir,
@@ -1548,7 +1548,7 @@ def run_mode_probe_arm(
                 timeout=45,
                 step="OpenGLModeProbe exited to Finder",
             )
-            vnc.capture(str(run_dir / "post-teardown-finder.png"))
+            console.capture(str(run_dir / "post-teardown-finder.png"))
             outcome = guest.shutdown(timeout=70)
         finally:
             guest.runner.copy_artifacts(run_dir)
@@ -1637,7 +1637,7 @@ def run_gltron_arm(
         native=native_nvram.launch_inputs("off"),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
+        console_transport=None,
         timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -1653,10 +1653,10 @@ def run_gltron_arm(
             if rpc_endpoint is None:
                 raise RuntimeError(f"C2.0 RPC endpoint missing from boot.log in {run_dir}")
             ensure_guest_mode(rpc_endpoint, 800, 600)
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=run_dir,
@@ -1684,15 +1684,15 @@ def run_gltron_arm(
             def tap_keys(sec: float, *keys_seq: str) -> None:
                 at(sec)
                 for k in keys_seq:
-                    vnc.key_down(k)
+                    console.key_down(k)
                     time.sleep(0.13)
-                    vnc.key_up(k)
+                    console.key_up(k)
                     time.sleep(0.85)
 
             def cap(name: str, sec: float) -> Path:
                 at(sec)
                 out_p = run_dir / f"{name}.png"
-                vnc.capture_region(str(out_p), 40, 35, 715, 525)
+                console.capture_region(str(out_p), 40, 35, 715, 525)
                 return out_p
 
             menu_png = cap("menu", 8.0)
@@ -1797,7 +1797,7 @@ def run_cinebench_arm(
         native=native_nvram.launch_inputs("off"),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
+        console_transport=None,
         timeout=320,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -1813,10 +1813,10 @@ def run_cinebench_arm(
             if rpc_endpoint is None:
                 raise RuntimeError(f"C2.0 RPC endpoint missing from boot.log in {run_dir}")
             ensure_guest_mode(rpc_endpoint, 800, 600)
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=run_dir,
@@ -1844,8 +1844,8 @@ def run_cinebench_arm(
                 step="CINEBENCH 2003 window ready",
             )
             time.sleep(2.0)
-            uidump.sync_guest_geometry(vnc, cb_snap)
-            vnc.capture(str(run_dir / "before-start.png"))
+            uidump.sync_guest_geometry(console, cb_snap)
+            console.capture(str(run_dir / "before-start.png"))
             # OpenGL HW-L Start button at (58, 490) in the 800x600 window.
             driver.click_when_converged(58, 490, settle=1.5)
 
@@ -1856,7 +1856,7 @@ def run_cinebench_arm(
             for elapsed in (4, 9, 14, 20, 27, 35, 44, 54):
                 time.sleep(max(0.0, t0 + elapsed - time.monotonic()))
                 vp = run_dir / f"viewport-{elapsed}.png"
-                vnc.capture_region(str(vp), 190, 43, 590, 490)
+                console.capture_region(str(vp), 190, 43, 590, 490)
                 tiles = scene_content_tiles(vp)
                 if tiles > max_tiles:
                     max_tiles = tiles
@@ -1867,8 +1867,8 @@ def run_cinebench_arm(
                     break
                 prev_sw = sw
 
-            vnc.capture_region(str(run_dir / "score.png"), 12, 465, 250, 85)
-            vnc.capture(str(run_dir / "finished-full.png"))
+            console.capture_region(str(run_dir / "score.png"), 12, 465, 250, 85)
+            console.capture(str(run_dir / "finished-full.png"))
             driver.key("super-q")
             snap = driver.wait_for(
                 finder.is_finder_owner,

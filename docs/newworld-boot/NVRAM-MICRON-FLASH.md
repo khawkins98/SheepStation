@@ -112,7 +112,7 @@ P1's responsibility; recovery never synthesizes guest validity.
 
 ## Tests and remaining dependencies
 
-[test_nvram_micron_flash.cpp](../../SheepShaver/src/machine/test_nvram_micron_flash.cpp)
+[test_nvram_micron_flash.cpp](../../SheepShaver/src/machine/tests/test_nvram_micron_flash.cpp)
 uses asymmetric synthetic full images and a separately tabulated geometry
 oracle. It checks actual complete backing images for all eleven block erasures,
 bank-B operations polled/reset-to-array at A, old-bank preservation, IDs, range

@@ -117,7 +117,7 @@ def fake_run(tmp_path, monkeypatch, *, refuse_actions=False, exit_actions=False,
                 raise ati.LifecycleLeaseError("successor lease")
             return callback()
 
-    def sweep(port, width, height, guard):
+    def sweep(port, width, height, guard, **_kw):
         guard.action(lambda: state["input"].append((port, width, height)))
         return {"x": (0, 639), "y": (0, 479), "events": 8, "button_transitions": 2}
 

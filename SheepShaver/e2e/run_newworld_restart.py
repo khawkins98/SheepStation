@@ -252,7 +252,7 @@ def run_restart_gate(cycles: int = 2, timeout: float = 240.0) -> int:
 
             # Trigger Restart for this cycle
             if vnc is None:
-                vnc = Vnc(port=port)
+                vnc = proc.attach_console(legacy_port=port)
             print(f"Cycle {cycle}: Selecting Finder Special -> Restart over VNC...")
             _finder_restart(vnc, dump_dir)
 

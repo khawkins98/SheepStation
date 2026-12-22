@@ -223,7 +223,7 @@ def finder(guest):
     return snapshot(guest, hilite.finder_authenticated, "authenticated Finder")
 
 
-def panel_open(guest, vnc, volume, artifacts):
+def panel_open(guest, console, volume, artifacts):
     # The Apple menu's dynamically populated Control Panels submenu does not
     # appear in the authenticated menu inventory. Open the actual control panel
     # from its Finder folder, qualifying each parent window.
@@ -231,7 +231,7 @@ def panel_open(guest, vnc, volume, artifacts):
     if current.title != "Control Panels" or not current.active or not current.visible or current.suspect:
         # Keep host guards on the current generation. The prior generation's
         # expected AppleTalk DialogRecord appears as modal in its [APP] log.
-        context = dict(vnc=vnc, session=guest.runner, snapshot_fn=guest.snapshot,
+        context = dict(console=console, session=guest.runner, snapshot_fn=guest.snapshot,
                        artifacts_dir=artifacts, alive=guest.runner.is_running,
                        log_fn=guest.current_log_slice)
         finder_ui.close_to_desktop(guest, timeout=30, **context)
@@ -240,7 +240,7 @@ def panel_open(guest, vnc, volume, artifacts):
             finder_ui.open_item(guest, name, parent_title=parent, timeout=20, **context)
     # AppleTalk is a modeless DialogRecord. The generic document waiter rejects
     # dialog records, so authenticate the exact panel and its Connect via control.
-    uidump.finder_open(vnc, "AppleTalk")
+    uidump.finder_open(console, "AppleTalk")
     return snapshot(
         guest, lambda s: s.raw.get("frontApp") == "AppleTalk" and not s.modal_active
         and (w := s.front_window()) and w.title == "AppleTalk" and w.active
@@ -262,7 +262,7 @@ def check_vm(guest):
     return {"boot": state.to_dict(), "gestalt": evidence, "effective": "on"}
 
 
-def echo_leg(guest, vnc, private_switch, control, identity, root, result, volume):
+def echo_leg(guest, console, private_switch, control, identity, root, result, volume):
     epoch = guest.epoch
     endpoint = control.parent
     label = f"{guest.lease_identity.label}-g{epoch}"
@@ -286,10 +286,10 @@ def echo_leg(guest, vnc, private_switch, control, identity, root, result, volume
 
         wait_for(attached, 6, "VDE peer did not attach", error=Unavailable)
         check_peer(read_events(events, live=True), label, endpoint)
-        panel = panel_open(guest, vnc, volume, leg)
+        panel = panel_open(guest, console, volume, leg)
         receipt["dserr_panel"] = dserr(guest.current_log_slice(), panel)
         (leg / "panel.json").write_text(json.dumps(panel.raw, indent=2))
-        vnc.capture(str(leg / "panel.png"))
+        console.capture(str(leg / "panel.png"))
         rc = peer.wait(timeout=60)
         guest.verify()
         check_switch(private_switch, control, identity)
@@ -302,26 +302,26 @@ def echo_leg(guest, vnc, private_switch, control, identity, root, result, volume
         receipt["echo"] = score_echo(read_events(events), nonce, label, endpoint)
     await_gmac_path(guest.log_text, before, 36 + len(nonce), epoch)
     receipt["gmac_path"] = True
-    vnc.key("super-w")
+    console.key("super-w")
 
 
-def restart_from_finder(guest, vnc):
+def restart_from_finder(guest, console):
     snap = finder(guest)
     hilite.finder_shutdown_select(
-        vnc, item_y=hilite.special_item_y(snap, ("Restart",)),
+        console, item_y=hilite.special_item_y(snap, ("Restart",)),
         confirm=lambda: RESET in guest.current_log_slice(),
         timeout=30,
     )
     return guest.await_same_pid_restart(ready_timeout=125)
 
 
-def shutdown_from_finder(guest, vnc):
+def shutdown_from_finder(guest, console):
     runner = guest.runner
     snap = finder(guest)
     y = hilite.special_item_y(snap, ("Shut Down", "Shut Down "))
     tail = shutdown_wait.LogTail(guest.boot_log)
     try:
-        vnc.menu_select(230, 270, y)
+        console.menu_select(230, 270, y)
     except session.LifecycleLeaseExited:
         # The lease-bound VNC release can race successful guest power-down.
         # The slot EXIT, completed lease and guest ack below own the verdict.
@@ -380,7 +380,7 @@ def run(args, switch):
             identity = switch_identity(switch_proc, control)
             result["switch"] = {"socket": str(control), "pid_device_inode": identity}
             load = str(root / "load.log")
-            load_tool = str(session.TOOLS_DIR / "ns-loadgate.sh")
+            load_tool = str(session.TOOLS_DIR / "diagnostics" / "ns-loadgate.sh")
             subprocess.run([load_tool, "sample", "--phase", "pre", "--log", load], check=True)
             stack.enter_context(child([load_tool, "monitor", "--log", load, "--interval", "5",
                                        "--duration", "360"], root / "monitor.log"))
@@ -396,7 +396,7 @@ def run(args, switch):
                 extra_env={"NS_UI_AUTH": "1", "NS_INPUT_LOCKOUT": "1", "NS_2853_ETHER_NDRV": "0",
                            "NS_FILE_MAPPING_GESTALT_OBSERVER": "1", "NS_NVRAM_NATIVE_WIRE": "0"},
                 foreground_qualified=True, native=native_nvram.launch_inputs("off"),
-                emulator_args=("--ether", f"vde:{endpoint}", "--fastappletalk", "false"),
+                emulator_args=("--ether", f"vde:{endpoint}", "--fastappletalk", "false", "--noclipboard", "true"),
             )
             stack.callback(guest.close)
             try:
@@ -416,21 +416,19 @@ def run(args, switch):
                     "[CLIPBOARD] host sharing disabled by noclipboard",
                 )):
                     raise Unavailable("boot lacked the admitted v02.28 Coherent GMAC/VDE arm")
-                # The VNC server and port survive the in-process Restart. Closing
-                # this client at the boundary also stops vncdotool's shared reactor.
-                vnc = guest.attach_vnc()
-                echo_leg(guest, vnc, switch_proc, control, identity, root, result, volume)
-                restarted = restart_from_finder(guest, vnc)
+                console = guest.attach_console()
+                echo_leg(guest, console, switch_proc, control, identity, root, result, volume)
+                restarted = restart_from_finder(guest, console)
                 if RESET not in guest.log_text()[:restarted.end_offset] or guest.epoch != 1:
                     raise RuntimeError("restart lacked authentic Cuda RESET")
                 result["restart"] = asdict(restarted)
                 if bind_launch(guest, binary_sha, endpoint, medium) != (
                         result["provenance"], result["launch"]):
                     raise CustodyError("launch changed across Restart")
-                echo_leg(guest, vnc, switch_proc, control, identity, root, result, volume)
+                echo_leg(guest, console, switch_proc, control, identity, root, result, volume)
                 if result["generations"][0]["nonce"] == result["generations"][1]["nonce"]:
                     raise CustodyError("Echo challenge was reused")
-                final, result["shutdown"] = shutdown_from_finder(guest, vnc)
+                final, result["shutdown"] = shutdown_from_finder(guest, console)
                 check_switch(switch_proc, control, identity)
                 later = final[restarted.end_offset:]
                 stopped = re.findall(r"^VDE-NET state=stopped opens=(\d+) closes=(\d+) live=0$",

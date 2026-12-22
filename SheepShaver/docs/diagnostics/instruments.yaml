@@ -11429,7 +11429,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_QEMU_VM_EXECUTION_MAP"
-    source_anchor: "SheepShaver/tools/qemu-gestalt-observer-plugin.c:vmmap_configure"
+    source_anchor: "SheepShaver/tools/qemu_oracle/qemu-gestalt-observer-plugin.c:vmmap_configure"
     purpose: "[#1416](https://github.com/khawkins98/NewSheep/issues/1416) oracle binding for bounded time-bin observation."
     default: "OFF"
     output_marker: "[QEMU-EXEC-MAP] / [EXEC-MAP]"
@@ -11441,7 +11441,7 @@ records:
     superseded_by: null
     receipt: "QEMU quiescent finish; no final-PC invention, explicit unknown tail and formatter/transport status."
   - name: "NS_QEMU_VM_CALLER_CONTINUATION"
-    source_anchor: "SheepShaver/tools/qemu-gestalt-observer-plugin.c"
+    source_anchor: "SheepShaver/tools/qemu_oracle/qemu-gestalt-observer-plugin.c"
     purpose: "[#1300](https://github.com/khawkins98/NewSheep/issues/1300) oracle adapter for the same bounded census, using current QEMU handle metadata and live byte windows."
     default: "OFF"
     output_marker: "[VM-CONT]"

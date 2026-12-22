@@ -40,8 +40,8 @@ from sse2e import (  # noqa: E402
     session,
     uidump,
 )
+from sse2e.vnc import Vnc
 from sse2e.harness_boot import mark_test_boot  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 from sheeplib import assets as sheep_assets  # noqa: E402
 import control_strip_frame as strip_frame  # noqa: E402
 
@@ -373,6 +373,10 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
     ])
     env = dict(os.environ)
     env["NS_SLOT_STREAM_BOOTLOG"] = "1"
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        cmd += ["--env", f"{k}={v}"]
     proc = runner.Runner(cmd, env=env)
     proc.start()
 
@@ -391,7 +395,7 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
             assert parcel in log1, f"Missing ROM parcel extraction: {parcel}"
         _check_af0_clean(log1)
 
-        vnc = Vnc(port=port)
+        vnc = session.open_console_for_log(run_dir / "boot.log", legacy_port=port)
         try:
             # 1. Initial 65% AC charging state
             sha1, w1 = _wait_strip_visible(vnc, lat_dir, timeout=20.0)
@@ -563,6 +567,10 @@ def _run_desktop(source_disk: Path, work_dir: Path) -> None:
     ])
     env = dict(os.environ)
     env["NS_SLOT_STREAM_BOOTLOG"] = "1"
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        cmd += ["--env", f"{k}={v}"]
     proc = runner.Runner(cmd, env=env)
     proc.start()
 

@@ -42,9 +42,8 @@ SHEEP = SHEEPSHAVER / "tools" / "sheep"
 sys.path.insert(0, str(HERE))
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
-from sse2e import fast_path  # noqa: E402
+from sse2e import fast_path, session  # noqa: E402
 from sse2e.rpc import RpcClient, socket_path_from_log  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 
 RPC_MOUSE_GRAB = 13
 RPC_MOUSE_MOTION_REL = 38
@@ -131,6 +130,10 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [str(SHEEP), "boot", "--profile", args.profile, "--timeout", str(args.timeout),
            "--env", "NS_M18_CURSOR_LOWMEM_TRACE=1", "--env", "NS_INPUT_MOTION_TRACE=1"]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        cmd += ["--env", f"{k}={v}"]
     with out.open("w") as fh:
         proc = subprocess.Popen(mark_test_boot(cmd), cwd=REPO, stdout=fh, stderr=subprocess.STDOUT)
 
@@ -198,7 +201,7 @@ def main() -> int:
     rpc.invoke_int32(RPC_MOUSE_REL_MODE, 0)
     rpc.invoke_int32(RPC_MOUSE_GRAB, 0)
     time.sleep(1.0)
-    vnc = Vnc(port=port)
+    vnc = session.open_console_for_log(boot_log, legacy_port=port)
     delivered_a = 0
     for (x, y) in ABSOLUTE_TARGETS:
         try:

@@ -193,14 +193,14 @@ LAYERS = {
         "siliconsheep system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
     ).split(),
     2: (
-        "failure_bundle guards hilite waits "
+        "failure_bundle guards hilite install_evidence waits "
     ).split(),
     3: (
-        "app_ui drive driver file_dialog finder inspect_ui menus ocr "
+        "app_ui drive driver file_dialog finder inspect_ui install_lifecycle menus ocr "
     ).split(),
     4: (
-        "app_runner journey nvram_app nvram_golden nvram_lane nvram_reset_lane "
-        "scenario workload "
+        "app_runner install_stages journey nvram_app nvram_golden nvram_lane nvram_reset_lane "
+        "photoshop_evidence photoshop_finder photoshop_workload scenario workload "
     ).split(),
 }
 
@@ -239,6 +239,17 @@ EXCEPTIONS = {
     ("nvram_reset_lane", "nvram_app"),  # Uses AppRun, app_refusal, app_result_judge.
     ("nvram_reset_lane", "nvram_golden"),  # Uses read_json.
     ("nvram_reset_lane", "nvram_lane"),  # Uses Monitor.
+    ("photoshop_evidence", "journey"),  # Reuses workload and provenance helpers.
+    ("photoshop_evidence", "scenario"),  # Reuses shared scenario helpers.
+    ("photoshop_finder", "journey"),  # Reuses provenance/capture helpers.
+    ("photoshop_finder", "photoshop_evidence"),  # Uses extracted Photoshop evidence/guard helpers.
+    ("photoshop_finder", "scenario"),  # Reuses shared scenario helpers.
+    ("photoshop_workload", "journey"),  # Reuses capture_state/host_contention helpers.
+    ("photoshop_workload", "photoshop_evidence"),  # Uses extracted Photoshop evidence/guard helpers.
+    ("photoshop_workload", "scenario"),  # Reuses shared scenario helpers.
+    ("runner", "rpc"),  # Lazy console transport attach for Runner.attach_console (#156).
+    ("runner", "session"),  # Lazy transport resolution for Runner.attach_console (#156).
+    ("runner", "vnc"),  # Lazy VNC console fallback until Step 4 VNC test retirement (#156).
     ("persistence", "bootvol"),  # Uses HfsVolume, PM_SIG, identify_block0.
     ("phase_profile", "rpc"),  # Uses METHOD_GET_PHASE_PROFILE, METHOD_GET_STATS, METHOD_PROFILE_PHASE.
     ("q1a_review_handshake", "memory_navigation_evidence"),  # Uses ReviewedRegion.

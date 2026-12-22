@@ -32,9 +32,9 @@ from sse2e import (
     vm_policy,
     waits,
 )
-from sse2e.driver import UiDriver
-from sse2e.session import SlotRunner, file_sha256, treatment_from_environment, wait_for_port
 from sse2e.vnc import Vnc
+from sse2e.driver import UiDriver
+from sse2e.session import SlotRunner, file_sha256, treatment_from_environment
 
 # The read-only HFS+ catalog reader lives in SheepShaver/tools; e2e is not an
 # installed package, so expose that directory the way sse2e.bootvol does.
@@ -722,12 +722,7 @@ def _run_smoke(run: dict[str, object], *, shared_slot: bool) -> int:
             "experiment": metadata,
             "launch": launch,
         }
-        port = runner.vnc_port()
-        if port <= 0 or not wait_for_port(port):
-            raise RuntimeError("emulator did not expose VNC")
-        vnc = Vnc(port=port)
-        if shared_slot:
-            vnc = runner.guarded_client(vnc)
+        vnc = runner.attach_console(guarded=shared_slot)
         if not drive._await_ready(runner, 240.0, vnc=vnc, artifacts=artifacts, stats=result):
             raise RuntimeError("emulator did not reach settled Finder")
         waits.restore_settle(

@@ -319,7 +319,7 @@ through Cylinder Low/High (`0x0800`); DMA phases require the KeyLargo DBDMA chan
 observed behavioral values, not QEMU MMIO-address values.
 
 The reproducible QEMU event set is
-[`atapi-trace-events.txt`](../../SheepShaver/tools/atapi-trace-events.txt):
+[`atapi-trace-events.txt`](../../SheepShaver/tools/qemu_oracle/atapi-trace-events.txt):
 
 ```bash
 cd SheepShaver

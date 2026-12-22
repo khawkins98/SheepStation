@@ -303,7 +303,7 @@ e2e-siliconsheep-install e2e-siliconsheep-native-install: build-ss e2e/.venv/.in
 e2e-installer-canary: build-ss e2e/.venv/.installed
 	@test -n "$(INSTALLER_CANARY_SEED)" || { echo "usage: make $@ INSTALLER_CANARY_SEED=/path/to/preformatted.dsk"; exit 2; }
 	cd ../SheepStation && pnpm build --bundles app
-	bash tools/ns-boot-lock.sh exclusive --purpose "make $@ ($(CURDIR))" -- \
+	bash tools/core/ns-boot-lock.sh exclusive --purpose "make $@ ($(CURDIR))" -- \
 		e2e/.venv/bin/python -u e2e/run_installer_canary.py --seed "$(INSTALLER_CANARY_SEED)" $(INSTALLER_CANARY_ARGS)
 
 # Focused packaged-WebView variations (#830). ati-settings is assets-free; the 12 guest phases
@@ -331,11 +331,11 @@ e2e-webview-console-settings: WEBVIEW_VARIATION_PHASE := console-settings
 e2e-webview-console-performance: WEBVIEW_VARIATION_PHASE := console-performance
 e2e-webview-standard-resize e2e-webview-ati-resize e2e-webview-ati-settings e2e-webview-host-3d-policy e2e-webview-install-completion e2e-webview-launch-recovery e2e-webview-shutdown-stall e2e-webview-console-optical e2e-webview-console-exchange e2e-webview-console-routing e2e-webview-console-settings e2e-webview-console-performance: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build:ui-test:app
-	cd e2e && $(if $(filter console-performance,$(WEBVIEW_VARIATION_PHASE)),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) ../tools/ns-host-lease gui --purpose "$@" -- .venv/bin/python -u run_webview_variation.py --phase $(WEBVIEW_VARIATION_PHASE) $(WEBVIEW_VARIATION_ARGS)
+	cd e2e && $(if $(filter console-performance,$(WEBVIEW_VARIATION_PHASE)),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) ../tools/core/ns-host-lease gui --purpose "$@" -- .venv/bin/python -u run_webview_variation.py --phase $(WEBVIEW_VARIATION_PHASE) $(WEBVIEW_VARIATION_ARGS)
 
 e2e-siliconsheep-webview: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build:ui-test
-	cd e2e && ../tools/ns-host-lease gui --purpose "$@" -- .venv/bin/python run_siliconsheep_webview.py $(E2E_SILICONSHEEP_WEBVIEW_ARGS)
+	cd e2e && ../tools/core/ns-host-lease gui --purpose "$@" -- .venv/bin/python run_siliconsheep_webview.py $(E2E_SILICONSHEEP_WEBVIEW_ARGS)
 
 e2e-siliconsheep-import: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build
@@ -416,7 +416,7 @@ game-lifecycle-gate:
 	NS_M18_RAGE128PS_3D_BACKEND=metal \
 	NS_M18_AUDIO_REFILL=1 \
 	NS_M18_AUDIO_CENSUS=1 \
-	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/ss-rage128ps-game-census.py deus-ex \
+	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py deus-ex \
 	  --slot $(or $(NS_LIFECYCLE_SLOT),5) --fast-iteration --hold-seconds 8 \
 	  --close-game-before-shutdown --relaunch-after-quit \
 	  --ready-timeout 240 --control-timeout-scale 6
@@ -428,7 +428,7 @@ game-lifecycle-gate:
 sacrifice-lifecycle-gate:
 	cd .. && NS_E2E_VNC_CALL_TIMEOUT=120 \
 	NS_M18_RAGE128PS_3D_BACKEND=metal \
-	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/ss-rage128ps-game-census.py sacrifice \
+	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py sacrifice \
 	  --slot $(or $(NS_LIFECYCLE_SLOT),5) --fast-iteration \
 	  --require-sacrifice-lifecycle \
 	  --repair-readiness-seconds $(or $(NS_SACRIFICE_REPAIR_READINESS_SECONDS),1200) \
@@ -441,7 +441,7 @@ sacrifice-lifecycle-gate:
 sacrifice-fatal-frontier-gate:
 	cd .. && NS_E2E_VNC_CALL_TIMEOUT=120 \
 	NS_M18_RAGE128PS_3D_BACKEND=metal \
-	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/ss-rage128ps-game-census.py sacrifice \
+	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py sacrifice \
 	  --slot $(or $(NS_LIFECYCLE_SLOT),5) --fast-iteration \
 	  --sacrifice-fatal-frontier \
 	  --repair-readiness-seconds $(or $(NS_SACRIFICE_REPAIR_READINESS_SECONDS),1200) \

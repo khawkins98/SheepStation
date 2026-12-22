@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 # The doctors and this runner must report ONE verdict about the host GUI session; the shared
 # measurement lives in sheeplib. e2e is deliberately not installed as a package, so expose
@@ -253,6 +254,8 @@ class Runner:
     def __init__(self, argv: list[str], env: dict[str, str] | None = None):
         self.argv = argv
         self.env = window_title_env(argv, env)
+        from . import session
+        session.apply_console_transport_env(self.env)
         self._proc: subprocess.Popen | None = None
         self._buf: list[str] = []
         self._lock = threading.Lock()
@@ -295,6 +298,55 @@ class Runner:
     def is_running(self) -> bool:
         """Whether the launched wrapper/emulator process is still alive."""
         return self._proc is not None and self._proc.poll() is None
+
+    def attach_console(
+        self,
+        *,
+        timeout: float = 15.0,
+        legacy_port: int | None = None,
+        console_transport: str | None = None,
+        session_id: int = 1,
+    ):
+        """Attach the active console (``vnc`` or ``shm``/``rpc``) for this child process."""
+        from . import rpc, session
+        from .vnc import Vnc
+
+        transport = session.resolve_console_transport(console_transport)
+        if transport == "vnc":
+            if legacy_port is None or legacy_port <= 0:
+                raise ValueError(f"Runner.attach_console() requires legacy_port for vnc transport, got {legacy_port!r}")
+            if not session.wait_for_port(legacy_port, timeout=timeout):
+                raise RuntimeError(f"VNC port {legacy_port} did not accept connections")
+            return Vnc(port=legacy_port)
+        deadline = time.monotonic() + float(timeout)
+        endpoint = None
+        while True:
+            endpoint = rpc.socket_path_from_log(self.log_text())
+            if endpoint is not None:
+                break
+            if not self.is_running():
+                raise RuntimeError("emulator exited before publishing C2.0 RPC endpoint")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("timed out waiting for C2.0 RPC endpoint in runner log")
+            time.sleep(0.1)
+        remaining = max(0.5, deadline - time.monotonic())
+        expected_pid = self._proc.pid if self._proc is not None else None
+        rpc_client = rpc.RpcClient.connect(endpoint, timeout=remaining)
+        try:
+            return session.attach_console(
+                rpc_client,
+                console_transport=transport,
+                session_id=session_id,
+                expected_peer_pid=expected_pid,
+                timeout=remaining,
+                owns_rpc=True,
+            )
+        except Exception:
+            try:
+                rpc_client.close()
+            except Exception:
+                pass
+            raise
 
     def request_shutdown(self) -> None:
         """Ask the guest to cleanly shut down via the host->guest hook.
@@ -353,3 +405,20 @@ class Runner:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
                 self._proc.wait(timeout=5)
+
+
+def attach_runner_console(
+    emu: Any,
+    *,
+    legacy_port: int,
+    vnc_factory: Any = None,
+    timeout: float = 15.0,
+):
+    """Attach active console for a ``Runner`` (or mock guest in unit tests)."""
+    from . import session
+
+    if session.resolve_console_transport() == "vnc":
+        if vnc_factory is None:
+            from .vnc import Vnc as vnc_factory
+        return vnc_factory(port=legacy_port)
+    return emu.attach_console(timeout=timeout, legacy_port=legacy_port)

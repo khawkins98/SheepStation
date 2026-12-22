@@ -47,8 +47,10 @@ def _init_fixture_repo(tmp_path: Path, *, with_venv: bool = True) -> tuple[Path,
         "check_recipes.py",
     ):
         (root / "tools" / doc_check).write_text("pass\n")
-    (root / "SheepShaver" / "tools").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "SheepShaver" / "tools" / "ns_flock.py",
+    (root / "SheepShaver" / "tools" / "core").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / "SheepShaver" / "tools" / "core" / "ns_flock.py",
+                 root / "SheepShaver" / "tools" / "core" / "ns_flock.py")
+    shutil.copy2(REPO_ROOT / "SheepShaver" / "tools" / "core" / "ns_flock.py",
                  root / "SheepShaver" / "tools" / "ns_flock.py")
 
     if with_venv:

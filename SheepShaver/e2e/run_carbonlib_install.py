@@ -18,7 +18,6 @@ import time
 from pathlib import Path
 
 from sse2e import disk, fast_path, harness, runner, scenario, uidump
-from sse2e.vnc import Vnc
 
 HERE = Path(__file__).parent
 EMULATOR = HERE.parent / "src" / "Unix" / "SheepShaver"
@@ -80,7 +79,7 @@ def main() -> int:
         scenario._await_ready(emu, 60.0)
         time.sleep(3.0)
 
-        vnc = Vnc(port=VNCPORT)
+        vnc = emu.attach_console(legacy_port=VNCPORT)
         snap = _snap(dump_dir)
         scr = (snap.raw.get("screen") if snap else None) or {"width": 800, "height": 600}
         ex, ey = scr["width"] // 2, scr["height"] - 30

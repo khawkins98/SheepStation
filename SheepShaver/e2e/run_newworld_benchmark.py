@@ -127,10 +127,7 @@ def _single_run() -> int:
         runner.start()
         if not drive._await_ready(runner, 130.0):
             raise RuntimeError("NewWorld boot did not reach settled Finder")
-        port = runner.vnc_port()
-        if port <= 0 or not wait_for_port(port):
-            raise RuntimeError("settled Finder did not expose its VNC listener")
-        vnc = runner.guarded_client(runner.action(lambda: Vnc(port=port)))
+        vnc = session.attach_slot_console(runner, wait_fn=wait_for_port, vnc_factory=Vnc)
         launch_speedometer(runner, vnc, dump_dir, artifacts)
 
         if scenario._drive_until(

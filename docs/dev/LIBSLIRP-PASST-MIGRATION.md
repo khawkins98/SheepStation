@@ -5,7 +5,7 @@
 
 ## 1. Why migrate off vendored `SheepShaver/src/slirp/`
 
-SheepStation currently embeds the 25-year-old forked `slirp` C stack under [`SheepShaver/src/slirp/`](../../SheepShaver/src/slirp/slirp.c). While pre-1.0 hardening fixed specific TCP/reassembly and DNS defects (verified by [`test_slirp_egress_and_dns.py`](../../SheepShaver/tools/test_slirp_egress_and_dns.py) and `test_slirp_reass_asan.py`), keeping a forked in-tree TCP/IP NAT stack carries three long-term liabilities:
+SheepStation currently embeds the 25-year-old forked `slirp` C stack under [`SheepShaver/src/slirp/`](../../SheepShaver/src/slirp/slirp.c). While pre-1.0 hardening fixed specific TCP/reassembly and DNS defects (verified by [`test_slirp_egress_and_dns.py`](../../SheepShaver/tools/tests/test_slirp_egress_and_dns.py) and `test_slirp_reass_asan.py`), keeping a forked in-tree TCP/IP NAT stack carries three long-term liabilities:
 
 1. **Security & RFC maintenance burden:** Every IPv4/ICMP/TCP/UDP parser, fragment reassembly, and DNS proxy defect must be patched by hand instead of tracking upstream `libslirp` (`gitlab.freedesktop.org/slirp/libslirp`).
 2. **Global mutable state & single-instance assumptions:** [`SheepShaver/src/slirp/libslirp.h`](../../SheepShaver/src/slirp/libslirp.h) exposes process-global state (`slirp_init`, `slirp_select_fill`, `slirp_select_poll`, `slirp_input`, global `tcb` / `udb` / `dns_addr` / `special_addr` / `alias_addr`). Upstream `libslirp` isolates each guest instance behind an opaque `Slirp *` handle and explicit `SlirpCb` callbacks.
@@ -74,8 +74,8 @@ On Linux, `NET_IF_TUNTAP` requires `CAP_NET_ADMIN` / root helper scripts (`execu
 
 Before deleting `shared/slirp/` or adding `NET_IF_PASST`, land the following failing tests first and keep all existing suites green:
 
-1. **DNS refresh & empty-`resolv.conf` retention:** Port [`SheepShaver/tools/test_slirp_egress_and_dns.py`](../../SheepShaver/tools/test_slirp_egress_and_dns.py) to run against the `libslirp` wrapper and assert `10.0.2.3` (`CTL_DNS`) refreshes within 10 s on `resolv.conf` changes and retains the last valid server when `resolv.conf` is temporarily empty.
+1. **DNS refresh & empty-`resolv.conf` retention:** Port [`SheepShaver/tools/tests/test_slirp_egress_and_dns.py`](../../SheepShaver/tools/tests/test_slirp_egress_and_dns.py) to run against the `libslirp` wrapper and assert `10.0.2.3` (`CTL_DNS`) refreshes within 10 s on `resolv.conf` changes and retains the last valid server when `resolv.conf` is temporarily empty.
 2. **LPD `10.0.2.2:515` & refusal semantics:** Extend `SheepShaver/src/printer/printer_unit_test.cpp` (and [`printer-unit-test.sh`](../../SheepShaver/src/printer/printer-unit-test.sh)) to verify `10.0.2.2:515` reaches `host_service_attach()` and concurrency-cap refusal (`HOST_SERVICE_ATTACH_REFUSED`) returns `ECONNREFUSED` without connecting to host `127.0.0.1:515`.
 3. **SheepSSL port 443 & `10.0.2.2:4430` CA routing:** Verify `sheepssl_route` + `sheepssl_attach` + `sheepssl_dns_observe` pass end-to-end through the `libslirp` integration layer without blocking the event loop thread.
-4. **Teardown & ASan/UBSan hygiene:** Run [`SheepShaver/tools/test_ether_teardown.py`](../../SheepShaver/tools/test_ether_teardown.py) across `libslirp` and `passt` backends to verify repeated `EtherExit()` / `ether_exit()` / `EtherResetHostTransport()` idempotency with zero fd leaks or UAF.
+4. **Teardown & ASan/UBSan hygiene:** Run [`SheepShaver/tools/tests/test_ether_teardown.py`](../../SheepShaver/tools/tests/test_ether_teardown.py) across `libslirp` and `passt` backends to verify repeated `EtherExit()` / `ether_exit()` / `EtherResetHostTransport()` idempotency with zero fd leaks or UAF.
 5. **macOS + Linux 9.2.2 E2E smoke:** Boot Mac OS 9.2.2 over GMAC (`NS_NW_GMAC`) with `libslirp` and confirm DHCP lease (`10.0.2.15`), DNS resolution (`10.0.2.3`), PDF printing (`10.0.2.2:515`), and clean shutdown.

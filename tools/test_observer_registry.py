@@ -16,9 +16,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY_POINTS = (
-    "SheepShaver/tools/lane-visibility-audit.py",
-    "SheepShaver/tools/lane-visibility-audit-test.py",
-    "SheepShaver/tools/test_lane_visibility_audit.py",
+    "SheepShaver/tools/diagnostics/lane-visibility-audit.py",
+    "SheepShaver/tools/tests/lane-visibility-audit-test.py",
+    "SheepShaver/tools/tests/test_lane_visibility_audit.py",
 )
 REGISTRY = "tools/observer-tier-surfaces.txt"
 CPP_CONTROLS = (
@@ -29,11 +29,11 @@ CPP_CONTROLS = (
     "SheepShaver/src/include/ns_observer_snapshot_lock.h",
     "SheepShaver/src/include/ns_dispatch_observe.h",
     "SheepShaver/src/include/ns_altivec_fallback_census.h",
-    "SheepShaver/src/machine/test_ns_altivec_fallback_census.cpp",
+    "SheepShaver/src/machine/tests/test_ns_altivec_fallback_census.cpp",
     "SheepShaver/src/include/nk_dr_boundary_observer.h",
     "SheepShaver/src/include/process_census_entry_diag.h",
     "SheepShaver/src/include/ns_trace_buffer.h",
-    "SheepShaver/src/machine/test_ns_trace_buffer.cpp",
+    "SheepShaver/src/machine/tests/test_ns_trace_buffer.cpp",
     "SheepShaver/src/machine/nk_dr_stack_transition_table.inc",
     "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/wp4-context-native-fixture.inc",
     "SheepShaver/src/include/ns_native_transition_observer.h",
@@ -54,8 +54,8 @@ CPP_CONTROLS = (
 # These tool tests belong only in the inner selector fixtures so that the
 # synthetic inventory does not discover extra test modules.
 DISK_REPAIR_TOOL_CONTROLS = (
-    "SheepShaver/tools/test_disk_repair_debug_source.py",
-    "SheepShaver/tools/test_disk_repair_memory.py",
+    "SheepShaver/tools/tests/test_disk_repair_debug_source.py",
+    "SheepShaver/tools/tests/test_disk_repair_memory.py",
 )
 
 
@@ -67,7 +67,8 @@ def static_value(node, names):
         return names[node.id]
     if isinstance(node, ast.Call):
         funcs = {"os.path.dirname": os.path.dirname, "os.path.abspath": os.path.abspath,
-                 "os.path.normpath": os.path.normpath, "os.path.join": os.path.join}
+                 "os.path.realpath": os.path.realpath, "os.path.normpath": os.path.normpath,
+                 "os.path.join": os.path.join}
         fn = funcs[ast.unparse(node.func)]
         if node.keywords:
             raise ValueError("unsupported path keywords")
@@ -143,7 +144,7 @@ class ObserverRegistryCoverage(unittest.TestCase):
 
     def test_current_registry_covers_derived_lane_inputs(self):
         self.assertEqual(missing_inputs(ROOT), set())
-        self.assertIn("SheepShaver/tools/lane_source_model.py", lane_inputs(ROOT))
+        self.assertIn("SheepShaver/tools/diagnostics/lane_source_model.py", lane_inputs(ROOT))
 
     def test_removing_each_required_registry_entry_fails(self):
         root = self.fixture()
@@ -156,24 +157,24 @@ class ObserverRegistryCoverage(unittest.TestCase):
 
     def test_new_transitive_import_requires_registration(self):
         root = self.fixture()
-        model = root / "SheepShaver/tools/lane_source_model.py"
+        model = root / "SheepShaver/tools/diagnostics/lane_source_model.py"
         model.write_text(model.read_text() + "\nimport new_lane_helper\n")
         helper = model.with_name("new_lane_helper.py")
         helper.write_text("from nested_lane_helper import marker\n")
         helper.with_name("nested_lane_helper.py").write_text("marker = 1\n")
         self.assertEqual(missing_inputs(root), {
-            "SheepShaver/tools/new_lane_helper.py", "SheepShaver/tools/nested_lane_helper.py"})
+            "SheepShaver/tools/diagnostics/new_lane_helper.py", "SheepShaver/tools/diagnostics/nested_lane_helper.py"})
 
     def test_new_static_data_input_requires_registration(self):
         root = self.fixture()
         audit = root / ENTRY_POINTS[0]
-        audit.write_text(audit.read_text() + '\nEXTRA = os.path.join(REPO_TOOLS, "new-lane-data.json")\n')
+        audit.write_text(audit.read_text() + '\nEXTRA = os.path.join(os.path.dirname(os.path.realpath(__file__)), "new-lane-data.json")\n')
         audit.with_name("new-lane-data.json").write_text("{}\n")
-        self.assertEqual(missing_inputs(root), {"SheepShaver/tools/new-lane-data.json"})
+        self.assertEqual(missing_inputs(root), {"SheepShaver/tools/diagnostics/new-lane-data.json"})
 
     def test_deleted_static_input_is_not_silently_ignored(self):
         root = self.fixture()
-        (root / "SheepShaver/tools/lane-visibility-ratchet.json").unlink()
+        (root / "SheepShaver/tools/diagnostics/lane-visibility-ratchet.json").unlink()
         with self.assertRaisesRegex(ValueError, "derived lane input missing"):
             missing_inputs(root)
 
@@ -210,7 +211,7 @@ class ObserverRegistryCoverage(unittest.TestCase):
         self.select(root, "gates_tools_scope", 0)
         self.select(root, "gates_task_observer_scope", 1)
         unrelated.unlink()
-        model = root / "SheepShaver/tools/lane_source_model.py"
+        model = root / "SheepShaver/tools/diagnostics/lane_source_model.py"
         model.write_text(model.read_text() + "\n# changed lane dependency\n")
         self.assertIn("lane_source_model.py", self.select(root, "gates_tools_scope", 3))
         self.select(root, "gates_task_observer_scope", 0)
@@ -235,7 +236,7 @@ class ObserverRegistryCoverage(unittest.TestCase):
     def test_unrelated_and_similarly_named_cpp_changes_do_not_select_observer(self):
         root = self.selector_fixture()
         for name in (
-            "SheepShaver/src/machine/test_disk_prime_boundary.cpp",
+            "SheepShaver/src/machine/tests/test_disk_prime_boundary.cpp",
             "SheepShaver/src/machine/ns_dispatch_observe.h",
         ):
             with self.subTest(path=name):

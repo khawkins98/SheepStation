@@ -110,14 +110,11 @@ from sse2e.driver import UiDriver  # noqa: E402
 from sse2e.session import (  # noqa: E402
     BootAdmissionError,
     FilePollSnapshotTransport,
-    LeaseBoundClient,
     LifecycleLeaseError,
     SlotRunner,
     classify_lease_refusal,
     file_sha256,
-    wait_for_port,
 )
-from sse2e.vnc import Vnc  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent / "tools"
@@ -1055,8 +1052,8 @@ def run(args) -> int:
                     # boot would measure nothing (live-nav-on5: another process held :443).
                     result["tls_fixture"] = {"unavailable": str(exc)}
                     raise nf.ObservationUnavailable(f"local fixture unavailable before boot: {exc}") from None
-            subprocess.run([str(TOOLS / "ns-loadgate.sh"), "sample", "--phase", "pre", "--log", str(load)], check=False)
-            monitor = subprocess.Popen([str(TOOLS / "ns-loadgate.sh"), "monitor", "--log", str(load),
+            subprocess.run([str(TOOLS / "diagnostics" / "ns-loadgate.sh"), "sample", "--phase", "pre", "--log", str(load)], check=False)
+            monitor = subprocess.Popen([str(TOOLS / "diagnostics" / "ns-loadgate.sh"), "monitor", "--log", str(load),
                                         "--interval", "5", "--duration", str(BOOT_TIMEOUT_S)])
             emulator_args = ("--mousebus", "adb", "--noclipboard", "true", "--sheepssl", args.bridge,
                              "--host_domain", "localhost")
@@ -1075,8 +1072,6 @@ def run(args) -> int:
             runner.start()
             _, provenance, launch = nf._validate_provenance(runner)
             result.update(provenance=provenance, launch=launch)
-            if not wait_for_port(runner.vnc_port()):
-                raise RuntimeError("VNC listener unavailable")
             if not drive._await_ready(runner, 150):
                 raise RuntimeError("Finder READY not observed")
             waits.restore_settle(12.0, reason="post-READY mode switch and Desktop RESTORE settle "
@@ -1084,7 +1079,7 @@ def run(args) -> int:
                                  capture_bundle_on_failure=False, clock=time.monotonic, sleep=time.sleep)
             result["finder_answer_s"] = nf._await_finder_answers(runner, timeout=30)
             result["plan"] = plan
-            vnc = LeaseBoundClient(runner, Vnc(port=runner.vnc_port()))
+            vnc = runner.attach_console()
             ctx["vnc"] = vnc
             pipeline = guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard(),
                                              guards.SoftwareUpdateGuard()])

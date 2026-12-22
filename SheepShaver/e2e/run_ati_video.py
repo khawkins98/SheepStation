@@ -165,17 +165,25 @@ def screen_size(guard: LifecycleLeaseGuard) -> tuple[int, int]:
 
 
 def sweep_pointer(port: int, width: int, height: int,
-                  guard: LifecycleLeaseGuard, passes: int = 4) -> dict:
+                  guard: LifecycleLeaseGuard, passes: int = 4,
+                  *, boot_log: Path | None = None) -> dict:
     """Drive the pointer corner to corner and back, and report what WE sent.
 
     The sender's own range is half the measurement: without it, a guest cursor
     that covered a tenth of the screen is indistinguishable from one that
     faithfully followed a pointer we only ever moved a tenth of the screen.
     """
-    from sse2e import vnc as vnc_mod
+    from sse2e import session, vnc as vnc_mod
 
     margin = 8
-    v = guard.action(lambda: vnc_mod.Vnc(port=port))
+    if boot_log is not None:
+        v = guard.action(lambda: session.open_console_for_log(
+            boot_log,
+            expected_peer_pid=guard.identity.emulator_pid,
+            legacy_port=port,
+        ))
+    else:
+        v = guard.action(lambda: vnc_mod.Vnc(port=port))
     sent_x, sent_y = [], []
     down = False
     transitions = 0
@@ -343,6 +351,12 @@ def main() -> int:
     except profiles.ProfileError as exc:
         print(f"INCONCLUSIVE: {exc}")
         return 4
+    from sse2e import session as session_mod
+    console_env: dict[str, str] = {}
+    session_mod.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        if not any(e.startswith(f"{k}=") for e in combined_env):
+            combined_env.append(f"{k}={v}")
     for kv in combined_env:
         cmd += ["--env", kv]
     if native.trailing:
@@ -390,7 +404,7 @@ def main() -> int:
         else:
             print(f"desktop up; settling {SETTLE_SECONDS:.0f}s then sweeping", flush=True)
             time.sleep(SETTLE_SECONDS)
-            sent = sweep_pointer(port, width, height, guard)
+            sent = sweep_pointer(port, width, height, guard, boot_log=run_dir / "boot.log")
             print(f"sent pointer x={sent['x']} y={sent['y']} events={sent['events']} "
                   f"button_transitions={sent['button_transitions']}", flush=True)
 

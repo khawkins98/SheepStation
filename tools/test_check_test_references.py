@@ -32,7 +32,7 @@ test_b fixture-dir.test_c # inline comment with test_commented_inline
 """
 MICROTESTS_MK = """\
 test-micro:
-\t@python3 tools/test_a.py
+\t@python3 tools/tests/test_a.py
 """
 WORKFLOW = """\
 jobs:
@@ -54,8 +54,8 @@ class CheckTestReferencesTests(unittest.TestCase):
             "SheepShaver/Makefile": MAKEFILE,
             "SheepShaver/mk/microtests.mk": MICROTESTS_MK,
             "SheepShaver/mk/test-tools-ci.txt": MANIFEST,
-            "SheepShaver/tools/test_a.py": "",
-            "SheepShaver/tools/test_b.py": "",
+            "SheepShaver/tools/tests/test_a.py": "",
+            "SheepShaver/tools/tests/test_b.py": "",
             "SheepShaver/tools/fixture-dir/test_c.py": "",
             "SheepShaver/tools/tool-test-runner-backlog.json": json.dumps(BACKLOG),
             "tools/test_root.py": "",
@@ -94,13 +94,13 @@ class CheckTestReferencesTests(unittest.TestCase):
         self.assertIn("SheepShaver/mk/test-tools-ci.txt:3: fixture-dir.test_c", out)
 
     def test_mk_include_resolves_parent_dir_and_catches_deletion(self):
-        self.remove("SheepShaver/tools/test_a.py")
+        self.remove("SheepShaver/tools/tests/test_a.py")
         rc, out = self.run_check()
         self.assertEqual(rc, 1, out)
-        self.assertIn("SheepShaver/mk/microtests.mk:2: tools/test_a.py", out)
+        self.assertIn("SheepShaver/mk/microtests.mk:2: tools/tests/test_a.py", out)
 
     def test_manifest_module_and_backlog_entry_fail(self):
-        self.remove("SheepShaver/tools/test_b.py")
+        self.remove("SheepShaver/tools/tests/test_b.py")
         rc, out = self.run_check()
         self.assertEqual(rc, 1, out)
         self.assertIn("SheepShaver/mk/test-tools-ci.txt:3: test_b", out)

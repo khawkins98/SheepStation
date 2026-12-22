@@ -32,11 +32,11 @@ from sse2e import (
     menus,
     native_nvram,
     rpc,
+    session,
     shutdown_wait,
     siliconsheep,
     uidump,
     vm_policy,
-    vnc,
     volumes,
     waits,
 )
@@ -306,7 +306,7 @@ def _finder_desktop_with_menu(snap: uidump.Snapshot) -> bool:
 def _select_desktop_volume(
     volume_name: str,
     *,
-    vnc_conn: vnc.Vnc,
+    vnc_conn: Any,
     ui_dir: Path,
     arm_dir: Path,
     target_snap: Any,
@@ -383,7 +383,7 @@ def _run_arm(
     probe_dir.mkdir()
 
     proc: subprocess.Popen[str] | None = None
-    vnc_conn: vnc.Vnc | None = None
+    vnc_conn: Any = None
     rpc_client: rpc.RpcClient | None = None
     reader: run_newworld.OutputReader | None = None
     boot_log: Path | None = None
@@ -425,6 +425,10 @@ def _run_arm(
         if native is not None:
             for item in native.env:
                 cmd += ["--env", item]
+        console_env: dict[str, str] = {}
+        session.apply_console_transport_env(console_env)
+        for k, v in console_env.items():
+            cmd += ["--env", f"{k}={v}"]
         cmd += ["--", "--prefs", str(arm_dir / "derived.prefs"), "--label", f"i1009-gate-a-{mode}"]
         if native is not None:
             cmd += ["--", *native.trailing]
@@ -540,8 +544,8 @@ def _run_arm(
         extra: dict[str, Any] = {}
         if mode == "empty":
             # Verify fixed .Disk has Special->Eject disabled in Finder, then detach/reattach W2.
-            vnc_port = _wait_vnc_port(boot_log)
-            vnc_conn = vnc.Vnc("127.0.0.1", vnc_port)
+            legacy_port = _wait_vnc_port(boot_log) if session.resolve_console_transport() == "vnc" else None
+            vnc_conn = session.open_console_for_log(boot_log, legacy_port=legacy_port)
             target_snap = lambda **_kw: uidump.retry_unavailable(ui_dir, timeout=5.0)
             alive_fn = lambda: proc.poll() is None
             log_fn = lambda: boot_log.read_text(errors="replace")

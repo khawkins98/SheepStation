@@ -531,7 +531,7 @@ def main(argv=None):
     root.mkdir(parents=True, exist_ok=False)
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True):
         parser.error("commit the lane before a live run; the measured checkout must be clean")
-    fresh = subprocess.run([str(HERE.parent / "tools/check-build-fresh.sh")],
+    fresh = subprocess.run([str(HERE.parent / "tools/core/check-build-fresh.sh")],
                            cwd=REPO, capture_output=True, text=True)
     if fresh.returncode:
         write(root / "result.json", {"verdict": "UNMEASURED", "reason": fresh.stdout+fresh.stderr})

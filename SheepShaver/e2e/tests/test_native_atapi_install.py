@@ -13,6 +13,13 @@ import pytest
 from PIL import Image
 
 import run_native_atapi_install as native
+
+def _native_all_source() -> str:
+    from sse2e import install_evidence, install_lifecycle, install_stages
+    return "\n".join(
+        Path(mod.__file__).read_text()
+        for mod in (native, install_evidence, install_lifecycle, install_stages)
+    )
 import run_siliconsheep_install as installer
 from sse2e.uidump import Snapshot
 from subprocess_diagnostics import run_with_timeout_diagnostics
@@ -74,7 +81,7 @@ def test_installed_922_target_boots_through_the_product_launcher():
     # disks booted into the #1897 failed-VM state. 9.2.2 must use the shared product command;
     # the 9.2.1 target boot (no product path) keeps the installer profile, which arms the NK
     # window split that heavy-ata-aim-addbus lacks.
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert 'product_target_boot = adapter is None and args.guest_release == "922"' in source
     assert "launch_product_target(" in source
     assert "product_target.product_boot_command(" in source
@@ -1015,7 +1022,7 @@ def test_after_info_receipt_must_authenticate_quiescent_after_select(tmp_path):
 
 
 def test_after_info_is_one_typed_continue_then_observation_only():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source.index("if info_sequence:", source.index("if select_sequence:"))
     stop_at = source.index("if decision_sequence:", branch)
     bounded = source[branch:stop_at]
@@ -1530,7 +1537,7 @@ def test_prestart_calibration_rejects_tampered_and_legacy_receipts(tmp_path):
 
 
 def test_prestart_calibration_contract_preserves_candidate_and_owns_evidence():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source[source.index("def produce_prestart_calibration"):
                     source.index("def advance_held_post_convergence")]
     assert '"verdict": "INCONCLUSIVE"' in branch
@@ -1924,7 +1931,7 @@ def test_one_start_observer_executes_exactly_one_action_without_retry(monkeypatc
 
 
 def test_one_start_cli_and_runtime_are_fail_closed_by_calibration():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert 'parser.add_argument("--inspect-installer-start-copy"' in source
     assert 'parser.add_argument("--prestart-calibration-receipt"' in source
     assert 'parser.add_argument("--prestart-calibration-receipt-sha256"' in source
@@ -2174,7 +2181,7 @@ def test_copy_sheet_candidate_resets_across_a_b_a():
     native.advance_copy_sheet(rows, nonce="a2", ticks=3, now=20.0,
                               landmark=changed, sample={"ordinal": 3})
     assert len(rows) == 1
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert "if sheet is None:\n            sheet_rows = []" in source
 
 
@@ -2239,7 +2246,7 @@ def test_sheet_retention_a_b_a_keeps_original_evidence_and_records_return():
 
 
 def test_transition_retention_forces_fresh_sample_on_a_b_a():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source[source.index("state_changed = not transitions"):
                     source.index("if state_changed:",
                                  source.index("state_changed = not transitions"))]
@@ -2314,7 +2321,7 @@ def test_one_start_bundle_rejects_semantic_and_missing_source(tmp_path):
 
 
 def test_observer_cli_and_branch_forbid_post_start_input():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert 'parser.add_argument("--inspect-installer-start-observer"' in source
     branch = source[source.index("def observe_one_start_copy"):
                     source.index("def advance_held_post_convergence")]
@@ -2331,7 +2338,7 @@ def test_copy_io_remains_noncausal_without_ui_and_usb():
         ata_write=20, ata_sec_wr=200, atapi_read12=5000, atapi_blocks=50000))
     assert result["verdict"] == "VERIFIED_COPY_IO"
     # The live arm labels this corroborative and gates promotion separately.
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert '"role": "CORROBORATIVE_ONLY"' in source
     assert 'ui_verdict == "VERIFIED_OBSERVED_COPY_PROGRESS"' in source
     assert 'usb_verdict == "VERIFIED"' in source
@@ -2467,12 +2474,12 @@ def test_installing_epoch_cannot_stitch_across_worker_b():
     assert not native.advance_installing_epoch(
         rows, nonce="c2", ticks=20, now=20.0, landmark=later, sample={"ordinal": 3})
     assert len(rows) == 1
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert "if installing is None:\n            installing_rows = []" in source
 
 
 def test_observed_copy_checkpoint_is_scoped_and_terminal_actions_remain_forbidden():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source[source.index("def observe_one_start_copy"):
                     source.index("def advance_held_post_convergence")]
     assert "freeze_observed_progress_once(" in branch

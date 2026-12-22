@@ -40,8 +40,9 @@ from types import SimpleNamespace
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (bootvol, fast_path, hilite, launch_custody, modal_alert, native_nvram, newworld, observe,
-                   session, shutdown_wait, siliconsheep, uidump, vnc as vnc_driver)
+                   session, shutdown_wait, siliconsheep, uidump)
 from sse2e.vnc import Vnc
+from sse2e import vnc as vnc_driver
 
 import run_newworld
 import run_newworld_restart
@@ -56,7 +57,7 @@ REPO = SHEEPSHAVER.parent
 SHEEP = SHEEPSHAVER / "tools" / "sheep"
 BOOT_LOCK = SHEEPSHAVER / "tools" / "ns-boot-lock.sh"
 SCREEN_VERDICT = SHEEPSHAVER / "tools" / "ss-screen-verdict.py"
-HFS_DISK_RECEIPT = SHEEPSHAVER / "tools" / "ns_hfs_disk_receipt.py"
+HFS_DISK_RECEIPT = SHEEPSHAVER / "tools" / "diagnostics" / "ns_hfs_disk_receipt.py"
 COHERENT_VMON_PROFILE = "newworld-native-product-v0228"
 COHERENT_VMON_ENV: dict[str, str] = {
     "NS_M18_GUEST_VM_OFF": "0",
@@ -1262,6 +1263,7 @@ def coherent_vmon_boot_command(
             raise ValueError(f"{key} is owned by --native-nvram")
         env_map[key] = val
     env_map.update(native_env)
+    session.apply_console_transport_env(env_map)
     for key, val in env_map.items():
         command += ["--env", f"{key}={val}"]
     emulator_args: list[str] = []
@@ -1967,7 +1969,7 @@ def run_coherent_vmon_lifecycle(args, extra_overlays: dict[str, str],
     native_leg_logs: list[tuple[str, str]] = []
     evidence_path = artifacts / "coherent-vmon-lifecycle.json"
     proc = None
-    vnc: Vnc | None = None
+    vnc = None
     current_log: Path | None = None
     try:
         label1 = f"vmon-life-{uuid.uuid4().hex[:6]}"
@@ -1991,7 +1993,8 @@ def run_coherent_vmon_lifecycle(args, extra_overlays: dict[str, str],
         current_log = boot1_log
         _coherent_wait_ready_count(boot1_log, 1, args.ready_timeout, proc)
         time.sleep(8.0)
-        vnc = Vnc(port=_coherent_vnc_port(boot1_log))
+        legacy = _coherent_vnc_port(boot1_log) if session.resolve_console_transport() == "vnc" else None
+        vnc = session.open_console_for_log(boot1_log, legacy_port=legacy, vnc_factory=Vnc)
         _coherent_open_memory(
             vnc, ui, artifacts, proc, volume_name, label="leg1-initial-on", boot_log=boot1_log,
         )
@@ -2133,7 +2136,8 @@ def run_coherent_vmon_lifecycle(args, extra_overlays: dict[str, str],
             current_log = boot4_log
             _coherent_wait_ready_count(boot4_log, 1, args.ready_timeout, proc)
             time.sleep(8.0)
-            vnc = Vnc(port=_coherent_vnc_port(boot4_log))
+            legacy4 = _coherent_vnc_port(boot4_log) if session.resolve_console_transport() == "vnc" else None
+            vnc = session.open_console_for_log(boot4_log, legacy_port=legacy4, vnc_factory=Vnc)
             live_leg4 = qualify_coherent_vmon_boot(
                 boot4_log.read_text(errors="replace"), expect_vm_active=True,
                 require_dserr_clean=False,
@@ -2341,6 +2345,8 @@ def main(argv: list[str] | None = None) -> int:
     adapter = siliconsheep.PackagedAcceptance(
         args.package_binary, library, emulator=args.emulator,
     )
+    if session.resolve_console_transport() != "vnc":
+        adapter.console_owner_pid = os.getpid()
     request = work / "create.json"
     imported.create_request(request, source)
     created = adapter.create(request)
@@ -2443,9 +2449,11 @@ def main(argv: list[str] | None = None) -> int:
             raise siliconsheep.AcceptanceError("VM observation unexpectedly mounted ExtFS")
         if "DEV_ATI" in text or "[ATI-APER]" in text or "[ATI-MODE]" in text:
             raise siliconsheep.AcceptanceError("VM observation unexpectedly enabled ATI graphics")
-        if optical.vnc_port(vm_home) != port or not run_newworld.wait_for_socket(port, 20.0):
+        if session.resolve_console_transport() == "vnc" and (
+            optical.vnc_port(vm_home) != port or not run_newworld.wait_for_socket(port, 20.0)
+        ):
             raise siliconsheep.AcceptanceError("VM observation lost its isolated VNC identity")
-        vnc = Vnc(port=port)
+        vnc = session.open_console_for_log(boot_log, legacy_port=port, vnc_factory=Vnc, wait_for_vnc=False)
         restart_result: dict[str, object] | None = None
         restart_powerdown = False
         shutdown_completed = False
@@ -2483,11 +2491,13 @@ def main(argv: list[str] | None = None) -> int:
             if restart_ready is None or "[SYSV] osVersion=0x0922" not in post_slice:
                 raise siliconsheep.AcceptanceError(
                     "VM qualification Restart did not return to 9.2.2 Finder")
-            if optical.vnc_port(vm_home) != port or not run_newworld.wait_for_socket(port, 20.0):
+            if session.resolve_console_transport() == "vnc" and (
+                optical.vnc_port(vm_home) != port or not run_newworld.wait_for_socket(port, 20.0)
+            ):
                 raise siliconsheep.AcceptanceError(
                     "VM qualification Restart drifted from its VNC/VM owner")
             vnc.close(shutdown_reactor=False)
-            vnc = Vnc(port=port)
+            vnc = session.open_console_for_log(restart_log, legacy_port=port, vnc_factory=Vnc, wait_for_vnc=False)
             recover_finder_desktop(vnc, ui, artifacts, proc, boot_log=restart_log)
             restart_marker = restart_text.rfind("[READY] desktop settled")
             restart_log_offset = restart_text.find("\n", restart_marker)

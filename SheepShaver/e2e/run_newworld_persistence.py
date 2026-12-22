@@ -22,8 +22,8 @@ import apm as apm_mod  # noqa: E402
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import fast_path, guest_clock, newworld, persistence, shutdown_wait, uidump  # noqa: E402
+from sse2e.vnc import Vnc
 from sse2e import session as session_mod  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 
 import run_newworld  # noqa: E402
 
@@ -152,6 +152,10 @@ def run_phase(args: argparse.Namespace) -> int:
         "--env", f"NS_UI_DUMP_DIR={dump_dir}",
         "--env", "NS_GUEST_CLOCK_TRACE=1",
     ]
+    console_env: dict[str, str] = {}
+    session_mod.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        cmd += ["--env", f"{k}={v}"]
     if hide_overlay is not None:
         cmd += ["--env", hide_overlay]
         result["window"] = f"hidden ({hide_overlay})"
@@ -160,7 +164,7 @@ def run_phase(args: argparse.Namespace) -> int:
         text=True, bufsize=1, env=env)
     reader = run_newworld.OutputReader(proc)
     run_dir: Path | None = None
-    vnc: Vnc | None = None
+    vnc = None
 
     def finish(verdict: str, reason: str, code: int) -> int:
         if run_dir is not None:
@@ -199,12 +203,15 @@ def run_phase(args: argparse.Namespace) -> int:
             boot_log, "[READY] desktop settled", 120.0, proc)
         if ready_mono is None or "[SYSV] osVersion=0x0921" not in boot_text:
             return finish("FAIL", "persistence-artifact boot did not reach the 9.2.1 Finder", 3)
-        prefs = run_dir / "prefs"
-        port_text = newworld.pref_value(prefs, "vncport")
-        port = int(port_text) if port_text and port_text.isdigit() else 0
-        if port <= 0 or not run_newworld.wait_for_socket(port, 15.0):
-            return finish("FAIL", "Finder was ready without its VNC listener", 3)
-        vnc = Vnc(port=port)
+        legacy = None
+        if session_mod.resolve_console_transport() == "vnc":
+            prefs = run_dir / "prefs"
+            port_text = newworld.pref_value(prefs, "vncport")
+            port = int(port_text) if port_text and port_text.isdigit() else 0
+            if port <= 0 or not run_newworld.wait_for_socket(port, 15.0):
+                return finish("FAIL", "Finder was ready without its VNC listener", 3)
+            legacy = port
+        vnc = session_mod.open_console_for_log(boot_log, legacy_port=legacy)
         try:
             if args.phase == "create":
                 result["guest"] = drive_create(vnc, dump_dir, args.volume, args.token)

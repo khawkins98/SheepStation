@@ -58,6 +58,7 @@ from sse2e.session import (  # noqa: E402
     wait_for_port,
 )
 from sse2e.vnc import Vnc  # noqa: E402
+from sse2e import session  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SHEEPSHAVER_DIR = HERE.parent
@@ -259,8 +260,6 @@ def run(args) -> int:
         runner.start()
         _, provenance, launch = nf._validate_provenance(runner)
         result.update(provenance=provenance, launch=launch)
-        if not wait_for_port(runner.vnc_port()):
-            raise RuntimeError("VNC listener unavailable")
         if not drive._await_ready(runner, 150):
             raise RuntimeError("Finder READY not observed")
         waits.restore_settle(
@@ -273,7 +272,9 @@ def run(args) -> int:
             sleep=time.sleep,
         )
         result["finder_answer_s"] = nf._await_finder_answers(runner, timeout=30)
-        vnc = LeaseBoundClient(runner, Vnc(port=runner.vnc_port()))
+        vnc = session.attach_slot_console(
+            runner, wait_fn=lambda _p: True, vnc_factory=Vnc, guarded_factory=LeaseBoundClient,
+        )
         pipeline = guards.GuardPipeline(
             [guards.DSErrGuard(), guards.DiskRepairGuard(), guards.SoftwareUpdateGuard()]
         )

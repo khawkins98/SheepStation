@@ -612,7 +612,7 @@ def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) ->
 def _drive_qd_accel_probe_once(
     guest: GuestSession,
     driver: UiDriver,
-    vnc: Any,
+    console: Any,
     screenshot_path: Path,
     expected_w: int,
     expected_h: int,
@@ -676,10 +676,10 @@ def _drive_qd_accel_probe_once(
         raise RuntimeError(f"QdAccelProbe reported failure window title: {done_match.group(1)!r}")
     done_ticks = int(done_match.group(2))
 
-    vnc.capture(str(screenshot_path))
+    console.capture(str(screenshot_path))
     _, cap_size = base._image_sha256(screenshot_path)
     if cap_size != (expected_w, expected_h):
-        raise RuntimeError(f"VNC size {cap_size} != ({expected_w}, {expected_h})")
+        raise RuntimeError(f"console size {cap_size} != ({expected_w}, {expected_h})")
 
     quit_offset = len(guest.log_text())
     quit_deadline = time.monotonic() + 15.0
@@ -781,7 +781,6 @@ def run_single_equivalence_case(
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
-            console_transport="vnc",
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=360,
@@ -821,10 +820,10 @@ def run_single_equivalence_case(
                 else:
                     raise RuntimeError("TestOut exchange disk did not mount within 45s")
 
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
@@ -837,7 +836,7 @@ def run_single_equivalence_case(
                     record["probe_focus"] = _drive_qd_accel_probe_once(
                         guest,
                         driver,
-                        vnc,
+                        console,
                         run_dir / "qd-accel-post.png",
                         target_w,
                         target_h,
@@ -848,36 +847,32 @@ def run_single_equivalence_case(
                     # Booted with --screen win/1024/768 (which advertises 1024x768,
                     # 800x600, and 640x480):
                     #   1. Run full QdAccelProbe at 1024x768x32 (stride=4096)
-                    #   2. Switch live 1024x768x32 -> 800x600x32 (stride=3200) and capture VNC
+                    #   2. Switch live 1024x768x32 -> 800x600x32 (stride=3200) and capture console
                     #   3. Switch live 800x600x32 -> 640x480x32 (stride=2560), exercise Finder
-                    #      window open/close redraws at 640x480x32, and capture VNC
+                    #      window open/close redraws at 640x480x32, and capture console
                     #   4. Switch live 640x480x32 -> 1024x768x32 (stride=4096; Control Strip
                     #      returns below y=456 > 392) and run full QdAccelProbe #2 bit-exact
                     focus_1024_initial = _drive_qd_accel_probe_once(
                         guest,
                         driver,
-                        vnc,
+                        console,
                         run_dir / "qd-accel-1024x768-initial.png",
                         1024,
                         768,
                     )
-                    vnc.close(shutdown_reactor=False)
-                    guest._vnc_client = None
 
                     sw_800 = base.ensure_guest_mode(endpoint, 800, 600)
-                    vnc = guest.attach_vnc()
-                    vnc.capture(str(run_dir / "mode-switch-800x600.png"))
+                    console = guest.reconnect_console()
+                    console.capture(str(run_dir / "mode-switch-800x600.png"))
                     _, sz_800 = base._image_sha256(run_dir / "mode-switch-800x600.png")
                     if sz_800 != (800, 600):
-                        raise RuntimeError(f"expected 800x600 VNC frame, got {sz_800}")
-                    vnc.close(shutdown_reactor=False)
-                    guest._vnc_client = None
+                        raise RuntimeError(f"expected 800x600 console frame, got {sz_800}")
 
                     sw_640 = base.ensure_guest_mode(endpoint, 640, 480)
-                    vnc = guest.attach_vnc()
+                    console = guest.reconnect_console()
                     driver = UiDriver(
                         session=guest,
-                        vnc=vnc,
+                        console=console,
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=run_dir,
@@ -892,19 +887,17 @@ def run_single_equivalence_case(
                         timeout=30.0,
                         settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
                     )
-                    vnc.capture(str(run_dir / "mode-switch-640x480-finder.png"))
+                    console.capture(str(run_dir / "mode-switch-640x480-finder.png"))
                     _, sz_640 = base._image_sha256(run_dir / "mode-switch-640x480-finder.png")
                     if sz_640 != (640, 480):
-                        raise RuntimeError(f"expected 640x480 VNC frame, got {sz_640}")
+                        raise RuntimeError(f"expected 640x480 console frame, got {sz_640}")
                     finder.close_to_desktop(driver, timeout=25.0)
-                    vnc.close(shutdown_reactor=False)
-                    guest._vnc_client = None
 
                     sw_1024 = base.ensure_guest_mode(endpoint, 1024, 768)
-                    vnc = guest.attach_vnc()
+                    console = guest.reconnect_console()
                     driver = UiDriver(
                         session=guest,
-                        vnc=vnc,
+                        console=console,
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=run_dir,
@@ -915,7 +908,7 @@ def run_single_equivalence_case(
                     focus_1024_back = _drive_qd_accel_probe_once(
                         guest,
                         driver,
-                        vnc,
+                        console,
                         run_dir / "qd-accel-1024x768-back.png",
                         1024,
                         768,
@@ -935,7 +928,7 @@ def run_single_equivalence_case(
                     focus_gen1 = _drive_qd_accel_probe_once(
                         guest,
                         driver,
-                        vnc,
+                        console,
                         run_dir / "qd-accel-gen1.png",
                         target_w,
                         target_h,
@@ -945,7 +938,7 @@ def run_single_equivalence_case(
                     )
                     gen2_log_mark = len(guest.log_text())
                     hilite.finder_shutdown_select(
-                        vnc,
+                        console,
                         item_y=hilite.special_item_y(snap_finder, ("Restart",)),
                         confirm=lambda: session_mod.RESET_ACK_MARKER in guest.current_log_slice(),
                         timeout=30,
@@ -977,7 +970,7 @@ def run_single_equivalence_case(
                     focus_gen2 = _drive_qd_accel_probe_once(
                         guest,
                         driver,
-                        vnc,
+                        console,
                         run_dir / "qd-accel-gen2.png",
                         target_w,
                         target_h,
@@ -1034,7 +1027,7 @@ def run_single_equivalence_case(
 
     fp = fast_path.receipts(boot_log, runner="qd-accel-suite")
     ss_fp_out = subprocess.check_output(
-        [sys.executable, str(TOOLS / "ss-fastpath.py"), str(boot_log_path)],
+        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)],
         text=True,
     ).strip()
     record["fastpath"] = {**fp, "ss_fastpath_cli": ss_fp_out}
@@ -1156,7 +1149,6 @@ def prepare_symmetric_vm_off_seed(
         extra_env=extra_env,
         native=native_nvram.launch_inputs("off"),
         foreground_qualified=True,
-        console_transport="vnc",
         admission_mode="shared",
         allow_exclusive_admission=True,
         timeout=240,
@@ -1166,10 +1158,10 @@ def prepare_symmetric_vm_off_seed(
             seed_slot_run_dir = guest.lease_identity.run_dir
             if not wait_for_desktop(guest.guard, 120.0):
                 raise RuntimeError("VM-off seed boot did not reach Finder desktop")
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
                 session=guest,
-                vnc=vnc,
+                console=console,
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=work_dir,
@@ -1204,7 +1196,7 @@ def prepare_symmetric_vm_off_seed(
             if before.get("requestedOn"):
                 click_pt = tuple(before["off"]["clickPoint"])
                 for _attempt in range(4):
-                    uidump.sync_guest_geometry(vnc, before_snap)
+                    uidump.sync_guest_geometry(console, before_snap)
                     driver.click_when_converged(*click_pt, settle=3.0)
                     time.sleep(1.0)
                     try:
@@ -1500,7 +1492,6 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
             extra_env=extra_env,
             native=native_nvram.launch_inputs("off"),
             foreground_qualified=True,
-            console_transport="vnc",
             admission_mode="shared",
             allow_exclusive_admission=True,
             timeout=300,
@@ -1534,10 +1525,10 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
 
                 record["mode_setup"] = base.ensure_guest_mode(endpoint, target_w, target_h)
 
-                vnc = guest.attach_vnc()
+                console = guest.attach_console()
                 driver = UiDriver(
                     session=guest,
-                    vnc=vnc,
+                    console=console,
                     snapshot_transport=guest.snapshot_transport,
                     dump_dir=guest.dump_dir,
                     artifacts_dir=run_dir,
@@ -1634,7 +1625,7 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                         done_ticks = int(done_match.group(2))
                     else:
                         record["finder_workload"] = base.run_finder_workload(
-                            driver, vnc, run_dir, target_w, target_h
+                            driver, console, run_dir, target_w, target_h
                         )
 
                     rusage_after = base.sample_pid_rusage(emu_pid)
@@ -1647,11 +1638,11 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
                     )
 
                 if args.workload == "quickdraw":
-                    vnc.capture(str(run_dir / "quickdraw-post.png"))
+                    console.capture(str(run_dir / "quickdraw-post.png"))
                     _, qd_cap_size = base._image_sha256(run_dir / "quickdraw-post.png")
                     if qd_cap_size != (target_w, target_h):
                         raise RuntimeError(
-                            f"VNC size after QuickDraw {qd_cap_size} != ({target_w}, {target_h})"
+                            f"console size after QuickDraw {qd_cap_size} != ({target_w}, {target_h})"
                         )
                     quit_offset = len(guest.log_text())
                     quit_deadline = time.monotonic() + 15.0
@@ -1738,7 +1729,7 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
 
     fp = fast_path.receipts(boot_log, runner="qd-accel-bench")
     ss_fp_out = subprocess.check_output(
-        [sys.executable, str(TOOLS / "ss-fastpath.py"), str(boot_log_path)],
+        [sys.executable, str(TOOLS / "diagnostics" / "ss-fastpath.py"), str(boot_log_path)],
         text=True,
     ).strip()
     record["fastpath"] = {**fp, "ss_fastpath_cli": ss_fp_out}

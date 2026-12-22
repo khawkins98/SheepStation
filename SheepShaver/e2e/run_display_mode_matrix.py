@@ -55,8 +55,8 @@ SHEEPSHAVER = HERE.parent
 REPO = SHEEPSHAVER.parent
 TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
-BUILD_IDENTITY = TOOLS / "build-identity"
-SS_FASTPATH = TOOLS / "ss-fastpath.py"
+BUILD_IDENTITY = TOOLS / "core" / "build-identity"
+SS_FASTPATH = TOOLS / "diagnostics" / "ss-fastpath.py"
 DEFAULT_SYSTEM = Path("/Users/Shared/macemu/workloads/quake3-demo/fixture/quake3-installed.dsk")
 DEFAULT_PROBE = SHEEPSHAVER / "build" / "mode-qual-probe" / "ModeQualProbe.bin"
 PROFILE = "newworld-native-product-v0228"
@@ -578,12 +578,12 @@ def capture_and_verify_pattern_png(
     *,
     gamma_half: bool = False,
 ) -> dict[str, Any]:
-    """Capture a fresh non-incremental VNC PNG and verify dimensions + 4-quadrant RGB."""
+    """Capture a fresh console PNG and verify dimensions + 4-quadrant RGB."""
     png_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 12.0
     last_size = (0, 0)
     while time.monotonic() < deadline:
-        driver.vnc._client.captureScreen(str(png_path), incremental=False)
+        driver.console.capture(str(png_path))
         with Image.open(png_path) as img:
             rgb = img.convert("RGB")
             last_size = rgb.size
@@ -640,7 +640,7 @@ def verify_cursor_and_four_corner_hits(
     step: int,
 ) -> dict[str, Any]:
     """Converge authentic pointer on all 4 corners, check cursor_point, and verify hits."""
-    driver.vnc.set_guest_geometry(mode_w, mode_h)
+    driver.console.set_guest_geometry(mode_w, mode_h)
     # Content rect sits at (16, 44) with size (mode_w - 32, mode_h - 88); inset = 28.
     corners = [
         (16 + 28, 44 + 28),
@@ -655,7 +655,7 @@ def verify_cursor_and_four_corner_hits(
         converge_deadline = time.monotonic() + 7.0
         got_pt: tuple[int, int] | None = None
         while time.monotonic() < converge_deadline:
-            driver.vnc.move(tx, ty, settle=0.18)
+            driver.console.move(tx, ty, settle=0.18)
             got_pt = rpc_client.cursor_point()
             if got_pt is not None and abs(got_pt[0] - tx) <= 8 and abs(got_pt[1] - ty) <= 8:
                 break
@@ -665,7 +665,7 @@ def verify_cursor_and_four_corner_hits(
                 f"cursor alignment failed at {mode_w}x{mode_h} corner#{idx} "
                 f"target=({tx},{ty}) cursor_point={got_pt}"
             )
-        driver.vnc.click(tx, ty, settle=0.15)
+        driver.console.click(tx, ty, settle=0.15)
         time.sleep(0.15)
         cursor_witnesses.append({
             "corner": idx,
@@ -685,8 +685,8 @@ def verify_cursor_and_four_corner_hits(
     if hit_ev is None:
         # Retry any missed click once after convergence settle.
         for tx, ty in corners:
-            driver.vnc.move(tx, ty, settle=0.25)
-            driver.vnc.click(tx, ty, settle=0.2)
+            driver.console.move(tx, ty, settle=0.25)
+            driver.console.click(tx, ty, settle=0.2)
         hit_ev = wait_for_mq_title(
             guest,
             offset,
@@ -891,7 +891,6 @@ def run_prepare_no_ati_base(
         native=native_nvram.launch_inputs("on"),
         admission_mode="shared",
         foreground_qualified=True,
-        console_transport="vnc",
         timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
@@ -910,7 +909,7 @@ def run_prepare_no_ati_base(
                 raise RuntimeError("Finder [READY] not reached during ATI-disable prep")
             driver = UiDriver(
                 session=guest,
-                vnc=guest.attach_vnc(),
+                console=guest.attach_console(),
                 snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir,
                 artifacts_dir=prep_dir,
@@ -1014,7 +1013,6 @@ def _execute_single_boot(
                 native=nvram_inputs,
                 admission_mode="shared",
                 foreground_qualified=True,
-                console_transport="vnc",
                 timeout=360,
                 emulator_args=("--ether", "slirp", "--screen", screen_arg),
             ) as guest:
@@ -1044,7 +1042,7 @@ def _execute_single_boot(
                         raise RuntimeError(f"Finder [READY] not reached on leg={leg_name}")
                     driver = UiDriver(
                         session=guest,
-                        vnc=guest.attach_vnc(),
+                        console=guest.attach_console(),
                         snapshot_transport=guest.snapshot_transport,
                         dump_dir=guest.dump_dir,
                         artifacts_dir=leg_dir,
@@ -1648,7 +1646,7 @@ def _workload_finder_restart(
             timeout=15.0,
             step="Finder foreground ready for Special -> Restart",
         )
-        uidump.sync_guest_geometry(driver.vnc, snap_finder)
+        uidump.sync_guest_geometry(driver.console, snap_finder)
         try:
             menus.select_menu(
                 driver, "Special", "Restart", snapshot=snap_finder, allow_shortcut=False,

@@ -47,14 +47,14 @@ SHEEPSHAVER = HERE.parent
 
 from run_newworld_benchmark import (  # noqa: E402
     LifecycleLeaseError, SlotRunner, classify_lease_refusal, file_sha256, git_revision,
-    validate_launch_provenance, wait_for_port,
+    validate_launch_provenance,
 )
 from run_newworld_workload import (  # noqa: E402
     DEFAULT_APPS, DEFAULT_BOOT_922, WORKLOADS,
     _build_media, _capture_state, _launch, _quit, _validated_asset_sha,
 )
-from sse2e import drive, fast_path, rpc, uidump  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
+from sse2e import drive, fast_path, rpc, session, uidump  # noqa: E402
+from sse2e.vnc import Vnc
 
 AUDIO_PROFILE = "newworld-audio"
 WORKLOAD_NAME = "pinball-smoke"
@@ -367,10 +367,7 @@ def run_backend(binary: Path, backend: str, artifacts: Path, mute_hold_s: float,
                        if "ERROR" in line or "[VIDEO]" in line or "FATAL" in line]
             observable = " | ".join(matches) if matches else "no boot banner"
             raise AudioJourneyError("boot", observable)
-        port = runner.vnc_port()
-        if port <= 0 or not runner.action(lambda: wait_for_port(port)):
-            raise AudioJourneyError("boot", "Finder reached but VNC port never opened")
-        vnc = _owned_client(runner, lambda: Vnc(port=port))
+        vnc = _owned_client(runner, lambda: runner.attach_console(guarded=False))
         if not drive._await_ready(runner, 90.0):
             raise AudioJourneyError("boot", "boot event fired but settled [READY] never arrived")
         audio_format = parse_audio_format(runner.log_text())

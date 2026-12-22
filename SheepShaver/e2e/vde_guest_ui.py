@@ -6,8 +6,7 @@ import argparse
 import time
 from pathlib import Path
 
-from sse2e import uidump
-from sse2e.vnc import Vnc
+from sse2e import session, uidump
 
 
 def wait_for_file(path: Path, timeout: float) -> None:
@@ -22,13 +21,21 @@ def wait_for_file(path: Path, timeout: float) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dump-dir", required=True)
-    parser.add_argument("--vnc-port", required=True, type=int)
+    parser.add_argument("--boot-log", type=Path, default=None)
+    parser.add_argument("--vnc-port", type=int, default=0)
     parser.add_argument("--ready-file", required=True, type=Path)
     parser.add_argument("--first-trigger", required=True, type=Path)
     parser.add_argument("--post-trigger", required=True, type=Path)
     args = parser.parse_args()
 
-    vnc = Vnc(port=args.vnc_port)
+    if args.boot_log is not None:
+        vnc = session.open_console_for_log(
+            args.boot_log, legacy_port=args.vnc_port or None,
+        )
+    else:
+        from sse2e.vnc import Vnc
+
+        vnc = Vnc(port=args.vnc_port)
     try:
         for name, parent in (
             ("emu  mac", None),

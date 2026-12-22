@@ -35,9 +35,8 @@ SP.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(HERE))
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
-from sse2e import fast_path  # noqa: E402
+from sse2e import fast_path, session  # noqa: E402
 from sse2e.rpc import RpcClient, RpcError, socket_path_from_log  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 
 REACH = re.compile(r"\[MOTION\] absolute path: sent .*?(\d+) valid samples")
 REACH_SPAN = re.compile(r"guest cursor reached x=\[(-?\d+)\.\.(-?\d+)\] y=\[(-?\d+)\.\.(-?\d+)\]")
@@ -114,6 +113,10 @@ def one_run(tag: str) -> str:
            # adapter/callback/post boundaries; every address uses the documented r24 + 2
            # convention so a mid-instruction false hit cannot manufacture the ledger.
            "--env", f"NS_M18_REACH={reach}"]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        cmd += ["--env", f"{k}={v}"]
     if (os.environ.get("NS_INPUT_DRIVER_IRQ_CENSUS") or
             os.environ.get("NS_INPUT_CURSOR_PATH_PROBE")):
         cmd += ["--env", "NS_M18_DRIVER_IRQ_CENSUS=1"]
@@ -244,7 +247,7 @@ def one_run(tag: str) -> str:
     pre_delivered = 0
     vnc = None
     try:
-        vnc = Vnc(port=port)
+        vnc = session.open_console_for_log(boot_log, legacy_port=port)
         for (x, y) in SWEEP:
             try:
                 vnc.move(x, y, settle=0.7)

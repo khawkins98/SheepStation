@@ -42,8 +42,8 @@ on:
       # behind three green checks. src/kpx_cpu/** also covers check-portable,
       # which compiles ../kpx_cpu/*.cpp into several of its targets.
       - "SheepShaver/tools/*lane*visibility*"
-      - "SheepShaver/tools/lane_source_model.py"
-      - "SheepShaver/tools/instrument-guard-mutation.py"
+      - "SheepShaver/tools/diagnostics/lane_source_model.py"
+      - "SheepShaver/tools/diagnostics/instrument-guard-mutation.py"
       - "SheepShaver/src/kpx_cpu/**"
       # check-portable compiles -I../include; a header change under src/include/**
       # (already listed above) can break the build this job is the only automatic witness for.
@@ -88,8 +88,8 @@ on:
       # behind three green checks. src/kpx_cpu/** also covers check-portable,
       # which compiles ../kpx_cpu/*.cpp into several of its targets.
       - "SheepShaver/tools/*lane*visibility*"
-      - "SheepShaver/tools/lane_source_model.py"
-      - "SheepShaver/tools/instrument-guard-mutation.py"
+      - "SheepShaver/tools/diagnostics/lane_source_model.py"
+      - "SheepShaver/tools/diagnostics/instrument-guard-mutation.py"
       - "SheepShaver/src/kpx_cpu/**"
       # check-portable compiles -I../include; a header change under src/include/**
       # (already listed above) can break the build this job is the only automatic witness for.
@@ -175,9 +175,9 @@ jobs:
       # been shown to go red on the errors it exists to catch.
       - name: Instrument lane-visibility declarations match the dispatcher
         run: |
-          python3 SheepShaver/tools/lane-visibility-audit-test.py
-          python3 SheepShaver/tools/test_lane_visibility_audit.py
-          python3 SheepShaver/tools/lane-visibility-audit.py
+          python3 SheepShaver/tools/tests/lane-visibility-audit-test.py
+          python3 SheepShaver/tools/tests/test_lane_visibility_audit.py
+          python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py
 
       # ns_instrument_guard.h is what makes a zero unprintable without a liveness
       # witness. A guard that has never been shown to FAIL is not a guard, so the
@@ -185,4 +185,4 @@ jobs:
       # case built into a fresh temp dir (a harness that does not force a rebuild
       # reports stale-binary noise that looks exactly like a test gap).
       - name: Instrument guards go red on the defects they exist to catch
-        run: python3 SheepShaver/tools/instrument-guard-mutation.py
+        run: python3 SheepShaver/tools/diagnostics/instrument-guard-mutation.py

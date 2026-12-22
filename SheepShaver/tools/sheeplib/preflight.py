@@ -28,7 +28,7 @@ from .profiles import ResolvedProfile
 TOOLS_DIR = Path(__file__).resolve().parent.parent
 SHEEPSHAVER_DIR = TOOLS_DIR.parent
 DEFAULT_BINARY = SHEEPSHAVER_DIR / "src" / "Unix" / "SheepShaver"
-CHECK_BUILD_FRESH = TOOLS_DIR / "check-build-fresh.sh"
+CHECK_BUILD_FRESH = TOOLS_DIR / "core" / "check-build-fresh.sh"
 
 OK = "ok"
 WARN = "warn"
