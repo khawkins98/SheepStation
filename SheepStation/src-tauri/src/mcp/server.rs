@@ -7,7 +7,7 @@ use crate::mcp::control::{ControlCoordinator, PressedInputState};
 use crate::mcp::redact::scrub_host_paths;
 use crate::mcp::tools::{
     dispatch_tool_call, list_tools_payload, release_pressed_inputs, ClientSessionState, McpBackend,
-    ToolError, ToolServices, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
+    ToolServices, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
     MCP_ERR_UNAUTHORIZED,
 };
 use serde_json::{json, Value};
@@ -325,19 +325,19 @@ fn write_jsonrpc_line(stream: &mut UnixStream, payload: &Value) -> io::Result<()
     stream.flush()
 }
 
-fn send_jsonrpc_error(
+fn send_jsonrpc_error_data(
     stream: &mut UnixStream,
     id: Value,
     code: i64,
     message: &str,
-    reason: Option<&str>,
+    data: Option<Value>,
 ) -> io::Result<()> {
     let mut err_obj = json!({
         "code": code,
         "message": scrub_host_paths(message),
     });
-    if let Some(r) = reason {
-        err_obj["data"] = json!({ "reason": r });
+    if let Some(d) = data {
+        err_obj["data"] = d;
     }
     write_jsonrpc_line(
         stream,
@@ -346,6 +346,22 @@ fn send_jsonrpc_error(
             "id": id,
             "error": err_obj,
         }),
+    )
+}
+
+fn send_jsonrpc_error(
+    stream: &mut UnixStream,
+    id: Value,
+    code: i64,
+    message: &str,
+    reason: Option<&str>,
+) -> io::Result<()> {
+    send_jsonrpc_error_data(
+        stream,
+        id,
+        code,
+        message,
+        reason.map(|r| json!({ "reason": r })),
     )
 }
 
@@ -670,17 +686,14 @@ fn handle_connection(
                                     break;
                                 }
                             }
-                            Err(ToolError {
-                                code,
-                                reason,
-                                message,
-                            }) => {
-                                if send_jsonrpc_error(
+                            Err(err) => {
+                                let data = err.into_jsonrpc_data();
+                                if send_jsonrpc_error_data(
                                     &mut stream,
                                     id,
-                                    code,
-                                    &message,
-                                    Some(&reason),
+                                    err.code,
+                                    &err.message,
+                                    Some(data),
                                 )
                                 .is_err()
                                 {

@@ -400,6 +400,11 @@ pub fn generate_guest_agent_nonce() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Validate a 128-bit (32 lowercase hex chars) `NS_GUEST_AGENT_NONCE` value.
+pub fn is_valid_guest_agent_nonce(nonce: &str) -> bool {
+    nonce.len() == 32 && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn generate_uuid_v4() -> Result<String, String> {
     let mut b = generate_random_bytes::<16>()?;
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -480,6 +485,10 @@ mod tests {
     fn guest_agent_nonce_is_32_lowercase_hex() {
         let nonce = generate_guest_agent_nonce().unwrap();
         assert_eq!(nonce.len(), 32);
-        assert!(nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert!(is_valid_guest_agent_nonce(&nonce));
+        assert!(!is_valid_guest_agent_nonce(""));
+        assert!(!is_valid_guest_agent_nonce("0123456789abcdef0123456789abcde"));
+        assert!(!is_valid_guest_agent_nonce("0123456789ABCDEF0123456789ABCDEF"));
+        assert!(!is_valid_guest_agent_nonce("0123456789abcdef0123456789abcdeg"));
     }
 }

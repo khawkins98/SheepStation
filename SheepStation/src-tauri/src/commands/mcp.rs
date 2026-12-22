@@ -5,12 +5,13 @@ use crate::commands::lifecycle::{
 };
 use crate::error::CommandError;
 use crate::mcp::audit::{AuditQuery, AuditRecord};
-use crate::mcp::auth::PairedClientRecord;
+use crate::mcp::auth::{is_valid_guest_agent_nonce, PairedClientRecord};
 use crate::mcp::consent::{ConsentDecision, McpCapability, PendingConsentPrompt};
 use crate::mcp::control::McpControlStatus;
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::rpc_backend;
 use crate::mcp::tools::{CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError};
+use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use crate::supervisor::{with_borrowed_rpc, AppState};
 use crate::vm;
 use serde::{Deserialize, Serialize};
@@ -109,10 +110,12 @@ impl AppMcpBackend {
         let guard = state.running.lock().ok()?;
         let vm = guard.get(vm_id)?;
         let run_id = vm.run_id.load(Ordering::Acquire);
-        let armed = vm
-            .env_vars
-            .as_ref()
-            .is_some_and(|env| env.get("NS_GUEST_AGENT_ARM").is_some_and(|v| v == "1"));
+        let armed = vm.env_vars.as_ref().is_some_and(|env| {
+            env.get("NS_GUEST_AGENT_ARM").is_some_and(|v| v == "1")
+                && env
+                    .get("NS_GUEST_AGENT_NONCE")
+                    .is_some_and(|n| is_valid_guest_agent_nonce(n))
+        });
         Some((run_id, armed))
     }
 }
@@ -130,9 +133,12 @@ impl McpBackend for AppMcpBackend {
             let running_entry = running_guard.get(&p.id);
             let running = running_entry.is_some();
             let guest_agent_armed = running_entry.is_some_and(|vm| {
-                vm.env_vars
-                    .as_ref()
-                    .is_some_and(|env| env.get("NS_GUEST_AGENT_ARM").is_some_and(|v| v == "1"))
+                vm.env_vars.as_ref().is_some_and(|env| {
+                    env.get("NS_GUEST_AGENT_ARM").is_some_and(|v| v == "1")
+                        && env
+                            .get("NS_GUEST_AGENT_NONCE")
+                            .is_some_and(|n| is_valid_guest_agent_nonce(n))
+                })
             });
             out.push(MacSummary {
                 vm_id: p.id,
@@ -244,8 +250,12 @@ impl McpBackend for AppMcpBackend {
         Ok(json!({ "ok": true }))
     }
 
-    fn agent_request(&self, vm_id: &str, verb: &str, params: &Value) -> Result<Value, ToolError> {
-        rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), verb, params)
+    fn agent_request(
+        &self,
+        vm_id: &str,
+        request: &GuestAgentRequest,
+    ) -> Result<GuestAgentReply, ToolError> {
+        rpc_backend::agent_request_for_dir(&vm::vm_dir_for(vm_id), request)
     }
 
     fn sync_chrome_indicator(&self, vm_id: &str) {

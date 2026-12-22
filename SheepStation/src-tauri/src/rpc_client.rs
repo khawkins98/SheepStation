@@ -721,6 +721,13 @@ pub enum ConsoleEvent {
 }
 
 impl RpcClient {
+    #[cfg(test)]
+    pub fn connect_from_stream_for_test(stream: UnixStream) -> Self {
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+        RpcClient { stream }
+    }
+
     pub fn connect(socket_path: &str) -> Result<Self, String> {
         let path = Path::new(socket_path);
         let stream = UnixStream::connect(path).map_err(|e| format!("RPC connect failed: {}", e))?;

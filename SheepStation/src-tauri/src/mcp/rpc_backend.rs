@@ -3,15 +3,25 @@
 use crate::console_frame::{self, capture_frame_to_png, Channel, Snapshot};
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::tools::{
-    CapturedFrame, MacStatusInfo, ToolError, MCP_ERR_AGENT, MCP_ERR_STALE_SESSION,
+    map_guest_agent_reply, CapturedFrame, MacStatusInfo, ToolError, MCP_ERR_AGENT,
+    MCP_ERR_STALE_SESSION,
 };
-use crate::rpc_client::{self, RpcClient, RpcReadError, UiSnapshotOptions};
-use serde_json::{json, Value};
+use crate::rpc_client::{
+    GuestAgentReply, GuestAgentRequest, RpcClient, RpcReadError, UiSnapshotOptions,
+};
+#[cfg(feature = "mcp-dev-tools")]
+use crate::rpc_client;
+#[cfg(any(test, feature = "mcp-dev-tools"))]
+use serde_json::json;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
+
+static NEXT_AGENT_CORR_NONCE: AtomicU64 = AtomicU64::new(1);
 
 /// Tracks last-observed frame generation/sequence per `vm_id` so `capture_frame` and
 /// `read_session_snapshot` agree on `generation`/`sequence` and detect resize transitions.
@@ -73,8 +83,11 @@ pub fn read_session_snapshot_for_dir(
     let frame = rpc.read_window_frame().map_err(map_rpc_read_err)?;
     let snap_status = rpc.read_snapshot_status().map_err(map_rpc_read_err)?;
     let (generation, sequence) = tracker.get(vm_id, peer_pid);
-    let canvas_w = frame.display_width.filter(|&w| w > 0).unwrap_or(frame.width).max(1);
-    let canvas_h = frame.display_height.filter(|&h| h > 0).unwrap_or(frame.height).max(1);
+    // `WindowFrame.display_width`/`display_height` carry the host monitor bounds
+    // (`SDL_GetDisplayUsableBounds`), whereas `frame.width`/`frame.height` track
+    // the emulator window/canvas bounds.
+    let canvas_w = frame.width.max(1);
+    let canvas_h = frame.height.max(1);
     Ok((
         SessionSnapshot {
             session_id,
@@ -244,44 +257,63 @@ pub fn save_snapshot_for_dir(vm_dir: &Path, _label: Option<&str>) -> Result<Valu
     serde_json::to_value(&reply).map_err(|e| ToolError::internal(e.to_string()))
 }
 
-pub fn agent_request_for_dir(vm_dir: &Path, verb: &str, params: &Value) -> Result<Value, ToolError> {
-    let mut rpc = connect_vm_rpc(vm_dir)?;
-    let payload = json!({
-        "verb": verb,
-        "params": params,
-    });
-    let encoded = serde_json::to_string(&payload).map_err(|e| ToolError::internal(e.to_string()))?;
-    match rpc.invoke_string(rpc_client::METHOD_GUEST_AGENT_REQUEST, &encoded) {
-        Ok(raw) => {
-            if raw.trim().is_empty() {
-                return Ok(json!({ "ok": true }));
-            }
-            let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "raw": raw }));
-            if parsed.get("outcome").and_then(|v| v.as_str()) == Some("refused") {
-                let reason = parsed
-                    .get("reason")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("agent-refused");
-                return Err(ToolError::new(
-                    MCP_ERR_AGENT,
-                    reason,
-                    parsed
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Guest Agent refused the request"),
-                ));
-            }
-            Ok(parsed)
+fn map_agent_rpc_err(err: RpcReadError) -> ToolError {
+    match err {
+        RpcReadError::Transport(msg) => {
+            ToolError::stale("stale-session", msg).with_agent_outcome("stale-session", None)
         }
-        Err(msg) => {
-            let reason = if msg.contains("agent-unarmed") {
-                "agent-unarmed"
-            } else {
-                "agent-unavailable"
-            };
-            Err(ToolError::new(MCP_ERR_AGENT, reason, msg))
+        RpcReadError::Unavailable { reason, .. } => {
+            ToolError::stale("stale-session", reason).with_agent_outcome("stale-session", None)
+        }
+        RpcReadError::Timeout(msg) => {
+            ToolError::new(MCP_ERR_AGENT, "timeout", msg).with_agent_outcome("timeout", None)
+        }
+        RpcReadError::Refused(msg) => {
+            ToolError::new(MCP_ERR_AGENT, "refused", msg).with_agent_outcome("refused", None)
+        }
+        RpcReadError::Protocol(msg) | RpcReadError::InvalidPayload(msg) => {
+            ToolError::new(MCP_ERR_AGENT, "refused", msg).with_agent_outcome("refused", None)
         }
     }
+}
+
+pub fn agent_request_for_dir(
+    vm_dir: &Path,
+    request: &GuestAgentRequest,
+) -> Result<GuestAgentReply, ToolError> {
+    let mut rpc = connect_vm_rpc(vm_dir)?;
+    agent_request_with_client(&mut rpc, request)
+}
+
+pub fn agent_request_with_client(
+    rpc: &mut RpcClient,
+    request: &GuestAgentRequest,
+) -> Result<GuestAgentReply, ToolError> {
+    let mut bound_request = request.clone();
+    let expected_nonce = match bound_request.nonce {
+        Some(ref existing) if !existing.trim().is_empty() => existing.clone(),
+        _ => {
+            let seq = NEXT_AGENT_CORR_NONCE.fetch_add(1, Ordering::Relaxed);
+            let corr = format!("mcp-ga-{}-{seq}", std::process::id());
+            bound_request.nonce = Some(corr.clone());
+            corr
+        }
+    };
+    let reply = rpc
+        .guest_agent_request(&bound_request)
+        .map_err(map_agent_rpc_err)?;
+    if reply.nonce != expected_nonce {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!(
+                "Guest Agent RPC correlation nonce mismatch (expected {:?}, got {:?})",
+                expected_nonce, reply.nonce
+            ),
+        )
+        .with_agent_outcome("refused", reply.os_err));
+    }
+    map_guest_agent_reply(reply)
 }
 
 #[cfg(feature = "mcp-dev-tools")]
@@ -301,6 +333,17 @@ pub fn dev_dump_registers_for_dir(vm_dir: &Path) -> Result<Value, ToolError> {
 }
 
 #[cfg(feature = "mcp-dev-tools")]
+fn resolve_vm_rpc_socket_path(vm_dir: &Path) -> Result<std::path::PathBuf, ToolError> {
+    let discovery = vm_dir.join("rpc_socket");
+    if discovery.exists() {
+        let raw = std::fs::read_to_string(&discovery)
+            .map_err(|e| ToolError::stale("stale-session", e.to_string()))?;
+        return Ok(std::path::PathBuf::from(raw.trim()));
+    }
+    Ok(vm_dir.join("rpc.sock"))
+}
+
+#[cfg(feature = "mcp-dev-tools")]
 pub fn dev_mem_search_for_dir(
     vm_dir: &Path,
     value: u32,
@@ -309,7 +352,7 @@ pub fn dev_mem_search_for_dir(
 ) -> Result<Value, ToolError> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
-    let sock_path = vm_dir.join("rpc.sock");
+    let sock_path = resolve_vm_rpc_socket_path(vm_dir)?;
     let mut stream =
         UnixStream::connect(&sock_path).map_err(|e| ToolError::stale("stale-session", e.to_string()))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -364,7 +407,7 @@ pub fn dev_mem_search_for_dir(
 pub fn dev_set_pref_for_dir(vm_dir: &Path, key: &str, value: &str) -> Result<Value, ToolError> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
-    let sock_path = vm_dir.join("rpc.sock");
+    let sock_path = resolve_vm_rpc_socket_path(vm_dir)?;
     let mut stream =
         UnixStream::connect(&sock_path).map_err(|e| ToolError::stale("stale-session", e.to_string()))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -415,5 +458,195 @@ mod tests {
         let census = build_ui_snapshot_options("foreground", Some("census-v1"));
         assert_eq!(census.ownership, None);
         assert_eq!(census.processes.as_deref(), Some("census-v1"));
+    }
+
+    #[test]
+    fn agent_request_surfaces_all_7_outcomes_scrubs_paths_and_fails_closed() {
+        use crate::rpc_client::{self, GuestAgentOutcome};
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        fn read_rpc_request(stream: &mut UnixStream) -> Value {
+            let mut buf = [0u8; 4];
+            stream.read_exact(&mut buf).unwrap();
+            assert_eq!(i32::from_be_bytes(buf), rpc_client::RPC_MESSAGE_START);
+            stream.read_exact(&mut buf).unwrap();
+            assert_eq!(
+                i32::from_be_bytes(buf),
+                rpc_client::METHOD_GUEST_AGENT_REQUEST
+            );
+            stream.read_exact(&mut buf).unwrap();
+            assert_eq!(i32::from_be_bytes(buf), rpc_client::RPC_TYPE_STRING);
+            stream.read_exact(&mut buf).unwrap();
+            let len = i32::from_be_bytes(buf) as usize;
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).unwrap();
+            stream.read_exact(&mut buf).unwrap();
+            assert_eq!(i32::from_be_bytes(buf), rpc_client::RPC_MESSAGE_END);
+            serde_json::from_slice(&payload).unwrap()
+        }
+
+        fn write_rpc_reply(stream: &mut UnixStream, json_body: &str) {
+            for w in [
+                rpc_client::RPC_MESSAGE_REPLY,
+                rpc_client::RPC_TYPE_STRING,
+                json_body.len() as i32,
+            ] {
+                stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            stream.write_all(json_body.as_bytes()).unwrap();
+            for w in [rpc_client::RPC_MESSAGE_END, rpc_client::RPC_MESSAGE_ACK] {
+                stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+        }
+
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            // 1. ok (with host path in result/detail to verify scrubbing)
+            let req1 = read_rpc_request(&mut server_stream);
+            assert_eq!(req1["verb"], "list_finder_windows");
+            let n1 = req1["nonce"].as_str().unwrap().to_string();
+            write_rpc_reply(
+                &mut server_stream,
+                &json!({
+                    "ok": true,
+                    "trust": "guest-cooperative",
+                    "nonce": n1,
+                    "outcome": "ok",
+                    "os_err": 0,
+                    "result": {
+                        "windows": [{ "index": 1, "name": "Macintosh HD", "visible": true }],
+                        "count": 1,
+                        "truncated": false,
+                        "leaked_hint": "/Users/alice/Private/Mac.dsk"
+                    },
+                    "detail": "ok via /tmp/slot0/rpc_socket"
+                })
+                .to_string(),
+            );
+
+            // 2..7: agent-absent, agent-busy, timeout, refused, guest-error, stale-session
+            for (outcome, os_err, detail) in [
+                ("agent-absent", Value::Null, "no guest agent poll observed"),
+                ("agent-busy", Value::Null, "another request in flight"),
+                ("timeout", Value::Null, "timed out after 5000ms"),
+                ("refused", Value::Null, "agent-unarmed"),
+                ("guest-error", json!(-1712), "guest-error(-1712)"),
+                ("stale-session", Value::Null, "guest session reset"),
+            ] {
+                let req = read_rpc_request(&mut server_stream);
+                let n = req["nonce"].as_str().unwrap().to_string();
+                write_rpc_reply(
+                    &mut server_stream,
+                    &json!({
+                        "ok": false,
+                        "trust": "guest-cooperative",
+                        "nonce": n,
+                        "outcome": outcome,
+                        "os_err": os_err,
+                        "result": null,
+                        "detail": detail,
+                    })
+                    .to_string(),
+                );
+            }
+
+            // 8. Forged ok=false with outcome="ok" must NOT fabricate success
+            let req8 = read_rpc_request(&mut server_stream);
+            let n8 = req8["nonce"].as_str().unwrap().to_string();
+            write_rpc_reply(
+                &mut server_stream,
+                &json!({
+                    "ok": false,
+                    "trust": "guest-cooperative",
+                    "nonce": n8,
+                    "outcome": "ok",
+                    "os_err": null,
+                    "result": null,
+                    "detail": "contradictory reply"
+                })
+                .to_string(),
+            );
+
+            // 9. Correlation nonce mismatch must fail closed
+            let _req9 = read_rpc_request(&mut server_stream);
+            write_rpc_reply(
+                &mut server_stream,
+                &json!({
+                    "ok": true,
+                    "trust": "guest-cooperative",
+                    "nonce": "wrong-nonce",
+                    "outcome": "ok",
+                    "os_err": 0,
+                    "result": null,
+                    "detail": "ok"
+                })
+                .to_string(),
+            );
+
+            // 10. RPC_MESSAGE_FAILURE -> refused
+            let _req10 = read_rpc_request(&mut server_stream);
+            server_stream
+                .write_all(&rpc_client::RPC_MESSAGE_FAILURE.to_be_bytes())
+                .unwrap();
+        });
+
+        let (peer_client, _peer_unused) = UnixStream::pair().unwrap();
+        drop(_peer_unused);
+        let dir = std::env::temp_dir().join(format!("ss-rpc-agent-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Verify RpcClient stream works directly with agent_request_with_client.
+        drop(peer_client);
+
+        let mut client = RpcClient::connect_from_stream_for_test(client_stream);
+        let ok_reply = agent_request_with_client(
+            &mut client,
+            &GuestAgentRequest::list_finder_windows(Some(8)),
+        )
+        .unwrap();
+        assert!(ok_reply.ok);
+        assert_eq!(ok_reply.outcome, GuestAgentOutcome::Ok);
+        let res_str = ok_reply.result.as_ref().unwrap().to_string();
+        assert!(!res_str.contains("/Users/alice"));
+        assert!(res_str.contains("<redacted-path>"));
+        assert!(!ok_reply.detail.contains("/tmp/slot0"));
+
+        for (req, expected_code, expected_reason) in [
+            (GuestAgentRequest::open_app(Some("SimpleText"), None), MCP_ERR_AGENT, "agent-absent"),
+            (GuestAgentRequest::activate(Some("Finder"), None), MCP_ERR_AGENT, "agent-busy"),
+            (GuestAgentRequest::quit(Some("SimpleText"), Some("ttxt")), MCP_ERR_AGENT, "timeout"),
+            (GuestAgentRequest::open_doc("Macintosh HD:ReadMe", None, Some("ttxt")), MCP_ERR_AGENT, "refused"),
+            (GuestAgentRequest::quit(Some("Script Editor"), Some("ToyS")), MCP_ERR_AGENT, "guest-error"),
+            (GuestAgentRequest::list_finder_windows(None), MCP_ERR_STALE_SESSION, "stale-session"),
+        ] {
+            let err = agent_request_with_client(&mut client, &req).unwrap_err();
+            assert_eq!(err.code, expected_code);
+            assert_eq!(err.reason, expected_reason);
+            let data = err.into_jsonrpc_data();
+            assert_eq!(data["outcome"], expected_reason);
+            assert_eq!(data["trust"], "guest-cooperative");
+            if expected_reason == "guest-error" {
+                assert_eq!(data["os_err"], -1712);
+            }
+        }
+
+        let err8 = agent_request_with_client(&mut client, &GuestAgentRequest::list_finder_windows(None))
+            .unwrap_err();
+        assert_eq!(err8.code, MCP_ERR_AGENT);
+        assert_eq!(err8.reason, "refused");
+
+        let err9 = agent_request_with_client(&mut client, &GuestAgentRequest::list_finder_windows(None))
+            .unwrap_err();
+        assert_eq!(err9.code, MCP_ERR_AGENT);
+        assert_eq!(err9.reason, "refused");
+
+        let err10 = agent_request_with_client(&mut client, &GuestAgentRequest::list_finder_windows(None))
+            .unwrap_err();
+        assert_eq!(err10.code, MCP_ERR_AGENT);
+        assert_eq!(err10.reason, "refused");
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
