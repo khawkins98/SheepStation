@@ -97,40 +97,15 @@ mkdir -p \
   "$APPDIR/usr/share/icons/hicolor/128x128/apps" \
   "$APPDIR/usr/share/icons/hicolor/32x32/apps" \
   "$RES_DIR/docs" \
-  "$RES_DIR/launcher/SheepShaver/tools/ether-ndrv" \
-  "$RES_DIR/launcher/SheepShaver/tools/sheeplib" \
-  "$RES_DIR/launcher/SheepShaver/tools/boot-profiles" \
-  "$RES_DIR/launcher/SheepShaver/tools/prefs-templates" \
-  "$RES_DIR/launcher/SheepShaver/e2e/sse2e"
+  "$RES_DIR/ether-ndrv"
 
 install -m755 "$UNIX_DIR/SheepShaver" "$APPDIR/usr/bin/SheepShaver"
 install -m755 "$TAURI_DIR/src-tauri/target/release/silicon-sheep" "$APPDIR/usr/bin/SheepStation"
 
 # Stage all Tauri bundle.resources beside $APPDIR/usr/bin/SheepStation so
-# ../Resources/{docs/FAQ.md,launcher/...} resolves at runtime.
+# ../Resources/{docs/FAQ.md,ether-ndrv/ethernet-pci.pef} resolves at runtime.
 install -m644 "$REPO_ROOT/docs/FAQ.md" "$RES_DIR/docs/FAQ.md"
-install -m644 "$REPO_ROOT/SheepShaver/tools/ether-ndrv/ethernet-pci.pef" "$RES_DIR/launcher/SheepShaver/tools/ether-ndrv/ethernet-pci.pef"
-install -m755 "$REPO_ROOT/SheepShaver/tools/sheep" "$RES_DIR/launcher/SheepShaver/tools/sheep"
-install -m755 "$REPO_ROOT/SheepShaver/tools/ss-screen-verdict.py" "$RES_DIR/launcher/SheepShaver/tools/ss-screen-verdict.py"
-install -m755 "$REPO_ROOT/SheepShaver/tools/ss-slot-boot.sh" "$RES_DIR/launcher/SheepShaver/tools/ss-slot-boot.sh"
-install -m755 "$REPO_ROOT/SheepShaver/tools/ss-reap.sh" "$RES_DIR/launcher/SheepShaver/tools/ss-reap.sh"
-install -m755 "$REPO_ROOT/SheepShaver/tools/boot-signature.sh" "$RES_DIR/launcher/SheepShaver/tools/boot-signature.sh"
-install -m755 "$REPO_ROOT/SheepShaver/tools/build-identity" "$RES_DIR/launcher/SheepShaver/tools/build-identity"
-install -m755 "$REPO_ROOT/SheepShaver/tools/ns_flock.py" "$RES_DIR/launcher/SheepShaver/tools/ns_flock.py"
-install -m755 "$REPO_ROOT/SheepShaver/tools/ss-media-release.py" "$RES_DIR/launcher/SheepShaver/tools/ss-media-release.py"
-install -m644 "$REPO_ROOT/SheepShaver/tools/ss-arming-receipts.py" "$RES_DIR/launcher/SheepShaver/tools/ss-arming-receipts.py"
-install -m755 "$REPO_ROOT/SheepShaver/tools/chrp-transition-custody.py" "$RES_DIR/launcher/SheepShaver/tools/chrp-transition-custody.py"
-install -m644 "$REPO_ROOT/SheepShaver/tools/assets.toml" "$RES_DIR/launcher/SheepShaver/tools/assets.toml"
-install -m644 "$REPO_ROOT/SheepShaver/tools/apm.py" "$RES_DIR/launcher/SheepShaver/tools/apm.py"
-install -m755 "$REPO_ROOT/SheepShaver/tools/apm-tool" "$RES_DIR/launcher/SheepShaver/tools/apm-tool"
-install -m644 "$REPO_ROOT/SheepShaver/tools/ata_driver.py" "$RES_DIR/launcher/SheepShaver/tools/ata_driver.py"
-install -m644 "$REPO_ROOT/SheepShaver/tools/ns_hfs_disk_receipt.py" "$RES_DIR/launcher/SheepShaver/tools/ns_hfs_disk_receipt.py"
-install -m644 "$REPO_ROOT/SheepShaver/tools/native-hfsplus.py" "$RES_DIR/launcher/SheepShaver/tools/native-hfsplus.py"
-install -m644 "$REPO_ROOT/SheepShaver/e2e/sse2e/shutdown_wait.py" "$RES_DIR/launcher/SheepShaver/e2e/sse2e/shutdown_wait.py"
-install -m644 "$REPO_ROOT/SheepShaver/e2e/sse2e/guest_software_update.py" "$RES_DIR/launcher/SheepShaver/e2e/sse2e/guest_software_update.py"
-install -m644 "$REPO_ROOT/SheepShaver/tools/sheeplib"/*.py "$REPO_ROOT/SheepShaver/tools/sheeplib"/*.json "$RES_DIR/launcher/SheepShaver/tools/sheeplib/"
-install -m644 "$REPO_ROOT/SheepShaver/tools/boot-profiles"/*.profile "$RES_DIR/launcher/SheepShaver/tools/boot-profiles/"
-install -m644 "$REPO_ROOT/SheepShaver/tools/prefs-templates"/*.prefs "$RES_DIR/launcher/SheepShaver/tools/prefs-templates/"
+install -m644 "$REPO_ROOT/SheepShaver/tools/ether-ndrv/ethernet-pci.pef" "$RES_DIR/ether-ndrv/ethernet-pci.pef"
 install -m644 "$SCRIPT_DIR/io.github.khawkins98.SheepStation.desktop" \
   "$APPDIR/usr/share/applications/io.github.khawkins98.SheepStation.desktop"
 install -m644 "$SCRIPT_DIR/io.github.khawkins98.SheepStation.desktop" \

@@ -12,7 +12,7 @@ use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
     mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
-    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer, python_runtime,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
     ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
 };

@@ -95,6 +95,7 @@ KEY_PATHSPECS = (
     ":(glob)SheepShaver/src/machine/nvram_*",
     "docs/newworld-boot/fixtures",
     "SheepShaver/tools/testdata/hfs-fitted-names.json",
+    "SheepShaver/tools/sheeplib/catalog-seed.json",
     "SheepShaver/tools/sheep",  # main.rs embeds the launcher in its isolation contract test
 )
 

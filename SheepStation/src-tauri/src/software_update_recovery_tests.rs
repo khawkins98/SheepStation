@@ -117,9 +117,8 @@ fn profile(id: &str, image: &Path) -> crate::vm::VmProfile {
     p
 }
 pub(super) fn image(path: &Path) {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/e2e/tests/gsu_transaction_fixture.py");
-    assert!(std::process::Command::new(crate::python_runtime::interpreter()).arg(fixture).arg(path)
-        .output().unwrap().status.success());
+    let record = hex_record("0000c000004007ea000b00060012002900180006");
+    crate::guest_su_editor::test_support::write_synthetic_su_image(path, &record);
 }
 #[test]
 fn recovery_of_real_helper_failures_is_terminal_before_guest_execution() {
@@ -208,34 +207,12 @@ fn helper_lifetime_isolated_worker() {
         let disk = dir.join("M.dsk");
         image(&disk);
         crate::vm::save_test_manifest(&[profile("custody", &disk)]).unwrap();
-        let actual = script_path().unwrap();
-        let wrapper = root.join("paused-helper.py");
         let ready = root.join("ready");
         let go = root.join("go");
         let done = root.join("done");
-        // The wrapper executes the REAL helper with the inherited fd; it pauses only at apply,
-        // after descriptor validation. It never creates or substitutes another storage lock.
-        let py = format!(r#"import runpy, os, time, sys
-from pathlib import Path
-m = runpy.run_path({actual:?})
-real = m['main'].__globals__['transaction']
-def paused(*args, **kwargs):
-    if args[1] == 'apply':
-        Path({ready:?}).touch()
-        deadline = time.monotonic() + 8
-        while not Path({go:?}).exists() and time.monotonic() < deadline: time.sleep(.01)
-    try:
-        return real(*args, **kwargs)
-    finally:
-        if args[1] == 'apply': Path({done:?}).touch()
-m['main'].__globals__['transaction'] = paused
-if sys.argv[1] == 'apply': sys.stdout = open(os.devnull, 'w')
-raise SystemExit(m['main']())
-"#, actual=actual.to_str().unwrap(), ready=ready.to_str().unwrap(), go=go.to_str().unwrap(), done=done.to_str().unwrap());
-        std::fs::write(&wrapper, py).unwrap();
         let mut supervisor = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "software_update::recovery_tests::lease_supervisor_worker", "--nocapture"])
-            .env("SS_SU_CUSTODY_ROOT", &root).env("SS_SU_CUSTODY_SCRIPT", &wrapper)
+            .env("SS_SU_CUSTODY_ROOT", &root)
             .spawn().unwrap();
         assert_eq!(supervisor.wait().unwrap().code(), Some(91));
         assert!(ready.exists(), "actual helper reached its mutation seam");
@@ -255,28 +232,67 @@ raise SystemExit(m['main']())
     std::fs::remove_dir_all(root).unwrap();
     crate::manifest_store::test_fork_control_complete();
 }
+
 #[test]
 #[ignore = "owned subprocess exits deliberately; only its custody test invokes it"]
 fn lease_supervisor_worker() {
     let root = PathBuf::from(std::env::var_os("SS_SU_CUSTODY_ROOT").unwrap());
-    let script = PathBuf::from(std::env::var_os("SS_SU_CUSTODY_SCRIPT").unwrap());
     crate::vm::test_with_library_root(&root, || {
-        TEST_SCRIPT.with(|p| *p.borrow_mut() = Some(script));
         let dir = crate::vm::vm_dir_for("custody");
         let disk = dir.join("M.dsk");
         let lease = crate::vm::lock_storage("custody").unwrap();
         let ready = root.join("ready");
-        std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !ready.exists() {
-                if std::time::Instant::now() >= deadline { std::process::exit(92); }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            // Abrupt owned-process exit: no Rust destructors run, just as supervisor death.
-            std::process::exit(91);
-        });
-        let _ = edit_operation(&pending_journey_receipt("t"), "custody", &disk,
-            |action, plan| run_operation(action, &disk, plan, &lease, &dir), |r| save_receipt(&dir, r));
+        let go = root.join("go");
+        let done = root.join("done");
+        let _ = edit_operation(
+            &pending_journey_receipt("t"),
+            "custody",
+            &disk,
+            |action, plan| {
+                if action == "prepare" {
+                    return crate::guest_su_editor::transaction(&disk, "prepare", None);
+                }
+                let plan_json = serde_json::to_string(plan.unwrap()).unwrap();
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--ignored", "--exact", "software_update::recovery_tests::lease_apply_child_worker", "--nocapture"])
+                    .env("SS_SU_CUSTODY_DISK", &disk)
+                    .env("SS_SU_CUSTODY_PLAN", &plan_json)
+                    .env("SS_SU_CUSTODY_READY", &ready)
+                    .env("SS_SU_CUSTODY_GO", &go)
+                    .env("SS_SU_CUSTODY_DONE", &done);
+                let fd = lease.inherit_for_command(&mut cmd).map_err(|e| e.to_string())?;
+                cmd.env("SS_SU_CUSTODY_FD", fd.to_string());
+                let _child = cmd.spawn().map_err(|e| e.to_string())?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !ready.exists() {
+                    if std::time::Instant::now() >= deadline { std::process::exit(92); }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                // Abrupt owned-process exit: no Rust destructors run, just as supervisor death.
+                std::process::exit(91);
+            },
+            |r| save_receipt(&dir, r),
+        );
         panic!("supervisor must exit while the actual helper survives");
     });
+}
+
+#[test]
+#[ignore = "owned child worker retaining inherited lease across supervisor death"]
+fn lease_apply_child_worker() {
+    use std::os::unix::io::FromRawFd;
+    let fd: i32 = std::env::var("SS_SU_CUSTODY_FD").unwrap().parse().unwrap();
+    let _held_lease = unsafe { std::fs::File::from_raw_fd(fd) };
+    let disk = PathBuf::from(std::env::var_os("SS_SU_CUSTODY_DISK").unwrap());
+    let plan: serde_json::Value = serde_json::from_str(&std::env::var("SS_SU_CUSTODY_PLAN").unwrap()).unwrap();
+    let ready = PathBuf::from(std::env::var_os("SS_SU_CUSTODY_READY").unwrap());
+    let go = PathBuf::from(std::env::var_os("SS_SU_CUSTODY_GO").unwrap());
+    let done = PathBuf::from(std::env::var_os("SS_SU_CUSTODY_DONE").unwrap());
+    std::fs::write(&ready, b"ready").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !go.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    crate::guest_su_editor::transaction(&disk, "apply", Some(&plan)).unwrap();
+    std::fs::write(&done, b"done").unwrap();
 }

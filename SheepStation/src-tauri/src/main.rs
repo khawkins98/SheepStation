@@ -16,7 +16,18 @@ mod nvram_reset;
 mod manifest_store;
 mod full_state;
 mod native_target;
-mod python_runtime;
+mod mac_roman;
+mod ata_driver;
+mod apm;
+mod hfs_receipt;
+mod hfs_classic;
+mod preformat;
+mod media_ops;
+mod guest_su_editor;
+mod staging_ops;
+mod shutdown_wait;
+mod ns_flock;
+mod native_launcher;
 mod volumes;
 mod vde_setup;
 mod printer;
@@ -333,9 +344,6 @@ macro_rules! silicon_sheep_invoke_handler {
 
 
 fn main() {
-    // First, before any thread: a release app runs its launcher scripts on the Python it
-    // carries, not launchd's /usr/bin/python3 (3.9, no tomllib). No-op in a development build.
-    python_runtime::install();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|arg| arg == "--nvram-exec") {
         std::process::exit(nvram_cli::run(&args[2..]).unwrap_or_else(|detail| {

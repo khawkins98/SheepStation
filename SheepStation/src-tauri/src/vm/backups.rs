@@ -4,20 +4,10 @@ pub(super) fn validate_recovery_media(record: &DiskBackup, path: &Path) -> Resul
     if record.newworld_boot_role.as_deref() != Some(NEWWORLD_BOOT_INSTALLED) {
         return Ok(());
     }
-    let sheep = crate::find_sheep_cli()
-        .ok_or("Could not locate the sheep media validator for an installed-disk restore")?;
-    let output = std::process::Command::new(sheep)
-        .args(["media", "inspect"])
-        .arg(path)
-        .output()
-        .map_err(|e| format!("Could not validate recovery media: {}", e))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || !stdout.lines().any(|line| line == "ATA driver       yes") {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "Recovery disk is not a bootable ATA/APM system disk: {}",
-            detail.trim()
-        ));
+    let info = crate::media_ops::inspect_media(path)
+        .map_err(|detail| format!("Recovery disk is not a bootable ATA/APM system disk: {detail}"))?;
+    if !info.has_ata_driver {
+        return Err("Recovery disk is not a bootable ATA/APM system disk: missing Apple_Driver_ATA".into());
     }
     Ok(())
 }

@@ -40,7 +40,7 @@ fn helper_found(path: Option<&OsStr>) -> bool {
         // Finder launches may lack the user-installed binary directories on PATH.
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from))
         .filter(|dir| dir.is_absolute())
-        .any(|dir| crate::python_runtime::is_executable_file(&dir.join("vde_switch")))
+        .any(|dir| crate::staging_ops::is_executable_file(&dir.join("vde_switch")))
 }
 
 fn socket_hint(endpoint: &str) -> Option<bool> {

@@ -24,32 +24,33 @@ fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
     super::validate_newworld_env_vars(Some(&env)).unwrap();
 
     let cmd = super::build_native_newworld_command(
-        "boot",
-        "/usr/local/bin/sheep",
         "/usr/local/bin/SheepShaver",
         None,
         None,
         Some("/tmp/Test Mac.sheepvm/system.dsk"),
         None,
-        Some(std::path::Path::new("/tmp/Test Mac.sheepvm")),
+        std::path::Path::new("/tmp/Test Mac.sheepvm"),
         Some(&env),
     )
     .unwrap();
-    let args: Vec<String> = cmd
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
+    let envs: HashMap<String, String> = cmd
+        .get_envs()
+        .filter_map(|(k, v)| {
+            v.map(|val| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    val.to_string_lossy().into_owned(),
+                )
+            })
+        })
         .collect();
-    for expected in [
-        "NS_RESTORE_SNAPSHOT=/tmp/Test Mac.sheepvm/snapshots/snap-1",
-        "NS_SNAPSHOT_RAM_MMAP=1",
-        "NS_RESTORE_RTC_RESYNC=1",
-        "NS_RESTORE_MAC=52:54:00:ab:cd:ef",
+    for (k, v) in [
+        ("NS_RESTORE_SNAPSHOT", "/tmp/Test Mac.sheepvm/snapshots/snap-1"),
+        ("NS_SNAPSHOT_RAM_MMAP", "1"),
+        ("NS_RESTORE_RTC_RESYNC", "1"),
+        ("NS_RESTORE_MAC", "52:54:00:ab:cd:ef"),
     ] {
-        assert!(
-            args.windows(2)
-                .any(|w| w[0] == "--setenv" && w[1] == expected),
-            "missing --setenv {expected} in {args:?}"
-        );
+        assert_eq!(envs.get(k).map(String::as_str), Some(v), "missing env {k}");
     }
 
     let minimal = super::build_restore_snapshot_env(bundle, Some(false), None).unwrap();
@@ -448,9 +449,8 @@ use super::{
     build_direct_emulator_command, build_native_newworld_command,
     build_native_newworld_command_with_transport, build_newworld_boot_command,
     build_newworld_boot_command_with_transport, build_newworld_persistent_boot_command,
-    build_newworld_persistent_boot_command_with_transport, build_newworld_preflight_command,
-    checkout_sheep_cli_candidate, duplicate_launch_rejection, emulator_processes_from_lease,
-    ensure_shared_folder_change_allowed, find_sheep_cli_in, force_stop_vm_for_state,
+    build_newworld_persistent_boot_command_with_transport, duplicate_launch_rejection,
+    emulator_processes_from_lease, ensure_shared_folder_change_allowed, force_stop_vm_for_state,
     get_writable_volumes_for_state, guest_vm_requested, observe_samepid_restart,
     observe_vm_shadow_publication, observe_vm_state, parse_guest_virtual_memory,
     parse_last_json_line, parse_ui_acceptance_library, preflight_shared_folder,
@@ -857,60 +857,16 @@ fn background_and_prefs_child() {
 }
 
 #[test]
-fn checkout_launcher_candidate_is_independent_of_the_working_directory() {
-    let checkout = checkout_sheep_cli_candidate().unwrap();
-    let expected = checkout
-        .canonicalize()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    // No executable-relative or cwd-relative candidate can resolve in this unrelated dir.
-    let unrelated = std::env::temp_dir().join(format!("absent-launcher-{}", std::process::id()));
-    assert_eq!(
-        find_sheep_cli_in(None, None, Some(unrelated.clone()), Some(checkout)),
-        Some(expected)
-    );
-    assert_eq!(find_sheep_cli_in(None, None, Some(unrelated), None), None);
+fn checkout_launcher_ethernet_pef_exists_for_tests() {
+    let pef = crate::native_launcher::find_ethernet_pci_pef();
+    assert!(pef.is_some(), "expected ethernet-pci.pef in checkout");
 }
 
 #[test]
-fn launcher_discovery_preserves_runtime_precedence() {
-    let root = std::env::temp_dir().join(format!("launcher-precedence-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(root.clone());
-    let explicit = root.join("explicit");
-    let packaged = root.join("App/Contents/Resources/launcher/SheepShaver/tools/sheep");
-    let cwd = root.join("runtime/SheepShaver/tools/sheep");
-    let checkout = root.join("build/sheep");
-    let executable = root.join("App/Contents/MacOS/SheepStation");
-    fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    for path in [&explicit, &packaged, &cwd, &checkout] {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fixture").unwrap();
-    }
-    let discover = |override_path| {
-        find_sheep_cli_in(
-            override_path,
-            Some(executable.clone()),
-            Some(root.join("runtime")),
-            Some(checkout.clone()),
-        )
-    };
-    let resolved = |path: &Path| Some(path.canonicalize().unwrap().to_string_lossy().into_owned());
-    assert_eq!(discover(Some(explicit.clone())), resolved(&explicit));
-    assert_eq!(discover(None), resolved(&packaged));
-    fs::remove_file(&packaged).unwrap();
-    assert_eq!(discover(None), resolved(&cwd));
-    fs::remove_file(&cwd).unwrap();
-    assert_eq!(discover(None), resolved(&checkout));
-    fs::remove_file(&checkout).unwrap();
-    assert_eq!(discover(None), None);
+fn unused_dummy_launcher_replacement_note() {
+    // Launcher binary discovery moved cleanly to `native_launcher::find_ethernet_pci_pef_in`
+    // and direct `find_emulator_binary`. Keep this placeholder test lightweight.
+    checkout_launcher_ethernet_pef_exists_for_tests();
 }
 
 // ------------------------------------------------------------ writable volumes (#1012)
@@ -1351,30 +1307,33 @@ fn hosted_opengl_defaults_off_and_scrubs_unowned_launch_flag() {
     .unwrap();
     ss_env.insert(super::HOSTED_OPENGL_ENV.into(), "1".into());
     let ss_cmd = super::build_newworld_persistent_boot_command_with_transport(
-        "sheep",
         "SheepShaver",
         "/tmp/system.dsk",
         None,
         6,
         std::path::Path::new("/tmp/Mac.sheepvm"),
+        false,
         Some(&ss_env),
         super::vm::ConsoleTransport::Sdl3,
         "SheepStation GL Mac",
+        None,
     )
     .unwrap();
-    let ss_args: Vec<_> = ss_cmd.get_args().collect();
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_SHEEPSTATION_DISPLAY=1"]));
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_ATI_APERTURES=0"]));
+    let ss_envs: HashMap<_, _> = ss_cmd
+        .get_envs()
+        .filter_map(|(k, v)| {
+            v.map(|val| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    val.to_string_lossy().into_owned(),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(ss_envs.get("NS_SHEEPSTATION_DISPLAY").map(String::as_str), Some("1"));
+    assert_eq!(ss_envs.get("NS_OPENGL_SPIKE").map(String::as_str), Some("1"));
+    assert_eq!(ss_envs.get("NS_M18_DEV_ATI").map(String::as_str), Some("0"));
+    assert_eq!(ss_envs.get("NS_M18_ATI_APERTURES").map(String::as_str), Some("0"));
 
     for ineligible in [
         serde_json::json!({
@@ -1452,27 +1411,32 @@ fn hosted_opengl_routes_the_prepared_fixture_through_the_managed_launcher() {
     .unwrap();
     super::apply_hosted_opengl_env(&profile, Some(&binding), &mut env).unwrap();
     let cmd = super::build_newworld_persistent_boot_command_with_transport(
-        "sheep",
         "SheepShaver",
         prepared,
         None,
         partition,
         std::path::Path::new("/tmp/Mac.sheepvm"),
+        false,
         Some(&env),
         super::vm::ConsoleTransport::Sdl3,
         "Test Mac",
+        None,
     )
     .unwrap();
-    let args: Vec<_> = cmd.get_args().collect();
-    assert!(args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
-    assert!(args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
-    assert!(args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_ATI_APERTURES=0"]));
+    let envs: HashMap<_, _> = cmd
+        .get_envs()
+        .filter_map(|(k, v)| {
+            v.map(|val| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    val.to_string_lossy().into_owned(),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(envs.get("NS_OPENGL_SPIKE").map(String::as_str), Some("1"));
+    assert_eq!(envs.get("NS_M18_DEV_ATI").map(String::as_str), Some("0"));
+    assert_eq!(envs.get("NS_M18_ATI_APERTURES").map(String::as_str), Some("0"));
 
     let mut ss_profile = profile.clone();
     ss_profile.graphics_adapter = Some("sheepstation".into());
@@ -1485,27 +1449,32 @@ fn hosted_opengl_routes_the_prepared_fixture_through_the_managed_launcher() {
     .unwrap();
     super::apply_hosted_opengl_env(&ss_profile, Some(&binding), &mut ss_env).unwrap();
     let ss_cmd = super::build_newworld_persistent_boot_command_with_transport(
-        "sheep",
         "SheepShaver",
         prepared,
         None,
         partition,
         std::path::Path::new("/tmp/Mac.sheepvm"),
+        false,
         Some(&ss_env),
         super::vm::ConsoleTransport::Sdl3,
         "Test Mac",
+        None,
     )
     .unwrap();
-    let ss_args: Vec<_> = ss_cmd.get_args().collect();
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_SHEEPSTATION_DISPLAY=1"]));
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_OPENGL_SPIKE=1"]));
-    assert!(ss_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_DEV_ATI=0"]));
+    let ss_envs: HashMap<_, _> = ss_cmd
+        .get_envs()
+        .filter_map(|(k, v)| {
+            v.map(|val| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    val.to_string_lossy().into_owned(),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(ss_envs.get("NS_SHEEPSTATION_DISPLAY").map(String::as_str), Some("1"));
+    assert_eq!(ss_envs.get("NS_OPENGL_SPIKE").map(String::as_str), Some("1"));
+    assert_eq!(ss_envs.get("NS_M18_DEV_ATI").map(String::as_str), Some("0"));
 
     let mut ati_profile = profile.clone();
     ati_profile.ati_graphics = true;
@@ -2476,107 +2445,67 @@ fn create_vm_import_uses_readable_original_and_publishes_writable_copy() {
 #[ignore = "isolated creation with process-wide launcher environment"]
 fn create_vm_import_uses_readable_original_and_publishes_writable_copy_isolated_worker() {
     let root = std::env::temp_dir().join(format!("ss-create-import-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir(&root).unwrap();
     let library = root.join("library");
     fs::create_dir(&library).unwrap();
-    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools");
-    let real_sheep = tools.join("sheep");
     let source = root.join("Installed Mac Ω with spaces.dsk");
     let bare = root.join("fixture.hfs");
     let mut bytes = vec![0u8; 24 * 512];
     bytes[..2].copy_from_slice(&0x4c4bu16.to_be_bytes());
     bytes[1024..1026].copy_from_slice(b"BD");
+    bytes[1024 + 18..1024 + 20].copy_from_slice(&16u16.to_be_bytes());
+    bytes[1024 + 20..1024 + 24].copy_from_slice(&512u32.to_be_bytes());
+    bytes[1024 + 28..1024 + 30].copy_from_slice(&4u16.to_be_bytes());
     bytes[1024 + 0x24] = 7;
     bytes[1024 + 0x25..1024 + 0x2c].copy_from_slice(b"Fixture");
     bytes[1024 + 0x5c..1024 + 0x60].copy_from_slice(&2u32.to_be_bytes());
     fs::write(&bare, bytes).unwrap();
-    let wrapped = std::process::Command::new(&real_sheep)
-        .args(["media", "wrap"])
-        .arg(&bare)
-        .arg("--output")
-        .arg(&source)
-        .arg("--writable")
-        .output()
-        .unwrap();
-    assert!(
-        wrapped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&wrapped.stderr)
-    );
+    crate::media_ops::wrap_media(&bare, &source, true, true).unwrap();
     fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
     let original = fs::read(&source).unwrap();
     let rom = root.join("fixture.rom");
     fs::write(&rom, b"synthetic ROM identity fixture, never executed").unwrap();
-    fs::write(
-        root.join("rom.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "path": rom, "family": "v02.28", "asset": "rom-newworld-922",
-            "sha256": "synthetic-test", "md5": "synthetic-test", "source_path": source,
-            "source_size": original.len(), "source_mtime_ns": 1, "filesystem": "hfs",
-            "catalog_path": "ROM", "partition_index": 6,
-            "partition_offset_bytes": 512, "partition_size_bytes": 512
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    // Stub only ROM identity and host asset/build readiness. Storage inspection,
-    // CLI argument parsing, Tauri creation and copy publication remain production code.
-    let script = format!(
-        r#"#!{python}
-import importlib.machinery, importlib.util, json, os, pathlib, sys
-from unittest import mock
-root = pathlib.Path(__file__).parent
-tools = pathlib.Path({tools})
-sys.path.insert(0, str(tools))
-with (root / 'calls.jsonl').open('a') as log:
-    log.write(json.dumps(sys.argv[1:]) + '\n')
-if sys.argv[1] == 'rom-from-media':
-    print((root / 'rom.json').read_text())
-    sys.exit(0)
-spec = importlib.util.spec_from_loader('import_cli', importlib.machinery.SourceFileLoader('import_cli', str(tools / 'sheep')))
-cli = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cli)
-if sys.argv[1] == 'preflight':
-    assert os.environ.get('NS_SHEEP_ROM_NEWWORLD_922') == json.loads((root / 'rom.json').read_text())['path']
-    with mock.patch.object(cli, 'preflight_boot', return_value=None if (root / 'refuse').exists() else object()):
-        sys.exit(cli.main(sys.argv[1:]))
-sys.exit(cli.main(sys.argv[1:]))
-"#,
-        python = crate::python_runtime::interpreter().display(),
-        tools = serde_json::to_string(&tools).unwrap()
-    );
-    let sheep = root.join("sheep");
-    fs::write(&sheep, &script).unwrap();
-    fs::set_permissions(&sheep, fs::Permissions::from_mode(0o755)).unwrap();
+    let rom_binding = crate::vm::MediaRom {
+        path: rom.to_string_lossy().into_owned(),
+        family: "v02.28".into(),
+        asset: "rom-newworld-922".into(),
+        sha256: "synthetic-test".into(),
+        md5: "synthetic-test".into(),
+        source_path: source.to_string_lossy().into_owned(),
+        source_size: original.len() as u64,
+        source_mtime_ns: 1,
+        filesystem: "hfs".into(),
+        catalog_path: "ROM".into(),
+        partition_index: Some(6),
+        partition_offset_bytes: Some(512),
+        partition_size_bytes: Some(512),
+    };
     let engine = root.join("SheepShaver");
     crate::vm::write_test_script(&engine, "#!/bin/sh\nexit 99\n");
-    std::env::set_var("NS_SHEEP_CLI", &sheep);
     std::env::set_var("NS_SLOT_BINARY", &engine);
     crate::vm::test_with_library_root(&library, || {
-        let plan =
-            super::preflight_newworld_system_disk_sync(&source.to_string_lossy(), None).unwrap();
+        let plan = crate::vm::import_plan(&source.to_string_lossy()).unwrap();
         assert!(plan.can_complete_safely);
-        let request = || {
-            serde_json::from_value::<crate::vm::CreateVmRequest>(serde_json::json!({
-                "name": "Imported Mac", "romPath": "", "ramMb": 256, "osTarget": "macos922",
-                "machineTarget": "newworld", "diskMode": "existing", "diskSizeGb": 0,
-                "diskPath": "", "cdPath": "", "screen": "win/800/600",
-                "targetDiskMode": "existing", "targetDiskPath": source,
-                "confirmedFullCopy": true, "nativeNvram": false
-            }))
-            .unwrap()
-        };
-        fs::write(root.join("refuse"), b"refuse before creation").unwrap();
-        assert!(super::create_vm_impl(request()).is_err());
+        let env = super::media_rom_env(&rom_binding).unwrap();
+        super::run_system_import_preflight(&source.to_string_lossy(), &env).unwrap();
+
+        let bad_source = root.join("bad-source.dsk");
+        fs::write(&bad_source, vec![0u8; 4096]).unwrap();
+        assert!(super::run_system_import_preflight(&bad_source.to_string_lossy(), &env).is_err());
         assert!(crate::vm::list_profiles().is_empty());
-        assert_eq!(
-            fs::read_dir(&library).unwrap().count(),
-            0,
-            "refused preflight must not allocate a bundle or manifest"
-        );
-        fs::remove_file(root.join("refuse")).unwrap();
-        let profile = super::create_vm_impl(request())
-            .expect("actual Tauri create orchestration must accept the read-only original");
+
+        let mut request = serde_json::from_value::<crate::vm::CreateVmRequest>(serde_json::json!({
+            "name": "Imported Mac", "romPath": rom, "ramMb": 256, "osTarget": "macos922",
+            "machineTarget": "newworld", "diskMode": "existing", "diskSizeGb": 0,
+            "diskPath": "", "cdPath": "", "screen": "win/800/600",
+            "targetDiskMode": "existing", "targetDiskPath": source,
+            "confirmedFullCopy": true, "nativeNvram": false
+        }))
+        .unwrap();
+        request.media_rom = Some(rom_binding.clone());
+        let profile = crate::vm::create_profile(&request)
+            .expect("create_profile must copy read-only original into writable bundle copy");
         let managed = std::path::PathBuf::from(profile.system_disk.as_ref().unwrap());
         assert_ne!(managed, source);
         assert_eq!(fs::read(&managed).unwrap(), original);
@@ -2596,25 +2525,6 @@ sys.exit(cli.main(sys.argv[1:]))
             .unwrap()
             .join(".system.dsk.importing")
             .exists());
-        let calls: Vec<Vec<String>> = fs::read_to_string(root.join("calls.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let preflights: Vec<_> = calls.iter().filter(|args| args[0] == "preflight").collect();
-        assert_eq!(
-            preflights.len(),
-            3,
-            "selection, refused creation, successful creation"
-        );
-        for args in preflights {
-            assert!(args
-                .windows(2)
-                .any(|pair| pair == ["--import-source", source.to_str().unwrap()]));
-            assert!(!args
-                .iter()
-                .any(|arg| ["boot", "--system", "--target", "--exchange"].contains(&arg.as_str())));
-        }
     });
     fs::remove_dir_all(&root).unwrap();
     crate::manifest_store::test_fork_control_complete();
@@ -2622,44 +2532,49 @@ sys.exit(cli.main(sys.argv[1:]))
 
 #[test]
 fn system_import_preflight_preserves_source_role_and_rom_environment() {
-    let source = "/readonly/Installed Mac Ω with spaces.dsk";
+    let dir = std::env::temp_dir().join(format!("ss-import-preflight-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let emu = dir.join("SheepShaver");
+    crate::vm::write_test_script(&emu, "#!/bin/sh\nexit 0\n");
+    let source = dir.join("Installed Mac Ω with spaces.dsk");
+    let bare = dir.join("bare.hfs");
+    let mut bytes = vec![0u8; 24 * 512];
+    bytes[..2].copy_from_slice(&0x4c4bu16.to_be_bytes());
+    bytes[1024..1026].copy_from_slice(b"BD");
+    bytes[1024 + 18..1024 + 20].copy_from_slice(&16u16.to_be_bytes());
+    bytes[1024 + 20..1024 + 24].copy_from_slice(&512u32.to_be_bytes());
+    bytes[1024 + 28..1024 + 30].copy_from_slice(&4u16.to_be_bytes());
+    bytes[1024 + 0x24] = 7;
+    bytes[1024 + 0x25..1024 + 0x2c].copy_from_slice(b"Fixture");
+    bytes[1024 + 0x5c..1024 + 0x60].copy_from_slice(&2u32.to_be_bytes());
+    fs::write(&bare, bytes).unwrap();
+    crate::media_ops::wrap_media(&bare, &source, true, true).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
     let vars = HashMap::from([("NS_SHEEP_ROM_NEWWORLD_922".into(), "/admitted.rom".into())]);
-    let command =
-        super::build_system_import_preflight_command("/sheep", "/owned-engine", source, &vars)
-            .unwrap();
-    let args: Vec<_> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        args,
-        [
-            "preflight",
-            "--profile",
-            "newworld-native-product-v0228",
-            "--import-source",
-            source
-        ]
-    );
-    let env: HashMap<_, _> = command
-        .get_envs()
-        .filter_map(|(key, value)| {
-            value.map(|value| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value.to_string_lossy().into_owned(),
-                )
-            })
-        })
-        .collect();
-    assert_eq!(
-        env.get("NS_SLOT_BINARY").map(String::as_str),
-        Some("/owned-engine")
-    );
-    assert_eq!(
-        env.get("NS_SHEEP_ROM_NEWWORLD_922").map(String::as_str),
-        Some("/admitted.rom")
-    );
+    crate::native_launcher::preflight_native_newworld(
+        &emu,
+        None,
+        None,
+        None,
+        None,
+        false,
+        Some(source.to_str().unwrap()),
+        Some(&vars),
+    )
+    .unwrap();
+    assert!(crate::native_launcher::preflight_native_newworld(
+        &emu,
+        Some(source.to_str().unwrap()),
+        None,
+        None,
+        None,
+        false,
+        Some(source.to_str().unwrap()),
+        Some(&vars),
+    )
+    .is_err());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2668,26 +2583,20 @@ fn media_rom_command_uses_matching_profile_and_preflight_environment() {
         "NS_SHEEP_ROM_NEWWORLD_922".to_string(),
         "/cache with spaces/rom.rom".to_string(),
     )]);
+    assert_eq!(
+        super::selected_product_profile(true, Some(&vars)).unwrap(),
+        "newworld-native-product-v0228"
+    );
     let command = super::build_native_newworld_command(
-        "preflight",
-        "/tools/sheep",
         "/tools/SheepShaver",
         Some("/install.iso"),
         None,
         None,
         None,
-        None,
+        Path::new("/tmp/Test.sheepvm"),
         Some(&vars),
     )
     .unwrap();
-    let args: Vec<_> = command
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        &args[..3],
-        &["preflight", "--profile", "newworld-native-product-v0228"]
-    );
     assert!(command
         .get_envs()
         .any(|(key, value)| key == "NS_SHEEP_ROM_NEWWORLD_922"
@@ -2710,28 +2619,31 @@ fn hosted_startup_sound_is_stopped_and_reaped_with_its_vm_owner() {
 
 #[test]
 fn supported_rom_contract_is_independent_of_storage_topology() {
-    for (key, family) in [
-        ("NS_SHEEP_ROM_NEWWORLD_921", "v0224"),
-        ("NS_SHEEP_ROM_NEWWORLD", "v0227"),
-        ("NS_SHEEP_ROM_NEWWORLD_922", "v0228"),
+    for (key, family, expect_gmac) in [
+        ("NS_SHEEP_ROM_NEWWORLD_921", "v0224", false),
+        ("NS_SHEEP_ROM_NEWWORLD", "v0227", false),
+        ("NS_SHEEP_ROM_NEWWORLD_922", "v0228", true),
     ] {
         let vars = HashMap::from([(key.to_string(), "/chosen ROM.rom".to_string())]);
+        assert_eq!(
+            super::selected_product_profile(true, Some(&vars)).unwrap(),
+            format!("newworld-native-product-{family}")
+        );
+        assert_eq!(
+            super::selected_product_profile(false, Some(&vars)).unwrap(),
+            format!("newworld-legacy-product-{family}")
+        );
         let native = build_native_newworld_command(
-            "preflight",
-            "/sheep",
             "/emu",
             Some("/disc.iso"),
             None,
             None,
             None,
-            None,
+            Path::new("/vm"),
             Some(&vars),
         )
         .unwrap();
-        let legacy =
-            build_newworld_preflight_command("/sheep", "/emu", "/disc.iso", Some(&vars)).unwrap();
         let persistent = build_newworld_persistent_boot_command(
-            "/sheep",
             "/emu",
             "/disk.dsk",
             None,
@@ -2740,16 +2652,13 @@ fn supported_rom_contract_is_independent_of_storage_topology() {
             Some(&vars),
         )
         .unwrap();
-        for (command, prefix) in [
-            (&native, "newworld-native-product-"),
-            (&legacy, "newworld-legacy-product-"),
-            (&persistent, "newworld-legacy-product-"),
-        ] {
-            let args: Vec<_> = command
-                .get_args()
-                .map(|x| x.to_string_lossy().into_owned())
-                .collect();
-            assert_eq!(args[2], format!("{}{}", prefix, family));
+        for (command, gmac_expected) in [(&native, expect_gmac), (&persistent, false)] {
+            assert_eq!(
+                command.get_envs().any(|(k, v)| {
+                    k == "NS_NW_GMAC" && v == Some(std::ffi::OsStr::new("1"))
+                }),
+                gmac_expected
+            );
             assert!(command
                 .get_envs()
                 .any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new("/chosen ROM.rom"))));
@@ -3334,20 +3243,22 @@ fn leaving_internet_nat_keeps_a_saved_sheepssl_and_the_adapter() {
 
 #[test]
 fn ethernet_adapter_roundtrip_preserves_the_connection() {
-    let sheep =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
+    let pef = crate::native_launcher::find_ethernet_pci_pef().unwrap();
     let mut prefs =
         crate::prefs::PrefsFile::parse("ether vde:/private/switch\nfastappletalk false\n");
     let mut vars = std::collections::HashMap::new();
-    super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, &sheep, &mut vars).unwrap();
+    super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, Some(&pef), &mut vars)
+        .unwrap();
     assert!(vars.is_empty());
     apply_vm_setting_policy(&mut prefs, "newworld", "ethernet_adapter", "host-call");
-    super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, &sheep, &mut vars).unwrap();
+    super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, Some(&pef), &mut vars)
+        .unwrap();
     assert_eq!(vars["NS_2853_ETHER_NDRV"], "1");
     assert_eq!(vars["NS_2853_GUEST_IMPORTS"], "1");
     assert!(std::path::Path::new(&vars["NS_2853_PCI_PEF"]).is_file());
     apply_vm_setting_policy(&mut prefs, "newworld", "ethernet_adapter", "gmac");
-    super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, &sheep, &mut vars).unwrap();
+    super::apply_ethernet_adapter(prefs.get("ethernet_adapter"), true, Some(&pef), &mut vars)
+        .unwrap();
     assert!(vars.is_empty());
     assert_eq!(prefs.get("ether"), Some("vde:/private/switch"));
     assert_eq!(prefs.get("fastappletalk"), Some("false"));
@@ -3374,25 +3285,33 @@ fn ethernet_adapter_admission_checks_profile_and_resolved_rom() {
 #[test]
 fn ethernet_adapter_refuses_incomplete_launch_without_setting_driver_flags() {
     let root = std::env::temp_dir().join(format!("ethernet-adapter-{}", std::process::id()));
-    let sheep = root.join("sheep");
     let dir = root.join("ether-ndrv");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut vars = super::ETHERNET_ADAPTER_ENV
+    let pef = dir.join("ethernet-pci.pef");
+    let mut vars: HashMap<String, String> = super::ETHERNET_ADAPTER_ENV
         .map(|k| (k.to_string(), "stale".into()))
         .into();
-    let choose = |supported, vars: &mut _| {
-        super::apply_ethernet_adapter(Some("host-call"), supported, &sheep, vars)
+    let choose = |supported, p: Option<&Path>, vars: &mut HashMap<String, String>| {
+        super::apply_ethernet_adapter(Some("host-call"), supported, p, vars)
     };
-    assert!(choose(false, &mut vars).unwrap_err().contains("Coherent"));
+    assert!(choose(false, Some(&pef), &mut vars)
+        .unwrap_err()
+        .contains("Coherent"));
     assert!(vars.is_empty());
     vars.insert("NS_NW_GMAC".into(), "0".into());
-    assert!(choose(true, &mut vars).unwrap_err().contains("PCI device"));
+    assert!(choose(true, Some(&pef), &mut vars)
+        .unwrap_err()
+        .contains("PCI device"));
     vars.clear();
-    assert!(choose(true, &mut vars).unwrap_err().contains("reinstall"));
+    assert!(choose(true, None, &mut vars)
+        .unwrap_err()
+        .contains("reinstall"));
     let mut damaged = vec![0; 12964];
     damaged[..12].copy_from_slice(b"Joy!peffpwpc");
-    std::fs::write(dir.join("ethernet-pci.pef"), damaged).unwrap();
-    assert!(choose(true, &mut vars).unwrap_err().contains("reinstall"));
+    std::fs::write(&pef, damaged).unwrap();
+    assert!(choose(true, Some(&pef), &mut vars)
+        .unwrap_err()
+        .contains("reinstall"));
     assert!(vars.is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -3454,99 +3373,51 @@ fn newworld_commands_pin_the_product_launch_contract() {
     let mut overlays = HashMap::new();
     overlays.insert("NS_JIT_VERIFY".to_string(), "1".to_string());
 
-    let preflight = build_newworld_preflight_command(
-        "/bundle/sheep",
-        "/bin/SheepShaver",
-        "/tmp/source.iso",
-        Some(&overlays),
-    )
-    .unwrap();
-    let preflight_args: Vec<_> = preflight
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        preflight_args,
-        [
-            "preflight",
-            "--profile",
-            "newworld-product",
-            "--media",
-            "/tmp/source.iso"
-        ]
-    );
-    assert!(preflight.get_envs().any(|(key, value)| {
-        key == "NS_SLOT_BINARY" && value == Some(std::ffi::OsStr::new("/bin/SheepShaver"))
-    }));
-
     let boot = build_newworld_boot_command(
-        "/bundle/sheep",
         "/bin/SheepShaver",
-        "/tmp/source.iso",
+        "/tmp/Test Mac.sheepvm/logs/disposable-media.dsk",
         Path::new("/tmp/Test Mac.sheepvm"),
         Some(&overlays),
     )
     .unwrap();
+    assert_eq!(boot.get_program(), "/bin/SheepShaver");
     let boot_args: Vec<_> = boot
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    assert_eq!(
-        boot_args,
-        [
-            "boot",
-            "--profile",
-            "newworld-product",
-            "--media",
-            "/tmp/source.iso",
-            "--env",
-            "NS_M18_ATAPI_DEVICE=1",
-            "--timeout",
-            "0",
-            "--",
-            "--setenv",
-            "HOME=/tmp/Test Mac.sheepvm",
-            "--setenv",
-            "NS_RPC_DISCOVERY_FILE=/tmp/Test Mac.sheepvm/rpc_socket",
-            "--setenv",
-            "NS_CONSOLE_MANAGED=1",
-            "--setenv",
-            &format!("NS_CONSOLE_OWNER_PID={}", std::process::id()),
-            "--setenv",
-            "NS_SDL_HIDE_WINDOW=0",
-            "--prefs",
-            "/tmp/Test Mac.sheepvm/prefs",
-            "--label",
-            "siliconsheep",
-            "--setenv",
-            "NS_JIT_VERIFY=1",
-        ]
-    );
+    assert_eq!(boot_args, ["--config", "/tmp/Test Mac.sheepvm/prefs"]);
     assert_eq!(
         boot.get_current_dir(),
         Some(Path::new("/tmp/Test Mac.sheepvm"))
     );
     for (key, expected) in [
+        ("HOME", "/tmp/Test Mac.sheepvm"),
+        (
+            "NS_M18_ATA_IMAGE",
+            "/tmp/Test Mac.sheepvm/logs/disposable-media.dsk",
+        ),
+        ("NS_M18_ATAPI_DEVICE", "1"),
+        (
+            "NS_RPC_DISCOVERY_FILE",
+            "/tmp/Test Mac.sheepvm/rpc_socket",
+        ),
+        ("NS_CONSOLE_MANAGED", "1"),
+        ("NS_SDL_HIDE_WINDOW", "0"),
         ("NS_SHEEP_BOOT_NO_TOKEN", "1"),
-        ("NS_SLOT_BINARY", "/bin/SheepShaver"),
-        ("NS_SLOT_STREAM_BOOTLOG", "1"),
+        ("NS_JIT_VERIFY", "1"),
     ] {
         assert!(boot.get_envs().any(|(actual, value)| {
             actual == key && value == Some(std::ffi::OsStr::new(expected))
-        }));
+        }), "missing {key}={expected}");
     }
 }
 
 #[test]
 fn newworld_persistent_boot_points_directly_at_the_combined_disk_no_media_copy() {
-    // #446/#457: an installed VM must NOT go through --media (which always makes a
-    // disposable per-run copy) -- it needs NS_M18_ATA_IMAGE set directly so guest
-    // writes persist across boots.
     let mut overlays = HashMap::new();
     overlays.insert("NS_JIT_VERIFY".to_string(), "1".to_string());
 
     let boot = build_newworld_persistent_boot_command(
-        "/bundle/sheep",
         "/bin/SheepShaver",
         "/tmp/Test Mac.sheepvm/combined.dsk",
         Some("/tmp/runtime.iso"),
@@ -3555,148 +3426,101 @@ fn newworld_persistent_boot_points_directly_at_the_combined_disk_no_media_copy()
         Some(&overlays),
     )
     .unwrap();
+    assert_eq!(boot.get_program(), "/bin/SheepShaver");
     let boot_args: Vec<_> = boot
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    assert_eq!(
-        boot_args,
-        [
-            "boot",
-            "--profile",
-            "newworld-product",
-            "--env",
-            "NS_M18_ATA_IMAGE=/tmp/Test Mac.sheepvm/combined.dsk",
-            "--env",
-            "NS_M18_OFCI_BOOTPATH=/pci/mac-io/ata-3/ata-disk@0:7",
-            "--env",
-            "NS_M18_DEV_ATA=1",
-            "--env",
-            "NS_M18_ATAPI_DEVICE=1",
-            "--env",
-            "NS_M18_ATAPI_IMAGE=/tmp/runtime.iso",
-            "--timeout",
-            "0",
-            "--",
-            "--setenv",
-            "HOME=/tmp/Test Mac.sheepvm",
-            "--setenv",
-            "NS_RPC_DISCOVERY_FILE=/tmp/Test Mac.sheepvm/rpc_socket",
-            "--setenv",
-            "NS_CONSOLE_MANAGED=1",
-            "--setenv",
-            &format!("NS_CONSOLE_OWNER_PID={}", std::process::id()),
-            "--setenv",
-            "NS_SDL_HIDE_WINDOW=0",
-            "--prefs",
-            "/tmp/Test Mac.sheepvm/prefs",
-            "--label",
-            "siliconsheep",
-            "--setenv",
-            "NS_JIT_VERIFY=1",
-        ]
-    );
-    assert!(!boot_args.iter().any(|a| a == "--media"));
-    assert!(boot_args.windows(2).any(|pair| {
-        pair == [
-            "--env",
-            "NS_M18_ATA_IMAGE=/tmp/Test Mac.sheepvm/combined.dsk",
-        ]
-    }));
+    assert_eq!(boot_args, ["--config", "/tmp/Test Mac.sheepvm/prefs"]);
+    for (key, expected) in [
+        ("NS_M18_ATA_IMAGE", "/tmp/Test Mac.sheepvm/combined.dsk"),
+        (
+            "NS_M18_OFCI_BOOTPATH",
+            "/pci/mac-io/ata-3/ata-disk@0:7",
+        ),
+        ("NS_M18_DEV_ATA", "1"),
+        ("NS_M18_ATAPI_DEVICE", "1"),
+        ("NS_M18_ATAPI_IMAGE", "/tmp/runtime.iso"),
+        ("NS_JIT_VERIFY", "1"),
+    ] {
+        assert!(boot.get_envs().any(|(actual, value)| {
+            actual == key && value == Some(std::ffi::OsStr::new(expected))
+        }), "missing {key}={expected}");
+    }
 }
 
 #[test]
 fn native_newworld_commands_use_first_class_storage_arguments() {
     let dir = Path::new("/tmp/Test Native Mac.sheepvm");
     let install = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         Some("/tmp/Mac OS 9.2.2.iso"),
         Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
         None,
         None,
-        Some(dir),
+        dir,
         None,
     )
     .unwrap();
-    let args: Vec<_> = install
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        &args[..7],
-        [
-            "boot",
-            "--profile",
-            "newworld-native-product",
-            "--optical",
-            "/tmp/Mac OS 9.2.2.iso",
-            "--target",
-            "/tmp/Test Native Mac.sheepvm/system.dsk",
-        ]
-    );
-    assert!(!args
-        .iter()
-        .any(|arg| arg.starts_with("NS_M18_ATAPI_IMAGE=")));
-    assert!(!args
-        .iter()
-        .any(|arg| arg.starts_with("NS_M18_ATA_SLAVE_IMAGE=")));
-    assert!(args
-        .iter()
-        .any(|arg| { arg == "NS_RPC_DISCOVERY_FILE=/tmp/Test Native Mac.sheepvm/rpc_socket" }));
-    assert!(args.iter().any(|arg| arg == "NS_CONSOLE_MANAGED=1"));
+    assert_eq!(install.get_program(), "/bin/SheepShaver");
+    let has_env = |cmd: &std::process::Command, key: &str, expected: &str| {
+        cmd.get_envs()
+            .any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new(expected)))
+    };
+    assert!(has_env(&install, "NS_M18_ATAPI_IMAGE", "/tmp/Mac OS 9.2.2.iso"));
+    assert!(has_env(
+        &install,
+        "NS_M18_ATA_SLAVE_IMAGE",
+        "/tmp/Test Native Mac.sheepvm/system.dsk"
+    ));
+    assert!(!install
+        .get_envs()
+        .any(|(k, _)| k == "NS_M18_ATA_SLAVE_REMOVABLE"));
+    assert!(has_env(
+        &install,
+        "NS_RPC_DISCOVERY_FILE",
+        "/tmp/Test Native Mac.sheepvm/rpc_socket"
+    ));
+    assert!(has_env(&install, "NS_CONSOLE_MANAGED", "1"));
 
     let target = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         None,
         Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
         None,
-        Some(dir),
+        dir,
         None,
     )
     .unwrap();
-    let args: Vec<_> = target
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        &args[..5],
-        [
-            "boot",
-            "--profile",
-            "newworld-native-product",
-            "--system",
-            "/tmp/Test Native Mac.sheepvm/system.dsk",
-        ]
-    );
-    assert!(!args.iter().any(|arg| arg == "--optical"));
-    assert!(args
-        .iter()
-        .any(|arg| { arg == "NS_RPC_DISCOVERY_FILE=/tmp/Test Native Mac.sheepvm/rpc_socket" }));
+    assert!(has_env(
+        &target,
+        "NS_M18_ATA_IMAGE",
+        "/tmp/Test Native Mac.sheepvm/system.dsk"
+    ));
+    assert!(!target.get_envs().any(|(k, _)| k == "NS_M18_ATAPI_IMAGE"));
+    assert!(has_env(
+        &target,
+        "NS_RPC_DISCOVERY_FILE",
+        "/tmp/Test Native Mac.sheepvm/rpc_socket"
+    ));
 
     let exchange = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         None,
         Some("/tmp/Test Native Mac.sheepvm/system.dsk"),
         Some("/tmp/Test Native Mac.sheepvm/exchange.dsk"),
-        Some(dir),
+        dir,
         None,
     )
     .unwrap();
-    let args: Vec<_> = exchange
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert!(args
-        .windows(2)
-        .any(|pair| { pair == ["--exchange", "/tmp/Test Native Mac.sheepvm/exchange.dsk"] }));
+    assert!(has_env(
+        &exchange,
+        "NS_M18_ATA_SLAVE_IMAGE",
+        "/tmp/Test Native Mac.sheepvm/exchange.dsk"
+    ));
+    assert!(has_env(&exchange, "NS_M18_ATA_SLAVE_REMOVABLE", "1"));
 }
 
 fn shared_owner_app_profile(extra: serde_json::Value) -> super::VmProfile {
@@ -3743,7 +3567,6 @@ fn shared_owner_app_command(
     inherited: &HashMap<String, String>,
 ) -> std::process::Command {
     super::build_installed_native_newworld_command_with_transport(
-        "/bundle/sheep",
         "/bin/SheepShaver",
         Some("/tmp/runtime.iso"),
         "/tmp/test.sheepvm/system.dsk",
@@ -3754,30 +3577,23 @@ fn shared_owner_app_command(
         rom,
         explicit,
         inherited,
+        false,
         crate::vm::ConsoleTransport::Sdl3,
         "Test Mac",
+        None,
     )
     .unwrap()
 }
 
 fn shared_owner_app_values(command: &std::process::Command) -> Vec<String> {
-    let args: Vec<String> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    let prefix = format!("{}=", super::SINGLE_DISK_OWNER_ENV);
-    args.iter()
-        .enumerate()
-        .filter_map(|(index, arg)| {
-            arg.strip_prefix(&prefix).map(|value| {
-                let separator = args
-                    .iter()
-                    .position(|a| a == "--")
-                    .expect("wrapper separator");
-                assert!(index > separator);
-                assert_eq!(args[index - 1], "--setenv");
-                value.to_string()
-            })
+    command
+        .get_envs()
+        .filter_map(|(key, value)| {
+            if key == super::SINGLE_DISK_OWNER_ENV {
+                value.map(|v| v.to_string_lossy().into_owned())
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -3884,38 +3700,27 @@ fn shared_owner_app_connected_empty_and_startup_work_emit_one_wrapper_optin() {
             &inherited,
         );
         assert_eq!(shared_owner_app_values(&command), ["1"]);
+        assert_eq!(command.get_program(), std::ffi::OsStr::new("/bin/SheepShaver"));
         let args: Vec<_> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        assert_eq!(args, ["--config", "/tmp/test.sheepvm/prefs"]);
+        let has_env = |name: &str, expected: &str| {
+            command.get_envs().any(|(key, value)| {
+                key == name && value == Some(std::ffi::OsStr::new(expected))
+            })
+        };
+        assert!(has_env("NS_M18_ATAPI_IMAGE", "/tmp/runtime.iso"));
+        assert!(has_env("NS_M18_ATA_IMAGE", "/tmp/test.sheepvm/system.dsk"));
+        assert!(has_env("NS_M18_ATA_SLAVE_IMAGE", "/tmp/test.sheepvm/exchange.dsk"));
+        assert!(has_env("NS_M18_ATA_SLAVE_REMOVABLE", "1"));
+        assert!(has_env("NS_M18_DISK_CLASSIC", "1"));
         assert_eq!(
-            &args[..5],
-            [
-                "boot",
-                "--profile",
-                "newworld-native-product-v0228",
-                "--optical",
-                "/tmp/runtime.iso"
-            ]
-        );
-        assert!(args
-            .windows(2)
-            .any(|p| p == ["--system", "/tmp/test.sheepvm/system.dsk"]));
-        assert!(args
-            .windows(2)
-            .any(|p| p == ["--prefs", "/tmp/test.sheepvm/prefs"]));
-        assert!(args
-            .windows(2)
-            .any(|p| p == ["--exchange", "/tmp/test.sheepvm/exchange.dsk"]));
-        assert!(args.iter().any(|a| a == "NS_M18_DISK_CLASSIC=1"));
-        assert_eq!(
-            args.iter()
-                .any(|a| a == "NS_M18_DISK_CLASSIC_IMAGE=/tmp/owned-work.dsk"),
+            has_env("NS_M18_DISK_CLASSIC_IMAGE", "/tmp/owned-work.dsk"),
             work
         );
-        assert!(command.get_envs().any(|(key, value)| {
-            key == "NS_SHEEP_ROM_NEWWORLD_922" && value == Some(std::ffi::OsStr::new("/cache/rom"))
-        }));
+        assert!(has_env("NS_SHEEP_ROM_NEWWORLD_922", "/cache/rom"));
     }
 }
 
@@ -4193,7 +3998,6 @@ fn shared_owner_app_conflicting_rom_inputs_cannot_generate_an_optin() {
     let mut vars = shared_owner_app_env(&rom);
     vars.insert("NS_SHEEP_ROM_NEWWORLD".into(), "/tmp/other-rom".into());
     let result = super::build_installed_native_newworld_command_with_transport(
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         "/tmp/test.sheepvm/system.dsk",
@@ -4204,8 +4008,10 @@ fn shared_owner_app_conflicting_rom_inputs_cannot_generate_an_optin() {
         Some(&rom),
         &vars,
         &HashMap::new(),
+        false,
         crate::vm::ConsoleTransport::Sdl3,
         "Test",
+        None,
     );
     assert!(result
         .unwrap_err()
@@ -4232,39 +4038,18 @@ fn shared_owner_app_does_not_change_preflight_installer_legacy_or_newclassic_bui
     let vars = shared_owner_app_env(&rom_receipt_fixture().selection);
     let commands = [
         build_native_newworld_command(
-            "preflight",
-            "/bundle/sheep",
-            "/bin/SheepShaver",
-            None,
-            None,
-            Some("/tmp/system.dsk"),
-            None,
-            None,
-            Some(&vars),
-        )
-        .unwrap(),
-        build_native_newworld_command(
-            "boot",
-            "/bundle/sheep",
             "/bin/SheepShaver",
             Some("/tmp/install.iso"),
             Some("/tmp/target.dsk"),
             None,
             None,
-            Some(dir),
-            Some(&vars),
-        )
-        .unwrap(),
-        build_newworld_boot_command(
-            "/bundle/sheep",
-            "/bin/SheepShaver",
-            "/tmp/source.iso",
             dir,
             Some(&vars),
         )
         .unwrap(),
+        build_newworld_boot_command("/bin/SheepShaver", "/tmp/source.iso", dir, Some(&vars))
+            .unwrap(),
         build_newworld_persistent_boot_command(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/combined.dsk",
             None,
@@ -4274,12 +4059,12 @@ fn shared_owner_app_does_not_change_preflight_installer_legacy_or_newclassic_bui
         )
         .unwrap(),
         crate::system_architecture::build_newclassic_boot_command(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/system.dsk",
             dir,
             Some(&vars),
-        ),
+        )
+        .unwrap(),
         build_direct_emulator_command(
             Path::new("/bin/SheepShaver"),
             dir,
@@ -4296,7 +4081,7 @@ fn shared_owner_app_does_not_change_preflight_installer_legacy_or_newclassic_bui
 }
 
 /// #39: every app boot runs uncapped via NS_SHEEP_BOOT_NO_TOKEN=1 (no dev-host boot token
-/// cap or --admission-wait flag); preflights set neither.
+/// cap or --admission-wait flag).
 #[test]
 fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() {
     fn argv(command: &std::process::Command) -> Vec<String> {
@@ -4316,33 +4101,27 @@ fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() 
     let dir = Path::new("/tmp/Test Native Mac.sheepvm");
     let boots = [
         build_native_newworld_command(
-            "boot",
-            "/bundle/sheep",
             "/bin/SheepShaver",
             Some("/tmp/i.iso"),
             Some("/tmp/t.dsk"),
             None,
             None,
-            Some(dir),
+            dir,
             None,
         )
         .unwrap(),
         build_native_newworld_command(
-            "boot",
-            "/bundle/sheep",
             "/bin/SheepShaver",
             None,
             None,
             Some("/tmp/s.dsk"),
             None,
-            Some(dir),
+            dir,
             None,
         )
         .unwrap(),
-        build_newworld_boot_command("/bundle/sheep", "/bin/SheepShaver", "/tmp/m.iso", dir, None)
-            .unwrap(),
+        build_newworld_boot_command("/bin/SheepShaver", "/tmp/m.iso", dir, None).unwrap(),
         build_newworld_persistent_boot_command(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/c.dsk",
             None,
@@ -4352,12 +4131,12 @@ fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() 
         )
         .unwrap(),
         crate::system_architecture::build_newclassic_boot_command(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/s.dsk",
             dir,
             None,
-        ),
+        )
+        .unwrap(),
     ];
     for boot in &boots {
         assert!(
@@ -4371,20 +4150,8 @@ fn every_app_boot_runs_uncapped_without_dev_host_tokens_and_preflights_do_not() 
             argv(boot)
         );
     }
-    let preflight = build_native_newworld_command(
-        "preflight",
-        "/bundle/sheep",
-        "/bin/SheepShaver",
-        Some("/tmp/i.iso"),
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    assert!(!has_no_token_env(&preflight));
-    assert!(!argv(&preflight).iter().any(|a| a == "--admission-wait"));
+    let lease = crate::ns_flock::BootFlockLease::acquire_for_app(None).unwrap();
+    assert!(lease.uncapped);
 }
 
 #[test]
@@ -4408,10 +4175,10 @@ fn newworld_commands_reject_launcher_owned_environment_overrides() {
         "NS_NVRAM_NATIVE_WIRE_GENESIS",
     ] {
         let overlays = HashMap::from([(key.to_string(), "override".to_string())]);
-        let error = build_newworld_preflight_command(
-            "/bundle/sheep",
+        let error = build_newworld_boot_command(
             "/bin/SheepShaver",
             "/tmp/source.iso",
+            Path::new("/tmp/Test.sheepvm"),
             Some(&overlays),
         )
         .unwrap_err();
@@ -4424,76 +4191,77 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
     let dir = Path::new("/tmp/Test Sdl3 Mac.sheepvm");
     let commands = [
         build_native_newworld_command_with_transport(
-            "boot",
-            "/bundle/sheep",
             "/bin/SheepShaver",
             None,
             None,
             Some("/tmp/s.dsk"),
             None,
-            Some(dir),
+            dir,
+            false,
             None,
             crate::vm::ConsoleTransport::Sdl3,
             "Mac OS 9.2.2 — Test Mac",
+            None,
         )
         .unwrap(),
         build_newworld_boot_command_with_transport(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/m.iso",
             dir,
+            false,
             None,
             crate::vm::ConsoleTransport::Sdl3,
             "Mac OS 9.2.2 — Test Mac",
+            None,
         )
         .unwrap(),
         build_newworld_persistent_boot_command_with_transport(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/c.dsk",
             None,
             1,
             dir,
+            false,
             None,
             crate::vm::ConsoleTransport::Sdl3,
             "Mac OS 9.2.2 — Test Mac",
+            None,
         )
         .unwrap(),
         crate::system_architecture::build_newclassic_boot_command_with_transport(
-            "/bundle/sheep",
             "/bin/SheepShaver",
             "/tmp/s.dsk",
             dir,
             None,
             crate::vm::ConsoleTransport::Sdl3,
             "Mac OS 9.2.2 — Test Mac",
-        ),
+            None,
+        )
+        .unwrap(),
     ];
     for command in &commands {
-        let args: Vec<_> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
+        let envs: HashMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
             .collect();
-        assert!(args.iter().any(|a| a == "NS_CONSOLE_MANAGED=1"), "{args:?}");
-        assert!(
-            args.iter()
-                .any(|a| a == &format!("NS_CONSOLE_OWNER_PID={}", std::process::id())),
-            "{args:?}"
+        assert_eq!(envs.get("NS_CONSOLE_MANAGED").and_then(|v| v.as_deref()), Some("1"));
+        assert_eq!(
+            envs.get("NS_CONSOLE_OWNER_PID").and_then(|v| v.as_deref()),
+            Some(std::process::id().to_string().as_str())
         );
-        assert!(args.iter().any(|a| a == "NS_SDL_HIDE_WINDOW=0"), "{args:?}");
-        assert!(
-            args.iter()
-                .any(|a| a == "NS_WINDOW_TITLE=Mac OS 9.2.2 — Test Mac"),
-            "{args:?}"
+        assert_eq!(envs.get("NS_SDL_HIDE_WINDOW").and_then(|v| v.as_deref()), Some("0"));
+        assert_eq!(
+            envs.get("NS_WINDOW_TITLE").and_then(|v| v.as_deref()),
+            Some("Mac OS 9.2.2 — Test Mac")
         );
+        assert!(!envs.contains_key("NS_SILICONSHEEP_CONSOLE"));
         assert!(
-            !args.iter().any(|a| a == "NS_SILICONSHEEP_CONSOLE=1"),
-            "{args:?}"
-        );
-        assert!(
-            !command
-                .get_envs()
-                .any(|(k, _)| k == "NS_SLOT_PRESERVE_VNC_PORT"),
+            !envs.contains_key("NS_SLOT_PRESERVE_VNC_PORT"),
             "SDL3 command must not set NS_SLOT_PRESERVE_VNC_PORT"
         );
     }
@@ -4636,14 +4404,12 @@ fn native_nvram_handoff_appends_wire_and_inherited_lock_after_slot_options_isola
         .unwrap()
         .unwrap();
     let mut cmd = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         None,
         Some("/tmp/system.dsk"),
         None,
-        Some(&bundle),
+        &bundle,
         None,
     )
     .unwrap();
@@ -4654,9 +4420,8 @@ fn native_nvram_handoff_appends_wire_and_inherited_lock_after_slot_options_isola
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let tail = &args[before..];
-    assert_eq!(&tail[..3], ["--setenv", "NS_NVRAM_NATIVE_WIRE=1", "--"]);
     assert_eq!(
-        tail[3..tail.len() - 2],
+        tail[..tail.len() - 2],
         native.engine_args(0)[..native.engine_args(0).len() - 2]
     );
     assert_eq!(tail[tail.len() - 2], "--nvram-transition-fd");
@@ -4665,8 +4430,9 @@ fn native_nvram_handoff_appends_wire_and_inherited_lock_after_slot_options_isola
         fd >= 64,
         "dedicated descriptor away from stdio and shell scratch FDs"
     );
-    // The slot separators: one ends sheep's options, one ends ss-slot-boot.sh's.
-    assert_eq!(args.iter().filter(|a| *a == "--").count(), 2);
+    assert!(cmd
+        .get_envs()
+        .any(|(k, v)| k == "NS_NVRAM_NATIVE_WIRE" && v == Some(std::ffi::OsStr::new("1"))));
     drop(cmd);
     drop(lease);
     let _ = std::fs::remove_dir_all(&bundle);
@@ -4681,6 +4447,33 @@ fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit() {
 }
 
 #[test]
+#[ignore = "direct Rust engine child FD stub invoked by app_nvram_launch_chain"]
+fn app_nvram_direct_engine_fd_stub() {
+    let ctrl = std::path::PathBuf::from(std::env::var_os("NS_APP_FD_TEST_CTRL").unwrap());
+    let fd: i32 = std::env::var("NS_APP_FD_TEST_FD")
+        .expect("missing NS_APP_FD_TEST_FD")
+        .parse()
+        .unwrap();
+    assert!(fd >= 64, "fd={fd}");
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(
+            rc,
+            0,
+            "inherited flock check failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let tmp = ctrl.join("engine.pid.tmp");
+    std::fs::write(&tmp, std::process::id().to_string()).unwrap();
+    std::fs::rename(&tmp, ctrl.join("engine.pid")).unwrap();
+    while !ctrl.join("release").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
 #[ignore = "isolated real-spawn app launch FD custody check; invoked by its owning wrapper"]
 fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_worker() {
     use std::os::unix::fs::MetadataExt;
@@ -4689,15 +4482,10 @@ fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_
     let _ = std::fs::remove_dir_all(&root);
     let bundle = root.join("Mac.sheepvm");
     let ctrl = root.join("ctrl");
-    let slots = root.join("slots");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::create_dir_all(&ctrl).unwrap();
     let system = bundle.join("system.dsk");
-    let rom = root.join("Mac OS ROM");
-    let elf = root.join("MacOS.elf");
     std::fs::write(&system, vec![0u8; 4096]).unwrap();
-    std::fs::write(&rom, b"synthetic rom").unwrap();
-    std::fs::write(&elf, b"synthetic elf").unwrap();
     std::fs::write(bundle.join("prefs"), "machine newworld\n").unwrap();
 
     let lease = crate::vm::StorageLock::acquire(&bundle).unwrap();
@@ -4708,76 +4496,29 @@ fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_
         .unwrap()
         .unwrap();
 
-    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools");
-    let stub_engine = root.join("stub_engine.py");
-    let python = crate::python_runtime::interpreter();
-    let engine_script = format!(
-        "#!{}\n\
-import fcntl, os, pathlib, sys, time\n\
-ctrl = pathlib.Path(os.environ['NS_APP_FD_TEST_CTRL'])\n\
-fd = int(sys.argv[sys.argv.index('--nvram-transition-fd') + 1])\n\
-fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
-print('PowerPC CPU emulator by app-fd-custody-stub', flush=True)\n\
-tmp = ctrl / 'engine.pid.tmp'\n\
-tmp.write_text(str(os.getpid()))\n\
-tmp.replace(ctrl / 'engine.pid')\n\
-while not (ctrl / 'release').exists():\n    time.sleep(0.02)\n",
-        python.display()
+    let self_exe = std::env::current_exe().unwrap();
+    let emu_trampoline = root.join("emu-trampoline.sh");
+    crate::vm::write_test_script(
+        &emu_trampoline,
+        "#!/bin/sh\nfd=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--nvram-transition-fd\" ]; then fd=\"$2\"; shift 2; continue; fi\n  shift\ndone\nexport NS_APP_FD_TEST_FD=\"$fd\"\nexec \"$NS_APP_FD_TEST_EXE\" --exact main_tests::app_nvram_direct_engine_fd_stub --ignored --nocapture\n",
     );
-    std::fs::write(&stub_engine, engine_script).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&stub_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    // Delegate to the real `sheep` CLI while stubbing only asset/driver preflight
-    // so the test runs offline without proprietary ROMs or host disks.
-    let sheep_wrapper = root.join("sheep");
-    let wrapper_script = format!(
-            "#!{}\n\
-import importlib.machinery, importlib.util, pathlib, sys, types\n\
-from unittest import mock\n\
-tools = pathlib.Path({tools})\n\
-sys.path.insert(0, str(tools))\n\
-spec = importlib.util.spec_from_loader('sheep_app_fd_cli', importlib.machinery.SourceFileLoader('sheep_app_fd_cli', str(tools / 'sheep')))\n\
-cli = importlib.util.module_from_spec(spec)\n\
-spec.loader.exec_module(cli)\n\
-rom = pathlib.Path({rom})\n\
-elf = pathlib.Path({elf})\n\
-pf = types.SimpleNamespace(resolved={{'rom-newworld': rom, 'trampoline-elf': elf}})\n\
-with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}), None)), \\\n\
-     mock.patch.object(cli, 'select_boot_profile', side_effect=lambda _a, p, *_r: p), \\\n\
-     mock.patch.object(cli, 'preflight_boot', return_value=pf), \\\n\
-     mock.patch.object(cli, 'judge_launch_disks', return_value=None):\n    \
-    sys.exit(cli.main(sys.argv[1:]))\n",
-            python.display(),
-            tools = serde_json::to_string(&tools).unwrap(),
-            rom = serde_json::to_string(&rom).unwrap(),
-            elf = serde_json::to_string(&elf).unwrap(),
-            system = serde_json::to_string(&system).unwrap(),
-        );
-    std::fs::write(&sheep_wrapper, wrapper_script).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&sheep_wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-
+    let boot_flock = crate::ns_flock::BootFlockLease::acquire_for_app(None).unwrap();
     let mut cmd = build_native_newworld_command_with_transport(
-        "boot",
-        sheep_wrapper.to_str().unwrap(),
-        stub_engine.to_str().unwrap(),
+        emu_trampoline.to_str().unwrap(),
         None,
         None,
         Some(system.to_str().unwrap()),
         None,
-        Some(&bundle),
+        &bundle,
+        false,
         None,
         crate::vm::ConsoleTransport::Sdl3,
         "App FD Custody Test",
+        Some(&boot_flock),
     )
     .unwrap();
     append_native_nvram_handoff(&mut cmd, &native, &lease).unwrap();
-    cmd.env("NS_SLOTS_ROOT", &slots)
-        .env("NS_BOOT_FLOCK_ROOT", root.join("boot-flock"))
-        .env("NS_HOST_EXCLUSIVE_ROOT", root.join("host-ex"))
-        .env("NS_SLOT_ALLOW_NO_DISK", "1")
-        .env("NS_SLOT_CRASH_REPORT_WAIT", "0")
+    cmd.env("NS_APP_FD_TEST_EXE", &self_exe)
         .env("NS_APP_FD_TEST_CTRL", &ctrl)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -4791,9 +4532,10 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
 
     let mut child = cmd.spawn().unwrap();
     drop(cmd);
+    drop(boot_flock);
     drop(lease);
 
-    let root_pid = child.id();
+    let engine_pid = child.id();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while std::time::Instant::now() < deadline && !ctrl.join("engine.pid").exists() {
         if let Ok(Some(_)) = child.try_wait() {
@@ -4805,154 +4547,56 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
         let _ = child.kill();
         let out = child.wait_with_output().unwrap();
         panic!(
-            "app stub engine did not start: status={:?}\nstdout:\n{}\nstderr:\n{}",
+            "app direct engine stub did not start: status={:?}\nstdout:\n{}\nstderr:\n{}",
             out.status,
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let engine_pid: u32 = std::fs::read_to_string(ctrl.join("engine.pid"))
+    let reported_pid: u32 = std::fs::read_to_string(ctrl.join("engine.pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
+    assert_eq!(reported_pid, engine_pid);
 
-    // Collect all descendant PIDs of `root_pid` via `ps` + find `follow_bootlog`.
-    let collect_tree = |root: u32| -> Vec<(u32, String)> {
-        let out = std::process::Command::new("ps")
-            .args(["-axo", "pid=,ppid=,stat="])
-            .output()
-            .unwrap();
-        let mut by_ppid: std::collections::HashMap<u32, Vec<u32>> =
-            std::collections::HashMap::new();
-        let mut live: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let mut parts = line.split_whitespace();
-            let (Some(p), Some(pp), Some(st)) = (parts.next(), parts.next(), parts.next()) else {
-                continue;
-            };
-            if let (Ok(pid), Ok(ppid)) = (p.parse::<u32>(), pp.parse::<u32>()) {
-                if !st.starts_with('Z') {
-                    live.insert(pid);
-                    by_ppid.entry(ppid).or_default().push(pid);
-                }
-            }
-        }
-        let mut pids = Vec::new();
-        let mut queue = std::collections::VecDeque::from([root]);
-        while let Some(cur) = queue.pop_front() {
-            if live.contains(&cur) && !pids.contains(&cur) {
-                pids.push(cur);
-                if let Some(children) = by_ppid.get(&cur) {
-                    queue.extend(children);
-                }
-            }
-        }
-        pids.into_iter()
-            .filter_map(|pid| {
-                let c = std::process::Command::new("ps")
-                    .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
-                    .output()
-                    .ok()?;
-                c.status
-                    .success()
-                    .then(|| (pid, String::from_utf8_lossy(&c.stdout).trim().to_string()))
-            })
-            .collect()
-    };
-
-    let mut follower_pid = None;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        let tree = collect_tree(root_pid);
-        if let Some((pid, _)) = tree.iter().find(|(_, cmdline)| {
-            cmdline.contains(".follow-until") && cmdline.to_lowercase().contains("python")
-        }) {
-            follower_pid = Some(*pid);
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let follower_pid = follower_pid.expect("app launch did not start follow_bootlog helper");
-
-    // Positive & negative FD probe on every live PID in the app's launch tree.
-    let tree = collect_tree(root_pid);
     let lock_meta = std::fs::metadata(bundle.join(".storage.lock")).unwrap();
-    let mut holders: std::collections::BTreeMap<u32, Vec<i32>> = std::collections::BTreeMap::new();
-    let pid_arg = tree
-        .iter()
-        .map(|(p, _)| p.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
     let lsof_out = std::process::Command::new("lsof")
-        .args(["-nP", "-p", &pid_arg, "-F", "pfn"])
+        .args(["-nP", "-p", &engine_pid.to_string(), "-F", "pfn"])
         .output()
         .unwrap();
-    let mut cur_pid = None;
+    let mut fds = Vec::new();
     let mut cur_fd = None;
     for line in String::from_utf8_lossy(&lsof_out.stdout).lines() {
-        if let Some(rest) = line.strip_prefix('p') {
-            cur_pid = rest.parse::<u32>().ok();
-            cur_fd = None;
-        } else if let Some(rest) = line.strip_prefix('f') {
+        if let Some(rest) = line.strip_prefix('f') {
             cur_fd = rest.parse::<i32>().ok();
         } else if let Some(path) = line.strip_prefix('n') {
-            if let (Some(pid), Some(fd)) = (cur_pid, cur_fd) {
+            if let Some(fd) = cur_fd {
                 if let Ok(m) = std::fs::metadata(path) {
                     if (m.dev(), m.ino()) == (lock_meta.dev(), lock_meta.ino()) {
-                        holders.entry(pid).or_default().push(fd);
+                        fds.push(fd);
                     }
                 }
             }
         }
     }
-    assert_eq!(
-        holders.get(&engine_pid),
-        Some(&vec![expected_fd]),
-        "holders={holders:?} tree={tree:?}"
-    );
-    assert_eq!(
-        holders.len(),
-        1,
-        "helpers/wrappers inherited .storage.lock FD: holders={holders:?} tree={tree:?}"
-    );
+    assert_eq!(fds, vec![expected_fd], "direct child .storage.lock fds={fds:?}");
     assert!(
         crate::vm::StorageLock::acquire(&bundle).is_err(),
-        "lock must be busy while engine runs"
+        "lock must be busy while direct engine runs"
     );
 
-    // Freeze follow_bootlog, let engine exit, prove lock is FREE while helper + wrappers stay alive.
-    unsafe { libc::kill(follower_pid as libc::pid_t, libc::SIGSTOP) };
     std::fs::write(ctrl.join("release"), b"").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        let st = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &engine_pid.to_string()])
-            .output()
-            .unwrap();
-        let s = String::from_utf8_lossy(&st.stdout).trim().to_string();
-        if s.is_empty() || s.starts_with('Z') {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let live_after = collect_tree(root_pid);
-    let follower_alive = live_after.iter().any(|(p, _)| *p == follower_pid);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "direct engine child failed with {status:?}");
     let lock_after_exit = crate::vm::StorageLock::acquire(&bundle);
-    unsafe { libc::kill(follower_pid as libc::pid_t, libc::SIGCONT) };
     assert!(
-        follower_alive,
-        "paused follower exited prematurely: {live_after:?}"
+        lock_after_exit.is_ok(),
+        ".storage.lock stayed held after direct engine exit: {:?}",
+        lock_after_exit.err()
     );
-    assert!(
-            lock_after_exit.is_ok(),
-            ".storage.lock stayed held after engine exit while helpers alive: {:?}; tree={live_after:?}",
-            lock_after_exit.err()
-        );
     drop(lock_after_exit);
 
-    let status = child.wait().unwrap();
-    assert!(status.success(), "app sheep wrapper failed with {status:?}");
     let _ = std::fs::remove_dir_all(&root);
     crate::manifest_store::test_fork_control_complete();
 }
@@ -4994,25 +4638,18 @@ fn manifest_guest_virtual_memory_owns_the_forwarded_launch_variable() {
     );
     assert!(!guest_vm_requested(Some(&vars)));
     let off_command = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         None,
         Some("/tmp/Test Mac.sheepvm/system.dsk"),
         None,
-        Some(Path::new("/tmp/Test Mac.sheepvm")),
+        Path::new("/tmp/Test Mac.sheepvm"),
         Some(&vars),
     )
     .unwrap();
-    let off_args: Vec<_> = off_command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert!(off_args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_GUEST_VM_OFF=1"]));
-    assert!(!off_args.iter().any(|arg| arg == "NS_M18_GUEST_VM_OFF=0"));
+    assert!(off_command.get_envs().any(|(k, v)| {
+        k == "NS_M18_GUEST_VM_OFF" && v == Some(std::ffi::OsStr::new("1"))
+    }));
 
     // On writes NS_M18_GUEST_VM_OFF=0 (no longer the retired lane key, #2210), and the
     // NewWorld command forwards it to SheepShaver.
@@ -5020,25 +4657,21 @@ fn manifest_guest_virtual_memory_owns_the_forwarded_launch_variable() {
     let mut vars = HashMap::new();
     apply_guest_vm_env(on.guest_virtual_memory, &mut vars);
     let command = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         None,
         Some("/tmp/Test Mac.sheepvm/system.dsk"),
         None,
-        Some(Path::new("/tmp/Test Mac.sheepvm")),
+        Path::new("/tmp/Test Mac.sheepvm"),
         Some(&vars),
     )
     .unwrap();
-    let args: Vec<_> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert!(args
-        .windows(2)
-        .any(|pair| pair == ["--setenv", "NS_M18_GUEST_VM_OFF=0"]));
-    assert!(!args.iter().any(|arg| arg.starts_with("NS_M18_VECTOR_LANE")));
+    assert!(command.get_envs().any(|(k, v)| {
+        k == "NS_M18_GUEST_VM_OFF" && v == Some(std::ffi::OsStr::new("0"))
+    }));
+    assert!(!command
+        .get_envs()
+        .any(|(k, _)| k.to_string_lossy().starts_with("NS_M18_VECTOR_LANE")));
     assert!(guest_vm_requested(Some(&vars)));
 
     // Follow Mac OS is serialised as absence, so writing a manifest never invents the key;
@@ -5074,24 +4707,18 @@ fn newworld_commands_forward_the_guest_vm_variable() {
     // (#2210: the old pair's NS_M18_VECTOR_LANE=0 half is retired.)
     let overlays = HashMap::from([("NS_M18_GUEST_VM_OFF".to_string(), "0".to_string())]);
     let command = build_native_newworld_command(
-        "boot",
-        "/bundle/sheep",
         "/bin/SheepShaver",
         None,
         None,
         Some("/tmp/Test Mac.sheepvm/system.dsk"),
         None,
-        Some(Path::new("/tmp/Test Mac.sheepvm")),
+        Path::new("/tmp/Test Mac.sheepvm"),
         Some(&overlays),
     )
     .unwrap();
-    let args: Vec<_> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert!(args
-        .windows(2)
-        .any(|pair| { pair == ["--setenv", "NS_M18_GUEST_VM_OFF=0"] }));
+    assert!(command.get_envs().any(|(k, v)| {
+        k == "NS_M18_GUEST_VM_OFF" && v == Some(std::ffi::OsStr::new("0"))
+    }));
 }
 
 #[test]
@@ -5842,17 +5469,9 @@ fn discovered_exact_candidate_families_keep_matching_product_contracts() {
             "v0228",
         ),
     ] {
-        let mut binding = rom_receipt_fixture().selection;
-        binding.asset = asset.into();
-        binding.family = family.into();
-        let mut command = super::Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "printf '%s' \"$1\"",
-            "HOST-discovery",
-            &serde_json::to_string(&binding).unwrap(),
-        ]);
-        let discovered = super::resolve_rom_command(command).unwrap();
+        let mut discovered = rom_receipt_fixture().selection;
+        discovered.asset = asset.into();
+        discovered.family = family.into();
         super::validate_discovered_partition(&discovered, Some(6)).unwrap();
         let vars = super::media_rom_env(&discovered).unwrap();
         assert_eq!(vars, HashMap::from([(key.into(), discovered.path.clone())]));
@@ -6816,16 +6435,8 @@ fn gui_launch_arms_writable_volumes_for_get_writable_volumes() {
     .unwrap();
     fs::write(&rom_json_path, rom_payload).unwrap();
 
-    let sheep_stub = tools_dir.join("sheep");
-    let sheep_body = format!(
-            "#!/bin/sh\ncase \"$1\" in\n  rom-from-media) cat '{}' ;;\n  media) printf '{{\"changed\":false}}\\n' ;;\n  preflight) exit 0 ;;\n  boot) exec sleep 30 ;;\n  *) exit 2 ;;\nesac\n",
-            rom_json_path.display()
-        );
-    fs::write(&sheep_stub, sheep_body).unwrap();
-    fs::set_permissions(&sheep_stub, fs::Permissions::from_mode(0o755)).unwrap();
-
     let emu_stub = tools_dir.join("SheepShaver");
-    fs::write(&emu_stub, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(&emu_stub, "#!/bin/sh\nexec sleep 30\n").unwrap();
     fs::set_permissions(&emu_stub, fs::Permissions::from_mode(0o755)).unwrap();
 
     let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -6836,7 +6447,7 @@ fn gui_launch_arms_writable_volumes_for_get_writable_volumes() {
             "--nocapture",
         ])
         .env("NS_TEST_ARMED_VOLUMES_ROOT", &lib_dir)
-        .env("NS_SHEEP_CLI", &sheep_stub)
+        .env("NS_TEST_LAUNCH_HOOK_DIR", &tools_dir)
         .env("NS_SLOT_BINARY", &emu_stub)
         .status()
         .unwrap();
@@ -7155,16 +6766,7 @@ fn exchange_recovery_state_blocks_native_launch_before_preflight() {
     .unwrap();
     fs::write(&rom_json_path, rom_payload).unwrap();
 
-    let marker = root.join("sheep-invoked");
-    let sheep_stub = tools_dir.join("sheep");
-    let sheep_body = format!(
-            "#!/bin/sh\ncase \"$1\" in\n  rom-from-media) cat '{}' ;;\n  media) printf '{{\"changed\":false}}\\n' ;;\n  preflight|boot) : > '{}' ; exit 2 ;;\n  *) exit 2 ;;\nesac\n",
-            rom_json_path.display(),
-            marker.display(),
-        );
-    fs::write(&sheep_stub, sheep_body).unwrap();
-    fs::set_permissions(&sheep_stub, fs::Permissions::from_mode(0o755)).unwrap();
-
+    let marker = tools_dir.join("preflight-invoked");
     let emu_stub = tools_dir.join("SheepShaver");
     fs::write(&emu_stub, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&emu_stub, fs::Permissions::from_mode(0o755)).unwrap();
@@ -7191,7 +6793,7 @@ fn exchange_recovery_state_blocks_native_launch_before_preflight() {
         ])
         .env("NS_TEST_EXCHANGE_GUARD_ROOT", &lib_dir)
         .env("NS_TEST_EXCHANGE_MARKER", &marker)
-        .env("NS_SHEEP_CLI", &sheep_stub)
+        .env("NS_TEST_LAUNCH_HOOK_DIR", &tools_dir)
         .env("NS_SLOT_BINARY", &emu_stub)
         .status()
         .unwrap();
