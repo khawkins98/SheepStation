@@ -416,7 +416,7 @@ guided wizard app), `Guest Tools Index`, and one folder for each of its **17 com
   automation (`open`, `activate`, `quit`, and listing Finder windows). Opt-in only (unchecked by
   default in Setup Guest Tools); only responds when the host explicitly arms the session
   (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). To reverse, delete **SheepStation Agent** from
-  `System Folder:Startup Items` or re-run **Setup Agent** and choose Uninstall.
+  `System Folder:Startup Items` or re-run **Setup Agent** and choose **Remove**.
 
 When a newer app ships an updated Guest Tools disc or component, the Optical Drive menu shows
 **Insert Guest Tools (Update Available)** and **Mac Settings → CD/DVD** shows an **Update

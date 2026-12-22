@@ -866,6 +866,7 @@ GUEST_AGENT_OUTCOMES = frozenset({
     "timeout",
     "refused",
     "guest-error",
+    "stale-session",
 })
 
 

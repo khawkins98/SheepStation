@@ -454,6 +454,8 @@ pub enum GuestAgentOutcome {
     Refused,
     #[serde(rename = "guest-error")]
     GuestError,
+    #[serde(rename = "stale-session")]
+    StaleSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -3699,11 +3701,25 @@ mod tests {
                 server_stream.write_all(&w.to_be_bytes()).unwrap();
             }
 
-            // Request 4: wire RPC_MESSAGE_FAILURE -> Refused
+            // Request 4: stale-session across Restart/snapshot-restore
             server_stream.read_exact(&mut hdr).unwrap();
             let len4 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
             let mut body4 = vec![0u8; len4 + 4];
             server_stream.read_exact(&mut body4).unwrap();
+            let p4 = br#"{"ok":false,"trust":"guest-cooperative","nonce":"","outcome":"stale-session","os_err":null,"result":null,"detail":"session reset across guest restart or snapshot restore"}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, p4.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(p4).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            // Request 5: wire RPC_MESSAGE_FAILURE -> Refused
+            server_stream.read_exact(&mut hdr).unwrap();
+            let len5 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let mut body5 = vec![0u8; len5 + 4];
+            server_stream.read_exact(&mut body5).unwrap();
             server_stream
                 .write_all(&RPC_MESSAGE_FAILURE.to_be_bytes())
                 .unwrap();
@@ -3733,6 +3749,11 @@ mod tests {
                 .unwrap_err(),
             RpcReadError::InvalidPayload(_)
         ));
+        let r4 = client
+            .guest_agent_request(&GuestAgentRequest::list_finder_windows(None))
+            .unwrap();
+        assert!(!r4.ok);
+        assert_eq!(r4.outcome, GuestAgentOutcome::StaleSession);
         assert!(matches!(
             client
                 .guest_agent_request(&GuestAgentRequest::open_app(Some("SimpleText"), None))

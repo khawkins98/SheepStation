@@ -10,4 +10,4 @@ open, activate, quit, and list Finder windows.
 
 Reversing this installation:
 - Delete "SheepStation Agent" from System Folder:Startup Items.
-- Restart Mac OS 9 (or run Setup Agent again and choose Uninstall).
+- Restart Mac OS 9 (or run Setup Agent again and choose Remove).
