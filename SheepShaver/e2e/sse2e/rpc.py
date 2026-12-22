@@ -763,10 +763,23 @@ class RpcClient:
             req["timeout_ms"] = int(timeout_ms)
         if args is not None:
             req["args"] = dict(args)
-        payload = self.invoke_optional_string_get_string(
-            METHOD_GUEST_AGENT_REQUEST,
-            json.dumps(req, separators=(",", ":")),
-        )
+        effective_ms = min(30000, max(1, int(timeout_ms))) if timeout_ms is not None else 5000
+        needed_s = effective_ms / 1000.0 + 2.0
+        prev_timeout = self._stream.gettimeout()
+        raised_timeout = False
+        # Extend default connect()/multi-second socket timeouts to cover the host bridge wait,
+        # while respecting explicit sub-0.5s caller deadlines (e.g. tight timeout tests).
+        if prev_timeout is not None and 0.5 <= prev_timeout < needed_s:
+            self._stream.settimeout(needed_s)
+            raised_timeout = True
+        try:
+            payload = self.invoke_optional_string_get_string(
+                METHOD_GUEST_AGENT_REQUEST,
+                json.dumps(req, separators=(",", ":")),
+            )
+        finally:
+            if raised_timeout:
+                self._stream.settimeout(prev_timeout)
         return GuestAgentReply.parse(payload)
 
     def guest_agent_open_app(

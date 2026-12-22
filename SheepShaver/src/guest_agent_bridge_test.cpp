@@ -619,6 +619,81 @@ void test_restart_hibernate_and_snapshot_restore() {
 	assert(ns_guest_agent_is_present());
 }
 
+void test_reply_refreshes_heartbeat_after_long_verb() {
+	ns_guest_agent_test_reset_all();
+	ns_guest_agent_configure(true, kNonceA);
+	MockGuestMem mem;
+	const GuestAgentMemOps ops = make_ops(&mem);
+	FakeClock clk;
+	uint32_t regs[4] = {};
+	const std::string poll_a = std::string("[SHEEPSTATION-AGENT]poll nonce=") + kNonceA;
+
+	assert(ns_guest_agent_dispatch_0xfe67(poll_a.c_str(), poll_a.size(),
+	                                      NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
+	                                      clk.now_ms, &ops, regs) == 1);
+	std::string res1;
+	std::thread t1([&] {
+		res1 = ns_guest_agent_rpc_request(
+			"{\"nonce\":\"hb1\",\"verb\":\"quit\",\"timeout_ms\":10000,"
+			"\"args\":{\"creator\":\"ToyS\"}}",
+			nullptr, nullptr, fake_now_ms, &clk);
+	});
+	for (int tries = 0; tries < 200; ++tries) {
+		clk.now_ms += 20;
+		ns_guest_agent_dispatch_0xfe67(poll_a.c_str(), poll_a.size(),
+		                               NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
+		                               clk.now_ms, &ops, regs);
+		if (regs[0] == NS_GA_RESULT_OK)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	assert(regs[0] == NS_GA_RESULT_OK);
+
+	/* Verb executes > NS_GA_HEARTBEAT_STALE_MS (5000 ms) before sending authenticated reply. */
+	clk.now_ms += 5500;
+	char rep_cmd[128];
+	snprintf(rep_cmd, sizeof(rep_cmd),
+	         "[SHEEPSTATION-AGENT]reply seq=%u status=err oserr=-1712 nonce=%s",
+	         (unsigned)regs[1], kNonceA);
+	uint32_t rep_regs[4] = {};
+	assert(ns_guest_agent_dispatch_0xfe67(rep_cmd, strlen(rep_cmd),
+	                                      NS_GA_PROTO_MAGIC, 0u, 0u, regs[1],
+	                                      clk.now_ms, &ops, rep_regs) == 1);
+	assert(rep_regs[0] == NS_GA_RESULT_OK);
+	t1.join();
+	assert(res1.find("\"outcome\":\"guest-error\"") != std::string::npos);
+
+	/* Immediate follow-up RPC must NOT falsely see agent-absent before next poll. */
+	std::string res2;
+	std::thread t2([&] {
+		res2 = ns_guest_agent_rpc_request(
+			"{\"nonce\":\"hb2\",\"verb\":\"list_finder_windows\",\"timeout_ms\":2000}",
+			nullptr, nullptr, fake_now_ms, &clk);
+	});
+	for (int tries = 0; tries < 200; ++tries) {
+		clk.now_ms += 20;
+		ns_guest_agent_dispatch_0xfe67(poll_a.c_str(), poll_a.size(),
+		                               NS_GA_PROTO_MAGIC, 0x2000u, 2048u, 0u,
+		                               clk.now_ms, &ops, regs);
+		if (regs[0] == NS_GA_RESULT_OK)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	assert(regs[0] == NS_GA_RESULT_OK);
+	uint8_t list_rep[16] = {};
+	list_rep[0] = 0x47; list_rep[1] = 0x41; list_rep[2] = 0x52; list_rep[3] = 0x50; /* GARP */
+	list_rep[5] = 1;
+	memcpy(mem.ram + 0x2000u, list_rep, 8);
+	snprintf(rep_cmd, sizeof(rep_cmd),
+	         "[SHEEPSTATION-AGENT]reply seq=%u status=ok oserr=0 nonce=%s",
+	         (unsigned)regs[1], kNonceA);
+	assert(ns_guest_agent_dispatch_0xfe67(rep_cmd, strlen(rep_cmd),
+	                                      NS_GA_PROTO_MAGIC, 0x2000u, 8u, regs[1],
+	                                      clk.now_ms, &ops, rep_regs) == 1);
+	t2.join();
+	assert(res2.find("\"outcome\":\"ok\"") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -627,6 +702,7 @@ int main() {
 	test_refusals_rate_limits_and_busy();
 	test_verbs_roundtrip_canaries_and_errors();
 	test_restart_hibernate_and_snapshot_restore();
+	test_reply_refreshes_heartbeat_after_long_verb();
 	printf("guest_agent_bridge_test: ALL PASS\n");
 	return 0;
 }

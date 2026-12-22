@@ -554,8 +554,8 @@ static OSErr handle_quit_verb(const unsigned char *body, size_t body_len)
     if (err == noErr) {
         /* Explicit 120-tick timeout with kAEWaitReply so dirty-document "Save changes?"
          * modal sheets cleanly return -1712 (errAETimeout) instead of wedging. */
-        err = AESend(&ev, &rep, kAEWaitReply, kAENormalPriority,
-                     kGaAesendTimeoutTicks, NULL, NULL);
+        err = AESend(&ev, &rep, kAEWaitReply | kAECanInteract | kAECanSwitchLayer,
+                     kAENormalPriority, kGaAesendTimeoutTicks, NULL, NULL);
         if (err == noErr) err = ae_reply_error(&rep);
     }
     AEDisposeDesc(&rep);

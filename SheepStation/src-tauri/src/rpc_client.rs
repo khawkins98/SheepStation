@@ -1585,8 +1585,27 @@ impl RpcClient {
                 "GUEST_AGENT_REQUEST JSON must not be empty".to_string(),
             ));
         }
-        let raw_payload =
-            self.invoke_optional_string_typed(METHOD_GUEST_AGENT_REQUEST, Some(request_json))?;
+        // Host guest_agent_bridge can wait up to `timeout_ms` (default 5000 ms, max 30000 ms)
+        // for the cooperative agent; extend the default 2 s stream read timeout for this call
+        // so slow/timed-out guest operations return structured JSON instead of desyncing the socket.
+        let effective_ms = serde_json::from_str::<serde_json::Value>(request_json)
+            .ok()
+            .and_then(|v| v.get("timeout_ms").and_then(|t| t.as_u64()))
+            .unwrap_or(5000)
+            .clamp(1, 30_000);
+        let needed_timeout = Duration::from_millis(effective_ms + 2000);
+        let previous_timeout = self.stream.read_timeout().ok().flatten();
+        let raised_timeout = previous_timeout
+            .is_some_and(|prev| prev >= Duration::from_millis(500) && prev < needed_timeout);
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(Some(needed_timeout));
+        }
+        let raw_result =
+            self.invoke_optional_string_typed(METHOD_GUEST_AGENT_REQUEST, Some(request_json));
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(previous_timeout);
+        }
+        let raw_payload = raw_result?;
         let reply: GuestAgentReply = serde_json::from_str(&raw_payload).map_err(|e| {
             RpcReadError::InvalidPayload(format!("GUEST_AGENT_REQUEST invalid JSON: {e}"))
         })?;

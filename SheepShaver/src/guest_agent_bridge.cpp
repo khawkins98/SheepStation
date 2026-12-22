@@ -1164,6 +1164,12 @@ extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
 			out_regs[0] = NS_GA_RESULT_BAD_NONCE;
 			return 1;
 		}
+		/* An authenticated reply proves the cooperative agent is alive right now;
+		 * refresh the heartbeat timestamp so verbs taking >5s do not leave the very
+		 * next RPC falsely seeing stale last_seen_poll_ms -> agent-absent. */
+		g_bridge.agent_present = true;
+		g_bridge.has_last_seen_poll = true;
+		g_bridge.last_seen_poll_ms = now_ms;
 		if (g_bridge.state != BridgeState::MailboxState::InFlight ||
 		    seq != g_bridge.active_seq ||
 		    g_bridge.active_epoch != g_bridge.host_epoch) {

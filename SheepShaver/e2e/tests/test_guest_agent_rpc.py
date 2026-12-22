@@ -261,3 +261,39 @@ def test_guest_agent_request_maps_wire_failure_and_timeout():
                 client.guest_agent_open_app(name="SimpleText")
     finally:
         s2.close()
+
+
+def test_guest_agent_request_extends_default_socket_timeout_for_bridge_wait():
+    import time
+
+    c_sock, s_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    c_sock.settimeout(0.5)
+
+    def slow_server() -> None:
+        m, args = _read_request(s_sock)
+        assert m == rpc.METHOD_GUEST_AGENT_REQUEST
+        assert json.loads(args[0][1])["timeout_ms"] == 2500
+        time.sleep(0.65)
+        _send_string_reply(
+            s_sock,
+            json.dumps({
+                "ok": True,
+                "trust": "guest-cooperative",
+                "nonce": "0123456789abcdef0123456789abcdef",
+                "outcome": "ok",
+                "os_err": None,
+                "result": {"windows": [], "count": 0, "truncated": False},
+                "detail": "ok",
+            }),
+        )
+
+    t = threading.Thread(target=slow_server, daemon=True)
+    t.start()
+    try:
+        with rpc.RpcClient(c_sock) as client:
+            reply = client.guest_agent_list_finder_windows(timeout_ms=2500)
+            assert reply.ok is True
+            assert c_sock.gettimeout() == pytest.approx(0.5)
+    finally:
+        s_sock.close()
+        t.join(timeout=2.0)
