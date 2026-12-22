@@ -85,7 +85,8 @@ class DriverArtifactCase(unittest.TestCase):
                             "-DSS_ATA_OVERLAY", "-I", tmp, "-I../src/include",
                             "-include", "cstdint", "-include", "cstring",
                             "-include", "cstdlib", "-include", "cstdio", "-include", "cassert",
-                            "ata_overlay_fixture.cpp", "../src/machine/dev_atapi.cpp", "-o", exe],
+                            "ata_overlay_fixture.cpp", "../src/machine/dev_atapi.cpp",
+                            "../src/machine/machine_profile.cpp", "-o", exe],
                            cwd=tools, check=True, timeout=120)
 
             def check(data, enabled=None, active=False):

@@ -19,7 +19,16 @@
 
 static MachineConfig g_config = {
 	MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
-	MACHINE_FORM_DESKTOP, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF
+	MACHINE_FORM_DESKTOP, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF,
+	false, false,
+	{true, MACHINE_SWITCH_DEFAULT, "default"},
+	{true, MACHINE_SWITCH_DEFAULT, "default"},
+	{true, MACHINE_SWITCH_DEFAULT, "default"},
+	{true, MACHINE_SWITCH_DEFAULT, "default"},
+	true, {false, MACHINE_SWITCH_DEFAULT, "default"},
+	false, false, false, false, false, false, false, false, false, false,
+	false, true, true, false,
+	"", "", "", ""
 };
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
 static bool g_config_initialized = false;
@@ -767,6 +776,325 @@ bool MachineUsesMMIOBusParse(MachineProfile p, const char *env_mmio_bus)
 	       (env_mmio_bus && *env_mmio_bus != '\0' && strcmp(env_mmio_bus, "0") != 0);
 }
 
+static void MachineCopyEnvString(char *dst, size_t dst_sz, const char *src)
+{
+	if (!dst || dst_sz == 0)
+		return;
+	if (!src || !src[0]) {
+		dst[0] = '\0';
+		return;
+	}
+	std::snprintf(dst, dst_sz, "%s", src);
+}
+
+static MachineSwitchPolicy MachineBinary01PolicyParse(const char *e,
+                                                      bool default_on,
+                                                      bool invalid_fallback)
+{
+	MachineSwitchPolicy p = {};
+	if (!e) {
+		p.enabled = default_on;
+		p.source = MACHINE_SWITCH_DEFAULT;
+		std::snprintf(p.raw_value, sizeof(p.raw_value), "default");
+		return p;
+	}
+	if (std::strcmp(e, "1") == 0) {
+		p.enabled = true;
+		p.source = MACHINE_SWITCH_ON_ENV;
+		std::snprintf(p.raw_value, sizeof(p.raw_value), "1");
+		return p;
+	}
+	if (std::strcmp(e, "0") == 0) {
+		p.enabled = false;
+		p.source = MACHINE_SWITCH_OFF_ENV;
+		std::snprintf(p.raw_value, sizeof(p.raw_value), "0");
+		return p;
+	}
+	p.enabled = invalid_fallback;
+	p.source = MACHINE_SWITCH_REFUSED;
+	std::snprintf(p.raw_value, sizeof(p.raw_value), "%s", e);
+	return p;
+}
+
+static bool MachineNonZeroString(const char *e)
+{
+	return e && e[0] && std::strcmp(e, "0") != 0;
+}
+
+static bool MachineNonZeroChar0(const char *e)
+{
+	return e && e[0] && e[0] != '0';
+}
+
+static bool MachineLiteralOne(const char *e)
+{
+	return e && std::strcmp(e, "1") == 0;
+}
+
+static bool MachineDriverOverlayParse(const char *e)
+{
+	return !(e && std::strcmp(e, "0") == 0);
+}
+
+static bool MachineStartlibParse(const char *e)
+{
+	return !MachineEnvValueIsOff(e);
+}
+
+MachineSwitchPolicy MachineAtaPerDeviceIntrqPolicy(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineBinary01PolicyParse(std::getenv("NS_M18_ATA_PER_DEVICE_INTRQ"), true, true);
+#else
+	return g_config.ata_per_device_intrq;
+#endif
+}
+
+MachineSwitchPolicy MachineAtaPowerCmdsPolicy(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineBinary01PolicyParse(std::getenv("NS_M18_ATA_POWER_CMDS"), true, true);
+#else
+	return g_config.ata_power_cmds;
+#endif
+}
+
+MachineSwitchPolicy MachineAtapiDmaPolicy(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineBinary01PolicyParse(std::getenv("NS_M18_ATAPI_DMA"), true, false);
+#else
+	return g_config.atapi_dma;
+#endif
+}
+
+MachineSwitchPolicy MachineAtaDiskDmaPolicy(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineBinary01PolicyParse(std::getenv("NS_M18_ATA_DISK_DMA"), true, false);
+#else
+	return g_config.ata_disk_dma;
+#endif
+}
+
+bool MachineDevAtaEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroChar0(std::getenv("NS_M18_DEV_ATA"));
+#else
+	return g_config.dev_ata;
+#endif
+}
+
+bool MachineDevAtapiEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroChar0(std::getenv("NS_M18_DEV_ATAPI"));
+#else
+	return g_config.dev_atapi;
+#endif
+}
+
+bool MachineAtapiDmaEnabled(void)
+{
+	return MachineAtapiDmaPolicy().enabled;
+}
+
+bool MachineAtaDiskDmaEnabled(void)
+{
+	return MachineAtaDiskDmaPolicy().enabled;
+}
+
+bool MachineAtaDriverOverlayEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineDriverOverlayParse(std::getenv("NS_ATA_DRIVER_OVERLAY"));
+#else
+	return g_config.ata_driver_overlay;
+#endif
+}
+
+MachineSwitchPolicy MachineAtapiPacingPolicy(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineBinary01PolicyParse(std::getenv("NS_ATAPI_PACING"), false, false);
+#else
+	return g_config.atapi_pacing;
+#endif
+}
+
+bool MachineAtapiPacingEnabled(void)
+{
+	return MachineAtapiPacingPolicy().enabled;
+}
+
+bool MachineOfciDisplayEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroString(std::getenv("NS_M18_OFCI_DISPLAY"));
+#else
+	return g_config.ofci_display;
+#endif
+}
+
+bool MachineDisplayPciEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroChar0(std::getenv("NS_M18_DISPLAY_PCI"));
+#else
+	return g_config.display_pci;
+#endif
+}
+
+bool MachinePciScanEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroChar0(std::getenv("NS_M18_PCI_SCAN"));
+#else
+	return g_config.pci_scan;
+#endif
+}
+
+bool MachineOfciCompatDriversEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroString(std::getenv("NS_M18_OFCI_COMPAT_DRIVERS"));
+#else
+	return g_config.ofci_compat_drivers;
+#endif
+}
+
+bool MachineKeylargoAtaParcelEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroChar0(std::getenv("NS_M18_KEYLARGO_ATA_PARCEL"));
+#else
+	return g_config.keylargo_ata_parcel;
+#endif
+}
+
+bool MachineCofbParcelEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroChar0(std::getenv("NS_M18_COFB_PARCEL"));
+#else
+	return g_config.cofb_parcel;
+#endif
+}
+
+bool MachineOfciEsccTopologyEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroString(std::getenv("NS_M18_OFCI_ESCC_TOPOLOGY"));
+#else
+	return g_config.ofci_escc_topology;
+#endif
+}
+
+bool MachineOfciClaimTopdownEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroString(std::getenv("NS_M18_OFCI_CLAIM_TOPDOWN"));
+#else
+	return g_config.ofci_claim_topdown;
+#endif
+}
+
+bool MachineDiskBootdevEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroString(std::getenv("NS_M18_DISK_BOOTDEV"));
+#else
+	return g_config.disk_bootdev;
+#endif
+}
+
+bool MachineDiskServeEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineNonZeroString(std::getenv("NS_M18_DISK_SERVE"));
+#else
+	return g_config.disk_serve;
+#endif
+}
+
+bool MachineNdrvStage1Enabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	const char *e = std::getenv("NS_M18_NDRV_STAGE1");
+	return e != NULL;
+#else
+	return g_config.ndrv_stage1;
+#endif
+}
+
+bool MachineOfciPathsEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineDriverOverlayParse(std::getenv("NS_M18_OFCI_PATHS"));
+#else
+	return g_config.ofci_paths;
+#endif
+}
+
+bool MachineIiBootDiskStartlibEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineStartlibParse(std::getenv("NS_II_BOOT_DISK_STARTLIB"));
+#else
+	return g_config.ii_boot_disk_startlib;
+#endif
+}
+
+bool MachineVideoInlineEscapeEnabled(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	return MachineLiteralOne(std::getenv("NS_VIDEO_INLINE_ESCAPE"));
+#else
+	return g_config.video_inline_escape;
+#endif
+}
+
+const char *MachineClaimBaseRaw(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	const char *e = std::getenv("NS_M18_CLAIM_BASE");
+	return (e && e[0]) ? e : NULL;
+#else
+	return g_config.claim_base_raw[0] ? g_config.claim_base_raw : NULL;
+#endif
+}
+
+const char *MachineVideoAaplInterruptsRaw(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	const char *e = std::getenv("NS_M18_VIDEO_AAPL_INTERRUPTS");
+	return (e && e[0]) ? e : NULL;
+#else
+	return g_config.video_aapl_interrupts[0] ? g_config.video_aapl_interrupts : NULL;
+#endif
+}
+
+const char *MachineOfciBootpathRaw(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	const char *e = std::getenv("NS_M18_OFCI_BOOTPATH");
+	return (e && e[0]) ? e : NULL;
+#else
+	return g_config.ofci_bootpath[0] ? g_config.ofci_bootpath : NULL;
+#endif
+}
+
+const char *MachineDiskIsoPathRaw(void)
+{
+#ifdef MACHINE_PROFILE_STANDALONE_TEST
+	const char *e = std::getenv("NS_M18_DISK_ISO");
+	return (e && e[0]) ? e : NULL;
+#else
+	return g_config.disk_iso_path[0] ? g_config.disk_iso_path : NULL;
+#endif
+}
+
 bool MachineUsesMMIOBus(void) { return g_config.uses_mmio_bus; }
 
 static const char *lookup_env(const MachineConfigInputs &inputs, const char *name)
@@ -783,10 +1111,10 @@ static bool input_flag(const MachineConfigInputs &inputs, const char *name)
 MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
                                    const char **warning)
 {
-	MachineConfig config = {
-		MACHINE_PARAVIRTUAL, 0, false, false, false, false, false, false, false,
-		MACHINE_FORM_DESKTOP, false, MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF
-	};
+	MachineConfig config = {};
+	config.profile = MACHINE_PARAVIRTUAL;
+	config.form_factor = MACHINE_FORM_DESKTOP;
+	config.sheepstation_display_accel = MACHINE_SHEEPSTATION_DISPLAY_ACCEL_OFF;
 	config.profile = MachineProfileParse(
 	        inputs.machine_pref, lookup_env(inputs, "NS_MACHINE"),
 	        input_flag(inputs, "NS_NW_TRAMPOLINE"), warning);
@@ -858,6 +1186,43 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	        &display_warning);
 	if (warning && *warning == NULL && display_warning != NULL)
 		*warning = display_warning;
+	config.dev_ata = MachineNonZeroChar0(lookup_env(inputs, "NS_M18_DEV_ATA"));
+	config.dev_atapi = MachineNonZeroChar0(lookup_env(inputs, "NS_M18_DEV_ATAPI"));
+	config.ata_per_device_intrq = MachineBinary01PolicyParse(
+	    lookup_env(inputs, "NS_M18_ATA_PER_DEVICE_INTRQ"), true, true);
+	config.ata_power_cmds = MachineBinary01PolicyParse(
+	    lookup_env(inputs, "NS_M18_ATA_POWER_CMDS"), true, true);
+	config.atapi_dma = MachineBinary01PolicyParse(
+	    lookup_env(inputs, "NS_M18_ATAPI_DMA"), true, false);
+	config.ata_disk_dma = MachineBinary01PolicyParse(
+	    lookup_env(inputs, "NS_M18_ATA_DISK_DMA"), true, false);
+	config.ata_driver_overlay = MachineDriverOverlayParse(
+	    lookup_env(inputs, "NS_ATA_DRIVER_OVERLAY"));
+	config.atapi_pacing = MachineBinary01PolicyParse(
+	    lookup_env(inputs, "NS_ATAPI_PACING"), false, false);
+	config.ofci_display = MachineNonZeroString(lookup_env(inputs, "NS_M18_OFCI_DISPLAY"));
+	config.display_pci = MachineNonZeroChar0(lookup_env(inputs, "NS_M18_DISPLAY_PCI"));
+	config.pci_scan = MachineNonZeroChar0(lookup_env(inputs, "NS_M18_PCI_SCAN"));
+	config.ofci_compat_drivers = MachineNonZeroString(lookup_env(inputs, "NS_M18_OFCI_COMPAT_DRIVERS"));
+	config.keylargo_ata_parcel = MachineNonZeroChar0(lookup_env(inputs, "NS_M18_KEYLARGO_ATA_PARCEL"));
+	config.cofb_parcel = MachineNonZeroChar0(lookup_env(inputs, "NS_M18_COFB_PARCEL"));
+	config.ofci_escc_topology = MachineNonZeroString(lookup_env(inputs, "NS_M18_OFCI_ESCC_TOPOLOGY"));
+	config.ofci_claim_topdown = MachineNonZeroString(lookup_env(inputs, "NS_M18_OFCI_CLAIM_TOPDOWN"));
+	config.disk_bootdev = MachineNonZeroString(lookup_env(inputs, "NS_M18_DISK_BOOTDEV"));
+	config.disk_serve = MachineNonZeroString(lookup_env(inputs, "NS_M18_DISK_SERVE"));
+	config.ndrv_stage1 = (lookup_env(inputs, "NS_M18_NDRV_STAGE1") != NULL);
+	config.ofci_paths = MachineDriverOverlayParse(lookup_env(inputs, "NS_M18_OFCI_PATHS"));
+	config.ii_boot_disk_startlib = MachineStartlibParse(lookup_env(inputs, "NS_II_BOOT_DISK_STARTLIB"));
+	config.video_inline_escape = MachineLiteralOne(lookup_env(inputs, "NS_VIDEO_INLINE_ESCAPE"));
+	MachineCopyEnvString(config.claim_base_raw, sizeof(config.claim_base_raw),
+	                     lookup_env(inputs, "NS_M18_CLAIM_BASE"));
+	MachineCopyEnvString(config.video_aapl_interrupts, sizeof(config.video_aapl_interrupts),
+	                     lookup_env(inputs, "NS_M18_VIDEO_AAPL_INTERRUPTS"));
+	MachineCopyEnvString(config.ofci_bootpath, sizeof(config.ofci_bootpath),
+	                     lookup_env(inputs, "NS_M18_OFCI_BOOTPATH"));
+	MachineCopyEnvString(config.disk_iso_path, sizeof(config.disk_iso_path),
+	                     lookup_env(inputs, "NS_M18_DISK_ISO"));
+
 	return config;
 }
 

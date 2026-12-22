@@ -934,6 +934,85 @@ int main()
 		unsetenv("NS_SHEEPSTATION_DISPLAY_ACCEL");
 	}
 
+	// --- #98 3B: consolidated ATA / ATAPI / OFCI config in MachineConfigResolve ---
+	{
+		struct LocalEnv { const char *k; const char *v; };
+		auto lookup_list = [](const char *name, void *opaque) -> const char * {
+			const LocalEnv *items = (const LocalEnv *)opaque;
+			for (int i = 0; items[i].k; ++i)
+				if (strcmp(items[i].k, name) == 0)
+					return items[i].v;
+			return NULL;
+		};
+		const LocalEnv empty_env[] = { {NULL, NULL} };
+		MachineConfigInputs defaults_in = {};
+		defaults_in.machine_pref = "newworld";
+		defaults_in.env_lookup = lookup_list;
+		defaults_in.env_opaque = (void *)empty_env;
+		const char *w = NULL;
+		MachineConfig def = MachineConfigResolve(defaults_in, &w);
+		CHECK(!def.dev_ata && !def.dev_atapi);
+		CHECK(def.ata_per_device_intrq.enabled &&
+		      def.ata_per_device_intrq.source == MACHINE_SWITCH_DEFAULT);
+		CHECK(def.ata_power_cmds.enabled &&
+		      def.ata_power_cmds.source == MACHINE_SWITCH_DEFAULT);
+		CHECK(def.atapi_dma.enabled &&
+		      def.atapi_dma.source == MACHINE_SWITCH_DEFAULT);
+		CHECK(def.ata_disk_dma.enabled &&
+		      def.ata_disk_dma.source == MACHINE_SWITCH_DEFAULT);
+		CHECK(def.ata_driver_overlay == true);
+		CHECK(!def.atapi_pacing.enabled &&
+		      def.atapi_pacing.source == MACHINE_SWITCH_DEFAULT);
+		CHECK(def.ofci_paths == true);
+		CHECK(def.ii_boot_disk_startlib == true);
+		CHECK(def.video_inline_escape == false);
+		CHECK(def.claim_base_raw[0] == '\0');
+		CHECK(def.ofci_bootpath[0] == '\0');
+		CHECK(def.disk_iso_path[0] == '\0');
+
+		const LocalEnv custom_env[] = {
+			{"NS_M18_DEV_ATA", "1"},
+			{"NS_M18_DEV_ATAPI", "1"},
+			{"NS_M18_ATA_PER_DEVICE_INTRQ", "bogus"},
+			{"NS_M18_ATA_POWER_CMDS", "0"},
+			{"NS_M18_ATAPI_DMA", "bogus"},
+			{"NS_M18_ATA_DISK_DMA", "0"},
+			{"NS_ATA_DRIVER_OVERLAY", "0"},
+			{"NS_ATAPI_PACING", "1"},
+			{"NS_M18_OFCI_PATHS", "0"},
+			{"NS_II_BOOT_DISK_STARTLIB", "0"},
+			{"NS_VIDEO_INLINE_ESCAPE", "1"},
+			{"NS_M18_CLAIM_BASE", "0x02000000"},
+			{"NS_M18_OFCI_BOOTPATH", "/pci/mac-io/ata-3/ata-disk@0:6"},
+			{"NS_M18_DISK_ISO", "/tmp/test.iso"},
+			{NULL, NULL}
+		};
+		MachineConfigInputs custom_in = {};
+		custom_in.machine_pref = "newworld";
+		custom_in.env_lookup = lookup_list;
+		custom_in.env_opaque = (void *)custom_env;
+		MachineConfig c = MachineConfigResolve(custom_in, &w);
+		CHECK(c.dev_ata && c.dev_atapi);
+		CHECK(c.ata_per_device_intrq.enabled &&
+		      c.ata_per_device_intrq.source == MACHINE_SWITCH_REFUSED &&
+		      strcmp(c.ata_per_device_intrq.raw_value, "bogus") == 0);
+		CHECK(!c.ata_power_cmds.enabled &&
+		      c.ata_power_cmds.source == MACHINE_SWITCH_OFF_ENV);
+		CHECK(!c.atapi_dma.enabled &&
+		      c.atapi_dma.source == MACHINE_SWITCH_REFUSED);
+		CHECK(!c.ata_disk_dma.enabled &&
+		      c.ata_disk_dma.source == MACHINE_SWITCH_OFF_ENV);
+		CHECK(c.ata_driver_overlay == false);
+		CHECK(c.atapi_pacing.enabled &&
+		      c.atapi_pacing.source == MACHINE_SWITCH_ON_ENV);
+		CHECK(c.ofci_paths == false);
+		CHECK(c.ii_boot_disk_startlib == false);
+		CHECK(c.video_inline_escape == true);
+		CHECK(strcmp(c.claim_base_raw, "0x02000000") == 0);
+		CHECK(strcmp(c.ofci_bootpath, "/pci/mac-io/ata-3/ata-disk@0:6") == 0);
+		CHECK(strcmp(c.disk_iso_path, "/tmp/test.iso") == 0);
+	}
+
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;
 }

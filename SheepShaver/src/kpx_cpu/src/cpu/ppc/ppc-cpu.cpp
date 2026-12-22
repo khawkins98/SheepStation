@@ -19,6 +19,14 @@
  */
 
 #include "sysdeps.h"
+#ifdef __has_include
+#if __has_include("ns_diagnostics_gate.h")
+#include "ns_diagnostics_gate.h"
+#endif
+#endif
+#ifndef NS_ENABLE_DIAGNOSTICS
+#define NS_ENABLE_DIAGNOSTICS 1
+#endif
 /* #2927 WP5 C1: this file owns g_dispatch_observe_mask (ns_dispatch_observe.h). */
 #define NS_DISPATCH_OBSERVE_OWNER 1
 #include "ns_copy_call_observer.h"
@@ -2489,6 +2497,7 @@ static void ns_runtime_pc_summary(void)
 static int s_runtime_pc_enabled_state = -1;
 static bool ns_runtime_pc_enabled(void)
 {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	static const bool enabled = [] {
 		const char *value = getenv("NS_RUNTIME_PC_PROBE");
 		const bool on = value && strcmp(value, "1") == 0;
@@ -2500,6 +2509,10 @@ static bool ns_runtime_pc_enabled(void)
 		return on;
 	}();
 	return enabled;
+#else
+	s_runtime_pc_enabled_state = 0;
+	return false;
+#endif
 }
 
 extern "C" int ns_runtime_pc_publish(uint32_t pc, uint32_t nonce)
@@ -7824,6 +7837,7 @@ static void ns_vm_cont_out(const char *line) {
     flockfile(stderr); fputs(line,stderr); funlockfile(stderr);
 }
 #include "ui_auth.h"
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 /* #1419 UI AUTH BEGIN -- opaque discovery data, one CPU writer, one reporter.
  * PRE/POST names shadow publication only. This seam need not precede System UI.
  * Acknowledged copy ends the observation; atexit never reads mutable CPU state. */
@@ -8166,6 +8180,15 @@ static void ns_ui_auth_service(powerpc_registers *r,uint32_t bpc) {
 }
 extern "C" uint64_t ns_ui_auth_service_calls(void) { return s_ui_auth_service_calls; }   /* fixture */
 /* #1419 UI AUTH END */
+#else
+static int s_ui_auth_state = 0;
+extern "C" void ns_ui_auth_owner_poll(void) {}
+extern "C" void ns_ui_auth_owner_final(void) {}
+static inline void ns_ui_auth_arm(void) {}
+static inline void ns_ui_auth_observe(powerpc_registers *) {}
+static inline void ns_ui_auth_service(powerpc_registers *, uint32_t) {}
+extern "C" uint64_t ns_ui_auth_service_calls(void) { return 0; }
+#endif
 
 static void ns_vm_trail_arm(void)
 {
@@ -12518,12 +12541,16 @@ static int parse_probes(const char *env) {
 // printed. Arming here lets execute() parse at depth 1. Self-latching; when
 // NS_PROBE_PC is unset this is one getenv at startup and nothing thereafter.
 static void ns_probe_pc_arm(void) {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	// Report an armed-but-unreached runtime observer even on a blind CPU lane.
 	ns_runtime_pc_enabled();
 	if (s_probe_count >= 0) return;
 	s_probe_count = parse_probes(getenv("NS_PROBE_PC"));
 	if (s_probe_count > 0)
 		fprintf(stderr, "[PROBE] Parsed %d probe(s) from NS_PROBE_PC\n", s_probe_count);
+#else
+	s_probe_count = 0;
+#endif
 }
 
 // #1317: the SAME three arms, reachable from a lane that never calls execute().
@@ -12744,11 +12771,15 @@ static void seed_apply(seed_entry *s) {
 }
 
 static inline void ns_seed_mem_ensure_parsed() {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	if (__builtin_expect(s_seed_count < 0, false)) {
 		s_seed_count = parse_seeds(getenv("NS_SEED_MEM"));
 		if (s_seed_count > 0)
 			fprintf(stderr, "[SEED] parsed %d seed(s) from NS_SEED_MEM\n", s_seed_count);
 	}
+#else
+	s_seed_count = 0;
+#endif
 }
 
 // Immediate seeds (no PC): apply once at the post-init point. Non-static: called
@@ -13710,6 +13741,7 @@ static pthread_mutex_t s_timed_ram_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_t s_timed_ram_owner;
 static unsigned s_timed_ram_pending;
 static void ns_timed_ram_arm(void) {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
     pthread_mutex_lock(&s_timed_ram_lock);
     if(!s_timed_ram.configured) {
         s_timed_ram_owner=pthread_self();
@@ -13717,6 +13749,7 @@ static void ns_timed_ram_arm(void) {
         __atomic_store_n(&s_timed_ram_pending,s_timed_ram.pending,__ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&s_timed_ram_lock);
+#endif
 }
 static void ns_timed_ram_check(unsigned lane,double elapsed) {
     if(!__atomic_load_n(&s_timed_ram_pending,__ATOMIC_ACQUIRE))return;
@@ -13734,10 +13767,14 @@ static void ns_timed_ram_check(unsigned lane,double elapsed) {
  * on the wrong site while leaving the intended site unable to inspect it. */
 static bool jit_runtime_enabled(void)
 {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	static const char *jit_env = getenv("NS_USE_JIT");
 	static const bool enabled =
 	    !(jit_env && jit_env[0] == '0' && jit_env[1] == '\0');
 	return enabled;
+#else
+	return true;
+#endif
 }
 static bool jit_heartbeat_enabled(void)
 {
@@ -14326,9 +14363,13 @@ extern "C" int ns_dispatch_68k_observers_armed(void)
 {
 	static int state = -1;
 	if (__builtin_expect(state < 0, false)) {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 		const char *p = getenv("NS_PROBE_68K"), *j = getenv("NS_M18_JSR_LEDGER");
 		const char *t = getenv("NS_M18_SYSTRAJ");
 		state = (ns_m18_block_observers_armed() || (p && *p) || (j && *j) || (t && *t)) ? 1 : 0;
+#else
+		state = ns_m18_block_observers_armed() ? 1 : 0;
+#endif
 	}
 	return state;
 }
@@ -18620,8 +18661,12 @@ static_assert(SPCFLAG_CPU_STATE_SNAPSHOT == (1u << 10), "native snapshot wake bi
 static ns_cpu_snapshot::Mailbox s_cpu_state_snapshot;
 extern "C" int ns_cpu_state_snapshot_enabled(void)
 {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
     static const bool armed = ns_cpu_snapshot::enabled(getenv("NS_M18_2337_CPU_SNAPSHOT"));
     return armed;
+#else
+    return 0;
+#endif
 }
 extern "C" int ns_request_cpu_state_snapshot(void);
 static bool ns_cpu_state_snapshot_now(uint64_t *ns)
@@ -20368,24 +20413,32 @@ static void ns_fptb_interp_observe(const powerpc_registers *r, uint32 pc)
  * a hit returns exactly what a fresh compile would produce. */
 static int ns_ijit_cache_verify_armed(void)
 {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	static int armed = -1;
 	if (__builtin_expect(armed < 0, 0)) {
 		const char *v = getenv("NS_IJIT_CACHE_VERIFY");
 		armed = v && strcmp(v, "1") == 0 ? 1 : 0;
 	}
 	return armed;
+#else
+	return 0;
+#endif
 }
 
 static uint64_t ns_ijit_verify_checked = 0;
 
 static int ns_ijit_stats_armed(void)
 {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 	static int armed = -1;
 	if (__builtin_expect(armed < 0, 0)) {
 		const char *v = getenv("NS_IJIT_STATS");
 		armed = v && strcmp(v, "1") == 0 ? 1 : 0;
 	}
 	return armed;
+#else
+	return 0;
+#endif
 }
 
 /* #1164: retain exact dispatch counters while sampling the expensive CPU clock.
@@ -21961,9 +22014,13 @@ void powerpc_cpu::execute(uint32 entry)
 			{
 				static FILE *jit_trace_fp = (FILE *)(uintptr_t)1;
 				if (jit_trace_fp == (FILE *)(uintptr_t)1) {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 					const char *path = getenv("NS_JIT_TRACE");
 					jit_trace_fp = path ? fopen(path, "w") : NULL;
 					jit_ring_init_once(); /* NS_JIT_TRACE_RING=1: in-memory ring */
+#else
+					jit_trace_fp = NULL;
+#endif
 				}
 				if (jit_trace_fp) { fprintf(jit_trace_fp, "I %08x\n", pc()); fflush(jit_trace_fp); }
 				jit_trace_fp_for_cpu = jit_trace_fp; /* share with JIT gate below */
@@ -22217,12 +22274,16 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 				if (__builtin_expect(!jit_profile_checked, false)) {
 					jit_profile_checked = true;
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 					const char *e = getenv("NS_JIT_PROFILE");
 					jit_profile_enabled = (e && e[0] && e[0] != '0');
 					if (jit_profile_enabled) {
 						ns_dispatch_observe_arm(NS_DOBS_JIT_PROFILE);   /* WP5 C1 */
 						fprintf(stderr, "[PROFILE] B1 execution profiler ENABLED — per-block hit counts active\n");
 					}
+#else
+					jit_profile_enabled = false;
+#endif
 				}
 				if (!jit_init_done) {
 					/* Code cache size: default 256 MB.  MAP_JIT memory is virtual
@@ -22377,6 +22438,7 @@ void powerpc_cpu::execute(uint32 entry)
 				 * through the interpreter and compare results.  EXTREMELY SLOW.
 				 * Gate: NS_JIT_VERIFY=1 env var; zero overhead when disabled. */
 				if (jit_verify_enabled < 0) {
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 					const char *env = getenv("NS_JIT_VERIFY");
 					jit_verify_enabled = (env && *env == '1') ? 1 : 0;
 					if (jit_verify_enabled)
@@ -22384,6 +22446,9 @@ void powerpc_cpu::execute(uint32 entry)
 						if (!getenv("NS_JIT_NO_CHAIN") || getenv("NS_JIT_NO_CHAIN")[0] != '1')
 							fprintf(stderr, "[VERIFY] WARNING: NS_JIT_NO_CHAIN=1 is not set; chained blocks "
 							        "will report as ARTIFACT-PC (jit_state is end-of-chain). Set it for clean results.\n");
+#else
+					jit_verify_enabled = 0;
+#endif
 				}
 					if (!fn) {
 						ns_dispatch_observe_settle_cold();
@@ -22416,7 +22481,11 @@ void powerpc_cpu::execute(uint32 entry)
 						static int dispatch_ring_idx = 0;
 						if (__builtin_expect(!chain_log_checked, false)) {
 							chain_log_checked = true;
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 							chain_log_enabled = (getenv("NS_JIT_CHAIN_LOG") && atoi(getenv("NS_JIT_CHAIN_LOG")));
+#else
+							chain_log_enabled = false;
+#endif
 						}
 						if (__builtin_expect(chain_log_enabled, false)) {
 							dispatch_ring[dispatch_ring_idx & 7] = jit_block_start_pc;
@@ -23259,6 +23328,7 @@ void powerpc_cpu::execute(uint32 entry)
 							 * (e.g. extension-loading hang), without relying on stable PCs.
 							 * Requires NS_JIT_TRACE_RING=1 to have a ring to dump. */
 							{
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 								static int stall_n = -1;
 								static uint32_t stall_last_compiled = 0;
 								static int stall_count = 0;
@@ -23305,6 +23375,7 @@ void powerpc_cpu::execute(uint32 entry)
 										stall_last_compiled = compiled;
 									}
 								}
+#endif
 							}
 							if (heartbeat_enabled) {
 								jit_diag_log_open();

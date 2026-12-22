@@ -14,6 +14,8 @@
 
 #include "dev_ata.h"
 #include "device_state_codec.h"
+#include "machine_profile.h"
+#include "ns_diagnostics_gate.h"
 #include "rom_identity_digest.hpp"
 
 #include <stdio.h>    // snprintf — formatters only (safe threads, never bus paths)
@@ -263,22 +265,19 @@ void AtaErrReceiptResetForTest(void)
 static bool per_device_irq_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_PER_DEVICE_INTRQ);
-	bool on = true;
-	const char *how = "default";
-	if (e && strcmp(e, "0") == 0) { on = false; how = "0"; }
-	else if (e && strcmp(e, "1") == 0) { how = "1"; }
-	else if (e) { how = NULL; }
+	const MachineSwitchPolicy policy = MachineAtaPerDeviceIntrqPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
 	if (!printed) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATA-INTRQ] REFUSED " ATA_ENV_PER_DEVICE_INTRQ "=%s "
-			        "(want unset, 1 or 0); per-device kept\n", e);
+			        "(want unset, 1 or 0); per-device kept\n", policy.raw_value);
 		if (on)
 			fprintf(stderr, "[ATA-INTRQ] per-device " ATA_ENV_PER_DEVICE_INTRQ "=%s: "
 			        "INTRQ follows the selected device; a Status read clears only that "
 			        "device's pending (ATA-4 9.x); =0 restores the shared latch\n",
-			        how ? how : "default");
+			        refused ? "default" : policy.raw_value);
 		else
 			fprintf(stderr, "[ATA-INTRQ] shared " ATA_ENV_PER_DEVICE_INTRQ "=0: legacy "
 			        "single channel latch (rollback)\n");
@@ -300,22 +299,19 @@ void AtaSetPerDeviceIrq(AtaDevice *d, bool per_device)
 static bool power_cmds_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_POWER_CMDS);
-	bool on = true;
-	const char *how = "default";
-	if (e && strcmp(e, "0") == 0) { on = false; how = "0"; }
-	else if (e && strcmp(e, "1") == 0) { how = "1"; }
-	else if (e) { how = NULL; }
+	const MachineSwitchPolicy policy = MachineAtaPowerCmdsPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
 	if (!printed) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATA-PM] REFUSED " ATA_ENV_POWER_CMDS "=%s "
-			        "(want unset, 1 or 0); power commands kept on\n", e);
+			        "(want unset, 1 or 0); power commands kept on\n", policy.raw_value);
 		if (on)
 			fprintf(stderr, "[ATA-PM] on " ATA_ENV_POWER_CMDS "=%s: disk accepts "
 			        "E0-E3/E5/E6 (+94-99), packet device E0/E1/E5/E6 and SET FEATURES "
 			        "03 PIO; SLEEP needs SRST; =0 restores the refusals\n",
-			        how ? how : "default");
+			        refused ? "default" : policy.raw_value);
 		else
 			fprintf(stderr, "[ATA-PM] off " ATA_ENV_POWER_CMDS "=0: power commands "
 			        "refused with ABRT (rollback); packet DEVICE RESET still accepted (#2661)\n");
@@ -336,19 +332,17 @@ void AtaSetPowerCmds(AtaDevice *d, bool on)
 static bool atapi_dma_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_ATAPI_DMA);
-	bool on = false;
-	const char *how = "default";
-	const char *src = "default";
-	if (!e) { on = true; }
-	else if (strcmp(e, "1") == 0) { on = true; how = "1"; src = ATA_ENV_ATAPI_DMA "=1"; }
-	else if (strcmp(e, "0") == 0) { how = "0"; }
-	else if (e) { how = NULL; }
+	const MachineSwitchPolicy policy = MachineAtapiDmaPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
+	const char *src = (policy.source == MACHINE_SWITCH_ON_ENV)
+	                      ? (ATA_ENV_ATAPI_DMA "=1")
+	                      : "default";
 	if (!printed) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATAPI-DMA] REFUSED " ATA_ENV_ATAPI_DMA "=%s "
-			        "(want unset, 0 or 1); PIO only\n", e);
+			        "(want unset, 0 or 1); PIO only\n", policy.raw_value);
 		else if (on)
 			fprintf(stderr, "[ATAPI-DMA] on source=%s: CD advertises "
 			        "MWDMA0-2; PACKET Features bit 0 moves data through the ATA "
@@ -376,22 +370,18 @@ void AtaSetAtapiDma(AtaDevice *d, bool on)
 static bool disk_dma_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_DISK_DMA);
-	bool on = AtaDiskDmaEnvEnabled(e);
-	const char *how = "default";
-	if (!e) { how = "default"; }
-	else if (strcmp(e, "1") == 0) { how = "1"; }
-	else if (strcmp(e, "0") == 0) { how = "0"; }
-	else { how = NULL; }
-	if (!printed && (!how || on)) {
+	const MachineSwitchPolicy policy = MachineAtaDiskDmaPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
+	if (!printed && (refused || on)) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATA-DISK-DMA] REFUSED " ATA_ENV_DISK_DMA "=%s "
-			        "(want unset, 0 or 1); PIO only\n", e);
+			        "(want unset, 0 or 1); PIO only\n", policy.raw_value);
 		else if (on)
 			fprintf(stderr, "[ATA-DISK-DMA] on source=" ATA_ENV_DISK_DMA "=%s: "
 			        "fixed disk advertises MWDMA0-2; READ/WRITE DMA (0xC8-0xCB) "
-			        "moves data through the ATA DBDMA channel\n", how);
+			        "moves data through the ATA DBDMA channel\n", policy.raw_value);
 	}
 	return on;
 }
@@ -2667,8 +2657,7 @@ static uint32_t be32(const uint8_t *p)
 
 static int prepare(int fd, uint64_t sectors, uint8_t *prefix)
 {
-	const char *enabled = getenv("NS_ATA_DRIVER_OVERLAY");
-	if ((enabled && !strcmp(enabled, "0")) || sectors < 147) return 0;
+	if (!MachineAtaDriverOverlayEnabled() || sectors < 147) return 0;
 	// Never silently fall back to an old driver on an interrupted or failed read.
 	for (size_t done = 0; done < 128 * 512;) {
 		ssize_t n = pread(fd, prefix + done, 128 * 512 - done, done);
@@ -2756,12 +2745,16 @@ static uint8_t *file_backend_batch_buf(const AtaBackend *be)
 
 static bool storage_io_profile_enabled()
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int enabled = -1;
 	if (enabled < 0) {
 		const char *e = getenv("NS_STORAGE_IO_PROFILE");
 		enabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
 	}
 	return enabled != 0;
+#else
+	return false;
+#endif
 }
 
 static bool storage_profile_now_ns(uint64_t *out)

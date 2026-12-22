@@ -16,6 +16,8 @@
 #include "trampoline_ofci_backends.h"
 #include "trampoline_loader.h"   /* TRAMP_SHIM_ENTRY (macro only - no link dep) */
 #include "paged_mmu_live.h"      /* /mmu=S1 first slice: pml shadow-verify + OF map ingest */
+#include "machine_profile.h"
+#include "ns_diagnostics_gate.h"
 
 #include <stdio.h>
 #include <stdlib.h>              /* getenv (NS_M18_MMU_S1 sub-gate) */
@@ -28,12 +30,16 @@
  * machine_profile link dep; the standalone wiring test never sets it). */
 static int mmu_s1_shadow_on(void)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int cached = -1;
 	if (cached < 0) {
 		const char *e = getenv("NS_M18_MMU_S1");
 		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
 	}
 	return cached;
+#else
+	return 0;
+#endif
 }
 
 /* The shim's reserved guest page [TRAMP_SHIM_ENTRY, +0x1000): the T3 launch seam
@@ -329,22 +335,22 @@ static int mmu_backend(void *opaque, const char *method, of_ihandle ih,
 static tramp_ofci_guest_writer_fn g_guest_writer = NULL;
 void tramp_ofci_set_guest_writer(tramp_ofci_guest_writer_fn fn) { g_guest_writer = fn; }
 
-static int disk_env_on(const char *name)
-{
-	const char *e = getenv(name);
-	return (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
-}
 static int disk_serve_on(void)
 {
-	static int cached = -1;
-	if (cached < 0) cached = disk_env_on("NS_M18_DISK_SERVE");
-	return cached;
+	return MachineDiskServeEnabled() ? 1 : 0;
 }
 static int disk_trace_on(void)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int cached = -1;
-	if (cached < 0) cached = disk_env_on("NS_M18_DISK_TRACE") || disk_serve_on();
+	if (cached < 0) {
+		const char *e = getenv("NS_M18_DISK_TRACE");
+		cached = ((e && *e && strcmp(e, "0") != 0) || disk_serve_on()) ? 1 : 0;
+	}
 	return cached;
+#else
+	return disk_serve_on();
+#endif
 }
 /* The host medium for the OF byte-stream disk-serve (NS_M18_DISK_ISO). NOTE: this is a
  * SEPARATE backend from the ATA disk model (dev_ata.cpp, NS_M18_ATA_IMAGE) — the two are
@@ -354,8 +360,7 @@ static int disk_trace_on(void)
  * BOOT-MEDIA-FORMATS.md. */
 static const char *disk_iso_path(void)
 {
-	const char *e = getenv("NS_M18_DISK_ISO");
-	return (e && *e) ? e : NULL;
+	return MachineDiskIsoPathRaw();
 }
 
 /* Read `count` sectors starting at absolute `block` from the host boot medium into

@@ -782,11 +782,11 @@ test_ati_scanout: test_ati_scanout.cpp ../include/ati_scanout.h ../include/vnc_p
 # Standalone (no kpx_cpu / no mmio_bus link — the model is a pure MMIODevice-shaped
 # module; an in-memory backend stands in for the HFS image). Proves the transport
 # without a boot. NOT wired into the boot-device decision (that is T0-2).
-test_dev_ata: test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp ../include/dev_ata.h ../include/dev_atapi.h
-	$(call link_with_deps,,test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp)
+test_dev_ata: test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp machine_profile.cpp ../include/dev_ata.h ../include/dev_atapi.h
+	$(call link_with_deps,,test_dev_ata.cpp dev_ata.cpp dev_atapi.cpp machine_profile.cpp)
 
-test_dev_atapi: test_dev_atapi.cpp dev_atapi.cpp ../include/dev_atapi.h
-	$(call link_with_deps,,test_dev_atapi.cpp dev_atapi.cpp)
+test_dev_atapi: test_dev_atapi.cpp dev_atapi.cpp machine_profile.cpp ../include/dev_atapi.h
+	$(call link_with_deps,,test_dev_atapi.cpp dev_atapi.cpp machine_profile.cpp)
 
 test_dev_dbdma: test_dev_dbdma.cpp dev_dbdma.cpp ../include/dev_dbdma.h
 	$(call link_with_deps,,test_dev_dbdma.cpp dev_dbdma.cpp)
@@ -798,14 +798,14 @@ test_dev_awacs: test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp ../include/dev_aw
 # (main_unix.cpp's real bridge is not unit-testable in isolation — see the file
 # header). NOT a captured real-guest DBDMA descriptor contract.
 # #2524: packet DMA through the shared taskfile + ATA DBDMA channel (NS_M18_ATAPI_DMA).
-test_dev_atapi_dma: test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
-	$(call link_with_deps,,test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp)
+test_dev_atapi_dma: test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp machine_profile.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
+	$(call link_with_deps,,test_dev_atapi_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp machine_profile.cpp)
 
-test_dev_ata_disk_dma: test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
-	$(call link_with_deps,,test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp)
+test_dev_ata_disk_dma: test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp machine_profile.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
+	$(call link_with_deps,,test_dev_ata_disk_dma.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp machine_profile.cpp)
 
-test_dev_ata_dbdma_bridge: test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
-	$(call link_with_deps,,test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp)
+test_dev_ata_dbdma_bridge: test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp machine_profile.cpp ../include/dev_ata.h ../include/dev_atapi.h ../include/dev_dbdma.h
+	$(call link_with_deps,,test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp machine_profile.cpp)
 
 # #2670 B1: GMAC (Sun GEM) register/PHY/ring model, host-free.
 test_dev_gmac: test_dev_gmac.cpp dev_gmac.cpp ../include/dev_gmac.h

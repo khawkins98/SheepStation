@@ -32,6 +32,7 @@
 #include "main.h"
 #include "prefs.h"
 #include "machine_profile.h"
+#include "ns_diagnostics_gate.h"
 #include "trampoline_loader.h"	// NS_M18 S2b T5: TrampolineLoaderGateEnabled() — loader-gate the forge
 #include "exc_core.h"		// M8 Task A: ExcRiserWindow (trap_return window export)
 #include "cpu_emulation.h"
@@ -433,7 +434,11 @@ static RomCompatProfile rom_compat_active_production_profile(void)
 
 static uint32 find_rom_data(uint32 start, uint32 end, const uint8 *data, uint32 data_len)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	const bool trace = getenv("NS_ROM_PATCH_TRACE") != NULL;
+#else
+	const bool trace = false;
+#endif
 	uint32 ofs = start;
 	while (ofs < end) {
 		if (!memcmp(ROMBaseHost + ofs, data, data_len)) {
@@ -476,7 +481,11 @@ static uint32 find_rom_data(uint32 start, uint32 end, const uint8 *data, uint32 
 static uint32 find_rom_data_in_window(uint32 start, uint32 end,
                                       const uint8 *data, uint32 data_len)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	const bool trace = getenv("NS_ROM_PATCH_TRACE") != NULL;
+#else
+	const bool trace = false;
+#endif
 	/* A start address inside the window is insufficient: the whole literal
 	 * must fit, or a boundary-straddling coincidence could escape the bound
 	 * this helper exists to enforce. */
@@ -1009,9 +1018,15 @@ bool PatchROM(void)
 	std::vector<uint8_t> parity_expected;
 	size_t parity_write_count = 0;
 	RomCompatRuntimeManifest parity_expected_runtime;
+#if NS_ENABLE_DIAGNOSTICS
 	const char *parity_container_path = getenv("NS_ROM_COMPAT_PARITY");
 	const bool parity_requested =
 		parity_container_path != NULL && *parity_container_path != '\0';
+#else
+	const char *parity_container_path = NULL;
+	(void)parity_container_path;
+	const bool parity_requested = false;
+#endif
 	if (parity_requested)
 		g_rom_compat_parity_status = ROM_COMPAT_PARITY_REJECTED;
 	// Print ROM info
@@ -2454,6 +2469,7 @@ bool PatchROM(void)
 	// mirror (ROM+0x46e964) live in that region and will not appear in the dump file.
 	// To disassemble those, read from the live process (ROMBaseHost + offset) in lldb after
 	// the emulator has started and PatchROM has run.
+#if NS_ENABLE_DIAGNOSTICS
 	{
 		const char *dump_path = getenv("NS_DUMP_ROM");
 		if (dump_path && *dump_path) {
@@ -2474,6 +2490,7 @@ bool PatchROM(void)
 			}
 		}
 	}
+#endif
 
 	/* Delay the positive verdict until all of PatchROM() has succeeded.  The
 	 * byte comparison itself remains at the exact modeled-mutator boundary;
