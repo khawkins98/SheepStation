@@ -16,6 +16,8 @@ use std::os::unix::io::RawFd;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_FLOCK_DIR: &str = "/tmp/ns-boot-flock";
@@ -59,6 +61,8 @@ pub struct BootFlockLease {
     owner_pid: u32,
     inherited: AtomicBool,
     #[cfg(unix)]
+    root_inode: Option<(u64, u64)>,
+    #[cfg(unix)]
     root_fd: Option<OwnedFd>,
     #[cfg(unix)]
     holders_fd: Option<OwnedFd>,
@@ -67,7 +71,30 @@ pub struct BootFlockLease {
     #[cfg(unix)]
     slot_fd: Option<OwnedFd>,
     #[cfg(unix)]
-    holder_fd: Option<OwnedFd>,
+    holder_fd: Option<Arc<OwnedFd>>,
+}
+
+#[cfg(unix)]
+struct ActiveHolderState {
+    active_in_process: usize,
+    inherited_alive: bool,
+    holder_fd: Option<Arc<OwnedFd>>,
+}
+
+/// Process-local refcount per pool root `(st_dev, st_ino)`.
+///
+/// Invariant: `SheepShaver/tools/core/ns_flock.py` (`describe_holders`, `probe_status`,
+/// `live_ancestor_holders`, `cmd_describe`) requires `holders/<pid>` entries to have
+/// all-digit `<pid>` filenames. When one process holds multiple concurrent leases in the
+/// same pool (e.g. launching two Macs with pooling enabled), all in-process leases share a
+/// single `Arc<OwnedFd>` on `holders/<pid>` (holding `LOCK_EX`), and `Drop` unlinks
+/// `holders/<pid>` and `owner` only when the last in-process lease drops and no inherited
+/// child lease has taken custody.
+#[cfg(unix)]
+fn active_holders() -> &'static Mutex<HashMap<(u64, u64), ActiveHolderState>> {
+    static ACTIVE_HOLDERS: OnceLock<Mutex<HashMap<(u64, u64), ActiveHolderState>>> =
+        OnceLock::new();
+    ACTIVE_HOLDERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Resolve the shared `/tmp/ns-boot-flock` root identically to `ns_flock.py::boot_flock_root`:
@@ -913,6 +940,8 @@ impl BootFlockLease {
                 owner_pid: std::process::id(),
                 inherited: AtomicBool::new(false),
                 #[cfg(unix)]
+                root_inode: None,
+                #[cfg(unix)]
                 root_fd: None,
                 #[cfg(unix)]
                 holders_fd: None,
@@ -942,6 +971,8 @@ impl BootFlockLease {
         {
             let cap = if exclusive { 1 } else { max_slots.max(1) };
             let root_fd = open_trusted_root(&dir, true, true)?;
+            let root_st = fstat_fd(root_fd.as_raw_fd()).map_err(|e| e.to_string())?;
+            let root_inode = (root_st.st_dev as u64, root_st.st_ino as u64);
             let queue_fd = open_sub_dir(root_fd.as_raw_fd(), "queue", true, true)?;
             let holders_fd = open_sub_dir(root_fd.as_raw_fd(), "holders", true, true)?;
             let shared_fd = open_sub_dir(root_fd.as_raw_fd(), "shared", true, true)?;
@@ -958,7 +989,8 @@ impl BootFlockLease {
                         if flock_nb(main_fd.as_raw_fd(), libc::LOCK_EX)? {
                             drop(ticket);
                             let owner_pid = std::process::id();
-                            let holder_fd = publish_holder(
+                            let holder_fd = acquire_shared_holder(
+                                root_inode,
                                 root_fd.as_raw_fd(),
                                 holders_fd.as_raw_fd(),
                                 owner_pid,
@@ -973,6 +1005,7 @@ impl BootFlockLease {
                                 slot_index: None,
                                 owner_pid,
                                 inherited: AtomicBool::new(false),
+                                root_inode: Some(root_inode),
                                 root_fd: Some(root_fd),
                                 holders_fd: Some(holders_fd),
                                 main_fd: Some(main_fd),
@@ -995,7 +1028,8 @@ impl BootFlockLease {
                             if flock_nb(main_fd.as_raw_fd(), libc::LOCK_SH)? {
                                 drop(ticket);
                                 let owner_pid = std::process::id();
-                                let holder_fd = publish_holder(
+                                let holder_fd = acquire_shared_holder(
+                                    root_inode,
                                     root_fd.as_raw_fd(),
                                     holders_fd.as_raw_fd(),
                                     owner_pid,
@@ -1010,6 +1044,7 @@ impl BootFlockLease {
                                     slot_index: Some(k),
                                     owner_pid,
                                     inherited: AtomicBool::new(false),
+                                    root_inode: Some(root_inode),
                                     root_fd: Some(root_fd),
                                     holders_fd: Some(holders_fd),
                                     main_fd: Some(main_fd),
@@ -1084,6 +1119,9 @@ impl BootFlockLease {
 
     /// Forward held flock file descriptors directly into `cmd`'s child process so the
     /// emulator retains the admission lock across exec (zero intermediate shell wrappers).
+    ///
+    /// Note: callers MUST invoke `commit_inherited()` only after `cmd.spawn()` succeeds so
+    /// that a failed spawn (or pre-spawn error) still cleans up `holders/<pid>` and `owner`.
     pub fn inherit_for_command(&self, cmd: &mut Command) -> Result<(), String> {
         #[cfg(unix)]
         {
@@ -1092,7 +1130,6 @@ impl BootFlockLease {
             if fds.is_empty() {
                 return Ok(());
             }
-            self.inherited.store(true, Ordering::Release);
             // SAFETY: only async-signal-safe fcntl(F_GETFD/F_SETFD) calls run in pre_exec.
             unsafe {
                 cmd.pre_exec(move || {
@@ -1115,6 +1152,49 @@ impl BootFlockLease {
         }
         Ok(())
     }
+
+    /// Record that `Command::spawn()` succeeded and the child process now owns the
+    /// inherited lock descriptors, suppressing metadata unlink in `Drop`.
+    pub fn commit_inherited(&self) {
+        self.inherited.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(unix)]
+fn acquire_shared_holder(
+    root_inode: (u64, u64),
+    root_fd: RawFd,
+    holders_fd: RawFd,
+    owner_pid: u32,
+    exclusive: bool,
+    cap: usize,
+    slot_index: Option<usize>,
+) -> Result<Option<Arc<OwnedFd>>, String> {
+    let mut map = active_holders().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = map.get_mut(&root_inode) {
+        if entry.active_in_process > 0 && entry.holder_fd.is_some() {
+            entry.active_in_process += 1;
+            return Ok(entry.holder_fd.clone());
+        }
+    }
+    let holder_fd = publish_holder(
+        root_fd,
+        holders_fd,
+        owner_pid,
+        exclusive,
+        cap,
+        slot_index,
+    )?
+    .map(Arc::new);
+    map.insert(
+        root_inode,
+        ActiveHolderState {
+            active_in_process: 1,
+            inherited_alive: false,
+            holder_fd: holder_fd.clone(),
+        },
+    );
+    Ok(holder_fd)
 }
 
 #[cfg(unix)]
@@ -1189,17 +1269,41 @@ impl Drop for BootFlockLease {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            if !self.uncapped && !self.inherited.load(Ordering::Acquire) {
-                if let Some(ref hfd) = self.holders_fd {
-                    if let Ok(cname) = cstr(&self.owner_pid.to_string()) {
-                        unsafe { libc::unlinkat(hfd.as_raw_fd(), cname.as_ptr(), 0) };
+            if !self.uncapped {
+                let was_inherited = self.inherited.load(Ordering::Acquire);
+                let mut map = active_holders().lock().unwrap_or_else(|e| e.into_inner());
+                let should_unlink = if let Some(key) = self.root_inode {
+                    if let Some(entry) = map.get_mut(&key) {
+                        if was_inherited {
+                            entry.inherited_alive = true;
+                        }
+                        entry.active_in_process = entry.active_in_process.saturating_sub(1);
+                        if entry.active_in_process == 0 {
+                            let inherited_alive = entry.inherited_alive;
+                            map.remove(&key);
+                            !inherited_alive
+                        } else {
+                            false
+                        }
+                    } else {
+                        !was_inherited
                     }
-                }
-                if let Some(ref rfd) = self.root_fd {
-                    if let Ok(text) = read_safe_entry(rfd.as_raw_fd(), "owner", MAX_TEXT_BYTES) {
-                        if text.contains(&format!("pid={}\n", self.owner_pid)) {
-                            if let Ok(cowner) = cstr("owner") {
-                                unsafe { libc::unlinkat(rfd.as_raw_fd(), cowner.as_ptr(), 0) };
+                } else {
+                    !was_inherited
+                };
+
+                if should_unlink {
+                    if let Some(ref hfd) = self.holders_fd {
+                        if let Ok(cname) = cstr(&self.owner_pid.to_string()) {
+                            unsafe { libc::unlinkat(hfd.as_raw_fd(), cname.as_ptr(), 0) };
+                        }
+                    }
+                    if let Some(ref rfd) = self.root_fd {
+                        if let Ok(text) = read_safe_entry(rfd.as_raw_fd(), "owner", MAX_TEXT_BYTES) {
+                            if text.contains(&format!("pid={}\n", self.owner_pid)) {
+                                if let Ok(cowner) = cstr("owner") {
+                                    unsafe { libc::unlinkat(rfd.as_raw_fd(), cowner.as_ptr(), 0) };
+                                }
                             }
                         }
                     }
@@ -1311,10 +1415,12 @@ mod tests {
     #[test]
     fn interoperates_with_python_ns_flock_pool() {
         let ns_flock_py = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/ns_flock.py");
-        if !ns_flock_py.is_file() {
-            return;
-        }
+            .join("../../SheepShaver/tools/core/ns_flock.py");
+        assert!(
+            ns_flock_py.is_file(),
+            "ns_flock.py missing at {}",
+            ns_flock_py.display()
+        );
         let dir = std::env::temp_dir().join(format!(
             "ss-flock-py-interop-{}-{}",
             std::process::id(),
@@ -1372,5 +1478,136 @@ pool.release()
         assert!(r_ex.exclusive);
         drop(r_ex);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_max_6_overflow_and_sigkill_reclamation() {
+        let core_py = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/core/ns_flock.py");
+        let legacy_py = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/ns_flock.py");
+        let ns_flock_py = if core_py.is_file() { core_py } else { legacy_py };
+        assert!(ns_flock_py.is_file(), "ns_flock.py missing");
+
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-6-stress-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut children = Vec::new();
+        let stop = dir.join("stop.flag");
+        for i in 0..5 {
+            let ready = dir.join(format!("ready.{i}"));
+            let code = r#"
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ns_flock
+pool = ns_flock.FlockPool(Path(sys.argv[2]), mode="shared", cap=6, owner_pid=int(sys.argv[5]), purpose=f"stress-{sys.argv[5]}")
+assert pool.acquire(wait_s=5.0)
+Path(sys.argv[3]).write_text("1")
+while not Path(sys.argv[4]).exists():
+    time.sleep(0.02)
+pool.release()
+"#;
+            let child = Command::new("python3")
+                .args([
+                    "-c",
+                    code,
+                    ns_flock_py.parent().unwrap().to_str().unwrap(),
+                    dir.to_str().unwrap(),
+                    ready.to_str().unwrap(),
+                    stop.to_str().unwrap(),
+                    &(910000 + i).to_string(),
+                ])
+                .spawn()
+                .unwrap();
+            children.push((child, ready));
+        }
+
+        for (_, ready) in &children {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !ready.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            assert!(ready.exists(), "python helper did not acquire slot");
+        }
+
+        let sixth = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false)
+            .expect("6th concurrent slot must succeed");
+        assert!(BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false).is_err());
+        assert!(BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, true, false).is_err());
+
+        drop(sixth);
+        let mut victim = children.remove(0).0;
+        let _ = victim.kill();
+        let _ = victim.wait();
+
+        let r1 = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false)
+            .expect("must reclaim SIGKILL'd dead-PID slot");
+        let r2 = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false)
+            .expect("must fill 6th slot");
+        assert!(BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false).is_err());
+
+        drop(r1);
+        drop(r2);
+        std::fs::write(&stop, "1").unwrap();
+        for (mut ch, _) in children {
+            let _ = ch.wait();
+        }
+        let ex = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, true, false).unwrap();
+        drop(ex);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_same_pid_leases_do_not_clobber_holder_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-samepid-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let l1 = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false).unwrap();
+        let l2 = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false).unwrap();
+        let pid_file = dir.join("holders").join(std::process::id().to_string());
+        assert!(pid_file.exists());
+        drop(l1);
+        let holder_kept = pid_file.exists();
+        let owner_kept = dir.join("owner").exists();
+        drop(l2);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            holder_kept && owner_kept,
+            "dropping one BootFlockLease must not unlink holders/<pid> or owner while a second lease in the same process is active"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_spawn_after_inherit_cleans_up_holder_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-failspawn-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lease = BootFlockLease::acquire(Some(&dir), DEFAULT_MAX_CONCURRENT, false, false).unwrap();
+        let mut cmd = Command::new("/nonexistent/binary/SheepShaver_missing");
+        lease.inherit_for_command(&mut cmd).unwrap();
+        assert!(cmd.spawn().is_err());
+        drop(lease);
+        let pid_file = dir.join("holders").join(std::process::id().to_string());
+        let leaked = pid_file.exists() || dir.join("owner").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !leaked,
+            "failed spawn after inherit_for_command must not leave stale holders/<pid> or owner files"
+        );
     }
 }

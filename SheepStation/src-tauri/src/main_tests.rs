@@ -4571,6 +4571,7 @@ fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_
         .unwrap();
 
     let mut child = cmd.spawn().unwrap();
+    boot_flock.commit_inherited();
     drop(cmd);
     drop(boot_flock);
     drop(lease);

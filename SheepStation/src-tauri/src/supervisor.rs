@@ -3285,6 +3285,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch SheepShaver: {}", e))?;
+    if let Some(ref flock) = boot_flock {
+        flock.commit_inherited();
+    }
     // #84: drop Command and BootFlockLease duplicates immediately after spawning so only the
     // running emulator retains the inherited flock/NVRAM file descriptors across exec.
     drop(cmd);
