@@ -255,16 +255,9 @@ fn formatted_exchange_fixture(dir: &Path) -> Option<PathBuf> {
     let _ = fs::remove_file(&bare);
     format_flat_hfs_volume(&bare, "NewSheep Exchange", 4 * 1024 * 1024).ok()?;
     let output = dir.join("formatted-exchange.dsk");
-    let sheep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
-    let wrapped = std::process::Command::new(sheep)
-        .args(["media", "wrap"])
-        .arg(&bare)
-        .args(["--output"])
-        .arg(&output)
-        .arg("--writable")
-        .output()
-        .ok()?;
-    wrapped.status.success().then_some(output)
+    crate::media_ops::wrap_media(&bare, &output, true, true)
+        .ok()
+        .map(|(_, path)| path)
 }
 
 /// Cross-platform synthetic `apm-hfsplus-ata` fixture built without `hdiutil`, so
@@ -301,34 +294,16 @@ fn hfsplus_ata_fixture(dir: &Path, name: &str) -> PathBuf {
     let spud_path = dir.join(format!("{}.spud.dsk", name));
     fs::write(&spud_path, spud).unwrap();
     let output = dir.join(format!("{}.hfsplus-ata.dsk", name));
-    let sheep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
-    let wrapped = std::process::Command::new(sheep)
-        .args(["media", "wrap"])
-        .arg(&spud_path)
-        .args(["--output"])
-        .arg(&output)
-        .arg("--writable")
-        .output()
-        .unwrap();
-    assert!(
-        wrapped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&wrapped.stderr)
-    );
+    crate::media_ops::wrap_media(&spud_path, &output, true, true).unwrap();
     output
 }
 
-/// Build a clean PATH that carries only Python 3.11+ (for `sheep`) plus `/usr/bin:/bin`,
-/// guaranteeing no Homebrew directory (`hfsutils`: `hformat`/`hmount`/`hcopy`/`humount`) is visible.
+/// Build a clean PATH carrying `/usr/bin:/bin`, guaranteeing no Homebrew directory
+/// (`hfsutils`: `hformat`/`hmount`/`hcopy`/`humount`) is visible.
 #[cfg(target_os = "macos")]
 fn path_without_hfsutils(dir: &Path) -> std::ffi::OsString {
     let bin = dir.join("clean-bin");
     let _ = fs::create_dir_all(&bin);
-    let python = crate::python_runtime::interpreter();
-    let link = bin.join("python3");
-    let _ = fs::remove_file(&link);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&python, &link).unwrap();
     for tool in ["hformat", "hmount", "hcopy", "humount"] {
         assert!(!bin.join(tool).exists(), "{tool} must not exist in {bin:?}");
         assert!(
@@ -4398,19 +4373,8 @@ fn private_media_mark_installed_physically_reorders_partition_map() {
         eprintln!("skipping: {} not present in this environment", source_iso);
         return;
     }
-    let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
-    if !sheep_cli.is_file() {
-        eprintln!("skipping: sheep CLI not found at {:?}", sheep_cli);
-        return;
-    }
-    let apm_tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/apm-tool");
-    if !apm_tool.is_file() {
-        eprintln!("skipping: apm-tool not found at {:?}", apm_tool);
-        return;
-    }
 
     with_temp_dir(|_| {
-        std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
         let mut req = sample_request();
         req.machine_target = "newworld".to_string();
         req.os_target = "macos921".to_string();
@@ -4459,27 +4423,23 @@ fn private_media_mark_installed_physically_reorders_partition_map() {
         );
 
         let updated = mark_vm_installed(&manifest_id).unwrap();
-        std::env::remove_var("NS_SHEEP_CLI");
 
         // fields traded places: the target's record now lives where the installer's did.
         assert_eq!(updated.installer_partition, Some(installed_idx));
         assert_eq!(updated.installed_partition, Some(installer_idx));
         assert_eq!(updated.active_boot_partition, Some(installer_idx));
 
-        // confirm on-disk reality via apm-tool info, not just in-memory metadata.
-        let output = std::process::Command::new(&apm_tool)
-            .args(["info", &updated.disk_paths[0]])
-            .output()
-            .unwrap();
-        let info = String::from_utf8_lossy(&output.stdout);
-        let installer_line = info
-            .lines()
-            .find(|l| l.trim_start().starts_with(&format!("{}", installer_idx)))
-            .expect("installer slot line present");
+        // confirm on-disk reality via native Rust APM inspection, not just in-memory metadata.
+        let mut fh = fs::File::open(&updated.disk_paths[0]).unwrap();
+        let (_bs, entries) = crate::apm::parse_reader(&mut fh).unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e.idx as u32 == installer_idx)
+            .expect("installer slot entry present");
         assert!(
-            installer_line.contains("writable"),
-            "the target (now writable) should occupy the former installer slot: {}",
-            installer_line
+            entry.writable(),
+            "the target (now writable) should occupy the former installer slot: {:?}",
+            entry
         );
 
         // idempotent: calling again is a no-op, does not re-swap.
@@ -5842,14 +5802,8 @@ fn camera_prefs_round_trip_and_default_off() {
 
 #[cfg(test)]
 mod system_disk_preformat_tests {
-    //! #2640 fallback contract, against fake launchers (no Apple bytes, no newfs_hfs).
+    //! #2640 fallback contract and Mac-named file contract via pure-Rust media_ops.
     use super::*;
-
-    fn fake_sheep(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("sheep");
-        super::write_test_script(&path, body);
-        path
-    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -5860,146 +5814,57 @@ mod system_disk_preformat_tests {
     }
 
     #[test]
-    fn preformatted_result_is_recorded() {
-        let dir = scratch("ok");
-        let sheep = fake_sheep(
-            &dir,
-            r#"echo "{\"path\": \"$3\", \"size\": 1, \"format\": \"preformatted\", \"fallbackReason\": null}""#,
-        );
+    fn missing_installer_falls_back_to_blank_disk_at_exact_size() {
+        let dir = scratch("missing-iso");
+        let missing = dir.join("missing.iso");
         let made =
-            create_native_system_disk_with(&sheep, &dir, "/x.iso", NATIVE_SYSTEM_DISK_BYTES, "")
+            create_native_system_disk(&dir, missing.to_str().unwrap(), 256 * 1024 * 1024, "")
                 .unwrap();
-        assert_eq!(made.format, SYSTEM_DISK_PREFORMATTED);
-        assert!(made.path.ends_with("system.dsk"));
+        assert_eq!(made.format, SYSTEM_DISK_BLANK);
+        let target = dir.join("system.dsk");
+        assert_eq!(made.path, target.to_string_lossy());
+        assert_eq!(fs::metadata(&target).unwrap().len(), 256 * 1024 * 1024);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn launcher_failure_falls_back_to_the_blank_command() {
-        let dir = scratch("fail");
-        // Fails whenever --preformat-from is present; otherwise behaves like `media create`.
-        let sheep = fake_sheep(
-            &dir,
-            r#"for a in "$@"; do [ "$a" = --preformat-from ] && { echo boom >&2; exit 3; }; done; : > "$3"; echo created"#,
-        );
+    fn no_installer_creates_blank_without_preformat_fallback_reason() {
+        let dir = scratch("none");
         let made =
-            create_native_system_disk_with(&sheep, &dir, "/x.iso", NATIVE_SYSTEM_DISK_BYTES, "")
-                .unwrap();
+            create_native_system_disk(&dir, "", 256 * 1024 * 1024, "").unwrap();
         assert_eq!(made.format, SYSTEM_DISK_BLANK);
         assert!(dir.join("system.dsk").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn unreadable_result_falls_back_to_blank() {
-        let dir = scratch("garbage");
-        let sheep = fake_sheep(&dir, r#": > "$3"; echo not-json"#);
-        let made =
-            create_native_system_disk_with(&sheep, &dir, "/x.iso", NATIVE_SYSTEM_DISK_BYTES, "")
-                .unwrap();
+    fn chosen_size_is_exact_on_created_blank_disk() {
+        let dir = scratch("size");
+        let size = 512 * 1024 * 1024;
+        let made = create_native_system_disk(&dir, "/no-such-iso.iso", size, "").unwrap();
         assert_eq!(made.format, SYSTEM_DISK_BLANK);
+        assert_eq!(fs::metadata(&made.path).unwrap().len(), size);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn no_installer_creates_blank_without_attempting() {
-        let dir = scratch("none");
-        let sheep = fake_sheep(
+    fn mac_name_names_the_file_and_sanitizes_volume_name() {
+        let dir = scratch("named-blank");
+        let made = create_native_system_disk(
             &dir,
-            r#"for a in "$@"; do [ "$a" = --preformat-from ] && exit 9; done; : > "$3""#,
-        );
-        let made =
-            create_native_system_disk_with(&sheep, &dir, "", NATIVE_SYSTEM_DISK_BYTES, "").unwrap();
-        assert_eq!(made.format, SYSTEM_DISK_BLANK);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn chosen_size_reaches_both_the_preformat_and_the_blank_argv() {
-        // Records every argv; fails the pre-format attempt so the blank fallback runs too. Both
-        // commands must carry the chosen size: a fallback that reverted to the default would give
-        // the user a different disk than the one they chose.
-        let dir = scratch("size-argv");
-        let log = dir.join("argv.log");
-        let sheep = fake_sheep(
-            &dir,
-            &format!(
-                r#"echo "$@" >> '{}'; for a in "$@"; do [ "$a" = --preformat-from ] && exit 3; done; : > "$3""#,
-                log.display()
-            ),
-        );
-        let made = create_native_system_disk_with(&sheep, &dir, "/x.iso", 8 * GIB, "").unwrap();
-        assert_eq!(made.format, SYSTEM_DISK_BLANK);
-        let argv = fs::read_to_string(&log).unwrap();
-        let lines: Vec<&str> = argv.lines().collect();
-        assert_eq!(lines.len(), 2, "{}", argv);
-        assert!(
-            lines[0].contains("--size 8G --force --preformat-from /x.iso --json"),
-            "{}",
-            argv
-        );
-        assert!(lines[1].ends_with("--size 8G --force"), "{}", argv);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn mac_name_names_the_file_and_reaches_the_volume_argv() {
-        // #2653. Records argv; succeeds pre-formatting so only one command runs.
-        let dir = scratch("named");
-        let log = dir.join("argv.log");
-        let sheep = fake_sheep(
-            &dir,
-            &format!(
-                r#"printf '%s\n' "$@" > '{}'; : > "$3"; echo "{{\"path\": \"$3\", \"format\": \"preformatted\"}}""#,
-                log.display()
-            ),
-        );
-        let made = create_native_system_disk_with(
-            &sheep,
-            &dir,
-            "/x.iso",
-            NATIVE_SYSTEM_DISK_BYTES,
+            "/no-such-iso.iso",
+            256 * 1024 * 1024,
             "Ken's Test: Mac 9",
         )
         .unwrap();
-        assert_eq!(made.format, SYSTEM_DISK_PREFORMATTED);
-        assert_eq!(
-            made.path,
-            dir.join("Ken's Test Mac 9.dsk").to_string_lossy()
-        );
-        assert!(dir.join("Ken's Test Mac 9.dsk").exists());
-        let argv: Vec<String> = fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(String::from)
-            .collect();
-        // The RAW name goes to the launcher: preformat.volume_name_for owns the HFS rules.
-        let at = argv
-            .iter()
-            .position(|a| a == "--volume-name")
-            .expect("--volume-name passed");
-        assert_eq!(argv[at + 1], "Ken's Test: Mac 9");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn blank_fallback_keeps_the_mac_named_file() {
-        let dir = scratch("named-blank");
-        let sheep = fake_sheep(
-            &dir,
-            r#"for a in "$@"; do [ "$a" = --preformat-from ] && exit 3; done; : > "$3""#,
-        );
-        let made = create_native_system_disk_with(
-            &sheep,
-            &dir,
-            "/x.iso",
-            NATIVE_SYSTEM_DISK_BYTES,
-            "Studio G4",
-        )
-        .unwrap();
         assert_eq!(made.format, SYSTEM_DISK_BLANK);
-        assert!(dir.join("Studio G4.dsk").exists());
+        assert_eq!(made.path, dir.join("Ken's Test Mac 9.dsk").to_string_lossy());
+        assert!(dir.join("Ken's Test Mac 9.dsk").exists());
         assert!(!dir.join(LEGACY_SYSTEM_DISK_FILE).exists());
+        assert_eq!(
+            crate::preformat::volume_name_for(Some("Ken's Test: Mac 9")),
+            "Ken's Test Mac 9"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

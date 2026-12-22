@@ -13,10 +13,11 @@ use crate::PROJECT_REPO_URL;
 use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
-    mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
-    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer, python_runtime,
-    ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
-    system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
+    mac_pointer, machine_type, manifest_store, media_devices, media_health, media_ops,
+    native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
+    nvram_reset, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch,
+    snapshots, software_update, system_architecture, unclassic, unclassic_mac, unclassic_runtime,
+    vde_setup, vm, volumes,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -281,7 +282,7 @@ pub(crate) const HOST_CALL_REFUSAL: &str = "Host-call Ethernet requires a Cohere
 pub(crate) fn apply_ethernet_adapter(
     choice: Option<&str>,
     supported: bool,
-    sheep: &Path,
+    driver_path: Option<&Path>,
     vars: &mut HashMap<String, String>,
 ) -> Result<(), String> {
     for key in ETHERNET_ADAPTER_ENV {
@@ -296,13 +297,15 @@ pub(crate) fn apply_ethernet_adapter(
     if vars.get("NS_NW_GMAC").is_some_and(|value| value == "0") {
         return Err("Host-call Ethernet requires the GMAC PCI device. Remove the NS_NW_GMAC override or select Apple GMAC in Networking.".into());
     }
-    let driver = sheep.with_file_name("ether-ndrv").join("ethernet-pci.pef");
+    let driver = driver_path.ok_or_else(|| {
+        "Host-call Ethernet driver missing, unreadable, or damaged. Select Apple GMAC in Networking or reinstall SheepStation.".to_string()
+    })?;
     // The PCI service and guest wrappers share an ABI. A valid PEF header alone
     // also accepts the older full-driver experiment, which uses different vectors.
     if !driver
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() == 12964)
-        || vm::disk_sha256(&driver).as_deref() != Ok(ETHERNET_PCI_SHA256)
+        || vm::disk_sha256(driver).as_deref() != Ok(ETHERNET_PCI_SHA256)
     {
         return Err(format!("Host-call Ethernet driver missing, unreadable, or damaged at {}. Select Apple GMAC in Networking or reinstall SheepStation.", driver.display()));
     }
@@ -494,57 +497,6 @@ pub(crate) fn validate_newworld_env_vars(
     Ok(())
 }
 
-pub(crate) fn build_newworld_preflight_command(
-    sheep: &str,
-    emulator: &str,
-    media: &str,
-    env_vars: Option<&HashMap<String, String>>,
-) -> Result<Command, String> {
-    validate_newworld_env_vars(env_vars)?;
-    let mut command = Command::new(sheep);
-    command.args([
-        "preflight",
-        "--profile",
-        selected_product_profile(false, env_vars)?,
-        "--media",
-        media,
-    ]);
-    publish_rom_environment(&mut command, env_vars);
-    if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            if !value.is_empty() {
-                command.env(key, value);
-            }
-        }
-    }
-    command.env_remove(STALE_DRIVER_ALLOW_ENV);
-    command.env("NS_SLOT_BINARY", emulator);
-    Ok(command)
-}
-
-pub(crate) fn apply_console_transport_to_sheep_command(
-    command: &mut Command,
-    transport: vm::ConsoleTransport,
-    window_title: &str,
-) {
-    match transport {
-        vm::ConsoleTransport::Sdl3 => {
-            command
-                .arg("--setenv")
-                .arg("NS_CONSOLE_MANAGED=1")
-                .arg("--setenv")
-                .arg(format!("NS_CONSOLE_OWNER_PID={}", console_owner_pid()))
-                .arg("--setenv")
-                .arg("NS_SDL_HIDE_WINDOW=0");
-            if !window_title.is_empty() {
-                command
-                    .arg("--setenv")
-                    .arg(format!("NS_WINDOW_TITLE={window_title}"));
-            }
-        }
-    }
-}
-
 pub(crate) fn scrub_console_transport_env(command: &mut Command) {
     for key in [
         "NS_CONSOLE_OWNER_PID",
@@ -582,179 +534,116 @@ pub(crate) fn build_direct_emulator_command(
 
 #[cfg(test)]
 pub(crate) fn build_newworld_boot_command(
-    sheep: &str,
     emulator: &str,
-    media: &str,
+    ata_image: &str,
     vm_dir: &Path,
     env_vars: Option<&HashMap<String, String>>,
 ) -> Result<Command, String> {
     build_newworld_boot_command_with_transport(
-        sheep,
         emulator,
-        media,
+        ata_image,
+        None,
         vm_dir,
+        false,
         env_vars,
         vm::ConsoleTransport::Sdl3,
         "",
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_newworld_boot_command_with_transport(
-    sheep: &str,
     emulator: &str,
-    media: &str,
+    ata_image: &str,
+    optical: Option<&str>,
     vm_dir: &Path,
+    needs_driver_overlay: bool,
     env_vars: Option<&HashMap<String, String>>,
     transport: vm::ConsoleTransport,
     window_title: &str,
+    boot_flock: Option<&ns_flock::BootFlockLease>,
 ) -> Result<Command, String> {
     validate_newworld_env_vars(env_vars)?;
-    let mut command = Command::new(sheep);
-    command
-        .args([
-            "boot",
-            "--profile",
-            selected_product_profile(false, env_vars)?,
-            "--media",
-            media,
-        ])
-        // #1065: legacy combined storage remains ATA device 0; this only provisions the
-        // empty packet drive at device 1 so a later RPC can insert media without rebooting.
-        .args(["--env", "NS_M18_ATAPI_DEVICE=1"])
-        .args(["--timeout", "0"])
-        .args(["--", "--setenv"])
-        .arg(format!("HOME={}", vm_dir.to_string_lossy()))
-        .arg("--setenv")
-        .arg(format!(
-            "NS_RPC_DISCOVERY_FILE={}",
-            vm_dir.join("rpc_socket").to_string_lossy()
-        ));
-    apply_console_transport_to_sheep_command(&mut command, transport, window_title);
-    command
-        .arg("--prefs")
-        .arg(vm_dir.join("prefs"))
-        .args(["--label", "siliconsheep"])
-        .current_dir(vm_dir)
-        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
-        .env(
-            boot_admission::UNLOCKED_BOOT_ENV.0,
-            boot_admission::UNLOCKED_BOOT_ENV.1,
-        )
-        .env("NS_SLOT_BINARY", emulator)
-        .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
-        .env("NS_SLOT_STREAM_BOOTLOG", "1");
-    if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            if !value.is_empty() {
-                command.arg("--setenv").arg(format!("{}={}", key, value));
-            }
-        }
-    }
-    publish_rom_environment(&mut command, env_vars);
-    Ok(command)
+    let profile_name = selected_product_profile(false, env_vars)?;
+    native_launcher::build_direct_managed_command(
+        Path::new(emulator),
+        profile_name,
+        vm_dir,
+        Some(ata_image),
+        None,
+        false,
+        optical,
+        None,
+        true,
+        needs_driver_overlay,
+        transport,
+        window_title,
+        env_vars,
+        boot_flock,
+    )
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_native_newworld_command(
-    action: &str,
-    sheep: &str,
     emulator: &str,
     optical: Option<&str>,
     target: Option<&str>,
     system: Option<&str>,
     exchange: Option<&str>,
-    vm_dir: Option<&Path>,
+    vm_dir: &Path,
     env_vars: Option<&HashMap<String, String>>,
 ) -> Result<Command, String> {
     build_native_newworld_command_with_transport(
-        action,
-        sheep,
         emulator,
         optical,
         target,
         system,
         exchange,
         vm_dir,
+        false,
         env_vars,
         vm::ConsoleTransport::Sdl3,
         "",
+        None,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_native_newworld_command_with_transport(
-    action: &str,
-    sheep: &str,
     emulator: &str,
     optical: Option<&str>,
     target: Option<&str>,
     system: Option<&str>,
     exchange: Option<&str>,
-    vm_dir: Option<&Path>,
+    vm_dir: &Path,
+    needs_driver_overlay: bool,
     env_vars: Option<&HashMap<String, String>>,
     transport: vm::ConsoleTransport,
     window_title: &str,
+    boot_flock: Option<&ns_flock::BootFlockLease>,
 ) -> Result<Command, String> {
     validate_newworld_env_vars(env_vars)?;
-    let mut command = Command::new(sheep);
-    command.args([
-        action,
-        "--profile",
-        selected_product_profile(true, env_vars)?,
-    ]);
-    publish_rom_environment(&mut command, env_vars);
-    if let Some(path) = optical {
-        command.args(["--optical", path]);
-    }
-    if let Some(path) = target {
-        command.args(["--target", path]);
-    }
-    if let Some(path) = system {
-        command.args(["--system", path]);
-    }
-    if let Some(path) = exchange {
-        command.args(["--exchange", path]);
-    }
-    command.env("NS_SLOT_BINARY", emulator);
-    if action == "boot" {
-        let vm_dir = vm_dir.ok_or("Native boot requires a Mac's folder")?;
-        command
-            .args(["--timeout", "0"])
-            .args(["--", "--setenv"])
-            .arg(format!("HOME={}", vm_dir.to_string_lossy()))
-            .arg("--setenv")
-            .arg(format!(
-                "NS_RPC_DISCOVERY_FILE={}",
-                vm_dir.join("rpc_socket").to_string_lossy()
-            ));
-        apply_console_transport_to_sheep_command(&mut command, transport, window_title);
-        command
-            .arg("--prefs")
-            .arg(vm_dir.join("prefs"))
-            .args(["--label", "siliconsheep"])
-            .current_dir(vm_dir)
-            // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
-            .env(
-                boot_admission::UNLOCKED_BOOT_ENV.0,
-                boot_admission::UNLOCKED_BOOT_ENV.1,
-            )
-            .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
-            .env("NS_SLOT_STREAM_BOOTLOG", "1");
-        if let Some(vars) = env_vars {
-            for (key, value) in vars {
-                if !value.is_empty() {
-                    command.arg("--setenv").arg(format!("{}={}", key, value));
-                }
-            }
-        }
-    } else if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            if !value.is_empty() {
-                command.env(key, value);
-            }
-        }
-    }
-    command.env_remove(STALE_DRIVER_ALLOW_ENV);
-    Ok(command)
+    let profile_name = selected_product_profile(true, env_vars)?;
+    let slave = target.or(exchange);
+    let slave_removable = exchange.is_some();
+    native_launcher::build_direct_managed_command(
+        Path::new(emulator),
+        profile_name,
+        vm_dir,
+        system,
+        slave,
+        slave_removable,
+        optical,
+        None,
+        false,
+        needs_driver_overlay,
+        transport,
+        window_title,
+        env_vars,
+        boot_flock,
+    )
 }
 
 pub(crate) const SINGLE_DISK_OWNER_ENV: &str = "NS_EXTFS_SINGLE_DISK_OWNER";
@@ -869,7 +758,6 @@ pub(crate) fn installed_shared_folder_boot_env(
 /// has resolved the ROM and enforced this Mac's prefs before reaching --system.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_installed_native_newworld_command_with_transport(
-    sheep: &str,
     emulator: &str,
     optical: Option<&str>,
     system: &str,
@@ -880,8 +768,10 @@ pub(crate) fn build_installed_native_newworld_command_with_transport(
     resolved_rom: Option<&vm::MediaRom>,
     explicit: &HashMap<String, String>,
     inherited: &HashMap<String, String>,
+    needs_driver_overlay: bool,
     transport: vm::ConsoleTransport,
     window_title: &str,
+    boot_flock: Option<&ns_flock::BootFlockLease>,
 ) -> Result<Command, String> {
     let vars = installed_shared_folder_boot_env(
         profile,
@@ -890,28 +780,19 @@ pub(crate) fn build_installed_native_newworld_command_with_transport(
         explicit,
         inherited,
     );
-    let mut command = build_native_newworld_command_with_transport(
-        "boot",
-        sheep,
+    build_native_newworld_command_with_transport(
         emulator,
         optical,
         None,
         Some(system),
         exchange,
-        Some(vm_dir),
+        vm_dir,
+        needs_driver_overlay,
         Some(&vars),
         transport,
         window_title,
-    )?;
-    // The generic builder omits empty diagnostic values. Here an explicit empty
-    // owner value must override a nonempty inherited value, so forward it once.
-    if vars
-        .get(SINGLE_DISK_OWNER_ENV)
-        .is_some_and(String::is_empty)
-    {
-        command.args(["--setenv", &format!("{SINGLE_DISK_OWNER_ENV}=")]);
-    }
-    Ok(command)
+        boot_flock,
+    )
 }
 
 pub(crate) fn ofci_bootpath(partition: u32) -> String {
@@ -920,10 +801,10 @@ pub(crate) fn ofci_bootpath(partition: u32) -> String {
 
 /// Boot command for a VM created with an installer + target disk (#446/#457): points
 /// NS_M18_ATA_IMAGE directly at the persistent combined disk instead of using `--media`,
-/// which always makes a disposable per-run copy (see sheep media.wrap/clone_or_wrap_for_boot)
-/// -- a VM the user has installed onto needs its writes to actually persist across boots.
+/// which always makes a disposable per-run copy -- a VM the user has installed onto needs
+/// its writes to persist across boots.
+#[cfg(test)]
 pub(crate) fn build_newworld_persistent_boot_command(
-    sheep: &str,
     emulator: &str,
     ata_image: &str,
     optical: Option<&str>,
@@ -932,82 +813,51 @@ pub(crate) fn build_newworld_persistent_boot_command(
     env_vars: Option<&HashMap<String, String>>,
 ) -> Result<Command, String> {
     build_newworld_persistent_boot_command_with_transport(
-        sheep,
         emulator,
         ata_image,
         optical,
         partition,
         vm_dir,
+        false,
         env_vars,
         vm::ConsoleTransport::Sdl3,
         "",
+        None,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_newworld_persistent_boot_command_with_transport(
-    sheep: &str,
     emulator: &str,
     ata_image: &str,
     optical: Option<&str>,
     partition: u32,
     vm_dir: &Path,
+    needs_driver_overlay: bool,
     env_vars: Option<&HashMap<String, String>>,
     transport: vm::ConsoleTransport,
     window_title: &str,
+    boot_flock: Option<&ns_flock::BootFlockLease>,
 ) -> Result<Command, String> {
     validate_newworld_env_vars(env_vars)?;
-    let mut command = Command::new(sheep);
-    command
-        .args([
-            "boot",
-            "--profile",
-            selected_product_profile(false, env_vars)?,
-        ])
-        .args(["--env", &format!("NS_M18_ATA_IMAGE={}", ata_image)])
-        .args([
-            "--env",
-            &format!("NS_M18_OFCI_BOOTPATH={}", ofci_bootpath(partition)),
-        ])
-        .args(["--env", "NS_M18_DEV_ATA=1"])
-        // The combined image keeps its exact device-0 path and partition boot identity.
-        // Device 1 is the existing packet model, shared with native-separate launches.
-        .args(["--env", "NS_M18_ATAPI_DEVICE=1"]);
-    if let Some(path) = optical {
-        command.args(["--env", &format!("NS_M18_ATAPI_IMAGE={}", path)]);
-    }
-    command
-        .args(["--timeout", "0"])
-        .args(["--", "--setenv"])
-        .arg(format!("HOME={}", vm_dir.to_string_lossy()))
-        .arg("--setenv")
-        .arg(format!(
-            "NS_RPC_DISCOVERY_FILE={}",
-            vm_dir.join("rpc_socket").to_string_lossy()
-        ));
-    apply_console_transport_to_sheep_command(&mut command, transport, window_title);
-    command
-        .arg("--prefs")
-        .arg(vm_dir.join("prefs"))
-        .args(["--label", "siliconsheep"])
-        .current_dir(vm_dir)
-        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
-        .env(
-            boot_admission::UNLOCKED_BOOT_ENV.0,
-            boot_admission::UNLOCKED_BOOT_ENV.1,
-        )
-        .env("NS_SLOT_BINARY", emulator)
-        .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
-        .env("NS_SLOT_STREAM_BOOTLOG", "1");
-    if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            if !value.is_empty() {
-                command.arg("--setenv").arg(format!("{}={}", key, value));
-            }
-        }
-    }
-    publish_rom_environment(&mut command, env_vars);
-    Ok(command)
+    let profile_name = selected_product_profile(false, env_vars)?;
+    let bootpath = ofci_bootpath(partition);
+    native_launcher::build_direct_managed_command(
+        Path::new(emulator),
+        profile_name,
+        vm_dir,
+        Some(ata_image),
+        None,
+        false,
+        optical,
+        Some(&bootpath),
+        true,
+        needs_driver_overlay,
+        transport,
+        window_title,
+        env_vars,
+        boot_flock,
+    )
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -1526,17 +1376,22 @@ impl AppState {
     }
 }
 
-pub(crate) fn resolve_rom_command(mut command: Command) -> Result<vm::MediaRom, String> {
-    let output = command
-        .output()
-        .map_err(|e| format!("Could not inspect the selected ROM: {}", e))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+fn media_rom_from_resolved(resolved: media_ops::ResolvedRom) -> vm::MediaRom {
+    vm::MediaRom {
+        path: resolved.path,
+        family: resolved.family,
+        asset: resolved.asset,
+        sha256: resolved.sha256,
+        md5: resolved.md5,
+        source_path: resolved.source_path,
+        source_size: resolved.source_size,
+        source_mtime_ns: resolved.source_mtime_ns.max(0) as u64,
+        filesystem: resolved.filesystem,
+        catalog_path: resolved.catalog_path,
+        partition_index: resolved.partition_index,
+        partition_offset_bytes: resolved.partition_offset_bytes,
+        partition_size_bytes: resolved.partition_size_bytes,
     }
-    let binding: vm::MediaRom = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid ROM discovery result: {}", e))?;
-    media_rom_env(&binding)?;
-    Ok(binding)
 }
 
 pub(crate) fn resolve_media_rom(path: &str) -> Result<vm::MediaRom, String> {
@@ -1547,13 +1402,19 @@ pub(crate) fn resolve_media_rom_partition(
     path: &str,
     partition: Option<u32>,
 ) -> Result<vm::MediaRom, String> {
-    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
-    let mut command = Command::new(sheep);
-    command.args(["rom-from-media", "--media", path, "--json"]);
-    if let Some(index) = partition {
-        command.args(["--partition", &index.to_string()]);
+    #[cfg(test)]
+    if let Some(hook_dir) = std::env::var_os("NS_TEST_LAUNCH_HOOK_DIR") {
+        let rom_json = Path::new(&hook_dir).join("rom.json");
+        if rom_json.is_file() {
+            let raw = std::fs::read_to_string(&rom_json)
+                .map_err(|e| format!("Failed to read test hook rom.json: {e}"))?;
+            let binding: vm::MediaRom = serde_json::from_str(&raw)
+                .map_err(|e| format!("Failed to parse test hook rom.json: {e}"))?;
+            return Ok(binding);
+        }
     }
-    let binding = resolve_rom_command(command)?;
+    let resolved = media_ops::resolve_rom_from_media(Path::new(path), partition, None, None)?;
+    let binding = media_rom_from_resolved(resolved);
     validate_discovered_partition(&binding, partition)?;
     Ok(binding)
 }
@@ -1576,10 +1437,10 @@ pub(crate) fn validate_discovered_partition(
 }
 
 pub(crate) fn resolve_rom_file(path: &str) -> Result<vm::MediaRom, String> {
-    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
-    let mut command = Command::new(sheep);
-    command.args(["rom-from-file", "--rom", path, "--json"]);
-    resolve_rom_command(command)
+    let resolved = media_ops::resolve_rom_from_file(Path::new(path), None)?;
+    let binding = media_rom_from_resolved(resolved);
+    media_rom_env(&binding)?;
+    Ok(binding)
 }
 
 pub(crate) fn media_rom_source(profile: &VmProfile) -> Result<&str, String> {
@@ -1677,40 +1538,23 @@ pub(crate) fn media_rom_env(binding: &vm::MediaRom) -> Result<HashMap<String, St
 pub(crate) fn run_newworld_preflight(
     media: &str,
     env_vars: Option<&std::collections::HashMap<String, String>>,
-) -> Result<(), String> {
-    let sheep = find_sheep_cli()
-        .ok_or("SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.")?;
+) -> Result<native_launcher::NativePreflightOutcome, String> {
+    validate_newworld_env_vars(env_vars)?;
+    let _ = selected_product_profile(false, env_vars)?;
     let emulator = find_emulator_binary()?;
-    let mut command = build_newworld_preflight_command(&sheep, &emulator, media, env_vars)?;
-    let check = command
-        .output()
-        .map_err(|e| format!("Failed to run NewWorld preflight: {}", e))?;
-    if check.status.success() {
-        return Ok(());
+    #[cfg(test)]
+    if let Some(hook_dir) = std::env::var_os("NS_TEST_LAUNCH_HOOK_DIR") {
+        let _ = std::fs::write(Path::new(&hook_dir).join("preflight-invoked"), b"1");
+        return Ok(native_launcher::NativePreflightOutcome::default());
     }
-    let stdout = String::from_utf8_lossy(&check.stdout);
-    let stderr = String::from_utf8_lossy(&check.stderr);
-    Err(format!("{}{}", stdout, stderr).trim().to_string())
+    native_launcher::preflight_newworld_media(Path::new(&emulator), media)
 }
 
 pub(crate) fn run_newclassic_preflight(
-    sheep: &str,
     emulator: &str,
     system: &str,
-    env_vars: Option<&HashMap<String, String>>,
 ) -> Result<(), String> {
-    let mut command =
-        system_architecture::build_newclassic_preflight_command(sheep, emulator, system, env_vars);
-    publish_rom_environment(&mut command, env_vars);
-    let check = command
-        .output()
-        .map_err(|e| format!("Failed to run New Classic preflight: {}", e))?;
-    if check.status.success() {
-        return Ok(());
-    }
-    let stdout = String::from_utf8_lossy(&check.stdout);
-    let stderr = String::from_utf8_lossy(&check.stderr);
-    Err(format!("{}{}", stdout, stderr).trim().to_string())
+    system_architecture::preflight_newclassic(emulator, system)
 }
 
 /// Stable stderr tag `sheep` prints after a machine-readable refusal (`STALE_DRIVER_MARKER`
@@ -1875,38 +1719,53 @@ mod stale_driver_refusal_tests {
     pub(crate) fn disc_insert_preflight_never_rejudges_the_admitted_system_disk() {
         // B2: Insert Disc on a running New Classic Mac, or a legacy combined Mac not yet
         // started since upgrade, must not be refused over device 0's driver.
+        let dir = std::env::temp_dir().join(format!("disc-insert-preflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let emu = dir.join("SheepShaver");
+        std::fs::write(&emu, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&emu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Build an ATA-ready system disk; disc_insert=true must skip device-0 driver re-judgement.
+        let bare_sys = dir.join("bare-sys.hfs");
+        let sys = dir.join("system.dsk");
+        let bare_opt = dir.join("bare-data.hfs");
+        let opt = dir.join("data.iso");
+        let mut sys_bytes = vec![0u8; 24 * 512];
+        sys_bytes[..2].copy_from_slice(&0x4c4bu16.to_be_bytes());
+        sys_bytes[1024..1026].copy_from_slice(b"BD");
+        sys_bytes[1024 + 18..1024 + 20].copy_from_slice(&16u16.to_be_bytes());
+        sys_bytes[1024 + 20..1024 + 24].copy_from_slice(&512u32.to_be_bytes());
+        sys_bytes[1024 + 28..1024 + 30].copy_from_slice(&4u16.to_be_bytes());
+        sys_bytes[1024 + 0x24] = 10;
+        sys_bytes[1024 + 0x25..1024 + 0x2f].copy_from_slice(b"SystemDisk");
+        sys_bytes[1024 + 92..1024 + 96].copy_from_slice(&2u32.to_be_bytes());
+        std::fs::write(&bare_sys, &sys_bytes).unwrap();
+        crate::media_ops::wrap_media(&bare_sys, &sys, true, true).unwrap();
+        let mut opt_bytes = sys_bytes.clone();
+        opt_bytes[..2].fill(0);
+        std::fs::write(&bare_opt, &opt_bytes).unwrap();
+        crate::media_ops::wrap_media(&bare_opt, &opt, false, true).unwrap();
+
         let vars = HashMap::from([(
             "NS_SHEEP_ROM_NEWWORLD_922".to_string(),
             "/admitted.rom".to_string(),
         )]);
-        let command = build_disc_insert_preflight_command(
-            "/sheep",
-            "/owned-engine",
-            "/discs/Data CD.iso",
-            "/Macs/A.sheepvm/system.dsk",
-            &vars,
-        )
-        .unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args[0], "preflight");
-        assert!(
-            args.windows(2)
-                .any(|p| p == ["--optical", "/discs/Data CD.iso"]),
-            "{args:?}"
+        let res = crate::native_launcher::preflight_native_newworld(
+            &emu,
+            Some(opt.to_str().unwrap()),
+            None,
+            Some(sys.to_str().unwrap()),
+            None,
+            true,
+            None,
+            Some(&vars),
         );
-        assert!(
-            args.windows(2)
-                .any(|p| p == ["--system", "/Macs/A.sheepvm/system.dsk"]),
-            "{args:?}"
-        );
-        assert_eq!(args.last().map(String::as_str), Some("--disc-insert"));
-        assert!(
-            !args.iter().any(|a| a == "--exchange" || a == "boot"),
-            "{args:?}"
-        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_ok(), "disc-insert preflight unexpectedly failed: {res:?}");
     }
 
     #[test]
@@ -1975,54 +1834,25 @@ mod stale_driver_refusal_tests {
     }
 }
 
-/// Preflight for Insert Disc. `--disc-insert` tells sheep not to re-judge device 0's ATA
-/// driver: that disk's own launch path already did (native refusal, legacy combined
-/// migration, or New Classic's HLE exemption), so a disc insert into a running New Classic
-/// Mac or a not-yet-migrated combined Mac keeps working as it did before #58.
-pub(crate) fn build_disc_insert_preflight_command(
-    sheep: &str,
-    emulator: &str,
-    optical: &str,
-    system: &str,
-    env_vars: &HashMap<String, String>,
-) -> Result<Command, String> {
-    let mut command = build_native_newworld_command(
-        "preflight",
-        sheep,
-        emulator,
-        Some(optical),
-        None,
-        Some(system),
-        None,
-        None,
-        Some(env_vars),
-    )?;
-    command.arg("--disc-insert");
-    Ok(command)
-}
-
 pub(crate) fn run_disc_insert_preflight(
     optical: &str,
     system: &str,
     env_vars: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let sheep = find_sheep_cli().ok_or(
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",
-    )?;
+    validate_newworld_env_vars(Some(env_vars))?;
+    let _ = selected_product_profile(true, Some(env_vars))?;
     let emulator = find_emulator_binary()?;
-    let check = build_disc_insert_preflight_command(&sheep, &emulator, optical, system, env_vars)?
-        .output()
-        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
-    if check.status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "{}{}",
-        String::from_utf8_lossy(&check.stdout),
-        String::from_utf8_lossy(&check.stderr)
+    native_launcher::preflight_native_newworld(
+        Path::new(&emulator),
+        Some(optical),
+        None,
+        Some(system),
+        None,
+        true,
+        None,
+        Some(env_vars),
     )
-    .trim()
-    .to_string())
+    .map(|_| ())
 }
 
 pub(crate) fn run_native_newworld_preflight(
@@ -2031,36 +1861,25 @@ pub(crate) fn run_native_newworld_preflight(
     system: Option<&str>,
     exchange: Option<&str>,
     env_vars: Option<&HashMap<String, String>>,
-) -> Result<(), String> {
-    let sheep = find_sheep_cli().ok_or(
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout.",
-    )?;
+) -> Result<native_launcher::NativePreflightOutcome, String> {
+    validate_newworld_env_vars(env_vars)?;
+    let _ = selected_product_profile(true, env_vars)?;
     let emulator = find_emulator_binary()?;
-    let mut command = build_native_newworld_command(
-        "preflight",
-        &sheep,
-        &emulator,
+    #[cfg(test)]
+    if let Some(hook_dir) = std::env::var_os("NS_TEST_LAUNCH_HOOK_DIR") {
+        let _ = std::fs::write(Path::new(&hook_dir).join("preflight-invoked"), b"1");
+        return Ok(native_launcher::NativePreflightOutcome::default());
+    }
+    native_launcher::preflight_native_newworld(
+        Path::new(&emulator),
         optical,
         target,
         system,
         exchange,
+        false,
         None,
         env_vars,
-    )?;
-    let check = command
-        .output()
-        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
-    if check.status.success() {
-        return Ok(());
-    }
-    let detail = format!(
-        "{}{}",
-        String::from_utf8_lossy(&check.stdout),
-        String::from_utf8_lossy(&check.stderr)
     )
-    .trim()
-    .to_string();
-    Err(detail)
 }
 
 // ------------------------------------------------------------------ writable volumes (#1012)
@@ -2864,16 +2683,11 @@ pub(crate) fn require_native_nvram_launch_shape(
     Ok(())
 }
 
-/// Append the typed native-NVRAM handoff to the native `sheep boot` command.
+/// Append the typed native-NVRAM handoff directly to the emulator command.
 ///
-/// Technical: the command is `sheep boot ... -- <ss-slot-boot.sh options>`; this appends
-/// the wire switch as a slot `--setenv`, then the slot's own `--` so the `--nvram-*`
-/// scalars become the emulator's argv (EXTRA_ARGS). The descriptor is a dedicated FD>=64
-/// duplicate of THIS Mac's held storage lease (`inherit_for_command`), which `sheep`
-/// forwards with pass_fds on every child and ss-slot-boot.sh closes in its helpers.
+/// The descriptor is a dedicated FD>=64 duplicate of THIS Mac's held storage lease
+/// (`inherit_for_command`), passed directly to the spawned `SheepShaver` child.
 /// Same-PID Restart keeps that single process and its retained lease, so ownership is continuous.
-/// Plain terms: the running emulator holds the Mac's storage lock itself, so no other
-/// SheepStation operation can touch the NVRAM store while it is in use.
 pub(crate) fn append_native_nvram_handoff(
     cmd: &mut Command,
     native: &nvram_ownership::NativeLaunch,
@@ -2882,9 +2696,7 @@ pub(crate) fn append_native_nvram_handoff(
     let fd = lease
         .inherit_for_command(cmd)
         .map_err(|e| format!("Cannot hand this Mac's NVRAM lock to the emulator: {e}"))?;
-    cmd.arg("--setenv")
-        .arg("NS_NVRAM_NATIVE_WIRE=1")
-        .arg("--")
+    cmd.env("NS_NVRAM_NATIVE_WIRE", "1")
         .args(native.engine_args(fd));
     Ok(())
 }
@@ -3010,11 +2822,11 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         let pf = prefs::load_prefs(&vm::vm_dir_for(id).join("prefs"))?;
         ram_policy::validate_launch(&profile, &pf, Some(&binding.family), automatic)?;
         let adapter = pf.get("ethernet_adapter");
-        let sheep = find_sheep_cli().ok_or("SheepStation launcher is missing")?;
+        let driver_pef = native_launcher::find_ethernet_pci_pef();
         apply_ethernet_adapter(
             adapter,
             host_call_supported(&profile, Some(&binding.family), automatic),
-            Path::new(&sheep),
+            driver_pef.as_deref(),
             &mut resolved_env_vars,
         )?;
         for key in ROM_SELECTION_KEYS {
@@ -3140,11 +2952,13 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     if let Some(session) = &companion {
         session.check(&profile, rom_selection.as_ref())?;
     }
+    let mut boot_flock: Option<ns_flock::BootFlockLease> = None;
+    let mut launched_emulator_path = String::new();
+    let mut launched_profile_name = String::new();
     let mut cmd = if managed_by_sheep {
-        let sheep = find_sheep_cli().ok_or(
-            "SheepStation launcher not found. Run SheepStation from a SheepStation checkout.",
-        )?;
         let emulator = find_emulator_binary()?;
+        launched_emulator_path = emulator.clone();
+        boot_flock = Some(ns_flock::BootFlockLease::acquire_for_app(env_vars.as_ref())?);
         vm::enforce_newworld_prefs_file_for_transport(id, console_transport)?;
         if let Some((binding, _)) = &rom_selection {
             let path = vm_dir.join("prefs");
@@ -3154,11 +2968,12 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         }
 
         if newclassic {
+            launched_profile_name = system_architecture::NEWCLASSIC_PROFILE.to_string();
             let system = profile
                 .system_disk
                 .as_deref()
                 .ok_or("This New World Mac is missing its standalone system disk")?;
-            run_newclassic_preflight(&sheep, &emulator, system, env_vars.as_ref())
+            run_newclassic_preflight(&emulator, system)
                 .map_err(|detail| format!("New Classic preflight failed:\n{}", detail))?;
             // #2871 middle path: New Classic writes the Mac's real disk, so the session starts
             // only after an APFS clone of it exists (after the preflight, so a refused preflight
@@ -3167,18 +2982,17 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 vm::take_newclassic_snapshot(&profile)
                     .map_err(|detail| format!("Cannot start in New Classic: {detail}"))?;
             }
-            let mut command = system_architecture::build_newclassic_boot_command_with_transport(
-                &sheep,
+            system_architecture::build_newclassic_boot_command_with_transport(
                 &emulator,
                 system,
                 &vm_dir,
                 env_vars.as_ref(),
                 console_transport,
                 &initial_window_title,
-            );
-            publish_rom_environment(&mut command, env_vars.as_ref());
-            command
+                boot_flock.as_ref(),
+            )?
         } else if profile.is_native_separate_newworld() {
+            launched_profile_name = selected_product_profile(true, env_vars.as_ref())?.to_string();
             let system = profile
                 .system_disk
                 .as_deref()
@@ -3188,7 +3002,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     .installer_media
                     .as_deref()
                     .ok_or("This New World Mac is missing its installer ISO")?;
-                run_native_newworld_preflight(
+                let preflight = run_native_newworld_preflight(
                     Some(optical),
                     Some(system),
                     None,
@@ -3199,17 +3013,17 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     native_preflight_error("Native NewWorld preflight failed", detail)
                 })?;
                 build_native_newworld_command_with_transport(
-                    "boot",
-                    &sheep,
                     &emulator,
                     Some(optical),
                     Some(system),
                     None,
                     None,
-                    Some(&vm_dir),
+                    &vm_dir,
+                    preflight.needs_driver_overlay,
                     env_vars.as_ref(),
                     console_transport,
                     &initial_window_title,
+                    boot_flock.as_ref(),
                 )?
             } else {
                 let optical = profile.runtime_optical_media.as_deref();
@@ -3229,7 +3043,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     && optical.is_none()
                     && !skip_unclassic_disk
                     && exchange.is_some();
-                run_native_newworld_preflight(
+                let preflight = run_native_newworld_preflight(
                     optical,
                     None,
                     Some(system),
@@ -3262,7 +3076,6 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 .collect();
                 let empty_env = HashMap::new();
                 build_installed_native_newworld_command_with_transport(
-                    &sheep,
                     &emulator,
                     optical,
                     system,
@@ -3273,21 +3086,23 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     rom_selection.as_ref().map(|(binding, _)| binding),
                     env_vars.as_ref().unwrap_or(&empty_env),
                     &inherited_policy,
+                    preflight.needs_driver_overlay,
                     console_transport,
                     &initial_window_title,
+                    boot_flock.as_ref(),
                 )?
             }
         } else {
+            launched_profile_name = selected_product_profile(false, env_vars.as_ref())?.to_string();
             let media = profile.disk_paths.first().ok_or(
                 "This New World Mac has no boot media. Choose a bootable HFS, APM, or Mac OS ISO image.",
             )?;
-            // Fail synchronously with the shared launcher's actionable remedies. The GUI does
-            // not duplicate media classification, asset resolution, or profile validation.
-            run_newworld_preflight(media, env_vars.as_ref())
+            let preflight = run_newworld_preflight(media, env_vars.as_ref())
                 .map_err(|detail| native_preflight_error("NewWorld preflight failed", detail))?;
             if let Some(partition) = profile.active_boot_partition {
+                let mut overlay = preflight.needs_driver_overlay;
                 if let Some(optical) = profile.runtime_optical_media.as_deref() {
-                    run_native_newworld_preflight(
+                    let opt_preflight = run_native_newworld_preflight(
                         Some(optical),
                         None,
                         Some(media),
@@ -3300,27 +3115,47 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                             detail,
                         )
                     })?;
+                    overlay |= opt_preflight.needs_driver_overlay;
                 }
                 build_newworld_persistent_boot_command_with_transport(
-                    &sheep,
                     &emulator,
                     media,
                     profile.runtime_optical_media.as_deref(),
                     partition,
                     &vm_dir,
+                    overlay,
                     env_vars.as_ref(),
                     console_transport,
                     &initial_window_title,
+                    boot_flock.as_ref(),
                 )?
             } else {
+                let is_cd = media_ops::inspect_media(Path::new(media))
+                    .ok()
+                    .is_some_and(|info| info.is_cd());
+                let disposable = native_launcher::prepare_disposable_legacy_media(media, &vm_dir)
+                    .map_err(|detail| native_preflight_error("NewWorld media staging failed", detail))?;
+                let prefs_path = vm_dir.join("prefs");
+                if let Ok(mut pf) = prefs::load_prefs(&prefs_path) {
+                    if is_cd {
+                        if pf.get("cdrom").is_none() {
+                            pf.set("cdrom", media);
+                        }
+                    } else {
+                        pf.set("nocdrom", "true");
+                    }
+                    prefs::save_prefs(&prefs_path, &pf)?;
+                }
                 build_newworld_boot_command_with_transport(
-                    &sheep,
                     &emulator,
-                    media,
+                    &disposable.to_string_lossy(),
+                    is_cd.then_some(media),
                     &vm_dir,
+                    preflight.needs_driver_overlay,
                     env_vars.as_ref(),
                     console_transport,
                     &initial_window_title,
+                    boot_flock.as_ref(),
                 )?
             }
         }
@@ -3339,13 +3174,6 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             &initial_window_title,
         )
     };
-    if managed_by_sheep {
-        scrub_console_transport_env(&mut cmd);
-    }
-    // Slot options must precede the final -- that starts emulator arguments.
-    if managed_by_sheep && companion.is_some() {
-        unclassic_mac::attach_managed_runtime(&mut cmd, &vm_dir)?;
-    }
     cmd.env_remove("NS_STATION_INBOX");
     cmd.env_remove(HOSTED_OPENGL_ENV);
     scrub_inherited_sheepstation_display_env(&mut cmd);
@@ -3353,28 +3181,25 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     cmd.env_remove("NS_RESTORE_SNAPSHOT");
     if let Some(session) = &guest_services {
         let session = session.lock().map_err(|e| e.to_string())?;
-        cmd.arg("--setenv")
-            .arg(format!("NS_STATION_INBOX={}", session.path.display()));
+        cmd.env("NS_STATION_INBOX", session.path.display().to_string());
     }
     if let Some(native) = &native_nvram {
         append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
     }
     cmd.stderr(Stdio::piped());
 
-    // Managed launches pass the selected adapter via --setenv. Drop inherited
-    // process values here for both the wrapper and direct OldWorld launches.
-    for key in ETHERNET_ADAPTER_ENV {
-        cmd.env_remove(key);
-    }
-    cmd.env_remove(SHEEPSSL_ENV);
-    cmd.env_remove(SHEEPSSL_SIMPLIFY_ENV);
-    cmd.env_remove(STALE_DRIVER_ALLOW_ENV);
-    // Raw-driver comparisons must be explicit, never inherited from the shell.
-    cmd.env_remove("NS_ATA_DRIVER_OVERLAY");
-    cmd.env_remove("NS_MACHINE_FORM_FACTOR");
-    cmd.env_remove(printer::PRINTER_ENV);
-    cmd.env_remove(printer::PRINTER_DIR_ENV);
     if !managed_by_sheep {
+        for key in ETHERNET_ADAPTER_ENV {
+            cmd.env_remove(key);
+        }
+        cmd.env_remove(SHEEPSSL_ENV);
+        cmd.env_remove(SHEEPSSL_SIMPLIFY_ENV);
+        cmd.env_remove(STALE_DRIVER_ALLOW_ENV);
+        // Raw-driver comparisons must be explicit, never inherited from the shell.
+        cmd.env_remove("NS_ATA_DRIVER_OVERLAY");
+        cmd.env_remove("NS_MACHINE_FORM_FACTOR");
+        cmd.env_remove(printer::PRINTER_ENV);
+        cmd.env_remove(printer::PRINTER_DIR_ENV);
         if let Some(ref vars) = env_vars {
             for (k, v) in vars {
                 if !v.is_empty() && k != "NS_CONSOLE_OWNER_PID" {
@@ -3383,18 +3208,41 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             }
         }
         cmd.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
+    } else {
+        // Explicit per-launch policy/media keys already won in `build_direct_managed_command`,
+        // but scrub ambient printer/SheepSSL overrides if not explicitly attached by `env_vars`.
+        if env_vars.as_ref().is_none_or(|v| !v.contains_key(SHEEPSSL_ENV)) {
+            cmd.env_remove(SHEEPSSL_ENV);
+        }
+        if env_vars
+            .as_ref()
+            .is_none_or(|v| !v.contains_key(SHEEPSSL_SIMPLIFY_ENV))
+        {
+            cmd.env_remove(SHEEPSSL_SIMPLIFY_ENV);
+        }
+        if env_vars
+            .as_ref()
+            .is_none_or(|v| !v.contains_key(printer::PRINTER_ENV))
+        {
+            cmd.env_remove(printer::PRINTER_ENV);
+        }
+        if env_vars
+            .as_ref()
+            .is_none_or(|v| !v.contains_key(printer::PRINTER_DIR_ENV))
+        {
+            cmd.env_remove(printer::PRINTER_DIR_ENV);
+        }
     }
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
         .env_remove("NS_UNCLASSIC_PAIR")
         .env_remove("NS_UNCLASSIC_SOCKET");
-    if !managed_by_sheep && companion.is_some() {
+    if companion.is_some() {
         unclassic_mac::attach_direct_runtime(&mut cmd, &vm_dir)?;
     }
 
-    // Isolate the spawned wrapper/emulator subtree in its own process group so Force Stop /
-    // Quit can signal the entire tree (sheep, ss-slot-boot.sh, SheepShaver) without affecting
-    // SheepStation itself or leaving descendants holding stderr open.
+    // Isolate the spawned emulator in its own process group so Force Stop / Quit can signal it
+    // without affecting SheepStation itself or leaving descendants holding stderr open.
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -3407,9 +3255,34 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch SheepShaver: {}", e))?;
-    // #84: drop the Command (and its F_DUPFD_CLOEXEC duplicate descriptor) immediately
-    // after spawning sheep so the app retains only its own RunningVm::_storage_lock.
+    // #84: drop Command and BootFlockLease duplicates immediately after spawning so only the
+    // running emulator retains the inherited flock/NVRAM file descriptors across exec.
     drop(cmd);
+    drop(boot_flock);
+    if managed_by_sheep {
+        #[cfg(unix)]
+        let launcher_uid = unsafe { libc::geteuid() };
+        #[cfg(not(unix))]
+        let launcher_uid = 0;
+        let launch_receipt = native_launcher::LaunchReceipt {
+            schema: 1,
+            vm_id: id.to_string(),
+            mac_name: profile.name.clone(),
+            profile: launched_profile_name,
+            launcher_pid: std::process::id(),
+            launcher_uid,
+            launcher_birth: launched_at_ms,
+            emulator_pid: child.id(),
+            emulator_path: launched_emulator_path,
+            rom_sha256: rom_selection.as_ref().map(|(b, _)| b.sha256.clone()),
+            rom_asset: rom_selection.as_ref().map(|(b, _)| b.asset.clone()),
+            rom_family: rom_selection.as_ref().map(|(b, _)| b.family.clone()),
+            started_unix_ms: launched_at_ms,
+        };
+        if let Err(error) = native_launcher::write_launch_receipt(&vm_dir, &launch_receipt) {
+            eprintln!("[WARN] Launch receipt unavailable: {}", error);
+        }
+    }
     // A fresh run owns both notices. Clear them before its stderr reader starts.
     if let Ok(mut states) = inspector.lock() {
         let state = states.entry(id.to_string()).or_default();
@@ -3446,7 +3319,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let stderr = child.stderr.take();
     let vm_id = id.to_string();
     let vm_dir_clone = vm_dir.clone();
-    let wrapper_owns_last_run = managed_by_sheep;
+    let wrapper_owns_last_run = false;
     let validating_native_target = profile.is_native_separate_newworld()
         && matches!(
             profile.newworld_boot_role.as_deref(),
@@ -3454,7 +3327,10 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         );
     let inspector = Arc::clone(inspector);
     let guest_vm_runtime_status_for_reader = Arc::clone(&guest_vm_runtime_status);
-    let launch_queue = Arc::new(Mutex::new(LaunchQueueState::default()));
+    let launch_queue = Arc::new(Mutex::new(LaunchQueueState {
+        admitted: true,
+        ..LaunchQueueState::default()
+    }));
     let launch_queue_for_reader = Arc::clone(&launch_queue);
     let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
@@ -3891,6 +3767,9 @@ pub(crate) fn stop_uninserted_running_vm(id: Option<&str>, mut rv: RunningVm) {
     );
     let _ = rv.child.kill();
     let _ = rv.child.wait();
+    if let Some(vm_id) = id {
+        native_launcher::remove_launch_receipt(&vm::vm_dir_for(vm_id));
+    }
     for th in [
         rv.reader_thread.take(),
         rv.event_thread.take(),
@@ -4237,6 +4116,32 @@ pub(crate) fn validate_live_rom_receipt_selection(
     Ok(())
 }
 
+#[cfg(unix)]
+fn process_matches_executable_path(pid: u32, expected_path: &str) -> bool {
+    let expected = std::path::Path::new(expected_path);
+    if !expected.is_absolute() {
+        return false;
+    }
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+    else {
+        return false;
+    };
+    let actual = String::from_utf8_lossy(&output.stdout);
+    let actual = std::path::Path::new(actual.trim());
+    if !output.status.success() || !actual.is_absolute() {
+        return false;
+    }
+    match (
+        std::fs::canonicalize(actual),
+        std::fs::canonicalize(expected),
+    ) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => false,
+    }
+}
+
 pub(crate) fn external_live_rom(
     id: &str,
     client: &rpc_client::RpcClient,
@@ -4250,12 +4155,57 @@ pub(crate) fn external_live_rom(
     if receipt.launcher_birth != process_birth_identity(receipt.launcher_pid)? {
         return Err("ROM selection belongs to a different launch process generation.".into());
     }
-    if receipt.launcher_uid != unsafe { libc::geteuid() }
-        || client.peer_uid()? != receipt.launcher_uid
-    {
+    #[cfg(unix)]
+    let current_uid = unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let current_uid = 0;
+    if receipt.launcher_uid != current_uid || client.peer_uid()? != receipt.launcher_uid {
         return Err("ROM launch and RPC server have different process owners.".into());
     }
     let peer = client.peer_pid()?;
+
+    // Direct Rust launch path (#98 1A): verify against <vm_dir>/launch-receipt.json
+    // and live process ancestry/executable identity without `/tmp/ss-slots`.
+    let launch_receipt_path = directory.join(native_launcher::LAUNCH_RECEIPT_FILE);
+    if let Ok(launch_bytes) = std::fs::read(&launch_receipt_path) {
+        let launch_receipt: native_launcher::LaunchReceipt = serde_json::from_slice(&launch_bytes)
+            .map_err(|e| format!("Invalid launch receipt: {}", e))?;
+        #[cfg(unix)]
+        let identity_ok = peer == receipt.launcher_pid
+            && peer == launch_receipt.emulator_pid
+            && launch_receipt.vm_id == id
+            && launch_receipt.launcher_uid == receipt.launcher_uid
+            && launch_receipt.rom_sha256.as_deref() == Some(receipt.selection.sha256.as_str())
+            && process_is_descendant_of(peer, launch_receipt.launcher_pid)
+            && process_matches_executable_path(peer, &launch_receipt.emulator_path);
+        #[cfg(not(unix))]
+        let identity_ok = peer == receipt.launcher_pid
+            && peer == launch_receipt.emulator_pid
+            && launch_receipt.vm_id == id;
+        if !identity_ok {
+            return Err("Live launch receipt does not match this ROM launch and RPC peer.".into());
+        }
+        let binding = resolve_rom_file(&receipt.selection.path)?;
+        if binding.sha256 != receipt.selection.sha256
+            || binding.asset != receipt.selection.asset
+            || binding.family != receipt.selection.family
+        {
+            return Err("The launch ROM cache content changed.".into());
+        }
+        if process_birth_identity(receipt.launcher_pid)? != receipt.launcher_birth
+            || client.peer_pid()? != peer
+            || std::fs::read(&launch_receipt_path).ok().as_deref()
+                != Some(launch_bytes.as_slice())
+            || std::fs::read(directory.join("rom-source.json"))
+                .ok()
+                .as_deref()
+                != Some(bytes.as_slice())
+        {
+            return Err("The live ROM launch changed during optical preflight.".into());
+        }
+        return Ok(receipt.selection);
+    }
+
     let slots = std::env::var("NS_SLOTS_ROOT").unwrap_or_else(|_| "/tmp/ss-slots".into());
     let mut matches = Vec::new();
     for entry in std::fs::read_dir(slots)
@@ -4473,7 +4423,22 @@ pub(crate) fn lease_emulator_identity_matches(lease: &str, pid: u32) -> bool {
 }
 
 pub(crate) fn managed_emulator_pid(id: &str, wrapper_pid: u32) -> Result<u32, String> {
-    let vm_home = vm::vm_dir_for(id).to_string_lossy().into_owned();
+    let vm_dir = vm::vm_dir_for(id);
+    if let Ok(receipt) = native_launcher::read_launch_receipt(&vm_dir) {
+        if receipt.emulator_pid == wrapper_pid {
+            #[cfg(unix)]
+            {
+                let alive = unsafe { libc::kill(wrapper_pid as libc::pid_t, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                if alive && process_matches_executable_path(wrapper_pid, &receipt.emulator_path) {
+                    return Ok(wrapper_pid);
+                }
+            }
+            #[cfg(not(unix))]
+            return Ok(wrapper_pid);
+        }
+    }
+    let vm_home = vm_dir.to_string_lossy().into_owned();
     let slots_root = std::env::var("NS_SLOTS_ROOT").unwrap_or_else(|_| "/tmp/ss-slots".into());
     let entries = std::fs::read_dir(&slots_root)
         .map_err(|e| format!("Could not inspect the New World launch slots: {}", e))?;
@@ -5553,6 +5518,7 @@ pub(crate) fn refresh_running_vms_collecting(
     // Clear session media before dropping RunningVm releases the storage lock and deletes
     // the staged Guest Services disc. Stopped observers then see an empty optical drive.
     for (id, rv) in &removed {
+        native_launcher::remove_launch_receipt(&vm::vm_dir_for(id));
         record_background_manifest_result(
             id,
             "prune session media",
@@ -5711,58 +5677,6 @@ pub(crate) fn find_faq_md() -> Option<std::path::PathBuf> {
     candidates.push(PathBuf::from("docs/FAQ.md"));
     candidates.push(PathBuf::from("../docs/FAQ.md"));
     candidates.into_iter().find(|p| p.is_file())
-}
-
-pub(crate) fn checkout_sheep_cli_candidate() -> Option<std::path::PathBuf> {
-    // Release applications must not depend on a mutable build-machine checkout. Tests and
-    // development builds may use it as a last resort when launched outside the source tree.
-    #[cfg(any(test, debug_assertions))]
-    return Some(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep"),
-    );
-    #[cfg(not(any(test, debug_assertions)))]
-    None
-}
-
-pub(crate) fn find_sheep_cli() -> Option<String> {
-    find_sheep_cli_in(
-        std::env::var("NS_SHEEP_CLI")
-            .ok()
-            .map(std::path::PathBuf::from),
-        std::env::current_exe().ok(),
-        std::env::current_dir().ok(),
-        checkout_sheep_cli_candidate(),
-    )
-}
-
-pub(crate) fn find_sheep_cli_in(
-    explicit: Option<std::path::PathBuf>,
-    executable: Option<std::path::PathBuf>,
-    cwd: Option<std::path::PathBuf>,
-    checkout: Option<std::path::PathBuf>,
-) -> Option<String> {
-    let mut candidates = Vec::new();
-    if let Some(explicit) = explicit {
-        candidates.push(explicit);
-    }
-    if let Some(exe) = executable {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("../Resources/launcher/SheepShaver/tools/sheep"));
-            candidates.push(dir.join("../../../../SheepShaver/tools/sheep"));
-            candidates.push(dir.join("sheep"));
-        }
-    }
-    if let Some(cwd) = cwd {
-        candidates.push(cwd.join("SheepShaver/tools/sheep"));
-        candidates.push(cwd.join("../SheepShaver/tools/sheep"));
-    }
-    // Preserve the runtime checkout's precedence even in development builds: the build tree
-    // can contain a different launcher version. This fallback only supplies a missing runtime.
-    candidates.extend(checkout);
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(|p| p.canonicalize().unwrap_or(p).to_string_lossy().to_string())
 }
 
 /// The status line for a located engine, in the user's terms: which engine is in use and why.

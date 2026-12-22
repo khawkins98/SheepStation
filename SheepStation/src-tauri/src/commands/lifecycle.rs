@@ -12,7 +12,7 @@ use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
     mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
-    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer, python_runtime,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
     ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
 };
@@ -361,16 +361,11 @@ pub fn get_target_support(target: String) -> Result<TargetSupport, crate::error:
             });
         }
 
-        let sheep = find_sheep_cli().ok_or(
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string(),
-    )?;
-        let _ = sheep;
         Ok(TargetSupport {
-        available: true,
-        rom_path: String::new(),
-        detail: "Choose universal Mac OS 9.2.2 media. Its own ROM will be read and checked before setup.".to_string(),
-    })
+            available: true,
+            rom_path: String::new(),
+            detail: "Choose universal Mac OS 9.2.2 media. Its own ROM will be read and checked before setup.".to_string(),
+        })
     })();
     result.map_err(crate::error::CommandError::from)
 }
@@ -436,55 +431,26 @@ pub async fn check_system_disk_preformat(
     result.map_err(crate::error::CommandError::from)
 }
 
-pub(crate) fn build_system_import_preflight_command(
-    sheep: &str,
-    emulator: &str,
-    source: &str,
-    env_vars: &HashMap<String, String>,
-) -> Result<Command, String> {
-    // The original is input to a copy, never a launch backend. There is deliberately
-    // no action parameter: this source role must not create a boot command.
-    let mut command = build_native_newworld_command(
-        "preflight",
-        sheep,
-        emulator,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(env_vars),
-    )?;
-    command.args(["--import-source", source]);
-    Ok(command)
-}
-
 pub(crate) fn run_system_import_preflight(
     source: &str,
     env_vars: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let sheep = find_sheep_cli().ok_or("SheepStation launcher runtime not found")?;
     let emulator = find_emulator_binary()?;
-    let mut command = build_system_import_preflight_command(&sheep, &emulator, source, env_vars)?;
-    let check = command
-        .output()
-        .map_err(|e| format!("Failed to run native NewWorld preflight: {}", e))?;
-    if !check.status.success() {
-        let detail = format!(
-            "{}{}",
-            String::from_utf8_lossy(&check.stdout),
-            String::from_utf8_lossy(&check.stderr)
-        )
-        .trim()
-        .to_string();
-        // #58: sheep can refuse an import source with a stale generated driver; say so in app
-        // words instead of relaying the CLI prose.
-        return Err(match parse_stale_driver_refusal(&detail) {
-            Some(refusal) => stale_driver_gui_message(&refusal),
-            None => detail,
-        });
-    }
-    Ok(())
+    crate::native_launcher::preflight_native_newworld(
+        Path::new(&emulator),
+        None,
+        None,
+        None,
+        None,
+        false,
+        Some(source),
+        Some(env_vars),
+    )
+    .map(|_| ())
+    .map_err(|detail| match parse_stale_driver_refusal(&detail) {
+        Some(refusal) => stale_driver_gui_message(&refusal),
+        None => detail,
+    })
 }
 
 pub(crate) fn preflight_newworld_system_disk_sync(

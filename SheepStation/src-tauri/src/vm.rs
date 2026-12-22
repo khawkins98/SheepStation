@@ -1739,75 +1739,41 @@ pub(crate) struct GraftResult {    combined_disk_path: String,
 /// device (#446/#457). `target_disk_mode` is "create" (build a blank hardfile of
 /// `target_disk_size_gb` inside `vm_dir`) or "existing" (graft `target_disk_path` as-is,
 /// which may itself already carry files -- not necessarily blank).
-pub(crate) fn graft_install_target(    source: &str,
+pub(crate) fn graft_install_target(
+    source: &str,
     vm_dir: &PathBuf,
     target_disk_mode: &str,
     target_disk_size_gb: f64,
     target_disk_path: &str,
 ) -> Result<GraftResult, String> {
-    let sheep = crate::find_sheep_cli().ok_or_else(|| {
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation \
-         checkout."
-            .to_string()
-    })?;
-
-    // #445: pass the size straight through to `sheep media graft --target <bytes>`
-    // instead of creating the blank hardfile ourselves -- that gives the "create" mode
-    // the same host-side size validation (800K..8G) and actionable error message as the
-    // CLI's one-command on-ramp, rather than an unchecked file of whatever size the UI
-    // happened to send.
-    let target_path = if target_disk_mode == "create" {
+    let combined_path = vm_dir.join("combined.dsk");
+    let res = if target_disk_mode == "create" {
         let size_bytes = (target_disk_size_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-        size_bytes.to_string()
+        crate::media_ops::graft_media(
+            Path::new(source),
+            size_bytes,
+            Some("Macintosh HD"),
+            &combined_path,
+            true,
+        )?
     } else if !target_disk_path.is_empty() {
-        target_disk_path.to_string()
+        crate::media_ops::graft_existing_target(
+            Path::new(source),
+            Path::new(target_disk_path),
+            Some("Macintosh HD"),
+            &combined_path,
+            true,
+        )?
     } else {
         return Err(
             "Target disk mode requires either 'create' or an existing target path".to_string(),
         );
     };
 
-    let combined_path = vm_dir.join("combined.dsk");
-    let output = std::process::Command::new(&sheep)
-        .args(["media", "graft", source])
-        .args(["--target", &target_path])
-        .args(["--output", &combined_path.to_string_lossy()])
-        .args(["--target-name", "Macintosh HD"])
-        .args(["--json", "--force"])
-        .output()
-        .map_err(|e| format!("Failed to run sheep media graft: {}", e))?;
-
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = format!("{}{}", stdout, stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            "sheep media graft failed".to_string()
-        } else {
-            detail
-        });
-    }
-
-    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Could not parse sheep media graft output: {}", e))?;
-    if let Some(err) = parsed.get("error").and_then(|v| v.as_str()) {
-        return Err(err.to_string());
-    }
-    let installer_partition = parsed
-        .get("source_partition")
-        .and_then(|v| v.as_u64())
-        .ok_or("sheep media graft output missing source_partition")?
-        as u32;
-    let installed_partition = parsed
-        .get("target_partition")
-        .and_then(|v| v.as_u64())
-        .ok_or("sheep media graft output missing target_partition")?
-        as u32;
-
     Ok(GraftResult {
-        combined_disk_path: combined_path.to_string_lossy().to_string(),
-        installer_partition,
-        installed_partition,
+        combined_disk_path: res.output.to_string_lossy().to_string(),
+        installer_partition: res.source_partition as u32,
+        installed_partition: res.target_partition as u32,
     })
 }
 
@@ -1938,89 +1904,31 @@ pub(crate) fn command_detail(output: &std::process::Output, fallback: &str) -> S
     }
 }
 
-pub(crate) fn create_native_system_disk(    vm_dir: &Path,
+pub(crate) fn create_native_system_disk(
+    vm_dir: &Path,
     installer: &str,
     size_bytes: u64,
     mac_name: &str,
 ) -> Result<CreatedSystemDisk, String> {
     let available = available_space(vm_dir)?;
     check_native_system_capacity(available, size_bytes)?;
-    let sheep = crate::find_sheep_cli().ok_or_else(|| {
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string()
-    })?;
-    create_native_system_disk_with(Path::new(&sheep), vm_dir, installer, size_bytes, mac_name)
-}
-
-/// Make a Fresh Install's system disk: pre-formatted from the user's installer when possible
-/// (#2640), otherwise today's blank disk.
-///
-/// `sheep media create --preformat-from` already falls back to blank on any builder failure and
-/// honours the `NS_PREFORMAT_SYSTEM_DISK=0` rollback (inherited from this process's environment).
-/// This second fallback covers the launcher itself failing (a crash, an older bundled launcher
-/// without the flag, unreadable JSON): the blank path below is exactly the pre-#2640 command, so
-/// pre-formatting can never be the reason a Mac cannot be created. It does NOT prove the
-/// pre-formatted disk will install or boot; that is the golden journey's job.
-///
-/// #2653: the file and (pre-formatted only) the volume are named after the Mac. The launcher
-/// sanitises the volume name itself; a blank disk is named by Drive Setup, so only the file
-/// name applies to it.
-pub(crate) fn create_native_system_disk_with(    sheep: &Path,
-    vm_dir: &Path,
-    installer: &str,
-    size_bytes: u64,
-    mac_name: &str,
-) -> Result<CreatedSystemDisk, String> {
     let target = vm_dir.join(system_disk_file_name_for(mac_name));
-    let target_string = target.to_string_lossy().into_owned();
-    // The same size goes to the pre-format attempt and to the blank fallback below, so a
-    // fallback can never quietly hand the user a different-sized disk than they chose.
-    let size = native_system_disk_size_arg(size_bytes);
-    if !installer.is_empty() {
-        let attempt = std::process::Command::new(sheep)
-            .args(["media", "create", &target_string, "--size", &size, "--force"])
-            .args(["--preformat-from", installer, "--json"])
-            .args(["--volume-name", mac_name])
-            .output();
-        match attempt {
-            Ok(output) if output.status.success() => {
-                match serde_json::from_slice::<MediaCreateResult>(&output.stdout) {
-                    Ok(result) if result.format == SYSTEM_DISK_PREFORMATTED
-                        || result.format == SYSTEM_DISK_BLANK =>
-                    {
-                        if let Some(reason) = &result.fallback_reason {
-                            eprintln!("[siliconsheep] system disk: blank (pre-format fallback: {})", reason);
-                        } else {
-                            eprintln!("[siliconsheep] system disk: pre-formatted from the installer");
-                        }
-                        return Ok(CreatedSystemDisk { path: result.path, format: result.format });
-                    }
-                    _ => eprintln!(
-                        "[siliconsheep] system disk: unreadable pre-format result; creating a blank disk: {}",
-                        command_detail(&output, "no output")
-                    ),
-                }
-            }
-            Ok(output) => eprintln!(
-                "[siliconsheep] system disk: pre-format attempt failed; creating a blank disk: {}",
-                command_detail(&output, "no output")
-            ),
-            Err(error) => eprintln!(
-                "[siliconsheep] system disk: pre-format attempt did not run; creating a blank disk: {}",
-                error
-            ),
-        }
-    }
-    let output = std::process::Command::new(sheep)
-        .args(["media", "create", &target_string, "--size", &size, "--force"])
-        .output()
-        .map_err(|e| format!("Failed to create the standalone system disk: {}", e))?;
-    if !output.status.success() {
-        return Err(command_detail(&output, "sheep media create failed"));
+    let preformat_from = (!installer.is_empty()).then(|| Path::new(installer));
+    let res = crate::media_ops::create_system_disk(
+        &target,
+        size_bytes,
+        Some(mac_name),
+        preformat_from,
+        true,
+    )?;
+    if let Some(reason) = &res.fallback_reason {
+        eprintln!("[siliconsheep] system disk: blank (pre-format fallback: {reason})");
+    } else if res.format == SYSTEM_DISK_PREFORMATTED {
+        eprintln!("[siliconsheep] system disk: pre-formatted from the installer");
     }
     Ok(CreatedSystemDisk {
-        path: target_string,
-        format: SYSTEM_DISK_BLANK.to_string(),
+        path: res.path.to_string_lossy().into_owned(),
+        format: res.format,
     })
 }
 
@@ -2031,55 +1939,20 @@ pub struct SystemDiskPreformatCheck {
 }
 
 /// Whether a Fresh Install from `installer` will get a pre-formatted disk (#2640), for the
-/// wizard's Review line. Reads and verifies the installer only; a later build can still fall
-/// back, which the Console then reports from the Mac's recorded `system_disk_format`.
+/// wizard's Review line.
 pub fn check_system_disk_preformat(installer: &str) -> SystemDiskPreformatCheck {
-    let Some(sheep) = crate::find_sheep_cli() else {
-        return SystemDiskPreformatCheck { ready: false, reason: Some("launcher not found".into()) };
-    };
-    match std::process::Command::new(sheep)
-        .args(["media", "preformat-check", installer, "--json"])
-        .output()
-    {
-        Ok(output) if output.status.success() => serde_json::from_slice(&output.stdout)
-            .unwrap_or(SystemDiskPreformatCheck {
-                ready: false,
-                reason: Some("unreadable pre-format check".into()),
-            }),
-        Ok(output) => SystemDiskPreformatCheck {
-            ready: false,
-            reason: Some(command_detail(&output, "pre-format check failed")),
-        },
-        Err(error) => SystemDiskPreformatCheck { ready: false, reason: Some(error.to_string()) },
+    let out = crate::preformat::check_preformat(Path::new(installer));
+    SystemDiskPreformatCheck {
+        ready: out.ready,
+        reason: out.reason,
     }
 }
 
-pub(crate) fn inspect_native_system_disk(path: &Path) -> Result<MediaInspection, String> {    let sheep = crate::find_sheep_cli().ok_or_else(|| {
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string()
-    })?;
-    let output = std::process::Command::new(sheep)
-        .args(["media", "inspect"])
-        .arg(path)
-        .arg("--json")
-        .output()
-        .map_err(|e| format!("Could not inspect the system disk: {}", e))?;
-    let detail = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "This is not a supported NewWorld system disk: {}",
-            if detail.trim().is_empty() {
-                stderr.trim()
-            } else {
-                detail.trim()
-            }
-        ));
-    }
-    let info: MediaInspection = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Could not decode the system-disk inspection: {}", e))?;
+pub(crate) fn inspect_native_system_disk(path: &Path) -> Result<MediaInspection, String> {
+    let info = crate::media_ops::inspect_media(path)
+        .map_err(|detail| format!("This is not a supported NewWorld system disk: {detail}"))?;
     if info.kind != "apm-ata"
-        || !info.ata_ready
+        || !info.ata_ready()
         || !info.has_ata_driver
         || info.partition_index.is_none()
         || info.partition_locked != Some(false)
@@ -2089,34 +1962,28 @@ pub(crate) fn inspect_native_system_disk(path: &Path) -> Result<MediaInspection,
                 .to_string(),
         );
     }
-    Ok(info)
+    let ata_ready = info.ata_ready();
+    let _hfs_start = (info.kind == "apm-ata").then_some(info.hfs_start as u64);
+    Ok(MediaInspection {
+        path: info.path.to_string_lossy().into_owned(),
+        kind: info.kind,
+        size: info.size,
+        #[cfg(test)]
+        hfs_start: _hfs_start,
+        volume: info.volume,
+        blessed_dir: info.blessed_dir,
+        ata_ready,
+        has_ata_driver: info.has_ata_driver,
+        partition_index: info.partition_index.map(|i| i as u32),
+        partition_locked: info.partition_locked,
+    })
 }
 
-pub(crate) fn inspect_exchange_disk(path: &Path) -> Result<MediaInspection, String> {    let sheep = crate::find_sheep_cli().ok_or_else(|| {
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string()
-    })?;
-    let output = std::process::Command::new(sheep)
-        .args(["media", "inspect"])
-        .arg(path)
-        .arg("--json")
-        .output()
-        .map_err(|e| format!("Could not inspect the exchange disk: {}", e))?;
-    if !output.status.success() {
-        let detail = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Err(format!(
-            "The managed exchange disk is not usable ATA/APM HFS media: {}",
-            detail.trim()
-        ));
-    }
-    let info: MediaInspection = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Could not decode the exchange-disk inspection: {}", e))?;
+pub(crate) fn inspect_exchange_disk(path: &Path) -> Result<MediaInspection, String> {
+    let info = crate::media_ops::inspect_media(path)
+        .map_err(|detail| format!("The managed exchange disk is not usable ATA/APM HFS media: {detail}"))?;
     let supported_ata_media =
-        (info.kind == "apm-ata" && info.ata_ready) || info.kind == "apm-hfsplus-ata";
+        (info.kind == "apm-ata" && info.ata_ready()) || info.kind == "apm-hfsplus-ata";
     if !supported_ata_media
         || !info.has_ata_driver
         || info.partition_index.is_none()
@@ -2127,7 +1994,21 @@ pub(crate) fn inspect_exchange_disk(path: &Path) -> Result<MediaInspection, Stri
                 .to_string(),
         );
     }
-    Ok(info)
+    let ata_ready = info.ata_ready();
+    let _hfs_start = Some(info.hfs_start as u64);
+    Ok(MediaInspection {
+        path: info.path.to_string_lossy().into_owned(),
+        kind: info.kind,
+        size: info.size,
+        #[cfg(test)]
+        hfs_start: _hfs_start,
+        volume: info.volume,
+        blessed_dir: info.blessed_dir,
+        ata_ready,
+        has_ata_driver: info.has_ata_driver,
+        partition_index: info.partition_index.map(|i| i as u32),
+        partition_locked: info.partition_locked,
+    })
 }
 
 pub fn import_plan(path: &str) -> Result<ImportPlan, String> {
@@ -3332,37 +3213,9 @@ pub fn use_default_startup_sound(id: &str) -> Result<VmProfile, String> {
     Ok(vms[index].clone())
 }
 
-/// Locates `apm-tool` alongside the resolved `sheep` CLI (same `SheepShaver/tools/` dir).
-pub(crate) fn find_apm_tool() -> Option<String> {    let sheep = crate::find_sheep_cli()?;
-    let dir = std::path::Path::new(&sheep).parent()?;
-    let candidate = dir.join("apm-tool");
-    candidate
-        .is_file()
-        .then(|| candidate.to_string_lossy().to_string())
-}
-
-/// Swaps two partition-map entries' slots on an APM disk in place, via `apm-tool
-/// swap-order` (#461). Neither partition's data blocks move -- only which map slot each
-/// partition's record occupies.
-pub(crate) fn swap_boot_partitions(disk_path: &str, idx1: u32, idx2: u32) -> Result<(), String> {    let apm_tool = find_apm_tool()
-        .ok_or_else(|| "apm-tool not found (expected next to the sheep CLI)".to_string())?;
-    let output = std::process::Command::new(&apm_tool)
-        .args(["swap-order", disk_path])
-        .args(["--idx1", &idx1.to_string()])
-        .args(["--idx2", &idx2.to_string()])
-        .output()
-        .map_err(|e| format!("Failed to run apm-tool swap-order: {}", e))?;
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = format!("{}{}", stdout, stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            "apm-tool swap-order failed".to_string()
-        } else {
-            detail
-        });
-    }
-    Ok(())
+/// Swaps two partition-map entries' slots on an APM disk in place via native Rust APM logic (#461).
+pub(crate) fn swap_boot_partitions(disk_path: &str, idx1: u32, idx2: u32) -> Result<(), String> {
+    crate::apm::swap_entries_file(Path::new(disk_path), idx1 as usize, idx2 as usize, true)
 }
 
 /// Switches a VM's boot mode from the installer partition to the freshly-installed target

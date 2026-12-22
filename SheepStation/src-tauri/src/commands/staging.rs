@@ -12,7 +12,7 @@ use crate::{
     acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
     emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
     mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
-    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer, python_runtime,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
     ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
 };
@@ -157,23 +157,6 @@ pub(crate) fn parse_last_json_line<T: serde::de::DeserializeOwned>(
         .ok_or_else(|| format!("{command_desc} produced no output"))?;
     serde_json::from_str(last_line)
         .map_err(|e| format!("could not read {command_desc} output: {e}"))
-}
-
-pub(crate) fn run_sheep_json<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, String> {
-    let sheep = find_sheep_cli().ok_or(
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string(),
-    )?;
-    let command_desc = format!("sheep {}", args.join(" "));
-    let output = std::process::Command::new(&sheep)
-        .args(args)
-        .output()
-        .map_err(|e| format!("could not run {command_desc}: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_last_json_line(&stdout, &command_desc)
 }
 
 #[derive(Default, Clone)]
@@ -384,119 +367,6 @@ pub(crate) fn parse_stage_progress(line: &str) -> Option<StageProgress> {
     Some(progress)
 }
 
-pub(crate) fn run_sheep_operation<T: serde::de::DeserializeOwned>(
-    window: tauri::WebviewWindow,
-    operations: StageOperations,
-    operation_id: String,
-    args: Vec<String>,
-) -> Result<T, String> {
-    use std::os::unix::process::CommandExt;
-
-    let sheep = find_sheep_cli().ok_or(
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string(),
-    )?;
-    let command_desc = format!("sheep {}", args.join(" "));
-    let mut command = Command::new(&sheep);
-    command
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // The operation owns a fresh process group. Cancelling that exact group reaches
-    // sheep and an active unar or native-hfsplus child without touching another stage or Mac.
-    command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("could not run {command_desc}: {e}"))?;
-    let pgid = child.id() as i32;
-    match claim_stage_child(&operations, &operation_id, pgid) {
-        Ok(true) => {}
-        Ok(false) => {
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
-            }
-            let _ = child.wait();
-            return Err("__SHEEP_CANCELLED__".to_string());
-        }
-        Err(error) => {
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
-            }
-            let _ = child.wait();
-            return Err(error);
-        }
-    }
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("could not capture sheep stdout")?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or("could not capture sheep stderr")?;
-    let event_id = operation_id.clone();
-    let event_window = window.clone();
-    let stderr_reader = std::thread::spawn(move || {
-        let mut human = Vec::new();
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Some(progress) = parse_stage_progress(&line) {
-                let event_name = format!("software-progress-{event_id}");
-                let _ = event_window.emit_to(event_window.label(), &event_name, progress);
-            } else {
-                human.push(line);
-            }
-        }
-        human.join("\n")
-    });
-    let stdout_reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = BufReader::new(stdout).read_to_string(&mut text);
-        text
-    });
-    let status = child
-        .wait()
-        .map_err(|e| format!("could not reap {command_desc}: {e}"))?;
-    // Stop publishing the PGID immediately after reap. Reader joins and JSON parsing can take
-    // place during a cancellation click; retaining a dead PGID there could target a later group
-    // that reused the number even though this operation no longer owns a process.
-    release_stage_child(&operations, &operation_id, pgid)?;
-    let stderr = stderr_reader
-        .join()
-        .unwrap_or_else(|_| "could not read sheep stderr".into());
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let cancelled = operations
-        .0
-        .lock()
-        .map_err(|e| e.to_string())?
-        .get(&operation_id)
-        .ok_or("software operation ownership disappeared before result parsing")?
-        .cancelled;
-    if cancelled {
-        return Err("__SHEEP_CANCELLED__".to_string());
-    }
-    if !status.success() {
-        return Err(stderr.trim().to_string());
-    }
-    parse_last_json_line(&stdout, &command_desc)
-}
-
-/// Run a cancellable `sheep` staging/fetch subprocess on Tokio's blocking pool so the
-/// Tauri/AppKit main thread never blocks (blocking on the main thread freezes WKWebView
-/// painting, triggers the macOS beachball, and starves `cancel_software_operation`).
-pub(crate) async fn run_sheep_operation_async<T: serde::de::DeserializeOwned + Send + 'static>(
-    window: tauri::WebviewWindow,
-    operations: StageOperations,
-    operation_id: String,
-    args: Vec<String>,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        run_sheep_operation(window, operations, operation_id, args)
-    })
-    .await
-    .map_err(|e| format!("software operation worker failed: {e}"))?
-}
-
 #[tauri::command]
 pub fn cancel_software_operation(
     operation_id: String,
@@ -536,18 +406,26 @@ pub async fn stage_software(
     allow_file: Option<bool>,
 ) -> Result<StagedMedia, crate::error::CommandError> {
     let result: Result<_, String> = async move {
-        // `volume_name`, when given, is forwarded as `sheep stage --volume-name` so the disc
-        // that lands on the guest's desktop is stamped with the same name the app displays
-        // (the catalogue entry's title, or the dropped/picked file's name) instead of always
-        // falling back to the content-hash cache filename -- see shared/disc-titles.ts on the
-        // JS side, which is the single place that decides what name a title resolves to.
-        let args = stage_software_args(
-            path,
-            volume_name,
-            allow_file == Some(true),
-            &staged_cache_dir(),
-        );
-        run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
+        let ops = operations.inner().clone();
+        let cache_dir = staged_cache_dir();
+        let op_id = operation_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut emit = |progress: StageProgress| {
+                let event_name = format!("software-progress-{op_id}");
+                let _ = window.emit_to(window.label(), &event_name, progress);
+            };
+            crate::staging_ops::stage_software(
+                Path::new(&path),
+                &cache_dir,
+                volume_name.as_deref(),
+                allow_file == Some(true),
+                Some(&ops),
+                Some(&op_id),
+                Some(&mut emit),
+            )
+        })
+        .await
+        .map_err(|e| format!("software staging worker failed: {e}"))?
     }
     .await;
     result.map_err(crate::error::CommandError::from)
@@ -673,7 +551,7 @@ pub(crate) enum CatalogResolution {
 #[tauri::command]
 pub async fn list_catalog() -> Result<Vec<CatalogEntry>, crate::error::CommandError> {
     let result: Result<_, String> = async move {
-        tauri::async_runtime::spawn_blocking(|| run_sheep_json(&["catalog", "list", "--json"]))
+        tauri::async_runtime::spawn_blocking(crate::staging_ops::list_catalog)
             .await
             .map_err(|e| format!("could not list catalog: {e}"))?
     }
@@ -685,11 +563,9 @@ pub async fn list_catalog() -> Result<Vec<CatalogEntry>, crate::error::CommandEr
 pub async fn list_classic_software() -> Result<Vec<ClassicSoftwareEntry>, crate::error::CommandError>
 {
     let result: Result<_, String> = async move {
-        tauri::async_runtime::spawn_blocking(|| {
-            run_sheep_json(&["classic-software", "list", "--json"])
-        })
-        .await
-        .map_err(|e| format!("could not list classic software: {e}"))?
+        tauri::async_runtime::spawn_blocking(|| Ok(crate::staging_ops::list_classic_software()))
+            .await
+            .map_err(|e| format!("could not list classic software: {e}"))?
     }
     .await;
     result.map_err(crate::error::CommandError::from)
@@ -706,12 +582,21 @@ pub async fn stage_classic_software(
         validate_classic_software_ids(&ids)?;
         let ops = operations.inner().clone();
         let cache_dir = staged_cache_dir();
+        let op_id = operation_id.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            // Fail closed if a Guest Tools bundle is present but corrupted or tampered; only proceed
-            // without a template when no bundle directory exists at all (`Ok(None)`).
             let template = guest_tools::locate_template_image()?;
-            let args = classic_software_stage_args(ids, &cache_dir, template.as_deref());
-            run_sheep_operation(window, ops, operation_id, args)
+            let mut emit = |progress: StageProgress| {
+                let event_name = format!("software-progress-{op_id}");
+                let _ = window.emit_to(window.label(), &event_name, progress);
+            };
+            crate::staging_ops::stage_classic_software(
+                &ids,
+                &cache_dir,
+                template.as_deref(),
+                Some(&ops),
+                Some(&op_id),
+                Some(&mut emit),
+            )
         })
         .await
         .map_err(|e| format!("could not stage classic software: {e}"))?
@@ -720,25 +605,16 @@ pub async fn stage_classic_software(
     result.map_err(crate::error::CommandError::from)
 }
 
-/// #2207: the host-wide board of emulator runs (`sheep runs --json`, schema sheep-runs/1),
-/// for the developer-only Runs window. Passed through as JSON rather than re-modelled here,
-/// so the app shows exactly the rows and the $AF0 wording the terminal board does -- one
-/// interpretation, owned by sheeplib/runs.py.
-///
-/// Developer tools only, enforced here and not just by hiding the button: the board lists
-/// every agent's processes, command lines and paths on this host. Async + spawn_blocking
-/// because a sync command runs on the main thread, and the window polls every few seconds.
+/// #2207: the host-wide board of emulator runs (`sheep-runs/1`), for the developer-only Runs window.
 #[tauri::command]
 pub async fn list_host_runs() -> Result<serde_json::Value, crate::error::CommandError> {
     let result: Result<_, String> = async move {
         if !get_developer_tools() {
             return Err("The Runs window needs Expert mode (App Settings).".to_string());
         }
-        tauri::async_runtime::spawn_blocking(|| {
-            run_sheep_json::<serde_json::Value>(&["runs", "--json"])
-        })
-        .await
-        .map_err(|e| format!("could not list runs: {e}"))?
+        tauri::async_runtime::spawn_blocking(|| Ok(crate::staging_ops::list_host_runs()))
+            .await
+            .map_err(|e| format!("could not list runs: {e}"))?
     }
     .await;
     result.map_err(crate::error::CommandError::from)
@@ -752,8 +628,24 @@ pub async fn resolve_catalog_entry(
     id: String,
 ) -> Result<CatalogResolution, crate::error::CommandError> {
     let result: Result<_, String> = async move {
-        let args = catalog_resolve_args(id, &staged_cache_dir());
-        run_sheep_operation_async(window, operations.inner().clone(), operation_id, args).await
+        let ops = operations.inner().clone();
+        let cache_dir = staged_cache_dir();
+        let op_id = operation_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut emit = |progress: StageProgress| {
+                let event_name = format!("software-progress-{op_id}");
+                let _ = window.emit_to(window.label(), &event_name, progress);
+            };
+            crate::staging_ops::resolve_catalog_entry(
+                &id,
+                &cache_dir,
+                Some(&ops),
+                Some(&op_id),
+                Some(&mut emit),
+            )
+        })
+        .await
+        .map_err(|e| format!("could not resolve catalog entry: {e}"))?
     }
     .await;
     result.map_err(crate::error::CommandError::from)

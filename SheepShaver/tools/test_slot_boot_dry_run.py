@@ -1502,19 +1502,23 @@ class NoGitOutsideACheckout(DryRunCase):
         git_shim.chmod(0o755)
 
     def bundle_copy(self) -> Path:
-        """Copy the launcher files the release app bundles (tauri.conf.json) to a non-checkout."""
-        conf = json.loads((REPO / "SheepStation/src-tauri/tauri.conf.json").read_text())
-        root = self.tmp / "SheepStation.app/Contents/Resources"
-        for src, dest in conf["bundle"]["resources"].items():
-            if not src.startswith("../../SheepShaver/tools/"):
-                continue
-            src_path = (REPO / "SheepStation/src-tauri" / src).resolve(strict=False)
-            matches = sorted(src_path.parent.glob(src_path.name)) if "*" in src else [src_path]
-            for match in matches:
-                target = root / dest / match.name if dest.endswith("/") else root / dest
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(match, target)
-        tools = root / "launcher/SheepShaver/tools"
+        """Copy ss-slot-boot.sh and its companion files into an isolated bundle-shaped non-checkout."""
+        tools = self.tmp / "SheepStation.app/Contents/Resources/launcher/SheepShaver/tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "ss-slot-boot.sh",
+            "boot-signature.sh",
+            "build-identity",
+            "ss-reap.sh",
+            "ns_flock.py",
+            "ss-media-release.py",
+            "ss-arming-receipts.py",
+            "chrp-transition-custody.py",
+            "assets.toml",
+        ):
+            shutil.copy2(TOOLS / name, tools / name)
+        for sub in ("boot-profiles", "prefs-templates", "sheeplib"):
+            shutil.copytree(TOOLS / sub, tools / sub, dirs_exist_ok=True)
         self.assertTrue((tools / "ss-slot-boot.sh").exists())
         self.assertTrue((tools / "boot-signature.sh").exists())
         self.assertEqual(git("rev-parse", "--show-toplevel", cwd=tools), "",

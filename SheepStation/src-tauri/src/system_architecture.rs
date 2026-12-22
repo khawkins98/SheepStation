@@ -215,115 +215,64 @@ pub fn evaluate_policy(profile: &VmProfile, is_running: bool) -> SystemArchitect
     }
 }
 
-/// `sheep preflight` for a New Classic launch: the same profile and medium the boot uses.
-pub fn build_newclassic_preflight_command(
-    sheep: &str,
+/// Direct Rust preflight for a New Classic launch: checks executable + bootable HFS/APM system disk.
+pub fn preflight_newclassic(
     emulator: &str,
     system_disk: &str,
-    env_vars: Option<&HashMap<String, String>>,
-) -> Command {
-    let mut command = Command::new(sheep);
-    command.args(["preflight", "--profile", NEWCLASSIC_PROFILE, "--system", system_disk]);
-    if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            if !value.is_empty() {
-                command.env(key, value);
-            }
-        }
-    }
-    command.env("NS_SLOT_BINARY", emulator);
-    command
+) -> Result<(), String> {
+    crate::native_launcher::preflight_newclassic(Path::new(emulator), system_disk)
 }
 
-/// `sheep boot` for a New Classic launch.
+/// Direct `SheepShaver` launch command for New Classic (`newclassic-product-v0228`).
 ///
-/// Technical: `--system <system disk>` makes the launcher set NS_M18_ATA_IMAGE to the Mac's own
-/// disk file, with no copy (sheep `build_boot_command`, system branch), which the profile's
-/// NS_II_BOOT_DISK_HLE=1 hands to the boot-time `.Disk` driver and its NS_PK_DISK_RW=1 attaches
-/// read-write. The caller must have taken the pre-session snapshot first
-/// (vm::take_newclassic_snapshot); this builder does not. sheep's `--system` also asks for an
-/// empty ATAPI packet drive (NS_M18_ATAPI_DEVICE=1); New Classic registers no ATA/ATAPI device
-/// model (#2851 PK-1), so that request has nothing to configure. No exchange disk, work disks or
-/// native NVRAM handoff is attached: New Classic has no device models to serve them (PK-14).
-/// Plain terms: New Classic runs on this Mac's own disk; the snapshot is the way back.
+/// Technical: `NS_M18_ATA_IMAGE` points directly at the Mac's own disk file, with no copy,
+/// which the profile's `NS_II_BOOT_DISK_HLE=1` hands to the boot-time `.Disk` driver and its
+/// `NS_PK_DISK_RW=1` attaches read-write. The caller must have taken the pre-session snapshot
+/// first (`vm::take_newclassic_snapshot`). No exchange disk, work disks or native NVRAM handoff
+/// is attached: New Classic has no device models to serve them (PK-14).
+#[cfg(test)]
 pub fn build_newclassic_boot_command(
-    sheep: &str,
     emulator: &str,
     system_disk: &str,
     vm_dir: &Path,
     env_vars: Option<&HashMap<String, String>>,
-) -> Command {
+) -> Result<Command, String> {
     build_newclassic_boot_command_with_transport(
-        sheep,
         emulator,
         system_disk,
         vm_dir,
         env_vars,
         crate::vm::ConsoleTransport::Sdl3,
         "",
+        None,
     )
 }
 
 pub fn build_newclassic_boot_command_with_transport(
-    sheep: &str,
     emulator: &str,
     system_disk: &str,
     vm_dir: &Path,
     env_vars: Option<&HashMap<String, String>>,
     transport: crate::vm::ConsoleTransport,
     window_title: &str,
-) -> Command {
-    let mut command = Command::new(sheep);
-    command
-        .args(["boot", "--profile", NEWCLASSIC_PROFILE, "--system", system_disk])
-        .args(["--timeout", "0"])
-        .args(["--", "--setenv"])
-        .arg(format!("HOME={}", vm_dir.to_string_lossy()))
-        .arg("--setenv")
-        .arg(format!(
-            "NS_RPC_DISCOVERY_FILE={}",
-            vm_dir.join("rpc_socket").to_string_lossy()
-        ));
-    match transport {
-        crate::vm::ConsoleTransport::Sdl3 => {
-            command
-                .arg("--setenv")
-                .arg("NS_CONSOLE_MANAGED=1")
-                .arg("--setenv")
-                .arg(format!("NS_CONSOLE_OWNER_PID={}", std::process::id()))
-                .arg("--setenv")
-                .arg("NS_SDL_HIDE_WINDOW=0");
-            if !window_title.is_empty() {
-                command
-                    .arg("--setenv")
-                    .arg(format!("NS_WINDOW_TITLE={window_title}"));
-            }
-        }
-    }
-    command
-        .arg("--prefs")
-        .arg(vm_dir.join("prefs"))
-        .args(["--label", "siliconsheep"])
-        .current_dir(vm_dir)
-        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
-        .env(
-            crate::boot_admission::UNLOCKED_BOOT_ENV.0,
-            crate::boot_admission::UNLOCKED_BOOT_ENV.1,
-        )
-        .env("NS_SLOT_BINARY", emulator)
-        .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
-        .env("NS_SLOT_STREAM_BOOTLOG", "1");
-    if let Some(vars) = env_vars {
-        let mut keys: Vec<_> = vars.keys().collect();
-        keys.sort();
-        for key in keys {
-            let value = &vars[key];
-            if !value.is_empty() {
-                command.arg("--setenv").arg(format!("{}={}", key, value));
-            }
-        }
-    }
-    command
+    boot_flock: Option<&crate::ns_flock::BootFlockLease>,
+) -> Result<Command, String> {
+    crate::native_launcher::build_direct_managed_command(
+        Path::new(emulator),
+        NEWCLASSIC_PROFILE,
+        vm_dir,
+        Some(system_disk),
+        None,
+        false,
+        None,
+        None,
+        false,
+        false,
+        transport,
+        window_title,
+        env_vars,
+        boot_flock,
+    )
 }
 
 #[cfg(test)]
@@ -431,19 +380,44 @@ mod tests {
         let vm_dir = Path::new("/tmp/Test Mac.sheepvm");
         let vars = HashMap::from([("NS_SHEEP_ROM_NEWWORLD_922".to_string(), "/tmp/rom".to_string())]);
         let boot = build_newclassic_boot_command(
-            "sheep", "/bin/SheepShaver", "/tmp/Test Mac.sheepvm/system.dsk", vm_dir, Some(&vars));
-        let argv = args(&boot);
-        assert_eq!(&argv[..5], ["boot", "--profile", NEWCLASSIC_PROFILE, "--system", "/tmp/Test Mac.sheepvm/system.dsk"]);
-        // The real disk, not a per-run copy: the read-write switch lives in the profile, and the
-        // launch path takes the APFS snapshot before building this command.
-        assert!(!argv.iter().any(|a| a == "--media" || a.starts_with("NS_M18_ATA_IMAGE=")));
-        assert!(!argv.iter().any(|a| a.contains("NS_PK_DISK_RW")), "the profile owns it");
-        assert!(!argv.iter().any(|a| a.contains("ATAPI") || a == "--exchange" || a == "--optical"));
-        assert!(argv.windows(2).any(|w| w[0] == "--prefs" && w[1].ends_with("Test Mac.sheepvm/prefs")));
-        assert!(!argv.iter().any(|a| a == "--no-relaunch-on-restart"));
-        assert!(argv.iter().any(|a| a == "NS_SHEEP_ROM_NEWWORLD_922=/tmp/rom"));
-        let preflight = build_newclassic_preflight_command(
-            "sheep", "/bin/SheepShaver", "/tmp/Test Mac.sheepvm/system.dsk", Some(&vars));
-        assert_eq!(args(&preflight), ["preflight", "--profile", NEWCLASSIC_PROFILE, "--system", "/tmp/Test Mac.sheepvm/system.dsk"]);
+            "/bin/SheepShaver",
+            "/tmp/Test Mac.sheepvm/system.dsk",
+            vm_dir,
+            Some(&vars),
+        )
+        .unwrap();
+        assert_eq!(boot.get_program(), "/bin/SheepShaver");
+        assert_eq!(
+            args(&boot),
+            ["--config", "/tmp/Test Mac.sheepvm/prefs"]
+        );
+        let envs: HashMap<String, Option<String>> = boot
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("NS_M18_ATA_IMAGE").and_then(|v| v.as_deref()),
+            Some("/tmp/Test Mac.sheepvm/system.dsk")
+        );
+        assert_eq!(
+            envs.get("NS_II_BOOT_DISK_HLE").and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            envs.get("NS_PK_DISK_RW").and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert!(!envs.contains_key("NS_M18_ATAPI_DEVICE"));
+        assert!(!envs.contains_key("NS_M18_ATAPI_IMAGE"));
+        assert!(!envs.contains_key("NS_M18_ATA_SLAVE_IMAGE"));
+        assert_eq!(
+            envs.get("NS_SHEEP_ROM_NEWWORLD_922").and_then(|v| v.as_deref()),
+            Some("/tmp/rom")
+        );
     }
 }

@@ -753,11 +753,6 @@ pub fn create_managed_exchange_disk(id: &str) -> Result<VmProfile, String> {
         );
     }
     crate::volumes::require_host_hfs_tools()?;
-    let _ = crate::volumes::native_hfsplus_script()?;
-    let sheep = crate::find_sheep_cli().ok_or_else(|| {
-        "SheepStation launcher runtime not found. Reinstall SheepStation or run it from a SheepStation checkout."
-            .to_string()
-    })?;
     let vm_dir = vm_dir_for(id);
     let bare = vm_dir.join(".exchange.hfs.creating");
     let staged = vm_dir.join(".exchange.dsk.creating");
@@ -767,21 +762,8 @@ pub fn create_managed_exchange_disk(id: &str) -> Result<VmProfile, String> {
 
     let result = (|| {
         format_flat_hfs_volume(&bare, "NewSheep Exchange", EXCHANGE_DISK_BYTES)?;
-        let wrapped = std::process::Command::new(&sheep)
-            .args(["media", "wrap"])
-            .arg(&bare)
-            .args(["--output"])
-            .arg(&staged)
-            .arg("--writable")
-            .output()
-            .map_err(|e| format!("Could not add the ATA container: {}", e))?;
-        if !wrapped.status.success() {
-            return Err(format!(
-                "Could not add the ATA container: {}{}",
-                String::from_utf8_lossy(&wrapped.stdout),
-                String::from_utf8_lossy(&wrapped.stderr)
-            ));
-        }
+        crate::media_ops::wrap_media(&bare, &staged, true, true)
+            .map_err(|e| format!("Could not add the ATA container: {e}"))?;
         let staged_info = inspect_exchange_disk(&staged)?;
         if staged_info.kind != "apm-hfsplus-ata" || staged_info.blessed_dir != 0 {
             return Err(format!(

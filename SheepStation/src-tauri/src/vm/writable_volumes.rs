@@ -192,20 +192,11 @@ pub(super) fn format_flat_hfs_volume(
             "Creating writable HFS+ product disks requires macOS; no disk was created.".to_string(),
         );
     }
-    let formatted = std::process::Command::new(crate::python_runtime::interpreter())
-        .arg(crate::volumes::native_hfsplus_script()?)
-        .args(["create", "--image"])
-        .arg(destination)
-        .args(["--size", &bytes.to_string(), "--name", volume_name])
-        .output()
-        .map_err(|e| format!("Could not format the disk: {}", e))?;
-    if !formatted.status.success() {
-        return Err(format!(
-            "Could not create the native HFS+ disk; the prior disk remains unchanged: {}{}",
-            String::from_utf8_lossy(&formatted.stdout),
-            String::from_utf8_lossy(&formatted.stderr)
-        ));
-    }
+    crate::media_ops::create_native_hfsplus(destination, bytes, volume_name).map_err(|e| {
+        format!(
+            "Could not create the native HFS+ disk; the prior disk remains unchanged: {e}"
+        )
+    })?;
     fs::File::open(destination)
         .and_then(|file| file.sync_all())
         .map_err(|e| format!("Could not make the disk durable: {}", e))?;

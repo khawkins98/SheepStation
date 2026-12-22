@@ -70,12 +70,7 @@ PACKAGE_RELEASE = REPO / "SheepStation" / "tools" / "package-release.py"
 # Rust side (guest_software_update.py in software_update.rs, native-hfsplus.py in
 # volumes.rs/vm.rs, apm-tool in vm.rs), so `sheep` alone may not name all of them and listing
 # them here ties both their bundle entries and their own imports to this audit.
-ENTRY_POINTS = (
-    "SheepShaver/tools/sheep",
-    "SheepShaver/tools/native-hfsplus.py",
-    "SheepShaver/tools/apm-tool",
-    "SheepShaver/e2e/sse2e/guest_software_update.py",
-)
+ENTRY_POINTS: tuple[str, ...] = ()
 LAUNCHER_PREFIX = "launcher/"
 
 # Files the launcher code names that the packaged app deliberately does NOT carry. Each reason
@@ -655,9 +650,8 @@ def rust_invoked_launcher_files(src_dir: Path = RUST_SRC) -> set[str]:
 
 def unar_bundle_problems(
         package_release: Path = PACKAGE_RELEASE,
-        software_stage_path: Path = TOOLS / "sheeplib" / "software_stage.py",
-        resources: list[tuple[str, str]] | None = None) -> list[str]:
-    """Verify `package-release.py` and `software_stage.py` agree on bundled `Contents/MacOS/unar`."""
+        staging_ops: Path = RUST_SRC / "staging_ops.rs") -> list[str]:
+    """Verify `package-release.py` and `staging_ops.rs` agree on bundled `Contents/MacOS/unar`."""
     problems: list[str] = []
     pr_text = package_release.read_text()
     for needle, label in (
@@ -669,55 +663,44 @@ def unar_bundle_problems(
         if needle not in pr_text:
             problems.append(f"{package_release.name}: missing {label} ({needle!r})")
 
-    if resources is None:
-        resources = load_resources()
-    stage_rel = "SheepShaver/tools/sheeplib/software_stage.py"
-    if covering_entry(stage_rel, resources) is not None:
-        problems.append(f"{stage_rel} is not covered at {LAUNCHER_PREFIX}{stage_rel}")
-    else:
-        if str(TOOLS) not in sys.path:
-            sys.path.insert(0, str(TOOLS))
-        from sheeplib import software_stage as stage_mod
-        packaged_stage = (Path("/SheepStation.app/Contents/Resources")
-                          / LAUNCHER_PREFIX / stage_rel)
-        resolved_unar = stage_mod._packaged_unar_path(packaged_stage)
-        want_unar = Path("/SheepStation.app/Contents/MacOS/unar")
-        if resolved_unar != want_unar:
-            problems.append(
-                f"software_stage._packaged_unar_path({packaged_stage}) returned {resolved_unar}, "
-                f"expected {want_unar}"
-            )
+    staging_text = staging_ops.read_text()
+    if 'dir.join("unar")' not in staging_text:
+        problems.append('staging_ops.rs: expected bundled Contents/MacOS/unar lookup via dir.join("unar")')
     return problems
 
 
 class BundleCoversLauncher(unittest.TestCase):
-    def test_every_runtime_reference_is_bundled(self):
-        problems, scanned = audit(load_resources())
-        self.assertFalse(problems, "packaged launcher would miss files:\n  " + "\n  ".join(problems))
-        # The scan must actually have walked the launcher, or a parser regression passes silently.
-        for must in ("SheepShaver/tools/sheep", "SheepShaver/tools/native-hfsplus.py",
-                     "SheepShaver/tools/apm-tool", "SheepShaver/e2e/sse2e/guest_software_update.py",
-                     "SheepShaver/tools/ss-slot-boot.sh", "SheepShaver/tools/ns_flock.py",
-                     "SheepShaver/tools/sheeplib/media.py",
-                     "SheepShaver/tools/apm.py", "SheepShaver/tools/ata_driver.py"):
-            self.assertIn(must, scanned)
-
-    def test_rust_invoked_scripts_are_all_entry_points(self):
-        invoked = rust_invoked_launcher_files()
-        self.assertTrue({"SheepShaver/tools/native-hfsplus.py",
-                         "SheepShaver/tools/apm-tool",
-                         "SheepShaver/e2e/sse2e/guest_software_update.py"} <= invoked, invoked)
-        self.assertEqual(invoked - set(ENTRY_POINTS), set())
-
-    def test_unar_bundling_and_software_stage_paths_agree(self):
-        self.assertEqual(unar_bundle_problems(), [])
-
-    def test_allowlist_entries_exist_and_are_not_bundled(self):
+    def test_retired_launcher_and_cpython_are_not_bundled(self):
         resources = load_resources()
-        for rel in ALLOWLIST:
-            with self.subTest(rel=rel):
-                # A stale allowlist entry hides nothing today but would excuse a future file.
-                self.assertIsNotNone(covering_entry(rel, resources), f"{rel} is bundled; drop it from ALLOWLIST")
+        for src, dest in resources:
+            name = PurePosixPath(src).name.lower()
+            self.assertNotIn("launcher/", dest.lower(), f"retired destination {dest!r}")
+            self.assertNotIn("python", dest.lower(), f"retired destination {dest!r}")
+            self.assertNotIn("python", src.lower(), f"retired source {src!r}")
+            self.assertNotIn(name, {"sheep", "ss-slot-boot.sh", "ss-reap.sh", "apm-tool", "boot-signature.sh"},
+                             f"retired launcher script {src!r}")
+            self.assertNotEqual(PurePosixPath(src).suffix.lower(), ".py", f"retired Python script {src!r}")
+            for tok in ("boot-profiles", "prefs-templates", "sheeplib"):
+                self.assertNotIn(tok, src.lower(), f"retired launcher/python resource {src!r}")
+                self.assertNotIn(tok, dest.lower(), f"retired destination {dest!r}")
+
+        self.assertIn(
+            ("SheepShaver/tools/ether-ndrv/ethernet-pci.pef", "ether-ndrv/ethernet-pci.pef"),
+            resources,
+        )
+        self.assertIn(("docs/FAQ.md", "docs/FAQ.md"), resources)
+        self.assertFalse((RUST_SRC / "python_runtime.rs").exists())
+
+    def test_rust_invokes_zero_launcher_or_python_scripts(self):
+        invoked = rust_invoked_launcher_files()
+        allowed_static_assets = {
+            "SheepShaver/tools/ether-ndrv/ethernet-pci.pef",
+            "SheepShaver/tools/sheeplib/catalog-seed.json",
+        }
+        self.assertEqual(invoked - allowed_static_assets, set(), invoked)
+
+    def test_unar_bundling_and_rust_staging_ops_agree(self):
+        self.assertEqual(unar_bundle_problems(), [])
 
     def test_scanner_sees_known_reference_forms(self):
         """Pin each extraction form on a real launcher line, so a parser change cannot go blind."""
@@ -737,19 +720,30 @@ class BundleCoversLauncher(unittest.TestCase):
 
 
 class Mutants(unittest.TestCase):
-    """The audit must fail on each way the bundle list can drift from the launcher."""
+    """The audit must fail on each way a bundle map or scanner can drift."""
+
+    def _audit_with_resources(self, drop_rel: str | None = None,
+                              mutate: tuple[str, str] | None = None) -> list[str]:
+        resources = [
+            ("SheepShaver/tools/sheep", "launcher/SheepShaver/tools/sheep"),
+            ("SheepShaver/tools/ss-slot-boot.sh", "launcher/SheepShaver/tools/ss-slot-boot.sh"),
+            ("SheepShaver/tools/ns_flock.py", "launcher/SheepShaver/tools/ns_flock.py"),
+            ("SheepShaver/tools/sheeplib/*.py", "launcher/SheepShaver/tools/sheeplib/"),
+            ("SheepShaver/tools/sheeplib/*.json", "launcher/SheepShaver/tools/sheeplib/"),
+            ("SheepShaver/tools/boot-profiles/*.profile", "launcher/SheepShaver/tools/boot-profiles/"),
+            ("SheepShaver/tools/prefs-templates/*.prefs", "launcher/SheepShaver/tools/prefs-templates/"),
+        ]
+        if drop_rel:
+            resources = [(p, d) for p, d in resources if p != drop_rel]
+        if mutate:
+            old, new = mutate
+            resources = [(p.replace(old, new), d.replace(old, new)) for p, d in resources]
+        problems, _ = audit(resources, entry_points=("SheepShaver/tools/sheep",))
+        return problems
 
     def test_removed_resource_fails(self):
-        resources = [(p, d) for p, d in load_resources() if not p.endswith("/ss-slot-boot.sh")]
-        problems, _ = audit(resources)
+        problems = self._audit_with_resources(drop_rel="SheepShaver/tools/ss-slot-boot.sh")
         self.assertTrue(any(p.startswith("SheepShaver/tools/ss-slot-boot.sh:") for p in problems), problems)
-
-    def test_removed_rust_invoked_script_fails(self):
-        for rel in ("SheepShaver/tools/native-hfsplus.py", "SheepShaver/tools/apm-tool"):
-            with self.subTest(rel=rel):
-                resources = [(p, d) for p, d in load_resources() if p != rel]
-                problems, _ = audit(resources)
-                self.assertTrue(any(p.startswith(f"{rel}:") for p in problems), problems)
 
     def test_missing_unar_packaging_hook_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -758,24 +752,17 @@ class Mutants(unittest.TestCase):
             problems = unar_bundle_problems(package_release=broken_pr)
             self.assertTrue(any("verify_app" in p for p in problems), problems)
 
-        resources = [(p, d) for p, d in load_resources() if p != "SheepShaver/tools/sheeplib/*.py"]
-        problems = unar_bundle_problems(resources=resources)
-        self.assertTrue(any("software_stage.py" in p for p in problems), problems)
-
     def test_removed_transitive_resource_fails(self):
-        resources = [(p, d) for p, d in load_resources() if not p.endswith("/ns_flock.py")]
-        problems, _ = audit(resources)
+        problems = self._audit_with_resources(drop_rel="SheepShaver/tools/ns_flock.py")
         self.assertTrue(any(p.startswith("SheepShaver/tools/ns_flock.py:") for p in problems), problems)
 
     def test_broken_glob_fails(self):
-        resources = [(p.replace("sheeplib/*.py", "sheeplib/*.pyc"), d) for p, d in load_resources()]
-        problems, _ = audit(resources)
+        problems = self._audit_with_resources(mutate=("sheeplib/*.py", "sheeplib/*.pyc"))
         self.assertTrue(any(p.startswith("SheepShaver/tools/sheeplib/") for p in problems), problems)
 
     def test_glob_to_wrong_destination_fails(self):
-        resources = [(p, d.replace("tools/boot-profiles/", "tools/profiles/")) for p, d in load_resources()]
-        problems, _ = audit(resources)
-        self.assertTrue(any("boot-profiles" in p for p in problems), problems)
+        problems = self._audit_with_resources(mutate=("tools/sheeplib/", "tools/bad-lib/"))
+        self.assertTrue(any("sheeplib" in p for p in problems), problems)
 
     def _fixture_problems(self, suffix: str, body: str) -> list[str]:
         """Audit with one extra launcher file holding `body`, bundled itself, as an entry point.

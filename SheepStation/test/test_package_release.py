@@ -191,15 +191,14 @@ class ReleaseDeployment(unittest.TestCase):
     def test_compatibility_floor_allows_older_dependencies(self):
         self.macho("MacOS/SheepStation")
         self.macho(pr.HELPER_BINARY_REL)
-        self.macho("Resources/python/lib/plugin.so")
-        values = {"SheepStation": "26.2", "SheepShaver": "26.2.0", "plugin.so": "11.0"}
+        values = {"SheepStation": "26.2", "SheepShaver": "26.2.0"}
         self.assertEqual(pr.deployment_problems(self.app, self.inspector(values)), [])
 
-    def test_rejects_newer_python_extension_even_when_plist_matches(self):
-        self.macho("Resources/python/lib/plugin.so")
-        failures = pr.deployment_problems(self.app, self.inspector({"plugin.so": "27.0"}))
+    def test_rejects_newer_dependency_even_when_plist_matches(self):
+        self.macho(pr.HELPER_BINARY_REL)
+        failures = pr.deployment_problems(self.app, self.inspector({"SheepShaver": "27.0"}))
         self.assertEqual(len(failures), 1)
-        self.assertIn("plugin.so", failures[0])
+        self.assertIn("SheepShaver", failures[0])
 
     def test_rejects_raised_or_lowered_plist_and_unknown_engine_minos(self):
         self.macho(pr.HELPER_BINARY_REL)
@@ -405,232 +404,44 @@ def make_tar(path: Path, entries: dict[str, bytes | str]) -> Path:
     return path
 
 
-RUNTIME_ENTRIES = {
-    "python/bin/python3.13": MACHO_BYTES,
-    "python/bin/python3": "python3.13",
-    "python/bin/pip3": b"#!/bin/sh\n",
-    "python/bin/idle3": b"#!/bin/sh\n",
-    "python/bin/python3-config": b"#!/bin/sh\n",
-    "python/include/python3.13/Python.h": b"",
-    "python/lib/libpython3.13.dylib": MACHO_BYTES,
-    "python/lib/libtcl9.0.dylib": MACHO_BYTES,
-    "python/lib/tk9.0/tk.tcl": b"",
-    "python/lib/python3.13/LICENSE.txt": b"PSF",
-    "python/lib/python3.13/tomllib/__init__.py": b"",
-    "python/lib/python3.13/tkinter/__init__.py": b"",
-    "python/lib/python3.13/test/__init__.py": b"",
-    "python/lib/python3.13/site-packages/pip/__init__.py": b"",
-    "python/lib/python3.13/lib-dynload/_dbm.cpython-313-darwin.so": MACHO_BYTES,
-    "python/lib/python3.13/lib-dynload/_tkinter.cpython-313-darwin.so": MACHO_BYTES,
-}
-LICENCE_ENTRIES = {
-    "python/licenses/LICENSE.cpython.txt": b"PSF LICENSE AGREEMENT",
-    "python/licenses/LICENSE.openssl-3.txt": b"Apache License 2.0",
-    "python/bin/python3.13": MACHO_BYTES,  # must NOT be extracted: only python/licenses is
-}
-
-
-class BundledPython(unittest.TestCase):
-    """#2543: the pinned interpreter, its cache, its staging into the app and its verification.
-
-    Nothing here downloads, compiles or signs: the downloader and command runner are injected,
-    and the archives are tiny fabricated ones. Runs the same with HOME empty and a minimal PATH
-    (only `tar`, from /usr/bin, is needed)."""
+class RetiredLauncherAndPython(unittest.TestCase):
+    """#98 1A/1B: verify_app enforces zero bundled CPython and zero wrapper scripts."""
 
     def setUp(self):
-        import tempfile
-        self.tmp = Path(tempfile.mkdtemp(prefix="pkg-release-python-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="pkg-release-retired-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def pin_for(self, data: bytes, name="x.tar.gz"):
-        import hashlib
-        return pr.PinnedArchive(name, hashlib.sha256(data).hexdigest())
-
-    def test_pins_are_well_formed(self):
-        for pin in (pr.PYTHON_RUNTIME, pr.PYTHON_LICENCES):
-            self.assertRegex(pin.sha256, r"^[0-9a-f]{64}$")
-            self.assertIn(pr.PYTHON_VERSION, pin.name)
-            self.assertIn("aarch64-apple-darwin", pin.name)
-            self.assertTrue(pin.url.startswith(pr.PBS_DOWNLOAD + "/" + pr.PYTHON_RELEASE + "/"))
-            self.assertNotIn("+", pin.url.rsplit("/", 1)[1], "'+' must be percent-encoded")
-        self.assertIn("install_only", pr.PYTHON_RUNTIME.name)
-        version = tuple(int(x) for x in pr.PYTHON_VERSION.split(".")[:2])
-        self.assertGreaterEqual(version, pr.PYTHON_MINIMUM)
-
-    def test_cache_hit_does_not_download(self):
-        pin = self.pin_for(b"archive")
-        (self.tmp / pin.name).write_bytes(b"archive")
-        def no_download(url, dest):
-            raise AssertionError("downloaded despite a valid cached copy")
-        self.assertEqual(pr.fetch_archive(pin, self.tmp, no_download), self.tmp / pin.name)
-
-    def test_download_is_checked_and_a_corrupt_cache_is_replaced(self):
-        pin = self.pin_for(b"archive")
-        (self.tmp / pin.name).write_bytes(b"truncated")
-        calls = []
-        def download(url, dest):
-            calls.append(url)
-            dest.write_bytes(b"archive")
-        got = pr.fetch_archive(pin, self.tmp, download)
-        self.assertEqual(calls, [pin.url])
-        self.assertEqual(got.read_bytes(), b"archive")
-        self.assertFalse((self.tmp / (pin.name + ".part")).exists())
-
-    def test_wrong_checksum_is_refused_and_not_cached(self):
-        pin = self.pin_for(b"archive")
-        with self.assertRaises(pr.PackagingError):
-            pr.fetch_archive(pin, self.tmp, lambda url, dest: dest.write_bytes(b"tampered"))
-        self.assertEqual(list(self.tmp.iterdir()), [])
-
-    def test_cache_dir_override(self):
-        old = os.environ.get("NS_PYTHON_CACHE")
-        os.environ["NS_PYTHON_CACHE"] = str(self.tmp)
-        try:
-            self.assertEqual(pr.python_cache_dir(), self.tmp)
-        finally:
-            if old is None:
-                del os.environ["NS_PYTHON_CACHE"]
-            else:
-                os.environ["NS_PYTHON_CACHE"] = old
-
-    def install(self, runtime_entries=RUNTIME_ENTRIES):
+    def _minimal_resources_app(self):
         app = self.tmp / "SheepStation.app"
-        (app / "Contents" / "Resources").mkdir(parents=True, exist_ok=True)
-        runtime = make_tar(self.tmp / "runtime.tar.gz", runtime_entries)
-        calls = []
-        result = pr.install_python(app, runtime, runner=lambda argv: calls.append(argv) or "")
-        return app, result, calls
+        res = app / "Contents" / "Resources"
+        (res / "ether-ndrv").mkdir(parents=True)
+        (res / "docs").mkdir(parents=True)
+        (res / "ether-ndrv" / "ethernet-pci.pef").write_bytes(b"pef")
+        (res / "docs" / "FAQ.md").write_text("# FAQ\n")
+        return app
 
-    def stage_notices(self, stage_dir):
-        """What `stage_licences` leaves behind, then the Python step on top of it."""
-        (stage_dir / "Licenses").mkdir(parents=True, exist_ok=True)
-        (stage_dir / "Licenses" / pr.LICENCE_INDEX).write_text("SheepStation third-party notices\n")
-        licences = make_tar(self.tmp / "licences.tar.gz", LICENCE_ENTRIES)
-        return pr.stage_python_licences(licences, stage_dir)
+    def test_clean_app_passes_retired_launcher_problems(self):
+        app = self._minimal_resources_app()
+        self.assertEqual(pr.retired_launcher_problems(app), [])
 
-    def test_install_prunes_precompiles_and_signs(self):
-        app, result, calls = self.install()
-        home = app / "Contents" / "Resources" / "python"
-        self.assertEqual(result["home"], home)
-        # Kept: the interpreter, its relative symlink, the stdlib the launcher needs.
-        self.assertTrue((home / "bin" / "python3.13").is_file())
-        self.assertEqual(os.readlink(home / "bin" / "python3"), "python3.13")
-        self.assertTrue((home / "lib/python3.13/tomllib/__init__.py").is_file())
-        self.assertTrue((home / "lib/python3.13/lib-dynload/_dbm.cpython-313-darwin.so").is_file())
-        # Pruned: nothing the stdlib-only launcher imports.
-        for gone in ("include", "bin/pip3", "bin/idle3", "bin/python3-config",
-                     "lib/libpython3.13.dylib", "lib/libtcl9.0.dylib", "lib/tk9.0",
-                     "lib/python3.13/tkinter", "lib/python3.13/test",
-                     "lib/python3.13/site-packages/pip",
-                     "lib/python3.13/lib-dynload/_tkinter.cpython-313-darwin.so"):
-            self.assertFalse((home / gone).exists(), gone)
-        # Precompiled with the bundled interpreter, isolated, hash-based.
-        compile_call = calls[0]
-        self.assertEqual(compile_call[0], str(home / "bin" / "python3"))
-        self.assertIn("-I", compile_call)
-        self.assertIn("unchecked-hash", compile_call)
-        # Every remaining Mach-O (and only those) signed ad hoc.
-        signed = sorted(Path(c[-1]).relative_to(home).as_posix() for c in calls if c[0] == "codesign")
-        self.assertEqual(signed, ["bin/python3.13",
-                                  "lib/python3.13/lib-dynload/_dbm.cpython-313-darwin.so"])
-        self.assertFalse((app / "Contents" / "Resources" / ".python-unpack").exists())
+    def test_rejects_bundled_python_directory(self):
+        app = self._minimal_resources_app()
+        py = app / "Contents" / "Resources" / "python" / "bin" / "python3"
+        py.parent.mkdir(parents=True)
+        py.write_text("#!/bin/sh\n")
+        problems = pr.retired_launcher_problems(app)
+        self.assertTrue(any("Contents/Resources/python" in p for p in problems), problems)
 
-    def test_notices_go_through_the_licences_folder_and_index(self):
-        stage_dir = self.tmp / "stage"
-        staged = self.stage_notices(stage_dir)
-        own = pr.PYTHON_LICENCE_DIR
-        self.assertEqual(sorted(staged), [f"{own}/LICENSE.cpython.txt",
-                                          f"{own}/LICENSE.openssl-3.txt", f"{own}/README.txt"])
-        # Bundle paths sit under the #2547 folder, so they ship through the same overlay.
-        self.assertTrue(own.startswith(pr.LICENCE_DIR + "/"))
-        for path in staged.values():
-            self.assertTrue(path.is_file())
-            self.assertTrue(path.is_relative_to(stage_dir / "Licenses"))
-        readme = staged[f"{own}/README.txt"].read_text()
-        self.assertIn(pr.PYTHON_RUNTIME.sha256, readme)
-        self.assertIn("LICENSE.openssl-3.txt", readme)
-        index = (stage_dir / "Licenses" / pr.LICENCE_INDEX).read_text()
-        self.assertTrue(index.startswith("SheepStation third-party notices"), "index was replaced")
-        self.assertIn(own.rsplit("/", 1)[1] + "/", index)
-        self.assertIn("Python Software Foundation License", index)
-        self.assertFalse((stage_dir / ".python-licences").exists())
-
-    def test_notices_need_the_index_first(self):
-        licences = make_tar(self.tmp / "licences.tar.gz", LICENCE_ENTRIES)
-        with self.assertRaises(pr.PackagingError):
-            pr.stage_python_licences(licences, self.tmp / "stage")
-
-    def test_notices_need_the_cpython_licence(self):
-        stage_dir = self.tmp / "stage"
-        (stage_dir / "Licenses").mkdir(parents=True)
-        (stage_dir / "Licenses" / pr.LICENCE_INDEX).write_text("index\n")
-        bare = make_tar(self.tmp / "bare.tar.gz", {"python/licenses/LICENSE.zlib.txt": b"zlib"})
-        with self.assertRaises(pr.PackagingError):
-            pr.stage_python_licences(bare, stage_dir)
-
-    def test_install_is_repeatable(self):
-        app, _, _ = self.install()
-        pr.install_python(app, self.tmp / "runtime.tar.gz", runner=lambda argv: "")
-        self.assertTrue((app / "Contents/Resources/python/bin/python3.13").is_file())
-
-    def test_refuses_a_symlink_that_leaves_the_bundle(self):
-        entries = dict(RUNTIME_ENTRIES)
-        entries["python/bin/python3"] = "/opt/homebrew/bin/python3"
-        with self.assertRaises(pr.PackagingError):
-            self.install(entries)
-
-    def test_refuses_an_archive_without_an_interpreter(self):
-        entries = {k: v for k, v in RUNTIME_ENTRIES.items() if not k.startswith("python/bin/")}
-        with self.assertRaises(pr.PackagingError):
-            self.install(entries)
-
-    def verify_with(self, returncode=0, stdout="3.13\n", stderr="", notices=True):
-        app, _, _ = self.install()
-        if notices:
-            # Contents/Resources is the stage root's bundle equivalent: Licenses/ lands in place.
-            self.stage_notices(app / "Contents" / "Resources")
-        seen = []
-        def runner(argv, **kwargs):
-            seen.append((argv, kwargs))
-            return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
-        return pr.python_problems(app, runner), seen, app
-
-    def test_verify_accepts_a_new_enough_interpreter(self):
-        problems, seen, app = self.verify_with()
-        self.assertEqual(problems, [])
-        argv, kwargs = seen[0]
-        self.assertEqual(argv[0], str(app / "Contents/Resources/python/bin/python3"))
-        self.assertIn("-I", argv)
-        self.assertIn("tomllib", argv[-1])
-        # Checked with a launchd-like environment: no HOME, no Homebrew.
-        self.assertEqual(kwargs["env"], {"PATH": "/usr/bin:/bin"})
-
-    def test_verify_refuses_old_or_broken_interpreters(self):
-        problems, _, _ = self.verify_with(stdout="3.9\n")
-        self.assertTrue(any("needs 3.11+" in p for p in problems), problems)
-        problems, _, _ = self.verify_with(returncode=1, stderr="No module named 'tomllib'")
-        self.assertTrue(any("tomllib" in p for p in problems), problems)
-
-    def test_verify_refuses_missing_python_notices(self):
-        problems, _, _ = self.verify_with(notices=False)
-        self.assertTrue(any("LICENSE.cpython.txt" in p for p in problems), problems)
-
-    def test_verify_refuses_an_index_without_python(self):
-        app, _, _ = self.install()
-        self.stage_notices(app / "Contents" / "Resources")
-        (app / "Contents" / pr.LICENCE_DIR / pr.LICENCE_INDEX).write_text("dylibs only\n")
-        problems = pr.python_problems(
-            app, lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "3.13\n", ""))
-        self.assertTrue(any("no entry for the bundled Python" in p for p in problems), problems)
-
-    def test_verify_refuses_an_app_without_python(self):
-        app = self.tmp / "Bare.app"
-        (app / "Contents").mkdir(parents=True)
-        problems = pr.python_problems(app, runner=None)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("no bundled Python", problems[0])
+    def test_rejects_bundled_launcher_or_py_scripts(self):
+        app = self._minimal_resources_app()
+        launcher = app / "Contents" / "Resources" / "launcher" / "SheepShaver" / "tools" / "sheep"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/sh\n")
+        py = app / "Contents" / "Resources" / "helper.py"
+        py.write_text("print('hi')\n")
+        problems = pr.retired_launcher_problems(app)
+        self.assertTrue(any("Contents/Resources/launcher" in p for p in problems), problems)
+        self.assertTrue(any("helper.py" in p for p in problems), problems)
 
 
 def crate_package(root: Path, name: str, version: str, licence="MIT", files=("LICENSE-MIT",),
@@ -1274,22 +1085,20 @@ class CellarOverride(unittest.TestCase):
     def test_verify_rejects_homebrew_refs_placeholders_and_newer_minos(self):
         app = self.tmp / "SheepStation.app"
         contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Frameworks").mkdir()
         (contents / pr.HELPER_CONTENTS_REL / "MacOS").mkdir(parents=True)
         (contents / pr.HELPER_FRAMEWORKS_REL).mkdir(parents=True)
-        (contents / "Frameworks").mkdir()
-        (contents / "Resources/python/bin").mkdir(parents=True)
+        (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
         emu = contents / pr.HELPER_BINARY_REL
         emu.write_bytes(MACHO_BYTES)
         emu.chmod(0o755)
         dylib = contents / pr.HELPER_FRAMEWORKS_REL / "libvdeplug.3.dylib"
         dylib.write_bytes(MACHO_BYTES)
-        py = contents / "Resources/python/bin/python3.13"
-        py.write_bytes(MACHO_BYTES)
 
         clean_graph = {
             emu.resolve(): pr.MachO([pr.FRAMEWORK_REF + "libvdeplug.3.dylib", "/usr/lib/libSystem.B.dylib"], None, [], "26.2"),
             dylib.resolve(): pr.MachO(["/usr/lib/libSystem.B.dylib"], pr.FRAMEWORK_REF + "libvdeplug.3.dylib", [], "26.0"),
-            py.resolve(): pr.MachO(["/usr/lib/libSystem.B.dylib"], None, [], "11.0"),
         }
         self.assertEqual(pr.bundle_macho_problems(app, inspector=lambda p: clean_graph[p.resolve()]), [])
 
@@ -1298,10 +1107,10 @@ class CellarOverride(unittest.TestCase):
                                        pr.FRAMEWORK_REF + "libvdeplug.3.dylib", [], "26.0"), "still links @@HOMEBREW_PREFIX@@"),
             (dylib.resolve(), pr.MachO([], "@@HOMEBREW_CELLAR@@/vde/2.3.3/lib/libvdeplug.3.dylib", [], "26.0"),
              "has install id"),
-            (py.resolve(), pr.MachO(["/opt/homebrew/opt/foo/lib/libfoo.1.dylib"], None, [], "11.0"),
-             "still references /opt/homebrew"),
-            (py.resolve(), pr.MachO(["/usr/local/lib/libfoo.dylib"], None, [], "11.0"),
-             "still references /usr/local"),
+            (dylib.resolve(), pr.MachO(["/opt/homebrew/opt/foo/lib/libfoo.1.dylib"], pr.FRAMEWORK_REF + "libvdeplug.3.dylib", [], "26.0"),
+             "still links /opt/homebrew"),
+            (dylib.resolve(), pr.MachO(["/usr/local/lib/libfoo.dylib"], pr.FRAMEWORK_REF + "libvdeplug.3.dylib", [], "26.0"),
+             "still links /usr/local"),
         ]
         for target, macho, needle in bad_cases:
             graph = dict(clean_graph)
@@ -1327,8 +1136,6 @@ class CellarOverride(unittest.TestCase):
         unar = self.tmp / "unar"
         unar.write_bytes(MACHO_BYTES)
         unar.chmod(0o755)
-        py_rt = make_tar(self.tmp / "rt.tar.gz", RUNTIME_ENTRIES)
-        py_lic = make_tar(self.tmp / "lic.tar.gz", LICENCE_ENTRIES)
         plan_emu = pr.Plan(
             executable=emu.resolve(),
             dylibs={"libvdeplug.3.dylib": (ov_vde / "lib/libvdeplug.3.dylib").resolve()},
@@ -1337,7 +1144,7 @@ class CellarOverride(unittest.TestCase):
         plan_unar = pr.Plan(executable=unar.resolve(), minos={unar.resolve(): "26.0"})
         stderr = []
         with patch.object(pr.sys, "platform", "darwin"), \
-                patch.object(pr, "fetch_archive", side_effect=[py_rt, py_lic]), \
+                patch.object(pr, "sheepssl_tarballs", return_value={}), \
                 patch.object(pr, "cargo_metadata", return_value={}), \
                 patch.object(pr, "shipped_crates", return_value=[]), \
                 patch.object(pr, "apply_overrides", return_value=[]), \
@@ -1445,7 +1252,7 @@ class SheepSSL(unittest.TestCase):
             with patch.object(pr.sys, "platform", "darwin"), \
                     patch.object(pr, "resolve_cellar_override", return_value=None), \
                     patch.object(pr, "http_status", side_effect=AssertionError("no network")), \
-                    patch.object(pr, "fetch_archive", side_effect=AssertionError("must not stage")), \
+                    patch.object(pr, "sheepssl_tarballs", side_effect=AssertionError("must not stage")), \
                     patch("builtins.print", side_effect=lambda *a, **k: err.append(" ".join(map(str, a)))):
                 rc = pr.main(["--emulator", str(emu), "--release-tag", f"{MAIN_TAG}"])
             self.assertEqual(rc, 2)
@@ -1775,7 +1582,7 @@ class SourceOffer(unittest.TestCase):
         with patch.object(pr.sys, "platform", "darwin"), \
                 patch.object(pr, "resolve_cellar_override", return_value=None), \
                 patch.object(pr, "find_unar", return_value=emu), \
-                patch.object(pr, "fetch_archive", side_effect=stop) as fetch, \
+                patch.object(pr, "sheepssl_tarballs", side_effect=stop) as fetch, \
                 patch.dict(os.environ, env, clear=False), \
                 patch("builtins.print", side_effect=lambda *a, **k: (err if k.get("file") else out).append(" ".join(map(str, a)))):
             if pr.SOURCE_OFFER_ENV not in env:
@@ -1842,7 +1649,7 @@ class SourceOffer(unittest.TestCase):
             with patch("sys.stderr.write"):
                 self.assertEqual(pr.main(["--preflight"]), 2)  # no tag: refused, no request
         with patch.object(pr, "http_status", return_value=200), \
-                patch.object(pr, "fetch_archive", side_effect=AssertionError("must not stage")), \
+                patch.object(pr, "sheepssl_tarballs", side_effect=AssertionError("must not stage")), \
                 patch("builtins.print"):
             self.assertEqual(pr.main(["--preflight", "--release-tag", MAIN_TAG]), 0)
         script = (HERE.parent / "tools" / "build-release.sh").read_text()
@@ -2131,7 +1938,7 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         contents = app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         (contents / "Frameworks").mkdir()
-        (contents / "Resources" / "python" / "bin").mkdir(parents=True)
+        (contents / "Resources").mkdir(parents=True)
         (contents / pr.HELPER_CONTENTS_REL / "MacOS").mkdir(parents=True)
         (contents / pr.HELPER_FRAMEWORKS_REL).mkdir(parents=True)
         (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
@@ -2141,7 +1948,6 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         (contents / "MacOS" / "unar").write_bytes(MACHO_BYTES)
         (contents / "MacOS" / "unar").chmod(0o755)
         (contents / "Frameworks" / "libouter.1.dylib").write_bytes(MACHO_BYTES)
-        (contents / "Resources" / "python" / "bin" / "python3.13").write_bytes(MACHO_BYTES)
         (contents / pr.HELPER_BINARY_REL).write_bytes(MACHO_BYTES)
         (contents / pr.HELPER_BINARY_REL).chmod(0o755)
         (contents / pr.HELPER_FRAMEWORKS_REL / "libSDL3.0.dylib").write_bytes(MACHO_BYTES)
@@ -2183,7 +1989,7 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         app = self._build_fake_app()
         calls: list[list[str]] = []
         pr.sign_app_bottom_up(app, identity="-", runner=lambda argv: calls.append(argv) or "")
-        self.assertEqual(len(calls), 7)
+        self.assertEqual(len(calls), 6)
         for argv in calls:
             self.assertNotIn("--deep", argv)
             self.assertIn("--timestamp=none", argv)
@@ -2191,7 +1997,6 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
 
         targets = [Path(c[-1]).relative_to(app).as_posix() if Path(c[-1]) != app else "." for c in calls]
         self.assertEqual(targets, [
-            "Contents/Resources/python/bin/python3.13",
             "Contents/Frameworks/libouter.1.dylib",
             "Contents/MacOS/unar",
             f"Contents/{pr.HELPER_FRAMEWORKS_REL}/libSDL3.0.dylib",
@@ -2285,14 +2090,10 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         self.assertTrue(any("audio-input" in p for p in problems_media), problems_media)
         self.assertTrue(any("camera" in p for p in problems_media), problems_media)
 
-        # unar or Python Mach-Os carrying any JIT or media entitlement must be rejected.
+        # unar carrying any JIT or media entitlement must be rejected.
         bad_unar = dict(ok_map, **{"Contents/MacOS/unar": jit_xml})
         problems_unar = pr.entitlement_problems(app, runner=make_runner(bad_unar))
         self.assertTrue(any("Contents/MacOS/unar must not carry" in p for p in problems_unar), problems_unar)
-
-        bad_python = dict(ok_map, **{"Contents/Resources/python/bin/python3.13": outer_xml})
-        problems_py = pr.entitlement_problems(app, runner=make_runner(bad_python))
-        self.assertTrue(any("python3.13 must not carry" in p for p in problems_py), problems_py)
 
         # Helper missing JIT or media entitlement must be rejected.
         missing_helper = dict(ok_map)
@@ -2451,8 +2252,10 @@ class Gplv2LicenceGuard(unittest.TestCase):
         (contents / pr.HELPER_CONTENTS_REL / "MacOS").mkdir(parents=True)
         (contents / pr.HELPER_FRAMEWORKS_REL).mkdir(parents=True)
         (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
-        (contents / "Resources" / "launcher" / "SheepShaver" / "tools").mkdir(parents=True)
-        (contents / "Resources" / "python" / "bin").mkdir(parents=True)
+        (contents / "Resources" / "ether-ndrv").mkdir(parents=True)
+        (contents / "Resources" / "docs").mkdir(parents=True)
+        (contents / "Resources" / "ether-ndrv" / "ethernet-pci.pef").write_bytes(b"pef")
+        (contents / "Resources" / "docs" / "FAQ.md").write_text("# FAQ\n")
 
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "SheepStation",
@@ -2484,9 +2287,6 @@ class Gplv2LicenceGuard(unittest.TestCase):
         outer_bin = contents / "MacOS" / "SheepStation"
         outer_bin.write_bytes(MACHO_BYTES)
         outer_bin.chmod(0o755)
-        (contents / "Resources" / "launcher" / "SheepShaver" / "tools" / "sheep").write_text("#!/bin/sh\n")
-        (contents / "Resources" / "python" / "bin" / "python3.13").write_bytes(MACHO_BYTES)
-        (contents / "Resources" / "python" / "bin" / "python3").symlink_to("python3.13")
 
         (contents / pr.HELPER_RESOURCES_REL / "icon.icns").write_bytes(b"icns")
         (contents / pr.HELPER_PLIST_REL).write_bytes(pr.helper_info_plist(version="0.1.0"))
@@ -2508,11 +2308,9 @@ class Gplv2LicenceGuard(unittest.TestCase):
         stage_dir = self.tmp / "stage"
         pr.stage_licences({**sdl_dylibs, **vde_dylibs}, stage_dir, self.repo, executables=unar_exes)
 
-        # Add SheepSSL static notices + Python notices (matching a real release bundle).
+        # Add SheepSSL static notices (matching a real release bundle).
         ssl_sources, ssl_tarballs = self._fake_sheepssl_sources()
         pr.stage_sheepssl_licences(ssl_sources, ssl_tarballs, stage_dir, release_tag="v0.1.0-alpha.4")
-        py_lic = make_tar(self.tmp / "py-lic.tar.gz", LICENCE_ENTRIES)
-        pr.stage_python_licences(py_lic, stage_dir)
         shutil.copytree(stage_dir / "Licenses", contents / pr.LICENCE_DIR)
         (contents / pr.LICENCE_DIR / pr.DEP_MANIFEST).write_text(json.dumps({
             "schema": 1, "cargo": [], "npm": [], "npm_not_bundled": [],
@@ -2532,9 +2330,6 @@ class Gplv2LicenceGuard(unittest.TestCase):
                 ["/usr/lib/libSystem.B.dylib"], pr.FRAMEWORK_REF + "libvdeplug.3.dylib", [], "26.0"
             ),
             (contents / "MacOS" / "unar").resolve(): pr.MachO(["/usr/lib/libSystem.B.dylib"], None, [], "26.0"),
-            (contents / "Resources" / "python" / "bin" / "python3.13").resolve(): pr.MachO(
-                ["/usr/lib/libSystem.B.dylib"], None, [], "11.0"
-            ),
         }
         return app, macho_graph, ssl_sources
 
@@ -2561,14 +2356,11 @@ class Gplv2LicenceGuard(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
             if argv[0] == str(contents / "MacOS" / "unar"):
                 return subprocess.CompletedProcess(argv, 0, stdout="v1.10.8\n", stderr="")
-            if argv[0] == str(contents / "Resources" / "python" / "bin" / "python3"):
-                return subprocess.CompletedProcess(argv, 0, stdout="3.13\n", stderr="")
             raise AssertionError(f"unexpected subprocess {argv}")
 
         def fake_inspector(path: Path) -> pr.MachO:
             return macho_graph[path.resolve()]
 
-        orig_python_problems = pr.python_problems
         orig_unar_problems = pr.unar_problems
         orig_entitlement_problems = pr.entitlement_problems
 
@@ -2598,7 +2390,6 @@ class Gplv2LicenceGuard(unittest.TestCase):
             with patch.object(pr, "run", side_effect=fake_run), \
                     patch.object(pr.subprocess, "run", side_effect=run_subproc), \
                     patch.object(pr, "sheepssl_sources", return_value=ssl_sources), \
-                    patch.object(pr, "python_problems", side_effect=lambda a: orig_python_problems(a, runner=run_subproc)), \
                     patch.object(pr, "unar_problems", side_effect=lambda a: orig_unar_problems(a, runner=run_subproc, inspector=insp)), \
                     patch.object(pr, "entitlement_problems", side_effect=lambda a: orig_entitlement_problems(a, runner=run_subproc)), \
                     patch.object(pr, "app_dependency_problems", return_value=[]), \
@@ -2608,6 +2399,21 @@ class Gplv2LicenceGuard(unittest.TestCase):
         # Clean --without-vnc bundle passes verify_app().
         self.assertEqual(run_verify(), [])
         self.assertEqual(pr.gplv2_licence_problems(app, inspector=fake_inspector, sources=ssl_sources), [])
+
+        # Mutation 0: planting retired CPython or launcher scripts fails verify_app().
+        planted_py = contents / "Resources" / "python" / "bin" / "python3"
+        planted_py.parent.mkdir(parents=True)
+        planted_py.write_text("#!/bin/sh\n")
+        problems_py = run_verify()
+        self.assertTrue(any("#98 1B" in p for p in problems_py), problems_py)
+        shutil.rmtree(contents / "Resources" / "python")
+
+        planted_launcher = contents / "Resources" / "launcher" / "sheep"
+        planted_launcher.parent.mkdir(parents=True)
+        planted_launcher.write_text("#!/bin/sh\n")
+        problems_launcher = run_verify()
+        self.assertTrue(any("#98 1A" in p for p in problems_launcher), problems_launcher)
+        shutil.rmtree(contents / "Resources" / "launcher")
 
         # Mutation 1: planting libssl.4.dylib or libcrypto.4.dylib in Contents/Frameworks/ fails --verify.
         for name in ("libssl.4.dylib", "libcrypto.4.dylib", "libvncserver.1.dylib"):
@@ -2630,11 +2436,11 @@ class Gplv2LicenceGuard(unittest.TestCase):
         self.assertTrue(any("#3740" in p and "libssl.4.dylib" in p for p in problems), problems)
         helper_planted.unlink()
 
-        # Mutation 3: linking libcrypto / libvncserver from any bundled Mach-O (including Python) fails --verify.
-        py_bin = (contents / "Resources" / "python" / "bin" / "python3.13").resolve()
+        # Mutation 3: linking libcrypto / libvncserver from any bundled Mach-O fails --verify.
+        unar_bin = (contents / "MacOS" / "unar").resolve()
         for bad_ref in (pr.FRAMEWORK_REF + "libcrypto.4.dylib", "/opt/homebrew/opt/libvncserver/lib/libvncserver.1.dylib"):
             graph = dict(macho_graph)
-            graph[py_bin] = pr.MachO([bad_ref], None, [], "11.0")
+            graph[unar_bin] = pr.MachO([bad_ref], None, [], "26.0")
             problems = run_verify(graph)
             self.assertTrue(any("#3740" in p and bad_ref in p for p in problems), (bad_ref, problems))
 
@@ -2680,7 +2486,6 @@ class Gplv2LicenceGuard(unittest.TestCase):
             contents / "MacOS" / "SheepStation",
             contents / pr.HELPER_BINARY_REL,
             contents / "MacOS" / "unar",
-            contents / "Resources" / "python" / "bin" / "python3.13",
         ):
             subprocess.run(["clang", str(c_exe), "-o", str(exe)],
                            check=True, capture_output=True, text=True, timeout=30)
