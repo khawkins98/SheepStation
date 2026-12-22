@@ -6361,6 +6361,7 @@ void ns_newworld_bringup_bus(bool display_device_on,
 				atexit(ns_pci_cfg_report);
 			}
 		}
+		awacs_on = MachineDevAwacsEnabled();
 		{
 			NewWorldAwacsConfig awacs_cfg = {};
 			awacs_cfg.enabled = awacs_on;
