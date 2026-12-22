@@ -863,10 +863,48 @@ fn checkout_launcher_ethernet_pef_exists_for_tests() {
 }
 
 #[test]
-fn unused_dummy_launcher_replacement_note() {
-    // Launcher binary discovery moved cleanly to `native_launcher::find_ethernet_pci_pef_in`
-    // and direct `find_emulator_binary`. Keep this placeholder test lightweight.
-    checkout_launcher_ethernet_pef_exists_for_tests();
+fn legacy_iso_media_boot_preserves_wrapped_ata_and_cdrom_attachment() {
+    let dir = std::env::temp_dir().join(format!("ss-legacy-iso-cd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cmd = build_newworld_boot_command_with_transport(
+        "/bin/SheepShaver",
+        "/tmp/vm/logs/disposable-media.dsk",
+        Some("/tmp/MacOS922.iso"),
+        &dir,
+        false,
+        None,
+        crate::vm::ConsoleTransport::Sdl3,
+        "Mac OS 9.2.2 - Legacy ISO",
+        None,
+    )
+    .unwrap();
+    let envs: HashMap<String, Option<String>> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        envs.get("NS_M18_ATA_IMAGE").and_then(|v| v.as_deref()),
+        Some("/tmp/vm/logs/disposable-media.dsk")
+    );
+    assert_eq!(
+        envs.get("NS_M18_ATAPI_IMAGE").and_then(|v| v.as_deref()),
+        Some("/tmp/MacOS922.iso")
+    );
+    assert_eq!(
+        envs.get("NS_M18_ATAPI_DEVICE").and_then(|v| v.as_deref()),
+        Some("1")
+    );
+    assert_eq!(
+        envs.get("NS_M18_OFCI_BOOTPATH").and_then(|v| v.as_deref()),
+        Some("/pci/mac-io/ata-3/ata-disk@0:6")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ------------------------------------------------------------ writable volumes (#1012)
@@ -4200,18 +4238,19 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
             false,
             None,
             crate::vm::ConsoleTransport::Sdl3,
-            "Mac OS 9.2.2 — Test Mac",
+            "Mac OS 9.2.2 - Test Mac",
             None,
         )
         .unwrap(),
         build_newworld_boot_command_with_transport(
             "/bin/SheepShaver",
             "/tmp/m.iso",
+            None,
             dir,
             false,
             None,
             crate::vm::ConsoleTransport::Sdl3,
-            "Mac OS 9.2.2 — Test Mac",
+            "Mac OS 9.2.2 - Test Mac",
             None,
         )
         .unwrap(),
@@ -4224,7 +4263,7 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
             false,
             None,
             crate::vm::ConsoleTransport::Sdl3,
-            "Mac OS 9.2.2 — Test Mac",
+            "Mac OS 9.2.2 - Test Mac",
             None,
         )
         .unwrap(),
@@ -4234,7 +4273,7 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
             dir,
             None,
             crate::vm::ConsoleTransport::Sdl3,
-            "Mac OS 9.2.2 — Test Mac",
+            "Mac OS 9.2.2 - Test Mac",
             None,
         )
         .unwrap(),
@@ -4257,7 +4296,7 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
         assert_eq!(envs.get("NS_SDL_HIDE_WINDOW").and_then(|v| v.as_deref()), Some("0"));
         assert_eq!(
             envs.get("NS_WINDOW_TITLE").and_then(|v| v.as_deref()),
-            Some("Mac OS 9.2.2 — Test Mac")
+            Some("Mac OS 9.2.2 - Test Mac")
         );
         assert!(!envs.contains_key("NS_SILICONSHEEP_CONSOLE"));
         assert!(
@@ -4274,7 +4313,7 @@ fn direct_emulator_command_preserves_transport_env_vars_after_scrub() {
         Path::new("/bin/SheepShaver"),
         dir,
         crate::vm::ConsoleTransport::Sdl3,
-        "Mac OS 8.6 — OldWorld",
+        "Mac OS 8.6 - OldWorld",
     );
     let sdl3_envs: HashMap<String, Option<String>> = sdl3_cmd
         .get_envs()
@@ -4305,7 +4344,7 @@ fn direct_emulator_command_preserves_transport_env_vars_after_scrub() {
     );
     assert_eq!(
         sdl3_envs.get("NS_WINDOW_TITLE").and_then(|v| v.as_deref()),
-        Some("Mac OS 8.6 — OldWorld")
+        Some("Mac OS 8.6 - OldWorld")
     );
     assert_eq!(
         sdl3_envs

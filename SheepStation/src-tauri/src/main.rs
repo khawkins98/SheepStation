@@ -25,6 +25,7 @@ mod preformat;
 mod media_ops;
 mod guest_su_editor;
 mod staging_ops;
+#[cfg(test)]
 mod shutdown_wait;
 mod ns_flock;
 mod native_launcher;

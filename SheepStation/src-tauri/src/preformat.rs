@@ -150,12 +150,15 @@ fn sha256_hex(data: &[u8]) -> String {
 pub fn volume_name_for(mac_name: Option<&str>) -> String {
     let raw = mac_name.unwrap_or("").trim();
     let replaced = separators_to_dash(raw);
+    let normalized = mac_roman::normalize_nfc(&replaced);
     let mut out = String::new();
-    for ch in replaced.chars() {
+    for ch in normalized.chars() {
         if ch.is_control() || ch.is_whitespace() {
             out.push(' ');
         } else if mac_roman::encode_char(ch).is_some() {
             out.push(ch);
+        } else if let Some(base) = mac_roman::nfkd_macroman_fallback(ch) {
+            out.push(base);
         }
     }
     let collapsed: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -324,11 +327,57 @@ pub struct IsoPieces {
 
 type ResourceForkMap = BTreeMap<(String, i16), (u8, Vec<u8>)>;
 
+fn parse_fld_hash(data: &[u8]) -> Result<BTreeMap<[u8; 4], Vec<u8>>, String> {
+    let mut out = BTreeMap::new();
+    let mut off = 0usize;
+    while off + 8 <= data.len() {
+        let mut ftype = [0u8; 4];
+        ftype.copy_from_slice(&data[off..off + 4]);
+        let nlen = u16::from_be_bytes([data[off + 6], data[off + 7]]) as usize;
+        if off + 8 + nlen > data.len() {
+            return Err("truncated 'fld#' entry".into());
+        }
+        out.entry(ftype)
+            .or_insert_with(|| data[off + 8..off + 8 + nlen].to_vec());
+        off += 8 + nlen;
+        if (off & 1) != 0 {
+            off += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_nfd_hash(data: &[u8]) -> Result<Vec<([u8; 4], Vec<u8>)>, String> {
+    if data.len() < 2 {
+        return Err("truncated 'nfd#' resource".into());
+    }
+    let count = u16::from_be_bytes([data[0], data[1]]) as usize;
+    let mut off = 2usize;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        if off + 33 > data.len() {
+            return Err("truncated 'nfd#' entry header".into());
+        }
+        let mut ftype = [0u8; 4];
+        ftype.copy_from_slice(&data[off + 4..off + 8]);
+        let nlen = data[off + 32] as usize;
+        if off + 33 + nlen > data.len() {
+            return Err("truncated 'nfd#' entry name".into());
+        }
+        entries.push((ftype, data[off + 33..off + 33 + nlen].to_vec()));
+        off += 33 + nlen;
+        if (off & 1) != 0 {
+            off += 1;
+        }
+    }
+    Ok(entries)
+}
+
 fn discover_iso_sources(
     volume: &mut HfsClassicVolume,
     reader: &mut FileDiskReader,
 ) -> Result<HashMap<&'static str, ResourceForkMap>, String> {
-    let (files, _folders) = volume.catalog_records(reader)?;
+    let (files, folders) = volume.catalog_records(reader)?;
     let mut selected: HashMap<&'static str, FileRec> = HashMap::new();
     let mut forks: HashMap<&'static str, ResourceForkMap> = HashMap::new();
 
@@ -373,10 +422,73 @@ fn discover_iso_sources(
         None
     };
 
-    if let Some(sys) = chosen_sys {
-        forks.insert("system", read_rsrc(volume, reader, &sys, "System")?);
-        selected.insert("system", sys);
+    // Localized 'fld#' / 'nfd#' folder map from System resource fork (for localized Utilities)
+    let mut folder_raw_map: BTreeMap<[u8; 4], Vec<u8>> = BTreeMap::new();
+    if let Some(ref sys) = chosen_sys {
+        let sys_rf = read_rsrc(volume, reader, sys, "System")?;
+        if let Some((_, nfd_bytes)) = sys_rf.get(&("nfd#".to_string(), 0)) {
+            if let Ok(entries) = parse_nfd_hash(nfd_bytes) {
+                for (ftype, raw_name) in entries {
+                    if !raw_name.is_empty() {
+                        folder_raw_map.entry(ftype).or_insert(raw_name);
+                    }
+                }
+            }
+        }
+        if let Some((_, fld_bytes)) = sys_rf.get(&("fld#".to_string(), 0)) {
+            if let Ok(map) = parse_fld_hash(fld_bytes) {
+                for (ftype, raw_name) in map {
+                    if !raw_name.is_empty() {
+                        folder_raw_map.entry(ftype).or_insert(raw_name);
+                    }
+                }
+            }
+        }
+        forks.insert("system", sys_rf);
+        selected.insert("system", sys.clone());
     }
+
+    let find_child_folder = |parent_cnid: u32, ftypes: &[[u8; 4]]| -> Option<u32> {
+        let children: Vec<_> = folders.iter().filter(|f| f.parent == parent_cnid).collect();
+        for ft in ftypes {
+            let Some(raw_target) = folder_raw_map.get(ft) else {
+                continue;
+            };
+            if let Some(ch) = children.iter().find(|c| &c.raw_name == raw_target) {
+                return Some(ch.dirid);
+            }
+            let target_str = mac_roman::decode(raw_target).to_lowercase();
+            if let Some(ch) = children
+                .iter()
+                .find(|c| c.name.to_lowercase() == target_str)
+            {
+                return Some(ch.dirid);
+            }
+        }
+        None
+    };
+
+    let utilities_dirid: Option<u32> = if !folder_raw_map.is_empty() {
+        let util_types: &[[u8; 4]] = &[*b"\x9fti\xc4", *b"uti\xc4", *b"util"];
+        let mut search_parents = vec![2u32];
+        if let Some(apps) = find_child_folder(2, &[*b"apps"]) {
+            search_parents.push(apps);
+        }
+        if let Some(sys) = selected.get("system") {
+            search_parents.push(sys.parent);
+        }
+        search_parents
+            .into_iter()
+            .find_map(|pid| find_child_folder(pid, util_types))
+            .or_else(|| {
+                util_types.iter().find_map(|ft| {
+                    let raw = folder_raw_map.get(ft)?;
+                    folders.iter().find(|f| &f.raw_name == raw).map(|f| f.dirid)
+                })
+            })
+    } else {
+        None
+    };
 
     // Mac OS ROM via 'tbxi'/'chrp' inside System Folder
     let mut rom_cands: Vec<FileRec> = files
@@ -410,18 +522,47 @@ fn discover_iso_sources(
         selected.insert("rom", rom_cands[0].clone());
     }
 
-    // Drive Setup via 'APPL'/'drst'
-    let ds_cands: Vec<FileRec> = files
+    // Drive Setup via 'APPL'/'drst', or 'APPL' inside localized Utilities carrying 'ptDR'+'MDVR'
+    let mut ds_cands: Vec<FileRec> = files
         .iter()
         .filter(|r| &r.ftype == b"APPL" && &r.creator == b"drst")
         .cloned()
         .collect();
+    if ds_cands.len() > 1 {
+        if let Some(util_id) = utilities_dirid {
+            let in_util: Vec<FileRec> = ds_cands
+                .iter()
+                .filter(|r| r.parent == util_id)
+                .cloned()
+                .collect();
+            if !in_util.is_empty() {
+                ds_cands = in_util;
+            }
+        }
+    }
     if ds_cands.len() > 1 {
         return Err("the installer has two Utilities:Drive Setup files".into());
     }
     if ds_cands.len() == 1 {
         forks.insert("drive-setup", read_rsrc(volume, reader, &ds_cands[0], "Drive Setup")?);
         selected.insert("drive-setup", ds_cands[0].clone());
+    } else if let Some(util_id) = utilities_dirid {
+        for rec in &files {
+            if rec.parent != util_id || &rec.ftype != b"APPL" || rec.rlen == 0 {
+                continue;
+            }
+            if let Ok(rf) = read_rsrc(volume, reader, rec, "Drive Setup") {
+                if rf.contains_key(&("ptDR".to_string(), 129))
+                    && rf.contains_key(&("MDVR".to_string(), 200))
+                {
+                    if forks.contains_key("drive-setup") {
+                        return Err("the installer has two Utilities:Drive Setup files".into());
+                    }
+                    forks.insert("drive-setup", rf);
+                    selected.insert("drive-setup", rec.clone());
+                }
+            }
+        }
     }
 
     // Fallback English catalog path lookup for synthetic test fixtures
@@ -738,9 +879,7 @@ pub fn wrapper_sectors(
     }
 
     let nodes = (ab / BS) as u32;
-    let mut bad = vec![7u8, 0, 0, 0, 0, 5, 0, 0];
-    // Struct >BBIH + 6H: keyLen=7, FkType=0, FileID=5, Fabn=0, ext0=(es, embed_blocks)
-    bad.clear();
+    let mut bad = Vec::with_capacity(28);
     bad.push(7);
     bad.push(0);
     bad.extend_from_slice(&5u32.to_be_bytes());

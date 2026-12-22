@@ -542,6 +542,7 @@ pub(crate) fn build_newworld_boot_command(
     build_newworld_boot_command_with_transport(
         emulator,
         ata_image,
+        None,
         vm_dir,
         false,
         env_vars,
@@ -555,6 +556,7 @@ pub(crate) fn build_newworld_boot_command(
 pub(crate) fn build_newworld_boot_command_with_transport(
     emulator: &str,
     ata_image: &str,
+    optical: Option<&str>,
     vm_dir: &Path,
     needs_driver_overlay: bool,
     env_vars: Option<&HashMap<String, String>>,
@@ -571,7 +573,7 @@ pub(crate) fn build_newworld_boot_command_with_transport(
         Some(ata_image),
         None,
         false,
-        None,
+        optical,
         None,
         true,
         needs_driver_overlay,
@@ -1727,8 +1729,8 @@ mod stale_driver_refusal_tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&emu, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        // Build a minimal bare HFS disk (with no Apple_Driver_ATA -> would fail
-        // native system disk driver check unless disc_insert=true skips device-0 driver check).
+        // Build an ATA-ready system disk; disc_insert=true must skip device-0 driver re-judgement.
+        let bare_sys = dir.join("bare-sys.hfs");
         let sys = dir.join("system.dsk");
         let bare_opt = dir.join("bare-data.hfs");
         let opt = dir.join("data.iso");
@@ -1741,7 +1743,8 @@ mod stale_driver_refusal_tests {
         sys_bytes[1024 + 0x24] = 10;
         sys_bytes[1024 + 0x25..1024 + 0x2f].copy_from_slice(b"SystemDisk");
         sys_bytes[1024 + 92..1024 + 96].copy_from_slice(&2u32.to_be_bytes());
-        std::fs::write(&sys, &sys_bytes).unwrap();
+        std::fs::write(&bare_sys, &sys_bytes).unwrap();
+        crate::media_ops::wrap_media(&bare_sys, &sys, true, true).unwrap();
         let mut opt_bytes = sys_bytes.clone();
         opt_bytes[..2].fill(0);
         std::fs::write(&bare_opt, &opt_bytes).unwrap();
@@ -3127,11 +3130,26 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     boot_flock.as_ref(),
                 )?
             } else {
+                let is_cd = media_ops::inspect_media(Path::new(media))
+                    .ok()
+                    .is_some_and(|info| info.is_cd());
                 let disposable = native_launcher::prepare_disposable_legacy_media(media, &vm_dir)
                     .map_err(|detail| native_preflight_error("NewWorld media staging failed", detail))?;
+                let prefs_path = vm_dir.join("prefs");
+                if let Ok(mut pf) = prefs::load_prefs(&prefs_path) {
+                    if is_cd {
+                        if pf.get("cdrom").is_none() {
+                            pf.set("cdrom", media);
+                        }
+                    } else {
+                        pf.set("nocdrom", "true");
+                    }
+                    prefs::save_prefs(&prefs_path, &pf)?;
+                }
                 build_newworld_boot_command_with_transport(
                     &emulator,
                     &disposable.to_string_lossy(),
+                    is_cd.then_some(media),
                     &vm_dir,
                     preflight.needs_driver_overlay,
                     env_vars.as_ref(),

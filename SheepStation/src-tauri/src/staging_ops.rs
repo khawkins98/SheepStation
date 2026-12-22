@@ -19,7 +19,7 @@ use crate::commands::staging::{
     StageOperations, StageProgress, StagedMedia,
 };
 use crate::hfs_classic::{self, HfsClassicVolume};
-use crate::hfs_receipt::FileDiskReader;
+use crate::hfs_receipt::{FileDiskReader, Fork, HfsPlusVolume};
 use crate::mac_roman;
 use crate::media_ops;
 
@@ -36,7 +36,7 @@ const MIN_VOLUME_BYTES: u64 = 800 * 1024;
 const IMAGE_ALIGN_BYTES: u64 = 2048;
 const PER_FORK_OVERHEAD_BYTES: u64 = 8 * 1024;
 const PER_ENTRY_OVERHEAD_BYTES: u64 = 1024;
-const NORMALIZER_VERSION: &str = "rust-stage-v1";
+const NORMALIZER_VERSION_NUM: u32 = 3;
 
 #[derive(serde::Deserialize)]
 struct CatalogSeedFile {
@@ -505,29 +505,233 @@ fn effective_volume_name(source: &Path, volume_name: Option<&str>, kind: &str) -
     }
 }
 
+fn hash_file_into(hasher: &mut Sha256, path: &Path) -> Result<(), String> {
+    let mut fp = File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = fp.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(())
+}
+
+fn read_resource_fork_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(target_os = "macos")]
+    {
+        std::fs::read(path.join("..namedfork/rsrc")).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Vec::new()
+    }
+}
+
+fn file_mtime_secs(path: &Path) -> i64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map(|m| m.mtime()).unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+}
+
+fn tool_version(bin: Option<PathBuf>, args: &[&str], label: &str) -> String {
+    let Some(exe) = bin else {
+        return format!("{label}:MISSING");
+    };
+    match Command::new(&exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            format!("{label}:{}{}", stdout.trim(), stderr.trim())
+        }
+        Err(err) => format!("{label}:ERROR:{err}"),
+    }
+}
+
+fn normalizer_fingerprint() -> String {
+    let mut digest = Sha256::new();
+    digest.update(format!("manual={NORMALIZER_VERSION_NUM}\0").as_bytes());
+    digest.update(tool_version(find_unar_binary(), &["--version"], "unar").as_bytes());
+    digest.update(b"\0");
+    #[cfg(target_os = "macos")]
+    {
+        digest.update(
+            tool_version(Some(PathBuf::from("/usr/bin/hdiutil")), &["help"], "hdiutil")
+                .as_bytes(),
+        );
+        digest.update(b"\0");
+    }
+    format!("{:x}", digest.finalize())
+}
+
+struct LoneFileFacts {
+    data_len: u64,
+    rsrc_len: u64,
+    rsrc_sha256: String,
+    type_creator: [u8; 8],
+}
+
+fn collect_lone_file_facts(source: &Path) -> Result<LoneFileFacts, String> {
+    let meta = std::fs::metadata(source).map_err(|e| e.to_string())?;
+    let rsrc = read_resource_fork_bytes(source);
+    let rsrc_len = rsrc.len() as u64;
+    let rsrc_sha256 = format!("{:x}", Sha256::digest(&rsrc));
+    let finfo = read_finder_info_32(source);
+    let mut type_creator = [0u8; 8];
+    type_creator.copy_from_slice(&finfo[..8]);
+    Ok(LoneFileFacts {
+        data_len: meta.len(),
+        rsrc_len,
+        rsrc_sha256,
+        type_creator,
+    })
+}
+
+fn verify_lone_file_image(image: &Path, name: &str, expected: &LoneFileFacts) -> Result<(), String> {
+    let mut head_file = File::open(image)
+        .map_err(|e| format!("{name}: could not read built disc back: {e}"))?;
+    let (_, parts) = apm::parse_reader(&mut head_file)
+        .map_err(|e| format!("{name}: built disc lacks valid APM: {e}"))?;
+    let hfs_parts: Vec<_> = parts
+        .into_iter()
+        .filter(|p| p.ptype == "Apple_HFS")
+        .collect();
+    if hfs_parts.len() != 1 {
+        return Err(format!(
+            "{name}: built disc has {} Apple_HFS partitions",
+            hfs_parts.len()
+        ));
+    }
+    let part = &hfs_parts[0];
+    let mut reader = FileDiskReader::open(image)?;
+    let mut vol = HfsPlusVolume::open(&mut reader, part.start as u64, part.count as u64, true)?;
+    let items = vol.catalog_inventory(&mut reader)?;
+    let want = mac_roman::hfsplus_fold_name(name);
+    let matches: Vec<_> = items
+        .into_iter()
+        .filter(|item| {
+            !item.is_folder
+                && item.parent_cnid == 2
+                && mac_roman::hfsplus_fold_name(&item.name) == want
+        })
+        .collect();
+    if matches.len() != 1 {
+        return Err(format!(
+            "{name}: expected one copy at the disc's root, found {}",
+            matches.len()
+        ));
+    }
+    let item = &matches[0];
+    let data_len = item.data_fork.as_ref().map(|f| f.size).unwrap_or(0);
+    let got_rsrc = if let Some(rf) = item.resource_fork.as_ref().filter(|f| f.size > 0) {
+        let raw_fork = Fork {
+            logical_size: rf.size,
+            total_blocks: rf.total_blocks,
+            extents: rf.extents.clone(),
+        };
+        let resolved = vol.resolve_fork(&mut reader, &raw_fork, item.cnid, 0xFF)?;
+        vol.read_fork(&mut reader, &resolved, "lone file resource fork")?
+    } else {
+        Vec::new()
+    };
+    let mut got_type_creator = [0u8; 8];
+    got_type_creator[..4].copy_from_slice(&item.file_type);
+    got_type_creator[4..8].copy_from_slice(&item.file_creator);
+
+    let mut problems = Vec::new();
+    if data_len != expected.data_len {
+        problems.push(format!(
+            "data fork {data_len} bytes, expected {}",
+            expected.data_len
+        ));
+    }
+    let got_rsrc_sha = format!("{:x}", Sha256::digest(&got_rsrc));
+    if got_rsrc.len() as u64 != expected.rsrc_len || got_rsrc_sha != expected.rsrc_sha256 {
+        problems.push(format!(
+            "resource fork {} bytes differs from original {}",
+            got_rsrc.len(),
+            expected.rsrc_len
+        ));
+    }
+    if got_type_creator != expected.type_creator {
+        problems.push(format!(
+            "type/creator {:?}, expected {:?}",
+            got_type_creator, expected.type_creator
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "{name} did not arrive intact on the disc ({}), so it was not staged",
+            problems.join("; ")
+        ));
+    }
+    Ok(())
+}
+
 fn source_cache_key(source: &Path, volume_name: Option<&str>, allow_file: bool) -> Result<String, String> {
     let kind = classify_input(source, allow_file)?;
     let eff_name = effective_volume_name(source, volume_name, kind);
     let mut hasher = Sha256::new();
-    hasher.update(NORMALIZER_VERSION.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(kind.as_bytes());
-    hasher.update(b"\0");
-    if let Some(n) = &eff_name {
-        hasher.update(n.as_bytes());
+    hasher.update(format!("fingerprint={}\0", normalizer_fingerprint()).as_bytes());
+    hasher.update(format!("kind={kind}\0").as_bytes());
+    match &eff_name {
+        Some(n) => hasher.update(format!("name={n:?}\0").as_bytes()),
+        None => hasher.update(b"name=None\0"),
     }
-    hasher.update(b"\0");
     if kind == "directory" {
         for (p, is_dir) in walk_tree_no_symlinks(source)? {
             let rel = p.strip_prefix(source).unwrap_or(&p);
-            hasher.update(rel.to_string_lossy().as_bytes());
-            hasher.update(if is_dir { b"/D\0" } else { b"/F\0" });
-            if !is_dir {
-                hasher.update(sha256_file(&p)?.as_bytes());
+            if is_dir {
+                hasher.update(b"dir\0");
+                hasher.update(rel.to_string_lossy().as_bytes());
+                hasher.update(b"\0");
+            } else {
+                hasher.update(b"file\0");
+                hasher.update(rel.to_string_lossy().as_bytes());
+                hasher.update(b"\0");
+                hash_file_into(&mut hasher, &p)?;
+                hasher.update(b"\0rsrc\0");
+                hasher.update(&read_resource_fork_bytes(&p));
+                hasher.update(b"\0finfo\0");
+                hasher.update(read_finder_info_32(&p));
+                hasher.update(b"\0mtime\0");
+                hasher.update(file_mtime_secs(&p).to_be_bytes());
             }
         }
+    } else if kind == "file" {
+        let fname = source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        hasher.update(b"file\0");
+        hasher.update(fname.as_bytes());
+        hasher.update(b"\0");
+        hash_file_into(&mut hasher, source)?;
+        hasher.update(b"\0rsrc\0");
+        hasher.update(&read_resource_fork_bytes(source));
+        hasher.update(b"\0finfo\0");
+        hasher.update(read_finder_info_32(source));
+        hasher.update(b"\0mtime\0");
+        hasher.update(file_mtime_secs(source).to_be_bytes());
     } else {
-        hasher.update(sha256_file(source)?.as_bytes());
+        hash_file_into(&mut hasher, source)?;
     }
     Ok(format!("{:x}", hasher.finalize()))
 }
@@ -568,6 +772,7 @@ fn normalize_input(
             media_ops::build_native_hfsplus_from_dir(source, output, size, &name)
         }
         "file" => {
+            let expected = collect_lone_file_facts(source)?;
             let tmp = output.parent().unwrap_or_else(|| Path::new(".")).join(format!(
                 ".ss-file-holder-{}-{}",
                 std::process::id(),
@@ -581,25 +786,40 @@ fn normalize_input(
             let fname = source
                 .file_name()
                 .ok_or_else(|| "invalid source file name".to_string())?;
+            let fname_str = fname.to_string_lossy().into_owned();
+            let dst = holder.join(fname);
             let res = (|| -> Result<(), String> {
                 #[cfg(target_os = "macos")]
                 {
                     let mut cmd = Command::new("/usr/bin/ditto");
                     cmd.args(["--rsrc", "--extattr"])
                         .arg(source)
-                        .arg(holder.join(fname));
+                        .arg(&dst);
                     let out = spawn_cancellable_command(cmd, ops, op_id, "ditto lone file")?;
                     if !out.status.success() {
                         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
                     }
+                    if resource_fork_size(&dst) != expected.rsrc_len
+                        || read_finder_info_32(&dst) != read_finder_info_32(source)
+                    {
+                        return Err(format!(
+                            "{fname_str}: its resource fork or Finder information did not survive the copy, so it was not staged"
+                        ));
+                    }
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    std::fs::copy(source, holder.join(fname)).map_err(|e| e.to_string())?;
+                    std::fs::copy(source, &dst).map_err(|e| e.to_string())?;
                 }
                 let size = plan_volume_bytes(&holder)?;
                 mac_roman::validate_hfs_volume_name(&name)?;
-                media_ops::build_native_hfsplus_from_dir(&holder, output, size, &name)
+                media_ops::build_native_hfsplus_from_dir(&holder, output, size, &name)?;
+                #[cfg(target_os = "macos")]
+                if let Err(err) = verify_lone_file_image(output, &fname_str, &expected) {
+                    let _ = std::fs::remove_file(output);
+                    return Err(err);
+                }
+                Ok(())
             })();
             let _ = std::fs::remove_dir_all(&tmp);
             res
@@ -1956,17 +2176,23 @@ pub fn stage_classic_software(
                 ));
             }
             let folder = extracted.join(folder_name);
-            if !folder.is_dir() {
+            let folder_meta = std::fs::symlink_metadata(&folder)
+                .map_err(|_| format!("{}: unexpected archive layout", pkg.title))?;
+            if folder_meta.file_type().is_symlink() || !folder_meta.is_dir() {
                 return Err(format!("{}: unexpected archive layout", pkg.title));
             }
             let target_dir = if let Some(sub) = pkg.subpath {
-                folder.join(sub)
+                let candidate = folder.join(sub);
+                let sub_meta = std::fs::symlink_metadata(&candidate)
+                    .map_err(|_| format!("{}: missing subfolder", pkg.title))?;
+                if sub_meta.file_type().is_symlink() || !sub_meta.is_dir() {
+                    return Err(format!("{}: missing subfolder", pkg.title));
+                }
+                candidate
             } else {
                 folder.clone()
             };
-            if !target_dir.is_dir() {
-                return Err(format!("{}: missing subfolder", pkg.title));
-            }
+            let _ = std::fs::remove_file(target_dir.join(".DS_Store"));
 
             if matches!(pkg.kind, "control-panel" | "extension" | "theme") {
                 let item = target_dir.join(app_name);
@@ -1999,6 +2225,14 @@ pub fn stage_classic_software(
                     ));
                 }
                 if let Some(sup) = pkg.support {
+                    for req in sup {
+                        if std::fs::symlink_metadata(target_dir.join(req)).is_err() {
+                            return Err(format!(
+                                "{}: missing expected support item {req:?}",
+                                pkg.title
+                            ));
+                        }
+                    }
                     let keep: HashSet<&str> =
                         std::iter::once(app_name).chain(sup.iter().copied()).collect();
                     for entry in std::fs::read_dir(&target_dir).map_err(|e| e.to_string())?.flatten() {
@@ -2014,6 +2248,7 @@ pub fn stage_classic_software(
                         }
                     }
                 }
+                let _ = std::fs::remove_file(target_dir.join(".DS_Store"));
                 let tname = validate_classic_basename(
                     pkg.publish_name.unwrap_or(
                         target_dir
@@ -2230,5 +2465,42 @@ mod tests {
         assert!(planned >= MIN_VOLUME_BYTES);
         assert_eq!(planned % IMAGE_ALIGN_BYTES, 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn source_cache_key_tracks_lone_file_name_mtime_and_resource_fork() {
+        let dir = std::env::temp_dir().join(format!(
+            "ss-cache-key-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_a = dir.join("Alpha.txt");
+        let file_b = dir.join("Beta.txt");
+        std::fs::write(&file_a, b"payload-bytes").unwrap();
+        std::fs::write(&file_b, b"payload-bytes").unwrap();
+
+        let key_a = source_cache_key(&file_a, Some("SharedLabel"), true).unwrap();
+        let key_b = source_cache_key(&file_b, Some("SharedLabel"), true).unwrap();
+        assert_ne!(
+            key_a, key_b,
+            "cache key for lone file must track filename even with same content & volume label"
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::write(file_a.join("..namedfork/rsrc"), b"rsrc-bytes").unwrap();
+            let key_a_rsrc = source_cache_key(&file_a, Some("SharedLabel"), true).unwrap();
+            assert_ne!(
+                key_a, key_a_rsrc,
+                "cache key must track resource fork mutations"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

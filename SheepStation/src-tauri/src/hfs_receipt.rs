@@ -658,7 +658,7 @@ impl HfsPlusVolume {
             if cnids.contains_key(&cnid) {
                 return Err(format!("duplicate catalog CNID {cnid}"));
             }
-            if !names.insert((parent_cnid, name.clone())) {
+            if !names.insert((parent_cnid, mac_roman::hfsplus_fold_name(&name))) {
                 return Err(format!(
                     "duplicate catalog name {name:?} under parent {parent_cnid}"
                 ));

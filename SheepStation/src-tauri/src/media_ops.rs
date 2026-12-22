@@ -401,6 +401,102 @@ pub fn generated_driver_identity(source: &Path) -> Result<(String, Option<String
     Ok((state.into(), Some(source_hash)))
 }
 
+/// Check a known stale disk against the Unix ATA view before admitting it with
+/// `NS_ATA_DRIVER_OVERLAY=1` (clean-room port of `sheeplib/media.py::overlay_eligible`).
+pub fn overlay_eligible(source: &Path, stale_hash: &str) -> bool {
+    if ata_driver::COPY_ONLY_IDENTITIES.contains(&stale_hash) {
+        return false;
+    }
+    let Ok(mut fp) = File::open(source) else {
+        return false;
+    };
+    let Ok(meta) = fp.metadata() else {
+        return false;
+    };
+    let file_len = meta.len();
+    if !file_len.is_multiple_of(BS as u64) {
+        return false;
+    }
+    let sectors = file_len / BS as u64;
+    let prefix_len = apm::SYNTH_HFS_START as usize * BS;
+    let mut prefix = vec![0u8; prefix_len];
+    if fp.read_exact(&mut prefix).is_err() {
+        return false;
+    }
+    let blocks = u32::from_be_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]) as u64;
+    let n = u16::from_be_bytes([prefix[22], prefix[23]]) as usize;
+    if (blocks != sectors && blocks != sectors.saturating_sub(1))
+        || !(1..=apm::SYNTH_DRIVER_PART_BLOCKS as usize).contains(&n)
+    {
+        return false;
+    }
+    let start = apm::SYNTH_DRIVER_START as usize * BS;
+    let old_len = n * BS;
+    let current_padded_len = ata_driver::padded_driver_image().len();
+    if start + old_len > prefix.len() || start + current_padded_len > prefix.len() {
+        return false;
+    }
+    let old = &prefix[start..start + old_len];
+    let old_hash = format!("{:x}", Sha256::digest(old));
+    if old_hash != stale_hash {
+        return false;
+    }
+    if prefix[start + old_len..start + current_padded_len]
+        .iter()
+        .any(|&b| b != 0)
+    {
+        return false;
+    }
+    let Ok(template) = apm::synthetic_apm_prefix(3, old, false, b"", false) else {
+        return false;
+    };
+    if prefix[..4] != template[..4] || prefix[8..6 * BS] != template[8..6 * BS] {
+        return false;
+    }
+    let entry = |index: usize| -> (&[u8], u32, u32, u32, &[u8]) {
+        let base = index * BS;
+        let sig = &prefix[base..base + 2];
+        let entries = u32::from_be_bytes([
+            prefix[base + 4],
+            prefix[base + 5],
+            prefix[base + 6],
+            prefix[base + 7],
+        ]);
+        let offset = u32::from_be_bytes([
+            prefix[base + 8],
+            prefix[base + 9],
+            prefix[base + 10],
+            prefix[base + 11],
+        ]);
+        let count = u32::from_be_bytes([
+            prefix[base + 12],
+            prefix[base + 13],
+            prefix[base + 14],
+            prefix[base + 15],
+        ]);
+        let kind = &prefix[base + 48..base + 59];
+        (sig, entries, offset, count, kind)
+    };
+    let (sig6, entries6, off6, count6, kind6) = entry(6);
+    if sig6 != b"PM"
+        || entries6 != 7
+        || off6 != 128
+        || !kind6.starts_with(b"Apple_HFS\0")
+        || count6 < 3
+    {
+        return false;
+    }
+    let (sig7, entries7, off7, size7, kind7) = entry(7);
+    if sig7 != b"PM" || entries7 != 7 || (off7 as u64 + size7 as u64) != sectors {
+        return false;
+    }
+    if kind7.starts_with(b"Apple_HFS\0") {
+        blocks == sectors.saturating_sub(1) && off7 == 144 + count6 && size7 > 0
+    } else {
+        kind7 == b"Apple_Free\0" && off7 == 128 + count6 && size7 == 16
+    }
+}
+
 pub fn create_blank(output: &Path, size_bytes: u64, force: bool) -> Result<PathBuf, String> {
     if !(MIN_BLANK_BYTES..=MAX_BLANK_BYTES).contains(&size_bytes) {
         return Err(format!(

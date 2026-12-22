@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::ata_driver;
 use crate::boot_admission;
 use crate::hfs_classic;
 use crate::media_ops;
@@ -232,24 +231,38 @@ fn check_driver_for_role(
 ) -> Result<bool, String> {
     let (state, digest) = media_ops::generated_driver_identity(path)?;
     if state == "stale" {
-        if restoring {
-            return Ok(true);
-        }
-        if let Some(hash) = digest {
-            // Check overlay eligibility (not copy-only and valid synthetic layout)
-            if !ata_driver::PADDED_IDENTITIES
-                .last()
-                .is_some_and(|&cur| cur == hash)
-                && media_ops::inspect_media(path)
-                    .ok()
-                    .is_some_and(|i| i.ata_ready() && i.partition_index == Some(6))
-            {
+        if let Some(hash) = digest.as_deref() {
+            if media_ops::overlay_eligible(path, hash) {
                 return Ok(true);
             }
+        }
+        if restoring {
+            return Ok(false);
         }
         return Err(stale_driver_refusal_payload(role, path));
     }
     Ok(false)
+}
+
+fn require_writable_aligned_disk(path: &Path, role: &str) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("cannot stat {role} '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{role} is not a regular file: {}", path.display()));
+    }
+    let size = meta.len();
+    if size == 0 || !size.is_multiple_of(512) {
+        return Err(format!(
+            "{role} must be a non-empty multiple of 512 bytes: {}",
+            path.display()
+        ));
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("{role} is not writable: {} ({e})", path.display()))?;
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -271,21 +284,40 @@ pub fn preflight_native_newworld(
     check_emulator_executable(emulator)?;
     let restoring = env_vars
         .and_then(|v| v.get("NS_RESTORE_SNAPSHOT"))
-        .is_some_and(|v| !v.trim().is_empty());
+        .map(|v| v.trim())
+        .is_some_and(|v| !v.is_empty() && Path::new(v).exists());
 
     if let Some(src) = import_source {
         if system.is_some() || target.is_some() || exchange.is_some() || optical.is_some() {
             return Err("--import-source cannot be combined with launch storage".into());
         }
         let p = Path::new(src);
+        let meta = std::fs::metadata(p)
+            .map_err(|e| format!("cannot read import source '{}': {e}", p.display()))?;
+        if !meta.is_file() || meta.len() == 0 || !meta.len().is_multiple_of(512) {
+            return Err(format!(
+                "import source must be a non-empty sector-aligned regular file: {}",
+                p.display()
+            ));
+        }
+        std::fs::File::open(p)
+            .map_err(|e| format!("cannot read import source '{}': {e}", p.display()))?;
         let info = media_ops::inspect_media(p)?;
-        if !info.is_bootable() {
-            return Err(format!("{} is not bootable Mac OS media", info.path.display()));
+        if !info.ata_ready() {
+            return Err(format!(
+                "import source is {}, not an ATA hard disk: {} has no Apple_Driver_ATA partition",
+                info.kind,
+                info.path.display()
+            ));
+        }
+        if info.partition_locked != Some(false) {
+            return Err(format!(
+                "import source must have an unlocked ATA/APM system partition: {}",
+                info.path.display()
+            ));
         }
         hfs_classic::validate_image_bounds(p)?;
-        if info.ata_ready() && info.partition_index == Some(6) {
-            let _ = check_driver_for_role("import-source", p, restoring)?;
-        }
+        let _ = check_driver_for_role("import-source", p, false)?;
         return Ok(NativePreflightOutcome::default());
     }
 
@@ -309,7 +341,22 @@ pub fn preflight_native_newworld(
     if let Some(opt) = optical {
         let p = Path::new(opt);
         let info = media_ops::inspect_media(p)?;
-        if !disc_insert && target.is_some() && !info.is_bootable() {
+        if !(info.is_cd() || info.is_data_volume()) {
+            return Err(format!(
+                "optical image is {}, not CD/APM or data media: {}",
+                info.kind,
+                info.path.display()
+            ));
+        }
+        let meta = std::fs::metadata(&info.path)
+            .map_err(|e| format!("cannot stat optical image '{}': {e}", info.path.display()))?;
+        if meta.len() == 0 || !meta.len().is_multiple_of(512) {
+            return Err(format!(
+                "optical image must be a non-empty multiple of 512 bytes: {}",
+                info.path.display()
+            ));
+        }
+        if !disc_insert && !info.is_bootable() {
             return Err(format!(
                 "{} is not bootable optical installer media",
                 info.path.display()
@@ -318,20 +365,27 @@ pub fn preflight_native_newworld(
     }
     if let Some(tgt) = target {
         let p = Path::new(tgt);
-        let meta = std::fs::metadata(p)
-            .map_err(|e| format!("target disk unreadable ({}): {e}", p.display()))?;
-        if !meta.is_file() || meta.len() < media_ops::MIN_BLANK_BYTES {
-            return Err(format!("target disk is invalid or too small: {}", p.display()));
-        }
+        require_writable_aligned_disk(p, "target disk")?;
         if let Ok(info) = media_ops::inspect_media(p) {
             if info.partition_locked == Some(true) {
                 return Err(format!("target disk is locked: {}", p.display()));
+            }
+            if info.ata_ready() {
+                overlay |= check_driver_for_role("target", p, restoring)?;
             }
         }
     }
     if let Some(sys) = system {
         let p = Path::new(sys);
+        require_writable_aligned_disk(p, "system disk")?;
         let info = media_ops::inspect_media(p)?;
+        if !info.ata_ready() {
+            return Err(format!(
+                "system disk is {}, not an ATA hard disk: {} has no Apple_Driver_ATA partition",
+                info.kind,
+                info.path.display()
+            ));
+        }
         if !info.is_bootable() {
             return Err(format!("system disk is not bootable: {}", info.path.display()));
         }
@@ -342,15 +396,13 @@ pub fn preflight_native_newworld(
     }
     if let Some(ex) = exchange {
         let p = Path::new(ex);
+        require_writable_aligned_disk(p, "exchange disk")?;
         let info = media_ops::inspect_media(p)?;
-        if !info.exchange_ready() {
+        if !info.exchange_ready() || info.partition_locked != Some(false) {
             return Err(format!(
-                "exchange disk {} is not ATA-mountable",
+                "exchange disk must be a writable ATA/APM HFS volume: {}",
                 info.path.display()
             ));
-        }
-        if info.partition_locked == Some(true) {
-            return Err(format!("exchange disk {} is locked", info.path.display()));
         }
         overlay |= check_driver_for_role("exchange", p, restoring)?;
     }
@@ -432,9 +484,20 @@ pub fn build_direct_managed_command(
         "NS_JIT_RING_DUMP_PATH".into(),
         logs_dir.join("jit_ring.log").to_string_lossy().into_owned(),
     );
+    let caller_no_token = env_vars
+        .and_then(|v| v.get(boot_admission::UNLOCKED_BOOT_ENV.0))
+        .map(String::as_str);
+    let process_no_token = std::env::var(boot_admission::UNLOCKED_BOOT_ENV.0).ok();
+    let pooled_requested = caller_no_token == Some("0")
+        || (caller_no_token.is_none() && process_no_token.as_deref() == Some("0"))
+        || boot_flock.is_some_and(|b| !b.uncapped);
     merged.insert(
         boot_admission::UNLOCKED_BOOT_ENV.0.into(),
-        boot_admission::UNLOCKED_BOOT_ENV.1.into(),
+        if pooled_requested {
+            "0".into()
+        } else {
+            boot_admission::UNLOCKED_BOOT_ENV.1.into()
+        },
     );
 
     if let Some(ata) = ata_image {
@@ -581,5 +644,93 @@ mod tests {
             std::fs::canonicalize(&checkout).ok()
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pooled_no_token_zero_is_preserved_in_direct_command() {
+        let dir = std::env::temp_dir().join(format!("ss-notok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vars = HashMap::from([("NS_SHEEP_BOOT_NO_TOKEN".to_string(), "0".to_string())]);
+        let cmd = build_direct_managed_command(
+            Path::new("/bin/SheepShaver"),
+            "newworld-native-product-v0228",
+            &dir,
+            Some("/tmp/sys.dsk"),
+            None,
+            false,
+            None,
+            None,
+            false,
+            false,
+            vm::ConsoleTransport::Sdl3,
+            "Test",
+            Some(&vars),
+            None,
+        )
+        .unwrap();
+        assert!(cmd.get_envs().any(|(k, v)| {
+            k == "NS_SHEEP_BOOT_NO_TOKEN" && v == Some(std::ffi::OsStr::new("0"))
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preflight_rejects_bare_hfs_system_and_nonbootable_optical_without_disc_insert() {
+        let dir = std::env::temp_dir().join(format!("ss-pf-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let emu = dir.join("SheepShaver");
+        std::fs::write(&emu, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&emu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let bare = dir.join("bare.dsk");
+        let mut bytes = vec![0u8; 24 * 512];
+        bytes[..2].copy_from_slice(&0x4c4bu16.to_be_bytes());
+        bytes[1024..1026].copy_from_slice(b"BD");
+        bytes[1024 + 18..1024 + 20].copy_from_slice(&16u16.to_be_bytes());
+        bytes[1024 + 20..1024 + 24].copy_from_slice(&512u32.to_be_bytes());
+        bytes[1024 + 28..1024 + 30].copy_from_slice(&4u16.to_be_bytes());
+        bytes[1024 + 0x24] = 4;
+        bytes[1024 + 0x25..1024 + 0x29].copy_from_slice(b"Test");
+        bytes[1024 + 92..1024 + 96].copy_from_slice(&2u32.to_be_bytes());
+        std::fs::write(&bare, &bytes).unwrap();
+
+        // Bare HFS must not pass as --system even with disc_insert=true.
+        assert!(preflight_native_newworld(
+            &emu,
+            None,
+            None,
+            Some(bare.to_str().unwrap()),
+            None,
+            false,
+            None,
+            None,
+        )
+        .is_err());
+
+        // Data-only APM CD must pass with disc_insert=true, but fail fresh-install optical (disc_insert=false).
+        let mut bare_data = bytes.clone();
+        bare_data[..2].fill(0);
+        let bare_data_path = dir.join("bare-data.hfs");
+        let data_cd = dir.join("data.iso");
+        std::fs::write(&bare_data_path, &bare_data).unwrap();
+        crate::media_ops::wrap_media(&bare_data_path, &data_cd, false, true).unwrap();
+        assert!(preflight_native_newworld(
+            &emu,
+            Some(data_cd.to_str().unwrap()),
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
