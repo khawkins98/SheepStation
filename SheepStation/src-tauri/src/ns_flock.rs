@@ -15,7 +15,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::RawFd;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -59,7 +58,6 @@ pub struct BootFlockLease {
     pub lock_dir: PathBuf,
     pub slot_index: Option<usize>,
     owner_pid: u32,
-    inherited: AtomicBool,
     #[cfg(unix)]
     root_inode: Option<(u64, u64)>,
     #[cfg(unix)]
@@ -77,7 +75,6 @@ pub struct BootFlockLease {
 #[cfg(unix)]
 struct ActiveHolderState {
     active_in_process: usize,
-    inherited_alive: bool,
     holder_fd: Option<Arc<OwnedFd>>,
 }
 
@@ -85,11 +82,13 @@ struct ActiveHolderState {
 ///
 /// Invariant: `SheepShaver/tools/core/ns_flock.py` (`describe_holders`, `probe_status`,
 /// `live_ancestor_holders`, `cmd_describe`) requires `holders/<pid>` entries to have
-/// all-digit `<pid>` filenames. When one process holds multiple concurrent leases in the
-/// same pool (e.g. launching two Macs with pooling enabled), all in-process leases share a
-/// single `Arc<OwnedFd>` on `holders/<pid>` (holding `LOCK_EX`), and `Drop` unlinks
-/// `holders/<pid>` and `owner` only when the last in-process lease drops and no inherited
-/// child lease has taken custody.
+/// all-digit `<pid>` filenames, and detects liveness via `flock(LOCK_EX | LOCK_NB)` on
+/// `holders/<pid>`. We hold `LOCK_SH` on `holders/<pid>`: `LOCK_SH` still blocks
+/// `holder_entry_live`'s `LOCK_EX | LOCK_NB` probe while letting consecutive leases and
+/// inherited children share the exact same `holders/<pid>` inode rather than overwriting
+/// it via `renameat`. `Drop` probes `flock(LOCK_EX | LOCK_NB)` after releasing the
+/// parent's `holder_fd` and unlinks `holders/<pid>` and `owner` only when zero live
+/// holders (in-process or inherited children) remain.
 #[cfg(unix)]
 fn active_holders() -> &'static Mutex<HashMap<(u64, u64), ActiveHolderState>> {
     static ACTIVE_HOLDERS: OnceLock<Mutex<HashMap<(u64, u64), ActiveHolderState>>> =
@@ -938,7 +937,6 @@ impl BootFlockLease {
                 lock_dir: dir,
                 slot_index: None,
                 owner_pid: std::process::id(),
-                inherited: AtomicBool::new(false),
                 #[cfg(unix)]
                 root_inode: None,
                 #[cfg(unix)]
@@ -963,7 +961,6 @@ impl BootFlockLease {
                 lock_dir: dir,
                 slot_index: (!exclusive).then_some(0),
                 owner_pid: std::process::id(),
-                inherited: AtomicBool::new(false),
             });
         }
 
@@ -1004,7 +1001,6 @@ impl BootFlockLease {
                                 lock_dir: dir,
                                 slot_index: None,
                                 owner_pid,
-                                inherited: AtomicBool::new(false),
                                 root_inode: Some(root_inode),
                                 root_fd: Some(root_fd),
                                 holders_fd: Some(holders_fd),
@@ -1043,7 +1039,6 @@ impl BootFlockLease {
                                     lock_dir: dir,
                                     slot_index: Some(k),
                                     owner_pid,
-                                    inherited: AtomicBool::new(false),
                                     root_inode: Some(root_inode),
                                     root_fd: Some(root_fd),
                                     holders_fd: Some(holders_fd),
@@ -1154,58 +1149,19 @@ impl BootFlockLease {
     }
 
     /// Record that `Command::spawn()` succeeded and the child process now owns the
-    /// inherited lock descriptors, suppressing metadata unlink in `Drop`.
-    pub fn commit_inherited(&self) {
-        self.inherited.store(true, Ordering::Release);
-    }
+    /// inherited lock descriptors. `Drop` verifies live kernel `LOCK_SH` custody on
+    /// `holders/<pid>` before unlinking metadata, so callers retain this explicit
+    /// post-spawn marker without relying on process-local boolean tracking.
+    pub fn commit_inherited(&self) {}
 }
 
 #[cfg(unix)]
-fn acquire_shared_holder(
-    root_inode: (u64, u64),
-    root_fd: RawFd,
-    holders_fd: RawFd,
+fn build_holder_record(
     owner_pid: u32,
     exclusive: bool,
     cap: usize,
     slot_index: Option<usize>,
-) -> Result<Option<Arc<OwnedFd>>, String> {
-    let mut map = active_holders().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = map.get_mut(&root_inode) {
-        if entry.active_in_process > 0 && entry.holder_fd.is_some() {
-            entry.active_in_process += 1;
-            return Ok(entry.holder_fd.clone());
-        }
-    }
-    let holder_fd = publish_holder(
-        root_fd,
-        holders_fd,
-        owner_pid,
-        exclusive,
-        cap,
-        slot_index,
-    )?
-    .map(Arc::new);
-    map.insert(
-        root_inode,
-        ActiveHolderState {
-            active_in_process: 1,
-            inherited_alive: false,
-            holder_fd: holder_fd.clone(),
-        },
-    );
-    Ok(holder_fd)
-}
-
-#[cfg(unix)]
-fn publish_holder(
-    root_fd: RawFd,
-    holders_fd: RawFd,
-    owner_pid: u32,
-    exclusive: bool,
-    cap: usize,
-    slot_index: Option<usize>,
-) -> Result<Option<OwnedFd>, String> {
+) -> String {
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1229,7 +1185,101 @@ fn publish_holder(
     if let Some(slot) = slot_index {
         lines.push(format!("slot={slot}"));
     }
-    let record = lines.join("\n") + "\n";
+    lines.join("\n") + "\n"
+}
+
+#[cfg(unix)]
+fn acquire_shared_holder(
+    root_inode: (u64, u64),
+    root_fd: RawFd,
+    holders_fd: RawFd,
+    owner_pid: u32,
+    exclusive: bool,
+    cap: usize,
+    slot_index: Option<usize>,
+) -> Result<Option<Arc<OwnedFd>>, String> {
+    let mut map = active_holders().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = map.get_mut(&root_inode) {
+        if entry.active_in_process > 0 {
+            entry.active_in_process += 1;
+            return Ok(entry.holder_fd.clone());
+        }
+    }
+
+    let pid_name = owner_pid.to_string();
+    let mut existing_holder_fd: Option<OwnedFd> = None;
+    let mut external_locked = false;
+    for retry in 0..2 {
+        match open_safe_regular(holders_fd, &pid_name, libc::O_RDONLY, 0, true) {
+            Ok(fd) => match flock_nb(fd.as_raw_fd(), libc::LOCK_EX) {
+                Ok(true) => {
+                    // Unlocked dead-holder residue: drop probe and replace cleanly below.
+                    drop(fd);
+                    break;
+                }
+                Ok(false) => {
+                    // Live flock exists on holders/<pid>. Re-lock with LOCK_SH on the same
+                    // inode so any inherited child's holder_fd stays attached to holders/<pid>.
+                    if matches!(flock_nb(fd.as_raw_fd(), libc::LOCK_SH), Ok(true)) {
+                        existing_holder_fd = Some(fd);
+                        break;
+                    }
+                    // LOCK_EX is held externally (or transiently by holder_entry_live).
+                    drop(fd);
+                    if retry == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    external_locked = true;
+                    break;
+                }
+                Err(_) => {
+                    drop(fd);
+                    break;
+                }
+            },
+            Err(_) => break,
+        }
+    }
+
+    let holder_fd = if let Some(fd) = existing_holder_fd {
+        let record = build_holder_record(owner_pid, exclusive, cap, slot_index);
+        let _ = write_atomic_entry(root_fd, "owner", &record, 0o644);
+        Some(Arc::new(fd))
+    } else if external_locked {
+        None
+    } else {
+        publish_holder(
+            root_fd,
+            holders_fd,
+            owner_pid,
+            exclusive,
+            cap,
+            slot_index,
+        )?
+        .map(Arc::new)
+    };
+
+    map.insert(
+        root_inode,
+        ActiveHolderState {
+            active_in_process: 1,
+            holder_fd: holder_fd.clone(),
+        },
+    );
+    Ok(holder_fd)
+}
+
+#[cfg(unix)]
+fn publish_holder(
+    root_fd: RawFd,
+    holders_fd: RawFd,
+    owner_pid: u32,
+    exclusive: bool,
+    cap: usize,
+    slot_index: Option<usize>,
+) -> Result<Option<OwnedFd>, String> {
+    let record = build_holder_record(owner_pid, exclusive, cap, slot_index);
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1253,7 +1303,7 @@ fn publish_holder(
         let fd = OwnedFd(raw);
         let _ = unsafe { libc::fchmod(fd.as_raw_fd(), 0o644) };
         if write_all_fd(fd.as_raw_fd(), record.as_bytes()).is_ok()
-            && unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) } == 0
+            && unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_SH) } == 0
             && unsafe { libc::renameat(holders_fd, ctmp.as_ptr(), holders_fd, cpid.as_ptr()) } == 0
         {
             holder_fd = Some(fd);
@@ -1270,44 +1320,101 @@ impl Drop for BootFlockLease {
         #[cfg(unix)]
         {
             if !self.uncapped {
-                let was_inherited = self.inherited.load(Ordering::Acquire);
                 let mut map = active_holders().lock().unwrap_or_else(|e| e.into_inner());
-                let should_unlink = if let Some(key) = self.root_inode {
+                let check_unlink = if let Some(key) = self.root_inode {
                     if let Some(entry) = map.get_mut(&key) {
-                        if was_inherited {
-                            entry.inherited_alive = true;
-                        }
                         entry.active_in_process = entry.active_in_process.saturating_sub(1);
                         if entry.active_in_process == 0 {
-                            let inherited_alive = entry.inherited_alive;
                             map.remove(&key);
-                            !inherited_alive
+                            true
                         } else {
                             false
                         }
                     } else {
-                        !was_inherited
+                        true
                     }
                 } else {
-                    !was_inherited
+                    true
                 };
 
-                if should_unlink {
+                // Release this lease's holder_fd before probing under `active_holders()` so
+                // inherited child FDs (and only those) keep `holders/<pid>` locked.
+                self.holder_fd.take();
+
+                if check_unlink {
+                    let pid_name = self.owner_pid.to_string();
+                    let mut should_unlink = true;
                     if let Some(ref hfd) = self.holders_fd {
-                        if let Ok(cname) = cstr(&self.owner_pid.to_string()) {
-                            unsafe { libc::unlinkat(hfd.as_raw_fd(), cname.as_ptr(), 0) };
+                        for retry in 0..2 {
+                            match open_safe_regular(
+                                hfd.as_raw_fd(),
+                                &pid_name,
+                                libc::O_RDONLY,
+                                0,
+                                false,
+                            ) {
+                                Ok(probe_fd) => {
+                                    match flock_nb(probe_fd.as_raw_fd(), libc::LOCK_EX) {
+                                        Ok(true) => {
+                                            should_unlink = true;
+                                            break;
+                                        }
+                                        Ok(false) => {
+                                            if matches!(
+                                                flock_nb(probe_fd.as_raw_fd(), libc::LOCK_SH),
+                                                Ok(true)
+                                            ) {
+                                                should_unlink = false;
+                                                break;
+                                            }
+                                            drop(probe_fd);
+                                            if retry == 0 {
+                                                std::thread::sleep(Duration::from_millis(1));
+                                                continue;
+                                            }
+                                            should_unlink = false;
+                                            break;
+                                        }
+                                        Err(_) => {
+                                            should_unlink = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(err) if err.raw_os_error() == Some(libc::ENOENT) => {
+                                    should_unlink = true;
+                                    break;
+                                }
+                                Err(_) => {
+                                    should_unlink = false;
+                                    break;
+                                }
+                            }
                         }
                     }
-                    if let Some(ref rfd) = self.root_fd {
-                        if let Ok(text) = read_safe_entry(rfd.as_raw_fd(), "owner", MAX_TEXT_BYTES) {
-                            if text.contains(&format!("pid={}\n", self.owner_pid)) {
-                                if let Ok(cowner) = cstr("owner") {
-                                    unsafe { libc::unlinkat(rfd.as_raw_fd(), cowner.as_ptr(), 0) };
+
+                    if should_unlink {
+                        if let Some(ref hfd) = self.holders_fd {
+                            if let Ok(cname) = cstr(&pid_name) {
+                                unsafe { libc::unlinkat(hfd.as_raw_fd(), cname.as_ptr(), 0) };
+                            }
+                        }
+                        if let Some(ref rfd) = self.root_fd {
+                            if let Ok(text) =
+                                read_safe_entry(rfd.as_raw_fd(), "owner", MAX_TEXT_BYTES)
+                            {
+                                if text.contains(&format!("pid={}\n", self.owner_pid)) {
+                                    if let Ok(cowner) = cstr("owner") {
+                                        unsafe {
+                                            libc::unlinkat(rfd.as_raw_fd(), cowner.as_ptr(), 0)
+                                        };
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                drop(map);
             }
             // Drop FDs cleanly if not already handed across exec.
             self.holder_fd.take();
@@ -1322,6 +1429,22 @@ impl Drop for BootFlockLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn flock_test_lock() -> &'static std::sync::RwLock<()> {
+        static LOCK: OnceLock<std::sync::RwLock<()>> = OnceLock::new();
+        LOCK.get_or_init(|| std::sync::RwLock::new(()))
+    }
+
+    #[cfg(unix)]
+    fn flock_read_guard() -> std::sync::RwLockReadGuard<'static, ()> {
+        flock_test_lock().read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(unix)]
+    fn flock_write_guard() -> std::sync::RwLockWriteGuard<'static, ()> {
+        flock_test_lock().write().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn uncapped_app_boot_bypasses_token_pool() {
@@ -1351,6 +1474,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn token_pool_enforces_concurrency_cap_and_exclusive_lock() {
+        let _guard = flock_read_guard();
         let dir = std::env::temp_dir().join(format!(
             "ss-flock-cap-{}-{}",
             std::process::id(),
@@ -1382,6 +1506,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn hardens_against_symlinks_and_fifos_per_3021() {
+        let _guard = flock_read_guard();
         let dir = std::env::temp_dir().join(format!("ss-flock-3021-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1414,6 +1539,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn interoperates_with_python_ns_flock_pool() {
+        let _guard = flock_write_guard();
         let ns_flock_py = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/core/ns_flock.py");
         assert!(
@@ -1483,6 +1609,7 @@ pool.release()
     #[cfg(unix)]
     #[test]
     fn concurrent_max_6_overflow_and_sigkill_reclamation() {
+        let _guard = flock_write_guard();
         let core_py = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/core/ns_flock.py");
         let legacy_py = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1567,6 +1694,7 @@ pool.release()
     #[cfg(unix)]
     #[test]
     fn concurrent_same_pid_leases_do_not_clobber_holder_metadata() {
+        let _guard = flock_read_guard();
         let dir = std::env::temp_dir().join(format!(
             "ss-flock-samepid-{}-{}",
             std::process::id(),
@@ -1591,6 +1719,7 @@ pool.release()
     #[cfg(unix)]
     #[test]
     fn failed_spawn_after_inherit_cleans_up_holder_metadata() {
+        let _guard = flock_write_guard();
         let dir = std::env::temp_dir().join(format!(
             "ss-flock-failspawn-{}-{}",
             std::process::id(),
@@ -1609,5 +1738,132 @@ pool.release()
             !leaked,
             "failed spawn after inherit_for_command must not leave stale holders/<pid> or owner files"
         );
+    }
+
+    #[cfg(unix)]
+    fn holder_entry_is_live_flock(holders_dir: &Path, name: &str) -> bool {
+        let Ok(hfd) = open_trusted_root(holders_dir, false, true) else {
+            return false;
+        };
+        let Ok(fd) = open_safe_regular(hfd.as_raw_fd(), name, libc::O_RDONLY, 0, false) else {
+            return false;
+        };
+        matches!(flock_nb(fd.as_raw_fd(), libc::LOCK_EX), Ok(false))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_lease_survives_second_acquire_and_uncommitted_drop() {
+        let _guard = flock_write_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-inherit-survive-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pid_name = std::process::id().to_string();
+        let holders_dir = dir.join("holders");
+        let holder_file = holders_dir.join(&pid_name);
+
+        // 1. Parent acquires Lease A, spawns Child A inheriting holder_fd, commits, and drops Lease A.
+        let lease_a = BootFlockLease::acquire(Some(&dir), 2, false, false).unwrap();
+        assert_eq!(lease_a.slot_index, Some(0));
+        let mut cmd_a = Command::new("python3");
+        cmd_a
+            .args(["-c", "import sys; sys.stdin.read()"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        lease_a.inherit_for_command(&mut cmd_a).unwrap();
+        let mut child_a = cmd_a.spawn().unwrap();
+        lease_a.commit_inherited();
+        drop(lease_a);
+
+        assert!(child_a.try_wait().unwrap().is_none());
+        assert!(holder_file.exists());
+        assert!(
+            holder_entry_is_live_flock(&holders_dir, &pid_name),
+            "holders/<pid> must stay live via Child A after parent drops Lease A"
+        );
+
+        // 2. Parent acquires Lease B in the same pool and drops it WITHOUT commit_inherited().
+        let lease_b = BootFlockLease::acquire(Some(&dir), 2, false, false).unwrap();
+        assert_eq!(lease_b.slot_index, Some(1));
+        drop(lease_b);
+
+        // 3. Child A's holders/<pid> and owner must still exist AND report live LOCK_EX contention.
+        assert!(
+            holder_file.exists(),
+            "uncommitted drop of Lease B must not unlink Child A's holders/<pid>"
+        );
+        assert!(
+            dir.join("owner").exists(),
+            "uncommitted drop of Lease B must not unlink owner while Child A lives"
+        );
+        assert!(
+            holder_entry_is_live_flock(&holders_dir, &pid_name),
+            "holders/<pid> must still hold live flock for Child A after uncommitted Lease B drop"
+        );
+        assert!(
+            BootFlockLease::acquire(Some(&dir), 2, true, false).is_err(),
+            "exclusive acquire must still fail while Child A holds shared slot"
+        );
+
+        // 4. Lease B2 inherited by Child B; Child B exits before Child A -> holders/<pid> stays live.
+        let lease_b2 = BootFlockLease::acquire(Some(&dir), 2, false, false).unwrap();
+        assert_eq!(lease_b2.slot_index, Some(1));
+        let mut cmd_b = Command::new("python3");
+        cmd_b
+            .args(["-c", "import sys; sys.stdin.read()"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        lease_b2.inherit_for_command(&mut cmd_b).unwrap();
+        let mut child_b = cmd_b.spawn().unwrap();
+        lease_b2.commit_inherited();
+        drop(lease_b2);
+
+        assert!(child_b.try_wait().unwrap().is_none());
+        assert!(
+            BootFlockLease::acquire(Some(&dir), 2, false, false).is_err(),
+            "cap=2 must be saturated with Child A and Child B running"
+        );
+
+        // Stop Child B while Child A keeps running.
+        drop(child_b.stdin.take());
+        let status_b = child_b.wait().unwrap();
+        assert!(status_b.success());
+
+        assert!(
+            holder_file.exists(),
+            "holders/<pid> must remain after Child B exits while Child A still runs"
+        );
+        assert!(
+            holder_entry_is_live_flock(&holders_dir, &pid_name),
+            "holders/<pid> must still report live flock for Child A after Child B exits"
+        );
+        assert!(
+            BootFlockLease::acquire(Some(&dir), 2, true, false).is_err(),
+            "exclusive acquire must still fail while Child A runs"
+        );
+
+        // Stop Child A and verify the pool drains and cleans up cleanly.
+        drop(child_a.stdin.take());
+        let status_a = child_a.wait().unwrap();
+        assert!(status_a.success());
+
+        assert!(
+            !holder_entry_is_live_flock(&holders_dir, &pid_name),
+            "holders/<pid> must no longer report live once both children exit"
+        );
+        let ex = BootFlockLease::acquire(Some(&dir), 2, true, false).unwrap();
+        assert!(ex.exclusive);
+        drop(ex);
+        assert!(!holder_file.exists());
+        assert!(!dir.join("owner").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

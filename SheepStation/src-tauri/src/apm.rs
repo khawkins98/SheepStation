@@ -10,6 +10,7 @@ use crate::mac_roman;
 
 pub const BS: usize = 512;
 pub const MAX_MAP_ENTRIES: usize = 4096;
+pub const MAX_GRAFT_SLACK_BYTES: u64 = 16 * 1024 * 1024;
 pub const DDM_SIG: u16 = 0x4552; // 'ER'
 pub const PM_SIG: u16 = 0x504D; // 'PM'
 pub const LK_SIG: u16 = 0x4C4B; // 'LK'
@@ -695,6 +696,41 @@ pub fn swap_entries_file(
     Ok(())
 }
 
+fn checked_graft_start(
+    disk_len: u64,
+    parts: &[Partition],
+    new_map_cnt: usize,
+) -> Result<(u32, u64), String> {
+    let mut max_part_end: u32 = 0;
+    for p in parts {
+        let end = p.start.checked_add(p.count).ok_or_else(|| {
+            format!(
+                "APM partition {} ({}) block range overflows u32 ({} + {})",
+                p.idx, p.ptype, p.start, p.count
+            )
+        })?;
+        max_part_end = max_part_end.max(end);
+    }
+    let part_end_bytes = (max_part_end as u64)
+        .checked_mul(BS as u64)
+        .ok_or_else(|| "APM partition end offset overflow".to_string())?;
+    let max_allowed_end = disk_len.saturating_add(MAX_GRAFT_SLACK_BYTES);
+    if part_end_bytes > max_allowed_end {
+        return Err(format!(
+            "APM partition end ({part_end_bytes} bytes) exceeds source disk size ({disk_len} bytes) beyond {MAX_GRAFT_SLACK_BYTES}-byte slack limit"
+        ));
+    }
+    let disk_blocks = u32::try_from(disk_len / BS as u64)
+        .map_err(|_| "source disk exceeds 32-bit APM block count".to_string())?;
+    let min_after_map = u32::try_from(new_map_cnt + 1)
+        .map_err(|_| "APM partition-map size overflow".to_string())?;
+    let new_start = disk_blocks.max(max_part_end).max(min_after_map);
+    let start_bytes = (new_start as u64)
+        .checked_mul(BS as u64)
+        .ok_or_else(|| "APM partition start offset overflow".to_string())?;
+    Ok((new_start, start_bytes))
+}
+
 /// Graft bare-HFS image `hfs` as an additional `Apple_HFS` partition onto `disk` bytes.
 pub fn graft_hfs(
     disk: &[u8],
@@ -755,21 +791,11 @@ pub fn graft_hfs(
         .ok_or_else(|| "APM partition-map size overflow".to_string())?;
     let hfs_blocks = u32::try_from(hfs.len().div_ceil(BS))
         .map_err(|_| "HFS image exceeds 32-bit APM block count".to_string())?;
-    let max_part_end = parts
-        .iter()
-        .map(|p| p.start.saturating_add(p.count))
-        .max()
-        .unwrap_or(0);
-    let min_after_map = u32::try_from(new_map_cnt + 1)
-        .map_err(|_| "APM partition-map size overflow".to_string())?;
-    let new_start = ((disk.len() / BS) as u32)
-        .max(max_part_end)
-        .max(min_after_map);
+    let (new_start, start_bytes_u64) = checked_graft_start(disk.len() as u64, &parts, new_map_cnt)?;
+    let start_bytes = usize::try_from(start_bytes_u64)
+        .map_err(|_| "APM partition start offset overflow".to_string())?;
 
     let mut out = disk.to_vec();
-    let start_bytes = (new_start as usize)
-        .checked_mul(BS)
-        .ok_or_else(|| "APM partition start offset overflow".to_string())?;
     if out.len() < start_bytes {
         out.resize(start_bytes, 0);
     }
@@ -785,7 +811,8 @@ pub fn graft_hfs(
     {
         return Err("APM output buffer too small for partition-map entry".into());
     }
-    let total = (out.len() / BS) as u32;
+    let total = u32::try_from(out.len() / BS)
+        .map_err(|_| "grafted APM disk exceeds 32-bit block count".to_string())?;
     write_be32(&mut out, DDM_BLK_COUNT, total.saturating_sub(1));
 
     let inferred = hfs_volname(hfs, 0).unwrap_or_else(|| "Untitled".to_string());
@@ -825,7 +852,7 @@ pub fn graft_hfs_files(
     reuse_free: bool,
 ) -> Result<usize, String> {
     let mut disk_file = File::open(disk_path).map_err(|e| e.to_string())?;
-    let disk_len = disk_file.metadata().map_err(|e| e.to_string())?.len() as usize;
+    let disk_len = disk_file.metadata().map_err(|e| e.to_string())?.len();
     let (_, parts) = parse_reader(&mut disk_file)?;
     if parts.is_empty() {
         return Err("source disk has no partitions".into());
@@ -873,11 +900,6 @@ pub fn graft_hfs_files(
 
     let hfs_blocks = u32::try_from(hfs_len.div_ceil(BS))
         .map_err(|_| "HFS image exceeds 32-bit APM block count".to_string())?;
-    let max_part_end = parts
-        .iter()
-        .map(|p| p.start.saturating_add(p.count))
-        .max()
-        .unwrap_or(0);
     let new_map_cnt = if replacing_free {
         old_map_cnt
     } else {
@@ -888,11 +910,11 @@ pub fn graft_hfs_files(
             "partition-map entry count {new_map_cnt} exceeds maximum {MAX_MAP_ENTRIES}"
         ));
     }
-    let min_after_map = u32::try_from(new_map_cnt + 1)
-        .map_err(|_| "APM partition-map size overflow".to_string())?;
-    let new_start = ((disk_len / BS) as u32)
-        .max(max_part_end)
-        .max(min_after_map);
+    let header_bytes = new_map_cnt
+        .checked_add(1)
+        .and_then(|blocks| blocks.checked_mul(BS))
+        .ok_or_else(|| "APM partition-map size overflow".to_string())?;
+    let (new_start, start_bytes) = checked_graft_start(disk_len, &parts, new_map_cnt)?;
 
     if disk_path != out_path {
         std::fs::copy(disk_path, out_path).map_err(|e| e.to_string())?;
@@ -903,7 +925,6 @@ pub fn graft_hfs_files(
         .open(out_path)
         .map_err(|e| e.to_string())?;
 
-    let start_bytes = new_start as u64 * BS as u64;
     let cur_len = out.metadata().map_err(|e| e.to_string())?.len();
     if cur_len < start_bytes {
         out.set_len(start_bytes).map_err(|e| e.to_string())?;
@@ -918,10 +939,11 @@ pub fn graft_hfs_files(
         let pad = vec![0u8; BS - (hfs_len % BS)];
         out.write_all(&pad).map_err(|e| e.to_string())?;
     }
-    let final_len = out.stream_position().map_err(|e| e.to_string())? as usize;
-    let total = (final_len / BS) as u32;
+    let final_len = out.stream_position().map_err(|e| e.to_string())?;
+    let total = u32::try_from(final_len / BS as u64)
+        .map_err(|_| "grafted APM disk exceeds 32-bit block count".to_string())?;
 
-    let mut hdr = vec![0u8; (new_map_cnt + 1) * BS];
+    let mut hdr = vec![0u8; header_bytes];
     out.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     out.read_exact(&mut hdr).map_err(|e| e.to_string())?;
 
@@ -1092,5 +1114,61 @@ mod tests {
             "apm::parse_reader must return Err on corrupt pmMapBlkCnt=u32::MAX instead of aborting: {:?}",
             out.status
         );
+    }
+
+    #[test]
+    fn graft_hfs_rejects_corrupt_huge_partition_offsets_without_oom() {
+        let mut corrupt = vec![0u8; 4 * BS];
+        write_be16(&mut corrupt, 0, DDM_SIG);
+        set_pm_entry(
+            &mut corrupt,
+            1,
+            1,
+            100,
+            u32::MAX - 100,
+            b"Corrupt",
+            "Apple_HFS",
+            STATUS_WRITABLE,
+            0,
+            None,
+        );
+        let hfs = bare_bootable_hfs(4, "Target");
+        let err = graft_hfs(&corrupt, &hfs, true, None, false).unwrap_err();
+        assert!(
+            err.contains("slack limit") || err.contains("overflow"),
+            "unexpected error for huge partition end: {err}"
+        );
+
+        // Also reject u32 overflow in start + count.
+        set_pm_entry(
+            &mut corrupt,
+            1,
+            1,
+            u32::MAX,
+            4,
+            b"Overflow",
+            "Apple_HFS",
+            STATUS_WRITABLE,
+            0,
+            None,
+        );
+        let err_ovf = graft_hfs(&corrupt, &hfs, true, None, false).unwrap_err();
+        assert!(
+            err_ovf.contains("overflow"),
+            "unexpected error for start+count overflow: {err_ovf}"
+        );
+
+        // Streaming variant must also reject before copying or set_len.
+        let tmp = std::env::temp_dir().join(format!("ss-apm-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let disk_p = tmp.join("corrupt.dsk");
+        let hfs_p = tmp.join("target.hfs");
+        let out_p = tmp.join("out.dsk");
+        std::fs::write(&disk_p, &corrupt).unwrap();
+        std::fs::write(&hfs_p, &hfs).unwrap();
+        assert!(graft_hfs_files(&disk_p, &hfs_p, &out_p, true, None, false).is_err());
+        assert!(!out_p.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
