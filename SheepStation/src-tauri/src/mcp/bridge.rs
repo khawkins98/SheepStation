@@ -253,6 +253,14 @@ where
         }
     }
 
-    let _ = upstream.join();
+    // Shut down the socket before returning so the upstream thread cannot write further
+    // frames after server EOF or stdout failure. Do not block on `upstream.join()` unless
+    // the stdin reader has already finished: generic `R: Read` (e.g., an MCP host keeping
+    // stdin open) cannot be cancelled portably mid-read, and returning promptly lets
+    // `mcp-stdio-bridge` exit cleanly when the server closes the connection.
+    let _ = sock_reader.get_ref().shutdown(Shutdown::Both);
+    if upstream.is_finished() {
+        let _ = upstream.join();
+    }
     result
 }

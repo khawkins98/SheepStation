@@ -223,11 +223,19 @@ impl HfsPlusVolume {
         part_count: u64,
         resolve_overflow: bool,
     ) -> Result<Self, String> {
-        let part_byte = part_start * SECTOR;
-        let part_bytes = part_count * SECTOR;
-        checked_span(part_byte, part_bytes, reader.size(), "partition")?;
+        let part_byte = part_start
+            .checked_mul(SECTOR)
+            .ok_or_else(|| "overflow in partition start offset".to_string())?;
+        let part_bytes = part_count
+            .checked_mul(SECTOR)
+            .ok_or_else(|| "overflow in partition byte length".to_string())?;
+        let (_, part_end) = checked_span(part_byte, part_bytes, reader.size(), "partition")?;
 
-        let mdb = reader.read_at(part_byte + 2 * SECTOR, SECTOR as usize, "wrapper MDB")?;
+        let mdb_off = part_byte
+            .checked_add(2 * SECTOR)
+            .ok_or_else(|| "overflow in wrapper MDB offset".to_string())?;
+        checked_span(mdb_off, SECTOR, part_end, "wrapper MDB")?;
+        let mdb = reader.read_at(mdb_off, SECTOR as usize, "wrapper MDB")?;
         let wrapper = be16(&mdb, 0)? == 0x4244;
         let (base, volume_end) = if wrapper {
             if be16(&mdb, 124)? != 0x482B {
@@ -240,20 +248,27 @@ impl HfsPlusVolume {
             if alloc_size == 0 || !alloc_size.is_multiple_of(SECTOR) {
                 return Err("invalid wrapper allocation block size".into());
             }
-            let base = part_byte + alloc_start * SECTOR + embed_start * alloc_size;
+            let base = part_byte
+                .checked_add(alloc_start * SECTOR)
+                .and_then(|v| v.checked_add(embed_start * alloc_size))
+                .ok_or_else(|| "overflow in embedded HFS+ base offset".to_string())?;
             let embedded_bytes = embed_count * alloc_size;
             let (_, end) = checked_span(
                 base,
                 embedded_bytes,
-                part_byte + part_bytes,
+                part_end,
                 "embedded HFS+ volume",
             )?;
             (base, end)
         } else {
-            (part_byte, part_byte + part_bytes)
+            (part_byte, part_end)
         };
 
-        let vh = reader.read_at(base + 2 * SECTOR, SECTOR as usize, "HFS+ volume header")?;
+        let vh_off = base
+            .checked_add(2 * SECTOR)
+            .ok_or_else(|| "overflow in HFS+ volume header offset".to_string())?;
+        checked_span(vh_off, SECTOR, volume_end, "HFS+ volume header")?;
+        let vh = reader.read_at(vh_off, SECTOR as usize, "HFS+ volume header")?;
         let sig = be16(&vh, 0)?;
         let ver = be16(&vh, 2)?;
         if (sig != 0x482B && sig != 0x4858) || ver < 4 {
@@ -1151,5 +1166,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rom_data, b"NEWWORLD-ROM");
+    }
+
+    #[test]
+    fn open_rejects_huge_part_start_without_multiplication_overflow() {
+        let small = vec![0u8; 4096];
+        let mut reader = BytesDiskReader::new(&small);
+        assert!(HfsPlusVolume::open(&mut reader, u64::MAX / SECTOR + 1, 8, false).is_err());
     }
 }

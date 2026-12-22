@@ -1350,4 +1350,45 @@ mod tests {
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn bridge_exits_promptly_when_server_closes_socket_with_open_stdin() {
+        use std::fs::File;
+        use std::os::unix::io::FromRawFd;
+
+        let dir = temp_mcp_dir("bridge_eof");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+
+        let (rec, tok) = rt.clients.pair_client("Claude").unwrap();
+        let stream = connect_and_authenticate(&dir, &tok).unwrap();
+
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let pipe_read = unsafe { File::from_raw_fd(fds[0]) };
+        let pipe_write = unsafe { File::from_raw_fd(fds[1]) };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            let mut out = Vec::new();
+            let res = relay_stdio_stream(stream, pipe_read, &mut out);
+            let _ = tx.send(res);
+        });
+
+        // Revoke client while stdin pipe write end remains open (simulating MCP host waiting on server).
+        rt.revoke_client(&rec.client_id).unwrap();
+        let res = rx.recv_timeout(Duration::from_secs(2));
+        // Drop write end to unblock background thread if test fails.
+        drop(pipe_write);
+        let _ = handle.join();
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            res.is_ok(),
+            "relay_stdio_stream hung after server closed socket with open stdin"
+        );
+    }
 }

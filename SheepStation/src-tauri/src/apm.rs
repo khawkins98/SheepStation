@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::mac_roman;
 
 pub const BS: usize = 512;
+pub const MAX_MAP_ENTRIES: usize = 4096;
 pub const DDM_SIG: u16 = 0x4552; // 'ER'
 pub const PM_SIG: u16 = 0x504D; // 'PM'
 pub const LK_SIG: u16 = 0x4C4B; // 'LK'
@@ -151,8 +152,10 @@ pub fn parse_drivers(buf: &[u8]) -> Vec<DriverDescriptor> {
 }
 
 pub fn driver_boot_fields(buf: &[u8], idx: usize) -> Result<DriverBootFields, String> {
-    let e = idx * BS;
-    if e + BS > buf.len() {
+    let e = idx
+        .checked_mul(BS)
+        .ok_or_else(|| format!("partition entry {idx} out of bounds"))?;
+    if e.checked_add(BS).is_none_or(|end| end > buf.len()) {
         return Err(format!("partition entry {idx} out of bounds"));
     }
     Ok(DriverBootFields {
@@ -510,6 +513,11 @@ pub fn parse(buf: &[u8]) -> Result<(u32, Vec<Partition>), String> {
         return Err("block 1 is not a PM entry (not an APM disk?)".into());
     }
     let map_cnt = read_be32(buf, BS + PM_MAP_CNT)? as usize;
+    if map_cnt == 0 || map_cnt > MAX_MAP_ENTRIES {
+        return Err(format!(
+            "invalid APM partition-map entry count {map_cnt} (must be 1..={MAX_MAP_ENTRIES})"
+        ));
+    }
     let mut parts = Vec::with_capacity(map_cnt.min(64));
     for i in 1..=map_cnt {
         let off = i * BS;
@@ -539,6 +547,7 @@ pub fn parse(buf: &[u8]) -> Result<(u32, Vec<Partition>), String> {
 
 /// Stream-parse an APM header from disk without reading the whole multi-GiB disk into memory.
 pub fn parse_reader<R: Read + Seek>(reader: &mut R) -> Result<(u32, Vec<Partition>), String> {
+    let stream_len = reader.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
     reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut head = [0u8; 64 * BS];
     let n = read_up_to(reader, &mut head)?;
@@ -553,7 +562,20 @@ pub fn parse_reader<R: Read + Seek>(reader: &mut R) -> Result<(u32, Vec<Partitio
     } else {
         return Err("block 1 is not a PM entry (not an APM disk?)".into());
     };
-    let needed = (map_cnt + 1) * BS;
+    if map_cnt == 0 || map_cnt > MAX_MAP_ENTRIES {
+        return Err(format!(
+            "invalid APM partition-map entry count {map_cnt} (must be 1..={MAX_MAP_ENTRIES})"
+        ));
+    }
+    let needed = map_cnt
+        .checked_add(1)
+        .and_then(|blocks| blocks.checked_mul(BS))
+        .ok_or_else(|| format!("APM partition-map size overflows for {map_cnt} entries"))?;
+    if (needed as u64) > stream_len {
+        return Err(format!(
+            "APM header requires {needed} bytes for {map_cnt} entries, but stream is {stream_len} bytes"
+        ));
+    }
     if needed <= n {
         return parse(&head[..n]);
     }
@@ -576,8 +598,11 @@ fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, String> 
 }
 
 pub fn set_part_status(buf: &[u8], idx: usize, writable: bool) -> Result<Vec<u8>, String> {
-    let off = idx * BS + PM_STATUS;
-    if off + 4 > buf.len() {
+    let off = idx
+        .checked_mul(BS)
+        .and_then(|b| b.checked_add(PM_STATUS))
+        .ok_or_else(|| format!("partition {idx} out of bounds"))?;
+    if off.checked_add(4).is_none_or(|end| end > buf.len()) {
         return Err(format!("partition {idx} out of bounds"));
     }
     let mut out = buf.to_vec();
@@ -678,6 +703,9 @@ pub fn graft_hfs(
     name_bytes: Option<&[u8]>,
     reuse_free: bool,
 ) -> Result<(Vec<u8>, usize), String> {
+    if hfs.is_empty() {
+        return Err("HFS image is empty".into());
+    }
     let (_, parts) = parse(disk)?;
     if parts.is_empty() {
         return Err("source disk has no partitions".into());
@@ -711,22 +739,51 @@ pub fn graft_hfs(
         }
     }
 
-    let hfs_blocks = hfs.len().div_ceil(BS) as u32;
+    let new_map_cnt = if replacing_free {
+        old_map_cnt
+    } else {
+        old_map_cnt + 1
+    };
+    if new_map_cnt > MAX_MAP_ENTRIES {
+        return Err(format!(
+            "partition-map entry count {new_map_cnt} exceeds maximum {MAX_MAP_ENTRIES}"
+        ));
+    }
+    let header_bytes = new_map_cnt
+        .checked_add(1)
+        .and_then(|blocks| blocks.checked_mul(BS))
+        .ok_or_else(|| "APM partition-map size overflow".to_string())?;
+    let hfs_blocks = u32::try_from(hfs.len().div_ceil(BS))
+        .map_err(|_| "HFS image exceeds 32-bit APM block count".to_string())?;
     let max_part_end = parts
         .iter()
         .map(|p| p.start.saturating_add(p.count))
         .max()
         .unwrap_or(0);
-    let new_start = ((disk.len() / BS) as u32).max(max_part_end);
+    let min_after_map = u32::try_from(new_map_cnt + 1)
+        .map_err(|_| "APM partition-map size overflow".to_string())?;
+    let new_start = ((disk.len() / BS) as u32)
+        .max(max_part_end)
+        .max(min_after_map);
 
     let mut out = disk.to_vec();
-    let start_bytes = new_start as usize * BS;
+    let start_bytes = (new_start as usize)
+        .checked_mul(BS)
+        .ok_or_else(|| "APM partition start offset overflow".to_string())?;
     if out.len() < start_bytes {
         out.resize(start_bytes, 0);
     }
     out.extend_from_slice(hfs);
     if !hfs.len().is_multiple_of(BS) {
         out.resize(out.len() + (BS - (hfs.len() % BS)), 0);
+    }
+    if out.len() < header_bytes
+        || new_idx
+            .checked_add(1)
+            .and_then(|b| b.checked_mul(BS))
+            .is_none_or(|end| end > out.len())
+    {
+        return Err("APM output buffer too small for partition-map entry".into());
     }
     let total = (out.len() / BS) as u32;
     write_be32(&mut out, DDM_BLK_COUNT, total.saturating_sub(1));
@@ -738,11 +795,6 @@ pub fn graft_hfs(
         STATUS_WRITABLE
     } else {
         STATUS_LOCKED
-    };
-    let new_map_cnt = if replacing_free {
-        old_map_cnt
-    } else {
-        old_map_cnt + 1
     };
     set_pm_entry(
         &mut out,
@@ -809,6 +861,9 @@ pub fn graft_hfs_files(
 
     let mut hfs_file = File::open(hfs_path).map_err(|e| e.to_string())?;
     let hfs_len = hfs_file.metadata().map_err(|e| e.to_string())?.len() as usize;
+    if hfs_len == 0 {
+        return Err("HFS image is empty".into());
+    }
     let mut hfs_head = vec![0u8; (3 * BS).min(hfs_len)];
     hfs_file.read_exact(&mut hfs_head).map_err(|e| e.to_string())?;
     let inferred = hfs_volname(&hfs_head, 0).unwrap_or_else(|| "Untitled".to_string());
@@ -816,18 +871,28 @@ pub fn graft_hfs_files(
         .map(encode_latin1_bytes)
         .unwrap_or_else(|| encode_latin1_bytes(&inferred));
 
-    let hfs_blocks = hfs_len.div_ceil(BS) as u32;
+    let hfs_blocks = u32::try_from(hfs_len.div_ceil(BS))
+        .map_err(|_| "HFS image exceeds 32-bit APM block count".to_string())?;
     let max_part_end = parts
         .iter()
         .map(|p| p.start.saturating_add(p.count))
         .max()
         .unwrap_or(0);
-    let new_start = ((disk_len / BS) as u32).max(max_part_end);
     let new_map_cnt = if replacing_free {
         old_map_cnt
     } else {
         old_map_cnt + 1
     };
+    if new_map_cnt > MAX_MAP_ENTRIES {
+        return Err(format!(
+            "partition-map entry count {new_map_cnt} exceeds maximum {MAX_MAP_ENTRIES}"
+        ));
+    }
+    let min_after_map = u32::try_from(new_map_cnt + 1)
+        .map_err(|_| "APM partition-map size overflow".to_string())?;
+    let new_start = ((disk_len / BS) as u32)
+        .max(max_part_end)
+        .max(min_after_map);
 
     if disk_path != out_path {
         std::fs::copy(disk_path, out_path).map_err(|e| e.to_string())?;
@@ -979,5 +1044,53 @@ mod tests {
         assert!(sparts[5].writable());
         assert_eq!(sparts[6].name, "Installer");
         assert!(!sparts[6].writable());
+    }
+
+    #[test]
+    fn graft_hfs_rejects_empty_hfs_without_slice_panic() {
+        let mut min_disk = vec![0u8; 2 * BS];
+        write_be16(&mut min_disk, 0, DDM_SIG);
+        set_pm_entry(
+            &mut min_disk,
+            1,
+            1,
+            1,
+            1,
+            b"Apple",
+            "Apple_partition_map",
+            0x3F,
+            0,
+            None,
+        );
+        assert!(graft_hfs(&min_disk, &[], true, None, false).is_err());
+    }
+
+    #[test]
+    #[ignore = "child probe for corrupt pmMapBlkCnt OOM/abort"]
+    fn parse_reader_huge_map_cnt_child() {
+        let mut bad = vec![0u8; 2048];
+        write_be16(&mut bad, 0, DDM_SIG);
+        write_be16(&mut bad, BS, PM_SIG);
+        write_be32(&mut bad, BS + PM_MAP_CNT, u32::MAX);
+        let mut cur = std::io::Cursor::new(&bad);
+        assert!(parse_reader(&mut cur).is_err());
+    }
+
+    #[test]
+    fn parse_reader_rejects_oversized_map_cnt_without_oom() {
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "apm::tests::parse_reader_huge_map_cnt_child",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "apm::parse_reader must return Err on corrupt pmMapBlkCnt=u32::MAX instead of aborting: {:?}",
+            out.status
+        );
     }
 }
