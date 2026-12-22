@@ -56,8 +56,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            autoconf automake build-essential clang file pkg-config \
-            binutils-m68k-linux-gnu libvdeplug-dev libvncserver-dev libsdl2-dev
+            autoconf automake build-essential clang cmake curl file ninja-build pkg-config \
+            binutils-m68k-linux-gnu libvdeplug-dev libvncserver-dev \
+            libx11-dev libxext-dev libwayland-dev libxkbcommon-dev
+
+      - name: Build and install SDL3 3.2.8
+        run: |
+          set -euo pipefail
+          if pkg-config --exists sdl3; then
+            exit 0
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz" -o "$tmp/sdl3.tar.gz"
+          echo "13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03  $tmp/sdl3.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/sdl3.tar.gz" -C "$tmp"
+          cmake -S "$tmp/SDL3-3.2.8" -B "$tmp/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF
+          cmake --build "$tmp/build"
+          sudo cmake --install "$tmp/build"
+          sudo ldconfig
+          pkg-config --modversion sdl3
 
       # Kept despite machine-tests.yml -- see the header. This is the only AArch64
       # run of the host-page-protection and arena-alias tests, which read the host
@@ -65,9 +84,9 @@ jobs:
       - name: Portable machine unit tests (ARM64 run; not a duplicate -- see header)
         run: make -C SheepShaver/src/machine check-portable
 
-      - name: Configure and link SheepShaver with SDL2
+      - name: Configure and link SheepShaver with SDL3
         working-directory: SheepShaver
-        run: tools/sdl2-link-gate.sh
+        run: tools/sdl3-link-gate.sh
 
       - name: Verify the measured 64-bit addressing mode
         run: |
@@ -76,7 +95,7 @@ jobs:
           makefile=SheepShaver/src/Unix/Makefile
           macros=/tmp/address-macros.txt
           echo "Address-related definitions in config.h:"
-          grep -nE 'NATMEM_OFFSET|REAL_ADDRESSING|DIRECT_ADDRESSING' "$config" || true
+          grep -nE 'USE_SDL3|NATMEM_OFFSET|REAL_ADDRESSING|DIRECT_ADDRESSING' "$config" || true
           echo "Address-mode -D flags in Makefile:"
           grep -nE -- '(^|[[:space:]])-D(REAL_ADDRESSING|DIRECT_ADDRESSING)(=|[[:space:]]|$)' "$makefile" || true
           printf '#include "sysdeps.h"\n' | g++ \
@@ -84,14 +103,15 @@ jobs:
             -I SheepShaver/src/kpx_cpu/include -I SheepShaver/src/kpx_cpu/src \
             -DHAVE_CONFIG_H -dM -E -x c++ - >"$macros"
           echo "Effective address-mode macros after sysdeps.h:"
-          grep -E 'NATMEM_OFFSET|REAL_ADDRESSING|DIRECT_ADDRESSING' "$macros" || true
-          if ! grep -qE '^#define NATMEM_OFFSET ' "$macros" || \
+          grep -E 'USE_SDL3|NATMEM_OFFSET|REAL_ADDRESSING|DIRECT_ADDRESSING' "$macros" || true
+          if ! grep -qE '^#define USE_SDL3 1$' "$macros" || \
+             ! grep -qE '^#define NATMEM_OFFSET ' "$macros" || \
              ! grep -qE '^#define DIRECT_ADDRESSING 1$' "$macros" || \
              grep -qE '^#define REAL_ADDRESSING 1$' "$macros"; then
-            echo "::error::64-bit ARM Linux did not select NATMEM direct addressing"
+            echo "::error::64-bit ARM Linux did not select USE_SDL3 + NATMEM direct addressing"
             exit 1
           fi
-          echo "VERIFIED: NATMEM direct addressing is active; REAL_ADDRESSING is not"
+          echo "VERIFIED: USE_SDL3 and NATMEM direct addressing are active; REAL_ADDRESSING is not"
 
       - name: Complete offline tier including native AArch64 JIT
         run: |
@@ -99,6 +119,6 @@ jobs:
           NS_HARNESS_BATCH=1 make -C SheepShaver test-all-offline | tee /tmp/offline-gates.log
           grep -Eq '^METRIC score=100$' /tmp/offline-gates.log
 
-      - name: Configure and link the separate SDL2 VOSF leg
+      - name: Configure and link the separate SDL3 VOSF leg
         working-directory: SheepShaver
-        run: tools/sdl2-link-gate.sh --enable-vosf
+        run: tools/sdl3-link-gate.sh --enable-vosf

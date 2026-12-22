@@ -652,7 +652,6 @@ class StringFastpathTest(unittest.TestCase):
             "-DMACHINE_PROFILE_STANDALONE_TEST",
             f"-I{SHEEP_DIR / 'src' / 'include'}",
             f"-I{SHEEP_DIR / 'src' / 'kpx_cpu'}",
-            f"-I{SHEEP_DIR.parent / 'shared' / 'include'}",
         ]
         cls.dep_objs = []
         for idx, dep in enumerate(COMMON_DEPS):

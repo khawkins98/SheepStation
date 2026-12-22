@@ -11,7 +11,7 @@
  *  The contract under test: no motion is lost. Whatever is truncated off one
  *  event must be carried into the next.
  */
-#include "../../../shared/include/motion_accumulator.h"
+#include "../include/motion_accumulator.h"
 
 #include <assert.h>
 #include <math.h>

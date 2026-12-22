@@ -17,7 +17,7 @@
  *    DOES NOT PROVE - guest binding or OHCI scheduling; those are covered by the live
  *              boot controls and test_dev_usb_ohci respectively.
  */
-#include "../../../shared/include/usb_hid_mouse.h"
+#include "../include/usb_hid_mouse.h"
 
 #include <assert.h>
 #include <stdio.h>

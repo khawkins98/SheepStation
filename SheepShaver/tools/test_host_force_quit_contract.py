@@ -11,7 +11,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = (ROOT / "src/Unix/main_unix.cpp").read_text()
 SHARED_MAIN = (ROOT / "src/main.cpp").read_text()
-WINDOWS = (ROOT / "src/Windows/main_windows.cpp").read_text()
 SDL3 = (ROOT / "src/SDL/video_sdl3.cpp").read_text()
 
 
@@ -68,29 +67,6 @@ class HostForceQuitContract(unittest.TestCase):
             jump.index("host_force_quit_request.requested()"),
             jump.index("emul_ppc(entry);"),
         )
-
-    def test_windows_uses_the_same_sticky_lifecycle(self):
-        request = body(
-            WINDOWS,
-            "void RequestHostForceQuit(void)",
-            "/*\n *  Pause/resume emulator",
-        )
-        self.assertLess(
-            request.index("host_force_quit_request.request();"),
-            request.index("ns_request_cpu_exec_return();"),
-        )
-        jump = body(
-            WINDOWS,
-            "void jump_to_rom(uint32 entry)",
-            "/*\n *  Quit emulator",
-        )
-        self.assertLess(jump.index("init_emul_ppc();"), jump.index("requested()"))
-        self.assertLess(jump.index("requested()"), jump.index("emul_ppc(entry);"))
-        launch_begin = WINDOWS.index("jump_to_rom(ROMBase + 0x310000);")
-        launch_end = WINDOWS.index("static void Quit(void)", launch_begin)
-        launch = WINDOWS[launch_begin:launch_end]
-        self.assertLess(launch.index("jump_to_rom("), launch.index("consume()"))
-        self.assertLess(launch.index("consume()"), launch.index("Quit();"))
 
     def test_native_ppc_never_borrows_emulation_return_stack(self):
         request = body(

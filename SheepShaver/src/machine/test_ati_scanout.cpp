@@ -1,6 +1,6 @@
 /* Unit tests for the SDL-independent native Rage128 scanout conversion. */
-#include "../../../shared/include/ati_scanout.h"
-#include "../../../shared/include/vnc_pixel_order.h"
+#include "../include/ati_scanout.h"
+#include "../include/vnc_pixel_order.h"
 
 #include <assert.h>
 #include <stdio.h>

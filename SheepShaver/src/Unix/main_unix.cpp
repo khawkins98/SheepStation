@@ -179,7 +179,7 @@
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
-#include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
+#include "../include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
 /*
  * Clean-room closed-loop USB pointer convergence and button-edge synchronization.
  *
@@ -193,7 +193,7 @@
  * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock,
  * leaving F5 relative capture, ADB hw_mouse_button_queue, and VNC trace intact.
  */
-#include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
+#include "../include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
 #include "dev_pci_config.h" // #328: UniNorth PCI config-mechanism stub (NS_M18_PCI_SCAN)
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
 #include "dev_display.h"   // #336: display-owned VBL control BAR + INTA
@@ -5619,7 +5619,7 @@ static void usb_hid_apply_diagnostic_identity(void)
 		}
 	}
 }
-#include "../../../shared/include/native_pointer_trace.h"
+#include "../include/native_pointer_trace.h"
 static NsPointerTrace ns_native_pointer_trace = {};
 static MMIOPinnedRegionLock ns_native_pointer_lock;
 static std::atomic<bool> ns_native_pointer_trace_on{false};

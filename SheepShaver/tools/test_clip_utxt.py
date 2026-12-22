@@ -17,7 +17,7 @@ import unittest
 TOOLS_DIR = Path(__file__).resolve().parent
 SHEEPSHAVER_DIR = TOOLS_DIR.parent
 REPO_ROOT = SHEEPSHAVER_DIR.parent
-MACOSX_DIR = REPO_ROOT / "shared" / "MacOSX"
+MACOSX_DIR = REPO_ROOT / "SheepShaver" / "src" / "MacOSX"
 CLIP_HEADER = MACOSX_DIR / "clip_utxt_conv.h"
 CLIP_MM = MACOSX_DIR / "clip_macosx64.mm"
 EMUL_OP = SHEEPSHAVER_DIR / "src" / "emul_op.cpp"

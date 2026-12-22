@@ -354,21 +354,16 @@ class SignSide(unittest.TestCase):
                          "the built binary would now be inside src_tree_hash")
 
     def test_tracked_source_symlinks_stay_within_declared_scope(self):
-        """A new compiled symlink target outside v2 requires a scope review/version."""
+        """After collapsing shared/ symlinks (#98 2C), no tracked source symlinks remain."""
         repo = TOOLS.parents[1]
         entries = subprocess.check_output(
             ["git", "ls-files", "--stage", "-z", "SheepShaver/src"], cwd=repo, timeout=60)
-        roots = [(repo / "SheepShaver/src").resolve(), (repo / "shared").resolve()]
         links = []
         for entry in entries.split(b"\0"):
             if not entry.startswith(b"120000 "):
                 continue
-            path = os.fsdecode(entry.split(b"\t", 1)[1])
-            target = (repo / path).resolve()
-            links.append(path)
-            self.assertTrue(any(target.is_relative_to(root) for root in roots),
-                            f"{path} resolves outside ss-src-shared-v2: {target}")
-        self.assertTrue(links, "scope audit must exercise real source symlinks")
+            links.append(os.fsdecode(entry.split(b"\t", 1)[1]))
+        self.assertEqual(links, [], f"unexpected tracked source symlinks remain: {links}")
 
     def test_script_self_test_passes(self):
         """boot-signature.sh --self-test asserts the SIGN side against live git repos

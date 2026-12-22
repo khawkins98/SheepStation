@@ -1,5 +1,5 @@
 /* Production-shared USB/ADB mouse-button transition gate (#890). */
-#include "../../../shared/include/adb_button_queue.h"
+#include "../include/adb_button_queue.h"
 
 #include <assert.h>
 #include <stdio.h>

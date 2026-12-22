@@ -13,8 +13,7 @@ JITDIR   = ../src/kpx_cpu/src/cpu/jit/aarch64
 # checkout used to hide this omission behind a stale ppc-jit.o; a clean worktree
 # could build SheepShaver and then fail here with "sysdeps.h file not found".
 INCLUDES = -I$(JITDIR) -I../src/kpx_cpu/src -I../src/kpx_cpu \
-	-I../src/include -I../src/Unix \
-	-I../../shared/include -I../../shared/CrossPlatform
+	-I../src/include -I../src/Unix -I../src/CrossPlatform
 
 # The raw 4 MiB OldWorld TNT ROM comes from the asset registry (rom-copland-tnt in
 # ../tools/assets.toml), the same source `make test-rom` uses; ROM=/path overrides it.

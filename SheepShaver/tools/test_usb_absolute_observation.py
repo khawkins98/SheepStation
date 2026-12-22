@@ -24,7 +24,7 @@ class UsbAbsoluteObservationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.main = (ROOT / MAIN_PATH).read_text()
-        adb = (ROOT / 'shared/adb.cpp').read_text()
+        adb = (ROOT / 'SheepShaver/src/adb.cpp').read_text()
         signature = 'static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)'
         cls.body = function(cls.main, signature)
         cdm_start = cls.main.index('static bool usb_host_mouse_guest_cursor_visible(void)')
@@ -50,7 +50,7 @@ class UsbAbsoluteObservationTest(unittest.TestCase):
             binary = Path(directory) / 'fixture'
             cpp.write_text(self.fixture.replace('@CANDIDATE@', body))
             compiled = subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                            '-include', 'initializer_list', '-I', str(ROOT / 'shared/include'),
+                            '-include', 'initializer_list', '-I', str(ROOT / 'SheepShaver/src/include'),
                             str(cpp), '-o', str(binary)], capture_output=True, text=True, timeout=120)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             return subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)

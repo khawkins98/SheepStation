@@ -31,7 +31,7 @@ from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
-MACOSX_DIR = REPO_ROOT / "shared" / "MacOSX"
+MACOSX_DIR = REPO_ROOT / "SheepShaver" / "src" / "MacOSX"
 HEADER = MACOSX_DIR / "clip_font_map.h"
 CLIP_MM = MACOSX_DIR / "clip_macosx64.mm"
 

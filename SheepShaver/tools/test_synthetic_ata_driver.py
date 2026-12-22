@@ -83,7 +83,7 @@ class DriverArtifactCase(unittest.TestCase):
                 gen_ata_overlay.emit()
             subprocess.run(["c++", "-std=c++11", "-DMACHINE_PROFILE_STANDALONE_TEST",
                             "-DSS_ATA_OVERLAY", "-I", tmp, "-I../src/include",
-                            "-I../../shared/include", "-include", "cstdint", "-include", "cstring",
+                            "-include", "cstdint", "-include", "cstring",
                             "-include", "cstdlib", "-include", "cstdio", "-include", "cassert",
                             "ata_overlay_fixture.cpp", "../src/machine/dev_atapi.cpp", "-o", exe],
                            cwd=tools, check=True, timeout=120)

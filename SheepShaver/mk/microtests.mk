@@ -338,7 +338,7 @@ ui-introspect-serialize-test:
 # NOT part of test-all-offline.
 test-sdl-mainthread:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
-	$(CXX) -std=c++17 -Wall $$(pkg-config --cflags sdl3) -o $(HOST_TEST_BIN_DIR)/video_sdl3_mainthread_test ../shared/SDL/video_sdl3_mainthread_test.cpp $$(pkg-config --libs sdl3)
+	$(CXX) -std=c++17 -Wall $$(pkg-config --cflags sdl3) -o $(HOST_TEST_BIN_DIR)/video_sdl3_mainthread_test src/SDL/video_sdl3_mainthread_test.cpp $$(pkg-config --libs sdl3)
 	$(HOST_TEST_BIN_DIR)/video_sdl3_mainthread_test
 
 # Copied endpoint ownership, overflow and last-phase reset semantics.

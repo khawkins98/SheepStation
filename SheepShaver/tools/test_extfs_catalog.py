@@ -1600,7 +1600,7 @@ class ExtFSCatalogTest(unittest.TestCase):
             raise unittest.SkipTest('no C++ compiler on PATH')
         cls.scratch = tempfile.TemporaryDirectory(prefix='extfs-catalog-')
         cls.addClassCleanup(cls.scratch.cleanup)
-        source = (ROOT / 'shared/extfs.cpp').read_text(encoding='latin-1')
+        source = (ROOT / 'SheepShaver/src/extfs.cpp').read_text(encoding='latin-1')
         state, bodies, has_vcb_volinfo = extract_catalog_sources(source)
         # Keep compatibility with pre-fix tree if testing red-first.
         _ = has_vcb_volinfo
@@ -1612,7 +1612,7 @@ class ExtFSCatalogTest(unittest.TestCase):
         cls.binary = Path(cls.scratch.name) / 'catalog'
         compiled = subprocess.run(
             [cxx, '-O2', '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-parameter',
-             '-I', str(ROOT / 'shared/include'), '-I', str(ROOT / 'SheepShaver/src/include'),
+             '-I', str(ROOT / 'SheepShaver/src/include'), '-I', str(ROOT / 'SheepShaver/src/include'),
              str(cpp), '-o', str(cls.binary)],
             capture_output=True, text=True, timeout=120)
         if compiled.returncode:
@@ -1735,6 +1735,8 @@ class ExtFSCatalogTest(unittest.TestCase):
             encoding='utf-8',
         )
         (inc / 'debug.h').write_text('#pragma once\n#define D(x)\n', encoding='utf-8')
+        extfs_unix_copy = Path(self.scratch.name) / 'extfs_unix.cpp'
+        shutil.copy2(ROOT / 'SheepShaver/src/Unix/extfs_unix.cpp', extfs_unix_copy)
         drv = Path(self.scratch.name) / 'unix_driver.cpp'
         drv.write_text(
             '#include <sys/types.h>\n'
@@ -1812,9 +1814,8 @@ class ExtFSCatalogTest(unittest.TestCase):
         bin_path = Path(self.scratch.name) / 'unix_helpers'
         comp = subprocess.run(
             [cxx, '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-parameter',
-             '-I', str(inc), '-I', str(ROOT / 'shared/include'),
-             '-I', str(ROOT / 'SheepShaver/src/include'),
-             str(ROOT / 'shared/Unix/extfs_unix.cpp'), str(drv), '-o', str(bin_path)],
+             '-I', str(inc), '-I', str(ROOT / 'SheepShaver/src/include'),
+             str(extfs_unix_copy), str(drv), '-o', str(bin_path)],
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)

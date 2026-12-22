@@ -24,7 +24,7 @@ def function(source, signature):
 
 class ExtFSDeleteOpenTest(unittest.TestCase):
     def run_fixture(self, bypass=False, wide_mount=False):
-        source = (ROOT / 'shared/extfs.cpp').read_text()
+        source = (ROOT / 'SheepShaver/src/extfs.cpp').read_text()
         state = source[source.index('struct ExtFSDeleteMount {'):
                        source.index('static void extfs_init_locate_fcb_stub')]
         bodies = '\n'.join(function(source, signature) for signature in (
@@ -66,7 +66,7 @@ class ExtFSDeleteOpenTest(unittest.TestCase):
         self.assertNotEqual(self.run_fixture(wide_mount=True).returncode, 0)
 
     def test_production_wiring(self):
-        source = (ROOT / 'shared/extfs.cpp').read_text()
+        source = (ROOT / 'SheepShaver/src/extfs.cpp').read_text()
         self.assertIn('extfs_init_locate_fcb_stub(p);', function(source, 'bool InstallExtFS('))
         self.assertIn('return fs_delete(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0, vcb);', source)
         self.assertIn('extfs_delete_mount_clear();', function(source, 'void ExtFSResetForRestart('))

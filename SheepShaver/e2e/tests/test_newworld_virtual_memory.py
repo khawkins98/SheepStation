@@ -1528,7 +1528,7 @@ def test_makefile_coherent_vmon_target_uses_shared_admission_and_opt_in_flag():
 
 
 def test_clip_macosx64_has_no_bare_mac2hostaddr_calls():
-    clip_src = (vm.REPO / "shared" / "MacOSX" / "clip_macosx64.mm").read_text()
+    clip_src = (vm.REPO / "SheepShaver" / "src" / "MacOSX" / "clip_macosx64.mm").read_text()
     # Strip single-line comments before scanning for bare Mac2HostAddr calls.
     code_lines = [line.split("//", 1)[0] for line in clip_src.splitlines()]
     assert not any("Mac2HostAddr(" in line for line in code_lines)

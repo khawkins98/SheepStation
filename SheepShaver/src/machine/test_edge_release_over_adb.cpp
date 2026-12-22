@@ -31,7 +31,7 @@
  *  that starves the sync feed, breaks this invariant on the first fast flick.
  *  It is a property test, so it survives redesign of the gesture itself.
  */
-#include "../../../shared/include/edge_release.h"
+#include "../include/edge_release.h"
 
 #include <assert.h>
 #include <stdio.h>

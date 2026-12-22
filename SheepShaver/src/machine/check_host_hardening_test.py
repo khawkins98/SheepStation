@@ -74,7 +74,7 @@ class HostHardeningTest(unittest.TestCase):
 
     # -- SDL3 wheel accumulation ------------------------------------------
     def test_wheel_deltas_accumulate_into_whole_steps(self):
-        src = read('shared/SDL/video_sdl3.cpp')
+        src = read('SheepShaver/src/SDL/video_sdl3.cpp')
         cap = re.search(r'enum \{ NS_WHEEL_MAX_STEPS_PER_EVENT = \d+ \};\n', src)
         self.assertIsNotNone(cap, 'wheel step cap missing')
         code = cap.group(0) + function(src, 'static int ns_wheel_accumulate_steps(')
@@ -149,7 +149,7 @@ int main(){assert(probe(true));assert(!probe(false));puts("sdl init polarity ok"
                 }, extra=('-DMAJOR=' + major, '-Wno-unused-function'))
 
     def test_sdl_renderer_auto_and_fallback_source(self):
-        src = read('shared/SDL/video_sdl3.cpp')
+        src = read('SheepShaver/src/SDL/video_sdl3.cpp')
         self.assertEqual(src.count('SDL_strcasecmp(render_driver_str.c_str(), "auto") != 0'), 1,
                          '"auto" passed to SDL verbatim')
         i = src.index('sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);')
@@ -190,7 +190,7 @@ int main(int argc,char**){
 
     # -- PrefsRemoveItem ----------------------------------------------------
     def test_prefs_remove_head_keeps_tail(self):
-        src = read('shared/prefs.cpp')
+        src = read('SheepShaver/src/prefs.cpp')
         code = function(src, 'void PrefsRemoveItem(const char *name, int index)')
         prefix = r'''
 #include <cassert>
@@ -223,14 +223,14 @@ int main(){
 
     # -- .mp3 type ----------------------------------------------------------
     def test_mp3_maps_to_mpeg_in_both_extfs_tables(self):
-        for rel in ('shared/Unix/extfs_unix.cpp', 'shared/MacOSX/extfs_macosx.cpp'):
+        for rel in ('SheepShaver/src/Unix/extfs_unix.cpp', 'SheepShaver/src/MacOSX/extfs_macosx.cpp'):
             with self.subTest(rel=rel):
                 rows = re.findall(r'\{"\.mp3", FOURCC\(([^)]*)\), FOURCC\(([^)]*)\)\}', read(rel))
                 self.assertEqual(rows, [("'M','P','E','G'", "'T','V','O','D'")])
 
     # -- open_rsrc (macOS ExtFS) -------------------------------------------
     def test_open_rsrc_creates_with_mode_and_accmode(self):
-        code = function(read('shared/MacOSX/extfs_macosx.cpp'), 'static int open_rsrc(const char *path, int flag)')
+        code = function(read('SheepShaver/src/MacOSX/extfs_macosx.cpp'), 'static int open_rsrc(const char *path, int flag)')
         code = code.replace('open(rsrc_path,', 'fake_open(rsrc_path,').replace('lstat(path,', 'fake_lstat(path,')
         prefix = r'''
 #include <cassert>
@@ -271,7 +271,7 @@ int main(){
         self.assertNotIn('PrefsFindBool("gamepad")', init_body,
                          'init_sdl() runs before PrefsInit() so PrefsFindBool("gamepad") always returns false')
 
-        sdl3_src = read('shared/SDL/video_sdl3.cpp')
+        sdl3_src = read('SheepShaver/src/SDL/video_sdl3.cpp')
         opt_out_fn = function(sdl3_src, 'static bool gamepad_opt_out_env(void)')
         gp_init = function(sdl3_src, 'static void gamepad_init_from_video(void)')
         self.assertIn('NS_M18_USB_HID_GAMEPAD', opt_out_fn)

@@ -3,7 +3,7 @@
  * no-lock-during-callback contract (cancel/add from inside a callback). */
 #include "event_sched.h"
 #include "virt_clock.h"
-#include "../../../shared/include/timer_scale.h"
+#include "../include/timer_scale.h"
 #include <assert.h>
 #include <stdio.h>
 #include <vector>

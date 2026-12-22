@@ -1166,7 +1166,7 @@ _gates_is_host_cpp_path() {
         SheepShaver/tools/test-vde-*/*) return 1 ;;
         SheepShaver/src/sheepssl/*|\
         SheepShaver/src/Unix/vde_reconnect_test.cpp|\
-        shared/Unix/vde_reconnect.h|\
+        SheepShaver/src/Unix/vde_reconnect.h|\
         SheepShaver/tools/vde-guest-peer.cpp|\
         SheepShaver/tools/test-vde-*.sh|\
         SheepShaver/tools/guest-tools-launcher/*|\

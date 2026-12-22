@@ -12,8 +12,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INC = ROOT / "SheepShaver/src/include"
-AUDIO_CPP = ROOT / "shared/audio.cpp"
-AUDIO_DEFS_H = ROOT / "shared/include/audio_defs.h"
+AUDIO_CPP = ROOT / "SheepShaver/src/audio.cpp"
+AUDIO_DEFS_H = ROOT / "SheepShaver/src/include/audio_defs.h"
 RSRC_CPP = ROOT / "SheepShaver/src/rsrc_patches.cpp"
 
 
@@ -397,7 +397,7 @@ class TestSoundInputAndMediaCapture(unittest.TestCase):
         self.assertIn('if (header_size >= sizeof(sound_input_driver))', rsrc)
 
     def test_rpc_method_ids_and_entitlement_isolation(self):
-        rpc_h = (ROOT / "shared/Unix/rpc.h").read_text()
+        rpc_h = (ROOT / "SheepShaver/src/Unix/rpc.h").read_text()
         rpc_srv = (ROOT / "SheepShaver/src/Unix/rpc_server.cpp").read_text()
         rpc_cli = (ROOT / "SheepStation/src-tauri/src/rpc_client.rs").read_text()
         self.assertRegex(rpc_h, r"RPC_METHOD_SET_MEDIA_CAPTURE\s*=\s*69")

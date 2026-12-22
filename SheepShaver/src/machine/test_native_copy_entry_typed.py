@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='ns-copy-entry-test-') as work:
     command = ['c++', '-std=c++11', '-g', '-DMACHINE_PROFILE_STANDALONE_TEST',
                '-include', 'cstdint', '-include', 'cstring', '-include', 'cstdlib',
                '-include', 'cstdio', '-include', 'cassert', '-I../include',
-               '-I../../../shared/include', '-I' + str(work), '-I../kpx_cpu',
+               '-I' + str(work), '-I../kpx_cpu',
                '-DNS_TYPED_HELPER_SOURCE="' + str(work / 'helper.cpp') + '"',
                'test_native_copy_entry_typed.cpp', 'guest_data_mmu.cpp',
                'paged_mmu.cpp', 'paged_mmu_live.cpp', 'mmio_bus.cpp', 'machine_profile.cpp', 'namespace_admission.cpp', 'vm_data_realm.cpp',

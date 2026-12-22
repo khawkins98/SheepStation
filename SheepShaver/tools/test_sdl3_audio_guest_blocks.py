@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INC = ROOT / "SheepShaver/src/include"
-SOURCE = ROOT / "shared/SDL/audio_sdl3.cpp"
+SOURCE = ROOT / "SheepShaver/src/SDL/audio_sdl3.cpp"
 
 
 def function(source, signature):
@@ -265,15 +265,15 @@ int main(){
 def execute(source):
     with tempfile.TemporaryDirectory(prefix="sdl3-audio-blocks-") as directory:
         path = Path(directory)
-        definitions = (ROOT / "shared/include/audio_defs.h").read_text()
-        audio = (ROOT / "shared/include/audio.h").read_text()
+        definitions = (ROOT / "SheepShaver/src/include/audio_defs.h").read_text()
+        audio = (ROOT / "SheepShaver/src/include/audio.h").read_text()
         layout = function(definitions, "enum {\t// SoundComponentData struct") + ";\n"
         start = audio.rfind("enum {", 0, audio.index("adatStreamInfo"))
         layout += function(audio[start:], "enum {") + ";\n"
         (path / "test.cpp").write_text(PRELUDE.replace("/* ACTUAL_AUDIO_LAYOUT */", layout)
                                        + bodies(source) + MAIN)
         build = subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread",
-                                "-I", str(INC), "-I", str(ROOT / "shared/include"),
+                                "-I", str(INC), "-I", str(ROOT / "SheepShaver/src/include"),
                                 str(path / "test.cpp"), "-o", str(path / "test")],
                                capture_output=True, text=True, timeout=120)
         if build.returncode:

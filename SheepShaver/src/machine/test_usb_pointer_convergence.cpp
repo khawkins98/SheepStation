@@ -2,8 +2,8 @@
  * test_usb_pointer_convergence.cpp - Unit tests for closed-loop USB pointer
  * convergence and bounded button-edge synchronization.
  */
-#include "../../../shared/include/usb_pointer_convergence.h"
-#include "../../../shared/include/usb_hid_mouse.h"
+#include "../include/usb_pointer_convergence.h"
+#include "../include/usb_hid_mouse.h"
 
 #include <assert.h>
 #include <stdio.h>

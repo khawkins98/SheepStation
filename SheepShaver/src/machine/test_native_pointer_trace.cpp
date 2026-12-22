@@ -1,4 +1,4 @@
-#include "../../../shared/include/native_pointer_trace.h"
+#include "../include/native_pointer_trace.h"
 #include <assert.h>
 #include <stdio.h>
 #include <initializer_list>

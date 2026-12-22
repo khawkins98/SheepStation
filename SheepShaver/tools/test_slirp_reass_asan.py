@@ -16,7 +16,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SLIRP_DIR = ROOT / "shared/slirp"
+SLIRP_DIR = ROOT / "SheepShaver/src/slirp"
 SLIRP_SRCS = [
     "bootp.c", "cksum.c", "debug.c", "if.c", "ip_icmp.c", "ip_input.c",
     "ip_output.c", "mbuf.c", "misc.c", "sbuf.c", "slirp.c", "socket.c",

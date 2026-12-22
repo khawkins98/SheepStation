@@ -15,8 +15,8 @@ import unittest
 TOOLS_DIR = Path(__file__).resolve().parent
 SHEEPSHAVER_DIR = TOOLS_DIR.parent
 REPO_ROOT = SHEEPSHAVER_DIR.parent
-VIDEO_SDL3_CPP = REPO_ROOT / "shared" / "SDL" / "video_sdl3.cpp"
-SHARED_INCLUDE = REPO_ROOT / "shared" / "include"
+VIDEO_SDL3_CPP = REPO_ROOT / "SheepShaver" / "src" / "SDL" / "video_sdl3.cpp"
+SHARED_INCLUDE = REPO_ROOT / "SheepShaver" / "src" / "include"
 
 
 def _cxx() -> list[str]:

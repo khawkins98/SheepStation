@@ -22,7 +22,7 @@ HERE=Path(__file__).resolve().parent
 JIT=Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp')
 CPU=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp')
 EXEC=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp')
-INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','shared/include','shared/CrossPlatform']
+INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','SheepShaver/src/CrossPlatform']
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def save(p,obj):Path(p).write_text(json.dumps(obj,indent=2,sort_keys=True)+'\n')
 def load_module(path,name):

@@ -24,10 +24,10 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-ETHER_UNIX_CPP = ROOT / "shared/Unix/ether_unix.cpp"
+ETHER_UNIX_CPP = ROOT / "SheepShaver/src/Unix/ether_unix.cpp"
 MACOS_UTIL_CPP = ROOT / "SheepShaver/src/macos_util.cpp"
-SLIRP_DIR = ROOT / "shared/slirp"
-SEMAPHORE_H_REAL = ROOT / "shared/Unix/semaphore.h"
+SLIRP_DIR = ROOT / "SheepShaver/src/slirp"
+SEMAPHORE_H_REAL = ROOT / "SheepShaver/src/Unix/semaphore.h"
 
 SYSDEPS_H = r"""#ifndef TEST_SYSDEPS_H
 #define TEST_SYSDEPS_H
@@ -706,9 +706,11 @@ class EtherTeardownAndUbTest(unittest.TestCase):
     def _compile_ether_harness(self, tmp: Path, extra_flags=()) -> Path:
         inc = tmp / "inc"
         _write_stubs(inc)
+        ether_copy = tmp / "ether_unix.cpp"
+        shutil.copy2(ETHER_UNIX_CPP, ether_copy)
         harness = tmp / "ether_harness.cpp"
         harness.write_text(
-            ETHER_HARNESS_CPP.replace("__ETHER_UNIX_CPP__", str(ETHER_UNIX_CPP)),
+            ETHER_HARNESS_CPP.replace("__ETHER_UNIX_CPP__", str(ether_copy)),
             encoding="utf-8",
         )
         exe = tmp / "ether_harness"
@@ -797,14 +799,14 @@ class EtherTeardownAndUbTest(unittest.TestCase):
                 self.assertIn("PASS Case C", run_res.stdout)
 
     def test_case_d_sys_unix_and_slirp_misc_cleanup(self):
-        sys_unix = (ROOT / "shared/Unix/sys_unix.cpp").read_text(encoding="utf-8")
+        sys_unix = (ROOT / "SheepShaver/src/Unix/sys_unix.cpp").read_text(encoding="utf-8")
         self.assertFalse('"%as' in sys_unix, "sys_unix.cpp must use POSIX %ms, not deprecated GNU %as")
         self.assertIn('"%ms %ms %ms"', sys_unix)
         self.assertIn('char *dummy = NULL;', sys_unix)
         self.assertIn('sscanf(line, "%ms', sys_unix)
 
-        misc_c = (ROOT / "shared/slirp/misc.c").read_text(encoding="utf-8")
-        misc_h = (ROOT / "shared/slirp/misc.h").read_text(encoding="utf-8")
+        misc_c = (ROOT / "SheepShaver/src/slirp/misc.c").read_text(encoding="utf-8")
+        misc_h = (ROOT / "SheepShaver/src/slirp/misc.h").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"(?m)^\s*add_emu\s*\(", misc_c))
         self.assertIsNone(re.search(r"(?m)\badd_emu\b", misc_h))
 

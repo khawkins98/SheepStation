@@ -423,7 +423,7 @@ class ExtFSSaveTraceProtocolTest(unittest.TestCase):
             (tmp / 'debug.h').write_text(transport.DEBUG_H)
             source = tmp / 'test.cpp'; source.write_text(cpp)
             exe = tmp / 'test'
-            build = subprocess.run(['c++', '-std=c++17', '-pthread', '-I', str(tmp), '-I', str(ROOT / 'shared/Unix'), '-I', str(INC), str(source), '-o', str(exe)], text=True, capture_output=True, timeout=60)
+            build = subprocess.run(['c++', '-std=c++17', '-pthread', '-I', str(tmp), '-I', str(ROOT / 'SheepShaver/src/Unix'), '-I', str(INC), str(source), '-o', str(exe)], text=True, capture_output=True, timeout=60)
             self.assertEqual(build.returncode, 0, build.stderr)
             for gate in ['0', '1']:
                 result = subprocess.run([str(exe)], env=dict(os.environ, NS_EXTFS_SAVE_TRACE=gate), text=True, capture_output=True, timeout=10)

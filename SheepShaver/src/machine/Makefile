@@ -4,7 +4,7 @@ CXXFLAGS = -std=c++11 -Wall -g
 # The standalone test build defines out sysdeps.h; force-include the standard headers it
 # would have provided so the suite builds under strict (Linux/libstdc++) includes too — not
 # just macOS/libc++ where these come in transitively. (Fixes the CI portability gap, #283.)
-CPPFLAGS = -I../include -I../../../shared/include -DMACHINE_PROFILE_STANDALONE_TEST \
+CPPFLAGS = -I../include -DMACHINE_PROFILE_STANDALONE_TEST \
            -include cstdint -include cstring -include cstdlib -include cstdio -include cassert \
            -MMD -MP
 
@@ -468,10 +468,10 @@ test_ns_vector_hist: test_ns_vector_hist.cpp ../include/ns_vector_hist.h ../incl
 test_host_page_prot: test_host_page_prot.cpp ../include/host_page_prot.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DEMULATED_PPC=1 -o $@ test_host_page_prot.cpp
 
-test_mouse_button_queue: test_mouse_button_queue.cpp ../../../shared/include/adb_button_queue.h ../../../shared/include/mouse_button_queue.h
+test_mouse_button_queue: test_mouse_button_queue.cpp ../include/adb_button_queue.h ../include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mouse_button_queue.cpp
 
-test_usb_pointer_convergence: test_usb_pointer_convergence.cpp ../../../shared/include/usb_pointer_convergence.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h
+test_usb_pointer_convergence: test_usb_pointer_convergence.cpp ../include/usb_pointer_convergence.h ../include/usb_hid_mouse.h ../include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_usb_pointer_convergence.cpp
 
 # Pure row planner used by gfxaccel.cpp: signed relative coordinates, address
@@ -542,7 +542,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	                   usb_mass_storage.cpp \
 	                   dev_display.cpp \
                        event_sched.cpp mmio_bus.cpp \
-                       ../include/newworld_machine.h ../../../shared/include/native_pointer_trace.h
+                       ../include/newworld_machine.h ../include/native_pointer_trace.h
 	$(call link_with_deps,,test_newworld_machine.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
@@ -599,7 +599,7 @@ test_virt_clock: test_virt_clock.cpp virt_clock.cpp ../include/virt_clock.h ../i
 	$(call link_with_deps,,test_virt_clock.cpp virt_clock.cpp)
 
 test_event_sched: test_event_sched.cpp event_sched.cpp virt_clock.cpp \
-    ../include/event_sched.h ../include/virt_clock.h ../../../shared/include/timer_scale.h
+    ../include/event_sched.h ../include/virt_clock.h ../include/timer_scale.h
 	$(call link_with_deps,,test_event_sched.cpp event_sched.cpp virt_clock.cpp)
 
 # NS_M18 S3 T3: gated-ON static assertion for the synthetic-supervisor scheduler
@@ -640,7 +640,7 @@ test_vec_unavailable_nk: test_vec_unavailable_nk.cpp exc_core.cpp ../include/vec
 test_s4_cgrp_gate: test_s4_cgrp_gate.cpp exc_core.cpp ../include/exc_core.h
 	$(call link_with_deps,,test_s4_cgrp_gate.cpp exc_core.cpp)
 
-test_disk_mount_state: test_disk_mount_state.cpp ../../../shared/include/disk_mount_state.h
+test_disk_mount_state: test_disk_mount_state.cpp ../include/disk_mount_state.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_disk_mount_state.cpp
 
 # Compile the full .Disk implementation against the bounded fixture. Unused
@@ -651,46 +651,46 @@ DISK_BOUNDARY_LDFLAGS = -Wl,-dead_strip
 else
 DISK_BOUNDARY_LDFLAGS = -Wl,--gc-sections
 endif
-test_disk_prime_boundary: test_disk_prime_boundary.cpp ../../../shared/disk.cpp \
+test_disk_prime_boundary: test_disk_prime_boundary.cpp ../disk.cpp \
                          ../include/hle_prime_buffer.h ../include/hle_guest_span.h \
                          ../include/vm_guest_buffer.h ../include/main.h ../include/thunks.h \
-                         ../../../shared/include/disk.h ../include/macos_util.h \
-                         ../../../shared/include/disk_mount_state.h \
+                         ../include/disk.h ../include/macos_util.h \
+                         ../include/disk_mount_state.h \
                          ../include/extfs_unit62_state.h ../include/machine_profile.h \
-                         ../../../shared/include/sys.h ../../../shared/include/prefs.h \
-                         ../../../shared/include/debug.h ../include/cpu_emulation.h \
+                         ../include/sys.h ../include/prefs.h \
+                         ../include/debug.h ../include/cpu_emulation.h \
                          ../Unix/sysdeps.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -I../Unix -ffunction-sections -fdata-sections \
 	  $(DISK_BOUNDARY_LDFLAGS) \
 	  -o $@ test_disk_prime_boundary.cpp
 
 # Sub-pixel accumulator for SDL3 float relative motion (header-only, SDL-free).
-test_motion_accum: test_motion_accum.cpp ../../../shared/include/motion_accumulator.h
+test_motion_accum: test_motion_accum.cpp ../include/motion_accumulator.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_motion_accum.cpp
 
 test_display_modes: test_display_modes.cpp display_modes.cpp ../include/display_modes.h
 	$(call link_with_deps,,test_display_modes.cpp display_modes.cpp)
 
-test_sdl3_gamma_lut: test_sdl3_gamma_lut.cpp ../../../shared/include/sdl3_gamma_lut.h
+test_sdl3_gamma_lut: test_sdl3_gamma_lut.cpp ../include/sdl3_gamma_lut.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_sdl3_gamma_lut.cpp
 
-test_edge_release: test_edge_release.cpp ../../../shared/include/edge_release.h
+test_edge_release: test_edge_release.cpp ../include/edge_release.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_edge_release.cpp
 
-test_edge_release_over_adb: test_edge_release_over_adb.cpp ../../../shared/include/edge_release.h
+test_edge_release_over_adb: test_edge_release_over_adb.cpp ../include/edge_release.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_edge_release_over_adb.cpp
 
 # ADB over-cap motion policy: drop vs bounded carry (header-only, SDL-free). #416.
-test_overcap_policy: test_overcap_policy.cpp ../../../shared/include/overcap_policy.h
+test_overcap_policy: test_overcap_policy.cpp ../include/overcap_policy.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_overcap_policy.cpp
 
 # USB HID mouse device: descriptors + report encoding, driven as a driver would drive
 # it. #416 Route 3 proof of concept (header-only, no USB stack, no guest).
-test_usb_hid_mouse: test_usb_hid_mouse.cpp ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h
+test_usb_hid_mouse: test_usb_hid_mouse.cpp ../include/usb_hid_mouse.h ../include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_usb_hid_mouse.cpp
 
 # USB HID gamepad device + OHCI port 2 transport/hotplug/precedence/snapshot checks.
-test_usb_hid_gamepad: test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../include/device_state_codec.h ../../../shared/include/usb_hid_gamepad.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h ../../../shared/include/native_pointer_trace.h
+test_usb_hid_gamepad: test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../include/device_state_codec.h ../include/usb_hid_gamepad.h ../include/usb_hid_mouse.h ../include/mouse_button_queue.h ../include/native_pointer_trace.h
 	$(call link_with_deps,,test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp)
 
 # Device-side USB Mass Storage Bulk-Only/SCSI contract. OHCI owns DMA and list
@@ -700,12 +700,12 @@ test_usb_mass_storage: test_usb_mass_storage.cpp usb_mass_storage.cpp ../include
 
 # Apple Extended Keyboard II left/right modifier distinctness on the ADB bus, and
 # the ADB-vs-Carbon keycode collision guard (header-only, SDL-free). #570 Gap B.
-test_adb_modifier_keycodes: test_adb_modifier_keycodes.cpp ../../../shared/include/adb_keycodes.h
+test_adb_modifier_keycodes: test_adb_modifier_keycodes.cpp ../include/adb_keycodes.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_adb_modifier_keycodes.cpp
 
 # #2502 legacy HLE ADB key ring: refusal on full (the old ring lost all 16 on a lap),
 # lost key-up accounting, conservation and a locked two-thread run (header-only).
-test_adb_hle_key_ring: test_adb_hle_key_ring.cpp ../../../shared/include/adb_hle_key_ring.h
+test_adb_hle_key_ring: test_adb_hle_key_ring.cpp ../include/adb_hle_key_ring.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_adb_hle_key_ring.cpp
 
 # NS_M18 S3 T2: the host->NK EXT-injection shim (LOAD-BEARING). PLANTED-TABLE
@@ -715,7 +715,7 @@ test_adb_hle_key_ring: test_adb_hle_key_ring.cpp ../../../shared/include/adb_hle
 test_exc_inject: test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp ../include/exc_inject.h ../include/exc_core.h ../include/dev_openpic.h ../include/host_ext_input.hpp
 	$(call link_with_deps,,test_exc_inject.cpp exc_inject.cpp exc_core.cpp dev_openpic.cpp host_ext_input.cpp)
 
-test_host_ext_input: test_host_ext_input.cpp host_ext_input.cpp ../include/host_ext_input.hpp ../../../shared/include/native_pointer_trace.h
+test_host_ext_input: test_host_ext_input.cpp host_ext_input.cpp ../include/host_ext_input.hpp ../include/native_pointer_trace.h
 	$(call link_with_deps,-pthread,test_host_ext_input.cpp host_ext_input.cpp)
 
 # M3b Wave 2 W2-0: the delivery-decision chain (ExcDeliveryDecision/ExcEdgeReRaise)
@@ -775,7 +775,7 @@ test_dev_ati_rage128_probe: test_dev_ati_rage128_probe.cpp \
 	$(call link_with_deps,,test_dev_ati_rage128_probe.cpp dev_ati_rage128_probe.cpp)
 
 # Host-only presentation adapter for the measured 800x600x16 native ATI mode.
-test_ati_scanout: test_ati_scanout.cpp ../../../shared/include/ati_scanout.h ../../../shared/include/vnc_pixel_order.h
+test_ati_scanout: test_ati_scanout.cpp ../include/ati_scanout.h ../include/vnc_pixel_order.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ati_scanout.cpp
 
 # Disk-mount milestone Plate 2 (T0-1): native polled-PIO IDE/ATA transport.
@@ -811,7 +811,7 @@ test_dev_ata_dbdma_bridge: test_dev_ata_dbdma_bridge.cpp dev_ata.cpp dev_atapi.c
 test_dev_gmac: test_dev_gmac.cpp dev_gmac.cpp ../include/dev_gmac.h
 	$(call link_with_deps,,test_dev_gmac.cpp dev_gmac.cpp)
 
-test_dev_usb_ohci: test_dev_usb_ohci.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h ../../../shared/include/native_pointer_trace.h
+test_dev_usb_ohci: test_dev_usb_ohci.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../include/usb_hid_mouse.h ../include/mouse_button_queue.h ../include/native_pointer_trace.h
 	$(call link_with_deps,,test_dev_usb_ohci.cpp dev_usb_ohci.cpp usb_mass_storage.cpp)
 
 test_dev_pci_config: test_dev_pci_config.cpp dev_pci_config.cpp ../include/dev_pci_config.h
@@ -1298,7 +1298,7 @@ test_ofci_cpu_memory: test_ofci_cpu_memory.cpp test_core99_native_route.cpp ../k
 
 # Real platform allocation/helper test; no replacement creator definitions.
 test_fresh_placement_history: test_fresh_placement_history.cpp fresh_placement_platform.cpp trampoline_loader.cpp ../include/fresh_placement_history.hpp ../include/trampoline_loader.h ../Unix/config.h
-	$(call link_with_deps,-DTRAMPOLINE_LOADER_STANDALONE_TEST -DNS_PLACEMENT_REDUCER_TEST -DHAVE_CONFIG_H -I../Unix -I../../../shared/CrossPlatform,test_fresh_placement_history.cpp fresh_placement_platform.cpp trampoline_loader.cpp ../../../shared/CrossPlatform/vm_alloc.cpp)
+	$(call link_with_deps,-DTRAMPOLINE_LOADER_STANDALONE_TEST -DNS_PLACEMENT_REDUCER_TEST -DHAVE_CONFIG_H -I../Unix -I../CrossPlatform,test_fresh_placement_history.cpp fresh_placement_platform.cpp trampoline_loader.cpp ../CrossPlatform/vm_alloc.cpp)
 
 # Legacy nvram-only boundary + actual DurableFlash/Store; no CPU provider.
 test_ofci_nvram_legacy: test_ofci_nvram_legacy.cpp test_openfirmware_ci_stubs.cpp trampoline_ofci_legacy_nvram.cpp trampoline_ofci_shim.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp machine_profile.cpp nvram_firmware_format.cpp nvram_firmware_transaction.cpp nvram_image.cpp nvram_micron_flash.cpp ../Unix/nvram_store_unix.cpp ../Unix/nvram_durable_flash.cpp ../include/trampoline_ofci_shim.h ../include/openfirmware_ci.h ../include/nvram_ofci_bridge.h ../include/nvram_durable_flash.h ../include/nvram_firmware_format.h ../include/nvram_firmware_transaction.h
@@ -1313,8 +1313,8 @@ test_nvram_bank_checkpoint: test_nvram_bank_checkpoint.cpp $(CHECKPOINT_SRC) ../
 test_nvram_native_wire_shim.o: trampoline_ofci_shim.cpp ../include/trampoline_ofci_shim.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DTRAMPOLINE_OFCI_SHIM_STANDALONE_TEST -c $< -o $@
 WIRE_SRC = ../Unix/nvram_native_wire.cpp ../Unix/nvram_launch_owner.cpp trampoline_ofci_legacy_nvram.cpp openfirmware_ci.cpp ofci_claim_epoch_observer.cpp ns_exit_dumps.cpp ns_trace_buffer.cpp test_openfirmware_ci_stubs.cpp
-test_nvram_native_wire: test_nvram_native_wire.cpp test_nvram_launch_owner.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../include/nvram_native_wire.h ../include/mmio_bus.h ../include/core99_native_aperture.h ../../../shared/CrossPlatform/vm_alloc.cpp ../Unix/config.h
-	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR -DHAVE_CONFIG_H -I../Unix -I../../../shared/CrossPlatform -pthread,test_nvram_native_wire.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../../../shared/CrossPlatform/vm_alloc.cpp)
+test_nvram_native_wire: test_nvram_native_wire.cpp test_nvram_launch_owner.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../include/nvram_native_wire.h ../include/mmio_bus.h ../include/core99_native_aperture.h ../CrossPlatform/vm_alloc.cpp ../Unix/config.h
+	$(call link_with_deps,-DNS_EXIT_DUMPS_NO_DLADDR -DHAVE_CONFIG_H -I../Unix -I../CrossPlatform -pthread,test_nvram_native_wire.cpp $(WIRE_SRC) $(CHECKPOINT_SRC) test_nvram_native_wire_shim.o ../CrossPlatform/vm_alloc.cpp)
 
 # CheckLoad resource-loader bounds: actual-source guard-page regressions for
 # find_rsrc_data, every patch's extent and the logical handle size.
@@ -1408,7 +1408,7 @@ check-machine-py-timeouts:
 	python3 check_machine_py_timeouts_test.py
 
 # Capture-only pointer provenance shares the actual TLS definition across TUs.
-test_native_pointer_trace: test_native_pointer_trace.cpp host_ext_input.cpp ../../../shared/include/native_pointer_trace.h ../include/host_ext_input.hpp
+test_native_pointer_trace: test_native_pointer_trace.cpp host_ext_input.cpp ../include/native_pointer_trace.h ../include/host_ext_input.hpp
 	$(call link_with_deps,-pthread,test_native_pointer_trace.cpp host_ext_input.cpp)
 
 # Whole-machine VM snapshot bundle format, TLV container, disk binding, and CoW dual-alias proof.

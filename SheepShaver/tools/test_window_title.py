@@ -28,9 +28,7 @@ TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
 SLOT_BOOT = TOOLS / "ss-slot-boot.sh"
 BACKENDS = [
-    REPO / "shared/SDL/video_sdl3.cpp",   # default backend
-    REPO / "shared/SDL/video_sdl2.cpp",
-    REPO / "shared/SDL/video_sdl.cpp",
+    REPO / "SheepShaver/src/SDL/video_sdl3.cpp",   # default backend
 ]
 
 
@@ -88,7 +86,7 @@ class EmulatorReadsTheEnvTitleCase(unittest.TestCase):
         # The SDL3 backend rewrites the title every ~2 s to append live JIT stats. If that
         # path called SDL_SetWindowTitle directly it would rebuild the name from the built-in
         # string, and the caller's label would vanish a couple of seconds into every boot.
-        text = self.sources[REPO / "shared/SDL/video_sdl3.cpp"]
+        text = self.sources[REPO / "SheepShaver/src/SDL/video_sdl3.cpp"]
         marker = "ppc_jit_aarch64_get_stats(&blocks"
         self.assertIn(marker, text)
         refresh = text[text.index(marker):text.index(marker) + 900]

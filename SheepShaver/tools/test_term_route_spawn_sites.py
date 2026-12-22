@@ -23,9 +23,9 @@ SRC = ROOT / "SheepShaver" / "src"
 # Sources linked into the macOS emulator that can spawn processes. The MacOSX launcher files
 # are only those configure.ac's PREFSSRC links (prefs_macosx.mm, VMSettingsController.mm).
 SCANNED = [
-    ROOT / "shared" / "Unix" / "sys_unix.cpp",
-    ROOT / "shared" / "Unix" / "ether_unix.cpp",
-    ROOT / "shared" / "Unix" / "serial_unix.cpp",
+    SRC / "Unix" / "sys_unix.cpp",
+    SRC / "Unix" / "ether_unix.cpp",
+    SRC / "Unix" / "serial_unix.cpp",
     SRC / "Unix" / "main_unix.cpp",
     SRC / "MacOSX" / "prefs_macosx.mm",
     SRC / "MacOSX" / "Launcher" / "VMSettingsController.mm",

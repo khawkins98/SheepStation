@@ -303,7 +303,7 @@ class QuietShutdownTest(SourceAuditCase):
         # The guest-visible mute must never be driven by quiet shutdown (#2560 review).
         quiet = emul_op[emul_op.index("static bool s_quiet_shutdown_muted"):emul_op.index("static void e2e_reset_shutdown_state")]
         self.assertNotIn("audio_set_main_mute(", quiet)
-        for backend in ("shared/SDL/audio_sdl.cpp", "shared/SDL/audio_sdl3.cpp"):
+        for backend in ("SheepShaver/src/SDL/audio_sdl3.cpp",):
             src = read_source(REPO_ROOT / backend)
             self.assertIn("void audio_set_host_quiet(bool quiet)", src)
             self.assertIn("host_quiet.load(", src)

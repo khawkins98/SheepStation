@@ -86,14 +86,14 @@ records:
     superseded_by: null
     receipt: "[OPENGL-STARTUP] call=... selector=... name=... toc=... args=... and [OPENGL-STARTUP] call=... result=... process=... error=... context=... current=... port=..."
   - name: "NS_VIDEO_REOPEN_FAIL_TEST"
-    source_anchor: "shared/SDL/video_sdl3.cpp:ns_video_reopen_should_fail"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp:ns_video_reopen_should_fail"
     purpose: "Deterministic fault-injection hook for transactional SDL3 display mode-reopen recovery tests (once|1, twice|2, <W>x<H>:once, <W>x<H>:twice, or <W>x<H>). Injects reopen failure after video_close() during post-init mode switches so rollback to prior working mode or safe 640x480 fallback and non-exiting controlErr recovery can be verified deterministically."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[VIDEO-REOPEN-RECOVERY]"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
-    lane_visibility: "SDL_monitor_desc::try_switch_to_mode() during post-init video_mode_change() and VideoSwitchToCurrentModeForSnapshot() in shared/SDL/video_sdl3.cpp; never consulted during initial VideoInit() window creation."
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
+    lane_visibility: "SDL_monitor_desc::try_switch_to_mode() during post-init video_mode_change() and VideoSwitchToCurrentModeForSnapshot() in SheepShaver/src/SDL/video_sdl3.cpp; never consulted during initial VideoInit() window creation."
     blind_to: "SDL2/X11 backends and native ATI PixMap-follow staging resizes that do not invoke VModes switch_to_current_mode()."
     issue: null
     added: "2026-12-20"
@@ -114,14 +114,14 @@ records:
     superseded_by: null
     receipt: "[SHEEPSTATION-QD2D] summary ... fallback_test=hook|draw ... draw_fallbacks=... fallbacks={...,forced:...}."
   - name: "NS_SLIRP_ALLOW_HOST_LOOPBACK"
-    source_anchor: "shared/slirp/tcp_subr.c:slirp_allow_host_loopback"
+    source_anchor: "SheepShaver/src/slirp/tcp_subr.c:slirp_allow_host_loopback"
     purpose: "Opt-in compatibility override allowing guest TCP, UDP, and ICMP traffic to slirp 10.0.2.x aliases (other than CTL_DNS port 53 for TCP/UDP and synthetic 10.0.2.2 echo / intercepted SheepSSL/LPD services), direct 127.0.0.0/8 host loopback, and 0.0.0.0/8. Default off refuses them."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "slirp_dest_blocked() across tcp_fconnect() (shared/slirp/tcp_subr.c), sosendto() (shared/slirp/socket.c), and icmp_input() (shared/slirp/ip_icmp.c); SheepSSL (:443/:4430), LPD (:515), synthetic 10.0.2.2 ICMP echo, and CTL_DNS (10.0.2.3:53 TCP/UDP) intercept or exempt before this check."
+    lane_visibility: "slirp_dest_blocked() across tcp_fconnect() (SheepShaver/src/slirp/tcp_subr.c), sosendto() (SheepShaver/src/slirp/socket.c), and icmp_input() (SheepShaver/src/slirp/ip_icmp.c); SheepSSL (:443/:4430), LPD (:515), synthetic 10.0.2.2 ICMP echo, and CTL_DNS (10.0.2.3:53 TCP/UDP) intercept or exempt before this check."
     blind_to: "Non-literal hostnames resolving via /etc/hosts or DNS."
     issue: null
     added: "2026-12-17"
@@ -142,14 +142,14 @@ records:
     superseded_by: null
     receipt: "[ATAPI-PACING] on NS_ATAPI_PACING=1: ns_per_block= seek_ns= (virtual-clock DMA pacing)."
   - name: "NS_SEAMLESS"
-    source_anchor: "shared/SDL/video_sdl3.cpp:resolve_seamless_enabled"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp:resolve_seamless_enabled"
     purpose: "Opt-in transparent desktop cutout over guest Mac OS 9 windows (overrides seamless pref when set to 1; default off)."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "macOS SDL3 window creation and presentation (shared/SDL/video_sdl3.cpp); zero overhead when off."
+    lane_visibility: "macOS SDL3 window creation and presentation (SheepShaver/src/SDL/video_sdl3.cpp); zero overhead when off."
     blind_to: "Non-macOS targets, SDL2, and fullscreen mode; falls back to full opaque if guest desktop is not ready."
     issue: null
     added: "2026-12-14"
@@ -352,13 +352,13 @@ records:
     superseded_by: null
     receipt: "config diagnostics=0/1, OWNER admitted or REFUSED. Same-process Restart refuses. No routine access reports in quiet mode; missing counters are unprinted, not zero."
   - name: "NS_INPUT_PHASE_RUN"
-    source_anchor: "shared/adb.cpp:ADBInit"
+    source_anchor: "SheepShaver/src/adb.cpp:ADBInit"
     purpose: "Default-off ordered same-stream SDL3/VNC keyboard-phase accounting; 32 lowercase hex intended-run token."
     default: "off (unset or invalid token)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[INPUT-PHASE]"
-    output_marker_source_file: "shared/SDL/vnc_server.cpp"
+    output_marker_source_file: "SheepShaver/src/SDL/vnc_server.cpp"
     lane_visibility: "Ordered SDL3 consumer plus mutex-protected hardware ADB snapshots; valid keyboard Talk including empty polls."
     blind_to: "SDL2, unavailable VNC, downstream guest delivery, exact TEXT or individual Copy completion. Enabled cost UNMEASURED; issue [#2435](https://github.com/khawkins98/NewSheep/issues/2435) owns bounded live phase accounting evidence and its limits."
     issue: "2435"
@@ -1045,7 +1045,7 @@ records:
     superseded_by: null
     receipt: "Require exact request/transport ownership, fresh confirmation, same-ticket End/timing, full qualified frame/input and authentic shutdown. Cancel must publish a qualified proposal and a cancelled ticket without Begin/Set. The existing 300 advancing guest Tick guards are preserved."
   - name: "NS_DYNAMIC_RESIZE_SETTLE_MS"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -1057,7 +1057,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_DYNAMIC_RESIZE_TEST"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -1373,13 +1373,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_EXTFS_SAVE_TRACE"
-    source_anchor: "shared/extfs.cpp"
+    source_anchor: "SheepShaver/src/extfs.cpp"
     purpose: "Literal-1, default-off, host-only ExtFS save investigation. Dedicated same-UID RPC 59 accepts at most 63 exact-byte ASCII payload bytes (no embedded NUL; malformed draining is not duration-bounded) before one arm per process; the owned client supplies a nonce and expected leaf. A fixed 120-second window admits at most 16 WD/volume calls, 128 mutation calls and 8 distinct unclassified selector calls (no PB decode), paired at the admitted OP_EXTFS_HFS boundary with nested IDs, return error and result-writeback status. New guest reads require XLATE-on and actual HOST_REGION/TRANSLATED admission, never compatibility flat success. Records selector-specific fields, actual volume/directory resolution, exact-root versus nested resolved-path classification, create/write/remove/rename results and refnums; never logs document contents, names or host paths. See docs/dev/EXTFS-SAVE-TRACE.md."
     default: "0; only literal 1 permits an explicit RPC arm"
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: "[EXTFS-SAVE]"
-    output_marker_source_file: "shared/include/extfs_save_trace.h"
+    output_marker_source_file: "SheepShaver/src/include/extfs_save_trace.h"
     lane_visibility: "Admitted OP_EXTFS_HFS entries and their nested ExtFS helpers after explicit arm; first arrival includes unclassified selectors. Host RPC control performs no guest execution."
     blind_to: "File Manager calls routed elsewhere, rejected EmulOp stacks, Standard File reply state, pre-arm calls, expired or overflowing windows; no trace alone is not evidence that the guest issued no save."
     issue: null
@@ -1569,7 +1569,7 @@ records:
     superseded_by: null
     receipt: "target/sample/commit/duplicate/final records plus bounded summary; post_motion requires an actual committed motion packet and a later sampler invocation"
   - name: "NS_HOST_INPUT_TRACE"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Native SDL keyboard receipt; bounded native pointer conversion/button handoff, independent USB button-route snapshots, and main-thread fullscreen toolbar metadata"
     default: "off"
     output_marker: "[HOST-POINTER-MOTION], [HOST-POINTER-BUTTON], [USB-HOST-BUTTON], [TOOLBAR-STATE]"
@@ -1581,7 +1581,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_HOST_PUMP_HZ"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -1747,23 +1747,23 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_INPUT_LOCKOUT"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Drop physical host mouse, keyboard, text, and file-drop events via SDL_SetEventFilter() (plus handle_events() defense-in-depth) and prevent/release mouse grab while passing VNC-synthetic events tagged with VNC_SYNTHETIC_INPUT_ID; also toggleable at runtime via RPC (`SheepShaver/src/Unix/main_unix.cpp`, logging `[RPC] input_lockout → ON|OFF`)."
     default: "off (unset)"
     output_marker: "[input] NS_INPUT_LOCKOUT"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
-    lane_visibility: "SDL3 video backend only (shared/SDL/video_sdl3.cpp)"
-    blind_to: "SDL2 backend (video_sdl2.cpp) and VNC-injected events (which pass through by design)"
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
+    lane_visibility: "SDL3 video backend only (SheepShaver/src/SDL/video_sdl3.cpp)"
+    blind_to: "VNC-injected events (which pass through by design)"
     issue: "[#3335](https://github.com/khawkins98/NewSheep/issues/3335)"
     added: "2026-06-06"
     superseded_by: null
     receipt: null
   - name: "NS_INPUT_MOTION_TRACE"
     source_anchor: "SheepShaver/src/adb.cpp"
-    purpose: "One switch, TWO printers at opposite ends of the same question: [MOTION] from shared/SDL/video_sdl3.cpp (grabbed-path conversion, the absolute/ungrabbed path, queue latency) and [ADB-MM] from shared/adb.cpp:992 (which of the five ADB mouse-sink branches consumed the motion). adb.cpp:972 states the shared gate in band."
+    purpose: "One switch, TWO printers at opposite ends of the same question: [MOTION] from SheepShaver/src/SDL/video_sdl3.cpp (grabbed-path conversion, the absolute/ungrabbed path, queue latency) and [ADB-MM] from SheepShaver/src/adb.cpp:992 (which of the five ADB mouse-sink branches consumed the motion). adb.cpp:972 states the shared gate in band."
     default: "off (unset)"
     output_marker: "[MOTION] and [ADB-MM]"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
     lane_visibility: "ADB mouse sink only. With mousebus=usb or mousebus=auto resolving to USB, host motion goes to usb_host_mouse_motion() and never reaches ADBMouseMoved(), so [ADB-MM] is a MEASURED ZERO about the ADB sink and says nothing about delivery -- read [input] mouse transport: first."
     blind_to: "the USB HID transport entirely; and a zero [ADB-MM] count with the gate armed is the ADB sink not being the route, not motion being absent"
     issue: null
@@ -1771,7 +1771,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_INPUT_POLL_HZ"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -4454,7 +4454,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_DISPLAY_BRIDGE"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6632,7 +6632,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_FRAME_RECEIPT_DIR"
-    source_anchor: "shared/SDL/vnc_server.cpp"
+    source_anchor: "SheepShaver/src/SDL/vnc_server.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6668,7 +6668,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_FRAME_RUN_NONCE"
-    source_anchor: "shared/SDL/vnc_server.cpp"
+    source_anchor: "SheepShaver/src/SDL/vnc_server.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6862,7 +6862,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_SDL_CURSOR_TRACE"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -8426,7 +8426,7 @@ records:
     receipt: "THUNK-SELFTEST: PASS; jit-test/run-vector-memory-native.sh (census=off, census=on, site_id=0, raw_load=0, policy=legacy, session)"
   - name: "NS_NAP_TICKLESS"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp"
-    purpose: "[#2001](https://github.com/khawkins98/NewSheep/issues/2001) / [#1938](https://github.com/khawkins98/NewSheep/issues/1938), BEHAVIOUR switch (host sleep only), DEFAULT ON since the 2026-09-26 defaults flip: absent/empty/1 = on; 0/off/false/no (any case) = off (prints [NAP-TICKLESS] OFF). On: the MSR[POW] nap (pownap_wait) blocks in one condition-variable wait to its deadline -- the 25 ms cap, or the NS_VIRT_TICK/NS_VIRT_TB pacing ceiling when sooner -- instead of polling its wake sources with 1 ms nanosleeps. The wait is ended early by idle_resume(), which TriggerInterrupt() already calls after every producer of the three nap-waking sources (DEC one-shot, PIC output edge, SetInterruptFlag host-IRQ edge) stores its pending state. The nap keeps its own sticky flag beside idle_wait's (shared/Unix/timer_unix.cpp), so the IDLE_TIME idle_wait path is not changed; a stale nap kick is dropped at nap entry. The exits and the NS_VIRT_TICK warp are unchanged. Inert under NS_GUEST_CLOCK (the nap keeps its 1 ms slices so each slice is still noted and checkpointed as nap idle). 'off' or '0' mean unset; any other value exits 2."
+    purpose: "[#2001](https://github.com/khawkins98/NewSheep/issues/2001) / [#1938](https://github.com/khawkins98/NewSheep/issues/1938), BEHAVIOUR switch (host sleep only), DEFAULT ON since the 2026-09-26 defaults flip: absent/empty/1 = on; 0/off/false/no (any case) = off (prints [NAP-TICKLESS] OFF). On: the MSR[POW] nap (pownap_wait) blocks in one condition-variable wait to its deadline -- the 25 ms cap, or the NS_VIRT_TICK/NS_VIRT_TB pacing ceiling when sooner -- instead of polling its wake sources with 1 ms nanosleeps. The wait is ended early by idle_resume(), which TriggerInterrupt() already calls after every producer of the three nap-waking sources (DEC one-shot, PIC output edge, SetInterruptFlag host-IRQ edge) stores its pending state. The nap keeps its own sticky flag beside idle_wait's (SheepShaver/src/Unix/timer_unix.cpp), so the IDLE_TIME idle_wait path is not changed; a stale nap kick is dropped at nap entry. The exits and the NS_VIRT_TICK warp are unchanged. Inert under NS_GUEST_CLOCK (the nap keeps its 1 ms slices so each slice is still noted and checkpointed as nap idle). 'off' or '0' mean unset; any other value exits 2."
     default: "on (unset); 0/off/false/no restores the 1 ms nanosleep poll"
     output_marker: "[NAP-TICKLESS]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp"
@@ -9126,7 +9126,7 @@ records:
     superseded_by: null
     receipt: "RUNTIME-PC-LIVE nonce/lane; RUNTIME-PC target rows shared cap16; RUNTIME-PC-SUM total matches/sink_failed; RUNTIME-PC-LANE-SUM per-lane observed/matches"
   - name: "NS_R100_ARTIFACT_PIPELINE_HASH"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9378,7 +9378,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_CONSOLE_MANAGED"
-    source_anchor: "shared/SDL/video_sdl3.cpp:console_frame_enabled"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp:console_frame_enabled"
     purpose: "Explicit managed-console lifecycle flag ([#3813](https://github.com/khawkins98/NewSheep/issues/3813)). Enables Console SHM frame RPC (with NS_CONSOLE_OWNER_PID) and exempts SheepStation launches from ss-slot-boot.sh --test-boot clipboard sharing suppression without hiding the native SDL3 window or altering the VNC modifier profile. When non-empty, overrides legacy NS_SILICONSHEEP_CONSOLE (1 enables, 0 disables)."
     default: "unset (falls back to legacy NS_SILICONSHEEP_CONSOLE)"
     off_state: "absent-line"
@@ -9491,11 +9491,11 @@ records:
     superseded_by: null
     receipt: "stderr [PREFORMAT] NS_PREFORMAT_SYSTEM_DISK=0 (rollback: blank disk forced) or [PREFORMAT] fallback to a blank disk: <reason>; --json result format=preformatted|blank with fallbackReason; SiliconSheep records system_disk_format in vms.json"
   - name: "NS_SILICONSHEEP_CONSOLE"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Legacy composite SheepStation Console mode flag (fallback when NS_CONSOLE_MANAGED, NS_SDL_HIDE_WINDOW, or NS_VNC_MACOS_MODIFIERS are unset). Each orthogonal flag overrides its respective legacy behavior when explicitly set ([#3813](https://github.com/khawkins98/NewSheep/issues/3813))."
     default: "off (unset)"
     output_marker: "[WINDOW] intent"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
     lane_visibility: "Legacy SheepStation Console fallback for managed lifecycle, hidden SDL window, VNC macOS modifiers, and ss-slot-boot.sh --test-boot clipboard exemption"
     blind_to: "guest health and actual on-screen window state"
     issue: 3813
@@ -9503,7 +9503,7 @@ records:
     superseded_by: "NS_CONSOLE_MANAGED / NS_SDL_HIDE_WINDOW / NS_VNC_MACOS_MODIFIERS"
     receipt: "[WINDOW] intent requested_visible=0 source=NS_SILICONSHEEP_CONSOLE"
   - name: "NS_SILICONSHEEP_SHOW_SDL"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Show the native SDL3 guest window even when SiliconSheep owns its Console; VNC automation stays enabled"
     default: "off (unset); only exact 1 enables"
     output_marker: null
@@ -9515,11 +9515,11 @@ records:
     superseded_by: null
     receipt: "on-screen SheepShaver window plus inherited environment; no in-band marker"
   - name: "NS_SDL_HIDE_WINDOW"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Hide (1) or explicitly keep visible (0, overriding legacy NS_SILICONSHEEP_CONSOLE) the native SDL3 guest window without changing the VNC input profile or managed lifecycle; NS_SILICONSHEEP_SHOW_SDL=1 still wins. Set by the e2e SlotRunner when the host sets NS_E2E_HIDE_WINDOW=1"
     default: "off (unset; falls back to legacy NS_SILICONSHEEP_CONSOLE unless 0 or 1 is set)"
     output_marker: "[WINDOW] intent"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
     lane_visibility: "SDL3 window presentation only"
     blind_to: "guest health, VNC input and capture, and whether a window is actually on screen"
     issue: 3656
@@ -10137,7 +10137,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_VIDEO_MODE_LIST"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -10149,7 +10149,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_VIDEO_REFRESH_STAT"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -10329,7 +10329,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_VNC_INPUT_TRACE"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Synthetic VNC keyboard/mouse receipt at the SDL consumer"
     default: null
     output_marker: null
@@ -10341,13 +10341,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_VNC_MACOS_MODIFIERS"
-    source_anchor: "shared/SDL/vnc_server.cpp:VNCServerInitFromPrefs"
+    source_anchor: "SheepShaver/src/SDL/vnc_server.cpp:VNCServerInitFromPrefs"
     purpose: "Select the SiliconSheep macOS host VNC modifier mapping profile independently of window visibility and managed lifecycle ([#3813](https://github.com/khawkins98/NewSheep/issues/3813)). When non-empty, 1 enables and 0 disables; when unset, falls back to legacy NS_SILICONSHEEP_CONSOLE."
     default: "unset (falls back to legacy NS_SILICONSHEEP_CONSOLE)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[input]"
-    output_marker_source_file: "shared/SDL/vnc_server.cpp"
+    output_marker_source_file: "SheepShaver/src/SDL/vnc_server.cpp"
     lane_visibility: "Built-in LibVNCServer keyboard modifier translation only (vncserver=true)"
     blind_to: "SDL3 native keyboard input, --without-vnc builds, and window visibility"
     issue: 3813
@@ -10355,7 +10355,7 @@ records:
     superseded_by: null
     receipt: "[input] VNC modifier profile=SiliconSheep macOS host"
   - name: "NS_WINDOW_TITLE"
-    source_anchor: "shared/SDL/video_sdl.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -11453,11 +11453,11 @@ records:
     superseded_by: null
     receipt: "ARMED or UNARMABLE; explicit sampled answer state, current owner/read flags, losses and overflow."
   - name: "NS_AUDIO_OUT_RECEIPT"
-    source_anchor: "shared/SDL/audio_sdl3.cpp:AudioInit"
+    source_anchor: "SheepShaver/src/SDL/audio_sdl3.cpp:AudioInit"
     purpose: "Default-off SDL3 receipt of NON-SILENT frames in the final mixed buffer handed to SDL (after volume, mute, host quiet and CD mixing), with each producer's pre-volume input counted separately (HLE interrupt stream, native AWACS stream). One line per burst (closes after 250 ms of silence) and one exit summary; audible=0 / suppressed>0 means the guest played sound that the mix silenced ([#2087](https://github.com/khawkins98/NewSheep/issues/2087))."
     default: "OFF (NS_AUDIO_OUT_RECEIPT=1 arms; armed with nosound true prints device_open=0)"
     output_marker: "[AUDIO-OUT]"
-    output_marker_source_file: "shared/SDL/audio_sdl3.cpp"
+    output_marker_source_file: "SheepShaver/src/SDL/audio_sdl3.cpp"
     lane_visibility: "SDL3 device callback: every refill while the audio device is open."
     blind_to: "CoreAudio after SDL takes the bytes (routing, host volume or mute); the SDL2 backend prints no line (absent is UNMEASURED); host-side sounds the launcher plays itself, such as SiliconSheep's afplay startup chime. Silence threshold is 64 in int16 units."
     issue: "2087"
@@ -11526,7 +11526,7 @@ records:
     receipt: null
   - name: "NS_M18_HLE_GUEST_BUFFER_XLATE"
     source_anchor: "SheepShaver/src/machine/vm_guest_buffer.cpp:ns_m18_hle_guest_buffer_xlate_on"
-    purpose: "[#1691](https://github.com/khawkins98/NewSheep/issues/1691)/[#1695](https://github.com/khawkins98/NewSheep/issues/1695), BEHAVIOUR gate, DEFAULT ON since [#1883](https://github.com/khawkins98/NewSheep/issues/1883) (was default-OFF; NS_M18_HLE_GUEST_BUFFER_XLATE=0 is a retained rollback control (kept permanently, decided 2026-10-22 under [#1955](https://github.com/khawkins98/NewSheep/issues/1955)), an unrecognised value takes the default): routes a GUEST-SUPPLIED buffer pointer in HLE code through vm_guest_buffer_host_ex() instead of the flat untranslated NATMEM accessor. Applied to THREE sites. (1) shared/extfs.cpp's ffsGetIconMessage, where the Finder supplies iconBufferPtr as a 256-byte output buffer; under guest VM-on that pointer can legally be a logical address above RAMSize (measured 5/5 at 0x102d5e00), and Host2Mac_memcpy then walks off the NATMEM mapping (SIGSEGV ea 0x4000102d5ec0 in ExtFSComm). The helper resolves a span wholly inside a declared host-backed region through vm_do_get_real_address_width(), otherwise consults the live paged MMU requiring contiguous translation and a physical span inside RAM, and otherwise returns NULL, which the call site turns into -5012 afpItemNotFound. (2) SheepShaver/src/rsrc_patches.cpp's check_load_invoc()/named_check_load_invoc(), the single funnel for every native Resource-Manager CheckLoad stub, where the master pointer read out of the handle, the size word at p-8 and the payload span CheckLoad scans are all flat: [#1758](https://github.com/khawkins98/NewSheep/issues/1758) measured a VM-on run dying 59.0 s past settle with SIGSEGV ea 0x4000102d64e8 inside this TU's own static ReadMacInt32 copy, p-8 == 0x102d64e8 exactly, r3 = 'icns', with a valid resident dirty PTE behind it (RPN 0x089a3000, R=1 C=1 PP=2). That site refuses by taking the bare `return` it already has for h == 0, i.e. it SKIPS PATCHING THAT RESOURCE, which is not an error the guest has to handle -- the reason it is a cheaper adoption than [#1691](https://github.com/khawkins98/NewSheep/issues/1691)'s. (3) [#1954](https://github.com/khawkins98/NewSheep/issues/1954): SheepShaver/src/emul_op.cpp's 68k OP_CHECKLOAD (fe73, vCheckLoad) EmulOp, the 68k twin of (2), resolves the same handle -> master pointer -> size word -> payload chain through the same ns_check_load_resolve() and refuses by taking its existing bare `break` (the stub's A7 pop has already happened). Preventive: no fault on this path has been observed (813/813 arrivals x 8 runs completed, [#1883](https://github.com/khawkins98/NewSheep/issues/1883) review 4.1); the native twin has printed REFUSED for a handle above RAMSize. Its two stack reads (type at A7, id at A2) stay flat. It may WALK but never FAULTs: the site runs from an EmulOp inside the 68k interpreter, where a DSI has nowhere to be delivered. Unarmed, the call site executes the original Host2Mac_memcpy line and behaviour is SEMANTICALLY unchanged -- NOT byte-identical: the icon_buffer local this change introduces alters the compiler's inlining choice on the unarmed path, moving the [#1691](https://github.com/khawkins98/NewSheep/issues/1691) fault EA from 0x102d5ec0 inside ExtFSComm to 0x102d5e00 in an out-of-line memmove (same buffer, same page, different instruction; measured run E, 2026-09-19). (4) [#1958](https://github.com/khawkins98/NewSheep/issues/1958) adds 13 more sites through SheepShaver/src/machine/hle_guest_span.cpp (ns_hle_guest_span / ns_hle_guest_fields_ok), the rest of [#1760](https://github.com/khawkins98/NewSheep/issues/1760)'s ExtFS and block-I/O class: shared/extfs.cpp's ExtFSComm (fe74) param block and ffsIDVolMountMessage's VolumeMountInfo, and ExtFSHFS (fe75) param block (page-wise, per-trap extent from extfs_hfs_pb_extent), ioNamePtr/ppNamePtr in and out, fs_read/fs_write ioBuffer, GetVolParms ioBuffer, FCB/WDCB/VCB pointers returned by the File Manager utility routines, and the ioBuffer of DiskPrime/CDROMPrime/SonyPrime (SheepShaver/src/include/hle_prime_buffer.h). Refusal is an error the same call already returns on another path (paramErr, rfNumErr, bdNamErr, extFSErr, afpItemNotFound). Page-wise mode only ADMITS the site's original per-field accessors; a block copy/read/write uses a single contiguous span. (5) [#1967](https://github.com/khawkins98/NewSheep/issues/1967) adds 12 more sites through the same layer, via SheepShaver/src/include/hle_guest_guard.h: in SheepShaver/src/emul_op.cpp the fe74/fe75 68k stack arguments and result word (extfs-comm-stack, extfs-hfs-stack; refusal skips the call and cannot write the result word, which is on the unresolvable page), ADBOp's A0 block and 9-byte data buffer (adb-op-block, adb-op-buf; the buffer is resolved only for Listen/Talk ops, because SendReset/Flush pass a NULL dataBuffPtr that ADBOp never touches; refusal skips ADBOp, the stub has no error channel), and the PutScrap/GetScrap/DebugStr stack arguments and data (emulop-stack, scrap-put-buf, debug-str; refusal skips the host routine); in shared/audio.cpp AudioDispatch GetSource's output word and GetInfo's infoPtr record (per-selector extent from audio_info_extent) and the master-pointer block of the handle GetInfo allocates (audio-source-out, audio-info-out, audio-info-list; refusal paramErr, the new handle is disposed); in shared/sony.cpp SonyControl 'SC' and SonyStatus 6 csParam+2 (sony-control-buf, sony-status-buf; paramErr). (6) [#1695](https://github.com/khawkins98/NewSheep/issues/1695) video path adds 9 sites in SheepShaver/src/video.cpp's NDRV handlers: the Control and Status csParam record (video-control-param, video-status-param; page-wise, per-csCode extent from video_control_param_extent/video_status_param_extent; controlErr/statusErr), the cscSetEntries and cscGetEntries csTable ColorSpec[] (video-set-entries, controlErr; video-get-entries, paramErr), the caller's cscSetGamma table and the driver's own gamma table including cscSetEntries' gamma lookup arrays (video-gamma-user, paramErr; video-gamma-table, memFullErr and the table is detached, or controlErr in SetEntries), the cscSetHardwareCursor CursorImage/handle/PixMap/BitMap chain and its 32-byte image and mask (video-cursor-rec, video-cursor-data; controlErr, counted as [HWCURSOR] unresolved=), and cscGetVideoParameters' csVPBlockPtr (video-vpblock; paramErr). Every refusal precedes the handler's first write."
+    purpose: "[#1691](https://github.com/khawkins98/NewSheep/issues/1691)/[#1695](https://github.com/khawkins98/NewSheep/issues/1695), BEHAVIOUR gate, DEFAULT ON since [#1883](https://github.com/khawkins98/NewSheep/issues/1883) (was default-OFF; NS_M18_HLE_GUEST_BUFFER_XLATE=0 is a retained rollback control (kept permanently, decided 2026-10-22 under [#1955](https://github.com/khawkins98/NewSheep/issues/1955)), an unrecognised value takes the default): routes a GUEST-SUPPLIED buffer pointer in HLE code through vm_guest_buffer_host_ex() instead of the flat untranslated NATMEM accessor. Applied to THREE sites. (1) SheepShaver/src/extfs.cpp's ffsGetIconMessage, where the Finder supplies iconBufferPtr as a 256-byte output buffer; under guest VM-on that pointer can legally be a logical address above RAMSize (measured 5/5 at 0x102d5e00), and Host2Mac_memcpy then walks off the NATMEM mapping (SIGSEGV ea 0x4000102d5ec0 in ExtFSComm). The helper resolves a span wholly inside a declared host-backed region through vm_do_get_real_address_width(), otherwise consults the live paged MMU requiring contiguous translation and a physical span inside RAM, and otherwise returns NULL, which the call site turns into -5012 afpItemNotFound. (2) SheepShaver/src/rsrc_patches.cpp's check_load_invoc()/named_check_load_invoc(), the single funnel for every native Resource-Manager CheckLoad stub, where the master pointer read out of the handle, the size word at p-8 and the payload span CheckLoad scans are all flat: [#1758](https://github.com/khawkins98/NewSheep/issues/1758) measured a VM-on run dying 59.0 s past settle with SIGSEGV ea 0x4000102d64e8 inside this TU's own static ReadMacInt32 copy, p-8 == 0x102d64e8 exactly, r3 = 'icns', with a valid resident dirty PTE behind it (RPN 0x089a3000, R=1 C=1 PP=2). That site refuses by taking the bare `return` it already has for h == 0, i.e. it SKIPS PATCHING THAT RESOURCE, which is not an error the guest has to handle -- the reason it is a cheaper adoption than [#1691](https://github.com/khawkins98/NewSheep/issues/1691)'s. (3) [#1954](https://github.com/khawkins98/NewSheep/issues/1954): SheepShaver/src/emul_op.cpp's 68k OP_CHECKLOAD (fe73, vCheckLoad) EmulOp, the 68k twin of (2), resolves the same handle -> master pointer -> size word -> payload chain through the same ns_check_load_resolve() and refuses by taking its existing bare `break` (the stub's A7 pop has already happened). Preventive: no fault on this path has been observed (813/813 arrivals x 8 runs completed, [#1883](https://github.com/khawkins98/NewSheep/issues/1883) review 4.1); the native twin has printed REFUSED for a handle above RAMSize. Its two stack reads (type at A7, id at A2) stay flat. It may WALK but never FAULTs: the site runs from an EmulOp inside the 68k interpreter, where a DSI has nowhere to be delivered. Unarmed, the call site executes the original Host2Mac_memcpy line and behaviour is SEMANTICALLY unchanged -- NOT byte-identical: the icon_buffer local this change introduces alters the compiler's inlining choice on the unarmed path, moving the [#1691](https://github.com/khawkins98/NewSheep/issues/1691) fault EA from 0x102d5ec0 inside ExtFSComm to 0x102d5e00 in an out-of-line memmove (same buffer, same page, different instruction; measured run E, 2026-09-19). (4) [#1958](https://github.com/khawkins98/NewSheep/issues/1958) adds 13 more sites through SheepShaver/src/machine/hle_guest_span.cpp (ns_hle_guest_span / ns_hle_guest_fields_ok), the rest of [#1760](https://github.com/khawkins98/NewSheep/issues/1760)'s ExtFS and block-I/O class: SheepShaver/src/extfs.cpp's ExtFSComm (fe74) param block and ffsIDVolMountMessage's VolumeMountInfo, and ExtFSHFS (fe75) param block (page-wise, per-trap extent from extfs_hfs_pb_extent), ioNamePtr/ppNamePtr in and out, fs_read/fs_write ioBuffer, GetVolParms ioBuffer, FCB/WDCB/VCB pointers returned by the File Manager utility routines, and the ioBuffer of DiskPrime/CDROMPrime/SonyPrime (SheepShaver/src/include/hle_prime_buffer.h). Refusal is an error the same call already returns on another path (paramErr, rfNumErr, bdNamErr, extFSErr, afpItemNotFound). Page-wise mode only ADMITS the site's original per-field accessors; a block copy/read/write uses a single contiguous span. (5) [#1967](https://github.com/khawkins98/NewSheep/issues/1967) adds 12 more sites through the same layer, via SheepShaver/src/include/hle_guest_guard.h: in SheepShaver/src/emul_op.cpp the fe74/fe75 68k stack arguments and result word (extfs-comm-stack, extfs-hfs-stack; refusal skips the call and cannot write the result word, which is on the unresolvable page), ADBOp's A0 block and 9-byte data buffer (adb-op-block, adb-op-buf; the buffer is resolved only for Listen/Talk ops, because SendReset/Flush pass a NULL dataBuffPtr that ADBOp never touches; refusal skips ADBOp, the stub has no error channel), and the PutScrap/GetScrap/DebugStr stack arguments and data (emulop-stack, scrap-put-buf, debug-str; refusal skips the host routine); in SheepShaver/src/audio.cpp AudioDispatch GetSource's output word and GetInfo's infoPtr record (per-selector extent from audio_info_extent) and the master-pointer block of the handle GetInfo allocates (audio-source-out, audio-info-out, audio-info-list; refusal paramErr, the new handle is disposed); in SheepShaver/src/sony.cpp SonyControl 'SC' and SonyStatus 6 csParam+2 (sony-control-buf, sony-status-buf; paramErr). (6) [#1695](https://github.com/khawkins98/NewSheep/issues/1695) video path adds 9 sites in SheepShaver/src/video.cpp's NDRV handlers: the Control and Status csParam record (video-control-param, video-status-param; page-wise, per-csCode extent from video_control_param_extent/video_status_param_extent; controlErr/statusErr), the cscSetEntries and cscGetEntries csTable ColorSpec[] (video-set-entries, controlErr; video-get-entries, paramErr), the caller's cscSetGamma table and the driver's own gamma table including cscSetEntries' gamma lookup arrays (video-gamma-user, paramErr; video-gamma-table, memFullErr and the table is detached, or controlErr in SetEntries), the cscSetHardwareCursor CursorImage/handle/PixMap/BitMap chain and its 32-byte image and mask (video-cursor-rec, video-cursor-data; controlErr, counted as [HWCURSOR] unresolved=), and cscGetVideoParameters' csVPBlockPtr (video-vpblock; paramErr). Every refusal precedes the handler's first write."
     default: "ON since [#1883](https://github.com/khawkins98/NewSheep/issues/1883) (=0 opts out)"
     output_marker: "[HLE-GUEST-BUFFER-XLATE], [EXTFS-ICON], [RSRC-CHECKLOAD] and [HLE-GUEST-SPAN]"
     output_marker_source_file: null
@@ -12742,7 +12742,7 @@ records:
     superseded_by: null
     receipt: "[SHEEPSSL] conn=N css_escape=rewritten framing=length bytes_in=N bytes_out=N escaped=N replaced=0"
   - name: "NS_SHEEPSSL_SIMPLIFY"
-    source_anchor: "shared/Unix/ether_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ether_unix.cpp"
     purpose: "SheepSSL HTML simplifier for Navigator 4.77 and IE 5 ([#47](https://github.com/khawkins98/SheepStation/issues/47)). On by default since slice 4 (SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1). Overrides the per-Mac sheepssl_simplify pref (on/off/auto; Mac Settings 'Simplify modern web pages'): 1/on/true/yes or 0/off/false/no wins, auto forces the product default, anything else is ignored and flagged (env=refused). SheepStation scrubs it from app launches. When on, the bridge rewrites each bridged HTTPS text/html 200 response (one Content-Type, non-HEAD, identity encoding, at most 4 MiB in and out, UTF-8 or windows-1252) with simplify_html(): scripts removed, HTML5 tags as HTML 4, classic images, pure-ASCII text (Latin-1 characters MacRoman cannot draw become ASCII such as 1/2, ^2, x, th), a 'Simplified by SheepStation - View original' banner. The head becomes text/html; charset=iso-8859-1 with a past Expires and the site's Cache-Control directives kept plus an unqualified no-cache (no-store and private survive), minus ETag, Last-Modified, Content-MD5, Digest and Content-Location. Bodies held for rewriting share one 64 MiB budget across connections (past it: relayed unchanged, reason=budget). The View original marker is site-controllable: never a safety filter. Every request loses Accept-Encoding. View original appends the query component sheepstation-original=1, which the bridge strips before forwarding and answers unsimplified. Independent of NS_SHEEPSSL_CSS_ESCAPE. Plain HTTP is never touched. See DIAGNOSTICS.md, SheepSSL section"
     default: "unset (the sheepssl_simplify pref decides; unset pref = on)"
     output_marker: "[SHEEPSSL] html_simplify="
@@ -13002,7 +13002,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PRINTER"
-    source_anchor: "shared/Unix/ether_unix.cpp:printer_ether_start"
+    source_anchor: "SheepShaver/src/Unix/ether_unix.cpp:printer_ether_start"
     purpose: "SheepStation PDF printer in-process LPD receiver on 10.0.2.2:515 (Issue #13): 1/on/true/yes, 0/off/false/no or auto overrides the `printer` pref. Takes effect only with the slirp backend; when off, no [PRINTER] line is logged and port 515 falls through to normal loopback connect."
     default: "unset (the printer pref decides; unset pref = auto = on with slirp)"
     output_marker: "[PRINTER] job="
@@ -13014,7 +13014,7 @@ records:
     superseded_by: null
     receipt: "[PRINTER] job=1 bytes=N title=<sanitized> out=<path> format=pdf|ps status=ok|<reason>"
   - name: "NS_PRINTER_DIR"
-    source_anchor: "shared/Unix/ether_unix.cpp:printer_ether_start"
+    source_anchor: "SheepShaver/src/Unix/ether_unix.cpp:printer_ether_start"
     purpose: "Overrides the host output directory where SheepStation PDF printer saves finished PDF/PS jobs (Issue #13)."
     default: "unset (`printer_dir` pref, else ~/Documents/SheepStation Prints)"
     output_marker: "[PRINTER] job="
@@ -13260,56 +13260,56 @@ records:
     superseded_by: null
     receipt: "Matching nonce in '[TESTBENCH] rc=<N> nonce=<X>' and 'GUEST-VERDICT: PASS|FAIL rc=<N>'"
   - name: "NS_SDL3_IOSURFACE_FRAME"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Stage 1A L5 opt-in A/B toggle for double-buffered CoreVideo CVPixelBufferRef / IOSurface-backed SDL3 Metal textures via SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER (helpers derived from ibraud/SheepRazor). Literal '1' enables on macOS Metal renderers and falls back to SDL_CreateTexture/SDL_LockTexture if unsupported; any other value or unset uses standard SDL_LockTexture."
     default: "0 (unset; standard SDL_LockTexture); 1 = IOSurface/CVPixelBufferRef double-buffered Metal texture"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[L5-FRAME-MODE]"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
-    lane_visibility: "shared/SDL/video_sdl3.cpp (init_sdl_video, ati_follow_staging_on_renderer_locked, present_sdl_video) and shared/MacOSX/utils_macosx.mm"
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
+    lane_visibility: "SheepShaver/src/SDL/video_sdl3.cpp (init_sdl_video, ati_follow_staging_on_renderer_locked, present_sdl_video) and SheepShaver/src/MacOSX/utils_macosx.mm"
     blind_to: "Non-macOS targets, non-Metal renderers (software/opengl/dummy fall back to SDL_LockTexture), and SDL2 builds"
     issue: "#36"
     added: "2026-12-14"
     superseded_by: null
     receipt: "test_l5_iosurface_frame; [L5-FRAME-MODE] mode=iosurface|sdl_lock requested=0|1"
   - name: "NS_L5_FRAME_METRICS"
-    source_anchor: "shared/SDL/video_sdl3.cpp"
+    source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: "Stage 1A L5 deterministic frame-upload instrumentation. When literal '1', records presented frames, dirty pixels copied, cumulative lock+copy+unlock microseconds via SDL_GetTicksNS(), and Mach task_info(TASK_EVENTS_INFO) page/CoW fault deltas between first frame and shutdown on macOS, printing [L5-FRAME-MODE] at init and [L5-FRAME-METRICS] once at video shutdown / atexit."
     default: "0 (unset; no L5 metrics printed)"
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: "[L5-FRAME-METRICS]"
-    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
-    lane_visibility: "shared/SDL/video_sdl3.cpp (init_sdl_video, present_sdl_video, VideoExit / atexit)"
+    output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
+    lane_visibility: "SheepShaver/src/SDL/video_sdl3.cpp (init_sdl_video, present_sdl_video, VideoExit / atexit)"
     blind_to: "Frames before first present, non-macOS Mach fault counters (0 on non-Apple), and _Exit() abnormal termination bypassing atexit/VideoExit"
     issue: "#36"
     added: "2026-12-14"
     superseded_by: null
     receipt: "[L5-FRAME-MODE] mode=... requested=... at init; [L5-FRAME-METRICS] mode=... frames=... dirty_pixels=... lock_us_total=... cow_faults=... page_faults=... at shutdown"
   - name: "NS_SOUND_INPUT"
-    source_anchor: "shared/audio.cpp:SoundInFeatureEnabled"
+    source_anchor: "SheepShaver/src/audio.cpp:SoundInFeatureEnabled"
     purpose: "Opt-in .AppleSoundInput driver replacement and SDL3 microphone capture (default off unless pref 'soundin' is true or literal '1'). Patches both legacy DRVR -16501/-16500 and Mac OS 9.2.2 DRVR id=4 name '.AppleSoundInput' (#11, #78)."
     default: "0 (unset; .AppleSoundInput stays unpatched and host capture disabled)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[SOUNDIN]"
     output_marker_source_file: "SheepShaver/src/rsrc_patches.cpp"
-    lane_visibility: "shared/audio.cpp (SoundInFeatureEnabled, SoundIn* HLE handlers), SheepShaver/src/rsrc_patches.cpp (CheckLoad), shared/SDL/audio_sdl3.cpp"
+    lane_visibility: "SheepShaver/src/audio.cpp (SoundInFeatureEnabled, SoundIn* HLE handlers), SheepShaver/src/rsrc_patches.cpp (CheckLoad), SheepShaver/src/SDL/audio_sdl3.cpp"
     blind_to: "SDL2 builds and boots where neither pref 'soundin' nor NS_SOUND_INPUT=1 was set at startup"
     issue: "#11"
     added: "2026-12-15"
     superseded_by: null
     receipt: "[SOUNDIN] Patched DRVR .AppleSoundInput (id=... size=...); test_sound_input"
   - name: "NS_SOUNDIN_TEST_TONE"
-    source_anchor: "shared/SDL/audio_sdl3.cpp:in_test_tone_enabled"
+    source_anchor: "SheepShaver/src/SDL/audio_sdl3.cpp:in_test_tone_enabled"
     purpose: "Deterministic 440 Hz PCM capture generator for offline/CI verification of .AppleSoundInput without host microphone hardware (#11, #78). Literal '1' enables; unset or any other value uses real SDL3 host capture."
     default: "0 (unset; uses real SDL3 recording device when sound input is enabled)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: null
     output_marker_source_file: null
-    lane_visibility: "shared/SDL/audio_sdl3.cpp (in_start, in_read) when audio_in runtime mic capture is enabled"
+    lane_visibility: "SheepShaver/src/SDL/audio_sdl3.cpp (in_start, in_read) when audio_in runtime mic capture is enabled"
     blind_to: "SDL2 builds and physical microphone hardware paths"
     issue: "#11"
     added: "2026-12-15"

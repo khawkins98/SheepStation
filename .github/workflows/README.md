@@ -32,7 +32,7 @@ The macOS `e2e-offline`, `task*` and `full*` gates and `make test-all-offline`
 require the native host target alongside the fast suite.
 
 ⚠ `sheep-net-module` is **not** manual-only -- it has a pre-existing `pull_request` trigger,
-paths-filtered to `shared/Unix/Linux/NetDriver/**`, `tools/test-sheep-net-module.sh` and its own
+paths-filtered to `SheepShaver/src/Unix/Linux/NetDriver/**`, `tools/test-sheep-net-module.sh` and its own
 workflow file, on **hosted** `ubuntu-24.04`. It is the one remaining path to hosted minutes; it
 wants a disposable KVM guest ([#1326](https://github.com/khawkins98/NewSheep/issues/1326)). 
 
@@ -300,7 +300,7 @@ still runs everything.
 `machine-tests` is also filtered on the inputs its *audit* steps read, not just
 the two trees its C++ suite builds ([#1341](https://github.com/khawkins98/NewSheep/issues/1341)): `SheepShaver/tools/*lane*visibility*`,
 `lane_source_model.py`, `instrument-guard-mutation.py`, `SheepShaver/src/kpx_cpu/**`
-and `shared/include/**`. Before that, the lane-visibility audit -- the gate that
+and `SheepShaver/src/include/**`. Before that, the lane-visibility audit -- the gate that
 stops an instrument from measuring something other than what its consumers
 believe -- did not run on a PR that changed the manifest it checks or the
 `ppc-cpu.cpp` it derives the truth from. PR [#1340](https://github.com/khawkins98/NewSheep/issues/1340) added two instruments and

@@ -1342,8 +1342,10 @@ class ExtFSSecurityTest(unittest.TestCase):
             'extern int32 PrefsFindInt32(const char *name);\n',
             encoding='utf-8',
         )
+        cls.extfs_unix_copy = Path(cls.scratch.name) / 'extfs_unix.cpp'
+        shutil.copy2(ROOT / 'SheepShaver/src/Unix/extfs_unix.cpp', cls.extfs_unix_copy)
 
-        source = (ROOT / 'shared/extfs.cpp').read_text(encoding='latin-1')
+        source = (ROOT / 'SheepShaver/src/extfs.cpp').read_text(encoding='latin-1')
         state, bodies = extract_extfs_sources(source)
         cpp_text = HARNESS_HEAD.replace('@STATE@', state).replace('@BODIES@', bodies)
         cls.cpp = Path(cls.scratch.name) / 'security_harness.cpp'
@@ -1353,9 +1355,8 @@ class ExtFSSecurityTest(unittest.TestCase):
         comp_unix = subprocess.run(
             [cxx, '-O1', '-g', '-std=c++17', '-Wall', '-Wextra',
              '-Wno-unused-function', '-Wno-unused-parameter',
-             '-I', str(cls.inc), '-I', str(ROOT / 'shared/include'),
-             '-I', str(ROOT / 'SheepShaver/src/include'),
-             str(cls.cpp), str(ROOT / 'shared/Unix/extfs_unix.cpp'),
+             '-I', str(cls.inc), '-I', str(ROOT / 'SheepShaver/src/include'),
+             str(cls.cpp), str(cls.extfs_unix_copy),
              '-o', str(cls.unix_bin)],
             capture_output=True, text=True, timeout=120,
         )
@@ -1368,9 +1369,9 @@ class ExtFSSecurityTest(unittest.TestCase):
                 [cxx, '-O1', '-g', '-std=c++17', '-Wall', '-Wextra',
                  '-Wno-unused-function', '-Wno-unused-parameter',
                  '-Wno-deprecated-declarations',
-                 '-I', str(cls.inc), '-I', str(ROOT / 'shared/include'),
+                 '-I', str(cls.inc), '-I', str(ROOT / 'SheepShaver/src/include'),
                  '-I', str(ROOT / 'SheepShaver/src/include'),
-                 str(cls.cpp), str(ROOT / 'shared/MacOSX/extfs_macosx.cpp'),
+                 str(cls.cpp), str(ROOT / 'SheepShaver/src/MacOSX/extfs_macosx.cpp'),
                  '-framework', 'CoreFoundation', '-o', str(cls.mac_bin)],
                 capture_output=True, text=True, timeout=120,
             )

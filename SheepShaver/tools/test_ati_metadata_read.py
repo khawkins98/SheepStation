@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'shared/SDL/video_sdl3.cpp'
+SOURCE = ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp'
 
 
 def production_functions():
@@ -248,7 +248,7 @@ class AtiMetadataReadTest(unittest.TestCase):
             result = subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra',
                                      '-Werror', '-Wno-pointer-bool-conversion',
                                      '-fsanitize=address,undefined',
-                                     '-I', str(ROOT/'shared/include'), str(source),
+                                     '-I', str(ROOT/'SheepShaver/src/include'), str(source),
                                      '-o', str(binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             for case in range(16):
@@ -276,7 +276,7 @@ class AtiMetadataReadTest(unittest.TestCase):
                 source.write_text(PRELUDE + body + CASES)
                 result = subprocess.run([compiler, '-std=c++17',
                                          '-Wno-pointer-bool-conversion', '-I',
-                                         str(ROOT/'shared/include'), str(source), '-o',
+                                         str(ROOT/'SheepShaver/src/include'), str(source), '-o',
                                          str(binary)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 result = subprocess.run([str(binary), str(case)], capture_output=True,

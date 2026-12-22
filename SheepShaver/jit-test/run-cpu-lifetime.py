@@ -615,7 +615,7 @@ def build_cross_file_index(source_path):
     else:
         ss_root = Path(__file__).resolve().parent.parent
     repo_root = ss_root.parent
-    roots = [p for p in (ss_root / 'src', repo_root / 'shared') if p.is_dir()]
+    roots = [ss_root / 'src']
     by_file = {}
     ext_defs = {}
     main_unix_path = None

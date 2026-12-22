@@ -24,7 +24,7 @@ class TestExtfsMetadataAPFS(unittest.TestCase):
             "c++", "-std=c++17", "-Wall", "-Wextra",
             "-Werror=deprecated-declarations",
             "-I", FIXTURE, "-I", ROOT / "SheepShaver/src/include",
-            ROOT / "shared/MacOSX/extfs_macosx.cpp", FIXTURE / "metadata.cpp",
+            ROOT / "SheepShaver/src/MacOSX/extfs_macosx.cpp", FIXTURE / "metadata.cpp",
             "-framework", "CoreFoundation",
         ]
         subprocess.run([*base_cmd, "-o", cls.binary], check=True, timeout=60)
@@ -76,7 +76,7 @@ class TestExtfsMetadataAPFS(unittest.TestCase):
                 "-Werror=deprecated-declarations",
                 "-c",
                 "-I", FIXTURE, "-I", ROOT / "SheepShaver/src/include",
-                ROOT / "shared/MacOSX/extfs_macosx.cpp",
+                ROOT / "SheepShaver/src/MacOSX/extfs_macosx.cpp",
                 "-o", obj,
             ],
             capture_output=True,

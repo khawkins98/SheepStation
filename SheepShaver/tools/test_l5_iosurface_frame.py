@@ -11,9 +11,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-UTILS_H = ROOT / 'shared/MacOSX/utils_macosx.h'
-UTILS_MM = ROOT / 'shared/MacOSX/utils_macosx.mm'
-VIDEO_SDL3 = ROOT / 'shared/SDL/video_sdl3.cpp'
+UTILS_H = ROOT / 'SheepShaver/src/MacOSX/utils_macosx.h'
+UTILS_MM = ROOT / 'SheepShaver/src/MacOSX/utils_macosx.mm'
+VIDEO_SDL3 = ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp'
 CONFIGURE_AC = ROOT / 'SheepShaver/src/Unix/configure.ac'
 
 spec = importlib.util.spec_from_file_location('env_inventory', ROOT / 'tools/env_inventory.py')

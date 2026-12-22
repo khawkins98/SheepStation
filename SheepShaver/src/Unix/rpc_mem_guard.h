@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "../../../shared/include/host_logical_ram_read.h"
+#include "../include/host_logical_ram_read.h"
 
 struct RpcMemGuardState {
 	uint32_t ram_base;

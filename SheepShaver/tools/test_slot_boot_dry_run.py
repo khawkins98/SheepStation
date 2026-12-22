@@ -175,9 +175,14 @@ class ProvenanceFieldsAreCorrect(DryRunCase):
         # attribute the hash to the binary.
         self.assertEqual(rec["src_tree_from"], "launcher-repo")
         self.assertEqual(rec["src_tree_scope"], "ss-src-shared-v2")
-        if not git("status", "--porcelain", "--", "SheepShaver/src", "shared"):
+        if not git("status", "--porcelain", "--", "SheepShaver/src"):
+            empty_tree = subprocess.check_output(["git", "mktree"], cwd=REPO,
+                                                 input="", text=True, timeout=60).strip()
+            shared_tree = empty_tree
+            if (REPO / "shared").exists():
+                shared_tree = git("rev-parse", "HEAD:shared")
             entries = (f"040000 tree {git('rev-parse', 'HEAD:SheepShaver/src')}\tSheepShaver-src\n"
-                       f"040000 tree {git('rev-parse', 'HEAD:shared')}\tshared\n")
+                       f"040000 tree {shared_tree}\tshared\n")
             expected = subprocess.check_output(["git", "mktree"], cwd=REPO,
                                                input=entries, text=True, timeout=60).strip()
             self.assertEqual(rec["src_tree_hash"], expected,

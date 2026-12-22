@@ -25,8 +25,8 @@
 #include "dev_usb_ohci.h"
 #include "usb_mass_storage.h"
 #include "mmio_bus.h"
-#include "../../../shared/include/usb_hid_mouse.h"
-#include "../../../shared/include/usb_hid_gamepad.h"
+#include "usb_hid_mouse.h"
+#include "usb_hid_gamepad.h"
 
 typedef bool (*NewWorldMMIORegisterFn)(uint32_t base, uint32_t size,
 	MMIORegionKind kind, const MMIODevice *device);

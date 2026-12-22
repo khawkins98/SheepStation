@@ -20,7 +20,7 @@ import rpc_schema_gen  # noqa: E402
 
 IN_SCOPE_READ_IDS = frozenset({14, 17, 37, 41, 46, 48, 51, 61, 66, 68, 70, 71})
 TARGET_RELPATHS = (
-    "shared/Unix/rpc.h",
+    "SheepShaver/src/Unix/rpc.h",
     "SheepShaver/src/include/console_frame.h",
     "SheepShaver/e2e/sse2e/_rpc_schema.py",
     "SheepStation/src-tauri/src/rpc_client.rs",
@@ -61,7 +61,7 @@ class RpcSchemaGenerationTests(unittest.TestCase):
             )
 
             drift_mutators = {
-                "shared/Unix/rpc.h": lambda s: s + "\n// simulated drift\n",
+                "SheepShaver/src/Unix/rpc.h": lambda s: s + "\n// simulated drift\n",
                 "SheepShaver/src/include/console_frame.h": lambda s: s + "\n// simulated drift\n",
                 "SheepShaver/e2e/sse2e/_rpc_schema.py": lambda s: s + "\n# simulated drift\n",
                 "SheepStation/src-tauri/src/rpc_client.rs": lambda s: s.replace(
@@ -111,14 +111,14 @@ class RpcSchemaGenerationTests(unittest.TestCase):
 
     def test_rpc_unix_cpp_wire_markers_and_bounds_match_schema(self) -> None:
         schema = rpc_schema_gen.load_schema(ROOT / "tools" / "rpc_schema.json")
-        rpc_unix = (ROOT / "shared" / "Unix" / "rpc_unix.cpp").read_text(encoding="utf-8")
+        rpc_unix = (ROOT / "SheepShaver" / "src" / "Unix" / "rpc_unix.cpp").read_text(encoding="utf-8")
         for msg in schema["rpc_messages"]:
             name = msg["name"]
             val = int(msg["value"])
             self.assertRegex(
                 rpc_unix,
                 rf"\b{re.escape(name)}\s*=\s*{val}\b",
-                f"{name} = {val} drifted in shared/Unix/rpc_unix.cpp",
+                f"{name} = {val} drifted in SheepShaver/src/Unix/rpc_unix.cpp",
             )
         self.assertIn("MAX_RPC_ARRAY_BYTES = 16u * 1024u * 1024u;", rpc_unix)
         self.assertEqual(

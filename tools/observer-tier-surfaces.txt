@@ -97,11 +97,9 @@ SheepShaver/src/disk_repair_test.cpp
 SheepShaver/tools/test_disk_repair_debug_source.py
 SheepShaver/tools/test_disk_repair_memory.py
 
-# Snapshot RPC transport. Git can report either a changed link or its shared owner.
+# Snapshot RPC transport.
 SheepShaver/src/Unix/rpc_unix.cpp
 SheepShaver/src/Unix/rpc.h
-shared/Unix/rpc_unix.cpp
-shared/Unix/rpc.h
 
 # Dedicated native dispatch, observer, census and trace inputs and controls.
 SheepShaver/src/include/ns_dispatch_observe.h
@@ -158,14 +156,14 @@ SheepShaver/src/machine/test_copy_call_counters.cpp
 SheepShaver/src/machine/test_copy_call_counters.py
 
 # Ordered hardware-keyboard phase observer, including its real owners.
-shared/adb.cpp
-shared/SDL/vnc_server.cpp
-shared/SDL/vnc_server.h
-shared/SDL/video_sdl3.cpp
+SheepShaver/src/adb.cpp
+SheepShaver/src/SDL/vnc_server.cpp
+SheepShaver/src/SDL/vnc_server.h
+SheepShaver/src/SDL/video_sdl3.cpp
 SheepShaver/tools/test_native_input_observer.py
 SheepShaver/tools/test_ati_metadata_read.py
 SheepShaver/tools/test_app_exception_trail.py
-shared/include/host_logical_ram_read.h
+SheepShaver/src/include/host_logical_ram_read.h
 SheepShaver/src/machine/check_sdl3_clut_bounds_test.py
 SheepShaver/src/machine/check_sdl3_pixmap_bounds_test.py
 SheepShaver/tools/test_rpc_multipeer_events.py
@@ -174,8 +172,6 @@ SheepShaver/tools/native_input_observer_fixture.cpp
 SheepShaver/tools/test_sdl3_main_sync.py
 SheepShaver/tools/sdl3_main_sync_fixture.cpp
 SheepShaver/tools/sdl3_refresh_present_fixture.cpp
-shared/include/ns_input_phase.h
-shared/include/ns_input_phase_transport.h
 SheepShaver/src/include/ns_input_phase.h
 SheepShaver/src/include/ns_input_phase_transport.h
 SheepShaver/tools/input_phase.py
@@ -235,4 +231,4 @@ SheepShaver/tools/test_wp4_program_witness.py
 tools/experimental/wp4-program-stimulus/receipt.py
 
 # Bounded AppKit toolbar lifecycle observation (NS_HOST_INPUT_TRACE)
-shared/MacOSX/utils_macosx.mm
+SheepShaver/src/MacOSX/utils_macosx.mm

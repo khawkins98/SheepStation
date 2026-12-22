@@ -24,12 +24,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$SCRIPT_DIR/../src"
 UNIX_DIR="$SRC_DIR/Unix"
-# shared/ compiles straight into this binary -- obj/video_sdl3.o, obj/adb.o,
-# obj/ether_unix.o and more come from there, not from SheepShaver/src. Scanning
-# only src/ left the entire video, input and ADB layer invisible to this guard:
-# an edit to shared/SDL/video_sdl3.cpp reported FRESH against a binary that did
-# not contain it, which is the exact false result the guard exists to prevent.
-SHARED_DIR="$SCRIPT_DIR/../../shared"
 # NS_SLOT_BINARY (same variable ss-slot-boot.sh uses) lets a caller check a
 # non-default binary; otherwise the standard path.
 BIN="${NS_SLOT_BINARY:-$UNIX_DIR/SheepShaver}"
@@ -50,7 +44,6 @@ if [[ "$BIN_DIR" != "$LOCAL_UNIX_DIR" ]]; then
           -f "$BIN_DIR/configure.ac" && -d "$BIN_DIR/../include" ]]; then
         UNIX_DIR="$BIN_DIR"
         SRC_DIR="$BIN_DIR/.."
-        SHARED_DIR="$BIN_DIR/../../../shared"
     else
         echo "UNMEASURED: external binary has no recognizable SheepShaver source tree: $BIN"
         echo "  source freshness must be established from its own build receipt."
@@ -72,7 +65,6 @@ fi
 # convenience. Everything else under src/ still counts, including src/machine's
 # real device sources, which ARE linked in.
 SCAN_DIRS=("$SRC_DIR")
-[[ -d "$SHARED_DIR" ]] && SCAN_DIRS+=("$SHARED_DIR")
 # Standalone native gates use both test_*.cpp and *_test.cpp; neither is
 # linked into SheepShaver, so they cannot make its binary stale.
 NEWER=$(find "${SCAN_DIRS[@]}" \( -name obj -o -name '.deps' \) -prune -o \
@@ -90,7 +82,7 @@ if [[ -z "$NEWER" ]]; then
     exit 0
 fi
 
-REL="${NEWER#"$SRC_DIR"/}"; REL="${REL#"$SHARED_DIR"/}"
+REL="${NEWER#"$SRC_DIR"/}"
 # The triggering file goes on the FIRST line, and the line says which CLASS of
 # file it is.
 #

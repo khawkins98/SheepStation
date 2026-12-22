@@ -6,9 +6,9 @@ import re
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = (ROOT / "SheepShaver/src/Unix/main_unix.cpp").read_text()
-SDL = (ROOT / "shared/SDL/video_sdl3.cpp").read_text()
+SDL = (ROOT / "SheepShaver/src/SDL/video_sdl3.cpp").read_text()
 INTERP = (ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/store_tracedb.h").read_text()
-VNC = (ROOT / "shared/SDL/vnc_server.cpp").read_text()
+VNC = (ROOT / "SheepShaver/src/SDL/vnc_server.cpp").read_text()
 PPC = (ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
 
 

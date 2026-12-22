@@ -21,9 +21,7 @@ test_timed_ram_dump
 test_exc_range_receipt
 test_decode_trace
 test_cfm_contract_launch_owner
-test_sdl2_mainthread_contract
 test_sdl3_main_sync
-test_sdl2_finder_handoff
 test_sheep_assets
 test_sheep_profiles
 test_sheep_preflight

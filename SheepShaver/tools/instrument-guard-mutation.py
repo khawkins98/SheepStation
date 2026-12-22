@@ -38,7 +38,7 @@ HEADER = os.path.normpath(os.path.join(HERE, "..", "src", "include",
                                        "ns_instrument_guard.h"))
 TEST = os.path.normpath(os.path.join(HERE, "..", "src", "machine",
                                      "test_ns_instrument_guard.cpp"))
-SHARED_INC = os.path.normpath(os.path.join(HERE, "..", "..", "shared", "include"))
+SHARED_INC = os.path.normpath(os.path.join(HERE, "..", "src", "include"))
 
 NOCOMPILE, KILLED, SURVIVED, BROKEN = "NOCOMPILE", "KILLED", "SURVIVED", "BROKEN"
 
