@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: a1acf4dd71247e9d10e3fc97d68ac190f17425d3 -->
+<!-- RIGHT-NOW-VERIFIED-AT: 7fe78090298ac15ce63185c1d204d03406121d5f -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> is integrated through `a1acf4dd` (`rc4-wave-4`). Older commit IDs missing from this history refer
-> to the private archive.
+> is integrated through `7fe78090` (Waves 0-5 and RC4 hardening). Older commit IDs missing from this
+> history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline a1acf4dd71247e9d10e3fc97d68ac190f17425d3..origin/main
+> git fetch && git log --oneline 7fe78090298ac15ce63185c1d204d03406121d5f..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -19,10 +19,11 @@
   model; Virtual Memory follows Mac OS's Memory control panel by default on `128`/`256`/`512`/
   `768 MiB` RAM (with `1024 MiB` VM-off), native NVRAM persists PRAM across restarts, and
   **Special → Restart** resets in place on the same PID.
-- **RC4 architectural consolidation (`#98`, Waves 0-4 landed through `rc4-wave-4`):**
+- **RC4 architectural consolidation (`#98`, Waves 0-5 + RC4 hardening through `7fe78090`):**
   - **Native Rust launcher & disk helpers (`#98` 1A-1B):** `SheepStation.app` spawns
-    `SheepStation Machine.app` directly in Rust with kernel `flock` lease custody and native HFS+,
-    APM, ATA driver, update, and shutdown helpers, retiring the ~39 MB bundled CPython runtime and
+    `SheepStation Machine.app` directly in Rust with kernel `flock` lease custody (`ns_flock`
+    `LOCK_SH` holder custody + refcounted same-PID inherit) and bounded native HFS+, APM, ATA
+    driver, update, and shutdown helpers, retiring the ~39 MB bundled CPython runtime and
     `sheep -> ss-slot-boot.sh` stderr scraping from packaged `.app` bundles.
   - **Legacy prune & symlink collapse (`#98` 2A-2C):** Removed ~65k LOC of dead `dyngen`/x86/MIPS/
     Windows/NetBSD/X11/GTK/SDL1-2 code behind `archive/pre-legacy-prune`, collapsed all 104 `shared/`
@@ -37,29 +38,33 @@
     and retired `pthread_cancel` teardown in `timer.cpp` / `serial_unix.cpp` alongside `#1952`,
     `#2041`, and `NS_USE_JIT=0` clean refusal/fallback.
   - **Test/Makefile hygiene & doc slimming (`#98` 5A-5E):** Replaced C++ source-text scrapers,
-    moved `test-tools-ci`/`test-sheep` inventories to `SheepShaver/mk/*.txt`, separated
+    moved `test-tools-ci`/`test-sheep` inventories to `SheepShaver/mk/*.txt`, reorganized
     `src/machine/tests/` and `SheepShaver/tools/{core,qemu_oracle,diagnostics,tests}/`, added
-    `tools/gates.sh auto`, and split `CONTRIBUTING.md` / `HOW-WE-WORK.md` from
+    `tools/gates.sh auto`, and slimmed `CONTRIBUTING.md` / `docs/dev/HOW-WE-WORK.md` vs
     `docs/dev/MAINTAINER-RUNBOOK.md`.
   - **Single-source schemas (`#98` 6A-6C):** Automated Rust/TS IPC codegen (`ts-rs`), backend-owned
     RAM/VM/Architecture DTOs, and declarative `tools/rpc_schema.json` -> C/Rust/Python codegen.
-- **RC4 Guest-Driving API (`#154`, `#156`-`#163`):**
+- **RC4 Guest-Driving API & Wave 5 Hardening (`#154`, `#156`-`#163`, `7fe78090`):**
   - **Native console default (`#156`):** `resolve_console_transport()` defaults to `shm` (`RpcConsole`
     over owner-bound C2.0 RPC + `CONSOLE_FRAME` SHM), `vncdotool` test dependencies are retired, and
-    `--without-vnc` is qualified on 9.2.2 x `v02.28`.
+    `--without-vnc` is qualified on 9.2.2 x `v02.28` (`docs/dev/W4-VNC-RETIRE-RECEIPT.md`).
   - **Qualified read API (`#157`):** Typed `RpcClient` wrappers in Rust and Python share
     `tools/rpc_schema.json`, with `foreground-v1` and `processes:"census-v1"` qualified on
     `9.2.2 x v02.28` (`docs/dev/W1-READ-QUAL-922-RECEIPT.md`).
-  - **Cooperative Guest Agent (`#158`, `#159`):** Background-only `SheepStation Agent` (creator
-    `'NSGA'`, Guest Tools v14, unchecked by default) behind `'SHST'`/`'Baah'` handles allowlisted
-    Apple Events (`open`, `quit`, `activate`, `list Finder windows`) via `RPC_METHOD_GUEST_AGENT_REQUEST`
-    (`75`) only when armed per session (`NS_GUEST_AGENT_ARM=1` + nonce), tagged `guest-cooperative`
-    and refused as gate verdicts (`test_gate_verdict_boundaries.py`, `#163`).
-  - **In-app MCP server (`#160`, `#161`, `#162`):** Tauri-free Rust MCP core in
-    `SheepStation/src-tauri/src/mcp/` (shared with `mcp-headless` and bundled `mcp-stdio-bridge`)
-    ships off by default behind per-Mac **Allow automation (MCP)**, `0600` Unix socket, pairing
-    tokens, per-capability consent (`share_screen` separate from `observe_ui`), user-input pause
-    priority, audit log, revocation, and compile-time `mcp-dev-tools` exclusion.
+  - **Cooperative Guest Agent (`#158`, `#159`):** C2 retro68 background-only `SheepStation Agent`
+    (creator `'NSGA'` / `'NSGT'`, Guest Tools v14, unchecked by default) behind VM-safe `0xfe67`
+    bridge (`RPC_METHOD_GUEST_AGENT_REQUEST` `75`) and `'SHST'`/`'Baah'` handles allowlisted Apple
+    Events (`open`, `quit`, `activate`, `list Finder windows`) only when armed per session
+    (`NS_GUEST_AGENT_ARM=1` + nonce), tagged `guest-cooperative` and refused as gate verdicts
+    (`test_gate_verdict_boundaries.py`, `#163`; `docs/dev/W4-GUEST-AGENT-C2-RECEIPT.md`).
+  - **In-app MCP server & Wave 5 wire-up (`#160`, `#161`, `#162`):** Tauri-free Rust MCP server in
+    `SheepStation/src-tauri/src/mcp/` (`0600` UDS + bundled `mcp-stdio-bridge` + `mcp-headless`)
+    ships with Q1-Q3 defaults (off by default behind per-Mac **Allow automation (MCP)**, pairing
+    tokens, Settings UI with per-capability consent keeping `share_screen` separate from
+    `observe_ui`, audit log, revocation, and compile-time `mcp-dev-tools` exclusion). Wave 5 wired
+    C2 guest-agent verbs (`docs/dev/W5-MCP-LIVE-RECEIPT.md`), physical `UserInputObserved` pause
+    end-to-end, `mcp-stdio-bridge` socket-EOF exit, `kClocks v2` desktop-readiness restore across
+    `NS_RESTORE_SNAPSHOT`, and `SlotRunner` PGID teardown.
 - **Build and test entry points:** Run `SheepShaver/tools/core/sheep doctor` (`make -C SheepShaver doctor`)
   first. Offline gates: `tools/gates.sh auto`, `tools/gates.sh tools`,
   `make -C SheepShaver test-jit`, `make -C SheepShaver test-powerpc`, and `cd SheepStation && pnpm check`.
