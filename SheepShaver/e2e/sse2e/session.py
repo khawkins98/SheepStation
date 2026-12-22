@@ -1685,6 +1685,7 @@ def attach_console(
     expected_peer_pid: int | None = None,
     timeout: float = 5.0,
     owns_rpc: bool = False,
+    epoch: int = 0,
     rpc_console_factory: Callable[..., Any] | None = None,
 ) -> RpcConsole:
     """Construct an ``RpcConsole`` for ``shm``/``rpc`` transports."""
@@ -1692,18 +1693,23 @@ def attach_console(
     if transport == "vnc":
         raise ValueError("session.attach_console() requires 'shm' or 'rpc' console_transport")
     if rpc_console_factory is not None:
-        return rpc_console_factory(
+        console = rpc_console_factory(
             rpc_client,
             session_id=session_id,
             expected_peer_pid=expected_peer_pid,
             timeout=timeout,
         )
+        set_epoch = getattr(console, "set_lifecycle_epoch", None)
+        if callable(set_epoch):
+            set_epoch(epoch)
+        return console
     return RpcConsole(
         rpc_client,
         session_id=session_id,
         expected_peer_pid=expected_peer_pid,
         timeout=timeout,
         owns_rpc=owns_rpc,
+        epoch=epoch,
     )
 
 
@@ -2803,6 +2809,19 @@ class GuestSession:
             return int(peer_fn())
         return None
 
+    def _invalidate_console_client(self, reason: str, detail: str = "") -> None:
+        if self._console_client is None:
+            return
+        raw = getattr(self._console_client, "client", self._console_client)
+        inv = getattr(raw, "invalidate", None)
+        if callable(inv):
+            inv(reason=reason, detail=detail)
+        try:
+            self._console_client.close()
+        except Exception:
+            pass
+        self._console_client = None
+
     def attach_console(
         self,
         timeout: float | None = None,
@@ -2835,10 +2854,28 @@ class GuestSession:
                 expected_peer_pid=expected_pid,
                 timeout=effective_timeout,
                 owns_rpc=False,
+                epoch=self.epoch,
                 rpc_console_factory=self._rpc_console_factory,
             )
 
         return self._attach_guarded_client("_console_client", _make_console)
+
+    def reconnect_console(
+        self,
+        timeout: float | None = None,
+        *,
+        legacy_port: int | None = None,
+        reconnect_rpc: bool = False,
+    ):
+        """Invalidate/close any prior console handle and attach a fresh one for this epoch."""
+        self._invalidate_console_client("reconnect", "console reconnected")
+        if reconnect_rpc and self._rpc_client is not None:
+            try:
+                self._rpc_client.close()
+            except Exception:
+                pass
+            self._rpc_client = None
+        return self.attach_console(timeout=timeout, legacy_port=legacy_port)
 
     def attach_vnc(self, timeout: float = 15.0, *, legacy_port: int | None = None):
         """Wait for the session's VNC port and attach a ``LeaseBoundClient``."""
@@ -2939,6 +2976,13 @@ class GuestSession:
 
         self.epoch += 1
         self._epoch_offset = gen1_offset
+        if self.console_transport != "vnc" or self._console_client is not None:
+            self._invalidate_console_client(
+                "restart",
+                f"guest restarted to epoch {self.epoch}",
+            )
+            if self.console_transport != "vnc":
+                self.console_session_id += 1
         record = RestartEpoch(
             epoch=self.epoch,
             start_offset=gen0_offset,
@@ -2972,6 +3016,7 @@ class GuestSession:
             policy=policy,
         )
         exit_code = self.runner.wait(wait_timeout if wait_timeout is not None else max(30.0, timeout))
+        self._invalidate_console_client("exit", "guest shutdown completed")
         log_text = self.log_text()
         current_text = log_text[self._epoch_offset:]
         powerdown = _has_powerdown_ack(current_text)
@@ -2995,12 +3040,7 @@ class GuestSession:
 
     def close(self) -> None:
         try:
-            if self._console_client is not None:
-                try:
-                    self._console_client.close()
-                except Exception:
-                    pass
-                self._console_client = None
+            self._invalidate_console_client("exit", "guest session closed")
             if self._vnc_client is not None:
                 try:
                     self._vnc_client.close()
