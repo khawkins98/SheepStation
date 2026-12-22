@@ -1829,13 +1829,15 @@ class RpcConsole:
     def key(self, name: str) -> None:
         self._check_active()
         mods, keycode = resolve_mac_key_chord(name)
-        for mod in mods:
-            self._rpc.input_key(mod, 1)
+        pressed: list[int] = []
         try:
+            for mod in mods:
+                self._rpc.input_key(mod, 1)
+                pressed.append(mod)
             self._rpc.input_key(keycode, 1)
             self._rpc.input_key(keycode, 0)
         finally:
-            for mod in reversed(mods):
+            for mod in reversed(pressed):
                 self._rpc.input_key(mod, 0)
 
     def key_down(self, name: str) -> None:

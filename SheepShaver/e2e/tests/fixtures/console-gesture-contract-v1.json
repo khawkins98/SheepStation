@@ -328,6 +328,24 @@
         ["button", 0, false]
       ]
     },
+    "held_click": {
+      "target": [80, 90],
+      "expected_sequence": [
+        ["pointer", 80, 90],
+        ["button", 0, true],
+        ["button", 0, false]
+      ]
+    },
+    "open_submenu_and_capture": {
+      "menu": [120, 10],
+      "item": [160, 80],
+      "expected_first_pointer": [120, 10],
+      "expected_drag_end": [160, 80],
+      "expected_cancel_tail": [
+        ["pointer", 120, 10],
+        ["button", 0, false]
+      ]
+    },
     "held_menu_review_select": {
       "origin": [130, 10],
       "valid_bounds": [120, 80, 140, 90],
@@ -397,6 +415,16 @@
       "after": {"session_id": 1, "peer_pid": 9999, "epoch": 0, "generation": 2, "canvas_size": [640, 480]},
       "expected_rejection_reason": "exit",
       "reconnected_succeeds": false
+    },
+    {
+      "id": "stale_frame_rejects_generation_or_sequence_regression",
+      "cause": "stale_frame",
+      "before": {"session_id": 1, "peer_pid": 4321, "epoch": 0, "generation": 3, "sequence": 5, "canvas_size": [640, 480]},
+      "after_variants": [
+        {"id": "generation_regressed", "generation": 2, "sequence": 9},
+        {"id": "sequence_regressed", "generation": 3, "sequence": 4}
+      ],
+      "expected_rejection_reason": "stale_frame"
     }
   ]
 }

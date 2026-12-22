@@ -1022,4 +1022,24 @@ def test_uidriver_reacquires_session_console_across_same_pid_restart(tmp_path):
         assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
         assert drv.click_when_converged(16, 16, settle=0.2, verify_cursor=True) == (16, 16)
         assert seen_sessions == [1, 2]
+
+        # Reconnect explicitly via session.reconnect_console() before UiDriver runs next:
+        # UiDriver must clear its stale session-owned handle and adopt the new console_client,
+        # while an explicit UiDriver(..., console=...) keeps its pinned handle and rejects.
+        stale_session_console = sess._console_client
+        assert stale_session_console is not None
+        reconnected = sess.reconnect_console()
+        assert reconnected is not stale_session_console
+        assert stale_session_console.client.is_stale is True
+        assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
+        assert drv.console is reconnected
+        assert seen_sessions == [1, 2, 2]
+
+        from sse2e.console_frame import StaleConsoleSessionError
+
+        explicit_drv = driver_mod.UiDriver(sess, console=stale_session_console, artifacts_dir=tmp_path)
+        with pytest.raises(StaleConsoleSessionError, match="reconnected") as caught_stale:
+            explicit_drv.capture_region((0, 0, 16, 16))
+        assert caught_stale.value.reason == "reconnect"
+
         drv.close()

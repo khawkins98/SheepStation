@@ -1,6 +1,6 @@
 # VNC Caller Inventory and Retirement Plan (`#156` A Step 1)
 
-This inventory records every caller in `SheepShaver/e2e/run_*.py`, `SheepShaver/e2e/sse2e/*.py`, `SheepShaver/mk/e2e.mk`, `SheepShaver/Makefile`, `SheepShaver/e2e/requirements.txt`, `SheepShaver/tools/ss-rage128ps-game-census.py` (invoked by `e2e.mk` game targets), and `.github/workflows/*.yml` that selects VNC (`vnc`, `attach_vnc`, `console_transport`, `vncdotool`, VNC ports/prefs) or relies on VNC-only operations.
+This inventory records every caller in `SheepShaver/e2e/run_*.py`, `SheepShaver/e2e/vde_guest_ui.py`, `SheepShaver/e2e/config/*.template`, `SheepShaver/e2e/sse2e/*.py`, `SheepShaver/mk/e2e.mk`, `SheepShaver/Makefile`, `SheepShaver/e2e/requirements.txt`, `SheepShaver/tools/ss-rage128ps-game-census.py` (invoked by `e2e.mk` game targets), `SheepShaver/tools/test-vde-guest-recovery.sh`, and `.github/workflows/*.yml` that selects VNC (`vnc`, `attach_vnc`, `console_transport`, `vncdotool`, VNC ports/prefs) or relies on VNC-only operations.
 
 Each entry is assigned one of two dispositions:
 - **SHM migration**: migrate from VNC/`Vnc` to the owner-bound C2.0 RPC + SHM `RpcConsole` (`GuestSession.attach_console()` / `UiDriver`) in the named Wave 4 step.
@@ -18,9 +18,9 @@ Each entry is assigned one of two dispositions:
 
 ---
 
-## 2. Top-Level E2E Runners (`SheepShaver/e2e/run_*.py`)
+## 2. Top-Level E2E Runners (`SheepShaver/e2e/run_*.py` & `vde_guest_ui.py`)
 
-Scanned all 75 `run_*.py` files; 58 matched VNC/console symbols (`17` runners have zero VNC/console references and already require no VNC migration).
+Scanned all 75 `run_*.py` files; 59 matched VNC/console symbols (`16` runners have zero VNC/console references and already require no VNC migration), plus standalone helper `SheepShaver/e2e/vde_guest_ui.py`.
 
 ### 2.1 Pinned `console_transport="vnc"` / `attach_vnc()` Runners (9)
 
@@ -68,7 +68,7 @@ Scanned all 75 `run_*.py` files; 58 matched VNC/console symbols (`17` runners ha
 | `SheepShaver/e2e/run_siliconsheep_shared_folder.py` | Unused `from sse2e.vnc import Vnc` type annotation only (`Vnc()` not called) | **SHM migration** | Wave 4 Step 3c (remove `Vnc` import/annotation) |
 | `SheepShaver/e2e/run_webview_variation.py` | `declared_vnc_port` forwarding & `vncdotool` reactor hard-exit comment | **SHM migration** | Wave 4 Step 3c (remove VNC port plumbing and reactor-exit workaround) |
 
-### 2.3 Legacy, OldWorld, Diagnostic, Setup, and QEMU Runners (22)
+### 2.3 Legacy, OldWorld, Diagnostic, Setup, and QEMU Runners (23) + Standalone Helpers
 
 | Runner | Current VNC Mechanism | Disposition | Target Step / Notes |
 |---|---|---|---|
@@ -95,6 +95,7 @@ Scanned all 75 `run_*.py` files; 58 matched VNC/console symbols (`17` runners ha
 | `SheepShaver/e2e/run_fc_discover.py` | One-off example script (`[ONE-OFF EXAMPLE]`) using `Vnc` | **explicit retirement** | Historical one-off example; retire VNC test dependency |
 | `SheepShaver/e2e/run_qemu_922_visual_route.py` | External QEMU `--vnc` oracle arm check | **explicit retirement** | External QEMU oracle only (no SheepShaver VNC); keep scoped to QEMU |
 | `SheepShaver/e2e/run_qemu_q1a_feasibility.py` | External QEMU loopback VNC oracle endpoint | **explicit retirement** | External QEMU oracle only (no SheepShaver VNC); keep scoped to QEMU |
+| `SheepShaver/e2e/vde_guest_ui.py` | Imports `Vnc`, accepts `--vnc-port`; invoked by `SheepShaver/tools/test-vde-guest-recovery.sh` (`make test-vde-guest-recovery`) | **SHM migration** | Wave 4 Step 3c (add `--rpc-socket` / `RpcConsole` path alongside `NS_CONSOLE_OWNER_PID` in `test-vde-guest-recovery.sh`; retire `--vnc-port`) |
 
 ---
 
@@ -129,7 +130,7 @@ Scanned all `sse2e/**/*.py` modules; 35 matched VNC/console keywords.
 | `sse2e/scenario.py` | `from .vnc import Vnc`, `vncport` args, `drive.reactor_shutdown()` | **SHM migration** | Wave 4 Step 3c (optional `RpcConsole` / remove `vncport` and `reactor_shutdown` in Step 4) |
 | `sse2e/uidump.py` | `sync_guest_geometry`, `click_item`, `click_window`, `finder_open` (transport-agnostic methods, VNC prose) | **SHM migration** | Wave 4 Step 3c / Wave 5 docs (update docstrings/comments from VNC to console) |
 | `sse2e/waits.py` | `vnc` kwarg forwarded to `GuardContext` and `failure_bundle` | **SHM migration** | Wave 4 Step 3c (accept `console` / `vnc`) |
-| `sse2e/disk.py` | Renders `vncport` into `test.prefs.template` | **explicit retirement** | Wave 4 Step 4 (remove `vncport` template plumbing when VNC prefs are retired) |
+| `sse2e/disk.py` | Renders `vncport` into `SheepShaver/e2e/config/test.prefs.template` and `SheepShaver/e2e/config/test.prefs.iso.template` | **explicit retirement** | Wave 4 Step 4 (remove `vncserver true` / `vncport {vncport}` from `test.prefs.template`, `test.prefs.iso.template`, and `disk.py` when VNC prefs are retired) |
 | `sse2e/__init__.py` | Package docstring says `"VNC test harness"` | **explicit retirement** (wording) | Wave 4 Step 4 / Wave 5 |
 | `sse2e/bench_export.py` | Comment only mentioning VNC | **explicit retirement** (wording) | Wave 4 Step 4 |
 | `sse2e/runner.py` | Comment only (`"No VNC needed."`) | **explicit retirement** (wording) | Wave 4 Step 4 |
@@ -142,13 +143,14 @@ Scanned all `sse2e/**/*.py` modules; 35 matched VNC/console keywords.
 
 ---
 
-## 4. `SheepShaver/tools/` Game Census Caller (`ss-rage128ps-game-census.py`)
+## 4. `SheepShaver/tools/` VNC Callers (`ss-rage128ps-game-census.py`, `test-vde-guest-recovery.sh`)
 
-Invoked by `SheepShaver/mk/e2e.mk` targets `game-lifecycle-gate`, `sacrifice-lifecycle-gate`, and `sacrifice-fatal-frontier-gate`:
+Invoked by `SheepShaver/mk/e2e.mk` targets (`game-lifecycle-gate`, `sacrifice-lifecycle-gate`, `sacrifice-fatal-frontier-gate`) and `make test-vde-guest-recovery`:
 
 | File | Current VNC Usage | Disposition | Target Step / Notes |
 |---|---|---|---|
 | `SheepShaver/tools/ss-rage128ps-game-census.py` | `from sse2e.vnc import Vnc, frame_receipt_unique_exact`, `vnc.capture_joined`, `vnc.capture`, `vnc.open_menu_and_capture`, `vnc.click_when_converged`, `vnc.key`/`move` | **SHM migration** | Wave 4 Step 3c (`RpcConsole` already provides `capture_joined`, `capture`, `open_menu_and_capture`, `click_when_converged`, `key`, `move`) |
+| `SheepShaver/tools/test-vde-guest-recovery.sh` | Reads `vncport` from `$RUN_DIR/prefs` (`L111`) and passes `--vnc-port` (`L124`) to `SheepShaver/e2e/vde_guest_ui.py` | **SHM migration** | Wave 4 Step 3c (resolve `[RPC] C2.0 server listening` / `NS_CONSOLE_OWNER_PID` and invoke `vde_guest_ui.py` over `RpcConsole`) |
 
 ---
 

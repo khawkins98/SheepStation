@@ -1624,6 +1624,24 @@ def test_shared_gesture_contract_keyboard_convergence_and_held_menus(tmp_path):
         assert drag_rpc.events[1] == ("button", 0, True)
         assert drag_rpc.events[-2:] == [("pointer", *open_cfg["menu"]), ("button", 0, False)]
 
+        hc_cfg = held_cases["held_click"]
+        drag_rpc.events.clear()
+        console.held_click(*hc_cfg["target"], settle=0.0, hold=0.0)
+        assert [list(ev) for ev in drag_rpc.events] == hc_cfg["expected_sequence"]
+
+        osub_cfg = held_cases["open_submenu_and_capture"]
+        drag_rpc.events.clear()
+        osub_png = tmp_path / "open-submenu.png"
+        console.open_submenu_and_capture(
+            osub_cfg["menu"][0], osub_cfg["item"][0], osub_cfg["item"][1],
+            str(osub_png), menu_y=osub_cfg["menu"][1], settle=0.0,
+        )
+        assert osub_png.is_file()
+        sub_pts = [list(ev[1:]) for ev in drag_rpc.events if ev[0] == "pointer"]
+        assert sub_pts[0] == osub_cfg["expected_first_pointer"]
+        assert sub_pts[-2] == osub_cfg["expected_drag_end"]
+        assert [list(ev) for ev in drag_rpc.events[-2:]] == osub_cfg["expected_cancel_tail"]
+
         review_cfg = held_cases["held_menu_review_select"]
         drag_rpc.events.clear()
         rev_png = tmp_path / "review-menu.png"
@@ -1865,3 +1883,37 @@ def test_stale_session_rejection_and_restart_reconnect_contract(tmp_path, monkey
     with pytest.raises(StaleConsoleSessionError) as caught_post_close:
         c1.client.pointer_move(5, 5)
     assert caught_post_close.value.reason == "exit"
+
+    # 4. Stale-frame case: generation and same-generation sequence regressions reject deterministically.
+    sf_case = cases["stale_frame"]
+    sfb = sf_case["before"]
+    bgra_sf, _ = _bgra_test_image(*sfb["canvas_size"])
+    for variant in sf_case["after_variants"]:
+        sf_rpc = _ScriptedShmRpc(
+            tmp_path,
+            [
+                (sfb["session_id"], sfb["generation"], sfb["sequence"], *sfb["canvas_size"], bgra_sf),
+                (sfb["session_id"], variant["generation"], variant["sequence"], *sfb["canvas_size"], bgra_sf),
+            ],
+        )
+        with RpcConsole(sf_rpc, session_id=sfb["session_id"], timeout=2.0) as console:
+            console.capture(tmp_path / f"sf-before-{variant['id']}.png")
+            with pytest.raises(StaleConsoleSessionError) as caught_sf:
+                console.capture(tmp_path / f"sf-after-{variant['id']}.png")
+            assert caught_sf.value.reason == sf_case["expected_rejection_reason"], variant["id"]
+
+
+def test_rpc_console_key_rolls_back_partial_modifiers_on_failure(tmp_path):
+    bgra_16, _ = _bgra_test_image(16, 16)
+    events: list[tuple[int, bool]] = []
+
+    class PartialFailKeyRpc(_ScriptedShmRpc):
+        def input_key(self, code: int, down: bool | int) -> None:
+            events.append((int(code), bool(down)))
+            if code == 0x38 and down:
+                raise RuntimeError("second modifier failed")
+
+    with RpcConsole(PartialFailKeyRpc(tmp_path, [(1, 1, 1, 16, 16, bgra_16)]), session_id=1) as console:
+        with pytest.raises(RuntimeError, match="second modifier failed"):
+            console.key("cmd-shift-w")
+    assert events == [(0x37, True), (0x38, True), (0x37, False)]

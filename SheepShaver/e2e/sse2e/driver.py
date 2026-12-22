@@ -396,9 +396,7 @@ class UiDriver:
         if self._vnc is not None:
             if self._console_owned_by_session and self.session is not None:
                 raw = getattr(self._vnc, "client", self._vnc)
-                if getattr(raw, "is_stale", False) and (
-                    getattr(self.session, "_console_client", None) is None
-                ):
+                if getattr(raw, "is_stale", False):
                     self._vnc = None
                     self._console_owned_by_session = False
             if self._vnc is not None:
@@ -1295,9 +1293,7 @@ class UiDriver:
                     raise
                 cropped = rgb.crop(crop_box)
         if path is not None:
-            dest = Path(path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            cropped.save(dest)
+            console_frame._write_png_atomic(cropped, Path(path))
         return cropped
 
     def ocr_region(
