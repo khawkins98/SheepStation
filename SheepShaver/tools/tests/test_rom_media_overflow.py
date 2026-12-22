@@ -11,7 +11,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import sys as _ns_sys; from pathlib import Path as _NsPath; _ns_tools = str(_NsPath(__file__).resolve().parents[1]); _ns_tools in _ns_sys.path or _ns_sys.path.insert(0, _ns_tools)
+import sys as _ns_sys; from pathlib import Path as _NsPath
+for _sub in (_NsPath(__file__).resolve().parents[1], _NsPath(__file__).resolve().parents[1] / "diagnostics"):
+    if str(_sub) not in _ns_sys.path:
+        _ns_sys.path.insert(0, str(_sub))
 from sheeplib import assets, rom_media
 import ns_hfs_disk_receipt as receipt
 import test_ns_hfs_disk_receipt as plus

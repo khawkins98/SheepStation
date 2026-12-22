@@ -12,7 +12,9 @@ import unittest
 
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = TOOLS_DIR.parent.parent
-sys.path.insert(0, str(TOOLS_DIR))
+for _sub in (TOOLS_DIR, TOOLS_DIR / "diagnostics"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 
 import nk_dr_seam_manifest as subject
 

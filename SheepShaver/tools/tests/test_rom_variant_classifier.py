@@ -18,7 +18,9 @@ V0213_WITNESS = Path("/Users/Shared/macemu/MacOS-ROM-9.0.4-G4-extracted.rom")
 V0221_GOLDEN_FIXTURE = TOOLS_DIR / "fixtures/rom_classifier_report_v0221.json"
 V0221_WITNESS = Path(
     "/Users/Shared/macemu/newworld-roms/2000-11-03 - Mac OS ROM 6.1.rom")
-sys.path.insert(0, str(TOOLS_DIR))
+for _sub in (TOOLS_DIR, TOOLS_DIR / "core"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 import rom_variant_classifier as classifier
 
 class TestRomVariantClassifier(unittest.TestCase):

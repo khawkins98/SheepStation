@@ -133,11 +133,11 @@ def resolve_binary(arg, slot_boot):
     env = os.environ.get("NS_SLOT_BINARY")
     if ok(env):
         return env
-    # Next to the resolved ss-slot-boot.sh (its own default).
-    local = os.path.abspath(os.path.join(os.path.dirname(slot_boot),
-                                         "..", "src", "Unix", "SheepShaver"))
-    if ok(local):
-        return local
+    # Next to the resolved ss-slot-boot.sh (or SheepShaver/ above tools/).
+    for parent in (os.path.dirname(slot_boot), HERE):
+        local = os.path.abspath(os.path.join(parent, "..", "src", "Unix", "SheepShaver"))
+        if ok(local):
+            return local
     # Auto-search: this worktree's own tree first, then sibling git worktrees.
     roots = []
     repo = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -836,6 +836,8 @@ def setup_boot_runtime(opts):
     opts.slot_boot = resolve_slot_boot(opts.slot_boot)
     opts.binary = resolve_binary(opts.binary, opts.slot_boot)
     opts.boot_progress = os.path.join(os.path.dirname(opts.slot_boot), "boot-progress.sh")
+    if not os.path.exists(opts.boot_progress):
+        opts.boot_progress = os.path.join(HERE, "diagnostics", "boot-progress.sh")
     if not os.path.exists(opts.boot_progress):
         sys.exit(f"fleet-boot: boot-progress.sh not found at {opts.boot_progress}")
     max_slots = max(1, min(opts.max_slots, 8))

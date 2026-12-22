@@ -47,6 +47,6 @@ wait
 # (subshell captures don't propagate; re-derive the newest 2 logs deterministically)
 mapfile -t LOGS < <(ls -1t /tmp/ss-slots/slot*/runs/*/boot.log 2>/dev/null | head -2 | sort)
 echo >&2
-python3 "$HERE/s4-chain-probe.py" --compare "${LOGS[@]}"
+python3 "$HERE/diagnostics/s4-chain-probe.py" --compare "${LOGS[@]}"
 echo >&2
 echo ">> logs:" >&2; printf '   %s\n' "${LOGS[@]}" >&2

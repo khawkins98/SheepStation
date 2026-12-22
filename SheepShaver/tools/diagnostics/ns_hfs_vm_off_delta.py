@@ -18,6 +18,10 @@ import time
 from collections import Counter
 from pathlib import Path
 
+_DIAG = str(Path(__file__).resolve().parent)
+if _DIAG not in sys.path:
+    sys.path.insert(0, _DIAG)
+
 import ns_hfs_disk_receipt as disk
 
 SCHEMA = "newsheep-hfs-vm-off-endpoint-v1"

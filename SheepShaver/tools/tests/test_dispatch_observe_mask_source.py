@@ -31,7 +31,10 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_TOOLS = Path(__file__).resolve().parents[1]
+for _sub in (_TOOLS, _TOOLS / "diagnostics"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 import lane_source_model as LSM  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]

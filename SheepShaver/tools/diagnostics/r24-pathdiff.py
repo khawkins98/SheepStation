@@ -9,6 +9,10 @@ import argparse
 import os
 import re
 import sys
+
+_DIAG = os.path.dirname(os.path.realpath(__file__))
+if _DIAG not in sys.path:
+    sys.path.insert(0, _DIAG)
 from r24_capture import read_capture, CaptureError
 
 HEX8 = re.compile(r'\b([0-9a-fA-F]{8})(?:\*(\d+))?\b')
@@ -248,7 +252,8 @@ def main():
                          'contiguous PC run instead')
     ap.add_argument('--selftest', action='store_true',
                     help='run the rebase + anchor-align self-test and exit')
-    default_codex = os.path.join(os.path.dirname(__file__), '..', '..',
+    default_codex = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                 '..', '..', '..',
                                  'docs', 'newworld-boot', 'ADDRESS-CODEX.md')
     ap.add_argument('--codex', default=os.path.normpath(default_codex),
                     help='path to ADDRESS-CODEX.md (default: repo copy)')

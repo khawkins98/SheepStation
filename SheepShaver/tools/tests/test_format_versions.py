@@ -16,8 +16,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 REPO_ROOT = HERE.parents[1]
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+for _sub in (HERE, HERE / "core"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 
 import check_format_versions as cfv  # noqa: E402
 

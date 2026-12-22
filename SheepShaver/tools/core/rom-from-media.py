@@ -25,7 +25,10 @@ import struct
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_TOOLS = Path(__file__).resolve().parents[1]
+for _sub in (_TOOLS, _TOOLS / "core"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 from sheeplib import hfs, media  # noqa: E402
 
 ROM_TYPE, ROM_CREATOR = b"tbxi", b"chrp"

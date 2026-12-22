@@ -21,7 +21,7 @@ import re
 import subprocess
 import sys
 
-MON = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'qemu-mon.py')
+MON = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'qemu-mon.py')
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True, help='monitor socket of the running rig')

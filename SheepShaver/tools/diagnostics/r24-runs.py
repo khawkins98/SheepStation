@@ -4,8 +4,13 @@ Capture closure does not authenticate a current instruction, retirement or
 cross-engine mapping. Ring repetition counts do not preserve chronology.
 """
 import argparse
+import os
 import re
 import sys
+
+_DIAG = os.path.dirname(os.path.realpath(__file__))
+if _DIAG not in sys.path:
+    sys.path.insert(0, _DIAG)
 from r24_capture import read_capture, CaptureError
 
 CANONICAL_ROMBASE = 0x50000000

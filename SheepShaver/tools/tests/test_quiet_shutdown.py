@@ -30,7 +30,9 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = TOOLS_DIR.parents[1]
 SHEEP_DIR = REPO_ROOT / "SheepShaver"
 
-sys.path.insert(0, str(TOOLS_DIR))
+for _sub in (TOOLS_DIR, TOOLS_DIR / "core"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 from source_audit import SourceAuditCase, read_source
 
 

@@ -62,7 +62,7 @@ import sys
 
 _SPEC = importlib.util.spec_from_file_location(
     "ss_systraj_diff",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "ss-systraj-diff.py"))
+    os.path.join(os.path.dirname(os.path.realpath(__file__)), "ss-systraj-diff.py"))
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 Traj = _MOD.Traj

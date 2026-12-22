@@ -15,8 +15,9 @@ from pathlib import Path
 from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parents[1]
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+for _sub in (TOOLS_DIR, TOOLS_DIR / "diagnostics"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 
 import check_jit_codegen as cjc  # noqa: E402
 

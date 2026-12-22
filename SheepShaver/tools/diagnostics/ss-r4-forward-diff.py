@@ -39,12 +39,16 @@ WHY A DEDICATED TOOL -- read this before "just grepping" the streams:
 4. THE ANCHOR MUST BE PRESENT ON BOTH SIDES, or the diff is vacuous. Checked.
 """
 
-from r24_capture import read_capture, CaptureError
 import argparse
 import importlib.util
 import os
 import re
 import sys
+
+_DIAG = os.path.dirname(os.path.realpath(__file__))
+if _DIAG not in sys.path:
+    sys.path.insert(0, _DIAG)
+from r24_capture import read_capture, CaptureError
 
 SS_DELTA = 0xAFC00000       # QEMU ROM 0xffc0_xxxx -> SheepShaver 0x5000_xxxx
 

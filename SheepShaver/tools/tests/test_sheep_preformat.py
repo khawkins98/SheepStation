@@ -15,8 +15,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+_TOOLS = Path(__file__).resolve().parents[1]
+for _sub in (_TOOLS, _TOOLS / "core"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
+
 import apm
-import sys as _ns_sys; from pathlib import Path as _NsPath; _ns_tools = str(_NsPath(__file__).resolve().parents[1]); _ns_tools in _ns_sys.path or _ns_sys.path.insert(0, _ns_tools)
 from sheeplib import hfs, preformat as pf
 
 TOOLS = Path(__file__).resolve().parents[1]

@@ -19,6 +19,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+_TOOLS = Path(__file__).resolve().parents[1]
+for _sub in (_TOOLS / "core", _TOOLS / "diagnostics"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
+
 import apm
 
 from . import media

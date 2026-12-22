@@ -10,8 +10,13 @@ import hashlib
 import os
 import stat
 import struct
+import sys
 import tempfile
 from pathlib import Path
+
+_DIAG_DIR = str(Path(__file__).resolve().parents[1] / "diagnostics")
+if _DIAG_DIR not in sys.path:
+    sys.path.insert(0, _DIAG_DIR)
 
 import ns_hfs_disk_receipt as plus
 from . import assets, hfs, hfsplus_rom

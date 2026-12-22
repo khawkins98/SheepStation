@@ -24,8 +24,9 @@ from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 JIT_TEST_DIR = TOOLS_DIR.parent / "jit-test"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+for _sub in (TOOLS_DIR, TOOLS_DIR / "diagnostics"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 
 import isa_fp_oracle as oracle  # noqa: E402
 

@@ -42,10 +42,15 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+_CORE_DIR = str(Path(__file__).resolve().parents[1] / "core")
+if _CORE_DIR not in sys.path:
+    sys.path.insert(0, _CORE_DIR)
 
 import apm
 from . import hfs

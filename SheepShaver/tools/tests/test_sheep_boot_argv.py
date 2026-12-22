@@ -29,6 +29,11 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
+_TOOLS = Path(__file__).resolve().parents[1]
+for _sub in (_TOOLS, _TOOLS / "core"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
+
 import apm
 import ata_driver
 from sheeplib import preflight

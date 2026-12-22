@@ -1,5 +1,11 @@
 """Generate private build data from the same clean-room driver used by sheep."""
 import hashlib
+import os
+import sys
+
+_CORE = os.path.dirname(os.path.realpath(__file__))
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
 
 import apm
 import ata_driver

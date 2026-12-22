@@ -10,7 +10,9 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(HERE / "qemu_oracle"))
+for _sub in (HERE / "qemu_oracle", HERE / "diagnostics"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 
 import wp4_program_compare as comparator  # noqa: E402
 

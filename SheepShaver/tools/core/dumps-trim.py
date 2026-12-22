@@ -224,14 +224,16 @@ def apply(dumps, cands, today, note):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     # Resolved, never created: a trim of a folder that does not exist plans nothing.
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    _tools = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if _tools not in sys.path:
+        sys.path.insert(0, _tools)
     from sheeplib.dumps import dumps_root
     ap.add_argument("--dumps", default=None,
                     help="dumps root (default: the resolved root, see sheeplib/dumps.py)")
     ap.add_argument("--apply", action="store_true", help="delete (default is dry run)")
     ap.add_argument("--min-days", type=int, default=7)
     ap.add_argument("--max-days", type=int, default=30)
-    ap.add_argument("--repo", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+    ap.add_argument("--repo", default=os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..")))
     ap.add_argument("--note", default="removed large binaries per ASSETS-AND-TOOLING trim rule")
     a = ap.parse_args(argv)
     if a.dumps is None:

@@ -51,7 +51,10 @@
 
 import argparse, struct, os, shutil, sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+_TOOLS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+for _sub in (_TOOLS, os.path.join(_TOOLS, "core")):
+    if _sub not in sys.path:
+        sys.path.insert(0, _sub)
 import apm as apm_lib
 import ata_driver
 

@@ -1668,13 +1668,13 @@ class SourceOffer(unittest.TestCase):
             self.assertEqual(pr.gh_status("https://api.github.com/repos/o/r"), "gh is not installed")
 
 
-def guest_tools_macbinary(rsrc=b"\0" * 256, ftype: bytes = b"APPL") -> bytes:
+def guest_tools_macbinary(rsrc=b"\0" * 256, ftype: bytes = b"APPL", creator: bytes = b"NSGT") -> bytes:
     """A minimal MacBinary II APPL/INIT standing in for a Retro68 Guest Tools artifact."""
     name = b"InstallCertificate"
     head = bytearray(128)
     head[1] = len(name)
     head[2:2 + len(name)] = name
-    head[65:73] = ftype + b"NSGT"
+    head[65:73] = ftype + creator
     head[87:91] = len(rsrc).to_bytes(4, "big")
     head[122], head[123] = 129, 129
     crc = 0
@@ -1713,8 +1713,9 @@ class GuestTools(unittest.TestCase):
         art_dir.mkdir(exist_ok=True)
         for artifact_id in sorted(gt.known_artifacts(manifest)):
             ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
+            creator = b"NSGA" if artifact_id == "sheepstation-agent" else b"NSGT"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
-                guest_tools_macbinary(ftype=ftype)
+                guest_tools_macbinary(ftype=ftype, creator=creator)
             )
         bundle = self.tmp / "bundle"
         with patch("builtins.print"):
@@ -1886,8 +1887,9 @@ class GuestTools(unittest.TestCase):
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(manifest)):
             ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
+            creator = b"NSGA" if artifact_id == "sheepstation-agent" else b"NSGT"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
-                guest_tools_macbinary(ftype=ftype)
+                guest_tools_macbinary(ftype=ftype, creator=creator)
             )
         bundle = self.tmp / "bundle"
         with patch("builtins.print"):

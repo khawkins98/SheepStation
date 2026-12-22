@@ -14,7 +14,10 @@ See docs/newworld-boot/HEAVY-BOOT-GUIDE.md for the full boot + usage walkthrough
 Design: docs/archive/2026-07/superpowers/specs/2026-07-23-apm-tool-design.md.
 """
 import argparse, os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+_TOOLS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+for _sub in (_TOOLS, os.path.join(_TOOLS, "core")):
+    if _sub not in sys.path:
+        sys.path.insert(0, _sub)
 import apm
 
 
