@@ -514,7 +514,7 @@ $(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h
 $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/machine_restart.o $(OBJ_DIR)/newworld_bus_wiring.o $(OBJ_DIR)/unix_lifecycle.o: ../include/core99_native_aperture.h ../include/vm_sleep.h ../include/vm_snapshot_runtime.h rpc_server.h
-$(OBJ_DIR)/vm_snapshot_runtime.o: vm_snapshot_runtime.cpp ../include/vm_snapshot_runtime.h ../include/vm_snapshot.h ../include/device_state_codec.h ../include/cpu_mmu_snapshot.h ../include/vm_sleep.h ../guest_agent_bridge.h
+$(OBJ_DIR)/vm_snapshot_runtime.o: vm_snapshot_runtime.cpp ../include/vm_snapshot_runtime.h ../include/vm_snapshot.h ../include/device_state_codec.h ../include/cpu_mmu_snapshot.h ../include/vm_sleep.h ../guest_agent_bridge.h ../include/emul_op.h
 $(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../guest_agent_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h rpc.h
 $(OBJ_DIR)/guest_agent_bridge.o: ../guest_agent_bridge.cpp ../guest_agent_bridge.h ../guest_ptr_bounds.h ../include/vm_guest_buffer.h
 $(OBJ_DIR)/emul_op.o: ../emul_op.cpp ../guest_agent_bridge.h ../include/hle_guest_span.h

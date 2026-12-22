@@ -58,6 +58,7 @@ from sse2e.vnc import RpcConsole, Vnc  # noqa: E402
 SHEEP = TOOLS_DIR / "sheep"
 APM_TOOL = TOOLS_DIR / "apm-tool"
 EMULATOR = SHEEPSHAVER / "src" / "Unix" / "SheepShaver"
+_REAL_POPEN = subprocess.Popen
 LEGACY_BENCH = Path("/Users/Shared/macemu/e2e-macos9-mini-boot.dsk")
 BENCHMARK_PROFILE = "newworld-e2e"
 
@@ -1223,6 +1224,15 @@ class LifecycleLeaseGuard:
         reader.thread.join(timeout=2.0)
 
 
+def _kill_process_group(pgid: int, sig: int) -> None:
+    if pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def stop_unbound_relay(
     proc: subprocess.Popen[str], reader: "OutputReader | None", timeout: float = 15.0,
 ) -> str:
@@ -1936,6 +1946,7 @@ class SlotRunner:
         self.timeout = timeout
         self.slot_exclusive = slot_exclusive
         self.proc: subprocess.Popen[str] | None = None
+        self._pgid: int | None = None
         self.run_dir: Path | None = None
         self.guard: LifecycleLeaseGuard | None = None
         self.label = f"workload-{uuid.uuid4().hex}"
@@ -2038,6 +2049,13 @@ class SlotRunner:
             bufsize=1,
             pass_fds=self.native.pass_fds if self.native else (),
             env=process_env,
+            start_new_session=True,
+        )
+        pid = getattr(self.proc, "pid", None)
+        self._pgid = (
+            pid
+            if isinstance(self.proc, _REAL_POPEN) and isinstance(pid, int) and pid > 0
+            else None
         )
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -2538,25 +2556,63 @@ class SlotRunner:
             result["cleanup_pending"] = str(work)
             print(f"relay still running; retained private clone at {work}")
 
-    def terminate(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
-            return
-        if self.guard is not None:
-            try:
-                self.verify()
-            except LifecycleLeaseError:
-                return
-        self.proc.terminate()
+    def _lease_permits_signal(self, *, pgid: int | None = None, allow_exited: bool = False) -> bool:
+        if self.guard is None:
+            return True
         try:
-            self.proc.wait(timeout=15.0)
-        except subprocess.TimeoutExpired:
-            if self.guard is not None:
+            self.verify()
+            return True
+        except LifecycleLeaseExited:
+            return allow_exited
+        except LifecycleLeaseError:
+            if not allow_exited or pgid is None:
+                return False
+            # If the relay (invocation_pid) exited and reparented our wrapper/emulator
+            # to PID 1, revalidate_lifecycle_lease rejects _is_descendant even though
+            # the pinned lease still belongs to this run's dedicated session PGID.
+            identity = self.guard.identity
+            try:
+                lease = newworld.key_value_file(identity.lease_path)
+            except OSError:
+                return False
+            if (
+                lease.get("label") != identity.label
+                or lease.get("start") != str(identity.start)
+                or lease.get("rundir") != identity.rundir_text
+                or Path(lease.get("binary", "") or "/dev/null").resolve() != identity.binary
+            ):
+                return False
+            for pid in (identity.wrapper_pid, identity.emulator_pid):
                 try:
-                    self.verify()
-                except LifecycleLeaseError:
-                    return
-            self.proc.kill()
-            self.proc.wait(timeout=5.0)
+                    if os.getpgid(pid) == pgid:
+                        return True
+                except OSError:
+                    continue
+            return False
+
+    def terminate(self) -> None:
+        if self.proc is None:
+            return
+        pgid = getattr(self, "_pgid", None)
+        self._pgid = None
+        if self.proc.poll() is not None:
+            if pgid is not None and self._lease_permits_signal(pgid=pgid, allow_exited=True):
+                _kill_process_group(pgid, signal.SIGKILL)
+            return
+        if not self._lease_permits_signal(pgid=pgid, allow_exited=False):
+            return
+        try:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=15.0)
+            except subprocess.TimeoutExpired:
+                if pgid is not None:
+                    _kill_process_group(pgid, signal.SIGKILL)
+                self.proc.kill()
+                self.proc.wait(timeout=5.0)
+        finally:
+            if pgid is not None:
+                _kill_process_group(pgid, signal.SIGKILL)
 
 
 class LeaseBoundClient:

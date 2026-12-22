@@ -1300,6 +1300,29 @@ bool EmulOpGuestDesktopReady(void)
 	return g_guest_desktop_ready.load(std::memory_order_acquire);
 }
 
+void ns_emul_op_on_snapshot_restore(bool desktop_ready)
+{
+	g_boot_idle_emitted = desktop_ready;
+	g_boot_emitted = desktop_ready;
+	g_finder_seen = desktop_ready;
+	g_ready_emitted = desktop_ready;
+	g_guest_desktop_ready.store(desktop_ready, std::memory_order_release);
+	g_settled_since = 0;
+	g_last_app_emit = 0;
+	g_last_app[0] = '\0';
+	g_last_title[0] = '\0';
+	g_last_modal = -1;
+	if (desktop_ready) {
+		// Deliberately avoid the literal "[READY]" substring (parsed as a fresh boot signal).
+		fprintf(stderr, "[DESKTOP-RESTORED] guest_desktop_ready=1\n");
+		fflush(stderr);
+	}
+#if !defined(_WIN32)
+	if (ns_rpc_set_guest_ready)
+		ns_rpc_set_guest_ready(desktop_ready);
+#endif
+}
+
 static void e2e_reset_shutdown_state(void);
 void ns_reset_boot_observers(void) {
 #if EMULATED_PPC

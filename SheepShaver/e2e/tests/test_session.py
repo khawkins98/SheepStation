@@ -746,3 +746,210 @@ def test_guest_session_attach_vnc_and_rpc_cleanup_on_verify_error_and_reattach(t
 
     assert vnc_clients[2].closed is True
     assert rpc_clients[2].closed is True
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def test_slot_runner_terminate_reaps_process_group_grandchild(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import time
+
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, subprocess, sys, time\n"
+        "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    real_popen = subprocess.Popen
+
+    def spawn_fake_relay(*_a, **kw):
+        assert kw.get("start_new_session") is True
+        return real_popen([sys.executable, "-c", prog], **kw)
+
+    run_dir = tmp_path / "slot3" / "runs" / "owned"
+    run_dir.mkdir(parents=True)
+    identity = session.LifecycleLeaseIdentity(
+        lease_path=run_dir.parents[1] / "lease",
+        run_dir=run_dir,
+        rundir_text=str(run_dir),
+        label="pgid-test",
+        emulator_pid=5678,
+        wrapper_pid=5670,
+        start=200,
+        binary=tmp_path / "SheepShaver",
+    )
+    monkeypatch.setattr(session.subprocess, "Popen", spawn_fake_relay)
+    monkeypatch.setattr(session, "wait_for_lifecycle_lease", lambda *_a, **_kw: identity)
+    monkeypatch.setattr(session, "revalidate_lifecycle_lease", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session, "_shared_boot_admission", lambda **_kw: None)
+
+    runner = session.SlotRunner(tmp_path / "disk.dsk", tmp_path / "ui", slot=3)
+    runner.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert grandchild_pid_file.exists()
+        gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8"))
+        assert runner._pgid == runner.proc.pid
+        assert _pid_alive(gc_pid)
+    finally:
+        runner.terminate()
+
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)
+
+
+def test_guest_session_exception_calls_slot_runner_terminate_and_reaps_grandchild(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    import sys
+    import time
+
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, subprocess, sys, time\n"
+        "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    real_popen = subprocess.Popen
+
+    def spawn_fake_relay(cmd, *_a, **kw):
+        if cmd and Path(cmd[0]) == session.SHEEP:
+            return real_popen([sys.executable, "-c", prog], **kw)
+        return real_popen(cmd, *_a, **kw)
+
+    media = tmp_path / "m.dsk"
+    media.write_bytes(b"disk")
+    run_dir = tmp_path / "slot3" / "runs" / "owned"
+    run_dir.mkdir(parents=True)
+    identity = session.LifecycleLeaseIdentity(
+        lease_path=run_dir.parents[1] / "lease",
+        run_dir=run_dir,
+        rundir_text=str(run_dir),
+        label="exc-pgid-test",
+        emulator_pid=5678,
+        wrapper_pid=5670,
+        start=200,
+        binary=tmp_path / "SheepShaver",
+    )
+    monkeypatch.setattr(session.subprocess, "Popen", spawn_fake_relay)
+    monkeypatch.setattr(session, "wait_for_lifecycle_lease", lambda *_a, **_kw: identity)
+    monkeypatch.setattr(session, "revalidate_lifecycle_lease", lambda *_a, **_kw: None)
+    monkeypatch.setattr(session, "_shared_boot_admission", lambda **_kw: None)
+
+    gc_pid = None
+    sess = session.GuestSession(media, tmp_path / "ui", slot=3, admission_mode="direct")
+    with pytest.raises(RuntimeError, match="abort before shutdown"):
+        with sess:
+            deadline = time.monotonic() + 5.0
+            while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert grandchild_pid_file.exists()
+            gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8"))
+            assert _pid_alive(gc_pid)
+            raise RuntimeError("abort before shutdown")
+
+    assert gc_pid is not None
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)
+
+
+def test_slot_runner_terminate_kills_reparented_grandchild_when_relay_exits_first(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    import sys
+    import time
+
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, signal, subprocess, sys, time\n"
+        "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        # Relay exits 0 on SIGTERM without signalling grandchild (simulating orphaned tree).
+        "signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))\n"
+        "time.sleep(30)\n"
+    )
+    real_popen = subprocess.Popen
+
+    def spawn_fake_relay(cmd, *_a, **kw):
+        if cmd and Path(cmd[0]) == session.SHEEP:
+            return real_popen([sys.executable, "-c", prog], **kw)
+        return real_popen(cmd, *_a, **kw)
+
+    run_dir = tmp_path / "slot3" / "runs" / "owned"
+    run_dir.mkdir(parents=True)
+    lease_path = run_dir.parents[1] / "lease"
+    comm_res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, subprocess; "
+            "print(subprocess.check_output(['ps', '-p', str(os.getpid()), '-o', 'comm='], "
+            "text=True, timeout=5).strip())",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    binary = Path(comm_res.stdout.strip()).resolve()
+
+    monkeypatch.setenv("NS_SLOT_BINARY", str(binary))
+    monkeypatch.setattr(session.subprocess, "Popen", spawn_fake_relay)
+    runner = session.SlotRunner(tmp_path / "disk.dsk", tmp_path / "ui", slot=3)
+
+    gc_holder: dict[str, int] = {}
+
+    def fake_wait(proc, *, invocation_start, expected_binary, expected_label, timeout, slots_root=None):
+        deadline = time.monotonic() + 5.0
+        while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8"))
+        gc_holder["pid"] = gc_pid
+        lease_path.write_text(
+            f"wrapper_pid={gc_pid}\nemu_pid={gc_pid}\nstart={invocation_start}\n"
+            f"rundir={run_dir}\nlabel={expected_label}\nbinary={binary}\n",
+            encoding="utf-8",
+        )
+        return session.LifecycleLeaseIdentity(
+            lease_path=lease_path,
+            run_dir=run_dir,
+            rundir_text=str(run_dir),
+            label=expected_label,
+            emulator_pid=gc_pid,
+            wrapper_pid=gc_pid,
+            start=invocation_start,
+            binary=binary,
+        )
+
+    monkeypatch.setattr(session, "wait_for_lifecycle_lease", fake_wait)
+    runner.start()
+    try:
+        gc_pid = gc_holder["pid"]
+        assert _pid_alive(gc_pid)
+    finally:
+        # Relay exits immediately leaving grandchild reparented; before the fix,
+        # finally's revalidate_lifecycle_lease saw wrapper_pid not descending from
+        # exited relay and skipped _kill_process_group(pgid, SIGKILL).
+        runner.terminate()
+
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)

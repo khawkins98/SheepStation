@@ -19,6 +19,7 @@
 #include "macos_util.h"
 #include "rom_patches.h"
 #include "thunks.h"
+#include "emul_op.h"
 
 #include "machine_profile.h"
 #include "newworld_machine.h"
@@ -396,14 +397,16 @@ static bool SerializeClocksSection(uint32_t ticks_16a, uint32_t mac_time_20c,
 
 	const bool vclk_ready = g_host.virt_clock && VirtClockReady(g_host.virt_clock);
 	const bool gclk_armed = g_host.guest_clock && g_host.guest_clock_armed && g_host.guest_clock_armed();
+	const bool desktop_ready = EmulOpGuestDesktopReady();
 
-	if (!w.WriteU32(1u) ||
+	if (!w.WriteU32(2u) ||
 	    !w.WriteU32(ticks_16a) ||
 	    !w.WriteU32(mac_time_20c) ||
 	    !w.WriteU32((uint32_t)rtc_mode) ||
 	    !w.WriteU32(rtc_mac_now) ||
 	    !w.WriteU64(saved_guest_now_ns) ||
-	    !w.WriteBool(vclk_ready)) {
+	    !w.WriteBool(vclk_ready) ||
+	    !w.WriteBool(desktop_ready)) {
 		if (err) *err = "failed writing clock header";
 		return false;
 	}
@@ -431,6 +434,7 @@ struct DecodedClocksHeader {
 	uint64_t saved_guest_now_ns = 0;
 	bool vclk_ready = false;
 	bool gclk_armed = false;
+	bool guest_desktop_ready = true;
 	size_t vclk_offset = 0;
 };
 
@@ -438,7 +442,7 @@ static bool PeekClocksHeader(const TlvSection &sec, DecodedClocksHeader *out, st
 {
 	DeviceStateReader r(sec.payload.data(), sec.payload.size());
 	uint32_t ver = 0, rtc_mode_u = 0;
-	if (!r.ReadU32(&ver) || ver != 1u ||
+	if (!r.ReadU32(&ver) || (ver != 1u && ver != 2u) ||
 	    !r.ReadU32(&out->ticks_16a) ||
 	    !r.ReadU32(&out->mac_time_20c) ||
 	    !r.ReadU32(&rtc_mode_u) ||
@@ -447,6 +451,16 @@ static bool PeekClocksHeader(const TlvSection &sec, DecodedClocksHeader *out, st
 	    !r.ReadBool(&out->vclk_ready)) {
 		if (err) *err = "malformed kClocks header";
 		return false;
+	}
+	if (ver >= 2u) {
+		if (!r.ReadBool(&out->guest_desktop_ready)) {
+			if (err) *err = "malformed kClocks desktop_ready";
+			return false;
+		}
+	} else {
+		// Backward-compatible default for v1 kClocks bundles captured before
+		// explicit desktop_ready persistence: snapshots represent settled desktops.
+		out->guest_desktop_ready = true;
 	}
 	out->rtc_mode = (int)rtc_mode_u;
 	out->vclk_offset = r.Position();
@@ -2056,6 +2070,11 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 	        mac_log.c_str(),
 	        (long long)elapsed_ms);
 	fflush(stderr);
+
+	// Restore EmulOp desktop-ready latch and RPC readiness before Step 11
+	// (NS_RESTORE_PARK_AND_RESAVE) so save -> restore -> park-and-resave
+	// preserves canonical kClocks without emitting a spurious [READY] line.
+	ns_emul_op_on_snapshot_restore(clocks_hdr.guest_desktop_ready);
 
 	// 11. Diagnostic/witness hook: NS_RESTORE_PARK_AND_RESAVE=<dir>
 	//     Right here at pre-execution entry (zero guest instructions executed,

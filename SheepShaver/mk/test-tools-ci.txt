@@ -230,5 +230,6 @@ test_rage128ps_assets
 test_sfx_postmortem
 test_slot_ata_clone
 test_slot_locking
+test_snapshot_restore_ui_ready
 test_ss_trajdiff_semantic
 test_stage_progress

@@ -447,7 +447,11 @@ def run(args, artifacts: Path, report: dict) -> int:
                     console, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
                 )
             else:
-                finder.open_app(driver, args.app, folder_path=(args.volume, *args.folder), timeout=70)
+                finder.open_app(
+                    driver, args.app, folder_path=(args.volume, *args.folder),
+                    settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
+                    focus_desktop=True, timeout=70,
+                )
                 time.sleep(3)
                 report["samples"] = run_timedemo(console, artifacts, args.runs, args.demo_timeout)
             driver.wait_for(finder.is_finder_owner, step="quake3_return_to_finder", timeout=30)

@@ -91,3 +91,140 @@ def test_replay_swap_timing_uses_cumulative_deltas_inside_one_replay():
     )
     assert replay_swap_timing(log, before=1000) == {"swaps": 352, "swap_us": 4500, "readback_us": 3900}
     assert replay_swap_timing(log, before=3000) is None
+
+
+def test_finder_open_app_forwards_focus_desktop_and_settle_restore(monkeypatch):
+    from types import SimpleNamespace
+    from sse2e import finder
+
+    recorded = {}
+
+    def fake_open_path(target, path, **kw):
+        recorded["target"] = target
+        recorded["path"] = path
+        recorded["kw"] = kw
+
+    snap_obj = SimpleNamespace(
+        foreground_process=SimpleNamespace(named=lambda name: "Quake" in name),
+        modal_active=False,
+        front_window_is_dialog_record=False,
+        windows=[],
+    )
+    fake_driver = SimpleNamespace(
+        session=SimpleNamespace(log_text=lambda: "", is_running=lambda: True),
+        dump_dir=None,
+        artifacts_dir=None,
+        log_fn=lambda: "",
+        snapshot_fn=lambda *_a, **_kw: snap_obj,
+        snapshot=lambda *_a, **_kw: snap_obj,
+        guards_pipeline=None,
+        type_text=lambda *_a, **_kw: None,
+        key=lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(finder, "open_path", fake_open_path)
+    monkeypatch.setattr(finder, "_await_finder_focus", lambda *_a, **_kw: SimpleNamespace(windows=[]))
+    monkeypatch.setattr(finder, "_wait_for_snapshot", lambda *_a, **_kw: snap_obj)
+
+    finder.open_app(
+        fake_driver,
+        "MacQuake3",
+        folder_path=("MacOS9", "Quake3"),
+        settle_restore=3.5,
+        focus_desktop=True,
+    )
+    assert recorded["path"] == ("MacOS9", "Quake3")
+    assert recorded["kw"]["settle_restore"] == 3.5
+    assert recorded["kw"]["focus_desktop"] is True
+
+
+def test_quake3_demo_rage128_passes_settle_restore_and_focus_desktop(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    import run_quake3_demo
+    from sse2e import waits
+
+    open_app_calls = []
+
+    class FakeGuest:
+        def __init__(self, *_a, **_kw):
+            self.console_transport = "shm"
+            self.lease_identity = SimpleNamespace(
+                to_dict=lambda: {},
+                rundir_text=str(tmp_path),
+                binary="/tmp/SheepShaver",
+            )
+            self.guard = object()
+            self.snapshot_transport = None
+            self.dump_dir = tmp_path
+            self.runner = SimpleNamespace(copy_artifacts=lambda _dst: None)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def log_text(self):
+            return ""
+
+        def attach_console(self):
+            return object()
+
+        def shutdown(self, timeout=60):
+            return {"powerdown": True, "exit_code": 0, "timeout": timeout}
+
+    class FakeDriver:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def wait_for(self, *_a, **_kw):
+            return None
+
+    monkeypatch.setattr(run_quake3_demo, "GuestSession", FakeGuest)
+    monkeypatch.setattr(run_quake3_demo, "UiDriver", FakeDriver)
+    monkeypatch.setattr(run_quake3_demo, "wait_for_desktop_or_aaud", lambda *_a, **_kw: True)
+    monkeypatch.setattr(run_quake3_demo, "_verify_live_exact_lease", lambda *_a, **_kw: {})
+    monkeypatch.setattr(run_quake3_demo, "file_sha256", lambda *_a, **_kw: "sha")
+    monkeypatch.setattr(run_quake3_demo, "_binary_build_id", lambda *_a, **_kw: "build-id")
+    monkeypatch.setattr(run_quake3_demo.observe, "saw_clean_shutdown", lambda _log: True)
+    monkeypatch.setattr(run_quake3_demo, "run_timedemo", lambda *_a, **_kw: [{"frames": 2115, "fps": 30.0}])
+    monkeypatch.setattr(run_quake3_demo, "_terminate_bound_lease_if_unclean", lambda *_a, **_kw: None)
+    monkeypatch.setattr(run_quake3_demo.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        run_quake3_demo.finder,
+        "open_app",
+        lambda driver, app, **kw: open_app_calls.append((app, kw)),
+    )
+    monkeypatch.setattr(
+        run_quake3_demo.failure_bundle,
+        "analyze_dserr",
+        lambda _log: SimpleNamespace(status="clean", to_dict=lambda: {"status": "clean"}),
+    )
+    (tmp_path / "boot.log").write_text(
+        "[SYSV] osVersion=0x0922\nShutdown complete.\n[ATI-PRIM-SINK] accepted=100\n",
+        encoding="utf-8",
+    )
+
+    args = SimpleNamespace(
+        system=Path("/tmp/system.dsk"),
+        native_nvram="off",
+        guest_vm="off",
+        renderer="rage128",
+        display="rage128",
+        console_transport="shm",
+        benchmark=False,
+        runs=1,
+        demo_timeout=60.0,
+        volume="MacOS9",
+        folder=["Quake3"],
+        app="MacQuake3",
+    )
+    report = {"profile": "newworld-ati-cursor-v0228"}
+    rc = run_quake3_demo.run(args, tmp_path, report)
+    assert rc == 0
+    assert len(open_app_calls) == 1
+    app, kw = open_app_calls[0]
+    assert app == "MacQuake3"
+    assert kw["folder_path"] == ("MacOS9", "Quake3")
+    assert kw["settle_restore"] == waits.DEFAULT_RESTORE_SETTLE_S
+    assert kw["focus_desktop"] is True
