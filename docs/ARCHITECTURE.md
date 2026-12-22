@@ -976,12 +976,14 @@ SheepStation runs one supervisor app plus one engine process per running Mac, th
 one-worker-per-VM model as UTM, Parallels and VirtualBox ([#3816](https://github.com/khawkins98/NewSheep/issues/3816)):
 
 - **SheepStation (Tauri)** is the supervisor: Library, setup, settings, media and Work Disk
-  management, software staging, boot admission, Guest Tools and update banners, confirmation dialogs,
-  snapshots and bug reports, and VM lifecycle over authenticated Unix-socket RPC. It opens no
-  console WebView for a running Mac.
+  management, software staging, native Rust boot admission and disk-helper operations (retiring
+  bundled CPython from `.app` bundles), Guest Tools and update banners, confirmation dialogs,
+  snapshots and bug reports, opt-in local MCP automation server (`SheepStation/src-tauri/src/mcp/`),
+  and VM lifecycle over authenticated Unix-socket RPC. It opens no console WebView for a running Mac.
 - **`SheepStation Machine.app` (SDL3)** wraps the `SheepShaver` engine and owns the guest display
   (Metal on macOS), keyboard and pointer capture, cursor, clipboard, audio, fullscreen and HiDPI
-  scaling. It sends close, resize, file-drop and menu events back over the same RPC.
+  scaling. It sends close, resize, file-drop and menu events back over the same RPC. It hosts no
+  external MCP listener (keeping JIT and TCC entitlements isolated from automation clients).
 
 The engine stays a child process because the JIT and Coherent Memory depend on fixed guest address
 arenas (`NATMEM_OFFSET`, `NATMEM_EMU`) and on fault handlers for MMIO and guest paging, and because
@@ -990,7 +992,8 @@ replace embedding because neither AppKit nor Wayland supports general cross-proc
 embedding. Dialogs stay in the Tauri window rather than an in-SDL overlay such as Dear ImGui, which
 would add a dependency and license surface, have no VoiceOver support, and conflict with pointer
 and keyboard capture. B1's authenticated shared-memory frame snapshot (`METHOD_CONSOLE_FRAME`)
-survived the switch and feeds Library thumbnails, bug-report screenshots and e2e capture.
+survived the switch and feeds Library thumbnails, bug-report screenshots, MCP `capture_frame` /
+`capture_region`, and the default `shm` E2E `RpcConsole` transport (`#156`, replacing `vncdotool`).
 
 In the one matched comparison before the switch (2026-12-06, 9.2.2 / `v02.28` / 256 MiB Coherent,
 guest VM off, Rage128Ps at 800×600×32, a 10 s Finder title-bar drag, n=1 per arm), standalone SDL3 drew a Finder drag at 48.7 Hz against 24.9 Hz for the managed noVNC console,
@@ -1015,7 +1018,7 @@ only the fixed classic font families, and the export still calls the Script Mana
 state are in [`UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md); a wider table of
 readable globals (`CurApName`, `MenuList`, `Time` and others) is in the retired
 [host–guest channels reference](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/HOST-GUEST-CHANNELS.md#3-guest-os-structures-readable-from-host).
-Guest Tools also call two 68k interfaces directly.
+Guest Tools also call three `0xfe67` interfaces directly, plus the `0xfe7f` Hibernate trap:
 
 - **Settings and Get Classic Software** send Pascal-string commands through
   [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp). The Settings handler validates its
@@ -1029,6 +1032,16 @@ Guest Tools also call two 68k interfaces directly.
   prints `[TESTBENCH] rc=<N> nonce=<X>`, sets process exit code `200+N` via
   `NSSetFatalExitCode()`, and requests unwind via `RequestHostForceQuit()`. Without
   `NS_TESTBENCH=1`, `[SHEEPSTATION-TESTBENCH]` payloads are ignored without quitting.
+- **Cooperative Guest Agent (`[SHEEPSTATION-AGENT]`, `#158` / `#159`)** runs as an opt-in
+  background-only Mac OS 9 application (`SheepStation Agent`, creator `'NSGA'`, unchecked by
+  default in Guest Tools v14) behind the `'SHST'`/`'Baah'` guard. Only when explicitly armed per
+  Mac and per session (`NS_GUEST_AGENT_ARM=1` + `NS_GUEST_AGENT_NONCE`), it polls the host over
+  `OP_DEBUG_STR` (`0xfe67`) at idle and executes an allowlisted Apple Event verb set (`open`,
+  `quit` refusing Finder `'MACS'`, `activate`, `list Finder windows`) inside genuine Process Manager
+  context (`AESend` bounded to `120` ticks). Clients reach it via `RPC_METHOD_GUEST_AGENT_REQUEST`
+  (`75`). Because Mac OS 9 has no process isolation, agent replies carry `trust="guest-cooperative"`,
+  are setup/convenience signals only, and are refused by gate verdict helpers
+  (`SheepShaver/tools/tests/test_gate_verdict_boundaries.py`).
 - **Finder Hibernate** uses [`0xfe7f`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)
   on NewWorld. The guest extension probes support and requests Hibernate through registers.
   The engine handles it before regular EmulOp dispatch and defers the `hibernate_requested`
@@ -1046,7 +1059,31 @@ Installed guest tools can outlive their installer disc. Preserve both calling co
 if their implementations are consolidated. The guest-generated code test runs in the offline
 JIT harness without adding a guest-to-host interface. [JIT test PR #59](https://github.com/khawkins98/SheepStation/pull/59)
 
-Limits that hold without a guest agent:
+### In-app MCP server and capability tiers (`#154`, `#160`-`#162`)
+
+`SheepStation.app` embeds a Tauri-free Rust MCP core (`SheepStation/src-tauri/src/mcp/`, shared
+with the dev/CI `mcp-headless` binary) that translates MCP JSON-RPC 2.0 requests into the same
+`NS_CONSOLE_OWNER_PID`-bound engine RPCs (`shared/Unix/rpc.h`) used by `RpcConsole`. The server is
+off by default, starts a `0600` Unix domain socket (reached via `mcp-stdio-bridge`, zero TCP/HTTP
+listeners) only when at least one Mac enables **Allow automation (MCP)**, enforces per-client
+pairing tokens (`ssmcp_v1_...`), per-capability user consent (separating `share_screen` from
+`observe_ui`), persistent audit logging, immediate revocation, user-input-wins pause priority, and
+compile-time exclusion of dev-only memory/register tools (`mcp-dev-tools` off in releases).
+
+All guest-driving tools keep three capability tiers distinct:
+1. **Host-observed, read-only (witness-grade):** plain `UI_SNAPSHOT` (`17`), `VOLUME_LIST` (`37`),
+   `INPUT_CURSOR_POINT` (`41`), `CONSOLE_FRAME` (`46`) SHM, `SUBSCRIBE_EVENTS` (`48`),
+   `GET_WINDOW_FRAME` (`51`), `GET_VM_SLEEP` (`61`), `GET_SNAPSHOT_STATUS` (`66`),
+   `GET_SEAMLESS` (`68`), `GET_MEDIA_CAPTURE` (`70`), `EXTFS_LIST_ROOTS` (`71`), `GET_STATS` (`14`).
+2. **Host-initiated guest queries (witness-grade only with nonce, guards, receipts, and named-arm
+   qualification):** `UI_SNAPSHOT` with `ownership:"foreground-v1"` or `processes:"census-v1"`.
+3. **Guest-cooperative (setup/convenience only; never a gate verdict):** `SheepStation Agent` verbs
+   over `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`).
+
+### Limits that hold without a guest agent (and remaining bounds with one)
+
+Without the opt-in Guest Agent installed and armed (during boot, crashes, or when MCP automation is
+disabled), host-side limits still hold:
 
 - `Execute68kTrap()` and `ExecuteNative()` run only inside an EmulOp handler, so the host cannot
   interrupt the guest at an arbitrary point and call a Toolbox routine.
@@ -1058,6 +1095,11 @@ Limits that hold without a guest agent:
 - Host files lose HFS-specific metadata (resource forks, Finder flags) unless ExtFS maps it to
   xattrs or sidecars; the mapping is incomplete.
 - Printing would need a whole replacement printer driver backed by EmulOps.
+
+Even with the Guest Agent installed and armed, it runs only after Finder is up, enforces a strict
+4-verb allowlist (no arbitrary AppleScript, raw Apple Event passthrough, or file transfer), and
+never provides gate verdicts. Host-side introspection and `DSErrCode [$AF0]` remain the tools for
+boot walls, crashes, and undrawn system errors.
 
 **Classic's host-call layer (BAL) stays dormant on retail 9.2.2, and must stay that way.** Retail
 Mac OS 9.2.2 carries consumers of Apple Classic's Blue Abstraction Layer (`$FE22` calls in the ROM

@@ -15,7 +15,7 @@ For quick answers (also readable offline inside the app via **Help → SheepStat
 [FAQ](../docs/FAQ.md).
 
 **Jump to:** [Install and open](#install-and-open-the-app) · [Create your first VM](#create-your-first-vm) ·
-[Guest Tools 12](#guest-tools) · [UnClassic (Linux apps)](#unclassic-debian-13-linux-apps) ·
+[Guest Tools](#guest-tools) · [Automation (MCP)](#automation-mcp) · [UnClassic (Linux apps)](#unclassic-debian-13-linux-apps) ·
 [Files, snapshots & windows](#files-settings-and-recovery) · [Sound, mic & camera](#sound-microphone-camera-and-startup-chime) ·
 [Networking & SheepSSL](#networking-and-appletalk) · [Common remedies](#common-remedies)
 
@@ -24,7 +24,7 @@ For quick answers (also readable offline inside the app via **Help → SheepStat
 Download the file ending in `-macos-arm64.zip` from [SheepStation releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1),
 unzip it and move **SheepStation.app** to Applications.
 
-A release app carries its own emulator engine, libraries and Python, so it needs no source
+A release app carries its own emulator engine and libraries, so it needs no source
 checkout or Homebrew. It is arm64-only and needs macOS 26.2 or later (see the
 [release notes](../docs/RELEASE-NOTES.md#what-works)). To build the app yourself, see
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
@@ -362,7 +362,7 @@ If you cancel startup, the drive is in use, or the
 option is unavailable (for example, on an imported Mac), use the drive menu when ready.
 
 **Insert Guest Tools** (**Devices → Optical Drive → Insert Guest Tools** in the running Mac window,
-or **Mac Settings → CD/DVD**) puts the *SheepStation Guest Tools 12* disc in a running Mac. It is
+or **Mac Settings → CD/DVD**) puts the *SheepStation Guest Tools* disc in a running Mac. It is
 enabled only while the Mac is running, its drive is empty, and the **UnClassic** volume does not
 occupy the second disk slot. Otherwise the menu explains why the option is disabled. (When **Finish
 Installation** queues Guest Tools setup with an UnClassic Mac, SheepStation automatically defers the
@@ -770,6 +770,39 @@ controls directly: on MacBooks without a numeric keypad, use its keypad-free **L
 **PowerBook** layout, and use **Mute Sound** when needed so guest speech and VoiceOver do not talk
 over each other (workflow notes from Edward Mendelson's `macos9osx.html`; full details in
 [VoiceOver and outSPOKEN 9.0 in the FAQ](../docs/FAQ.md#how-do-voiceover-and-outspoken-90-work-with-sheepstation)).
+
+## Automation (MCP)
+
+SheepStation provides an opt-in local **Automation (MCP)** server so paired desktop MCP clients
+(such as Claude Desktop, Cursor, or Codex) can observe or drive a running Mac only with your
+explicit consent.
+
+- **Off by default:** Fresh installs and upgraded libraries start with **Allow automation (MCP)**
+  turned off for every Mac. No listener or socket exists while it is off.
+- **Local-only pairing:** Open **SheepStation → Settings… → Automation (MCP)** and click **Pair
+  New Client…** to issue a one-time pairing token (`ssmcp_v1_...`) for
+  `SheepStation.app/Contents/MacOS/mcp-stdio-bridge`. Connections stay strictly on a private
+  user-only (`0600`) Unix domain socket (never a TCP or network port).
+- **Per-capability consent and data risks:** Enabling **Allow automation (MCP)** in **Mac Settings
+  → Automation (MCP)** lets paired clients ask permission per capability: **Observe UI structure**
+  (window titles, menus, controls, process list), **Share screen content** (kept separate because
+  screen images can contain open documents or private text), **Control keyboard and mouse**, **Run
+  Guest Agent actions** (`open`, `activate`, `quit`, and listing Finder windows), and **Control Mac
+  lifecycle** (pause, snapshot, restart, shut down). Choose **Deny**, **Deny for This Session**,
+  **Allow This Session**, or **Always Allow**. All host filesystem paths are redacted from replies,
+  and dev-only memory/register tools are compiled out of release builds.
+- **Visible indicator and user priority:** When a client holds control or screen sharing, the Mac
+  shows **Remote Control active** with a **Stop Control** button and a `[Remote Control: <Client>]`
+  window-title indicator. Moving the mouse or pressing keys in the running Mac window immediately
+  pauses client control.
+- **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
+  call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
+  Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
+  (MCP)** off disconnects active sessions immediately.
+- **Optional Guest Agent component:** Host-side MCP tools activate immediately if toggled on while a
+  Mac is running, while **SheepStation Agent** (opt-in in Guest Tools, unchecked by default) arms at
+  the next Restart of that Mac (`NS_GUEST_AGENT_ARM=1`). To remove the agent from Mac OS 9, delete
+  `SheepStation Agent` from `System Folder:Startup Items` or run **Setup Agent** and choose **Remove**.
 
 ## Common remedies
 
