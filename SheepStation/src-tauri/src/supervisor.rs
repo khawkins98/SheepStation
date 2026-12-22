@@ -4938,6 +4938,17 @@ pub(crate) fn spawn_sdl3_event_thread(
                                 app_state.mcp.on_user_input(&vm_id, Some("User is interacting with the Mac; automation paused"));
                             }
                         }
+                        rpc_client::ConsoleEvent::UserInputObserved { .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                app_state.mcp.on_user_input(
+                                    &vm_id,
+                                    Some("User is interacting with the Mac; automation paused"),
+                                );
+                            }
+                            // Pause & release handled in-app; skip forwarding high-rate
+                            // input-observed events to the WebView.
+                            continue;
+                        }
                         rpc_client::ConsoleEvent::ResizeRequested { .. } => {
                             if let Some(app_state) = app.try_state::<AppState>() {
                                 app_state.mcp_frame_tracker.clear(&vm_id);

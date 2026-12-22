@@ -834,6 +834,9 @@ export async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope)
         store.requestRender();
       }
       break;
+    case "user_input_observed":
+      // Handled in supervisor.rs (pauses MCP control); not emitted to WebView.
+      break;
   }
 }
 

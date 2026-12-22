@@ -718,6 +718,11 @@ pub enum ConsoleEvent {
         #[serde(default)]
         reason: String,
     },
+    UserInputObserved {
+        seq: u64,
+        #[serde(default)]
+        kind: Option<String>,
+    },
 }
 
 impl RpcClient {
@@ -3277,6 +3282,34 @@ mod tests {
                 hanging: false,
                 reason: String::new(),
             }
+        );
+
+        let user_mouse: ConsoleEvent =
+            serde_json::from_str(r#"{"event":"user_input_observed","seq":44,"kind":"mouse"}"#)
+                .unwrap();
+        assert_eq!(
+            user_mouse,
+            ConsoleEvent::UserInputObserved {
+                seq: 44,
+                kind: Some("mouse".to_string()),
+            }
+        );
+        let user_mouse_back = serde_json::to_string(&user_mouse).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ConsoleEvent>(&user_mouse_back).unwrap(),
+            user_mouse
+        );
+
+        let user_default_kind: ConsoleEvent =
+            serde_json::from_str(r#"{"event":"user_input_observed","seq":45}"#).unwrap();
+        assert_eq!(
+            user_default_kind,
+            ConsoleEvent::UserInputObserved { seq: 45, kind: None }
+        );
+        let user_default_back = serde_json::to_string(&user_default_kind).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ConsoleEvent>(&user_default_back).unwrap(),
+            user_default_kind
         );
 
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();

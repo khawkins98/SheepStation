@@ -219,7 +219,8 @@ mod codegen {
             | ConsoleEvent::HibernateRequested { seq: _ }
             | ConsoleEvent::GuestReady { seq: _, ticks: _ }
             | ConsoleEvent::GuestToolsInstalled { seq: _, disc: _, cert: _, tz: _ }
-            | ConsoleEvent::HangState { seq: _, hanging: _, reason: _ } => {}
+            | ConsoleEvent::HangState { seq: _, hanging: _, reason: _ }
+            | ConsoleEvent::UserInputObserved { seq: _, kind: _ } => {}
         }
         let GuestVmRuntimeStatus {
             run_id: _, requested: _, observed: _, observation: _, vm_state: _, vm_policy: _,
@@ -994,7 +995,8 @@ export type Sdl3ConsoleEvent =
   | { event: "guest_ready"; seq: number; ticks?: number }
   | { event: "guest_tools_installed"; seq: number; disc: number; cert: boolean; tz: boolean }
   | { event: "sleep_state"; seq: number; sleeping: boolean }
-  | { event: "hang_state"; seq: number; hanging: boolean; reason: string };
+  | { event: "hang_state"; seq: number; hanging: boolean; reason: string }
+  | { event: "user_input_observed"; seq: number; kind?: string | null };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;

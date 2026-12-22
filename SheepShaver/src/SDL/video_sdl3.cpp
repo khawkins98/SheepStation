@@ -1062,6 +1062,11 @@ static std::string s_latest_chrome_json;
 static std::atomic<uint32_t> resize_pending_wh(0);	// (w<<16)|h; 0 = nothing pending
 static std::atomic<uint64_t> resize_last_event_ms(0);
 static std::atomic<uint64_t> s_chrome_resize_suppress_until_ns{0};
+// Suppresses motion-only user_input_observed notifications briefly after a
+// programmatic RPC ungrab so SDL_SetWindowRelativeMouseMode(false) coordinate
+// resync events cannot be mistaken for physical user mouse motion.
+static std::atomic<uint64_t> s_suppress_motion_observe_until_ns{0};
+static std::atomic<bool> s_reset_last_phys_motion{false};
 
 static void suppress_programmatic_resize_echoes(uint64_t duration_ns = 750ULL * 1000000ULL)
 {
@@ -5150,6 +5155,11 @@ bool SDLVideoEnsureMouseUngrabbedSync(void)
 		apply_mouse_grab_on_main_thread(false, "rpc-input");
 		ungrabbed_now = !SDLVideoIsMouseGrabbed();
 	});
+	if (ungrabbed_now) {
+		s_suppress_motion_observe_until_ns.store(
+			SDL_GetTicksNS() + 30000000ULL, std::memory_order_release);
+		s_reset_last_phys_motion.store(true, std::memory_order_release);
+	}
 	return ok && ungrabbed_now;
 }
 
@@ -7379,6 +7389,8 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 		switch (event->type) {
 		case SDL_EVENT_KEY_DOWN:
 			if (!event->key.repeat) {
+				if (event->key.which != (SDL_KeyboardID)VNC_SYNTHETIC_INPUT_ID)
+					ns_rpc_emit_user_input_observed("keyboard");
 				if (event->key.scancode != 0)
 					s_sleep_swallow_scancode.store((uint32_t)event->key.scancode,
 					                               std::memory_order_release);
@@ -7386,6 +7398,8 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			}
 			return EVENT_DROP_FROM_QUEUE;
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+			if (event->button.which != VNC_SYNTHETIC_INPUT_ID)
+				ns_rpc_emit_user_input_observed("mouse");
 			if (event->button.button != 0)
 				s_sleep_swallow_mouse_button.store((uint32_t)event->button.button,
 				                                   std::memory_order_release);
@@ -7443,6 +7457,9 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 				// here so Cocoa window work stays on the application main thread,
 				// and swallow the host activation click before the redraw thread.
 				if (request_mouse_grab_on_main_thread(true, "click")) {
+#ifdef SHEEPSHAVER
+					ns_rpc_emit_user_input_observed("mouse");
+#endif
 					suppress_capture_click_release.store(true, std::memory_order_release);
 					// This click never reaches handle_events, so the edge
 					// gesture would not know a button is down. Click-to-capture
@@ -7513,6 +7530,9 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 					if (suppress_hotkey_f5_release.load(std::memory_order_acquire))
 						return EVENT_DROP_FROM_QUEUE;
 				} else if (is_hotkey_down(key)) {
+#ifdef SHEEPSHAVER
+					ns_rpc_emit_user_input_observed("keyboard");
+#endif
 					suppress_hotkey_f5_release.store(true, std::memory_order_release);
 					return EVENT_DROP_FROM_QUEUE;
 				}
@@ -7910,6 +7930,15 @@ static void handle_events(void)
 				const unsigned button = event.button.button;
 				const bool vnc = event.button.which == VNC_SYNTHETIC_INPUT_ID;
 				const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+#ifdef SHEEPSHAVER
+				// Physical user input invariant (#160 D1 §7): RPC_METHOD_INPUT_*
+				// inject directly into HostMouse*/ADBKey* without SDL_PushEvent,
+				// and VNC events carry VNC_SYNTHETIC_INPUT_ID. Locked-out events
+				// were already dropped above, so non-VNC SDL events here are
+				// exclusively real physical user input.
+				if (down && !vnc)
+					ns_rpc_emit_user_input_observed("mouse");
+#endif
 				const unsigned guest_button = button == SDL_BUTTON_LEFT ? 0 :
 				                              button == SDL_BUTTON_RIGHT ? 1 :
 				                              button == SDL_BUTTON_MIDDLE ? 2 : 3;
@@ -7994,8 +8023,16 @@ static void handle_events(void)
 					                         true, dx, dy, dx || dy);
 					// Most events now carry pure fraction; delivering (0,0) would
 					// only cost a needless ADB interrupt per event.
-					if (dx || dy)
+					if (dx || dy) {
+#ifdef SHEEPSHAVER
+						if (event.motion.which != VNC_SYNTHETIC_INPUT_ID &&
+						    SDL_GetTicksNS() >= s_suppress_motion_observe_until_ns.load(
+						        std::memory_order_acquire)) {
+							ns_rpc_emit_user_input_observed("mouse");
+						}
+#endif
 						drv->mouse_moved(dx, dy);
+					}
 
 					// #430: re-anchor to the guest cursor on every fresh sample --
 					// including one that reports it has NOT moved, which is the
@@ -8098,6 +8135,30 @@ static void handle_events(void)
 					int target_x = (int)event.motion.x;
 					int target_y = (int)event.motion.y;
 					SDLVideoConvertHostPointToGuest(&target_x, &target_y);
+#ifdef SHEEPSHAVER
+					if (event.motion.which != VNC_SYNTHETIC_INPUT_ID) {
+						static bool have_last_phys = false;
+						static int last_phys_x = 0;
+						static int last_phys_y = 0;
+						if (s_reset_last_phys_motion.exchange(false, std::memory_order_acq_rel))
+							have_last_phys = false;
+						const bool motion_suppressed =
+							SDL_GetTicksNS() < s_suppress_motion_observe_until_ns.load(
+								std::memory_order_acquire);
+						// Ignore 0px synthetic/cursor-warp jitter where both relative
+						// delta and guest pixel coordinate are unchanged.
+						const bool meaningful_motion =
+							(fabsf(raw_xrel) >= 1.0f || fabsf(raw_yrel) >= 1.0f) ||
+							(have_last_phys &&
+							 (target_x != last_phys_x || target_y != last_phys_y) &&
+							 (raw_xrel != 0.0f || raw_yrel != 0.0f));
+						last_phys_x = target_x;
+						last_phys_y = target_y;
+						have_last_phys = true;
+						if (!motion_suppressed && meaningful_motion)
+							ns_rpc_emit_user_input_observed("mouse");
+					}
+#endif
 					host_pointer_trace_moved(event.motion, raw_x, raw_y, raw_xrel, raw_yrel,
 					                         false, target_x, target_y, true);
 #if defined(SHEEPSHAVER) && !defined(WIN32)
@@ -8119,6 +8180,13 @@ static void handle_events(void)
 			}
 
 			case SDL_EVENT_MOUSE_WHEEL: {
+#ifdef SHEEPSHAVER
+				if (event.wheel.which != VNC_SYNTHETIC_INPUT_ID &&
+				    ((std::isfinite(event.wheel.y) && event.wheel.y != 0.0f) ||
+				     (std::isfinite(event.wheel.x) && event.wheel.x != 0.0f))) {
+					ns_rpc_emit_user_input_observed("mouse");
+				}
+#endif
 				// Positive y scrolls up, matching the old `y < 0` == down test.
 				const int steps = ns_wheel_accumulate_steps(ns_wheel_accum_y, event.wheel.y);
 				for (int i = 0; i < (steps < 0 ? -steps : steps); ++i)
@@ -8128,6 +8196,10 @@ static void handle_events(void)
 
 			// Keyboard
 			case SDL_EVENT_KEY_DOWN: {
+#ifdef SHEEPSHAVER
+				if (event.key.which != (SDL_KeyboardID)VNC_SYNTHETIC_INPUT_ID)
+					ns_rpc_emit_user_input_observed("keyboard");
+#endif
                 if (event.key.repeat) {
                     VNCInputPhaseKey(event,false);
                     break;

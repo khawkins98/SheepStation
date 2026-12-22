@@ -101,6 +101,7 @@ static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
 static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
 static std::atomic<bool> ns_rpc_guest_ready{false};
+static std::atomic<uint64_t> ns_rpc_last_user_input_ms{0};
 
 static uint64_t ns_rpc_monotonic_ms(void)
 {
@@ -1920,6 +1921,7 @@ static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
 	// this poll thread flushes queued events, so the ACK still precedes every
 	// event frame; failed dispatch/disconnect uses the normal role-based cleanup.
 	ns_rpc_dispatch_peer->role = NsRpcPeerRole::EventSubscriber;
+	ns_rpc_last_user_input_ms.store(0, std::memory_order_release);
 	ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	// Seed initial focus state for newly connected subscribers (the first
@@ -2007,6 +2009,34 @@ bool ns_rpc_emit_guest_menu_action(const char *action) {
 
 void ns_rpc_emit_menu_action(const char *action) {
 	(void)ns_rpc_emit_guest_menu_action(action);
+}
+
+void ns_rpc_emit_user_input_observed(const char *kind) {
+	if (!ns_rpc_has_event_subscriber())
+		return;
+	// Coalesce high-rate mouse-motion bursts (75 ms monotonic window) so the
+	// first physical input in any gesture emits with zero delay without
+	// flooding ns_rpc_event_queue (#160 D1 §7).
+	static constexpr uint64_t kCoalesceMs = 75;
+	const uint64_t now_ms = ns_rpc_monotonic_ms();
+	uint64_t prev_ms = ns_rpc_last_user_input_ms.load(std::memory_order_relaxed);
+	while (true) {
+		if (prev_ms != 0 && now_ms >= prev_ms && (now_ms - prev_ms) < kCoalesceMs)
+			return;
+		if (ns_rpc_last_user_input_ms.compare_exchange_weak(
+		        prev_ms, now_ms, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+			break;
+		}
+	}
+	const std::string escaped = ns_json_escape_str((kind && kind[0]) ? kind : "unknown");
+	if (!ns_rpc_enqueue_event([&escaped](uint64_t seq) {
+		    return "{\"event\":\"user_input_observed\",\"seq\":" + std::to_string(seq) +
+		           ",\"kind\":\"" + escaped + "\"}";
+	    })) {
+		uint64_t expected = now_ms;
+		(void)ns_rpc_last_user_input_ms.compare_exchange_strong(
+		    expected, prev_ms, std::memory_order_release, std::memory_order_relaxed);
+	}
 }
 
 void ns_rpc_emit_sleep_state(bool sleeping) {

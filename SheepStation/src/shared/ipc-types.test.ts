@@ -79,6 +79,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
       { event: "guest_ready", seq: 9, ticks: 1200 },
       { event: "guest_tools_installed", seq: 10, disc: 12, cert: true, tz: true },
       { event: "hang_state", seq: 11, hanging: true, reason: "masked_dec_10s" },
+      { event: "user_input_observed", seq: 12, kind: "mouse" },
     ];
 
     expect(sampleEvents.map((ev) => ev.event)).toEqual([
@@ -93,6 +94,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
       "guest_ready",
       "guest_tools_installed",
       "hang_state",
+      "user_input_observed",
     ]);
   });
 
@@ -130,6 +132,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
       "GuestReady",
       "GuestToolsInstalled",
       "HangState",
+      "UserInputObserved",
     ]) {
       expect(eventBlock).toContain(variant);
     }
