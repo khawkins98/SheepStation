@@ -21,6 +21,7 @@ import {
 import { INSTALLER_MEDIA_GUIDE_URL } from "../shared/media-refusal.ts";
 import { canRestartMac } from "../shared/power-actions.ts";
 import { projectFileUrl } from "../shared/project-links.ts";
+import { renderMcpControlBanner } from "../shared/mcp-consent.ts";
 import { formatSdl3CpuLabel } from "../shared/sdl3-console.ts";
 import { renderShutdownStallNotice, type ShutdownWatchView } from "../shared/shutdown-stall.ts";
 import {
@@ -304,6 +305,7 @@ export function renderDetailPane(): string {
         <button class="btn btn-secondary" data-action="dismiss-vde-launch-error" data-id="${id}" data-launch-id="${vdeNotice.launchId}">Dismiss</button>
       </div>` : ""}
       ${renderConsoleDeviceStatuses(vm, true)}
+      ${renderMcpControlBanner(store.mcpControlByVm.get(vm.id) ?? null, vm.id)}
       <div class="sdl3-running-panel__controls">
         ${snapshotButtons}
         <button class="btn btn-secondary" data-action="toggle-sdl3-resolution-lock" data-id="${id}" aria-pressed="${resLocked ? "true" : "false"}">${resLocked ? "Unlock Resolution" : "Lock Resolution"}</button>

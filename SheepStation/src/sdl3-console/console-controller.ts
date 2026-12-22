@@ -279,6 +279,22 @@ export async function captureSdl3WindowFrame(vmId: string): Promise<void> {
   }
 }
 
+export async function syncSdl3WindowTitleForVm(vmId: string): Promise<void> {
+  if (!store.runningVmIds.has(vmId)) return;
+  const vm = store.vms.find((candidate) => candidate.id === vmId);
+  if (!vm) return;
+  const frontApp = store.consoleFrontAppByVm.get(vmId) ?? null;
+  const mcpControl = store.mcpControlByVm.get(vmId) ?? null;
+  const nextTitle = formatSdl3WindowTitle(vm, frontApp, true, mcpControl);
+  if (store.sdl3WindowTitleByVm.get(vmId) === nextTitle) return;
+  try {
+    await invoke("set_vm_window_title", { id: vmId, title: nextTitle });
+    store.sdl3WindowTitleByVm.set(vmId, nextTitle);
+  } catch {
+    // RPC may still be initializing or shutting down; retain safe state.
+  }
+}
+
 export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
   if (!store.runningVmIds.has(vm.id)) return;
   const generation = store.sdl3GuestScreens.token(vm.id);
@@ -291,7 +307,12 @@ export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
     const frontApp = parseUiSnapshotFrontApp(raw);
     const prevFront = store.consoleFrontAppByVm.get(vm.id) ?? null;
     store.consoleFrontAppByVm.set(vm.id, frontApp);
-    const nextTitle = formatSdl3WindowTitle(vm, frontApp, true);
+    const nextTitle = formatSdl3WindowTitle(
+      vm,
+      frontApp,
+      true,
+      store.mcpControlByVm.get(vm.id) ?? null,
+    );
     if (store.sdl3WindowTitleByVm.get(vm.id) !== nextTitle) {
       await invoke("set_vm_window_title", { id: vm.id, title: nextTitle });
       store.sdl3WindowTitleByVm.set(vm.id, nextTitle);

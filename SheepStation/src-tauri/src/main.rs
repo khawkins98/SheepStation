@@ -52,6 +52,8 @@ mod media_health;
 mod media_devices;
 mod acknowledgements;
 mod ipc_codegen;
+#[allow(dead_code)]
+mod mcp;
 mod supervisor;
 mod acceptance_cli;
 mod commands;
@@ -337,7 +339,23 @@ macro_rules! silicon_sheep_invoke_handler {
             commands::volumes::inspect_sheepvm_bundle,
             commands::volumes::import_sheepvm_bundle,
             commands::volumes::check_file_quarantine,
-            commands::staging::take_pending_open_paths
+            commands::staging::take_pending_open_paths,
+            commands::mcp::mcp_get_status,
+            commands::mcp::mcp_list_clients,
+            commands::mcp::mcp_pair_client,
+            commands::mcp::mcp_rotate_client_token,
+            commands::mcp::mcp_revoke_client,
+            commands::mcp::mcp_revoke_all_clients,
+            commands::mcp::mcp_revoke_client_grant,
+            commands::mcp::mcp_pending_consents,
+            commands::mcp::mcp_respond_consent,
+            commands::mcp::mcp_list_control_statuses,
+            commands::mcp::mcp_stop_control,
+            commands::mcp::mcp_pause_control,
+            commands::mcp::mcp_resume_control,
+            commands::mcp::mcp_query_audit,
+            commands::mcp::mcp_clear_audit,
+            commands::mcp::mcp_export_audit
             $(, $extra)*
         ]
     };
@@ -421,6 +439,15 @@ fn main() {
         builder
     };
 
+    let mcp_dir = mcp::bridge::default_mcp_dir();
+    let mcp_runtime = Arc::new(
+        mcp::McpRuntime::open(&mcp_dir).unwrap_or_else(|err| {
+            eprintln!("[MCP] Falling back to temp dir for MCP runtime: {err}");
+            let fallback = std::env::temp_dir().join(format!("ss-mcp-runtime-{}", std::process::id()));
+            mcp::McpRuntime::open(&fallback).expect("open fallback MCP runtime")
+        }),
+    );
+
     let builder = builder
         .manage(StageOperations::default())
         .manage(PendingOpenQueue::new(initial_open_paths))
@@ -442,6 +469,8 @@ fn main() {
             pending_app_quit: AtomicBool::new(false),
             library_ready: AtomicBool::new(false),
             app_quitting: AtomicBool::new(false),
+            mcp: mcp_runtime,
+            mcp_frame_tracker: Arc::new(mcp::rpc_backend::RpcFrameTracker::default()),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -876,6 +905,28 @@ fn main() {
                     let _ = ns_host_power_watch_start(on_host_power_event, app_handle_ptr);
                 }
             }
+            {
+                let app_state = app.state::<AppState>();
+                app_state
+                    .mcp
+                    .set_backend(Arc::new(commands::mcp::AppMcpBackend::new(
+                        app.handle().clone(),
+                    )));
+                let consent_app = app.handle().clone();
+                app_state.mcp.consent.set_on_change(move || {
+                    let _ = consent_app.emit("mcp-consent-changed", serde_json::json!({}));
+                });
+                let control_app = app.handle().clone();
+                app_state.mcp.control.set_on_change(move || {
+                    let _ = control_app.emit("mcp-control-changed", serde_json::json!({}));
+                });
+                let any_enabled = vm::list_profiles()
+                    .iter()
+                    .any(|p| p.allow_mcp_automation);
+                if let Err(err) = app_state.mcp.sync_listener(any_enabled) {
+                    eprintln!("[MCP] Failed to initialize listener: {err}");
+                }
+            }
             Ok(())
         });
 
@@ -939,7 +990,10 @@ fn main() {
                 } => api.prevent_exit(),
                 tauri::RunEvent::ExitRequested {
                     code: Some(_), ..
-                } => dock_emblem::apply_dock_emblem(app, None),
+                } => {
+                    app.state::<AppState>().mcp.shutdown();
+                    dock_emblem::apply_dock_emblem(app, None);
+                }
                 _ => {}
             }
             #[cfg(not(target_os = "macos"))]

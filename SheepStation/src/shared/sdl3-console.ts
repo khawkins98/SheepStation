@@ -1,6 +1,6 @@
 import type { StoredConsoleWindowState } from "./console-window-state.ts";
 import { formatConsoleWindowTitle } from "./front-app.ts";
-import type { VmProfile } from "./ipc-types.ts";
+import type { McpControlStatus, VmProfile } from "./ipc-types.ts";
 
 const SDL3_STAGEABLE_EXTENSIONS = new Set([
   ".dsk",
@@ -196,7 +196,13 @@ export function formatSdl3WindowTitle(
   vm: Pick<VmProfile, "name" | "os_version">,
   frontApp: string | null | undefined,
   running: boolean,
+  mcpControl?: Pick<McpControlStatus, "active" | "clientName" | "pausedByUser"> | null,
 ): string {
   const base = vm.os_version ? `${vm.os_version} — ${vm.name}` : vm.name;
-  return formatConsoleWindowTitle(base, frontApp, running);
+  const titled = formatConsoleWindowTitle(base, frontApp, running);
+  if (!running || !mcpControl?.active) return titled;
+  const tag = mcpControl.pausedByUser
+    ? `[Remote Control Paused: ${mcpControl.clientName}]`
+    : `[Remote Control: ${mcpControl.clientName}]`;
+  return `${titled} ${tag}`;
 }

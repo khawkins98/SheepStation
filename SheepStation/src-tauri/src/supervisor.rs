@@ -473,6 +473,8 @@ pub(crate) fn validate_newworld_env_vars(
         // unqualified erased-genesis diagnostic for a native one.
         "NS_NVRAM_NATIVE_WIRE",
         "NS_NVRAM_NATIVE_WIRE_GENESIS",
+        "NS_GUEST_AGENT_ARM",
+        "NS_GUEST_AGENT_NONCE",
     ];
 
     if let Some(vars) = env_vars {
@@ -505,6 +507,8 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
         "NS_SDL_HIDE_WINDOW",
         "NS_WINDOW_TITLE",
         "NS_CONSOLE_TRANSPORT",
+        "NS_GUEST_AGENT_ARM",
+        "NS_GUEST_AGENT_NONCE",
     ] {
         command.env_remove(key);
     }
@@ -1222,6 +1226,10 @@ pub(crate) fn observe_samepid_restart(
         *w = shutdown_watch::ShutdownWatch::default();
     }
     if let Some(app) = app {
+        if let Some(app_state) = app.try_state::<AppState>() {
+            app_state.mcp.on_vm_stopped_or_restarted(vm_id);
+            app_state.mcp_frame_tracker.clear(vm_id);
+        }
         // The guest retains optical media across a warm reset. Retire only
         // the one-shot wizard disc before QuickTime can launch it a second time.
         // Never block the supervisor's log drain on a drive RPC.
@@ -1302,6 +1310,8 @@ pub(crate) struct AppState {
     /// Set atomically before `stop_running_vms_for_quit` / `app.exit(0)` so new launches or
     /// snapshot restores cannot slip past the running check while quitting is in progress.
     pub(crate) app_quitting: AtomicBool,
+    pub(crate) mcp: Arc<crate::mcp::McpRuntime>,
+    pub(crate) mcp_frame_tracker: Arc<crate::mcp::rpc_backend::RpcFrameTracker>,
 }
 
 impl AppState {
@@ -2051,6 +2061,20 @@ pub(crate) fn apply_hosted_opengl_env(
     }
     verify_hosted_opengl_setting(profile, binding, true)?;
     vars.insert(HOSTED_OPENGL_ENV.into(), "1".into());
+    Ok(())
+}
+
+pub(crate) fn apply_mcp_guest_agent_env(
+    arm_agent: bool,
+    vars: &mut HashMap<String, String>,
+) -> Result<(), String> {
+    vars.remove("NS_GUEST_AGENT_ARM");
+    vars.remove("NS_GUEST_AGENT_NONCE");
+    if arm_agent {
+        let nonce = crate::mcp::auth::generate_guest_agent_nonce()?;
+        vars.insert("NS_GUEST_AGENT_ARM".to_string(), "1".to_string());
+        vars.insert("NS_GUEST_AGENT_NONCE".to_string(), nonce);
+    }
     Ok(())
 }
 
@@ -2920,6 +2944,10 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         rom_selection.as_ref().map(|(binding, _)| binding),
         &mut resolved_env_vars,
     )?;
+    apply_mcp_guest_agent_env(
+        profile.allow_mcp_automation && !newclassic,
+        &mut resolved_env_vars,
+    )?;
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
     let launched_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3176,6 +3204,8 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     };
     cmd.env_remove("NS_STATION_INBOX");
     cmd.env_remove(HOSTED_OPENGL_ENV);
+    cmd.env_remove("NS_GUEST_AGENT_ARM");
+    cmd.env_remove("NS_GUEST_AGENT_NONCE");
     scrub_inherited_sheepstation_display_env(&mut cmd);
     // Managed restores are supplied by the app-owned launch arguments, never the login shell.
     cmd.env_remove("NS_RESTORE_SNAPSHOT");
@@ -4903,6 +4933,16 @@ pub(crate) fn spawn_sdl3_event_thread(
                                 continue;
                             }
                         }
+                        rpc_client::ConsoleEvent::MenuAction { .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                app_state.mcp.on_user_input(&vm_id, Some("User is interacting with the Mac; automation paused"));
+                            }
+                        }
+                        rpc_client::ConsoleEvent::ResizeRequested { .. } => {
+                            if let Some(app_state) = app.try_state::<AppState>() {
+                                app_state.mcp_frame_tracker.clear(&vm_id);
+                            }
+                        }
                         rpc_client::ConsoleEvent::HangState { hanging, .. } => {
                             if *hanging {
                                 let sleeping = app
@@ -4933,6 +4973,8 @@ pub(crate) fn spawn_sdl3_event_thread(
             if let Ok(mut gs) = app_state.guest_settings_state.lock() {
                 gs.remove_vm(&vm_id);
             }
+            app_state.mcp.on_vm_stopped_or_restarted(&vm_id);
+            app_state.mcp_frame_tracker.clear(&vm_id);
         }
     })
 }
@@ -6206,4 +6248,34 @@ pub(crate) fn show_library_window_for_command(app: &tauri::AppHandle, command: O
     .build()
     .is_ok();
     handle_library_window_build_result(&state, command, built_ok);
+}
+
+#[cfg(test)]
+mod mcp_launch_env_tests {
+    use super::*;
+
+    #[test]
+    fn guest_agent_env_arms_32_hex_when_enabled_and_scrubs_when_disabled() {
+        let mut vars = HashMap::new();
+        vars.insert("NS_GUEST_AGENT_ARM".to_string(), "1".to_string());
+        vars.insert("NS_GUEST_AGENT_NONCE".to_string(), "stale".to_string());
+
+        apply_mcp_guest_agent_env(false, &mut vars).unwrap();
+        assert!(!vars.contains_key("NS_GUEST_AGENT_ARM"));
+        assert!(!vars.contains_key("NS_GUEST_AGENT_NONCE"));
+
+        apply_mcp_guest_agent_env(true, &mut vars).unwrap();
+        assert_eq!(vars.get("NS_GUEST_AGENT_ARM").map(String::as_str), Some("1"));
+        let nonce = vars.get("NS_GUEST_AGENT_NONCE").unwrap();
+        assert_eq!(nonce.len(), 32);
+        assert!(nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+        let mut env_override = HashMap::new();
+        env_override.insert("NS_GUEST_AGENT_ARM".to_string(), "1".to_string());
+        assert!(validate_newworld_env_vars(Some(&env_override)).is_err());
+
+        let mut nonce_override = HashMap::new();
+        nonce_override.insert("NS_GUEST_AGENT_NONCE".to_string(), "abcd".to_string());
+        assert!(validate_newworld_env_vars(Some(&nonce_override)).is_err());
+    }
 }

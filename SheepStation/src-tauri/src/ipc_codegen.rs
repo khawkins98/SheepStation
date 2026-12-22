@@ -62,6 +62,10 @@ mod codegen {
             SystemDiskPreformatCheck, VmProfile, WritableVolume,
         },
         volumes::{NameChange, VolumeActionResult},
+        commands::mcp::{
+            McpAuditEntry, McpClientGrant, McpEndpointInfo, McpPairResult, McpPairedClientView,
+        },
+        mcp::{McpCapability, McpControlStatus, PendingConsentPrompt},
     };
 
     /// Compile-time exhaustive destructuring for every exported IPC struct/enum (no `..` wildcards).
@@ -149,6 +153,14 @@ mod codegen {
         vde_launch: VdeLaunchReport,
         open_mac_win: OpenMacWindow,
         mac_menu_state: MacMenuState,
+        mcp_endpoint: McpEndpointInfo,
+        mcp_grant: McpClientGrant,
+        mcp_client: McpPairedClientView,
+        mcp_pair: McpPairResult,
+        mcp_audit: McpAuditEntry,
+        mcp_cap: McpCapability,
+        mcp_prompt: PendingConsentPrompt,
+        mcp_ctrl: McpControlStatus,
     ) {
         let MediaRom {
             path: _, family: _, asset: _, sha256: _, md5: _, source_path: _, source_size: _,
@@ -175,7 +187,7 @@ mod codegen {
             machine_target: _, ati_graphics: _, graphics_adapter: _, graphics_choice_remembered: _,
             r100_graphics: _, graphics_policy_version: _, hosted_opengl: _,
             graphics_adapter_screens: _, seamless: _, microphone_enabled: _, microphone_device: _,
-            camera_enabled: _, camera_device: _, host_3d_backend: _, disk_transfer_mode: _,
+            camera_enabled: _, camera_device: _, allow_mcp_automation: _, host_3d_backend: _, disk_transfer_mode: _,
             auto_confirm_repair: _, printer_open_preview: _, guest_virtual_memory: _,
             system_architecture: _, machine_type: _, newclassic_snapshot: _, description: _,
             created_at: _, last_booted: _, last_modified: _, installer_partition: _,
@@ -455,6 +467,35 @@ mod codegen {
             expert_mode: _, optical_reason: _, work_disk_reason: _,
             shared_folder_reason: _, open_macs: _,
         } = mac_menu_state;
+        let McpEndpointInfo {
+            enabled: _, listening: _, socket_path: _, bridge_binary_hint: _,
+        } = mcp_endpoint;
+        let McpClientGrant { vm_id: _, vm_name: _, capabilities: _ } = mcp_grant;
+        let McpPairedClientView {
+            client_id: _, name: _, token_prefix: _, created_at_utc: _,
+            last_used_at_utc: _, grants: _,
+        } = mcp_client;
+        let McpPairResult { client: _, token: _ } = mcp_pair;
+        let McpAuditEntry {
+            seq: _, timestamp_utc: _, client_id: _, client_name: _, vm_id: _,
+            vm_name: _, tool: _, tier: _, capability: _, args_summary: _,
+            outcome: _, reason: _, duration_ms: _,
+        } = mcp_audit;
+        match mcp_cap {
+            McpCapability::ObserveUi
+            | McpCapability::ShareScreen
+            | McpCapability::ControlInput
+            | McpCapability::AgentVerbs
+            | McpCapability::Lifecycle => {}
+        }
+        let PendingConsentPrompt {
+            request_id: _, client_id: _, client_name: _, vm_id: _, vm_name: _,
+            capability: _, capability_label: _, title: _, body: _, created_at_ms: _,
+        } = mcp_prompt;
+        let McpControlStatus {
+            vm_id: _, active: _, client_id: _, client_name: _, paused_by_user: _,
+            manually_paused: _, paused_reason: _,
+        } = mcp_ctrl;
     }
 
     #[cfg(feature = "ui-test")]
@@ -654,6 +695,22 @@ mod codegen {
         CommandDef { name: "import_sheepvm_bundle", args_ts: "{ path: string; name?: string | null; allowQuarantined?: boolean | null }", result_ts: "SheepvmImportResult" },
         CommandDef { name: "check_file_quarantine", args_ts: "{ path: string }", result_ts: "boolean" },
         CommandDef { name: "take_pending_open_paths", args_ts: "void", result_ts: "string[]" },
+        CommandDef { name: "mcp_get_status", args_ts: "void", result_ts: "McpEndpointInfo" },
+        CommandDef { name: "mcp_list_clients", args_ts: "void", result_ts: "McpPairedClientView[]" },
+        CommandDef { name: "mcp_pair_client", args_ts: "{ name: string }", result_ts: "McpPairResult" },
+        CommandDef { name: "mcp_rotate_client_token", args_ts: "{ clientId: string }", result_ts: "McpPairResult" },
+        CommandDef { name: "mcp_revoke_client", args_ts: "{ clientId: string }", result_ts: "boolean" },
+        CommandDef { name: "mcp_revoke_all_clients", args_ts: "void", result_ts: "void" },
+        CommandDef { name: "mcp_revoke_client_grant", args_ts: "{ clientId: string; vmId: string; capability: string }", result_ts: "void" },
+        CommandDef { name: "mcp_pending_consents", args_ts: "void", result_ts: "PendingConsentPrompt[]" },
+        CommandDef { name: "mcp_respond_consent", args_ts: "{ requestId: string; decision: string }", result_ts: "void" },
+        CommandDef { name: "mcp_list_control_statuses", args_ts: "void", result_ts: "McpControlStatus[]" },
+        CommandDef { name: "mcp_stop_control", args_ts: "{ vmId: string }", result_ts: "boolean" },
+        CommandDef { name: "mcp_pause_control", args_ts: "{ vmId: string }", result_ts: "void" },
+        CommandDef { name: "mcp_resume_control", args_ts: "{ vmId: string }", result_ts: "boolean" },
+        CommandDef { name: "mcp_query_audit", args_ts: "{ clientId?: string | null; vmId?: string | null; limit?: number | null }", result_ts: "McpAuditEntry[]" },
+        CommandDef { name: "mcp_clear_audit", args_ts: "void", result_ts: "void" },
+        CommandDef { name: "mcp_export_audit", args_ts: "{ path?: string | null; clientId?: string | null; vmId?: string | null }", result_ts: "string" },
         CommandDef { name: "ui_acceptance_identity", args_ts: "void", result_ts: "UiAcceptanceIdentity" },
         CommandDef { name: "ui_test_send_sdl3_pointer", args_ts: "{ id: string; x: number; y: number }", result_ts: "void" },
         CommandDef { name: "ui_test_send_sdl3_button", args_ts: "{ id: string; button: number; down: boolean }", result_ts: "void" },
@@ -872,6 +929,7 @@ export interface VmProfile {
   guest_tools_installed?: InstalledGuestTools | null;
   guest_tools_prompt_dismissed?: boolean;
   console_transport?: ConsoleTransport | null;
+  allow_mcp_automation?: boolean;
 }
 
 export interface CreateVmRequest {
@@ -1506,6 +1564,79 @@ export interface MacMenuState {
 export interface UiAcceptanceIdentity {
   library: string;
   pid: number;
+}
+
+export type McpCapability =
+  | "observe_ui"
+  | "share_screen"
+  | "control_input"
+  | "agent_verbs"
+  | "lifecycle";
+
+export interface McpEndpointInfo {
+  enabled: boolean;
+  listening: boolean;
+  socketPath: string;
+  bridgeBinaryHint: string;
+}
+
+export interface McpClientGrant {
+  vmId: string;
+  vmName: string;
+  capabilities: string[];
+}
+
+export interface McpPairedClientView {
+  clientId: string;
+  name: string;
+  tokenPrefix: string;
+  createdAtUtc: string;
+  lastUsedAtUtc: string | null;
+  grants: McpClientGrant[];
+}
+
+export interface McpPairResult {
+  client: McpPairedClientView;
+  token: string;
+}
+
+export interface McpAuditEntry {
+  seq: number;
+  timestampUtc: string;
+  clientId: string;
+  clientName: string;
+  vmId: string;
+  vmName: string;
+  tool: string;
+  tier: string;
+  capability: string | null;
+  argsSummary: string;
+  outcome: string;
+  reason: string | null;
+  durationMs: number;
+}
+
+export interface PendingConsentPrompt {
+  requestId: string;
+  clientId: string;
+  clientName: string;
+  vmId: string;
+  vmName: string;
+  capability: McpCapability;
+  capabilityLabel: string;
+  title: string;
+  body: string;
+  createdAtMs: number;
+}
+
+export interface McpControlStatus {
+  vmId: string;
+  active: boolean;
+  clientId: string;
+  clientName: string;
+  pausedByUser: boolean;
+  manuallyPaused: boolean;
+  pausedReason: string | null;
 }
 
 export interface IpcCommandMap {

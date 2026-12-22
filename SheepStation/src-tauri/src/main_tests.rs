@@ -2978,6 +2978,8 @@ fn update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair_i
         pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         library_ready: std::sync::atomic::AtomicBool::new(false),
         app_quitting: std::sync::atomic::AtomicBool::new(false),
+        mcp: crate::mcp::McpRuntime::open_ephemeral(),
+        mcp_frame_tracker: Arc::new(crate::mcp::rpc_backend::RpcFrameTracker::default()),
     };
 
     // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -5175,6 +5177,8 @@ fn request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70_i
         pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         library_ready: std::sync::atomic::AtomicBool::new(false),
         app_quitting: std::sync::atomic::AtomicBool::new(false),
+        mcp: crate::mcp::McpRuntime::open_ephemeral(),
+        mcp_frame_tracker: Arc::new(crate::mcp::rpc_backend::RpcFrameTracker::default()),
     };
 
     let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -5943,6 +5947,8 @@ fn update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic_
         pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         library_ready: std::sync::atomic::AtomicBool::new(false),
         app_quitting: std::sync::atomic::AtomicBool::new(false),
+        mcp: crate::mcp::McpRuntime::open_ephemeral(),
+        mcp_frame_tracker: Arc::new(crate::mcp::rpc_backend::RpcFrameTracker::default()),
     };
 
     for id in [nw_id, nc_id] {
@@ -6524,6 +6530,8 @@ fn gui_launch_arms_writable_volumes_child() {
         pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         library_ready: std::sync::atomic::AtomicBool::new(false),
         app_quitting: std::sync::atomic::AtomicBool::new(false),
+        mcp: crate::mcp::McpRuntime::open_ephemeral(),
+        mcp_frame_tracker: Arc::new(crate::mcp::rpc_backend::RpcFrameTracker::default()),
     };
 
     let stop_child = |id: &str| {
@@ -7252,6 +7260,8 @@ mod tests {
                 pending_app_quit: AtomicBool::new(false),
                 library_ready: AtomicBool::new(false),
                 app_quitting: AtomicBool::new(false),
+                mcp: crate::mcp::McpRuntime::open_ephemeral(),
+                mcp_frame_tracker: Arc::new(crate::mcp::rpc_backend::RpcFrameTracker::default()),
             });
 
             assert_eq!(
@@ -7489,6 +7499,8 @@ mod tests {
             pending_app_quit: AtomicBool::new(false),
             library_ready: AtomicBool::new(false),
             app_quitting: AtomicBool::new(false),
+            mcp: crate::mcp::McpRuntime::open_ephemeral(),
+            mcp_frame_tracker: Arc::new(crate::mcp::rpc_backend::RpcFrameTracker::default()),
         }
     }
 

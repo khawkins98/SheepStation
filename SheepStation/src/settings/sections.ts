@@ -26,6 +26,7 @@ import type {
   GuestVmRuntimeStatus,
   HostMediaDevicesSnapshot,
   MachineTypeStatus,
+  McpControlStatus,
   VmPoliciesDto,
   VmProfile,
 } from "../shared/ipc-types.ts";
@@ -64,6 +65,8 @@ export interface SettingsRenderContext {
   /** Focused hardware pages share existing actions and runtime locks; the legacy
    * combined renderer remains available to older callers and its contract tests. */
   storageScope?: "system" | "work" | "recovery";
+  /** Active MCP control lease status for this Mac, if any. */
+  mcpControlStatus?: McpControlStatus | null;
   /** Whether developer-facing controls are shown. App-level, owned by the backend. */
   developerTools: boolean;
   mediaCheck: { vmId: string; state: "checking" | "valid" | "error"; detail: string } | null;

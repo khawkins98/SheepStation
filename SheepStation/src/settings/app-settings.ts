@@ -15,6 +15,11 @@
 import { renderUnclassic, type UnclassicView } from "./unclassic.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { engineWarning, QUARANTINE_EXPLANATION } from "../shared/engine-warning.ts";
+import type {
+  McpAuditEntry,
+  McpEndpointInfo,
+  McpPairedClientView,
+} from "../shared/ipc-types.ts";
 
 export interface EmulatorEngineStatus {
   found: boolean;
@@ -39,6 +44,15 @@ export interface StagedCacheStatus {
   inUse: number;
 }
 
+export interface AppMcpSettingsView {
+  status: McpEndpointInfo | null;
+  clients: McpPairedClientView[];
+  audit: McpAuditEntry[];
+  filterClient: string;
+  filterVm: string;
+  vms: Array<{ id: string; name: string }>;
+}
+
 export interface AppSettingsContext {
   unclassic: UnclassicView;
   engine: EmulatorEngineStatus | null;
@@ -49,6 +63,7 @@ export interface AppSettingsContext {
   /** Null until the first read answers. */
   stagedCache: StagedCacheStatus | null;
   clearingCache: boolean;
+  mcp?: AppMcpSettingsView;
 }
 
 /** Bytes as something a person reads, rounded the way a disk size is usually quoted. */
@@ -77,6 +92,7 @@ export function renderAppSettings(context: AppSettingsContext): string {
       <div class="settings-body app-settings-body">
         <main class="settings-content">
           ${renderUnclassic(context.unclassic)}
+          ${renderMcpAutomationGroup(context)}
           ${renderEngineGroup(context)}
           ${renderExpertGroup(context)}
           ${renderLibraryGroup(context)}
@@ -244,6 +260,134 @@ function renderStagedCacheGroup(context: AppSettingsContext): string {
         <p class="ss-text-muted">${cache && cache.inUse > 0
           ? `${cache.inUse} of these ${cache.inUse === 1 ? "is" : "are"} in a Mac's drive right now and ${cache.inUse === 1 ? "is" : "are"} kept when you empty this.`
           : "Emptying this frees the space. Anything you use again is downloaded and prepared again."}</p>
+      </div>
+    </section>`;
+}
+
+function renderMcpAutomationGroup(context: AppSettingsContext): string {
+  const mcp = context.mcp;
+  if (!mcp) return "";
+  const status = mcp.status;
+  const badge = status?.listening
+    ? "Listening"
+    : status?.enabled
+      ? "Starting…"
+      : "Off";
+  const clientOptions = mcp.clients
+    .map((c) => `<option value="${escapeAttr(c.clientId)}" ${mcp.filterClient === c.clientId ? "selected" : ""}>${escapeHtml(c.name)}</option>`)
+    .join("");
+  const vmOptions = mcp.vms
+    .map((v) => `<option value="${escapeAttr(v.id)}" ${mcp.filterVm === v.id ? "selected" : ""}>${escapeHtml(v.name)}</option>`)
+    .join("");
+  const clientsHtml = mcp.clients.length === 0
+    ? '<p class="ss-text-muted">No MCP clients paired yet. Pair a client to issue a private token.</p>'
+    : `<ul class="mcp-client-list" aria-label="Paired MCP clients">${mcp.clients.map((client) => {
+        const grantsHtml = client.grants.length === 0
+          ? '<span class="ss-text-muted">No persistent "Always Allow" grants</span>'
+          : client.grants.map((g) => g.capabilities.map((cap) => `
+              <span class="mcp-grant-chip">
+                <span>${escapeHtml(g.vmName)}: ${escapeHtml(cap)}</span>
+                <button type="button"
+                        class="btn-link mcp-grant-chip__revoke"
+                        aria-label="Revoke ${escapeAttr(cap)} permission for ${escapeAttr(client.name)} on ${escapeAttr(g.vmName)}"
+                        data-action="mcp-revoke-grant"
+                        data-client-id="${escapeAttr(client.clientId)}"
+                        data-vm-id="${escapeAttr(g.vmId)}"
+                        data-capability="${escapeAttr(cap)}">×</button>
+              </span>`).join("")).join("");
+        return `
+          <li class="mcp-client-row">
+            <div class="mcp-client-row__top">
+              <div>
+                <strong>${escapeHtml(client.name)}</strong>
+                <span class="ss-text-muted">Token prefix: <code>${escapeHtml(client.tokenPrefix)}…</code></span>
+                <div class="ss-text-muted">Paired: ${escapeHtml(client.createdAtUtc)}${client.lastUsedAtUtc ? ` · Last used: ${escapeHtml(client.lastUsedAtUtc)}` : ""}</div>
+              </div>
+              <div class="mcp-client-row__actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-action="mcp-rotate-token" data-client-id="${escapeAttr(client.clientId)}">Rotate Token…</button>
+                <button type="button" class="btn btn-danger btn-sm" data-action="mcp-revoke-client" data-client-id="${escapeAttr(client.clientId)}">Revoke</button>
+              </div>
+            </div>
+            <div class="mcp-client-row__grants">${grantsHtml}</div>
+          </li>`;
+      }).join("")}</ul>`;
+
+  const auditRows = mcp.audit.length === 0
+    ? '<p class="ss-text-muted">No recorded MCP activity yet.</p>'
+    : `<div class="mcp-audit-scroll" role="region" aria-label="MCP audit log entries" tabindex="0">
+        <table class="mcp-audit-table">
+          <thead>
+            <tr>
+              <th scope="col">Time (UTC)</th>
+              <th scope="col">Client</th>
+              <th scope="col">Mac</th>
+              <th scope="col">Tool</th>
+              <th scope="col">Outcome</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${mcp.audit.map((row) => `
+              <tr>
+                <td>${escapeHtml(row.timestampUtc)}</td>
+                <td>${escapeHtml(row.clientName)}</td>
+                <td>${escapeHtml(row.vmName)}</td>
+                <td><code>${escapeHtml(row.tool)}</code> <span class="ss-text-muted">(${escapeHtml(row.tier)})</span></td>
+                <td>${escapeHtml(row.outcome)}${row.reason ? ` (${escapeHtml(row.reason)})` : ""}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+  return `
+    <section class="overview-section" aria-labelledby="app-settings-mcp">
+      <div class="overview-section__heading">
+        <div>
+          <h3 id="app-settings-mcp">Automation (MCP)</h3>
+          <p>Off by default per Mac. Paired local clients connect over a private user-only Unix socket via <code>mcp-stdio-bridge</code>.</p>
+        </div>
+        <span class="managed-badge" data-mcp-listener-badge>${badge}</span>
+      </div>
+      <div class="form-group">
+        <span class="form-label">Socket endpoint</span>
+        <div class="file-input">
+          <span class="file-path" title="${escapeAttr(status?.socketPath || "")}">${
+            status === null
+              ? "Checking…"
+              : status.listening
+                ? escapeHtml(status.socketPath)
+                : "Inactive (enable Automation (MCP) in a Mac's Settings to start)"
+          }</span>
+        </div>
+        ${status?.bridgeBinaryHint ? `<p class="ss-text-muted">Bridge command: <code>${escapeHtml(status.bridgeBinaryHint)}</code></p>` : ""}
+      </div>
+      <div class="form-group">
+        <div class="mcp-section-bar">
+          <span class="form-label">Paired clients</span>
+          <div class="mcp-section-bar__actions">
+            <button type="button" class="btn btn-primary btn-sm" data-action="mcp-pair-client">Pair New Client…</button>
+            ${mcp.clients.length > 0 ? '<button type="button" class="btn btn-danger btn-sm" data-action="mcp-revoke-all">Revoke All Clients…</button>' : ""}
+          </div>
+        </div>
+        ${clientsHtml}
+      </div>
+      <div class="form-group">
+        <div class="mcp-section-bar">
+          <span class="form-label">Audit log</span>
+          <div class="mcp-section-bar__actions">
+            <select class="input input-sm" id="mcp-audit-filter-client" aria-label="Filter audit log by client">
+              <option value="">All clients</option>
+              ${clientOptions}
+            </select>
+            <select class="input input-sm" id="mcp-audit-filter-vm" aria-label="Filter audit log by Mac">
+              <option value="">All Macs</option>
+              ${vmOptions}
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="mcp-refresh-audit">Refresh</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="mcp-export-audit">Export as Text…</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="mcp-clear-audit">Clear Log…</button>
+          </div>
+        </div>
+        ${auditRows}
       </div>
     </section>`;
 }
