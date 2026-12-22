@@ -34,7 +34,7 @@ class JitPhaseSemanticLedgerCase(unittest.TestCase):
     def test_boundary_call_is_exact_site_and_half_open(self):
         compile_start = self.find(self.jit, "bool ppc_jit_aarch64_compile(")
         body = self.jit[compile_start:]
-        poll = self.find(body, "emit_entry_spcflags_poll(pc);")
+        poll = self.find(body, "emit_entry_spcflags_poll(jit, pc);")
         arm = self.find(body, "if (phase_auto_site)", poll)
         call = self.find(body, "ppc_jit_aarch64_profile_phase_auto_boundary", arm)
         count = self.find(body, "&prof_slot->count", call)
@@ -57,7 +57,7 @@ class JitPhaseSemanticLedgerCase(unittest.TestCase):
     def test_span_is_exact_site_default_off_and_post_poll(self):
         compile_start = self.find(self.jit, "bool ppc_jit_aarch64_compile(")
         body = self.jit[compile_start:]
-        poll = self.find(body, "emit_entry_spcflags_poll(pc);")
+        poll = self.find(body, "emit_entry_spcflags_poll(jit, pc);")
         span_guard = self.find(body, "if (phase_span_site)", poll)
         span_call = self.find(
             body, "&ppc_jit_aarch64_profile_phase_span_boundary", span_guard
@@ -176,7 +176,7 @@ class JitPhaseSemanticLedgerCase(unittest.TestCase):
         body = self.jit[compile_start:]
         resolve = self.find(body, "if (jit_target_words_enabled)")
         prologue = self.find(body, "/* Prologue: save callee-saved regs", resolve)
-        poll = self.find(body, "emit_entry_spcflags_poll(pc);", prologue)
+        poll = self.find(body, "emit_entry_spcflags_poll(jit, pc);", prologue)
         site = self.find(body, "if (target_words_site)", poll)
         helper = self.find(body, "&ppc_jit_aarch64_target_words_hit", site)
         count = self.find(body, "&prof_slot->count", helper)
@@ -191,9 +191,9 @@ class JitPhaseSemanticLedgerCase(unittest.TestCase):
         # called an exported routine.  Caller LR plus the live stack/TOC make
         # that provenance measurable without a guessed static TOC.
         target_hook = body[site:helper]
-        self.require(target_hook, "a64_ldr_w_imm(5, RSTATE, PPCR_LR);")
-        self.require(target_hook, "a64_ldr_w_imm(6, RSTATE, PPCR_GPR(1));")
-        self.require(target_hook, "a64_ldr_w_imm(7, RSTATE, PPCR_GPR(2));")
+        self.require(target_hook, "a64_ldr_w_imm(jit.emit, 5, RSTATE, PPCR_LR);")
+        self.require(target_hook, "a64_ldr_w_imm(jit.emit, 6, RSTATE, PPCR_GPR(1));")
+        self.require(target_hook, "a64_ldr_w_imm(jit.emit, 7, RSTATE, PPCR_GPR(2));")
         for subject in (
             "lr=%08x r1=%08x r2=%08x",
             "caller-code lr=%08x words=",

@@ -1226,8 +1226,7 @@ fn session_only_volumes_never_ride_launch_env_and_refuse_host_handover() {
 /// The host tools this feature needs at RUNTIME, and the promise that a missing one
 /// produces an install instruction rather than a silent no-op.
 ///
-/// hdiutil is a macOS capability; the narrow wrapper is bundled and covered by
-/// `test_bundle_resources.py`.
+/// hdiutil is a macOS host capability checked directly without a bundled wrapper.
 /// #1003 shipped a feature that was dead in the packaged app because a dependency was
 /// never checked anywhere; this is the equivalent check for a dependency that cannot
 /// be bundled at all.

@@ -10,6 +10,7 @@ import jit_indirect_profile_gate as gate
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
 JIT_SOURCE = ROOT / "src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+JIT_ALU_SOURCE = ROOT / "src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp"
 
 PROFILE_LINE = (
     "[JIT-INDIRECT-PROFILE] pc=10004000 shape=native opcode=00000000 hits=1 "
@@ -46,6 +47,7 @@ class JitIndirectProfileCase(unittest.TestCase):
     def setUpClass(cls):
         cls.source = SOURCE.read_text()
         cls.jit = JIT_SOURCE.read_text()
+        cls.jit_alu = JIT_ALU_SOURCE.read_text()
 
     def find(self, text, needle, start=0):
         try:
@@ -72,15 +74,15 @@ class JitIndirectProfileCase(unittest.TestCase):
         self.require(lookup, "always_inline")
 
     def test_native_call_is_compile_time_gated_after_materialization(self):
-        bclr_start = self.find(self.jit, "case 16: /* bclr")
-        bclr_end = self.find(self.jit, "case 528: /* bcctr", bclr_start)
-        bclr = self.jit[bclr_start:bclr_end]
+        bclr_start = self.find(self.jit_alu, "case 16: /* bclr")
+        bclr_end = self.find(self.jit_alu, "case 528: /* bcctr", bclr_start)
+        bclr = self.jit_alu[bclr_start:bclr_end]
         arm = self.find(bclr, "ns_jit_indirect_site_armed(pc) != 0")
-        observe = self.find(bclr, "if (jip_observe) emit_indirect_observe(pc, 0);")
-        pc_store = bclr.rindex("a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);", 0, observe)
-        flush_cr = bclr.rindex("lazy_flush_cr0();", 0, observe)
-        flush_ra = bclr.rindex("ra_flush_all();", 0, observe)
-        first_restore = self.find(bclr, "a64_ldp_post(27, 28, A64_SP, 16);", observe)
+        observe = self.find(bclr, "if (jip_observe) emit_indirect_observe(jit, pc, 0);")
+        pc_store = bclr.rindex("a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_PC);", 0, observe)
+        flush_cr = bclr.rindex("lazy_flush_cr0(jit);", 0, observe)
+        flush_ra = bclr.rindex("ra_flush_all(jit);", 0, observe)
+        first_restore = self.find(bclr, "a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);", observe)
         self.assertLess(arm, observe)
         for earlier in (pc_store, flush_cr, flush_ra):
             self.assertLess(earlier, observe)
@@ -95,14 +97,15 @@ class JitIndirectProfileCase(unittest.TestCase):
         self.require(bclr[lookup_start:lookup_end], "gap_observe || jip_observe ||")
 
     def test_native_observer_topology_rejects_each_live_bypass_mutant(self):
-        start = self.find(self.jit, "case 16: /* bclr")
-        end = self.find(self.jit, "case 528: /* bcctr", start)
-        bclr = self.jit[start:end]
+        start = self.find(self.jit_alu, "case 16: /* bclr")
+        end = self.find(self.jit_alu, "case 528: /* bcctr", start)
+        bclr = self.jit_alu[start:end]
         mutants = (
             ("not-taken chain", "!gap_observe && !jip_observe &&",
              "!gap_observe && true &&"),
-            ("taken lookup", "gap_observe || jip_observe ||",
-             "gap_observe || false ||"),
+            ("taken lookup",
+             "jit_indirect_lookup_bclr_kind(pc,\n\t\t\t    gap_observe || jip_observe ||",
+             "jit_indirect_lookup_bclr_kind(pc,\n\t\t\t    gap_observe || false ||"),
         )
         for label, before, after in mutants:
             with self.subTest(bypass=label):
@@ -111,7 +114,8 @@ class JitIndirectProfileCase(unittest.TestCase):
                     "test_native_call_is_compile_time_gated_after_materialization"
                 )
                 probe.source = self.source
-                probe.jit = self.jit[:start] + bclr.replace(before, after) + self.jit[end:]
+                probe.jit = self.jit
+                probe.jit_alu = self.jit_alu[:start] + bclr.replace(before, after) + self.jit_alu[end:]
                 with self.assertRaises(AssertionError):
                     probe.test_native_call_is_compile_time_gated_after_materialization()
 
@@ -126,11 +130,11 @@ class JitIndirectProfileCase(unittest.TestCase):
 
     def test_native_bclr_preserves_mixed_mode_before_masking_target(self):
         """Raw bit 0 is a mode tag; architectural PPC targets clear bits 0 and 1."""
-        bclr_start = self.find(self.jit, "case 16: /* bclr")
-        bclr_end = self.find(self.jit, "case 528: /* bcctr", bclr_start)
-        bclr = self.jit[bclr_start:bclr_end]
+        bclr_start = self.find(self.jit_alu, "case 16: /* bclr")
+        bclr_end = self.find(self.jit_alu, "case 528: /* bcctr", bclr_start)
+        bclr = self.jit_alu[bclr_start:bclr_end]
         raw_guard = self.find(bclr, "*mm_tbz = 0x36000000")
-        target_mask = self.find(bclr, "emit_and_imm32(RTMP2, RTMP2, ~3u, RTMP1)")
+        target_mask = self.find(bclr, "emit_and_imm32(jit, RTMP2, RTMP2, ~3u, RTMP1)")
         self.assertLess(raw_guard, target_mask)
 
         compile_start = self.find(self.jit, "bool ppc_jit_aarch64_compile(")
@@ -144,7 +148,7 @@ class JitIndirectProfileCase(unittest.TestCase):
         )
         shortcut = self.jit[shortcut_start:shortcut_end]
         raw_guard = self.find(shortcut, "*mm_tbz = 0x36000000")
-        target_mask = self.find(shortcut, "emit_and_imm32(RTMP0, RTMP0, ~3u, RTMP1)")
+        target_mask = self.find(shortcut, "emit_and_imm32(jit, RTMP0, RTMP0, ~3u, RTMP1)")
         self.assertLess(raw_guard, target_mask)
 
     def test_bridge_captures_inputs_before_handler_and_output_after(self):

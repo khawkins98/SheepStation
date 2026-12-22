@@ -51,7 +51,6 @@ test_apm_tool
 test_workload_inventory
 test_ss_trajdiff_store_predicate
 test_ss_tracedb_capture_qemu
-test_bundle_resources
 test_software_stage_unar
 test_nk_dr_seam_manifest
 test_nk_dr_rac_scheduler_save_manifest

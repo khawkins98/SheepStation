@@ -40,7 +40,6 @@
     "test_vm_shadow_interpreter_census"
   ],
   "no_ci_runner": [
-    "test_bundle_resources",
     "test_disk_repair_debug_source",
     "test_heartbeat_site_consistency",
     "test_host_force_quit_contract",

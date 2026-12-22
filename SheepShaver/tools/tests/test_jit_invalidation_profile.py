@@ -13,12 +13,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"
+OBSERVERS_SOURCE = ROOT / "src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
 
 
 class JitInvalidationProfileCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = SOURCE.read_text()
+        cls.observers = OBSERVERS_SOURCE.read_text()
 
     def find(self, needle, start=0, end=None):
         """Fail as a missing subject, never as an apparent behavior regression."""
@@ -117,7 +119,7 @@ class JitInvalidationProfileCase(unittest.TestCase):
         record = self.require(invalidate, "jit_phase_record_invalidation(")
         self.assertLess(call, record)
         self.require(invalidate, "requested_start, requested_end, effect")
-        self.require(self.source, '\\"invalidation\\":{')
+        self.require(self.observers, '\\"invalidation\\":{')
         for field in (
             "patchPages",
             "patchPageRuns",
@@ -132,7 +134,7 @@ class JitInvalidationProfileCase(unittest.TestCase):
             "ownerRegisteredLiveAtStop",
             "ownerRegisteredStaleAtStop",
         ):
-            self.require(self.source, field)
+            self.require(self.observers, field)
 
     def test_eager_arm_prevents_silent_zero(self):
         self.assertEqual(

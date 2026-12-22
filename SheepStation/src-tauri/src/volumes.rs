@@ -635,10 +635,8 @@ fn copy_file_with_metadata(
 /// round-trip test measures both because a data-fork-only copy can look successful while
 /// making a classic application unusable.
 ///
-/// It mounts and unmounts the image itself, so the caller must not hold a mount over it.
-/// It is already a bundled resource (`tauri.conf.json`, and
-/// `SheepShaver/tools/test_bundle_resources.py` requires it), so this adds no new file to
-/// the packaged app -- only a second caller for one that had to ship anyway.
+/// It mounts and unmounts the image itself, so the caller must not hold a mount over it,
+/// and invokes host macOS `/usr/bin/ditto` directly without needing a bundled helper.
 pub fn install_tree_onto_volume(source_dir: &Path, image: &Path) -> Result<(), String> {
     install_tree_onto_volume_with(Path::new("/usr/bin/ditto"), source_dir, image)
 }
