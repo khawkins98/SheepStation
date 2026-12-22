@@ -181,7 +181,7 @@ def _desktop_snapshot(*, width: int = 640, height: int = 480, extra_windows=(), 
 # ARCHITECTURE.md §1. Classify each new source before accepting its imports.
 LAYERS = {
     1: (
-        "__init__ adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
+        "__init__ _rpc_schema adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
         "disk_probe expected_failure fast_path finder_presentation finder_visual flush_wake "
         "guest_clock guest_ie_homepage guest_software_update harness harness_boot hfs_extract host_pasteboard hfs_catalog hle_disk hle_span imagecmp "
         "input_consumer_evidence install_ownership install_patch_receipt install_stall jit_native_map "
@@ -208,6 +208,11 @@ LAYERS = {
 EXCEPTIONS = {
     ("app_runner", "journey"),  # Runs the typed journey and consumes its result.
     ("__init__", "offline_guard"),  # Installs offline guard at package initialization.
+    ("console_frame", "_rpc_schema"),  # Generated SHM ConsoleFrameHeader constants.
+    ("rpc", "_rpc_schema"),  # Generated RPC wire/method constants and tier specs.
+    ("rpc", "uidump"),  # RpcUnavailableError inherits SnapshotUnavailable for UiDriver compatibility.
+    ("session", "_rpc_schema"),  # Uses generated METHOD_UI_SNAPSHOT.
+    ("volumes", "_rpc_schema"),  # Uses generated METHOD_OPTICAL_* and METHOD_VOLUME_*.
     ("session", "harness_boot"),  # SlotRunner passes TEST_BOOT_ARG (#3741 clipboard default).
     ("classic_ui_visual", "finder_visual"),  # Uses _find_windows.
     ("classic_ui_visual", "qemu_ui"),  # Uses QmpError, decode_frame, read_frame_blob.

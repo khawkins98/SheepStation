@@ -1,3 +1,4 @@
+/* Generated from tools/rpc_schema.json by tools/rpc_schema_gen.py -- DO NOT EDIT BY HAND. */
 #ifndef NS_CONSOLE_FRAME_H
 #define NS_CONSOLE_FRAME_H
 
@@ -12,7 +13,8 @@ typedef struct {
 enum {
 	CONSOLE_FRAME_VERSION = 1,
 	CONSOLE_FRAME_MAX_DIMENSION = 4096,
-	CONSOLE_FRAME_MAX_PIXELS = 4096 * 2160,
+	CONSOLE_FRAME_MAX_PIXELS = 8847360,
+	CONSOLE_FRAME_MAX_BYTES = 268435456,
 };
 
 #ifdef __cplusplus

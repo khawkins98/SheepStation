@@ -7,96 +7,350 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-const RPC_MESSAGE_START: i32 = -3000;
-const RPC_MESSAGE_END: i32 = -3001;
-const RPC_MESSAGE_ACK: i32 = -3002;
-const RPC_MESSAGE_REPLY: i32 = -3003;
-const RPC_TYPE_INT32: i32 = -2002;
-const RPC_TYPE_UINT32: i32 = -2003;
-const RPC_TYPE_STRING: i32 = -2004;
-const RPC_TYPE_ARRAY: i32 = -2005;
-pub(crate) const MAX_RPC_STRING_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const MAX_RPC_ARRAY_BYTES: usize = 16 * 1024 * 1024;
-
-// Method IDs matching rpc.h
-pub const METHOD_INPUT_LOCKOUT: i32 = 11;
-pub const METHOD_FRAMESKIP: i32 = 12;
-pub const METHOD_MOUSE_GRAB: i32 = 13;
-pub const METHOD_GET_STATS: i32 = 14;
-pub const METHOD_READ_MEMORY: i32 = 15;
-pub const METHOD_DUMP_REGISTERS: i32 = 16;
-pub const METHOD_UI_SNAPSHOT: i32 = 17;
-pub const METHOD_GET_PROFILE: i32 = 18;
-pub const METHOD_GET_FALLBACKS: i32 = 19;
-pub const METHOD_GET_TIMING: i32 = 20;
-pub const METHOD_GET_OPCODE_MIX: i32 = 21;
-pub const METHOD_GET_HEATMAP: i32 = 22;
-pub const METHOD_OPTICAL_INSERT: i32 = 27;
-pub const METHOD_OPTICAL_EJECT: i32 = 28;
-pub const METHOD_WINDOW_VISIBLE: i32 = 29;
-pub const METHOD_DISPLAY_RESIZE: i32 = 45;
+// BEGIN GENERATED RPC SCHEMA (tools/rpc_schema_gen.py)
 #[allow(dead_code)]
-const METHOD_CONSOLE_FRAME: i32 = 46;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcCapabilityTier {
+    HostObservedReadonly,
+    HostInitiatedGuestQuery,
+    GuestCooperative,
+    HostControl,
+    DevOnly,
+}
+
+#[allow(dead_code)]
+pub const RPC_MESSAGE_START: i32 = -3000;
+#[allow(dead_code)]
+pub const RPC_MESSAGE_END: i32 = -3001;
+#[allow(dead_code)]
+pub const RPC_MESSAGE_ACK: i32 = -3002;
+#[allow(dead_code)]
+pub const RPC_MESSAGE_REPLY: i32 = -3003;
+#[allow(dead_code)]
+pub const RPC_MESSAGE_FAILURE: i32 = -3004;
+#[allow(dead_code)]
+pub const RPC_TYPE_INVALID: i32 = 0;
+#[allow(dead_code)]
+pub const RPC_TYPE_CHAR: i32 = -2000;
+#[allow(dead_code)]
+pub const RPC_TYPE_BOOLEAN: i32 = -2001;
+#[allow(dead_code)]
+pub const RPC_TYPE_INT32: i32 = -2002;
+#[allow(dead_code)]
+pub const RPC_TYPE_UINT32: i32 = -2003;
+#[allow(dead_code)]
+pub const RPC_TYPE_STRING: i32 = -2004;
+#[allow(dead_code)]
+pub const RPC_TYPE_ARRAY: i32 = -2005;
+#[allow(dead_code)]
+pub const RPC_ERROR_NO_ERROR: i32 = 0;
+#[allow(dead_code)]
+pub const RPC_ERROR_GENERIC: i32 = -1000;
+#[allow(dead_code)]
+pub const RPC_ERROR_ERRNO_SET: i32 = -1001;
+#[allow(dead_code)]
+pub const RPC_ERROR_NO_MEMORY: i32 = -1002;
+#[allow(dead_code)]
+pub const RPC_ERROR_CONNECTION_NULL: i32 = -1003;
+#[allow(dead_code)]
+pub const RPC_ERROR_CONNECTION_TYPE_MISMATCH: i32 = -1004;
+#[allow(dead_code)]
+pub const RPC_ERROR_MESSAGE_TRUNCATED: i32 = -1005;
+#[allow(dead_code)]
+pub const RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH: i32 = -1006;
+#[allow(dead_code)]
+pub const RPC_ERROR_MESSAGE_ARGUMENT_UNKNOWN: i32 = -1007;
+pub(crate) const MAX_RPC_STRING_BYTES: usize = 67108864;
+pub(crate) const MAX_RPC_ARRAY_BYTES: usize = 16777216;
+
+// Method IDs matching shared/Unix/rpc.h (47 retired)
+/// [host_control] legacy emulator -> GUI error alert
+#[allow(dead_code)]
+pub const METHOD_ERROR_ALERT: i32 = 1;
+/// [host_control] legacy emulator -> GUI warning alert
+#[allow(dead_code)]
+pub const METHOD_WARNING_ALERT: i32 = 2;
+/// [host_control] legacy emulator -> GUI exit
+#[allow(dead_code)]
+pub const METHOD_EXIT: i32 = 3;
+/// [dev_only] (string key, string value) -> ACK
+#[allow(dead_code)]
+pub const METHOD_SET_PREF: i32 = 10;
+/// [host_control] (int32 on_off) -> ACK — immediate toggle
+#[allow(dead_code)]
+pub const METHOD_INPUT_LOCKOUT: i32 = 11;
+/// [host_control] (int32 value) -> ACK — immediate change
+#[allow(dead_code)]
+pub const METHOD_FRAMESKIP: i32 = 12;
+/// [host_control] (int32 on_off) -> ACK — immediate toggle
+#[allow(dead_code)]
+pub const METHOD_MOUSE_GRAB: i32 = 13;
+/// [host_observed_readonly] () -> reply with stats string
+#[allow(dead_code)]
+pub const METHOD_GET_STATS: i32 = 14;
+/// [dev_only] (uint32 addr, uint32 len) -> reply with bytes
+#[allow(dead_code)]
+pub const METHOD_READ_MEMORY: i32 = 15;
+/// [dev_only] () -> register state JSON (dev-only)
+#[allow(dead_code)]
+pub const METHOD_DUMP_REGISTERS: i32 = 16;
+/// [host_observed_readonly] ([optional string nonce or JSON options]) -> reply with guest UI state JSON
+#[allow(dead_code)]
+pub const METHOD_UI_SNAPSHOT: i32 = 17;
+/// [dev_only] () -> reply with B1 profiler hot blocks JSON
+#[allow(dead_code)]
+pub const METHOD_GET_PROFILE: i32 = 18;
+/// [dev_only] () -> reply with B1 fallback trace JSON
+#[allow(dead_code)]
+pub const METHOD_GET_FALLBACKS: i32 = 19;
+/// [dev_only] () -> reply with P3 per-block timing JSON
+#[allow(dead_code)]
+pub const METHOD_GET_TIMING: i32 = 20;
+/// [dev_only] () -> reply with instruction mix JSON
+#[allow(dead_code)]
+pub const METHOD_GET_OPCODE_MIX: i32 = 21;
+/// [dev_only] () -> reply with region heat map JSON
+#[allow(dead_code)]
+pub const METHOD_GET_HEATMAP: i32 = 22;
+/// [dev_only] (uint32 value, uint32 start, uint32 end) -> reply with JSON {matches,count,truncated}
+#[allow(dead_code)]
+pub const METHOD_MEM_SEARCH: i32 = 23;
+/// [dev_only] (uint32 addr, uint32 count) -> reply with JSON {addr,hex}
+#[allow(dead_code)]
+pub const METHOD_MEM_READ_JSON: i32 = 24;
+/// [dev_only] (int32 START=1|STOP=2) -> ACK when queued
+#[allow(dead_code)]
+pub const METHOD_PROFILE_PHASE: i32 = 25;
+/// [dev_only] () -> frozen chain-entry profile JSON
+#[allow(dead_code)]
+pub const METHOD_GET_PHASE_PROFILE: i32 = 26;
+/// [host_control] (string read-only image path) -> status string
+#[allow(dead_code)]
+pub const METHOD_OPTICAL_INSERT: i32 = 27;
+/// [host_control] () -> status string
+#[allow(dead_code)]
+pub const METHOD_OPTICAL_EJECT: i32 = 28;
+/// [host_control] (int32 visible) -> ACK — native SDL fallback
+#[allow(dead_code)]
+pub const METHOD_WINDOW_VISIBLE: i32 = 29;
+/// [host_control] (int32 width, int32 height) -> ACK — settled host viewport
+#[allow(dead_code)]
+pub const METHOD_DISPLAY_SIZE: i32 = 30;
+/// [dev_only] (int32 ARM=1|FREEZE=2) -> ACK when queued
+#[allow(dead_code)]
+pub const METHOD_SFX_CAPSULE_CONTROL: i32 = 31;
+/// [dev_only] () -> frozen Deus Ex SFX postmortem JSON
+#[allow(dead_code)]
+pub const METHOD_GET_SFX_CAPSULE: i32 = 32;
+/// [host_control] (string path, int32 read_only, int32 request_id) -> status JSON
+#[allow(dead_code)]
+pub const METHOD_VOLUME_ATTACH: i32 = 33;
+/// [host_control] (string path, int32 request_id) -> status JSON
+#[allow(dead_code)]
+pub const METHOD_VOLUME_DETACH: i32 = 34;
+/// [host_control] (string path, int32 request_id) -> unmount, deny guest I/O
+#[allow(dead_code)]
+pub const METHOD_VOLUME_WINDOW_OPEN: i32 = 35;
+/// [host_control] (string path, int32 request_id) -> re-present
+#[allow(dead_code)]
+pub const METHOD_VOLUME_WINDOW_CLOSE: i32 = 36;
+/// [host_observed_readonly] () -> JSON {driver_open,refnum,volumes:[...]}
+#[allow(dead_code)]
+pub const METHOD_VOLUME_LIST: i32 = 37;
+/// [host_control] (int32 dx, int32 dy) -> ACK
+#[allow(dead_code)]
+pub const METHOD_MOUSE_MOTION_REL: i32 = 38;
+/// [host_control] (int32 on_off) -> ACK
+#[allow(dead_code)]
+pub const METHOD_MOUSE_REL_MODE: i32 = 39;
+/// [dev_only] (int32 phase) -> ACK
+#[allow(dead_code)]
+pub const METHOD_INPUT_TRACE_PHASE: i32 = 40;
+/// [host_observed_readonly] () -> "x,y" string
+#[allow(dead_code)]
+pub const METHOD_INPUT_CURSOR_POINT: i32 = 41;
+/// [dev_only] (int32 on_off) -> ACK
+#[allow(dead_code)]
+pub const METHOD_AUDIO_MUTE: i32 = 42;
+/// [dev_only] (uint32 pc, uint32 nonce) -> JSON status
+#[allow(dead_code)]
+pub const METHOD_RUNTIME_PC_PROBE: i32 = 43;
+/// [dev_only] () -> snapshot or explicit non-measurement JSON
+#[allow(dead_code)]
+pub const METHOD_CPU_STATE_SNAPSHOT: i32 = 44;
+/// [host_control] (action, ticket, width, height) -> host preview/confirmation/status JSON
+#[allow(dead_code)]
+pub const METHOD_DISPLAY_RESIZE: i32 = 45;
+/// [host_observed_readonly] (session, socket path) -> status; frame and FD use separate socket
+#[allow(dead_code)]
+pub const METHOD_CONSOLE_FRAME: i32 = 46;
+/// [host_observed_readonly] () -> ACK, then streams ConsoleEvent JSON replies
 #[allow(dead_code)]
 pub const METHOD_SUBSCRIBE_EVENTS: i32 = 48;
+/// [host_control] (string title) -> ACK
 #[allow(dead_code)]
 pub const METHOD_SET_WINDOW_TITLE: i32 = 49;
+/// [host_control] (int32 quiet) -> ACK
 #[allow(dead_code)]
 pub const METHOD_HOST_AUDIO_QUIET: i32 = 50;
+/// [host_observed_readonly] () -> JSON {x,y,width,height,position_valid,fullscreen}
 #[allow(dead_code)]
 pub const METHOD_GET_WINDOW_FRAME: i32 = 51;
+/// [host_control] (int32 x, int32 y, int32 w, int32 h, int32 set_pos) -> ACK
 #[allow(dead_code)]
 pub const METHOD_SET_WINDOW_FRAME: i32 = 52;
+/// [host_control] (int32 want: 1=enter, 0=exit, -1=toggle) -> ACK
 #[allow(dead_code)]
 pub const METHOD_SET_FULLSCREEN: i32 = 53;
+/// [host_control] (string json) -> ACK
 #[allow(dead_code)]
 pub const METHOD_SYNC_CHROME: i32 = 54;
+/// [host_control] (string activation_token) -> ACK
 #[allow(dead_code)]
 pub const METHOD_RAISE_WINDOW: i32 = 55;
+/// [host_control] (int32 x, int32 y) -> ACK
 #[allow(dead_code)]
 pub const METHOD_INPUT_POINTER: i32 = 56;
+/// [host_control] (int32 button [0=left,1=right,2=middle], int32 down [0|1]) -> ACK
 #[allow(dead_code)]
 pub const METHOD_INPUT_BUTTON: i32 = 57;
+/// [host_control] (int32 mac_keycode [0..0x7f], int32 down [0|1]) -> ACK
 #[allow(dead_code)]
 pub const METHOD_INPUT_KEY: i32 = 58;
+/// [dev_only] (string arm:<nonce>:<leaf>|status:<nonce>|stop:<nonce>) -> JSON + ACK
+#[allow(dead_code)]
+pub const METHOD_EXTFS_SAVE_TRACE: i32 = 59;
+/// [host_control] (int32 sleeping, string reason) -> JSON {"ok":bool,"sleeping":bool}
 #[allow(dead_code)]
 pub const METHOD_SET_VM_SLEEP: i32 = 60;
+/// [host_observed_readonly] () -> JSON {"sleeping":bool}
 #[allow(dead_code)]
 pub const METHOD_GET_VM_SLEEP: i32 = 61;
+/// [host_control] (int32 word0_flags, int32 word1_details, int32 word2_extra) -> ACK
 #[allow(dead_code)]
 pub const METHOD_SYNC_GUEST_STATUS: i32 = 62;
+/// [host_control] (int32 target_pid) -> ACK
 #[allow(dead_code)]
 pub const METHOD_YIELD_ACTIVATION: i32 = 63;
+/// [host_control] (string vm_name_utf8) -> ACK
 #[allow(dead_code)]
 pub const METHOD_SYNC_GUEST_NAME: i32 = 64;
+/// [host_control] (string output_dir, int32 clock_policy_mode) -> JSON {"ok":bool,...}
+#[allow(dead_code)]
 pub const METHOD_SAVE_SNAPSHOT: i32 = 65;
+/// [host_observed_readonly] () -> JSON {"restoring":bool,"restore_completed":bool}
+#[allow(dead_code)]
 pub const METHOD_GET_SNAPSHOT_STATUS: i32 = 66;
+/// [host_control] (int32 want: 1=enter, 0=exit, -1=toggle) -> JSON {"ok":bool,"seamless":bool}
 #[allow(dead_code)]
 pub const METHOD_SET_SEAMLESS: i32 = 67;
+/// [host_observed_readonly] () -> JSON {"seamless":bool}
 #[allow(dead_code)]
 pub const METHOD_GET_SEAMLESS: i32 = 68;
+/// [host_control] (int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON
 #[allow(dead_code)]
 pub const METHOD_SET_MEDIA_CAPTURE: i32 = 69;
+/// [host_observed_readonly] () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_active":bool,"camera_device":str,"restart_required":bool}
 #[allow(dead_code)]
 pub const METHOD_GET_MEDIA_CAPTURE: i32 = 70;
+/// [host_observed_readonly] () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
 #[allow(dead_code)]
 pub const METHOD_EXTFS_LIST_ROOTS: i32 = 71;
+/// [host_control] (string path, string label, int32 read_only) -> JSON {"ok":bool,...}
 #[allow(dead_code)]
 pub const METHOD_EXTFS_ADD_ROOT: i32 = 72;
+/// [host_control] (string path) -> JSON {"ok":bool,...}
 #[allow(dead_code)]
 pub const METHOD_EXTFS_REMOVE_ROOT: i32 = 73;
+/// [host_control] (int32 percent [1..100]) -> ACK
+#[allow(dead_code)]
 pub const METHOD_SET_CPU_SPEED: i32 = 74;
+/// [guest_cooperative] Reserved for #159 C2 guest agent verbs (cooperative; never a gate verdict)
+#[allow(dead_code)]
+pub const METHOD_GUEST_AGENT_REQUEST: i32 = 75;
+
+#[allow(dead_code)]
+pub const fn method_capability_tier(method: i32) -> Option<RpcCapabilityTier> {
+    match method {
+        METHOD_ERROR_ALERT => Some(RpcCapabilityTier::HostControl),
+        METHOD_WARNING_ALERT => Some(RpcCapabilityTier::HostControl),
+        METHOD_EXIT => Some(RpcCapabilityTier::HostControl),
+        METHOD_SET_PREF => Some(RpcCapabilityTier::DevOnly),
+        METHOD_INPUT_LOCKOUT => Some(RpcCapabilityTier::HostControl),
+        METHOD_FRAMESKIP => Some(RpcCapabilityTier::HostControl),
+        METHOD_MOUSE_GRAB => Some(RpcCapabilityTier::HostControl),
+        METHOD_GET_STATS => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_READ_MEMORY => Some(RpcCapabilityTier::DevOnly),
+        METHOD_DUMP_REGISTERS => Some(RpcCapabilityTier::DevOnly),
+        METHOD_UI_SNAPSHOT => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_GET_PROFILE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_GET_FALLBACKS => Some(RpcCapabilityTier::DevOnly),
+        METHOD_GET_TIMING => Some(RpcCapabilityTier::DevOnly),
+        METHOD_GET_OPCODE_MIX => Some(RpcCapabilityTier::DevOnly),
+        METHOD_GET_HEATMAP => Some(RpcCapabilityTier::DevOnly),
+        METHOD_MEM_SEARCH => Some(RpcCapabilityTier::DevOnly),
+        METHOD_MEM_READ_JSON => Some(RpcCapabilityTier::DevOnly),
+        METHOD_PROFILE_PHASE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_GET_PHASE_PROFILE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_OPTICAL_INSERT => Some(RpcCapabilityTier::HostControl),
+        METHOD_OPTICAL_EJECT => Some(RpcCapabilityTier::HostControl),
+        METHOD_WINDOW_VISIBLE => Some(RpcCapabilityTier::HostControl),
+        METHOD_DISPLAY_SIZE => Some(RpcCapabilityTier::HostControl),
+        METHOD_SFX_CAPSULE_CONTROL => Some(RpcCapabilityTier::DevOnly),
+        METHOD_GET_SFX_CAPSULE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_VOLUME_ATTACH => Some(RpcCapabilityTier::HostControl),
+        METHOD_VOLUME_DETACH => Some(RpcCapabilityTier::HostControl),
+        METHOD_VOLUME_WINDOW_OPEN => Some(RpcCapabilityTier::HostControl),
+        METHOD_VOLUME_WINDOW_CLOSE => Some(RpcCapabilityTier::HostControl),
+        METHOD_VOLUME_LIST => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_MOUSE_MOTION_REL => Some(RpcCapabilityTier::HostControl),
+        METHOD_MOUSE_REL_MODE => Some(RpcCapabilityTier::HostControl),
+        METHOD_INPUT_TRACE_PHASE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_INPUT_CURSOR_POINT => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_AUDIO_MUTE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_RUNTIME_PC_PROBE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_CPU_STATE_SNAPSHOT => Some(RpcCapabilityTier::DevOnly),
+        METHOD_DISPLAY_RESIZE => Some(RpcCapabilityTier::HostControl),
+        METHOD_CONSOLE_FRAME => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_SUBSCRIBE_EVENTS => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_SET_WINDOW_TITLE => Some(RpcCapabilityTier::HostControl),
+        METHOD_HOST_AUDIO_QUIET => Some(RpcCapabilityTier::HostControl),
+        METHOD_GET_WINDOW_FRAME => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_SET_WINDOW_FRAME => Some(RpcCapabilityTier::HostControl),
+        METHOD_SET_FULLSCREEN => Some(RpcCapabilityTier::HostControl),
+        METHOD_SYNC_CHROME => Some(RpcCapabilityTier::HostControl),
+        METHOD_RAISE_WINDOW => Some(RpcCapabilityTier::HostControl),
+        METHOD_INPUT_POINTER => Some(RpcCapabilityTier::HostControl),
+        METHOD_INPUT_BUTTON => Some(RpcCapabilityTier::HostControl),
+        METHOD_INPUT_KEY => Some(RpcCapabilityTier::HostControl),
+        METHOD_EXTFS_SAVE_TRACE => Some(RpcCapabilityTier::DevOnly),
+        METHOD_SET_VM_SLEEP => Some(RpcCapabilityTier::HostControl),
+        METHOD_GET_VM_SLEEP => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_SYNC_GUEST_STATUS => Some(RpcCapabilityTier::HostControl),
+        METHOD_YIELD_ACTIVATION => Some(RpcCapabilityTier::HostControl),
+        METHOD_SYNC_GUEST_NAME => Some(RpcCapabilityTier::HostControl),
+        METHOD_SAVE_SNAPSHOT => Some(RpcCapabilityTier::HostControl),
+        METHOD_GET_SNAPSHOT_STATUS => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_SET_SEAMLESS => Some(RpcCapabilityTier::HostControl),
+        METHOD_GET_SEAMLESS => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_SET_MEDIA_CAPTURE => Some(RpcCapabilityTier::HostControl),
+        METHOD_GET_MEDIA_CAPTURE => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_EXTFS_LIST_ROOTS => Some(RpcCapabilityTier::HostObservedReadonly),
+        METHOD_EXTFS_ADD_ROOT => Some(RpcCapabilityTier::HostControl),
+        METHOD_EXTFS_REMOVE_ROOT => Some(RpcCapabilityTier::HostControl),
+        METHOD_SET_CPU_SPEED => Some(RpcCapabilityTier::HostControl),
+        METHOD_GUEST_AGENT_REQUEST => Some(RpcCapabilityTier::GuestCooperative),
+        _ => None,
+    }
+}
+// END GENERATED RPC SCHEMA (tools/rpc_schema_gen.py)
+
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
 // on one profile and -95 on another), and never its drive number, which the guest
 // assigns. Every one of these replies is a single JSON object in the legacy
 // RPC_TYPE_STRING frame, the same shape as OPTICAL_INSERT.
-pub const METHOD_VOLUME_ATTACH: i32 = 33;
-pub const METHOD_VOLUME_DETACH: i32 = 34;
-pub const METHOD_VOLUME_WINDOW_OPEN: i32 = 35;
-pub const METHOD_VOLUME_WINDOW_CLOSE: i32 = 36;
-pub const METHOD_VOLUME_LIST: i32 = 37;
 
 static NEXT_VOLUME_REQUEST_ID: AtomicI32 = AtomicI32::new(1);
 
@@ -104,6 +358,59 @@ pub struct RpcClient {
     stream: UnixStream,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum RpcReadError {
+    Timeout(String),
+    Unavailable { reason: String, raw: String },
+    Refused(String),
+    InvalidPayload(String),
+    Protocol(String),
+    Transport(String),
+}
+
+impl std::fmt::Display for RpcReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RpcReadError::Timeout(msg) => write!(f, "RPC timeout: {msg}"),
+            RpcReadError::Unavailable { reason, .. } => write!(f, "RPC unavailable: {reason}"),
+            RpcReadError::Refused(msg) => write!(f, "RPC refused: {msg}"),
+            RpcReadError::InvalidPayload(msg) => write!(f, "RPC invalid payload: {msg}"),
+            RpcReadError::Protocol(msg) => write!(f, "RPC protocol error: {msg}"),
+            RpcReadError::Transport(msg) => write!(f, "RPC transport error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for RpcReadError {}
+
+impl From<RpcReadError> for String {
+    fn from(err: RpcReadError) -> Self {
+        err.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct UiSnapshotOptions {
+    pub nonce: Option<String>,
+    pub ownership: Option<String>,
+    pub processes: Option<String>,
+    pub dialog_text: Option<String>,
+    pub contract_phase: Option<String>,
+    pub backends: Option<Vec<String>>,
+    pub screenshot: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct UiSnapshotReply {
+    pub schema_version: Option<u64>,
+    pub nonce: Option<String>,
+    pub raw: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleFrameStatus {
     Pending,
     Ready,
@@ -558,10 +865,7 @@ impl RpcClient {
 
     #[allow(dead_code)]
     pub fn get_vm_sleep(&mut self) -> Result<bool, String> {
-        let raw = self.invoke_get_string(METHOD_GET_VM_SLEEP)?;
-        let v: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid get_vm_sleep JSON: {}", e))?;
-        Ok(v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false))
+        self.read_vm_sleep().map_err(String::from)
     }
 
     pub fn save_snapshot(
@@ -814,66 +1118,595 @@ impl RpcClient {
         Ok(result)
     }
 
+    fn classify_io_err(context: &str, err: std::io::Error) -> RpcReadError {
+        if matches!(
+            err.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            RpcReadError::Timeout(format!("{context}: {err}"))
+        } else {
+            RpcReadError::Transport(format!("{context}: {err}"))
+        }
+    }
+
+    fn write_i32_typed(&mut self, val: i32) -> Result<(), RpcReadError> {
+        self.stream
+            .write_all(&val.to_be_bytes())
+            .map_err(|e| Self::classify_io_err("RPC write", e))
+    }
+
+    fn read_i32_typed(&mut self) -> Result<i32, RpcReadError> {
+        let mut buf = [0u8; 4];
+        self.stream
+            .read_exact(&mut buf)
+            .map_err(|e| Self::classify_io_err("RPC read", e))?;
+        Ok(i32::from_be_bytes(buf))
+    }
+
+    fn read_string_typed(&mut self) -> Result<String, RpcReadError> {
+        let raw_len = self.read_i32_typed()?;
+        if raw_len < 0 || (raw_len as usize) > MAX_RPC_STRING_BYTES {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC string length out of bounds: {raw_len}"
+            )));
+        }
+        let len = raw_len as usize;
+        if len == 0 {
+            return Ok(String::new());
+        }
+        let mut buf = vec![0u8; len];
+        self.stream
+            .read_exact(&mut buf)
+            .map_err(|e| Self::classify_io_err("RPC read string", e))?;
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
+    fn finish_string_reply_typed(&mut self, method: i32, marker: i32) -> Result<String, RpcReadError> {
+        if marker == RPC_MESSAGE_FAILURE {
+            return Err(RpcReadError::Refused(format!(
+                "RPC method {method} returned RPC_MESSAGE_FAILURE"
+            )));
+        }
+        if marker == RPC_MESSAGE_ACK {
+            return Err(RpcReadError::InvalidPayload(format!(
+                "RPC method {method} returned empty ACK instead of string reply"
+            )));
+        }
+        if marker != RPC_MESSAGE_REPLY {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC method {method} expected REPLY, got {marker}"
+            )));
+        }
+        let type_tag = self.read_i32_typed()?;
+        if type_tag != RPC_TYPE_STRING {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC method {method} expected STRING reply, got type {type_tag}"
+            )));
+        }
+        let payload = self.read_string_typed()?;
+        let end_marker = self.read_i32_typed()?;
+        if end_marker != RPC_MESSAGE_END {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC method {method} reply omitted END (got {end_marker})"
+            )));
+        }
+        let ack_marker = self.read_i32_typed()?;
+        if ack_marker != RPC_MESSAGE_ACK {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC method {method} reply omitted ACK (got {ack_marker})"
+            )));
+        }
+        Ok(payload)
+    }
+
+    fn read_string_reply_typed(&mut self, method: i32) -> Result<String, RpcReadError> {
+        let marker = self.read_i32_typed()?;
+        self.finish_string_reply_typed(method, marker)
+    }
+
+    fn read_ack_typed(&mut self, method: i32) -> Result<(), RpcReadError> {
+        let first = self.read_i32_typed()?;
+        if first == RPC_MESSAGE_FAILURE {
+            return Err(RpcReadError::Refused(format!(
+                "RPC method {method} refused with RPC_MESSAGE_FAILURE"
+            )));
+        }
+        let ack = if first == RPC_MESSAGE_REPLY {
+            let end = self.read_i32_typed()?;
+            if end != RPC_MESSAGE_END {
+                return Err(RpcReadError::Protocol(format!(
+                    "RPC method {method} expected empty reply END, got {end}"
+                )));
+            }
+            let next = self.read_i32_typed()?;
+            if next == RPC_MESSAGE_FAILURE {
+                return Err(RpcReadError::Refused(format!(
+                    "RPC method {method} refused with RPC_MESSAGE_FAILURE"
+                )));
+            }
+            next
+        } else {
+            first
+        };
+        if ack != RPC_MESSAGE_ACK {
+            return Err(RpcReadError::Protocol(format!(
+                "RPC method {method} expected ACK, got {ack}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn invoke_no_args_string_typed(&mut self, method: i32) -> Result<String, RpcReadError> {
+        self.write_i32_typed(RPC_MESSAGE_START)?;
+        self.write_i32_typed(method)?;
+        self.write_i32_typed(RPC_MESSAGE_END)?;
+        self.read_string_reply_typed(method)
+    }
+
+    fn invoke_optional_string_typed(
+        &mut self,
+        method: i32,
+        arg: Option<&str>,
+    ) -> Result<String, RpcReadError> {
+        self.write_i32_typed(RPC_MESSAGE_START)?;
+        self.write_i32_typed(method)?;
+        if let Some(text) = arg {
+            let bytes = text.as_bytes();
+            if bytes.len() > MAX_RPC_STRING_BYTES {
+                return Err(RpcReadError::InvalidPayload(format!(
+                    "RPC method {method} argument exceeds MAX_RPC_STRING_BYTES"
+                )));
+            }
+            self.write_i32_typed(RPC_TYPE_STRING)?;
+            self.write_i32_typed(bytes.len() as i32)?;
+            self.stream
+                .write_all(bytes)
+                .map_err(|e| Self::classify_io_err("RPC write string", e))?;
+        }
+        self.write_i32_typed(RPC_MESSAGE_END)?;
+        self.read_string_reply_typed(method)
+    }
+
+    /// Read UI snapshot (`RPC_METHOD_UI_SNAPSHOT`, id=17).
+    ///
+    /// Tier: `host_observed_readonly` for plain reads; `host_initiated_guest_query` when
+    /// `ownership: Some("foreground-v1")` or `processes: Some("census-v1")` is set.
+    /// Explicit refusal/timeout: never turns `snapshotStatus: "UNAVAILABLE"`, nonce mismatch,
+    /// or timeout into an empty snapshot.
     #[allow(dead_code)]
-    pub fn console_frame(&mut self, session: u32, path: &str) -> Result<ConsoleFrameStatus, String> {
+    pub fn ui_snapshot(&mut self, options: UiSnapshotOptions) -> Result<UiSnapshotReply, RpcReadError> {
+        let has_options = options.ownership.is_some()
+            || options.processes.is_some()
+            || options.dialog_text.is_some()
+            || options.contract_phase.is_some()
+            || options.backends.is_some()
+            || options.screenshot.is_some();
+
+        let arg: Option<String> = if has_options {
+            if options.processes.is_some() && options.ownership.is_some() {
+                return Err(RpcReadError::InvalidPayload(
+                    "processes and ownership cannot be requested in the same ui_snapshot call"
+                        .to_string(),
+                ));
+            }
+            if (options.dialog_text.is_some() || options.contract_phase.is_some())
+                && options.ownership.is_none()
+            {
+                return Err(RpcReadError::InvalidPayload(
+                    "dialog_text and contract_phase require ownership".to_string(),
+                ));
+            }
+            let mut req = serde_json::Map::new();
+            if let Some(ref nonce) = options.nonce {
+                if !nonce.is_empty() {
+                    let valid = nonce.len() <= 64
+                        && nonce
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+                    if !valid {
+                        return Err(RpcReadError::InvalidPayload(format!(
+                            "invalid optioned ui_snapshot nonce {nonce:?}"
+                        )));
+                    }
+                    req.insert(
+                        "nonce".to_string(),
+                        serde_json::Value::String(nonce.clone()),
+                    );
+                }
+            }
+            if let Some(ref processes) = options.processes {
+                req.insert(
+                    "processes".to_string(),
+                    serde_json::Value::String(processes.clone()),
+                );
+            }
+            if let Some(ref ownership) = options.ownership {
+                req.insert(
+                    "ownership".to_string(),
+                    serde_json::Value::String(ownership.clone()),
+                );
+            }
+            if let Some(ref dialog_text) = options.dialog_text {
+                req.insert(
+                    "dialogText".to_string(),
+                    serde_json::Value::String(dialog_text.clone()),
+                );
+            }
+            if let Some(ref contract_phase) = options.contract_phase {
+                req.insert(
+                    "contractPhase".to_string(),
+                    serde_json::Value::String(contract_phase.clone()),
+                );
+            }
+            if let Some(ref backends) = options.backends {
+                req.insert(
+                    "backends".to_string(),
+                    serde_json::Value::Array(
+                        backends
+                            .iter()
+                            .cloned()
+                            .map(serde_json::Value::String)
+                            .collect(),
+                    ),
+                );
+            }
+            if let Some(screenshot) = options.screenshot {
+                req.insert("screenshot".to_string(), serde_json::Value::Bool(screenshot));
+            }
+            Some(serde_json::Value::Object(req).to_string())
+        } else {
+            options.nonce.clone()
+        };
+
+        let raw_payload = self.invoke_optional_string_typed(METHOD_UI_SNAPSHOT, arg.as_deref())?;
+        if raw_payload.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "UI_SNAPSHOT returned empty payload".to_string(),
+            ));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&raw_payload).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("UI_SNAPSHOT returned invalid JSON: {e}"))
+        })?;
+        let obj = parsed.as_object().ok_or_else(|| {
+            RpcReadError::InvalidPayload("UI_SNAPSHOT reply must be a JSON object".to_string())
+        })?;
+
+        if let Some(ref expected_raw) = options.nonce {
+            if !expected_raw.is_empty() {
+                let mut truncated = expected_raw.as_bytes();
+                if truncated.len() > 64 {
+                    truncated = &truncated[..64];
+                }
+                let expected_nonce = String::from_utf8_lossy(truncated);
+                let actual_nonce = obj.get("nonce").and_then(|v| v.as_str());
+                if actual_nonce != Some(expected_nonce.as_ref()) {
+                    return Err(RpcReadError::Refused(format!(
+                        "UI_SNAPSHOT nonce mismatch: expected {:?}, got {:?}",
+                        expected_nonce, actual_nonce
+                    )));
+                }
+            }
+        }
+
+        if obj.get("snapshotStatus").and_then(|v| v.as_str()) == Some("UNAVAILABLE") {
+            let reason = obj
+                .get("snapshotReason")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("read-refused")
+                .to_string();
+            return Err(RpcReadError::Unavailable {
+                reason,
+                raw: raw_payload,
+            });
+        }
+
+        let schema_version = obj.get("schemaVersion").and_then(|v| v.as_u64());
+        let nonce = obj
+            .get("nonce")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        Ok(UiSnapshotReply {
+            schema_version,
+            nonce,
+            raw: parsed,
+        })
+    }
+
+    /// Read writable volume listing (`RPC_METHOD_VOLUME_LIST`, id=37).
+    ///
+    /// Tier: `host_observed_readonly`. Preserves `"cannot-measure"` distinct from `"not-mounted"`.
+    #[allow(dead_code)]
+    pub fn volume_list(&mut self) -> Result<crate::volumes::VolumeListing, RpcReadError> {
+        let raw_payload = self.invoke_no_args_string_typed(METHOD_VOLUME_LIST)?;
+        let value: serde_json::Value = serde_json::from_str(&raw_payload).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("VOLUME_LIST returned invalid JSON: {e}"))
+        })?;
+        let obj = value.as_object().ok_or_else(|| {
+            RpcReadError::InvalidPayload("VOLUME_LIST reply must be a JSON object".to_string())
+        })?;
+        if !obj.get("driver_open").is_some_and(|v| v.is_boolean())
+            || !obj.get("volumes").is_some_and(|v| v.is_array())
+        {
+            return Err(RpcReadError::InvalidPayload(
+                "VOLUME_LIST reply missing driver_open bool or volumes array".to_string(),
+            ));
+        }
+        if let Some(items) = obj.get("volumes").and_then(|v| v.as_array()) {
+            for item in items {
+                let state = item.get("mount_state").and_then(|v| v.as_str());
+                if !matches!(
+                    state,
+                    Some("mounted" | "not-mounted" | "cannot-measure")
+                ) {
+                    return Err(RpcReadError::InvalidPayload(format!(
+                        "VOLUME_LIST carries unknown mount_state {state:?}"
+                    )));
+                }
+            }
+        }
+        crate::volumes::parse_listing(&raw_payload).map_err(RpcReadError::InvalidPayload)
+    }
+
+    /// Read current guest cursor point (`RPC_METHOD_INPUT_CURSOR_POINT`, id=41).
+    ///
+    /// Tier: `host_observed_readonly`. Returns `Err(RpcReadError::Unavailable)` on `"unreadable"`.
+    #[allow(dead_code)]
+    pub fn input_cursor_point(&mut self) -> Result<(i32, i32), RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_INPUT_CURSOR_POINT)?;
+        let trimmed = raw.trim();
+        if trimmed == "unreadable" {
+            return Err(RpcReadError::Unavailable {
+                reason: "unreadable".to_string(),
+                raw,
+            });
+        }
+        let (x_str, y_str) = trimmed.split_once(',').ok_or_else(|| {
+            RpcReadError::InvalidPayload(format!("INPUT_CURSOR_POINT invalid reply: {trimmed:?}"))
+        })?;
+        let x = x_str.parse::<i32>().map_err(|_| {
+            RpcReadError::InvalidPayload(format!("INPUT_CURSOR_POINT invalid x: {trimmed:?}"))
+        })?;
+        let y = y_str.parse::<i32>().map_err(|_| {
+            RpcReadError::InvalidPayload(format!("INPUT_CURSOR_POINT invalid y: {trimmed:?}"))
+        })?;
+        Ok((x, y))
+    }
+
+    /// Read emulator runtime stats string (`RPC_METHOD_GET_STATS`, id=14).
+    ///
+    /// Tier: `host_observed_readonly`. Refuses empty or timed-out replies explicitly.
+    #[allow(dead_code)]
+    pub fn read_stats(&mut self) -> Result<String, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_GET_STATS)?;
+        if raw.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "GET_STATS returned empty stats string".to_string(),
+            ));
+        }
+        Ok(raw)
+    }
+
+    /// Read SDL3 window frame (`RPC_METHOD_GET_WINDOW_FRAME`, id=51). Tier: `host_observed_readonly`.
+    #[allow(dead_code)]
+    pub fn read_window_frame(&mut self) -> Result<WindowFrame, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_GET_WINDOW_FRAME)?;
+        serde_json::from_str::<WindowFrame>(&raw).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("GET_WINDOW_FRAME invalid JSON: {e}"))
+        })
+    }
+
+    /// Read VM sleep state (`RPC_METHOD_GET_VM_SLEEP`, id=61). Tier: `host_observed_readonly`.
+    #[allow(dead_code)]
+    pub fn read_vm_sleep(&mut self) -> Result<bool, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_GET_VM_SLEEP)?;
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("GET_VM_SLEEP invalid JSON: {e}"))
+        })?;
+        value
+            .get("sleeping")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| {
+                RpcReadError::InvalidPayload(format!(
+                    "GET_VM_SLEEP missing 'sleeping' bool: {raw}"
+                ))
+            })
+    }
+
+    /// Read snapshot restore status (`RPC_METHOD_GET_SNAPSHOT_STATUS`, id=66). Tier: `host_observed_readonly`.
+    #[allow(dead_code)]
+    pub fn read_snapshot_status(&mut self) -> Result<SnapshotStatusReply, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_GET_SNAPSHOT_STATUS)?;
+        serde_json::from_str::<SnapshotStatusReply>(&raw).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("GET_SNAPSHOT_STATUS invalid JSON: {e}"))
+        })
+    }
+
+    /// Read seamless mode state (`RPC_METHOD_GET_SEAMLESS`, id=68). Tier: `host_observed_readonly`.
+    #[allow(dead_code)]
+    pub fn read_seamless(&mut self) -> Result<bool, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_GET_SEAMLESS)?;
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("GET_SEAMLESS invalid JSON: {e}"))
+        })?;
+        value
+            .get("seamless")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| {
+                RpcReadError::InvalidPayload(format!(
+                    "GET_SEAMLESS missing 'seamless' bool: {raw}"
+                ))
+            })
+    }
+
+    /// Read media capture status (`RPC_METHOD_GET_MEDIA_CAPTURE`, id=70). Tier: `host_observed_readonly`.
+    #[allow(dead_code)]
+    pub fn read_media_capture(&mut self) -> Result<MediaCaptureStatus, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_GET_MEDIA_CAPTURE)?;
+        serde_json::from_str::<MediaCaptureStatus>(&raw).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("GET_MEDIA_CAPTURE invalid JSON: {e}"))
+        })
+    }
+
+    /// Read mounted ExtFS roots (`RPC_METHOD_EXTFS_LIST_ROOTS`, id=71). Tier: `host_observed_readonly`.
+    #[allow(dead_code)]
+    pub fn read_extfs_list_roots(&mut self) -> Result<ExtfsRootsStatus, RpcReadError> {
+        let raw = self.invoke_no_args_string_typed(METHOD_EXTFS_LIST_ROOTS)?;
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("EXTFS_LIST_ROOTS invalid JSON: {e}"))
+        })?;
+        let obj = value.as_object().ok_or_else(|| {
+            RpcReadError::InvalidPayload("EXTFS_LIST_ROOTS reply must be a JSON object".to_string())
+        })?;
+        if !obj.get("mounted").is_some_and(|v| v.is_boolean())
+            || !obj.get("virtual_root").is_some_and(|v| v.is_boolean())
+            || !obj.get("roots").is_some_and(|v| v.is_array())
+        {
+            return Err(RpcReadError::InvalidPayload(format!(
+                "EXTFS_LIST_ROOTS missing 'mounted', 'virtual_root', or 'roots' array: {raw}"
+            )));
+        }
+        serde_json::from_value::<ExtfsRootsStatus>(value).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("EXTFS_LIST_ROOTS invalid schema: {e}"))
+        })
+    }
+
+    /// Negotiate one SHM console frame status (`RPC_METHOD_CONSOLE_FRAME`, id=46).
+    ///
+    /// Tier: `host_observed_readonly`. Maps socket timeout to `RpcReadError::Timeout`
+    /// and 4-byte `RPC_MESSAGE_FAILURE` to `RpcReadError::Refused`.
+    #[allow(dead_code)]
+    pub fn read_console_frame_status(
+        &mut self,
+        session: u32,
+        path: &str,
+    ) -> Result<ConsoleFrameStatus, RpcReadError> {
         let mut request = Vec::with_capacity(28 + path.len());
-        for word in [RPC_MESSAGE_START, METHOD_CONSOLE_FRAME, RPC_TYPE_UINT32,
-            session as i32, RPC_TYPE_STRING, path.len() as i32] {
+        for word in [
+            RPC_MESSAGE_START,
+            METHOD_CONSOLE_FRAME,
+            RPC_TYPE_UINT32,
+            session as i32,
+            RPC_TYPE_STRING,
+            path.len() as i32,
+        ] {
             request.extend(word.to_be_bytes());
         }
         request.extend(path.as_bytes());
         request.extend(RPC_MESSAGE_END.to_be_bytes());
 
         let deadline = std::time::Instant::now() + Duration::from_millis(CONSOLE_RPC_BUDGET_MS);
-        let result = self.exchange_console_status(&request, deadline).map_err(|error| error.to_string());
-        match result? {
-            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 0, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
-                Ok(ConsoleFrameStatus::Pending),
-            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
-                Ok(ConsoleFrameStatus::Ready),
-            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, -1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] =>
-                Ok(ConsoleFrameStatus::Unavailable),
-            _ => Err("Invalid frame status reply".into()),
+        let words = self.exchange_console_status_checked(&request, deadline)?;
+        match words {
+            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 0, RPC_MESSAGE_END, RPC_MESSAGE_ACK] => {
+                Ok(ConsoleFrameStatus::Pending)
+            }
+            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, 1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] => {
+                Ok(ConsoleFrameStatus::Ready)
+            }
+            [RPC_MESSAGE_REPLY, RPC_TYPE_INT32, -1, RPC_MESSAGE_END, RPC_MESSAGE_ACK] => {
+                Ok(ConsoleFrameStatus::Unavailable)
+            }
+            _ => Err(RpcReadError::Protocol(format!(
+                "Invalid CONSOLE_FRAME status reply: {words:?}"
+            ))),
         }
     }
 
     #[allow(dead_code)]
-    fn exchange_console_status(
-        &mut self, request: &[u8], deadline: std::time::Instant,
-    ) -> std::io::Result<[i32; 5]> {
+    pub fn console_frame(&mut self, session: u32, path: &str) -> Result<ConsoleFrameStatus, String> {
+        self.read_console_frame_status(session, path)
+            .map_err(String::from)
+    }
+
+    #[allow(dead_code)]
+    fn exchange_console_status_checked(
+        &mut self,
+        request: &[u8],
+        deadline: std::time::Instant,
+    ) -> Result<[i32; 5], RpcReadError> {
         use std::{io, time::Instant};
 
-        let previous_write = self.stream.write_timeout()?;
-        let previous_read = self.stream.read_timeout()?;
-        let remaining = || deadline.checked_duration_since(Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .map(Some).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut));
-        let result = (|| {
+        let previous_write = self
+            .stream
+            .write_timeout()
+            .map_err(|e| Self::classify_io_err("CONSOLE_FRAME write_timeout", e))?;
+        let previous_read = self
+            .stream
+            .read_timeout()
+            .map_err(|e| Self::classify_io_err("CONSOLE_FRAME read_timeout", e))?;
+        let remaining = || -> Result<Option<Duration>, RpcReadError> {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|duration| !duration.is_zero())
+                .map(|d| Ok(Some(d)))
+                .unwrap_or_else(|| Err(RpcReadError::Timeout("CONSOLE_FRAME budget exceeded".to_string())))
+        };
+        let read_exact_deadline =
+            |stream: &mut UnixStream, mut buf: &mut [u8]| -> Result<(), RpcReadError> {
+                while !buf.is_empty() {
+                    let rem = remaining()?;
+                    stream
+                        .set_read_timeout(rem)
+                        .map_err(|e| Self::classify_io_err("CONSOLE_FRAME set_read_timeout", e))?;
+                    match stream.read(buf) {
+                        Ok(0) => {
+                            return Err(RpcReadError::Transport(
+                                io::Error::from(io::ErrorKind::UnexpectedEof).to_string(),
+                            ));
+                        }
+                        Ok(count) => buf = &mut buf[count..],
+                        Err(e) => return Err(Self::classify_io_err("CONSOLE_FRAME read", e)),
+                    }
+                }
+                Ok(())
+            };
+        let result = (|| -> Result<[i32; 5], RpcReadError> {
             let mut pending = request;
             while !pending.is_empty() {
-                self.stream.set_write_timeout(remaining()?)?;
-                let count = self.stream.write(pending)?;
-                if count == 0 {
-                    return Err(io::ErrorKind::WriteZero.into());
+                let rem = remaining()?;
+                self.stream
+                    .set_write_timeout(rem)
+                    .map_err(|e| Self::classify_io_err("CONSOLE_FRAME set_write_timeout", e))?;
+                match self.stream.write(pending) {
+                    Ok(0) => {
+                        return Err(RpcReadError::Transport(
+                            io::Error::from(io::ErrorKind::WriteZero).to_string(),
+                        ));
+                    }
+                    Ok(count) => pending = &pending[count..],
+                    Err(e) => return Err(Self::classify_io_err("CONSOLE_FRAME write", e)),
                 }
-                pending = &pending[count..];
             }
-            let mut reply = [0; 20];
-            let mut pending = &mut reply[..];
-            while !pending.is_empty() {
-                self.stream.set_read_timeout(remaining()?)?;
-                let count = self.stream.read(pending)?;
-                if count == 0 {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                pending = &mut pending[count..];
+            let mut first_buf = [0u8; 4];
+            read_exact_deadline(&mut self.stream, &mut first_buf)?;
+            let first_word = i32::from_be_bytes(first_buf);
+            if first_word == RPC_MESSAGE_FAILURE {
+                return Err(RpcReadError::Refused(
+                    "CONSOLE_FRAME refused with RPC_MESSAGE_FAILURE".to_string(),
+                ));
             }
-            Ok(std::array::from_fn(|i|
-                i32::from_be_bytes(reply[4 * i..4 * i + 4].try_into().unwrap())))
+            if first_word != RPC_MESSAGE_REPLY {
+                return Err(RpcReadError::Protocol(format!(
+                    "CONSOLE_FRAME expected REPLY, got {first_word}"
+                )));
+            }
+            let mut tail_buf = [0u8; 16];
+            read_exact_deadline(&mut self.stream, &mut tail_buf)?;
+            Ok([
+                first_word,
+                i32::from_be_bytes(tail_buf[0..4].try_into().unwrap()),
+                i32::from_be_bytes(tail_buf[4..8].try_into().unwrap()),
+                i32::from_be_bytes(tail_buf[8..12].try_into().unwrap()),
+                i32::from_be_bytes(tail_buf[12..16].try_into().unwrap()),
+            ])
         })();
         let write_restored = self.stream.set_write_timeout(previous_write);
         let read_restored = self.stream.set_read_timeout(previous_read);
-        result.and_then(|reply| write_restored.and(read_restored).map(|_| reply))
+        let reply = result?;
+        write_restored.map_err(|e| Self::classify_io_err("CONSOLE_FRAME restore write_timeout", e))?;
+        read_restored.map_err(|e| Self::classify_io_err("CONSOLE_FRAME restore read_timeout", e))?;
+        Ok(reply)
     }
 
     /// Send a method with one string argument and receive a string reply.
@@ -968,31 +1801,33 @@ impl RpcClient {
         self.finish_string_reply(reply_marker)
     }
 
-    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames.
+    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames
+    /// (`RPC_METHOD_SUBSCRIBE_EVENTS`, id=48). Tier: `host_observed_readonly`.
     #[allow(dead_code)]
-    pub fn subscribe_events(&mut self) -> Result<(), String> {
-        self.write_i32(RPC_MESSAGE_START)?;
-        self.write_i32(METHOD_SUBSCRIBE_EVENTS)?;
-        self.write_i32(RPC_MESSAGE_END)?;
-
-        self.read_ack()
+    pub fn subscribe_events_checked(&mut self) -> Result<(), RpcReadError> {
+        self.write_i32_typed(RPC_MESSAGE_START)?;
+        self.write_i32_typed(METHOD_SUBSCRIBE_EVENTS)?;
+        self.write_i32_typed(RPC_MESSAGE_END)?;
+        self.read_ack_typed(METHOD_SUBSCRIBE_EVENTS)
     }
 
-    /// Read one reverse-pushed ConsoleEvent frame from a subscribed connection.
+    /// Read one reverse-pushed ConsoleEvent frame (`RpcReadError`-typed).
     #[allow(dead_code)]
-    pub fn read_event(&mut self) -> Result<ConsoleEvent, String> {
-        let raw = self.read_string_reply()?;
-        if raw.is_empty() {
-            return Err("Unexpected empty event frame".to_string());
+    pub fn read_event_checked(&mut self) -> Result<ConsoleEvent, RpcReadError> {
+        let raw = self.read_string_reply_typed(METHOD_SUBSCRIBE_EVENTS)?;
+        if raw.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "Unexpected empty event frame".to_string(),
+            ));
         }
         serde_json::from_str::<ConsoleEvent>(&raw)
-            .map_err(|e| format!("Invalid console event JSON: {}", e))
+            .map_err(|e| RpcReadError::InvalidPayload(format!("Invalid console event JSON: {e}")))
     }
 
-    /// Wait up to the configured socket read timeout for one ConsoleEvent frame.
-    /// Returns Ok(None) cleanly on read timeout without consuming partial frame bytes.
+    /// Wait up to the configured socket read timeout for one ConsoleEvent frame (`RpcReadError`-typed).
+    /// Returns `Ok(None)` cleanly on read timeout without consuming partial frame bytes.
     #[allow(dead_code)]
-    pub fn read_event_or_timeout(&mut self) -> Result<Option<ConsoleEvent>, String> {
+    pub fn read_event_or_timeout_checked(&mut self) -> Result<Option<ConsoleEvent>, RpcReadError> {
         let mut buf = [0u8; 4];
         match self.stream.read_exact(&mut buf) {
             Ok(()) => {}
@@ -1004,20 +1839,41 @@ impl RpcClient {
             {
                 return Ok(None);
             }
-            Err(e) => return Err(format!("RPC read: {}", e)),
+            Err(e) => return Err(Self::classify_io_err("RPC read", e)),
         }
         let reply_marker = i32::from_be_bytes(buf);
         let previous_timeout = self.stream.read_timeout().ok().flatten();
         let _ = self.stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let raw = self.finish_string_reply(reply_marker);
+        let raw_res = self.finish_string_reply_typed(METHOD_SUBSCRIBE_EVENTS, reply_marker);
         let _ = self.stream.set_read_timeout(previous_timeout);
-        let raw = raw?;
-        if raw.is_empty() {
-            return Err("Unexpected empty event frame".to_string());
+        let raw = raw_res?;
+        if raw.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "Unexpected empty event frame".to_string(),
+            ));
         }
         serde_json::from_str::<ConsoleEvent>(&raw)
             .map(Some)
-            .map_err(|e| format!("Invalid console event JSON: {}", e))
+            .map_err(|e| RpcReadError::InvalidPayload(format!("Invalid console event JSON: {e}")))
+    }
+
+    /// Subscribe this connection to reverse SDL3 -> Tauri ConsoleEvent push frames.
+    #[allow(dead_code)]
+    pub fn subscribe_events(&mut self) -> Result<(), String> {
+        self.subscribe_events_checked().map_err(String::from)
+    }
+
+    /// Read one reverse-pushed ConsoleEvent frame from a subscribed connection.
+    #[allow(dead_code)]
+    pub fn read_event(&mut self) -> Result<ConsoleEvent, String> {
+        self.read_event_checked().map_err(String::from)
+    }
+
+    /// Wait up to the configured socket read timeout for one ConsoleEvent frame.
+    /// Returns Ok(None) cleanly on read timeout without consuming partial frame bytes.
+    #[allow(dead_code)]
+    pub fn read_event_or_timeout(&mut self) -> Result<Option<ConsoleEvent>, String> {
+        self.read_event_or_timeout_checked().map_err(String::from)
     }
 
     /// Send READ_MEMORY(addr, len) and receive bytes back as hex string
@@ -2231,5 +3087,360 @@ mod tests {
         assert!(client.set_cpu_speed(-5).is_err());
         client.set_cpu_speed(25).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn ui_snapshot_typed_wrapper_handles_options_nonce_unavailable_and_timeout() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| -> i32 {
+                let mut b = [0u8; 4];
+                s.read_exact(&mut b).unwrap();
+                i32::from_be_bytes(b)
+            };
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            // 1. Zero-arg plain ui_snapshot
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_UI_SNAPSHOT);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"schemaVersion":1,"nonce":"rpc-1","windows":[]}"#,
+            );
+
+            // 2. Optioned foreground-v1 with nonce
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_UI_SNAPSHOT);
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_STRING);
+            let len = read_i32(&mut server_stream) as usize;
+            let mut arg = vec![0u8; len];
+            server_stream.read_exact(&mut arg).unwrap();
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            let req_json: serde_json::Value = serde_json::from_slice(&arg).unwrap();
+            assert_eq!(req_json["nonce"], "fg-9");
+            assert_eq!(req_json["ownership"], "foreground-v1");
+            assert_eq!(req_json["dialogText"], "static-v1");
+            send_str_reply(
+                &mut server_stream,
+                br#"{"schemaVersion":1,"nonce":"fg-9","uiOwnership":{"status":"QUALIFIED"}}"#,
+            );
+
+            // 3. Nonce mismatch refusal
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_UI_SNAPSHOT);
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_STRING);
+            let len2 = read_i32(&mut server_stream) as usize;
+            let mut arg2 = vec![0u8; len2];
+            server_stream.read_exact(&mut arg2).unwrap();
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(&mut server_stream, br#"{"schemaVersion":1,"nonce":"stale"}"#);
+
+            // 4. snapshotStatus: UNAVAILABLE refusal
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_UI_SNAPSHOT);
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_STRING);
+            let len3 = read_i32(&mut server_stream) as usize;
+            let mut arg3 = vec![0u8; len3];
+            server_stream.read_exact(&mut arg3).unwrap();
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"schemaVersion":1,"nonce":"cen-1","snapshotStatus":"UNAVAILABLE","snapshotReason":"guest-read-refused"}"#,
+            );
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert!(client
+            .ui_snapshot(UiSnapshotOptions {
+                processes: Some("census-v1".to_string()),
+                ownership: Some("foreground-v1".to_string()),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(client
+            .ui_snapshot(UiSnapshotOptions {
+                dialog_text: Some("static-v1".to_string()),
+                ..Default::default()
+            })
+            .is_err());
+
+        let plain = client.ui_snapshot(UiSnapshotOptions::default()).unwrap();
+        assert_eq!(plain.schema_version, Some(1));
+        assert_eq!(plain.nonce.as_deref(), Some("rpc-1"));
+
+        let fg = client
+            .ui_snapshot(UiSnapshotOptions {
+                nonce: Some("fg-9".to_string()),
+                ownership: Some("foreground-v1".to_string()),
+                dialog_text: Some("static-v1".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(fg.nonce.as_deref(), Some("fg-9"));
+
+        let mismatch = client
+            .ui_snapshot(UiSnapshotOptions {
+                nonce: Some("fresh-1".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(mismatch, RpcReadError::Refused(_)));
+
+        let unavail = client
+            .ui_snapshot(UiSnapshotOptions {
+                nonce: Some("cen-1".to_string()),
+                processes: Some("census-v1".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(
+            unavail,
+            RpcReadError::Unavailable { ref reason, .. } if reason == "guest-read-refused"
+        ));
+        server.join().unwrap();
+
+        // 5. Timeout maps to RpcReadError::Timeout, never empty success.
+        let (timeout_client, _timeout_server) = UnixStream::pair().unwrap();
+        timeout_client
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let mut timed = RpcClient {
+            stream: timeout_client,
+        };
+        let timeout_err = timed.ui_snapshot(UiSnapshotOptions::default()).unwrap_err();
+        assert!(matches!(timeout_err, RpcReadError::Timeout(_)));
+    }
+
+    #[test]
+    fn typed_read_wrappers_decode_and_refuse_explicitly() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| -> i32 {
+                let mut b = [0u8; 4];
+                s.read_exact(&mut b).unwrap();
+                i32::from_be_bytes(b)
+            };
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            // VOLUME_LIST
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_VOLUME_LIST);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":true,"driver_open":true,"refnum":-96,"window_refusals":0,"count":1,"volumes":[{"path":"/tmp/a.img","drive":3,"read_only":false,"installed":true,"host_window":false,"blocks":2048,"mount_state":"cannot-measure","volume_name":""}]}"#,
+            );
+
+            // INPUT_CURSOR_POINT valid, then unreadable
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_INPUT_CURSOR_POINT);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(&mut server_stream, b"120,340");
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_INPUT_CURSOR_POINT);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(&mut server_stream, b"unreadable");
+
+            // GET_STATS
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_GET_STATS);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(&mut server_stream, b"blocks=10 ready=true cpu_pct=3");
+
+            // GET_VM_SLEEP missing field -> refusal
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_GET_VM_SLEEP);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(&mut server_stream, b"{}");
+
+            // GET_SNAPSHOT_STATUS
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_GET_SNAPSHOT_STATUS);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(&mut server_stream, br#"{"restoring":false,"restore_completed":true}"#);
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let listing = client.volume_list().unwrap();
+        assert!(listing.driver_open);
+        assert_eq!(listing.volumes.len(), 1);
+        assert_eq!(listing.volumes[0].mount_state, "cannot-measure");
+
+        assert_eq!(client.input_cursor_point().unwrap(), (120, 340));
+        assert!(matches!(
+            client.input_cursor_point().unwrap_err(),
+            RpcReadError::Unavailable { ref reason, .. } if reason == "unreadable"
+        ));
+        assert_eq!(client.read_stats().unwrap(), "blocks=10 ready=true cpu_pct=3");
+        assert!(matches!(
+            client.read_vm_sleep().unwrap_err(),
+            RpcReadError::InvalidPayload(_)
+        ));
+        let snap_status = client.read_snapshot_status().unwrap();
+        assert!(!snap_status.restoring && snap_status.restore_completed);
+        assert_eq!(
+            method_capability_tier(METHOD_GUEST_AGENT_REQUEST),
+            Some(RpcCapabilityTier::GuestCooperative)
+        );
+        assert_eq!(
+            method_capability_tier(METHOD_VOLUME_LIST),
+            Some(RpcCapabilityTier::HostObservedReadonly)
+        );
+        assert_eq!(
+            method_capability_tier(METHOD_READ_MEMORY),
+            Some(RpcCapabilityTier::DevOnly)
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn red_team_regressions_subscribe_events_console_failure_and_extfs_roots() {
+        // 1. 4-byte RPC_MESSAGE_FAILURE followed by immediate EOF on read_console_frame_status -> Refused
+        {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 38];
+                server_stream.read_exact(&mut req).unwrap();
+                server_stream
+                    .write_all(&RPC_MESSAGE_FAILURE.to_be_bytes())
+                    .unwrap();
+                drop(server_stream);
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            let err = client
+                .read_console_frame_status(7, "/tmp/frame")
+                .unwrap_err();
+            assert!(
+                matches!(err, RpcReadError::Refused(_)),
+                "expected RpcReadError::Refused, got {err:?}"
+            );
+            server.join().unwrap();
+        }
+
+        // 2. subscribe_events_checked maps RPC_MESSAGE_FAILURE -> Refused and timeout -> Timeout;
+        //    read_event_checked & read_event_or_timeout_checked preserve typed errors
+        {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 12];
+                server_stream.read_exact(&mut req).unwrap();
+                server_stream
+                    .write_all(&RPC_MESSAGE_FAILURE.to_be_bytes())
+                    .unwrap();
+
+                server_stream.read_exact(&mut req).unwrap();
+                server_stream
+                    .write_all(&RPC_MESSAGE_ACK.to_be_bytes())
+                    .unwrap();
+
+                let json = br#"{"event":"close_requested","seq":11}"#;
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, json.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(json).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                let _ = done_rx.recv();
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert!(matches!(
+                client.subscribe_events_checked().unwrap_err(),
+                RpcReadError::Refused(_)
+            ));
+            client.subscribe_events_checked().unwrap();
+            assert_eq!(
+                client.read_event_checked().unwrap(),
+                ConsoleEvent::CloseRequested { seq: 11 }
+            );
+            client.set_read_timeout(Some(Duration::from_millis(20)));
+            assert_eq!(client.read_event_or_timeout_checked().unwrap(), None);
+            assert!(matches!(
+                client.read_event_checked().unwrap_err(),
+                RpcReadError::Timeout(_)
+            ));
+            let _ = done_tx.send(());
+            server.join().unwrap();
+        }
+
+        // 3. read_extfs_list_roots fails closed when 'roots' is omitted or null
+        for bad_json in [
+            r#"{"mounted":true,"virtual_root":true}"#,
+            r#"{"mounted":true,"virtual_root":true,"roots":null}"#,
+        ] {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let payload = bad_json.as_bytes().to_vec();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 12];
+                server_stream.read_exact(&mut req).unwrap();
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, payload.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(&payload).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert!(
+                matches!(
+                    client.read_extfs_list_roots().unwrap_err(),
+                    RpcReadError::InvalidPayload(_)
+                ),
+                "expected InvalidPayload for {bad_json}"
+            );
+            server.join().unwrap();
+        }
+
+        // 4. Legacy get_vm_sleep fails closed when 'sleeping' is missing
+        {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 12];
+                server_stream.read_exact(&mut req).unwrap();
+                let payload = b"{}";
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, payload.len() as i32] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+                server_stream.write_all(payload).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    server_stream.write_all(&w.to_be_bytes()).unwrap();
+                }
+            });
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            assert!(client.get_vm_sleep().is_err());
+            server.join().unwrap();
+        }
     }
 }
