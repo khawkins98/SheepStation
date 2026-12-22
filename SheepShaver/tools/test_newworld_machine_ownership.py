@@ -14,13 +14,29 @@ from lane_source_model import strip_comments
 from source_audit import SourceAuditCase, SourceText, read_source
 
 
+FRONTEND_FILES = (
+    Path("../src/Unix/main_unix.cpp"),
+    Path("../src/Unix/ati_pm4_runtime.cpp"),
+    Path("../src/Unix/newworld_bus_wiring.cpp"),
+    Path("../src/Unix/machine_restart.cpp"),
+    Path("../src/Unix/unix_lifecycle.cpp"),
+)
+
+
+def read_frontend() -> SourceText:
+    return SourceText("\n".join(strip_comments(read_source(p)) for p in FRONTEND_FILES))
+
+
 class NewWorldMachineOwnershipCase(SourceAuditCase):
     def test_composed_registration_has_one_owner(self):
-        frontend = SourceText(strip_comments(read_source(Path("../src/Unix/main_unix.cpp"))))
+        frontend = read_frontend()
         machine = SourceText(strip_comments(read_source(Path("../src/machine/newworld_machine.cpp"))))
 
         self.assertSourceCount(frontend, "RegisterCoreMMIO(core_mmio)", 1)
         self.assertSourceCount(frontend, "RegisterStorageMMIO(storage_mmio)", 1)
+        self.assertSourceCount(frontend, "RegisterGmacMMIO(gmac_mmio)", 1)
+        self.assertSourceCount(frontend, "RegisterPciMMIO(pci_mmio)", 1)
+        self.assertSourceCount(frontend, "RegisterAtiMMIO(ati_mmio)", 1)
         for descriptor in (
             '"macio-stub"',
             '"scc8530"',
@@ -31,29 +47,66 @@ class NewWorldMachineOwnershipCase(SourceAuditCase):
             '"dev-atapi"',
             '"usb-ohci"',
             '"newsheep-display"',
+            '"ati-rage128-bar2-census"',
+            '"pci-config-addr"',
+            '"gmac"',
         ):
             with self.subTest(descriptor=descriptor):
                 self.assertNotIn(descriptor, frontend)
                 self.assertIn(descriptor, machine)
 
-    def test_unrelated_mmio_devices_remain_frontend_owned(self):
-        frontend = SourceText(strip_comments(read_source(Path("../src/Unix/main_unix.cpp"))))
+    def test_retired_frontend_device_aliases_and_splice_hooks(self):
+        frontend = read_frontend()
         machine = SourceText(strip_comments(read_source(Path("../src/machine/newworld_machine.cpp"))))
         for descriptor in (
             '"ati-rage128-bar2-census"',
             '"pci-config-addr"',
+            '"gmac"',
         ):
             with self.subTest(descriptor=descriptor):
-                self.assertIn(descriptor, frontend)
-                self.assertNotIn(descriptor, machine)
+                self.assertNotIn(descriptor, frontend)
+                self.assertIn(descriptor, machine)
+
+        for retired_alias in (
+            "SCC8530 &scc",
+            "VIA6522 &via",
+            "CudaDevice &cuda",
+            "PmuDevice &pmu",
+            "ADBStub &adb",
+            "OpenPICDevice &openpic",
+            "AtaDevice &ata",
+            "DbdmaChannel &ata_dbdma",
+            "AwacsDevice &awacs",
+            "DbdmaChannel &awacs_tx_dbdma",
+            "DbdmaChannel &awacs_rx_dbdma",
+            "AtapiDevice &atapi",
+            "UsbOhci &usb_ohci",
+            "UsbHidMouse &usb_hid_mouse",
+            "UsbHidGamepad &usb_hid_gamepad",
+            "UsbMassStorage &usb_mass_storage",
+            "NSDisplayDevice &ns_display",
+            "AtiRage128ProbeDevice ns_ati_rage128_probe",
+            "PciConfigDevice pci_config",
+            "PciConfigDevice pci_agp_config",
+            "Gmac gmac_state",
+            "ns_ati_vblank_timer",
+            "pci_shared_display_level",
+            "pci_shared_usb_level",
+        ):
+            with self.subTest(retired_alias=retired_alias):
+                self.assertNotIn(retired_alias, frontend)
 
     def test_frontend_cannot_rebuild_or_mutate_owned_lifecycle(self):
-        frontend = SourceText(strip_comments(read_source(Path("../src/Unix/main_unix.cpp"))))
+        frontend = read_frontend()
         header = SourceText(strip_comments(read_source(Path("../src/include/newworld_machine.h"))))
 
         for stale_surface in (
             "NewWorldCoreReset",
             "NewWorldCoreBindings",
+            "after_openpic_reset",
+            "after_display_reset",
+            "after_owned_reset",
+            "after_display_bind",
             ".ata_backend()",
             ".ata_slave_backend()",
             ".shared_atapi_backend()",

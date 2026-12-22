@@ -4,7 +4,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MAIN = (ROOT / "SheepShaver/src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "SheepShaver/src/Unix/ati_pm4_runtime.cpp").read_text()
 
 start = MAIN.index("static bool ati_pm4_default_hostdata(")
 end = MAIN.index("static bool ati_pm4_copy32(", start)

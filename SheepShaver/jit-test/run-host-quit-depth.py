@@ -62,11 +62,12 @@ def strip_comments(t):
 
 src = Path(__file__).resolve().parent.parent / 'src'
 gl = strip_comments((src / 'kpx_cpu/sheepshaver_glue.cpp').read_text())
-mu = strip_comments((src / 'Unix/main_unix.cpp').read_text())
+lc = strip_comments((src / 'Unix/unix_lifecycle.cpp').read_text())
+bw = strip_comments((src / 'Unix/newworld_bus_wiring.cpp').read_text())
 assert re.search(r'void request_exec_return\(\)\s*\{\s*spcflags\(\)\.set\(SPCFLAG_CPU_TERMINAL_UNWIND\);\s*\}', gl), \
     'request_exec_return must set SPCFLAG_CPU_TERMINAL_UNWIND'
-i = mu.index('void RequestHostForceQuit(void)')
-assert 'ns_request_cpu_exec_return();' in mu[i:mu.index('\n}\n', i)], 'RequestHostForceQuit must request the unwind'
-i = mu.index('static void cuda_system_control_adapter(void *, uint8 command)')
-assert 'ns_request_cpu_exec_return();' in mu[i:mu.index('\n}\n', i)], 'Cuda adapter must request the unwind'
+i = lc.index('void RequestHostForceQuit(void)')
+assert 'ns_request_cpu_exec_return();' in lc[i:lc.index('\n}\n', i)], 'RequestHostForceQuit must request the unwind'
+i = bw.index('static void cuda_system_control_adapter(void *, uint8 command)')
+assert 'ns_request_cpu_exec_return();' in bw[i:bw.index('\n}\n', i)], 'Cuda adapter must request the unwind'
 print('host-quit-depth placement: PASS (host quit and Cuda adapter use the terminal-unwind request)')

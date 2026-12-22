@@ -10,6 +10,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = (ROOT / "src/Unix/main_unix.cpp").read_text()
+LIFECYCLE = (ROOT / "src/Unix/unix_lifecycle.cpp").read_text()
+RESTART = (ROOT / "src/Unix/machine_restart.cpp").read_text()
+BUS_WIRING = (ROOT / "src/Unix/newworld_bus_wiring.cpp").read_text()
 SHARED_MAIN = (ROOT / "src/main.cpp").read_text()
 SDL3 = (ROOT / "src/SDL/video_sdl3.cpp").read_text()
 
@@ -33,7 +36,7 @@ class HostForceQuitContract(unittest.TestCase):
 
     def test_request_is_published_before_cpu_unwind(self):
         request = body(
-            MAIN,
+            LIFECYCLE,
             "void RequestHostForceQuit(void)",
             "/*\n *  Dump 68k registers",
         )
@@ -44,33 +47,33 @@ class HostForceQuitContract(unittest.TestCase):
         self.assertNotIn("Quit();", request)
 
     def test_main_thread_consumes_only_after_rom_execution_returns(self):
-        begin = MAIN.index("static void *emul_func(void *arg)")
-        end = MAIN.index("/*\n *  Execute 68k subroutine", begin)
-        emul = MAIN[begin:end]
+        begin = LIFECYCLE.index("void *emul_func(void *arg)")
+        end = LIFECYCLE.index("/*\n *  Execute 68k subroutine", begin)
+        emul = LIFECYCLE[begin:end]
         self.assertLess(
             emul.index("jump_to_rom(ROMBase + 0x310000);"),
             emul.index("host_force_quit_request.consume();"),
         )
         self.assertIn("if (restart_requested && !host_force_quit)", emul)
         launch_begin = MAIN.index("emul_func(NULL);")
-        launch_end = MAIN.index("static void Quit(void)", launch_begin)
+        launch_end = MAIN.index("quit:\n\tQuit();", launch_begin) + len("quit:\n\tQuit();")
         launch = MAIN[launch_begin:launch_end]
         self.assertLess(launch.index("emul_func(NULL);"), launch.index("Quit();"))
 
     def test_pre_cpu_close_is_sticky_across_construction(self):
-        jump = body(MAIN, "void jump_to_rom(uint32 entry)", "#endif")
+        jump = body(LIFECYCLE, "void jump_to_rom(uint32 entry)", "#endif")
         self.assertLess(
             jump.index("init_emul_ppc();"),
             jump.index("host_force_quit_request.requested()"),
         )
         self.assertLess(
             jump.index("host_force_quit_request.requested()"),
-            jump.index("emul_ppc(entry);"),
+            jump.index("emul_ppc(e);"),
         )
 
     def test_native_ppc_never_borrows_emulation_return_stack(self):
         request = body(
-            MAIN,
+            LIFECYCLE,
             "void RequestHostForceQuit(void)",
             "/*\n *  Dump 68k registers",
         )
@@ -82,8 +85,8 @@ class HostForceQuitContract(unittest.TestCase):
 
     def test_bootglobs_writer_runs_before_cold_and_warm_boot(self):
         cold = body(SHARED_MAIN, "bool InitAll(const char *vmdir)", "void ExitAll(void)")
-        warm = body(MAIN, "static bool ns_newworld_reset_machine()", "// S3: synthetic 60Hz tick")
-        dispatch = body(MAIN, "} else if (MachineProfileIsNewWorld()) {", "} else {")
+        warm = body(RESTART, "bool ns_newworld_reset_machine(void)", "// S3: synthetic 60Hz tick")
+        dispatch = body(LIFECYCLE, "} else if (MachineProfileIsNewWorld()) {", "} else {")
         # Cold path stays untouched: clears only the final page, runs
         # InitializeBootGlobs() once and shared InitializeLowMemory() once.
         self.assertEqual(cold.count("memset(RAMBaseHost, 0, RAMSize)"), 0)
@@ -136,8 +139,8 @@ class HostForceQuitContract(unittest.TestCase):
                         dispatch.index("if (!ns_newworld_reset_machine())"))
 
     def test_newworld_reset_machine_fatal_paths_fail_closed_exit_70(self):
-        warm = body(MAIN, "static bool ns_newworld_reset_machine()", "// S3: synthetic 60Hz tick")
-        dispatch = body(MAIN, "} else if (MachineProfileIsNewWorld()) {", "} else {")
+        warm = body(RESTART, "bool ns_newworld_reset_machine(void)", "// S3: synthetic 60Hz tick")
+        dispatch = body(LIFECYCLE, "} else if (MachineProfileIsNewWorld()) {", "} else {")
         # Fatal branches must return false without calling QuitEmulator() so
         # VideoRestartResumeGuard unwinds redraw_thread and emul_func() owns
         # single-path teardown through main() -> Quit() with exit 70.
@@ -367,15 +370,15 @@ int main(int argc, char **argv)
 
     def test_s1_reset_failure_quits_with_terminal_status(self):
         reset = body(
-            MAIN,
+            RESTART,
             "if (!ns_s1_reset_boot()) {",
             "#endif",
         )
         self.assertLess(reset.index("ns_s1_set_terminal_failure();"), reset.index("return false;"))
         self.assertNotIn("QuitEmulator();", reset)
         terminal = body(
-            MAIN,
-            "static void ns_s1_set_terminal_failure()",
+            RESTART,
+            "void ns_s1_set_terminal_failure()",
             "static bool ns_s1_rollback_alias",
         )
         self.assertIn("NSSetFatalExitCode(70);", terminal)
@@ -386,20 +389,20 @@ int main(int argc, char **argv)
         )
         self.assertIn("g_ns_intended_exit_code = (sig_atomic_t)code;", setter)
         quit_entry = body(
-            MAIN,
+            LIFECYCLE,
             "void QuitEmulator(void)\n{",
             "void QuitEmulatorFatalFault(void)",
         )
         self.assertIn("#if EMULATED_PPC\n\tQuit();", quit_entry)
-        self.assertIn("exit((int)g_ns_intended_exit_code);", MAIN)
+        self.assertIn("exit((int)g_ns_intended_exit_code);", LIFECYCLE)
 
     def test_s1_partial_alias_is_rolled_back_or_fatal(self):
-        alias = body(MAIN, "static bool ns_s1_build_alias", "static void ns_s1_arm")
+        alias = body(RESTART, "bool ns_s1_build_alias", "static void ns_s1_arm")
         tail = body(alias, "private tail allocation FAILED", "memcpy")
         falsifier = alias[alias.index("falsifier FAILED") :]
         for failure in (tail, falsifier):
             self.assertIn("return ns_s1_rollback_alias(EMU_BASE);", failure)
-        rollback = body(MAIN, "static bool ns_s1_rollback_alias", "static bool ns_s1_build_alias")
+        rollback = body(RESTART, "static bool ns_s1_rollback_alias", "bool ns_s1_build_alias")
         self.assertIn("if (ns_s1_restore_flat_mirror(EMU_BASE))\n\t\treturn false;", rollback)
         self.assertLess(
             rollback.index("ns_s1_set_terminal_failure();"),
@@ -407,10 +410,10 @@ int main(int argc, char **argv)
         )
 
     def test_guest_powerdown_remains_a_separate_authentic_request(self):
-        self.assertIn("cuda_system_control_request.store(command", MAIN)
-        self.assertIn("if (cuda_request == CUDA_CMD_POWERDOWN)", MAIN)
+        self.assertIn("cuda_system_control_request.store(canonical", BUS_WIRING)
+        self.assertIn("if (cuda_request == CUDA_CMD_POWERDOWN)", LIFECYCLE)
         self.assertNotIn("host_force_quit_request.request();", body(
-            MAIN,
+            BUS_WIRING,
             "static void cuda_system_control_adapter",
             "// End-of-session capacity report",
         ))

@@ -6,7 +6,7 @@ import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_H = (ROOT / "src/include/main.h").read_text()
-MAIN = (ROOT / "src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "src/Unix/ati_pm4_runtime.cpp").read_text()
 SDL = (ROOT / "src/SDL/video_sdl3.cpp").read_text()
 VNC = (ROOT / "src/SDL/vnc_server.cpp").read_text()
 HASH_TOOL = runpy.run_path(str(ROOT / "tools/ati-watch-hash.py"))

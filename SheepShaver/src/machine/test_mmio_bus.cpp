@@ -1,8 +1,11 @@
 /* Standalone unit test for mmio_bus.cpp. Build: make -C SheepShaver/src/machine test */
 #include "mmio_bus.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int n_pass = 0;
@@ -498,6 +501,129 @@ int main()
 	CHECK(stress.in_range_true > 0 && stress.strict_reads > 0);
 	CHECK(!MMIOBusInRange(0xFF004000u));
 	CHECK(MMIOBusSpanIntersects(0xF3000000u, 0x100u));
+
+	// --- Lock-rank assertions: DBDMA < ATA < OPENPIC and VIA < GPIO < OPENPIC ---
+	{
+		MMIOBusReset();
+		static const MMIODevice dbdma_dev = { "ata-dbdma", nullptr, fake_read, fake_write, nullptr };
+		static const MMIODevice ata_dev = { "dev-ata", nullptr, fake_read, fake_write, nullptr };
+		static const MMIODevice via_dev = { "via6522", nullptr, fake_read, fake_write, nullptr };
+		static const MMIODevice gpio_dev = { "keylargo-gpio", nullptr, fake_read, fake_write, nullptr };
+		static const MMIODevice pic_dev = { "openpic", nullptr, fake_read, fake_write, nullptr };
+		static const MMIODevice ranked_custom = { "custom-ranked", nullptr, fake_read, fake_write, nullptr };
+		const uint32_t kDbdma = 0xF3008800u;
+		const uint32_t kAta = 0xF3020000u;
+		const uint32_t kVia = 0xF3016000u;
+		const uint32_t kGpio = 0xF3000060u;
+		const uint32_t kPic = 0xF3040000u;
+		const uint32_t kCustom = 0xF3070000u;
+
+		CHECK(MMIOBusRegister(kDbdma, 0x100u, MMIO_TRAPPED, &dbdma_dev));
+		CHECK(MMIOBusRegister(kAta, 0x200u, MMIO_TRAPPED, &ata_dev));
+		CHECK(MMIOBusRegister(kVia, 0x2000u, MMIO_TRAPPED, &via_dev));
+		CHECK(MMIOBusRegister(kGpio, 0x20u, MMIO_TRAPPED, &gpio_dev));
+		CHECK(MMIOBusRegister(kPic, 0x40000u, MMIO_TRAPPED, &pic_dev));
+		CHECK(MMIOBusRegisterRanked(kCustom, 0x100u, MMIO_TRAPPED, &ranked_custom, MMIO_LOCK_RANK_ALIAS));
+		MMIOBusActivate();
+
+		CHECK(MMIOBusRegionRank(MMIOBusLookup(kDbdma)) == MMIO_LOCK_RANK_DBDMA);
+		CHECK(MMIOBusRegionRank(MMIOBusLookup(kAta)) == MMIO_LOCK_RANK_ATA);
+		CHECK(MMIOBusRegionRank(MMIOBusLookup(kVia)) == MMIO_LOCK_RANK_VIA);
+		CHECK(MMIOBusRegionRank(MMIOBusLookup(kGpio)) == MMIO_LOCK_RANK_GPIO);
+		CHECK(MMIOBusRegionRank(MMIOBusLookup(kPic)) == MMIO_LOCK_RANK_OPENPIC);
+		CHECK(MMIOBusRegionRank(MMIOBusLookup(kCustom)) == MMIO_LOCK_RANK_ALIAS);
+
+		// Valid rank acquisitions: DBDMA -> ATA -> OPENPIC and VIA -> GPIO -> OPENPIC
+		bool valid_dbdma_chain = false;
+		CHECK(MMIOBusWithRegion(kDbdma, [](void *ok_out) {
+			MMIOBusWithRegion(0xF3020000u, [](void *ok2) {
+				MMIOBusWithRegion(0xF3040000u, [](void *ok3) {
+					*static_cast<bool *>(ok3) = true;
+				}, ok2);
+			}, ok_out);
+		}, &valid_dbdma_chain));
+		CHECK(valid_dbdma_chain);
+
+		bool valid_via_chain = false;
+		CHECK(MMIOBusWithRegion(kVia, [](void *ok_out) {
+			MMIOBusWithRegion(0xF3000060u, [](void *ok2) {
+				MMIOBusWithRegion(0xF3040000u, [](void *ok3) {
+					*static_cast<bool *>(ok3) = true;
+				}, ok2);
+			}, ok_out);
+		}, &valid_via_chain));
+		CHECK(valid_via_chain);
+
+		// Also verify ALIAS -> ATA -> OPENPIC and shortcut DBDMA -> OPENPIC / VIA -> OPENPIC
+		bool valid_alias_chain = false;
+		CHECK(MMIOBusWithRegion(kCustom, [](void *ok_out) {
+			MMIOBusWithRegion(0xF3020000u, [](void *ok2) {
+				MMIOBusWithRegion(0xF3040000u, [](void *ok3) {
+					*static_cast<bool *>(ok3) = true;
+				}, ok2);
+			}, ok_out);
+		}, &valid_alias_chain));
+		CHECK(valid_alias_chain);
+
+#ifndef NDEBUG
+		auto expect_rank_abort = [](uint32_t outer_addr, uint32_t inner_addr) {
+			fflush(nullptr);
+			pid_t pid = fork();
+			assert(pid >= 0);
+			if (pid == 0) {
+				int devnull = open("/dev/null", O_WRONLY);
+				if (devnull >= 0) {
+					dup2(devnull, STDERR_FILENO);
+					close(devnull);
+				}
+				uint32_t target = inner_addr;
+				MMIOBusWithRegion(outer_addr, [](void *arg) {
+					const uint32_t addr = *static_cast<const uint32_t *>(arg);
+					MMIOBusWithRegion(addr, [](void *) {}, nullptr);
+				}, &target);
+				_exit(0);
+			}
+			int status = 0;
+			assert(waitpid(pid, &status, 0) == pid);
+			return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+		};
+
+		// Inverted DBDMA < ATA < OPENPIC edges
+		CHECK(expect_rank_abort(kAta, kDbdma));
+		CHECK(expect_rank_abort(kPic, kAta));
+		CHECK(expect_rank_abort(kPic, kDbdma));
+		// Inverted VIA < GPIO < OPENPIC edges
+		CHECK(expect_rank_abort(kGpio, kVia));
+		CHECK(expect_rank_abort(kPic, kGpio));
+		CHECK(expect_rank_abort(kPic, kVia));
+		// Same-rank and recursive acquisitions
+		CHECK(expect_rank_abort(kAta, kGpio));
+		CHECK(expect_rank_abort(kDbdma, kVia));
+		CHECK(expect_rank_abort(kAta, kAta));
+
+		// Pinned region lock must also trap on inverted rank
+		MMIOPinnedRegionLock ata_pin;
+		CHECK(MMIOBusPinRegionLock(kAta, 0x200u, &ata_pin));
+		fflush(nullptr);
+		pid_t pin_pid = fork();
+		assert(pin_pid >= 0);
+		if (pin_pid == 0) {
+			int devnull = open("/dev/null", O_WRONLY);
+			if (devnull >= 0) {
+				dup2(devnull, STDERR_FILENO);
+				close(devnull);
+			}
+			MMIOBusWithRegion(kPic, [](void *arg) {
+				const MMIOPinnedRegionLock *p = static_cast<const MMIOPinnedRegionLock *>(arg);
+				MMIOBusTryPinnedRegion(*p, [](void *) {}, nullptr);
+			}, &ata_pin);
+			_exit(0);
+		}
+		int pin_status = 0;
+		assert(waitpid(pin_pid, &pin_status, 0) == pin_pid);
+		CHECK(WIFSIGNALED(pin_status) && WTERMSIG(pin_status) == SIGABRT);
+#endif
+	}
 
 	printf("RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;

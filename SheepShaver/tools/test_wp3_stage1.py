@@ -19,7 +19,8 @@ INCLUDE = ROOT / "src/include"
 GLUE = ROOT / "src/kpx_cpu/sheepshaver_glue.cpp"
 EXECUTE = ROOT / "src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp"
 EMUL_OP = ROOT / "src/emul_op.cpp"
-MAIN = ROOT / "src/Unix/main_unix.cpp"
+MAIN = ROOT / "src/Unix/unix_lifecycle.cpp"
+MAIN_UNIX = ROOT / "src/Unix/main_unix.cpp"
 
 
 def body(text, signature):
@@ -454,7 +455,7 @@ class Wp3Stage1(unittest.TestCase):
         self.check_fixture("post", "line", redirect="1")  # DEC-copy suppression stays off
 
     def test_required_runtime_wiring(self):
-        main = self.main
+        main = MAIN_UNIX.read_text()
         seam = 'if (!ns_wp3_init_from_env(MachineEnvFlag("NS_M18_EDP_REDIRECT")))'
         self.assertIn(seam, main)
         self.assertLess(main.index(seam), main.index("ns_contract_tripwire_init();"))

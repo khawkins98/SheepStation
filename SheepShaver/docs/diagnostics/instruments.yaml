@@ -482,7 +482,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_ADB_POLL_HZ"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -506,13 +506,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_ADB_RETIRE_GATE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp:adb_retire_gate"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp:adb_retire_gate"
     purpose: "Behaviour switch, default ON ([#2565](https://github.com/khawkins98/NewSheep/issues/2565)): the NewWorld ADB bridge holds the next autopoll report while the guest has not retired the previous one (G+0x34 still our request), so a report is never posted into the ROM's post-transaction SR-read tail. =0 restores the pre-gate dequeue-on-idle behaviour for rollback or A/B."
     default: "on (unset or any value but 0)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[ADB-TAIL]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "NewWorld hardware-mode ADB bridge poll ticks (tick thread); device holds counted in CudaAutopollTickGated."
     blind_to: "Arms only after the first observed retirement (gate=on-unarmed otherwise). Bounded: 32 consecutive idle holds release one report, counted retire_timeouts= with a one-shot [ADB-BRIDGE] retire-timeout line. Does not establish that a posted report changed KeyMap, nor cover [#2565](https://github.com/khawkins98/NewSheep/issues/2565) L4 (nested-interrupt overwrite)."
     issue: "2565"
@@ -646,7 +646,7 @@ records:
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[CUDA-TAIL]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "Device-side, CudaAutopollTickGated post site and CudaSRRead tail close; active timer binding only (passive read-driven delivery is unchanged)."
     blind_to: "Does not delay any dequeue or change the [#2565](https://github.com/khawkins98/NewSheep/issues/2565) retire gate. Bounded: a guest that never makes the tail read gets the raise after 32 busy autopoll ticks, counted attn=...timeout:. Does not establish which ROM loop a stalled guest was in."
     issue: "2959"
@@ -660,7 +660,7 @@ records:
     off_state: "printed-zero"
     couples_behaviour: "true"
     output_marker: "[CUDA-TAIL]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "Device-side, CudaORBWritten active-RX end-handshake edge (CPU thread, under the VIA region lock)."
     blind_to: "Posts only if the ring already holds an edge at that instant. Not a product setting; a boot with it on certifies the tail ordering only, not input behaviour."
     issue: "2959"
@@ -1459,13 +1459,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_GUEST_CLOCK_RENEW_LIVE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "Retain acquired guest clock ownership while valid samples contain positive Ticks residual after subtracting named host writers. Exact 0 selects legacy cadence-based renewal for same-binary comparisons; acquisition and clock-rate acceptance remain unchanged."
     default: "on; exact 0 disables"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[GUEST-CLOCK]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     lane_visibility: "Unix handoff sampler when NS_NW_TICK_HANDOFF is enabled"
     blind_to: "Not a per-instruction producer counter or a clock-rate qualification; invalid sampling windows cannot prove a stopped writer."
     issue: "[#1869](https://github.com/khawkins98/NewSheep/issues/1869)"
@@ -1473,7 +1473,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_GUEST_CLOCK_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -1557,11 +1557,11 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NATIVE_POINTER_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Literal-1, default-off native absolute SDL-to-USB provenance diagnostic. Scoped thread-local native sequence/window/device/event time is consumed by the ordinary USB route, and a fixed sink records already-sampled RawMouse, actual motion/button report bytes only after complete successful DMA, and later RawMouse samples. Capture has separate motion/other-commit, post-motion/other, changed/periodic/unknown budgets and final drop counts; up to 8 native targets, 500 architectural USB frames each, 800 rows total. Duplicate same-target native events never renew the window; untagged/relative/fallback/reset/port events end attribution. No input, button, report or guest-memory behavior is changed. See docs/dev/POINTER-INPUT-TRACE.md."
     default: "off; only literal 1 enables"
     output_marker: "[NATIVE-POINTER]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "Native absolute SDL dispatch into a configured NewWorld USB mouse; sampled under the OHCI region lock, printed outside it from periodic SDL service and exit"
     blind_to: "No causal proof for individual packet origins or guest application click handling; relative/ADB/VNC/RPC routes are not native-target trials; unreadable samples, absent commits, exhausted budgets and stopped clocks do not prove zero motion"
     issue: null
@@ -2378,13 +2378,13 @@ records:
     superseded_by: null
     receipt: "[JIT-VR-RA] enabled=1 regs=v8..v31 unified=1; jit-test/run-vr-ra.py"
   - name: "NS_EXC_RATE_SAMPLE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "[#3218](https://github.com/khawkins98/NewSheep/issues/3218) review, DEFAULT OFF. =1 prints [EXC-RATE] at most once per host second from the CPU thread's 4096-C-dispatch cadence: t_ns (CLOCK_UPTIME_RAW, the clock of the install runner's copy-phase startHostNs/endHostNs) and the cumulative delivered dec/sc/program/ext exceptions, ATA sectors written and the guest clock's nap_s/guest_s, so exception counts can be cut to an exact copy window and divided by sectors written. Printing only; arms no observer bit."
     default: "off (unset); 1 = on"
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: "[EXC-RATE]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "legacy AArch64 JIT dispatcher cadence; [EXC-RATE] ARMED once, then [EXC-RATE] t_ns= dec= sc= program= ext= sec_wr= nap_s= guest_s="
     blind_to: "counts within a second; stretches where the CPU thread makes no C dispatch (each line carries its own time); the interpreter-only lane (NS_USE_JIT=0)"
     issue: "3218"
@@ -3264,7 +3264,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_JIT_VERIFY"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Differential interp-vs-JIT verify (slow). Divergences print as [VERIFY]; [VERIFY-COVERAGE] is the in-band count of compared blocks, replayed instructions and replayed SRR/MSR/SR/SPRG moves ([#2927](https://github.com/khawkins98/NewSheep/issues/2927); cumulative, first 64 compared blocks then every 2^18; read the last line). Refused on the MMIO-bus (NewWorld product) arm."
     default: "off (unset)"
     output_marker: "[VERIFY], [VERIFY-COVERAGE]"
@@ -3480,7 +3480,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ADB_HLE_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Trace native request re-registration, or disable the default NewWorld HLE→Cuda input bridge for the exact pre-fix A/B. The bridge polls only after completed HLE enumeration and emits only fresh nonempty reports"
     default: "off (unset)"
     output_marker: "[ADB-HLE-TRACE] / [CUDA]"
@@ -3530,7 +3530,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATAPI_BASE_OVERRIDE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -3542,7 +3542,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATAPI_DEVICE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "*(undescribed — see handler)*"
     default: "off (unset)"
     output_marker: "[ATAPI]"
@@ -3554,7 +3554,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATAPI_KIND"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: "unset"
     output_marker: null
@@ -3566,7 +3566,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATAPI_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -3590,7 +3590,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_ACCESS_RING"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Observation-only last-N ATA taskfile access ring, printed at exit (`1` selects 64). Since [#3161](https://github.com/khawkins98/NewSheep/issues/3161) each `[ATA-ACCESS]` row prints the exact issuing guest instruction PC (`pc=%08x`) and the `[ATA-ACCESS-RING]` header prints `pc_source=access` from the active MMIO access path (`ns_device_access_guest_pc`) without arming any dispatch observer bit, so `[JIT-FASTPATH]` stays `LIVE` and the former `NS_M18_ATA_ACCESS_RING_PC` knob is retired."
     default: null
     output_marker: null
@@ -3602,7 +3602,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_CALLER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -3614,7 +3614,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_CALLER_FROM"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -3626,7 +3626,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_CMD_RING"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Observation-only last-N ATA command-write ring for late lifecycle work; dumps command/taskfile inputs, exact issuing PPC instruction PC (via access-time attribution since [#3161](https://github.com/khawkins98/NewSheep/issues/3161), holding no dispatch observer bit), and status/error before/after at exit without logging boot-time status polls (`1` selects 64, maximum 256). CLAIM-REF: 1620-21-PAGE-INS-THEN-FIXED-STOP status=WITHDRAWN. ⚠ SUSPECTED guest-timing perturbation: on [#1620](https://github.com/khawkins98/NewSheep/issues/1620) T5/T5b (256 entries, byte-identical binary) paging started ~20 s later with 2 page-ins against 21 ring-off; confounded by host load, and those timings predate the [#1635](https://github.com/khawkins98/NewSheep/issues/1635) getenv fix and [#3161](https://github.com/khawkins98/NewSheep/issues/3161) (https://github.com/khawkins98/NewSheep/issues/1620#issuecomment-5706921444)"
     default: null
     output_marker: null
@@ -3638,7 +3638,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_DBDMA_BIND"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -3662,7 +3662,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATA_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Bounded, observation-only ATA taskfile/DBDMA transaction stream with exact access-time guest instruction PC attribution (since [#3161](https://github.com/khawkins98/NewSheep/issues/3161), holding no dispatch observer bit); wrapper calls the model exactly once and returns its exact result"
     default: "off (unset)"
     output_marker: "[ATA-TRACE]"
@@ -3674,7 +3674,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATI_ACCESS_RING"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Observation-only last-256 Rage 128 BAR2 access chronology for a late application wall; complements the startup-only first-access trace and changes no register value"
     default: null
     output_marker: null
@@ -3770,11 +3770,11 @@ records:
     superseded_by: null
     receipt: "[ATI-MODE] host surface follows guest: WxH -> WxH, then [ATI-MODE] renderer follows staging: texture WxH -> WxH; the [ATI-MODE] live PixMap line ends (1:1) instead of (nearest-scaled)."
   - name: "NS_ATI_2D_GENERAL"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "[#2660](https://github.com/khawkins98/NewSheep/issues/2660) default-on (Rage 128 Ps identity): generalised PM4 2D engine. Admits any DEFAULT_PITCH stride (320..2048 px) instead of only 640/800, 8/15/32 bpp solid PAINT fills, BITBLT (0x92) screen-to-screen SRCCOPY, Type-0 DST_HEIGHT_WIDTH-triggered PATCOPY fills (destination compare/write masks, write-time GUI resets and preservation of the high-byte selection marker, [#2679](https://github.com/khawkins98/NewSheep/issues/2679)) and SRCCOPY copies, default-destination colour HOSTDATA at any stride and 8 bpp (row-padded NUMBER admitted, continuous stream consumed), mono-expand HOSTDATA (foreground/background or leave-alone, the menu and Control Strip triangles), field-decoded PAINT with 8x8 mono foreground/leave-alone brushes (BRUSH_Y_X applied) or solid brushes with any ROP3 that reads no source (Dn caret), and 2D CNTL_PAINT_MULTI (0x9a) solid fills, which were previously dropped with no reject ([#2660](https://github.com/khawkins98/NewSheep/issues/2660)). =0 restores the exact measured 640/800 admission for A/B. Its reject ledger ([ATI-2D] first-of-bucket lines and the [ATI-2D-REJECTS] exit summary) is printed either way."
     default: "on"
     output_marker: "[ATI-2D] generalised engine"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     lane_visibility: "Every Rage 128 PM4 2D packet the device model sees while NS_M18_ATI_PM4_2D and the Ps identity are on: Type-3 0x91/0x92/0x94/0x9a and Type-0 writes to the 2D register block."
     blind_to: "Direct-MMIO 2D drawing (counted in mmio2d=, never executed); explicit pitch/offset or scissor settings words, 8x8 mono fg/bg brushes (payload unmeasured), byte-aligned host data and ROPs that read an absent operand stay named rejects; Active source/combined/HILITE compare modes and masked SRCCOPY remain named rejects; 24 bpp is not drawn."
     issue: 2660
@@ -3782,11 +3782,11 @@ records:
     superseded_by: null
     receipt: "At bind: [ATI-2D] generalised engine ON|OFF. Live: [ATI-2D] reject reason= op= bpp= pitch= gui= words= raw=[...] once per bucket. At exit: [ATI-2D-REJECTS] generation= total= buckets= general= paint= copy= blit92= type0_trigger= hostdata_general_acc= raster={paint:,hostdata:} paint_multi={acc:,rej:} mmio2d= [buckets] type0_2d={...}; op=00 is a Type-0 trigger."
   - name: "NS_ATI_PM4_OVERRUN_MAP"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "[#2509](https://github.com/khawkins98/NewSheep/issues/2509) default-off map of malformed Rage128 PM4 indirect buffers against the NK split's second gap [0x01181000,0x01184000). For every malformed event (invalid_size, wrap, packet) it records the IB's GART offset, the guest PHYSICAL address of the IB start and of the offending header, the header value and the IB size; it classifies the header and the IB span (page by page through the GART, bounded at 64 pages) as in/out/unresolved, and counts clean IBs by span as the denominator. Needs the PM4 observer bound (NS_M18_ATI_PM4_TRACE or NS_M18_ATI_PM4_2D); off costs one branch per IB launch."
     default: "off"
     output_marker: "[ATI-PM4-OVERRUN]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     lane_visibility: "Every IB launched through the PM4 FIFO INDOFF/INDSIZE doorbell (pm4_observe_indirect), i.e. exactly the events behind the [ATI-PM4] malformed= census; conserved=1 on the summary proves every census malformed event was mapped."
     blind_to: "Addresses are guest PHYSICAL (what the card reads); the split is keyed on guest EFFECTIVE addresses, which coincide only where RAM is mapped 1:1 (VM not activated). An INSIDE count is correlation with the split, not proof the stale physical copy was read or that a CPU store was diverted; it does not compare the private and physical copies' bytes. GART entries are read physically too and are not classified. The window is the measured gap2 geometry, fixed at bind time; the live gap2 geometry at exit is printed beside the summary (usually disarmed by then) and the boot log's [NK-SPLIT] gap2: ARMED line must be checked. Only the first 16 malformed events are retained verbatim. Counters restart with the hardware generation, like malformed=."
     issue: 2509
@@ -3854,7 +3854,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATI_WATCH_MANIFEST"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -3866,7 +3866,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ATI_WATCH_RUN_NONCE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4154,7 +4154,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_CGRP_INJECT_TEST"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4350,7 +4350,7 @@ records:
     purpose: "Enable NewWorld KeyLargo Screamer/AWACS audio codec (`0xF3014000`) + TX/RX DBDMA (`0xF3008000`/`0xF3008100`) + `/pci@f2000000/mac-io@c/davbus@14000/sound` OF node, bypassing `nift -20489` HLE interception so `Apple Audio Extension` runs `Apple Mixer` (`'QDM2'` etc.) natively."
     default: "on (NewWorld, unset/empty); 0/off/false/no = off (rollback); paravirtual/newclassic off unless set"
     output_marker: "[AWACS]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: null
     blind_to: null
     issue: 11
@@ -4658,7 +4658,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_EMU_LOWMEM_READ"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/machine_restart.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4744,7 +4744,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_EXT_VECTOR_GATE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -4928,7 +4928,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_HEAVY_VEC_HALT_OFF"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/machine_restart.cpp"
     purpose: "Disable HEAVY clean-halt vectors"
     default: null
     output_marker: null
@@ -5280,7 +5280,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_HWINFO_AT"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -5364,7 +5364,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_IRQ_FLIGHT_DUMP"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -5918,7 +5918,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_NO_GDEVICE_SEED"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/machine_restart.cpp"
     purpose: "Opt-out of the HEAVY TheGDevice `*(0x0A50)` pre-seed ([#276](https://github.com/khawkins98/NewSheep/issues/276) T-18; for A/B'ing whether the real GDevice init now runs first)"
     default: null
     output_marker: null
@@ -6230,7 +6230,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_PCI_SCAN"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -6278,7 +6278,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_PIC_VWIN"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6476,7 +6476,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_ASYNC"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Host-3D async queue selector"
     default: null
     output_marker: null
@@ -6488,7 +6488,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_ASYNC_CENSUS"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Default-off, observer-only census for a future Metal submit/retire split. After a successfully handled full 64-command capacity flush, counts newly owned commands and host-monotonic time until the next packet/reject/launch/capacity/internal flush. It reports conserved source/closed/open windows, nonempty/max command depth, elapsed/max microseconds, and close classes. Rendering, waiting, coherent VRAM commit, admission, and fallback remain synchronous; the deferred differential observer disables this census because full-VRAM restore/replay would manufacture the measured window."
     default: null
     output_marker: null
@@ -6500,7 +6500,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_ASYNC_CHAIN"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Experimental ordered async chaining selector"
     default: null
     output_marker: null
@@ -6512,7 +6512,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_ASYNC_CHAIN_CENSUS"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Ordered async-chain decision census"
     default: null
     output_marker: null
@@ -6524,7 +6524,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_ASYNC_COMPARE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Async host-3D CPU comparison selector"
     default: null
     output_marker: null
@@ -6536,7 +6536,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_BACKEND"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Select the decoded-PM4 renderer: `cpu`, `auto`, `metal`, or experimental `opengl`; absent capability-detects a usable Metal renderer and otherwise stays CPU. Capability and identity are resolved per backend. On macOS, explicit OpenGL resolves only after a private offscreen CGL context and bounded shader are usable. It synchronously handles the untextured xRGB8888 triangle-list 0x85/0x87 family, reads back before publishing guest bytes, and falls back without mutation for every other state or GL failure. `auto` remains Metal-preferred; OpenGL never joins the deferred/async queue. Dummy/Linux builds report OpenGL unavailable and remain CPU. `[ATI-BAR2] prim3d_adjacent` reports strict accepted runs; `prim3d_batch_upper` crosses only copied context/primary-texture Type-0 state and Type-2 NOPs, with explicit in-flight conservation. `[ATI-PM4]` is the bounded terminal harness census, independent of optional aggregate evidence."
     default: null
     output_marker: null
@@ -6548,7 +6548,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_COMPARE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "On a non-CPU Rage128Ps backend, replay up to 16 handled nearest and 16 handled trilinear draws through the CPU oracle from the same full-VRAM snapshot, compare all aperture bytes, and leave the CPU result authoritative. Reports filter-class coverage and the first mismatch; observation-only apart from deliberately replacing the host result with the oracle result."
     default: null
     output_marker: null
@@ -6560,7 +6560,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_DEFER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Graduated combined-queue policy. Unset defaults on only for the exact Rage128Ps path when auto/Metal resolves to an available host renderer; explicit `0` is the rollback. Structurally eligible Metal draws may cross copied-state, Type-2 NOP, the exact documented inert/state forms listed in the spike, and only an exact already-accepted Ps depth clear. Draw and clear records are owned and replayed in order; rejected/broader `0x9a` paint and every `0x9b` copy remain hard visibility barriers. An admitted mixed run stages full color/Z frames once, re-proves every draw's texture/depth/color non-aliasing against the final mixed bounds, retains each distinct independently preflighted primary texture, and emits ordered per-draw compute plus exact-clear blit encoders in one Metal command buffer. Per-draw texture, blend, and Z enables come from that draw's preflight; results publish only after completion, and incompatibility falls back before guest mutation. Dummy/Linux never advertises availability. `[ATI-HOST-3D-DEFER]` conserves the queue and reports `mixed=attempted/handled/commands/clears/fallback`; the Metal resource line adds compatibility/reason and per-state mismatch counters. `mixed_texture_bindings=unique/reused` describes in-submission binding ownership; `mixed_texture_snapshots=descriptors/unique/reused/linear_chunks/tiled_chunks/bytes/conservation_failures` conserves selected guest-byte traversal; `mixed_texture_pool=acquires/allocations/reuses/bypass/failures/conservation_failures/slots/bytes` reports post-completion Metal allocation reuse; `mixed_texture_decode=calls/texels/bytes/conservation_failures` proves fused decode into shared Metal storage; and `depth_direct_upload=calls/bytes/conservation_failures` proves exact tiled Z reads into shared storage. The mixed path has no intermediate raw, decoded, or linear-depth vector; resource-cache `0` still bypasses retained Metal buffers."
     default: null
     output_marker: null
@@ -6572,7 +6572,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_3D_DEFER_COMPARE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "With the deferred queue active, snapshot full VRAM around up to 16 mixed draw/depth-clear batches, restore the pre-batch bytes, replay every command through sequential Metal/CPU as the authority, and compare the complete aperture. Reports completed/matched/mismatched/differing bytes/allocation failures plus the first mismatch."
     default: null
     output_marker: null
@@ -6608,7 +6608,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_FINDER_HOSTDATA"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6620,7 +6620,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_FRAME_LIFECYCLE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6644,7 +6644,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_FRAME_REGION_POINT"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Native `X,Y` (each within 640x480) for the default-off frame-region producer join. The startup row echoes the parsed point and validity; the census reports evidence only inside the same `UNIQUE_EXACT` lifecycle receipt. Invalid input makes the window unmeasured rather than reusing the historical default."
     default: null
     output_marker: null
@@ -6656,7 +6656,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_FRAME_REGION_SELECT"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Selection policy for a covering writer: exact `transition` requires the point to change during the writer interval; exact `newest` chooses the newest covering primitive. Any other value is invalid. Neither mode promotes an ambiguous/incomplete writer window or changes guest state."
     default: null
     output_marker: null
@@ -6680,11 +6680,11 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_GENERAL_UPLOAD"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Rage128Ps-only executor for any complete explicit-destination ARGB1555 HOSTDATA (opcode 0x94) upload the exact-length whitelist rejects at layout; Deus Ex world textures ([#2852](https://github.com/khawkins98/NewSheep/issues/2852)). DEFAULT ON for the Ps lane since [#2862](https://github.com/khawkins98/NewSheep/issues/2862); =0 opts out. Startup receipt `[ATI-GENERAL-UPLOAD] resolved armed= source=default|env|default-unrecognised-env`."
     default: "on"
     output_marker: "[ATI-GENERAL-UPLOAD]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     lane_visibility: null
     blind_to: "Does not cover the measured 8202/2058/522/16138/266-word families (LARGE/LOWER/split gates) or default-destination HOSTDATA; appends no texture provenance history."
     issue: "[#2852](https://github.com/khawkins98/NewSheep/issues/2852)"
@@ -6692,11 +6692,11 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_TOPOLOGY_EXPAND"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Rage128Ps-only default-off expansion of exact ring-walk (PRIM_WALK=3) triangle lists, fans and strips in vertex formats 0x85/0x87 into the admitted 3-vertex-list control 0x00030034; Deus Ex packets otherwise rejected at device `topology` ([#2852](https://github.com/khawkins98/NewSheep/issues/2852) G3D-E2)."
     default: "off"
     output_marker: "[ATI-TOPOLOGY-EXPAND]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     lane_visibility: null
     blind_to: "Does not admit type-2 triangles, indexed/list walks, other vertex formats, or a NUM_VERTEX that differs from the inline vertex count; strip winding is not preserved (safe only under the admitted both-windings FPU setup)."
     issue: "[#2852](https://github.com/khawkins98/NewSheep/issues/2852)"
@@ -6704,11 +6704,11 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_TEX_CACHE_SPLIT"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Rage128Ps-only default-off admission of SCALE_3D_CNTL bit 9 (XFree86 TEX_CACHE_SPLIT) on the two admitted core forms when the secondary texture stage is known disabled; Deus Ex draws otherwise rejected at prim-sink `context` ([#2852](https://github.com/khawkins98/NewSheep/issues/2852) G3D-E2)."
     default: "off"
     output_marker: "[ATI-TEX-CACHE-SPLIT]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     lane_visibility: null
     blind_to: "Does not admit bit 9 with active or unauthored MC_SRC1_CNTL, any other SCALE_3D_CNTL bit, or the host-defer barrier crossing of 0x1a00 writes; ATI's own name for bit 9 is unverified."
     issue: "[#2852](https://github.com/khawkins98/NewSheep/issues/2852)"
@@ -6716,7 +6716,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_HOSTDATA_READBACK"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Default-off diagnostic flag for default-destination 2D HOSTDATA blits in Rage128Ps (PR #18 / #15). When set to 1 (or when the pixel ledger is active), enables heap staging and before/after FNV-1a readback hashing; when unset, valid bounds-checked 2D HOSTDATA blits copy directly into VRAM without per-packet FNV-1a hashing."
     default: "off (unset); 1 = on (heap staging + FNV-1a readback)"
     off_state: "absent-line"
@@ -6730,7 +6730,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_LARGE_UPLOAD"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6742,7 +6742,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_LOWER_UPLOAD"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6754,7 +6754,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128PS_PACKET_PIXMAP_OWNER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -6766,7 +6766,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128_PIXEL_LEDGER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6778,7 +6778,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_RAGE128_PIXEL_POINTS_FILE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -6982,7 +6982,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_SYNTH_PIC_TICK"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "Retire POKE #14's direct host source-0x19 RaiseInput for a controlled A/B while preserving the PIC and real VIA→PIC callback; default/unset retains historical behavior"
     default: null
     output_marker: null
@@ -7270,7 +7270,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_ATTACH_TICKS"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7282,7 +7282,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_FAKE_APPLE_ID"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7294,7 +7294,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_LOW_SPEED"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7318,7 +7318,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_MASS_STORAGE_IMAGE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7330,7 +7330,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_MASS_STORAGE_WRITABLE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -7342,7 +7342,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_PRODUCER_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "At synchronous OHCI CLF/BLF doorbells, capture PPC GPRs and eight linear stack words; on the first write and after 128 OHCI frames, also follow up to 16 validated ABI backchains. The interval is a deliberate timing-preservation blindspot; these are native PPC registers, not DR D0/A0/PC."
     default: null
     output_marker: null
@@ -7450,7 +7450,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_VIA_SR_ORDER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Observation-only rolling last-128 chronology of VIA `IFR.SR` latches, SR reads/clears, and IFR reads, including before/after values and the current 68k PC; safe-thread dump reports overwrites explicitly"
     default: null
     output_marker: null
@@ -8399,7 +8399,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_MMIO_STRICT"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "MMIO bus enable / strict"
     default: null
     output_marker: null
@@ -8539,7 +8539,7 @@ records:
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[GMAC]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "First 512 GMAC BAR accesses with block-relative offset and device-natural value (same terms as QEMU sungem_mmio_* trace events), the registration line, and 30 s plus exit summaries of counters (incl. rx-irq-raises). [GMAC-NET] gives host-bridge TX/RX counts (sent, queue-full, held, padded); [GMAC-FRAME] lists the first 64 frames per direction (length, destination class, ARP/AARP/DDP/IP-port class) for a differential against a QEMU sungem pcap."
     blind_to: "Accesses after the 512-line cap (only totals); frames after the 64-per-direction cap (only counts); frame payloads beyond 48 header bytes; guest-side driver state; whether Open Transport opened the port. Backends other than slirp/VDE are not bridged. VM-on untested. Enabled cost: product READY vs NS_NW_GMAC=0 measured n=1 in [#2670](https://github.com/khawkins98/NewSheep/issues/2670) B4 (load-confounded); steady-state CPU cost UNMEASURED."
     issue: "2670"
@@ -8558,7 +8558,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NW_HOSTIRQ_NO_EVENT_GATE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -8570,7 +8570,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NW_HOSTIRQ_START_GATE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -8608,7 +8608,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NW_IRQ_DIV"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -8656,7 +8656,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NW_NO_TICK_BUMP"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -8680,7 +8680,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NW_PIC_FORCE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "PIC / host-IRQ wiring"
     default: null
     output_marker: null
@@ -8716,7 +8716,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_NW_TICK_HANDOFF"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: null
     default: null
     output_marker: null
@@ -8826,7 +8826,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_PIC_TRACE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Bounded, observation-only OpenPIC MMIO register read/write trace with exact access-time guest instruction PC attribution (since [#3161](https://github.com/khawkins98/NewSheep/issues/3161), holding no dispatch observer bit)"
     default: null
     output_marker: null
@@ -9138,7 +9138,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_R100_FENCE_TIMELINE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Read-only rolling 64-event R100 CP launch/reject/completion/suppressed-fence chronology keyed by VBLANK tick and launch sequence; emitted separately so the main ATI summary cannot truncate it"
     default: null
     output_marker: null
@@ -9150,7 +9150,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_R100_HIDDEN_HASH_PROBE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9186,7 +9186,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_R100_VISIBLE_WRITER_PROBE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9198,7 +9198,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_RAGE128_REPAINT_LEDGER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9210,7 +9210,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_RAGE128_VISIBLE_WRITER_PROBE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9441,7 +9441,7 @@ records:
     superseded_by: null
     receipt: "[SAVEREC-RETURN] ARMED ecb=; optional control and after-warning rows with physical occupancy, bit, unwind and restored SP, LR, continuation PC and warning_inuse (zero for the control)."
   - name: "NS_SCC_RX_INJECT"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "SCC disable / RX inject"
     default: null
     output_marker: null
@@ -9527,7 +9527,7 @@ records:
     superseded_by: null
     receipt: "[WINDOW] intent requested_visible=0 source=NS_SDL_HIDE_WINDOW=1"
   - name: "NS_STORAGE_IO_PROFILE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
@@ -9943,7 +9943,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TICK_HEALTH_PERIOD"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "print the always-on `[TICK-HEALTH]`/`[RATE-HEALTH]` receipts every N seconds as well as at exit (default: exit only)"
     default: null
     output_marker: null
@@ -9955,7 +9955,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TICK_LATE_INJECT_AFTER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "delay `NS_TICK_LATE_INJECT_US` until N seconds into the run (default 0)"
     default: null
     output_marker: null
@@ -9967,7 +9967,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TICK_LATE_INJECT_EVERY"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "apply `NS_TICK_LATE_INJECT_US` on every Nth wake-up (default 1)"
     default: null
     output_marker: null
@@ -9979,7 +9979,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_TICK_LATE_INJECT_US"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "⚠ DIAGNOSTIC: make the host 60 Hz tick late ON PURPOSE by N microseconds — the deterministic n=1 substitute for booting a second guest to starve the first"
     default: null
     output_marker: null
@@ -10111,13 +10111,13 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_VIA_TIMER_POSTEXPIRY"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "[#1938](https://github.com/khawkins98/NewSheep/issues/1938), BEHAVIOUR switch (6522 fidelity), DEFAULT ON since the 2026-09-26 defaults flip: absent/empty/any other value = on; 0/off/false/no (any case) = off (prints [VIA-POSTEXPIRY] OFF). On: after a one-shot VIA timer times out, T1C (ACR bit 6 clear) and T2C (ACR bit 5 clear) read back as a counter that keeps decrementing, 0xFFFF at N+1 ticks then 0xFFFE, ... modulo 2^16, as a real 6522 does (reference: MAME src/devices/machine/6522via.cpp @ 9edf3ab17d4ea9f341ae71d3924b68bf3899aaa2, get_counter1_value and the T2CL/T2CH read cases), instead of reading 0 for ever. IFR is unchanged: a one-shot latches its flag once and does not re-fire on the wrap. Free-run T1, pulse-count T2 and never-armed timers read as before. CLAIM-REF: 1938-VIA-POSTEXPIRY-FIXES-THE-WEDGE status=WITHDRAWN. Why: 6522 fidelity only. It is NOT the [#1938](https://github.com/khawkins98/NewSheep/issues/1938) VM-off SIGSTOP wedge fix (a time-jump resonance, fixed by the guest-clock clamp [#2048](https://github.com/khawkins98/NewSheep/issues/2048)); in the Trampoline bus-clock calibration (MacOS.elf 0x20fea0) the stuck-0 read is how the loop escapes, not where it hangs. Set via VIASetPostExpiryCount (machine/dev_via6522.cpp) during MMIO bring-up, before guest code. MachineEnvFlag semantics: unset, empty or '0' mean off."
     default: "on (unset); 0/off/false/no restores one-shot T1/T2 reading 0 after expiry"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[VIA-POSTEXPIRY]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "Lane-independent: a device-model read (dev_via6522.cpp timer_count_now) reached through the MMIO bus from every CPU lane."
     blind_to: "Not the [#1938](https://github.com/khawkins98/NewSheep/issues/1938) wedge fix, and does not establish that the calibration returns a correct BusClockRateHz (a v=0 exit is SUSPECTED to yield a bogus -1; whether this switch changes that is unmeasured); it only removes the stuck-at-0 read. The one-shot T1 latch-reload variant some models use is not modelled (identical when the latch is 0xFFFF, as 0x20fea0 writes). Free-run T1 read-back past zero between the lazy fire and the NS_M18_VIA_T1_FREERUN re-arm is still 0. No counter prints: the effect is visible only through guest behaviour and the [VIA] reads histogram."
     issue: 1938
@@ -10209,7 +10209,7 @@ records:
     superseded_by: null
     receipt: "[ARM] NS_SHEEPMEM_DATA_CENSUS ARMED|NOT-REQUESTED, a Measure line that renders NON-MEASUREMENT on a zero witness, and one [SHEEPMEM-DATA] window=... line with the full outcome split."
   - name: "NS_HOST_EXEC_SEAL_THUNK"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "[#1366](https://github.com/khawkins98/NewSheep/issues/1366) E1 EXPERIMENTAL SCAFFOLDING, default ON (= ship behaviour). Setting it to 0 withholds ONLY the SheepMem declaration to the instruction realm classifier, reproducing the pre-[#1369](https://github.com/khawkins98/NewSheep/issues/1369) broken VM-on video bridge. It exists as the in-band POSITIVE CONTROL for E1: without it, 'the inlined escape works with the seal off' cannot be distinguished from 'the seal-off gate did nothing'. The ROM AREA declaration is deliberately not gated with it."
     default: "ON (declared)"
     output_marker: "[HOST-EXEC-WINDOW]"
@@ -10391,7 +10391,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_CUDA_SR_TIMER"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Complete Cuda SR byte transfers through the event scheduler; completion timers explicitly remain eligible while the NK supervisor has yielded. Default-ON for NewWorld so the pristine ROM `$A092` path can complete solicited traffic; `=0` is the recovery A/B. Classic remains default-OFF unless explicitly enabled"
     default: null
     output_marker: null
@@ -10511,7 +10511,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_ADB_HLE_BRIDGE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Trace native request re-registration, or disable the default NewWorld HLE→Cuda input bridge for the exact pre-fix A/B. The bridge polls only after completed HLE enumeration and emits only fresh nonempty reports"
     default: null
     output_marker: null
@@ -10971,7 +10971,7 @@ records:
     purpose: "[#1834](https://github.com/khawkins98/NewSheep/issues/1834) default-OFF behavior-changing measurement admission for exactly NewWorld RAMBase=0/RAMSize=128MiB. It constructs a SUSPECTED host-implemented two-bank alias candidate so the guest can reach its existing size-prefix publisher. It does not add a supported geometry or establish a Core99 bank table."
     default: "off; only literal 1 requests the probe"
     output_marker: "[NW-LOGICAL-PROBE]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/machine_restart.cpp"
     lane_visibility: "Pre-CPU NewWorld logical-alias setup. While armed it publishes the candidate logical base, changing later logical-direct guest routing; the existing guest-produced [SYSINFO-PUB] size prefix is the required in-band follow-up."
     blind_to: "HOST-ALIAS PASS proves only the four mapped-bank edge coherence probes; hole/reserve absence is UNCHECKED. The candidate alias is not a measured bank table. [SYSINFO-PUB] proves only its three guest-produced size fields, not a physical-bank topology; an absent line is UNMEASURED."
     issue: "[#1834](https://github.com/khawkins98/NewSheep/issues/1834)"
@@ -11015,11 +11015,11 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_M18_USB_HID_GAMEPAD"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     purpose: "Force virtual USB HID gamepad attach on OHCI port 2 without a physical SDL3 controller, or disable gamepad support with 0"
     default: "unset (port 2 attaches only when a physical SDL3 gamepad is open; 0 opts out; 1 forces virtual attach)"
     output_marker: "[OHCI-GAMEPAD]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "NewWorld OHCI port 2 HID gamepad attachment and report delivery"
     blind_to: "Guest InputSprocket / HID Library binding inside Mac OS when Mac OS fails to load USBHID or when port 2 is owned by mass storage"
     issue: null
@@ -11621,11 +11621,11 @@ records:
     superseded_by: null
     receipt: "budget_work= on the [DETLOG] ARMED line; [DETLOG] BUDGET reached kind=work at cpu_record=N work=W (budget=... budget_work=...) ...; [DETLOG] WROTE <path> end=BUDGET-WORK ...; [DETLOG] FATAL NS_DETLOG_BUDGET_WORK=... needs the [#1950](https://github.com/khawkins98/NewSheep/issues/1950) work counter ... exit 2 when neither NS_VIRT_TICK=icount nor NS_GUEST_CLOCK=work makes it count, or [DETLOG] FATAL NS_DETLOG_BUDGET=... NS_DETLOG_BUDGET_WORK=...: <reason> exit 2 on a malformed value."
   - name: "NS_GUEST_CAP"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "[#2003](https://github.com/khawkins98/NewSheep/issues/2003) harness cap in GUEST time: ticks:<n> stops the run cleanly (RequestHostForceQuit, the NS_DETLOG budget route, so atexit dumps still run) once guest Ticks at 0x16a is >= n, checked by the host tick thread every wake; work:<n> stops it at the first NS_VIRT_TICK deadline poll on the CPU thread whose [#1950](https://github.com/khawkins98/NewSheep/issues/1950) work counter is >= n (needs NS_VIRT_TICK=icount; refused with exit 2 otherwise). Any other value exits 2. ns-load-ab --guest-cap sets it and scores an arm the cap ends at the milestone it had reached; the launcher's wall timeout stays the backstop. Default off: unset, tick_func pays one predicted branch per wake and the CPU poll one per deadline."
     default: "unset (no guest cap; wall timeouts only)"
     output_marker: "[GUEST-CAP]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     lane_visibility: "ticks: lane-independent (a guest-memory read on the tick thread). work: every lane that advances the [#1950](https://github.com/khawkins98/NewSheep/issues/1950) counter; the check runs where the counter's deadline poll runs (check_spcflags on the CPU thread)."
     blind_to: "It fixes where a run ENDS, not whether the guest is healthy; it is never a score. ticks is only as load-independent as the clock driving Ticks (host 60 Hz unless NS_GUEST_CLOCK / NS_VIRT_TICK pace it) and may overshoot by a tick or two (one tick-thread wake plus the CPU unwind). work resolves to a deadline poll (default every 100,000 units) and its unit is not equal work across lanes. Neither caps wall time: a wedged guest that stops advancing never reaches the cap, which is why the wall timeout remains."
     issue: 2003
@@ -11633,11 +11633,11 @@ records:
     superseded_by: null
     receipt: "[GUEST-CAP] ARMED kind=ticks|work cap=N ... at init; [GUEST-CAP] REACHED kind= cap= ticks16a= work=|- thread=tick|cpu; requesting clean stop ... when it fires; [GUEST-CAP] REPORT kind= cap= reached=0|1 last_ticks16a= work= at exit (reached=0: something else ended the run); [GUEST-CAP] FATAL ... exit 2 on a malformed value or a work cap without NS_VIRT_TICK=icount."
   - name: "NS_VIRT_TICK"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "[#1950](https://github.com/khawkins98/NewSheep/issues/1950) / [#1938](https://github.com/khawkins98/NewSheep/issues/1938) Stage B first increment, BEHAVIOUR switch, default OFF. icount: the host tick thread (tick_func) stops raising the 60 Hz interrupt (paravirtual and NewWorld host-IRQ arms), the synthetic PIC source-0x19 tick, the 0x16a Ticks bump and the 1 Hz 0x20c Time write; the CPU thread does those four things (tick60_* pieces, same order) at its check_spcflags poll when a deterministic work counter reaches the next deadline. Work units per lane: legacy-JIT block body entries (emitted post-poll, so chained entries count; not dispatcher returns), cached-interpreter block dispatches, do_interpret instructions, ijit sessions (VM-on, unvalidated). 'Nominal 60 Hz' is 60.15 ticks per nominal guest second of work (default 100,000 units per tick = 6,015,000 units per nominal second), NOT wall time. A POW nap warps the counter to the next deadline unconditionally; the nap's host sleep is only a real-time ceiling (16625 us since the last CPU-thread tick). 'off' or '0' mean unset; any other value exits 2."
     default: "unset (host tick thread, unchanged)"
     output_marker: "[VIRT-TICK]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     lane_visibility: "Counts the legacy AArch64 JIT (generated code at every block body entry), the cached decode-block interpreter (skip_jit loop), do_interpret (including nested execute_depth > 1), and do_instruction_jit sessions. Not the dyngen use_jit path (not built on aarch64)."
     blind_to: "TB/DEC (VirtClock) and the DEC expiry kick (unless the sibling NS_VIRT_TB=icount is also armed), pump-thread device timers (VBL, USB, ATI vblank, Cuda SR), the HLE Time Manager, audio, input, display, every other SetInterruptFlag caller, and tick_func's remaining duties (ADB autopoll/bridge sync, PIC vwin replay, disk-repair service, DEC and deferred-EE backstop kicks) all stay host-paced. The VALUE written to 0x20c is still host-clock RTC time. Whether legacy-JIT block extents are a pure function of guest code is SUSPECTED, not measured. Makes no determinism claim by itself: that needs a pre-registered ss-determinism-diff pair."
     issue: 1950
@@ -11645,11 +11645,11 @@ records:
     superseded_by: null
     receipt: "[VIRT-TICK] ARMED mode=icount units_per_tick=N ... at init; [VIRT-TICK] deadline #n taken on CPU thread pc=... work=... time20c= raise= synthpic= ticks16a= inhibited= for the first 4 deadlines; at exit [VIRT-TICK] REPORT work=... deadlines=... delivered=... warps=... lanes ... sum_check=OK|MISMATCH; [VIRT-TICK] FATAL ... and exit 2 on a malformed value; no line when unset. Under NS_DETLOG each deadline is a CPU-ring VTICK record (kind 5)."
   - name: "NS_VIRT_TICK_UNITS"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "[#1950](https://github.com/khawkins98/NewSheep/issues/1950): work units per virtual 60 Hz tick under NS_VIRT_TICK=icount, decimal in [1, 10^12]. Default 100000 (a stated choice near the [#1938](https://github.com/khawkins98/NewSheep/issues/1938) C1 run's 4.85M legacy dispatches per wall second, a different unit; not a measurement of this host). Ignored with a NOTE line when NS_VIRT_TICK is not icount; malformed exits 2."
     default: "100000"
     output_marker: "[VIRT-TICK]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     lane_visibility: null
     blind_to: "wall time; it sets how much guest work separates ticks, not how long that takes on this host."
     issue: 1950
@@ -11661,7 +11661,7 @@ records:
     purpose: "[#1950](https://github.com/khawkins98/NewSheep/issues/1950) increment 2 / [#1938](https://github.com/khawkins98/NewSheep/issues/1938) Stage B, BEHAVIOUR switch, default OFF, REQUIRES NS_VIRT_TICK=icount (alone it exits 2). icount: VirtClock's TB and DEC derive from the NS_VIRT_TICK work counter instead of now_ns: raw TB = floor(work x TimebaseSpeed x 1000 / (units_per_tick x 60150)) (default ~4.156 TB ticks per unit; one nominal guest second = units_per_tick x 60.15 units = TimebaseSpeed TB ticks), TB origin 0, guest mttbl/mttbu still change only tb_offset. DEC counts down on the raw (offset-free) TB. mtspr DEC arms a WORK deadline ceil((write_tb + v + 1) x den / num) instead of the EventScheduler one-shot (vclk_dec_arm is not called); the lanes' existing compare against ns_virt_tick_state()->deadline (now min(tick, DEC)) raises SPCFLAG_CPU_VIRT_TICK and check_spcflags takes the DEC deadline on the CPU thread (VirtClockDECExpire(gen) + TriggerInterrupt when pending, the one-shot's two steps). The lazy read-side expiry and the deadline are the same predicate (unit-tested). A POW nap warps to min(tick, DEC) deadline and its host-sleep ceiling shortens to the DEC's nominal distance. tick_func's [#436](https://github.com/khawkins98/NewSheep/issues/436) DEC-pending retry kick moves to the CPU-thread tick deadline. Refused (exit 2) with NS_M18_DEC_60HZ, or if anything read TB/DEC before the switch. 'off' or '0' mean unset; any other value exits 2."
     default: "unset (host-time TB/DEC and the pump one-shot, unchanged)"
     output_marker: "[VIRT-TB]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     lane_visibility: "TB/DEC reads are interpreter handlers in every lane (the JIT never compiles mftb/mfspr DEC natively); the work counter is advanced by the NS_VIRT_TICK lane sites (legacy-JIT body entries, cached-interp blocks, do_interpret instructions, ijit sessions)."
     blind_to: "VirtClockNowNS and everything on it stay on now_ns (host uptime, or the NS_GUEST_CLOCK=cpu clock when armed): VIA T1/T2 counters, pump-thread device timers (VBL, USB, ATI vblank, Cuda SR), OP_MICROSECONDS, the 0x20c value, the HLE Time Manager. NS_TIME_SCALE does not apply to the work TB/DEC. tick_func's deferred-EE backstop kick, ADB, audio, input and display stay host-paced. TB and VIA/Microseconds no longer advance at a common rate. Makes no determinism claim by itself: that needs an ss-determinism-diff pair."
     issue: 1950
@@ -11681,7 +11681,7 @@ records:
     superseded_by: null
     receipt: "[VIRT-CLOCK] ARMED mode=icount now_ns = floor(work x 1e12 / (units x 60150)), origin 0 ... at init (VirtClockInitHost, before [VIRT-TB] ARMED, whose STILL HOST-PACED clause then names the seam as on the work counter); [VIRT-CLOCK] FATAL ... exit 2 on a malformed value or refused combination; no line when unset."
   - name: "NS_VIRT_EVENTS"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp"
     purpose: "[#1999](https://github.com/khawkins98/NewSheep/issues/1999) + [#2000](https://github.com/khawkins98/NewSheep/issues/2000) (epic [#1997](https://github.com/khawkins98/NewSheep/issues/1997)), BEHAVIOUR switch, default OFF. cpu: host threads stop writing guest state. SetInterruptFlag from any non-CPU thread (tick, audio, ether, serial, redraw/ADB, Time Manager) and tick_func's 0x20c Time write, 0x16a Ticks delta, synthetic PIC 0x19 edge and PIC vwin replay (when NS_VIRT_TICK has not already moved them) push a (kind, payload) record into one bounded lock-free MPSC ring (1024 records) and raise SPCFLAG_CPU_VIRT_EVENTS (bit 9; the JIT entry poll tests it with an armed-only TBNZ); check_spcflags drains the ring on the CPU thread before the interrupt HANDLE arm, running SetInterruptFlag's body there (flag OR, 0x3f00+vector byte, IRP cells, host PIC edge, kick). A full ring never drops: it coalesces per kind (OR flags, sum Ticks, latest Time, one PIC edge) and counts. A POW nap polls queued records inside the nap; idle_resume wakes a tickless host wait so the CPU thread can drain them. EventScheduler: the pump thread never calls run_due_events; the CPU thread does, with now = VirtClockNowNS read on the CPU thread. With NS_VIRT_TICK=icount also armed, the next eligible deadline becomes a work deadline (nominal rate, rounded up) folded into the virtual tick budget = min(tick, DEC, next timer), a POW nap takes every budget deadline (timer, DEC, tick) inside the nap and keeps sleeping until a source is pending or the 25 ms cap, ring records and the pump's seam-due timer request are serviced inside the nap, an empty timer service re-arms at least units_per_tick/100 ahead, and the pump otherwise only calls idle_resume; without it the pump still decides WHEN on host time and asks the CPU to fire. The scheduler yield (fire_while_yielded eligibility) is unchanged. The name: NS_VIRT_* family; the value names the owning thread (the CPU thread), not a pacing (it is not icount by itself). 'off' or '0' mean unset; any other value exits 2."
     default: "unset (host threads write directly; the pump fires timers)"
     off_state: "absent-line"
@@ -11954,7 +11954,7 @@ records:
     receipt: "dialogText binds the nonce, process/dialog/item identities, full owned-buffer exports, API returns, guards, AF0 and disposal; BEGIN/END logs expose invocation and outcome."
 
   - name: "NS_RAGE128_MONO_INVERT32"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "NewWorld-default Rage128Ps exact f2550610 GUI patterned32-bit XOR sink after full packet/scissor/extent validation."
     default: "on for NewWorld Ps execution; explicit0/off/false/no disables"
     off_state: "absent-line"
@@ -12988,7 +12988,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_BATTERY_THROTTLE"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp:battery_throttle_env_allow"
+    source_anchor: "SheepShaver/src/Unix/unix_lifecycle.cpp:battery_throttle_env_allow"
     purpose: "Controls host-battery-aware unplugged CPU idle nap throttling in PowerBook mode (=0 disables; never active on AC, desktop, or when timescale > 1)."
     default: "unset (on); 0 = off"
     off_state: "absent-line"
@@ -13144,13 +13144,13 @@ records:
     superseded_by: null
     receipt: "test_guest_clock; [GCLK] ARMED mode=clamp ... idle_relax=1; [GCLK] mode=clamp ... idle_relax_entries= idle_relax_parks=; [NAP-TICKLESS] ... clamp idle-relax: active"
   - name: "NS_USB_OHCI_QUIET"
-    source_anchor: "SheepShaver/src/Unix/main_unix.cpp:main"
+    source_anchor: "SheepShaver/src/Unix/newworld_bus_wiring.cpp:main"
     purpose: "USB OHCI 1 kHz idle quiet batching (#36 Wave 3 W3-A, census #394; inspired by Ptolemy dadanobel/ptolemy pt_ohci_quiet by dadanobel, GPL-2.0, reimplemented to spec). When on (default), relaxes OHCI's 1 kHz frame timer to 10 ms (captured/relative) or 16 ms (uncaptured/absolute) after a 20-frame active holdover whenever OHCI_INT_SF is masked off, async lists/port resets/done queue are idle, and bound HID/MSD devices have no pending host events; wakes immediately via EventScheduler::reschedule_event on mouse motion/button/mode, CLF/BLF, SF enable, PRS, HCFS transitions, or hotplug; keeps HccaFrameNumber coherent on HcFmNumber/HcFmRemaining reads and ~100 Hz ADBObserveGuestCursor liveness when captured; retires the 10 Hz usb_hid_timer_ once all configured ports attach. Inert when determinism (NS_VIRT_TICK/NS_VIRT_TB/NS_VIRT_EVENTS or NS_TIME_MODE=deterministic) is armed so host capture state never perturbs guest-virtual cadence. Set 0/off/false/no to roll back to fixed 1 kHz ticks and persistent 10 Hz hotplug; unrecognized values exit 2."
     default: "on (unset); 0/off/false/no = off (rollback); 1/on/true/yes = on; inert under determinism"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[USB-GATE]"
-    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    output_marker_source_file: "SheepShaver/src/Unix/newworld_bus_wiring.cpp"
     lane_visibility: "NewWorld OHCI frame and hotplug producers (newworld_machine.cpp, dev_usb_ohci.cpp, main_unix.cpp)"
     blind_to: "OldWorld/ADB-only profiles, NS_M18_DEV_USB=0, NS_TIME_MODE=deterministic, and active enumeration/HID/MSD transfer windows"
     issue: "#36"

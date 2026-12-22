@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-MAIN = (ROOT / "SheepShaver/src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "SheepShaver/src/Unix/ati_pm4_runtime.cpp").read_text()
 SDL = (ROOT / "SheepShaver/src/SDL/video_sdl3.cpp").read_text()
 INTERP = (ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/store_tracedb.h").read_text()
 VNC = (ROOT / "SheepShaver/src/SDL/vnc_server.cpp").read_text()
@@ -57,7 +57,7 @@ require(MAIN, 'ATI_PIXEL_SOURCE_UNKNOWN ? "UNKNOWN"',
 require(MAIN, "verdict-default=UNKNOWN", "non-total coverage verdict")
 require(MAIN, "jit=%s:%llu/%llu+%llu interp=%s:%llu/%llu", "epoch heads")
 require(MAIN, "alias-bar0=%08x alias-aper1=%08x", "alias control")
-require(MAIN, "ns_ati_rage128_probe.pm4_launches", "Rage128 PM4 launch clock")
+require(MAIN, "newworld_machine.ati_rage128_probe().pm4_launches", "Rage128 PM4 launch clock")
 # #876 added R100 RGB555 beside xRGB8888, so the single-format test became a named
 # predicate plus an adapter-keyed reject. Rage128 still admits only xRGB8888.
 require(MAIN, "const bool xrgb8888 = pixel_size == 32u && cmp_count == 3u && cmp_size == 8u;",

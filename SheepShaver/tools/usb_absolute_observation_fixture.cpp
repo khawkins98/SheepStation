@@ -26,6 +26,11 @@ static uint32_t ns_m18_bootstate_read32(uint32_t address) {
 @ROUTE@
 static UsbHidMouse usb_hid_mouse;
 static bool usb_mouse_selected = true;
+struct FakeNewWorldMachine {
+    UsbHidMouse &usb_hid_mouse() { return ::usb_hid_mouse; }
+    int &usb_ohci() { return ::usb_ohci; }
+};
+static FakeNewWorldMachine newworld_machine;
 @CDM_HELPERS@
 @OBSERVER@
 @GETTER@

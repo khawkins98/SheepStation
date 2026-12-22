@@ -1174,7 +1174,7 @@ class RouteTest(unittest.TestCase):
         # a served route must resolve through the flat accessors' own function
         self.assertIn('if (route == VMGB_SERVED_HOST_REGION || route == VMGB_SERVED_FLAT_NO_MMU)\n'
                       '\t\t\t\thost = (uint8_t *)vm_do_get_real_address_width(addr, len);', code)
-        main = strip_comments((ROOT / 'src/Unix/main_unix.cpp').read_text())
+        main = strip_comments((ROOT / 'src/Unix/unix_lifecycle.cpp').read_text())
         init = main[main.index('bool SheepMem::Init(void)'):]
         init = init[:init.index('[HOST-EXEC-WINDOW]')]
         # published before, and outside, the exec-window condition
