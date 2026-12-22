@@ -171,7 +171,7 @@ finder_shutdown_select = _finder_shutdown_select
 def _default_product_boot_command(
     disk: Path, profile: str, label: str, timeout: int, ui_dir: Path,
 ) -> list[str]:
-    return [
+    cmd = [
         str(session.SHEEP),
         "boot",
         "--system",
@@ -191,6 +191,11 @@ def _default_product_boot_command(
         "--env",
         "NS_INPUT_LOCKOUT=1",
     ]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        cmd += ["--env", f"{k}={v}"]
+    return cmd
 
 
 def _default_selected_profile(disk: Path) -> str | None:
@@ -351,6 +356,11 @@ def launch_command(
     trailing: list[str],
 ) -> list[str]:
     command = _HOOKS["product_boot_command"](disk, profile, label, timeout, ui)  # type: ignore[operator]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        if f"{k}={v}" not in command:
+            command += ["--env", f"{k}={v}"]
     command += ["--env", f"HOME={home}"]
     for value in extra_env:
         command += ["--env", value]
