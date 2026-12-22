@@ -342,6 +342,7 @@ class CensusMainCase(OwnedSlotCase):
             mock.patch.object(census, "Vnc", _FakeVnc),
             mock.patch.object(census.drive, "reactor_shutdown", lambda: None),
             # atexit cleanup of the run root would outlive the test's tmp dir.
+            mock.patch.dict(os.environ, {"NS_E2E_CONSOLE_TRANSPORT": "vnc"}),
             mock.patch("atexit.register", lambda *_a, **_k: None),
         ]
         for patch in patches:

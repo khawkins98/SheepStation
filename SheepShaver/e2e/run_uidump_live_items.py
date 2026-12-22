@@ -427,13 +427,17 @@ def _capture_diagnostics_before_cleanup(work: Path, receipt_dir: Path) -> dict[s
         if rundir is None or not (rundir / "boot.log").exists():
             result["screenshot"] = "unavailable (no boot.log found in run-local dir)"
         else:
-            from sse2e import session as session_mod
-            if session_mod.resolve_console_transport() == "vnc" and port is None:
+            from sse2e import rpc as rpc_mod, session as session_mod
+            transport = session_mod.resolve_console_transport()
+            if transport == "vnc" and port is None:
                 result["screenshot"] = "unavailable (no vncport found in run-local prefs)"
+            elif transport != "vnc" and rpc_mod.socket_path_from_log((rundir / "boot.log").read_text(errors="replace")) is None:
+                result["screenshot"] = "unavailable (no C2.0 RPC endpoint found in run-local boot.log)"
             else:
                 vnc = session_mod.open_console_for_log(
                     rundir / "boot.log",
                     legacy_port=int(port) if port else None,
+                    timeout=min(5.0, max(0.1, deadline - time.monotonic())),
                 )
                 try:
                     shot = receipt_dir / "diagnostic-screenshot.png"

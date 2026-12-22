@@ -1655,13 +1655,13 @@ def resolve_console_transport(
     console_transport: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> str:
-    """Resolve console transport ('vnc', 'shm', or 'rpc'), defaulting to 'vnc'."""
+    """Resolve console transport ('shm', 'rpc', or 'vnc'), defaulting to 'shm'."""
     if console_transport is not None:
         raw = str(console_transport).strip()
     else:
         source = os.environ if environ is None else environ
         raw = source.get(CONSOLE_TRANSPORT_ENV, "").strip()
-    value = raw.lower() if raw else "vnc"
+    value = raw.lower() if raw else "shm"
     if value not in CONSOLE_TRANSPORTS:
         raise ValueError(
             f"unknown console_transport {raw!r}; expected one of {CONSOLE_TRANSPORTS}"
@@ -2964,10 +2964,14 @@ class GuestSession:
             else self.attach_rpc(timeout=effective_timeout)
         )
         expected_pid = self._expected_console_peer_pid(rpc_client)
+        # _attach_guarded_client wraps the returned RpcConsole in LeaseBoundClient;
+        # unwrap any LeaseBoundClient around rpc_client so per-keystroke RPCs
+        # inside type_text/key do not spawn 2*N ps(1) subprocesses mid-chord.
+        raw_rpc = rpc_client.client if isinstance(rpc_client, LeaseBoundClient) else rpc_client
 
         def _make_console():
             return attach_console(
-                rpc_client,
+                raw_rpc,
                 console_transport=self.console_transport,
                 session_id=self.console_session_id,
                 expected_peer_pid=expected_pid,

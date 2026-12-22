@@ -555,10 +555,8 @@ def resolve_newworld_console_transport(
 ) -> str:
     """Select the Finder capture/pointer transport for `run_newworld.py`.
 
-    Explicit `--console-transport` or `NS_E2E_CONSOLE_TRANSPORT` wins.
-    Otherwise VNC remains the default whenever the binary links libvncserver
-    (or linkage cannot be probed) and `--pref vncserver=false` is absent;
-    `--without-vnc` binaries automatically select `shm`.
+    Explicit `--console-transport` or `NS_E2E_CONSOLE_TRANSPORT` wins; otherwise
+    defaults to `shm` (VNC is opt-in and ignored on `--without-vnc` binaries).
     """
     explicit = getattr(args, "console_transport", None)
     if explicit is not None:
@@ -571,7 +569,7 @@ def resolve_newworld_console_transport(
         return "shm"
     if binary_supports_vnc(binary) is False:
         return "shm"
-    return "vnc"
+    return "shm"
 
 
 def baseline_environment(environ: dict[str, str] | None = None) -> dict[str, str]:

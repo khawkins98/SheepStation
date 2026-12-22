@@ -36,8 +36,9 @@ REPO = SHEEPSHAVER.parent
 TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
 
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+for _tools_entry in (TOOLS, TOOLS / "core", TOOLS / "diagnostics", TOOLS / "tests"):
+    if str(_tools_entry) not in sys.path:
+        sys.path.insert(0, str(_tools_entry))
 
 import test_testbench_io as tb_io  # noqa: E402
 from sse2e import fast_path, finder as finder_mod, session  # noqa: E402

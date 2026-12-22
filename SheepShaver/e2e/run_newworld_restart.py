@@ -15,9 +15,24 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
-from sse2e import fast_path, finder, menus, newworld, runner, uidump
+from sse2e import fast_path, finder, menus, newworld, runner, session, uidump
 from sse2e.vnc import Vnc
 import restart_contract
+
+
+def _lease_emu_pid(run_dir: Path) -> int | None:
+    lease_path = run_dir.parent.parent / "lease"
+    if not lease_path.is_file():
+        return None
+    fields: dict[str, str] = {}
+    for raw in lease_path.read_text(errors="replace").splitlines():
+        if "=" in raw:
+            k, v = raw.split("=", 1)
+            fields[k.strip()] = v.strip()
+    if fields.get("rundir") != str(run_dir):
+        return None
+    pid_text = fields.get("emu_pid", "")
+    return int(pid_text) if pid_text.isdigit() else None
 
 
 def _wait_for_run_dir(proc: runner.Runner, timeout: float = 20.0) -> Path | None:
@@ -186,7 +201,7 @@ def _finder_restart_select(vnc, *, confirm=None, timeout: float = 90.0,
     )
 
 
-def run_restart_gate(cycles: int = 2, timeout: float = 240.0) -> int:
+def run_restart_gate(cycles: int = 2, timeout: float = 240.0, profile: str = "newworld-e2e") -> int:
     """Run an authentic same-PID multi-cycle restart integration gate."""
     print(f"=== NewWorld Same-PID Restart Gate (cycles={cycles}) ===", flush=True)
     dump_dir = Path(tempfile.mkdtemp(prefix="ss-restart-ui-"))
@@ -201,10 +216,14 @@ def run_restart_gate(cycles: int = 2, timeout: float = 240.0) -> int:
     slot_cmd = [
         str(REPO / "SheepShaver/tools/sheep"),
         "boot",
-        "--profile", "newworld-e2e",
+        "--profile", profile,
         "--timeout", str(int(timeout)),
         "--env", f"NS_UI_DUMP_DIR={dump_dir}",
     ]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        slot_cmd += ["--env", f"{k}={v}"]
     
     print("Launching SheepShaver slot boot (same-PID restart)...", flush=True)
     env = dict(os.environ)
@@ -252,7 +271,13 @@ def run_restart_gate(cycles: int = 2, timeout: float = 240.0) -> int:
 
             # Trigger Restart for this cycle
             if vnc is None:
-                vnc = proc.attach_console(legacy_port=port)
+                vnc = session.open_console_for_log(
+                    run_dir / "boot.log",
+                    expected_peer_pid=_lease_emu_pid(run_dir),
+                    legacy_port=port,
+                    vnc_factory=Vnc,
+                    wait_for_vnc=False,
+                )
             print(f"Cycle {cycle}: Selecting Finder Special -> Restart over VNC...")
             _finder_restart(vnc, dump_dir)
 
@@ -335,8 +360,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="NewWorld same-PID restart gate validator")
     parser.add_argument("--cycles", type=int, default=2, help="Number of restart cycles to execute")
     parser.add_argument("--timeout", type=float, default=240.0, help="Total run timeout")
+    parser.add_argument("--profile", default="newworld-e2e", help="Sheep boot profile (default: newworld-e2e)")
     args = parser.parse_args()
-    return run_restart_gate(cycles=args.cycles, timeout=args.timeout)
+    return run_restart_gate(cycles=args.cycles, timeout=args.timeout, profile=args.profile)
 
 
 if __name__ == "__main__":

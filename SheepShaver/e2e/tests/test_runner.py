@@ -259,3 +259,61 @@ def test_runner_save_log_writes_the_captured_log(tmp_path):
     kept = r.save_log(tmp_path / "emulator.log")
     assert kept["truncated"] is False
     assert "[AUDIO] underruns=0" in (tmp_path / "emulator.log").read_text()
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def test_runner_terminate_reaps_process_group_grandchild(tmp_path):
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, subprocess, sys, time\n"
+        f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    r = Runner(argv=[sys.executable, "-c", prog])
+    r.start()
+    deadline = time.monotonic() + 5.0
+    while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert grandchild_pid_file.exists()
+    gc_pid = int(grandchild_pid_file.read_text())
+    assert r._pgid == r._proc.pid
+    assert _pid_alive(gc_pid)
+    r.terminate()
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)
+
+
+def test_runner_context_manager_cleans_up_group_on_exception(tmp_path):
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, subprocess, sys, time\n"
+        f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    gc_pid = None
+    try:
+        with Runner(argv=[sys.executable, "-c", prog]) as r:
+            r.start()
+            deadline = time.monotonic() + 5.0
+            while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            gc_pid = int(grandchild_pid_file.read_text())
+            raise RuntimeError("abort mid-run")
+    except RuntimeError:
+        pass
+    assert gc_pid is not None
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)

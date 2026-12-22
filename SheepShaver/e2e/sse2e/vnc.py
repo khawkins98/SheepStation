@@ -6,9 +6,18 @@ import secrets
 import os
 import time
 
-from twisted.internet.defer import fail
-from vncdotool import api
-from vncdotool.client import KEYMAP, VNCDoToolClient, VNCDoToolFactory
+try:
+    from twisted.internet.defer import fail
+    from vncdotool import api
+    from vncdotool.client import KEYMAP, VNCDoToolClient, VNCDoToolFactory
+    _VNCDOTOOL_IMPORT_ERROR: ImportError | None = None
+except ImportError as _exc:
+    fail = None  # type: ignore[assignment]
+    api = None  # type: ignore[assignment]
+    KEYMAP = None  # type: ignore[assignment]
+    VNCDoToolClient = object  # type: ignore[assignment,misc]
+    VNCDoToolFactory = object  # type: ignore[assignment,misc]
+    _VNCDOTOOL_IMPORT_ERROR = _exc
 
 from .console_frame import (
     ConsoleFrameClient,
@@ -18,9 +27,21 @@ from .console_frame import (
     HeldMenuCleanupError,
     RpcConsole,
     SHIFTED_PUNCTUATION,
+    _NAMED_KEYCODES,
     frame_rgb_fnv1a64,
     map_display_axis,
 )
+
+if KEYMAP is None:
+    KEYMAP = {
+        **_NAMED_KEYCODES,
+        "minus": 0x1B,
+        "bslash": 0x2A,
+        "slash": 0x2C,
+        "scrlk": 0,
+        "pause": 0,
+        "sysreq": 0,
+    }
 
 
 # A full 640x480 response competes with the emulator's JIT and host-GPU work.
@@ -51,7 +72,10 @@ def reactor_stopped() -> bool:
     again, so captures and input stall until a timeout instead of failing. ``_startedBefore``
     is set by ``startRunning`` and never cleared; ``running`` is cleared by ``stop``.
     """
-    from twisted.internet import reactor
+    try:
+        from twisted.internet import reactor
+    except ImportError:
+        return False
     return bool(getattr(reactor, "_startedBefore", False)) and not getattr(
         reactor, "running", False)
 
@@ -421,6 +445,10 @@ class Vnc(_Keyboard):
     def __init__(self, host: str = "127.0.0.1", port: int = 5950,
                  *, frame_receipt_dir: Path | None = None,
                  frame_run_nonce: str | None = None):
+        if _VNCDOTOOL_IMPORT_ERROR is not None or api is None:
+            raise RuntimeError(
+                "vncdotool/twisted is retired and not installed; use RpcConsole / console_transport='shm'"
+            ) from _VNCDOTOOL_IMPORT_ERROR
         # vncdotool address form is "host::port" (note the double colon).
         # api.connect's default timeout is None (unbounded). If the emulator
         # exits between a runner liveness check and an RPC, an unbounded
@@ -850,4 +878,5 @@ def shutdown() -> None:
     """Stop vncdotool's process-global reactor after the final connection."""
     # Without this the non-daemon reactor thread keeps the process alive. Multi-boot journeys may
     # disconnect and reconnect before calling this because Twisted's reactor cannot be restarted.
-    api.shutdown()
+    if api is not None:
+        api.shutdown()

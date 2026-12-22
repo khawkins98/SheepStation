@@ -892,7 +892,7 @@ class Run:
             self.finder_desktop()
 
     def _open_console(self, boot_log: Path):
-        if session.resolve_console_transport(boot_log=boot_log) == "shm":
+        if session.resolve_console_transport() != "vnc":
             return session.open_console_for_log(boot_log)
         return session.open_console_for_log(
             boot_log, legacy_port=_HOOKS["vnc_port"](boot_log),  # type: ignore[operator]

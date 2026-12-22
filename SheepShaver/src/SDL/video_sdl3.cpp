@@ -1126,6 +1126,8 @@ static uint64_t s_console_frame_sequence = 0;
 static uint32_t s_console_frame_session = 0;
 static int s_console_frame_last_w = 0;
 static int s_console_frame_last_h = 0;
+static uint64_t s_console_frame_sampled_ns = 0;
+static constexpr uint64_t CONSOLE_FRAME_MAX_UNCONSUMED_AGE_NS = 2000ULL * 1000000ULL;
 
 bool console_frame_enabled()
 {
@@ -1144,10 +1146,27 @@ bool take_console_frame(uint32_t session, ConsoleFrame &frame)
 		s_console_frame = {};
 		s_console_frame_last_w = 0;
 		s_console_frame_last_h = 0;
+		s_console_frame_sampled_ns = 0;
 	}
-	s_console_frame_requested.store(true, std::memory_order_relaxed);
-	frame = std::move(s_console_frame);
-	return !frame.bgra.empty();
+	if (!s_console_frame.bgra.empty()) {
+		const uint64_t now_ns = SDL_GetTicksNS();
+		if (s_console_frame_sampled_ns == 0 ||
+		    now_ns - s_console_frame_sampled_ns > CONSOLE_FRAME_MAX_UNCONSUMED_AGE_NS) {
+			// Discard any unconsumed frame left by an abandoned/timed-out request
+			// so a later capture cannot observe stale pixels from an earlier phase.
+			s_console_frame = {};
+			s_console_frame_sampled_ns = 0;
+		} else {
+			frame = std::move(s_console_frame);
+			s_console_frame = {};
+			s_console_frame_sampled_ns = 0;
+			return true;
+		}
+	}
+	// Arm sampling only while a capture is still waiting; never re-arm on
+	// consumption, or the redraw thread pre-stages a stale frame for the next call.
+	s_console_frame_requested.store(true, std::memory_order_release);
+	return false;
 }
 
 static void invalidate_console_frame()
@@ -1156,6 +1175,7 @@ static void invalidate_console_frame()
 	s_console_frame = {};
 	s_console_frame_last_w = 0;
 	s_console_frame_last_h = 0;
+	s_console_frame_sampled_ns = 0;
 	++s_console_frame_generation;
 	if (s_console_frame_generation == 0)
 		s_console_frame_generation = 1;
@@ -1193,6 +1213,7 @@ static void sample_console_frame_locked()
 		s_console_frame.height = h;
 		s_console_frame.generation = s_console_frame_generation;
 		s_console_frame.sequence = ++s_console_frame_sequence;
+		s_console_frame_sampled_ns = SDL_GetTicksNS();
 		s_console_frame.bgra.resize(static_cast<size_t>(w) * h);
 		for (int y = 0; y < h; ++y) {
 			const auto *row = reinterpret_cast<const uint32_t *>(
@@ -1276,6 +1297,7 @@ static void sample_console_frame_locked()
 	s_console_frame.height = h;
 	s_console_frame.generation = s_console_frame_generation;
 	s_console_frame.sequence = ++s_console_frame_sequence;
+	s_console_frame_sampled_ns = SDL_GetTicksNS();
 	s_console_frame.bgra = std::move(converted_bgra);
 }
 

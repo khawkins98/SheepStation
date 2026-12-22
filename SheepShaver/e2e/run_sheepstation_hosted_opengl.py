@@ -55,8 +55,9 @@ E2E_DIR = Path(__file__).resolve().parent
 SHEEPSHAVER_DIR = E2E_DIR.parent
 REPO_ROOT = SHEEPSHAVER_DIR.parent
 TOOLS_DIR = SHEEPSHAVER_DIR / "tools"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+for _entry in (TOOLS_DIR, TOOLS_DIR / "core", TOOLS_DIR / "diagnostics"):
+    if str(_entry) not in sys.path:
+        sys.path.insert(0, str(_entry))
 
 from sheeplib.dumps import dumps_root  # noqa: E402
 

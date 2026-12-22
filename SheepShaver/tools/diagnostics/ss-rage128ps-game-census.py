@@ -3435,6 +3435,7 @@ def main() -> int:
 
     try:
         runner.start()
+        transport = session.resolve_console_transport()
         if frame_lifecycle:
             port = runner.vnc_port()
             if not port or not wait_for_port(port, timeout=20.0):
@@ -3449,6 +3450,11 @@ def main() -> int:
                 frame_receipt_dir=frame_receipts,
                 frame_run_nonce=frame_run_nonce,
             )))
+        elif transport == "vnc":
+            port = runner.vnc_port()
+            if not port or not wait_for_port(port, timeout=20.0):
+                raise RuntimeError("Ps VNC endpoint did not become reachable")
+            vnc = runner.guarded_client(runner.action(lambda: Vnc(port=port)))
         else:
             vnc = runner.attach_console(timeout=20.0, guarded=True)
         # NS_JIT_NO_CHAIN and instruction-level producer traces deliberately

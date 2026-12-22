@@ -867,9 +867,10 @@ class StrictDirectoryClaims(unittest.TestCase):
                      'try: os.mkdir(sys.argv[1])\n'
                      'except FileExistsError: pass\n'
                      'PY_MKDIR\n')
-        # Extracted host release resolves the shipped lease helper through SCRIPT_DIR.
+        # Extracted host release resolves the shipped lease helper through CORE_DIR.
         self.env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}",
-                        SCRIPT_DIR=str(SLOT_BOOT.parent),
+                        SCRIPT_DIR=str(TOOLS),
+                        CORE_DIR=str(SLOT_BOOT.parent),
                         SLOTS_ROOT=str(self.tmp / "slots"),
                         BOOT_FLOCK_ROOT=str(self.tmp / "hostx"),
                         NS_HOST_EXCLUSIVE_WAIT_SECONDS="0", NS_HOST_EXCLUSIVE_TOKEN="", NS_BOOT_ADMITTED="",

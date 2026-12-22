@@ -15,7 +15,7 @@ from lane_source_model import strip_comments
 from source_audit import SourceAuditCase, SourceText, read_source
 
 
-SHEEPSHAVER_ROOT = Path(__file__).resolve().parents[1]
+SHEEPSHAVER_ROOT = Path(__file__).resolve().parents[2]
 
 FRONTEND_FILES = (
     SHEEPSHAVER_ROOT / "src/Unix/main_unix.cpp",

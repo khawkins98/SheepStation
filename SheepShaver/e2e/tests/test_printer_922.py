@@ -129,6 +129,9 @@ def test_run_printer_922_maps_observation_unavailable_to_unmeasured(monkeypatch,
         def vnc_port(self):
             return 5900
 
+        def attach_console(self, *_a, **_kw):
+            return FakeLeaseClient(self, FakeVnc(5900))
+
         def terminate(self):
             return None
 

@@ -82,7 +82,7 @@ def test_capture_diagnostics_annotates_unavailable_screenshot_without_raising(tm
                         lambda dump_dir: {"label": "mine", "rundir": str(rundir)})
 
     result = run_uidump_live_items._capture_diagnostics_before_cleanup(work, work / "diagnostics")
-    assert result["screenshot"] == "unavailable (no vncport found in run-local prefs)"
+    assert result["screenshot"] == "unavailable (no C2.0 RPC endpoint found in run-local boot.log)"
     assert result["last_app_sample"] == "[APP] frontApp='Finder' modal=0"
     assert str(work / "diagnostics" / "ns_ui.req") in result["handshake_files_copied"]
 

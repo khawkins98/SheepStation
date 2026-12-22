@@ -442,9 +442,14 @@ class UiDriver:
                     if rpc_client is None and callable(getattr(self.session, "attach_rpc", None)):
                         rpc_client = self.session.attach_rpc()
                     if rpc_client is not None:
-                        raw_console = vnc_mod.RpcConsole(rpc_client, owns_rpc=False)
                         runner = getattr(self.session, "runner", None)
                         guarded = getattr(runner, "guarded_client", None)
+                        raw_rpc = (
+                            rpc_client.client
+                            if callable(guarded) and isinstance(rpc_client, session_mod.LeaseBoundClient)
+                            else rpc_client
+                        )
+                        raw_console = vnc_mod.RpcConsole(raw_rpc, owns_rpc=False)
                         client = guarded(raw_console) if callable(guarded) else raw_console
                         self._vnc = client
                         self._console_owned_by_session = True

@@ -396,6 +396,8 @@ def test_workload_action_refusal_is_classified(
     """
     runner, proc, fields, processes, publish = owned_slot
     proc.stdout = iter([])
+    monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "vnc")
+    monkeypatch.setattr(runner, "console_transport", "vnc")
     apps = tmp_path / "apps.dsk"
     apps.write_bytes(b"fixture")
     artifacts = tmp_path / "artifacts"

@@ -277,11 +277,11 @@ GATING_SCOPES = {
     SCOPE_GOLDEN: {SCOPE_BUILD, SCOPE_GOLDEN},
 }
 
-# WARN-level facts `make e2e` genuinely needs but that nothing may FAIL on: the measurements are
-# deliberately conservative (readiness.check_gui_session), and a libvncserver-less build still
-# boots. They cannot gate -- but the `--require e2e` verdict must not claim the harness will run
-# while one of them is degraded.
-E2E_SOFT_PREREQS = ("lib:libvncserver", "gui-session")
+# WARN-level facts `make e2e` genuinely needs but that nothing may FAIL on: the measurement is
+# deliberately conservative (readiness.check_gui_session). `make e2e` drives over SHM + RPC
+# (#156), so a libvncserver-less build is fully e2e-ready; `gui-session` cannot gate, but the
+# `--require e2e` verdict must not claim the harness will run while it is degraded.
+E2E_SOFT_PREREQS = ("gui-session",)
 
 
 def check_prefs() -> preflight_mod.Check:

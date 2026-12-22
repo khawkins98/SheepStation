@@ -551,14 +551,22 @@ class RunIdentityTest(unittest.TestCase):
         self.tool.resolved_profile_keys = lambda repo, profile: {}
         self.verdict_calls = []
         self.tool.screen_verdict = lambda *a, **k: self.verdict_calls.append(a) or 0
-        self._saved_modules = {k: sys.modules.get(k) for k in ("sse2e", "sse2e.vnc")}
+        self._saved_modules = {k: sys.modules.get(k) for k in ("sse2e", "sse2e.vnc", "sse2e.session")}
         self._saved_path = list(sys.path)
         pkg = types.ModuleType("sse2e")
         pkg.__path__ = []
         vnc = types.ModuleType("sse2e.vnc")
         vnc.Vnc = _FakeVnc
         pkg.vnc = vnc
-        sys.modules["sse2e"], sys.modules["sse2e.vnc"] = pkg, vnc
+        session_mod = types.ModuleType("sse2e.session")
+        session_mod.resolve_console_transport = lambda **_kwargs: "vnc"
+        session_mod.open_console_for_log = (
+            lambda *_args, legacy_port=None, **_kwargs: _FakeVnc(legacy_port)
+        )
+        pkg.session = session_mod
+        sys.modules["sse2e"] = pkg
+        sys.modules["sse2e.vnc"] = vnc
+        sys.modules["sse2e.session"] = session_mod
         self._saved_env = os.environ.pop("NS_SLOTS_ROOT", None)
         self.foreign = []
         _FakeVnc.count, _FakeVnc.on_capture = 0, None

@@ -1,6 +1,7 @@
 """Spawn the emulator, capture stderr, and guarantee teardown."""
 from __future__ import annotations
 
+import atexit
 import datetime
 import os
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +252,47 @@ def write_bounded_log(text: str, path: Path, max_bytes: int = RETAINED_LOG_MAX_B
             "truncated": True}
 
 
+_ACTIVE_RUNNERS: "weakref.WeakSet[Runner]" = weakref.WeakSet()
+_CLEANUP_HOOKS_INSTALLED = False
+_CLEANUP_LOCK = threading.Lock()
+
+
+def _kill_process_group(pgid: int, sig: int) -> None:
+    if pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def _cleanup_active_runners() -> None:
+    for active in list(_ACTIVE_RUNNERS):
+        try:
+            active.terminate()
+        except Exception:
+            pass
+
+
+def _ensure_cleanup_hooks() -> None:
+    global _CLEANUP_HOOKS_INSTALLED
+    with _CLEANUP_LOCK:
+        if not _CLEANUP_HOOKS_INSTALLED:
+            atexit.register(_cleanup_active_runners)
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    try:
+                        prev = signal.getsignal(sig)
+                        if prev is signal.SIG_DFL:
+                            def _on_term(signum, _frame, _sig=sig):
+                                _cleanup_active_runners()
+                                raise SystemExit(128 + signum)
+                            signal.signal(sig, _on_term)
+                    except (ValueError, OSError):
+                        pass
+            _CLEANUP_HOOKS_INSTALLED = True
+
+
 class Runner:
     def __init__(self, argv: list[str], env: dict[str, str] | None = None):
         self.argv = argv
@@ -257,15 +300,26 @@ class Runner:
         from . import session
         session.apply_console_transport_env(self.env)
         self._proc: subprocess.Popen | None = None
+        self._pgid: int | None = None
         self._buf: list[str] = []
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self.was_killed = False
 
+    def __enter__(self) -> "Runner":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.terminate()
+
     def start(self) -> None:
         # Capture BOTH streams merged: the boot-ready signal is on stderr, but the
         # "Shutdown complete." clean-exit marker (OP_POWEROFF) is on stdout. observe.py
         # needs both, so merge stderr into stdout and drain the one pipe.
+        # Isolate the child in its own session/process group so any wrapper or
+        # descendant SheepShaver process cannot survive parent timeout/SIGTERM
+        # reparented to PID 1.
+        _ensure_cleanup_hooks()
         self._proc = subprocess.Popen(
             self.argv,
             env=self.env,
@@ -273,7 +327,11 @@ class Runner:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
+        pid = getattr(self._proc, "pid", None)
+        self._pgid = pid if isinstance(pid, int) and pid > 0 else None
+        _ACTIVE_RUNNERS.add(self)
         self._reader = threading.Thread(target=self._drain, daemon=True)
         self._reader.start()
 
@@ -389,22 +447,32 @@ class Runner:
         return code
 
     def terminate(self) -> None:
-        """Tear down a timed-out run, escalating only if TERM is ignored.
+        """Tear down a timed-out run, escalating to the child process group.
 
         The normal argv starts with tools/sheep, whose TERM handler forwards to
         ss-slot-boot.sh.  Giving that chain a chance to run is what releases the
-        slot lease and lets the emulator flush its diagnostics.
+        slot lease and lets the emulator flush its diagnostics.  After the grace
+        window (or when a direct child exited abnormally), kill the dedicated
+        session process group so no descendant SheepShaver can leak to PID 1.
         """
         if not self._proc:
             return
-        if self._proc.poll() is None:
-            self.was_killed = True
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait(timeout=5)
+        pgid = self._pgid
+        self._pgid = None
+        try:
+            if self._proc.poll() is None:
+                self.was_killed = True
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if pgid is not None:
+                        _kill_process_group(pgid, signal.SIGKILL)
+                    self._proc.kill()
+                    self._proc.wait(timeout=5)
+        finally:
+            if pgid is not None:
+                _kill_process_group(pgid, signal.SIGKILL)
 
 
 def attach_runner_console(

@@ -891,7 +891,7 @@ def main() -> int:
         sys.path.insert(0, str(repo / "SheepShaver/e2e"))
         from sse2e import session  # noqa: E402
 
-        transport = session.resolve_console_transport(boot_log=rundir / "boot.log")
+        transport = session.resolve_console_transport()
         prefs = rundir / "prefs"
         port = None
         if transport == "vnc":
