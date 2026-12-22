@@ -1212,6 +1212,78 @@ def deployment_problems(app: Path, inspector: Callable[[Path], MachO] = inspect)
     return problems
 
 
+MCP_BRIDGE_NAME = "mcp-stdio-bridge"
+MCP_HEADLESS_NAME = "mcp-headless"
+DEV_MCP_MARKERS = (
+    b"mcp_dev_read_memory",
+    b"mcp_dev_dump_registers",
+    b"mcp_dev_mem_search",
+    b"mcp_dev_set_pref",
+    b"NS_MCP_DEV_TOOLS",
+)
+
+
+def mcp_packaging_problems(
+    app: Path,
+    inspector: Callable[[Path], MachO] = inspect,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> list[str]:
+    """Verify mcp-stdio-bridge is bundled/clean, mcp-headless is excluded, and no dev-only MCP symbols ship."""
+    contents = app / "Contents"
+    problems: list[str] = []
+
+    if contents.is_dir():
+        for entry in sorted(contents.rglob("*")):
+            if entry.name == MCP_HEADLESS_NAME or entry.name.startswith(f"{MCP_HEADLESS_NAME}."):
+                problems.append(f"dev/CI binary {entry.relative_to(app)} must not be bundled (#161)")
+
+    bridge = contents / "MacOS" / MCP_BRIDGE_NAME
+    if not bridge.is_file() or not os.access(bridge, os.X_OK):
+        problems.append(f"no executable {MCP_BRIDGE_NAME} at {bridge.relative_to(app)}")
+    else:
+        try:
+            info = inspector(bridge)
+            for ref in info.deps:
+                if not is_system(ref):
+                    problems.append(f"{bridge.relative_to(app)} links non-system library {ref}")
+                if HOMEBREW_PLACEHOLDER_PREFIX in ref or ref.startswith(FORBIDDEN_BUNDLE_PREFIXES):
+                    problems.append(f"{bridge.relative_to(app)} references forbidden prefix {ref}")
+        except (OSError, ValueError, PackagingError) as exc:
+            problems.append(f"cannot inspect dependencies of {bridge.relative_to(app)}: {exc}")
+
+        proc = runner([str(bridge), "--version"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            problems.append(
+                f"bundled {MCP_BRIDGE_NAME} failed to run: {detail or f'exit {proc.returncode}'}"
+            )
+
+    binary_targets: list[Path] = []
+    try:
+        exe = app_executable(app)
+        if exe.is_file():
+            binary_targets.append(exe)
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        fallback = contents / "MacOS" / "SheepStation"
+        if fallback.is_file():
+            binary_targets.append(fallback)
+    if bridge.is_file():
+        binary_targets.append(bridge)
+
+    for target in binary_targets:
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            problems.append(f"cannot read {target.relative_to(app)} for dev-only MCP audit: {exc}")
+            continue
+        for marker in DEV_MCP_MARKERS:
+            if marker in raw:
+                problems.append(
+                    f"{target.relative_to(app)} contains dev-only MCP marker {marker.decode('ascii', errors='replace')}"
+                )
+    return problems
+
+
 def unar_problems(app: Path,
                   runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
                   inspector: Callable[[Path], MachO] = inspect) -> list[str]:
@@ -2089,6 +2161,9 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
     unar_bin = contents / "MacOS" / UNAR_NAME
     if unar_bin.exists():
         aux_targets.append(unar_bin)
+    mcp_bridge_bin = contents / "MacOS" / MCP_BRIDGE_NAME
+    if mcp_bridge_bin.exists():
+        aux_targets.append(mcp_bridge_bin)
     for target in aux_targets:
         ents, err = _read_entitlements(target, runner=runner)
         if err:
@@ -2129,7 +2204,7 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
         argv.append(str(target))
         runner(argv)
 
-    # 1. Outer Frameworks/*.dylib and Contents/MacOS/unar (no JIT entitlement).
+    # 1. Outer Frameworks/*.dylib, Contents/MacOS/unar, and Contents/MacOS/mcp-stdio-bridge (no JIT entitlement).
     outer_fw = contents / "Frameworks"
     if outer_fw.is_dir():
         for dylib in sorted(outer_fw.glob("*.dylib")):
@@ -2137,6 +2212,9 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     unar = contents / "MacOS" / UNAR_NAME
     if unar.is_file():
         sign(unar)
+    mcp_bridge = contents / "MacOS" / MCP_BRIDGE_NAME
+    if mcp_bridge.is_file():
+        sign(mcp_bridge)
 
     # 3. Helper Contents/Frameworks/*.dylib (no JIT entitlement).
     helper_fw = contents / HELPER_FRAMEWORKS_REL
@@ -2270,12 +2348,17 @@ def verify_app(app: Path) -> list[str]:
     problems += gplv2_licence_problems(app)
     problems += app_dependency_problems(app)
     problems += unar_problems(app)
+    problems += mcp_packaging_problems(app)
     problems += guest_tools_problems(app)
     problems += entitlement_problems(app)
-    for label, args in (
+    verify_targets = [
         ("helper", ["codesign", "--verify", "--strict", str(helper_app)]),
         ("outer", ["codesign", "--verify", "--deep", "--strict", str(app)]),
-    ):
+    ]
+    mcp_bridge = contents / "MacOS" / MCP_BRIDGE_NAME
+    if mcp_bridge.is_file():
+        verify_targets.append(("mcp-bridge", ["codesign", "--verify", "--strict", str(mcp_bridge)]))
+    for label, args in verify_targets:
         proc = subprocess.run(args, capture_output=True, text=True)
         if proc.returncode != 0:
             problems.append(f"codesign --verify ({label}) failed: {proc.stderr.strip()}")
@@ -2780,12 +2863,26 @@ def app_dependency_problems(app: Path,
 
 
 def build(overlay_path: Path, env: dict[str, str] | None = None) -> None:
+    merged_env = {**os.environ, **(env or {}), "MACOSX_DEPLOYMENT_TARGET": RELEASE_MACOS_TARGET}
     argv = ["pnpm", "exec", "tauri", "build",
             "--bundles", "app", "--config", str(overlay_path)]
     print("+ " + " ".join(argv), flush=True)
-    if subprocess.run(argv, cwd=APP_ROOT, env={**os.environ, **(env or {}),
-                                             "MACOSX_DEPLOYMENT_TARGET": RELEASE_MACOS_TARGET}).returncode != 0:
+    if subprocess.run(argv, cwd=APP_ROOT, env=merged_env).returncode != 0:
         raise PackagingError("tauri build failed")
+    bridge_argv = ["cargo", "build", "--release", "--bin", MCP_BRIDGE_NAME]
+    print("+ " + " ".join(bridge_argv), flush=True)
+    if subprocess.run(bridge_argv, cwd=APP_ROOT / "src-tauri", env=merged_env).returncode != 0:
+        raise PackagingError(f"cargo build for {MCP_BRIDGE_NAME} failed")
+
+
+def bundle_mcp_bridge(app: Path) -> None:
+    built = APP_ROOT / "src-tauri" / "target" / "release" / MCP_BRIDGE_NAME
+    if not built.is_file():
+        raise PackagingError(f"built {MCP_BRIDGE_NAME} missing at {built}")
+    dest = app / "Contents" / "MacOS" / MCP_BRIDGE_NAME
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, dest)
+    dest.chmod(0o755)
 
 
 def source_offer_gate(args: argparse.Namespace) -> tuple[str, str, str]:
@@ -3007,6 +3104,7 @@ def main(argv: list[str]) -> int:
         if final.exists():
             shutil.rmtree(final)
         shutil.move(str(TAURI_APP), str(final))
+        bundle_mcp_bridge(final)
         npm, not_bundled = shipped_npm(json.loads(modules_record.read_text()), npm_graph)
         unused += apply_overrides(npm, overrides)
         notices = install_app_dependency_notices(final, crates, npm, not_bundled)

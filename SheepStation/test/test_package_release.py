@@ -2304,6 +2304,9 @@ class Gplv2LicenceGuard(unittest.TestCase):
         shutil.copy2(sdl_dylibs["libSDL3.0.dylib"], contents / pr.HELPER_FRAMEWORKS_REL / "libSDL3.0.dylib")
         shutil.copy2(vde_dylibs["libvdeplug.3.dylib"], contents / pr.HELPER_FRAMEWORKS_REL / "libvdeplug.3.dylib")
         shutil.copy2(unar_exes["MacOS/unar"], contents / "MacOS" / "unar")
+        bridge_bin = contents / "MacOS" / pr.MCP_BRIDGE_NAME
+        bridge_bin.write_bytes(MACHO_BYTES)
+        bridge_bin.chmod(0o755)
 
         stage_dir = self.tmp / "stage"
         pr.stage_licences({**sdl_dylibs, **vde_dylibs}, stage_dir, self.repo, executables=unar_exes)
@@ -2330,6 +2333,7 @@ class Gplv2LicenceGuard(unittest.TestCase):
                 ["/usr/lib/libSystem.B.dylib"], pr.FRAMEWORK_REF + "libvdeplug.3.dylib", [], "26.0"
             ),
             (contents / "MacOS" / "unar").resolve(): pr.MachO(["/usr/lib/libSystem.B.dylib"], None, [], "26.0"),
+            bridge_bin.resolve(): pr.MachO(["/usr/lib/libSystem.B.dylib"], None, [], pr.RELEASE_MACOS_TARGET),
         }
         return app, macho_graph, ssl_sources
 
@@ -2356,12 +2360,15 @@ class Gplv2LicenceGuard(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
             if argv[0] == str(contents / "MacOS" / "unar"):
                 return subprocess.CompletedProcess(argv, 0, stdout="v1.10.8\n", stderr="")
+            if argv[0] == str(contents / "MacOS" / pr.MCP_BRIDGE_NAME):
+                return subprocess.CompletedProcess(argv, 0, stdout="mcp-stdio-bridge 1.0.0\n", stderr="")
             raise AssertionError(f"unexpected subprocess {argv}")
 
         def fake_inspector(path: Path) -> pr.MachO:
             return macho_graph[path.resolve()]
 
         orig_unar_problems = pr.unar_problems
+        orig_mcp_problems = pr.mcp_packaging_problems
         orig_entitlement_problems = pr.entitlement_problems
 
         def run_verify(graph_override=None):
@@ -2391,6 +2398,7 @@ class Gplv2LicenceGuard(unittest.TestCase):
                     patch.object(pr.subprocess, "run", side_effect=run_subproc), \
                     patch.object(pr, "sheepssl_sources", return_value=ssl_sources), \
                     patch.object(pr, "unar_problems", side_effect=lambda a: orig_unar_problems(a, runner=run_subproc, inspector=insp)), \
+                    patch.object(pr, "mcp_packaging_problems", side_effect=lambda a: orig_mcp_problems(a, inspector=insp, runner=run_subproc)), \
                     patch.object(pr, "entitlement_problems", side_effect=lambda a: orig_entitlement_problems(a, runner=run_subproc)), \
                     patch.object(pr, "app_dependency_problems", return_value=[]), \
                     patch.object(pr, "guest_tools_problems", return_value=[]):
@@ -2460,6 +2468,44 @@ class Gplv2LicenceGuard(unittest.TestCase):
                 self.assertTrue(any("#3740" in p for p in problems), problems)
         finally:
             readme.write_text(orig_readme)
+
+        # Mutation 5: planting dev-only MCP markers, bundling mcp-headless, or dropping mcp-stdio-bridge fails verify_app().
+        bridge_bin = contents / "MacOS" / pr.MCP_BRIDGE_NAME
+        orig_bridge = bridge_bin.read_bytes()
+        outer_bin = contents / "MacOS" / "SheepStation"
+        orig_outer = outer_bin.read_bytes()
+        try:
+            for marker in pr.DEV_MCP_MARKERS:
+                outer_bin.write_bytes(orig_outer + b"\0" + marker + b"\0")
+                problems_outer_dev = run_verify()
+                self.assertTrue(
+                    any(marker.decode("ascii") in p for p in problems_outer_dev),
+                    (marker, problems_outer_dev),
+                )
+            outer_bin.write_bytes(orig_outer)
+
+            bridge_bin.write_bytes(orig_bridge + b"\0mcp_dev_read_memory\0")
+            problems_bridge_dev = run_verify()
+            self.assertTrue(
+                any("mcp_dev_read_memory" in p for p in problems_bridge_dev),
+                problems_bridge_dev,
+            )
+            bridge_bin.write_bytes(orig_bridge)
+
+            planted_headless = contents / "MacOS" / pr.MCP_HEADLESS_NAME
+            planted_headless.write_bytes(MACHO_BYTES)
+            graph = dict(macho_graph)
+            graph[planted_headless.resolve()] = pr.MachO(["/usr/lib/libSystem.B.dylib"], None, [], pr.RELEASE_MACOS_TARGET)
+            problems_headless = run_verify(graph)
+            self.assertTrue(any("mcp-headless" in p for p in problems_headless), problems_headless)
+            planted_headless.unlink()
+
+            bridge_bin.unlink()
+            problems_missing_bridge = run_verify()
+            self.assertTrue(any("mcp-stdio-bridge" in p for p in problems_missing_bridge), problems_missing_bridge)
+        finally:
+            outer_bin.write_bytes(orig_outer)
+            bridge_bin.write_bytes(orig_bridge)
 
     @unittest.skipUnless(
         sys.platform == "darwin" and shutil.which("otool") and shutil.which("clang"),
