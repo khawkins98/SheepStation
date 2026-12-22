@@ -8,7 +8,7 @@ import unittest
 class RuntimePCProbeTest(unittest.TestCase):
     def test_production_observer_lane_partition_and_shared_cap(self):
         header = pathlib.Path(__file__).resolve().parents[1] / "src/kpx_cpu/src/cpu/ppc"
-        production = (header / "ppc-cpu.cpp").read_text()
+        production = (header / "ppc-cpu-observers.cpp").read_text()
         begin = "// RPC publishes host-only configuration once;"
         end = "// NS_PROBE_PC: dump registers/memory at specified guest PCs without recompilation."
         self.assertEqual(production.count(begin), 1)
@@ -16,6 +16,8 @@ class RuntimePCProbeTest(unittest.TestCase):
         observer = production.split(begin)[1].split(end)[0]
         # Keep the first comment's continuation valid in the extracted source.
         observer = begin + observer
+        hpp = (header / "ppc-cpu-observers.hpp").read_text()
+        enum_line = next(line for line in hpp.splitlines() if "enum RuntimePCLane" in line)
         source = r'''
 #include "runtime_pc_probe.h"
 #include <cassert>
@@ -23,7 +25,7 @@ class RuntimePCProbeTest(unittest.TestCase):
 #include <cstdlib>
 #include <cstring>
 struct powerpc_registers { uint32_t gpr[32]; uint32_t lr; };
-''' + observer + r'''
+''' + enum_line + "\n" + observer + r'''
 int main(int argc, char **argv) {
     assert(argc == 2);
     setenv("NS_RUNTIME_PC_PROBE", argv[1], 1);

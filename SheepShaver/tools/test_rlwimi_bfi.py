@@ -14,30 +14,32 @@ JIT = ROOT / "src/kpx_cpu/src/cpu/jit/aarch64"
 
 class RlwimiBfi(unittest.TestCase):
     def test_encoder_and_actual_admission(self):
-        source = (JIT / "ppc-jit.cpp").read_text()
+        source = (JIT / "ppc-jit-alu.cpp").read_text()
+        init_source = (JIT / "ppc-jit.cpp").read_text()
         start = source.index("case 20: /* rlwimi rA,rS,SH,MB,ME")
         start = source.index("{", start) + 1
         end = source.index("/* Rotate rS left", start)
         actual = source[start:end]
         # A getenv in compile_one would undo the purpose of the init latch.
-        self.assertEqual(source.count('getenv("NS_JIT_RLWIMI_BFI")'), 1)
+        self.assertEqual((source + "\n" + init_source).count('getenv("NS_JIT_RLWIMI_BFI")'), 1)
         self.assertIn('getenv("NS_JIT_RLWIMI_BFI")',
-                      source[source.index("bool ppc_jit_aarch64_init("):])
+                      init_source[init_source.index("bool ppc_jit_aarch64_init("):])
         code = r'''
 #include <cassert>
 #include <cstdio>
 #include <vector>
 #include "ppc-rlwimi-bfi.hpp"
+struct JitCompilerState {};
 static std::vector<uint32_t> emitted;
 static bool jit_rlwimi_bfi_enabled;
 static unsigned dirty, recorded;
-static int ra_load(int n) { return n; } // allocation seam; runtime suite owns RA
-static int ra_store(int n) { ++dirty; return n; }
-static void emit32(uint32_t w) { emitted.push_back(w); }
-static void lazy_update_cr0(int) { ++recorded; }
+static int ra_load(JitCompilerState &, int n) { return n; } // allocation seam; runtime suite owns RA
+static int ra_store(JitCompilerState &, int n) { ++dirty; return n; }
+static void emit32(JitCompilerState &, uint32_t w) { emitted.push_back(w); }
+static void lazy_update_cr0(JitCompilerState &, int) { ++recorded; }
 #define PPC_RS(op) (((op)>>21)&31)
 #define PPC_RA(op) (((op)>>16)&31)
-static bool actual_arm(uint32_t op) { int ra;
+static bool actual_arm(uint32_t op) { JitCompilerState jit{}; int ra;
 ''' + actual + r'''
 return false;
 }

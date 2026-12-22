@@ -53,26 +53,27 @@ def _end_of_function(text: str, start: int) -> int:
 class GuestInstructionMmuScopeTest(unittest.TestCase):
 
     def test_scalar_fatal_register_layout_and_fatal_only_placement(self):
-        jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp").read_text()
+        jit_hdr = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h").read_text()
+        jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp").read_text()
         cpu = (SRC / "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
         for name, offset in (("msr", 1224), ("srr0", 1152), ("srr1", 1156),
                              ("lr", 1044), ("ctr", 1048), ("pc", 1052)):
-            self.assertRegex(jit, rf"#define PPCR_{name.upper()}\s+{offset}\b")
+            self.assertRegex(jit_hdr, rf"#define PPCR_{name.upper()}\s+{offset}\b")
             self.assertIn(f"offsetof(powerpc_registers, {name}) == {offset}", cpu)
         start = jit.index("static bool emit_canonical_scalar_terminator(")
         scalar = code_only(jit[start:_end_of_function(jit, start)])
-        branch = scalar.index("uint32_t *to_slow3 = jit_code_ptr; emit32(0);")
+        branch = scalar.index("uint32_t *to_slow3 = jit.emit.code_ptr; emit32(jit, 0);")
         fatal = scalar.index("&ppc_jit_canonical_scalar_fatal")
-        emu = scalar.index("uint32_t *emu = jit_code_ptr;")
-        self.assertLess(scalar.index("ra_flush_all();"), branch)
+        emu = scalar.index("uint32_t *emu = jit.emit.code_ptr;")
+        self.assertLess(scalar.index("ra_flush_all(jit);"), branch)
         for argument, name in ((3, "MSR"), (4, "SRR0"), (5, "SRR1")):
-            load = f"a64_ldr_w_imm({argument}, RSTATE, PPCR_{name});"
+            load = f"a64_ldr_w_imm(jit.emit, {argument}, RSTATE, PPCR_{name});"
             self.assertEqual(scalar[branch:emu].count(load), 1)
             self.assertLess(branch, scalar.index(load, branch))
             self.assertLess(scalar.index(load, branch), fatal)
         self.assertLess(fatal, emu)
-        for argument in ("a64_mov_reg(6, RSTATE);",
-                         "emit_load_imm32(7, (int32_t)op);"):
+        for argument in ("a64_mov_reg(jit.emit, 6, RSTATE);",
+                         "emit_load_imm32(jit, 7, (int32_t)op);"):
             self.assertEqual(scalar[branch:emu].count(argument), 1)
             self.assertLess(branch, scalar.index(argument, branch))
             self.assertLess(scalar.index(argument, branch), fatal)
@@ -173,20 +174,24 @@ int main() {
         # Compile the production fatal helper and exact emitted fatal arm. The
         # independent state image uses the register ABI pinned by CPU assertions;
         # executing its A64 loads catches swapped arguments and truncated words.
-        jit_path = SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
-        jit = jit_path.read_text()
+        jit_dir = SRC / "kpx_cpu/src/cpu/jit/aarch64"
+        jit_hdr = (jit_dir / "ppc-jit-internal.h").read_text()
+        jit_canon = (jit_dir / "ppc-jit-canonical.cpp").read_text()
+        jit_ra = (jit_dir / "ppc-jit-ra.cpp").read_text()
         definitions = []
-        for signature in (r"static void emit_load_imm64\([^;{]+\)\s*\{",
-                          r"static void emit_load_imm32\([^;{]+\)\s*\{",
-                          r'extern "C" void ppc_jit_canonical_scalar_fatal\([^;{]+\)\s*\{'):
-            match = re.search(signature, jit)
+        for src_text, signature in (
+            (jit_ra, r"void emit_load_imm64\([^;{]+\)\s*\{"),
+            (jit_ra, r"void emit_load_imm32\([^;{]+\)\s*\{"),
+            (jit_canon, r'extern "C" void ppc_jit_canonical_scalar_fatal\([^;{]+\)\s*\{'),
+        ):
+            match = re.search(signature, src_text)
             self.assertIsNotNone(match, signature)
-            definitions.append(jit[match.start():_end_of_function(jit, match.start())])
+            definitions.append(src_text[match.start():_end_of_function(src_text, match.start())])
         defines = "\n".join(re.findall(
-            r"^#define (?:RSTATE|PPCR_MSR|PPCR_SRR0|PPCR_SRR1|PPCR_PC|PPCR_LR|PPCR_CTR)\s+\d+", jit, re.M))
-        defines += "\n" + re.search(r"^#define PPCR_GPR\(n\).+$", jit, re.M).group(0)
-        start = jit.index("/* Fatal/unknown classifier result. */")
-        seam = jit[start:jit.index("uint32_t *emu = jit_code_ptr;", start)]
+            r"^#define (?:RSTATE|PPCR_MSR|PPCR_SRR0|PPCR_SRR1|PPCR_PC|PPCR_LR|PPCR_CTR)\s+\d+", jit_hdr, re.M))
+        defines += "\n" + re.search(r"^#define PPCR_GPR\(n\).+$", jit_hdr, re.M).group(0)
+        start = jit_canon.index("/* Fatal/unknown classifier result. */")
+        seam = jit_canon[start:jit_canon.index("uint32_t *emu = jit.emit.code_ptr;", start)]
         fixture = r'''
 #include <cassert>
 #include <cstdio>
@@ -201,6 +206,12 @@ int main() {
 #include "ppc-codegen-aarch64.h"
 #define SHEEPSHAVER 1
 #include "ns_2337_shutdown_history.h"
+struct JitCompilerState {
+    A64EmitContext emit;
+};
+static inline void emit32(JitCompilerState &jit, uint32_t insn) {
+    a64_emit32(jit.emit, insn);
+}
 extern "C" { uint8_t ns_m18_2337_history_on = HISTORY_ENABLED; }
 static uint32_t expected_msr;
 static const void *expected_state;
@@ -245,21 +256,22 @@ int main(int argc, char **argv) {
     void *code = mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
                       flags, -1, 0);
     assert(code != MAP_FAILED);
-    jit_code_ptr = static_cast<uint32_t *>(code);
+    JitCompilerState jit{};
+    jit.emit.code_ptr = static_cast<uint32_t *>(code);
     // Use the production register convention at the fatal edge. There is no
     // return: the unchanged helper aborts this isolated fixture process.
-    a64_mov_reg(RSTATE, 0);
-    emit_load_imm32(21, 0x6805fff8);
+    a64_mov_reg(jit.emit, RSTATE, 0);
+    emit_load_imm32(jit, 21, 0x6805fff8);
     const uint32_t pc = 0x00ce8e48, width = 4, op = 0x816c0000;
     (void)op;
 SEAM
 #if defined(__APPLE__) && defined(__aarch64__)
-    sys_icache_invalidate(code, reinterpret_cast<char *>(jit_code_ptr) -
+    sys_icache_invalidate(code, reinterpret_cast<char *>(jit.emit.code_ptr) -
                                static_cast<char *>(code));
     pthread_jit_write_protect_np(1);
 #else
     __builtin___clear_cache(static_cast<char *>(code),
-                            reinterpret_cast<char *>(jit_code_ptr));
+                            reinterpret_cast<char *>(jit.emit.code_ptr));
 #endif
     reinterpret_cast<void (*)(void *)>(code)(state);
     return 1;
@@ -271,7 +283,7 @@ SEAM
             cpp, exe = Path(tmp) / "fatal.cpp", Path(tmp) / "fatal"
             cpp.write_text(fixture)
             build = subprocess.run(["c++", "-std=c++11", "-Wall", "-Wextra", "-Werror",
-                                    "-I", str(jit_path.parent), "-I", str(SRC / "include"),
+                                    "-I", str(jit_dir), "-I", str(SRC / "include"),
                                     str(cpp), "-o", str(exe)],
                                    capture_output=True, text=True, timeout=30)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -379,6 +391,8 @@ SEAM
                 "kpx_cpu/guest_isi_live.cpp",
                 "kpx_cpu/guest_instruction_jit_live.h",
                 "kpx_cpu/sheepshaver_glue.cpp",
+                "kpx_cpu/sheepshaver_glue_tests.cpp",
+                "kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp",
                 "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
                 "kpx_cpu/src/cpu/ppc/ppc-execute.cpp",
                 "machine/test_guest_isi_live.cpp",
@@ -407,7 +421,7 @@ SEAM
             {
                 "kpx_cpu/guest_isi_live.cpp",
                 "kpx_cpu/opcode_test_authority.h",
-                "kpx_cpu/sheepshaver_glue.cpp",
+                "kpx_cpu/sheepshaver_glue_tests.cpp",
                 "machine/test_guest_isi_live.cpp",
                 "machine/test_guest_instruction_jit_live.cpp",
                 # A read, in a diagnostic fprintf on the native-vector
@@ -424,7 +438,7 @@ SEAM
         self.assertIn(f"bool {TEST_SCOPE}(void);", header)
         self.assertNotRegex(header, re.compile(r"\b(set|install|enter|leave).*instruction", re.I))
 
-        glue = (SRC / "kpx_cpu/sheepshaver_glue.cpp").read_text(encoding="utf-8")
+        glue = (SRC / "kpx_cpu/sheepshaver_glue_tests.cpp").read_text(encoding="utf-8")
         # The backing bit and both writes remain translation-unit private. The
         # public surface is the const query above, never an authority setter.
         self.assertRegex(
@@ -563,6 +577,7 @@ SEAM
                 "kpx_cpu/guest_isi_live.cpp",
                 "kpx_cpu/guest_isi_live.h",
                 "kpx_cpu/sheepshaver_glue.cpp",
+                "kpx_cpu/sheepshaver_glue_tests.cpp",
                 "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
                 "kpx_cpu/src/cpu/ppc/ppc-execute.cpp",
                 # WP3 Stage 3 offline fixture (#3116): defines a stub that returns
@@ -579,7 +594,7 @@ SEAM
             {
                 "kpx_cpu/guest_isi_live.cpp",
                 "kpx_cpu/guest_isi_live.h",
-                "kpx_cpu/sheepshaver_glue.cpp",
+                "kpx_cpu/sheepshaver_glue_tests.cpp",
                 "machine/test_guest_isi_live.cpp",
             },
         )
@@ -589,7 +604,7 @@ SEAM
                 "kpx_cpu/guest_isi_live.cpp",
                 "kpx_cpu/guest_isi_live.h",
                 "kpx_cpu/guest_instruction_jit_live.cpp",
-                "kpx_cpu/sheepshaver_glue.cpp",
+                "kpx_cpu/sheepshaver_glue_tests.cpp",
                 "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
                 "machine/test_guest_instruction_jit_live.cpp",
             },
@@ -599,6 +614,7 @@ SEAM
             "kpx_cpu/guest_isi_live.h",
             "kpx_cpu/guest_instruction_jit_live.cpp",
             "kpx_cpu/sheepshaver_glue.cpp",
+            "kpx_cpu/sheepshaver_glue_tests.cpp",
             "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
             "kpx_cpu/src/cpu/ppc/ppc-execute.cpp",
             "machine/test_guest_isi_live.cpp",
@@ -749,17 +765,17 @@ SEAM
             finalize,
             {"kpx_cpu/guest_instruction_jit_live.cpp",
              "kpx_cpu/guest_instruction_jit_live.h",
+             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fixtures.cpp",
              "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
-             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp",
              "machine/test_guest_instruction_jit_live.cpp"},
         )
-        # ppc-jit.cpp is on that list for exactly one reason: the NS_TEST_
-        # ROUTING_BOUND opcode-harness fixture finalizes the session it was
-        # handed. File granularity cannot say that, so pin it here -- otherwise
-        # the canonical emitter itself could start finalizing (i.e. sealing its
-        # own intent session) and this set would not move.
+        # ppc-jit-fixtures.cpp is on that list for exactly one reason: the
+        # NS_TEST_ROUTING_BOUND opcode-harness fixture finalizes the session it
+        # was handed. File granularity cannot say that, so pin it here --
+        # otherwise the canonical emitter itself could start finalizing (i.e.
+        # sealing its own intent session) and this set would not move.
         jit_source = (
-            SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+            SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fixtures.cpp"
         ).read_text(encoding="utf-8")
         fixture_start = jit_source.index("void ppc_jit_routing_bound_run(")
         fixture_end = _end_of_function(jit_source, fixture_start)
@@ -770,12 +786,13 @@ SEAM
             probe,
             {"kpx_cpu/guest_instruction_jit_live.cpp",
              "kpx_cpu/guest_instruction_jit_live.h",
-             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp",
+             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp",
              "machine/test_guest_instruction_jit_live.cpp"},
         )
         self.assertEqual(
             compile_users,
-            {"kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp",
+            {"kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp",
+             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fixtures.cpp",
              "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.h",
              "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp"},
         )
@@ -786,26 +803,28 @@ SEAM
         self.assertEqual(
             includers,
             {"kpx_cpu/guest_instruction_jit_live.cpp",
-             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp",
-             "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
              "kpx_cpu/sheepshaver_glue.cpp",
+             "kpx_cpu/sheepshaver_glue_tests.cpp",
+             "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h",
+             "kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp",
+             "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
              "machine/test_guest_instruction_jit_live.cpp"},
         )
         # fd47af7ca gave the glue the include so the #1151 native-cache fixture
         # can WRITE OUT the cache counters it is measuring. Including the header
         # is not holding a session, so pin the difference rather than accept the
-        # file wholesale: the glue may name the read-only observation calls and
-        # none of the session lifecycle.
-        glue_code = code_only(
-            (SRC / "kpx_cpu/sheepshaver_glue.cpp").read_text(encoding="utf-8")
-        )
-        for entry in (A64_BEGIN, A64_PROBE, A64_FINALIZE, A64_DISCARD,
-                      A64_COMPILE, "GuestInstructionJitLiveSession"):
-            self.assertNotIn(entry, glue_code, entry)
+        # file wholesale: the glue and its extracted test TU may name the
+        # read-only observation calls and none of the session lifecycle.
+        for glue_name in ("kpx_cpu/sheepshaver_glue.cpp",
+                          "kpx_cpu/sheepshaver_glue_tests.cpp"):
+            glue_code = code_only((SRC / glue_name).read_text(encoding="utf-8"))
+            for entry in (A64_BEGIN, A64_PROBE, A64_FINALIZE, A64_DISCARD,
+                          A64_COMPILE, "GuestInstructionJitLiveSession"):
+                self.assertNotIn(entry, glue_code, f"{glue_name}: {entry}")
 
     def test_canonical_a64_emitter_has_no_raw_fetch_or_publication(self):
         implementation = (
-            SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+            SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp"
         ).read_text(encoding="utf-8")
         start = implementation.index(
             "ppc_jit_aarch64_compile_canonical("
@@ -836,19 +855,22 @@ SEAM
         # no longer exists anywhere in the tree.
         self.assertIn("NsPpcOpcodeHasArchitecturalDataAccess(op)", body)
         self.assertIn("!session->data_real_mode()", body)
-        self.assertIn("emit_inline_interp_call(op, cur_pc - 4u)", body)
+        self.assertIn("emit_inline_interp_call(jit, op, cur_pc - 4u)", body)
         # DR1 memory deopt is an immediate interpreter bridge and terminal;
         # DR0 may use native compile_one under the sealed session policy.
         deopt = body.index("const bool vm_data_deopt")
         native = body.index("const bool native = scalar_terminated ||", deopt)
         fallback = body.index("if (!native)", native)
-        bridge = body.index("emit_inline_interp_call(op, cur_pc - 4u)", fallback)
+        bridge = body.index("emit_inline_interp_call(jit, op, cur_pc - 4u)", fallback)
         terminal = body.index("all_paths_exit = true", bridge)
         self.assertEqual(
             [deopt, native, fallback, bridge, terminal],
             sorted([deopt, native, fallback, bridge, terminal]),
         )
-        self.assertIn("case 146: /* mtmsr */", implementation)
+        alu_impl = (
+            SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp"
+        ).read_text(encoding="utf-8")
+        self.assertIn("case 146: /* mtmsr */", alu_impl)
         self.assertIn("rfi and isync are intentionally absent", implementation)
         for case in (32, 36, 34, 38, 40, 42, 44):
             self.assertIn("case %d:" % case, implementation)
@@ -860,9 +882,9 @@ SEAM
         self.assertIn("VM_DATA_MMIO_SLOW", implementation)
         self.assertIn("VM_DATA_CANONICAL_SLOW", implementation)
         self.assertIn("ppc_jit_canonical_scalar_fatal", implementation)
-        self.assertIn("emit_inline_interp_call(op, pc)", implementation)
-        self.assertIn("a64_str_w_imm(16, RSTATE, PPCR_PC)", implementation)
-        self.assertIn("emit_bare_epilogue();", implementation)
+        self.assertIn("emit_inline_interp_call(jit, op, pc)", implementation)
+        self.assertIn("a64_str_w_imm(jit.emit, 16, RSTATE, PPCR_PC)", implementation)
+        self.assertIn("emit_bare_epilogue(jit);", implementation)
 
         # The CPU obtains, compiles, finalizes and immediately invokes one
         # session. A successful marker is after final closure and before entry.
@@ -948,7 +970,7 @@ SEAM
         self.assertIn("s3_emu_after=99aabbcc s3_physical_after=0badf00d", runner)
         self.assertIn('[ "$total" -eq 46 ]', runner)
 
-        glue = (SRC / "kpx_cpu/sheepshaver_glue.cpp").read_text(
+        glue = (SRC / "kpx_cpu/sheepshaver_glue_tests.cpp").read_text(
             encoding="utf-8"
         )
         self.assertIn('getenv("NS_GUEST_INSTRUCTION_A64")', glue)

@@ -69,9 +69,13 @@ else
     make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" >"$RUN_DIR/build.log" 2>&1 || true
     # Compile JIT-specific objects with USE_AARCH64_JIT
     JITDIR="../kpx_cpu/src/cpu/jit/aarch64"
-    g++ -c -o obj/ppc-jit.o "$JITDIR/ppc-jit.cpp" -I"$JITDIR" -DHAVE_CONFIG_H -g -O2 -std=c++11 >>"$RUN_DIR/build.log" 2>&1
+    for src in ppc-jit.cpp ppc-jit-ra.cpp ppc-jit-fp-vec.cpp ppc-jit-mem.cpp ppc-jit-branches.cpp ppc-jit-alu.cpp ppc-jit-canonical.cpp ppc-jit-fixtures.cpp; do
+        g++ -c -o "obj/${src%.cpp}.o" "$JITDIR/$src" -I"$JITDIR" -DHAVE_CONFIG_H -g -O2 -std=c++11 >>"$RUN_DIR/build.log" 2>&1
+    done
     g++ -c -o obj/ppc-cpu.o ../kpx_cpu/src/cpu/ppc/ppc-cpu.cpp -I../include -I. -I.. -I../CrossPlatform -I../kpx_cpu/include -I../kpx_cpu/src -DHAVE_CONFIG_H -DUSE_AARCH64_JIT -g -O2 >>"$RUN_DIR/build.log" 2>&1
+    g++ -c -o obj/ppc-cpu-observers.o ../kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp -I../include -I. -I.. -I../CrossPlatform -I../kpx_cpu/include -I../kpx_cpu/src -DHAVE_CONFIG_H -DUSE_AARCH64_JIT -g -O2 >>"$RUN_DIR/build.log" 2>&1
     g++ -c -o obj/sheepshaver_glue.o ../kpx_cpu/sheepshaver_glue.cpp -I../include -I. -I.. -I../CrossPlatform -I../kpx_cpu/include -I../kpx_cpu/src -DHAVE_CONFIG_H -DUSE_AARCH64_JIT -g -O2 >>"$RUN_DIR/build.log" 2>&1
+    g++ -c -o obj/sheepshaver_glue_tests.o ../kpx_cpu/sheepshaver_glue_tests.cpp -I../include -I. -I.. -I../CrossPlatform -I../kpx_cpu/include -I../kpx_cpu/src -DHAVE_CONFIG_H -DUSE_AARCH64_JIT -g -O2 >>"$RUN_DIR/build.log" 2>&1
     # Final link
     if ! g++ -o SheepShaver obj/*.o -lpthread -lm -lSDL2 -lgtk-x11-2.0 -lgdk-x11-2.0 -lpangocairo-1.0 -latk-1.0 -lcairo -lgdk_pixbuf-2.0 -lgio-2.0 -lpangoft2-1.0 -lpango-1.0 -lgobject-2.0 -lglib-2.0 -lharfbuzz -lvncserver -lfontconfig -lfreetype >>"$RUN_DIR/build.log" 2>&1; then
         echo "METRIC build_ok=0"

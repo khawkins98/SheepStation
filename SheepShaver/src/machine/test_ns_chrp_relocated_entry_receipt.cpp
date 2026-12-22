@@ -126,13 +126,13 @@ int main()
 	assert_order(cpu,"ns_chrp_relocated_entry_observe((uint32_t)bi->pc,",
 	             "bi->di[k].execute(this, bi->di[k].opcode);");
 	const std::string jit=source("../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp");
-	assert_order(jit,"emit_entry_spcflags_poll(pc);",
-	             "emit_chrp_relocated_entry_observer(pc);");
-	assert_order(jit,"emit_chrp_relocated_entry_observer(pc);",
+	assert_order(jit,"emit_entry_spcflags_poll(jit, pc);",
+	             "emit_chrp_relocated_entry_observer(jit, pc);");
+	assert_order(jit,"emit_chrp_relocated_entry_observer(jit, pc);",
 	             "/* Only the two configured semantic boundary blocks pay for this call.");
 	assert(jit.find("strcmp(e, \"1\") == 0 || strcmp(e, \"0\") == 0")!=std::string::npos);
-	assert_order(jit,"a64_ldr_w_imm(1, RSTATE, PPCR_GPR(4));",
-	             "a64_ldr_w_imm(2, RSTATE, PPCR_GPR(9));");
+	assert_order(jit,"a64_ldr_w_imm(jit.emit, 1, RSTATE, PPCR_GPR(4));",
+	             "a64_ldr_w_imm(jit.emit, 2, RSTATE, PPCR_GPR(9));");
 	const std::string glue=source("../kpx_cpu/sheepshaver_glue.cpp");
 	const std::string::size_type functional=glue.find("void ns_m18_capture_trampoline_hwinfo");
 	assert(functional!=std::string::npos);

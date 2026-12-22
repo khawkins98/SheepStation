@@ -69,7 +69,11 @@ def strip_comments(text):
 #     #2967 (make test-jit-flush-wake); this lane drives the requests against the probe.
 # (c) compile-time refusals, also driven behaviourally (XLATE: the fixture's xlate case; NewClassic:
 #     the NS_MACHINE=newclassic refusing environment below); the pins name the exact predicate.
-jit = strip_comments(read('kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp'))
+jit_dir = here.parent / 'src' / 'kpx_cpu' / 'src' / 'cpu' / 'jit' / 'aarch64'
+jit = strip_comments('\n'.join(
+    p.read_text() for p in sorted(jit_dir.glob('ppc-jit*.[ch]*'))
+    if p.name != 'ppc-jit-fixtures.cpp'
+))
 i = jit.index('static inline bool jit_indirect_lookup_site_ok(uint32_t pc)')
 ok_body = jit[i:jit.index('\n}\n', i)]
 assert 'MachineProfileIsNewClassic()' in ok_body, 'NewClassic (PkCountHook) not refused'
@@ -95,15 +99,17 @@ assert re.search(r'const int rom_area_idx = guest_xlate_add_aperture\("rom-area"
 #     the dispatcher's own latch (not a constant or a second parser), and that latch is still the only
 #     arming input of the custody predicate the dispatcher tests.
 def body_of(text, head):
-    i = text.index(head)
+    m = re.search(head, text, re.M)
+    assert m, f'missing {head}'
+    i = m.start()
     return text[i:text.index('\n}\n', i)]
-stub_body = body_of(jit, 'static void emit_ilk_ram_stub(void)')
+stub_body = body_of(jit, r'^(?:static\s+)?void emit_ilk_ram_stub\([^)]*\)')
 assert re.search(r'if \(!jit_indirect_lookup_ram_tgt_enabled\(\)[^;]*jit_ilk_ram_nk_copy_refused\(\)\)\s*\{[^{}]*?return;\s*\}',
                  stub_body), 'RAM stub lays without the NS_M18_NK_COPY_ACCESS refusal'
-site_body = body_of(jit, 'static bool jit_indirect_lookup_ram_tgt_site(void)')
+site_body = body_of(jit, r'^(?:static\s+)?bool jit_indirect_lookup_ram_tgt_site\(void\)')
 assert 'jit_ilk_ram_nk_copy_refused()' in site_body and 'JIT_ILK_RAM_REFUSE_NK_COPY' in site_body, \
     'RAM site refusal lost the nk_copy_access reason'
-nk_body = body_of(jit, 'static inline bool jit_ilk_ram_nk_copy_refused(void)')
+nk_body = body_of(jit, r'^(?:static\s+inline\s+|static\s+)?bool jit_ilk_ram_nk_copy_refused\(void\)')
 assert 's_ilk_ram_nk_copy = ns_nk_copy_access_requested_latched() ? 1 : 0;' in nk_body, \
     'NK copy refusal no longer reads the dispatcher latch'
 assert re.search(r'extern "C" int ns_nk_copy_access_requested_latched\(void\) \{\s*'
@@ -118,17 +124,16 @@ assert re.search(r'jit_runtime_enabled\(\) &&\s*!ns_nk_copy_access_active\(regs_
 #     reappear; the lay-time v02.27 refusal is kept unchanged; the arm reads RAMBase/RAMSize now.
 assert '*key = ns_xl_ir0_key(pc);' in exe, 'C writer no longer keys IR=0 through ns_xl_ir0_key'
 assert 'const bool ram_pc = ns_xl_is_ram_pc(pc);' in exe, 'C writer no longer reads ns_xl_is_ram_pc'
-assert 'emit_load_imm32(RTMP1, (int32_t)NS_XL_RAM_PC_LIMIT);' in stub_body, 'RAM stub limit drifted from NS_XL_RAM_PC_LIMIT'
+assert re.search(r'emit_load_imm32\((?:jit,\s*)?RTMP1,\s*\(int32_t\)NS_XL_RAM_PC_LIMIT\);', stub_body), 'RAM stub limit drifted from NS_XL_RAM_PC_LIMIT'
 cpu = strip_comments(read('kpx_cpu/src/cpu/ppc/ppc-cpu.cpp'))
 assert 'ns_vector_route' not in cpu, 'retired ns_vector_route reappeared in ppc-cpu.cpp'
 assert 'ns_vector_custody_latched' not in cpu, 'retired ns_vector_custody_latched reappeared in ppc-cpu.cpp'
-assert 'ns_vector_custody_latched' not in jit, 'retired ns_vector_custody_latched reappeared in ppc-jit.cpp'
-v27 = body_of(jit, 'static inline bool jit_ilk_ram_ir0_v0227(void)')
+assert 'ns_vector_custody_latched' not in jit, 'retired ns_vector_custody_latched reappeared in ppc-jit'
+v27 = body_of(jit, r'(?:static\s+inline\s+|static\s+)?bool jit_ilk_ram_ir0_v0227\(void\)')
 assert 'return RomCompatIsV0227() || ns_opcode_test_v0227_data_mmu_scope_active();' in v27, 'v02.27 refusal inputs'
-assert 'emit_load_imm64(RTMP0, (uint64_t)(uintptr_t)&RAMBase);' in stub_body
-assert 'emit_load_imm64(RTMP0, (uint64_t)(uintptr_t)&RAMSize);' in stub_body
-assert 'NS_XL_IR0_KEY_PAGE_MASK == 0xfffff000u && NS_XL_IR0_KEY_MODE == 0u' in read(
-    'kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp'), 'IR=0 key encoding no longer pinned to the helper'
+assert re.search(r'emit_load_imm64\((?:jit,\s*)?RTMP0,\s*\(uint64_t\)\(uintptr_t\)&RAMBase\);', stub_body)
+assert re.search(r'emit_load_imm64\((?:jit,\s*)?RTMP0,\s*\(uint64_t\)\(uintptr_t\)&RAMSize\);', stub_body)
+assert 'NS_XL_IR0_KEY_PAGE_MASK == 0xfffff000u && NS_XL_IR0_KEY_MODE == 0u' in jit, 'IR=0 key encoding no longer pinned to the helper'
 print('indirect-lookup source pins: PASS (XLATE RAM-source admission, rom-area record, NewClassic refusal, '
       'RAM stub NK copy-access refusal, IR=0 arm key/custody/v02.27/range inputs)')
 

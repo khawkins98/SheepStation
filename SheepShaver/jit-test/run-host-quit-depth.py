@@ -61,7 +61,7 @@ def strip_comments(t):
 
 
 src = Path(__file__).resolve().parent.parent / 'src'
-gl = strip_comments((src / 'kpx_cpu/sheepshaver_glue.cpp').read_text())
+gl = strip_comments((src / 'kpx_cpu/sheepshaver_glue_internal.h').read_text())
 mu = strip_comments((src / 'Unix/main_unix.cpp').read_text())
 assert re.search(r'void request_exec_return\(\)\s*\{\s*spcflags\(\)\.set\(SPCFLAG_CPU_TERMINAL_UNWIND\);\s*\}', gl), \
     'request_exec_return must set SPCFLAG_CPU_TERMINAL_UNWIND'

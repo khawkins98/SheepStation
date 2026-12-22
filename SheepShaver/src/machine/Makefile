@@ -62,6 +62,7 @@ TESTS += test_ns_chrp_execution_authority test_chrp_access_ledger
 TESTS += test_edp_redirect
 TESTS += test_kdp_inforec_alias
 TESTS += test_irp_redirect
+TESTS += test_cpu_boot_state
 TESTS += test_ns_diag_guest_span
 TESTS += test_ns_memretry_token
 TESTS += test_ns_apr_ext_bound
@@ -300,6 +301,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_checkload_xlate_staging
 	./test_mmio_access_pc
 	./test_irp_redirect
+	./test_cpu_boot_state
 	./test_wp4_arena_poll_budget
 	./test_pk_vec_state
 	./test_pk_device_tree
@@ -1195,6 +1197,9 @@ test_kdp_inforec_alias: test_kdp_inforec_alias.cpp ../include/ns_kdp_inforec_ali
 
 test_irp_redirect: test_irp_redirect.cpp edp_redirect.cpp ../include/ns_irp_redirect.h ../include/ns_wp3.h ../include/edp_redirect.h ../include/host_mapping_probe.h
 	$(call link_with_deps,-Wextra -Werror,test_irp_redirect.cpp edp_redirect.cpp)
+
+test_cpu_boot_state: test_cpu_boot_state.cpp ../kpx_cpu/src/cpu/ppc/cpu_boot_state.hpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_boot_state.cpp
 
 test_wp4_arena_poll_budget: test_wp4_arena_poll_budget.cpp ../include/wp4_arena_poll_budget.h ../include/wp4_ext_trial.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wextra -Werror -o $@ test_wp4_arena_poll_budget.cpp

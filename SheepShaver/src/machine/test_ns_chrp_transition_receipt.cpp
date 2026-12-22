@@ -89,8 +89,9 @@ int main() {
 	assert_after(execute, "pc() = new_pc;", "ns_chrp_transition_rfi_post_observe(regs_ptr())");
 	assert(cpu.find("NsChrpTransitionWritePacket(g_ns_chrp_transition, stderr)") != std::string::npos);
 	assert(cpu.find("NsChrpTransitionFinalizeToStream(&g_ns_chrp_transition, stderr)") != std::string::npos);
-	const std::string jit=source("../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp");
-	assert(jit.find("Unknown SPR (incl. SDR1/IBAT/DBAT): fall back") != std::string::npos);
-	assert(jit.find("Branches, rfi and isync are intentionally absent.") != std::string::npos);
+	const std::string jit_alu=source("../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp");
+	const std::string jit_canon=source("../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp");
+	assert(jit_alu.find("Unknown SPR (incl. SDR1/IBAT/DBAT): fall back") != std::string::npos);
+	assert(jit_canon.find("Branches, rfi and isync are intentionally absent.") != std::string::npos);
 	puts("PASS chrp transition receipt: matched/diverged/incomplete/off and live-seam controls");
 }

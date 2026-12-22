@@ -441,6 +441,128 @@ class MachTimerTest(unittest.TestCase):
                 self.fail(f"test_mach_timer failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
             self.assertIn("test_mach_timer_bin: PASS", proc.stdout)
 
+    def test_posix_timer_condvar_wake_and_exit_join(self):
+        posix_sysdeps = SYSDEPS_H.replace(
+            "#define PRECISE_TIMING_MACH 1\n",
+            "#define PRECISE_TIMING_POSIX 1\n",
+        ).replace(
+            "typedef mach_timespec_t tm_time_t;\n",
+            "typedef struct timespec tm_time_t;\n",
+        )
+        posix_harness = r"""
+#include "sysdeps.h"
+#include "timer.h"
+#include "macos_util.h"
+#include "main.h"
+#include "cpu_emulation.h"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+static uint8 g_mem[4096];
+uint16 ReadMacInt16(uint32 addr) { uint16 v; memcpy(&v, g_mem + addr, 2); return __builtin_bswap16(v); }
+uint32 ReadMacInt32(uint32 addr) { uint32 v; memcpy(&v, g_mem + addr, 4); return __builtin_bswap32(v); }
+void WriteMacInt16(uint32 addr, uint16 val) { uint16 b = __builtin_bswap16(val); memcpy(g_mem + addr, &b, 2); }
+void WriteMacInt32(uint32 addr, uint32 val) { uint32 b = __builtin_bswap32(val); memcpy(g_mem + addr, &b, 4); }
+void Execute68k(uint32, M68kRegisters *) {}
+
+void timer_current_time(tm_time_t &t) { clock_gettime(CLOCK_REALTIME, &t); }
+void timer_add_time(tm_time_t &res, tm_time_t a, tm_time_t b) {
+    res.tv_sec = a.tv_sec + b.tv_sec;
+    res.tv_nsec = a.tv_nsec + b.tv_nsec;
+    if (res.tv_nsec >= 1000000000L) { res.tv_sec++; res.tv_nsec -= 1000000000L; }
+}
+void timer_sub_time(tm_time_t &res, tm_time_t a, tm_time_t b) {
+    res.tv_sec = a.tv_sec - b.tv_sec;
+    res.tv_nsec = a.tv_nsec - b.tv_nsec;
+    if (res.tv_nsec < 0) { res.tv_sec--; res.tv_nsec += 1000000000L; }
+}
+int timer_cmp_time(tm_time_t a, tm_time_t b) {
+    if (a.tv_sec != b.tv_sec) return (a.tv_sec > b.tv_sec) ? 1 : -1;
+    if (a.tv_nsec != b.tv_nsec) return (a.tv_nsec > b.tv_nsec) ? 1 : -1;
+    return 0;
+}
+void timer_mac2host_time(tm_time_t &res, int32 mactime) {
+    if (mactime > 0) {
+        res.tv_sec = mactime / 1000;
+        res.tv_nsec = (mactime % 1000) * 1000000L;
+    } else {
+        uint64 us = (uint64)(-mactime);
+        res.tv_sec = (time_t)(us / 1000000ull);
+        res.tv_nsec = (long)((us % 1000000ull) * 1000ull);
+    }
+}
+int32 timer_host2mac_time(tm_time_t hosttime) {
+    if (hosttime.tv_sec < 0) return 0;
+    return (int32)(hosttime.tv_sec * 1000 + hosttime.tv_nsec / 1000000L);
+}
+bool TimerPacedClockActive(void) { return false; }
+
+std::atomic<uint32> InterruptFlags{0};
+static std::atomic<int> g_triggers{0};
+void SetInterruptFlag(uint32 flag) { InterruptFlags.fetch_or(flag); }
+void TriggerInterrupt(void) { g_triggers.fetch_add(1); }
+
+int main() {
+    TimerInit();
+    // Arm a far (5000 ms) timer, then call TimerExit() immediately.
+    // Cooperative condvar teardown must wake and join within milliseconds.
+    WriteMacInt16(0x200 + 4, 0);
+    InsTime(0x200, 0xa058);
+    PrimeTime(0x200, 5000);
+    auto t0 = std::chrono::steady_clock::now();
+    TimerExit();
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    assert(ms < 1000);
+    assert(g_triggers.load() == 0);
+
+    // Re-init and verify near (5 ms) timer fires before cooperative exit.
+    TimerInit();
+    WriteMacInt16(0x200 + 4, 0);
+    InsTime(0x200, 0xa058);
+    PrimeTime(0x200, 5);
+    for (int i = 0; i < 100 && g_triggers.load() == 0; ++i)
+        usleep(2000);
+    assert(g_triggers.load() >= 1);
+    TimerExit();
+    printf("test_posix_timer_bin: PASS exit_ms=%lld\n", (long long)ms);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "sysdeps.h").write_text(posix_sysdeps, encoding="utf-8")
+            (td / "macos_util.h").write_text(MACOS_UTIL_H, encoding="utf-8")
+            (td / "main.h").write_text(MAIN_H, encoding="utf-8")
+            (td / "cpu_emulation.h").write_text(CPU_EMULATION_H, encoding="utf-8")
+            (td / "ns_detlog.h").write_text(NS_DETLOG_H, encoding="utf-8")
+            (td / "harness.cpp").write_text(posix_harness, encoding="utf-8")
+            cxx = os.environ.get("CXX", "c++")
+            common_flags = ["-std=c++14", "-O2", "-Wall", "-I" + str(td), "-I" + str(INC_DIR)]
+            exe = td / "test_posix_timer"
+            subprocess.run(
+                [cxx, *common_flags, "-pthread",
+                 str(TIMER_CPP), str(td / "harness.cpp"), "-o", str(exe)],
+                check=True,
+                timeout=120,
+            )
+            proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("test_posix_timer_bin: PASS", proc.stdout)
+
+    def test_zero_pthread_cancel_calls_in_src(self):
+        src_root = ROOT / "SheepShaver/src"
+        for path in src_root.rglob("*"):
+            if path.suffix not in (".c", ".cc", ".cpp", ".h", ".hpp", ".m", ".mm"):
+                continue
+            if path.name == "sheepthreads.c":
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("pthread_cancel(", text, f"unexpected pthread_cancel( in {path}")
+            self.assertNotIn("pthread_testcancel(", text, f"unexpected pthread_testcancel( in {path}")
+
 
 if __name__ == "__main__":
     unittest.main()

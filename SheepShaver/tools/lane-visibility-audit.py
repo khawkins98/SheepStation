@@ -262,6 +262,10 @@ class Model(object):
         self.path = path
         with open(path, "r", errors="replace") as fh:
             raw = fh.read()
+        obs_path = os.path.join(os.path.dirname(path), "ppc-cpu-observers.cpp")
+        if os.path.isfile(obs_path):
+            with open(obs_path, "r", errors="replace") as fh:
+                raw = raw + "\n" + fh.read()
         self.raw = raw
         self.code = LSM.strip_noncode(raw)
         self.line_starts = LSM.line_index(self.code)

@@ -113,18 +113,15 @@ public:
 	virtual ~XSERDPort()
 	{
 		/* Set quitting, wake any worker blocked in poll() via cancel pipes,
-		 * and wake each active worker before cancelling/joining, matching
+		 * and wake each active worker cooperatively before joining, matching
 		 * open()'s error unwind and close(): without quitting, an aborted
-		 * Mach semaphore_wait can fall through to a stale command; without
-		 * sem_post, builds without HAVE_PTHREAD_CANCEL hang in join. */
+		 * semaphore_wait can fall through to a stale command; without
+		 * sem_post, workers hang in join. */
 		quitting = true;
 		signal_all_cancel_pipes();
 		if (input_thread_active) {
 			input_thread_cancel = true;
 			sem_post(&input_signal);
-#ifdef HAVE_PTHREAD_CANCEL
-			pthread_cancel(input_thread);
-#endif
 			pthread_join(input_thread, NULL);
 			sem_destroy(&input_signal);
 			input_thread_active = false;
@@ -132,9 +129,6 @@ public:
 		if (output_thread_active) {
 			output_thread_cancel = true;
 			sem_post(&output_signal);
-#ifdef HAVE_PTHREAD_CANCEL
-			pthread_cancel(output_thread);
-#endif
 			pthread_join(output_thread, NULL);
 			sem_destroy(&output_signal);
 			output_thread_active = false;
@@ -328,36 +322,19 @@ int16 XSERDPort::open(uint16 config)
 	return noErr;
 
 open_error:
-	/* Stop any started worker the way close() does: set quitting, then wake
-	 * it, before joining. A worker may already be asleep on its command
-	 * semaphore, and without both steps two configurations go wrong:
-	 * - Built without HAVE_PTHREAD_CANCEL, nothing wakes the worker, so
-	 *   pthread_join (and the guest's Open) hangs forever.
-	 * - macOS builds (configure defines HAVE_PTHREAD_CANCEL): pthread_cancel
-	 *   makes the Mach semaphore_wait return KERN_ABORTED. That is not a
-	 *   cancellation point, so the worker went past its quitting check and
-	 *   started a command from input_pb/output_pb, which no prime call has
-	 *   set for this open (unset, or left from an earlier session), until
-	 *   read()/write() acted on the cancel. Join did return there.
-	 * With quitting set first, a worker woken by either route leaves at its
-	 * check. */
+	/* Stop any started worker cooperatively the way close() does: set quitting
+	 * and wake both cancel pipes and semaphores before joining. */
 	quitting = true;
 	signal_all_cancel_pipes();
 	if (input_thread_active) {
 		input_thread_cancel = true;
 		sem_post(&input_signal);
-#ifdef HAVE_PTHREAD_CANCEL
-		pthread_cancel(input_thread);
-#endif
 		pthread_join(input_thread, NULL);
 		input_thread_active = false;
 	}
 	if (output_thread_active) {
 		output_thread_cancel = true;
 		sem_post(&output_signal);
-#ifdef HAVE_PTHREAD_CANCEL
-		pthread_cancel(output_thread);
-#endif
 		pthread_join(output_thread, NULL);
 		output_thread_active = false;
 	}
@@ -723,16 +700,13 @@ int16 XSERDPort::status(uint32 pb, uint32 dce, uint16 code)
 
 int16 XSERDPort::close()
 {
-	// Kill threads (wake any worker blocked in poll() via cancel pipes as well
-	// as waking command semaphores before joining).
+	// Kill threads cooperatively (wake any worker blocked in poll() via cancel
+	// pipes as well as waking command semaphores before joining).
 	quitting = true;
 	signal_all_cancel_pipes();
 	if (input_thread_active) {
 		input_thread_cancel = true;
 		sem_post(&input_signal);
-#ifdef HAVE_PTHREAD_CANCEL
-		pthread_cancel(input_thread);
-#endif
 		pthread_join(input_thread, NULL);
 		input_thread_active = false;
 		sem_destroy(&input_signal);
@@ -740,9 +714,6 @@ int16 XSERDPort::close()
 	if (output_thread_active) {
 		output_thread_cancel = true;
 		sem_post(&output_signal);
-#ifdef HAVE_PTHREAD_CANCEL
-		pthread_cancel(output_thread);
-#endif
 		pthread_join(output_thread, NULL);
 		output_thread_active = false;
 		sem_destroy(&output_signal);
@@ -1142,12 +1113,8 @@ void *XSERDPort::input_func(void *arg)
 			if (s->quitting)
 				break;
 #if defined(__MACH__) && defined(__APPLE__)
-			if (wait_res == KERN_ABORTED) {
-#ifdef HAVE_PTHREAD_CANCEL
-				pthread_testcancel();
-#endif
+			if (wait_res == KERN_ABORTED)
 				continue;
-			}
 #else
 			if (wait_res == -1 && errno == EINTR)
 				continue;
@@ -1286,12 +1253,8 @@ void *XSERDPort::output_func(void *arg)
 			if (s->quitting)
 				break;
 #if defined(__MACH__) && defined(__APPLE__)
-			if (wait_res == KERN_ABORTED) {
-#ifdef HAVE_PTHREAD_CANCEL
-				pthread_testcancel();
-#endif
+			if (wait_res == KERN_ABORTED)
 				continue;
-			}
 #else
 			if (wait_res == -1 && errno == EINTR)
 				continue;

@@ -159,14 +159,26 @@ static void test_wp3_stage8_selector(void)
 {
 	char out[512];
 
-	/* Default (unset): Stage 8 irp-one-page stays OFF and receipt is unchanged. */
+	/* Default (unset): Stage 8 irp-one-page stays OFF in ns_wp3_irp_one_page(),
+	 * while #2041 graduation enables ns_wp3_irp_one_page_effective(true) on
+	 * Coherent Memory and keeps Routed/non-XLATE (false) off. */
 	init_wp3_capture(NULL, false, true, out, sizeof(out));
 	assert(!ns_wp3_irp_one_page());
+	assert(ns_wp3_irp_one_page_effective(true));
+	assert(!ns_wp3_irp_one_page_effective(false));
 	assert(strcmp(out, "[WP3] stages=no-dec-ipl-copy,line,apply,trap-latch,rfi-latch default_on=1\n") == 0);
+
+	/* Explicit NS_WP3 list without irp-one-page serves as A/B rollback. */
+	init_wp3_capture("no-dec-ipl-copy,line,apply,trap-latch,rfi-latch", false, true, out, sizeof(out));
+	assert(!ns_wp3_irp_one_page());
+	assert(!ns_wp3_irp_one_page_effective(true));
+	assert(!ns_wp3_irp_one_page_effective(false));
 
 	/* Explicit irp-one-page alone (line and apply are permanent). */
 	init_wp3_capture("irp-one-page", false, true, out, sizeof(out));
 	assert(ns_wp3_irp_one_page() && !ns_wp3_edp_one_page() && !ns_wp3_rfi_latch());
+	assert(ns_wp3_irp_one_page_effective(true));
+	assert(!ns_wp3_irp_one_page_effective(false));
 	assert(strcmp(out, "[WP3] stages=line,apply,irp-one-page default_on=1\n") == 0);
 
 	/* VM-off Coherent stack: default stages + rfi-latch + irp-one-page. */

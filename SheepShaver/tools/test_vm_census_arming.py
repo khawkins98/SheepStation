@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp'
+SOURCE = Path(__file__).resolve().parents[1] / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp'
 PRELUDE = r'''
 #include <cassert>
 #include <cstdint>
@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
 class CensusArmingTest(unittest.TestCase):
     def run_fixture(self, negative=False):
         source = SOURCE.read_text()
-        start = source.index('static void ns_vm_selector_census_arm(void)\n{')
+        start = source.index('void ns_vm_selector_census_arm(void)\n{')
         body = source[start:source.index('\n}\n', start) + 2]
         if negative:
             needle = '\ts_vm_sel_census_state = (e && *e && *e != \'0\') ? 1 : 0;'
@@ -94,7 +94,7 @@ class CensusArmingTest(unittest.TestCase):
         needle = '\t\ts_dr_arena_hook_armed = (s_ui_auth_state == 1);'
         self.assertIn(needle, source)
         with tempfile.TemporaryDirectory() as d:
-            mutated = Path(d) / 'ppc-cpu.cpp'
+            mutated = Path(d) / 'ppc-cpu-observers.cpp'
             mutated.write_text(source.replace(needle, '\t\t/* removed */'))
             saved = globals()['SOURCE']
             globals()['SOURCE'] = mutated

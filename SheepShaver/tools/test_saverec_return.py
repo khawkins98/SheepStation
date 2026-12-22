@@ -164,11 +164,11 @@ class SaveRecordReturnTest(unittest.TestCase):
         self.assertIn("saverec_return_warn(depth, {pa + 4u, s_srd_exist, inuse});", glue[glue.index("if (depth > 2", end):])
         sigsegv = glue.index("sigsegv_return_t sigsegv_handler(")
         self.assertIn("saverec_return_gap();", glue[sigsegv:glue.index("Screen_fault_handler", sigsegv)])
-        self.assertIn("emit_saverec_return_instruction(cur_pc, op);", jit)
+        self.assertIn("emit_saverec_return_instruction(jit, cur_pc, op);", jit)
         # The callback BLR may clobber cached FPRs (V16-V23); the emitter must
         # drop the FP register cache after the call, not before it.
         emitter = jit.split("static void emit_saverec_return_instruction(", 1)[1].split("\n}", 1)[0]
-        self.assertLess(emitter.index("a64_blr(16);"), emitter.index("ra_fp_reset();"))
+        self.assertLess(emitter.index("a64_blr(jit.emit, 16);"), emitter.index("ra_fp_reset(jit);"))
 
         with tempfile.TemporaryDirectory(prefix="ns-saverec-adapter-") as directory:
             src = Path(directory) / "adapter-test.cpp"

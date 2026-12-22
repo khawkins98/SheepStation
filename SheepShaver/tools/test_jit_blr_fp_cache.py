@@ -27,11 +27,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JIT = ROOT / "src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+JIT_FILES = [
+    JIT.with_name("ppc-jit.cpp"),
+    JIT.with_name("ppc-jit-alu.cpp"),
+    JIT.with_name("ppc-jit-branches.cpp"),
+    JIT.with_name("ppc-jit-canonical.cpp"),
+    JIT.with_name("ppc-jit-fp-vec.cpp"),
+    JIT.with_name("ppc-jit-mem.cpp"),
+    JIT.with_name("ppc-jit-ra.cpp"),
+    JIT.with_name("ppc-jit-internal.h"),
+]
 
-DEF_RE = re.compile(r'^(?:static|extern "C")\b[^;=]*?\b(\w+)\s*\(')
-CALL_RE = re.compile(r"a64_blr\(|emit32\(0xD63F")
+DEF_RE = re.compile(r'^(?:(?:static|inline)\s+|extern\s+"C"\s+)?(?:void|bool|int|uint32_t|uint64_t)\b[^;=]*?\b(\w+)\s*\(')
+CALL_RE = re.compile(r"a64_blr\(|emit32\(jit,\s*0xD63F")
 CALLEE_RE = re.compile(r"&\s*(?:[\w:]+::\s*)*([A-Za-z_]\w*)")
-LOADED_RE = re.compile(r"emit_load_imm64\(\s*\w+\s*,\s*(?:\(uint64_t\))?\s*"
+LOADED_RE = re.compile(r"emit_load_imm64\(\s*jit,\s*\w+\s*,\s*(?:\(uint64_t\))?\s*"
                        r"(?:\(uintptr_t\))?\s*([A-Za-z_]\w*)\s*\)")
 
 # Sites whose code continues, or whose epilogue flushes, after the call: the
@@ -88,9 +98,9 @@ EXEMPT = {
     "lay_mmio_thunk:ppc_jit_mmio_thunk_dispatch": "thunk saves and restores q8-q31 (slim) or q0-q31 (legacy)",
     # These four are in the block compiler; ns_xl_prof_maybe_start is just the
     # last column-0 definition above them.
-    "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_auto_boundary": PROLOGUE,
-    "ns_xl_prof_maybe_start:ppc_jit_aarch64_profile_phase_span_boundary": PROLOGUE,
-    "ns_xl_prof_maybe_start:ppc_jit_aarch64_target_words_hit": PROLOGUE,
+    "ppc_jit_aarch64_compile_body:ppc_jit_aarch64_profile_phase_auto_boundary": PROLOGUE,
+    "ppc_jit_aarch64_compile_body:ppc_jit_aarch64_profile_phase_span_boundary": PROLOGUE,
+    "ppc_jit_aarch64_compile_body:ppc_jit_aarch64_target_words_hit": PROLOGUE,
     "emit_canonical_scalar_terminator:ppc_jit_canonical_scalar_realm": "ra_fp_reset() runs before the call",
     "emit_canonical_scalar_terminator:ns_m18_2337_history_fatal": "fatal arm; " + NO_RETURN,
     "emit_canonical_scalar_terminator:ppc_jit_canonical_scalar_fatal": NO_RETURN,
@@ -106,8 +116,8 @@ COUNTS = {
     "emit_string_x:ns_xlate_jit_miss_stub": 1,
 }
 
-Q_STP = "emit32(0xAD800000u"
-Q_LDP = "emit32(0xACC00000u"
+Q_STP = "emit32(jit, 0xAD800000u"
+Q_LDP = "emit32(jit, 0xACC00000u"
 
 
 def code_part(line):
@@ -146,8 +156,9 @@ def call_sites(text):
 class JitBlrFpCacheTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.text = JIT.read_text()
-        cls.sites = list(call_sites(cls.text))
+        cls.texts = [p.read_text() for p in JIT_FILES]
+        cls.text = "\n".join(cls.texts)
+        cls.sites = [site for t in cls.texts for site in call_sites(t)]
         cls.keys = [key for key, _, _ in cls.sites]
 
     def test_every_blr_site_is_classified(self):
@@ -173,10 +184,10 @@ class JitBlrFpCacheTest(unittest.TestCase):
             starts += [mm.end() for mm in re.finditer(r"\n\s*case [^\n]*:", body[:call])]
             before = body[max(starts):call]
             self.assertTrue(
-                "ra_flush_all();" in before or "ra_fp_flush_all();" in before,
+                "ra_flush_all(jit);" in before or "ra_fp_flush_all(jit);" in before,
                 f"{key}: no FPR flush before the call")
-            reset = body.find("ra_fp_reset();", call)
-            self.assertGreater(reset, call, f"{key}: no ra_fp_reset() after the call")
+            reset = body.find("ra_fp_reset(jit);", call)
+            self.assertGreater(reset, call, f"{key}: no ra_fp_reset(jit) after the call")
             nxt = CALL_RE.search(body, call + 1)
             if nxt:
                 self.assertLess(reset, nxt.start(), f"{key}: reset comes after the next call")
@@ -188,7 +199,7 @@ class JitBlrFpCacheTest(unittest.TestCase):
                 self.assertGreater(stp, body.rfind("&ppc_jit_aarch64_pointer_chase_hit", 0, call))
                 ldp = body.find(Q_LDP, call)
                 self.assertGreater(ldp, call)
-                self.assertLess(ldp, body.index("uint32_t *done = jit_code_ptr;", call))
+                self.assertLess(ldp, body.index("uint32_t *done = jit.emit.code_ptr;", call))
                 return
         self.fail("pointer-chase site not found")
 
@@ -255,20 +266,20 @@ class JitBlrFpCacheTest(unittest.TestCase):
 
     def test_block_start_reset_follows_the_prologue_hooks(self):
         prologue = self.text.index("&ppc_jit_aarch64_target_words_hit")
-        self.assertGreater(self.text.index("\tra_fp_reset();\n", prologue), prologue)
+        self.assertGreater(self.text.index("\tra_fp_reset(jit);\n", prologue), prologue)
 
     def test_mftb_tramp_flushes_and_evicts_fp_vec_cache(self):
-        flush_fn = self.text.split("static void ra_vec_flush_and_invalidate_all(void) {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("ra_fp_flush_all();", flush_fn)
-        self.assertIn("ra_vec_evict(i);", flush_fn)
+        flush_fn = self.text.split("void ra_vec_flush_and_invalidate_all(JitCompilerState &jit) {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("ra_fp_flush_all(jit);", flush_fn)
+        self.assertIn("ra_vec_evict(jit, i);", flush_fn)
         for key, body, call in self.sites:
             if key == "compile_one:s_mftb_tramp":
                 case_start = body.rfind("case 371:", 0, call)
                 self.assertGreater(case_start, 0)
                 case_block = body[case_start:body.index("case 119:", case_start)]
-                flush_pos = case_block.index("ra_vec_flush_and_invalidate_all();")
-                bl_pos = case_block.index("emit32(0x94000000u")
-                blr_pos = case_block.index("a64_blr(16);")
+                flush_pos = case_block.index("ra_vec_flush_and_invalidate_all(jit);")
+                bl_pos = case_block.index("emit32(jit, 0x94000000u")
+                blr_pos = case_block.index("a64_blr(jit.emit, 16);")
                 self.assertLess(flush_pos, bl_pos)
                 self.assertLess(bl_pos, blr_pos)
                 for idx, line in enumerate(self.text.splitlines(), 1):
@@ -277,7 +288,8 @@ class JitBlrFpCacheTest(unittest.TestCase):
                         continue
                     stripped = code.strip()
                     if stripped in (
-                        "static uint32_t *s_mftb_tramp = NULL;",
+                        "uint32_t *s_mftb_tramp = NULL;",
+                        "extern uint32_t *s_mftb_tramp;",
                         "s_mftb_tramp = NULL;",
                         "s_mftb_tramp = stub;",
                         "check(s_mftb_tramp, false);",

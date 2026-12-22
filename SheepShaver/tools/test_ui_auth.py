@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 class UiAuthTest(unittest.TestCase):
     def run_binding(self, mutation=None):
-        source = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp').read_text()
+        source = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp').read_text()
         body = source[source.index('/* #1419 UI AUTH BEGIN'):source.index('/* #1419 UI AUTH END */')]
         header = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ui_auth.h').read_text()
         if mutation:
@@ -40,21 +40,21 @@ class UiAuthTest(unittest.TestCase):
         # #2235: the hook lives outside the block the fixture compiles, so its routing is
         # pinned on the source: ONE flag on the hot exit, UI-AUTH called on the census-off
         # path for the same arena band, and the flag set from both arm branches.
-        src = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp').read_text()
-        hook = src[src.index('static inline void ns_vm_selector_census_observe('):]
+        src = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp').read_text()
+        hook = src[src.index('void ns_vm_selector_census_observe('):]
         hook = hook[:hook.index('const bool published = ns_m18_vm_shadow_active_flag != 0;')]
         self.assertIn('if (__builtin_expect(!s_dr_arena_hook_armed, true)) return;', hook)
         off = hook[hook.index('if (s_vm_sel_census_state != 1) {'):]
         self.assertIn('if (bpc >= 0x68000000u && bpc < 0x68100000u) ns_ui_auth_observe(r);', off)
         self.assertLess(off.index('ns_ui_auth_observe(r)'), off.index('return;'))
-        arm = src[src.index('static void ns_vm_selector_census_arm(void)'):]
-        arm = arm[:arm.index('static inline void ns_vm_selector_census_observe(')]
+        arm = src[src.index('void ns_vm_selector_census_arm(void)'):]
+        arm = arm[:arm.index('void ns_vm_selector_census_observe(')]
         self.assertIn('s_dr_arena_hook_armed = (s_ui_auth_state == 1);', arm)
         self.assertIn('s_dr_arena_hook_armed = 1;', arm)
         self.assertNotIn('UNARMABLE needs NS_VM_SELECTOR_CENSUS', src[src.index('static void ns_ui_auth_arm(void)'):][:900])
     @unittest.skipUnless(platform.system() == 'Darwin', 'Darwin host-copy API; portable binding fixtures still run')
     def test_actual_darwin_copy(self):
-        source = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp').read_text()
+        source = (ROOT / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp').read_text()
         start = source.index('static int ns_ui_auth_copy(')
         body = source[start:source.index('static NsUiView ns_ui_auth_view', start)]
         with tempfile.TemporaryDirectory() as tmp:

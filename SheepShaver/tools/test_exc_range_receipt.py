@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
-CPU = Path(__file__).resolve().parents[1] / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp'
+CPU = Path(__file__).resolve().parents[1] / 'src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp'
 
 
 def extract(source):

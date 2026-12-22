@@ -49,7 +49,10 @@ def strip_comments(text):
 src = here.parent / 'src'
 exe = strip_comments((src / 'kpx_cpu/src/cpu/ppc/ppc-execute.cpp').read_text())
 hdr = strip_comments((src / 'include/guest_xlate.h').read_text())
-jit = strip_comments((src / 'kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp').read_text())
+jit = strip_comments('\n'.join(
+    p.read_text() for p in sorted((src / 'kpx_cpu/src/cpu/jit/aarch64').glob('ppc-jit*.[ch]*'))
+    if p.name != 'ppc-jit-fixtures.cpp'
+))
 
 # 1. source pins
 # (a) the writer: tag and ftag written together, from the same ea and msr, into the slot ea indexes.
@@ -80,7 +83,9 @@ assert exe.count('ns_xlate_jit_tlb_put(') >= 3, 'ns_xlate_jit_miss no longer fil
 assert re.search(r'#define NS_XLATE_FAST_HIT_DEFAULT 1\b', jit), 'default constant moved or changed'
 assert 'getenv("NS_JIT_XLATE_FAST_HIT")' in jit and jit.count('getenv("NS_JIT_XLATE_FAST_HIT")') == 1
 # (d) both emitters share one refusal and one emission latch
-eb = jit[jit.index('static void emit_shadow_base('):]
+m_eb = re.search(r'^void emit_shadow_base\(', jit, re.M)
+assert m_eb, 'emit_shadow_base missing'
+eb = jit[m_eb.start():]
 eb = eb[:eb.index('\n}\n')]
 assert re.search(r'const bool fast_hit = s_xl_jit_emit && !ns_xl_overlay_forced_slow\(ea_reg, width\) &&\s*'
                  r'ns_xl_fast_hit_enabled\(\);', eb), 'fast-hit admission changed'

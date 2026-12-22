@@ -19,6 +19,14 @@ sys.dont_write_bytecode=True
 
 ROOT=Path(__file__).resolve().parents[3]
 HERE=Path(__file__).resolve().parent
+JIT_EXTRA=[
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fp-vec.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp'),
+]
 JIT=Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp')
 CPU=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp')
 EXEC=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp')
@@ -55,14 +63,14 @@ def extract(out):
     (out/'production-writer.inc').write_text(execute[start:end]+'\n')
     # Reuse the production full scratch/NZCV/FP preserving wrapper verbatim;
     # change only its name and callback address in this isolated copy.
-    start=jit.index('static void emit_passive_native_call(');end=jit.index('\nstatic void emit_passive_native_complete',start)
+    start=jit.index('void emit_passive_native_call(');end=jit.index('\nvoid emit_passive_native_complete',start)
     hook=jit[start:end].replace('emit_passive_native_call(', 'emit_chain_fixture_arrival_call(',1)
     hook=hook.replace('const uintptr_t callback=begin ? (uintptr_t)&ns_passive_caller_native_begin :\n        (uintptr_t)&ns_passive_caller_native_complete;', 'const uintptr_t callback=(uintptr_t)&ns_chain_fixture_arrive;')
     declaration='extern "C" void ns_chain_fixture_arrive(uint32_t,uint32_t);\n'
     transformed=jit[:end]+'\n'+declaration+hook+jit[end:]
-    anchor='\temit_chrp_relocated_entry_observer(pc);'
+    anchor='\temit_chrp_relocated_entry_observer(jit, pc);'
     if transformed.count(anchor)!=1:raise ValueError('arrival anchor not unique')
-    transformed=transformed.replace(anchor,anchor+'\n\t// ISOLATED FIXTURE: actual common post-poll/pre-body arrival.\n\temit_chain_fixture_arrival_call(pc,0,true);')
+    transformed=transformed.replace(anchor,anchor+'\n\t// ISOLATED FIXTURE: actual common post-poll/pre-body arrival.\n\temit_chain_fixture_arrival_call(jit, pc,0,true,0,true,0);')
     (out/'instrumented-jit.cpp').write_text(transformed)
     (out/'emitter.patch').write_text(''.join(difflib.unified_diff(jit.splitlines(True),transformed.splitlines(True),fromfile=str(JIT),tofile='instrumented-jit.cpp')))
 
@@ -226,7 +234,8 @@ def main():
     (out/'fixture-identity.h').write_text('#define FIXTURE_NONCE "'+nonce+'"\n#define FIXTURE_RUN "'+run+'"\n')
     flags=[compiler,'-std=c++17','-O2','-g','-Wno-unused-function']
     includes=['-I'+str(ROOT/i) for i in INC]+['-I'+str(out)]
-    src=[out/'instrumented-jit.cpp',HERE/'native_fixture.cpp',ROOT/'SheepShaver/src/machine/edp_redirect.cpp',ROOT/'SheepShaver/rom-harness/dispatch-model-aarch64.S']
+    jit_extra=[ROOT/p for p in JIT_EXTRA]
+    src=[out/'instrumented-jit.cpp',*jit_extra,HERE/'native_fixture.cpp',ROOT/'SheepShaver/src/machine/edp_redirect.cpp',ROOT/'SheepShaver/rom-harness/dispatch-model-aarch64.S']
     # Only the selected macOS SDK's exact metadata file may supplement the
     # existing source/generated/API input domains. Retain and verify it like
     # every other explicit input; do not broaden accepted dependency roots.
@@ -234,8 +243,8 @@ def main():
     sdk_settings=(sdk/'SDKSettings.json').resolve()
     deps={ROOT/JIT,ROOT/CPU,ROOT/EXEC,HERE/'run_native.py',HERE/'test_native_chain.py',ROOT/'SheepShaver/tools/passive-caller-observer/check_packet.py',HERE/'check_chain.py',HERE/'README.md',*src,*out.glob('*.inc'),out/'emitter.patch',out/'PREREGISTRATION.json'}
     if a.api_contract:deps.add(a.api_contract.resolve())
-    for i,s in enumerate(src):
-        extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if i==0 else ['-DHAVE_CONFIG_H'] if i==1 else []
+    for i,s in enumerate(src[:-1]):
+        extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if s==out/'instrumented-jit.cpp' or s in jit_extra else ['-DHAVE_CONFIG_H'] if s.name=='native_fixture.cpp' else []
         raw=run_cmd(flags+includes+extra+['-MM',s],f'dependencies-{i}',30)
         for word in shlex.split(raw.replace('\\\n',' ').split(':',1)[1]):deps.add(Path(word).resolve())
     snap=out/'sources';snap.mkdir();identities={}
@@ -253,9 +262,9 @@ def main():
     verify()
     inc=['-I'+str(snap/i) for i in INC]+['-I'+str(snap/'_generated')]
     for i,s in enumerate(src):
-        rel=identities[str(s)]['path'];extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if i==0 else ['-DHAVE_CONFIG_H'] if i==1 else []
+        rel=identities[str(s)]['path'];extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if s==out/'instrumented-jit.cpp' or s in jit_extra else ['-DHAVE_CONFIG_H'] if s.name=='native_fixture.cpp' else []
         run_cmd(flags+inc+extra+['-c',snap/rel,'-o',out/f'{i}.o'],f'compile-{i}')
-    run_cmd([compiler,*[out/f'{i}.o' for i in range(4)],'-o',out/'fixture'],'link')
+    run_cmd([compiler,*[out/f'{i}.o' for i in range(len(src))],'-o',out/'fixture'],'link')
     binary=sha(out/'fixture');verify();save(out/'binary-receipt-before.json',dict(nonce=nonce,run=run,sha256=binary))
     run_cmd([out/'fixture',out,nonce],'execute',30)
     verify()

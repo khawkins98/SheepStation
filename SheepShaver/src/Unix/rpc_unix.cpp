@@ -60,9 +60,7 @@
 
 #ifndef USE_THREADS
 #define pthread_t void *
-#define pthread_cancel(th)
 #define pthread_join(th, ret)
-#define pthread_testcancel()
 
 #undef  pthread_mutex_t
 #define pthread_mutex_t volatile int
@@ -467,13 +465,19 @@ int rpc_exit(rpc_connection_t *connection)
 
   if (connection->type == RPC_CONNECTION_SERVER) {
 	if (connection->server_thread_active) {
-	  pthread_cancel(connection->server_thread);
+	  connection->server_thread_active = 0;
+	  if (connection->socket != -1)
+		shutdown(connection->socket, SHUT_RDWR);
 	  pthread_join(connection->server_thread, NULL);
 	}
-	if (connection->socket != -1)
+	if (connection->socket != -1) {
 	  close(connection->socket);
-	if (connection->server_socket != -1)
+	  connection->socket = -1;
+	}
+	if (connection->server_socket != -1) {
 	  close(connection->server_socket);
+	  connection->server_socket = -1;
+	}
   }
   else {
 	if (connection->socket != -1)
@@ -521,10 +525,7 @@ static void *rpc_server_func(void *arg)
 	return NULL;
 
   connection->server_thread_active = 1;
-  for (;;) {
-	// XXX broken MacOS X doesn't implement cancellation points correctly
-	pthread_testcancel();
-
+  while (connection->server_thread_active && connection->socket != -1) {
 	// wait for data to arrive
 	int ret = _rpc_wait_dispatch(connection, 50000);
 	if (ret == 0)

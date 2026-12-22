@@ -241,15 +241,16 @@ RAW_ALLOWED = {
     'ns_m18_emulop_fline_bridge': 'CPU thread (EmulOp)',
     'ns_m18_v0213_interrupt_attach': 'CPU thread (EmulOp)',
     'ns_m18_nrlib_pef_finalize': 'CPU thread (EmulOp)',
-    'ns_run_one_vector': 'opcode harness (single thread)',
-    'ns_test_session_end': 'opcode harness',
-    'ns_test_cpu_lifetime': 'opcode harness fixture',
+    'ns_cpu_clear_plain_for_test': 'opcode harness (single thread)',
+    'ns_cpu_both_views_null_for_test': 'opcode harness fixture',
+    'ns_cpu_is_published_for_test': 'opcode harness fixture',
+    'ns_cpu_plain_is_null_for_test': 'opcode harness fixture',
 }
 # Corrected by the #2985 residue: dump_registers/dump_log were listed as "CPU thread", but
 # sigsegv_handler calls them on whichever thread serves the fault.  They no longer name the
 # pointer: the handler passes its snapshot to dump_registers_of/dump_log_of, and the monitor
 # wrappers take ns_cpu_fault_snapshot().  sigsegv_handler itself is no longer allowlisted.
-ASSIGN_ALLOWED = {'ns_cpu_install', 'exit_emul_ppc', 'ns_run_one_vector', 'ns_test_session_end'}
+ASSIGN_ALLOWED = {'ns_cpu_install', 'exit_emul_ppc', 'ns_cpu_clear_plain_for_test'}
 # Calls that receive the bare pointer value; each is synchronous and keeps no copy.
 ESCAPE_ALLOWED = {
     's2b_publish_trampoline_launch_translation': 'synchronous, from init_emul_ppc before guest execution',

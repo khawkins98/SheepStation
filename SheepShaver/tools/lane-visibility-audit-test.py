@@ -338,6 +338,9 @@ CASES = [
 def main():
     with open(SRC, errors="replace") as fh:
         base_src = fh.read()
+    obs_src_path = os.path.join(os.path.dirname(SRC), "ppc-cpu-observers.cpp")
+    with open(obs_src_path, errors="replace") as fh:
+        base_obs = fh.read()
     with open(MANIFEST) as fh:
         base_man = fh.read()
     tmp = tempfile.mkdtemp(prefix="lane-vis-mut-")
@@ -347,10 +350,16 @@ def main():
     try:
         for name, fn, expect, needle in CASES:
             src, man = fn(base_src, json.loads(base_man))
+            obs = base_obs
+            if fn is m_domain_gate_only_in_a_comment and 'getenv("NS_M18_REACH")' not in base_src:
+                obs = obs.replace('getenv("NS_M18_REACH")', 'getenv("NS_M18_REACH_RENAMED")', 1)
             sp = os.path.join(tmp, "ppc-cpu.cpp")
+            op = os.path.join(tmp, "ppc-cpu-observers.cpp")
             mp = os.path.join(tmp, "manifest.json")
             with open(sp, "w") as fh:
                 fh.write(src)
+            with open(op, "w") as fh:
+                fh.write(obs)
             with open(mp, "w") as fh:
                 json.dump(man, fh)
             got, out = run_audit(sp, mp)

@@ -161,7 +161,11 @@ class Classify(unittest.TestCase):
 class SourceContract(unittest.TestCase):
     def setUp(self):
         self.header = (SRC / "include/ns_dispatch_observe.h").read_text()
-        self.jit = (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp").read_text()
+        self.jit = (
+            (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp").read_text()
+            + "\n"
+            + (SRC / "kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp").read_text()
+        )
         self.main_unix = (SRC / "Unix/main_unix.cpp").read_text()
 
     def header_bits(self):
@@ -190,7 +194,7 @@ class SourceContract(unittest.TestCase):
         # #2927 C4 stage 4: the emulator's verdict and HB suffix must count RAM-target hits, and
         # its mask-miss total must count the RAM stub's mask misses, or a RAM-heavy run would
         # read OFF (the prototype's gap, design doc section 4).
-        hits = self.jit.split("static uint64_t jit_fastpath_hits(void)\n{", 1)[1].split("\n}\n", 1)[0]
+        hits = self.jit.split("uint64_t jit_fastpath_hits(void)\n{", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("jit_ilk_ram_hits()", hits)
         miss = self.jit.split('extern "C" uint64_t ppc_jit_aarch64_ilk_miss_mask(void)\n{', 1)[1].split("\n}\n", 1)[0]
         self.assertIn("jit_ilk_ram_mask_misses()", miss)
