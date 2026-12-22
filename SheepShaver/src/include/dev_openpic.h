@@ -6,9 +6,8 @@
  *  gated on the W2.0 NK-handler recon (M3b plan rev 2 C1).  Nothing binds
  *  this module yet; OpenPICBindOutput is the future wiring point.
  *
- *  Behavioral REIMPLEMENTATION (not a code port) against the QEMU oracle, per
- *  the donor study verdict (docs/archive/2026-06/machine/M3-PIC-CUDA-DONOR-STUDY.md
- *  §5.3) and backport hygiene:
+ *  Adapted from QEMU (MIT; notice in the top-level COPYRIGHT file), following
+ *  the donor study (docs/archive/2026-06/machine/M3-PIC-CUDA-DONOR-STUDY.md §5.3):
  *    - QEMU hw/intc/openpic.c + include/hw/ppc/openpic.h
  *      @ de5d8bfd6105d3dd3ae668df9762df244a6d1506
  *      (OPENPIC_MODEL_KEYLARGO realize config, openpic_reset, the

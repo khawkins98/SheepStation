@@ -1,10 +1,8 @@
 /*
  *  dev_gmac.cpp - Apple UniNorth GMAC (Sun GEM) Ethernet controller (#2670 B1).
  *
- *  Independent re-implementation of the register behaviour of QEMU hw/net/sungem.c
- *  (GPL-2.0-or-later; Ben Herrenschmidt, Mark Cave-Ayland), CONTRIBUTING Tier 2:
- *  the contract was derived from that file's observable semantics and rewritten
- *  here; no code was copied. The header lists the scope and five deliberate
+ *  Adapted from QEMU hw/net/sungem.c (GPL-2.0-or-later; Copyright 2016 Ben
+ *  Herrenschmidt, Copyright 2017 Mark Cave-Ayland). The header lists the scope and five deliberate
  *  divergences; each one is pinned by test_dev_gmac.cpp.
  *
  *  §2g: every entry point below can run under the MMIO region lock on the Mach

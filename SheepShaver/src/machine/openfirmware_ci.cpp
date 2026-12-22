@@ -2827,9 +2827,12 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 	}
 	} /* !is_laptop */
 	if (MachineDevAwacsEnabled()) {
-		// KeyLargo Screamer/AWACS soundbus + soundchip node (gated by NS_M18_DEV_AWACS;
-		// schema follows mcayland/openbios drivers/macio.c KeyLargo contract with V=P
-		// physical addresses on our mac-io map).
+		// KeyLargo Screamer/AWACS soundbus + soundchip node (gated by NS_M18_DEV_AWACS).
+		//
+		// SOURCES: the addresses and interrupts are this machine's own map (dev_awacs.h,
+		// dev_openpic.h). Property names, IDs and the sound-objects vocabulary are Apple's:
+		// a real Mac's device tree (tools/oracle-corpus/of-devicetree-powerbook6-4-ioreg.txt)
+		// and the DAVAudio driver on the Mac OS 9.2.2 CD, which builds nodes like this one.
 		struct of_node *davbus = node_add_child(macio, node_new(ctx, "davbus@14000"));
 		node_add_str(davbus, "name", "davbus");
 		node_add_str(davbus, "device_type", "soundbus");
@@ -2851,7 +2854,6 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		node_add_cellsN(davbus, "AAPL,address", DAVBUS_ADDRS, 3);
 		node_add_cellsN(davbus, "interrupts", DAVBUS_IRQS, 6);
 		node_add_cellsN(davbus, "AAPL,requested-priorities", DAVBUS_PRIOS, 3);
-		node_add_str(davbus, "AAPL,clock-id", "dav au45au49");
 		node_add_cell32(davbus, "interrupt-parent", pic->phandle);
 
 		struct of_node *snd = node_add_child(davbus, node_new(ctx, "sound"));
@@ -2859,41 +2861,32 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		node_add_str(snd, "device_type", "soundchip");
 		static const char SND_COMPAT[] = "screamer\0awacs\0";
 		node_add_prop(snd, "compatible", SND_COMPAT, sizeof(SND_COMPAT) - 1u, false);
-		node_add_str(snd, "model", "343S0184");
-		node_add_cell32(snd, "vendor-id", 0x106bu);
-		node_add_cell32(snd, "device-id", 5u);
+		node_add_cell32(snd, "vendor-id", 0x106bu);    // Apple
 		node_add_cell32(snd, "sub-frame", 0u);
 		node_add_cell32(snd, "object-model-version", 1u);
-		static const uint32_t SND_RATES[3] = { 2u, 0x56220000u, 0xac440000u };
+		// A count, then 16.16 fixed-point rates; dev_awacs.cpp plays both.
+		static const uint32_t SND_RATES[3] = { 2u, 22050u << 16, 44100u << 16 };
 		node_add_cellsN(snd, "sample-rates", SND_RATES, 3);
-		node_add_cell32(snd, "#-detects", 3u);
-		node_add_cell32(snd, "#-features", 3u);
-		node_add_cell32(snd, "#-outputs", 2u);
-		node_add_cell32(snd, "#-inputs", 1u);
-		node_add_cell32(snd, "icon-id", 0xffffbf4du);
-		node_add_cell32(snd, "info-id", 0xffffbf44u);
-		node_add_cell32(snd, "name-id", 0xffffbf4du);
+		node_add_cell32(snd, "icon-id", (uint32_t)-16563);
+		node_add_cell32(snd, "info-id", (uint32_t)-16572);
+		node_add_cell32(snd, "name-id", (uint32_t)-16563);
 		node_add_str(snd, "default-monitor", "none");
+
+		// Describe only what dev_awacs.cpp models: one speaker that is always on (mask 0
+		// matches any sense bits). It has no jacks, amplifier controls or subwoofer, and its
+		// receive channel returns silence, so no recording source is offered. The optional
+		// host microphone is a separate driver (SheepShaver/src/audio.cpp).
+		// The list is NUL-separated and needs an empty entry at the end: Apple's Audio
+		// Extension otherwise reads past it.
 		static const char SND_OBJECTS[] =
-			"init operation 2 param 00000001 param-size 4\0"
-			"feature index 0 model Proj7PowerControl\0"
-			"feature index 1 model USBSubwoofer\0"
-			"feature index 2 model NotifySSprockets\0"
-			"detect bit-mask 2 bit-match 2 device 2 index 0 model InSenseBitsDetect\0"
-			"detect bit-mask 4 bit-match 4 device 16 index 1 model InSenseBitsDetect\0"
-			"detect bit-mask 1 bit-match 0 device 32 index 2 model InSenseBitsDetect\0"
-			"input icon-id -16526 index 0 name-id -20520 port-connection 2 "
-			"port-type 0x656D6963 zero-gain 0 model ExternalMic\0"
-			"input icon-id -16526 index 1 name-id -20528 port-connection 2 "
-			"port-type 0x73696E6A zero-gain 0 model InputPort\0"
-			"input icon-id -20184 index 2 name-id -20540 port-connection 3 "
-			"port-type 0x6d6f646d zero-gain 0 model InputPort\0"
-			"input index 3 model NoInput\0"
-			"output device-mask 2 device-match 0 icon-id -16563 index 0 name-id -20525 "
-			"port-connection 2 port-type 0x6973706B model OutputPort\0"
-			"output device-mask 2 device-match 2 icon-id -16563 index 1 name-id -20524 "
-			"port-connection 1 port-type 0x6864706E model OutputPort\0";
-		node_add_prop(snd, "sound-objects", SND_OBJECTS, sizeof(SND_OBJECTS) - 1u, false);
+			"output index 0 device-mask 0 device-match 0 icon-id -16563 name-id -20525 "
+			"port-connection 2 port-type 0x6973706B model OutputPort\0"   // 'ispk'
+			"input index 0 model NoInput\0";
+		node_add_cell32(snd, "#-detects", 0u);
+		node_add_cell32(snd, "#-features", 0u);
+		node_add_cell32(snd, "#-outputs", 1u);
+		node_add_cell32(snd, "#-inputs", 1u);
+		node_add_prop(snd, "sound-objects", SND_OBJECTS, sizeof(SND_OBJECTS), false);
 		fprintf(stderr, "[OFCI-AWACS] davbus@14000/sound published (NS_M18_DEV_AWACS=1)\n");
 	}
 	/* A display alias belongs to the display endpoint, not to ADB enumeration.

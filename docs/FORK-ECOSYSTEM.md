@@ -1,5 +1,7 @@
 # macemu Fork Ecosystem Survey
 
+> Looking for who to thank? See [`CREDITS.md`](../CREDITS.md). This page is a survey of related projects.
+
 _Last full survey: 2026-06-09. **Delta refreshes: 2026-08-11, 2026-12-10, and 2026-12-13** (the
 December 2026 findings and the 2026-12-13 delta & Mac OS 9 renaissance refresh are in
 [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh));

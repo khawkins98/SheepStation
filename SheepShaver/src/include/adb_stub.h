@@ -13,9 +13,9 @@
  *  driving the guest's ADB stack) replaces this module behind this same interface;
  *  see donor study §7.2 for the pickup requirements and donor references.
  *
- *  PROVENANCE: independent implementation; DingusPPC (GPL-3.0) consulted as a
- *  behavioural reference only, no code copied.  QEMU was likewise consulted for
- *  behaviour only.  References:
+ *  PROVENANCE: register 3 handling and the reset are adapted from QEMU (MIT; notice in
+ *  the top-level COPYRIGHT file).  DingusPPC (GPL-3.0) was a behavioural reference
+ *  only.  Sources:
  *    QEMU hw/input/adb.c, adb-kbd.c, adb-mouse.c, adb-internal.h
  *      @ de5d8bfd6105d3dd3ae668df9762df244a6d1506
  *    DingusPPC devices/common/adb (all files) @ 92bb6d10549529f9f4031a85c2bc136149535bdc

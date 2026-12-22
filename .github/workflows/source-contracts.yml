@@ -30,6 +30,9 @@ on:
       - "tools/test_check_addresses_tsv.py"
       - "tools/check_test_references.py"
       - "tools/test_check_test_references.py"
+      - "tools/check_upstream_credits.py"
+      - "tools/test_check_upstream_credits.py"
+      - "CREDITS.md"
       - "SheepShaver/tools/test_host_subprocess_timeouts.py"
       - "SheepShaver/tools/test_env_catalogue_parity.py"
       - "SheepShaver/tools/drift-gates/gate3_poke_lint.py"
@@ -51,6 +54,9 @@ on:
       - "tools/test_check_addresses_tsv.py"
       - "tools/check_test_references.py"
       - "tools/test_check_test_references.py"
+      - "tools/check_upstream_credits.py"
+      - "tools/test_check_upstream_credits.py"
+      - "CREDITS.md"
       - "SheepShaver/tools/test_host_subprocess_timeouts.py"
       - "SheepShaver/tools/test_env_catalogue_parity.py"
       - "SheepShaver/tools/drift-gates/gate3_poke_lint.py"
@@ -98,6 +104,8 @@ jobs:
         run: python3 -m unittest -v tools/test_check_addresses_tsv.py tools/test_check_test_references.py
       - name: address catalogue and test-reference checks
         run: python3 tools/check_addresses_tsv.py && python3 tools/check_test_references.py
+      - name: ported code is credited in CREDITS.md
+        run: python3 tools/test_check_upstream_credits.py && python3 tools/check_upstream_credits.py
       - name: VDE reconnect policy unit test
         run: make -C SheepShaver vde-reconnect-policy-test
       - name: guest settings bridge and AWACS dispatch unit tests

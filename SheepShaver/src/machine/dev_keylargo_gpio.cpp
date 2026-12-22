@@ -1,5 +1,8 @@
 /*
  *  dev_keylargo_gpio.cpp - KeyLargo GPIO bank for extint-gpio1 (PMU interrupt)
+ *
+ *  Register reads and writes are adapted from QEMU hw/misc/macio/gpio.c (MIT, Benjamin
+ *  Herrenschmidt and Mark Cave-Ayland; notice in the top-level COPYRIGHT file).
  */
 
 #include "dev_keylargo_gpio.h"

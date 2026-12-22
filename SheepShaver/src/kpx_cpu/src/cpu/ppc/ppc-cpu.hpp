@@ -336,7 +336,7 @@ public:
 
 	// ALTIVECPEM Rev. 3 s3.2.3 requires AltiVec FP instructions to always use
 	// round-to-nearest-even regardless of FPSCR[RN] (informed by ibraud/SheepRazor
-	// by Isaac Braud, c6634928 / 0d9adb67, Tier 3 GPL-2.0-or-later, and
+	// by Isaac Braud, c6634928 / 0d9adb67, Tier 2 GPL-2.0-or-later, and
 	// alollini/ShapeShiftShaver vec_round Tier 1/2 oracle confirmation).
 	// Local adaptation: skip fegetround/fesetround when FPSCR[RN] == 0 so the
 	// common round-to-nearest path has zero fenv overhead, and restore the

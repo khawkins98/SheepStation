@@ -3,11 +3,11 @@
  *  (Machine Layer M3b Wave 1, Task 1).  Pure module behind the VIA's SR/ORB
  *  surface — see dev_cuda.h for the full seam contract and design notes.
  *
- *  PROVENANCE: independent implementation; DingusPPC (GPL-3.0) consulted as a
- *  behavioural reference only, no code copied.  QEMU was likewise consulted for
- *  behaviour only.  What each reference informed:
+ *  PROVENANCE: the handshake engine and command framing are adapted from QEMU (MIT,
+ *  Fabrice Bellard and Jocelyn Mayer; notice in the top-level COPYRIGHT file).
+ *  DingusPPC (GPL-3.0) was a behavioural reference only.  What each one informed:
  *    - QEMU hw/misc/macio/cuda.c @ de5d8bfd6105d3dd3ae668df9762df244a6d1506:
- *      the handshake engine below follows cuda_update()'s behaviour — edge-triggered byte
+ *      the handshake engine below follows cuda_update() — edge-triggered byte
  *      capture/load on TACK/TIP transitions while TIP is asserted, the
  *      TIP-negated sync branch (TREQ mirrors TACK), packet commit + inline
  *      processing at the TIP-negate edge, command table + packet/error framing.

@@ -800,7 +800,8 @@ def licence_index(packages: list[LicencedPackage], own_dir: str,
         "",
         f"{own_dir}/",
         "  SheepStation and SheepShaver / NewSheep: GNU GPL version 2 or (at your option) any",
-        "  later version.",
+        "  later version. CREDITS.md lists the people behind it.",
+        "  slirp/COPYRIGHT covers the slirp networking code inside SheepShaver.",
         f"  Source: {source_url}",
         "",
     ]
@@ -996,12 +997,14 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
         staged[f"{LICENCE_DIR}/{relative}"] = target
 
     own_dir = "NewSheep"
-    own = [repo_root / "COPYING", repo_root / "COPYRIGHT"]
-    absent = [str(p) for p in own if not p.is_file()]
+    own = {name: repo_root / name for name in ("COPYING", "COPYRIGHT", "CREDITS.md")}
+    # slirp is compiled into the engine, and its licence asks binary copies to carry this notice.
+    own["slirp/COPYRIGHT"] = repo_root / "SheepShaver/src/slirp/COPYRIGHT"
+    absent = [str(p) for p in own.values() if not p.is_file()]
     if absent:
         raise PackagingError(f"NewSheep's own licence is missing: {', '.join(absent)}")
-    for path in own:
-        put(f"{own_dir}/{path.name}", source=path)
+    for name, path in own.items():
+        put(f"{own_dir}/{name}", source=path)
     for package in packages:
         for path in package.files:
             put(f"{package.name}-{package.version}/{path.name}", source=path)

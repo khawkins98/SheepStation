@@ -384,7 +384,7 @@ mod codegen {
         } = tp_pkg;
         let ThirdPartyManifest { schema: _, cargo_target: _, cargo: _, npm: _ } = tp_manifest;
         let ThirdPartyAcknowledgements {
-            packaged: _, readme: _, manifest: _, warnings: _, fallback_message: _,
+            packaged: _, credits: _, readme: _, manifest: _, warnings: _, fallback_message: _,
         } = tp_ack;
         let ShutdownWatchView {
             requested_at_ms: _, stall_after_ms: _, check_network_time: _,
@@ -1279,6 +1279,7 @@ export interface ThirdPartyManifest {
 
 export interface ThirdPartyAcknowledgements {
   packaged: boolean;
+  credits: string | null;
   readme: string | null;
   manifest: ThirdPartyManifest | null;
   warnings: string[];

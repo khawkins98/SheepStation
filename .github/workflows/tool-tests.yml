@@ -197,6 +197,8 @@ jobs:
         # takes well under a second. It does not replace the aggregate test,
         # which stays in place below; it only makes the common failure fast.
         run: python3 tools/env_inventory.py check-generated
+      - name: ported code is credited in CREDITS.md (fast fail)
+        run: python3 tools/check_upstream_credits.py
       - name: fanout runner preserves coverage and failures (fast fail)
         run: python3 -m unittest discover -s tools -p 'test_unittest_fanout.py' -v
       # The self-hosted runner has this preinstalled (unprivileged, no sudo)

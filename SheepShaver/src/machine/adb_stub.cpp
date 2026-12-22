@@ -1,8 +1,9 @@
 /*
  *  adb_stub.cpp - Minimal ADB bus stub behind the Cuda (Machine Layer M3b Task 2).
  *
- *  Behavioral oracle (consulted, not ported): QEMU hw/input/adb.c + adb-kbd.c +
- *  adb-mouse.c + adb-internal.h @ de5d8bfd6105d3dd3ae668df9762df244a6d1506.
+ *  Register 3 handling and the reset are adapted from QEMU hw/input/adb.c + adb-kbd.c +
+ *  adb-mouse.c + adb-internal.h @ de5d8bfd6105d3dd3ae668df9762df244a6d1506 (MIT,
+ *  Fabrice Bellard; notice in the top-level COPYRIGHT file).
  *  Full protocol notes + the deferred-work pointer (host input over ADB) live in
  *  adb_stub.h and donor study M3-PIC-CUDA-DONOR-STUDY.md §7.2.
  *

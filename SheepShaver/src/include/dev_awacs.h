@@ -1,11 +1,9 @@
 /*
  *  dev_awacs.h - Apple Screamer/AWACS audio codec & KeyLargo DBDMA interface.
  *
- *  Behavioral clean-room reimplementation from public hardware documentation,
- *  Linux `sound/ppc/awacs.h` + `sound/ppc/awacs.c` (GPL-2.0-or-later),
- *  MAME `awacs_macrisc.cpp` (BSD-3-Clause), and `mcayland/openbios`
- *  `drivers/macio.c` (GPL-2.0) KeyLargo davbus/screamer contract.
- *  No external source code is copied.
+ *  Written from hardware documentation and Linux `sound/ppc/awacs.{h,c}`
+ *  (GPL-2.0-or-later). The status bits and register readback are adapted from
+ *  MAME `awacs_macrisc.cpp` (BSD-3-Clause, R. Belmont; notice in COPYRIGHT).
  *
  *  MacIO guest-physical apertures (KeyLargo / PowerMac3,1 Core99):
  *    - Codec/control: 0xF3014000..0xF3014FFF (davbus@14000, span 0x1000)

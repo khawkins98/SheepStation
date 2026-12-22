@@ -236,6 +236,9 @@ class Licences(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
+        (self.repo / "CREDITS.md").write_text("# Credits\n")
+        (self.repo / "SheepShaver/src/slirp").mkdir(parents=True)
+        (self.repo / "SheepShaver/src/slirp/COPYRIGHT").write_text("Danny Gasparovski\n")
 
     def keg(self, name, version, dylibs, files=(), doc=None, spdx=None):
         keg = self.cellar / name / version
@@ -318,6 +321,8 @@ class Licences(unittest.TestCase):
         self.assertEqual(sorted(staged), [
             "Resources/Licenses/NewSheep/COPYING",
             "Resources/Licenses/NewSheep/COPYRIGHT",
+            "Resources/Licenses/NewSheep/CREDITS.md",
+            "Resources/Licenses/NewSheep/slirp/COPYRIGHT",
             "Resources/Licenses/README.txt",
             "Resources/Licenses/sdl3-3.4.14/LICENSE.txt",
             "Resources/Licenses/vde-2.3.3/COPYING",
@@ -931,6 +936,9 @@ class BundledUnar(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
+        (self.repo / "CREDITS.md").write_text("# Credits\n")
+        (self.repo / "SheepShaver/src/slirp").mkdir(parents=True)
+        (self.repo / "SheepShaver/src/slirp/COPYRIGHT").write_text("Danny Gasparovski\n")
 
     def fake_unar_keg(self, *, version="1.10.8_7", with_license=True, spdx="LGPL-2.1-or-later"):
         keg = self.cellar / "unar" / version
@@ -1080,6 +1088,9 @@ class CellarOverride(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
+        (self.repo / "CREDITS.md").write_text("# Credits\n")
+        (self.repo / "SheepShaver/src/slirp").mkdir(parents=True)
+        (self.repo / "SheepShaver/src/slirp/COPYRIGHT").write_text("Danny Gasparovski\n")
 
         self.host_root = self.tmp / "host-homebrew"
         self.host_cellar = self.host_root / "Cellar"
@@ -1665,7 +1676,7 @@ class SheepSSL(unittest.TestCase):
                         script.index("build-gnutls.sh"))
         # Makefile.in prepends SHEEPSSL_CPPFLAGS ahead of CPPFLAGS only for sheepssl_*.o, and
         # build-release.sh verifies the emitted .d records read the prefix's GnuTLS headers.
-        self.assertIn("CPPFLAGS=-I/opt/homebrew/include", script)
+        self.assertRegex(script, r'CPPFLAGS="?[^"\n]*-I/opt/homebrew/include')
         self.assertIn("obj/sheepssl_*.d", script)
         self.assertIn("obj/sheepssl_bridge.d", script)
         makefile_in = (HERE.parents[1] / "SheepShaver" / "src" / "Unix" / "Makefile.in").read_text()
@@ -2308,6 +2319,9 @@ class Gplv2LicenceGuard(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
+        (self.repo / "CREDITS.md").write_text("# Credits\n")
+        (self.repo / "SheepShaver/src/slirp").mkdir(parents=True)
+        (self.repo / "SheepShaver/src/slirp/COPYRIGHT").write_text("Danny Gasparovski\n")
         self.dl = self.tmp / "dl"
         self.dl.mkdir()
         self.VERSIONS = SheepSSL.VERSIONS

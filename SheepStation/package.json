@@ -20,7 +20,7 @@
     "test:private-storage": "./test/private-storage.sh",
     "test:unit": "vitest run",
     "check:ipc-codegen": "cd src-tauri && cargo test --bin silicon-sheep ipc_codegen",
-    "check": "pnpm test:package-release && pnpm check:ipc-codegen && pnpm typecheck && pnpm vite:build && pnpm check:production-seams && pnpm check:vocabulary && pnpm check:native-dialogs && pnpm check:webview-specs && pnpm check:lease-isolation && pnpm test:unit && pnpm test",
+    "check": "pnpm test:package-release && pnpm vite:build && pnpm check:ipc-codegen && pnpm typecheck && pnpm check:production-seams && pnpm check:vocabulary && pnpm check:native-dialogs && pnpm check:webview-specs && pnpm check:lease-isolation && pnpm test:unit && pnpm test",
     "check:native-dialogs": "./test/check-native-dialogs.sh",
     "check:lease-isolation": "python3 ../tools/check_rust_lease_isolation.py",
     "check:webview-specs": "python3 test/check-webview-specs.py && test/webview/check-lifecycle-contracts.sh",

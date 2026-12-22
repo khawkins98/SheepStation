@@ -615,6 +615,7 @@ export interface ThirdPartyManifest {
 
 export interface ThirdPartyAcknowledgements {
   packaged: boolean;
+  credits: string | null;
   readme: string | null;
   manifest: ThirdPartyManifest | null;
   warnings: string[];

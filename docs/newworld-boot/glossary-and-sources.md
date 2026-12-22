@@ -1,6 +1,6 @@
 # Glossary & sources
 
-**Updated 2026-12-18** · [NewWorld boot references](README.md) · [Glossary for newcomers](../GLOSSARY.md)
+**Updated 2026-12-21** · [NewWorld boot references](README.md) · [Glossary for newcomers](../GLOSSARY.md)
 
 Why does a PowerPC Mac need a 68k emulator? Mac OS 9 and its applications still run code
 written for earlier Motorola processors. On Apple silicon, SheepStation translates PowerPC
@@ -35,91 +35,10 @@ The early **loader-synchronous dispatch** hypothesis attributed first launch to 
 switch. The exception return described above explains why following the four reschedule
 gates alone missed that launch. Look up individual sites in the [address codex](ADDRESS-CODEX.md).
 
-## Sources we leaned on (and what each gave us)
+## Published sources
 
-### The code we inherited
-
-Christian Bauer, Marc Hellwig and the [macemu contributors](https://github.com/cebix/macemu)
-gave us SheepShaver. Gwenolé Beauchesne's Kheperix provided the PowerPC CPU core.
-The [community fork](https://github.com/kanjitalk755/macemu) and Rui Carmo's
-[macemu-jit](https://github.com/rcarmo/macemu-jit) carried that work forward, including
-the early Linux ARM64 JIT. See the [lineage](../UPSTREAM-LINEAGE-SYNC.md#lineage)
-and [copyright notices](../../COPYRIGHT) for attribution.
-
-For [Seamless Mode](../../SheepShaver/src/seamless_regions.cpp), we adapted Isaac Braud's
-[SheepRazor](https://github.com/ibraud/SheepRazor) algorithm for turning QuickDraw regions
-into a mask of visible windows and menus. SheepStation translates each memory read so the
-mask still works when Mac OS maps those regions across noncontiguous pages.
-
-### Fixes from the wider macemu family
-
-| What you might notice | Where the fix came from |
-|---|---|
-| QuickTime and Audion recognize MP3s in Shared Folders. | We ported [Mihai Parparita’s fix](https://github.com/mihaip/macemu) to assign the [Mac file type](../../SheepShaver/src/MacOSX/extfs_macosx.cpp) `MPEG` to `.mp3` files. |
-| A classic app sees a very large file as locked. | [Photosounder](https://github.com/Photosounder/macemu) and [Alexei Svitkine](https://github.com/asvitkine/macemu) supplied the size calculation for [shared files](../../SheepShaver/src/extfs.cpp). We added read-only access for oversized forks so an app seeing a shorter length cannot truncate the original. |
-| A timer wakes when its deadline changes. | [invariablyafk](https://github.com/invariablyafk/macemu) and kanjitalk755 addressed missed wake-ups in the [macOS timer](../../SheepShaver/src/timer.cpp). Alexei Svitkine’s work helped us clean up the timer thread on shutdown. |
-| Interrupt updates on Apple silicon use a lock. | We ported the [ARM64 lock](../../SheepShaver/src/Unix/sysdeps.h) from [e-z-g](https://github.com/e-z-g/macemu). [Cronocide](https://github.com/Cronocide/macemu) addressed the same problem in assembly. |
-
-### What we learned from other emulators
-
-These projects helped us decide what to implement and how to check it. SheepStation's
-implementations of the behaviours below are independent.
-
-| Project | Where its influence shows |
-|---|---|
-| [QEMU](https://www.qemu.org/) with OpenBIOS | Booting the same disk on QEMU's mac99 machine gives us a working sequence of events to compare. Firmware and MacIO addresses differ, so the [boot comparison](BOOTSTATE-DIVERGENCE-PLAYBOOK.md) follows what the guest does. |
-| [DingusPPC](https://github.com/dingusdev/dingusppc) | Its VIA/Cuda model helped explain how enabled interrupt flags keep an interrupt asserted. See our [Cuda tests](../../SheepShaver/src/machine/test_dev_cuda.cpp) and [event scheduler](../../SheepShaver/src/machine/event_sched.cpp). |
-| [PearPC](https://pearpc.sourceforge.net/about.html) and DingusPPC | Their disk readers provided cross-checks for the [Apple partition map](../../SheepShaver/src/machine/disk_partmap.cpp) and [ATA device](../../SheepShaver/src/machine/dev_ata.cpp). |
-| [Dolphin](https://github.com/dolphin-emu/dolphin) | Its PowerPC work informed our [memory mapping experiments](../../SheepShaver/src/machine/test_arena_alias.cpp) and [ARM64 immediate encoding](../../SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-logical-imm.hpp). |
-| [dadanobel's Ptolemy](https://github.com/dadanobel/ptolemy) | We tried its Epicycle CPU core (`0ee08b84`) on experimental branches. Epicycle runs translated code inside a Hypervisor.framework VM. [Measuring our own engine during that experiment](../planning/EPICYCLE-DECISION.md) showed where we could reduce the work between translated blocks. SheepStation ships its own JIT. |
-
-### Looking beyond startup
-
-- **Input.** carbjo’s PocketShaver suggested accumulating fractional trackpad scrolls.
-  Isaac Braud’s SheepRazor informed the way we [map gamepad controls](../../SheepShaver/src/SDL/video_sdl3.cpp).
-  [nerdistmonk’s serial work](https://github.com/nerdistmonk/basilisk68k) pointed to the correct
-  [parity settings](../../SheepShaver/src/Unix/serial_unix.cpp).
-- **Arithmetic.** SheepRazor and [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver)
-  helped us check that [AltiVec rounding](../../SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp)
-  stays independent of the scalar rounding mode.
-- **Timing.** Ptolemy's approach to [CPU pacing](../../SheepShaver/src/include/cpu_pace.h)
-  showed how to slow an old game without slowing the guest clock.
-- **Graphics.** Sierra Burkhart's [PocketShaver](https://github.com/carbjo/PocketShaver)
-  work suggested QuickDraw rectangle-copy tests. [OpenPowerMac](https://github.com/codingncaffeine/OpenPowerMac)
-  and [ClassicMac](https://github.com/amcchord/ClassicMac) suggested cases for testing transparency
-  and fog in our [Rage 128 renderer](../../SheepShaver/src/MacOSX/ati_pm4_metal.mm).
-- **Sound.** [macemu-cat7](https://github.com/cat7/macemu-cat7) provided a precedent for
-  [substituting a sound input driver](../../SheepShaver/src/rsrc_patches.cpp) when the user
-  enables microphone access. Bill Cavalieri’s [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce)
-  showed how to [limit queued audio](../../SheepShaver/src/SDL/audio_sdl3.cpp) and clear it on pause or stop.
-
-Ken's [Mac OS 9 is having a renaissance](https://www.allaboutken.com/posts/20261211-digesting-sheeprazor-mac-os-9-emulation/)
-surveys the wider community, including people building new applications for classic Macs.
-
-### How other projects shaped our tests
-
-The [December experiments](https://github.com/khawkins98/SheepStation/pull/44) used
-Mac OS 9.2.2 and separate test tools. Three projects helped us decide what to check.
-
-- **Can two names point to the same file by mistake?** seishun’s
-  [macemu patch](https://github.com/mihaip/macemu/pull/1) and the
-  [Infinite Mac discussion](https://github.com/mihaip/infinite-mac/pull/179#issuecomment-2780231443)
-  prompted a host test with MacJapanese selected. The shared folder cache treated
-  ア and ヂ as the same key. [SheepStation #142](https://github.com/khawkins98/SheepStation/pull/142)
-  fixed the lookup and a separate case where the 31-byte limit split a character.
-- **Which app did Finder open?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
-  handles a file’s data and resource forks separately. Two apps built with
-  [Retro68](https://github.com/autc04/Retro68) can have identical data forks and different
-  version markers in their resources. The shared-folder test checked both forks inside
-  the guest against the host copy after launching the app.
-- **How long was the mouse button down?** [Pit’s AppleBridge experiment with Illustrator 8](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/)
-  suggested measuring the time between mouse-down and mouse-up events inside Mac OS.
-  Our test app counted guest ticks for clicks and drags before and after installing Direct Pointer.
-- **Did the printer receive the document?** [Granny Smith’s LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md)
-  distinguish printer discovery from the print session. An external prototype on an isolated
-  AppleTalk network accepted two SimpleText jobs via Printer Access Protocol (PAP).
-  Ghostscript converted each job to a PDF. The [RC2 desktop printer](../../SheepStation/README.md#guest-tools)
-  uses Line Printer Remote (LPR). The experiment leaves discovery over default NAT unverified.
+[`CREDITS.md`](../../CREDITS.md) thanks the people and projects that helped us. The sources below
+are for looking up how Apple's ROM and Open Firmware work.
 
 ### Understanding Apple's ROM
 
