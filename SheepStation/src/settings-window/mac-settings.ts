@@ -156,7 +156,7 @@ export async function openMacSettings(
     url: `index.html?settings=${encodeURIComponent(vmId)}&section=${encodeURIComponent(section)}`,
     title: `Settings for “${vm?.name || "this Mac"}”`,
     width: 780,
-    height: 808,
+    height: 864,
     minWidth: 700,
     minHeight: 460,
     resizable: true,
