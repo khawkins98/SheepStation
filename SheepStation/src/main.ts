@@ -47,6 +47,7 @@ import {
   openConsoleWindow,
   pollConsoleDeviceActivity,
   syncSdl3ChromeForVm,
+  syncSdl3WindowTitleForVm,
   updateSdl3ResizePresentation,
 } from "./sdl3-console/console-controller.ts";
 import { loadVmPrefs } from "./settings/prefs-cache.ts";
@@ -1040,8 +1041,16 @@ async function init(): Promise<void> {
     applyDebugEnvUpdate(event.payload as DebugEnvUpdatedPayload);
   });
 
-  void listen("mcp-control-changed", async () => {
+  void listen<{ vmId?: string }>("mcp-control-changed", async (event) => {
     await refreshMcpControlStatuses();
+    const targetId = event.payload?.vmId;
+    if (targetId && store.runningVmIds.has(targetId)) {
+      void syncSdl3WindowTitleForVm(targetId);
+    } else {
+      for (const vmId of store.runningVmIds) {
+        void syncSdl3WindowTitleForVm(vmId);
+      }
+    }
     if (store.currentView === "library") render();
   });
 

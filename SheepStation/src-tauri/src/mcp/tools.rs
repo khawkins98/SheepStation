@@ -5,10 +5,10 @@ use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
 use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
 use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState};
 use crate::mcp::gestures::{
-    crop_png_region, evaluate_pointer_convergence, find_menu_center, find_menu_item_bounds,
+    crop_png_region, evaluate_pointer_convergence, locate_menu_item_bounds_from_frame_or_geometry,
     map_guest_to_canvas, map_region_to_canvas, plan_held_menu_review_select,
-    plan_menu_select, plan_open_menu_and_capture, type_text_events, validate_session_continuity,
-    GestureStep, SessionSnapshot, CONVERGED_CLICK_SETTLE_MS,
+    plan_open_menu_and_capture, resolve_menu_target, type_text_events,
+    validate_session_continuity, GestureStep, SessionSnapshot, CONVERGED_CLICK_SETTLE_MS,
     DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX, MAX_COORDINATE,
 };
 use crate::mcp::redact::{
@@ -178,6 +178,16 @@ impl ClientSessionState {
             .ok()
             .and_then(|g| g.get(vm_id).map(|b| b.invalidated))
             .unwrap_or(false)
+    }
+
+    pub fn update_snapshot(&self, vm_id: &str, snap: SessionSnapshot) {
+        if let Ok(mut guard) = self.bound.lock() {
+            if let Some(entry) = guard.get_mut(vm_id) {
+                if !entry.invalidated {
+                    entry.snapshot = snap;
+                }
+            }
+        }
     }
 }
 
@@ -1070,10 +1080,12 @@ fn execute_mac_tool(
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services
                 .backend
-                .ui_snapshot(vm_id, "foreground", Some("census-v1"))?;
+                .ui_snapshot(vm_id, "plain", Some("census-v1"))?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let processes = raw
-                .get("processes")
+                .get("processCensus")
+                .and_then(|pc| pc.get("processes"))
+                .or_else(|| raw.get("processes"))
                 .cloned()
                 .unwrap_or_else(|| json!([]));
             let payload = json!({
@@ -1135,6 +1147,7 @@ fn execute_mac_tool(
                     "Display generation changed during capture",
                 ));
             }
+            session.update_snapshot(vm_id, after);
             let b64 = encode_base64(&frame.png_bytes);
             let meta_json = json!({
                 "vm_id": vm_id,
@@ -1159,7 +1172,14 @@ fn execute_mac_tool(
                 _ => None,
             };
             let frame = services.backend.capture_frame(vm_id)?;
-            let _ = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            if after.generation != frame.generation {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Display generation changed during region capture",
+                ));
+            }
+            session.update_snapshot(vm_id, after);
             let (crop, out_size) = map_region_to_canvas(
                 [x, y, x + width, y + height],
                 guest_size,
@@ -1364,81 +1384,81 @@ fn execute_mac_tool(
                 .ok_or_else(|| ToolError::invalid_params("Missing 'item_title'"))?;
 
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            // Internal hit-testing ONLY; never return UI text or screen content to caller.
+            // Internal hit-testing ONLY (`ui_introspect.cpp` menuBar schema + optional internal frame);
+            // never return UI text or screen content to caller.
             let menu_snap = services.backend.ui_snapshot(vm_id, "plain", None)?;
-            let menu_pt = find_menu_center(&menu_snap, menu_title)
+            let target = resolve_menu_target(&menu_snap, menu_title, item_title)
                 .map_err(ToolError::invalid_params)?;
+            let menu_pt = target.title_center;
 
-            if let Some(bounds) = find_menu_item_bounds(&menu_snap, menu_title, item_title) {
-                let target_center = ((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2);
-                let steps = plan_menu_select(menu_pt, target_center);
-                run_gesture_steps(services, client, vm_id, &before, &steps)?;
-            } else {
-                // Open menu while holding mouse button, re-inspect internally, then drag to item.
-                let open_steps = plan_open_menu_and_capture(menu_pt);
-                // Hold down, read item bounds while menu is held open, then release cleanly.
-                let mut held_item_bounds = None;
-                for step in &open_steps {
-                    match step {
-                        GestureStep::Pointer(px, py) => {
-                            let (hx, hy) = resolve_guest_to_host(services, vm_id, *px, *py)?;
-                            services.backend.input_pointer(vm_id, hx, hy)?;
-                        }
-                        GestureStep::Button(b, true) => {
-                            services
-                                .control
-                                .record_button_state(vm_id, &client.client_id, *b, true);
-                            services.backend.input_button(vm_id, *b, true)?;
-                        }
-                        GestureStep::Capture(_) => {
-                            let held_snap = services.backend.ui_snapshot(vm_id, "plain", None)?;
-                            held_item_bounds =
-                                find_menu_item_bounds(&held_snap, menu_title, item_title);
-                            if held_item_bounds.is_some() {
-                                break;
+            let open_steps = plan_open_menu_and_capture(menu_pt);
+            let mut captured_png: Option<Vec<u8>> = None;
+            for step in &open_steps {
+                match step {
+                    GestureStep::Pointer(px, py) => {
+                        let (hx, hy) = resolve_guest_to_host(services, vm_id, *px, *py)?;
+                        services.backend.input_pointer(vm_id, hx, hy)?;
+                    }
+                    GestureStep::Button(b, true) => {
+                        services
+                            .control
+                            .record_button_state(vm_id, &client.client_id, *b, true);
+                        services.backend.input_button(vm_id, *b, true)?;
+                    }
+                    GestureStep::Capture(_) => {
+                        if target.explicit_item_bounds.is_none() {
+                            if let Ok(frame) = services.backend.capture_frame(vm_id) {
+                                captured_png = Some(frame.png_bytes);
                             }
                         }
-                        GestureStep::Button(b, false) => {
-                            services.backend.input_button(vm_id, *b, false)?;
-                            services
-                                .control
-                                .record_button_state(vm_id, &client.client_id, *b, false);
-                        }
+                        break;
                     }
-                    abort_if_paused_or_stale(services, vm_id, &before, true)?;
+                    GestureStep::Button(b, false) => {
+                        services.backend.input_button(vm_id, *b, false)?;
+                        services
+                            .control
+                            .record_button_state(vm_id, &client.client_id, *b, false);
+                    }
                 }
-                if let Some(bounds) = held_item_bounds {
-                    let status = services.backend.get_vm_status(vm_id)?;
-                    let guest_size = match (status.display_width, status.display_height) {
-                        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
-                        _ => None,
-                    };
-                    match plan_held_menu_review_select(menu_pt, bounds, guest_size) {
-                        Ok((review_steps, _)) => {
-                            // Only run the drag+release portion after Capture(1) since mouse is already down.
-                            let tail: Vec<GestureStep> = review_steps
-                                .into_iter()
-                                .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
-                                .skip(1)
-                                .collect();
-                            run_gesture_steps(services, client, vm_id, &before, &tail)?;
-                        }
-                        Err(release_steps) => {
-                            run_gesture_steps(services, client, vm_id, &before, &release_steps)?;
-                            return Err(ToolError::invalid_params(
-                                "Matched menu item bounds were invalid",
-                            ));
-                        }
-                    }
-                } else {
+                abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            }
+            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+
+            let status = services.backend.get_vm_status(vm_id)?;
+            let guest_size = match (status.display_width, status.display_height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+                _ => None,
+            };
+            let bounds = match locate_menu_item_bounds_from_frame_or_geometry(
+                &target,
+                captured_png.as_deref(),
+                guest_size,
+            ) {
+                Ok(b) => b,
+                Err(msg) => {
                     let pressed = services.control.take_pressed_inputs(vm_id);
                     release_pressed_inputs(&*services.backend, vm_id, pressed);
+                    return Err(ToolError::invalid_params(msg));
+                }
+            };
+            match plan_held_menu_review_select(menu_pt, bounds, guest_size) {
+                Ok((review_steps, _)) => {
+                    let tail: Vec<GestureStep> = review_steps
+                        .into_iter()
+                        .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
+                        .skip(1)
+                        .collect();
+                    run_gesture_steps(services, client, vm_id, &before, &tail)?;
+                }
+                Err(release_steps) => {
+                    run_gesture_steps(services, client, vm_id, &before, &release_steps)?;
                     return Err(ToolError::invalid_params(
-                        "Requested menu item could not be matched inside open menu",
+                        "Matched menu item bounds were invalid",
                     ));
                 }
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            session.update_snapshot(vm_id, after);
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,

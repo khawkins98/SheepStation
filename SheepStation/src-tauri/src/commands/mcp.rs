@@ -282,8 +282,15 @@ impl McpBackend for AppMcpBackend {
 
 pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, vm_id: &str) {
     let status = state.mcp.control.status_for_vm(vm_id);
-    let _ = app.emit("mcp-control-changed", serde_json::json!({ "vmId": vm_id, "status": status }));
+    let _ = app.emit(
+        "mcp-control-changed",
+        serde_json::json!({ "vmId": vm_id, "status": status }),
+    );
 
+    // Do NOT call `client.sync_chrome` with a partial JSON object, because `video_sdl3.cpp`
+    // replaces the entire `SSManagedChromeController` state on each `SYNC_CHROME` call and would
+    // wipe out Devices / Guest Tools / Window submenus. Only update the SDL window title directly;
+    // the frontend `"mcp-control-changed"` listener keeps both title and full chrome state synced.
     let Ok(profile) = vm::get_profile(vm_id) else {
         return;
     };
@@ -292,40 +299,15 @@ pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, v
     } else {
         profile.name.clone()
     };
-    let (title, chrome_json) = match status {
-        Some(ref st) if st.paused_by_user => (
-            format!("[Remote Control Paused: {}] {}", st.client_name, base_title),
-            json!({
-                "mcp_control_active": true,
-                "mcp_client_name": st.client_name,
-                "mcp_paused_by_user": true,
-            })
-            .to_string(),
-        ),
-        Some(ref st) => (
-            format!("[Remote Control: {}] {}", st.client_name, base_title),
-            json!({
-                "mcp_control_active": true,
-                "mcp_client_name": st.client_name,
-                "mcp_paused_by_user": false,
-            })
-            .to_string(),
-        ),
-        None => (
-            base_title,
-            json!({
-                "mcp_control_active": false,
-                "mcp_client_name": "",
-                "mcp_paused_by_user": false,
-            })
-            .to_string(),
-        ),
+    let title = match status {
+        Some(ref st) if st.paused_by_user => {
+            format!("{} [Remote Control Paused: {}]", base_title, st.client_name)
+        }
+        Some(ref st) => format!("{} [Remote Control: {}]", base_title, st.client_name),
+        None => base_title,
     };
     for attempt in 0..3 {
-        let res = with_borrowed_rpc(state, vm_id, |client| {
-            let _ = client.set_window_title(&title);
-            client.sync_chrome(&chrome_json)
-        });
+        let res = with_borrowed_rpc(state, vm_id, |client| client.set_window_title(&title));
         match res {
             Ok(_) => break,
             Err(_) if attempt < 2 => std::thread::sleep(std::time::Duration::from_millis(20)),

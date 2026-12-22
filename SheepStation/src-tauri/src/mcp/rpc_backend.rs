@@ -88,21 +88,32 @@ pub fn read_session_snapshot_for_dir(
     ))
 }
 
+pub fn build_ui_snapshot_options(mode: &str, processes: Option<&str>) -> UiSnapshotOptions {
+    // `rpc_client::ui_snapshot` rejects setting both `processes` and `ownership`.
+    if let Some(proc_mode) = processes {
+        UiSnapshotOptions {
+            processes: Some(proc_mode.to_string()),
+            ..Default::default()
+        }
+    } else {
+        UiSnapshotOptions {
+            ownership: if mode == "foreground" {
+                Some("foreground-v1".to_string())
+            } else {
+                None
+            },
+            ..Default::default()
+        }
+    }
+}
+
 pub fn ui_snapshot_for_dir(
     vm_dir: &Path,
     mode: &str,
     processes: Option<&str>,
 ) -> Result<Value, ToolError> {
     let mut rpc = connect_vm_rpc(vm_dir)?;
-    let opts = UiSnapshotOptions {
-        ownership: if mode == "foreground" {
-            Some("foreground".to_string())
-        } else {
-            None
-        },
-        processes: processes.map(|s| s.to_string()),
-        ..Default::default()
-    };
+    let opts = build_ui_snapshot_options(mode, processes);
     let reply = rpc.ui_snapshot(opts).map_err(map_rpc_read_err)?;
     Ok(reply.raw)
 }
@@ -384,5 +395,25 @@ pub fn dev_set_pref_for_dir(vm_dir: &Path, key: &str, value: &str) -> Result<Val
         Ok(json!({ "ok": true, "key": key }))
     } else {
         Err(ToolError::internal(format!("SET_PREF returned {reply}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_snapshot_options_match_ui_introspect_and_are_mutually_exclusive() {
+        let plain = build_ui_snapshot_options("plain", None);
+        assert_eq!(plain.ownership, None);
+        assert_eq!(plain.processes, None);
+
+        let fg = build_ui_snapshot_options("foreground", None);
+        assert_eq!(fg.ownership.as_deref(), Some("foreground-v1"));
+        assert_eq!(fg.processes, None);
+
+        let census = build_ui_snapshot_options("foreground", Some("census-v1"));
+        assert_eq!(census.ownership, None);
+        assert_eq!(census.processes.as_deref(), Some("census-v1"));
     }
 }

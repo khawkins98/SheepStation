@@ -57,6 +57,9 @@ mod tests {
         shutdown_calls: u32,
         chrome_syncs: u32,
         ui_snapshot_calls: u32,
+        last_ui_mode: Option<(String, Option<String>)>,
+        next_capture_generation: u64,
+        simulate_mid_capture_resize: bool,
     }
 
     struct FakeBackend {
@@ -81,8 +84,8 @@ mod tests {
                         session_id: 1,
                         peer_pid: 4242,
                         epoch: 1,
-                        generation: 1,
-                        sequence: 10,
+                        generation: 0,
+                        sequence: 0,
                         canvas_size: (800, 600),
                     },
                     restoring: false,
@@ -94,6 +97,9 @@ mod tests {
                     shutdown_calls: 0,
                     chrome_syncs: 0,
                     ui_snapshot_calls: 0,
+                    last_ui_mode: None,
+                    next_capture_generation: 1,
+                    simulate_mid_capture_resize: false,
                 },
             );
             vms.insert(
@@ -111,8 +117,8 @@ mod tests {
                         session_id: 2,
                         peer_pid: 4243,
                         epoch: 1,
-                        generation: 1,
-                        sequence: 1,
+                        generation: 0,
+                        sequence: 0,
                         canvas_size: (800, 600),
                     },
                     restoring: false,
@@ -124,6 +130,9 @@ mod tests {
                     shutdown_calls: 0,
                     chrome_syncs: 0,
                     ui_snapshot_calls: 0,
+                    last_ui_mode: None,
+                    next_capture_generation: 1,
+                    simulate_mid_capture_resize: false,
                 },
             );
             Self {
@@ -157,25 +166,47 @@ mod tests {
         fn ui_snapshot(
             &self,
             vm_id: &str,
-            _mode: &str,
-            _processes: Option<&str>,
+            mode: &str,
+            processes: Option<&str>,
         ) -> Result<Value, ToolError> {
             let mut guard = self.vms.lock().unwrap();
             let vm = guard
                 .get_mut(vm_id)
                 .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
             vm.ui_snapshot_calls += 1;
+            vm.last_ui_mode = Some((mode.to_string(), processes.map(|s| s.to_string())));
+            if processes == Some("census-v1") {
+                return Ok(json!({
+                    "schemaVersion": 1,
+                    "processCensus": {
+                        "processes": [
+                            { "name": "Finder", "signature": "MACS", "frontmost": true },
+                            { "name": "SimpleText", "signature": "ttxt", "frontmost": false }
+                        ]
+                    }
+                }));
+            }
             Ok(json!({
+                "schemaVersion": 1,
                 "windowTitle": "Confidential Tax Return.doc",
                 "menuBar": {
+                    "height": 20,
+                    "lastRight": 140,
                     "menus": [{
+                        "id": 2,
+                        "menuLeft": 20,
+                        "menuWidth": 110,
+                        "menuHeight": 64,
+                        "menuTitleRight": 60,
+                        "enabled": true,
                         "title": "File",
-                        "bounds": [20, 0, 60, 20],
-                        "items": [{
-                            "title": "Open",
-                            "bounds": [20, 24, 120, 44]
-                        }]
-                    }]
+                        "items": [
+                            { "index": 1, "enabled": true, "text": "New Folder", "cmdKey": "N" },
+                            { "index": 2, "enabled": true, "text": "-" },
+                            { "index": 3, "enabled": true, "text": "Open", "cmdKey": "O" }
+                        ]
+                    }],
+                    "submenus": []
                 }
             }))
         }
@@ -225,10 +256,17 @@ mod tests {
         }
 
         fn capture_frame(&self, vm_id: &str) -> Result<CapturedFrame, ToolError> {
-            let guard = self.vms.lock().unwrap();
-            let vm = guard.get(vm_id).unwrap();
+            let mut guard = self.vms.lock().unwrap();
+            let vm = guard.get_mut(vm_id).unwrap();
             let w = vm.session.canvas_size.0 as u32;
             let h = vm.session.canvas_size.1 as u32;
+            let frame_gen = vm.next_capture_generation;
+            vm.session.generation = frame_gen;
+            vm.session.sequence += 1;
+            let frame_seq = vm.session.sequence;
+            if vm.simulate_mid_capture_resize {
+                vm.session.generation = frame_gen + 1;
+            }
             let mut png_bytes = Vec::new();
             {
                 let mut enc = png::Encoder::new(&mut png_bytes, w, h);
@@ -242,8 +280,8 @@ mod tests {
             Ok(CapturedFrame {
                 width: w as i32,
                 height: h as i32,
-                generation: vm.session.generation,
-                sequence: vm.session.sequence,
+                generation: frame_gen,
+                sequence: frame_seq,
                 png_bytes,
             })
         }
@@ -749,6 +787,90 @@ mod tests {
             .respond(&pending[0].request_id, ConsentDecision::AllowSession)
             .unwrap();
         assert_eq!(h1.join().unwrap().unwrap(), ConsentDecision::AllowSession);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn initial_zero_to_one_capture_succeeds_and_midcall_resize_stales_and_census_uses_process_census() {
+        let dir = temp_mcp_dir("engine_contracts");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+
+        let (rec, token) = rt.clients.pair_client("Claude").unwrap();
+        for cap in [McpCapability::ObserveUi, McpCapability::ShareScreen] {
+            rt.clients
+                .record_decision(&rec.client_id, "mac-1", cap, ConsentDecision::AllowSession)
+                .unwrap();
+        }
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+
+        // 1. Initial capture transitions generation 0 -> 1 cleanly (must NOT fail as resize).
+        let cap1 = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "capture_frame", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(cap1["result"]["structuredContent"]["generation"], 1);
+
+        // 2. Subsequent capture_region at generation 1 -> 1 succeeds cleanly.
+        let reg1 = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "capture_region", "arguments": { "vm_id": "mac-1", "x": 10, "y": 10, "width": 40, "height": 30 } }
+            }),
+        );
+        assert_eq!(reg1["result"]["structuredContent"]["width"], 40);
+        assert_eq!(reg1["result"]["structuredContent"]["generation"], 1);
+
+        // 3. Mid-call resize (generation 1 -> 2) fails with -32004 stale-session.
+        backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .simulate_mid_capture_resize = true;
+        let cap_resize = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "capture_frame", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(cap_resize["error"]["code"], MCP_ERR_STALE_SESSION);
+
+        // 4. process_list reads processCensus.processes and does not request foreground mode.
+        let procs = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "process_list", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        let arr = procs["result"]["structuredContent"]["processes"]
+            .as_array()
+            .unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["name"], "Finder");
+        assert_eq!(
+            backend.vms.lock().unwrap().get("mac-1").unwrap().last_ui_mode,
+            Some(("plain".to_string(), Some("census-v1".to_string())))
+        );
+
+        rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

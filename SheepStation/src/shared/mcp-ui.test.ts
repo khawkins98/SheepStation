@@ -9,6 +9,7 @@ import {
   renderConsentPromptBody,
   renderMcpControlBanner,
 } from "./mcp-consent.ts";
+import { formatSdl3WindowTitle } from "./sdl3-console.ts";
 
 function makeMac(over: Partial<VmProfile> = {}): VmProfile {
   return {
@@ -160,5 +161,24 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(html).toContain('aria-label="Filter audit log by Mac"');
     expect(html).toContain("ui_snapshot");
     expect(html).toContain('aria-label="Revoke observe_ui permission for Claude Desktop on Mac OS 9.2.2"');
+  });
+
+  it("preserves Remote Control window-title indicator across frontApp refreshes", () => {
+    const vm = { name: "My Mac", os_version: "Mac OS 9.2.2" };
+    expect(formatSdl3WindowTitle(vm, "SimpleText", true, null)).toBe("Mac OS 9.2.2 — My Mac — SimpleText");
+    expect(
+      formatSdl3WindowTitle(vm, "SimpleText", true, {
+        active: true,
+        clientName: "Claude Desktop",
+        pausedByUser: false,
+      }),
+    ).toBe("Mac OS 9.2.2 — My Mac — SimpleText [Remote Control: Claude Desktop]");
+    expect(
+      formatSdl3WindowTitle(vm, "Finder", true, {
+        active: true,
+        clientName: "Claude Desktop",
+        pausedByUser: true,
+      }),
+    ).toBe("Mac OS 9.2.2 — My Mac — Finder [Remote Control Paused: Claude Desktop]");
   });
 });
