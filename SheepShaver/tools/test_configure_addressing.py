@@ -182,15 +182,18 @@ class ConfigureAddressingContract(unittest.TestCase):
         log = None
         if not real_compiler:
             env.update({"CC": "/usr/bin/false", "CXX": "/usr/bin/false"})
-        elif allocator_offset is not None:
-            wrapper, log = cls.allocator_wrapper(build, allocator_offset)
-            env.update({
-                "CXX": str(wrapper),
-                "CONFIGURE_ADDRESSING_REAL_CXX": shutil.which("c++"),
-                "CONFIGURE_ADDRESSING_EXPECTED_OFFSET": allocator_offset,
-                "CONFIGURE_ADDRESSING_CANONICAL_OFFSET": CANONICAL_OFFSET,
-                "CONFIGURE_ADDRESSING_WRAPPER_LOG": str(log),
-            })
+        else:
+            env.setdefault("sdl3_CFLAGS", "-I.")
+            env.setdefault("sdl3_LIBS", " ")
+            if allocator_offset is not None:
+                wrapper, log = cls.allocator_wrapper(build, allocator_offset)
+                env.update({
+                    "CXX": str(wrapper),
+                    "CONFIGURE_ADDRESSING_REAL_CXX": shutil.which("c++"),
+                    "CONFIGURE_ADDRESSING_EXPECTED_OFFSET": allocator_offset,
+                    "CONFIGURE_ADDRESSING_CANONICAL_OFFSET": CANONICAL_OFFSET,
+                    "CONFIGURE_ADDRESSING_WRAPPER_LOG": str(log),
+                })
         has_sheepssl_opt = any(
             arg == "--with-sheepssl"
             or arg.startswith("--with-sheepssl=")

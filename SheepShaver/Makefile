@@ -1832,9 +1832,6 @@ check-addresses-tsv:
 check-docs-safety:
 	@tools/check-docs-safety.sh
 
-# #1221 source contract: SDL2 must call window create/destroy inline when its
-# normal lifecycle is already on the process main thread. This is deliberately
-# offline; the SDL2 link and Finder journeys cover the real backend separately.
 ensure-xvfb:
 	@pgrep -x Xvfb > /dev/null 2>&1 || \
 		{ Xvfb :99 -screen 0 800x600x24 & sleep 1; echo "Started Xvfb :99"; }

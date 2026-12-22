@@ -73,10 +73,20 @@ grep -Eq '^#define NATMEM_OFFSET ' "$config_h" || {
 	exit 1
 }
 if [[ "$(uname -s)" == Linux ]]; then
-	grep -Eq '^#define DIRECT_ADDRESSING 1$' "$config_h" || {
-		echo "FAIL: Linux configure did not define DIRECT_ADDRESSING" >&2
+	# configure.ac defines NATMEM_OFFSET in config.h, and sysdeps.h derives
+	# DIRECT_ADDRESSING 1 from NATMEM_OFFSET when EMULATED_PPC is active.
+	macros=$(printf '#include "sysdeps.h"\n' | "${CXX:-g++}" \
+		-I "$unix_dir" -I "$unix_dir/../include" \
+		-I "$unix_dir/../kpx_cpu/include" -I "$unix_dir/../kpx_cpu/src" \
+		-DHAVE_CONFIG_H -dM -E -x c++ -)
+	grep -Eq '^#define DIRECT_ADDRESSING 1$' <<<"$macros" || {
+		echo "FAIL: Linux sysdeps.h did not derive DIRECT_ADDRESSING 1" >&2
 		exit 1
 	}
+	if grep -Eq '^#define REAL_ADDRESSING 1$' <<<"$macros"; then
+		echo "FAIL: Linux sysdeps.h unexpectedly selected REAL_ADDRESSING 1" >&2
+		exit 1
+	fi
 fi
 if (( vosf )); then
 	grep -Eq '^#define ENABLE_VOSF 1$' "$config_h" || {

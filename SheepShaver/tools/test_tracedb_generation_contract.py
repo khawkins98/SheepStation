@@ -34,11 +34,23 @@ assert "__atomic_add_fetch(&s_arena_generation, 1u, __ATOMIC_RELAXED);" in reset
 for makefile in MAKEFILES:
     text = makefile.read_text()
     assert text.count(DEPENDENCY) == 1, f"{makefile.name}: missing durable TraceDB dependency"
-    dyngen_rule = text.index("$(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o")
-    conditional_end = text.index("\nendif", dyngen_rule)
-    dependency_at = text.index(DEPENDENCY)
-    assert dependency_at > conditional_end, (
-        f"{makefile.name}: TraceDB dependency must remain outside USE_DYNGEN for arm64"
+    assert "USE_DYNGEN" not in text, f"{makefile.name}: retired USE_DYNGEN still referenced"
+    assert "$(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/ppc-cpu.o" in text, (
+        f"{makefile.name}: missing PPC_CPU_LAYOUT_HEADERS rule"
+    )
+    if_depth = 0
+    found_depth = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("ifeq ", "ifneq ", "ifdef ", "ifndef ")):
+            if_depth += 1
+        elif stripped == "endif":
+            if_depth = max(0, if_depth - 1)
+        if stripped == DEPENDENCY:
+            found_depth = if_depth
+            break
+    assert found_depth == 0, (
+        f"{makefile.name}: TraceDB dependency must remain unconditional (if_depth={found_depth})"
     )
 
 print("PASS: TraceDB generation ABI/reset and ppc-jit header dependency")

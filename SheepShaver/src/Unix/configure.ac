@@ -133,8 +133,7 @@ if [[ "x$WANT_SDL" = "xyes" ]]; then
     AC_DEFINE([USE_SDL3], [1], [Use SDL3])
     WANT_SDL_VERSION_MAJOR=3
   ], [
-    WANT_SDL=no
-    WANT_SDL_VERSION_MAJOR=
+    AC_MSG_ERROR([SDL3 >= 3.0 (sdl3.pc) is required; install sdl3 development files or ensure PKG_CONFIG_PATH includes sdl3.pc.])
   ])
   SDL_SUPPORT=`echo "$SDL_SUPPORT" | sed -e "s/^ //"`
 else

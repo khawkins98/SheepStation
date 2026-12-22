@@ -22,7 +22,7 @@ class ExtFSMultiRootContractTest(unittest.TestCase):
             self.assertRegex(
                 rpc_h,
                 rf'\b{re.escape(c_enum)}\s*=\s*{num}\b',
-                f'{c_enum} = {num} missing in shared/Unix/rpc.h',
+                f'{c_enum} = {num} missing in SheepShaver/src/Unix/rpc.h',
             )
             self.assertRegex(
                 rpc_rs,
