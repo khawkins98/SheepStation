@@ -24,13 +24,17 @@ from sse2e.console_frame import (
     CONSOLE_FRAME_VERSION,
     ConsoleFrameClient,
     ConsoleFrameError,
+    ConsoleSessionBinding,
     HeldMenuCleanupError,
     RpcConsole,
+    StaleConsoleSessionError,
+    map_region_to_canvas,
     resolve_mac_key_chord,
 )
 
 
 E2E_DIR = Path(__file__).resolve().parents[1]
+GESTURE_CONTRACT_PATH = Path(__file__).resolve().parent / "fixtures" / "console-gesture-contract-v1.json"
 
 
 def _open_fd_snapshot() -> set[str]:
@@ -1360,3 +1364,504 @@ def test_run_newworld_ab_never_forwards_parent_console_owner_pid(tmp_path, monke
     assert seen_child_cmds
     assert not any(tok.startswith("NS_CONSOLE_OWNER_PID=") for tok in seen_child_cmds[0])
     assert "--console-transport" in seen_child_cmds[0]
+
+
+def _load_gesture_contract() -> dict:
+    return json.loads(GESTURE_CONTRACT_PATH.read_text(encoding="utf-8"))
+
+
+class _ScriptedShmRpc:
+    """In-memory scriptable RPC + SHM server for offline contract testing."""
+
+    def __init__(self, tmp_path: Path, frames: list[tuple[int, int, int, int, int, bytes]]) -> None:
+        self._tmp_path = tmp_path
+        self._frames = list(frames)
+        self._frame_idx = 0
+        self.pid = os.getpid()
+        self.events: list[tuple] = []
+        self.cursor_samples: list[tuple[int, int] | None] = []
+        self._cursor_idx = 0
+        self.fullscreen_state = False
+        self.window_frame = {
+            "x": 0,
+            "y": 0,
+            "width": frames[0][3] if frames else 640,
+            "height": frames[0][4] if frames else 480,
+            "position_valid": True,
+            "fullscreen": False,
+        }
+        self.closed = False
+
+    def peer_pid(self) -> int:
+        return self.pid
+
+    def invoke_console_frame(self, session: int, sock_path: Path) -> int:
+        idx = min(self._frame_idx, len(self._frames) - 1)
+        if self._frame_idx < len(self._frames) - 1:
+            self._frame_idx += 1
+        frame_session, gen, seq, width, height, bgra = self._frames[idx]
+        effective_session = session if frame_session is None else frame_session
+        stride = width * 4
+        fd = _make_readonly_shm_or_file(self._tmp_path, bgra, f"scripted-{idx}-{gen}-{seq}")
+
+        def _send() -> None:
+            try:
+                _send_frame_over_unix(
+                    sock_path,
+                    (CONSOLE_FRAME_VERSION, effective_session, gen, seq, width, height, stride, len(bgra)),
+                    [fd],
+                )
+            finally:
+                os.close(fd)
+
+        threading.Thread(target=_send, daemon=True).start()
+        return 1
+
+    def input_pointer(self, x: int, y: int) -> None:
+        self.events.append(("pointer", x, y))
+
+    def input_button(self, button: int, down: bool | int) -> None:
+        self.events.append(("button", int(button), bool(down)))
+
+    def input_key(self, code: int, down: bool | int) -> None:
+        self.events.append(("key", int(code), bool(down)))
+
+    def cursor_point(self) -> tuple[int, int] | None:
+        if not self.cursor_samples:
+            return None
+        idx = min(self._cursor_idx, len(self.cursor_samples) - 1)
+        self._cursor_idx += 1
+        return self.cursor_samples[idx]
+
+    def get_window_frame(self) -> dict[str, object]:
+        return dict(self.window_frame)
+
+    def set_window_frame(self, x: int, y: int, width: int, height: int, set_pos: bool = True) -> None:
+        self.events.append(("set_window_frame", x, y, width, height, bool(set_pos)))
+        self.window_frame.update({"x": x, "y": y, "width": width, "height": height})
+
+    def set_fullscreen(self, want: bool | int | None = None) -> None:
+        self.events.append(("set_fullscreen", want))
+        self.fullscreen_state = bool(want) if want is not None else not self.fullscreen_state
+        self.window_frame["fullscreen"] = self.fullscreen_state
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_shared_gesture_contract_geometry_and_region_capture(tmp_path):
+    contract = _load_gesture_contract()
+    assert contract["schema_version"] == 1
+
+    # 1. Geometry mapping & out-of-bounds rejections.
+    fake_rpc = _ScriptedShmRpc(tmp_path, [(1, 1, 1, 640, 480, b"\x00" * (640 * 480 * 4))])
+    with RpcConsole(fake_rpc, session_id=1, timeout=2.0) as console:
+        for case in contract["geometry_mapping_cases"]:
+            gw, gh = case["guest_size"]
+            cw, ch = case["canvas_size"]
+            gx, gy = case["guest_point"]
+            console.set_guest_geometry(gw, gh)
+            console.set_canvas_size(cw, ch)
+            if case["expect_error"]:
+                with pytest.raises(ValueError):
+                    console.canvas_point(gx, gy)
+            else:
+                assert list(console.canvas_point(gx, gy)) == case["expected_canvas_point"], case["id"]
+
+    # 2. Region crop rects, scaling, pixel fidelity, and bounds rejections against real SHM.
+    for case in contract["region_capture_cases"]:
+        cw, ch = case["canvas_size"]
+        box = tuple(case["box"])
+        guest_size = tuple(case["guest_size"]) if case["guest_size"] is not None else None
+        if case["expect_error"]:
+            with pytest.raises(ValueError):
+                map_region_to_canvas(box, guest_size, (cw, ch))
+            continue
+        assert list(map_region_to_canvas(box, guest_size, (cw, ch))) == case["expected_canvas_crop"], case["id"]
+
+    # End-to-end SHM pixel verification on scaled + unscaled + VNC-5arg capture_region.
+    for idx, case in enumerate([c for c in contract["region_capture_cases"] if not c["expect_error"]]):
+        cw, ch = case["canvas_size"]
+        bgra, expected_rgb = _bgra_test_image(cw, ch)
+        rpc_srv = _ScriptedShmRpc(tmp_path, [(1, 1, 1, cw, ch, bgra)])
+        with RpcConsole(rpc_srv, session_id=1, timeout=2.0) as console:
+            if case["guest_size"] is not None:
+                console.set_guest_geometry(*case["guest_size"])
+            out_png = tmp_path / f"region-{idx}.png"
+            cropped = console.capture_region(tuple(case["box"]), path=out_png)
+            assert list(cropped.size) == case["expected_size"], case["id"]
+            assert out_png.is_file()
+            c_left, c_top, c_right, c_bottom = case["expected_canvas_crop"]
+            full_img = Image.frombytes("RGB", (cw, ch), expected_rgb)
+            assert cropped.tobytes() == full_img.crop((c_left, c_top, c_right, c_bottom)).tobytes()
+            with Image.open(out_png) as saved:
+                assert saved.convert("RGB").tobytes() == cropped.tobytes()
+
+    # Reject out-of-bounds region boxes via RpcConsole.capture_region without writing output.
+    bgra_small, _ = _bgra_test_image(640, 480)
+    rpc_oob = _ScriptedShmRpc(tmp_path, [(1, 1, 1, 640, 480, bgra_small)])
+    with RpcConsole(rpc_oob, session_id=1, timeout=2.0) as console:
+        for case in [c for c in contract["region_capture_cases"] if c["expect_error"]]:
+            if case["guest_size"] is not None:
+                console.set_guest_geometry(*case["guest_size"])
+            else:
+                console.set_guest_geometry(None, None)
+            bad_png = tmp_path / f"bad-{case['id']}.png"
+            with pytest.raises(ValueError):
+                console.capture_region(tuple(case["box"]), path=bad_png)
+            assert not bad_png.exists()
+
+    # VNC-compatible 5-arg capture_region(path, x, y, width, height) in canvas coords.
+    bgra_40, rgb_40 = _bgra_test_image(40, 30)
+    rpc_5arg = _ScriptedShmRpc(tmp_path, [(1, 1, 1, 40, 30, bgra_40)])
+    with RpcConsole(rpc_5arg, session_id=1, timeout=2.0) as console:
+        out_5arg = tmp_path / "five-arg.png"
+        cropped_5 = console.capture_region(str(out_5arg), 8, 6, 16, 12)
+        assert cropped_5.size == (16, 12)
+        assert out_5arg.is_file()
+        expected_crop = Image.frombytes("RGB", (40, 30), rgb_40).crop((8, 6, 24, 18))
+        assert cropped_5.tobytes() == expected_crop.tobytes()
+
+
+def test_shared_gesture_contract_keyboard_convergence_and_held_menus(tmp_path):
+    contract = _load_gesture_contract()
+    bgra_640, _ = _bgra_test_image(16, 16)
+
+    # 1. Keyboard cases: chords, special keys, typed text, modifier-held text, invalid rejection.
+    kb_rpc = _ScriptedShmRpc(tmp_path, [(1, 1, 1, 16, 16, bgra_640)])
+    with RpcConsole(kb_rpc, session_id=1, timeout=2.0) as console:
+        for case in contract["keyboard_cases"]["chords"]:
+            kb_rpc.events.clear()
+            console.key(case["name"])
+            got = [[ev[1], ev[2]] for ev in kb_rpc.events if ev[0] == "key"]
+            assert got == case["expected_events"], case["id"]
+
+        for case in contract["keyboard_cases"]["type_text"]:
+            kb_rpc.events.clear()
+            console.type_text(case["text"], delay=0.0)
+            got = [[ev[1], ev[2]] for ev in kb_rpc.events if ev[0] == "key"]
+            assert got == case["expected_events"], case["id"]
+
+        for case in contract["keyboard_cases"]["type_text_with_modifier"]:
+            kb_rpc.events.clear()
+            console.type_text_with_modifier(case["text"], case["modifier"], delay=0.0)
+            got = [[ev[1], ev[2]] for ev in kb_rpc.events if ev[0] == "key"]
+            assert got == case["expected_events"], case["id"]
+
+        for bad in contract["keyboard_cases"]["invalid_inputs_emit_no_events"]:
+            kb_rpc.events.clear()
+            with pytest.raises(ValueError):
+                if bad["kind"] == "key":
+                    console.key(bad["value"])
+                elif bad["kind"] == "type_text":
+                    console.type_text(bad["value"], delay=0.0)
+                elif bad["kind"] == "type_text_with_modifier":
+                    console.type_text_with_modifier(bad["value"], bad["modifier"], delay=0.0)
+            assert kb_rpc.events == [], bad
+
+    # 2. Pointer convergence cases (tolerance pass + unconverged timeout without click).
+    for case in contract["pointer_convergence_cases"]:
+        conv_rpc = _ScriptedShmRpc(tmp_path, [(1, 1, 1, *case["canvas_size"], b"\x00" * 4)])
+        conv_rpc.cursor_samples = [tuple(pt) for pt in case["cursor_samples"]]
+        with RpcConsole(conv_rpc, session_id=1, timeout=2.0) as console:
+            console.set_guest_geometry(*case["guest_size"])
+            console.set_canvas_size(*case["canvas_size"])
+            tx, ty = case["target_guest_point"]
+            if case["expect_click"]:
+                console.click_when_converged(
+                    tx,
+                    ty,
+                    settle=0.2,
+                    verify_cursor=True,
+                    tolerance=case["tolerance_px"],
+                    poll_interval=0.0,
+                )
+                assert ("pointer", *case["expected_canvas_point"]) in conv_rpc.events
+                assert [ev for ev in conv_rpc.events if ev[0] == "button"] == [
+                    ("button", 0, True),
+                    ("button", 0, False),
+                ]
+            else:
+                with pytest.raises(TimeoutError, match="did not converge"):
+                    console.click_when_converged(
+                        tx,
+                        ty,
+                        settle=0.03,
+                        verify_cursor=True,
+                        tolerance=case["tolerance_px"],
+                        poll_interval=0.01,
+                    )
+                assert not any(ev[0] == "button" for ev in conv_rpc.events)
+
+    # 3. Held menus & drag interpolations.
+    held_cases = contract["held_menu_and_drag_cases"]
+    bgra_full, _ = _bgra_test_image(640, 480)
+    drag_rpc = _ScriptedShmRpc(tmp_path, [(1, 1, 1, 640, 480, bgra_full)])
+    with RpcConsole(drag_rpc, session_id=1, timeout=2.0) as console:
+        for interp in held_cases["drag_interpolations"]:
+            drag_rpc.events.clear()
+            console.held_drag(*interp["from"], *interp["to"], settle=0.0, hold=0.0)
+            pts = [list(ev[1:]) for ev in drag_rpc.events if ev[0] == "pointer"]
+            assert pts[0] == interp["from"], interp["id"]
+            assert pts[1:] == interp["expected_points"], interp["id"]
+            assert len(pts[1:]) == interp["expected_step_count"], interp["id"]
+
+        menu_cfg = held_cases["menu_select"]
+        drag_rpc.events.clear()
+        console.menu_select(menu_cfg["menu"][0], menu_cfg["item"][0], menu_cfg["item"][1], menu_y=menu_cfg["menu"][1], settle=0.0)
+        m_pts = [list(ev[1:]) for ev in drag_rpc.events if ev[0] == "pointer"]
+        m_btns = [[ev[1], ev[2]] for ev in drag_rpc.events if ev[0] == "button"]
+        assert m_pts[0] == menu_cfg["expected_first_pointer"]
+        assert m_pts[-1] == menu_cfg["expected_last_pointer"]
+        assert m_btns == menu_cfg["expected_buttons"]
+
+        open_cfg = held_cases["open_menu_and_capture"]
+        drag_rpc.events.clear()
+        menu_png = tmp_path / "open-menu.png"
+        console.open_menu_and_capture(open_cfg["menu"][0], str(menu_png), menu_y=open_cfg["menu"][1], settle=0.0)
+        assert menu_png.is_file()
+        assert drag_rpc.events[0] == ("pointer", *open_cfg["menu"])
+        assert drag_rpc.events[1] == ("button", 0, True)
+        assert drag_rpc.events[-2:] == [("pointer", *open_cfg["menu"]), ("button", 0, False)]
+
+        review_cfg = held_cases["held_menu_review_select"]
+        drag_rpc.events.clear()
+        rev_png = tmp_path / "review-menu.png"
+        console.held_menu_review_select(
+            *review_cfg["origin"], str(rev_png), lambda _p: tuple(review_cfg["valid_bounds"]), settle=0.0
+        )
+        r_pts = [list(ev[1:]) for ev in drag_rpc.events if ev[0] == "pointer"]
+        assert r_pts[-1] == review_cfg["expected_target"]
+        for cancel in review_cfg["cancel_cases"]:
+            if "guest_size" in cancel:
+                console.set_guest_geometry(*cancel["guest_size"])
+            else:
+                console.set_guest_geometry(None, None)
+            drag_rpc.events.clear()
+            with pytest.raises(ValueError):
+                console.held_menu_review_select(
+                    *review_cfg["origin"], str(rev_png), lambda _p, b=cancel["bounds"]: tuple(b), settle=0.0
+                )
+            assert [list(ev) for ev in drag_rpc.events[-2:]] == [
+                [ev[0], *ev[1:]] for ev in review_cfg["expected_cancel_tail"]
+            ], cancel["id"]
+
+        console.set_guest_geometry(None, None)
+        sub_cfg = held_cases["submenu_select"]
+        drag_rpc.events.clear()
+        console.submenu_select(
+            sub_cfg["menu"][0], sub_cfg["parent"][0], sub_cfg["parent"][1],
+            sub_cfg["item"][0], sub_cfg["item"][1], menu_y=sub_cfg["menu"][1], settle=0.0,
+        )
+        s_pts = [list(ev[1:]) for ev in drag_rpc.events if ev[0] == "pointer"]
+        # Verify horizontal entry before vertical descent via exact waypoint order.
+        w_indices = [s_pts.index(wp) for wp in sub_cfg["expected_waypoints"]]
+        assert w_indices == sorted(w_indices)
+        assert [[ev[1], ev[2]] for ev in drag_rpc.events if ev[0] == "button"] == sub_cfg["expected_buttons"]
+
+
+def test_desktop_geometry_and_fullscreen_resize_handling(tmp_path):
+    contract = _load_gesture_contract()
+    for case in contract["resize_and_geometry_cases"]:
+        init = case["initial"]
+        res = case["resized"]
+        bgra_init, _ = _bgra_test_image(*init["size"])
+        bgra_res, _ = _bgra_test_image(*res["size"])
+        rpc_srv = _ScriptedShmRpc(
+            tmp_path,
+            [
+                (1, init["generation"], init["sequence"], *init["size"], bgra_init),
+                (1, res["generation"], res["sequence"], *res["size"], bgra_res),
+            ],
+        )
+        with RpcConsole(rpc_srv, session_id=1, timeout=2.0) as console:
+            console.set_guest_geometry(*case["guest_size"])
+            before = console.capture_joined(tmp_path / f"{case['id']}-before.png")
+            assert before["generation"] == init["generation"]
+            assert console.canvas_size == tuple(init["size"])
+            assert console.resize_count == 0
+
+            if "fullscreen" in case["id"]:
+                console.set_fullscreen(True)
+                assert console.get_window_frame()["fullscreen"] is True
+            else:
+                console.set_window_frame(0, 0, *res["size"], set_pos=True)
+                assert console.get_window_frame()["width"] == res["size"][0]
+
+            settled = console.wait_for_frame_resize(
+                min_generation=res["generation"],
+                expected_size=tuple(res["size"]),
+                timeout=1.0,
+                poll_interval=0.0,
+            )
+            assert settled.header.generation == res["generation"]
+            assert console.canvas_size == tuple(res["size"])
+            assert console.resize_count == 1
+
+            cropped = console.capture_region(tuple(case["guest_box"]))
+            assert list(cropped.size) == case["expected_resized_crop_size"], case["id"]
+
+    # Reject monotonic generation or sequence regressions as stale_frame.
+    bgra_16, _ = _bgra_test_image(16, 16)
+    reg_rpc = _ScriptedShmRpc(
+        tmp_path,
+        [
+            (1, 3, 5, 16, 16, bgra_16),
+            (1, 2, 9, 16, 16, bgra_16),  # generation regressed 3 -> 2
+        ],
+    )
+    with RpcConsole(reg_rpc, session_id=1, timeout=2.0) as console:
+        console.capture(tmp_path / "gen3.png")
+        with pytest.raises(StaleConsoleSessionError) as caught:
+            console.capture(tmp_path / "gen2.png")
+        assert caught.value.reason == "stale_frame"
+
+
+def test_stale_session_rejection_and_restart_reconnect_contract(tmp_path, monkeypatch):
+    contract = _load_gesture_contract()
+    cases = {case["cause"]: case for case in contract["stale_session_cases"]}
+
+    # 1. Resize case: pinned generation / ConsoleSessionBinding rejects resize deterministically,
+    #    while unpinned capture_region adapts cleanly to the resized frame.
+    resize_case = cases["resize"]
+    b = resize_case["before"]
+    a = resize_case["after"]
+    bgra_b, _ = _bgra_test_image(*b["canvas_size"])
+    bgra_a, _ = _bgra_test_image(*a["canvas_size"])
+    res_rpc = _ScriptedShmRpc(
+        tmp_path,
+        [
+            (b["session_id"], b["generation"], 1, *b["canvas_size"], bgra_b),
+            (a["session_id"], a["generation"], 2, *a["canvas_size"], bgra_a),
+            (a["session_id"], a["generation"], 3, *a["canvas_size"], bgra_a),
+        ],
+    )
+    with RpcConsole(res_rpc, session_id=b["session_id"], timeout=2.0) as console:
+        console.capture(tmp_path / "pre-resize.png")
+        binding = console.session_binding()
+        assert isinstance(binding, ConsoleSessionBinding)
+        assert binding.generation == b["generation"]
+        with pytest.raises(StaleConsoleSessionError) as caught:
+            console.capture_region((0, 0, 100, 100), expected_binding=binding)
+        assert caught.value.reason == resize_case["expected_rejection_reason"]
+        assert console.capture_region((0, 0, 100, 100)).size == (100, 100)
+
+    # 2. Exit case: peer PID change or explicit peer exit invalidates console deterministically.
+    exit_case = cases["exit"]
+    eb = exit_case["before"]
+    ea = exit_case["after"]
+    exit_rpc = _ScriptedShmRpc(tmp_path, [(eb["session_id"], eb["generation"], 1, *eb["canvas_size"], bgra_b)])
+    exit_rpc.pid = eb["peer_pid"]
+    with RpcConsole(exit_rpc, session_id=eb["session_id"], expected_peer_pid=eb["peer_pid"], timeout=2.0) as console:
+        console.pointer_move(10, 10)
+        exit_rpc.pid = ea["peer_pid"]
+        with pytest.raises(StaleConsoleSessionError) as caught_exit:
+            console.click(10, 10, settle=0.0)
+        assert caught_exit.value.reason == exit_case["expected_rejection_reason"]
+        assert console.is_stale is True
+
+    # 3. Restart case: GuestSession.await_same_pid_restart invalidates epoch-0 RpcConsole,
+    #    advances console_session_id, and allows clean reconnect_console / attach_console.
+    restart_case = cases["restart"]
+    rb = restart_case["before"]
+    ra = restart_case["after"]
+    media = tmp_path / "os922.dsk"
+    media.write_bytes(b"disk")
+    dump_dir = tmp_path / "ui"
+    dump_dir.mkdir()
+    run_dir = tmp_path / "slot" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    sock_path = tmp_path / "c20.sock"
+    boot_log = run_dir / "boot.log"
+    gen0 = f"[SYSV] osVersion=0x0922\n[RPC] C2.0 server listening at {sock_path}\n{session_mod.READY_MARKER}\n"
+    boot_log.write_text(gen0)
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+    identity = session_mod.LifecycleLeaseIdentity(
+        lease_path=tmp_path / "slot" / "lease",
+        run_dir=run_dir.resolve(),
+        rundir_text=str(run_dir.resolve()),
+        label="restart-test",
+        emulator_pid=os.getpid(),
+        wrapper_pid=os.getpid(),
+        start=100,
+        binary=binary,
+    )
+
+    class FakeRunner:
+        def __init__(self, *_a, **_kw):
+            self.run_dir = run_dir
+            self.boot_log = boot_log
+            self.guard = SimpleNamespace(identity=identity)
+
+        def start(self):
+            pass
+
+        def verify(self, *, require_live=True):
+            del require_live
+
+        def action(self, cb):
+            return cb()
+
+        def is_running(self):
+            return True
+
+        def log_text(self):
+            return boot_log.read_text(encoding="utf-8")
+
+        def guarded_client(self, client):
+            return session_mod.LeaseBoundClient(self, client)
+
+        def terminate(self):
+            pass
+
+    sess_rpc = _ScriptedShmRpc(
+        tmp_path,
+        [
+            (rb["session_id"], rb["generation"], 1, *rb["canvas_size"], bgra_b),
+            (ra["session_id"], ra["generation"], 1, *ra["canvas_size"], bgra_b),
+        ],
+    )
+    sess = session_mod.GuestSession(
+        media,
+        dump_dir,
+        admission_mode="direct",
+        console_transport="shm",
+        runner_factory=FakeRunner,
+        rpc_factory=lambda _ep, _to: sess_rpc,
+    )
+    with sess:
+        c0 = sess.attach_console()
+        raw_c0 = c0.client
+        assert raw_c0.session_id == 1 and raw_c0.epoch == 0
+        c0.capture(tmp_path / "epoch0.png")
+
+        boot_log.write_text(
+            gen0
+            + f"{session_mod.RESET_ACK_MARKER}\n"
+            + f"{session_mod.CUDA_UNWIND_MARKER}\n"
+            + "[SYSV] osVersion=0x0922\n"
+            + f"{session_mod.READY_MARKER}\n"
+        )
+        epoch = sess.await_same_pid_restart(unwind_timeout=1.0, ready_timeout=1.0)
+        assert epoch.epoch == 1
+        assert sess.console_session_id == 2
+        assert sess._console_client is None
+
+        # Pre-restart console handle rejects further operations deterministically.
+        with pytest.raises(StaleConsoleSessionError) as caught_restart:
+            raw_c0.click(10, 10, settle=0.0)
+        assert caught_restart.value.reason == restart_case["expected_rejection_reason"]
+
+        # Reconnecting attaches a fresh epoch-1, session-2 RpcConsole cleanly.
+        c1 = sess.reconnect_console()
+        assert c1.client is not raw_c0
+        assert c1.client.session_id == 2 and c1.client.epoch == 1
+        receipt = c1.capture_joined(tmp_path / "epoch1.png")
+        assert receipt["session"] == 2
+        assert receipt["generation"] == ra["generation"]
+
+    # Session close marks the epoch-1 console stale with reason="exit".
+    with pytest.raises(StaleConsoleSessionError) as caught_post_close:
+        c1.client.pointer_move(5, 5)
+    assert caught_post_close.value.reason == "exit"

@@ -1,0 +1,402 @@
+{
+  "schema_version": 1,
+  "contract_id": "console-gesture-contract-v1",
+  "description": "Shared console gesture, region-capture, pointer-convergence, held-menu, resize, and stale-session behavior contract for Python RpcConsole (Wave 1) and Rust MCP console tools (Wave 4).",
+  "constants": {
+    "menu_drag_max_steps": 20,
+    "default_click_settle_ms": 200,
+    "converged_click_settle_ms": 3000,
+    "default_pointer_tolerance_px": 8,
+    "max_coordinate": 4096,
+    "default_menu_bar_y": 10
+  },
+  "geometry_mapping_cases": [
+    {
+      "id": "identity_640x480",
+      "guest_size": [640, 480],
+      "canvas_size": [640, 480],
+      "guest_point": [320, 240],
+      "expected_canvas_point": [320, 240],
+      "expect_error": false
+    },
+    {
+      "id": "scaled_640x480_to_800x600_interior",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "guest_point": [414, 287],
+      "expected_canvas_point": [518, 359],
+      "expect_error": false
+    },
+    {
+      "id": "scaled_640x480_to_800x600_origin",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "guest_point": [0, 0],
+      "expected_canvas_point": [0, 0],
+      "expect_error": false
+    },
+    {
+      "id": "scaled_640x480_to_800x600_max_corner",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "guest_point": [639, 479],
+      "expected_canvas_point": [799, 599],
+      "expect_error": false
+    },
+    {
+      "id": "scaled_640x480_to_1280x960",
+      "guest_size": [640, 480],
+      "canvas_size": [1280, 960],
+      "guest_point": [100, 150],
+      "expected_canvas_point": [200, 300],
+      "expect_error": false
+    },
+    {
+      "id": "reject_x_at_guest_width",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "guest_point": [640, 100],
+      "expected_canvas_point": null,
+      "expect_error": true
+    },
+    {
+      "id": "reject_y_at_guest_height",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "guest_point": [100, 480],
+      "expected_canvas_point": null,
+      "expect_error": true
+    },
+    {
+      "id": "reject_negative_x",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "guest_point": [-1, 10],
+      "expected_canvas_point": null,
+      "expect_error": true
+    }
+  ],
+  "region_capture_cases": [
+    {
+      "id": "unscaled_canvas_crop",
+      "guest_size": null,
+      "canvas_size": [640, 480],
+      "box": [32, 24, 608, 430],
+      "expected_canvas_crop": [32, 24, 608, 430],
+      "expected_size": [576, 406],
+      "expect_error": false
+    },
+    {
+      "id": "scaled_640x480_to_800x600_crop",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "box": [100, 100, 200, 160],
+      "expected_canvas_crop": [125, 125, 250, 200],
+      "expected_size": [125, 75],
+      "expect_error": false
+    },
+    {
+      "id": "fullscreen_scaled_640x480_to_1280x800_full",
+      "guest_size": [640, 480],
+      "canvas_size": [1280, 800],
+      "box": [0, 0, 640, 480],
+      "expected_canvas_crop": [0, 0, 1280, 800],
+      "expected_size": [1280, 800],
+      "expect_error": false
+    },
+    {
+      "id": "reject_negative_left",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "box": [-1, 0, 10, 10],
+      "expected_canvas_crop": null,
+      "expected_size": null,
+      "expect_error": true
+    },
+    {
+      "id": "reject_zero_width",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "box": [200, 100, 200, 160],
+      "expected_canvas_crop": null,
+      "expected_size": null,
+      "expect_error": true
+    },
+    {
+      "id": "reject_inverted_height",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "box": [100, 200, 150, 180],
+      "expected_canvas_crop": null,
+      "expected_size": null,
+      "expect_error": true
+    },
+    {
+      "id": "reject_exceeds_guest_bounds",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "box": [600, 400, 650, 480],
+      "expected_canvas_crop": null,
+      "expected_size": null,
+      "expect_error": true
+    },
+    {
+      "id": "reject_exceeds_canvas_bounds_without_guest_geom",
+      "guest_size": null,
+      "canvas_size": [640, 480],
+      "box": [0, 0, 641, 480],
+      "expected_canvas_crop": null,
+      "expected_size": null,
+      "expect_error": true
+    }
+  ],
+  "keyboard_cases": {
+    "chords": [
+      {
+        "id": "plain_lower",
+        "name": "a",
+        "expected_events": [[0, true], [0, false]]
+      },
+      {
+        "id": "shifted_upper",
+        "name": "A",
+        "expected_events": [[56, true], [0, true], [0, false], [56, false]]
+      },
+      {
+        "id": "shifted_punct_exclam",
+        "name": "!",
+        "expected_events": [[56, true], [18, true], [18, false], [56, false]]
+      },
+      {
+        "id": "special_return",
+        "name": "return",
+        "expected_events": [[36, true], [36, false]]
+      },
+      {
+        "id": "special_tab",
+        "name": "tab",
+        "expected_events": [[48, true], [48, false]]
+      },
+      {
+        "id": "special_escape",
+        "name": "esc",
+        "expected_events": [[53, true], [53, false]]
+      },
+      {
+        "id": "special_forward_delete",
+        "name": "delete",
+        "expected_events": [[117, true], [117, false]]
+      },
+      {
+        "id": "special_backspace",
+        "name": "backspace",
+        "expected_events": [[51, true], [51, false]]
+      },
+      {
+        "id": "special_f12",
+        "name": "f12",
+        "expected_events": [[111, true], [111, false]]
+      },
+      {
+        "id": "chord_cmd_w",
+        "name": "cmd-w",
+        "expected_events": [[55, true], [13, true], [13, false], [55, false]]
+      },
+      {
+        "id": "chord_cmd_shift_4",
+        "name": "cmd-shift-4",
+        "expected_events": [[55, true], [56, true], [21, true], [21, false], [56, false], [55, false]]
+      },
+      {
+        "id": "chord_cmd_shift_dollar_no_dup_shift",
+        "name": "cmd-shift-$",
+        "expected_events": [[55, true], [56, true], [21, true], [21, false], [56, false], [55, false]]
+      },
+      {
+        "id": "chord_rshift_left",
+        "name": "rshift-left",
+        "expected_events": [[123, true], [59, true], [59, false], [123, false]]
+      },
+      {
+        "id": "chord_cmd_minus",
+        "name": "cmd--",
+        "expected_events": [[55, true], [27, true], [27, false], [55, false]]
+      },
+      {
+        "id": "chord_all_modifiers_return",
+        "name": "super-ctrl-alt-shift-return",
+        "expected_events": [
+          [55, true], [54, true], [58, true], [56, true],
+          [36, true], [36, false],
+          [56, false], [58, false], [54, false], [55, false]
+        ]
+      }
+    ],
+    "type_text": [
+      {
+        "id": "mixed_ascii_with_newline_and_tab",
+        "text": "Hi!\t\n",
+        "expected_events": [
+          [56, true], [4, true], [4, false], [56, false],
+          [34, true], [34, false],
+          [56, true], [18, true], [18, false], [56, false],
+          [48, true], [48, false],
+          [36, true], [36, false]
+        ]
+      }
+    ],
+    "type_text_with_modifier": [
+      {
+        "id": "lshift_held_ab",
+        "text": "ab",
+        "modifier": "lshift",
+        "expected_events": [
+          [56, true],
+          [0, true], [0, false],
+          [11, true], [11, false],
+          [56, false]
+        ]
+      }
+    ],
+    "invalid_inputs_emit_no_events": [
+      {"kind": "key", "value": ""},
+      {"kind": "key", "value": "cmd-notakey"},
+      {"kind": "type_text", "value": "ok\u2603"},
+      {"kind": "type_text_with_modifier", "value": "ok\u2603", "modifier": "cmd"}
+    ]
+  },
+  "pointer_convergence_cases": [
+    {
+      "id": "scaled_converge_within_tolerance",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "target_guest_point": [320, 240],
+      "expected_canvas_point": [400, 300],
+      "tolerance_px": 8,
+      "cursor_samples": [[100, 100], [315, 242]],
+      "expect_click": true
+    },
+    {
+      "id": "unconverged_timeout_never_clicks",
+      "guest_size": [640, 480],
+      "canvas_size": [800, 600],
+      "target_guest_point": [320, 240],
+      "expected_canvas_point": [400, 300],
+      "tolerance_px": 8,
+      "cursor_samples": [[100, 100], [150, 150], [200, 200]],
+      "expect_click": false
+    }
+  ],
+  "held_menu_and_drag_cases": {
+    "drag_interpolations": [
+      {
+        "id": "capped_20_steps",
+        "from": [10, 20],
+        "to": [110, 120],
+        "expected_step_count": 20,
+        "expected_points": [
+          [15, 25], [20, 30], [25, 35], [30, 40], [35, 45],
+          [40, 50], [45, 55], [50, 60], [55, 65], [60, 70],
+          [65, 75], [70, 80], [75, 85], [80, 90], [85, 95],
+          [90, 100], [95, 105], [100, 110], [105, 115], [110, 120]
+        ]
+      },
+      {
+        "id": "short_distance_3_steps",
+        "from": [10, 20],
+        "to": [13, 22],
+        "expected_step_count": 3,
+        "expected_points": [
+          [11, 21], [12, 21], [13, 22]
+        ]
+      }
+    ],
+    "menu_select": {
+      "menu": [120, 10],
+      "item": [120, 160],
+      "expected_first_pointer": [120, 10],
+      "expected_last_pointer": [120, 160],
+      "expected_buttons": [[0, true], [0, false]]
+    },
+    "open_menu_and_capture": {
+      "menu": [120, 10],
+      "expected_sequence": [
+        ["pointer", 120, 10],
+        ["button", 0, true],
+        ["capture", 1],
+        ["pointer", 120, 10],
+        ["button", 0, false]
+      ]
+    },
+    "held_menu_review_select": {
+      "origin": [130, 10],
+      "valid_bounds": [120, 80, 140, 90],
+      "expected_target": [130, 85],
+      "cancel_cases": [
+        {"id": "empty_bounds", "bounds": [120, 80, 120, 90]},
+        {"id": "inverted_bounds", "bounds": [140, 80, 120, 90]},
+        {"id": "out_of_guest_bounds", "bounds": [700, 80, 720, 90], "guest_size": [640, 480]}
+      ],
+      "expected_cancel_tail": [
+        ["pointer", 130, 10],
+        ["button", 0, false]
+      ]
+    },
+    "submenu_select": {
+      "menu": [120, 10],
+      "parent": [160, 80],
+      "item": [240, 140],
+      "expected_waypoints": [
+        [120, 10],
+        [160, 80],
+        [240, 80],
+        [240, 140]
+      ],
+      "expected_buttons": [[0, true], [0, false]]
+    }
+  },
+  "resize_and_geometry_cases": [
+    {
+      "id": "window_resize_640x480_to_1024x768",
+      "initial": {"generation": 1, "sequence": 1, "size": [640, 480]},
+      "resized": {"generation": 2, "sequence": 2, "size": [1024, 768]},
+      "guest_size": [640, 480],
+      "guest_box": [100, 100, 200, 160],
+      "expected_resized_crop_size": [160, 96]
+    },
+    {
+      "id": "fullscreen_800x600_to_1440x900",
+      "initial": {"generation": 2, "sequence": 5, "size": [800, 600]},
+      "resized": {"generation": 3, "sequence": 6, "size": [1440, 900]},
+      "guest_size": [800, 600],
+      "guest_box": [0, 0, 400, 300],
+      "expected_resized_crop_size": [720, 450]
+    }
+  ],
+  "stale_session_cases": [
+    {
+      "id": "restart_invalidates_prior_epoch_and_session",
+      "cause": "restart",
+      "before": {"session_id": 1, "peer_pid": 4321, "epoch": 0, "generation": 2, "canvas_size": [640, 480]},
+      "after": {"session_id": 2, "peer_pid": 4321, "epoch": 1, "generation": 1, "canvas_size": [640, 480]},
+      "expected_rejection_reason": "restart",
+      "reconnected_succeeds": true
+    },
+    {
+      "id": "resize_rejects_pinned_generation_binding",
+      "cause": "resize",
+      "before": {"session_id": 1, "peer_pid": 4321, "epoch": 0, "generation": 2, "canvas_size": [640, 480]},
+      "after": {"session_id": 1, "peer_pid": 4321, "epoch": 0, "generation": 3, "canvas_size": [1024, 768]},
+      "expected_rejection_reason": "resize",
+      "unpinned_succeeds": true
+    },
+    {
+      "id": "exit_rejects_changed_pid_or_closed_peer",
+      "cause": "exit",
+      "before": {"session_id": 1, "peer_pid": 4321, "epoch": 0, "generation": 2, "canvas_size": [640, 480]},
+      "after": {"session_id": 1, "peer_pid": 9999, "epoch": 0, "generation": 2, "canvas_size": [640, 480]},
+      "expected_rejection_reason": "exit",
+      "reconnected_succeeds": false
+    }
+  ]
+}

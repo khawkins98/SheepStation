@@ -1,7 +1,7 @@
-"""Layer-3 high-level ``UiDriver`` facade composing session, transport, VNC, guards, waits, and OCR.
+"""Layer-3 high-level ``UiDriver`` facade composing session, console, guards, waits, and OCR.
 
 Strictly obeys the 4-layer dependency contract (``ARCHITECTURE.md`` §1, §5):
-  - Imports only Layer 1 (``session``, ``uidump``, ``vnc``, ``rpc``),
+  - Imports only Layer 1 (``console_frame``, ``session``, ``uidump``, ``vnc``, ``rpc``),
     Layer 2 (``guards``, ``failure_bundle``, ``waits``), and ``ocr`` fallback.
   - Never imports Layer 4 (``journey``) or any ``run_*.py`` script.
 """
@@ -17,7 +17,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image
 
-from . import failure_bundle, guards, ocr, rpc, session as session_mod, system_alert, uidump, vnc as vnc_mod, waits
+from . import console_frame, failure_bundle, guards, ocr, rpc, session as session_mod, system_alert, uidump, vnc as vnc_mod, waits
 
 
 class _NonceRpcSnapshotTransport:
@@ -86,37 +86,11 @@ def _map_guest_box_to_canvas(
     guest_size: tuple[int, int] | None,
     canvas_size: tuple[int, int],
 ) -> tuple[int, int, int, int]:
-    left, top, right, bottom = box
-    cw, ch = canvas_size
-    if guest_size is None:
-        return (
-            max(0, min(left, cw)),
-            max(0, min(top, ch)),
-            max(0, min(right, cw)),
-            max(0, min(bottom, ch)),
-        )
-    gw, gh = guest_size
-    if gw <= 0 or gh <= 0 or (gw, gh) == (cw, ch):
-        return (
-            max(0, min(left, cw)),
-            max(0, min(top, ch)),
-            max(0, min(right, cw)),
-            max(0, min(bottom, ch)),
-        )
-    mapped_left = vnc_mod.map_display_axis(left, gw, cw)
-    mapped_top = vnc_mod.map_display_axis(top, gh, ch)
-    mapped_right = vnc_mod.map_display_axis(max(left, right - 1), gw, cw) + 1
-    mapped_bottom = vnc_mod.map_display_axis(max(top, bottom - 1), gh, ch) + 1
-    return (
-        max(0, min(mapped_left, cw)),
-        max(0, min(mapped_top, ch)),
-        max(0, min(mapped_right, cw)),
-        max(0, min(mapped_bottom, ch)),
-    )
+    return console_frame.map_region_to_canvas(box, guest_size, canvas_size)
 
 
 class UiDriver:
-    """Facade over guest session, snapshot transport, VNC input, guards, waits, and OCR."""
+    """Facade over guest session, snapshot transport, console input/capture, guards, waits, and OCR."""
 
     def __init__(
         self,
@@ -143,6 +117,7 @@ class UiDriver:
             raise ValueError("pass at most one of vnc and console")
         self.session = session
         self._vnc = console if vnc is None else vnc
+        self._console_owned_by_session = False
         self._console_transport = (
             session_mod.resolve_console_transport(console_transport)
             if console_transport is not None
@@ -419,7 +394,15 @@ class UiDriver:
 
     def _vnc_or_none(self) -> Any:
         if self._vnc is not None:
-            return self._vnc
+            if self._console_owned_by_session and self.session is not None:
+                raw = getattr(self._vnc, "client", self._vnc)
+                if getattr(raw, "is_stale", False) and (
+                    getattr(self.session, "_console_client", None) is None
+                ):
+                    self._vnc = None
+                    self._console_owned_by_session = False
+            if self._vnc is not None:
+                return self._vnc
         if self.session is not None:
             for attr in ("console", "_console_client", "vnc", "_vnc_client"):
                 existing = getattr(self.session, attr, None)
@@ -455,6 +438,7 @@ class UiDriver:
                     ) and callable(getattr(self.session, "attach_console", None)):
                         client = self.session.attach_console()
                         self._vnc = client
+                        self._console_owned_by_session = True
                         return client
                     rpc_client = self._rpc_client or getattr(self.session, "_rpc_client", None)
                     if rpc_client is None and callable(getattr(self.session, "attach_rpc", None)):
@@ -465,6 +449,7 @@ class UiDriver:
                         guarded = getattr(runner, "guarded_client", None)
                         client = guarded(raw_console) if callable(guarded) else raw_console
                         self._vnc = client
+                        self._console_owned_by_session = True
                         return client
                 else:
                     attach = getattr(self.session, "attach_vnc", None) or getattr(
@@ -473,6 +458,7 @@ class UiDriver:
                     if callable(attach):
                         client = attach()
                         self._vnc = client
+                        self._console_owned_by_session = True
                         return client
             elif self._rpc_client is not None:
                 transport = session_mod.resolve_console_transport(self._console_transport)
@@ -483,7 +469,7 @@ class UiDriver:
         except session_mod.LifecycleLeaseError as exc:
             self._capture_lease_refusal(step, exc, owner)
             raise
-        raise RuntimeError("UiDriver has no VNC client configured")
+        raise RuntimeError("UiDriver has no console client configured")
 
     def use_file_snapshots(
         self,
@@ -1068,17 +1054,24 @@ class UiDriver:
         y: int,
         *,
         settle: float = 3.0,
+        verify_cursor: bool = False,
+        tolerance: int = console_frame.DEFAULT_POINTER_TOLERANCE_PX,
         snapshot: uidump.Snapshot | None = None,
     ) -> tuple[int, int]:
-        """Click ``(x, y)`` after ADB pointer convergence settle."""
+        """Click ``(x, y)`` after pointer convergence settle (and optional cursor check)."""
         vnc_client = self._acquire_vnc("click_when_converged")
         self._sync_geometry(snapshot if snapshot is not None else self._last_snapshot, step="click_when_converged")
         owner = self._lease_owner(vnc_client)
         try:
-            self._run_lease_action(
-                lambda: vnc_client.click_when_converged(x, y, settle=settle),
-                is_vnc_call=True,
-            )
+            def _do_click() -> None:
+                if verify_cursor:
+                    vnc_client.click_when_converged(
+                        x, y, settle=settle, verify_cursor=True, tolerance=tolerance
+                    )
+                else:
+                    vnc_client.click_when_converged(x, y, settle=settle)
+
+            self._run_lease_action(_do_click, is_vnc_call=True)
             return (x, y)
         except session_mod.LifecycleLeaseError as exc:
             self._capture_lease_refusal("click_when_converged", exc, owner)
@@ -1191,7 +1184,7 @@ class UiDriver:
             raise
 
     def capture_screen(self, path: Path | str) -> Path:
-        """Capture the full VNC framebuffer to ``path`` under lease verification."""
+        """Capture the full console framebuffer to ``path`` under lease verification."""
         dest = Path(path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         vnc_client = self._acquire_vnc("capture_screen")
@@ -1220,23 +1213,86 @@ class UiDriver:
         path: Path | str | None = None,
         snapshot: uidump.Snapshot | None = None,
     ) -> Image.Image:
-        """Capture and crop a guest-coordinate ``box`` from the VNC framebuffer."""
+        """Capture and crop a guest-coordinate ``box`` through the active console transport."""
+        if (
+            not isinstance(box, tuple)
+            or len(box) != 4
+            or any(type(v) is not int for v in box)
+        ):
+            raise ValueError(f"region box must be 4 integers, got {box!r}")
         left, top, right, bottom = box
         if right <= left or bottom <= top or left < 0 or top < 0:
             raise ValueError(f"invalid capture region box {box!r}")
         ref_snap = snapshot if snapshot is not None else self._last_snapshot
+        console_client = self._acquire_vnc("capture_region")
         self._sync_geometry(ref_snap, step="capture_region")
         guest_geom = self._guest_geometry(ref_snap)
+        owner = self._lease_owner(console_client)
+        raw_console = getattr(console_client, "client", console_client)
+
+        try:
+            if getattr(raw_console, "supports_rect_capture_region", False):
+                return self._run_lease_action(
+                    lambda: console_client.capture_region(
+                        box, path=path, guest_geometry=guest_geom
+                    ),
+                    is_vnc_call=True,
+                )
+
+            protocol = getattr(getattr(raw_console, "_client", None), "protocol", None)
+            proto_w = getattr(protocol, "width", 0) or 0
+            proto_h = getattr(protocol, "height", 0) or 0
+            if (
+                callable(getattr(raw_console, "capture_region", None))
+                and not getattr(raw_console, "joined_capture_enabled", False)
+                and isinstance(proto_w, int)
+                and isinstance(proto_h, int)
+                and proto_w > 0
+                and proto_h > 0
+            ):
+                crop_box = console_frame.map_region_to_canvas(
+                    box, guest_geom, (proto_w, proto_h)
+                )
+                cx, cy = crop_box[0], crop_box[1]
+                rw, rh = crop_box[2] - cx, crop_box[3] - cy
+                if path is not None:
+                    dest = Path(path)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    self._run_lease_action(
+                        lambda: console_client.capture_region(str(dest), cx, cy, rw, rh),
+                        is_vnc_call=True,
+                    )
+                    with Image.open(dest) as opened:
+                        return opened.convert("RGB")
+                with tempfile.TemporaryDirectory(prefix="sse2e-region-cap-") as tmp_dir:
+                    reg_path = Path(tmp_dir) / "region.png"
+                    self._run_lease_action(
+                        lambda: console_client.capture_region(str(reg_path), cx, cy, rw, rh),
+                        is_vnc_call=True,
+                    )
+                    with Image.open(reg_path) as opened:
+                        return opened.convert("RGB")
+        except session_mod.LifecycleLeaseError as exc:
+            self._capture_lease_refusal("capture_region", exc, owner)
+            raise
+        except Exception as exc:
+            self._try_capture_failure(
+                "capture_region", str(exc), verdict_class="FAIL", snapshot=ref_snap
+            )
+            raise
+
         with tempfile.TemporaryDirectory(prefix="sse2e-region-cap-") as tmp_dir:
             full_path = Path(tmp_dir) / "full.png"
             self.capture_screen(full_path)
             with Image.open(full_path) as opened:
                 rgb = opened.convert("RGB")
-                crop_box = _map_guest_box_to_canvas(box, guest_geom, rgb.size)
-                if crop_box[2] <= crop_box[0] or crop_box[3] <= crop_box[1]:
-                    raise ValueError(
-                        f"region box {box!r} mapped to empty crop {crop_box!r} on {rgb.size}"
+                try:
+                    crop_box = console_frame.map_region_to_canvas(box, guest_geom, rgb.size)
+                except Exception as exc:
+                    self._try_capture_failure(
+                        "capture_region", str(exc), verdict_class="FAIL", snapshot=ref_snap
                     )
+                    raise
                 cropped = rgb.crop(crop_box)
         if path is not None:
             dest = Path(path)

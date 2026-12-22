@@ -836,3 +836,190 @@ def test_foreground_qualified_session_transport_and_driver_inheritance(tmp_path,
     assert isinstance(drv._explicit_transport, session_mod.FilePollSnapshotTransport)
     assert drv._explicit_transport.qualified is False
     assert drv._foreground_qualified is False
+
+
+def test_uidriver_capture_region_delegates_to_console_for_vnc_and_rpc_console(tmp_path):
+    from sse2e.console_frame import CONSOLE_FRAME_VERSION, RpcConsole
+    from test_rpc_console_frame import _bgra_test_image, _make_readonly_shm_or_file, _send_frame_over_unix
+    import os
+    import threading
+
+    # 1. VNC-shaped console with capture_region(path, x, y, width, height) and known protocol size.
+    snap = _desktop_snapshot(width=640, height=480)
+    vnc_calls: list[tuple] = []
+
+    class _RegionCapableVnc(_FakeVnc):
+        def capture(self, path: str) -> None:
+            raise AssertionError("UiDriver.capture_region should delegate via console.capture_region")
+
+        def capture_region(self, path: str, x: int, y: int, width: int, height: int) -> None:
+            vnc_calls.append(("capture_region", path, x, y, width, height))
+            img = Image.new("RGB", (width, height), (30, 140, 210))
+            img.save(path)
+
+    vnc_console = _RegionCapableVnc(canvas_size=(800, 600))
+    sess_vnc = _FakeSession(snapshots=[snap], artifacts_dir=tmp_path)
+    drv_vnc = driver_mod.UiDriver(sess_vnc, console=vnc_console, artifacts_dir=tmp_path)
+    drv_vnc.snapshot(enforce_guards=False)
+    vnc_out = tmp_path / "vnc-region.png"
+    cropped_vnc = drv_vnc.capture_region((100, 100, 200, 160), path=vnc_out)
+    assert len(vnc_calls) == 1
+    assert vnc_calls[0][2:] == (125, 125, 125, 75)
+    assert cropped_vnc.size == (125, 75)
+    assert cropped_vnc.getpixel((0, 0)) == (30, 140, 210)
+    assert vnc_out.is_file()
+
+    # 2. RpcConsole SHM rect capture_region through UiDriver.
+    bgra, expected_rgb = _bgra_test_image(800, 600)
+
+    class _FakeShmRpc:
+        def peer_pid(self) -> int:
+            return os.getpid()
+
+        def invoke_console_frame(self, session: int, sock_path: Path) -> int:
+            fd = _make_readonly_shm_or_file(tmp_path, bgra, f"drv-shm-{session}")
+
+            def _send() -> None:
+                try:
+                    _send_frame_over_unix(
+                        sock_path,
+                        (CONSOLE_FRAME_VERSION, session, 1, 1, 800, 600, 800 * 4, len(bgra)),
+                        [fd],
+                    )
+                finally:
+                    os.close(fd)
+
+            threading.Thread(target=_send, daemon=True).start()
+            return 1
+
+    with RpcConsole(_FakeShmRpc(), session_id=1, timeout=2.0) as rpc_console:
+        sess_shm = _FakeSession(snapshots=[snap], artifacts_dir=tmp_path)
+        drv_shm = driver_mod.UiDriver(sess_shm, console=rpc_console, artifacts_dir=tmp_path)
+        drv_shm.snapshot(enforce_guards=False)
+        shm_out = tmp_path / "shm-region.png"
+        cropped_shm = drv_shm.capture_region((100, 100, 200, 160), path=shm_out)
+        assert cropped_shm.size == (125, 75)
+        expected_crop = Image.frombytes("RGB", (800, 600), expected_rgb).crop((125, 125, 250, 200))
+        assert cropped_shm.tobytes() == expected_crop.tobytes()
+        assert shm_out.is_file()
+        with pytest.raises(ValueError, match="exceeds 640x480 bounds"):
+            drv_shm.capture_region((600, 400, 700, 480))
+
+
+def test_uidriver_reacquires_session_console_across_same_pid_restart(tmp_path):
+    from sse2e.console_frame import CONSOLE_FRAME_VERSION
+    from test_rpc_console_frame import _bgra_test_image, _make_readonly_shm_or_file, _send_frame_over_unix
+    import os
+    import threading
+
+    media = tmp_path / "os922.dsk"
+    media.write_bytes(b"disk")
+    dump_dir = tmp_path / "ui"
+    dump_dir.mkdir()
+    run_dir = tmp_path / "slot" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    sock_path = tmp_path / "c20.sock"
+    boot_log = run_dir / "boot.log"
+    gen0 = f"[SYSV] osVersion=0x0922\n[RPC] C2.0 server listening at {sock_path}\n{session_mod.READY_MARKER}\n"
+    boot_log.write_text(gen0)
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+    identity = session_mod.LifecycleLeaseIdentity(
+        lease_path=tmp_path / "slot" / "lease",
+        run_dir=run_dir.resolve(),
+        rundir_text=str(run_dir.resolve()),
+        label="drv-restart",
+        emulator_pid=os.getpid(),
+        wrapper_pid=os.getpid(),
+        start=100,
+        binary=binary,
+    )
+
+    class _FakeRunner:
+        def __init__(self, *_a, **_kw):
+            self.run_dir = run_dir
+            self.boot_log = boot_log
+            self.guard = SimpleNamespace(identity=identity)
+
+        def start(self):
+            pass
+
+        def verify(self, *, require_live=True):
+            del require_live
+
+        def action(self, cb):
+            return cb()
+
+        def is_running(self):
+            return True
+
+        def log_text(self):
+            return boot_log.read_text(encoding="utf-8")
+
+        def guarded_client(self, client):
+            return session_mod.LeaseBoundClient(self, client)
+
+        def terminate(self):
+            pass
+
+    bgra, _ = _bgra_test_image(32, 32)
+    seen_sessions: list[int] = []
+
+    class _RestartRpc:
+        def peer_pid(self) -> int:
+            return os.getpid()
+
+        def invoke_console_frame(self, session: int, frame_sock: Path) -> int:
+            seen_sessions.append(session)
+            fd = _make_readonly_shm_or_file(tmp_path, bgra, f"drv-rst-{session}")
+
+            def _send() -> None:
+                try:
+                    _send_frame_over_unix(
+                        frame_sock,
+                        (CONSOLE_FRAME_VERSION, session, 1, 1, 32, 32, 32 * 4, len(bgra)),
+                        [fd],
+                    )
+                finally:
+                    os.close(fd)
+
+            threading.Thread(target=_send, daemon=True).start()
+            return 1
+
+        def input_pointer(self, _x: int, _y: int) -> None:
+            pass
+
+        def input_button(self, _b: int, _d: bool) -> None:
+            pass
+
+        def cursor_point(self) -> tuple[int, int]:
+            return (16, 16)
+
+        def close(self) -> None:
+            pass
+
+    sess = session_mod.GuestSession(
+        media,
+        dump_dir,
+        admission_mode="direct",
+        console_transport="shm",
+        runner_factory=_FakeRunner,
+        rpc_factory=lambda _ep, _to: _RestartRpc(),
+    )
+    with sess:
+        drv = driver_mod.UiDriver(sess, artifacts_dir=tmp_path)
+        assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
+        assert seen_sessions == [1]
+
+        boot_log.write_text(
+            gen0
+            + f"{session_mod.RESET_ACK_MARKER}\n"
+            + f"{session_mod.CUDA_UNWIND_MARKER}\n"
+            + "[SYSV] osVersion=0x0922\n"
+            + f"{session_mod.READY_MARKER}\n"
+        )
+        sess.await_same_pid_restart(unwind_timeout=1.0, ready_timeout=1.0)
+        assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
+        assert drv.click_when_converged(16, 16, settle=0.2, verify_cursor=True) == (16, 16)
+        assert seen_sessions == [1, 2]
+        drv.close()
