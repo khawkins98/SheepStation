@@ -95,7 +95,7 @@ import { showToast } from "./shared/toast.ts";
 import { attachUnclassicSettingsWindow, UNCLASSIC_PENDING_CLOSE_MESSAGE } from "./shared/unclassic-settings.ts";
 import { opticalDeviceReadiness } from "./shared/vm-state.ts";
 import type { Kit } from "./shared/wizard-unclassic.ts";
-import { store } from "./state/app-store.ts";
+import { shouldScrollActiveSectionOnRender, store } from "./state/app-store.ts";
 import {
   closeSoftwareCancellation,
   refreshLaunchTimes,
@@ -306,6 +306,7 @@ function render(): void {
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
   const activeSection = active?.dataset.section || "";
+  const prevSettingsSection = document.querySelector<HTMLElement>(".console-settings__pane")?.dataset.settingsSection ?? null;
   const scrollPositions = [".settings-content", ".console-settings__nav", ".console-settings__pane", ".cc-list", ".cc-detail"]
     .map((selector) => {
       const node = document.querySelector<HTMLElement>(selector);
@@ -371,7 +372,10 @@ function render(): void {
       restore.setSelectionRange(activeSelection.start, activeSelection.end);
     } catch { /* input type may disallow selection ranges on some engines */ }
   }
-  if (activeSection) restore?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const nextSettingsSection = document.querySelector<HTMLElement>(".console-settings__pane")?.dataset.settingsSection ?? null;
+  if (shouldScrollActiveSectionOnRender(store.currentView, prevSettingsSection, nextSettingsSection, activeSection)) {
+    restore?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 
 function bindEvents(): void {

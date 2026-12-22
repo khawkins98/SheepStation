@@ -36,6 +36,20 @@ import { DEFAULT_SYSTEM_DISK_GIB } from "../shared/system-disk-size.ts";
 
 export type AppView = "library" | "wizard" | "settings" | "app-settings";
 
+/**
+ * Scroll a focused settings section tab into view only when switching sections.
+ * In-place background polls (e.g. storage refresh) re-rendering the same section must
+ * preserve `.console-settings__nav.scrollTop` rather than jumping back to the focused tab.
+ */
+export function shouldScrollActiveSectionOnRender(
+  view: AppView,
+  prevSettingsSection: string | null,
+  nextSettingsSection: string | null,
+  activeSection: string,
+): boolean {
+  return Boolean(activeSection) && view === "settings" && prevSettingsSection !== nextSettingsSection;
+}
+
 export interface WizardFormState {
   kit: Kit;
   installUnclassic: boolean;

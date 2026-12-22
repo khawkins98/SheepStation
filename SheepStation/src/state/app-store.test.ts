@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VmPoliciesDto } from "../shared/ipc-types.ts";
-import { AppStore } from "./app-store.ts";
+import { AppStore, shouldScrollActiveSectionOnRender } from "./app-store.ts";
 
 function makeDto(helpText: string): VmPoliciesDto {
   return {
@@ -66,5 +66,13 @@ describe("AppStore (#98 4D / #98 6B)", () => {
     store.resetWizardState();
     expect(store.wizardState.vmName).toBe("My Mac");
     expect(store.wizardState.ramMb).toBe(256);
+  });
+
+  it("scrolls active settings tab into view only on section switch, not background poll re-renders", () => {
+    expect(shouldScrollActiveSectionOnRender("settings", "system-disk", "system-disk", "system-disk")).toBe(false);
+    expect(shouldScrollActiveSectionOnRender("settings", "unclassic", "system-disk", "system-disk")).toBe(true);
+    expect(shouldScrollActiveSectionOnRender("settings", null, "general", "general")).toBe(true);
+    expect(shouldScrollActiveSectionOnRender("settings", "system-disk", "system-disk", "")).toBe(false);
+    expect(shouldScrollActiveSectionOnRender("library", "system-disk", null, "system-disk")).toBe(false);
   });
 });
