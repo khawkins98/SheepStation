@@ -5,13 +5,13 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MAIN = (ROOT / "SheepShaver/src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "SheepShaver/src/Unix/ati_pm4_runtime.cpp").read_text()
 HARNESS = (ROOT / "SheepShaver/tools/ss-rage128ps-game-census.py").read_text()
 START = MAIN.index("static void ati_repaint_paint_decision(")
 END = MAIN.index("static void ati_repaint_ledger_report", START)
 PROBE = MAIN[START:END]
 REPORT_START = MAIN.index("static void ati_packet_pixmap_owner_report")
-REPORT_END = MAIN.index("static bool ns_ati_rage128_mmio_on", REPORT_START)
+REPORT_END = MAIN.index("\n}", REPORT_START) + 2
 REPORT = MAIN[REPORT_START:REPORT_END]
 
 

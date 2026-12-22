@@ -66,7 +66,7 @@ GRESOURCE_XML = ui/sheepshaver.gresource.xml
 XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../CrossPlatform/video_blit.cpp
 
 ## Files
-SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp sys_unix.cpp \
+SRCS = ../main.cpp main_unix.cpp ati_pm4_runtime.cpp newworld_bus_wiring.cpp machine_restart.cpp unix_lifecycle.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp sys_unix.cpp \
     ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../guest_settings_bridge.cpp ../ui_introspect.cpp ../seamless_regions.cpp ../disk_repair.cpp ../name_registry.cpp \
     ../machine/machine_profile.cpp ../machine/pseudo_kernel.cpp ../machine/pk_device_tree.cpp ../machine/pk_diagnostics.cpp \
     ../machine/nk_dr_boundary_state.cpp ../machine/nk_dr_boundary_observer.cpp \
@@ -405,13 +405,16 @@ g_resource.cpp: $(GRESOURCE_SRCS) $(GRESOURCE_XML)
 # and these headers carry struct layouts whose offsets are baked into every
 # includer - a stale .o after a header change reads shifted garbage; see the
 # 4e544aff review / the powerdowns=6114308096 incident).
-$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/dev_via6522.o \
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/ati_pm4_runtime.o $(OBJ_DIR)/newworld_bus_wiring.o \
+$(OBJ_DIR)/machine_restart.o $(OBJ_DIR)/unix_lifecycle.o \
+$(OBJ_DIR)/sheepshaver_glue.o $(OBJ_DIR)/dev_via6522.o \
 $(OBJ_DIR)/dev_cuda.o $(OBJ_DIR)/adb_stub.o $(OBJ_DIR)/dev_openpic.o \
 $(OBJ_DIR)/dev_ata.o: \
 	../include/dev_cuda.h ../include/dev_via6522.h ../include/adb_stub.h \
 	../include/dev_scc8530.h ../include/mmio_bus.h ../include/event_sched.h \
 	../include/virt_clock.h ../include/guest_clock.h ../include/exc_core.h ../include/dev_openpic.h \
-	../include/dev_ata.h ../include/dev_atapi.h
+	../include/dev_ata.h ../include/dev_atapi.h ../include/newworld_machine.h \
+	ati_pm4_runtime.h newworld_bus_wiring.h machine_restart.h unix_lifecycle.h
 
 GUEST_DATA_MMU_HEADERS = ../include/guest_address.hpp \
 	../include/guest_data_mmu.hpp ../include/guest_data_mmu_live.hpp \
@@ -496,7 +499,7 @@ $(OBJ_DIR)/video.o: ../include/video_ndrv_abi.h
 $(OBJ_DIR)/gfxaccel.o: ../include/nqd_geometry.h
 $(OBJ_DIR)/adb.o: ../include/adb_button_queue.h \
 	../include/mouse_button_queue.h
-$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o $(OBJ_DIR)/newworld_machine.o: \
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/newworld_bus_wiring.o $(OBJ_DIR)/dev_usb_ohci.o $(OBJ_DIR)/newworld_machine.o: \
 	../include/mouse_button_queue.h \
 	../include/usb_hid_gamepad.h
 
@@ -510,7 +513,7 @@ $(OBJ_DIR)/nvram_durable_flash.o: ../include/nvram_durable_flash.h ../include/nv
 $(OBJ_DIR)/nvram_store_unix.o $(OBJ_DIR)/nvram_image.o: ../include/nvram_store.h ../include/rom_identity_digest.hpp
 $(OBJ_DIR)/nvram_micron_flash.o: ../include/nvram_micron_flash.h
 $(OBJ_DIR)/nvram_firmware_transaction.o: ../include/nvram_firmware_transaction.h
-$(OBJ_DIR)/main_unix.o: ../include/core99_native_aperture.h ../include/vm_sleep.h ../include/vm_snapshot_runtime.h rpc_server.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/machine_restart.o $(OBJ_DIR)/newworld_bus_wiring.o $(OBJ_DIR)/unix_lifecycle.o: ../include/core99_native_aperture.h ../include/vm_sleep.h ../include/vm_snapshot_runtime.h rpc_server.h
 $(OBJ_DIR)/vm_snapshot_runtime.o: vm_snapshot_runtime.cpp ../include/vm_snapshot_runtime.h ../include/vm_snapshot.h ../include/device_state_codec.h ../include/cpu_mmu_snapshot.h ../include/vm_sleep.h
 $(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/guest_settings_bridge.h ../include/pseudo_kernel.h ../include/mmio_bus.h ../include/host_mapping_probe.h ../include/paged_mmu.h ../include/paged_mmu_live.h ../include/vm_sleep.h ../ui_introspect.h rpc.h
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h

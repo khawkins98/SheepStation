@@ -13,7 +13,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN = ROOT / "src/Unix/main_unix.cpp"
+MAIN = ROOT / "src/Unix/newworld_bus_wiring.cpp"
 VM = ROOT / "src/kpx_cpu/src/cpu/vm.hpp"
 
 
@@ -63,6 +63,10 @@ static void WriteMacInt32(uint32 a, uint32 v) {
     vm_do_write_memory_4(reinterpret_cast<uint32 *>(ram + a + (s1 ? 0x4000 : 0)), v);
 }
 static OpenPICDevice openpic;
+struct FakeNewWorldMachine {
+    OpenPICDevice &openpic() { return ::openpic; }
+};
+static FakeNewWorldMachine newworld_machine;
 static bool nw_pic_vwin_on = true;
 // #2670: the GMAC gate appends source 0x1c to the wired set; off keeps the 7 above.
 static bool gmac_on = false;
@@ -266,8 +270,8 @@ class PicVwinPhysicalShadowCase(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.directory = Path(cls.tmp.name)
         source = MAIN.read_text()
-        cls.replay = function(source, "static void pic_vwin_sync_locked(void *opaque)")
-        cls.reset = function(source, "static void nw_pic_vwin_shadow_reset()")
+        cls.replay = function(source, "void pic_vwin_sync_locked(void *opaque)")
+        cls.reset = function(source, "void nw_pic_vwin_shadow_reset(void)")
         cls.adapter = function(source, "static void openpic_bus_write(void *opaque,")
         vm = VM.read_text()
         cls.accessors = "\n".join(function(vm, signature) for signature in (

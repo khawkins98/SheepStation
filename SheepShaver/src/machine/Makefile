@@ -541,9 +541,10 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	                   dev_usb_ohci.cpp \
 	                   usb_mass_storage.cpp \
 	                   dev_display.cpp \
+                       dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
                        event_sched.cpp mmio_bus.cpp \
                        ../include/newworld_machine.h ../include/native_pointer_trace.h
-	$(call link_with_deps,,test_newworld_machine.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp)
+	$(call link_with_deps,,test_newworld_machine.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp event_sched.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
                        virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
@@ -562,8 +563,9 @@ test_newworld_timer_identities: test_newworld_timer_identities.cpp newworld_mach
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
                        dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+                       dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
                        mmio_bus.cpp ../include/newworld_machine.h ../include/event_sched.h
-	$(call link_with_deps,,test_newworld_timer_identities.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp mmio_bus.cpp machine_profile.cpp)
+	$(call link_with_deps,,test_newworld_timer_identities.cpp newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_mmio_bus: test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp ../include/mmio_bus.h ../include/machine_profile.h
 	$(call link_with_deps,,test_mmio_bus.cpp mmio_bus.cpp machine_profile.cpp)

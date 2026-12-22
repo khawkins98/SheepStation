@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL_SHA256 = '50660a176332150f1e212f7e4c610b0d36f3354458f2bdba6eaa8ea0ebe4a5cd'
-MAIN_PATH = 'SheepShaver/src/Unix/main_unix.cpp'
+MAIN_PATH = 'SheepShaver/src/Unix/newworld_bus_wiring.cpp'
 
 
 def function(source, signature):

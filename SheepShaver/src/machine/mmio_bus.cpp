@@ -12,6 +12,7 @@
 #else
 #include <pthread.h>
 #endif
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,6 +198,7 @@ struct MMIORegion {
 	MMIORegionKind kind;
 	const MMIODevice *dev;
 	mmio_region_lock_t lock;
+	MMIORegionLockRank rank;
 	MMIORegionStats stats;       // mutated under lock (jit_faults/backpatches: __atomic)
 	uint32_t idle_streak;
 	uint8_t active;              // atomic 0/1; 1 for normal registrations, toggled for reserved
@@ -204,6 +206,106 @@ struct MMIORegion {
 	int sparse_idx;              // index into mmio_sparse_lo/hi, or -1 if non-sparse
 	void *active_opaque;         // protected by lock; passed to handlers when reserved
 };
+
+#ifndef NDEBUG
+static constexpr int kMMIOLockStackMax = 16;
+struct MMIOLockStack {
+	const void *regions[kMMIOLockStackMax];
+	MMIORegionLockRank ranks[kMMIOLockStackMax];
+	const char *names[kMMIOLockStackMax];
+	int depth;
+};
+static thread_local MMIOLockStack s_mmio_lock_stack = {};
+
+static void mmio_lock_rank_check_and_push(const void *region_id,
+                                         MMIORegionLockRank rank,
+                                         const char *name)
+{
+	for (int i = 0; i < s_mmio_lock_stack.depth; ++i) {
+		if (s_mmio_lock_stack.regions[i] == region_id) {
+			fprintf(stderr,
+			        "[MMIO-LOCK-RANK] FATAL: recursive lock acquisition on '%s'\n",
+			        name ? name : "?");
+			abort();
+		}
+		const MMIORegionLockRank held = s_mmio_lock_stack.ranks[i];
+		if (held != MMIO_LOCK_RANK_UNRANKED && rank != MMIO_LOCK_RANK_UNRANKED &&
+		    rank <= held) {
+			const char *held_name = s_mmio_lock_stack.names[i]
+				? s_mmio_lock_stack.names[i] : "?";
+			fprintf(stderr,
+			        "[MMIO-LOCK-RANK] FATAL: lock-rank inversion: holding '%s' "
+			        "(rank=%d), attempted '%s' (rank=%d)\n",
+			        held_name, (int)held, name ? name : "?", (int)rank);
+			abort();
+		}
+	}
+	if (s_mmio_lock_stack.depth >= kMMIOLockStackMax) {
+		fprintf(stderr,
+		        "[MMIO-LOCK-RANK] FATAL: lock nesting depth exceeded (%d)\n",
+		        kMMIOLockStackMax);
+		abort();
+	}
+	const int d = s_mmio_lock_stack.depth++;
+	s_mmio_lock_stack.regions[d] = region_id;
+	s_mmio_lock_stack.ranks[d] = rank;
+	s_mmio_lock_stack.names[d] = name;
+}
+
+static void mmio_lock_rank_pop(const void *region_id)
+{
+	assert(s_mmio_lock_stack.depth > 0);
+	const int d = --s_mmio_lock_stack.depth;
+	assert(s_mmio_lock_stack.regions[d] == region_id);
+	s_mmio_lock_stack.regions[d] = nullptr;
+	s_mmio_lock_stack.ranks[d] = MMIO_LOCK_RANK_UNRANKED;
+	s_mmio_lock_stack.names[d] = nullptr;
+}
+
+static inline void mmio_region_lock_ranked(MMIORegion *r)
+{
+	mmio_lock_rank_check_and_push(r, r->rank, (r->dev && r->dev->name) ? r->dev->name : nullptr);
+	mmio_region_lock(&r->lock);
+}
+
+static inline void mmio_region_unlock_ranked(MMIORegion *r)
+{
+	mmio_region_unlock(&r->lock);
+	mmio_lock_rank_pop(r);
+}
+#else
+static inline void mmio_region_lock_ranked(MMIORegion *r) { mmio_region_lock(&r->lock); }
+static inline void mmio_region_unlock_ranked(MMIORegion *r) { mmio_region_unlock(&r->lock); }
+#endif
+
+static MMIORegionLockRank infer_region_rank(const char *name)
+{
+	if (!name)
+		return MMIO_LOCK_RANK_UNRANKED;
+	if (strcmp(name, "ata-dbdma") == 0 ||
+	    strcmp(name, "awacs-tx-dbdma") == 0 ||
+	    strcmp(name, "awacs-rx-dbdma") == 0)
+		return MMIO_LOCK_RANK_DBDMA;
+	if (strcmp(name, "via6522") == 0)
+		return MMIO_LOCK_RANK_VIA;
+	if (strcmp(name, "dev-ata") == 0)
+		return MMIO_LOCK_RANK_ATA;
+	if (strcmp(name, "keylargo-gpio") == 0)
+		return MMIO_LOCK_RANK_GPIO;
+	if (strcmp(name, "dev-atapi") == 0 ||
+	    strcmp(name, "dev-awacs") == 0 ||
+	    strcmp(name, "scc8530") == 0 ||
+	    strcmp(name, "usb-ohci") == 0 ||
+	    strcmp(name, "newsheep-display") == 0 ||
+	    strcmp(name, "ati-rage128-bar2-census") == 0 ||
+	    strcmp(name, "gmac") == 0)
+		return MMIO_LOCK_RANK_DEVICE;
+	if (strcmp(name, "ati-rage128-bar1-io-alias") == 0)
+		return MMIO_LOCK_RANK_ALIAS;
+	if (strcmp(name, "openpic") == 0)
+		return MMIO_LOCK_RANK_OPENPIC;
+	return MMIO_LOCK_RANK_UNRANKED;
+}
 
 static MMIORegion regions[MMIO_MAX_REGIONS];
 static int n_regions = 0;
@@ -483,6 +585,13 @@ static bool region_has_partial_overlap(uint32_t base, uint32_t size)
 
 bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind, const MMIODevice *dev)
 {
+	return MMIOBusRegisterRanked(base, size, kind, dev,
+	                             infer_region_rank(dev ? dev->name : nullptr));
+}
+
+bool MMIOBusRegisterRanked(uint32_t base, uint32_t size, MMIORegionKind kind,
+                           const MMIODevice *dev, MMIORegionLockRank rank)
+{
 	if (mmio_bus_active) {
 #ifdef NS_MMIO_ASSERT_STATIC_REGISTRATION
 		assert(!mmio_bus_active);
@@ -519,6 +628,7 @@ bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind, const MM
 	MMIORegion *r = &regions[n_regions++];
 	r->base = base; r->size = size; r->kind = kind; r->dev = dev;
 	mmio_region_lock_init(&r->lock);
+	r->rank = rank;
 	memset(&r->stats, 0, sizeof(r->stats));
 	r->idle_streak = 0;
 	r->reserved = false;
@@ -577,6 +687,7 @@ int MMIOBusReserveSparse(uint32_t base, uint32_t size, const MMIODevice *dev)
 	r->kind = MMIO_TRAPPED_SPARSE;
 	r->dev = dev;
 	mmio_region_lock_init(&r->lock);
+	r->rank = infer_region_rank(dev->name);
 	memset(&r->stats, 0, sizeof(r->stats));
 	r->idle_streak = 0;
 	r->reserved = true;
@@ -602,15 +713,22 @@ bool MMIOBusSetReservedActive(int slot, bool active, void *opaque)
 	MMIORegion *r = &regions[slot];
 	if (!r->reserved || r->sparse_idx < 0 || r->sparse_idx >= mmio_sparse_count)
 		return false;
-	mmio_region_lock(&r->lock);
+	mmio_region_lock_ranked(r);
 	r->active_opaque = active ? opaque : nullptr;
 	__atomic_store_n(&r->active, active ? 1 : 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&mmio_sparse_hi[r->sparse_idx],
 	                 active ? (r->base + r->size) : r->base, __ATOMIC_RELEASE);
 	__atomic_add_fetch(&g_mmio_bus_registry_generation, 1, __ATOMIC_RELEASE);
 	mmio_registry_changed();
-	mmio_region_unlock(&r->lock);
+	mmio_region_unlock_ranked(r);
 	return true;
+}
+
+MMIORegionLockRank MMIOBusRegionRank(int region_index)
+{
+	if (region_index < 0 || region_index >= n_regions)
+		return MMIO_LOCK_RANK_UNRANKED;
+	return regions[region_index].rank;
 }
 
 bool MMIOBusUnregisterLast(const MMIODevice *dev)
@@ -637,6 +755,9 @@ void MMIOBusActivate(void) { mmio_bus_active = (n_regions > 0); mmio_registry_ch
 
 void MMIOBusReset(void)
 {
+#ifndef NDEBUG
+	assert(s_mmio_lock_stack.depth == 0);
+#endif
 	for (int i = 0; i < n_regions; ++i) {
 		(void)mmio_region_lock_destroy(&regions[i].lock);
 	}
@@ -972,9 +1093,9 @@ static __attribute__((noinline)) void region_read_post_cold(
 
 static bool region_read_checked(MMIORegion *r, uint32_t addr, unsigned size, uint64_t *out)
 {
-	mmio_region_lock(&r->lock);
+	mmio_region_lock_ranked(r);
 	if (__atomic_load_n(&r->active, __ATOMIC_ACQUIRE) == 0) {
-		mmio_region_unlock(&r->lock);
+		mmio_region_unlock_ranked(r);
 		return false;
 	}
 	void *opaque = r->reserved ? r->active_opaque : r->dev->opaque;
@@ -987,7 +1108,7 @@ static bool region_read_checked(MMIORegion *r, uint32_t addr, unsigned size, uin
 		if (idle && streak >= MMIO_IDLE_THRESHOLD) { r->idle_streak = 0; r->stats.idle_sleeps++; }
 		else streak = 0;   // nonzero only when we crossed the threshold this call
 	}
-	mmio_region_unlock(&r->lock);
+	mmio_region_unlock_ranked(r);
 	// #3242: s_mmio_pc_trace initializes lazily from -1 on the first access;
 	// checking != 0 inline avoids an out-of-line call on every PIO word when off.
 	if (__builtin_expect(s_mmio_pc_trace != 0 || streak != 0, 0))
@@ -998,16 +1119,16 @@ static bool region_read_checked(MMIORegion *r, uint32_t addr, unsigned size, uin
 
 static bool region_write_checked(MMIORegion *r, uint32_t addr, unsigned size, uint64_t value)
 {
-	mmio_region_lock(&r->lock);
+	mmio_region_lock_ranked(r);
 	if (__atomic_load_n(&r->active, __ATOMIC_ACQUIRE) == 0) {
-		mmio_region_unlock(&r->lock);
+		mmio_region_unlock_ranked(r);
 		return false;
 	}
 	void *opaque = r->reserved ? r->active_opaque : r->dev->opaque;
 	r->dev->write(opaque, addr, size, value);
 	r->stats.writes++;
 	r->idle_streak = 0;
-	mmio_region_unlock(&r->lock);
+	mmio_region_unlock_ranked(r);
 	if (__builtin_expect(s_mmio_pc_trace != 0, 0))
 		mmio_pc_trace_emit(r->dev->name, addr, r->base, size, 1, value);   // S37 Instrument A
 	return true;
@@ -1153,13 +1274,13 @@ bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
 {
 	int i = MMIOBusLookup(addr);
 	if (i < 0) return false;
-	mmio_region_lock(&regions[i].lock);
+	mmio_region_lock_ranked(&regions[i]);
 	if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0) {
-		mmio_region_unlock(&regions[i].lock);
+		mmio_region_unlock_ranked(&regions[i]);
 		return false;
 	}
 	fn(opaque);
-	mmio_region_unlock(&regions[i].lock);
+	mmio_region_unlock_ranked(&regions[i]);
 	return true;
 }
 
@@ -1174,6 +1295,8 @@ bool MMIOBusPinRegionLock(uint32_t base, uint32_t size, MMIOPinnedRegionLock *ou
 			continue;
 		if (regions[i].base == base && regions[i].size == size) {
 			out->lock_ = &regions[i].lock;
+			out->region_ = &regions[i];
+			out->rank_ = regions[i].rank;
 			return true;
 		}
 	}
@@ -1185,7 +1308,16 @@ bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &pin,
 {
 	mmio_region_lock_t *lock = static_cast<mmio_region_lock_t *>(pin.lock_);
 	if (!lock || !mmio_region_trylock(lock)) return false;
+#ifndef NDEBUG
+	const MMIORegion *r = static_cast<const MMIORegion *>(pin.region_);
+	const char *name = (r && r->dev && r->dev->name) ? r->dev->name : nullptr;
+	// If rank check fails, unlock before aborting (note check_and_push aborts).
+	mmio_lock_rank_check_and_push(pin.region_, pin.rank_, name);
+#endif
 	fn(opaque);
+#ifndef NDEBUG
+	mmio_lock_rank_pop(pin.region_);
+#endif
 	mmio_region_unlock(lock);
 	return true;
 }

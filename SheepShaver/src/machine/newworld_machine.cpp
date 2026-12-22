@@ -114,6 +114,492 @@ NewWorldMachine::NewWorldMachine()
 	memset(&awacs_mmio_, 0, sizeof(awacs_mmio_));
 	memset(&awacs_tx_dbdma_mmio_, 0, sizeof(awacs_tx_dbdma_mmio_));
 	memset(&awacs_rx_dbdma_mmio_, 0, sizeof(awacs_rx_dbdma_mmio_));
+	ati_rage128_.reset(new AtiRage128ProbeDevice());
+	AtiRage128ProbeInit(ati_rage128_.get());
+	ati_configured_ = false;
+	ati_mmio_registration_attempted_ = false;
+	memset(&ati_config_, 0, sizeof(ati_config_));
+	ati_vblank_timer_ = 0;
+	ati_vblank_deadline_ns_ = 0;
+	memset(&ati_bar2_mmio_, 0, sizeof(ati_bar2_mmio_));
+	memset(&ati_bar1_alias_, 0, sizeof(ati_bar1_alias_));
+	memset(&ati_bar1_alias_mmio_, 0, sizeof(ati_bar1_alias_mmio_));
+	memset(&gmac_, 0, sizeof(gmac_));
+	gmac_configured_ = false;
+	gmac_mmio_registration_attempted_ = false;
+	memset(&gmac_config_, 0, sizeof(gmac_config_));
+	memset(&gmac_mmio_, 0, sizeof(gmac_mmio_));
+	memset(&pci_io_abort_mmio_, 0, sizeof(pci_io_abort_mmio_));
+	memset(&pci_config_, 0, sizeof(pci_config_));
+	memset(&pci_agp_config_, 0, sizeof(pci_agp_config_));
+	pci_configured_ = false;
+	pci_mmio_registration_attempted_ = false;
+	memset(&pci_config_spec_, 0, sizeof(pci_config_spec_));
+	memset(&pci_iack_mmio_, 0, sizeof(pci_iack_mmio_));
+	memset(&pci_addr_mmio_, 0, sizeof(pci_addr_mmio_));
+	memset(&pci_data_mmio_, 0, sizeof(pci_data_mmio_));
+	memset(&agp_addr_mmio_, 0, sizeof(agp_addr_mmio_));
+	memset(&agp_data_mmio_, 0, sizeof(agp_data_mmio_));
+	pci_shared_display_level_ = false;
+	pci_shared_usb_level_ = false;
+}
+
+NewWorldMachine::~NewWorldMachine() = default;
+
+bool NewWorldMachine::ConfigureAti(const NewWorldAtiConfig &config)
+{
+	if (ati_configured_)
+		return false;
+	ati_config_ = config;
+	ati_configured_ = true;
+	AtiRage128ProbeInit(ati_rage128_.get());
+	if (ati_config_.enabled)
+		ApplyAtiStaticConfig();
+	return true;
+}
+
+void NewWorldMachine::ApplyAtiStaticConfig()
+{
+	AtiRage128ProbeDevice *d = ati_rage128_.get();
+	AtiRage128ProbeSetSplitHostdataExecution(d, ati_config_.split_hostdata_execution);
+	AtiRage128ProbeSetCoherentApertures(d, ati_config_.coherent_apertures);
+	AtiRage128ProbeSetR100Identity(d, ati_config_.r100_identity);
+	AtiRage128ProbeSetR100FenceTimeline(d, ati_config_.r100_fence_timeline);
+	AtiRage128ProbeSetPpllRefDivWriteback(d, ati_config_.ppll_ref_div_writeback);
+	AtiRage128ProbeSetVBlankIRQRegisters(
+	    d, ati_config_.vblank_status_enabled || ati_config_.vblank_irq_enabled);
+	if (ati_config_.pm4_bind_callbacks)
+		ati_config_.pm4_bind_callbacks(d, ati_config_.pm4_bind_opaque);
+}
+
+void NewWorldMachine::ResetAti()
+{
+	if (!ati_configured_ || !ati_config_.enabled)
+		return;
+	if (ati_config_.pm4_host_reset)
+		ati_config_.pm4_host_reset(ati_config_.pm4_host_reset_opaque);
+	AtiRage128ProbeReset(ati_rage128_.get());
+}
+
+void NewWorldMachine::BindAti()
+{
+	if (!ati_configured_ || !ati_config_.enabled)
+		return;
+	if (core_openpic_enabled_ && ati_config_.vblank_irq_enabled) {
+		AtiRage128ProbeBindIRQOutput(
+		    ati_rage128_.get(),
+		    ati_config_.irq_fn ? ati_config_.irq_fn : AtiIRQEdgeThunk,
+		    ati_config_.irq_fn ? ati_config_.irq_opaque : this);
+	}
+	if (ati_config_.cursor_fn)
+		AtiRage128ProbeBindCursorOutput(
+		    ati_rage128_.get(), ati_config_.cursor_fn, ati_config_.cursor_opaque);
+}
+
+bool NewWorldMachine::RegisterAtiMMIO(const NewWorldAtiMMIOConfig &config)
+{
+	if (ati_mmio_registration_attempted_ || !ati_configured_ || !config.register_region)
+		return false;
+	if (ati_config_.enabled && (!config.read || !config.write))
+		return false;
+	ati_mmio_registration_attempted_ = true;
+	if (!ati_config_.enabled)
+		return true;
+
+	ati_bar2_mmio_ = MMIODevice{ "ati-rage128-bar2-census", ati_rage128_.get(),
+	                             config.read, config.write, NULL };
+	if (!config.register_region(ATI_RAGE128_BAR2_BASE, ATI_RAGE128_BAR2_SIZE,
+	                            MMIO_TRAPPED_SPARSE, &ati_bar2_mmio_))
+		return false;
+	if (ati_config_.coherent_apertures) {
+		const uint32_t io_parent = ati_config_.agp_topology_enabled
+			? 0xF0000000u : 0xF2000000u;
+		ati_bar1_alias_.alias_base = io_parent + PCI_ATI_DISPLAY_BAR1_BASE;
+		ati_bar1_alias_.target_base = ATI_RAGE128_BAR2_BASE;
+		ati_bar1_alias_.size = PCI_ATI_DISPLAY_BAR1_SIZE;
+		ati_bar1_alias_mmio_ = MMIODevice{ "ati-rage128-bar1-io-alias",
+		                                   &ati_bar1_alias_,
+		                                   MMIOAliasRead, MMIOAliasWrite, NULL };
+		if (!config.register_region(ati_bar1_alias_.alias_base,
+		                            ati_bar1_alias_.size,
+		                            MMIO_TRAPPED_SPARSE, &ati_bar1_alias_mmio_))
+			return false;
+	}
+	return true;
+}
+
+void NewWorldMachine::AtiVBlankTick()
+{
+	if (ati_configured_ && ati_config_.enabled)
+		AtiRage128ProbeVBlankTick(ati_rage128_.get());
+}
+
+void NewWorldMachine::QuiesceAti()
+{
+	if (ati_configured_ && ati_config_.enabled)
+		AtiRage128ProbeQuiesce(ati_rage128_.get());
+}
+
+void NewWorldMachine::AtiProducerLocked(void *opaque)
+{
+	ProducerCallbackContext *context =
+		static_cast<ProducerCallbackContext *>(opaque);
+	NewWorldMachine *machine = context->machine;
+	if (machine->producer_generation_.load(std::memory_order_acquire) ==
+	    context->generation) {
+		if (machine->producer_config_.now_ns) {
+			const uint64_t now = machine->producer_config_.now_ns(
+				machine->producer_config_.clock_opaque);
+			uint64_t next = machine->ati_vblank_deadline_ns_ + kDisplayVblCadenceNs;
+			if (next <= now)
+				next = now + kDisplayVblCadenceNs;
+			machine->ati_vblank_deadline_ns_ = next;
+		}
+		machine->AtiVBlankTick();
+	}
+}
+
+void NewWorldMachine::AtiQuiesceLocked(void *opaque)
+{
+	static_cast<NewWorldMachine *>(opaque)->QuiesceAti();
+}
+
+void NewWorldMachine::AtiProducerStopLocked(void *opaque)
+{
+	NewWorldMachine *machine = static_cast<NewWorldMachine *>(opaque);
+	EventScheduler *scheduler = machine->producer_config_.scheduler;
+	if (machine->ati_vblank_timer_ && scheduler) {
+		scheduler->cancel_event(machine->ati_vblank_timer_);
+		machine->ati_vblank_timer_ = 0;
+	}
+	machine->ati_vblank_deadline_ns_ = 0;
+}
+
+bool NewWorldMachine::ConfigureGmac(const NewWorldGmacConfig &config)
+{
+	if (gmac_configured_)
+		return false;
+	gmac_config_ = config;
+	gmac_configured_ = true;
+	if (gmac_config_.enabled) {
+		GmacReset(&gmac_, PCI_GMAC_BAR0_BASE, gmac_config_.mac);
+		GmacBindMemory(&gmac_, gmac_config_.memory, gmac_config_.memory_opaque);
+		GmacBindTx(&gmac_, gmac_config_.tx_fn, gmac_config_.tx_opaque);
+	}
+	return true;
+}
+
+void NewWorldMachine::GmacResetLocked(void *opaque)
+{
+	NewWorldMachine *m = static_cast<NewWorldMachine *>(opaque);
+	GmacReset(&m->gmac_, PCI_GMAC_BAR0_BASE, m->gmac_config_.mac);
+	GmacBindMemory(&m->gmac_, m->gmac_config_.memory, m->gmac_config_.memory_opaque);
+	GmacBindTx(&m->gmac_, m->gmac_config_.tx_fn, m->gmac_config_.tx_opaque);
+}
+
+void NewWorldMachine::GmacBindIRQLocked(void *opaque)
+{
+	NewWorldMachine *m = static_cast<NewWorldMachine *>(opaque);
+	if (m->core_openpic_enabled_) {
+		GmacBindIRQOutput(&m->gmac_,
+		                  m->gmac_config_.irq_fn ? m->gmac_config_.irq_fn : GmacIRQEdgeThunk,
+		                  m->gmac_config_.irq_fn ? m->gmac_config_.irq_opaque : m);
+	}
+}
+
+void NewWorldMachine::ResetGmac()
+{
+	if (!gmac_configured_ || !gmac_config_.enabled)
+		return;
+	if (gmac_mmio_registration_attempted_ && core_config_.locked_call) {
+		if (core_config_.locked_call(PCI_GMAC_BAR0_BASE, GmacResetLocked, this))
+			return;
+	}
+	GmacResetLocked(this);
+}
+
+void NewWorldMachine::BindGmac()
+{
+	if (!gmac_configured_ || !gmac_config_.enabled)
+		return;
+	if (gmac_mmio_registration_attempted_ && core_config_.locked_call) {
+		if (core_config_.locked_call(PCI_GMAC_BAR0_BASE, GmacBindIRQLocked, this))
+			return;
+	}
+	GmacBindIRQLocked(this);
+}
+
+bool NewWorldMachine::RegisterGmacMMIO(const NewWorldGmacMMIOConfig &config)
+{
+	if (gmac_mmio_registration_attempted_ || !gmac_configured_ || !config.register_region)
+		return false;
+	if (gmac_config_.enabled && (!config.read || !config.write))
+		return false;
+	if (gmac_config_.enabled && gmac_config_.pci_io_abort_enabled &&
+	    (!gmac_config_.pci_io_abort_read || !gmac_config_.pci_io_abort_write))
+		return false;
+	gmac_mmio_registration_attempted_ = true;
+	if (!gmac_config_.enabled)
+		return true;
+
+	gmac_mmio_ = MMIODevice{ "gmac", &gmac_, config.read, config.write, NULL };
+	if (!config.register_region(PCI_GMAC_BAR0_BASE, PCI_GMAC_BAR0_SIZE,
+	                            MMIO_TRAPPED_SPARSE, &gmac_mmio_))
+		return false;
+	if (gmac_config_.pci_io_abort_enabled) {
+		pci_io_abort_mmio_ = MMIODevice{ "pci-io-master-abort",
+		                                 gmac_config_.pci_io_abort_opaque,
+		                                 gmac_config_.pci_io_abort_read,
+		                                 gmac_config_.pci_io_abort_write, NULL };
+		if (!config.register_region(0xF2000000u, 0x00800000u, MMIO_TRAPPED,
+		                            &pci_io_abort_mmio_))
+			return false;
+	}
+	return true;
+}
+
+bool NewWorldMachine::ConfigurePci(const NewWorldPciConfig &config)
+{
+	if (pci_configured_)
+		return false;
+	pci_config_spec_ = config;
+	pci_configured_ = true;
+	ApplyPciConfigState();
+	return true;
+}
+
+void NewWorldMachine::ApplyPciConfigState()
+{
+	if (!pci_configured_ || !pci_config_spec_.scan_enabled)
+		return;
+	const uint16_t ati_dev_id = pci_config_spec_.display_ati_device_id
+		? pci_config_spec_.display_ati_device_id : PCI_ATI_DISPLAY_DEVICE_ID;
+	PciConfigReset(&pci_config_, 0xF2000000u);
+	PciConfigSetDisplayEnabled(&pci_config_, pci_config_spec_.main_display_enabled);
+	PciConfigSetDisplayAtiIdentity(&pci_config_,
+	                               pci_config_spec_.main_display_ati_identity);
+	PciConfigSetDisplayAtiDeviceId(&pci_config_, ati_dev_id);
+	PciConfigSetDisplayAtiApertures(&pci_config_,
+	                                pci_config_spec_.main_display_ati_apertures);
+	PciConfigSetUsbEnabled(&pci_config_, pci_config_spec_.usb_enabled);
+	PciConfigSetGmacEnabled(&pci_config_, pci_config_spec_.gmac_enabled);
+
+	if (pci_config_spec_.agp_topology_enabled) {
+		PciConfigReset(&pci_agp_config_, 0xF0000000u);
+		PciConfigSetConfigPortOffsets(&pci_agp_config_,
+		                              0x00800000u, 0x00C00000u);
+		PciConfigSetUniNorthCfa0(&pci_agp_config_, true);
+		PciConfigSetAgpBridgeEnabled(&pci_agp_config_, true);
+		PciConfigSetDisplayBdf(&pci_agp_config_, 0, 0x10, 0);
+		PciConfigSetDisplayEnabled(&pci_agp_config_, true);
+		PciConfigSetDisplayAtiIdentity(&pci_agp_config_, true);
+		PciConfigSetDisplayAtiDeviceId(&pci_agp_config_, ati_dev_id);
+		PciConfigSetDisplayAtiApertures(&pci_agp_config_,
+		                                pci_config_spec_.agp_display_ati_apertures);
+	}
+}
+
+void NewWorldMachine::ResetPci()
+{
+	ApplyPciConfigState();
+}
+
+bool NewWorldMachine::RegisterPciMMIO(const NewWorldPciMMIOConfig &config)
+{
+	if (pci_mmio_registration_attempted_ || !pci_configured_ || !config.register_region)
+		return false;
+	pci_mmio_registration_attempted_ = true;
+	if (!pci_config_spec_.scan_enabled)
+		return true;
+
+	static const uint32_t kPciConfigBusBase = 0xF2000000u;
+	static const uint32_t kPciConfigIackBase = kPciConfigBusBase + 0x800000u;
+	static const uint32_t kPciConfigAddrBase = kPciConfigBusBase + 0xC00000u;
+	static const uint32_t kPciConfigDataBase = kPciConfigBusBase + 0xE00000u;
+	static const uint32_t kPciConfigPortSpan = 0x1000u;
+
+	pci_iack_mmio_ = MMIODevice{ "pci-config-iack", &pci_config_,
+	                              PciConfigIackRead, PciConfigIackWrite, NULL };
+	pci_addr_mmio_ = MMIODevice{ "pci-config-addr", &pci_config_,
+	                              PciConfigAddrRead, PciConfigAddrWrite, NULL };
+	pci_data_mmio_ = MMIODevice{ "pci-config-data", &pci_config_,
+	                              PciConfigDataRead, PciConfigDataWrite, NULL };
+	if (!config.register_region(kPciConfigIackBase, kPciConfigPortSpan,
+	                            MMIO_TRAPPED, &pci_iack_mmio_) ||
+	    !config.register_region(kPciConfigAddrBase, kPciConfigPortSpan,
+	                            MMIO_TRAPPED, &pci_addr_mmio_) ||
+	    !config.register_region(kPciConfigDataBase, kPciConfigPortSpan,
+	                            MMIO_TRAPPED, &pci_data_mmio_))
+		return false;
+
+	if (pci_config_spec_.agp_topology_enabled) {
+		static const uint32_t kAgpConfigAddrBase = 0xF0800000u;
+		static const uint32_t kAgpConfigDataBase = 0xF0C00000u;
+		agp_addr_mmio_ = MMIODevice{ "agp-config-addr", &pci_agp_config_,
+		                              PciConfigAddrRead, PciConfigAddrWrite, NULL };
+		agp_data_mmio_ = MMIODevice{ "agp-config-data", &pci_agp_config_,
+		                              PciConfigDataRead, PciConfigDataWrite, NULL };
+		if (!config.register_region(kAgpConfigAddrBase, kPciConfigPortSpan,
+		                            MMIO_TRAPPED, &agp_addr_mmio_) ||
+		    !config.register_region(kAgpConfigDataBase, kPciConfigPortSpan,
+		                            MMIO_TRAPPED, &agp_data_mmio_))
+			return false;
+	}
+	return true;
+}
+
+struct NewWorldPciSharedIrqUpdate {
+	NewWorldMachine *machine;
+	bool usb;
+	bool asserted;
+};
+
+struct NewWorldPciSharedIrqSync {
+	NewWorldMachine *machine;
+	bool display;
+	bool usb;
+};
+
+struct NewWorldPicSourceInput {
+	NewWorldMachine *machine;
+	unsigned source;
+	bool asserted;
+};
+
+uint32_t NewWorldMachine::PciSharedInta2State() const
+{
+	return (pci_shared_display_level_ ? 1u : 0u) |
+	       (pci_shared_usb_level_ ? 2u : 0u);
+}
+
+void NewWorldMachine::PciSharedIrqUpdateLocked(void *opaque)
+{
+	NewWorldPciSharedIrqUpdate *u =
+		static_cast<NewWorldPciSharedIrqUpdate *>(opaque);
+	NewWorldMachine *m = u->machine;
+	if (u->usb)
+		m->pci_shared_usb_level_ = u->asserted;
+	else
+		m->pci_shared_display_level_ = u->asserted;
+	if (m->pci_shared_display_level_ || m->pci_shared_usb_level_)
+		OpenPICRaiseInput(&m->openpic_, OPENPIC_IRQ_DISPLAY);
+	else
+		OpenPICLowerInput(&m->openpic_, OPENPIC_IRQ_DISPLAY);
+}
+
+void NewWorldMachine::PciSharedIrqResetLocked(void *opaque)
+{
+	NewWorldMachine *m = static_cast<NewWorldMachine *>(opaque);
+	m->pci_shared_display_level_ = false;
+	m->pci_shared_usb_level_ = false;
+	OpenPICLowerInput(&m->openpic_, OPENPIC_IRQ_DISPLAY);
+	OpenPICLowerInput(&m->openpic_, OPENPIC_IRQ_AGP_DISPLAY);
+	OpenPICLowerInput(&m->openpic_, OPENPIC_IRQ_GMAC);
+}
+
+void NewWorldMachine::PciSharedIrqSyncLocked(void *opaque)
+{
+	const NewWorldPciSharedIrqSync *s =
+		static_cast<const NewWorldPciSharedIrqSync *>(opaque);
+	s->machine->pci_shared_display_level_ = s->display;
+	s->machine->pci_shared_usb_level_ = s->usb;
+}
+
+void NewWorldMachine::GmacIRQInputLocked(void *opaque)
+{
+	const NewWorldPicSourceInput *in =
+		static_cast<const NewWorldPicSourceInput *>(opaque);
+	if (in->asserted)
+		OpenPICRaiseInput(&in->machine->openpic_, in->source);
+	else
+		OpenPICLowerInput(&in->machine->openpic_, in->source);
+}
+
+void NewWorldMachine::SetDisplayIRQEdge(bool asserted)
+{
+	if (!core_configured_ || !core_openpic_enabled_)
+		return;
+	NewWorldPciSharedIrqUpdate u = { this, false, asserted };
+	if (core_config_.locked_call &&
+	    core_config_.locked_call(OPENPIC_CORE99_BASE, PciSharedIrqUpdateLocked, &u))
+		return;
+	PciSharedIrqUpdateLocked(&u);
+}
+
+void NewWorldMachine::SetUsbIRQEdge(bool asserted)
+{
+	if (!core_configured_ || !core_openpic_enabled_)
+		return;
+	NewWorldPciSharedIrqUpdate u = { this, true, asserted };
+	if (core_config_.locked_call &&
+	    core_config_.locked_call(OPENPIC_CORE99_BASE, PciSharedIrqUpdateLocked, &u))
+		return;
+	PciSharedIrqUpdateLocked(&u);
+}
+
+void NewWorldMachine::SetAtiIRQEdge(bool asserted)
+{
+	if (!core_configured_ || !core_openpic_enabled_)
+		return;
+	if (ati_agp_topology_enabled()) {
+		NewWorldPicSourceInput in = { this, OPENPIC_IRQ_AGP_DISPLAY, asserted };
+		if (core_config_.locked_call &&
+		    core_config_.locked_call(OPENPIC_CORE99_BASE, GmacIRQInputLocked, &in))
+			return;
+		GmacIRQInputLocked(&in);
+		return;
+	}
+	SetDisplayIRQEdge(asserted);
+}
+
+void NewWorldMachine::SetGmacIRQEdge(bool asserted)
+{
+	if (!core_configured_ || !core_openpic_enabled_)
+		return;
+	NewWorldPicSourceInput in = { this, OPENPIC_IRQ_GMAC, asserted };
+	if (core_config_.locked_call &&
+	    core_config_.locked_call(OPENPIC_CORE99_BASE, GmacIRQInputLocked, &in))
+		return;
+	GmacIRQInputLocked(&in);
+}
+
+void NewWorldMachine::SyncPciSharedIRQLevels(bool display_asserted, bool usb_asserted)
+{
+	NewWorldPciSharedIrqSync s = { this, display_asserted, usb_asserted };
+	if (core_configured_ && core_openpic_enabled_ && core_config_.locked_call &&
+	    core_config_.locked_call(OPENPIC_CORE99_BASE, PciSharedIrqSyncLocked, &s))
+		return;
+	PciSharedIrqSyncLocked(&s);
+}
+
+void NewWorldMachine::ResetPciSharedIRQs()
+{
+	if (!core_configured_ || !core_openpic_enabled_)
+		return;
+	if (core_config_.locked_call &&
+	    core_config_.locked_call(OPENPIC_CORE99_BASE, PciSharedIrqResetLocked, this))
+		return;
+	PciSharedIrqResetLocked(this);
+}
+
+void NewWorldMachine::DisplayIRQEdgeThunk(void *opaque, bool asserted)
+{
+	static_cast<NewWorldMachine *>(opaque)->SetDisplayIRQEdge(asserted);
+}
+
+void NewWorldMachine::UsbIRQEdgeThunk(void *opaque, bool asserted)
+{
+	static_cast<NewWorldMachine *>(opaque)->SetUsbIRQEdge(asserted);
+}
+
+void NewWorldMachine::AtiIRQEdgeThunk(void *opaque, bool asserted)
+{
+	static_cast<NewWorldMachine *>(opaque)->SetAtiIRQEdge(asserted);
+}
+
+void NewWorldMachine::GmacIRQEdgeThunk(void *opaque, bool asserted)
+{
+	static_cast<NewWorldMachine *>(opaque)->SetGmacIRQEdge(asserted);
 }
 
 bool NewWorldMachine::ConfigureAwacs(const NewWorldAwacsConfig &config)
@@ -437,6 +923,16 @@ bool NewWorldMachine::StartProducers()
 					AwacsProducerLocked, &context);
 			}, true);
 	}
+	if (ati_configured_ && ati_config_.enabled &&
+	    (ati_config_.vblank_status_enabled || ati_config_.vblank_irq_enabled)) {
+		ati_vblank_deadline_ns_ = now + kDisplayVblCadenceNs;
+		ati_vblank_timer_ = scheduler->schedule_at(
+			ati_vblank_deadline_ns_, kDisplayVblCadenceNs, [this, generation]() {
+				ProducerCallbackContext context = { this, generation };
+				producer_config_.locked_call(ATI_RAGE128_BAR2_BASE,
+					AtiProducerLocked, &context);
+			}, true);
+	}
 	producers_running_ = true;
 	return true;
 }
@@ -463,6 +959,19 @@ void NewWorldMachine::StopProducers()
 	if (display_configured_)
 		producer_config_.locked_call(NS_DISPLAY_BAR1_BASE,
 			DisplayQuiesceLocked, this);
+	if (ati_configured_ && ati_config_.enabled) {
+		if (ati_vblank_timer_) {
+			scheduler->cancel_event(ati_vblank_timer_);
+			ati_vblank_timer_ = 0;
+		}
+		ati_vblank_deadline_ns_ = 0;
+		if (!producer_config_.locked_call(ATI_RAGE128_BAR2_BASE,
+			AtiQuiesceLocked, this))
+			AtiQuiesceLocked(this);
+	} else {
+		ati_vblank_timer_ = 0;
+		ati_vblank_deadline_ns_ = 0;
+	}
 	if (usb_config_.enabled) {
 		if (!producer_config_.locked_call(USB_OHCI_CORE99_BASE,
 			USBProducerStopLocked, this))
@@ -498,21 +1007,14 @@ void NewWorldMachine::ResetRuntimeForRestart()
 {
 	if (!runtime_configured_)
 		return;
-	/* Preserve the established frontend sequence exactly. ATI reset belongs
-	 * between native display and storage; PCI/shared-wire reset follows every
-	 * owned device. The callbacks make those exclusions visible rather than
-	 * letting a future cleanup reorder them accidentally. */
 	ResetCoreForRestart();
 	ResetDisplay();
-	if (runtime_config_.after_display_reset)
-		runtime_config_.after_display_reset(
-			runtime_config_.after_display_reset_opaque);
+	ResetAti();
 	ResetStorage();
 	ResetUSB();
 	ResetAwacs();
-	if (runtime_config_.after_owned_reset)
-		runtime_config_.after_owned_reset(
-			runtime_config_.after_owned_reset_opaque);
+	ResetGmac();
+	ResetPci();
 }
 
 void NewWorldMachine::BindRuntime()
@@ -521,15 +1023,24 @@ void NewWorldMachine::BindRuntime()
 		return;
 	BindCore();
 	if (core_openpic_enabled_) {
-		BindDisplayIRQ(runtime_config_.display_irq,
-		               runtime_config_.display_irq_opaque);
-		if (runtime_config_.after_display_bind)
-			runtime_config_.after_display_bind(
-				runtime_config_.after_display_bind_opaque);
-		BindUSBIRQ(runtime_config_.usb_irq,
-		           runtime_config_.usb_irq_opaque);
+		BindDisplayIRQ(runtime_config_.display_irq
+		                   ? runtime_config_.display_irq
+		                   : DisplayIRQEdgeThunk,
+		               runtime_config_.display_irq
+		                   ? runtime_config_.display_irq_opaque
+		                   : this);
+	}
+	BindAti();
+	if (core_openpic_enabled_) {
+		BindUSBIRQ(runtime_config_.usb_irq
+		               ? runtime_config_.usb_irq
+		               : UsbIRQEdgeThunk,
+		           runtime_config_.usb_irq
+		               ? runtime_config_.usb_irq_opaque
+		               : this);
 		BindAwacsIRQs();
 	}
+	BindGmac();
 }
 
 bool NewWorldMachine::StartRuntime()
@@ -1305,8 +1816,8 @@ void NewWorldMachine::ResetConfiguredCore(bool preserve_cuda_pram,
 
 	if (c.openpic_enabled) {
 		OpenPICReset(&openpic_, OPENPIC_CORE99_BASE);
-		if (restart && c.after_openpic_reset)
-			c.after_openpic_reset(c.after_openpic_reset_opaque);
+		if (restart)
+			ResetPciSharedIRQs();
 	}
 	SCCReset(&scc_, kSccCore99Base);
 	VIAReset(&via_, kViaCore99Base,
@@ -1680,7 +2191,8 @@ bool NewWorldMachine::HasInFlightDMA() const
 	       DbdmaHasInFlightDMA(&ata_dbdma_) ||
 	       UsbOhciHasInFlightDMA(&usb_ohci_) ||
 	       awacs_tx_dbdma_.executing ||
-	       awacs_rx_dbdma_.executing;
+	       awacs_rx_dbdma_.executing ||
+	       (gmac_enabled() && GmacHasInFlightDMA(&gmac_));
 }
 
 static const uint32_t kNewWorldMachineStateTag = 0x434D574Eu; /* "NWMC" */
@@ -1819,8 +2331,8 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 	if (core_configured_ && core_config_.scheduler &&
 	    (!producers_configured_ || core_config_.scheduler != producer_config_.scheduler))
 		core_config_.scheduler->cancel_all_events();
-	display_vbl_timer_ = usb_hid_timer_ = usb_frame_timer_ = awacs_timer_ = 0;
-	display_vbl_deadline_ns_ = usb_hid_deadline_ns_ = usb_frame_deadline_ns_ = awacs_deadline_ns_ = 0;
+	display_vbl_timer_ = usb_hid_timer_ = usb_frame_timer_ = awacs_timer_ = ati_vblank_timer_ = 0;
+	display_vbl_deadline_ns_ = usb_hid_deadline_ns_ = usb_frame_deadline_ns_ = awacs_deadline_ns_ = ati_vblank_deadline_ns_ = 0;
 	producers_running_ = false;
 
 	if (!scc_.LoadState(sub) ||
@@ -1923,6 +2435,17 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 					ProducerCallbackContext context = { this, generation };
 					producer_config_.locked_call(AWACS_CORE99_BASE,
 						AwacsProducerLocked, &context);
+				}, true);
+		}
+		if (ati_configured_ && ati_config_.enabled &&
+		    (ati_config_.vblank_status_enabled || ati_config_.vblank_irq_enabled)) {
+			ati_vblank_deadline_ns_ = fresh_now_ns + kDisplayVblCadenceNs;
+			ati_vblank_timer_ = scheduler->schedule_at(
+				ati_vblank_deadline_ns_, kDisplayVblCadenceNs,
+				[this, generation]() {
+					ProducerCallbackContext context = { this, generation };
+					producer_config_.locked_call(ATI_RAGE128_BAR2_BASE,
+						AtiProducerLocked, &context);
 				}, true);
 		}
 		producers_running_ = true;

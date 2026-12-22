@@ -3,7 +3,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN = (ROOT / "src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "src/Unix/ati_pm4_runtime.cpp").read_text()
 EMUL = (ROOT / "src/emul_op.cpp").read_text()
 HEADER = (ROOT / "src/include/main.h").read_text()
 

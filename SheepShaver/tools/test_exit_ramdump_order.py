@@ -12,11 +12,12 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN = (ROOT / "src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "src/Unix/unix_lifecycle.cpp").read_text()
+NW_WIRING = (ROOT / "src/Unix/newworld_bus_wiring.cpp").read_text()
 
 
 def quit_body() -> str:
-    start = MAIN.index("static void Quit(void)\n{")
+    start = MAIN.index("void Quit(void)\n{")
     return MAIN[start:MAIN.index("\n}\n", start)]
 
 
@@ -32,8 +33,8 @@ class ExitRamdumpOrderTest(unittest.TestCase):
         self.assertLess(ramdump, body.index("vm_mac_release(RAMBase, RAMSize);"))
 
     def test_hwinfo_vec_uses_the_guarded_printer(self):
-        start = MAIN.index("static void mmio_dump_stats_atexit(void)")
-        body = MAIN[start:MAIN.index("\nstatic ", start + 10)]
+        start = NW_WIRING.index("void mmio_dump_stats_atexit(void)")
+        body = NW_WIRING[start:NW_WIRING.index("\nstatic bool adb_tail_trace_enabled", start)]
         self.assertIn("ns_diag_dump_hwinfo_vectors(stderr, vlt, vmt, ns_diag_guest_reader());", body)
         self.assertIn("ns_diag_guest_readable(hwinfo_rec, 0x78)", body)
         # No raw dereference of the guest-supplied table pointers survives.

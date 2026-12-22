@@ -23,7 +23,7 @@ class NativeInputObserverTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.sdl = (ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp').read_text()
-        cls.main = (ROOT / 'SheepShaver/src/Unix/main_unix.cpp').read_text()
+        cls.main = (ROOT / 'SheepShaver/src/Unix/newworld_bus_wiring.cpp').read_text()
         fixture = (ROOT / 'SheepShaver/tools/native_input_observer_fixture.cpp').read_text()
         start = cls.sdl.index('static bool host_input_trace = false;')
         end = cls.sdl.index('// Mutex to protect SDL events', start)

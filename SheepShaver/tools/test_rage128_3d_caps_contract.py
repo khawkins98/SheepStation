@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DEVICE = (ROOT / "src/machine/dev_ati_rage128_probe.cpp").read_text()
 HEADER = (ROOT / "src/include/dev_ati_rage128_probe.h").read_text()
 HOST_RENDERER = (ROOT / "src/include/ati_pm4_host_renderer.h").read_text()
-MAIN = (ROOT / "src/Unix/main_unix.cpp").read_text()
+MAIN = (ROOT / "src/Unix/ati_pm4_runtime.cpp").read_text()
+MAIN_UNIX = (ROOT / "src/Unix/main_unix.cpp").read_text()
+BUS_WIRING = (ROOT / "src/Unix/newworld_bus_wiring.cpp").read_text()
 METAL = (ROOT / "src/MacOSX/ati_pm4_metal.mm").read_text()
 MACOS_PLATFORM = (ROOT / "src/MacOSX/ati_pm4_host_platform_macos.mm").read_text()
 CENSUS = (ROOT / "tools/ss-rage128ps-game-census.py").read_text()
@@ -209,9 +211,9 @@ for token in (
 	"result->row_equal",
 	"result->rows_compared++",
 	"AtiRage128ProbeBindPM4Presentation(",
-	"NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY",
 ):
 	assert token in MAIN, token
+assert "NS_EXPERIMENTAL_ATI_RAGE128PS_IDENTITY" in MAIN_UNIX
 presentation_start = MAIN.index("static bool ati_pm4_presentation_capture_copy")
 presentation_end = MAIN.index("static const uint32_t ATI_TEXTURE_UPLOAD_HISTORY_CAP", presentation_start)
 presentation = MAIN[presentation_start:presentation_end]
@@ -223,7 +225,7 @@ assert "width != 640u || height != 480u" in presentation
 # Fourteen stable families cover every existing false return; texture modes are
 # separated while exact filter 0/0 and 5/5 remain the only admitted modes.
 prim_start = MAIN.index("enum AtiPrimRejectReason")
-prim_end = MAIN.index("// The EXT pending flag", prim_start)
+prim_end = MAIN.index("static void nw_ati_cursor_edge", prim_start)
 prim_sink = MAIN[prim_start:prim_end]
 prim_reason_names = (
 	"precondition", "context", "topology", "scissor", "dst-format",
@@ -395,10 +397,13 @@ for token in (
     "AtiPM4HostRenderCommands(",
     "ati_pm4_prim32_cpu(NULL",
     "FATAL cpu oracle rejected queued command",
+):
+    assert token in MAIN, token
+for token in (
     "AtiRage128ProbeFormatPM4Census(",
     '"[ATI-PM4] %s\\n"',
 ):
-    assert token in MAIN, token
+    assert token in BUS_WIRING, token
 assert '"NS_M18_RAGE128PS_3D_DEFER"' in CENSUS
 assert '"NS_M18_RAGE128PS_3D_DEFER_COMPARE"' in CENSUS
 assert 'line.startswith("[ATI-PM4]")' in CENSUS
@@ -496,7 +501,7 @@ assert "NS_M18_RAGE128PS_3D_ASYNC_CHAIN_CENSUS" in CENSUS
 assert "[ATI-HOST-3D-ASYNC-CHAIN]" in MAIN
 # Prefix only: the startup line later gained `lazygates=` (#2079); this contract owns the host3d
 # fields, not the whole line, so an unrelated appended field must not break it.
-assert '"68k=%s network=%s timescale=%u host3d=%s/%s/%s' in MAIN
+assert '"68k=%s network=%s timescale=%u host3d=%s/%s/%s' in MAIN_UNIX
 assert 'ati_pm4_host_route_applicable = ati_rage128ps_execution' in MAIN
 assert '"host={requested:%s,platform:%s,resolved:%s,' in MAIN
 assert "AtiPM4HostReset(ati_pm4_host_backend)" in MAIN

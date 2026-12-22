@@ -47,6 +47,8 @@ static int usb_ohci;
 struct FakeNewWorldMachine {
     void WakeUSBFrameTimerLocked() {}
     uint32_t usb_frame_elapsed_ms() const { return 1u; }
+    UsbHidMouse &usb_hid_mouse() { return ::usb_hid_mouse; }
+    int &usb_ohci() { return ::usb_ohci; }
 };
 static FakeNewWorldMachine newworld_machine;
 // These existing observer tests keep native pointer capture disabled.

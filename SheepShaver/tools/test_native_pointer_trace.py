@@ -40,6 +40,8 @@ static FakeUsbOhci usb_ohci;
 struct FakeNewWorldMachine {
  void WakeUSBFrameTimerLocked(){}
  uint32_t usb_frame_elapsed_ms() const { return 1u; }
+ UsbHidMouse &usb_hid_mouse() { return ::usb_hid_mouse; }
+ FakeUsbOhci &usb_ohci() { return ::usb_ohci; }
 };
 static FakeNewWorldMachine newworld_machine;
 static uint16_t frame=100;
@@ -124,7 +126,7 @@ int main(){
 
 class NativePointerTrace(unittest.TestCase):
     def test_actual_route_sampler_and_deferred_logger(self):
-        source = (ROOT / "src/Unix/main_unix.cpp").read_text()
+        source = (ROOT / "src/Unix/newworld_bus_wiring.cpp").read_text()
         structs = source[source.index("struct UsbHostMouseRoute {"):
                          source.index("static unsigned usb_host_mouse_button_trace_take")]
         functions = "\n".join(function(source, name) for name in [

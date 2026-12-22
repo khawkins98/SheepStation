@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "src" / "Unix" / "main_unix.cpp"
+SOURCE = ROOT / "src" / "Unix" / "ati_pm4_runtime.cpp"
 HEADER = ROOT / "src" / "include" / "dev_ati_rage128_probe.h"
 text = SOURCE.read_text(encoding="utf-8")
 header = HEADER.read_text(encoding="utf-8")
@@ -19,7 +19,7 @@ cpu_start = text.index("static bool ati_pm4_prim32_cpu(")
 cpu_end = text.index("\n}\n", cpu_start)
 body = text[cpu_start:cpu_end]
 dispatch_start = text.index("static bool ati_pm4_prim32(")
-dispatch_end = text.index("// The EXT pending flag", dispatch_start)
+dispatch_end = text.index("static void nw_ati_cursor_edge", dispatch_start)
 dispatch = text[dispatch_start:dispatch_end]
 
 # Every callback failure must name its stage. A raw false return recreates the

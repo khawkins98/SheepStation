@@ -22,7 +22,7 @@ class CursorLowmemExitContractTest(unittest.TestCase):
         self.assertLess(gate.index(expected), gate.index(registered))
 
     def test_no_event_path_refuses_instead_of_rendering_a_zero(self):
-        start = MAIN.rindex('static void ns_m18_cursor_lowmem_report(void)')
+        start = MAIN.rindex('void ns_m18_cursor_lowmem_report(void)')
         body = MAIN[start:MAIN.index('\n}', start) + 2]
         self.assertIn('[CURSOR-LM] NO VALID SAMPLES', body)
         self.assertIn('no conclusion can be drawn', body)

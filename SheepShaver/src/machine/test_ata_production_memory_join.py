@@ -38,7 +38,7 @@ def function(text, name):
 
 
 def run(work, core_only):
-    main_path = HERE.parent / 'Unix/main_unix.cpp'
+    main_path = HERE.parent / 'Unix/newworld_bus_wiring.cpp'
     cpu_path = HERE.parent / 'include/cpu_emulation.h'
     main, cpu = main_path.read_text(), cpu_path.read_text()
     cpu_begin = '// Mac memory access functions\n#if EMULATED_PPC'

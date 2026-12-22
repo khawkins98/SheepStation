@@ -245,9 +245,10 @@ class ContractTripwireHookPlacement(unittest.TestCase):
 class ContractTripwireWiring(unittest.TestCase):
     def test_emulator_calls_init_ready_and_exit(self):
         main = (ROOT / "src/Unix/main_unix.cpp").read_text(encoding="utf-8")
+        unix_lifecycle = (ROOT / "src/Unix/unix_lifecycle.cpp").read_text(encoding="utf-8")
         emul = (ROOT / "src/emul_op.cpp").read_text(encoding="utf-8")
         self.assertIn("ns_contract_tripwire_init();", main)
-        self.assertIn("ns_ct_report_exit();", main)
+        self.assertIn("ns_ct_report_exit();", unix_lifecycle)
         self.assertIn('NSExitDumpRegisterNamed("ns_ct_report_exit"', main)
         ready = emul.index('"[READY] desktop settled')
         self.assertGreater(emul.index("ns_ct_report_ready();", ready), ready)

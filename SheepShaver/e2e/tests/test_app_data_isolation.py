@@ -155,8 +155,8 @@ def test_paths_agree_with_the_wdio_side_and_the_app():
     assert f'UI_TEST_APP_HOME_MARKER = "{iso.APP_HOME_MARKER}"' in app_data_ts
     conf = (repo / "SheepStation/src-tauri/tauri.conf.json").read_text()
     assert f'"identifier": "{iso.BUNDLE_ID}"' in conf
-    main_rs = (repo / "SheepStation/src-tauri/src/main.rs").read_text()
-    assert '.map(|parent| parent.join("staged"))' in main_rs
+    supervisor_rs = (repo / "SheepStation/src-tauri/src/supervisor.rs").read_text()
+    assert '.map(|parent| parent.join("staged"))' in supervisor_rs
 
 
 def test_variation_runner_checks_around_wdio_even_when_it_fails(tmp_path, monkeypatch):

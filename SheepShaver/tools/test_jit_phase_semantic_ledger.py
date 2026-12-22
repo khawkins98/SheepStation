@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 JIT = ROOT / "src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
-UNIX = ROOT / "src/Unix/main_unix.cpp"
+UNIX = ROOT / "src/Unix/newworld_bus_wiring.cpp"
 
 
 class JitPhaseSemanticLedgerCase(unittest.TestCase):

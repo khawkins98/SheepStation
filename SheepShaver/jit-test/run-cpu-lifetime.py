@@ -637,7 +637,7 @@ def build_cross_file_index(source_path):
             defs = extract_file_defs(stripped)
             key = p.relative_to(repo_root).as_posix()
             by_file[key] = defs
-            if key.endswith('SheepShaver/src/Unix/main_unix.cpp'):
+            if key.endswith('SheepShaver/src/Unix/unix_lifecycle.cpp'):
                 main_unix_path = key
             for fn, items in defs.items():
                 for is_static, body_text in items:

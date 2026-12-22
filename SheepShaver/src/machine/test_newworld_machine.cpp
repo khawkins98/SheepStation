@@ -104,38 +104,21 @@ static unsigned producer_after_frames;
 static uint64_t producer_frames_seen_after;
 static bool producer_stop_on_lock;
 static NewWorldMachine *producer_stop_machine;
-static char runtime_order[8];
-static unsigned runtime_order_count;
 
-static void runtime_after_display_reset(void *opaque)
+static unsigned ati_pm4_reset_calls = 0;
+static unsigned ati_pm4_bind_calls = 0;
+static void fake_ati_pm4_bind(AtiRage128ProbeDevice *, void *) { ++ati_pm4_bind_calls; }
+static void fake_ati_pm4_host_reset(void *opaque)
 {
 	NewWorldMachine *machine = static_cast<NewWorldMachine *>(opaque);
-	/* This seam is the still-frontend-owned ATI reset. It must see native
-	 * display reset already complete but storage not yet reset. */
+	/* ATI reset belongs between native display and storage. */
 	assert(machine->display().control == 0);
 	assert(machine->ata().reads == 9);
-	runtime_order[runtime_order_count++] = 'A';
-}
-
-static void runtime_after_owned_reset(void *opaque)
-{
-	NewWorldMachine *machine = static_cast<NewWorldMachine *>(opaque);
-	/* PCI reset follows all owned devices, so neither storage nor USB can retain
-	 * generation-one state when the external topology is rebuilt. */
-	assert(machine->ata().reads == 0);
-	assert(machine->usb_ohci().reads == 0);
-	runtime_order[runtime_order_count++] = 'P';
-}
-
-static void runtime_after_display_bind(void *opaque)
-{
-	NewWorldMachine *machine = static_cast<NewWorldMachine *>(opaque);
-	assert(machine->display().irq_fn == fake_display_output);
-	assert(machine->usb_ohci().irq_fn == NULL);
-	runtime_order[runtime_order_count++] = 'a';
+	++ati_pm4_reset_calls;
 }
 
 static uint64_t fake_producer_now(void *) { return producer_now; }
+static unsigned producer_ati_locks;
 static bool fake_producer_locked_call(uint32_t addr, void (*fn)(void *),
 	                                  void *opaque)
 {
@@ -143,7 +126,9 @@ static bool fake_producer_locked_call(uint32_t addr, void (*fn)(void *),
 		++producer_display_locks;
 	else if (addr == USB_OHCI_CORE99_BASE)
 		++producer_usb_locks;
-	else
+	else if (addr == ATI_RAGE128_BAR2_BASE)
+		++producer_ati_locks;
+	else if (addr != AWACS_CORE99_BASE)
 		assert(false);
 	/* Model the scheduler race precisely: a due callback has been copied and
 	 * reaches its device lock only after Stop cancelled its queued timer ID. */
@@ -165,12 +150,7 @@ static void fake_after_usb_frame(void *opaque, bool)
 	producer_frames_seen_after = UsbOhciFrameNumber(&machine->usb_ohci());
 }
 
-static void count_pic_reset(void *opaque)
-{
-	++*static_cast<unsigned *>(opaque);
-}
-
-static NewWorldCoreConfig core_config(unsigned *hook_count,
+static NewWorldCoreConfig core_config(unsigned * /*hook_count*/ = NULL,
 	                                  EventScheduler *scheduler = NULL,
 	                                  NewWorldMachine *owner = NULL)
 {
@@ -178,8 +158,6 @@ static NewWorldCoreConfig core_config(unsigned *hook_count,
 	config.openpic_enabled = true;
 	config.via_now_ticks = fake_via_now;
 	config.cuda_now_mac = fake_cuda_now;
-	config.after_openpic_reset = count_pic_reset;
-	config.after_openpic_reset_opaque = hook_count;
 	config.scheduler = scheduler;
 	config.locked_call = fake_locked_call;
 	config.cuda_adb = fake_adb;
@@ -930,13 +908,34 @@ static void test_runtime_lifecycle()
 	usb.now_ns = fake_producer_now;
 	assert(machine.ConfigureUSB(usb));
 
+	NewWorldAtiConfig ati = {};
+	ati.enabled = true;
+	ati.coherent_apertures = true;
+	ati.agp_topology_enabled = true;
+	ati.vblank_irq_enabled = true;
+	ati.pm4_bind_callbacks = fake_ati_pm4_bind;
+	ati.pm4_host_reset = fake_ati_pm4_host_reset;
+	ati.pm4_host_reset_opaque = &machine;
+	ati_pm4_bind_calls = 0;
+	ati_pm4_reset_calls = 0;
+	assert(machine.ConfigureAti(ati));
+	assert(ati_pm4_bind_calls == 1);
+
+	NewWorldGmacConfig gmac_cfg = {};
+	gmac_cfg.enabled = true;
+	const uint8_t mac[6] = GMAC_DEFAULT_MAC_INIT;
+	memcpy(gmac_cfg.mac, mac, sizeof(mac));
+	assert(machine.ConfigureGmac(gmac_cfg));
+
+	NewWorldPciConfig pci_cfg = {};
+	pci_cfg.scan_enabled = true;
+	pci_cfg.usb_enabled = true;
+	pci_cfg.gmac_enabled = true;
+	pci_cfg.agp_topology_enabled = true;
+	pci_cfg.display_ati_device_id = PCI_ATI_R100_DISPLAY_DEVICE_ID;
+	assert(machine.ConfigurePci(pci_cfg));
+
 	NewWorldRuntimeConfig runtime = {};
-	runtime.after_display_reset = runtime_after_display_reset;
-	runtime.after_display_reset_opaque = &machine;
-	runtime.after_owned_reset = runtime_after_owned_reset;
-	runtime.after_owned_reset_opaque = &machine;
-	runtime.after_display_bind = runtime_after_display_bind;
-	runtime.after_display_bind_opaque = &machine;
 	runtime.display_irq = fake_display_output;
 	runtime.usb_irq = fake_usb_output;
 	assert(machine.ConfigureRuntime(runtime));
@@ -947,30 +946,38 @@ static void test_runtime_lifecycle()
 	producer.now_ns = fake_producer_now;
 	producer.locked_call = fake_producer_locked_call;
 	assert(machine.ConfigureProducers(producer));
-	runtime_order_count = 0;
 	machine.BindRuntime();
-	assert(runtime_order_count == 1 && runtime_order[0] == 'a');
+	assert(machine.display().irq_fn == fake_display_output);
 	assert(machine.usb_ohci().irq_fn == fake_usb_output);
+	assert(machine.ati_rage128_probe().irq_fn != NULL);
+	assert(machine.gmac().irq_fn != NULL);
 	assert(machine.StartRuntime());
 	assert(!machine.StartRuntime());
 
 	machine.display().control = NS_DISPLAY_CONTROL_ENABLE;
 	machine.ata().reads = 9;
 	machine.usb_ohci().reads = 7;
+	machine.ati_rage128_probe().vblank_ticks = 4;
+	machine.gmac().reads = 11;
+	machine.pci_config().addr_reads = 5;
+	machine.pci_agp_config().data_reads = 6;
+	machine.SetDisplayIRQEdge(true);
+	assert(machine.pci_shared_display_level());
 	machine.StopRuntime();
 	machine.StopRuntime();
-	runtime_order_count = 0;
 	machine.ResetRuntimeForRestart();
-	assert(runtime_order_count == 2);
-	assert(runtime_order[0] == 'A' && runtime_order[1] == 'P');
-	assert(pic_reset_hooks == 1);
+	assert(ati_pm4_reset_calls == 1);
+	assert(machine.ati_rage128_probe().vblank_ticks == 0);
+	assert(machine.gmac().reads == 0);
+	assert(machine.pci_config().addr_reads == 0);
+	assert(machine.pci_agp_config().data_reads == 0);
+	assert(!machine.pci_shared_display_level());
+	assert(!machine.pci_shared_usb_level());
 	/* Runtime reset never closes host media; final StopStorage alone owns that
 	 * irreversible teardown boundary. This distinguishes a restartable device
 	 * reset from a process teardown that would make the boot disk disappear. */
 	assert(machine.AtaBackendInfo().open);
-	runtime_order_count = 0;
 	machine.BindRuntime();
-	assert(runtime_order_count == 1 && runtime_order[0] == 'a');
 	assert(machine.display().irq_fn == fake_display_output);
 	assert(machine.usb_ohci().irq_fn == fake_usb_output);
 	assert(machine.StartRuntime());
@@ -978,6 +985,96 @@ static void test_runtime_lifecycle()
 	machine.StopStorage();
 	assert(!machine.AtaBackendInfo().open);
 	assert(unlink(ata_path) == 0);
+}
+
+static void test_pci_shared_irq_wire_or_and_owned_bus_registration()
+{
+	MMIOBusReset();
+	NewWorldMachine machine;
+	EventScheduler scheduler;
+	assert(machine.ConfigureCore(core_config(NULL, &scheduler, &machine)));
+	assert(machine.ConfigureStorage(full_storage_config()));
+	NewWorldDisplayConfig display = { true };
+	assert(machine.ConfigureDisplay(display));
+	NewWorldUSBConfig usb = {};
+	usb.enabled = true;
+	usb.now_ns = fake_producer_now;
+	assert(machine.ConfigureUSB(usb));
+	NewWorldAtiConfig ati = {};
+	ati.enabled = true;
+	ati.coherent_apertures = true;
+	ati.agp_topology_enabled = false;
+	ati.vblank_irq_enabled = true;
+	assert(machine.ConfigureAti(ati));
+	NewWorldGmacConfig gmac = {};
+	gmac.enabled = true;
+	const uint8_t mac[6] = GMAC_DEFAULT_MAC_INIT;
+	memcpy(gmac.mac, mac, sizeof(mac));
+	gmac.pci_io_abort_enabled = true;
+	gmac.pci_io_abort_read = fake_macio_read;
+	gmac.pci_io_abort_write = fake_macio_write;
+	assert(machine.ConfigureGmac(gmac));
+	NewWorldPciConfig pci = {};
+	pci.scan_enabled = true;
+	pci.main_display_enabled = true;
+	pci.usb_enabled = true;
+	pci.gmac_enabled = true;
+	pci.agp_topology_enabled = true;
+	assert(machine.ConfigurePci(pci));
+	NewWorldRuntimeConfig runtime = {};
+	assert(machine.ConfigureRuntime(runtime));
+
+	assert(machine.RegisterCoreMMIO(core_mmio_config(MMIOBusRegister)));
+	NewWorldAtiMMIOConfig ati_mmio = { MMIOBusRegister, AtiRage128ProbeRead, AtiRage128ProbeWrite };
+	assert(machine.RegisterAtiMMIO(ati_mmio));
+	assert(!machine.RegisterAtiMMIO(ati_mmio));
+	NewWorldGmacMMIOConfig gmac_mmio = { MMIOBusRegister, GmacRead, GmacWrite };
+	assert(machine.RegisterGmacMMIO(gmac_mmio));
+	assert(!machine.RegisterGmacMMIO(gmac_mmio));
+	NewWorldPciMMIOConfig pci_mmio = { MMIOBusRegister };
+	assert(machine.RegisterPciMMIO(pci_mmio));
+	assert(!machine.RegisterPciMMIO(pci_mmio));
+	MMIOBusActivate();
+
+	assert(MMIOBusLookup(ATI_RAGE128_BAR2_BASE) >= 0);
+	assert(MMIOBusLookup(0xF2000000u + PCI_ATI_DISPLAY_BAR1_BASE) >= 0);
+	assert(MMIOBusLookup(PCI_GMAC_BAR0_BASE) >= 0);
+	assert(MMIOBusLookup(0xF2000000u) >= 0);
+	assert(MMIOBusLookup(0xF2800000u) >= 0);
+	assert(MMIOBusLookup(0xF2C00000u) >= 0);
+	assert(MMIOBusLookup(0xF2E00000u) >= 0);
+	assert(MMIOBusLookup(0xF0800000u) >= 0);
+	assert(MMIOBusLookup(0xF0C00000u) >= 0);
+
+	machine.BindRuntime();
+	OpenPICWrite(&machine.openpic(),
+	             OPENPIC_CORE99_BASE + 0x10000u + (OPENPIC_IRQ_DISPLAY << 5) + 0x10u,
+	             4, 1u);
+	OpenPICWrite(&machine.openpic(),
+	             OPENPIC_CORE99_BASE + 0x10000u + (OPENPIC_IRQ_DISPLAY << 5),
+	             4, OPENPIC_IVPR_SENSE | (8u << OPENPIC_IVPR_PRIO_SHIFT) | 0x3du);
+	/* Wire-OR on source 0x1d: stays raised while either Display or USB asserts. */
+	machine.SetDisplayIRQEdge(true);
+	assert(machine.PciSharedInta2State() == 1u);
+	assert(((machine.openpic().raised_bits >> OPENPIC_IRQ_DISPLAY) & 1u) == 1u);
+	machine.SetUsbIRQEdge(true);
+	assert(machine.PciSharedInta2State() == 3u);
+	assert(((machine.openpic().raised_bits >> OPENPIC_IRQ_DISPLAY) & 1u) == 1u);
+	machine.SetDisplayIRQEdge(false);
+	assert(machine.PciSharedInta2State() == 2u);
+	assert(((machine.openpic().raised_bits >> OPENPIC_IRQ_DISPLAY) & 1u) == 1u);
+	machine.SetUsbIRQEdge(false);
+	assert(machine.PciSharedInta2State() == 0u);
+	assert(((machine.openpic().raised_bits >> OPENPIC_IRQ_DISPLAY) & 1u) == 0u);
+
+	/* SyncPciSharedIRQLevels updates wire-OR without touching OpenPIC counters. */
+	const uint64_t raises_before = machine.openpic().raises[OPENPIC_IRQ_DISPLAY];
+	machine.SyncPciSharedIRQLevels(true, false);
+	assert(machine.PciSharedInta2State() == 1u);
+	assert(machine.openpic().raises[OPENPIC_IRQ_DISPLAY] == raises_before);
+	machine.ResetPciSharedIRQs();
+	assert(machine.PciSharedInta2State() == 0u);
+	MMIOBusReset();
 }
 
 static bool fake_quiet_captured_flag = false;
@@ -1244,11 +1341,13 @@ int main()
 	assert(machine.scc().irq_fn == fake_scc_output);
 	assert(machine.via().irq_fn == fake_via_output);
 
-	/* Restart projects the stored topology, preserves PRAM, invokes its shadow
-	 * hook exactly once, and withdraws callbacks until the argument-free bind. */
+	/* Restart projects the stored topology, preserves PRAM, resets shared PCI
+	 * wire-OR inputs, and withdraws callbacks until the argument-free bind. */
 	memset(machine.cuda().pram, 0x5a, CUDA_PRAM_SIZE);
+	machine.SetDisplayIRQEdge(true);
+	assert(machine.pci_shared_display_level());
 	machine.ResetCoreForRestart();
-	assert(hook_count == 1);
+	assert(!machine.pci_shared_display_level());
 	assert(machine.cuda().pram[0] == 0x5a);
 	assert(machine.cuda().adb_fn == NULL);
 	assert(machine.cuda().system_control_fn == NULL);
@@ -1451,6 +1550,7 @@ int main()
 	test_usb_quiet_batching_and_hid_retire();
 	test_usb_gamepad_frame_tick_reports();
 	test_runtime_lifecycle();
+	test_pci_shared_irq_wire_or_and_owned_bus_registration();
 	test_mmio_registration_contract();
 	test_mmio_registration(machine);
 
