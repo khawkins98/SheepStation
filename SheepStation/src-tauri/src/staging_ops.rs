@@ -2325,59 +2325,217 @@ fn pid_alive_not_zombie(_pid: u32) -> bool {
     false
 }
 
-/// Observe running emulators across `/tmp/ss-slots` and SheepStation managed receipts (`sheep-runs/1`).
+fn env_value_from_record(record: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=");
+    let mut best: Option<String> = None;
+    let bytes = record.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let at_token_start = i == 0 || bytes[i - 1] == b' ';
+        if at_token_start && record[i..].starts_with(&needle) {
+            let val_start = i + needle.len();
+            let mut j = val_start;
+            while j < bytes.len() {
+                if bytes[j] == b' ' {
+                    // Check if next token starts with `[A-Za-z_][A-Za-z0-9_]*=`
+                    let rest = &record[j + 1..];
+                    if let Some(eq) = rest.find('=') {
+                        let cand = &rest[..eq];
+                        let valid = !cand.is_empty()
+                            && cand
+                                .bytes()
+                                .enumerate()
+                                .all(|(idx, b)| {
+                                    if idx == 0 {
+                                        b.is_ascii_alphabetic() || b == b'_'
+                                    } else {
+                                        b.is_ascii_alphanumeric() || b == b'_'
+                                    }
+                                });
+                        if valid {
+                            break;
+                        }
+                    }
+                }
+                j += 1;
+            }
+            best = Some(record[val_start..j].to_string());
+        }
+        i += 1;
+    }
+    best
+}
+
+fn read_last_log_line(path: &Path, width: usize) -> String {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut fp) = File::open(path) else {
+        return String::new();
+    };
+    let Ok(size) = fp.metadata().map(|m| m.len()) else {
+        return String::new();
+    };
+    let start = size.saturating_sub(8192);
+    if fp.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if fp.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(width).collect();
+        }
+    }
+    String::new()
+}
+
+fn unix_mtime_secs(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+/// Observe running and recently ended emulators across `/tmp/ss-slots` and
+/// SheepStation managed receipts, matching the `sheep-runs/1` schema (`sheeplib/runs.py`).
 pub fn list_host_runs() -> serde_json::Value {
-    let mut runs = Vec::new();
+    const ENDED_WINDOW_S: u64 = 15 * 60;
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut running = Vec::new();
+    let mut ended = Vec::new();
     let mut seen_pids = HashSet::new();
     let slots_root = std::env::var("NS_SLOTS_ROOT").unwrap_or_else(|_| "/tmp/ss-slots".into());
     if let Ok(entries) = std::fs::read_dir(&slots_root) {
         let mut slot_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         slot_dirs.sort();
         for dir in slot_dirs {
-            let lease_path = dir.join("lease");
-            if !lease_path.is_file() {
-                continue;
-            }
-            let kv = read_kv_file(&lease_path);
-            let Some(emu_pid) = kv.get("emu_pid").and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
-            if !pid_alive_not_zombie(emu_pid) {
-                continue;
-            }
-            seen_pids.insert(emu_pid);
             let slot_name = dir
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("slot")
                 .to_string();
-            let title = kv
-                .get("label")
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| slot_name.clone());
-            let run_dir = kv.get("rundir").map(PathBuf::from);
-            let boot_log = run_dir.as_ref().map(|d| d.join("boot.log"));
-            let last_line = boot_log
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string))
-                .unwrap_or_default();
-            runs.push(serde_json::json!({
-                "kind": "slot",
-                "where": slot_name,
-                "emu_pid": emu_pid,
-                "title": title,
-                "elapsed_s": serde_json::Value::Null,
-                "timeout_s": kv.get("timeout").and_then(|s| s.parse::<u64>().ok()),
-                "launcher": "",
-                "launcher_cwd": kv.get("cwd").cloned().unwrap_or_default(),
-                "boot_log": boot_log.map(|p| p.to_string_lossy().into_owned()),
-                "last_line": last_line,
-                "af0": "",
-            }));
+            let lease_path = dir.join("lease");
+            let kv = if lease_path.is_file() {
+                read_kv_file(&lease_path)
+            } else {
+                BTreeMap::new()
+            };
+            let live_wrapper_pid = kv.get("wrapper_pid").and_then(|s| s.parse::<u32>().ok());
+            let live_rundir = if live_wrapper_pid.is_some_and(pid_alive_not_zombie) {
+                kv.get("rundir")
+                    .map(|s| s.trim_end_matches('/').to_string())
+            } else {
+                None
+            };
+
+            if let Some(emu_pid) = kv.get("emu_pid").and_then(|s| s.parse::<u32>().ok()) {
+                if pid_alive_not_zombie(emu_pid) {
+                    seen_pids.insert(emu_pid);
+                    let elapsed_s = kv
+                        .get("start")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .map(|s| now_s.saturating_sub(s));
+                    let title = kv
+                        .get("env")
+                        .and_then(|e| env_value_from_record(e, "NS_WINDOW_TITLE"))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            let label = kv.get("label").map(String::as_str).unwrap_or("?");
+                            format!("{slot_name} · {label}")
+                        });
+                    let run_dir = kv.get("rundir").map(PathBuf::from);
+                    let boot_log = run_dir.as_ref().map(|d| d.join("boot.log"));
+                    let last_line = boot_log
+                        .as_deref()
+                        .map(|p| read_last_log_line(p, 400))
+                        .unwrap_or_default();
+                    running.push(serde_json::json!({
+                        "kind": "slot",
+                        "where": slot_name,
+                        "emu_pid": emu_pid,
+                        "title": title,
+                        "elapsed_s": elapsed_s,
+                        "timeout_s": kv.get("timeout").and_then(|s| s.parse::<u64>().ok()),
+                        "launcher": "",
+                        "launcher_cwd": kv.get("cwd").cloned().unwrap_or_default(),
+                        "boot_log": boot_log.map(|p| p.to_string_lossy().into_owned()),
+                        "last_line": last_line,
+                        "af0": "",
+                    }));
+                }
+            }
+
+            if let Ok(run_entries) = std::fs::read_dir(dir.join("runs")) {
+                for run_ent in run_entries.flatten() {
+                    let rdir = run_ent.path();
+                    if !rdir.is_dir() {
+                        continue;
+                    }
+                    let rdir_str = rdir.to_string_lossy();
+                    if live_rundir
+                        .as_deref()
+                        .is_some_and(|live| live == rdir_str.trim_end_matches('/'))
+                    {
+                        continue;
+                    }
+                    let verdict_file = rdir.join("verdict");
+                    let has_verdict = verdict_file.is_file();
+                    let stamp_path = if has_verdict {
+                        verdict_file.clone()
+                    } else {
+                        rdir.join("boot.log")
+                    };
+                    let Some(ended_at) = unix_mtime_secs(&stamp_path) else {
+                        continue;
+                    };
+                    let ended_ago_s = now_s.saturating_sub(ended_at);
+                    if ended_ago_s > ENDED_WINDOW_S {
+                        continue;
+                    }
+                    let launch = read_kv_file(&rdir.join("launch"));
+                    let title = launch
+                        .get("env")
+                        .and_then(|e| env_value_from_record(e, "NS_WINDOW_TITLE"))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            let label = launch.get("label").map(String::as_str).unwrap_or("?");
+                            format!("{slot_name} · {label}")
+                        });
+                    let outcome = if has_verdict {
+                        let vkv = read_kv_file(&verdict_file);
+                        let v = vkv.get("verdict").map(String::as_str).unwrap_or("?");
+                        if v == "NONE" {
+                            let code = vkv.get("exit").map(String::as_str).unwrap_or("?");
+                            format!("emulator exit {code} · boot verdict NONE (no --expect)")
+                        } else {
+                            format!("boot verdict {v}")
+                        }
+                    } else {
+                        "no verdict: interrupted or killed (see ss-reap.sh --list)".to_string()
+                    };
+                    ended.push((
+                        ended_ago_s,
+                        serde_json::json!({
+                            "where": slot_name,
+                            "ended_ago_s": ended_ago_s,
+                            "title": title,
+                            "outcome": outcome,
+                            "af0": "",
+                        }),
+                    ));
+                }
+            }
         }
     }
+    ended.sort_by_key(|(ago, _)| *ago);
+    let ended_rows: Vec<serde_json::Value> = ended.into_iter().map(|(_, row)| row).collect();
 
     // Also include active SheepStation direct Rust launches via <vm_dir>/launch-receipt.json
     if let Ok(entries) = std::fs::read_dir(crate::vm::vm_library_dir()) {
@@ -2401,17 +2559,18 @@ pub fn list_host_runs() -> serde_json::Value {
                 .and_then(|v| v.as_str())
                 .unwrap_or("SheepStation")
                 .to_string();
+            let elapsed_s = val
+                .get("startedUnixMs")
+                .and_then(|v| v.as_u64())
+                .map(|ms| now_s.saturating_sub(ms / 1000));
             let boot_log = entry.path().join("last_run.log");
-            let last_line = std::fs::read_to_string(&boot_log)
-                .ok()
-                .and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string))
-                .unwrap_or_default();
-            runs.push(serde_json::json!({
+            let last_line = read_last_log_line(&boot_log, 400);
+            running.push(serde_json::json!({
                 "kind": "sheepstation",
                 "where": val.get("vmId").and_then(|v| v.as_str()).unwrap_or(""),
                 "emu_pid": emu_pid,
                 "title": title,
-                "elapsed_s": serde_json::Value::Null,
+                "elapsed_s": elapsed_s,
                 "timeout_s": serde_json::Value::Null,
                 "launcher": "SheepStation",
                 "launcher_cwd": "",
@@ -2424,7 +2583,10 @@ pub fn list_host_runs() -> serde_json::Value {
 
     serde_json::json!({
         "schema": "sheep-runs/1",
-        "runs": runs,
+        "generated_at": now_s,
+        "ended_window_s": ENDED_WINDOW_S,
+        "running": running,
+        "ended": ended_rows,
     })
 }
 
@@ -2502,5 +2664,95 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_host_runs_emits_sheep_runs_v1_board_with_running_and_ended() {
+        let root = std::env::temp_dir().join(format!(
+            "ss-runs-board-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let slots = root.join("slots");
+        let ended_dir = slots.join("slot0/runs/r-ended");
+        std::fs::create_dir_all(&ended_dir).unwrap();
+        std::fs::write(
+            ended_dir.join("launch"),
+            "label=ended-smoke\nenv=NS_WINDOW_TITLE=Ended Mac 9.2.2 NS_UI_AUTH=0\n",
+        )
+        .unwrap();
+        std::fs::write(ended_dir.join("verdict"), "verdict=PASS\nexit=0\n").unwrap();
+
+        let lib = root.join("library");
+        let vm_dir = lib.join("LiveMac.sheepvm");
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        std::fs::write(vm_dir.join("last_run.log"), "booting...\n[READY] desktop settled\n").unwrap();
+        std::fs::write(
+            vm_dir.join("launch-receipt.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1,
+                "vmId": "LiveMac.sheepvm",
+                "macName": "Live Mac",
+                "profile": "newworld-native-product-v0228",
+                "launcherPid": std::process::id(),
+                "launcherUid": 0,
+                "launcherBirth": 0,
+                "emulatorPid": std::process::id(),
+                "emulatorPath": "/bin/SheepShaver",
+                "startedUnixMs": now_ms,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let prev_slots = std::env::var_os("NS_SLOTS_ROOT");
+        std::env::set_var("NS_SLOTS_ROOT", &slots);
+        let mut board = serde_json::Value::Null;
+        crate::vm::test_with_library_root(&lib, || {
+            board = list_host_runs();
+        });
+        match prev_slots {
+            Some(v) => std::env::set_var("NS_SLOTS_ROOT", v),
+            None => std::env::remove_var("NS_SLOTS_ROOT"),
+        }
+
+        assert_eq!(board.get("schema").and_then(|v| v.as_str()), Some("sheep-runs/1"));
+        assert!(board.get("generated_at").and_then(|v| v.as_u64()).is_some());
+        assert_eq!(
+            board.get("ended_window_s").and_then(|v| v.as_u64()),
+            Some(900)
+        );
+        let running = board["running"].as_array().expect("running array required");
+        let row = running
+            .iter()
+            .find(|r| r["where"] == "LiveMac.sheepvm")
+            .expect("live receipt row missing");
+        assert_eq!(row["kind"], "sheepstation");
+        assert_eq!(row["title"], "Live Mac");
+        assert_eq!(row["last_line"], "[READY] desktop settled");
+        assert!(row.get("elapsed_s").is_some());
+        assert!(row.get("timeout_s").is_some());
+        assert!(row.get("launcher").is_some());
+        assert!(row.get("launcher_cwd").is_some());
+        assert!(row.get("boot_log").is_some());
+        assert!(row.get("af0").is_some());
+
+        let ended = board["ended"].as_array().expect("ended array required");
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0]["where"], "slot0");
+        assert_eq!(ended[0]["title"], "Ended Mac 9.2.2");
+        assert_eq!(ended[0]["outcome"], "boot verdict PASS");
+        assert!(ended[0].get("ended_ago_s").and_then(|v| v.as_u64()).is_some());
+        assert!(ended[0].get("af0").is_some());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
