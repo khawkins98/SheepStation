@@ -1783,6 +1783,24 @@ static std::string make_rpc_unavailable_json(const std::string &nonce, const cha
            json_escape(reason) + "\"}";
 }
 
+uint32_t ns_ui_snapshot_rpc_default_timeout_ms(const std::string &caller_arg) {
+    std::string nonce;
+    ns_ui_snapshot::RequestOptions options;
+    size_t first = 0;
+    while (first < caller_arg.size() &&
+           (caller_arg[first] == ' ' || caller_arg[first] == '\t' ||
+            caller_arg[first] == '\r' || caller_arg[first] == '\n')) {
+        ++first;
+    }
+    if (first < caller_arg.size() && caller_arg[first] == '{') {
+        if (!parse_snapshot_request(caller_arg, nonce, options, false)) {
+            return 1000u;
+        }
+        return options.requires_idle() ? 3500u : 1000u;
+    }
+    return 1000u;
+}
+
 std::string ns_ui_snapshot_rpc(const std::string &caller_arg, uint32_t timeout_ms) {
     std::string nonce;
     ns_ui_snapshot::RequestOptions options;
@@ -1807,7 +1825,7 @@ std::string ns_ui_snapshot_rpc(const std::string &caller_arg, uint32_t timeout_m
     }
     const uint32_t effective_timeout = (timeout_ms > 0)
         ? timeout_ms
-        : (options.wants_ownership ? 3500u : 1000u);
+        : (options.requires_idle() ? 3500u : 1000u);
     UISnapshotWakeHook wake = g_rpc_wake_hook.load(std::memory_order_acquire);
     std::string effective_nonce;
     if (!g_rpc_mailbox.request(nonce, &effective_nonce, options)) {

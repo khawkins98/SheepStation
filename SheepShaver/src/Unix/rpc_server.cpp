@@ -1673,16 +1673,21 @@ static bool ns_ui_snapshot_wake_cpu(void) {
 	return true;
 }
 
+// Accepts 0-arg, a plain caller nonce string (1000 ms default timeout, read-only
+// Backend A walk at check_spcflags), or a flat JSON options string such as
+// {"nonce":"...","ownership":"foreground-v1"} or {"nonce":"...","processes":"census-v1"}
+// (3500 ms default timeout, serviced at OP_IDLE_TIME post-READY, default-off
+// unless explicitly env-armed via NS_UI_FOREGROUND_SNAPSHOT / NS_UI_PROCESS_CENSUS).
 static int ns_rpc_handle_ui_snapshot(rpc_connection_t *conn) {
-	char *caller_nonce = NULL;
-	int err = rpc_method_get_optional_string_arg(conn, &caller_nonce);
+	char *caller_arg = NULL;
+	int err = rpc_method_get_optional_string_arg(conn, &caller_arg);
 	if (err != RPC_ERROR_NO_ERROR) {
-		free(caller_nonce);
+		free(caller_arg);
 		return err;
 	}
-	std::string nonce = caller_nonce ? caller_nonce : "";
-	free(caller_nonce);
-	std::string json = ns_ui_snapshot_rpc(nonce);
+	std::string arg = caller_arg ? caller_arg : "";
+	free(caller_arg);
+	std::string json = ns_ui_snapshot_rpc(arg);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
 }
 

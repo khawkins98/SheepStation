@@ -104,11 +104,16 @@ extern void ui_introspect_service(UIProcessCensus census = nullptr,
 extern "C" void ns_ui_snapshot_json(char *buf, int bufsz);
 
 // CPU-thread atomic mailbox transport for live RPC_METHOD_UI_SNAPSHOT calls:
-// zero idle cost, unbounded std::string JSON output, optional caller nonce/options,
-// and safe timeout/abandonment handling.
+// zero idle cost, unbounded std::string JSON output, optional caller nonce or
+// JSON options ("ownership":"foreground-v1", "processes":"census-v1",
+// "dialogText":"static-v1", "contractPhase":"wp3-stage1-v1"), and safe
+// timeout/abandonment handling. Plain snapshots default to 1000 ms (check_spcflags);
+// optioned queries requiring OP_IDLE_TIME post-READY default to 3500 ms and
+// require explicit environment arming (default-off).
 namespace ns_ui_snapshot { struct Mailbox; }
 using UISnapshotWakeHook = bool (*)(void);
 extern void ns_ui_snapshot_set_wake_hook(UISnapshotWakeHook hook);
+extern uint32_t ns_ui_snapshot_rpc_default_timeout_ms(const std::string &caller_arg);
 extern std::string ns_ui_snapshot_rpc(const std::string &caller_arg,
                                       uint32_t timeout_ms = 0);
 extern "C" int ns_ui_snapshot_mailbox_pending(void);
