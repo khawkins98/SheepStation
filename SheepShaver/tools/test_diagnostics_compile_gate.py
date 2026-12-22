@@ -42,8 +42,9 @@ class DiagnosticsCompileGateTests(unittest.TestCase):
                 subprocess.run(
                     [_cxx(), "-std=c++11", f"-I{inc}", *flags, str(src), "-o", str(exe)],
                     check=True,
+                    timeout=30,
                 )
-                out = subprocess.check_output([str(exe)], text=True).strip()
+                out = subprocess.check_output([str(exe)], text=True, timeout=30).strip()
                 self.assertEqual(out, want)
 
     def test_release_build_script_passes_flag(self) -> None:
@@ -167,8 +168,9 @@ class DiagnosticsCompileGateTests(unittest.TestCase):
                 subprocess.run(
                     [_cxx(), "-std=c++11", "-Wall", "-Wextra", "-Werror", f"-I{inc}", *flags, str(src), "-o", str(exe)],
                     check=True,
+                    timeout=30,
                 )
-                out = subprocess.check_output([str(exe)], text=True).strip()
+                out = subprocess.check_output([str(exe)], text=True, timeout=30).strip()
                 self.assertEqual(out, want)
 
     def test_testbench_stripped_and_ui_snapshot_preserved(self) -> None:
@@ -188,10 +190,12 @@ class DiagnosticsCompileGateTests(unittest.TestCase):
             pp0 = subprocess.check_output(
                 [_cxx(), "-E", "-P", f"-I{inc}", "-DNS_ENABLE_DIAGNOSTICS=0", str(snip)],
                 text=True,
+                timeout=30,
             )
             pp1 = subprocess.check_output(
                 [_cxx(), "-E", "-P", f"-I{inc}", "-DNS_ENABLE_DIAGNOSTICS=1", str(snip)],
                 text=True,
+                timeout=30,
             )
             self.assertNotIn("ns_testbench_parse_and_decide", pp0)
             self.assertIn("ns_testbench_parse_and_decide", pp1)

@@ -2479,6 +2479,7 @@ static std::atomic<uint64_t> s_runtime_pc_lane_hits[RPC_LANES]{};
 static std::atomic<uint64_t> s_runtime_pc_hits{0};
 static std::atomic<bool> s_runtime_pc_sink_failed{false};
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static void ns_runtime_pc_summary(void)
 {
 	const uint64_t request = s_runtime_pc_request.snapshot();
@@ -2492,6 +2493,7 @@ static void ns_runtime_pc_summary(void)
 			(int)s_runtime_pc_observed[lane].load(),
 			(unsigned long long)s_runtime_pc_lane_hits[lane].load());
 }
+#endif
 
 /* WP5 C1: -1 until the latch below resolves; read by ns_dispatch_observe_peek(). */
 static int s_runtime_pc_enabled_state = -1;
@@ -4289,12 +4291,15 @@ struct probe_entry {
 #define PROBE_MAX 8
 static probe_entry s_probes[PROBE_MAX];
 static int s_probe_count = -1; // -1 = not yet parsed
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static bool s_probe_summary_registered = false;
+#endif
 /* LIVENESS (#1256). Counts executions of the block-entry probe lane itself, so a
  * visits=0 row can be told apart from a run where that lane never executed. Only
  * touched when at least one probe is armed, so an unset NS_PROBE_PC pays nothing. */
 static uint64_t s_probe_lane_obs = 0;
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static void ns_probe_summary_atexit(void)
 {
 	/* State the liveness verdict BEFORE the per-target rows. NS_PROBE_PC fires
@@ -4335,6 +4340,7 @@ static void ns_probe_summary_atexit(void)
 			        p.pc, (unsigned long long)p.visits);
 	}
 }
+#endif
 
 // NS_DR_R24_RING=1: capture-only telemetry (M6a Wave 2 recon). Records the
 // 68k PC (DR-emulator convention: guest r24) at every JIT dispatcher block
@@ -7837,7 +7843,6 @@ static void ns_vm_cont_out(const char *line) {
     flockfile(stderr); fputs(line,stderr); funlockfile(stderr);
 }
 #include "ui_auth.h"
-#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 /* #1419 UI AUTH BEGIN -- opaque discovery data, one CPU writer, one reporter.
  * PRE/POST names shadow publication only. This seam need not precede System UI.
  * Acknowledged copy ends the observation; atexit never reads mutable CPU state. */
@@ -8180,15 +8185,6 @@ static void ns_ui_auth_service(powerpc_registers *r,uint32_t bpc) {
 }
 extern "C" uint64_t ns_ui_auth_service_calls(void) { return s_ui_auth_service_calls; }   /* fixture */
 /* #1419 UI AUTH END */
-#else
-static int s_ui_auth_state = 0;
-extern "C" void ns_ui_auth_owner_poll(void) {}
-extern "C" void ns_ui_auth_owner_final(void) {}
-static inline void ns_ui_auth_arm(void) {}
-static inline void ns_ui_auth_observe(powerpc_registers *) {}
-static inline void ns_ui_auth_service(powerpc_registers *, uint32_t) {}
-extern "C" uint64_t ns_ui_auth_service_calls(void) { return 0; }
-#endif
 
 static void ns_vm_trail_arm(void)
 {
@@ -12321,6 +12317,7 @@ static bool probe_should_log(uint64_t v) {
 	return false;
 }
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static int parse_probes(const char *env) {
 	if (!env || !*env) return 0;
 	char *buf = strdup(env);
@@ -12532,6 +12529,7 @@ static int parse_probes(const char *env) {
 	}
 	return count;
 }
+#endif
 
 // EAGER ARM (#1256). parse_probes() was called from exactly one place — inside the
 // JIT block-entry hook — so on a run that never reaches that hook there was no
@@ -12624,6 +12622,7 @@ struct seed_entry {
 static seed_entry s_seeds[SEED_MAX];
 static int s_seed_count = -1;   // -1 = not yet parsed
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static int parse_seeds(const char *env) {
 	if (!env || !*env) return 0;
 	char *buf = strdup(env);
@@ -12701,6 +12700,7 @@ static int parse_seeds(const char *env) {
 	free(buf);
 	return count;
 }
+#endif
 
 static void seed_apply(seed_entry *s) {
 	if (s->fired) return;

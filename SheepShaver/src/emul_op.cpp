@@ -475,12 +475,12 @@ static bool e2e_read_bytes(uint32 addr, void *out, uint32 len);
 static bool e2e_read_word(uint32 addr, uint32 len, uint32 *out);
 static bool e2e_read_field(uint32 base, uint32 offset, uint32 len, uint32 *out);
 
-static bool g_copybits_resolved = false;
 static void copybits_probe_install(void)
 {
 #if defined(NS_ENABLE_DIAGNOSTICS) && !NS_ENABLE_DIAGNOSTICS
 	return;
 #else
+	static bool g_copybits_resolved = false;
 	const char *e = getenv("NS_COPYBITS_TRACE");
 	if (g_copybits_resolved || !(e && *e && e[0] != '0'))
 		return;
@@ -1990,11 +1990,6 @@ static void power_receipt_heartbeat(void)
 
 static void wp3_observe_shutdown_action(const ns_shutdown::Target &target, unsigned attempt)
 {
-#if defined(NS_ENABLE_DIAGNOSTICS) && !NS_ENABLE_DIAGNOSTICS
-	(void)target;
-	(void)attempt;
-	return;
-#else
 	static const bool ui_auth = []() {
 		const char *value = getenv("NS_UI_AUTH");
 		return value && strcmp(value, "1") == 0;
@@ -2015,7 +2010,6 @@ static void wp3_observe_shutdown_action(const ns_shutdown::Target &target, unsig
 		        target.action_control.handle, expected ? "qualified" : "unexpected-action-title");
 		fflush(stderr);
 	}
-#endif
 }
 
 static void e2e_check_host_shutdown(void)
@@ -2819,6 +2813,7 @@ static inline uint64_t idlestat_clock_ns(clockid_t clk)
 	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+#if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
 static void idlestat_dump(void)
 {
 	if (!idlestat_on || !idlestat_calls)
@@ -2844,6 +2839,7 @@ static void idlestat_dump(void)
 	        (unsigned long long)idlestat_hist[4], (unsigned long long)idlestat_hist[5],
 	        (unsigned long long)idlestat_hist[6], (unsigned long long)idlestat_hist[7]);
 }
+#endif
 
 // Common body of both SynchIdleTime patch variants (they differ only in the
 // register they hand back).  Behaviour is unchanged when NS_IDLE_STAT is unset.
