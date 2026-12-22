@@ -14,6 +14,15 @@ VIDEO_H = REPO / "SheepShaver/src/include/video.h"
 RESIZE_H = REPO / "SheepShaver/src/include/display_resize_control.h"
 VIDEO_SDL3 = REPO / "SheepShaver/src/SDL/video_sdl3.cpp"
 MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
+MACHINE_RESTART = REPO / "SheepShaver/src/Unix/machine_restart.cpp"
+NEWWORLD_MACHINE = REPO / "SheepShaver/src/machine/newworld_machine.cpp"
+UNIX_SPLIT_TUS = (
+    REPO / "SheepShaver/src/Unix/main_unix.cpp",
+    REPO / "SheepShaver/src/Unix/ati_pm4_runtime.cpp",
+    REPO / "SheepShaver/src/Unix/newworld_bus_wiring.cpp",
+    REPO / "SheepShaver/src/Unix/machine_restart.cpp",
+    REPO / "SheepShaver/src/Unix/unix_lifecycle.cpp",
+)
 GLUE_CPP = REPO / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
 VM_SNAPSHOT_RT = REPO / "SheepShaver/src/Unix/vm_snapshot_runtime.cpp"
 EMUL_OP = REPO / "SheepShaver/src/emul_op.cpp"
@@ -801,7 +810,7 @@ def test_video_reset_wiring_after_ram_wipe_and_never_in_emul_op():
     assert "extern void VideoResetForRestart(void);" in video_h
     assert "extern void VideoResumeAfterRestart(void);" in video_h
 
-    reset_machine = _extract_fn(MAIN_UNIX.read_text(), "static bool ns_newworld_reset_machine()")
+    reset_machine = _extract_fn(MACHINE_RESTART.read_text(), "bool ns_newworld_reset_machine(void)")
     pause_idx = reset_machine.find("VideoPauseForRestart();")
     resume_idx = reset_machine.find("VideoResumeAfterRestart();")
     ram_wipe_idx = reset_machine.find("memset(RAMBaseHost, 0, RAMSize);")
@@ -827,8 +836,7 @@ def test_video_reset_wiring_after_ram_wipe_and_never_in_emul_op():
 
 def test_newworld_reset_clears_webcam_irp_staged_and_no_pthread_cancel():
     """Same-PID Restart resets webcam capture, irp_staged, and g_nw_live_irp; Quit uses cooperative shutdown."""
-    main_src = MAIN_UNIX.read_text()
-    reset_machine = _extract_fn(main_src, "static bool ns_newworld_reset_machine()")
+    reset_machine = _extract_fn(MACHINE_RESTART.read_text(), "bool ns_newworld_reset_machine(void)")
     assert "SheepResetNewWorldBootLatches();" in reset_machine
     assert "webcam_reset();" in reset_machine
     assert "g_nw_irp_staged.store(false" in reset_machine
@@ -844,20 +852,21 @@ def test_newworld_reset_clears_webcam_irp_staged_and_no_pthread_cancel():
     assert "extern void webcam_reset(void);" in webcam_h
     assert "extern void webcam_stop_capture(void);" in webcam_h
 
-    assert "pthread_cancel(" not in main_src
+    for tu in UNIX_SPLIT_TUS:
+        assert "pthread_cancel(" not in tu.read_text(), tu.name
 
 
 def test_snapshot_pci_shared_irq_sync_preserves_openpic_and_checks_ati_irq_fn():
     """Snapshot PCI wire-OR sync updates only host levels and gates ATI on irq_fn != nullptr."""
-    main_src = MAIN_UNIX.read_text()
-    sync_fn = _extract_fn(main_src, "static void pci_shared_irq_sync_locked(void *opaque)")
+    nw_src = NEWWORLD_MACHINE.read_text()
+    sync_fn = _extract_fn(nw_src, "void NewWorldMachine::PciSharedIrqSyncLocked(void *opaque)")
     sync_code = re.sub(r"//.*?$|/\*.*?\*/", "", sync_fn, flags=re.MULTILINE | re.DOTALL)
-    assert "pci_shared_display_level = s->display;" in sync_code
-    assert "pci_shared_usb_level = s->usb;" in sync_code
+    assert "s->machine->pci_shared_display_level_ = s->display;" in sync_code
+    assert "s->machine->pci_shared_usb_level_ = s->usb;" in sync_code
     assert "OpenPICRaiseInput" not in sync_code
     assert "OpenPICLowerInput" not in sync_code
 
     snap_src = VM_SNAPSHOT_RT.read_text()
     restore_devs = _extract_fn(snap_src, "static bool RestoreDevicesSection(")
-    assert "g_host.ati_rage128_probe->irq_fn != nullptr" in restore_devs
-    assert "g_host.sync_pci_shared_irq_levels(display_asserted, usb_asserted);" in restore_devs
+    assert "nw->ati_rage128_probe().irq_fn != nullptr" in restore_devs
+    assert "nw->SyncPciSharedIRQLevels(display_asserted, usb_asserted);" in restore_devs

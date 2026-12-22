@@ -17,7 +17,7 @@ ADB_CPP = REPO / "SheepShaver/src/adb.cpp"
 ADB_H = REPO / "SheepShaver/src/include/adb.h"
 EXTFS_CPP = REPO / "SheepShaver/src/extfs.cpp"
 EXTFS_H = REPO / "SheepShaver/src/include/extfs.h"
-MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
+MACHINE_RESTART = REPO / "SheepShaver/src/Unix/machine_restart.cpp"
 
 
 def _extract_fn(source: str, signature_prefix: str) -> str:
@@ -610,7 +610,7 @@ def test_emul_op_and_newworld_restart_wiring():
     assert "ns_extfs_disk_unit62_reset();" in reset_body
 
     # Scoped check: ns_newworld_reset_machine() invokes EmulOp, ADB, and ExtFS restart resets.
-    nw_reset = _extract_fn(MAIN_UNIX.read_text(), "static bool ns_newworld_reset_machine()")
+    nw_reset = _extract_fn(MACHINE_RESTART.read_text(), "bool ns_newworld_reset_machine(void)")
     assert "EmulOpResetGuestServices();" in nw_reset
     assert "ADBResetForRestart();" in nw_reset
     assert "ExtFSResetForRestart();" in nw_reset
