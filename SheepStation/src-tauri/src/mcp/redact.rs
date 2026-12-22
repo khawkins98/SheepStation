@@ -230,6 +230,23 @@ pub fn sanitize_save_snapshot(
     })
 }
 
+/// Recursively scrub host filesystem paths from arbitrary JSON replies (e.g., C2 guest-agent
+/// results) while preserving Mac OS 9 volume/window names and HFS paths.
+pub fn sanitize_json_value(val: &Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(scrub_host_paths(s)),
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_json_value).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), sanitize_json_value(v));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +313,22 @@ mod tests {
         assert!(!scrubbed.contains("/Users/bob"));
         assert!(!scrubbed.contains("mcp.sock"));
         assert!(scrubbed.contains("<redacted-path>"));
+    }
+
+    #[test]
+    fn sanitize_json_value_scrubs_host_paths_and_preserves_mac_names() {
+        let val = json!({
+            "windows": [
+                { "index": 1, "name": "Macintosh HD", "visible": true },
+                { "index": 2, "name": "/Users/alice/Documents/Secret", "visible": true }
+            ],
+            "note": "Failed near /tmp/slot0/rpc_socket"
+        });
+        let clean = sanitize_json_value(&val);
+        assert_eq!(clean["windows"][0]["name"], "Macintosh HD");
+        let serialized = clean.to_string();
+        assert!(!serialized.contains("/Users/alice"));
+        assert!(!serialized.contains("/tmp/slot0"));
+        assert!(serialized.contains("<redacted-path>"));
     }
 }

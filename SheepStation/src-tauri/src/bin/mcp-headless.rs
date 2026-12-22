@@ -105,7 +105,7 @@ mod volumes {
 #[path = "../mcp/mod.rs"]
 mod mcp;
 
-use crate::mcp::auth::generate_guest_agent_nonce;
+use crate::mcp::auth::{generate_guest_agent_nonce, is_valid_guest_agent_nonce};
 use crate::mcp::consent::{ConsentDecision, McpCapability};
 use crate::mcp::gestures::SessionSnapshot;
 use crate::mcp::rpc_backend::{
@@ -120,6 +120,7 @@ use crate::mcp::tools::{
     JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
 };
 use crate::mcp::McpRuntime;
+use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
@@ -173,7 +174,8 @@ impl McpBackend for HeadlessBackend {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params(format!("Unknown Mac '{vm_id}'")));
         }
-        let running = self.child_alive() && self.vm_dir.join("rpc.sock").exists();
+        let running = self.child_alive()
+            && (self.vm_dir.join("rpc_socket").exists() || self.vm_dir.join("rpc.sock").exists());
         Ok(MacSummary {
             vm_id: self.vm_id.clone(),
             name: self.vm_name.clone(),
@@ -285,36 +287,61 @@ impl McpBackend for HeadlessBackend {
         }
         self.epoch.fetch_add(1, Ordering::Relaxed);
         self.frame_tracker.clear(vm_id);
-        let mut rpc = connect_vm_rpc(&self.vm_dir)?;
-        // Send Command-Control-Power / clean guest exit signal when headless launcher supports it.
-        let _ = rpc.invoke_int32(rpc_client::METHOD_EXIT, 0);
-        Ok(json!({ "ok": true, "mode": "headless-exit-for-restart" }))
+        let rpc = connect_vm_rpc(&self.vm_dir)?;
+        let peer = rpc
+            .peer_pid()
+            .map_err(|e| ToolError::stale("stale-session", e))?;
+        #[cfg(unix)]
+        {
+            if peer <= 0 || unsafe { libc::kill(peer as libc::pid_t, libc::SIGHUP) } != 0 {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Failed to signal Mac process for restart",
+                ));
+            }
+        }
+        Ok(json!({ "ok": true, "mode": "sighup-restart" }))
     }
 
     fn shutdown_vm(&self, vm_id: &str) -> Result<Value, ToolError> {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params("Unknown Mac"));
         }
+        let rpc = connect_vm_rpc(&self.vm_dir)?;
+        let peer = rpc
+            .peer_pid()
+            .map_err(|e| ToolError::stale("stale-session", e))?;
+        #[cfg(unix)]
+        {
+            if peer <= 0 || unsafe { libc::kill(peer as libc::pid_t, libc::SIGUSR1) } != 0 {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Failed to signal Mac process for clean shutdown",
+                ));
+            }
+        }
         self.epoch.fetch_add(1, Ordering::Relaxed);
         self.frame_tracker.clear(vm_id);
-        if let Ok(mut rpc) = connect_vm_rpc(&self.vm_dir) {
-            let _ = rpc.invoke_int32(rpc_client::METHOD_EXIT, 0);
-        }
-        Ok(json!({ "ok": true }))
+        Ok(json!({ "ok": true, "mode": "sigusr1-shutdown" }))
     }
 
-    fn agent_request(&self, vm_id: &str, verb: &str, params: &Value) -> Result<Value, ToolError> {
+    fn agent_request(
+        &self,
+        vm_id: &str,
+        request: &GuestAgentRequest,
+    ) -> Result<GuestAgentReply, ToolError> {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params("Unknown Mac"));
         }
         if !self.guest_agent_armed {
             return Err(ToolError::new(
                 mcp::tools::MCP_ERR_AGENT,
-                "agent-unavailable",
-                "Guest Agent is not armed for this headless session",
-            ));
+                "refused",
+                "agent-unarmed: Guest Agent is not armed for this headless session",
+            )
+            .with_agent_outcome("refused", None));
         }
-        agent_request_for_dir(&self.vm_dir, verb, params)
+        agent_request_for_dir(&self.vm_dir, request)
     }
 
     fn sync_chrome_indicator(&self, _vm_id: &str) {}
@@ -439,11 +466,15 @@ fn run() -> Result<(), String> {
     });
 
     let mut child: Option<Child> = None;
-    let mut guest_agent_armed = env::var("NS_GUEST_AGENT_ARM").is_ok_and(|v| v == "1");
+    let mut guest_agent_armed = env::var("NS_GUEST_AGENT_ARM").is_ok_and(|v| v == "1")
+        && env::var("NS_GUEST_AGENT_NONCE").is_ok_and(|n| is_valid_guest_agent_nonce(&n));
     if let Some(exe) = launch_exe {
         let mut cmd = Command::new(&exe);
         cmd.args(&launch_args);
         cmd.env("NS_CONSOLE_OWNER_PID", process::id().to_string());
+        if env::var_os("NS_RPC_DISCOVERY_FILE").is_none() {
+            cmd.env("NS_RPC_DISCOVERY_FILE", vm_dir.join("rpc_socket"));
+        }
         if arm_agent {
             let nonce = generate_guest_agent_nonce()?;
             cmd.env("NS_GUEST_AGENT_ARM", "1");
@@ -456,7 +487,10 @@ fn run() -> Result<(), String> {
         child = Some(spawned);
 
         let deadline = Instant::now() + Duration::from_secs(15);
-        while !vm_dir.join("rpc.sock").exists() && Instant::now() < deadline {
+        while !vm_dir.join("rpc_socket").exists()
+            && !vm_dir.join("rpc.sock").exists()
+            && Instant::now() < deadline
+        {
             thread::sleep(Duration::from_millis(50));
         }
     }
@@ -580,15 +614,18 @@ fn run() -> Result<(), String> {
                     } else {
                         match dispatch_tool_call(&services, &auth_client, &session, tool_name, &arguments) {
                             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                            Err(err) => json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "error": {
-                                    "code": err.code,
-                                    "message": err.message,
-                                    "data": { "reason": err.reason }
-                                }
-                            }),
+                            Err(err) => {
+                                let data = err.into_jsonrpc_data();
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {
+                                        "code": err.code,
+                                        "message": err.message,
+                                        "data": data
+                                    }
+                                })
+                            }
                         }
                     }
                 }

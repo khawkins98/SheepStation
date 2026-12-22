@@ -12,8 +12,10 @@ use crate::mcp::gestures::{
     DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX, MAX_COORDINATE,
 };
 use crate::mcp::redact::{
-    sanitize_extfs_roots, sanitize_save_snapshot, sanitize_volume_list, scrub_host_paths,
+    looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
+    sanitize_volume_list, scrub_host_paths,
 };
+use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -72,6 +74,7 @@ pub struct ToolError {
     pub code: i64,
     pub reason: String,
     pub message: String,
+    pub data: Option<serde_json::Map<String, Value>>,
 }
 
 impl ToolError {
@@ -80,7 +83,32 @@ impl ToolError {
             code,
             reason: reason.into(),
             message: scrub_host_paths(&message.into()),
+            data: None,
         }
+    }
+
+    pub fn with_data_field(mut self, key: &str, value: Value) -> Self {
+        self.data
+            .get_or_insert_with(serde_json::Map::new)
+            .insert(key.to_string(), value);
+        self
+    }
+
+    pub fn with_agent_outcome(mut self, outcome: &str, os_err: Option<i16>) -> Self {
+        let map = self.data.get_or_insert_with(serde_json::Map::new);
+        map.insert("outcome".to_string(), json!(outcome));
+        map.insert("trust".to_string(), json!("guest-cooperative"));
+        map.insert("cooperative_only".to_string(), json!(true));
+        if let Some(err) = os_err {
+            map.insert("os_err".to_string(), json!(err));
+        }
+        self
+    }
+
+    pub fn into_jsonrpc_data(&self) -> Value {
+        let mut map = self.data.clone().unwrap_or_default();
+        map.insert("reason".to_string(), json!(self.reason));
+        Value::Object(map)
     }
 
     pub fn stale(reason: &str, message: impl Into<String>) -> Self {
@@ -118,7 +146,11 @@ pub trait McpBackend: Send + Sync {
     fn save_snapshot(&self, vm_id: &str, label: Option<&str>) -> Result<Value, ToolError>;
     fn restart_vm(&self, vm_id: &str) -> Result<Value, ToolError>;
     fn shutdown_vm(&self, vm_id: &str) -> Result<Value, ToolError>;
-    fn agent_request(&self, vm_id: &str, verb: &str, params: &Value) -> Result<Value, ToolError>;
+    fn agent_request(
+        &self,
+        vm_id: &str,
+        request: &GuestAgentRequest,
+    ) -> Result<GuestAgentReply, ToolError>;
     fn sync_chrome_indicator(&self, vm_id: &str);
 
     #[cfg(feature = "mcp-dev-tools")]
@@ -569,49 +601,63 @@ pub fn list_tools_payload() -> Value {
         }),
         json!({
             "name": "agent_open",
-            "description": "Ask the cooperative Guest Agent inside Mac OS 9 to open an app or document.",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to open an app or HFS document.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
-                    "kind": { "type": "string" },
-                    "target": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["app", "doc"] },
                     "name": { "type": "string" },
-                    "creator": { "type": "string" }
+                    "creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "hfs_path": { "type": "string" },
+                    "app_name": { "type": "string" },
+                    "app_creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "target": { "type": "string" },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
                 },
-                "required": ["vm_id"]
+                "required": ["vm_id", "kind"]
             }
         }),
         json!({
             "name": "agent_quit",
-            "description": "Ask the cooperative Guest Agent inside Mac OS 9 to quit an application (refuses Finder).",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to quit an application (refuses Finder).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "name": { "type": "string" },
-                    "creator": { "type": "string" }
+                    "creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
                 },
                 "required": ["vm_id"]
             }
         }),
         json!({
             "name": "agent_activate",
-            "description": "Ask the cooperative Guest Agent inside Mac OS 9 to activate an application.",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to activate an application.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "vm_id": vm_id_prop.clone(),
                     "name": { "type": "string" },
-                    "creator": { "type": "string" }
+                    "creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
                 },
                 "required": ["vm_id"]
             }
         }),
         json!({
             "name": "agent_list_finder_windows",
-            "description": "Ask the cooperative Guest Agent inside Mac OS 9 to list open Finder windows.",
-            "inputSchema": vm_only_schema
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to list open Finder windows.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "max_windows": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
+                },
+                "required": ["vm_id"]
+            }
         }),
     ];
 
@@ -1166,11 +1212,11 @@ fn execute_mac_tool(
             let width = require_i32_range(arguments, "width", 1, MAX_COORDINATE)?;
             let height = require_i32_range(arguments, "height", 1, MAX_COORDINATE)?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            let status = services.backend.get_vm_status(vm_id)?;
-            let guest_size = match (status.display_width, status.display_height) {
-                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
-                _ => None,
-            };
+            let guest_size = services
+                .backend
+                .ui_snapshot(vm_id, "plain", None)
+                .ok()
+                .and_then(|snap| guest_screen_size_from_snapshot(&snap));
             let frame = services.backend.capture_frame(vm_id)?;
             let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
             if after.generation != frame.generation {
@@ -1291,12 +1337,18 @@ fn execute_mac_tool(
             }
             let events = type_text_events(text).map_err(ToolError::invalid_params)?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            for (keycode, down) in events {
+            let total_events = events.len();
+            for (idx, (keycode, down)) in events.into_iter().enumerate() {
                 abort_if_paused_or_stale(services, vm_id, &before, true)?;
                 services
                     .control
                     .record_key_state(vm_id, &client.client_id, keycode, down);
                 services.backend.input_key(vm_id, keycode, down)?;
+                // Pace ADB key edges (~15ms, just above the 11ms ADB autopoll cadence) so
+                // longer strings do not burst past `ADB_HLE_KEY_RING_SIZE` or drop Shift edges.
+                if idx + 1 < total_events {
+                    thread::sleep(Duration::from_millis(15));
+                }
             }
             abort_if_paused_or_stale(services, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
@@ -1328,11 +1380,14 @@ fn execute_mac_tool(
 
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
-            services.backend.input_pointer(vm_id, tx, ty)?;
             let deadline = Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
             let mut samples = Vec::new();
             loop {
                 abort_if_paused_or_stale(services, vm_id, &before, true)?;
+                // Re-send target inside the convergence loop (matching RpcConsole::wait_pointer_converged):
+                // USB HID mouse drops the first motion to establish a valid origin (`!was_valid`), and
+                // Mac OS 9 pointer feedback converges across OHCI/ADB ticks.
+                services.backend.input_pointer(vm_id, tx, ty)?;
                 let cur = services.backend.input_cursor_point(vm_id)?;
                 samples.push(cur);
                 if evaluate_pointer_convergence(&samples, (x, y), tolerance_px) {
@@ -1343,11 +1398,12 @@ fn execute_mac_tool(
                         MCP_ERR_INTERNAL,
                         "pointer-not-converged",
                         format!(
-                            "Guest cursor did not converge near ({x}, {y}) within {tolerance_px}px"
+                            "Guest cursor did not converge near ({x}, {y}) within {tolerance_px}px (last={:?})",
+                            samples.last()
                         ),
                     ));
                 }
-                thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(50));
             }
             abort_if_paused_or_stale(services, vm_id, &before, true)?;
             services
@@ -1393,17 +1449,37 @@ fn execute_mac_tool(
 
             let open_steps = plan_open_menu_and_capture(menu_pt);
             let mut captured_png: Option<Vec<u8>> = None;
+            let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
             for step in &open_steps {
                 match step {
                     GestureStep::Pointer(px, py) => {
-                        let (hx, hy) = resolve_guest_to_host(services, vm_id, *px, *py)?;
-                        services.backend.input_pointer(vm_id, hx, hy)?;
+                        let (hx, hy) =
+                            map_guest_to_canvas(guest_dims, canvas_dims, (*px, *py))
+                                .map_err(ToolError::invalid_params)?;
+                        let conv_deadline =
+                            Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
+                        loop {
+                            services.backend.input_pointer(vm_id, hx, hy)?;
+                            if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
+                                if (cur.0 - *px).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                                    && (cur.1 - *py).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                                {
+                                    break;
+                                }
+                            }
+                            if Instant::now() >= conv_deadline {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(30));
+                        }
                     }
                     GestureStep::Button(b, true) => {
                         services
                             .control
                             .record_button_state(vm_id, &client.client_id, *b, true);
                         services.backend.input_button(vm_id, *b, true)?;
+                        // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
+                        thread::sleep(Duration::from_millis(150));
                     }
                     GestureStep::Capture(_) => {
                         if target.explicit_item_bounds.is_none() {
@@ -1424,11 +1500,11 @@ fn execute_mac_tool(
             }
             abort_if_paused_or_stale(services, vm_id, &before, true)?;
 
-            let status = services.backend.get_vm_status(vm_id)?;
-            let guest_size = match (status.display_width, status.display_height) {
-                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
-                _ => None,
-            };
+            let guest_size = guest_screen_size_from_snapshot(&menu_snap).or_else(|| {
+                let s = services.backend.get_vm_status(vm_id).ok()?;
+                (s.window_width > 0 && s.window_height > 0)
+                    .then_some((s.window_width, s.window_height))
+            });
             let bounds = match locate_menu_item_bounds_from_frame_or_geometry(
                 &target,
                 captured_png.as_deref(),
@@ -1520,49 +1596,47 @@ fn execute_mac_tool(
             Ok(text_tool_result(&sanitized))
         }
         "agent_open" | "agent_quit" | "agent_activate" | "agent_list_finder_windows" => {
-            let verb = match meta.name {
-                "agent_open" => "open",
-                "agent_quit" => "quit",
-                "agent_activate" => "activate",
-                _ => "list Finder windows",
-            };
-            if verb == "quit" {
-                let target_name = arguments
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                let target_creator = arguments
-                    .get("creator")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if target_name.eq_ignore_ascii_case("Finder")
-                    || target_creator.eq_ignore_ascii_case("MACS")
-                {
-                    return Err(ToolError::new(
-                        MCP_ERR_AGENT,
-                        "agent-refused",
-                        "Refusing to quit Finder ('MACS')",
-                    ));
-                }
-            }
+            let req = build_guest_agent_request(meta.name, arguments)?;
             if !summary.guest_agent_armed {
                 return Err(ToolError::new(
                     MCP_ERR_AGENT,
-                    "agent-unavailable",
-                    "Guest Agent is not armed for this Mac (enable MCP automation and restart this Mac to arm it)",
-                ));
+                    "refused",
+                    "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation and restart this Mac to arm it)",
+                )
+                .with_agent_outcome("refused", None));
             }
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
-            let reply = services.backend.agent_request(vm_id, verb, arguments)?;
+            let raw_reply = match services.backend.agent_request(vm_id, &req) {
+                Ok(r) => r,
+                Err(err) => {
+                    if err.code == MCP_ERR_STALE_SESSION {
+                        session.invalidate_vm(vm_id);
+                    }
+                    return Err(err);
+                }
+            };
+            let reply = match map_guest_agent_reply(raw_reply) {
+                Ok(r) => r,
+                Err(err) => {
+                    if err.code == MCP_ERR_STALE_SESSION {
+                        session.invalidate_vm(vm_id);
+                    }
+                    return Err(err);
+                }
+            };
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let scrubbed_result = reply.result.as_ref().map(sanitize_json_value);
+            let scrubbed_detail = scrub_host_paths(&reply.detail);
             Ok(text_tool_result(&json!({
                 "ok": true,
+                "outcome": "ok",
                 "vm_id": vm_id,
                 "tier": meta.tier.as_str(),
                 "trust": "guest-cooperative",
-                "result": reply,
+                "cooperative_only": true,
+                "os_err": reply.os_err,
+                "result": scrubbed_result,
+                "detail": scrubbed_detail,
             })))
         }
         #[cfg(feature = "mcp-dev-tools")]
@@ -1637,6 +1711,314 @@ fn execute_mac_tool(
     }
 }
 
+fn optional_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Some(_) => Err(ToolError::invalid_params(format!(
+            "Parameter '{key}' must be a string"
+        ))),
+    }
+}
+
+fn validate_ostype4(creator: &str, field: &str) -> Result<(), ToolError> {
+    if creator.len() != 4
+        || !creator
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b))
+    {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!("Parameter '{field}' must be 4 printable ASCII characters"),
+        )
+        .with_agent_outcome("refused", None));
+    }
+    Ok(())
+}
+
+fn validate_guest_app_name(name: &str, field: &str) -> Result<(), ToolError> {
+    if looks_like_host_path(name) || name.contains(':') {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!("Parameter '{field}' must be a Mac application name, not a filesystem path"),
+        )
+        .with_agent_outcome("refused", None));
+    }
+    if name.len() > 63 || name.chars().any(|c| c.is_control()) {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!("Parameter '{field}' is invalid or exceeds 63 bytes"),
+        )
+        .with_agent_outcome("refused", None));
+    }
+    Ok(())
+}
+
+pub fn build_guest_agent_request(
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<GuestAgentRequest, ToolError> {
+    let timeout_ms = match arguments.get("timeout_ms") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v.as_u64().ok_or_else(|| {
+                ToolError::invalid_params("Parameter 'timeout_ms' must be an integer")
+            })?;
+            if !(100..=15_000).contains(&raw) {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'timeout_ms' must be between 100 and 15000",
+                ));
+            }
+            Some(raw as u32)
+        }
+    };
+
+    let mut req = match tool_name {
+        "agent_open" => {
+            let kind = optional_nonempty_str(arguments, "kind")?
+                .ok_or_else(|| ToolError::invalid_params("Missing required parameter 'kind' ('app' or 'doc')"))?;
+            let target = optional_nonempty_str(arguments, "target")?;
+            match kind {
+                "app" => {
+                    if arguments.get("hfs_path").is_some_and(|v| !v.is_null())
+                        || arguments.get("app_name").is_some_and(|v| !v.is_null())
+                        || arguments.get("app_creator").is_some_and(|v| !v.is_null())
+                    {
+                        return Err(ToolError::invalid_params(
+                            "agent_open with kind='app' does not accept hfs_path, app_name, or app_creator",
+                        ));
+                    }
+                    let creator = optional_nonempty_str(arguments, "creator")?;
+                    if let Some(c) = creator {
+                        validate_ostype4(c, "creator")?;
+                    }
+                    let name = optional_nonempty_str(arguments, "name")?
+                        .or_else(|| if creator.is_none() { target } else { None });
+                    if let Some(n) = name {
+                        validate_guest_app_name(n, "name")?;
+                    }
+                    if name.is_none() && creator.is_none() {
+                        return Err(ToolError::invalid_params(
+                            "agent_open with kind='app' requires 'name' or 'creator'",
+                        ));
+                    }
+                    GuestAgentRequest::open_app(name, creator)
+                }
+                "doc" => {
+                    if arguments.get("name").is_some_and(|v| !v.is_null())
+                        || arguments.get("creator").is_some_and(|v| !v.is_null())
+                    {
+                        return Err(ToolError::invalid_params(
+                            "agent_open with kind='doc' uses hfs_path, app_name, and app_creator",
+                        ));
+                    }
+                    let hfs_path = optional_nonempty_str(arguments, "hfs_path")?
+                        .or(target)
+                        .ok_or_else(|| {
+                            ToolError::invalid_params(
+                                "agent_open with kind='doc' requires 'hfs_path'",
+                            )
+                        })?;
+                    if looks_like_host_path(hfs_path) || !hfs_path.contains(':') {
+                        return Err(ToolError::new(
+                            MCP_ERR_AGENT,
+                            "refused",
+                            "hfs_path must be an HFS path containing ':'",
+                        )
+                        .with_agent_outcome("refused", None));
+                    }
+                    if hfs_path.len() > 255 || hfs_path.chars().any(|c| c.is_control()) {
+                        return Err(ToolError::new(
+                            MCP_ERR_AGENT,
+                            "refused",
+                            "hfs_path is invalid or exceeds 255 bytes",
+                        )
+                        .with_agent_outcome("refused", None));
+                    }
+                    let app_name = optional_nonempty_str(arguments, "app_name")?;
+                    if let Some(an) = app_name {
+                        validate_guest_app_name(an, "app_name")?;
+                    }
+                    let app_creator = optional_nonempty_str(arguments, "app_creator")?;
+                    if let Some(ac) = app_creator {
+                        validate_ostype4(ac, "app_creator")?;
+                    }
+                    GuestAgentRequest::open_doc(hfs_path, app_name, app_creator)
+                }
+                other => {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        format!("Unsupported agent_open kind '{other}'; expected 'app' or 'doc'"),
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+            }
+        }
+        "agent_quit" | "agent_activate" => {
+            let name = optional_nonempty_str(arguments, "name")?;
+            let creator = optional_nonempty_str(arguments, "creator")?;
+            if let Some(n) = name {
+                validate_guest_app_name(n, "name")?;
+            }
+            if let Some(c) = creator {
+                validate_ostype4(c, "creator")?;
+            }
+            if name.is_none() && creator.is_none() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool_name} requires 'name' or 'creator'"
+                )));
+            }
+            if tool_name == "agent_quit" {
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("Finder"))
+                    || creator.is_some_and(|c| c == "MACS")
+                {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        "Refusing to quit Finder ('MACS')",
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("SheepStation Agent"))
+                    || creator.is_some_and(|c| c == "NSGA")
+                {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        "Refusing to quit SheepStation Agent ('NSGA')",
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("System")) {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        "Refusing to quit System",
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+                GuestAgentRequest::quit(name, creator)
+            } else {
+                GuestAgentRequest::activate(name, creator)
+            }
+        }
+        "agent_list_finder_windows" => {
+            let max_windows = match arguments.get("max_windows") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let raw = v.as_u64().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'max_windows' must be an integer")
+                    })?;
+                    if !(1..=32).contains(&raw) {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'max_windows' must be between 1 and 32",
+                        ));
+                    }
+                    Some(raw as u8)
+                }
+            };
+            GuestAgentRequest::list_finder_windows(max_windows)
+        }
+        other => {
+            return Err(ToolError::new(
+                JSONRPC_METHOD_NOT_FOUND,
+                "unknown-tool",
+                format!("Unsupported Guest Agent tool '{other}'"),
+            ));
+        }
+    };
+
+    if let Some(ms) = timeout_ms {
+        req = req.with_timeout_ms(ms);
+    }
+    Ok(req)
+}
+
+pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentReply, ToolError> {
+    if !reply.is_cooperative_only() {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            "Guest Agent reply failed cooperative trust verification",
+        )
+        .with_agent_outcome("refused", reply.os_err));
+    }
+    reply.detail = scrub_host_paths(&reply.detail);
+    reply.result = reply.result.take().map(|v| sanitize_json_value(&v));
+
+    let detail_or = |fallback: &str| -> String {
+        if reply.detail.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            reply.detail.clone()
+        }
+    };
+
+    match reply.outcome {
+        GuestAgentOutcome::Ok => {
+            if !reply.ok {
+                return Err(ToolError::new(
+                    MCP_ERR_AGENT,
+                    "refused",
+                    detail_or("Guest Agent returned ok=false"),
+                )
+                .with_agent_outcome("refused", reply.os_err));
+            }
+            Ok(reply)
+        }
+        GuestAgentOutcome::AgentAbsent => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "agent-absent",
+            detail_or("no guest agent poll observed in current boot generation"),
+        )
+        .with_agent_outcome("agent-absent", reply.os_err)),
+        GuestAgentOutcome::AgentBusy => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "agent-busy",
+            detail_or("another guest agent request is already in flight"),
+        )
+        .with_agent_outcome("agent-busy", reply.os_err)),
+        GuestAgentOutcome::Timeout => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "timeout",
+            detail_or("guest agent did not reply before timeout"),
+        )
+        .with_agent_outcome("timeout", reply.os_err)),
+        GuestAgentOutcome::Refused => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            detail_or("Guest Agent refused the request"),
+        )
+        .with_agent_outcome("refused", reply.os_err)),
+        GuestAgentOutcome::GuestError => {
+            let os_err = reply.os_err.unwrap_or(-1);
+            let msg = if reply.detail.trim().is_empty() {
+                format!("guest-error({os_err})")
+            } else {
+                reply.detail.clone()
+            };
+            Err(ToolError::new(MCP_ERR_AGENT, "guest-error", msg)
+                .with_agent_outcome("guest-error", Some(os_err)))
+        }
+        GuestAgentOutcome::StaleSession => Err(ToolError::stale(
+            "stale-session",
+            detail_or("guest session reset across restart or snapshot restore"),
+        )
+        .with_agent_outcome("stale-session", reply.os_err)),
+    }
+}
+
 fn run_gesture_steps(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1644,13 +2026,37 @@ fn run_gesture_steps(
     before: &SessionSnapshot,
     steps: &[GestureStep],
 ) -> Result<(), ToolError> {
-    for step in steps {
+    let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+    for (idx, step) in steps.iter().enumerate() {
         abort_if_paused_or_stale(services, vm_id, before, true)?;
         match step {
             GestureStep::Pointer(x, y) => {
-                let (hx, hy) = resolve_guest_to_host(services, vm_id, *x, *y)?;
-                services.backend.input_pointer(vm_id, hx, hy)?;
-                thread::sleep(Duration::from_millis(8));
+                let (hx, hy) = map_guest_to_canvas(guest_dims, canvas_dims, (*x, *y))
+                    .map_err(ToolError::invalid_params)?;
+                let before_release = matches!(
+                    steps.get(idx + 1),
+                    Some(GestureStep::Button(_, false))
+                );
+                if before_release {
+                    let deadline = Instant::now() + Duration::from_millis(1500);
+                    loop {
+                        services.backend.input_pointer(vm_id, hx, hy)?;
+                        if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
+                            if (cur.0 - *x).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                                && (cur.1 - *y).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                            {
+                                break;
+                            }
+                        }
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                } else {
+                    services.backend.input_pointer(vm_id, hx, hy)?;
+                    thread::sleep(Duration::from_millis(8));
+                }
             }
             GestureStep::Button(btn, down) => {
                 services
@@ -1671,18 +2077,41 @@ fn run_gesture_steps(
     Ok(())
 }
 
+fn guest_screen_size_from_snapshot(snap: &Value) -> Option<(i32, i32)> {
+    let screen = snap.get("screen")?;
+    let w = screen.get("width").and_then(|v| v.as_i64())? as i32;
+    let h = screen.get("height").and_then(|v| v.as_i64())? as i32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn resolve_guest_canvas_dims(
+    services: &ToolServices,
+    vm_id: &str,
+) -> Result<((i32, i32), (i32, i32)), ToolError> {
+    let status = services.backend.get_vm_status(vm_id)?;
+    let canvas_w = status.window_width.max(1);
+    let canvas_h = status.window_height.max(1);
+    // `MacStatusInfo.display_width`/`display_height` mirror `WindowFrame`'s host monitor
+    // usable bounds (`SDL_GetDisplayUsableBounds`), NOT the guest QuickDraw resolution.
+    // Query guest screen geometry from `ui_snapshot` when available and fall back to the
+    // canvas extent rather than scaling by host monitor dimensions.
+    let (guest_w, guest_h) = services
+        .backend
+        .ui_snapshot(vm_id, "plain", None)
+        .ok()
+        .and_then(|snap| guest_screen_size_from_snapshot(&snap))
+        .unwrap_or((canvas_w, canvas_h));
+    Ok(((guest_w, guest_h), (canvas_w, canvas_h)))
+}
+
 fn resolve_guest_to_host(
     services: &ToolServices,
     vm_id: &str,
     gx: i32,
     gy: i32,
 ) -> Result<(i32, i32), ToolError> {
-    let status = services.backend.get_vm_status(vm_id)?;
-    let canvas_w = status.window_width.max(1);
-    let canvas_h = status.window_height.max(1);
-    let guest_w = status.display_width.filter(|&w| w > 0).unwrap_or(canvas_w);
-    let guest_h = status.display_height.filter(|&h| h > 0).unwrap_or(canvas_h);
-    map_guest_to_canvas((guest_w, guest_h), (canvas_w, canvas_h), (gx, gy))
+    let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+    map_guest_to_canvas(guest_dims, canvas_dims, (gx, gy))
         .map_err(ToolError::invalid_params)
 }
 

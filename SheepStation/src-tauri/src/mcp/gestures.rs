@@ -880,35 +880,106 @@ fn locate_menu_item_bounds_visual(
     let max_x = (target.menu_left + 8).min(gw - 20);
     let min_y = (target.bar_height - 4).max(0);
     let max_y = (target.bar_height + 4).min(gh - 20);
-    let exp_w = target.menu_width.unwrap_or(140);
-    let exp_h = target.menu_height.unwrap_or(60);
 
     let mut best_box: Option<(i32, [i32; 4])> = None;
-    for y_top in min_y..=max_y {
-        for left in min_x..=max_x {
-            let right_border = left + exp_w - 1;
-            let y_bot = y_top + exp_h - 1;
-            if right_border >= gw || y_bot >= gh || right_border <= left + 16 || y_bot <= y_top + 12 {
-                continue;
+    if let (Some(exp_w), Some(exp_h)) = (target.menu_width, target.menu_height) {
+        for y_top in min_y..=max_y {
+            for left in min_x..=max_x {
+                let right_border = left + exp_w - 1;
+                let y_bot = y_top + exp_h - 1;
+                if right_border >= gw
+                    || y_bot >= gh
+                    || right_border <= left + 16
+                    || y_bot <= y_top + 12
+                {
+                    continue;
+                }
+                let (tl_r, tl_g, tl_b) = pixel(left, y_top);
+                let (tr_r, tr_g, tr_b) = pixel(right_border, y_top);
+                let (bl_r, bl_g, bl_b) = pixel(left, y_bot);
+                let (br_r, br_g, br_b) = pixel(right_border, y_bot);
+                if !is_dark_border_rgb(tl_r, tl_g, tl_b)
+                    || !is_dark_border_rgb(tr_r, tr_g, tr_b)
+                    || !is_dark_border_rgb(bl_r, bl_g, bl_b)
+                    || !is_dark_border_rgb(br_r, br_g, br_b)
+                {
+                    continue;
+                }
+                let mid = pixel((left + right_border) / 2, (y_top + y_bot) / 2);
+                if !is_light_bg_rgb(mid.0, mid.1, mid.2) {
+                    continue;
+                }
+                let penalty = (left - target.menu_left).abs() + (y_top - target.bar_height).abs();
+                if best_box.is_none_or(|(best_p, _)| penalty < best_p) {
+                    best_box = Some((penalty, [left, y_top, right_border + 1, y_bot + 1]));
+                }
             }
-            let (tl_r, tl_g, tl_b) = pixel(left, y_top);
-            let (tr_r, tr_g, tr_b) = pixel(right_border, y_top);
-            let (bl_r, bl_g, bl_b) = pixel(left, y_bot);
-            let (br_r, br_g, br_b) = pixel(right_border, y_bot);
-            if !is_dark_border_rgb(tl_r, tl_g, tl_b)
-                || !is_dark_border_rgb(tr_r, tr_g, tr_b)
-                || !is_dark_border_rgb(bl_r, bl_g, bl_b)
-                || !is_dark_border_rgb(br_r, br_g, br_b)
-            {
-                continue;
-            }
-            let mid = pixel((left + right_border) / 2, (y_top + y_bot) / 2);
-            if !is_light_bg_rgb(mid.0, mid.1, mid.2) {
-                continue;
-            }
-            let penalty = (left - target.menu_left).abs() + (y_top - target.bar_height).abs();
-            if best_box.is_none_or(|(best_p, _)| penalty < best_p) {
-                best_box = Some((penalty, [left, y_top, right_border + 1, y_bot + 1]));
+        }
+    } else {
+        // When Classic Mac OS reports sentinel -1 for unmeasured menuWidth/menuHeight, scan
+        // the captured framebuffer from the top-left corner near (menu_left, bar_height)
+        // for the drawn 1px dark Platinum border enclosing a light menu interior.
+        for y_top in min_y..=max_y {
+            for left in min_x..=max_x {
+                let tl = pixel(left, y_top);
+                let side = pixel(left, y_top + 4);
+                let inside = pixel(left + 2, y_top + 4);
+                if !is_dark_border_rgb(tl.0, tl.1, tl.2)
+                    || !is_dark_border_rgb(side.0, side.1, side.2)
+                    || !is_light_bg_rgb(inside.0, inside.1, inside.2)
+                {
+                    continue;
+                }
+                let max_r = (gw - 1).min(left + 380);
+                let mut found_right = None;
+                for rx in (left + 24)..=max_r {
+                    let rb = pixel(rx, y_top + 4);
+                    let r_top = pixel(rx, y_top);
+                    let r_in = pixel(rx - 1, y_top + 4);
+                    if is_dark_border_rgb(rb.0, rb.1, rb.2)
+                        && is_dark_border_rgb(r_top.0, r_top.1, r_top.2)
+                        && is_light_bg_rgb(r_in.0, r_in.1, r_in.2)
+                    {
+                        found_right = Some(rx);
+                        break;
+                    }
+                }
+                let Some(right_border) = found_right else {
+                    continue;
+                };
+                if let Some(exp_w) = target.menu_width {
+                    if (right_border - left + 1 - exp_w).abs() > 8 {
+                        continue;
+                    }
+                }
+                let max_b = (gh - 1).min(y_top + 460);
+                let mid_x = (left + right_border) / 2;
+                let mut found_bot = None;
+                for by in (y_top + 16)..=max_b {
+                    let b_l = pixel(left, by);
+                    let b_l2 = pixel(left + 2, by);
+                    let b_m = pixel(mid_x, by);
+                    let b_r2 = pixel(right_border - 2, by);
+                    let b_r = pixel(right_border, by);
+                    let above = pixel(left + 2, by - 1);
+                    if is_dark_border_rgb(b_l.0, b_l.1, b_l.2)
+                        && is_dark_border_rgb(b_l2.0, b_l2.1, b_l2.2)
+                        && is_dark_border_rgb(b_m.0, b_m.1, b_m.2)
+                        && is_dark_border_rgb(b_r2.0, b_r2.1, b_r2.2)
+                        && is_dark_border_rgb(b_r.0, b_r.1, b_r.2)
+                        && is_light_bg_rgb(above.0, above.1, above.2)
+                    {
+                        found_bot = Some(by);
+                        break;
+                    }
+                }
+                let Some(y_bot) = found_bot else {
+                    continue;
+                };
+                let penalty = (left - target.menu_left).abs() + (y_top - target.bar_height).abs();
+                if best_box.is_none_or(|(best_p, _)| penalty < best_p) {
+                    best_box = Some((penalty, [left, y_top, right_border + 1, y_bot + 1]));
+                }
             }
         }
     }
@@ -1526,6 +1597,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(vis_bounds, geom_bounds);
+
+        // Also verify sentinel menuWidth/menuHeight = -1 resolves exact visual bounds from PNG.
+        let mut unmeasured_target = open_target.clone();
+        unmeasured_target.menu_width = None;
+        unmeasured_target.menu_height = None;
+        let scanned_bounds = locate_menu_item_bounds_from_frame_or_geometry(
+            &unmeasured_target,
+            Some(&png_bytes),
+            Some((240, 140)),
+        )
+        .unwrap();
+        assert_eq!(scanned_bounds, vis_bounds);
 
         // Initial 0 -> 1 attachment passes pinned continuity; 1 -> 2 fails as Resize.
         let before_untracked = SessionSnapshot {

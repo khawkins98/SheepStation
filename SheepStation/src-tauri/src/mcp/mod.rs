@@ -31,11 +31,12 @@ mod tests {
     use crate::mcp::bridge::{connect_and_authenticate, relay_stdio_stream, resolve_endpoint_socket};
     use crate::mcp::gestures::SessionSnapshot;
     use crate::mcp::tools::{
-        list_tools_payload, CapturedFrame, MacStatusInfo, MCP_ERR_CONSENT, MCP_ERR_DISABLED,
-        MCP_ERR_PAUSED_BY_USER, MCP_ERR_STALE_SESSION, MCP_ERR_UNAUTHORIZED,
+        list_tools_payload, CapturedFrame, MacStatusInfo, MCP_ERR_AGENT, MCP_ERR_CONSENT,
+        MCP_ERR_DISABLED, MCP_ERR_PAUSED_BY_USER, MCP_ERR_STALE_SESSION, MCP_ERR_UNAUTHORIZED,
     };
+    use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
     use serde_json::{json, Value};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
@@ -60,6 +61,10 @@ mod tests {
         last_ui_mode: Option<(String, Option<String>)>,
         next_capture_generation: u64,
         simulate_mid_capture_resize: bool,
+        host_monitor_size: Option<(i32, i32)>,
+        guest_screen_size: Option<(i32, i32)>,
+        agent_requests: Vec<GuestAgentRequest>,
+        agent_replies: VecDeque<GuestAgentReply>,
     }
 
     struct FakeBackend {
@@ -100,6 +105,10 @@ mod tests {
                     last_ui_mode: None,
                     next_capture_generation: 1,
                     simulate_mid_capture_resize: false,
+                    host_monitor_size: None,
+                    guest_screen_size: None,
+                    agent_requests: Vec::new(),
+                    agent_replies: VecDeque::new(),
                 },
             );
             vms.insert(
@@ -133,6 +142,10 @@ mod tests {
                     last_ui_mode: None,
                     next_capture_generation: 1,
                     simulate_mid_capture_resize: false,
+                    host_monitor_size: None,
+                    guest_screen_size: None,
+                    agent_requests: Vec::new(),
+                    agent_replies: VecDeque::new(),
                 },
             );
             Self {
@@ -186,7 +199,10 @@ mod tests {
                     }
                 }));
             }
-            Ok(json!({
+            let screen_json = vm.guest_screen_size.map(|(w, h)| {
+                json!({ "width": w, "height": h, "depth": 32 })
+            });
+            let mut out = json!({
                 "schemaVersion": 1,
                 "windowTitle": "Confidential Tax Return.doc",
                 "menuBar": {
@@ -208,7 +224,13 @@ mod tests {
                     }],
                     "submenus": []
                 }
-            }))
+            });
+            if let Some(screen) = screen_json {
+                out.as_object_mut()
+                    .unwrap()
+                    .insert("screen".to_string(), screen);
+            }
+            Ok(out)
         }
 
         fn volume_list(&self, _vm_id: &str) -> Result<Value, ToolError> {
@@ -242,6 +264,7 @@ mod tests {
         fn get_vm_status(&self, vm_id: &str) -> Result<MacStatusInfo, ToolError> {
             let guard = self.vms.lock().unwrap();
             let vm = guard.get(vm_id).unwrap();
+            let (disp_w, disp_h) = vm.host_monitor_size.unwrap_or(vm.session.canvas_size);
             Ok(MacStatusInfo {
                 sleeping: vm.sleeping,
                 restoring: vm.restoring,
@@ -249,8 +272,8 @@ mod tests {
                 seamless: false,
                 window_width: vm.session.canvas_size.0,
                 window_height: vm.session.canvas_size.1,
-                display_width: Some(vm.session.canvas_size.0),
-                display_height: Some(vm.session.canvas_size.1),
+                display_width: Some(disp_w),
+                display_height: Some(disp_h),
                 fullscreen: false,
             })
         }
@@ -347,12 +370,43 @@ mod tests {
             Ok(json!({ "shutdown": true }))
         }
 
-        fn agent_request(&self, _vm_id: &str, _verb: &str, _params: &Value) -> Result<Value, ToolError> {
-            Err(ToolError::new(
-                tools::MCP_ERR_AGENT,
-                "agent-unavailable",
-                "unarmed",
-            ))
+        fn agent_request(
+            &self,
+            vm_id: &str,
+            request: &GuestAgentRequest,
+        ) -> Result<GuestAgentReply, ToolError> {
+            let mut guard = self.vms.lock().unwrap();
+            let vm = guard
+                .get_mut(vm_id)
+                .ok_or_else(|| ToolError::stale("stale-session", "Unknown Mac"))?;
+            vm.agent_requests.push(request.clone());
+            if let Some(reply) = vm.agent_replies.pop_front() {
+                return Ok(reply);
+            }
+            let result = match request.verb.as_str() {
+                "list_finder_windows" => Some(json!({
+                    "windows": [
+                        {
+                            "index": 1,
+                            "visible": true,
+                            "bounds": { "top": 47, "left": 13, "bottom": 265, "right": 417 },
+                            "name": "Macintosh HD"
+                        }
+                    ],
+                    "count": 1,
+                    "truncated": false
+                })),
+                other => Some(json!({ "verb": other })),
+            };
+            Ok(GuestAgentReply {
+                ok: true,
+                trust: "guest-cooperative".to_string(),
+                nonce: request.nonce.clone().unwrap_or_default(),
+                outcome: GuestAgentOutcome::Ok,
+                os_err: Some(0),
+                result,
+                detail: "ok".to_string(),
+            })
         }
 
         fn sync_chrome_indicator(&self, vm_id: &str) {
@@ -869,6 +923,429 @@ mod tests {
             backend.vms.lock().unwrap().get("mac-1").unwrap().last_ui_mode,
             Some(("plain".to_string(), Some("census-v1".to_string())))
         );
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_agent_verbs_gating_all_7_outcomes_redaction_and_audit() {
+        let dir = temp_mcp_dir("agent_wireup");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+
+        // 1. Cooperative labels must appear explicitly on all 4 agent tools in tools/list.
+        let tools_payload = list_tools_payload();
+        let tools_arr = tools_payload["tools"].as_array().unwrap();
+        for name in [
+            "agent_open",
+            "agent_quit",
+            "agent_activate",
+            "agent_list_finder_windows",
+        ] {
+            let entry = tools_arr
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            let desc = entry["description"].as_str().unwrap();
+            assert!(
+                desc.contains("guest-cooperative"),
+                "{name} description must mark guest-cooperative tier"
+            );
+        }
+
+        let (rec, token) = rt.clients.pair_client("AgentClient").unwrap();
+        // Grant ObserveUi only -> AgentVerbs must still fail consent gating.
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ObserveUi,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::AgentVerbs,
+                ConsentDecision::DenySession,
+            )
+            .unwrap();
+
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+
+        // 2. Consent gating refuses AgentVerbs when denied.
+        let denied = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "agent_list_finder_windows", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(denied["error"]["code"], MCP_ERR_CONSENT);
+        assert_eq!(denied["error"]["data"]["reason"], "consent-denied");
+
+        // Grant AgentVerbs + Lifecycle for subsequent tests.
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::AgentVerbs,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::Lifecycle,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+
+        // 3. Per-Mac opt-in disabled refuses before hitting agent.
+        let mac_off = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "agent_list_finder_windows", "arguments": { "vm_id": "mac-disabled" } }
+            }),
+        );
+        assert_eq!(mac_off["error"]["code"], MCP_ERR_DISABLED);
+
+        // 4. Unarmed at launch (guest_agent_armed == false) refuses with outcome=refused.
+        let unarmed = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "agent_list_finder_windows", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(unarmed["error"]["code"], MCP_ERR_AGENT);
+        assert_eq!(unarmed["error"]["data"]["reason"], "refused");
+        assert_eq!(unarmed["error"]["data"]["outcome"], "refused");
+        assert!(unarmed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("agent-unarmed"));
+
+        // Arm mac-1 for remaining checks.
+        backend
+            .vms
+            .lock()
+            .unwrap()
+            .get_mut("mac-1")
+            .unwrap()
+            .summary
+            .guest_agent_armed = true;
+
+        // 5. All 4 cooperative verbs succeed with cooperative metadata when armed.
+        let list_ok = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "agent_list_finder_windows", "arguments": { "vm_id": "mac-1", "max_windows": 8 } }
+            }),
+        );
+        assert_eq!(list_ok["result"]["structuredContent"]["ok"], true);
+        assert_eq!(list_ok["result"]["structuredContent"]["outcome"], "ok");
+        assert_eq!(list_ok["result"]["structuredContent"]["tier"], "guest-cooperative");
+        assert_eq!(list_ok["result"]["structuredContent"]["trust"], "guest-cooperative");
+        assert_eq!(list_ok["result"]["structuredContent"]["cooperative_only"], true);
+        assert_eq!(
+            list_ok["result"]["structuredContent"]["result"]["windows"][0]["name"],
+            "Macintosh HD"
+        );
+
+        let open_app_ok = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_open",
+                    "arguments": { "vm_id": "mac-1", "kind": "app", "name": "SimpleText", "creator": "ttxt", "timeout_ms": 4000 }
+                }
+            }),
+        );
+        assert_eq!(open_app_ok["result"]["structuredContent"]["ok"], true);
+        assert_eq!(open_app_ok["result"]["structuredContent"]["tier"], "guest-cooperative");
+
+        let open_doc_ok = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_open",
+                    "arguments": { "vm_id": "mac-1", "kind": "doc", "hfs_path": "Macintosh HD:ReadMe", "app_creator": "ttxt" }
+                }
+            }),
+        );
+        assert_eq!(open_doc_ok["result"]["structuredContent"]["ok"], true);
+
+        let act_ok = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_activate",
+                    "arguments": { "vm_id": "mac-1", "name": "Finder", "creator": "MACS" }
+                }
+            }),
+        );
+        assert_eq!(act_ok["result"]["structuredContent"]["ok"], true);
+
+        let quit_ok = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_quit",
+                    "arguments": { "vm_id": "mac-1", "name": "SimpleText", "creator": "ttxt" }
+                }
+            }),
+        );
+        assert_eq!(quit_ok["result"]["structuredContent"]["ok"], true);
+
+        // Verify the exact C2 wire request payloads sent to backend.
+        {
+            let guard = backend.vms.lock().unwrap();
+            let reqs = &guard.get("mac-1").unwrap().agent_requests;
+            assert_eq!(reqs.len(), 5);
+            assert_eq!(reqs[0].verb, "list_finder_windows");
+            assert_eq!(reqs[0].args.as_ref().unwrap()["max_windows"], 8);
+            assert_eq!(reqs[1].verb, "open");
+            assert_eq!(reqs[1].args.as_ref().unwrap()["kind"], "app");
+            assert_eq!(reqs[1].timeout_ms, Some(4000));
+            assert_eq!(reqs[2].verb, "open");
+            assert_eq!(reqs[2].args.as_ref().unwrap()["kind"], "doc");
+            assert_eq!(reqs[2].args.as_ref().unwrap()["hfs_path"], "Macintosh HD:ReadMe");
+            assert_eq!(reqs[3].verb, "activate");
+            assert_eq!(reqs[4].verb, "quit");
+        }
+
+        // 6. Negative refusal controls (quit Finder, quit NSGA, host Unix path in open_doc).
+        let quit_finder = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "agent_quit", "arguments": { "vm_id": "mac-1", "creator": "MACS" } }
+            }),
+        );
+        assert_eq!(quit_finder["error"]["code"], MCP_ERR_AGENT);
+        assert_eq!(quit_finder["error"]["data"]["reason"], "refused");
+
+        let unix_doc = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_open",
+                    "arguments": { "vm_id": "mac-1", "kind": "doc", "hfs_path": "/Users/alice/secret.txt" }
+                }
+            }),
+        );
+        assert_eq!(unix_doc["error"]["code"], MCP_ERR_AGENT);
+        assert_eq!(unix_doc["error"]["data"]["reason"], "refused");
+
+        // 7. Surface all remaining C2 outcomes cleanly without fabricating success.
+        {
+            let mut guard = backend.vms.lock().unwrap();
+            let q = &mut guard.get_mut("mac-1").unwrap().agent_replies;
+            for (outcome, os_err, detail) in [
+                (GuestAgentOutcome::AgentAbsent, None, "no guest agent poll observed"),
+                (GuestAgentOutcome::AgentBusy, None, "another guest agent request is already in flight"),
+                (GuestAgentOutcome::Timeout, None, "guest agent did not reply before timeout"),
+                (GuestAgentOutcome::Refused, None, "rate-limited"),
+                (GuestAgentOutcome::GuestError, Some(-1712), "guest-error(-1712) near /Users/alice/tmp"),
+            ] {
+                q.push_back(GuestAgentReply {
+                    ok: false,
+                    trust: "guest-cooperative".to_string(),
+                    nonce: String::new(),
+                    outcome,
+                    os_err,
+                    result: None,
+                    detail: detail.to_string(),
+                });
+            }
+            q.push_back(GuestAgentReply {
+                ok: false,
+                trust: "guest-cooperative".to_string(),
+                nonce: String::new(),
+                outcome: GuestAgentOutcome::StaleSession,
+                os_err: None,
+                result: None,
+                detail: "guest session reset".to_string(),
+            });
+        }
+
+        for (id, expected_reason) in [
+            (11, "agent-absent"),
+            (12, "agent-busy"),
+            (13, "timeout"),
+            (14, "refused"),
+            (15, "guest-error"),
+        ] {
+            let resp = rpc_exchange(
+                &mut stream,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": "agent_list_finder_windows", "arguments": { "vm_id": "mac-1" } }
+                }),
+            );
+            assert_eq!(resp["error"]["code"], MCP_ERR_AGENT);
+            assert_eq!(resp["error"]["data"]["reason"], expected_reason);
+            assert_eq!(resp["error"]["data"]["outcome"], expected_reason);
+            assert_eq!(resp["error"]["data"]["trust"], "guest-cooperative");
+            if expected_reason == "guest-error" {
+                assert_eq!(resp["error"]["data"]["os_err"], -1712);
+                assert!(!resp["error"]["message"].as_str().unwrap().contains("/Users/alice"));
+            }
+        }
+
+        // C2 stale-session returns -32004 and invalidates the session for subsequent calls.
+        let c2_stale = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": { "name": "agent_list_finder_windows", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(c2_stale["error"]["code"], MCP_ERR_STALE_SESSION);
+        assert_eq!(c2_stale["error"]["data"]["reason"], "stale-session");
+
+        let post_stale = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 17,
+                "method": "tools/call",
+                "params": { "name": "agent_activate", "arguments": { "vm_id": "mac-1", "name": "Finder" } }
+            }),
+        );
+        assert_eq!(post_stale["error"]["code"], MCP_ERR_STALE_SESSION);
+
+        // 8. AuditSink must have recorded every invocation and refusal with cooperative tier + scrubbed args.
+        let records = rt.audit.query(&AuditQuery::default()).unwrap();
+        assert!(records.len() >= 16);
+        assert!(records.iter().any(|r| r.tool == "agent_open" && r.outcome == "ok" && r.tier == "guest-cooperative"));
+        assert!(records.iter().any(|r| r.tool == "agent_quit" && r.outcome == "ok" && r.tier == "guest-cooperative"));
+        assert!(records.iter().any(|r| r.tool == "agent_activate" && r.outcome == "ok" && r.tier == "guest-cooperative"));
+        assert!(records.iter().any(|r| r.tool == "agent_list_finder_windows" && r.outcome == "ok" && r.tier == "guest-cooperative"));
+        for expected_reason in [
+            "consent-denied",
+            "disabled",
+            "refused",
+            "agent-absent",
+            "agent-busy",
+            "timeout",
+            "guest-error",
+            "stale-session",
+        ] {
+            assert!(
+                records
+                    .iter()
+                    .any(|r| r.outcome == "refused" && r.reason.as_deref() == Some(expected_reason)),
+                "missing audit refusal reason {expected_reason}"
+            );
+        }
+        for r in &records {
+            assert!(!r.args_summary.contains("/Users/alice"));
+            if let Some(ref reason) = r.reason {
+                assert!(!reason.contains("/Users/alice"));
+            }
+        }
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_pointer_and_capture_region_ignore_host_monitor_display_width() {
+        let dir = temp_mcp_dir("mcp-host-monitor-vs-guest-screen");
+        let backend = Arc::new(FakeBackend::new());
+        {
+            let mut vms = backend.vms.lock().unwrap();
+            let vm = vms.get_mut("mac-1").unwrap();
+            vm.session.canvas_size = (640, 480);
+            vm.guest_screen_size = Some((640, 480));
+            vm.host_monitor_size = Some((2560, 1569));
+        }
+        let rt = McpRuntime::open(&dir).unwrap();
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+
+        let (rec, tok) = rt.clients.pair_client("MonitorClient").unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ControlInput,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ShareScreen,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+
+        let mut stream = connect_and_authenticate(&dir, &tok).unwrap();
+
+        let ptr = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 320, "y": 380 } }
+            }),
+        );
+        assert_eq!(ptr["result"]["structuredContent"]["ok"], true);
+        assert_eq!(backend.vms.lock().unwrap().get("mac-1").unwrap().cursor, (320, 380));
+
+        let crop = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "capture_region", "arguments": { "vm_id": "mac-1", "x": 7, "y": 25, "width": 417, "height": 247 } }
+            }),
+        );
+        assert_eq!(crop["result"]["structuredContent"]["crop"], json!([7, 25, 424, 272]));
+        assert_eq!(crop["result"]["structuredContent"]["width"], 417);
+        assert_eq!(crop["result"]["structuredContent"]["height"], 247);
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
