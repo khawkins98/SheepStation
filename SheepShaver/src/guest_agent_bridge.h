@@ -1,0 +1,158 @@
+/*
+ * guest_agent_bridge.h — Cooperative Guest Agent bridge over OP_DEBUG_STR (0xfe67)
+ * and RPC_METHOD_GUEST_AGENT_REQUEST (75) (#159 C2 / #158 C1).
+ *
+ * Security & trust invariants:
+ * - Default-off unless NS_GUEST_AGENT_ARM=1 and NS_GUEST_AGENT_NONCE is a valid
+ *   32-character lowercase hex token (session/snapshot freshness fence).
+ * - Host never chooses a guest address: guest allocates its own single-page
+ *   request/reply buffer (64..2048 bytes), validated on every 0xfe67 trap via
+ *   guest_ptr_bounds.h + hle_guest_span.h (VMGB_ACCESS_WRITE / VMGB_ACCESS_READ)
+ *   without faulting on unmapped or paged-out RAM.
+ * - Depth-1 mailbox (agent-busy when occupied), pre-queue token-bucket rate
+ *   limiter, strict 4-verb allowlist (open, quit, activate, list_finder_windows),
+ *   and cooperative-only trust ("guest-cooperative"; never a gate verdict).
+ */
+#ifndef GUEST_AGENT_BRIDGE_H
+#define GUEST_AGENT_BRIDGE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+#include <string>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+	NS_GA_PROTO_MAGIC       = 0x47410100u, /* 'GA', v1, 0x00 */
+	NS_GA_NONCE_MAGIC       = 0x47410000u,
+	NS_GA_REQ_PACKET_MAGIC  = 0x47415251u, /* 'GARQ' */
+	NS_GA_REPLY_PACKET_MAGIC = 0x47415250u, /* 'GARP' */
+	NS_GA_PACKET_VERSION    = 1u,
+
+	NS_GA_BUF_MIN_LEN       = 64u,
+	NS_GA_BUF_MAX_LEN       = 2048u,
+	NS_GA_REQ_HEADER_LEN    = 16u,
+	NS_GA_REPLY_HEADER_LEN  = 8u,
+
+	NS_GA_NONCE_HEX_LEN     = 32u,
+	NS_GA_NONCE_CHUNK_LEN   = 12u,
+	NS_GA_NONCE_PARTS       = 3u,
+
+	NS_GA_MAX_NAME_LEN      = 63u,
+	NS_GA_MAX_HFS_PATH_LEN  = 255u,
+	NS_GA_MAX_WINDOWS       = 32u,
+	NS_GA_MAX_WINDOW_NAME   = 127u,
+
+	/* Pre-queue rate limits & timeouts */
+	NS_GA_POLL_COOLDOWN_MS     = 10,
+	NS_GA_RPC_BUCKET_CAP       = 4,
+	NS_GA_RPC_BUCKET_REFILL_MS = 500,
+	NS_GA_HEARTBEAT_STALE_MS   = 5000,
+	NS_GA_DEFAULT_TIMEOUT_MS   = 5000u,
+	NS_GA_MAX_TIMEOUT_MS       = 15000u,
+	NS_GA_MIN_TIMEOUT_MS       = 100u,
+};
+
+typedef enum {
+	NS_GA_RESULT_IDLE         = 0u,
+	NS_GA_RESULT_OK           = 1u,
+	NS_GA_RESULT_UNARMED      = 2u,
+	NS_GA_RESULT_BAD_NONCE    = 3u,
+	NS_GA_RESULT_RATE_LIMITED = 4u,
+	NS_GA_RESULT_INVALID_BUF  = 5u,
+	NS_GA_RESULT_REJECTED     = 6u,
+} NsGaResult;
+
+typedef enum {
+	NS_GA_VERB_NONE                = 0u,
+	NS_GA_VERB_OPEN                = 1u,
+	NS_GA_VERB_QUIT                = 2u,
+	NS_GA_VERB_ACTIVATE            = 3u,
+	NS_GA_VERB_LIST_FINDER_WINDOWS = 4u,
+} NsGaVerbId;
+
+typedef enum {
+	NS_GA_OPEN_APP = 0u,
+	NS_GA_OPEN_DOC = 1u,
+} NsGaOpenFlags;
+
+typedef struct {
+	uint32_t ram_base;
+	uint32_t ram_size;
+	uint32_t rom_base;
+	uint32_t rom_area_size;
+	uint32_t sheepmem_base;
+	uint32_t sheepmem_size;
+	uint32_t kernel_data_base;
+	uint32_t kernel_data2_base;
+	uint32_t kernel_area_size;
+	bool paged_vm_active;
+	bool (*is_mmio)(uint32_t addr, uint32_t len, void *opaque);
+	bool (*is_logical_mapped)(uint32_t addr, uint32_t len, void *opaque);
+	uint8_t *(*resolve_span)(uint32_t addr, uint32_t len, int access, void *opaque);
+	void *opaque;
+} GuestAgentMemOps;
+
+typedef int64_t (*GuestAgentNowMsFn)(void *opaque);
+typedef bool (*GuestAgentWakeCpuFn)(void *opaque);
+
+/* Validate and resolve (arm_env, nonce_env) into armed + 32-hex nonce. */
+int ns_guest_agent_nonce_valid(const char *nonce, size_t len);
+void ns_guest_agent_pack_nonce_part(const char *expected_nonce,
+                                    uint32_t part,
+                                    uint32_t out_regs[4]);
+
+/* Process-wide bridge lifecycle hooks (called by emul_op.cpp, rpc_server.cpp,
+ * machine_restart.cpp, vm_snapshot_runtime.cpp). */
+void ns_guest_agent_configure(bool armed, const char *nonce_32hex);
+void ns_guest_agent_reset_guest_session(void);
+void ns_guest_agent_prepare_snapshot_quiesce(void);
+void ns_guest_agent_on_snapshot_restore(void);
+bool ns_guest_agent_is_armed(void);
+bool ns_guest_agent_is_present(void);
+
+/* Pure/injectable buffer span validation (never faults; returns NULL on any violation). */
+uint8_t *ns_guest_agent_validate_span(uint32_t ptr,
+                                      uint32_t len,
+                                      uint32_t min_len,
+                                      uint32_t max_len,
+                                      int access,
+                                      const GuestAgentMemOps *mem_ops);
+
+/* Dispatch a 0xfe67 "[SHEEPSTATION-AGENT]..." Pascal string payload.
+ * Returns 1 if the prefix matched "[SHEEPSTATION-AGENT]" (caller MUST consume
+ * it and never pass it to WarningAlert), 0 otherwise. */
+int ns_guest_agent_dispatch_0xfe67(const char *str,
+                                   size_t len,
+                                   uint32_t in_d0,
+                                   uint32_t in_d1,
+                                   uint32_t in_d2,
+                                   uint32_t in_d3,
+                                   int64_t now_ms,
+                                   const GuestAgentMemOps *mem_ops,
+                                   uint32_t out_regs[4]);
+
+int64_t ns_guest_agent_now_ms(void);
+
+#ifdef __cplusplus
+}
+
+/* Host RPC handler for RPC_METHOD_GUEST_AGENT_REQUEST (75).
+ * Always returns a structured JSON object containing:
+ *   ok, trust="guest-cooperative", nonce, outcome, os_err, result, detail. */
+std::string ns_guest_agent_rpc_request(const std::string &request_json,
+                                       GuestAgentWakeCpuFn wake_cpu = nullptr,
+                                       void *wake_opaque = nullptr,
+                                       int64_t (*now_ms_fn)(void *) = nullptr,
+                                       void *now_opaque = nullptr);
+
+/* Standalone bridge instance helpers for unit tests (resetting state cleanly). */
+void ns_guest_agent_test_reset_all(void);
+#endif
+
+#endif /* GUEST_AGENT_BRIDGE_H */

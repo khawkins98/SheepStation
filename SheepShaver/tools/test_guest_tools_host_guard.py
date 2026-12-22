@@ -219,6 +219,8 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             ("setup_hibernate.c", "gt_host_present()"),
             ("setup_webcam.c", "gt_host_present()"),
             ("setup_pointer.c", "gt_host_present()"),
+            ("setup_agent.c", "gt_host_present()"),
+            ("sheepstation_agent.c", "gt_host_present()"),
             ("testbench_report.h", "gt_host_present()"),
             ("guest_tools_common.h", "gt_host_present()"),
             ("setup_guest_tools.c", "gt_emit_guest_tools_installed"),

@@ -204,6 +204,8 @@ inline void NsVolumeRequestWindowClose(uint64_t, const char *, unsigned, NsVolum
     "machine_profile.h": r"""#pragma once
 inline bool MachineProfileIsNewWorld(void) { return true; }
 inline bool MachineProfileIsNewClassic(void) { return false; }
+inline bool MachineGuestAgentArmed(void) { return false; }
+inline const char *MachineGuestAgentNonce(void) { return ""; }
 """,
     "pseudo_kernel.h": r"""#pragma once
 inline bool PkGuestRangeMapped(uint32_t, uint32_t) { return false; }
@@ -234,6 +236,19 @@ inline void ns_input_lockout_set(bool v) { g_test_input_lockout = v; }
 #include <string>
 inline void ns_ui_snapshot_set_wake_hook(bool (*)(void)) {}
 inline std::string ns_ui_snapshot_rpc(const std::string &) { return "{}"; }
+""",
+    "guest_agent_bridge.h": r"""#pragma once
+#include <string>
+typedef bool (*GuestAgentWakeCpuFn)(void *opaque);
+inline void ns_guest_agent_configure(bool, const char *) {}
+inline void ns_guest_agent_reset_guest_session(void) {}
+inline void ns_guest_agent_prepare_snapshot_quiesce(void) {}
+inline void ns_guest_agent_on_snapshot_restore(void) {}
+inline std::string ns_guest_agent_rpc_request(
+    const std::string &, GuestAgentWakeCpuFn = nullptr, void * = nullptr,
+    int64_t (*)(void *) = nullptr, void * = nullptr) {
+    return "{\"ok\":false,\"trust\":\"guest-cooperative\",\"nonce\":\"\",\"outcome\":\"refused\",\"os_err\":null,\"result\":null,\"detail\":\"stub\"}";
+}
 """,
     "guest_settings_bridge.h": r"""#pragma once
 #include <cstdint>
@@ -1143,7 +1158,7 @@ class RpcMultipeerEventsTest(unittest.TestCase):
             sdl_dir = sub.parent / "SDL"
             sdl_dir.mkdir()
             for name, body in STUB_HEADERS.items():
-                if name == "ui_introspect.h":
+                if name in ("ui_introspect.h", "guest_agent_bridge.h"):
                     target = sub.parent / name
                 elif name == "input_lockout.h":
                     target = sdl_dir / name

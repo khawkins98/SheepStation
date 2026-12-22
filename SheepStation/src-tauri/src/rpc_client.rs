@@ -439,6 +439,152 @@ pub struct SaveSnapshotReply {
     pub snapshot_digest: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(dead_code)]
+pub enum GuestAgentOutcome {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "agent-absent")]
+    AgentAbsent,
+    #[serde(rename = "agent-busy")]
+    AgentBusy,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "guest-error")]
+    GuestError,
+    #[serde(rename = "stale-session")]
+    StaleSession,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[allow(dead_code)]
+pub struct GuestAgentRequest {
+    pub verb: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<serde_json::Value>,
+}
+
+#[allow(dead_code)]
+impl GuestAgentRequest {
+    pub fn open_app(name: Option<&str>, creator: Option<&str>) -> Self {
+        let mut args = serde_json::Map::new();
+        args.insert("kind".to_string(), serde_json::Value::String("app".to_string()));
+        if let Some(n) = name {
+            args.insert("name".to_string(), serde_json::Value::String(n.to_string()));
+        }
+        if let Some(c) = creator {
+            args.insert("creator".to_string(), serde_json::Value::String(c.to_string()));
+        }
+        Self {
+            verb: "open".to_string(),
+            nonce: None,
+            timeout_ms: None,
+            args: Some(serde_json::Value::Object(args)),
+        }
+    }
+
+    pub fn open_doc(hfs_path: &str, app_name: Option<&str>, app_creator: Option<&str>) -> Self {
+        let mut args = serde_json::Map::new();
+        args.insert("kind".to_string(), serde_json::Value::String("doc".to_string()));
+        args.insert(
+            "hfs_path".to_string(),
+            serde_json::Value::String(hfs_path.to_string()),
+        );
+        if let Some(n) = app_name {
+            args.insert("app_name".to_string(), serde_json::Value::String(n.to_string()));
+        }
+        if let Some(c) = app_creator {
+            args.insert(
+                "app_creator".to_string(),
+                serde_json::Value::String(c.to_string()),
+            );
+        }
+        Self {
+            verb: "open".to_string(),
+            nonce: None,
+            timeout_ms: None,
+            args: Some(serde_json::Value::Object(args)),
+        }
+    }
+
+    pub fn quit(name: Option<&str>, creator: Option<&str>) -> Self {
+        Self::target_verb("quit", name, creator)
+    }
+
+    pub fn activate(name: Option<&str>, creator: Option<&str>) -> Self {
+        Self::target_verb("activate", name, creator)
+    }
+
+    pub fn list_finder_windows(max_windows: Option<u8>) -> Self {
+        let args = max_windows.map(|m| {
+            let mut map = serde_json::Map::new();
+            map.insert("max_windows".to_string(), serde_json::Value::from(m));
+            serde_json::Value::Object(map)
+        });
+        Self {
+            verb: "list_finder_windows".to_string(),
+            nonce: None,
+            timeout_ms: None,
+            args,
+        }
+    }
+
+    fn target_verb(verb: &str, name: Option<&str>, creator: Option<&str>) -> Self {
+        let mut args = serde_json::Map::new();
+        if let Some(n) = name {
+            args.insert("name".to_string(), serde_json::Value::String(n.to_string()));
+        }
+        if let Some(c) = creator {
+            args.insert("creator".to_string(), serde_json::Value::String(c.to_string()));
+        }
+        Self {
+            verb: verb.to_string(),
+            nonce: None,
+            timeout_ms: None,
+            args: Some(serde_json::Value::Object(args)),
+        }
+    }
+
+    pub fn with_nonce(mut self, nonce: &str) -> Self {
+        self.nonce = Some(nonce.to_string());
+        self
+    }
+
+    pub fn with_timeout_ms(mut self, timeout_ms: u32) -> Self {
+        self.timeout_ms = Some(timeout_ms);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(dead_code)]
+pub struct GuestAgentReply {
+    pub ok: bool,
+    pub trust: String,
+    #[serde(default)]
+    pub nonce: String,
+    pub outcome: GuestAgentOutcome,
+    #[serde(default)]
+    pub os_err: Option<i16>,
+    #[serde(default)]
+    pub result: Option<serde_json::Value>,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[allow(dead_code)]
+impl GuestAgentReply {
+    pub fn is_cooperative_only(&self) -> bool {
+        self.trust == "guest-cooperative"
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct SnapshotStatusReply {
     pub restoring: bool,
@@ -1411,6 +1557,67 @@ impl RpcClient {
             nonce,
             raw: parsed,
         })
+    }
+
+    /// Forward one cooperative guest-agent action (`RPC_METHOD_GUEST_AGENT_REQUEST`, id=75).
+    ///
+    /// Tier: `guest_cooperative` (requires `NS_GUEST_AGENT_ARM=1` + 32-hex nonce on the host
+    /// and opt-in `SheepStation Agent` running in the guest). Never valid as a gate verdict.
+    #[allow(dead_code)]
+    pub fn guest_agent_request(
+        &mut self,
+        request: &GuestAgentRequest,
+    ) -> Result<GuestAgentReply, RpcReadError> {
+        let json = serde_json::to_string(request).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("failed to serialize GuestAgentRequest: {e}"))
+        })?;
+        self.guest_agent_request_json(&json)
+    }
+
+    /// Forward a raw JSON request to `RPC_METHOD_GUEST_AGENT_REQUEST` (id=75).
+    ///
+    /// Tier: `guest_cooperative`. Fails closed unless `trust == "guest-cooperative"`.
+    #[allow(dead_code)]
+    pub fn guest_agent_request_json(
+        &mut self,
+        request_json: &str,
+    ) -> Result<GuestAgentReply, RpcReadError> {
+        if request_json.trim().is_empty() {
+            return Err(RpcReadError::InvalidPayload(
+                "GUEST_AGENT_REQUEST JSON must not be empty".to_string(),
+            ));
+        }
+        // Host guest_agent_bridge can wait up to `timeout_ms` (default 5000 ms, max 30000 ms)
+        // for the cooperative agent; extend the default 2 s stream read timeout for this call
+        // so slow/timed-out guest operations return structured JSON instead of desyncing the socket.
+        let effective_ms = serde_json::from_str::<serde_json::Value>(request_json)
+            .ok()
+            .and_then(|v| v.get("timeout_ms").and_then(|t| t.as_u64()))
+            .unwrap_or(5000)
+            .clamp(1, 30_000);
+        let needed_timeout = Duration::from_millis(effective_ms + 2000);
+        let previous_timeout = self.stream.read_timeout().ok().flatten();
+        let raised_timeout = previous_timeout
+            .is_some_and(|prev| prev >= Duration::from_millis(500) && prev < needed_timeout);
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(Some(needed_timeout));
+        }
+        let raw_result =
+            self.invoke_optional_string_typed(METHOD_GUEST_AGENT_REQUEST, Some(request_json));
+        if raised_timeout {
+            let _ = self.stream.set_read_timeout(previous_timeout);
+        }
+        let raw_payload = raw_result?;
+        let reply: GuestAgentReply = serde_json::from_str(&raw_payload).map_err(|e| {
+            RpcReadError::InvalidPayload(format!("GUEST_AGENT_REQUEST invalid JSON: {e}"))
+        })?;
+        if reply.trust != "guest-cooperative" {
+            return Err(RpcReadError::InvalidPayload(format!(
+                "GUEST_AGENT_REQUEST unexpected trust tier {:?}",
+                reply.trust
+            )));
+        }
+        Ok(reply)
     }
 
     /// Read writable volume listing (`RPC_METHOD_VOLUME_LIST`, id=37).
@@ -3442,5 +3649,117 @@ mod tests {
             assert!(client.get_vm_sleep().is_err());
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn guest_agent_request_parses_cooperative_outcomes_and_fails_closed() {
+        // 1. Typed list_finder_windows reply + guest-error(-1712) + invalid trust rejection
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut hdr = [0u8; 16];
+            // Request 1: list_finder_windows
+            server_stream.read_exact(&mut hdr).unwrap();
+            let method = i32::from_be_bytes(hdr[4..8].try_into().unwrap());
+            assert_eq!(method, METHOD_GUEST_AGENT_REQUEST);
+            let len1 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let mut body1 = vec![0u8; len1 + 4];
+            server_stream.read_exact(&mut body1).unwrap();
+            let p1 = br#"{"ok":true,"trust":"guest-cooperative","nonce":"0123456789abcdef0123456789abcdef","outcome":"ok","os_err":null,"result":{"windows":[{"index":1,"visible":true,"bounds":{"top":40,"left":20,"bottom":240,"right":320},"name":"Macintosh HD"}],"count":1,"truncated":false},"detail":"ok"}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, p1.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(p1).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            // Request 2: quit returning guest-error (-1712)
+            server_stream.read_exact(&mut hdr).unwrap();
+            let len2 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let mut body2 = vec![0u8; len2 + 4];
+            server_stream.read_exact(&mut body2).unwrap();
+            let p2 = br#"{"ok":false,"trust":"guest-cooperative","nonce":"","outcome":"guest-error","os_err":-1712,"result":null,"detail":"guest-error(-1712)"}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, p2.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(p2).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            // Request 3: forged trust tier must fail closed
+            server_stream.read_exact(&mut hdr).unwrap();
+            let len3 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let mut body3 = vec![0u8; len3 + 4];
+            server_stream.read_exact(&mut body3).unwrap();
+            let p3 = br#"{"ok":true,"trust":"host-verdict","nonce":"","outcome":"ok","os_err":null,"result":null,"detail":"forged"}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, p3.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(p3).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            // Request 4: stale-session across Restart/snapshot-restore
+            server_stream.read_exact(&mut hdr).unwrap();
+            let len4 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let mut body4 = vec![0u8; len4 + 4];
+            server_stream.read_exact(&mut body4).unwrap();
+            let p4 = br#"{"ok":false,"trust":"guest-cooperative","nonce":"","outcome":"stale-session","os_err":null,"result":null,"detail":"session reset across guest restart or snapshot restore"}"#;
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, p4.len() as i32] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream.write_all(p4).unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream.write_all(&w.to_be_bytes()).unwrap();
+            }
+
+            // Request 5: wire RPC_MESSAGE_FAILURE -> Refused
+            server_stream.read_exact(&mut hdr).unwrap();
+            let len5 = i32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
+            let mut body5 = vec![0u8; len5 + 4];
+            server_stream.read_exact(&mut body5).unwrap();
+            server_stream
+                .write_all(&RPC_MESSAGE_FAILURE.to_be_bytes())
+                .unwrap();
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let r1 = client
+            .guest_agent_request(&GuestAgentRequest::list_finder_windows(Some(8)).with_timeout_ms(2000))
+            .unwrap();
+        assert!(r1.ok);
+        assert!(r1.is_cooperative_only());
+        assert_eq!(r1.outcome, GuestAgentOutcome::Ok);
+        assert_eq!(r1.result.as_ref().unwrap()["count"], 1);
+
+        let r2 = client
+            .guest_agent_request(&GuestAgentRequest::quit(Some("SimpleText"), Some("ttxt")))
+            .unwrap();
+        assert!(!r2.ok);
+        assert_eq!(r2.outcome, GuestAgentOutcome::GuestError);
+        assert_eq!(r2.os_err, Some(-1712));
+
+        assert!(matches!(
+            client
+                .guest_agent_request(&GuestAgentRequest::activate(Some("Finder"), None))
+                .unwrap_err(),
+            RpcReadError::InvalidPayload(_)
+        ));
+        let r4 = client
+            .guest_agent_request(&GuestAgentRequest::list_finder_windows(None))
+            .unwrap();
+        assert!(!r4.ok);
+        assert_eq!(r4.outcome, GuestAgentOutcome::StaleSession);
+        assert!(matches!(
+            client
+                .guest_agent_request(&GuestAgentRequest::open_app(Some("SimpleText"), None))
+                .unwrap_err(),
+            RpcReadError::Refused(_)
+        ));
+        server.join().unwrap();
     }
 }

@@ -116,6 +116,8 @@ ARTIFACT_FILENAMES = {
     "setup-pointer": "SetupPointer.bin",
     "pointer-extension": "PointerExtension.bin",
     "sheepstation-dock": "SheepStationDock.bin",
+    "sheepstation-agent": "SheepStationAgent.bin",
+    "setup-agent": "SetupAgent.bin",
     "install-hosted-opengl": "OpenGLSetupInstall.bin",
     "restore-apple-opengl": "OpenGLSetupRestore.bin",
 }

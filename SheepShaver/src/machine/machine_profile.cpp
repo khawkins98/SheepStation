@@ -1222,8 +1222,39 @@ MachineConfig MachineConfigResolve(const MachineConfigInputs &inputs,
 	                     lookup_env(inputs, "NS_M18_OFCI_BOOTPATH"));
 	MachineCopyEnvString(config.disk_iso_path, sizeof(config.disk_iso_path),
 	                     lookup_env(inputs, "NS_M18_DISK_ISO"));
+	MachineGuestAgentResolve(lookup_env(inputs, "NS_GUEST_AGENT_ARM"),
+	                         lookup_env(inputs, "NS_GUEST_AGENT_NONCE"),
+	                         &config.guest_agent_armed,
+	                         config.guest_agent_nonce);
 
 	return config;
+}
+
+void MachineGuestAgentResolve(const char *env_arm,
+                              const char *env_nonce,
+                              bool *out_armed,
+                              char out_nonce[33])
+{
+	if (out_armed)
+		*out_armed = false;
+	if (out_nonce)
+		memset(out_nonce, 0, 33);
+	if (!env_arm || strcmp(env_arm, "1") != 0 || !env_nonce)
+		return;
+	if (strlen(env_nonce) != 32u)
+		return;
+	for (size_t i = 0; i < 32u; ++i) {
+		const char c = env_nonce[i];
+		const bool is_hex_lower = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+		if (!is_hex_lower)
+			return;
+	}
+	if (out_nonce) {
+		memcpy(out_nonce, env_nonce, 32u);
+		out_nonce[32] = '\0';
+	}
+	if (out_armed)
+		*out_armed = true;
 }
 
 #ifndef MACHINE_PROFILE_STANDALONE_TEST
@@ -1317,4 +1348,14 @@ bool MachineIsLaptop(void)
 {
 	return g_config.profile == MACHINE_NEWWORLD &&
 	       g_config.form_factor == MACHINE_FORM_LAPTOP;
+}
+
+bool MachineGuestAgentArmed(void)
+{
+	return g_config.guest_agent_armed && g_config.guest_agent_nonce[0] != '\0';
+}
+
+const char *MachineGuestAgentNonce(void)
+{
+	return g_config.guest_agent_nonce;
 }

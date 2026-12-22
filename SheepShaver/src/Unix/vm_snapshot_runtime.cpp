@@ -36,6 +36,7 @@
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
 #include "nvram_native_wire.h"
+#include "../guest_agent_bridge.h"
 
 extern uint32 PVR;
 
@@ -2089,6 +2090,8 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		return fail_restore("failed to start post-restore runtime producers/threads");
 
 	audio_set_vm_sleep_quiet(false);
+	ns_guest_agent_configure(MachineGuestAgentArmed(), MachineGuestAgentNonce());
+	ns_guest_agent_on_snapshot_restore();
 	g_restore_completed.store(true, std::memory_order_release);
 	if (entry_pc_out)
 		*entry_pc_out = ss_ppc_cpu_current_pc();

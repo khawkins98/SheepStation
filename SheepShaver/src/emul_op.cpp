@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <fenv.h>
+#include <mutex>
 #include <stdio.h>
 #include <string.h>	// E2E harness frontmost-app change tracking (strcmp/strncpy)
 #include <vector>
@@ -87,6 +88,7 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 extern uint64_t ns_station_ata_capacity(bool *);
 #endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
+#include "guest_agent_bridge.h"	// Issue #159: cooperative Guest Agent bridge over 0xfe67
 #include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
 #include "ns_diagnostics_gate.h"
 #if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS
@@ -434,11 +436,41 @@ static bool uc3_mem_ops_wired = false;
 static station_disk::Service station_service;
 #endif
 
+#if defined(EMULATED_PPC) && EMULATED_PPC
+extern bool PagedMmuEnabled(void) __attribute__((weak));
+#endif
+
+static void ns_guest_agent_sync_config_once(void)
+{
+	static std::once_flag once;
+	std::call_once(once, []() {
+		ns_guest_agent_configure(MachineGuestAgentArmed(), MachineGuestAgentNonce());
+	});
+}
+
+static bool ga_is_mmio(uint32_t addr, uint32_t len, void *)
+{
+	return uc3_mmio_intersects(addr, len);
+}
+
+static bool ga_is_logical_mapped(uint32_t, uint32_t, void *)
+{
+	/* Authoritative non-faulting VM translation/residency runs inside resolve_span(). */
+	return true;
+}
+
+static uint8_t *ga_resolve_span(uint32_t addr, uint32_t len, int access, void *)
+{
+	return ns_hle_guest_span_access(NS_HLE_SITE_GUEST_AGENT_BUF, addr, len, access);
+}
+
 extern "C" void EmulOpResetGuestServices(void)
 {
 	unclassic.set_mem_ops(uc3_make_mem_ops());
 	uc3_mem_ops_wired = true;
 	unclassic.reset();
+	ns_guest_agent_sync_config_once();
+	ns_guest_agent_reset_guest_session();
 #if defined(__APPLE__)
 	// Same-process restarts must drop unfinished rows before the host sees stderr.
 	station_service.reset();
@@ -3657,6 +3689,40 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				r->d[1] = out_d1;
 				r->d[2] = out_d2;
 				r->d[3] = out_d3;
+				break;
+			}
+			/* Issue #159 C2: Cooperative Guest Agent bridge on OP_DEBUG_STR (0xfe67).
+			 * Consumes every "[SHEEPSTATION-AGENT]..." request cleanly (default-off
+			 * unless NS_GUEST_AGENT_ARM=1 + 32-hex NS_GUEST_AGENT_NONCE; VM-safe
+			 * bounded guest buffer checks; never leaks to WarningAlert). */
+			if (pstr_len >= 20 && memcmp(str, "[SHEEPSTATION-AGENT]", 20) == 0) {
+				ns_guest_agent_sync_config_once();
+				GuestAgentMemOps mem_ops{};
+				mem_ops.ram_base = static_cast<uint32_t>(RAMBase);
+				mem_ops.ram_size = static_cast<uint32_t>(RAMSize);
+				mem_ops.rom_base = static_cast<uint32_t>(ROMBase);
+				mem_ops.rom_area_size = ROMBase != 0 ? static_cast<uint32_t>(ROM_AREA_SIZE) : 0u;
+				mem_ops.sheepmem_base = uc3_sheepmem_base();
+				mem_ops.sheepmem_size = uc3_sheepmem_size();
+				mem_ops.kernel_data_base = static_cast<uint32_t>(KERNEL_DATA_BASE);
+				mem_ops.kernel_data2_base = static_cast<uint32_t>(KERNEL_DATA2_BASE);
+				mem_ops.kernel_area_size = KERNEL_AREA_SIZE;
+#if defined(EMULATED_PPC) && EMULATED_PPC
+				mem_ops.paged_vm_active = (&PagedMmuEnabled != nullptr) ? PagedMmuEnabled() : false;
+#else
+				mem_ops.paged_vm_active = false;
+#endif
+				mem_ops.is_mmio = ga_is_mmio;
+				mem_ops.is_logical_mapped = ga_is_logical_mapped;
+				mem_ops.resolve_span = ga_resolve_span;
+				uint32_t out_regs[4] = {};
+				ns_guest_agent_dispatch_0xfe67(
+				    str, pstr_len, r->d[0], r->d[1], r->d[2], r->d[3],
+				    ns_guest_agent_now_ms(), &mem_ops, out_regs);
+				r->d[0] = out_regs[0];
+				r->d[1] = out_regs[1];
+				r->d[2] = out_regs[2];
+				r->d[3] = out_regs[3];
 				break;
 			}
 #if !defined(NS_ENABLE_DIAGNOSTICS) || NS_ENABLE_DIAGNOSTICS

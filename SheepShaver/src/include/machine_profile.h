@@ -101,6 +101,8 @@ struct MachineConfig {
 	char video_aapl_interrupts[32];
 	char ofci_bootpath[256];
 	char disk_iso_path[1024];
+	bool guest_agent_armed;
+	char guest_agent_nonce[33];
 };
 
 // Pure helpers + latched accessors for ATA/ATAPI and OF-CI config switches.
@@ -392,6 +394,15 @@ extern bool MachineUsesMMIOBus(void);
 // Pure decision function for the above (unit-tested standalone; no emulator deps).
 // env_mmio_bus is the value of NS_MMIO_BUS (may be NULL).
 extern bool MachineUsesMMIOBusParse(MachineProfile p, const char *env_mmio_bus);
+
+// #159 C2: Cooperative Guest Agent config resolution (default OFF unless
+// NS_GUEST_AGENT_ARM=1 and NS_GUEST_AGENT_NONCE is 32 lowercase hex chars).
+extern void MachineGuestAgentResolve(const char *env_arm,
+                                     const char *env_nonce,
+                                     bool *out_armed,
+                                     char out_nonce[33]);
+extern bool MachineGuestAgentArmed(void);
+extern const char *MachineGuestAgentNonce(void);
 
 // M11: framebuffer aperture state (set by main_unix.cpp at init time).
 // ns_m11_fb:        NS_M11_FB=1 gate is active.

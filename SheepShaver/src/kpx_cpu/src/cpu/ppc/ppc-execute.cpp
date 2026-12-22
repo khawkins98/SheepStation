@@ -8079,6 +8079,7 @@ extern "C" void ns_xlate_request_jit_flush(uint32_t level)
 static void ns_xlate_jit_tlb_clear(void);
 static bool ns_xlate_prime_needs_staging(uint32_t addr, uint32_t len);
 static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, uint32_t *out_pa);
+static int ns_xlate_vmgb_precheck_access(uint32_t addr, uint32_t len, int access, int *out_reason, uint32_t *out_pa);
 /* #2967 NS_TEST_JIT_FLUSH_GAP fixture only: forces the alias re-check's answer (1 = alias where
  * it was, 0 = moved); -1 = production (the real translation decides). */
 static int s_xl_test_alias_ok = -1;
@@ -8268,6 +8269,7 @@ extern "C" bool ns_xlate_try_arm(uint32 msr, uint32 pc, const char *lane)
 	fflush(stderr);
 	DiskSetSpanStagingHook(ns_xlate_prime_needs_staging);   /* review gap 3 */
 	vmgb_hle_span_precheck = ns_xlate_vmgb_precheck;
+	vmgb_hle_span_precheck_access = ns_xlate_vmgb_precheck_access;
 	/* B-prime JIT lane: blocks translated before arming carry no TLB overlay. */
 	memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
 	ns_xlate_jit_tlb_clear_meta();
@@ -8861,7 +8863,7 @@ static bool ns_xlate_prime_needs_staging(uint32_t addr, uint32_t len)
  * (RAM) sits inside a guest-VM logical space: discontiguous or unresolved pages become a
  * clean VMGB refusal so ns_hle_guest_fields_ok() can retry page-by-page and span callers
  * can refuse/stage instead of hitting ns_xlate_hle_host()'s fail-stop. */
-static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, uint32_t *out_pa)
+static int ns_xlate_vmgb_precheck_access(uint32_t addr, uint32_t len, int access, int *out_reason, uint32_t *out_pa)
 {
 	if (!ns_xlate_hle_scope)
 		return 1;
@@ -8873,10 +8875,12 @@ static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, 
 	if (MMIOApertureSpanInRange(addr, span) ||
 	    (mmio_bus_active && MMIOBusSpanIntersects(addr, span)))
 		return 1;
+	const bool want_write = (access == VMGB_ACCESS_WRITE || access == VMGB_ACCESS_READWRITE);
 	uint8_t *h = 0;
 	uint32_t pa0 = 0;
-	const guest_tlb_resolve_status_t s0 =
-		guest_xlate_hle_resolve(addr, false, ns_xlate_page_list_cb, &h, &pa0);
+	const guest_tlb_resolve_status_t s0 = want_write
+		? guest_xlate_hle_resolve_flat(addr, true, ns_xlate_flat_page_list_info_cb, NULL, &h, &pa0)
+		: guest_xlate_hle_resolve(addr, false, ns_xlate_page_list_cb, &h, &pa0);
 	if (s0 == GUEST_TLB_RESOLVE_APERTURE)
 		return 1;
 	if (!ns_xl_resolve_served(s0)) {
@@ -8891,8 +8895,9 @@ static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, 
 		for (uint64_t page = (uint64_t)(addr & 0xfffff000u) + 0x1000u; page < end; page += 0x1000u) {
 			uint8_t *h2 = 0;
 			uint32_t pa2 = 0;
-			const guest_tlb_resolve_status_t s2 =
-				guest_xlate_hle_resolve((uint32_t)page, false, ns_xlate_page_list_cb, &h2, &pa2);
+			const guest_tlb_resolve_status_t s2 = want_write
+				? guest_xlate_hle_resolve_flat((uint32_t)page, true, ns_xlate_flat_page_list_info_cb, NULL, &h2, &pa2)
+				: guest_xlate_hle_resolve((uint32_t)page, false, ns_xlate_page_list_cb, &h2, &pa2);
 			const uint32_t want = (pa0 & 0xfffff000u) + (uint32_t)(page - (addr & 0xfffff000u));
 			if (!ns_xl_resolve_served(s2) || pa2 != want) {
 				if (out_reason)
@@ -8906,6 +8911,10 @@ static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, 
 	if (out_pa)
 		*out_pa = pa0;
 	return 2;
+}
+static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, uint32_t *out_pa)
+{
+	return ns_xlate_vmgb_precheck_access(addr, len, VMGB_ACCESS_READ, out_reason, out_pa);
 }
 extern "C" void ns_xlate_host2mac_note(uint32_t result)
 {
@@ -8960,6 +8969,7 @@ extern "C" void ns_xlate_reset_boot(void)
 	newsheep::nkdr::internal::guest_isi_live_xlate_reset_boot();
 	DiskSetSpanStagingHook(nullptr);
 	vmgb_hle_span_precheck = NULL;
+	vmgb_hle_span_precheck_access = NULL;
 	ns_xlate_jit_tlb_clear();
 	ns_xlate_dcache_flush_pending = 0;
 	s_xl_jit_flush_pending = 0;

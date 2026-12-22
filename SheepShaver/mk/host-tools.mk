@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
+.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -20,6 +20,12 @@ guest-settings-unit-test:
 	$(CXX) -std=c++11 -pthread -Wall -Wextra -Werror -Isrc/include -o $(HOST_TEST_BIN_DIR)/guest_settings_bridge_test \
 	    src/guest_settings_bridge.cpp src/guest_settings_bridge_test.cpp
 	$(HOST_TEST_BIN_DIR)/guest_settings_bridge_test
+
+guest-agent-unit-test:
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++11 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/guest_agent_bridge_test \
+	    src/guest_agent_bridge.cpp src/guest_agent_bridge_test.cpp
+	$(HOST_TEST_BIN_DIR)/guest_agent_bridge_test
 
 # SheepStation Guest Tools disc (#3719): an APM-wrapped HFS CD image (hfsutils, never mounted) with
 # the Install Certificate program and per-browser documents that open Navigator's and IE5's
@@ -96,9 +102,12 @@ guest-tools-launcher:
 	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/pointer-init/pointer_init.r -o /out/PointerExtension.bin -t INIT -c NSGT)'
 	$(STAMP_GUEST_TOOLS_NSGT_MACBINARY) \
 	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin" \
-	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin"
+	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin" \
+	    "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupAgent.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupGuestTools.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationDock.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupAgent.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationAgent.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupPointer.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/PointerExtension.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin"

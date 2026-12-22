@@ -63,6 +63,7 @@ SYS_PRESET = next(c for c in MANIFEST["components"] if c["id"] == "system-preset
 CLASSIC_SW = next(c for c in MANIFEST["components"] if c["id"] == "get-classic-software")
 SETTINGS_APP = next(c for c in MANIFEST["components"] if c["id"] == "sheepstation-settings")
 DOCK_APP = next(c for c in MANIFEST["components"] if c["id"] == "sheepstation-dock")
+AGENT_APP = next(c for c in MANIFEST["components"] if c["id"] == "guest-agent")
 HOSTED_GL = next(c for c in MANIFEST["components"] if c["id"] == "hosted-opengl")
 
 CLASSIC_WEB_URLS = (
@@ -219,7 +220,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 13)
+        self.assertEqual(MANIFEST["disc_version"], 14)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -228,6 +229,16 @@ class Manifest(unittest.TestCase):
         self.assertIs(DOCK_APP["wizard_default"], False)
         self.assertEqual(DOCK_APP["wizard_entry"], "SheepStation Dock")
         self.assertEqual(DOCK_APP["wizard_mode"], "interactive")
+        self.assertEqual(AGENT_APP["folder"], "SheepStation Agent")
+        self.assertEqual(AGENT_APP["wizard_order"], 72)
+        self.assertIs(AGENT_APP["wizard_default"], False)
+        self.assertEqual(AGENT_APP["wizard_entry"], "Setup Agent")
+        self.assertEqual(AGENT_APP["wizard_mode"], "run")
+        agent_files = {f["name"]: f for f in AGENT_APP["files"]}
+        self.assertEqual(agent_files["Setup Agent"]["artifact"], "setup-agent")
+        self.assertEqual(agent_files["Setup Agent"]["creator"], "NSGT")
+        self.assertEqual(agent_files["SheepStation Agent"]["artifact"], "sheepstation-agent")
+        self.assertEqual(agent_files["SheepStation Agent"]["creator"], "NSGA")
         self.assertEqual(HOSTED_GL["folder"], "Hosted OpenGL")
         self.assertEqual(HOSTED_GL["wizard_order"], 75)
         self.assertIs(HOSTED_GL["wizard_default"], False)
@@ -483,10 +494,11 @@ class Manifest(unittest.TestCase):
             row = next(r for r in rows if f"|{first['id']}|" in r)
             self.assertEqual(row.split("|")[-1], gt._sanitize_summary(first["description"], limit))
         count = sum("wizard_entry" in c for c in manifest["components"])
-        for i in range(count, 17):
+        self.assertLessEqual(count, 16)
+        for i in range(count, 16):
             manifest["components"].append(dict(first, id=f"test-{i}", folder=f"Test {i}", wizard_order=100+i))
-            if i == 15:
-                gt.validate_manifest(manifest)
+        gt.validate_manifest(manifest)
+        manifest["components"].append(dict(first, id="test-over", folder="Test Over", wizard_order=200))
         with self.assertRaisesRegex(gt.ManifestError, "at most 16"):
             gt.validate_manifest(manifest)
 
@@ -728,7 +740,10 @@ class Build(unittest.TestCase):
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
             ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
+            creator = b"NSGA" if artifact_id == "sheepstation-agent" else b"NSGT"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
+                macbinary(ftype=ftype, creator=creator)
+            )
         out = self.tmp / "gt-all.img"
         gt.main(["--out", str(out), "--ca", str(ca), "--artifact-dir", str(art_dir)])
         files = self._files(out.read_bytes())
@@ -744,7 +759,10 @@ class Build(unittest.TestCase):
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
             ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
+            creator = b"NSGA" if artifact_id == "sheepstation-agent" else b"NSGT"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
+                macbinary(ftype=ftype, creator=creator)
+            )
         bundle = self.tmp / "bundle"
         pins = {k: gt.fork_hashes(b"", bytes(256)) for k in gt.ARTIFACT_FILENAMES}
         with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir), \
@@ -765,12 +783,14 @@ class Build(unittest.TestCase):
                 "pointer-extension",
                 "restore-apple-opengl",
                 "set-time-zone",
+                "setup-agent",
                 "setup-guest-tools",
                 "setup-hibernate",
                 "setup-pointer",
                 "setup-printer",
                 "setup-webcam",
                 "shared-folder-helper",
+                "sheepstation-agent",
                 "sheepstation-dock",
                 "sheepstation-settings",
                 "system-preset",
@@ -803,6 +823,7 @@ class Build(unittest.TestCase):
             "get-classic-software": 2,
             "sheepstation-settings": 1,
             "sheepstation-dock": 1,
+            "guest-agent": 1,
             "pointer": 1,
             "webcam": 2,
         })

@@ -42,6 +42,7 @@
 #include "rpc_server.h"
 #include "cpu_pace.h"
 #include "guest_settings_bridge.h"
+#include "../guest_agent_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
 #include "webcam.h"
@@ -974,6 +975,7 @@ static int ns_rpc_handle_save_snapshot(rpc_connection_t *conn) {
 		snprintf(reply, sizeof(reply),
 		         "{\"ok\":false,\"error\":\"invalid clock_policy_mode (expected bit0=resync_rtc, bit1=keep_quiesced)\"}");
 	} else {
+		(void)ns_guest_agent_prepare_snapshot_quiesce();
 		(void)ss_vm_snapshot_save(output_dir, (int)clock_policy_mode,
 		                          reply, sizeof(reply));
 		if (!reply[0]) {
@@ -2142,6 +2144,7 @@ extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
 			expected, due_ms, std::memory_order_acq_rel)) {
 		return;
 	}
+	ns_guest_agent_reset_guest_session();
 	std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
 	ns_rpc_wake_poll_locked();
 }
@@ -2266,6 +2269,29 @@ static int ns_rpc_handle_set_cpu_speed(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+static bool ns_guest_agent_wake_cpu_cb(void *) {
+	return ns_ui_snapshot_wake_cpu();
+}
+
+// #159 C2: Cooperative Guest Agent RPC (active in both NS_ENABLE_DIAGNOSTICS=1 and =0).
+// Replies always carry "trust":"guest-cooperative" and are never a gate verdict.
+static int ns_rpc_handle_guest_agent_request(rpc_connection_t *conn) {
+	char *req_str = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &req_str, RPC_TYPE_INVALID) < 0) {
+		free(req_str);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(req_str);
+		return RPC_ERROR_GENERIC;
+	}
+	const std::string req_json = req_str ? req_str : "";
+	free(req_str);
+	const std::string reply = ns_guest_agent_rpc_request(
+	    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
 #if !NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_dev_only_disabled(rpc_connection_t *conn) {
 	(void)conn;
@@ -2371,6 +2397,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },
 	{ RPC_METHOD_SYNC_GUEST_NAME, ns_rpc_handle_sync_guest_name },
 	{ RPC_METHOD_SET_CPU_SPEED,  ns_rpc_handle_set_cpu_speed },
+	{ RPC_METHOD_GUEST_AGENT_REQUEST, ns_rpc_handle_guest_agent_request },
 };
 
 static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {
@@ -2610,6 +2637,7 @@ void ns_rpc_init_server(void) {
 	}
 	rpc_method_add_callbacks(ns_rpc_server, ns_rpc_methods,
 	                         sizeof(ns_rpc_methods) / sizeof(ns_rpc_methods[0]));
+	ns_guest_agent_configure(MachineGuestAgentArmed(), MachineGuestAgentNonce());
 	ns_ui_snapshot_set_wake_hook(ns_ui_snapshot_wake_cpu);
 
 	if (pipe(ns_rpc_wake_pipe) != 0) {

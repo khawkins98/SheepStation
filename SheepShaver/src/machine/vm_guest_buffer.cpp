@@ -22,6 +22,7 @@
 /* #1959 NS_LOWMEM_WRITE_OBS hook (default NULL = off; contract in ns_lowmem_write_obs.h). */
 ns_lmwo_hook_fn ns_lmwo_hook_vmgb;
 vmgb_span_precheck_fn vmgb_hle_span_precheck;
+vmgb_span_precheck_access_fn vmgb_hle_span_precheck_access;
 
 /* #2017: the SheepMem allocation as DATA, published unconditionally from
  * SheepMem::Init() (main_unix.cpp).  A zero size means "not yet allocated" and
@@ -466,6 +467,9 @@ uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *out_reason,
 	uint32 pa = 0;
 	int arch = -1;	/* -1 = cross-check not run; see the header */
 	uint8_t *host = NULL;
+	const int pending_access = vmgb_pending_access_current();
+	const bool want_write =
+		(pending_access == VMGB_ACCESS_WRITE || pending_access == VMGB_ACCESS_READWRITE);
 
 	/* (1)-(2) ROUTE.  The decision, its order and the #2017 reasoning live in
 	 * vm_guest_buffer_policy.h, where tools/test_hle_guest_span.py compiles it.
@@ -497,11 +501,20 @@ uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *out_reason,
 		const int route = vmgb_route(regions, 3, g_paged_mmu_active ? 1 : 0,
 		                             vmgb_is_mmio, addr, len);
 		if (route != VMGB_ROUTE_SLOW) {
-			if ((route == VMGB_SERVED_HOST_REGION || route == VMGB_SERVED_FLAT_NO_MMU) &&
-			    __builtin_expect(vmgb_hle_span_precheck != NULL, 0) &&
-			    !vmgb_hle_span_precheck(addr, len, &reason, &pa))
-				goto done;
+			if (route == VMGB_SERVED_HOST_REGION || route == VMGB_SERVED_FLAT_NO_MMU) {
+				if (__builtin_expect(vmgb_hle_span_precheck_access != NULL, 0)) {
+					if (!vmgb_hle_span_precheck_access(addr, len, pending_access, &reason, &pa))
+						goto done;
+				} else if (__builtin_expect(vmgb_hle_span_precheck != NULL, 0) &&
+				           !vmgb_hle_span_precheck(addr, len, &reason, &pa)) {
+					goto done;
+				}
+			}
 			reason = route;
+			if (want_write) {
+				if (route == VMGB_SERVED_HOST_REGION || route == VMGB_SERVED_FLAT_NO_MMU)
+					host = (uint8_t *)vm_do_get_real_address_intent(addr, len, NS_XL_HLE_WRITE);
+			} else
 			if (route == VMGB_SERVED_HOST_REGION || route == VMGB_SERVED_FLAT_NO_MMU)
 				host = (uint8_t *)vm_do_get_real_address_width(addr, len);
 			goto done;
@@ -516,8 +529,10 @@ uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *out_reason,
 		reason = VMGB_REFUSED_DR_OFF;
 		goto done;
 	}
-	if (__builtin_expect(vmgb_hle_span_precheck != NULL, 0)) {
-		const int pre = vmgb_hle_span_precheck(addr, len, &reason, &pa);
+	if (__builtin_expect(vmgb_hle_span_precheck_access != NULL || vmgb_hle_span_precheck != NULL, 0)) {
+		const int pre = vmgb_hle_span_precheck_access != NULL
+		    ? vmgb_hle_span_precheck_access(addr, len, pending_access, &reason, &pa)
+		    : vmgb_hle_span_precheck(addr, len, &reason, &pa);
 		if (pre == 0)
 			goto arch_crosscheck;
 		if (pre == 2) {
@@ -526,7 +541,8 @@ uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *out_reason,
 				goto arch_crosscheck;
 			}
 			reason = VMGB_SERVED_TRANSLATED;
-			host = (uint8_t *)vm_do_get_real_address_intent(addr, len, NS_XL_HLE_UNKNOWN);
+			host = (uint8_t *)vm_do_get_real_address_intent(
+			    addr, len, want_write ? NS_XL_HLE_WRITE : NS_XL_HLE_UNKNOWN);
 			if (__builtin_expect(ns_lmwo_hook_vmgb != 0, 0))
 				ns_lmwo_hook_vmgb(NS_LMWO_AGENT_HLE_XLATE, addr, pa, len, 0);
 			goto done;
@@ -613,6 +629,8 @@ uint8_t *vm_guest_buffer_host_access_ex(uint32_t addr, uint32_t len, int access,
         if (out_arch) *out_arch = -1;
         return NULL;
     }
-    // No architectural permission claim: preserve the established host owner.
-    return vm_guest_buffer_host_ex(addr, len, out_reason, out_pa, out_arch);
+    const int prev_access = vmgb_pending_access_exchange(access);
+    uint8_t *const host = vm_guest_buffer_host_ex(addr, len, out_reason, out_pa, out_arch);
+    (void)vmgb_pending_access_exchange(prev_access);
+    return host;
 }

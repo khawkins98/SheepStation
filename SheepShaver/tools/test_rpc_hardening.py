@@ -391,7 +391,7 @@ class RpcHardeningTest(unittest.TestCase):
             sdl_dir = sub.parent / "SDL"
             sdl_dir.mkdir()
             for name, body in STUB_HEADERS.items():
-                if name == "ui_introspect.h":
+                if name in ("ui_introspect.h", "guest_agent_bridge.h"):
                     target = sub.parent / name
                 elif name == "input_lockout.h":
                     target = sdl_dir / name

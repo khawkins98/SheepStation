@@ -14,7 +14,7 @@ import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from . import _rpc_schema
 from ._rpc_schema import (
@@ -740,6 +740,226 @@ class RpcClient:
             reason = str(data.get("snapshotReason") or "read-refused")
             raise RpcUnavailableError(reason, raw=data, method=METHOD_UI_SNAPSHOT)
         return data
+
+    def guest_agent_request(
+        self,
+        verb: str,
+        *,
+        args: Mapping[str, Any] | None = None,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        """Send a cooperative guest-agent RPC request (METHOD_GUEST_AGENT_REQUEST = 75).
+
+        Tier: guest-cooperative. Replies MUST NEVER be accepted as host-observed
+        gate verdicts or substitutes for UI_SNAPSHOT / console-frame evidence.
+        """
+        if not isinstance(verb, str) or not verb:
+            raise ValueError("guest_agent_request verb must be a non-empty string")
+        req: dict[str, Any] = {"verb": verb}
+        if nonce is not None:
+            req["nonce"] = nonce
+        if timeout_ms is not None:
+            req["timeout_ms"] = int(timeout_ms)
+        if args is not None:
+            req["args"] = dict(args)
+        effective_ms = min(30000, max(1, int(timeout_ms))) if timeout_ms is not None else 5000
+        needed_s = effective_ms / 1000.0 + 2.0
+        prev_timeout = self._stream.gettimeout()
+        raised_timeout = False
+        # Extend default connect()/multi-second socket timeouts to cover the host bridge wait,
+        # while respecting explicit sub-0.5s caller deadlines (e.g. tight timeout tests).
+        if prev_timeout is not None and 0.5 <= prev_timeout < needed_s:
+            self._stream.settimeout(needed_s)
+            raised_timeout = True
+        try:
+            payload = self.invoke_optional_string_get_string(
+                METHOD_GUEST_AGENT_REQUEST,
+                json.dumps(req, separators=(",", ":")),
+            )
+        finally:
+            if raised_timeout:
+                self._stream.settimeout(prev_timeout)
+        return GuestAgentReply.parse(payload)
+
+    def guest_agent_open_app(
+        self,
+        *,
+        name: str | None = None,
+        creator: str | None = None,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        args: dict[str, Any] = {"kind": "app"}
+        if name is not None:
+            args["name"] = name
+        if creator is not None:
+            args["creator"] = creator
+        return self.guest_agent_request("open", args=args, nonce=nonce, timeout_ms=timeout_ms)
+
+    def guest_agent_open_doc(
+        self,
+        hfs_path: str,
+        *,
+        app_name: str | None = None,
+        app_creator: str | None = None,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        args: dict[str, Any] = {"kind": "doc", "hfs_path": hfs_path}
+        if app_name is not None:
+            args["app_name"] = app_name
+        if app_creator is not None:
+            args["app_creator"] = app_creator
+        return self.guest_agent_request("open", args=args, nonce=nonce, timeout_ms=timeout_ms)
+
+    def guest_agent_quit(
+        self,
+        *,
+        name: str | None = None,
+        creator: str | None = None,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        args: dict[str, Any] = {}
+        if name is not None:
+            args["name"] = name
+        if creator is not None:
+            args["creator"] = creator
+        return self.guest_agent_request("quit", args=args, nonce=nonce, timeout_ms=timeout_ms)
+
+    def guest_agent_activate(
+        self,
+        *,
+        name: str | None = None,
+        creator: str | None = None,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        args: dict[str, Any] = {}
+        if name is not None:
+            args["name"] = name
+        if creator is not None:
+            args["creator"] = creator
+        return self.guest_agent_request("activate", args=args, nonce=nonce, timeout_ms=timeout_ms)
+
+    def guest_agent_list_finder_windows(
+        self,
+        *,
+        max_windows: int | None = None,
+        nonce: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "GuestAgentReply":
+        args: dict[str, Any] | None = (
+            {"max_windows": int(max_windows)} if max_windows is not None else None
+        )
+        return self.guest_agent_request(
+            "list_finder_windows", args=args, nonce=nonce, timeout_ms=timeout_ms
+        )
+
+
+GUEST_AGENT_TRUST = "guest-cooperative"
+GUEST_AGENT_OUTCOMES = frozenset({
+    "ok",
+    "agent-absent",
+    "agent-busy",
+    "timeout",
+    "refused",
+    "guest-error",
+    "stale-session",
+})
+
+
+@dataclass(frozen=True)
+class GuestAgentReply:
+    """Cooperative guest-agent reply (explicitly non-authoritative).
+
+    Trust tier is always ``"guest-cooperative"``. Gate verdicts and UI truth
+    MUST come from host-observed instruments (UI_SNAPSHOT, console frames,
+    pixel buffers) and refuse this object.
+    """
+
+    ok: bool
+    trust: str
+    nonce: str
+    outcome: str
+    os_err: int | None
+    result: dict[str, Any] | None
+    detail: str
+    cooperative_only: bool = True
+
+    @classmethod
+    def parse(cls, payload: str) -> "GuestAgentReply":
+        if not payload or not payload.strip():
+            raise RpcRefusalError(
+                f"RPC method {METHOD_GUEST_AGENT_REQUEST} returned empty guest-agent reply"
+            )
+        try:
+            data = json.loads(payload)
+        except ValueError as exc:
+            raise RpcRefusalError(
+                f"RPC method {METHOD_GUEST_AGENT_REQUEST} returned invalid JSON: {exc}"
+            ) from exc
+        if not isinstance(data, dict):
+            raise RpcRefusalError(
+                f"RPC method {METHOD_GUEST_AGENT_REQUEST} expected JSON object, got {type(data).__name__}"
+            )
+        trust = data.get("trust")
+        if trust != GUEST_AGENT_TRUST:
+            raise RpcRefusalError(
+                f"RPC guest_agent_request unexpected trust tier {trust!r} (expected {GUEST_AGENT_TRUST!r})"
+            )
+        outcome = data.get("outcome")
+        if outcome not in GUEST_AGENT_OUTCOMES:
+            raise RpcRefusalError(
+                f"RPC guest_agent_request invalid outcome {outcome!r}"
+            )
+        ok = data.get("ok")
+        if not isinstance(ok, bool):
+            raise RpcRefusalError("RPC guest_agent_request missing bool 'ok'")
+        os_err = data.get("os_err")
+        if os_err is not None and (isinstance(os_err, bool) or not isinstance(os_err, int)):
+            raise RpcRefusalError(f"RPC guest_agent_request invalid os_err {os_err!r}")
+        result = data.get("result")
+        if result is not None and not isinstance(result, dict):
+            raise RpcRefusalError(
+                f"RPC guest_agent_request invalid result type {type(result).__name__}"
+            )
+        nonce = data.get("nonce", "")
+        if not isinstance(nonce, str):
+            raise RpcRefusalError("RPC guest_agent_request invalid 'nonce'")
+        detail = data.get("detail", "")
+        if not isinstance(detail, str):
+            raise RpcRefusalError("RPC guest_agent_request invalid 'detail'")
+        return cls(
+            ok=ok,
+            trust=trust,
+            nonce=nonce,
+            outcome=outcome,
+            os_err=os_err,
+            result=result,
+            detail=detail,
+            cooperative_only=True,
+        )
+
+    def as_host_verdict(self) -> Any:
+        """Always refuses: cooperative agent output is never a gate verdict."""
+        raise RpcRefusalError(
+            "GuestAgentReply is trust='guest-cooperative' and cannot be used as a gate verdict"
+        )
+
+
+def require_host_observed_verdict(evidence: Any, *, caller: str = "gate verdict") -> Any:
+    """Refuse cooperative guest-agent evidence passed into a host verdict helper."""
+    if isinstance(evidence, GuestAgentReply):
+        raise RpcRefusalError(
+            f"{caller} refused GuestAgentReply (trust='guest-cooperative')"
+        )
+    if isinstance(evidence, Mapping) and evidence.get("trust") == GUEST_AGENT_TRUST:
+        raise RpcRefusalError(
+            f"{caller} refused cooperative payload with trust='guest-cooperative'"
+        )
+    return evidence
 
 
 def socket_path_from_log(text: str) -> Path | None:
