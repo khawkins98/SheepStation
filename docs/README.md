@@ -64,7 +64,8 @@ Several of these are **binding**. Read them before a change of any size, not aft
 |---|---|
 | [`dev/HANDOFF.md`](dev/HANDOFF.md) | **The live entry point**: the RIGHT NOW box, §3 "What not to trust", and background. |
 | [`dev/AGENT-CONTEXT.md`](dev/AGENT-CONTEXT.md) | Standing machine-layer facts: boot safety, execution and address caveats, tool routing, oracle limits. |
-| [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md) | **The one process page** (binding), including [Working with agents](dev/HOW-WE-WORK.md#working-with-agents). |
+| [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md) | **Measurement, claiming, and verdict-boundary rules** (binding), including [Working with agents](dev/HOW-WE-WORK.md#working-with-agents). |
+| [`dev/MAINTAINER-RUNBOOK.md`](dev/MAINTAINER-RUNBOOK.md) | **Internal maintainer and swarm runbook**: host specifics, lock internals, merge trains, stacked-PR recovery, and swarm prompt templates. |
 | [`dev/FALSIFICATION-LEDGER.md`](dev/FALSIFICATION-LEDGER.md) | Binding rule for closing hypotheses so investigations converge (backed by [`dev/ledger-cause.json`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/ledger-cause.json)). |
 | [`dev/NESTED-EMULOP-AUDIT.md`](dev/NESTED-EMULOP-AUDIT.md) | Nested guest calls under interrupt deferral ([#3752](https://github.com/khawkins98/NewSheep/issues/3752)), measured workloads and open coverage. |
 | [`dev/PRODUCER-SIDE-DEFECTS.md`](dev/PRODUCER-SIDE-DEFECTS.md) | The most expensive recurring bug class: the defect is in what *we* publish to a faithful guest and ROM, and the differential to run first. |

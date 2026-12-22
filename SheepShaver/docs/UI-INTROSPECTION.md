@@ -19,9 +19,10 @@ executes guest query traps. Ordinary Backend A snapshots and plain/nonce-only
 `NS_UI_DUMP_DIR` or `RPC_METHOD_UI_SNAPSHOT` execute on the `OP_IDLE_TIME` EMUL_OP
 seam after `[READY]` when explicitly env-armed.
 
-The key property: classic Mac global screen coordinates map 1:1 to the VNC framebuffer. Every
-rect this tool emits is directly clickable over VNC — no coordinate translation, no screenshot,
-no OCR.
+The key property: classic Mac global screen coordinates map 1:1 to the guest display
+framebuffer (and shared-memory `CONSOLE_FRAME` captures). Every rect this tool emits is directly
+clickable through the native console (`RpcConsole`), `UiDriver`, or SheepStation MCP tools without
+coordinate translation, screenshots, or OCR.
 
 **Three consumers (current + future):**
 1. **E2E test harness** — click an element by name; assert which dialog is showing; check
@@ -210,7 +211,7 @@ the census only; it cannot distinguish normal Quit from an application crash.
 The observer runs on the CPU thread's idle EMUL_OP path, independently of JIT/interpreter dispatch
 lane. It is blind when that path is not serviced. It may page or perturb scheduling. A finite
 call count cannot interrupt a nested trap that fails to return: retain the runner's outer timeout,
-periodic passive VNC captures and a terminal frame. `[PROCESS-CENSUS] BEGIN/END` bind nonce and
+periodic passive console frame captures and a terminal frame. `[PROCESS-CENSUS] BEGIN/END` bind nonce and
 sequence; `CALL/RETURN` identify a pending selector. Missing END/reply means **UNMEASURED**, not
 process absence. No guest-state mutation is used to make a call return.
 
@@ -322,7 +323,7 @@ if "menuBar" in snap.raw:   # Plan 2+
 | `nonce` | string | Echoed from the request; truncated to 64 chars |
 | `ticks` | integer | `LMGetTicks()` at snapshot time (guest low-mem `0x016A`) |
 | `sysVersion` | string | e.g. `"8.6.0"` — decoded from `SysVersion` at `0x015A` |
-| `coords` | string | Always `"global"` — rects are screen-global / VNC pixels |
+| `coords` | string | Always `"global"`: rects are screen-global / console framebuffer pixels |
 | `text` | string | Always `"utf-8"` — titles are MacRoman-decoded to UTF-8 |
 | `dserrCode` | object | On the same UI snapshot request, samples the two bytes at guest low-memory `$AF0` through a copied typed READ2 (`source:typed guest READ2`; older receipts name `ReadMacInt16`). `address`, `source`, and `view` identify the read; `status` is `readable` with a four-digit `valueHex`, or `unavailable` with `valueHex:null` if the declared RAM view does not cover both bytes. `0000` and `ffff` can be initialization/clear values, not system errors. This is one sample, not a write trace or proof of an alert's cause; feature-detect the field on older snapshots. |
 | `hiliteRGB` | object | Same shape as `dserrCode`, for the six bytes of the low-memory highlight colour `HiliteRGB` at `$0DA0` (`source:copied guest READ6`). `valueHex` is 12 lowercase hex digits, R,G,B as big-endian 16-bit components; QEMU mac99 reads `ccccccccffff` (factory lavender, [#2681](https://github.com/khawkins98/NewSheep/issues/2681)). `unavailable` with `valueHex:null` means the RAM view did not cover the bytes, not black. A read-only sample: it never writes the cell and does not say who wrote the value. `Snapshot.hilite_rgb` returns `(r, g, b)` or `None`. |
@@ -414,7 +415,7 @@ same convention Plan 2e established for `liveState`.
 **Dialog items (Plan 2a, shipped 2026-06-06):** dialog windows (`isDialog:true`) additionally emit
 `refCon` (int32), `defaultItem` (int16, the `aDefItem` number), and an `items` array — one entry per
 DITL item with `index` (1-based), `type` (`button`/`checkbox`/`radio`/`control`/`staticText`/
-`editText`/`popupMenu`/`icon`/`picture`/`userItem`), `rect` (**globalized**, VNC-clickable), `enabled` (false when
+`editText`/`popupMenu`/`icon`/`picture`/`userItem`), `rect` (**globalized**, console-clickable), `enabled` (false when
 the DITL `itemDisable` bit is set), `text` (for button/checkbox/radio/static/edit types), and
 `default:true` on the default item. Live-verified against the Speedometer choose-disk dialog (8 items,
 `OK`/`Cancel` titles, `refCon='sped'`). Consume via `Window.items` / `find_item` / `click_item`.
@@ -451,7 +452,7 @@ Finder desktop window carries `role:"desktop"`. Consume via `Snapshot.menu_bar`,
 the `ControlRecord` chain (`nextControl`/`contrlRect`/`contrlHilite`/`contrlValue`/`contrlTitle`, the
 same `ControlRecord` layout Plan 2b uses for dialog control state). Each control becomes an item with
 the **same schema** as dialog items — `type` (`button` when the control has a title, else `control`),
-`rect` (globalized, VNC-clickable), `enabled` (`hilite != 255`), `value`, `hilite`, and `text` — so
+`rect` (globalized, console-clickable), `enabled` (`hilite != 255`), `value`, `hilite`, and `text`, so
 `find_item`/`click_item`/`assert_window` work on any window, not just dialogs. (Dialog windows stay on
 the richer DITL path; this is the `else` branch.) This closes the gap that blind-Return papered over
 when driving the Apple Installer: its **"Continue"/"Install" buttons** are document-window controls,
@@ -639,29 +640,29 @@ coordinates: it fails with a message naming what IS on screen, and it survives l
 | `assert_window(snap, *, title=…, title_contains=…, window_class=…)` | `Window`; `AssertionError` listing what is on screen | Gate a step on the right window actually being up. |
 | `find_item(win, *, text=…, text_contains=…, type=…, default=…, actionable=…)` | `Item`; `AssertionError` listing the items present | Locate a button/checkbox/field in a window or dialog. `actionable=True` filters to [#1046](https://github.com/khawkins98/NewSheep/issues/1046)-proven-safe items. |
 | `default_button(win)` | `Item \| None` | **[#1046](https://github.com/khawkins98/NewSheep/issues/1046).** The dialog's default button, but only if it is actually `actionable` right now — `None` for a hidden/dimmed/unavailable default (never blind-Return one). |
-| `click_item(vnc, snap, win, *, settle=0.2, **criteria)` | clicked `(x, y)` | **Click a control by name.** Refuses if the window is occluded/behind a modal, the item is disabled, **hidden** (`+16384`), or `actionable is False` — naming the reason. |
-| `click_window(vnc, snap, win)` | clicked `(x, y)` | Click a window itself (focus/raise), refusing if not clickable. |
+| `click_item(console, snap, win, *, settle=0.2, **criteria)` | clicked `(x, y)` | **Click a control by name.** Refuses if the window is occluded/behind a modal, the item is disabled, **hidden** (`+16384`), or `actionable is False`, naming the reason. |
+| `click_window(console, snap, win)` | clicked `(x, y)` | Click a window itself (focus/raise), refusing if not clickable. |
 | `find_menu_item(snap, text, *, menu=…)` | `MenuItem`; `AssertionError` | Locate a menu command; use `.cmd_key` to fire it as a ⌘-combo. |
 
 ```python
 snap = uidump.wait_for_window(dump_dir, title_contains="Installer", timeout=60.0)
 win  = uidump.assert_window(snap, title_contains="Installer")
-uidump.click_item(vnc, snap, win, text="Continue")       # by NAME, not coordinates
+uidump.click_item(console, snap, win, text="Continue")       # by NAME, not coordinates
 ```
 
 ### Finder navigation
 
 Finder icons are not introspectable (§8.1), so opening a disk, folder, or application means
-type-to-select + ⌘O. Use these rather than open-coding it — the exchange is lossy and must
+type-to-select + ⌘O. Use these rather than open-coding it: the exchange is lossy and must
 converge, not sleep.
 
 | Function | Notes |
 |----------|-------|
-| `finder_open(vnc, name, *, select_settle=2.0)` | Fire-and-forget: types `name`, then ⌘O. Confirms nothing. Only correct when no window titled `name` will appear — e.g. launching an **application**, where the caller converges on the front-app event instead. |
-| `finder_open_and_wait(vnc, dump_dir, name, *, window_title=None, title_contains=None, attempts=3, timeout=15.0, close_stale_front=False, parent_title=None, alive=None)` | **The one to use.** Opens, then polls for the resulting window; returns the `Snapshot` containing it. Retries a dropped type-to-select (Escape between attempts). Raises `TimeoutError` naming what IS on screen. |
+| `finder_open(console, name, *, select_settle=2.0)` | Fire-and-forget: types `name`, then ⌘O. Confirms nothing. Only correct when no window titled `name` will appear (e.g. launching an **application**, where the caller converges on the front-app event instead). |
+| `finder_open_and_wait(console, dump_dir, name, *, window_title=None, title_contains=None, attempts=3, timeout=15.0, close_stale_front=False, parent_title=None, alive=None)` | **The one to use.** Opens, then polls for the resulting window; returns the `Snapshot` containing it. Retries a dropped type-to-select (Escape between attempts). Raises `TimeoutError` naming what IS on screen. |
 
 Match the resulting window with either `window_title` (exact, defaults to `name`) or
-`title_contains` (substring) — the latter for a document that opens in an application whose
+`title_contains` (substring): the latter for a document that opens in an application whose
 window title decorates the filename. `alive=lambda: proc.poll() is None` fails fast on a dead
 emulator and reports it as an **exit** rather than as a Finder failure.
 
@@ -669,14 +670,14 @@ emulator and reports it as an **exit** rather than as a Finder failure.
 recovery closes (⌘W) a front window that is neither the target nor `parent_title`, because
 type-to-select addresses the *front* window's contents. Without `parent_title` the recovery
 closes the very folder you are typing into, and every later attempt then types at whatever was
-behind it — turning one transient miss into a guaranteed failure. Leave the flag off entirely
+behind it, turning one transient miss into a guaranteed failure. Leave the flag off entirely
 when opening from the desktop; closing a window unasked is destructive.
 
 ```python
 # Open a volume, then a folder INSIDE it. The volume is legitimately front, so it must be
 # named as the parent -- otherwise a single miss closes it and no retry can recover.
-uidump.finder_open_and_wait(vnc, dump_dir, "Mac OS 9.2.2", alive=lambda: proc.poll() is None)
-uidump.finder_open_and_wait(vnc, dump_dir, "Applications",
+uidump.finder_open_and_wait(console, dump_dir, "Mac OS 9.2.2", alive=lambda: proc.poll() is None)
+uidump.finder_open_and_wait(console, dump_dir, "Applications",
                             close_stale_front=True, parent_title="Mac OS 9.2.2")
 ```
 
@@ -863,7 +864,7 @@ window or a control in one of those two chains does not exist to this tool.** In
 **Finder desktop and folder icons are NOT enumerated.** Finder draws its icons itself; they are
 not `ControlRecord`s and they are not windows. So there is no `Item` to match and
 `find_item`/`click_item` cannot address a disk, folder, or application by name. This is why
-harness code opens things by *typing* — `vnc.type_text(name)` (Finder type-to-select) followed by
+harness code opens things by *typing* (`console.type_text(name)`, Finder type-to-select, followed by
 `⌘O` — instead of clicking an element. Use `uidump.finder_open_and_wait()` (§6) rather than
 open-coding that exchange: type-to-select is asynchronous and lossy on the NewWorld input path, so
 the open must **converge** on the resulting window rather than trust a fixed sleep.
@@ -1030,7 +1031,7 @@ For the full action plan and prioritized queue, see
   time — use the slot protocol to end your own run cleanly: `SheepShaver/tools/ss-reap.sh`
   reaps stale, PID-verified leases; never kill by name, since other agents/users may have
   live runs on the same machine. See `SheepShaver/tools/README-slots.md`).
-- Compare against a VNC screenshot. Rects should visually overlay the drawn windows. A
+- Compare against a console frame capture (`RpcConsole.capture()` or `inspect_ui.py`). Rects should visually overlay the drawn windows. A
   systematic offset usually means the `CrsrPin` screen bounds are reading from a stale or
   pre-init low-mem area — only request snapshots after `[READY]`.
 - Use `SheepShaver/e2e/inspect_ui.py` (`sse2e/inspect_ui.py`) to dump an annotated PNG overlay

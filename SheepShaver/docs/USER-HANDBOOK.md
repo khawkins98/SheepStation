@@ -21,6 +21,7 @@ they have worked in testing, but your mileage may vary; the
 - [Networking](#networking): [internet](#connect-mac-os-922-to-the-internet),
   [secure websites (SheepSSL)](#secure-websites-sheepssl), [VDE](#vde-virtual-distributed-ethernet)
 - [Guest Tools & Setup Wizard](#guest-tools--setup-wizard)
+- [Automation (MCP)](#automation-mcp)
 - [Troubleshooting](#troubleshooting), including
   [bug reports and personal information](#bug-reports-and-personal-information)
 
@@ -137,10 +138,11 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 > skips the settings dialog, never making a run headless. The native SDL guest window hides when
 > `NS_SDL_HIDE_WINDOW=1` is set (window only; e2e lanes set it via `NS_E2E_HIDE_WINDOW=1`) or when
 > `NS_SILICONSHEEP_CONSOLE` is set, which also selects the SheepStation VNC modifier profile.
-> `NS_SILICONSHEEP_SHOW_SDL=1` shows it anyway. Capture guest
-> pixels via VNC (`vncserver true`): native macOS window captures of the SDL window can fail
-> (`could not create image from window`) while visible. `[WINDOW] intent` and `[WINDOW] created`
-> log requested vs SDL flags, not on-screen presence.
+> `NS_SILICONSHEEP_SHOW_SDL=1` shows it anyway. Capture guest pixels via the native console
+> (`CONSOLE_FRAME` SHM / `RpcConsole.capture()` or SheepStation screenshots; VNC `vncserver true`
+> is optional and compiled out of `--without-vnc` release builds): native macOS window captures of
+> the SDL window can fail (`could not create image from window`) while visible. `[WINDOW] intent`
+> and `[WINDOW] created` log requested vs SDL flags, not on-screen presence.
 
 ## PRAM and NVRAM settings
 
@@ -744,6 +746,39 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
   from the Guest Tools copy or drag `SheepStation Settings` out of `System Folder:Control Panels`
   (or `System Folder:Apple Menu Items`) into the Trash. No extensions, INITs, or preferences files
   are installed.
+- **SheepStation Agent:** drag `SheepStation Agent` out of `System Folder:Startup Items` to the
+  Trash and restart Mac OS 9, or run **Setup Agent** from Guest Tools and choose **Remove**.
+
+## Automation (MCP)
+
+SheepStation includes an opt-in local **Model Context Protocol (MCP)** server so desktop AI clients
+(such as Claude Desktop, Cursor, or Codex) can inspect UI structure, capture frames, send input,
+or run allowlisted Guest Agent actions when you explicitly allow it.
+
+- **Off by default per Mac:** Nothing listens until you enable **Allow automation (MCP)** in
+  **Mac Settings -> Automation (MCP)** for at least one Mac.
+- **Local-only transport:** Paired clients connect via `SheepStation.app/Contents/MacOS/mcp-stdio-bridge`
+  over a private user-only (`0600`) Unix socket. No TCP or HTTP port is opened.
+- **Pairing tokens:** Open **SheepStation -> Settings... -> Automation (MCP)** and click **Pair New
+  Client...** to create a client label and one-time `ssmcp_v1_...` token.
+- **Separate consent prompts:** Each client starts with zero permissions and must ask per Mac and
+  per capability: **Observe UI structure** (window titles, menus, controls, process list), **Share
+  screen content** (kept separate because screenshots can show open documents), **Control keyboard
+  and mouse**, **Run Guest Agent actions** (`open`, `activate`, `quit`, `list Finder windows`), and
+  **Control Mac lifecycle** (pause, snapshot, restart, shut down). Choose **Deny**, **Deny for This
+  Session**, **Allow This Session**, or **Always Allow**. Host filesystem paths are stripped from
+  MCP replies.
+- **Your input always wins:** Active control shows **Remote Control active** in the Library and
+  `[Remote Control: <Client>]` in the running Mac's title bar, with a **Stop Control** button.
+  Moving the mouse or typing in the Mac window immediately pauses MCP automation.
+- **Audit log and instant revocation:** Every call and refusal is recorded in **SheepStation ->
+  Settings... -> Automation (MCP) -> Audit log** (filter by client or Mac, **Export as Text...**,
+  or **Clear Log...**). Revoking a client, clicking **Revoke All Clients...**, or turning off
+  **Allow automation (MCP)** terminates live sessions immediately (and removes the socket when no
+  Mac has MCP enabled).
+- **Guest Agent note:** Toggling **Allow automation (MCP)** ON while a Mac is running enables
+  host-side MCP tools immediately; cooperative Guest Agent verbs (`SheepStation Agent`, optional in
+  Guest Tools) take effect after restarting that Mac so the launch-time arming nonce is set.
 
 ## Performance
 

@@ -1,97 +1,124 @@
-# Driving the classic-Mac guest from code — the `sse2e` agent API
+# Driving the classic-Mac guest from code: the guest-driving API
 
-> **Status:** Reference (`origin/main` shipped surface). For the `#3537` 4-layer `sse2e/` module
-> architecture (Waves 1–3 shipped on `origin/main`), failure-bundle schema, and Layer 1–4
-> contracts (`session`, `guards`, `failure_bundle`, `waits`, `driver`, `menus`, `finder`,
-> `file_dialog`, `ocr`, `journey`), see [`ARCHITECTURE.md`](ARCHITECTURE.md). Repo Python observes
-> and drives SheepShaver through `sse2e` (`UiDriver` / `GuestSession` / `uidump` / `vnc`); no MCP
-> server is needed.
+> **Status:** Reference (transport-neutral native console default, `#154` / `#163`). For the `#3537`
+> 4-layer `sse2e/` module architecture, failure-bundle schema, and Layer 1-4 contracts
+> (`session`, `guards`, `failure_bundle`, `waits`, `driver`, `menus`, `finder`, `file_dialog`,
+> `ocr`, `journey`), see [`ARCHITECTURE.md`](ARCHITECTURE.md). For the full RPC read-method table,
+> trust tiers, refusal meanings, and timeouts, see
+> [RPC Guest-State Read API Reference](../docs/UI-INTROSPECTION.md#rpc-guest-state-read-api-reference).
 
-## The two sensors + the actuator
+## Layering: E2E harness vs. in-app MCP server
 
-| | Module | Use it for |
+SheepStation uses one owner-bound C2.0 engine RPC (`SheepShaver/src/Unix/rpc.h`) across both
+guest-driving stacks:
+
+1. **Deterministic E2E / CI harness (`sse2e`):** Python runners drive and verify Mac OS 9.2.2
+   through `GuestSession.attach_console()` -> `RpcConsole` (owner-bound C2.0 Unix-socket RPC for
+   input and `CONSOLE_FRAME` shared-memory frames for capture, the default `shm` transport since
+   Wave 4 `#156`; `--without-vnc` release builds ship zero VNC dependencies).
+2. **In-app MCP server (`SheepStation/src-tauri/src/mcp/`):** Opt-in, off by default per Mac in
+   SheepStation Settings, built around a Tauri-free Rust core (`mcp-stdio-bridge` over a `0600`
+   Unix socket, per-client pairing tokens, per-capability consent, persistent audit log, and
+   immediate revocation). A separate `mcp-headless` binary links the same core for dev/CI use.
+3. **Cooperative Guest Agent (`SheepStation Agent`, C2 `#159`):** Optional background-only Mac OS 9
+   app (unchecked by default in Guest Tools v14, inert without the `'SHST'`/`'Baah'` host guard)
+   polled over `OP_DEBUG_STR` (`0xfe67`) when armed per session (`NS_GUEST_AGENT_ARM=1` + nonce)
+   and reached through `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`).
+
+## Capability tiers
+
+Keep capability tiers distinct across code, docs, and tool descriptions:
+
+| Tier | Examples | Trust & gate eligibility |
 |---|---|---|
-| **Structured introspection** | `sse2e.uidump` | windows / dialogs / controls / menus as objects with **global (VNC-clickable) coords** — find & click by *name*. Best for dialog/standard apps. |
-| **Screenshot + perceptual hash** | `sse2e.vnc.capture` + `sse2e.imagecmp` | "what's on screen / has it changed / who owns the menu bar" — the fallback when introspection can't see an app (Carbon/fullscreen — see Gotchas). |
-| **Input** | `sse2e.vnc` | `click(x,y)`, `menu_select(...)`, `key(name)`, `type_text(s)`, `capture(path)`. |
+| **Host-observed, read-only** | Plain `UI_SNAPSHOT` (`17`), `VOLUME_LIST` (`37`), `INPUT_CURSOR_POINT` (`41`), `CONSOLE_FRAME` (`46`) SHM, `SUBSCRIBE_EVENTS` (`48`), `GET_WINDOW_FRAME` (`51`), `GET_VM_SLEEP` (`61`), `GET_SNAPSHOT_STATUS` (`66`), `GET_SEAMLESS` (`68`), `GET_MEDIA_CAPTURE` (`70`), `EXTFS_LIST_ROOTS` (`71`), `GET_STATS` (`14`) | **Witness-grade.** Reads host state or bounded guest memory without running guest Toolbox traps. |
+| **Host-initiated guest queries** | `UI_SNAPSHOT` with `ownership:"foreground-v1"` or `processes:"census-v1"` (and optional `dialogText:"static-v1"`) | **Witness-grade only** with nonce binding, guest-owned buffer guards/disposal receipts, clear `DSErrCode [$AF0]`, and named-arm qualification (`9.2.2 x v02.28`). |
+| **Guest-cooperative** | `RPC_METHOD_GUEST_AGENT_REQUEST` (`75`: `open`, `quit`, `activate`, `list_finder_windows`) | **Setup and convenience only; never a gate verdict.** Confirm effects with host-observed witnesses. |
+| **Dev-only (compiled out of releases)** | `READ_MEMORY` (`15`), `DUMP_REGISTERS` (`16`), `MEM_SEARCH` (`23`), `MEM_READ_JSON` (`24`), `RUNTIME_PC_PROBE` (`43`), `CPU_STATE_SNAPSHOT` (`44`), `SET_PREF` (`10`) | Excluded from release MCP builds (`mcp-dev-tools` cargo feature off) and release engine builds (`NS_ENABLE_DIAGNOSTICS=0`). |
 
-## Read API (`sse2e.uidump`)
+## Sensors and actuators (`sse2e`)
+
+| Role | Module | Use it for |
+|---|---|---|
+| **Structured introspection** | `sse2e.uidump` / `RpcClient.ui_snapshot()` | Windows, dialogs, controls, and menus with global console-clickable coordinates: find and click by name. Best for dialogs and standard Classic apps. |
+| **Framebuffer capture + pHash** | `RpcConsole.capture()` / `capture_region()` + `sse2e.imagecmp` | "What is on screen / did it change / who owns the menu bar" fallback when introspection cannot see Carbon/fullscreen apps (see gotchas). |
+| **Input** | `RpcConsole` (`sse2e.console_frame`) + `UiDriver` (`sse2e.driver`) | `click(x, y)`, `click_when_converged(...)`, `menu_select(...)`, `held_menu_review_select(...)`, `key(name)`, `type_text(s)`, `capture(path)`, `capture_region(rect, path)`. |
+
+## Read API (`sse2e.uidump` and `RpcClient`)
 
 ```python
 from sse2e import uidump
 
-snap = uidump.snapshot(dump_dir, timeout=5.0)   # one Backend-A snapshot (see "how it connects" below)
+snap = uidump.snapshot(dump_dir, timeout=5.0)   # or UiDriver / RpcClient.ui_snapshot(nonce=...)
 snap.front_window()            # -> Window | None
 snap.front_dialog()            # -> the frontmost dialogKind Window | None
 snap.find(title_contains="Speedometer")          # -> [Window]
 snap.menu_bar                  # -> MenuBar (.menus, .menu("File"))
 snap.screen_depth()            # -> int (1/2/4/8/16/32)
-print(snap.render())           # ASCII dump of the whole UI (great for an agent to "look")
-
-# Objects: Window(.title, .window_class, .is_dialog, .visible, .active, .items, .content_bounds ...),
-#          Item(.type, .text, .rect (.center), .enabled, .value, .hilite, .popup, .checked, .dimmed, .default),
-#          PopupInventory(.available, .reason, .menu_id, .selected_index, .selected_label, .items),
-#          MenuBar/Menu/MenuItem(.text, .cmd_key, .enabled); Menu also has .left/.width/.height.
+print(snap.render())           # ASCII dump of the whole UI
 
 # Convenience finders / waiters:
-win  = uidump.wait_for_window(dump_dir, title_contains="Save", timeout=10)   # poll until it appears
-win  = uidump.assert_window(snap, title_contains="Speedometer")              # raise if absent
-item = uidump.find_item(win, text="OK")                                      # a control by name
-mi   = uidump.find_menu_item(snap, "Open", menu="File")                      # a menu item (+ .cmd_key)
+win  = uidump.wait_for_window(dump_dir, title_contains="Save", timeout=10)
+win  = uidump.assert_window(snap, title_contains="Speedometer")
+item = uidump.find_item(win, text="OK")
+mi   = uidump.find_menu_item(snap, "Open", menu="File")
 ```
 
-For a standard Classic popup CDEF, `item.popup.available` means Backend A authenticated the menu ID,
-1-based selection, and selected-label/control-title equality. `.items` contains ordered
-`.label`/`.enabled` choices. An untrusted walk has `available == False` and a reason, never a partial
-inventory. These fields describe choices, not clickable row geometry.
+For a standard Classic popup CDEF, `item.popup.available` means Backend A authenticated the
+menu ID, 1-based selection, and selected-label/control-title equality. `.items` contains ordered
+`.label`/`.enabled` choices; untrusted walks return `available == False` with a reason, never a
+partial inventory.
 
-### Live item state ([#1046](https://github.com/khawkins98/NewSheep/issues/1046)) — `.rect`/`.text` are now "best available", not just the DITL template
+Typed read wrappers in `sse2e.rpc.RpcClient` (`ui_snapshot`, `volume_list`, `input_cursor_point`,
+`get_window_frame`, `get_vm_sleep`, `get_snapshot_status`, `get_seamless`, `get_media_capture`,
+`extfs_list_roots`, `get_stats`) and `SheepStation/src-tauri/src/rpc_client.rs` share generated
+method IDs and capability-tier tables from `tools/rpc_schema.json`. Timeouts and explicit
+unavailability (`snapshotStatus:"UNAVAILABLE"`) raise `RpcTimeoutError` / `RpcUnavailableError`
+rather than returning empty results. See the
+[RPC Guest-State Read API Reference](../docs/UI-INTROSPECTION.md#rpc-guest-state-read-api-reference).
 
-`Item.rect`/`.text` prefer a live ControlRecord, ParamText, or focused TERecord over the authored
-resource template; `Item.authored` retains that template. Items also expose `.hidden` (classic
-`+16384` `HideDialogItem`), `.on_screen`, `.actionable` (control, live, visible, unhidden, undimmed,
-and enabled; always `False` for non-controls), `.live_state`, and non-live `.live_reason`.
-All are `None` on pre-[#1046](https://github.com/khawkins98/NewSheep/issues/1046) snapshots: absence is never "actionable."
+### Live item state (`#1046`)
+
+`Item.rect`/`.text` prefer a live `ControlRecord`, `ParamText`, or focused `TERecord` over the
+authored DITL template (`Item.authored`). Items also expose `.hidden` (`+16384` `HideDialogItem`),
+`.on_screen`, `.actionable` (control, live, visible, unhidden, undimmed, and enabled; always
+`False` for non-controls), `.live_state`, and `.live_reason`.
 
 ```python
-default = uidump.default_button(win)          # the default button, but ONLY if actionable; else None
+default = uidump.default_button(win)          # only if actionable; else None
 if default is not None:
-    uidump.click_item(v, snap, win, default=True)   # click_item ALSO refuses hidden/non-actionable
+    uidump.click_item(console, snap, win, default=True)   # refuses hidden/non-actionable items
 ```
 
-`click_item()` now refuses (naming the reason) a hidden item or one with `actionable is False`, in
-addition to its existing disabled/occluded-modal checks. `find_item(..., actionable=True)` filters
-to items [#1046](https://github.com/khawkins98/NewSheep/issues/1046) has proven safe to click. See [SheepShaver/docs/UI-INTROSPECTION.md](../docs/UI-INTROSPECTION.md#live-item-state-plan-2e-1046)
-for the full field contract and why this exists ([#1027](https://github.com/khawkins98/NewSheep/issues/1027)'s stuck-alert bug: a reported default-button rect
-was the authored template, not where the live control actually was).
+See [UI-INTROSPECTION.md](../docs/UI-INTROSPECTION.md#live-item-state-plan-2e-1046) for the full
+field contract.
 
-## Act API (`sse2e.vnc` + the click helpers)
+## Act API (`RpcConsole` + `uidump` helpers)
+
+`GuestSession.attach_console()` (and `session.open_console_for_log()`) defaults to `shm`
+(`RpcConsole` over owner-bound C2.0 RPC + `CONSOLE_FRAME` SHM). Pass `NS_CONSOLE_OWNER_PID` and
+`NS_CONSOLE_MANAGED=1` when launching `SheepShaver` directly (`session.apply_console_transport_env`
+handles this automatically):
 
 ```python
-from sse2e import newworld, uidump
-from sse2e.vnc import Vnc
+from sse2e import rpc, session, uidump
 
-# Read the slot/run VNC port from prefs (never hardcode 5950), or use GuestSession / UiDriver:
-port = int(newworld.pref_value(run_dir / "prefs", "vncport"))
-v = Vnc(port=port)
-v.click(*item.rect.center)     # click a control found above
-v.type_text("AltiVec"); v.key("super-o")   # Finder type-select launch (type name -> Cmd-O)
-v.key("enter"); v.capture("/tmp/shot.png")
+console = session.open_console_for_log(boot_log, timeout=15.0)
+console.click(*item.rect.center)
+console.type_text("AltiVec")
+console.key("super-o")
+console.capture("/tmp/shot.png")
 
-# Or let uidump find + click in one call:
-uidump.click_item(v, snap, win, text="Continue")   # find the named control, click its center
-uidump.click_window(v, snap, win)                  # click a window's clickable point
+# Or let uidump find + click by name:
+uidump.click_item(console, snap, win, text="Continue")
+uidump.click_window(console, snap, win)
 ```
 
-Classic pull-down menus need a held-button gesture. `menu_select(menu_x, item_x, item_y)` keeps the
-button down from title to item; two `click()` calls can dismiss the menu or select an intermediate
-position on NewWorld's relative ADB bridge. The wrapper limits vncdotool's drag to 20 steps so it
-finishes within the transport timeout.
-
-Do not hardcode `640x480` menu or item coordinates. Read live menu metadata from `uidump`, sync
-guest-to-canvas scaling with `uidump.sync_guest_geometry(vnc, snap)`, use `cmd_key` when available,
-and otherwise use `Menu.left` / [`MENUBAR-READ-SPEC.md`](MENUBAR-READ-SPEC.md) bounds with
-`Vnc.held_menu_review_select()` to inspect and select from the open menu frame:
+Classic pull-down menus require a held-button gesture (`menu_select(menu_x, item_x, item_y)`).
+Do not hardcode `640x480` coordinates: read live menu metadata from `uidump`, sync guest-to-canvas
+scaling with `uidump.sync_guest_geometry(console, snap)`, prefer `cmd_key` when present, and
+otherwise use `Menu.left` / [`MENUBAR-READ-SPEC.md`](MENUBAR-READ-SPEC.md) bounds with
+`RpcConsole.held_menu_review_select()` or `sse2e.menus.select_menu()`:
 
 ```python
 snap = uidump.snapshot(dump_dir)
@@ -100,79 +127,61 @@ assert restart.enabled
 special = snap.menu_bar.menu("Special")
 assert special is not None and special.left is not None
 
-uidump.sync_guest_geometry(v, snap)
+uidump.sync_guest_geometry(console, snap)
 if restart.cmd_key:
-    v.key(f"super-{restart.cmd_key.lower()}")
+    console.key(f"super-{restart.cmd_key.lower()}")
 else:
-    # Review the open menu PNG while button 1 stays held (never blind Y-index math):
-    menu_x = special.left + 12  # or midpoint with next menu.left / MenuBarHeader.lastRight
-    v.held_menu_review_select(menu_x, 10, "/tmp/special-menu.png", review_bounds_fn)
+    menu_x = special.left + 12
+    console.held_menu_review_select(menu_x, 10, "/tmp/special-menu.png", review_bounds_fn)
 ```
 
-The `#3537` `MenuBar` fields (`lastRight` / `menuTitleRight`, `submenus`, 4-byte item trailer) and
-the shipped `sse2e.menus` / `UiDriver` (`sse2e.driver`) APIs (`#3549`, `#3554`) automate this
-directly; see [`ARCHITECTURE.md`](ARCHITECTURE.md).
+### Same-PID Restart, C2.0 RPC, and exact slot-lease binding
 
-### Dynamic ports, same-PID Restart, C2.0 RPC, and slot-lease binding
-
-- **Dynamic VNC ports:** Slot-protocol (`ss-slot-boot.sh`) and SheepStation launches allocate a
-  port into the run's generated `prefs` (`5900 + slot`). Direct runners allocate an exclusive
-  `flock`-backed port in `5960..5999` via `sse2e.ports`. Read `prefs` instead of assuming `5950`:
-
-```python
-from sse2e import newworld
-from sse2e.vnc import Vnc
-
-port = int(newworld.pref_value(run_dir / "prefs", "vncport"))
-v = Vnc(port=port)
-```
-
-- **Same-PID in-process Restart (`#3360`/`#3411`):** On the supported Mac OS 9.2.2 (`v02.28`) path
-  and in SheepStation, authentic Cuda Restart resets **in-process on the same emulator PID** (the
-  older exit-75 relaunch architecture is retired). Authentic guest `RESET`, Cuda unwind,
-  post-reset `[READY]`, and final `POWERDOWN` stay on the same live PID, slot `boot.log`, and VNC
-  port. `make e2e-newworld-restart` (`run_newworld_restart.py` + `restart_contract.py`) tests
-  repeated same-PID Restart (`--cycles=2`), and `run_native_atapi_install.py --packaged` /
-  `make e2e-golden-path` exercise it on the packaged product path. When deliberately closing and
-  reconnecting `Vnc` across a transition, preserve vncdotool's global Twisted reactor until final
-  teardown:
-
-```python
-from sse2e import vnc as vnc_driver
-
-v.close(shutdown_reactor=False)
-# ...reconnect on the same port once the next phase is ready...
-v = Vnc(port=port)
-v.close(shutdown_reactor=False)
-vnc_driver.shutdown()
-```
-
-- **C2.0 RPC:** Attach `sse2e.rpc.RpcClient.connect(rpc_sock)` to the Unix socket published in
+- **Same-PID in-process Restart (`#3360`/`#3411`):** On Mac OS 9.2.2 (`v02.28`), authentic Cuda
+  Restart resets in-process on the same `emu_pid`, `boot.log`, and C2.0 RPC endpoint. Use
+  `GuestSession.await_same_pid_restart()` and `GuestSession.reconnect_console()` across Restart;
+  `RpcConsole` rejects stale sessions after Restart, display resize, or engine exit.
+- **C2.0 RPC:** Connect `sse2e.rpc.RpcClient.connect(rpc_sock)` to the Unix socket printed on
   `[RPC] C2.0 server listening at <path>`.
 - **Exact slot-lease binding:** Never derive run identity by scraping logs. Bind every query and
-  input step to the slot `lease` file (`emu_pid`, `start`, `rundir` — matching
-  `exact_lease_identity()` in `SheepShaver/tools/guest-file-mapping-probe/run_acceptance.py`,
-  `LifecycleLeaseGuard` in `run_newworld.py`, and `uidump.lease_bound_snapshots()`) and refuse
-  immediately if the lease disappears, rolls over, or exits.
+  input step to the slot `lease` (`emu_pid`, `start`, `rundir` via `exact_lease_identity()` and
+  `LifecycleLeaseGuard`), and fail closed if the lease disappears, rolls over, or exits.
+
+## Cooperative Guest Agent (`#159`) and In-App MCP (`#161`)
+
+- **Guest Agent (`RPC_METHOD_GUEST_AGENT_REQUEST = 75`):** When armed (`NS_GUEST_AGENT_ARM=1` +
+  `NS_GUEST_AGENT_NONCE`) and installed via Guest Tools (`SheepStation Agent`), `RpcClient` exposes
+  `guest_agent_open_app()`, `guest_agent_open_doc()`, `guest_agent_quit()`,
+  `guest_agent_activate()`, and `guest_agent_list_finder_windows()`. Every reply is a
+  `GuestAgentReply` tagged `trust="guest-cooperative"` and `cooperative_only=True`.
+- **Gate-verdict boundary:** `GuestAgentReply.as_host_verdict()` and
+  `rpc.require_host_observed_verdict()` always refuse cooperative replies. Confirm every agent
+  action using host-observed witnesses (`UI_SNAPSHOT`, `processes:"census-v1"`, `CONSOLE_FRAME`,
+  `DSErrCode [$AF0]`). `SheepShaver/tools/tests/test_gate_verdict_boundaries.py` enforces in CI
+  that no gate runner or verdict helper imports MCP or consumes agent replies.
+- **In-app MCP server:** External MCP clients (Claude Desktop, Cursor, Codex) connect through
+  `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` using a per-client pairing token and per-Mac /
+  per-capability consent (`observe_ui`, `share_screen`, `control_input`, `agent_verbs`,
+  `lifecycle`). Physical user mouse/keyboard input immediately pauses active MCP control.
 
 ## A worked example (launch an app, drive a dialog, read a menu)
 
-Prefer `GuestSession`, `UiDriver`, and `JourneyRunner` (or `sse2e.app_runner.run_app_workload` — see
-`run_audion_workload.py` as the reference `AppWorkloadSpec` runner) so boot admission, dynamic VNC
-port resolution, slot-lease verification, `GuardPipeline`, and conditional shutdown are automatic:
+Prefer `GuestSession`, `UiDriver`, and `JourneyRunner` (or `sse2e.app_runner.run_app_workload`,
+e.g. `run_audion_workload.py`) so boot admission, SHM console attachment, slot-lease checks,
+`GuardPipeline`, and conditional shutdown are handled automatically:
 
 ```python
-from sse2e import app_ui, guards, journey, menus, session as session_mod
+from sse2e import app_ui, journey, menus, session as session_mod
 from sse2e.driver import UiDriver
 
 with session_mod.GuestSession(source_disk, dump_dir, profile="newworld-e2e-v0228") as sess:
-    vnc = sess.attach_vnc()
-    with UiDriver(sess, vnc=vnc, dump_dir=dump_dir, artifacts_dir=artifacts) as drv:
+    console = sess.attach_console()
+    with UiDriver(sess, console=console, dump_dir=dump_dir, artifacts_dir=artifacts) as drv:
         def step_drive(ctx: journey.JourneyContext) -> None:
             ctx.finder.open_app("Audion 3", parent_title="Audion 3.0.2")
             app_ui.dismiss_startup_dialogs(ctx, modal_rules=(), ready_predicate=...)
-            snap = menus.wait_for_menu_ready(drv, menu_title="File", item_text="Open…")
-            menus.select_menu(drv, "File", "Open…", snapshot=snap)
+            snap = menus.wait_for_menu_ready(drv, menu_title="File", item_text="Open...")
+            menus.select_menu(drv, "File", "Open...", snapshot=snap)
 
         spec = journey.JourneySpec("demo", (journey.JourneyStep("drive", step_drive),))
         res = journey.JourneyRunner().run(spec, journey.JourneyContext(sess, drv, artifacts))
@@ -181,38 +190,54 @@ with session_mod.GuestSession(source_disk, dump_dir, profile="newworld-e2e-v0228
 ```
 
 For the supported Mac OS 9.2.2 (`v02.28`) product path, use `make e2e` (`run_newworld.py` on
-`newworld-e2e-v0228`), `run_newworld_workload.py` (`make e2e-newworld-workload`),
-`run_audion_workload.py` (reference `sse2e/app_runner.py` workload), `run_apps_922.py`,
-`run_appleworks_smoke.py`, `run_net_fetch_922.py`, `run_photoshop_smoke.py`, and the shared
-primitives in `sse2e/` (`ARCHITECTURE.md`). `run_workload.py` (`make e2e-workload`) and
-`scenario.run_workload` cover only the softly deprecated OldWorld (ROM 1.1 / Mac OS 8.6) path.
+`newworld-e2e-v0228`), `run_newworld_workload.py`, `run_audion_workload.py`, `run_apps_922.py`,
+`run_appleworks_smoke.py`, `run_net_fetch_922.py`, and `run_photoshop_smoke.py`. `run_workload.py`
+(`make e2e-workload`) covers only the softly deprecated OldWorld (ROM 1.1 / Mac OS 8.6) path.
 
-## How it connects (and the load-bearing gotcha)
+## How it connects and gotchas
 
-- **Two snapshot transports (`NS_UI_DUMP_DIR` launch-time vs. live-attachable `RPC_METHOD_UI_SNAPSHOT`):**
-  Set `NS_UI_DUMP_DIR` before spawning SheepShaver for the launch-time file-polled snapshot path
-  (`ns_ui.req` / `ns_ui.done`) used by `uidump.snapshot()` and `NS_UI_FOREGROUND_SNAPSHOT=1`
-  (`foreground_snapshots()` / `dialog_text_snapshots()`). For any already-running emulator (with or
-  without `NS_UI_DUMP_DIR`), attach live over C2.0 RPC via `RPC_METHOD_UI_SNAPSHOT` (`id=17`,
-  `RpcClient.ui_snapshot(nonce=...)`, `#3549`), `UiDriver` (`sse2e.driver`, `#3554`), or the
-  read-only `inspect_ui.py` CLI (`#3551`); see [`ARCHITECTURE.md`](ARCHITECTURE.md).
-- **Never kill emulators by process name.** Use the slot launcher (`ss-slot-boot.sh`) for isolated
-  prefs, ports, and exact-PID ownership (`exact_lease_identity()` / `LifecycleLeaseGuard`); use the
-  boot lock (`ns-boot-lock.sh`) and machine-wide lease for timing runs. Agents must not boot or
-  terminate the user's instance (see [`README.md`](README.md) and [`../tools/README-slots.md`](../tools/README-slots.md)).
-- **Carbon/fullscreen apps are invisible to introspection.** They return degenerate windows and their error
-  alerts emit no signal; use screenshot + menu-bar pHash (`imagecmp.region_phash` /
-  `workload.classify_launch`) and `sse2e.ocr` (confirm-never-refute: `OcrUnmeasured` -> `INCONCLUSIVE`).
-- **Coordinates are global** — call `uidump.sync_guest_geometry(v, snap)` first so guest
-  coordinates (`item.rect.center`, menu coords) map 1:1 to the VNC canvas.
-- **Input is synthetic but guest-authentic.** VNC events enter emulated ADB; they do not directly mutate
-  guest controls, cursor state, Cuda packets, or lifecycle markers.
-- **SIGHUP does not prove a menu claim.** It exposes the guest power dialog through the host Power-key hook.
-  Use `held_menu_review_select()` / `menu_select()` when the acceptance claim names a Finder menu item.
-- **Wait discipline:** prefer bounded predicates over blind sleeps; see [`READINESS-WAITS.md`](READINESS-WAITS.md)
-  (and keep explicit `RESTORE` waits for Finder spatial window restoration).
+- **Two snapshot transports (`NS_UI_DUMP_DIR` vs. live `RPC_METHOD_UI_SNAPSHOT`):** Set
+  `NS_UI_DUMP_DIR` before launch for file-polled snapshots (`ns_ui.req` / `ns_ui.done`), or attach
+  to any running emulator over C2.0 RPC (`RPC_METHOD_UI_SNAPSHOT`, `id=17`, `RpcClient.ui_snapshot()`
+  or `inspect_ui.py --slot <N>`). Optioned RPC calls (`ownership:"foreground-v1"`,
+  `processes:"census-v1"`) service on `OP_IDLE_TIME` post-`[READY]` with a `3500 ms` mailbox
+  timeout; raise `RpcClient` socket timeouts above `3.5 s`.
+- **Never kill emulators by process name.** Use slot leases (`ss-slot-boot.sh`,
+  `exact_lease_identity()`, `LifecycleLeaseGuard`) and `ns-host-lease` / `ns-boot-lock.sh`.
+- **Carbon/fullscreen apps are invisible to introspection.** Use `RpcConsole.capture()` /
+  `capture_region()`, `imagecmp.region_phash`, and `sse2e.ocr` (confirm-never-refute:
+  `OcrUnmeasured` -> `INCONCLUSIVE`).
+- **Coordinates are global:** call `uidump.sync_guest_geometry(console, snap)` so guest
+  coordinates (`item.rect.center`, menu bounds) map 1:1 to console frames.
+- **Input is synthetic but guest-authentic:** RPC pointer/button/key events enter emulated USB HID /
+  ADB; they do not mutate guest controls or lifecycle markers directly.
+- **SIGHUP does not prove a menu claim:** it triggers the host Power-key hook. Use
+  `held_menu_review_select()` / `menu_select()` when verifying a Finder menu item.
+- **Wait discipline:** prefer bounded predicates over blind sleeps; see
+  [`READINESS-WAITS.md`](READINESS-WAITS.md).
+
+## Non-goals and bounds (`#154`)
+
+- **Neither the MCP server nor the Guest Agent is a gate path.** Gate verdicts stay with
+  deterministic runners and in-band, host-observed witnesses. Nothing driven through MCP may be
+  quoted as a measured result.
+- **Guest self-report is cooperative.** The sole exception is the default-off, nonce-bound
+  `[SHEEPSTATION-TESTBENCH]` exit code (`200+N`) under `NS_TESTBENCH=1`.
+- **The Guest Agent runs only after Finder is up, with the component installed and armed.**
+  Host-side introspection and `DSErrCode [$AF0]` remain the tools for boot walls, crashes, and
+  undrawn system errors.
+- **Local transport only:** no non-local MCP listener, ever; no HTTP or ExtFS transport for the
+  Guest Agent.
+- **Strict allowlist:** no arbitrary AppleScript, no raw Apple Event passthrough, and no file
+  transfer through the Guest Agent.
+- **Sealed EmulOp bridge:** no new EmulOp selector outside `FE40..FE79` (Guest Agent shares
+  `OP_DEBUG_STR` `0xfe67` behind `'SHST'`/`'Baah'`).
+- **No listener in `SheepStation Machine.app`:** the helper holds JIT and TCC permissions; the
+  MCP socket lives only in the `SheepStation` supervisor (or dev-only `mcp-headless`).
+- **Supported arm only:** Mac OS 9.2.2 with the `v02.28` ROM.
+- **Public safety:** never commit ROM bytes, disassemblies, or guest disk contents.
 
 ## CLI
 
-`make ui-dump` (or `python -m sse2e.uidump <dump_dir>`) prints a live snapshot once an emulator is
-running with `NS_UI_DUMP_DIR` set.
+`make -C SheepShaver ui-dump` (with `NS_UI_DUMP_DIR`) or `cd SheepShaver/e2e && .venv/bin/python
+inspect_ui.py --slot <N> --out /tmp/ui-overlay` (over live C2.0 RPC + SHM).

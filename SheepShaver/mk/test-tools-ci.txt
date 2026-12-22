@@ -5,6 +5,7 @@
 # test_env_catalogue_parity.py.
 
 test_ss_screen_verdict
+test_gate_verdict_boundaries
 test_ss_visual_capture_region
 test_input_phase
 test_input_phase_sdl
