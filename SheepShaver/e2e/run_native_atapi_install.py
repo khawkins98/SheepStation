@@ -547,7 +547,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
     def owned_pid(proc, log):
         return (lambda: owned.emulator_pid(proc, log)) if owned is not None else None
 
-    if packaged or session.resolve_console_transport() == "shm":
+    if packaged:
         adapter = owned or installer.siliconsheep.PackagedAcceptance(
             args.package_binary, work / "VMs", emulator=args.emulator)
         # #29: this process drives the packaged guest over RPC/SHM, so it must be the engine's

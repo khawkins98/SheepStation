@@ -298,6 +298,8 @@ class Runner:
         self.argv = argv
         self.env = window_title_env(argv, env)
         from . import session
+        if self.env is None and session.resolve_console_transport() in ("shm", "rpc"):
+            self.env = dict(os.environ)
         session.apply_console_transport_env(self.env)
         self._proc: subprocess.Popen | None = None
         self._pgid: int | None = None

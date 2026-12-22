@@ -653,8 +653,9 @@ gates_run_observer_route() {
 gates_gate_selector_tests() {
     local iso rc=0
     iso="$(mktemp -d "${TMPDIR_GATES:-/tmp}/gate-selector-XXXXXX")" || return 2
-    ( cd "$NS_DIR/tools" \
-        && NS_HOST_EXCLUSIVE_ROOT="$iso/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= \
+    ( cd "$NS_DIR/tools/tests" \
+        && PYTHONPATH="$NS_DIR/tools/tests:$NS_DIR/tools${PYTHONPATH:+:$PYTHONPATH}" \
+           NS_HOST_EXCLUSIVE_ROOT="$iso/no-host-lease" NS_HOST_EXCLUSIVE_TOKEN= \
            NS_BOOT_FLOCK_ROOT="$iso/boot-flock" NS_GUI_LOCK_ROOT="$iso/gui-lock" \
            NS_BOOT_LOCK_ROOT="$iso/no-boot-lock" NS_BOOT_SHARED_ROOT="$iso/boot-shared" \
            NS_BOOT_SHARED_MAX=64 python3 -m unittest -v test_gates_task_portable ) || rc=$?
@@ -1167,7 +1168,7 @@ _gates_is_host_cpp_path() {
         SheepShaver/src/sheepssl/*|\
         SheepShaver/src/Unix/vde_reconnect_test.cpp|\
         SheepShaver/src/Unix/vde_reconnect.h|\
-        SheepShaver/tools/tests/vde-guest-peer.cpp|\
+        SheepShaver/tools/core/vde-guest-peer.cpp|\
         SheepShaver/tools/tests/test-vde-*.sh|\
         SheepShaver/tools/guest-tools-launcher/*|\
         SheepShaver/tools/core/make-guest-tools-disc.py|\

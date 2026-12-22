@@ -41,7 +41,7 @@ on:
       # run the gate that polices instruments -- PR #1340 shipped two new ones
       # behind three green checks. src/kpx_cpu/** also covers check-portable,
       # which compiles ../kpx_cpu/*.cpp into several of its targets.
-      - "SheepShaver/tools/*lane*visibility*"
+      - "SheepShaver/tools/diagnostics/lane-visibility*"
       - "SheepShaver/tools/diagnostics/lane_source_model.py"
       - "SheepShaver/tools/diagnostics/instrument-guard-mutation.py"
       - "SheepShaver/src/kpx_cpu/**"
@@ -87,7 +87,7 @@ on:
       # run the gate that polices instruments -- PR #1340 shipped two new ones
       # behind three green checks. src/kpx_cpu/** also covers check-portable,
       # which compiles ../kpx_cpu/*.cpp into several of its targets.
-      - "SheepShaver/tools/*lane*visibility*"
+      - "SheepShaver/tools/diagnostics/lane-visibility*"
       - "SheepShaver/tools/diagnostics/lane_source_model.py"
       - "SheepShaver/tools/diagnostics/instrument-guard-mutation.py"
       - "SheepShaver/src/kpx_cpu/**"

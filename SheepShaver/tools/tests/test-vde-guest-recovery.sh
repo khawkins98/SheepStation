@@ -84,9 +84,16 @@ VDE_VERSION="$(vde_switch --version 2>&1 | head -1)"
 }
 
 start_switch
+PYTHONPATH="$ROOT/e2e" "$ROOT/e2e/.venv/bin/python" "$ROOT/e2e/vde_guest_ui.py" \
+	--dump-dir "$PROBE_DIR/uidump" --boot-info "$PROBE_DIR/boot.info" \
+	--ready-file "$PROBE_DIR/guest-ready" \
+	--first-trigger "$PROBE_DIR/first-trigger" \
+	--post-trigger "$PROBE_DIR/post-trigger" >"$PROBE_DIR/ui.log" 2>&1 &
+UI_PID=$!
+
 "$ROOT/tools/sheep" boot --profile oracle-86-cfm-watch -- \
 	--timeout 180 --label "$LABEL" \
-	--env "NS_UI_DUMP_DIR=$PROBE_DIR/uidump NS_ETHER_DLPI_TRACE=1 NS_ETHER_RX_TRACE=1" \
+	--env "NS_UI_DUMP_DIR=$PROBE_DIR/uidump NS_ETHER_DLPI_TRACE=1 NS_ETHER_RX_TRACE=1 NS_CONSOLE_MANAGED=1 NS_CONSOLE_OWNER_PID=$UI_PID" \
 	-- --ether "vde:$SOCKET" >"$PROBE_DIR/wrapper.log" 2>&1 &
 BOOT_PID=$!
 
@@ -109,6 +116,7 @@ if [[ -z "$RUN_DIR" || ! -f "$RUN_DIR/prefs" ]]; then
 	exit 1
 fi
 VNC_PORT="$(sed -n 's/^vncport //p' "$RUN_DIR/prefs" | head -1)"
+EMU_PID="$(sed -n 's/^emu_pid=//p' "$LEASE" | head -1)"
 
 for _ in {1..600}; do
 	rg -q '\[READY\]' "$BOOT_LOG" 2>/dev/null && break
@@ -120,13 +128,9 @@ if ! rg -q '\[READY\]' "$BOOT_LOG"; then
 	exit 1
 fi
 
-PYTHONPATH="$ROOT/e2e" "$ROOT/e2e/.venv/bin/python" "$ROOT/e2e/vde_guest_ui.py" \
-	--dump-dir "$PROBE_DIR/uidump" --boot-log "$BOOT_LOG" \
-	--vnc-port "${VNC_PORT:-0}" \
-	--ready-file "$PROBE_DIR/guest-ready" \
-	--first-trigger "$PROBE_DIR/first-trigger" \
-	--post-trigger "$PROBE_DIR/post-trigger" >"$PROBE_DIR/ui.log" 2>&1 &
-UI_PID=$!
+printf 'boot_log=%s\nvnc_port=%s\nemu_pid=%s\n' \
+	"$BOOT_LOG" "${VNC_PORT:-0}" "${EMU_PID:-}" >"$PROBE_DIR/boot.info.tmp"
+mv "$PROBE_DIR/boot.info.tmp" "$PROBE_DIR/boot.info"
 for _ in {1..600}; do
 	[[ -f "$PROBE_DIR/guest-ready" ]] && break
 	kill -0 "$UI_PID" 2>/dev/null || break

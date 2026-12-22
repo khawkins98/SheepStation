@@ -89,6 +89,38 @@ def test_installed_922_target_boots_through_the_product_launcher():
     assert 'profile="heavy-ata-aim-addbus"' not in source
 
 
+def test_direct_slot_install_uses_direct_launch_under_default_shm(tmp_path, monkeypatch):
+    iso = tmp_path / "MacOS922.iso"
+    iso.write_bytes(b"iso")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.delenv("NS_E2E_CONSOLE_TRANSPORT", raising=False)
+    monkeypatch.setenv("NS_BOOT_ADMITTED", "shared")
+    monkeypatch.setattr(native, "validate_source_iso", lambda *_a, **_k: "sha-iso")
+    monkeypatch.setattr(native, "fresh_work_dir", lambda *_a: work)
+    monkeypatch.setattr(native, "resolve", lambda *_a, **_k: iso)
+    monkeypatch.setattr(native.subprocess, "run", lambda *_a, **_k: None)
+
+    def fail_packaged(*_a, **_k):
+        raise AssertionError("direct-slot install must not enter PackagedAcceptance under default shm")
+
+    monkeypatch.setattr(installer.siliconsheep, "PackagedAcceptance", fail_packaged)
+
+    seen = {}
+
+    def fake_launch(*, profile, label, env, expect, timeout, prefs):
+        seen["profile"] = profile
+        seen["label"] = label
+        seen["env"] = dict(env)
+        raise RuntimeError("direct-launch-boundary")
+
+    monkeypatch.setattr(native, "launch", fake_launch)
+    with pytest.raises(RuntimeError, match="direct-launch-boundary"):
+        native.main(["--iso", str(iso), "--native-nvram", "off", "--rom", "v02.27", "--work", str(work)])
+    assert seen["profile"] == "newworld-native-atapi-922"
+    assert seen["label"] == "e2e-native-atapi-install-922"
+
+
 def test_product_target_command_is_the_installed_target_checks_command(tmp_path):
     cmd = native.product_target.product_boot_command(
         tmp_path / "t.dsk", "p", "lbl", 300, tmp_path / "ui")
