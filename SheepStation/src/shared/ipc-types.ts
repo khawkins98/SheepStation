@@ -208,6 +208,7 @@ export interface VmProfile {
   guest_tools_installed?: InstalledGuestTools | null;
   guest_tools_prompt_dismissed?: boolean;
   console_transport?: ConsoleTransport | null;
+  allow_mcp_automation?: boolean;
 }
 
 export interface CreateVmRequest {
@@ -844,6 +845,79 @@ export interface UiAcceptanceIdentity {
   pid: number;
 }
 
+export type McpCapability =
+  | "observe_ui"
+  | "share_screen"
+  | "control_input"
+  | "agent_verbs"
+  | "lifecycle";
+
+export interface McpEndpointInfo {
+  enabled: boolean;
+  listening: boolean;
+  socketPath: string;
+  bridgeBinaryHint: string;
+}
+
+export interface McpClientGrant {
+  vmId: string;
+  vmName: string;
+  capabilities: string[];
+}
+
+export interface McpPairedClientView {
+  clientId: string;
+  name: string;
+  tokenPrefix: string;
+  createdAtUtc: string;
+  lastUsedAtUtc: string | null;
+  grants: McpClientGrant[];
+}
+
+export interface McpPairResult {
+  client: McpPairedClientView;
+  token: string;
+}
+
+export interface McpAuditEntry {
+  seq: number;
+  timestampUtc: string;
+  clientId: string;
+  clientName: string;
+  vmId: string;
+  vmName: string;
+  tool: string;
+  tier: string;
+  capability: string | null;
+  argsSummary: string;
+  outcome: string;
+  reason: string | null;
+  durationMs: number;
+}
+
+export interface PendingConsentPrompt {
+  requestId: string;
+  clientId: string;
+  clientName: string;
+  vmId: string;
+  vmName: string;
+  capability: McpCapability;
+  capabilityLabel: string;
+  title: string;
+  body: string;
+  createdAtMs: number;
+}
+
+export interface McpControlStatus {
+  vmId: string;
+  active: boolean;
+  clientId: string;
+  clientName: string;
+  pausedByUser: boolean;
+  manuallyPaused: boolean;
+  pausedReason: string | null;
+}
+
 export interface IpcCommandMap {
   list_vms: { args: void; result: VmProfile[] };
   get_vm_media_health: { args: { id: string }; result: MediaHealthSummary };
@@ -1030,6 +1104,22 @@ export interface IpcCommandMap {
   import_sheepvm_bundle: { args: { path: string; name?: string | null; allowQuarantined?: boolean | null }; result: SheepvmImportResult };
   check_file_quarantine: { args: { path: string }; result: boolean };
   take_pending_open_paths: { args: void; result: string[] };
+  mcp_get_status: { args: void; result: McpEndpointInfo };
+  mcp_list_clients: { args: void; result: McpPairedClientView[] };
+  mcp_pair_client: { args: { name: string }; result: McpPairResult };
+  mcp_rotate_client_token: { args: { clientId: string }; result: McpPairResult };
+  mcp_revoke_client: { args: { clientId: string }; result: boolean };
+  mcp_revoke_all_clients: { args: void; result: void };
+  mcp_revoke_client_grant: { args: { clientId: string; vmId: string; capability: string }; result: void };
+  mcp_pending_consents: { args: void; result: PendingConsentPrompt[] };
+  mcp_respond_consent: { args: { requestId: string; decision: string }; result: void };
+  mcp_list_control_statuses: { args: void; result: McpControlStatus[] };
+  mcp_stop_control: { args: { vmId: string }; result: boolean };
+  mcp_pause_control: { args: { vmId: string }; result: void };
+  mcp_resume_control: { args: { vmId: string }; result: boolean };
+  mcp_query_audit: { args: { clientId?: string | null; vmId?: string | null; limit?: number | null }; result: McpAuditEntry[] };
+  mcp_clear_audit: { args: void; result: void };
+  mcp_export_audit: { args: { path?: string | null; clientId?: string | null; vmId?: string | null }; result: string };
   ui_acceptance_identity: { args: void; result: UiAcceptanceIdentity };
   ui_test_send_sdl3_pointer: { args: { id: string; x: number; y: number }; result: void };
   ui_test_send_sdl3_button: { args: { id: string; button: number; down: boolean }; result: void };

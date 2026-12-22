@@ -16,8 +16,13 @@ import {
   type HostMediaDevicesSnapshot,
   type ImportPlan,
   type MachineTypeStatus,
+  type McpAuditEntry,
+  type McpControlStatus,
+  type McpEndpointInfo,
+  type McpPairedClientView,
   type MediaCaptureStatus,
   type MediaHealthSummary,
+  type PendingConsentPrompt,
   type SnapshotSummary,
   type VmPoliciesDto,
   type VmProfile,
@@ -301,6 +306,14 @@ export class AppStore {
   quitConfirmInFlight = false;
   stopAdmissionCountdown: (() => void) | null = null;
   appSettingsContextProvider: (() => AppSettingsContext) | null = null;
+  mcpStatus: McpEndpointInfo | null = null;
+  mcpClients: McpPairedClientView[] = [];
+  readonly mcpControlByVm = new Map<string, McpControlStatus>();
+  mcpPendingConsents: PendingConsentPrompt[] = [];
+  mcpConsentModalActive = false;
+  mcpAuditEntries: McpAuditEntry[] = [];
+  mcpAuditFilterClient = "";
+  mcpAuditFilterVm = "";
 
   hooks: AppHooks = {
     render: () => {},

@@ -548,6 +548,9 @@ pub struct VmProfile {
     pub camera_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_device: Option<String>,
+    /// Per-Mac opt-in for MCP automation & Guest Agent arming; default strictly false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_mcp_automation: bool,
     // None is Automatic: SheepShaver selects Metal only when a usable device exists and retains
     // its CPU oracle for every unsupported draw. "cpu" is the durable compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2493,6 +2496,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         microphone_device: None,
         camera_enabled: false,
         camera_device: None,
+        allow_mcp_automation: false,
         hosted_opengl: false,
         host_3d_backend: None,
         disk_transfer_mode: None,
@@ -2737,6 +2741,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         microphone_device: pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
         camera_enabled: pf.get_bool("camera").unwrap_or(false),
         camera_device: pf.get("cameradevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
+        allow_mcp_automation: false,
         hosted_opengl: false,
         host_3d_backend: None,
         disk_transfer_mode: None,
@@ -3642,6 +3647,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         microphone_device: source.microphone_device.clone(),
         camera_enabled: source.camera_enabled,
         camera_device: source.camera_device.clone(),
+        allow_mcp_automation: source.allow_mcp_automation,
         hosted_opengl: source.hosted_opengl,
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),

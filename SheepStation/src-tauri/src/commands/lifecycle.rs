@@ -586,6 +586,23 @@ pub(crate) fn update_vm_setting_for_state(
     if key == "description" {
         return vm::update_metadata(id, |vm| vm.description = Some(value.to_string()));
     }
+    if key == "allow_mcp_automation" {
+        let enabled = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err("Allow automation (MCP) must be true or false.".into()),
+        };
+        vm::update_metadata(id, |vm| vm.allow_mcp_automation = enabled)?;
+        if enabled {
+            state.mcp.sync_listener(true)?;
+        } else {
+            let any_other_enabled = vm::list_profiles()
+                .iter()
+                .any(|p| p.id != id && p.allow_mcp_automation);
+            state.mcp.on_vm_disabled(id, any_other_enabled);
+        }
+        return Ok(());
+    }
     if key == "graphics_adapter" {
         return apply_graphics_adapter(id, value, None, state);
     }
@@ -1464,50 +1481,52 @@ pub fn request_guest_shutdown(
     id: String,
     state: State<AppState>,
 ) -> Result<(), crate::error::CommandError> {
-    let result: Result<_, String> = (|| {
-        let was_sleeping = state
-            .sleeping_vm_ids
-            .lock()
-            .map(|g| g.contains(&id))
-            .unwrap_or(false);
-        if was_sleeping {
-            let _ = perform_vm_sleep(None, &state, &id, false, "shutdown", false);
-        }
-        let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        let vm = running.get_mut(&id).ok_or("That Mac is not running")?;
-        let pid = if vm.managed_by_sheep {
-            // WHY resolve the leased emulator instead of accepting a signal at the
-            // sheep wrapper: a live wrapper may still be queued before it has
-            // launched the guest. Requiring the published emulator proves there is
-            // a real SIGUSR1 consumer; SheepShaver then injects the ADB Power key
-            // and lets Classic Mac OS own its dialog, flushes, and final PowerOff.
-            // Force stop is the separate SIGTERM-to-wrapper path below.
-            managed_emulator_pid(&id, vm.child.id())?
-        } else {
-            vm.child.id()
-        };
-        if let Some(sound) = vm.startup_sound.as_mut() {
-            sound.stop();
-        }
-        #[cfg(unix)]
-        let sent = send_vm_signal(pid, libc::SIGUSR1, "request guest shutdown");
-        #[cfg(not(unix))]
-        let sent = send_vm_signal(pid, 0, "request guest shutdown");
-        // #3013: start the wait only once the request really went out; a refused signal must not
-        // later claim "Mac OS has not shut down yet" about a request that never reached it.
-        if sent.is_ok() {
-            // Pair this with the emulator's ADB Power and PMU receipts to locate a stalled request.
-            eprintln!(
-                "[SHUTDOWN] host request sent: emulator_pid={pid} run_id={}",
-                vm.run_id.load(Ordering::Acquire)
-            );
-            if let Ok(mut watch) = vm.shutdown_watch.lock() {
-                watch.request(now_unix_ms());
-            }
-        }
-        sent
-    })();
+    let result: Result<_, String> = (|| request_guest_shutdown_for_state(&id, &state))();
     result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn request_guest_shutdown_for_state(id: &str, state: &AppState) -> Result<(), String> {
+    let was_sleeping = state
+        .sleeping_vm_ids
+        .lock()
+        .map(|g| g.contains(id))
+        .unwrap_or(false);
+    if was_sleeping {
+        let _ = perform_vm_sleep(None, state, id, false, "shutdown", false);
+    }
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let vm = running.get_mut(id).ok_or("That Mac is not running")?;
+    let pid = if vm.managed_by_sheep {
+        // WHY resolve the leased emulator instead of accepting a signal at the
+        // sheep wrapper: a live wrapper may still be queued before it has
+        // launched the guest. Requiring the published emulator proves there is
+        // a real SIGUSR1 consumer; SheepShaver then injects the ADB Power key
+        // and lets Classic Mac OS own its dialog, flushes, and final PowerOff.
+        // Force stop is the separate SIGTERM-to-wrapper path below.
+        managed_emulator_pid(id, vm.child.id())?
+    } else {
+        vm.child.id()
+    };
+    if let Some(sound) = vm.startup_sound.as_mut() {
+        sound.stop();
+    }
+    #[cfg(unix)]
+    let sent = send_vm_signal(pid, libc::SIGUSR1, "request guest shutdown");
+    #[cfg(not(unix))]
+    let sent = send_vm_signal(pid, 0, "request guest shutdown");
+    // #3013: start the wait only once the request really went out; a refused signal must not
+    // later claim "Mac OS has not shut down yet" about a request that never reached it.
+    if sent.is_ok() {
+        // Pair this with the emulator's ADB Power and PMU receipts to locate a stalled request.
+        eprintln!(
+            "[SHUTDOWN] host request sent: emulator_pid={pid} run_id={}",
+            vm.run_id.load(Ordering::Acquire)
+        );
+        if let Ok(mut watch) = vm.shutdown_watch.lock() {
+            watch.request(now_unix_ms());
+        }
+    }
+    sent
 }
 
 /// #3013: the current run's pending Shut Down, if any. `None` when the Mac is not running or no
@@ -1577,6 +1596,8 @@ pub(crate) fn force_stop_vm_for_state(id: &str, state: &AppState) -> Result<(), 
     if let Some(sound) = vm.startup_sound.as_mut() {
         sound.stop();
     }
+    state.mcp.on_vm_stopped_or_restarted(id);
+    state.mcp_frame_tracker.clear(id);
     // Managed NewWorld runs must terminate through the wrapper so its dump and
     // slot-lease cleanup still complete, while signaling the isolated process group
     // ensures descendants do not survive if the wrapper dies first.

@@ -79,6 +79,7 @@ export const ALL_SETTINGS_SECTIONS = [
   ["display", "Display", "▣", "Hardware"],
   ["pram", "PRAM", "◇", "Hardware"],
   ["unclassic", "UnClassic", "▣", "Connectivity"],
+  ["automation", "Automation (MCP)", "⌘", "Connectivity"],
   ["storage", "Storage & Recovery", "▤", "Support"],
   ["compatibility", "ROM & Compatibility", "◇", "Support"],
   ["advanced", "Advanced", "⚙", "Support"],
@@ -242,6 +243,7 @@ export function renderSettings(): string {
         unclassicDiskAttached: store.unclassicDiskAttachedVmIds.has(vm.id),
         unclassicView: unclassic.view,
         vmPolicies: store.vmPoliciesByVm.get(vm.id) ?? null,
+        mcpControlStatus: store.mcpControlByVm.get(vm.id) ?? null,
       }),
     })}
     <footer class="configuration-window__footer"><span>Changes save automatically.</span><button class="btn btn-primary" data-action="back-to-library">Done</button></footer>
@@ -507,6 +509,7 @@ export function bindSettingsInputEvents(): void {
 
       const mapping: Record<string, [string, (v: string) => string]> = {
         "setting-unclassic": ["unclassic", (v) => v],
+        "setting-allow-mcp-automation": ["allow_mcp_automation", (v) => (v === "on" ? "true" : "false")],
         "setting-name": ["name", (v) => v],
         "setting-description": ["description", (v) => v],
         "setting-ram": ["ramsize", (v) => `${v}M`],
@@ -614,7 +617,20 @@ export function bindSettingsInputEvents(): void {
           } else if (isRunning && key === "printer_open_preview") {
             appliedLive = true;
           }
-          if (appliedLive) {
+          if (key === "allow_mcp_automation") {
+            await emit("mcp-settings-changed", {});
+            if (isRunning && value === "true") {
+              showToast(
+                "Host-side MCP tools active immediately; restart this Mac to arm Guest Agent verbs",
+                "info",
+                5000,
+              );
+            } else if (isRunning) {
+              showToast("Automation (MCP) disabled and active MCP sessions closed", "success", 2500);
+            } else {
+              showToast("Saved", "success", 1600);
+            }
+          } else if (appliedLive) {
             showToast("Applied live", "success", 1600);
           } else if (isRunning && !isMetadata) {
             const label = key === "ramsize"

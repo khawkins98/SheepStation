@@ -51,6 +51,8 @@ import {
 } from "./sdl3-console/console-controller.ts";
 import { loadVmPrefs } from "./settings/prefs-cache.ts";
 import { handleLibrarySamePidRestart, handleSettingsSamePidRestart } from "./shared/console-resources.ts";
+import type { McpControlStatus, PendingConsentPrompt } from "./shared/ipc-types.ts";
+import { promptUserForConsent } from "./shared/mcp-consent.ts";
 import {
   bindAppSettingsEvents,
   handleAppSettingsAction,
@@ -58,6 +60,7 @@ import {
   openAppSettingsWindow,
   promptPrintToHostPrinter,
   refreshAppSettings,
+  refreshMcpAppSettings,
   renderAppSettingsView,
   runInstallPdfConverter,
   unclassic,
@@ -411,8 +414,56 @@ async function handleAction(e: Event): Promise<void> {
 
   if (await handleWizardAction(action, target)) return;
   if (await handleAppSettingsAction(action, target, e, refreshNewWorldSupport)) return;
+  if (action === "mcp-stop-control" && id) {
+    await invoke("mcp_stop_control", { vmId: id }).catch(() => {});
+    await refreshMcpControlStatuses();
+    render();
+    return;
+  }
+  if (action === "mcp-pause-control" && id) {
+    await invoke("mcp_pause_control", { vmId: id }).catch(() => {});
+    await refreshMcpControlStatuses();
+    render();
+    return;
+  }
+  if (action === "mcp-resume-control" && id) {
+    await invoke("mcp_resume_control", { vmId: id }).catch(() => {});
+    await refreshMcpControlStatuses();
+    render();
+    return;
+  }
   if (await handleSettingsAction(action, target, id)) return;
   await handleLibraryAction(action, target, id, handleAction);
+}
+
+async function refreshMcpControlStatuses(): Promise<void> {
+  try {
+    const list = await invoke<McpControlStatus[]>("mcp_list_control_statuses");
+    store.mcpControlByVm.clear();
+    for (const item of list) {
+      if (item.active) store.mcpControlByVm.set(item.vmId, item);
+    }
+  } catch {
+    // Non-fatal if backend has no control statuses.
+  }
+}
+
+async function drainPendingMcpConsents(): Promise<void> {
+  if (store.mcpConsentModalActive || store.isSettingsWindow || store.currentView === "app-settings") return;
+  store.mcpConsentModalActive = true;
+  try {
+    while (true) {
+      const pending = await invoke<PendingConsentPrompt[]>("mcp_pending_consents").catch(() => []);
+      if (pending.length === 0) break;
+      const decision = await promptUserForConsent(pending[0]);
+      await invoke("mcp_respond_consent", {
+        requestId: pending[0].requestId,
+        decision,
+      }).catch(() => {});
+    }
+  } finally {
+    store.mcpConsentModalActive = false;
+  }
 }
 
 store.hooks = {
@@ -532,6 +583,14 @@ async function init(): Promise<void> {
     });
     await refreshAppSettings();
     void listen("developer-tools-changed", () => render());
+    void listen("mcp-settings-changed", async () => {
+      await refreshMcpAppSettings();
+      render();
+    });
+    void listen("mcp-control-changed", async () => {
+      await refreshMcpAppSettings();
+      render();
+    });
     void getCurrentWindow().onCloseRequested((event) => {
       if (unclassicBinding.blockCloseIfPending()) {
         event.preventDefault();
@@ -629,6 +688,10 @@ async function init(): Promise<void> {
         if (updatedVm) await getCurrentWindow().setTitle(`Settings for “${updatedVm.name}”`);
         render();
       }
+    }));
+    registerSettingsUnlisten(listen("mcp-control-changed", async () => {
+      await refreshMcpControlStatuses();
+      if (!settingsClosed) render();
     }));
     registerSettingsUnlisten(listen("vm-samepid-restarted", async (event) => {
       const restartedId = (event.payload as { id?: string })?.id;
@@ -976,6 +1039,25 @@ async function init(): Promise<void> {
   void listen(VM_DEBUG_ENV_UPDATED_EVENT, (event) => {
     applyDebugEnvUpdate(event.payload as DebugEnvUpdatedPayload);
   });
+
+  void listen("mcp-control-changed", async () => {
+    await refreshMcpControlStatuses();
+    if (store.currentView === "library") render();
+  });
+
+  void listen("mcp-consent-changed", () => {
+    void drainPendingMcpConsents();
+  });
+
+  void listen("mcp-settings-changed", async () => {
+    await refreshMcpControlStatuses();
+    if (store.currentView === "library") render();
+  });
+
+  void refreshMcpControlStatuses().then(() => {
+    if (store.currentView === "library") render();
+  });
+  void drainPendingMcpConsents();
 
   if (!store.isAssistantWindow) {
     for (const id of store.runningVmIds) {

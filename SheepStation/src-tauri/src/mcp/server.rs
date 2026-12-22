@@ -725,6 +725,17 @@ pub struct McpRuntime {
 }
 
 impl McpRuntime {
+    #[cfg(test)]
+    pub(crate) fn open_ephemeral() -> Arc<Self> {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(format!(
+            "/tmp/ss-mcp-app-test-{}-{id}",
+            std::process::id()
+        ));
+        Arc::new(Self::open(&dir).expect("ephemeral MCP runtime"))
+    }
+
     pub fn open(mcp_dir: &Path) -> Result<Self, String> {
         let clients = Arc::new(ClientStore::open(mcp_dir)?);
         let consent = Arc::new(ConsentBroker::default());

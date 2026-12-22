@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   renderAppSettings,
   type AppSettingsContext,
@@ -13,11 +14,18 @@ import {
   unclassicSettings,
   type UnclassicRuntimeStatus,
 } from "../settings/unclassic.ts";
-import { askConfirm } from "../shared/ask.ts";
+import { askConfirm, askText } from "../shared/ask.ts";
 import { errorMessage } from "../shared/command-error.ts";
 import { engineWarning } from "../shared/engine-warning.ts";
 import { escapeHtml } from "../shared/escape.ts";
-import type { EmulatorStatus } from "../shared/ipc-types.ts";
+import type {
+  EmulatorStatus,
+  McpAuditEntry,
+  McpEndpointInfo,
+  McpPairResult,
+  McpPairedClientView,
+} from "../shared/ipc-types.ts";
+import { buildMcpClientConfigSnippet } from "../shared/mcp-consent.ts";
 import { openModal, wireModalChoice, type ModalShell } from "../shared/modal-shell.ts";
 import { pickFile } from "../shared/pick-file.ts";
 import { renderPrintToHostModalBody, selectedCupsPrinterFromSelect } from "../shared/print-actions.ts";
@@ -51,11 +59,41 @@ export function appSettingsContext(): AppSettingsContext {
     quarantineDetected: store.quarantineDetected,
     stagedCache: store.appSettingsCache,
     clearingCache: store.appSettingsClearing,
+    mcp: {
+      status: store.mcpStatus,
+      clients: store.mcpClients,
+      audit: store.mcpAuditEntries,
+      filterClient: store.mcpAuditFilterClient,
+      filterVm: store.mcpAuditFilterVm,
+      vms: store.vms.map((v) => ({ id: v.id, name: v.name })),
+    },
   };
 }
 
 export function renderAppSettingsView(): string {
   return renderAppSettings(appSettingsContext());
+}
+
+export async function refreshMcpAppSettings(): Promise<void> {
+  try {
+    store.mcpStatus = await invoke<McpEndpointInfo>("mcp_get_status");
+  } catch {
+    store.mcpStatus = null;
+  }
+  try {
+    store.mcpClients = await invoke<McpPairedClientView[]>("mcp_list_clients");
+  } catch {
+    store.mcpClients = [];
+  }
+  try {
+    store.mcpAuditEntries = await invoke<McpAuditEntry[]>("mcp_query_audit", {
+      clientId: store.mcpAuditFilterClient || null,
+      vmId: store.mcpAuditFilterVm || null,
+      limit: 100,
+    });
+  } catch {
+    store.mcpAuditEntries = [];
+  }
 }
 
 export async function refreshAppSettings(): Promise<void> {
@@ -74,6 +112,7 @@ export async function refreshAppSettings(): Promise<void> {
   } catch {
     store.appSettingsCache = null;
   }
+  await refreshMcpAppSettings();
   store.requestRender();
 }
 
@@ -193,6 +232,56 @@ export function bindAppSettingsEvents(): void {
     } catch (err) {
       showToast(`Could not change expert mode: ${errorMessage(err)}`, "error", 6000);
     }
+  });
+  document.getElementById("mcp-audit-filter-client")?.addEventListener("change", async (ev) => {
+    store.mcpAuditFilterClient = (ev.target as HTMLSelectElement).value;
+    await refreshMcpAppSettings();
+    store.requestRender();
+  });
+  document.getElementById("mcp-audit-filter-vm")?.addEventListener("change", async (ev) => {
+    store.mcpAuditFilterVm = (ev.target as HTMLSelectElement).value;
+    await refreshMcpAppSettings();
+    store.requestRender();
+  });
+}
+
+async function showPairedTokenOnceModal(
+  pair: McpPairResult,
+  bridgeHint: string,
+  title: string,
+  opener?: HTMLElement,
+): Promise<void> {
+  const snippet = buildMcpClientConfigSnippet(bridgeHint);
+  await openModal<void>({
+    id: "mcp-token-reveal-modal",
+    title,
+    cancelValue: undefined,
+    opener,
+    busy: () => null,
+    body: `
+      <p>Copy this pairing token now. For security, SheepStation stores only its SHA-256 hash and cannot display it again.</p>
+      <div class="form-group">
+        <span class="form-label">Pairing token for ${escapeHtml(pair.client.name)}</span>
+        <pre class="mcp-code-block" id="mcp-revealed-token">${escapeHtml(pair.token)}</pre>
+        <button type="button" class="btn btn-secondary btn-sm" data-mcp-copy="token">Copy Token</button>
+      </div>
+      <div class="form-group">
+        <span class="form-label">Client configuration snippet (Claude Desktop, Cursor, or Codex)</span>
+        <pre class="mcp-code-block" id="mcp-revealed-snippet">${escapeHtml(snippet)}</pre>
+        <button type="button" class="btn btn-secondary btn-sm" data-mcp-copy="snippet">Copy Config JSON</button>
+      </div>
+      <div class="modal-panel__actions">
+        <button type="button" class="btn btn-primary" data-modal="done">Done</button>
+      </div>`,
+    wire: (shell) => {
+      shell.query<HTMLElement>('[data-mcp-copy="token"]')?.addEventListener("click", () => {
+        void navigator.clipboard?.writeText(pair.token).then(() => showToast("Token copied", "success", 2000));
+      });
+      shell.query<HTMLElement>('[data-mcp-copy="snippet"]')?.addEventListener("click", () => {
+        void navigator.clipboard?.writeText(snippet).then(() => showToast("Config JSON copied", "success", 2000));
+      });
+      return wireModalChoice(shell, "done", undefined);
+    },
   });
 }
 
@@ -330,6 +419,156 @@ export async function handleAppSettingsAction(
     case "open-app-settings":
       await openAppSettingsWindow();
       return true;
+
+    case "mcp-pair-client": {
+      const name = await askText({
+        id: "mcp-pair-client-modal",
+        title: "Pair New MCP Client",
+        body: "<p>Give this client a recognizable name such as Claude Desktop, Cursor, or Codex.</p>",
+        label: "Client name",
+        inputAttrs: 'placeholder="Claude Desktop"',
+        confirmLabel: "Pair Client",
+        opener: target,
+        busy: () => null,
+        validate: (v) => v.trim().length > 0 ? null : "Enter a name for this client.",
+      });
+      if (!name) return true;
+      try {
+        const pair = await invoke<McpPairResult>("mcp_pair_client", { name: name.trim() });
+        await refreshMcpAppSettings();
+        store.requestRender();
+        const bridge = store.mcpStatus?.bridgeBinaryHint ?? "/Applications/SheepStation.app/Contents/MacOS/mcp-stdio-bridge";
+        await showPairedTokenOnceModal(pair, bridge, "Client Paired", target);
+      } catch (err) {
+        showToast(`Could not pair client: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "mcp-rotate-token": {
+      const clientId = target.dataset.clientId;
+      if (!clientId) return true;
+      const confirmed = await askConfirm({
+        id: "mcp-rotate-token-modal",
+        title: "Rotate Client Token?",
+        body: "<p>This immediately disconnects any live session using the old token and issues a new token.</p>",
+        confirmLabel: "Rotate Token",
+        opener: target,
+        busy: () => null,
+      });
+      if (!confirmed) return true;
+      try {
+        const pair = await invoke<McpPairResult>("mcp_rotate_client_token", { clientId });
+        await refreshMcpAppSettings();
+        store.requestRender();
+        const bridge = store.mcpStatus?.bridgeBinaryHint ?? "/Applications/SheepStation.app/Contents/MacOS/mcp-stdio-bridge";
+        await showPairedTokenOnceModal(pair, bridge, "Token Rotated", target);
+      } catch (err) {
+        showToast(`Could not rotate token: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "mcp-revoke-client": {
+      const clientId = target.dataset.clientId;
+      if (!clientId) return true;
+      try {
+        await invoke("mcp_revoke_client", { clientId });
+        await emit("mcp-settings-changed", {});
+        await refreshMcpAppSettings();
+        store.requestRender();
+        showToast("Client revoked", "success", 2500);
+      } catch (err) {
+        showToast(`Could not revoke client: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "mcp-revoke-all": {
+      const confirmed = await askConfirm({
+        id: "mcp-revoke-all-modal",
+        title: "Revoke All Paired Clients?",
+        body: "<p>Every paired client token and saved permission is deleted, and active connections close immediately.</p>",
+        confirmLabel: "Revoke All",
+        destructive: true,
+        opener: target,
+        busy: () => null,
+      });
+      if (!confirmed) return true;
+      try {
+        await invoke("mcp_revoke_all_clients");
+        await emit("mcp-settings-changed", {});
+        await refreshMcpAppSettings();
+        store.requestRender();
+        showToast("All paired clients revoked", "success", 2500);
+      } catch (err) {
+        showToast(`Could not revoke clients: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "mcp-revoke-grant": {
+      const clientId = target.dataset.clientId;
+      const vmId = target.dataset.vmId;
+      const capability = target.dataset.capability;
+      if (!clientId || !vmId || !capability) return true;
+      try {
+        await invoke("mcp_revoke_client_grant", { clientId, vmId, capability });
+        await refreshMcpAppSettings();
+        store.requestRender();
+        showToast("Saved permission revoked", "success", 2000);
+      } catch (err) {
+        showToast(`Could not revoke permission: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "mcp-refresh-audit":
+      await refreshMcpAppSettings();
+      store.requestRender();
+      return true;
+
+    case "mcp-clear-audit": {
+      const confirmed = await askConfirm({
+        id: "mcp-clear-audit-modal",
+        title: "Clear MCP Audit Log?",
+        body: "<p>Removes all saved MCP audit records from disk.</p>",
+        confirmLabel: "Clear Log",
+        destructive: true,
+        opener: target,
+        busy: () => null,
+      });
+      if (!confirmed) return true;
+      try {
+        await invoke("mcp_clear_audit");
+        await refreshMcpAppSettings();
+        store.requestRender();
+        showToast("Audit log cleared", "success", 2000);
+      } catch (err) {
+        showToast(`Could not clear audit log: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
+
+    case "mcp-export-audit": {
+      try {
+        const dest = await save({
+          title: "Export MCP Audit Log",
+          defaultPath: "sheepstation-mcp-audit.txt",
+          filters: [{ name: "Text Log", extensions: ["txt", "log"] }],
+        });
+        if (!dest) return true;
+        await invoke("mcp_export_audit", {
+          path: dest,
+          clientId: store.mcpAuditFilterClient || null,
+          vmId: store.mcpAuditFilterVm || null,
+        });
+        showToast("Audit log exported", "success", 2500);
+      } catch (err) {
+        showToast(`Could not export audit log: ${errorMessage(err)}`, "error", 6000);
+      }
+      return true;
+    }
 
     default:
       return false;
