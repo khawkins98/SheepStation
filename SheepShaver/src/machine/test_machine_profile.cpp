@@ -1011,6 +1011,46 @@ int main()
 		CHECK(strcmp(c.claim_base_raw, "0x02000000") == 0);
 		CHECK(strcmp(c.ofci_bootpath, "/pci/mac-io/ata-3/ata-disk@0:6") == 0);
 		CHECK(strcmp(c.disk_iso_path, "/tmp/test.iso") == 0);
+		CHECK(!c.guest_agent_armed && c.guest_agent_nonce[0] == '\0');
+	}
+
+	// --- #159 C2: Guest Agent arming + 32-hex nonce resolution in MachineConfigResolve ---
+	{
+		struct LocalEnv { const char *k; const char *v; };
+		auto lookup_list = [](const char *name, void *opaque) -> const char * {
+			const LocalEnv *items = (const LocalEnv *)opaque;
+			for (int i = 0; items[i].k; ++i)
+				if (strcmp(items[i].k, name) == 0)
+					return items[i].v;
+			return NULL;
+		};
+		const char *w = NULL;
+		const LocalEnv valid_env[] = {
+			{"NS_GUEST_AGENT_ARM", "1"},
+			{"NS_GUEST_AGENT_NONCE", "0123456789abcdef0123456789abcdef"},
+			{NULL, NULL}
+		};
+		MachineConfigInputs in = {};
+		in.machine_pref = "newworld";
+		in.env_lookup = lookup_list;
+		in.env_opaque = (void *)valid_env;
+		MachineConfig armed = MachineConfigResolve(in, &w);
+		CHECK(armed.guest_agent_armed);
+		CHECK(strcmp(armed.guest_agent_nonce, "0123456789abcdef0123456789abcdef") == 0);
+
+		const LocalEnv bad_cases[][3] = {
+			{{"NS_GUEST_AGENT_ARM", "0"}, {"NS_GUEST_AGENT_NONCE", "0123456789abcdef0123456789abcdef"}, {NULL, NULL}},
+			{{"NS_GUEST_AGENT_ARM", "1"}, {"NS_GUEST_AGENT_NONCE", "0123456789abcdef0123456789abcde"}, {NULL, NULL}},
+			{{"NS_GUEST_AGENT_ARM", "1"}, {"NS_GUEST_AGENT_NONCE", "0123456789ABCDEF0123456789ABCDEF"}, {NULL, NULL}},
+			{{"NS_GUEST_AGENT_ARM", "1"}, {"NS_GUEST_AGENT_NONCE", "0123456789abcdef0123456789abcdeg"}, {NULL, NULL}},
+			{{"NS_GUEST_AGENT_ARM", "true"}, {"NS_GUEST_AGENT_NONCE", "0123456789abcdef0123456789abcdef"}, {NULL, NULL}},
+		};
+		for (size_t i = 0; i < sizeof(bad_cases) / sizeof(bad_cases[0]); ++i) {
+			in.env_opaque = (void *)bad_cases[i];
+			MachineConfig disarmed = MachineConfigResolve(in, &w);
+			CHECK(!disarmed.guest_agent_armed);
+			CHECK(disarmed.guest_agent_nonce[0] == '\0');
+		}
 	}
 
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);

@@ -150,6 +150,7 @@ enum {
 	NS_HLE_SITE_SCSI_TIB,           /* exec_tib TIB records & scAdd/scMove/Complete  */
 	NS_HLE_SITE_SCSI_BUF,           /* exec_tib scInc/scNoInc data buffer span       */
 	NS_HLE_SITE_AUDIO_PARAMS,       /* AudioDispatch ComponentParameters header/args */
+	NS_HLE_SITE_GUEST_AGENT_BUF,    /* 0xfe67 [SHEEPSTATION-AGENT] guest request/reply buffer */
 	NS_HLE_SITE_COUNT
 };
 

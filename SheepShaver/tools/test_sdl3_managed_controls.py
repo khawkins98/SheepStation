@@ -84,7 +84,7 @@ inline void NsVolumeRequestWindowOpen(uint64_t, const char *, unsigned, NsVolume
 inline void NsVolumeRequestWindowClose(uint64_t, const char *, unsigned, NsVolumeResult *r) { *r = NsVolumeResult{}; }
 """,
     "timer.h": "#pragma once\n",
-    "machine_profile.h": "#pragma once\ninline bool MachineProfileIsNewWorld(void) { return true; }\ninline bool MachineProfileIsNewClassic(void) { return false; }\n",
+    "machine_profile.h": RPC_TRANSPORT_STUB_HEADERS["machine_profile.h"],
     "pseudo_kernel.h": "#pragma once\ninline bool PkGuestRangeMapped(uint32_t, uint32_t) { return false; }\n",
     "mmio_bus.h": "#pragma once\n",
     "host_mapping_probe.h": "#pragma once\ninline bool ns_host_span_readable(uintptr_t, size_t) { return false; }\n",
@@ -92,6 +92,7 @@ inline void NsVolumeRequestWindowClose(uint64_t, const char *, unsigned, NsVolum
     "paged_mmu_live.h": "#pragma once\n",
     "my_sdl.h": "#pragma once\n#define SDL_VERSION_ATLEAST(X, Y, Z) 0\n",
     "ui_introspect.h": "#pragma once\n#include <string>\ninline void ns_ui_snapshot_set_wake_hook(bool (*)(void)) {}\ninline std::string ns_ui_snapshot_rpc(const std::string &) { return \"{}\"; }\n",
+    "guest_agent_bridge.h": RPC_TRANSPORT_STUB_HEADERS["guest_agent_bridge.h"],
     "guest_settings_bridge.h": RPC_TRANSPORT_STUB_HEADERS["guest_settings_bridge.h"],
 }
 
@@ -402,7 +403,7 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
             shutil.copy2(metadata_header, copied_header)
             self.assertEqual(copied_header.read_bytes(), metadata_header.read_bytes())
             for name, body in STUB_HEADERS.items():
-                target = sub.parent if name == "ui_introspect.h" else sub
+                target = sub.parent if name in ("ui_introspect.h", "guest_agent_bridge.h") else sub
                 (target / name).write_text(body)
             shutil.copy2(SHARED_SDL / "drop_uri.h", sub / "drop_uri.h")
             shutil.copy2(SHARED_SDL / "sdl3_managed_controls.h", sub / "sdl3_managed_controls.h")

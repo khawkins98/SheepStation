@@ -1,0 +1,1379 @@
+/*
+ * guest_agent_bridge.cpp — Cooperative Guest Agent bridge over OP_DEBUG_STR (0xfe67)
+ * and RPC_METHOD_GUEST_AGENT_REQUEST (75) (#159 C2 / #158 C1).
+ */
+#include "guest_agent_bridge.h"
+
+#include "guest_ptr_bounds.h"
+#include "vm_guest_buffer.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cctype>
+#include <limits>
+#include <mutex>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+namespace {
+
+static const char kPrefix[] = "[SHEEPSTATION-AGENT]";
+static constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+
+/* Exact Apple MacRoman 0x80..0xFF -> Unicode codepoint table (shared with guest_settings_bridge.cpp). */
+static const uint16_t kMacRomanToUnicode[128] = {
+	0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1,
+	0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
+	0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3,
+	0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC,
+	0x2020, 0x00B0, 0x00A2, 0x00A3, 0x00A7, 0x2022, 0x00B6, 0x00DF,
+	0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+	0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211,
+	0x220F, 0x03C0, 0x222B, 0x00AA, 0x00BA, 0x03A9, 0x00E6, 0x00F8,
+	0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB,
+	0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
+	0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA,
+	0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+	0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1,
+	0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
+	0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC,
+	0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
+};
+
+void append_utf8(std::string &out, uint32_t cp) {
+	if (cp <= 0x7fu) {
+		out.push_back(static_cast<char>(cp));
+	} else if (cp <= 0x7ffu) {
+		out.push_back(static_cast<char>(0xc0u | (cp >> 6)));
+		out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+	} else {
+		out.push_back(static_cast<char>(0xe0u | (cp >> 12)));
+		out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
+		out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
+	}
+}
+
+std::string macroman_to_utf8(const uint8_t *bytes, size_t len) {
+	std::string out;
+	out.reserve(len);
+	for (size_t i = 0; i < len; ++i) {
+		const uint8_t b = bytes[i];
+		if (b < 0x20u || b == 0x7fu)
+			continue;
+		if (b < 0x80u) {
+			out.push_back(static_cast<char>(b));
+		} else {
+			append_utf8(out, kMacRomanToUnicode[b - 0x80u]);
+		}
+	}
+	return out;
+}
+
+bool unicode_to_macroman_strict(uint32_t cp, uint8_t *out) {
+	if (cp >= 0x20u && cp <= 0x7eu) {
+		*out = static_cast<uint8_t>(cp);
+		return true;
+	}
+	for (unsigned i = 0; i < 128u; ++i) {
+		if (kMacRomanToUnicode[i] == cp) {
+			*out = static_cast<uint8_t>(0x80u + i);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool utf8_to_macroman_strict(const std::string &utf8, std::vector<uint8_t> *out, size_t max_len) {
+	out->clear();
+	const unsigned char *p = reinterpret_cast<const unsigned char *>(utf8.data());
+	const size_t n = utf8.size();
+	size_t i = 0;
+	while (i < n) {
+		uint32_t cp = 0;
+		if (p[i] < 0x80u) {
+			cp = p[i++];
+		} else if ((p[i] & 0xe0u) == 0xc0u && i + 1 < n && (p[i + 1] & 0xc0u) == 0x80u) {
+			cp = ((uint32_t)(p[i] & 0x1fu) << 6) | (uint32_t)(p[i + 1] & 0x3fu);
+			i += 2;
+			if (cp < 0x80u)
+				return false;
+		} else if ((p[i] & 0xf0u) == 0xe0u && i + 2 < n &&
+		           (p[i + 1] & 0xc0u) == 0x80u && (p[i + 2] & 0xc0u) == 0x80u) {
+			cp = ((uint32_t)(p[i] & 0x0fu) << 12) |
+			     ((uint32_t)(p[i + 1] & 0x3fu) << 6) |
+			     (uint32_t)(p[i + 2] & 0x3fu);
+			i += 3;
+			if (cp < 0x800u || (cp >= 0xd800u && cp <= 0xdfffu))
+				return false;
+		} else if ((p[i] & 0xf8u) == 0xf0u && i + 3 < n &&
+		           (p[i + 1] & 0xc0u) == 0x80u && (p[i + 2] & 0xc0u) == 0x80u &&
+		           (p[i + 3] & 0xc0u) == 0x80u) {
+			cp = ((uint32_t)(p[i] & 0x07u) << 18) |
+			     ((uint32_t)(p[i + 1] & 0x3fu) << 12) |
+			     ((uint32_t)(p[i + 2] & 0x3fu) << 6) |
+			     (uint32_t)(p[i + 3] & 0x3fu);
+			i += 4;
+			if (cp < 0x10000u || cp > 0x10ffffu)
+				return false;
+		} else {
+			return false;
+		}
+		if (cp < 0x20u || cp == 0x7fu)
+			return false;
+		uint8_t mr = 0;
+		if (!unicode_to_macroman_strict(cp, &mr))
+			return false;
+		if (out->size() >= max_len)
+			return false;
+		out->push_back(mr);
+	}
+	return true;
+}
+
+std::string json_escape(const std::string &s) {
+	std::string out;
+	out.reserve(s.size() + 8);
+	for (unsigned char c : s) {
+		switch (c) {
+		case '"':  out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\b': out += "\\b"; break;
+		case '\f': out += "\\f"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if (c < 0x20u) {
+				char buf[8];
+				snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)c);
+				out += buf;
+			} else {
+				out.push_back(static_cast<char>(c));
+			}
+			break;
+		}
+	}
+	return out;
+}
+
+bool ascii_eq_ci(const std::string &a, const char *b) {
+	size_t len = strlen(b);
+	if (a.size() != len)
+		return false;
+	for (size_t i = 0; i < len; ++i) {
+		if (tolower(static_cast<unsigned char>(a[i])) != tolower(static_cast<unsigned char>(b[i])))
+			return false;
+	}
+	return true;
+}
+
+bool span_overlaps(uint32_t addr, uint32_t len, uint32_t base, uint32_t size) {
+	if (size == 0 || len == 0)
+		return false;
+	const uint64_t a0 = addr;
+	const uint64_t a1 = a0 + len;
+	const uint64_t b0 = base;
+	const uint64_t b1 = b0 + size;
+	return a0 < b1 && a1 > b0;
+}
+
+void write_be16(std::vector<uint8_t> &buf, uint16_t v) {
+	buf.push_back(static_cast<uint8_t>((v >> 8) & 0xffu));
+	buf.push_back(static_cast<uint8_t>(v & 0xffu));
+}
+
+void write_be32(std::vector<uint8_t> &buf, uint32_t v) {
+	buf.push_back(static_cast<uint8_t>((v >> 24) & 0xffu));
+	buf.push_back(static_cast<uint8_t>((v >> 16) & 0xffu));
+	buf.push_back(static_cast<uint8_t>((v >> 8) & 0xffu));
+	buf.push_back(static_cast<uint8_t>(v & 0xffu));
+}
+
+uint16_t read_be16(const uint8_t *p) {
+	return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+int16_t read_be_i16(const uint8_t *p) {
+	return static_cast<int16_t>(read_be16(p));
+}
+
+uint32_t read_be32(const uint8_t *p) {
+	return (static_cast<uint32_t>(p[0]) << 24) |
+	       (static_cast<uint32_t>(p[1]) << 16) |
+	       (static_cast<uint32_t>(p[2]) << 8) |
+	       static_cast<uint32_t>(p[3]);
+}
+
+bool parse_ostype4(const std::string &s, uint32_t *out) {
+	if (s.size() != 4u)
+		return false;
+	uint32_t val = 0u;
+	for (size_t i = 0; i < 4u; ++i) {
+		const unsigned char c = static_cast<unsigned char>(s[i]);
+		if (c < 0x20u || c > 0x7eu)
+			return false;
+		val = (val << 8) | static_cast<uint32_t>(c);
+	}
+	*out = val;
+	return true;
+}
+
+bool valid_rpc_nonce(const std::string &s) {
+	if (s.empty() || s.size() > 64u)
+		return false;
+	for (unsigned char c : s) {
+		const bool ok = (c >= '0' && c <= '9') ||
+		                (c >= 'A' && c <= 'Z') ||
+		                (c >= 'a' && c <= 'z') ||
+		                c == '_' || c == '-';
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
+bool parse_u32_strict(const char *s, size_t len, uint32_t *out) {
+	if (!s || len == 0 || len > 10u)
+		return false;
+	if (len > 1 && s[0] == '0')
+		return false;
+	uint64_t acc = 0;
+	for (size_t i = 0; i < len; ++i) {
+		if (s[i] < '0' || s[i] > '9')
+			return false;
+		acc = acc * 10ULL + static_cast<uint64_t>(s[i] - '0');
+		if (acc > 0xFFFFFFFFULL)
+			return false;
+	}
+	*out = static_cast<uint32_t>(acc);
+	return true;
+}
+
+bool parse_i16_strict(const char *s, size_t len, int16_t *out) {
+	if (!s || len == 0 || len > 6u)
+		return false;
+	bool neg = false;
+	size_t idx = 0;
+	if (s[0] == '-') {
+		neg = true;
+		idx = 1;
+		if (len == 1)
+			return false;
+	}
+	const size_t digits = len - idx;
+	if (digits > 1 && s[idx] == '0')
+		return false;
+	if (neg && digits == 1 && s[idx] == '0')
+		return false;
+	long acc = 0;
+	for (; idx < len; ++idx) {
+		if (s[idx] < '0' || s[idx] > '9')
+			return false;
+		acc = acc * 10L + (s[idx] - '0');
+	}
+	if (neg)
+		acc = -acc;
+	if (acc < -32768L || acc > 32767L)
+		return false;
+	*out = static_cast<int16_t>(acc);
+	return true;
+}
+
+/* Minimal strict JSON parser supporting objects, strings, ints, bools, null. */
+struct JsonParser {
+	const char *p;
+	const char *end;
+
+	void skip_ws() {
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+			++p;
+	}
+
+	bool consume(char ch) {
+		skip_ws();
+		if (p < end && *p == ch) {
+			++p;
+			return true;
+		}
+		return false;
+	}
+
+	bool parse_string(std::string *out) {
+		skip_ws();
+		if (p >= end || *p != '"')
+			return false;
+		++p;
+		out->clear();
+		while (p < end) {
+			unsigned char c = static_cast<unsigned char>(*p++);
+			if (c == '"')
+				return true;
+			if (c < 0x20u || c == 0x7fu)
+				return false;
+			if (c == '\\') {
+				if (p >= end)
+					return false;
+				char esc = *p++;
+				switch (esc) {
+				case '"':  out->push_back('"'); break;
+				case '\\': out->push_back('\\'); break;
+				case '/':  out->push_back('/'); break;
+				case 'b':  return false; /* control chars disallowed */
+				case 'f':  return false;
+				case 'n':  return false;
+				case 'r':  return false;
+				case 't':  return false;
+				case 'u': {
+					if (end - p < 4)
+						return false;
+					uint32_t cp = 0;
+					for (int k = 0; k < 4; ++k) {
+						char h = p[k];
+						cp <<= 4;
+						if (h >= '0' && h <= '9') cp |= (uint32_t)(h - '0');
+						else if (h >= 'a' && h <= 'f') cp |= (uint32_t)(h - 'a' + 10);
+						else if (h >= 'A' && h <= 'F') cp |= (uint32_t)(h - 'A' + 10);
+						else return false;
+					}
+					p += 4;
+					if (cp < 0x20u || cp == 0x7fu || (cp >= 0xd800u && cp <= 0xdfffu))
+						return false;
+					append_utf8(*out, cp);
+					break;
+				}
+				default:
+					return false;
+				}
+			} else {
+				out->push_back(static_cast<char>(c));
+			}
+		}
+		return false;
+	}
+
+	bool parse_int64(int64_t *out) {
+		skip_ws();
+		if (p >= end)
+			return false;
+		bool neg = false;
+		if (*p == '-') {
+			neg = true;
+			++p;
+		}
+		if (p >= end || *p < '0' || *p > '9')
+			return false;
+		if (*p == '0' && p + 1 < end && p[1] >= '0' && p[1] <= '9')
+			return false;
+		uint64_t acc = 0;
+		while (p < end && *p >= '0' && *p <= '9') {
+			uint64_t d = static_cast<uint64_t>(*p++ - '0');
+			if (acc > (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - d) / 10ULL)
+				return false;
+			acc = acc * 10ULL + d;
+		}
+		/* Reject floats / exponents */
+		if (p < end && (*p == '.' || *p == 'e' || *p == 'E'))
+			return false;
+		*out = neg ? -static_cast<int64_t>(acc) : static_cast<int64_t>(acc);
+		return true;
+	}
+};
+
+struct ParsedAgentRequest {
+	bool has_nonce = false;
+	std::string caller_nonce;
+	NsGaVerbId verb = NS_GA_VERB_NONE;
+	std::string verb_name;
+	uint16_t flags = 0;
+	uint32_t timeout_ms = NS_GA_DEFAULT_TIMEOUT_MS;
+	uint8_t max_windows = NS_GA_MAX_WINDOWS;
+	std::vector<uint8_t> packet;
+};
+
+bool build_packet(uint16_t verb_id, uint32_t seq, uint16_t flags,
+                  const std::vector<uint8_t> &body, std::vector<uint8_t> *out) {
+	if (NS_GA_REQ_HEADER_LEN + body.size() > NS_GA_BUF_MAX_LEN)
+		return false;
+	out->clear();
+	out->reserve(NS_GA_REQ_HEADER_LEN + body.size());
+	write_be32(*out, NS_GA_REQ_PACKET_MAGIC);
+	write_be16(*out, NS_GA_PACKET_VERSION);
+	write_be16(*out, verb_id);
+	write_be32(*out, seq);
+	write_be16(*out, flags);
+	write_be16(*out, static_cast<uint16_t>(body.size()));
+	out->insert(out->end(), body.begin(), body.end());
+	return true;
+}
+
+bool parse_rpc_request_json(const std::string &json, ParsedAgentRequest *out, std::string *err_detail) {
+	JsonParser jp{json.data(), json.data() + json.size()};
+	if (!jp.consume('{')) {
+		*err_detail = "request must be a JSON object";
+		return false;
+	}
+
+	bool seen_nonce = false;
+	bool seen_verb = false;
+	bool seen_args = false;
+	bool seen_timeout = false;
+	std::string verb;
+	uint32_t timeout_ms = NS_GA_DEFAULT_TIMEOUT_MS;
+
+	/* Args fields */
+	bool has_kind = false, has_name = false, has_creator = false;
+	bool has_hfs_path = false, has_app_name = false, has_app_creator = false;
+	bool has_max_windows = false;
+	std::string kind, name, creator_str, hfs_path, app_name, app_creator_str;
+	int64_t max_windows = NS_GA_MAX_WINDOWS;
+
+	if (!jp.consume('}')) {
+		while (true) {
+			std::string key;
+			if (!jp.parse_string(&key) || !jp.consume(':')) {
+				*err_detail = "malformed JSON key";
+				return false;
+			}
+			if (key == "nonce") {
+				if (seen_nonce) { *err_detail = "duplicate nonce"; return false; }
+				seen_nonce = true;
+				if (!jp.parse_string(&out->caller_nonce) || !valid_rpc_nonce(out->caller_nonce)) {
+					*err_detail = "invalid nonce";
+					return false;
+				}
+				out->has_nonce = true;
+			} else if (key == "verb") {
+				if (seen_verb) { *err_detail = "duplicate verb"; return false; }
+				seen_verb = true;
+				if (!jp.parse_string(&verb)) {
+					*err_detail = "verb must be a string";
+					return false;
+				}
+			} else if (key == "timeout_ms") {
+				if (seen_timeout) { *err_detail = "duplicate timeout_ms"; return false; }
+				seen_timeout = true;
+				int64_t tv = 0;
+				if (!jp.parse_int64(&tv) || tv < NS_GA_MIN_TIMEOUT_MS) {
+					*err_detail = "timeout_ms must be >= 100";
+					return false;
+				}
+				timeout_ms = (tv > NS_GA_MAX_TIMEOUT_MS)
+					? static_cast<uint32_t>(NS_GA_MAX_TIMEOUT_MS)
+					: static_cast<uint32_t>(tv);
+			} else if (key == "args") {
+				if (seen_args) { *err_detail = "duplicate args"; return false; }
+				seen_args = true;
+				if (!jp.consume('{')) {
+					*err_detail = "args must be a JSON object";
+					return false;
+				}
+				if (!jp.consume('}')) {
+					while (true) {
+						std::string akey;
+						if (!jp.parse_string(&akey) || !jp.consume(':')) {
+							*err_detail = "malformed args key";
+							return false;
+						}
+						if (akey == "kind") {
+							if (has_kind || !jp.parse_string(&kind)) { *err_detail = "invalid args.kind"; return false; }
+							has_kind = true;
+						} else if (akey == "name") {
+							if (has_name || !jp.parse_string(&name)) { *err_detail = "invalid args.name"; return false; }
+							has_name = true;
+						} else if (akey == "creator") {
+							if (has_creator || !jp.parse_string(&creator_str)) { *err_detail = "invalid args.creator"; return false; }
+							has_creator = true;
+						} else if (akey == "hfs_path") {
+							if (has_hfs_path || !jp.parse_string(&hfs_path)) { *err_detail = "invalid args.hfs_path"; return false; }
+							has_hfs_path = true;
+						} else if (akey == "app_name") {
+							if (has_app_name || !jp.parse_string(&app_name)) { *err_detail = "invalid args.app_name"; return false; }
+							has_app_name = true;
+						} else if (akey == "app_creator") {
+							if (has_app_creator || !jp.parse_string(&app_creator_str)) { *err_detail = "invalid args.app_creator"; return false; }
+							has_app_creator = true;
+						} else if (akey == "max_windows") {
+							if (has_max_windows || !jp.parse_int64(&max_windows) ||
+							    max_windows < 1 || max_windows > NS_GA_MAX_WINDOWS) {
+								*err_detail = "invalid args.max_windows";
+								return false;
+							}
+							has_max_windows = true;
+						} else {
+							*err_detail = "unknown args field";
+							return false;
+						}
+						if (jp.consume('}'))
+							break;
+						if (!jp.consume(',')) {
+							*err_detail = "malformed args object";
+							return false;
+						}
+					}
+				}
+			} else {
+				*err_detail = "unknown request field";
+				return false;
+			}
+			if (jp.consume('}'))
+				break;
+			if (!jp.consume(',')) {
+				*err_detail = "malformed request object";
+				return false;
+			}
+		}
+	}
+	jp.skip_ws();
+	if (jp.p != jp.end) {
+		*err_detail = "trailing data after JSON object";
+		return false;
+	}
+	if (!seen_verb) {
+		*err_detail = "missing verb";
+		return false;
+	}
+
+	out->timeout_ms = timeout_ms;
+	std::vector<uint8_t> body;
+
+	if (verb == "open") {
+		if (!seen_args || !has_kind) {
+			*err_detail = "open requires args.kind";
+			return false;
+		}
+		if (has_max_windows) {
+			*err_detail = "open does not accept max_windows";
+			return false;
+		}
+		out->verb = NS_GA_VERB_OPEN;
+		out->verb_name = "open";
+		if (kind == "app") {
+			if (has_hfs_path || has_app_name || has_app_creator) {
+				*err_detail = "open app does not accept doc fields";
+				return false;
+			}
+			if ((!has_name || name.empty()) && (!has_creator || creator_str.empty())) {
+				*err_detail = "open app requires name or creator";
+				return false;
+			}
+			uint32_t creator = 0;
+			if (has_creator && !creator_str.empty() && !parse_ostype4(creator_str, &creator)) {
+				*err_detail = "creator must be 4 printable ASCII chars";
+				return false;
+			}
+			std::vector<uint8_t> name_mr;
+			if (has_name && !name.empty()) {
+				if (name[0] == '/' || name.find(':') != std::string::npos ||
+				    !utf8_to_macroman_strict(name, &name_mr, NS_GA_MAX_NAME_LEN)) {
+					*err_detail = "invalid app name";
+					return false;
+				}
+			}
+			out->flags = NS_GA_OPEN_APP;
+			write_be32(body, creator);
+			body.push_back(static_cast<uint8_t>(name_mr.size()));
+			body.insert(body.end(), name_mr.begin(), name_mr.end());
+		} else if (kind == "doc") {
+			if (has_name || has_creator) {
+				*err_detail = "open doc uses hfs_path / app_name / app_creator";
+				return false;
+			}
+			if (!has_hfs_path || hfs_path.empty()) {
+				*err_detail = "open doc requires hfs_path";
+				return false;
+			}
+			if (hfs_path[0] == '/' || hfs_path.find(':') == std::string::npos) {
+				*err_detail = "hfs_path must be an HFS path containing ':'";
+				return false;
+			}
+			std::vector<uint8_t> path_mr;
+			if (!utf8_to_macroman_strict(hfs_path, &path_mr, NS_GA_MAX_HFS_PATH_LEN) || path_mr.empty()) {
+				*err_detail = "invalid or oversized hfs_path";
+				return false;
+			}
+			uint32_t app_creator = 0;
+			if (has_app_creator && !app_creator_str.empty() &&
+			    !parse_ostype4(app_creator_str, &app_creator)) {
+				*err_detail = "app_creator must be 4 printable ASCII chars";
+				return false;
+			}
+			std::vector<uint8_t> app_name_mr;
+			if (has_app_name && !app_name.empty()) {
+				if (app_name[0] == '/' || app_name.find(':') != std::string::npos ||
+				    !utf8_to_macroman_strict(app_name, &app_name_mr, NS_GA_MAX_NAME_LEN)) {
+					*err_detail = "invalid app_name";
+					return false;
+				}
+			}
+			out->flags = NS_GA_OPEN_DOC;
+			write_be32(body, app_creator);
+			body.push_back(static_cast<uint8_t>(app_name_mr.size()));
+			body.push_back(static_cast<uint8_t>(path_mr.size()));
+			body.insert(body.end(), app_name_mr.begin(), app_name_mr.end());
+			body.insert(body.end(), path_mr.begin(), path_mr.end());
+		} else {
+			*err_detail = "open args.kind must be 'app' or 'doc'";
+			return false;
+		}
+	} else if (verb == "quit" || verb == "activate") {
+		if (!seen_args || has_kind || has_hfs_path || has_app_name || has_app_creator || has_max_windows) {
+			*err_detail = "invalid args for quit/activate";
+			return false;
+		}
+		if ((!has_name || name.empty()) && (!has_creator || creator_str.empty())) {
+			*err_detail = "quit/activate requires name or creator";
+			return false;
+		}
+		uint32_t creator = 0;
+		if (has_creator && !creator_str.empty() && !parse_ostype4(creator_str, &creator)) {
+			*err_detail = "creator must be 4 printable ASCII chars";
+			return false;
+		}
+		std::vector<uint8_t> name_mr;
+		if (has_name && !name.empty()) {
+			if (name[0] == '/' || name.find(':') != std::string::npos ||
+			    !utf8_to_macroman_strict(name, &name_mr, NS_GA_MAX_NAME_LEN)) {
+				*err_detail = "invalid target app name";
+				return false;
+			}
+		}
+		if (verb == "quit") {
+			if (creator == 0x4d414353u /* 'MACS' */ || ascii_eq_ci(name, "Finder")) {
+				*err_detail = "refused to quit Finder";
+				return false;
+			}
+			if (creator == 0x4e534741u /* 'NSGA' */ || ascii_eq_ci(name, "SheepStation Agent")) {
+				*err_detail = "refused to quit SheepStation Agent";
+				return false;
+			}
+			if (ascii_eq_ci(name, "System")) {
+				*err_detail = "refused to quit System";
+				return false;
+			}
+			out->verb = NS_GA_VERB_QUIT;
+			out->verb_name = "quit";
+		} else {
+			out->verb = NS_GA_VERB_ACTIVATE;
+			out->verb_name = "activate";
+		}
+		out->flags = 0u;
+		write_be32(body, creator);
+		body.push_back(static_cast<uint8_t>(name_mr.size()));
+		body.insert(body.end(), name_mr.begin(), name_mr.end());
+	} else if (verb == "list_finder_windows" || verb == "list Finder windows") {
+		if (has_kind || has_name || has_creator || has_hfs_path || has_app_name || has_app_creator) {
+			*err_detail = "list_finder_windows takes no target args";
+			return false;
+		}
+		out->verb = NS_GA_VERB_LIST_FINDER_WINDOWS;
+		out->verb_name = "list_finder_windows";
+		out->flags = 0u;
+		out->max_windows = static_cast<uint8_t>(max_windows);
+		body.push_back(out->max_windows);
+	} else {
+		*err_detail = "unlisted verb";
+		return false;
+	}
+
+	/* Sequence number is filled when enqueued into the mailbox. */
+	return build_packet(static_cast<uint16_t>(out->verb), 0u, out->flags, body, &out->packet);
+}
+
+std::string format_rpc_reply(bool ok,
+                             const std::string &nonce,
+                             const char *outcome,
+                             bool has_os_err,
+                             int16_t os_err,
+                             const std::string &result_json,
+                             const std::string &detail) {
+	std::string out = "{\"ok\":";
+	out += ok ? "true" : "false";
+	out += ",\"trust\":\"guest-cooperative\",\"nonce\":\"";
+	out += json_escape(nonce);
+	out += "\",\"outcome\":\"";
+	out += json_escape(outcome);
+	out += "\",\"os_err\":";
+	if (has_os_err) {
+		char eb[16];
+		snprintf(eb, sizeof(eb), "%d", static_cast<int>(os_err));
+		out += eb;
+	} else {
+		out += "null";
+	}
+	out += ",\"result\":";
+	out += result_json.empty() ? "null" : result_json;
+	out += ",\"detail\":\"";
+	out += json_escape(detail);
+	out += "\"}";
+	return out;
+}
+
+bool parse_finder_windows_reply(const uint8_t *buf, size_t len, std::string *result_json_out, std::string *err) {
+	if (len < NS_GA_REPLY_HEADER_LEN || len > NS_GA_BUF_MAX_LEN) {
+		*err = "reply packet length out of range";
+		return false;
+	}
+	const uint32_t magic = read_be32(buf);
+	const uint16_t version = read_be16(buf + 4);
+	const uint8_t count = buf[6];
+	const uint8_t truncated = buf[7];
+	if (magic != NS_GA_REPLY_PACKET_MAGIC || version != NS_GA_PACKET_VERSION) {
+		*err = "invalid reply packet header";
+		return false;
+	}
+	if (count > NS_GA_MAX_WINDOWS || truncated > 1u) {
+		*err = "invalid window reply metadata";
+		return false;
+	}
+	size_t off = NS_GA_REPLY_HEADER_LEN;
+	std::string out = "{\"windows\":[";
+	for (uint8_t i = 0; i < count; ++i) {
+		/* Entry: index(2) + visible(1) + bounds(8) + name_len(1) = 12 bytes + name */
+		if (off + 12u > len) {
+			*err = "truncated window entry";
+			return false;
+		}
+		const int16_t index = read_be_i16(buf + off);
+		const uint8_t visible = buf[off + 2];
+		const int16_t top = read_be_i16(buf + off + 3);
+		const int16_t left = read_be_i16(buf + off + 5);
+		const int16_t bottom = read_be_i16(buf + off + 7);
+		const int16_t right = read_be_i16(buf + off + 9);
+		const uint8_t name_len = buf[off + 11];
+		off += 12u;
+		if (visible > 1u || name_len > NS_GA_MAX_WINDOW_NAME || off + name_len > len) {
+			*err = "invalid window entry fields";
+			return false;
+		}
+		const std::string name_utf8 = macroman_to_utf8(buf + off, name_len);
+		off += name_len;
+		if (i > 0)
+			out.push_back(',');
+		char num[128];
+		snprintf(num, sizeof(num),
+		         "{\"index\":%d,\"visible\":%s,\"bounds\":{\"top\":%d,\"left\":%d,\"bottom\":%d,\"right\":%d},\"name\":\"",
+		         static_cast<int>(index),
+		         visible ? "true" : "false",
+		         static_cast<int>(top), static_cast<int>(left),
+		         static_cast<int>(bottom), static_cast<int>(right));
+		out += num;
+		out += json_escape(name_utf8);
+		out += "\"}";
+	}
+	if (off != len) {
+		*err = "trailing bytes in window reply packet";
+		return false;
+	}
+	char tail[64];
+	snprintf(tail, sizeof(tail), "],\"count\":%u,\"truncated\":%s}",
+	         static_cast<unsigned>(count), truncated ? "true" : "false");
+	out += tail;
+	*result_json_out = std::move(out);
+	return true;
+}
+
+/* Global bridge state */
+struct BridgeState {
+	enum class MailboxState : uint8_t {
+		Idle = 0,
+		Pending = 1,
+		InFlight = 2,
+		Completed = 3,
+	};
+
+	std::mutex mu;
+	std::condition_variable cv;
+
+	bool armed = false;
+	char nonce[NS_GA_NONCE_HEX_LEN + 1] = {};
+
+	uint32_t host_epoch = 1u;
+	uint32_t next_seq = 1u;
+
+	bool agent_present = false;
+	bool has_last_seen_poll = false;
+	int64_t last_seen_poll_ms = 0;
+
+	bool has_last_poll_rate = false;
+	int64_t last_poll_rate_ms = 0;
+
+	bool has_rpc_clock = false;
+	int64_t last_rpc_refill_ms = 0;
+	int rpc_tokens = NS_GA_RPC_BUCKET_CAP;
+
+	uint32_t invalid_buf_refusals = 0;
+	uint32_t bad_nonce_refusals = 0;
+
+	MailboxState state = MailboxState::Idle;
+	uint32_t active_seq = 0;
+	uint32_t active_epoch = 0;
+	NsGaVerbId active_verb = NS_GA_VERB_NONE;
+	std::string active_verb_name;
+	uint16_t active_flags = 0;
+	std::vector<uint8_t> active_packet;
+
+	bool done_ok = false;
+	std::string done_outcome;
+	bool done_has_os_err = false;
+	int16_t done_os_err = 0;
+	std::string done_result_json;
+	std::string done_detail;
+};
+
+BridgeState g_bridge;
+
+bool rpc_rate_allow_locked(int64_t now_ms) {
+	if (!g_bridge.has_rpc_clock) {
+		g_bridge.has_rpc_clock = true;
+		g_bridge.last_rpc_refill_ms = now_ms;
+		g_bridge.rpc_tokens = NS_GA_RPC_BUCKET_CAP;
+	} else if (now_ms > g_bridge.last_rpc_refill_ms) {
+		const int64_t elapsed = now_ms - g_bridge.last_rpc_refill_ms;
+		const int64_t added = elapsed / NS_GA_RPC_BUCKET_REFILL_MS;
+		if (added > 0) {
+			const int next = g_bridge.rpc_tokens + static_cast<int>(added);
+			g_bridge.rpc_tokens = next > NS_GA_RPC_BUCKET_CAP ? NS_GA_RPC_BUCKET_CAP : next;
+			g_bridge.last_rpc_refill_ms += added * NS_GA_RPC_BUCKET_REFILL_MS;
+		}
+	}
+	if (g_bridge.rpc_tokens <= 0)
+		return false;
+	--g_bridge.rpc_tokens;
+	return true;
+}
+
+void cancel_active_to_stale_locked(const char *detail) {
+	if (g_bridge.state == BridgeState::MailboxState::Pending ||
+	    g_bridge.state == BridgeState::MailboxState::InFlight) {
+		g_bridge.state = BridgeState::MailboxState::Completed;
+		g_bridge.done_ok = false;
+		g_bridge.done_outcome = "stale-session";
+		g_bridge.done_has_os_err = false;
+		g_bridge.done_os_err = 0;
+		g_bridge.done_result_json.clear();
+		g_bridge.done_detail = detail;
+		g_bridge.cv.notify_all();
+	}
+}
+
+} // namespace
+
+extern "C" int ns_guest_agent_nonce_valid(const char *nonce, size_t len) {
+	if (!nonce || len != NS_GA_NONCE_HEX_LEN)
+		return 0;
+	for (size_t i = 0; i < len; ++i) {
+		const char c = nonce[i];
+		const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+		if (!ok)
+			return 0;
+	}
+	return 1;
+}
+
+extern "C" void ns_guest_agent_pack_nonce_part(const char *expected_nonce,
+                                               uint32_t part,
+                                               uint32_t out_regs[4]) {
+	out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0u;
+	if (!expected_nonce || part >= NS_GA_NONCE_PARTS ||
+	    !ns_guest_agent_nonce_valid(expected_nonce, strlen(expected_nonce))) {
+		return;
+	}
+	const size_t offset = static_cast<size_t>(part) * NS_GA_NONCE_CHUNK_LEN;
+	if (offset >= NS_GA_NONCE_HEX_LEN)
+		return;
+	const size_t rem = NS_GA_NONCE_HEX_LEN - offset;
+	const size_t chunk_len = rem < NS_GA_NONCE_CHUNK_LEN ? rem : NS_GA_NONCE_CHUNK_LEN;
+	out_regs[0] = NS_GA_NONCE_MAGIC | (part << 8) | static_cast<uint32_t>(chunk_len);
+	for (size_t i = 0; i < chunk_len; ++i) {
+		const unsigned idx = 1u + static_cast<unsigned>(i / 4u);
+		const unsigned shift = 24u - 8u * static_cast<unsigned>(i % 4u);
+		out_regs[idx] |= static_cast<uint32_t>(static_cast<unsigned char>(expected_nonce[offset + i])) << shift;
+	}
+}
+
+extern "C" void ns_guest_agent_configure(bool armed, const char *nonce_32hex) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	memset(g_bridge.nonce, 0, sizeof(g_bridge.nonce));
+	g_bridge.armed = false;
+	if (armed && nonce_32hex && ns_guest_agent_nonce_valid(nonce_32hex, strlen(nonce_32hex))) {
+		memcpy(g_bridge.nonce, nonce_32hex, NS_GA_NONCE_HEX_LEN);
+		g_bridge.nonce[NS_GA_NONCE_HEX_LEN] = '\0';
+		g_bridge.armed = true;
+	}
+}
+
+extern "C" void ns_guest_agent_reset_guest_session(void) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	g_bridge.agent_present = false;
+	g_bridge.has_last_seen_poll = false;
+	g_bridge.last_seen_poll_ms = 0;
+	g_bridge.has_last_poll_rate = false;
+	g_bridge.last_poll_rate_ms = 0;
+	g_bridge.has_rpc_clock = false;
+	g_bridge.rpc_tokens = NS_GA_RPC_BUCKET_CAP;
+	++g_bridge.host_epoch;
+	if (g_bridge.host_epoch == 0u)
+		g_bridge.host_epoch = 1u;
+	cancel_active_to_stale_locked("guest session reset");
+}
+
+extern "C" void ns_guest_agent_prepare_snapshot_quiesce(void) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	cancel_active_to_stale_locked("snapshot save quiesce");
+}
+
+extern "C" void ns_guest_agent_on_snapshot_restore(void) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	g_bridge.agent_present = false;
+	g_bridge.has_last_seen_poll = false;
+	g_bridge.last_seen_poll_ms = 0;
+	g_bridge.has_last_poll_rate = false;
+	g_bridge.last_poll_rate_ms = 0;
+	++g_bridge.host_epoch;
+	if (g_bridge.host_epoch == 0u)
+		g_bridge.host_epoch = 1u;
+	cancel_active_to_stale_locked("snapshot restore invalidated session");
+}
+
+extern "C" bool ns_guest_agent_is_armed(void) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	return g_bridge.armed;
+}
+
+extern "C" bool ns_guest_agent_is_present(void) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	return g_bridge.agent_present;
+}
+
+extern "C" uint8_t *ns_guest_agent_validate_span(uint32_t ptr,
+                                                 uint32_t len,
+                                                 uint32_t min_len,
+                                                 uint32_t max_len,
+                                                 int access,
+                                                 const GuestAgentMemOps *mem_ops) {
+	if (!mem_ops || !mem_ops->resolve_span)
+		return nullptr;
+	if (len < min_len || len > max_len || len == 0)
+		return nullptr;
+	if ((ptr & 1u) != 0u)
+		return nullptr;
+	if (static_cast<uint64_t>(ptr & 0xfffu) + static_cast<uint64_t>(len) > 0x1000ULL)
+		return nullptr;
+	const uint64_t end64 = static_cast<uint64_t>(ptr) + static_cast<uint64_t>(len);
+	if (end64 > 0x100000000ULL)
+		return nullptr;
+	if (span_overlaps(ptr, len, mem_ops->rom_base, mem_ops->rom_area_size) ||
+	    span_overlaps(ptr, len, mem_ops->sheepmem_base, mem_ops->sheepmem_size) ||
+	    span_overlaps(ptr, len, mem_ops->kernel_data_base, mem_ops->kernel_area_size) ||
+	    span_overlaps(ptr, len, mem_ops->kernel_data2_base, mem_ops->kernel_area_size)) {
+		return nullptr;
+	}
+	if (mem_ops->is_mmio && mem_ops->is_mmio(ptr, len, mem_ops->opaque))
+		return nullptr;
+
+	const bool logical_mapped = mem_ops->paged_vm_active
+		? (mem_ops->is_logical_mapped ? mem_ops->is_logical_mapped(ptr, len, mem_ops->opaque) : true)
+		: false;
+	if (!guest_ptr_ok_vm(ptr, mem_ops->ram_base, mem_ops->ram_size,
+	                     mem_ops->paged_vm_active, logical_mapped)) {
+		return nullptr;
+	}
+	if (!guest_range_ok_vm(ptr + len - 1u, mem_ops->ram_base, mem_ops->ram_size,
+	                       mem_ops->paged_vm_active, logical_mapped)) {
+		return nullptr;
+	}
+
+	return mem_ops->resolve_span(ptr, len, access, mem_ops->opaque);
+}
+
+extern "C" int ns_guest_agent_dispatch_0xfe67(const char *str,
+                                              size_t len,
+                                              uint32_t in_d0,
+                                              uint32_t in_d1,
+                                              uint32_t in_d2,
+                                              uint32_t in_d3,
+                                              int64_t now_ms,
+                                              const GuestAgentMemOps *mem_ops,
+                                              uint32_t out_regs[4]) {
+	if (!out_regs)
+		return 0;
+	if (!str || len < kPrefixLen || memcmp(str, kPrefix, kPrefixLen) != 0)
+		return 0;
+
+	out_regs[0] = NS_GA_RESULT_REJECTED;
+	out_regs[1] = 0u;
+	out_regs[2] = 0u;
+	out_regs[3] = 0u;
+
+	const char *p = str + kPrefixLen;
+	const size_t rem = len - kPrefixLen;
+
+	/* 1. "[SHEEPSTATION-AGENT]nonce part=<0|1|2>" */
+	if (rem == 12u && memcmp(p, "nonce part=", 11u) == 0 &&
+	    p[11] >= '0' && p[11] <= '2') {
+		std::lock_guard<std::mutex> lk(g_bridge.mu);
+		if (!g_bridge.armed) {
+			out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0u;
+			return 1;
+		}
+		ns_guest_agent_pack_nonce_part(g_bridge.nonce, static_cast<uint32_t>(p[11] - '0'), out_regs);
+		return 1;
+	}
+
+	/* 2. "[SHEEPSTATION-AGENT]poll nonce=<32-hex>" */
+	if (rem == 11u + NS_GA_NONCE_HEX_LEN && memcmp(p, "poll nonce=", 11u) == 0) {
+		const char *nonce_tok = p + 11u;
+		if (!ns_guest_agent_nonce_valid(nonce_tok, NS_GA_NONCE_HEX_LEN)) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+
+		std::lock_guard<std::mutex> lk(g_bridge.mu);
+		if (!g_bridge.armed) {
+			out_regs[0] = NS_GA_RESULT_UNARMED;
+			return 1;
+		}
+		if (in_d0 != NS_GA_PROTO_MAGIC || in_d3 != 0u) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		if (memcmp(nonce_tok, g_bridge.nonce, NS_GA_NONCE_HEX_LEN) != 0) {
+			if (g_bridge.bad_nonce_refusals < 8u) {
+				++g_bridge.bad_nonce_refusals;
+				fprintf(stderr, "[GUEST-AGENT] poll refused: nonce mismatch (#%u)\n",
+				        g_bridge.bad_nonce_refusals);
+			}
+			out_regs[0] = NS_GA_RESULT_BAD_NONCE;
+			return 1;
+		}
+		if (g_bridge.has_last_poll_rate &&
+		    now_ms - g_bridge.last_poll_rate_ms < NS_GA_POLL_COOLDOWN_MS) {
+			out_regs[0] = NS_GA_RESULT_RATE_LIMITED;
+			return 1;
+		}
+		g_bridge.has_last_poll_rate = true;
+		g_bridge.last_poll_rate_ms = now_ms;
+
+		/* Validate guest buffer pointer & capacity BEFORE delivering any request
+		 * and BEFORE advertising agent presence. Zero guest RAM written on failure. */
+		uint8_t *const guest_buf = ns_guest_agent_validate_span(
+			in_d1, in_d2, NS_GA_BUF_MIN_LEN, NS_GA_BUF_MAX_LEN,
+			VMGB_ACCESS_WRITE, mem_ops);
+		if (!guest_buf) {
+			if (g_bridge.invalid_buf_refusals < 8u) {
+				++g_bridge.invalid_buf_refusals;
+				fprintf(stderr, "[GUEST-AGENT] poll refused: invalid buffer ptr=0x%08x len=%u (#%u)\n",
+				        (unsigned)in_d1, (unsigned)in_d2, g_bridge.invalid_buf_refusals);
+			}
+			out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+			return 1;
+		}
+
+		g_bridge.agent_present = true;
+		g_bridge.has_last_seen_poll = true;
+		g_bridge.last_seen_poll_ms = now_ms;
+
+		if (g_bridge.state == BridgeState::MailboxState::Pending) {
+			const size_t pkt_len = g_bridge.active_packet.size();
+			if (pkt_len == 0 || pkt_len > in_d2) {
+				out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+				return 1;
+			}
+			memcpy(guest_buf, g_bridge.active_packet.data(), pkt_len);
+			g_bridge.state = BridgeState::MailboxState::InFlight;
+			out_regs[0] = NS_GA_RESULT_OK;
+			out_regs[1] = g_bridge.active_seq;
+			out_regs[2] = static_cast<uint32_t>(pkt_len);
+			out_regs[3] = (static_cast<uint32_t>(g_bridge.active_verb) << 16) |
+			              static_cast<uint32_t>(g_bridge.active_flags);
+			return 1;
+		}
+
+		out_regs[0] = NS_GA_RESULT_IDLE;
+		return 1;
+	}
+
+	/* 3. "[SHEEPSTATION-AGENT]reply seq=<u32> status=<ok|err> oserr=<i16> nonce=<32-hex>" */
+	if (rem > 10u && memcmp(p, "reply seq=", 10u) == 0) {
+		const char *cur = p + 10u;
+		const char *end = p + rem;
+		const char *sp1 = static_cast<const char *>(memchr(cur, ' ', static_cast<size_t>(end - cur)));
+		uint32_t seq = 0;
+		if (!sp1 || !parse_u32_strict(cur, static_cast<size_t>(sp1 - cur), &seq)) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		cur = sp1 + 1;
+		if (end - cur < 8 || memcmp(cur, "status=", 7) != 0) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		cur += 7;
+		const char *sp2 = static_cast<const char *>(memchr(cur, ' ', static_cast<size_t>(end - cur)));
+		if (!sp2) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		bool status_ok = false;
+		const size_t st_len = static_cast<size_t>(sp2 - cur);
+		if (st_len == 2 && memcmp(cur, "ok", 2) == 0)
+			status_ok = true;
+		else if (st_len == 3 && memcmp(cur, "err", 3) == 0)
+			status_ok = false;
+		else {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		cur = sp2 + 1;
+		if (end - cur < 7 || memcmp(cur, "oserr=", 6) != 0) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		cur += 6;
+		const char *sp3 = static_cast<const char *>(memchr(cur, ' ', static_cast<size_t>(end - cur)));
+		int16_t oserr = 0;
+		if (!sp3 || !parse_i16_strict(cur, static_cast<size_t>(sp3 - cur), &oserr)) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		cur = sp3 + 1;
+		if (static_cast<size_t>(end - cur) != 6u + NS_GA_NONCE_HEX_LEN ||
+		    memcmp(cur, "nonce=", 6) != 0) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		const char *nonce_tok = cur + 6;
+		if (!ns_guest_agent_nonce_valid(nonce_tok, NS_GA_NONCE_HEX_LEN)) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+
+		std::lock_guard<std::mutex> lk(g_bridge.mu);
+		if (!g_bridge.armed) {
+			out_regs[0] = NS_GA_RESULT_UNARMED;
+			return 1;
+		}
+		if (in_d0 != NS_GA_PROTO_MAGIC || in_d3 != seq) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+		if (memcmp(nonce_tok, g_bridge.nonce, NS_GA_NONCE_HEX_LEN) != 0) {
+			out_regs[0] = NS_GA_RESULT_BAD_NONCE;
+			return 1;
+		}
+		if (g_bridge.state != BridgeState::MailboxState::InFlight ||
+		    seq != g_bridge.active_seq ||
+		    g_bridge.active_epoch != g_bridge.host_epoch) {
+			out_regs[0] = NS_GA_RESULT_REJECTED;
+			return 1;
+		}
+
+		/* Check reply payload rules before consuming mailbox. */
+		if (status_ok && oserr == 0 && g_bridge.active_verb == NS_GA_VERB_LIST_FINDER_WINDOWS) {
+			if (in_d1 == 0u || in_d2 < NS_GA_REPLY_HEADER_LEN || in_d2 > NS_GA_BUF_MAX_LEN) {
+				out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+				return 1;
+			}
+			const uint8_t *const guest_buf = ns_guest_agent_validate_span(
+				in_d1, in_d2, NS_GA_REPLY_HEADER_LEN, NS_GA_BUF_MAX_LEN,
+				VMGB_ACCESS_READ, mem_ops);
+			if (!guest_buf) {
+				out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+				return 1;
+			}
+			std::string result_json;
+			std::string parse_err;
+			if (!parse_finder_windows_reply(guest_buf, in_d2, &result_json, &parse_err)) {
+				g_bridge.state = BridgeState::MailboxState::Completed;
+				g_bridge.done_ok = false;
+				g_bridge.done_outcome = "refused";
+				g_bridge.done_has_os_err = false;
+				g_bridge.done_os_err = 0;
+				g_bridge.done_result_json.clear();
+				g_bridge.done_detail = parse_err;
+				g_bridge.cv.notify_all();
+				out_regs[0] = NS_GA_RESULT_REJECTED;
+				return 1;
+			}
+			g_bridge.state = BridgeState::MailboxState::Completed;
+			g_bridge.done_ok = true;
+			g_bridge.done_outcome = "ok";
+			g_bridge.done_has_os_err = true;
+			g_bridge.done_os_err = 0;
+			g_bridge.done_result_json = std::move(result_json);
+			g_bridge.done_detail = "ok";
+			g_bridge.cv.notify_all();
+			out_regs[0] = NS_GA_RESULT_OK;
+			return 1;
+		}
+
+		/* Non-list or error replies MUST pass D1=0, D2=0 so host skips buffer read. */
+		if (in_d1 != 0u || in_d2 != 0u) {
+			out_regs[0] = NS_GA_RESULT_INVALID_BUF;
+			return 1;
+		}
+
+		g_bridge.state = BridgeState::MailboxState::Completed;
+		if (status_ok && oserr == 0) {
+			g_bridge.done_ok = true;
+			g_bridge.done_outcome = "ok";
+			g_bridge.done_has_os_err = true;
+			g_bridge.done_os_err = 0;
+			g_bridge.done_result_json = "{\"verb\":\"" + g_bridge.active_verb_name + "\"}";
+			g_bridge.done_detail = "ok";
+		} else {
+			g_bridge.done_ok = false;
+			g_bridge.done_outcome = "guest-error";
+			g_bridge.done_has_os_err = true;
+			g_bridge.done_os_err = oserr != 0 ? oserr : -1;
+			g_bridge.done_result_json.clear();
+			char dbuf[64];
+			snprintf(dbuf, sizeof(dbuf), "guest-error(%d)", static_cast<int>(g_bridge.done_os_err));
+			g_bridge.done_detail = dbuf;
+		}
+		g_bridge.cv.notify_all();
+		out_regs[0] = NS_GA_RESULT_OK;
+		return 1;
+	}
+
+	out_regs[0] = NS_GA_RESULT_REJECTED;
+	return 1;
+}
+
+extern "C" int64_t ns_guest_agent_now_ms(void) {
+	return static_cast<int64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now().time_since_epoch())
+			.count());
+}
+
+std::string ns_guest_agent_rpc_request(const std::string &request_json,
+                                       GuestAgentWakeCpuFn wake_cpu,
+                                       void *wake_opaque,
+                                       int64_t (*now_ms_fn)(void *),
+                                       void *now_opaque) {
+	const int64_t now_ms = now_ms_fn ? now_ms_fn(now_opaque) : ns_guest_agent_now_ms();
+
+	ParsedAgentRequest req;
+	std::string parse_err;
+	const bool parsed_ok = parse_rpc_request_json(request_json, &req, &parse_err);
+	const std::string echo_nonce = req.has_nonce ? req.caller_nonce : "";
+
+	{
+		std::unique_lock<std::mutex> lk(g_bridge.mu);
+
+		if (!g_bridge.armed) {
+			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", "agent-unarmed");
+		}
+		if (!rpc_rate_allow_locked(now_ms)) {
+			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", "rate-limited");
+		}
+		if (!parsed_ok) {
+			return format_rpc_reply(false, echo_nonce, "refused", false, 0, "", parse_err);
+		}
+		if (!g_bridge.agent_present || !g_bridge.has_last_seen_poll ||
+		    (now_ms - g_bridge.last_seen_poll_ms) > NS_GA_HEARTBEAT_STALE_MS) {
+			return format_rpc_reply(false, echo_nonce, "agent-absent", false, 0, "",
+			                        "no guest agent poll observed in current boot generation");
+		}
+		if (g_bridge.state != BridgeState::MailboxState::Idle) {
+			return format_rpc_reply(false, echo_nonce, "agent-busy", false, 0, "",
+			                        "another guest agent request is already in flight");
+		}
+
+		const uint32_t seq = g_bridge.next_seq++;
+		if (g_bridge.next_seq == 0u)
+			g_bridge.next_seq = 1u;
+
+		/* Patch seq into big-endian header offset 8..11. */
+		req.packet[8]  = static_cast<uint8_t>((seq >> 24) & 0xffu);
+		req.packet[9]  = static_cast<uint8_t>((seq >> 16) & 0xffu);
+		req.packet[10] = static_cast<uint8_t>((seq >> 8) & 0xffu);
+		req.packet[11] = static_cast<uint8_t>(seq & 0xffu);
+
+		g_bridge.state = BridgeState::MailboxState::Pending;
+		g_bridge.active_seq = seq;
+		g_bridge.active_epoch = g_bridge.host_epoch;
+		g_bridge.active_verb = req.verb;
+		g_bridge.active_verb_name = req.verb_name;
+		g_bridge.active_flags = req.flags;
+		g_bridge.active_packet = std::move(req.packet);
+		g_bridge.done_ok = false;
+		g_bridge.done_outcome.clear();
+		g_bridge.done_has_os_err = false;
+		g_bridge.done_os_err = 0;
+		g_bridge.done_result_json.clear();
+		g_bridge.done_detail.clear();
+
+		lk.unlock();
+		if (wake_cpu)
+			(void)wake_cpu(wake_opaque);
+		lk.lock();
+
+		const auto deadline = std::chrono::steady_clock::now() +
+		                      std::chrono::milliseconds(req.timeout_ms);
+		const bool finished = g_bridge.cv.wait_until(lk, deadline, [seq] {
+			return g_bridge.state == BridgeState::MailboxState::Completed &&
+			       g_bridge.active_seq == seq;
+		});
+
+		if (!finished) {
+			/* Clear mailbox so stale late replies for `seq` are rejected. */
+			if (g_bridge.active_seq == seq) {
+				g_bridge.state = BridgeState::MailboxState::Idle;
+				g_bridge.active_seq = 0u;
+				g_bridge.active_packet.clear();
+			}
+			return format_rpc_reply(false, echo_nonce, "timeout", false, 0, "",
+			                        "guest agent did not reply before timeout");
+		}
+
+		const std::string reply = format_rpc_reply(
+			g_bridge.done_ok,
+			echo_nonce,
+			g_bridge.done_outcome.c_str(),
+			g_bridge.done_has_os_err,
+			g_bridge.done_os_err,
+			g_bridge.done_result_json,
+			g_bridge.done_detail);
+
+		g_bridge.state = BridgeState::MailboxState::Idle;
+		g_bridge.active_seq = 0u;
+		g_bridge.active_packet.clear();
+		return reply;
+	}
+}
+
+void ns_guest_agent_test_reset_all(void) {
+	std::lock_guard<std::mutex> lk(g_bridge.mu);
+	g_bridge.armed = false;
+	memset(g_bridge.nonce, 0, sizeof(g_bridge.nonce));
+	g_bridge.host_epoch = 1u;
+	g_bridge.next_seq = 1u;
+	g_bridge.agent_present = false;
+	g_bridge.has_last_seen_poll = false;
+	g_bridge.last_seen_poll_ms = 0;
+	g_bridge.has_last_poll_rate = false;
+	g_bridge.last_poll_rate_ms = 0;
+	g_bridge.has_rpc_clock = false;
+	g_bridge.last_rpc_refill_ms = 0;
+	g_bridge.rpc_tokens = NS_GA_RPC_BUCKET_CAP;
+	g_bridge.invalid_buf_refusals = 0;
+	g_bridge.bad_nonce_refusals = 0;
+	g_bridge.state = BridgeState::MailboxState::Idle;
+	g_bridge.active_seq = 0;
+	g_bridge.active_epoch = 0;
+	g_bridge.active_verb = NS_GA_VERB_NONE;
+	g_bridge.active_verb_name.clear();
+	g_bridge.active_flags = 0;
+	g_bridge.active_packet.clear();
+	g_bridge.done_ok = false;
+	g_bridge.done_outcome.clear();
+	g_bridge.done_has_os_err = false;
+	g_bridge.done_os_err = 0;
+	g_bridge.done_result_json.clear();
+	g_bridge.done_detail.clear();
+}
