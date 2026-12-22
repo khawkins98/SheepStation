@@ -6,7 +6,7 @@
 > plain-language meaning plus a link to the page that owns the detail. Emulator internals
 > (KDP, RDYQ, ECB and similar) are in the
 > [internals glossary](newworld-boot/glossary-and-sources.md), which also explains
-> [what we learned from other emulators](newworld-boot/glossary-and-sources.md#what-we-learned-from-other-emulators).
+> [where to look up how Apple's ROM works](newworld-boot/glossary-and-sources.md#published-sources).
 
 ## Mac hardware and Mac OS
 

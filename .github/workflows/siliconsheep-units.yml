@@ -108,6 +108,8 @@ jobs:
           node-version: "26"
           cache: pnpm
           cache-dependency-path: SheepStation/pnpm-lock.yaml
+      - name: ported code is credited in CREDITS.md
+        run: python3 tools/check_upstream_credits.py
       - name: Install frontend dependencies
         working-directory: SheepStation
         run: pnpm install --frozen-lockfile

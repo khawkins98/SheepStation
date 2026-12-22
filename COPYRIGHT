@@ -35,6 +35,10 @@ authoritative record):
   * Rui Carmo and the macemu-jit contributors
       ARM64 JIT bring-up, originally for Linux/ARM64
       (https://github.com/rcarmo/macemu-jit)
+  * Isaac Braud
+      OpenGL renderer, guest OpenGL library and other work from SheepRazor
+      (https://github.com/ibraud/SheepRazor)
+  * The other authors listed under "Code we adapted" in CREDITS.md
   * Ken Hawkins
       macOS Apple Silicon (arm64) port, the AArch64 JIT for this fork, the
       New World ROM support effort (Operation NewSheep), the Native SDL3
@@ -58,49 +62,117 @@ from June 2026 to the present. The project's own development history from
 is kept in the maintainer's private repository; published trees may carry it
 as a squashed import. CHANGELOG.md summarises the changes.
 
-Upstream work ported since June 2026
-------------------------------------
+Credits
+-------
 
-Changes taken from GPL-2.0-or-later forks, each cited in CHANGELOG.md or
-docs/UPSTREAM-LINEAGE-SYNC.md:
+CREDITS.md lists everyone whose code SheepStation has copied or adapted since
+June 2026, and the people and projects whose ideas, tests and research helped.
+The adapted code is GPL-2.0-or-later unless CREDITS.md or the notices below say
+otherwise, and SheepStation has modified it. Comments beside the code give the source.
 
-  * kanjitalk755/macemu: VDE networking (06d8bc02, Quentin Smith); Wayland
-    detection without GTK (91d58b12, Dave Vasilevsky); SDL3 texture-unlock
-    fix (e596e215, kanjitalk755); sheep_net fix for modern Linux kernels
-    (4ccfe1631, matthewcroughan).
-  * rcarmo/macemu-jit: the FPSCR/CR1 floating-point delegation audit adapted
-    from commits f4c218443, c76712abb and 2912bb378 (Rui Carmo).
+Notices for adapted code
+------------------------
 
-PocketShaver (carbjo/PocketShaver, GPL-2.0-or-later) supplied technique and
-test-scenario leads only: NQD BitBlt geometry from commit ab461cfa by Sierra
-Burkhart. No PocketShaver code was copied.
+QEMU (https://www.qemu.org/). These files follow QEMU's versions closely:
 
-Behavioral references only (no code copied)
--------------------------------------------
+  * SheepShaver/src/machine/dev_openpic.cpp, from hw/intc/openpic.c
+      Copyright (c) 2004 Jocelyn Mayer, 2011 Alexander Graf
+  * SheepShaver/src/machine/dev_cuda.cpp, from hw/misc/macio/cuda.c
+      Copyright (c) 2004-2007 Fabrice Bellard
+      Copyright (c) 2007 Jocelyn Mayer
+  * SheepShaver/src/machine/dev_pmu.cpp, from hw/misc/macio/pmu.c
+      Copyright (c) 2016 Benjamin Herrenschmidt, IBM Corp.
+      Copyright (c) 2018 Mark Cave-Ayland
+      Copyright (c) 2004-2007 Fabrice Bellard
+      Copyright (c) 2007 Jocelyn Mayer
+      Command names in SheepShaver/src/include/dev_pmu.h, from
+      include/hw/misc/macio/pmu.h: Copyright (C) 1998 Paul Mackerras,
+      Copyright (C) 2016 Ben Herrenschmidt
+  * SheepShaver/src/machine/dev_keylargo_gpio.cpp, from hw/misc/macio/gpio.c
+      Copyright (c) 2016 Benjamin Herrenschmidt
+      Copyright (c) 2018 Mark Cave-Ayland
+  * SheepShaver/src/machine/dev_dbdma.cpp, from hw/misc/macio/mac_dbdma.c
+      Copyright (c) 2005-2007 Fabrice Bellard
+      Copyright (c) 2007 Jocelyn Mayer
+      Copyright (c) 2009 Laurent Vivier
+      Some parts Copyright (C) 1996 Paul Mackerras
+      Some parts Copyright (C) 1998-2004 Samuel Rydh
+  * SheepShaver/src/machine/adb_stub.cpp, from hw/input/adb-kbd.c
+      Copyright (c) 2004 Fabrice Bellard
 
-Parts of the machine layer were written by studying how other open-source
-PowerPC-Mac emulators behave, then implementing that behavior independently.
-These projects were consulted as behavioral references only; none of their
-code is incorporated here. With thanks, chiefly: DingusPPC (GPL-3.0), QEMU
-(GPLv2), PearPC (GPLv2) and the Dolphin Emulator (GPLv2-or-later). Protocol
-constants and hardware register values shared with them are facts about the
-hardware, not copied code. One earlier DingusPPC-derived file (an event
-scheduler) was replaced by an original, independent implementation precisely
-so this project stays GPLv2-or-later; its public interface names were also
-replaced with this project's own, so it shares no declarations with
-DingusPPC's TimerManager.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-Thanks also to dadanobel's Ptolemy and its Epicycle CPU core (GPLv2; a few
-files GPLv2-or-later). Epicycle was evaluated as a hypervisor-backed CPU on
-experimental branches; none of its code is on main or in any release.
-The measurements made around that evaluation shaped SheepStation's own JIT
-dispatch-thinning work. Record: docs/planning/EPICYCLE-DECISION.md.
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
 
-That is only the tip of the list. The fuller catalogue of emulators,
-reverse-engineering work, and Old/New World ROM documentation this project
-leaned on lives in docs/newworld-boot/glossary-and-sources.md ("Sources we
-leaned on") and on the website's credits page
-(https://khawkins98.github.io/SheepStation/credits.html).
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+The Ethernet card, SheepShaver/src/machine/dev_gmac.cpp, follows QEMU's hw/net/sungem.c,
+which is GPL-2.0-or-later:
+
+  Copyright 2016 Ben Herrenschmidt
+  Copyright 2017 Mark Cave-Ayland
+
+MAME (https://github.com/mamedev/mame). The sound chip status code in
+SheepShaver/src/include/audio_awacs_dispatch.h and
+SheepShaver/src/machine/dev_awacs.cpp is adapted from
+src/mame/apple/awacs_macrisc.cpp, copyright R. Belmont:
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+libslirp (https://gitlab.freedesktop.org/slirp/libslirp). Part of a fix in
+shared/slirp/ip_input.c comes from libslirp, under the same terms as the slirp
+code it changes: see shared/slirp/COPYRIGHT.
+
+References only
+---------------
+
+SheepStation's authors also studied DingusPPC (GPL-3.0), PearPC (GPLv2), Linux
+(GPLv2) and the Dolphin Emulator (GPLv2-or-later) to learn how the hardware
+behaves, then wrote their own code. A comparison in December 2026 found no
+files or functions copied from DingusPPC, PearPC or Dolphin. One earlier
+DingusPPC-derived file (an event scheduler) was replaced with an independent
+implementation that uses this project's own names.
+
+Epicycle, the CPU core of dadanobel's Ptolemy (GPL-2.0-or-later), was evaluated
+as a hypervisor-backed CPU on experimental branches; none of its code is on
+main or in any release. Record: docs/planning/EPICYCLE-DECISION.md.
 
 Test data
 ---------

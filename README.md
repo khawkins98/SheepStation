@@ -166,9 +166,7 @@ Thanks to the volunteers at [Macintosh Garden](https://macintoshgarden.org/) for
 the applications and games you can rediscover through the
 [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
 
-You can find more credits in [`COPYRIGHT`](COPYRIGHT), on the
-[credits page](https://khawkins98.github.io/SheepStation/story.html#credits), and in
-[sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
+**[See everyone we have to thank](CREDITS.md).** The project story is in the
 [August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
 and the [December 2026 release post](https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/).
 

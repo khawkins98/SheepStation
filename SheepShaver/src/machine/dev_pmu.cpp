@@ -1,5 +1,8 @@
 /*
  *  dev_pmu.cpp - KeyLargo via-pmu (Apple PMU99) protocol & command engine
+ *
+ *  The handshake and byte-transfer state machine is adapted from QEMU hw/misc/macio/pmu.c
+ *  (MIT). Its copyright and permission notice are in the top-level COPYRIGHT file.
  */
 
 #include "dev_pmu.h"
@@ -14,44 +17,81 @@
 #define VIA_ACR_SR_OUT  0x10u
 
 /*
- * Apple PMU command length table: [in_len, out_len], -1 = length-prefixed on wire.
- * Hardware protocol table (matches Apple PMU99 / Linux via-pmu.c / QEMU pmu.c).
+ * How many bytes follow each command, and how many come back. kCounted means a count byte
+ * leads the data. The wire carries no framing, so a wrong length stalls the guest's driver;
+ * commands this model does not act on need their lengths too.
+ *
+ * SOURCE: the length data in Apple's own via-pmu driver (the power-mgt parcel of the v02.28
+ * ROM), read together with the code that uses it. That driver stores a fixed reply of N bytes
+ * as N + 1, and a lone status byte as 1. These are the decoded wire lengths.
+ *
+ * Commands follow a pattern: arguments are counted, and bit 3 says whether a counted reply
+ * comes back. Only the exceptions are listed.
  */
-static const int8_t kPmuDataLen[256][2] = {
-/*       0       1       2       3       4       5       6       7  */
-/*00*/ {-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*08*/ {-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
-/*10*/ { 1, 0},{ 1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*18*/ { 0, 1},{ 0, 1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{ 0, 0},
-/*20*/ {-1, 0},{ 0, 0},{ 2, 0},{ 1, 0},{ 1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*28*/ { 0,-1},{ 0,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{ 0,-1},
-/*30*/ { 4, 0},{20, 0},{-1, 0},{ 3, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*38*/ { 0, 4},{ 0,20},{ 2,-1},{ 2, 1},{ 3,-1},{-1,-1},{-1,-1},{ 4, 0},
-/*40*/ { 1, 0},{ 1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*48*/ { 0, 1},{ 0, 1},{-1,-1},{ 1, 0},{ 1, 0},{-1,-1},{-1,-1},{-1,-1},
-/*50*/ { 1, 0},{ 0, 0},{ 2, 0},{ 2, 0},{-1, 0},{ 1, 0},{ 3, 0},{ 1, 0},
-/*58*/ { 0, 1},{ 1, 0},{ 0, 2},{ 0, 2},{ 0,-1},{-1,-1},{-1,-1},{-1,-1},
-/*60*/ { 2, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*68*/ { 0, 3},{ 0, 3},{ 0, 2},{ 0, 8},{ 0,-1},{ 0,-1},{-1,-1},{-1,-1},
-/*70*/ { 1, 0},{ 1, 0},{ 1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*78*/ { 0,-1},{ 0,-1},{-1,-1},{-1,-1},{-1,-1},{ 5, 1},{ 4, 1},{ 4, 1},
-/*80*/ { 4, 0},{-1, 0},{ 0, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*88*/ { 0, 5},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
-/*90*/ { 1, 0},{ 2, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*98*/ { 0, 1},{ 0, 1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
-/*a0*/ { 2, 0},{ 2, 0},{ 2, 0},{ 4, 0},{-1, 0},{ 0, 0},{-1, 0},{-1, 0},
-/*a8*/ { 1, 1},{ 1, 0},{ 3, 0},{ 2, 0},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
-/*b0*/ {-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*b8*/ {-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
-/*c0*/ {-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*c8*/ {-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
-/*d0*/ { 0, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*d8*/ { 1, 1},{ 1, 1},{-1,-1},{-1,-1},{ 0, 1},{ 0,-1},{-1,-1},{-1,-1},
-/*e0*/ {-1, 0},{ 4, 0},{ 0, 1},{-1, 0},{-1, 0},{ 4, 0},{-1, 0},{-1, 0},
-/*e8*/ { 3,-1},{-1,-1},{ 0, 1},{-1,-1},{ 0,-1},{-1,-1},{-1,-1},{ 0, 0},
-/*f0*/ {-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},{-1, 0},
-/*f8*/ {-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},{-1,-1},
+static const int kCounted = -1;
+
+struct PmuPacketShape {
+	int args;
+	int reply;
 };
+
+static PmuPacketShape pmu_packet_shape(uint8_t cmd)
+{
+	switch (cmd) {
+	case PMU_INT_ACK: case 0x28u: case 0x5Cu: case 0x6Cu: case 0x6Du: case 0x79u: case 0xDDu:
+	case 0xECu:
+		return {0, kCounted};
+	case PMU_ADB_POLL_OFF: case PMU_CLR_WAKEUP_TIME: case PMU_RESET: case 0x1Fu: case 0x51u:
+	case 0xA5u: case 0xEFu:
+		return {0, 0};
+	case PMU_POWER_READ0: case PMU_POWER_READ: case PMU_GET_VOLBUTTON: case PMU_GET_BACKLIGHT:
+	case PMU_GET_COVER: case PMU_DOWNLOAD_STATUS: case PMU_GET_VERSION: case 0x58u:
+	case 0x98u: case 0x99u:
+		return {0, 1};
+	case 0x5Au: case 0x5Bu: case 0x6Au:
+		return {0, 2};
+	case 0x68u: case 0x69u:
+		return {0, 3};
+	case PMU_READ_RTC:
+		return {0, 4};
+	case PMU_GET_WAKEUP_TIME:
+		return {0, 5};
+	case PMU_BATTERY_STATE:
+		return {0, 8};
+	case PMU_READ_PRAM:
+		return {0, 20};
+	case PMU_POWER_CTRL0: case PMU_POWER_CTRL: case PMU_SET_VOLBUTTON:
+	case PMU_BACKLIGHT_BRIGHT: case PMU_PCEJECT: case PMU_SET_INTR_MASK: case 0x23u:
+	case 0x24u: case 0x4Bu: case 0x50u: case 0x55u: case 0x57u: case 0x59u: case 0x71u:
+	case 0x72u: case 0x90u: case 0xA9u:
+		return {1, 0};
+	case PMU_GET_BRIGHTBUTTON: case 0xA8u: case 0xD8u:
+		return {1, 1};
+	case PMU_READ_XPRAM:
+		return {2, kCounted};
+	case 0x22u: case 0x52u: case 0x53u: case 0x60u: case 0x91u: case 0xA0u: case 0xA1u:
+	case 0xA2u: case 0xABu:
+		return {2, 0};
+	case PMU_READ_NVRAM:
+		return {2, 1};
+	case PMU_READ_PMU_RAM: case 0x3Cu:
+		return {3, kCounted};
+	case PMU_WRITE_NVRAM: case 0x56u: case 0xAAu:
+		return {3, 0};
+	case 0x3Fu:
+		return {4, kCounted};
+	case PMU_SET_RTC: case PMU_SET_WAKEUP_TIME: case 0xA3u: case 0xE1u: case 0xE6u:
+		return {4, 0};
+	case PMU_SHUTDOWN: case PMU_SLEEP:
+		return {4, 1};
+	case PMU_CPU_SPEED:
+		return {5, 1};
+	case PMU_WRITE_PRAM:
+		return {20, 0};
+	default:
+		return {kCounted, (cmd & 0x08u) ? kCounted : 0};
+	}
+}
 
 /* ---- Capture-only NS_PMU_TRACE ring (§2g-safe) ---- */
 #define PMU_TRACE_CAP 128
@@ -823,8 +863,11 @@ uint8_t PmuORBWritten(PmuDevice *p, uint8_t orb, uint8_t acr)
 			break;
 		}
 		p->cmd = p->sr;
-		p->cmd_len = kPmuDataLen[p->cmd][0];
-		p->rsp_len = kPmuDataLen[p->cmd][1];
+		{
+			const PmuPacketShape shape = pmu_packet_shape(p->cmd);
+			p->cmd_len = shape.args;
+			p->rsp_len = shape.reply;
+		}
 		p->cmd_buf_pos = 0;
 		p->cmd_rsp_pos = 0;
 		p->cmd_rsp_sz = 0;

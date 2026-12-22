@@ -2078,6 +2078,30 @@ int main(int argc, char **argv)
 		CHECK(rc == OF_CI_OK && ilen == 24);
 		CHECK(get_be32(ibuf + 0) == 0x18u && get_be32(ibuf + 8) == 0x09u &&
 		      get_be32(ibuf + 16) == 0x0au);
+
+		/* sound-objects: the counts match the entries, every entry is one we model, and an
+		 * empty entry ends the list (Apple's Audio Extension reads past it otherwise). */
+		char objs[512]; memset(objs, 'x', sizeof(objs));
+		of_cell olen = ci(nw_on, "getprop", 4, 1, snd, P("sound-objects"),
+		                  P(objs), sizeof(objs), &rc);
+		CHECK(rc == OF_CI_OK && olen > 2 && olen <= sizeof(objs));
+		CHECK(objs[olen - 1] == 0 && objs[olen - 2] == 0);
+		unsigned outputs = 0, inputs = 0, other = 0;
+		for (const char *o = objs; *o; o += strlen(o) + 1) {
+			if (strncmp(o, "output ", 7) == 0) outputs++;
+			else if (strncmp(o, "input ", 6) == 0) inputs++;
+			else other++;
+		}
+		CHECK(outputs == 1 && inputs == 1 && other == 0);
+		static const struct { const char *name; unsigned n; } kCounts[] = {
+			{ "#-outputs", outputs }, { "#-inputs", inputs },
+			{ "#-detects", 0 }, { "#-features", 0 },
+		};
+		for (const auto &c : kCounts) {
+			unsigned char cell[4]; memset(cell, 0xff, sizeof(cell));
+			ci(nw_on, "getprop", 4, 1, snd, P(c.name), P(cell), sizeof(cell), &rc);
+			CHECK(rc == OF_CI_OK && get_be32(cell) == c.n);
+		}
 		of_ci_destroy(nw_on);
 
 		setenv("NS_M18_DEV_AWACS", "0", 1);

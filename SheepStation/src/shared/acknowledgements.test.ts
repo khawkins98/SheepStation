@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  creditsAsText,
   filterThirdPartyPackages,
   renderAcknowledgementsBody,
   renderAcknowledgementsPackagesHtml,
@@ -9,6 +10,7 @@ import {
 
 const PACKAGED_FIXTURE: ThirdPartyAcknowledgements = {
   packaged: true,
+  credits: "## Code we adapted\n- **Isaac Braud**, [SheepRazor](https://example.org/x): `<OpenGL>`\n",
   readme: "SheepStation Third-Party Licences\nSDL3 (Zlib)\n",
   manifest: {
     schema: 1,
@@ -65,6 +67,40 @@ describe("acknowledgements viewer", () => {
     expect(html).not.toContain("data-action");
   });
 
+  it("shows the credits first, as plain text and open, with the bundled index collapsed below it", () => {
+    const html = renderAcknowledgementsBody(PACKAGED_FIXTURE);
+    expect(html).toContain("Code we adapted\n- Isaac Braud, SheepRazor: &lt;OpenGL&gt;</pre>");
+    expect(html.indexOf("(CREDITS.md)")).toBeLessThan(html.indexOf("(README.txt)"));
+    expect(html.match(/<details class="ack-readme-wrap" open>/g)).toHaveLength(1);
+  });
+
+  it("leaves out section links and source lines, which are only links", () => {
+    const credits = [
+      "# Credits", "", "[One](#one) · [Two](#two) ·", "[Three](#three)", "", "## One", "",
+      "- **Ann**, [proj](https://example.org/p)",
+      "  - A timer fix.",
+      "    Source: [`a.c`](https://example.org/a.c),",
+      "    [`b.c`](https://example.org/b.c).",
+      "    Ours: [`c.c`](shared/c.c).",
+      "- **Bo**: Source: kept.", "",
+    ].join("\n");
+    const text = creditsAsText(credits);
+    expect(text).toMatch(/^Credits\s+One\n\n- Ann, proj\n  - A timer fix\.\n- Bo: Source: kept\.$/);
+  });
+
+  it("replaces the paragraph about links with the page address", () => {
+    const text = creditsAsText(
+      "Please\n[open an issue](https://e.org/i).\n\nIn the [online version](https://e.org/c), each name\nlinks. \"Ours\" links here.\n\n## Next\n",
+    );
+    expect(text).toBe("Please\nopen an issue at https://e.org/i.\n\nWith links: https://e.org/c\n\nNext");
+  });
+
+  it("opens the bundled index when an older bundle has no credits", () => {
+    const html = renderAcknowledgementsBody({ ...PACKAGED_FIXTURE, credits: null });
+    expect(html).not.toContain("(CREDITS.md)");
+    expect(html).toContain('<details class="ack-readme-wrap" open>');
+  });
+
   it("formats live search status counts cleanly across empty, singular, and plural matches", () => {
     expect(renderAcknowledgementsSearchStatus(PACKAGED_FIXTURE.manifest, "   ")).toBe("");
     expect(renderAcknowledgementsSearchStatus(null, "serde")).toBe("");
@@ -91,6 +127,7 @@ describe("acknowledgements viewer", () => {
   it("renders a clean read-only fallback when packaged notices are absent (dev build)", () => {
     const devFallback: ThirdPartyAcknowledgements = {
       packaged: false,
+      credits: null,
       readme: null,
       manifest: null,
       warnings: [],
@@ -107,6 +144,7 @@ describe("acknowledgements viewer", () => {
   it("escapes untrusted text and surfaces manifest parse warnings safely", () => {
     const unsafeData: ThirdPartyAcknowledgements = {
       packaged: true,
+      credits: null,
       readme: "<script>alert(1)</script>",
       manifest: null,
       warnings: ["Could not parse <third-party.json>"],

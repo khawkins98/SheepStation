@@ -4,10 +4,10 @@
  *  behind the VIA 6522's shift-register/port-B surface via narrow seam functions
  *  (Task 3 binds it with VIABindCuda; this module has no VIA dependency).
  *
- *  PROVENANCE: independent implementation; DingusPPC (GPL-3.0) consulted as a
- *  behavioural reference only, no code copied.  QEMU was likewise
- *  consulted for behaviour.  Protocol constants and register values
- *  shared with both are hardware facts.  References consulted:
+ *  PROVENANCE: the handshake engine and command framing are adapted from QEMU
+ *  (MIT; notice in the top-level COPYRIGHT file).  DingusPPC (GPL-3.0) was a
+ *  behavioural reference only.  Protocol constants and register values shared
+ *  with both are hardware facts.  Sources:
  *    - QEMU hw/misc/macio/cuda.c + include/hw/misc/macio/cuda.h
  *      @ de5d8bfd6105d3dd3ae668df9762df244a6d1506 (cuda_update() handshake/sync
  *      semantics, command table, packet/error framing, RTC offset model)

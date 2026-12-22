@@ -1,0 +1,406 @@
+# Credits
+
+SheepStation builds on decades of work by other people. This page lists who to thank and what
+each of them gave us. If we missed you or got something wrong, please
+[open an issue](https://github.com/khawkins98/SheepStation/issues).
+
+In the [online version](https://github.com/khawkins98/SheepStation/blob/main/CREDITS.md), each name
+links to the person's project. "Source" links go to the exact version of the file or change we used,
+so they may stop working if a project moves. "Ours" links to the matching code here.
+
+[Foundations](#foundations) · [Code we adapted](#code-we-adapted) ·
+[Ideas, tests and research](#ideas-tests-and-research) · [Software that ships with SheepStation](#software-that-ships-with-sheepstation)
+
+## Foundations
+
+SheepStation is a fork of SheepShaver. Its code passed through these projects:
+[cebix/macemu](https://github.com/cebix/macemu), then
+[kanjitalk755/macemu](https://github.com/kanjitalk755/macemu), then
+[rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit).
+
+- **Christian Bauer, Marc Hellwig and the macemu contributors** created Basilisk II and
+  SheepShaver.
+- **Gwenolé Beauchesne** wrote Kheperix, the PowerPC CPU core, and recorded
+  [test results](SheepShaver/src/kpx_cpu/src/test/RESULTS-FILE-PROVENANCE.md) on real PowerPC
+  hardware that we still check against.
+- **kanjitalk755** and the community contributors kept SheepShaver working on modern systems.
+- **Rui Carmo and the macemu-jit contributors** started the ARM64 translator on Linux.
+
+The code we inherited also includes work by Alexei Svitkine, David Ludwig (the SDL 2 port), Andrew
+Tonner (rakslice; Windows, networking and CD-ROM fixes), Rob Hall (robxnano; color schemes),
+Jean-Pierre Stierlin and Charles Srstka (macOS clipboard), Dave Vasilevsky (sparse disk images),
+Daniel Sumorok (macOS networking), Michael Z. Sliczniak (macOS memory layout), Seth Polsley (the
+first microphone support), and MSharq and Adam Sampson (VDE networking). Some of it came from
+other projects: slirp networking by Danny Gasparovski, dyngen by Fabrice Bellard, the libsigsegv
+fault handler by Bruno Haible, binutils disassembly by Ian Lance Taylor, CCG by Ian Piumarta and
+TinyXML-2 by Lee Thomason. Each file names its own authors.
+
+## Code we adapted
+
+Since the fork in June 2026, we have copied or adapted code from these people and changed it to
+fit. It is licensed GPL-2.0-or-later unless an entry says otherwise. [`COPYRIGHT`](COPYRIGHT)
+carries the notices that must travel with it, and the [lineage
+ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
+
+### From other macemu projects
+
+- **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor)
+  - The renderer and guest library behind the optional Hosted OpenGL Preview. We changed the
+    renderer to work with Virtual Memory on; the guest library ships unchanged.
+    Source: [OpenGL](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/SheepRazor/src/opengl/gl_context.cpp),
+    [3D drawing](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/SheepRazor/src/rave/rave_gpu.cpp),
+    [guest library](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/tools/gl/mkgllib.py).
+    Ours: [`opengl_spike/`](SheepShaver/src/opengl_spike/).
+  - The way Seamless Mode works out which parts of the desktop are Mac OS windows and menus.
+    Source: [`seamless.cpp`](https://github.com/ibraud/SheepRazor/blob/781c3606810c3a98819b356e72b8605e73cb8994/SheepRazor/src/seamless/seamless.cpp).
+    Ours: [`seamless_regions.cpp`](SheepShaver/src/seamless_regions.cpp).
+  - Color cursors.
+    Source: [`video.cpp`](https://github.com/ibraud/SheepRazor/blob/fc296c63c62ad8972c55c0967dd99c6918b864f2/SheepRazor/src/video.cpp#L441-L550).
+    Ours: [`video.cpp`](SheepShaver/src/video.cpp).
+  - An optional faster way to update the screen on macOS, off by default.
+    Source: [`utils_macosx.mm`](https://github.com/ibraud/SheepRazor/blob/32bbdf4f9b9b5deaa928d070a5d328c2db598a38/BasiliskII/src/MacOSX/utils_macosx.mm#L316-L352).
+    Ours: [`utils_macosx.mm`](shared/MacOSX/utils_macosx.mm).
+  - Tests for floating-point arithmetic.
+    Source: [`altivec_fp.py`](https://github.com/ibraud/SheepRazor/blob/310e219e918989f4e651f8db089a3a8a7084d595/tests/isa/altivec_fp.py),
+    [`fp_estimate.py`](https://github.com/ibraud/SheepRazor/blob/e0509299ed7148fe8bd12c74b7971ad1d942bf01/tests/isa/fp_estimate.py).
+    Ours: [`isa_fp_oracle.py`](SheepShaver/tools/isa_fp_oracle.py).
+- **Alexei Svitkine**, [asvitkine/macemu](https://github.com/asvitkine/macemu); some of this work
+  came through [cebix/macemu](https://github.com/cebix/macemu) and
+  [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu)
+  - Shared-folder fixes for Mac OS 9 and APFS.
+    Source: [File Manager fixes](https://github.com/kanjitalk755/macemu/commit/9107beb254f7137dc11af34a028c46d0030816d0),
+    [resource forks](https://github.com/cebix/macemu/commit/32b0e8757aa945946d482ef747bcab4c5162460f),
+    [Finder information](https://github.com/asvitkine/macemu/commit/01c0f9ba3e4f639a139b7cb1050e355dcb2ded13).
+    Ours: [`extfs.cpp`](shared/extfs.cpp),
+    [`extfs_macosx.cpp`](shared/MacOSX/extfs_macosx.cpp).
+  - Fixes for preferences, Ethernet cleanup, timer shutdown and disc device names, and a
+    compiler-safe pointer check.
+    Source: [preferences](https://github.com/kanjitalk755/macemu/commit/052ed9c02f684ba0086a411d56b443abc9f5cea1),
+    [Ethernet](https://github.com/asvitkine/macemu/commit/0ee8105d81a1fc8ec9d929a38cded24d21620a43),
+    [timer](https://github.com/asvitkine/macemu/commit/92f6dd6a756e24be1d2a9d1c01964b6c99a8ed27),
+    [devices](https://github.com/asvitkine/macemu/commit/202f4b49befa76b912ec1f0a776838235221eaba),
+    [pointer check](https://github.com/asvitkine/macemu/commit/05e530d4dbeb28cafc060c147bee4ef914dacc82).
+    Ours: [`prefs.cpp`](shared/prefs.cpp),
+    [`ether_unix.cpp`](shared/Unix/ether_unix.cpp),
+    [`timer.cpp`](shared/timer.cpp),
+    [`sys_unix.cpp`](shared/Unix/sys_unix.cpp),
+    [`macos_util.cpp`](SheepShaver/src/macos_util.cpp).
+- **cat7**, [macemu-cat7](https://github.com/cat7/macemu-cat7)
+  - The microphone driver, which stays off until you allow microphone access.
+    Source: [driver and SDL3 capture](https://github.com/cat7/macemu-cat7/commit/fba7fde7e20f3a913913cc17a74cd2e1b05610c0),
+    [later fixes](https://github.com/cat7/macemu-cat7/commit/2e99ca59a2b87055e3e65d901ee9610aeecd2f5b),
+    [gain](https://github.com/cat7/macemu-cat7/commit/f180f531b59107448778660aacbcbde6c6469968).
+    Ours: [`audio.cpp`](shared/audio.cpp),
+    [`audio_sdl3.cpp`](shared/SDL/audio_sdl3.cpp).
+  - Dates on files in shared folders.
+    Source: [`macos_util.cpp`](https://github.com/cat7/macemu-cat7/blob/e4af3fa079421f7c2ab322612654671bfac5c901/SheepShaver/src/macos_util.cpp).
+    Ours: [`macos_util.cpp`](SheepShaver/src/macos_util.cpp).
+- **Mihai Parparita**, [mihaip/macemu](https://github.com/mihaip/macemu)
+  - The file type that lets QuickTime and Audion recognize MP3s in shared folders.
+    Source: [`extfs_unix.cpp`](https://github.com/mihaip/macemu/blob/8a0941a1c78929d0c9c1f2de4c38a554cc3ca6ce/BasiliskII/src/Unix/extfs_unix.cpp).
+    Ours: [`extfs_macosx.cpp`](shared/MacOSX/extfs_macosx.cpp).
+  - A fix to the PowerPC interpreter's `isync` instruction.
+    Source: [`ppc-decode.cpp`](https://github.com/mihaip/macemu/blob/f44bedce698ff5bf600185a7b15c904b9c43758a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp).
+    Ours: [`ppc-decode.cpp`](SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp).
+- **Photosounder**, [Photosounder/macemu](https://github.com/Photosounder/macemu)
+  - The size limit that keeps very large shared files safe for classic apps. Alexei Svitkine added
+    a follow-up check.
+    Source: [`extfs.cpp`](https://github.com/Photosounder/macemu/blob/6ee810156be26423c861ff320d105deb0db9dfa6/BasiliskII/src/extfs.cpp),
+    [follow-up](https://github.com/kanjitalk755/macemu/commit/e6d6dd5187d8e62eb62e1e51f0f7e846bdd8d2bc).
+    Ours: [`extfs.cpp`](shared/extfs.cpp).
+  - Masked rotate instructions.
+    Source: [`ppc-operations.hpp`](https://github.com/Photosounder/macemu/blob/3d20150d579e71c33680a9c9074974747ebe459b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp).
+    Ours: [`ppc-operations.hpp`](SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp).
+- **invariablyafk**, [invariablyafk/macemu](https://github.com/invariablyafk/macemu)
+  - The macOS timer fix that wakes a timer when its deadline changes.
+    Source: [`timer.cpp`](https://github.com/invariablyafk/macemu/blob/c338b1edab90fa0355134ab71d7f20de9f1819c3/BasiliskII/src/timer.cpp).
+    Ours: [`timer.cpp`](shared/timer.cpp).
+  - A TCP networking fix. QEMU had fixed the same problem earlier (Jan Kiszka).
+    Source: [`tcp_input.c`](https://github.com/invariablyafk/macemu/blob/143db2951bffd6e425796d77f0ab71e1e48b824a/BasiliskII/src/slirp/tcp_input.c),
+    [QEMU's fix](https://github.com/qemu/qemu/commit/144d192d33f031bced40012a114a15b6041c751e).
+    Ours: [`tcp_input.c`](shared/slirp/tcp_input.c).
+- **e-z-g**, [e-z-g/macemu](https://github.com/e-z-g/macemu)
+  - The ARM64 lock that protects interrupt updates on Apple silicon.
+    Source: [`sysdeps.h`](https://github.com/e-z-g/macemu/blob/2abc99f02eec6d90390c99ed62f15cb03f8b8876/SheepShaver/src/Unix/sysdeps.h).
+    Ours: [`sysdeps.h`](SheepShaver/src/Unix/sysdeps.h).
+- **Rob Hall (robxnano)**, [robxnano/macemu](https://github.com/robxnano/macemu)
+  - Sending keyboard shortcuts to the Mac while it has the mouse.
+    Source: [`video_sdl2.cpp`](https://github.com/robxnano/macemu/blob/e2a210ef3d7e6bf8d78323570f8c3b3ba4f8c037/BasiliskII/src/SDL/video_sdl2.cpp).
+    Ours: [`video_sdl3.cpp`](shared/SDL/video_sdl3.cpp).
+- **Jesús A. Álvarez**, [zydeco/macemu](https://github.com/zydeco/macemu)
+  - Transparent window support on macOS. It reached us through kanjitalk755/macemu before the
+    fork, and we have since reworked it.
+    Source: [window setup](https://github.com/zydeco/macemu/blob/36195df44a442041185c729010a0c07bd7adead9/BasiliskII/src/MacOSX/utils_macosx.mm),
+    [window level](https://github.com/zydeco/macemu/blob/68fcaa117bdcf543a85335b603cefbf5b9927f31/BasiliskII/src/MacOSX/utils_macosx.mm).
+    Ours: [`utils_macosx.mm`](shared/MacOSX/utils_macosx.mm).
+- **Rui Carmo**, [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit)
+  - Checks for floating-point status handling in the ARM64 translator.
+    Source: [first](https://github.com/rcarmo/macemu-jit/commit/f4c2184432920ee3def8f0ee5f09cbc94a11c90b),
+    [second](https://github.com/rcarmo/macemu-jit/commit/c76712abb9ae866871668738a233c4a249334831),
+    [third](https://github.com/rcarmo/macemu-jit/commit/2912bb3782f29560e897605d9efd726abd86e359).
+    Ours: [`ppc-jit.cpp`](SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp).
+- Through **[kanjitalk755/macemu](https://github.com/kanjitalk755/macemu)**
+  - **kanjitalk755**: an SDL3 display fix.
+    Source: [commit](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e).
+    Ours: [`video_sdl3.cpp`](shared/SDL/video_sdl3.cpp).
+  - **Quentin Smith**: VDE networking preferences and fixes.
+    Source: [commit](https://github.com/kanjitalk755/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db),
+    [discussion](https://github.com/kanjitalk755/macemu/pull/298).
+    Ours: [`ether_unix.cpp`](shared/Unix/ether_unix.cpp).
+  - **Dave Vasilevsky**: Wayland detection.
+    Source: [commit](https://github.com/kanjitalk755/macemu/commit/91d58b12f0fa9be1e670831df32a947d6e8b1a4d).
+    Ours: [`main_unix.cpp`](SheepShaver/src/Unix/main_unix.cpp).
+  - **matthewcroughan**: a `sheep_net` fix for newer Linux kernels.
+    Source: [commit](https://github.com/kanjitalk755/macemu/commit/4ccfe16313ab4059287a0183f0821157e2749bfb).
+    Ours: [`sheep_net.c`](shared/Unix/Linux/NetDriver/sheep_net.c).
+
+### From other projects
+
+- **[QEMU](https://www.qemu.org/)**: several models of the Mac's hardware closely follow QEMU's.
+  The code files are MIT-licensed except for the Ethernet card.
+  - Interrupt controller: Jocelyn Mayer and Alexander Graf.
+    Source: [`openpic.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/intc/openpic.c).
+    Ours: [`dev_openpic.cpp`](SheepShaver/src/machine/dev_openpic.cpp).
+  - Cuda controller for the keyboard, mouse and power: Fabrice Bellard and Jocelyn Mayer, with
+    later work by Mark Cave-Ayland.
+    Source: [`cuda.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/cuda.c).
+    Ours: [`dev_cuda.cpp`](SheepShaver/src/machine/dev_cuda.cpp).
+  - Power manager: Benjamin Herrenschmidt, Mark Cave-Ayland, Fabrice Bellard and Jocelyn Mayer.
+    The command names come from Paul Mackerras's header.
+    Source: [`pmu.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/pmu.c),
+    [`pmu.h`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/include/hw/misc/macio/pmu.h).
+    Ours: [`dev_pmu.cpp`](SheepShaver/src/machine/dev_pmu.cpp),
+    [`dev_pmu.h`](SheepShaver/src/include/dev_pmu.h).
+  - Hardware control lines (GPIO): Benjamin Herrenschmidt and Mark Cave-Ayland.
+    Source: [`gpio.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/gpio.c).
+    Ours: [`dev_keylargo_gpio.cpp`](SheepShaver/src/machine/dev_keylargo_gpio.cpp).
+  - Direct memory access (DBDMA): Fabrice Bellard, Jocelyn Mayer, Laurent Vivier and Benjamin
+    Herrenschmidt. QEMU's file credits parts to Paul Mackerras (Linux) and Samuel Rydh
+    (Mac-on-Linux).
+    Source: [`mac_dbdma.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/misc/macio/mac_dbdma.c).
+    Ours: [`dev_dbdma.cpp`](SheepShaver/src/machine/dev_dbdma.cpp).
+  - Keyboard and mouse bus commands (ADB): Fabrice Bellard.
+    Source: [`adb-kbd.c`](https://github.com/qemu/qemu/blob/de5d8bfd6105d3dd3ae668df9762df244a6d1506/hw/input/adb-kbd.c).
+    Ours: [`adb_stub.cpp`](SheepShaver/src/machine/adb_stub.cpp).
+  - Ethernet card (GMAC): Benjamin Herrenschmidt and Mark Cave-Ayland. GPL-2.0-or-later.
+    Source: [`sungem.c`](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/net/sungem.c).
+    Ours: [`dev_gmac.cpp`](SheepShaver/src/machine/dev_gmac.cpp).
+- **R. Belmont**, [MAME](https://github.com/mamedev/mame) (BSD-3-Clause)
+  - How the sound chip reports its status.
+    Source: [`awacs_macrisc.cpp`](https://github.com/mamedev/mame/blob/55d4cd5fd1d7c63682d70281ddca29457c4e621b/src/mame/apple/awacs_macrisc.cpp).
+    Ours: [`audio_awacs_dispatch.h`](SheepShaver/src/include/audio_awacs_dispatch.h),
+    [`dev_awacs.cpp`](SheepShaver/src/machine/dev_awacs.cpp).
+- **dadanobel**, [Ptolemy](https://github.com/dadanobel/ptolemy)
+  - The timing arithmetic that slows old games without slowing the Mac's clock.
+    Source: [`cpu_pace.h`](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/include/cpu_pace.h).
+    Ours: [`cpu_pace.h`](SheepShaver/src/include/cpu_pace.h).
+  - Rules for keeping the Mac's pointer in step with yours.
+    Source: [`input.c`](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/src/input.c#L47-L97).
+    Ours: [`usb_pointer_convergence.h`](shared/include/usb_pointer_convergence.h).
+  - Rules for noticing when Mac OS has stopped responding.
+    Source: [`classic_watch.h`](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/include/classic_watch.h).
+    Ours: [`classic_watch.h`](SheepShaver/src/include/classic_watch.h).
+- **Marc-André Lureau and Samuel Thibault**,
+  [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) (BSD-3-Clause)
+  - Part of a safety fix for reassembling network packets. **alollini** pointed us to it.
+    Source: [commit](https://gitlab.freedesktop.org/slirp/libslirp/-/commit/9bd6c5913271eabcb7768a58197ed3301fe19f2d).
+    Ours: [`ip_input.c`](shared/slirp/ip_input.c).
+- **SamwiseMerriadoc**, [Copland-Revamped](https://github.com/SamwiseMerriadoc/Copland-Revamped)
+  (MIT)
+  - The scan that recovers function names from classic Mac programs, in a developer tool. Their
+    work also informed our tests for system errors and Mac OS features.
+    Source: [`tb_names.py`](https://github.com/SamwiseMerriadoc/Copland-Revamped/blob/cc3939ad8cfe134dd4cd41e0e78b808bfe432527/.claude/skills/pef-analysis/scripts/tb_names.py).
+    Ours: [`pef_traceback_scan.py`](SheepShaver/tools/pef_traceback_scan.py).
+
+## Ideas, tests and research
+
+These people and projects taught us how something works, suggested an approach or gave us a test.
+We wrote our own versions of what we used.
+
+### Other emulators
+
+- **[QEMU](https://www.qemu.org/)** and **[OpenBIOS](https://www.openbios.org/)**: a working Mac
+  OS 9 boot to [compare against](docs/newworld-boot/BOOTSTATE-DIVERGENCE-PLAYBOOK.md) when ours
+  stalled, and references for USB, PCI, saved settings and the Rage 128 (BALATON Zoltan). Mark
+  Cave-Ayland's OpenBIOS work showed us how to describe the sound chip to Mac OS. QEMU's block
+  chaining informed how we [measure the translator](docs/BENCHMARKS.md).
+  Source: [Rage 128 drawing](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/display/ati_2d.c),
+  [sound chip](https://github.com/mcayland/openbios/blob/e1e703ac0ad615ab0d7edea54db600aaa629bf07/drivers/macio.c),
+  [block chaining](https://www.qemu.org/docs/master/devel/tcg.html).
+- **Austin McChord**, [ClassicMac](https://github.com/amcchord/ClassicMac): the missing end marker
+  that made Apple's sound software read too far.
+  Source: [patch](https://github.com/amcchord/ClassicMac/blob/88e9c39b6d2463832f653c0ab407508c99ca6161/powermac/openbios-sound-objects-terminator.patch).
+- **[DingusPPC](https://github.com/dingusdev/dingusppc)** (Maxim Poliakovski, joevt and
+  contributors): how the Mac's Cuda controller answers commands and holds an interrupt, how disks
+  behave, and how to schedule hardware events. Mihai Parparita's disc fix there gave us a test.
+  Source: [Cuda](https://github.com/dingusdev/dingusppc/blob/92bb6d10549529f9f4031a85c2bc136149535bdc/devices/common/viacuda.cpp),
+  [disc fix](https://github.com/dingusdev/dingusppc/commit/4055dd07c4d7f82d6ef3b07f2327da8e0875a4b1).
+- **[PearPC](https://pearpc.sourceforge.net/about.html)**: a cross-check for reading disks and
+  disk partitions.
+  Source: [partitions](https://github.com/sebastianbiallas/pearpc/blob/2e27a1f545a582ecd7c1fad7900ddc46f8946c2a/src/io/prom/fs/part.cc),
+  [disks](https://github.com/sebastianbiallas/pearpc/blob/2e27a1f545a582ecd7c1fad7900ddc46f8946c2a/src/io/ide/ide.cc).
+- **[Dolphin](https://github.com/dolphin-emu/dolphin)**: mapping PowerPC memory, encoding ARM64
+  constants and handling device access in translated code. Geotale and JosJuice showed where
+  combined multiply and add needs care with rounding. comex, degasus and JosJuice developed faster
+  returns from functions.
+  Source: [memory](https://github.com/dolphin-emu/dolphin/blob/144d19433aa734c19c34e5978a1b817d2aa12663/Source/Core/Core/HW/Memmap.cpp),
+  [rounding](https://github.com/dolphin-emu/dolphin/commit/37f5ae4209548d85c6f1d9f9b34eb228ebbb5c31),
+  [returns](https://github.com/dolphin-emu/dolphin/commit/b597ec3e081a289d9ac782586617a876535183d6),
+  [returns on ARM64](https://github.com/dolphin-emu/dolphin/commit/384efb0cb204676dd53e6216aa8dcc537cc039e8).
+- **AdmiralCurtiss** and **Leoetlino**, also at Dolphin: reusing code space and tracking block
+  links, which shaped how we judge changes to our translator. JMC47 and MayImilae described the
+  first in Dolphin's progress report. **SuperSamus** showed when a followed branch can be trusted.
+  Source: [code space](https://github.com/dolphin-emu/dolphin/commit/306a5e69900a04d1cd55198022c07f24bf74d8b0),
+  [block links](https://github.com/dolphin-emu/dolphin/commit/c812ab6a633b985f0c765428acf1062b4929a9c0),
+  [report](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/),
+  [branches](https://github.com/dolphin-emu/dolphin/pull/14388).
+- **dadanobel**, [Ptolemy](https://github.com/dadanobel/ptolemy) and its Epicycle CPU core:
+  [trying Epicycle](docs/planning/EPICYCLE-DECISION.md) showed us where our own translator spent
+  its time. Ptolemy also suggested quieter USB polling, a check for cut-off disc images, ideas for
+  faster floating-point and vector code, and many tests.
+  Source: [USB](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/src/ohci.c),
+  [translator](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/epicycle/jit.c),
+  [disc images](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/product/InstallCore.swift).
+- **Em Adespoton**, through Ptolemy: Dock icons that show which Mac OS is running, and opening a
+  Mac from Finder.
+  Source: [Dock icons](https://github.com/dadanobel/ptolemy/pull/29),
+  [opening from Finder](https://github.com/dadanobel/ptolemy/pull/14).
+- **Carl Björkman (carbjo)**, [PocketShaver](https://github.com/carbjo/PocketShaver): smooth
+  trackpad scrolling.
+  Source: [`GestureInputView.swift`](https://github.com/carbjo/PocketShaver/blob/761d66fcb19920e84c6ae604c8b1ed866337adc8/SheepShaver/src/MacOSX/PocketShaver/Swift/Overlay/GestureInputView.swift).
+- **Sierra Burkhart**, [PocketShaver](https://github.com/sierra760/PocketShaver): tricky cases for
+  copying rectangles in QuickDraw, sound format reporting, a startup check for translated code,
+  and 3D fog. Cronocide, RandoOnSteam and Alexei Svitkine carried the fog work into other
+  projects, where we found more cases to test.
+  Source: [rectangles](https://github.com/carbjo/PocketShaver/blob/ab461cfa7cf763f9af57db32ce507ccb7e50a182/SheepShaver/src/gfxaccel/nqd_metal_renderer.mm),
+  [sound](https://github.com/carbjo/PocketShaver/blob/89e8932167f2db9081589c0f33e26b7f52968756/BasiliskII/src/audio.cpp),
+  [startup check](https://github.com/carbjo/PocketShaver/blob/b4290ecad7441b507c3bd858accd50a0a6666980/SheepShaver/src/kpx_cpu/src/cpu/jit/jit-cache.cpp),
+  [fog](https://github.com/sierra760/PocketShaver/blob/3fe2e329999aaeaa1503edf6e838c8d7697c142f/SheepShaver/src/gfxaccel/rave_shaders.metal).
+- **[OpenPowerMac](https://github.com/codingncaffeine/OpenPowerMac)**: transparency and fog tests
+  for our [Rage 128 graphics](SheepShaver/src/MacOSX/ati_pm4_metal.mm).
+  Source: [`test_r128_3d.cpp`](https://github.com/codingncaffeine/OpenPowerMac/blob/4cb55335d96fe53affd071783ca76873c5631717/tests/unit/test_r128_3d.cpp).
+- **John-Michael Mulesa (jm2)**, [RetroBoot](https://github.com/amcchord/RetroBoot): a
+  transparency case, which reached us through
+  [ClassicMac](https://github.com/amcchord/ClassicMac).
+  Source: [commit](https://github.com/amcchord/RetroBoot/commit/df8d7d3c724bc411bcf2045ccba7c8955ea2cff9).
+- **The [Linux](https://www.kernel.org/) PowerMac developers**, including Paul Mackerras and
+  Benjamin Herrenschmidt: what the PowerBook's power manager commands mean, and how the sound chip
+  is laid out.
+  Source: [`via-pmu.c`](https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/drivers/macintosh/via-pmu.c),
+  [`awacs.h`](https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/sound/ppc/awacs.h).
+- **The [X.Org](https://www.x.org/) and [Mesa](https://www.mesa3d.org/) Rage 128 driver authors**:
+  what the graphics chip's registers mean.
+  Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
+- **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
+  mapping and removing timers safely.
+  Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
+  [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
+  [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683).
+- **Benjamin Herrenschmidt**, [Snow](https://github.com/twvd/snow): keeping long shared-folder
+  names distinct and following DNS changes when your Mac switches networks.
+  Source: [names](https://github.com/twvd/snow/commit/a405e4ab05b2902f8c183d55f0c69056194913f6),
+  [DNS](https://github.com/twvd/snow/commit/acb229d380b406a3ac17080e7d8e813aafcf3fd4).
+- **Glenn Schmidt**, [Snow](https://github.com/twvd/snow): catching quick mouse clicks.
+  Source: [commit](https://github.com/twvd/snow/commit/f23dda7d781b317460cc4611fca4a65522bb4b98).
+- **Bill Cavalieri**, [sheepforce](https://github.com/billcavalieri/macemu/tree/sheepforce):
+  keeping queued sound from running ahead, handling Pause and Stop safely, keeping the host's and
+  the Mac's rounding modes apart, and a stress test for programs that rewrite their own code.
+  Source: [sound](https://github.com/billcavalieri/macemu/commit/cb4fa43758d0a6ac495f776cd8a94a377b306609),
+  [rounding](https://github.com/billcavalieri/macemu/blob/31205ecfe9f48bf496c06638c25fe59edaee9685/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-fp-environment.hpp),
+  [stress test](https://github.com/billcavalieri/macemu/blob/6e90d26cde9eb59c268f1a6a7c650000ca02e186/guest/sheepbench/suite_mmu.c).
+- **[xenia-canary](https://github.com/xenia-canary/xenia-canary)** (Herman S. and Reality): faster
+  vector arithmetic.
+  Source: [first commit](https://github.com/xenia-canary/xenia-canary/commit/3906ff11ef93bcfe4cb1784ace26144356df3051),
+  [second](https://github.com/xenia-canary/xenia-canary/commit/84b05bd20ae7b707d35fc88b01f6ff66310809f9).
+- **Ryan Houdek (Sonicadvance1)**, [FEX-Emu](https://github.com/FEX-Emu/FEX): counting the
+  instructions a translator produces.
+  Source: [`InstructionCountParser.py`](https://github.com/FEX-Emu/FEX/blob/6fa382e582db374b49bcc3b348fbb125d098c602/Scripts/InstructionCountParser.py).
+- **ptitSeb and ksco**, [Box64](https://github.com/ptitSeb/box64): faster returns from functions
+  in translated code.
+  Source: [`dynarec_arm64_00.c`](https://github.com/ptitSeb/box64/blob/909383569757d3fcac67df4b38ee9888f08ef5bf/src/dynarec/arm64/dynarec_arm64_00.c#L4524-L4544).
+- **[oaknut](https://github.com/merryhime/oaknut)** (Merry): a cross-check for encoding ARM64
+  constants.
+  Source: [`imm.hpp`](https://github.com/merryhime/oaknut/blob/94c726ce0338b054eb8cb5ea91de8fe6c19f4392/include/oaknut/impl/imm.hpp).
+- **alollini**, [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver): checking AltiVec
+  rounding, and a lead on a network packet overflow.
+  Source: [rounding test](https://github.com/alollini/ShapeShiftShaver/blob/dffd84475b99ec3fe6cd4babce20bd9625d842a1/tools/probe/gen_cases.py),
+  [overflow](https://github.com/alollini/ShapeShiftShaver/commit/fa0870f04fae8be8b5824ecbec7acef5dd65b320).
+- **[Unicorn Engine](https://github.com/unicorn-engine/unicorn)**: a second PowerPC to check our
+  translator against.
+- **nerdistmonk**, [basilisk68k](https://github.com/nerdistmonk/basilisk68k): the correct serial
+  parity settings.
+  Source: [`serial_unix.cpp`](https://github.com/nerdistmonk/basilisk68k/blob/f33c6a9b99bb6456a695e1527d66e21806be657b/src/Unix/serial_unix.cpp).
+- **[Cronocide](https://github.com/Cronocide/macemu)**: a separate, earlier fix for the same ARM64
+  lock.
+  Source: [`sysdeps.h`](https://github.com/Cronocide/macemu/blob/ad80ac805bf0935e156684f69ed123a85af44ea2/SheepShaver/src/Unix/sysdeps.h).
+- **fas-devbot**, [SavantEnvs/macemu](https://github.com/SavantEnvs/macemu): the approach behind
+  our network fuzz test.
+  Source: [`slirp_input_fuzz.c`](https://github.com/SavantEnvs/macemu/blob/274123c42cc5069fef65ecc100960e5a54ff3621/mayhem/slirp/slirp_input_fuzz.c).
+
+### The app and Guest Tools
+
+- **Mihai Parparita**, [Infinite Mac](https://github.com/mihaip/infinite-mac): the idea behind
+  Insert Software.
+- **Guilherme Rambo**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy): checking the
+  version of Guest Tools, and noticing changes to shared folders.
+  Source: [Guest Tools](https://github.com/insidegui/VirtualBuddy/blob/62822904bf5cbccadca719518281eff3efc67781/VirtualCore/Source/GuestSupport/GuestAdditionsDiskImage.swift),
+  [shared folders](https://github.com/insidegui/VirtualBuddy/commit/ff855c2808ab4252f285e30db8db12a73298db7d).
+- **[UTM](https://github.com/utmapp/UTM)** and **[OpenEmu](https://github.com/OpenEmu/OpenEmu)**:
+  design references for the library and app windows.
+  Source: [UTM](https://github.com/utmapp/UTM/blob/3d4b8d8cb1ce93a8b1a9610695c12487685f0c15/Platform/macOS/VMWizardView.swift),
+  [OpenEmu](https://github.com/OpenEmu/OpenEmu/blob/1d205104640d8410659d321809889cbfd06b99a9/OpenEmu/LibraryController.swift).
+- **Connectix Virtual PC 6**: the inspiration for the Mac List.
+- **Christian Bauer**, [Frodo](https://github.com/cebix/frodo4): opening settings files as
+  documents, and a way for tests to report their result.
+  Source: [`main.cpp`](https://github.com/cebix/frodo4/blob/b84b65ab703da91e3967a496d92a005bcb948993/src/main.cpp).
+- **Alexei Svitkine**: the `.sheepvm` bundle that SheepStation can open.
+  Source: [commit](https://github.com/cebix/macemu/commit/5b958defa7656e4d0134e0edd80ea3d2adca5539).
+- **Tim McBride**, [Blue](https://github.com/mcbridet/Blue), and **Adam Lawson**,
+  [Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9): design references for Seamless
+  Mode.
+  Source: [Blue](https://github.com/mcbridet/Blue/commit/80bb5a81fcd90806182b0c9aa9de1e6173ccc7ce).
+- **DieHard and macTron**, [Mac OS 9 Lives](http://forums.macos9lives.com/): the recommendations
+  behind System Preset.
+  Source: [forum thread](http://forums.macos9lives.com/index.php?topic=570.0).
+- **Edward Mendelson**: printing from Mac OS 9 to macOS, and VoiceOver notes.
+  Source: [guide](https://mendelson.org/macos9osx.html).
+
+### Research and tests
+
+- **Elliot Nunn**: [NanoKernel](https://github.com/elliotnunn/NanoKernel),
+  [OldKern](https://github.com/elliotnunn/OldKern),
+  [powermac-rom](https://github.com/elliotnunn/powermac-rom),
+  [tbxi](https://github.com/elliotnunn/tbxi) and
+  [newworld-rom](https://github.com/elliotnunn/newworld-rom) explain how Apple's ROM starts a Mac.
+  Our [boot sources](docs/newworld-boot/glossary-and-sources.md#published-sources) list what to
+  read. [machfs](https://github.com/elliotnunn/machfs) builds disks for our tests.
+- **The [68kMLA](https://68kmla.org/) community**: leads on the contents of the New World ROM.
+  Source: [discussion](https://68kmla.org/bb/threads/picking-apart-the-newworld-rom.4101/).
+- **Nikolai Vavilov (seishun)**: work on Japanese filenames, which led us to a bug where ア and ヂ
+  opened the same file ([our fix](https://github.com/khawkins98/SheepStation/pull/142)). Mihai
+  Parparita's follow-up helped too.
+  Source: [patch](https://github.com/mihaip/macemu/pull/1),
+  [follow-up](https://github.com/mihaip/macemu/commit/b7b5cb4a102c3cd9054f2667a6e4e71194a569d3).
+- **Mathieu Tozer**, [classic-sdk](https://github.com/mathieutozer/classic-sdk): a test that
+  Finder opens the right app from a shared folder.
+  Source: [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md).
+- **Pit**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge): timing mouse clicks inside
+  Mac OS.
+  Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/).
+- **The [Granny Smith](https://github.com/pappadf/granny-smith) team**: notes that helped us test
+  AppleTalk printing.
+  Source: [LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md).
+- **[Macintosh Garden](https://macintoshgarden.org/) volunteers**: preserving the applications and
+  games in the [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
+
+## Software that ships with SheepStation
+
+- **Wolfgang Thaller and the [Retro68](https://github.com/autc04/Retro68) contributors** made the
+  compiler we use to build Guest Tools. The [Guest Tools notice](SheepShaver/tools/guest-tools-launcher/NOTICE.txt)
+  covers the code on that disc.
+- The app includes many open-source libraries. Choose **Help → Third-Party Acknowledgements…** to
+  see their names and licenses, or read the
+  [bundled component list](SheepStation/DEVELOPMENT.md#bundled-component-licence-closure).
+- The website lists [credits for its artwork](https://khawkins98.github.io/SheepStation/story.html#credits).
+
+[`COPYRIGHT`](COPYRIGHT) holds the legal notices and [`COPYING`](COPYING) the license.

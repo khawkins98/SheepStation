@@ -15,6 +15,9 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 - **Setup and resume.** The Library identifies the startup installer disc, and the import assistant explains how to recover from ambiguous or locked system partitions. Installer-boot snapshots restore the system disk in its original slot.
 - **Hosted OpenGL Preview.** Macs using a separate ROM file get startup-partition guidance in Display and Guest Tools before making changes inside Mac OS.
 
+- **Credits** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). The Third-Party Acknowledgements window opens with the people and projects behind SheepStation.
+- **Sound** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). Mac OS 9 now sees one speaker. It no longer lists microphone, line-in and modem inputs that could only record silence. The optional microphone feature is unchanged.
+
 - **Virtual Memory** ([#153](https://github.com/khawkins98/SheepStation/pull/153)). Games and apps can resume compiled PowerPC code after calling host services. This speeds up Quake III Arena with Hosted OpenGL Preview and Virtual Memory on.
 - **SheepStation Display** ([#151](https://github.com/khawkins98/SheepStation/pull/151)). New Macs get accelerated 2D QuickDraw by default. Guest Tools 13 offers Hosted OpenGL Preview as an option.
 - **iMovie export** ([#152](https://github.com/khawkins98/SheepStation/pull/152)). The JIT adapts to changes in floating-point mode, reducing repeated calls to the interpreter.

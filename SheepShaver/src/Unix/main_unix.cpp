@@ -179,16 +179,16 @@
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
 #include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
 /*
- * Clean-room closed-loop USB pointer convergence and button-edge synchronization.
+ * Closed-loop USB pointer convergence and button-edge synchronization.
  *
- * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * The convergence rules are adapted (Tier 3) from Ptolemy v1.0-gold
  * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
  * src/devices.c & src/input.c, GPL-2.0-or-later):
  *   - Bounded button-edge queue holding transitions until guest Mouse matches
  *     edge target with <= 1 s stall timeout so clicks cannot deadlock;
  *   - Empirical gain16 scaling, 27 ms poll-visibility wait, 34 ms idle-axis nudge,
  *     and 1 ms step cadence replacing the +-1 px deadband freeze.
- * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock,
+ * Rebuilt over SheepStation's UsbHidMouse / OHCI region lock,
  * leaving F5 relative capture, ADB hw_mouse_button_queue, and VNC trace intact.
  */
 #include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2

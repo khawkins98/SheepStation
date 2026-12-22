@@ -8689,11 +8689,12 @@ async function showAcknowledgementsModal(): Promise<void> {
   } catch (err) {
     data = {
       packaged: false,
+      credits: null,
       readme: null,
       manifest: null,
       warnings: [`Could not load third-party acknowledgements: ${String(err)}`],
       fallbackMessage:
-        "See COPYING, COPYRIGHT, and SheepStation/DEVELOPMENT.md in the source repository.",
+        "See COPYING, COPYRIGHT, CREDITS.md, and SheepStation/DEVELOPMENT.md in the source repository.",
     };
   } finally {
     acknowledgementsOpening = false;

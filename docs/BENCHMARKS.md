@@ -174,27 +174,22 @@ precise time benefit remains unknown; the correctness and rollback requirements 
 Current campaign results belong in their owning issue or PR, rather than being converted into
 standing benchmark promises.
 
-## Design precedents and credit
+## Design precedents
 
-We credit these projects and contributors for public design precedents informing this evaluation
-method. These are references to techniques, not claims that SheepStation has their implementation,
-costs or correctness guarantees. No upstream code is imported by this documentation change.
-The [donor policy](../CONTRIBUTING.md#sources-and-donor-policy) still applies to code adaptations.
+Three public techniques inform this evaluation method. SheepStation does not claim their
+implementation, costs or correctness guarantees. [`CREDITS.md`](../CREDITS.md#other-emulators)
+names the people behind them.
 
-- **Dolphin / AdmiralCurtiss, JIT Codegen Space Reuse (5.0-12575):** reclaiming invalidated native
-  code space reduced full-cache flushes and recompilation stalls. Enlarging the cache delayed
-  exhaustion but could lengthen pauses. This is a useful capacity/stutter precedent; SheepStation's
-  bounded chain-metadata recycling does not reclaim native code.
-  [Dolphin's July-September 2020 report, by JMC47 and MayImilae](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/).
-- **Dolphin / Leoetlino, block-link hash tables (5.0-14068):** profiling exposed repeated tree
-  traversal during bulk block invalidation; changing the bookkeeping structure reduced that
-  maintenance cost. This supports measuring actual visits and invalidation bursts, alongside
-  application behavior and net cost.
-  [Dolphin's April-May 2021 report](https://dolphin-emu.org/blog/2021/06/06/dolphin-progress-report-april-and-may-2021/).
-- **QEMU developers, TCG direct block chaining:** translated blocks can bypass the main dispatch
-  loop, with CPU-state/page restrictions and invalidation/unlink bookkeeping. Avoided dispatcher
-  work must be considered together with maintaining safe links.
-  [QEMU Translator Internals](https://www.qemu.org/docs/master/devel/tcg.html).
+- **[Code space reuse in Dolphin](https://dolphin-emu.org/blog/2020/10/05/dolphin-progress-report-july-and-august-2020/) (5.0-12575):**
+  reclaiming invalidated native code reduced full-cache flushes and stalls. A larger cache delayed
+  exhaustion but could lengthen pauses. SheepStation's bounded chain-metadata recycling does not
+  reclaim native code.
+- **[Block-link hash tables in Dolphin](https://dolphin-emu.org/blog/2021/06/06/dolphin-progress-report-april-and-may-2021/) (5.0-14068):**
+  profiling exposed repeated tree traversal during bulk invalidation. This supports measuring
+  actual visits and invalidation bursts alongside application behavior and net cost.
+- **[Direct block chaining in QEMU](https://www.qemu.org/docs/master/devel/tcg.html):** translated
+  blocks can bypass the main dispatch loop. Weigh the avoided dispatcher work against the cost of
+  keeping links safe.
 
 ## Test Configuration
 
@@ -990,11 +985,8 @@ verified score PNGs, and 16/16 cryptographic bit-exact output parity across Frac
 | **AltiVec Fractal Carbon 1.3** | Retired ARM64 insns `46.58B → 42.44B` (**`-8.9%`**), AltiVec fallbacks `39.7k → 12.2k` (`-69.3%`), `fills -15.5%`, Host RAS `225M` hits (`95.6%`) | `13,063.5 → 13,498.9 MFlops` (**`+3.3%`**, `1.0 s`), host CPU `1.662 → 1.602 s` (**`-3.6%`**) |
 | **iTunes 2.0.4 MP3 160k** | Zero regression on `VSCR[NJ]==1` encoder via compile-time gate + 1-shot deopt; `fills -29.3%`, AltiVec fallbacks `-22.5%`, Host RAS `257M` hits (`93.1%`) | Retired ARM64 insns `33.53B → 33.30B` (`-0.7%`), host CPU `1.338 → 1.331 s` (`-0.6%`) |
 
-Upstream design credits for PR #49 Wave 2: Dolphin Emulator Project / JosJuice (PRs #13191, #13768,
-#14278, #14388, GPL-2.0-or-later), Box64 / ptitSeb and ksco (Zero-SP-drift Host RAS, MIT), Ptolemy /
-dadanobel (`ras-jit.c` edge tests and `PT_STATS` exit-census methodology, GPL-2.0 reference),
-FEX-Emu / Sonicadvance1 and contributors (`InstCountCI` golden codegen gate, MIT), and xenia-canary
-/ Ben Vanik and contributors (AltiVec `VSCR[NJ]==0` specialization, BSD-3-Clause).
+The upstream projects behind this work are credited in [`CREDITS.md`](../CREDITS.md#ideas-tests-and-research).
+Review references: `dolphin-emu/dolphin#13768`, `dolphin-emu/dolphin#14278` and `dolphin-emu/dolphin#14388`.
 
 ### PR #57 Wave 3 Work-Removed, Idle-Power & Performance Summary (`b01f7f4c` → `a8a2f4ea`, Idle Power, Leaf Straddle, 4-Way C-TLB & 68k Arena Dispatch, #36)
 

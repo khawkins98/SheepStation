@@ -1,8 +1,8 @@
 /*
  *  dev_openpic.cpp - OpenPIC (KeyLargo MPIC) model implementation.
- *  Behavioral oracle: QEMU hw/intc/openpic.c + include/hw/ppc/openpic.h
- *  @ de5d8bfd6105d3dd3ae668df9762df244a6d1506 (reimplementation, not a port —
- *  donor study §5.3 verdict).  Scope, divergences, and the §2g rules are
+ *  Adapted from QEMU hw/intc/openpic.c + include/hw/ppc/openpic.h
+ *  @ de5d8bfd6105d3dd3ae668df9762df244a6d1506 (MIT, Jocelyn Mayer and Alexander
+ *  Graf; notice in the top-level COPYRIGHT file).  Scope, divergences, and the §2g rules are
  *  documented in dev_openpic.h.
  *
  *  Oracle cross-reference map (openpic.c line numbers @ the pinned SHA):

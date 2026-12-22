@@ -9,8 +9,8 @@
  *        active-LOW IN_DATA bit 0x02; routes to OpenPIC IRQ 0x2F).
  *
  *  PROVENANCE: hardware register offsets and polarity from Apple KeyLargo /
- *  PowerBook6,4 OF dump and QEMU hw/misc/macio/gpio.c (behavioural reference
- *  only; independent implementation).
+ *  PowerBook6,4 OF dump; register reads and writes adapted from QEMU
+ *  hw/misc/macio/gpio.c (MIT; notice in the top-level COPYRIGHT file).
  *
  *  THREADING / LOCKING (§2g):
  *    - Read/Write and KeyLargoGPIOSetExtInt1 run under the GPIO/VIA bus lock
