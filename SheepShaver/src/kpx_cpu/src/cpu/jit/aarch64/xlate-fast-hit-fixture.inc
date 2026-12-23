@@ -3819,13 +3819,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					};
 					uint64_t d_out[8] = {};
 					uint64_t d_save[8] = {};
+					const uint64_t *p_in = d_in;
+					uint64_t *p_out = d_out;
+					uint64_t *p_sv = d_save;
 					typedef void (*bridge_fn_t)(ppc_jit_entry_fn, void *);
-					register ppc_jit_entry_fn x0_fn asm("x0") = fn;
-					register void *x1_arg asm("x1") = arg;
-					register bridge_fn_t x16_br asm("x16") = &InvokeBridge::run;
-					register const uint64_t *x9_in asm("x9") = d_in;
-					register uint64_t *x10_out asm("x10") = d_out;
-					register uint64_t *x11_save asm("x11") = d_save;
+					bridge_fn_t p_br = &InvokeBridge::run;
 					asm volatile(
 						"stp d8,  d9,  [%[sv], #0]\n"
 						"stp d10, d11, [%[sv], #16]\n"
@@ -3836,25 +3834,39 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						"ldp d12, d13, [%[in], #32]\n"
 						"ldp d14, d15, [%[in], #48]\n"
 						"stp %[out], %[sv], [sp, #-16]!\n"
-						"blr %[br]\n"
-						"ldp %[out], %[sv], [sp], #16\n"
-						"stp d8,  d9,  [%[out], #0]\n"
-						"stp d10, d11, [%[out], #16]\n"
-						"stp d12, d13, [%[out], #32]\n"
-						"stp d14, d15, [%[out], #48]\n"
-						"ldp d8,  d9,  [%[sv], #0]\n"
-						"ldp d10, d11, [%[sv], #16]\n"
-						"ldp d12, d13, [%[sv], #32]\n"
-						"ldp d14, d15, [%[sv], #48]\n"
-						: "+r"(x0_fn), "+r"(x1_arg), [br] "+r"(x16_br), [in] "+r"(x9_in), [out] "+r"(x10_out), [sv] "+r"(x11_save)
+						"stp %[fn],  %[arg], [sp, #-16]!\n"
+						"mov x17, %[br]\n"
+						"ldp x0,  x1,  [sp], #16\n"
+						"blr x17\n"
+						"ldp x10, x11, [sp], #16\n"
+						"stp d8,  d9,  [x10, #0]\n"
+						"stp d10, d11, [x10, #16]\n"
+						"stp d12, d13, [x10, #32]\n"
+						"stp d14, d15, [x10, #48]\n"
+						"ldp d8,  d9,  [x11, #0]\n"
+						"ldp d10, d11, [x11, #16]\n"
+						"ldp d12, d13, [x11, #32]\n"
+						"ldp d14, d15, [x11, #48]\n"
 						:
-						: "x2","x3","x4","x5","x6","x7","x8","x12","x13","x14","x15","x17","x30",
+						: [fn] "r"(fn), [arg] "r"(arg), [br] "r"(p_br), [in] "r"(p_in), [out] "r"(p_out), [sv] "r"(p_sv)
+						: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","x30",
 						  "v0","v1","v2","v3","v4","v5","v6","v7",
 						  "v16","v17","v18","v19","v20","v21","v22","v23",
 						  "v24","v25","v26","v27","v28","v29","v30","v31",
 						  "cc","memory"
 					);
-					return (memcmp(d_in, d_out, sizeof d_in) == 0);
+					if (memcmp(d_in, d_out, sizeof d_in) != 0) {
+						fprintf(stderr,
+						        "[JIT-XLFH-SELFTEST]   d8..d15 mismatch "
+						        "d8=%016llx d9=%016llx d10=%016llx d11=%016llx "
+						        "d12=%016llx d13=%016llx d14=%016llx d15=%016llx\n",
+						        (unsigned long long)d_out[0], (unsigned long long)d_out[1],
+						        (unsigned long long)d_out[2], (unsigned long long)d_out[3],
+						        (unsigned long long)d_out[4], (unsigned long long)d_out[5],
+						        (unsigned long long)d_out[6], (unsigned long long)d_out[7]);
+						return false;
+					}
+					return true;
 				}
 			};
 			/* Build a 22-VR block with distinct non-zero 128-bit lanes across V8..V29,
