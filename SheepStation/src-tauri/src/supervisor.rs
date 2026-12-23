@@ -523,7 +523,10 @@ pub(crate) fn build_direct_emulator_command(
     let mut c = Command::new(emulator);
     c.arg(vm_dir.to_str().unwrap_or(".")).current_dir(vm_dir);
     scrub_console_transport_env(&mut c);
-    c.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
+    c.env(
+        "NS_CONSOLE_OWNER_PID",
+        crate::acceptance_cli::console_owner_pid().to_string(),
+    );
     match transport {
         vm::ConsoleTransport::Sdl3 => {
             c.env("NS_CONSOLE_MANAGED", "1")
@@ -3238,7 +3241,10 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 }
             }
         }
-        cmd.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
+        cmd.env(
+            "NS_CONSOLE_OWNER_PID",
+            crate::acceptance_cli::console_owner_pid().to_string(),
+        );
     } else {
         // Explicit per-launch policy/media keys already won in `build_direct_managed_command`,
         // but scrub ambient printer/SheepSSL overrides if not explicitly attached by `env_vars`.

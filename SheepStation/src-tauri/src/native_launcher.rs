@@ -555,7 +555,7 @@ pub fn build_direct_managed_command(
             merged.insert("NS_CONSOLE_MANAGED".into(), "1".into());
             merged.insert(
                 "NS_CONSOLE_OWNER_PID".into(),
-                std::process::id().to_string(),
+                crate::acceptance_cli::console_owner_pid().to_string(),
             );
             merged.insert("NS_SDL_HIDE_WINDOW".into(), "0".into());
             if !window_title.is_empty() {

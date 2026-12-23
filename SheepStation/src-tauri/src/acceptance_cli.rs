@@ -1152,4 +1152,89 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn console_owner_override_propagates_to_launch_commands() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "acceptance_cli::tests::console_owner_override_propagates_to_launch_commands_child",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    #[ignore = "isolated subprocess for CONSOLE_OWNER_OVERRIDE OnceLock"]
+    fn console_owner_override_propagates_to_launch_commands_child() {
+        assert_eq!(console_owner_pid(), std::process::id());
+        let override_pid = std::process::id().wrapping_add(1000).max(2);
+        CONSOLE_OWNER_OVERRIDE.set(override_pid).unwrap();
+        assert_eq!(
+            CONSOLE_OWNER_OVERRIDE.set(override_pid.wrapping_add(1).max(2)),
+            Err(override_pid.wrapping_add(1).max(2))
+        );
+        assert_eq!(console_owner_pid(), override_pid);
+        let override_pid_str = override_pid.to_string();
+
+        let dir = std::env::temp_dir().join(format!(
+            "ss-console-owner-override-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let direct_cmd = build_direct_emulator_command(
+            Path::new("/bin/SheepShaver"),
+            &dir,
+            vm::ConsoleTransport::Sdl3,
+            "Test",
+        );
+        assert_eq!(
+            direct_cmd
+                .get_envs()
+                .find(|(k, _)| *k == "NS_CONSOLE_OWNER_PID")
+                .and_then(|(_, v)| v)
+                .and_then(|v| v.to_str()),
+            Some(override_pid_str.as_str())
+        );
+
+        let managed_cmd = crate::native_launcher::build_direct_managed_command(
+            Path::new("/bin/SheepShaver"),
+            "newworld-native-product-v0228",
+            &dir,
+            Some("/tmp/sys.dsk"),
+            None,
+            false,
+            None,
+            None,
+            false,
+            false,
+            vm::ConsoleTransport::Sdl3,
+            "Test",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            managed_cmd
+                .get_envs()
+                .find(|(k, _)| *k == "NS_CONSOLE_OWNER_PID")
+                .and_then(|(_, v)| v)
+                .and_then(|v| v.to_str()),
+            Some(override_pid_str.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
