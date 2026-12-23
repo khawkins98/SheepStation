@@ -80,8 +80,11 @@ if not a.placement_only:
 
     arms = [('plain', {})]
     if not a.no_gmalloc:
-        assert Path(GMALLOC).exists(), f'{GMALLOC} missing; rerun with --no-gmalloc and say so'
-        arms.append(('gmalloc', {'DYLD_INSERT_LIBRARIES': GMALLOC}))
+        if sys.platform != 'darwin':
+            print('cpu-lifetime: skipping libgmalloc arm (--no-gmalloc default on non-Darwin; libgmalloc is Darwin-only)', flush=True)
+        else:
+            assert Path(GMALLOC).exists(), f'{GMALLOC} missing; rerun with --no-gmalloc and say so'
+            arms.append(('gmalloc', {'DYLD_INSERT_LIBRARIES': GMALLOC}))
 
     for mode in MODES:
         for arm, extra in arms:

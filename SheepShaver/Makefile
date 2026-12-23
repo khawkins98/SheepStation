@@ -2026,7 +2026,12 @@ test-jit-host-quit-depth: build-ss
 
 .PHONY: test-jit-cpu-lifetime
 test-jit-cpu-lifetime: build-ss
+ifeq ($(shell uname -s),Darwin)
 	@python3 jit-test/run-cpu-lifetime.py --binary src/Unix/SheepShaver
+else
+	@echo "cpu-lifetime: running plain arm (--no-gmalloc on $(shell uname -s); /usr/lib/libgmalloc.dylib is Darwin-only)"
+	@python3 jit-test/run-cpu-lifetime.py --binary src/Unix/SheepShaver --no-gmalloc
+endif
 
 .PHONY: test-jit-retry-tail-reuse
 test-jit-retry-tail-reuse: build-ss
