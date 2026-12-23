@@ -1326,7 +1326,11 @@ test-guest-fetch-fault-live: build-ss
 test-past-ram-unassigned-live: build-ss
 	@echo ""
 	@echo "=== Past-RAM unassigned access (production SIGSEGV handler, #2620) ==="
+ifeq ($(shell uname -s),Darwin)
 	@bash jit-test/run-past-ram-unassigned.sh
+else
+	@echo "METRIC past_ram_unassigned_live=skipped reason=requires_darwin_mach_exceptions (unit classifier past-ram-unassigned-test still runs)"
+endif
 
 .PHONY: test-jit-fatal-map-live
 test-jit-fatal-map-live: build-ss
