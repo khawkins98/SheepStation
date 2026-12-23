@@ -2572,7 +2572,7 @@ static void ns_rpc_spawn_agent_worker(rpc_connection_t *conn, std::string req_js
 		} catch (...) {
 			if (worker.joinable())
 				worker.join();
-			throw;
+			return;
 		}
 	} catch (...) {
 		ns_rpc_agent_inflight.fetch_sub(1, std::memory_order_acq_rel);
