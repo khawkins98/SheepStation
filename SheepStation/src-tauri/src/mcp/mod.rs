@@ -70,6 +70,7 @@ mod tests {
         ownership_override: Option<Value>,
         key_call_count: usize,
         fail_key_on_call: Option<usize>,
+        on_key_down: Option<Arc<dyn Fn() + Send + Sync>>,
         button_call_count: usize,
         fail_button_on_call: Option<usize>,
         bump_epoch_after_button_down: bool,
@@ -121,6 +122,7 @@ mod tests {
                     ownership_override: None,
                     key_call_count: 0,
                     fail_key_on_call: None,
+                    on_key_down: None,
                     button_call_count: 0,
                     fail_button_on_call: None,
                     bump_epoch_after_button_down: false,
@@ -165,6 +167,7 @@ mod tests {
                     ownership_override: None,
                     key_call_count: 0,
                     fail_key_on_call: None,
+                    on_key_down: None,
                     button_call_count: 0,
                     fail_button_on_call: None,
                     bump_epoch_after_button_down: false,
@@ -379,17 +382,27 @@ mod tests {
         }
 
         fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
-            let mut guard = self.vms.lock().unwrap();
-            if let Some(vm) = guard.get_mut(vm_id) {
-                vm.key_call_count += 1;
-                if vm.fail_key_on_call == Some(vm.key_call_count) {
-                    return Err(ToolError::new(
-                        MCP_ERR_INTERNAL,
-                        "rpc-error",
-                        "simulated key RPC failure",
-                    ));
+            let callback = {
+                let mut guard = self.vms.lock().unwrap();
+                let mut cb = None;
+                if let Some(vm) = guard.get_mut(vm_id) {
+                    vm.key_call_count += 1;
+                    if vm.fail_key_on_call == Some(vm.key_call_count) {
+                        return Err(ToolError::new(
+                            MCP_ERR_INTERNAL,
+                            "rpc-error",
+                            "simulated key RPC failure",
+                        ));
+                    }
+                    vm.pressed_keys.push((mac_keycode, down));
+                    if down {
+                        cb = vm.on_key_down.take();
+                    }
                 }
-                vm.pressed_keys.push((mac_keycode, down));
+                cb
+            };
+            if let Some(cb) = callback {
+                cb();
             }
             Ok(())
         }
@@ -1773,20 +1786,25 @@ mod tests {
 
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
 
-        // Stop control after first key event; subsequent keys must NOT be sent.
-        let rt_bg = Arc::clone(&rt);
-        let backend_bg = Arc::clone(&backend);
-        let stopper = thread::spawn(move || {
-            for _ in 0..200 {
-                let count = backend_bg.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
-                if count >= 1 {
-                    let _ = rt_bg.control.stop_vm_control("mac-1");
-                    return true;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            false
-        });
+        // 1. Deterministic Stop Control inside input_key(down=true) (worst-case race):
+        // even when stop_vm_control clears the lease before the gesture unwinds, the
+        // per-gesture guard must release every key it pressed, AND a new client that
+        // acquires control in the meantime must keep its lease and pressed keys intact.
+        let (other_rec, _other_tok) = rt.clients.pair_client("OtherClient").unwrap();
+        let other_id = other_rec.client_id;
+        let rt_hook = Arc::clone(&rt);
+        let other_id_hook = other_id.clone();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_key_down =
+            Some(Arc::new(move || {
+                let _ = rt_hook.control.stop_vm_control("mac-1");
+                rt_hook
+                    .control
+                    .acquire_for_tool("mac-1", &other_id_hook, "OtherClient", true)
+                    .unwrap();
+                rt_hook
+                    .control
+                    .record_key_state("mac-1", &other_id_hook, 0x3b, true);
+            }));
         let stop_reply = rpc_exchange(
             &mut stream,
             &json!({
@@ -1799,29 +1817,40 @@ mod tests {
                 }
             }),
         );
-        let stopped_mid_flight = stopper.join().unwrap();
-        assert!(stopped_mid_flight);
         assert_eq!(stop_reply["error"]["data"]["reason"], "control-stopped");
-        let keys_sent = backend.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
-        assert!(keys_sent < 40, "expected abort well before 20 chars (40 events), got {keys_sent}");
-        assert!(rt.control.take_pressed_inputs("mac-1").keys.is_empty());
+        let events = backend
+            .vms
+            .lock()
+            .unwrap()
+            .get("mac-1")
+            .unwrap()
+            .pressed_keys
+            .clone();
+        assert!(!events.is_empty(), "expected at least one key-down before abort");
+        assert!(
+            events.len() < 40,
+            "expected abort well before 20 chars (40 events), got {}",
+            events.len()
+        );
+        assert_balanced_key_edges(&events);
+        // OtherClient's lease and pressed Control key (0x3b) must remain completely untouched.
+        assert!(rt.control.client_holds_control("mac-1", &other_id));
+        let other_pressed = rt.control.take_pressed_inputs("mac-1");
+        assert!(
+            other_pressed.keys.contains(&0x3b),
+            "expected OtherClient's held key 0x3b to be untouched, got {:?}",
+            other_pressed.keys
+        );
+        let _ = rt.control.stop_vm_control("mac-1");
 
-        // Now revoke client mid-type_text; must abort cleanly before finishing.
+        // 2. Deterministic revoke inside input_key(down=true): must abort and balance every edge.
         backend.vms.lock().unwrap().get_mut("mac-1").unwrap().pressed_keys.clear();
         let rt_rev = Arc::clone(&rt);
-        let backend_rev = Arc::clone(&backend);
         let cid_rev = client_id.clone();
-        let revoker = thread::spawn(move || {
-            for _ in 0..200 {
-                let count = backend_rev.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
-                if count >= 1 {
-                    let _ = rt_rev.revoke_client(&cid_rev);
-                    return true;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            false
-        });
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().on_key_down =
+            Some(Arc::new(move || {
+                let _ = rt_rev.revoke_client(&cid_rev);
+            }));
         let _rev_reply = rpc_exchange_maybe_eof(
             &mut stream,
             &json!({
@@ -1834,13 +1863,43 @@ mod tests {
                 }
             }),
         );
-        assert!(revoker.join().unwrap());
-        let keys_after_rev = backend.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
-        assert!(keys_after_rev < 40, "expected revoke abort well before 40 events, got {keys_after_rev}");
+        let rev_events = backend
+            .vms
+            .lock()
+            .unwrap()
+            .get("mac-1")
+            .unwrap()
+            .pressed_keys
+            .clone();
+        assert!(!rev_events.is_empty(), "expected at least one key-down before revoke");
+        assert!(
+            rev_events.len() < 40,
+            "expected revoke abort well before 40 events, got {}",
+            rev_events.len()
+        );
+        assert_balanced_key_edges(&rev_events);
         assert!(rt.control.take_pressed_inputs("mac-1").keys.is_empty());
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn assert_balanced_key_edges(events: &[(i32, bool)]) {
+        let mut counts: HashMap<i32, (usize, usize)> = HashMap::new();
+        for &(keycode, down) in events {
+            let entry = counts.entry(keycode).or_insert((0, 0));
+            if down {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
+        for (keycode, (downs, ups)) in counts {
+            assert_eq!(
+                downs, ups,
+                "unbalanced key edges for keycode 0x{keycode:x}: {downs} down vs {ups} up in {events:?}"
+            );
+        }
     }
 
     fn rpc_exchange_maybe_eof(stream: &mut UnixStream, req: &Value) -> Option<Value> {

@@ -120,6 +120,16 @@ impl AppMcpBackend {
     }
 }
 
+pub(crate) fn snapshot_summary_to_mcp_value(
+    summary: &crate::snapshots::SnapshotSummary,
+) -> Value {
+    json!({
+        "snapshot_uuid": summary.snapshot_uuid,
+        "snapshot_digest": summary.snapshot_digest,
+        "created_unix_ms": summary.created_unix_ms,
+    })
+}
+
 impl McpBackend for AppMcpBackend {
     fn list_macs(&self) -> Result<Vec<MacSummary>, ToolError> {
         let profiles = vm::list_profiles();
@@ -244,7 +254,7 @@ impl McpBackend for AppMcpBackend {
             &self.app,
         )
         .map_err(ToolError::internal)?;
-        serde_json::to_value(&summary).map_err(|e| ToolError::internal(e.to_string()))
+        Ok(snapshot_summary_to_mcp_value(&summary))
     }
 
     fn restart_vm(&self, vm_id: &str) -> Result<Value, ToolError> {
@@ -594,4 +604,52 @@ pub fn mcp_export_audit(
         Ok(text)
     })();
     result.map_err(CommandError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::redact::sanitize_save_snapshot;
+    use crate::snapshots::SnapshotSummary;
+
+    #[test]
+    fn snapshot_summary_to_mcp_value_preserves_uuid_digest_and_timestamp() {
+        let summary = SnapshotSummary {
+            id: "snap-1".to_string(),
+            name: Some("Before edit".to_string()),
+            path: "/Users/alice/Library/Application Support/SheepStation/VMs/mac-1/snapshots/snap-1"
+                .to_string(),
+            snapshot_uuid: "uuid-real-987".to_string(),
+            snapshot_digest: "sha256-real-abc".to_string(),
+            created_unix_ms: 1_766_000_000_123,
+            ram_size_bytes: 256 * 1024 * 1024,
+            rom_version: "v02.28".to_string(),
+            profile: "newworld-native-product-v0228".to_string(),
+            machine_form_factor: "desktop".to_string(),
+            clock_policy_mode: "host".to_string(),
+            mac_address: "02:00:00:00:00:01".to_string(),
+            disk_count: 1,
+            writable_disk_count: 1,
+            graphics_adapter: None,
+            graphics_capability_version: None,
+        };
+
+        // Direct SnapshotSummary JSON uses camelCase via #[serde(rename_all = "camelCase")].
+        let camel = serde_json::to_value(&summary).unwrap();
+        assert_eq!(camel["snapshotUuid"], "uuid-real-987");
+        assert_eq!(camel["snapshotDigest"], "sha256-real-abc");
+        assert!(camel.get("snapshot_uuid").is_none());
+
+        // AppMcpBackend::save_snapshot emits snake_case fields expected by MCP clients.
+        let mcp_val = snapshot_summary_to_mcp_value(&summary);
+        let sanitized = sanitize_save_snapshot(
+            mcp_val["snapshot_uuid"].as_str().unwrap_or(""),
+            mcp_val["snapshot_digest"].as_str().unwrap_or(""),
+            mcp_val["created_unix_ms"].as_u64().unwrap_or(0),
+        );
+        assert_eq!(sanitized["snapshot_uuid"], "uuid-real-987");
+        assert_eq!(sanitized["snapshot_digest"], "sha256-real-abc");
+        assert_eq!(sanitized["created_unix_ms"], 1_766_000_000_123u64);
+        assert!(sanitized.get("path").is_none());
+    }
 }

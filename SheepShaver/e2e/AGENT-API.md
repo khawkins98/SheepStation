@@ -163,6 +163,8 @@ else:
   `SheepStation.app/Contents/MacOS/mcp-stdio-bridge` using a per-client pairing token and per-Mac /
   per-capability consent (`observe_ui`, `share_screen`, `control_input`, `agent_verbs`,
   `lifecycle`). Physical user mouse/keyboard input immediately pauses active MCP control.
+  After a Mac restarts, existing MCP connections intentionally receive `-32004 stale-session`
+  until the client reconnects (restarting `mcp-stdio-bridge`).
 
 ## A worked example (launch an app, drive a dialog, read a menu)
 

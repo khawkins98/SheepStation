@@ -17,7 +17,7 @@ use crate::mcp::redact::{
 };
 use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1008,24 +1008,78 @@ pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: Pr
     }
 }
 
-/// RAII cleanup guard for multi-step gestures: if any step exits early with an
-/// RPC, convergence, stale-session, or pause error before `disarm()`, all held
-/// guest keys and mouse buttons recorded for `vm_id` are released automatically.
+/// RAII cleanup guard for multi-step gestures: tracks only the keys and buttons
+/// pressed by this gesture for `client_id` so early exits, `Stop Control`, or
+/// client revocation always send matching releases without disturbing another
+/// client's lease or pressed-input state.
 struct PressedInputGuard<'a> {
     backend: &'a dyn McpBackend,
     control: &'a ControlCoordinator,
     vm_id: &'a str,
+    client_id: &'a str,
+    local_keys: BTreeSet<i32>,
+    local_buttons: BTreeSet<i32>,
     disarmed: bool,
 }
 
 impl<'a> PressedInputGuard<'a> {
-    fn new(backend: &'a dyn McpBackend, control: &'a ControlCoordinator, vm_id: &'a str) -> Self {
+    fn new(
+        backend: &'a dyn McpBackend,
+        control: &'a ControlCoordinator,
+        vm_id: &'a str,
+        client_id: &'a str,
+    ) -> Self {
         Self {
             backend,
             control,
             vm_id,
+            client_id,
+            local_keys: BTreeSet::new(),
+            local_buttons: BTreeSet::new(),
             disarmed: false,
         }
+    }
+
+    fn press_key(&mut self, keycode: i32) -> Result<(), ToolError> {
+        self.local_keys.insert(keycode);
+        self.control
+            .record_key_state(self.vm_id, self.client_id, keycode, true);
+        if let Err(err) = self.backend.input_key(self.vm_id, keycode, true) {
+            self.local_keys.remove(&keycode);
+            self.control
+                .record_key_state(self.vm_id, self.client_id, keycode, false);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn release_key(&mut self, keycode: i32) -> Result<(), ToolError> {
+        self.backend.input_key(self.vm_id, keycode, false)?;
+        self.local_keys.remove(&keycode);
+        self.control
+            .record_key_state(self.vm_id, self.client_id, keycode, false);
+        Ok(())
+    }
+
+    fn press_button(&mut self, button: i32) -> Result<(), ToolError> {
+        self.local_buttons.insert(button);
+        self.control
+            .record_button_state(self.vm_id, self.client_id, button, true);
+        if let Err(err) = self.backend.input_button(self.vm_id, button, true) {
+            self.local_buttons.remove(&button);
+            self.control
+                .record_button_state(self.vm_id, self.client_id, button, false);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn release_button(&mut self, button: i32) -> Result<(), ToolError> {
+        self.backend.input_button(self.vm_id, button, false)?;
+        self.local_buttons.remove(&button);
+        self.control
+            .record_button_state(self.vm_id, self.client_id, button, false);
+        Ok(())
     }
 
     fn disarm(&mut self) {
@@ -1036,8 +1090,16 @@ impl<'a> PressedInputGuard<'a> {
 impl Drop for PressedInputGuard<'_> {
     fn drop(&mut self) {
         if !self.disarmed {
-            let pressed = self.control.take_pressed_inputs(self.vm_id);
-            release_pressed_inputs(self.backend, self.vm_id, pressed);
+            for button in std::mem::take(&mut self.local_buttons) {
+                let _ = self.backend.input_button(self.vm_id, button, false);
+                self.control
+                    .record_button_state(self.vm_id, self.client_id, button, false);
+            }
+            for keycode in std::mem::take(&mut self.local_keys) {
+                let _ = self.backend.input_key(self.vm_id, keycode, false);
+                self.control
+                    .record_key_state(self.vm_id, self.client_id, keycode, false);
+            }
         }
     }
 }
@@ -1053,8 +1115,6 @@ fn abort_if_paused_or_stale(
         .clients
         .is_client_token_current(&client.client_id, &client.token_sha256)
     {
-        let pressed = services.control.take_pressed_inputs(vm_id);
-        release_pressed_inputs(&*services.backend, vm_id, pressed);
         return Err(ToolError::new(
             MCP_ERR_UNAUTHORIZED,
             "unauthorized",
@@ -1062,8 +1122,6 @@ fn abort_if_paused_or_stale(
         ));
     }
     if services.control.is_paused_by_user(vm_id) {
-        let pressed = services.control.take_pressed_inputs(vm_id);
-        release_pressed_inputs(&*services.backend, vm_id, pressed);
         return Err(ToolError::new(
             MCP_ERR_PAUSED_BY_USER,
             "paused-by-user",
@@ -1074,19 +1132,13 @@ fn abort_if_paused_or_stale(
         .control
         .client_holds_control(vm_id, &client.client_id)
     {
-        let pressed = services.control.take_pressed_inputs(vm_id);
-        release_pressed_inputs(&*services.backend, vm_id, pressed);
         return Err(ToolError::new(
             MCP_ERR_CONTROL_BUSY,
             "control-stopped",
             "Automation control was stopped",
         ));
     }
-    if let Err(err) = verify_bound_after(&*services.backend, before, vm_id, pin_generation) {
-        let pressed = services.control.take_pressed_inputs(vm_id);
-        release_pressed_inputs(&*services.backend, vm_id, pressed);
-        return Err(err);
-    }
+    verify_bound_after(&*services.backend, before, vm_id, pin_generation)?;
     Ok(())
 }
 
@@ -1383,16 +1435,23 @@ fn execute_mac_tool(
             let button = require_i32_range(arguments, "button", 0, 2)?;
             let down = require_bool(arguments, "down")?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            services
-                .control
-                .record_button_state(vm_id, &client.client_id, button, down);
-            if let Err(err) = services.backend.input_button(vm_id, button, down) {
+            if down {
+                let mut input_guard = PressedInputGuard::new(
+                    &*services.backend,
+                    &services.control,
+                    vm_id,
+                    &client.client_id,
+                );
+                input_guard.press_button(button)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                input_guard.disarm();
+            } else {
+                services.backend.input_button(vm_id, button, false)?;
                 services
                     .control
                     .record_button_state(vm_id, &client.client_id, button, false);
-                return Err(err);
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             }
-            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1425,16 +1484,23 @@ fn execute_mac_tool(
                 ));
             };
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
-            services
-                .control
-                .record_key_state(vm_id, &client.client_id, keycode, down);
-            if let Err(err) = services.backend.input_key(vm_id, keycode, down) {
+            if down {
+                let mut input_guard = PressedInputGuard::new(
+                    &*services.backend,
+                    &services.control,
+                    vm_id,
+                    &client.client_id,
+                );
+                input_guard.press_key(keycode)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                input_guard.disarm();
+            } else {
+                services.backend.input_key(vm_id, keycode, false)?;
                 services
                     .control
                     .record_key_state(vm_id, &client.client_id, keycode, false);
-                return Err(err);
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             }
-            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1456,25 +1522,18 @@ fn execute_mac_tool(
             let events = type_text_events(text).map_err(ToolError::invalid_params)?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let total_events = events.len();
-            let mut input_guard =
-                PressedInputGuard::new(&*services.backend, &services.control, vm_id);
+            let mut input_guard = PressedInputGuard::new(
+                &*services.backend,
+                &services.control,
+                vm_id,
+                &client.client_id,
+            );
             for (idx, (keycode, down)) in events.into_iter().enumerate() {
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 if down {
-                    services
-                        .control
-                        .record_key_state(vm_id, &client.client_id, keycode, true);
-                    if let Err(err) = services.backend.input_key(vm_id, keycode, true) {
-                        services
-                            .control
-                            .record_key_state(vm_id, &client.client_id, keycode, false);
-                        return Err(err);
-                    }
+                    input_guard.press_key(keycode)?;
                 } else {
-                    services.backend.input_key(vm_id, keycode, false)?;
-                    services
-                        .control
-                        .record_key_state(vm_id, &client.client_id, keycode, false);
+                    input_guard.release_key(keycode)?;
                 }
                 // Pace ADB key edges (~15ms, just above the 11ms ADB autopoll cadence) so
                 // longer strings do not burst past `ADB_HLE_KEY_RING_SIZE` or drop Shift edges.
@@ -1539,22 +1598,15 @@ fn execute_mac_tool(
                 thread::sleep(Duration::from_millis(50));
             }
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-            let mut input_guard =
-                PressedInputGuard::new(&*services.backend, &services.control, vm_id);
-            services
-                .control
-                .record_button_state(vm_id, &client.client_id, button, true);
-            if let Err(err) = services.backend.input_button(vm_id, button, true) {
-                services
-                    .control
-                    .record_button_state(vm_id, &client.client_id, button, false);
-                return Err(err);
-            }
+            let mut input_guard = PressedInputGuard::new(
+                &*services.backend,
+                &services.control,
+                vm_id,
+                &client.client_id,
+            );
+            input_guard.press_button(button)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
-            services.backend.input_button(vm_id, button, false)?;
-            services
-                .control
-                .record_button_state(vm_id, &client.client_id, button, false);
+            input_guard.release_button(button)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.disarm();
             Ok(text_tool_result(&json!({
@@ -1591,8 +1643,12 @@ fn execute_mac_tool(
             let open_steps = plan_open_menu_and_capture(menu_pt);
             let mut captured_png: Option<Vec<u8>> = None;
             let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
-            let mut input_guard =
-                PressedInputGuard::new(&*services.backend, &services.control, vm_id);
+            let mut input_guard = PressedInputGuard::new(
+                &*services.backend,
+                &services.control,
+                vm_id,
+                &client.client_id,
+            );
             for step in &open_steps {
                 match step {
                     GestureStep::Pointer(px, py) => {
@@ -1617,15 +1673,7 @@ fn execute_mac_tool(
                         }
                     }
                     GestureStep::Button(b, true) => {
-                        services
-                            .control
-                            .record_button_state(vm_id, &client.client_id, *b, true);
-                        if let Err(err) = services.backend.input_button(vm_id, *b, true) {
-                            services
-                                .control
-                                .record_button_state(vm_id, &client.client_id, *b, false);
-                            return Err(err);
-                        }
+                        input_guard.press_button(*b)?;
                         // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
                         thread::sleep(Duration::from_millis(150));
                     }
@@ -1638,10 +1686,7 @@ fn execute_mac_tool(
                         break;
                     }
                     GestureStep::Button(b, false) => {
-                        services.backend.input_button(vm_id, *b, false)?;
-                        services
-                            .control
-                            .record_button_state(vm_id, &client.client_id, *b, false);
+                        input_guard.release_button(*b)?;
                     }
                 }
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
@@ -1666,10 +1711,17 @@ fn execute_mac_tool(
                         .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
                         .skip(1)
                         .collect();
-                    run_gesture_steps(services, client, vm_id, &before, &tail)?;
+                    run_gesture_steps(services, client, vm_id, &before, &tail, &mut input_guard)?;
                 }
                 Err(release_steps) => {
-                    run_gesture_steps(services, client, vm_id, &before, &release_steps)?;
+                    run_gesture_steps(
+                        services,
+                        client,
+                        vm_id,
+                        &before,
+                        &release_steps,
+                        &mut input_guard,
+                    )?;
                     return Err(ToolError::invalid_params(
                         "Matched menu item bounds were invalid",
                     ));
@@ -1718,17 +1770,25 @@ fn execute_mac_tool(
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let uuid = raw
                 .get("snapshot_uuid")
+                .or_else(|| raw.get("snapshotUuid"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let digest = raw
                 .get("snapshot_digest")
+                .or_else(|| raw.get("snapshotDigest"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let mut sanitized = sanitize_save_snapshot(uuid, digest, now_ms);
+            let created_unix_ms = raw
+                .get("created_unix_ms")
+                .or_else(|| raw.get("createdUnixMs"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0)
+                });
+            let mut sanitized = sanitize_save_snapshot(uuid, digest, created_unix_ms);
             if let Some(obj) = sanitized.as_object_mut() {
                 obj.insert("vm_id".to_string(), json!(vm_id));
                 obj.insert("tier".to_string(), json!(meta.tier.as_str()));
@@ -2168,8 +2228,8 @@ fn run_gesture_steps(
     vm_id: &str,
     before: &SessionSnapshot,
     steps: &[GestureStep],
+    input_guard: &mut PressedInputGuard<'_>,
 ) -> Result<(), ToolError> {
-    let mut input_guard = PressedInputGuard::new(&*services.backend, &services.control, vm_id);
     let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
     for (idx, step) in steps.iter().enumerate() {
         abort_if_paused_or_stale(services, client, vm_id, before, true)?;
@@ -2204,27 +2264,15 @@ fn run_gesture_steps(
             }
             GestureStep::Button(btn, down) => {
                 if *down {
-                    services
-                        .control
-                        .record_button_state(vm_id, &client.client_id, *btn, true);
-                    if let Err(err) = services.backend.input_button(vm_id, *btn, true) {
-                        services
-                            .control
-                            .record_button_state(vm_id, &client.client_id, *btn, false);
-                        return Err(err);
-                    }
+                    input_guard.press_button(*btn)?;
                 } else {
-                    services.backend.input_button(vm_id, *btn, false)?;
-                    services
-                        .control
-                        .record_button_state(vm_id, &client.client_id, *btn, false);
+                    input_guard.release_button(*btn)?;
                     thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
                 }
             }
             GestureStep::Capture(_) => {}
         }
     }
-    input_guard.disarm();
     Ok(())
 }
 
