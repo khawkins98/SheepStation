@@ -1752,4 +1752,189 @@ mod tests {
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn type_text_aborts_on_stop_control_and_revoke_releasing_pressed_keys() {
+        let dir = temp_mcp_dir("type-text-abort");
+        let rt = Arc::new(McpRuntime::open(&dir).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        let (rec, token) = rt.clients.pair_client("Typer").unwrap();
+        let client_id = rec.client_id;
+        rt.clients
+            .record_decision(
+                &client_id,
+                "mac-1",
+                McpCapability::ControlInput,
+                ConsentDecision::AllowAlways,
+            )
+            .unwrap();
+        rt.sync_listener(true).unwrap();
+
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+
+        // Stop control after first key event; subsequent keys must NOT be sent.
+        let rt_bg = Arc::clone(&rt);
+        let backend_bg = Arc::clone(&backend);
+        let stopper = thread::spawn(move || {
+            for _ in 0..200 {
+                let count = backend_bg.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
+                if count >= 1 {
+                    let _ = rt_bg.control.stop_vm_control("mac-1");
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let stop_reply = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "type_text",
+                    "arguments": { "vm_id": "mac-1", "text": "ABCDEFGHIJKLMNOPQRST" }
+                }
+            }),
+        );
+        let stopped_mid_flight = stopper.join().unwrap();
+        assert!(stopped_mid_flight);
+        assert_eq!(stop_reply["error"]["data"]["reason"], "control-stopped");
+        let keys_sent = backend.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
+        assert!(keys_sent < 40, "expected abort well before 20 chars (40 events), got {keys_sent}");
+        assert!(rt.control.take_pressed_inputs("mac-1").keys.is_empty());
+
+        // Now revoke client mid-type_text; must abort cleanly before finishing.
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().pressed_keys.clear();
+        let rt_rev = Arc::clone(&rt);
+        let backend_rev = Arc::clone(&backend);
+        let cid_rev = client_id.clone();
+        let revoker = thread::spawn(move || {
+            for _ in 0..200 {
+                let count = backend_rev.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
+                if count >= 1 {
+                    let _ = rt_rev.revoke_client(&cid_rev);
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let _rev_reply = rpc_exchange_maybe_eof(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "type_text",
+                    "arguments": { "vm_id": "mac-1", "text": "ABCDEFGHIJKLMNOPQRST" }
+                }
+            }),
+        );
+        assert!(revoker.join().unwrap());
+        let keys_after_rev = backend.vms.lock().unwrap().get("mac-1").unwrap().pressed_keys.len();
+        assert!(keys_after_rev < 40, "expected revoke abort well before 40 events, got {keys_after_rev}");
+        assert!(rt.control.take_pressed_inputs("mac-1").keys.is_empty());
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn rpc_exchange_maybe_eof(stream: &mut UnixStream, req: &Value) -> Option<Value> {
+        let mut raw = serde_json::to_vec(req).unwrap();
+        raw.push(b'\n');
+        let _ = stream.write_all(&raw);
+        let _ = stream.flush();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(n) if n > 0 => serde_json::from_str(line.trim()).ok(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn shared_client_token_keeps_control_until_last_connection_closes() {
+        let dir = temp_mcp_dir("shared-token");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        let (rec, token) = rt.clients.pair_client("Shared").unwrap();
+        let client_id = rec.client_id;
+        rt.clients
+            .record_decision(
+                &client_id,
+                "mac-1",
+                McpCapability::ControlInput,
+                ConsentDecision::AllowAlways,
+            )
+            .unwrap();
+        rt.sync_listener(true).unwrap();
+
+        let mut conn_a = connect_and_authenticate(&dir, &token).unwrap();
+        let conn_b = connect_and_authenticate(&dir, &token).unwrap();
+
+        // conn_a acquires control via input_pointer.
+        let reply = rpc_exchange(
+            &mut conn_a,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "input_pointer", "arguments": { "vm_id": "mac-1", "x": 10, "y": 10 } }
+            }),
+        );
+        assert!(reply.get("result").is_some(), "{reply}");
+        assert!(rt.control.client_holds_control("mac-1", &client_id));
+
+        // Closing conn_a while conn_b is still open must NOT release control.
+        drop(conn_a);
+        thread::sleep(Duration::from_millis(80));
+        assert!(rt.control.client_holds_control("mac-1", &client_id));
+
+        // Closing the final connection conn_b MUST release control.
+        drop(conn_b);
+        let mut released = false;
+        for _ in 0..40 {
+            if !rt.control.client_holds_control("mac-1", &client_id) {
+                released = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(released, "expected control release after last shared connection closed");
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_limited_line_reassembles_split_multibyte_utf8() {
+        struct OneByteReader {
+            bytes: Vec<u8>,
+            pos: usize,
+        }
+        impl std::io::Read for OneByteReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.bytes.len() || buf.is_empty() {
+                    return Ok(0);
+                }
+                buf[0] = self.bytes[self.pos];
+                self.pos += 1;
+                Ok(1)
+            }
+        }
+        let sample = "{\"msg\":\"café — 日本語\"}\n";
+        let mut reader = BufReader::new(OneByteReader {
+            bytes: sample.as_bytes().to_vec(),
+            pos: 0,
+        });
+        let mut out = String::new();
+        let n = crate::mcp::server::read_limited_line_for_test(&mut reader, &mut out).unwrap();
+        assert_eq!(n, sample.len());
+        assert_eq!(out, sample);
+    }
 }

@@ -172,6 +172,13 @@ impl ConnectionRegistry {
         }
     }
 
+    fn has_client_connections(&self, client_id: &str) -> bool {
+        self.conns
+            .lock()
+            .map(|guard| guard.values().any(|c| c.client_id == client_id))
+            .unwrap_or(false)
+    }
+
     fn close_client(&self, client_id: &str) {
         let targets: Vec<Arc<ActiveConnection>> = self
             .conns
@@ -376,41 +383,54 @@ fn send_jsonrpc_error(
     )
 }
 
-fn read_limited_line(reader: &mut BufReader<UnixStream>, buf: &mut String) -> io::Result<usize> {
+fn read_limited_line<R: BufRead>(reader: &mut R, buf: &mut String) -> io::Result<usize> {
     buf.clear();
-    let mut total = 0usize;
+    let mut raw = Vec::new();
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return Ok(total);
+            break;
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             let take = pos + 1;
-            if total + take > MAX_RPC_LINE_BYTES {
+            if raw.len() + take > MAX_RPC_LINE_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "JSON-RPC frame exceeds 4 MiB limit",
                 ));
             }
-            let chunk = std::str::from_utf8(&available[..take])
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8 frame"))?;
-            buf.push_str(chunk);
+            raw.extend_from_slice(&available[..take]);
             reader.consume(take);
-            return Ok(total + take);
+            break;
         }
         let len = available.len();
-        if total + len > MAX_RPC_LINE_BYTES {
+        if raw.len() + len > MAX_RPC_LINE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "JSON-RPC frame exceeds 4 MiB limit",
             ));
         }
-        let chunk = std::str::from_utf8(available)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8 frame"))?;
-        buf.push_str(chunk);
-        total += len;
+        raw.extend_from_slice(available);
         reader.consume(len);
     }
+    if raw.is_empty() {
+        return Ok(0);
+    }
+    // Decode UTF-8 only after assembling the full line so multi-byte characters
+    // split across socket read boundaries never fail spuriously.
+    let decoded = String::from_utf8(raw)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8 frame"))?;
+    let total = decoded.len();
+    *buf = decoded;
+    Ok(total)
+}
+
+#[cfg(test)]
+pub(crate) fn read_limited_line_for_test<R: BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+) -> io::Result<usize> {
+    read_limited_line(reader, buf)
 }
 
 fn handle_connection(
@@ -768,10 +788,12 @@ fn handle_connection(
     }
 
     drop(_reg_guard);
-    let released = services.control.release_client(&auth_client.client_id);
-    for (vm_id, pressed) in released {
-        release_pressed_inputs(&*services.backend, &vm_id, pressed);
-        services.backend.sync_chrome_indicator(&vm_id);
+    if !registry.has_client_connections(&auth_client.client_id) {
+        let released = services.control.release_client(&auth_client.client_id);
+        for (vm_id, pressed) in released {
+            release_pressed_inputs(&*services.backend, &vm_id, pressed);
+            services.backend.sync_chrome_indicator(&vm_id);
+        }
     }
     let _ = stream.shutdown(Shutdown::Both);
 }

@@ -1424,20 +1424,30 @@ int rpc_dispatch(rpc_connection_t *connection)
 	  for (i = 0; i < connection->n_callbacks; i++) {
 		if (connection->callbacks[i].id == method) {
 		  connection->consumed_end = 0;
-		  if (connection->callbacks[i].callback &&
-			  connection->callbacks[i].callback(connection) == RPC_ERROR_NO_ERROR) {
-			if (connection->consumed_end ||
-				(rpc_message_recv_int32(&message, &value) == RPC_ERROR_NO_ERROR && value == RPC_MESSAGE_END))
-			  ret = RPC_MESSAGE_ACK;
-			else {
-			  fprintf(stderr, "corrupted message handler %d\n", method);
-			  for (;;) {
-				if (rpc_message_skip_arg(&message, value) != RPC_ERROR_NO_ERROR)
-				  break;
-				if (rpc_message_recv_int32(&message, &value) != RPC_ERROR_NO_ERROR)
-				  break;
-				if (value == RPC_MESSAGE_END)
-				  break;
+		  if (connection->callbacks[i].callback) {
+			const int cb_ret = connection->callbacks[i].callback(connection);
+			if (cb_ret == RPC_DEFERRED_REPLY) {
+			  if (connection->consumed_end ||
+				  (rpc_message_recv_int32(&message, &value) == RPC_ERROR_NO_ERROR && value == RPC_MESSAGE_END)) {
+				connection->consumed_end = 0;
+				return method;
+			  }
+			  // Deferred handler did not end cleanly at RPC_MESSAGE_END; fail instead of handing off.
+			  ret = RPC_MESSAGE_FAILURE;
+			} else if (cb_ret == RPC_ERROR_NO_ERROR) {
+			  if (connection->consumed_end ||
+				  (rpc_message_recv_int32(&message, &value) == RPC_ERROR_NO_ERROR && value == RPC_MESSAGE_END))
+				ret = RPC_MESSAGE_ACK;
+			  else {
+				fprintf(stderr, "corrupted message handler %d\n", method);
+				for (;;) {
+				  if (rpc_message_skip_arg(&message, value) != RPC_ERROR_NO_ERROR)
+					break;
+				  if (rpc_message_recv_int32(&message, &value) != RPC_ERROR_NO_ERROR)
+					break;
+				  if (value == RPC_MESSAGE_END)
+					break;
+				}
 			  }
 			}
 		  }

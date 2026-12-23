@@ -37,6 +37,13 @@ describe("toast styling", () => {
     expect(stylesCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.toast \{ animation: none; \}/);
   });
 
+  it("anchors bottom-left so it never covers the bottom-right library actions", () => {
+    const container = rule("#toast-container");
+    expect(container).toMatch(/left: 20px;/);
+    expect(container).not.toMatch(/right: 20px;/);
+    expect(container).toMatch(/align-items: flex-start;/);
+  });
+
   it("enables pointer events only on opt-in interactive toasts", () => {
     expect(rule(".toast--interactive")).toMatch(/pointer-events: auto;/);
   });

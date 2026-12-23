@@ -116,6 +116,9 @@ extern int rpc_method_get_optional_string_arg(rpc_connection_t *connection, char
 extern int rpc_method_get_ascii_arg(rpc_connection_t *connection, char *out, int capacity);
 extern int rpc_method_send_reply(rpc_connection_t *connection, ...);
 extern int rpc_method_send_ack(rpc_connection_t *connection);
+// Positive sentinel returned by a server method callback that has consumed the request
+// arguments and transferred sending REPLY + END + ACK to an async worker thread.
+enum { RPC_DEFERRED_REPLY = 1 };
 extern int rpc_peer_is_same_uid(rpc_connection_t *connection);
 extern int rpc_peer_is_local_process(rpc_connection_t *connection, int pid);
 

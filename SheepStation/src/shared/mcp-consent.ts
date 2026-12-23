@@ -70,8 +70,12 @@ export function renderConsentPromptBody(prompt: PendingConsentPrompt): string {
 
 export type ConsentChoice = "deny" | "deny_session" | "allow_session" | "allow_always";
 
-export async function promptUserForConsent(prompt: PendingConsentPrompt): Promise<ConsentChoice> {
-  return openModal<ConsentChoice>({
+export async function promptUserForConsent(
+  prompt: PendingConsentPrompt,
+  signal?: AbortSignal,
+): Promise<ConsentChoice | null> {
+  if (signal?.aborted) return null;
+  return openModal<ConsentChoice | null>({
     id: "mcp-consent-modal",
     title: prompt.title,
     role: "alertdialog",
@@ -81,10 +85,18 @@ export async function promptUserForConsent(prompt: PendingConsentPrompt): Promis
     body: renderConsentPromptBody(prompt),
     wire: (shell) => {
       const decisions: ConsentChoice[] = ["deny", "deny_session", "allow_session", "allow_always"];
+      const onAbort = () => shell.resolveWith(null);
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const finish = (decision: ConsentChoice) => {
+        signal?.removeEventListener("abort", onAbort);
+        shell.resolveWith(decision);
+      };
       for (const decision of decisions) {
         shell
           .query<HTMLButtonElement>(`[data-consent-decision="${decision}"]`)
-          ?.addEventListener("click", () => shell.resolveWith(decision));
+          ?.addEventListener("click", () => finish(decision));
       }
       return shell.query<HTMLButtonElement>('[data-consent-decision="deny"]');
     },

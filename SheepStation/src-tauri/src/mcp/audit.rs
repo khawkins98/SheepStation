@@ -247,6 +247,13 @@ fn redact_value(val: &Value, depth: usize) -> Value {
                     || lower.contains("nonce")
                 {
                     out.insert(k.clone(), Value::String("<redacted>".to_string()));
+                } else if lower == "text" {
+                    // Never persist typed guest text (e.g. passwords entered via type_text).
+                    let summary = match v {
+                        Value::String(s) => format!("<redacted {} chars>", s.chars().count()),
+                        _ => "<redacted>".to_string(),
+                    };
+                    out.insert(k.clone(), Value::String(summary));
                 } else {
                     out.insert(k.clone(), redact_value(v, depth + 1));
                 }
@@ -575,5 +582,15 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].seq, 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summarize_args_redacts_type_text_contents_to_length() {
+        let summary = summarize_args(&serde_json::json!({
+            "vm_id": "mac-1",
+            "text": "SuperSecretP@ssw0rd!",
+        }));
+        assert!(!summary.contains("SuperSecret"), "{summary}");
+        assert!(summary.contains("<redacted 20 chars>"), "{summary}");
     }
 }

@@ -238,16 +238,33 @@ inline void ns_ui_snapshot_set_wake_hook(bool (*)(void)) {}
 inline std::string ns_ui_snapshot_rpc(const std::string &) { return "{}"; }
 """,
     "guest_agent_bridge.h": r"""#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 typedef bool (*GuestAgentWakeCpuFn)(void *opaque);
+inline std::mutex g_test_ga_mu;
+inline std::condition_variable g_test_ga_cv;
+inline std::atomic<bool> g_test_ga_block{false};
+inline std::atomic<bool> g_test_ga_entered{false};
+inline std::atomic<bool> g_test_ga_release{false};
 inline void ns_guest_agent_configure(bool, const char *) {}
-inline void ns_guest_agent_reset_guest_session(void) {}
+inline void ns_guest_agent_reset_guest_session(void) {
+    g_test_ga_release.store(true);
+    g_test_ga_cv.notify_all();
+}
 inline void ns_guest_agent_prepare_snapshot_quiesce(void) {}
 inline void ns_guest_agent_on_snapshot_restore(void) {}
 inline std::string ns_guest_agent_rpc_request(
     const std::string &, GuestAgentWakeCpuFn = nullptr, void * = nullptr,
     int64_t (*)(void *) = nullptr, void * = nullptr) {
-    return "{\"ok\":false,\"trust\":\"guest-cooperative\",\"nonce\":\"\",\"outcome\":\"refused\",\"os_err\":null,\"result\":null,\"detail\":\"stub\"}";
+    if (g_test_ga_block.load()) {
+        g_test_ga_entered.store(true);
+        g_test_ga_cv.notify_all();
+        std::unique_lock<std::mutex> lk(g_test_ga_mu);
+        g_test_ga_cv.wait(lk, [] { return g_test_ga_release.load(); });
+    }
+    return "{\"ok\":true,\"trust\":\"guest-cooperative\",\"nonce\":\"\",\"outcome\":\"ok\",\"os_err\":0,\"result\":null,\"detail\":\"ok\"}";
 }
 """,
     "guest_settings_bridge.h": r"""#pragma once
@@ -293,13 +310,16 @@ TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <poll.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
+#include "../guest_agent_bridge.h"
 #include "adb.h"
 #include "audio.h"
 #include "guest_settings_bridge.h"
@@ -1136,6 +1156,55 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     test_rpc_unix_multipeer_primitives();
     test_rpc_server_concurrent_peers_and_events(argv[1]);
+    // Verify a blocked guest-agent RPC does not stall the poll loop or user_input_observed events.
+    {
+        std::string disc = std::string(argv[1]) + ".ga";
+        setenv("NS_RPC_DISCOVERY_FILE", disc.c_str(), 1);
+        g_test_ga_block.store(true);
+        g_test_ga_entered.store(false);
+        g_test_ga_release.store(false);
+        ns_rpc_init_server();
+        char ident[64];
+        snprintf(ident, sizeof(ident), "sheepshaver-%d", (int)getpid());
+        rpc_connection_t *agent_c = rpc_init_client(ident);
+        rpc_connection_t *ev_c = rpc_init_client(ident);
+        assert(agent_c != NULL && ev_c != NULL);
+        assert(rpc_method_invoke(ev_c, RPC_METHOD_SUBSCRIBE_EVENTS, RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR);
+        assert(rpc_method_wait_for_reply(ev_c, RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR);
+        // Launch blocking guest_agent_request on a client thread.
+        std::atomic<bool> agent_done{false};
+        std::thread agent_thr([agent_c, &agent_done]() {
+            char *reply = NULL;
+            assert(rpc_method_invoke(agent_c, RPC_METHOD_GUEST_AGENT_REQUEST,
+                                     RPC_TYPE_STRING, "{}", RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR);
+            assert(rpc_method_wait_for_reply(agent_c, RPC_TYPE_STRING, &reply, RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR);
+            assert(reply != NULL && strstr(reply, "\"outcome\":\"ok\"") != NULL);
+            free(reply);
+            agent_done.store(true);
+        });
+        {
+            std::unique_lock<std::mutex> lk(g_test_ga_mu);
+            bool entered = g_test_ga_cv.wait_for(lk, std::chrono::seconds(2), [] {
+                return g_test_ga_entered.load();
+            });
+            assert(entered);
+        }
+        // Poll loop must still deliver user_input_observed immediately while worker is blocked.
+        ns_rpc_emit_user_input_observed("mouse_button");
+        int ev_fd = rpc_connection_fd(ev_c);
+        struct pollfd pfd = { ev_fd, POLLIN, 0 };
+        assert(poll(&pfd, 1, 500) > 0);
+        assert(!agent_done.load());
+        // Release worker and verify clean exit + reply.
+        g_test_ga_release.store(true);
+        g_test_ga_cv.notify_all();
+        agent_thr.join();
+        assert(agent_done.load());
+        rpc_exit(ev_c);
+        rpc_exit(agent_c);
+        ns_rpc_exit_server();
+        g_test_ga_block.store(false);
+    }
     printf("PASS rpc_multipeer_events\n");
     return 0;
 }

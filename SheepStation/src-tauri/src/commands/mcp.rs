@@ -232,7 +232,19 @@ impl McpBackend for AppMcpBackend {
     }
 
     fn save_snapshot(&self, vm_id: &str, label: Option<&str>) -> Result<Value, ToolError> {
-        rpc_backend::save_snapshot_for_dir(&vm::vm_dir_for(vm_id), label)
+        let state = self.app.state::<AppState>();
+        let _op = crate::commands::snapshots::SnapshotOpGuard::acquire(&state, vm_id)
+            .map_err(ToolError::internal)?;
+        let summary = crate::commands::snapshots::save_vm_snapshot_impl_with_flags(
+            vm_id,
+            label.map(str::to_string),
+            Some(false),
+            false,
+            &state,
+            &self.app,
+        )
+        .map_err(ToolError::internal)?;
+        serde_json::to_value(&summary).map_err(|e| ToolError::internal(e.to_string()))
     }
 
     fn restart_vm(&self, vm_id: &str) -> Result<Value, ToolError> {

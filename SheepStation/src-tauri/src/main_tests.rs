@@ -10000,4 +10000,182 @@ mod tests {
             assert!(legacy_snap_dir.join("disks/hd0.img").is_file());
         });
     }
+
+    #[test]
+    fn force_stop_vm_drops_running_lock_before_mcp_chrome_sync() {
+        use crate::mcp::gestures::SessionSnapshot;
+        use crate::mcp::tools::{
+            CapturedFrame, MacStatusInfo, MacSummary, McpBackend, ToolError,
+        };
+        use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct RelockingMcpBackend {
+            state: Arc<AppState>,
+            synced: Arc<AtomicBool>,
+        }
+
+        impl McpBackend for RelockingMcpBackend {
+            fn list_macs(&self) -> Result<Vec<MacSummary>, ToolError> {
+                unimplemented!()
+            }
+            fn get_mac_summary(&self, _: &str) -> Result<MacSummary, ToolError> {
+                unimplemented!()
+            }
+            fn read_session_snapshot(&self, _: &str) -> Result<(SessionSnapshot, bool), ToolError> {
+                unimplemented!()
+            }
+            fn ui_snapshot(
+                &self,
+                _: &str,
+                _: &str,
+                _: Option<&str>,
+            ) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            fn volume_list(&self, _: &str) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            fn extfs_list_roots(&self, _: &str) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            fn get_vm_status(&self, _: &str) -> Result<MacStatusInfo, ToolError> {
+                unimplemented!()
+            }
+            fn capture_frame(&self, _: &str) -> Result<CapturedFrame, ToolError> {
+                unimplemented!()
+            }
+            fn input_pointer(&self, _: &str, _: i32, _: i32) -> Result<(), ToolError> {
+                unimplemented!()
+            }
+            fn input_button(&self, _: &str, _: i32, _: bool) -> Result<(), ToolError> {
+                unimplemented!()
+            }
+            fn input_key(&self, _: &str, _: i32, _: bool) -> Result<(), ToolError> {
+                unimplemented!()
+            }
+            fn input_cursor_point(&self, _: &str) -> Result<(i32, i32), ToolError> {
+                unimplemented!()
+            }
+            fn set_vm_sleep(&self, _: &str, _: bool) -> Result<bool, ToolError> {
+                unimplemented!()
+            }
+            fn save_snapshot(&self, _: &str, _: Option<&str>) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            fn restart_vm(&self, _: &str) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            fn shutdown_vm(&self, _: &str) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            fn agent_request(
+                &self,
+                _: &str,
+                _: &GuestAgentRequest,
+            ) -> Result<GuestAgentReply, ToolError> {
+                unimplemented!()
+            }
+            fn sync_chrome_indicator(&self, _: &str) {
+                // Mirrors production `sync_mcp_chrome_for_vm` -> `with_borrowed_rpc`.
+                let _guard = self.state.running.lock().unwrap();
+                self.synced.store(true, Ordering::Release);
+            }
+            #[cfg(feature = "mcp-dev-tools")]
+            fn dev_read_memory(&self, _: &str, _: u32, _: u32) -> Result<Vec<u8>, ToolError> {
+                unimplemented!()
+            }
+            #[cfg(feature = "mcp-dev-tools")]
+            fn dev_dump_registers(&self, _: &str) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            #[cfg(feature = "mcp-dev-tools")]
+            fn dev_mem_search(
+                &self,
+                _: &str,
+                _: u32,
+                _: u32,
+                _: u32,
+            ) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+            #[cfg(feature = "mcp-dev-tools")]
+            fn dev_set_pref(&self, _: &str, _: &str, _: &str) -> Result<serde_json::Value, ToolError> {
+                unimplemented!()
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "ss-force-stop-reentry-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let vm_id = "reentry.sheepvm";
+        let vm_dir = root.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        vm::test_with_library_root(&root, || {
+            let lease = crate::vm::lock_storage(vm_id).unwrap();
+            let state = Arc::new(test_app_state());
+            let synced = Arc::new(AtomicBool::new(false));
+            state.mcp.set_backend(Arc::new(RelockingMcpBackend {
+                state: Arc::clone(&state),
+                synced: Arc::clone(&synced),
+            }));
+            let child = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            state.running.lock().unwrap().insert(
+                vm_id.into(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(
+                        crate::shutdown_watch::ShutdownWatch::default(),
+                    )),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                    log_path: None,
+                },
+            );
+            let (tx, rx) = mpsc::channel();
+            let state_bg = Arc::clone(&state);
+            let handle = std::thread::spawn(move || {
+                let res = force_stop_vm_for_state(vm_id, &state_bg);
+                let _ = tx.send(res);
+            });
+            let res = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("force_stop_vm_for_state deadlocked on state.running.lock()");
+            res.unwrap();
+            handle.join().unwrap();
+            assert!(synced.load(Ordering::Acquire));
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+            let _ = rv.child.wait();
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

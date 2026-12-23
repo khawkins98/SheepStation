@@ -271,6 +271,17 @@ impl ControlCoordinator {
         (removed, pressed)
     }
 
+    pub fn client_holds_control(&self, vm_id: &str, client_id: &str) -> bool {
+        self.leases
+            .lock()
+            .map(|guard| {
+                guard
+                    .get(vm_id)
+                    .is_some_and(|entry| entry.client_id == client_id && !entry.paused_by_user)
+            })
+            .unwrap_or(false)
+    }
+
     pub fn release_client(&self, client_id: &str) -> Vec<(String, PressedInputState)> {
         let released = {
             let mut guard = self

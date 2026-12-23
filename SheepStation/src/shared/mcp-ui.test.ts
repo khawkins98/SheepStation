@@ -6,6 +6,7 @@ import {
   MCP_CONSENT_CAPABILITY_LABELS,
   buildMcpClientConfigSnippet,
   formatMcpControlStatusText,
+  promptUserForConsent,
   renderConsentPromptBody,
   renderMcpControlBanner,
 } from "./mcp-consent.ts";
@@ -183,5 +184,23 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
         pausedByUser: true,
       }),
     ).toBe("Mac OS 9.2.2 — My Mac — Finder [Remote Control Paused: Claude Desktop]");
+  });
+
+  it("returns null immediately when consent prompt is already aborted/expired", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const prompt: PendingConsentPrompt = {
+      requestId: "expired-1",
+      clientId: "client-a",
+      clientName: "Claude Desktop",
+      vmId: "mac-922",
+      vmName: "Mac OS 9.2.2",
+      capability: "observe_ui",
+      capabilityLabel: "Observe UI structure",
+      title: "Expired prompt",
+      body: "Already expired",
+      createdAtMs: 0,
+    };
+    await expect(promptUserForConsent(prompt, controller.signal)).resolves.toBeNull();
   });
 });

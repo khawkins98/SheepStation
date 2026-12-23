@@ -1044,10 +1044,23 @@ impl Drop for PressedInputGuard<'_> {
 
 fn abort_if_paused_or_stale(
     services: &ToolServices,
+    client: &AuthenticatedClient,
     vm_id: &str,
     before: &SessionSnapshot,
     pin_generation: bool,
 ) -> Result<(), ToolError> {
+    if !services
+        .clients
+        .is_client_token_current(&client.client_id, &client.token_sha256)
+    {
+        let pressed = services.control.take_pressed_inputs(vm_id);
+        release_pressed_inputs(&*services.backend, vm_id, pressed);
+        return Err(ToolError::new(
+            MCP_ERR_UNAUTHORIZED,
+            "unauthorized",
+            "Client pairing has been revoked",
+        ));
+    }
     if services.control.is_paused_by_user(vm_id) {
         let pressed = services.control.take_pressed_inputs(vm_id);
         release_pressed_inputs(&*services.backend, vm_id, pressed);
@@ -1055,6 +1068,18 @@ fn abort_if_paused_or_stale(
             MCP_ERR_PAUSED_BY_USER,
             "paused-by-user",
             "User is interacting with the Mac; automation paused",
+        ));
+    }
+    if !services
+        .control
+        .client_holds_control(vm_id, &client.client_id)
+    {
+        let pressed = services.control.take_pressed_inputs(vm_id);
+        release_pressed_inputs(&*services.backend, vm_id, pressed);
+        return Err(ToolError::new(
+            MCP_ERR_CONTROL_BUSY,
+            "control-stopped",
+            "Automation control was stopped",
         ));
     }
     if let Err(err) = verify_bound_after(&*services.backend, before, vm_id, pin_generation) {
@@ -1345,7 +1370,7 @@ fn execute_mac_tool(
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
             services.backend.input_pointer(vm_id, tx, ty)?;
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1367,7 +1392,7 @@ fn execute_mac_tool(
                     .record_button_state(vm_id, &client.client_id, button, false);
                 return Err(err);
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1409,7 +1434,7 @@ fn execute_mac_tool(
                     .record_key_state(vm_id, &client.client_id, keycode, false);
                 return Err(err);
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1434,7 +1459,7 @@ fn execute_mac_tool(
             let mut input_guard =
                 PressedInputGuard::new(&*services.backend, &services.control, vm_id);
             for (idx, (keycode, down)) in events.into_iter().enumerate() {
-                abort_if_paused_or_stale(services, vm_id, &before, true)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 if down {
                     services
                         .control
@@ -1457,7 +1482,7 @@ fn execute_mac_tool(
                     thread::sleep(Duration::from_millis(15));
                 }
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.disarm();
             Ok(text_tool_result(&json!({
                 "ok": true,
@@ -1491,7 +1516,7 @@ fn execute_mac_tool(
             let deadline = Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
             let mut samples = Vec::new();
             loop {
-                abort_if_paused_or_stale(services, vm_id, &before, true)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 // Re-send target inside the convergence loop (matching RpcConsole::wait_pointer_converged):
                 // USB HID mouse drops the first motion to establish a valid origin (`!was_valid`), and
                 // Mac OS 9 pointer feedback converges across OHCI/ADB ticks.
@@ -1513,7 +1538,7 @@ fn execute_mac_tool(
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             let mut input_guard =
                 PressedInputGuard::new(&*services.backend, &services.control, vm_id);
             services
@@ -1525,12 +1550,12 @@ fn execute_mac_tool(
                     .record_button_state(vm_id, &client.client_id, button, false);
                 return Err(err);
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             services.backend.input_button(vm_id, button, false)?;
             services
                 .control
                 .record_button_state(vm_id, &client.client_id, button, false);
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.disarm();
             Ok(text_tool_result(&json!({
                 "ok": true,
@@ -1619,9 +1644,9 @@ fn execute_mac_tool(
                             .record_button_state(vm_id, &client.client_id, *b, false);
                     }
                 }
-                abort_if_paused_or_stale(services, vm_id, &before, true)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             }
-            abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
 
             let guest_size = guest_screen_size_from_snapshot(&menu_snap).or_else(|| {
                 let s = services.backend.get_vm_status(vm_id).ok()?;
@@ -2147,7 +2172,7 @@ fn run_gesture_steps(
     let mut input_guard = PressedInputGuard::new(&*services.backend, &services.control, vm_id);
     let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
     for (idx, step) in steps.iter().enumerate() {
-        abort_if_paused_or_stale(services, vm_id, before, true)?;
+        abort_if_paused_or_stale(services, client, vm_id, before, true)?;
         match step {
             GestureStep::Pointer(x, y) => {
                 let (hx, hy) = map_guest_to_canvas(guest_dims, canvas_dims, (*x, *y))

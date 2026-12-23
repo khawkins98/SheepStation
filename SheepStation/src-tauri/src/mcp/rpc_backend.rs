@@ -245,12 +245,38 @@ pub fn set_vm_sleep_for_dir(vm_dir: &Path, paused: bool) -> Result<bool, ToolErr
     rpc.set_vm_sleep(paused, reason).map_err(ToolError::internal)
 }
 
-pub fn save_snapshot_for_dir(vm_dir: &Path, _label: Option<&str>) -> Result<Value, ToolError> {
-    let snapshots_dir = vm_dir.join("snapshots");
-    std::fs::create_dir_all(&snapshots_dir)
+pub(crate) fn prepare_snapshot_output_dir(
+    snapshots_dir: &Path,
+    label: Option<&str>,
+) -> Result<(String, std::path::PathBuf, Option<String>), ToolError> {
+    std::fs::create_dir_all(snapshots_dir)
         .map_err(|e| ToolError::internal(format!("Cannot prepare snapshot store: {e}")))?;
+    let trimmed_label = label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    // Keep mcp-headless Tauri-free (it does not compile crate::snapshots): allocate a
+    // unique non-existent child directory directly under `snapshots/`.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut snapshot_id = format!("snap-{now_ms}");
+    let mut attempt = 0u32;
+    while snapshots_dir.join(&snapshot_id).exists() {
+        attempt += 1;
+        snapshot_id = format!("snap-{now_ms}-{attempt}");
+    }
+    let output_dir = snapshots_dir.join(&snapshot_id);
+    Ok((snapshot_id, output_dir, trimmed_label))
+}
+
+pub fn save_snapshot_for_dir(vm_dir: &Path, label: Option<&str>) -> Result<Value, ToolError> {
+    let snapshots_dir = vm_dir.join("snapshots");
+    let (_snapshot_id, output_dir, _trimmed_label) =
+        prepare_snapshot_output_dir(&snapshots_dir, label)?;
     let mut rpc = connect_vm_rpc(vm_dir)?;
-    let out_str = snapshots_dir
+    let out_str = output_dir
         .to_str()
         .ok_or_else(|| ToolError::internal("Snapshot path is not valid UTF-8"))?;
     let reply = rpc.save_snapshot(out_str, 0).map_err(ToolError::internal)?;
@@ -647,6 +673,28 @@ mod tests {
         assert_eq!(err10.reason, "refused");
 
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_snapshot_output_dir_allocates_fresh_child_under_snapshots() {
+        let dir = std::env::temp_dir().join(format!(
+            "ss-mcp-snap-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let snapshots_dir = dir.join("snapshots");
+        let (snap_id, out_dir, label) =
+            prepare_snapshot_output_dir(&snapshots_dir, Some("  checkpoint 1  ")).unwrap();
+        assert_ne!(out_dir, snapshots_dir);
+        assert_eq!(out_dir.parent(), Some(snapshots_dir.as_path()));
+        assert!(!out_dir.exists(), "engine refuses to overwrite an existing output dir");
+        assert!(snapshots_dir.is_dir());
+        assert!(!snap_id.is_empty());
+        assert_eq!(label.as_deref(), Some("checkpoint 1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

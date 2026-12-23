@@ -25,8 +25,10 @@
 #include <chrono>
 #include <cstddef>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -100,6 +102,23 @@ static uint64_t ns_rpc_event_seq = 0;
 
 // Set only on the poll thread during rpc_dispatch() on a Control peer.
 static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
+
+// Bounded worker pool for blocking guest-agent RPCs so a slow/absent guest reply
+// never stalls the single poll() thread or delays user_input_observed events.
+static constexpr int NS_RPC_MAX_AGENT_WORKERS = 4;
+struct NsRpcPendingAgentHandoff {
+	rpc_connection_t *conn = nullptr;
+	std::string req_json;
+};
+struct NsRpcAgentWorker {
+	std::thread thread;
+	std::shared_ptr<std::atomic<bool>> done;
+};
+static NsRpcPendingAgentHandoff ns_rpc_pending_agent_handoff;
+static std::mutex ns_rpc_agent_workers_mu;
+static std::vector<NsRpcAgentWorker> ns_rpc_agent_workers;
+static std::vector<NsRpcPeer> ns_rpc_reattach_peers;
+static std::atomic<int> ns_rpc_agent_inflight{0};
 
 static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
 static std::atomic<bool> ns_rpc_guest_ready{false};
@@ -2319,6 +2338,12 @@ static int ns_rpc_handle_guest_agent_request(rpc_connection_t *conn) {
 	}
 	const std::string req_json = req_str ? req_str : "";
 	free(req_str);
+	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn &&
+	    ns_rpc_agent_inflight.load(std::memory_order_acquire) < NS_RPC_MAX_AGENT_WORKERS) {
+		ns_rpc_pending_agent_handoff.conn = conn;
+		ns_rpc_pending_agent_handoff.req_json = req_json;
+		return RPC_DEFERRED_REPLY;
+	}
 	const std::string reply = ns_guest_agent_rpc_request(
 	    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
@@ -2486,11 +2511,64 @@ static void ns_rpc_flush_queued_events(std::vector<NsRpcPeer> &peers) {
 	}
 }
 
+static void ns_rpc_reap_and_reattach_agent_peers(std::vector<NsRpcPeer> &peers) {
+	std::vector<NsRpcAgentWorker> finished;
+	std::vector<NsRpcPeer> reattach;
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+		for (size_t i = 0; i < ns_rpc_agent_workers.size();) {
+			if (ns_rpc_agent_workers[i].done &&
+			    ns_rpc_agent_workers[i].done->load(std::memory_order_acquire)) {
+				finished.push_back(std::move(ns_rpc_agent_workers[i]));
+				ns_rpc_agent_workers.erase(ns_rpc_agent_workers.begin() + (ptrdiff_t)i);
+			} else {
+				++i;
+			}
+		}
+		reattach.swap(ns_rpc_reattach_peers);
+	}
+	for (NsRpcAgentWorker &w : finished) {
+		if (w.thread.joinable())
+			w.thread.join();
+	}
+	for (NsRpcPeer &p : reattach) {
+		if (p.conn)
+			peers.push_back(p);
+	}
+}
+
+static void ns_rpc_spawn_agent_worker(rpc_connection_t *conn, std::string req_json) {
+	auto done = std::make_shared<std::atomic<bool>>(false);
+	ns_rpc_agent_inflight.fetch_add(1, std::memory_order_acq_rel);
+	std::thread worker([conn, req_json = std::move(req_json), done]() {
+		const std::string reply = ns_guest_agent_rpc_request(
+		    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
+		const bool ok = !ns_rpc_stop_requested.load(std::memory_order_acquire) &&
+		                rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR &&
+		                rpc_method_send_ack(conn) == RPC_ERROR_NO_ERROR;
+		if (ok && !ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+			{
+				std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+				ns_rpc_reattach_peers.push_back(NsRpcPeer{conn, NsRpcPeerRole::Control});
+			}
+			std::lock_guard<std::mutex> elock(ns_rpc_event_mutex);
+			ns_rpc_wake_poll_locked();
+		} else {
+			rpc_close_peer(conn);
+		}
+		ns_rpc_agent_inflight.fetch_sub(1, std::memory_order_acq_rel);
+		done->store(true, std::memory_order_release);
+	});
+	std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+	ns_rpc_agent_workers.push_back(NsRpcAgentWorker{std::move(worker), std::move(done)});
+}
+
 static void *ns_rpc_poll_main(void *) {
 	std::vector<NsRpcPeer> peers;
 	peers.reserve(NS_RPC_MAX_PEERS);
 
 	while (!ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+		ns_rpc_reap_and_reattach_agent_peers(peers);
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 		expire_console_frame_channel();
 #endif
@@ -2582,10 +2660,24 @@ static void *ns_rpc_poll_main(void *) {
 						drop_peer[i] = true;
 					continue;
 				}
+				ns_rpc_pending_agent_handoff.conn = nullptr;
+				ns_rpc_pending_agent_handoff.req_json.clear();
 				ns_rpc_dispatch_peer = &peers[i];
 				const int ret = rpc_dispatch(peers[i].conn);
 				ns_rpc_dispatch_peer = nullptr;
-				if (ret < 0) {
+				if (ns_rpc_pending_agent_handoff.conn == peers[i].conn) {
+					rpc_connection_t *handed_conn = peers[i].conn;
+					std::string req_json = std::move(ns_rpc_pending_agent_handoff.req_json);
+					ns_rpc_pending_agent_handoff.conn = nullptr;
+					ns_rpc_pending_agent_handoff.req_json.clear();
+					peers[i].conn = nullptr;
+					drop_peer[i] = true;
+					if (ret < 0 || ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+						rpc_close_peer(handed_conn);
+					} else {
+						ns_rpc_spawn_agent_worker(handed_conn, std::move(req_json));
+					}
+				} else if (ret < 0) {
 					drop_peer[i] = true;
 				}
 			} else if (revents & POLLHUP) {
@@ -2736,6 +2828,8 @@ void ns_rpc_exit_server(void) {
 		return;
 	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
 	ns_rpc_stop_requested.store(true, std::memory_order_release);
+	// Wake any guest-agent worker blocked inside ns_guest_agent_rpc_request() before joining.
+	ns_guest_agent_reset_guest_session();
 	{
 		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
 		ns_rpc_running.store(false, std::memory_order_release);
@@ -2748,6 +2842,26 @@ void ns_rpc_exit_server(void) {
 		pthread_join(ns_rpc_poll_thread, nullptr);
 		ns_rpc_poll_thread_active = false;
 	}
+	std::vector<NsRpcAgentWorker> workers;
+	std::vector<NsRpcPeer> leftover_peers;
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+		workers.swap(ns_rpc_agent_workers);
+		leftover_peers.swap(ns_rpc_reattach_peers);
+	}
+	for (NsRpcAgentWorker &w : workers) {
+		if (w.thread.joinable())
+			w.thread.join();
+	}
+	// Re-drain peers queued right as workers exited above.
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+		for (NsRpcPeer &p : ns_rpc_reattach_peers)
+			leftover_peers.push_back(p);
+		ns_rpc_reattach_peers.clear();
+	}
+	for (NsRpcPeer &p : leftover_peers)
+		ns_rpc_close_peer_entry(p);
 	if (ns_rpc_wake_pipe[0] >= 0) {
 		close(ns_rpc_wake_pipe[0]);
 		ns_rpc_wake_pipe[0] = -1;

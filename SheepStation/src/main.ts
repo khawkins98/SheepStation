@@ -449,20 +449,40 @@ async function refreshMcpControlStatuses(): Promise<void> {
   }
 }
 
+let activeConsentPrompt: { requestId: string; controller: AbortController } | null = null;
+
 async function drainPendingMcpConsents(): Promise<void> {
-  if (store.mcpConsentModalActive || store.isSettingsWindow || store.currentView === "app-settings") return;
+  if (store.isSettingsWindow || store.currentView === "app-settings") return;
+  if (store.mcpConsentModalActive) {
+    // Close the visible prompt immediately if the backend expired or cancelled it.
+    if (activeConsentPrompt) {
+      const pending = await invoke<PendingConsentPrompt[]>("mcp_pending_consents").catch(() => []);
+      if (activeConsentPrompt && !pending.some((p) => p.requestId === activeConsentPrompt?.requestId)) {
+        activeConsentPrompt.controller.abort();
+      }
+    }
+    return;
+  }
   store.mcpConsentModalActive = true;
   try {
     while (true) {
       const pending = await invoke<PendingConsentPrompt[]>("mcp_pending_consents").catch(() => []);
       if (pending.length === 0) break;
-      const decision = await promptUserForConsent(pending[0]);
+      const current = pending[0];
+      const controller = new AbortController();
+      activeConsentPrompt = { requestId: current.requestId, controller };
+      const decision = await promptUserForConsent(current, controller.signal);
+      activeConsentPrompt = null;
+      if (decision === null) continue;
       await invoke("mcp_respond_consent", {
-        requestId: pending[0].requestId,
+        requestId: current.requestId,
         decision,
-      }).catch(() => {});
+      }).catch(() => {
+        showToast("That permission request expired before you responded.", "info");
+      });
     }
   } finally {
+    activeConsentPrompt = null;
     store.mcpConsentModalActive = false;
   }
 }

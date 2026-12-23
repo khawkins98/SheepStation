@@ -893,8 +893,12 @@ fn file_snapshot(meta: &std::fs::Metadata) -> (u64, u64, u64, i64, i64) {
         meta.dev(),
         meta.ino(),
         meta.size(),
-        meta.mtime_nsec(),
-        meta.ctime_nsec(),
+        meta.mtime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.mtime_nsec()),
+        meta.ctime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.ctime_nsec()),
     )
 }
 
@@ -1810,6 +1814,29 @@ mod tests {
         assert_eq!(gr.source_partition, 6);
         assert_eq!(gr.target_partition, 7);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_snapshot_records_full_epoch_nanoseconds() {
+        let dir = temp_dir("mtime-ns");
+        let file = dir.join("sample.rom");
+        std::fs::write(&file, b"abcd").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let (_, _, size, mtime_ns, ctime_ns) = file_snapshot(&meta);
+        assert_eq!(size, 4);
+        let expected_mtime = meta
+            .mtime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.mtime_nsec());
+        let expected_ctime = meta
+            .ctime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.ctime_nsec());
+        assert_eq!(mtime_ns, expected_mtime);
+        assert_eq!(ctime_ns, expected_ctime);
+        assert!(mtime_ns >= 1_000_000_000_000_000_000 || meta.mtime() < 1_000_000_000);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

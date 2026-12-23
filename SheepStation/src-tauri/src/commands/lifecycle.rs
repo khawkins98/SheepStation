@@ -1591,26 +1591,37 @@ pub(crate) fn request_guest_restart_for_state(id: &str, state: &AppState) -> Res
 }
 
 pub(crate) fn force_stop_vm_for_state(id: &str, state: &AppState) -> Result<(), String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    let vm = running.get_mut(id).ok_or("That Mac is not running")?;
-    if let Some(sound) = vm.startup_sound.as_mut() {
-        sound.stop();
-    }
+    let signal_result = {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        let vm = running.get_mut(id).ok_or("That Mac is not running")?;
+        if let Some(sound) = vm.startup_sound.as_mut() {
+            sound.stop();
+        }
+        // Managed NewWorld runs must terminate through the wrapper so its dump and
+        // slot-lease cleanup still complete, while signaling the isolated process group
+        // ensures descendants do not survive if the wrapper dies first.
+        #[cfg(unix)]
+        {
+            send_signal_to_vm_process_tree(
+                Some(id),
+                vm.managed_by_sheep,
+                vm.child.id(),
+                libc::SIGTERM,
+                "force stop this Mac",
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            send_vm_signal(vm.child.id(), 0, "force stop this Mac")
+        }
+    };
+    // WHY: drop `state.running` before notifying MCP, because `on_vm_stopped_or_restarted`
+    // invokes `backend.sync_chrome_indicator` -> `with_borrowed_rpc`, which re-locks
+    // `state.running` on the same thread and permanently self-deadlocks (caught in RC4 J2
+    // `Suspend & Close`). Signaling before dropping keeps `vm.child` pinned against PID reuse.
     state.mcp.on_vm_stopped_or_restarted(id);
     state.mcp_frame_tracker.clear(id);
-    // Managed NewWorld runs must terminate through the wrapper so its dump and
-    // slot-lease cleanup still complete, while signaling the isolated process group
-    // ensures descendants do not survive if the wrapper dies first.
-    #[cfg(unix)]
-    return send_signal_to_vm_process_tree(
-        Some(id),
-        vm.managed_by_sheep,
-        vm.child.id(),
-        libc::SIGTERM,
-        "force stop this Mac",
-    );
-    #[cfg(not(unix))]
-    send_vm_signal(vm.child.id(), 0, "force stop this Mac")
+    signal_result
 }
 
 #[tauri::command]

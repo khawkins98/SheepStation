@@ -128,6 +128,13 @@ export function explainStartError(err: unknown): ExplainedError {
       return { cause: media.headline, nextStep: media.guidance, mechanism };
     }
   }
+  if (/Cannot read prefs/i.test(mechanism)) {
+    return {
+      cause: "This Mac's settings file (prefs) is missing or unreadable.",
+      nextStep: "Open Mac Settings and save to recreate its settings file, or check the Mac folder in Finder.",
+      mechanism,
+    };
+  }
   return {
     cause: null,
     nextStep: "Try starting it again. If it fails the same way, check this Mac's disks in Mac Settings → Drive 1 · System Disk.",

@@ -20,6 +20,7 @@ describe("explainStartError (#2574)", () => {
     ["This New World Mac has no boot media. Choose a bootable HFS, APM, or Mac OS ISO image.", /no disc or disk/, /Mac Settings → Drive 1 · System Disk/],
     ["Native NewWorld preflight failed:\nNo space left on device", /not enough free space/, /Free up space/],
     ["Failed to launch SheepShaver: Operation not permitted (os error 1)", /did not allow SheepShaver/, /Clear Quarantine/],
+    ["Cannot read prefs: No such file or directory (os error 2)", /settings file \(prefs\) is missing or unreadable/, /Open Mac Settings and save/],
   ];
 
   it.each(cases)("names the cause and a next step for %s", (message, cause, next) => {
