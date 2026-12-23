@@ -137,8 +137,10 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 	const uint32_t PPC_BCL_PIC = 0x429F0005u; /* bcl 20, 31, .+4 */
 
 	auto require = [](bool cond, const char *why) -> bool {
-		if (!cond)
+		if (!cond) {
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] FAIL reason=%s\n", why);
+			fflush(stderr);
+		}
 		return cond;
 	};
 
@@ -420,6 +422,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		const uint32_t K_F1 = F1 | 1u, K_F2 = F2 | 1u, K_F3 = F3 | 1u, K_F4_PR = F4 | 2u, K_PY = PY | 1u;
 
 		/* (a) Warm CALLER -> CALLEE -> RET_PC on F1 (+11) */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-a-warm-start\n");
+		fflush(stderr);
 		ppc_jit_block b1 = {}, b2 = {}, b3 = {};
 		ok = ok && require(compile_keyed(RET_PC, K_F1, host_f1, b1), "xl-compile-ret-f1");
 		ok = ok && require(compile_keyed(CALLEE, K_PY, host_py, b2), "xl-compile-callee");
@@ -430,10 +434,14 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		raw[PPCR_GPR(4) / 4] = 0;
 		ok = ok && require(run_xl_until(CALLER, XL_DONE, IR, K_F1, host_f1, K_PY), "xl-warm-f1");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 11u && raw[PPCR_GPR(4) / 4] == 1u, "xl-warm-f1-vals");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-a-warm-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		/* (b) Real PPC tlbie inside callee + remap PX from F1 -> F2 before blr returns!
 		 * Point CALLER at CALLEE_TLBIE, run up to CALLEE_TLBIE+4 (after tlbie ran and bumped
 		 * g_guest_tlb_fetch_epoch), remap memo PX -> F2, then resume at blr. */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-b-tlbie-start\n");
+		fflush(stderr);
 		ppc_jit_aarch64_flush();
 		put_mem(host_f1, 0x100u, ppc_bl(CALLER, CALLEE_TLBIE));
 		set_memo(PX, 0, K_F1, g_guest_tlb_fetch_epoch);
@@ -455,8 +463,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		ok = ok && require(run_xl_until(CALLEE_TLBIE + 4u, XL_DONE, IR, K_F2, host_f2, K_PY), "xl-tlbie-return-f2");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 22u, "xl-tlbie-r3-22");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-b-tlbie-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		/* (c) Real PPC mtsr inside callee + remap PX -> F3 before blr returns! */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-c-mtsr-start\n");
+		fflush(stderr);
 		ppc_jit_aarch64_flush();
 		put_mem(host_f1, 0x100u, ppc_bl(CALLER, CALLEE_MTSR));
 		set_memo(PX, 0, K_F1, g_guest_tlb_fetch_epoch);
@@ -474,10 +486,14 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		ok = ok && require(run_xl_until(CALLEE_MTSR + 4u, XL_DONE, IR, K_F3, host_f3, K_PY), "xl-mtsr-return-f3");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 33u, "xl-mtsr-r3-33");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-c-mtsr-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		/* (d) In-invoke epoch bump and MSR[PR] flip check: compile CALLER->CALLEE
 		 * where CALLEE runs under same-invoke chain, then flip MSR[PR] so blr
 		 * must NOT match a PR=0 RAS entry (or stale F1 block). */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-d-pr-start\n");
+		fflush(stderr);
 		ppc_jit_aarch64_flush();
 		put_mem(host_f1, 0x100u, ppc_bl(CALLER, CALLEE));
 		const uint32_t K_PY_PR = PY | 2u;
@@ -492,6 +508,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		raw[PPCR_LR / 4] = RET_PC;
 		ok = ok && require(run_xl_until(CALLEE, XL_DONE, IR | PR, K_F4_PR, host_f4, K_PY_PR), "xl-pr-return-f4");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 44u, "xl-pr-r3-44");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case3-d-pr-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		/* Clean up memo slots */
 		memset(ns_xlate_jit_fetch_memo_entry(PX), 0, sizeof(ns_xl_fc_entry));
@@ -524,6 +542,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		 *            mtlr  r0
 		 *            addi  r4, r4, 1
 		 *   REC_BASE: blr */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case4-a-start\n");
+		fflush(stderr);
 		const uint32_t MAIN = CODE + 0x400u;
 		const uint32_t REC = CODE + 0x420u;
 		const uint32_t REC_BASE = REC + 0x28u;
@@ -548,8 +568,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 0u &&
 		                   raw[PPCR_GPR(4) / 4] == 100u &&
 		                   raw[PPCR_GPR(1) / 4] == STACK_TOP, "rec-100-result");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case4-a-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		/* Subcase 4b: Longjmp-style mismatched mtlr/blr (A -> B -> C -> D; D jumps to PAD) */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case4-b-start\n");
+		fflush(stderr);
 		const uint32_t FA = CODE + 0x500u;
 		const uint32_t FB = CODE + 0x520u;
 		const uint32_t FC = CODE + 0x540u;
@@ -590,8 +614,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ok = ok && require(run_flat_until(FA, DONE, 256), "longjmp-run");
 			ok = ok && require(raw[PPCR_GPR(5) / 4] == 51u && raw[PPCR_GPR(6) / 4] == 0u, "longjmp-result");
 		}
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case4-b-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		/* Subcase 4c: bcl 20,31,.+4 (PIC LR-grab with no matching blr), 100 iterations */
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case4-c-start\n");
+		fflush(stderr);
 		const uint32_t PIC_MAIN = CODE + 0x600u;
 		const uint32_t PIC_FN = CODE + 0x620u;
 		/* PIC_MAIN:
@@ -626,6 +654,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 0u &&
 		                   raw[PPCR_GPR(4) / 4] == 100u &&
 		                   raw[PPCR_GPR(31) / 4] == PIC_FN + 8u, "pic-bcl-result");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case4-c-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=deep-recursion-longjmp-pic PASS\n");
@@ -635,6 +665,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 	 * Case 5: Cross-thread spcflags arrival during tight bl/blr call loop
 	 * ========================================================================= */
 	if (ok) {
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case5-start\n");
+		fflush(stderr);
 		ns_xlate_requested = 0;
 		ns_xlate_armed = 0;
 		ppc_jit_aarch64_flush();
@@ -707,6 +739,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_aarch64_set_rom_range(saved_rom_base, saved_rom_size, saved_rom_host);
 			free(rom);
 		}
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case5-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=cross-thread-spcflags-loop PASS\n");
 	}
@@ -715,6 +749,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 	 * Case 6: RAS census counters (when NS_JIT_RAS_CENSUS=1)
 	 * ========================================================================= */
 	if (ok && jit_ras_census_enabled()) {
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case6-start\n");
+		fflush(stderr);
 		const uint32_t ROMB = 0x50000000u, ROMSZ = 0x00400000u;
 		uint8_t *rom = (uint8_t *)calloc(1, ROMSZ);
 		ok = ok && require(rom != NULL, "census-alloc-rom");
@@ -781,6 +817,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_aarch64_set_rom_range(saved_rom_base, saved_rom_size, saved_rom_host);
 			free(rom);
 		}
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case6-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=ras-census PASS\n");
 	}
@@ -789,6 +827,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 	 * Case 7: Host RAS telemetry, in-invoke epoch/mode invalidation, and rollback
 	 * ========================================================================= */
 	if (ok) {
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case7-start\n");
+		fflush(stderr);
 		uint8_t *raw_bytes = (uint8_t *)(void *)regs;
 		auto ras_top_ref = [&]() -> uint32_t & {
 			return *(uint32_t *)(raw_bytes + PPC_JIT_PPCR_RAS_TOP);
@@ -913,6 +953,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			                   s_host_ras.pushes == 0 && s_host_ras.hits == 0, "ras-rollback-zero");
 		}
 		jit_host_ras_report("selftest");
+		fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] step=case7-done ok=%d\n", ok ? 1 : 0);
+		fflush(stderr);
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=host-ras-verify PASS\n");
 	}
