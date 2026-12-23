@@ -199,12 +199,12 @@ pub(crate) fn verify_install_claim_env(
     claim_disk: Option<&str>,
 ) -> Result<(), String> {
     let home_meta = std::fs::symlink_metadata(vm_home)
-        .map_err(|e| format!("Cannot stat VM home '{}': {e}", vm_home.display()))?;
+        .map_err(|e| format!("Cannot stat Mac home '{}': {e}", vm_home.display()))?;
     if home_meta.file_type().is_symlink() || !home_meta.is_dir() {
-        return Err(format!("VM home must be a non-symlink directory: {}", vm_home.display()));
+        return Err(format!("Mac home must be a non-symlink directory: {}", vm_home.display()));
     }
     let canonical_home = std::fs::canonicalize(vm_home)
-        .map_err(|e| format!("Cannot canonicalize VM home '{}': {e}", vm_home.display()))?;
+        .map_err(|e| format!("Cannot canonicalize Mac home '{}': {e}", vm_home.display()))?;
 
     if let Some(disk_str) = claim_disk {
         if disk_str.is_empty() {
@@ -212,7 +212,7 @@ pub(crate) fn verify_install_claim_env(
         }
         let sys_disk = system_disk
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "VM profile has no system_disk for NS_E2E_INSTALL_CLAIM_DISK".to_string())?;
+            .ok_or_else(|| "Mac profile has no system_disk for NS_E2E_INSTALL_CLAIM_DISK".to_string())?;
         let claim_path = Path::new(disk_str);
         let claim_meta = require_regular_unlinked_file(claim_path, "NS_E2E_INSTALL_CLAIM_DISK")?;
         let sys_meta = require_regular_unlinked_file(Path::new(sys_disk), "profile system_disk")?;
@@ -220,13 +220,13 @@ pub(crate) fn verify_install_claim_env(
         {
             use std::os::unix::fs::MetadataExt;
             if (claim_meta.dev(), claim_meta.ino()) != (sys_meta.dev(), sys_meta.ino()) {
-                return Err("NS_E2E_INSTALL_CLAIM_DISK does not match VM system_disk inode".to_string());
+                return Err("NS_E2E_INSTALL_CLAIM_DISK does not match Mac system_disk inode".to_string());
             }
         }
         let canonical_disk = std::fs::canonicalize(claim_path)
             .map_err(|e| format!("Cannot canonicalize NS_E2E_INSTALL_CLAIM_DISK: {e}"))?;
         if !canonical_disk.starts_with(&canonical_home) {
-            return Err("NS_E2E_INSTALL_CLAIM_DISK is outside VM home".to_string());
+            return Err("NS_E2E_INSTALL_CLAIM_DISK is outside Mac home".to_string());
         }
     }
 
@@ -250,7 +250,7 @@ pub(crate) fn verify_install_claim_env(
         }
         let sys_disk = system_disk
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "VM profile has no system_disk for NS_E2E_INSTALL_CLAIM_FDS".to_string())?;
+            .ok_or_else(|| "Mac profile has no system_disk for NS_E2E_INSTALL_CLAIM_FDS".to_string())?;
         let sys_meta = require_regular_unlinked_file(Path::new(sys_disk), "profile system_disk")?;
 
         #[cfg(unix)]
@@ -261,14 +261,14 @@ pub(crate) fn verify_install_claim_env(
                 return Err("NS_E2E_INSTALL_CLAIM_FDS home_fd is not a directory".to_string());
             }
             if (st_home.st_dev as u64, st_home.st_ino as u64) != (home_meta.dev(), home_meta.ino()) {
-                return Err("NS_E2E_INSTALL_CLAIM_FDS home_fd does not match VM home".to_string());
+                return Err("NS_E2E_INSTALL_CLAIM_FDS home_fd does not match Mac home".to_string());
             }
             let st_disk = fstat_fd(disk_fd, "install claim disk")?;
             if (st_disk.st_mode & libc::S_IFMT) != libc::S_IFREG || st_disk.st_nlink != 1 {
                 return Err("NS_E2E_INSTALL_CLAIM_FDS disk_fd is not a private regular file".to_string());
             }
             if (st_disk.st_dev as u64, st_disk.st_ino as u64) != (sys_meta.dev(), sys_meta.ino()) {
-                return Err("NS_E2E_INSTALL_CLAIM_FDS disk_fd does not match VM system_disk".to_string());
+                return Err("NS_E2E_INSTALL_CLAIM_FDS disk_fd does not match Mac system_disk".to_string());
             }
         }
         #[cfg(not(unix))]
@@ -318,38 +318,38 @@ pub(crate) fn write_install_claim_receipt(
     }
     let logs_dir = vm_home.join("logs");
     let logs_meta = std::fs::symlink_metadata(&logs_dir)
-        .map_err(|e| format!("Cannot stat VM logs dir '{}': {e}", logs_dir.display()))?;
+        .map_err(|e| format!("Cannot stat Mac logs dir '{}': {e}", logs_dir.display()))?;
     if logs_meta.file_type().is_symlink() || !logs_meta.is_dir() {
-        return Err(format!("VM logs dir must be a non-symlink directory: {}", logs_dir.display()));
+        return Err(format!("Mac logs dir must be a non-symlink directory: {}", logs_dir.display()));
     }
     let canonical_logs = std::fs::canonicalize(&logs_dir)
-        .map_err(|e| format!("Cannot canonicalize VM logs dir: {e}"))?;
+        .map_err(|e| format!("Cannot canonicalize Mac logs dir: {e}"))?;
 
     let log_meta = std::fs::symlink_metadata(log_path)
-        .map_err(|e| format!("Cannot stat VM log file '{}': {e}", log_path.display()))?;
+        .map_err(|e| format!("Cannot stat Mac log file '{}': {e}", log_path.display()))?;
     if log_meta.file_type().is_symlink() || !log_meta.is_file() {
-        return Err(format!("VM log file must be a non-symlink regular file: {}", log_path.display()));
+        return Err(format!("Mac log file must be a non-symlink regular file: {}", log_path.display()));
     }
     let parent = log_path
         .parent()
-        .ok_or_else(|| "VM log file has no parent directory".to_string())?;
+        .ok_or_else(|| "Mac log file has no parent directory".to_string())?;
     let parent_meta = std::fs::symlink_metadata(parent)
-        .map_err(|e| format!("Cannot stat VM log parent '{}': {e}", parent.display()))?;
+        .map_err(|e| format!("Cannot stat Mac log parent '{}': {e}", parent.display()))?;
     if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(format!("VM log parent must not be a symlink: {}", parent.display()));
+        return Err(format!("Mac log parent must not be a symlink: {}", parent.display()));
     }
     let canonical_parent = std::fs::canonicalize(parent)
-        .map_err(|e| format!("Cannot canonicalize VM log parent: {e}"))?;
+        .map_err(|e| format!("Cannot canonicalize Mac log parent: {e}"))?;
     if canonical_parent != canonical_logs {
         return Err(format!(
-            "VM log file '{}' is outside '{}'",
+            "Mac log file '{}' is outside '{}'",
             log_path.display(),
             canonical_logs.display()
         ));
     }
     let file_name = log_path
         .file_name()
-        .ok_or_else(|| "VM log file has no file name".to_string())?;
+        .ok_or_else(|| "Mac log file has no file name".to_string())?;
     let canonical_log = canonical_logs.join(file_name);
 
     let receipt_path = vm_home.join(format!(".acceptance-install-claim-{token}.json"));
@@ -839,7 +839,7 @@ pub(crate) fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                     .log_path
                     .clone()
                     .ok_or_else(|| {
-                        "Acceptance launch did not open a VM log file for install claim custody"
+                        "Acceptance launch did not open a Mac log file for install claim custody"
                             .to_string()
                     })
                     .and_then(|log_path| {
