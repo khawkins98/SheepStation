@@ -182,6 +182,7 @@ extern "C" void NSSetFatalExitCode(int code);
 #include <mach/thread_status.h>
 #include <mach-o/dyld.h>
 #include "a64_mmio_decode.h"   /* NS_M18_EDP_FASTMEM: decode the faulting arm64 arena load/store */
+#endif
 /* NS_M18 D2 (#112): the 68k emulator's NATMEM_EMU base (main_unix.cpp). When
  * non-zero (HEAVY arena), 68k memory reads go through this aliased view; a
  * region mapped after ns_m18_build_natmem_emu() must be explicitly aliased
@@ -194,7 +195,6 @@ extern "C" void ns_s1_try_activate(void);
 extern "C" void ns_s1_note_resume_write(void);
 extern "C" void ns_s1_note_exec_return(uint32_t fault_pc);
 extern "C" uint32_t ns_nk_usable_top;   /* #1621 T14, ppc-execute.cpp */
-#endif
 
 /* #1586: production adapters for the bounded, fail-closed slot reader. */
 static bool ns_bootstack_slot_is_mmio(void *, uint32 ea) { return vm_is_mmio(ea); }
