@@ -1040,7 +1040,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				const bool hoist_ok = raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be == 0xcafebabeu &&
 				                      raw[PPCR_PC / 4] == W && prime_misses == 2u && hit_misses == 0u;
 				if (!hoist_ok) {
-					fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] pin-xlate-1load-1store-hoist diag: "
+					fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] FAIL diag pin-xlate-1load-1store-hoist: "
 					        "r6=%08x st=%08x pc=%08x want_pc=%08x prime=%u hit=%u\n",
 					        raw[PPCR_GPR(6) / 4], st_be, raw[PPCR_PC / 4], W, prime_misses, hit_misses);
 				}
@@ -1089,7 +1089,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					const bool emulop_ok = raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be2 == 0xcafebabeu &&
 					                       raw[PPCR_PC / 4] == W && emulop_misses == 0u;
 					if (!emulop_ok) {
-						fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] pin-emulop-handled-xl-reload diag: "
+						fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] FAIL diag pin-emulop-handled-xl-reload: "
 						        "r6=%08x st=%08x pc=%08x want_pc=%08x misses=%u\n",
 						        raw[PPCR_GPR(6) / 4], st_be2, raw[PPCR_PC / 4], W, emulop_misses);
 					}
