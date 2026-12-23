@@ -968,7 +968,12 @@ SEAM
         self.assertIn("ordinary_emu_after=3c4d5e6f", runner)
         self.assertIn("native3000_physical_after=c001d00d", runner)
         self.assertIn("s3_emu_after=99aabbcc s3_physical_after=0badf00d", runner)
-        self.assertIn('[ "$total" -eq 46 ]', runner)
+        self.assertIn("expected_total=42", runner)
+        self.assertIn(
+            'if [ "$(uname -s)" = "Darwin" ]; then\n    expected_total=46',
+            runner,
+        )
+        self.assertIn('[ "$total" -eq "$expected_total" ]', runner)
 
         glue = (SRC / "kpx_cpu/sheepshaver_glue_tests.cpp").read_text(
             encoding="utf-8"
