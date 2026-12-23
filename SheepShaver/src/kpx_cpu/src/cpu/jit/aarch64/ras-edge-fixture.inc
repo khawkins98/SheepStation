@@ -163,48 +163,123 @@ static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
 		b.push_hex64((uint64_t)uc->uc_mcontext.regs[17]);
 
 		uint64_t exe_base = 0;
+		uint64_t fault_off = 0;
+		bool found_map = false;
 		const int maps_fd = open("/proc/self/maps", O_RDONLY);
 		if (maps_fd >= 0) {
-			char maps_buf[128];
-			const ssize_t n = read(maps_fd, maps_buf, sizeof(maps_buf));
-			close(maps_fd);
-			if (n > 0) {
-				uint64_t val = 0;
-				int hex_digits = 0;
-				bool has_digit = false;
-				bool saw_dash = false;
-				for (ssize_t i = 0; i < n; ++i) {
+			enum {
+				ST_START,
+				ST_END,
+				ST_SPACE_AFTER_END,
+				ST_PERMS,
+				ST_SPACE_AFTER_PERMS,
+				ST_PGOFF,
+				ST_SKIP_LINE
+			} state = ST_START;
+			uint64_t m_start = 0, m_end = 0, m_pgoff = 0;
+			int hex_digits = 0;
+			char maps_buf[512];
+			ssize_t n;
+			while (!found_map && (n = read(maps_fd, maps_buf, sizeof(maps_buf))) > 0) {
+				for (ssize_t i = 0; i < n && !found_map; ++i) {
 					const char c = maps_buf[i];
-					if (c == '-') {
-						saw_dash = true;
+					if (c == '\n') {
+						if (state == ST_PGOFF && hex_digits > 0 &&
+						    m_start <= fault_pc && fault_pc < m_end && m_start >= m_pgoff) {
+							exe_base = m_start - m_pgoff;
+							fault_off = (fault_pc - m_start) + m_pgoff;
+							found_map = true;
+							break;
+						}
+						state = ST_START;
+						m_start = 0;
+						m_end = 0;
+						m_pgoff = 0;
+						hex_digits = 0;
+						continue;
+					}
+					switch (state) {
+					case ST_START:
+					case ST_END:
+					case ST_PGOFF: {
+						if (state == ST_START && c == '-' && hex_digits > 0) {
+							state = ST_END;
+							hex_digits = 0;
+							break;
+						}
+						if (state == ST_END && (c == ' ' || c == '\t') && hex_digits > 0) {
+							state = ST_SPACE_AFTER_END;
+							hex_digits = 0;
+							break;
+						}
+						if (state == ST_PGOFF && (c == ' ' || c == '\t') && hex_digits > 0) {
+							if (m_start <= fault_pc && fault_pc < m_end && m_start >= m_pgoff) {
+								exe_base = m_start - m_pgoff;
+								fault_off = (fault_pc - m_start) + m_pgoff;
+								found_map = true;
+							} else {
+								state = ST_SKIP_LINE;
+							}
+							break;
+						}
+						uint64_t d = 0;
+						if (c >= '0' && c <= '9')
+							d = (uint64_t)(c - '0');
+						else if (c >= 'a' && c <= 'f')
+							d = (uint64_t)(c - 'a' + 10);
+						else if (c >= 'A' && c <= 'F')
+							d = (uint64_t)(c - 'A' + 10);
+						else {
+							state = ST_SKIP_LINE;
+							break;
+						}
+						uint64_t &dst = (state == ST_START) ? m_start :
+						                (state == ST_END) ? m_end : m_pgoff;
+						if (++hex_digits > 16 || (dst >> 60) != 0) {
+							state = ST_SKIP_LINE;
+							break;
+						}
+						dst = (dst << 4) | d;
 						break;
 					}
-					uint64_t d = 0;
-					if (c >= '0' && c <= '9')
-						d = (uint64_t)(c - '0');
-					else if (c >= 'a' && c <= 'f')
-						d = (uint64_t)(c - 'a' + 10);
-					else if (c >= 'A' && c <= 'F')
-						d = (uint64_t)(c - 'A' + 10);
-					else
+					case ST_SPACE_AFTER_END:
+						if (c != ' ' && c != '\t')
+							state = ST_PERMS;
 						break;
-					if (++hex_digits > 16 || (val >> 60) != 0) {
-						has_digit = false;
-						val = 0;
+					case ST_PERMS:
+						if (c == ' ' || c == '\t')
+							state = ST_SPACE_AFTER_PERMS;
+						break;
+					case ST_SPACE_AFTER_PERMS:
+						if (c != ' ' && c != '\t') {
+							uint64_t d = 0;
+							if (c >= '0' && c <= '9')
+								d = (uint64_t)(c - '0');
+							else if (c >= 'a' && c <= 'f')
+								d = (uint64_t)(c - 'a' + 10);
+							else if (c >= 'A' && c <= 'F')
+								d = (uint64_t)(c - 'A' + 10);
+							else {
+								state = ST_SKIP_LINE;
+								break;
+							}
+							m_pgoff = d;
+							hex_digits = 1;
+							state = ST_PGOFF;
+						}
+						break;
+					case ST_SKIP_LINE:
 						break;
 					}
-					val = (val << 4) | d;
-					has_digit = true;
 				}
-				if (has_digit && saw_dash)
-					exe_base = val;
 			}
+			close(maps_fd);
 		}
-		if (exe_base != 0 && fault_pc >= exe_base) {
+		if (found_map && exe_base != 0) {
 			b.push_str(" exe_base=");
 			b.push_hex64(exe_base);
 			b.push_str(" fault_off=");
-			b.push_hex64(fault_pc - exe_base);
+			b.push_hex64(fault_off);
 			if (lr >= exe_base) {
 				b.push_str(" lr_off=");
 				b.push_hex64(lr - exe_base);
