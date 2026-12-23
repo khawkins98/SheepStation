@@ -116,7 +116,7 @@ assert died_in(text) is None, ('fixture died', died_in(text))
 assert rc == 0, (rc, text[-3000:])
 m = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text)
 assert m and m.group(1) == m.group(2) and m.group(3) == '0', (m and m.group(0), text[-3000:])
-assert '[JIT-XLFH-SELFTEST] PASS\n' in text
+assert '[JIT-XLFH-SELFTEST] PASS\n' in text, ([l for l in text.splitlines() if 'FAIL' in l], text[-3000:])
 seg_rc, seg_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1'})
 (out / 'segmented.log').write_text(seg_text)
 for ro in (0, 1):
@@ -124,7 +124,7 @@ for ro in (0, 1):
 assert "case=segmented-load-fault PASS" in seg_text, (out, seg_text[-1500:])
 for iteration in (5, 6):
     assert f'case=segmented-poll iter={iteration} PASS' in seg_text, (iteration, out, seg_text[-1500:])
-assert seg_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in seg_text, (out, seg_rc)
+assert seg_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in seg_text, (out, seg_rc, [l for l in seg_text.splitlines() if 'FAIL' in l], seg_text[-3000:])
 update_rc, update_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1', 'NS_JIT_SIGNED_UPDATE_DIRECT': '1'})
 (out / 'signed-update.log').write_text(update_text)
 assert '[JIT-SIGNED-UPDATE] direct=1' in update_text and '[JIT-SIGNED-UPDATE]' not in text
@@ -132,7 +132,7 @@ for indexed in (0, 1):
     pattern = rf'case=update-fault indexed={indexed} PASS .* digest=([0-9a-f]{{16}})'
     baseline = re.findall(pattern, seg_text)
     assert len(baseline) == 1 and baseline == re.findall(pattern, update_text), (indexed, out)
-assert update_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in update_text, (out, update_rc)
+assert update_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in update_text, (out, update_rc, [l for l in update_text.splitlines() if 'FAIL' in l], update_text[-3000:])
 if a.wp3_arena_census:
     wp3_rc, wp3_text = run({'NS_CONTRACT_TRIPWIRE': '1', 'NS_TEST_JIT_WP3_ARENA_CENSUS': '1'})
     (out / 'wp3-arena-fixture.log').write_text(wp3_text)
