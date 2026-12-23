@@ -172,11 +172,23 @@ impl ConnectionRegistry {
         }
     }
 
-    fn has_client_connections(&self, client_id: &str) -> bool {
-        self.conns
-            .lock()
-            .map(|guard| guard.values().any(|c| c.client_id == client_id))
-            .unwrap_or(false)
+    fn unregister_and_release_if_last(
+        &self,
+        id: u64,
+        client_id: &str,
+        control: &ControlCoordinator,
+    ) -> Vec<(String, crate::mcp::control::PressedInputState)> {
+        let Ok(mut guard) = self.conns.lock() else {
+            return Vec::new();
+        };
+        guard.remove(&id);
+        let still_connected = guard.values().any(|c| c.client_id == client_id);
+        if still_connected {
+            return Vec::new();
+        }
+        // Release while holding `conns` so a concurrent reconnect cannot acquire a
+        // fresh lease in between unregistering and releasing (lock order: conns -> state).
+        control.release_client_silent(client_id)
     }
 
     fn close_client(&self, client_id: &str) {
@@ -787,9 +799,15 @@ fn handle_connection(
         }
     }
 
-    drop(_reg_guard);
-    if !registry.has_client_connections(&auth_client.client_id) {
-        let released = services.control.release_client(&auth_client.client_id);
+    let reg_id = _reg_guard.id;
+    std::mem::forget(_reg_guard);
+    let released = registry.unregister_and_release_if_last(
+        reg_id,
+        &auth_client.client_id,
+        &services.control,
+    );
+    if !released.is_empty() {
+        services.control.notify_change();
         for (vm_id, pressed) in released {
             release_pressed_inputs(&*services.backend, &vm_id, pressed);
             services.backend.sync_chrome_indicator(&vm_id);

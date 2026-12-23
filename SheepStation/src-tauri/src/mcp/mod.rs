@@ -1787,9 +1787,9 @@ mod tests {
         let mut stream = connect_and_authenticate(&dir, &token).unwrap();
 
         // 1. Deterministic Stop Control inside input_key(down=true) (worst-case race):
-        // even when stop_vm_control clears the lease before the gesture unwinds, the
-        // per-gesture guard must release every key it pressed, AND a new client that
-        // acquires control in the meantime must keep its lease and pressed keys intact.
+        // even when stop_vm_control clears the lease mid-call AND a new client acquires
+        // control holding the EXACT SAME Shift key (0x38), Client A must send its single
+        // matching up only when unowned (never stomping OtherClient's 0x38 hold).
         let (other_rec, _other_tok) = rt.clients.pair_client("OtherClient").unwrap();
         let other_id = other_rec.client_id;
         let rt_hook = Arc::clone(&rt);
@@ -1803,7 +1803,7 @@ mod tests {
                     .unwrap();
                 rt_hook
                     .control
-                    .record_key_state("mac-1", &other_id_hook, 0x3b, true);
+                    .record_key_state("mac-1", &other_id_hook, 0x38, true);
             }));
         let stop_reply = rpc_exchange(
             &mut stream,
@@ -1826,24 +1826,19 @@ mod tests {
             .unwrap()
             .pressed_keys
             .clone();
-        assert!(!events.is_empty(), "expected at least one key-down before abort");
-        assert!(
-            events.len() < 40,
-            "expected abort well before 20 chars (40 events), got {}",
-            events.len()
-        );
-        assert_balanced_key_edges(&events);
-        // OtherClient's lease and pressed Control key (0x3b) must remain completely untouched.
+        // OtherClient holds 0x38, so Client A MUST NOT emit a key-up that would stomp it.
+        assert_eq!(events, vec![(0x38, true)]);
         assert!(rt.control.client_holds_control("mac-1", &other_id));
         let other_pressed = rt.control.take_pressed_inputs("mac-1");
         assert!(
-            other_pressed.keys.contains(&0x3b),
-            "expected OtherClient's held key 0x3b to be untouched, got {:?}",
+            other_pressed.keys.contains(&0x38),
+            "expected OtherClient's held Shift (0x38) to be untouched, got {:?}",
             other_pressed.keys
         );
         let _ = rt.control.stop_vm_control("mac-1");
 
-        // 2. Deterministic revoke inside input_key(down=true): must abort and balance every edge.
+        // 2. Deterministic revoke inside input_key(down=true) with no new owner:
+        // must abort and emit EXACTLY 1 down and 1 up (zero double-release, zero stuck key).
         backend.vms.lock().unwrap().get_mut("mac-1").unwrap().pressed_keys.clear();
         let rt_rev = Arc::clone(&rt);
         let cid_rev = client_id.clone();
@@ -1863,7 +1858,25 @@ mod tests {
                 }
             }),
         );
-        let rev_events = backend
+        // Wait deterministically for the server handler to finish unwinding the compensating up.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let rev_events = loop {
+            let cur = backend
+                .vms
+                .lock()
+                .unwrap()
+                .get("mac-1")
+                .unwrap()
+                .pressed_keys
+                .clone();
+            if cur.len() >= 2 || std::time::Instant::now() >= deadline {
+                break cur;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        // Give any erroneous double-release a brief chance to fire after the 15ms sleep.
+        thread::sleep(Duration::from_millis(40));
+        let rev_events_settled = backend
             .vms
             .lock()
             .unwrap()
@@ -1871,13 +1884,9 @@ mod tests {
             .unwrap()
             .pressed_keys
             .clone();
-        assert!(!rev_events.is_empty(), "expected at least one key-down before revoke");
-        assert!(
-            rev_events.len() < 40,
-            "expected revoke abort well before 40 events, got {}",
-            rev_events.len()
-        );
-        assert_balanced_key_edges(&rev_events);
+        assert_eq!(rev_events, vec![(0x38, true), (0x38, false)]);
+        assert_eq!(rev_events_settled, vec![(0x38, true), (0x38, false)]);
+        assert_balanced_key_edges(&rev_events_settled);
         assert!(rt.control.take_pressed_inputs("mac-1").keys.is_empty());
 
         rt.shutdown();

@@ -1008,15 +1008,16 @@ pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: Pr
     }
 }
 
-/// RAII cleanup guard for multi-step gestures: tracks only the keys and buttons
-/// pressed by this gesture for `client_id` so early exits, `Stop Control`, or
-/// client revocation always send matching releases without disturbing another
-/// client's lease or pressed-input state.
+/// RAII cleanup guard for multi-step gestures: binds every pressed key/button to the
+/// caller's `lease_epoch` and tracks in-flight downs so early exits, `Stop Control`,
+/// `PausedByUser`, or revocation release every down exactly once without stomping a
+/// newer client's lease or the physical user.
 struct PressedInputGuard<'a> {
     backend: &'a dyn McpBackend,
     control: &'a ControlCoordinator,
     vm_id: &'a str,
     client_id: &'a str,
+    lease_epoch: u64,
     local_keys: BTreeSet<i32>,
     local_buttons: BTreeSet<i32>,
     disarmed: bool,
@@ -1029,11 +1030,13 @@ impl<'a> PressedInputGuard<'a> {
         vm_id: &'a str,
         client_id: &'a str,
     ) -> Self {
+        let lease_epoch = control.lease_epoch(vm_id, client_id).unwrap_or(0);
         Self {
             backend,
             control,
             vm_id,
             client_id,
+            lease_epoch,
             local_keys: BTreeSet::new(),
             local_buttons: BTreeSet::new(),
             disarmed: false,
@@ -1041,15 +1044,30 @@ impl<'a> PressedInputGuard<'a> {
     }
 
     fn press_key(&mut self, keycode: i32) -> Result<(), ToolError> {
-        self.local_keys.insert(keycode);
-        self.control
-            .record_key_state(self.vm_id, self.client_id, keycode, true);
-        if let Err(err) = self.backend.input_key(self.vm_id, keycode, true) {
-            self.local_keys.remove(&keycode);
+        let Some(token) =
             self.control
-                .record_key_state(self.vm_id, self.client_id, keycode, false);
-            return Err(err);
+                .begin_key_down(self.vm_id, self.client_id, self.lease_epoch, keycode)
+        else {
+            return Err(ToolError::new(
+                MCP_ERR_CONTROL_BUSY,
+                "control-stopped",
+                "Automation control was stopped",
+            ));
+        };
+        let res = self.backend.input_key(self.vm_id, keycode, true);
+        let must_release = self.control.finish_key_down(
+            self.vm_id,
+            self.client_id,
+            self.lease_epoch,
+            token,
+            keycode,
+            res.is_ok(),
+        );
+        if must_release {
+            let _ = self.backend.input_key(self.vm_id, keycode, false);
         }
+        res?;
+        self.local_keys.insert(keycode);
         Ok(())
     }
 
@@ -1057,20 +1075,35 @@ impl<'a> PressedInputGuard<'a> {
         self.backend.input_key(self.vm_id, keycode, false)?;
         self.local_keys.remove(&keycode);
         self.control
-            .record_key_state(self.vm_id, self.client_id, keycode, false);
+            .release_key_for_epoch(self.vm_id, self.client_id, self.lease_epoch, keycode);
         Ok(())
     }
 
     fn press_button(&mut self, button: i32) -> Result<(), ToolError> {
-        self.local_buttons.insert(button);
-        self.control
-            .record_button_state(self.vm_id, self.client_id, button, true);
-        if let Err(err) = self.backend.input_button(self.vm_id, button, true) {
-            self.local_buttons.remove(&button);
+        let Some(token) =
             self.control
-                .record_button_state(self.vm_id, self.client_id, button, false);
-            return Err(err);
+                .begin_button_down(self.vm_id, self.client_id, self.lease_epoch, button)
+        else {
+            return Err(ToolError::new(
+                MCP_ERR_CONTROL_BUSY,
+                "control-stopped",
+                "Automation control was stopped",
+            ));
+        };
+        let res = self.backend.input_button(self.vm_id, button, true);
+        let must_release = self.control.finish_button_down(
+            self.vm_id,
+            self.client_id,
+            self.lease_epoch,
+            token,
+            button,
+            res.is_ok(),
+        );
+        if must_release {
+            let _ = self.backend.input_button(self.vm_id, button, false);
         }
+        res?;
+        self.local_buttons.insert(button);
         Ok(())
     }
 
@@ -1078,7 +1111,7 @@ impl<'a> PressedInputGuard<'a> {
         self.backend.input_button(self.vm_id, button, false)?;
         self.local_buttons.remove(&button);
         self.control
-            .record_button_state(self.vm_id, self.client_id, button, false);
+            .release_button_for_epoch(self.vm_id, self.client_id, self.lease_epoch, button);
         Ok(())
     }
 
@@ -1091,14 +1124,24 @@ impl Drop for PressedInputGuard<'_> {
     fn drop(&mut self) {
         if !self.disarmed {
             for button in std::mem::take(&mut self.local_buttons) {
-                let _ = self.backend.input_button(self.vm_id, button, false);
-                self.control
-                    .record_button_state(self.vm_id, self.client_id, button, false);
+                if self.control.claim_drop_release_button(
+                    self.vm_id,
+                    self.client_id,
+                    self.lease_epoch,
+                    button,
+                ) {
+                    let _ = self.backend.input_button(self.vm_id, button, false);
+                }
             }
             for keycode in std::mem::take(&mut self.local_keys) {
-                let _ = self.backend.input_key(self.vm_id, keycode, false);
-                self.control
-                    .record_key_state(self.vm_id, self.client_id, keycode, false);
+                if self.control.claim_drop_release_key(
+                    self.vm_id,
+                    self.client_id,
+                    self.lease_epoch,
+                    keycode,
+                ) {
+                    let _ = self.backend.input_key(self.vm_id, keycode, false);
+                }
             }
         }
     }

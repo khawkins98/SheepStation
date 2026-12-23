@@ -455,10 +455,15 @@ async function drainPendingMcpConsents(): Promise<void> {
   if (store.isSettingsWindow || store.currentView === "app-settings") return;
   if (store.mcpConsentModalActive) {
     // Close the visible prompt immediately if the backend expired or cancelled it.
-    if (activeConsentPrompt) {
-      const pending = await invoke<PendingConsentPrompt[]>("mcp_pending_consents").catch(() => []);
-      if (activeConsentPrompt && !pending.some((p) => p.requestId === activeConsentPrompt?.requestId)) {
-        activeConsentPrompt.controller.abort();
+    const currentPrompt = activeConsentPrompt;
+    if (currentPrompt) {
+      const pending = await invoke<PendingConsentPrompt[]>("mcp_pending_consents").catch(() => null);
+      if (
+        pending !== null &&
+        activeConsentPrompt === currentPrompt &&
+        !pending.some((p) => p.requestId === currentPrompt.requestId)
+      ) {
+        currentPrompt.controller.abort();
       }
     }
     return;
@@ -477,8 +482,13 @@ async function drainPendingMcpConsents(): Promise<void> {
       await invoke("mcp_respond_consent", {
         requestId: current.requestId,
         decision,
-      }).catch(() => {
-        showToast("That permission request expired before you responded.", "info");
+      }).catch((err) => {
+        const msg = String(err ?? "");
+        if (/expir|not found|unknown|no pending/i.test(msg)) {
+          showToast("That permission request expired before you responded.", "info");
+        } else {
+          showToast(`Could not save permission choice: ${msg || "unknown error"}`, "error");
+        }
       });
     }
   } finally {

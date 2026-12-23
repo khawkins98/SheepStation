@@ -32,6 +32,7 @@ pub struct PressedInputState {
 }
 
 struct LeaseEntry {
+    lease_epoch: u64,
     client_id: String,
     client_name: String,
     paused_by_user: bool,
@@ -39,10 +40,36 @@ struct LeaseEntry {
     paused_reason: Option<String>,
     last_user_input_at: Option<Instant>,
     pressed: PressedInputState,
+    in_flight_keys: HashMap<u64, i32>,
+    in_flight_buttons: HashMap<u64, i32>,
+}
+
+#[derive(Default)]
+struct LeaseState {
+    next_epoch: u64,
+    next_token: u64,
+    leases: HashMap<String, LeaseEntry>,
+    interrupted_tokens: BTreeSet<u64>,
+}
+
+fn drain_entry_pressed(
+    entry: &mut LeaseEntry,
+    interrupted: &mut BTreeSet<u64>,
+) -> PressedInputState {
+    let mut pressed = std::mem::take(&mut entry.pressed);
+    for (token, keycode) in entry.in_flight_keys.drain() {
+        pressed.keys.remove(&keycode);
+        interrupted.insert(token);
+    }
+    for (token, button) in entry.in_flight_buttons.drain() {
+        pressed.buttons.remove(&button);
+        interrupted.insert(token);
+    }
+    pressed
 }
 
 pub struct ControlCoordinator {
-    leases: Mutex<HashMap<String, LeaseEntry>>,
+    state: Mutex<LeaseState>,
     quiet_window: Duration,
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -56,7 +83,7 @@ impl Default for ControlCoordinator {
 impl ControlCoordinator {
     pub fn new(quiet_window: Duration) -> Self {
         Self {
-            leases: Mutex::new(HashMap::new()),
+            state: Mutex::new(LeaseState::default()),
             quiet_window,
             on_change: Mutex::new(None),
         }
@@ -68,7 +95,7 @@ impl ControlCoordinator {
         }
     }
 
-    fn notify_change(&self) {
+    pub(crate) fn notify_change(&self) {
         if let Ok(guard) = self.on_change.lock() {
             if let Some(cb) = guard.as_ref() {
                 cb();
@@ -90,12 +117,12 @@ impl ControlCoordinator {
     ) -> Result<(), ControlConflict> {
         let mut changed = false;
         let res = {
-            let mut guard = self
-                .leases
+            let mut st = self
+                .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             let now = Instant::now();
-            if let Some(entry) = guard.get_mut(vm_id) {
+            if let Some(entry) = st.leases.get_mut(vm_id) {
                 if entry.client_id != client_id {
                     return Err(ControlConflict::Busy {
                         holder_client_name: entry.client_name.clone(),
@@ -119,9 +146,12 @@ impl ControlCoordinator {
                 }
                 Ok(())
             } else {
-                guard.insert(
+                st.next_epoch += 1;
+                let lease_epoch = st.next_epoch;
+                st.leases.insert(
                     vm_id.to_string(),
                     LeaseEntry {
+                        lease_epoch,
                         client_id: client_id.to_string(),
                         client_name: client_name.to_string(),
                         paused_by_user: false,
@@ -129,6 +159,8 @@ impl ControlCoordinator {
                         paused_reason: None,
                         last_user_input_at: None,
                         pressed: PressedInputState::default(),
+                        in_flight_keys: HashMap::new(),
+                        in_flight_buttons: HashMap::new(),
                     },
                 );
                 changed = true;
@@ -141,16 +173,24 @@ impl ControlCoordinator {
         res
     }
 
+    pub fn lease_epoch(&self, vm_id: &str, client_id: &str) -> Option<u64> {
+        let st = self.state.lock().ok()?;
+        st.leases
+            .get(vm_id)
+            .filter(|e| e.client_id == client_id && !e.paused_by_user)
+            .map(|e| e.lease_epoch)
+    }
+
     pub fn is_paused_by_user(&self, vm_id: &str) -> bool {
-        let Ok(guard) = self.leases.lock() else {
+        let Ok(st) = self.state.lock() else {
             return false;
         };
-        guard.get(vm_id).is_some_and(|e| e.paused_by_user)
+        st.leases.get(vm_id).is_some_and(|e| e.paused_by_user)
     }
 
     pub fn record_button_state(&self, vm_id: &str, client_id: &str, button: i32, down: bool) {
-        if let Ok(mut guard) = self.leases.lock() {
-            if let Some(entry) = guard.get_mut(vm_id).filter(|e| e.client_id == client_id) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(entry) = st.leases.get_mut(vm_id).filter(|e| e.client_id == client_id) {
                 if down {
                     entry.pressed.buttons.insert(button);
                 } else {
@@ -161,8 +201,8 @@ impl ControlCoordinator {
     }
 
     pub fn record_key_state(&self, vm_id: &str, client_id: &str, keycode: i32, down: bool) {
-        if let Ok(mut guard) = self.leases.lock() {
-            if let Some(entry) = guard.get_mut(vm_id).filter(|e| e.client_id == client_id) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(entry) = st.leases.get_mut(vm_id).filter(|e| e.client_id == client_id) {
                 if down {
                     entry.pressed.keys.insert(keycode);
                 } else {
@@ -172,13 +212,178 @@ impl ControlCoordinator {
         }
     }
 
+    /// Reserve an in-flight key-down only if `(vm_id, client_id, epoch)` is still active.
+    pub fn begin_key_down(&self, vm_id: &str, client_id: &str, epoch: u64, keycode: i32) -> Option<u64> {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let entry = st.leases.get_mut(vm_id)?;
+        if entry.client_id != client_id || entry.lease_epoch != epoch || entry.paused_by_user {
+            return None;
+        }
+        st.next_token += 1;
+        let token = st.next_token;
+        let entry = st.leases.get_mut(vm_id)?;
+        entry.pressed.keys.insert(keycode);
+        entry.in_flight_keys.insert(token, keycode);
+        Some(token)
+    }
+
+    /// Finalize an in-flight key-down. Returns `true` when the lease was interrupted
+    /// mid-call and the caller must send a single compensating key-up (without stomping
+    /// a newer lease that holds the same key).
+    pub fn finish_key_down(
+        &self,
+        vm_id: &str,
+        client_id: &str,
+        epoch: u64,
+        token: u64,
+        keycode: i32,
+        succeeded: bool,
+    ) -> bool {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let was_interrupted = st.interrupted_tokens.remove(&token);
+        if let Some(entry) = st
+            .leases
+            .get_mut(vm_id)
+            .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
+        {
+            entry.in_flight_keys.remove(&token);
+            if !succeeded {
+                entry.pressed.keys.remove(&keycode);
+                return false;
+            }
+        }
+        if succeeded && was_interrupted {
+            return st
+                .leases
+                .get(vm_id)
+                .is_none_or(|e| !e.pressed.keys.contains(&keycode));
+        }
+        false
+    }
+
+    pub fn release_key_for_epoch(&self, vm_id: &str, client_id: &str, epoch: u64, keycode: i32) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(entry) = st
+                .leases
+                .get_mut(vm_id)
+                .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
+            {
+                entry.pressed.keys.remove(&keycode);
+            }
+        }
+    }
+
+    pub fn claim_drop_release_key(&self, vm_id: &str, client_id: &str, epoch: u64, keycode: i32) -> bool {
+        let Ok(mut st) = self.state.lock() else {
+            return false;
+        };
+        st.leases
+            .get_mut(vm_id)
+            .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
+            .is_some_and(|e| e.pressed.keys.remove(&keycode))
+    }
+
+    /// Reserve an in-flight button-down only if `(vm_id, client_id, epoch)` is still active.
+    pub fn begin_button_down(&self, vm_id: &str, client_id: &str, epoch: u64, button: i32) -> Option<u64> {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let entry = st.leases.get_mut(vm_id)?;
+        if entry.client_id != client_id || entry.lease_epoch != epoch || entry.paused_by_user {
+            return None;
+        }
+        st.next_token += 1;
+        let token = st.next_token;
+        let entry = st.leases.get_mut(vm_id)?;
+        entry.pressed.buttons.insert(button);
+        entry.in_flight_buttons.insert(token, button);
+        Some(token)
+    }
+
+    /// Finalize an in-flight button-down. Returns `true` when the lease was interrupted
+    /// mid-call and the caller must send a single compensating button-up (without stomping
+    /// a newer lease that holds the same button).
+    pub fn finish_button_down(
+        &self,
+        vm_id: &str,
+        client_id: &str,
+        epoch: u64,
+        token: u64,
+        button: i32,
+        succeeded: bool,
+    ) -> bool {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let was_interrupted = st.interrupted_tokens.remove(&token);
+        if let Some(entry) = st
+            .leases
+            .get_mut(vm_id)
+            .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
+        {
+            entry.in_flight_buttons.remove(&token);
+            if !succeeded {
+                entry.pressed.buttons.remove(&button);
+                return false;
+            }
+        }
+        if succeeded && was_interrupted {
+            return st
+                .leases
+                .get(vm_id)
+                .is_none_or(|e| !e.pressed.buttons.contains(&button));
+        }
+        false
+    }
+
+    pub fn release_button_for_epoch(&self, vm_id: &str, client_id: &str, epoch: u64, button: i32) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(entry) = st
+                .leases
+                .get_mut(vm_id)
+                .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
+            {
+                entry.pressed.buttons.remove(&button);
+            }
+        }
+    }
+
+    pub fn claim_drop_release_button(
+        &self,
+        vm_id: &str,
+        client_id: &str,
+        epoch: u64,
+        button: i32,
+    ) -> bool {
+        let Ok(mut st) = self.state.lock() else {
+            return false;
+        };
+        st.leases
+            .get_mut(vm_id)
+            .filter(|e| e.client_id == client_id && e.lease_epoch == epoch)
+            .is_some_and(|e| e.pressed.buttons.remove(&button))
+    }
+
     pub fn take_pressed_inputs(&self, vm_id: &str) -> PressedInputState {
-        let Ok(mut guard) = self.leases.lock() else {
+        let Ok(mut st) = self.state.lock() else {
             return PressedInputState::default();
         };
-        guard
+        let LeaseState {
+            leases,
+            interrupted_tokens,
+            ..
+        } = &mut *st;
+        leases
             .get_mut(vm_id)
-            .map(|entry| std::mem::take(&mut entry.pressed))
+            .map(|entry| drain_entry_pressed(entry, interrupted_tokens))
             .unwrap_or_default()
     }
 
@@ -186,11 +391,16 @@ impl ControlCoordinator {
     /// buttons/keys that must be released cleanly (`#160` D1 §7).
     pub fn on_user_input(&self, vm_id: &str, reason: Option<&str>) -> PressedInputState {
         let (changed, pressed) = {
-            let mut guard = self
-                .leases
+            let mut st = self
+                .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let Some(entry) = guard.get_mut(vm_id) else {
+            let LeaseState {
+                leases,
+                interrupted_tokens,
+                ..
+            } = &mut *st;
+            let Some(entry) = leases.get_mut(vm_id) else {
                 return PressedInputState::default();
             };
             let was_paused = entry.paused_by_user;
@@ -201,7 +411,7 @@ impl ControlCoordinator {
                     .unwrap_or("User is interacting with the Mac; automation paused")
                     .to_string(),
             );
-            (!was_paused, std::mem::take(&mut entry.pressed))
+            (!was_paused, drain_entry_pressed(entry, interrupted_tokens))
         };
         if changed {
             self.notify_change();
@@ -211,11 +421,16 @@ impl ControlCoordinator {
 
     pub fn manual_pause(&self, vm_id: &str) -> PressedInputState {
         let (changed, pressed) = {
-            let mut guard = self
-                .leases
+            let mut st = self
+                .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let Some(entry) = guard.get_mut(vm_id) else {
+            let LeaseState {
+                leases,
+                interrupted_tokens,
+                ..
+            } = &mut *st;
+            let Some(entry) = leases.get_mut(vm_id) else {
                 return PressedInputState::default();
             };
             let changed = !entry.paused_by_user || !entry.manually_paused;
@@ -223,7 +438,7 @@ impl ControlCoordinator {
             entry.manually_paused = true;
             entry.last_user_input_at = Some(Instant::now());
             entry.paused_reason = Some("Automation paused by user".to_string());
-            (changed, std::mem::take(&mut entry.pressed))
+            (changed, drain_entry_pressed(entry, interrupted_tokens))
         };
         if changed {
             self.notify_change();
@@ -233,11 +448,11 @@ impl ControlCoordinator {
 
     pub fn resume(&self, vm_id: &str) -> bool {
         let changed = {
-            let mut guard = self
-                .leases
+            let mut st = self
+                .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            if let Some(entry) = guard.get_mut(vm_id) {
+            if let Some(entry) = st.leases.get_mut(vm_id) {
                 let changed = entry.paused_by_user || entry.manually_paused;
                 entry.paused_by_user = false;
                 entry.manually_paused = false;
@@ -256,12 +471,17 @@ impl ControlCoordinator {
 
     pub fn stop_vm_control(&self, vm_id: &str) -> (bool, PressedInputState) {
         let (removed, pressed) = {
-            let mut guard = self
-                .leases
+            let mut st = self
+                .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            match guard.remove(vm_id) {
-                Some(entry) => (true, entry.pressed),
+            let LeaseState {
+                leases,
+                interrupted_tokens,
+                ..
+            } = &mut *st;
+            match leases.remove(vm_id) {
+                Some(mut entry) => (true, drain_entry_pressed(&mut entry, interrupted_tokens)),
                 None => (false, PressedInputState::default()),
             }
         };
@@ -272,35 +492,42 @@ impl ControlCoordinator {
     }
 
     pub fn client_holds_control(&self, vm_id: &str, client_id: &str) -> bool {
-        self.leases
+        self.state
             .lock()
-            .map(|guard| {
-                guard
+            .map(|st| {
+                st.leases
                     .get(vm_id)
                     .is_some_and(|entry| entry.client_id == client_id && !entry.paused_by_user)
             })
             .unwrap_or(false)
     }
 
-    pub fn release_client(&self, client_id: &str) -> Vec<(String, PressedInputState)> {
-        let released = {
-            let mut guard = self
-                .leases
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let mut out = Vec::new();
-            let matching: Vec<String> = guard
-                .iter()
-                .filter(|(_, entry)| entry.client_id == client_id)
-                .map(|(vm_id, _)| vm_id.clone())
-                .collect();
-            for vm_id in matching {
-                if let Some(entry) = guard.remove(&vm_id) {
-                    out.push((vm_id, entry.pressed));
-                }
+    pub(crate) fn release_client_silent(&self, client_id: &str) -> Vec<(String, PressedInputState)> {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let LeaseState {
+            leases,
+            interrupted_tokens,
+            ..
+        } = &mut *st;
+        let mut out = Vec::new();
+        let matching: Vec<String> = leases
+            .iter()
+            .filter(|(_, entry)| entry.client_id == client_id)
+            .map(|(vm_id, _)| vm_id.clone())
+            .collect();
+        for vm_id in matching {
+            if let Some(mut entry) = leases.remove(&vm_id) {
+                out.push((vm_id, drain_entry_pressed(&mut entry, interrupted_tokens)));
             }
-            out
-        };
+        }
+        out
+    }
+
+    pub fn release_client(&self, client_id: &str) -> Vec<(String, PressedInputState)> {
+        let released = self.release_client_silent(client_id);
         if !released.is_empty() {
             self.notify_change();
         }
@@ -309,12 +536,20 @@ impl ControlCoordinator {
 
     pub fn clear_all(&self) {
         let had = {
-            let mut guard = self
-                .leases
+            let mut st = self
+                .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let had = !guard.is_empty();
-            guard.clear();
+            let had = !st.leases.is_empty();
+            let LeaseState {
+                leases,
+                interrupted_tokens,
+                ..
+            } = &mut *st;
+            for entry in leases.values_mut() {
+                let _ = drain_entry_pressed(entry, interrupted_tokens);
+            }
+            leases.clear();
             had
         };
         if had {
@@ -323,8 +558,8 @@ impl ControlCoordinator {
     }
 
     pub fn status_for_vm(&self, vm_id: &str) -> Option<McpControlStatus> {
-        let guard = self.leases.lock().ok()?;
-        guard.get(vm_id).map(|entry| McpControlStatus {
+        let st = self.state.lock().ok()?;
+        st.leases.get(vm_id).map(|entry| McpControlStatus {
             vm_id: vm_id.to_string(),
             active: true,
             client_id: entry.client_id.clone(),
@@ -336,10 +571,11 @@ impl ControlCoordinator {
     }
 
     pub fn all_statuses(&self) -> Vec<McpControlStatus> {
-        let Ok(guard) = self.leases.lock() else {
+        let Ok(st) = self.state.lock() else {
             return Vec::new();
         };
-        let mut out: Vec<McpControlStatus> = guard
+        let mut out: Vec<McpControlStatus> = st
+            .leases
             .iter()
             .map(|(vm_id, entry)| McpControlStatus {
                 vm_id: vm_id.clone(),

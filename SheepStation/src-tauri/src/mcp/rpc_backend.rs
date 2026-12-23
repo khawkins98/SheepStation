@@ -263,7 +263,7 @@ pub(crate) fn prepare_snapshot_output_dir(
         .unwrap_or(0);
     let mut snapshot_id = format!("snap-{now_ms}");
     let mut attempt = 0u32;
-    while snapshots_dir.join(&snapshot_id).exists() {
+    while snapshots_dir.join(&snapshot_id).symlink_metadata().is_ok() {
         attempt += 1;
         snapshot_id = format!("snap-{now_ms}-{attempt}");
     }

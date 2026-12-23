@@ -2338,8 +2338,14 @@ static int ns_rpc_handle_guest_agent_request(rpc_connection_t *conn) {
 	}
 	const std::string req_json = req_str ? req_str : "";
 	free(req_str);
-	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn &&
-	    ns_rpc_agent_inflight.load(std::memory_order_acquire) < NS_RPC_MAX_AGENT_WORKERS) {
+	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn) {
+		if (ns_rpc_agent_inflight.load(std::memory_order_acquire) >= NS_RPC_MAX_AGENT_WORKERS) {
+			const std::string busy =
+			    "{\"ok\":false,\"trust\":\"guest-cooperative\",\"nonce\":\"\","
+			    "\"outcome\":\"agent-busy\",\"os_err\":0,\"result\":null,"
+			    "\"detail\":\"guest agent worker pool busy\"}";
+			return rpc_method_send_reply(conn, RPC_TYPE_STRING, busy.c_str(), RPC_TYPE_INVALID);
+		}
 		ns_rpc_pending_agent_handoff.conn = conn;
 		ns_rpc_pending_agent_handoff.req_json = req_json;
 		return RPC_DEFERRED_REPLY;
@@ -2540,27 +2546,38 @@ static void ns_rpc_reap_and_reattach_agent_peers(std::vector<NsRpcPeer> &peers) 
 static void ns_rpc_spawn_agent_worker(rpc_connection_t *conn, std::string req_json) {
 	auto done = std::make_shared<std::atomic<bool>>(false);
 	ns_rpc_agent_inflight.fetch_add(1, std::memory_order_acq_rel);
-	std::thread worker([conn, req_json = std::move(req_json), done]() {
-		const std::string reply = ns_guest_agent_rpc_request(
-		    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
-		const bool ok = !ns_rpc_stop_requested.load(std::memory_order_acquire) &&
-		                rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR &&
-		                rpc_method_send_ack(conn) == RPC_ERROR_NO_ERROR;
-		if (ok && !ns_rpc_stop_requested.load(std::memory_order_acquire)) {
-			{
-				std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
-				ns_rpc_reattach_peers.push_back(NsRpcPeer{conn, NsRpcPeerRole::Control});
+	try {
+		std::thread worker([conn, req_json = std::move(req_json), done]() {
+			const std::string reply = ns_guest_agent_rpc_request(
+			    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
+			const bool ok = !ns_rpc_stop_requested.load(std::memory_order_acquire) &&
+			                rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR &&
+			                rpc_method_send_ack(conn) == RPC_ERROR_NO_ERROR;
+			if (ok && !ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+				{
+					std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+					ns_rpc_reattach_peers.push_back(NsRpcPeer{conn, NsRpcPeerRole::Control});
+				}
+				std::lock_guard<std::mutex> elock(ns_rpc_event_mutex);
+				ns_rpc_wake_poll_locked();
+			} else {
+				rpc_close_peer(conn);
 			}
-			std::lock_guard<std::mutex> elock(ns_rpc_event_mutex);
-			ns_rpc_wake_poll_locked();
-		} else {
-			rpc_close_peer(conn);
+			ns_rpc_agent_inflight.fetch_sub(1, std::memory_order_acq_rel);
+			done->store(true, std::memory_order_release);
+		});
+		try {
+			std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+			ns_rpc_agent_workers.push_back(NsRpcAgentWorker{std::move(worker), std::move(done)});
+		} catch (...) {
+			if (worker.joinable())
+				worker.join();
+			throw;
 		}
+	} catch (...) {
 		ns_rpc_agent_inflight.fetch_sub(1, std::memory_order_acq_rel);
-		done->store(true, std::memory_order_release);
-	});
-	std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
-	ns_rpc_agent_workers.push_back(NsRpcAgentWorker{std::move(worker), std::move(done)});
+		rpc_close_peer(conn);
+	}
 }
 
 static void *ns_rpc_poll_main(void *) {
@@ -2842,6 +2859,8 @@ void ns_rpc_exit_server(void) {
 		pthread_join(ns_rpc_poll_thread, nullptr);
 		ns_rpc_poll_thread_active = false;
 	}
+	// Reset again after poll thread exits in case a worker was spawned right as stop began.
+	ns_guest_agent_reset_guest_session();
 	std::vector<NsRpcAgentWorker> workers;
 	std::vector<NsRpcPeer> leftover_peers;
 	{

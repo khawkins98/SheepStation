@@ -75,6 +75,7 @@ export async function promptUserForConsent(
   signal?: AbortSignal,
 ): Promise<ConsentChoice | null> {
   if (signal?.aborted) return null;
+  let onAbort: (() => void) | undefined;
   return openModal<ConsentChoice | null>({
     id: "mcp-consent-modal",
     title: prompt.title,
@@ -85,12 +86,11 @@ export async function promptUserForConsent(
     body: renderConsentPromptBody(prompt),
     wire: (shell) => {
       const decisions: ConsentChoice[] = ["deny", "deny_session", "allow_session", "allow_always"];
-      const onAbort = () => shell.resolveWith(null);
+      onAbort = () => shell.resolveWith(null);
       if (signal) {
         signal.addEventListener("abort", onAbort, { once: true });
       }
       const finish = (decision: ConsentChoice) => {
-        signal?.removeEventListener("abort", onAbort);
         shell.resolveWith(decision);
       };
       for (const decision of decisions) {
@@ -100,6 +100,10 @@ export async function promptUserForConsent(
       }
       return shell.query<HTMLButtonElement>('[data-consent-decision="deny"]');
     },
+  }).finally(() => {
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
   });
 }
 

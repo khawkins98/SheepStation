@@ -250,7 +250,10 @@ inline std::atomic<bool> g_test_ga_entered{false};
 inline std::atomic<bool> g_test_ga_release{false};
 inline void ns_guest_agent_configure(bool, const char *) {}
 inline void ns_guest_agent_reset_guest_session(void) {
-    g_test_ga_release.store(true);
+    {
+        std::lock_guard<std::mutex> lk(g_test_ga_mu);
+        g_test_ga_release.store(true);
+    }
     g_test_ga_cv.notify_all();
 }
 inline void ns_guest_agent_prepare_snapshot_quiesce(void) {}
@@ -259,7 +262,10 @@ inline std::string ns_guest_agent_rpc_request(
     const std::string &, GuestAgentWakeCpuFn = nullptr, void * = nullptr,
     int64_t (*)(void *) = nullptr, void * = nullptr) {
     if (g_test_ga_block.load()) {
-        g_test_ga_entered.store(true);
+        {
+            std::lock_guard<std::mutex> lk(g_test_ga_mu);
+            g_test_ga_entered.store(true);
+        }
         g_test_ga_cv.notify_all();
         std::unique_lock<std::mutex> lk(g_test_ga_mu);
         g_test_ga_cv.wait(lk, [] { return g_test_ga_release.load(); });
@@ -305,6 +311,7 @@ inline void ns_guest_settings_set_live_flag(uint32_t bit, int value) {
 TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -1193,10 +1200,13 @@ int main(int argc, char **argv) {
         ns_rpc_emit_user_input_observed("mouse_button");
         int ev_fd = rpc_connection_fd(ev_c);
         struct pollfd pfd = { ev_fd, POLLIN, 0 };
-        assert(poll(&pfd, 1, 500) > 0);
+        assert(poll(&pfd, 1, 500) > 0 && (pfd.revents & POLLIN) != 0);
         assert(!agent_done.load());
         // Release worker and verify clean exit + reply.
-        g_test_ga_release.store(true);
+        {
+            std::lock_guard<std::mutex> lk(g_test_ga_mu);
+            g_test_ga_release.store(true);
+        }
         g_test_ga_cv.notify_all();
         agent_thr.join();
         assert(agent_done.load());
