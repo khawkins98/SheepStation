@@ -3569,7 +3569,7 @@ describe("SheepStation packaged WebView", () => {
         throw new Error("Standard resize acceptance requires persisted Default Display and Follow On");
       }
       const resizePolicy = followsWindowSize ? "guest-mode-change" : "scale-existing-framebuffer";
-      const preferredManualSize = manualResizeSize(phase, process.env.NS_TEST_RESIZE_MANUAL_SIZE);
+      const preferredManualSize = manualResizeSize(phase, process.env.NS_TEST_RESIZE_MANUAL_SIZE, nativeAtiGraphics);
       if (process.env.NS_TEST_RESIZE_MANUAL_SIZE !== undefined && process.env.NS_TEST_RESIZE_SKIP_MANUAL_ALTERNATIVE === "1") {
         throw new Error("Manual size override cannot be combined with skipping its witness");
       }

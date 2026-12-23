@@ -1,7 +1,12 @@
 /** Test-only size override; the production chooser still supplies every mode/depth. */
-export function manualResizeSize(phase: string, override: string | undefined): { width: number; height: number } {
-  if (override === undefined) return phase === "standard-resize"
-    ? { width: 1280, height: 720 } : { width: 800, height: 600 };
+export function manualResizeSize(
+  phase: string,
+  override: string | undefined,
+  nativeAtiGraphics = phase === "ati-resize",
+): { width: number; height: number } {
+  if (override === undefined) {
+    return nativeAtiGraphics ? { width: 800, height: 600 } : { width: 1280, height: 720 };
+  }
   if (phase !== "ati-resize") throw new Error("Manual size override requires the native ATI resize test");
   const match = /^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$/.exec(override);
   if (!match) throw new Error("NS_TEST_RESIZE_MANUAL_SIZE must be WIDTHxHEIGHT");
