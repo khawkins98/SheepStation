@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -35,6 +36,7 @@ class InterpEmulOpDepth1Test(unittest.TestCase):
             self.assertIn("PASS", run.stdout)
             return run
 
+    @unittest.skipUnless(sys.platform == "darwin", "host mach_vm_read_overwrite probe requires macOS")
     def test_host_mach_probe_default_on_and_opt_out(self):
         run = self.run_fixture(nonapple=False)
         self.assertIn("origin=NOT-ROM ADMIT", run.stderr)
