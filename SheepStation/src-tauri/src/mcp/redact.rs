@@ -14,17 +14,13 @@ fn opaque_id(prefix: &str, raw_path: &str) -> String {
     format!("{prefix}_{hex}")
 }
 
-fn logical_label(label: Option<&str>, fallback_path: &str, default_label: &str) -> String {
+fn logical_label(label: Option<&str>, default_label: &str) -> String {
     if let Some(lbl) = label.map(str::trim).filter(|s| !s.is_empty()) {
         if !looks_like_host_path(lbl) {
             return lbl.to_string();
         }
     }
-    let leaf = fallback_path
-        .rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(default_label);
-    leaf.to_string()
+    default_label.to_string()
 }
 
 pub fn looks_like_host_path(s: &str) -> bool {
@@ -134,7 +130,6 @@ pub fn sanitize_volume_list(raw: &Value) -> Value {
                         .filter(|s| !s.is_empty());
                     let label = logical_label(
                         volume_name,
-                        path,
                         &format!("Volume {}", idx + 1),
                     );
                     let volume_id = if path.is_empty() {
@@ -187,7 +182,6 @@ pub fn sanitize_extfs_roots(raw: &Value) -> Value {
                     let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
                     let name = logical_label(
                         item.get("name").and_then(|v| v.as_str()),
-                        path,
                         &format!("Share {}", idx + 1),
                     );
                     let root_id = if path.is_empty() {
@@ -330,5 +324,40 @@ mod tests {
         assert!(!serialized.contains("/Users/alice"));
         assert!(!serialized.contains("/tmp/slot0"));
         assert!(serialized.contains("<redacted-path>"));
+    }
+
+    #[test]
+    fn missing_or_path_like_labels_fall_back_to_default_without_leaking_host_basename() {
+        let vol_raw = json!({
+            "driver_open": true,
+            "refnum": -96,
+            "volumes": [
+                { "path": "/Users/alice/Private/secret-taxes-2026.dsk", "drive": 1 },
+                { "path": "C:\\Users\\alice\\top-secret.dsk", "volume_name": "/Users/alice/foo", "drive": 2 }
+            ]
+        });
+        let vol_sanitized = sanitize_volume_list(&vol_raw);
+        let vol_text = vol_sanitized.to_string();
+        assert!(!vol_text.contains("secret-taxes-2026.dsk"));
+        assert!(!vol_text.contains("top-secret.dsk"));
+        assert!(!vol_text.contains("alice"));
+        assert_eq!(vol_sanitized["volumes"][0]["label"], "Volume 1");
+        assert_eq!(vol_sanitized["volumes"][1]["label"], "Volume 2");
+
+        let extfs_raw = json!({
+            "mounted": true,
+            "virtual_root": false,
+            "roots": [
+                { "cnid": 10, "path": "/Users/alice/ConfidentialFolder" },
+                { "cnid": 11, "name": "/Users/alice/AnotherSecret", "path": "/Users/alice/Secret2" }
+            ]
+        });
+        let extfs_sanitized = sanitize_extfs_roots(&extfs_raw);
+        let extfs_text = extfs_sanitized.to_string();
+        assert!(!extfs_text.contains("ConfidentialFolder"));
+        assert!(!extfs_text.contains("AnotherSecret"));
+        assert!(!extfs_text.contains("Secret2"));
+        assert_eq!(extfs_sanitized["roots"][0]["name"], "Share 1");
+        assert_eq!(extfs_sanitized["roots"][1]["name"], "Share 2");
     }
 }

@@ -101,6 +101,9 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
   it("renders App Settings pairing list, token redaction snippet, and audit log filters", () => {
     const snippet = buildMcpClientConfigSnippet("/Applications/SheepStation.app/Contents/MacOS/mcp-stdio-bridge");
     expect(snippet).toContain("mcp-stdio-bridge");
+    expect(snippet).toContain("SHEEPSTATION_MCP_TOKEN");
+    expect(snippet).toContain("<PASTE_TOKEN_ONCE>");
+    expect(snippet).not.toContain("--token");
     expect(snippet).not.toContain("ssmcp_v1_");
 
     const ctx: AppSettingsContext = {

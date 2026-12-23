@@ -21,7 +21,29 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_FLOCK_DIR: &str = "/tmp/ns-boot-flock";
 pub const DEFAULT_MAX_CONCURRENT: usize = 6;
+pub const DEFAULT_POOL_WAIT_SECS: u64 = 60;
 pub const UNLOCKED_BOOT_ENV: (&str, &str) = ("NS_SHEEP_BOOT_NO_TOKEN", "1");
+
+fn parse_wait_secs(raw: &str) -> Option<Duration> {
+    let secs = raw.trim().parse::<f64>().ok()?;
+    if secs.is_finite() && secs >= 0.0 {
+        Duration::try_from_secs_f64(secs).ok()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn app_pool_wait_duration(env_vars: Option<&HashMap<String, String>>) -> Duration {
+    env_vars
+        .and_then(|m| m.get("NS_BOOT_LOCK_WAIT_S"))
+        .and_then(|v| parse_wait_secs(v))
+        .or_else(|| {
+            std::env::var("NS_BOOT_LOCK_WAIT_S")
+                .ok()
+                .and_then(|v| parse_wait_secs(&v))
+        })
+        .unwrap_or(Duration::from_secs(DEFAULT_POOL_WAIT_SECS))
+}
 
 #[cfg(unix)]
 const MAX_TEXT_BYTES: usize = 4096;
@@ -976,7 +998,7 @@ impl BootFlockLease {
             let (main_fd, _) = open_flock_file(root_fd.as_raw_fd(), "lock", 0o666)?;
 
             let ticket = QueueTicket::create(queue_fd, exclusive)?;
-            let deadline = std::time::Instant::now() + wait;
+            let deadline = std::time::Instant::now().checked_add(wait);
             let legacy_root = Path::new("/tmp/ns-boot-lock");
 
             loop {
@@ -1055,20 +1077,23 @@ impl BootFlockLease {
                 }
 
                 let now = std::time::Instant::now();
-                if now >= deadline {
-                    drop(ticket);
-                    if let Some(leg) = legacy_held {
+                let remaining = match deadline {
+                    Some(d) if now >= d => {
+                        drop(ticket);
+                        if let Some(leg) = legacy_held {
+                            return Err(format!(
+                                "Boot admission busy in {}: {leg}",
+                                dir.display()
+                            ));
+                        }
                         return Err(format!(
-                            "Boot admission busy in {}: {leg}",
+                            "Boot admission limit reached ({cap} concurrent slots / exclusive busy in {})",
                             dir.display()
                         ));
                     }
-                    return Err(format!(
-                        "Boot admission limit reached ({cap} concurrent slots / exclusive busy in {})",
-                        dir.display()
-                    ));
-                }
-                let remaining = deadline - now;
+                    Some(d) => d.saturating_duration_since(now),
+                    None => Duration::from_millis(50),
+                };
                 std::thread::sleep(remaining.min(Duration::from_millis(50)));
             }
         }
@@ -1094,7 +1119,12 @@ impl BootFlockLease {
                     .and_then(|v| v.parse::<usize>().ok())
             })
             .unwrap_or(DEFAULT_MAX_CONCURRENT);
-        Self::acquire(Some(&root), max_slots, false, no_token)
+        let wait = if no_token {
+            Duration::ZERO
+        } else {
+            app_pool_wait_duration(env_vars)
+        };
+        Self::acquire_with_wait(Some(&root), max_slots, false, no_token, wait)
     }
 
     #[cfg(unix)]
@@ -1864,6 +1894,96 @@ pool.release()
         drop(ex);
         assert!(!holder_file.exists());
         assert!(!dir.join("owner").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pool_wait_duration_honors_ns_boot_lock_wait_s_and_defaults_to_60s() {
+        let empty: HashMap<String, String> = HashMap::new();
+        // Only check default when process env isn't overriding NS_BOOT_LOCK_WAIT_S.
+        if std::env::var_os("NS_BOOT_LOCK_WAIT_S").is_none() {
+            assert_eq!(app_pool_wait_duration(None), Duration::from_secs(60));
+            assert_eq!(app_pool_wait_duration(Some(&empty)), Duration::from_secs(60));
+        }
+        let five = HashMap::from([("NS_BOOT_LOCK_WAIT_S".into(), "5".into())]);
+        assert_eq!(app_pool_wait_duration(Some(&five)), Duration::from_secs(5));
+
+        let zero = HashMap::from([("NS_BOOT_LOCK_WAIT_S".into(), "0".into())]);
+        assert_eq!(app_pool_wait_duration(Some(&zero)), Duration::ZERO);
+
+        let frac = HashMap::from([("NS_BOOT_LOCK_WAIT_S".into(), "0.25".into())]);
+        assert_eq!(app_pool_wait_duration(Some(&frac)), Duration::from_millis(250));
+
+        let invalid = HashMap::from([("NS_BOOT_LOCK_WAIT_S".into(), "-3".into())]);
+        if std::env::var_os("NS_BOOT_LOCK_WAIT_S").is_none() {
+            assert_eq!(app_pool_wait_duration(Some(&invalid)), Duration::from_secs(60));
+        }
+
+        for huge in ["1e20", "1e308", "inf", "NaN"] {
+            let env = HashMap::from([("NS_BOOT_LOCK_WAIT_S".into(), huge.into())]);
+            if std::env::var_os("NS_BOOT_LOCK_WAIT_S").is_none() {
+                assert_eq!(app_pool_wait_duration(Some(&env)), Duration::from_secs(60));
+            } else {
+                assert!(parse_wait_secs(huge).is_none());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_with_wait_handles_duration_max_without_instant_overflow_panic() {
+        let _guard = flock_write_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-maxwait-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lease = BootFlockLease::acquire_with_wait(Some(&dir), 1, false, false, Duration::MAX)
+            .expect("Duration::MAX must not panic on Instant::now() + wait");
+        drop(lease);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_for_app_waits_for_ns_boot_lock_wait_s_in_pooled_mode() {
+        let _guard = flock_write_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "ss-flock-wait-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Hold the sole pooled slot in a background thread briefly.
+        let held = BootFlockLease::acquire(Some(&dir), 1, false, false).unwrap();
+
+        let immediate_fail_env = HashMap::from([
+            ("NS_SHEEP_BOOT_NO_TOKEN".into(), "0".into()),
+            ("NS_BOOT_FLOCK_ROOT".into(), dir.to_string_lossy().into_owned()),
+            ("NS_BOOT_MAX_CONCURRENT".into(), "1".into()),
+            ("NS_BOOT_LOCK_WAIT_S".into(), "0".into()),
+        ]);
+        assert!(BootFlockLease::acquire_for_app(Some(&immediate_fail_env)).is_err());
+
+        let release_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            drop(held);
+        });
+
+        let wait_env = HashMap::from([
+            ("NS_SHEEP_BOOT_NO_TOKEN".into(), "0".into()),
+            ("NS_BOOT_FLOCK_ROOT".into(), dir.to_string_lossy().into_owned()),
+            ("NS_BOOT_MAX_CONCURRENT".into(), "1".into()),
+            ("NS_BOOT_LOCK_WAIT_S".into(), "2".into()),
+        ]);
+        let acquired = BootFlockLease::acquire_for_app(Some(&wait_env))
+            .expect("pooled acquire_for_app must wait up to NS_BOOT_LOCK_WAIT_S and succeed once slot frees");
+        assert!(!acquired.uncapped);
+        assert_eq!(acquired.slot_index, Some(0));
+        drop(acquired);
+        release_thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

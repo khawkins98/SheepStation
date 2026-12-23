@@ -194,15 +194,18 @@ class PythonVersionGuard(unittest.TestCase):
     def run_sheep(self, python, *prefix):
         import os
         import subprocess
-        # A minimal PATH/HOME keeps the host's Python and assets out of the child, but the
-        # dynamic-loader variables must survive: CI's setup-python interpreter links
-        # libpython via LD_LIBRARY_PATH and exits 127 without it (#2577 CI, Linux).
-        env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
-        for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
-            if key in os.environ:
-                env[key] = os.environ[key]
-        return subprocess.run([python, *prefix, str(TOOLS / "core/sheep")], capture_output=True,
-                              text=True, timeout=60, env=env)
+        import tempfile
+        # A minimal PATH and empty temporary HOME keep the host's Python, config and assets out
+        # of the child without triggering Apple's CLT Python cache fallback into `./nonexistent/`.
+        # Dynamic-loader variables must survive: CI's setup-python interpreter links libpython
+        # via LD_LIBRARY_PATH and exits 127 without it (#2577 CI, Linux).
+        with tempfile.TemporaryDirectory() as home_dir:
+            env = {"PATH": "/usr/bin:/bin", "HOME": home_dir}
+            for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+            return subprocess.run([python, *prefix, str(TOOLS / "core/sheep")], capture_output=True,
+                                  text=True, timeout=60, env=env)
 
     def assert_guard_message(self, proc, found):
         self.assertEqual(proc.returncode, 1, proc.stderr)

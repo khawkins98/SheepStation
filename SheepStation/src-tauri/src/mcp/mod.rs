@@ -32,7 +32,8 @@ mod tests {
     use crate::mcp::gestures::SessionSnapshot;
     use crate::mcp::tools::{
         list_tools_payload, CapturedFrame, MacStatusInfo, MCP_ERR_AGENT, MCP_ERR_CONSENT,
-        MCP_ERR_DISABLED, MCP_ERR_PAUSED_BY_USER, MCP_ERR_STALE_SESSION, MCP_ERR_UNAUTHORIZED,
+        MCP_ERR_DISABLED, MCP_ERR_INTERNAL, MCP_ERR_PAUSED_BY_USER, MCP_ERR_STALE_SESSION,
+        MCP_ERR_UNAUTHORIZED,
     };
     use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
     use serde_json::{json, Value};
@@ -65,6 +66,13 @@ mod tests {
         guest_screen_size: Option<(i32, i32)>,
         agent_requests: Vec<GuestAgentRequest>,
         agent_replies: VecDeque<GuestAgentReply>,
+        census_override: Option<Value>,
+        ownership_override: Option<Value>,
+        key_call_count: usize,
+        fail_key_on_call: Option<usize>,
+        button_call_count: usize,
+        fail_button_on_call: Option<usize>,
+        bump_epoch_after_button_down: bool,
     }
 
     struct FakeBackend {
@@ -109,6 +117,13 @@ mod tests {
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
                     agent_replies: VecDeque::new(),
+                    census_override: None,
+                    ownership_override: None,
+                    key_call_count: 0,
+                    fail_key_on_call: None,
+                    button_call_count: 0,
+                    fail_button_on_call: None,
+                    bump_epoch_after_button_down: false,
                 },
             );
             vms.insert(
@@ -146,6 +161,13 @@ mod tests {
                     guest_screen_size: None,
                     agent_requests: Vec::new(),
                     agent_replies: VecDeque::new(),
+                    census_override: None,
+                    ownership_override: None,
+                    key_call_count: 0,
+                    fail_key_on_call: None,
+                    button_call_count: 0,
+                    fail_button_on_call: None,
+                    bump_epoch_after_button_down: false,
                 },
             );
             Self {
@@ -189,14 +211,21 @@ mod tests {
             vm.ui_snapshot_calls += 1;
             vm.last_ui_mode = Some((mode.to_string(), processes.map(|s| s.to_string())));
             if processes == Some("census-v1") {
-                return Ok(json!({
-                    "schemaVersion": 1,
-                    "processCensus": {
+                let census = vm.census_override.clone().unwrap_or_else(|| {
+                    json!({
+                        "schemaVersion": 1,
+                        "source": "ProcessManager",
+                        "status": "COMPLETE",
+                        "complete": true,
                         "processes": [
                             { "name": "Finder", "signature": "MACS", "frontmost": true },
                             { "name": "SimpleText", "signature": "ttxt", "frontmost": false }
                         ]
-                    }
+                    })
+                });
+                return Ok(json!({
+                    "schemaVersion": 1,
+                    "processCensus": census,
                 }));
             }
             let screen_json = vm.guest_screen_size.map(|(w, h)| {
@@ -229,6 +258,19 @@ mod tests {
                 out.as_object_mut()
                     .unwrap()
                     .insert("screen".to_string(), screen);
+            }
+            if mode == "foreground" {
+                let ownership = vm.ownership_override.clone().unwrap_or_else(|| {
+                    json!({
+                        "schemaVersion": 1,
+                        "source": "ProcessManager",
+                        "status": "QUALIFIED",
+                        "reason": "stable-foreground"
+                    })
+                });
+                out.as_object_mut()
+                    .unwrap()
+                    .insert("uiOwnership".to_string(), ownership);
             }
             Ok(out)
         }
@@ -320,7 +362,18 @@ mod tests {
         fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError> {
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
+                vm.button_call_count += 1;
+                if vm.fail_button_on_call == Some(vm.button_call_count) {
+                    return Err(ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "rpc-error",
+                        "simulated button RPC failure",
+                    ));
+                }
                 vm.pressed_buttons.push((button, down));
+                if down && vm.bump_epoch_after_button_down {
+                    vm.session.epoch += 1;
+                }
             }
             Ok(())
         }
@@ -328,6 +381,14 @@ mod tests {
         fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
+                vm.key_call_count += 1;
+                if vm.fail_key_on_call == Some(vm.key_call_count) {
+                    return Err(ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "rpc-error",
+                        "simulated key RPC failure",
+                    ));
+                }
                 vm.pressed_keys.push((mac_keycode, down));
             }
             Ok(())
@@ -1427,5 +1488,268 @@ mod tests {
             res.is_ok(),
             "relay_stdio_stream hung after server closed socket with open stdin"
         );
+    }
+
+    #[test]
+    fn process_list_and_foreground_ui_snapshot_fail_closed_when_unqualified() {
+        let dir = temp_mcp_dir("fail_closed_introspect");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+
+        let (rec, tok) = rt.clients.pair_client("Claude").unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ObserveUi,
+                ConsentDecision::AllowSession,
+            )
+            .unwrap();
+        let mut stream = connect_and_authenticate(&dir, &tok).unwrap();
+
+        // 1. process_list fails closed when processCensus.status != "COMPLETE".
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().census_override = Some(json!({
+            "schemaVersion": 1,
+            "source": "ProcessManager",
+            "status": "UNAVAILABLE",
+            "complete": false,
+            "reason": "disabled"
+        }));
+        let census_unavail = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "process_list", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(census_unavail["error"]["code"], MCP_ERR_INTERNAL);
+        assert_eq!(
+            census_unavail["error"]["data"]["reason"],
+            "process-census-unavailable"
+        );
+
+        // 2. process_list fails closed on PARTIAL census even if processes array is non-empty.
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().census_override = Some(json!({
+            "schemaVersion": 1,
+            "source": "ProcessManager",
+            "status": "PARTIAL",
+            "complete": false,
+            "reason": "info-error",
+            "processes": [{ "name": "Finder" }]
+        }));
+        let census_partial = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "process_list", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert_eq!(census_partial["error"]["code"], MCP_ERR_INTERNAL);
+
+        // 2b. process_list fails closed when status=="COMPLETE" but complete is missing, false, null, or non-bool.
+        for bad_census in [
+            json!({
+                "schemaVersion": 1,
+                "source": "ProcessManager",
+                "status": "COMPLETE",
+                "processes": [{ "name": "Finder" }]
+            }),
+            json!({
+                "schemaVersion": 1,
+                "source": "ProcessManager",
+                "status": "COMPLETE",
+                "complete": false,
+                "processes": [{ "name": "Finder" }]
+            }),
+            json!({
+                "schemaVersion": 1,
+                "source": "ProcessManager",
+                "status": "COMPLETE",
+                "complete": null,
+                "processes": [{ "name": "Finder" }]
+            }),
+            json!({
+                "schemaVersion": 1,
+                "source": "ProcessManager",
+                "status": "COMPLETE",
+                "complete": "true",
+                "processes": [{ "name": "Finder" }]
+            }),
+        ] {
+            backend.vms.lock().unwrap().get_mut("mac-1").unwrap().census_override = Some(bad_census);
+            let res = rpc_exchange(
+                &mut stream,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "tools/call",
+                    "params": { "name": "process_list", "arguments": { "vm_id": "mac-1" } }
+                }),
+            );
+            assert_eq!(res["error"]["code"], MCP_ERR_INTERNAL);
+            assert_eq!(res["error"]["data"]["reason"], "process-census-unavailable");
+        }
+
+        // 3. ui_snapshot(mode="foreground") succeeds when QUALIFIED and fails closed when UNQUALIFIED.
+        let fg_ok = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "ui_snapshot", "arguments": { "vm_id": "mac-1", "mode": "foreground" } }
+            }),
+        );
+        assert_eq!(
+            fg_ok["result"]["structuredContent"]["snapshot"]["uiOwnership"]["status"],
+            "QUALIFIED"
+        );
+
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ownership_override = Some(json!({
+            "schemaVersion": 1,
+            "source": "ProcessManager",
+            "status": "UNQUALIFIED",
+            "reason": "background-context"
+        }));
+        let fg_unqual = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "ui_snapshot", "arguments": { "vm_id": "mac-1", "mode": "foreground" } }
+            }),
+        );
+        assert_eq!(fg_unqual["error"]["code"], MCP_ERR_INTERNAL);
+        assert_eq!(fg_unqual["error"]["data"]["reason"], "foreground-unqualified");
+
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().ownership_override = Some(json!({
+            "schemaVersion": 1,
+            "source": "ProcessManager",
+            "status": "UNAVAILABLE",
+            "reason": "disabled"
+        }));
+        let fg_unavail = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "ui_snapshot", "arguments": { "vm_id": "mac-1", "mode": "foreground" } }
+            }),
+        );
+        assert_eq!(fg_unavail["error"]["code"], MCP_ERR_INTERNAL);
+        assert_eq!(fg_unavail["error"]["data"]["reason"], "foreground-unqualified");
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn type_text_and_converged_click_release_held_inputs_on_any_mid_gesture_error() {
+        let dir = temp_mcp_dir("gesture_cleanup");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+
+        let (rec, tok) = rt.clients.pair_client("Claude").unwrap();
+        for cap in [McpCapability::ObserveUi, McpCapability::ControlInput] {
+            rt.clients
+                .record_decision(&rec.client_id, "mac-1", cap, ConsentDecision::AllowSession)
+                .unwrap();
+        }
+        let mut stream = connect_and_authenticate(&dir, &tok).unwrap();
+
+        // 1. type_text("A") presses Shift (0x38), then fails on the 2nd input_key call ('a' down).
+        // The cleanup guard must release Shift (0x38, false) and leave no pressed keys tracked.
+        {
+            let mut guard = backend.vms.lock().unwrap();
+            let vm = guard.get_mut("mac-1").unwrap();
+            vm.fail_key_on_call = Some(2);
+        }
+        let type_err = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "type_text", "arguments": { "vm_id": "mac-1", "text": "A" } }
+            }),
+        );
+        assert_eq!(type_err["error"]["code"], MCP_ERR_INTERNAL);
+        {
+            let guard = backend.vms.lock().unwrap();
+            let vm = guard.get("mac-1").unwrap();
+            assert_eq!(vm.pressed_keys, vec![(0x38, true), (0x38, false)]);
+        }
+        let leftover_after_type = rt.control.take_pressed_inputs("mac-1");
+        assert!(leftover_after_type.keys.is_empty());
+        assert!(leftover_after_type.buttons.is_empty());
+
+        // 2. converged_click presses button 0, then session epoch changes before button up:
+        // abort_if_paused_or_stale / guard must release button 0 (0, false) and return stale-session.
+        {
+            let mut guard = backend.vms.lock().unwrap();
+            let vm = guard.get_mut("mac-1").unwrap();
+            vm.fail_key_on_call = None;
+            vm.bump_epoch_after_button_down = true;
+        }
+        let click_stale = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "converged_click", "arguments": { "vm_id": "mac-1", "x": 100, "y": 100 } }
+            }),
+        );
+        assert_eq!(click_stale["error"]["code"], MCP_ERR_STALE_SESSION);
+        {
+            let guard = backend.vms.lock().unwrap();
+            let vm = guard.get("mac-1").unwrap();
+            assert_eq!(vm.pressed_buttons, vec![(0, true), (0, false)]);
+        }
+        let leftover_after_click_stale = rt.control.take_pressed_inputs("mac-1");
+        assert!(leftover_after_click_stale.buttons.is_empty());
+
+        // 3. converged_click presses button 0, then button-up RPC itself fails:
+        // cleanup guard still attempts release and clears tracked button state.
+        {
+            let mut guard = backend.vms.lock().unwrap();
+            let vm = guard.get_mut("mac-1").unwrap();
+            vm.bump_epoch_after_button_down = false;
+            vm.session.epoch = 1;
+            vm.pressed_buttons.clear();
+            vm.button_call_count = 0;
+            vm.fail_button_on_call = Some(2);
+        }
+        let click_rpc_err = rpc_exchange(
+            &mut stream,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "converged_click", "arguments": { "vm_id": "mac-1", "x": 100, "y": 100 } }
+            }),
+        );
+        assert_eq!(click_rpc_err["error"]["code"], MCP_ERR_INTERNAL);
+        {
+            let guard = backend.vms.lock().unwrap();
+            let vm = guard.get("mac-1").unwrap();
+            // Call 1 = (0, true) succeeded; Call 2 = (0, false) failed; Call 3 = guard's (0, false) succeeded.
+            assert_eq!(vm.pressed_buttons, vec![(0, true), (0, false)]);
+        }
+        let leftover_after_click_rpc = rt.control.take_pressed_inputs("mac-1");
+        assert!(leftover_after_click_rpc.buttons.is_empty());
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

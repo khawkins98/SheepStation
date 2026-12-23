@@ -11324,10 +11324,13 @@ bool ppc_jit_aarch64_compile_body(
 	 * on ROM 9.0.1 v02.27 x guest-default VM on x Photoshop (READY reached), including blocks that
 	 * chain straight back to themselves (e.g. 6806dc1c -> 6806dc1c).  So these blocks can run long
 	 * native chains, and self-loops, with no interrupt poll; delivery then waits until a chain exits
-	 * through an indirect branch or the standard epilogue.  No starvation has been observed (READY
-	 * was reached), so this is a latent risk, not an observed failure.  Refusing these chains, or
-	 * adding a poll on skip-poll loop-backs, is a behaviour and performance change that needs its
-	 * own A/B; do not assume the poll skip is interrupt-safe because of the indirect-dispatch shape. */
+	 * through an indirect branch or the standard epilogue.  To prevent unbounded interrupt-poll
+	 * starvation on self-loops or backward branches, #1952 enforces the cycle-safe skip-poll
+	 * chaining invariant (`jit_chain_refuse_skip_poll_cycle` / `jit_skip_poll_edge_cycle_safe`):
+	 * self-loops, backward edges, and unknown-owner edges into skip-poll targets are always
+	 * refused so the site keeps its standard epilogue and returns to the C dispatcher, leaving
+	 * only a bounded forward-PC DAG of skip-poll chains; do not assume the poll skip is
+	 * interrupt-safe because of the indirect-dispatch shape. */
 	/* #3117 bounded arena-poll trial: an armed, listed arena block start polls like any
 	 * other block (jit_pc_wp4_arena_poll_site; false for every PC unless armed). */
 	const bool wp4_arena_poll_site = in_arena_emulator && jit_pc_wp4_arena_poll_site(pc);

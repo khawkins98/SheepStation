@@ -96,7 +96,9 @@ export function buildMcpClientConfigSnippet(bridgeBinaryHint: string): string {
     mcpServers: {
       sheepstation: {
         command: bridgeBinaryHint,
-        args: ["--token", "<PASTE_TOKEN_ONCE>"],
+        env: {
+          SHEEPSTATION_MCP_TOKEN: "<PASTE_TOKEN_ONCE>",
+        },
       },
     },
   };

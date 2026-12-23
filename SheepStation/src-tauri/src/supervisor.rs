@@ -509,6 +509,9 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
         "NS_CONSOLE_TRANSPORT",
         "NS_GUEST_AGENT_ARM",
         "NS_GUEST_AGENT_NONCE",
+        "NS_UI_FOREGROUND_SNAPSHOT",
+        "NS_UI_PROCESS_CENSUS",
+        "NS_UI_PROCESS_CENSUS_GUEST_FULL",
     ] {
         command.env_remove(key);
     }
@@ -2082,6 +2085,51 @@ pub(crate) fn apply_mcp_guest_agent_env(
     Ok(())
 }
 
+pub(crate) const MCP_UI_INTROSPECTION_ENV: [&str; 3] = [
+    "NS_UI_FOREGROUND_SNAPSHOT",
+    "NS_UI_PROCESS_CENSUS",
+    "NS_UI_PROCESS_CENSUS_GUEST_FULL",
+];
+
+pub(crate) fn apply_mcp_ui_introspection_env(
+    mcp_enabled: bool,
+    vars: &mut HashMap<String, String>,
+) {
+    if mcp_enabled {
+        for key in MCP_UI_INTROSPECTION_ENV {
+            vars.insert(key.to_string(), "1".to_string());
+        }
+    } else {
+        // Keep an explicit per-VM debug override of NS_UI_FOREGROUND_SNAPSHOT
+        // (DEBUG_ENV_KEYS) when MCP is off, while clearing MCP-only census gates.
+        vars.remove("NS_UI_PROCESS_CENSUS");
+        vars.remove("NS_UI_PROCESS_CENSUS_GUEST_FULL");
+    }
+}
+
+pub(crate) fn apply_mcp_launch_env_to_command(
+    arm_agent: bool,
+    mcp_enabled: bool,
+    vars: &mut HashMap<String, String>,
+    cmd: &mut Command,
+) -> Result<(), String> {
+    apply_mcp_guest_agent_env(arm_agent, vars)?;
+    apply_mcp_ui_introspection_env(mcp_enabled, vars);
+    for key in [
+        "NS_GUEST_AGENT_ARM",
+        "NS_GUEST_AGENT_NONCE",
+        "NS_UI_FOREGROUND_SNAPSHOT",
+        "NS_UI_PROCESS_CENSUS",
+        "NS_UI_PROCESS_CENSUS_GUEST_FULL",
+    ] {
+        cmd.env_remove(key);
+        if let Some(val) = vars.get(key).filter(|v| !v.is_empty()) {
+            cmd.env(key, val);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_hosted_opengl_setting(
     profile: &VmProfile,
     binding: Option<&vm::MediaRom>,
@@ -2948,11 +2996,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         rom_selection.as_ref().map(|(binding, _)| binding),
         &mut resolved_env_vars,
     )?;
-    apply_mcp_guest_agent_env(
-        profile.allow_mcp_automation && !newclassic,
-        &mut resolved_env_vars,
-    )?;
-    let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
+    let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars.clone());
     let launched_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)
@@ -3208,8 +3252,6 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     };
     cmd.env_remove("NS_STATION_INBOX");
     cmd.env_remove(HOSTED_OPENGL_ENV);
-    cmd.env_remove("NS_GUEST_AGENT_ARM");
-    cmd.env_remove("NS_GUEST_AGENT_NONCE");
     scrub_inherited_sheepstation_display_env(&mut cmd);
     // Managed restores are supplied by the app-owned launch arguments, never the login shell.
     cmd.env_remove("NS_RESTORE_SNAPSHOT");
@@ -3270,6 +3312,13 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             cmd.env_remove(printer::PRINTER_DIR_ENV);
         }
     }
+    apply_mcp_launch_env_to_command(
+        profile.allow_mcp_automation && !newclassic,
+        profile.allow_mcp_automation,
+        &mut resolved_env_vars,
+        &mut cmd,
+    )?;
+    let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
         .env_remove("NS_UNCLASSIC_PAIR")
@@ -3367,10 +3416,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         );
     let inspector = Arc::clone(inspector);
     let guest_vm_runtime_status_for_reader = Arc::clone(&guest_vm_runtime_status);
-    let launch_queue = Arc::new(Mutex::new(LaunchQueueState {
-        admitted: true,
-        ..LaunchQueueState::default()
-    }));
+    let launch_queue = Arc::new(Mutex::new(LaunchQueueState::default()));
     let launch_queue_for_reader = Arc::clone(&launch_queue);
     let shutdown_watch = Arc::new(Mutex::new(shutdown_watch::ShutdownWatch::default()));
     let shutdown_watch_for_reader = Arc::clone(&shutdown_watch);
@@ -6318,5 +6364,76 @@ mod mcp_launch_env_tests {
         let mut nonce_override = HashMap::new();
         nonce_override.insert("NS_GUEST_AGENT_NONCE".to_string(), "abcd".to_string());
         assert!(validate_newworld_env_vars(Some(&nonce_override)).is_err());
+    }
+
+    #[test]
+    fn mcp_launch_arms_ui_introspection_and_scrubs_disabled_ambient_env() {
+        let mut vars = HashMap::new();
+        let mut cmd_on = Command::new("/usr/bin/true");
+        apply_mcp_launch_env_to_command(true, true, &mut vars, &mut cmd_on).unwrap();
+        for key in [
+            "NS_GUEST_AGENT_ARM",
+            "NS_UI_FOREGROUND_SNAPSHOT",
+            "NS_UI_PROCESS_CENSUS",
+            "NS_UI_PROCESS_CENSUS_GUEST_FULL",
+        ] {
+            assert_eq!(vars.get(key).map(String::as_str), Some("1"), "missing {key} in vars");
+        }
+        let envs_on: HashMap<_, _> = cmd_on
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        for key in [
+            "NS_GUEST_AGENT_ARM",
+            "NS_UI_FOREGROUND_SNAPSHOT",
+            "NS_UI_PROCESS_CENSUS",
+            "NS_UI_PROCESS_CENSUS_GUEST_FULL",
+        ] {
+            assert_eq!(envs_on.get(key).map(String::as_str), Some("1"), "missing {key} in cmd");
+        }
+        assert!(envs_on.get("NS_GUEST_AGENT_NONCE").is_some_and(|n| n.len() == 32));
+
+        // Disabled MCP clears MCP-only census and agent vars, while preserving an explicit
+        // debug override of NS_UI_FOREGROUND_SNAPSHOT if present.
+        let mut off_vars = HashMap::from([
+            ("NS_GUEST_AGENT_ARM".to_string(), "1".to_string()),
+            ("NS_GUEST_AGENT_NONCE".to_string(), "stale".to_string()),
+            ("NS_UI_PROCESS_CENSUS".to_string(), "1".to_string()),
+            ("NS_UI_PROCESS_CENSUS_GUEST_FULL".to_string(), "1".to_string()),
+        ]);
+        let mut cmd_off = Command::new("/usr/bin/true");
+        apply_mcp_launch_env_to_command(false, false, &mut off_vars, &mut cmd_off).unwrap();
+        assert!(!off_vars.contains_key("NS_GUEST_AGENT_ARM"));
+        assert!(!off_vars.contains_key("NS_GUEST_AGENT_NONCE"));
+        assert!(!off_vars.contains_key("NS_UI_PROCESS_CENSUS"));
+        assert!(!off_vars.contains_key("NS_UI_PROCESS_CENSUS_GUEST_FULL"));
+        assert!(!off_vars.contains_key("NS_UI_FOREGROUND_SNAPSHOT"));
+
+        let removed_off: Vec<_> = cmd_off
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "NS_GUEST_AGENT_ARM",
+            "NS_GUEST_AGENT_NONCE",
+            "NS_UI_FOREGROUND_SNAPSHOT",
+            "NS_UI_PROCESS_CENSUS",
+            "NS_UI_PROCESS_CENSUS_GUEST_FULL",
+        ] {
+            assert!(removed_off.contains(&key.to_string()), "{key} should be removed when disabled");
+        }
+
+        // Explicit NS_UI_FOREGROUND_SNAPSHOT debug override survives MCP disabled.
+        let mut debug_fg = HashMap::from([("NS_UI_FOREGROUND_SNAPSHOT".to_string(), "1".to_string())]);
+        let mut cmd_debug = Command::new("/usr/bin/true");
+        apply_mcp_launch_env_to_command(false, false, &mut debug_fg, &mut cmd_debug).unwrap();
+        let envs_debug: HashMap<_, _> = cmd_debug
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(envs_debug.get("NS_UI_FOREGROUND_SNAPSHOT").map(String::as_str), Some("1"));
+        assert!(!envs_debug.contains_key("NS_UI_PROCESS_CENSUS"));
+        assert!(!envs_debug.contains_key("NS_UI_PROCESS_CENSUS_GUEST_FULL"));
     }
 }

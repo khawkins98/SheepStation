@@ -1008,6 +1008,40 @@ pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: Pr
     }
 }
 
+/// RAII cleanup guard for multi-step gestures: if any step exits early with an
+/// RPC, convergence, stale-session, or pause error before `disarm()`, all held
+/// guest keys and mouse buttons recorded for `vm_id` are released automatically.
+struct PressedInputGuard<'a> {
+    backend: &'a dyn McpBackend,
+    control: &'a ControlCoordinator,
+    vm_id: &'a str,
+    disarmed: bool,
+}
+
+impl<'a> PressedInputGuard<'a> {
+    fn new(backend: &'a dyn McpBackend, control: &'a ControlCoordinator, vm_id: &'a str) -> Self {
+        Self {
+            backend,
+            control,
+            vm_id,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for PressedInputGuard<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let pressed = self.control.take_pressed_inputs(self.vm_id);
+            release_pressed_inputs(self.backend, self.vm_id, pressed);
+        }
+    }
+}
+
 fn abort_if_paused_or_stale(
     services: &ToolServices,
     vm_id: &str,
@@ -1110,6 +1144,32 @@ fn execute_mac_tool(
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services.backend.ui_snapshot(vm_id, mode, None)?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            if mode == "foreground" {
+                let ownership = raw.get("uiOwnership").ok_or_else(|| {
+                    ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "foreground-unqualified",
+                        "Foreground ui_snapshot response omitted uiOwnership evidence",
+                    )
+                })?;
+                let status = ownership
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UNAVAILABLE");
+                if status != "QUALIFIED" {
+                    let reason = ownership
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unqualified");
+                    return Err(ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "foreground-unqualified",
+                        format!("Foreground UI ownership is not QUALIFIED (status={status}, reason={reason})"),
+                    )
+                    .with_data_field("status", json!(status))
+                    .with_data_field("reason", json!(reason)));
+                }
+            }
             let tier = if mode == "foreground" {
                 McpCapabilityTier::HostInitiatedGuestQuery
             } else {
@@ -1128,12 +1188,45 @@ fn execute_mac_tool(
                 .backend
                 .ui_snapshot(vm_id, "plain", Some("census-v1"))?;
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
-            let processes = raw
-                .get("processCensus")
-                .and_then(|pc| pc.get("processes"))
-                .or_else(|| raw.get("processes"))
+            let census = raw.get("processCensus").ok_or_else(|| {
+                ToolError::new(
+                    MCP_ERR_INTERNAL,
+                    "process-census-unavailable",
+                    "Emulator ui_snapshot response omitted processCensus payload",
+                )
+            })?;
+            let status = census
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("UNAVAILABLE");
+            let complete = census
+                .get("complete")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if status != "COMPLETE" || !complete {
+                let reason = census
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unavailable");
+                return Err(ToolError::new(
+                    MCP_ERR_INTERNAL,
+                    "process-census-unavailable",
+                    format!("Process census is not COMPLETE (status={status}, reason={reason})"),
+                )
+                .with_data_field("status", json!(status))
+                .with_data_field("reason", json!(reason)));
+            }
+            let processes = census
+                .get("processes")
+                .filter(|v| v.is_array())
                 .cloned()
-                .unwrap_or_else(|| json!([]));
+                .ok_or_else(|| {
+                    ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "process-census-invalid",
+                        "COMPLETE processCensus payload missing processes array",
+                    )
+                })?;
             let payload = json!({
                 "vm_id": vm_id,
                 "tier": meta.tier.as_str(),
@@ -1338,12 +1431,26 @@ fn execute_mac_tool(
             let events = type_text_events(text).map_err(ToolError::invalid_params)?;
             let before = check_bound_before(&*services.backend, session, vm_id, true)?;
             let total_events = events.len();
+            let mut input_guard =
+                PressedInputGuard::new(&*services.backend, &services.control, vm_id);
             for (idx, (keycode, down)) in events.into_iter().enumerate() {
                 abort_if_paused_or_stale(services, vm_id, &before, true)?;
-                services
-                    .control
-                    .record_key_state(vm_id, &client.client_id, keycode, down);
-                services.backend.input_key(vm_id, keycode, down)?;
+                if down {
+                    services
+                        .control
+                        .record_key_state(vm_id, &client.client_id, keycode, true);
+                    if let Err(err) = services.backend.input_key(vm_id, keycode, true) {
+                        services
+                            .control
+                            .record_key_state(vm_id, &client.client_id, keycode, false);
+                        return Err(err);
+                    }
+                } else {
+                    services.backend.input_key(vm_id, keycode, false)?;
+                    services
+                        .control
+                        .record_key_state(vm_id, &client.client_id, keycode, false);
+                }
                 // Pace ADB key edges (~15ms, just above the 11ms ADB autopoll cadence) so
                 // longer strings do not burst past `ADB_HLE_KEY_RING_SIZE` or drop Shift edges.
                 if idx + 1 < total_events {
@@ -1351,6 +1458,7 @@ fn execute_mac_tool(
                 }
             }
             abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            input_guard.disarm();
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1406,16 +1514,24 @@ fn execute_mac_tool(
                 thread::sleep(Duration::from_millis(50));
             }
             abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            let mut input_guard =
+                PressedInputGuard::new(&*services.backend, &services.control, vm_id);
             services
                 .control
                 .record_button_state(vm_id, &client.client_id, button, true);
-            services.backend.input_button(vm_id, button, true)?;
-            let _ = abort_if_paused_or_stale(services, vm_id, &before, true);
+            if let Err(err) = services.backend.input_button(vm_id, button, true) {
+                services
+                    .control
+                    .record_button_state(vm_id, &client.client_id, button, false);
+                return Err(err);
+            }
+            abort_if_paused_or_stale(services, vm_id, &before, true)?;
             services.backend.input_button(vm_id, button, false)?;
             services
                 .control
                 .record_button_state(vm_id, &client.client_id, button, false);
             abort_if_paused_or_stale(services, vm_id, &before, true)?;
+            input_guard.disarm();
             Ok(text_tool_result(&json!({
                 "ok": true,
                 "vm_id": vm_id,
@@ -1450,6 +1566,8 @@ fn execute_mac_tool(
             let open_steps = plan_open_menu_and_capture(menu_pt);
             let mut captured_png: Option<Vec<u8>> = None;
             let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+            let mut input_guard =
+                PressedInputGuard::new(&*services.backend, &services.control, vm_id);
             for step in &open_steps {
                 match step {
                     GestureStep::Pointer(px, py) => {
@@ -1477,7 +1595,12 @@ fn execute_mac_tool(
                         services
                             .control
                             .record_button_state(vm_id, &client.client_id, *b, true);
-                        services.backend.input_button(vm_id, *b, true)?;
+                        if let Err(err) = services.backend.input_button(vm_id, *b, true) {
+                            services
+                                .control
+                                .record_button_state(vm_id, &client.client_id, *b, false);
+                            return Err(err);
+                        }
                         // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
                         thread::sleep(Duration::from_millis(150));
                     }
@@ -1505,18 +1628,12 @@ fn execute_mac_tool(
                 (s.window_width > 0 && s.window_height > 0)
                     .then_some((s.window_width, s.window_height))
             });
-            let bounds = match locate_menu_item_bounds_from_frame_or_geometry(
+            let bounds = locate_menu_item_bounds_from_frame_or_geometry(
                 &target,
                 captured_png.as_deref(),
                 guest_size,
-            ) {
-                Ok(b) => b,
-                Err(msg) => {
-                    let pressed = services.control.take_pressed_inputs(vm_id);
-                    release_pressed_inputs(&*services.backend, vm_id, pressed);
-                    return Err(ToolError::invalid_params(msg));
-                }
-            };
+            )
+            .map_err(ToolError::invalid_params)?;
             match plan_held_menu_review_select(menu_pt, bounds, guest_size) {
                 Ok((review_steps, _)) => {
                     let tail: Vec<GestureStep> = review_steps
@@ -1534,6 +1651,7 @@ fn execute_mac_tool(
                 }
             }
             let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            input_guard.disarm();
             session.update_snapshot(vm_id, after);
             Ok(text_tool_result(&json!({
                 "ok": true,
@@ -2026,6 +2144,7 @@ fn run_gesture_steps(
     before: &SessionSnapshot,
     steps: &[GestureStep],
 ) -> Result<(), ToolError> {
+    let mut input_guard = PressedInputGuard::new(&*services.backend, &services.control, vm_id);
     let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
     for (idx, step) in steps.iter().enumerate() {
         abort_if_paused_or_stale(services, vm_id, before, true)?;
@@ -2059,21 +2178,28 @@ fn run_gesture_steps(
                 }
             }
             GestureStep::Button(btn, down) => {
-                services
-                    .control
-                    .record_button_state(vm_id, &client.client_id, *btn, *down);
-                if let Err(err) = services.backend.input_button(vm_id, *btn, *down) {
-                    let pressed = services.control.take_pressed_inputs(vm_id);
-                    release_pressed_inputs(&*services.backend, vm_id, pressed);
-                    return Err(err);
-                }
-                if !down {
+                if *down {
+                    services
+                        .control
+                        .record_button_state(vm_id, &client.client_id, *btn, true);
+                    if let Err(err) = services.backend.input_button(vm_id, *btn, true) {
+                        services
+                            .control
+                            .record_button_state(vm_id, &client.client_id, *btn, false);
+                        return Err(err);
+                    }
+                } else {
+                    services.backend.input_button(vm_id, *btn, false)?;
+                    services
+                        .control
+                        .record_button_state(vm_id, &client.client_id, *btn, false);
                     thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
                 }
             }
             GestureStep::Capture(_) => {}
         }
     }
+    input_guard.disarm();
     Ok(())
 }
 

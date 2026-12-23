@@ -124,7 +124,7 @@ use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -469,16 +469,9 @@ fn run() -> Result<(), String> {
     let mut guest_agent_armed = env::var("NS_GUEST_AGENT_ARM").is_ok_and(|v| v == "1")
         && env::var("NS_GUEST_AGENT_NONCE").is_ok_and(|n| is_valid_guest_agent_nonce(&n));
     if let Some(exe) = launch_exe {
-        let mut cmd = Command::new(&exe);
-        cmd.args(&launch_args);
-        cmd.env("NS_CONSOLE_OWNER_PID", process::id().to_string());
-        if env::var_os("NS_RPC_DISCOVERY_FILE").is_none() {
-            cmd.env("NS_RPC_DISCOVERY_FILE", vm_dir.join("rpc_socket"));
-        }
-        if arm_agent {
-            let nonce = generate_guest_agent_nonce()?;
-            cmd.env("NS_GUEST_AGENT_ARM", "1");
-            cmd.env("NS_GUEST_AGENT_NONCE", nonce);
+        let (mut cmd, armed_by_launch) =
+            build_launch_command(&exe, &launch_args, &vm_dir, arm_agent)?;
+        if armed_by_launch {
             guest_agent_armed = true;
         }
         let spawned = cmd
@@ -651,10 +644,87 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn build_launch_command(
+    exe: &str,
+    launch_args: &[String],
+    vm_dir: &Path,
+    arm_agent: bool,
+) -> Result<(Command, bool), String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(launch_args);
+    cmd.env("NS_CONSOLE_OWNER_PID", process::id().to_string());
+    if env::var_os("NS_RPC_DISCOVERY_FILE").is_none() {
+        cmd.env("NS_RPC_DISCOVERY_FILE", vm_dir.join("rpc_socket"));
+    }
+    cmd.env("NS_UI_FOREGROUND_SNAPSHOT", "1");
+    cmd.env("NS_UI_PROCESS_CENSUS", "1");
+    cmd.env("NS_UI_PROCESS_CENSUS_GUEST_FULL", "1");
+    let mut armed = false;
+    if arm_agent {
+        let nonce = generate_guest_agent_nonce()?;
+        cmd.env("NS_GUEST_AGENT_ARM", "1");
+        cmd.env("NS_GUEST_AGENT_NONCE", nonce);
+        armed = true;
+    }
+    Ok((cmd, armed))
+}
 fn main() {
     if let Err(err) = run() {
         eprintln!("mcp-headless: {err}");
         let _ = MCP_ERR_INTERNAL;
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn launch_command_arms_ui_introspection_env_vars() {
+        let vm_dir = PathBuf::from("/tmp/ss-headless-test");
+        let (cmd_plain, armed_plain) =
+            build_launch_command("/usr/bin/true", &[], &vm_dir, false).unwrap();
+        assert!(!armed_plain);
+        let envs_plain: HashMap<_, _> = cmd_plain
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(envs_plain.get("NS_UI_FOREGROUND_SNAPSHOT").map(String::as_str), Some("1"));
+        assert_eq!(envs_plain.get("NS_UI_PROCESS_CENSUS").map(String::as_str), Some("1"));
+        assert_eq!(
+            envs_plain.get("NS_UI_PROCESS_CENSUS_GUEST_FULL").map(String::as_str),
+            Some("1")
+        );
+        assert!(!envs_plain.contains_key("NS_GUEST_AGENT_ARM"));
+
+        let (cmd_armed, armed) =
+            build_launch_command("/usr/bin/true", &[], &vm_dir, true).unwrap();
+        assert!(armed);
+        let envs_armed: HashMap<_, _> = cmd_armed
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(envs_armed.get("NS_UI_FOREGROUND_SNAPSHOT").map(String::as_str), Some("1"));
+        assert_eq!(envs_armed.get("NS_UI_PROCESS_CENSUS").map(String::as_str), Some("1"));
+        assert_eq!(
+            envs_armed.get("NS_UI_PROCESS_CENSUS_GUEST_FULL").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(envs_armed.get("NS_GUEST_AGENT_ARM").map(String::as_str), Some("1"));
+        assert!(envs_armed
+            .get("NS_GUEST_AGENT_NONCE")
+            .is_some_and(|n| is_valid_guest_agent_nonce(n)));
     }
 }
