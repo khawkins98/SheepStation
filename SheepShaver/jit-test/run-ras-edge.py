@@ -22,9 +22,7 @@ for bl/blr, plus default-off NS_JIT_RAS_CENSUS=1 telemetry:
 """
 import argparse
 import os
-import re
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -58,96 +56,12 @@ def run_arm(name, extra):
                        capture_output=True, text=True, timeout=120)
     text = q.stdout + q.stderr
     (out / f'{name}.log').write_text(text)
-    if q.returncode != 0:
-        addr2line_out = ''
-        objdump_out = ''
-        fn_prologue = []
-        fn_sp_writes = []
-        fn_pre_stp = []
-        m_fault = re.search(r'fault_off=0x([0-9a-f]+)', text)
-        m_lr = re.search(r'lr_off=0x([0-9a-f]+)', text)
-        addrs = []
-        if m_fault:
-            addrs.append(f'0x{m_fault.group(1)}')
-        if m_lr:
-            addrs.append(f'0x{m_lr.group(1)}')
-        if addrs:
-            try:
-                a2l = subprocess.run(
-                    ['addr2line', '-f', '-C', '-i', '-e', str(binary), *addrs],
-                    capture_output=True, text=True, timeout=15,
-                )
-                addr2line_out = (a2l.stdout + a2l.stderr).strip()
-            except Exception as e:
-                addr2line_out = f'addr2line error: {e!r}'
-        if m_fault:
-            fault_off = int(m_fault.group(1), 16)
-            start_addr = max(0, fault_off - 0x60)
-            stop_addr = fault_off + 0x20
-            try:
-                od = subprocess.run(
-                    ['objdump', '-d', f'--start-address=0x{start_addr:x}',
-                     f'--stop-address=0x{stop_addr:x}', str(binary)],
-                    capture_output=True, text=True, timeout=15,
-                )
-                objdump_out = (od.stdout + od.stderr).strip()
-            except Exception as e:
-                objdump_out = f'objdump error: {e!r}'
-            start_fn = max(0, fault_off - 0x550)
-            stop_fn = fault_off + 0x6000
-            try:
-                od2 = subprocess.run(
-                    ['objdump', '-d', f'--start-address=0x{start_fn:x}',
-                     f'--stop-address=0x{stop_fn:x}', str(binary)],
-                    capture_output=True, text=True, timeout=15,
-                )
-                lines = (od2.stdout + od2.stderr).splitlines()
-                header_idx = next(
-                    (i for i, l in enumerate(lines) if '<_Z29ppc_jit_aarch64_test_ras_edge' in l),
-                    None,
-                )
-                if header_idx is not None:
-                    fn_lines = [lines[header_idx]]
-                    for l in lines[header_idx + 1:]:
-                        if re.match(r'^[0-9a-fA-F]+\s+<[^>]+>:', l):
-                            break
-                        fn_lines.append(l)
-                else:
-                    fn_lines = lines
-                insn_lines = [l for l in fn_lines if re.match(r'^\s*[0-9a-fA-F]+:\s', l)]
-                fn_prologue = (([fn_lines[0]] if header_idx is not None else []) + insn_lines[:40])
-                sp_pat = re.compile(r'(?:sp,\s*#1(?:1[2-9]|2[0-9]|3[0-2])|\b[xw]28)\b')
-                fn_sp_writes = [l for l in insn_lines if sp_pat.search(l)][:60]
-                stp_idx = next(
-                    (i for i, l in enumerate(insn_lines)
-                     if re.search(r'\bstp\b.*\bx28\b.*\[sp,\s*#112\]', l)),
-                    None,
-                )
-                if stp_idx is not None:
-                    fn_pre_stp = insn_lines[max(0, stp_idx - 20):stp_idx + 1]
-            except Exception as e:
-                fn_prologue = [f'objdump fn error: {e!r}']
-        if addr2line_out:
-            print(f'[ras-edge {name}] addr2line:\n{addr2line_out}', file=sys.stderr)
-        if objdump_out:
-            print(f'[ras-edge {name}] objdump:\n{objdump_out}', file=sys.stderr)
-        if fn_prologue:
-            print(f'[ras-edge {name}] fn_prologue:\n' + '\n'.join(fn_prologue), file=sys.stderr)
-        if fn_pre_stp:
-            print(f'[ras-edge {name}] fn_pre_stp:\n' + '\n'.join(fn_pre_stp), file=sys.stderr)
-        if fn_sp_writes:
-            print(f'[ras-edge {name}] fn_sp_112_132_x28:\n' + '\n'.join(fn_sp_writes), file=sys.stderr)
-        assert q.returncode == 0, (
-            name,
-            q.returncode,
-            [l for l in text.splitlines() if 'FAIL' in l or 'JIT-RAS-EDGE' in l or 'JIT-HOST-RAS' in l],
-            addr2line_out,
-            objdump_out,
-            fn_prologue,
-            fn_pre_stp,
-            fn_sp_writes,
-            text[-2000:],
-        )
+    assert q.returncode == 0, (
+        name,
+        q.returncode,
+        [l for l in text.splitlines() if 'FAIL' in l or 'JIT-RAS-EDGE' in l or 'JIT-HOST-RAS' in l],
+        text[-2000:],
+    )
     assert '[JIT-RAS-EDGE-SELFTEST] PASS\n' in text, (
         name,
         [l for l in text.splitlines() if 'FAIL' in l or 'JIT-RAS-EDGE' in l or 'JIT-HOST-RAS' in l],
@@ -159,10 +73,7 @@ def run_arm(name, extra):
     return text
 
 
-# TODO(temporary): repeat 10x to reliably trigger and diagnose the ~25% Linux ARM64 SIGSEGV;
-# revert to a single run_arm('default', {}) once the root cause is fixed.
-for _ in range(10):
-    text_default = run_arm('default', {})
+text_default = run_arm('default', {})
 assert '[JIT-RAS-CENSUS]' not in text_default, 'default-off NS_JIT_RAS_CENSUS emitted output'
 assert '[JIT-HOST-RAS] phase=selftest armed=1 ' in text_default, text_default[-2000:]
 print(f'ras-edge default (NS_JIT_HOST_RAS=1): PASS ({len(BASE_CASES)} cases, census silent when off)')

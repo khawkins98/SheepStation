@@ -48,322 +48,6 @@
  */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 
-#include <fcntl.h>
-#include <signal.h>
-#include <unistd.h>
-#if defined(__linux__)
-#include <ucontext.h>
-#endif
-
-static const char * volatile s_ras_crash_stage = "init";
-static volatile uint32_t s_ras_crash_step = 0;
-
-namespace {
-
-struct RasCrashBuf {
-	char data[1024];
-	size_t len;
-
-	void push_str(const char *s) {
-		if (!s) s = "(null)";
-		while (*s && len < sizeof(data) - 1)
-			data[len++] = *s++;
-	}
-	void push_ch(char c) {
-		if (len < sizeof(data) - 1)
-			data[len++] = c;
-	}
-	void push_hex64(uint64_t v) {
-		static const char hex[] = "0123456789abcdef";
-		push_str("0x");
-		for (int shift = 60; shift >= 0; shift -= 4)
-			push_ch(hex[(v >> shift) & 0xfu]);
-	}
-	void push_hex32(uint32_t v) {
-		static const char hex[] = "0123456789abcdef";
-		push_str("0x");
-		for (int shift = 28; shift >= 0; shift -= 4)
-			push_ch(hex[(v >> shift) & 0xfu]);
-	}
-	void push_dec(int v) {
-		if (v < 0) {
-			push_ch('-');
-			unsigned int uv = (unsigned int)(-(v + 1)) + 1u;
-			char tmp[16];
-			int n = 0;
-			do { tmp[n++] = (char)('0' + (uv % 10u)); uv /= 10u; } while (uv);
-			while (n > 0) push_ch(tmp[--n]);
-			return;
-		}
-		unsigned int uv = (unsigned int)v;
-		char tmp[16];
-		int n = 0;
-		do { tmp[n++] = (char)('0' + (uv % 10u)); uv /= 10u; } while (uv);
-		while (n > 0) push_ch(tmp[--n]);
-	}
-	void flush_stderr() const {
-		size_t off = 0;
-		while (off < len) {
-			ssize_t w = write(STDERR_FILENO, data + off, len - off);
-			if (w <= 0) break;
-			off += (size_t)w;
-		}
-	}
-};
-
-static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
-{
-	RasCrashBuf b{};
-	const char *stage = s_ras_crash_stage;
-	const uint32_t pc_val = s_ras_crash_step;
-	const uintptr_t cache_base = (uintptr_t)jit_cache_base;
-	const uintptr_t cache_wp = (uintptr_t)jit_cache_wp;
-	const uintptr_t fault_addr = si ? (uintptr_t)si->si_addr : 0;
-
-	b.push_str("[JIT-RAS-EDGE-CRASH] stage=");
-	b.push_str(stage ? stage : "(null)");
-	b.push_str(" pc_val=");
-	b.push_hex32(pc_val);
-	b.push_str(" sig=");
-	b.push_dec(sig);
-	if (si) {
-		b.push_str(" si_code=");
-		b.push_dec(si->si_code);
-	}
-	b.push_str(" si_addr=");
-	b.push_hex64((uint64_t)fault_addr);
-	b.push_str(" jit_cache_base=");
-	b.push_hex64((uint64_t)cache_base);
-	b.push_str(" jit_cache_wp=");
-	b.push_hex64((uint64_t)cache_wp);
-
-	uint64_t fault_pc = 0;
-#if defined(__linux__) && defined(__aarch64__)
-	if (uap) {
-		const ucontext_t *uc = (const ucontext_t *)uap;
-		fault_pc = (uint64_t)uc->uc_mcontext.pc;
-		const uint64_t lr = (uint64_t)uc->uc_mcontext.regs[30];
-		b.push_str(" fault_pc=");
-		b.push_hex64(fault_pc);
-		b.push_str(" sp=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.sp);
-		b.push_str(" lr=");
-		b.push_hex64(lr);
-		b.push_str(" x0=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[0]);
-		b.push_str(" x1=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[1]);
-		b.push_str(" x2=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[2]);
-		b.push_str(" x3=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[3]);
-		b.push_str(" x16=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[16]);
-		b.push_str(" x17=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[17]);
-
-		uint64_t exe_base = 0;
-		uint64_t fault_off = 0;
-		bool found_map = false;
-		const int maps_fd = open("/proc/self/maps", O_RDONLY);
-		if (maps_fd >= 0) {
-			enum {
-				ST_START,
-				ST_END,
-				ST_SPACE_AFTER_END,
-				ST_PERMS,
-				ST_SPACE_AFTER_PERMS,
-				ST_PGOFF,
-				ST_SKIP_LINE
-			} state = ST_START;
-			uint64_t m_start = 0, m_end = 0, m_pgoff = 0;
-			int hex_digits = 0;
-			char maps_buf[512];
-			ssize_t n;
-			while (!found_map && (n = read(maps_fd, maps_buf, sizeof(maps_buf))) > 0) {
-				for (ssize_t i = 0; i < n && !found_map; ++i) {
-					const char c = maps_buf[i];
-					if (c == '\n') {
-						if (state == ST_PGOFF && hex_digits > 0 &&
-						    m_start <= fault_pc && fault_pc < m_end && m_start >= m_pgoff) {
-							exe_base = m_start - m_pgoff;
-							fault_off = (fault_pc - m_start) + m_pgoff;
-							found_map = true;
-							break;
-						}
-						state = ST_START;
-						m_start = 0;
-						m_end = 0;
-						m_pgoff = 0;
-						hex_digits = 0;
-						continue;
-					}
-					switch (state) {
-					case ST_START:
-					case ST_END:
-					case ST_PGOFF: {
-						if (state == ST_START && c == '-' && hex_digits > 0) {
-							state = ST_END;
-							hex_digits = 0;
-							break;
-						}
-						if (state == ST_END && (c == ' ' || c == '\t') && hex_digits > 0) {
-							state = ST_SPACE_AFTER_END;
-							hex_digits = 0;
-							break;
-						}
-						if (state == ST_PGOFF && (c == ' ' || c == '\t') && hex_digits > 0) {
-							if (m_start <= fault_pc && fault_pc < m_end && m_start >= m_pgoff) {
-								exe_base = m_start - m_pgoff;
-								fault_off = (fault_pc - m_start) + m_pgoff;
-								found_map = true;
-							} else {
-								state = ST_SKIP_LINE;
-							}
-							break;
-						}
-						uint64_t d = 0;
-						if (c >= '0' && c <= '9')
-							d = (uint64_t)(c - '0');
-						else if (c >= 'a' && c <= 'f')
-							d = (uint64_t)(c - 'a' + 10);
-						else if (c >= 'A' && c <= 'F')
-							d = (uint64_t)(c - 'A' + 10);
-						else {
-							state = ST_SKIP_LINE;
-							break;
-						}
-						uint64_t &dst = (state == ST_START) ? m_start :
-						                (state == ST_END) ? m_end : m_pgoff;
-						if (++hex_digits > 16 || (dst >> 60) != 0) {
-							state = ST_SKIP_LINE;
-							break;
-						}
-						dst = (dst << 4) | d;
-						break;
-					}
-					case ST_SPACE_AFTER_END:
-						if (c != ' ' && c != '\t')
-							state = ST_PERMS;
-						break;
-					case ST_PERMS:
-						if (c == ' ' || c == '\t')
-							state = ST_SPACE_AFTER_PERMS;
-						break;
-					case ST_SPACE_AFTER_PERMS:
-						if (c != ' ' && c != '\t') {
-							uint64_t d = 0;
-							if (c >= '0' && c <= '9')
-								d = (uint64_t)(c - '0');
-							else if (c >= 'a' && c <= 'f')
-								d = (uint64_t)(c - 'a' + 10);
-							else if (c >= 'A' && c <= 'F')
-								d = (uint64_t)(c - 'A' + 10);
-							else {
-								state = ST_SKIP_LINE;
-								break;
-							}
-							m_pgoff = d;
-							hex_digits = 1;
-							state = ST_PGOFF;
-						}
-						break;
-					case ST_SKIP_LINE:
-						break;
-					}
-				}
-			}
-			close(maps_fd);
-		}
-		if (found_map && exe_base != 0) {
-			b.push_str(" exe_base=");
-			b.push_hex64(exe_base);
-			b.push_str(" fault_off=");
-			b.push_hex64(fault_off);
-			if (lr >= exe_base) {
-				b.push_str(" lr_off=");
-				b.push_hex64(lr - exe_base);
-			}
-		}
-	}
-#elif defined(__APPLE__) && defined(__aarch64__)
-	if (uap) {
-		const ucontext_t *uc = (const ucontext_t *)uap;
-		if (uc->uc_mcontext) {
-			fault_pc = (uint64_t)uc->uc_mcontext->__ss.__pc;
-			b.push_str(" fault_pc=");
-			b.push_hex64(fault_pc);
-			b.push_str(" sp=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__sp);
-			b.push_str(" lr=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__lr);
-			b.push_str(" x0=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__x[0]);
-			b.push_str(" x1=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__x[1]);
-			b.push_str(" x2=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__x[2]);
-			b.push_str(" x3=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__x[3]);
-			b.push_str(" x16=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__x[16]);
-			b.push_str(" x17=");
-			b.push_hex64((uint64_t)uc->uc_mcontext->__ss.__x[17]);
-		}
-	}
-#endif
-	b.push_ch('\n');
-	b.flush_stderr();
-
-	if (cache_base != 0 && cache_wp > cache_base && (cache_wp - cache_base) >= 4u &&
-	    fault_pc != 0 && (fault_pc & 3u) == 0u &&
-	    fault_pc >= (uint64_t)cache_base && fault_pc <= (uint64_t)cache_wp - 4u &&
-	    !(fault_pc == (uint64_t)fault_addr && (sig == SIGSEGV || sig == SIGBUS))) {
-		const uint32_t insn = *(const volatile uint32_t *)(uintptr_t)fault_pc;
-		RasCrashBuf b2{};
-		b2.push_str("[JIT-RAS-EDGE-CRASH] insn=");
-		b2.push_hex32(insn);
-		b2.push_ch('\n');
-		b2.flush_stderr();
-	}
-
-	struct sigaction dfl = {};
-	dfl.sa_handler = SIG_DFL;
-	sigemptyset(&dfl.sa_mask);
-	sigaction(sig, &dfl, NULL);
-	sigset_t unblk;
-	sigemptyset(&unblk);
-	sigaddset(&unblk, sig);
-	sigprocmask(SIG_UNBLOCK, &unblk, NULL);
-	raise(sig);
-}
-
-struct RasCrashHandlerGuard {
-	struct sigaction old_segv{};
-	struct sigaction old_bus{};
-	struct sigaction old_ill{};
-	bool has_segv = false;
-	bool has_bus = false;
-	bool has_ill = false;
-
-	RasCrashHandlerGuard() {
-		struct sigaction sa = {};
-		sa.sa_sigaction = ras_edge_crash_handler;
-		sigemptyset(&sa.sa_mask);
-		sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
-		has_segv = (sigaction(SIGSEGV, &sa, &old_segv) == 0);
-		has_bus = (sigaction(SIGBUS, &sa, &old_bus) == 0);
-		has_ill = (sigaction(SIGILL, &sa, &old_ill) == 0);
-	}
-	~RasCrashHandlerGuard() {
-		if (has_segv) sigaction(SIGSEGV, &old_segv, NULL);
-		if (has_bus) sigaction(SIGBUS, &old_bus, NULL);
-		if (has_ill) sigaction(SIGILL, &old_ill, NULL);
-	}
-};
-
-} // namespace
-
 struct RasSpcflagThreadArgs {
 	volatile uint32_t *counter_ptr;
 	volatile uint32_t *spcflags_ptr;
@@ -392,41 +76,8 @@ static inline uintptr_t ras_edge_read_host_sp(void)
 	return sp;
 }
 
-__attribute__((noinline))
-static int ras_edge_find_sp_slot(uintptr_t sp, uint64_t needle)
-{
-	const volatile uint64_t *slots = (const volatile uint64_t *)sp;
-	for (int i = 0; i < 96; ++i) {
-		if (slots[i] == needle)
-			return i * 8;
-	}
-	return -1;
-}
-
-__attribute__((noinline))
-static void ras_edge_check_sp_slot(uintptr_t sp, int &off, uint64_t want, const char *stage, bool &ok)
-{
-	if (off < 0)
-		return;
-	const uint64_t got = *(const volatile uint64_t *)(sp + (uintptr_t)off);
-	if (got != want) {
-		fprintf(stderr,
-		        "[JIT-RAS-EDGE-SELFTEST] FAIL reason=sp-slot-corrupt stage=%s off=%d sp=0x%llx got=0x%llx want=0x%llx\n",
-		        stage, off,
-		        (unsigned long long)sp,
-		        (unsigned long long)got,
-		        (unsigned long long)want);
-		fflush(stderr);
-		ok = false;
-		off = -1;
-	}
-}
-
 bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers *regs)
 { JitCompilerState jit{};
-	s_ras_crash_stage = "init";
-	s_ras_crash_step = 0;
-	RasCrashHandlerGuard crash_guard;
 	const uint32_t base = jit_ram_guest_base(ram);
 	if (size < 0x00400000u)
 		return false;
@@ -515,7 +166,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		raw[PPCR_SPCFLAGS / 4] = 0;
 		for (int step = 0; step < max_steps; ++step) {
 			const uint32_t cur = raw[PPCR_PC / 4];
-			s_ras_crash_step = cur;
 			if (cur == stop_pc)
 				return true;
 			const struct jit_bc_entry *e = jit_bc_lookup(cur);
@@ -548,21 +198,10 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 	const uint32_t STACK_TOP = base + 0x00180000u;
 	const uint32_t DONE = CODE + 0x0F00u;
 
-	const uintptr_t watch_sp = ras_edge_read_host_sp();
-	const uint64_t want_skip_lo = (uint64_t)(uintptr_t)&s_test_skip_poll_lo;
-	const uint64_t want_ilk = (uint64_t)(uintptr_t)&s_ilk_enabled;
-	int skip_lo_slot = ras_edge_find_sp_slot(watch_sp, want_skip_lo);
-	int ilk_slot = ras_edge_find_sp_slot(watch_sp, want_ilk);
-	auto watch_sp_slots = [&](const char *stage) {
-		ras_edge_check_sp_slot(watch_sp, skip_lo_slot, want_skip_lo, stage, ok);
-		ras_edge_check_sp_slot(watch_sp, ilk_slot, want_ilk, stage, ok);
-	};
-
 	/* =========================================================================
 	 * Case 1: Callee modifies caller's code (icbi/isync) and returns via blr
 	 * ========================================================================= */
 	{
-		s_ras_crash_stage = "case1";
 		ns_xlate_requested = 0;
 		ns_xlate_armed = 0;
 		ppc_jit_aarch64_flush();
@@ -617,14 +256,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=icbi-caller-modified PASS\n");
-		watch_sp_slots("case1");
 	}
 
 	/* =========================================================================
 	 * Case 2: Full code-cache flush while callee is active, then blr returns
 	 * ========================================================================= */
 	if (ok) {
-		s_ras_crash_stage = "case2";
 		ns_xlate_requested = 0;
 		ns_xlate_armed = 0;
 		ppc_jit_aarch64_flush();
@@ -678,14 +315,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=full-cache-flush PASS\n");
-		watch_sp_slots("case2");
 	}
 
 	/* =========================================================================
 	 * Case 3: Callee executes tlbie / mtsr / MSR flip remapping caller's EA
 	 * ========================================================================= */
 	if (ok) {
-		s_ras_crash_stage = "case3-setup";
 		const uint32_t PX = base + 0x00300000u; /* caller page EA */
 		const uint32_t PY = PX + 0x1000u;       /* callee page EA */
 		const uint32_t F1 = PX + 0x2000u;       /* physical frame 1 for PX */
@@ -744,7 +379,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		put_mem(host_py, 0x304u, PPC_BLR);
 
 		auto compile_keyed = [&](uint32_t pc, uint32_t key, uint8_t *host_pg, ppc_jit_block &b) -> bool {
-			s_ras_crash_step = pc;
 			b = {};
 			ppc_jit_aarch64_xlate_prepare(pc, key, host_pg);
 			const bool res = ppc_jit_aarch64_compile(pc, ram, size, &b) && b.code && b.complete;
@@ -764,7 +398,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			raw[PPCR_SPCFLAGS / 4] = 0;
 			for (int step = 0; step < 32; ++step) {
 				const uint32_t cur = raw[PPCR_PC / 4];
-				s_ras_crash_step = cur;
 				if (cur == stop_pc)
 					return true;
 				const bool on_px = (cur & 0xfffff000u) == PX;
@@ -788,26 +421,19 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		/* (a) Warm CALLER -> CALLEE -> RET_PC on F1 (+11) */
 		ppc_jit_block b1 = {}, b2 = {}, b3 = {};
-		s_ras_crash_stage = "case3a-compile-ret";
 		ok = ok && require(compile_keyed(RET_PC, K_F1, host_f1, b1), "xl-compile-ret-f1");
-		s_ras_crash_stage = "case3a-compile-callee";
 		ok = ok && require(compile_keyed(CALLEE, K_PY, host_py, b2), "xl-compile-callee");
-		s_ras_crash_stage = "case3a-compile-caller";
 		ok = ok && require(compile_keyed(CALLER, K_F1, host_f1, b3), "xl-compile-caller");
-		s_ras_crash_stage = "case3a-set-memo";
 		set_memo(PX, 0, K_F1, g_guest_tlb_fetch_epoch);
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		raw[PPCR_GPR(3) / 4] = 0;
 		raw[PPCR_GPR(4) / 4] = 0;
-		s_ras_crash_stage = "case3a-run";
 		ok = ok && require(run_xl_until(CALLER, XL_DONE, IR, K_F1, host_f1, K_PY), "xl-warm-f1");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 11u && raw[PPCR_GPR(4) / 4] == 1u, "xl-warm-f1-vals");
-		watch_sp_slots("case3a");
 
 		/* (b) Real PPC tlbie inside callee + remap PX from F1 -> F2 before blr returns!
 		 * Point CALLER at CALLEE_TLBIE, run up to CALLEE_TLBIE+4 (after tlbie ran and bumped
 		 * g_guest_tlb_fetch_epoch), remap memo PX -> F2, then resume at blr. */
-		s_ras_crash_stage = "case3b";
 		ppc_jit_aarch64_flush();
 		put_mem(host_f1, 0x100u, ppc_bl(CALLER, CALLEE_TLBIE));
 		set_memo(PX, 0, K_F1, g_guest_tlb_fetch_epoch);
@@ -829,10 +455,8 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		ok = ok && require(run_xl_until(CALLEE_TLBIE + 4u, XL_DONE, IR, K_F2, host_f2, K_PY), "xl-tlbie-return-f2");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 22u, "xl-tlbie-r3-22");
-		watch_sp_slots("case3b");
 
 		/* (c) Real PPC mtsr inside callee + remap PX -> F3 before blr returns! */
-		s_ras_crash_stage = "case3c";
 		ppc_jit_aarch64_flush();
 		put_mem(host_f1, 0x100u, ppc_bl(CALLER, CALLEE_MTSR));
 		set_memo(PX, 0, K_F1, g_guest_tlb_fetch_epoch);
@@ -850,12 +474,10 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		ok = ok && require(run_xl_until(CALLEE_MTSR + 4u, XL_DONE, IR, K_F3, host_f3, K_PY), "xl-mtsr-return-f3");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 33u, "xl-mtsr-r3-33");
-		watch_sp_slots("case3c");
 
 		/* (d) In-invoke epoch bump and MSR[PR] flip check: compile CALLER->CALLEE
 		 * where CALLEE runs under same-invoke chain, then flip MSR[PR] so blr
 		 * must NOT match a PR=0 RAS entry (or stale F1 block). */
-		s_ras_crash_stage = "case3d";
 		ppc_jit_aarch64_flush();
 		put_mem(host_f1, 0x100u, ppc_bl(CALLER, CALLEE));
 		const uint32_t K_PY_PR = PY | 2u;
@@ -879,14 +501,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=tlbie-mtsr-remap PASS\n");
-		watch_sp_slots("case3d");
 	}
 
 	/* =========================================================================
 	 * Case 4: 100-deep recursion, longjmp mismatched mtlr/blr, bcl 20,31,.+4
 	 * ========================================================================= */
 	if (ok) {
-		s_ras_crash_stage = "case4";
 		ns_xlate_requested = 0;
 		ns_xlate_armed = 0;
 		ppc_jit_aarch64_flush();
@@ -928,7 +548,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 0u &&
 		                   raw[PPCR_GPR(4) / 4] == 100u &&
 		                   raw[PPCR_GPR(1) / 4] == STACK_TOP, "rec-100-result");
-		watch_sp_slots("case4a");
 
 		/* Subcase 4b: Longjmp-style mismatched mtlr/blr (A -> B -> C -> D; D jumps to PAD) */
 		const uint32_t FA = CODE + 0x500u;
@@ -971,7 +590,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ok = ok && require(run_flat_until(FA, DONE, 256), "longjmp-run");
 			ok = ok && require(raw[PPCR_GPR(5) / 4] == 51u && raw[PPCR_GPR(6) / 4] == 0u, "longjmp-result");
 		}
-		watch_sp_slots("case4b");
 
 		/* Subcase 4c: bcl 20,31,.+4 (PIC LR-grab with no matching blr), 100 iterations */
 		const uint32_t PIC_MAIN = CODE + 0x600u;
@@ -1011,14 +629,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=deep-recursion-longjmp-pic PASS\n");
-		watch_sp_slots("case4c");
 	}
 
 	/* =========================================================================
 	 * Case 5: Cross-thread spcflags arrival during tight bl/blr call loop
 	 * ========================================================================= */
 	if (ok) {
-		s_ras_crash_stage = "case5";
 		ns_xlate_requested = 0;
 		ns_xlate_armed = 0;
 		ppc_jit_aarch64_flush();
@@ -1093,14 +709,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		}
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=cross-thread-spcflags-loop PASS\n");
-		watch_sp_slots("case5");
 	}
 
 	/* =========================================================================
 	 * Case 6: RAS census counters (when NS_JIT_RAS_CENSUS=1)
 	 * ========================================================================= */
 	if (ok && jit_ras_census_enabled()) {
-		s_ras_crash_stage = "case6";
 		const uint32_t ROMB = 0x50000000u, ROMSZ = 0x00400000u;
 		uint8_t *rom = (uint8_t *)calloc(1, ROMSZ);
 		ok = ok && require(rom != NULL, "census-alloc-rom");
@@ -1169,15 +783,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		}
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=ras-census PASS\n");
-		watch_sp_slots("case6");
 	}
 
 	/* =========================================================================
 	 * Case 7: Host RAS telemetry, in-invoke epoch/mode invalidation, and rollback
 	 * ========================================================================= */
 	if (ok) {
-		s_ras_crash_stage = "case7";
-		s_ras_crash_step = 0;
 		uint8_t *raw_bytes = (uint8_t *)(void *)regs;
 		auto ras_top_ref = [&]() -> uint32_t & {
 			return *(uint32_t *)(raw_bytes + PPC_JIT_PPCR_RAS_TOP);
@@ -1211,7 +822,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			const uint32_t K_PX = PX | 1u;
 			const uint32_t IR = 0x20u, PR = 0x4000u;
 			put(BLR_PC, PPC_BLR);
-			s_ras_crash_step = BLR_PC;
 			ppc_jit_block b_blr = {};
 			ppc_jit_aarch64_xlate_prepare(BLR_PC, K_PX, ram + (PX - base));
 			const bool comp_ok = ppc_jit_aarch64_compile(BLR_PC, ram, size, &b_blr) && b_blr.code && b_blr.complete;
@@ -1229,7 +839,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
 			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] == ep_miss_0 + 1u, "ras-stale-epoch-missed");
 			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-stale-epoch-clean-exit");
-			watch_sp_slots("case7a");
 
 			/* (b) MSR[PR] flip (saved IR, live IR|PR) -> MUST miss with JIT_HOST_RAS_MISS_EPOCH */
 			const uint64_t ep_miss_1 = s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH];
@@ -1241,7 +850,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
 			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] == ep_miss_1 + 1u, "ras-pr-flip-missed");
 			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-pr-flip-clean-exit");
-			watch_sp_slots("case7b");
 
 			/* (c) Pending spcflag bit 11 (deferred flush) -> MUST miss with JIT_HOST_RAS_MISS_FLAGS */
 			const uint64_t fl_miss_0 = s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS];
@@ -1253,7 +861,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
 			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS] == fl_miss_0 + 1u, "ras-flush-flag-missed");
 			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-flush-flag-clean-exit");
-			watch_sp_slots("case7c");
 
 			ns_xlate_requested = 0;
 			ns_xlate_armed = 0;
@@ -1273,7 +880,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 				put(CR_CALLEE, ppc_addi(3, 3, 10));
 				put(CR_CALLEE + 4u, PPC_BLR);
 				put(CR_HALT, 0x60000000u); /* nop */
-				s_ras_crash_step = CR_CALLER;
 
 				ppc_jit_block b1 = {}, b2 = {}, b3 = {};
 				bool cr_ok = ppc_jit_aarch64_compile(CR_CALLEE, ram, size, &b1) && b1.code &&
@@ -1301,7 +907,6 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 				                   s_host_ras.hits >= ras_hits_0 + 1u && ras_top_ref() == 0u,
 				                   "ras-cr-bl-exec-hit");
 			}
-			watch_sp_slots("case7d");
 		} else {
 			/* Exact rollback when NS_JIT_HOST_RAS=0 */
 			ok = ok && require(s_host_ras.sites_bl == 0 && s_host_ras.sites_blr == 0 &&
@@ -1310,12 +915,9 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		jit_host_ras_report("selftest");
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=host-ras-verify PASS\n");
-		watch_sp_slots("host-ras-report-before-cleanup");
 	}
 
 	/* Restore all global state */
-	s_ras_crash_stage = "cleanup";
-	s_ras_crash_step = 0;
 	ppc_jit_aarch64_flush();
 	ppc_jit_aarch64_set_rom_range(saved_rom_base, saved_rom_size, saved_rom_host);
 	ns_xlate_requested = saved_xl_req;

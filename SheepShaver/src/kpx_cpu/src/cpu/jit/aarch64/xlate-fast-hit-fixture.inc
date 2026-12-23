@@ -637,7 +637,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			                 : "+r"(x0_r), "+r"(w12_p)
 			                 : "r"(x16_f)
 			                 : "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
-			                   "x13","x14","x15","x17","x30","memory","cc");
+			                   "x13","x14","x15","x17",
+#if !defined(__APPLE__)
+			                   "x18",
+#endif
+			                   "x30","memory","cc");
 		};
 		/* Invoke a block's chain_code directly inside a standard JIT callee-saved frame
 		 * with x19 = JIT_MEM_BASE, x20 = regs, and x12 poisoned to simulate a predecessor
@@ -666,6 +670,9 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				:
 				: "x4","x5","x6","x7","x8","x9","x10","x11","x12",
 				  "x13","x14","x15","x16","x17",
+#if !defined(__APPLE__)
+				  "x18",
+#endif
 				  "v0","v1","v2","v3","v4","v5","v6","v7",
 				  "v8","v9","v10","v11","v12","v13","v14","v15",
 				  "v16","v17","v18","v19","v20","v21","v22","v23",
@@ -1206,7 +1213,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					: "+r"(x0_r), "=r"(nzcv_after)
 					: "r"(nzcv_before), "r"(x16_f)
 					: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12",
-					  "x13","x14","x15","x17","x30","memory","cc");
+					  "x13","x14","x15","x17",
+#if !defined(__APPLE__)
+					  "x18",
+#endif
+					  "x30","memory","cc");
 			}
 			s_xlfh_fx_aperture = false;
 			counts(m1, fi1, sl1);
@@ -1640,7 +1651,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						: "+r"(x0_r), "=r"(nzcv_after)
 						: "r"(nzcv_before), "r"(x16_f)
 						: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12",
-						  "x13","x14","x15","x17","x30","memory","cc");
+						  "x13","x14","x15","x17",
+#if !defined(__APPLE__)
+						  "x18",
+#endif
+						  "x30","memory","cc");
 				}
 				s_xlfh_fx_aperture = false;
 				counts(m1, fi1, sl1);
@@ -3024,7 +3039,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				                 : "+r"(x0_r), "+r"(x13_p), "+r"(x14_p)
 				                 : "r"(x16_f)
 				                 : "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
-				                   "x12","x15","x17","x30","memory","cc");
+				                   "x12","x15","x17",
+#if !defined(__APPLE__)
+				                   "x18",
+#endif
+				                   "x30","memory","cc");
 			}
 			counts(m1, fi1, sl1);
 			const uint32_t got_sa = ((uint32_t)host_of[F + 0x110u] << 24) | ((uint32_t)host_of[F + 0x111u] << 16) |
@@ -3251,7 +3270,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						: [qin]"r"(q_in), [qout]"r"(q_out),
 						  [ea]"r"(ea_arg), [fl]"r"(flags_arg), [rp]"r"(regs),
 						  [wnzcv]"r"(want_nzcv), [stub]"r"((const void *)&ns_xlate_jit_miss_stub)
-						: "x9", "x10", "x16", "x17", "x20", "x30",
+						: "x9", "x10", "x16", "x17",
+#if !defined(__APPLE__)
+						  "x18",
+#endif
+						  "x20", "x30",
 						  "v0","v1","v2","v3","v4","v5","v6","v7",
 						  "v8","v9","v10","v11","v12","v13","v14","v15",
 						  "v16","v17","v18","v19","v20","v21","v22","v23",
@@ -3849,7 +3872,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						"ldp d14, d15, [x11, #48]\n"
 						:
 						: [fn] "r"(fn), [arg] "r"(arg), [br] "r"(p_br), [in] "r"(p_in), [out] "r"(p_out), [sv] "r"(p_sv)
-						: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","x30",
+						: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17",
+#if !defined(__APPLE__)
+						  "x18",
+#endif
+						  "x30",
 						  "v0","v1","v2","v3","v4","v5","v6","v7",
 						  "v16","v17","v18","v19","v20","v21","v22","v23",
 						  "v24","v25","v26","v27","v28","v29","v30","v31",

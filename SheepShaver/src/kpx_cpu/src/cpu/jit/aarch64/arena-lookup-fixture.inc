@@ -808,7 +808,11 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					:
 					: [fn] "r"(fn), [r] "r"(r)
 					: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
-					  "x12","x13","x14","x15","x16","x17","x21","x22","x23","x24","x25",
+					  "x12","x13","x14","x15","x16","x17",
+#if !defined(__APPLE__)
+					  "x18",
+#endif
+					  "x21","x22","x23","x24","x25",
 					  "x30","memory","cc");
 			}
 		};
