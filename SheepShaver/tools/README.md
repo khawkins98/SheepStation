@@ -676,9 +676,10 @@ requests can finish in the original interpreter without starting a capture.
 Why it matters: a guest sitting on a modal dialog and a guest parked in the NanoKernel are INDISTINGUISHABLE under log-only instrumentation — neither emits `[READY]`. Make the schedule dense at the start: frames that change and then stop are the instrument proving itself on the very arm under test, which is how you separate "the guest rendered nothing" from "my capture failed". Run it with the e2e venv python (it needs `vncdotool` + Pillow).
 
 `vnc-cursor-probe.py <port>` — asks our VNC server, at the RFB wire level, what it sends for the
-cursor. **Use it whenever a cursor question involves a real client**, because the e2e harness
-drives vncdotool, which never requests the cursor pseudo-encoding (`-239`) and is therefore
-structurally blind to the negotiated path noVNC (and SheepStation) actually use. This client
+cursor. **Use it whenever a cursor question involves a real client** when driving legacy
+vncdotool-based probes (e2e itself defaults to shm/RpcConsole without vncdotool): vncdotool never
+requests the cursor pseudo-encoding (`-239`) and is therefore structurally blind to the negotiated
+path noVNC (and SheepStation) actually use. This client
 negotiates `-239`/`-240`/`-232` explicitly and reports the rects that come back, including the
 cursor's **hotspot** — worth reading, not just the count, since a top-left/hotspot mix-up renders
 the pointer offset while every other signal still looks healthy ([#636](https://github.com/khawkins98/NewSheep/issues/636)/[#431](https://github.com/khawkins98/NewSheep/issues/431)). No dependencies.

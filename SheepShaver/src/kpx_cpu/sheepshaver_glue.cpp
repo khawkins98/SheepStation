@@ -7902,7 +7902,7 @@ uint32 sheepshaver_cpu::execute_macos_code(uint32 tvect, int nargs, uint32 const
 }
 
 // Execute ppc routine
-inline void sheepshaver_cpu::execute_ppc(uint32 entry)
+void sheepshaver_cpu::execute_ppc(uint32 entry)
 {
 	// Save branch registers
 	uint32 saved_lr = lr();

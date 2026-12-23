@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 7d851d9d07c2f729107cd29ea512f22d8373d5de -->
+<!-- RIGHT-NOW-VERIFIED-AT: 3e31ee3281538847cf7490ddf59259f3d665906c -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> is integrated through `7d851d9d0` (Waves 0-5 and RC4 hardening). Older commit IDs missing from this
+> is integrated through `3e31ee328` (Waves 0-5 and RC4 hardening). Older commit IDs missing from this
 > history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 7d851d9d07c2f729107cd29ea512f22d8373d5de..origin/main
+> git fetch && git log --oneline 3e31ee3281538847cf7490ddf59259f3d665906c..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -19,7 +19,7 @@
   model; Virtual Memory follows Mac OS's Memory control panel by default on `128`/`256`/`512`/
   `768 MiB` RAM (with `1024 MiB` VM-off), native NVRAM persists PRAM across restarts, and
   **Special → Restart** resets in place on the same PID.
-- **RC4 architectural consolidation (`#98`, Waves 0-5 + RC4 hardening through `7fe78090`):**
+- **RC4 architectural consolidation (`#98`, Waves 0-5 + RC4 hardening through `3e31ee32`):**
   - **Native Rust launcher & disk helpers (`#98` 1A-1B):** `SheepStation.app` spawns
     `SheepStation Machine.app` directly in Rust with kernel `flock` lease custody (`ns_flock`
     `LOCK_SH` holder custody + refcounted same-PID inherit) and bounded native HFS+, APM, ATA
@@ -46,7 +46,7 @@
     `docs/dev/MAINTAINER-RUNBOOK.md`.
   - **Single-source schemas (`#98` 6A-6C):** Automated Rust/TS IPC codegen (`ipc_codegen.rs`), backend-owned
     RAM/VM/Architecture DTOs, and declarative `tools/rpc_schema.json` -> C/Rust/Python codegen.
-- **RC4 Guest-Driving API & Wave 5 Hardening (`#154`, `#156`-`#163`, `7fe78090`):**
+- **RC4 Guest-Driving API & Wave 5 Hardening (`#154`, `#156`-`#163`, `3e31ee32`):**
   - **Native console default (`#156`):** `resolve_console_transport()` defaults to `shm` (`RpcConsole`
     over owner-bound C2.0 RPC + `CONSOLE_FRAME` SHM), `vncdotool` test dependencies are retired, and
     `--without-vnc` is qualified on 9.2.2 x `v02.28` (`docs/dev/W4-VNC-RETIRE-RECEIPT.md`).

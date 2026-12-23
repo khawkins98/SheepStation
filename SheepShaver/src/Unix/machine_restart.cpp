@@ -1456,6 +1456,10 @@ NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {};
 }
 extern "C" void ns_m18_vm_shadow_request_jit_flush(void)
 { ns_jit_flush_latch_request(&ns_m18_vm_shadow_jit_flush_pending, 1u, NS_JIT_LATCH_VM_SHADOW); }
+extern "C" volatile uint32_t ns_s1_cache_flush_pending;
+extern "C" void ns_s1_request_jit_flush(void)
+{ ns_jit_flush_latch_request(&ns_s1_cache_flush_pending, 1u, NS_JIT_LATCH_S1A); }
+extern "C" bool ns_s1_activate_now(void) { return false; }
 extern "C" void ns_m18_emu_write16(uint32, uint16) { }
 extern "C" void ns_m18_emu_write8(uint32, uint8) { }
 extern "C" uint64 ns_m18_natmem_emu_topup(uint32, uint32) { return 0; }

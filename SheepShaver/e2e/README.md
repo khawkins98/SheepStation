@@ -2402,9 +2402,11 @@ measurement rather than a pass/fail:
 - **Use the harness venv.** `e2e/.venv/bin/python3 e2e/run_ati_video.py …`. Plain `python3` dies
   with `ModuleNotFoundError` for the harness dependencies (`PIL`, `imagehash`, `machfs`, etc.)
   before anything boots (`shm` / `RpcConsole` is the default transport; `vncdotool` is retired).
-- **`--env` is a REPEATED flag here** (`--env A=1 --env B=2`). Only `ss-slot-boot.sh` takes one
-  space-separated string. Both harnesses now reject a whitespace-bearing value rather than booting
-  a wrong config — but zsh also will not word-split an unquoted `$e`, so building the flags in a
+- **`--env` is a REPEATED flag here** (`--env A=1 --env B=2`). Both `sheep boot` and
+  `ss-slot-boot.sh` take repeatable `--env K=V` (`ss-slot-boot.sh` deprecates legacy
+  space-separated `--env 'A=1 B=2'` with a warning, and `sheep` refuses whitespace-separated
+  multi-var strings). Both harnesses reject a whitespace-bearing value rather than booting
+  a wrong config, and zsh also will not word-split an unquoted `$e`, so building the flags in a
   shell variable still passes them as one argument.
 - **Probe output is NOT on stdout.** stdout carries the sweep line only; everything else lands in
   the run log. Find the run by parsing the launcher's own line, never by recency —
