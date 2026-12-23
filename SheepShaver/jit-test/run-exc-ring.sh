@@ -251,10 +251,15 @@ for mode in interp jit; do
 done
 
 # ---- dsi: a PTE protection store fault records DAR/DSISR. JIT-only, as in its lane. ---
-run_mmu dsi.jit jit native-pte-protection-stw "$DSI_HEX" 1 NS_EXC_RING=8
-check_row dsi.jit \
-    "vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=${DSI_HEX%% *}" \
-    seen=1 admitted=1 0300=1
+# native-pte-protection-stw requires Darwin arm64 NATMEM_EMU layout.
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+    run_mmu dsi.jit jit native-pte-protection-stw "$DSI_HEX" 1 NS_EXC_RING=8
+    check_row dsi.jit \
+        "vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=${DSI_HEX%% *}" \
+        seen=1 admitted=1 0300=1
+else
+    echo "EXC-RING-VECTOR dsi.jit SKIP (requires Darwin arm64 NATMEM_EMU layout)"
+fi
 
 # ---- M1: sc arguments. r0/r3-r6 are what the guest issued `sc` with; r5 renders as an --
 # OSType. li r0,0x3f; lis/ori r5,'AltR'; li r3,1; li r4,2; li r6,-1; sc.
