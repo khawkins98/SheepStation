@@ -37,6 +37,10 @@
 
 #ifndef NS_EXIT_DUMPS_NO_DLADDR
 #include <dlfcn.h>
+
+extern "C" {
+extern void *__dso_handle __attribute__((weak));
+}
 #endif
 
 #include "ns_exit_dumps.h"
@@ -78,28 +82,58 @@ int      g_expected_count = 0;
 int      g_expected_overflow = 0;
 
 typedef int (*atexit_fn_t)(void (*)(void));
-atexit_fn_t g_real_atexit = 0;
-int         g_real_atexit_resolved = 0;
-int         g_real_atexit_missing  = 0;
+typedef int (*cxa_atexit_fn_t)(void (*)(void *), void *, void *);
+atexit_fn_t     g_real_atexit = 0;
+cxa_atexit_fn_t g_real_cxa_atexit = 0;
+int             g_real_atexit_resolved = 0;
+int             g_real_atexit_missing  = 0;
 
-atexit_fn_t real_atexit(void)
+#ifndef NS_EXIT_DUMPS_NO_DLADDR
+static void cxa_atexit_trampoline(void *arg)
+{
+	if (arg) {
+		__extension__ typedef void (*fn_t)(void);
+		fn_t fn = __extension__ reinterpret_cast<fn_t>(arg);
+		fn();
+	}
+}
+#endif
+
+int forward_atexit(void (*fn)(void))
 {
 	if (!g_real_atexit_resolved) {
 		g_real_atexit_resolved = 1;
 #ifndef NS_EXIT_DUMPS_NO_DLADDR
-		g_real_atexit = (atexit_fn_t)dlsym(RTLD_NEXT, "atexit");
-#endif
+		g_real_atexit = __extension__ (atexit_fn_t)dlsym(RTLD_NEXT, "atexit");
 		if (!g_real_atexit) {
+			/* Linux glibc puts atexit in libc_nonshared.a rather than exporting it
+			 * from libc.so.6, so fall back to __cxa_atexit with a typed trampoline. */
+			g_real_cxa_atexit = __extension__ (cxa_atexit_fn_t)dlsym(RTLD_NEXT, "__cxa_atexit");
+		}
+#endif
+		if (!g_real_atexit && !g_real_cxa_atexit) {
 			/* Loud, not silent: without a forward target every NORMAL exit would lose
 			 * its dumps, which is the very failure this file exists to remove. */
 			g_real_atexit_missing = 1;
 			fprintf(stderr, "[DUMP-REGISTRY] FATAL-INSTRUMENT: dlsym(RTLD_NEXT, \"atexit\") "
-			        "failed -- exit dumps are recorded but NOT forwarded to libc; only the "
-			        "_exit() bypass path will run them\n");
+			        "and \"__cxa_atexit\" failed -- exit dumps are recorded but NOT "
+			        "forwarded to libc; only the _exit() bypass path will run them\n");
 			fflush(stderr);
 		}
 	}
-	return g_real_atexit;
+	if (g_real_atexit)
+		return g_real_atexit(fn);
+#ifndef NS_EXIT_DUMPS_NO_DLADDR
+	if (g_real_cxa_atexit) {
+		if (!fn)
+			return -1;
+		static_assert(sizeof(void *) == sizeof(void (*)(void)),
+		              "POSIX function pointer must fit in void *");
+		void *const dso = &__dso_handle ? static_cast<void *>(&__dso_handle) : NULL;
+		return g_real_cxa_atexit(cxa_atexit_trampoline, __extension__ (void *)fn, dso);
+	}
+#endif
+	return 0;   /* recorded; the bypass path will still run it */
 }
 
 /* Best-effort symbolisation. dladdr resolves exported symbols; file-static functions and
@@ -216,10 +250,7 @@ int expected_missing_count(void)
 extern "C" int atexit(void (*fn)(void))
 {
 	record(0, fn);
-	atexit_fn_t real = real_atexit();
-	if (!real)
-		return 0;   /* recorded; the bypass path will still run it */
-	return real(fn);
+	return forward_atexit(fn);
 }
 
 /* ---- public API ------------------------------------------------------------------ */
@@ -233,8 +264,7 @@ extern "C" int NSExitDumpRegisterNamed(const char *name, void (*fn)(void))
 	/* record() may have named entry idx; forward WITHOUT re-recording. */
 	if (idx < g_count && g_tab[idx].fn == fn)
 		g_tab[idx].name = name;
-	atexit_fn_t real = real_atexit();
-	return real ? real(fn) : 0;
+	return forward_atexit(fn);
 }
 
 // Strong counterpart of the standalone trace ring's weak libc fallback. The
@@ -288,8 +318,7 @@ extern "C" int NSExitDumpRegisterNoRescue(const char *name, const char *why,
 		}
 		g_tab[idx].no_rescue_why = why ? why : "caller-declared";
 	}
-	atexit_fn_t real = real_atexit();
-	return real ? real(fn) : 0;
+	return forward_atexit(fn);
 }
 
 extern "C" void NSExitDumpBarrier(void)
@@ -444,7 +473,8 @@ extern "C" void NSExitDumpCensus(const char *tag)
 	        g_rescued, g_no_rescue, g_overflow, g_expected_count,
 	        missing_status,
 	        g_expected_overflow,
-	        g_real_atexit_missing ? "MISSING" : (g_real_atexit ? "ok" : "unused"));
+	        g_real_atexit_missing ? "MISSING"
+	                              : ((g_real_atexit || g_real_cxa_atexit) ? "ok" : "unused"));
 	fflush(stderr);
 }
 

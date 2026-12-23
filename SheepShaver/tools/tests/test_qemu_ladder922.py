@@ -956,20 +956,18 @@ int main(int argc, char **argv) {
             self.assertEqual(r2p.stderr.count("[EXC-CENSUS] total "), 1, r2p.stderr)
             self.assertEqual(r2p.stderr.count("[EXC-CENSUS] first_t "), 1, r2p.stderr)
 
-            # Mode 3: normal return via libc atexit forwarding (Darwin only: Linux glibc puts
-            # atexit in libc_nonshared.a, so dlsym(RTLD_NEXT, "atexit") has no target; see
-            # test_fatal_exit_dumps.py).
-            if sys.platform == "darwin":
-                r3a = subprocess.run([str(exe), "normal_atexit"], capture_output=True, text=True,
-                                     env={**base_env, "NS_EXC_CENSUS": "1", "NS_TERM_DUMP": "1"}, timeout=30)
-                self.assertEqual(r3a.returncode, 0, r3a.stderr)
-                self.assertEqual(r3a.stderr.count("[EXC-CENSUS] total "), 1, r3a.stderr)
-                self.assertEqual(r3a.stderr.count("[EXC-CENSUS] first_t "), 1, r3a.stderr)
-                self.assertNotIn("NS_TERM_DUMP=1 is required", r3a.stderr)
-                parsed3 = L.parse_main_log(r3a.stderr.splitlines())
-                self.assertEqual(parsed3["exc_census"], {"dec": 0, "ext": 0, "sc": 1, "program": 0})
-                self.assertIsNotNone(parsed3["exc_first_t"]["sc"])
-                self.assertIsNone(parsed3["exc_first_t"]["ext"])
+            # Mode 3: normal return via libc atexit forwarding (Darwin atexit or Linux
+            # glibc __cxa_atexit fallback).
+            r3a = subprocess.run([str(exe), "normal_atexit"], capture_output=True, text=True,
+                                 env={**base_env, "NS_EXC_CENSUS": "1", "NS_TERM_DUMP": "1"}, timeout=30)
+            self.assertEqual(r3a.returncode, 0, r3a.stderr)
+            self.assertEqual(r3a.stderr.count("[EXC-CENSUS] total "), 1, r3a.stderr)
+            self.assertEqual(r3a.stderr.count("[EXC-CENSUS] first_t "), 1, r3a.stderr)
+            self.assertNotIn("NS_TERM_DUMP=1 is required", r3a.stderr)
+            parsed3 = L.parse_main_log(r3a.stderr.splitlines())
+            self.assertEqual(parsed3["exc_census"], {"dec": 0, "ext": 0, "sc": 1, "program": 0})
+            self.assertIsNotNone(parsed3["exc_first_t"]["sc"])
+            self.assertIsNone(parsed3["exc_first_t"]["ext"])
 
             # Mode 4 (portable): NS_TERM_DUMP unset or "0" emits NOTE (never [SAVEREC-DEPTH] WARN),
             # including saverec-only; NS_NVRAM_NATIVE_WIRE=1 suppresses the NOTE.

@@ -168,9 +168,6 @@ int main(int argc, char **argv) {
                                  and 'WITNESS generic' not in run.stderr
                                  and 'WITNESS held' not in run.stderr)
 
-    @unittest.skipUnless(sys.platform == "darwin",
-                         "UNMEASURED: real atexit forwarding requires Darwin export; "
-                         "Linux baseline dlsym(RTLD_NEXT, atexit) has no target")
     def test_normal_exit_uses_libc(self):
         output = self.run_case('normal')
         self.assertEqual(output.count('WITNESS diagnostic\n'), 1, output)
@@ -182,8 +179,8 @@ int main(int argc, char **argv) {
 class FatalDetlogIntegrationTest(unittest.TestCase):
     """Real recorder/registry/dispatcher, actual aborts; no guest/ROM/VM/medium.
 
-    Unrelated fixed-list reports are witnesses. Darwin alone can exercise this
-    interposer's real libc atexit forwarding; abort/rescue controls are portable.
+    Unrelated fixed-list reports are witnesses. Both Darwin (atexit) and Linux
+    glibc (__cxa_atexit fallback) exercise real libc atexit forwarding.
     """
     @classmethod
     def setUpClass(cls):
@@ -363,7 +360,6 @@ int main(int argc, char **argv) {
         if mode != 'normal': self.assertNotIn('WITNESS held', run.stderr)
         return run.stderr
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'UNMEASURED: real libc atexit forwarding requires Darwin')
     def test_normal_and_term_exit(self):
         for mode in ('normal','term'):
             with self.subTest(mode=mode):
@@ -519,11 +515,7 @@ int main(int argc,char**argv) {
         self.assertTrue(marker,run.stderr)
         self.assertNotIn('[TRACEBUF]',before)
         self.assertNotIn('copied-sentinel',before)
-        if sys.platform == 'darwin':
-            self.assertEqual(before,'',run.stderr)
-        # Linux may print the existing registry's missing-libc-atexit diagnostic;
-        # its manual fatal rescue is still real. No trace bytes may precede the
-        # marker on either platform. Normal forwarding remains Darwin-qualified.
+        self.assertEqual(before,'',run.stderr)
         return run.stderr
 
     def test_controlled_fatal_actual_buffered_sentinel(self):
@@ -548,7 +540,6 @@ int main(int argc,char**argv) {
             self.assertNotIn('copied-sentinel',out)
             if mode == 'unarmed': self.assertNotIn('ns_tracebuf_exit_flush',out)
 
-    @unittest.skipUnless(sys.platform == 'darwin','UNMEASURED: real libc atexit forwarding requires Darwin')
     def test_normal_term_and_manual_no_duplicate(self):
         for mode in ('normal','normal-manual','term-early','term-late'):
             with self.subTest(mode=mode):

@@ -13,10 +13,24 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <assert.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #include "ns_exit_dumps.h"
+
+static int g_child_pipe_fd = -1;
+static void child_write_char(char ch)
+{
+	if (g_child_pipe_fd >= 0) {
+		const ssize_t n = write(g_child_pipe_fd, &ch, 1);
+		assert(n == 1);
+	}
+}
+static void child_first(void)  { child_write_char('1'); }
+static void child_second(void) { child_write_char('2'); }
+static void child_held(void)   { child_write_char('H'); }
 
 static int ran_pre_a = 0, ran_pre_b = 0, ran_post = 0, ran_foreign = 0;
 
@@ -35,6 +49,56 @@ static void overflow_target(void) { }
 
 int main(void)
 {
+	/* 0. Real normal-exit libc forwarding (atexit on macOS, __cxa_atexit fallback on
+	 *    Linux glibc) runs in a clean child BEFORE any parent registration. */
+	{
+		int order_pipe[2], err_pipe[2];
+		assert(pipe(order_pipe) == 0);
+		assert(pipe(err_pipe) == 0);
+		fflush(NULL);
+		const pid_t pid = fork();
+		assert(pid >= 0);
+		if (pid == 0) {
+			close(order_pipe[0]);
+			close(err_pipe[0]);
+			assert(dup2(err_pipe[1], STDERR_FILENO) >= 0);
+			close(err_pipe[1]);
+			g_child_pipe_fd = order_pipe[1];
+			assert(atexit(child_first) == 0);
+			assert(NS_EXIT_DUMP(child_second) == 0);
+			assert(NSExitDumpRegisterNoRescue("child_held", "normal-exit-test",
+			                                  child_held) == 0);
+			NSExitDumpCensus("child-normal-exit");
+			exit(0);
+		}
+		close(order_pipe[1]);
+		close(err_pipe[1]);
+		char order[16] = {};
+		size_t order_len = 0;
+		while (order_len + 1 < sizeof(order)) {
+			const ssize_t n = read(order_pipe[0], order + order_len,
+			                       sizeof(order) - 1 - order_len);
+			if (n <= 0) break;
+			order_len += (size_t)n;
+		}
+		close(order_pipe[0]);
+		char errbuf[1024] = {};
+		size_t err_len = 0;
+		while (err_len + 1 < sizeof(errbuf)) {
+			const ssize_t n = read(err_pipe[0], errbuf + err_len,
+			                       sizeof(errbuf) - 1 - err_len);
+			if (n <= 0) break;
+			err_len += (size_t)n;
+		}
+		close(err_pipe[0]);
+		int st = 0;
+		assert(waitpid(pid, &st, 0) == pid);
+		assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+		assert(strcmp(order, "H21") == 0);
+		assert(strstr(errbuf, "forward=ok") != NULL);
+		assert(strstr(errbuf, "FATAL-INSTRUMENT") == NULL);
+	}
+
 	/* 1. A fresh process has intercepted nothing. This is the "nothing was registered"
 	 *    rendering -- distinct from "the registry never ran", which is the ABSENCE of a
 	 *    census line and cannot be expressed as a number. */
