@@ -3810,52 +3810,52 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				__attribute__((noinline)) static void run(ppc_jit_entry_fn fn, void *arg) {
 					ppc_jit_invoke(fn, arg);
 				}
-			};
-			auto call_check_d8_d15 = [](ppc_jit_entry_fn fn, void *arg, bool &d_ok) {
-				static const uint64_t d_in[8] = {
-					0x3ff1234567890008ull, 0x3ff1234567890009ull,
-					0x3ff123456789000aull, 0x3ff123456789000bull,
-					0x3ff123456789000cull, 0x3ff123456789000dull,
-					0x3ff123456789000eull, 0x3ff123456789000full,
-				};
-				uint64_t d_out[8] = {};
-				uint64_t d_save[8] = {};
-				typedef void (*bridge_fn_t)(ppc_jit_entry_fn, void *);
-				register ppc_jit_entry_fn x0_fn asm("x0") = fn;
-				register void *x1_arg asm("x1") = arg;
-				register bridge_fn_t x16_br asm("x16") = &InvokeBridge::run;
-				register const uint64_t *x9_in asm("x9") = d_in;
-				register uint64_t *x10_out asm("x10") = d_out;
-				register uint64_t *x11_save asm("x11") = d_save;
-				asm volatile(
-					"stp d8,  d9,  [%[sv], #0]\n"
-					"stp d10, d11, [%[sv], #16]\n"
-					"stp d12, d13, [%[sv], #32]\n"
-					"stp d14, d15, [%[sv], #48]\n"
-					"ldp d8,  d9,  [%[in], #0]\n"
-					"ldp d10, d11, [%[in], #16]\n"
-					"ldp d12, d13, [%[in], #32]\n"
-					"ldp d14, d15, [%[in], #48]\n"
-					"stp %[out], %[sv], [sp, #-16]!\n"
-					"blr %[br]\n"
-					"ldp %[out], %[sv], [sp], #16\n"
-					"stp d8,  d9,  [%[out], #0]\n"
-					"stp d10, d11, [%[out], #16]\n"
-					"stp d12, d13, [%[out], #32]\n"
-					"stp d14, d15, [%[out], #48]\n"
-					"ldp d8,  d9,  [%[sv], #0]\n"
-					"ldp d10, d11, [%[sv], #16]\n"
-					"ldp d12, d13, [%[sv], #32]\n"
-					"ldp d14, d15, [%[sv], #48]\n"
-					: "+r"(x0_fn), "+r"(x1_arg), [br] "+r"(x16_br), [in] "+r"(x9_in), [out] "+r"(x10_out), [sv] "+r"(x11_save)
-					:
-					: "x2","x3","x4","x5","x6","x7","x8","x12","x13","x14","x15","x17","x30",
-					  "v0","v1","v2","v3","v4","v5","v6","v7",
-					  "v16","v17","v18","v19","v20","v21","v22","v23",
-					  "v24","v25","v26","v27","v28","v29","v30","v31",
-					  "cc","memory"
-				);
-				d_ok = (memcmp(d_in, d_out, sizeof d_in) == 0);
+				__attribute__((noinline)) static bool check_d8_d15(ppc_jit_entry_fn fn, void *arg) {
+					static const uint64_t d_in[8] = {
+						0x3ff1234567890008ull, 0x3ff1234567890009ull,
+						0x3ff123456789000aull, 0x3ff123456789000bull,
+						0x3ff123456789000cull, 0x3ff123456789000dull,
+						0x3ff123456789000eull, 0x3ff123456789000full,
+					};
+					uint64_t d_out[8] = {};
+					uint64_t d_save[8] = {};
+					typedef void (*bridge_fn_t)(ppc_jit_entry_fn, void *);
+					register ppc_jit_entry_fn x0_fn asm("x0") = fn;
+					register void *x1_arg asm("x1") = arg;
+					register bridge_fn_t x16_br asm("x16") = &InvokeBridge::run;
+					register const uint64_t *x9_in asm("x9") = d_in;
+					register uint64_t *x10_out asm("x10") = d_out;
+					register uint64_t *x11_save asm("x11") = d_save;
+					asm volatile(
+						"stp d8,  d9,  [%[sv], #0]\n"
+						"stp d10, d11, [%[sv], #16]\n"
+						"stp d12, d13, [%[sv], #32]\n"
+						"stp d14, d15, [%[sv], #48]\n"
+						"ldp d8,  d9,  [%[in], #0]\n"
+						"ldp d10, d11, [%[in], #16]\n"
+						"ldp d12, d13, [%[in], #32]\n"
+						"ldp d14, d15, [%[in], #48]\n"
+						"stp %[out], %[sv], [sp, #-16]!\n"
+						"blr %[br]\n"
+						"ldp %[out], %[sv], [sp], #16\n"
+						"stp d8,  d9,  [%[out], #0]\n"
+						"stp d10, d11, [%[out], #16]\n"
+						"stp d12, d13, [%[out], #32]\n"
+						"stp d14, d15, [%[out], #48]\n"
+						"ldp d8,  d9,  [%[sv], #0]\n"
+						"ldp d10, d11, [%[sv], #16]\n"
+						"ldp d12, d13, [%[sv], #32]\n"
+						"ldp d14, d15, [%[sv], #48]\n"
+						: "+r"(x0_fn), "+r"(x1_arg), [br] "+r"(x16_br), [in] "+r"(x9_in), [out] "+r"(x10_out), [sv] "+r"(x11_save)
+						:
+						: "x2","x3","x4","x5","x6","x7","x8","x12","x13","x14","x15","x17","x30",
+						  "v0","v1","v2","v3","v4","v5","v6","v7",
+						  "v16","v17","v18","v19","v20","v21","v22","v23",
+						  "v24","v25","v26","v27","v28","v29","v30","v31",
+						  "cc","memory"
+					);
+					return (memcmp(d_in, d_out, sizeof d_in) == 0);
+				}
 			};
 			/* Build a 22-VR block with distinct non-zero 128-bit lanes across V8..V29,
 			 * an XLATE TLB-miss load (ns_xlate_jit_miss_stub), and post-miss consumers. */
@@ -3922,9 +3922,9 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				bool ok_on = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
 				ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
 				bool d_ok = false;
-				uint64_t m0, fi0, sl0, m1, fi1, sl1;
+				uint64_t m0 = 0, fi0 = 0, sl0 = 0, m1 = 0, fi1 = 0, sl1 = 0;
 				counts(m0, fi0, sl0);
-				if (ok_on) call_check_d8_d15((ppc_jit_entry_fn)(void *)b.code, regs, d_ok);
+				if (ok_on) d_ok = InvokeBridge::check_d8_d15((ppc_jit_entry_fn)(void *)b.code, regs);
 				counts(m1, fi1, sl1);
 				sl_on = sl1 - sl0;
 				memcpy(r_on, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
@@ -3933,10 +3933,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				if (!ok_off || !ok_on || !d_ok || memcmp(r_on, r_off, sizeof r_on) != 0 ||
 				    memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0 ||
 				    sl_on != (uint64_t)(ro_v ? 1 : 0) || (kind == 0 && (m1 - m0) < 1)) {
-					fprintf(stderr, "[JIT-XLFH-SELFTEST]   24reg subcase %d FAIL ok=%d/%d d_ok=%d eq=%d sl=%llu miss=%llu\n",
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   24reg subcase %d FAIL ok=%d/%d d_ok=%d eq=%d sl=%llu sl0=%llu sl1=%llu miss=%llu\n",
 					        kind, (int)ok_off, (int)ok_on, (int)d_ok,
 					        memcmp(r_on, r_off, sizeof r_on) == 0 ? 1 : 0,
-					        (unsigned long long)sl_on, (unsigned long long)(m1 - m0));
+					        (unsigned long long)sl_on, (unsigned long long)sl0, (unsigned long long)sl1,
+					        (unsigned long long)(m1 - m0));
 					ok24 = false;
 				}
 			}
