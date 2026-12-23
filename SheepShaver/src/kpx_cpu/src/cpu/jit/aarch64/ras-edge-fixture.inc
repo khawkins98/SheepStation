@@ -116,7 +116,7 @@ static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
 	const uint32_t pc_val = s_ras_crash_step;
 	const uintptr_t cache_base = (uintptr_t)jit_cache_base;
 	const uintptr_t cache_wp = (uintptr_t)jit_cache_wp;
-	const uintptr_t si_addr = si ? (uintptr_t)si->si_addr : 0;
+	const uintptr_t fault_addr = si ? (uintptr_t)si->si_addr : 0;
 
 	b.push_str("[JIT-RAS-EDGE-CRASH] stage=");
 	b.push_str(stage ? stage : "(null)");
@@ -129,7 +129,7 @@ static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
 		b.push_dec(si->si_code);
 	}
 	b.push_str(" si_addr=");
-	b.push_hex64((uint64_t)si_addr);
+	b.push_hex64((uint64_t)fault_addr);
 	b.push_str(" jit_cache_base=");
 	b.push_hex64((uint64_t)cache_base);
 	b.push_str(" jit_cache_wp=");
@@ -191,7 +191,7 @@ static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
 	if (cache_base != 0 && cache_wp > cache_base && (cache_wp - cache_base) >= 4u &&
 	    fault_pc != 0 && (fault_pc & 3u) == 0u &&
 	    fault_pc >= (uint64_t)cache_base && fault_pc <= (uint64_t)cache_wp - 4u &&
-	    !(fault_pc == (uint64_t)si_addr && (sig == SIGSEGV || sig == SIGBUS))) {
+	    !(fault_pc == (uint64_t)fault_addr && (sig == SIGSEGV || sig == SIGBUS))) {
 		const uint32_t insn = *(const volatile uint32_t *)(uintptr_t)fault_pc;
 		RasCrashBuf b2{};
 		b2.push_str("[JIT-RAS-EDGE-CRASH] insn=");
