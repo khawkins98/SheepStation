@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gate2_of_audit.py — OF-CI completeness/faithfulness regression gate (drift-gates).
 
-`tools/of-diff.py` (run via `make of-audit`) already reports OF-CI device-tree fidelity vs
+`tools/qemu_oracle/of-diff.py` (run via `make of-audit`) already reports OF-CI device-tree fidelity vs
 the TIER-0 real PowerMac3,1 reference, but it ALWAYS exits 0 — a new HIGH-impact gap or a
 new faithfulness mismatch would slip through unnoticed. This gate turns of-diff's HEADLINE
 into a pass/fail check against a committed baseline count, so any NEW regression fails CI.
@@ -23,7 +23,7 @@ import argparse, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SS_DIR = os.path.dirname(os.path.dirname(HERE))
-OF_DIFF = os.path.join(SS_DIR, "tools", "of-diff.py")
+OF_DIFF = os.path.join(SS_DIR, "tools", "qemu_oracle", "of-diff.py")
 BASELINE = os.path.join(HERE, "gate2_baseline.json")
 
 
