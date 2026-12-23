@@ -2827,6 +2827,11 @@ extern "C" void ppc_jit_aarch64_fastpath_report(const char *when)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 /* E1d: arm the default-off census and sampler (first armed RAM-PC dispatch, CPU thread). */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+int s_xl_seq_ext = -1;
+uint64_t s_xl_seq_ext_runs = 0, s_xl_seq_ext_rmw_runs = 0,
+         s_xl_seq_ext_update_runs = 0, s_xl_seq_ext_ops_saved = 0;
+int s_seq_cold_count = 0;
+size_t s_seq_cold_est_bytes = 0;
 
 static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
 {
@@ -2877,7 +2882,8 @@ static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
 
 /* Decode pure, non-flag-writing, non-memory integer ALU ops that can safely bridge gaps
  * between same-base loads/stores without touching base_ra, CR0, XER, or NZCV. */
-static inline bool seq_span_decode_alu(uint32_t op, uint32_t pc, uint32_t base_ra, SeqSpanItem &it)
+static inline bool seq_span_decode_alu(uint32_t op, uint32_t pc, uint32_t base_ra, SeqSpanItem &it,
+                                       bool allow_ext = false)
 {
 	const uint32_t opc = op >> 26;
 	it = {};
@@ -2896,6 +2902,12 @@ static inline bool seq_span_decode_alu(uint32_t op, uint32_t pc, uint32_t base_r
 		it.rd = PPC_RD(op);
 		it.ra = PPC_RA(op);
 		it.simm = (int32_t)(int16_t)(op & 0xffffu);
+		return it.rd != base_ra;
+	case 21: /* rlwinm rA, rS, SH, MB, ME (Rc=0 only; gated by allow_ext) */
+		if (!allow_ext || (op & 1u) != 0) return false;
+		it.alu_kind = SEQ_ALU_RLWINM;
+		it.rd = PPC_RA(op);
+		it.ra = PPC_RS(op);
 		return it.rd != base_ra;
 	case 24: /* ori rA, rS, uimm */
 	case 25: /* oris rA, rS, uimm */
@@ -2934,10 +2946,33 @@ static inline bool seq_span_decode_alu(uint32_t op, uint32_t pc, uint32_t base_r
 	}
 }
 
+static inline bool seq_span_alu_reads_reg(const SeqSpanItem &it, uint32_t reg)
+{
+	switch (it.alu_kind) {
+	case SEQ_ALU_ADDI:
+	case SEQ_ALU_ADDIS:
+		return it.ra != 0 && it.ra == reg;
+	case SEQ_ALU_ORI:
+	case SEQ_ALU_ORIS:
+	case SEQ_ALU_XORI:
+	case SEQ_ALU_XORIS:
+	case SEQ_ALU_RLWINM:
+		return it.ra == reg;
+	case SEQ_ALU_ADD:
+	case SEQ_ALU_SUBF:
+	case SEQ_ALU_AND:
+	case SEQ_ALU_OR:
+	case SEQ_ALU_XOR:
+		return it.ra == reg || it.rb == reg;
+	default:
+		return true;
+	}
+}
+
 /* Emit a bridged pure ALU op using only RTMP1/RTMP2/RTMP3 (preserving X10/RSHADOW_BASE,
  * hA, RA cache layout, and hardware NZCV).  If flush_for_later_mem is true (on keep: before
  * a subsequent memory op that could slow-exit), also stores dirty cached hD to RSTATE. */
-static void emit_seq_span_alu(JitCompilerState &jit, const SeqSpanItem &it, bool flush_for_later_mem)
+static void emit_seq_span_alu(JitCompilerState &jit, const SeqSpanItem &it, bool flush_for_later_mem, bool direct_dst = false)
 {
 	if (it.op == 0x60000000u) /* nop (ori 0,0,0) */
 		return;
@@ -2947,22 +2982,24 @@ static void emit_seq_span_alu(JitCompilerState &jit, const SeqSpanItem &it, bool
 		a64_ldr_w_imm(jit.emit, tmp_reg, RSTATE, PPCR_GPR(ppc_r));
 		return tmp_reg;
 	};
+	const int hD = ra_ppc_to_host[it.rd];
+	const int dst = (direct_dst && hD >= 0) ? hD : RTMP1;
 	switch (it.alu_kind) {
 	case SEQ_ALU_ADDI:
 		if (it.ra == 0) {
-			emit_load_imm32(jit, RTMP1, it.simm);
+			emit_load_imm32(jit, dst, it.simm);
 		} else {
 			int hs = read_gpr_to(it.ra, RTMP1);
-			emit_add_imm32(jit, RTMP1, hs, it.simm);
+			emit_add_imm32(jit, dst, hs, it.simm);
 		}
 		break;
 	case SEQ_ALU_ADDIS: {
 		const int32_t imm = (int32_t)((uint32_t)it.simm << 16);
 		if (it.ra == 0) {
-			emit_load_imm32(jit, RTMP1, imm);
+			emit_load_imm32(jit, dst, imm);
 		} else {
 			int hs = read_gpr_to(it.ra, RTMP1);
-			emit_add_imm32(jit, RTMP1, hs, imm);
+			emit_add_imm32(jit, dst, hs, imm);
 		}
 		break;
 	}
@@ -2974,12 +3011,46 @@ static void emit_seq_span_alu(JitCompilerState &jit, const SeqSpanItem &it, bool
 		const uint32_t uimm = (it.alu_kind == SEQ_ALU_ORIS || it.alu_kind == SEQ_ALU_XORIS)
 			? ((uint32_t)(it.simm & 0xffff) << 16) : (uint32_t)(it.simm & 0xffff);
 		if (uimm == 0u) {
-			if (hs != RTMP1) a64_mov_reg(jit.emit, RTMP1, hs);
+			if (hs != dst) a64_mov_reg(jit.emit, dst, hs);
 		} else {
 			emit_load_imm32(jit, RTMP2, (int32_t)uimm);
 			const uint32_t base_op = (it.alu_kind == SEQ_ALU_ORI || it.alu_kind == SEQ_ALU_ORIS)
 				? 0x2A000000u : 0x4A000000u; /* ORR / EOR */
-			emit32(jit, base_op | ((uint32_t)RTMP2 << 16) | ((uint32_t)hs << 5) | (uint32_t)RTMP1);
+			emit32(jit, base_op | ((uint32_t)RTMP2 << 16) | ((uint32_t)hs << 5) | (uint32_t)dst);
+		}
+		break;
+	}
+	case SEQ_ALU_RLWINM: {
+		const uint32_t sh = (it.op >> 11) & 0x1Fu;
+		const uint32_t mb = (it.op >> 6) & 0x1Fu;
+		const uint32_t me = (it.op >> 1) & 0x1Fu;
+		int hs = read_gpr_to(it.ra, RTMP1);
+		if (sh == 0 && mb == 0 && me == 31) {
+			if (dst != hs) a64_mov_reg(jit.emit, dst, hs);
+		} else if (me == 31 && (((32u - sh) & 31u) + (32u - mb) <= 32u)) {
+			const uint32_t lsb = (32u - sh) & 31u;
+			const uint32_t w = 32u - mb;
+			emit32(jit, 0x53000000u | (lsb << 16) | ((lsb + w - 1u) << 10) | ((uint32_t)hs << 5) | (uint32_t)dst); /* UBFX */
+		} else if (sh >= 1 && sh <= 31 && mb <= me && me == 31u - sh) {
+			const uint32_t immr = 32u - sh;
+			const uint32_t imms = me - mb;
+			emit32(jit, 0x53000000u | (immr << 16) | (imms << 10) | ((uint32_t)hs << 5) | (uint32_t)dst); /* UBFIZ */
+		} else {
+			uint32_t mask = 0;
+			if (mb <= me) {
+				for (uint32_t i = mb; i <= me; ++i) mask |= (0x80000000u >> i);
+			} else {
+				for (uint32_t i = 0; i <= me; ++i) mask |= (0x80000000u >> i);
+				for (uint32_t i = mb; i <= 31; ++i) mask |= (0x80000000u >> i);
+			}
+			int and_src = hs;
+			if (sh != 0) {
+				const uint32_t ror_amt = (32u - sh) & 0x1Fu;
+				emit32(jit, 0x13800000u | ((uint32_t)hs << 16) | (ror_amt << 10) | ((uint32_t)hs << 5) | RTMP1); /* EXTR */
+				and_src = RTMP1;
+			}
+			emit_load_imm32(jit, RTMP2, (int32_t)mask);
+			emit32(jit, 0x0A000000u | ((uint32_t)RTMP2 << 16) | ((uint32_t)and_src << 5) | (uint32_t)dst); /* AND */
 		}
 		break;
 	}
@@ -2991,28 +3062,28 @@ static void emit_seq_span_alu(JitCompilerState &jit, const SeqSpanItem &it, bool
 		int h1 = read_gpr_to(it.ra, RTMP1);
 		int h2 = read_gpr_to(it.rb, RTMP2);
 		if (it.alu_kind == SEQ_ALU_ADD)
-			emit32(jit, 0x0B000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+			emit32(jit, 0x0B000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)dst);
 		else if (it.alu_kind == SEQ_ALU_SUBF)
-			/* PPC subf rD, rA, rB = rB - rA -> SUB W1, h2(rB), h1(rA) */
-			emit32(jit, 0x4B000000u | ((uint32_t)h1 << 16) | ((uint32_t)h2 << 5) | (uint32_t)RTMP1);
+			/* PPC subf rD, rA, rB = rB - rA -> SUB Wdst, h2(rB), h1(rA) */
+			emit32(jit, 0x4B000000u | ((uint32_t)h1 << 16) | ((uint32_t)h2 << 5) | (uint32_t)dst);
 		else if (it.alu_kind == SEQ_ALU_AND)
-			emit32(jit, 0x0A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+			emit32(jit, 0x0A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)dst);
 		else if (it.alu_kind == SEQ_ALU_OR)
-			emit32(jit, 0x2A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+			emit32(jit, 0x2A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)dst);
 		else
-			emit32(jit, 0x4A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)RTMP1);
+			emit32(jit, 0x4A000000u | ((uint32_t)h2 << 16) | ((uint32_t)h1 << 5) | (uint32_t)dst);
 		break;
 	}
 	default:
 		return;
 	}
-	int hD = ra_ppc_to_host[it.rd];
 	if (hD >= 0) {
-		a64_mov_reg(jit.emit, hD, RTMP1);
+		if (dst != hD)
+			a64_mov_reg(jit.emit, hD, dst);
 		if (flush_for_later_mem)
 			a64_str_w_imm(jit.emit, hD, RSTATE, PPCR_GPR(it.rd));
 	} else {
-		a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
+		a64_str_w_imm(jit.emit, dst, RSTATE, PPCR_GPR(it.rd));
 	}
 }
 
@@ -3028,6 +3099,249 @@ static bool seq_span_skip_env_armed(void)
 	return cached != 0;
 }
 
+struct SeqSpanColdEntry {
+	SeqSpanItem run[32];
+	int run_len;
+	uint32_t ra;
+	int hA;
+	bool ext;
+	uint32_t saved_xl_op;
+	uint32_t saved_xl_pc;
+	int saved_icount;
+	uint8_t r24_state;
+	bool cur_cold_flush;
+	bool arena_pin_active;
+	bool vscr_sat_qc_armed;
+	bool msr_hoisted;
+	bool tlb_ld_hoisted;
+	bool tlb_st_hoisted;
+	int8_t sl_cur_ctr_host;
+	int ra_map[32];
+	int ra_host_map[RA_NUM_REGS];
+	bool ra_dirty_map[RA_NUM_REGS];
+	int fp_map[32];
+	int vr_map[32];
+	ra_vec_kind_t vec_kind[RA_VEC_NUM_REGS];
+	int vec_host_map[RA_VEC_NUM_REGS];
+	bool vec_dirty[RA_VEC_NUM_REGS];
+	uint32_t *hot_start;
+	uint32_t *stage6_straddle_br;
+	uint32_t *to_keep[2];
+	uint32_t *keep_beq[2];
+	uint32_t *hot_done;
+};
+static const int SEQ_COLD_MAX = 16;
+static SeqSpanColdEntry s_seq_cold[SEQ_COLD_MAX];
+
+static void emit_seq_span_keep_body(JitCompilerState &jit,
+	const SeqSpanItem *out_run, int run_len, uint32_t ra, int hA, bool ext,
+	uint32_t saved_xl_op, uint32_t saved_xl_pc, int saved_icount,
+	uint32_t *stage6_straddle_br, uint32_t *to_keep0, uint32_t *to_keep1,
+	uint32_t *keep_beq0, uint32_t *keep_beq1)
+{
+	uint32_t *keep_from_miss = jit.emit.code_ptr;
+	if (__builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_KEEP_NZCV, 1))
+		emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
+	uint32_t *keep = jit.emit.code_ptr;
+	if (stage6_straddle_br)
+		*stage6_straddle_br |= (((uint32_t)(keep - stage6_straddle_br)) & 0x7ffffu) << 5;
+	if (to_keep0)
+		*to_keep0 |= (((uint32_t)(keep - to_keep0)) & 0x3fffu) << 5;
+	if (to_keep1)
+		*to_keep1 |= (((uint32_t)(keep - to_keep1)) & 0x7ffffu) << 5;
+	if (keep_beq0)
+		*keep_beq0 |= (((uint32_t)(keep_from_miss - keep_beq0)) & 0x7ffffu) << 5;
+	if (keep_beq1)
+		*keep_beq1 |= (((uint32_t)(keep_from_miss - keep_beq1)) & 0x7ffffu) << 5;
+	const uint32_t prev_xl_op = s_xl_cur_op;
+	const uint32_t prev_xl_pc = s_xl_cur_pc;
+	const int prev_icount = jit_icount_pos;
+	for (int k = 0; k < run_len; ++k) {
+		const SeqSpanItem &it = out_run[k];
+		if (it.alu_kind != SEQ_ALU_NONE) {
+			/* Flush cached hD to RSTATE because out_run[run_len-1] is always a later mem op. */
+			emit_seq_span_alu(jit, it, true, ext);
+			continue;
+		}
+		jit_mmio_source_scope mmio_source_scope(it.pc);
+		/* Advance per-insn XLATE/icount metadata so any slow exit on k >= 1
+		 * re-executes out_run[k] (not out_run[0]) with accurate icount. */
+		s_xl_cur_op = it.op;
+		s_xl_cur_pc = it.pc;
+		jit_icount_pos = saved_icount + k;
+		emit_add_imm32(jit, RTMP0, hA, it.simm);
+		if (it.is_fp) {
+			if (!it.is_store) {
+				int hF = ra_fp_ppc_to_host[it.rd];
+				if (it.width == 8) {
+					emit_guest_ldr_x_rev(jit, RTMP1, RTMP0);
+					if (hF >= 0) {
+						emit32(jit, 0x9E670000u | (RTMP1 << 5) | (uint32_t)hF);
+						if (k + 1 < run_len)
+							emit32(jit, 0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					} else {
+						emit32(jit, 0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					}
+				} else {
+					emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
+					if (hF >= 0) {
+						emit_fp_load_single_convert(jit, hF);
+						if (k + 1 < run_len)
+							emit_store_fpr_raw(jit, hF, (int)it.rd);
+					} else {
+						emit_fp_load_single_convert(jit, 0);
+						emit_store_fpr_raw(jit, 0, (int)it.rd);
+					}
+				}
+			} else {
+				int hS = ra_fp_ppc_to_host[it.rd];
+				if (it.width == 8) {
+					if (hS >= 0) emit32(jit, 0x9E660000u | ((uint32_t)hS << 5) | RTMP1);
+					else emit32(jit, 0xF9400000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
+					emit32(jit, 0xDAC00C00u | (RTMP1 << 5) | RTMP1);
+					emit_guest_str_x(jit, RTMP1, RTMP0);
+				} else {
+					if (hS >= 0) {
+						emit_fp_store_single_convert(jit, hS);
+					} else {
+						emit_load_fpr_raw(jit, 0, (int)it.rd);
+						emit_fp_store_single_convert(jit, 0);
+					}
+					emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1);
+					emit_guest_str_w(jit, RTMP1, RTMP0);
+				}
+			}
+			if (ext && it.is_update) {
+				if (it.simm != 0)
+					emit_add_imm32(jit, hA, hA, it.simm);
+				if (k + 1 < run_len)
+					a64_str_w_imm(jit.emit, hA, RSTATE, PPCR_GPR(ra));
+			}
+			continue;
+		}
+		if (!it.is_store) {
+			if (it.width == 4) {
+				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
+			} else if (it.width == 2) {
+				emit_guest_ldrh_rev(jit, RTMP1, RTMP0);
+				if (it.sign_ext) emit32(jit, 0x13003C00u | (RTMP1 << 5) | RTMP1);
+			} else {
+				emit_guest_ldrb(jit, RTMP1, RTMP0);
+			}
+			int hR = ra_ppc_to_host[it.rd];
+			if (hR >= 0) {
+				a64_mov_reg(jit.emit, hR, RTMP1);
+				/* Flush to RSTATE before k+1 can take a slow exit to the interpreter. */
+				if (k + 1 < run_len)
+					a64_str_w_imm(jit.emit, hR, RSTATE, PPCR_GPR(it.rd));
+			} else {
+				a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
+			}
+		} else {
+			int hR = ra_ppc_to_host[it.rd];
+			if (hR >= 0) {
+				if (it.width == 4) emit32(jit, 0x5AC00800u | (hR << 5) | RTMP1);
+				else if (it.width == 2) emit32(jit, 0x5AC00400u | (hR << 5) | RTMP1);
+				else a64_mov_reg(jit.emit, RTMP1, hR);
+			} else {
+				a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
+				if (it.width == 4) emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1);
+				else if (it.width == 2) emit32(jit, 0x5AC00400u | (RTMP1 << 5) | RTMP1);
+			}
+			if (it.width == 4) emit_guest_str_w(jit, RTMP1, RTMP0);
+			else if (it.width == 2) emit_guest_strh(jit, RTMP1, RTMP0);
+			else emit_guest_strb(jit, RTMP1, RTMP0);
+		}
+		if (ext && it.is_update) {
+			if (it.simm != 0)
+				emit_add_imm32(jit, hA, hA, it.simm);
+			if (k + 1 < run_len)
+				a64_str_w_imm(jit.emit, hA, RSTATE, PPCR_GPR(ra));
+		}
+	}
+	s_xl_cur_op = prev_xl_op;
+	s_xl_cur_pc = prev_xl_pc;
+	jit_icount_pos = prev_icount;
+	(void)saved_xl_op; (void)saved_xl_pc;
+}
+
+void emit_seq_span_cold_tails(JitCompilerState &jit)
+{
+	if (s_seq_cold_count == 0)
+		return;
+	const bool saved_active = s_xl_cold_active;
+	const bool saved_flushed = s_xl_cur_flushed;
+	const bool saved_cold_flush = s_xl_cur_cold_flush;
+	const bool saved_arena_pin = s_arena_pin_active;
+	const bool saved_vscr_qc = s_vscr_sat_qc_armed;
+	const bool saved_msr_hoist = s_xl_msr_hoisted;
+	const bool saved_tlb_ld_hoist = s_xl_tlb_ld_hoisted;
+	const bool saved_tlb_st_hoist = s_xl_tlb_st_hoisted;
+	const int8_t saved_sl_ctr = s_sl_cur_ctr_host;
+	const uint8_t saved_r24 = gs_r24_save();
+	int saved_ra[32], saved_ra_host[RA_NUM_REGS];
+	bool saved_dirty[RA_NUM_REGS];
+	int saved_fp[32], saved_vr[32], saved_vec_host[RA_VEC_NUM_REGS];
+	ra_vec_kind_t saved_vec_kind[RA_VEC_NUM_REGS];
+	bool saved_vec_dirty[RA_VEC_NUM_REGS];
+	memcpy(saved_ra, ra_ppc_to_host, sizeof(saved_ra));
+	memcpy(saved_ra_host, ra_host_to_ppc, sizeof(saved_ra_host));
+	memcpy(saved_dirty, ra_dirty, sizeof(saved_dirty));
+	memcpy(saved_fp, ra_fp_ppc_to_host, sizeof(saved_fp));
+	memcpy(saved_vr, ra_vr_ppc_to_host, sizeof(saved_vr));
+	memcpy(saved_vec_kind, ra_vec_kind, sizeof(saved_vec_kind));
+	memcpy(saved_vec_host, ra_vec_host_to_ppc, sizeof(saved_vec_host));
+	memcpy(saved_vec_dirty, ra_vec_dirty, sizeof(saved_vec_dirty));
+	s_xl_cold_active = false;
+	s_xl_cur_flushed = true;
+	for (int idx = 0; idx < s_seq_cold_count; ++idx) {
+		SeqSpanColdEntry &ce = s_seq_cold[idx];
+		gs_r24_set(jit, ce.r24_state);
+		s_xl_cur_cold_flush = ce.cur_cold_flush;
+		s_arena_pin_active = ce.arena_pin_active;
+		s_vscr_sat_qc_armed = ce.vscr_sat_qc_armed;
+		s_xl_msr_hoisted = ce.msr_hoisted;
+		s_xl_tlb_ld_hoisted = ce.tlb_ld_hoisted;
+		s_xl_tlb_st_hoisted = ce.tlb_st_hoisted;
+		s_sl_cur_ctr_host = ce.sl_cur_ctr_host;
+		memcpy(ra_ppc_to_host, ce.ra_map, sizeof(ce.ra_map));
+		memcpy(ra_host_to_ppc, ce.ra_host_map, sizeof(ce.ra_host_map));
+		memcpy(ra_dirty, ce.ra_dirty_map, sizeof(ce.ra_dirty_map));
+		memcpy(ra_fp_ppc_to_host, ce.fp_map, sizeof(ce.fp_map));
+		memcpy(ra_vr_ppc_to_host, ce.vr_map, sizeof(ce.vr_map));
+		memcpy(ra_vec_kind, ce.vec_kind, sizeof(ce.vec_kind));
+		memcpy(ra_vec_host_to_ppc, ce.vec_host_map, sizeof(ce.vec_host_map));
+		memcpy(ra_vec_dirty, ce.vec_dirty, sizeof(ce.vec_dirty));
+		emit_seq_span_keep_body(jit,
+			ce.run, ce.run_len, ce.ra, ce.hA, ce.ext,
+			ce.saved_xl_op, ce.saved_xl_pc, ce.saved_icount,
+			ce.stage6_straddle_br, ce.to_keep[0], ce.to_keep[1],
+			ce.keep_beq[0], ce.keep_beq[1]);
+		int32_t ret_off = (int32_t)(ce.hot_done - jit.emit.code_ptr);
+		emit32(jit, 0x14000000u | ((uint32_t)ret_off & 0x03ffffffu)); /* B hot_done */
+	}
+	memcpy(ra_ppc_to_host, saved_ra, sizeof(saved_ra));
+	memcpy(ra_host_to_ppc, saved_ra_host, sizeof(saved_ra_host));
+	memcpy(ra_dirty, saved_dirty, sizeof(saved_dirty));
+	memcpy(ra_fp_ppc_to_host, saved_fp, sizeof(saved_fp));
+	memcpy(ra_vr_ppc_to_host, saved_vr, sizeof(saved_vr));
+	memcpy(ra_vec_kind, saved_vec_kind, sizeof(saved_vec_kind));
+	memcpy(ra_vec_host_to_ppc, saved_vec_host, sizeof(saved_vec_host));
+	memcpy(ra_vec_dirty, saved_vec_dirty, sizeof(saved_vec_dirty));
+	gs_r24_restore(jit, saved_r24);
+	s_sl_cur_ctr_host = saved_sl_ctr;
+	s_xl_tlb_st_hoisted = saved_tlb_st_hoist;
+	s_xl_tlb_ld_hoisted = saved_tlb_ld_hoist;
+	s_xl_msr_hoisted = saved_msr_hoist;
+	s_vscr_sat_qc_armed = saved_vscr_qc;
+	s_arena_pin_active = saved_arena_pin;
+	s_xl_cur_cold_flush = saved_cold_flush;
+	s_xl_cur_flushed = saved_flushed;
+	s_xl_cold_active = saved_active;
+	s_seq_cold_count = 0;
+	s_seq_cold_est_bytes = 0;
+}
+
 int try_emit_seq_span_coalesce(JitCompilerState &jit, 
 	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
 	const uint8_t *ram, size_t ramsize, SeqSpanItem *out_run)
@@ -3037,8 +3351,9 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 		return 0;
 	if (s_xl_msr_hoist_test_clobber_mid && cur_i == 0)
 		return 0;
+	const bool ext = jit_seq_span_ext_enabled();
 	SeqSpanItem it0 = {};
-	if (!seq_span_decode(op0, cur_pc, it0) || it0.is_update)
+	if (!seq_span_decode(op0, cur_pc, it0) || (!ext && it0.is_update))
 		return 0;
 	if (!it0.is_store && !it0.is_fp && it0.rd == it0.ra)
 		return 0;
@@ -3051,14 +3366,18 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	}
 	const uint32_t ra = it0.ra;
 	const bool is_store = it0.is_store;
-	int32_t d_min = it0.simm;
-	int32_t d_max_end = it0.simm + (int32_t)it0.width;
+	bool any_store = it0.is_store;
+	bool any_load = !it0.is_store;
+	int64_t running_base_disp = it0.is_update ? (int64_t)it0.simm : 0;
+	it0.eff_disp = it0.simm;
+	int64_t d_min = it0.eff_disp;
+	int64_t d_max_end = (int64_t)it0.eff_disp + (int64_t)it0.width;
 	out_run[0] = it0;
 	int run_len = 1;
 	int last_mem_idx = 0;
 	int mem_count = 1;
 	int alu_gap = 0, alu_total = 0;
-	bool has_update = false;
+	bool has_update = it0.is_update;
 	/* Bound run length when deferred hot/cold sites are already pending so the keep:
 	 * per-op fallback loop cannot overshoot TBZ imm14 (+/-32 KiB) headroom. */
 	const int max_run = (s_xl_cold_count > 0 || s_arena_bcctr_cold_n > 0) ? 16 : 32;
@@ -3076,27 +3395,41 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 		if (seq_span_pc_has_observer(npc, nop)) break;
 		SeqSpanItem itk = {};
 		if (seq_span_decode(nop, npc, itk) && itk.ra == ra) {
-			const bool store_ok = (itk.is_store == is_store) ||
-			                      (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
-			                       !is_store && itk.is_store && !itk.is_update);
+			const bool mut_sal = (__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0) &&
+			                      !is_store && itk.is_store && !itk.is_update);
+			const bool store_ok = (itk.is_store == is_store) || mut_sal ||
+			                      (ext && (!itk.is_store || !jit_xlate_multi_lanes_refused(true)));
 			if (!store_ok) break;
 			if (!itk.is_store && !itk.is_fp && itk.rd == ra) break;
-			const int32_t nd_min = (itk.simm < d_min) ? itk.simm : d_min;
-			const int32_t nd_max_end = (itk.simm + (int32_t)itk.width > d_max_end)
-			                           ? (itk.simm + (int32_t)itk.width) : d_max_end;
-			const uint32_t nspan = (uint32_t)(nd_max_end - nd_min);
-			if (nspan == 0u || nspan > 0x80u) break;
+			/* Storing rA itself after an earlier update in the run would see stale pre-update hA. */
+			if (ext && running_base_disp != 0 && itk.is_store && !itk.is_fp && itk.rd == ra) break;
+			const int64_t eff = running_base_disp + (int64_t)itk.simm;
+			const int64_t next_base_disp = running_base_disp + (itk.is_update ? (int64_t)itk.simm : 0);
+			if (eff < INT32_MIN || eff > INT32_MAX ||
+			    next_base_disp < INT32_MIN || next_base_disp > INT32_MAX)
+				break;
+			const int64_t nd_min = (eff < d_min) ? eff : d_min;
+			const int64_t nd_max_end = (eff + (int64_t)itk.width > d_max_end)
+			                           ? (eff + (int64_t)itk.width) : d_max_end;
+			const int64_t nspan = nd_max_end - nd_min;
+			if (nspan <= 0 || nspan > 0x80) break;
+			itk.eff_disp = (int32_t)eff;
 			out_run[run_len++] = itk;
 			last_mem_idx = run_len - 1;
 			++mem_count;
 			alu_gap = 0;
 			d_min = nd_min;
 			d_max_end = nd_max_end;
+			if (itk.is_store) any_store = true;
+			else any_load = true;
 			if (itk.is_update) {
 				has_update = true;
-				break;
+				running_base_disp = next_base_disp;
+				if (!ext) break;
 			}
-		} else if (alu_gap < 2 && alu_total < 4 && seq_span_decode_alu(nop, npc, ra, itk)) {
+		} else if (alu_gap < 2 && alu_total < 4 && seq_span_decode_alu(nop, npc, ra, itk, ext)) {
+			if (ext && running_base_disp != 0 && seq_span_alu_reads_reg(itk, ra))
+				break;
 			out_run[run_len++] = itk;
 			++alu_gap;
 			++alu_total;
@@ -3127,19 +3460,23 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 		}
 	}
 	int hA = ra_load(jit, ra);
-	if (!is_store) {
+	if (any_load) {
 		uint32_t fp_load_mask = 0;
+		uint32_t fp_stored_first_mask = 0;
 		int fp_load_distinct = 0;
 		for (int k = 0; k < run_len; ++k) {
-			if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
+			if (out_run[k].alu_kind == SEQ_ALU_NONE && out_run[k].is_fp) {
 				const uint32_t bit = 1u << (out_run[k].rd & 31u);
-				if ((fp_load_mask & bit) == 0) {
+				if (out_run[k].is_store) {
+					if ((fp_load_mask & bit) == 0)
+						fp_stored_first_mask |= bit;
+				} else if ((fp_load_mask & bit) == 0 && (fp_stored_first_mask & bit) == 0) {
 					fp_load_mask |= bit;
 					++fp_load_distinct;
 				}
 			}
 		}
-		/* Pre-allocate FP RA slots when all distinct loaded FPRs fit cleanly
+		/* Pre-allocate FP RA slots when all distinct load-first FPRs fit cleanly
 		 * without self-eviction. Leave newly allocated slots clean (dirty=false)
 		 * and preserve existing dirty bits until after done: so an XLATE slow
 		 * exit under cold flush never flushes uninitialized host slots over
@@ -3151,6 +3488,7 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			for (int k = 0; k < run_len; ++k) {
 				if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
 					const int fn = (int)out_run[k].rd;
+					if ((fp_load_mask & (1u << (fn & 31))) == 0) continue;
 					int host = ra_fp_ppc_to_host[fn];
 					if (host >= 0) {
 						int slot = host - RA_VEC_FIRST_REG;
@@ -3170,7 +3508,7 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			}
 		}
 	}
-	emit_add_imm32(jit, RTMP0, hA, d_min);
+	emit_add_imm32(jit, RTMP0, hA, (int32_t)d_min);
 	uint32_t *stage6_straddle_br = NULL;
 	if (ns_edp_stage6_armed != 0 && span > 1u &&
 	    __builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_SPAN_PAGE, 1)) {
@@ -3187,8 +3525,11 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	const uint32_t probe_width =
 		__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_DROP_SPAN_PAGE, 0)
 		? out_run[0].width : span;
+	const bool probe_is_store =
+		__builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_STORE_AFTER_LOAD, 0)
+		? is_store : any_store;
 	XlFastHitSite fh = {};
-	emit_xlate_fast_hit(jit, RTMP0, probe_width, is_store, fh);
+	emit_xlate_fast_hit(jit, RTMP0, probe_width, probe_is_store, fh);
 	uint32_t *fast_path = jit.emit.code_ptr;
 	for (int j = 0; j < 2; ++j)
 		if (fh.to_done[j])
@@ -3198,11 +3539,11 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	for (int k = 0; k < run_len; ++k) {
 		const SeqSpanItem &it = out_run[k];
 		if (it.alu_kind != SEQ_ALU_NONE) {
-			emit_seq_span_alu(jit, it, false);
+			emit_seq_span_alu(jit, it, false, ext);
 			continue;
 		}
 		jit_mmio_source_scope mmio_source_scope(it.pc);
-		const uint32_t off = (uint32_t)(it.simm - d_min); /* 0..127 -> fits 9-bit LDUR/STUR */
+		const uint32_t off = (uint32_t)(it.eff_disp - (int32_t)d_min); /* 0..127 -> fits 9-bit LDUR/STUR */
 		if (it.is_fp) {
 			if (!it.is_store) {
 				jit_mmio_site_pc_note(jit.emit.code_ptr);
@@ -3246,25 +3587,31 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			continue;
 		}
 		if (!it.is_store) {
+			int hR = ra_ppc_to_host[it.rd];
+			const int ldst_reg = (ext && hR >= 0) ? hR : RTMP1;
 			jit_mmio_site_pc_note(jit.emit.code_ptr);
 			const uint32_t ldur_base = (it.width == 4) ? 0xB8400000u :
 			                           (it.width == 2) ? 0x78400000u : 0x38400000u;
-			emit32(jit, ldur_base | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | RTMP1);
+			emit32(jit, ldur_base | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | (uint32_t)ldst_reg);
 			if (it.width == 4)
-				emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1); /* REV W1, W1 */
+				emit32(jit, 0x5AC00800u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* REV */
 			else if (it.width == 2) {
-				emit32(jit, 0x5AC00400u | (RTMP1 << 5) | RTMP1); /* REV16 W1, W1 */
+				emit32(jit, 0x5AC00400u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* REV16 */
 				if (it.sign_ext)
-					emit32(jit, 0x13003C00u | (RTMP1 << 5) | RTMP1); /* SXTH W1, W1 */
+					emit32(jit, 0x13003C00u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* SXTH */
 			}
-			int hR = ra_ppc_to_host[it.rd];
-			if (hR >= 0) a64_mov_reg(jit.emit, hR, RTMP1);
-			else a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
+			if (hR >= 0) {
+				if (ldst_reg != hR) a64_mov_reg(jit.emit, hR, ldst_reg);
+			} else {
+				a64_str_w_imm(jit.emit, ldst_reg, RSTATE, PPCR_GPR(it.rd));
+			}
 		} else {
 			int hR = ra_ppc_to_host[it.rd];
+			int st_reg = RTMP1;
 			if (hR >= 0) {
 				if (it.width == 4) emit32(jit, 0x5AC00800u | (hR << 5) | RTMP1);
 				else if (it.width == 2) emit32(jit, 0x5AC00400u | (hR << 5) | RTMP1);
+				else if (ext) st_reg = hR;
 				else a64_mov_reg(jit.emit, RTMP1, hR);
 			} else {
 				a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
@@ -3274,122 +3621,65 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			jit_mmio_site_pc_note(jit.emit.code_ptr);
 			const uint32_t stur_base = (it.width == 4) ? 0xB8000000u :
 			                           (it.width == 2) ? 0x78000000u : 0x38000000u;
-			emit32(jit, stur_base | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | RTMP1);
+			emit32(jit, stur_base | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | (uint32_t)st_reg);
 		}
 	}
-	uint32_t *fast_done = jit.emit.code_ptr; emit32(jit, 0x14000000u); /* B done */
-	uint32_t *keep_from_miss = jit.emit.code_ptr;
-	if (__builtin_expect(s_xl_seq_coalesce_mutant != SEQ_COAL_MUT_DROP_KEEP_NZCV, 1))
-		emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
-	uint32_t *keep = jit.emit.code_ptr;
-	if (stage6_straddle_br)
-		*stage6_straddle_br |= (((uint32_t)(keep - stage6_straddle_br)) & 0x7ffffu) << 5;
-	if (fh.to_keep[0])
-		*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
-	if (fh.to_keep[1])
-		*fh.to_keep[1] |= (((uint32_t)(keep - fh.to_keep[1])) & 0x7ffffu) << 5;
-	for (int kb = 0; kb < 2; ++kb)
-		if (fh.keep_beq[kb])
-			*fh.keep_beq[kb] |= (((uint32_t)(keep_from_miss - fh.keep_beq[kb])) & 0x7ffffu) << 5;
-	const uint32_t saved_xl_op = s_xl_cur_op;
-	const uint32_t saved_xl_pc = s_xl_cur_pc;
-	const uint32_t saved_icount = jit_icount_pos;
-	for (int k = 0; k < run_len; ++k) {
-		const SeqSpanItem &it = out_run[k];
-		if (it.alu_kind != SEQ_ALU_NONE) {
-			/* Flush cached hD to RSTATE because out_run[run_len-1] is always a later mem op. */
-			emit_seq_span_alu(jit, it, true);
-			continue;
-		}
-		jit_mmio_source_scope mmio_source_scope(it.pc);
-		/* Advance per-insn XLATE/icount metadata so any slow exit on k >= 1
-		 * re-executes out_run[k] (not out_run[0]) with accurate icount. */
-		s_xl_cur_op = it.op;
-		s_xl_cur_pc = it.pc;
-		jit_icount_pos = saved_icount + (uint32_t)k;
-		emit_add_imm32(jit, RTMP0, hA, it.simm);
-		if (it.is_fp) {
-			if (!it.is_store) {
-				int hF = ra_fp_ppc_to_host[it.rd];
-				if (it.width == 8) {
-					emit_guest_ldr_x_rev(jit, RTMP1, RTMP0);
-					if (hF >= 0) {
-						emit32(jit, 0x9E670000u | (RTMP1 << 5) | (uint32_t)hF);
-						if (k + 1 < run_len)
-							emit32(jit, 0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
-					} else {
-						emit32(jit, 0xF9000000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
-					}
-				} else {
-					emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
-					if (hF >= 0) {
-						emit_fp_load_single_convert(jit, hF);
-						if (k + 1 < run_len)
-							emit_store_fpr_raw(jit, hF, (int)it.rd);
-					} else {
-						emit_fp_load_single_convert(jit, 0);
-						emit_store_fpr_raw(jit, 0, (int)it.rd);
-					}
-				}
-			} else {
-				int hS = ra_fp_ppc_to_host[it.rd];
-				if (it.width == 8) {
-					if (hS >= 0) emit32(jit, 0x9E660000u | ((uint32_t)hS << 5) | RTMP1);
-					else emit32(jit, 0xF9400000u | ((PPCR_FPR(it.rd) / 8u) << 10) | (RSTATE << 5) | RTMP1);
-					emit32(jit, 0xDAC00C00u | (RTMP1 << 5) | RTMP1);
-					emit_guest_str_x(jit, RTMP1, RTMP0);
-				} else {
-					if (hS >= 0) {
-						emit_fp_store_single_convert(jit, hS);
-					} else {
-						emit_load_fpr_raw(jit, 0, (int)it.rd);
-						emit_fp_store_single_convert(jit, 0);
-					}
-					emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1);
-					emit_guest_str_w(jit, RTMP1, RTMP0);
-				}
-			}
-			continue;
-		}
-		if (!it.is_store) {
-			if (it.width == 4) {
-				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
-			} else if (it.width == 2) {
-				emit_guest_ldrh_rev(jit, RTMP1, RTMP0);
-				if (it.sign_ext) emit32(jit, 0x13003C00u | (RTMP1 << 5) | RTMP1);
-			} else {
-				emit_guest_ldrb(jit, RTMP1, RTMP0);
-			}
-			int hR = ra_ppc_to_host[it.rd];
-			if (hR >= 0) {
-				a64_mov_reg(jit.emit, hR, RTMP1);
-				/* Flush to RSTATE before k+1 can take a slow exit to the interpreter. */
-				if (k + 1 < run_len)
-					a64_str_w_imm(jit.emit, hR, RSTATE, PPCR_GPR(it.rd));
-			} else {
-				a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
-			}
-		} else {
-			int hR = ra_ppc_to_host[it.rd];
-			if (hR >= 0) {
-				if (it.width == 4) emit32(jit, 0x5AC00800u | (hR << 5) | RTMP1);
-				else if (it.width == 2) emit32(jit, 0x5AC00400u | (hR << 5) | RTMP1);
-				else a64_mov_reg(jit.emit, RTMP1, hR);
-			} else {
-				a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
-				if (it.width == 4) emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1);
-				else if (it.width == 2) emit32(jit, 0x5AC00400u | (RTMP1 << 5) | RTMP1);
-			}
-			if (it.width == 4) emit_guest_str_w(jit, RTMP1, RTMP0);
-			else if (it.width == 2) emit_guest_strh(jit, RTMP1, RTMP0);
-			else emit_guest_strb(jit, RTMP1, RTMP0);
-		}
+	if (ext && has_update && running_base_disp != 0)
+		emit_add_imm32(jit, hA, hA, (int32_t)running_base_disp);
+	const size_t seq_cold_est = (size_t)run_len * 240u + 64u;
+	uint32_t *earliest_hot = jit.emit.code_ptr;
+	if (s_xl_cold_count > 0 && s_xl_cold[0].hot_start < earliest_hot)
+		earliest_hot = s_xl_cold[0].hot_start;
+	if (s_seq_cold_count > 0 && s_seq_cold[0].hot_start < earliest_hot)
+		earliest_hot = s_seq_cold[0].hot_start;
+	const size_t cur_hot_span = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)earliest_hot);
+	const bool defer_keep = s_xl_cold_active && ns_xl_hot_cold_enabled() &&
+	    s_seq_cold_count < SEQ_COLD_MAX &&
+	    cur_hot_span + xl_cold_pending_bytes() + seq_cold_est + 4096u < 28672u;
+	if (defer_keep) {
+		SeqSpanColdEntry &ce = s_seq_cold[s_seq_cold_count++];
+		memcpy(ce.run, out_run, (size_t)run_len * sizeof(SeqSpanItem));
+		ce.run_len = run_len;
+		ce.ra = ra;
+		ce.hA = hA;
+		ce.ext = ext;
+		ce.saved_xl_op = s_xl_cur_op;
+		ce.saved_xl_pc = s_xl_cur_pc;
+		ce.saved_icount = jit_icount_pos;
+		ce.r24_state = gs_r24_save();
+		ce.cur_cold_flush = s_xl_cur_cold_flush;
+		ce.arena_pin_active = s_arena_pin_active;
+		ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+		ce.msr_hoisted = s_xl_msr_hoisted;
+		ce.tlb_ld_hoisted = s_xl_tlb_ld_hoisted;
+		ce.tlb_st_hoisted = s_xl_tlb_st_hoisted;
+		ce.sl_cur_ctr_host = s_sl_cur_ctr_host;
+		memcpy(ce.ra_map, ra_ppc_to_host, sizeof(ce.ra_map));
+		memcpy(ce.ra_host_map, ra_host_to_ppc, sizeof(ce.ra_host_map));
+		memcpy(ce.ra_dirty_map, ra_dirty, sizeof(ce.ra_dirty_map));
+		memcpy(ce.fp_map, ra_fp_ppc_to_host, sizeof(ce.fp_map));
+		memcpy(ce.vr_map, ra_vr_ppc_to_host, sizeof(ce.vr_map));
+		memcpy(ce.vec_kind, ra_vec_kind, sizeof(ce.vec_kind));
+		memcpy(ce.vec_host_map, ra_vec_host_to_ppc, sizeof(ce.vec_host_map));
+		memcpy(ce.vec_dirty, ra_vec_dirty, sizeof(ce.vec_dirty));
+		ce.hot_start = fh.to_keep[0] ? fh.to_keep[0] : (stage6_straddle_br ? stage6_straddle_br : jit.emit.code_ptr);
+		ce.stage6_straddle_br = stage6_straddle_br;
+		ce.to_keep[0] = fh.to_keep[0];
+		ce.to_keep[1] = fh.to_keep[1];
+		ce.keep_beq[0] = fh.keep_beq[0];
+		ce.keep_beq[1] = fh.keep_beq[1];
+		ce.hot_done = jit.emit.code_ptr;
+		s_seq_cold_est_bytes += seq_cold_est;
+	} else {
+		uint32_t *fast_done = jit.emit.code_ptr; emit32(jit, 0x14000000u); /* B done */
+		emit_seq_span_keep_body(jit,
+			out_run, run_len, ra, hA, ext,
+			s_xl_cur_op, s_xl_cur_pc, jit_icount_pos,
+			stage6_straddle_br, fh.to_keep[0], fh.to_keep[1],
+			fh.keep_beq[0], fh.keep_beq[1]);
+		uint32_t *done = jit.emit.code_ptr;
+		*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 	}
-	s_xl_cur_op = saved_xl_op;
-	s_xl_cur_pc = saved_xl_pc;
-	jit_icount_pos = saved_icount;
-	uint32_t *done = jit.emit.code_ptr;
-	*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 	for (int k = 0; k < run_len; ++k) {
 		if (out_run[k].alu_kind == SEQ_ALU_NONE && !out_run[k].is_store && out_run[k].is_fp) {
 			if (ra_fp_ppc_to_host[out_run[k].rd] >= 0)
@@ -3409,8 +3699,10 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	if (has_update) {
 		if ((int)ra == s_lr_shadow_ppc)
 			s_lr_shadow_ppc = -1;
-		/* Pattern 2 update: write rA = rA + d_last strictly AFTER done:. */
-		emit_add_imm32(jit, hA, hA, out_run[run_len - 1].simm);
+		if (!ext) {
+			/* Pattern 2 update: write rA = rA + d_last strictly AFTER done:. */
+			emit_add_imm32(jit, hA, hA, out_run[run_len - 1].simm);
+		}
 		ra_dirty[hA - RA_FIRST_REG] = true;
 		gs_r24_note_store((int)ra, hA);
 		++s_xl_seq_update_pairs;
@@ -3418,10 +3710,119 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	++s_xl_seq_runs;
 	s_xl_seq_ops_saved += (uint64_t)(mem_count - 1);
 	s_xl_seq_alu_bridged += (uint64_t)alu_count;
+	if (ext) {
+		++s_xl_seq_ext_runs;
+		if (any_load && any_store) ++s_xl_seq_ext_rmw_runs;
+		if (has_update) ++s_xl_seq_ext_update_runs;
+		s_xl_seq_ext_ops_saved += (uint64_t)(mem_count - 1);
+	}
 	return run_len;
 }
 #endif
 #endif
+
+/* NS_JIT_FUSE_IMM32 (default ON, =0 rollback): fuse PPC 32-bit immediate
+ * materialization pairs into a single AArch64 constant load (1-2 insns instead of 3-4):
+ *   1. lis rD, hi; ori  rD, rD, lo   -> rD = ((uint32_t)hi << 16) | lo
+ *   2. lis rD, hi; addi rD, rD, simm -> rD = ((uint32_t)hi << 16) + (int32_t)simm (rD != 0)
+ *
+ * Deliberate bounds:
+ *  - First op must be addis rD, 0, hi (lis: opc=15, rA=0).
+ *  - Second op must overwrite the same rD so the intermediate hi<<16 value is dead,
+ *    and addi requires rD != 0 because addi r0, 0, simm is li (ignores r0).
+ *  - Neither op touches CR, XER, LR, or CTR, nor can fault or branch.
+ *  - Refused across page boundaries (unless allow_cross_page, still bounded by s_xl_fetch_page),
+ *    observers, chain-break targets, or NS_JIT_SKIP_OPC/XO.
+ *  - MOVZ/MOVK/MOVN/STR preserve NZCV, keeping live host carry (s_live_ca) intact;
+ *    ra_store(jit, rd) invalidates s_lr_shadow_ppc when rd aliases the shadowed LR GPR. */
+static bool jit_fuse_imm32_enabled(void)
+{
+	static int cached = -1;
+	if (__builtin_expect(cached < 0, 0)) {
+		const char *e = getenv("NS_JIT_FUSE_IMM32");
+		cached = (e && strcmp(e, "0") == 0) ? 0 : 1;
+	}
+	return cached != 0;
+}
+
+static bool jit_fuse_imm32_skip_env_armed(void)
+{
+	static int cached = -1;
+	if (__builtin_expect(cached < 0, 0)) {
+		const char *eo = getenv("NS_JIT_SKIP_OPC");
+		const char *ex = getenv("NS_JIT_SKIP_XO");
+		cached = ((eo && *eo) || (ex && *ex)) ? 1 : 0;
+	}
+	return cached != 0;
+}
+
+int try_emit_fuse_imm32(JitCompilerState &jit,
+	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap,
+	const uint8_t *ram, size_t ramsize, bool allow_cross_page)
+{
+	if (!jit_fuse_imm32_enabled())
+		return 0;
+	if (PPC_OPC(op0) != 15 || PPC_RA(op0) != 0)
+		return 0;
+	if (jit_fuse_imm32_skip_env_armed())
+		return 0;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (s_xl_msr_hoist_test_clobber_mid && cur_i == 0)
+		return 0;
+#endif
+	if (cur_i + 1 >= max_insns)
+		return 0;
+	if (insn_count >= PPC_JIT_AARCH64_MAX_BLOCK_INSNS)
+		return 0;
+	if (max_insns_cap > 0 && cur_i + 1 >= max_insns_cap)
+		return 0;
+	const uint32_t npc = cur_pc + 4u;
+	if (!allow_cross_page && (npc & 0xfffff000u) != (cur_pc & 0xfffff000u))
+		return 0;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (s_xl_fetch_page != 0xffffffffu && (npc & 0xfffff000u) != s_xl_fetch_page)
+		return 0;
+#endif
+	if (jit_chain_break_target(npc))
+		return 0;
+	const uint8_t *p1 = jit_fetch_ptr(npc, ram, ramsize);
+	if (!p1)
+		return 0;
+	const uint32_t op1 = ((uint32_t)p1[0] << 24) | ((uint32_t)p1[1] << 16) |
+	                     ((uint32_t)p1[2] << 8) | p1[3];
+	if (op1 == 0u)
+		return 0;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (seq_span_pc_has_observer(npc, op1))
+		return 0;
+#endif
+	const uint32_t rd = PPC_RD(op0);
+	const uint32_t hi_val = ((uint32_t)(uint16_t)(op0 & 0xFFFFu)) << 16;
+	const uint32_t opc1 = PPC_OPC(op1);
+	uint32_t val = 0;
+	if (opc1 == 24) { /* ori rA, rS, uimm */
+		if (PPC_RS(op1) != rd || PPC_RA(op1) != rd)
+			return 0;
+		val = hi_val | (uint32_t)PPC_UIMM(op1);
+	} else if (opc1 == 14) { /* addi rD, rA, simm */
+		if (rd == 0 || PPC_RD(op1) != rd || PPC_RA(op1) != rd)
+			return 0;
+		val = hi_val + (uint32_t)(int32_t)PPC_SIMM(op1);
+	} else {
+		return 0;
+	}
+	if (lazy_cr0_valid && ra_ppc_to_host[rd] >= 0 && ra_ppc_to_host[rd] == lazy_cr0_reg)
+		emit_materialize_cr0(jit);
+	const int hD = ra_store(jit, (int)rd);
+	const uint16_t lo16 = (uint16_t)(val & 0xFFFFu);
+	const uint16_t hi16 = (uint16_t)((val >> 16) & 0xFFFFu);
+	if (lo16 == 0 && hi16 != 0) {
+		a64_movz(jit.emit, hD, hi16, 1); /* MOVZ X(hD), #hi16, LSL #16 */
+	} else {
+		emit_load_imm32(jit, hD, (int32_t)val);
+	}
+	return 2;
+}
 
 
 #endif /* __aarch64__ */

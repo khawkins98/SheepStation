@@ -28,7 +28,8 @@ run_case() {
 	local verdict=PASS
 	[ "$rc" = 70 ] || verdict=FAIL
 	[ "$(grep -c '^SIGSEGV$' "$log")" = 1 ] || verdict=FAIL
-	[ "$(grep -c '^  a64-insn 0x78604941$' "$log")" = 1 ] || verdict=FAIL
+	# LDRH Wt, [X10, W0, UXTW] (0x78604940 | rt): W21 (0x55) with NS_JIT_LOAD_DIRECT_DEST=1, W1 (0x41) with =0.
+	[ "$(grep -Ec '^  a64-insn 0x786049(41|55)$' "$log")" = 1 ] || verdict=FAIL
 	if [ "$armed" = 1 ]; then
 		[ "$(grep -c '^\[JIT-FATAL-MAP\] ARMED ' "$log")" = 1 ] || verdict=FAIL
 		[ "$(grep -Ec '^\[JIT-FATAL-MAP\] MAPPED block=[0-9a-f]+ native=\+0x[0-9a-f]+ source=[0-9a-f]+ op=a0840014 interval=' "$log")" = 1 ] || verdict=FAIL

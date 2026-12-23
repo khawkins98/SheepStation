@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [Quake III JIT comparison](#quake-iii-with-virtual-memory-on),
+For Mac OS 9.2.2, see the [December 22 Round 1 JIT optimizations](#december-22-round-1-jit-optimizations),
+the [Quake III JIT comparison](#quake-iii-with-virtual-memory-on),
 the [December 21 iMovie retest](#december-21-imovie-retest) and the [December 20 RC3 source build](#december-20-rc3-source-build).
 
 Performance data for the macOS ARM64 JIT. Unless a section says otherwise, the figures come from
@@ -16,6 +17,61 @@ relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should
 > **NewWorld VM-on boot time** (Mac OS 9.2 with virtual memory, not the 8.6 setup below) roughly halved on
 > 2026-09-29/30: median time to Finder about 242 s vs about 448 s. Numbers, method and evidence strength:
 > [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md#vm-on-time-to-finder-campaign-2026-09-2930-1164).
+
+## December 22 Round 1 JIT optimizations
+
+[PR #167](https://github.com/khawkins98/SheepStation/pull/167) enabled seven Round 1 AArch64 JIT
+instruction-count optimizations by default (each with an explicit `=0` rollback switch), inspired
+by Tony Samaritano's ["I Let DOOM Design Its Own CPU (from scratch)"](https://youtu.be/YTV8YVuc9YU):
+extended sequential-base XLATE coalescing (`NS_JIT_SEQ_SPAN_EXT`), self-loop CR write sinking
+(`NS_JIT_SELF_LOOP_SINK_CR`), `lis+ori`/`lis+addi` 32-bit immediate fusion (`NS_JIT_FUSE_IMM32`),
+1-instruction `emit_load_imm32` when `lo16 == 0` (`NS_JIT_IMM32_LO0_OPT`), 68k DR Arena live-NZCV
+`bclr`/`bcctr` (`NS_JIT_ARENA_LIVE_NZCV`), direct-destination integer loads
+(`NS_JIT_LOAD_DIRECT_DEST`), and `mulli` strength reduction (`NS_JIT_MULLI_STRENGTH`).
+
+- **Load-invariant retired host instructions (`proc_pid_rusage` `ri_instructions`, 100% interpreter
+  `REGDUMP` parity):** `-49.3%` to `-67.2%` on DR=1 XLATE RMW/update loops, `-9` host instructions
+  per iteration (`-56%` to `-60%` hot loop body) on `SL_BC`/`SL_BDNZ_COND` self-loops, `-32.5%` on
+  `lis+ori`/`lis+addi` loops, `-15.3%` on `lo16 == 0` constant loops, `-3.92%` (`-4.67%` cycles) on
+  8-load loops, `-9.65%` on `mulli` scaling loops, and `-3.1%` to `-4.6%` on conditional arena
+  dispatches.
+- **Mac OS 9.2.2 (`v02.28`, Coherent Memory, VM-on) Photoshop 7.0.1 full lifecycle** (single binary
+  `a890d9d11041` at `cd881585`, `2/2 PASS`, `flushes=0`, `load5=3.47`): load-invariant in-band
+  compiler counters recorded `+18.6%` (`+22,705`) extra XLATE probes eliminated (`122,160` to
+  `144,865`), `+54.3%` `alu_bridged`, `-7.2%` fewer `[XL-HOT-COLD]` refusals (`1,123` to `1,042`),
+  `sink_cr=74` self-loops, and `-7.6%` faster JIT compile time (`773 ms` to `714 ms`); total
+  lifecycle wall time dropped from `86.0 s` to `84.2 s` (`quit 3.5 s -> 2.8 s`).
+- **NewWorld Speedometer 4.02 (`v02.27` / 9.2.1 `newworld-e2e`, VM-off, `NS_M18_GUEST_VM_OFF=1`):**
+  Moving `NS_JIT_SEQ_SPAN_EXT`'s `keep:` fallback out-of-line via `emit_seq_span_cold_tails()`
+  (`cd881585`, `-14.4%` to `-21.3%` hot-path insns on seq-span golden blocks, `[XL-HOT-COLD] refused`
+  `44 -> 0`) eliminated the earlier inline-fallback `FPU`/`Sieve` trade-off. In a quiet-host `n=3`
+  interleaved A/B (`ON_1, OFF_1, ON_2, OFF_2, ON_3, OFF_3`, `ns-host-lease exclusive`, `6/6 PASS`,
+  single binary `a890d9d11041`, `load1` 2.44 to 3.42):
+  - `n=3` medians (ON vs OFF): **`Benchmark Average` `838.31` vs `759.85` (+10.3%)**, **`Integer Matrix Multiply` `614.28` vs `547.29` (+12.2%)**, **`Dhrystones` `295.16` vs `242.94` (+21.5%)**, **`KWhetstones` `4,857.66` vs `4,187.64` (+16.0%)**, **`FPU F.P. Matrix Mult.` `371.09` vs `342.94` (+8.2%)**, **`FPU Test Average` `416.95` vs `407.38` (+2.4%)**, **`Bubble Sort` `325.96` vs `320.01` (+1.9%)**, **`Math` `22,870.10` vs `22,631.78` (+1.1%)**, and **`Towers` `323.75` vs `321.31` (+0.8%)**.
+  - Quiet-load `ON_3` vs `OFF_3` (`load1=2.44`, excluding a one-off `ON_2` Graphics scheduler blip): **`CPU` `236.56` vs `234.81` (+0.8%)**, **`Graphics` `118.65` vs `118.62` (+0.0%)**, **`Math` `23,492.25` vs `20,856.36` (+12.6%)**, **`Benchmark Average` `885.55` vs `710.6` (+24.6%)**, **`QuickSort` `613.45` vs `595.9` (+3.0%)**, **`FPU Test Average` `428.23` vs `421.7` (+1.5%)**, and **`Sieve` `400.18` vs `403.2` (-0.8%, flat)**.
+- **Mac OS 9.2.2 (`v02.28`, Coherent Memory, VM-on) Quake III Arena v1.11 `demo001`** (`640×480×32`,
+  SheepStation Display + Hosted OpenGL Preview, single binary `a890d9d11041`, interleaved `n=2`
+  pairs / 8 timedemo samples, `4/4 PASS`, `ns-host-lease exclusive`): **`125.75` vs `124.05` median
+  FPS (+1.4%)** (`126.65` vs `125.90` mean, `+0.6%`), with `+77.4%` (`+80,424`) more XLATE probes
+  eliminated (`103,856 -> 184,280`) and `-84.6%` fewer `[XL-HOT-COLD]` refusals (`579 -> 89`); frame
+  rate at 125+ FPS is primarily bounded by Hosted OpenGL swap/readback and HLE calls rather than
+  pure PPC compute.
+- **Mac OS 9.2.2 (`v02.28`, Coherent Memory, VM-on) Cold Boot to Finder** (single binary
+  `a890d9d11041`, `photoshop701-clean-benchmark-v2.dsk`, interleaved `n=3`, `6/6 PASS`,
+  `ns-host-lease exclusive`): **`15.645 s` vs `15.652 s` median (-0.04%, flat)** (`15.645, 15.778,
+  15.535 s` vs `15.652, 15.655, 15.651 s`), confirming cold boot wall time is paced by guest 60 Hz
+  timers and driver init waits rather than compute loops.
+- **Mac OS 9.2.2 (`v02.28`, Coherent Memory, VM-on) CINEBENCH 2003 1-CPU Render** (single binary
+  `a890d9d11041`, clean RC3 9.2.2 system disk, `2/2 PASS`, `fastpath=LIVE`, `af0_cnt=0`,
+  `ns-host-lease exclusive` under `load5=7.8-8.8`): host CPU time dropped **`124.66 s` to `122.39 s`
+  (-1.82%)**, `[XL-SEQ-COALESCE] ops_saved` rose **`+18.8%`** (`108,993 -> 129,537`), `alu_bridged`
+  rose **`+66.6%`**, `sink_cr=67` (of `1,796` `mem_loops`), and JIT `compile_ms` dropped **`-16.1%`**
+  (`858 -> 720 ms`); wall time was host-load limited (`126.06 s` / `216 CB-CPU` vs `126.04 s` / `217
+  CB-CPU`).
+  Because Speedometer ran on the 9.2.1 `v02.27` VM-off profile and CINEBENCH 2003 wall time ran
+  under `load5=7.8-8.8`, the Mac OS 9.2.2 `v02.28` VM-on December 20 tables below and on
+  `website/compare.html` are preserved until a full quiet-host Mac OS 9.2.2 `v02.28` sweep is run.
+  Full details live in [DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md).
 
 ## December 21 iMovie retest
 

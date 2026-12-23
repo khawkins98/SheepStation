@@ -178,8 +178,9 @@ int main() {
         jit_hdr = (jit_dir / "ppc-jit-internal.h").read_text()
         jit_canon = (jit_dir / "ppc-jit-canonical.cpp").read_text()
         jit_ra = (jit_dir / "ppc-jit-ra.cpp").read_text()
-        definitions = []
+        definitions = ["static int s_jit_imm32_lo0_opt = -1;"]
         for src_text, signature in (
+            (jit_ra, r"static inline bool jit_imm32_lo0_opt_enabled\([^;{]+\)\s*\{"),
             (jit_ra, r"void emit_load_imm64\([^;{]+\)\s*\{"),
             (jit_ra, r"void emit_load_imm32\([^;{]+\)\s*\{"),
             (jit_canon, r'extern "C" void ppc_jit_canonical_scalar_fatal\([^;{]+\)\s*\{'),
