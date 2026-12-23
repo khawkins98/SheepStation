@@ -61,6 +61,8 @@ def run_arm(name, extra):
     if q.returncode != 0:
         addr2line_out = ''
         objdump_out = ''
+        fn_prologue = []
+        fn_sp_writes = []
         m_fault = re.search(r'fault_off=0x([0-9a-f]+)', text)
         m_lr = re.search(r'lr_off=0x([0-9a-f]+)', text)
         addrs = []
@@ -90,16 +92,49 @@ def run_arm(name, extra):
                 objdump_out = (od.stdout + od.stderr).strip()
             except Exception as e:
                 objdump_out = f'objdump error: {e!r}'
+            start_fn = max(0, fault_off - 0x550)
+            stop_fn = fault_off + 0x50
+            try:
+                od2 = subprocess.run(
+                    ['objdump', '-d', f'--start-address=0x{start_fn:x}',
+                     f'--stop-address=0x{stop_fn:x}', str(binary)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                lines = (od2.stdout + od2.stderr).splitlines()
+                header_idx = next(
+                    (i for i, l in enumerate(lines) if '<_Z29ppc_jit_aarch64_test_ras_edge' in l),
+                    None,
+                )
+                if header_idx is not None:
+                    fn_lines = [lines[header_idx]]
+                    for l in lines[header_idx + 1:]:
+                        if re.match(r'^[0-9a-fA-F]+\s+<[^>]+>:', l):
+                            break
+                        fn_lines.append(l)
+                else:
+                    fn_lines = lines
+                insn_lines = [l for l in fn_lines if re.match(r'^\s*[0-9a-fA-F]+:\s', l)]
+                fn_prologue = (([fn_lines[0]] if header_idx is not None else []) + insn_lines[:40])
+                sp_pat = re.compile(r'sp,\s*#1(?:1[2-9]|2[0-9]|3[0-2])\b')
+                fn_sp_writes = [l for l in insn_lines if sp_pat.search(l)]
+            except Exception as e:
+                fn_prologue = [f'objdump fn error: {e!r}']
         if addr2line_out:
             print(f'[ras-edge {name}] addr2line:\n{addr2line_out}', file=sys.stderr)
         if objdump_out:
             print(f'[ras-edge {name}] objdump:\n{objdump_out}', file=sys.stderr)
+        if fn_prologue:
+            print(f'[ras-edge {name}] fn_prologue:\n' + '\n'.join(fn_prologue), file=sys.stderr)
+        if fn_sp_writes:
+            print(f'[ras-edge {name}] fn_sp_112_132:\n' + '\n'.join(fn_sp_writes), file=sys.stderr)
         assert q.returncode == 0, (
             name,
             q.returncode,
             [l for l in text.splitlines() if 'FAIL' in l or 'JIT-RAS-EDGE' in l or 'JIT-HOST-RAS' in l],
             addr2line_out,
             objdump_out,
+            fn_prologue,
+            fn_sp_writes,
             text[-2000:],
         )
     assert '[JIT-RAS-EDGE-SELFTEST] PASS\n' in text, (
