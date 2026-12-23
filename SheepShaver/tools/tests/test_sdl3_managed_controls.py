@@ -265,6 +265,17 @@ static void test_managed_mode_and_emerg_quit_gating() {
     assert(!ns_should_emit_resize_request(true, true));
     assert(ns_should_emit_resize_request(false, true));
     assert(ns_should_emit_resize_request(false, false));
+
+    // Manual size picks in the managed SDL3 Console preserve the host window
+    // across non-fullscreen guest mode switches (e.g. 900x800 frame -> 800x600 mode).
+    assert(!ns_should_recreate_sdl_window(900, 800, 800, 600, 0u, 0u, true));
+    // Fullscreen transitions still recreate even when a manual ticket is active.
+    assert(ns_should_recreate_sdl_window(900, 800, 1920, 1080, 0u, 1u, true));
+    assert(ns_should_recreate_sdl_window(1920, 1080, 900, 800, 1u, 0u, true));
+    // Nearest-fit / standalone switches still recreate on size changes, while
+    // same-dimension depth changes preserve the window.
+    assert(ns_should_recreate_sdl_window(900, 800, 800, 600, 0u, 0u, false));
+    assert(!ns_should_recreate_sdl_window(800, 600, 800, 600, 0u, 0u, false));
 }
 
 static void test_chrome_json_resolution_lock_parsing() {
@@ -441,6 +452,36 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
             run = subprocess.run([str(bin_path), str(disc)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("PASS sdl3_managed_controls", run.stdout)
+
+    def test_video_sdl3_preserves_window_for_manual_choice_mode_switch(self):
+        src = (SHARED_SDL / "video_sdl3.cpp").read_text()
+
+        # init_sdl_video must gate delete_sdl_video_window() through the shared
+        # ns_should_recreate_sdl_window() helper with keep_host_window.
+        init_start = src.index("static SDL_Surface *init_sdl_video(")
+        init_end = src.index("static SDL_Surface *init_sdl_video(", init_start)
+        del init_end
+        init_fn = src[init_start:src.index("\nstatic uint64_t s_present_sdl_video_calls", init_start)]
+        self.assertIn("native_sdl3_chrome_enabled() && VideoDisplayResizeKeepsHostWindow()", init_fn)
+        self.assertIn("ns_should_recreate_sdl_window(", init_fn)
+        self.assertLess(init_fn.index("ns_should_recreate_sdl_window("),
+                        init_fn.index("delete_sdl_video_window()"))
+        self.assertLess(init_fn.index("delete_sdl_video_window()"),
+                        init_fn.index("apply_logical_presentation(width, height)"))
+        self.assertLess(init_fn.index("apply_logical_presentation(width, height)"),
+                        init_fn.index("update_window_aspect_ratio_on_main(width, height)"))
+
+        # driver_base::~driver_base() must only delete surfaces so sdl_window
+        # survives mode-switch reopens until init_sdl_video() evaluates
+        # ns_should_recreate_sdl_window(), with VideoExit() calling shutdown_sdl_video().
+        dtor_start = src.index("driver_base::~driver_base()")
+        dtor_fn = src[dtor_start:src.index("\nvoid driver_base::update_palette", dtor_start)]
+        self.assertIn("delete_sdl_video_surfaces();", dtor_fn)
+        self.assertNotIn("shutdown_sdl_video();", dtor_fn)
+
+        exit_start = src.index("void VideoExit(void)")
+        exit_fn = src[exit_start:src.index("\nvoid VideoQuitFullScreen(void)", exit_start)]
+        self.assertIn("shutdown_sdl_video();", exit_fn)
 
 
 if __name__ == "__main__":

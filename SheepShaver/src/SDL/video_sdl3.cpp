@@ -2251,9 +2251,24 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			int old_window_width, old_window_height, old_window_flags;
 			SDL_GetWindowSize(sdl_window, &old_window_width, &old_window_height);
 			old_window_flags = SDL_GetWindowFlags(sdl_window);
-			if (old_window_width != window_width ||
-				old_window_height != window_height ||
-				(old_window_flags & window_flags_to_monitor) != (window_flags & window_flags_to_monitor))
+#ifdef SHEEPSHAVER
+			// Manual picks in the managed SDL3 Console fit the guest inside the
+			// existing host window via apply_logical_presentation() and update
+			// Cocoa drag aspect without resizing or recentering sdl_window.
+			// Bound: managed SDL3 chrome only while VideoDisplayResizeKeepsHostWindow()
+			// holds for that manual ticket; fullscreen transitions and non-manual
+			// size changes still recreate.
+			const bool keep_host_window =
+			    native_sdl3_chrome_enabled() && VideoDisplayResizeKeepsHostWindow();
+#else
+			const bool keep_host_window = false;
+#endif
+			if (ns_should_recreate_sdl_window(
+			        old_window_width, old_window_height,
+			        window_width, window_height,
+			        static_cast<unsigned>(old_window_flags & window_flags_to_monitor),
+			        static_cast<unsigned>(window_flags & window_flags_to_monitor),
+			        keep_host_window))
 			{
 				delete_sdl_video_window();
 			}
@@ -4029,9 +4044,15 @@ driver_base::~driver_base()
 	s_ati_guest_height.store(0, std::memory_order_release);
 	s_ati_host_width.store(0, std::memory_order_release);
 	s_ati_host_height.store(0, std::memory_order_release);
-	delete_sdl_video_surfaces();	// This deletes instances of SDL_Surface and SDL_Texture
-	shutdown_sdl_video();			// This deletes SDL_Window, SDL_Renderer, in addition to
-									// instances of SDL_Surface and SDL_Texture.
+	// Only tear down surfaces/textures here; keep sdl_window and sdl_renderer
+	// alive across mode-switch reopens so init_sdl_video() can evaluate
+	// ns_should_recreate_sdl_window() (e.g. preserving manual-choice frames).
+	// Final window/renderer teardown runs in VideoExit() via shutdown_sdl_video().
+	delete_sdl_video_surfaces();
+#ifdef SHEEPSHAVER
+	if (console_frame_enabled())
+		invalidate_console_frame();
+#endif
 
 	if (owns_buffer && the_buffer != NULL && the_buffer != VM_MAP_FAILED) {
 		D(bug(" releasing the_buffer at %p (%d bytes)\n", the_buffer, the_buffer_size));
@@ -5916,6 +5937,7 @@ void VideoExit(void)
 	vector<monitor_desc *>::iterator i, end = VideoMonitors.end();
 	for (i = VideoMonitors.begin(); i != end; ++i)
 		static_cast<SDL_monitor_desc *>(*i)->video_close();
+	shutdown_sdl_video();
 
 	uninstall_sdl_event_filter();
 

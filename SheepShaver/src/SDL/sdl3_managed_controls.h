@@ -32,6 +32,26 @@ inline bool ns_should_emit_resize_request(bool managed, bool resolution_locked) 
 	return !(managed && resolution_locked);
 }
 
+// Return true when init_sdl_video() must tear down and recreate the existing
+// SDL window before reinitializing surfaces and logical presentation.
+// Managed SDL3 Console manual size picks ("Choose another size") preserve the
+// user's host window frame across non-fullscreen guest mode switches so SDL
+// logical presentation scales the new guest mode inside it.
+// Bound: managed SDL3 chrome with an active manual-choice ticket
+// (keep_host_window == true) and matching monitored flags; fullscreen flag
+// transitions, nearest-fit resizes, and standalone windows still recreate.
+inline bool ns_should_recreate_sdl_window(int old_width, int old_height,
+                                          int new_width, int new_height,
+                                          unsigned old_monitored_flags,
+                                          unsigned new_monitored_flags,
+                                          bool keep_host_window) {
+	if (old_monitored_flags != new_monitored_flags)
+		return true;
+	if (keep_host_window)
+		return false;
+	return old_width != new_width || old_height != new_height;
+}
+
 namespace ns_chrome_json_detail {
 
 inline void skip_ws(const char *&p) {
