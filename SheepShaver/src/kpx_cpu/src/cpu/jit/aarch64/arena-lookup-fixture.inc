@@ -1018,9 +1018,12 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				/* First run primes load+store TLB entries at PR=1 (MSR=0x4030); second run with
 				 * W12 poisoned to PR=0 (0xfffffffe) must reload W12 at code_start and hit both
 				 * TLB entries with ZERO slow misses (kills pin_drop_xl_preload). */
-				static uint32_t s_xl_4c_misses = 0;
+				/* volatile: GCC IPA treats ArenaCallBridge::call_poison_pins's inline `blr x16`
+				 * as having no C callgraph edge and otherwise folds a non-volatile local static
+				 * counter to 0 across the call. */
+				static volatile uint32_t s_xl_4c_misses = 0;
 				ns_xlate_jit_test_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr, uint8_t **host) {
-					++s_xl_4c_misses;
+					s_xl_4c_misses = s_xl_4c_misses + 1u;
 					return xlfh_fx_data(ea, width, store, msr, host);
 				};
 				s_xl_4c_misses = 0;
@@ -1073,7 +1076,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					ppc_jit_block be = {};
 					require(compile(SE, be), "pin-emulop-xl-reload-compile");
 					ns_xlate_jit_test_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr, uint8_t **host) {
-						++s_xl_4c_misses;
+						s_xl_4c_misses = s_xl_4c_misses + 1u;
 						return xlfh_fx_data(ea, width, store, msr, host);
 					};
 					s_xl_4c_misses = 0;
