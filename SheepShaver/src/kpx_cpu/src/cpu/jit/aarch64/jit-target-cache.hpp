@@ -64,26 +64,11 @@ static inline void jit_cache_flush(void *start, size_t length) {
     (void)start; (void)length;
     return;
 #else
-    uintptr_t addr = (uintptr_t)start;
-    uintptr_t end = addr + length;
-
-    /* AArch64 cache line size is typically 64 bytes, but query it at runtime
-       for correctness. For now, use 64 as a safe default. */
-    const uintptr_t line_size = 64;
-    const uintptr_t line_mask = ~(line_size - 1);
-
-    /* Clean data cache */
-    for (uintptr_t a = addr & line_mask; a < end; a += line_size)
-        __asm__ volatile("dc cvau, %0" :: "r"(a));
-
-    __asm__ volatile("dsb ish");
-
-    /* Invalidate instruction cache */
-    for (uintptr_t a = addr & line_mask; a < end; a += line_size)
-        __asm__ volatile("ic ivau, %0" :: "r"(a));
-
-    __asm__ volatile("dsb ish");
-    __asm__ volatile("isb");
+    /* Query CTR_EL0 DminLine/IminLine at runtime via __builtin___clear_cache
+     * rather than assuming a 64-byte stride (which skips lines on VMs or
+     * hypervisors reporting smaller 16- or 32-byte CTR_EL0 strides). */
+    if (length > 0 && start != NULL)
+        __builtin___clear_cache((char *)start, (char *)start + length);
 #endif
 }
 
