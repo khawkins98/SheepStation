@@ -36,7 +36,7 @@ import tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HEADER = os.path.normpath(os.path.join(HERE, "..", "src", "include",
                                        "ns_instrument_guard.h"))
-TEST = os.path.normpath(os.path.join(HERE, "..", "src", "machine",
+TEST = os.path.normpath(os.path.join(HERE, "..", "src", "machine", "tests",
                                      "test_ns_instrument_guard.cpp"))
 SHARED_INC = os.path.normpath(os.path.join(HERE, "..", "src", "include"))
 

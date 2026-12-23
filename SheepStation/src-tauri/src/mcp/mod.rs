@@ -560,6 +560,43 @@ mod tests {
     }
 
     #[test]
+    fn rotate_token_closes_live_session_and_rejects_old_token() {
+        let dir = temp_mcp_dir("rotate");
+        let rt = McpRuntime::open(&dir).unwrap();
+        rt.set_backend(Arc::new(FakeBackend::new()));
+        rt.sync_listener(true).unwrap();
+
+        let (rec, old_token) = rt.clients.pair_client("Cursor").unwrap();
+        let mut old_stream = connect_and_authenticate(&dir, &old_token).unwrap();
+        let ping_ok = rpc_exchange(
+            &mut old_stream,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {} }),
+        );
+        assert!(ping_ok.get("result").is_some());
+
+        let (_rotated, new_token) = rt.rotate_client_token(&rec.client_id).unwrap();
+        let mut reader = BufReader::new(old_stream.try_clone().unwrap());
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap_or(0);
+        assert_eq!(n, 0, "rotated client stream must close immediately");
+
+        assert!(connect_and_authenticate(&dir, &old_token).is_err());
+
+        let mut new_stream = connect_and_authenticate(&dir, &new_token).unwrap();
+        let new_ping = rpc_exchange(
+            &mut new_stream,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "ping", "params": {} }),
+        );
+        assert!(new_ping.get("result").is_some());
+
+        let records = rt.audit.query(&AuditQuery::default()).unwrap();
+        assert!(records.iter().any(|r| r.tool == "session.token_rotated"));
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn consent_separation_held_menu_single_cap_and_redaction() {
         let dir = temp_mcp_dir("consent");
         let rt = McpRuntime::open(&dir).unwrap();

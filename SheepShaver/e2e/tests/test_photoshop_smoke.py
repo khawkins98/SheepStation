@@ -3790,6 +3790,7 @@ def test_exercise_document_filter_open_uses_guest_walk_path(monkeypatch, tmp_pat
     from pathlib import Path
     from types import SimpleNamespace
     import run_photoshop_smoke as smoke
+    import sse2e.photoshop_workload as photoshop_workload
 
     fixture = Path("/Users/Shared/NewSheep/Photoshop Bench/NewSheep Filter Bench.tif")
     monkeypatch.setenv("NS_E2E_PHOTOSHOP_FILTER", "1")
@@ -3798,6 +3799,7 @@ def test_exercise_document_filter_open_uses_guest_walk_path(monkeypatch, tmp_pat
     monkeypatch.setattr(smoke, "FILTER_FIXTURE_HOST", fixture)
     monkeypatch.setattr(Path, "is_file", lambda self: self == fixture)
     monkeypatch.setattr(smoke, "file_sha256", lambda _p: "deadbeef")
+    monkeypatch.setattr(photoshop_workload, "file_sha256", lambda _p: "deadbeef")
     monkeypatch.setattr(smoke.Image, "open", lambda _p: nullcontext(SimpleNamespace(size=(4096, 4096))))
     monkeypatch.setattr(smoke, "_capture_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(smoke, "_capture_settled_filter_canvas", lambda *_a, **_kw: {"samples": 1})

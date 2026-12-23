@@ -1,6 +1,7 @@
 """Persistent-connection framing tests for rpc_method_get_optional_string_arg."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -262,6 +263,8 @@ class RpcOptionalArgTest(unittest.TestCase):
             tmp = Path(tmpdir)
             (tmp / "sysdeps.h").write_text(SYSDEPS_H, encoding="utf-8")
             (tmp / "debug.h").write_text(DEBUG_H, encoding="utf-8")
+            shutil.copy2(RPC_CPP, tmp / "rpc_unix.cpp")
+            shutil.copy2(RPC_DIR / "rpc.h", tmp / "rpc.h")
             cpp = tmp / "test_rpc_optional_arg.cpp"
             exe = tmp / "test_rpc_optional_arg"
             cpp.write_text(TEST_CPP, encoding="utf-8")
@@ -275,8 +278,6 @@ class RpcOptionalArgTest(unittest.TestCase):
                     "-pthread",
                     "-I",
                     str(tmp),
-                    "-I",
-                    str(RPC_DIR),
                     str(cpp),
                     "-o",
                     str(exe),

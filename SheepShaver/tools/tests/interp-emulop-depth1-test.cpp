@@ -2,6 +2,7 @@
  * Tests the actual depth-1 EmulOp bridge parser, kernel-checked host opcode fetch,
  * admission/opt-out states, histogram buckets, and non-Apple #else fallback. */
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

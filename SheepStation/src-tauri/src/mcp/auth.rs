@@ -39,6 +39,7 @@ struct ClientsFile {
 pub struct AuthenticatedClient {
     pub client_id: String,
     pub name: String,
+    pub token_sha256: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +233,7 @@ impl ClientStore {
         let auth = AuthenticatedClient {
             client_id: guard.clients[idx].client_id.clone(),
             name: guard.clients[idx].name.clone(),
+            token_sha256: guard.clients[idx].token_sha256.clone(),
         };
         let _ = save_clients_file(&guard.dir, &guard.clients);
         Some(auth)
@@ -241,6 +243,18 @@ impl ClientStore {
         self.inner
             .lock()
             .map(|g| g.clients.iter().any(|c| c.client_id == client_id))
+            .unwrap_or(false)
+    }
+
+    pub fn is_client_token_current(&self, client_id: &str, token_sha256: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|g| {
+                g.clients.iter().any(|c| {
+                    c.client_id == client_id
+                        && constant_time_eq(c.token_sha256.as_bytes(), token_sha256.as_bytes())
+                })
+            })
             .unwrap_or(false)
     }
 

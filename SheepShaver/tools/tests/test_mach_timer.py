@@ -443,6 +443,9 @@ class MachTimerTest(unittest.TestCase):
 
     def test_posix_timer_condvar_wake_and_exit_join(self):
         posix_sysdeps = SYSDEPS_H.replace(
+            "#include <mach/mach_types.h>\n",
+            "",
+        ).replace(
             "#define PRECISE_TIMING_MACH 1\n",
             "#define PRECISE_TIMING_POSIX 1\n",
         ).replace(

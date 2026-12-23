@@ -74,6 +74,10 @@ class StageProgressTests(unittest.TestCase):
             self.assertEqual(completed.read_bytes(), b"keep")
             self.assertEqual(list(root.glob("*.partial")), [])
 
+    @unittest.skipIf(
+        sys.platform != "darwin" or not Path("/usr/bin/xattr").exists(),
+        "source_key() reads FinderInfo via /usr/bin/xattr, macOS-only",
+    )
     def test_cancel_shaped_failure_removes_only_its_partial(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

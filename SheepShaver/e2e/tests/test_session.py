@@ -908,7 +908,11 @@ def test_slot_runner_terminate_kills_reparented_grandchild_when_relay_exits_firs
         check=True,
         timeout=10,
     )
-    binary = Path(comm_res.stdout.strip()).resolve()
+    comm_path = Path(comm_res.stdout.strip())
+    # On macOS framework Python, sys.executable is a trampoline that re-execs
+    # Python.app/Contents/MacOS/Python (reported as an absolute path by ps -o comm=).
+    # On Linux, ps -o comm= prints only the process basename, so resolve sys.executable.
+    binary = (comm_path if comm_path.is_absolute() else Path(sys.executable)).resolve()
 
     monkeypatch.setenv("NS_SLOT_BINARY", str(binary))
     monkeypatch.setattr(session.subprocess, "Popen", spawn_fake_relay)

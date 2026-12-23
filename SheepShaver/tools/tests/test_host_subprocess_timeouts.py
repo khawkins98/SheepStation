@@ -51,7 +51,7 @@ COVERED_PATTERNS = (
     "SheepShaver/jit-test/**/*.py",
     # CI-run compile/run test drivers whose names do not match test_*.py (machine-tests.yml).
     "SheepShaver/tools/tests/lane-visibility-audit-test.py",
-    "SheepShaver/tools/tests/instrument-guard-mutation.py",
+    "SheepShaver/tools/diagnostics/instrument-guard-mutation.py",
 )
 MACHINE_GUARD = "SheepShaver/src/machine/tests/check_machine_py_timeouts_test.py"
 BLOCKING = ("run", "call", "check_call", "check_output")

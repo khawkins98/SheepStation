@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -212,13 +213,15 @@ int main() {
         wire.mkdir(exist_ok=True)
         (wire / "sysdeps.h").write_text(framing.SYSDEPS_H)
         (wire / "debug.h").write_text(framing.DEBUG_H)
+        shutil.copy2(framing.RPC_CPP, wire / "rpc_unix.cpp")
+        shutil.copy2(framing.RPC_DIR / "rpc.h", wire / "rpc.h")
         for name, body in (("actual", handler), ("unsafe-old-parser", handler.replace(
                 "rpc_method_get_no_args(conn)", "rpc_method_get_args(conn, RPC_TYPE_INVALID)"))):
             with self.subTest(implementation=name):
                 cpp, binary = wire / (name + ".cpp"), wire / name
                 cpp.write_text(prefix + edge + body + driver)
                 built = subprocess.run(["c++", "-std=c++17", "-pthread", "-I", str(wire),
-                    "-I", str(framing.RPC_DIR), str(cpp), "-o", str(binary)],
+                    str(cpp), "-o", str(binary)],
                     capture_output=True, text=True, timeout=30)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)

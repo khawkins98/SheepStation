@@ -140,8 +140,19 @@ struct ConnectionRegistry {
     conns: Mutex<HashMap<u64, Arc<ActiveConnection>>>,
 }
 
+struct RegisteredConnectionGuard {
+    registry: Arc<ConnectionRegistry>,
+    id: u64,
+}
+
+impl Drop for RegisteredConnectionGuard {
+    fn drop(&mut self) {
+        self.registry.unregister(self.id);
+    }
+}
+
 impl ConnectionRegistry {
-    fn register(&self, client_id: &str, stream: UnixStream) -> Option<(u64, Arc<ActiveConnection>)> {
+    fn register(&self, client_id: &str, stream: &UnixStream) -> Option<(u64, Arc<ActiveConnection>)> {
         let cloned = stream.try_clone().ok()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let conn = Arc::new(ActiveConnection {
@@ -443,7 +454,11 @@ fn handle_connection(
     let mut line = String::new();
 
     // First message MUST be `mcp/authenticate` before exposing any MCP surface.
-    let auth_client: AuthenticatedClient = match read_limited_line(&mut reader, &mut line) {
+    let (auth_client, _reg_guard, active_conn): (
+        AuthenticatedClient,
+        RegisteredConnectionGuard,
+        Arc<ActiveConnection>,
+    ) = match read_limited_line(&mut reader, &mut line) {
         Ok(0) | Err(_) => {
             let _ = stream.shutdown(Shutdown::Both);
             return;
@@ -518,6 +533,32 @@ fn handle_connection(
                 let _ = stream.shutdown(Shutdown::Both);
                 return;
             };
+            // Register BEFORE sending `authenticated: true` so any immediate
+            // revoke_client() / close_client() / close_all() after the peer
+            // observes the auth reply cannot miss this connection.
+            let Some((conn_id, active_conn)) = registry.register(&auth.client_id, &stream) else {
+                let _ = stream.shutdown(Shutdown::Both);
+                return;
+            };
+            let reg_guard = RegisteredConnectionGuard {
+                registry: Arc::clone(&registry),
+                id: conn_id,
+            };
+            if stop.load(Ordering::Relaxed)
+                || !services
+                    .clients
+                    .is_client_token_current(&auth.client_id, &auth.token_sha256)
+            {
+                let _ = send_jsonrpc_error(
+                    &mut stream,
+                    id,
+                    MCP_ERR_UNAUTHORIZED,
+                    "Invalid or revoked pairing token",
+                    Some("unauthorized"),
+                );
+                let _ = stream.shutdown(Shutdown::Both);
+                return;
+            }
             if write_jsonrpc_line(
                 &mut stream,
                 &json!({
@@ -535,20 +576,24 @@ fn handle_connection(
                 let _ = stream.shutdown(Shutdown::Both);
                 return;
             }
-            auth
+            (auth, reg_guard, active_conn)
         }
     };
+
+    if stop.load(Ordering::Relaxed)
+        || !services
+            .clients
+            .is_client_token_current(&auth_client.client_id, &auth_client.token_sha256)
+    {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
 
     // Switch back to blocking reads without short idle timeout once authenticated.
     let _ = stream.set_read_timeout(None);
     let _ = reader.get_ref().set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
-    let Some((conn_id, active_conn)) =
-        registry.register(&auth_client.client_id, stream.try_clone().unwrap_or_else(|_| panic!("clone")))
-    else {
-        return;
-    };
     let session = ClientSessionState::default();
 
     while !stop.load(Ordering::Relaxed) {
@@ -559,7 +604,13 @@ fn handle_connection(
                 if trimmed.is_empty() {
                     continue;
                 }
-                if !services.clients.is_client_active(&auth_client.client_id) {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !services
+                    .clients
+                    .is_client_token_current(&auth_client.client_id, &auth_client.token_sha256)
+                {
                     if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
                         if let Some(id) = parsed.get("id").cloned() {
                             let _ = send_jsonrpc_error(
@@ -716,7 +767,7 @@ fn handle_connection(
         }
     }
 
-    registry.unregister(conn_id);
+    drop(_reg_guard);
     let released = services.control.release_client(&auth_client.client_id);
     for (vm_id, pressed) in released {
         release_pressed_inputs(&*services.backend, &vm_id, pressed);
