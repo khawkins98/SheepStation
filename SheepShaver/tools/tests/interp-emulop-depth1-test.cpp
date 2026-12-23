@@ -7,10 +7,12 @@
 #include <cstdlib>
 #include <cstring>
 
-extern "C" uint64_t ns_m18_natmem_emu_base = 0;
-uint32_t ROMBase = 0x50000000u;
-
 #include "ns_interp_emulop_depth1.h"
+
+extern "C" {
+uint64_t ns_m18_natmem_emu_base = 0;
+}
+uint32_t ROMBase = 0x50000000u;
 
 static inline bool ns_m18_interp_emulop_depth1_enabled(void)
 {
