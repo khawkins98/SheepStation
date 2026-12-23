@@ -181,7 +181,12 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke(fn, regs);
 			const uintptr_t sp_after = ras_edge_read_host_sp();
 			if (sp_before != sp_after) {
-				fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] FAIL reason=host-sp-drift\n");
+				fprintf(stderr,
+				        "[JIT-RAS-EDGE-SELFTEST] FAIL reason=host-sp-drift step=%d cur=%08x before=%016llx after=%016llx delta=%lld\n",
+				        step, cur,
+				        (unsigned long long)sp_before,
+				        (unsigned long long)sp_after,
+				        (long long)((int64_t)sp_after - (int64_t)sp_before));
 				return false;
 			}
 		}
