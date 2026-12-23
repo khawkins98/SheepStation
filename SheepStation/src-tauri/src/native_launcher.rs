@@ -508,12 +508,20 @@ pub fn build_direct_managed_command(
         if ata_slave_removable {
             merged.insert("NS_M18_ATA_SLAVE_REMOVABLE".into(), "1".into());
         }
-    } else if ata_image.is_some() && profile_name != "newclassic-product-v0228" {
-        // An empty CD drive hides nothing when no slave ATA disk is attached.
+        // IDE device 1 is occupied by the ATA slave (installer target or Exchange disk), so
+        // the ATAPI CD-ROM must stay on device 0 (`atapi-disk@0`); placing both on device 1
+        // hides the target/exchange disk from Mac OS. Clear any inherited profile value too.
+        merged.remove("NS_M18_ATAPI_DEVICE");
+    } else if (ata_image.is_some()
+        && (profile_name != "newclassic-product-v0228" || optical_image.is_some()))
+        || enable_atapi_slot
+    {
+        // With no ATA slave on device 1, place the ATAPI drive (attached CD or empty slot)
+        // on device 1 when device 0 holds an ATA disk or the legacy launcher requests it;
+        // when `ata_image` is None (optical-only boot), ATAPI remains on device 0.
         merged.insert("NS_M18_ATAPI_DEVICE".into(), "1".into());
-    }
-    if enable_atapi_slot || optical_image.is_some() {
-        merged.insert("NS_M18_ATAPI_DEVICE".into(), "1".into());
+    } else if optical_image.is_some() {
+        merged.remove("NS_M18_ATAPI_DEVICE");
     }
     if let Some(opt) = optical_image {
         merged.insert("NS_M18_ATAPI_IMAGE".into(), opt.to_string());
@@ -730,6 +738,131 @@ mod tests {
             None,
         )
         .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_minimal_bootable_cd(path: &Path) {
+        let mut bytes = vec![0u8; 32 * 512];
+        // Block 0: Apple DDM signature.
+        bytes[..2].copy_from_slice(&0x4552u16.to_be_bytes());
+        // Helper to write an APM entry at 1-based block `idx`.
+        let write_apm = |buf: &mut [u8],
+                         idx: usize,
+                         map_cnt: u32,
+                         start: u32,
+                         count: u32,
+                         name: &[u8],
+                         ptype: &[u8],
+                         status: u32| {
+            let off = idx * 512;
+            buf[off..off + 2].copy_from_slice(&0x504du16.to_be_bytes());
+            buf[off + 4..off + 8].copy_from_slice(&map_cnt.to_be_bytes());
+            buf[off + 8..off + 12].copy_from_slice(&start.to_be_bytes());
+            buf[off + 12..off + 16].copy_from_slice(&count.to_be_bytes());
+            buf[off + 16..off + 16 + name.len()].copy_from_slice(name);
+            buf[off + 48..off + 48 + ptype.len()].copy_from_slice(ptype);
+            buf[off + 88..off + 92].copy_from_slice(&status.to_be_bytes());
+        };
+        write_apm(&mut bytes, 1, 3, 1, 3, b"Apple", b"Apple_partition_map", 0x33);
+        write_apm(&mut bytes, 2, 3, 4, 4, b"CDDriver", b"Apple_Driver_ATAPI", 0x33);
+        write_apm(&mut bytes, 3, 3, 8, 24, b"MacOS922", b"Apple_HFS", 0x33);
+
+        let hfs_off = 8 * 512;
+        bytes[hfs_off..hfs_off + 2].copy_from_slice(&0x4c4bu16.to_be_bytes());
+        let mdb_off = 10 * 512;
+        bytes[mdb_off..mdb_off + 2].copy_from_slice(b"BD");
+        bytes[mdb_off + 0x24] = 8;
+        bytes[mdb_off + 0x25..mdb_off + 0x2d].copy_from_slice(b"MacOS922");
+        bytes[mdb_off + 0x5c..mdb_off + 0x60].copy_from_slice(&2u32.to_be_bytes());
+        std::fs::write(path, &bytes).unwrap();
+    }
+
+    #[test]
+    fn installer_launch_keeps_atapi_on_device0_and_installed_optical_uses_device1() {
+        let dir = std::env::temp_dir().join(format!("ss-atapi-topo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let iso = dir.join("install.iso");
+        write_minimal_bootable_cd(&iso);
+        let iso_str = iso.to_str().unwrap();
+
+        let env_map = |cmd: &Command| -> HashMap<String, Option<String>> {
+            cmd.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|val| val.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+
+        // Installer launch: optical on device 0 (atapi-disk@0), target disk on device 1 (slave).
+        // NS_M18_ATAPI_DEVICE must NOT be set, otherwise ATAPI collides with the target on slot 1.
+        let installer = build_direct_managed_command(
+            Path::new("/bin/SheepShaver"),
+            "newworld-native-product-v0228",
+            &dir,
+            None,
+            Some("/tmp/target.dsk"),
+            false,
+            Some(iso_str),
+            None,
+            false,
+            false,
+            vm::ConsoleTransport::Sdl3,
+            "Installer",
+            None,
+            None,
+        )
+        .unwrap();
+        let installer_envs = env_map(&installer);
+        assert_eq!(
+            installer_envs.get("NS_M18_ATA_SLAVE_IMAGE").and_then(|v| v.as_deref()),
+            Some("/tmp/target.dsk")
+        );
+        assert_eq!(
+            installer_envs.get("NS_M18_ATAPI_IMAGE").and_then(|v| v.as_deref()),
+            Some(iso_str)
+        );
+        assert_eq!(
+            installer_envs.get("NS_M18_OFCI_BOOTPATH").and_then(|v| v.as_deref()),
+            Some("/pci/mac-io/ata-3/atapi-disk@0:3")
+        );
+        assert_eq!(installer_envs.get("NS_M18_ATAPI_DEVICE"), None);
+
+        // Installed + optical launch: system disk on device 0, optical CD on device 1.
+        let installed = build_direct_managed_command(
+            Path::new("/bin/SheepShaver"),
+            "newworld-native-product-v0228",
+            &dir,
+            Some("/tmp/system.dsk"),
+            None,
+            false,
+            Some(iso_str),
+            None,
+            false,
+            false,
+            vm::ConsoleTransport::Sdl3,
+            "Installed",
+            None,
+            None,
+        )
+        .unwrap();
+        let installed_envs = env_map(&installed);
+        assert_eq!(
+            installed_envs.get("NS_M18_ATA_IMAGE").and_then(|v| v.as_deref()),
+            Some("/tmp/system.dsk")
+        );
+        assert_eq!(
+            installed_envs.get("NS_M18_ATAPI_IMAGE").and_then(|v| v.as_deref()),
+            Some(iso_str)
+        );
+        assert_eq!(
+            installed_envs.get("NS_M18_ATAPI_DEVICE").and_then(|v| v.as_deref()),
+            Some("1")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

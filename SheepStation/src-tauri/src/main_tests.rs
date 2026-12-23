@@ -3516,6 +3516,12 @@ fn native_newworld_commands_use_first_class_storage_arguments() {
     assert!(!install
         .get_envs()
         .any(|(k, _)| k == "NS_M18_ATA_SLAVE_REMOVABLE"));
+    assert!(
+        !install
+            .get_envs()
+            .any(|(k, _)| k == "NS_M18_ATAPI_DEVICE"),
+        "installer launch must keep ATAPI on device 0 so it does not collide with target on device 1"
+    );
     assert!(has_env(
         &install,
         "NS_RPC_DISCOVERY_FILE",
@@ -3538,6 +3544,7 @@ fn native_newworld_commands_use_first_class_storage_arguments() {
         "NS_M18_ATA_IMAGE",
         "/tmp/Test Native Mac.sheepvm/system.dsk"
     ));
+    assert!(has_env(&target, "NS_M18_ATAPI_DEVICE", "1"));
     assert!(!target.get_envs().any(|(k, _)| k == "NS_M18_ATAPI_IMAGE"));
     assert!(has_env(
         &target,
@@ -3561,6 +3568,66 @@ fn native_newworld_commands_use_first_class_storage_arguments() {
         "/tmp/Test Native Mac.sheepvm/exchange.dsk"
     ));
     assert!(has_env(&exchange, "NS_M18_ATA_SLAVE_REMOVABLE", "1"));
+    assert!(!exchange
+        .get_envs()
+        .any(|(k, _)| k == "NS_M18_ATAPI_DEVICE"));
+}
+
+#[test]
+fn installed_native_newworld_command_respects_atapi_vs_slave_device1_topology() {
+    let profile = shared_owner_app_profile(serde_json::json!({}));
+    let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
+    let rom = rom_receipt_fixture().selection;
+    let vars = super::media_rom_env(&rom).unwrap();
+
+    let with_optical = super::build_installed_native_newworld_command_with_transport(
+        "/bin/SheepShaver",
+        Some("/tmp/runtime.iso"),
+        "/tmp/test.sheepvm/system.dsk",
+        None,
+        Path::new("/tmp/test.sheepvm"),
+        &profile,
+        &pf,
+        Some(&rom),
+        &vars,
+        &HashMap::new(),
+        false,
+        crate::vm::ConsoleTransport::Sdl3,
+        "Test Mac",
+        None,
+    )
+    .unwrap();
+    assert!(with_optical.get_envs().any(|(k, v)| {
+        k == "NS_M18_ATAPI_DEVICE" && v == Some(std::ffi::OsStr::new("1"))
+    }));
+    assert!(with_optical.get_envs().any(|(k, v)| {
+        k == "NS_M18_ATAPI_IMAGE" && v == Some(std::ffi::OsStr::new("/tmp/runtime.iso"))
+    }));
+
+    let with_exchange = super::build_installed_native_newworld_command_with_transport(
+        "/bin/SheepShaver",
+        None,
+        "/tmp/test.sheepvm/system.dsk",
+        Some("/tmp/test.sheepvm/exchange.dsk"),
+        Path::new("/tmp/test.sheepvm"),
+        &profile,
+        &pf,
+        Some(&rom),
+        &vars,
+        &HashMap::new(),
+        false,
+        crate::vm::ConsoleTransport::Sdl3,
+        "Test Mac",
+        None,
+    )
+    .unwrap();
+    assert!(!with_exchange
+        .get_envs()
+        .any(|(k, _)| k == "NS_M18_ATAPI_DEVICE"));
+    assert!(with_exchange.get_envs().any(|(k, v)| {
+        k == "NS_M18_ATA_SLAVE_IMAGE"
+            && v == Some(std::ffi::OsStr::new("/tmp/test.sheepvm/exchange.dsk"))
+    }));
 }
 
 fn shared_owner_app_profile(extra: serde_json::Value) -> super::VmProfile {
