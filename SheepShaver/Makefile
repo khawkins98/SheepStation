@@ -39,7 +39,7 @@ HOST_TEST_BIN_DIR := build/host-tests
         test-all-offline test-all gate-of-audit gate-poke-lint gate-model-tests gate-rom-support-table \
         run run-jit run-tmux run-jit-tmux test-restart-contract \
         tmux-attach tmux-log tmux-stop \
-        screenshot kill clean help \
+        kill clean help \
         sheep doctor setup boot test-sheep test-tools-ci test-tools-ci-strict test-configure-addressing test-tool-runner-inventory test-nk-dr-seam-manifest test-mac-trap-name \
         test-siliconsheep-unit test-siliconsheep-unit-if-installed test-siliconsheep-check test-siliconsheep-check-if-installed test-siliconsheep-tour-if-installed test-siliconsheep-private-storage \
         ensure-xvfb ensure-prefs
@@ -224,7 +224,7 @@ help:
 	@echo ""
 	@echo "  LINUX-ONLY (upstream's Xvfb dev harness — these do NOT work on macOS, and"
 	@echo "  'ensure-prefs' would overwrite a prefs file with /workspace/tmp paths):"
-	@echo "    make run / run-jit / run-tmux / run-jit-tmux / screenshot"
+	@echo "    make run / run-jit / run-tmux / run-jit-tmux"
 	@echo "    make tmux-attach / tmux-log / tmux-stop"
 	@echo "    On macOS use 'make boot' (slot-isolated) or launch the binary directly."
 	@echo ""
@@ -1903,12 +1903,6 @@ tmux-log:
 tmux-stop:
 	@tmux has-session -t $(TMUX_SESSION) 2>/dev/null && tmux kill-session -t $(TMUX_SESSION) || true
 	@echo "Stopped tmux session: $(TMUX_SESSION)"
-
-screenshot:
-	@export PATH="$$HOME/.local/bin:$$PATH"; \
-	vncdotool -s 127.0.0.1::$(VNC_PORT) capture /workspace/tmp/ss-screenshot-$$(date +%H%M%S).png 2>&1 && \
-		echo "Saved: /workspace/tmp/ss-screenshot-$$(date +%H%M%S).png" || \
-		echo "VNC not available on port $(VNC_PORT)"
 
 kill:
 	@echo "Refusing to kill SheepShaver processes by name." >&2

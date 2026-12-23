@@ -1063,7 +1063,7 @@ JIT harness without adding a guest-to-host interface. [JIT test PR #59](https://
 
 `SheepStation.app` embeds a Tauri-free Rust MCP core (`SheepStation/src-tauri/src/mcp/`, shared
 with the dev/CI `mcp-headless` binary) that translates MCP JSON-RPC 2.0 requests into the same
-`NS_CONSOLE_OWNER_PID`-bound engine RPCs (`shared/Unix/rpc.h`) used by `RpcConsole`. The server is
+`NS_CONSOLE_OWNER_PID`-bound engine RPCs (`SheepShaver/src/Unix/rpc.h`) used by `RpcConsole`. The server is
 off by default, starts a `0600` Unix domain socket (reached via `mcp-stdio-bridge`, zero TCP/HTTP
 listeners) only when at least one Mac enables **Allow automation (MCP)**, enforces per-client
 pairing tokens (`ssmcp_v1_...`), per-capability user consent (separating `share_screen` from

@@ -84,12 +84,12 @@ printf 'media-1009 session 1 persistence marker\n' > "$host_files/session1-marke
 
 # Qualify one isolated installed 9.2.2 Mac using read-only existing e2e setup helpers (Software Update off clone).
 PYTHONPATH="$e2e_root" "$ports_python" - "$work" "$library" "$source_disk" "$binary" "$emulator" <<'PY'
+import os
 import sys
 from pathlib import Path
 import run_siliconsheep_import as imported
 import run_siliconsheep_exchange_disk as exchange
 import run_siliconsheep_install as installer
-import run_siliconsheep_optical as optical
 import run_webview_variation as variation
 from sse2e import siliconsheep
 
@@ -101,6 +101,7 @@ emulator = Path(sys.argv[5])
 
 import_source, _su_edit = variation.su_import_source(source, work, "off")
 adapter = siliconsheep.PackagedAcceptance(binary, library, emulator=emulator)
+adapter.console_owner_pid = os.getpid()
 try:
     req = work / "create.json"
     imported.create_request(req, import_source)
@@ -110,10 +111,9 @@ try:
     vm_home = library / vm_id
     ui = work / "qual-ui"
     ui.mkdir()
-    port = optical.isolate_vnc_port(vm_home)
     try:
         exchange.qualify_imported_vm(
-            adapter, vm_id, vm_home, ui, port,
+            adapter, vm_id, vm_home, ui, declared_vnc_port=None,
             boot_log_timeout=480.0,
             focus_desktop=False,
         )
@@ -122,8 +122,6 @@ try:
 finally:
     if import_source != source:
         import_source.unlink(missing_ok=True)
-    from vncdotool import api as vnc_api
-    vnc_api.shutdown()
 PY
 
 binary_sha="$(shasum -a 256 "$binary" | awk '{print $1}')"

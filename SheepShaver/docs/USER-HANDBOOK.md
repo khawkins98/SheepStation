@@ -92,7 +92,7 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 - **Display adapters (NewWorld):** New managed 9.2.2 VMs default to **SheepStation Display**
   (native framebuffer with accelerated 2D QuickDraw enabled by default, desktop and widescreen
   modes, custom startup sizes within host limits, **Follow Window Size** on by default, and optional
-  **Hosted OpenGL Preview** via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` disc).
+  **Hosted OpenGL Preview** via Guest Tools 14 or the standalone `Hosted OpenGL Setup.iso` disc).
   Stock NDRV 2D acceleration handles 32-bit opaque rectangle fills and `srcCopy` blits (`>= 64 px`)
   with zero Guest Tools installed; 8/16-bit depths, masked or blended transfer modes, and complex
   non-rectangular clips fall back transparently to stock Color QuickDraw. **Hosted OpenGL Preview**
@@ -705,6 +705,7 @@ directly.
 | **Get Classic Software** | Copies selected classic apps, add-ons, and native Mac OS 9 Appearance Manager themes (`System Folder:Appearance:Theme Files:`) to Mac OS 9. For a 1-click flow without swapping discs, choose **Devices → Optical Drive → Software Library…** in SheepStation: the host downloads and prepares your selections and inserts a single self-contained Classic Software disc containing both this app and the payload (works with SheepSSL off). Advanced users can also stage/prepare on the host (`sheep classic-software stage` / `prepare`) or open a payload folder via **Choose Folder**. | Unchecked (`interactive`) |
 | **SheepStation Settings** | Native 3-tab Mac OS 9 control-panel application (**General**, **Hardware**, **Sharing & Network**) with live **Mac Name** editing, live host-parity toggles (host audio mute, display resolution lock, PDF Printer **Open in Preview**), a 4-step Platinum **Mac Memory** slider (`64 / 128 / 256 / 512 MB`, staged for next restart — choose `768` or `1024 MB` in host **Mac Settings → Mac Memory**), live integration status (works with Networking Off, VDE, or Internet NAT), and deep-links to the matching **Mac Settings** section on your Mac. Includes a reversible **Install on Mac…** option that copies the self-contained application into `Control Panels` or `Apple Menu Items` so it keeps working after Guest Tools is ejected. | Unchecked (`interactive`) |
 | **SheepStation Dock** | Optional clean-room floating Platinum launcher bar for Finder, Control Panels, Apple Menu items, SheepStation Settings, and Desktop apps. Opt-in only; never modifies `Startup Items` on its own. | Unchecked (`interactive`) |
+| **Hosted OpenGL Preview** | Reversibly exchanges `OpenGLLibrary` on Mac OS 9.2.2 (`Standard Display` or `SheepStation Display`, 32-bit color) with SheepRazor 0.2.2 (GPL-2.0-or-later) and backs up Apple's `OpenGLLibrary` (`Install Hosted OpenGL` / `Restore Apple OpenGL`). | Unchecked (`run`; applies when Hosted OpenGL Display is eligible) |
 | **SheepStation Agent** | Optional background-only helper installed into `System Folder:Startup Items` by **Setup Agent** for cooperative host-driven `open`, `activate`, `quit`, and Finder window inspection. Inert unless the host arms the session (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). Remove by deleting `SheepStation Agent` from `Startup Items` or re-running **Setup Agent**. | Unchecked (`run`) |
 
 ### Guest Tools updates

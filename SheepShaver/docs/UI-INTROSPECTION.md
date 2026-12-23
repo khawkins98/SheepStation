@@ -234,7 +234,7 @@ qualification is recorded in [Live 9.2.2 x v02.28 Qualification & Armed Release 
 | `SheepShaver/src/ui_introspect.cpp` | C++ | Backend A: WindowList/MenuList walk + JSON + file/mailbox transport |
 | `SheepShaver/src/ui_introspect_text.h` | C++ | MacRoman→UTF-8 + JSON-escape (header-only) |
 | `SheepShaver/src/include/ns_ui_snapshot_mailbox.h` | C++ | Lock-free CPU-thread atomic mailbox for `RPC_METHOD_UI_SNAPSHOT` |
-| `shared/Unix/rpc_unix.cpp`, `SheepShaver/src/Unix/rpc_server.cpp` | C++ | C2.0 `RPC_METHOD_UI_SNAPSHOT` (`id=17`) server handler and read RPCs |
+| `SheepShaver/src/Unix/rpc_unix.cpp`, `SheepShaver/src/Unix/rpc_server.cpp` | C++ | C2.0 `RPC_METHOD_UI_SNAPSHOT` (`id=17`) server handler and read RPCs |
 | `SheepShaver/src/ui_introspect_test.cpp` | C++ | Standalone unit test for the text transforms |
 | `SheepShaver/src/ui_introspect_serialize_test.cpp` | C++ | Mock-RAM serializer, `MenuList`, and RPC mailbox unit tests |
 | `make -C SheepShaver ui-introspect-test`, `make -C SheepShaver ui-introspect-serialize-test` | build | Build + run the C++ unit tests |
@@ -971,7 +971,7 @@ set a socket timeout above `3.5 s` so the client does not time out before the en
 `ns_ui_snapshot_rpc()` enqueues the request in the lock-free `ns_ui_snapshot::Mailbox`
 (`ns_ui_snapshot_mailbox.h`), wakes the CPU thread if idle, serializes on the CPU thread in
 `emul_op.cpp` / `ppc-cpu.cpp`, and sends the full `std::string` JSON reply via
-`rpc_method_send_reply` (`shared/Unix/rpc_unix.cpp`). The historical 16 KiB fixed-buffer
+`rpc_method_send_reply` (`SheepShaver/src/Unix/rpc_unix.cpp`). The historical 16 KiB fixed-buffer
 truncation cap is retired for live RPC; if the mailbox cannot complete, `ns_ui_snapshot_rpc()`
 returns a valid JSON object with `"snapshotStatus":"UNAVAILABLE"` and `"snapshotReason"`
 (`cpu-not-running`, `snapshot-busy`, `snapshot-timeout`, or `snapshot-unavailable`). Legacy

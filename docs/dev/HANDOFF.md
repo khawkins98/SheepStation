@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 7fe78090298ac15ce63185c1d204d03406121d5f -->
+<!-- RIGHT-NOW-VERIFIED-AT: 7d851d9d07c2f729107cd29ea512f22d8373d5de -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> is integrated through `7fe78090` (Waves 0-5 and RC4 hardening). Older commit IDs missing from this
+> is integrated through `7d851d9d0` (Waves 0-5 and RC4 hardening). Older commit IDs missing from this
 > history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 7fe78090298ac15ce63185c1d204d03406121d5f..origin/main
+> git fetch && git log --oneline 7d851d9d07c2f729107cd29ea512f22d8373d5de..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -26,7 +26,7 @@
     driver, update, and shutdown helpers, retiring the ~39 MB bundled CPython runtime and
     `sheep -> ss-slot-boot.sh` stderr scraping from packaged `.app` bundles.
   - **Legacy prune & symlink collapse (`#98` 2A-2C):** Removed ~65k LOC of dead `dyngen`/x86/MIPS/
-    Windows/NetBSD/X11/GTK/SDL1-2 code behind `archive/pre-legacy-prune`, collapsed all 104 `shared/`
+    Windows/NetBSD/X11/GTK/SDL1-2 code behind `archive/pre-legacy-prune`, collapsed all 101 `shared/`
     symlinks directly under `SheepShaver/src/`, and replaced the Linux SDL2 gate with SDL3.
   - **Diagnostic gating & probe cleanup (`#98` 3A-3B):** Retired orphaned/closed-campaign `NS_*`
     probes, moved guest-visible policy into `MachineConfigResolve()`, and gated retained diagnostics
@@ -37,12 +37,14 @@
     (`commands/`, `supervisor.rs`) and `SheepStation/src/` (`library/`, `wizard/`, `settings-window/`),
     and retired `pthread_cancel` teardown in `timer.cpp` / `serial_unix.cpp` alongside `#1952`,
     `#2041`, and `NS_USE_JIT=0` clean refusal/fallback.
-  - **Test/Makefile hygiene & doc slimming (`#98` 5A-5E):** Replaced C++ source-text scrapers,
+  - **Test/Makefile hygiene & doc slimming (`#98` 5A-5E):** Retired closed-campaign source-text
+    scrapers and `ns_source_shape.py` callers (`0` remaining users; `151/158` source-inspecting
+    tool tests deferred; `tool-test-runner-backlog.json` `102 -> 60`),
     moved `test-tools-ci`/`test-sheep` inventories to `SheepShaver/mk/*.txt`, reorganized
     `src/machine/tests/` and `SheepShaver/tools/{core,qemu_oracle,diagnostics,tests}/`, added
     `tools/gates.sh auto`, and slimmed `CONTRIBUTING.md` / `docs/dev/HOW-WE-WORK.md` vs
     `docs/dev/MAINTAINER-RUNBOOK.md`.
-  - **Single-source schemas (`#98` 6A-6C):** Automated Rust/TS IPC codegen (`ts-rs`), backend-owned
+  - **Single-source schemas (`#98` 6A-6C):** Automated Rust/TS IPC codegen (`ipc_codegen.rs`), backend-owned
     RAM/VM/Architecture DTOs, and declarative `tools/rpc_schema.json` -> C/Rust/Python codegen.
 - **RC4 Guest-Driving API & Wave 5 Hardening (`#154`, `#156`-`#163`, `7fe78090`):**
   - **Native console default (`#156`):** `resolve_console_transport()` defaults to `shm` (`RpcConsole`

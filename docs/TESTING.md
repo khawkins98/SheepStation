@@ -68,7 +68,7 @@ and future Finder-info precedence and write-failure policy remain open in
 Run `cd SheepShaver/tools && python3 -m unittest -v test_extfs_pb_safety` on macOS with an
 APFS temporary directory. `make -C SheepShaver test-tools-ci` includes it, but it skips as
 UNMEASURED off macOS, including on the Linux CI runner, so only a macOS run measures it. It cuts the shipped File Manager
-handlers out of `shared/extfs.cpp`, links the real macOS Finder-info backend, and runs them
+handlers out of `SheepShaver/src/extfs.cpp`, links the real macOS Finder-info backend, and runs them
 against a flat byte array standing in for guest memory, with canary bytes after short
 parameter blocks. It checks that `PBHSetFInfo` leaves the host's extended Finder info alone,
 that `PBHGetFInfo` stays inside its 80-byte block, that `ioNamePtr` is written only for indexed
@@ -117,7 +117,7 @@ changed paths match its `pull_request.paths` filter. Since 2026-11-07 that CI ru
 evidence for it when it will run ([gate policy](planning/2026-11-07-GATE-POLICY.md)):
 `tools/gates.sh task` (and `full`) then names it `CI-certified` in the verdict instead of running
 it. When no changed path matches the filter (for example a change confined to
-`SheepShaver/src/Unix/nvram_*.cpp` or `shared/disk.cpp`, which the portable set compiles but the
+`SheepShaver/src/Unix/nvram_*.cpp` or `SheepShaver/src/disk.cpp`, which the portable set compiles but the
 filter omits), or with `NS_GATES_RUN_CI_STEPS=1`, it runs locally.
 When it runs locally it is the same target as `machine-tests.yml`. The machine Makefile owns the portable set; the gate
 neither copies its names nor hardcodes its count. The shorter legacy machine `test` recipe in
@@ -247,8 +247,8 @@ assertion. That clean Mac is also corrupted while stopped, must refuse before
 OF/READY without rewriting state, then resets and boots healthy/lavender. Reset
 archives remain present through the later boots. Use `NVRAM_ARGS="--stages reset"`
 for the focused lane, with the same private installed 9.2.2 master and per-guest cap.
-Each independent reset arm runs in a fresh Python worker because the shared hilite
-driver shuts down vncdotool's non-restartable process-global reactor at completion.
+Each independent reset arm runs in a fresh Python worker process with its own
+artifact folder and log.
 Observed GuestFailure contradictions stay FAIL; missing authenticated evidence
 stays UNMEASURED, even when a later substep succeeds.
 
@@ -350,8 +350,8 @@ Each boot prints the resolved policy once as `[VM-STATE] policy=guest-controlled
 Read the medium without mounting or changing it:
 
 ```sh
-python3 SheepShaver/tools/vm-pref-record.py /path/to/boot.dsk --json
-SheepShaver/tools/ss-slot-boot.sh --print-resolved --profile heavy-finder-v0227-vmon
+python3 SheepShaver/tools/core/vm-pref-record.py /path/to/boot.dsk --json
+SheepShaver/tools/core/ss-slot-boot.sh --print-resolved --profile heavy-finder-v0227-vmon
 ```
 
 `NO RECORD` means **default**, not an unconditional VM-on verdict: first establish that
@@ -400,8 +400,9 @@ that meets the tracker's exit criteria. One unexpected PASS does not meet them.
 ### Standalone observer concurrency checks
 
 `make -C SheepShaver/src/machine test_nk_integrity_observer` builds the focused
-integrity test; run `SheepShaver/src/machine/test_nk_integrity_observer` from the
-repository root. It also runs automatically through `check-portable`.
+integrity test (`SheepShaver/src/machine/tests/test_nk_integrity_observer.cpp`); run
+`SheepShaver/src/machine/test_nk_integrity_observer` from the repository root. It also runs
+automatically through `check-portable`.
 
 The held-reader case checks causal order: the timeout returns while the reader
 is blocked, reporting stays unsafe, and releasing the reader cannot publish a
@@ -860,7 +861,7 @@ or campaign results here. Use `make -C SheepShaver help` for the executable targ
 | JIT guest-generated code | `cd SheepShaver && make test-jit-guest-codegen` | Guest `icbi`/`isync` reach the JIT through `execute()`; variants a–h (no XLATE; defined in `jit-test/run-jit-guest-codegen.py`) match pre-registered values, with native-buffer and survivor witnesses; b, c and d's second buffer pin the emulator's current stale choice (architecturally undefined), not hardware behaviour; also included by `test-jit` |
 | Host alias-tail accesses under a foreign SDR1 | `cd SheepShaver && make test-jit-host-tail-foreign` | 10 arms (interpreter and JIT dispatch): an IR=0 fetch of low physical code runs without any alias-tail host access; a `ReadMacInt32` on a host pthread resolves a Mac logical address through the NanoKernel identity's page list; inside a DR=1 HLE scope the same lookup keeps the live (refusing) behaviour; a CPU-thread no-scope access keeps the live map and fail-stops; a non-resident host-thread read fail-stops (`jit-test/run-host-tail-foreign.sh`, fixture `NS_TEST_FOREIGN_LOWFETCH`). No boot, no Virtual PC; also included by `test-jit` |
 | Foreign-realm physical vectors | `cd SheepShaver && make test-jit-guest-vectors` | `test_guest_vec_route` (realm table, gate spelling, stub/slot check incl. every load-bearing word) then 31 checks (15 arms on interpreter and JIT, plus interpreter/JIT REGDUMP parity): DEC, EXT, taken trap, FP and AltiVec unavailable enter their planted physical stubs and reach the foreign handler with the stub's r1/LR and the interrupted r1/LR in SPRG1/SPRG2; foreign `sc` runs the 0xC00 stub and refuses a damaged stub or empty slot; kernel realm and `NS_EXC_GUEST_VECTORS=0` keep today's routes (`routed=0`); a wrong stub word or empty slot fail-stops with a receipt; ISI/DSI under a foreign SDR1 + SPRG0/SPRG3 enter 0x400/0x300 and retry through the foreign HTAB (`jit-test/run-guest-vectors.sh`, fixtures `NS_TEST_GUEST_VECTORS`, `NS_TEST_MMU_FOREIGN_VECTORS`). No boot, no Virtual PC; also included by `test-jit` |
-| NanoKernel KDP identity vs a foreign SDR1 | `cd SheepShaver && make test-jit-nk-kdp-identity` | 24 arms on interpreter and JIT: SDR1-write classification (established, foreign, kernel-return, relocated, relocated-late, ambiguous-follow) through the shared `execute_mtspr` seam asserting what `ns_nk_live_kdp_base` returned (`live_kdp=`), a published Stage 6 EDP frame (foreign does not stop; ambiguous-follow, late relocation and the escape do), `NS_NK_KDP_FROM_SDR1=1` escape and refusal, and foreign-HTAB DSI/ISI fault round trips with the escape as negative control (`jit-test/run-nk-kdp-identity.sh`); the state machine, late reconciliation, Restart across 128/256/512 MiB (only 256 MiB is a traced SDR1) and snapshot seeding are unit-tested in `src/machine/test_nk_kdp_identity.cpp`; `tools/test_nk_kdp_identity_wiring.py` pins the Restart, snapshot, HLE and WP3-seal wiring. No boot, no Virtual PC; also included by `test-jit` |
+| NanoKernel KDP identity vs a foreign SDR1 | `cd SheepShaver && make test-jit-nk-kdp-identity` | 24 arms on interpreter and JIT: SDR1-write classification (established, foreign, kernel-return, relocated, relocated-late, ambiguous-follow) through the shared `execute_mtspr` seam asserting what `ns_nk_live_kdp_base` returned (`live_kdp=`), a published Stage 6 EDP frame (foreign does not stop; ambiguous-follow, late relocation and the escape do), `NS_NK_KDP_FROM_SDR1=1` escape and refusal, and foreign-HTAB DSI/ISI fault round trips with the escape as negative control (`jit-test/run-nk-kdp-identity.sh`); the state machine, late reconciliation, Restart across 128/256/512 MiB (only 256 MiB is a traced SDR1) and snapshot seeding are unit-tested in `SheepShaver/src/machine/tests/test_nk_kdp_identity.cpp`; `tools/test_nk_kdp_identity_wiring.py` pins the Restart, snapshot, HLE and WP3-seal wiring. No boot, no Virtual PC; also included by `test-jit` |
 | Past-RAM unassigned access ([#2620](https://github.com/khawkins98/NewSheep/issues/2620)) | `cd SheepShaver && make past-ram-unassigned-test test-past-ram-unassigned-live` | Decoder/policy unit test and the production SIGSEGV-handler fixture pass; both also included by `test-jit` |
 | JIT invalidation observer semantics | `cd SheepShaver && make test-jit-invalidation-profile` | Callable range/RAM/arena/page/report cases pass; also included by `test-jit` |
 | JIT indirect-branch observer | `cd SheepShaver && make test-jit-indirect-profile-native` | Default-off silence, native `blr`, armed-zero reporting, and bridged `bcctr` target capture pass; also included by `test-jit` |
@@ -1052,13 +1053,13 @@ pin set; record it in the pre-registration.
 
 | Input | Pin | Why it differs unpinned |
 |---|---|---|
-| Guest RTC seed | `NS_RTC_EPOCH=<Mac seconds>` (decimal or `0x` hex; the same value on both arms). A malformed value exits with `[RTC-EPOCH] FATAL`. | `TimerConfigureGuestClock` (`shared/Unix/timer_unix.cpp`) otherwise seeds from host `time(NULL)`, which feeds the Cuda RTC and low-mem Time (`0x20c`). The pin fixes the seed only. Keep `NS_RTC_CLOCK` unset or `vm`: `NS_VIRT_TICK`/`NS_VIRT_TB` default it to `vm`, and `host` advances the RTC on host time ([#2016](https://github.com/khawkins98/NewSheep/issues/2016)). |
-| XPRAM / NVRAM | **Nothing to add.** Launch through `ss-slot-boot.sh` and do **not** pass `--env HOME=...` or a vmdir argument. | The emulator reads `$HOME/.sheepshaver_nvram` (`LoadXPRAM`, `shared/Unix/xpram_unix.cpp`, non-Linux branch). The wrapper creates a fresh `RUNDIR=$SLOTDIR/runs/<date>.<pid>` and appends `HOME=$RUNDIR`, so the file is absent at start. `XPRAMInit` then zero-fills and `InitAll` (`SheepShaver/src/main.cpp`) writes the `NuMc` defaults. `SaveXPRAM` still writes into that run's rundir, but no later run reads it. On v02.28 this legacy file is not the guest's NVRAM; with `NS_NVRAM_NATIVE_WIRE=1` the persistent device is the `--nvram-store-dir` Store instead ([native NVRAM](newworld-boot/NVRAM.md)), so pin that Store's identity per arm. |
+| Guest RTC seed | `NS_RTC_EPOCH=<Mac seconds>` (decimal or `0x` hex; the same value on both arms). A malformed value exits with `[RTC-EPOCH] FATAL`. | `TimerConfigureGuestClock` (`SheepShaver/src/Unix/timer_unix.cpp`) otherwise seeds from host `time(NULL)`, which feeds the Cuda RTC and low-mem Time (`0x20c`). The pin fixes the seed only. Keep `NS_RTC_CLOCK` unset or `vm`: `NS_VIRT_TICK`/`NS_VIRT_TB` default it to `vm`, and `host` advances the RTC on host time ([#2016](https://github.com/khawkins98/NewSheep/issues/2016)). |
+| XPRAM / NVRAM | **Nothing to add.** Launch through `ss-slot-boot.sh` and do **not** pass `--env HOME=...` or a vmdir argument. | The emulator reads `$HOME/.sheepshaver_nvram` (`LoadXPRAM`, `SheepShaver/src/Unix/xpram_unix.cpp`, non-Linux branch). The wrapper creates a fresh `RUNDIR=$SLOTDIR/runs/<date>.<pid>` and appends `HOME=$RUNDIR`, so the file is absent at start. `XPRAMInit` then zero-fills and `InitAll` (`SheepShaver/src/main.cpp`) writes the `NuMc` defaults. `SaveXPRAM` still writes into that run's rundir, but no later run reads it. On v02.28 this legacy file is not the guest's NVRAM; with `NS_NVRAM_NATIVE_WIRE=1` the persistent device is the `--nvram-store-dir` Store instead ([native NVRAM](newworld-boot/NVRAM.md)), so pin that Store's identity per arm. |
 | Sound | prefs `nosound true` | The audio thread raises `INTFLAG_AUDIO` on a host schedule. The default is `nosound false`, and the wrapper's built-in headless prefs do not set it. |
 | Network | no `ether` line (or `nonet true`) | `ether_init` returns early when `ether` is unset. A configured interface delivers `INTFLAG_ETHER` from a receive thread. |
 | Serial | no `seriala`/`serialb` lines of your own | Serial threads raise `INTFLAG_SERIAL`. SUSPECTED, not checked: on macOS the defaults come from `DarwinAddSerialPrefs`, which enumerates host modem devices, so the default can differ between hosts. |
-| Host input | no VNC client or GUI input during the run | VNC or SDL input reaches the guest from the redraw thread (`ADBKeyDown` and similar). |
-| Disk First Aid auto-confirm | prefs `autorepair false`, and `NS_AUTO_CONFIRM_REPAIR` unset | `disk_repair_enabled()` defaults **on** (`autorepair` defaults to `true` in `shared/Unix/prefs_unix.cpp`), and the service may press Return on a host-tick schedule. |
+| Host input | no RPC/VNC client or GUI input during the run | RPC, VNC, or SDL input reaches the guest (`ADBKeyDown` and similar). |
+| Disk First Aid auto-confirm | prefs `autorepair false`, and `NS_AUTO_CONFIRM_REPAIR` unset | `disk_repair_enabled()` defaults **on** (`autorepair` defaults to `true` in `SheepShaver/src/Unix/prefs_unix.cpp`), and the service may press Return on a host-tick schedule. |
 | Medium | a fresh private copy per run (the wrapper's `disk` copy or `--clone-ata`), never a shared writable image | A guest write persists into the next run. |
 
 The pin set removes host-seeded **inputs**. It does not make two runs agree by itself. To put

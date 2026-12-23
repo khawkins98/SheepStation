@@ -338,7 +338,7 @@ If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-cl
 
 When opened automatically on first start (`Start Setup`), the wizard leaves **Network Check**,
 **Shared Folder Helper**, and optional extras unchecked by default; opening **Setup Guest Tools**
-manually checks its full default set. In **Guest Tools 12**, click a tool name or use Up and Down
+manually checks its full default set. In **Guest Tools 14**, click a tool name or use Up and Down
 to read its description beneath the list without changing checkboxes. Press Space or click a
 checkbox to toggle a tool. **Clear All** lets you start with one tool. **Defaults** restores the
 choices for the way you opened the wizard.
@@ -717,7 +717,7 @@ best effort and not a safety filter; see
     non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
     resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
     **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL
-    Preview** (default Off, via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` recovery
+    Preview** (default Off, via Guest Tools 14 or the standalone `Hosted OpenGL Setup.iso` recovery
     disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
     Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
     Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots

@@ -93,8 +93,10 @@ Do these before proposing a cause:
   control and `--profile heavy-finder` is the 9.2.1 HEAVY Finder rig
   ([HEAVY-BOOT-GUIDE](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/newworld-boot/HEAVY-BOOT-GUIDE.md)). Name them only when the claim is
   about that pairing ([BOOT-PAIRING-MATRIX](../newworld-boot/BOOT-PAIRING-MATRIX.md)).
-- `ss-slot-boot.sh --env` accepts one space-separated string. `sheep boot` and the Python E2E runners
-  accept repeated `--env A=1 --env B=2`, one assignment each. Mixing those forms silently changes the configuration.
+- `ss-slot-boot.sh --env`, `sheep boot --env`, and the Python E2E runners all accept repeatable
+  `--env A=1 --env B=2` (`#98 5D`), one assignment each (values with spaces stay intact without
+  word-splitting). `ss-slot-boot.sh` emits a deprecation warning for legacy space-separated
+  multi-var `--env 'A=1 B=2'` while `sheep boot` and `--setenv` refuse it.
 
 ### Shared-host safety
 
@@ -207,7 +209,7 @@ of environment controls. Check these routes before adding a new probe.
 | Did an exact 68k instruction run? | `NS_PROBE_68K` or the r24 stream | PPC PC probes are blind to the emulated 68k PC; account for r24 prefetch. |
 | Which compiled guest blocks dominate? | `NS_JIT_PROFILE` | Profile overhead and observation boundaries must be excluded from timing claims. |
 | What changed in guest memory? | exact write watch/ring documented for that range | A final value does not identify its writer; establish [data-access lane coverage](../../SheepShaver/docs/DIAGNOSTICS.md#guest-data-access-observation-lanes), a phase-local positive control and bounded ownership. |
-| What UI owns the guest? | `RPC_METHOD_UI_SNAPSHOT` (`foreground-v1`/`census-v1`/`dialogText`, `#3603`, with VM-aware `$0AF0` full-census reads via `ns_hle_guest_span_access`, `#3628`) plus nonce-paired UI dump and VNC capture | READY, a browser event, or an old dump cannot identify the front application. |
+| What UI owns the guest? | `RPC_METHOD_UI_SNAPSHOT` (`foreground-v1`/`census-v1`/`dialogText`, `#3603`, with VM-aware `$0AF0` full-census reads via `ns_hle_guest_span_access`, `#3628`) plus nonce-paired UI dump and `CONSOLE_FRAME` SHM capture (`RpcConsole`, `#156`) | READY, a browser event, or an old dump cannot identify the front application. |
 | Did VDE traffic recover end to end? | `make test-vde-guest-recovery` | QEMU does not own this libvdeplug lifecycle; require pre/post guest frames and the controlled inbound driver-return trace. |
 | Did configuration differ? | `CONFIG-FP resolved=...` | Raw environment presence is not resolved policy state. |
 | Is the guest in the ROM debugger (MicroBug)? | v02.28 MicroBug signature: last PC `50004e0x`, `HOT-68K a2=50004de8 a4=a6=00000c84`, `$BFF`/`$C2C` bit `0x80`, plus a screenshot of the `>` box ([#2502](https://github.com/khawkins98/NewSheep/issues/2502#issuecomment-6269610109)) | MicroBug runs `clr.w $AF0` on entry, so `DSErrCode` reads `0000` and an error-code check reports "no error" during the hang. A stalled guest with `$AF0 = 0000` is not evidence of health. A host Power key with Command held in the guest KeyMap reaches MicroBug through the Cmd-Power NMI (VERIFIED by a matched pair, 2026-10-19). |

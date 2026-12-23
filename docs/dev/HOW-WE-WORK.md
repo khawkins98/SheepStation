@@ -44,7 +44,7 @@ swarm prompt templates) live in [`MAINTAINER-RUNBOOK.md`](MAINTAINER-RUNBOOK.md)
 **If you can name the artefact, open it before writing a property of it.** State the exact domain
 of every search (paths and whether symlinks are followed) and prefer `git grep` over `grep -r`. The
 historical `1,826` / `~10` count errors in [#1695](https://github.com/khawkins98/NewSheep/issues/1695)
-were caused by `grep -r` skipping symlinks (the 104 `shared/` symlinks were later collapsed in
+were caused by `grep -r` skipping symlinks (the 101 `shared/` symlinks were later collapsed in
 `#98` Stream 2C, but stating search domains remains binding; see
 [`FALSIFICATION-LEDGER.md`](FALSIFICATION-LEDGER.md)).
 

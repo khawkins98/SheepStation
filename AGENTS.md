@@ -77,8 +77,10 @@ and what a rebuild will *not* fix.
   `test-opcodes`/`test-jit`/`e2e*` work on macOS). `NS_USE_JIT=0` is the only interpreter toggle
   (legacy `jit` pref is compiled out); pin `NS_M18_GUEST_VM_OFF=1` with it (`#2345` fixed the
   VM-off `fe73` blocker `#2336`, not general interpreter acceptance — see
-  [`docs/dev/AGENT-CONTEXT.md`](docs/dev/AGENT-CONTEXT.md)). `ss-slot-boot.sh --env` is
-  **space-separated** (`;` forges config). `sheep boot --env NAME=value` without `--profile` is
+  [`docs/dev/AGENT-CONTEXT.md`](docs/dev/AGENT-CONTEXT.md)). `ss-slot-boot.sh --env` and `sheep boot --env`
+  both take repeatable `--env K=V` (`#98 5D`; legacy space-separated multi-var `--env 'A=1 B=2'`
+  is deprecated with a warning in `ss-slot-boot.sh` and refused in `sheep`, and `;` forges
+  config). `sheep boot --env NAME=value` without `--profile` is
   refused (`#2939`); pass `--profile newworld-native-product-v0228 --optical <iso-922 path>` and
   check `rom=v02.28` and `osVersion=0x0922` in `boot.log`
   ([profiles](docs/dev/AGENT-CONTEXT.md#freshness-and-profiles)).

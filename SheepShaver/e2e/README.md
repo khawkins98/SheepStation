@@ -194,28 +194,27 @@ nothing and so cannot honour the request, still refuses it too.
 
 ## VNC text-entry contract
 
-`Vnc.type_text` sends one client `keyPress` per character and retains the caller's
-per-character delay (including `.01` seconds). For printable ASCII, the console and VNC
-adapters use the same US keyboard positions. Uppercase letters and shifted
-punctuation use explicit Shift chords. For example, `|` sends Shift down,
-Backslash down, Backslash up, Shift up. The SDL server folds uppercase keysyms
-to lowercase positions and can ignore shifted symbols. Using the base key also
-avoids a second Shift with `force_caps=True` in either VNC factory.
+`RpcConsole` (`shm`, the default console transport in `sse2e/console_frame.py`) and the legacy `Vnc`
+adapter share the same US keyboard position contract for printable ASCII. `type_text` sends one
+key press per character and retains the caller's per-character delay (including `.01` seconds).
+Uppercase letters and shifted punctuation use explicit Shift chords. For example, `|` sends Shift
+down, Backslash down, Backslash up, Shift up. Keeping explicit base-key chords avoids SDL server
+case folding and double-Shift issues under legacy VNC (`force_caps=True`).
 
 This assumes a US guest layout, Caps Lock off and no held modifiers. Unicode
 and other layouts are outside this contract. For explicit input, `key`,
 `key_down` and `key_up` accept shifted punctuation by glyph or keysym name
-(such as `bar`), as well as `shift-backslash` and vncdotool's `shift-bslash`.
+(such as `bar`), as well as `shift-backslash` and the legacy `shift-bslash` alias.
 Use `minus` inside chords because a hyphen separates keys. Unknown names
-raise `ValueError` locally so the same connection remains usable. With
-`force_caps=True`, this also applies to multi-key inputs such as `A-B` and
-`N-1` that vncdotool tries to format as a single uppercase character.
+raise `ValueError` locally so the same connection remains usable. Under legacy
+`force_caps=True`, multi-key inputs such as `A-B` and `N-1` also avoid uppercase
+single-character coercion.
 Single uppercase keys and `type_text_with_modifier` retain their raw client
 semantics.
 
 Legacy RFB wire tests (`test_vnc_text_wire.py` and sibling `test_vnc*.py` suites)
-were retired in Wave 4 (#156) once `RpcConsole` (C2.0 RPC + SHM) replaced
-`vncdotool` as the default console transport. Run `make e2e-test` for the
+were retired in Wave 4 (#156) once `RpcConsole` (`shm`: C2.0 RPC + `CONSOLE_FRAME` SHM)
+replaced `vncdotool` as the default console transport. Run `make e2e-test` for the
 offline harness gate (including `tests/test_rpc_console_frame.py`).
 
 ## AppleTalk Echo and Restart over private VDE (9.2.2)
@@ -1962,8 +1961,9 @@ trend the component scores instead.
    which needs an active WindowServer. This will **not** run over a bare SSH session with no
    desktop, and there is no Xvfb equivalent on macOS. (A self-hosted CI Mac must auto-login.)
 2. **SheepShaver built** — `SheepShaver/src/Unix/SheepShaver` exists (see build below).
-3. **Python 3** — the harness venv (`vncdotool`, `pytest`, `Pillow`, `imagehash`) auto-installs on
-   first `make e2e`; no manual setup.
+3. **Python 3** — the harness venv (`pytest`, `pytest-xdist`, `Pillow`, `imagehash`, `machfs`,
+   `pyflakes`, with `shm` / `RpcConsole` as the default console transport and no `vncdotool`
+   dependency) auto-installs on first `make e2e`; no manual setup.
 4. **Assets** (large, not redistributable). `make e2e` (9.2.2) resolves `rom-newworld-922` and
    `iso-922` through the `sheep` launcher's `assets.toml`, like every NewWorld profile; run
    `tools/sheep doctor` to check them. The **three harness assets** below serve `make e2e-oldworld`
@@ -2400,7 +2400,8 @@ Four things cost real time when driving `run_ati_video.py` / `run_newworld.py` b
 measurement rather than a pass/fail:
 
 - **Use the harness venv.** `e2e/.venv/bin/python3 e2e/run_ati_video.py …`. Plain `python3` dies
-  with `ModuleNotFoundError: No module named 'vncdotool'` before anything boots.
+  with `ModuleNotFoundError` for the harness dependencies (`PIL`, `imagehash`, `machfs`, etc.)
+  before anything boots (`shm` / `RpcConsole` is the default transport; `vncdotool` is retired).
 - **`--env` is a REPEATED flag here** (`--env A=1 --env B=2`). Only `ss-slot-boot.sh` takes one
   space-separated string. Both harnesses now reject a whitespace-bearing value rather than booting
   a wrong config — but zsh also will not word-split an unquoted `$e`, so building the flags in a
