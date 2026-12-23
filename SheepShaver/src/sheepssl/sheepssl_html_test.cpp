@@ -894,7 +894,7 @@ static void test_fuzz(const std::string &dir)
                 // SHEEPSSL_HTML_FUZZ_DUMP=path keeps the last failing input for debugging.
                 if (const char *dump = getenv("SHEEPSSL_HTML_FUZZ_DUMP")) {
                     if (FILE *df = fopen(dump, "wb")) {
-                        fwrite(in.data(), 1, in.size(), df);
+                        if (fwrite(in.data(), 1, in.size(), df) != in.size()) {}
                         fclose(df);
                     }
                 }

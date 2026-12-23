@@ -12,6 +12,7 @@
 #include "cpu_emulation.h"   // stub: types + ReadMacInt*/Mac2HostAddr + extern RAMBase/RAMSize/MOCK_RAM
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/stat.h>

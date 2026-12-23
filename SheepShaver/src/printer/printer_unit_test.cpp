@@ -734,7 +734,7 @@ void test_lpd_protocols_and_security()
 
 	/* Cleanup temp test dir */
 	std::string rm_cmd = "rm -rf " + tmp_dir;
-	(void)system(rm_cmd.c_str());
+	if (system(rm_cmd.c_str()) != 0) {}
 }
 
 } // namespace
