@@ -3036,6 +3036,7 @@ fn update_vm_setting_acquires_storage_lock_for_host_3d_and_auto_confirm_repair_i
             thumbnail_thread: None,
             printer_watcher: None,
             pending_restore_swap_guard: None,
+                log_path: None,
         },
     );
     assert!(
@@ -5224,6 +5225,7 @@ fn request_guest_restart_and_refresh_running_vms_handle_unsupported_and_exit70_i
             thumbnail_thread: None,
             printer_watcher: None,
             pending_restore_swap_guard: None,
+                log_path: None,
         }
     };
 
@@ -6015,6 +6017,7 @@ fn update_vm_setting_validates_and_persists_altivec_for_newworld_and_newclassic_
             thumbnail_thread: None,
             printer_watcher: None,
             pending_restore_swap_guard: None,
+                log_path: None,
         },
     );
     let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
@@ -7303,6 +7306,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
 
@@ -7769,6 +7773,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
             assert!(state.has_active_unclassic_mac());
@@ -8103,6 +8108,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 }
             };
 
@@ -8235,6 +8241,7 @@ mod tests {
                             thumbnail_thread: None,
                             printer_watcher: None,
                             pending_restore_swap_guard: None,
+                log_path: None,
                         },
                     );
                 });
@@ -8377,6 +8384,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
 
@@ -8555,6 +8563,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
 
@@ -8680,6 +8689,7 @@ mod tests {
                 thumbnail_thread: None,
                 printer_watcher: None,
                 pending_restore_swap_guard: None,
+                log_path: None,
             }
         };
 
@@ -8787,6 +8797,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
 
@@ -8839,6 +8850,7 @@ mod tests {
                             thumbnail_thread: None,
                             printer_watcher: None,
                             pending_restore_swap_guard: None,
+                log_path: None,
                         },
                     );
                 });
@@ -8953,6 +8965,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
             let _accept = std::thread::spawn(move || listener.accept());
@@ -9058,6 +9071,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
 
@@ -9181,6 +9195,7 @@ mod tests {
                     thumbnail_thread: None,
                     printer_watcher: None,
                     pending_restore_swap_guard: None,
+                log_path: None,
                 },
             );
 

@@ -990,6 +990,7 @@ pub(crate) struct RunningVm {
     /// outlives the run generation it describes.
     pub(crate) shutdown_watch: Arc<Mutex<shutdown_watch::ShutdownWatch>>,
     pub(crate) thumbnail_stop: ThumbnailStopSignal,
+    pub(crate) log_path: Option<std::path::PathBuf>,
     pub(crate) reader_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) event_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) thumbnail_thread: Option<std::thread::JoinHandle<()>>,
@@ -3371,24 +3372,42 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     let app_for_sdl3_launch = app_handle.clone();
     let app_for_printer_watcher = app_handle.clone();
     let service_reader = guest_services.as_ref().map(Arc::downgrade);
-    let reader_thread = if let Some(stderr) = stderr {
-        Some(std::thread::spawn(move || {
+    let (log_path, reader_thread) = if let Some(stderr) = stderr {
+        // Timestamped log: logs/<timestamp>.log, plus symlink last_run.log → latest.
+        // Determine and create the log file before spawning reader_thread so RunningVm
+        // carries the exact path immediately upon spawn_vm returning.
+        let logs_dir = vm_dir.join("logs");
+        std::fs::create_dir_all(&logs_dir).ok();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let primary = logs_dir.join(format!("{ts}.log"));
+        let fallback = logs_dir.join(format!("{ts}-{initial_run_id}.log"));
+        let (chosen_path, opened_file) = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&primary)
+        {
+            Ok(file) => (primary, Some(file)),
+            Err(_) => match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&fallback)
+            {
+                Ok(file) => (fallback, Some(file)),
+                Err(_) => (primary.clone(), std::fs::File::create(&primary).ok()),
+            },
+        };
+        let log_path_for_vm = opened_file.as_ref().map(|_| chosen_path.clone());
+        let log_path_for_reader = chosen_path;
+        let mut log_file = opened_file;
+        let thread = std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
             let mut native_target_witness = native_target::NativeTargetWitness::new(
                 native_system_target.unwrap_or(native_target::NativeTarget::MacOs922),
             );
             let mut native_target_committed = false;
-
-            // Timestamped log: logs/<timestamp>.log, plus symlink last_run.log → latest
-            let logs_dir = vm_dir_clone.join("logs");
-            std::fs::create_dir_all(&logs_dir).ok();
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let log_name = format!("{}.log", ts);
-            let log_path = logs_dir.join(&log_name);
-            let mut log_file = std::fs::File::create(&log_path).ok();
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
             // owns `last_run.log` and points it at the authoritative slot boot.log.
@@ -3396,7 +3415,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 let symlink_path = vm_dir_clone.join("last_run.log");
                 std::fs::remove_file(&symlink_path).ok();
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(&log_path, &symlink_path).ok();
+                std::os::unix::fs::symlink(&log_path_for_reader, &symlink_path).ok();
             }
 
             // Prune old logs (keep last 10)
@@ -3666,9 +3685,10 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     }
                 }
             }
-        }))
+        });
+        (log_path_for_vm, Some(thread))
     } else {
-        None
+        (None, None)
     };
 
     let thumbnail_stop = ThumbnailStopSignal::new();
@@ -3748,6 +3768,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         launch_queue,
         shutdown_watch,
         thumbnail_stop,
+        log_path,
         reader_thread,
         event_thread,
         thumbnail_thread,

@@ -172,10 +172,13 @@ class CloneRefused(RuntimeError):
 
 def _host_processes() -> dict[int, dict[str, object]]:
     """Return a process census with cumulative CPU time, never ps's averaged %CPU."""
-    proc = subprocess.run(
-        ["ps", "-ww", "-axo", "pid=,ppid=,time=,stat=,command="],
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["ps", "-ww", "-axo", "pid=,ppid=,time=,stat=,command="],
+            capture_output=True, text=True, errors="replace", timeout=30, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HostExclusiveError("host process census timed out") from exc
     if proc.returncode != 0:
         raise HostExclusiveError("host process census failed")
     processes: dict[int, dict[str, object]] = {}
@@ -401,10 +404,10 @@ def _pid_is_ancestor(pid: int) -> bool:
             parent = int(
                 subprocess.run(
                     ["ps", "-o", "ppid=", "-p", str(cursor)],
-                    capture_output=True, text=True,
+                    capture_output=True, text=True, errors="replace", timeout=30,
                 ).stdout.strip() or 0
             )
-        except ValueError:
+        except (ValueError, subprocess.TimeoutExpired):
             return False
         if parent == cursor:
             return False
@@ -1333,9 +1336,13 @@ def _ancestor_pids() -> set[int]:
     pid = os.getppid()
     while pid > 1 and pid not in ancestors:
         ancestors.add(pid)
-        parent = subprocess.run(
-            ["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True,
-        )
+        try:
+            parent = subprocess.run(
+                ["ps", "-o", "ppid=", "-p", str(pid)],
+                capture_output=True, text=True, errors="replace", timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            break
         if parent.returncode != 0 or not parent.stdout.strip().isdigit():
             break
         pid = int(parent.stdout.strip())

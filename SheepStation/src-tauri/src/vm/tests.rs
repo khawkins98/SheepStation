@@ -4896,6 +4896,7 @@ fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::Run
         thumbnail_thread: None,
         printer_watcher: None,
         pending_restore_swap_guard: None,
+        log_path: None,
     }
 }
 #[test]

@@ -953,3 +953,30 @@ def test_slot_runner_terminate_kills_reparented_grandchild_when_relay_exits_firs
     while _pid_alive(gc_pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _pid_alive(gc_pid)
+
+
+def test_host_processes_replaces_non_utf8_bytes(monkeypatch):
+    """Unrelated host processes with non-UTF-8 argv bytes must not crash the ps census."""
+    import subprocess as sp
+
+    seen_kwargs: list[dict[str, object]] = []
+    real_popen = sp.Popen
+
+    def fake_run(cmd, **kwargs):
+        seen_kwargs.append(kwargs)
+        assert kwargs.get("errors") == "replace"
+        assert isinstance(kwargs.get("timeout"), (int, float)) and kwargs["timeout"] > 0
+        raw = (
+            b"100 1 0:01.25 S /usr/bin/python3 clean\n"
+            b"101 100 0:00.50 R /tmp/bad\xd5arg --flag\n"
+        )
+        encoding = kwargs.get("encoding") or "utf-8"
+        text = raw.decode(encoding, errors=kwargs.get("errors") or "strict")
+        return sp.CompletedProcess(cmd, 0, stdout=text, stderr="")
+
+    monkeypatch.setattr(session.subprocess, "run", fake_run)
+    processes = session._host_processes()
+    assert len(seen_kwargs) == 1
+    assert 100 in processes and 101 in processes
+    assert "\ufffd" in str(processes[101]["command"])
+    assert session._REAL_POPEN is real_popen

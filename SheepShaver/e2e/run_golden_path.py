@@ -518,7 +518,10 @@ def _stage_guests(library: Path) -> list[_StageGuest]:
     except (OSError, ValueError, TypeError):
         print("cleanup refused: library ownership manifest unavailable or ambiguous", flush=True)
         return []
-    listing = subprocess.run(["ps", "-Ao", "pid=,args="], capture_output=True, text=True)
+    listing = subprocess.run(
+        ["ps", "-Ao", "pid=,args="],
+        capture_output=True, text=True, errors="replace", timeout=30,
+    )
     if listing.returncode != 0:
         return []
     found: list[_StageGuest] = []

@@ -19,8 +19,8 @@ use crate::{
     system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
 };
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -138,9 +138,257 @@ pub(crate) fn acceptance_env(args: &[String]) -> Result<HashMap<String, String>,
 }
 
 pub(crate) fn acceptance_emit(payload: serde_json::Value) {
-    use std::io::Write;
     println!("{}", payload);
     std::io::stdout().flush().ok();
+}
+
+pub(crate) fn is_valid_install_claim_token(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) struct InstallClaimReceiptGuard {
+    path: Option<PathBuf>,
+}
+
+impl InstallClaimReceiptGuard {
+    pub(crate) fn remove(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl Drop for InstallClaimReceiptGuard {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn require_regular_unlinked_file(path: &Path, label: &str) -> Result<std::fs::Metadata, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot stat {label} '{}': {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("{label} must be a non-symlink regular file: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(format!("{label} must not be hard-linked: {}", path.display()));
+        }
+    }
+    Ok(meta)
+}
+
+#[cfg(unix)]
+fn fstat_fd(fd: std::os::unix::io::RawFd, label: &str) -> Result<libc::stat, String> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(format!(
+            "Cannot fstat {label} fd {fd}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(st)
+}
+
+pub(crate) fn verify_install_claim_env(
+    vm_home: &Path,
+    system_disk: Option<&str>,
+    claim_fds: Option<&str>,
+    claim_disk: Option<&str>,
+) -> Result<(), String> {
+    let home_meta = std::fs::symlink_metadata(vm_home)
+        .map_err(|e| format!("Cannot stat VM home '{}': {e}", vm_home.display()))?;
+    if home_meta.file_type().is_symlink() || !home_meta.is_dir() {
+        return Err(format!("VM home must be a non-symlink directory: {}", vm_home.display()));
+    }
+    let canonical_home = std::fs::canonicalize(vm_home)
+        .map_err(|e| format!("Cannot canonicalize VM home '{}': {e}", vm_home.display()))?;
+
+    if let Some(disk_str) = claim_disk {
+        if disk_str.is_empty() {
+            return Err("NS_E2E_INSTALL_CLAIM_DISK must not be empty".to_string());
+        }
+        let sys_disk = system_disk
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VM profile has no system_disk for NS_E2E_INSTALL_CLAIM_DISK".to_string())?;
+        let claim_path = Path::new(disk_str);
+        let claim_meta = require_regular_unlinked_file(claim_path, "NS_E2E_INSTALL_CLAIM_DISK")?;
+        let sys_meta = require_regular_unlinked_file(Path::new(sys_disk), "profile system_disk")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (claim_meta.dev(), claim_meta.ino()) != (sys_meta.dev(), sys_meta.ino()) {
+                return Err("NS_E2E_INSTALL_CLAIM_DISK does not match VM system_disk inode".to_string());
+            }
+        }
+        let canonical_disk = std::fs::canonicalize(claim_path)
+            .map_err(|e| format!("Cannot canonicalize NS_E2E_INSTALL_CLAIM_DISK: {e}"))?;
+        if !canonical_disk.starts_with(&canonical_home) {
+            return Err("NS_E2E_INSTALL_CLAIM_DISK is outside VM home".to_string());
+        }
+    }
+
+    if let Some(fds_str) = claim_fds {
+        let (home_fd_str, disk_fd_str) = fds_str
+            .split_once(',')
+            .ok_or_else(|| "NS_E2E_INSTALL_CLAIM_FDS must be '<home_fd>,<disk_fd>'".to_string())?;
+        if disk_fd_str.contains(',') {
+            return Err("NS_E2E_INSTALL_CLAIM_FDS must contain exactly two descriptors".to_string());
+        }
+        let home_fd: i32 = home_fd_str
+            .trim()
+            .parse()
+            .map_err(|_| "Invalid home descriptor in NS_E2E_INSTALL_CLAIM_FDS".to_string())?;
+        let disk_fd: i32 = disk_fd_str
+            .trim()
+            .parse()
+            .map_err(|_| "Invalid disk descriptor in NS_E2E_INSTALL_CLAIM_FDS".to_string())?;
+        if home_fd < 3 || disk_fd < 3 {
+            return Err("NS_E2E_INSTALL_CLAIM_FDS descriptors must be >= 3".to_string());
+        }
+        let sys_disk = system_disk
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "VM profile has no system_disk for NS_E2E_INSTALL_CLAIM_FDS".to_string())?;
+        let sys_meta = require_regular_unlinked_file(Path::new(sys_disk), "profile system_disk")?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let st_home = fstat_fd(home_fd, "install claim home")?;
+            if (st_home.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                return Err("NS_E2E_INSTALL_CLAIM_FDS home_fd is not a directory".to_string());
+            }
+            if (st_home.st_dev as u64, st_home.st_ino as u64) != (home_meta.dev(), home_meta.ino()) {
+                return Err("NS_E2E_INSTALL_CLAIM_FDS home_fd does not match VM home".to_string());
+            }
+            let st_disk = fstat_fd(disk_fd, "install claim disk")?;
+            if (st_disk.st_mode & libc::S_IFMT) != libc::S_IFREG || st_disk.st_nlink != 1 {
+                return Err("NS_E2E_INSTALL_CLAIM_FDS disk_fd is not a private regular file".to_string());
+            }
+            if (st_disk.st_dev as u64, st_disk.st_ino as u64) != (sys_meta.dev(), sys_meta.ino()) {
+                return Err("NS_E2E_INSTALL_CLAIM_FDS disk_fd does not match VM system_disk".to_string());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (&home_meta, &sys_meta);
+    }
+
+    Ok(())
+}
+
+fn read_install_claim_from_env(
+    vm_home: &Path,
+    system_disk: Option<&str>,
+) -> Result<Option<String>, String> {
+    let token = std::env::var("NS_E2E_INSTALL_CLAIM_TOKEN").ok();
+    let fds = std::env::var("NS_E2E_INSTALL_CLAIM_FDS").ok();
+    let disk = std::env::var("NS_E2E_INSTALL_CLAIM_DISK").ok();
+    match token {
+        None => {
+            if fds.is_some() || disk.is_some() {
+                return Err(
+                    "NS_E2E_INSTALL_CLAIM_TOKEN is required when claim FDs or disk are set"
+                        .to_string(),
+                );
+            }
+            Ok(None)
+        }
+        Some(token) => {
+            if !is_valid_install_claim_token(&token) {
+                return Err(
+                    "NS_E2E_INSTALL_CLAIM_TOKEN must be 32 lowercase hex characters".to_string()
+                );
+            }
+            verify_install_claim_env(vm_home, system_disk, fds.as_deref(), disk.as_deref())?;
+            Ok(Some(token))
+        }
+    }
+}
+
+pub(crate) fn write_install_claim_receipt(
+    vm_home: &Path,
+    token: &str,
+    emulator_pid: u32,
+    log_path: &Path,
+) -> Result<InstallClaimReceiptGuard, String> {
+    if !is_valid_install_claim_token(token) {
+        return Err("NS_E2E_INSTALL_CLAIM_TOKEN must be 32 lowercase hex characters".to_string());
+    }
+    let logs_dir = vm_home.join("logs");
+    let logs_meta = std::fs::symlink_metadata(&logs_dir)
+        .map_err(|e| format!("Cannot stat VM logs dir '{}': {e}", logs_dir.display()))?;
+    if logs_meta.file_type().is_symlink() || !logs_meta.is_dir() {
+        return Err(format!("VM logs dir must be a non-symlink directory: {}", logs_dir.display()));
+    }
+    let canonical_logs = std::fs::canonicalize(&logs_dir)
+        .map_err(|e| format!("Cannot canonicalize VM logs dir: {e}"))?;
+
+    let log_meta = std::fs::symlink_metadata(log_path)
+        .map_err(|e| format!("Cannot stat VM log file '{}': {e}", log_path.display()))?;
+    if log_meta.file_type().is_symlink() || !log_meta.is_file() {
+        return Err(format!("VM log file must be a non-symlink regular file: {}", log_path.display()));
+    }
+    let parent = log_path
+        .parent()
+        .ok_or_else(|| "VM log file has no parent directory".to_string())?;
+    let parent_meta = std::fs::symlink_metadata(parent)
+        .map_err(|e| format!("Cannot stat VM log parent '{}': {e}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(format!("VM log parent must not be a symlink: {}", parent.display()));
+    }
+    let canonical_parent = std::fs::canonicalize(parent)
+        .map_err(|e| format!("Cannot canonicalize VM log parent: {e}"))?;
+    if canonical_parent != canonical_logs {
+        return Err(format!(
+            "VM log file '{}' is outside '{}'",
+            log_path.display(),
+            canonical_logs.display()
+        ));
+    }
+    let file_name = log_path
+        .file_name()
+        .ok_or_else(|| "VM log file has no file name".to_string())?;
+    let canonical_log = canonical_logs.join(file_name);
+
+    let receipt_path = vm_home.join(format!(".acceptance-install-claim-{token}.json"));
+    let tmp_path = vm_home.join(format!(
+        ".acceptance-install-claim-{token}.json.tmp.{}",
+        std::process::id()
+    ));
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "token": token,
+        "supervisor_pid": std::process::id(),
+        "emulator_pid": emulator_pid,
+        "log_path": canonical_log,
+    }))
+    .map_err(|e| format!("Cannot serialize install claim receipt: {e}"))?;
+
+    let _ = std::fs::remove_file(&tmp_path);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("Cannot create install claim temp file: {e}"))?;
+    if let Err(e) = file.write_all(&payload).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Cannot write install claim temp file: {e}"));
+    }
+    drop(file);
+    std::fs::rename(&tmp_path, &receipt_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Cannot publish install claim receipt: {e}")
+    })?;
+    Ok(InstallClaimReceiptGuard {
+        path: Some(receipt_path),
+    })
 }
 
 /// Explicit non-GUI surface for #475's packaged lifecycle gate. It calls the same production
@@ -563,6 +811,10 @@ pub(crate) fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         "launch" => {
             let id = acceptance_arg(args, "--id")?;
             let env_vars = acceptance_env(args)?;
+            let vm_home = vm::vm_dir_for(&id);
+            let profile = vm::get_profile(&id)?;
+            let install_claim_token =
+                read_install_claim_from_env(&vm_home, profile.system_disk.as_deref())?;
             // #29: optional, ui-test only; see CONSOLE_OWNER_OVERRIDE.
             if let Some(_pid) = acceptance_console_owner(args)? {
                 #[cfg(feature = "ui-test")]
@@ -581,6 +833,28 @@ pub(crate) fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                 None,
                 &next_run_id,
             )?;
+            let mut claim_guard = if let Some(token) = install_claim_token.as_deref() {
+                let emulator_pid = rv.child.id();
+                let receipt_res = rv
+                    .log_path
+                    .clone()
+                    .ok_or_else(|| {
+                        "Acceptance launch did not open a VM log file for install claim custody"
+                            .to_string()
+                    })
+                    .and_then(|log_path| {
+                        write_install_claim_receipt(&vm_home, token, emulator_pid, &log_path)
+                    });
+                match receipt_res {
+                    Ok(guard) => Some(guard),
+                    Err(err) => {
+                        stop_uninserted_running_vm(Some(&id), rv);
+                        return Err(err);
+                    }
+                }
+            } else {
+                None
+            };
             running.insert(id.clone(), rv);
             acceptance_emit(serde_json::json!({
                 "event": "launched", "id": id, "library": library,
@@ -595,6 +869,9 @@ pub(crate) fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                             code,
                             admission_timed_out,
                         } => {
+                            if let Some(guard) = claim_guard.as_mut() {
+                                guard.remove();
+                            }
                             // #3013: the journey step already ran inside refresh_running_vms;
                             // report its receipt state so the packaged lanes can check it.
                             let schedule = software_update::load_receipt(&vm::vm_dir_for(&id))
@@ -734,4 +1011,145 @@ pub async fn ui_test_send_sdl3_key(
     }
     .await;
     result.map_err(crate::error::CommandError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_claim_token_requires_32_lowercase_hex_chars() {
+        assert!(is_valid_install_claim_token(&"0123456789abcdef".repeat(2)));
+        assert!(!is_valid_install_claim_token(&"0123456789ABCDEF".repeat(2)));
+        assert!(!is_valid_install_claim_token("abc"));
+        assert!(!is_valid_install_claim_token(&format!("{}g", "0".repeat(31))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_claim_env_verifies_inodes_and_rejects_aliases() {
+        use std::os::unix::io::AsRawFd;
+
+        let root = std::env::temp_dir().join(format!(
+            "ss-acceptance-claim-env-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let vm_home = root.join("vm.sheepvm");
+        let other_home = root.join("other.sheepvm");
+        std::fs::create_dir_all(&vm_home).unwrap();
+        std::fs::create_dir_all(&other_home).unwrap();
+        let disk = vm_home.join("system.dsk");
+        let other_disk = other_home.join("other.dsk");
+        std::fs::write(&disk, b"sys").unwrap();
+        std::fs::write(&other_disk, b"other").unwrap();
+
+        let home_file = std::fs::File::open(&vm_home).unwrap();
+        let disk_file = std::fs::File::open(&disk).unwrap();
+        let other_home_file = std::fs::File::open(&other_home).unwrap();
+        let other_disk_file = std::fs::File::open(&other_disk).unwrap();
+
+        let fds = format!("{},{}", home_file.as_raw_fd(), disk_file.as_raw_fd());
+        verify_install_claim_env(
+            &vm_home,
+            disk.to_str(),
+            Some(&fds),
+            disk.to_str(),
+        )
+        .unwrap();
+
+        // Wrong home_fd and wrong disk_fd are rejected.
+        let bad_home_fds = format!("{},{}", other_home_file.as_raw_fd(), disk_file.as_raw_fd());
+        assert!(verify_install_claim_env(
+            &vm_home,
+            disk.to_str(),
+            Some(&bad_home_fds),
+            disk.to_str()
+        )
+        .is_err());
+
+        let bad_disk_fds = format!("{},{}", home_file.as_raw_fd(), other_disk_file.as_raw_fd());
+        assert!(verify_install_claim_env(
+            &vm_home,
+            disk.to_str(),
+            Some(&bad_disk_fds),
+            disk.to_str()
+        )
+        .is_err());
+
+        // Symlink alias disk is rejected.
+        let symlink_disk = vm_home.join("alias.dsk");
+        std::os::unix::fs::symlink(&disk, &symlink_disk).unwrap();
+        assert!(verify_install_claim_env(
+            &vm_home,
+            disk.to_str(),
+            Some(&fds),
+            symlink_disk.to_str()
+        )
+        .is_err());
+
+        // Hard-linked disk is rejected.
+        let hardlink_disk = root.join("hardlink.dsk");
+        std::fs::hard_link(&disk, &hardlink_disk).unwrap();
+        assert!(verify_install_claim_env(
+            &vm_home,
+            disk.to_str(),
+            Some(&fds),
+            disk.to_str()
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_claim_receipt_validates_log_path_and_cleans_up_on_drop() {
+        let root = std::env::temp_dir().join(format!(
+            "ss-acceptance-claim-receipt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let vm_home = root.join("vm.sheepvm");
+        let logs_dir = vm_home.join("logs");
+        let outside_dir = vm_home.join("other");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let token = "a".repeat(32);
+        let log_path = logs_dir.join("1700000000.log");
+        std::fs::write(&log_path, "boot\n").unwrap();
+        let outside_log = outside_dir.join("1700000001.log");
+        std::fs::write(&outside_log, "outside\n").unwrap();
+
+        assert!(write_install_claim_receipt(&vm_home, &token, 4321, &outside_log).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_log = logs_dir.join("link.log");
+            std::os::unix::fs::symlink(&log_path, &link_log).unwrap();
+            assert!(write_install_claim_receipt(&vm_home, &token, 4321, &link_log).is_err());
+        }
+
+        let receipt_path = vm_home.join(format!(".acceptance-install-claim-{token}.json"));
+        {
+            let _guard =
+                write_install_claim_receipt(&vm_home, &token, 4321, &log_path).unwrap();
+            assert!(receipt_path.is_file());
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
+            assert_eq!(parsed["token"], token);
+            assert_eq!(parsed["supervisor_pid"], std::process::id());
+            assert_eq!(parsed["emulator_pid"], 4321);
+            assert_eq!(
+                parsed["log_path"],
+                std::fs::canonicalize(&log_path)
+                    .unwrap()
+                    .to_string_lossy()
+                    .as_ref()
+            );
+        }
+        assert!(!receipt_path.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
