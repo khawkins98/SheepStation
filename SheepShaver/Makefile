@@ -689,21 +689,16 @@ test-jit-indirect-profile-native: build-ss
 			bridge_log="$$(mktemp -t ss-jit-indirect-bridge.XXXXXX)"; \
 			trap 'rm -f "$$control_log" "$$native_log" "$$bridge_log"' EXIT; \
 			common_env='NS_TEST_DUMP=1 NS_TEST_JIT=1'; \
-			clean_env='-u NS_TEST_HEX_FILE -u NS_TEST_INIT -u NS_TEST_JIT_CHAIN_INVALIDATION \
-				-u NS_TEST_MSR -u NS_TEST_DEC_PENDING -u NS_TEST_EXT_PENDING \
-				-u NS_TEST_EXC_STUB -u NS_TEST_EXC_STATS -u NS_TEST_HOST_IRQ \
-				-u NS_JIT_MAX_INSNS -u NS_JIT_INTERP_RANGE -u NS_JIT_CHAIN_BREAK_PC \
-				-u NS_JIT_SKIP_OPC -u NS_JIT_SKIP_XO -u NS_JIT_SKIP_XO19 \
-				-u NS_JIT_SKIP_XO63 -u NS_JIT_SKIP_SPR -u NS_JIT_TARGET_WORDS_REPLACE'; \
-			env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0 NS_TEST_HEX=4e800020 \
+			clean_env='-u NS_TEST_HEX_FILE -u NS_TEST_INIT -u NS_TEST_JIT_CHAIN_INVALIDATION -u NS_TEST_MSR -u NS_TEST_DEC_PENDING -u NS_TEST_EXT_PENDING -u NS_TEST_EXC_STUB -u NS_TEST_EXC_STATS -u NS_TEST_HOST_IRQ -u NS_JIT_MAX_INSNS -u NS_JIT_INTERP_RANGE -u NS_JIT_CHAIN_BREAK_PC -u NS_JIT_SKIP_OPC -u NS_JIT_SKIP_XO -u NS_JIT_SKIP_XO19 -u NS_JIT_SKIP_XO63 -u NS_JIT_SKIP_SPR -u NS_JIT_TARGET_WORDS_REPLACE'; \
+			{ env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0 NS_TEST_HEX=4e800020 \
 				./src/Unix/SheepShaver --config e2e/config/test.prefs.template \
-				>"$$control_log" 2>&1 && \
-			env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0x10004000,0x10004004 \
+				>"$$control_log" 2>&1 || { echo "test-jit-indirect-profile-native: control run failed" >&2; cat "$$control_log" >&2; exit 1; }; } && \
+			{ env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0x10004000,0x10004004 \
 				NS_TEST_HEX=4e800020 ./src/Unix/SheepShaver \
-				--config e2e/config/test.prefs.template >"$$native_log" 2>&1 && \
-			env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0x10004008 \
+				--config e2e/config/test.prefs.template >"$$native_log" 2>&1 || { echo "test-jit-indirect-profile-native: native run failed" >&2; cat "$$native_log" >&2; exit 1; }; } && \
+			{ env $$clean_env $$common_env NS_JIT_INDIRECT_PROFILE=0x10004008 \
 				NS_TEST_HEX='7c6802a6 7c6903a6 4e800420' ./src/Unix/SheepShaver \
-				--config e2e/config/test.prefs.template >"$$bridge_log" 2>&1 && \
+				--config e2e/config/test.prefs.template >"$$bridge_log" 2>&1 || { echo "test-jit-indirect-profile-native: bridge run failed" >&2; cat "$$bridge_log" >&2; exit 1; }; } && \
 			python3 tools/diagnostics/jit_indirect_profile_gate.py --control "$$control_log" \
 				--native "$$native_log" --bridge "$$bridge_log" ;; \
 		*) echo "METRIC indirect_profile_native=skipped (requires native arm64)" ;; \
