@@ -63,6 +63,7 @@ def run_arm(name, extra):
         objdump_out = ''
         fn_prologue = []
         fn_sp_writes = []
+        fn_pre_stp = []
         m_fault = re.search(r'fault_off=0x([0-9a-f]+)', text)
         m_lr = re.search(r'lr_off=0x([0-9a-f]+)', text)
         addrs = []
@@ -93,7 +94,7 @@ def run_arm(name, extra):
             except Exception as e:
                 objdump_out = f'objdump error: {e!r}'
             start_fn = max(0, fault_off - 0x550)
-            stop_fn = fault_off + 0x50
+            stop_fn = fault_off + 0x6000
             try:
                 od2 = subprocess.run(
                     ['objdump', '-d', f'--start-address=0x{start_fn:x}',
@@ -115,8 +116,15 @@ def run_arm(name, extra):
                     fn_lines = lines
                 insn_lines = [l for l in fn_lines if re.match(r'^\s*[0-9a-fA-F]+:\s', l)]
                 fn_prologue = (([fn_lines[0]] if header_idx is not None else []) + insn_lines[:40])
-                sp_pat = re.compile(r'sp,\s*#1(?:1[2-9]|2[0-9]|3[0-2])\b')
-                fn_sp_writes = [l for l in insn_lines if sp_pat.search(l)]
+                sp_pat = re.compile(r'(?:sp,\s*#1(?:1[2-9]|2[0-9]|3[0-2])|\b[xw]28)\b')
+                fn_sp_writes = [l for l in insn_lines if sp_pat.search(l)][:60]
+                stp_idx = next(
+                    (i for i, l in enumerate(insn_lines)
+                     if re.search(r'\bstp\b.*\bx28\b.*\[sp,\s*#112\]', l)),
+                    None,
+                )
+                if stp_idx is not None:
+                    fn_pre_stp = insn_lines[max(0, stp_idx - 20):stp_idx + 1]
             except Exception as e:
                 fn_prologue = [f'objdump fn error: {e!r}']
         if addr2line_out:
@@ -125,8 +133,10 @@ def run_arm(name, extra):
             print(f'[ras-edge {name}] objdump:\n{objdump_out}', file=sys.stderr)
         if fn_prologue:
             print(f'[ras-edge {name}] fn_prologue:\n' + '\n'.join(fn_prologue), file=sys.stderr)
+        if fn_pre_stp:
+            print(f'[ras-edge {name}] fn_pre_stp:\n' + '\n'.join(fn_pre_stp), file=sys.stderr)
         if fn_sp_writes:
-            print(f'[ras-edge {name}] fn_sp_112_132:\n' + '\n'.join(fn_sp_writes), file=sys.stderr)
+            print(f'[ras-edge {name}] fn_sp_112_132_x28:\n' + '\n'.join(fn_sp_writes), file=sys.stderr)
         assert q.returncode == 0, (
             name,
             q.returncode,
@@ -134,6 +144,7 @@ def run_arm(name, extra):
             addr2line_out,
             objdump_out,
             fn_prologue,
+            fn_pre_stp,
             fn_sp_writes,
             text[-2000:],
         )
