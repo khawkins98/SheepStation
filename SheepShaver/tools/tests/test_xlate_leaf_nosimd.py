@@ -37,6 +37,14 @@ EXTERNAL_BRANCH_RE = re.compile(
     r"^\s*[0-9a-f]+:\s+[0-9a-f]+\s+b(?:\.[a-z]+)?\s+.*<([^>]+)>",
     re.IGNORECASE,
 )
+# GNU ld (--fix-cortex-a53-843419 on AArch64 Linux) replaces a page-crossing
+# load/store with a direct branch to a synthetic linker veneer named
+# `e843419@<hex>_<hex>_<hex>`. `@` is invalid in C/assembly identifiers so it
+# cannot mask any C symbol call; only permitted on the linked binary scan.
+LD_A53_843419_VENEER_RE = re.compile(
+    r"^e843419@[0-9a-f]+_[0-9a-f]+_[0-9a-f]+$",
+    re.IGNORECASE,
+)
 RELOC_BRANCH_RE = re.compile(
     r"^\s*[0-9a-f]+:\s+(?:ARM64_RELOC_BRANCH26|R_AARCH64_(?:CALL|JUMP)26)\s+(\S+)",
     re.IGNORECASE,
@@ -61,7 +69,11 @@ def disassemble_symbol(path: Path, symbol: str | None, with_relocs: bool = False
     raise RuntimeError(f"objdump failed ({proc.returncode}): {proc.stderr.strip()}")
 
 
-def scan_disassembly(lines: list[str], allowed_symbol_prefixes: tuple[str, ...]) -> tuple[int, list[str]]:
+def scan_disassembly(
+    lines: list[str],
+    allowed_symbol_prefixes: tuple[str, ...],
+    allow_ld_a53_veneer: bool = False,
+) -> tuple[int, list[str]]:
     insn_count = 0
     violations: list[str] = []
     cur_sym = ""
@@ -92,7 +104,10 @@ def scan_disassembly(lines: list[str], allowed_symbol_prefixes: tuple[str, ...])
         bm = EXTERNAL_BRANCH_RE.match(raw)
         if bm:
             target = bm.group(1).split("+", 1)[0]
-            if not any(target.startswith(p) for p in allowed_symbol_prefixes):
+            allowed = any(target.startswith(p) for p in allowed_symbol_prefixes)
+            if not allowed and allow_ld_a53_veneer and LD_A53_843419_VENEER_RE.match(target):
+                allowed = True
+            if not allowed:
                 violations.append(f"[{cur_sym}] external branch target <{bm.group(1)}>: {raw.strip()}")
     return insn_count, violations
 
@@ -127,6 +142,42 @@ def run_negative_selftest() -> None:
         if not (has_fp and has_call):
             raise AssertionError(f"negative self-test failed to catch FP+call: {viols}")
 
+    veneer_lines = [
+        "000000000052d000 <ns_xlate_jit_leaf_fill>:",
+        "  52d004:\t140000cd \tb\t52d338 <e843419@00b1_00001c1e_304>",
+    ]
+    _, v_disallowed = scan_disassembly(
+        veneer_lines, ("ns_xlate_jit_leaf_fill",), allow_ld_a53_veneer=False
+    )
+    if not any("e843419@00b1_00001c1e_304" in v for v in v_disallowed):
+        raise AssertionError(f"self-test expected veneer failure when disallowed: {v_disallowed}")
+
+    _, v_allowed = scan_disassembly(
+        veneer_lines, ("ns_xlate_jit_leaf_fill",), allow_ld_a53_veneer=True
+    )
+    if v_allowed:
+        raise AssertionError(f"self-test expected veneer pass when allowed, got: {v_allowed}")
+
+    ext_branch_lines = [
+        "000000000052d000 <ns_xlate_jit_leaf_fill>:",
+        "  52d004:\t140000cd \tb\t52d338 <memset>",
+    ]
+    _, v_ext = scan_disassembly(
+        ext_branch_lines, ("ns_xlate_jit_leaf_fill",), allow_ld_a53_veneer=True
+    )
+    if not any("<memset>" in v for v in v_ext):
+        raise AssertionError(f"self-test expected <memset> branch failure even with veneer flag: {v_ext}")
+
+    veneer_call_lines = [
+        "000000000052d000 <ns_xlate_jit_leaf_fill>:",
+        "  52d004:\t940000cd \tbl\t52d338 <e843419@00b1_00001c1e_304>",
+    ]
+    _, v_call = scan_disassembly(
+        veneer_call_lines, ("ns_xlate_jit_leaf_fill",), allow_ld_a53_veneer=True
+    )
+    if not any("forbidden call" in v for v in v_call):
+        raise AssertionError(f"self-test expected bl call failure even with veneer flag: {v_call}")
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
@@ -158,7 +209,7 @@ def main() -> int:
         return 1
     sym = find_symbol_name(args.binary)
     bin_lines = disassemble_symbol(args.binary, sym)
-    bin_insns, bin_viols = scan_disassembly(bin_lines, (sym,))
+    bin_insns, bin_viols = scan_disassembly(bin_lines, (sym,), allow_ld_a53_veneer=True)
     if bin_insns < 10:
         print(f"FAIL: unexpected tiny disassembly ({bin_insns} insns) for {sym} in {args.binary}", file=sys.stderr)
         return 1
