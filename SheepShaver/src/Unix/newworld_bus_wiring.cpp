@@ -1938,7 +1938,7 @@ bool nw_host_irq_pic_on = false;
 // precedent for fault-reachable paths, §2g tension documented there).
 static bool pic_trace_on();                     /* #290: defined below (write hook) */
 
-extern "C" volatile uint32_t g_ns_boot_generation = 1;
+extern "C" { volatile uint32_t g_ns_boot_generation = 1; }
 
 /* #447 EOI-gate discriminator (default-ON, bounded, observation-only).
  *

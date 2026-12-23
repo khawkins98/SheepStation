@@ -46,6 +46,15 @@
 #include <signal.h>
 #include <errno.h>
 
+#ifndef __STDC_CONSTANT_MACROS
+# define __STDC_CONSTANT_MACROS 1
+#endif
+#ifdef __cplusplus
+# include <cstdint>
+#else
+# include <stdint.h>
+#endif
+
 #ifdef HAVE_PTHREADS
 # include <pthread.h>
 #endif

@@ -21,6 +21,15 @@
 #ifndef MAIN_H
 #define MAIN_H
 
+#ifndef __STDC_CONSTANT_MACROS
+# define __STDC_CONSTANT_MACROS 1
+#endif
+#ifdef __cplusplus
+# include <cstdint>
+#else
+# include <stdint.h>
+#endif
+
 // Global variables
 extern void *TOC;				// TOC pointer
 extern void *R13;				// r13 register

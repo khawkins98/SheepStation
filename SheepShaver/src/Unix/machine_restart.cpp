@@ -561,11 +561,13 @@ extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val)
  *  EMU base is a distinct high VA (NATMEM_OFFSET + 0x40000000000) well clear of the
  *  guest window [NATMEM_OFFSET, NATMEM_OFFSET+4GiB).
  */
-extern "C" uint64 ns_m18_natmem_emu_base = 0;   // 0 => not built; read by the JIT (W2)
-extern "C" uint64 ns_m18_natmem_logical_base = 0;
+extern "C" {
+uint64 ns_m18_natmem_emu_base = 0;   // 0 => not built; read by the JIT (W2)
+uint64 ns_m18_natmem_logical_base = 0;
 /* Published by the later canonical scalar integration.  V1 owns only the
  * substrate, so this remains false and cannot authorize the packed route. */
-extern "C" volatile uint32 ns_m18_packed_translation_active = 0;
+volatile uint32 ns_m18_packed_translation_active = 0;
+}
 
 /* Build a sparse host alias for Mac OS logical RAM without changing NATMEM's
  * physical identity.  Core99 bank1 starts one MiB above its logical address;
@@ -699,10 +701,12 @@ bool ns_m18_build_natmem_logical(void)
 		        "[SYSINFO-PUB] size prefix, bank topology UNMEASURED\n");
 	return true;
 }
-extern "C" volatile uint32_t ns_m18_vm_shadow_active_flag = 0;
-extern "C" uint32_t ns_m18_vm_shadow_publication_generation = 0;
-extern "C" volatile uint32_t ns_m18_vm_shadow_jit_flush_pending = 0;
-extern "C" NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {};
+extern "C" {
+volatile uint32_t ns_m18_vm_shadow_active_flag = 0;
+uint32_t ns_m18_vm_shadow_publication_generation = 0;
+volatile uint32_t ns_m18_vm_shadow_jit_flush_pending = 0;
+NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {};
+}
 /* #2927 C4 stage 1: kept for flush-wake/arena-lookup JIT test fixtures. */
 extern "C" void SheepJitFlushRequest(void);
 extern "C" void ns_m18_vm_shadow_request_jit_flush(void)
@@ -1437,15 +1441,19 @@ static void ns_m18_emu_lowmem_read_atexit(void)
 /* The HEAVY mirror is implemented with Mach VM aliases. Keep its public hooks
  * inert on other Unix hosts so shared input/JIT code can remain portable. */
 extern "C" void ns_m18_bat_arena_notify_bat(uint32, uint32) { }
-extern "C" uint64 ns_m18_natmem_emu_base = 0;
-extern "C" uint64 ns_m18_natmem_logical_base = 0;
-extern "C" volatile uint32 ns_m18_packed_translation_active = 0;
+extern "C" {
+uint64 ns_m18_natmem_emu_base = 0;
+uint64 ns_m18_natmem_logical_base = 0;
+volatile uint32 ns_m18_packed_translation_active = 0;
+}
 extern "C" bool ns_m18_vm_shadow_publish(uint32, uint32, uint32) { return false; }
 extern "C" bool ns_m18_vm_shadow_active_geometry(NsVmShadowActiveGeometry *) { return false; }
-extern "C" volatile uint32_t ns_m18_vm_shadow_active_flag = 0;
-extern "C" uint32_t ns_m18_vm_shadow_publication_generation = 0;
-extern "C" volatile uint32_t ns_m18_vm_shadow_jit_flush_pending = 0;
-extern "C" NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {};
+extern "C" {
+volatile uint32_t ns_m18_vm_shadow_active_flag = 0;
+uint32_t ns_m18_vm_shadow_publication_generation = 0;
+volatile uint32_t ns_m18_vm_shadow_jit_flush_pending = 0;
+NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {};
+}
 extern "C" void ns_m18_vm_shadow_request_jit_flush(void)
 { ns_jit_flush_latch_request(&ns_m18_vm_shadow_jit_flush_pending, 1u, NS_JIT_LATCH_VM_SHADOW); }
 extern "C" void ns_m18_emu_write16(uint32, uint16) { }

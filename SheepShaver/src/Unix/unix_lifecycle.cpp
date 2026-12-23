@@ -3854,8 +3854,10 @@ rti:;
  * Zero until SheepMem::Init() runs.  Defined here, not with the #1366 globals at
  * the top of the file, so it does not move the line-pinned marker sources in
  * instruments.yaml. */
-extern "C" uint32 ns_sheepmem_data_base = 0;
-extern "C" uint32 ns_sheepmem_data_size = 0;
+extern "C" {
+uint32 ns_sheepmem_data_base = 0;
+uint32 ns_sheepmem_data_size = 0;
+}
 
 bool SheepMem::Init(void)
 {

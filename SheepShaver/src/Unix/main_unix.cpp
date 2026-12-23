@@ -368,16 +368,18 @@ uint32 ROMEnd;
  * it has PROVED that ROMBaseHost-relative addressing actually reaches the
  * region -- the classifier hands back one ROM-relative offset, so a
  * non-linear host mapping must fail closed rather than read the wrong page. */
-extern "C" uint32 ns_host_rom_area_size = 0;
-extern "C" uint32 ns_host_thunk_base = 0;
+extern "C" {
+uint32 ns_host_rom_area_size = 0;
+uint32 ns_host_thunk_base = 0;
 /* #1366 E2: the SheepMem window as ALLOCATED, published unconditionally and
  * separately from the seal declaration above.  They are the same numbers today
  * but not the same fact: NS_HOST_EXEC_SEAL_THUNK=0 withholds the declaration,
  * and a data-side census keyed on the declaration would go silently blind on
  * exactly the arms E1 runs -- a zero from an instrument that cannot see. */
-extern "C" uint32 ns_sheepmem_window_base = 0;
-extern "C" uint32 ns_sheepmem_window_size = 0;
-extern "C" uint32 ns_host_thunk_size = 0;
+uint32 ns_sheepmem_window_base = 0;
+uint32 ns_sheepmem_window_size = 0;
+uint32 ns_host_thunk_size = 0;
+}
 // vde switch variable
 char* vde_sock;
 
