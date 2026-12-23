@@ -54,7 +54,9 @@ void LoadXPRAM(const char* vmdir)
 
 void SaveXPRAM(void)
 {
-	assert(!xpram_name.empty());
+	// Early harness/startup fatal teardown before LoadPrefs() leaves xpram_name unset.
+	if (xpram_name.empty())
+		return;
 	int fd;
 	if ((fd = open(xpram_name.c_str(), O_WRONLY | O_CREAT, 0666)) >= 0)
 	{
@@ -75,8 +77,10 @@ void SaveXPRAM(void)
 
 void ZapPRAM(void)
 {
+	// Early harness/startup teardown before LoadPrefs() leaves xpram_name unset.
+	if (xpram_name.empty())
+		return;
 	// Delete file
-	assert(!xpram_name.empty());
 	unlink(xpram_name.c_str());
 }
 
