@@ -48,7 +48,9 @@
  */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 
+#include <fcntl.h>
 #include <signal.h>
+#include <unistd.h>
 #if defined(__linux__)
 #include <ucontext.h>
 #endif
@@ -140,12 +142,13 @@ static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
 	if (uap) {
 		const ucontext_t *uc = (const ucontext_t *)uap;
 		fault_pc = (uint64_t)uc->uc_mcontext.pc;
+		const uint64_t lr = (uint64_t)uc->uc_mcontext.regs[30];
 		b.push_str(" fault_pc=");
 		b.push_hex64(fault_pc);
 		b.push_str(" sp=");
 		b.push_hex64((uint64_t)uc->uc_mcontext.sp);
 		b.push_str(" lr=");
-		b.push_hex64((uint64_t)uc->uc_mcontext.regs[30]);
+		b.push_hex64(lr);
 		b.push_str(" x0=");
 		b.push_hex64((uint64_t)uc->uc_mcontext.regs[0]);
 		b.push_str(" x1=");
@@ -158,6 +161,55 @@ static void ras_edge_crash_handler(int sig, siginfo_t *si, void *uap)
 		b.push_hex64((uint64_t)uc->uc_mcontext.regs[16]);
 		b.push_str(" x17=");
 		b.push_hex64((uint64_t)uc->uc_mcontext.regs[17]);
+
+		uint64_t exe_base = 0;
+		const int maps_fd = open("/proc/self/maps", O_RDONLY);
+		if (maps_fd >= 0) {
+			char maps_buf[128];
+			const ssize_t n = read(maps_fd, maps_buf, sizeof(maps_buf));
+			close(maps_fd);
+			if (n > 0) {
+				uint64_t val = 0;
+				int hex_digits = 0;
+				bool has_digit = false;
+				bool saw_dash = false;
+				for (ssize_t i = 0; i < n; ++i) {
+					const char c = maps_buf[i];
+					if (c == '-') {
+						saw_dash = true;
+						break;
+					}
+					uint64_t d = 0;
+					if (c >= '0' && c <= '9')
+						d = (uint64_t)(c - '0');
+					else if (c >= 'a' && c <= 'f')
+						d = (uint64_t)(c - 'a' + 10);
+					else if (c >= 'A' && c <= 'F')
+						d = (uint64_t)(c - 'A' + 10);
+					else
+						break;
+					if (++hex_digits > 16 || (val >> 60) != 0) {
+						has_digit = false;
+						val = 0;
+						break;
+					}
+					val = (val << 4) | d;
+					has_digit = true;
+				}
+				if (has_digit && saw_dash)
+					exe_base = val;
+			}
+		}
+		if (exe_base != 0 && fault_pc >= exe_base) {
+			b.push_str(" exe_base=");
+			b.push_hex64(exe_base);
+			b.push_str(" fault_off=");
+			b.push_hex64(fault_pc - exe_base);
+			if (lr >= exe_base) {
+				b.push_str(" lr_off=");
+				b.push_hex64(lr - exe_base);
+			}
+		}
 	}
 #elif defined(__APPLE__) && defined(__aarch64__)
 	if (uap) {
