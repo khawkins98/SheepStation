@@ -194,7 +194,7 @@ int TimerGetRtcMode(void)
  *  mach_timespec_t.tv_sec is 32-bit, exactly as before, so the wrap point is unchanged.
  */
 static inline void mach_current_time(tm_time_t &t) {
-	const uint64 ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	const uint64 ns = ns_uptime_nsec();
 	t.tv_sec = (unsigned int)(ns / 1000000000ull);
 	t.tv_nsec = (clock_res_t)(ns % 1000000000ull);
 }
@@ -463,7 +463,7 @@ uint64 GetTicks_usec(void)
 	/* Same clock as mach_current_time (see #1982 there), without the sec/nsec split:
 	 * floor(ns/1000) equals the old sec*1e6 + nsec/1000 exactly while tv_sec fits 32 bits.
 	 * (Past that ~136-year uptime the old path wrapped; this one does not.) */
-	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+	return ns_uptime_nsec() / 1000;
 #elif defined(HAVE_CLOCK_GETTIME)
 	struct timespec t;
 	clock_gettime(CLOCK_REALTIME, &t);

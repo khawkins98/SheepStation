@@ -10603,7 +10603,7 @@ bool ppc_jit_aarch64_compile(
 	const bool keyed = key != 0xffffffffu;
 	const uint32_t *wp0 = jit_cache_wp;
 	const uint64_t gen0 = jit_cache_generation_load();
-	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	const uint64_t t0 = ns_uptime_nsec();
 	s_xl_prof_in_compile = 1;
 	const bool ok = ppc_jit_aarch64_compile_body(pc, ram, ramsize, out);
 	s_xl_prof_in_compile = 0;
@@ -10615,7 +10615,7 @@ bool ppc_jit_aarch64_compile(
 		const int k = keyed ? 1 : 0;
 		++s_xl_blk_n[k];
 		s_xl_blk_bytes[k] += (uint64_t)((const uint8_t *)wp1 - (const uint8_t *)from);
-		s_xl_blk_ns[k] += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+		s_xl_blk_ns[k] += ns_uptime_nsec() - t0;
 		if (ok && out->complete)
 			s_xl_blk_insns[k] += (uint64_t)(out->n_insns > 0 ? out->n_insns : 0);
 		else

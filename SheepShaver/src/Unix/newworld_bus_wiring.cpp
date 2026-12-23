@@ -439,7 +439,7 @@ extern "C" void ns_exc_rate_sample(void)
 	}
 	if (!armed)
 		return;
-	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	const uint64_t now = ns_uptime_nsec();
 	if (last_ns && now - last_ns < 1000000000ull)
 		return;
 	last_ns = now;

@@ -482,7 +482,7 @@ static void gs_resolve(GsRow &row, uint8_t &out_r24_loc, bool &out_has_span)
 
 /* CLOCK_UPTIME_RAW == Python time.monotonic_ns() on macOS: the runner's
  * copyPhase.startHostNs/endHostNs bracket samples directly. */
-static uint64_t gs_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static uint64_t gs_ns() { return ns_uptime_nsec(); }
 static uint64_t gs_us(const time_value_t &v) { return uint64_t(v.seconds) * 1000000u + v.microseconds; }
 
 /* Frame records on the target's own stack only; no symbol lookup while suspended. */

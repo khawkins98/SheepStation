@@ -73,10 +73,22 @@
 #else
 # ifdef HAVE_SYS_TIME_H
 #  include <sys/time.h>
+#  include <time.h>
 # else
 #  include <time.h>
 # endif
 #endif
+
+static inline uint64_t ns_uptime_nsec(void)
+{
+#if defined(__APPLE__) && defined(CLOCK_UPTIME_RAW)
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
 
 #ifdef __MACH__
 #include <mach/mach_types.h>

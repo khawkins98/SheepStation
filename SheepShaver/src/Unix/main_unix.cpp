@@ -1586,13 +1586,7 @@ static mach_port_t g_gclk_owner_port = MACH_PORT_NULL;
 
 static inline uint64_t gclk_wall_ns(void)
 {
-#if defined(__APPLE__)
-	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-#else
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#endif
+	return ns_uptime_nsec();
 }
 
 /* Thread CPU time of the OWNER.  Called only on the owner thread.  On macOS, thread_info on

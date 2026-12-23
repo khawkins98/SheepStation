@@ -844,13 +844,7 @@ static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *);
  * which is what aligning rows to a wall-clock log (a click epoch) needs. */
 static uint64_t exc_ring_mono_ns(void)
 {
-#if defined(__APPLE__)
-	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-#else
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#endif
+	return ns_uptime_nsec();
 }
 static const uint64_t s_exc_ring_t0_ns = exc_ring_mono_ns();
 static const struct timespec s_exc_ring_t0_wall = [] {

@@ -341,8 +341,8 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		s_arena_pin_gprs_enabled = saved_loop_pin;
 
 		volatile uint32_t cpp_sink = 0;
-		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-		while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 < 250000000ull) {
+		const uint64_t t0 = ns_uptime_nsec();
+		while (ns_uptime_nsec() - t0 < 250000000ull) {
 			raw[PPCR_GPR(24) / 4] = 0x68123400u;
 			raw[PPCR_GPR(5) / 4] = 350000u;
 			raw[PPCR_LR / 4] = 0x68060880u;
