@@ -392,6 +392,36 @@ static inline uintptr_t ras_edge_read_host_sp(void)
 	return sp;
 }
 
+__attribute__((noinline))
+static int ras_edge_find_sp_slot(uintptr_t sp, uint64_t needle)
+{
+	const volatile uint64_t *slots = (const volatile uint64_t *)sp;
+	for (int i = 0; i < 96; ++i) {
+		if (slots[i] == needle)
+			return i * 8;
+	}
+	return -1;
+}
+
+__attribute__((noinline))
+static void ras_edge_check_sp_slot(uintptr_t sp, int &off, uint64_t want, const char *stage, bool &ok)
+{
+	if (off < 0)
+		return;
+	const uint64_t got = *(const volatile uint64_t *)(sp + (uintptr_t)off);
+	if (got != want) {
+		fprintf(stderr,
+		        "[JIT-RAS-EDGE-SELFTEST] FAIL reason=sp-slot-corrupt stage=%s off=%d sp=0x%llx got=0x%llx want=0x%llx\n",
+		        stage, off,
+		        (unsigned long long)sp,
+		        (unsigned long long)got,
+		        (unsigned long long)want);
+		fflush(stderr);
+		ok = false;
+		off = -1;
+	}
+}
+
 bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers *regs)
 { JitCompilerState jit{};
 	s_ras_crash_stage = "init";
@@ -518,6 +548,16 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 	const uint32_t STACK_TOP = base + 0x00180000u;
 	const uint32_t DONE = CODE + 0x0F00u;
 
+	const uintptr_t watch_sp = ras_edge_read_host_sp();
+	const uint64_t want_skip_lo = (uint64_t)(uintptr_t)&s_test_skip_poll_lo;
+	const uint64_t want_ilk = (uint64_t)(uintptr_t)&s_ilk_enabled;
+	int skip_lo_slot = ras_edge_find_sp_slot(watch_sp, want_skip_lo);
+	int ilk_slot = ras_edge_find_sp_slot(watch_sp, want_ilk);
+	auto watch_sp_slots = [&](const char *stage) {
+		ras_edge_check_sp_slot(watch_sp, skip_lo_slot, want_skip_lo, stage, ok);
+		ras_edge_check_sp_slot(watch_sp, ilk_slot, want_ilk, stage, ok);
+	};
+
 	/* =========================================================================
 	 * Case 1: Callee modifies caller's code (icbi/isync) and returns via blr
 	 * ========================================================================= */
@@ -577,6 +617,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=icbi-caller-modified PASS\n");
+		watch_sp_slots("case1");
 	}
 
 	/* =========================================================================
@@ -637,6 +678,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=full-cache-flush PASS\n");
+		watch_sp_slots("case2");
 	}
 
 	/* =========================================================================
@@ -760,6 +802,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		s_ras_crash_stage = "case3a-run";
 		ok = ok && require(run_xl_until(CALLER, XL_DONE, IR, K_F1, host_f1, K_PY), "xl-warm-f1");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 11u && raw[PPCR_GPR(4) / 4] == 1u, "xl-warm-f1-vals");
+		watch_sp_slots("case3a");
 
 		/* (b) Real PPC tlbie inside callee + remap PX from F1 -> F2 before blr returns!
 		 * Point CALLER at CALLEE_TLBIE, run up to CALLEE_TLBIE+4 (after tlbie ran and bumped
@@ -786,6 +829,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		ok = ok && require(run_xl_until(CALLEE_TLBIE + 4u, XL_DONE, IR, K_F2, host_f2, K_PY), "xl-tlbie-return-f2");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 22u, "xl-tlbie-r3-22");
+		watch_sp_slots("case3b");
 
 		/* (c) Real PPC mtsr inside callee + remap PX -> F3 before blr returns! */
 		s_ras_crash_stage = "case3c";
@@ -806,6 +850,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		set_memo(PY, 0, K_PY, g_guest_tlb_fetch_epoch);
 		ok = ok && require(run_xl_until(CALLEE_MTSR + 4u, XL_DONE, IR, K_F3, host_f3, K_PY), "xl-mtsr-return-f3");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 33u, "xl-mtsr-r3-33");
+		watch_sp_slots("case3c");
 
 		/* (d) In-invoke epoch bump and MSR[PR] flip check: compile CALLER->CALLEE
 		 * where CALLEE runs under same-invoke chain, then flip MSR[PR] so blr
@@ -834,6 +879,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=tlbie-mtsr-remap PASS\n");
+		watch_sp_slots("case3d");
 	}
 
 	/* =========================================================================
@@ -882,6 +928,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 0u &&
 		                   raw[PPCR_GPR(4) / 4] == 100u &&
 		                   raw[PPCR_GPR(1) / 4] == STACK_TOP, "rec-100-result");
+		watch_sp_slots("case4a");
 
 		/* Subcase 4b: Longjmp-style mismatched mtlr/blr (A -> B -> C -> D; D jumps to PAD) */
 		const uint32_t FA = CODE + 0x500u;
@@ -924,6 +971,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ok = ok && require(run_flat_until(FA, DONE, 256), "longjmp-run");
 			ok = ok && require(raw[PPCR_GPR(5) / 4] == 51u && raw[PPCR_GPR(6) / 4] == 0u, "longjmp-result");
 		}
+		watch_sp_slots("case4b");
 
 		/* Subcase 4c: bcl 20,31,.+4 (PIC LR-grab with no matching blr), 100 iterations */
 		const uint32_t PIC_MAIN = CODE + 0x600u;
@@ -963,6 +1011,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=deep-recursion-longjmp-pic PASS\n");
+		watch_sp_slots("case4c");
 	}
 
 	/* =========================================================================
@@ -1044,6 +1093,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		}
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=cross-thread-spcflags-loop PASS\n");
+		watch_sp_slots("case5");
 	}
 
 	/* =========================================================================
@@ -1119,6 +1169,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		}
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=ras-census PASS\n");
+		watch_sp_slots("case6");
 	}
 
 	/* =========================================================================
@@ -1178,6 +1229,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
 			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] == ep_miss_0 + 1u, "ras-stale-epoch-missed");
 			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-stale-epoch-clean-exit");
+			watch_sp_slots("case7a");
 
 			/* (b) MSR[PR] flip (saved IR, live IR|PR) -> MUST miss with JIT_HOST_RAS_MISS_EPOCH */
 			const uint64_t ep_miss_1 = s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH];
@@ -1189,6 +1241,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
 			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_EPOCH] == ep_miss_1 + 1u, "ras-pr-flip-missed");
 			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-pr-flip-clean-exit");
+			watch_sp_slots("case7b");
 
 			/* (c) Pending spcflag bit 11 (deferred flush) -> MUST miss with JIT_HOST_RAS_MISS_FLAGS */
 			const uint64_t fl_miss_0 = s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS];
@@ -1200,6 +1253,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b_blr.code, regs);
 			ok = ok && require(s_host_ras.miss[JIT_HOST_RAS_MISS_FLAGS] == fl_miss_0 + 1u, "ras-flush-flag-missed");
 			ok = ok && require(raw[PPCR_PC / 4] == RET_PC && ras_top_ref() == 0u, "ras-flush-flag-clean-exit");
+			watch_sp_slots("case7c");
 
 			ns_xlate_requested = 0;
 			ns_xlate_armed = 0;
@@ -1247,6 +1301,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 				                   s_host_ras.hits >= ras_hits_0 + 1u && ras_top_ref() == 0u,
 				                   "ras-cr-bl-exec-hit");
 			}
+			watch_sp_slots("case7d");
 		} else {
 			/* Exact rollback when NS_JIT_HOST_RAS=0 */
 			ok = ok && require(s_host_ras.sites_bl == 0 && s_host_ras.sites_blr == 0 &&
@@ -1255,6 +1310,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		jit_host_ras_report("selftest");
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=host-ras-verify PASS\n");
+		watch_sp_slots("host-ras-report-before-cleanup");
 	}
 
 	/* Restore all global state */
