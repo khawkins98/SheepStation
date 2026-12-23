@@ -4,6 +4,8 @@
 #include "nvram_ofci_bridge.h"
 #include "ofci_guest_memory_live.hpp"
 #include "core99_native_execution_live.hpp"
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sys/stat.h>
 /* Synthetic process-isolated CPU fixture only. The Store, single worker, byte

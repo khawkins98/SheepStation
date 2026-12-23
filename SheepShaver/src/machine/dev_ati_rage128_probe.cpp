@@ -27,6 +27,7 @@
 #include <string.h>
 #include <memory>
 #include <new>
+#include <utility>
 
 static void pm4_gart_cache_invalidate(AtiRage128ProbeDevice *d);
 

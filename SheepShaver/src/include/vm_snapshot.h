@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__) && !defined(VM_SNAPSHOT_FORCE_PORTABLE_SHA256)

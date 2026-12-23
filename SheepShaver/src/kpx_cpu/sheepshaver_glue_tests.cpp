@@ -58,6 +58,7 @@
 #include "exc_inject.h"
 #include "ns_chrp_transition_observer.h"
 #include "ns_wp3_line_witness.h"
+#include <utility>
 #include "dev_via6522.h"
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 #include "cpu/jit/aarch64/ppc-jit.h"

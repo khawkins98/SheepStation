@@ -9,6 +9,7 @@
 
 #include <cstring>
 #include <string>
+#include <utility>
 
 #ifdef _WIN32
 #define ns_drop_strncasecmp _strnicmp

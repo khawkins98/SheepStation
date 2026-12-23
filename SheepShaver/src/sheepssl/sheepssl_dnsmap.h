@@ -12,6 +12,7 @@
 // first; losing one costs a name-mismatch warning, never a trust bypass.
 #pragma once
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>

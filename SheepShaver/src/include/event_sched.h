@@ -44,6 +44,7 @@
 #ifndef EVENT_SCHED_H
 #define EVENT_SCHED_H
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 

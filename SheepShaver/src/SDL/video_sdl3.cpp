@@ -45,6 +45,7 @@
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 
 #include <errno.h>
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <atomic>
@@ -52,6 +53,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <mutex>
+#include <utility>
 #include <math.h>
 #include <unistd.h>
 

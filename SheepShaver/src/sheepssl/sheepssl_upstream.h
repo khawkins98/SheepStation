@@ -3,6 +3,7 @@
 // khawkins98/navigator-https-3719): same verify-block shape, same rule that no
 // application byte is sent or published before the peer has been verified.
 #pragma once
+#include <cstddef>
 #include <deque>
 #include <memory>
 #include <string>

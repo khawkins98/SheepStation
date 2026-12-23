@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/param.h>
 #include <signal.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <atomic>

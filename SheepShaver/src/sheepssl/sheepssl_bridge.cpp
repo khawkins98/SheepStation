@@ -41,7 +41,9 @@
 #include "sheepssl_gnutls.h"
 
 #include <arpa/inet.h>
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>

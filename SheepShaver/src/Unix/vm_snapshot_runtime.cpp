@@ -55,6 +55,7 @@ extern uint32 PVR;
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {

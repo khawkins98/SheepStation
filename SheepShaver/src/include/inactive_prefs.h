@@ -2,6 +2,9 @@
 #ifndef INACTIVE_PREFS_H
 #define INACTIVE_PREFS_H
 
+#include <cstdio>
+#include <cstring>
+
 #include "prefs.h"
 
 inline void WarnInactivePrefs(FILE *out, bool mac_arm64, bool coherent_newworld, bool exact_v0228)

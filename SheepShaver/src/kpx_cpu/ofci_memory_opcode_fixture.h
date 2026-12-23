@@ -2,6 +2,7 @@
 #define NEWSHEEP_OFCI_MEMORY_OPCODE_FIXTURE_H
 #include "ofci_guest_memory_live.hpp"
 #include "trampoline_ofci_shim.h"
+#include <string>
 /* Only the process-isolated, validated opcode fixture can bind this owner.
  * The guest executes the real OF SHEEP entry and strict marshaller; no callsite
  * interception, injected CPU snapshot or flat pointer provider is used. The

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <rfb/rfb.h>
 #include <sys/select.h>
 

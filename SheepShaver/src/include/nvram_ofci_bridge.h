@@ -3,6 +3,7 @@
 #include "nvram_durable_flash.h"
 #include "openfirmware_ci.h"
 #include <algorithm>
+#include <cstdlib>
 #include <new>
 #include <type_traits>
 
