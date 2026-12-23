@@ -1233,13 +1233,7 @@ static constexpr bool jit_skip_poll_edge_cycle_safe(bool owner_known,
                                                    bool target_skips,
                                                    uint32_t target_pc)
 {
-	if (!target_skips)
-		return true;
-	if (!owner_known)
-		return false;
-	if (!owner_skips)
-		return true;
-	return target_pc > owner_pc;
+	return !target_skips || (owner_known && (!owner_skips || target_pc > owner_pc));
 }
 static_assert(jit_skip_poll_edge_cycle_safe(true, true, 0x68001000u, true, 0x68001020u),
               "#1952 forward skip-poll edge must be permitted");
