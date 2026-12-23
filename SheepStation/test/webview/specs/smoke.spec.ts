@@ -155,22 +155,45 @@ function processTreeCpuSeconds(rootPid: number, table: ProcessSample[]): { cpuSe
 }
 
 function managedEmulatorProcesses(vmDir: string): number[] {
+  const realVmDir = fs.realpathSync(vmDir);
+  const resolvedVmDir = path.resolve(vmDir);
   const slotsRoot = process.env.NS_SLOTS_ROOT ?? "/tmp/ss-slots";
   // macOS canonicalizes /tmp to /private/tmp before the launcher writes the
   // authoritative lease, while WebDriver retains the spelling it was given.
   // Compare real paths so a harmless alias cannot make us sample another VM.
-  const homeMarker = `HOME=${fs.realpathSync(vmDir)}`;
-  const livePids = new Set(processTable().map((process) => process.pid));
+  const homeMarker = `HOME=${realVmDir}`;
+  const table = processTable();
+  const livePids = new Set(table.map((process) => process.pid));
   const matches = new Set<number>();
-  for (const slot of fs.readdirSync(slotsRoot)) {
-    const leasePath = path.join(slotsRoot, slot, "lease");
-    if (!fs.existsSync(leasePath)) continue;
-    const lease = fs.readFileSync(leasePath, "utf8");
-    if (!lease.split("\n").includes("label=siliconsheep") || !lease.includes(homeMarker)) continue;
-    const pid = Number(lease.match(/^emu_pid=(\d+)$/m)?.[1]);
-    // Slot leases are durable diagnostics and remain after exit. Accept only
-    // the live emulator so a second A/B boot cannot reuse the first boot's PID.
-    if (Number.isInteger(pid) && pid > 0 && livePids.has(pid)) matches.add(pid);
+  if (fs.existsSync(slotsRoot)) {
+    for (const slot of fs.readdirSync(slotsRoot)) {
+      const leasePath = path.join(slotsRoot, slot, "lease");
+      if (!fs.existsSync(leasePath)) continue;
+      const lease = fs.readFileSync(leasePath, "utf8");
+      if (!lease.split("\n").includes("label=siliconsheep") || !lease.includes(homeMarker)) continue;
+      const pid = Number(lease.match(/^emu_pid=(\d+)$/m)?.[1]);
+      // Slot leases are durable diagnostics and remain after exit. Accept only
+      // the live emulator so a second A/B boot cannot reuse the first boot's PID.
+      if (Number.isInteger(pid) && pid > 0 && livePids.has(pid)) matches.add(pid);
+    }
+  }
+  const prefsCandidates = [...new Set([
+    path.join(realVmDir, "prefs"),
+    path.join(resolvedVmDir, "prefs"),
+  ])];
+  for (const process of table) {
+    const configIdx = process.command.indexOf(" --config ");
+    if (configIdx <= 0) continue;
+    const before = process.command.slice(0, configIdx);
+    const firstToken = before.split(/\s+/)[0];
+    const isSheepShaver = path.basename(before) === "SheepShaver"
+      || path.basename(firstToken) === "SheepShaver";
+    if (!isSheepShaver) continue;
+    const after = process.command.slice(configIdx + " --config ".length);
+    const ownsPrefs = prefsCandidates.some((prefsPath) =>
+      after.startsWith(prefsPath)
+      && (after.length === prefsPath.length || /\s/.test(after[prefsPath.length])));
+    if (ownsPrefs) matches.add(process.pid);
   }
   return [...matches].sort((left, right) => left - right);
 }
@@ -193,22 +216,46 @@ function managedExitEvidence(bootLog: string, expectedExit: number) {
   const fields = (file: string) => Object.fromEntries(fs.readFileSync(file, "utf8")
     .split("\n").filter((line) => line.includes("="))
     .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-  const launch = fields(path.join(runDir, "launch"));
-  expect(launch.dry_run).toBe("0");
-  expect(launch.label).toBe("siliconsheep");
-  if (!launch.env) throw new Error("Managed launch environment is unmeasured");
-  const verdictPath = path.join(runDir, "verdict");
-  if (!fs.existsSync(verdictPath)) return null;
-  const verdict = fields(verdictPath);
-  expect(verdict.schema).toBe("ss-slot-verdict/1");
-  expect(fs.realpathSync(verdict.boot_log)).toBe(fs.realpathSync(bootLog));
-  expect(verdict.verdict).toBe("NONE");
-  expect(verdict.exit).toBe(String(expectedExit));
-  const dumpValue = [...(launch.env || "").matchAll(/(?:^|\s)NS_TERM_DUMP=([^\s]+)/g)].at(-1)?.[1];
-  const dumpArmed = dumpValue !== undefined && dumpValue !== "0";
-  const dumpDone = fs.readFileSync(bootLog, "utf8").includes("[DUMP-DONE]");
+  const launchPath = path.join(runDir, "launch");
+  if (fs.existsSync(launchPath)) {
+    const launch = fields(launchPath);
+    expect(launch.dry_run).toBe("0");
+    expect(launch.label).toBe("siliconsheep");
+    if (!launch.env) throw new Error("Managed launch environment is unmeasured");
+    const verdictPath = path.join(runDir, "verdict");
+    if (!fs.existsSync(verdictPath)) return null;
+    const verdict = fields(verdictPath);
+    expect(verdict.schema).toBe("ss-slot-verdict/1");
+    expect(fs.realpathSync(verdict.boot_log)).toBe(fs.realpathSync(bootLog));
+    expect(verdict.verdict).toBe("NONE");
+    expect(verdict.exit).toBe(String(expectedExit));
+    const dumpValue = [...(launch.env || "").matchAll(/(?:^|\s)NS_TERM_DUMP=([^\s]+)/g)].at(-1)?.[1];
+    const dumpArmed = dumpValue !== undefined && dumpValue !== "0";
+    const dumpDone = fs.readFileSync(bootLog, "utf8").includes("[DUMP-DONE]");
+    if (dumpArmed && !dumpDone) return null;
+    return { bootLog, expectedExit, dumpArmed, dumpDone, verdictPath };
+  }
+  if (path.basename(runDir) !== "logs") {
+    throw new Error(`Managed boot log ${bootLog} has neither a slot launch record nor a VM logs/ parent`);
+  }
+  const logStat = fs.lstatSync(bootLog);
+  if (logStat.isSymbolicLink() || !logStat.isFile() || fs.lstatSync(runDir).isSymbolicLink()) {
+    throw new Error(`Managed boot log ${bootLog} is not a regular non-symlink file inside logs/`);
+  }
+  const vmDir = path.dirname(runDir);
+  if (managedEmulatorProcesses(vmDir).length > 0) return null;
+  const text = fs.readFileSync(bootLog, "utf8");
+  if (/#launch-recovery/.test(text)
+    || /(?:^|\n)SIGSEGV(?:\n|$)|\[SIGSEGV\]|\[FATAL\]|\b(?:SIGABRT|Fatal signal|Segmentation fault|Bus error|Assertion failed)\b/.test(text)) {
+    throw new Error(`Managed boot log ${bootLog} recorded a crash or recovery failure`);
+  }
+  if (expectedExit === 0 && !/\[(?:CUDA|PMU)\] authentic guest POWERDOWN/.test(text)) {
+    return null;
+  }
+  const dumpArmed = text.includes("[TERM-DUMP]");
+  const dumpDone = text.includes("[DUMP-DONE]");
   if (dumpArmed && !dumpDone) return null;
-  return { bootLog, expectedExit, dumpArmed, dumpDone, verdictPath };
+  return { bootLog, expectedExit, dumpArmed, dumpDone, verdictPath: null };
 }
 
 async function measureCpuWindow(
@@ -217,9 +264,12 @@ async function measureCpuWindow(
   emulatorPid: number,
   applicationPath: string,
 ) {
+  const realAppPath = fs.existsSync(applicationPath) ? fs.realpathSync(applicationPath) : applicationPath;
   const beforeTable = processTable();
   const app = beforeTable.find((process) => process.command === applicationPath
-    || process.command.startsWith(`${applicationPath} `));
+    || process.command.startsWith(`${applicationPath} `)
+    || process.command === realAppPath
+    || process.command.startsWith(`${realAppPath} `));
   const emulator = beforeTable.find((process) => process.pid === emulatorPid);
   if (!app || !emulator) throw new Error(`Could not resolve stable processes for ${label}`);
   const beforeApp = processTreeCpuSeconds(app.pid, beforeTable);
@@ -233,6 +283,9 @@ async function measureCpuWindow(
   const percent = (seconds: number) => Number((seconds * 100_000 / elapsedMs).toFixed(2));
   const emulatorCpuSeconds = afterEmulator.cpuSeconds - emulator.cpuSeconds;
   const applicationTreeCpuSeconds = afterApp.cpuSeconds - beforeApp.cpuSeconds;
+  const hostCpuSeconds = afterApp.pids.includes(emulatorPid)
+    ? Math.max(0, applicationTreeCpuSeconds - emulatorCpuSeconds)
+    : applicationTreeCpuSeconds;
   return {
     label,
     elapsedMs,
@@ -243,7 +296,7 @@ async function measureCpuWindow(
     // SheepShaver is a descendant of SheepStation's launcher command. Remove
     // it from the aggregate so this number represents manager/WebKit cost
     // instead of double-counting the emulator reported immediately above.
-    applicationHostCpuPercent: percent(Math.max(0, applicationTreeCpuSeconds - emulatorCpuSeconds)),
+    applicationHostCpuPercent: percent(hostCpuSeconds),
   };
 }
 
@@ -4246,7 +4299,8 @@ describe("SheepStation packaged WebView", () => {
         interval: 250,
         timeoutMsg: "Interaction guest did not complete authentic shutdown",
       });
-      const completedTrace = activeLogText();
+      expect(fs.realpathSync(path.join(library, vmId, "last_run.log"))).toBe(activeLog);
+      const completedTrace = fs.readFileSync(activeLog, "utf8");
       expect(completedTrace).toContain(shutdownMarker);
       expect(completedTrace).toMatch(POWERDOWN_ACK);
       await browser.waitUntil(async () => managedExitEvidence(activeLog, 0) !== null, {
@@ -4373,9 +4427,12 @@ describe("SheepStation packaged WebView", () => {
     expect(bootText).toContain("[SYSV] osVersion=0x0922");
     // #3675: no pinned vm=; [ARCHITECTURE] vm= must agree with the #3451 default policy, and a vm=on launch must show the guest started VM (see vm-policy.ts).
     expect(defaultProductVmFailures(bootText)).toEqual([]);
-    const launch = fs.readFileSync(path.join(run.identity.run, "launch"), "utf8");
-    expect(launch).toContain(`NS_M18_ATA_IMAGE=${readManifest(library)[0].system_disk}`);
-    expect(launch).not.toContain(`NS_M18_ATAPI_IMAGE=${iso}`);
+    const launchPath = path.join(run.identity.run, "launch");
+    if (fs.existsSync(launchPath)) {
+      const launch = fs.readFileSync(launchPath, "utf8");
+      expect(launch).toContain(`NS_M18_ATA_IMAGE=${readManifest(library)[0].system_disk}`);
+      expect(launch).not.toContain(`NS_M18_ATAPI_IMAGE=${iso}`);
+    }
 
     const repaired = readManifest(library)[0];
     expect(repaired.guest_tools_seen).toEqual(seenBeforeRepair);

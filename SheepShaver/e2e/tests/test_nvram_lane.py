@@ -195,6 +195,11 @@ def test_golden_witness_rejects_stale_or_partial_restart_evidence(tmp_path):
     packet = _same_pid_packet(log, 100, 250)
     kwargs = {"nonce": "stage-attempt", "vm_id": "fixture.sheepvm", "expected_on": True}
     assert len(golden.service_packet(packet, **kwargs)) == 2
+    direct_log = tmp_path / "fixture.sheepvm/logs/1700000000.log"
+    assert len(golden.service_packet(_same_pid_packet(direct_log, 100, 250), **kwargs)) == 2
+    foreign_direct = tmp_path / "other.sheepvm/logs/1700000000.log"
+    with pytest.raises(golden.WitnessUnmeasured):
+        golden.service_packet(_same_pid_packet(foreign_direct, 100, 250), **kwargs)
     for bad in ({**packet, "nonce": "previous-stage"}, {**packet, "samples": packet["samples"][:1]}):
         with pytest.raises(golden.WitnessUnmeasured):
             golden.service_packet(bad, **kwargs)

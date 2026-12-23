@@ -4867,6 +4867,65 @@ def test_packaged_log_cold_boot_refuses_stale_log_with_restart_marker(tmp_path):
     assert res2 == boot_log
 
 
+def test_direct_rust_packaged_boot_log_and_lease_discovery(tmp_path, monkeypatch):
+    vm_home = (tmp_path / "mac.sheepvm").resolve()
+    logs_dir = vm_home / "logs"
+    logs_dir.mkdir(parents=True)
+    log_a = logs_dir / "1700000001.log"
+    log_b = logs_dir / "1700000002.log"
+    log_a.write_text("[READY] desktop settled\n")
+    log_b.write_text("[READY] desktop settled\n[RESTART] machine reset/rebind complete\n")
+    (vm_home / "last_run.log").symlink_to(log_a)
+
+    class DummyProc:
+        def poll(self):
+            return None
+
+    proc = DummyProc()
+    assert installer.wait_for_packaged_boot_log(vm_home, proc, timeout=0.2) == log_a
+
+    # New direct-Rust launch updates last_run.log to a new timestamped log.
+    (vm_home / "last_run.log").unlink()
+    (vm_home / "last_run.log").symlink_to(log_b)
+    assert installer.wait_for_new_packaged_boot_log(
+        vm_home, log_a, proc, timeout=0.2, expected_generation=1,
+    ) == log_b
+    assert installer.wait_for_new_packaged_boot_log(
+        vm_home, log_b, proc, timeout=0.2, expected_generation=2,
+    ) == log_b
+
+    # Direct-Rust emulator PID discovery works via launch-receipt.json and ps fallback.
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "no-slots"))
+    (vm_home / "launch-receipt.json").write_text(json.dumps({
+        "schema": 1,
+        "vmId": vm_home.name,
+        "emulatorPid": 4242,
+        "launcherPid": 4000,
+        "emulatorPath": "/app/SheepShaver",
+        "startedUnixMs": 1700000000000,
+    }))
+    monkeypatch.setattr(installer.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(
+        installer.subprocess, "run",
+        lambda cmd, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=f"/app/SheepShaver --config {vm_home}/prefs --nvram-id x\n",
+        ),
+    )
+    assert installer.managed_emulator_lease(vm_home) == (4242, None)
+
+    # Foreign prefix must be rejected.
+    monkeypatch.setattr(
+        installer.subprocess, "run",
+        lambda cmd, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=f"/app/SheepShaver --config {vm_home}-foreign/prefs\n",
+        ),
+    )
+    with pytest.raises(installer.siliconsheep.AcceptanceError):
+        installer.managed_emulator_lease(vm_home)
+
+
 def test_guest_console_is_vnc_for_a_port_and_rpc_for_a_socket(monkeypatch):
     # #29: direct slot boots keep VNC; packaged launches (no VNC listener) use RPC/SHM.
     made = {}

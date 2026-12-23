@@ -880,7 +880,7 @@ def _main(argv: list[str] | None = None) -> int:
     quit_unmodified_viewer(second_vnc, ui, proc, GUEST_NAME)
     finder_focus_desktop(second_vnc, ui, proc, failure_dir=artifacts,
                          site="restart-final-focus")
-    installer.stop_authentically(vm_home, proc)
+    installer.stop_authentically(vm_home, proc, boot_log=restart_log)
 
     first_final = first_log.read_text(errors="replace")
     restart_final = restart_log.read_text(errors="replace")

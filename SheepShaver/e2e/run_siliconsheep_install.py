@@ -1256,6 +1256,7 @@ def wait_for_packaged_boot_log(
     """SheepStation consumes wrapper stderr itself; use its authoritative last_run link."""
     link = vm_home / "last_run.log"
     direct_log = vm_home / "boot.log"
+    logs_dir = (vm_home / "logs").resolve()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and proc.poll() is None:
         if link.exists():
@@ -1267,7 +1268,11 @@ def wait_for_packaged_boot_log(
                 # result, so retry until the new authoritative boot.log resolves.
                 pass
             else:
-                if resolved.name == "boot.log":
+                if resolved.name == "boot.log" or (
+                    resolved.parent == logs_dir
+                    and resolved.suffix == ".log"
+                    and resolved.is_file()
+                ):
                     return resolved
         elif direct_log.is_file():
             return direct_log
@@ -1336,15 +1341,30 @@ def lease_env_home(lease_text: str) -> str | None:
     return homes[-1] if homes else None
 
 
-def managed_emulator_lease(vm_home: Path) -> tuple[int, Path | None]:
-    """The live slot-owned emulator PID for this VM HOME, and the run directory its lease names.
+def _direct_command_owns_prefs(command: str, prefs_candidates: tuple[str, ...]) -> bool:
+    if command.count(" --config ") != 1:
+        return False
+    before, _, after = command.partition(" --config ")
+    if not before:
+        return False
+    first_token = before.split()[0]
+    if Path(before).name != "SheepShaver" and Path(first_token).name != "SheepShaver":
+        return False
+    return any(
+        after == prefs or (after.startswith(prefs) and after[len(prefs)].isspace())
+        for prefs in prefs_candidates
+    )
 
-    Both come from the same lease record (the sanctioned run-identity token, README-slots), so
-    the boot log a caller reads is the one written by the process it signals. A lease without
-    `rundir=` returns None for the directory rather than a guessed path.
+
+def managed_emulator_lease(vm_home: Path) -> tuple[int, Path | None]:
+    """The live emulator PID for this VM HOME, and its slot run directory if slot-managed.
+
+    Checks active slot leases first, then direct-Rust `<vm_home>/launch-receipt.json` and
+    live `SheepShaver --config <vm_home>/prefs` processes.
     """
     wanted = vm_home.resolve()
-    for lease in Path("/tmp/ss-slots").glob("slot*/lease"):
+    slots_root = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
+    for lease in slots_root.glob("slot*/lease"):
         text = lease.read_text(errors="replace")
         if "label=siliconsheep" not in text:
             continue
@@ -1361,6 +1381,47 @@ def managed_emulator_lease(vm_home: Path) -> tuple[int, Path | None]:
                 except ProcessLookupError:
                     continue
                 return pid, rundir
+
+    prefs_candidates = tuple(dict.fromkeys([
+        str(wanted / "prefs"),
+        str(vm_home.absolute() / "prefs"),
+    ]))
+    receipt_path = wanted / "launch-receipt.json"
+    if receipt_path.is_file() and not receipt_path.is_symlink():
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            receipt = None
+        if (isinstance(receipt, dict) and receipt.get("schema") == 1
+                and receipt.get("vmId") == wanted.name
+                and type(receipt.get("emulatorPid")) is int
+                and receipt["emulatorPid"] > 1):
+            pid = receipt["emulatorPid"]
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pid = 0
+            if pid:
+                proc_cmd = subprocess.run(
+                    ["ps", "-p", str(pid), "-o", "command="],
+                    capture_output=True, text=True, errors="replace", timeout=30,
+                )
+                if proc_cmd.returncode == 0 and _direct_command_owns_prefs(
+                        proc_cmd.stdout.strip(), prefs_candidates):
+                    return pid, None
+
+    listing = subprocess.run(
+        ["ps", "-Ao", "pid=,args="],
+        capture_output=True, text=True, errors="replace", timeout=30,
+    )
+    if listing.returncode == 0:
+        for line in listing.stdout.splitlines():
+            pid_text, _, args = line.strip().partition(" ")
+            if not pid_text.isdigit():
+                continue
+            if _direct_command_owns_prefs(args.lstrip(), prefs_candidates):
+                return int(pid_text), None
+
     raise siliconsheep.AcceptanceError("could not find packaged VM's slot-owned emulator PID")
 
 
@@ -1519,7 +1580,16 @@ def stop_authentically(vm_home: Path, proc: subprocess.Popen[str], *,
         emulator_pid, rundir = managed_emulator_lease(vm_home)
     else:
         emulator_pid, rundir = owned_pid(), None
-    log = boot_log if boot_log is not None else (rundir / "boot.log" if rundir else None)
+    if boot_log is not None:
+        log = boot_log
+    elif rundir is not None:
+        log = rundir / "boot.log"
+    else:
+        try:
+            resolved = (vm_home / "last_run.log").resolve(strict=True)
+            log = resolved if resolved.is_file() else None
+        except OSError:
+            log = None
     # Explicit measurement callers can supply a reader that refuses a replaced log.
     tail = (shutdown_wait.TextTail(read_boot_log) if read_boot_log is not None
             else shutdown_wait.LogTail(log))
