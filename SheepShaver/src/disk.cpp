@@ -51,7 +51,6 @@ using std::vector;
 #include "extfs_unit62_state.h"
 #include "hle_guest_guard.h"
 #include "hle_prime_buffer.h"	// #1958: Prime ioBuffer resolve-or-refuse
-#include "prime_range.h"
 
 #define DEBUG 1
 #include "debug.h"
@@ -606,15 +605,6 @@ static int16 disk_prime_impl(uint32 pb, uint32 dce)
 	if ((length & 0x1ff) || (position & 0x1ff))
 		return paramErr;
 	if (length > 0 && (uint64)buffer_addr + (uint64)length > UINT64_C(0x100000000))
-		return paramErr;
-	// Keep the request inside the drive the guest was told about
-	// (dsDriveSize/dsDriveS1 = num_blocks); see prime_range.h for the
-	// failure this prevents.  Deliberately not applied when num_blocks is 0:
-	// that means the backend reported no size, there is nothing to bound
-	// against, and refusing would turn every request on such a drive into
-	// paramErr.
-	if (info->num_blocks != 0 &&
-	    !prime_range_ok(position, length, (uint64)info->num_blocks * 512))
 		return paramErr;
 	size_t actual = 0;
 	if (disk_span_staging_hook && length && disk_span_staging_hook(buffer_addr, (uint32)length)) {
