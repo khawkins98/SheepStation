@@ -137,8 +137,8 @@ int main() {
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([*_cxx(), "-std=c++17", "-I", str(SRC_INCLUDE),
                             "-x", "c++", "-", "-o", "flush"],
-                           cwd=td, input=harness, text=True, check=True)
-            subprocess.run(["./flush"], cwd=td, check=True)
+                           cwd=td, input=harness, text=True, check=True, timeout=60)
+            subprocess.run(["./flush"], cwd=td, check=True, timeout=30)
             self.assertEqual((Path(td) / "vm/nvram").read_bytes(), bytes(5) + b"*" + bytes(8192 - 6))
 
     def test_emul_op_header_and_runtime_restore_ordering(self) -> None:
