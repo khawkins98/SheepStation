@@ -119,7 +119,7 @@ No R100 changes, new ATI emulation, general RAVE or Glide support are in scope.
   those paths when adding the resolved choice, alongside creation, runtime settings, and launch.
   Test restoring a prior profile and adapter together, plus imports that have no SheepStation
   Display identity.
-  [Full-state manifest keys](../../SheepStation/src-tauri/src/full_state.rs) ·
+  [Full-state manifest keys](../../SheepStation/core/src/full_state.rs) ·
   [Classic import](../../SheepStation/src-tauri/src/sheepvm_import.rs) ·
   [Guest settings payload](../../SheepStation/src-tauri/src/guest_settings.rs)
 
@@ -152,7 +152,7 @@ A second PCI card or parallel framebuffer would complicate mode ownership and ro
 [start picker](../../SheepStation/src/shared/graphics-start-choice.ts) uses `default`
 for Standard. Preserve that meaning permanently. Add a `sheepstation` selection through
 the picker, [Display settings](../../SheepStation/src/settings/hardware-pages.ts), IPC,
-[profile](../../SheepStation/src-tauri/src/vm.rs) and [launcher](../../SheepStation/src-tauri/src/main.rs).
+[profile](../../SheepStation/core/src/vm.rs) and [launcher](../../SheepStation/src-tauri/src/main.rs).
 Use one typed adapter value in memory and one resolver for both UI and acceptance launches.
 
 - For old records without the new field, preserve the current `graphics_policy_version`

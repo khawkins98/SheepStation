@@ -433,7 +433,7 @@ Physical clicks through the full app and moving between displays still need test
 
 **Which build did Finder launch?** Mathieu Tozer’s [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md)
 checks data and resource forks separately. Four synthetic host copies through
-[staging](../SheepStation/src-tauri/src/volumes.rs) and `ditto` preserved both forks and FinderInfo.
+[staging](../SheepStation/core/src/volumes.rs) and `ditto` preserved both forks and FinderInfo.
 For the live test, two Retro68 builds of a PowerPC test app had identical 48,657-byte data
 forks (CRC32 `f09f0a71`) and different 457-byte resource forks (`24636d0f`, `3b2e0238`).
 Launch from the shared Unix volume, quit, replace at the same path and reopen. The running
@@ -631,7 +631,7 @@ It did not exercise a live Japanese Finder or demonstrate data loss.
   LaunchAPPL server handled repeated builds in a running guest, as measured above.
 - **Exchange Disk.** pappadf’s [resource-only file report](https://github.com/pappadf/granny-smith/issues/416)
   and [draft #511](https://github.com/pappadf/granny-smith/pull/511) suggested a test.
-  At `62dd1b5c`, [import](../SheepStation/src-tauri/src/vm.rs) counted both forks for capacity
+  At `62dd1b5c`, [import](../SheepStation/core/src/vm.rs) counted both forks for capacity
   but hashed only ordinary data on read-back. Two empty data forks with eight-byte resources
   (`CODE1234` and `CODE5678`) had identical ordinary SHA-256 values and distinct resource hashes.
   No production corruption was observed.

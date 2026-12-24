@@ -147,7 +147,7 @@ If maintainer review or future policy rejects **all** host writes to guest RAM o
   - Consistent with `sheepstation_dock.c:139-151`, installing the agent places either an alias (created via `NewAlias` / Finder alias file pointing to a permanent copy in `System Folder:Application Support:SheepStation:` or `Applications (Mac OS 9):SheepStation:`, or direct self-copy in `Startup Items` using `copy_self_to_folder(kStartupFolderType)` + `FlushVol`). Using an alias in `Startup Items` pointing to `System Folder:Application Support:SheepStation:SheepStation Agent` (or direct self-copy into `Startup Items` as `SheepStation Dock` does) ensures Finder launches it automatically after extensions load and Finder reaches desktop. Direct self-copy into `Startup Items` (matching `sheepstation_dock.c`) avoids broken aliases if the user moves an Applications folder; both paths are clean and standard, and `Startup Items` self-copy with `FSpDelete` removal is already proven in `sheepstation_dock.c`.
 - **Guest Tools manifest (`SheepShaver/tools/guest-tools/guest-tools.json`):**
   - Bump `disc_version` from `13` to `14`.
-  - Add component `id: "guest-agent"`, `name: "SheepStation Agent"`, `wizard_default: false` (explicitly **unchecked by default** in Setup Guest Tools, matching `desktop-setup` / `sheepstation-dock`), and exclude it from routine Guest Tools update auto-install prompts (add `"guest-agent"` alongside `"hosted-opengl"` in `OPT_IN_ONLY_COMPONENTS` in `SheepStation/src-tauri/src/guest_tools.rs:64`).
+  - Add component `id: "guest-agent"`, `name: "SheepStation Agent"`, `wizard_default: false` (explicitly **unchecked by default** in Setup Guest Tools, matching `desktop-setup` / `sheepstation-dock`), and exclude it from routine Guest Tools update auto-install prompts (add `"guest-agent"` alongside `"hosted-opengl"` in `OPT_IN_ONLY_COMPONENTS` in `SheepStation/core/src/guest_tools.rs:64`).
   - Provide an installer/uninstaller GUI app `"Setup Agent"` (creator `'NSGT'`, pattern: `setup_pointer.c` / `setup_hibernate.c`) with explicit `"Install"` and `"Remove"` actions (using `gt_extension_changed()` / `gt_defer_restart()` from `restart_request.h`, or launching immediately if installed live), plus a `Read Me` (`read-me.txt`) explaining what it does and how to remove it (drag `"SheepStation Agent"` out of `System Folder:Startup Items` or click `"Remove"` in `"Setup Agent"`).
   - **Benchmark / timing profile rule (`#159` AC #6):** Benchmark and timing profiles in `SheepShaver/tools/boot-profiles/` must **never** pre-install or mount this component onto test media.
 
@@ -200,7 +200,7 @@ Before C2 (`#159`) merges, idle cost with the agent installed and armed (and zer
 
 The host-side agent bridge is **default OFF** at both compile-time configuration defaults and runtime policy:
 
-1. **Per-Mac setting (`VmProfile` in `SheepStation/src-tauri/src/vm.rs`):**
+1. **Per-Mac setting (`VmProfile` in `SheepStation/core/src/vm.rs`):**
    - `allow_mcp_automation: bool` (`#[serde(default, skip_serializing_if = "is_false")]`), `false` by default on fresh installs and upgraded profiles.
    - Controlled exclusively in **Mac Settings** (`"Allow automation (MCP)"` switch).
 2. **Per-session CSPRNG nonce (current `main.rs` / planned `supervisor.rs` post-`#98` 4D -> `SheepShaver` launch contract):**

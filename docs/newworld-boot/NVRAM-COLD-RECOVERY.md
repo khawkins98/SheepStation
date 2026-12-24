@@ -167,7 +167,7 @@ markers; keep-current recovery does not clear unrelated metadata transitions.
 
 ## Explicit stopped-Mac reset owner
 
-`SheepStation/src-tauri/src/nvram_reset.rs` provides a separate host-only reset
+`SheepStation/core/src/nvram_reset.rs` provides a separate host-only reset
 owner. SiliconSheep exposes it as **Configure → Overview → Reset PRAM...**, only
 while shut down and after confirmation. An explicit retry resumes its recorded
 nonce; a malformed or unrelated transaction stays a refusal. It does not widen

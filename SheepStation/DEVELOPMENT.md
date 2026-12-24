@@ -471,7 +471,7 @@ under [Packaging, licences, and limits](#packaging-licences-and-limits).
 `sheepssl-ca-der` (`sheepssl/sheepssl-ca.der`, read-only; the private key is never read),
 `sheepssl-ca-fingerprints`, and `host-timezone` (`SHEEPSTATION-TIMEZONE/1`, recording
 `GMT_OFFSET_SECONDS`, `DST`, and `TZ_NAME` from the host's local timezone). The minimal HFS writer
-([`guest_tools.rs`](src-tauri/src/guest_tools.rs)) writes into the template's preallocated
+([`guest_tools.rs`](core/src/guest_tools.rs)) writes into the template's preallocated
 single-extent zero placeholders and sets their logical lengths; it never allocates or restructures
 the B-tree, and refuses any file that is not an untouched placeholder. Nothing is mounted on the
 host, and users need no hfsutils. A stamp (`current.json`) beside the disc records `disc_version`,

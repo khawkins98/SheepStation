@@ -524,7 +524,7 @@ Advanced → System architecture (manifest field `system_architecture`, written 
 pref at launch; legacy saved `"routed"` manifests migrate on read to Coherent Memory per
 [#3501](https://github.com/khawkins98/NewSheep/pull/3501); New Classic launches through the
 `newclassic-product-v0228` profile on the Mac's own disk (`--system`, read-write) after an APFS
-snapshot of it -- `SheepStation/src-tauri/src/system_architecture.rs`, `newclassic_snapshot.rs`).
+snapshot of it -- `SheepStation/core/src/system_architecture.rs`, `newclassic_snapshot.rs`).
 
 - **Coherent Memory** (`coherent`, the default and sole active NewWorld memory architecture). Every
   guest access -- interpreter, legacy JIT, `ijit`, and host HLE inside a DR=1 handler -- goes
