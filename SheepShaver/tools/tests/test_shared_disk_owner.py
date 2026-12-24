@@ -291,7 +291,13 @@ int main() {
  assert(DiskVolumeStateAt(0,&st)&&st.disk_in_place&&flat_reads==0);
  scope=0;
  assert(DiskVolumeStateAt(0,&st)&&st.installed&&st.drive==3&&st.disk_in_place&&st.host_media_present);
- unresolved=WORK+dsDiskInPlace; assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place); unresolved=0;
+ std::string save_error;
+ assert(CheckClassicDiskForSave(st,"hle_disk_0",&save_error)&&save_error.empty());
+ unresolved=WORK+dsDiskInPlace;
+ assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place);
+ assert(!CheckClassicDiskForSave(st,"hle_disk_0",&save_error));
+ assert(save_error.find("hle_disk_0")!=std::string::npos);
+ unresolved=0;
  put8(WORK+dsDiskInPlace,0); assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place); put8(WORK+dsDiskInPlace,8);
  assert(!DiskVolumeStateAt(1,&st)&&flat_reads==0);
  // Already open (a second bind, or a driver DiskOpen opened): refused, unchanged.
@@ -377,6 +383,8 @@ class RestoreBind(unittest.TestCase):
             name + "=" + re.search(r"\b" + name + r"\s*=\s*(\d+)", defs)[1] for name in names) + "};\n"
         body = "\n".join(function(source, name) for name in
                          ["DiskRestoreReadGuest", "DiskRestoreBindDriver", "disk_fill_volume_state", "DiskVolumeStateAt"])
+        runtime = (ROOT / "src/Unix/vm_snapshot_runtime.cpp").read_text()
+        body += "\n" + function(runtime, "CheckClassicDiskForSave")
         with tempfile.TemporaryDirectory(prefix="restore-bind-") as temp:
             path = Path(temp)
 

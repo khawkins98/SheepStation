@@ -321,13 +321,26 @@ static bool ResolveActiveVramBuffer(uint8_t **ptr_out, size_t *size_out, VramDes
 	return vram_ptr != nullptr && vram_size > 0;
 }
 
+// A false disk_in_place can mean the guest status byte was unreadable.
+// Saving that state would omit the writable clone, while restore prebind
+// would see the medium and reject the manifest. Never guess "mounted".
+static bool CheckClassicDiskForSave(const DiskVolumeState &st, const char *role, std::string *error)
+{
+	if (st.host_media_present && !st.disk_in_place) {
+		*error = std::string("cannot confirm guest media for disk '") + role + "' (Work Disk)";
+		return false;
+	}
+	return true;
+}
+
 // `restore_prebind` (#169) is set only by the restore-time inventory check,
 // which runs before the guest's driver is bound to a pre-attached volume.  That
 // volume has no DrvSts yet, so "mounted" cannot be read from the guest; the
 // host's own view of its medium stands in.  Never set while saving: a volume
 // with no DrvSts at save time really is not presented to the guest.
-static std::vector<RuntimeDiskEntry> CollectRuntimeDisks(bool restore_prebind = false)
+static std::vector<RuntimeDiskEntry> CollectRuntimeDisks(std::string *save_error)
 {
+	const bool restore_prebind = save_error == nullptr;
 	std::vector<RuntimeDiskEntry> out;
 
 	if (g_host_registered && g_host.newworld_machine) {
@@ -364,6 +377,8 @@ static std::vector<RuntimeDiskEntry> CollectRuntimeDisks(bool restore_prebind = 
 			continue;
 		char role[32];
 		snprintf(role, sizeof(role), "hle_disk_%d", i);
+		if (save_error && !CheckClassicDiskForSave(st, role, save_error))
+			return {};
 		const bool mounted = (restore_prebind && !st.installed)
 		    ? st.host_media_present : st.disk_in_place;
 		out.push_back({role, "hle_disk", st.path, st.read_only, mounted});
@@ -1377,7 +1392,10 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail(sec_err);
 
 	// 7. Storage metadata & disk clones / hashes
-	const std::vector<RuntimeDiskEntry> runtime_disks = CollectRuntimeDisks();
+	std::string disk_error;
+	const std::vector<RuntimeDiskEntry> runtime_disks = CollectRuntimeDisks(&disk_error);
+	if (!disk_error.empty())
+		return fail(disk_error);
 	std::vector<uint8_t> storage_payload;
 	SerializeStorageMetaSection(runtime_disks, &storage_payload);
 
@@ -1857,7 +1875,7 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	}
 
 	const std::vector<RuntimeDiskEntry> runtime_disks =
-	    CollectRuntimeDisks(/*restore_prebind=*/true);
+	    CollectRuntimeDisks(/*save_error=*/nullptr);
 	for (const auto &d : runtime_disks) {
 		DiskDescriptor dd;
 		dd.role = d.role;
