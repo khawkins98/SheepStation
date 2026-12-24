@@ -169,6 +169,10 @@ pub(crate) fn emit_vm_snapshots_changed(app: &tauri::AppHandle, id: &str) {
     }
 }
 
+pub(crate) fn restore_confirmed(status: &crate::rpc_client::SnapshotStatusReply) -> bool {
+    status.restore_completed
+}
+
 pub(crate) fn build_restore_snapshot_env(
     bundle_dir: &Path,
     resync_rtc: Option<bool>,
@@ -581,7 +585,7 @@ pub(crate) fn restore_vm_snapshot_impl(
 
     let mut rv = match spawn_vm_with_companion_and_ids(
         id,
-        Some(restore_env),
+        LaunchEnv::Restore(restore_env),
         &state.inspector,
         &other_running_ids,
         Some(app.clone()),
@@ -597,6 +601,7 @@ pub(crate) fn restore_vm_snapshot_impl(
     };
 
     let restore_run = rv.run_id.clone();
+    let restore_pid = rv.child.id();
     rv.pending_restore_swap_guard = swap_guard;
     {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
@@ -656,12 +661,17 @@ pub(crate) fn restore_vm_snapshot_impl(
             }
             join_reaped_threads(reaped_threads);
             if outcome.is_none() {
-                if let Ok(Some(st)) =
-                    with_borrowed_rpc(state, id, |client| client.get_snapshot_status())
-                {
+                if let Ok(Some(st)) = with_borrowed_rpc(state, id, |client| {
+                    // A stale discovery file can still point at another running Mac.
+                    // An error drops that connection so the next poll discovers ours.
+                    if client.peer_pid()? != restore_pid {
+                        return Err("Snapshot status belongs to another Mac".into());
+                    }
+                    client.get_snapshot_status()
+                }) {
                     // A cold boot also reports restoring=false. Only the engine's positive
                     // acknowledgement for this launch can commit disks or consume a suspension.
-                    if st.restore_completed {
+                    if restore_confirmed(&st) {
                         let mut running = state.running.lock().map_err(|e| e.to_string())?;
                         let vm = running
                             .get_mut(id)

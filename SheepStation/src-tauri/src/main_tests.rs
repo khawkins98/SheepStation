@@ -1,9 +1,22 @@
 use super::*;
 
 #[test]
+fn cold_boot_and_pending_restore_cannot_consume_suspension() {
+    for restoring in [false, true] {
+        let mut status = rpc_client::SnapshotStatusReply {
+            restoring,
+            restore_completed: false,
+        };
+        assert!(!restore_confirmed(&status));
+        status.restore_completed = true;
+        assert!(restore_confirmed(&status));
+    }
+}
+
+#[test]
 fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
     let bundle = std::path::Path::new("/tmp/Test Mac.sheepvm/snapshots/snap-1");
-    let mut env =
+    let env =
         super::build_restore_snapshot_env(bundle, Some(true), Some("52:54:00:AB:CD:EF")).unwrap();
     assert_eq!(
         env.get("NS_RESTORE_SNAPSHOT").map(String::as_str),
@@ -22,6 +35,9 @@ fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
         Some("52:54:00:ab:cd:ef")
     );
     super::validate_newworld_env_vars(Some(&env)).unwrap();
+    assert!(LaunchEnv::Boot(Some(env.clone())).checked().is_err());
+    assert!(LaunchEnv::Boot(None).checked().unwrap().is_none());
+    let mut env = LaunchEnv::Restore(env).checked().unwrap().unwrap();
 
     apply_newworld_graphics_env(vm::GraphicsAdapter::Sheepstation, false, &mut env).unwrap();
     let mut cmd = super::build_native_newworld_command(

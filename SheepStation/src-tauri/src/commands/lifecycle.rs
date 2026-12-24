@@ -1030,7 +1030,7 @@ pub async fn launch_vm(
         }
         match spawn_vm_with_companion_and_ids(
             &id_for_spawn,
-            env_vars,
+            LaunchEnv::Boot(env_vars),
             &inspector,
             &other_running_ids,
             Some(app_for_spawn),

@@ -2826,7 +2826,7 @@ pub(crate) fn spawn_vm_with_companion(
     let other_running_ids: Vec<String> = other_running.keys().cloned().collect();
     spawn_vm_with_companion_and_ids(
         id,
-        env_vars,
+        LaunchEnv::Boot(env_vars),
         inspector,
         &other_running_ids,
         app,
@@ -2836,9 +2836,28 @@ pub(crate) fn spawn_vm_with_companion(
     )
 }
 
+// Only the snapshot command has validated the bundle and staged disk swaps.
+// Generic launch IPC and developer settings must never opt into that path.
+pub(crate) enum LaunchEnv {
+    Boot(Option<HashMap<String, String>>),
+    Restore(HashMap<String, String>),
+}
+
+impl LaunchEnv {
+    pub(crate) fn checked(self) -> Result<Option<HashMap<String, String>>, String> {
+        match self {
+            Self::Boot(Some(vars)) if vars.contains_key("NS_RESTORE_SNAPSHOT") => {
+                Err("Use Restore or Resume to open a saved session.".into())
+            }
+            Self::Boot(vars) => Ok(vars),
+            Self::Restore(vars) => Ok(Some(vars)),
+        }
+    }
+}
+
 pub(crate) fn spawn_vm_with_companion_and_ids(
     id: &str,
-    env_vars: Option<std::collections::HashMap<String, String>>,
+    launch: LaunchEnv,
     inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
     other_running_ids: &[String],
     app: Option<tauri::AppHandle>,
@@ -2846,6 +2865,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     companion: Option<unclassic_mac::Session>,
     skip_unclassic_disk: bool,
 ) -> Result<RunningVm, String> {
+    let env_vars = launch.checked()?;
     let storage_lock = vm::lock_storage(id)?;
     storage_lock
         .owns_bundle(&vm::vm_dir_for(id))
