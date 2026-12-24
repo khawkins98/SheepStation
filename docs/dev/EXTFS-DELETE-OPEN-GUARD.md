@@ -48,8 +48,8 @@ delete identity, so the binding starts empty and every delete was refused with
 `paramErr` ([#170](https://github.com/khawkins98/NewSheep/issues/170)). The saved
 format is deliberately unchanged: the loader requires an exact length, so a longer
 record would stop earlier releases opening new sessions, and sessions saved before
-the fix would still lack the identity. The loader also runs before guest memory is
-restored, so it can prove nothing itself. It clears the binding and arms a pending
+the fix would still lack the identity. The loader also runs before the
+low-memory alias and the CPU and MMU state are restored, so it can prove nothing itself. It clears the binding and arms a pending
 adoption only when the restored volume is mounted.
 
 The first delete after the restore, on the CPU thread inside the File Manager
@@ -103,8 +103,12 @@ What it does not establish:
 
 A normal start never arms the adoption and never reads the VCB queue. The unit
 fixture covers adoption, both forks open after adoption, every refusal above,
-retry, invalidation and three mutation controls; it is not a live restore. A live Mac OS 9.2.2
-save, restore and delete run is still required.
+retry, invalidation and three mutation controls. It starts from a hand-built
+restored state, not an executed save and restore: the loader hook and the unmount
+clear are covered only by source wiring assertions. The stub is compared only at
+adoption; later deletes run it unverified, as for a mounted binding. Nothing live
+has been run for this path. A live Mac OS 9.2.2 save, restore and delete run is
+still required.
 
 The lookup stub owns initialized output slots on the guest stack instead of the
 shared `fsReturn` scratch area. It restores the stack and returns a completion
@@ -141,7 +145,8 @@ path changes and host replacement. The actual mount body is exercised with a neg
 output followed by a distinct sentinel word; both closed and busy deletion then
 use that published binding. A control restoring the incorrect long read must
 fail. Disabled tracing performs no extra FCB flag-byte read. The existing actual
-ADB/ExtFS restart-reset fixture also passes. The configured production `extfs.o` compiles.
+ADB/ExtFS restart-reset fixture (`SheepShaver/e2e/tests/test_extfs_same_pid_reset.py`,
+compiled offline, no boot) also passes. The configured production `extfs.o` compiles.
 
 The synthetic trap deliberately supplies the documented old-SDK result; it is
 not a real-ROM oracle. Independent source review and later owned v02.28 trials

@@ -45,14 +45,14 @@ static bool extfs_fields_ok(int, uint32 p, uint32 n, int) { return uint64(p) + n
 static uint8 memory[4096];
 static bool forbid_reads, unreadable;
 static uint32 deny_addr = ~0u; // one guest record without proven backing
-static unsigned removes, calls, checks, byte_reads, queue_head_reads;
+static unsigned removes, calls, checks, byte_reads, queue_head_reads, queue_head_reads_total;
 static uint32 save_trace_current = 1;
 static uint32 fs_data = 1024;
 static int drive_number = 7;
 static bool ready = true, g_extfs_volume_mounted = true;
 static uint8 emu_lowmem[0x400]; // stands in for the 68k NATMEM_EMU low-memory view
 static uint16 ReadMacInt16(uint32 p) { assert(!forbid_reads && p + 2 <= sizeof memory); return (memory[p] << 8) | memory[p + 1]; }
-static uint32 ReadMacInt32(uint32 p) { queue_head_reads += p == VCB_QHEAD; return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
+static uint32 ReadMacInt32(uint32 p) { queue_head_reads += p == VCB_QHEAD; queue_head_reads_total += p == VCB_QHEAD; return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
 static uint8 ReadMacInt8(uint32 p) { ++byte_reads; assert(!forbid_reads && p < sizeof memory); return memory[p]; }
 static void WriteMacInt16(uint32 p, uint16 v) { assert(p + 2 <= sizeof memory); memory[p] = v >> 8; memory[p + 1] = v; }
 static void WriteMacInt8(uint32 p, uint8 v) { assert(p < sizeof memory); memory[p] = v; }
@@ -185,7 +185,7 @@ static void init() {
     deny_addr = ~0u; forbid_reads = unreadable = renamed = replaced = item_absent = false;
     incomplete = reset_in_call = remount_in_call = wrong_fcb = wrong_cnid = false;
     nil_success = bad_pointer = unreadable_after = replace_with_symlink = false;
-    forced_result = path_result = 0; calls = removes = byte_reads = 0; save_trace_current = 1; fields.clear(); opens.clear();
+    forced_result = path_result = 0; calls = removes = byte_reads = queue_head_reads = 0; save_trace_current = 1; fields.clear(); opens.clear();
     ready = g_extfs_volume_mounted = true; ns_m18_natmem_emu_base = 0; memset(emu_lowmem, 0, sizeof emu_lowmem);
     fs_data = 1024; drive_number = 7; guest_reason = VMGB_SERVED_HOST_REGION; memset(memory, 0, sizeof memory);
     extfs_delete_mount = {1, 128, -5, 7, 0};
@@ -280,7 +280,7 @@ int main(int argc, char **argv) {
     // Every case above is a normal boot: adoption is never armed, so the guest's
     // VCB queue is never consulted, including when the identity is empty.
     init(); extfs_delete_mount.vcb = 0; check(paramErr, false);
-    assert(calls == 0 && queue_head_reads == 0 && extfs_delete_mount.restore_pending == 0);
+    assert(calls == 0 && queue_head_reads_total == 0 && extfs_delete_mount.restore_pending == 0);
 
     // Session restore (#170): identity rebuilt by live proof at the first delete.
     restored(); const uint64 before = extfs_delete_mount.epoch; check(noErr, true);
@@ -320,7 +320,7 @@ int main(int argc, char **argv) {
     assert(extfs_delete_mount.restore_pending == 0 && extfs_delete_mount.vcb == 128);
     walks = queue_head_reads; check(noErr, true); assert(queue_head_reads == walks);
     init(); extfs_delete_mount.restore_pending = 1; const uint64 valid = extfs_delete_mount.epoch;
-    check(noErr, true); assert(queue_head_reads == walks && extfs_delete_mount.epoch == valid);
+    check(noErr, true); assert(queue_head_reads == 0 && extfs_delete_mount.epoch == valid);
 
     // Refusals: each paramErr without host removal or UTLocateFCB call.
     restored(); WriteMacInt32(VCB_QHEAD, 0); refused();                           // empty queue

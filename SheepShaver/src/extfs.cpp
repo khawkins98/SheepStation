@@ -2029,7 +2029,8 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	g_extfs_volume_mounted = (fs_data != 0u && ready);
 	// The saved record carries no delete identity and its format must not change
 	// (the loader requires an exact length, and older builds must still load it).
-	// Guest memory is not loaded yet at this restore step, so nothing can be
+	// This runs in restore step 5 (HLE drivers); the low-memory alias (step 7)
+	// and CPU/MMU state (step 8) are not restored yet, so nothing can be
 	// proven here: drop any identity of the replaced machine and leave the proof
 	// to the first delete, which runs on the CPU thread (#170).
 	extfs_delete_mount_clear();
@@ -5090,6 +5091,8 @@ static bool extfs_delete_adopt_restored(uint32 vcb)
 		reason = "host-state";
 	else if (!extfs_delete_record_ok(installed_data + fsLocateFCB, SIZEOF_fsLocateFCB))
 		reason = "stub-unreadable";
+	// Bound: compared only here. Later deletes run the stub unverified, exactly
+	// as they do for a mount-published identity.
 	for (unsigned i = 0; !reason && i < SIZEOF_fsLocateFCB / 2; ++i)
 		if (ReadMacInt16(installed_data + fsLocateFCB + 2 * i) != extfs_locate_fcb_stub_words[i])
 			reason = "stub-mismatch";
