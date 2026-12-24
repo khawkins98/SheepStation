@@ -86,6 +86,7 @@ def extract_extfs_sources(source):
         'static int16 fs_dir_create(',
         'static bool extfs_delete_record_ok(',
         'static bool extfs_delete_volume_current(',
+        'static bool extfs_delete_adopt_restored(',
         'static int16 extfs_delete_check_open(',
         'static int16 fs_delete(',
         'static int16 fs_rename(',
@@ -203,7 +204,9 @@ def extract_extfs_sources(source):
         'static char full_path[MAX_PATH_LENGTH];',
         'static bool ready = true;',
         'static bool g_extfs_volume_mounted = true;',
-        'struct ExtFSDeleteMount { uint64 epoch; uint32 vcb; int16 vref; int drive; };',
+        'struct ExtFSDeleteMount { uint64 epoch; uint32 vcb; int16 vref; int drive; uint32 restore_pending; };',
+        'extern "C" { uint64 ns_m18_natmem_emu_base = 0; }',
+        'static constexpr unsigned qLink = 0;',
         'static ExtFSDeleteMount extfs_delete_mount = {};',
         'static uint32 fs_data = 0;',
         'static bool g_virtual_root_mode = false;',
@@ -226,6 +229,8 @@ def extract_extfs_sources(source):
     enum_start = source.index('enum {\n\tfsCommProcStub')
     enum_text = source[enum_start:source.index('};', enum_start) + 2]
     state_lines.append(enum_text)
+    table = source.index('static const uint16 extfs_locate_fcb_stub_words[]')
+    state_lines.append(source[table:source.index('static void extfs_init_locate_fcb_stub(', table)])
     return '\n'.join(state_lines), bodies
 
 

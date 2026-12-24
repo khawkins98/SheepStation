@@ -6,7 +6,7 @@
 //! every published bundle as strictly immutable:
 //! - Friendly names are stored in a sidecar `<mac_bundle>/snapshots/.labels.json`
 //!   so `manifest.json` and canonical digests inside the bundle are never mutated.
-//! - Restoring a snapshot clones writable bundle disks (`disks/<role>.img`) into
+//! - Restoring a snapshot clones writable bundle disks from their manifest paths into
 //!   a per-instance file via `clonefile(2)` on macOS (falling back to byte copy
 //!   only on `EXDEV`/`ENOTSUP`) without ever overwriting an existing destination
 //!   or opening the golden template for writing.
@@ -657,8 +657,66 @@ fn validate_safe_token(token: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The one classic volume the launcher can supply before restore begins.
+/// A later poll can attach more disks, but cannot select a restore target.
+pub struct ClassicRestoreTarget<'a> {
+    pub mac_dir: &'a Path,
+    pub launch_disk: Option<&'a Path>,
+}
+
+impl ClassicRestoreTarget<'_> {
+    /// Validate before even creating ATA overlays. The engine hashes the
+    /// already swapped image, so it cannot detect replacing another disk here.
+    fn validate(&self, disks: &[SnapshotDisk]) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+
+        for disk in disks.iter().filter(|disk| {
+            disk.mounted
+                && !disk.read_only
+                && disk.role.to_ascii_lowercase().starts_with("hle_disk_")
+        }) {
+            if disk.role != "hle_disk_0" {
+                return Err(format!(
+                    "Cannot restore disk '{}'. Only one Work Disk or Library disk can be restored.",
+                    disk.role
+                ));
+            }
+            let missing = "Reconnect the original writable Work Disk or Library disk (hle_disk_0) before restoring this session.";
+            let target = self.launch_disk.ok_or(missing)?;
+            let dir = self.mac_dir.join("volumes");
+            if target.parent() != Some(dir.as_path())
+                || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+                || !fs::symlink_metadata(target).is_ok_and(|m| m.is_file())
+            {
+                return Err(missing.into());
+            }
+            let name = target.file_name().and_then(|s| s.to_str()).ok_or(missing)?;
+            let identity = Sha256::digest(name.as_bytes());
+            if disk.path == format!("disks/hle_disk_0-{identity:x}.img") {
+                continue;
+            }
+            if disk.path != "disks/hle_disk_0.img" {
+                return Err("The selected disk (hle_disk_0) differs from this session. Reconnect the original Work Disk or Library disk and try again.".into());
+            }
+
+            // An older bundle has only the position, which may now refer to
+            // another volume. Permit identical bytes but never swap that file.
+            let mut file = fs::File::open(target).map_err(|_| missing)?;
+            let mut hash = Sha256::new();
+            if file.metadata().map_err(|_| missing)?.len() != disk.size_bytes
+                || io::copy(&mut file, &mut hash).map_err(|_| missing)? != disk.size_bytes
+                || format!("{:x}", hash.finalize()) != disk.sha256
+            {
+                return Err("This older session cannot identify disk hle_disk_0. Reconnect an unchanged copy of its original Work Disk or Library disk to restore safely.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Prepares independent per-instance writable disk overlays for every writable,
-/// mounted disk stored inside `bundle_dir` (`disks/<role>.img`).
+/// mounted disk stored inside `bundle_dir`. Classic clones include a filename
+/// digest in their path. Identical unnamed legacy disks stay in place.
 ///
 /// Read-only optical media and unmounted disks are preserved untouched. On any
 /// failure, partially created overlays from this call are cleaned up before
@@ -667,9 +725,13 @@ pub fn prepare_restore_disk_overlays(
     bundle_dir: &Path,
     target_disks_dir: &Path,
     instance_id: &str,
+    classic: Option<ClassicRestoreTarget<'_>>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
     validate_safe_token(instance_id, "instance ID")?;
     let manifest = load_manifest(bundle_dir)?;
+    if let Some(target) = &classic {
+        target.validate(&manifest.disks)?;
+    }
     fs::create_dir_all(target_disks_dir).map_err(|e| {
         format!(
             "Could not create restore disk directory {}: {}",
@@ -680,7 +742,12 @@ pub fn prepare_restore_disk_overlays(
 
     let mut created: Vec<(String, PathBuf)> = Vec::new();
     for disk in &manifest.disks {
-        if disk.read_only || !disk.mounted {
+        if disk.read_only
+            || !disk.mounted
+            || (classic.is_some()
+                && disk.role == "hle_disk_0"
+                && disk.path == "disks/hle_disk_0.img")
+        {
             continue;
         }
         let Some(rel_path) = validate_bundle_relative_disk_path(&disk.path) else {
@@ -1464,6 +1531,117 @@ mod tests {
     }
 
     #[test]
+    fn classic_restore_binds_launch_filename_before_creating_overlays() {
+        let tmp = TempDir::new("classic-target");
+        let volumes = tmp.path().join("volumes");
+        fs::create_dir(&volumes).unwrap();
+        let work = volumes.join("work.dsk");
+        let library = volumes.join("library.dsk");
+        let outside = tmp.path().join("work.dsk");
+        for file in [&work, &library, &outside] {
+            fs::write(file, b"live").unwrap();
+        }
+        let overlays = restore_overlays_dir(tmp.path());
+        let root = snapshots_root(tmp.path());
+        // SHA-256 of the filename bytes only. Moving the .sheepvm is safe.
+        for (digest, expected, other) in [
+            (
+                "011cf06ce6d6d07853dfe491939ce27ca68d7ea1016109e805298029f04efa03",
+                &work,
+                &library,
+            ),
+            (
+                "3c0662b14382c8d592a8efd5c1de9dc8b4f991dc3cd94f6db444b4df4d6fd0e1",
+                &library,
+                &work,
+            ),
+        ] {
+            let path = format!("disks/hle_disk_0-{digest}.img");
+            let disk = SnapshotDisk {
+                role: "hle_disk_0".into(),
+                path: path.clone(),
+                size_bytes: 5,
+                sha256: hex64('2'),
+                read_only: false,
+                mounted: true,
+            };
+            let manifest = sample_manifest("classic", 1_750_000_000_000, vec![disk]);
+            let bundle = write_bundle(&root, digest, &manifest);
+            fs::write(bundle.join(path), b"saved").unwrap();
+            let prepare = |launch_disk: Option<&Path>| {
+                prepare_restore_disk_overlays(
+                    &bundle,
+                    &overlays,
+                    digest,
+                    Some(ClassicRestoreTarget {
+                        mac_dir: tmp.path(),
+                        launch_disk,
+                    }),
+                )
+            };
+            for wrong in [None, Some(other.as_path()), Some(outside.as_path())] {
+                assert!(prepare(wrong).unwrap_err().contains("hle_disk_0"));
+                assert!(!overlays.exists());
+            }
+            let cloned = prepare(Some(expected)).unwrap();
+            assert_eq!(cloned.len(), 1);
+            assert_eq!(fs::read(&cloned[0].1).unwrap(), b"saved");
+            assert_eq!(fs::read(other).unwrap(), b"live");
+            assert_eq!(fs::read(expected).unwrap(), b"live");
+            cleanup_created_overlays(&cloned);
+            fs::remove_dir(&overlays).unwrap();
+        }
+    }
+
+    #[test]
+    fn unnamed_classic_restore_requires_unchanged_bytes_and_never_swaps() {
+        use sha2::{Digest, Sha256};
+        let tmp = TempDir::new("legacy-target");
+        let volumes = tmp.path().join("volumes");
+        fs::create_dir(&volumes).unwrap();
+        let work = volumes.join("work.dsk");
+        let overlays = restore_overlays_dir(tmp.path());
+        let disk = SnapshotDisk {
+            role: "hle_disk_0".into(),
+            path: "disks/hle_disk_0.img".into(),
+            size_bytes: 5,
+            sha256: format!("{:x}", Sha256::digest(b"saved")),
+            read_only: false,
+            mounted: true,
+        };
+        let manifest = sample_manifest("legacy", 1_750_000_000_000, vec![disk]);
+        let bundle = write_bundle(&snapshots_root(tmp.path()), "legacy", &manifest);
+        fs::write(bundle.join("disks/hle_disk_0.img"), b"saved").unwrap();
+        let prepare = || {
+            prepare_restore_disk_overlays(
+                &bundle,
+                &overlays,
+                "legacy",
+                Some(ClassicRestoreTarget {
+                    mac_dir: tmp.path(),
+                    launch_disk: Some(&work),
+                }),
+            )
+        };
+        assert!(prepare().unwrap_err().contains("Reconnect"));
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("unmanaged.dsk");
+            fs::write(&outside, b"saved").unwrap();
+            std::os::unix::fs::symlink(&outside, &work).unwrap();
+            assert!(prepare().unwrap_err().contains("Reconnect"));
+            fs::remove_file(&work).unwrap();
+        }
+        for changed in [b"newer".as_slice(), b"longer"] {
+            fs::write(&work, changed).unwrap();
+            assert!(prepare().unwrap_err().contains("unchanged"));
+            assert!(!overlays.exists());
+        }
+        fs::write(&work, b"saved").unwrap();
+        assert!(prepare().unwrap().is_empty());
+    }
+
+    #[test]
     fn prepare_restore_disk_overlays_clones_writable_and_preserves_readonly_optical() {
         let tmp = TempDir::new("overlays");
         let root = snapshots_root(tmp.path());
@@ -1508,8 +1686,17 @@ mod tests {
         fs::write(bundle.join("disks/cd0.iso"), b"readonly-cd-iso!").unwrap();
 
         let overlays_dir = restore_overlays_dir(tmp.path());
-        let overlays_a = prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-a").unwrap();
-        let overlays_b = prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-b").unwrap();
+        let overlays_a = prepare_restore_disk_overlays(
+            &bundle,
+            &overlays_dir,
+            "inst-a",
+            Some(ClassicRestoreTarget {
+                mac_dir: tmp.path(),
+                launch_disk: None,
+            }),
+        )
+        .unwrap();
+        let overlays_b = prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-b", None).unwrap();
 
         assert_eq!(overlays_a.len(), 1);
         assert_eq!(overlays_a[0].0, "hd0");
@@ -1708,7 +1895,7 @@ mod tests {
         symlink(&outside, bundle.join("disks/ata0.img")).unwrap();
 
         let overlays_dir = restore_overlays_dir(tmp.path());
-        assert!(prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-sym").is_err());
+        assert!(prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-sym", None).is_err());
 
         // Also refuse overwriting a symlink active target in RestoredDiskSwapGuard.
         fs::create_dir_all(&overlays_dir).unwrap();
