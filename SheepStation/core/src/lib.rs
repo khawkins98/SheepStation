@@ -8,8 +8,12 @@ pub mod hfs_classic;
 pub mod hfs_receipt;
 pub mod mac_roman;
 pub mod native_target;
+pub mod ns_flock;
 pub mod preformat;
 pub mod prefs;
+#[cfg(test)]
+mod shutdown_wait;
+pub mod shutdown_watch;
 pub mod unclassic_model;
 
 // Test-only overrides must never become part of a production build.

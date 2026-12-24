@@ -2,7 +2,7 @@
 
 use sheepstation_core::{
     apm, ata_driver, boot_admission, error, hfs_classic, hfs_receipt, mac_roman, native_target,
-    preformat, prefs, unclassic_model,
+    ns_flock, preformat, prefs, shutdown_watch, unclassic_model,
 };
 
 mod emulator_locator;
@@ -21,9 +21,6 @@ mod full_state;
 mod media_ops;
 mod guest_su_editor;
 mod staging_ops;
-#[cfg(test)]
-mod shutdown_wait;
-mod ns_flock;
 mod native_launcher;
 mod volumes;
 mod vde_setup;
@@ -31,7 +28,6 @@ mod printer;
 mod system_architecture;
 mod machine_type;
 mod ram_policy;
-mod shutdown_watch;
 mod newclassic_snapshot;
 mod snapshots;
 mod software_update;
