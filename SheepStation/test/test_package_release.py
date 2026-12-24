@@ -2238,7 +2238,8 @@ class Gplv2LicenceGuard(unittest.TestCase):
 
     def test_build_release_passes_without_vnc_and_checks_zero_vnc_openssl(self):
         script = (HERE.parent / "tools" / "build-release.sh").read_text()
-        self.assertIn("--without-vnc", script)
+        self.assertNotIn("--with-vnc", script)
+        self.assertNotIn("--without-vnc", script)
         configure_idx = script.index("./configure ")
         pkg_idx = script.index("package-release.py --sheepssl-prefix")
         check_idx = script.index("otool -L ./SheepShaver")

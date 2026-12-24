@@ -71,7 +71,6 @@ echo "==> Building SheepShaver engine"
     --enable-jit \
     --with-sdl3 \
     --with-vdeplug \
-    --without-vnc \
     --without-gtk \
     --without-x \
     --without-esd \

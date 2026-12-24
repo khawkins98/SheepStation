@@ -73,7 +73,7 @@ NO_CONFIGURE=1 ./autogen.sh
 # (#3758), and sheepssl_gnutls.h static_asserts the version. The post-build check below proves
 # which headers were used.
 ./configure --enable-sdl-video --enable-sdl-audio --enable-jit \
-  --without-gtk --without-x --without-esd --with-vdeplug --without-vnc \
+  --without-gtk --without-x --without-esd --with-vdeplug \
   --with-sheepssl="$sheepssl_prefix" \
   CPPFLAGS="-I/opt/homebrew/include -DNS_ENABLE_DIAGNOSTICS=0" LDFLAGS=-L/opt/homebrew/lib \
   CC="$PWD/../../tools/core/ns-ccache gcc" CXX="$PWD/../../tools/core/ns-ccache g++"
@@ -88,11 +88,11 @@ if grep -lE '/opt/homebrew/(include|opt|Cellar)/[^ ]*(gnutls|nettle|gmp|libtasn1
 fi
 grep -qF "$sheepssl_prefix/include/gnutls/gnutls.h" obj/sheepssl_bridge.d ||
   { echo "obj/sheepssl_bridge.d does not name $sheepssl_prefix/include/gnutls/gnutls.h" >&2; exit 1; }
-# Release builds ship --without-vnc (#3740, #3815): fail fast before staging/tauri build if
+# Engine-side VNC is retired (#3740, #3815): fail fast before staging/tauri build if
 # libvncserver or OpenSSL (libssl / libcrypto) entered SheepShaver's dynamic link closure.
 otool_deps="$(otool -L ./SheepShaver)"
 if printf '%s\n' "$otool_deps" | grep -iE 'libvncserver|libssl|libcrypto' >&2; then
-  echo "SheepShaver release build must link zero libvncserver, libssl, or libcrypto (--without-vnc, #3740)" >&2
+  echo "SheepShaver release build must link zero libvncserver, libssl, or libcrypto (#3740)" >&2
   exit 1
 fi
 

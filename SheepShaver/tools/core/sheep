@@ -279,7 +279,7 @@ GATING_SCOPES = {
 
 # WARN-level facts `make e2e` genuinely needs but that nothing may FAIL on: the measurement is
 # deliberately conservative (readiness.check_gui_session). `make e2e` drives over SHM + RPC
-# (#156), so a libvncserver-less build is fully e2e-ready; `gui-session` cannot gate, but the
+# (#156), and engine-side VNC is removed; `gui-session` cannot gate, but the
 # `--require e2e` verdict must not claim the harness will run while it is degraded.
 E2E_SOFT_PREREQS = ("gui-session",)
 

@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[2]
 MAIN_H = (ROOT / "src/include/main.h").read_text()
 MAIN = (ROOT / "src/Unix/ati_pm4_runtime.cpp").read_text()
 SDL = (ROOT / "src/SDL/video_sdl3.cpp").read_text()
-VNC = (ROOT / "src/SDL/vnc_server.cpp").read_text()
 HASH_TOOL = runpy.run_path(str(ROOT / "tools/ati-watch-hash.py"))
 
 for token in (
@@ -98,12 +97,10 @@ assert "ati_watch_manifest = ati_watch_candidate" in stage
 assert stage.index("ati_watch_manifest = ati_watch_candidate") < stage.index(
     "ati_watch_manifest_published.store(true, std::memory_order_release)")
 
-for source in (SDL, VNC):
-    assert "NSATIWatchManifestPoint" in source
-    assert "NSATIWatchManifestStage" in source
+assert "NSATIWatchManifestPoint" in SDL
+assert "NSATIWatchManifestStage" in SDL
 assert "NSATIWatchManifestScanPre" in SDL
 assert "s_refresh_present_generation.load(std::memory_order_acquire)" in SDL
-assert '"vnc-snapshot"' in VNC and '"vnc-framebuffer"' in VNC
 
 # The native scanout tick owns the only presentation-source sample. It must use
 # the immutable changed-frame copy before conversion, never live BAR bytes or a
@@ -117,7 +114,6 @@ sample_at = tick.index("NSATIWatchManifestScanPre(")
 convert_at = tick.index("ati_convert_rgb555_snapshot(")
 assert copy_at < sample_at < convert_at
 assert "snapshot, source_bytes" in tick[sample_at:convert_at]
-assert "NSATIWatchManifestScanPre(" not in VNC
 
 # ABI v1 says FNV-1a64. Pin standard known vectors so neither the loader nor
 # manifest producer can silently drift to a plausible-looking wrong basis.

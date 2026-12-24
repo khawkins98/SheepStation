@@ -154,7 +154,7 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
             "a7d2cc4c3d0c0ffe6aff7eb0029212f2b098313029126dcd12dc542723972379",
             text,
         )
-        self.assertIn("--without-vnc", text)
+        self.assertNotIn("--without-vnc", text)
         self.assertIn("--with-vdeplug", text)
         self.assertNotIn("--with-vnc", text)
 
@@ -216,10 +216,11 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
             "--enable-sdl-audio",
             "--enable-jit",
             "--with-vdeplug",
-            "--without-vnc",
             "AppDir",
         ):
             self.assertIn(flag, text)
+        self.assertNotIn("--with-vnc", text)
+        self.assertNotIn("--without-vnc", text)
         bash = shutil.which("bash")
         self.assertIsNotNone(bash, "bash must be available to syntax-check build-appimage.sh")
         proc = subprocess.run(

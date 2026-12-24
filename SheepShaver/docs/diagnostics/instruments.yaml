@@ -353,14 +353,14 @@ records:
     receipt: "config diagnostics=0/1, OWNER admitted or REFUSED. Same-process Restart refuses. No routine access reports in quiet mode; missing counters are unprinted, not zero."
   - name: "NS_INPUT_PHASE_RUN"
     source_anchor: "SheepShaver/src/adb.cpp:ADBInit"
-    purpose: "Default-off ordered same-stream SDL3/VNC keyboard-phase accounting; 32 lowercase hex intended-run token."
+    purpose: "Default-off ordered keyboard-phase accounting (engine VNC producer retired); 32 lowercase hex intended-run token."
     default: "off (unset or invalid token)"
     off_state: "absent-line"
     couples_behaviour: "true"
-    output_marker: "[INPUT-PHASE]"
-    output_marker_source_file: "SheepShaver/src/SDL/vnc_server.cpp"
-    lane_visibility: "Ordered SDL3 consumer plus mutex-protected hardware ADB snapshots; valid keyboard Talk including empty polls."
-    blind_to: "SDL2, unavailable VNC, downstream guest delivery, exact TEXT or individual Copy completion. Enabled cost UNMEASURED; issue [#2435](https://github.com/khawkins98/NewSheep/issues/2435) owns bounded live phase accounting evidence and its limits."
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Mutex-protected hardware ADB snapshots; valid keyboard Talk including empty polls."
+    blind_to: "Retired engine VNC consumer, SDL2, downstream guest delivery, exact TEXT or individual Copy completion. Enabled cost UNMEASURED; issue [#2435](https://github.com/khawkins98/NewSheep/issues/2435) owns bounded live phase accounting evidence and its limits."
     issue: "2435"
     added: "2026-10-12"
     superseded_by: null
@@ -6631,18 +6631,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_M18_RAGE128PS_FRAME_RECEIPT_DIR"
-    source_anchor: "SheepShaver/src/SDL/vnc_server.cpp"
-    purpose: "*(undescribed — see handler)*"
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
   - name: "NS_M18_RAGE128PS_FRAME_REGION_POINT"
     source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Native `X,Y` (each within 640x480) for the default-off frame-region producer join. The startup row echoes the parsed point and validity; the census reports evidence only inside the same `UNIQUE_EXACT` lifecycle receipt. Invalid input makes the window unmeasured rather than reusing the historical default."
@@ -6658,18 +6646,6 @@ records:
   - name: "NS_M18_RAGE128PS_FRAME_REGION_SELECT"
     source_anchor: "SheepShaver/src/Unix/ati_pm4_runtime.cpp"
     purpose: "Selection policy for a covering writer: exact `transition` requires the point to change during the writer interval; exact `newest` chooses the newest covering primitive. Any other value is invalid. Neither mode promotes an ambiguous/incomplete writer window or changes guest state."
-    default: null
-    output_marker: null
-    output_marker_source_file: null
-    lane_visibility: null
-    blind_to: null
-    issue: null
-    added: null
-    superseded_by: null
-    receipt: null
-  - name: "NS_M18_RAGE128PS_FRAME_RUN_NONCE"
-    source_anchor: "SheepShaver/src/SDL/vnc_server.cpp"
-    purpose: "*(undescribed — see handler)*"
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -9379,14 +9355,14 @@ records:
     receipt: null
   - name: "NS_CONSOLE_MANAGED"
     source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp:console_frame_enabled"
-    purpose: "Explicit managed-console lifecycle flag ([#3813](https://github.com/khawkins98/NewSheep/issues/3813)). Enables Console SHM frame RPC (with NS_CONSOLE_OWNER_PID) and exempts SheepStation launches from ss-slot-boot.sh --test-boot clipboard sharing suppression without hiding the native SDL3 window or altering the VNC modifier profile. When non-empty, overrides legacy NS_SILICONSHEEP_CONSOLE (1 enables, 0 disables)."
+    purpose: "Explicit managed-console lifecycle flag ([#3813](https://github.com/khawkins98/NewSheep/issues/3813)). Enables Console SHM frame RPC (with NS_CONSOLE_OWNER_PID) and exempts SheepStation launches from ss-slot-boot.sh --test-boot clipboard sharing suppression without hiding the native SDL3 window. When non-empty, overrides legacy NS_SILICONSHEEP_CONSOLE (1 enables, 0 disables)."
     default: "unset (falls back to legacy NS_SILICONSHEEP_CONSOLE)"
     off_state: "absent-line"
     couples_behaviour: "false"
     output_marker: null
     output_marker_source_file: null
     lane_visibility: "Managed Console frame RPC gating (with NS_CONSOLE_OWNER_PID) and ss-slot-boot.sh --test-boot clipboard policy"
-    blind_to: "SDL window visibility (NS_SDL_HIDE_WINDOW) and VNC modifier profile (NS_VNC_MACOS_MODIFIERS)"
+    blind_to: "SDL window visibility (NS_SDL_HIDE_WINDOW)"
     issue: 3813
     added: "2026-12-06"
     superseded_by: null
@@ -9492,15 +9468,15 @@ records:
     receipt: "stderr [PREFORMAT] NS_PREFORMAT_SYSTEM_DISK=0 (rollback: blank disk forced) or [PREFORMAT] fallback to a blank disk: <reason>; --json result format=preformatted|blank with fallbackReason; SiliconSheep records system_disk_format in vms.json"
   - name: "NS_SILICONSHEEP_CONSOLE"
     source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
-    purpose: "Legacy composite SheepStation Console mode flag (fallback when NS_CONSOLE_MANAGED, NS_SDL_HIDE_WINDOW, or NS_VNC_MACOS_MODIFIERS are unset). Each orthogonal flag overrides its respective legacy behavior when explicitly set ([#3813](https://github.com/khawkins98/NewSheep/issues/3813))."
+    purpose: "Legacy composite SheepStation Console mode flag (fallback when NS_CONSOLE_MANAGED or NS_SDL_HIDE_WINDOW are unset). Each orthogonal flag overrides its respective legacy behavior when explicitly set ([#3813](https://github.com/khawkins98/NewSheep/issues/3813))."
     default: "off (unset)"
     output_marker: "[WINDOW] intent"
     output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
-    lane_visibility: "Legacy SheepStation Console fallback for managed lifecycle, hidden SDL window, VNC macOS modifiers, and ss-slot-boot.sh --test-boot clipboard exemption"
+    lane_visibility: "Legacy SheepStation Console fallback for managed lifecycle, hidden SDL window, and ss-slot-boot.sh --test-boot clipboard exemption"
     blind_to: "guest health and actual on-screen window state"
     issue: 3813
     added: null
-    superseded_by: "NS_CONSOLE_MANAGED / NS_SDL_HIDE_WINDOW / NS_VNC_MACOS_MODIFIERS"
+    superseded_by: "NS_CONSOLE_MANAGED / NS_SDL_HIDE_WINDOW"
     receipt: "[WINDOW] intent requested_visible=0 source=NS_SILICONSHEEP_CONSOLE"
   - name: "NS_SILICONSHEEP_SHOW_SDL"
     source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
@@ -9516,7 +9492,7 @@ records:
     receipt: "on-screen SheepShaver window plus inherited environment; no in-band marker"
   - name: "NS_SDL_HIDE_WINDOW"
     source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
-    purpose: "Hide (1) or explicitly keep visible (0, overriding legacy NS_SILICONSHEEP_CONSOLE) the native SDL3 guest window without changing the VNC input profile or managed lifecycle; NS_SILICONSHEEP_SHOW_SDL=1 still wins. Set by the e2e SlotRunner when the host sets NS_E2E_HIDE_WINDOW=1"
+    purpose: "Hide (1) or explicitly keep visible (0, overriding legacy NS_SILICONSHEEP_CONSOLE) the native SDL3 guest window without changing the managed lifecycle; NS_SILICONSHEEP_SHOW_SDL=1 still wins. Set by the e2e SlotRunner when the host sets NS_E2E_HIDE_WINDOW=1"
     default: "off (unset; falls back to legacy NS_SILICONSHEEP_CONSOLE unless 0 or 1 is set)"
     output_marker: "[WINDOW] intent"
     output_marker_source_file: "SheepShaver/src/SDL/video_sdl3.cpp"
@@ -10340,20 +10316,6 @@ records:
     added: null
     superseded_by: null
     receipt: null
-  - name: "NS_VNC_MACOS_MODIFIERS"
-    source_anchor: "SheepShaver/src/SDL/vnc_server.cpp:VNCServerInitFromPrefs"
-    purpose: "Select the SiliconSheep macOS host VNC modifier mapping profile independently of window visibility and managed lifecycle ([#3813](https://github.com/khawkins98/NewSheep/issues/3813)). When non-empty, 1 enables and 0 disables; when unset, falls back to legacy NS_SILICONSHEEP_CONSOLE."
-    default: "unset (falls back to legacy NS_SILICONSHEEP_CONSOLE)"
-    off_state: "absent-line"
-    couples_behaviour: "true"
-    output_marker: "[input]"
-    output_marker_source_file: "SheepShaver/src/SDL/vnc_server.cpp"
-    lane_visibility: "Built-in LibVNCServer keyboard modifier translation only (vncserver=true)"
-    blind_to: "SDL3 native keyboard input, --without-vnc builds, and window visibility"
-    issue: 3813
-    added: "2026-12-06"
-    superseded_by: null
-    receipt: "[input] VNC modifier profile=SiliconSheep macOS host"
   - name: "NS_WINDOW_TITLE"
     source_anchor: "SheepShaver/src/SDL/video_sdl3.cpp"
     purpose: null

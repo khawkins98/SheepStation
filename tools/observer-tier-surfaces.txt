@@ -169,8 +169,6 @@ SheepShaver/src/machine/tests/test_copy_call_counters.py
 
 # Ordered hardware-keyboard phase observer, including its real owners.
 SheepShaver/src/adb.cpp
-SheepShaver/src/SDL/vnc_server.cpp
-SheepShaver/src/SDL/vnc_server.h
 SheepShaver/src/SDL/video_sdl3.cpp
 SheepShaver/tools/tests/test_native_input_observer.py
 SheepShaver/tools/tests/test_ati_metadata_read.py

@@ -67,7 +67,6 @@ def check_binary(binary: Path | None = None, *, require_fresh: bool = True) -> l
 DYLIBS: tuple[tuple[str, str, str], ...] = (
     ("libSDL3", "sdl3", "video/audio backend (default since 2026-06-04)"),
     ("libvdeplug", "vde", "VDE networking"),
-    ("libvncserver", "libvncserver", "optional VNC server (retired from e2e)"),
 )
 
 # Names of every check this module can produce. The anti-divergence test uses it, and it doubles
@@ -324,17 +323,14 @@ def check_dylibs(binary: Path | None = None) -> list[Check]:
 
     Two distinct facts, from one `otool -L` parse:
 
-      * `lib:<name>` (WARN when absent) -- libvncserver is optional at configure time, so a
-        README-following build can silently end up VNC-less while the docs advertise a `vncserver`
-        pref and the e2e harness drives over VNC. Degraded, not fatal.
+      * `lib:<name>` (WARN when absent) -- degraded, not fatal.
       * `dylibs-present` (FAIL when a linked dylib is gone) -- a linked-but-missing dylib means
         the binary cannot exec at all, so no boot of any kind can succeed.
     """
     binary = Path(binary) if binary else DEFAULT_BINARY
     if not binary.exists():
         return [Check("dylibs", WARN,
-                      "binary not built — cannot check linked libs (needs sdl3 / vde / "
-                      "libvncserver)",
+                      "binary not built — cannot check linked libs (needs sdl3 / vde)",
                       "build the binary first, then re-run", scope=SCOPE_BUILD)]
     try:
         proc = subprocess.run(["otool", "-L", str(binary)], capture_output=True, text=True)
@@ -364,7 +360,7 @@ def check_dylibs(binary: Path | None = None) -> list[Check]:
     if missing:
         out.append(Check("dylibs-present", FAIL,
                          f"linked but missing from disk: {', '.join(missing)}",
-                         "`brew install sdl3 vde libvncserver` (the binary cannot start without "
+                         "`brew install sdl3 vde` (the binary cannot start without "
                          "the dylibs it links)", scope=SCOPE_BUILD))
     else:
         out.append(Check("dylibs-present", OK, "every linked Homebrew dylib is on disk",
