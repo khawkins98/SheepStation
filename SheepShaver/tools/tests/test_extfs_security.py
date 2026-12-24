@@ -4,7 +4,7 @@ Tests shared/extfs.cpp alongside both shared/Unix/extfs_unix.cpp and (on macOS)
 shared/MacOSX/extfs_macosx.cpp on owned scratch directories:
 1. Forged/stale/wrong-CNID/post-reset fcbCatPos handles -> rfNumErr/fnOpnErr,
    leaving host sentinel FDs untouched.
-2. Unsafe guest path components (., .., /, NUL, empty) -> bdNamErr / NULL.
+2. HFS slash round-trip and rejection of dot-prefixed, NUL and empty components.
 3. Symlink containment inside RootPath and secondary #114 multi-roots,
    including .rsrc / .finf helpers and symlinked root directories (/tmp).
 4. Overlong path component assembly bounds in extfs_unix.cpp and extfs_macosx.cpp.
@@ -800,7 +800,7 @@ int main(int argc, char **argv)
     close(sentinel_fd);
 
     // ------------------------------------------------------------------
-    // 2. Unsafe guest path components (., .., /, embedded NUL)
+    // 2. Unsafe guest path components (., .., embedded NUL)
     // ------------------------------------------------------------------
     init_catalog(root_link.c_str());
     assert(mkdir((root_real + "/sub").c_str(), 0755) == 0);
@@ -818,6 +818,53 @@ int main(int argc, char **argv)
         return ExtFSHFS(VCB_ADDR, sel, PB, 0, MY_FSID);
     };
 
+    // HFS uses ':' as a path separator. A listed slash must address the
+    // literal host colon, even when the corresponding Unix path also exists.
+    {
+        const std::string original = root_real + "/sub:ok.txt";
+        const std::string renamed = root_real + "/sub:new";
+        write_host_file(original, "leaf");
+        std::string listed;
+        for (int i = 1; i <= 64; ++i) {
+            std::memset(memory + PB, 0, 128);
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, ROOT_ID);
+            WriteMacInt16(PB + ioFDirIndex, i);
+            if (ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID) != noErr)
+                break;
+            listed.assign((const char *)memory + NAME + 1, ReadMacInt8(NAME));
+            if (listed == "sub/ok.txt")
+                break;
+        }
+        assert(listed == "sub/ok.txt");
+        int16 ref = 0;
+        assert(open_df(ROOT_ID, listed.c_str(), fsRdPerm, ref) == noErr);
+        std::memset(memory + PB, 0, 128);
+        WriteMacInt16(PB + ioRefNum, uint16(ref));
+        WriteMacInt32(PB + ioBuffer, BUF);
+        WriteMacInt32(PB + ioReqCount, 4);
+        WriteMacInt16(PB + ioPosMode, fsFromStart);
+        assert(ExtFSHFS(VCB_ADDR, kFSMRead, PB, 0, MY_FSID) == noErr);
+        assert(!std::memcmp(memory + BUF, "leaf", 4));
+        assert(ExtFSHFS(VCB_ADDR, kFSMClose, PB, 0, MY_FSID) == noErr);
+
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, listed.c_str());
+        put_pname(NAME2, "sub/new");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt32(PB + ioMisc, NAME2);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        assert(ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID) == noErr);
+        assert(access(original.c_str(), F_OK) != 0 && read_host_file(renamed) == "leaf");
+        assert(call_with_raw_name(kFSMDelete | kHFSMask, ROOT_ID, "sub/new", 7) == noErr);
+        assert(access(renamed.c_str(), F_OK) != 0);
+        assert(call_with_raw_name(kFSMCreate | kHFSMask, ROOT_ID, ":sub:a/b", 8) == noErr);
+        report("slash-roundtrip", access((root_real + "/sub/a:b").c_str(), F_OK) == 0 &&
+               read_host_file(root_real + "/sub/ok.txt") == "ok");
+    }
+
     struct BadName { const char *label; const char *bytes; size_t len; };
     const BadName bad_names[] = {
         {"dot", ".", 1},
@@ -831,9 +878,7 @@ int main(int argc, char **argv)
         {"colon-dotdot", ":..", 3},
         {"sub-dotdot", ":sub:..:outside", 15},
         {"sub-dot", ":sub:.:ok.txt", 13},
-        {"slash-only", "a/b", 3},
         {"slash-escape", "../outside/escaped_parent.txt", 29},
-        {"sub-slash", ":sub:a/b", 8},
         {"nul-embed", "foo\0bar", 7},
         {"sub-nul", ":sub:foo\0bar", 12},
     };

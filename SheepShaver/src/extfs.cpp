@@ -556,12 +556,14 @@ static void extfs_handle_table_reset(void)
 	g_open_fcb_mount.clear();
 }
 
+// Before strn2cstr, ':' is the HFS separator and '/' is filename data.
+// After it, cached Mac names use ':' for that data. Keep rejecting '/' in
+// the cache and again after host encoding so no host path can slip through.
 static bool extfs_raw_mac_component_ok(const char *comp, size_t len)
 {
 	if (!comp || len == 0u)
 		return false;
 	if (memchr(comp, '\0', len) != NULL ||
-	    memchr(comp, '/', len) != NULL ||
 	    memchr(comp, ':', len) != NULL)
 		return false;
 	if (comp[0] == '.')
@@ -573,7 +575,7 @@ static bool extfs_guest_component_ok(const char *guest_name)
 {
 	if (!guest_name || guest_name[0] == '\0')
 		return false;
-	if (strchr(guest_name, '/') != NULL || strchr(guest_name, ':') != NULL)
+	if (strchr(guest_name, '/') != NULL)
 		return false;
 	if (guest_name[0] == '.')
 		return false;
@@ -5320,7 +5322,7 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 		close(old_parent_fd);
 		return bdNamErr;
 	}
-	if (memchr(raw_bytes, '\0', raw_len) != NULL || memchr(raw_bytes, '/', raw_len) != NULL) {
+	if (memchr(raw_bytes, '\0', raw_len) != NULL) {
 		close(old_parent_fd);
 		return bdNamErr;
 	}
