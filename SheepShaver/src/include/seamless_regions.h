@@ -23,6 +23,7 @@
 #ifndef SEAMLESS_REGIONS_H
 #define SEAMLESS_REGIONS_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -51,6 +52,67 @@ struct SeamlessRevealStats {
 	int top;
 	int right;
 	int bottom;
+};
+
+// Identity of one converted frame: a mirror taken at one size or gamma says
+// nothing about a frame at another.
+struct SeamlessRevealFrame {
+	int w;
+	int h;
+	uint64_t gamma_gen;
+};
+
+struct SeamlessRevealInputs {
+	// Seamless is on and windowed and this frame will reach the masking step.
+	bool mirror_possible;
+	// The mask was collected and matches the surface, so mouse_down is real.
+	bool frame_ok;
+	bool mouse_down;
+	SeamlessRevealFrame frame;
+};
+
+struct SeamlessRevealStep {
+	bool froze;            // this present starts a hold: stamp eligibility now
+	bool released;         // this present ends a hold
+	bool force_full_rect;  // repaint the whole frame on this present
+};
+
+// Arm / freeze / release decision for the drag-outline reveal (#171), kept
+// free of SDL and guest state so it can be unit-tested. The caller owns the
+// pixel buffer; this owns only what the buffer currently means.
+//
+// Invariants the caller relies on:
+//   - A hold starts only on a down seen after an up seen (prev_down starts
+//     true, and a frame with no usable mask counts as "still down"), and only
+//     when the mirror is a whole frame of the same size and gamma.
+//   - While holding, the mirror is never updated (AfterConvert returns false).
+//   - Any end of a hold asks for a full repaint and invalidates the mirror.
+//
+// All methods run on the presenting thread. `holding` alone may be READ from
+// another thread (the redraw tick), which is why it is the one atomic here
+// rather than a plain flag with a second, synchronised copy.
+struct SeamlessRevealHold {
+	bool mirror_valid = false;
+	SeamlessRevealFrame mirror = { 0, 0, 0 };
+	bool prev_down = true;
+	std::atomic<bool> holding{false};
+
+	// Seamless turned off or on, or the window went away: forget everything.
+	void Reset();
+
+	// The mirror is a whole frame with this identity.
+	bool MirrorCurrent(const SeamlessRevealFrame &frame) const;
+
+	// Call once per present, before the nothing-dirty early return.
+	SeamlessRevealStep BeforePresent(const SeamlessRevealInputs &in);
+
+	// Call after a rect of `frame` was converted, before masking. Returns
+	// true when the caller must copy that rect into its buffer; *adopt is set
+	// when the buffer must first be sized to frame.w * frame.h (a whole frame
+	// re-bases the mirror). A partial rect the mirror cannot absorb, or one
+	// outside the frame, invalidates the mirror and returns false.
+	bool AfterConvert(const SeamlessRevealFrame &frame, bool rect_is_full_frame,
+	                  bool rect_in_frame, bool *adopt);
 };
 
 typedef void (*SeamlessSpanFn)(void *ctx, int y, int x0, int x1);

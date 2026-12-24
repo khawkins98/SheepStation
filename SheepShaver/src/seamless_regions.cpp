@@ -24,6 +24,75 @@
 #include <cstring>
 #include <unordered_set>
 
+void SeamlessRevealHold::Reset() {
+	holding.store(false, std::memory_order_release);
+	mirror_valid = false;
+	prev_down = true;
+}
+
+bool SeamlessRevealHold::MirrorCurrent(const SeamlessRevealFrame &frame) const {
+	return mirror_valid && frame.w > 0 && frame.h > 0 &&
+	       mirror.w == frame.w && mirror.h == frame.h &&
+	       mirror.gamma_gen == frame.gamma_gen;
+}
+
+SeamlessRevealStep SeamlessRevealHold::BeforePresent(const SeamlessRevealInputs &in) {
+	SeamlessRevealStep step = { false, false, false };
+	const bool current = in.mirror_possible && MirrorCurrent(in.frame);
+	const bool button_known = in.mirror_possible && in.frame_ok;
+	const bool down = button_known && in.mouse_down;
+	bool held = holding.load(std::memory_order_relaxed);
+	if (held) {
+		if (!down || !current) {
+			// Release, or the frozen frame no longer describes this one. The
+			// full repaint clears every revealed pixel and rebuilds the mirror.
+			held = false;
+			mirror_valid = false;
+			step.released = true;
+			step.force_full_rect = true;
+		}
+	} else if (down && !prev_down && current) {
+		// No full repaint here: whatever the guest drew since the last
+		// present is in this present's dirty rect.
+		held = true;
+		step.froze = true;
+	}
+	holding.store(held, std::memory_order_release);
+	// A frame without a usable mask counts as "still down": a collection that
+	// fails for one frame mid-drag must not look like a fresh press, which
+	// would freeze a mirror that already holds the outline.
+	prev_down = button_known ? in.mouse_down : true;
+	if (!in.mirror_possible)
+		mirror_valid = false;
+	else if (!held && !MirrorCurrent(in.frame))
+		step.force_full_rect = true; // one whole frame (re)builds the mirror
+	return step;
+}
+
+bool SeamlessRevealHold::AfterConvert(const SeamlessRevealFrame &frame,
+                                      bool rect_is_full_frame, bool rect_in_frame,
+                                      bool *adopt) {
+	if (adopt)
+		*adopt = false;
+	if (holding.load(std::memory_order_relaxed))
+		return false;
+	if (!rect_in_frame || frame.w <= 0 || frame.h <= 0) {
+		mirror_valid = false;
+		return false;
+	}
+	if (rect_is_full_frame) {
+		mirror = frame;
+		mirror_valid = true;
+		if (adopt)
+			*adopt = true;
+		return true;
+	}
+	if (MirrorCurrent(frame))
+		return true;
+	mirror_valid = false;
+	return false;
+}
+
 namespace seamless {
 
 namespace {

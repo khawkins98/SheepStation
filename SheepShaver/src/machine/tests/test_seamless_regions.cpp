@@ -676,6 +676,160 @@ static void test_collect_mask_unreadable_button_is_up() {
 	assert(stats.mouse_down == 0);
 }
 
+// --- #171 hold state machine -------------------------------------------------
+
+static const SeamlessRevealFrame kFrameA = { 640, 480, 7 };
+
+static SeamlessRevealInputs reveal_in(bool down, const SeamlessRevealFrame &f = kFrameA) {
+	const SeamlessRevealInputs in = { true, true, down, f };
+	return in;
+}
+
+// Drive one whole present: decision, then a full or partial conversion.
+static SeamlessRevealStep reveal_present(SeamlessRevealHold &hold,
+                                         const SeamlessRevealInputs &in,
+                                         bool *copied = NULL) {
+	const SeamlessRevealStep step = hold.BeforePresent(in);
+	bool adopt = false;
+	const bool copy = in.mirror_possible &&
+	    hold.AfterConvert(in.frame, step.force_full_rect, true, &adopt);
+	if (copied)
+		*copied = copy;
+	return step;
+}
+
+static void test_reveal_hold_needs_observed_up() {
+	// Button already down when seamless comes on (or MBState reads 0 from
+	// zeroed low memory): the mirror is built but nothing ever arms.
+	SeamlessRevealHold hold;
+	SeamlessRevealStep st = reveal_present(hold, reveal_in(true));
+	assert(st.force_full_rect && !st.froze); // first frame builds the mirror
+	assert(hold.MirrorCurrent(kFrameA));
+	for (int i = 0; i < 5; ++i) {
+		st = reveal_present(hold, reveal_in(true));
+		assert(!st.froze && !st.released && !st.force_full_rect);
+		assert(!hold.holding.load());
+	}
+	// Once an up has been seen, the next down arms.
+	st = reveal_present(hold, reveal_in(false));
+	assert(!st.froze && !hold.holding.load());
+	st = reveal_present(hold, reveal_in(true));
+	assert(st.froze && hold.holding.load());
+}
+
+static void test_reveal_hold_press_freezes_and_release_repaints() {
+	SeamlessRevealHold hold;
+	reveal_present(hold, reveal_in(false));
+	bool copied = false;
+	SeamlessRevealStep st = reveal_present(hold, reveal_in(false), &copied);
+	assert(!st.force_full_rect && copied); // partial up-frames keep mirroring
+
+	st = reveal_present(hold, reveal_in(true), &copied);
+	assert(st.froze && !st.released && !st.force_full_rect);
+	assert(hold.holding.load());
+	assert(!copied); // the press frame must not overwrite the frozen mirror
+
+	st = reveal_present(hold, reveal_in(true), &copied);
+	assert(!st.froze && !st.released && !st.force_full_rect && !copied);
+	assert(hold.holding.load());
+
+	st = reveal_present(hold, reveal_in(false), &copied);
+	assert(st.released && st.force_full_rect && !st.froze);
+	assert(!hold.holding.load());
+	assert(copied && hold.MirrorCurrent(kFrameA)); // full repaint rebuilt it
+
+	st = reveal_present(hold, reveal_in(false));
+	assert(!st.released && !st.force_full_rect);
+}
+
+static void test_reveal_hold_stale_mirror_never_arms() {
+	// Up was observed, but the mirror is for another size at the press.
+	SeamlessRevealHold hold;
+	reveal_present(hold, reveal_in(false));
+	const SeamlessRevealFrame other = { 800, 600, 7 };
+	SeamlessRevealStep st = hold.BeforePresent(reveal_in(true, other));
+	assert(!st.froze && !hold.holding.load());
+	assert(st.force_full_rect); // rebuild for the new size
+	bool adopt = false;
+	assert(hold.AfterConvert(other, true, true, &adopt) && adopt);
+	// Still the same press: prev_down is now true, so it stays unarmed.
+	st = reveal_present(hold, reveal_in(true, other));
+	assert(!st.froze && !hold.holding.load());
+
+	// A mirror that was never sized cannot arm either.
+	SeamlessRevealHold fresh;
+	fresh.prev_down = false;
+	st = fresh.BeforePresent(reveal_in(true));
+	assert(!st.froze && !fresh.holding.load());
+
+	// A partial rect cannot build a mirror, and one outside the frame kills it.
+	SeamlessRevealHold partial;
+	assert(!partial.AfterConvert(kFrameA, false, true, &adopt) && !adopt);
+	assert(!partial.MirrorCurrent(kFrameA));
+	assert(partial.AfterConvert(kFrameA, true, true, &adopt) && adopt);
+	assert(!partial.AfterConvert(kFrameA, false, false, &adopt));
+	assert(!partial.MirrorCurrent(kFrameA));
+}
+
+static void test_reveal_hold_drops_on_size_gamma_mask_or_fullscreen() {
+	const SeamlessRevealFrame resized = { 800, 600, 7 };
+	const SeamlessRevealFrame regamma = { 640, 480, 8 };
+	const SeamlessRevealFrame *changes[2] = { &resized, &regamma };
+	for (int i = 0; i < 2; ++i) {
+		SeamlessRevealHold hold;
+		reveal_present(hold, reveal_in(false));
+		assert(reveal_present(hold, reveal_in(true)).froze);
+		SeamlessRevealStep st = reveal_present(hold, reveal_in(true, *changes[i]));
+		assert(st.released && st.force_full_rect && !hold.holding.load());
+		// Button never came up: the same hold must not re-arm on the new frame.
+		st = reveal_present(hold, reveal_in(true, *changes[i]));
+		assert(!st.froze && !hold.holding.load());
+	}
+
+	// A failed mask collection mid-hold drops it and reads as "still down".
+	{
+		SeamlessRevealHold hold;
+		reveal_present(hold, reveal_in(false));
+		assert(reveal_present(hold, reveal_in(true)).froze);
+		SeamlessRevealInputs bad = reveal_in(false); // value is meaningless here
+		bad.frame_ok = false;
+		SeamlessRevealStep st = reveal_present(hold, bad);
+		assert(st.released && st.force_full_rect && !hold.holding.load());
+		st = reveal_present(hold, reveal_in(true));
+		assert(!st.froze && !hold.holding.load());
+	}
+
+	// Fullscreen (no masking step): hold dropped, mirror invalid, and no
+	// full-rect demand while the mirror cannot be maintained.
+	{
+		SeamlessRevealHold hold;
+		reveal_present(hold, reveal_in(false));
+		assert(reveal_present(hold, reveal_in(true)).froze);
+		SeamlessRevealInputs fs = reveal_in(true);
+		fs.mirror_possible = false;
+		SeamlessRevealStep st = hold.BeforePresent(fs);
+		assert(st.released && st.force_full_rect && !hold.holding.load());
+		assert(!hold.MirrorCurrent(kFrameA));
+		st = hold.BeforePresent(fs);
+		assert(!st.released && !st.force_full_rect && !st.froze);
+	}
+}
+
+static void test_reveal_hold_reset() {
+	// Seamless off (or on again): a hold in progress is forgotten and the
+	// held button cannot arm the next session.
+	SeamlessRevealHold hold;
+	reveal_present(hold, reveal_in(false));
+	assert(reveal_present(hold, reveal_in(true)).froze);
+	hold.Reset();
+	assert(!hold.holding.load());
+	assert(!hold.MirrorCurrent(kFrameA));
+	assert(hold.prev_down);
+	SeamlessRevealStep st = reveal_present(hold, reveal_in(true));
+	assert(!st.froze && !st.released && st.force_full_rect);
+	assert(!hold.holding.load());
+}
+
 } // namespace
 
 int main() {
@@ -692,6 +846,11 @@ int main() {
 	test_baseline_reveal_census();
 	test_collect_mask_reports_mouse_button();
 	test_collect_mask_unreadable_button_is_up();
+	test_reveal_hold_needs_observed_up();
+	test_reveal_hold_press_freezes_and_release_repaints();
+	test_reveal_hold_stale_mirror_never_arms();
+	test_reveal_hold_drops_on_size_gamma_mask_or_fullscreen();
+	test_reveal_hold_reset();
 	std::printf("test_seamless_regions: ALL OK\n");
 	return 0;
 }

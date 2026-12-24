@@ -489,9 +489,9 @@ static std::atomic<bool> s_seamless_hover_poll_pending{false};
  *
  * The per-pixel decision is stateless (current frame against the frozen one),
  * so ordinary dirty-rect presents stay correct during a hold: the guest's XOR
- * erase changes framebuffer bytes, every refresh path here publishes dirt by
- * diffing against its previous copy, and the erased pixel then matches the
- * baseline again and goes back to transparent.
+ * erase changes framebuffer bytes, every producer reports any changed byte as
+ * dirty (by diff, write fault or explicit rect), and the erased pixel then
+ * matches the baseline again and goes back to transparent.
  *
  * Deliberate bounds; later edits must not widen them silently:
  *   - Armed only by an up -> down transition of MBState observed while
@@ -506,46 +506,48 @@ static std::atomic<bool> s_seamless_hover_poll_pending{false};
  *   - Ground that was inside the mask at any time during the hold is excluded
  *     (the baseline's alpha byte), so a window or menu that closes mid-hold
  *     cannot expose the OS 9 desktop behind it.
+ *     A window that closes between the last present and the press present
+ *     is not covered: its area was never in a mask this hold saw, so it stays
+ *     eligible and the guest's repaint of it shows until release.
  *   - Dropped (back to the plain mask, with a full repaint) on button-up,
  *     seamless off, fullscreen, a failed mask collection, a mode/size change
- *     or a gamma change. Not re-armed until the next press.
+ *     or a gamma change. Not re-armed until the next press. There is no
+ *     palette generation to key on (the generic, bridge-CLUT and ATI indexed
+ *     paths each track their own), so an 8-bit palette change mid-hold is
+ *     NOT detected and shows the whole desktop until release.
+ *   - No timeout. An MBState stuck "down" after arming keeps the hold, and
+ *     in refresh-driven mode a present per redraw tick, until it clears.
+ *   - Cost per click, drag or not: one full-frame eligibility pass at the
+ *     press and one full repaint at the release.
  *   - It never writes to s_seamless_mask: click-through hit-testing
  *     (seamless_update_mouse_ignore_on_main) reads that mask and must not
  *     change during a drag.
  *
- * Everything except s_seamless_reveal_hold is read and written on the SDL
- * main thread only (present_sdl_video, SDLVideoSetSeamless, window teardown),
- * so it needs no lock. The buffer is w*h*4 bytes of host heap (about 3 MiB at
- * 1024x768), allocated once seamless is on and windowed, reused across holds
- * and released when seamless is turned off. */
+ * The arm / freeze / release decision is SeamlessRevealHold
+ * (seamless_regions.h), unit-tested in test_seamless_regions.cpp. It and the
+ * buffer are used on the SDL main thread only (present_sdl_video,
+ * SDLVideoSetSeamless, window teardown) and need no lock; the one exception
+ * is its atomic `holding` flag, which the redraw thread reads so it can keep
+ * presents coming during a hold (schedule_refresh_present_for_redraw_tick).
+ * The buffer is w*h*4 bytes of host heap (about 3 MiB at 1024x768), allocated
+ * once seamless is on and windowed, reused across holds and released when
+ * seamless is turned off. */
 static std::vector<uint32_t> s_seamless_reveal_baseline;
-static int s_seamless_reveal_w = 0;
-static int s_seamless_reveal_h = 0;
-static uint64_t s_seamless_reveal_gamma_gen = 0;
-// The mirror holds one whole converted frame at the size and gamma above.
-static bool s_seamless_reveal_valid = false;
-// A hold is in progress: the mirror is frozen and is being compared against.
-static bool s_seamless_reveal_frozen = false;
-// Starts true so that only an observed "up" can make a later "down" an edge.
-static bool s_seamless_reveal_prev_down = true;
-// Copy of s_seamless_reveal_frozen for the redraw thread, which must keep
-// presents coming during a hold so that a release is seen (see
-// schedule_refresh_present_for_redraw_tick).
-static std::atomic<bool> s_seamless_reveal_hold{false};
+static SeamlessRevealHold s_seamless_reveal;
 
 static void seamless_reveal_reset_on_main(bool release_buffer)
 {
-	s_seamless_reveal_frozen = false;
-	s_seamless_reveal_hold.store(false, std::memory_order_release);
-	s_seamless_reveal_valid = false;
-	s_seamless_reveal_prev_down = true;
+	s_seamless_reveal.Reset();
 	if (release_buffer)
 		std::vector<uint32_t>().swap(s_seamless_reveal_baseline);
 }
 
 // NS_SEAMLESS_PROBE=1 (the existing seamless probe gate) adds a change-only,
-// capped [SEAMLESS-REVEAL] line: the in-band witness that pixels outside the
-// mask were kept opaque during a hold, and that none are after it.
+// capped [SEAMLESS-REVEAL] line. held=1 with n>0 is the in-band witness that
+// pixels outside the mask were kept opaque during a hold. After a hold the
+// witness is the held=0 line whose rect= is the whole frame: that present
+// repainted everything through the plain mask. Its n=0 proves nothing by
+// itself, since without a baseline nothing is ever counted.
 static bool seamless_reveal_probe_enabled(void)
 {
 	static int enabled = -1;
@@ -3078,62 +3080,51 @@ static int present_sdl_video()
 	// guest drew nothing.
 	bool seamless_reveal_ended = false;
 	if (s_seamless_enabled) {
+		SeamlessRevealInputs reveal_in = {};
 		// The mirror only tracks frames that reach the masking step below.
-		const bool mirror_possible =
+		reveal_in.mirror_possible =
 		    !seamless_in_fullscreen && !s_l5_iosurface_active &&
 		    host_surface != NULL && host_surface->w > 0 && host_surface->h > 0;
-		const bool mirror_current =
-		    mirror_possible && s_seamless_reveal_valid &&
-		    s_seamless_reveal_w == host_surface->w &&
-		    s_seamless_reveal_h == host_surface->h &&
-		    s_seamless_reveal_gamma_gen == active_gamma.generation &&
-		    s_seamless_reveal_baseline.size() ==
-		        (size_t)host_surface->w * (size_t)host_surface->h;
-		// A frame on which the button state means something: a good mask that
-		// matches the surface being presented.
-		const bool reveal_frame_ok =
-		    mirror_possible && seamless_mask_ok &&
-		    host_surface->w == seamless_target_w &&
-		    host_surface->h == seamless_target_h &&
-		    s_seamless_mask.size() ==
-		        (size_t)seamless_target_w * (size_t)seamless_target_h;
-		const bool reveal_down = reveal_frame_ok && seamless_mouse_down;
-		bool reveal_force_full = false;
-		if (s_seamless_reveal_frozen) {
-			if (!reveal_down || !mirror_current) {
-				// Release, or the frozen frame no longer describes this one.
-				// Repaint everything so no revealed pixel outlives the hold;
-				// that full frame also rebuilds the mirror.
-				s_seamless_reveal_frozen = false;
-				s_seamless_reveal_hold.store(false, std::memory_order_release);
-				s_seamless_reveal_valid = false;
-				seamless_reveal_ended = true;
-				reveal_force_full = true;
-			} else if (seamless_state_changed) {
-				// (A mask change already forces a full repaint above.)
-				seamless::ExcludeMaskFromRevealBaseline(
-				    s_seamless_reveal_baseline.data(), s_seamless_mask.data(),
-				    s_seamless_mask.size());
-			}
-		} else if (reveal_down && !s_seamless_reveal_prev_down && mirror_current) {
-			// Press: freeze the mirror as it stood after the last present.
-			// No full repaint is needed; whatever the guest drew since is in
-			// this present's dirty rect.
+		if (reveal_in.mirror_possible) {
+			reveal_in.frame.w = host_surface->w;
+			reveal_in.frame.h = host_surface->h;
+			reveal_in.frame.gamma_gen = active_gamma.generation;
+			// The button state means something only with a good mask that
+			// matches the surface being presented.
+			reveal_in.frame_ok =
+			    seamless_mask_ok &&
+			    host_surface->w == seamless_target_w &&
+			    host_surface->h == seamless_target_h &&
+			    s_seamless_mask.size() ==
+			        (size_t)seamless_target_w * (size_t)seamless_target_h;
+			reveal_in.mouse_down = seamless_mouse_down;
+		}
+		const bool was_holding =
+		    s_seamless_reveal.holding.load(std::memory_order_relaxed);
+		const SeamlessRevealStep reveal_step =
+		    s_seamless_reveal.BeforePresent(reveal_in);
+		seamless_reveal_ended = reveal_step.released;
+		// A current mirror and a matching mask are both w*h, so these sizes
+		// agree whenever a hold is live; the check only keeps the two raw
+		// passes below in bounds should that ever stop being true.
+		const bool reveal_sizes_agree =
+		    s_seamless_reveal_baseline.size() == s_seamless_mask.size();
+		if (!reveal_sizes_agree) {
+			if (reveal_step.froze)
+				s_seamless_reveal.Reset();
+		} else if (reveal_step.froze) {
+			// Press: the mirror as it stood after the last present is now
+			// the baseline; stamp which of its pixels may be revealed.
 			seamless::InitRevealBaseline(s_seamless_reveal_baseline.data(),
 			                             s_seamless_mask.data(),
 			                             s_seamless_reveal_baseline.size());
-			s_seamless_reveal_frozen = true;
-			s_seamless_reveal_hold.store(true, std::memory_order_release);
+		} else if (was_holding && !reveal_step.released && seamless_state_changed) {
+			// (A mask change already forces a full repaint above.)
+			seamless::ExcludeMaskFromRevealBaseline(
+			    s_seamless_reveal_baseline.data(), s_seamless_mask.data(),
+			    s_seamless_reveal_baseline.size());
 		}
-		// A frame without a usable mask counts as "still down": a collection
-		// that fails for one frame mid-drag must not look like a fresh press,
-		// which would freeze a mirror that already holds the outline.
-		s_seamless_reveal_prev_down = reveal_frame_ok ? seamless_mouse_down : true;
-		if (!mirror_possible)
-			s_seamless_reveal_valid = false;
-		else if (!s_seamless_reveal_frozen && !mirror_current)
-			reveal_force_full = true;	// one whole frame (re)builds the mirror
-		if (reveal_force_full && host_surface != NULL &&
+		if (reveal_step.force_full_rect && host_surface != NULL &&
 		    host_surface->w > 0 && host_surface->h > 0) {
 			sdl_update_video_rect.x = 0;
 			sdl_update_video_rect.y = 0;
@@ -3231,22 +3222,24 @@ static int present_sdl_video()
 		if (s_seamless_enabled && !seamless_in_fullscreen) {
 			// Outline reveal mirror (#171): while no hold is frozen, keep the
 			// baseline equal to the last converted, not yet masked, frame.
-			if (!s_seamless_reveal_frozen) {
-				const int bw = host_surface->w, bh = host_surface->h;
-				if (copy_rect.x == 0 && copy_rect.y == 0 &&
-				    copy_rect.w == bw && copy_rect.h == bh) {
-					s_seamless_reveal_baseline.resize((size_t)bw * (size_t)bh);
-					s_seamless_reveal_w = bw;
-					s_seamless_reveal_h = bh;
-					s_seamless_reveal_gamma_gen = active_gamma.generation;
-					s_seamless_reveal_valid = true;
-				}
-				if (s_seamless_reveal_valid &&
-				    s_seamless_reveal_w == bw && s_seamless_reveal_h == bh &&
-				    s_seamless_reveal_gamma_gen == active_gamma.generation &&
+			const SeamlessRevealFrame reveal_frame = {
+				host_surface->w, host_surface->h, active_gamma.generation
+			};
+			{
+				const int bw = reveal_frame.w, bh = reveal_frame.h;
+				const bool rect_in_frame =
 				    copy_rect.x >= 0 && copy_rect.y >= 0 &&
+				    copy_rect.w > 0 && copy_rect.h > 0 &&
 				    copy_rect.x + copy_rect.w <= bw &&
-				    copy_rect.y + copy_rect.h <= bh) {
+				    copy_rect.y + copy_rect.h <= bh;
+				const bool rect_is_full_frame =
+				    copy_rect.x == 0 && copy_rect.y == 0 &&
+				    copy_rect.w == bw && copy_rect.h == bh;
+				bool adopt = false;
+				if (s_seamless_reveal.AfterConvert(reveal_frame, rect_is_full_frame,
+				                                   rect_in_frame, &adopt)) {
+					if (adopt)
+						s_seamless_reveal_baseline.resize((size_t)bw * (size_t)bh);
 					for (int y = 0; y < copy_rect.h; ++y) {
 						memcpy(&s_seamless_reveal_baseline[
 						           (size_t)(copy_rect.y + y) * (size_t)bw +
@@ -3254,9 +3247,6 @@ static int present_sdl_video()
 						       (const uint8_t *)dstPixels + (size_t)y * (size_t)dstPitch,
 						       (size_t)copy_rect.w * 4);
 					}
-				} else {
-					// A partial frame the mirror cannot absorb leaves it stale.
-					s_seamless_reveal_valid = false;
 				}
 			}
 			if (seamless_mask_ok &&
@@ -3265,9 +3255,8 @@ static int present_sdl_video()
 			    s_seamless_mask.size() == (size_t)s_seamless_mask_w * (size_t)s_seamless_mask_h) {
 				// A null baseline is exactly ApplyMaskRectToARGB32.
 				const uint32_t *reveal_baseline =
-				    (s_seamless_reveal_frozen &&
-				     s_seamless_reveal_w == s_seamless_mask_w &&
-				     s_seamless_reveal_h == s_seamless_mask_h &&
+				    (s_seamless_reveal.holding.load(std::memory_order_relaxed) &&
+				     s_seamless_reveal.MirrorCurrent(reveal_frame) &&
 				     s_seamless_reveal_baseline.size() == s_seamless_mask.size())
 				        ? s_seamless_reveal_baseline.data() : NULL;
 				const bool reveal_probe =
@@ -3545,7 +3534,7 @@ static void schedule_refresh_present_for_redraw_tick()
 {
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 	schedule_refresh_present_impl(
-	    s_seamless_reveal_hold.load(std::memory_order_acquire));
+	    s_seamless_reveal.holding.load(std::memory_order_acquire));
 #else
 	schedule_refresh_present_impl(false);
 #endif
