@@ -1582,6 +1582,27 @@ fn decode_mac_name(raw: &[u8], _script_code: u16) -> String {
         .collect()
 }
 
+/// Record that a type entry owns the reference-list bytes `start..end` of the resource map,
+/// refusing a list that overlaps one already claimed by another type entry.
+///
+/// Nothing in the format stops many type entries from naming one reference list, and the
+/// parser stores an entry per (type, reference). Without this a map of T types sharing R
+/// references yields T x R entries (measured: 16 million from an 80 KB fork). With disjoint
+/// lists the reference count is bounded by the map's own length / 12.
+fn claim_ref_list(
+    claimed: &mut std::collections::BTreeMap<usize, usize>,
+    start: usize,
+    end: usize,
+) -> Result<(), String> {
+    if let Some((_, &prev_end)) = claimed.range(..end).next_back() {
+        if prev_end > start {
+            return Err("resource type entries share a reference list".into());
+        }
+    }
+    claimed.insert(start, end);
+    Ok(())
+}
+
 fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, String> {
     if fork.len() < 16 {
         return Err("resource fork is empty or truncated".into());
@@ -1607,6 +1628,7 @@ fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, 
     // tiny crafted map could otherwise request tens of GiB. A well-formed fork never
     // references more body bytes than its data area holds; that length is the budget.
     let mut body_budget = data_len;
+    let mut claimed_ref_lists = std::collections::BTreeMap::new();
     for i in 0..n_types {
         let off = type_list_off + 2 + 8 * i;
         if off + 8 > rmap.len() {
@@ -1615,6 +1637,8 @@ fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, 
         let rtype: [u8; 4] = rmap[off..off + 4].try_into().unwrap();
         let count = be16(rmap, off + 4)? as usize + 1;
         let ref_off = be16(rmap, off + 6)? as usize;
+        let refs_start = type_list_off + ref_off;
+        claim_ref_list(&mut claimed_ref_lists, refs_start, refs_start + 12 * count)?;
         for j in 0..count {
             let roff = type_list_off + ref_off + 12 * j;
             if roff + 12 > rmap.len() {
@@ -1630,7 +1654,13 @@ fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, 
             if body_end > data_off + data_len {
                 return Err("resource body runs past data area".into());
             }
-            body_budget = body_budget.checked_sub(length).ok_or_else(|| {
+            // Charge the 4-byte length word as well: every stored resource occupies
+            // 4 + length bytes of the data area, so an empty body is not free and the
+            // number of references is bounded by the data length / 4.
+            let cost = length
+                .checked_add(4)
+                .ok_or_else(|| "resource body overflow".to_string())?;
+            body_budget = body_budget.checked_sub(cost).ok_or_else(|| {
                 "resource map references more body bytes than the fork holds".to_string()
             })?;
             out.insert((rtype, rid), fork[body_at + 4..body_end].to_vec());
@@ -3994,6 +4024,32 @@ pub(crate) mod tests {
         fork[second_ref + 4..second_ref + 8].copy_from_slice(&0u32.to_be_bytes());
         let err = parse_resource_fork(&fork).unwrap_err();
         assert!(err.contains("more body bytes"), "{err}");
+    }
+
+    #[test]
+    fn resource_fork_rejects_two_references_to_one_empty_body() {
+        let mut fork = build_rsrc_fork(&[(*b"DATA", 1, &[]), (*b"DATA", 2, &[])]);
+        assert_eq!(parse_resource_fork(&fork).unwrap().len(), 2);
+        // Shrink the data area to one empty body (a bare length word) and point the second
+        // reference at it too: that word is then claimed twice.
+        let map_off = u32::from_be_bytes(fork[4..8].try_into().unwrap()) as usize;
+        let second_ref = map_off + 28 + 2 + 8 + 12;
+        fork[second_ref + 4..second_ref + 8].copy_from_slice(&0u32.to_be_bytes());
+        fork[8..12].copy_from_slice(&4u32.to_be_bytes());
+        assert!(parse_resource_fork(&fork).is_err());
+    }
+
+    #[test]
+    fn resource_fork_rejects_types_sharing_one_reference_list() {
+        let mut fork = build_rsrc_fork(&[(*b"AAAA", 1, &[]), (*b"BBBB", 1, &[])]);
+        assert_eq!(parse_resource_fork(&fork).unwrap().len(), 2);
+        // Make the second type entry name the first type's reference list.
+        let map_off = u32::from_be_bytes(fork[4..8].try_into().unwrap()) as usize;
+        let tlist = map_off + 28;
+        let first_ref_off = [fork[tlist + 2 + 6], fork[tlist + 2 + 7]];
+        fork[tlist + 2 + 8 + 6..tlist + 2 + 8 + 8].copy_from_slice(&first_ref_off);
+        let err = parse_resource_fork(&fork).unwrap_err();
+        assert!(err.contains("share"), "{err}");
     }
 
     fn build_vers_body(major_bcd: u8, minor_bug: u8, short_ver: &str, long_ver: &str) -> Vec<u8> {

@@ -182,6 +182,13 @@ const DOWNLOAD_CURL_ARGS: &[&str] = &[
     "-o",
 ];
 
+fn download_curl_command(url: &str, dest: &Path) -> Command {
+    let mut cmd = Command::new("/usr/bin/curl");
+    // `--` ends option parsing, so a URL that starts with `-` cannot be read as a flag.
+    cmd.args(DOWNLOAD_CURL_ARGS).arg(dest).arg("--").arg(url);
+    cmd
+}
+
 fn download_url(
     url: &str,
     dest: &Path,
@@ -189,8 +196,7 @@ fn download_url(
     op_id: Option<&str>,
     label: &str,
 ) -> Result<(), String> {
-    let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args(DOWNLOAD_CURL_ARGS).arg(dest).arg("--").arg(url);
+    let cmd = download_curl_command(url, dest);
     let out = spawn_cancellable_command(cmd, ops, op_id, &format!("curl {label}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2611,14 +2617,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogue_curl_ignores_user_config_and_bounds_redirects() {
-        assert_eq!(DOWNLOAD_CURL_ARGS.first(), Some(&"-q"), "-q only works as the first flag");
-        assert_eq!(DOWNLOAD_CURL_ARGS.last(), Some(&"-o"));
-        for flag in ["--no-netrc", "--max-redirs", "--proto", "--proto-redir", "-fL"] {
-            assert!(DOWNLOAD_CURL_ARGS.contains(&flag), "{flag}");
-        }
-        let redir = DOWNLOAD_CURL_ARGS.iter().position(|a| *a == "--proto-redir").unwrap();
-        assert_eq!(DOWNLOAD_CURL_ARGS[redir + 1], "=http,https");
+    fn catalogue_curl_command_places_dest_and_url_safely() {
+        // Checks the argument vector the download really passes, not the flag constant.
+        let cmd = download_curl_command("-K/etc/evil", Path::new("/tmp/out.partial"));
+        assert_eq!(cmd.get_program(), "/usr/bin/curl");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.first().map(String::as_str), Some("-q"), "-q only works first");
+        let n = args.len();
+        // ... -o <dest> -- <url>: the destination follows -o and the URL follows `--`.
+        assert_eq!(&args[n - 4..], ["-o", "/tmp/out.partial", "--", "-K/etc/evil"]);
+        let value_after = |flag: &str| {
+            let at = args.iter().position(|a| a == flag).unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(value_after("--proto"), "=http,https");
+        assert_eq!(value_after("--proto-redir"), "=http,https");
+        assert_eq!(value_after("--max-redirs"), "5");
+        assert!(args.iter().any(|a| a == "--no-netrc"));
     }
 
     #[test]

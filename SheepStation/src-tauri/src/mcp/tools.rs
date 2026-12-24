@@ -2263,17 +2263,21 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
         }
     };
 
-    match reply.outcome {
+    // `detail` is free text written by software inside the guest, and it becomes the error
+    // message. A guest can choose to fail a request, so errors carry the same untrusted
+    // marking as successful results.
+    let outcome = match reply.outcome {
         GuestAgentOutcome::Ok => {
             if !reply.ok {
-                return Err(ToolError::new(
+                Err(ToolError::new(
                     MCP_ERR_AGENT,
                     "refused",
                     detail_or("Guest Agent returned ok=false"),
                 )
-                .with_agent_outcome("refused", reply.os_err));
+                .with_agent_outcome("refused", reply.os_err))
+            } else {
+                Ok(reply.clone())
             }
-            Ok(reply)
         }
         GuestAgentOutcome::AgentAbsent => Err(ToolError::new(
             MCP_ERR_AGENT,
@@ -2314,7 +2318,11 @@ pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentRep
             detail_or("guest session reset across restart or snapshot restore"),
         )
         .with_agent_outcome("stale-session", reply.os_err)),
-    }
+    };
+    outcome.map_err(|err| {
+        err.with_data_field("content_trust", json!(GUEST_CONTENT_TRUST))
+            .with_data_field("content_trust_note", json!(GUEST_CONTENT_NOTE))
+    })
 }
 
 fn run_gesture_steps(
