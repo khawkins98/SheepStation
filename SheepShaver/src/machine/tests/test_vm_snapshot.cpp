@@ -869,6 +869,49 @@ void TestParallelMultiDiskCompat()
 	}
 	CHECK(VmSnapshotVerifyCompat(written, rt, &err));
 
+	// #169: a Work Disk (hle_disk_0) the snapshot holds and the runtime lacks is
+	// refused BY NAME, not as a bare count the user cannot act on.
+	{
+		RuntimeCompatExpectation without_work = rt;
+		without_work.disks.pop_back();
+		CHECK(!VmSnapshotVerifyCompat(written, without_work, &err));
+		CHECK(err.find("missing runtime disk for snapshot role 'hle_disk_0'") != std::string::npos);
+		CHECK(err.find("disk count mismatch") == std::string::npos);
+
+		// A runtime disk the snapshot never saw is still refused by the count.
+		RuntimeCompatExpectation extra = rt;
+		DiskDescriptor stray = rt.disks[4];
+		stray.role = "hle_disk_1";
+		extra.disks.push_back(stray);
+		CHECK(!VmSnapshotVerifyCompat(written, extra, &err));
+		CHECK(err.find("disk count mismatch: snapshot=5 runtime=6") != std::string::npos);
+
+		// The per-disk flags and size are refused by name too.  `mounted` matters
+		// to #169: the restore asserts it from host media before the bind.
+		RuntimeCompatExpectation flags = rt;
+		flags.disks[4].mounted = false;
+		CHECK(!VmSnapshotVerifyCompat(written, flags, &err));
+		CHECK(err.find("disk 'hle_disk_0' mounted flag mismatch") != std::string::npos);
+		flags = rt;
+		flags.disks[4].read_only = false;
+		CHECK(!VmSnapshotVerifyCompat(written, flags, &err));
+		CHECK(err.find("disk 'hle_disk_0' read_only flag mismatch") != std::string::npos);
+		{
+			const std::string resized = tmp.path + "/hle0-resized.dsk";
+			WriteBytesFile(resized, std::vector<uint8_t>(kSpecs[4].size + 512u, kSpecs[4].fill));
+			flags = rt;
+			flags.disks[4].path = resized;
+			CHECK(!VmSnapshotVerifyCompat(written, flags, &err));
+			CHECK(err.find("disk 'hle_disk_0' size mismatch") != std::string::npos);
+		}
+		// A changed Work Disk is refused by name; flipping the byte back restores it.
+		FlipSingleByteInFile(host_paths[4], 4321u);
+		CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+		CHECK(err.find("'hle_disk_0' sha256 mismatch") != std::string::npos);
+		FlipSingleByteInFile(host_paths[4], 4321u);
+		CHECK(VmSnapshotVerifyCompat(written, rt, &err));
+	}
+
 	// Tamper 1 byte in disk 3 (usb_msd0) -> parallel compat check must refuse!
 	FlipSingleByteInFile(host_paths[3], 12345u);
 	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));

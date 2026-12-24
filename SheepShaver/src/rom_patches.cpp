@@ -6381,6 +6381,13 @@ static bool ns_shared_owner_ram(uint32 addr, uint32 bytes)
 // chosen by ns_disk_classic_pick_refnum(), so every check names the recorded unit.
 // Refuses (false) for unit 62 itself as well as for unreadable spans, so no owner
 // check can be satisfied by whatever driver the guest keeps at -63.
+// #169 note on the plain ReadMacInt of UTableBase/UnitNtryCnt here, where the
+// restore scan uses DiskRestoreReadGuest(): every caller of this function
+// (ns_shared_disk_owner_status, ExtFSUnixDriveRefNum, the preflight and the
+// checked installer) runs from the Process Manager idle service or the ExtFS
+// install nested in it, i.e. on the CPU thread inside an EmulOp handler, where
+// ReadMacInt is the guest's own translated view.  The restore scan cannot use
+// this function precisely because it also runs outside that scope.
 static bool ns_shared_owner_slot(int16 refnum, uint32 *handle, uint32 *dce)
 {
 	if (!ns_shared_owner_refnum_ok(refnum)) return false;
@@ -7006,41 +7013,100 @@ enum DiskClassicNwInstallState {
 	DISK_CLASSIC_NW_RESTORED = 4
 };
 
+// The startup image the idle-seam install presents, or NULL when the classic
+// path is opted out, this is not the NewWorld profile, or no image is named.
+// One parser for the tick and for the #169 restore pre-attach, so a restored
+// process can never attach an image a normal boot would not have.
+static const char *ns_disk_classic_startup_image(bool *read_only)
+{
+	if (!ns_disk_classic_env_int("NS_M18_DISK_CLASSIC", 1) || !MachineProfileIsNewWorld())
+		return NULL;
+	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
+	if (image == NULL || image[0] == 0)
+		return NULL;
+	*read_only = ns_disk_classic_env_int("NS_M18_DISK_CLASSIC_RO", 0) != 0;
+	return image;
+}
+
+enum DiskClassicRestoreScan {
+	DISK_CLASSIC_SCAN_UNREADABLE,	// unit table could not be read at all
+	DISK_CLASSIC_SCAN_NONE,			// saved before the first installation
+	DISK_CLASSIC_SCAN_AMBIGUOUS,	// two stubs, or one whose DCE does not agree
+	DISK_CLASSIC_SCAN_ONE
+};
+
 // Snapshots have no host-side .Disk record. Match the entire
 // relocated EMUL_OP driver, never a name, a preferred unit or a free slot.
+//
+// Reads guest RAM only, and only through DiskRestoreReadGuest(): this runs both
+// from the idle tick (inside an HLE scope) and, for #169, at restore completion
+// (outside one), where the plain accessors would read flat frames with guest VM
+// on.  One reader also means one view of UTableBase/UnitNtryCnt for both.  A
+// unit whose handle, DCE or stub cannot be resolved is skipped exactly as an
+// unreadable slot always was; an unresolvable TABLE is "unreadable".
+static bool ns_disk_classic_restore_read(uint32 addr, uint32 bytes, uint32 *value)
+{
+	uint8 b[4] = { 0, 0, 0, 0 };
+	if (!DiskRestoreReadGuest(addr, b, bytes))
+		return false;
+	uint32 v = 0;
+	for (uint32 i = 0; i < bytes; ++i)
+		v = (v << 8) | b[i];
+	*value = v;
+	return true;
+}
+
+static DiskClassicRestoreScan ns_disk_classic_scan_restored_driver(NsSharedOwnerRecord *out)
+{
+	uint32 count = 0, table = 0;
+	if (!ns_disk_classic_restore_read(0x1d2, 2, &count) ||
+	    !ns_disk_classic_restore_read(0x11c, 4, &table) ||
+	    !count || count > 512 || !ns_shared_owner_ram(table, count * 4))
+		return DISK_CLASSIC_SCAN_UNREADABLE;
+
+	NsSharedOwnerRecord saved = {};
+	for (uint32 unit = 0; unit < count; ++unit) {
+		const int16 refnum = (int16)~unit;
+		uint32 handle = 0, dce = 0, stub = 0, dce_refnum = 0, flags = 0;
+		if (!ns_shared_owner_refnum_ok(refnum))
+			continue; // reserved unit 62
+		if (!ns_disk_classic_restore_read(table + unit * 4, 4, &handle) ||
+		    !ns_shared_owner_ram(handle, 4) ||
+		    !ns_disk_classic_restore_read(handle, 4, &dce) ||
+		    !ns_shared_owner_ram(dce, dCtlRefNum + 2) ||
+		    !ns_disk_classic_restore_read(dce + dCtlDriver, 4, &stub) ||
+		    !ns_shared_owner_ram(stub, sizeof(disk_driver)))
+			continue;
+		uint8 bytes[sizeof(disk_driver)];
+		if (!DiskRestoreReadGuest(stub, bytes, sizeof(bytes)) ||
+		    memcmp(bytes, disk_driver, sizeof(bytes)) != 0)
+			continue;
+		if (saved.refnum ||
+		    !ns_disk_classic_restore_read(dce + dCtlRefNum, 2, &dce_refnum) ||
+		    !ns_disk_classic_restore_read(dce + dCtlFlags, 2, &flags) ||
+		    (int16)dce_refnum != refnum ||
+		    !ns_shared_owner_dce_flags((uint16)flags, DiskDriverFlags))
+			return DISK_CLASSIC_SCAN_AMBIGUOUS;
+		saved = { NS_SHARED_OWNER_VERIFIED, g_shared_owner_generation, handle, dce, stub, refnum };
+	}
+	if (!saved.refnum)
+		return DISK_CLASSIC_SCAN_NONE;
+	*out = saved;
+	return DISK_CLASSIC_SCAN_ONE;
+}
+
 static DiskClassicNwInstallState ns_disk_classic_resume_empty(bool shared_owner)
 {
-	const uint32 count = ReadMacInt16(0x1d2);
-	if (!count || count > 512 || !ns_shared_owner_ram(ReadMacInt32(0x11c), count * 4)) {
+	NsSharedOwnerRecord saved = {};
+	const DiskClassicRestoreScan scan = ns_disk_classic_scan_restored_driver(&saved);
+	if (scan == DISK_CLASSIC_SCAN_UNREADABLE) {
 		if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
 		fprintf(stderr, "[DISK-CLASSIC] restore refused: unreadable unit table\n");
 		return DISK_CLASSIC_NW_DONE;
 	}
-
-	NsSharedOwnerRecord saved = {};
-	bool ambiguous = false;
-	for (uint32 unit = 0; unit < count; ++unit) {
-		const int16 refnum = (int16)~unit;
-		uint32 handle = 0, dce = 0;
-		if (!ns_shared_owner_slot(refnum, &handle, &dce) || !dce)
-			continue; // includes reserved unit 62
-		const uint32 stub = ReadMacInt32(dce + dCtlDriver);
-		if (!ns_shared_owner_ram(stub, sizeof(disk_driver)))
-			continue;
-		uint8 bytes[sizeof(disk_driver)];
-		Mac2Host_memcpy(bytes, stub, sizeof(bytes));
-		if (memcmp(bytes, disk_driver, sizeof(bytes)) != 0)
-			continue;
-		if (saved.refnum || (int16)ReadMacInt16(dce + dCtlRefNum) != refnum ||
-		    !ns_shared_owner_dce_flags(ReadMacInt16(dce + dCtlFlags), DiskDriverFlags)) {
-			ambiguous = true;
-			break;
-		}
-		saved = { NS_SHARED_OWNER_VERIFIED, g_shared_owner_generation, handle, dce, stub, refnum };
-	}
-	if (!ambiguous && !saved.refnum)
+	if (scan == DISK_CLASSIC_SCAN_NONE)
 		return DISK_CLASSIC_NW_ARMED; // saved before the first installation
-	if (ambiguous || !DiskRestoreEmptyDriver(saved.refnum)) {
+	if (scan == DISK_CLASSIC_SCAN_AMBIGUOUS || !DiskRestoreEmptyDriver(saved.refnum)) {
 		if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
 		fprintf(stderr, "[DISK-CLASSIC] restore refused: conflicting driver or backend state\n");
 		return DISK_CLASSIC_NW_DONE;
@@ -7049,6 +7115,71 @@ static DiskClassicNwInstallState ns_disk_classic_resume_empty(bool shared_owner)
 	fprintf(stderr, "[DISK-CLASSIC] restored open driver refnum=%d unit=%u stub=%08x\n",
 	        (int)saved.refnum, (unsigned)~saved.refnum, (unsigned)saved.stub);
 	return DISK_CLASSIC_NW_RESTORED;
+}
+
+// #169: a session saved with a Work Disk mounted.  The snapshot's RAM holds the
+// open driver, its DrvSts and the VCB; the host side has to be put back under
+// them, in two steps:
+//   pre-attach (main thread, before the snapshot's disk inventory is checked)
+//     opens the host file, so the inventory and sha256 check can see the disk;
+//   bind (CPU thread, at restore completion, before the guest runs) points that
+//     file at the guest's existing drive queue element.
+// Neither issues a guest trap.  The bind is NOT deferred to the idle tick: until
+// it happens the guest's mounted volume answers nsDrvErr, a restore that has
+// reported success can no longer be refused, and the app discards its
+// pre-restore copy of the disk once the restore is reported complete.  So a
+// bind failure is fatal to the restore (the caller exits), and the tick only
+// adopts a bind that already succeeded.
+static bool g_disk_classic_restore_preattached = false;
+static int g_disk_classic_restore_bind_result = 0;	// 0 untried, 1 bound, -1 refused
+static NsSharedOwnerRecord g_disk_classic_restore_owner = {};
+
+// 1 attached, 0 no image is named for this launch, -1 the named image could not
+// be opened (missing, or locked by another process).  The path handed to the
+// disk layer is the same getenv() string the tick uses, byte for byte, because
+// the disk layer finds a volume by exact path compare.
+int ns_disk_classic_restore_preattach(void)
+{
+	bool read_only = false;
+	const char *image = ns_disk_classic_startup_image(&read_only);
+	// sony_offset != 0 means the driver lives in a ROM slot and was installed by
+	// InstallDrivers(); the whole-stub scan the bind relies on is for the
+	// relocated copy only (same bound as the #149 empty resume).
+	if (image == NULL || sony_offset)
+		return 0;
+	DiskVolumeState state;
+	if (!DiskVolumeStateForPath(image, &state) && !DiskAttachHostVolume(image, read_only))
+		return -1;
+	g_disk_classic_restore_preattached = true;
+	return 1;
+}
+
+// One attempt.  A second call repeats the first answer rather than scanning a
+// guest that may have run since.
+bool ns_disk_classic_restore_bind(char *err, unsigned err_size)
+{
+	static char why[192];
+	if (g_disk_classic_restore_bind_result == 0) {
+		NsSharedOwnerRecord saved = {};
+		const DiskClassicRestoreScan scan = g_disk_classic_restore_preattached
+			? ns_disk_classic_scan_restored_driver(&saved) : DISK_CLASSIC_SCAN_NONE;
+		bool bound = false;
+		if (!g_disk_classic_restore_preattached)
+			snprintf(why, sizeof(why), "no host image was pre-attached");
+		else if (scan != DISK_CLASSIC_SCAN_ONE)
+			snprintf(why, sizeof(why), "%s", scan == DISK_CLASSIC_SCAN_UNREADABLE
+			         ? "unit table unreadable" : scan == DISK_CLASSIC_SCAN_NONE
+			         ? "no open .Disk driver in the restored guest"
+			         : "conflicting .Disk drivers in the restored guest");
+		else
+			bound = DiskRestoreBindDriver(saved.refnum, saved.dce, why, sizeof(why));
+		if (bound)
+			g_disk_classic_restore_owner = saved;
+		g_disk_classic_restore_bind_result = bound ? 1 : -1;
+	}
+	if (err != NULL && err_size > 0)
+		snprintf(err, err_size, "%s", why);
+	return g_disk_classic_restore_bind_result > 0;
 }
 
 static int g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
@@ -7086,9 +7217,7 @@ void ns_disk_classic_nw_install_tick(void)
 				        "InstallDrivers() there; NOT installing from the idle seam\n");
 			return;
 		}
-		image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
-		if (image != NULL && image[0] == 0)
-			image = NULL;
+		image = ns_disk_classic_startup_image(&read_only);
 		if (image == NULL && !armed_explicitly) {
 			// THE GATE THAT MAKES DEFAULT-ON SAFE.  Nothing to present and nobody
 			// asked, so this boot is exactly as it was before the default flipped:
@@ -7164,10 +7293,62 @@ void ns_disk_classic_nw_install_tick(void)
 
 	if (g_disk_classic_restore_pending) {
 		g_disk_classic_restore_pending = false;
-		if (!image && !sony_offset) {
-			g_disk_classic_nw_state = ns_disk_classic_resume_empty(shared_owner);
-			if (g_disk_classic_nw_state != DISK_CLASSIC_NW_ARMED)
+		if (g_disk_classic_restore_preattached && !sony_offset) {
+			// #169: the restored guest already holds this driver with the Work
+			// Disk on it, bound at restore completion.  This branch ALWAYS
+			// returns: falling through would reach the install below, where the
+			// pre-attached volume passes the retained-image guard and a second
+			// .Disk is installed over a mounted volume.
+			//
+			// The unbound case below is UNREACHABLE BY CONSTRUCTION: the latch
+			// that brings us here (restore_pending) is set only by
+			// snapshot_start_post_restore_runtime(), which restore completion
+			// calls AFTER the bind, and a failed bind has already ended the
+			// process through fail_restore().  It is kept because the
+			// alternative to handling it is the second install.  If it is ever
+			// reached the guest is running with a mounted volume whose driver
+			// answers nsDrvErr, which nothing here can repair (the tick must
+			// not bind: see the latches above), so it says so in one line that
+			// cannot be mistaken for a routine refusal.
+			if (g_disk_classic_restore_bind_result <= 0) {
+				if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+				fprintf(stderr, "[DISK-CLASSIC] ERROR restored guest reached idle with "
+				        "'%s' pre-attached but NOT BOUND (bind result %d): its mounted "
+				        "volume has no backing and will fail I/O; NOT installing a second "
+				        "driver. This state should be impossible; report it.\n",
+				        image ? image : "", g_disk_classic_restore_bind_result);
+				g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 				return;
+			}
+			if (shared_owner) g_shared_owner = g_disk_classic_restore_owner;
+			g_disk_classic_nw_state = DISK_CLASSIC_NW_RESTORED;
+			// DiskIconAddr is process-local and the snapshot does not say where
+			// the saved icon block is, so a fresh one is allocated (the old
+			// block stays allocated in the guest's system heap: 258 bytes per
+			// restore).  Last, because this trap may reset the guest, and the
+			// reset path has then already rewritten every latch set above.
+			const uint32 generation = g_shared_owner_generation;
+			const bool icon = DiskIconAddr != 0 || ns_disk_classic_allocate_icon(generation);
+			if (generation != g_shared_owner_generation)
+				return;
+			fprintf(stderr, "[DISK-CLASSIC] restored bound driver refnum=%d image='%s' "
+			        "DiskIconAddr=0x%08x%s\n", (int)DiskDrvrRefNum, image ? image : "",
+			        (unsigned)DiskIconAddr, icon ? "" : " (icon allocation FAILED)");
+			return;
+		}
+		if (!sony_offset) {
+			// No pre-attach: either no image is named (#149), or one is named but
+			// the session was saved without it.  An open driver found here is
+			// resumed EMPTY and the named image is not presented, because the
+			// saved guest had no such volume; only a guest with no driver at all
+			// (saved before the first installation) goes on to the install.
+			g_disk_classic_nw_state = ns_disk_classic_resume_empty(shared_owner);
+			if (g_disk_classic_nw_state != DISK_CLASSIC_NW_ARMED) {
+				if (image && g_disk_classic_nw_state == DISK_CLASSIC_NW_RESTORED)
+					fprintf(stderr, "[DISK-CLASSIC] '%s' NOT presented: the session was "
+					        "saved without it\n", image);
+				return;
+			}
 		}
 	}
 
@@ -7767,6 +7948,10 @@ void ns_extfs_disk_unit62_reset(void)
 	g_extfs_unit62_state = EXTFS_UNIT62_ST_UNREAD;
 	g_extfs_unit62_mounted_at = 0;
 	g_disk_classic_restore_pending = false;
+	// A same-PID Restart wipes the guest the bind described; the retained host
+	// volume is registered anew by the normal install.
+	g_disk_classic_restore_preattached = false;
+	g_disk_classic_restore_bind_result = 0;
 	g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
 	g_disk_classic_nw_installed_at = 0;
 	g_disk_classic_nw_ready_at = 0;

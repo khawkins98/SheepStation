@@ -519,8 +519,22 @@ pub(crate) fn restore_vm_snapshot_impl(
     let swap_guard = {
         let overlays_dir = snapshots::restore_overlays_dir(&mac_dir);
         let instance_id = snapshots::allocate_instance_id();
+        // Pin the same launch selection for validation and the eventual swap.
+        let first = first_launch_writable_volume(&mac_dir, &profile);
         let overlays = if clone_disks.unwrap_or(true) {
-            snapshots::prepare_restore_disk_overlays(&bundle_dir, &overlays_dir, &instance_id)?
+            let classic =
+                (profile.machine_target == "newworld").then(|| snapshots::ClassicRestoreTarget {
+                    mac_dir: &mac_dir,
+                    launch_disk: first
+                        .filter(|v| !v.read_only && vm::writable_volumes_reason(&profile).is_none())
+                        .map(|v| Path::new(&v.path)),
+                });
+            snapshots::prepare_restore_disk_overlays(
+                &bundle_dir,
+                &overlays_dir,
+                &instance_id,
+                classic,
+            )?
         } else {
             Vec::new()
         };
@@ -530,7 +544,7 @@ pub(crate) fn restore_vm_snapshot_impl(
         } else {
             let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(&profile);
             let mut writable_volume_paths: Vec<String> = Vec::new();
-            if let Some(first) = first_launch_writable_volume(&mac_dir, &profile) {
+            if let Some(first) = first {
                 writable_volume_paths.push(first.path.clone());
             }
             for vol in &profile.writable_volumes {

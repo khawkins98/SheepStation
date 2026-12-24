@@ -2269,13 +2269,6 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 	}
 
 	// Verify exact disk inventory and digests (refuse any same-size modified disk).
-	if (manifest.disks.size() != expected.disks.size()) {
-		SetError(error_out, "disk count mismatch: snapshot=" +
-		                    std::to_string(manifest.disks.size()) + " runtime=" +
-		                    std::to_string(expected.disks.size()));
-		return false;
-	}
-
 	std::map<std::string, const DiskDescriptor *> expected_by_role;
 	for (size_t i = 0; i < expected.disks.size(); ++i) {
 		const DiskDescriptor &ed = expected.disks[i];
@@ -2305,6 +2298,17 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 			return false;
 		}
 		expected_for_manifest[i] = ed;
+	}
+
+	// After the per-role pass (#169): a disk the snapshot needs and the runtime
+	// lacks is refused above BY NAME.  Every snapshot role is matched and roles
+	// are unique by now, so a count difference here can only mean the runtime
+	// has a disk the snapshot never saw.
+	if (manifest.disks.size() != expected.disks.size()) {
+		SetError(error_out, "disk count mismatch: snapshot=" +
+		                    std::to_string(manifest.disks.size()) + " runtime=" +
+		                    std::to_string(expected.disks.size()));
+		return false;
 	}
 
 	std::vector<uint64_t> hashed_sizes(manifest.disks.size(), 0);
