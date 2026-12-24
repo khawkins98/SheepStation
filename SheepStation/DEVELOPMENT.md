@@ -588,7 +588,7 @@ source-text assertion broke when the renderer moved and let a Follow Window Size
 | Gate | Runs | Catches |
 |---|---|---|
 | `pnpm test:unit` | needs `pnpm install` | the rule itself being wrong |
-| `SheepShaver/tools/test_video_mode_policy.py` (`make test-sheep`, stdlib-only) | anywhere | a renderer re-deriving the rule for itself, and the vitest suite going missing |
+| `SheepShaver/tools/tests/test_video_mode_policy.py` (`make test-sheep`, stdlib-only) | anywhere | a renderer re-deriving the rule for itself, and the vitest suite going missing |
 
 The Python check enforces two rules: every read goes straight to a policy function, **and** each
 policy call stands alone (one pref key, no `||`/`&&`/ternary, preventing combined-condition bugs).

@@ -13,7 +13,7 @@ This is the QEMU-oracle tool that replaces "we need DingusPPC" for MixedMode RE.
 ```bash
 cc -O2 -fPIC -shared -Wl,-undefined,dynamic_lookup \
    -I/opt/homebrew/include $(pkg-config --cflags glib-2.0) \
-   SheepShaver/tools/qemu-mmtrack-plugin.c $(pkg-config --libs glib-2.0) \
+   SheepShaver/tools/qemu_oracle/qemu-mmtrack-plugin.c $(pkg-config --libs glib-2.0) \
    -o /tmp/qemu-mmtrack-plugin.so
 ```
 
@@ -25,7 +25,7 @@ cc -O2 -fPIC -shared -Wl,-undefined,dynamic_lookup \
 QEMU_EXTRA_ARGS="-plugin /tmp/qemu-mmtrack-plugin.so -d plugin" \
   MMTRACK_TARGET=0x500e2544 MMTRACK_OUT=/tmp/mmtrack.txt \
   MMTRACK_ARENA_LO=0x68000000 MMTRACK_ARENA_HI=0x68100000 MMTRACK_RING=4096 \
-  SheepShaver/tools/qemu-rig.sh --timeout 30
+  SheepShaver/tools/qemu_oracle/qemu-rig.sh --timeout 30
 # dump lands in /tmp/mmtrack.txt (and qemu.log via -d plugin)
 ```
 

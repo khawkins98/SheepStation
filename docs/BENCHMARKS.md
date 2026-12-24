@@ -506,7 +506,7 @@ Performance acceptance and boot discipline live in
 [`SheepShaver/tools/README-slots.md`](../SheepShaver/tools/README-slots.md):
 
 1. **Acceptance & admission:** Measure guest work (`[READY-WORK]`, jump-cache hits,
-   `SheepShaver/tools/ss-fastpath.py`, host instructions retired) alongside `load5` and
+   `SheepShaver/tools/diagnostics/ss-fastpath.py`, host instructions retired) alongside `load5` and
    `CONFIG-FP` / arm identity. Use `SheepShaver/tools/ns-boot-lock.sh shared` for count-based
    comparisons and `ns-boot-lock.sh exclusive` only for wall-clock/CPU-second timing claims
    ([HOW-WE-WORK §Boots](dev/HOW-WE-WORK.md#boots)).
@@ -526,7 +526,7 @@ Performance acceptance and boot discipline live in
    `NS_JIT_DIAG_LOG=<rundir>/jit_diag.log` (never a shared `/tmp` log). Never kill by process
    name (`pkill`/`killall`), and never share writable disks; let `--timeout` stop the run, or
    send `SIGTERM` only to the exact `emu_pid` in that run's slot lease so exit telemetry flushes
-   cleanly. Confirm desktop/error state with `SheepShaver/tools/ss-visual-capture.py` /
+   cleanly. Confirm desktop/error state with `SheepShaver/tools/core/ss-visual-capture.py` /
    `ss-screen-verdict.py` (reading `DSErrCode [$AF0]` alongside pixels).
 
 ### Testing a CPU bottleneck without a full MacBench run

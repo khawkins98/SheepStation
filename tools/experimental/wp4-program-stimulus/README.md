@@ -143,6 +143,6 @@ AFTER/error/lifecycle and guest health remain unmeasured or external. Missing AF
 must never be converted into an exception verdict.
 
 The source/producer controls run with
-`python3 SheepShaver/tools/test_wp4_program_witness.py`; they extract the production
+`python3 SheepShaver/tools/tests/test_wp4_program_witness.py`; they extract the production
 cause producer and common applier, including omitted real entry-write mutants.
 They do not execute a guest application or qualify a live program exception.

@@ -70,7 +70,7 @@ CPU occupies at that instant. Samples taken while the NanoKernel runs with the M
 read `DefVCBPtr=0`/`CurApName=n/a`; on a 121-sample 9.0.4 run, 4 samples were MMU-off and a further
 4.3% of MMU-on samples read a different mapping. **A single sample is not a measurement: require two
 consecutive agreeing samples**, and never treat such a zero as a measured zero.
-`SheepShaver/tools/qemu-boot-ladder.py` filters MMU-off samples for you; it does not remove the
+`SheepShaver/tools/qemu_oracle/qemu-boot-ladder.py` filters MMU-off samples for you; it does not remove the
 MMU-on divergence.
 
 Full ladder and evidence: [`2026-08-13-974-qemu-oracle.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/planning/newsheep/2026-08-13-974-qemu-oracle.md);

@@ -458,7 +458,7 @@ checksum. The earlier hypothesis that they encoded machine-specific absolute add
 
 ### 5. We can already generate the whole container
 
-`SheepShaver/tools/apm.py` implements it: `boot_cksum()`, `parse_drivers()`, `set_drivers()`,
+`SheepShaver/tools/core/apm.py` implements it: `boot_cksum()`, `parse_drivers()`, `set_drivers()`,
 `driver_boot_fields()`, `set_driver_boot_fields()`. Two levels of proof:
 
 - **Byte-identical round-trip:** regenerating block 0 and both driver map entries from our own code
@@ -476,7 +476,7 @@ generated code with tests. The driver described below closes the remaining imple
 The primary command is:
 
 ```bash
-SheepShaver/tools/craft-bootable-ata-disk.py \
+SheepShaver/tools/core/craft-bootable-ata-disk.py \
   --hfs /path/to/bootable-bare-hfs.dsk \
   --out /path/to/bootable-apm-ata.dsk
 ```
@@ -551,7 +551,7 @@ starting point and **update this section the first time someone does**:
 1. Create a blank raw image (the existing donor is 128 MiB / 262144 blocks).
 2. Boot a Mac OS install CD in QEMU `mac99` with that image attached as an **ATA/IDE** disk — it must
    present as ATA, not ATAPI, or Drive Setup writes `Apple_Driver_ATAPI` and the ROM's `.ATALoad`
-   finds no ATA driver. `SheepShaver/tools/qemu-rig.sh` is the starting point for the QEMU side.
+   finds no ATA driver. `SheepShaver/tools/qemu_oracle/qemu-rig.sh` is the starting point for the QEMU side.
 3. Run **Drive Setup** (ships on the install CD; the existing donor came from 8.1.x) and initialise
    the disk. This is the step that writes the driver partitions.
 4. Verify with `SheepShaver/tools/apm-tool info <image>`: two `Apple_Driver_ATA` partitions, the first
@@ -563,7 +563,7 @@ starting point and **update this section the first time someone does**:
    ```
 6. Prove it: craft a disk from it and boot.
    ```bash
-   SheepShaver/tools/craft-bootable-ata-disk.py \
+   SheepShaver/tools/core/craft-bootable-ata-disk.py \
        --driver-donor driver-donor-ata-prefix.raw \
        --hfs-donor "<9.2.1 ISO>" --out /tmp/test.dsk
    SheepShaver/tools/sheep boot --profile heavy-finder --env 'NS_M18_ATA_IMAGE=/tmp/test.dsk'
@@ -650,7 +650,7 @@ partition-map entry + DDM. HFS is partition-relative internally, so the `'LK'` b
 blessed System Folder survive the move. The boot partition stays #6, so `:6` still matches.
 
 ```bash
-python3 SheepShaver/tools/craft-bootable-ata-disk.py \
+python3 SheepShaver/tools/core/craft-bootable-ata-disk.py \
   --driver-donor /Users/Shared/macemu/driver-donor-ata-prefix.raw \
   --hfs-donor "/Users/Shared/macemu/Apple Mac OS 9.2.1/macos_921_ppc.iso" \
   --out /Users/Shared/macemu/q314-bootable-ata.dsk

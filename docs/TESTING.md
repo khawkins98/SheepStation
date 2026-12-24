@@ -305,7 +305,7 @@ interactively. The check reads only whether the binary exists and its mtime; it 
 that the creator builds or that a lane will pass.
 
 **Creator cache.** `make nvram-creator` goes through
-[`SheepShaver/tools/ns_nvram_creator_cache.py`](../SheepShaver/tools/core/ns_nvram_creator_cache.py),
+[`SheepShaver/tools/core/ns_nvram_creator_cache.py`](../SheepShaver/tools/core/ns_nvram_creator_cache.py),
 which every checkout of one user shares. Its key is a hash of the creator's tracked inputs:
 the whole `SheepStation/` tree (Rust, `Cargo.lock`, the frontend `vite build` embeds,
 `pnpm-lock.yaml`), the C++ NVRAM owners that `build.rs` compiles, and the toolchain (`rustc`,

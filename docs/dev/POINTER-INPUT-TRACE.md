@@ -67,7 +67,7 @@ and an advancing observation window. No such live verdict is established here.
 
 Focused offline checks are `test_native_pointer_trace` and `test_dev_usb_ohci` in
 `SheepShaver/src/machine`, plus
-`python3 SheepShaver/tools/test_native_pointer_trace.py`. They cover actual route
+`python3 SheepShaver/tools/tests/test_native_pointer_trace.py`. They cover actual route
 sampling and deferred logging, one-use native provenance, unchanged/unreadable
 post-commit samples, duplicate/source changes, independent budgets, exact DMA
 failure/retry and noninterference with report bytes and guest mouse state. Live

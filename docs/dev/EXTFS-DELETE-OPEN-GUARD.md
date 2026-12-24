@@ -67,7 +67,7 @@ file was closed.
 
 ## Focused evidence and remaining work
 
-`python3 SheepShaver/tools/test_extfs_delete_open.py` passes four tests, including
+`python3 SheepShaver/tools/tests/test_extfs_delete_open.py` passes four tests, including
 37 cases through the actual delete and lookup bodies, the real stub producer,
 an independent Pascal frame decoder and a control that bypasses the busy result
 and must fail. Cases include both forks, either fork left open, neither fork open,

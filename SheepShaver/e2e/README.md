@@ -32,7 +32,7 @@ and forward the argument array without shell interpolation. That includes the bo
 admission wrappers `sheep boot` runs under (`ns-host-lease` -> `ns-boot-lock.sh` ->
 `ns_flock.py run`), which spawn with `close_fds=False`. A wrapper that closed it made
 `make e2e` refuse with `check=transition-fd-not-open` ([#81](https://github.com/khawkins98/SheepStation/issues/81));
-`SheepShaver/tools/test_ns_host_lease.py` (`LaunchFdRelayTests`) pins the relay. The transport holds
+`SheepShaver/tools/tests/test_ns_host_lease.py` (`LaunchFdRelayTests`) pins the relay. The transport holds
 the same close-only storage lease until the child ends; a surviving engine
 retains its inherited holder if the parent dies. A caller must not turn this
 transport into an unlock/reacquire sequence between guest Restart launches.

@@ -17,7 +17,7 @@ Do these before proposing a cause:
 1. **Search the address index and archive.** Start with
    [`newworld-boot/ADDRESS-CODEX.md`](../newworld-boot/ADDRESS-CODEX.md), then search `docs/archive/`
    and the active evidence document for the address or term.
-2. **Diff the trajectory against QEMU.** Use `SheepShaver/tools/ss-trajdiff.py` with the current
+2. **Diff the trajectory against QEMU.** Use `SheepShaver/tools/diagnostics/ss-trajdiff.py` with the current
    landmark manifest. Let the earliest measured divergence name the question; do not infer a root
    from a park PC, SysError, HOT-PC, or `program_max` sink.
 3. **Measure the decision observable.** Inspect the value at the consumer and its authentic

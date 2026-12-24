@@ -33,10 +33,10 @@ faults on a dangling target").
 
 ```bash
 # offline (byte-reproducible against the committed corpus — no boot, safe anywhere):
-python3 SheepShaver/tools/ss-arena-audit.py --mode offline
+python3 SheepShaver/tools/diagnostics/ss-arena-audit.py --mode offline
 
 # live (orchestrates isolated slot boots, <=8 concurrent; refreshes the corpus):
-python3 SheepShaver/tools/ss-arena-audit.py --mode live [--jobs 8] [--only 0x6400000c,0x640363e4]
+python3 SheepShaver/tools/diagnostics/ss-arena-audit.py --mode live [--jobs 8] [--only 0x6400000c,0x640363e4]
 ```
 
 Corpus: `SheepShaver/tools/oracle-corpus/arena-backing-901/` (per-target probe logs +
@@ -61,7 +61,7 @@ So "3 of 27 fields set" was about the *forge* record — the *live* record is we
 sparse forge/KDP record instead of the well-populated live one), not "populate 24 missing fields."
 
 ```bash
-python3 SheepShaver/tools/ss-hnfo-diff.py --mode offline   # or --mode live
+python3 SheepShaver/tools/diagnostics/ss-hnfo-diff.py --mode offline   # or --mode live
 ```
 
 ---

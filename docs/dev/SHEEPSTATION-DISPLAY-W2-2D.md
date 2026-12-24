@@ -32,7 +32,7 @@ Related code and retained host evidence:
 
 - Equivalence and 4-arm benchmark runner: [`SheepShaver/e2e/run_qd_accel_suite.py`](../../SheepShaver/e2e/run_qd_accel_suite.py)
 - Standalone Retro68 equivalence oracle: [`SheepShaver/tools/qd-accel-probe/qd_accel_probe.c`](../../SheepShaver/tools/qd-accel-probe/qd_accel_probe.c) and [`CMakeLists.txt`](../../SheepShaver/tools/qd-accel-probe/CMakeLists.txt)
-- Host 2D engine and NB2 resident bridge: [`SheepShaver/src/gfxaccel.cpp`](../../SheepShaver/src/gfxaccel.cpp), [`SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp), [`SheepShaver/tools/gen_video_ndrv.py`](../../SheepShaver/tools/core/gen_video_ndrv.py)
+- Host 2D engine and NB2 resident bridge: [`SheepShaver/src/gfxaccel.cpp`](../../SheepShaver/src/gfxaccel.cpp), [`SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp), [`SheepShaver/tools/core/gen_video_ndrv.py`](../../SheepShaver/tools/core/gen_video_ndrv.py)
 - Retained host artifact bundle: `/Users/Shared/macemu/dumps/w2-qd-accel-20261220/`
 
 ## 1. Provenance, build identity, and medium integrity
@@ -313,6 +313,6 @@ Every row below verified `ss-fastpath.py` `LIVE`, `DSErrCode [$AF0]` `clean`,
 - `SheepShaver/src/machine/test_nqd_geometry`: `PASS` (`162/162` checks)
 - `SheepShaver/src/machine/test_machine_profile`: `PASS`
 - `SheepShaver/src/machine/test_openfirmware_ci` (all 5 modes): `PASS`
-- `python3 SheepShaver/tools/gen_video_ndrv.py --check`: `PASS` (`9,896` bytes, `11` CFM imports)
+- `python3 SheepShaver/tools/core/gen_video_ndrv.py --check`: `PASS` (`9,896` bytes, `11` CFM imports)
 - `python3 tools/env_inventory.py check-anchors && python3 tools/env_inventory.py check-generated`: `PASS` (`1,161` records)
 - `python3 tools/check_claim_references.py`: `PASS`

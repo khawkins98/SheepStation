@@ -82,7 +82,7 @@ otool -l "$engine" "$helper"/Frameworks/*.dylib SheepStation.app/Contents/MacOS/
   SheepStation.app/Contents/MacOS/unar SheepStation.app/Contents/Frameworks/*.dylib | grep -E '^[^ ].*:$|minos'
 codesign --verify --deep --strict --verbose=2 SheepStation.app
 codesign -dv --verbose=4 SheepStation.app 2>&1
-"$(git rev-parse --show-toplevel)/SheepShaver/tools/build-identity" "$engine"
+"$(git rev-parse --show-toplevel)/SheepShaver/tools/core/build-identity" "$engine"
 cat SheepStation.app/Contents/Resources/Licenses/README.txt
 zip="SheepStation-${tag}-macos-arm64.zip"
 ditto -c -k --keepParent SheepStation.app "$zip"
