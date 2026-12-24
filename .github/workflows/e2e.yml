@@ -66,7 +66,15 @@ jobs:
       - name: e2e venv
         run: cd SheepShaver/e2e && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
       - name: Fetch assets (ROM + disk/ISO) into the runner
-        run: ./scripts/fetch-e2e-assets.sh "$RUNNER_TEMP"   # provide this for your asset store
+        # scripts/fetch-e2e-assets.sh has never existed in this repository (the assets are
+        # proprietary and are not in git). Fail here with the reason rather than with
+        # "No such file or directory" after a full emulator build.
+        run: |
+          if [ ! -x ./scripts/fetch-e2e-assets.sh ]; then
+            echo "::error::e2e-run is not runnable as committed: ./scripts/fetch-e2e-assets.sh is not in the repository. Provide an asset fetch step for your own runner (it must place rom.rom, macos9_mini.dsk and macos86.iso under RUNNER_TEMP) before dispatching this job."
+            exit 1
+          fi
+          ./scripts/fetch-e2e-assets.sh "$RUNNER_TEMP"
       - name: Run E2E (${{ inputs.target }})
         env:
           NS_E2E_ROM:  ${{ runner.temp }}/rom.rom
@@ -75,9 +83,7 @@ jobs:
         run: |
           cd SheepShaver
           if [ "${{ inputs.target }}" = "benchmark" ]; then make e2e-bench; else make e2e-oldworld; fi
-      - name: Upload artifacts (screenshots, logs, results)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-${{ inputs.target }}-artifacts
-          path: SheepShaver/e2e/artifacts/
+      # No artifact upload on purpose: SheepShaver/e2e/artifacts/ holds raw guest screenshots
+      # and emulator logs from proprietary media, and this is a public repository. Inspect
+      # them on the runner. Publishing needs a sanitised receipt first, as golden-path.yml
+      # does ("Upload sanitized result receipt").
