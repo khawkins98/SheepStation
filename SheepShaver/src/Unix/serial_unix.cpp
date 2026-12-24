@@ -1159,7 +1159,7 @@ void *XSERDPort::input_func(void *arg)
 		// as DiskPrime.  NOT established: that the range is mapped guest RAM
 		// (the kernel refuses an unmapped one with EFAULT) or translated
 		// under guest VM-on; the hle_guest_span admission is not wired here.
-		if (length > 0 && (uint64)buf_addr + (uint64)length > UINT64_C(0x100000000)) {
+		if (length > 0 && (uint64_t)buf_addr + (uint64_t)length > UINT64_C(0x100000000)) {
 			actual = -1;
 		} else if (length > 0) {
 			for (;;) {
@@ -1317,7 +1317,7 @@ void *XSERDPort::output_func(void *arg)
 		bool failed = false;
 		// Same bound as input_func: without it a range past the top of the
 		// guest address space sent host memory out of the serial device.
-		if (length > 0 && (uint64)buf_addr + (uint64)length > UINT64_C(0x100000000)) {
+		if (length > 0 && (uint64_t)buf_addr + (uint64_t)length > UINT64_C(0x100000000)) {
 			failed = true;
 		} else if (length > 0) {
 			while (total < length) {
