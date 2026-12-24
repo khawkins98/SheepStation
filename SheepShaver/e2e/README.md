@@ -13,6 +13,24 @@ config** (never your `~/.sheepshaver_prefs`) and checks the emulator actually wo
 complements `make test-jit` / `NS_JIT_VERIFY` (which test the JIT *per-instruction*) at the layer
 they can't reach: "does it still boot to the Finder, run, and shut down cleanly after my change?"
 
+## Live session restore regressions
+
+Run these separately from the offline tests with a diagnostic build and the e2e
+Python dependencies. From `SheepShaver/e2e`, use an installed writable 9.2.2
+system as the clone source. The Shared Folder test uses the W3 canonical fixture.
+
+```sh
+../tools/ns-boot-lock.sh shared --purpose work-restore -- python3 run_work_disk_restore.py /path/to/installed.dsk
+../tools/ns-boot-lock.sh shared --purpose extfs-restore -- python3 run_extfs_restore.py
+```
+
+The Work Disk test boots with a disk and repeats with a runtime attachment.
+Each case saves twice and restores twice, checks the saved HFS file data and
+uses the guest File Manager to check the previous file and write another.
+The Shared Folder test checks that an open file survives a refused delete and
+that closing the fork allows deletion. These tests dispose of their isolated
+guests after each leg. They do not measure clean shutdown or the app's buttons.
+
 ## Native NVRAM creation and launch transport
 
 `silicon-sheep --nvram-exec --bundle ABSOLUTE_DIR
