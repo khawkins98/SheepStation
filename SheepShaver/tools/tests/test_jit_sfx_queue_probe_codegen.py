@@ -49,7 +49,7 @@ def main() -> None:
     assert "emit_sfx_process_probe(jit);" in addi_tail
 
     lbzx = alu_text.index("case 87: /* lbzx rD,rA,rB */")
-    tail = alu_text[lbzx : lbzx + 900]
+    tail = alu_text[lbzx : lbzx + 1300]
     assert "s_sfx_queue_probe_enabled &&" in tail
     assert "jit_sfx_queue_probe_matches_runtime(pc, op)" in tail
     assert "hR4 = ra_load(jit, 4);" in tail
