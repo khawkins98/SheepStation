@@ -248,7 +248,7 @@ def test_compiled_adb_and_extfs_restart_reset_behavior(tmp_path):
     extfs_source = EXTFS_CPP.read_text()
     extfs_fn = _extract_fn(extfs_source, "void ExtFSResetForRestart(void)")
     delete_state = extfs_source[extfs_source.index("struct ExtFSDeleteMount {"):
-                                extfs_source.index("static void extfs_init_locate_fcb_stub")]
+                                extfs_source.index("static const uint16 extfs_locate_fcb_stub_words[]")]
 
 
     harness = f"""
