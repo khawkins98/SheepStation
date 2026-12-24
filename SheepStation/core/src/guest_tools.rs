@@ -2933,7 +2933,73 @@ pub fn inspect_ati_extension_bytes(img: &[u8]) -> AtiExtensionReport {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod tests {
+pub fn synthetic_unclassic_disc() -> Vec<u8> {
+    const AL: usize = 512;
+    let hfs_blocks = 2048usize;
+    let base = 64 * 512;
+    let mut img = vec![0u8; base + hfs_blocks * 512];
+    img[0..2].copy_from_slice(b"ER");
+    img[512..514].copy_from_slice(b"PM");
+    img[516..520].copy_from_slice(&1u32.to_be_bytes());
+    img[520..524].copy_from_slice(&64u32.to_be_bytes());
+    img[524..528].copy_from_slice(&(hfs_blocks as u32).to_be_bytes());
+    img[512 + 48..512 + 57].copy_from_slice(b"Apple_HFS");
+    let mdb = base + 1024;
+    let al_bl_st = 4usize;
+    let cat_blocks = 8usize;
+    img[mdb..mdb + 2].copy_from_slice(&0x4244u16.to_be_bytes());
+    img[mdb + 18..mdb + 20].copy_from_slice(&((hfs_blocks - 8) as u16).to_be_bytes());
+    img[mdb + 20..mdb + 24].copy_from_slice(&(AL as u32).to_be_bytes());
+    img[mdb + 28..mdb + 30].copy_from_slice(&(al_bl_st as u16).to_be_bytes());
+    img[mdb + 36..mdb + 46].copy_from_slice(b"\x09UnClassic");
+    img[mdb + 146..mdb + 150].copy_from_slice(&((cat_blocks * AL) as u32).to_be_bytes());
+    img[mdb + 150..mdb + 152].copy_from_slice(&0u16.to_be_bytes());
+    img[mdb + 152..mdb + 154].copy_from_slice(&(cat_blocks as u16).to_be_bytes());
+    let cat = base + al_bl_st * 512;
+    img[cat + 8] = 1;
+    img[cat + 14 + 10..cat + 14 + 14].copy_from_slice(&1u32.to_be_bytes());
+    img[cat + 14 + 18..cat + 14 + 20].copy_from_slice(&512u16.to_be_bytes());
+
+    let app_rec = |kind: &[u8; 8], hidden: bool| {
+        let mut d = vec![0u8; 102];
+        d[0] = 2;
+        d[4..12].copy_from_slice(kind);
+        if hidden {
+            d[12] = 0x40;
+        }
+        d[26..30].copy_from_slice(&64u32.to_be_bytes());
+        d[36..40].copy_from_slice(&128u32.to_be_bytes());
+        d
+    };
+    let records = [
+        (2u32, "Software Center", app_rec(b"APPLUcSc", false)),
+        (2u32, "UnclassicApp.bin", app_rec(b"APPLUcAp", true)),
+    ];
+    let node = cat + 512;
+    img[node + 8] = 0xff;
+    img[node + 10..node + 12].copy_from_slice(&(records.len() as u16).to_be_bytes());
+    let mut off = 14usize;
+    for (i, (parent, name, data)) in records.iter().enumerate() {
+        let mut rec = vec![(6 + name.len()) as u8, 0];
+        rec.extend(parent.to_be_bytes());
+        rec.push(name.len() as u8);
+        rec.extend(name.as_bytes());
+        if rec.len() % 2 == 1 {
+            rec.push(0);
+        }
+        rec.extend(data);
+        img[node + off..node + off + rec.len()].copy_from_slice(&rec);
+        img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i]
+            .copy_from_slice(&(off as u16).to_be_bytes());
+        off += rec.len();
+    }
+    img[node + 512 - 2 * (records.len() + 1)..node + 512 - 2 * records.len()]
+        .copy_from_slice(&(off as u16).to_be_bytes());
+    img
+}
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     // The same synthetic DER as SheepShaver/tools/test_make_guest_tools_disc.py (FAKE_CA): a
@@ -4332,70 +4398,6 @@ pub mod tests {
         let mut empty_map = HashMap::new();
         empty_map.insert((10, 0, u32::MAX - 1), vec![(0, 0)]);
         assert!(resolve_hfsplus_fork(&overflow_fork, 10, 0, &empty_map).is_err());
-    }
-
-    pub fn synthetic_unclassic_disc() -> Vec<u8> {
-        let hfs_blocks = 2048usize;
-        let base = 64 * 512;
-        let mut img = vec![0u8; base + hfs_blocks * 512];
-        img[0..2].copy_from_slice(b"ER");
-        img[512..514].copy_from_slice(b"PM");
-        img[516..520].copy_from_slice(&1u32.to_be_bytes());
-        img[520..524].copy_from_slice(&64u32.to_be_bytes());
-        img[524..528].copy_from_slice(&(hfs_blocks as u32).to_be_bytes());
-        img[512 + 48..512 + 57].copy_from_slice(b"Apple_HFS");
-        let mdb = base + 1024;
-        let al_bl_st = 4usize;
-        let cat_blocks = 8usize;
-        img[mdb..mdb + 2].copy_from_slice(&0x4244u16.to_be_bytes());
-        img[mdb + 18..mdb + 20].copy_from_slice(&((hfs_blocks - 8) as u16).to_be_bytes());
-        img[mdb + 20..mdb + 24].copy_from_slice(&(AL as u32).to_be_bytes());
-        img[mdb + 28..mdb + 30].copy_from_slice(&(al_bl_st as u16).to_be_bytes());
-        img[mdb + 36..mdb + 46].copy_from_slice(b"\x09UnClassic");
-        img[mdb + 146..mdb + 150].copy_from_slice(&((cat_blocks * AL) as u32).to_be_bytes());
-        img[mdb + 150..mdb + 152].copy_from_slice(&0u16.to_be_bytes());
-        img[mdb + 152..mdb + 154].copy_from_slice(&(cat_blocks as u16).to_be_bytes());
-        let cat = base + al_bl_st * 512;
-        img[cat + 8] = 1;
-        img[cat + 14 + 10..cat + 14 + 14].copy_from_slice(&1u32.to_be_bytes());
-        img[cat + 14 + 18..cat + 14 + 20].copy_from_slice(&512u16.to_be_bytes());
-
-        let app_rec = |kind: &[u8; 8], hidden: bool| {
-            let mut d = vec![0u8; 102];
-            d[0] = 2;
-            d[4..12].copy_from_slice(kind);
-            if hidden {
-                d[12] = 0x40;
-            }
-            d[26..30].copy_from_slice(&64u32.to_be_bytes());
-            d[36..40].copy_from_slice(&128u32.to_be_bytes());
-            d
-        };
-        let records = [
-            (2u32, "Software Center", app_rec(b"APPLUcSc", false)),
-            (2u32, "UnclassicApp.bin", app_rec(b"APPLUcAp", true)),
-        ];
-        let node = cat + 512;
-        img[node + 8] = 0xff;
-        img[node + 10..node + 12].copy_from_slice(&(records.len() as u16).to_be_bytes());
-        let mut off = 14usize;
-        for (i, (parent, name, data)) in records.iter().enumerate() {
-            let mut rec = vec![(6 + name.len()) as u8, 0];
-            rec.extend(parent.to_be_bytes());
-            rec.push(name.len() as u8);
-            rec.extend(name.as_bytes());
-            if rec.len() % 2 == 1 {
-                rec.push(0);
-            }
-            rec.extend(data);
-            img[node + off..node + off + rec.len()].copy_from_slice(&rec);
-            img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i]
-                .copy_from_slice(&(off as u16).to_be_bytes());
-            off += rec.len();
-        }
-        img[node + 512 - 2 * (records.len() + 1)..node + 512 - 2 * records.len()]
-            .copy_from_slice(&(off as u16).to_be_bytes());
-        img
     }
 
     #[test]

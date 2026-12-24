@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-SOURCE = REPO / "SheepStation" / "src-tauri" / "src"
+SOURCE = REPO / "SheepStation" / "core" / "src"
 ALLOWLIST = REPO / "tools" / "rust-lease-isolation-allowlist.tsv"
 
 # Only TransitionLease is close-only. LocalStorageGuard and manifest_store's CommitLock end
@@ -224,13 +224,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     errors = check(args.source, args.allowlist)
     # A wrapper must find its worker in the same test binary. Never grant a
-    # shell exception to a same-named core test.
+    # core exception to a same-named shell test.
     if args.source == SOURCE:
-        core = REPO / "SheepStation/core/src"
-        if not (core / "lib.rs").is_file():
+        shell = REPO / "SheepStation/src-tauri/src"
+        if not (SOURCE / "lib.rs").is_file():
             errors.append("missing SheepStation/core/src/lib.rs")
+        if not (shell / "main.rs").is_file():
+            errors.append("missing SheepStation/src-tauri/src/main.rs")
         else:
-            errors.extend(f"core/{error}" for error in check(core, None))
+            errors.extend(f"shell/{error}" for error in check(shell, None))
     for error in errors:
         print(f"LEASE-ISOLATION: {error}", file=sys.stderr)
     if errors:

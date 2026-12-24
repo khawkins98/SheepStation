@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import rpcRs from "../../core/src/rpc_client.rs?raw";
-import vmWritableVolumesRs from "../../src-tauri/src/vm/writable_volumes.rs?raw";
+import vmWritableVolumesRs from "../../core/src/vm/writable_volumes.rs?raw";
 import {
   invokeIpc,
   type CreateVmRequest,

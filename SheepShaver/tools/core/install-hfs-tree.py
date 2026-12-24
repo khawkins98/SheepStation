@@ -171,7 +171,7 @@ def _fitted_name(name: str, taken: set[str]) -> str:
     """The name Mac OS would give this file, avoiding everything in `taken`.
 
     SECOND IMPLEMENTATION OF ONE RULE. The first is
-    `SheepStation/src-tauri/src/volumes.rs::hfs_fitted_name`, which is Rust because
+    `SheepStation/core/src/volumes.rs::hfs_fitted_name`, which is Rust because
     it also has to be what renames the user's own files for the interactive paths.
     This one is Python because `sheep stage` is a Python CLI that SheepStation
     shells. Neither language can call the other's copy without a process boundary

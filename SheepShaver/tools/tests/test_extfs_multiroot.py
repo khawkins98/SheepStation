@@ -40,7 +40,7 @@ class ExtFSMultiRootContractTest(unittest.TestCase):
         )
 
     def test_rust_full_state_bug_report_and_commands_wired(self):
-        full_state = (ROOT / 'SheepStation/src-tauri/src/full_state.rs').read_text(encoding='utf-8')
+        full_state = (ROOT / 'SheepStation/core/src/full_state.rs').read_text(encoding='utf-8')
         bug_report = (ROOT / 'SheepStation/src-tauri/src/bug_report.rs').read_text(encoding='utf-8')
         main_rs = (ROOT / 'SheepStation/src-tauri/src/main.rs').read_text(encoding='utf-8')
 

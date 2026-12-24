@@ -671,7 +671,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         storage = golden_path_mod.check_storage(
             golden_args=os.environ.get("NS_GOLDEN_ARGS", ""),
             e2e_dir=REPO_ROOT / "SheepShaver" / "e2e",
-            vm_source=REPO_ROOT / "SheepStation" / "src-tauri" / "src" / "vm.rs")
+            vm_source=REPO_ROOT / "SheepStation" / "core" / "src" / "vm.rs")
         emit_check(storage)
         checks.append(storage)
 

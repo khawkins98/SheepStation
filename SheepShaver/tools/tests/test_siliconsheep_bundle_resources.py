@@ -89,7 +89,7 @@ ALLOWLIST = {
     "SheepShaver/tools/baselines/newworld-921.toml": "`sheep baseline` default; dev-only",
     # Golden-path receipt reporting (`sheep doctor` / `sheep golden`), repo-root dev tooling.
     "tools/golden_path_receipt.py": "golden receipt report; dev-only command",
-    "SheepStation/src-tauri/src/vm.rs": "readiness source scan; dev-only command",
+    "SheepStation/core/src/vm.rs": "readiness source scan; dev-only command",
     # Dev CLI boot admission (`sheep boot`); the packaged app sets NS_SHEEP_BOOT_NO_TOKEN=1
     # so end-user Macs run uncapped without dev-host boot tokens (#39).
     "SheepShaver/tools/core/ns-host-lease": "dev CLI boot admission; packaged app sets NS_SHEEP_BOOT_NO_TOKEN=1",
@@ -620,6 +620,8 @@ def rust_invoked_launcher_files(src_dir: Path = RUST_SRC) -> set[str]:
     """Launcher-relative paths named by non-test SheepStation Rust code."""
     found: set[str] = set()
     rs_files = sorted(src_dir.glob("*.rs"))
+    if src_dir == RUST_SRC:
+        rs_files.extend(sorted((REPO / "SheepStation/core/src").glob("*.rs")))
     parsed = {rs: _non_test_rust_strings(rs.read_text()) for rs in rs_files}
     test_only_files = {
         (rs.parent / rel).resolve()

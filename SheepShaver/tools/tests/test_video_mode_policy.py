@@ -12,7 +12,7 @@ from source_audit import SourceAuditCase, read_source
 ROOT = Path(__file__).resolve().parents[3]
 PREFS = ROOT / "SheepShaver" / "src" / "prefs_items.cpp"
 SDL3 = ROOT / "SheepShaver" / "src" / "SDL" / "video_sdl3.cpp"
-VM = ROOT / "SheepStation" / "src-tauri" / "src" / "vm.rs"
+VM = ROOT / "SheepStation" / "core" / "src" / "vm.rs"
 # The UI half searches the whole TypeScript tree instead of one file. It used to pin
 # SheepStation/src/main.ts; #815 split that file and #828 moved the policy into
 # settings/sections.ts, so the assertion failed as "literal not found in <the whole file>".

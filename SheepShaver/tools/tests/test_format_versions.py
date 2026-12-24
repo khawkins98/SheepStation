@@ -120,7 +120,7 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "snapshot_nvram_section_schema_version",
             ),
             (
-                "SheepStation/src-tauri/src/software_update.rs",
+                "SheepStation/core/src/software_update.rs",
                 "pub const SCHEMA: u32 = 2;",
                 "pub const SCHEMA: u32 = 3;",
                 "software_update_schema",
@@ -150,19 +150,19 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "guest_tools_bundle_schema_py",
             ),
             (
-                "SheepStation/src-tauri/src/nvram_ownership.rs",
+                "SheepStation/core/src/nvram_ownership.rs",
                 'bytes[..8].copy_from_slice(b"NSNVI001");',
                 'bytes[..8].copy_from_slice(b"NSNVI002");',
                 "nvram_ownership_intent_magic_rs",
             ),
             (
-                "SheepStation/src-tauri/src/nvram_reset.rs",
+                "SheepStation/core/src/nvram_reset.rs",
                 "if plan.schema != 1 || plan.profile != id",
                 "if plan.schema != 2 || plan.profile != id",
                 "nvram_reset_plan_schema_rs",
             ),
             (
-                "SheepStation/src-tauri/src/profile_policy.rs",
+                "SheepStation/core/src/profile_policy.rs",
                 "if plan.schema != 1",
                 "if plan.schema != 2",
                 "profile_policy_plan_schema_rs",
