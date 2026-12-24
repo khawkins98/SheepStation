@@ -89,6 +89,7 @@ describe("focused hardware editors", () => {
     expect(page("general")).toContain("&lt;test&gt;");
     expect(page("general")).not.toContain('id="setting-ram"');
     expect(page("general")).not.toContain('id="setting-native-nvram"');
+    expect(page("memory")).toContain('<p class="settings-editor-purpose">Memory is reserved for this Mac when it starts.</p>');
     expect(page("memory")).toContain('id="setting-guest-vm"');
     expect(page("pram")).toContain('id="setting-native-nvram"');
   });

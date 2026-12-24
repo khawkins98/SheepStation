@@ -129,7 +129,7 @@ export function renderFirstRunSetup(): string {
 
 export function renderEmptyState(): string {
   return `<div class="empty-state"><h2>No Macs yet</h2>
-    <p>Click New Mac to set up Mac OS 9.2.2.</p>
+    <p>Click New Mac… to set up Mac OS 9.2.2.</p>
     <p class="ss-text-muted" data-first-run-needs>You supply a universal Mac OS 9.2.2 installer image or an installed system disk.</p>
     <a href="${INSTALLER_MEDIA_GUIDE_URL}" target="_blank" rel="noopener noreferrer">Installer guide</a>
   </div>`;
