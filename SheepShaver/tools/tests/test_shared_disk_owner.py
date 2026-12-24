@@ -293,6 +293,9 @@ int main() {
  assert(DiskVolumeStateAt(0,&st)&&st.installed&&st.drive==3&&st.disk_in_place&&st.host_media_present);
  std::string save_error;
  assert(CheckClassicDiskForSave(st,"hle_disk_0",&save_error)&&save_error.empty());
+ assert(!CheckClassicDiskForSave(st,"hle_disk_1",&save_error));
+ assert(save_error.find("hle_disk_1")!=std::string::npos);
+ save_error.clear();
  unresolved=WORK+dsDiskInPlace;
  assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place);
  assert(!CheckClassicDiskForSave(st,"hle_disk_0",&save_error));

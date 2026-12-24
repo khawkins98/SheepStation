@@ -1,6 +1,8 @@
 """Live #169 regression using private clones of an installed 9.2.2 system."""
 
 import argparse
+import hashlib
+import json
 import shutil
 import tempfile
 import time
@@ -41,8 +43,13 @@ def cycle(system, root, hot):
         env["NS_M18_DISK_VOLUME_PROBE_DIR"] = str(channel)
         if previous:
             system = previous / "disks/ata0.img"
+            manifest = json.loads((previous / "manifest.json").read_text())
+            tag = hashlib.sha256(work.name.encode()).hexdigest()
+            paths = [d["path"] for d in manifest["disks"] if d["role"] == "hle_disk_0"]
+            if paths != [f"disks/hle_disk_0-{tag}.img"]:
+                raise RuntimeError(f"Wrong Work Disk provenance: {paths}")
             work = root / f"work-{leg}.dsk"
-            shutil.copyfile(previous / "disks/hle_disk_0.img", work)
+            shutil.copyfile(previous / paths[0], work)
             env.update(NS_RESTORE_SNAPSHOT=str(previous), NS_SNAPSHOT_RAM_MMAP="1")
         if previous or not hot:
             env["NS_M18_DISK_CLASSIC_IMAGE"] = str(work)

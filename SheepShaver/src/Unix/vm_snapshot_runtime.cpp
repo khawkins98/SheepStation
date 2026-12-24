@@ -326,6 +326,13 @@ static bool ResolveActiveVramBuffer(uint8_t **ptr_out, size_t *size_out, VramDes
 // would see the medium and reject the manifest. Never guess "mounted".
 static bool CheckClassicDiskForSave(const DiskVolumeState &st, const char *role, std::string *error)
 {
+	// Restore has one launch image and always assigns it slot zero. A second
+	// slot cannot be recovered, even if an earlier detach left slot zero empty.
+	if (strcmp(role, "hle_disk_0") != 0) {
+		*error = std::string("Cannot save disk '") + role +
+		    "'. Detach extra disks and restart with only the Work Disk attached.";
+		return false;
+	}
 	if (st.host_media_present && !st.disk_in_place) {
 		*error = std::string("cannot confirm guest media for disk '") + role + "' (Work Disk)";
 		return false;
@@ -1457,7 +1464,17 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		if (!d.read_only && d.mounted) {
 			DiskCloneSpec spec;
 			spec.src_host_path = d.host_path;
-			spec.bundle_rel_path = "disks/" + d.role + ".img";
+			// The app swaps a clone into the active image before the engine sees
+			// its bytes. Slot zero can change from Work to Library between runs.
+			// Match the managed filename in snapshots.rs before that swap, while
+			// allowing the enclosing Mac bundle to move. The tag is provenance,
+			// not a substitute for checking the image digest at restore.
+			std::string suffix;
+			if (d.kind == "hle_disk") {
+				const std::string name = d.host_path.substr(d.host_path.find_last_of('/') + 1);
+				suffix = "-" + Sha256Hex(name.data(), name.size());
+			}
+			spec.bundle_rel_path = "disks/" + d.role + suffix + ".img";
 			spec.role = d.role;
 			spec.read_only = false;
 			spec.mounted = true;
