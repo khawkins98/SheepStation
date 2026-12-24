@@ -477,10 +477,30 @@ pub(crate) fn validate_newworld_env_vars(
         "NS_GUEST_AGENT_NONCE",
     ];
 
+    // Keys the launcher computes while building the engine command but that carry no typed
+    // argument of their own. A caller value replaces the computed one after the profile's
+    // media passed the disk-in-use check, so `NS_M18_DISK_ISO` could point a guest at an
+    // image another Mac has open for writing, and the other three redirect or re-enable
+    // launcher-controlled diagnostics. Deliberately not listed: the remaining
+    // `profile_env_map` keys, which dev and diagnostic launches may still override.
+    const LAUNCHER_COMPUTED: &[&str] = &[
+        "NS_M18_DISK_ISO",
+        "NS_ATA_DRIVER_OVERLAY",
+        "NS_JIT_RING_DUMP_PATH",
+        "HARNESS_DIAGNOSTICS",
+    ];
+
     if let Some(vars) = env_vars {
+        reject_loader_env_vars(vars)?;
         for key in vars.keys() {
             if key.is_empty() || key.contains('=') || key.chars().any(char::is_whitespace) {
                 return Err(format!("Invalid environment variable name: '{}'", key));
+            }
+            if LAUNCHER_COMPUTED.contains(&key.as_str()) {
+                return Err(format!(
+                    "Environment variable '{}' is owned by the NewWorld launcher",
+                    key
+                ));
             }
             if key.starts_with("NS_SHEEP_ROM_") && !ROM_SELECTION_KEYS.contains(&key.as_str()) {
                 return Err(format!(
@@ -494,6 +514,24 @@ pub(crate) fn validate_newworld_env_vars(
                     key
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse caller-supplied variables that change which code the engine process loads or which
+/// programs it finds: the dynamic loader's `DYLD_*`/`LD_*` families and `PATH`. Launch
+/// environment arrives from the webview, and no app flow sets these (the Debug settings page
+/// only produces `NS_*` keys), so they are refused outright rather than filtered. This is
+/// not an allowlist: other non-`NS_*` names still pass.
+pub(crate) fn reject_loader_env_vars(vars: &HashMap<String, String>) -> Result<(), String> {
+    for key in vars.keys() {
+        let upper = key.to_ascii_uppercase();
+        if upper.starts_with("DYLD_") || upper.starts_with("LD_") || upper == "PATH" {
+            return Err(format!(
+                "Environment variable '{}' cannot be set for a Mac",
+                key
+            ));
         }
     }
     Ok(())
@@ -2883,6 +2921,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     resolved_env_vars.remove(printer::PRINTER_ENV);
     resolved_env_vars.remove(printer::PRINTER_DIR_ENV);
     resolved_env_vars.remove(printer::PRINTER_GS_DIR_ENV);
+    // Applies to every machine target; the NewWorld validator below repeats it for its
+    // other entry points.
+    reject_loader_env_vars(&resolved_env_vars)?;
     let mut rom_selection = None;
     if profile.machine_target == "newworld" {
         validate_newworld_env_vars(Some(&resolved_env_vars))?;
@@ -5315,6 +5356,15 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         }
         t
     };
+    // Invalid characters used to decode as 0 or 255 with an Ok result, so a malformed payload
+    // became garbage bytes instead of an error the caller could act on. Whitespace and a
+    // missing trailing padding are still accepted, as before.
+    let sextet = |byte: u8| -> Result<u8, String> {
+        match TABLE.get(byte as usize).copied() {
+            Some(value) if value != 255 => Ok(value),
+            _ => Err("invalid base64 character".to_string()),
+        }
+    };
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let bytes: Vec<u8> = input
         .bytes()
@@ -5322,16 +5372,17 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         .collect();
     for chunk in bytes.chunks(4) {
         if chunk.len() < 2 {
-            break;
+            // One leftover character carries six bits and cannot encode a byte.
+            return Err("truncated base64 input".to_string());
         }
-        let a = TABLE.get(chunk[0] as usize).copied().unwrap_or(0);
-        let b = TABLE.get(chunk[1] as usize).copied().unwrap_or(0);
+        let a = sextet(chunk[0])?;
+        let b = sextet(chunk[1])?;
         out.push((a << 2) | (b >> 4));
         if chunk.len() > 2 && chunk[2] != b'=' {
-            let c = TABLE.get(chunk[2] as usize).copied().unwrap_or(0);
+            let c = sextet(chunk[2])?;
             out.push((b << 4) | (c >> 2));
             if chunk.len() > 3 && chunk[3] != b'=' {
-                let d = TABLE.get(chunk[3] as usize).copied().unwrap_or(0);
+                let d = sextet(chunk[3])?;
                 out.push((c << 6) | d);
             }
         }
@@ -6364,6 +6415,45 @@ mod mcp_launch_env_tests {
         let mut nonce_override = HashMap::new();
         nonce_override.insert("NS_GUEST_AGENT_NONCE".to_string(), "abcd".to_string());
         assert!(validate_newworld_env_vars(Some(&nonce_override)).is_err());
+    }
+
+    #[test]
+    fn launch_env_refuses_loader_and_launcher_computed_keys() {
+        for key in [
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "PATH",
+            "NS_M18_DISK_ISO",
+            "NS_ATA_DRIVER_OVERLAY",
+            "NS_JIT_RING_DUMP_PATH",
+            "HARNESS_DIAGNOSTICS",
+        ] {
+            // An empty value deletes a launcher-set key, so it is refused as well.
+            for value in ["/tmp/x", ""] {
+                let mut vars = HashMap::new();
+                vars.insert(key.to_string(), value.to_string());
+                assert!(validate_newworld_env_vars(Some(&vars)).is_err(), "{key}={value}");
+            }
+        }
+        // The Debug settings page and snapshot restore keep working.
+        let mut vars = HashMap::new();
+        vars.insert("NS_USE_JIT".to_string(), "0".to_string());
+        vars.insert("NS_JIT_DIAG_LOG".to_string(), "/tmp/jit_diag.log".to_string());
+        vars.insert("NS_SNAPSHOT_RAM_MMAP".to_string(), "1".to_string());
+        assert!(validate_newworld_env_vars(Some(&vars)).is_ok());
+    }
+
+    #[test]
+    fn base64_decode_rejects_invalid_input() {
+        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode("aGVs\nbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode("aGVsbG8").unwrap(), b"hello");
+        assert_eq!(base64_decode(&base64_encode(&[0, 255, 7, 9])).unwrap(), [0, 255, 7, 9]);
+        assert!(base64_decode("aGV$bG8=").is_err());
+        assert!(base64_decode("aGVsbG\u{e9}=").is_err());
+        assert!(base64_decode("=GVsbG8=").is_err());
+        assert!(base64_decode("aGVsb").is_err());
     }
 
     #[test]

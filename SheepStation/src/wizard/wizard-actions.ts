@@ -19,12 +19,14 @@ import {
 import { nativeNvramRequestValue } from "../shared/native-nvram-choice.ts";
 import { pickFile } from "../shared/pick-file.ts";
 import { replaceCapacitySummary } from "../shared/system-disk-size.ts";
+import { errorsDismissed } from "../shared/error-modal.ts";
 import { showToast } from "../shared/toast.ts";
 import { DEFAULT_WIZARD_TARGET, isWizardTargetReselect, wizardHasProgress } from "../shared/wizard-progress.ts";
 import { setupCanRevisit, setupStepMove } from "../shared/wizard-chrome.ts";
 import { offersUnclassic, wantsUnclassic, type Kit } from "../shared/wizard-unclassic.ts";
 import { store } from "../state/app-store.ts";
 import { refreshLaunchTimes } from "../state/ui-helpers.ts";
+import { wizardValidationIsStale, type WizardValidationKey } from "./validation-staleness.ts";
 
 export async function openSetupAssistant(): Promise<void> {
   const existing = await WebviewWindow.getByLabel("setup-assistant");
@@ -90,8 +92,19 @@ export async function recheckSystemDiskCapacity(): Promise<void> {
   store.requestRender();
 }
 
+/** The inputs a media check was asked about, read again when its answer arrives. */
+function wizardValidationKey(path: string): WizardValidationKey {
+  return {
+    machineTarget: store.wizardState.machineTarget,
+    targetDiskMode: store.wizardState.targetDiskMode,
+    path,
+    romOverride: store.wizardState.romOverride ? store.wizardState.romPath : null,
+  };
+}
+
 export async function validateNewWorldMedia(path: string): Promise<void> {
   const romOverride = store.wizardState.romOverride ? store.wizardState.romPath : null;
+  const asked = wizardValidationKey(path);
   store.wizardState.mediaReady = null;
   store.wizardState.mediaDetail = "Checking media and launch prerequisites…";
   store.requestRender();
@@ -103,8 +116,7 @@ export async function validateNewWorldMedia(path: string): Promise<void> {
     });
     if (
       store.wizardState.machineTarget !== "newworld"
-      || store.wizardState.diskPath !== path
-      || (store.wizardState.romOverride ? store.wizardState.romPath : null) !== romOverride
+      || wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.diskPath))
     ) return;
     store.wizardState.mediaDetail = detail;
     store.wizardState.mediaReady = true;
@@ -122,8 +134,7 @@ export async function validateNewWorldMedia(path: string): Promise<void> {
   } catch (err) {
     if (
       store.wizardState.machineTarget !== "newworld"
-      || store.wizardState.diskPath !== path
-      || (store.wizardState.romOverride ? store.wizardState.romPath : null) !== romOverride
+      || wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.diskPath))
     ) return;
     store.wizardState.mediaReady = false;
     store.wizardState.mediaDetail = errorMessage(err);
@@ -133,6 +144,7 @@ export async function validateNewWorldMedia(path: string): Promise<void> {
 
 export async function validateNewWorldSystemDisk(path: string): Promise<void> {
   const romOverride = store.wizardState.romOverride ? store.wizardState.romPath : null;
+  const asked = wizardValidationKey(path);
   store.wizardState.mediaReady = null;
   store.wizardState.importPlan = null;
   store.wizardState.mediaDetail = "Inspecting the system disk and host capacity…";
@@ -141,8 +153,7 @@ export async function validateNewWorldSystemDisk(path: string): Promise<void> {
     const plan = await invoke<ImportPlan>("preflight_newworld_system_disk", { path, romOverride });
     if (
       store.wizardState.machineTarget !== "newworld"
-      || store.wizardState.targetDiskPath !== path
-      || (store.wizardState.romOverride ? store.wizardState.romPath : null) !== romOverride
+      || wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.targetDiskPath))
     ) return;
     store.wizardState.importPlan = plan;
     store.wizardState.mediaReady = plan.canCompleteSafely;
@@ -152,8 +163,7 @@ export async function validateNewWorldSystemDisk(path: string): Promise<void> {
   } catch (err) {
     if (
       store.wizardState.machineTarget !== "newworld"
-      || store.wizardState.targetDiskPath !== path
-      || (store.wizardState.romOverride ? store.wizardState.romPath : null) !== romOverride
+      || wizardValidationIsStale(asked, wizardValidationKey(store.wizardState.targetDiskPath))
     ) return;
     store.wizardState.mediaReady = false;
     store.wizardState.mediaDetail = errorMessage(err);
@@ -176,7 +186,13 @@ export async function confirmNewWorldImport(): Promise<boolean> {
     return true;
   }
   const plan = store.wizardState.importPlan;
-  if (!plan || !plan.canCompleteSafely) return false;
+  if (!plan || !plan.canCompleteSafely) {
+    // Say why nothing happened. Reaching Review without a usable plan should not be possible,
+    // but when it was (a stale media check), both Create buttons were silently dead.
+    store.wizardError = "Choose an existing system disk and wait for its check to pass before creating this Mac.";
+    store.requestRender();
+    return false;
+  }
   return askConfirm({
     id: "newworld-import-confirm",
     title: `Import ${plan.diskName} as a Managed System Disk?`,
@@ -541,6 +557,11 @@ export async function handleWizardAction(action: string, target: HTMLElement): P
             store.errorBannerVmId = vm.id;
             store.pendingFocusSelector = "#launch-recovery";
             showToast(startErrorDialog("Mac created, but start failed.", explained, false), "error", 15000);
+            // finishSetupAssistant destroys this window, and the dialog above lives in it. Hold
+            // the window until the explanation has been read; the Library banner alone is lost
+            // when the Library window is only being created now and is not listening yet.
+            // wizardBusy stays set meanwhile so Create cannot run a second time.
+            if (store.isAssistantWindow) await errorsDismissed();
           }
         }
 

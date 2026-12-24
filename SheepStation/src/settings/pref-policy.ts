@@ -130,8 +130,8 @@ export function consoleShouldFollowGuestSize(input: ConsoleFollowInput): boolean
  *
  * This is the other half of the old single "follow" switch, split out because the two halves have
  * different risks. Only qualified Ps can request native ATI modes (see above). Fitting the
- * window to the framebuffer only resizes the host window: since #2660 the emulator's ATI surface,
- * and therefore the VNC framebuffer, follows the guest's own mode 1:1, so a window fitted to it shows
+ * window to the framebuffer only resizes the host window: since #2660 the emulator's ATI surface
+ * follows the guest's own mode 1:1, so a window fitted to it shows
  * guest pixels without a second resample. With ATI that is safe whatever the preference says.
  */
 export function consoleFitsWindowToFramebuffer(input: ConsoleFollowInput): boolean {

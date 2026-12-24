@@ -6261,3 +6261,13 @@ mod acceptance_identity_tests {
         assert_eq!(acceptance_vm_library(), None);
     }
 }
+
+#[test]
+fn plain_vm_id_rule_refuses_paths() {
+    for good in ["mac-1", "3f2a9c1e-7b1d-4c58-9a0e-1d2f3a4b5c6d", "My Mac.sheepvm"] {
+        assert!(require_plain_vm_id(good).is_ok(), "{good}");
+    }
+    for bad in ["", ".", "..", "/Applications/Foo.app", "../other", "a/b", "a\\b", "a\0b"] {
+        assert!(require_plain_vm_id(bad).is_err(), "{bad:?}");
+    }
+}

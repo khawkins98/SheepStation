@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { ERROR_DESCRIBED_BY, enqueueError, renderErrorBody } from "./error-modal.ts";
+import { ERROR_DESCRIBED_BY, enqueueError, errorsDismissed, renderErrorBody } from "./error-modal.ts";
 
 /**
  * Only the queue's arithmetic is testable here. Whether the dialog OPENS, takes focus and
@@ -75,5 +75,13 @@ describe("the error dialog body", () => {
     const ids = ERROR_DESCRIBED_BY.split(" ");
     expect(ids[0]).toBe("error-modal-message");
     for (const id of ids) expect(html).toContain(`id="${id}"`);
+  });
+});
+
+describe("errorsDismissed", () => {
+  // Only the idle case is reachable without a DOM: the waiting case needs a real dialog to be
+  // shown and dismissed, which is webview territory like the rest of this seam.
+  it("resolves at once when no error is waiting or on screen", async () => {
+    await expect(errorsDismissed()).resolves.toBeUndefined();
   });
 });
