@@ -30,6 +30,7 @@
 #include "sysdeps.h"
 #include "sys.h"
 #include "prefs.h"
+#include "prefs_parse.h"
 
 
 // Prefs items are stored in a linked list of these nodes
@@ -215,9 +216,14 @@ void PrefsInit(const char *vmdir, int &argc, char **&argv)
 
 			case TYPE_INT32: {
 				int32 size;
-				if (!jit_cache_size)
-					PrefsReplaceInt32(keyword, atoi(value));
-				else if (parse_jit_cache_size(value, true, size))
+				if (!jit_cache_size) {
+					// Same result as the old atoi() for every value that fits;
+					// out-of-range input is reported instead of being undefined.
+					if (prefs_parse_int32(value, true, &size))
+						PrefsReplaceInt32(keyword, size);
+					else
+						fprintf(stderr, "Value for option '%s' does not fit in a 32-bit signed integer: '%s'\n", option, value);
+				} else if (parse_jit_cache_size(value, true, size))
 					PrefsReplaceInt32(keyword, size);
 				else
 					fprintf(stderr, "Invalid value for '%s': '%s' (expected nonnegative KiB or K/M/G size fitting in 32-bit signed bytes)\n", option, value);
@@ -550,12 +556,27 @@ void LoadPrefsFromStream(FILE *f)
 		while (*p && isspace(*p)) p++;
 		char *keyword = line;
 		char *value = p;
+		// A CRLF line ending leaves '\r' on the value: a boolean then
+		// compared unequal to "true" and a path named a file that does not
+		// exist.  No pref value legitimately ends in CR.
+		{
+			size_t value_len = strlen(value);
+			if (value_len > 0 && value[value_len - 1] == '\r')
+				value[value_len - 1] = '\0';
+		}
 		// Look for keyword first in prefs item list
 		const prefs_desc *desc = find_prefs_desc(keyword);
 		if (desc == NULL) {
 			printf("WARNING: Unknown preferences keyword '%s'\n", keyword);
 			continue;
 		}
+
+		// Booleans are matched against the exact text "true", so a trailing
+		// space silently stored false.  Trimmed for booleans only: a string
+		// value (a path) may end in a space on purpose.  The accepted words
+		// are unchanged.
+		if (desc->type == TYPE_BOOLEAN)
+			prefs_trim_trailing_space(value);
 
 		int32 i = 0;
 		if (desc->type == TYPE_INT32) {
@@ -565,14 +586,13 @@ void LoadPrefsFromStream(FILE *f)
 					continue;
 				}
 			} else {
-				char *endptr;
-				i = strtol(value, &endptr, 0);
-				if (*endptr == 'k' || *endptr == 'K')
-					i *= 1024;
-				else if (*endptr == 'm' || *endptr == 'M')
-					i *= 1024 * 1024;
-				else if (*endptr == 'g' || *endptr == 'G')
-					i *= 1024 * 1024 * 1024;
+				// Refuse what used to wrap (prefs_parse.h): keep the
+				// previous value and say so, rather than store e.g. a
+				// negative ramsize for `ramsize 2G`.
+				if (!prefs_parse_int32(value, false, &i)) {
+					fprintf(stderr, "Invalid %s preference: '%s' (does not fit in a 32-bit signed integer; line ignored)\n", keyword, value);
+					continue;
+				}
 			}
 		}
 
