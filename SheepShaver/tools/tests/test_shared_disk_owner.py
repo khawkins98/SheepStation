@@ -186,7 +186,6 @@ BIND_PRELUDE = r'''
 #include <string>
 #include <vector>
 using uint8=uint8_t; using uint16=uint16_t; using uint32=uint32_t; using int16=int16_t;
-typedef long long loff_t;
 enum { DiskRefNum=-63, EMULATOR_ID_2=25185, qLink=0 };
 static std::vector<uint8> ram(65536);
 // Two readers, as in production outside an HLE scope with guest VM on.  The
@@ -221,7 +220,7 @@ static void put8(uint32 p,unsigned v) { ram.at(p)=v; }
 static void put16(uint32 p,unsigned v) { ram.at(p)=v>>8; ram.at(p+1)=v; }
 static void put32(uint32 p,uint32 v) { put16(p,v>>16); put16(p+2,v&0xffff); }
 struct disk_drive_info {
- int num=-1; void *fh=nullptr; loff_t start_byte=0; uint32 num_blocks=0;
+ int num=-1; void *fh=nullptr; int64_t start_byte=0; uint32 num_blocks=0;
  bool to_be_mounted=false, read_only=false; uint32 status=0; bool host_window=false;
  std::string path;
 };
@@ -235,7 +234,7 @@ static bool host_fixed=true, host_inserted=true;
 static void find_hfs_partition(disk_drive_info &info) {
  info.start_byte=partition_blocks?512*96:0; info.num_blocks=partition_blocks;
 }
-static loff_t SysGetFileSize(void *) { return loff_t(host_blocks)*512; }
+static int64_t SysGetFileSize(void *) { return int64_t(host_blocks)*512; }
 static bool SysIsFixedDisk(void *) { return host_fixed; }
 static bool SysIsDiskInserted(void *) { return host_inserted; }
 '''
