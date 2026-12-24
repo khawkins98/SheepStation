@@ -33,6 +33,21 @@ pub fn looks_like_host_path(s: &str) -> bool {
             && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'))
 }
 
+/// Host directory roots treated as the start of a path whatever precedes them.
+const HOST_ROOTS: &[&str] = &[
+    "/Users/",
+    "/Volumes/",
+    "/private/",
+    "/var/",
+    "/tmp/",
+    "/Applications/",
+    "/Library/",
+];
+
+/// How many slash-free words a spaced directory name may contain before the scan gives up.
+/// Bounded so a path followed by a sentence does not redact the whole sentence.
+const MAX_SPACED_WORDS: usize = 4;
+
 /// Scrub host paths embedded in OS/IO error strings or free-form messages.
 pub fn scrub_host_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -40,11 +55,35 @@ pub fn scrub_host_paths(input: &str) -> String {
     let mut i = 0usize;
     while i < bytes.len() {
         let ch = bytes[i];
+        // A `file://` URL puts a slash before the path's own leading slash, and the usual
+        // host roots are recognised after any byte: the predecessor list below is a
+        // heuristic for arbitrary paths and must not be the only thing guarding a home
+        // directory name.
+        let after_file_scheme = ch == b'/' && input[..i].ends_with("file://");
+        let at_host_root = ch == b'/'
+            && HOST_ROOTS
+                .iter()
+                .any(|root| bytes[i..].starts_with(root.as_bytes()));
         let starts_unix_path = ch == b'/'
             && (i == 0
+                || after_file_scheme
+                || at_host_root
                 || matches!(
                     bytes[i - 1],
-                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'[' | b':' | b'='
+                    b' ' | b'\t'
+                        | b'\n'
+                        | b'\r'
+                        | b'"'
+                        | b'\''
+                        | b'('
+                        | b'['
+                        | b':'
+                        | b'='
+                        | b'<'
+                        | b'>'
+                        | b'`'
+                        | b'{'
+                        | b'|'
                 ))
             && bytes.get(i + 1).is_some_and(|next| {
                 next.is_ascii_alphanumeric() || *next == b'.' || *next == b'_' || *next == b'-'
@@ -70,8 +109,21 @@ pub fn scrub_host_paths(input: &str) -> String {
                 }
                 // Consume space-separated macOS directory segments like "Application Support/..."
                 // if the immediately following token continues the same path (contains '/' without starting with '/').
-                if j < bytes.len() && bytes[j] == b' ' {
-                    let next_start = j + 1;
+                // A directory name may hold several spaces ("My Old Macs/disk.img"), so look
+                // past up to MAX_SPACED_WORDS plain words for the token that continues the
+                // path. Stopping at the first slash-free word used to emit the rest of the
+                // path verbatim. A word ending in ':' closes the path (an error message
+                // follows), which keeps ordinary prose after a path from being swallowed.
+                let mut cursor = j;
+                let mut continued = None;
+                for _ in 0..MAX_SPACED_WORDS {
+                    if cursor >= bytes.len() || bytes[cursor] != b' ' {
+                        break;
+                    }
+                    if cursor > 0 && bytes[cursor - 1] == b':' {
+                        break;
+                    }
+                    let next_start = cursor + 1;
                     let mut next_end = next_start;
                     while next_end < bytes.len()
                         && !matches!(
@@ -81,16 +133,24 @@ pub fn scrub_host_paths(input: &str) -> String {
                     {
                         next_end += 1;
                     }
-                    if next_end > next_start
-                        && bytes[next_start] != b'/'
-                        && bytes[next_start] != b'\\'
-                        && bytes[next_start..next_end]
-                            .iter()
-                            .any(|&b| b == b'/' || b == b'\\')
+                    if next_end == next_start
+                        || bytes[next_start] == b'/'
+                        || bytes[next_start] == b'\\'
                     {
-                        j = next_end;
-                        continue;
+                        break;
                     }
+                    if bytes[next_start..next_end]
+                        .iter()
+                        .any(|&b| b == b'/' || b == b'\\')
+                    {
+                        continued = Some(next_end);
+                        break;
+                    }
+                    cursor = next_end;
+                }
+                if let Some(next_end) = continued {
+                    j = next_end;
+                    continue;
                 }
                 break;
             }
@@ -298,6 +358,29 @@ mod tests {
         assert_eq!(sanitized["roots"][0]["name"], "Projects");
         assert_eq!(sanitized["roots"][0]["cnid"], 42);
         assert_eq!(sanitized["roots"][0]["read_only"], true);
+    }
+
+    #[test]
+    fn scrub_host_paths_covers_spaced_segments_and_file_urls() {
+        let spaced = scrub_host_paths("open failed: /Users/ken/My Old Macs/disk.img");
+        assert_eq!(spaced, "open failed: <redacted-path>");
+        let url = scrub_host_paths("cannot load file:///Users/ken/x.img now");
+        assert!(!url.contains("Users") && !url.contains("ken"), "{url}");
+        let other_root = scrub_host_paths("see file:///home/ken/x.img");
+        assert!(!other_root.contains("ken"), "{other_root}");
+        for lead in ["<", "`", "{", "|", ">"] {
+            let out = scrub_host_paths(&format!("at {lead}/opt/ken/secret.img"));
+            assert!(!out.contains("ken"), "{out}");
+        }
+        let glued = scrub_host_paths("x/Users/ken/a.img");
+        assert!(!glued.contains("ken"), "{glued}");
+        // A message after the path survives: the ':' closes the path.
+        assert_eq!(
+            scrub_host_paths("/Users/ken/a.img: No such file or directory in a/b"),
+            "<redacted-path> No such file or directory in a/b"
+        );
+        // Text without a path is untouched.
+        assert_eq!(scrub_host_paths("read/write error on Mac HD"), "read/write error on Mac HD");
     }
 
     #[test]
