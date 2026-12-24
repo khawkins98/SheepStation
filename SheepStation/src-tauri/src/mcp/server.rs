@@ -20,13 +20,46 @@ use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MAX_SUN_PATH_BYTES: usize = 100;
 const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// The only frame accepted before authentication is `mcp/authenticate` with a pairing token,
+/// a few hundred bytes. The 4 MiB request limit must not apply to a peer that has proved
+/// nothing yet.
+const MAX_AUTH_LINE_BYTES: usize = 16 * 1024;
+/// Total time a peer gets to complete the handshake. A per-read timeout alone lets a peer
+/// hold a thread forever by sending one byte every few seconds.
+const AUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a blocked handshake read wakes to check the deadline.
+const AUTH_READ_SLICE: Duration = Duration::from_millis(500);
+/// Connections allowed to sit in the handshake at once. Each holds a thread; real clients
+/// authenticate in milliseconds, so this only bounds a same-user process that opens
+/// connections and never authenticates. Authenticated connections are not counted.
+const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 16;
+
+/// One handshake slot, released when the connection authenticates or closes.
+struct PreAuthSlot(Arc<AtomicUsize>);
+
+impl PreAuthSlot {
+    fn try_acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        counter
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(counter)))
+    }
+}
+
+impl Drop for PreAuthSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ResolvedSocketPaths {
@@ -279,6 +312,7 @@ impl McpServerHandle {
             .name("ss-mcp-listener".to_string())
             .spawn(move || {
                 let mut workers: Vec<JoinHandle<()>> = Vec::new();
+                let pre_auth = Arc::new(AtomicUsize::new(0));
                 while !stop_bg.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _addr)) => {
@@ -286,12 +320,19 @@ impl McpServerHandle {
                                 let _ = stream.shutdown(Shutdown::Both);
                                 break;
                             }
+                            let Some(slot) = PreAuthSlot::try_acquire(
+                                &pre_auth,
+                                MAX_UNAUTHENTICATED_CONNECTIONS,
+                            ) else {
+                                let _ = stream.shutdown(Shutdown::Both);
+                                continue;
+                            };
                             let svc = Arc::clone(&services);
                             let reg = Arc::clone(&reg_bg);
                             let stop_conn = Arc::clone(&stop_bg);
                             if let Ok(worker) = thread::Builder::new()
                                 .name("ss-mcp-conn".to_string())
-                                .spawn(move || handle_connection(stream, svc, reg, stop_conn))
+                                .spawn(move || handle_connection(stream, svc, reg, stop_conn, slot))
                             {
                                 workers.retain(|w| !w.is_finished());
                                 workers.push(worker);
@@ -396,19 +437,51 @@ fn send_jsonrpc_error(
 }
 
 fn read_limited_line<R: BufRead>(reader: &mut R, buf: &mut String) -> io::Result<usize> {
+    read_bounded_line(reader, buf, MAX_RPC_LINE_BYTES, None)
+}
+
+/// Read one newline-terminated frame of at most `max_bytes`. With a `deadline`, a read that
+/// times out is retried until the deadline passes, so the limit covers the whole frame and
+/// not each read; without one, a read timeout is returned to the caller as before.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+    max_bytes: usize,
+    deadline: Option<Instant>,
+) -> io::Result<usize> {
     buf.clear();
     let mut raw = Vec::new();
     loop {
-        let available = reader.fill_buf()?;
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "JSON-RPC frame not completed before the deadline",
+            ));
+        }
+        let available = match reader.fill_buf() {
+            Ok(available) => available,
+            Err(err)
+                if deadline.is_some()
+                    && matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         if available.is_empty() {
             break;
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             let take = pos + 1;
-            if raw.len() + take > MAX_RPC_LINE_BYTES {
+            if raw.len() + take > max_bytes {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "JSON-RPC frame exceeds 4 MiB limit",
+                    "JSON-RPC frame exceeds its size limit",
                 ));
             }
             raw.extend_from_slice(&available[..take]);
@@ -416,10 +489,10 @@ fn read_limited_line<R: BufRead>(reader: &mut R, buf: &mut String) -> io::Result
             break;
         }
         let len = available.len();
-        if raw.len() + len > MAX_RPC_LINE_BYTES {
+        if raw.len() + len > max_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "JSON-RPC frame exceeds 4 MiB limit",
+                "JSON-RPC frame exceeds its size limit",
             ));
         }
         raw.extend_from_slice(available);
@@ -438,6 +511,27 @@ fn read_limited_line<R: BufRead>(reader: &mut R, buf: &mut String) -> io::Result
 }
 
 #[cfg(test)]
+pub(crate) fn read_auth_line_for_test<R: BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+    deadline: Instant,
+) -> io::Result<usize> {
+    read_bounded_line(reader, buf, MAX_AUTH_LINE_BYTES, Some(deadline))
+}
+
+#[cfg(test)]
+pub(crate) fn pre_auth_slots_for_test(limit: usize, attempts: usize) -> usize {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let held: Vec<_> = (0..attempts)
+        .filter_map(|_| PreAuthSlot::try_acquire(&counter, limit))
+        .collect();
+    let granted = held.len();
+    drop(held);
+    assert_eq!(counter.load(Ordering::Acquire), 0);
+    granted
+}
+
+#[cfg(test)]
 pub(crate) fn read_limited_line_for_test<R: BufRead>(
     reader: &mut R,
     buf: &mut String,
@@ -450,6 +544,7 @@ fn handle_connection(
     services: Arc<ToolServices>,
     registry: Arc<ConnectionRegistry>,
     stop: Arc<AtomicBool>,
+    pre_auth_slot: PreAuthSlot,
 ) {
     let expected_uid = unsafe { libc::geteuid() };
     let Ok(peer_uid) = peer_uid_of(&stream) else {
@@ -475,8 +570,11 @@ fn handle_connection(
     }
 
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    // Short read slices so the handshake deadline below is checked even when the peer
+    // sends nothing; the deadline, not the slice, is the limit.
+    let _ = stream.set_read_timeout(Some(AUTH_READ_SLICE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let auth_deadline = Instant::now() + AUTH_HANDSHAKE_TIMEOUT;
 
     let read_stream = match stream.try_clone() {
         Ok(s) => s,
@@ -490,7 +588,12 @@ fn handle_connection(
         AuthenticatedClient,
         RegisteredConnectionGuard,
         Arc<ActiveConnection>,
-    ) = match read_limited_line(&mut reader, &mut line) {
+    ) = match read_bounded_line(
+        &mut reader,
+        &mut line,
+        MAX_AUTH_LINE_BYTES,
+        Some(auth_deadline),
+    ) {
         Ok(0) | Err(_) => {
             let _ = stream.shutdown(Shutdown::Both);
             return;
@@ -620,6 +723,9 @@ fn handle_connection(
         let _ = stream.shutdown(Shutdown::Both);
         return;
     }
+
+    // Authenticated: this connection no longer counts against the handshake limit.
+    drop(pre_auth_slot);
 
     // Switch back to blocking reads without short idle timeout once authenticated.
     let _ = stream.set_read_timeout(None);
