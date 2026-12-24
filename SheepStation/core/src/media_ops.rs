@@ -1635,7 +1635,8 @@ pub fn detach_native_hfsplus(state_path: &Path) -> Result<(), String> {
     if !device.starts_with("/dev/disk") {
         return Err("private mount state has no safe exact device identity; ownership is uncertain and the image must not be returned to the guest".into());
     }
-    #[cfg(test)]
+    // The shell recovery test links core as a dependency, without its cfg(test).
+    #[cfg(any(test, feature = "test-support"))]
     if std::env::var("NS_NATIVE_HFSPLUS_FAULT").as_deref() == Ok("detach") {
         return Err("simulated detach failure".into());
     }
