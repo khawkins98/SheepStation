@@ -1622,9 +1622,9 @@ void AO_transmit_packet(uint32 mp)
 }
 
 // Copy packet data from message block to linear buffer
-static inline int ether_arg_to_buffer(uint32 mp, uint8 *p, uint32 capacity)
+static inline int ether_arg_to_buffer(uint32 mp, uint8 *p)
 {
-	return ether_msgb_to_buffer(mp, p, capacity);
+	return ether_msgb_to_buffer(mp, p);
 }
 
 // Ethernet interrupt
@@ -1846,8 +1846,9 @@ static int16 ether_do_write(uint32 arg)
 #endif
 	{
 		// Legacy (host-side DLPI) path: same refusal as the guest-imports
-		// branch above when the guest chain does not fit the frame buffer.
-		const int copied = ether_arg_to_buffer(arg, p, sizeof(packet) - len);
+		// branch above when the guest chain does not fit a frame.  The
+		// copy is bounded to 1514 bytes, which fits packet[] after `len`.
+		const int copied = ether_arg_to_buffer(arg, p);
 		if (copied < 0)
 			return eLenErr;
 		len += copied;

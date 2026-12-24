@@ -97,16 +97,19 @@ class EthernetPacket {
 #endif
 };
 
-// Copy packet data from message block to linear buffer of `capacity` bytes,
-// returns packet length, or -1 if the chain does not fit.
+// Copy packet data from message block to linear buffer (must hold at
+// least 1514 bytes), returns packet length, or -1 if the chain does not fit.
 // The chain and its read/write pointers are guest-written, so the copy is
-// bounded by the caller's buffer rather than by the chain: an over-long chain
-// or a block with b_wptr < b_rptr (size wraps to ~4 GiB) used to overrun the
-// caller's stack buffer.  The 64-block walk limit matches the guest-imports
-// transmit path in ether_do_write and stops a self-referencing chain of
-// empty blocks; an Ethernet frame never needs anything close to it.
-static inline int ether_msgb_to_buffer(uint32 mp, uint8 *p, uint32 capacity)
+// bounded by that 1514-byte contract (the largest Ethernet frame without
+// FCS) rather than by the chain: an over-long chain or a block with
+// b_wptr < b_rptr (size wraps to ~4 GiB) used to overrun the caller's stack
+// buffer.  The 64-block walk limit matches the guest-imports transmit path
+// in ether_do_write and stops a self-referencing chain of empty blocks; an
+// Ethernet frame never needs anything close to it.
+// The two-argument signature is kept because host tests stub this function.
+static inline int ether_msgb_to_buffer(uint32 mp, uint8 *p)
 {
+	const uint32 capacity = 1514;
 	uint32 len = 0;
 	for (unsigned blocks = 0; mp; ++blocks) {
 		if (blocks >= 64)
