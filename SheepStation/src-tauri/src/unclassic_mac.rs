@@ -2,7 +2,10 @@
 //! startup disk and boot transitions. The companion supplies disposable
 //! UnClassic volume media and sockets, never a path to the Mac's writable disk.
 use crate::vm;
-use serde::{Deserialize, Serialize};
+pub(crate) use crate::unclassic_model::MIN_UNCLASSIC_RAM_MB;
+use crate::unclassic_model::{
+    format_approval_reply, parse_approval_request, valid_token, ApprovalRequest, Installation,
+};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -58,22 +61,6 @@ pub(crate) fn wait_for_reapers(timeout: Duration) -> bool {
     true
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Installation {
-    pub enabled: bool,
-    pub(crate) token: String,
-}
-
-#[cfg(test)]
-impl Installation {
-    pub(crate) fn test_stub(enabled: bool) -> Option<Self> {
-        Some(Self {
-            enabled,
-            token: "a".repeat(32),
-        })
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn unclassic_availability(window: tauri::WebviewWindow) -> &'static str {
     if window.label() != "setup-assistant" {
@@ -114,68 +101,6 @@ pub(crate) fn install() -> Result<Installation, String> {
         }
     }
     Err("UnClassic could not verify the installed Linux runtime. Install the UnClassic Linux Runtime in SheepStation Settings or clear Install UnClassic.".into())
-}
-
-fn valid_token(token: &str) -> bool {
-    token.len() == 32
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct ApprovalRequest {
-    pub id: u64,
-    pub op: String,
-    pub flatpak_id: String,
-    #[serde(default)]
-    pub title: String,
-}
-
-pub(crate) fn valid_flatpak_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 255 || id.contains("..") {
-        return false;
-    }
-    let parts: Vec<&str> = id.split('.').collect();
-    if parts.len() < 3 {
-        return false;
-    }
-    for (idx, part) in parts.iter().enumerate() {
-        let b = part.as_bytes();
-        if b.is_empty() {
-            return false;
-        }
-        let first_ok = if idx == 0 {
-            b[0].is_ascii_alphabetic() || b[0] == b'_'
-        } else {
-            b[0].is_ascii_alphanumeric() || b[0] == b'_'
-        };
-        if !first_ok
-            || !b[1..]
-                .iter()
-                .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-        {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn parse_approval_request(line: &str) -> Option<ApprovalRequest> {
-    let raw = line.trim().strip_prefix("APPROVAL_REQ ")?;
-    let req: ApprovalRequest = serde_json::from_str(raw).ok()?;
-    if req.id == 0 || (req.op != "install" && req.op != "remove") {
-        return None;
-    }
-    if !valid_flatpak_id(&req.flatpak_id) {
-        return None;
-    }
-    Some(req)
-}
-
-pub(crate) fn format_approval_reply(id: u64, approved: bool) -> String {
-    let reply = serde_json::json!({ "id": id, "approved": approved }).to_string();
-    format!("APPROVAL_RES {reply}\n")
 }
 
 pub(crate) fn approval_dialog_copy(req: &ApprovalRequest) -> (String, String, &'static str) {
@@ -237,8 +162,6 @@ impl Drop for Session {
         }
     }
 }
-
-pub(crate) const MIN_UNCLASSIC_RAM_MB: u32 = 128;
 
 pub(crate) fn eligible_profile(profile: &vm::VmProfile) -> bool {
     profile.machine_target == "newworld"

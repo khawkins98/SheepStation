@@ -2,7 +2,7 @@
 
 use sheepstation_core::{
     apm, ata_driver, boot_admission, error, hfs_classic, hfs_receipt, mac_roman, native_target,
-    preformat, prefs,
+    preformat, prefs, unclassic_model,
 };
 
 mod emulator_locator;

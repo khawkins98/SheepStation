@@ -98,7 +98,7 @@ pub(crate) fn create_vm_impl(mut request: CreateVmRequest) -> Result<VmProfile, 
             run_newworld_preflight(source, Some(&env))?;
         }
     }
-    vm::create_profile(&request)
+    vm::create_profile_with_installer(&request, unclassic_mac::install)
 }
 
 pub(crate) fn delete_vm_for_state(id: &str, state: &AppState) -> Result<(), String> {
