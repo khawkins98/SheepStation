@@ -3,9 +3,9 @@
 from pathlib import Path
 
 
-SOURCE = (Path(__file__).resolve().parents[2] / "src/Unix/main_unix.cpp").read_text()
-QUIT = SOURCE[SOURCE.index("static void Quit(void)"):
-              SOURCE.index("/*\n *  Initialize Kernel Data segments", SOURCE.index("static void Quit(void)"))]
+SOURCE = (Path(__file__).resolve().parents[2] / "src/Unix/unix_lifecycle.cpp").read_text()
+QUIT = SOURCE[SOURCE.index("void Quit(void)"):
+              SOURCE.index("/*\n *  Jump into Mac ROM", SOURCE.index("void Quit(void)"))]
 
 
 def test_cursor_probe_reports_and_disarms_before_guest_memory_teardown():

@@ -58,6 +58,7 @@ from sse2e.vnc import RpcConsole, Vnc  # noqa: E402
 SHEEP = TOOLS_DIR / "sheep"
 APM_TOOL = TOOLS_DIR / "apm-tool"
 EMULATOR = SHEEPSHAVER / "src" / "Unix" / "SheepShaver"
+_REAL_POPEN = subprocess.Popen
 LEGACY_BENCH = Path("/Users/Shared/macemu/e2e-macos9-mini-boot.dsk")
 BENCHMARK_PROFILE = "newworld-e2e"
 
@@ -83,8 +84,7 @@ HOST_EXCLUSIVE_PLUMBING_ENV = frozenset({
 FULL_COPY_HEADROOM = 8 << 30
 SU_MODES = ("off", "as-installed")
 
-# C2.0 RPC method ID for CPU-thread atomic UI snapshot mailbox (PR 1c).
-METHOD_UI_SNAPSHOT = 17
+from sse2e._rpc_schema import METHOD_UI_SNAPSHOT  # noqa: E402
 
 READY_MARKER = "[READY] desktop settled"
 RESET_ACK_MARKER = "[CUDA] authentic guest RESET acknowledged"
@@ -172,10 +172,13 @@ class CloneRefused(RuntimeError):
 
 def _host_processes() -> dict[int, dict[str, object]]:
     """Return a process census with cumulative CPU time, never ps's averaged %CPU."""
-    proc = subprocess.run(
-        ["ps", "-ww", "-axo", "pid=,ppid=,time=,stat=,command="],
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["ps", "-ww", "-axo", "pid=,ppid=,time=,stat=,command="],
+            capture_output=True, text=True, errors="replace", timeout=30, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HostExclusiveError("host process census timed out") from exc
     if proc.returncode != 0:
         raise HostExclusiveError("host process census failed")
     processes: dict[int, dict[str, object]] = {}
@@ -401,10 +404,10 @@ def _pid_is_ancestor(pid: int) -> bool:
             parent = int(
                 subprocess.run(
                     ["ps", "-o", "ppid=", "-p", str(cursor)],
-                    capture_output=True, text=True,
+                    capture_output=True, text=True, errors="replace", timeout=30,
                 ).stdout.strip() or 0
             )
-        except ValueError:
+        except (ValueError, subprocess.TimeoutExpired):
             return False
         if parent == cursor:
             return False
@@ -1224,6 +1227,15 @@ class LifecycleLeaseGuard:
         reader.thread.join(timeout=2.0)
 
 
+def _kill_process_group(pgid: int, sig: int) -> None:
+    if pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def stop_unbound_relay(
     proc: subprocess.Popen[str], reader: "OutputReader | None", timeout: float = 15.0,
 ) -> str:
@@ -1324,9 +1336,13 @@ def _ancestor_pids() -> set[int]:
     pid = os.getppid()
     while pid > 1 and pid not in ancestors:
         ancestors.add(pid)
-        parent = subprocess.run(
-            ["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True,
-        )
+        try:
+            parent = subprocess.run(
+                ["ps", "-o", "ppid=", "-p", str(pid)],
+                capture_output=True, text=True, errors="replace", timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            break
         if parent.returncode != 0 or not parent.stdout.strip().isdigit():
             break
         pid = int(parent.stdout.strip())
@@ -1656,13 +1672,13 @@ def resolve_console_transport(
     console_transport: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> str:
-    """Resolve console transport ('vnc', 'shm', or 'rpc'), defaulting to 'vnc'."""
+    """Resolve console transport ('shm', 'rpc', or 'vnc'), defaulting to 'shm'."""
     if console_transport is not None:
         raw = str(console_transport).strip()
     else:
         source = os.environ if environ is None else environ
         raw = source.get(CONSOLE_TRANSPORT_ENV, "").strip()
-    value = raw.lower() if raw else "vnc"
+    value = raw.lower() if raw else "shm"
     if value not in CONSOLE_TRANSPORTS:
         raise ValueError(
             f"unknown console_transport {raw!r}; expected one of {CONSOLE_TRANSPORTS}"
@@ -1686,6 +1702,7 @@ def attach_console(
     expected_peer_pid: int | None = None,
     timeout: float = 5.0,
     owns_rpc: bool = False,
+    epoch: int = 0,
     rpc_console_factory: Callable[..., Any] | None = None,
 ) -> RpcConsole:
     """Construct an ``RpcConsole`` for ``shm``/``rpc`` transports."""
@@ -1693,25 +1710,127 @@ def attach_console(
     if transport == "vnc":
         raise ValueError("session.attach_console() requires 'shm' or 'rpc' console_transport")
     if rpc_console_factory is not None:
-        return rpc_console_factory(
+        console = rpc_console_factory(
             rpc_client,
             session_id=session_id,
             expected_peer_pid=expected_peer_pid,
             timeout=timeout,
         )
+        set_epoch = getattr(console, "set_lifecycle_epoch", None)
+        if callable(set_epoch):
+            set_epoch(epoch)
+        return console
     return RpcConsole(
         rpc_client,
         session_id=session_id,
         expected_peer_pid=expected_peer_pid,
         timeout=timeout,
         owns_rpc=owns_rpc,
+        epoch=epoch,
     )
+
+
+def attach_slot_console(
+    runner: Any,
+    *,
+    timeout: float = 15.0,
+    guarded: bool = True,
+    wait_fn: Callable[[int], Any] | None = None,
+    vnc_factory: Callable[..., Any] | None = None,
+    guarded_factory: Callable[[Any, Any], Any] | None = None,
+    missing_vnc_message: str | None = None,
+) -> Any:
+    """Attach the configured console for a ``SlotRunner`` (or mock runner in tests)."""
+    if resolve_console_transport() == "vnc":
+        port = runner.vnc_port()
+        ok = port > 0 and (wait_fn(port) if wait_fn is not None else wait_for_port(port, timeout=timeout))
+        if not ok:
+            raise RuntimeError(missing_vnc_message or f"VNC port {port} did not accept connections")
+        factory = Vnc if vnc_factory is None else vnc_factory
+        if guarded_factory is None and guarded and hasattr(runner, "action"):
+            client = runner.action(lambda: factory(port=port))
+        else:
+            client = factory(port=port)
+        if not guarded:
+            return client
+        if guarded_factory is not None:
+            return guarded_factory(runner, client)
+        return runner.guarded_client(client)
+    return runner.attach_console(timeout=timeout, guarded=guarded)
 
 
 def _apply_console_transport_env(extra_env: dict[str, str], transport: str) -> None:
     if transport in ("shm", "rpc"):
         extra_env.setdefault("NS_CONSOLE_OWNER_PID", str(os.getpid()))
         extra_env.setdefault("NS_CONSOLE_MANAGED", "1")
+
+
+def apply_console_transport_env(
+    extra_env: dict[str, str],
+    console_transport: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve and apply host console-ownership env vars when transport is shm/rpc."""
+    transport = resolve_console_transport(console_transport, environ)
+    _apply_console_transport_env(extra_env, transport)
+    return transport
+
+
+def open_console_for_log(
+    boot_log: Path,
+    *,
+    timeout: float = 15.0,
+    expected_peer_pid: int | None = None,
+    legacy_port: int | None = None,
+    console_transport: str | None = None,
+    session_id: int = 1,
+    epoch: int = 0,
+    environ: Mapping[str, str] | None = None,
+    rpc_console_factory: Callable[..., Any] | None = None,
+    vnc_factory: Callable[..., Any] | None = None,
+    wait_for_vnc: bool = True,
+    port_waiter: Callable[[int, float], bool] | None = None,
+) -> Any:
+    """Attach the active console (``vnc`` or ``shm``/``rpc``) from a boot.log."""
+    transport = resolve_console_transport(console_transport, environ)
+    if transport == "vnc":
+        port = legacy_port if legacy_port is not None else vnc_port_from_log(boot_log)
+        waiter = wait_for_port if port_waiter is None else port_waiter
+        if port <= 0 or (wait_for_vnc and not waiter(port, timeout=timeout)):
+            raise RuntimeError(f"session VNC port {port} did not accept connections")
+        factory = Vnc if vnc_factory is None else vnc_factory
+        return factory(port=port)
+    deadline = time.monotonic() + float(timeout)
+    endpoint: Path | None = None
+    while True:
+        if boot_log.exists():
+            endpoint = rpc.socket_path_from_log(
+                boot_log.read_text(encoding="utf-8", errors="replace")
+            )
+            if endpoint is not None:
+                break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"C2.0 RPC endpoint missing in {boot_log}")
+        time.sleep(0.1)
+    remaining = max(0.5, deadline - time.monotonic())
+    rpc_client = rpc.RpcClient.connect(endpoint, timeout=remaining)
+    try:
+        return attach_console(
+            rpc_client,
+            console_transport=transport,
+            session_id=session_id,
+            expected_peer_pid=expected_peer_pid,
+            timeout=remaining,
+            owns_rpc=True,
+            epoch=epoch,
+            rpc_console_factory=rpc_console_factory,
+        )
+    except Exception:
+        try:
+            rpc_client.close()
+        except Exception:
+            pass
+        raise
 
 
 def _callable_accepts_kwarg(fn: Any, name: str) -> bool:
@@ -1834,6 +1953,7 @@ class SlotRunner:
         self.timeout = timeout
         self.slot_exclusive = slot_exclusive
         self.proc: subprocess.Popen[str] | None = None
+        self._pgid: int | None = None
         self.run_dir: Path | None = None
         self.guard: LifecycleLeaseGuard | None = None
         self.label = f"workload-{uuid.uuid4().hex}"
@@ -1936,6 +2056,13 @@ class SlotRunner:
             bufsize=1,
             pass_fds=self.native.pass_fds if self.native else (),
             env=process_env,
+            start_new_session=True,
+        )
+        pid = getattr(self.proc, "pid", None)
+        self._pgid = (
+            pid
+            if isinstance(self.proc, _REAL_POPEN) and isinstance(pid, int) and pid > 0
+            else None
         )
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -2356,6 +2483,28 @@ class SlotRunner:
         )
         return int(value) if value and value.isdigit() else 0
 
+    def attach_console(
+        self,
+        timeout: float = 15.0,
+        *,
+        guarded: bool = True,
+        legacy_port: int | None = None,
+    ):
+        """Attach the configured console backend (``vnc`` or ``shm``/``rpc``) for this slot."""
+        if self.run_dir is None:
+            raise LifecycleLeaseError("slot run has no bound run_dir")
+        resolved_port = legacy_port
+        if resolved_port is None and self.console_transport == "vnc":
+            resolved_port = self.vnc_port()
+        client = open_console_for_log(
+            self.run_dir / "boot.log",
+            timeout=timeout,
+            expected_peer_pid=self._emulator_pid(),
+            legacy_port=resolved_port,
+            console_transport=self.console_transport,
+        )
+        return self.guarded_client(client) if guarded else client
+
     def _emulator_pid(self) -> int:
         self.verify()
         assert self.guard is not None
@@ -2414,25 +2563,63 @@ class SlotRunner:
             result["cleanup_pending"] = str(work)
             print(f"relay still running; retained private clone at {work}")
 
-    def terminate(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
-            return
-        if self.guard is not None:
-            try:
-                self.verify()
-            except LifecycleLeaseError:
-                return
-        self.proc.terminate()
+    def _lease_permits_signal(self, *, pgid: int | None = None, allow_exited: bool = False) -> bool:
+        if self.guard is None:
+            return True
         try:
-            self.proc.wait(timeout=15.0)
-        except subprocess.TimeoutExpired:
-            if self.guard is not None:
+            self.verify()
+            return True
+        except LifecycleLeaseExited:
+            return allow_exited
+        except LifecycleLeaseError:
+            if not allow_exited or pgid is None:
+                return False
+            # If the relay (invocation_pid) exited and reparented our wrapper/emulator
+            # to PID 1, revalidate_lifecycle_lease rejects _is_descendant even though
+            # the pinned lease still belongs to this run's dedicated session PGID.
+            identity = self.guard.identity
+            try:
+                lease = newworld.key_value_file(identity.lease_path)
+            except OSError:
+                return False
+            if (
+                lease.get("label") != identity.label
+                or lease.get("start") != str(identity.start)
+                or lease.get("rundir") != identity.rundir_text
+                or Path(lease.get("binary", "") or "/dev/null").resolve() != identity.binary
+            ):
+                return False
+            for pid in (identity.wrapper_pid, identity.emulator_pid):
                 try:
-                    self.verify()
-                except LifecycleLeaseError:
-                    return
-            self.proc.kill()
-            self.proc.wait(timeout=5.0)
+                    if os.getpgid(pid) == pgid:
+                        return True
+                except OSError:
+                    continue
+            return False
+
+    def terminate(self) -> None:
+        if self.proc is None:
+            return
+        pgid = getattr(self, "_pgid", None)
+        self._pgid = None
+        if self.proc.poll() is not None:
+            if pgid is not None and self._lease_permits_signal(pgid=pgid, allow_exited=True):
+                _kill_process_group(pgid, signal.SIGKILL)
+            return
+        if not self._lease_permits_signal(pgid=pgid, allow_exited=False):
+            return
+        try:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=15.0)
+            except subprocess.TimeoutExpired:
+                if pgid is not None:
+                    _kill_process_group(pgid, signal.SIGKILL)
+                self.proc.kill()
+                self.proc.wait(timeout=5.0)
+        finally:
+            if pgid is not None:
+                _kill_process_group(pgid, signal.SIGKILL)
 
 
 class LeaseBoundClient:
@@ -2804,6 +2991,19 @@ class GuestSession:
             return int(peer_fn())
         return None
 
+    def _invalidate_console_client(self, reason: str, detail: str = "") -> None:
+        if self._console_client is None:
+            return
+        raw = getattr(self._console_client, "client", self._console_client)
+        inv = getattr(raw, "invalidate", None)
+        if callable(inv):
+            inv(reason=reason, detail=detail)
+        try:
+            self._console_client.close()
+        except Exception:
+            pass
+        self._console_client = None
+
     def attach_console(
         self,
         timeout: float | None = None,
@@ -2827,19 +3027,41 @@ class GuestSession:
             else self.attach_rpc(timeout=effective_timeout)
         )
         expected_pid = self._expected_console_peer_pid(rpc_client)
+        # _attach_guarded_client wraps the returned RpcConsole in LeaseBoundClient;
+        # unwrap any LeaseBoundClient around rpc_client so per-keystroke RPCs
+        # inside type_text/key do not spawn 2*N ps(1) subprocesses mid-chord.
+        raw_rpc = rpc_client.client if isinstance(rpc_client, LeaseBoundClient) else rpc_client
 
         def _make_console():
             return attach_console(
-                rpc_client,
+                raw_rpc,
                 console_transport=self.console_transport,
                 session_id=self.console_session_id,
                 expected_peer_pid=expected_pid,
                 timeout=effective_timeout,
                 owns_rpc=False,
+                epoch=self.epoch,
                 rpc_console_factory=self._rpc_console_factory,
             )
 
         return self._attach_guarded_client("_console_client", _make_console)
+
+    def reconnect_console(
+        self,
+        timeout: float | None = None,
+        *,
+        legacy_port: int | None = None,
+        reconnect_rpc: bool = False,
+    ):
+        """Invalidate/close any prior console handle and attach a fresh one for this epoch."""
+        self._invalidate_console_client("reconnect", "console reconnected")
+        if reconnect_rpc and self._rpc_client is not None:
+            try:
+                self._rpc_client.close()
+            except Exception:
+                pass
+            self._rpc_client = None
+        return self.attach_console(timeout=timeout, legacy_port=legacy_port)
 
     def attach_vnc(self, timeout: float = 15.0, *, legacy_port: int | None = None):
         """Wait for the session's VNC port and attach a ``LeaseBoundClient``."""
@@ -2940,6 +3162,13 @@ class GuestSession:
 
         self.epoch += 1
         self._epoch_offset = gen1_offset
+        if self.console_transport != "vnc" or self._console_client is not None:
+            self._invalidate_console_client(
+                "restart",
+                f"guest restarted to epoch {self.epoch}",
+            )
+            if self.console_transport != "vnc":
+                self.console_session_id += 1
         record = RestartEpoch(
             epoch=self.epoch,
             start_offset=gen0_offset,
@@ -2973,6 +3202,7 @@ class GuestSession:
             policy=policy,
         )
         exit_code = self.runner.wait(wait_timeout if wait_timeout is not None else max(30.0, timeout))
+        self._invalidate_console_client("exit", "guest shutdown completed")
         log_text = self.log_text()
         current_text = log_text[self._epoch_offset:]
         powerdown = _has_powerdown_ack(current_text)
@@ -2996,12 +3226,7 @@ class GuestSession:
 
     def close(self) -> None:
         try:
-            if self._console_client is not None:
-                try:
-                    self._console_client.close()
-                except Exception:
-                    pass
-                self._console_client = None
+            self._invalidate_console_client("exit", "guest session closed")
             if self._vnc_client is not None:
                 try:
                     self._vnc_client.close()

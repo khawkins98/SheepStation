@@ -21,6 +21,22 @@ enum MMIORegionKind {
 	MMIO_TRAPPED_SPARSE = 2  // trapped range outside the legacy hull
 };
 
+// Lock-acquisition rank for MMIO regions. When multiple region locks are
+// nested on a thread, rank must strictly increase:
+//   ALIAS (10) < DBDMA/VIA (20) < ATA/GPIO/DEVICE (30) < OPENPIC (40)
+// Enforcing DBDMA < ATA < OPENPIC and VIA < GPIO < OPENPIC in debug builds
+// (#ifndef NDEBUG) catches deadlocks at the first inverted nesting edge.
+enum MMIORegionLockRank {
+	MMIO_LOCK_RANK_UNRANKED = 0,
+	MMIO_LOCK_RANK_ALIAS    = 10,
+	MMIO_LOCK_RANK_DBDMA    = 20,
+	MMIO_LOCK_RANK_VIA      = 20,
+	MMIO_LOCK_RANK_ATA      = 30,
+	MMIO_LOCK_RANK_GPIO     = 30,
+	MMIO_LOCK_RANK_DEVICE   = 30,
+	MMIO_LOCK_RANK_OPENPIC  = 40
+};
+
 struct MMIODevice {
 	const char *name;
 	void *opaque;
@@ -68,6 +84,10 @@ extern void MMIOBusSetIdleSleep(MMIOBusIdleSleepFn fn);
 // is allowed only if fully contained (most-specific wins); else returns false.
 extern bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind,
                             const MMIODevice *dev);
+extern bool MMIOBusRegisterRanked(uint32_t base, uint32_t size,
+                                  MMIORegionKind kind, const MMIODevice *dev,
+                                  MMIORegionLockRank rank);
+extern MMIORegionLockRank MMIOBusRegionRank(int region_index);
 
 // Pre-reserve a toggleable sparse region at cold single-threaded startup
 // before MMIOBusActivate(). Starts disarmed (active=0, empty sparse interval
@@ -249,9 +269,11 @@ extern bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque);
 // This is not a device-address resolution token and never falls back to lookup.
 class MMIOPinnedRegionLock {
 public:
-	MMIOPinnedRegionLock() : lock_(NULL) {}
+	MMIOPinnedRegionLock() : lock_(NULL), region_(NULL), rank_(MMIO_LOCK_RANK_UNRANKED) {}
 private:
 	void *lock_;
+	const void *region_;
+	MMIORegionLockRank rank_;
 	friend bool MMIOBusPinRegionLock(uint32_t, uint32_t, MMIOPinnedRegionLock *);
 	friend bool MMIOBusTryPinnedRegion(const MMIOPinnedRegionLock &, void (*)(void *), void *);
 };

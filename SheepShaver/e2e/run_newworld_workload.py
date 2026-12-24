@@ -32,6 +32,7 @@ from sse2e import (
     vm_policy,
     waits,
 )
+from sse2e.vnc import Vnc
 from sse2e.driver import UiDriver
 from sse2e.journey import (
     ACTIVE_EMULATOR_CPU_PCT,
@@ -60,7 +61,6 @@ from sse2e.session import (
     validate_launch_provenance,
     wait_for_port,
 )
-from sse2e.vnc import Vnc
 
 
 HERE = Path(__file__).resolve().parent
@@ -824,10 +824,7 @@ def _single_run(argv: list[str]) -> int:
         boot_event = drive._await_boot_ready(runner, 120.0)
         if boot_event is None:
             raise RuntimeError("NewWorld 9.2.2 boot did not reach Finder")
-        port = runner.vnc_port()
-        if port <= 0 or not wait_for_port(port):
-            raise RuntimeError("Finder did not expose VNC")
-        vnc = runner.guarded_client(runner.action(lambda: Vnc(port=port)))
+        vnc = session.attach_slot_console(runner, wait_fn=wait_for_port, vnc_factory=Vnc)
         if boot_event.modal:
             _capture_state(vnc, dump_dir, artifacts, "00-boot-modal", runner)
             raise RuntimeError("NewWorld 9.2.2 reached Finder with an unexpected modal")

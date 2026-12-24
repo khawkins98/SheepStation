@@ -13,12 +13,16 @@ on-screen window list, emitted as a nonce-stamped JSON file. It is completely **
 zero cost unless `NS_UI_DUMP_DIR` is set.
 
 An additional, separately requested [Process Manager census](#process-manager-census)
-executes guest query traps. W26/W29 qualified one current-only/full return each
-on the named arm below; ordinary Backend A and RPC snapshots do not execute these queries.
+executes guest query traps. Ordinary Backend A snapshots and plain/nonce-only
+`RPC_METHOD_UI_SNAPSHOT` calls do not execute these queries; optioned
+`"ownership":"foreground-v1"` and `"processes":"census-v1"` requests over either
+`NS_UI_DUMP_DIR` or `RPC_METHOD_UI_SNAPSHOT` execute on the `OP_IDLE_TIME` EMUL_OP
+seam after `[READY]` when explicitly env-armed.
 
-The key property: classic Mac global screen coordinates map 1:1 to the VNC framebuffer. Every
-rect this tool emits is directly clickable over VNC — no coordinate translation, no screenshot,
-no OCR.
+The key property: classic Mac global screen coordinates map 1:1 to the guest display
+framebuffer (and shared-memory `CONSOLE_FRAME` captures). Every rect this tool emits is directly
+clickable through the native console (`RpcConsole`), `UiDriver`, or SheepStation MCP tools without
+coordinate translation, screenshots, or OCR.
 
 **Three consumers (current + future):**
 1. **E2E test harness** — click an element by name; assert which dialog is showing; check
@@ -68,28 +72,41 @@ source; [route activation is unproven](https://github.com/khawkins98/NewSheep/bl
 The unsafe legacy SheepMem full route is refused.
 
 The host must explicitly enable **`NS_UI_PROCESS_CENSUS=1`** and exactly one
-guest-owned mode above, retain `NS_UI_DUMP_DIR`, and submit
-a normal UIDUMP request with the additional string field **`"processes":"census-v1"`**. The nonce
-must be 1-64 ASCII letters, digits, underscores or hyphens; it is never truncated for a census.
-This request shape has offline transport coverage and was used by W26 and W29:
+guest-owned mode above, and submit either an `NS_UI_DUMP_DIR` UIDUMP request or an
+`RPC_METHOD_UI_SNAPSHOT` (`id=17`) JSON request with the string field **`"processes":"census-v1"`**.
+For `NS_UI_DUMP_DIR`, the nonce must be 1-64 ASCII letters, digits, underscores or hyphens
+(never truncated for a census). For `RPC_METHOD_UI_SNAPSHOT`, `"nonce"` is optional and
+auto-generates `"rpc-<seq>"` if omitted (or validates 1-64 `[A-Za-z0-9_-]` if supplied).
+This request shape has offline transport coverage and was used by W26, W29, and the
+9.2.2 `v02.28` RPC qualification:
 
 ```json
 {"nonce":"unique-run-request-token","backends":["A"],"processes":"census-v1"}
 ```
 
-Only the `ns_idle_time_service` EMUL_OP seam after the existing Finder READY latch supplies the
-guest-query callback. Ordinary requests, even with the environment enabled, and RPC calls retain
-Backend A's memory-walking behavior. A request without the environment/provider returns
-`processCensus.status="UNAVAILABLE"`, `complete=false`, with `disabled` or `no-idle-provider`.
-A bare base gate returns `UNAVAILABLE` with `guest-mode-required`; both exact
-guest modes return `conflicting-guest-modes`, before any adapter allocation or
-nested guest call. A missing, non-string, oversized or invalid census nonce consumes the request without executing
-queries or publishing a sentinel; consumers must time out/refuse. Census v1 accepts only the
-flat fields shown here (`backends:["A"]` and a boolean `screenshot` are optional). Duplicate keys,
-escaped strings, nested/unknown fields, trailing data and requests above 1024 bytes are refused.
-The legacy ordinary-UIDUMP parser is unchanged. Use one pending request at a time, and verify
-**all three nonces**: `ns_ui.done`, top-level `ns_ui.A.json`, and `processCensus`. Bind the dump
-directory to the exact live slot lease as usual. A stale sentinel is never sufficient.
+Only the `OP_IDLE_TIME` (`ns_idle_time_service`) EMUL_OP seam after the existing Finder
+`[READY]` latch supplies the guest-query callback for both `NS_UI_DUMP_DIR` and
+`RPC_METHOD_UI_SNAPSHOT`. Ordinary file requests and plain/0-arg or plain-nonce RPC calls
+retain Backend A's memory-walking behavior (`1000 ms` RPC mailbox default timeout, serviced at
+`check_spcflags` with zero guest traps). Optioned RPC requests (`"processes":"census-v1"` or
+`"ownership":"foreground-v1"`, `requires_idle() == true`) skip `check_spcflags`, wait for
+`OP_IDLE_TIME` post-`[READY]`, and default to a **`3500 ms`** mailbox timeout.
+A request without the environment/provider returns `processCensus.status="UNAVAILABLE"`,
+`complete=false`, with `disabled` or `no-idle-provider` (never calling guest traps or
+allocating guest memory). A bare base gate returns `UNAVAILABLE` with `guest-mode-required`;
+both exact guest modes return `conflicting-guest-modes`, before any adapter allocation or
+nested guest call. A missing/invalid census nonce on `NS_UI_DUMP_DIR` consumes the request
+without executing queries or publishing a sentinel; over RPC, malformed JSON or invalid options
+return `snapshotStatus:"UNAVAILABLE"`, `snapshotReason:"invalid-request"`. Census v1 accepts
+only the flat fields shown here (`backends:["A"]` and a boolean `screenshot` are optional;
+`processes` cannot be combined with `ownership`, `dialogText`, or `contractPhase`). Duplicate
+keys, escaped strings, nested/unknown fields, trailing data and requests above 1024 bytes
+are refused. On `NS_UI_DUMP_DIR`, use one pending request at a time and verify **all three
+nonces** (`ns_ui.done`, top-level `ns_ui.A.json`, and `processCensus`), binding the dump
+directory to the exact live slot lease. Over RPC, bind the socket to the exact slot lease
+(`exact_lease_identity()` + `peer_pid()`) and verify both top-level `nonce` and
+`processCensus.nonce`. See [Live 9.2.2 x v02.28 Qualification & Armed Release Policy](#live-922-x-v0228-qualification--armed-release-policy)
+and [RPC Guest-State Read API Reference](#rpc-guest-state-read-api-reference).
 
 ### Source and ABI
 
@@ -194,7 +211,7 @@ the census only; it cannot distinguish normal Quit from an application crash.
 The observer runs on the CPU thread's idle EMUL_OP path, independently of JIT/interpreter dispatch
 lane. It is blind when that path is not serviced. It may page or perturb scheduling. A finite
 call count cannot interrupt a nested trap that fails to return: retain the runner's outer timeout,
-periodic passive VNC captures and a terminal frame. `[PROCESS-CENSUS] BEGIN/END` bind nonce and
+periodic passive console frame captures and a terminal frame. `[PROCESS-CENSUS] BEGIN/END` bind nonce and
 sequence; `CALL/RETURN` identify a pending selector. Missing END/reply means **UNMEASURED**, not
 process absence. No guest-state mutation is used to make a call return.
 
@@ -202,11 +219,11 @@ process absence. No guest-state mutation is used to make a call return.
 walk and guest adapter against an independent miniature 68k instruction executor with fake
 Process Manager traps. It checks actual thunk encodings, Pascal stack balance, record decoding,
 normal termination, truncation, duplicate IDs, failed/unwritten calls, corrupt records and guards.
-It also runs the real UIDUMP serializer/transport fixture, including nonce binding, explicit opt-in,
-RPC exclusion and nested service refusal. It is registered in `test-tools-ci`.
-These tests do **not** establish that the guest traps return on ROM 9.0.1 v02.27 x VM on x
-Photoshop 9.2.2. That arm and any process-lifetime acceptance remain **UNMEASURED** until a live
-run supplies its positive controls and matching receipts.
+It also runs the real UIDUMP file and RPC mailbox serializer/transport fixture, including
+nonce binding, explicit opt-in, plain/0-arg RPC query-free isolation, `3500 ms` optioned
+RPC idle-seam routing, and nested service refusal. It is registered in `test-tools-ci`.
+While offline tests do not prove guest traps return on every arm, live 9.2.2 x `v02.28`
+qualification is recorded in [Live 9.2.2 x v02.28 Qualification & Armed Release Policy](#live-922-x-v0228-qualification--armed-release-policy).
 
 ## 2. Name map
 
@@ -217,7 +234,7 @@ run supplies its positive controls and matching receipts.
 | `SheepShaver/src/ui_introspect.cpp` | C++ | Backend A: WindowList/MenuList walk + JSON + file/mailbox transport |
 | `SheepShaver/src/ui_introspect_text.h` | C++ | MacRoman→UTF-8 + JSON-escape (header-only) |
 | `SheepShaver/src/include/ns_ui_snapshot_mailbox.h` | C++ | Lock-free CPU-thread atomic mailbox for `RPC_METHOD_UI_SNAPSHOT` |
-| `shared/Unix/rpc_unix.cpp`, `SheepShaver/src/Unix/main_unix.cpp` | C++ | C2.0 `RPC_METHOD_UI_SNAPSHOT` (`id=17`) server handler |
+| `SheepShaver/src/Unix/rpc_unix.cpp`, `SheepShaver/src/Unix/rpc_server.cpp` | C++ | C2.0 `RPC_METHOD_UI_SNAPSHOT` (`id=17`) server handler and read RPCs |
 | `SheepShaver/src/ui_introspect_test.cpp` | C++ | Standalone unit test for the text transforms |
 | `SheepShaver/src/ui_introspect_serialize_test.cpp` | C++ | Mock-RAM serializer, `MenuList`, and RPC mailbox unit tests |
 | `make -C SheepShaver ui-introspect-test`, `make -C SheepShaver ui-introspect-serialize-test` | build | Build + run the C++ unit tests |
@@ -306,7 +323,7 @@ if "menuBar" in snap.raw:   # Plan 2+
 | `nonce` | string | Echoed from the request; truncated to 64 chars |
 | `ticks` | integer | `LMGetTicks()` at snapshot time (guest low-mem `0x016A`) |
 | `sysVersion` | string | e.g. `"8.6.0"` — decoded from `SysVersion` at `0x015A` |
-| `coords` | string | Always `"global"` — rects are screen-global / VNC pixels |
+| `coords` | string | Always `"global"`: rects are screen-global / console framebuffer pixels |
 | `text` | string | Always `"utf-8"` — titles are MacRoman-decoded to UTF-8 |
 | `dserrCode` | object | On the same UI snapshot request, samples the two bytes at guest low-memory `$AF0` through a copied typed READ2 (`source:typed guest READ2`; older receipts name `ReadMacInt16`). `address`, `source`, and `view` identify the read; `status` is `readable` with a four-digit `valueHex`, or `unavailable` with `valueHex:null` if the declared RAM view does not cover both bytes. `0000` and `ffff` can be initialization/clear values, not system errors. This is one sample, not a write trace or proof of an alert's cause; feature-detect the field on older snapshots. |
 | `hiliteRGB` | object | Same shape as `dserrCode`, for the six bytes of the low-memory highlight colour `HiliteRGB` at `$0DA0` (`source:copied guest READ6`). `valueHex` is 12 lowercase hex digits, R,G,B as big-endian 16-bit components; QEMU mac99 reads `ccccccccffff` (factory lavender, [#2681](https://github.com/khawkins98/NewSheep/issues/2681)). `unavailable` with `valueHex:null` means the RAM view did not cover the bytes, not black. A read-only sample: it never writes the cell and does not say who wrote the value. `Snapshot.hilite_rgb` returns `(r, g, b)` or `None`. |
@@ -398,7 +415,7 @@ same convention Plan 2e established for `liveState`.
 **Dialog items (Plan 2a, shipped 2026-06-06):** dialog windows (`isDialog:true`) additionally emit
 `refCon` (int32), `defaultItem` (int16, the `aDefItem` number), and an `items` array — one entry per
 DITL item with `index` (1-based), `type` (`button`/`checkbox`/`radio`/`control`/`staticText`/
-`editText`/`popupMenu`/`icon`/`picture`/`userItem`), `rect` (**globalized**, VNC-clickable), `enabled` (false when
+`editText`/`popupMenu`/`icon`/`picture`/`userItem`), `rect` (**globalized**, console-clickable), `enabled` (false when
 the DITL `itemDisable` bit is set), `text` (for button/checkbox/radio/static/edit types), and
 `default:true` on the default item. Live-verified against the Speedometer choose-disk dialog (8 items,
 `OK`/`Cancel` titles, `refCon='sped'`). Consume via `Window.items` / `find_item` / `click_item`.
@@ -435,7 +452,7 @@ Finder desktop window carries `role:"desktop"`. Consume via `Snapshot.menu_bar`,
 the `ControlRecord` chain (`nextControl`/`contrlRect`/`contrlHilite`/`contrlValue`/`contrlTitle`, the
 same `ControlRecord` layout Plan 2b uses for dialog control state). Each control becomes an item with
 the **same schema** as dialog items — `type` (`button` when the control has a title, else `control`),
-`rect` (globalized, VNC-clickable), `enabled` (`hilite != 255`), `value`, `hilite`, and `text` — so
+`rect` (globalized, console-clickable), `enabled` (`hilite != 255`), `value`, `hilite`, and `text`, so
 `find_item`/`click_item`/`assert_window` work on any window, not just dialogs. (Dialog windows stay on
 the richer DITL path; this is the `else` branch.) This closes the gap that blind-Return papered over
 when driving the Apple Installer: its **"Continue"/"Install" buttons** are document-window controls,
@@ -623,29 +640,29 @@ coordinates: it fails with a message naming what IS on screen, and it survives l
 | `assert_window(snap, *, title=…, title_contains=…, window_class=…)` | `Window`; `AssertionError` listing what is on screen | Gate a step on the right window actually being up. |
 | `find_item(win, *, text=…, text_contains=…, type=…, default=…, actionable=…)` | `Item`; `AssertionError` listing the items present | Locate a button/checkbox/field in a window or dialog. `actionable=True` filters to [#1046](https://github.com/khawkins98/NewSheep/issues/1046)-proven-safe items. |
 | `default_button(win)` | `Item \| None` | **[#1046](https://github.com/khawkins98/NewSheep/issues/1046).** The dialog's default button, but only if it is actually `actionable` right now — `None` for a hidden/dimmed/unavailable default (never blind-Return one). |
-| `click_item(vnc, snap, win, *, settle=0.2, **criteria)` | clicked `(x, y)` | **Click a control by name.** Refuses if the window is occluded/behind a modal, the item is disabled, **hidden** (`+16384`), or `actionable is False` — naming the reason. |
-| `click_window(vnc, snap, win)` | clicked `(x, y)` | Click a window itself (focus/raise), refusing if not clickable. |
+| `click_item(console, snap, win, *, settle=0.2, **criteria)` | clicked `(x, y)` | **Click a control by name.** Refuses if the window is occluded/behind a modal, the item is disabled, **hidden** (`+16384`), or `actionable is False`, naming the reason. |
+| `click_window(console, snap, win)` | clicked `(x, y)` | Click a window itself (focus/raise), refusing if not clickable. |
 | `find_menu_item(snap, text, *, menu=…)` | `MenuItem`; `AssertionError` | Locate a menu command; use `.cmd_key` to fire it as a ⌘-combo. |
 
 ```python
 snap = uidump.wait_for_window(dump_dir, title_contains="Installer", timeout=60.0)
 win  = uidump.assert_window(snap, title_contains="Installer")
-uidump.click_item(vnc, snap, win, text="Continue")       # by NAME, not coordinates
+uidump.click_item(console, snap, win, text="Continue")       # by NAME, not coordinates
 ```
 
 ### Finder navigation
 
 Finder icons are not introspectable (§8.1), so opening a disk, folder, or application means
-type-to-select + ⌘O. Use these rather than open-coding it — the exchange is lossy and must
+type-to-select + ⌘O. Use these rather than open-coding it: the exchange is lossy and must
 converge, not sleep.
 
 | Function | Notes |
 |----------|-------|
-| `finder_open(vnc, name, *, select_settle=2.0)` | Fire-and-forget: types `name`, then ⌘O. Confirms nothing. Only correct when no window titled `name` will appear — e.g. launching an **application**, where the caller converges on the front-app event instead. |
-| `finder_open_and_wait(vnc, dump_dir, name, *, window_title=None, title_contains=None, attempts=3, timeout=15.0, close_stale_front=False, parent_title=None, alive=None)` | **The one to use.** Opens, then polls for the resulting window; returns the `Snapshot` containing it. Retries a dropped type-to-select (Escape between attempts). Raises `TimeoutError` naming what IS on screen. |
+| `finder_open(console, name, *, select_settle=2.0)` | Fire-and-forget: types `name`, then ⌘O. Confirms nothing. Only correct when no window titled `name` will appear (e.g. launching an **application**, where the caller converges on the front-app event instead). |
+| `finder_open_and_wait(console, dump_dir, name, *, window_title=None, title_contains=None, attempts=3, timeout=15.0, close_stale_front=False, parent_title=None, alive=None)` | **The one to use.** Opens, then polls for the resulting window; returns the `Snapshot` containing it. Retries a dropped type-to-select (Escape between attempts). Raises `TimeoutError` naming what IS on screen. |
 
 Match the resulting window with either `window_title` (exact, defaults to `name`) or
-`title_contains` (substring) — the latter for a document that opens in an application whose
+`title_contains` (substring): the latter for a document that opens in an application whose
 window title decorates the filename. `alive=lambda: proc.poll() is None` fails fast on a dead
 emulator and reports it as an **exit** rather than as a Finder failure.
 
@@ -653,14 +670,14 @@ emulator and reports it as an **exit** rather than as a Finder failure.
 recovery closes (⌘W) a front window that is neither the target nor `parent_title`, because
 type-to-select addresses the *front* window's contents. Without `parent_title` the recovery
 closes the very folder you are typing into, and every later attempt then types at whatever was
-behind it — turning one transient miss into a guaranteed failure. Leave the flag off entirely
+behind it, turning one transient miss into a guaranteed failure. Leave the flag off entirely
 when opening from the desktop; closing a window unasked is destructive.
 
 ```python
 # Open a volume, then a folder INSIDE it. The volume is legitimately front, so it must be
 # named as the parent -- otherwise a single miss closes it and no retry can recover.
-uidump.finder_open_and_wait(vnc, dump_dir, "Mac OS 9.2.2", alive=lambda: proc.poll() is None)
-uidump.finder_open_and_wait(vnc, dump_dir, "Applications",
+uidump.finder_open_and_wait(console, dump_dir, "Mac OS 9.2.2", alive=lambda: proc.poll() is None)
+uidump.finder_open_and_wait(console, dump_dir, "Applications",
                             close_stale_front=True, parent_title="Mac OS 9.2.2")
 ```
 
@@ -847,7 +864,7 @@ window or a control in one of those two chains does not exist to this tool.** In
 **Finder desktop and folder icons are NOT enumerated.** Finder draws its icons itself; they are
 not `ControlRecord`s and they are not windows. So there is no `Item` to match and
 `find_item`/`click_item` cannot address a disk, folder, or application by name. This is why
-harness code opens things by *typing* — `vnc.type_text(name)` (Finder type-to-select) followed by
+harness code opens things by *typing* (`console.type_text(name)`, Finder type-to-select, followed by
 `⌘O` — instead of clicking an element. Use `uidump.finder_open_and_wait()` (§6) rather than
 open-coding that exchange: type-to-select is asynchronous and lossy on the NewWorld input path, so
 the open must **converge** on the resulting window rather than trust a fixed sleep.
@@ -940,19 +957,26 @@ directory free of `ns_ui.req` until `[READY]`; an early request can be serviced 
 spin-wait at `0x5031040c` and perturb that boot phase.
 
 **The live C2.0 RPC transport (`RPC_METHOD_UI_SNAPSHOT`, `id=17`) uses an unbounded `std::string`
-CPU-thread mailbox (`#3549`, `#3575`).** `ns_rpc_handle_ui_snapshot` (`main_unix.cpp`) preserves
+CPU-thread mailbox (`#3549`, `#3575`).** `ns_rpc_handle_ui_snapshot` (`Unix/rpc_server.cpp`) preserves
 0-argument wire compatibility for `SiliconSheep` and accepts either an optional caller nonce
-string or an optional JSON options string (`ownership:"foreground-v1"`, `processes:"census-v1"`,
-`dialogText:"static-v1"`, `contractPhase`, `nonce`) via `ns_ui_snapshot_rpc()` (`ui_introspect.cpp`),
-returning `invalid-request` on invalid or conflicting options (`#3603` / `#3575`). `ns_ui_snapshot_rpc()`
-enqueues the request in the lock-free `ns_ui_snapshot::Mailbox` (`ns_ui_snapshot_mailbox.h`), wakes
-the CPU thread if idle, serializes on the CPU thread in `emul_op.cpp` / `ppc-cpu.cpp`, and sends
-the full `std::string` JSON reply via `rpc_method_send_reply` (`shared/Unix/rpc_unix.cpp`). The
-historical 16 KiB fixed-buffer truncation cap is retired for live RPC; if the mailbox cannot
-complete, `ns_ui_snapshot_rpc()` returns a valid JSON object with `"snapshotStatus":"UNAVAILABLE"`
-and `"snapshotReason"` (`cpu-not-running`, `snapshot-busy`, `snapshot-timeout`, or
-`snapshot-unavailable`). Legacy `ns_ui_snapshot_json(char *buf, int bufsz)` remains only for direct
-offline serializer unit tests (`ui_introspect_serialize_test.cpp`).
+string (`1000 ms` default timeout, serviced at `check_spcflags` with zero guest queries) or an
+optional JSON options string (`ownership:"foreground-v1"`, `processes:"census-v1"`,
+`dialogText:"static-v1"`, `contractPhase`, optional `nonce`) via `ns_ui_snapshot_rpc()` (`ui_introspect.cpp`),
+returning `invalid-request` on invalid or conflicting options (`#3603` / `#3575`). Optioned
+requests that require guest queries (`requires_idle() == true`, i.e., `ownership:"foreground-v1"` or
+`processes:"census-v1"`) are skipped by `check_spcflags`, wait for `OP_IDLE_TIME` post-`[READY]`
+(`ns_ui_snapshot_mailbox_service_idle`), require explicit launch-time env arming (default-off),
+and use a **`3500 ms`** default mailbox timeout (clients such as `sse2e.rpc.RpcClient` must
+set a socket timeout above `3.5 s` so the client does not time out before the engine's mailbox).
+`ns_ui_snapshot_rpc()` enqueues the request in the lock-free `ns_ui_snapshot::Mailbox`
+(`ns_ui_snapshot_mailbox.h`), wakes the CPU thread if idle, serializes on the CPU thread in
+`emul_op.cpp` / `ppc-cpu.cpp`, and sends the full `std::string` JSON reply via
+`rpc_method_send_reply` (`SheepShaver/src/Unix/rpc_unix.cpp`). The historical 16 KiB fixed-buffer
+truncation cap is retired for live RPC; if the mailbox cannot complete, `ns_ui_snapshot_rpc()`
+returns a valid JSON object with `"snapshotStatus":"UNAVAILABLE"` and `"snapshotReason"`
+(`cpu-not-running`, `snapshot-busy`, `snapshot-timeout`, or `snapshot-unavailable`). Legacy
+`ns_ui_snapshot_json(char *buf, int bufsz)` remains only for direct offline serializer unit tests
+(`ui_introspect_serialize_test.cpp`).
 
 **Backend B is Plan 3.** Only Backend A (the memory walk) is implemented. The Toolbox-trap oracle
 (`Execute68kTrap`) for calibration/comparison is future work; the `backends` and `screenshot`
@@ -1007,7 +1031,7 @@ For the full action plan and prioritized queue, see
   time — use the slot protocol to end your own run cleanly: `SheepShaver/tools/ss-reap.sh`
   reaps stale, PID-verified leases; never kill by name, since other agents/users may have
   live runs on the same machine. See `SheepShaver/tools/README-slots.md`).
-- Compare against a VNC screenshot. Rects should visually overlay the drawn windows. A
+- Compare against a console frame capture (`RpcConsole.capture()` or `inspect_ui.py`). Rects should visually overlay the drawn windows. A
   systematic offset usually means the `CrsrPin` screen bounds are reading from a stale or
   pre-init low-mem area — only request snapshots after `[READY]`.
 - Use `SheepShaver/e2e/inspect_ui.py` (`sse2e/inspect_ui.py`) to dump an annotated PNG overlay
@@ -1050,8 +1074,10 @@ is visible; a background Finder menu does not prove keyboard ownership.
 
 The shared-folder journey explicitly scopes requests with
 `"ownership":"foreground-v1"` and launches with
-`NS_UI_FOREGROUND_SNAPSHOT=1`. Ordinary UIDUMP, RPC and census requests retain
-their existing behavior and do not implicitly request this authority.
+`NS_UI_FOREGROUND_SNAPSHOT=1`. Ordinary UIDUMP, plain/0-arg RPC, and census requests retain
+their existing behavior and do not implicitly request this authority (explicit `"ownership":"foreground-v1"`
+over `RPC_METHOD_UI_SNAPSHOT` shares the identical `OP_IDLE_TIME` post-`[READY]` provider and `3500 ms`
+default mailbox timeout when `NS_UI_FOREGROUND_SNAPSHOT=1` is armed).
 
 The CPU-thread idle service waits for current/front Process Manager identities to
 agree, reads process information, serializes UI, then checks both identities
@@ -1107,9 +1133,10 @@ completed restart/shutdown or a new deadline.
 
 ### Optional authentic static-dialog-text observation
 
-Only an explicit foreground request with `dialogText: "static-v1"` and launch gate
+Only an explicit foreground request (`NS_UI_DUMP_DIR` or `RPC_METHOD_UI_SNAPSHOT` with
+`"ownership":"foreground-v1"`) carrying `dialogText: "static-v1"` and launch gate
 `NS_UI_DIALOG_TEXT=1` selects the CPU-owned SynchIdleTime/EMUL_OP provider. Ordinary
-snapshots, foreground-only requests and RPC remain unchanged. The existing outer
+snapshots, foreground-only requests and plain/0-arg RPC remain unchanged. The existing outer
 Process Manager identity bracket encloses selection, all guest calls and disposal.
 The optional `dialogText` object is source `GetDialogItemText`, schema1, bound to
 that nonce and exact front active DialogPtr. It never upgrades DITL, global
@@ -1137,9 +1164,9 @@ initialization export. Every returned call has a bounded raw owned-buffer trace;
 void GetDialogItem/GetIText APIs have no invented OSErr. Size, allocation and
 disposal use their real Memory Manager errors. All confirmed owned allocations
 are disposed on returned paths; AF0, canaries, exports and cleanup must be clean.
-A nonreturning guest API remains the outer watchdog's wall. Apple forbids
-interrupt-time GetHandleSize. This provider has no interrupt/RPC entry and reentry
-is refused by the existing request-active guard; these limits are not a theorem
+Apple forbids interrupt-time GetHandleSize. This provider runs only on the CPU thread's
+`OP_IDLE_TIME` (`MODE_EMUL_OP`) seam (never from an interrupt or off-thread RPC poll handler)
+and reentry is refused by the existing request-active guard; these limits are not a theorem
 of Dialog Manager reentrancy. Host fake-CPU/ABI tests do not qualify native safety.
 
 Primary contracts: [Apple GetDialogItem](https://dev.os9.ca/techpubs/mac/Toolbox/Toolbox-408.html),
@@ -1147,3 +1174,75 @@ Primary contracts: [Apple GetDialogItem](https://dev.os9.ca/techpubs/mac/Toolbox
 [Apple Memory Manager](https://dev.os9.ca/techpubs/mac/pdf/Memory/Memory_Manager.pdf),
 and the [Apple MPW Pascal interfaces](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/macintosh/Mac%20MPW%20Interfaces%201991%20PASCAL.pdf)
 (GetDItem A98D/GetIText A990). Independent assembly pins the immutable thunk bytes.
+
+---
+
+## RPC Guest-State Read API Reference
+
+Single declarative wire schema: [`tools/rpc_schema.json`](../../tools/rpc_schema.json)
+(generated into [`SheepShaver/src/Unix/rpc.h`](../src/Unix/rpc.h),
+[`SheepShaver/src/include/console_frame.h`](../src/include/console_frame.h),
+[`SheepStation/src-tauri/src/rpc_client.rs`](../../SheepStation/src-tauri/src/rpc_client.rs),
+and [`SheepShaver/e2e/sse2e/_rpc_schema.py`](../e2e/sse2e/_rpc_schema.py)).
+
+### Capability tiers
+
+Every read surface keeps its capability tier distinct in code, docs, and MCP tool descriptions:
+
+| Tier | Schema key | Trust & bounds |
+|------|-----------|----------------|
+| **Host-observed, read-only** | `host_observed_readonly` | Witness-grade. Reads host state or bounded guest memory walks (`rpc_mem_guard.h` / `ns_hle_guest_span_access`) without executing guest Toolbox calls. |
+| **Host-initiated guest query** | `host_initiated_guest_query` | Witness-grade **only** with nonce binding, guest-owned buffer guards/disposal receipts, clear `DSErrCode [$AF0]`, and named-arm qualification. Runs only on `OP_IDLE_TIME` (`MODE_EMUL_OP`) post-`[READY]` when explicitly env-armed. |
+| **Guest-cooperative** | `guest_cooperative` | Setup and convenience only; **never** a gate verdict. (`RPC_METHOD_GUEST_AGENT_REQUEST = 75`, reserved for Wave 4 C2). |
+| **Dev / diagnostic-only** | `dev_only` | Out of product read scope (`READ_MEMORY` 15, `DUMP_REGISTERS` 16, profiler 18-22/25-26, `MEM_SEARCH` 23, `MEM_READ_JSON` 24, `SFX_CAPSULE_*` 31-32, `INPUT_TRACE_PHASE` 40, `AUDIO_MUTE` 42, `RUNTIME_PC_PROBE` 43, `CPU_STATE_SNAPSHOT` 44, `EXTFS_SAVE_TRACE` 59). Compiled out of shipping release builds in Wave 2. |
+
+### In-scope read methods
+
+All methods below are served on the C2.0 Unix-domain RPC server (`SheepShaver/src/Unix/rpc_server.cpp`).
+When `NS_CONSOLE_OWNER_PID` is configured, `ns_rpc_authorize_peer_callback` gates dispatch to the
+exact local owner PID + same EUID before handlers execute (otherwise same-UID local peers).
+
+| Method (ID) | Args | Tier | Reply schema summary | Explicit refusal meaning | Timeout semantics |
+|---|---|---|---|---|---|
+| `RPC_METHOD_GET_STATS` (`14`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING`: key=value stream (`blocks=... pool=... cache=... system_reads=... present_frames=... ready=true\|false cpu_pct=...`; `no-jit ...` without AArch64 JIT). | Empty/whitespace reply or `RPC_MESSAGE_FAILURE` indicates incomplete read or protocol mismatch; never treat as zero counters. | Socket timeout means stats were not observed; raise explicit timeout error, never zero counters. |
+| `RPC_METHOD_UI_SNAPSHOT` (`17`, plain) | `()` or `string nonce` (or flat JSON without `ownership`/`processes`) | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{schemaVersion:1, backend:"A", nonce, ticks, sysVersion, coords:"global", text:"utf-8", dserrCode, hiliteRGB, screen, menuBar, modalActive, frontWindowIsDialogRecord, windows:[...], frontWindowIndex, frontApp}`. | `snapshotStatus:"UNAVAILABLE"` (`guest-read-refused`, `snapshot-busy`, `cpu-not-running`, `snapshot-timeout`, `snapshot-unavailable`, `invalid-request`), nonce mismatch, or `RPC_MESSAGE_FAILURE` raises explicit refusal; never treat as an empty window list. | Engine mailbox default **`1000 ms`** (serviced at `check_spcflags`). Engine expiry returns `snapshotStatus:"UNAVAILABLE", snapshotReason:"snapshot-timeout"`. Client socket timeout leaves UI state unmeasured. |
+| `RPC_METHOD_UI_SNAPSHOT` (`17`, `ownership:"foreground-v1"`) | JSON string `{"ownership":"foreground-v1", ...}` (optional `nonce`, `dialogText:"static-v1"`, `contractPhase:"wp3-stage1-v1"`) | `host_initiated_guest_query` | Plain snapshot JSON plus `uiOwnership` (`{schemaVersion:1, source:"ProcessManager", nonce, status:"QUALIFIED"\|"UNQUALIFIED"\|"UNAVAILABLE", reason, ticksBegin, ticksEnd, currentBefore, frontBefore, currentAfter, frontAfter, infoErr, process, guestBuffer}`) and optional `dialogText` / `contractPhase`. | `snapshotStatus:"UNAVAILABLE"` (overrides `uiOwnership` to `UNAVAILABLE`/`snapshot-read-refused`), `uiOwnership.status != "QUALIFIED"` (`disabled`, `no-idle-provider`, `foreground-budget`, `guest-full-*`, `wrong-owner`), invalid JSON options (`invalid-request`), or nonce mismatch. Never treat refused/unqualified reply as Finder ownership. | Engine mailbox default **`3500 ms`** (waits for `OP_IDLE_TIME` post-`[READY]`; `2500 ms` foreground deferral budget). Client socket timeout must exceed `3500 ms` (`sse2e.rpc.RpcClient.connect` defaults to `2.0 s` and must be raised for optioned calls). |
+| `RPC_METHOD_UI_SNAPSHOT` (`17`, `processes:"census-v1"`) | JSON string `{"processes":"census-v1", ...}` (optional `nonce`; mutually exclusive with `ownership`) | `host_initiated_guest_query` | Plain snapshot JSON plus `processCensus` (`{schemaVersion:1, source:"ProcessManager", nonce, sequence, status:"COMPLETE"\|"PARTIAL"\|"UNAVAILABLE", complete:bool, reason, ticksBegin, ticksEnd, limit:64, current, front, enumeration:{nextCalls,infoCalls,lastInfoErr,terminalErr,terminalPSN}, processes:[...], guestBuffer}`). | `snapshotStatus:"UNAVAILABLE"`, `processCensus.status != "COMPLETE"` (`disabled`, `no-idle-provider`, `guest-mode-required`, `conflicting-guest-modes`, `not-emul-op`, `reentrant`, `guest-full-*`, `next-error`, `info-error`, `process-limit`, etc.), `invalid-request`, or nonce mismatch. Never treat `PARTIAL` or `UNAVAILABLE` as an empty process list. | Engine mailbox default **`3500 ms`** (waits for `OP_IDLE_TIME` post-`[READY]`). Client socket timeout must exceed `3500 ms` so engine `snapshot-timeout` is observed cleanly rather than premature client socket expiry. |
+| `RPC_METHOD_VOLUME_LIST` (`37`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{ok:bool, driver_open:bool, refnum:int, window_refusals:uint, volumes:[{path, drive, read_only, installed, host_window, blocks, mount_state:"mounted"\|"not-mounted"\|"cannot-measure", volume_name}], count:int}`. | `RPC_MESSAGE_FAILURE`, malformed JSON, missing `driver_open`/`volumes`, or unknown `mount_state` fails closed; `"cannot-measure"` stays distinct from `"not-mounted"` (never infer mounted from attachment). | Bounded host-thread VCB walk (`rpc_guard_*`); socket timeout leaves mount state unmeasured and raises explicit timeout error. |
+| `RPC_METHOD_INPUT_CURSOR_POINT` (`41`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING`: `"<x>,<y>"` (big-endian `MTemp` at `$0828`) or `"unreadable"`. | `"unreadable"` means guest cursor state could not be read (clients return `None` / `Unavailable`, never `(0,0)`); malformed text or `RPC_MESSAGE_FAILURE` raises protocol/refusal error. | Immediate host-thread read; socket timeout raises explicit timeout error. |
+| `RPC_METHOD_CONSOLE_FRAME` (`46`) | `(uint32 session, string socket_path)` | `host_observed_readonly` | `RPC_TYPE_INT32`: `1` (Ready; `ConsoleFrameHeader` `<8Q` + SHM FD via `SCM_RIGHTS` on `socket_path`), `0` (Pending), `-1` (Unavailable). | `-1` (`Unavailable`) or `RPC_MESSAGE_FAILURE` (console frame disabled or peer PID != `NS_CONSOLE_OWNER_PID`) means no frame is available; `0` means no newer frame for `session` yet. | Server expires unconsumed console channel peer after `750 ms`; Rust client enforces `CONSOLE_RPC_BUDGET_MS`. Budget/socket timeout leaves no frame. |
+| `RPC_METHOD_SUBSCRIBE_EVENTS` (`48`) | `()` | `host_observed_readonly` | `RPC_MESSAGE_ACK`, then server-pushed `RPC_TYPE_STRING` JSON frames (`{event, seq, ...}`: `close_requested`, `resize_requested`, `files_dropped`, `focus_changed`, `menu_action`, `sleep_state`, `hang_state`, `guest_ready`, `guest_settings_action`, `guest_tools_installed`, `hibernate_requested`). | `RPC_MESSAGE_FAILURE` means unauthorized peer (`NS_CONSOLE_OWNER_PID` / same-UID check failed) or server error; client writes after subscription close the stream. | Event-read timeout means no event arrived in the wait window (distinct from stream EOF/disconnect). |
+| `RPC_METHOD_GET_WINDOW_FRAME` (`51`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{x, y, width, height, position_valid, fullscreen, display_width, display_height}`. | `RPC_MESSAGE_FAILURE` (SDL3 frame unavailable) or missing/malformed fields fails closed. | Immediate host SDL query; socket timeout means window frame was not observed. |
+| `RPC_METHOD_GET_VM_SLEEP` (`61`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"sleeping":bool}`. | `RPC_MESSAGE_FAILURE` or missing `sleeping` boolean fails closed (never defaults to `false`). | Immediate host atomic state read; socket timeout leaves VM sleep state unknown. |
+| `RPC_METHOD_GET_SNAPSHOT_STATUS` (`66`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"restoring":bool, "restore_completed":bool}`. | `RPC_MESSAGE_FAILURE` or missing boolean fields fails closed. | Immediate host state read; socket timeout leaves restore status unmeasured. |
+| `RPC_METHOD_GET_SEAMLESS` (`68`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"seamless":bool}`. | `RPC_MESSAGE_FAILURE` or missing `seamless` boolean fails closed. | Immediate host SDL query; socket timeout leaves seamless state unmeasured. |
+| `RPC_METHOD_GET_MEDIA_CAPTURE` (`70`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"mic_enabled":bool, "mic_active":bool, "mic_device":str, "camera_enabled":bool, "camera_active":bool, "camera_device":str, "restart_required":bool}`. | `RPC_MESSAGE_FAILURE` or missing required fields fails closed. | Immediate host audio/webcam query; socket timeout leaves media capture state unmeasured. |
+| `RPC_METHOD_EXTFS_LIST_ROOTS` (`71`) | `()` | `host_observed_readonly` | `RPC_TYPE_STRING` JSON: `{"mounted":bool, "virtual_root":bool, "primary":str, "roots":[{"cnid":uint, "name":str, "path":str, "read_only":bool, "open_handles":uint}]}`. | `RPC_MESSAGE_FAILURE` (unauthorized peer fails `NS_CONSOLE_OWNER_PID` / same-UID check) or missing/malformed fields fails closed (never returns empty roots on refusal). | Immediate host ExtFS snapshot read; socket timeout leaves ExtFS root listing unmeasured. |
+
+---
+
+## Live 9.2.2 x v02.28 Qualification & Armed Release Policy
+
+### Live qualification summary (`VERIFIED`, `n=2` interleaved `C1, T1, C2, T2`)
+
+- **Arm:** `Mac OS 9.2.2` (`[SYSV] osVersion=0x0922`) x `v02.28` ROM (`md5=d69b40cf8fe0fa00c98c75dd41e888d4`) x `Coherent Memory` (`[VM-STATE] policy=guest-controlled`, guest VM **ON**, `[XLATE] REPORT armed=1`) x private APFS `cp -c` clone of `disk-apps-922` (`macos922-productivity-photoshop701-appleworks62.dsk`) x `newworld-native-product-v0228` (`HARNESS_DIAGNOSTICS=0`).
+- **Binary:** `SheepShaver` (`sha256=b64617b77d719f7442762f2334e4af3de6f72d078f97a59da9ffbaeb20113f95`, `binary_build_id=macho-loaded-v1:2b0c1aec0deb64d161c0452514970f43387b3afb5c7bd0f0269a5433ae58b468`).
+- **Binding & liveness:** Every boot acquired `ns-host-lease shared` and bound strictly via `exact_lease_identity()` + `RpcClient.peer_pid() == emu_pid`. All 4 runs passed `ss-fastpath.py --require-live` (`JIT-FASTPATH LIVE`, `0` heartbeat checks OFF), recorded `DSErrCode [$AF0] = 0000` across queries and shutdown (`[POWER-RECEIPT] AF0=0000`), and completed authentic `CUDA` shutdown (`Shutdown complete.`, `EXIT=0 TIMED_OUT=0`). Full per-boot receipt packet: `docs/dev/W1-READ-QUAL-922-RECEIPT.md`.
+
+| Measurement | Unarmed (`C1`, `C2`) | Armed (`T1`, `T2`: `NS_UI_FOREGROUND_SNAPSHOT=1`, `NS_UI_PROCESS_CENSUS=1`, `NS_UI_PROCESS_CENSUS_GUEST_FULL=1`) |
+|---|---|---|
+| **Idle CPU% (`GET_STATS` `cpu_pct`, 5x 1s)** | `before` median `7%` / `3%`; `after` median `4%` / `3%` | `before` median `4%` / `4%`; `after` median `3%` / `4%` (zero measurable idle overhead) |
+| **Plain `UI_SNAPSHOT` (10 queries/boot)** | Median `6.55 ms` / `7.87 ms` (`frontApp='Finder'`) | Median `7.28 ms` / `7.48 ms` (both sampled `frontApp='Control Strip Extension'`, showing why `foreground-v1` is needed) |
+| **`ownership:"foreground-v1"` (5 queries/boot)** | 10/10 `status="UNAVAILABLE"`, `reason="disabled"`, 0 guest calls (`7.32 ms` / `8.26 ms`) | 10/10 `status="QUALIFIED"`, `reason="stable-foreground"`, `Finder` (`4d414353`), `5` queries / `50` chunks, `guardsValid=true`, `disposalErr=0` (median `7.47 ms` / `16.78 ms`; first call `157.2 ms` / `206.67 ms` due to background deferral) |
+| **`processes:"census-v1"` (5 queries/boot)** | 10/10 `status="UNAVAILABLE"`, `complete=false`, `reason="disabled"`, 0 guest calls (`7.06 ms` / `8.74 ms`) | 10/10 `status="COMPLETE"`, `complete=true`, `reason="end-of-list"`, `terminalErr=-600`, `terminalPSN=[0,0]`, 5 canonical processes (Finder matching `current`/`front`), `13` queries / `130` chunks, `guardsValid=true`, `disposalErr=0`, `dserrBefore=0`, `dserrAfter=0` (median `15.38 ms` / `8.55 ms`) |
+| **Invalid combined request (`processes` + `ownership`)** | `snapshotStatus="UNAVAILABLE"`, `snapshotReason="invalid-request"` | `snapshotStatus="UNAVAILABLE"`, `snapshotReason="invalid-request"` |
+
+### Idle cost, query cost, and armed release-session verdict
+
+- **Idle cost when armed (zero measurable overhead):** With `NS_UI_PROCESS_CENSUS=1`, `NS_UI_PROCESS_CENSUS_GUEST_FULL=1`, and `NS_UI_FOREGROUND_SNAPSHOT=1` armed (and `NS_UI_DUMP_DIR` unset), `check_spcflags()` and `OP_IDLE_TIME` poll `ns_ui_snapshot_mailbox_pending()` via one relaxed atomic load (`State::Pending`). No locks, no `getenv()` calls, no lazy `SheepProc` thunk emissions, and no guest allocations or `Execute68k` calls occur at idle until a client sends an optioned `UI_SNAPSHOT` RPC request.
+- **Query cost:** When requested, `census-v1` performs `2 + 2N + 1` Process Manager calls (`GetCurrentProcess`, `GetFrontProcess`, `N+1` `GetNextProcess`, `N` `GetProcessInformation`) and `10 * (2 + 2N + 1)` register-export chunks inside one `240`-byte `NewPtrSysClear`/`DisposePtr` allocation on `OP_IDLE_TIME` (13 queries / 130 chunks for 5 desktop processes, ~8.6-15.4 ms median, completing within one 60 Hz tick; hard-capped at 64 processes / 131 queries).
+- **Release-session qualification statement:** **`census-v1` (and `foreground-v1`) is QUALIFIED to be enabled for armed release sessions on Mac OS 9.2.2 x `v02.28`**, subject to all four bounds:
+  1. **Default-off unless explicitly armed per session:** Leave `NS_UI_PROCESS_CENSUS`, `NS_UI_PROCESS_CENSUS_GUEST_FULL`, and `NS_UI_FOREGROUND_SNAPSHOT` unset for unarmed user VMs so unarmed calls fail closed with `reason="disabled"` at zero guest cost; arm only per-session when automation/MCP is enabled for that Mac.
+  2. **Owner-bound RPC transport:** Require `NS_CONSOLE_OWNER_PID` + same-UID peer authorization on the C2.0 RPC socket.
+  3. **`OP_IDLE_TIME` post-`[READY]` + guest-owned buffer guards:** Execute only on `MODE_EMUL_OP` after `[READY]` (never from interrupts or `check_spcflags`), using the 240-byte `NewPtrSysClear` + `0xa5` guards + register-export + `DisposePtr` path (`NS_UI_PROCESS_CENSUS_GUEST_FULL=1`), `64`-process / `131`-query cap, and `3500 ms` mailbox timeout.
+  4. **Explicit capability tier & non-empty refusal:** Keep `census-v1` and `foreground-v1` classified as `host_initiated_guest_query` (never `host_observed_readonly`), and never turn `PARTIAL` or `UNAVAILABLE` into an empty process list.

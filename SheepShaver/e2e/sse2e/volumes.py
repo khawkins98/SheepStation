@@ -27,7 +27,17 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
+from ._rpc_schema import (
+    METHOD_OPTICAL_EJECT,
+    METHOD_OPTICAL_INSERT,
+    METHOD_VOLUME_ATTACH,
+    METHOD_VOLUME_DETACH,
+    METHOD_VOLUME_LIST,
+    METHOD_VOLUME_WINDOW_CLOSE,
+    METHOD_VOLUME_WINDOW_OPEN,
+)
 from .rpc import (
+    MOUNT_STATES,
     RPC_MESSAGE_ACK,
     RPC_MESSAGE_END,
     RPC_MESSAGE_REPLY,
@@ -36,21 +46,9 @@ from .rpc import (
     RPC_TYPE_STRING,
     RpcClient,
     RpcError,
+    VolumeEntry,
+    VolumeList,
 )
-
-# The SHIPPED runtime optical insert (#513), not part of the #1012 surface. It is
-# here because #1012's disc-coexistence criterion has to put a disc in the drive
-# of an ALREADY-BOOTED guest -- which is what the product does (PR #1003's
-# Software Library) -- rather than hand one to the ROM at launch, where it tries
-# to boot from it.
-METHOD_OPTICAL_INSERT = 27
-METHOD_OPTICAL_EJECT = 28
-
-METHOD_VOLUME_ATTACH = 33
-METHOD_VOLUME_DETACH = 34
-METHOD_VOLUME_WINDOW_OPEN = 35
-METHOD_VOLUME_WINDOW_CLOSE = 36
-METHOD_VOLUME_LIST = 37
 
 # The emulator's NsVolumeOutcomeName() vocabulary, mirrored so a typo in a test
 # is a NameError rather than a silently-never-true comparison.
@@ -72,8 +70,6 @@ ALL_OUTCOMES = frozenset({
     OUTCOME_BAD_PATH, OUTCOME_NOT_INSTALLED, OUTCOME_BUSY, OUTCOME_UNMOUNT_FAILED,
     OUTCOME_NO_DRIVE, OUTCOME_WINDOW_NOT_OPEN, OUTCOME_TIMEOUT, OUTCOME_QUEUE_FULL,
 })
-
-MOUNT_STATES = frozenset({"mounted", "not-mounted", "cannot-measure"})
 
 FBSY_ERR = -47      # B1: a file is open on the volume
 
@@ -228,66 +224,6 @@ class VolumeStatus:
         return (f"{self.outcome} path={self.path!r} drive={self.drive} "
                 f"os_err={self.os_err} was_mounted={self.was_mounted} "
                 f"name={self.volume_name!r} elapsed_ms={self.elapsed_ms}")
-
-
-@dataclass(frozen=True)
-class VolumeEntry:
-    path: str
-    drive: int
-    read_only: bool
-    installed: bool
-    host_window: bool
-    blocks: int
-    mount_state: str
-    volume_name: str
-
-    @property
-    def mounted(self) -> bool:
-        """True only when the guest's own VCB was SEEN. `cannot-measure` is False
-        here, so read `mount_state` when the difference matters."""
-        return self.mount_state == "mounted"
-
-
-@dataclass(frozen=True)
-class VolumeList:
-    driver_open: bool
-    refnum: int
-    window_refusals: int
-    volumes: tuple[VolumeEntry, ...]
-
-    def by_path(self, path: str) -> VolumeEntry | None:
-        for entry in self.volumes:
-            if entry.path == path:
-                return entry
-        return None
-
-    @classmethod
-    def parse(cls, payload: str) -> "VolumeList":
-        try:
-            raw: dict[str, Any] = json.loads(payload)
-        except ValueError as exc:
-            raise RpcError(f"volume list is not JSON: {payload!r}") from exc
-        entries = []
-        for item in raw.get("volumes", ()):
-            state = str(item.get("mount_state", ""))
-            if state not in MOUNT_STATES:
-                raise RpcError(f"volume list carries unknown mount_state {state!r}")
-            entries.append(VolumeEntry(
-                path=str(item.get("path", "")),
-                drive=int(item.get("drive", 0)),
-                read_only=bool(item.get("read_only", False)),
-                installed=bool(item.get("installed", False)),
-                host_window=bool(item.get("host_window", False)),
-                blocks=int(item.get("blocks", 0)),
-                mount_state=state,
-                volume_name=str(item.get("volume_name", "")),
-            ))
-        return cls(
-            driver_open=bool(raw.get("driver_open", False)),
-            refnum=int(raw.get("refnum", 0)),
-            window_refusals=int(raw.get("window_refusals", 0)),
-            volumes=tuple(entries),
-        )
 
 
 def _invoke_string_reply(client: RpcClient, frame: bytes, method: int,

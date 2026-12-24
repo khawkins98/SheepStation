@@ -37,11 +37,6 @@ Apple credentials, hardened-runtime entitlements for the JIT (allow-jit) and a d
 built it and on any Mac where the user clears quarantine; Gatekeeper rejects it when downloaded.
 It does not make the app run on macOS older than the dylibs it bundles: the Homebrew bottles set
 `minos`; dependencies newer than the release floor are refused rather than relabelled.
-
-Python (#2543): the `sheep` launcher the app runs needs Python 3.11+, which a Mac without
-Homebrew or python.org Python does not have, so step 5 also installs a pinned, relocatable
-CPython into `Contents/Resources/python` (see `install_python`) before the final seal. The
-archives are downloaded once into a cache outside the checkout and checked by sha256.
 """
 
 from __future__ import annotations
@@ -999,7 +994,7 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
     own_dir = "NewSheep"
     own = {name: repo_root / name for name in ("COPYING", "COPYRIGHT", "CREDITS.md")}
     # slirp is compiled into the engine, and its licence asks binary copies to carry this notice.
-    own["slirp/COPYRIGHT"] = repo_root / "shared/slirp/COPYRIGHT"
+    own["slirp/COPYRIGHT"] = repo_root / "SheepShaver/src/slirp/COPYRIGHT"
     absent = [str(p) for p in own.values() if not p.is_file()]
     if absent:
         raise PackagingError(f"NewSheep's own licence is missing: {', '.join(absent)}")
@@ -1071,7 +1066,6 @@ def _audit_readme_homebrew_spdx(app: Path, index: Path,
                     f"licence {spdx_val!r} (#3740)"
                 )
 
-    python_dir = PYTHON_LICENCE_DIR.rsplit("/", 1)[1]
     covered_provides: set[str] = set()
     for name, body in sections:
         provides: list[str] = []
@@ -1105,7 +1099,6 @@ def _audit_readme_homebrew_spdx(app: Path, index: Path,
             name == "NewSheep"
             or name == SHEEPSSL_NOTICE_DIR
             or (name == "guest-tools" and any(p.startswith(f"Contents/{GUEST_TOOLS_DIR}") for p in provides))
-            or (name == python_dir and any(p.startswith(f"Contents/{PYTHON_HOME}") for p in provides))
             or is_static_sheepssl
         )
         if is_non_homebrew:
@@ -1186,7 +1179,7 @@ def overlay(staged: dict[str, Path], minos: str | None) -> dict:
 
 
 def deployment_problems(app: Path, inspector: Callable[[Path], MachO] = inspect) -> list[str]:
-    """Check the real load commands, including the launcher and bundled Python.
+    """Check the real Mach-O load commands across the entire bundle.
 
     A plist alone cannot lower a binary's OS requirement. Refuse a newer or
     unknown Mach-O target rather than label an incompatible bundle as 26.2.
@@ -1216,6 +1209,78 @@ def deployment_problems(app: Path, inspector: Callable[[Path], MachO] = inspect)
                 problems.append(f"{path.relative_to(app)} minos {targets or 'unknown'} exceeds or cannot certify {RELEASE_MACOS_TARGET}")
         except (OSError, ValueError, PackagingError) as exc:
             problems.append(f"cannot inspect deployment target of {path.relative_to(app)}: {exc}")
+    return problems
+
+
+MCP_BRIDGE_NAME = "mcp-stdio-bridge"
+MCP_HEADLESS_NAME = "mcp-headless"
+DEV_MCP_MARKERS = (
+    b"mcp_dev_read_memory",
+    b"mcp_dev_dump_registers",
+    b"mcp_dev_mem_search",
+    b"mcp_dev_set_pref",
+    b"NS_MCP_DEV_TOOLS",
+)
+
+
+def mcp_packaging_problems(
+    app: Path,
+    inspector: Callable[[Path], MachO] = inspect,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> list[str]:
+    """Verify mcp-stdio-bridge is bundled/clean, mcp-headless is excluded, and no dev-only MCP symbols ship."""
+    contents = app / "Contents"
+    problems: list[str] = []
+
+    if contents.is_dir():
+        for entry in sorted(contents.rglob("*")):
+            if entry.name == MCP_HEADLESS_NAME or entry.name.startswith(f"{MCP_HEADLESS_NAME}."):
+                problems.append(f"dev/CI binary {entry.relative_to(app)} must not be bundled (#161)")
+
+    bridge = contents / "MacOS" / MCP_BRIDGE_NAME
+    if not bridge.is_file() or not os.access(bridge, os.X_OK):
+        problems.append(f"no executable {MCP_BRIDGE_NAME} at {bridge.relative_to(app)}")
+    else:
+        try:
+            info = inspector(bridge)
+            for ref in info.deps:
+                if not is_system(ref):
+                    problems.append(f"{bridge.relative_to(app)} links non-system library {ref}")
+                if HOMEBREW_PLACEHOLDER_PREFIX in ref or ref.startswith(FORBIDDEN_BUNDLE_PREFIXES):
+                    problems.append(f"{bridge.relative_to(app)} references forbidden prefix {ref}")
+        except (OSError, ValueError, PackagingError) as exc:
+            problems.append(f"cannot inspect dependencies of {bridge.relative_to(app)}: {exc}")
+
+        proc = runner([str(bridge), "--version"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            problems.append(
+                f"bundled {MCP_BRIDGE_NAME} failed to run: {detail or f'exit {proc.returncode}'}"
+            )
+
+    binary_targets: list[Path] = []
+    try:
+        exe = app_executable(app)
+        if exe.is_file():
+            binary_targets.append(exe)
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        fallback = contents / "MacOS" / "SheepStation"
+        if fallback.is_file():
+            binary_targets.append(fallback)
+    if bridge.is_file():
+        binary_targets.append(bridge)
+
+    for target in binary_targets:
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            problems.append(f"cannot read {target.relative_to(app)} for dev-only MCP audit: {exc}")
+            continue
+        for marker in DEV_MCP_MARKERS:
+            if marker in raw:
+                problems.append(
+                    f"{target.relative_to(app)} contains dev-only MCP marker {marker.decode('ascii', errors='replace')}"
+                )
     return problems
 
 
@@ -2054,7 +2119,7 @@ def media_usage_problems(app: Path) -> list[str]:
 
 
 def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[str]:
-    """Helper carries JIT + media entitlements; outer carries media without JIT; unar/Python carry none."""
+    """Helper carries JIT + media entitlements; outer carries media without JIT; unar carries none."""
     contents = app / "Contents"
     helper_app = contents / HELPER_BUNDLE_REL
     helper_binary = contents / HELPER_BINARY_REL
@@ -2096,9 +2161,9 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
     unar_bin = contents / "MacOS" / UNAR_NAME
     if unar_bin.exists():
         aux_targets.append(unar_bin)
-    python_home = contents / PYTHON_HOME
-    if python_home.is_dir():
-        aux_targets.extend(sorted(p for p in python_home.rglob("*") if is_macho(p)))
+    mcp_bridge_bin = contents / "MacOS" / MCP_BRIDGE_NAME
+    if mcp_bridge_bin.exists():
+        aux_targets.append(mcp_bridge_bin)
     for target in aux_targets:
         ents, err = _read_entitlements(target, runner=runner)
         if err:
@@ -2139,13 +2204,7 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
         argv.append(str(target))
         runner(argv)
 
-    # 1. Bundled Python Mach-Os (no JIT entitlement).
-    python_home = contents / PYTHON_HOME
-    if python_home.is_dir():
-        for macho in sorted(p for p in python_home.rglob("*") if is_macho(p)):
-            sign(macho)
-
-    # 2. Outer Frameworks/*.dylib and Contents/MacOS/unar (no JIT entitlement).
+    # 1. Outer Frameworks/*.dylib, Contents/MacOS/unar, and Contents/MacOS/mcp-stdio-bridge (no JIT entitlement).
     outer_fw = contents / "Frameworks"
     if outer_fw.is_dir():
         for dylib in sorted(outer_fw.glob("*.dylib")):
@@ -2153,6 +2212,9 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     unar = contents / "MacOS" / UNAR_NAME
     if unar.is_file():
         sign(unar)
+    mcp_bridge = contents / "MacOS" / MCP_BRIDGE_NAME
+    if mcp_bridge.is_file():
+        sign(mcp_bridge)
 
     # 3. Helper Contents/Frameworks/*.dylib (no JIT entitlement).
     helper_fw = contents / HELPER_FRAMEWORKS_REL
@@ -2240,6 +2302,32 @@ def document_type_problems(app: Path) -> list[str]:
     return problems
 
 
+def retired_launcher_problems(app: Path) -> list[str]:
+    """Verify the bundle carries zero CPython runtime, zero wrapper scripts, and native resources (#98 1A/1B)."""
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    problems: list[str] = []
+    if (resources / "python").exists():
+        problems.append("retired bundled CPython present at Contents/Resources/python (#98 1B)")
+    if (resources / "launcher").exists():
+        problems.append("retired launcher tree present at Contents/Resources/launcher (#98 1A)")
+    if resources.is_dir():
+        retired_names = {"sheep", "ss-slot-boot.sh", "ss-reap.sh", "apm-tool", "boot-signature.sh"}
+        for entry in sorted(resources.rglob("*")):
+            if entry.is_file() or entry.is_symlink():
+                if entry.suffix == ".py" or entry.name in retired_names:
+                    problems.append(
+                        f"retired launcher script bundled at {entry.relative_to(app)} (#98 1A/1B)"
+                    )
+    pef = resources / "ether-ndrv" / "ethernet-pci.pef"
+    if not pef.is_file():
+        problems.append("missing ethernet-pci.pef at Contents/Resources/ether-ndrv/ethernet-pci.pef")
+    faq = resources / "docs" / "FAQ.md"
+    if not faq.is_file():
+        problems.append("missing FAQ.md at Contents/Resources/docs/FAQ.md")
+    return problems
+
+
 def verify_app(app: Path) -> list[str]:
     """Problems that would stop the bundled engine from running away from this checkout."""
     contents = app / "Contents"
@@ -2253,101 +2341,32 @@ def verify_app(app: Path) -> list[str]:
     problems += bundle_macho_problems(app)
     if not has_engine_marker(binary):
         problems.append(f"{binary.relative_to(app)} lacks the NewSheep engine marker")
-    launcher = contents / "Resources" / "launcher" / "SheepShaver" / "tools" / "sheep"
-    if not launcher.is_file():
-        problems.append(f"no bundled sheep launcher at {launcher.relative_to(app)}")
+    problems += retired_launcher_problems(app)
     problems += deployment_problems(app)
     problems += licence_problems(app)
     problems += sheepssl_problems(app)
     problems += gplv2_licence_problems(app)
     problems += app_dependency_problems(app)
-    problems += python_problems(app)
     problems += unar_problems(app)
+    problems += mcp_packaging_problems(app)
     problems += guest_tools_problems(app)
     problems += entitlement_problems(app)
-    for label, args in (
+    verify_targets = [
         ("helper", ["codesign", "--verify", "--strict", str(helper_app)]),
         ("outer", ["codesign", "--verify", "--deep", "--strict", str(app)]),
-    ):
+    ]
+    mcp_bridge = contents / "MacOS" / MCP_BRIDGE_NAME
+    if mcp_bridge.is_file():
+        verify_targets.append(("mcp-bridge", ["codesign", "--verify", "--strict", str(mcp_bridge)]))
+    for label, args in verify_targets:
         proc = subprocess.run(args, capture_output=True, text=True)
         if proc.returncode != 0:
             problems.append(f"codesign --verify ({label}) failed: {proc.stderr.strip()}")
     return problems
 
 
-# --- Bundled Python (#2543) -------------------------------------------------------------------
-#
-# WHY. The app runs the `sheep` launcher (and `sheep` runs its helpers) for every create,
-# preflight and boot. `sheep` imports `tomllib`, so it needs Python 3.11+. An app opened from
-# Finder gets launchd's PATH, where `python3` is Apple's 3.9.6 (or a stub on a Mac without the
-# Command Line Tools), and creating a Mac failed with `No module named 'tomllib'`. The maintainer
-# decision on #2543 is to ship a Python inside the app. `python_runtime.rs` puts its `bin/` first
-# on PATH when the app finds `Contents/Resources/python/bin/python3`; a development build has no
-# such directory and keeps the developer's Python.
-#
-# WHAT. A relocatable CPython from python-build-standalone ("install_only_stripped", arm64), pinned
-# by release, version and sha256 below and downloaded at packaging time into a cache outside the
-# checkout -- the binary is never committed. Its licence notices come from the same build's
-# "full" archive (the install_only archive carries only CPython's own LICENSE.txt, not the
-# notices of the libraries it links statically, such as OpenSSL); only `python/licenses/` is
-# extracted from that one. The launcher is stdlib-only, so no packages are installed; pip,
-# tkinter/Tcl/Tk, IDLE, headers and the test suite are pruned. The stdlib is precompiled with
-# unchecked-hash .pyc files, so the interpreter neither recompiles it on every launch nor tries
-# to write __pycache__ into the signed bundle (`python_runtime.rs` also sets
-# PYTHONDONTWRITEBYTECODE for the launcher's own modules).
-#
-# NOT DONE. Updating the pin is manual: change the four constants together and re-run. arm64 only,
-# like the rest of the release app. No Developer ID signature: each Mach-O is signed ad hoc and
-# the whole app is re-sealed by the caller.
-
-PYTHON_RELEASE = "20261013"
-PYTHON_VERSION = "3.13.16"
-PYTHON_TRIPLE = "aarch64-apple-darwin"
-PYTHON_MINIMUM = (3, 11)  # tomllib
-PBS_DOWNLOAD = "https://github.com/astral-sh/python-build-standalone/releases/download"
-
-
-@dataclass(frozen=True)
-class PinnedArchive:
-    name: str
-    sha256: str
-
-    @property
-    def url(self) -> str:
-        from urllib.parse import quote
-        return f"{PBS_DOWNLOAD}/{PYTHON_RELEASE}/{quote(self.name)}"
-
-
-# sha256 values from the release's SHA256SUMS, re-checked against the downloaded files 2026-10-19.
-PYTHON_RUNTIME = PinnedArchive(
-    f"cpython-{PYTHON_VERSION}+{PYTHON_RELEASE}-{PYTHON_TRIPLE}-install_only_stripped.tar.gz",
-    "16a5332fb0dcb77f163fc8f8cbccd95be1644cc53e68e5d2a79f50afd6680a0e")
-PYTHON_LICENCES = PinnedArchive(
-    f"cpython-{PYTHON_VERSION}+{PYTHON_RELEASE}-{PYTHON_TRIPLE}-pgo+lto-full.tar.zst",
-    "3497822d8bf4884bc79258f62668f985654d03d40ec74da4ca9ae7a5667c4362")
-
-PYTHON_HOME = "Resources/python"
-PYTHON_LICENCE_DIR = f"Resources/Licenses/python-{PYTHON_VERSION}"
-# Relative to the interpreter home; `{lib}` is lib/python3.X. Nothing the launcher imports.
-PYTHON_PRUNE = (
-    "include", "share", "lib/pkgconfig", "lib/itcl*", "lib/tcl*", "lib/tk*", "lib/thread*",
-    "lib/libtcl*", "lib/libtk*",
-    # The interpreter is statically linked; libpython is only for embedders.
-    "lib/libpython*.dylib",
-    "bin/idle*", "bin/pip*", "bin/pydoc*", "bin/*-config",
-    "{lib}/idlelib", "{lib}/tkinter", "{lib}/turtledemo", "{lib}/turtle.py", "{lib}/ensurepip",
-    "{lib}/test", "{lib}/site-packages/pip", "{lib}/site-packages/pip-*",
-    "{lib}/config-*", "{lib}/lib-dynload/_tkinter*",
-)
 MACHO_MAGICS = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce",
                 b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
-
-
-def python_cache_dir() -> Path:
-    override = os.environ.get("NS_PYTHON_CACHE")
-    if override:
-        return Path(override)
-    return Path.home() / "Library" / "Caches" / "NewSheep" / "python-build-standalone"
 
 
 def sha256_of(path: Path) -> str:
@@ -2357,31 +2376,6 @@ def sha256_of(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def curl_download(url: str, dest: Path) -> None:
-    # curl rather than urllib: every Mac has it with the system trust store, while a Python
-    # built from python.org may have no CA bundle configured.
-    run(["curl", "-fsSL", "--retry", "3", "-o", str(dest), url])
-
-
-def fetch_archive(pin: PinnedArchive, cache: Path,
-                  download: Callable[[str, Path], None] = curl_download) -> Path:
-    """The pinned archive from `cache`, downloading it first if absent; refuse a wrong sha256."""
-    cache.mkdir(parents=True, exist_ok=True)
-    target = cache / pin.name
-    if target.is_file() and sha256_of(target) == pin.sha256:
-        return target
-    partial = cache / (pin.name + ".part")
-    partial.unlink(missing_ok=True)
-    print(f"downloading {pin.url}", flush=True)
-    download(pin.url, partial)
-    actual = sha256_of(partial)
-    if actual != pin.sha256:
-        partial.unlink(missing_ok=True)
-        raise PackagingError(f"{pin.name}: sha256 {actual} does not match the pinned {pin.sha256}")
-    partial.replace(target)
-    return target
 
 
 def extract_tar(archive: Path, dest: Path, members: list[str] | None = None) -> None:
@@ -2396,177 +2390,6 @@ def is_macho(path: Path) -> bool:
         return False
     with path.open("rb") as handle:
         return handle.read(4) in MACHO_MAGICS
-
-
-def stdlib_dir(home: Path) -> Path:
-    found = sorted(p for p in (home / "lib").glob("python3.*") if p.is_dir())
-    if len(found) != 1:
-        raise PackagingError(f"expected one lib/python3.X in {home}, found {[p.name for p in found]}")
-    return found[0]
-
-
-def prune_python(home: Path) -> list[str]:
-    lib = stdlib_dir(home).relative_to(home).as_posix()
-    removed = []
-    for pattern in PYTHON_PRUNE:
-        for path in sorted(home.glob(pattern.format(lib=lib))):
-            removed.append(path.relative_to(home).as_posix())
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
-    return removed
-
-
-def escaping_symlinks(home: Path) -> list[str]:
-    """Symlinks that would point outside the interpreter home once the app is moved."""
-    bad = []
-    root = home.resolve()
-    for path in home.rglob("*"):
-        if path.is_symlink():
-            target = os.readlink(path)
-            resolved = (path.parent / target).resolve()
-            if os.path.isabs(target) or not resolved.is_relative_to(root):
-                bad.append(f"{path.relative_to(home)} -> {target}")
-    return bad
-
-
-def python_licence_notice(pin: PinnedArchive, licences: PinnedArchive, files: list[str]) -> str:
-    return "\n".join([
-        f"Python {PYTHON_VERSION} (CPython) bundled in SheepStation",
-        "",
-        "SheepStation runs its own launcher scripts on this interpreter, in",
-        "Contents/Resources/python. It is the python-build-standalone distribution",
-        "(https://github.com/astral-sh/python-build-standalone), unmodified except that",
-        "pip, Tcl/Tk/tkinter, IDLE, headers and the test suite were removed and the",
-        "standard library was precompiled.",
-        "",
-        f"Runtime:  {pin.url}",
-        f"          sha256 {pin.sha256}",
-        f"Notices:  {licences.url}",
-        f"          sha256 {licences.sha256} (python/licenses/ of the same build)",
-        "",
-        "CPython is under the Python Software Foundation License (LICENSE.cpython.txt).",
-        "The other files are the licences of libraries that distribution builds in;",
-        "some (e.g. Tcl/Tk, X11) belong to parts removed above and are kept for completeness.",
-        "",
-        "Files: " + ", ".join(files),
-        "",
-    ])
-
-
-def install_python(app: Path, runtime_archive: Path,
-                   runner: Callable[[list[str]], str] = run) -> dict:
-    """Put the pinned interpreter in `app`/Contents/Resources/python.
-
-    Runs on the finished app (after `tauri build`, before the final seal) rather than through
-    the tauri overlay, so the distribution's relative symlinks (bin/python3 -> python3.13) stay
-    symlinks. Its notices go through the overlay instead (`stage_python_licences`).
-    """
-    contents = app / "Contents"
-    home = contents / PYTHON_HOME
-    scratch = contents / "Resources" / ".python-unpack"
-    for path in (home, scratch):
-        if path.exists():
-            shutil.rmtree(path)
-    extract_tar(runtime_archive, scratch)
-    unpacked = scratch / "python"
-    if not (unpacked / "bin" / "python3").exists():
-        raise PackagingError(f"{runtime_archive.name} has no python/bin/python3")
-    unpacked.rename(home)
-    shutil.rmtree(scratch)
-    removed = prune_python(home)
-    bad = escaping_symlinks(home)
-    if bad:
-        raise PackagingError("bundled Python has symlinks leaving its home: " + ", ".join(bad))
-
-    interpreter = home / "bin" / "python3"
-    # Precompile so a launch neither recompiles the stdlib nor writes into the signed bundle.
-    # unchecked-hash: the .pyc is trusted as-is, so copying the app (new mtimes) cannot
-    # invalidate it.
-    runner([str(interpreter), "-I", "-m", "compileall", "-q", "-j", "0",
-            "--invalidation-mode", "unchecked-hash", str(stdlib_dir(home))])
-
-    machos = sorted(p for p in home.rglob("*") if is_macho(p))
-    for path in machos:
-        runner(["codesign", "--force", "--sign", "-", "--timestamp=none", str(path)])
-
-    return {"home": home, "removed": removed, "signed": machos}
-
-
-def stage_python_licences(licence_archive: Path, stage_dir: Path) -> dict[str, Path]:
-    """Add the bundled Python's notices to the staged `Licenses/` folder and its index.
-
-    Uses the dylib-licence mechanism (#2547): the files go under `stage_dir/Licenses/` and ship
-    through the tauri overlay, and `Licenses/README.txt` gains a section naming them. Call it
-    AFTER `stage_licences`, which recreates that folder and writes the index this appends to.
-    """
-    root = stage_dir / "Licenses"
-    index = root / LICENCE_INDEX
-    if not index.is_file():
-        raise PackagingError(f"stage_licences must run first: no {index}")
-    scratch = stage_dir / ".python-licences"
-    if scratch.exists():
-        shutil.rmtree(scratch)
-    extract_tar(licence_archive, scratch, ["python/licenses"])
-    texts = sorted((scratch / "python" / "licenses").glob("LICENSE*"))
-    if not any(p.name == "LICENSE.cpython.txt" for p in texts):
-        raise PackagingError(f"{licence_archive.name} has no python/licenses/LICENSE.cpython.txt")
-    own_dir = PYTHON_LICENCE_DIR.rsplit("/", 1)[1]
-    target_dir = root / own_dir
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
-    target_dir.mkdir(parents=True)
-    staged: dict[str, Path] = {}
-    for text in texts:
-        target = target_dir / text.name
-        shutil.copyfile(text, target)
-        target.chmod(0o644)
-        staged[f"{PYTHON_LICENCE_DIR}/{text.name}"] = target
-    readme = target_dir / "README.txt"
-    readme.write_text(python_licence_notice(PYTHON_RUNTIME, PYTHON_LICENCES, [p.name for p in texts]))
-    readme.chmod(0o644)
-    staged[f"{PYTHON_LICENCE_DIR}/README.txt"] = readme
-    shutil.rmtree(scratch)
-    with index.open("a") as handle:
-        handle.write("\n".join([
-            "Bundled Python",
-            "--------------",
-            f"{own_dir}/",
-            f"  Provides: Contents/Resources/python (CPython {PYTHON_VERSION}, runs the launcher)",
-            "  Licence: Python Software Foundation License (LICENSE.cpython.txt); the other files",
-            "  are the libraries that build links in. Its README.txt names the source archives.",
-            "",
-        ]))
-    return staged
-
-
-def python_problems(app: Path, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run
-                    ) -> list[str]:
-    """The bundled interpreter must exist, be new enough, import tomllib, and link only the OS."""
-    contents = app / "Contents"
-    interpreter = contents / PYTHON_HOME / "bin" / "python3"
-    if not interpreter.exists():
-        return [f"no bundled Python at {interpreter.relative_to(app)} (#2543)"]
-    problems = []
-    if not (contents / PYTHON_LICENCE_DIR / "LICENSE.cpython.txt").is_file():
-        problems.append(f"no Python licence at {PYTHON_LICENCE_DIR}/LICENSE.cpython.txt")
-    index = contents / LICENCE_DIR / LICENCE_INDEX
-    own_dir = PYTHON_LICENCE_DIR.rsplit("/", 1)[1] + "/"
-    if index.is_file() and own_dir not in index.read_text(errors="replace"):
-        problems.append(f"{index.relative_to(app)} has no entry for the bundled Python ({own_dir})")
-    # -I: ignore PYTHON* variables and user site-packages, as the app's own environment does.
-    proc = runner([str(interpreter), "-I", "-B", "-c",
-                   "import sys, tomllib; print('%d.%d' % sys.version_info[:2])"],
-                  capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
-    if proc.returncode != 0:
-        problems.append(f"bundled Python failed to start: {proc.stderr.strip()}")
-    else:
-        version = tuple(int(x) for x in proc.stdout.strip().split("."))
-        if version < PYTHON_MINIMUM:
-            problems.append(f"bundled Python is {proc.stdout.strip()}, the launcher needs "
-                            f"{'.'.join(map(str, PYTHON_MINIMUM))}+")
-    return problems
 
 
 # --- SheepStation's own Rust crates and npm packages (#2549) ----------------------------------
@@ -3040,12 +2863,26 @@ def app_dependency_problems(app: Path,
 
 
 def build(overlay_path: Path, env: dict[str, str] | None = None) -> None:
+    merged_env = {**os.environ, **(env or {}), "MACOSX_DEPLOYMENT_TARGET": RELEASE_MACOS_TARGET}
     argv = ["pnpm", "exec", "tauri", "build",
             "--bundles", "app", "--config", str(overlay_path)]
     print("+ " + " ".join(argv), flush=True)
-    if subprocess.run(argv, cwd=APP_ROOT, env={**os.environ, **(env or {}),
-                                             "MACOSX_DEPLOYMENT_TARGET": RELEASE_MACOS_TARGET}).returncode != 0:
+    if subprocess.run(argv, cwd=APP_ROOT, env=merged_env).returncode != 0:
         raise PackagingError("tauri build failed")
+    bridge_argv = ["cargo", "build", "--release", "--bin", MCP_BRIDGE_NAME]
+    print("+ " + " ".join(bridge_argv), flush=True)
+    if subprocess.run(bridge_argv, cwd=APP_ROOT / "src-tauri", env=merged_env).returncode != 0:
+        raise PackagingError(f"cargo build for {MCP_BRIDGE_NAME} failed")
+
+
+def bundle_mcp_bridge(app: Path) -> None:
+    built = APP_ROOT / "src-tauri" / "target" / "release" / MCP_BRIDGE_NAME
+    if not built.is_file():
+        raise PackagingError(f"built {MCP_BRIDGE_NAME} missing at {built}")
+    dest = app / "Contents" / "MacOS" / MCP_BRIDGE_NAME
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, dest)
+    dest.chmod(0o755)
 
 
 def source_offer_gate(args: argparse.Namespace) -> tuple[str, str, str]:
@@ -3082,10 +2919,6 @@ def main(argv: list[str]) -> int:
                         help="stage the engine and write the overlay, but do not build")
     parser.add_argument("--verify", type=Path, metavar="APP",
                         help="only verify an existing SheepStation.app")
-    parser.add_argument("--python-cache", type=Path, default=None,
-                        help="where the pinned Python archives are downloaded and kept "
-                             "(default: $NS_PYTHON_CACHE or ~/Library/Caches/NewSheep/"
-                             "python-build-standalone)")
     parser.add_argument("--cellar-override", type=Path, default=None,
                         help="optional directory named 'Cellar' carrying isolated formula kegs "
                              "(e.g. macOS 26.2 bottles) that override matching host Homebrew kegs "
@@ -3194,13 +3027,8 @@ def main(argv: list[str]) -> int:
         # answer at staging time rather than one from minutes earlier.
         release_tag, source_url, offer = source_offer_gate(args)
 
-        # Fetch (or re-check) the pinned Python first: its notices are staged below, and a
-        # network or checksum failure should stop packaging before the long tauri build.
-        cache = args.python_cache or python_cache_dir()
-        python_runtime = fetch_archive(PYTHON_RUNTIME, cache)
-        python_licences = fetch_archive(PYTHON_LICENCES, cache)
         # SheepSSL's notices and source come from its pinned tarballs: checked here, before the
-        # long build, like the Python archives.
+        # long build.
         ssl_sources = sheepssl_sources()
         ssl_tarballs = sheepssl_tarballs(ssl_sources, args.sheepssl_sources
                                          or sheepssl_deps_root() / "dl")
@@ -3245,7 +3073,6 @@ def main(argv: list[str]) -> int:
                                   source_url=source_url, release_tag=release_tag, offer=offer)
         licences.update(stage_sheepssl_licences(ssl_sources, ssl_tarballs, args.stage_dir,
                                                 release_tag=release_tag))
-        licences.update(stage_python_licences(python_licences, args.stage_dir))
         guest_tools = stage_guest_tools(args.guest_tools_bundle, args.stage_dir)
         staged.update(licences)
         staged.update(guest_tools)
@@ -3277,6 +3104,7 @@ def main(argv: list[str]) -> int:
         if final.exists():
             shutil.rmtree(final)
         shutil.move(str(TAURI_APP), str(final))
+        bundle_mcp_bridge(final)
         npm, not_bundled = shipped_npm(json.loads(modules_record.read_text()), npm_graph)
         unused += apply_overrides(npm, overrides)
         notices = install_app_dependency_notices(final, crates, npm, not_bundled)
@@ -3289,9 +3117,6 @@ def main(argv: list[str]) -> int:
                   + ", ".join(f"{n} {v}" for n, v in not_bundled))
         for item in unused:
             print(f"  note: licences/overrides.json entry for {item} is no longer needed")
-        bundled = install_python(final, python_runtime)
-        print(f"bundled Python {PYTHON_VERSION}: {len(bundled['signed'])} Mach-O file(s) signed, "
-              f"{len(bundled['removed'])} unneeded path(s) pruned")
         # Notarization-safe bottom-up seal: helper receives JIT entitlements, outer app does not.
         sign_app_bottom_up(final, identity=args.signing_identity)
         problems = verify_app(final)

@@ -86,7 +86,7 @@ for path in list(src.rglob('*.cpp')) + list(src.rglob('*.h')) + list(src.rglob('
                 direct.append(f'{path.name}: {mm.group(0)}')
 assert not direct, ('latch set without ns_jit_flush_latch_request', direct)
 # 2b. each production setter calls its request function
-mu = strip_comments((src / 'Unix/main_unix.cpp').read_text())
+mu = strip_comments((src / 'Unix/machine_restart.cpp').read_text())
 ex = strip_comments((src / 'kpx_cpu/src/cpu/ppc/ppc-execute.cpp').read_text())
 gl = strip_comments((src / 'kpx_cpu/sheepshaver_glue.cpp').read_text())
 cp = strip_comments((src / 'kpx_cpu/src/cpu/ppc/ppc-cpu.cpp').read_text())

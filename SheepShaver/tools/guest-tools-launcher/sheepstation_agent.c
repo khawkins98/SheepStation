@@ -1,0 +1,920 @@
+/*
+ * "SheepStation Agent": Background-only Mac OS 9 PowerPC cooperative automation
+ * agent (#159 C2 / #158 C1).
+ *
+ * Security & runtime invariants:
+ * - Creator 'NSGA', TYPE 'APPL', SIZE resource with onlyBackground.
+ * - Checks gt_host_present() ('SHST'/'Baah' at 0x2860/0x2864) FIRST before any
+ *   buffer allocation or 0xfe67 trap, exiting silently on non-SheepStation hosts.
+ * - Enforces single-instance strictly on dedicated creator 'NSGA'.
+ * - Allocates a single 2048-byte buffer inside one 4 KiB page and performs
+ *   unconditional volatile guest write touches before every poll trap so
+ *   Mac OS 9 Virtual Memory faults in the page and sets R=1, C=1.
+ * - Never passes kAEDefaultTimeout (-1 = 60 s in AppleEvents.h) on AESend:
+ *   every AESend uses an explicit 120-tick (2 s) timeout.
+ * - Strictly enforces the v1 verb allowlist (open, quit, activate,
+ *   list_finder_windows), refusing Finder ('MACS') and self ('NSGA') on quit.
+ */
+#include "guest_tools_common.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern pascal OSErr CreateObjSpecifier(DescType desiredClass, AEDesc *theContainer,
+                                       DescType keyForm, AEDesc *keyData,
+                                       Boolean disposeInputs, AEDesc *objSpecifier);
+
+enum { kGaFsSBFullName = 0x00000002L };
+
+enum {
+    kGaCreator = 'NSGA',
+    kGaFinderCreator = 'MACS',
+    kGaProtoMagic = 0x47410100UL,
+    kGaNonceMagic = 0x47410000UL,
+    kGaReqPacketMagic = 0x47415251UL,   /* 'GARQ' */
+    kGaReplyPacketMagic = 0x47415250UL, /* 'GARP' */
+    kGaPacketVersion = 1U,
+
+    kGaResultIdle = 0UL,
+    kGaResultOk = 1UL,
+    kGaResultUnarmed = 2UL,
+    kGaResultBadNonce = 3UL,
+    kGaResultRateLimited = 4UL,
+    kGaResultInvalidBuf = 5UL,
+    kGaResultRejected = 6UL,
+
+    kGaVerbOpen = 1U,
+    kGaVerbQuit = 2U,
+    kGaVerbActivate = 3U,
+    kGaVerbListFinderWindows = 4U,
+
+    kGaOpenApp = 0U,
+    kGaOpenDoc = 1U,
+
+    kGaBufMaxLen = 2048U,
+    kGaReqHeaderLen = 16U,
+    kGaReplyHeaderLen = 8U,
+    kGaMaxWindows = 32U,
+    kGaMaxWindowName = 127U,
+
+    kGaIdleSleepTicks = 15UL,     /* 250 ms = 4 Hz idle WaitNextEvent cadence */
+    kGaUnarmedSleepTicks = 60UL,  /* 1 s cadence while host channel is unarmed */
+    kGaActiveSleepTicks = 2UL,    /* ~33 ms active burst cadence */
+    kGaBurstDurationTicks = 120UL,/* 2 s burst window after handling a request */
+    kGaAesendTimeoutTicks = 120L, /* Explicit 2 s timeout: NEVER kAEDefaultTimeout */
+
+    kGaOnSystemDisk = -32768,
+    kGaDontCreateFolder = false,
+    kGaApplicationsFolder = 'apps',
+    kGaLaunchDontSwitch = 0x0200,
+
+    kGaAECoreSuite = 'core',
+    kGaAEGetData = 'getd',
+    kGaFormAbsolutePosition = 'indx',
+    kGaFormPropertyID = 'prop',
+    kGaClassWindow = 'cwin',
+    kGaClassProperty = 'prop',
+    kGaPropName = 'pnam',
+    kGaPropBounds = 'pbnd',
+    kGaPropVisible = 'pvis',
+    kGaTypeChar = 'TEXT',
+    kGaTypeQDRectangle = 'qdrt',
+    kGaTypeBoolean = 'bool',
+    kGaTypeLongInteger = 'long',
+    kGaTypeShortInteger = 'shor',
+    kGaKeyErrorNumber = 'errn',
+    kGaErrAETimeout = -1712,
+    kGaErrAEIllegalIndex = -1719,
+    kGaErrAENoSuchObject = -1728,
+    kGaErrProcNotFound = -600,
+
+    kGaProcInfo =
+        kCStackBased |
+        (kFourByteCode << 4) |
+        (kFourByteCode << 6) |
+        (kFourByteCode << 8) |
+        (kFourByteCode << 10) |
+        (kFourByteCode << 12) |
+        (kFourByteCode << 14) |
+        (kFourByteCode << 16)
+};
+
+_Static_assert(TARGET_CPU_PPC && sizeof(void *) == 4 && sizeof(UInt32) == 4,
+               "Mixed Mode 68k stub requires PPC32 CFM");
+_Static_assert(kGaProcInfo == 0x0003fff1UL,
+               "kCStackBased | 4B result | six 4B arguments");
+
+static UInt16 g_fe67_stub[] = {
+    0x2f02,         /* move.l d2,-(sp) */
+    0x2f03,         /* move.l d3,-(sp) */
+    0x202f, 0x000c, /* move.l 12(sp),d0 -> in_d0 */
+    0x222f, 0x0010, /* move.l 16(sp),d1 -> in_d1 */
+    0x242f, 0x0014, /* move.l 20(sp),d2 -> in_d2 */
+    0x262f, 0x0018, /* move.l 24(sp),d3 -> in_d3 */
+    0x2f2f, 0x001c, /* move.l 28(sp),-(sp) -> pstr */
+    0x42a7,         /* clr.l  -(sp) -> dummy return slot */
+    0xfe67,         /* M68K_EMUL_OP_DEBUG_STR */
+    0x508f,         /* addq.l #8,sp */
+    0x226f, 0x0020, /* movea.l 32(sp),a1 -> out_regs */
+    0x22c0,         /* move.l d0,(a1)+ */
+    0x22c1,         /* move.l d1,(a1)+ */
+    0x22c2,         /* move.l d2,(a1)+ */
+    0x22c3,         /* move.l d3,(a1)+ */
+    0x261f,         /* move.l (sp)+,d3 */
+    0x241f,         /* move.l (sp)+,d2 */
+    0x4e75          /* rts */
+};
+
+static UniversalProcPtr g_fe67_upp = NULL;
+static Boolean g_should_quit = false;
+static char g_nonce[33];
+static Boolean g_has_nonce = false;
+
+static UInt16 read_be16(const unsigned char *p)
+{
+    return (UInt16)(((UInt16)p[0] << 8) | p[1]);
+}
+
+static UInt32 read_be32(const unsigned char *p)
+{
+    return ((UInt32)p[0] << 24) |
+           ((UInt32)p[1] << 16) |
+           ((UInt32)p[2] << 8) |
+           (UInt32)p[3];
+}
+
+static void write_be16(unsigned char *p, UInt16 v)
+{
+    p[0] = (unsigned char)((v >> 8) & 0xffU);
+    p[1] = (unsigned char)(v & 0xffU);
+}
+
+static void write_be32(unsigned char *p, UInt32 v)
+{
+    p[0] = (unsigned char)((v >> 24) & 0xffU);
+    p[1] = (unsigned char)((v >> 16) & 0xffU);
+    p[2] = (unsigned char)((v >> 8) & 0xffU);
+    p[3] = (unsigned char)(v & 0xffU);
+}
+
+static void call_0xfe67(UInt32 d0, UInt32 d1, UInt32 d2, UInt32 d3,
+                        const char *cstr, UInt32 out_regs[4])
+{
+    Str255 pstr;
+    out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0UL;
+    if (g_fe67_upp == NULL || !gt_host_present()) return;
+    gt_cstr_to_pstr(cstr, pstr);
+    (void)CallUniversalProc(g_fe67_upp, (ProcInfoType)kGaProcInfo,
+                            d0, d1, d2, d3, pstr, out_regs);
+}
+
+static Boolean another_nsga_running(void)
+{
+    ProcessSerialNumber me = {0, kCurrentProcess};
+    ProcessSerialNumber psn = {0, kNoProcess};
+    ProcessInfoRec info;
+
+    while (GetNextProcess(&psn) == noErr) {
+        Boolean same = false;
+        if (SameProcess(&me, &psn, &same) == noErr && same) continue;
+        memset(&info, 0, sizeof info);
+        info.processInfoLength = sizeof info;
+        if (GetProcessInformation(&psn, &info) == noErr &&
+            info.processSignature == kGaCreator) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static Boolean fetch_host_nonce(void)
+{
+    char nonce_buf[33];
+    unsigned int part;
+    unsigned int pos = 0U;
+
+    memset(nonce_buf, 0, sizeof nonce_buf);
+    for (part = 0U; part < 3U; ++part) {
+        char cmd[48];
+        UInt32 regs[4];
+        UInt32 want_len = (part < 2U) ? 12UL : 8UL;
+        UInt32 want_d0 = kGaNonceMagic | ((UInt32)part << 8) | want_len;
+        unsigned int i;
+
+        snprintf(cmd, sizeof cmd, "[SHEEPSTATION-AGENT]nonce part=%u", part);
+        call_0xfe67(0UL, 0UL, 0UL, 0UL, cmd, regs);
+        if (regs[0] != want_d0) {
+            return false;
+        }
+        for (i = 0U; i < want_len; ++i) {
+            unsigned int reg_idx = 1U + (i / 4U);
+            unsigned int shift = 24U - 8U * (i % 4U);
+            unsigned char ch = (unsigned char)((regs[reg_idx] >> shift) & 0xffU);
+            Boolean is_hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            if (!is_hex) return false;
+            nonce_buf[pos++] = (char)ch;
+        }
+    }
+    if (pos != 32U) return false;
+    nonce_buf[32] = '\0';
+    memcpy(g_nonce, nonce_buf, sizeof g_nonce);
+    return true;
+}
+
+static Boolean pstr_eq_ci_bytes(ConstStr255Param pstr, const char *bytes, size_t len)
+{
+    size_t i;
+    if (pstr == NULL || pstr[0] != len) return false;
+    for (i = 0; i < len; ++i) {
+        unsigned char a = pstr[1 + i];
+        unsigned char b = (unsigned char)bytes[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+static Boolean find_running_target(OSType creator, const char *name_mr, size_t name_len,
+                                   ProcessSerialNumber *out_psn, ProcessInfoRec *out_info,
+                                   FSSpec *out_spec)
+{
+    ProcessSerialNumber psn = {0, kNoProcess};
+    Str255 pname;
+    ProcessInfoRec info;
+
+    while (GetNextProcess(&psn) == noErr) {
+        memset(&info, 0, sizeof info);
+        memset(pname, 0, sizeof pname);
+        info.processInfoLength = sizeof info;
+        info.processName = pname;
+        info.processAppSpec = out_spec;
+        if (GetProcessInformation(&psn, &info) != noErr) continue;
+        if (creator != 0 && info.processSignature != creator) continue;
+        if (name_len > 0 && !pstr_eq_ci_bytes(pname, name_mr, name_len)) continue;
+        if (out_psn != NULL) *out_psn = psn;
+        if (out_info != NULL) *out_info = info;
+        return true;
+    }
+    return false;
+}
+
+static Boolean find_app_by_name(const char *name_mr, size_t name_len, FSSpec *out_spec)
+{
+    Str255 pname;
+    short vref = 0;
+    long dir_id = 0;
+    short idx;
+
+    if (name_mr == NULL || name_len == 0 || name_len > 63 || out_spec == NULL) return false;
+    pname[0] = (unsigned char)name_len;
+    memcpy(pname + 1, name_mr, name_len);
+
+    /* Fast check in Applications (Mac OS 9) and startup disk root first. */
+    if (FindFolder(kGaOnSystemDisk, kGaApplicationsFolder, kGaDontCreateFolder,
+                   &vref, &dir_id) == noErr) {
+        FSSpec cand;
+        FInfo finfo;
+        if (FSMakeFSSpec(vref, dir_id, pname, &cand) == noErr &&
+            FSpGetFInfo(&cand, &finfo) == noErr && finfo.fdType == 'APPL') {
+            *out_spec = cand;
+            return true;
+        }
+    }
+
+    /* Catalog search across mounted volumes for APPL matching file name. */
+    for (idx = 1; ; ++idx) {
+        HParamBlockRec vp;
+        Str255 vname;
+        FSSpec cand;
+        FInfo finfo;
+        CSParam pb;
+        CInfoPBRec spec1, spec2;
+        FSSpec match;
+        OSErr err;
+
+        memset(&vp, 0, sizeof vp);
+        vp.volumeParam.ioNamePtr = vname;
+        vp.volumeParam.ioVolIndex = idx;
+        if (PBHGetVInfoSync(&vp) != noErr) break;
+
+        if (FSMakeFSSpec(vp.volumeParam.ioVRefNum, 2, pname, &cand) == noErr &&
+            FSpGetFInfo(&cand, &finfo) == noErr && finfo.fdType == 'APPL') {
+            *out_spec = cand;
+            return true;
+        }
+
+        memset(&pb, 0, sizeof pb);
+        memset(&spec1, 0, sizeof spec1);
+        memset(&spec2, 0, sizeof spec2);
+        spec1.hFileInfo.ioNamePtr = pname;
+        spec1.hFileInfo.ioFlFndrInfo.fdType = 'APPL';
+        spec2.hFileInfo.ioFlFndrInfo.fdType = (OSType)0xFFFFFFFFUL;
+        spec1.hFileInfo.ioFlAttrib = 0;
+        spec2.hFileInfo.ioFlAttrib = 0x10;
+        pb.ioVRefNum = vp.volumeParam.ioVRefNum;
+        pb.ioMatchPtr = &match;
+        pb.ioReqMatchCount = 1;
+        pb.ioSearchBits = kGaFsSBFullName | fsSBFlFndrInfo | fsSBFlAttrib;
+        pb.ioSearchInfo1 = &spec1;
+        pb.ioSearchInfo2 = &spec2;
+        err = PBCatSearchSync((ParmBlkPtr)&pb);
+        if ((err == noErr || err == eofErr) && pb.ioActMatchCount > 0 &&
+            FSpGetFInfo(&match, &finfo) == noErr && finfo.fdType == 'APPL') {
+            *out_spec = match;
+            return true;
+        }
+    }
+    return false;
+}
+
+static Boolean find_app_spec(OSType creator, const char *name_mr, size_t name_len, FSSpec *out_spec)
+{
+    FSSpec spec;
+    if (find_running_target(creator, name_mr, name_len, NULL, NULL, &spec)) {
+        *out_spec = spec;
+        return true;
+    }
+    if (creator != 0 && gt_find_app(creator, &spec)) {
+        if (name_len == 0 || pstr_eq_ci_bytes(spec.name, name_mr, name_len)) {
+            *out_spec = spec;
+            return true;
+        }
+    }
+    if (name_len > 0 && find_app_by_name(name_mr, name_len, &spec)) {
+        if (creator == 0) {
+            *out_spec = spec;
+            return true;
+        }
+        FInfo finfo;
+        if (FSpGetFInfo(&spec, &finfo) == noErr && finfo.fdCreator == creator) {
+            *out_spec = spec;
+            return true;
+        }
+    }
+    return false;
+}
+
+static OSErr ae_reply_error(AppleEvent *reply)
+{
+    DescType actual_type = 0;
+    Size actual_size = 0;
+    SInt32 err_val = 0;
+    if (AEGetParamPtr(reply, kGaKeyErrorNumber, kGaTypeLongInteger, &actual_type,
+                      (Ptr)&err_val, sizeof err_val, &actual_size) == noErr &&
+        actual_size == (Size)sizeof err_val) {
+        return (OSErr)err_val;
+    }
+    return noErr;
+}
+
+static OSErr open_doc_explicit_timeout(OSType creator, const FSSpec *app_spec, const FSSpec *doc)
+{
+    AEAddressDesc target = {typeNull, NULL};
+    AppleEvent event = {typeNull, NULL}, reply = {typeNull, NULL};
+    ProcessSerialNumber psn;
+    Boolean running = false;
+    OSErr err;
+
+    if (doc == NULL) return paramErr;
+    if (creator != 0) {
+        running = find_running_target(creator, NULL, 0, &psn, NULL, NULL);
+    }
+    if (running) {
+        err = AECreateDesc(typeProcessSerialNumber, &psn, sizeof psn, &target);
+    } else if (creator != 0 && app_spec == NULL) {
+        err = AECreateDesc(typeApplSignature, &creator, sizeof creator, &target);
+    } else if (creator != 0) {
+        err = AECreateDesc(typeApplSignature, &creator, sizeof creator, &target);
+    } else {
+        return paramErr;
+    }
+
+    if (err == noErr) err = gt_build_open_docs_event(&target, doc, &event);
+    if (err == noErr && (running || app_spec == NULL)) {
+        err = AESend(&event, &reply, kAEWaitReply | kAECanSwitchLayer, kAENormalPriority,
+                     kGaAesendTimeoutTicks, NULL, NULL);
+        if (err == noErr) err = ae_reply_error(&reply);
+        if (err == noErr && running) (void)SetFrontProcess(&psn);
+    } else if (err == noErr) {
+        AEDesc params = {typeNull, NULL};
+        LaunchParamBlockRec lp;
+        err = AECoerceDesc(&event, typeAppParameters, &params);
+        if (err == noErr) {
+            FSSpec app = *app_spec;
+            HLock(params.dataHandle);
+            memset(&lp, 0, sizeof lp);
+            lp.launchBlockID = extendedBlock;
+            lp.launchEPBLength = extendedBlockLen;
+            lp.launchControlFlags = launchContinue | launchNoFileFlags;
+            lp.launchAppSpec = &app;
+            lp.launchAppParameters = (AppParametersPtr)*params.dataHandle;
+            err = LaunchApplication(&lp);
+            HUnlock(params.dataHandle);
+            AEDisposeDesc(&params);
+        }
+    }
+    AEDisposeDesc(&event);
+    AEDisposeDesc(&reply);
+    AEDisposeDesc(&target);
+    return err;
+}
+
+static OSErr handle_open_verb(UInt16 flags, const unsigned char *body, size_t body_len)
+{
+    if (flags == kGaOpenApp) {
+        OSType creator;
+        size_t name_len;
+        const char *name_mr;
+        ProcessSerialNumber psn;
+        FSSpec app_spec;
+        LaunchParamBlockRec lp;
+        OSErr err;
+
+        if (body_len < 5U) return paramErr;
+        creator = (OSType)read_be32(body);
+        name_len = body[4];
+        if (name_len > 63U || 5U + name_len != body_len) return paramErr;
+        if (creator == 0 && name_len == 0) return paramErr;
+        name_mr = (const char *)(body + 5);
+
+        if (find_running_target(creator, name_mr, name_len, &psn, NULL, NULL)) {
+            return SetFrontProcess(&psn);
+        }
+        if (!find_app_spec(creator, name_mr, name_len, &app_spec)) {
+            return fnfErr;
+        }
+        memset(&lp, 0, sizeof lp);
+        lp.launchBlockID = extendedBlock;
+        lp.launchEPBLength = extendedBlockLen;
+        lp.launchControlFlags = launchContinue | launchNoFileFlags;
+        lp.launchAppSpec = &app_spec;
+        err = LaunchApplication(&lp);
+        return err;
+    }
+
+    if (flags == kGaOpenDoc) {
+        OSType app_creator;
+        size_t app_name_len;
+        size_t path_len;
+        const char *app_name_mr;
+        const char *path_mr;
+        Str255 p_path;
+        FSSpec doc_spec;
+        OSErr err;
+
+        if (body_len < 6U) return paramErr;
+        app_creator = (OSType)read_be32(body);
+        app_name_len = body[4];
+        path_len = body[5];
+        if (app_name_len > 63U || path_len == 0U || path_len > 255U ||
+            6U + app_name_len + path_len != body_len) {
+            return paramErr;
+        }
+        app_name_mr = (const char *)(body + 6);
+        path_mr = (const char *)(body + 6 + app_name_len);
+        if (path_mr[0] == '/' || memchr(path_mr, ':', path_len) == NULL) return paramErr;
+
+        p_path[0] = (unsigned char)path_len;
+        memcpy(p_path + 1, path_mr, path_len);
+        err = FSMakeFSSpec(0, 0, p_path, &doc_spec);
+        if (err != noErr) return err;
+
+        if (app_creator == 0 && app_name_len == 0) {
+            return open_doc_explicit_timeout(kGaFinderCreator, NULL, &doc_spec);
+        }
+        if (app_creator != 0) {
+            ProcessSerialNumber psn;
+            FSSpec app_spec;
+            if (find_running_target(app_creator, app_name_mr, app_name_len, &psn, NULL, NULL)) {
+                return open_doc_explicit_timeout(app_creator, NULL, &doc_spec);
+            }
+            if (!find_app_spec(app_creator, app_name_mr, app_name_len, &app_spec)) {
+                return fnfErr;
+            }
+            return open_doc_explicit_timeout(app_creator, &app_spec, &doc_spec);
+        } else {
+            FSSpec app_spec;
+            FInfo finfo;
+            if (!find_app_spec(0, app_name_mr, app_name_len, &app_spec)) {
+                return fnfErr;
+            }
+            err = FSpGetFInfo(&app_spec, &finfo);
+            if (err != noErr) return err;
+            return open_doc_explicit_timeout(finfo.fdCreator, &app_spec, &doc_spec);
+        }
+    }
+
+    return paramErr;
+}
+
+static OSErr handle_quit_verb(const unsigned char *body, size_t body_len)
+{
+    OSType creator;
+    size_t name_len;
+    const char *name_mr;
+    ProcessSerialNumber me = {0, kCurrentProcess};
+    ProcessSerialNumber psn;
+    ProcessInfoRec info;
+    Boolean same = false;
+    AEAddressDesc target = {typeNull, NULL};
+    AppleEvent ev = {typeNull, NULL}, rep = {typeNull, NULL};
+    OSErr err;
+
+    if (body_len < 5U) return paramErr;
+    creator = (OSType)read_be32(body);
+    name_len = body[4];
+    if (name_len > 63U || 5U + name_len != body_len) return paramErr;
+    if (creator == 0 && name_len == 0) return paramErr;
+    name_mr = (const char *)(body + 5);
+
+    if (creator == kGaFinderCreator || creator == kGaCreator) return paramErr;
+    if (name_len == 6U && strncasecmp(name_mr, "Finder", 6U) == 0) return paramErr;
+    if (name_len == 6U && strncasecmp(name_mr, "System", 6U) == 0) return paramErr;
+
+    if (!find_running_target(creator, name_mr, name_len, &psn, &info, NULL)) {
+        return kGaErrProcNotFound;
+    }
+    if (info.processSignature == kGaFinderCreator || info.processSignature == kGaCreator) {
+        return paramErr;
+    }
+    if (SameProcess(&me, &psn, &same) == noErr && same) {
+        return paramErr;
+    }
+    if ((info.processMode & modeOnlyBackground) != 0) {
+        return paramErr;
+    }
+
+    err = AECreateDesc(typeProcessSerialNumber, &psn, sizeof psn, &target);
+    if (err == noErr) {
+        err = AECreateAppleEvent(kCoreEventClass, kAEQuitApplication, &target,
+                                 kAutoGenerateReturnID, kAnyTransactionID, &ev);
+    }
+    if (err == noErr) {
+        /* Explicit 120-tick timeout with kAEWaitReply so dirty-document "Save changes?"
+         * modal sheets cleanly return -1712 (errAETimeout) instead of wedging. */
+        err = AESend(&ev, &rep, kAEWaitReply | kAECanInteract | kAECanSwitchLayer,
+                     kAENormalPriority, kGaAesendTimeoutTicks, NULL, NULL);
+        if (err == noErr) err = ae_reply_error(&rep);
+    }
+    AEDisposeDesc(&rep);
+    AEDisposeDesc(&ev);
+    AEDisposeDesc(&target);
+    return err;
+}
+
+static OSErr handle_activate_verb(const unsigned char *body, size_t body_len)
+{
+    OSType creator;
+    size_t name_len;
+    const char *name_mr;
+    ProcessSerialNumber psn;
+    ProcessInfoRec info;
+
+    if (body_len < 5U) return paramErr;
+    creator = (OSType)read_be32(body);
+    name_len = body[4];
+    if (name_len > 63U || 5U + name_len != body_len) return paramErr;
+    if (creator == 0 && name_len == 0) return paramErr;
+    name_mr = (const char *)(body + 5);
+
+    if (!find_running_target(creator, name_mr, name_len, &psn, &info, NULL)) {
+        return kGaErrProcNotFound;
+    }
+    if ((info.processMode & modeOnlyBackground) != 0) {
+        return paramErr;
+    }
+    return SetFrontProcess(&psn);
+}
+
+static OSErr query_finder_window_prop(const AEAddressDesc *finder_target,
+                                      long win_index,
+                                      DescType prop_id,
+                                      DescType desired_type,
+                                      void *out_buf,
+                                      Size max_size,
+                                      Size *actual_size)
+{
+    AEDesc null_desc = {typeNull, NULL};
+    AEDesc idx_desc = {typeNull, NULL};
+    AEDesc win_spec = {typeNull, NULL};
+    AEDesc prop_desc = {typeNull, NULL};
+    AEDesc prop_spec = {typeNull, NULL};
+    AppleEvent ev = {typeNull, NULL}, rep = {typeNull, NULL};
+    DescType actual_type = 0;
+    OSErr err;
+
+    err = AECreateDesc(kGaTypeLongInteger, &win_index, sizeof win_index, &idx_desc);
+    if (err == noErr) {
+        err = CreateObjSpecifier(kGaClassWindow, &null_desc, kGaFormAbsolutePosition,
+                                 &idx_desc, false, &win_spec);
+    }
+    if (err == noErr) {
+        err = AECreateDesc(typeType, &prop_id, sizeof prop_id, &prop_desc);
+    }
+    if (err == noErr) {
+        err = CreateObjSpecifier(kGaClassProperty, &win_spec, kGaFormPropertyID,
+                                 &prop_desc, false, &prop_spec);
+    }
+    if (err == noErr) {
+        err = AECreateAppleEvent(kGaAECoreSuite, kGaAEGetData, (AEAddressDesc *)finder_target,
+                                 kAutoGenerateReturnID, kAnyTransactionID, &ev);
+    }
+    if (err == noErr) err = AEPutParamDesc(&ev, keyDirectObject, &prop_spec);
+    if (err == noErr) {
+        err = AESend(&ev, &rep, kAEWaitReply | kAECanSwitchLayer, kAENormalPriority,
+                     kGaAesendTimeoutTicks, NULL, NULL);
+    }
+    if (err == noErr) err = ae_reply_error(&rep);
+    if (err == noErr) {
+        err = AEGetParamPtr(&rep, keyDirectObject, desired_type, &actual_type,
+                            (Ptr)out_buf, max_size, actual_size);
+    }
+    AEDisposeDesc(&rep);
+    AEDisposeDesc(&ev);
+    AEDisposeDesc(&prop_spec);
+    AEDisposeDesc(&prop_desc);
+    AEDisposeDesc(&win_spec);
+    AEDisposeDesc(&idx_desc);
+    return err;
+}
+
+static OSErr handle_list_finder_windows_verb(const unsigned char *body,
+                                             size_t body_len,
+                                             unsigned char *reply_buf,
+                                             UInt32 *out_reply_len)
+{
+    UInt8 max_windows = kGaMaxWindows;
+    ProcessSerialNumber finder_psn;
+    AEAddressDesc finder_target = {typeNull, NULL};
+    UInt8 count = 0U;
+    UInt8 truncated = 0U;
+    size_t pos = kGaReplyHeaderLen;
+    long idx;
+    OSErr err;
+
+    *out_reply_len = 0UL;
+    if (body_len != 1U) return paramErr;
+    max_windows = body[0];
+    if (max_windows == 0U || max_windows > kGaMaxWindows) max_windows = kGaMaxWindows;
+
+    if (!find_running_target(kGaFinderCreator, NULL, 0, &finder_psn, NULL, NULL)) {
+        return kGaErrProcNotFound;
+    }
+    err = AECreateDesc(typeProcessSerialNumber, &finder_psn, sizeof finder_psn, &finder_target);
+    if (err != noErr) return err;
+
+    for (idx = 1L; idx <= (long)max_windows; ++idx) {
+        char name_buf[kGaMaxWindowName + 1];
+        Size name_sz = 0;
+        Boolean visible = true;
+        Size vis_sz = 0;
+        Rect bounds = {0, 0, 0, 0};
+        Size bnd_sz = 0;
+        UInt8 name_len;
+
+        err = query_finder_window_prop(&finder_target, idx, kGaPropName, kGaTypeChar,
+                                       name_buf, sizeof name_buf - 1, &name_sz);
+        if (err == kGaErrAEIllegalIndex || err == kGaErrAENoSuchObject) {
+            err = noErr;
+            break;
+        }
+        if (err != noErr) {
+            AEDisposeDesc(&finder_target);
+            return err;
+        }
+        if (name_sz < 0) name_sz = 0;
+        if (name_sz > (Size)kGaMaxWindowName) name_sz = (Size)kGaMaxWindowName;
+        name_len = (UInt8)name_sz;
+
+        if (pos + 12U + (size_t)name_len > kGaBufMaxLen) {
+            truncated = 1U;
+            break;
+        }
+
+        if (query_finder_window_prop(&finder_target, idx, kGaPropVisible, kGaTypeBoolean,
+                                     &visible, sizeof visible, &vis_sz) != noErr) {
+            visible = true;
+        }
+        if (query_finder_window_prop(&finder_target, idx, kGaPropBounds, kGaTypeQDRectangle,
+                                     &bounds, sizeof bounds, &bnd_sz) != noErr) {
+            memset(&bounds, 0, sizeof bounds);
+        }
+
+        write_be16(reply_buf + pos + 0, (UInt16)(SInt16)idx);
+        reply_buf[pos + 2] = visible ? 1U : 0U;
+        write_be16(reply_buf + pos + 3, (UInt16)bounds.top);
+        write_be16(reply_buf + pos + 5, (UInt16)bounds.left);
+        write_be16(reply_buf + pos + 7, (UInt16)bounds.bottom);
+        write_be16(reply_buf + pos + 9, (UInt16)bounds.right);
+        reply_buf[pos + 11] = name_len;
+        if (name_len > 0U) {
+            memcpy(reply_buf + pos + 12, name_buf, name_len);
+        }
+        pos += 12U + (size_t)name_len;
+        ++count;
+    }
+
+    if (err == noErr && truncated == 0U && count == max_windows) {
+        char probe_buf[16];
+        Size probe_sz = 0;
+        OSErr perr = query_finder_window_prop(&finder_target, (long)max_windows + 1L,
+                                              kGaPropName, kGaTypeChar,
+                                              probe_buf, sizeof probe_buf, &probe_sz);
+        if (perr == noErr) truncated = 1U;
+    }
+
+    AEDisposeDesc(&finder_target);
+
+    write_be32(reply_buf + 0, kGaReplyPacketMagic);
+    write_be16(reply_buf + 4, kGaPacketVersion);
+    reply_buf[6] = count;
+    reply_buf[7] = truncated;
+    *out_reply_len = (UInt32)pos;
+    return noErr;
+}
+
+static pascal OSErr handle_quit_ae(const AppleEvent *ev, AppleEvent *rep, long refcon)
+{
+    (void)ev;
+    (void)rep;
+    (void)refcon;
+    g_should_quit = true;
+    return noErr;
+}
+
+static void execute_request_and_reply(unsigned char *buf, UInt32 payload_len, UInt32 expected_seq)
+{
+    UInt32 magic;
+    UInt16 version;
+    UInt16 verb_id;
+    UInt32 seq;
+    UInt16 flags;
+    UInt16 body_len;
+    const unsigned char *body;
+    OSErr oserr = paramErr;
+    UInt32 reply_ptr = 0UL;
+    UInt32 reply_len = 0UL;
+    char reply_cmd[160];
+    UInt32 rep_regs[4];
+
+    if (payload_len < kGaReqHeaderLen || payload_len > kGaBufMaxLen) {
+        snprintf(reply_cmd, sizeof reply_cmd,
+                 "[SHEEPSTATION-AGENT]reply seq=%u status=err oserr=%d nonce=%s",
+                 (unsigned)expected_seq, (int)paramErr, g_nonce);
+        call_0xfe67(kGaProtoMagic, 0UL, 0UL, expected_seq, reply_cmd, rep_regs);
+        return;
+    }
+
+    magic = read_be32(buf + 0);
+    version = read_be16(buf + 4);
+    verb_id = read_be16(buf + 6);
+    seq = read_be32(buf + 8);
+    flags = read_be16(buf + 12);
+    body_len = read_be16(buf + 14);
+    if (magic != kGaReqPacketMagic || version != kGaPacketVersion ||
+        seq != expected_seq || (UInt32)kGaReqHeaderLen + (UInt32)body_len != payload_len) {
+        snprintf(reply_cmd, sizeof reply_cmd,
+                 "[SHEEPSTATION-AGENT]reply seq=%u status=err oserr=%d nonce=%s",
+                 (unsigned)expected_seq, (int)paramErr, g_nonce);
+        call_0xfe67(kGaProtoMagic, 0UL, 0UL, expected_seq, reply_cmd, rep_regs);
+        return;
+    }
+
+    body = buf + kGaReqHeaderLen;
+    switch (verb_id) {
+        case kGaVerbOpen:
+            oserr = handle_open_verb(flags, body, body_len);
+            break;
+        case kGaVerbQuit:
+            oserr = handle_quit_verb(body, body_len);
+            break;
+        case kGaVerbActivate:
+            oserr = handle_activate_verb(body, body_len);
+            break;
+        case kGaVerbListFinderWindows: {
+            UInt32 out_len = 0UL;
+            oserr = handle_list_finder_windows_verb(body, body_len, buf, &out_len);
+            if (oserr == noErr && out_len >= kGaReplyHeaderLen && out_len <= kGaBufMaxLen) {
+                reply_ptr = (UInt32)(uintptr_t)buf;
+                reply_len = out_len;
+            }
+            break;
+        }
+        default:
+            oserr = paramErr;
+            break;
+    }
+
+    if (oserr == noErr) {
+        snprintf(reply_cmd, sizeof reply_cmd,
+                 "[SHEEPSTATION-AGENT]reply seq=%u status=ok oserr=0 nonce=%s",
+                 (unsigned)seq, g_nonce);
+    } else {
+        reply_ptr = 0UL;
+        reply_len = 0UL;
+        snprintf(reply_cmd, sizeof reply_cmd,
+                 "[SHEEPSTATION-AGENT]reply seq=%u status=err oserr=%d nonce=%s",
+                 (unsigned)seq, (int)oserr, g_nonce);
+    }
+    call_0xfe67(kGaProtoMagic, reply_ptr, reply_len, seq, reply_cmd, rep_regs);
+}
+
+int main(void)
+{
+    Ptr raw_mem = NULL;
+    unsigned char *buf = NULL;
+    AEEventHandlerUPP quit_upp = NULL;
+    UInt32 burst_until = 0UL;
+
+    /* Host guard FIRST: do nothing on real Macs, QEMU, DingusPPC, or stock SheepShaver. */
+    if (!gt_host_present()) {
+        ExitToShell();
+        return 0;
+    }
+
+    MaxApplZone();
+    InitGraf(&qd.thePort);
+
+    if (another_nsga_running()) {
+        ExitToShell();
+        return 0;
+    }
+
+    raw_mem = NewPtrClear(8192);
+    if (raw_mem == NULL) {
+        ExitToShell();
+        return 0;
+    }
+    buf = (unsigned char *)(((uintptr_t)raw_mem + 0xfffUL) & ~(uintptr_t)0xfffUL);
+
+    MakeDataExecutable(g_fe67_stub, sizeof g_fe67_stub);
+    g_fe67_upp = NewRoutineDescriptor((ProcPtr)g_fe67_stub,
+                                      (ProcInfoType)kGaProcInfo,
+                                      kM68kISA);
+    if (g_fe67_upp == NULL) {
+        DisposePtr(raw_mem);
+        ExitToShell();
+        return 0;
+    }
+
+    quit_upp = NewAEEventHandlerUPP(handle_quit_ae);
+    if (quit_upp != NULL) {
+        (void)AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, quit_upp, 0, false);
+    }
+
+    g_has_nonce = fetch_host_nonce();
+
+    while (!g_should_quit) {
+        EventRecord ev;
+        UInt32 sleep_ticks = kGaIdleSleepTicks;
+
+        if (!g_has_nonce) {
+            sleep_ticks = kGaUnarmedSleepTicks;
+        } else if ((long)(TickCount() - burst_until) < 0) {
+            sleep_ticks = kGaActiveSleepTicks;
+        }
+
+        if (WaitNextEvent(everyEvent, &ev, sleep_ticks, NULL)) {
+            if (ev.what == kHighLevelEvent) {
+                (void)AEProcessAppleEvent(&ev);
+            }
+        }
+        if (g_should_quit) break;
+
+        if (!g_has_nonce) {
+            g_has_nonce = fetch_host_nonce();
+        }
+        if (g_has_nonce) {
+            char poll_cmd[80];
+            UInt32 regs[4];
+            volatile UInt32 *head_w = (volatile UInt32 *)(void *)buf;
+            volatile UInt32 *tail_w = (volatile UInt32 *)(void *)(buf + kGaBufMaxLen - 4U);
+
+            /* Mandatory guest write-touch rule: fault in any paged-out VM page and
+             * mark R=1, C=1 natively before entering 0xfe67. */
+            *head_w = 0UL;
+            *tail_w = 0UL;
+            __asm__ volatile("" ::: "memory");
+
+            snprintf(poll_cmd, sizeof poll_cmd, "[SHEEPSTATION-AGENT]poll nonce=%s", g_nonce);
+            call_0xfe67(kGaProtoMagic, (UInt32)(uintptr_t)buf, kGaBufMaxLen, 0UL, poll_cmd, regs);
+
+            if (regs[0] == kGaResultOk) {
+                execute_request_and_reply(buf, regs[2], regs[1]);
+                burst_until = TickCount() + kGaBurstDurationTicks;
+            } else if (regs[0] == kGaResultBadNonce) {
+                g_has_nonce = fetch_host_nonce();
+            } else if (regs[0] == kGaResultUnarmed) {
+                g_has_nonce = false;
+            }
+        }
+    }
+
+    if (quit_upp != NULL) DisposeAEEventHandlerUPP(quit_upp);
+    if (g_fe67_upp != NULL) DisposeRoutineDescriptor(g_fe67_upp);
+    DisposePtr(raw_mem);
+    ExitToShell();
+    return 0;
+}

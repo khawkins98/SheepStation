@@ -108,6 +108,9 @@ def test_prepare_policy_verdict_and_outcome(monkeypatch, tmp_path, policy_log, e
         def terminate(self):
             pass
 
+        def attach_console(self, *_args, **_kwargs):
+            return FakeVnc(self.vnc_port())
+
     class FakeVnc:
         def __init__(self, port):
             self.port = port
@@ -115,8 +118,6 @@ def test_prepare_policy_verdict_and_outcome(monkeypatch, tmp_path, policy_log, e
         def close(self):
             pass
 
-    monkeypatch.setattr(install, "wait_for_port", lambda _port: True)
-    monkeypatch.setattr(install, "Vnc", FakeVnc)
     monkeypatch.setattr(install, "_capture", lambda *args, **kwargs: None)
     monkeypatch.setattr(install.drive, "_await_ready", lambda *args, **kwargs: True)
     monkeypatch.setattr(install.drive, "clean_shutdown", lambda _code, _log: True)

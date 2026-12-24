@@ -261,7 +261,8 @@ def run_app_workload(
         boot_ev = await_boot_ready_fn(sess.runner, spec.boot_ready_timeout)
         if boot_ev is None:
             raise RuntimeError("guest boot did not reach [READY]")
-        vnc = sess.attach_vnc(timeout=spec.vnc_timeout)
+        attach = getattr(sess, "attach_console", None) or sess.attach_vnc
+        vnc = attach(timeout=spec.vnc_timeout)
         if not await_ready_fn(sess.runner, spec.ready_timeout, vnc=vnc, artifacts=artifacts):
             raise RuntimeError("guest boot did not reach settled Finder")
 

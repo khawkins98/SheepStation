@@ -12,7 +12,7 @@
  * Expectations depend on the effective mode, so the same fixture is the OFF
  * control, the ON treatment and the shadow comparator's positive control. */
 bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
     const uint32_t base = jit_ram_guest_base(ram);
     if (size < 0x00400000u) return false;
     const uint32_t X = base + 0x00300000u, Y = X + 0x100u, Z = X + 0x200u, W = X + 0x300u;

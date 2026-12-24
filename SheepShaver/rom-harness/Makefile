@@ -13,8 +13,7 @@ JITDIR   = ../src/kpx_cpu/src/cpu/jit/aarch64
 # checkout used to hide this omission behind a stale ppc-jit.o; a clean worktree
 # could build SheepShaver and then fail here with "sysdeps.h file not found".
 INCLUDES = -I$(JITDIR) -I../src/kpx_cpu/src -I../src/kpx_cpu \
-	-I../src/include -I../src/Unix \
-	-I../../shared/include -I../../shared/CrossPlatform
+	-I../src/include -I../src/Unix -I../src/CrossPlatform
 
 # The raw 4 MiB OldWorld TNT ROM comes from the asset registry (rom-copland-tnt in
 # ../tools/assets.toml), the same source `make test-rom` uses; ROM=/path overrides it.
@@ -23,9 +22,16 @@ INCLUDES = -I$(JITDIR) -I../src/kpx_cpu/src -I../src/kpx_cpu \
 # host path that no supported machine has (#3646 D14).
 ROM      ?= $(shell ../tools/sheep resolve rom-copland-tnt 2>/dev/null)
 
-SRCS     = rom-harness.cpp $(JITDIR)/ppc-jit.cpp dispatch-model-aarch64.S \
+JIT_SRCS = $(JITDIR)/ppc-jit.cpp $(JITDIR)/ppc-jit-ra.cpp \
+	$(JITDIR)/ppc-jit-fp-vec.cpp $(JITDIR)/ppc-jit-mem.cpp \
+	$(JITDIR)/ppc-jit-branches.cpp $(JITDIR)/ppc-jit-alu.cpp \
+	$(JITDIR)/ppc-jit-canonical.cpp
+JIT_OBJS = ppc-jit.o ppc-jit-ra.o ppc-jit-fp-vec.o ppc-jit-mem.o \
+	ppc-jit-branches.o ppc-jit-alu.o ppc-jit-canonical.o
+
+SRCS     = rom-harness.cpp $(JIT_SRCS) dispatch-model-aarch64.S \
 	../src/machine/edp_redirect.cpp
-OBJS     = rom-harness.o ppc-jit.o dispatch-model-aarch64.o edp_redirect.o
+OBJS     = rom-harness.o $(JIT_OBJS) dispatch-model-aarch64.o edp_redirect.o
 
 .PHONY: all clean run test quick bench dispatch-bench require-rom
 
@@ -36,15 +42,16 @@ rom-harness.o: rom-harness.cpp bench-guard.h $(JITDIR)/ppc-jit.h \
 	../src/include/guest_address.hpp ../src/include/nk_dr_boundary_observer.h
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ rom-harness.cpp
 
-# ppc-jit.cpp consumes the default-off scalar DSI gate.  Keep the private gate
+# ppc-jit*.cpp consumes the default-off scalar DSI gate.  Keep the private gate
 # and its typed request vocabulary explicit here because this Makefile has no
 # automatic dependency generation; otherwise a header-only authority change
 # can leave the standalone harness linked against a stale object.
-ppc-jit.o: $(JITDIR)/ppc-jit.cpp $(JITDIR)/ppc-jit.h $(JITDIR)/ppc-codegen-aarch64.h \
+$(JIT_OBJS): %.o: $(JITDIR)/%.cpp $(JITDIR)/ppc-jit.h $(JITDIR)/ppc-jit-internal.h \
+	$(JITDIR)/ppc-codegen-aarch64.h \
 	../src/kpx_cpu/guest_dsi_live.h ../src/include/guest_data_mmu.hpp \
 	../src/include/guest_address.hpp ../src/include/core99_native_route.hpp \
 	../src/include/wp4_context_native.h ../src/include/wp4_context_return.h \
-	../src/include/wp4_ext_trial.h $(JITDIR)/wp4-context-native-fixture.inc
+	../src/include/wp4_ext_trial.h
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -DHAVE_CONFIG_H \
 		-DPPC_JIT_STANDALONE_HARNESS -c -o $@ $<
 

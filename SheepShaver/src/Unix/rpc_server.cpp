@@ -20,20 +20,33 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "main.h"
+#ifdef __has_include
+#if __has_include("ns_diagnostics_gate.h")
+#include "ns_diagnostics_gate.h"
+#endif
+#endif
+#ifndef NS_ENABLE_DIAGNOSTICS
+#define NS_ENABLE_DIAGNOSTICS 1
+#endif
 #include "cpu_emulation.h"
 #include "rpc.h"
 #include "rpc_server.h"
 #include "cpu_pace.h"
 #include "guest_settings_bridge.h"
+#include "../guest_agent_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
 #include "webcam.h"
@@ -90,8 +103,26 @@ static uint64_t ns_rpc_event_seq = 0;
 // Set only on the poll thread during rpc_dispatch() on a Control peer.
 static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
+// Bounded worker pool for blocking guest-agent RPCs so a slow/absent guest reply
+// never stalls the single poll() thread or delays user_input_observed events.
+static constexpr int NS_RPC_MAX_AGENT_WORKERS = 4;
+struct NsRpcPendingAgentHandoff {
+	rpc_connection_t *conn = nullptr;
+	std::string req_json;
+};
+struct NsRpcAgentWorker {
+	std::thread thread;
+	std::shared_ptr<std::atomic<bool>> done;
+};
+static NsRpcPendingAgentHandoff ns_rpc_pending_agent_handoff;
+static std::mutex ns_rpc_agent_workers_mu;
+static std::vector<NsRpcAgentWorker> ns_rpc_agent_workers;
+static std::vector<NsRpcPeer> ns_rpc_reattach_peers;
+static std::atomic<int> ns_rpc_agent_inflight{0};
+
 static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
 static std::atomic<bool> ns_rpc_guest_ready{false};
+static std::atomic<uint64_t> ns_rpc_last_user_input_ms{0};
 
 static uint64_t ns_rpc_monotonic_ms(void)
 {
@@ -446,6 +477,7 @@ static int ns_rpc_handle_mouse_rel_mode(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_input_trace_phase(rpc_connection_t *conn) {
 	int32_t phase = 0;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &phase, RPC_TYPE_INVALID) < 0 ||
@@ -456,6 +488,7 @@ static int ns_rpc_handle_input_trace_phase(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#endif
 static int ns_rpc_handle_input_cursor_point(rpc_connection_t *conn) {
 #if defined(EMULATED_PPC) && EMULATED_PPC
 	const uint32_t mtemp = ns_m18_bootstate_read32(0x0828u);
@@ -752,6 +785,7 @@ int ns_sample_process_cpu_percent(void) {
 // #1041: SDL2/SDL3 audio journey harness support -- see RPC_METHOD_AUDIO_MUTE's
 // contract comment in rpc.h for why this is a host injection rather than a
 // guest-UI click, and what it does and does not certify.
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
 	int32_t val;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
@@ -764,6 +798,7 @@ static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+#endif
 static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
 	int32_t val = 0;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
@@ -962,6 +997,7 @@ static int ns_rpc_handle_save_snapshot(rpc_connection_t *conn) {
 		snprintf(reply, sizeof(reply),
 		         "{\"ok\":false,\"error\":\"invalid clock_policy_mode (expected bit0=resync_rtc, bit1=keep_quiesced)\"}");
 	} else {
+		(void)ns_guest_agent_prepare_snapshot_quiesce();
 		(void)ss_vm_snapshot_save(output_dir, (int)clock_policy_mode,
 		                          reply, sizeof(reply));
 		if (!reply[0]) {
@@ -1086,6 +1122,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 
 extern "C" int ns_request_jit_profile_phase(int action, uint64 *epoch);
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_profile_phase(rpc_connection_t *conn) {
 	int32_t action;
 	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &action, RPC_TYPE_INVALID) < 0)
@@ -1150,6 +1187,7 @@ static int ns_rpc_handle_get_sfx_capsule(rpc_connection_t *conn) {
 #endif
 }
 
+#endif
 static int ns_rpc_handle_optical_insert(rpc_connection_t *conn) {
 	char *path = NULL;
 	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INVALID) < 0)
@@ -1579,6 +1617,7 @@ static RpcMemGuardOps ns_rpc_build_mem_guard_ops(void) {
 	return ops;
 }
 
+#if NS_ENABLE_DIAGNOSTICS
 static bool ns_rpc_read_guest_bytes(uint32_t addr, uint32_t len, uint8_t *out) {
 	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
 	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
@@ -1597,12 +1636,14 @@ static bool ns_rpc_is_mapped(uint32_t addr, uint32_t len) {
 	return rpc_guard_is_mapped<paged_mmu_arch_state_t>(st, ops, addr, len);
 }
 
+#endif
 static RpcVcbWalkStatus ns_rpc_find_vcb_for_drive(int16_t drive, char *name, unsigned name_size) {
 	const RpcMemGuardState st = ns_rpc_build_mem_guard_state();
 	const RpcMemGuardOps ops = ns_rpc_build_mem_guard_ops();
 	return rpc_guard_find_vcb_for_drive<paged_mmu_arch_state_t>(st, ops, drive, name, name_size);
 }
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_read_memory(rpc_connection_t *conn) {
 	uint32_t addr, len;
 	if (rpc_method_get_args(conn, RPC_TYPE_UINT32, &addr, RPC_TYPE_UINT32, &len, RPC_TYPE_INVALID) < 0)
@@ -1662,6 +1703,8 @@ static int ns_rpc_handle_dump_registers(rpc_connection_t *conn) {
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 }
 
+#endif
+
 // C2.0: defined in ui_introspect.cpp (#3537: CPU-thread atomic mailbox + optional caller nonce)
 extern "C" unsigned ns_m18_cpu_execute_depth(void);
 
@@ -1673,16 +1716,21 @@ static bool ns_ui_snapshot_wake_cpu(void) {
 	return true;
 }
 
+// Accepts 0-arg, a plain caller nonce string (1000 ms default timeout, read-only
+// Backend A walk at check_spcflags), or a flat JSON options string such as
+// {"nonce":"...","ownership":"foreground-v1"} or {"nonce":"...","processes":"census-v1"}
+// (3500 ms default timeout, serviced at OP_IDLE_TIME post-READY, default-off
+// unless explicitly env-armed via NS_UI_FOREGROUND_SNAPSHOT / NS_UI_PROCESS_CENSUS).
 static int ns_rpc_handle_ui_snapshot(rpc_connection_t *conn) {
-	char *caller_nonce = NULL;
-	int err = rpc_method_get_optional_string_arg(conn, &caller_nonce);
+	char *caller_arg = NULL;
+	int err = rpc_method_get_optional_string_arg(conn, &caller_arg);
 	if (err != RPC_ERROR_NO_ERROR) {
-		free(caller_nonce);
+		free(caller_arg);
 		return err;
 	}
-	std::string nonce = caller_nonce ? caller_nonce : "";
-	free(caller_nonce);
-	std::string json = ns_ui_snapshot_rpc(nonce);
+	std::string arg = caller_arg ? caller_arg : "";
+	free(caller_arg);
+	std::string json = ns_ui_snapshot_rpc(arg);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
 }
 
@@ -1692,6 +1740,7 @@ extern "C" void jit_profile_time_get_json(char *buf, int bufsz, int top_n);
 extern "C" void jit_profile_opcode_mix_json(char *buf, int bufsz);
 extern "C" void jit_profile_heatmap_json(char *buf, int bufsz);
 
+#if NS_ENABLE_DIAGNOSTICS
 static int ns_rpc_handle_get_profile(rpc_connection_t *conn) {
 	rpc_method_get_args(conn, RPC_TYPE_INVALID);
 	std::vector<char> buf(32768);
@@ -1881,6 +1930,7 @@ static int ns_rpc_handle_extfs_save_trace(rpc_connection_t *conn) {
     return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 
+#endif
 static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
 	if (rpc_method_get_no_args(conn) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
@@ -1892,6 +1942,7 @@ static int ns_rpc_handle_subscribe_events(rpc_connection_t *conn) {
 	// this poll thread flushes queued events, so the ACK still precedes every
 	// event frame; failed dispatch/disconnect uses the normal role-based cleanup.
 	ns_rpc_dispatch_peer->role = NsRpcPeerRole::EventSubscriber;
+	ns_rpc_last_user_input_ms.store(0, std::memory_order_release);
 	ns_rpc_subscriber_count.fetch_add(1, std::memory_order_acq_rel);
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	// Seed initial focus state for newly connected subscribers (the first
@@ -1979,6 +2030,34 @@ bool ns_rpc_emit_guest_menu_action(const char *action) {
 
 void ns_rpc_emit_menu_action(const char *action) {
 	(void)ns_rpc_emit_guest_menu_action(action);
+}
+
+void ns_rpc_emit_user_input_observed(const char *kind) {
+	if (!ns_rpc_has_event_subscriber())
+		return;
+	// Coalesce high-rate mouse-motion bursts (75 ms monotonic window) so the
+	// first physical input in any gesture emits with zero delay without
+	// flooding ns_rpc_event_queue (#160 D1 §7).
+	static constexpr uint64_t kCoalesceMs = 75;
+	const uint64_t now_ms = ns_rpc_monotonic_ms();
+	uint64_t prev_ms = ns_rpc_last_user_input_ms.load(std::memory_order_relaxed);
+	while (true) {
+		if (prev_ms != 0 && now_ms >= prev_ms && (now_ms - prev_ms) < kCoalesceMs)
+			return;
+		if (ns_rpc_last_user_input_ms.compare_exchange_weak(
+		        prev_ms, now_ms, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+			break;
+		}
+	}
+	const std::string escaped = ns_json_escape_str((kind && kind[0]) ? kind : "unknown");
+	if (!ns_rpc_enqueue_event([&escaped](uint64_t seq) {
+		    return "{\"event\":\"user_input_observed\",\"seq\":" + std::to_string(seq) +
+		           ",\"kind\":\"" + escaped + "\"}";
+	    })) {
+		uint64_t expected = now_ms;
+		(void)ns_rpc_last_user_input_ms.compare_exchange_strong(
+		    expected, prev_ms, std::memory_order_release, std::memory_order_relaxed);
+	}
 }
 
 void ns_rpc_emit_sleep_state(bool sleeping) {
@@ -2116,6 +2195,7 @@ extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
 			expected, due_ms, std::memory_order_acq_rel)) {
 		return;
 	}
+	ns_guest_agent_reset_guest_session();
 	std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
 	ns_rpc_wake_poll_locked();
 }
@@ -2240,6 +2320,48 @@ static int ns_rpc_handle_set_cpu_speed(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+static bool ns_guest_agent_wake_cpu_cb(void *) {
+	return ns_ui_snapshot_wake_cpu();
+}
+
+// #159 C2: Cooperative Guest Agent RPC (active in both NS_ENABLE_DIAGNOSTICS=1 and =0).
+// Replies always carry "trust":"guest-cooperative" and are never a gate verdict.
+static int ns_rpc_handle_guest_agent_request(rpc_connection_t *conn) {
+	char *req_str = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &req_str, RPC_TYPE_INVALID) < 0) {
+		free(req_str);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(req_str);
+		return RPC_ERROR_GENERIC;
+	}
+	const std::string req_json = req_str ? req_str : "";
+	free(req_str);
+	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn) {
+		if (ns_rpc_agent_inflight.load(std::memory_order_acquire) >= NS_RPC_MAX_AGENT_WORKERS) {
+			const std::string busy =
+			    "{\"ok\":false,\"trust\":\"guest-cooperative\",\"nonce\":\"\","
+			    "\"outcome\":\"agent-busy\",\"os_err\":0,\"result\":null,"
+			    "\"detail\":\"guest agent worker pool busy\"}";
+			return rpc_method_send_reply(conn, RPC_TYPE_STRING, busy.c_str(), RPC_TYPE_INVALID);
+		}
+		ns_rpc_pending_agent_handoff.conn = conn;
+		ns_rpc_pending_agent_handoff.req_json = req_json;
+		return RPC_DEFERRED_REPLY;
+	}
+	const std::string reply = ns_guest_agent_rpc_request(
+	    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
+#if !NS_ENABLE_DIAGNOSTICS
+static int ns_rpc_handle_dev_only_disabled(rpc_connection_t *conn) {
+	(void)conn;
+	return RPC_ERROR_GENERIC;
+}
+#endif
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -2247,8 +2369,13 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_MOUSE_GRAB,     ns_rpc_handle_mouse_grab },
 	{ RPC_METHOD_MOUSE_MOTION_REL, ns_rpc_handle_mouse_motion_rel },
 	{ RPC_METHOD_MOUSE_REL_MODE, ns_rpc_handle_mouse_rel_mode },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_INPUT_TRACE_PHASE, ns_rpc_handle_input_trace_phase },
 	{ RPC_METHOD_EXTFS_SAVE_TRACE, ns_rpc_handle_extfs_save_trace },
+#else
+	{ RPC_METHOD_INPUT_TRACE_PHASE, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_EXTFS_SAVE_TRACE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_INPUT_CURSOR_POINT, ns_rpc_handle_input_cursor_point },
 	{ RPC_METHOD_WINDOW_VISIBLE, ns_rpc_handle_window_visible },
 	{ RPC_METHOD_DISPLAY_SIZE,   ns_rpc_handle_display_size },
@@ -2267,11 +2394,19 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_INPUT_KEY,      ns_rpc_handle_input_key },
 #endif
 	{ RPC_METHOD_GET_STATS,      ns_rpc_handle_get_stats },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_READ_MEMORY,    ns_rpc_handle_read_memory },
 	{ RPC_METHOD_DUMP_REGISTERS, ns_rpc_handle_dump_registers },
 	{ RPC_METHOD_CPU_STATE_SNAPSHOT, ns_rpc_handle_cpu_state_snapshot },
 	{ RPC_METHOD_RUNTIME_PC_PROBE, ns_rpc_handle_runtime_pc_probe },
+#else
+	{ RPC_METHOD_READ_MEMORY,    ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_DUMP_REGISTERS, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_CPU_STATE_SNAPSHOT, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_RUNTIME_PC_PROBE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_UI_SNAPSHOT,    ns_rpc_handle_ui_snapshot },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_GET_PROFILE,    ns_rpc_handle_get_profile },
 	{ RPC_METHOD_GET_FALLBACKS,  ns_rpc_handle_get_fallbacks },
 	{ RPC_METHOD_GET_TIMING,     ns_rpc_handle_get_timing },
@@ -2281,6 +2416,17 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_MEM_READ_JSON,  ns_rpc_handle_mem_read_json },
 	{ RPC_METHOD_PROFILE_PHASE,  ns_rpc_handle_profile_phase },
 	{ RPC_METHOD_GET_PHASE_PROFILE, ns_rpc_handle_get_phase_profile },
+#else
+	{ RPC_METHOD_GET_PROFILE,    ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_FALLBACKS,  ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_TIMING,     ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_OPCODE_MIX, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_HEATMAP,    ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_MEM_SEARCH,     ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_MEM_READ_JSON,  ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_PROFILE_PHASE,  ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_PHASE_PROFILE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_OPTICAL_INSERT, ns_rpc_handle_optical_insert },
 	{ RPC_METHOD_OPTICAL_EJECT, ns_rpc_handle_optical_eject },
 	{ RPC_METHOD_VOLUME_ATTACH, ns_rpc_handle_volume_attach },
@@ -2288,11 +2434,17 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_VOLUME_WINDOW_OPEN, ns_rpc_handle_volume_window_open },
 	{ RPC_METHOD_VOLUME_WINDOW_CLOSE, ns_rpc_handle_volume_window_close },
 	{ RPC_METHOD_VOLUME_LIST, ns_rpc_handle_volume_list },
+#if NS_ENABLE_DIAGNOSTICS
 	{ RPC_METHOD_SFX_CAPSULE_CONTROL, ns_rpc_handle_sfx_capsule_control },
 	{ RPC_METHOD_GET_SFX_CAPSULE, ns_rpc_handle_get_sfx_capsule },
 	// Unconditional (not gated on SDL_VERSION_ATLEAST(3,0,0) above): #1041's
 	// audio journey needs this on the SDL2 build too.
 	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
+#else
+	{ RPC_METHOD_SFX_CAPSULE_CONTROL, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_GET_SFX_CAPSULE, ns_rpc_handle_dev_only_disabled },
+	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_dev_only_disabled },
+#endif
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
 	{ RPC_METHOD_SET_MEDIA_CAPTURE, ns_rpc_handle_set_media_capture },
 	{ RPC_METHOD_GET_MEDIA_CAPTURE, ns_rpc_handle_get_media_capture },
@@ -2308,6 +2460,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },
 	{ RPC_METHOD_SYNC_GUEST_NAME, ns_rpc_handle_sync_guest_name },
 	{ RPC_METHOD_SET_CPU_SPEED,  ns_rpc_handle_set_cpu_speed },
+	{ RPC_METHOD_GUEST_AGENT_REQUEST, ns_rpc_handle_guest_agent_request },
 };
 
 static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {
@@ -2364,11 +2517,75 @@ static void ns_rpc_flush_queued_events(std::vector<NsRpcPeer> &peers) {
 	}
 }
 
+static void ns_rpc_reap_and_reattach_agent_peers(std::vector<NsRpcPeer> &peers) {
+	std::vector<NsRpcAgentWorker> finished;
+	std::vector<NsRpcPeer> reattach;
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+		for (size_t i = 0; i < ns_rpc_agent_workers.size();) {
+			if (ns_rpc_agent_workers[i].done &&
+			    ns_rpc_agent_workers[i].done->load(std::memory_order_acquire)) {
+				finished.push_back(std::move(ns_rpc_agent_workers[i]));
+				ns_rpc_agent_workers.erase(ns_rpc_agent_workers.begin() + (ptrdiff_t)i);
+			} else {
+				++i;
+			}
+		}
+		reattach.swap(ns_rpc_reattach_peers);
+	}
+	for (NsRpcAgentWorker &w : finished) {
+		if (w.thread.joinable())
+			w.thread.join();
+	}
+	for (NsRpcPeer &p : reattach) {
+		if (p.conn)
+			peers.push_back(p);
+	}
+}
+
+static void ns_rpc_spawn_agent_worker(rpc_connection_t *conn, std::string req_json) {
+	auto done = std::make_shared<std::atomic<bool>>(false);
+	ns_rpc_agent_inflight.fetch_add(1, std::memory_order_acq_rel);
+	try {
+		std::thread worker([conn, req_json = std::move(req_json), done]() {
+			const std::string reply = ns_guest_agent_rpc_request(
+			    req_json, ns_guest_agent_wake_cpu_cb, nullptr);
+			const bool ok = !ns_rpc_stop_requested.load(std::memory_order_acquire) &&
+			                rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID) == RPC_ERROR_NO_ERROR &&
+			                rpc_method_send_ack(conn) == RPC_ERROR_NO_ERROR;
+			if (ok && !ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+				{
+					std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+					ns_rpc_reattach_peers.push_back(NsRpcPeer{conn, NsRpcPeerRole::Control});
+				}
+				std::lock_guard<std::mutex> elock(ns_rpc_event_mutex);
+				ns_rpc_wake_poll_locked();
+			} else {
+				rpc_close_peer(conn);
+			}
+			ns_rpc_agent_inflight.fetch_sub(1, std::memory_order_acq_rel);
+			done->store(true, std::memory_order_release);
+		});
+		try {
+			std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+			ns_rpc_agent_workers.push_back(NsRpcAgentWorker{std::move(worker), std::move(done)});
+		} catch (...) {
+			if (worker.joinable())
+				worker.join();
+			return;
+		}
+	} catch (...) {
+		ns_rpc_agent_inflight.fetch_sub(1, std::memory_order_acq_rel);
+		rpc_close_peer(conn);
+	}
+}
+
 static void *ns_rpc_poll_main(void *) {
 	std::vector<NsRpcPeer> peers;
 	peers.reserve(NS_RPC_MAX_PEERS);
 
 	while (!ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+		ns_rpc_reap_and_reattach_agent_peers(peers);
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 		expire_console_frame_channel();
 #endif
@@ -2460,10 +2677,24 @@ static void *ns_rpc_poll_main(void *) {
 						drop_peer[i] = true;
 					continue;
 				}
+				ns_rpc_pending_agent_handoff.conn = nullptr;
+				ns_rpc_pending_agent_handoff.req_json.clear();
 				ns_rpc_dispatch_peer = &peers[i];
 				const int ret = rpc_dispatch(peers[i].conn);
 				ns_rpc_dispatch_peer = nullptr;
-				if (ret < 0) {
+				if (ns_rpc_pending_agent_handoff.conn == peers[i].conn) {
+					rpc_connection_t *handed_conn = peers[i].conn;
+					std::string req_json = std::move(ns_rpc_pending_agent_handoff.req_json);
+					ns_rpc_pending_agent_handoff.conn = nullptr;
+					ns_rpc_pending_agent_handoff.req_json.clear();
+					peers[i].conn = nullptr;
+					drop_peer[i] = true;
+					if (ret < 0 || ns_rpc_stop_requested.load(std::memory_order_acquire)) {
+						rpc_close_peer(handed_conn);
+					} else {
+						ns_rpc_spawn_agent_worker(handed_conn, std::move(req_json));
+					}
+				} else if (ret < 0) {
 					drop_peer[i] = true;
 				}
 			} else if (revents & POLLHUP) {
@@ -2547,6 +2778,7 @@ void ns_rpc_init_server(void) {
 	}
 	rpc_method_add_callbacks(ns_rpc_server, ns_rpc_methods,
 	                         sizeof(ns_rpc_methods) / sizeof(ns_rpc_methods[0]));
+	ns_guest_agent_configure(MachineGuestAgentArmed(), MachineGuestAgentNonce());
 	ns_ui_snapshot_set_wake_hook(ns_ui_snapshot_wake_cpu);
 
 	if (pipe(ns_rpc_wake_pipe) != 0) {
@@ -2613,6 +2845,8 @@ void ns_rpc_exit_server(void) {
 		return;
 	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
 	ns_rpc_stop_requested.store(true, std::memory_order_release);
+	// Wake any guest-agent worker blocked inside ns_guest_agent_rpc_request() before joining.
+	ns_guest_agent_reset_guest_session();
 	{
 		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
 		ns_rpc_running.store(false, std::memory_order_release);
@@ -2625,6 +2859,28 @@ void ns_rpc_exit_server(void) {
 		pthread_join(ns_rpc_poll_thread, nullptr);
 		ns_rpc_poll_thread_active = false;
 	}
+	// Reset again after poll thread exits in case a worker was spawned right as stop began.
+	ns_guest_agent_reset_guest_session();
+	std::vector<NsRpcAgentWorker> workers;
+	std::vector<NsRpcPeer> leftover_peers;
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+		workers.swap(ns_rpc_agent_workers);
+		leftover_peers.swap(ns_rpc_reattach_peers);
+	}
+	for (NsRpcAgentWorker &w : workers) {
+		if (w.thread.joinable())
+			w.thread.join();
+	}
+	// Re-drain peers queued right as workers exited above.
+	{
+		std::lock_guard<std::mutex> lock(ns_rpc_agent_workers_mu);
+		for (NsRpcPeer &p : ns_rpc_reattach_peers)
+			leftover_peers.push_back(p);
+		ns_rpc_reattach_peers.clear();
+	}
+	for (NsRpcPeer &p : leftover_peers)
+		ns_rpc_close_peer_entry(p);
 	if (ns_rpc_wake_pipe[0] >= 0) {
 		close(ns_rpc_wake_pipe[0]);
 		ns_rpc_wake_pipe[0] = -1;

@@ -36,17 +36,17 @@ REPO = SHEEPSHAVER.parent
 TOOLS = SHEEPSHAVER / "tools"
 SHEEP = TOOLS / "sheep"
 
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+for _tools_entry in (TOOLS, TOOLS / "core", TOOLS / "diagnostics", TOOLS / "tests"):
+    if str(_tools_entry) not in sys.path:
+        sys.path.insert(0, str(_tools_entry))
 
 import test_testbench_io as tb_io  # noqa: E402
-from sse2e import fast_path, finder as finder_mod  # noqa: E402
+from sse2e import fast_path, finder as finder_mod, session  # noqa: E402
 from sse2e import guards, native_nvram  # noqa: E402
 from sse2e.disk import copy_pristine  # noqa: E402
 from sse2e.driver import UiDriver  # noqa: E402
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 from sse2e.session import FilePollSnapshotTransport, LeaseBoundClient  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 from run_ati_video import (  # noqa: E402
     DEFAULT_SYSTEM,
     PROFILE,
@@ -231,6 +231,10 @@ def main() -> int:
         f"NS_UI_DUMP_DIR={ui_dir}",
         "NS_UI_FOREGROUND_SNAPSHOT=1",
     ]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        env_vars.append(f"{k}={v}")
     for item in native.env:
         key = item.split("=", 1)[0]
         if not any(e.startswith(f"{key}=") for e in env_vars):
@@ -292,7 +296,14 @@ def main() -> int:
             failures.append(f"no Finder desktop within {BOOT_TIMEOUT:.0f}s")
         else:
             time.sleep(15.0)
-            vnc = LeaseBoundClient(guard, Vnc(port=port))
+            vnc = LeaseBoundClient(
+                guard,
+                session.open_console_for_log(
+                    run_dir / "boot.log",
+                    expected_peer_pid=identity.emulator_pid,
+                    legacy_port=port,
+                ),
+            )
             driver = UiDriver(
                 session=guard,
                 vnc=vnc,

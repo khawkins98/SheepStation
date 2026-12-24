@@ -62,6 +62,7 @@
 
 #include <stdint.h>
 #include <atomic>
+#include <cstddef>
 
 enum GuestClockMode {
 	GUEST_CLOCK_MODE_HOST    = 0,   /* "host", "0", "off", "false", "no" (or unset beside a determinism switch): host SYSTEM_CLOCK */

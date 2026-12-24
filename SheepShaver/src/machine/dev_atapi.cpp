@@ -16,6 +16,8 @@
 
 #include "dev_atapi.h"
 #include "device_state_codec.h"
+#include "machine_profile.h"
+#include "ns_diagnostics_gate.h"
 
 #include <stdio.h>    // snprintf — formatters + #2524 receipt (write(2), see below)
 #include <stdarg.h>   // #2524 receipt formatter
@@ -237,26 +239,18 @@ void AtapiReloadPacingFromEnv(AtapiDevice *d)
 {
 	if (!d) return;
 	static int printed = 0;
-	const char *e = getenv(ATAPI_ENV_PACING);
-	bool on = false;
-	const char *how = "default";
-	if (!e || !*e || strcmp(e, "0") == 0) {
-		on = false;
-	} else if (strcmp(e, "1") == 0) {
-		on = true;
-		how = "1";
-	} else {
-		how = NULL;
-	}
+	const MachineSwitchPolicy policy = MachineAtapiPacingPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
 	if (!printed) {
 		printed = 1;
-		if (!how) {
+		if (refused) {
 			fprintf(stderr, "[ATAPI-PACING] REFUSED " ATAPI_ENV_PACING "=%s "
-			        "(want unset, 0 or 1); pacing kept off\n", e);
+			        "(want unset, 0 or 1); pacing kept off\n", policy.raw_value);
 		} else if (on) {
 			fprintf(stderr, "[ATAPI-PACING] on " ATAPI_ENV_PACING "=%s: "
 			        "ns_per_block=%u seek_ns=%u (virtual-clock DMA pacing)\n",
-			        how, (unsigned)ATAPI_DEFAULT_PACING_NS_PER_BLOCK,
+			        policy.raw_value, (unsigned)ATAPI_DEFAULT_PACING_NS_PER_BLOCK,
 			        (unsigned)ATAPI_DEFAULT_PACING_SEEK_NS);
 		}
 	}
@@ -1286,12 +1280,16 @@ struct AtapiFileBackend {
 
 static bool storage_io_profile_enabled()
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int enabled = -1;
 	if (enabled < 0) {
 		const char *e = getenv("NS_STORAGE_IO_PROFILE");
 		enabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
 	}
 	return enabled != 0;
+#else
+	return false;
+#endif
 }
 
 static bool storage_profile_now_ns(uint64_t *out)

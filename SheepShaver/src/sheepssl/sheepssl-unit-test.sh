@@ -603,13 +603,13 @@ if grep -q 'PrefsAdd[A-Za-z]*("sheepssl_simplify"' "$HERE/../prefs_items.cpp"; t
     echo "WIRING: sheepssl_simplify has a registered default (it would be saved as an explicit value)" >&2; fails=$((fails + 1))
 fi
 need "$HERE/sheepssl.h" '#define SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1' "simplifier product default on (#47)"
-need "$HERE/../../../shared/Unix/ether_unix.cpp" 'PrefsFindString("sheepssl_simplify"), getenv("NS_SHEEPSSL_SIMPLIFY"),' "simplifier pref and env read once"
-need "$HERE/../../../shared/Unix/ether_unix.cpp" 'SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON != 0);' "simplifier product default passed"
-need "$HERE/../../../shared/Unix/ether_unix.cpp" 'sheepssl::runtime_start(d, simplify, backend, dir);' "simplifier decision handed to the runtime"
+need "$HERE/../Unix/ether_unix.cpp" 'PrefsFindString("sheepssl_simplify"), getenv("NS_SHEEPSSL_SIMPLIFY"),' "simplifier pref and env read once"
+need "$HERE/../Unix/ether_unix.cpp" 'SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON != 0);' "simplifier product default passed"
+need "$HERE/../Unix/ether_unix.cpp" 'sheepssl::runtime_start(d, simplify, backend, dir);' "simplifier decision handed to the runtime"
 need "$HERE/../Unix/user_strings_unix.cpp" '"NewSheep-Engine-Capability/sheepssl-simplify/1";' "simplifier capability marker"
 need "$HERE/../Unix/user_strings_unix.cpp" '#if SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON' "simplifier Auto marker from the product default"
-for spec in "$HERE/sheepssl.h:SHEEPSSL_PRODUCT_DEFAULT_ON" "$HERE/../../../shared/Unix/ether_unix.cpp:decide_switch(" \
-    "$HERE/sheepssl.h:SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON" "$HERE/../../../shared/Unix/ether_unix.cpp:decide_html_simplify(" \
+for spec in "$HERE/sheepssl.h:SHEEPSSL_PRODUCT_DEFAULT_ON" "$HERE/../Unix/ether_unix.cpp:decide_switch(" \
+    "$HERE/sheepssl.h:SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON" "$HERE/../Unix/ether_unix.cpp:decide_html_simplify(" \
     "$HERE/../Unix/user_strings_unix.cpp:sheepssl-simplify/1"; do
     f=${spec%%:*}; pat=${spec#*:}
     grep -q -- "$pat" "$f" || { echo "WIRING: $pat missing from $f" >&2; fails=$((fails + 1)); continue; }

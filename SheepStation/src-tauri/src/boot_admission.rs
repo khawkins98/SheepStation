@@ -148,9 +148,12 @@ pub fn next_launch_queue(prev: &LaunchQueueState, line: &str, now_ms: u64) -> Op
     if !prev.admitted {
         // #39: uncapped app boots (NS_SHEEP_BOOT_NO_TOKEN=1) bypass ns-boot-lock and do not
         // print `[BOOT-ADMISSION] state=admitted`. `ss-slot-boot: launching ` marks the exact
-        // handoff from launcher setup to the emulator process, so pre-launch failures still
-        // surface as "did not start" while post-launch exit 70 (#3512) classifies cleanly.
-        if line.trim().starts_with("ss-slot-boot: launching ") {
+        // handoff from a wrapper launch to the emulator process, and `CONFIG-FP: ` marks the
+        // direct Rust emulator launch crossing out of preflight/init into guest execution, so
+        // pre-launch/startup failures still surface as "did not start" while post-launch
+        // exit 70 (#3512) classifies cleanly.
+        let trimmed = line.trim();
+        if trimmed.starts_with("ss-slot-boot: launching ") || trimmed.starts_with("CONFIG-FP: ") {
             return Some(LaunchQueueState { admitted: true, ..Default::default() });
         }
         if let Some(event) = parse_admission_line(line) {
@@ -514,5 +517,45 @@ mod tests {
         assert_eq!(w("ss-slot-boot: stale machine-wide benchmark lease (owner=1) and no emulator remains — reclaiming"), None);
         assert_eq!(w("[GUEST] machine-wide benchmark lease is active (owner=1) — waiting"), None);
         assert_eq!(w("ns-boot-lock: timed out waiting for a shared boot token"), None);
+    }
+
+    #[test]
+    fn immediate_direct_launch_exit_1_or_2_before_admission_surfaces_did_not_start() {
+        let initial = LaunchQueueState::default();
+        assert!(!initial.admitted);
+
+        for code in [1, 2] {
+            let silent = exit_report(&initial, Some(code), true, &[]).unwrap();
+            assert!(silent.failed && !silent.runtime_failed && !silent.timed_out);
+            assert_eq!(silent.exit_code, Some(code));
+            assert_eq!(silent.last_line, None);
+
+            let with_reason = exit_report(
+                &initial,
+                Some(code),
+                true,
+                &["[ARCHITECTURE] REFUSED architecture=newclassic".to_string()],
+            )
+            .unwrap();
+            assert!(with_reason.failed && !with_reason.runtime_failed);
+            assert_eq!(with_reason.exit_code, Some(code));
+            assert_eq!(
+                with_reason.last_line.as_deref(),
+                Some("[ARCHITECTURE] REFUSED architecture=newclassic")
+            );
+        }
+
+        // Direct emulator admission (`CONFIG-FP: ...`) transitions admitted=true so later
+        // exit 70 is classified as runtime_failed and normal non-zero exits do not claim
+        // "did not start".
+        let admitted = run(&[
+            "ns-boot-lock: waiting for /tmp/ns-boot-lock (held: pid=12 started=2026-10-26T01:02:03Z purpose=bench expires=2026-10-26T02:02:03Z)",
+            "ss-slot-boot: machine-wide benchmark lease is active (owner=12) — waiting",
+            "CONFIG-FP: gates=(none) engine=jit kdp=live profile=newworld-native-product-v0228",
+        ]);
+        assert!(admitted.admitted && !admitted.waiting);
+        assert_eq!(exit_report(&admitted, Some(1), true, &[]), None);
+        let sw = exit_report(&admitted, Some(SOFTWARE_FAILURE_EXIT_CODE), true, &[]).unwrap();
+        assert!(sw.runtime_failed && !sw.failed);
     }
 }

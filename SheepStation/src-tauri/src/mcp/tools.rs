@@ -1,0 +1,2432 @@
+//! MCP tool registry, capability/consent enforcement, gesture dispatch, and stale-session guards (#161 D2).
+
+use crate::mcp::audit::{summarize_args, AuditSink};
+use crate::mcp::auth::{AuthenticatedClient, ClientStore, GrantStatus};
+use crate::mcp::consent::{ConsentBroker, ConsentDecision, McpCapability, McpCapabilityTier};
+use crate::mcp::control::{ControlConflict, ControlCoordinator, PressedInputState};
+use crate::mcp::gestures::{
+    crop_png_region, evaluate_pointer_convergence, locate_menu_item_bounds_from_frame_or_geometry,
+    map_guest_to_canvas, map_region_to_canvas, plan_held_menu_review_select,
+    plan_open_menu_and_capture, resolve_menu_target, type_text_events,
+    validate_session_continuity, GestureStep, SessionSnapshot, CONVERGED_CLICK_SETTLE_MS,
+    DEFAULT_CLICK_SETTLE_MS, DEFAULT_POINTER_TOLERANCE_PX, MAX_COORDINATE,
+};
+use crate::mcp::redact::{
+    looks_like_host_path, sanitize_extfs_roots, sanitize_json_value, sanitize_save_snapshot,
+    sanitize_volume_list, scrub_host_paths,
+};
+use crate::rpc_client::{GuestAgentOutcome, GuestAgentReply, GuestAgentRequest};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const JSONRPC_INVALID_PARAMS: i64 = -32602;
+pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+
+pub const MCP_ERR_UNAUTHORIZED: i64 = -32001;
+pub const MCP_ERR_DISABLED: i64 = -32002;
+pub const MCP_ERR_CONSENT: i64 = -32003;
+pub const MCP_ERR_STALE_SESSION: i64 = -32004;
+pub const MCP_ERR_PAUSED_BY_USER: i64 = -32005;
+pub const MCP_ERR_CONTROL_BUSY: i64 = -32006;
+pub const MCP_ERR_AGENT: i64 = -32007;
+pub const MCP_ERR_INTERNAL: i64 = -32000;
+
+#[cfg(feature = "mcp-dev-tools")]
+pub const DEV_TOOLS_FEATURE_MARKER: &str = "NS_MCP_DEV_TOOLS";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MacSummary {
+    pub vm_id: String,
+    pub name: String,
+    pub state: String,
+    pub mcp_enabled: bool,
+    pub running: bool,
+    pub guest_agent_armed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CapturedFrame {
+    pub width: i32,
+    pub height: i32,
+    pub generation: u64,
+    pub sequence: u64,
+    pub png_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MacStatusInfo {
+    pub sleeping: bool,
+    pub restoring: bool,
+    pub restore_completed: bool,
+    pub seamless: bool,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub display_width: Option<i32>,
+    pub display_height: Option<i32>,
+    pub fullscreen: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolError {
+    pub code: i64,
+    pub reason: String,
+    pub message: String,
+    pub data: Option<serde_json::Map<String, Value>>,
+}
+
+impl ToolError {
+    pub fn new(code: i64, reason: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+            message: scrub_host_paths(&message.into()),
+            data: None,
+        }
+    }
+
+    pub fn with_data_field(mut self, key: &str, value: Value) -> Self {
+        self.data
+            .get_or_insert_with(serde_json::Map::new)
+            .insert(key.to_string(), value);
+        self
+    }
+
+    pub fn with_agent_outcome(mut self, outcome: &str, os_err: Option<i16>) -> Self {
+        let map = self.data.get_or_insert_with(serde_json::Map::new);
+        map.insert("outcome".to_string(), json!(outcome));
+        map.insert("trust".to_string(), json!("guest-cooperative"));
+        map.insert("cooperative_only".to_string(), json!(true));
+        if let Some(err) = os_err {
+            map.insert("os_err".to_string(), json!(err));
+        }
+        self
+    }
+
+    pub fn into_jsonrpc_data(&self) -> Value {
+        let mut map = self.data.clone().unwrap_or_default();
+        map.insert("reason".to_string(), json!(self.reason));
+        Value::Object(map)
+    }
+
+    pub fn stale(reason: &str, message: impl Into<String>) -> Self {
+        Self::new(MCP_ERR_STALE_SESSION, reason, message)
+    }
+
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(JSONRPC_INVALID_PARAMS, "invalid-params", message)
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(MCP_ERR_INTERNAL, "internal-error", message)
+    }
+}
+
+pub trait McpBackend: Send + Sync {
+    fn list_macs(&self) -> Result<Vec<MacSummary>, ToolError>;
+    fn get_mac_summary(&self, vm_id: &str) -> Result<MacSummary, ToolError>;
+    fn read_session_snapshot(&self, vm_id: &str) -> Result<(SessionSnapshot, bool), ToolError>;
+    fn ui_snapshot(
+        &self,
+        vm_id: &str,
+        mode: &str,
+        processes: Option<&str>,
+    ) -> Result<Value, ToolError>;
+    fn volume_list(&self, vm_id: &str) -> Result<Value, ToolError>;
+    fn extfs_list_roots(&self, vm_id: &str) -> Result<Value, ToolError>;
+    fn get_vm_status(&self, vm_id: &str) -> Result<MacStatusInfo, ToolError>;
+    fn capture_frame(&self, vm_id: &str) -> Result<CapturedFrame, ToolError>;
+    fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError>;
+    fn input_button(&self, vm_id: &str, button: i32, down: bool) -> Result<(), ToolError>;
+    fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError>;
+    fn input_cursor_point(&self, vm_id: &str) -> Result<(i32, i32), ToolError>;
+    fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError>;
+    fn save_snapshot(&self, vm_id: &str, label: Option<&str>) -> Result<Value, ToolError>;
+    fn restart_vm(&self, vm_id: &str) -> Result<Value, ToolError>;
+    fn shutdown_vm(&self, vm_id: &str) -> Result<Value, ToolError>;
+    fn agent_request(
+        &self,
+        vm_id: &str,
+        request: &GuestAgentRequest,
+    ) -> Result<GuestAgentReply, ToolError>;
+    fn sync_chrome_indicator(&self, vm_id: &str);
+
+    #[cfg(feature = "mcp-dev-tools")]
+    fn dev_read_memory(&self, vm_id: &str, addr: u32, len: u32) -> Result<Vec<u8>, ToolError>;
+    #[cfg(feature = "mcp-dev-tools")]
+    fn dev_dump_registers(&self, vm_id: &str) -> Result<Value, ToolError>;
+    #[cfg(feature = "mcp-dev-tools")]
+    fn dev_mem_search(
+        &self,
+        vm_id: &str,
+        value: u32,
+        start: u32,
+        end: u32,
+    ) -> Result<Value, ToolError>;
+    #[cfg(feature = "mcp-dev-tools")]
+    fn dev_set_pref(&self, vm_id: &str, key: &str, value: &str) -> Result<Value, ToolError>;
+}
+
+#[derive(Debug, Clone)]
+struct BoundVmSession {
+    snapshot: SessionSnapshot,
+    invalidated: bool,
+}
+
+#[derive(Default)]
+pub struct ClientSessionState {
+    bound: Mutex<HashMap<String, BoundVmSession>>,
+}
+
+impl ClientSessionState {
+    pub fn invalidate_vm(&self, vm_id: &str) {
+        if let Ok(mut guard) = self.bound.lock() {
+            if let Some(entry) = guard.get_mut(vm_id) {
+                entry.invalidated = true;
+            } else {
+                guard.insert(
+                    vm_id.to_string(),
+                    BoundVmSession {
+                        snapshot: SessionSnapshot {
+                            session_id: 0,
+                            peer_pid: 0,
+                            epoch: 0,
+                            generation: 0,
+                            sequence: 0,
+                            canvas_size: (0, 0),
+                        },
+                        invalidated: true,
+                    },
+                );
+            }
+        }
+    }
+
+    pub fn is_invalidated(&self, vm_id: &str) -> bool {
+        self.bound
+            .lock()
+            .ok()
+            .and_then(|g| g.get(vm_id).map(|b| b.invalidated))
+            .unwrap_or(false)
+    }
+
+    pub fn update_snapshot(&self, vm_id: &str, snap: SessionSnapshot) {
+        if let Ok(mut guard) = self.bound.lock() {
+            if let Some(entry) = guard.get_mut(vm_id) {
+                if !entry.invalidated {
+                    entry.snapshot = snap;
+                }
+            }
+        }
+    }
+}
+
+pub struct ToolServices {
+    pub backend: Arc<dyn McpBackend>,
+    pub clients: Arc<ClientStore>,
+    pub consent: Arc<ConsentBroker>,
+    pub control: Arc<ControlCoordinator>,
+    pub audit: Arc<AuditSink>,
+}
+
+#[derive(Clone, Copy)]
+struct ToolMeta {
+    name: &'static str,
+    tier: McpCapabilityTier,
+    capability: Option<McpCapability>,
+    requires_vm_id: bool,
+}
+
+fn lookup_tool_meta(name: &str) -> Option<ToolMeta> {
+    match name {
+        "list_macs" => Some(ToolMeta {
+            name: "list_macs",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: None,
+            requires_vm_id: false,
+        }),
+        "ui_snapshot" => Some(ToolMeta {
+            name: "ui_snapshot",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        "process_list" => Some(ToolMeta {
+            name: "process_list",
+            tier: McpCapabilityTier::HostInitiatedGuestQuery,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        "volume_list" => Some(ToolMeta {
+            name: "volume_list",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        "extfs_list_roots" => Some(ToolMeta {
+            name: "extfs_list_roots",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        "get_vm_status" => Some(ToolMeta {
+            name: "get_vm_status",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        "capture_frame" => Some(ToolMeta {
+            name: "capture_frame",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: Some(McpCapability::ShareScreen),
+            requires_vm_id: true,
+        }),
+        "capture_region" => Some(ToolMeta {
+            name: "capture_region",
+            tier: McpCapabilityTier::HostObservedReadonly,
+            capability: Some(McpCapability::ShareScreen),
+            requires_vm_id: true,
+        }),
+        "input_pointer" => Some(ToolMeta {
+            name: "input_pointer",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "input_button" => Some(ToolMeta {
+            name: "input_button",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "input_key" => Some(ToolMeta {
+            name: "input_key",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "type_text" => Some(ToolMeta {
+            name: "type_text",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "converged_click" => Some(ToolMeta {
+            name: "converged_click",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "held_menu_select" => Some(ToolMeta {
+            name: "held_menu_select",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::ControlInput),
+            requires_vm_id: true,
+        }),
+        "pause_vm" => Some(ToolMeta {
+            name: "pause_vm",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::Lifecycle),
+            requires_vm_id: true,
+        }),
+        "resume_vm" => Some(ToolMeta {
+            name: "resume_vm",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::Lifecycle),
+            requires_vm_id: true,
+        }),
+        "save_snapshot" => Some(ToolMeta {
+            name: "save_snapshot",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::Lifecycle),
+            requires_vm_id: true,
+        }),
+        "restart_vm" => Some(ToolMeta {
+            name: "restart_vm",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::Lifecycle),
+            requires_vm_id: true,
+        }),
+        "shutdown_vm" => Some(ToolMeta {
+            name: "shutdown_vm",
+            tier: McpCapabilityTier::HostControl,
+            capability: Some(McpCapability::Lifecycle),
+            requires_vm_id: true,
+        }),
+        "agent_open" => Some(ToolMeta {
+            name: "agent_open",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::AgentVerbs),
+            requires_vm_id: true,
+        }),
+        "agent_quit" => Some(ToolMeta {
+            name: "agent_quit",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::AgentVerbs),
+            requires_vm_id: true,
+        }),
+        "agent_activate" => Some(ToolMeta {
+            name: "agent_activate",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::AgentVerbs),
+            requires_vm_id: true,
+        }),
+        "agent_list_finder_windows" => Some(ToolMeta {
+            name: "agent_list_finder_windows",
+            tier: McpCapabilityTier::GuestCooperative,
+            capability: Some(McpCapability::AgentVerbs),
+            requires_vm_id: true,
+        }),
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_read_memory" => Some(ToolMeta {
+            name: "mcp_dev_read_memory",
+            tier: McpCapabilityTier::DevOnly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_dump_registers" => Some(ToolMeta {
+            name: "mcp_dev_dump_registers",
+            tier: McpCapabilityTier::DevOnly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_mem_search" => Some(ToolMeta {
+            name: "mcp_dev_mem_search",
+            tier: McpCapabilityTier::DevOnly,
+            capability: Some(McpCapability::ObserveUi),
+            requires_vm_id: true,
+        }),
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_set_pref" => Some(ToolMeta {
+            name: "mcp_dev_set_pref",
+            tier: McpCapabilityTier::DevOnly,
+            capability: Some(McpCapability::Lifecycle),
+            requires_vm_id: true,
+        }),
+        _ => None,
+    }
+}
+
+pub fn list_tools_payload() -> Value {
+    let vm_id_prop = json!({
+        "type": "string",
+        "description": "Identifier of a running Mac with MCP automation enabled."
+    });
+    let vm_only_schema = json!({
+        "type": "object",
+        "properties": { "vm_id": vm_id_prop.clone() },
+        "required": ["vm_id"]
+    });
+    #[allow(unused_mut)]
+    let mut tools = vec![
+        json!({
+            "name": "list_macs",
+            "description": "List Macs with MCP automation enabled (no host filesystem paths).",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "ui_snapshot",
+            "description": "Observe open menus, windows, controls, and focus on the Mac without sharing screen pixels.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "mode": { "type": "string", "enum": ["plain", "foreground"] }
+                },
+                "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "process_list",
+            "description": "List running Classic Mac OS processes on the Mac (host-initiated guest query).",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "volume_list",
+            "description": "List attached guest volumes with host filesystem paths redacted.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "extfs_list_roots",
+            "description": "List shared folder roots visible to the Mac with host filesystem paths redacted.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "get_vm_status",
+            "description": "Read running state, sleep state, snapshot restore status, seamless mode, and window dimensions.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "capture_frame",
+            "description": "Capture the full screen of the Mac as a PNG image.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "capture_region",
+            "description": "Capture a guest-coordinate rectangle [x, y, width, height] from the Mac screen as a PNG image.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "x": { "type": "integer", "minimum": 0 },
+                    "y": { "type": "integer", "minimum": 0 },
+                    "width": { "type": "integer", "minimum": 1 },
+                    "height": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["vm_id", "x", "y", "width", "height"]
+            }
+        }),
+        json!({
+            "name": "input_pointer",
+            "description": "Move the pointer on the Mac to guest coordinates (x, y).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "x": { "type": "integer", "minimum": 0 },
+                    "y": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["vm_id", "x", "y"]
+            }
+        }),
+        json!({
+            "name": "input_button",
+            "description": "Press or release mouse button (0=left, 1=right, 2=middle) on the Mac.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "button": { "type": "integer", "minimum": 0, "maximum": 2 },
+                    "down": { "type": "boolean" }
+                },
+                "required": ["vm_id", "button", "down"]
+            }
+        }),
+        json!({
+            "name": "input_key",
+            "description": "Press or release an ADB keycode (0..127) or named key/chord on the Mac.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "mac_keycode": { "type": "integer", "minimum": 0, "maximum": 127 },
+                    "key": { "type": "string" },
+                    "down": { "type": "boolean" }
+                },
+                "required": ["vm_id", "down"]
+            }
+        }),
+        json!({
+            "name": "type_text",
+            "description": "Type ASCII text into the focused window on the Mac.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "text": { "type": "string" }
+                },
+                "required": ["vm_id", "text"]
+            }
+        }),
+        json!({
+            "name": "converged_click",
+            "description": "Move pointer, verify cursor convergence inside tolerance, and click cleanly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "x": { "type": "integer", "minimum": 0 },
+                    "y": { "type": "integer", "minimum": 0 },
+                    "button": { "type": "integer", "minimum": 0, "maximum": 2 },
+                    "tolerance_px": { "type": "integer", "minimum": 1, "maximum": 64 }
+                },
+                "required": ["vm_id", "x", "y"]
+            }
+        }),
+        json!({
+            "name": "held_menu_select",
+            "description": "Select a menu item using internal hit-testing and held mouse interaction without returning UI text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "menu_title": { "type": "string" },
+                    "item_title": { "type": "string" }
+                },
+                "required": ["vm_id", "menu_title", "item_title"]
+            }
+        }),
+        json!({
+            "name": "pause_vm",
+            "description": "Pause or unpause the Mac execution.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "paused": { "type": "boolean" }
+                },
+                "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "resume_vm",
+            "description": "Resume a paused Mac.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "save_snapshot",
+            "description": "Save a live snapshot of the Mac (returns opaque snapshot metadata without host paths).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "label": { "type": "string" }
+                },
+                "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "restart_vm",
+            "description": "Trigger a clean guest restart of the running Mac and invalidate this session afterwards.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "shutdown_vm",
+            "description": "Trigger a clean OS shutdown of the running Mac and invalidate this session afterwards.",
+            "inputSchema": vm_only_schema.clone()
+        }),
+        json!({
+            "name": "agent_open",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to open an app or HFS document.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "kind": { "type": "string", "enum": ["app", "doc"] },
+                    "name": { "type": "string" },
+                    "creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "hfs_path": { "type": "string" },
+                    "app_name": { "type": "string" },
+                    "app_creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "target": { "type": "string" },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
+                },
+                "required": ["vm_id", "kind"]
+            }
+        }),
+        json!({
+            "name": "agent_quit",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to quit an application (refuses Finder).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "name": { "type": "string" },
+                    "creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
+                },
+                "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "agent_activate",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to activate an application.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "name": { "type": "string" },
+                    "creator": { "type": "string", "minLength": 4, "maxLength": 4 },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
+                },
+                "required": ["vm_id"]
+            }
+        }),
+        json!({
+            "name": "agent_list_finder_windows",
+            "description": "[guest-cooperative; setup/convenience only, never a verdict] Ask the cooperative Guest Agent inside Mac OS 9 to list open Finder windows.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "max_windows": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 15000 }
+                },
+                "required": ["vm_id"]
+            }
+        }),
+    ];
+
+    #[cfg(feature = "mcp-dev-tools")]
+    {
+        tools.push(json!({
+            "name": "mcp_dev_read_memory",
+            "description": "[dev-only] Read guest physical memory range as hex.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "addr": { "type": "integer", "minimum": 0 },
+                    "len": { "type": "integer", "minimum": 1, "maximum": 4096 }
+                },
+                "required": ["vm_id", "addr", "len"]
+            }
+        }));
+        tools.push(json!({
+            "name": "mcp_dev_dump_registers",
+            "description": "[dev-only] Dump guest CPU registers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "vm_id": vm_id_prop.clone() },
+                "required": ["vm_id"]
+            }
+        }));
+        tools.push(json!({
+            "name": "mcp_dev_mem_search",
+            "description": "[dev-only] Search guest memory for a 32-bit word.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop.clone(),
+                    "value": { "type": "integer", "minimum": 0 },
+                    "start": { "type": "integer", "minimum": 0 },
+                    "end": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["vm_id", "value", "start", "end"]
+            }
+        }));
+        tools.push(json!({
+            "name": "mcp_dev_set_pref",
+            "description": "[dev-only] Set an engine runtime preference key/value.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vm_id": vm_id_prop,
+                    "key": { "type": "string" },
+                    "value": { "type": "string" }
+                },
+                "required": ["vm_id", "key", "value"]
+            }
+        }));
+    }
+
+    json!({ "tools": tools })
+}
+
+pub fn dispatch_tool_call(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    session: &ClientSessionState,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let started = Instant::now();
+    let Some(meta) = lookup_tool_meta(tool_name) else {
+        let err = ToolError::new(
+            JSONRPC_METHOD_NOT_FOUND,
+            "unknown-tool",
+            format!("Unknown MCP tool '{tool_name}'"),
+        );
+        let _ = services.audit.record(
+            &client.client_id,
+            &client.name,
+            "-",
+            "-",
+            tool_name,
+            "host-observed",
+            None,
+            summarize_args(arguments),
+            "refused",
+            Some(&err.reason),
+            started.elapsed().as_millis() as u64,
+        );
+        return Err(err);
+    };
+
+    let vm_id_arg = arguments
+        .get("vm_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut vm_id_for_audit = vm_id_arg.unwrap_or("-").to_string();
+    let mut vm_name_for_audit = "-".to_string();
+    let mut effective_tier = meta.tier;
+
+    let result = (|| -> Result<Value, ToolError> {
+        if meta.requires_vm_id {
+            let vm_id = vm_id_arg
+                .ok_or_else(|| ToolError::invalid_params("Missing required parameter 'vm_id'"))?;
+            let summary = services.backend.get_mac_summary(vm_id)?;
+            vm_id_for_audit = summary.vm_id.clone();
+            vm_name_for_audit = summary.name.clone();
+            if !summary.mcp_enabled {
+                return Err(ToolError::new(
+                    MCP_ERR_DISABLED,
+                    "disabled",
+                    format!("Automation (MCP) is disabled for Mac '{}'", summary.name),
+                ));
+            }
+            if session.is_invalidated(vm_id) {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Session was invalidated by an earlier restart or shutdown",
+                ));
+            }
+            if meta.name == "ui_snapshot"
+                && arguments
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|m| m.eq_ignore_ascii_case("foreground"))
+            {
+                effective_tier = McpCapabilityTier::HostInitiatedGuestQuery;
+            }
+            if let Some(cap) = meta.capability {
+                ensure_consent(services, client, &summary, cap)?;
+            }
+            execute_mac_tool(services, client, session, &meta, &summary, arguments)
+        } else {
+            execute_list_macs(services)
+        }
+    })();
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let (outcome, reason) = match &result {
+        Ok(_) => ("ok", None),
+        Err(e) => ("refused", Some(e.reason.clone())),
+    };
+    let _ = services.audit.record(
+        &client.client_id,
+        &client.name,
+        &vm_id_for_audit,
+        &vm_name_for_audit,
+        meta.name,
+        effective_tier.as_str(),
+        meta.capability.map(|c| c.as_str()),
+        summarize_args(arguments),
+        outcome,
+        reason.as_deref(),
+        duration_ms,
+    );
+
+    result
+}
+
+fn ensure_consent(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    summary: &MacSummary,
+    capability: McpCapability,
+) -> Result<(), ToolError> {
+    if !services.clients.is_client_active(&client.client_id) {
+        return Err(ToolError::new(
+            MCP_ERR_UNAUTHORIZED,
+            "unauthorized",
+            "Client pairing has been revoked",
+        ));
+    }
+    match services
+        .clients
+        .check_grant(&client.client_id, &summary.vm_id, capability)
+    {
+        GrantStatus::Allowed => Ok(()),
+        GrantStatus::DeniedCooldown => Err(ToolError::new(
+            MCP_ERR_CONSENT,
+            "consent-denied",
+            format!(
+                "Permission '{}' is currently denied for '{}'",
+                capability.display_name(),
+                summary.name
+            ),
+        )),
+        GrantStatus::PromptRequired => {
+            match services.consent.request_and_wait(
+                &client.client_id,
+                &client.name,
+                &summary.vm_id,
+                &summary.name,
+                capability,
+            ) {
+                Ok(decision) => {
+                    let _ = services.clients.record_decision(
+                        &client.client_id,
+                        &summary.vm_id,
+                        capability,
+                        decision,
+                    );
+                    match decision {
+                        ConsentDecision::AllowSession | ConsentDecision::AllowAlways => Ok(()),
+                        ConsentDecision::Deny | ConsentDecision::DenySession => Err(ToolError::new(
+                            MCP_ERR_CONSENT,
+                            "consent-denied",
+                            format!(
+                                "User denied '{}' on '{}'",
+                                capability.display_name(),
+                                summary.name
+                            ),
+                        )),
+                    }
+                }
+                Err(code) => Err(ToolError::new(
+                    MCP_ERR_CONSENT,
+                    code.clone(),
+                    format!(
+                        "Consent prompt did not approve '{}' ({code})",
+                        capability.display_name()
+                    ),
+                )),
+            }
+        }
+    }
+}
+
+fn acquire_control_if_needed(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    summary: &MacSummary,
+    cap: McpCapability,
+) -> Result<(), ToolError> {
+    if !cap.shows_control_indicator() {
+        return Ok(());
+    }
+    let enforce_user_pause = matches!(cap, McpCapability::ControlInput | McpCapability::AgentVerbs);
+    match services.control.acquire_for_tool(
+        &summary.vm_id,
+        &client.client_id,
+        &client.name,
+        enforce_user_pause,
+    ) {
+        Ok(()) => {
+            services.backend.sync_chrome_indicator(&summary.vm_id);
+            Ok(())
+        }
+        Err(ControlConflict::Busy { holder_client_name }) => Err(ToolError::new(
+            MCP_ERR_CONTROL_BUSY,
+            "control-busy",
+            format!("Another MCP client ({holder_client_name}) holds active control"),
+        )),
+        Err(ControlConflict::PausedByUser { reason }) => Err(ToolError::new(
+            MCP_ERR_PAUSED_BY_USER,
+            "paused-by-user",
+            reason,
+        )),
+    }
+}
+
+fn check_bound_before(
+    backend: &dyn McpBackend,
+    session: &ClientSessionState,
+    vm_id: &str,
+    pin_generation: bool,
+) -> Result<SessionSnapshot, ToolError> {
+    {
+        let guard = session
+            .bound
+            .lock()
+            .map_err(|_| ToolError::internal("Session lock poisoned"))?;
+        if let Some(bound) = guard.get(vm_id) {
+            if bound.invalidated {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Session was invalidated by an earlier restart or shutdown",
+                ));
+            }
+        }
+    }
+    let (live, restoring) = backend.read_session_snapshot(vm_id)?;
+    if restoring {
+        return Err(ToolError::stale(
+            "stale-session",
+            "Snapshot restore is in progress",
+        ));
+    }
+    if live.peer_pid == 0 {
+        return Err(ToolError::stale("stale-session", "Mac engine is not running"));
+    }
+    let mut guard = session
+        .bound
+        .lock()
+        .map_err(|_| ToolError::internal("Session lock poisoned"))?;
+    if let Some(bound) = guard.get_mut(vm_id) {
+        if bound.invalidated {
+            return Err(ToolError::stale(
+                "stale-session",
+                "Session was invalidated by an earlier restart or shutdown",
+            ));
+        }
+        if let Err(reason) = validate_session_continuity(&bound.snapshot, &live, pin_generation) {
+            return Err(ToolError::stale(
+                "stale-session",
+                format!("Session changed ({})", reason.as_str()),
+            ));
+        }
+        bound.snapshot = live.clone();
+    } else {
+        guard.insert(
+            vm_id.to_string(),
+            BoundVmSession {
+                snapshot: live.clone(),
+                invalidated: false,
+            },
+        );
+    }
+    Ok(live)
+}
+
+fn verify_bound_after(
+    backend: &dyn McpBackend,
+    before: &SessionSnapshot,
+    vm_id: &str,
+    pin_generation: bool,
+) -> Result<SessionSnapshot, ToolError> {
+    let (after, restoring) = backend.read_session_snapshot(vm_id)?;
+    if restoring {
+        return Err(ToolError::stale(
+            "stale-session",
+            "Snapshot restore started during call",
+        ));
+    }
+    if let Err(reason) = validate_session_continuity(before, &after, pin_generation) {
+        return Err(ToolError::stale(
+            "stale-session",
+            format!("Mac session changed mid-call ({})", reason.as_str()),
+        ));
+    }
+    Ok(after)
+}
+
+pub fn release_pressed_inputs(backend: &dyn McpBackend, vm_id: &str, pressed: PressedInputState) {
+    for button in pressed.buttons {
+        let _ = backend.input_button(vm_id, button, false);
+    }
+    for keycode in pressed.keys {
+        let _ = backend.input_key(vm_id, keycode, false);
+    }
+}
+
+/// RAII cleanup guard for multi-step gestures: binds every pressed key/button to the
+/// caller's `lease_epoch` and tracks in-flight downs so early exits, `Stop Control`,
+/// `PausedByUser`, or revocation release every down exactly once without stomping a
+/// newer client's lease or the physical user.
+struct PressedInputGuard<'a> {
+    backend: &'a dyn McpBackend,
+    control: &'a ControlCoordinator,
+    vm_id: &'a str,
+    client_id: &'a str,
+    lease_epoch: u64,
+    local_keys: BTreeSet<i32>,
+    local_buttons: BTreeSet<i32>,
+    disarmed: bool,
+}
+
+impl<'a> PressedInputGuard<'a> {
+    fn new(
+        backend: &'a dyn McpBackend,
+        control: &'a ControlCoordinator,
+        vm_id: &'a str,
+        client_id: &'a str,
+    ) -> Self {
+        let lease_epoch = control.lease_epoch(vm_id, client_id).unwrap_or(0);
+        Self {
+            backend,
+            control,
+            vm_id,
+            client_id,
+            lease_epoch,
+            local_keys: BTreeSet::new(),
+            local_buttons: BTreeSet::new(),
+            disarmed: false,
+        }
+    }
+
+    fn press_key(&mut self, keycode: i32) -> Result<(), ToolError> {
+        let Some(token) =
+            self.control
+                .begin_key_down(self.vm_id, self.client_id, self.lease_epoch, keycode)
+        else {
+            return Err(ToolError::new(
+                MCP_ERR_CONTROL_BUSY,
+                "control-stopped",
+                "Automation control was stopped",
+            ));
+        };
+        let res = self.backend.input_key(self.vm_id, keycode, true);
+        let must_release = self.control.finish_key_down(
+            self.vm_id,
+            self.client_id,
+            self.lease_epoch,
+            token,
+            keycode,
+            res.is_ok(),
+        );
+        if must_release {
+            let _ = self.backend.input_key(self.vm_id, keycode, false);
+        }
+        res?;
+        self.local_keys.insert(keycode);
+        Ok(())
+    }
+
+    fn release_key(&mut self, keycode: i32) -> Result<(), ToolError> {
+        self.backend.input_key(self.vm_id, keycode, false)?;
+        self.local_keys.remove(&keycode);
+        self.control
+            .release_key_for_epoch(self.vm_id, self.client_id, self.lease_epoch, keycode);
+        Ok(())
+    }
+
+    fn press_button(&mut self, button: i32) -> Result<(), ToolError> {
+        let Some(token) =
+            self.control
+                .begin_button_down(self.vm_id, self.client_id, self.lease_epoch, button)
+        else {
+            return Err(ToolError::new(
+                MCP_ERR_CONTROL_BUSY,
+                "control-stopped",
+                "Automation control was stopped",
+            ));
+        };
+        let res = self.backend.input_button(self.vm_id, button, true);
+        let must_release = self.control.finish_button_down(
+            self.vm_id,
+            self.client_id,
+            self.lease_epoch,
+            token,
+            button,
+            res.is_ok(),
+        );
+        if must_release {
+            let _ = self.backend.input_button(self.vm_id, button, false);
+        }
+        res?;
+        self.local_buttons.insert(button);
+        Ok(())
+    }
+
+    fn release_button(&mut self, button: i32) -> Result<(), ToolError> {
+        self.backend.input_button(self.vm_id, button, false)?;
+        self.local_buttons.remove(&button);
+        self.control
+            .release_button_for_epoch(self.vm_id, self.client_id, self.lease_epoch, button);
+        Ok(())
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for PressedInputGuard<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            for button in std::mem::take(&mut self.local_buttons) {
+                if self.control.claim_drop_release_button(
+                    self.vm_id,
+                    self.client_id,
+                    self.lease_epoch,
+                    button,
+                ) {
+                    let _ = self.backend.input_button(self.vm_id, button, false);
+                }
+            }
+            for keycode in std::mem::take(&mut self.local_keys) {
+                if self.control.claim_drop_release_key(
+                    self.vm_id,
+                    self.client_id,
+                    self.lease_epoch,
+                    keycode,
+                ) {
+                    let _ = self.backend.input_key(self.vm_id, keycode, false);
+                }
+            }
+        }
+    }
+}
+
+fn abort_if_paused_or_stale(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    vm_id: &str,
+    before: &SessionSnapshot,
+    pin_generation: bool,
+) -> Result<(), ToolError> {
+    if !services
+        .clients
+        .is_client_token_current(&client.client_id, &client.token_sha256)
+    {
+        return Err(ToolError::new(
+            MCP_ERR_UNAUTHORIZED,
+            "unauthorized",
+            "Client pairing has been revoked",
+        ));
+    }
+    if services.control.is_paused_by_user(vm_id) {
+        return Err(ToolError::new(
+            MCP_ERR_PAUSED_BY_USER,
+            "paused-by-user",
+            "User is interacting with the Mac; automation paused",
+        ));
+    }
+    if !services
+        .control
+        .client_holds_control(vm_id, &client.client_id)
+    {
+        return Err(ToolError::new(
+            MCP_ERR_CONTROL_BUSY,
+            "control-stopped",
+            "Automation control was stopped",
+        ));
+    }
+    verify_bound_after(&*services.backend, before, vm_id, pin_generation)?;
+    Ok(())
+}
+
+fn execute_list_macs(services: &ToolServices) -> Result<Value, ToolError> {
+    let macs: Vec<MacSummary> = services
+        .backend
+        .list_macs()?
+        .into_iter()
+        .filter(|m| m.mcp_enabled)
+        .collect();
+    let payload = json!({
+        "tier": McpCapabilityTier::HostObservedReadonly.as_str(),
+        "macs": macs,
+    });
+    Ok(text_tool_result(&payload))
+}
+
+fn execute_mac_tool(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    session: &ClientSessionState,
+    meta: &ToolMeta,
+    summary: &MacSummary,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let vm_id = &summary.vm_id;
+    if let Some(cap) = meta.capability {
+        acquire_control_if_needed(services, client, summary, cap)?;
+    }
+
+    match meta.name {
+        "restart_vm" => {
+            let _before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let outcome = services.backend.restart_vm(vm_id)?;
+            let (_, pressed) = services.control.stop_vm_control(vm_id);
+            release_pressed_inputs(&*services.backend, vm_id, pressed);
+            services.clients.clear_session_grants_for_vm(vm_id);
+            services.consent.cancel_for_vm(vm_id);
+            session.invalidate_vm(vm_id);
+            services.backend.sync_chrome_indicator(vm_id);
+            let payload = json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "action": "restart",
+                "session_invalidated": true,
+                "tier": meta.tier.as_str(),
+                "outcome": outcome,
+            });
+            Ok(text_tool_result(&payload))
+        }
+        "shutdown_vm" => {
+            let _before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let outcome = services.backend.shutdown_vm(vm_id)?;
+            let (_, pressed) = services.control.stop_vm_control(vm_id);
+            release_pressed_inputs(&*services.backend, vm_id, pressed);
+            services.clients.clear_session_grants_for_vm(vm_id);
+            services.consent.cancel_for_vm(vm_id);
+            session.invalidate_vm(vm_id);
+            services.backend.sync_chrome_indicator(vm_id);
+            let payload = json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "action": "shutdown",
+                "session_invalidated": true,
+                "tier": meta.tier.as_str(),
+                "outcome": outcome,
+            });
+            Ok(text_tool_result(&payload))
+        }
+        "ui_snapshot" => {
+            let mode = arguments
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("plain");
+            if mode != "plain" && mode != "foreground" {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'mode' must be 'plain' or 'foreground'",
+                ));
+            }
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let raw = services.backend.ui_snapshot(vm_id, mode, None)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            if mode == "foreground" {
+                let ownership = raw.get("uiOwnership").ok_or_else(|| {
+                    ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "foreground-unqualified",
+                        "Foreground ui_snapshot response omitted uiOwnership evidence",
+                    )
+                })?;
+                let status = ownership
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UNAVAILABLE");
+                if status != "QUALIFIED" {
+                    let reason = ownership
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unqualified");
+                    return Err(ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "foreground-unqualified",
+                        format!("Foreground UI ownership is not QUALIFIED (status={status}, reason={reason})"),
+                    )
+                    .with_data_field("status", json!(status))
+                    .with_data_field("reason", json!(reason)));
+                }
+            }
+            let tier = if mode == "foreground" {
+                McpCapabilityTier::HostInitiatedGuestQuery
+            } else {
+                McpCapabilityTier::HostObservedReadonly
+            };
+            let payload = json!({
+                "vm_id": vm_id,
+                "tier": tier.as_str(),
+                "snapshot": raw,
+            });
+            Ok(text_tool_result(&payload))
+        }
+        "process_list" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let raw = services
+                .backend
+                .ui_snapshot(vm_id, "plain", Some("census-v1"))?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let census = raw.get("processCensus").ok_or_else(|| {
+                ToolError::new(
+                    MCP_ERR_INTERNAL,
+                    "process-census-unavailable",
+                    "Emulator ui_snapshot response omitted processCensus payload",
+                )
+            })?;
+            let status = census
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("UNAVAILABLE");
+            let complete = census
+                .get("complete")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if status != "COMPLETE" || !complete {
+                let reason = census
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unavailable");
+                return Err(ToolError::new(
+                    MCP_ERR_INTERNAL,
+                    "process-census-unavailable",
+                    format!("Process census is not COMPLETE (status={status}, reason={reason})"),
+                )
+                .with_data_field("status", json!(status))
+                .with_data_field("reason", json!(reason)));
+            }
+            let processes = census
+                .get("processes")
+                .filter(|v| v.is_array())
+                .cloned()
+                .ok_or_else(|| {
+                    ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "process-census-invalid",
+                        "COMPLETE processCensus payload missing processes array",
+                    )
+                })?;
+            let payload = json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "processes": processes,
+            });
+            Ok(text_tool_result(&payload))
+        }
+        "volume_list" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let raw = services.backend.volume_list(vm_id)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let mut sanitized = sanitize_volume_list(&raw);
+            if let Some(obj) = sanitized.as_object_mut() {
+                obj.insert("vm_id".to_string(), json!(vm_id));
+                obj.insert("tier".to_string(), json!(meta.tier.as_str()));
+            }
+            Ok(text_tool_result(&sanitized))
+        }
+        "extfs_list_roots" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let raw = services.backend.extfs_list_roots(vm_id)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let mut sanitized = sanitize_extfs_roots(&raw);
+            if let Some(obj) = sanitized.as_object_mut() {
+                obj.insert("vm_id".to_string(), json!(vm_id));
+                obj.insert("tier".to_string(), json!(meta.tier.as_str()));
+            }
+            Ok(text_tool_result(&sanitized))
+        }
+        "get_vm_status" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let status = services.backend.get_vm_status(vm_id)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let payload = json!({
+                "vm_id": vm_id,
+                "name": summary.name,
+                "tier": meta.tier.as_str(),
+                "sleeping": status.sleeping,
+                "restoring": status.restoring,
+                "restore_completed": status.restore_completed,
+                "seamless": status.seamless,
+                "fullscreen": status.fullscreen,
+                "window_width": status.window_width,
+                "window_height": status.window_height,
+                "display_width": status.display_width,
+                "display_height": status.display_height,
+            });
+            Ok(text_tool_result(&payload))
+        }
+        "capture_frame" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let frame = services.backend.capture_frame(vm_id)?;
+            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            if after.generation != frame.generation {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Display generation changed during capture",
+                ));
+            }
+            session.update_snapshot(vm_id, after);
+            let b64 = encode_base64(&frame.png_bytes);
+            let meta_json = json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "width": frame.width,
+                "height": frame.height,
+                "generation": frame.generation,
+                "sequence": frame.sequence,
+                "mime_type": "image/png",
+            });
+            Ok(image_tool_result(&b64, &meta_json))
+        }
+        "capture_region" => {
+            let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
+            let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
+            let width = require_i32_range(arguments, "width", 1, MAX_COORDINATE)?;
+            let height = require_i32_range(arguments, "height", 1, MAX_COORDINATE)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            let guest_size = services
+                .backend
+                .ui_snapshot(vm_id, "plain", None)
+                .ok()
+                .and_then(|snap| guest_screen_size_from_snapshot(&snap));
+            let frame = services.backend.capture_frame(vm_id)?;
+            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            if after.generation != frame.generation {
+                return Err(ToolError::stale(
+                    "stale-session",
+                    "Display generation changed during region capture",
+                ));
+            }
+            session.update_snapshot(vm_id, after);
+            let (crop, out_size) = map_region_to_canvas(
+                [x, y, x + width, y + height],
+                guest_size,
+                (frame.width, frame.height),
+            )
+            .map_err(ToolError::invalid_params)?;
+            let cropped_png = crop_png_region(&frame.png_bytes, crop).map_err(ToolError::internal)?;
+            let b64 = encode_base64(&cropped_png);
+            let meta_json = json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "width": out_size[0],
+                "height": out_size[1],
+                "crop": crop,
+                "generation": frame.generation,
+                "sequence": frame.sequence,
+                "mime_type": "image/png",
+            });
+            Ok(image_tool_result(&b64, &meta_json))
+        }
+        "input_pointer" => {
+            let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
+            let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
+            services.backend.input_pointer(vm_id, tx, ty)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "x": x,
+                "y": y,
+            })))
+        }
+        "input_button" => {
+            let button = require_i32_range(arguments, "button", 0, 2)?;
+            let down = require_bool(arguments, "down")?;
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            if down {
+                let mut input_guard = PressedInputGuard::new(
+                    &*services.backend,
+                    &services.control,
+                    vm_id,
+                    &client.client_id,
+                );
+                input_guard.press_button(button)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                input_guard.disarm();
+            } else {
+                services.backend.input_button(vm_id, button, false)?;
+                services
+                    .control
+                    .record_button_state(vm_id, &client.client_id, button, false);
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            }
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "button": button,
+                "down": down,
+            })))
+        }
+        "input_key" => {
+            let down = require_bool(arguments, "down")?;
+            let keycode = if let Some(kc) = arguments.get("mac_keycode").and_then(|v| v.as_i64()) {
+                if !(0..=127).contains(&kc) {
+                    return Err(ToolError::invalid_params(
+                        "Parameter 'mac_keycode' must be between 0 and 127",
+                    ));
+                }
+                kc as i32
+            } else if let Some(key_name) = arguments.get("key").and_then(|v| v.as_str()) {
+                let (mods, kc) = crate::mcp::gestures::resolve_mac_key_chord(key_name)
+                    .map_err(ToolError::invalid_params)?;
+                if !mods.is_empty() {
+                    return Err(ToolError::invalid_params(
+                        "Modifier chords are not valid in single-key input_key; use type_text or press modifiers individually",
+                    ));
+                }
+                kc
+            } else {
+                return Err(ToolError::invalid_params(
+                    "Missing 'mac_keycode' or 'key' parameter",
+                ));
+            };
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            if down {
+                let mut input_guard = PressedInputGuard::new(
+                    &*services.backend,
+                    &services.control,
+                    vm_id,
+                    &client.client_id,
+                );
+                input_guard.press_key(keycode)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                input_guard.disarm();
+            } else {
+                services.backend.input_key(vm_id, keycode, false)?;
+                services
+                    .control
+                    .record_key_state(vm_id, &client.client_id, keycode, false);
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            }
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "mac_keycode": keycode,
+                "down": down,
+            })))
+        }
+        "type_text" => {
+            let text = arguments
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| ToolError::invalid_params("Missing required parameter 'text'"))?;
+            if text.len() > 2048 {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'text' exceeds 2048-byte limit",
+                ));
+            }
+            let events = type_text_events(text).map_err(ToolError::invalid_params)?;
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            let total_events = events.len();
+            let mut input_guard = PressedInputGuard::new(
+                &*services.backend,
+                &services.control,
+                vm_id,
+                &client.client_id,
+            );
+            for (idx, (keycode, down)) in events.into_iter().enumerate() {
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                if down {
+                    input_guard.press_key(keycode)?;
+                } else {
+                    input_guard.release_key(keycode)?;
+                }
+                // Pace ADB key edges (~15ms, just above the 11ms ADB autopoll cadence) so
+                // longer strings do not burst past `ADB_HLE_KEY_RING_SIZE` or drop Shift edges.
+                if idx + 1 < total_events {
+                    thread::sleep(Duration::from_millis(15));
+                }
+            }
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            input_guard.disarm();
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "length": text.chars().count(),
+            })))
+        }
+        "converged_click" => {
+            let x = require_i32_range(arguments, "x", 0, MAX_COORDINATE)?;
+            let y = require_i32_range(arguments, "y", 0, MAX_COORDINATE)?;
+            let button = arguments
+                .get("button")
+                .and_then(|v| v.as_i64())
+                .map(|b| b as i32)
+                .unwrap_or(0);
+            if !(0..=2).contains(&button) {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'button' must be 0, 1, or 2",
+                ));
+            }
+            let tolerance_px = arguments
+                .get("tolerance_px")
+                .and_then(|v| v.as_i64())
+                .map(|t| t as i32)
+                .unwrap_or(DEFAULT_POINTER_TOLERANCE_PX)
+                .clamp(1, 64);
+
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            let (tx, ty) = resolve_guest_to_host(services, vm_id, x, y)?;
+            let deadline = Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
+            let mut samples = Vec::new();
+            loop {
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                // Re-send target inside the convergence loop (matching RpcConsole::wait_pointer_converged):
+                // USB HID mouse drops the first motion to establish a valid origin (`!was_valid`), and
+                // Mac OS 9 pointer feedback converges across OHCI/ADB ticks.
+                services.backend.input_pointer(vm_id, tx, ty)?;
+                let cur = services.backend.input_cursor_point(vm_id)?;
+                samples.push(cur);
+                if evaluate_pointer_convergence(&samples, (x, y), tolerance_px) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(ToolError::new(
+                        MCP_ERR_INTERNAL,
+                        "pointer-not-converged",
+                        format!(
+                            "Guest cursor did not converge near ({x}, {y}) within {tolerance_px}px (last={:?})",
+                            samples.last()
+                        ),
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            let mut input_guard = PressedInputGuard::new(
+                &*services.backend,
+                &services.control,
+                vm_id,
+                &client.client_id,
+            );
+            input_guard.press_button(button)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            input_guard.release_button(button)?;
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            input_guard.disarm();
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "x": x,
+                "y": y,
+                "button": button,
+            })))
+        }
+        "held_menu_select" => {
+            let menu_title = arguments
+                .get("menu_title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::invalid_params("Missing 'menu_title'"))?;
+            let item_title = arguments
+                .get("item_title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::invalid_params("Missing 'item_title'"))?;
+
+            let before = check_bound_before(&*services.backend, session, vm_id, true)?;
+            // Internal hit-testing ONLY (`ui_introspect.cpp` menuBar schema + optional internal frame);
+            // never return UI text or screen content to caller.
+            let menu_snap = services.backend.ui_snapshot(vm_id, "plain", None)?;
+            let target = resolve_menu_target(&menu_snap, menu_title, item_title)
+                .map_err(ToolError::invalid_params)?;
+            let menu_pt = target.title_center;
+
+            let open_steps = plan_open_menu_and_capture(menu_pt);
+            let mut captured_png: Option<Vec<u8>> = None;
+            let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+            let mut input_guard = PressedInputGuard::new(
+                &*services.backend,
+                &services.control,
+                vm_id,
+                &client.client_id,
+            );
+            for step in &open_steps {
+                match step {
+                    GestureStep::Pointer(px, py) => {
+                        let (hx, hy) =
+                            map_guest_to_canvas(guest_dims, canvas_dims, (*px, *py))
+                                .map_err(ToolError::invalid_params)?;
+                        let conv_deadline =
+                            Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
+                        loop {
+                            services.backend.input_pointer(vm_id, hx, hy)?;
+                            if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
+                                if (cur.0 - *px).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                                    && (cur.1 - *py).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                                {
+                                    break;
+                                }
+                            }
+                            if Instant::now() >= conv_deadline {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(30));
+                        }
+                    }
+                    GestureStep::Button(b, true) => {
+                        input_guard.press_button(*b)?;
+                        // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
+                        thread::sleep(Duration::from_millis(150));
+                    }
+                    GestureStep::Capture(_) => {
+                        if target.explicit_item_bounds.is_none() {
+                            if let Ok(frame) = services.backend.capture_frame(vm_id) {
+                                captured_png = Some(frame.png_bytes);
+                            }
+                        }
+                        break;
+                    }
+                    GestureStep::Button(b, false) => {
+                        input_guard.release_button(*b)?;
+                    }
+                }
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+            }
+            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+
+            let guest_size = guest_screen_size_from_snapshot(&menu_snap).or_else(|| {
+                let s = services.backend.get_vm_status(vm_id).ok()?;
+                (s.window_width > 0 && s.window_height > 0)
+                    .then_some((s.window_width, s.window_height))
+            });
+            let bounds = locate_menu_item_bounds_from_frame_or_geometry(
+                &target,
+                captured_png.as_deref(),
+                guest_size,
+            )
+            .map_err(ToolError::invalid_params)?;
+            match plan_held_menu_review_select(menu_pt, bounds, guest_size) {
+                Ok((review_steps, _)) => {
+                    let tail: Vec<GestureStep> = review_steps
+                        .into_iter()
+                        .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
+                        .skip(1)
+                        .collect();
+                    run_gesture_steps(services, client, vm_id, &before, &tail, &mut input_guard)?;
+                }
+                Err(release_steps) => {
+                    run_gesture_steps(
+                        services,
+                        client,
+                        vm_id,
+                        &before,
+                        &release_steps,
+                        &mut input_guard,
+                    )?;
+                    return Err(ToolError::invalid_params(
+                        "Matched menu item bounds were invalid",
+                    ));
+                }
+            }
+            let after = verify_bound_after(&*services.backend, &before, vm_id, true)?;
+            input_guard.disarm();
+            session.update_snapshot(vm_id, after);
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "selected": true,
+            })))
+        }
+        "pause_vm" => {
+            let paused = arguments
+                .get("paused")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let sleeping = services.backend.set_vm_sleep(vm_id, paused)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "sleeping": sleeping,
+            })))
+        }
+        "resume_vm" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let sleeping = services.backend.set_vm_sleep(vm_id, false)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "sleeping": sleeping,
+            })))
+        }
+        "save_snapshot" => {
+            let label = arguments.get("label").and_then(|v| v.as_str());
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let raw = services.backend.save_snapshot(vm_id, label)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let uuid = raw
+                .get("snapshot_uuid")
+                .or_else(|| raw.get("snapshotUuid"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let digest = raw
+                .get("snapshot_digest")
+                .or_else(|| raw.get("snapshotDigest"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let created_unix_ms = raw
+                .get("created_unix_ms")
+                .or_else(|| raw.get("createdUnixMs"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0)
+                });
+            let mut sanitized = sanitize_save_snapshot(uuid, digest, created_unix_ms);
+            if let Some(obj) = sanitized.as_object_mut() {
+                obj.insert("vm_id".to_string(), json!(vm_id));
+                obj.insert("tier".to_string(), json!(meta.tier.as_str()));
+                if let Some(lbl) = label.filter(|s| !s.trim().is_empty()) {
+                    obj.insert("label".to_string(), json!(scrub_host_paths(lbl)));
+                }
+            }
+            Ok(text_tool_result(&sanitized))
+        }
+        "agent_open" | "agent_quit" | "agent_activate" | "agent_list_finder_windows" => {
+            let req = build_guest_agent_request(meta.name, arguments)?;
+            if !summary.guest_agent_armed {
+                return Err(ToolError::new(
+                    MCP_ERR_AGENT,
+                    "refused",
+                    "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation and restart this Mac to arm it)",
+                )
+                .with_agent_outcome("refused", None));
+            }
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let raw_reply = match services.backend.agent_request(vm_id, &req) {
+                Ok(r) => r,
+                Err(err) => {
+                    if err.code == MCP_ERR_STALE_SESSION {
+                        session.invalidate_vm(vm_id);
+                    }
+                    return Err(err);
+                }
+            };
+            let reply = match map_guest_agent_reply(raw_reply) {
+                Ok(r) => r,
+                Err(err) => {
+                    if err.code == MCP_ERR_STALE_SESSION {
+                        session.invalidate_vm(vm_id);
+                    }
+                    return Err(err);
+                }
+            };
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let scrubbed_result = reply.result.as_ref().map(sanitize_json_value);
+            let scrubbed_detail = scrub_host_paths(&reply.detail);
+            Ok(text_tool_result(&json!({
+                "ok": true,
+                "outcome": "ok",
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "trust": "guest-cooperative",
+                "cooperative_only": true,
+                "os_err": reply.os_err,
+                "result": scrubbed_result,
+                "detail": scrubbed_detail,
+            })))
+        }
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_read_memory" => {
+            let addr = require_u32(arguments, "addr")?;
+            let len = require_u32(arguments, "len")?.clamp(1, 4096);
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let bytes = services.backend.dev_read_memory(vm_id, addr, len)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            Ok(text_tool_result(&json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "marker": DEV_TOOLS_FEATURE_MARKER,
+                "addr": addr,
+                "len": bytes.len(),
+                "hex": hex,
+            })))
+        }
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_dump_registers" => {
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let regs = services.backend.dev_dump_registers(vm_id)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "registers": regs,
+            })))
+        }
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_mem_search" => {
+            let value = require_u32(arguments, "value")?;
+            let start = require_u32(arguments, "start")?;
+            let end = require_u32(arguments, "end")?;
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let res = services
+                .backend
+                .dev_mem_search(vm_id, value, start, end)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "result": res,
+            })))
+        }
+        #[cfg(feature = "mcp-dev-tools")]
+        "mcp_dev_set_pref" => {
+            let key = arguments
+                .get("key")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::invalid_params("Missing 'key'"))?;
+            let value = arguments
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| ToolError::invalid_params("Missing 'value'"))?;
+            let before = check_bound_before(&*services.backend, session, vm_id, false)?;
+            let res = services.backend.dev_set_pref(vm_id, key, value)?;
+            let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
+            Ok(text_tool_result(&json!({
+                "vm_id": vm_id,
+                "tier": meta.tier.as_str(),
+                "result": res,
+            })))
+        }
+        other => Err(ToolError::new(
+            JSONRPC_METHOD_NOT_FOUND,
+            "unknown-tool",
+            format!("Unsupported tool '{other}'"),
+        )),
+    }
+}
+
+fn optional_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Some(_) => Err(ToolError::invalid_params(format!(
+            "Parameter '{key}' must be a string"
+        ))),
+    }
+}
+
+fn validate_ostype4(creator: &str, field: &str) -> Result<(), ToolError> {
+    if creator.len() != 4
+        || !creator
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b))
+    {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!("Parameter '{field}' must be 4 printable ASCII characters"),
+        )
+        .with_agent_outcome("refused", None));
+    }
+    Ok(())
+}
+
+fn validate_guest_app_name(name: &str, field: &str) -> Result<(), ToolError> {
+    if looks_like_host_path(name) || name.contains(':') {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!("Parameter '{field}' must be a Mac application name, not a filesystem path"),
+        )
+        .with_agent_outcome("refused", None));
+    }
+    if name.len() > 63 || name.chars().any(|c| c.is_control()) {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            format!("Parameter '{field}' is invalid or exceeds 63 bytes"),
+        )
+        .with_agent_outcome("refused", None));
+    }
+    Ok(())
+}
+
+pub fn build_guest_agent_request(
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<GuestAgentRequest, ToolError> {
+    let timeout_ms = match arguments.get("timeout_ms") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v.as_u64().ok_or_else(|| {
+                ToolError::invalid_params("Parameter 'timeout_ms' must be an integer")
+            })?;
+            if !(100..=15_000).contains(&raw) {
+                return Err(ToolError::invalid_params(
+                    "Parameter 'timeout_ms' must be between 100 and 15000",
+                ));
+            }
+            Some(raw as u32)
+        }
+    };
+
+    let mut req = match tool_name {
+        "agent_open" => {
+            let kind = optional_nonempty_str(arguments, "kind")?
+                .ok_or_else(|| ToolError::invalid_params("Missing required parameter 'kind' ('app' or 'doc')"))?;
+            let target = optional_nonempty_str(arguments, "target")?;
+            match kind {
+                "app" => {
+                    if arguments.get("hfs_path").is_some_and(|v| !v.is_null())
+                        || arguments.get("app_name").is_some_and(|v| !v.is_null())
+                        || arguments.get("app_creator").is_some_and(|v| !v.is_null())
+                    {
+                        return Err(ToolError::invalid_params(
+                            "agent_open with kind='app' does not accept hfs_path, app_name, or app_creator",
+                        ));
+                    }
+                    let creator = optional_nonempty_str(arguments, "creator")?;
+                    if let Some(c) = creator {
+                        validate_ostype4(c, "creator")?;
+                    }
+                    let name = optional_nonempty_str(arguments, "name")?
+                        .or_else(|| if creator.is_none() { target } else { None });
+                    if let Some(n) = name {
+                        validate_guest_app_name(n, "name")?;
+                    }
+                    if name.is_none() && creator.is_none() {
+                        return Err(ToolError::invalid_params(
+                            "agent_open with kind='app' requires 'name' or 'creator'",
+                        ));
+                    }
+                    GuestAgentRequest::open_app(name, creator)
+                }
+                "doc" => {
+                    if arguments.get("name").is_some_and(|v| !v.is_null())
+                        || arguments.get("creator").is_some_and(|v| !v.is_null())
+                    {
+                        return Err(ToolError::invalid_params(
+                            "agent_open with kind='doc' uses hfs_path, app_name, and app_creator",
+                        ));
+                    }
+                    let hfs_path = optional_nonempty_str(arguments, "hfs_path")?
+                        .or(target)
+                        .ok_or_else(|| {
+                            ToolError::invalid_params(
+                                "agent_open with kind='doc' requires 'hfs_path'",
+                            )
+                        })?;
+                    if looks_like_host_path(hfs_path) || !hfs_path.contains(':') {
+                        return Err(ToolError::new(
+                            MCP_ERR_AGENT,
+                            "refused",
+                            "hfs_path must be an HFS path containing ':'",
+                        )
+                        .with_agent_outcome("refused", None));
+                    }
+                    if hfs_path.len() > 255 || hfs_path.chars().any(|c| c.is_control()) {
+                        return Err(ToolError::new(
+                            MCP_ERR_AGENT,
+                            "refused",
+                            "hfs_path is invalid or exceeds 255 bytes",
+                        )
+                        .with_agent_outcome("refused", None));
+                    }
+                    let app_name = optional_nonempty_str(arguments, "app_name")?;
+                    if let Some(an) = app_name {
+                        validate_guest_app_name(an, "app_name")?;
+                    }
+                    let app_creator = optional_nonempty_str(arguments, "app_creator")?;
+                    if let Some(ac) = app_creator {
+                        validate_ostype4(ac, "app_creator")?;
+                    }
+                    GuestAgentRequest::open_doc(hfs_path, app_name, app_creator)
+                }
+                other => {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        format!("Unsupported agent_open kind '{other}'; expected 'app' or 'doc'"),
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+            }
+        }
+        "agent_quit" | "agent_activate" => {
+            let name = optional_nonempty_str(arguments, "name")?;
+            let creator = optional_nonempty_str(arguments, "creator")?;
+            if let Some(n) = name {
+                validate_guest_app_name(n, "name")?;
+            }
+            if let Some(c) = creator {
+                validate_ostype4(c, "creator")?;
+            }
+            if name.is_none() && creator.is_none() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool_name} requires 'name' or 'creator'"
+                )));
+            }
+            if tool_name == "agent_quit" {
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("Finder"))
+                    || creator.is_some_and(|c| c == "MACS")
+                {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        "Refusing to quit Finder ('MACS')",
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("SheepStation Agent"))
+                    || creator.is_some_and(|c| c == "NSGA")
+                {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        "Refusing to quit SheepStation Agent ('NSGA')",
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("System")) {
+                    return Err(ToolError::new(
+                        MCP_ERR_AGENT,
+                        "refused",
+                        "Refusing to quit System",
+                    )
+                    .with_agent_outcome("refused", None));
+                }
+                GuestAgentRequest::quit(name, creator)
+            } else {
+                GuestAgentRequest::activate(name, creator)
+            }
+        }
+        "agent_list_finder_windows" => {
+            let max_windows = match arguments.get("max_windows") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let raw = v.as_u64().ok_or_else(|| {
+                        ToolError::invalid_params("Parameter 'max_windows' must be an integer")
+                    })?;
+                    if !(1..=32).contains(&raw) {
+                        return Err(ToolError::invalid_params(
+                            "Parameter 'max_windows' must be between 1 and 32",
+                        ));
+                    }
+                    Some(raw as u8)
+                }
+            };
+            GuestAgentRequest::list_finder_windows(max_windows)
+        }
+        other => {
+            return Err(ToolError::new(
+                JSONRPC_METHOD_NOT_FOUND,
+                "unknown-tool",
+                format!("Unsupported Guest Agent tool '{other}'"),
+            ));
+        }
+    };
+
+    if let Some(ms) = timeout_ms {
+        req = req.with_timeout_ms(ms);
+    }
+    Ok(req)
+}
+
+pub fn map_guest_agent_reply(mut reply: GuestAgentReply) -> Result<GuestAgentReply, ToolError> {
+    if !reply.is_cooperative_only() {
+        return Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            "Guest Agent reply failed cooperative trust verification",
+        )
+        .with_agent_outcome("refused", reply.os_err));
+    }
+    reply.detail = scrub_host_paths(&reply.detail);
+    reply.result = reply.result.take().map(|v| sanitize_json_value(&v));
+
+    let detail_or = |fallback: &str| -> String {
+        if reply.detail.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            reply.detail.clone()
+        }
+    };
+
+    match reply.outcome {
+        GuestAgentOutcome::Ok => {
+            if !reply.ok {
+                return Err(ToolError::new(
+                    MCP_ERR_AGENT,
+                    "refused",
+                    detail_or("Guest Agent returned ok=false"),
+                )
+                .with_agent_outcome("refused", reply.os_err));
+            }
+            Ok(reply)
+        }
+        GuestAgentOutcome::AgentAbsent => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "agent-absent",
+            detail_or("no guest agent poll observed in current boot generation"),
+        )
+        .with_agent_outcome("agent-absent", reply.os_err)),
+        GuestAgentOutcome::AgentBusy => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "agent-busy",
+            detail_or("another guest agent request is already in flight"),
+        )
+        .with_agent_outcome("agent-busy", reply.os_err)),
+        GuestAgentOutcome::Timeout => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "timeout",
+            detail_or("guest agent did not reply before timeout"),
+        )
+        .with_agent_outcome("timeout", reply.os_err)),
+        GuestAgentOutcome::Refused => Err(ToolError::new(
+            MCP_ERR_AGENT,
+            "refused",
+            detail_or("Guest Agent refused the request"),
+        )
+        .with_agent_outcome("refused", reply.os_err)),
+        GuestAgentOutcome::GuestError => {
+            let os_err = reply.os_err.unwrap_or(-1);
+            let msg = if reply.detail.trim().is_empty() {
+                format!("guest-error({os_err})")
+            } else {
+                reply.detail.clone()
+            };
+            Err(ToolError::new(MCP_ERR_AGENT, "guest-error", msg)
+                .with_agent_outcome("guest-error", Some(os_err)))
+        }
+        GuestAgentOutcome::StaleSession => Err(ToolError::stale(
+            "stale-session",
+            detail_or("guest session reset across restart or snapshot restore"),
+        )
+        .with_agent_outcome("stale-session", reply.os_err)),
+    }
+}
+
+fn run_gesture_steps(
+    services: &ToolServices,
+    client: &AuthenticatedClient,
+    vm_id: &str,
+    before: &SessionSnapshot,
+    steps: &[GestureStep],
+    input_guard: &mut PressedInputGuard<'_>,
+) -> Result<(), ToolError> {
+    let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+    for (idx, step) in steps.iter().enumerate() {
+        abort_if_paused_or_stale(services, client, vm_id, before, true)?;
+        match step {
+            GestureStep::Pointer(x, y) => {
+                let (hx, hy) = map_guest_to_canvas(guest_dims, canvas_dims, (*x, *y))
+                    .map_err(ToolError::invalid_params)?;
+                let before_release = matches!(
+                    steps.get(idx + 1),
+                    Some(GestureStep::Button(_, false))
+                );
+                if before_release {
+                    let deadline = Instant::now() + Duration::from_millis(1500);
+                    loop {
+                        services.backend.input_pointer(vm_id, hx, hy)?;
+                        if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
+                            if (cur.0 - *x).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                                && (cur.1 - *y).abs() <= DEFAULT_POINTER_TOLERANCE_PX
+                            {
+                                break;
+                            }
+                        }
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                } else {
+                    services.backend.input_pointer(vm_id, hx, hy)?;
+                    thread::sleep(Duration::from_millis(8));
+                }
+            }
+            GestureStep::Button(btn, down) => {
+                if *down {
+                    input_guard.press_button(*btn)?;
+                } else {
+                    input_guard.release_button(*btn)?;
+                    thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
+                }
+            }
+            GestureStep::Capture(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn guest_screen_size_from_snapshot(snap: &Value) -> Option<(i32, i32)> {
+    let screen = snap.get("screen")?;
+    let w = screen.get("width").and_then(|v| v.as_i64())? as i32;
+    let h = screen.get("height").and_then(|v| v.as_i64())? as i32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn resolve_guest_canvas_dims(
+    services: &ToolServices,
+    vm_id: &str,
+) -> Result<((i32, i32), (i32, i32)), ToolError> {
+    let status = services.backend.get_vm_status(vm_id)?;
+    let canvas_w = status.window_width.max(1);
+    let canvas_h = status.window_height.max(1);
+    // `MacStatusInfo.display_width`/`display_height` mirror `WindowFrame`'s host monitor
+    // usable bounds (`SDL_GetDisplayUsableBounds`), NOT the guest QuickDraw resolution.
+    // Query guest screen geometry from `ui_snapshot` when available and fall back to the
+    // canvas extent rather than scaling by host monitor dimensions.
+    let (guest_w, guest_h) = services
+        .backend
+        .ui_snapshot(vm_id, "plain", None)
+        .ok()
+        .and_then(|snap| guest_screen_size_from_snapshot(&snap))
+        .unwrap_or((canvas_w, canvas_h));
+    Ok(((guest_w, guest_h), (canvas_w, canvas_h)))
+}
+
+fn resolve_guest_to_host(
+    services: &ToolServices,
+    vm_id: &str,
+    gx: i32,
+    gy: i32,
+) -> Result<(i32, i32), ToolError> {
+    let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
+    map_guest_to_canvas(guest_dims, canvas_dims, (gx, gy))
+        .map_err(ToolError::invalid_params)
+}
+
+fn require_i32_range(args: &Value, key: &str, min: i32, max: i32) -> Result<i32, ToolError> {
+    let val = args
+        .get(key)
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| ToolError::invalid_params(format!("Missing integer parameter '{key}'")))?;
+    if val < (min as i64) || val > (max as i64) {
+        return Err(ToolError::invalid_params(format!(
+            "Parameter '{key}' must be between {min} and {max}"
+        )));
+    }
+    Ok(val as i32)
+}
+
+fn require_bool(args: &Value, key: &str) -> Result<bool, ToolError> {
+    args.get(key)
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| ToolError::invalid_params(format!("Missing boolean parameter '{key}'")))
+}
+
+#[cfg(feature = "mcp-dev-tools")]
+fn require_u32(args: &Value, key: &str) -> Result<u32, ToolError> {
+    let val = args
+        .get(key)
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| ToolError::invalid_params(format!("Missing unsigned parameter '{key}'")))?;
+    u32::try_from(val)
+        .map_err(|_| ToolError::invalid_params(format!("Parameter '{key}' out of u32 range")))
+}
+
+fn text_tool_result(payload: &Value) -> Value {
+    let text = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": payload,
+        "isError": false,
+    })
+}
+
+fn image_tool_result(png_base64: &str, meta: &Value) -> Value {
+    let meta_text = serde_json::to_string(meta).unwrap_or_else(|_| "{}".to_string());
+    json!({
+        "content": [
+            { "type": "image", "data": png_base64, "mimeType": "image/png" },
+            { "type": "text", "text": meta_text }
+        ],
+        "structuredContent": meta,
+        "isError": false,
+    })
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}

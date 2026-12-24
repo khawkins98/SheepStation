@@ -1,5 +1,6 @@
 #ifndef NS_NVRAM_STORE_H
 #define NS_NVRAM_STORE_H
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>

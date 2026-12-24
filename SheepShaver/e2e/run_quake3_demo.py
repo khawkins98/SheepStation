@@ -93,7 +93,7 @@ def _binary_build_id(binary_path: Path, launch_path: Path) -> str:
         if bid.startswith("macho-loaded-v1:"):
             return bid
     proc = subprocess.run(
-        [str(TOOLS_DIR / "build-identity"), str(binary_path)],
+        [str(TOOLS_DIR / "core" / "build-identity"), str(binary_path)],
         capture_output=True, text=True, check=True,
     )
     return proc.stdout.strip().split()[0]
@@ -184,40 +184,40 @@ def primitive_rejections(log: str) -> dict[str, int]:
     return counts
 
 
-def console_command(vnc, text: str) -> None:
-    vnc.type_text(text, delay=0.045)
-    vnc.key("return")
+def console_command(console, text: str) -> None:
+    console.type_text(text, delay=0.045)
+    console.key("return")
 
 
-def read_console(vnc, frame: Path) -> str:
-    vnc.capture(str(frame))
+def read_console(console, frame: Path) -> str:
+    console.capture(str(frame))
     with Image.open(frame) as captured:
         # The console occupies the top half of the 640x480 demo display.
-        console = captured.convert("L").crop((0, 0, captured.width, captured.height // 2))
-        console = ImageOps.invert(console.point(lambda shade: 255 if shade >= 155 else 0))
-        console.resize((console.width * 3, console.height * 3), Image.Resampling.NEAREST).save(
+        console_crop = captured.convert("L").crop((0, 0, captured.width, captured.height // 2))
+        console_crop = ImageOps.invert(console_crop.point(lambda shade: 255 if shade >= 155 else 0))
+        console_crop.resize((console_crop.width * 3, console_crop.height * 3), Image.Resampling.NEAREST).save(
             frame.with_suffix(".ocr.png")
         )
     return ocr.read(frame.with_suffix(".ocr.png"), psm=6, timeout=10)
 
 
-def run_timedemo(vnc, artifacts: Path, count: int, timeout: float) -> list[dict]:
+def run_timedemo(console, artifacts: Path, count: int, timeout: float) -> list[dict]:
     results = []
-    vnc.key("`")
+    console.key("`")
     time.sleep(0.6)
-    console_command(vnc, "timedemo 1")
+    console_command(console, "timedemo 1")
     for index in range(count):
         marker = "qbench" + "".join(secrets.choice("23456789") for _ in range(6))
         # Playback closes the console. Quake executes nextdemo after printing the score.
-        console_command(vnc, "set nextdemo toggleconsole")
-        console_command(vnc, f"echo {marker}")
-        console_command(vnc, "demo demo001")
+        console_command(console, "set nextdemo toggleconsole")
+        console_command(console, f"echo {marker}")
+        console_command(console, "demo demo001")
         frame = artifacts / f"timedemo-{index + 1}.png"
         deadline = time.monotonic() + timeout
         result = None
         while time.monotonic() < deadline:
             time.sleep(2)
-            text = read_console(vnc, frame)
+            text = read_console(console, frame)
             frame.with_suffix(".txt").write_text(text)
             result = timing_result(text, marker)
             if result is not None:
@@ -225,12 +225,12 @@ def run_timedemo(vnc, artifacts: Path, count: int, timeout: float) -> list[dict]
         if result is None:
             raise ocr.OcrUnmeasured(f"could not confirm timedemo {index + 1} from its console receipt")
         results.append(result)
-    console_command(vnc, "quit")
+    console_command(console, "quit")
     return results
 
 
-def read_host_score(vnc, frame: Path) -> dict | None:
-    vnc.capture_region(str(frame), 0, 144, 340, 80)
+def read_host_score(console, frame: Path) -> dict | None:
+    console.capture_region(str(frame), 0, 144, 340, 80)
     lines = []
     with Image.open(frame) as captured:
         console = captured.convert("L")
@@ -323,59 +323,59 @@ def wait_host_swaps(log_fn, target: int, deadline: float) -> None:
     raise ocr.OcrUnmeasured(f"OpenGL did not reach swap {target} within the replay timeout")
 
 
-def run_host_timedemo(vnc, guest, artifacts: Path, count: int, timeout: float, log_offset: int) -> list[dict]:
+def run_host_timedemo(console, guest, artifacts: Path, count: int, timeout: float, log_offset: int) -> list[dict]:
     def game_log():
         return guest.log_text()[log_offset:]
 
     # Let the startup animation play through the first attract scene. Opening
     # the console sooner reached a working prompt but Quake crashed on replay.
     wait_host_swaps(game_log, 1024, time.monotonic() + 75)
-    vnc.key("esc")
+    console.key("esc")
     time.sleep(0.8)
-    vnc.key("`")
+    console.key("`")
     time.sleep(0.8)
     results = []
     for index in range(count):
         marker = "".join(secrets.choice("27") for _ in range(10))
-        console_command(vnc, "clear")
+        console_command(console, "clear")
         clear_frame = artifacts / f"timedemo-{index + 1}-clear.png"
-        vnc.capture_region(str(clear_frame), 0, 144, 340, 80)
+        console.capture_region(str(clear_frame), 0, 144, 340, 80)
         if console_ink(clear_frame).crop((0, 0, 340, 64)).getbbox():
             raise ocr.OcrUnmeasured("could not verify that Quake cleared the console before replay")
-        console_command(vnc, f"echo {marker}")
+        console_command(console, f"echo {marker}")
         marker_frame = artifacts / f"timedemo-{index + 1}-marker.png"
         for attempt in range(5):
-            vnc.capture_region(str(marker_frame), 0, 144, 340, 80)
+            console.capture_region(str(marker_frame), 0, 144, 340, 80)
             if console_echoed_token(console_ink(marker_frame)):
                 break
             if attempt == 4:
                 raise ocr.OcrUnmeasured("could not verify that Quake echoed the current replay marker")
             time.sleep(0.6)
-        console_command(vnc, "timedemo 1")
+        console_command(console, "timedemo 1")
         time.sleep(0.8)
-        console_command(vnc, "set nextdemo toggleconsole")
+        console_command(console, "set nextdemo toggleconsole")
         time.sleep(0.8)
-        vnc.type_text("demo demo001", delay=0.045)
+        console.type_text("demo demo001", delay=0.045)
         before = host_swaps(game_log())
-        vnc.key("return")
+        console.key("return")
         print(f"Quake III replay {index + 1} started after hosted swap {before}", flush=True)
         deadline = time.monotonic() + timeout
         # The host publishes the swap counter every 32 frames. Wait beyond
         # one complete demo before opening the console over the rendered scene.
         wait_host_swaps(game_log, before + DEMO001_FRAMES // 2, deadline)
         scene_frame = artifacts / f"timedemo-{index + 1}-scene.png"
-        vnc.capture_region(str(scene_frame), 32, 24, 576, 406)
+        console.capture_region(str(scene_frame), 32, 24, 576, 406)
         wait_host_swaps(game_log, before + DEMO001_FRAMES + 96, deadline)
         frame = artifacts / f"timedemo-{index + 1}.png"
         result = None
         next_toggle = 0.0
         while result is None and time.monotonic() < deadline:
-            result = read_host_score(vnc, frame)
+            result = read_host_score(console, frame)
             if result is not None:
                 break
             now = time.monotonic()
             if now >= next_toggle and not host_console_open(frame):
-                vnc.key("`")
+                console.key("`")
                 next_toggle = now + 3
             time.sleep(0.8)
         if result is None or result["frames"] != DEMO001_FRAMES:
@@ -385,7 +385,7 @@ def run_host_timedemo(vnc, guest, artifacts: Path, count: int, timeout: float, l
         if swap_timing is not None:
             result["middle_replay_swaps"] = swap_timing
         results.append(result)
-    console_command(vnc, "quit")
+    console_command(console, "quit")
     return results
 
 
@@ -408,12 +408,13 @@ def run(args, artifacts: Path, report: dict) -> int:
     start_floor = int(time.time()) - 2
     with GuestSession(
         args.system, artifacts / "ui", profile=report["profile"], clone_dest=private_disk,
-        extra_env=extra_env, foreground_qualified=True, console_transport="vnc",
+        extra_env=extra_env, foreground_qualified=True, console_transport=args.console_transport,
         emulator_args=("--ether", "slirp") if host_opengl else (),
         admission_mode="exclusive" if args.benchmark else "shared", native=native,
         timeout=int(420 + args.runs * args.demo_timeout), measured=args.benchmark,
     ) as guest:
         try:
+            report["console_transport"] = guest.console_transport
             report["lease"] = guest.lease_identity.to_dict()
             report["exact_lease_identity"] = _verify_live_exact_lease(
                 Path(guest.lease_identity.rundir_text), start_floor
@@ -422,9 +423,9 @@ def run(args, artifacts: Path, report: dict) -> int:
             report["binary_sha256"] = file_sha256(binary_path)
             if not wait_for_desktop_or_aaud(guest.guard, 240):
                 raise ocr.OcrUnmeasured("Finder desktop readiness was not observed")
-            vnc = guest.attach_vnc()
+            console = guest.attach_console()
             driver = UiDriver(
-                session=guest, vnc=vnc, snapshot_transport=guest.snapshot_transport,
+                session=guest, console=console, snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir, artifacts_dir=artifacts,
                 guard_pipeline=guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard()]),
             )
@@ -443,12 +444,16 @@ def run(args, artifacts: Path, report: dict) -> int:
                 report["workload_log_offset"] = len(guest.log_text())
                 driver.key("super-o")
                 report["samples"] = run_host_timedemo(
-                    vnc, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
+                    console, guest, artifacts, args.runs, args.demo_timeout, report["workload_log_offset"],
                 )
             else:
-                finder.open_app(driver, args.app, folder_path=(args.volume, *args.folder), timeout=70)
+                finder.open_app(
+                    driver, args.app, folder_path=(args.volume, *args.folder),
+                    settle_restore=waits.DEFAULT_RESTORE_SETTLE_S,
+                    focus_desktop=True, timeout=70,
+                )
                 time.sleep(3)
-                report["samples"] = run_timedemo(vnc, artifacts, args.runs, args.demo_timeout)
+                report["samples"] = run_timedemo(console, artifacts, args.runs, args.demo_timeout)
             driver.wait_for(finder.is_finder_owner, step="quake3_return_to_finder", timeout=30)
             report["shutdown"] = guest.shutdown(timeout=60)
         finally:
@@ -543,6 +548,8 @@ def main() -> int:
     parser.add_argument("--artifacts-dir", type=Path, help="Optional output directory for retained artifacts")
     parser.add_argument("--cleanup-clone", action="store_true",
                         help="Remove temporary system.dsk clone after recording result.json")
+    parser.add_argument("--console-transport", choices=("shm", "rpc", "vnc"), default=None,
+                        help="Override console transport (defaults to resolve_console_transport())")
     native_nvram.add_argument(parser, default="off")
     args = parser.parse_args()
     if not args.system.is_file() or args.runs < 1 or not 0 < args.demo_timeout <= 600:

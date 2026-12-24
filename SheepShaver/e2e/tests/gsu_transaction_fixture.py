@@ -19,8 +19,10 @@ def _fork(record: bytes) -> bytes:
 def write_image(path, record=bytes.fromhex("0000c000004007ea000b00060012002900180006")):
     """Real tiny APM/HFS-wrapper catalog; no proprietary disk or mocked locator."""
     tools = Path(__file__).resolve().parents[2] / "tools"
-    if str(tools) not in sys.path:
-        sys.path.insert(0, str(tools))
+    if str(tools / "tests") not in sys.path:
+        sys.path.insert(0, str(tools / "tests"))
+    if str(tools / "diagnostics") not in sys.path:
+        sys.path.insert(0, str(tools / "diagnostics"))
     import test_ns_hfs_disk_receipt as hf
     body = hf.image()
     base, bs = hf.BASE, hf.BS

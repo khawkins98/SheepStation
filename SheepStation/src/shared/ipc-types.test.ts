@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import rpcRs from "../../src-tauri/src/rpc_client.rs?raw";
-import vmRs from "../../src-tauri/src/vm.rs?raw";
-import type { Sdl3ConsoleEvent, VmProfile } from "./ipc-types";
+import vmWritableVolumesRs from "../../src-tauri/src/vm/writable_volumes.rs?raw";
+import {
+  invokeIpc,
+  type CreateVmRequest,
+  type GuestServicesStatus,
+  type Sdl3ConsoleEvent,
+  type StagedMedia,
+  type VmInspectorState,
+  type VmProfile,
+  type VolumeActionResult,
+} from "./ipc-types";
 
 describe("ipc-types parity with Rust serde payloads", () => {
   it("accepts all WritableVolume kinds and optional Rust fields on VmProfile", () => {
@@ -70,6 +79,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
       { event: "guest_ready", seq: 9, ticks: 1200 },
       { event: "guest_tools_installed", seq: 10, disc: 12, cert: true, tz: true },
       { event: "hang_state", seq: 11, hanging: true, reason: "masked_dec_10s" },
+      { event: "user_input_observed", seq: 12, kind: "mouse" },
     ];
 
     expect(sampleEvents.map((ev) => ev.event)).toEqual([
@@ -84,11 +94,12 @@ describe("ipc-types parity with Rust serde payloads", () => {
       "guest_ready",
       "guest_tools_installed",
       "hang_state",
+      "user_input_observed",
     ]);
   });
 
-  it("stays aligned with WritableVolume fields in vm.rs and ConsoleEvent in rpc_client.rs", () => {
-    const writableBlock = vmRs.match(/pub struct WritableVolume \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  it("stays aligned with WritableVolume fields in vm/writable_volumes.rs and ConsoleEvent in rpc_client.rs", () => {
+    const writableBlock = vmWritableVolumesRs.match(/pub struct WritableVolume \{([\s\S]*?)\n\}/)?.[1] ?? "";
     for (const field of [
       "path",
       "kind",
@@ -106,7 +117,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
     ]) {
       expect(writableBlock).toContain(`pub ${field}:`);
     }
-    expect(vmRs).toContain('pub const WRITABLE_VOLUME_LOCAL: &str = "local";');
+    expect(vmWritableVolumesRs).toContain('pub const WRITABLE_VOLUME_LOCAL: &str = "local";');
 
     const eventBlock = rpcRs.match(/pub enum ConsoleEvent \{([\s\S]*?)\n\}/)?.[1] ?? "";
     for (const variant of [
@@ -121,9 +132,133 @@ describe("ipc-types parity with Rust serde payloads", () => {
       "GuestReady",
       "GuestToolsInstalled",
       "HangState",
+      "UserInputObserved",
     ]) {
       expect(eventBlock).toContain(variant);
     }
     expect(eventBlock).toContain("value_str: Option<String>");
+  });
+
+  it("enforces exact typed IPC signatures on invokeIpc at compile time (#98 6A)", () => {
+    // Type-level check function executed by tsc --noEmit (`pnpm typecheck`), not at runtime.
+    const _verifyTypedInvoke = async () => {
+      await invokeIpc("print_printed_file", { path: "/tmp/p.pdf", printerName: null, vmId: "vm" });
+      await invokeIpc("confirm_app_quit", { confirmedRunningIds: ["vm"] });
+      const staged: StagedMedia = await invokeIpc("stage_software", {
+        operationId: "op1",
+        path: "/tmp/a.sit",
+        volumeName: null,
+        allowFile: true,
+      });
+      const classicStaged: StagedMedia = await invokeIpc("stage_classic_software", {
+        operationId: "op2",
+        ids: ["audion"],
+      });
+      await invokeIpc("eject_runtime_optical", { id: "vm", expectedPath: null, expectedRunId: 1 });
+      const resolvedPath: string = await invokeIpc("resolve_writable_volume_path", {
+        id: "vm",
+        sourcePath: "/tmp/a.dsk",
+        label: "Work",
+      });
+      const createdWork: VolumeActionResult = await invokeIpc("create_work_disk", {
+        id: "vm",
+        name: "Work",
+        sizeMb: 512,
+      });
+      const attachedLib: VolumeActionResult = await invokeIpc("attach_library_volume", {
+        id: "vm",
+        sourcePath: staged.path,
+        label: staged.volume,
+        readOnly: false,
+        sessionOnly: null,
+      });
+      const attachedClassic: VolumeActionResult = await invokeIpc("attach_classic_software_volume", {
+        id: "vm",
+        sourcePath: classicStaged.path,
+        label: classicStaged.volume,
+      });
+      const attachedLocal: VolumeActionResult = await invokeIpc("attach_local_writable_volume", {
+        id: "vm",
+        sourcePath: "/tmp/local.dsk",
+        label: "Local",
+        readOnly: false,
+        sessionOnly: true,
+      });
+      const attached: VolumeActionResult = await invokeIpc("attach_writable_volume", { id: "vm", path: resolvedPath });
+      const detached: VolumeActionResult = await invokeIpc("detach_writable_volume", { id: "vm", path: createdWork.path });
+      const forgotten: VolumeActionResult = await invokeIpc("forget_writable_volume", {
+        id: "vm",
+        path: attachedLib.path,
+        deleteImage: false,
+      });
+      const dropped: VolumeActionResult = await invokeIpc("drop_files_on_volume", {
+        id: "vm",
+        path: attachedClassic.path,
+        files: ["/tmp/a"],
+      });
+      const handed: VolumeActionResult = await invokeIpc("hand_over_volume", { id: "vm", path: attachedLocal.path });
+      const putBack: VolumeActionResult = await invokeIpc("put_volume_back", { id: "vm", path: attached.path });
+      const retried: VolumeActionResult = await invokeIpc("retry_retained_put_back", { id: "vm", path: detached.path });
+      await invokeIpc("preview_put_back_name_changes", { id: "vm", path: forgotten.path });
+      await invokeIpc("apply_put_back_name_changes", { id: "vm", path: dropped.path });
+      await invokeIpc("guest_depot", {
+        id: "vm",
+        token: "tok",
+        source: null,
+        kind: "updates",
+        updateSource: "cached",
+        expectedRunId: handed.drive + putBack.drive + retried.drive,
+      });
+      const gs: GuestServicesStatus | null = await invokeIpc("guest_services_status", { id: "vm" });
+      await invokeIpc("save_vm_snapshot", { id: "vm", name: null, resyncRtc: false });
+      await invokeIpc("restore_vm_snapshot", {
+        id: "vm",
+        snapshotId: "snap",
+        resyncRtc: false,
+        macOverride: null,
+        cloneDisks: false,
+      });
+      await invokeIpc("set_vm_window_frame", {
+        id: "vm",
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        setPos: false,
+      });
+      await invokeIpc("set_vm_fullscreen", { id: "vm", want: true });
+      await invokeIpc("rpc_display_resize", { id: "vm", action: 1, ticket: 2, width: 1024, height: 768 });
+      const memHex: string = await invokeIpc("rpc_read_memory", { id: "vm", addr: 0, len: 64 });
+      const reportPath: string = await invokeIpc("generate_bug_report", { id: "vm", uiScreenshotB64: null });
+      const inspector: VmInspectorState = await invokeIpc("get_vm_inspector", { id: "vm" });
+      const req: CreateVmRequest = {
+        name: "Mac",
+        romPath: "/tmp/rom",
+        ramMb: 256,
+        diskPath: "/tmp/disk",
+        diskMode: "create",
+        diskSizeGb: 4,
+        cdPath: "",
+        screen: "win/1024/768",
+        osTarget: "macos922",
+        machineTarget: "newworld",
+      };
+      await invokeIpc("create_vm", { request: req });
+
+      // Negative compile-time guards verified by `pnpm typecheck`:
+      // @ts-expect-error legacy drifted arg `force` must not compile
+      await invokeIpc("confirm_app_quit", { force: true });
+      // @ts-expect-error legacy drifted arg `printer` must not compile
+      await invokeIpc("print_printed_file", { path: "/tmp/p.pdf", printer: "HP" });
+      // @ts-expect-error legacy `rpc_read_memory` returned `number[]`, real command returns `string`
+      const _wrongMem: number[] = await invokeIpc("rpc_read_memory", { id: "vm", addr: 0, len: 64 });
+      // @ts-expect-error `#[serde(skip)]` field must not exist on VmInspectorState
+      void inspector.snapshot_restore_refusal;
+      // @ts-expect-error camelCase CreateVmRequest rejects legacy snake_case `ram_mb`
+      const _badReq: CreateVmRequest = { ...req, ram_mb: 256 };
+
+      void [gs, memHex, reportPath, _wrongMem, _badReq];
+    };
+    expect(typeof _verifyTypedInvoke).toBe("function");
   });
 });

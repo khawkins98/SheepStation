@@ -1,5 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import mediaModalsTs from "../library/media-modals.ts?raw";
+import uiHelpersTs from "../state/ui-helpers.ts?raw";
 import {
   GUEST_TOOLS_CHECKING,
   GUEST_TOOLS_NOT_RUNNING,
@@ -153,23 +156,32 @@ describe("Guest Tools at installer ejection", () => {
   });
 
   it("offers Finder eject before forcing a Guest Services disc out", () => {
-    const prompt = mainTs.slice(mainTs.indexOf("function confirmForceEject"), mainTs.indexOf("async function changeSoftwareDisc"));
+    const prompt = mediaModalsTs.slice(
+      mediaModalsTs.indexOf("export function confirmForceEject"),
+      mediaModalsTs.indexOf("export async function changeSoftwareDisc"),
+    );
     expect(prompt).toContain("Command-Y");
     expect(prompt).toContain('cancelLabel: "Keep Disc"');
     expect(prompt).toContain("destructive: true");
-    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf('invoke<void>("guest_depot"'));
+    const change = mediaModalsTs.slice(
+      mediaModalsTs.indexOf("export async function changeSoftwareDisc"),
+      mediaModalsTs.indexOf('invoke<void>("guest_depot"'),
+    );
     expect(change).toContain("if (!insert && !await confirmForceEject()) return;");
   });
 
   it("asks about English 9.2.2 before picking runtime media and respects cancellation", () => {
-    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
+    const change = mediaModalsTs.slice(
+      mediaModalsTs.indexOf("export async function changeSoftwareDisc"),
+      mediaModalsTs.indexOf("export function reportStagedRenames"),
+    );
     const question = change.indexOf('insert && kind === "runtime" && !await askConfirm');
     const picker = change.indexOf("await openDialog");
     const insert = change.indexOf('invoke<void>("guest_depot"');
     expect(insert).toBeGreaterThan(picker);
-    expect(change.slice(insert)).toContain("if (storageBusy) {");
+    expect(change.slice(insert)).toContain("if (store.storageBusy) {");
     expect(change.slice(insert)).toContain("if (expectedRunId === undefined) return;");
-    expect(change.slice(insert)).toContain("await withStorageBusy(id, updateSource");
+    expect(change.slice(insert)).toMatch(/await withStorageBusy\(\s*id,\s*updateSource/);
     expect(question).toBeGreaterThan(0);
     expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
     expect(change.slice(question, picker)).toContain("})) return;");
@@ -178,7 +190,10 @@ describe("Guest Tools at installer ejection", () => {
   });
 
   it("selects the verified channel only for a configured first-run apps request", () => {
-    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
+    const change = mediaModalsTs.slice(
+      mediaModalsTs.indexOf("export async function changeSoftwareDisc"),
+      mediaModalsTs.indexOf("export function reportStagedRenames"),
+    );
     const session = change.indexOf('if (!token)');
     const download = change.indexOf('if (insert && kind === "updates" && expectedRunId !== undefined && session.private_updates)');
     const picker = change.indexOf('insert && !updateSource ? await openDialog');
@@ -192,24 +207,27 @@ describe("Guest Tools at installer ejection", () => {
   });
 
   it("counts a confirmed setup offer once for this Mac even when skipped", () => {
-    const finish = mainTs.slice(mainTs.indexOf("const offer = vm && offerGuestToolsAtFinish"));
+    const finish = libraryActionsTs.slice(
+      libraryActionsTs.indexOf("const offer = vm && offerGuestToolsAtFinish"),
+      libraryActionsTs.indexOf('case "boot-installer-again":'),
+    );
     const mark = finish.indexOf('await invoke("mark_vm_installed", { id })');
-    const remember = finish.indexOf("if (offer || updates) guestToolsPromptedThisSession.add(id)");
+    const remember = finish.indexOf("if (offer || updates) store.guestToolsPromptedThisSession.add(id)");
     const start = finish.indexOf("await startMac(id, insertAfterInstall)");
-    expect(finish.indexOf("if (!confirmed) break;")).toBeGreaterThan(0);
-    expect(mark).toBeGreaterThan(finish.indexOf("if (!confirmed) break;"));
+    expect(finish.indexOf("if (!confirmed) return true;")).toBeGreaterThan(0);
+    expect(mark).toBeGreaterThan(finish.indexOf("if (!confirmed) return true;"));
     expect(remember).toBeGreaterThan(mark);
     expect(remember).toBeLessThan(start);
     expect(finish.slice(0, mark)).not.toContain("guestToolsPromptedThisSession.add");
   });
 
   it("defers UnClassic disk attachment on setup-disc first boot", () => {
-    const startFn = mainTs.slice(
-      mainTs.indexOf("async function startMac(id: string, insertAfterInstall?: SetupDisc)"),
-      mainTs.indexOf("function showRenameModal("),
+    const startFn = libraryActionsTs.slice(
+      libraryActionsTs.indexOf("export async function startMac(id: string, insertAfterInstall?: SetupDisc)"),
+      libraryActionsTs.indexOf("export function updateLibraryAdmissionCountdown("),
     );
     expect(startFn).toContain("skipUnclassicDisk: Boolean(insertAfterInstall)");
-    expect(startFn).toContain("!insertAfterInstall && selected?.unclassic?.enabled");
+    expect(startFn).toMatch(/!insertAfterInstall\s*&&\s*selected\?\.unclassic\?\.enabled/);
   });
 
   it("waits for Finder and a busy host, then inserts only once for the confirmed run", () => {
@@ -435,8 +453,9 @@ describe("Guest Tools surfaces", () => {
     expect(toast).not.toContain("Install Certificate");
     expect(guestToolsInsertedMessage(null)).toContain('"Setup Guest Tools"');
 
-    expect(mainTs).toContain("guestToolsInsertedMessage(status)");
-    expect(mainTs).not.toContain("const first = guestToolsNotes(status)[0]");
+    expect(mediaModalsTs).toContain("guestToolsInsertedMessage(status)");
+    expect(mediaModalsTs).not.toContain("const first = guestToolsNotes(status)[0]");
+    expect(uiHelpersTs).toContain("saveDiscTitle");
 
     const libraryVmUpdatedStart = mainTs.indexOf('listen("vm-updated",');
     expect(libraryVmUpdatedStart).toBeGreaterThanOrEqual(0);

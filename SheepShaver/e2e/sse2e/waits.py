@@ -278,7 +278,11 @@ def _run_guards(
     if guard_pipeline is None and guard_ctx_factory is None:
         return
 
-    sess_vnc = getattr(session, "vnc", None) if session is not None else None
+    sess_vnc = (
+        getattr(session, "console", None) or getattr(session, "vnc", None)
+        if session is not None
+        else None
+    )
     resolved_vnc = vnc if vnc is not None else sess_vnc
     sess_dump_dir = getattr(session, "dump_dir", None) if session is not None else None
     sess_runner = getattr(session, "runner", None) if session is not None else None

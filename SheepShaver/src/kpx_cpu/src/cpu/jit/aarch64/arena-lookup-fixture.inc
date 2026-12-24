@@ -63,7 +63,7 @@ extern "C" uint64_t ns_ui_auth_service_calls(void);   /* ppc-cpu.cpp */
 #endif
 bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_registers *regs,
                                        bool (*check_spcflags)(int depth))
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS) || !defined(NATMEM_OFFSET)
 	(void)ram; (void)size; (void)regs; (void)check_spcflags;
 	fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] needs the full binary (NATMEM arena alias)\n");
@@ -370,9 +370,11 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				if (ok) {
 					uint32_t *saved_cc = e->chain_code;
 					jit_cache_begin_write();
-					uint32_t *stub = jit_code_ptr;
-					emit_bare_epilogue();
-					const size_t stub_bytes = (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)stub);
+					jit.emit.code_ptr = jit_cache_wp;
+					uint32_t *stub = jit.emit.code_ptr;
+					emit_bare_epilogue(jit);
+					const size_t stub_bytes = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)stub);
+					jit_cache_wp = jit.emit.code_ptr;
 					jit_cache_flush(stub, stub_bytes);
 					jit_cache_end_write(stub, stub_bytes);
 					e->chain_code = stub;
@@ -789,23 +791,30 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	if (ok) {
 		/* #3493 Step 2 + #36: arena GPR pinning (r24->x21, r27->x22, r29->x23, r3->x24, r4->x25),
 		 * cross-block XLATE MSR/TLB hoist, and mtlr->bclr/blr forwarding tests + mutants. */
-		auto call_poison_pins = [](void *fn, void *r) {
-			register void *x0_r __asm__("x0") = r;
-			register void *x16_f __asm__("x16") = fn;
-			__asm__ volatile(
-				"stp x21, x22, [sp, #-16]!\n"
-				"stp x23, x24, [sp, #-16]!\n"
-				"stp x25, x26, [sp, #-16]!\n"
-				"mov x21, #0xdead\n mov x22, #0xbeef\n mov x23, #0xcafe\n mov x24, #0xbabe\n"
-				"mov x25, #0xfeed\n mov w12, #-2\n"
-				"blr x16\n"
-				"ldp x25, x26, [sp], #16\n"
-				"ldp x23, x24, [sp], #16\n"
-				"ldp x21, x22, [sp], #16\n"
-				: "+r"(x0_r), "+r"(x16_f)
-				:
-				: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
-				  "x12","x13","x14","x15","x17","x30","memory","cc");
+		struct ArenaCallBridge {
+			__attribute__((noinline)) static void call_poison_pins(void *fn, void *r) {
+				__asm__ volatile(
+					"stp x21, x22, [sp, #-16]!\n"
+					"stp x23, x24, [sp, #-16]!\n"
+					"stp x25, x26, [sp, #-16]!\n"
+					"stp %[fn], %[r], [sp, #-16]!\n"
+					"ldp x16, x0, [sp], #16\n"
+					"mov x21, #0xdead\n mov x22, #0xbeef\n mov x23, #0xcafe\n mov x24, #0xbabe\n"
+					"mov x25, #0xfeed\n mov w12, #-2\n"
+					"blr x16\n"
+					"ldp x25, x26, [sp], #16\n"
+					"ldp x23, x24, [sp], #16\n"
+					"ldp x21, x22, [sp], #16\n"
+					:
+					: [fn] "r"(fn), [r] "r"(r)
+					: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
+					  "x12","x13","x14","x15","x16","x17",
+#if !defined(__APPLE__)
+					  "x18",
+#endif
+					  "x21","x22","x23","x24","x25",
+					  "x30","memory","cc");
+			}
 		};
 		/* 1. code_start preload for all 5 pinned GPRs (kills pin_drop_codestart_preload) */
 		{
@@ -824,7 +833,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			raw[PPCR_GPR(5) / 4] = raw[PPCR_GPR(6) / 4] = raw[PPCR_GPR(7) / 4] = 0;
 			raw[PPCR_GPR(8) / 4] = raw[PPCR_GPR(9) / 4] = 0;
 			raw[PPCR_SPCFLAGS / 4] = 0;
-			call_poison_pins((void *)bt.code, regs);
+			ArenaCallBridge::call_poison_pins((void *)bt.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			require(raw[PPCR_GPR(5) / 4] == 0x1001u && raw[PPCR_GPR(6) / 4] == 0x2002u &&
 			        raw[PPCR_GPR(7) / 4] == 0x3003u && raw[PPCR_GPR(8) / 4] == 0x4004u &&
@@ -866,14 +875,16 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			const uint32_t saved_owner_pc = chain_site_compile_owner_pc;
 			uint32_t *const saved_owner_code = chain_site_compile_owner_code;
 			jit_cache_begin_write();
-			uint32_t *ep_start = jit_code_ptr;
+			jit.emit.code_ptr = jit_cache_wp;
+			uint32_t *ep_start = jit.emit.code_ptr;
 			chain_site_compile_owner_pc = S_RAM;
 			chain_site_compile_owner_code = ep_start;
 			s_arena_pin_active = false;
 			ra_reset();
-			ra_fp_reset();
-			emit_epilogue_with_pc(T);
-			const size_t ep_bytes = (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)ep_start);
+			ra_fp_reset(jit);
+			emit_epilogue_with_pc(jit, T);
+			const size_t ep_bytes = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)ep_start);
+			jit_cache_wp = jit.emit.code_ptr;
 			jit_cache_flush(ep_start, ep_bytes);
 			jit_cache_end_write(ep_start, ep_bytes);
 			chain_site_compile_owner_pc = saved_owner_pc;
@@ -955,7 +966,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			raw[PPCR_GPR(29) / 4] = 0x3000u; raw[PPCR_GPR(3) / 4] = 0x4000u;
 			raw[PPCR_GPR(4) / 4] = 0x5000u;
 			raw[PPCR_GPR(6) / 4] = 0; raw[PPCR_MSR / 4] = 0x30u; raw[PPCR_SPCFLAGS / 4] = 0;
-			call_poison_pins((void *)ba.code, regs);
+			ArenaCallBridge::call_poison_pins((void *)ba.code, regs);
 			raw[PPCR_SPCFLAGS / 4] = saved_flags;
 			require(raw[PPCR_GPR(24) / 4] == XP + 0xffeu && raw[PPCR_GPR(27) / 4] == 0x2003u &&
 			        raw[PPCR_GPR(29) / 4] == 0x3004u && raw[PPCR_GPR(3) / 4] == 0x4005u &&
@@ -972,7 +983,7 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				raw[PPCR_GPR(24) / 4] = XP + 0xffdu; /* +2 = XP+0xfff -> 2-byte straddle -> slow */
 				raw[PPCR_GPR(27) / 4] = 0; raw[PPCR_GPR(29) / 4] = T; raw[PPCR_LR / 4] = 0;
 				raw[PPCR_MSR / 4] = 0x30u; raw[PPCR_SPCFLAGS / 4] = 0;
-				call_poison_pins((void *)bb.code, regs);
+				ArenaCallBridge::call_poison_pins((void *)bb.code, regs);
 				raw[PPCR_SPCFLAGS / 4] = saved_flags;
 				require(raw[PPCR_GPR(24) / 4] == XP + 0xfffu && raw[PPCR_GPR(27) / 4] == 0x3456u &&
 				        raw[PPCR_LR / 4] == T,
@@ -980,7 +991,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			}
 			/* 4c: cross-block arena XLATE MSR/TLB hoist on 1-load -> chained 1-store blocks (kills pin_drop_xl_preload) */
 			if (ok && jit_arena_pin_gprs_enabled() && jit_arena_xl_hoist_enabled()) {
-				const uint32_t SL = AB + 0x00065000u, SS = AB + 0x00066000u;
+				/* Above 0x6806d740 so #1952 cycle-safe chaining permits SE -> SL directly. */
+				const uint32_t SL = AB + 0x0006e000u, SS = AB + 0x0006f000u;
 				/* Map virtual XP -> shifted host page XP2 so DR=0 (flat XP) reads 0, DR=1 reads 0xCAFEBABE. */
 				memset(host_of + XP, 0, 16);
 				host_of[XP2 + 0x000] = 0xca; host_of[XP2 + 0x001] = 0xfe;
@@ -1010,28 +1022,36 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				/* First run primes load+store TLB entries at PR=1 (MSR=0x4030); second run with
 				 * W12 poisoned to PR=0 (0xfffffffe) must reload W12 at code_start and hit both
 				 * TLB entries with ZERO slow misses (kills pin_drop_xl_preload). */
-				static uint32_t s_xl_4c_misses = 0;
+				/* volatile: GCC IPA treats ArenaCallBridge::call_poison_pins's inline `blr x16`
+				 * as having no C callgraph edge and otherwise folds a non-volatile local static
+				 * counter to 0 across the call. */
+				static volatile uint32_t s_xl_4c_misses = 0;
 				ns_xlate_jit_test_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr, uint8_t **host) {
-					++s_xl_4c_misses;
+					s_xl_4c_misses = s_xl_4c_misses + 1u;
 					return xlfh_fx_data(ea, width, store, msr, host);
 				};
 				s_xl_4c_misses = 0;
 				raw[PPCR_GPR(4) / 4] = XP; raw[PPCR_GPR(6) / 4] = 0;
 				raw[PPCR_MSR / 4] = 0x4030u; raw[PPCR_SPCFLAGS / 4] = 0;
-				call_poison_pins((void *)bl.code, regs);
+				ArenaCallBridge::call_poison_pins((void *)bl.code, regs);
 				const uint32_t prime_misses = s_xl_4c_misses;
 				s_xl_4c_misses = 0;
 				raw[PPCR_GPR(6) / 4] = 0;
 				memset(host_of + XP2 + 4, 0, 4);
-				call_poison_pins((void *)bl.code, regs);
+				ArenaCallBridge::call_poison_pins((void *)bl.code, regs);
 				const uint32_t hit_misses = s_xl_4c_misses;
 				ns_xlate_jit_test_data = xlfh_fx_data;
 				raw[PPCR_SPCFLAGS / 4] = saved_flags;
 				const uint32_t st_be = ((uint32_t)host_of[XP2 + 4] << 24) | ((uint32_t)host_of[XP2 + 5] << 16) |
 				                       ((uint32_t)host_of[XP2 + 6] << 8) | host_of[XP2 + 7];
-				require(raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be == 0xcafebabeu &&
-				        raw[PPCR_PC / 4] == W && prime_misses == 2u && hit_misses == 0u,
-				        "pin-xlate-1load-1store-hoist");
+				const bool hoist_ok = raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be == 0xcafebabeu &&
+				                      raw[PPCR_PC / 4] == W && prime_misses == 2u && hit_misses == 0u;
+				if (!hoist_ok) {
+					fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] FAIL diag pin-xlate-1load-1store-hoist: "
+					        "r6=%08x st=%08x pc=%08x want_pc=%08x prime=%u hit=%u\n",
+					        raw[PPCR_GPR(6) / 4], st_be, raw[PPCR_PC / 4], W, prime_misses, hit_misses);
+				}
+				require(hoist_ok, "pin-xlate-1load-1store-hoist");
 				/* 4d: emit_emulop_fline_bridge handled arm chaining directly to SL after C call
 				 * poisons W12/X13/X14 must reload all 3 before cbz_loc (kills pin_drop_emulop_xl_reload). */
 				if (ok) {
@@ -1060,22 +1080,27 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					ppc_jit_block be = {};
 					require(compile(SE, be), "pin-emulop-xl-reload-compile");
 					ns_xlate_jit_test_data = [](uint32_t ea, uint32_t width, bool store, uint32_t msr, uint8_t **host) {
-						++s_xl_4c_misses;
+						s_xl_4c_misses = s_xl_4c_misses + 1u;
 						return xlfh_fx_data(ea, width, store, msr, host);
 					};
 					s_xl_4c_misses = 0;
 					raw[PPCR_GPR(4) / 4] = XP; raw[PPCR_GPR(6) / 4] = 0;
 					raw[PPCR_MSR / 4] = 0x4030u; raw[PPCR_SPCFLAGS / 4] = 0;
 					memset(host_of + XP2 + 4, 0, 4);
-					call_poison_pins((void *)be.code, regs);
+					ArenaCallBridge::call_poison_pins((void *)be.code, regs);
 					const uint32_t emulop_misses = s_xl_4c_misses;
 					ns_xlate_jit_test_data = xlfh_fx_data;
 					raw[PPCR_SPCFLAGS / 4] = saved_flags;
 					const uint32_t st_be2 = ((uint32_t)host_of[XP2 + 4] << 24) | ((uint32_t)host_of[XP2 + 5] << 16) |
 					                        ((uint32_t)host_of[XP2 + 6] << 8) | host_of[XP2 + 7];
-					require(raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be2 == 0xcafebabeu &&
-					        raw[PPCR_PC / 4] == W && emulop_misses == 0u,
-					        "pin-emulop-handled-xl-reload");
+					const bool emulop_ok = raw[PPCR_GPR(6) / 4] == 0xcafebabeu && st_be2 == 0xcafebabeu &&
+					                       raw[PPCR_PC / 4] == W && emulop_misses == 0u;
+					if (!emulop_ok) {
+						fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] FAIL diag pin-emulop-handled-xl-reload: "
+						        "r6=%08x st=%08x pc=%08x want_pc=%08x misses=%u\n",
+						        raw[PPCR_GPR(6) / 4], st_be2, raw[PPCR_PC / 4], W, emulop_misses);
+					}
+					require(emulop_ok, "pin-emulop-handled-xl-reload");
 					s_emulop_fline_test_fn = old_fn;
 					s_emulop_loop_top_pc = old_ltop;
 					s_emulop_raise_pc = old_raise;

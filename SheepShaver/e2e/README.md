@@ -163,7 +163,7 @@ boot's log, and raises `AcceptanceError` otherwise (written to `native-nvram.jso
 | `e2e-pram-roundtrip` | ROM 1.1 / 8.6 and specifically the legacy XPRAM file |
 | `e2e-net-vde-922` | Standalone default-GMAC VDE lane with the legacy wire, one private clone and one private switch. |
 | `e2e-newworld-restart` | `newworld-e2e` (v02.27); native wire admits only v02.28 (same-PID Restart itself is supported on v02.28 since [#3411](https://github.com/khawkins98/NewSheep/issues/3411)) |
-| `e2e-newworld-persistence`, `e2e-hle-disk`, `e2e-writable-volumes`, `e2e-sdl2-*`, `e2e-newworld-bench` | 9.2.1-era v02.27 profiles; the engine admits only v02.28 |
+| `e2e-newworld-persistence`, `e2e-hle-disk`, `e2e-writable-volumes`, `e2e-newworld-bench` | 9.2.1-era v02.27 profiles; the engine admits only v02.28 |
 | `e2e-finder-open`, `e2e-modifier-fidelity`, `e2e-layout-fidelity`, `e2e-guest-layout-fidelity`, `e2e-uidump-live*`, `e2e-oldworld`, `e2e-bench`, `e2e-workload`, `e2e-disk-repair` | OldWorld/8.6 assets |
 | `e2e-newworld-photoshop-vmoff` and direct `v02.27` Photoshop VM-on | The `-vmoff` smoke retains its expected-failure arm ([#1898](https://github.com/khawkins98/NewSheep/issues/1898)). The native wire admits only `v02.28` |
 | `e2e-newworld-workload`, `e2e-newworld-appleworks`, every `-aa`/`-ab`/`-profile` target, `e2e-rage128ps-*` | Forced-zero VM regime or shared timing history and baselines |
@@ -194,32 +194,28 @@ nothing and so cannot honour the request, still refuses it too.
 
 ## VNC text-entry contract
 
-`Vnc.type_text` sends one client `keyPress` per character and retains the caller's
-per-character delay (including `.01` seconds). For printable ASCII, the console and VNC
-adapters use the same US keyboard positions. Uppercase letters and shifted
-punctuation use explicit Shift chords. For example, `|` sends Shift down,
-Backslash down, Backslash up, Shift up. The SDL server folds uppercase keysyms
-to lowercase positions and can ignore shifted symbols. Using the base key also
-avoids a second Shift with `force_caps=True` in either VNC factory.
+`RpcConsole` (`shm`, the default console transport in `sse2e/console_frame.py`) and the legacy `Vnc`
+adapter share the same US keyboard position contract for printable ASCII. `type_text` sends one
+key press per character and retains the caller's per-character delay (including `.01` seconds).
+Uppercase letters and shifted punctuation use explicit Shift chords. For example, `|` sends Shift
+down, Backslash down, Backslash up, Shift up. Keeping explicit base-key chords avoids SDL server
+case folding and double-Shift issues under legacy VNC (`force_caps=True`).
 
 This assumes a US guest layout, Caps Lock off and no held modifiers. Unicode
 and other layouts are outside this contract. For explicit input, `key`,
 `key_down` and `key_up` accept shifted punctuation by glyph or keysym name
-(such as `bar`), as well as `shift-backslash` and vncdotool's `shift-bslash`.
+(such as `bar`), as well as `shift-backslash` and the legacy `shift-bslash` alias.
 Use `minus` inside chords because a hyphen separates keys. Unknown names
-raise `ValueError` locally so the same connection remains usable. With
-`force_caps=True`, this also applies to multi-key inputs such as `A-B` and
-`N-1` that vncdotool tries to format as a single uppercase character.
+raise `ValueError` locally so the same connection remains usable. Under legacy
+`force_caps=True`, multi-key inputs such as `A-B` and `N-1` also avoid uppercase
+single-character coercion.
 Single uppercase keys and `type_text_with_modifier` retain their raw client
 semantics.
 
-Offline controls in `tests/test_vnc_text_wire.py` execute the production wrapper,
-`api.connect`, synchronous proxy, actual factories/client and inherited RFB packet
-writer using a memory transport and immediate reactor callbacks. They verify
-ordinary type-4 wire edges, not a handshake, network delivery, SDL/ADB acceptance
-or guest document bytes. They do not establish a cause or repair of issue [#2435](https://github.com/khawkins98/NewSheep/issues/2435)'s
-original 333 Characters / 43 Words result; full workload and lifecycle acceptance
-remain open. Run `make e2e-test` for the offline harness gate.
+Legacy RFB wire tests (`test_vnc_text_wire.py` and sibling `test_vnc*.py` suites)
+were retired in Wave 4 (#156) once `RpcConsole` (`shm`: C2.0 RPC + `CONSOLE_FRAME` SHM)
+replaced `vncdotool` as the default console transport. Run `make e2e-test` for the
+offline harness gate (including `tests/test_rpc_console_frame.py`).
 
 ## AppleTalk Echo and Restart over private VDE (9.2.2)
 
@@ -422,13 +418,11 @@ measures only the declared process group and marks detached-session descendants 
 | `make e2e-net-vde-922 SYSTEM=<disk>` | `run_net_vde_922` | Private VDE AppleTalk Echo before and after Finder Restart, then Shut Down. |
 | `make e2e-audio-922`, `make e2e-sound-panel-922`, `make e2e-simpletext-922`, `make e2e-net-fetch-922` | `run_audio_922` / `run_apps_922` / `run_net_fetch_922` | Supported 9.2.2 (`v02.28`) checks for `[AUDIO-OUT]` completion, Sound Control Panel (`disk-apps-922`), SimpleText typing/save (`disk-apps-922`), and local-HTTP MacTCP/OT fetch + Quit (`#2087`, `#2139`). |
 | `make e2e-sheepssl-922 [E2E_SHEEPSSL_ARGS="--browser ie5" \| "--bridge off"]` | `run_sheepssl_922` | Opt-in SheepSSL qualification (`#3757`) on a private `disk-apps-922` clone; needs an emulator configured `--with-sheepssl`. Pins `--sheepssl on\|off`, uses a per-run `NS_SHEEPSSL_DIR` (deleted afterwards), and checks that the account's real SheepSSL state is untouched. Bridge on: CA install through `http://10.0.2.2:4430/sheepssl-ca.crt`, plain-HTTP control, the required `test_anchors=loaded scope=.localhost` witness for this run's CA (`NS_SHEEPSSL_TEST_ANCHORS`), local `*.sheepssl.localhost` fixture arms on host port 443 as the primary verdict (positive, expired, wrong host, self-signed; tokens are the first path segment `/tok-<n>/` because the bridge logs only that), and optional public extras (example.com, badssl.com; `(info)`, failing the lane only on a security finding). `--simplify default|on|off` (#47): `default` (no pref, no env; the product default, on) and `on` (`NS_SHEEPSSL_SIMPLIFY=1`) add the simplified-page and View original arms; `off` passes the per-Mac pref key on the command line (`--sheepssl_simplify off`) and adds the unsimplified arm (no `html_simplify=` event). Bridge off: plain control and no bridge line for an `https://` attempt. Prints `SHEEPSSL-922-VERDICT:` and writes `result.json`; units in `tests/test_sheepssl_922.py`. |
-| `make e2e-sdl2-audio` | `tools/test-sdl2-audio.sh` | Clean-rebuild and qualify secondary SDL2 native audio (`play -> mute -> unmute -> completion -> shutdown` on `pinball-smoke`) alongside an SDL3 positive control (`#1041`). |
 | `make e2e-software-stage` | `run_software_stage` | Live software-staging gate: `sheep catalog resolve` -> `sheep stage` -> boot 9.2.2, insert staged image via `METHOD_OPTICAL_INSERT` RPC, open volume, launch the staged app in-guest. |
 | `make e2e-uidump-live` / `make e2e-uidump-live-items` | `run_uidump_live_speedometer` / `run_uidump_live_items` | Live guest UI-introspection gates (Speedometer Quit dialog rect/title proof; Setup Assistant quit ParamText + hidden item check). |
 | `make e2e-oldworld` | `run_smoke.py` (calls `scenario.run_lifecycle`) | The OldWorld/paravirtual lifecycle `make e2e` ran before 2026-10-17: ROM 1.1 + the read-only Mac OS 8.6 **ISO** (or `NS_E2E_MEDIUM=disk`) → clean shutdown via the **host→guest hook** → assert clean exit. No GUI driving. Softly deprecated OldWorld path; `tools/gates.sh full` still runs it for paravirtual-reachable changes. |
 | `make test-vde-guest-recovery` | `vde_guest_ui` + real VDE peer | Activate Mac OS 8.6 Ethernet through the guest UI, prove AppleShare/NBP traffic before and after private-switch replacement, return a controlled frame through the guest-driver boundary, and compose the repeated-flap/reset ownership gate. Requires VDE and the qualified OldWorld fixture. |
 | `make e2e-newworld [RUNS=N]` | `run_newworld` | Boot the resolved **Mac OS 9.2.2 ISO** (default profile `newworld-e2e-v0228`; pass `E2E_NEWWORLD_ARGS="--profile newworld-e2e"` for the 9.2.1 scene; `make e2e-newworld-jit-profile` adds `NS_JIT_PROFILE`) through the NewWorld slot/media path → require two settled, non-blank **Finder VNC frames** → authentic Cuda powerdown → clean exit + host/guest timing history/median. |
-| `make e2e-sdl2-finder` | `test-sdl2-finder-presentation.sh` + `run_newworld` | Clean-configure and build the secondary **SDL2** backend, then run the supported 9.2.1 lifecycle against that exact binary. Retain two stable VNC PNG/RGB8 frames and bounded Finder menu/body metrics, plus build/configuration provenance, READY/Finder, authentic powerdown, dumps, and the final result. |
 | `make e2e-ati-video [SYSTEM=disk.dsk]` | `run_ati_video` | Boot a **private writable copy of a 9.2.2 source disk through the product-default ATI Rage 128 path** (`newworld-ati-cursor-v0228` profile: the v02.28 ROM from 9.2.2 media, exact `ATY,Rage128Ps` identity, the guest-installed ATI NDRV, no host NDRV injection, 32-bit scanout, PM4 streams, hardware cursor, USB mouse) → sweep the VNC pointer across the screen → assert the exact identity and guest-driver boundary, that PM4 work launches, that the card model has zero GART failures/malformed packets/`tw` traps, and that the guest authors hardware-cursor positions. Cursor coverage remains a recorded measurement, not an assertion, while [#681](https://github.com/khawkins98/NewSheep/issues/681) is live. The supplied source is preserved; its private disk, wrapper output, and exact lease identity are retained in a printed `ati-video-media-*` directory. Input and evidence reads refuse a replaced lease. This remains a timeout-ended display diagnostic, not authentic guest-shutdown acceptance; an already-dirty source can still require Disk First Aid. The runner's `--profile newworld-ati-cursor` keeps the 9.0.1/v02.27 arm. ⚠ On 2026-10-17 both arms reached Finder on private copies of the default disk and failed only the malformed-PM4 check (v02.28 72, v02.27 62; n=1 each, [#2503](https://github.com/khawkins98/NewSheep/issues/2503)). |
 | `make e2e-rage128ps-metal-aa`, then `make e2e-rage128ps-metal-ab BASELINE_SUMMARY=…` | `run_rage128ps_metal_ab` | Qualify the optional Metal resource cache behind the authentic Rage128Ps PM4 path. A/A first requires stable handled-draw time and authenticated ten-second changed-scanout cadence in the proven Deus Ex viewport under one whole-host lease. The same-binary cache-off/on treatment passes only when viewport cadence stays below 15% per-arm CV, all three pairs favor cache-on, and the median gain reaches the repository's 5% practical floor. Joined VNC receipts, lifecycle conservation, semantic viewport/final-frame controls, `NS_TIME_SCALE=1`, heartbeat-quiet provenance, conserved phase timing, and exact texture/depth scratch mechanism controls all fail closed. The bounded result is not the game's internal FPS or a general acceleration claim. |
 | `make e2e-rage128ps-defer-aa`, then `make e2e-rage128ps-defer-ab BASELINE_SUMMARY=…` | `run_rage128ps_metal_ab --treatment defer` | Qualify the graduated owned/combined Metal queue and its explicit `0` rollback without accidentally disabling the treatment. Per-draw Metal timing remains explicitly off because that observer intentionally forces sequential submission. Instead, both arms require authenticated ten-second changed-scanout cadence; queue-off must report zero batch attempts and no defer census, while queue-on must conserve every queued draw, handle every batch with zero reject/CPU/ownership/capacity fallback, exercise a nonzero union subset, and match the terminal Metal compatibility census. A/A first calibrates the treated queue under one whole-host lease; A/B still requires unanimous pair direction and a 5% median cadence improvement. The result is bounded viewport presentation cadence, not engine FPS or general acceleration. |
@@ -1967,8 +1961,9 @@ trend the component scores instead.
    which needs an active WindowServer. This will **not** run over a bare SSH session with no
    desktop, and there is no Xvfb equivalent on macOS. (A self-hosted CI Mac must auto-login.)
 2. **SheepShaver built** — `SheepShaver/src/Unix/SheepShaver` exists (see build below).
-3. **Python 3** — the harness venv (`vncdotool`, `pytest`, `Pillow`, `imagehash`) auto-installs on
-   first `make e2e`; no manual setup.
+3. **Python 3** — the harness venv (`pytest`, `pytest-xdist`, `Pillow`, `imagehash`, `machfs`,
+   `pyflakes`, with `shm` / `RpcConsole` as the default console transport and no `vncdotool`
+   dependency) auto-installs on first `make e2e`; no manual setup.
 4. **Assets** (large, not redistributable). `make e2e` (9.2.2) resolves `rom-newworld-922` and
    `iso-922` through the `sheep` launcher's `assets.toml`, like every NewWorld profile; run
    `tools/sheep doctor` to check them. The **three harness assets** below serve `make e2e-oldworld`
@@ -2405,10 +2400,13 @@ Four things cost real time when driving `run_ati_video.py` / `run_newworld.py` b
 measurement rather than a pass/fail:
 
 - **Use the harness venv.** `e2e/.venv/bin/python3 e2e/run_ati_video.py …`. Plain `python3` dies
-  with `ModuleNotFoundError: No module named 'vncdotool'` before anything boots.
-- **`--env` is a REPEATED flag here** (`--env A=1 --env B=2`). Only `ss-slot-boot.sh` takes one
-  space-separated string. Both harnesses now reject a whitespace-bearing value rather than booting
-  a wrong config — but zsh also will not word-split an unquoted `$e`, so building the flags in a
+  with `ModuleNotFoundError` for the harness dependencies (`PIL`, `imagehash`, `machfs`, etc.)
+  before anything boots (`shm` / `RpcConsole` is the default transport; `vncdotool` is retired).
+- **`--env` is a REPEATED flag here** (`--env A=1 --env B=2`). Both `sheep boot` and
+  `ss-slot-boot.sh` take repeatable `--env K=V` (`ss-slot-boot.sh` deprecates legacy
+  space-separated `--env 'A=1 B=2'` with a warning, and `sheep` refuses whitespace-separated
+  multi-var strings). Both harnesses reject a whitespace-bearing value rather than booting
+  a wrong config, and zsh also will not word-split an unquoted `$e`, so building the flags in a
   shell variable still passes them as one argument.
 - **Probe output is NOT on stdout.** stdout carries the sweep line only; everything else lands in
   the run log. Find the run by parsing the launcher's own line, never by recency —

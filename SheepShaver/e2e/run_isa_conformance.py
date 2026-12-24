@@ -268,10 +268,9 @@ def private_system_copy(source: Path, root: Path) -> Path:
 def run_single_boot_pass(args: argparse.Namespace) -> int:
     """Execute one guest boot pass in its own process (one Vnc Twisted reactor)."""
     from sse2e import finder as finder_mod
-    from sse2e import guards
+    from sse2e import guards, session
     from sse2e.driver import UiDriver
     from sse2e.session import FilePollSnapshotTransport, LeaseBoundClient
-    from sse2e.vnc import Vnc
     from run_ati_video import wait_for_desktop
     from run_newworld import (
         LifecycleLeaseError,
@@ -340,6 +339,10 @@ def run_single_boot_pass(args: argparse.Namespace) -> int:
         "--label", label,
         "--timeout", str(SLOT_TIMEOUT),
     ]
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        env_vars.append(f"{k}={v}")
     for kv in env_vars:
         cmd += ["--env", kv]
     cmd += ["--", "--testbench", "--testbench-nonce", nonce]
@@ -389,7 +392,14 @@ def run_single_boot_pass(args: argparse.Namespace) -> int:
             failures.append(f"no Finder desktop within {BOOT_TIMEOUT:.0f}s")
         else:
             time.sleep(10.0)
-            vnc = LeaseBoundClient(guard, Vnc(port=port))
+            vnc = LeaseBoundClient(
+                guard,
+                session.open_console_for_log(
+                    run_dir / "boot.log",
+                    expected_peer_pid=identity.emulator_pid,
+                    legacy_port=port,
+                ),
+            )
             driver = UiDriver(
                 session=guard,
                 vnc=vnc,

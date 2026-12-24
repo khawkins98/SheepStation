@@ -165,6 +165,8 @@ bool ppc_jit_aarch64_test_installer_psn_fix(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #3245, NS_TEST_JIT_INSTALLER_PSN_FIX=1 */
 bool ppc_jit_aarch64_test_access_pc(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #3161, NS_MMIO_THUNK_SELFTEST=access_pc */
+bool ppc_jit_aarch64_test_skip_poll_cycle(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* #1952, NS_TEST_JIT_SKIP_POLL_CYCLE=1 */
 void ppc_jit_aarch64_test_fail_next_insert(void);
 /* Cheap query: does a complete native block exist for this PC? */
 bool ppc_jit_aarch64_has_block(uint32_t pc);
@@ -225,7 +227,11 @@ ppc_jit_invoke(ppc_jit_entry_fn fn, void *regs)
 		:
 		: "x1", "x2", "x3", "x4", "x5", "x6", "x7",
 		  "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-		  "x17", "x30",
+		  "x17",
+#if !defined(__APPLE__)
+		  "x18",
+#endif
+		  "x30",
 		  "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
 		  "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
 		  "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",

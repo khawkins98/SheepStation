@@ -15,9 +15,18 @@ import uuid
 
 ROOT=Path(__file__).resolve().parents[3]
 HERE=Path(__file__).resolve().parent
-JIT=Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp')
+JIT_SRCS=[
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fp-vec.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp'),
+    Path('SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp'),
+]
+JIT=JIT_SRCS[0]
 CPU=Path('SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp')
-INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','shared/include','shared/CrossPlatform']
+INC=['SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64','SheepShaver/src/kpx_cpu/src','SheepShaver/src/kpx_cpu','SheepShaver/src/include','SheepShaver/src/Unix','SheepShaver/src/CrossPlatform']
 
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -78,7 +87,7 @@ def main():
 
     flags=[compiler,'-std=c++17','-O2','-g','-Wno-unused-function']
     includes=['-I'+str(ROOT/i) for i in INC]+['-I'+str(out)]
-    src=[JIT,HERE.relative_to(ROOT)/'fixture.cpp',Path('SheepShaver/src/machine/edp_redirect.cpp'),Path('SheepShaver/rom-harness/dispatch-model-aarch64.S')]
+    src=[*JIT_SRCS,HERE.relative_to(ROOT)/'fixture.cpp',Path('SheepShaver/src/machine/edp_redirect.cpp'),Path('SheepShaver/rom-harness/dispatch-model-aarch64.S')]
     # Clang 27 includes selected-SDK metadata in -MM output. Authenticate that
     # ONE file through xcrun under the same clean environment, retain its hash,
     # and still refuse every other dependency outside the checkout.
@@ -88,8 +97,9 @@ def main():
     deps=set(src)|{CPU,HERE.relative_to(ROOT)/'run.py'}
     # Let the compiler enumerate the transitive non-system include graph rather
     # than claiming a hand-maintained direct-header list is full provenance.
-    for i,s in enumerate(src[:3]):
-        raw=run(flags+includes+['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS','-MM',ROOT/s],f'dependencies-{i}',30).decode()
+    for i,s in enumerate(src[:-1]):
+        extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if s in JIT_SRCS or s.name=='fixture.cpp' else ['-DHAVE_CONFIG_H']
+        raw=run(flags+includes+extra+['-MM',ROOT/s],f'dependencies-{i}',30).decode()
         for word in shlex.split(raw.replace('\\\n',' ').split(':',1)[1]):
             path=Path(word).resolve()
             if path in (out/'production-bridge.inc',out/'production-scope.inc'):continue
@@ -111,9 +121,9 @@ def main():
     (out/'source-receipt-before.json').write_text(json.dumps(receipt,indent=2)+'\n')
     includes=['-I'+str(snap/i) for i in INC]+['-I'+str(out)]
     for i,s in enumerate(src):
-        extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if i==0 else ['-DHAVE_CONFIG_H'] if i==1 else []
+        extra=['-DHAVE_CONFIG_H','-DPPC_JIT_STANDALONE_HARNESS'] if s in JIT_SRCS else ['-DHAVE_CONFIG_H'] if s.name=='fixture.cpp' else []
         run(flags+includes+extra+['-c',snap/s,'-o',out/f'{i}.o'],f'compile-{i}')
-    objects=[out/f'{i}.o' for i in range(4)]
+    objects=[out/f'{i}.o' for i in range(len(src))]
     run([compiler,*objects,'-o',out/'fixture'],'link')
     binary_sha=sha(out/'fixture');(out/'binary-receipt-before.json').write_text(json.dumps(dict(nonce=nonce,sha256=binary_sha))+'\n')
     run([out/'fixture',out,nonce],'execute',30)

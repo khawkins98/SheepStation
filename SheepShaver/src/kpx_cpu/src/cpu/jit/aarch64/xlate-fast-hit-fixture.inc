@@ -31,7 +31,9 @@ extern guest_xlate_status_t (*ns_xlate_jit_test_data)(uint32_t ea, uint32_t widt
 void ns_xlate_jit_test_counts(uint64_t out[4]);
 bool ns_xlate_jit_test_flush(const char *kind, uint32_t ea, uint32_t msr);
 }
-static bool wp3_canonical_direct_fixture(uint8_t *ram, powerpc_registers *regs);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+bool wp3_canonical_direct_fixture(JitCompilerState &jit, uint8_t *ram, powerpc_registers *regs);
+#endif
 static uint32_t s_xlfh_fx_page[2];      /* EA pages the fixture map serves */
 static uint8_t *s_xlfh_fx_frame[2];     /* their host frames */
 // Fixture only. Arm a back-edge poll after entry via a real translation miss.
@@ -79,7 +81,7 @@ static guest_xlate_status_t xlfh_fx_data(uint32_t ea, uint32_t width, bool store
  * guest addresses. Compare its counters to the independent C++ reference and
  * check every scratch register plus NZCV survives. These are host JIT tests,
  * not evidence of a live arena or completed guest memory accesses. */
-static bool wp3_arena_emitter_fixture()
+static bool wp3_arena_emitter_fixture(JitCompilerState &jit)
 {
 	const uint32_t eas[] = {0x68feffffu, 0x68ff0000u, 0x68ffefffu,
 	                        0x68fff000u, 0x68ffffffu, 0x69000000u, 0xffffffffu};
@@ -93,25 +95,25 @@ static bool wp3_arena_emitter_fixture()
 	for (unsigned width : widths) for (int store = 0; store < 2; ++store)
 	for (int ea_reg : regs) for (int canonical = 0; canonical < 2; ++canonical) {
 		jit_cache_begin_write();
-		jit_code_ptr = jit_cache_wp;
-		uint32_t *entry = jit_code_ptr;
-		for (int reg : {9, 10, 11, 16}) emit_load_imm64(reg, sentinel);
-		if (ea_reg != 0) emit32(0x2A0003E0u | (0u << 16) | (uint32_t)ea_reg); /* MOV Wea,W0 */
-		emit32(0xD51B4200u | 2u); /* MSR NZCV,X2 */
-		uint32_t *observer_begin = jit_code_ptr;
-		emit_wp3_arena_attempt(ea_reg, width, store != 0, 0, canonical != 0);
-		const size_t observer_bytes = (jit_code_ptr - observer_begin) * 4u;
+		jit.emit.code_ptr = jit_cache_wp;
+		uint32_t *entry = jit.emit.code_ptr;
+		for (int reg : {9, 10, 11, 16}) emit_load_imm64(jit, reg, sentinel);
+		if (ea_reg != 0) emit32(jit, 0x2A0003E0u | (0u << 16) | (uint32_t)ea_reg); /* MOV Wea,W0 */
+		emit32(jit, 0xD51B4200u | 2u); /* MSR NZCV,X2 */
+		uint32_t *observer_begin = jit.emit.code_ptr;
+		emit_wp3_arena_attempt(jit, ea_reg, width, store != 0, 0, canonical != 0);
+		const size_t observer_bytes = (jit.emit.code_ptr - observer_begin) * 4u;
 		/* The compile-byte reserve is 512 bytes/site; an empty observer is
 		 * also a failure, so this validates the negative control's reach. */
 		if (!observer_bytes || observer_bytes > 512u) ++failures;
-		a64_str_imm(0, 1, 0);
-		a64_str_imm(9, 1, 8); a64_str_imm(10, 1, 16);
-		a64_str_imm(11, 1, 24); a64_str_imm(16, 1, 32);
-		emit32(0xD53B4200u | 2u); /* MRS X2,NZCV */
-		a64_str_imm(2, 1, 40);
-		a64_ret();
-		jit_cache_wp = jit_code_ptr;
-		const size_t bytes = (jit_code_ptr - entry) * 4u;
+		a64_str_imm(jit.emit, 0, 1, 0);
+		a64_str_imm(jit.emit, 9, 1, 8); a64_str_imm(jit.emit, 10, 1, 16);
+		a64_str_imm(jit.emit, 11, 1, 24); a64_str_imm(jit.emit, 16, 1, 32);
+		emit32(jit, 0xD53B4200u | 2u); /* MRS X2,NZCV */
+		a64_str_imm(jit.emit, 2, 1, 40);
+		a64_ret(jit.emit);
+		jit_cache_wp = jit.emit.code_ptr;
+		const size_t bytes = (jit.emit.code_ptr - entry) * 4u;
 		jit_cache_flush(entry, bytes);
 		jit_cache_end_write(entry, bytes);
 		auto fn = (void (*)(uint64_t, uint64_t *, uint64_t))(void *)entry;
@@ -136,11 +138,11 @@ static bool wp3_arena_emitter_fixture()
 	}
 	/* Unsupported sites must report partial coverage and emit no instructions.
 	 * These checks are compile-time only, so do not execute an invalid site. */
-	uint32_t *before_refusals = jit_code_ptr;
-	emit_wp3_arena_attempt(31, 4, false, 0, false);
-	emit_wp3_arena_attempt(0, 0, false, 0, false);
-	emit_wp3_arena_attempt(0, 4096, false, 0, false);
-	if (jit_code_ptr != before_refusals || ns_wp3_arena_census().refused_sites != 3) ++failures;
+	uint32_t *before_refusals = jit.emit.code_ptr;
+	emit_wp3_arena_attempt(jit, 31, 4, false, 0, false);
+	emit_wp3_arena_attempt(jit, 0, 0, false, 0, false);
+	emit_wp3_arena_attempt(jit, 0, 4096, false, 0, false);
+	if (jit.emit.code_ptr != before_refusals || ns_wp3_arena_census().refused_sites != 3) ++failures;
 	const NsWp3ArenaCensus got = ns_wp3_arena_census();
 	for (int i = 0; i < 2; ++i)
 		if (got.attempts[i] != expected.attempts[i] || got.forge_window[i] != expected.forge_window[i] ||
@@ -154,7 +156,7 @@ static bool wp3_arena_emitter_fixture()
 }
 
 bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 	const uint32_t base = jit_ram_guest_base(ram);
 	if (size < 0x00c00000u) return false;
 	const uint32_t CODE = base + 0x00200000u;                 /* the test block */
@@ -283,7 +285,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	const bool old_wp3_drop = s_wp3_arena_fixture_drop;
 	s_wp3_arena_fixture_force = wp3_fixture;
 	s_wp3_arena_fixture_drop = wp3_fixture && getenv("NS_TEST_JIT_WP3_ARENA_DROP");
-	if (wp3_fixture && !wp3_arena_emitter_fixture()) {
+	if (wp3_fixture && !wp3_arena_emitter_fixture(jit)) {
 		s_wp3_arena_fixture_force = old_wp3_force;
 		s_wp3_arena_fixture_drop = old_wp3_drop;
 		return false;
@@ -635,7 +637,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			                 : "+r"(x0_r), "+r"(w12_p)
 			                 : "r"(x16_f)
 			                 : "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
-			                   "x13","x14","x15","x17","x30","memory","cc");
+			                   "x13","x14","x15","x17",
+#if !defined(__APPLE__)
+			                   "x18",
+#endif
+			                   "x30","memory","cc");
 		};
 		/* Invoke a block's chain_code directly inside a standard JIT callee-saved frame
 		 * with x19 = JIT_MEM_BASE, x20 = regs, and x12 poisoned to simulate a predecessor
@@ -664,6 +670,9 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				:
 				: "x4","x5","x6","x7","x8","x9","x10","x11","x12",
 				  "x13","x14","x15","x16","x17",
+#if !defined(__APPLE__)
+				  "x18",
+#endif
 				  "v0","v1","v2","v3","v4","v5","v6","v7",
 				  "v8","v9","v10","v11","v12","v13","v14","v15",
 				  "v16","v17","v18","v19","v20","v21","v22","v23",
@@ -1004,12 +1013,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				 * what ns_m18_emulop_fline_bridge wrote into RSTATE. */
 				{
 					uint32_t scratch[256];
-					uint32_t *const saved_ptr = jit_code_ptr;
+					uint32_t *const saved_ptr = jit.emit.code_ptr;
 					const uint32_t saved_owner_pc = chain_site_compile_owner_pc;
 					uint32_t *const saved_owner_code = chain_site_compile_owner_code;
 					const int saved_icount_pos = jit_icount_pos;
 					const bool saved_msr_hoisted = s_xl_msr_hoisted;
-					jit_code_ptr = scratch;
+					jit.emit.code_ptr = scratch;
 					chain_site_compile_owner_pc = 0x6806d700u;
 					chain_site_compile_owner_code = scratch;
 					jit_icount_pos = -1;
@@ -1017,19 +1026,19 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					lazy_cr0_valid = false;
 					lazy_cr0_reg = -1;
 					ra_reset();
-					ra_fp_reset();
-					ra_store(24);
-					ra_store(8);
-					emit_emulop_fline_bridge(0x6806db94u);
-					uint32_t *const emitted_end = jit_code_ptr;
+					ra_fp_reset(jit);
+					ra_store(jit, 24);
+					ra_store(jit, 8);
+					emit_emulop_fline_bridge(jit, 0x6806db94u);
+					uint32_t *const emitted_end = jit.emit.code_ptr;
 					const bool ra_cleared = (ra_ppc_to_host[24] == -1 && ra_ppc_to_host[8] == -1);
-					jit_code_ptr = saved_ptr;
+					jit.emit.code_ptr = saved_ptr;
 					chain_site_compile_owner_pc = saved_owner_pc;
 					chain_site_compile_owner_code = saved_owner_code;
 					jit_icount_pos = saved_icount_pos;
 					s_xl_msr_hoisted = saved_msr_hoisted;
 					ra_reset();
-					ra_fp_reset();
+					ra_fp_reset(jit);
 					ppc_jit_aarch64_flush();
 					const uint32_t str_r24_pat = 0xB9000000u | ((PPCR_GPR(24) / 4u) << 10) | (RSTATE << 5);
 					const uint32_t str_r8_pat  = 0xB9000000u | ((PPCR_GPR(8) / 4u) << 10) | (RSTATE << 5);
@@ -1204,7 +1213,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					: "+r"(x0_r), "=r"(nzcv_after)
 					: "r"(nzcv_before), "r"(x16_f)
 					: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12",
-					  "x13","x14","x15","x17","x30","memory","cc");
+					  "x13","x14","x15","x17",
+#if !defined(__APPLE__)
+					  "x18",
+#endif
+					  "x30","memory","cc");
 			}
 			s_xlfh_fx_aperture = false;
 			counts(m1, fi1, sl1);
@@ -1638,7 +1651,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						: "+r"(x0_r), "=r"(nzcv_after)
 						: "r"(nzcv_before), "r"(x16_f)
 						: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12",
-						  "x13","x14","x15","x17","x30","memory","cc");
+						  "x13","x14","x15","x17",
+#if !defined(__APPLE__)
+						  "x18",
+#endif
+						  "x30","memory","cc");
 				}
 				s_xlfh_fx_aperture = false;
 				counts(m1, fi1, sl1);
@@ -2471,44 +2488,44 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 			 * Loads sentinels into x5..x8, w12, x13..x15, calls s_xl_legacy_stub, and
 			 * writes out[0]=x10, out[1]=nzcv_out, out[2]=w12, out[3]=x5^x6^x7^x8^x13^x14^x15. */
 			jit_cache_begin_write();
-			jit_code_ptr = jit_cache_wp;
-			uint32_t *tramp = jit_code_ptr;
-			a64_stp_pre(A64_FP, A64_LR, A64_SP, -16);
-			a64_stp_pre(19, 20, A64_SP, -16);
-			a64_stp_pre(21, 22, A64_SP, -16);
-			a64_mov_reg(21, 5);                            /* X21 = out */
-			a64_mov_reg(19, 3);                            /* X19 = membase */
-			a64_mov_reg(20, 4);                            /* X20 = regs */
-			emit32(0x2A0003E0u | (0u << 16) | 16u);        /* MOV W16, W0 (zero-ext EA) */
-			emit32(0x2A0003E0u | (1u << 16) | 17u);        /* MOV W17, W1 (desc) */
-			a64_mov_reg(9, 2);                             /* X9 = saved NZCV */
+			jit.emit.code_ptr = jit_cache_wp;
+			uint32_t *tramp = jit.emit.code_ptr;
+			a64_stp_pre(jit.emit, A64_FP, A64_LR, A64_SP, -16);
+			a64_stp_pre(jit.emit, 19, 20, A64_SP, -16);
+			a64_stp_pre(jit.emit, 21, 22, A64_SP, -16);
+			a64_mov_reg(jit.emit, 21, 5);                            /* X21 = out */
+			a64_mov_reg(jit.emit, 19, 3);                            /* X19 = membase */
+			a64_mov_reg(jit.emit, 20, 4);                            /* X20 = regs */
+			emit32(jit, 0x2A0003E0u | (0u << 16) | 16u);        /* MOV W16, W0 (zero-ext EA) */
+			emit32(jit, 0x2A0003E0u | (1u << 16) | 17u);        /* MOV W17, W1 (desc) */
+			a64_mov_reg(jit.emit, 9, 2);                             /* X9 = saved NZCV */
 			/* Poison hardware NZCV with inverted flags before calling stub; stub must restore X9. */
-			emit32(0xCA2203E8u);                           /* MVN X8, X2 */
-			emit32(0xD51B4208u);                           /* MSR NZCV, X8 */
-			emit_load_imm64(12, 0x00000000CAFEBABEull);    /* W12 = hoisted MSR sentinel */
-			emit_load_imm64(6, 0x1122334455667788ull);
-			emit_load_imm64(7, 0x99AABBCCDDEEFF00ull);
-			emit_load_imm64(8, 0x0F1E2D3C4B5A6978ull);
-			emit_load_imm64(13, 0xA1B2C3D4E5F60718ull);
-			emit_load_imm64(14, 0x2468ACE013579BDFull);
-			emit_load_imm64(15, 0xFEDCBA9876543210ull);
-			emit_xl_legacy_stub_call();
-			a64_str_imm(10, 21, 0);                        /* out[0] = X10 (selected base) */
-			emit32(0xD53B4200u | 11u);                     /* MRS X11, NZCV */
-			a64_str_imm(11, 21, 8);                        /* out[1] = NZCV */
-			a64_str_imm(12, 21, 16);                       /* out[2] = X12 */
-			emit32(0xCA0700C6u);                           /* EOR X6, X6, X7 */
-			emit32(0xCA0800C6u);                           /* EOR X6, X6, X8 */
-			emit32(0xCA0D00C6u);                           /* EOR X6, X6, X13 */
-			emit32(0xCA0E00C6u);                           /* EOR X6, X6, X14 */
-			emit32(0xCA0F00C6u);                           /* EOR X6, X6, X15 */
-			a64_str_imm(6, 21, 24);                        /* out[3] = XOR checksum */
-			a64_ldp_post(21, 22, A64_SP, 16);
-			a64_ldp_post(19, 20, A64_SP, 16);
-			a64_ldp_post(A64_FP, A64_LR, A64_SP, 16);
-			a64_ret();
-			const size_t tramp_bytes = (size_t)(jit_code_ptr - tramp) * 4u;
-			jit_cache_wp = jit_code_ptr;
+			emit32(jit, 0xCA2203E8u);                           /* MVN X8, X2 */
+			emit32(jit, 0xD51B4208u);                           /* MSR NZCV, X8 */
+			emit_load_imm64(jit, 12, 0x00000000CAFEBABEull);    /* W12 = hoisted MSR sentinel */
+			emit_load_imm64(jit, 6, 0x1122334455667788ull);
+			emit_load_imm64(jit, 7, 0x99AABBCCDDEEFF00ull);
+			emit_load_imm64(jit, 8, 0x0F1E2D3C4B5A6978ull);
+			emit_load_imm64(jit, 13, 0xA1B2C3D4E5F60718ull);
+			emit_load_imm64(jit, 14, 0x2468ACE013579BDFull);
+			emit_load_imm64(jit, 15, 0xFEDCBA9876543210ull);
+			emit_xl_legacy_stub_call(jit);
+			a64_str_imm(jit.emit, 10, 21, 0);                        /* out[0] = X10 (selected base) */
+			emit32(jit, 0xD53B4200u | 11u);                     /* MRS X11, NZCV */
+			a64_str_imm(jit.emit, 11, 21, 8);                        /* out[1] = NZCV */
+			a64_str_imm(jit.emit, 12, 21, 16);                       /* out[2] = X12 */
+			emit32(jit, 0xCA0700C6u);                           /* EOR X6, X6, X7 */
+			emit32(jit, 0xCA0800C6u);                           /* EOR X6, X6, X8 */
+			emit32(jit, 0xCA0D00C6u);                           /* EOR X6, X6, X13 */
+			emit32(jit, 0xCA0E00C6u);                           /* EOR X6, X6, X14 */
+			emit32(jit, 0xCA0F00C6u);                           /* EOR X6, X6, X15 */
+			a64_str_imm(jit.emit, 6, 21, 24);                        /* out[3] = XOR checksum */
+			a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
+			a64_ldp_post(jit.emit, 19, 20, A64_SP, 16);
+			a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
+			a64_ret(jit.emit);
+			const size_t tramp_bytes = (size_t)(jit.emit.code_ptr - tramp) * 4u;
+			jit_cache_wp = jit.emit.code_ptr;
 			jit_cache_flush(tramp, tramp_bytes);
 			jit_cache_end_write(tramp, tramp_bytes);
 			using StubCallFn = void (*)(uint64_t, uint64_t, uint64_t, uint64_t,
@@ -3022,7 +3039,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				                 : "+r"(x0_r), "+r"(x13_p), "+r"(x14_p)
 				                 : "r"(x16_f)
 				                 : "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11",
-				                   "x12","x15","x17","x30","memory","cc");
+				                   "x12","x15","x17",
+#if !defined(__APPLE__)
+				                   "x18",
+#endif
+				                   "x30","memory","cc");
 			}
 			counts(m1, fi1, sl1);
 			const uint32_t got_sa = ((uint32_t)host_of[F + 0x110u] << 24) | ((uint32_t)host_of[F + 0x111u] << 16) |
@@ -3249,7 +3270,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						: [qin]"r"(q_in), [qout]"r"(q_out),
 						  [ea]"r"(ea_arg), [fl]"r"(flags_arg), [rp]"r"(regs),
 						  [wnzcv]"r"(want_nzcv), [stub]"r"((const void *)&ns_xlate_jit_miss_stub)
-						: "x9", "x10", "x16", "x17", "x20", "x30",
+						: "x9", "x10", "x16", "x17",
+#if !defined(__APPLE__)
+						  "x18",
+#endif
+						  "x20", "x30",
 						  "v0","v1","v2","v3","v4","v5","v6","v7",
 						  "v8","v9","v10","v11","v12","v13","v14","v15",
 						  "v16","v17","v18","v19","v20","v21","v22","v23",
@@ -3808,52 +3833,68 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				__attribute__((noinline)) static void run(ppc_jit_entry_fn fn, void *arg) {
 					ppc_jit_invoke(fn, arg);
 				}
-			};
-			auto call_check_d8_d15 = [](ppc_jit_entry_fn fn, void *arg, bool &d_ok) {
-				static const uint64_t d_in[8] = {
-					0x3ff1234567890008ull, 0x3ff1234567890009ull,
-					0x3ff123456789000aull, 0x3ff123456789000bull,
-					0x3ff123456789000cull, 0x3ff123456789000dull,
-					0x3ff123456789000eull, 0x3ff123456789000full,
-				};
-				uint64_t d_out[8] = {};
-				uint64_t d_save[8] = {};
-				typedef void (*bridge_fn_t)(ppc_jit_entry_fn, void *);
-				register ppc_jit_entry_fn x0_fn asm("x0") = fn;
-				register void *x1_arg asm("x1") = arg;
-				register bridge_fn_t x16_br asm("x16") = &InvokeBridge::run;
-				register const uint64_t *x9_in asm("x9") = d_in;
-				register uint64_t *x10_out asm("x10") = d_out;
-				register uint64_t *x11_save asm("x11") = d_save;
-				asm volatile(
-					"stp d8,  d9,  [%[sv], #0]\n"
-					"stp d10, d11, [%[sv], #16]\n"
-					"stp d12, d13, [%[sv], #32]\n"
-					"stp d14, d15, [%[sv], #48]\n"
-					"ldp d8,  d9,  [%[in], #0]\n"
-					"ldp d10, d11, [%[in], #16]\n"
-					"ldp d12, d13, [%[in], #32]\n"
-					"ldp d14, d15, [%[in], #48]\n"
-					"stp %[out], %[sv], [sp, #-16]!\n"
-					"blr %[br]\n"
-					"ldp %[out], %[sv], [sp], #16\n"
-					"stp d8,  d9,  [%[out], #0]\n"
-					"stp d10, d11, [%[out], #16]\n"
-					"stp d12, d13, [%[out], #32]\n"
-					"stp d14, d15, [%[out], #48]\n"
-					"ldp d8,  d9,  [%[sv], #0]\n"
-					"ldp d10, d11, [%[sv], #16]\n"
-					"ldp d12, d13, [%[sv], #32]\n"
-					"ldp d14, d15, [%[sv], #48]\n"
-					: "+r"(x0_fn), "+r"(x1_arg), [br] "+r"(x16_br), [in] "+r"(x9_in), [out] "+r"(x10_out), [sv] "+r"(x11_save)
-					:
-					: "x2","x3","x4","x5","x6","x7","x8","x12","x13","x14","x15","x17","x30",
-					  "v0","v1","v2","v3","v4","v5","v6","v7",
-					  "v16","v17","v18","v19","v20","v21","v22","v23",
-					  "v24","v25","v26","v27","v28","v29","v30","v31",
-					  "cc","memory"
-				);
-				d_ok = (memcmp(d_in, d_out, sizeof d_in) == 0);
+				__attribute__((noinline)) static bool check_d8_d15(ppc_jit_entry_fn fn, void *arg) {
+					static const uint64_t d_in[8] = {
+						0x3ff1234567890008ull, 0x3ff1234567890009ull,
+						0x3ff123456789000aull, 0x3ff123456789000bull,
+						0x3ff123456789000cull, 0x3ff123456789000dull,
+						0x3ff123456789000eull, 0x3ff123456789000full,
+					};
+					uint64_t d_out[8] = {};
+					uint64_t d_save[8] = {};
+					const uint64_t *p_in = d_in;
+					uint64_t *p_out = d_out;
+					uint64_t *p_sv = d_save;
+					typedef void (*bridge_fn_t)(ppc_jit_entry_fn, void *);
+					bridge_fn_t p_br = &InvokeBridge::run;
+					asm volatile(
+						"stp d8,  d9,  [%[sv], #0]\n"
+						"stp d10, d11, [%[sv], #16]\n"
+						"stp d12, d13, [%[sv], #32]\n"
+						"stp d14, d15, [%[sv], #48]\n"
+						"ldp d8,  d9,  [%[in], #0]\n"
+						"ldp d10, d11, [%[in], #16]\n"
+						"ldp d12, d13, [%[in], #32]\n"
+						"ldp d14, d15, [%[in], #48]\n"
+						"stp %[out], %[sv], [sp, #-16]!\n"
+						"stp %[fn],  %[arg], [sp, #-16]!\n"
+						"mov x17, %[br]\n"
+						"ldp x0,  x1,  [sp], #16\n"
+						"blr x17\n"
+						"ldp x10, x11, [sp], #16\n"
+						"stp d8,  d9,  [x10, #0]\n"
+						"stp d10, d11, [x10, #16]\n"
+						"stp d12, d13, [x10, #32]\n"
+						"stp d14, d15, [x10, #48]\n"
+						"ldp d8,  d9,  [x11, #0]\n"
+						"ldp d10, d11, [x11, #16]\n"
+						"ldp d12, d13, [x11, #32]\n"
+						"ldp d14, d15, [x11, #48]\n"
+						:
+						: [fn] "r"(fn), [arg] "r"(arg), [br] "r"(p_br), [in] "r"(p_in), [out] "r"(p_out), [sv] "r"(p_sv)
+						: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17",
+#if !defined(__APPLE__)
+						  "x18",
+#endif
+						  "x30",
+						  "v0","v1","v2","v3","v4","v5","v6","v7",
+						  "v16","v17","v18","v19","v20","v21","v22","v23",
+						  "v24","v25","v26","v27","v28","v29","v30","v31",
+						  "cc","memory"
+					);
+					if (memcmp(d_in, d_out, sizeof d_in) != 0) {
+						fprintf(stderr,
+						        "[JIT-XLFH-SELFTEST]   d8..d15 mismatch "
+						        "d8=%016llx d9=%016llx d10=%016llx d11=%016llx "
+						        "d12=%016llx d13=%016llx d14=%016llx d15=%016llx\n",
+						        (unsigned long long)d_out[0], (unsigned long long)d_out[1],
+						        (unsigned long long)d_out[2], (unsigned long long)d_out[3],
+						        (unsigned long long)d_out[4], (unsigned long long)d_out[5],
+						        (unsigned long long)d_out[6], (unsigned long long)d_out[7]);
+						return false;
+					}
+					return true;
+				}
 			};
 			/* Build a 22-VR block with distinct non-zero 128-bit lanes across V8..V29,
 			 * an XLATE TLB-miss load (ns_xlate_jit_miss_stub), and post-miss consumers. */
@@ -3920,9 +3961,9 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				bool ok_on = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
 				ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
 				bool d_ok = false;
-				uint64_t m0, fi0, sl0, m1, fi1, sl1;
+				uint64_t m0 = 0, fi0 = 0, sl0 = 0, m1 = 0, fi1 = 0, sl1 = 0;
 				counts(m0, fi0, sl0);
-				if (ok_on) call_check_d8_d15((ppc_jit_entry_fn)(void *)b.code, regs, d_ok);
+				if (ok_on) d_ok = InvokeBridge::check_d8_d15((ppc_jit_entry_fn)(void *)b.code, regs);
 				counts(m1, fi1, sl1);
 				sl_on = sl1 - sl0;
 				memcpy(r_on, raw, sizeof(uint32_t) * (PPCR_MSR / 4 + 1));
@@ -3931,10 +3972,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				if (!ok_off || !ok_on || !d_ok || memcmp(r_on, r_off, sizeof r_on) != 0 ||
 				    memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0 ||
 				    sl_on != (uint64_t)(ro_v ? 1 : 0) || (kind == 0 && (m1 - m0) < 1)) {
-					fprintf(stderr, "[JIT-XLFH-SELFTEST]   24reg subcase %d FAIL ok=%d/%d d_ok=%d eq=%d sl=%llu miss=%llu\n",
+					fprintf(stderr, "[JIT-XLFH-SELFTEST]   24reg subcase %d FAIL ok=%d/%d d_ok=%d eq=%d sl=%llu sl0=%llu sl1=%llu miss=%llu\n",
 					        kind, (int)ok_off, (int)ok_on, (int)d_ok,
 					        memcmp(r_on, r_off, sizeof r_on) == 0 ? 1 : 0,
-					        (unsigned long long)sl_on, (unsigned long long)(m1 - m0));
+					        (unsigned long long)sl_on, (unsigned long long)sl0, (unsigned long long)sl1,
+					        (unsigned long long)(m1 - m0));
 					ok24 = false;
 				}
 			}
@@ -3978,7 +4020,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		s_xl_cold_flush = saved_cf;
 	}
 	bool canonical_ok = true;
-	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(ram, regs);
+	if (wp3_fixture) canonical_ok = wp3_canonical_direct_fixture(jit, ram, regs);
 	ppc_jit_aarch64_flush();
 	tlb_clear();
 	ns_xlate_jit_test_data = NULL;

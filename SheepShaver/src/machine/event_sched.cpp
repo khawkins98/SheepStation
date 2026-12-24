@@ -56,10 +56,11 @@
 
 #include "event_sched.h"
 
-#include <vector>
-#include <mutex>
 #include <atomic>
+#include <cstddef>
 #include <limits>
+#include <mutex>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // Process-global cooperative-yield flag (free function, affects all instances).

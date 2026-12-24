@@ -26,7 +26,9 @@ DEPENDENCIES + BLOCKERS: end-to-end "does it mount" is deferred (BLOCKED by #201
     issue #194.
 """
 
+import importlib.util
 import os
+from pathlib import Path
 
 import pytest
 
@@ -35,7 +37,14 @@ from sse2e.mountseq import TransportFile, TransportParamErr, TransportReadErr
 
 # Reuse the synthetic HFS builder + constants from the bootvol tests (no shared logic with the
 # reader/transport under test, so agreement is a real signal).
-from tests.test_bootvol import build_synthetic_hfs, SYSFOLDER_CNID
+_BOOTVOL_SPEC = importlib.util.spec_from_file_location(
+    "e2e_test_bootvol", Path(__file__).with_name("test_bootvol.py")
+)
+assert _BOOTVOL_SPEC is not None and _BOOTVOL_SPEC.loader is not None
+_BOOTVOL_MOD = importlib.util.module_from_spec(_BOOTVOL_SPEC)
+_BOOTVOL_SPEC.loader.exec_module(_BOOTVOL_MOD)
+build_synthetic_hfs = _BOOTVOL_MOD.build_synthetic_hfs
+SYSFOLDER_CNID = _BOOTVOL_MOD.SYSFOLDER_CNID
 
 
 def _write(tmp_path, name, data):

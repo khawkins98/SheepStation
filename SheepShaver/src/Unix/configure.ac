@@ -37,15 +37,10 @@ AC_ARG_ENABLE(xf86-vidmode, [  --enable-xf86-vidmode   use the XFree86 VidMode e
 AC_ARG_ENABLE(vosf,         [  --enable-vosf           enable video on SEGV signals [default=no]], [WANT_VOSF=$enableval], [WANT_VOSF=no])
 AC_ARG_ENABLE(standalone-gui,[  --enable-standalone-gui enable a standalone GUI prefs editor [default=no]], [WANT_STANDALONE_GUI=$enableval], [WANT_STANDALONE_GUI=no])
 AC_ARG_WITH(esd,            [  --with-esd              support ESD for sound under Linux/FreeBSD [default=yes]], [WANT_ESD=$withval], [WANT_ESD=yes])
-AC_ARG_WITH(gtk,            [  --with-gtk              use GTK 2 or 3 for user interface [default=any]],
-  [case "$withval" in
-   yes|true|any) WANT_GTK="any";;
-   *3)	   	 WANT_GTK="GTK3";;
-   *2)	   	 WANT_GTK="GTK2";;
-   *)      	 WANT_GTK="no";;
-   esac],
-  [WANT_GTK="any"])
-AC_ARG_WITH(dgcc,           [  --with-dgcc=COMPILER    use C++ COMPILER to compile synthetic opcodes or 'precompiled'], [DYNGEN_CC=$withval], [DYNGEN_CC=precompiled])
+AC_ARG_WITH(gtk,            [  --with-gtk              use GTK for user interface (unsupported; dummy prefs editor is used)],
+  [WANT_GTK="no"],
+  [WANT_GTK="no"])
+AC_ARG_WITH(x,              [  --without-x             do not use the X Window System (ignored; SDL3 video is used)], [], [])
 
 AC_ARG_WITH(libvhd,   
   AS_HELP_STRING([--with-libvhd], [Enable VHD disk images]))
@@ -74,14 +69,9 @@ AC_ARG_ENABLE(addressing,
 )
 
 dnl SDL options.
-AC_ARG_ENABLE(sdl-static,   [  --enable-sdl-static     use SDL static libraries for linking [default=no]], [WANT_SDL_STATIC=$enableval], [WANT_SDL_STATIC=no])
-AC_ARG_ENABLE(sdl-video,    [  --enable-sdl-video      use SDL for video graphics [default=no]], [WANT_SDL_VIDEO=$enableval], [WANT_SDL_VIDEO=yes])
-AC_ARG_ENABLE(sdl-audio,    [  --enable-sdl-audio      use SDL for audio [default=no]], [WANT_SDL_AUDIO=$enableval], [WANT_SDL_AUDIO=yes])
-AC_ARG_ENABLE(sdl-framework,    [  --enable-sdl-framework  use SDL framework [default=no]], [WANT_SDL_FRAMEWORK=$enableval], [WANT_SDL_FRAMEWORK=no])
-AC_ARG_ENABLE(sdl-framework-prefix,    [  --enable-sdl-framework-prefix=PFX    default=/Library/Frameworks], [SDL_FRAMEWORK="$enableval"], [SDL_FRAMEWORK=/Library/Frameworks])
-AC_ARG_WITH(sdl1,            [  --with-sdl1             use SDL 1.x [default=no]], [WANT_SDL_VERSION_MAJOR=1], [])
-AC_ARG_WITH(sdl2,            [  --with-sdl2             use SDL 2.x, rather than the default SDL 3.x [default=no]], [WANT_SDL_VERSION_MAJOR=2], [])
-AC_ARG_WITH(sdl3,            [  --with-sdl3             use SDL 3.x (this fork's default) [default=yes]], [WANT_SDL_VERSION_MAJOR=3], [])
+AC_ARG_ENABLE(sdl-video,    [  --enable-sdl-video      use SDL for video graphics [default=yes]], [WANT_SDL_VIDEO=$enableval], [WANT_SDL_VIDEO=yes])
+AC_ARG_ENABLE(sdl-audio,    [  --enable-sdl-audio      use SDL for audio [default=yes]], [WANT_SDL_AUDIO=$enableval], [WANT_SDL_AUDIO=yes])
+AC_ARG_WITH(sdl3,            [  --with-sdl3             use SDL 3.x [default=yes]], [WANT_SDL_VERSION_MAJOR=3], [WANT_SDL_VERSION_MAJOR=3])
 
 dnl Checks for programs.
 AC_PROG_CC_C99
@@ -121,34 +111,6 @@ dnl Checks for libraries.
 AC_CHECK_LIB(posix4, sem_init)
 AC_CHECK_LIB(m, cos)
 
-dnl AC_CHECK_SDLFRAMEWORK($1=NAME, $2=INCLUDES, $3=ACTION_IF_SUCCESSFUL, $4=ACTION_IF_UNSUCCESSFUL)
-dnl AC_TRY_LINK uses main() but SDL needs main to take args,
-dnl therefore main is undefined with #undef.
-dnl Framework can be in an custom location.
-AC_DEFUN([AC_CHECK_SDLFRAMEWORK], [
-  AS_VAR_PUSHDEF([ac_Framework], [ac_cv_framework_$1])
-  AC_CACHE_CHECK([whether compiler supports framework $1],
-    ac_Framework, [
-    saved_LIBS="$LIBS"
-    LIBS="$LIBS -framework $1"
-    if [[ "x$SDL_FRAMEWORK" != "x/System/Library/Frameworks" ]]; then
-      LIBS="$saved_LIBS -F$SDL_FRAMEWORK -framework $1"
-    fi
-    saved_CPPFLAGS="$CPPFLAGS"
-    CPPFLAGS="$CPPFLAGS -I$SDL_FRAMEWORK/$1.framework/Headers"
-    AC_TRY_LINK(
-      [$2
-#undef main], [],
-      [AS_VAR_SET(ac_Framework, yes); $3], [AS_VAR_SET(ac_Framework, no);
-LIBS="$saved_LIBS"; CPPFLAGS="$saved_CPPFLAGS"; $4]
-    )
-  ])
-  AS_IF([test AS_VAR_GET(ac_Framework) = yes],
-    [AC_DEFINE(AS_TR_CPP(HAVE_FRAMEWORK_$1), 1, [Define if framework $1 is available.])]
-  )
-  AS_VAR_POPDEF([ac_Framework])
-])
-
 dnl Do we need SDL?
 WANT_SDL=no
 if [[ "x$WANT_SDL_VIDEO" = "xyes" ]]; then
@@ -163,90 +125,23 @@ if [[ "x$WANT_SDL_AUDIO" = "xyes" ]]; then
   SDL_SUPPORT="$SDL_SUPPORT audio"
 fi
 if [[ "x$WANT_SDL" = "xyes" ]]; then
-  if [[ "x$WANT_SDL_FRAMEWORK" = "xyes" ]]; then
-    TEMP_WANT_SDL_VERSION_MAJOR=$WANT_SDL_VERSION_MAJOR
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x" ]]; then
-      dnl The SDL.framework path supports SDL 1/2 only; default it to 2.
-      dnl (The pkg-config path below defaults to SDL 3 on this fork.)
-      TEMP_WANT_SDL_VERSION_MAJOR=2
-    fi
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x2" ]]; then
-      AC_CHECK_SDLFRAMEWORK(SDL2, [#include <SDL.h>], [
-        WANT_SDL_VERSION_MAJOR=2
-      ], [
-        TEMP_WANT_SDL_VERSION_MAJOR=1
-      ])
-    fi
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x1" ]]; then
-      AC_CHECK_SDLFRAMEWORK(SDL, [#include <SDL.h>], [
-        WANT_SDL_VERSION_MAJOR=1
-      ])
-    fi
-  else
-    ac_cv_framework_SDL=no
-  fi
-  if [[ "x$ac_cv_framework_SDL" = "xno" ]]; then
-    TEMP_WANT_SDL_VERSION_MAJOR=$WANT_SDL_VERSION_MAJOR
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x" ]]; then
-      dnl This fork defaults to SDL 3.x; pass --with-sdl2 to opt back to SDL 2.x.
-      TEMP_WANT_SDL_VERSION_MAJOR=3
-    fi
-
-    dnl use PKG_PROG_PKG_CONFIG to declare PKG_CONFIG variables.  Otherwise,
-    dnl PKG_* macros may fail, without much explanation.  The lack of this
-    dnl was causing --with-sdl1 to fail, as SDL 1.x could not be detected,
-    dnl as the 2nd call to PKG_CHECK_MODULES would fail, as $PKG_CONFIG
-    dnl never got defined (bizarrely-enough).  -- dludwig@pobox.com
-    PKG_PROG_PKG_CONFIG
-
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x3" ]]; then
-      PKG_CHECK_MODULES([sdl3], [sdl3 >= 3.0], [
-        CFLAGS="$CFLAGS $sdl3_CFLAGS"
-        CXXFLAGS="$CXXFLAGS $sdl3_CFLAGS"
-        LIBS="$LIBS $sdl3_LIBS"
-        AC_DEFINE([USE_SDL3], [1], [Use SDL3])
-        WANT_SDL_VERSION_MAJOR=3
-      ], [
-        TEMP_WANT_SDL_VERSION_MAJOR=1
-      ])
-    fi
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x2" ]]; then
-      PKG_CHECK_MODULES([sdl2], [sdl2 >= 2.0], [
-        CFLAGS="$CFLAGS $sdl2_CFLAGS"
-        CXXFLAGS="$CXXFLAGS $sdl2_CFLAGS"
-        LIBS="$LIBS $sdl2_LIBS"
-        AC_DEFINE([USE_SDL2], [1], [Use SDL2])
-        WANT_SDL_VERSION_MAJOR=2
-      ], [
-        TEMP_WANT_SDL_VERSION_MAJOR=1
-      ])
-    fi
-    if [[ "x$TEMP_WANT_SDL_VERSION_MAJOR" = "x1" ]]; then
-      PKG_CHECK_MODULES([sdl], [sdl >= 1.2], [
-        CFLAGS="$CFLAGS $sdl_CFLAGS"
-        CXXFLAGS="$CXXFLAGS $sdl_CFLAGS"
-        LIBS="$LIBS $sdl_LIBS"
-        WANT_SDL_VERSION_MAJOR=1
-      ], [
-        WANT_SDL=no
-        WANT_SDL_VERSION_MAJOR=
-      ])
-    fi
-  fi
+  PKG_PROG_PKG_CONFIG
+  PKG_CHECK_MODULES([sdl3], [sdl3 >= 3.0], [
+    CFLAGS="$CFLAGS $sdl3_CFLAGS"
+    CXXFLAGS="$CXXFLAGS $sdl3_CFLAGS"
+    LIBS="$LIBS $sdl3_LIBS"
+    AC_DEFINE([USE_SDL3], [1], [Use SDL3])
+    WANT_SDL_VERSION_MAJOR=3
+  ], [
+    AC_MSG_ERROR([SDL3 >= 3.0 (sdl3.pc) is required; install sdl3 development files or ensure PKG_CONFIG_PATH includes sdl3.pc.])
+  ])
   SDL_SUPPORT=`echo "$SDL_SUPPORT" | sed -e "s/^ //"`
 else
   SDL_SUPPORT="none"
 fi
 
-dnl We need X11, if not using SDL.
 if [[ "x$WANT_SDL_VIDEO" != "xyes" ]]; then
-  AC_PATH_XTRA
-  if [[ "x$no_x" = "xyes" ]]; then
-    AC_MSG_ERROR([You need X11 to run SheepShaver.])
-  fi
-  CFLAGS="$CFLAGS $X_CFLAGS"
-  CXXFLAGS="$CXXFLAGS $X_CFLAGS"
-  LIBS="$LIBS $X_PRE_LIBS $X_LIBS -lX11 -lXext $X_EXTRA_LIBS"
+  AC_MSG_ERROR([SDL3 video is required; X11 video_x.cpp has been removed.])
 fi
 
 
@@ -254,7 +149,7 @@ fi
 dnl We need pthreads on non-PowerPC systems. Try libpthread first, then libc_r (FreeBSD), then PTL.
 HAVE_PTHREADS=yes
 case $EMULATED_PPC:$target_os in
-no:linux*|no:netbsd*)
+no:linux*)
   dnl We do have our own pthread_cancel() implementation
   AC_DEFINE(HAVE_PTHREAD_CANCEL, 1, [Define if you have the pthread_cancel function.])
   ;;
@@ -357,59 +252,12 @@ m4_ifndef([PKG_PROG_PKG_CONFIG], [m4_fatal(
 )])
 PKG_PROG_PKG_CONFIG
 
-dnl We use GTK+ if possible.
 UISRCS=../dummy/prefs_editor_dummy.cpp
-if [[ "$WANT_GTK" = "GTK3" -o "$WANT_GTK" = "any" ]]; then
-  PKG_CHECK_MODULES([GTK3], [gtk+-3.0 >= 3.14.5], [
-    WANT_GTK=GTK3
-    GUI_CFLAGS="$GTK3_CFLAGS"
-    GUI_LIBS="$GTK3_LIBS"
-    LDFLAGS="$LDFLAGS -Wl,--export-dynamic"
-    AC_CHECK_PROG([ac_cv_gcr], [glib-compile-resources], [yes])
-    if [[ "$ac_cv_gcr" = "yes" ]]; then
-      GCR="glib-compile-resources"
-    else
-      AC_MSG_ERROR([glib-compile-resources not found.])
-    fi
-  ], [
-    if [[ "$WANT_GTK" = "any" ]]; then
-      AC_MSG_WARN([Could not find GTK3 (version >= 3.14.5), falling back to GTK2.])
-      WANT_GTK=GTK2
-    else
-      AC_MSG_WARN([Could not find GTK3 (version >= 3.14.5), disabling user interface.])
-      WANT_GTK=no
-    fi
-  ])
-fi
-if [[ "$WANT_GTK" = "GTK2" ]]; then
-  PKG_CHECK_MODULES([GTK2], [gtk+-2.0 >= 2.6.4], [
-    WANT_GTK=GTK2
-    GUI_CFLAGS="$GTK2_CFLAGS"
-    GUI_LIBS="$GTK2_LIBS"
-  ], [
-    AC_MSG_WARN([Could not find GTK2 (version >= 2.6.4), disabling user interface.])
-    WANT_GTK=no
-  ])
-fi
-if [[ "x$WANT_GTK" != "xno" -a "x$WANT_STANDALONE_GUI" = "xno" ]]; then
-  AC_DEFINE(ENABLE_GTK, 1, [Define if using GTK.])
-  if [[ "$WANT_GTK" = "GTK3" ]]; then
-    UISRCS="prefs_editor_gtk3.cpp g_resource.cpp color_scheme.cpp"
-  else
-    UISRCS="prefs_editor_gtk.cpp"
-  fi
-fi
+WANT_GTK=no
+WANT_STANDALONE_GUI=no
 AC_SUBST(GUI_CFLAGS)
 AC_SUBST(GUI_LIBS)
 AC_SUBST(GCR)
-
-dnl Build external GUI if requested.
-if [[ "$WANT_STANDALONE_GUI" != "yes" ]]; then
-  WANT_STANDALONE_GUI=no
-fi
-if [[ "$WANT_GTK" = "no" ]]; then
-  WANT_STANDALONE_GUI=no
-fi
 AC_SUBST(STANDALONE_GUI, [$WANT_STANDALONE_GUI])
 
 dnl We use ESD if possible.
@@ -684,16 +532,9 @@ linux*)
 freebsd*)
   ETHERSRC=ether_unix.cpp
   ;;
-netbsd*)
-  ETHERSRC=ether_unix.cpp
-  if [[ "x$EMULATED_PPC" = "xno" ]]; then
-    EXTRASYSSRCS="paranoia.cpp NetBSD/sheepthreads.c ppc_asm.S"
-  fi
-  ;;
 solaris*)
 dnl Needed for sys/socket.h
   LDFLAGS="$LDFLAGS -lsocket -lnsl"
-dnl Needed for SDL2
   CXXFLAGS="$CXXFLAGS -std=c++11"
   ;;
 darwin*)
@@ -891,7 +732,7 @@ if [[ "x$WANT_SDL" = "xyes" ]]; then
 fi
 if [[ "x$WANT_SDL_VIDEO" = "xyes" ]]; then
   AC_DEFINE(USE_SDL_VIDEO, 1, [Define to enable SDL video graphics support.])
-  VIDEOSRCS="../SDL/video_sdl.cpp ../SDL/video_sdl2.cpp ../SDL/video_sdl3.cpp ../SDL/evdev_input.cpp"
+  VIDEOSRCS="../SDL/video_sdl3.cpp ../SDL/evdev_input.cpp"
   if test "x$HAVE_VNC" = "xyes"; then
     VIDEOSRCS="$VIDEOSRCS ../SDL/vnc_server.cpp"
   fi
@@ -919,14 +760,10 @@ if [[ "x$WANT_SDL_VIDEO" = "xyes" ]]; then
       EXTRASYSSRCS="$EXTRASYSSRCS ../dummy/clip_dummy.cpp"
     fi
   fi
-else
-  VIDEOSRCS="video_x.cpp"
-  KEYCODES="keycodes"
-  EXTRASYSSRCS="$EXTRASYSSRCS clip_unix.cpp"
 fi
 if [[ "x$WANT_SDL_AUDIO" = "xyes" ]]; then
   AC_DEFINE(USE_SDL_AUDIO, 1, [Define to enable SDL audio support])
-  AUDIOSRC="../SDL/audio_sdl.cpp ../SDL/audio_sdl3.cpp"
+  AUDIOSRC="../SDL/audio_sdl3.cpp"
 fi
 
 dnl libvhd overrides
@@ -1718,6 +1555,7 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
     ../kpx_cpu/src/mathlib/ieeefp.cpp \
     ../kpx_cpu/src/mathlib/mathlib.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-cpu.cpp \
+    ../kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-decode.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-execute.cpp \
     ../kpx_cpu/src/cpu/ppc/ppc-translate.cpp \
@@ -1740,128 +1578,17 @@ if [[ "x$EMULATED_PPC" = "xyes" ]]; then
       dnl This fork provides a direct AArch64 PPC JIT backend. It does not use
       dnl the classic dyngen path, so wire the backend source and compile-time
       dnl guard directly into normal SheepShaver builds.
-      ac_cv_use_dyngen=no
       AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
       CPPFLAGS="$CPPFLAGS -DUSE_AARCH64_JIT -I../kpx_cpu/src/cpu/jit/aarch64"
-      CPUSRCS="../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp $CPUSRCS"
+      CPUSRCS="../kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fp-vec.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-mem.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-canonical.cpp ../kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fixtures.cpp $CPUSRCS"
     else
-      ac_cv_use_dyngen_precompiled=no
-      AC_CACHE_CHECK([whether dyngen can be used],
-        ac_cv_use_dyngen, [
-        case $host_cpu:$ac_cv_object_format in
-        powerpc:elf)
-          ac_cv_use_dyngen=yes
-          ;;
-        x86_64:elf)
-          ac_cv_use_dyngen=yes
-          ;;
-        i?86:elf)
-          ac_cv_use_dyngen=yes
-          ;;
-        mips:elf)
-          ac_cv_use_dyngen=yes
-          ;;
-        powerpc:mach)
-          ac_cv_use_dyngen=yes
-          ;;
-        x86_64:mach)
-          ac_cv_use_dyngen=yes
-          ;;
-        i?86:mach)
-          ac_cv_use_dyngen=yes
-          ;;
-        *:*)
-          ac_cv_use_dyngen=no
-          ;;
-        esac
-        dnl Check for a suitable synthetic opcodes compiler (icc is faking itself as gcc 3.2.2)
-        if [[ -z "$DYNGEN_CC" ]]; then
-          if [[ "x$HAVE_GCC27" = "xyes" -a "x$HAVE_GCC40" = "xno" -a "x$HAVE_ICC" = "xno" ]]; then
-            DYNGEN_CC=$CXX
-          elif command -v g++ >/dev/null; then
-            vers=`g++ -dumpversion`
-            version() { echo "$@" | awk -F. '{ printf("%d%03d%03d%03d\n", $1,$2,$3,$4); }'; }
-            if [[ $(version $vers) -ge $(version "2.7.0") ]] && [[ $(version $vers) -lt $(version "4.0.0") ]]; then
-              DYNGEN_CC="$gxx"
-            fi
-          fi
-        fi
-        if [[ -z "$DYNGEN_CC" -o "x$DYNGEN_CC" = "xprecompiled" ]]; then
-          case $host_cpu in
-            i?86)
-              ac_cv_use_dyngen_precompiled=yes
-              ;;
-            x86_64)
-              ac_cv_use_dyngen_precompiled=yes
-              ;;
-            *)
-              ac_cv_use_dyngen=no
-              ;;
-          esac
-        fi
-        if [[ "x$ac_cv_use_dyngen_precompiled" = "xyes" ]]; then DYNGEN_CC=precompiled; fi
-      ])
-      if [[ "x$ac_cv_use_dyngen" = "xyes" ]]; then
-        case $host_cpu in
-        i?86)
-          DYNGEN_OP_FLAGS="-fomit-frame-pointer"
-          ;;
-        mips)
-          DYNGEN_OP_FLAGS="-fno-delayed-branch -mno-abicalls"
-          ;;
-        powerpc)
-          if [[ "x$ac_cv_object_format" = "xmach" ]]; then
-            DYNGEN_OP_FLAGS="-mdynamic-no-pic"
-          fi
-          ;;
-        esac
-        have_dyngen_gcc3=no
-        if [[ "$DYNGEN_CC" != "precompiled" ]]; then
-          case "x`$DYNGEN_CC -dumpversion`" in
-          x[12].*) ;;
-          x*) have_dyngen_gcc3=yes ;;
-          esac
-        else
-          case "x`$CXX -dumpversion`" in
-          x[12].*) ;;
-          x*) have_dyngen_gcc3=yes ;;
-          esac
-        fi
-        if [[ "x$have_dyngen_gcc3" = "xyes" ]]; then
-          DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS -fno-align-functions -fno-stack-protector"
-        else
-          DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS -malign-functions=0"
-        fi
-        DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS -finline-functions -finline-limit=10000 -fno-exceptions -g0"
-        if [[ "x$have_dyngen_gcc3" = "xyes" ]]; then
-          DYNGEN_OP_FLAGS="$DYNGEN_OP_FLAGS -fno-reorder-blocks -fno-optimize-sibling-calls -fno-reorder-blocks-and-partition"
-        fi
-        if [[ "x$DYNGEN_CC" != "x$CXX" ]]; then
-          DYNGEN_CFLAGS="-O2 $CFLAGS"
-          DYNGEN_CXXFLAGS="-O2 $CXXFLAGS"
-        else
-          DYNGEN_CFLAGS="\$(CFLAGS)"
-          DYNGEN_CXXFLAGS="\$(CXXFLAGS)"
-        fi
-      else
-        WANT_JIT=no
-      fi
-      AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, $ac_cv_use_dyngen, [Define to enable dyngen engine])
-      if [[ "x$WANT_JIT" = "xyes" ]]; then
-        DYNGENSRCS="\
-          ../kpx_cpu/src/cpu/jit/dyngen.c \
-          ../kpx_cpu/src/cpu/jit/cxxdemangle.cpp"
-        CPUSRCS="\
-          ../kpx_cpu/src/cpu/jit/jit-cache.cpp \
-          ../kpx_cpu/src/cpu/jit/basic-dyngen.cpp \
-          ../kpx_cpu/src/cpu/ppc/ppc-dyngen.cpp \
-          ../kpx_cpu/src/cpu/ppc/ppc-jit.cpp $CPUSRCS"
-      fi
+      AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
+      WANT_JIT=no
     fi
   else
     AC_TRANSLATE_DEFINE(ENABLE_DYNGEN, no, [Define to enable dyngen engine])
   fi
-  CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/ppc-dis.c ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp ../kpx_cpu/guest_dsi_live.cpp ../kpx_cpu/guest_isi_live.cpp ../kpx_cpu/ns_m18_same_store_query.cpp ../kpx_cpu/ns_m18_same_store_observer.cpp"
+  CPUSRCS="$CPUSRCS ../kpx_cpu/sheepshaver_glue.cpp ../kpx_cpu/sheepshaver_glue_tests.cpp ../kpx_cpu/ppc-dis.c ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_instruction_mmu_live.cpp ../kpx_cpu/guest_instruction_jit_live.cpp ../kpx_cpu/guest_dsi_live.cpp ../kpx_cpu/guest_isi_live.cpp ../kpx_cpu/ns_m18_same_store_query.cpp ../kpx_cpu/ns_m18_same_store_observer.cpp"
 else
   WANT_JIT=no
 fi
@@ -1882,7 +1609,6 @@ case $target_os:$target_cpu in
 linux*:i?86)    LINKER_SCRIPT_FLAGS="-Wl,-T,ldscripts/linux-i386.ld";;
 linux*:x86_64)  LINKER_SCRIPT_FLAGS="-Wl,-T,ldscripts/linux-x86_64.ld";;
 linux*:powerpc) LINKER_SCRIPT_FLAGS="-Wl,-T,ldscripts/linux-ppc.ld";;
-netbsd*:i?86)   LINKER_SCRIPT_FLAGS="-Wl,-T,ldscripts/linux-i386.ld";;
 freebsd*:i?86)  LINKER_SCRIPT_FLAGS="-Wl,-T,ldscripts/freebsd-i386.ld";;
 #darwin*:*)      LINKER_SCRIPT_FLAGS="-Wl,-seg1addr,0x78048000";;
 esac
@@ -1912,13 +1638,6 @@ AC_TRANSLATE_DEFINE(HAVE_LINKER_SCRIPT, "$ac_cv_linker_script_works",
 
 dnl Generate Makefile.
 AC_SUBST(PERL)
-AC_SUBST(USE_DYNGEN, [$ac_cv_use_dyngen])
-AC_SUBST(USE_DYNGEN_PRECOMPILED, [$ac_cv_use_dyngen_precompiled])
-AC_SUBST(DYNGENSRCS)
-AC_SUBST(DYNGEN_CC)
-AC_SUBST(DYNGEN_CFLAGS)
-AC_SUBST(DYNGEN_CXXFLAGS)
-AC_SUBST(DYNGEN_OP_FLAGS)
 AC_SUBST(SYSSRCS)
 AC_SUBST(CPUSRCS)
 AC_SUBST(BLESS)

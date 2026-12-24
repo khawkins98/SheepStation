@@ -410,7 +410,8 @@ def test_main_scores_the_shutdown_it_requested(monkeypatch, tmp_path, capsys, na
     monkeypatch.setattr(check.subprocess, "Popen", lambda cmd, **kw: (
         proc if cmd[0] == str(check.SHEEP) else real_popen(cmd, **kw)))
     monkeypatch.setattr(check.run_newworld, "wait_for_text", lambda *a, **k: (None, "READY"))
-    monkeypatch.setattr(check, "Vnc", lambda port: type("V", (), {"close": lambda s, **k: None})())
+    monkeypatch.setattr(check.session, "open_console_for_log",
+                        lambda *a, **k: type("V", (), {"close": lambda s, **kw: None})())
     monkeypatch.setattr(check.installer, "quit_first_boot_assistant", lambda *a, **k: None)
     monkeypatch.setattr(check.modal_alert, "detect_live", lambda *a, **k: type(
         "M", (), {"__dict__": fx["modal"]})())
@@ -447,7 +448,8 @@ def test_main_scores_a_launcher_that_died_after_ready_as_fail(monkeypatch, tmp_p
     monkeypatch.setattr(check.subprocess, "Popen", lambda cmd, **kw: (
         proc if cmd[0] == str(check.SHEEP) else real_popen(cmd, **kw)))
     monkeypatch.setattr(check.run_newworld, "wait_for_text", lambda *a, **k: (None, "READY"))
-    monkeypatch.setattr(check, "Vnc", lambda port: type("V", (), {"close": lambda s, **k: None})())
+    monkeypatch.setattr(check.session, "open_console_for_log",
+                        lambda *a, **k: type("V", (), {"close": lambda s, **kw: None})())
     monkeypatch.setattr(check.installer, "quit_first_boot_assistant", lambda *a, **k: None)
 
     def detect_then_die(*a, **k):  # the emulator dies while the health snapshot is taken
@@ -480,7 +482,8 @@ def _run_main_with_live_launcher(monkeypatch, tmp_path, capsys, *, die_with=None
     monkeypatch.setattr(check.subprocess, "Popen", lambda cmd, **kw: (
         proc if cmd[0] == str(check.SHEEP) else real_popen(cmd, **kw)))
     monkeypatch.setattr(check.run_newworld, "wait_for_text", lambda *a, **k: (None, "READY"))
-    monkeypatch.setattr(check, "Vnc", lambda port: type("V", (), {"close": lambda s, **k: None})())
+    monkeypatch.setattr(check.session, "open_console_for_log",
+                        lambda *a, **k: type("V", (), {"close": lambda s, **kw: None})())
     monkeypatch.setattr(check.installer, "quit_first_boot_assistant", lambda *a, **k: None)
 
     def detect(*a, **k):

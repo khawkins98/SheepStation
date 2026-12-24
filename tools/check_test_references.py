@@ -41,7 +41,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BACKLOGS = {"SheepShaver/tools/tool-test-runner-backlog.json": "SheepShaver/tools"}
+BACKLOGS = {"SheepShaver/tools/tool-test-runner-backlog.json": "SheepShaver/tools/tests"}
 UNITTEST = re.compile(r"-m\s+unittest\b(.*)")
 CD = re.compile(r"\bcd\s+([^\s;&|)]+)")
 WORKDIR = re.compile(r"^\s*working-directory:\s*['\"]?([^'\"\s#]+)")
@@ -60,6 +60,7 @@ def runner_files(paths: list[str]) -> list[str]:
     def wanted(p: str) -> bool:
         name = p.rsplit("/", 1)[-1]
         return (name in ("Makefile", "GNUmakefile") or name.endswith(".mk")
+                or (p.startswith("SheepShaver/mk/") and name.endswith(".txt"))
                 or p == "tools/gates.sh"
                 or (p.startswith(".github/workflows/") and name.endswith((".yml", ".yaml"))))
     return sorted(p for p in paths if wanted(p))
@@ -142,11 +143,26 @@ def check(root: Path) -> list[str]:
     for rel in runner_files(paths):
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
         own = (root / rel).parent
+        if rel.startswith("SheepShaver/mk/") and rel.endswith(".txt"):
+            bases = [root / "SheepShaver/tools", own, root]
+            for lineno, line in enumerate(text.splitlines(), 1):
+                body = line.split("#", 1)[0].strip()
+                if not body:
+                    continue
+                for name in body.split():
+                    if skip(name) or resolves(root, bases, name, basenames):
+                        continue
+                    misses.append(f"{rel}:{lineno}: {name}")
+            continue
         workdirs = [root / m.group(1) for m in map(WORKDIR.match, text.splitlines()) if m]
         for lineno, line in logical_lines(text):
             if line.lstrip().startswith("#"):
                 continue
             bases = [own / d for d in CD.findall(line)] + [root / d for d in CD.findall(line)]
+            if rel.endswith(".mk") and own.name == "mk":
+                bases += [own.parent]
+            elif rel == "tools/gates.sh":
+                bases += [root / "SheepShaver/tools", root / "SheepShaver/e2e"]
             bases += workdirs + [own, root]
             names = []
             for m in UNITTEST.finditer(line):

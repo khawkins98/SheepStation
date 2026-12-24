@@ -12,15 +12,7 @@ from sse2e import uidump
 from test_uidump_foreground import reply
 from test_uidump_dialog_text import question_receipt
 
-ROOT = Path(__file__).resolve().parent
-module_path = ROOT / "run_photoshop_smoke.py"
-if not module_path.is_file():
-    module_path = ROOT.parent / "run_photoshop_smoke.py"
-spec = importlib.util.spec_from_file_location("future_filter_smoke", module_path)
-smoke = importlib.util.module_from_spec(spec)
-# Dataclasses resolve postponed annotations through the module registry.
-sys.modules[spec.name] = smoke
-spec.loader.exec_module(smoke)
+import run_photoshop_smoke as smoke
 
 
 def window(title, *, active=True, dialog=False, items=None):
@@ -643,7 +635,7 @@ def test_missing_low_or_high_diagnostics_all_defer_only_after_endpoints(tmp_path
 
 def test_final_deferred_call_is_after_rgb_and_before_pass_recording():
     import ast
-    tree = ast.parse(module_path.read_text())
+    tree = ast.parse(Path(smoke.__file__).read_text())
     run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_run_smoke")
     calls = [(node.func.id, node.lineno) for node in ast.walk(run)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]

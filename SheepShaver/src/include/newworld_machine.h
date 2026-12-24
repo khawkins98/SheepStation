@@ -1,16 +1,18 @@
 /*
- * NewWorld machine composition: owns the interrupt/input, storage, USB, and
- * native display-control core, including storage host resources, reset/binding
- * lifecycle, and the MMIO descriptors for those devices. Remaining ATI/PCI
- * producers stay with the frontend until their later S2 extractions.
+ * NewWorld machine composition: owns the interrupt/input, storage, USB,
+ * native display-control, ATI Rage128/R100, dual PCI config roots, PCI
+ * shared-IRQ wire-OR state, and GMAC core, including storage host resources,
+ * reset/binding lifecycle, and the MMIO descriptors for those devices.
  */
 
 #ifndef NEWWORLD_MACHINE_H
 #define NEWWORLD_MACHINE_H
 
 #include <atomic>
+#include <memory>
 
 #include "adb_stub.h"
+#include "dev_ati_rage128_probe.h"
 #include "dev_cuda.h"
 #include "dev_pmu.h"
 #include "dev_keylargo_gpio.h"
@@ -19,14 +21,16 @@
 #include "dev_awacs.h"
 #include "dev_dbdma.h"
 #include "dev_display.h"
+#include "dev_gmac.h"
 #include "dev_openpic.h"
+#include "dev_pci_config.h"
 #include "dev_scc8530.h"
 #include "dev_via6522.h"
 #include "dev_usb_ohci.h"
 #include "usb_mass_storage.h"
 #include "mmio_bus.h"
-#include "../../../shared/include/usb_hid_mouse.h"
-#include "../../../shared/include/usb_hid_gamepad.h"
+#include "usb_hid_mouse.h"
+#include "usb_hid_gamepad.h"
 
 typedef bool (*NewWorldMMIORegisterFn)(uint32_t base, uint32_t size,
 	MMIORegionKind kind, const MMIODevice *device);
@@ -106,6 +110,70 @@ struct NewWorldDisplayConfig {
 	bool enabled;
 };
 
+struct NewWorldAtiConfig {
+	bool enabled;
+	bool coherent_apertures;
+	bool agp_topology_enabled;
+	bool r100_identity;
+	bool vblank_status_enabled;
+	bool vblank_irq_enabled;
+	bool ppll_ref_div_writeback;
+	bool split_hostdata_execution;
+	bool r100_fence_timeline;
+	bool pm4_defer_enabled;
+	AtiRage128ProbeCursorFn cursor_fn;
+	void *cursor_opaque;
+	AtiRage128ProbeIRQFn irq_fn;
+	void *irq_opaque;
+	void (*pm4_bind_callbacks)(AtiRage128ProbeDevice *dev, void *opaque);
+	void *pm4_bind_opaque;
+	void (*pm4_host_reset)(void *opaque);
+	void *pm4_host_reset_opaque;
+};
+
+struct NewWorldAtiMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	uint64_t (*read)(void *opaque, uint32_t addr, unsigned size);
+	void (*write)(void *opaque, uint32_t addr, unsigned size, uint64_t value);
+};
+
+struct NewWorldGmacConfig {
+	bool enabled;
+	uint8_t mac[6];
+	GmacMemoryFn memory;
+	void *memory_opaque;
+	GmacTxFn tx_fn;
+	void *tx_opaque;
+	GmacIRQFn irq_fn;
+	void *irq_opaque;
+	bool pci_io_abort_enabled;
+	uint64_t (*pci_io_abort_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*pci_io_abort_write)(void *opaque, uint32_t addr, unsigned size, uint64_t value);
+	void *pci_io_abort_opaque;
+};
+
+struct NewWorldGmacMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	uint64_t (*read)(void *opaque, uint32_t addr, unsigned size);
+	void (*write)(void *opaque, uint32_t addr, unsigned size, uint64_t value);
+};
+
+struct NewWorldPciConfig {
+	bool scan_enabled;
+	bool main_display_enabled;
+	bool main_display_ati_identity;
+	uint16_t display_ati_device_id;
+	bool main_display_ati_apertures;
+	bool usb_enabled;
+	bool gmac_enabled;
+	bool agp_topology_enabled;
+	bool agp_display_ati_apertures;
+};
+
+struct NewWorldPciMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+};
+
 struct NewWorldAwacsConfig {
 	bool enabled;
 	AwacsHostSink host_sink;
@@ -147,16 +215,9 @@ struct NewWorldProducerConfig {
 };
 
 struct NewWorldRuntimeConfig {
-	/* ATI and PCI remain frontend-owned during #925 S2. These seams preserve
-	 * their measured position in the shared Restart order without teaching the
-	 * machine owner their device types; in plain terms, consolidation must not
-	 * quietly move an out-of-scope graphics or bus reset. */
-	void (*after_display_reset)(void *opaque);
-	void *after_display_reset_opaque;
-	void (*after_owned_reset)(void *opaque);
-	void *after_owned_reset_opaque;
-	void (*after_display_bind)(void *opaque);
-	void *after_display_bind_opaque;
+	/* Optional IRQ callback overrides for unit-test observers. When NULL in
+	 * production, BindRuntime() routes Display and USB through NewWorldMachine's
+	 * owned PCI shared-IRQ wire-OR merge point into OpenPIC. */
 	NSDisplayIRQOutputFn display_irq;
 	void *display_irq_opaque;
 	UsbOhciIRQFn usb_irq;
@@ -169,10 +230,6 @@ struct NewWorldCoreConfig {
 	void *via_clock_opaque;
 	uint32_t (*cuda_now_mac)(void *opaque);
 	void *cuda_clock_opaque;
-	/* The frontend owns guest-memory shadows and shared PCI wire state. This
-	 * callback is configured once, then invoked only by ResetCoreForRestart. */
-	void (*after_openpic_reset)(void *opaque);
-	void *after_openpic_reset_opaque;
 
 	EventScheduler *scheduler;
 	bool (*locked_call)(uint32_t addr, void (*fn)(void *), void *opaque);
@@ -256,23 +313,17 @@ public:
 	static size_t CudaVIAStateThunk(void *via_opaque, char *buf, size_t buflen);
 
 	NewWorldMachine();
+	~NewWorldMachine();
 
 	/* ConfigureCore freezes topology and host services once and performs the
 	 * required cold reset. Reset clears every injected service, so BindCore
 	 * follows only after MMIO registration exists;
 	 * this prevents timer callbacks from entering an unregistered region during
-	 * cold construction or Restart. Cold/Restart reset
-	 * entry points differ only in PRAM retention and the restart-only frontend
-	 * shadow hook; neither accepts a second topology selector or callback bag. */
+	 * cold construction or Restart. */
 	bool ConfigureCore(const NewWorldCoreConfig &config);
 	void ResetCoreCold();
 	void ResetCoreForRestart();
 	void BindCore();
-	/* Registration is deliberately split at the existing device boundaries.
-	 * This preserves the established bus order while later S2 slices move ATI
-	 * and PCI behind the composition object. Each phase is
-	 * one-shot: MMIOBus has no rollback, so retrying after a partial failure
-	 * would create duplicate regions and conceal the original construction bug. */
 	bool RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config);
 	bool ConfigureStorage(const NewWorldStorageConfig &config);
 	void ResetStorage();
@@ -313,6 +364,32 @@ public:
 	void BindAwacsIRQs();
 	bool RegisterAwacsMMIO(const NewWorldAwacsMMIOConfig &config);
 	void AwacsServiceTick();
+	// ATI Rage128/R100 probe + PM4/VBlank lifecycle.
+	bool ConfigureAti(const NewWorldAtiConfig &config);
+	void ResetAti();
+	void BindAti();
+	bool RegisterAtiMMIO(const NewWorldAtiMMIOConfig &config);
+	void AtiVBlankTick();
+	void QuiesceAti();
+	// Apple UniNorth GMAC Ethernet + optional PCI I/O master-abort window.
+	bool ConfigureGmac(const NewWorldGmacConfig &config);
+	void ResetGmac();
+	void BindGmac();
+	bool RegisterGmacMMIO(const NewWorldGmacMMIOConfig &config);
+	// Dual UniNorth PCI / AGP config roots.
+	bool ConfigurePci(const NewWorldPciConfig &config);
+	void ResetPci();
+	bool RegisterPciMMIO(const NewWorldPciMMIOConfig &config);
+	// PCI shared-IRQ wire-OR state (source 0x1d: 00:0e.0 Display + 00:1a.0 OHCI).
+	uint32_t PciSharedInta2State() const;
+	bool pci_shared_display_level() const { return pci_shared_display_level_; }
+	bool pci_shared_usb_level() const { return pci_shared_usb_level_; }
+	void SetDisplayIRQEdge(bool asserted);
+	void SetUsbIRQEdge(bool asserted);
+	void SetAtiIRQEdge(bool asserted);
+	void SetGmacIRQEdge(bool asserted);
+	void SyncPciSharedIRQLevels(bool display_asserted, bool usb_asserted);
+	void ResetPciSharedIRQs();
 	/* The scheduler remains a host service, but timer identities are machine
 	 * lifecycle state. Configure once after device topology, then use the same
 	 * idempotent Start/Stop pair for cold boot, Restart, shutdown, and atexit. */
@@ -379,6 +456,19 @@ public:
 	AwacsDevice &awacs() { return awacs_; }
 	DbdmaChannel &awacs_tx_dbdma() { return awacs_tx_dbdma_; }
 	DbdmaChannel &awacs_rx_dbdma() { return awacs_rx_dbdma_; }
+	AtiRage128ProbeDevice &ati_rage128_probe() { return *ati_rage128_; }
+	const AtiRage128ProbeDevice &ati_rage128_probe() const { return *ati_rage128_; }
+	bool ati_enabled() const { return ati_configured_ && ati_config_.enabled; }
+	bool ati_agp_topology_enabled() const { return ati_configured_ && ati_config_.agp_topology_enabled; }
+	Gmac &gmac() { return gmac_; }
+	const Gmac &gmac() const { return gmac_; }
+	bool gmac_enabled() const { return gmac_configured_ && gmac_config_.enabled; }
+	PciConfigDevice &pci_config() { return pci_config_; }
+	const PciConfigDevice &pci_config() const { return pci_config_; }
+	PciConfigDevice &pci_agp_config() { return pci_agp_config_; }
+	const PciConfigDevice &pci_agp_config() const { return pci_agp_config_; }
+	bool pci_scan_enabled() const { return pci_configured_ && pci_config_spec_.scan_enabled; }
+	bool agp_topology_enabled() const { return pci_configured_ && pci_config_spec_.agp_topology_enabled; }
 	NewWorldBackendInfo AtaBackendInfo() const;
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
@@ -419,9 +509,24 @@ private:
 	static void USBPointerResetLocked(void *opaque);
 	static void AwacsProducerLocked(void *opaque);
 	static void AwacsProducerStopLocked(void *opaque);
+	static void AtiProducerLocked(void *opaque);
+	static void AtiQuiesceLocked(void *opaque);
+	static void AtiProducerStopLocked(void *opaque);
+	static void DisplayIRQEdgeThunk(void *opaque, bool asserted);
+	static void UsbIRQEdgeThunk(void *opaque, bool asserted);
+	static void AtiIRQEdgeThunk(void *opaque, bool asserted);
+	static void GmacIRQEdgeThunk(void *opaque, bool asserted);
+	static void PciSharedIrqUpdateLocked(void *opaque);
+	static void PciSharedIrqResetLocked(void *opaque);
+	static void PciSharedIrqSyncLocked(void *opaque);
+	static void GmacIRQInputLocked(void *opaque);
+	static void GmacResetLocked(void *opaque);
+	static void GmacBindIRQLocked(void *opaque);
 	void ResetUSBState(bool trace_unavailable = false);
 	bool AllConfiguredUSBPortsAttached() const;
 	void UpdateUSBFrameCadenceLocked(bool activity);
+	void ApplyAtiStaticConfig();
+	void ApplyPciConfigState();
 
 	SCC8530 scc_;
 	VIA6522 via_;
@@ -520,6 +625,34 @@ private:
 	MMIODevice awacs_mmio_;
 	MMIODevice awacs_tx_dbdma_mmio_;
 	MMIODevice awacs_rx_dbdma_mmio_;
+	/* ATI Rage128/R100, GMAC, dual PCI config roots, and PCI shared-IRQ state (#925 / #98 4C). */
+	std::unique_ptr<AtiRage128ProbeDevice> ati_rage128_;
+	bool ati_configured_;
+	bool ati_mmio_registration_attempted_;
+	NewWorldAtiConfig ati_config_;
+	uint32_t ati_vblank_timer_;
+	uint64_t ati_vblank_deadline_ns_;
+	MMIODevice ati_bar2_mmio_;
+	MMIOAliasDevice ati_bar1_alias_;
+	MMIODevice ati_bar1_alias_mmio_;
+	Gmac gmac_;
+	bool gmac_configured_;
+	bool gmac_mmio_registration_attempted_;
+	NewWorldGmacConfig gmac_config_;
+	MMIODevice gmac_mmio_;
+	MMIODevice pci_io_abort_mmio_;
+	PciConfigDevice pci_config_;
+	PciConfigDevice pci_agp_config_;
+	bool pci_configured_;
+	bool pci_mmio_registration_attempted_;
+	NewWorldPciConfig pci_config_spec_;
+	MMIODevice pci_iack_mmio_;
+	MMIODevice pci_addr_mmio_;
+	MMIODevice pci_data_mmio_;
+	MMIODevice agp_addr_mmio_;
+	MMIODevice agp_data_mmio_;
+	bool pci_shared_display_level_;
+	bool pci_shared_usb_level_;
 };
 
 #endif

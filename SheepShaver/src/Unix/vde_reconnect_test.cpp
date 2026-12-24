@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "../../../shared/Unix/vde_reconnect.h"
+#include "vde_reconnect.h"
 
 int main()
 {

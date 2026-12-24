@@ -33,6 +33,7 @@
 #include "openfirmware_ci.h"
 #include <algorithm>
 #include "trampoline_loader.h"   /* TRAMP_SHIM_ENTRY (macro only — no link dep) */
+#include "ns_diagnostics_gate.h"
 #include "machine_profile.h"     /* S40 stage-1: MachineProfileIsNewWorld() */
 #include "dev_pci_config.h"      /* #331 measured ATI identity probe */
 #include "dev_gmac.h"            /* #2670 GMAC station address shared with the model */
@@ -125,8 +126,7 @@ static const uint8_t sheep_video_ndrv[] = {
  * ------------------------------------------------------------------------- */
 static bool video_ndrv_inline_escape_on(void)
 {
-	const char *value = getenv("NS_VIDEO_INLINE_ESCAPE");
-	return value && strcmp(value, "1") == 0;
+	return MachineVideoInlineEscapeEnabled();
 }
 
 static const uint8_t *video_ndrv_blob(void)
@@ -581,15 +581,14 @@ static const uint8_t IRQ_IDE2_DMA_EDGE[16] = {0,0,0,0x0d, 0,0,0,1,
                                              0,0,0,0x0e, 0,0,0,0};          /* level, edge */
 static bool ofci_atapi_dma_on(void)
 {
-	const char *e = getenv("NS_M18_ATAPI_DMA");
 	/* Default on (2026-10-24); must agree with dev_ata.cpp atapi_dma_from_env().
 	 * Only an explicit "1" or unset is on; "0" and refused values stay level. */
-	return !e || strcmp(e, "1") == 0;
+	return MachineAtapiDmaEnabled();
 }
 static bool ofci_ata_disk_dma_on(void)
 {
 	/* Shares ATA_DISK_DMA_DEFAULT and parsing with dev_ata.cpp disk_dma_from_env(). */
-	return AtaDiskDmaEnvEnabled(getenv(ATA_ENV_DISK_DMA));
+	return MachineAtaDiskDmaEnabled();
 }
 static const uint8_t CELL_TWO_IC[4]  = {0,0,0,2};   /* #interrupt-cells = 2 */
 static const uint8_t CELL_ZERO_IC[4] = {0,0,0,0};   /* #address-cells   = 0 */
@@ -697,8 +696,7 @@ static int disk_bootdev_on(void)
 {
 	static int cached = -1;
 	if (cached < 0) {
-		const char *e = getenv("NS_M18_DISK_BOOTDEV");
-		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		cached = MachineDiskBootdevEnabled() ? 1 : 0;
 	}
 	return cached;
 }
@@ -716,7 +714,7 @@ bool of_ci_ii_boot_disk_startlib_on(void)
 	static int cached = -1;
 	if (cached < 0)
 		cached = (MachineEnvFlag("NS_II_BOOT_DISK_HLE") && MachineProfileIsNewWorld() &&
-		          !MachineEnvValueIsOff(getenv("NS_II_BOOT_DISK_STARTLIB"))) ? 1 : 0;
+		          MachineIiBootDiskStartlibEnabled()) ? 1 : 0;
 	return cached;
 }
 
@@ -945,8 +943,7 @@ static int ofci_display_on(void)
 {
 	static int cached = -1;
 	if (cached < 0) {
-		const char *e = getenv("NS_M18_OFCI_DISPLAY");
-		cached = ((e && *e && strcmp(e, "0") != 0) ||
+		cached = (MachineOfciDisplayEnabled() ||
 		          MachineNativeDisplayEnabled()) ? 1 : 0;
 	}
 	return cached;
@@ -974,9 +971,7 @@ static int ofci_display_pci_on(void)
 {
 	static int cached = -1;
 	if (cached < 0) cached = ofci_display_device_on() ||
-	                         (getenv("NS_M18_DISPLAY_PCI") &&
-	                          getenv("NS_M18_DISPLAY_PCI")[0] &&
-	                          getenv("NS_M18_DISPLAY_PCI")[0] != '0');
+	                         MachineDisplayPciEnabled();
 	return cached;
 }
 
@@ -1104,9 +1099,7 @@ static int ofci_pci_scan_on(void)
 	if (cached < 0) cached = ofci_display_device_on() ||
 	                         MachineFrontierGate("NS_M18_DEV_USB") ||
 	                         ofci_gmac_on() ||
-	                         (getenv("NS_M18_PCI_SCAN") &&
-	                          getenv("NS_M18_PCI_SCAN")[0] &&
-	                          getenv("NS_M18_PCI_SCAN")[0] != '0');
+	                         MachinePciScanEnabled();
 	return cached;
 }
 
@@ -1276,8 +1269,7 @@ static int ofci_compat_drivers_on(void)
 	if (!ofci_compat_pilot_on()) return 0;
 	static int cached = -1;
 	if (cached < 0) {
-		const char *e = getenv("NS_M18_OFCI_COMPAT_DRIVERS");
-		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		cached = MachineOfciCompatDriversEnabled() ? 1 : 0;
 	}
 	return cached;
 }
@@ -1634,9 +1626,7 @@ static int extract_keylargo_ata_driver_parcel(uint8_t **pef_out, uint32_t *pef_l
 static int ofci_keylargo_ata_parcel_on(void)
 {
 	static int cached = -1;
-	if (cached < 0) cached = (getenv("NS_M18_KEYLARGO_ATA_PARCEL") &&
-	                          getenv("NS_M18_KEYLARGO_ATA_PARCEL")[0] &&
-	                          getenv("NS_M18_KEYLARGO_ATA_PARCEL")[0] != '0') ? 1 : 0;
+	if (cached < 0) cached = MachineKeylargoAtaParcelEnabled() ? 1 : 0;
 	return cached;
 }
 
@@ -1758,9 +1748,7 @@ static int extract_cofb_display_driver_parcel(uint8_t **pef_out, uint32_t *pef_l
 static int ofci_cofb_parcel_on(void)
 {
 	static int cached = -1;
-	if (cached < 0) cached = (getenv("NS_M18_COFB_PARCEL") &&
-	                          getenv("NS_M18_COFB_PARCEL")[0] &&
-	                          getenv("NS_M18_COFB_PARCEL")[0] != '0') ? 1 : 0;
+	if (cached < 0) cached = MachineCofbParcelEnabled() ? 1 : 0;
 	return cached;
 }
 
@@ -1926,8 +1914,7 @@ static int ofci_escc_topology_on(void)
 {
 	static int cached = -1;
 	if (cached < 0) {
-		const char *e = getenv("NS_M18_OFCI_ESCC_TOPOLOGY");
-		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		cached = MachineOfciEsccTopologyEnabled() ? 1 : 0;
 	}
 	return cached;
 }
@@ -1949,8 +1936,7 @@ static int ofci_claim_topdown_on(void)
 {
 	static int cached = -1;
 	if (cached < 0) {
-		const char *e = getenv("NS_M18_OFCI_CLAIM_TOPDOWN");
-		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;   /* default OFF */
+		cached = MachineOfciClaimTopdownEnabled() ? 1 : 0;   /* default OFF */
 	}
 	return cached;
 }
@@ -2034,15 +2020,13 @@ static int disk_serve_on(void)
 {
 	static int cached = -1;
 	if (cached < 0) {
-		const char *e = getenv("NS_M18_DISK_SERVE");
-		cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+		cached = MachineDiskServeEnabled() ? 1 : 0;
 	}
 	return cached;
 }
 static const char *disk_iso_path(void)
 {
-	const char *e = getenv("NS_M18_DISK_ISO");
-	return (e && *e) ? e : NULL;
+	return MachineDiskIsoPathRaw();
 }
 /* Is this node the OF-served boot volume? Only a disk node matches; cdrom@0
  * ("cdrom") and every other node do not. */
@@ -2087,6 +2071,7 @@ static uint32_t disk_serve_bytes(uint64_t offset, uint32_t len, void *dst)
  * set. This is L1's falsifiable gate; it does NOT enable any boot behavior. */
 static void disk_serve_selftest(void)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int done = 0;
 	if (done) return;
 	done = 1;
@@ -2125,6 +2110,7 @@ static void disk_serve_selftest(void)
 	        "[DISK-SELFTEST] %s -- DDR 'ER'=%d APM 'PM'=%d Apple_HFS@blk=%u MDB 'BD'=%d vol='%s'\n",
 	        ok ? "PASS" : "FAIL", er, pm_ok, hfs_start, bd,
 	        disk_iso_path() ? disk_iso_path() : "<missing NS_M18_DISK_ISO>");
+#endif
 }
 
 static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bool raw_nvram = false)
@@ -2214,7 +2200,7 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		        "identity; NS_II_BOOT_DISK_STARTLIB=0 restores the profile bootpath)\n",
 		        II_HLE_DISK_BOOTPATH);
 	} else if (disk_bootdev_on()) {
-		const char *bp = getenv("NS_M18_OFCI_BOOTPATH");
+		const char *bp = MachineOfciBootpathRaw();
 		node_add_str(chosen, "bootpath", (bp && *bp) ? bp : BOOTPATH_DISK);
 	} else
 		node_add_cells(chosen, "bootpath", CELL_ZERO_PLACEHOLDER(), 4);
@@ -2889,7 +2875,7 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		// Describe only what dev_awacs.cpp models: one speaker that is always on (mask 0
 		// matches any sense bits). It has no jacks, amplifier controls or subwoofer, and its
 		// receive channel returns silence, so no recording source is offered. The optional
-		// host microphone is a separate driver (shared/audio.cpp).
+		// host microphone is a separate driver (SheepShaver/src/audio.cpp).
 		// The list is NUL-separated and needs an empty entry at the end: Apple's Audio
 		// Extension otherwise reads past it.
 		static const char SND_OBJECTS[] =
@@ -3042,8 +3028,7 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 	 * 0xF3021000, not in this aperture; that config is UNMEASURED with this change.  Only the
 	 * #2847 D1 HLE-disk lane was booted with it.  (Plain terms: when ATA is switched off we
 	 * stop telling Mac OS there is an ATA controller to probe.) */
-	const char *dev_ata_env = getenv("NS_M18_DEV_ATA");
-	if (dev_ata_env && dev_ata_env[0] && dev_ata_env[0] != '0' && MachineProfileIsNewWorld()) {
+	if (MachineDevAtaEnabled() && MachineProfileIsNewWorld()) {
 		node_add_cells(ata, "reg", REG_ATA, 8);
 		node_add_cells(ata, "AAPL,address", ATA_ADDRS, 8);
 		node_add_str(ata, "model", "ata-3");
@@ -3109,7 +3094,7 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		struct of_node *bootdisk = node_add_child(ata, node_new(ctx, "disk@1"));
 		node_add_str(bootdisk, "name", "disk");
 		node_add_str(bootdisk, "device_type", "block");
-		const char *bp_env = getenv("NS_M18_OFCI_BOOTPATH");
+		const char *bp_env = MachineOfciBootpathRaw();
 		fprintf(stderr, "[DISK-BOOTDEV] boot-volume block node disk@1 + /chosen "
 		        "bootpath '%s' exposed (NS_M18_DISK_BOOTDEV; serve needs "
 		        "NS_M18_DISK_SERVE)\n", (bp_env && *bp_env) ? bp_env : BOOTPATH_DISK);
@@ -3145,7 +3130,7 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 	 * per-node completion flag latches → the loop terminates (clears the
 	 * 0x50001be6 hang). The PEF is a minimal stub (no-op DoDriverIO returning
 	 * noErr); real disk I/O = stage-2 host-file bridge. */
-	if (getenv("NS_M18_NDRV_STAGE1") && MachineProfileIsNewWorld()) {
+	if (MachineNdrvStage1Enabled() && MachineProfileIsNewWorld()) {
 		node_add_prop(ata, "driver,AAPL,MacOS,PowerPC", s40_min_ndrv,
 		              (int)s40_min_ndrv_len, false);
 		fprintf(stderr, "[S40-NDRV] stage-1 'ndrv' PEF (%u bytes) attached to "
@@ -3342,8 +3327,9 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 	 * it re-parents the node's interrupt domain and could break the bridge's
 	 * interrupt-map traversal -- then AAPL,interrupts alone may keep ATI engaged
 	 * AND supply the VBL, which is the outcome #681 actually needs. */
-	if (display_device_on && MachineEnvFlag("NS_M18_VIDEO_AAPL_INTERRUPTS")) {
-		const char *mode = getenv("NS_M18_VIDEO_AAPL_INTERRUPTS");
+	if (display_device_on && !MachineEnvValueIsOff(MachineVideoAaplInterruptsRaw()) &&
+	    MachineVideoAaplInterruptsRaw() != NULL) {
+		const char *mode = MachineVideoAaplInterruptsRaw();
 		const bool want_aapl   = !(mode && strcmp(mode, "parent") == 0);
 		const bool want_parent = !(mode && strcmp(mode, "aapl") == 0);
 		/* Literals rather than the dev_openpic.h names: this translation unit
@@ -4136,7 +4122,7 @@ void of_ci_set_memory_size(of_ci_context *ctx, uint32_t ram_size)
 void of_ci_set_claim_arena(of_ci_context *ctx, uint32_t base, uint32_t limit)
 {
 	if (!ctx) return;
-	const char *env = getenv("NS_M18_CLAIM_BASE");
+	const char *env = MachineClaimBaseRaw();
 	if (env && *env) base = (uint32_t)strtoul(env, NULL, 0);
 	ctx->claim_base = ctx->claim_next = base;
 	ctx->claim_limit = limit;
@@ -4580,8 +4566,7 @@ static bool ofci_paths_on(void)
 {
 	static int v = -1;
 	if (__builtin_expect(v < 0, false)) {
-		const char *e = getenv("NS_M18_OFCI_PATHS");
-		v = (!e || strcmp(e, "0") != 0) ? 1 : 0;
+		v = MachineOfciPathsEnabled() ? 1 : 0;
 	}
 	return v != 0;
 }
@@ -5265,6 +5250,7 @@ static int of_ci_dispatch(of_ci_context *ctx, of_cell *array)
 		 * above the function-scope s_ofci_trace cache initialized further down, so it
 		 * reads the env directly -- the UNRESOLVED path is rare, so the cost is moot.) */
 		{
+#if NS_ENABLE_DIAGNOSTICS
 			const char *te = getenv("NS_OFCI_TRACE");
 			if (te && *te && strcmp(te, "0") != 0) {
 				struct of_node *mn = (n_args >= 2) ? ihandle_node(ctx, args[1]) : NULL;
@@ -5272,6 +5258,7 @@ static int of_ci_dispatch(of_ci_context *ctx, of_cell *array)
 				        "(no backing double)\n", method, (unsigned)ih,
 				        (mn && mn->name) ? mn->name : "(none)");
 			}
+#endif
 		}
 		ctx->unresolved++;
 		return OF_CI_FAIL;
@@ -5299,6 +5286,7 @@ static int of_ci_dispatch(of_ci_context *ctx, of_cell *array)
 	/* NS_OFCI_TRACE=1 (dr68k recon 2026-06-16): log every direct OF-CI call with its
 	 * key string args + (for getprop/getproplen) the result, so we can see WHICH DT
 	 * property the guest's HandleSpecialNode (0x2073a8) reads-and-fails. Default-OFF. */
+#if NS_ENABLE_DIAGNOSTICS
 	static int s_ofci_trace = -1;
 	if (__builtin_expect(s_ofci_trace < 0, false)) {
 		const char *e = getenv("NS_OFCI_TRACE");
@@ -5311,6 +5299,9 @@ static int of_ci_dispatch(of_ci_context *ctx, of_cell *array)
 			s_ofci_trace = 0;
 		g_ofci_trace_mode = s_ofci_trace;
 	}
+#else
+	static const int s_ofci_trace = 0;
+#endif
 	if (__builtin_expect(s_ofci_trace > 0, false)) {
 		/* arg0 is a PATH STRING only for finddevice; for getprop/getproplen/setprop/
 		 * nextprop it is a PHANDLE (integer) and arg1 is the property name string. */
@@ -5701,6 +5692,7 @@ static int of_ci_dispatch(of_ci_context *ctx, of_cell *array)
  * (finddevice/getprop/claim) before the /mmu phase. Default OFF = silent. */
 int of_ci_callback(of_ci_context *ctx, of_cell *array)
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int trace = -1;
 	if (trace < 0) {
 		const char *e = getenv("NS_M18_OFCI_TRACE");
@@ -5708,6 +5700,9 @@ int of_ci_callback(of_ci_context *ctx, of_cell *array)
 	}
 	if (!trace || !ctx || !array)
 		return of_ci_dispatch(ctx, array);
+#else
+	return of_ci_dispatch(ctx, array);
+#endif
 
 	char svc_copy[128];
 	const char *service = NULL;

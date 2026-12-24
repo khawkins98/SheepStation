@@ -38,7 +38,6 @@
 #include "host_mapping_probe.h"  /* #2588: [FAULT-HANDOFF] forge-page probe */
 #include "ns_instrument_guard.h" /* #1366 E2: Arming/Measure guards */
 #include "cpu/ppc/ppc-cpu.hpp"
-#include "source_route_access.h"
 #include "cpu/ppc/ppc-bitfields.hpp"
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
@@ -62,12 +61,6 @@ extern "C" void ns_jit_gap_target_observe(uint32_t, uint32_t, uint32_t,
 #include "prefs.h"
 #include "machine_profile.h"
 #include "pseudo_kernel.h"   /* #2847 PK-0 trap/sc seam */
-#include "ns_2043_pio_observer.h"
-extern "C" void ppc_2043_pio_instruction(powerpc_registers *,uint32_t,uint32_t,uint32_t);
-extern "C" void ppc_2043_pio_read_caller(uint64_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-extern "C" void ppc_2043_pio_fault(uint32_t,uint32_t);
-extern "C" void ppc_2043_cdef_loaded_byte(uint32_t,uint32_t,uint32_t,
- uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 #include "ns_2337_shutdown_history.h"
 #include "ns_chrp_transition_observer.h"
 #include "ns_native_transition_observer.h"
@@ -135,15 +128,12 @@ extern uint32 PVR;
 #include "trampoline_loader.h"     /* #2927 WP2: v02.28-only relocation classification */
 #include "ns_architecture.h"       /* #3256 arena-poll scope */
 #include "ns_guest_vm.h"            /* #3451: the published guest VM policy */
-#include "vm_first_interp_shadow_scalar_load_receipt.h"
 #include "ns_actual_tail_scalar.h"
 #include "ns_lodr_value_journal.h"
 #include "ns_nk_copy_dsisr_trace.h"   /* #1170 Task-1.0: read-only DSISR-at-fault diagnostic */
 #include "ns_htab_pte_snapshot_trace.h" /* #1170 Task-1a: HTAB/PTE fingerprint verification instrument */
 #include "ns_nk_copy_access.h"        /* #1170 Task-1: fault-chain admission/closure classifier (pure logic) */
 #include "../../../guest_data_mmu_live_platform.h" /* GuestDataMmuCpuSnapshot for ns_nk_copy_access's CPU/PML check */
-extern "C" void ns_post_mr_syscall(powerpc_registers *, uint32_t);
-extern "C" void ns_post_mr_fe01_candidate(uint32_t);
 extern "C" void ppc_jit_dump_trace_ring(void);   /* S3 divergence trace (gated diagnostic) */
 /* #142: live BAT shadow-arena hook (defined in main_unix.cpp, Apple arm64 only;
  * no-op elsewhere). Gated NS_M18_BAT_ARENA, DEFAULT-ON on the
@@ -156,7 +146,6 @@ extern "C" uint64_t ns_m18_natmem_emu_base;
 #include <mach/mach_vm.h>
 #endif
 extern "C" uint64_t ns_m18_natmem_logical_base;
-extern "C" bool ns_vm_activation_owns_published_shadow();
 
 /* #1665 F1: every rejection inside ns_v0213_mp_pool_logical_page() used to be a
  * bare `return page;` -- no log, no counter.  That is indistinguishable from
@@ -984,7 +973,6 @@ if (ns_stub_on()) {
 				 * [0x10060000,0x10070000) = DURING the FE01 MixedMode excursion. pc()=srr0. A
 				 * late KCall#1 (slot 1, pc=0x6806e8c4) => (D) reaches KCall#1; NO trap => the
 				 * excursion branches direct to the panic-halt (not a clean KCall#1). Bounded. */
-				ns_post_mr_fe01_candidate(opcode);
 				{
 					static int s0 = -1;
 					if (s0 < 0) s0 = (getenv("NS_M18_TRACE_SRR0") && MachineProfileIsNewWorld()) ? 1 : 0;
@@ -2861,8 +2849,7 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 				ns_edp_redirect_count[NS_EDP_REDIRECT_W_A]
 					[ns_m18_vm_shadow_active_flag != 0]++;
 				const uint32 live_ea = ns_edp_redirect_live_edp + (uint32)edp_off;
-				return ns_source_route_selected((uint8 *)(VMBaseDiff + (uintptr)live_ea),
-				       instruction_pc, msr, live_ea, width, NS_SOURCE_FORGE);
+				return (uint8 *)(VMBaseDiff + (uintptr)live_ea);
 			}
 			ns_edp_redirect_straddle[NS_EDP_REDIRECT_W_A]++;
 		}
@@ -2870,16 +2857,14 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 	if (__builtin_expect(ns_kdp_inforec_alias_live_kdp != 0, 0)) {
 		uint32_t live_pa = 0;
 		if (ns_kdp_inforec_alias_map(ns_kdp_inforec_alias_live_kdp, ea, width, &live_pa)) {
-			return ns_source_route_selected((uint8 *)(VMBaseDiff + (uintptr)live_pa),
-			       instruction_pc, msr, live_pa, width, NS_SOURCE_FORGE);
+			return (uint8 *)(VMBaseDiff + (uintptr)live_pa);
 		}
 	}
 	if (__builtin_expect(ns_irp_redirect_live_irp != 0, 0)) {
 		uint32_t live_pa = 0;
 		if (ns_irp_redirect_map(ns_irp_redirect_live_irp, ea, width, &live_pa)) {
 			ns_irp_redirect_note_interp_hit(instruction_pc, ea, live_pa, width);
-			return ns_source_route_selected((uint8 *)(VMBaseDiff + (uintptr)live_pa),
-			       instruction_pc, msr, live_pa, width, NS_SOURCE_FORGE);
+			return (uint8 *)(VMBaseDiff + (uintptr)live_pa);
 		}
 		if (ns_irp_redirect_crosses_edge(ea, width))
 			ns_irp_redirect_stats.interp_straddle++;
@@ -2897,12 +2882,10 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 	if (__builtin_expect(ns_s1_low_armed != 0, 0) && ea < s1::LOW_END) {
 		if (msr & s1::MSR_DR) {
 			++s_s1_interp_route[1];
-			return ns_source_route_selected((uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea),
-			       instruction_pc, msr, ea, width, NS_SOURCE_LOWMEM);
+			return (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea);
 		}
 		++s_s1_interp_route[0];
-		return ns_source_route_selected((uint8 *)(VMBaseDiff + (uintptr)ea),
-		       instruction_pc, msr, ea, width, NS_SOURCE_LOWMEM);
+		return (uint8 *)(VMBaseDiff + (uintptr)ea);
 	}
 #endif
 	/* The 68k DR arena is emulator-owned code whose operands already name the
@@ -2918,11 +2901,11 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 		const NsVmShadowActiveGeometry g = ns_m18_vm_shadow_geometry;
 		if (NsVmArenaInstructionPc(instruction_pc) &&
 		    NsVmShadowSubpageTailContains(g, msr, ea, width))
-			return ns_source_route_selected((uint8 *)(uintptr_t)(g.tail_host_base +
-			       (uint64_t)(ea - (g.ea + g.size))),instruction_pc,msr,ea,width,NS_SOURCE_TAIL);
+			return (uint8 *)(uintptr_t)(g.tail_host_base +
+			       (uint64_t)(ea - (g.ea + g.size)));
 	}
 	if (emu_realm_active && NsVmArenaInstructionPc(instruction_pc))
-		return ns_source_route_selected((uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea),instruction_pc,msr,ea,width,NS_SOURCE_ARENA_EMU);
+		return (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea);
 	/* #2041: IRP-alias collateral.  On a 16 KiB host the IRP alias could only be
 	 * installed as a whole granule, so NATMEM_EMU 0x68ff5000..0x68ff7fff (measured
 	 * layout) now shows live NK pages while NATMEM still holds the forge cells that
@@ -2936,8 +2919,7 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 	    __builtin_expect(ns_m18_irp_collateral.hi != 0, 0) &&
 	    NsVmAliasCollateralContains(ns_m18_irp_collateral, ea, width)) {
 		++ns_m18_irp_collateral_routes[0];
-		return ns_source_route_selected((uint8 *)(VMBaseDiff + (uintptr)ea),
-		       instruction_pc, msr, ea, width, NS_SOURCE_FORGE);
+		return (uint8 *)(VMBaseDiff + (uintptr)ea);
 	}
 	/* ROM helpers also consume forge KDP/EDP/Hnfo records through the established
 	 * [68ff0000,69000000) pointer realm. This data aperture is separate from the
@@ -2955,7 +2937,7 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 				fprintf(stderr, "[FORGE-BYPASS-MISMATCH] pc=%08x ea=%08x width=%u "
 				        "consulted_pa=%08x\n", instruction_pc, ea, width, consulted_pa);
 		}
-		return ns_source_route_selected((uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea),instruction_pc,msr,ea,width,NS_SOURCE_FORGE);
+		return (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea);
 	}
 	/* ROM helpers can access 68k low-memory globals while executing outside the
 	 * arena. The private EMU overlay owns exactly [0,3000); keep page-zero PPC
@@ -2975,7 +2957,7 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 				fprintf(stderr, "[LOWMEM-BYPASS-MISMATCH] pc=%08x ea=%08x width=%u "
 				        "consulted_pa=%08x\n", instruction_pc, ea, width, consulted_pa);
 		}
-		return ns_source_route_selected((uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea),instruction_pc,msr,ea,width,NS_SOURCE_LOWMEM);
+		return (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea);
 	}
 	/* Publication writes the geometry before setting this boot-lifetime flag and
 	 * never tears an active mapping down. The direct snapshot avoids a function
@@ -2987,11 +2969,11 @@ static inline uint8 *ppc_data_shadow_address(uint32 instruction_pc, uint32 msr,
 		 * canonical route above; never fall through to a coarse EMU alias. */
 		if (g.mode == NS_VM_SHADOW_ACTIVE_SUBPAGE &&
 		    NsVmShadowUseEmu(g, msr, ea, width))
-			return ns_source_route_selected(NULL,instruction_pc,msr,ea,width,NS_SOURCE_SUBPAGE_FALLTHROUGH);
+			return NULL;
 		if (NsVmShadowUseEmu(g, msr, ea, width))
-			return ns_source_route_selected((uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea),instruction_pc,msr,ea,width,NS_SOURCE_SHADOW_EMU);
+			return (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + ea);
 	}
-	return ns_source_route_selected(NULL,instruction_pc,msr,ea,width,NS_SOURCE_FALLBACK);
+	return NULL;
 }
 
 static inline NsVmArenaShadowPlanStatus ppc_data_arena_shadow_pointers(uint32 instruction_pc,
@@ -3227,119 +3209,6 @@ static inline void ns_actual_tail_scalar_client_end()
 		s_actual_tail_context.valid = false;
 }
 
-static NsVmFirstInterpShadowScalarLoadReceipt
-	s_vm_first_interp_shadow_scalar_load_receipt;
-
-struct NsVmFirstInterpShadowScalarLoadClientContext {
-	bool valid;
-	NsVmFirstInterpShadowScalarClientCapture capture;
-};
-
-static NsVmFirstInterpShadowScalarLoadClientContext
-	s_vm_first_interp_shadow_scalar_load_client_context = {};
-
-static inline bool ns_vm_first_interp_shadow_scalar_load_enabled()
-{
-	static int enabled = -1;
-	if (enabled < 0) {
-		const char *v = getenv("NS_M18_FIRST_INTERP_SHADOW_SCALAR_LOAD");
-		enabled = v && strcmp(v, "1") == 0 ? 1 : 0;
-	}
-	return enabled == 1;
-}
-
-static inline void ns_vm_first_interp_shadow_scalar_load_client_begin(
-	uint32 instruction_pc, uint32 r16, uint32 r24, uint32 ppc_opcode)
-{
-	if (!ns_vm_first_interp_shadow_scalar_load_enabled())
-		return;
-	/* Prepare and, when authenticated, copy the optional client opcode before
-	 * claim().  A rejected span can never consume the one-shot or leave a
-	 * partially emitted receipt line. */
-	s_vm_first_interp_shadow_scalar_load_client_context.capture =
-		NsVmFirstInterpShadowScalarCapture(r16, r24, instruction_pc, ppc_opcode,
-			ns_m18_natmem_emu_base, RAMBase, RAMSize);
-	s_vm_first_interp_shadow_scalar_load_client_context.valid = true;
-}
-
-static inline void ns_vm_first_interp_shadow_scalar_load_client_end()
-{
-	s_vm_first_interp_shadow_scalar_load_client_context.valid = false;
-}
-
-static inline void ppc_data_first_interp_shadow_scalar_load_receipt(
-	uint32 instruction_pc, uint32 msr, uint32 ea, uint32 width, bool reversed,
-	uint64 value, const uint8 *bytes, const NsVmArenaShadowByteRoute *route)
-{
-	if (!ns_vm_first_interp_shadow_scalar_load_enabled())
-		return;
-	const NsVmFirstInterpShadowScalarLoadClientContext &client =
-		s_vm_first_interp_shadow_scalar_load_client_context;
-	/* An exact handler match makes the client opcode part of authentication.
-	 * If its checked fetch was unavailable, leave the one-shot armed for a
-	 * later complete receipt instead of banking a partial semantic row. */
-	if (client.valid &&
-	    client.capture.status != NS_VM_FIRST_SCALAR_CLIENT_AUTHENTICATED &&
-	    client.capture.status != NS_VM_FIRST_SCALAR_CLIENT_RAW_ONLY_HANDLER_MISMATCH) {
-		static bool unavailable_emitted = false;
-		if (!unavailable_emitted) {
-			unavailable_emitted = true;
-			const NsVmFirstInterpShadowScalarClientCapture &c = client.capture;
-			fprintf(stderr, "[FIRST-INTERP-SHADOW-SCALAR-LOAD-CLIENT-UNAVAILABLE] "
-			        "pc=%08x raw_r16=%08x raw_r24=%08x reason=%s "
-			        "receipt_one_shot_consumed=0\n", instruction_pc,
-			        c.raw_r16, c.raw_r24,
-			        c.status == NS_VM_FIRST_SCALAR_CLIENT_UNAVAILABLE_NATMEM_EMU
-			          ? "natmem-emu-unavailable" :
-			        c.status == NS_VM_FIRST_SCALAR_CLIENT_UNAVAILABLE_R24_UNDERFLOW
-			          ? "r24-underflow" : "r24-minus-2-outside-ram-span");
-		}
-		return;
-	}
-	if (!s_vm_first_interp_shadow_scalar_load_receipt.claim(true,
-	        ns_vm_activation_owns_published_shadow(), true, true))
-		return;
-
-	/* Log the exact buffer already copied for this interpreted scalar result,
-	 * not a second backing read or a speculative scan. The arena route precedes
-	 * the canonical data-MMU transaction, so an
-	 * architectural PA is honestly unavailable here instead of being guessed
-	 * from host pointer arithmetic. */
-	fprintf(stderr, "[FIRST-INTERP-SHADOW-SCALAR-LOAD] pc=%08x ea=%08x width=%u msr=%08x "
-	        "plan=READY pa=unavailable pa_reason=arena-route-precedes-canonical "
-	        "reversed=%u value=%016llx bytes=", instruction_pc, ea, width, msr,
-	        reversed ? 1u : 0u, (unsigned long long)value);
-	for (uint32 i = 0; i < width; ++i)
-		fprintf(stderr, "%02x", bytes[i]);
-	fprintf(stderr, " owners=");
-	for (uint32 i = 0; i < width; ++i)
-		fprintf(stderr, "%c", route[i].owner == NS_VM_ARENA_SHADOW_BODY ? 'B' :
-		        route[i].owner == NS_VM_ARENA_SHADOW_TAIL ? 'T' : 'E');
-	if (client.valid) {
-		const NsVmFirstInterpShadowScalarClientCapture &c = client.capture;
-		fprintf(stderr, " raw_r16=%08x raw_r24=%08x ", c.raw_r16, c.raw_r24);
-		if (c.status == NS_VM_FIRST_SCALAR_CLIENT_AUTHENTICATED)
-			fprintf(stderr, "dr_a0=%08x dr_r24_prefetch=%08x client_68k_pc=%08x "
-			        "client_68k_opcode=%04x client_68k_opcode_view=natmem-emu-r24-minus-2 ",
-			        c.raw_r16, c.raw_r24, c.canonical_68k_pc, c.opcode_68k);
-		else if (c.status == NS_VM_FIRST_SCALAR_CLIENT_RAW_ONLY_HANDLER_MISMATCH)
-			fprintf(stderr, "dr_client=unavailable dr_client_reason=handler-mismatch ");
-		else
-			fprintf(stderr, "dr_client=unavailable dr_client_reason=%s ",
-			        c.status == NS_VM_FIRST_SCALAR_CLIENT_UNAVAILABLE_NATMEM_EMU
-			          ? "natmem-emu-unavailable" :
-			        c.status == NS_VM_FIRST_SCALAR_CLIENT_UNAVAILABLE_R24_UNDERFLOW
-			          ? "r24-underflow" : "r24-minus-2-outside-ram-span");
-		fprintf(stderr, "ppc_exec_word=%08x ppc_exec_view=decoder-argument ",
-		        c.ppc_opcode);
-	} else {
-		fprintf(stderr, " client_context=unavailable "
-		        "client_context_reason=non-generic-scalar-caller ");
-	}
-	fprintf(stderr, " transaction=startvm shadow=authenticated one_shot=1 "
-	        "no_guest_write=1\n");
-}
-
 static inline bool ppc_data_arena_shadow_ready_or_fatal(
 	NsVmArenaShadowPlanStatus status, uint32 instruction_pc, uint32 msr,
 	uint32 ea, uint32 width)
@@ -3406,8 +3275,6 @@ static inline bool ppc_data_arena_shadow_read(uint32 instruction_pc,
 		s_actual_tail_scalar_lock.unlock();
 	}
 	ns_shadow_access_interp_served(route, width);
-	ppc_data_first_interp_shadow_scalar_load_receipt(
-		instruction_pc, msr, ea, width, reversed, *value, bytes, route);
 	return true;
 }
 
@@ -3492,7 +3359,6 @@ static inline bool ppc_data_mmio_read(uint32 instruction_pc, uint32 msr, uint32 
 	const MMIOBusSpanClass cls = ppc_data_mmio_span(ea, width, &span);
 	if (cls == MMIO_SPAN_ABSENT)
 		return false;
-	const uint64_t pio_before=ns_2043_pio_enabled() ? ns_2043_pio_generation() : 0;
 	{
 		MMIOAccessPCScope pc_scope(instruction_pc, "interp");
 		if (cls != MMIO_SPAN_RESOLVED || width > 8 ||
@@ -3504,8 +3370,6 @@ static inline bool ppc_data_mmio_read(uint32 instruction_pc, uint32 msr, uint32 
 		else if (width == 4) *out = __builtin_bswap32(static_cast<uint32>(*out));
 		else if (width == 8) *out = __builtin_bswap64(*out);
 	}
-	if (ns_2043_pio_enabled())
-		ppc_2043_pio_read_caller(pio_before,instruction_pc,ea,msr,width,(uint32)*out);
 	return true;
 }
 
@@ -8215,6 +8079,7 @@ extern "C" void ns_xlate_request_jit_flush(uint32_t level)
 static void ns_xlate_jit_tlb_clear(void);
 static bool ns_xlate_prime_needs_staging(uint32_t addr, uint32_t len);
 static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, uint32_t *out_pa);
+static int ns_xlate_vmgb_precheck_access(uint32_t addr, uint32_t len, int access, int *out_reason, uint32_t *out_pa);
 /* #2967 NS_TEST_JIT_FLUSH_GAP fixture only: forces the alias re-check's answer (1 = alias where
  * it was, 0 = moved); -1 = production (the real translation decides). */
 static int s_xl_test_alias_ok = -1;
@@ -8404,6 +8269,7 @@ extern "C" bool ns_xlate_try_arm(uint32 msr, uint32 pc, const char *lane)
 	fflush(stderr);
 	DiskSetSpanStagingHook(ns_xlate_prime_needs_staging);   /* review gap 3 */
 	vmgb_hle_span_precheck = ns_xlate_vmgb_precheck;
+	vmgb_hle_span_precheck_access = ns_xlate_vmgb_precheck_access;
 	/* B-prime JIT lane: blocks translated before arming carry no TLB overlay. */
 	memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
 	ns_xlate_jit_tlb_clear_meta();
@@ -8997,7 +8863,7 @@ static bool ns_xlate_prime_needs_staging(uint32_t addr, uint32_t len)
  * (RAM) sits inside a guest-VM logical space: discontiguous or unresolved pages become a
  * clean VMGB refusal so ns_hle_guest_fields_ok() can retry page-by-page and span callers
  * can refuse/stage instead of hitting ns_xlate_hle_host()'s fail-stop. */
-static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, uint32_t *out_pa)
+static int ns_xlate_vmgb_precheck_access(uint32_t addr, uint32_t len, int access, int *out_reason, uint32_t *out_pa)
 {
 	if (!ns_xlate_hle_scope)
 		return 1;
@@ -9009,10 +8875,12 @@ static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, 
 	if (MMIOApertureSpanInRange(addr, span) ||
 	    (mmio_bus_active && MMIOBusSpanIntersects(addr, span)))
 		return 1;
+	const bool want_write = (access == VMGB_ACCESS_WRITE || access == VMGB_ACCESS_READWRITE);
 	uint8_t *h = 0;
 	uint32_t pa0 = 0;
-	const guest_tlb_resolve_status_t s0 =
-		guest_xlate_hle_resolve(addr, false, ns_xlate_page_list_cb, &h, &pa0);
+	const guest_tlb_resolve_status_t s0 = want_write
+		? guest_xlate_hle_resolve_flat(addr, true, ns_xlate_flat_page_list_info_cb, NULL, &h, &pa0)
+		: guest_xlate_hle_resolve(addr, false, ns_xlate_page_list_cb, &h, &pa0);
 	if (s0 == GUEST_TLB_RESOLVE_APERTURE)
 		return 1;
 	if (!ns_xl_resolve_served(s0)) {
@@ -9027,8 +8895,9 @@ static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, 
 		for (uint64_t page = (uint64_t)(addr & 0xfffff000u) + 0x1000u; page < end; page += 0x1000u) {
 			uint8_t *h2 = 0;
 			uint32_t pa2 = 0;
-			const guest_tlb_resolve_status_t s2 =
-				guest_xlate_hle_resolve((uint32_t)page, false, ns_xlate_page_list_cb, &h2, &pa2);
+			const guest_tlb_resolve_status_t s2 = want_write
+				? guest_xlate_hle_resolve_flat((uint32_t)page, true, ns_xlate_flat_page_list_info_cb, NULL, &h2, &pa2)
+				: guest_xlate_hle_resolve((uint32_t)page, false, ns_xlate_page_list_cb, &h2, &pa2);
 			const uint32_t want = (pa0 & 0xfffff000u) + (uint32_t)(page - (addr & 0xfffff000u));
 			if (!ns_xl_resolve_served(s2) || pa2 != want) {
 				if (out_reason)
@@ -9042,6 +8911,10 @@ static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, 
 	if (out_pa)
 		*out_pa = pa0;
 	return 2;
+}
+static int ns_xlate_vmgb_precheck(uint32_t addr, uint32_t len, int *out_reason, uint32_t *out_pa)
+{
+	return ns_xlate_vmgb_precheck_access(addr, len, VMGB_ACCESS_READ, out_reason, out_pa);
 }
 extern "C" void ns_xlate_host2mac_note(uint32_t result)
 {
@@ -9096,6 +8969,7 @@ extern "C" void ns_xlate_reset_boot(void)
 	newsheep::nkdr::internal::guest_isi_live_xlate_reset_boot();
 	DiskSetSpanStagingHook(nullptr);
 	vmgb_hle_span_precheck = NULL;
+	vmgb_hle_span_precheck_access = NULL;
 	ns_xlate_jit_tlb_clear();
 	ns_xlate_dcache_flush_pending = 0;
 	s_xl_jit_flush_pending = 0;
@@ -12483,9 +12357,6 @@ void powerpc_cpu::execute_loadstore(uint32 opcode)
 	const uint32 a = RA::get(this, opcode);
 	const uint32 b = RB::get(this, opcode);
 	const uint32 ea = a + b;
-	#ifdef SHEEPSHAVER
-	if (ns_2043_pio_enabled()) ppc_2043_pio_instruction(regs_ptr(),pc(),opcode,2);
-	#endif
 
 #ifdef SHEEPSHAVER
 	/* PRE_ACCESS only: observe the CPU before routing/translation or the store.
@@ -12647,7 +12518,6 @@ void powerpc_cpu::execute_loadstore(uint32 opcode)
 			}
 			if (UP)
 				RA::set(this, opcode, ea);
-			if (ns_2043_pio_enabled()) ppc_2043_pio_instruction(regs_ptr(),pc(),opcode,3);
 			increment_pc(4);
 			return;
 		}
@@ -12713,14 +12583,12 @@ void powerpc_cpu::execute_loadstore(uint32 opcode)
 			}
 			if (UP)
 				RA::set(this, opcode, ea);
-			if (ns_2043_pio_enabled()) ppc_2043_pio_instruction(regs_ptr(),pc(),opcode,3);
 			increment_pc(4);
 			return;
 		}
 
 		if (outcome.status() == GuestDsiLiveOutcomeStatus::FaultPrepared &&
 		    outcome.has_delivery_plan()) {
-			if (ns_2043_pio_enabled()) ppc_2043_pio_fault(pc(),ea);
 			const GuestDsiLiveDeliveryPlan &plan = outcome.delivery_plan();
 			if (__builtin_expect(ns_m18_2337_history_on != 0, false) &&
 			    ea >= 0x00eff000u && uint64(ea) + SZ <= 0x01000000ull)
@@ -12814,13 +12682,10 @@ void powerpc_cpu::execute_loadstore(uint32 opcode)
 	if (LD) {
 #ifdef SHEEPSHAVER
 		ns_actual_tail_scalar_client_begin(pc(), opcode, gpr(24), gpr(27));
-		ns_vm_first_interp_shadow_scalar_load_client_begin(
-			pc(), gpr(16), gpr(24), opcode);
 #endif
 		const uint32 loaded = memory_helper<SZ, RX>::load(pc(), regs().msr, ea, receipt);
 #ifdef SHEEPSHAVER
 		ns_actual_tail_scalar_client_end();
-		ns_vm_first_interp_shadow_scalar_load_client_end();
 #endif
 		operand_RD::set(this, opcode, OP::apply(loaded));
 #ifdef SHEEPSHAVER
@@ -12843,9 +12708,6 @@ void powerpc_cpu::execute_loadstore(uint32 opcode)
  if(lodr_sequence) { s_lodr_value_lock.writer_lock(); s_lodr_value.finish(lodr_sequence,gpr(lodr_context.ra)); s_lodr_value_lock.unlock(); lodr_cleanup.sequence=0; }
 #endif
 
-	#ifdef SHEEPSHAVER
-	if (ns_2043_pio_enabled()) ppc_2043_pio_instruction(regs_ptr(),pc(),opcode,3);
-	#endif
 	increment_pc(4);
 #ifdef SHEEPSHAVER
 	if (receipt)
@@ -13235,9 +13097,9 @@ static inline uint8 *ppc_data_string_fastpath_host(uint32 msr, uint32 ea, uint32
 	if (__builtin_expect(last_ea < ea || ea >= UINT32_C(0xfffff000), 0))
 		return nullptr;
 	/* Common observers active before ns_xlate_data_check / ns_xlate_served or
-	 * inside the per-byte load/store helpers.  Gating the 4 opt-in diagnostic
+	 * inside the per-byte load/store helpers.  Gating the opt-in diagnostic
 	 * observers (ns_lmwo_hook_ppc, sheepmem_data_census_requested,
-	 * ns_vm_touch_bitmap, ns_source_route_access_active) here ensures Arm 1
+	 * ns_vm_touch_bitmap) here ensures Arm 1
 	 * (Coherent XLATE DR=1) falls back to the per-byte path whenever any of
 	 * them is armed, preserving observer fidelity with zero hot-path overhead
 	 * when off.  Note g_paged_mmu_active and ns_edp_stage6_armed are NOT here:
@@ -13247,7 +13109,6 @@ static inline uint8 *ppc_data_string_fastpath_host(uint32 msr, uint32 ea, uint32
 	        ns_core99_native_engine_active() ||
 	        NsNkCopyAccessRequested() ||
 	        s_fmc_armed != 0 ||
-	        ns_2043_cdef_armed ||
 	        ns_m18_vm_shadow_active_flag != 0 ||
 	        ns_shadow_access_interp_enabled() ||
 	        ns_ct_on() ||
@@ -13256,7 +13117,6 @@ static inline uint8 *ppc_data_string_fastpath_host(uint32 msr, uint32 ea, uint32
 	        ns_lmwo_hook_ppc != 0 ||
 	        sheepmem_data_census_requested() ||
 	        ns_vm_touch_bitmap != nullptr ||
-	        ns_source_route_access_active ||
 	        NsNkCopyDsisrForceAdmitRequested(), 0))
 		return nullptr;
 	if (__builtin_expect(!ppc_data_string_mmio_absent(ea, nb), 0))
@@ -13402,7 +13262,6 @@ void powerpc_cpu::execute_load_string(uint32 opcode)
 	for (int i = 0; i < nb; i++) {
 		uint32 value;
 #ifdef SHEEPSHAVER
-		uint32_t cdef_auth=0,cdef_route=0,cdef_pa=0;
 		if (ppc_data_needs_canonical_dr1(regs_ptr(), pc(), regs().msr, ea + i, 1, VM_DATA_READ, false, opcode)) {
 			using namespace newsheep::nkdr;
 			using namespace newsheep::nkdr::internal;
@@ -13411,21 +13270,9 @@ void powerpc_cpu::execute_load_string(uint32 opcode)
 				pc(), 0);
 			PPC_CANONICAL_DR1_REQUIRE_COMPLETED(outcome, result, ea + i, 1);
 			value = static_cast<uint32>(result.load_value);
-			// Retain the actual completed transaction; a diagnostic rewalk is
-			// not evidence of which page supplied this byte.
-			if (ns_2043_cdef_armed && result.witness.authenticated()) {
-				const auto &served=result.witness.untrusted_candidate();
-				cdef_auth=1; cdef_route=static_cast<uint32>(served.route);
-				cdef_pa=served.common.resolved_pa;
-			}
 		} else
 #endif
 			value = ppc_data_read_1(pc(), regs().msr, ea + i);
-#ifdef SHEEPSHAVER
-		if (ns_2043_cdef_armed && pc()==0x6806ab18u && i<4)
-			ppc_2043_cdef_loaded_byte(pc(),ea+i,i,value,regs().msr,
-				cdef_auth,cdef_route,cdef_pa);
-#endif
 		switch (i & 3) {
 		case 0:
 			gpr(rd) = value << 24;
@@ -13513,7 +13360,6 @@ extern "C" bool ns_string_x_observers_active(void)
 	return ns_core99_native_engine_active() ||
 	       NsNkCopyAccessRequested() ||
 	       s_fmc_armed != 0 ||
-	       ns_2043_cdef_armed ||
 	       ns_m18_vm_shadow_active_flag != 0 ||
 	       ns_shadow_access_interp_enabled() ||
 	       ns_ct_on() ||
@@ -13523,7 +13369,6 @@ extern "C" bool ns_string_x_observers_active(void)
 	       sheepmem_data_census_requested() ||
 	       ns_vm_touch_bitmap != nullptr ||
 	       MachineEnvFlag("NS_VM_PAGE_CENSUS_TOUCH") ||
-	       ns_source_route_access_active ||
 	       NsNkCopyDsisrForceAdmitRequested();
 }
 
@@ -13891,7 +13736,6 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 	if (MachineProfileIsNewClassic() && PkHandleSyscall(regs_ptr()))
 		return;
 	if (MachineProfileIsNewWorld()) {
-		ns_post_mr_syscall(regs_ptr(), pc());
 		/* NS_M18_TRACE_MPSEL also covers the direct `sc` MP-services surface.
 		 * The older emul-op hook above sees only KCall#8 callers; native
 		 * MPLibrary clients (including TimeManagerLib) issue the selector in

@@ -90,7 +90,7 @@ block_cache< block_info, block_allocator >::~block_cache()
 template< class block_info, template<class T> class block_allocator >
 void block_cache< block_info, block_allocator >::initialize()
 {
-	for (int i = 0; i < HASH_SIZE; i++)
+	for (uint32 i = 0; i < HASH_SIZE; i++)
 		cache_tags[i] = NULL;
 }
 

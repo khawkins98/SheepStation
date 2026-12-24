@@ -5,6 +5,8 @@ describe("registered native manual size control", () => {
   it("preserves the native and Standard defaults", () => {
     expect(manualResizeSize("ati-resize", undefined)).toEqual({ width: 800, height: 600 });
     expect(manualResizeSize("standard-resize", undefined)).toEqual({ width: 1280, height: 720 });
+    expect(manualResizeSize("console-interaction", undefined, false)).toEqual({ width: 1280, height: 720 });
+    expect(manualResizeSize("console-interaction", undefined, true)).toEqual({ width: 800, height: 600 });
     expect(() => manualResizeSize("standard-resize", "1600x1200")).toThrow("native ATI");
   });
   it.each(["", "1600X1200", "01600x1200", "1600x1200junk", " 1600x1200", "-1600x1200", "319x240", "320x239", "2049x1200"])("refuses malformed or out-of-bounds override %j", (value) => {

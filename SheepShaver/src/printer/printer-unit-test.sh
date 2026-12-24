@@ -41,9 +41,9 @@ if [ "${PRINTER_SKIP_WIRING:-0}" != "1" ]; then
     need "$HERE/../prefs_items.cpp" '{"printer", TYPE_STRING,' "printer string pref"
     need "$HERE/../prefs_items.cpp" '{"printer_dir", TYPE_STRING,' "printer_dir string pref"
     need "$HERE/../Unix/user_strings_unix.cpp" 'NewSheep-Engine-Capability/printer/1' "printer capability marker"
-    need "$HERE/../../../shared/Unix/ether_unix.cpp" 'printer::runtime_start_from_prefs(' "EtherInit printer start"
-    need "$HERE/../../../shared/Unix/ether_unix.cpp" 'printer::runtime_restart(' "EtherResetHostTransport printer restart"
-    need "$HERE/../../../shared/Unix/ether_unix.cpp" 'printer::runtime_stop(' "ether_exit printer stop"
+    need "$HERE/../Unix/ether_unix.cpp" 'printer::runtime_start_from_prefs(' "EtherInit printer start"
+    need "$HERE/../Unix/ether_unix.cpp" 'printer::runtime_restart(' "EtherResetHostTransport printer restart"
+    need "$HERE/../Unix/ether_unix.cpp" 'printer::runtime_stop(' "ether_exit printer stop"
     # Hand-off must precede tcp_fconnect's socket() call and be outside ENABLE_SHEEPSSL.
     awk '/^int tcp_fconnect/ {f=1} f && /host_service_attach/ {a=NR} f && /socket\(AF_INET,SOCK_STREAM,0\)/ {s=NR; exit} END {exit !(a && s && a < s)}' \
         "$SLIRP/tcp_subr.c" || { echo "WIRING: host_service_attach is not before socket() in tcp_fconnect" >&2; fails=$((fails + 1)); }

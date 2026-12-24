@@ -28,7 +28,7 @@ __attribute__((noinline)) static void gs_fx_cpp_busy(uint32_t *raw, volatile uin
 #endif
 
 bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 #if !defined(__APPLE__) || !defined(__aarch64__) || defined(PPC_JIT_STANDALONE_HARNESS) || !defined(NATMEM_OFFSET)
 	(void)ram; (void)size; (void)regs;
 	fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] unsupported platform or standalone harness\n");
@@ -254,22 +254,22 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		/* Direct entry spcflags poll diamond check on arena PC. */
 		ppc_jit_aarch64_flush();
 		jit_cache_begin_write();
-		jit_code_ptr = jit_cache_wp;
-		uint32_t *poll_entry = jit_code_ptr;
+		jit.emit.code_ptr = jit_cache_wp;
+		uint32_t *poll_entry = jit.emit.code_ptr;
 		gs_r24_block_begin(poll_entry, true);
-		gs_r24_set(GS_R24_MEM_X20);
+		gs_r24_set(jit, GS_R24_MEM_X20);
 		{
 			const uint8_t r24_poll_saved = gs_r24_save();
-			emit_entry_spcflags_poll(0x68060780u);
-			gs_r24_restore(r24_poll_saved);
+			emit_entry_spcflags_poll(jit, 0x68060780u);
+			gs_r24_restore(jit, r24_poll_saved);
 		}
-		const uint32_t after_poll_off = (uint32_t)((uintptr_t)jit_code_ptr - (uintptr_t)poll_entry);
-		emit_bare_epilogue();
-		jit_cache_wp = jit_code_ptr;
-		const size_t poll_bytes = (jit_code_ptr - poll_entry) * 4u;
+		const uint32_t after_poll_off = (uint32_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)poll_entry);
+		emit_bare_epilogue(jit);
+		jit_cache_wp = jit.emit.code_ptr;
+		const size_t poll_bytes = (jit.emit.code_ptr - poll_entry) * 4u;
 		jit_cache_flush(poll_entry, poll_bytes);
 		jit_cache_end_write(poll_entry, poll_bytes);
-		gs_r24_block_finish(jit_code_ptr);
+		gs_r24_block_finish(jit.emit.code_ptr);
 		check(gs_r24_spans_valid(gs_r24_last_spans.data(), gs_r24_last_spans.size(), (uint32_t)poll_bytes),
 		      "poll-diamond-valid");
 		check(loc_at(gs_r24_last_spans, after_poll_off) == GS_R24_MEM_X20, "poll-diamond-restored-x20");
@@ -341,13 +341,16 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 		s_arena_pin_gprs_enabled = saved_loop_pin;
 
 		volatile uint32_t cpp_sink = 0;
-		const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-		while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 < 160000000ull) {
+		const uint64_t t0 = ns_uptime_nsec();
+		while (ns_uptime_nsec() - t0 < 250000000ull) {
 			raw[PPCR_GPR(24) / 4] = 0x68123400u;
-			raw[PPCR_GPR(5) / 4] = 800000u;
+			raw[PPCR_GPR(5) / 4] = 350000u;
 			raw[PPCR_LR / 4] = 0x68060880u;
 			raw[PPCR_PC / 4] = pc_reg_a;
-			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ra.code, regs);
+			/* #1952 forbids direct backward chaining among skip-poll arena blocks
+			 * (rb -> ra returns via standard epilogue), so re-dispatch at pc_reg_a. */
+			while (raw[PPCR_GPR(5) / 4] != 0u && raw[PPCR_PC / 4] == pc_reg_a)
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)ra.code, regs);
 			if (raw[PPCR_GPR(5) / 4] != 0u) {
 				fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] reg loop exit early r5=%u pc=%08x\n",
 				        raw[PPCR_GPR(5) / 4], raw[PPCR_PC / 4]);
@@ -356,10 +359,11 @@ bool ppc_jit_aarch64_test_guest_cycle_sampler(uint8_t *ram, size_t size, powerpc
 			}
 
 			raw[PPCR_GPR(24) / 4] = 0x68abcdefu;
-			raw[PPCR_GPR(12) / 4] = 500000u;
+			raw[PPCR_GPR(12) / 4] = 350000u;
 			raw[PPCR_LR / 4] = 0x68060980u;
 			raw[PPCR_PC / 4] = pc_mem_a;
-			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ma.code, regs);
+			while (raw[PPCR_GPR(12) / 4] != 0u && raw[PPCR_PC / 4] == pc_mem_a)
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)ma.code, regs);
 			if (raw[PPCR_GPR(12) / 4] != 0u) {
 				fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] mem loop exit early r12=%u pc=%08x\n",
 				        raw[PPCR_GPR(12) / 4], raw[PPCR_PC / 4]);

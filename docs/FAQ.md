@@ -218,20 +218,22 @@ so the shutdown is quiet, like
 **Special → Shut Down** on a real Mac. Your Mac OS sound settings, including your own mute, are
 not changed. (Developers can keep the beep with `NS_QUIET_SHUTDOWN=0`; it is not an app option.)
 
-### What is in Guest Tools 12, and how do I install or update it?
+### What is in Guest Tools 14, and how do I install or update it?
 
-**Guest Tools 12** is a built-in Mac OS 9.2.2 CD carrying 15 small utilities for day-to-day Mac OS 9
+**Guest Tools 14** is a built-in Mac OS 9.2.2 CD carrying 17 small utilities for day-to-day Mac OS 9
 use. During **Finish Installation**, SheepStation can insert and open it automatically, or you can
 mount it any time from **Devices → Optical Drive → Insert Guest Tools**.
 
-- Open **Setup Guest Tools** for a guided checklist and a single combined Restart. The 15
+- Open **Setup Guest Tools** for a guided checklist and a single combined Restart. The 17
   components are **Direct Pointer** (smooth 1-to-1 mouse tracking via the `SheepStation Pointer`
   extension), **Secure Web Certificate** (for SheepSSL), **Classic Web Starter**, **Set Time
   Zone**, **SheepStation Printer** (one-click **SheepStation PDF** setup), **Finder Hibernate
   Menu**, **QuickTime Webcam** (`Setup Webcam`), **Network Check**, **Shared Folder Helper**,
   **Desktop Setup**, **Guest System Report**, **System Preset**, **Get Classic Software**,
-  **SheepStation Settings** (in-guest display, 64–512 MB RAM, and network panel), and the optional
-  floating **SheepStation Dock**.
+  **SheepStation Settings** (in-guest display, 64-512 MB RAM, and network panel), the optional
+  floating **SheepStation Dock**, **Hosted OpenGL Preview** (optional SheepRazor 0.2.2
+  `OpenGLLibrary` exchange for 32-bit Standard/SheepStation Display), and **SheepStation Agent**
+  (optional background helper for explicit host-armed automation, unchecked by default).
 - When a newer SheepStation release ships an updated Guest Tools disc, **Mac Settings** shows an
   update notice so you can re-run **Setup Guest Tools** in one pass.
 

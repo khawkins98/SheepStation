@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
 import { RunningPoller } from "./running-poll.ts";
 
 const VM = "mac-1.sheepvm";
@@ -104,8 +104,8 @@ describe("Console running status (#3689)", () => {
     expect(win.poller.pendingReports()).toEqual([]);
   });
 
-  it("main.ts wires the Library's Start and the poll through this module", () => {
-    expect(mainTs).toContain("const polled = await runningPoller.poll();");
-    expect(mainTs).toContain('emit("vm-running-state", { id, running: true })');
+  it("library-actions.ts wires the Library's Start and the poll through this module", () => {
+    expect(libraryActionsTs).toContain("const polled = await runningPoller.poll();");
+    expect(libraryActionsTs).toContain('emit("vm-running-state", { id, running: true })');
   });
 });

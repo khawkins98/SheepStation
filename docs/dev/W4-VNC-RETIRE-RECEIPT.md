@@ -1,0 +1,47 @@
+# Wave 4 VNC Retirement Live Receipt (`#156` A Steps 3-4)
+
+This receipt records the matched VNC-vs-SHM live controls executed **before** flipping `resolve_console_transport()` to `"shm"` or removing `vncdotool` (Step 3), followed by the `--without-vnc` live qualification matrix (Step 4).
+
+All runs used `Mac OS 9.2.2` (`[SYSV] osVersion=0x0922 (9.2.2)`) with `rom=v02.28`, profile `newworld-native-product-v0228`, host lock `/tmp/ns-boot-flock` (`ns-boot-lock.sh shared`), and private per-run CoW disk clones.
+
+## 1. Step 3 Matched VNC-vs-SHM Live Controls (pre-flip)
+
+Seed medium for Hosted OpenGL and Quake III controls:
+- Private CoW seed `/tmp/ns-w4-hgl-seed.dsk` cloned from `quake-control-51d707e0.sheepvm/system.dsk` (`size=7794071040`, `mtime_ns=1797840811148790784`).
+
+### 1.1 Hosted OpenGL Pixel Probe (`run_host_opengl_pixel.py`, `--display sheepstation --guest-vm on`)
+
+| Arm | `console_transport` | Condition (`ROM x VM policy/state x private medium`) | Verdict | Shutdown & `[$AF0]` / `dserr` | `ss-fastpath.py` | `exact_lease_identity` |
+|---|---|---|---|---|---|---|
+| `gl-vnc` | `vnc` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private `/tmp/ns-w4-step3/gl-vnc/system.dsk` | `PASS` (`swaps=6`, `rejected=0`) | `powerdown=True`, `exit_code=0`, `slot_outcome=exit:0`; `dserr=clean (codes=[])`, `[UI-AUTH] AF0-LIVE` clean (`0000->ffff->0000`) | `LIVE` (`probe_hits=437178911`, `mask_miss_pct=1.8`, `off_checks=0`) | `emu_pid=46518`, `start_token=1797950443:20261222-154042.45765`, `rundir=/tmp/ss-slots/slot0/runs/20261222-154042.45765` |
+| `gl-shm` | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private `/tmp/ns-w4-step3/gl-shm/system.dsk` | `PASS` (`swaps=6`, `rejected=0`) | `powerdown=True`, `exit_code=0`, `slot_outcome=exit:0`; `dserr=clean (codes=[])`, `[UI-AUTH] AF0-LIVE` clean (`0000->ffff->0000`) | `LIVE` (`probe_hits=552614458`, `mask_miss_pct=1.4`, `off_checks=0`) | `emu_pid=35952`, `start_token=1797952562:20261222-161601.35568`, `rundir=/tmp/ss-slots/slot1/runs/20261222-161601.35568` |
+
+### 1.2 Quake III Arena Timedemo (`run_quake3_demo.py --renderer host-opengl --display sheepstation --guest-vm on`)
+
+| Arm | `console_transport` | Condition (`ROM x VM policy/state x private medium`) | Verdict | Shutdown & `[$AF0]` / `dserr` | `ss-fastpath.py` | `exact_lease_identity` |
+|---|---|---|---|---|---|---|
+| `q3-vnc` | `vnc` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private `/tmp/ns-w4-step3/q3-vnc/system.dsk` | `PASS` (`median_fps=46.8`, `frames=1346`, `swaps=4722`, `rejected=0`, `scene_content_tiles=8`) | `powerdown=True`, `exit_code=0`, `slot_outcome=exit:0`; `dserr=clean (codes=[])`, `[UI-AUTH] AF0-LIVE` clean (`0000->ffff->0000`, `HOLD value=0000`) | `LIVE` (`probe_hits=1018720951`, `mask_miss_pct=0.8`, `off_checks=0`) | `emu_pid=98297`, `start_token=1797951881:20261222-160440.98010`, `rundir=/tmp/ss-slots/slot0/runs/20261222-160440.98010` |
+| `q3-shm` | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private `/tmp/ns-w4-step3/q3-shm/system.dsk` | `PASS` (`median_fps=72.7`, `frames=1346`, `swaps=4693`, `rejected=0`, `scene_content_tiles=6`) | `powerdown=True`, `exit_code=0`, `slot_outcome=exit:0`; `dserr=clean (codes=[])`, `[UI-AUTH] AF0-LIVE` clean (`0000->ffff->0000`, `HOLD value=0000`) | `LIVE` (`probe_hits=948831834`, `mask_miss_pct=0.8`, `off_checks=0`) | `emu_pid=29771`, `start_token=1797952378:20261222-161258.29464`, `rundir=/tmp/ss-slots/slot1/runs/20261222-161258.29464` |
+
+### Defects Isolated During Step 3 Matched Controls (Fixed Before Step 4)
+1. **Nested `LeaseBoundClient` in SHM `RpcConsole` (`sse2e/session.py`, `sse2e/driver.py`)**: `GuestSession.attach_console()` and `UiDriver._acquire_vnc()` passed `LeaseBoundClient(RpcClient)` into `RpcConsole`, causing every individual `input_key`/`input_pointer`/`input_button` RPC inside `type_text("TestOut")` to run two `ps(1)` lease censuses (18.62s for 7 characters), breaking Finder type-ahead selection. Unwrapping the inner `LeaseBoundClient` while keeping the outer `LeaseBoundClient(RpcConsole)` preserved lease binding around every `RpcConsole` operation and dropped `gl-shm` end-to-end runtime to 65s.
+2. **Pre-staged stale frame in `take_console_frame()` (`SheepShaver/src/SDL/video_sdl3.cpp`)**: `take_console_frame()` unconditionally set `s_console_frame_requested = true` even when returning a consumed frame, causing `sample_console_frame_locked()` to pre-stage a frame immediately after the previous capture that was then returned as stale pixels to a later `capture_region()` call (`q3-shm` initially captured the pre-demo console over the main menu during `demo001`). Sampling is now armed only while a request is awaiting a frame, and any unconsumed frame older than 2s is discarded as stale.
+
+## 2. Step 4 `--without-vnc` Qualification Matrix (`Mac OS 9.2.2 x v02.28`)
+
+Executed after flipping `resolve_console_transport()` default to `"shm"`, removing `vncdotool` from `SheepShaver/e2e/requirements.txt` and `SheepShaver/e2e/.venv`, and configuring `SheepShaver/src/Unix` with `--without-vnc` (`otool -L` confirmed zero `libvncserver` linkage; `binary_sha256=c7533930958d5e95a3906032eb0b184eb20b57ec2b114d2592f25e8784adc2fa`), before restoring the default `./configure` build.
+
+| Arm | `console_transport` | Condition (`ROM x VM policy/state x private medium`) | Verdict | Shutdown & `[$AF0]` / `dserr` | `ss-fastpath.py` | `exact_lease_identity` |
+|---|---|---|---|---|---|---|
+| `gl-novnc` | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private `/tmp/ns-w4-step4/gl-novnc/system.dsk` (cloned from `quake-control-51d707e0.sheepvm/system.dsk`) | `PASS` (`swaps=6`, `rejected=0`) | `powerdown=True`, `exit_code=0`, `slot_outcome=exit:0`; `dserr=clean (codes=[])`, `[UI-AUTH] AF0-LIVE` clean (`0000->ffff->0000`) | `LIVE` (`probe_hits=581844146`, `mask_miss_pct=1.4`, `off_checks=0`) | `emu_pid=15152`, `start_token=1797954336:20261222-164536.14877`, `rundir=/tmp/ss-slots/slot0/runs/20261222-164536.14877` |
+| `q3-novnc` | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private `/tmp/ns-w4-step4/q3-novnc/system.dsk` (cloned from `quake-control-51d707e0.sheepvm/system.dsk`) | `PASS` (`median_fps=50.7`, `frames=1346`, `swaps=4757`, `rejected=0`, `scene_content_tiles=8`) | `powerdown=True`, `exit_code=0`, `slot_outcome=exit:0`; `dserr=clean (codes=[])`, `[UI-AUTH] AF0-LIVE` clean (`0000->ffff->0000`, `HOLD value=0000`) | `LIVE` (`probe_hits=1074501583`, `mask_miss_pct=0.8`, `off_checks=0`) | `emu_pid=54589`, `start_token=1797955382:20261222-170301.54268`, `rundir=/tmp/ss-slots/slot0/runs/20261222-170301.54268` |
+| `install-finder-novnc` (`run_newworld.py`, `newworld-e2e-v0228`, `--native-nvram on`) | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=None vmStarted=False` x locked ATA wrapper `/Users/khawkins/Downloads/macos-922-uni.iso` | `PASS` (Finder pixels + mouse capture + `nm-queue` clear) | `outcome=exited`, `exitCode=0`, `confirmSeen=True`; `[POWER-RECEIPT] AF0=0000` | `LIVE` (`probe_hits=148805118`, `mask_miss_pct=5.3`, `off_checks=0`) | `emu_pid=80537`, `start=1797955569`, `rundir=/tmp/ss-slots/slot0/runs/20261222-170608.80032` |
+| `installed-novnc` (`run_installed_target_check.py`, `newworld-native-product-v0228`, `--native-nvram on`) | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled vmStarted=True` x private clone of `/Users/Shared/macemu/macos922-import-source.dsk` | `PASS` (`preShutdown=PASS`, `nm-queue` clear) | `shutdown=exited` (`exitCode=0`, `confirmSeen=True`); `dserr=clean` (`0000->ffff->0000`, `HOLD value=0000`, `[POWER-RECEIPT] AF0=0000`) | `LIVE` (`probe_hits=484506098`, `mask_miss_pct=2.0`, `off_checks=0`) | `emu_pid=86515`, `start=1797955609`, `rundir=/tmp/ss-slots/slot0/runs/20261222-170649.86082` |
+| `hilite-restart-novnc` (`run_hilite_persistence.py`, `newworld-native-product-v0228`, `--native-nvram on`) | `shm` | `rom=v02.28` (`osVersion=0x0922`) x `policy=guest-controlled state=guest-controlled` x private clone of `/Users/Shared/macemu/macos922-import-source.dsk` | `PASS` (`restart=PERSISTED`, `relaunch=PERSISTED`, Green `ccccffff6666`) | `exit=0`, `powerdown=True`, `[CUDA] authentic guest RESET acknowledged`; `dserr=0000` on all 7 UI readings | `LIVE` (boot+restart and relaunch logs) | boot+restart `emu_pid=46047`, `start=1797955902`, `rundir=/tmp/ss-slots/slot0/runs/20261222-171142.45513`; relaunch `emu_pid=59284`, `start=1797956051`, `rundir=/tmp/ss-slots/slot0/runs/20261222-171410.59029` |
+
+Note on `hilite-restart-novnc`: running `run_hilite_persistence.py` with `--without-vnc` surfaced a missing `session.apply_console_transport_env()` call in `SheepShaver/e2e/sse2e/hilite.py:launch_command()`, which was fixed before completing the passing run above.
+
+## 3. Retained Evidence Directory
+
+All Step 3 matched VNC-vs-SHM and Step 4 `--without-vnc` live evidence packets (logs, JSON verdicts, failure/capture PNGs, lease snapshots) are retained outside `/tmp` under:
+- `/Users/Shared/macemu/dumps/20261222-w4-vnc-retire/` (`step3/` and `step4-novnc/`, excluding temporary `.dsk`/`.hfs` scratch disks).

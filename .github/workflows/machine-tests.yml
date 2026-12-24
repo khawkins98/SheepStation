@@ -41,42 +41,37 @@ on:
       # run the gate that polices instruments -- PR #1340 shipped two new ones
       # behind three green checks. src/kpx_cpu/** also covers check-portable,
       # which compiles ../kpx_cpu/*.cpp into several of its targets.
-      - "SheepShaver/tools/*lane*visibility*"
-      - "SheepShaver/tools/lane_source_model.py"
-      - "SheepShaver/tools/instrument-guard-mutation.py"
+      - "SheepShaver/tools/diagnostics/lane-visibility*"
+      - "SheepShaver/tools/diagnostics/lane_source_model.py"
+      - "SheepShaver/tools/diagnostics/instrument-guard-mutation.py"
       - "SheepShaver/src/kpx_cpu/**"
-      # check-portable compiles -I../../../shared/include; a header change there
-      # can break the build this job is the only automatic witness for.
-      - "shared/include/**"
+      # check-portable compiles -I../include; a header change under src/include/**
+      # (already listed above) can break the build this job is the only automatic witness for.
       # check-serial-open-alloc and check-serial-unix-open extract and test
-      # SheepShaver/src/serial.cpp, SheepShaver/src/Unix/serial_unix.cpp, and shared/Unix/serial_unix.cpp directly.
+      # SheepShaver/src/serial.cpp and SheepShaver/src/Unix/serial_unix.cpp directly.
       - "SheepShaver/src/serial.cpp"
-      - "SheepShaver/src/Unix/serial_unix.cpp"
-      - "shared/Unix/**"
+      - "SheepShaver/src/Unix/**"
       # check-rsrc-search, check-rsrc-patch-bounds, check-named-resource-match,
       # and test_checkload_xlate_staging cover rsrc_patches.cpp and ptch420_vm_off.h.
       - "SheepShaver/src/rsrc_patches.cpp"
       - "SheepShaver/src/ptch420_vm_off.h"
       # check-portable also compiles, includes, or reads inputs outside src/machine/**,
-      # src/include/**, and src/kpx_cpu/** (Unix NVRAM/main/sysdeps/lease-mk, dummy platform,
-      # bootstack runtime, macos_util Enqueue, NDRV stubs, shared disk/CrossPlatform/SDL3 video,
-      # and committed NVRAM recovery fixtures).
-      - "SheepShaver/src/Unix/nvram_*.cpp"
-      - "SheepShaver/src/Unix/main_unix.cpp"
-      - "SheepShaver/src/Unix/sysdeps.h"
+      # src/include/**, and src/kpx_cpu/** (Unix/** is already listed above; dummy platform,
+      # bootstack runtime, macos_util Enqueue, NDRV stubs, disk/CrossPlatform/SDL3 video,
+      # prefs/extfs_macosx, and committed NVRAM recovery fixtures).
       - "SheepShaver/src/dummy/**"
       - "SheepShaver/src/ns_bootstack_resource_runtime.cpp"
       - "SheepShaver/src/macos_util.cpp"
       - "SheepShaver/src/seamless_regions.cpp"
       - "SheepShaver/src/EthernetDriverFull.i"
       - "SheepShaver/src/VideoDriverNativeStub.i"
-      - "shared/disk.cpp"
-      - "shared/CrossPlatform/**"
-      - "shared/SDL/video_sdl3.cpp"
-      # check-host-hardening extracts and tests these shared sources directly
-      # (SDL3 video and shared/Unix/** are already listed above).
-      - "shared/prefs.cpp"
-      - "shared/MacOSX/extfs_macosx.cpp"
+      - "SheepShaver/src/disk.cpp"
+      - "SheepShaver/src/CrossPlatform/**"
+      - "SheepShaver/src/SDL/video_sdl3.cpp"
+      # check-host-hardening extracts and tests these sources directly
+      # (SDL3 video and SheepShaver/src/Unix/** are already listed above).
+      - "SheepShaver/src/prefs.cpp"
+      - "SheepShaver/src/MacOSX/extfs_macosx.cpp"
       - "docs/newworld-boot/fixtures/nvram-recovery-*.bin"
       - ".github/workflows/machine-tests.yml"
       - "!**/*.md"
@@ -92,42 +87,37 @@ on:
       # run the gate that polices instruments -- PR #1340 shipped two new ones
       # behind three green checks. src/kpx_cpu/** also covers check-portable,
       # which compiles ../kpx_cpu/*.cpp into several of its targets.
-      - "SheepShaver/tools/*lane*visibility*"
-      - "SheepShaver/tools/lane_source_model.py"
-      - "SheepShaver/tools/instrument-guard-mutation.py"
+      - "SheepShaver/tools/diagnostics/lane-visibility*"
+      - "SheepShaver/tools/diagnostics/lane_source_model.py"
+      - "SheepShaver/tools/diagnostics/instrument-guard-mutation.py"
       - "SheepShaver/src/kpx_cpu/**"
-      # check-portable compiles -I../../../shared/include; a header change there
-      # can break the build this job is the only automatic witness for.
-      - "shared/include/**"
+      # check-portable compiles -I../include; a header change under src/include/**
+      # (already listed above) can break the build this job is the only automatic witness for.
       # check-serial-open-alloc and check-serial-unix-open extract and test
-      # SheepShaver/src/serial.cpp, SheepShaver/src/Unix/serial_unix.cpp, and shared/Unix/serial_unix.cpp directly.
+      # SheepShaver/src/serial.cpp and SheepShaver/src/Unix/serial_unix.cpp directly.
       - "SheepShaver/src/serial.cpp"
-      - "SheepShaver/src/Unix/serial_unix.cpp"
-      - "shared/Unix/**"
+      - "SheepShaver/src/Unix/**"
       # check-rsrc-search, check-rsrc-patch-bounds, check-named-resource-match,
       # and test_checkload_xlate_staging cover rsrc_patches.cpp and ptch420_vm_off.h.
       - "SheepShaver/src/rsrc_patches.cpp"
       - "SheepShaver/src/ptch420_vm_off.h"
       # check-portable also compiles, includes, or reads inputs outside src/machine/**,
-      # src/include/**, and src/kpx_cpu/** (Unix NVRAM/main/sysdeps/lease-mk, dummy platform,
-      # bootstack runtime, macos_util Enqueue, NDRV stubs, shared disk/CrossPlatform/SDL3 video,
-      # and committed NVRAM recovery fixtures).
-      - "SheepShaver/src/Unix/nvram_*.cpp"
-      - "SheepShaver/src/Unix/main_unix.cpp"
-      - "SheepShaver/src/Unix/sysdeps.h"
+      # src/include/**, and src/kpx_cpu/** (Unix/** is already listed above; dummy platform,
+      # bootstack runtime, macos_util Enqueue, NDRV stubs, disk/CrossPlatform/SDL3 video,
+      # prefs/extfs_macosx, and committed NVRAM recovery fixtures).
       - "SheepShaver/src/dummy/**"
       - "SheepShaver/src/ns_bootstack_resource_runtime.cpp"
       - "SheepShaver/src/macos_util.cpp"
       - "SheepShaver/src/seamless_regions.cpp"
       - "SheepShaver/src/EthernetDriverFull.i"
       - "SheepShaver/src/VideoDriverNativeStub.i"
-      - "shared/disk.cpp"
-      - "shared/CrossPlatform/**"
-      - "shared/SDL/video_sdl3.cpp"
-      # check-host-hardening extracts and tests these shared sources directly
-      # (SDL3 video and shared/Unix/** are already listed above).
-      - "shared/prefs.cpp"
-      - "shared/MacOSX/extfs_macosx.cpp"
+      - "SheepShaver/src/disk.cpp"
+      - "SheepShaver/src/CrossPlatform/**"
+      - "SheepShaver/src/SDL/video_sdl3.cpp"
+      # check-host-hardening extracts and tests these sources directly
+      # (SDL3 video and SheepShaver/src/Unix/** are already listed above).
+      - "SheepShaver/src/prefs.cpp"
+      - "SheepShaver/src/MacOSX/extfs_macosx.cpp"
       - "docs/newworld-boot/fixtures/nvram-recovery-*.bin"
       - ".github/workflows/machine-tests.yml"
       - "!**/*.md"
@@ -185,9 +175,9 @@ jobs:
       # been shown to go red on the errors it exists to catch.
       - name: Instrument lane-visibility declarations match the dispatcher
         run: |
-          python3 SheepShaver/tools/lane-visibility-audit-test.py
-          python3 SheepShaver/tools/test_lane_visibility_audit.py
-          python3 SheepShaver/tools/lane-visibility-audit.py
+          python3 SheepShaver/tools/tests/lane-visibility-audit-test.py
+          python3 SheepShaver/tools/tests/test_lane_visibility_audit.py
+          python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py
 
       # ns_instrument_guard.h is what makes a zero unprintable without a liveness
       # witness. A guard that has never been shown to FAIL is not a guard, so the
@@ -195,4 +185,4 @@ jobs:
       # case built into a fresh temp dir (a harness that does not force a rebuild
       # reports stale-binary noise that looks exactly like a test gap).
       - name: Instrument guards go red on the defects they exist to catch
-        run: python3 SheepShaver/tools/instrument-guard-mutation.py
+        run: python3 SheepShaver/tools/diagnostics/instrument-guard-mutation.py

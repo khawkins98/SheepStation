@@ -19,6 +19,7 @@
 #include "macos_util.h"
 #include "rom_patches.h"
 #include "thunks.h"
+#include "emul_op.h"
 
 #include "machine_profile.h"
 #include "newworld_machine.h"
@@ -36,6 +37,7 @@
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
 #include "nvram_native_wire.h"
+#include "../guest_agent_bridge.h"
 
 extern uint32 PVR;
 
@@ -53,6 +55,7 @@ extern uint32 PVR;
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -395,14 +398,16 @@ static bool SerializeClocksSection(uint32_t ticks_16a, uint32_t mac_time_20c,
 
 	const bool vclk_ready = g_host.virt_clock && VirtClockReady(g_host.virt_clock);
 	const bool gclk_armed = g_host.guest_clock && g_host.guest_clock_armed && g_host.guest_clock_armed();
+	const bool desktop_ready = EmulOpGuestDesktopReady();
 
-	if (!w.WriteU32(1u) ||
+	if (!w.WriteU32(2u) ||
 	    !w.WriteU32(ticks_16a) ||
 	    !w.WriteU32(mac_time_20c) ||
 	    !w.WriteU32((uint32_t)rtc_mode) ||
 	    !w.WriteU32(rtc_mac_now) ||
 	    !w.WriteU64(saved_guest_now_ns) ||
-	    !w.WriteBool(vclk_ready)) {
+	    !w.WriteBool(vclk_ready) ||
+	    !w.WriteBool(desktop_ready)) {
 		if (err) *err = "failed writing clock header";
 		return false;
 	}
@@ -430,6 +435,7 @@ struct DecodedClocksHeader {
 	uint64_t saved_guest_now_ns = 0;
 	bool vclk_ready = false;
 	bool gclk_armed = false;
+	bool guest_desktop_ready = true;
 	size_t vclk_offset = 0;
 };
 
@@ -437,7 +443,7 @@ static bool PeekClocksHeader(const TlvSection &sec, DecodedClocksHeader *out, st
 {
 	DeviceStateReader r(sec.payload.data(), sec.payload.size());
 	uint32_t ver = 0, rtc_mode_u = 0;
-	if (!r.ReadU32(&ver) || ver != 1u ||
+	if (!r.ReadU32(&ver) || (ver != 1u && ver != 2u) ||
 	    !r.ReadU32(&out->ticks_16a) ||
 	    !r.ReadU32(&out->mac_time_20c) ||
 	    !r.ReadU32(&rtc_mode_u) ||
@@ -446,6 +452,16 @@ static bool PeekClocksHeader(const TlvSection &sec, DecodedClocksHeader *out, st
 	    !r.ReadBool(&out->vclk_ready)) {
 		if (err) *err = "malformed kClocks header";
 		return false;
+	}
+	if (ver >= 2u) {
+		if (!r.ReadBool(&out->guest_desktop_ready)) {
+			if (err) *err = "malformed kClocks desktop_ready";
+			return false;
+		}
+	} else {
+		// Backward-compatible default for v1 kClocks bundles captured before
+		// explicit desktop_ready persistence: snapshots represent settled desktops.
+		out->guest_desktop_ready = true;
 	}
 	out->rtc_mode = (int)rtc_mode_u;
 	out->vclk_offset = r.Position();
@@ -526,10 +542,11 @@ static bool RestoreClocksFromSection(const TlvSection &sec, const DecodedClocksH
 static bool SerializeDevicesSection(std::vector<uint8_t> *out, std::string *err)
 {
 	DeviceStateWriter w;
-	const bool has_gmac = g_host.gmac_state && g_host.gmac_on && *g_host.gmac_on;
-	const bool has_pci = g_host.pci_config && g_host.pci_scan_on && *g_host.pci_scan_on;
-	const bool has_pci_agp = g_host.pci_agp_config && g_host.ati_agp_topology_on && *g_host.ati_agp_topology_on;
-	const bool has_ati = g_host.ati_rage128_probe && g_host.ati_rage128_mmio_on && *g_host.ati_rage128_mmio_on;
+	const NewWorldMachine *nw = g_host.newworld_machine;
+	const bool has_gmac = nw->gmac_enabled();
+	const bool has_pci = nw->pci_scan_enabled();
+	const bool has_pci_agp = nw->agp_topology_enabled();
+	const bool has_ati = nw->ati_enabled();
 
 	if (!w.WriteU32(1u)) {
 		if (err) *err = "failed writing devices header";
@@ -539,19 +556,19 @@ static bool SerializeDevicesSection(std::vector<uint8_t> *out, std::string *err)
 		if (err) *err = "NewWorldMachine::SaveState failed";
 		return false;
 	}
-	if (!w.WriteBool(has_gmac) || (has_gmac && !g_host.gmac_state->SaveState(w))) {
+	if (!w.WriteBool(has_gmac) || (has_gmac && !nw->gmac().SaveState(w))) {
 		if (err) *err = "Gmac::SaveState failed";
 		return false;
 	}
-	if (!w.WriteBool(has_pci) || (has_pci && !g_host.pci_config->SaveState(w))) {
+	if (!w.WriteBool(has_pci) || (has_pci && !nw->pci_config().SaveState(w))) {
 		if (err) *err = "PciConfigDevice(main)::SaveState failed";
 		return false;
 	}
-	if (!w.WriteBool(has_pci_agp) || (has_pci_agp && !g_host.pci_agp_config->SaveState(w))) {
+	if (!w.WriteBool(has_pci_agp) || (has_pci_agp && !nw->pci_agp_config().SaveState(w))) {
 		if (err) *err = "PciConfigDevice(agp)::SaveState failed";
 		return false;
 	}
-	if (!w.WriteBool(has_ati) || (has_ati && !g_host.ati_rage128_probe->SaveState(w))) {
+	if (!w.WriteBool(has_ati) || (has_ati && !nw->ati_rage128_probe().SaveState(w))) {
 		if (err) *err = "AtiRage128ProbeDevice::SaveState failed";
 		return false;
 	}
@@ -568,7 +585,8 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "unsupported kDevices version";
 		return false;
 	}
-	if (!g_host.newworld_machine->LoadState(r, saved_guest_now_ns)) {
+	NewWorldMachine *nw = g_host.newworld_machine;
+	if (!nw->LoadState(r, saved_guest_now_ns)) {
 		if (err) *err = "NewWorldMachine::LoadState failed";
 		return false;
 	}
@@ -578,12 +596,12 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "missing has_gmac flag";
 		return false;
 	}
-	const bool host_has_gmac = g_host.gmac_state && g_host.gmac_on && *g_host.gmac_on;
+	const bool host_has_gmac = nw->gmac_enabled();
 	if (has_gmac != host_has_gmac) {
 		if (err) *err = "GMAC enablement mismatch between snapshot and runtime";
 		return false;
 	}
-	if (has_gmac && !g_host.gmac_state->LoadState(r, mac_override)) {
+	if (has_gmac && !nw->gmac().LoadState(r, mac_override)) {
 		if (err) *err = "Gmac::LoadState failed";
 		return false;
 	}
@@ -593,12 +611,12 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "missing has_pci flag";
 		return false;
 	}
-	const bool host_has_pci = g_host.pci_config && g_host.pci_scan_on && *g_host.pci_scan_on;
+	const bool host_has_pci = nw->pci_scan_enabled();
 	if (has_pci != host_has_pci) {
 		if (err) *err = "PCI config enablement mismatch between snapshot and runtime";
 		return false;
 	}
-	if (has_pci && !g_host.pci_config->LoadState(r)) {
+	if (has_pci && !nw->pci_config().LoadState(r)) {
 		if (err) *err = "PciConfigDevice(main)::LoadState failed";
 		return false;
 	}
@@ -608,12 +626,12 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "missing has_pci_agp flag";
 		return false;
 	}
-	const bool host_has_pci_agp = g_host.pci_agp_config && g_host.ati_agp_topology_on && *g_host.ati_agp_topology_on;
+	const bool host_has_pci_agp = nw->agp_topology_enabled();
 	if (has_pci_agp != host_has_pci_agp) {
 		if (err) *err = "PCI AGP enablement mismatch between snapshot and runtime";
 		return false;
 	}
-	if (has_pci_agp && !g_host.pci_agp_config->LoadState(r)) {
+	if (has_pci_agp && !nw->pci_agp_config().LoadState(r)) {
 		if (err) *err = "PciConfigDevice(agp)::LoadState failed";
 		return false;
 	}
@@ -623,12 +641,12 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "missing has_ati flag";
 		return false;
 	}
-	const bool host_has_ati = g_host.ati_rage128_probe && g_host.ati_rage128_mmio_on && *g_host.ati_rage128_mmio_on;
+	const bool host_has_ati = nw->ati_enabled();
 	if (has_ati != host_has_ati) {
 		if (err) *err = "ATI Rage128 MMIO enablement mismatch between snapshot and runtime";
 		return false;
 	}
-	if (has_ati && !g_host.ati_rage128_probe->LoadState(r)) {
+	if (has_ati && !nw->ati_rage128_probe().LoadState(r)) {
 		if (err) *err = "AtiRage128ProbeDevice::LoadState failed";
 		return false;
 	}
@@ -636,20 +654,18 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "trailing bytes in kDevices";
 		return false;
 	}
-	if (g_host.sync_pci_shared_irq_levels) {
-		// Derive the wire-OR inputs from the restored device models so kDevices
-		// v1 stays wire-compatible while avoiding premature IRQ drops on falling
-		// edges after restore.
-		const bool ati_wires_shared =
-		    host_has_ati &&
-		    !(g_host.ati_agp_topology_on && *g_host.ati_agp_topology_on) &&
-		    g_host.ati_rage128_probe->irq_fn != nullptr &&
-		    g_host.ati_rage128_probe->irq_asserted;
-		const bool display_asserted =
-		    g_host.newworld_machine->display().irq_asserted || ati_wires_shared;
-		const bool usb_asserted = g_host.newworld_machine->usb_ohci().irq_asserted;
-		g_host.sync_pci_shared_irq_levels(display_asserted, usb_asserted);
-	}
+	// Derive the wire-OR inputs from the restored device models so kDevices
+	// v1 stays wire-compatible while avoiding premature IRQ drops on falling
+	// edges after restore.
+	const bool ati_wires_shared =
+	    host_has_ati &&
+	    !nw->ati_agp_topology_enabled() &&
+	    nw->ati_rage128_probe().irq_fn != nullptr &&
+	    nw->ati_rage128_probe().irq_asserted;
+	const bool display_asserted =
+	    nw->display().irq_asserted || ati_wires_shared;
+	const bool usb_asserted = nw->usb_ohci().irq_asserted;
+	nw->SyncPciSharedIRQLevels(display_asserted, usb_asserted);
 	return true;
 }
 
@@ -1253,9 +1269,6 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 
 	if (g_host.newworld_machine->HasInFlightDMA())
 		return fail("refused: NewWorld device has in-flight DMA");
-	if (g_host.gmac_state && g_host.gmac_on && *g_host.gmac_on &&
-	    GmacHasInFlightDMA(g_host.gmac_state))
-		return fail("refused: GMAC has in-flight DMA");
 	if (ss_extfs_has_open_handles())
 		return fail("refused: ExtFS has open host file handles");
 
@@ -1385,8 +1398,8 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	m.clock_policy.mac_time_20c = mac_time_20c;
 	m.clock_policy.tb_raw = tb_raw;
 
-	if (g_host.gmac_state && g_host.gmac_on && *g_host.gmac_on) {
-		memcpy(m.network.mac_address.data(), g_host.gmac_state->mac_addr, 6);
+	if (g_host.newworld_machine && g_host.newworld_machine->gmac_enabled()) {
+		memcpy(m.network.mac_address.data(), g_host.newworld_machine->gmac().mac_addr, 6);
 	} else {
 		uint8 emac[6] = {};
 		EtherGetMacAddress(emac);
@@ -1911,8 +1924,8 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		return fail_restore(err);
 
 	if (g_cfg.has_mac_override) {
-		if (g_host.gmac_state && g_host.gmac_on && *g_host.gmac_on)
-			GmacSetMacAddress(g_host.gmac_state, g_cfg.mac_override.data());
+		if (g_host.newworld_machine && g_host.newworld_machine->gmac_enabled())
+			GmacSetMacAddress(&g_host.newworld_machine->gmac(), g_cfg.mac_override.data());
 		EtherSetMacAddress(g_cfg.mac_override.data());
 		std::string mac_str;
 		FormatMacAddress(g_cfg.mac_override, &mac_str);
@@ -2059,6 +2072,11 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 	        (long long)elapsed_ms);
 	fflush(stderr);
 
+	// Restore EmulOp desktop-ready latch and RPC readiness before Step 11
+	// (NS_RESTORE_PARK_AND_RESAVE) so save -> restore -> park-and-resave
+	// preserves canonical kClocks without emitting a spurious [READY] line.
+	ns_emul_op_on_snapshot_restore(clocks_hdr.guest_desktop_ready);
+
 	// 11. Diagnostic/witness hook: NS_RESTORE_PARK_AND_RESAVE=<dir>
 	//     Right here at pre-execution entry (zero guest instructions executed,
 	//     clock frozen, zero producers started), write a fresh canonical bundle
@@ -2092,6 +2110,8 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		return fail_restore("failed to start post-restore runtime producers/threads");
 
 	audio_set_vm_sleep_quiet(false);
+	ns_guest_agent_configure(MachineGuestAgentArmed(), MachineGuestAgentNonce());
+	ns_guest_agent_on_snapshot_restore();
 	g_restore_completed.store(true, std::memory_order_release);
 	if (entry_pc_out)
 		*entry_pc_out = ss_ppc_cpu_current_pc();

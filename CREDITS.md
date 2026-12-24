@@ -59,11 +59,11 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     Ours: [`video.cpp`](SheepShaver/src/video.cpp).
   - An optional faster way to update the screen on macOS, off by default.
     Source: [`utils_macosx.mm`](https://github.com/ibraud/SheepRazor/blob/32bbdf4f9b9b5deaa928d070a5d328c2db598a38/BasiliskII/src/MacOSX/utils_macosx.mm#L316-L352).
-    Ours: [`utils_macosx.mm`](shared/MacOSX/utils_macosx.mm).
+    Ours: [`utils_macosx.mm`](SheepShaver/src/MacOSX/utils_macosx.mm).
   - Tests for floating-point arithmetic.
     Source: [`altivec_fp.py`](https://github.com/ibraud/SheepRazor/blob/310e219e918989f4e651f8db089a3a8a7084d595/tests/isa/altivec_fp.py),
     [`fp_estimate.py`](https://github.com/ibraud/SheepRazor/blob/e0509299ed7148fe8bd12c74b7971ad1d942bf01/tests/isa/fp_estimate.py).
-    Ours: [`isa_fp_oracle.py`](SheepShaver/tools/isa_fp_oracle.py).
+    Ours: [`isa_fp_oracle.py`](SheepShaver/tools/diagnostics/isa_fp_oracle.py).
 - **Alexei Svitkine**, [asvitkine/macemu](https://github.com/asvitkine/macemu); some of this work
   came through [cebix/macemu](https://github.com/cebix/macemu) and
   [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu)
@@ -71,8 +71,8 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     Source: [File Manager fixes](https://github.com/kanjitalk755/macemu/commit/9107beb254f7137dc11af34a028c46d0030816d0),
     [resource forks](https://github.com/cebix/macemu/commit/32b0e8757aa945946d482ef747bcab4c5162460f),
     [Finder information](https://github.com/asvitkine/macemu/commit/01c0f9ba3e4f639a139b7cb1050e355dcb2ded13).
-    Ours: [`extfs.cpp`](shared/extfs.cpp),
-    [`extfs_macosx.cpp`](shared/MacOSX/extfs_macosx.cpp).
+    Ours: [`extfs.cpp`](SheepShaver/src/extfs.cpp),
+    [`extfs_macosx.cpp`](SheepShaver/src/MacOSX/extfs_macosx.cpp).
   - Fixes for preferences, Ethernet cleanup, timer shutdown and disc device names, and a
     compiler-safe pointer check.
     Source: [preferences](https://github.com/kanjitalk755/macemu/commit/052ed9c02f684ba0086a411d56b443abc9f5cea1),
@@ -80,25 +80,25 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     [timer](https://github.com/asvitkine/macemu/commit/92f6dd6a756e24be1d2a9d1c01964b6c99a8ed27),
     [devices](https://github.com/asvitkine/macemu/commit/202f4b49befa76b912ec1f0a776838235221eaba),
     [pointer check](https://github.com/asvitkine/macemu/commit/05e530d4dbeb28cafc060c147bee4ef914dacc82).
-    Ours: [`prefs.cpp`](shared/prefs.cpp),
-    [`ether_unix.cpp`](shared/Unix/ether_unix.cpp),
-    [`timer.cpp`](shared/timer.cpp),
-    [`sys_unix.cpp`](shared/Unix/sys_unix.cpp),
+    Ours: [`prefs.cpp`](SheepShaver/src/prefs.cpp),
+    [`ether_unix.cpp`](SheepShaver/src/Unix/ether_unix.cpp),
+    [`timer.cpp`](SheepShaver/src/timer.cpp),
+    [`sys_unix.cpp`](SheepShaver/src/Unix/sys_unix.cpp),
     [`macos_util.cpp`](SheepShaver/src/macos_util.cpp).
 - **cat7**, [macemu-cat7](https://github.com/cat7/macemu-cat7)
   - The microphone driver, which stays off until you allow microphone access.
     Source: [driver and SDL3 capture](https://github.com/cat7/macemu-cat7/commit/fba7fde7e20f3a913913cc17a74cd2e1b05610c0),
     [later fixes](https://github.com/cat7/macemu-cat7/commit/2e99ca59a2b87055e3e65d901ee9610aeecd2f5b),
     [gain](https://github.com/cat7/macemu-cat7/commit/f180f531b59107448778660aacbcbde6c6469968).
-    Ours: [`audio.cpp`](shared/audio.cpp),
-    [`audio_sdl3.cpp`](shared/SDL/audio_sdl3.cpp).
+    Ours: [`audio.cpp`](SheepShaver/src/audio.cpp),
+    [`audio_sdl3.cpp`](SheepShaver/src/SDL/audio_sdl3.cpp).
   - Dates on files in shared folders.
     Source: [`macos_util.cpp`](https://github.com/cat7/macemu-cat7/blob/e4af3fa079421f7c2ab322612654671bfac5c901/SheepShaver/src/macos_util.cpp).
     Ours: [`macos_util.cpp`](SheepShaver/src/macos_util.cpp).
 - **Mihai Parparita**, [mihaip/macemu](https://github.com/mihaip/macemu)
   - The file type that lets QuickTime and Audion recognize MP3s in shared folders.
     Source: [`extfs_unix.cpp`](https://github.com/mihaip/macemu/blob/8a0941a1c78929d0c9c1f2de4c38a554cc3ca6ce/BasiliskII/src/Unix/extfs_unix.cpp).
-    Ours: [`extfs_macosx.cpp`](shared/MacOSX/extfs_macosx.cpp).
+    Ours: [`extfs_macosx.cpp`](SheepShaver/src/MacOSX/extfs_macosx.cpp).
   - A fix to the PowerPC interpreter's `isync` instruction.
     Source: [`ppc-decode.cpp`](https://github.com/mihaip/macemu/blob/f44bedce698ff5bf600185a7b15c904b9c43758a/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp).
     Ours: [`ppc-decode.cpp`](SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-decode.cpp).
@@ -107,18 +107,18 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     a follow-up check.
     Source: [`extfs.cpp`](https://github.com/Photosounder/macemu/blob/6ee810156be26423c861ff320d105deb0db9dfa6/BasiliskII/src/extfs.cpp),
     [follow-up](https://github.com/kanjitalk755/macemu/commit/e6d6dd5187d8e62eb62e1e51f0f7e846bdd8d2bc).
-    Ours: [`extfs.cpp`](shared/extfs.cpp).
+    Ours: [`extfs.cpp`](SheepShaver/src/extfs.cpp).
   - Masked rotate instructions.
     Source: [`ppc-operations.hpp`](https://github.com/Photosounder/macemu/blob/3d20150d579e71c33680a9c9074974747ebe459b/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp).
     Ours: [`ppc-operations.hpp`](SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-operations.hpp).
 - **invariablyafk**, [invariablyafk/macemu](https://github.com/invariablyafk/macemu)
   - The macOS timer fix that wakes a timer when its deadline changes.
     Source: [`timer.cpp`](https://github.com/invariablyafk/macemu/blob/c338b1edab90fa0355134ab71d7f20de9f1819c3/BasiliskII/src/timer.cpp).
-    Ours: [`timer.cpp`](shared/timer.cpp).
+    Ours: [`timer.cpp`](SheepShaver/src/timer.cpp).
   - A TCP networking fix. QEMU had fixed the same problem earlier (Jan Kiszka).
     Source: [`tcp_input.c`](https://github.com/invariablyafk/macemu/blob/143db2951bffd6e425796d77f0ab71e1e48b824a/BasiliskII/src/slirp/tcp_input.c),
     [QEMU's fix](https://github.com/qemu/qemu/commit/144d192d33f031bced40012a114a15b6041c751e).
-    Ours: [`tcp_input.c`](shared/slirp/tcp_input.c).
+    Ours: [`tcp_input.c`](SheepShaver/src/slirp/tcp_input.c).
 - **e-z-g**, [e-z-g/macemu](https://github.com/e-z-g/macemu)
   - The ARM64 lock that protects interrupt updates on Apple silicon.
     Source: [`sysdeps.h`](https://github.com/e-z-g/macemu/blob/2abc99f02eec6d90390c99ed62f15cb03f8b8876/SheepShaver/src/Unix/sysdeps.h).
@@ -126,13 +126,13 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
 - **Rob Hall (robxnano)**, [robxnano/macemu](https://github.com/robxnano/macemu)
   - Sending keyboard shortcuts to the Mac while it has the mouse.
     Source: [`video_sdl2.cpp`](https://github.com/robxnano/macemu/blob/e2a210ef3d7e6bf8d78323570f8c3b3ba4f8c037/BasiliskII/src/SDL/video_sdl2.cpp).
-    Ours: [`video_sdl3.cpp`](shared/SDL/video_sdl3.cpp).
+    Ours: [`video_sdl3.cpp`](SheepShaver/src/SDL/video_sdl3.cpp).
 - **Jesús A. Álvarez**, [zydeco/macemu](https://github.com/zydeco/macemu)
   - Transparent window support on macOS. It reached us through kanjitalk755/macemu before the
     fork, and we have since reworked it.
     Source: [window setup](https://github.com/zydeco/macemu/blob/36195df44a442041185c729010a0c07bd7adead9/BasiliskII/src/MacOSX/utils_macosx.mm),
     [window level](https://github.com/zydeco/macemu/blob/68fcaa117bdcf543a85335b603cefbf5b9927f31/BasiliskII/src/MacOSX/utils_macosx.mm).
-    Ours: [`utils_macosx.mm`](shared/MacOSX/utils_macosx.mm).
+    Ours: [`utils_macosx.mm`](SheepShaver/src/MacOSX/utils_macosx.mm).
 - **Rui Carmo**, [rcarmo/macemu-jit](https://github.com/rcarmo/macemu-jit)
   - Checks for floating-point status handling in the ARM64 translator.
     Source: [first](https://github.com/rcarmo/macemu-jit/commit/f4c2184432920ee3def8f0ee5f09cbc94a11c90b),
@@ -142,17 +142,17 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
 - Through **[kanjitalk755/macemu](https://github.com/kanjitalk755/macemu)**
   - **kanjitalk755**: an SDL3 display fix.
     Source: [commit](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e).
-    Ours: [`video_sdl3.cpp`](shared/SDL/video_sdl3.cpp).
+    Ours: [`video_sdl3.cpp`](SheepShaver/src/SDL/video_sdl3.cpp).
   - **Quentin Smith**: VDE networking preferences and fixes.
     Source: [commit](https://github.com/kanjitalk755/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db),
     [discussion](https://github.com/kanjitalk755/macemu/pull/298).
-    Ours: [`ether_unix.cpp`](shared/Unix/ether_unix.cpp).
+    Ours: [`ether_unix.cpp`](SheepShaver/src/Unix/ether_unix.cpp).
   - **Dave Vasilevsky**: Wayland detection.
     Source: [commit](https://github.com/kanjitalk755/macemu/commit/91d58b12f0fa9be1e670831df32a947d6e8b1a4d).
     Ours: [`main_unix.cpp`](SheepShaver/src/Unix/main_unix.cpp).
   - **matthewcroughan**: a `sheep_net` fix for newer Linux kernels.
     Source: [commit](https://github.com/kanjitalk755/macemu/commit/4ccfe16313ab4059287a0183f0821157e2749bfb).
-    Ours: [`sheep_net.c`](shared/Unix/Linux/NetDriver/sheep_net.c).
+    Ours: [`sheep_net.c`](SheepShaver/src/Unix/Linux/NetDriver/sheep_net.c).
 
 ### From other projects
 
@@ -196,7 +196,7 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
     Ours: [`cpu_pace.h`](SheepShaver/src/include/cpu_pace.h).
   - Rules for keeping the Mac's pointer in step with yours.
     Source: [`input.c`](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/src/input.c#L47-L97).
-    Ours: [`usb_pointer_convergence.h`](shared/include/usb_pointer_convergence.h).
+    Ours: [`usb_pointer_convergence.h`](SheepShaver/src/include/usb_pointer_convergence.h).
   - Rules for noticing when Mac OS has stopped responding.
     Source: [`classic_watch.h`](https://github.com/dadanobel/ptolemy/blob/0f2112f4686204bd01d5a381d0adaee706b013ab/include/classic_watch.h).
     Ours: [`classic_watch.h`](SheepShaver/src/include/classic_watch.h).
@@ -204,13 +204,13 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
   [libslirp](https://gitlab.freedesktop.org/slirp/libslirp) (BSD-3-Clause)
   - Part of a safety fix for reassembling network packets. **alollini** pointed us to it.
     Source: [commit](https://gitlab.freedesktop.org/slirp/libslirp/-/commit/9bd6c5913271eabcb7768a58197ed3301fe19f2d).
-    Ours: [`ip_input.c`](shared/slirp/ip_input.c).
+    Ours: [`ip_input.c`](SheepShaver/src/slirp/ip_input.c).
 - **SamwiseMerriadoc**, [Copland-Revamped](https://github.com/SamwiseMerriadoc/Copland-Revamped)
   (MIT)
   - The scan that recovers function names from classic Mac programs, in a developer tool. Their
     work also informed our tests for system errors and Mac OS features.
     Source: [`tb_names.py`](https://github.com/SamwiseMerriadoc/Copland-Revamped/blob/cc3939ad8cfe134dd4cd41e0e78b808bfe432527/.claude/skills/pef-analysis/scripts/tb_names.py).
-    Ours: [`pef_traceback_scan.py`](SheepShaver/tools/pef_traceback_scan.py).
+    Ours: [`pef_traceback_scan.py`](SheepShaver/tools/diagnostics/pef_traceback_scan.py).
 
 ## Ideas, tests and research
 

@@ -27,9 +27,9 @@ sys.path.insert(0, str(HERE))
 import run_modifier_fidelity as modifier_gate  # noqa: E402
 from sse2e import (config, disk, drive, fast_path, harness, layout_fidelity,  # noqa: E402
                    runner, uidump)
+from sse2e.vnc import Vnc
 from sse2e.qemu_key_client import QemuKeyClient, XT  # noqa: E402
 from sse2e.runner import Runner  # noqa: E402
-from sse2e.vnc import Vnc  # noqa: E402
 
 EMULATOR = HERE.parent / "src" / "Unix" / "SheepShaver"
 from sse2e import ports  # noqa: E402 -- per-run port (parallel e2e)
@@ -193,7 +193,7 @@ def main() -> int:
             # activation below remains the authoritative readiness/ownership gate.
             time.sleep(2.0)
 
-        vnc = Vnc(port=VNCPORT)
+        vnc = runner.attach_runner_console(emulator, legacy_port=VNCPORT, vnc_factory=Vnc)
         try:
             qemu = QemuKeyClient(port=VNCPORT)
             try:

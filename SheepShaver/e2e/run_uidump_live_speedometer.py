@@ -39,7 +39,6 @@ import time
 from pathlib import Path
 
 from sse2e import disk, fast_path, harness, runner as runner_mod, scenario, uidump
-from sse2e.vnc import Vnc
 
 # Pixel-evidence helpers shared with the install-path runner (pure functions; import is side-effect
 # free -- its env overrides are gated behind `if __name__ == "__main__"`).
@@ -107,7 +106,7 @@ def main(argv=None) -> int:
             verdict["error"] = "speedometer did not launch"
             log(emu.log_text()[-1500:])
             return _finish(verdict, 1)
-        vnc = Vnc(port=VNCPORT)
+        vnc = emu.attach_console(legacy_port=VNCPORT)
 
         # splash -> main window (resend Enter until the first non-modal Speedometer state)
         if scenario._drive_until(emu, vnc, "enter",

@@ -80,8 +80,11 @@ if not a.placement_only:
 
     arms = [('plain', {})]
     if not a.no_gmalloc:
-        assert Path(GMALLOC).exists(), f'{GMALLOC} missing; rerun with --no-gmalloc and say so'
-        arms.append(('gmalloc', {'DYLD_INSERT_LIBRARIES': GMALLOC}))
+        if sys.platform != 'darwin':
+            print('cpu-lifetime: skipping libgmalloc arm (--no-gmalloc default on non-Darwin; libgmalloc is Darwin-only)', flush=True)
+        else:
+            assert Path(GMALLOC).exists(), f'{GMALLOC} missing; rerun with --no-gmalloc and say so'
+            arms.append(('gmalloc', {'DYLD_INSERT_LIBRARIES': GMALLOC}))
 
     for mode in MODES:
         for arm, extra in arms:
@@ -239,27 +242,20 @@ RAW_ALLOWED = {
     'ns_m18_dispatch_trace': 'CPU thread (called from generated code)',
     'ns_m18_systask_shim': 'CPU thread (execute seam)',
     'ns_m18_emulop_fline_bridge': 'CPU thread (EmulOp)',
-    'ns_m18_vm_payload_return_stack_transition': 'CPU thread',
     'ns_m18_v0213_interrupt_attach': 'CPU thread (EmulOp)',
-    'ns_m18_nr_usb_populate': 'CPU thread (EmulOp)',
     'ns_m18_nrlib_pef_finalize': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_nrlib_byname': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_nrlib_pumptest': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_romlib_connect': 'CPU thread (EmulOp)',
-    'ns_m18_cfm_rootconnect': 'CPU thread (EmulOp)',
-    **{f'ns_m18_cfm_canary{n}': 'CPU thread (EmulOp)' for n in ('', 2, 3, 4)},
-    'ns_run_one_vector': 'opcode harness (single thread)',
-    'ns_test_session_end': 'opcode harness',
-    'ns_test_cpu_lifetime': 'opcode harness fixture',
+    'ns_cpu_clear_plain_for_test': 'opcode harness (single thread)',
+    'ns_cpu_both_views_null_for_test': 'opcode harness fixture',
+    'ns_cpu_is_published_for_test': 'opcode harness fixture',
+    'ns_cpu_plain_is_null_for_test': 'opcode harness fixture',
 }
 # Corrected by the #2985 residue: dump_registers/dump_log were listed as "CPU thread", but
 # sigsegv_handler calls them on whichever thread serves the fault.  They no longer name the
 # pointer: the handler passes its snapshot to dump_registers_of/dump_log_of, and the monitor
 # wrappers take ns_cpu_fault_snapshot().  sigsegv_handler itself is no longer allowlisted.
-ASSIGN_ALLOWED = {'ns_cpu_install', 'exit_emul_ppc', 'ns_run_one_vector', 'ns_test_session_end'}
+ASSIGN_ALLOWED = {'ns_cpu_install', 'exit_emul_ppc', 'ns_cpu_clear_plain_for_test'}
 # Calls that receive the bare pointer value; each is synchronous and keeps no copy.
 ESCAPE_ALLOWED = {
-    'ns_m18_vm_payload_return_dispatch': 'synchronous helper on the CPU thread; keeps no copy',
     's2b_publish_trampoline_launch_translation': 'synchronous, from init_emul_ppc before guest execution',
 }
 # Functions the crash handler reaches that may take NsCpuRef or branch to non-fatal teardown
@@ -623,7 +619,7 @@ def build_cross_file_index(source_path):
     else:
         ss_root = Path(__file__).resolve().parent.parent
     repo_root = ss_root.parent
-    roots = [p for p in (ss_root / 'src', repo_root / 'shared') if p.is_dir()]
+    roots = [ss_root / 'src']
     by_file = {}
     ext_defs = {}
     main_unix_path = None
@@ -645,7 +641,7 @@ def build_cross_file_index(source_path):
             defs = extract_file_defs(stripped)
             key = p.relative_to(repo_root).as_posix()
             by_file[key] = defs
-            if key.endswith('SheepShaver/src/Unix/main_unix.cpp'):
+            if key.endswith('SheepShaver/src/Unix/unix_lifecycle.cpp'):
                 main_unix_path = key
             for fn, items in defs.items():
                 for is_static, body_text in items:
@@ -1235,7 +1231,7 @@ print(f'cpu-lifetime placement: PASS ({len(users) - 1} functions use the plain p
 
 if not a.placement_only:
     # Run the compiled C++ NULL-snapshot fault behavioural test + runtime mutant controls (#3018 item 2).
-    null_test = Path(__file__).resolve().parent.parent / 'tools/test_cpu_fault_null_snapshot.py'
+    null_test = Path(__file__).resolve().parent.parent / 'tools/tests/test_cpu_fault_null_snapshot.py'
     assert null_test.exists(), f'missing behavioural NULL-snapshot test: {null_test}'
     q = subprocess.run([sys.executable, '-m', 'unittest', '-v',
                         'test_cpu_fault_null_snapshot.CpuFaultNullSnapshotBehaviouralTest'],

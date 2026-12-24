@@ -187,20 +187,6 @@ extern "C" void ns_m18_vm_postpublish_scheduler_transition(uint32_t pc,
  * treat the optional receipt as authority to alter guest execution. */
 extern "C" bool ns_m18_vm_postpublish_receipt_postanchor_active(void);
 
-/* #1148 default-off C5 continuation receipt. The C5 observer mints this only
- * after the authenticated post-init success path reaches its final zero return.
- * Separate inner and outer frames plus both authored epilogues are invocation/
- * content owned; the dispatch seam observes the final native compound RTS
- * without selecting or changing context. */
-extern "C" void ns_m18_vm_payload_return_receipt_arm(uint32_t entry_a6,
-	uint32_t saved_a6, uint32_t entry_sp, uint32_t continuation,
-	uint32_t payload_mp);
-extern "C" void ns_m18_vm_payload_return_epilogue_step(uint32_t canonical_pc,
-	uint32_t raw_r24, uint32_t opcode, uint32_t a6, uint32_t a7,
-	uint32_t execute_depth);
-extern "C" bool ns_m18_vm_payload_return_epilogue_pending(void);
-extern "C" bool ns_m18_vm_payload_return_epilogue_authenticated(void);
-
 /* Pure routing predicate shared by both engines. Any overlap with the published
  * union selects one view for the whole instruction access. Containment is not
  * enough: a boundary-straddling load/store must not split across host views. */

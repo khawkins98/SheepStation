@@ -321,22 +321,9 @@ fn tool_detail(output: &std::process::Output) -> String {
 
 pub fn hfs_mount(image: &Path, home: &Path) -> Result<(), String> {
     require_host_hfs_tools()?;
-    let helper = native_hfsplus_script()?;
     let state = home.join("mount.json");
-    let output = std::process::Command::new(crate::python_runtime::interpreter())
-        .arg(helper)
-        .args(["attach", "--image"])
-        .arg(image)
-        .arg("--state")
-        .arg(&state)
-        .output()
-        .map_err(|e| format!("Could not start native HFS+ mounting: {}", e))?;
-    if !output.status.success() {
-        let detail = tool_detail(&output);
+    if let Err(detail) = crate::media_ops::attach_native_hfsplus(image, &state) {
         if detail.contains("ownership is uncertain") {
-            // Missing human-readable attach output is uncertainty only until the durable
-            // image+mountpoint identity proves an exact detach. If that compensation works,
-            // report an ordinary refused mount; if it does not, cleanup owns the result.
             match hfs_unmount(home) {
                 Ok(()) => {
                     return Err(format!(
@@ -357,43 +344,16 @@ pub fn hfs_mount(image: &Path, home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn native_hfsplus_script() -> Result<PathBuf, String> {
-    let script = crate::find_sheep_cli()
-        .and_then(|sheep| {
-            Path::new(&sheep)
-                .parent()
-                .map(|p| p.join("native-hfsplus.py"))
-        })
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/native-hfsplus.py")
-        });
-    if script.is_file() {
-        Ok(script)
-    } else {
-        Err(format!(
-            "Native HFS+ helper is missing ({}). Reinstall SheepStation.",
-            script.display()
-        ))
-    }
-}
-
 /// Admit only the exact writable native product shape before any guest or host attach.
-/// The bundled helper owns the byte-level DDM/APM/HFS+ contract, so creation, imported
+/// The pure-Rust media validator owns the DDM/APM/HFS+ contract, so creation, imported
 /// copies, restart records, and runtime presentation cannot drift into different validators.
 pub fn verify_native_hfsplus(image: &Path) -> Result<(), String> {
-    let output = std::process::Command::new(crate::python_runtime::interpreter())
-        .arg(native_hfsplus_script()?)
-        .args(["verify", "--image"])
-        .arg(image)
-        .output()
-        .map_err(|e| format!("Could not start native HFS+ verification: {}", e))?;
-    if !output.status.success() {
-        return Err(format!(
+    crate::media_ops::verify_native_hfsplus(image).map_err(|detail| {
+        format!(
             "This disk is not safe writable HFS+ product media; nothing was attached. ({})",
-            tool_detail(&output)
-        ));
-    }
-    Ok(())
+            detail
+        )
+    })
 }
 
 /// The size of a file's resource fork, or 0 when it has none.
@@ -675,10 +635,8 @@ fn copy_file_with_metadata(
 /// round-trip test measures both because a data-fork-only copy can look successful while
 /// making a classic application unusable.
 ///
-/// It mounts and unmounts the image itself, so the caller must not hold a mount over it.
-/// It is already a bundled resource (`tauri.conf.json`, and
-/// `SheepShaver/tools/test_bundle_resources.py` requires it), so this adds no new file to
-/// the packaged app -- only a second caller for one that had to ship anyway.
+/// It mounts and unmounts the image itself, so the caller must not hold a mount over it,
+/// and invokes host macOS `/usr/bin/ditto` directly without needing a bundled helper.
 pub fn install_tree_onto_volume(source_dir: &Path, image: &Path) -> Result<(), String> {
     install_tree_onto_volume_with(Path::new("/usr/bin/ditto"), source_dir, image)
 }
@@ -931,23 +889,18 @@ pub fn install_tree_onto_volume_with(
     detached.and(copied)
 }
 
-/// Detach the exact device recorded by the shared native HFS+ helper.
+/// Detach the exact device recorded by the native HFS+ mount helper.
 pub fn hfs_unmount(home: &Path) -> Result<(), String> {
     let state = home.join("mount.json");
     if !state.exists() {
         return Ok(());
     }
-    let output = std::process::Command::new(crate::python_runtime::interpreter())
-        .arg(native_hfsplus_script()?)
-        .arg("detach")
-        .arg("--state")
-        .arg(&state)
-        .output()
-        .map_err(|e| format!("Could not start native HFS+ cleanup: {}", e))?;
-    if !output.status.success() {
-        return Err(format!("macOS could not detach the private HFS+ mount; ownership is uncertain and the disk must not be returned to the guest. ({})", tool_detail(&output)));
-    }
-    Ok(())
+    crate::media_ops::detach_native_hfsplus(&state).map_err(|detail| {
+        format!(
+            "macOS could not detach the private HFS+ mount; ownership is uncertain and the disk must not be returned to the guest. ({})",
+            detail
+        )
+    })
 }
 
 const NATIVE_RECOVERY_HOME_PREFIXES: &[&str] = &[".volume-hfs-home-", ".exchange-hfs-home-"];
@@ -2796,15 +2749,7 @@ mod tests {
     }
 
     fn format_volume(image: &Path, name: &str) {
-        assert!(std::process::Command::new(crate::python_runtime::interpreter())
-            .arg(native_hfsplus_script().unwrap())
-            .args(["create", "--image"])
-            .arg(image)
-            .args(["--size", "33554432", "--name", name])
-            .output()
-            .unwrap()
-            .status
-            .success());
+        crate::media_ops::create_native_hfsplus(image, 33_554_432, name).unwrap();
     }
 
     /// A host file the way a classic Mac application is: almost nothing in the data fork,

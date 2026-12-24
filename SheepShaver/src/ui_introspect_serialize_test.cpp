@@ -12,6 +12,7 @@
 #include "cpu_emulation.h"   // stub: types + ReadMacInt*/Mac2HostAddr + extern RAMBase/RAMSize/MOCK_RAM
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
@@ -1432,18 +1433,35 @@ int main() {
                   "malformed RPC JSON request returns invalid-request");
         }
 
+        // 1b. Default RPC timeouts: plain/invalid -> 1000 ms; idle-requiring options
+        // (processes:census-v1 and ownership:foreground-v1) -> 3500 ms.
+        check(ns_ui_snapshot_rpc_default_timeout_ms("") == 1000u &&
+              ns_ui_snapshot_rpc_default_timeout_ms("plain-nonce") == 1000u &&
+              ns_ui_snapshot_rpc_default_timeout_ms("{\"nonce\":\"n\",\"backends\":[\"A\"]}") == 1000u &&
+              ns_ui_snapshot_rpc_default_timeout_ms("{\"nonce\":\"n\",\"unknown\":1}") == 1000u &&
+              ns_ui_snapshot_rpc_default_timeout_ms("{\"nonce\":\"n\",\"processes\":\"census-v1\"}") == 3500u &&
+              ns_ui_snapshot_rpc_default_timeout_ms("{\"nonce\":\"n\",\"ownership\":\"foreground-v1\"}") == 3500u,
+              "default RPC timeout gives 3500 ms to both census-v1 and foreground-v1 and 1000 ms to plain");
+
         // 2. Optioned RPC requests stay Pending across check_spcflags (idle_seam=false) and complete
         //    at OP_IDLE_TIME (idle_seam=true), including foreground deferral via defer_to_pending().
         std::atomic<bool> rpc_stop{false};
         std::atomic<int> spcflags_polls{0};
         std::atomic<int> idle_polls{0};
         std::atomic<bool> allow_idle{false};
+        std::atomic<bool> provide_idle_cbs{true};
+        static std::atomic<int> rpc_census_calls{0};
+        static std::atomic<int> rpc_fg_calls{0};
         static std::atomic<bool> fg_defer_once{false};
 
+        rpc_census_calls.store(0, std::memory_order_release);
+        rpc_fg_calls.store(0, std::memory_order_release);
         auto rpc_census = [](const std::string &nonce) -> std::string {
+            rpc_census_calls.fetch_add(1, std::memory_order_relaxed);
             return "{\"schemaVersion\":1,\"nonce\":\"" + nonce + "\",\"complete\":true,\"processes\":[]}";
         };
         auto rpc_fg = [](const ns_ui_foreground::Serializer &ser) -> ns_ui_foreground::Capture {
+            rpc_fg_calls.fetch_add(1, std::memory_order_relaxed);
             ns_ui_foreground::Capture c;
             if (fg_defer_once.exchange(false, std::memory_order_acq_rel)) {
                 c.state = ns_ui_foreground::State::defer;
@@ -1465,7 +1483,11 @@ int main() {
                     ns_ui_snapshot_mailbox_service();
                     spcflags_polls.fetch_add(1, std::memory_order_relaxed);
                     if (allow_idle.load(std::memory_order_acquire) && ns_ui_snapshot_mailbox_pending()) {
-                        ns_ui_snapshot_mailbox_service_idle(rpc_census, rpc_fg, nullptr);
+                        const bool has_cb = provide_idle_cbs.load(std::memory_order_acquire);
+                        ns_ui_snapshot_mailbox_service_idle(
+                            has_cb ? +rpc_census : nullptr,
+                            has_cb ? +rpc_fg : nullptr,
+                            nullptr);
                         idle_polls.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
@@ -1489,14 +1511,40 @@ int main() {
               "optioned processes RPC request is NOT claimed by check_spcflags (idle_seam=false)");
 
         allow_idle.store(true, std::memory_order_release);
+        // Unarmed RPC census-v1 returns UNAVAILABLE reason=disabled without invoking guest provider.
+        unsetenv("NS_UI_PROCESS_CENSUS");
+        std::string r_cens_off = ns_ui_snapshot_rpc("{\"nonce\":\"cens-off\",\"processes\":\"census-v1\"}", 1000);
+        check(has(r_cens_off, "\"nonce\":\"cens-off\"") &&
+              has(r_cens_off, "\"processCensus\":{\"schemaVersion\":1,\"source\":\"ProcessManager\",\"nonce\":\"cens-off\",\"status\":\"UNAVAILABLE\",\"complete\":false,\"reason\":\"disabled\"}") &&
+              rpc_census_calls.load(std::memory_order_relaxed) == 0,
+              "unarmed census-v1 RPC returns disabled without invoking guest provider");
+
+        // Armed pre-READY (no idle provider) returns UNAVAILABLE reason=no-idle-provider.
+        setenv("NS_UI_PROCESS_CENSUS", "1", 1);
+        provide_idle_cbs.store(false, std::memory_order_release);
+        std::string r_cens_no_prov = ns_ui_snapshot_rpc("{\"nonce\":\"cens-noprov\",\"processes\":\"census-v1\"}", 1000);
+        check(has(r_cens_no_prov, "\"reason\":\"no-idle-provider\"") &&
+              rpc_census_calls.load(std::memory_order_relaxed) == 0,
+              "pre-READY census-v1 RPC returns no-idle-provider without invoking guest provider");
+        provide_idle_cbs.store(true, std::memory_order_release);
+
         std::string r_cens_ok = ns_ui_snapshot_rpc("{\"nonce\":\"cens-ok\",\"processes\":\"census-v1\"}", 1000);
         check(has(r_cens_ok, "\"nonce\":\"cens-ok\"") &&
-              has(r_cens_ok, "\"processCensus\":{\"schemaVersion\":1,\"nonce\":\"cens-ok\",\"complete\":true"),
+              has(r_cens_ok, "\"processCensus\":{\"schemaVersion\":1,\"nonce\":\"cens-ok\",\"complete\":true") &&
+              rpc_census_calls.load(std::memory_order_relaxed) == 1,
               "optioned processes RPC request succeeds via OP_IDLE_TIME seam");
         std::string r_cens_auto = ns_ui_snapshot_rpc("{\"processes\":\"census-v1\"}", 1000);
-        check(has(r_cens_auto, "\"nonce\":\"rpc-") && has(r_cens_auto, "\"processCensus\":"),
+        check(has(r_cens_auto, "\"nonce\":\"rpc-") && has(r_cens_auto, "\"processCensus\":") &&
+              rpc_census_calls.load(std::memory_order_relaxed) == 2,
               "optioned RPC JSON without explicit nonce auto-generates sequence nonce");
         unsetenv("NS_UI_PROCESS_CENSUS");
+
+        // Unarmed foreground-v1 RPC returns UNAVAILABLE reason=disabled without invoking guest provider.
+        unsetenv("NS_UI_FOREGROUND_SNAPSHOT");
+        std::string r_fg_off = ns_ui_snapshot_rpc("{\"nonce\":\"fg-off\",\"ownership\":\"foreground-v1\"}", 1000);
+        check(has(r_fg_off, "\"uiOwnership\":{\"schemaVersion\":1,\"source\":\"ProcessManager\",\"nonce\":\"fg-off\",\"status\":\"UNAVAILABLE\",\"reason\":\"disabled\"") &&
+              rpc_fg_calls.load(std::memory_order_relaxed) == 0,
+              "unarmed foreground-v1 RPC returns disabled without invoking guest provider");
 
         // ownership:"foreground-v1" + dialogText + contractPhase with deferral -> defer_to_pending -> qualified.
         setenv("NS_UI_FOREGROUND_SNAPSHOT", "1", 1);
@@ -1507,7 +1555,8 @@ int main() {
         check(has(r_fg, "\"nonce\":\"fg-rpc\"") &&
               has(r_fg, "\"uiOwnership\":{\"schemaVersion\":1,\"source\":\"ProcessManager\",\"nonce\":\"fg-rpc\",\"status\":\"QUALIFIED\"") &&
               has(r_fg, "\"dialogText\":{") &&
-              has(r_fg, "\"contractPhase\":"),
+              has(r_fg, "\"contractPhase\":") &&
+              rpc_fg_calls.load(std::memory_order_relaxed) == 2,
               "optioned foreground RPC defers via defer_to_pending() and fulfills with dialogText + contractPhase");
         unsetenv("NS_UI_FOREGROUND_SNAPSHOT");
 

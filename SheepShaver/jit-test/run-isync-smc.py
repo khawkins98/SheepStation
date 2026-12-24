@@ -45,16 +45,20 @@ SMC_HEX = (
 
 ASAN_CPP_SOURCES = [
     "../kpx_cpu/src/cpu/ppc/ppc-cpu.cpp",
+    "../kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp",
     "../kpx_cpu/src/cpu/ppc/ppc-decode.cpp",
     "../kpx_cpu/src/cpu/ppc/ppc-execute.cpp",
     "../kpx_cpu/sheepshaver_glue.cpp",
+    "../kpx_cpu/sheepshaver_glue_tests.cpp",
 ]
 
 ASAN_OBJ_REPLACE = {
     "obj/ppc-cpu.o",
+    "obj/ppc-cpu-observers.o",
     "obj/ppc-decode.o",
     "obj/ppc-execute.o",
     "obj/sheepshaver_glue.o",
+    "obj/sheepshaver_glue_tests.o",
 }
 
 
@@ -84,50 +88,55 @@ def run_vector(binary: str, extra_env=None):
 
 
 def build_asan_binary(tmpdir: str) -> str:
-    cxx_flags = [
-        "-I/opt/homebrew/include",
-        "-I../MacOSX/Launcher",
-        "-I../MacOSX",
-        "-I../kpx_cpu/include",
-        "-I../kpx_cpu/src",
-        "-DUSE_AARCH64_JIT",
-        "-I../kpx_cpu/src/cpu/jit/aarch64",
-        "-DUSE_JIT",
-        "-I../include",
-        "-I.",
-        "-I../CrossPlatform",
-        "-I../slirp",
-        "-I../sheepssl",
-        "-I../printer",
-        "-DHAVE_CONFIG_H",
-        "-D_REENTRANT",
-        '-DDATADIR="/usr/local/share/SheepShaver"',
-        "-DNS_MMIO_BACKPATCH",
+    cxx = shutil.which("clang++") or shutil.which("g++")
+    if not cxx:
+        raise RuntimeError("No C++ compiler (clang++/g++) found for ASan build")
+
+    dry_cc = subprocess.run(
+        ["make", "-n", "-W", "../kpx_cpu/src/cpu/ppc/ppc-cpu.cpp", "obj/ppc-cpu.o"],
+        cwd=UNIX_DIR,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    cxx_flags = []
+    if dry_cc.returncode == 0:
+        import shlex
+        for tok in shlex.split(dry_cc.stdout):
+            if tok.startswith(("-I", "-D")) and not tok.startswith("-D_FORTIFY_SOURCE"):
+                cxx_flags.append(tok)
+    if not cxx_flags:
+        cxx_flags = [
+            "-I../kpx_cpu/include",
+            "-I../kpx_cpu/src",
+            "-DUSE_AARCH64_JIT",
+            "-I../kpx_cpu/src/cpu/jit/aarch64",
+            "-DUSE_JIT",
+            "-I../include",
+            "-I.",
+            "-I../CrossPlatform",
+            "-I../slirp",
+            "-I../sheepssl",
+            "-I../printer",
+            "-DHAVE_CONFIG_H",
+            "-D_REENTRANT",
+            '-DDATADIR="/usr/local/share/SheepShaver"',
+            "-DNS_MMIO_BACKPATCH",
+        ]
+    cxx_flags.extend([
         "-O1",
         "-g",
         "-fno-omit-frame-pointer",
         "-fsanitize=address",
-    ]
+    ])
     asan_objs = []
     for src in ASAN_CPP_SOURCES:
         obj_name = os.path.basename(src).replace(".cpp", ".o")
         obj_path = os.path.join(tmpdir, obj_name)
-        cmd = ["clang++"] + cxx_flags + ["-c", src, "-o", obj_path]
-        subprocess.run(cmd, cwd=UNIX_DIR, check=True, capture_output=True, text=True, timeout=60)
+        cmd = [cxx] + cxx_flags + ["-c", src, "-o", obj_path]
+        subprocess.run(cmd, cwd=UNIX_DIR, check=True, capture_output=True, text=True, timeout=180)
         asan_objs.append(obj_path)
 
-    makefile_path = os.path.join(UNIX_DIR, "Makefile")
-    obj_list = []
-    ldflags = []
-    with open(makefile_path, "r") as f:
-        mf = f.read()
-    m_libs = re.search(r"^LDFLAGS\s*=\s*(.*)$", mf, re.M)
-    m_libs2 = re.search(r"^LIBS\s*=\s*(.*)$", mf, re.M)
-    # Inspect Makefile around SheepShaver link rule if needed; simplest is
-    # reading obj/*.o directly from Makefile or obj directory excluding test binaries.
-    for line in mf.splitlines():
-        if line.startswith("OBJS = ") or line.startswith("APP_OBJS ="):
-            pass
     # Extract exact link objects from `make -n -W obj/main.o SheepShaver` dry run in src/Unix.
     dry = subprocess.run(
         ["make", "-n", "-W", "obj/main.o", "SheepShaver"],
@@ -147,7 +156,7 @@ def build_asan_binary(tmpdir: str) -> str:
     tokens = link_line.split()
     out_idx = tokens.index("-o")
     out_bin = os.path.join(tmpdir, "SheepShaver-asan")
-    new_tokens = ["clang++", "-fsanitize=address", "-o", out_bin]
+    new_tokens = [cxx, "-fsanitize=address", "-o", out_bin]
     for tok in tokens[out_idx + 2:]:
         if tok in ASAN_OBJ_REPLACE:
             continue

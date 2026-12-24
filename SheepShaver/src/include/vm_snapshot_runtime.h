@@ -15,23 +15,12 @@
 
 #ifdef __cplusplus
 class NewWorldMachine;
-struct Gmac;
-struct PciConfigDevice;
-struct AtiRage128ProbeDevice;
 struct VirtClock;
 struct GuestClock;
 class EventScheduler;
 
 struct SsSnapshotRuntimeHost {
 	NewWorldMachine *newworld_machine;
-	Gmac *gmac_state;
-	const bool *gmac_on;
-	PciConfigDevice *pci_config;
-	const bool *pci_scan_on;
-	PciConfigDevice *pci_agp_config;
-	const bool *ati_agp_topology_on;
-	AtiRage128ProbeDevice *ati_rage128_probe;
-	const bool *ati_rage128_mmio_on;
 
 	VirtClock *virt_clock;
 	GuestClock *guest_clock;
@@ -63,7 +52,6 @@ struct SsSnapshotRuntimeHost {
 	bool (*vm_sleep_set)(bool sleeping, const char *reason, uint32_t timeout_ms);
 	bool (*start_post_restore_runtime)(void);
 	void (*rpc_exit_server)(void);
-	void (*sync_pci_shared_irq_levels)(bool display_asserted, bool usb_asserted);
 };
 
 extern "C" {

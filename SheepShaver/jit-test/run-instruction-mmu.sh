@@ -454,47 +454,55 @@ run_matrix jit
 # P2 production-emitter arm. It is intentionally JIT-only: interpreter/JIT
 # semantic parity remains covered above, while the counters below name which
 # emitted A64 branch actually owned each transaction.
-run_arm native-scalar-realms jit 1 \
-    '80a00100 90830000 a9060000 a9270000 18000001' \
-    route_requested=1 route_enabled=1 \
-    physical_a0=80a00100 physical_a1=90830000 \
-    pte_a0_pa=00f01100 pte_a1_pa=00f01104 \
-    pte_a0=891a2b00 pte_a1=00200102 \
-    handler_count=00000000 gpr3=10000500 gpr4=a1b2c3d4 \
-    gpr5=11223344 gpr6=1f915120 gpr7=00002fff gpr8=ffff80f1 \
-    gpr9=ffff8123 pc=10012130 \
-    native_emu=11223344 native_natmem=a1b2c3d4 \
-    realm_mmio=0 realm_emu=1 realm_natmem=2 realm_canonical=1 realm_fatal=0
+# These four scenarios require A64 macOS Mach-VM / NATMEM_EMU layout
+# (sheepshaver_glue_tests.cpp guards them under #if defined(__APPLE__) && defined(__aarch64__)).
+expected_total=42
+if [ "$(uname -s)" = "Darwin" ]; then
+    expected_total=46
+    run_arm native-scalar-realms jit 1 \
+        '80a00100 90830000 a9060000 a9270000 18000001' \
+        route_requested=1 route_enabled=1 \
+        physical_a0=80a00100 physical_a1=90830000 \
+        pte_a0_pa=00f01100 pte_a1_pa=00f01104 \
+        pte_a0=891a2b00 pte_a1=00200102 \
+        handler_count=00000000 gpr3=10000500 gpr4=a1b2c3d4 \
+        gpr5=11223344 gpr6=1f915120 gpr7=00002fff gpr8=ffff80f1 \
+        gpr9=ffff8123 pc=10012130 \
+        native_emu=11223344 native_natmem=a1b2c3d4 \
+        realm_mmio=0 realm_emu=1 realm_natmem=2 realm_canonical=1 realm_fatal=0
 
-# #2162: every arm pins NS_JIT_ARENA_POSTPUBLISH=0 (see run_arm). These vectors
-# test the interpreter's arena data classification, which predates the arena JIT
-# route. With the route on (the default since 2026-09-30) an arena PC is compiled
-# by the legacy JIT instead, which this no-ROM fixture cannot host. Route-on
-# coverage is therefore NOT part of this lane.
-# #1277: arena PC alone is not a claim that the scalar reaches NATMEM_EMU.
-# This no-ROM arm records the observed physical backing and keeps the distinct
-# arena/EMU sentinels as negative controls.
-run_arm arena-f20-conditional jit 1 '90910000 18000001' \
-    route_requested=1 route_enabled=1 \
-    arena_producer_executed=1 arena_emu_after=11223344 \
-    arena_physical_after=5002d808 physical_span_status=0 \
-    physical_span_current=1 physical_span_read=1 \
-    physical_span_value=5002d808 ordinary_dr0_physical_after=5002d808 \
-    ordinary_emu_after=3c4d5e6f ordinary_test_ram_after=00000000 native3000_physical_after=c001d00d \
-    s3_emu_after=99aabbcc s3_physical_after=0badf00d \
-    realm_emu=1 realm_natmem=1
+    # #2162: every arm pins NS_JIT_ARENA_POSTPUBLISH=0 (see run_arm). These vectors
+    # test the interpreter's arena data classification, which predates the arena JIT
+    # route. With the route on (the default since 2026-09-30) an arena PC is compiled
+    # by the legacy JIT instead, which this no-ROM fixture cannot host. Route-on
+    # coverage is therefore NOT part of this lane.
+    # #1277: arena PC alone is not a claim that the scalar reaches NATMEM_EMU.
+    # This no-ROM arm records the observed physical backing and keeps the distinct
+    # arena/EMU sentinels as negative controls.
+    run_arm arena-f20-conditional jit 1 '90910000 18000001' \
+        route_requested=1 route_enabled=1 \
+        arena_producer_executed=1 arena_emu_after=11223344 \
+        arena_physical_after=5002d808 physical_span_status=0 \
+        physical_span_current=1 physical_span_read=1 \
+        physical_span_value=5002d808 ordinary_dr0_physical_after=5002d808 \
+        ordinary_emu_after=3c4d5e6f ordinary_test_ram_after=00000000 native3000_physical_after=c001d00d \
+        s3_emu_after=99aabbcc s3_physical_after=0badf00d \
+        realm_emu=1 realm_natmem=1
 
-run_arm native-mmio-lwz jit 1 '80a30000 18000001' \
-    route_requested=1 route_enabled=1 physical_a0=80a30000 \
-    gpr3=e0001000 gpr5=5aa5c33c mmio_reads=1 \
-    realm_mmio=1 realm_emu=0 realm_natmem=0 realm_canonical=0 realm_fatal=0
+    run_arm native-mmio-lwz jit 1 '80a30000 18000001' \
+        route_requested=1 route_enabled=1 physical_a0=80a30000 \
+        gpr3=e0001000 gpr5=5aa5c33c mmio_reads=1 \
+        realm_mmio=1 realm_emu=0 realm_natmem=0 realm_canonical=0 realm_fatal=0
 
-run_arm native-pte-protection-stw jit 1 '90860000 18000001' \
-    route_requested=1 route_enabled=1 physical_a0=90860000 \
-    gpr4=2468ace0 gpr6=1f915120 native_data_word=13579bdf \
-    pte_b1=00305100 gpr1=00efe000 pc=00f132d0 srr0=10012120 \
-    srr1=00000030 realm_mmio=0 realm_emu=0 realm_natmem=1 \
-    realm_canonical=1 realm_fatal=0
+    run_arm native-pte-protection-stw jit 1 '90860000 18000001' \
+        route_requested=1 route_enabled=1 physical_a0=90860000 \
+        gpr4=2468ace0 gpr6=1f915120 native_data_word=13579bdf \
+        pte_b1=00305100 gpr1=00efe000 pc=00f132d0 srr0=10012120 \
+        srr1=00000030 realm_mmio=0 realm_emu=0 realm_natmem=1 \
+        realm_canonical=1 realm_fatal=0
+else
+    echo "INSTRUCTION-MMU-VECTOR native-scalar-4 SKIP (requires Darwin arm64)"
+fi
 
 for scenario in \
     gate-off translated-success miss-isi protection-isi noexecute-isi \
@@ -507,4 +515,4 @@ done
 score=0
 [ "$total" -gt 0 ] && score=$((pass * 100 / total))
 echo "METRIC pass=$pass fail=$fail total=$total score=$score"
-[ "$fail" -eq 0 ] && [ "$total" -eq 46 ] && [ "$score" -eq 100 ]
+[ "$fail" -eq 0 ] && [ "$total" -eq "$expected_total" ] && [ "$score" -eq 100 ]

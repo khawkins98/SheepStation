@@ -20,6 +20,7 @@
  */
 // escapeAttr, not escapeHtml: it is pure (no DOM), so the copy is testable without a document,
 // and it escapes & " < > -- a superset of what text content needs.
+import { errorMessage } from "./command-error.ts";
 import { escapeAttr as escapeText } from "./escape.ts";
 
 export interface ScheduleOffer {
@@ -98,7 +99,8 @@ export async function runSoftwareUpdateOffers(
       }
     } catch (err) {
       // The backend's refusal text is plain words (it never carries a path); fall back otherwise.
-      const detail = typeof err === "string" && !err.includes("/") ? ` ${err}` : "";
+      const msg = errorMessage(err);
+      const detail = msg && !msg.includes("/") ? ` ${msg}` : "";
       const what = answer === "turn-off"
         ? `SheepStation could not confirm the weekly check is off on “${offer.name}”.`
         : `SheepStation could not record your answer for “${offer.name}”.`;

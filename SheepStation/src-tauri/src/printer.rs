@@ -18,7 +18,6 @@ pub const PRINTER_DIR_ENV: &str = "NS_PRINTER_DIR";
 pub const PRINTER_GS_DIR_ENV: &str = "NS_PRINTER_GS_DIR";
 
 const LAUNCHD_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-const BUNDLED_PYTHON_BIN_SUFFIX: &str = "/Contents/Resources/python/bin";
 const MAX_CONVERTER_ARCHIVE_BYTES_U64: u64 = 80 * 1024 * 1024; // 80 MiB
 const MAX_CONVERTER_ARCHIVE_BYTES: &str = "83886080"; // 80 MiB
 const BUNDLED_CONVERTER_MANIFEST_JSON: &str = include_str!("../pdf-converter.json");
@@ -101,24 +100,12 @@ fn is_launchd_minimal_path(path_env: Option<&OsStr>) -> bool {
     let Some(raw) = path_env.and_then(OsStr::to_str) else {
         return false;
     };
-    if raw == LAUNCHD_DEFAULT_PATH {
-        return true;
-    }
-    // Packaged SheepStation.app prepends `<App>/Contents/Resources/python/bin:` at startup
-    // (`python_runtime::install`), turning launchd's minimal PATH into `<python/bin>:<launchd>`.
-    // Recognize that exact shape so Finder-launched release apps still discover Homebrew `gs`.
-    if let Some((first, rest)) = raw.split_once(':') {
-        return rest == LAUNCHD_DEFAULT_PATH
-            && first.starts_with('/')
-            && first.ends_with(BUNDLED_PYTHON_BIN_SUFFIX);
-    }
-    false
+    raw == LAUNCHD_DEFAULT_PATH
 }
 
 /// Locate an executable `gs` binary in `path_env`.
 /// Only falls back to standard Homebrew locations when `path_env` is launchd's
-/// minimal macOS Finder PATH (with or without SheepStation's bundled Python `bin/`
-/// prepended); an explicit custom `PATH` that hides `gs` is respected strictly.
+/// minimal macOS Finder PATH; an explicit custom `PATH` that hides `gs` is respected strictly.
 pub fn detect_ghostscript_in_path(path_env: Option<&OsStr>) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = path_env
         .into_iter()
@@ -137,7 +124,7 @@ pub fn detect_ghostscript_in_path(path_env: Option<&OsStr>) -> Option<PathBuf> {
 
     dirs.into_iter()
         .map(|d| d.join("gs"))
-        .find(|p| crate::python_runtime::is_executable_file(p))
+        .find(|p| crate::staging_ops::is_executable_file(p))
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1805,13 +1792,7 @@ mod tests {
     #[test]
     fn packaged_finder_path_matches_launchd_default_for_homebrew_fallback() {
         assert!(is_launchd_minimal_path(Some(OsStr::new(LAUNCHD_DEFAULT_PATH))));
-        assert!(is_launchd_minimal_path(Some(OsStr::new(
-            "/Applications/SheepStation.app/Contents/Resources/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        ))));
         assert!(!is_launchd_minimal_path(Some(OsStr::new("/usr/bin:/bin"))));
-        assert!(!is_launchd_minimal_path(Some(OsStr::new(
-            "relative/Contents/Resources/python/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        ))));
 
         // NS_PRINTER_GS_DIR invalid values fail closed (matching C++ default_managed_gs_path).
         assert_eq!(managed_ghostscript_dir_from(Some(OsStr::new("off"))), None);

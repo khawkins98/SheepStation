@@ -20,6 +20,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -60,6 +61,9 @@ def main() -> None:
     ap.add_argument("--binary", type=Path, required=True)
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
+    if sys.platform != "darwin":
+        print("METRIC guest_cycle_sampler=skipped (requires macOS Mach sampler)")
+        return
     binary = args.binary.resolve()
     out = args.output or Path(tempfile.mkdtemp(prefix="guest-cycle-sampler-"))
     out.mkdir(parents=True, exist_ok=True)

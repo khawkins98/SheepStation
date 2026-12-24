@@ -50,45 +50,45 @@ static void wp4_fx_replay(const Wp4NativeRecord &r)
     wp4_native_completed(r.regs,r.pc_opcode,r.ea,r.value,r.served,r.site,
                          r.generation,r.fault_before);
 }
-static bool wp4_fx_bank(powerpc_registers *regs,uint8_t *memory,bool census=false)
+static bool wp4_fx_bank(JitCompilerState &jit, powerpc_registers *regs,uint8_t *memory,bool census=false)
 {
     alignas(16) uint8_t snapshots[1584]={};
     auto snapshot=[&](unsigned off) {
-        for (unsigned reg=0;reg<31;++reg) a64_str_imm(reg,28,off+reg*8);
-        emit32(0xD53B4210u); a64_str_imm(16,28,off+248);
-        emit32(0xD53B4410u); a64_str_imm(16,28,off+256);
-        emit32(0xD53B4430u); a64_str_imm(16,28,off+264);
+        for (unsigned reg=0;reg<31;++reg) a64_str_imm(jit.emit, reg,28,off+reg*8);
+        emit32(jit, 0xD53B4210u); a64_str_imm(jit.emit, 16,28,off+248);
+        emit32(jit, 0xD53B4410u); a64_str_imm(jit.emit, 16,28,off+256);
+        emit32(jit, 0xD53B4430u); a64_str_imm(jit.emit, 16,28,off+264);
         for (unsigned q=0;q<32;++q)
-            emit32(0x3D800000u | (((off+272+q*16)/16)<<10) | (28u<<5) | q);
-        emit32(0x910003F0u); a64_str_imm(16,28,1568+(off?8:0));
-        a64_ldr_imm(16,28,off+128);
+            emit32(jit, 0x3D800000u | (((off+272+q*16)/16)<<10) | (28u<<5) | q);
+        emit32(jit, 0x910003F0u); a64_str_imm(jit.emit, 16,28,1568+(off?8:0));
+        a64_ldr_imm(jit.emit, 16,28,off+128);
     };
-    jit_cache_begin_write(); jit_code_ptr=jit_cache_wp;
-    uint32_t *entry=jit_code_ptr;
-    emit_wp4_native_bank_save();
-    a64_mov_reg(RSTATE,0); a64_mov_reg(28,2);
-    a64_mov_reg(RSHADOW_BASE,1);
+    jit_cache_begin_write(); jit.emit.code_ptr=jit_cache_wp;
+    uint32_t *entry=jit.emit.code_ptr;
+    emit_wp4_native_bank_save(jit);
+    a64_mov_reg(jit.emit, RSTATE,0); a64_mov_reg(jit.emit, 28,2);
+    a64_mov_reg(jit.emit, RSHADOW_BASE,1);
     for (unsigned reg=0;reg<31;++reg)
         if (reg!=18 && reg!=RSTATE && reg!=RSHADOW_BASE && reg!=28 && reg!=29)
-            emit_load_imm64(reg,0x1234567800000000ull+reg);
-    emit_load_imm32(0,0);
+            emit_load_imm64(jit, reg,0x1234567800000000ull+reg);
+    emit_load_imm32(jit, 0,0);
     for (unsigned q=0;q<32;++q) {
         unsigned imm=q+1;
-        emit32(0x4F00E400u | ((imm>>5)<<16) | ((imm&31u)<<5) | q);
+        emit32(jit, 0x4F00E400u | ((imm>>5)<<16) | ((imm&31u)<<5) | q);
     }
-    emit_load_imm32(16,0xa0000000u); emit32(0xD51B4210u);
-    emit_load_imm32(16,0x00400000u); emit32(0xD51B4410u);
-    emit_load_imm32(16,0x08000000u); emit32(0xD51B4430u);
-    uint32_t *before=jit_code_ptr;
-    uint32_t *site=emit_wp4_native_begin(census);
-    a64_ldr_w_reg(1,RSHADOW_BASE,0); emit32(0x5AC00821u);
+    emit_load_imm32(jit, 16,0xa0000000u); emit32(jit, 0xD51B4210u);
+    emit_load_imm32(jit, 16,0x00400000u); emit32(jit, 0xD51B4410u);
+    emit_load_imm32(jit, 16,0x08000000u); emit32(jit, 0xD51B4430u);
+    uint32_t *before=jit.emit.code_ptr;
+    uint32_t *site=emit_wp4_native_begin(jit, census);
+    a64_ldr_w_reg(jit.emit, 1,RSHADOW_BASE,0); emit32(jit, 0x5AC00821u);
     snapshot(0);
-    emit_wp4_native_complete(census?0x00f24478u:0x00f2462cu,
+    emit_wp4_native_complete(jit, census?0x00f24478u:0x00f2462cu,
         census?0x837f0064u:0x80de0088u,site,false,1,0);
-    const size_t bytes=(jit_code_ptr-before)*4u-((31u+6u+32u+3u)*4u);
+    const size_t bytes=(jit.emit.code_ptr-before)*4u-((31u+6u+32u+3u)*4u);
     snapshot(784);
-    emit_wp4_native_bank_restore(); a64_ret();
-    jit_cache_wp=jit_code_ptr; const size_t n=(jit_code_ptr-entry)*4u;
+    emit_wp4_native_bank_restore(jit); a64_ret(jit.emit);
+    jit_cache_wp=jit.emit.code_ptr; const size_t n=(jit.emit.code_ptr-entry)*4u;
     jit_cache_flush(entry,n); jit_cache_end_write(entry,n);
     wp4_fx_model=false; wp4_fx_ea=0;wp4_fx_value=0x12345678u;wp4_fx_pointer=memory;
     memory[0]=0x12;memory[1]=0x34;memory[2]=0x56;memory[3]=0x78;
@@ -104,7 +104,7 @@ static bool wp4_fx_bank(powerpc_registers *regs,uint8_t *memory,bool census=fals
 }
 #endif
 bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram,size_t size,powerpc_registers *regs)
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS)
     (void)ram;(void)size;(void)regs; return false;
 #else
@@ -216,7 +216,7 @@ bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram,size_t size,powerpc_re
         ok=ok&&wp4_fx_calls==n;
         fprintf(stderr,"[JIT-WP4-CONTEXT-WINDOW] calls=%u %s\n",wp4_fx_calls-n,wp4_fx_calls==n?"PASS":"FAIL");
         wp4_ext_trial::context_open=true;
-        ok=wp4_fx_bank(regs,ram+0x30000)&&ok;
+        ok=wp4_fx_bank(jit, regs,ram+0x30000)&&ok;
         if (const char *handler=getenv("NS_TEST_FAULT_HANDLER")) {
             if (!strcmp(handler,"1")) {
                 const unsigned refused_before=wp4_fx_refused,calls_before=wp4_fx_calls;
@@ -280,7 +280,7 @@ bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram,size_t size,powerpc_re
             ok=wp4_fx_calls==n && wp4_ext_trial::path_attempts_left==20 && wp4_ext_trial::path_window_left==4 && ok;
         }
         fprintf(stderr,"[JIT-WP4-PATH-WINDOW] inactive-budget-unchanged %s\n",ok?"PASS":"FAIL");
-        ok=wp4_fx_bank(regs,ram+0x30000,true)&&ok;
+        ok=wp4_fx_bank(jit, regs,ram+0x30000,true)&&ok;
         const auto rec=wp4_fx_last;
         for (unsigned mutant=0;mutant<3;++mutant) {
             auto bad=rec;

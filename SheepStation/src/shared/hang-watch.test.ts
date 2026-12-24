@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
 import {
   HANG_WATCH_COPY,
   HANG_WATCH_HEADING,
@@ -92,10 +93,10 @@ describe("masked-DEC hang watchdog banner", () => {
     expect(noRestart).not.toContain('data-action="restart"');
   });
 
-  it("is wired into main.ts event stream, sleep, restart, and stop lifecycle", () => {
-    expect(mainTs).toContain('case "hang_state":');
-    expect(mainTs).toContain('case "hang-wait":');
-    expect(mainTs).toContain("hangWatches.clear(id)");
-    expect(mainTs).toContain("hangWatches.setSleeping(");
+  it("is wired into console event stream, sleep, restart, and stop lifecycle", () => {
+    expect(consoleControllerTs).toContain('case "hang_state":');
+    expect(libraryActionsTs).toContain('case "hang-wait":');
+    expect(libraryActionsTs).toContain("hangWatches.clear(id)");
+    expect(consoleControllerTs).toContain("hangWatches.setSleeping(");
   });
 });

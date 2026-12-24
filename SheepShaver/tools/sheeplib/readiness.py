@@ -63,11 +63,11 @@ def check_binary(binary: Path | None = None, *, require_fresh: bool = True) -> l
     return [replace(ch, scope=SCOPE_BUILD)
             for ch in _preflight.check_binary(binary, require_fresh=require_fresh)]
 
-# The Homebrew libraries the binary is expected to link, and what each one buys.
+# The Homebrew libraries the binary may link, and what each one buys.
 DYLIBS: tuple[tuple[str, str, str], ...] = (
     ("libSDL3", "sdl3", "video/audio backend (default since 2026-06-04)"),
     ("libvdeplug", "vde", "VDE networking"),
-    ("libvncserver", "libvncserver", "headless VNC screenshots + the e2e harness"),
+    ("libvncserver", "libvncserver", "optional VNC server (retired from e2e)"),
 )
 
 # Names of every check this module can produce. The anti-divergence test uses it, and it doubles

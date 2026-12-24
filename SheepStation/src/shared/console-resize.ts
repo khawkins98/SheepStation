@@ -1,3 +1,5 @@
+import { errorMessage } from "./command-error.ts";
+
 export type ResizePhase = "idle" | "planning" | "ready" | "queued" | "switching" |
   "deferred" | "completing" | "complete" | "unchanged" | "refused" | "cancelled" | "unknown";
 
@@ -179,7 +181,7 @@ export class ConsoleResizeCoordinator {
         // stopped. Keep an explicit unknown state instead of claiming success.
         if (this.last && resizeInProgress(this.last.phase)) {
           this.publish({ ...this.last, phase: "unknown" });
-          this.deps.fail(String(error));
+          this.deps.fail(errorMessage(error));
           // The native call may have succeeded before its reply was lost.
           // Reconnect/read the same ticket; never repeat the confirmation.
           while (this.valid()) {
@@ -201,7 +203,7 @@ export class ConsoleResizeCoordinator {
         } else {
           if (this.ticket) void this.deps.rpc(3, this.ticket).catch(() => {});
           this.publish(null);
-          this.deps.fail(String(error));
+          this.deps.fail(errorMessage(error));
         }
       }
     } finally {

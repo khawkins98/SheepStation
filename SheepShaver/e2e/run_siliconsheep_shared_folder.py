@@ -12,9 +12,10 @@ from pathlib import Path
 
 from sse2e.library_manifest import read_manifest
 
-from sse2e import fast_path, native_nvram, siliconsheep, uidump, vnc as vnc_driver
+from typing import Any
+from sse2e import fast_path, native_nvram, siliconsheep, uidump
+from sse2e import vnc as vnc_driver
 from sse2e.finder import FINDER_SIG_HEX, FINDER_TYPE_HEX
-from sse2e.vnc import Vnc
 from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
@@ -144,7 +145,7 @@ class OpenLedger:
         self.path = artifacts / "open-attempts.json"
         self.entries: list[dict] = []
 
-    def open(self, vnc: Vnc, ui: Path, proc, name: str, *, site: str, **kwargs):
+    def open(self, vnc: Any, ui: Path, proc, name: str, *, site: str, **kwargs):
         record: list[dict] = []
         try:
             return installer.finder_open_and_wait(
@@ -159,7 +160,7 @@ class OpenLedger:
             self.path.write_text(json.dumps(self.entries, indent=2) + "\n")
 
 
-def open_journey_document(opens: "OpenLedger", vnc: Vnc, ui: Path, proc, shared: Path,
+def open_journey_document(opens: "OpenLedger", vnc: Any, ui: Path, proc, shared: Path,
                           name: str, *, site: str):
     """Open a journey document from Finder's Unix window, recovering only OPEN-WRONG-ITEM.
 
@@ -232,7 +233,7 @@ def finder_owns_keyboard(snap) -> bool:
             and {"File", installer.FINDER_MENU} <= menus)
 
 
-def activate_desktop_candidate(vnc: Vnc, snap) -> None:
+def activate_desktop_candidate(vnc: Any, snap) -> None:
     """Attempt activation outside measured windows; this never certifies Finder."""
     screen = snap.raw.get("screen", {})
     width, height = int(screen.get("width", 0)), int(screen.get("height", 0))
@@ -255,7 +256,7 @@ def activate_desktop_candidate(vnc: Vnc, snap) -> None:
     vnc.click_when_converged(x, y)
 
 
-def quit_unmodified_viewer(vnc: Vnc, dump_dir: Path, proc, title: str) -> None:
+def quit_unmodified_viewer(vnc: Any, dump_dir: Path, proc, title: str) -> None:
     """Converge on Finder after opening this journey's unmodified text file."""
     last = None
     finder_confirmations = 0
@@ -372,7 +373,7 @@ def classify_focus_failure(trail: list[dict]) -> tuple[str, str]:
                                  f"{last.get('menus')} is not authenticated Finder")
 
 
-def finder_focus_desktop(vnc: Vnc, dump_dir: Path, proc, *, failure_dir: Path | None = None,
+def finder_focus_desktop(vnc: Any, dump_dir: Path, proc, *, failure_dir: Path | None = None,
                          site: str = "focus") -> None:
     """Close Finder windows and authenticate desktop keyboard ownership.
 
@@ -550,7 +551,7 @@ def require_unix_owner(ui: Path, *, timeout: float = 10.0) -> None:
         f"Finder copy did not return to Unix within {timeout}s:\n{detail}")
 
 
-def duplicate_with_convergence(vnc: Vnc, shared: Path, *, ui: Path | None = None, timeout: float = 90.0,
+def duplicate_with_convergence(vnc: Any, shared: Path, *, ui: Path | None = None, timeout: float = 90.0,
                                settle: float = 20.0) -> Path:
     """Type-to-select the source and Duplicate it, re-issuing while nothing appears.
 
@@ -587,7 +588,7 @@ def duplicate_with_convergence(vnc: Vnc, shared: Path, *, ui: Path | None = None
     )
 
 
-def finder_duplicate_and_rename(vnc: Vnc, shared: Path, *, ui: Path | None = None) -> str:
+def finder_duplicate_and_rename(vnc: Any, shared: Path, *, ui: Path | None = None) -> str:
     # The Unix Finder window is frontmost. Type-to-select the host file, then use Finder's
     # Duplicate command. The output file itself is only a convergence observable here; its bytes
     # are not trusted until both guest processes have shut down.
@@ -879,7 +880,7 @@ def _main(argv: list[str] | None = None) -> int:
     quit_unmodified_viewer(second_vnc, ui, proc, GUEST_NAME)
     finder_focus_desktop(second_vnc, ui, proc, failure_dir=artifacts,
                          site="restart-final-focus")
-    installer.stop_authentically(vm_home, proc)
+    installer.stop_authentically(vm_home, proc, boot_log=restart_log)
 
     first_final = first_log.read_text(errors="replace")
     restart_final = restart_log.read_text(errors="replace")

@@ -56,8 +56,17 @@ def run_arm(name, extra):
                        capture_output=True, text=True, timeout=120)
     text = q.stdout + q.stderr
     (out / f'{name}.log').write_text(text)
-    assert q.returncode == 0, (name, q.returncode, text[-2000:])
-    assert '[JIT-RAS-EDGE-SELFTEST] PASS\n' in text, (name, text[-3000:])
+    assert q.returncode == 0, (
+        name,
+        q.returncode,
+        [l for l in text.splitlines() if 'FAIL' in l or 'JIT-RAS-EDGE' in l or 'JIT-HOST-RAS' in l],
+        text[-2000:],
+    )
+    assert '[JIT-RAS-EDGE-SELFTEST] PASS\n' in text, (
+        name,
+        [l for l in text.splitlines() if 'FAIL' in l or 'JIT-RAS-EDGE' in l or 'JIT-HOST-RAS' in l],
+        text[-3000:],
+    )
     assert 'GPR3=00000001' in text, (name, text[-1000:])
     for case in BASE_CASES:
         assert f'[JIT-RAS-EDGE-SELFTEST] case={case} PASS' in text, (name, case)

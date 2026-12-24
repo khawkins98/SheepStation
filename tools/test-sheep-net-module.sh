@@ -15,7 +15,7 @@ if [[ ${EUID} -ne 0 ]]; then
 fi
 
 repo_root=$(git rev-parse --show-toplevel)
-driver_dir="$repo_root/shared/Unix/Linux/NetDriver"
+driver_dir="$repo_root/SheepShaver/src/Unix/Linux/NetDriver"
 kernel_build="/lib/modules/$(uname -r)/build"
 test_interface="sn-test-wire"
 capture_interface="sn-test-host"

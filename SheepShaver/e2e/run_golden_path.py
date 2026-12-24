@@ -472,41 +472,112 @@ def _library_homes(library: Path) -> set[Path]:
     return homes
 
 
+def _direct_vm_home(args: str, homes: set[Path]) -> tuple[Path, str] | None:
+    """Match a direct-Rust `SheepShaver --config <vm_home>/prefs` command against owned VM homes."""
+    if args.count(" --config ") != 1:
+        return None
+    before, _, after = args.partition(" --config ")
+    if not before:
+        return None
+    first_token = before.split()[0]
+    if Path(before).name != "SheepShaver" and Path(first_token).name != "SheepShaver":
+        return None
+    for home in homes:
+        prefs = str(home / "prefs")
+        if after == prefs or (after.startswith(prefs) and after[len(prefs)].isspace()):
+            return home, before
+    return None
+
+
+def _ps_start_time(pid: int) -> tuple[str, float] | None:
+    started = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "lstart="],
+        capture_output=True, text=True, errors="replace", timeout=30,
+    )
+    process_start = started.stdout.strip()
+    if started.returncode != 0 or not process_start:
+        return None
+    epoch = datetime.strptime(process_start, "%a %b %d %H:%M:%S %Y").timestamp()
+    return process_start, epoch
+
+
 def _stage_guest(pid: int, args: str, homes: set[Path]) -> _StageGuest | None:
     run_dir = _slot_run_dir(args)
-    if run_dir is None:
+    if run_dir is not None and (run_dir / "launch").is_file():
+        try:
+            launch = _record(run_dir / "launch", {"env", "binary", "prefs"})
+            if _launch_home(launch.get("env", "")) not in homes:
+                return None
+            # A media reference cannot confer ownership. Bind the current process to
+            # its exact config and live slot lease; stale run records alone never do.
+            if (launch.get("prefs") != str(run_dir / "prefs")
+                    or not launch.get("binary")
+                    or not args.startswith(launch["binary"] + " --config ")):
+                return None
+            lease = _record(run_dir.parents[1] / "lease",
+                            {"emu_pid", "wrapper_pid", "label", "start", "emu_start", "rundir"})
+            numeric = ("emu_pid", "wrapper_pid", "start", "emu_start")
+            if any(not lease.get(key, "").isdigit() or int(lease[key]) <= 0 for key in numeric):
+                return None
+            if (int(lease["emu_pid"]) != pid or lease.get("rundir") != str(run_dir)
+                    or not lease.get("label", "").strip()):
+                return None
+            ps_start = _ps_start_time(pid)
+            if ps_start is None:
+                return None
+            process_start, epoch = ps_start
+            # The wrapper publishes emu_start immediately after fork. Refuse missing
+            # or inconsistent timestamps instead of accepting a reused PID by name.
+            if abs(epoch - int(lease["emu_start"])) > 5:
+                return None
+            return _StageGuest(pid, run_dir, int(lease["wrapper_pid"]), lease["label"],
+                               int(lease["start"]),
+                               int(lease["emu_start"]), process_start)
+        except (OSError, ValueError, KeyError, IndexError):
+            return None
+
+    direct = _direct_vm_home(args, homes)
+    if direct is None:
         return None
+    home, binary = direct
     try:
-        launch = _record(run_dir / "launch", {"env", "binary", "prefs"})
-        if _launch_home(launch.get("env", "")) not in homes:
+        ps_start = _ps_start_time(pid)
+        if ps_start is None:
             return None
-        # A media reference cannot confer ownership. Bind the current process to
-        # its exact config and live slot lease; stale run records alone never do.
-        if (launch.get("prefs") != str(run_dir / "prefs")
-                or not launch.get("binary")
-                or not args.startswith(launch["binary"] + " --config ")):
-            return None
-        lease = _record(run_dir.parents[1] / "lease",
-                        {"emu_pid", "wrapper_pid", "label", "start", "emu_start", "rundir"})
-        numeric = ("emu_pid", "wrapper_pid", "start", "emu_start")
-        if any(not lease.get(key, "").isdigit() or int(lease[key]) <= 0 for key in numeric):
-            return None
-        if (int(lease["emu_pid"]) != pid or lease.get("rundir") != str(run_dir)
-                or not lease.get("label", "").strip()):
-            return None
-        started = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="],
-                                 capture_output=True, text=True)
-        process_start = started.stdout.strip()
-        if started.returncode != 0 or not process_start:
-            return None
-        epoch = datetime.strptime(process_start, "%a %b %d %H:%M:%S %Y").timestamp()
-        # The wrapper publishes emu_start immediately after fork. Refuse missing
-        # or inconsistent timestamps instead of accepting a reused PID by name.
-        if abs(epoch - int(lease["emu_start"])) > 5:
-            return None
-        return _StageGuest(pid, run_dir, int(lease["wrapper_pid"]), lease["label"],
-                           int(lease["start"]),
-                           int(lease["emu_start"]), process_start)
+        process_start, epoch = ps_start
+        receipt_path = home / "launch-receipt.json"
+        if receipt_path.exists():
+            if receipt_path.is_symlink():
+                return None
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict) or receipt.get("schema") != 1:
+                return None
+            if receipt.get("vmId") != home.name or receipt.get("emulatorPid") != pid:
+                return None
+            launcher_pid = receipt.get("launcherPid")
+            emulator_path = receipt.get("emulatorPath")
+            started_ms = receipt.get("startedUnixMs")
+            if (type(launcher_pid) is not int or launcher_pid <= 0
+                    or not isinstance(emulator_path, str) or not emulator_path
+                    or binary != emulator_path
+                    or type(started_ms) not in (int, float) or started_ms <= 0):
+                return None
+            start_s = int(started_ms // 1000)
+            if abs(epoch - start_s) > 5:
+                return None
+            label = str(receipt.get("profile") or "direct-rust").strip() or "direct-rust"
+            return _StageGuest(pid, home, launcher_pid, label, start_s, start_s, process_start)
+        rom_path = home / "rom-source.json"
+        if rom_path.exists():
+            if rom_path.is_symlink():
+                return None
+            rom_receipt = json.loads(rom_path.read_text(encoding="utf-8"))
+            if (not isinstance(rom_receipt, dict)
+                    or rom_receipt.get("launcher_pid") != pid
+                    or type(rom_receipt.get("launched_at_ms")) not in (int, float)
+                    or abs(epoch - int(rom_receipt["launched_at_ms"] // 1000)) > 5):
+                return None
+        return _StageGuest(pid, home, 0, "direct-rust", int(epoch), int(epoch), process_start)
     except (OSError, ValueError, KeyError, IndexError):
         return None
 
@@ -518,7 +589,10 @@ def _stage_guests(library: Path) -> list[_StageGuest]:
     except (OSError, ValueError, TypeError):
         print("cleanup refused: library ownership manifest unavailable or ambiguous", flush=True)
         return []
-    listing = subprocess.run(["ps", "-Ao", "pid=,args="], capture_output=True, text=True)
+    listing = subprocess.run(
+        ["ps", "-Ao", "pid=,args="],
+        capture_output=True, text=True, errors="replace", timeout=30,
+    )
     if listing.returncode != 0:
         return []
     found: list[_StageGuest] = []

@@ -17,7 +17,6 @@ on:
     branches: [main]
     paths:
       - "SheepShaver/src/**"
-      - "shared/**"
       - "SheepShaver/mk/host-tools.mk"
       - "SheepShaver/tools/guest-tools-launcher/**"
       - "!**/*.md"
@@ -34,15 +33,14 @@ on:
       - "tools/check_upstream_credits.py"
       - "tools/test_check_upstream_credits.py"
       - "CREDITS.md"
-      - "SheepShaver/tools/test_host_subprocess_timeouts.py"
-      - "SheepShaver/tools/test_env_catalogue_parity.py"
+      - "SheepShaver/tools/tests/test_host_subprocess_timeouts.py"
+      - "SheepShaver/tools/tests/test_env_catalogue_parity.py"
       - "SheepShaver/tools/drift-gates/gate3_poke_lint.py"
       - "SheepShaver/tools/drift-gates/test_gate3_poke_lint.py"
       - ".github/workflows/source-contracts.yml"
   pull_request:
     paths:
       - "SheepShaver/src/**"
-      - "shared/**"
       - "SheepShaver/mk/host-tools.mk"
       - "SheepShaver/tools/guest-tools-launcher/**"
       - "!**/*.md"
@@ -59,8 +57,8 @@ on:
       - "tools/check_upstream_credits.py"
       - "tools/test_check_upstream_credits.py"
       - "CREDITS.md"
-      - "SheepShaver/tools/test_host_subprocess_timeouts.py"
-      - "SheepShaver/tools/test_env_catalogue_parity.py"
+      - "SheepShaver/tools/tests/test_host_subprocess_timeouts.py"
+      - "SheepShaver/tools/tests/test_env_catalogue_parity.py"
       - "SheepShaver/tools/drift-gates/gate3_poke_lint.py"
       - "SheepShaver/tools/drift-gates/test_gate3_poke_lint.py"
       - ".github/workflows/source-contracts.yml"
@@ -101,7 +99,7 @@ jobs:
       - name: poke defaults and retired-row regression controls
         run: python3 SheepShaver/tools/drift-gates/test_gate3_poke_lint.py && make -C SheepShaver gate-poke-lint
       - name: env catalogue parity and host subprocess timeouts
-        run: (cd SheepShaver/tools && python3 -m unittest -v test_env_catalogue_parity test_host_subprocess_timeouts)
+        run: (cd SheepShaver/tools && PYTHONPATH="$PWD:$PWD/core:$PWD/qemu_oracle:$PWD/diagnostics:$PWD/tests" python3 -m unittest -v test_env_catalogue_parity test_host_subprocess_timeouts)
       - name: address catalogue and test-reference checker units
         run: python3 -m unittest -v tools/test_check_addresses_tsv.py tools/test_check_test_references.py
       - name: address catalogue and test-reference checks
@@ -113,4 +111,4 @@ jobs:
       - name: guest settings bridge and AWACS dispatch unit tests
         run: make -C SheepShaver guest-settings-unit-test audio-awacs-dispatch-test
       - name: guest tools host guard unit test
-        run: python3 SheepShaver/tools/test_guest_tools_host_guard.py
+        run: python3 SheepShaver/tools/tests/test_guest_tools_host_guard.py

@@ -1,4 +1,4 @@
-import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   DEVICE_NAMES,
@@ -307,13 +307,13 @@ describe("Running panel Work Disk poll presentation", () => {
   });
 
   it("uses the shelf and attached Work Disk menu path for a live Library poll", () => {
-    const start = mainTs.indexOf("const before = JSON.stringify(writableVolumesFor(vmId));");
-    const poll = mainTs.slice(start, mainTs.indexOf("// Auxiliary Configuration windows", start));
-    expect(poll).toContain('currentView === "library" && vm && runningVmIds.has(vmId)');
+    const start = libraryActionsTs.indexOf("const before = JSON.stringify(writableVolumesFor(vmId));");
+    const poll = libraryActionsTs.slice(start, libraryActionsTs.indexOf("export function openContextMenu(", start));
+    expect(poll).toContain('store.currentView === "library" && vm && store.runningVmIds.has(vmId)');
     expect(poll).toContain('document.querySelector(".sdl3-running-panel")');
     expect(poll).toContain("updateConsoleWorkDisk(document, workDiskStatusText(vm, true)");
     expect(poll).toContain("menu.refresh(menu.html())");
-    expect(poll).toMatch(/\}, \(\) => void syncMacMenu\(\)\);\s*\} else \{\s*render\(\);/);
-    expect(mainTs).toContain('if (kind === "work-disk") openWorkDiskMenu = { vmId, html, refresh };');
+    expect(poll).toMatch(/\}, \(\) => void store\.hooks\.syncMacMenu\(\)\);\s*\} else \{\s*store\.requestRender\(\);/);
+    expect(libraryActionsTs).toContain('if (kind === "work-disk") store.openWorkDiskMenu = { vmId, html, refresh };');
   });
 });

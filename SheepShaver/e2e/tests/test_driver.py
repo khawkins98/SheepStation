@@ -181,7 +181,7 @@ def _desktop_snapshot(*, width: int = 640, height: int = 480, extra_windows=(), 
 # ARCHITECTURE.md §1. Classify each new source before accepting its imports.
 LAYERS = {
     1: (
-        "__init__ adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
+        "__init__ _rpc_schema adb_tail altivec_census app_data_isolation audio_receipt bench_export bootvol classic_ui_visual config console_frame disk "
         "disk_probe expected_failure fast_path finder_presentation finder_visual flush_wake "
         "guest_clock guest_ie_homepage guest_software_update harness harness_boot hfs_extract host_pasteboard hfs_catalog hle_disk hle_span imagecmp "
         "input_consumer_evidence install_ownership install_patch_receipt install_stall jit_native_map "
@@ -193,14 +193,14 @@ LAYERS = {
         "siliconsheep system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
     ).split(),
     2: (
-        "failure_bundle guards hilite waits "
+        "failure_bundle guards hilite install_evidence waits "
     ).split(),
     3: (
-        "app_ui drive driver file_dialog finder inspect_ui menus ocr "
+        "app_ui drive driver file_dialog finder inspect_ui install_lifecycle menus ocr "
     ).split(),
     4: (
-        "app_runner journey nvram_app nvram_golden nvram_lane nvram_reset_lane "
-        "scenario workload "
+        "app_runner install_stages journey nvram_app nvram_golden nvram_lane nvram_reset_lane "
+        "photoshop_evidence photoshop_finder photoshop_workload scenario workload "
     ).split(),
 }
 
@@ -208,6 +208,11 @@ LAYERS = {
 EXCEPTIONS = {
     ("app_runner", "journey"),  # Runs the typed journey and consumes its result.
     ("__init__", "offline_guard"),  # Installs offline guard at package initialization.
+    ("console_frame", "_rpc_schema"),  # Generated SHM ConsoleFrameHeader constants.
+    ("rpc", "_rpc_schema"),  # Generated RPC wire/method constants and tier specs.
+    ("rpc", "uidump"),  # RpcUnavailableError inherits SnapshotUnavailable for UiDriver compatibility.
+    ("session", "_rpc_schema"),  # Uses generated METHOD_UI_SNAPSHOT.
+    ("volumes", "_rpc_schema"),  # Uses generated METHOD_OPTICAL_* and METHOD_VOLUME_*.
     ("session", "harness_boot"),  # SlotRunner passes TEST_BOOT_ARG (#3741 clipboard default).
     ("classic_ui_visual", "finder_visual"),  # Uses _find_windows.
     ("classic_ui_visual", "qemu_ui"),  # Uses QmpError, decode_frame, read_frame_blob.
@@ -234,6 +239,17 @@ EXCEPTIONS = {
     ("nvram_reset_lane", "nvram_app"),  # Uses AppRun, app_refusal, app_result_judge.
     ("nvram_reset_lane", "nvram_golden"),  # Uses read_json.
     ("nvram_reset_lane", "nvram_lane"),  # Uses Monitor.
+    ("photoshop_evidence", "journey"),  # Reuses workload and provenance helpers.
+    ("photoshop_evidence", "scenario"),  # Reuses shared scenario helpers.
+    ("photoshop_finder", "journey"),  # Reuses provenance/capture helpers.
+    ("photoshop_finder", "photoshop_evidence"),  # Uses extracted Photoshop evidence/guard helpers.
+    ("photoshop_finder", "scenario"),  # Reuses shared scenario helpers.
+    ("photoshop_workload", "journey"),  # Reuses capture_state/host_contention helpers.
+    ("photoshop_workload", "photoshop_evidence"),  # Uses extracted Photoshop evidence/guard helpers.
+    ("photoshop_workload", "scenario"),  # Reuses shared scenario helpers.
+    ("runner", "rpc"),  # Lazy console transport attach for Runner.attach_console (#156).
+    ("runner", "session"),  # Lazy transport resolution for Runner.attach_console (#156).
+    ("runner", "vnc"),  # Lazy VNC console fallback until Step 4 VNC test retirement (#156).
     ("persistence", "bootvol"),  # Uses HfsVolume, PM_SIG, identify_block0.
     ("phase_profile", "rpc"),  # Uses METHOD_GET_PHASE_PROFILE, METHOD_GET_STATS, METHOD_PROFILE_PHASE.
     ("q1a_review_handshake", "memory_navigation_evidence"),  # Uses ReviewedRegion.
@@ -831,3 +847,210 @@ def test_foreground_qualified_session_transport_and_driver_inheritance(tmp_path,
     assert isinstance(drv._explicit_transport, session_mod.FilePollSnapshotTransport)
     assert drv._explicit_transport.qualified is False
     assert drv._foreground_qualified is False
+
+
+def test_uidriver_capture_region_delegates_to_console_for_vnc_and_rpc_console(tmp_path):
+    from sse2e.console_frame import CONSOLE_FRAME_VERSION, RpcConsole
+    from test_rpc_console_frame import _bgra_test_image, _make_readonly_shm_or_file, _send_frame_over_unix
+    import os
+    import threading
+
+    # 1. VNC-shaped console with capture_region(path, x, y, width, height) and known protocol size.
+    snap = _desktop_snapshot(width=640, height=480)
+    vnc_calls: list[tuple] = []
+
+    class _RegionCapableVnc(_FakeVnc):
+        def capture(self, path: str) -> None:
+            raise AssertionError("UiDriver.capture_region should delegate via console.capture_region")
+
+        def capture_region(self, path: str, x: int, y: int, width: int, height: int) -> None:
+            vnc_calls.append(("capture_region", path, x, y, width, height))
+            img = Image.new("RGB", (width, height), (30, 140, 210))
+            img.save(path)
+
+    vnc_console = _RegionCapableVnc(canvas_size=(800, 600))
+    sess_vnc = _FakeSession(snapshots=[snap], artifacts_dir=tmp_path)
+    drv_vnc = driver_mod.UiDriver(sess_vnc, console=vnc_console, artifacts_dir=tmp_path)
+    drv_vnc.snapshot(enforce_guards=False)
+    vnc_out = tmp_path / "vnc-region.png"
+    cropped_vnc = drv_vnc.capture_region((100, 100, 200, 160), path=vnc_out)
+    assert len(vnc_calls) == 1
+    assert vnc_calls[0][2:] == (125, 125, 125, 75)
+    assert cropped_vnc.size == (125, 75)
+    assert cropped_vnc.getpixel((0, 0)) == (30, 140, 210)
+    assert vnc_out.is_file()
+
+    # 2. RpcConsole SHM rect capture_region through UiDriver.
+    bgra, expected_rgb = _bgra_test_image(800, 600)
+
+    class _FakeShmRpc:
+        def peer_pid(self) -> int:
+            return os.getpid()
+
+        def invoke_console_frame(self, session: int, sock_path: Path) -> int:
+            fd = _make_readonly_shm_or_file(tmp_path, bgra, f"drv-shm-{session}")
+
+            def _send() -> None:
+                try:
+                    _send_frame_over_unix(
+                        sock_path,
+                        (CONSOLE_FRAME_VERSION, session, 1, 1, 800, 600, 800 * 4, len(bgra)),
+                        [fd],
+                    )
+                finally:
+                    os.close(fd)
+
+            threading.Thread(target=_send, daemon=True).start()
+            return 1
+
+    with RpcConsole(_FakeShmRpc(), session_id=1, timeout=2.0) as rpc_console:
+        sess_shm = _FakeSession(snapshots=[snap], artifacts_dir=tmp_path)
+        drv_shm = driver_mod.UiDriver(sess_shm, console=rpc_console, artifacts_dir=tmp_path)
+        drv_shm.snapshot(enforce_guards=False)
+        shm_out = tmp_path / "shm-region.png"
+        cropped_shm = drv_shm.capture_region((100, 100, 200, 160), path=shm_out)
+        assert cropped_shm.size == (125, 75)
+        expected_crop = Image.frombytes("RGB", (800, 600), expected_rgb).crop((125, 125, 250, 200))
+        assert cropped_shm.tobytes() == expected_crop.tobytes()
+        assert shm_out.is_file()
+        with pytest.raises(ValueError, match="exceeds 640x480 bounds"):
+            drv_shm.capture_region((600, 400, 700, 480))
+
+
+def test_uidriver_reacquires_session_console_across_same_pid_restart(tmp_path):
+    from sse2e.console_frame import CONSOLE_FRAME_VERSION
+    from test_rpc_console_frame import _bgra_test_image, _make_readonly_shm_or_file, _send_frame_over_unix
+    import os
+    import threading
+
+    media = tmp_path / "os922.dsk"
+    media.write_bytes(b"disk")
+    dump_dir = tmp_path / "ui"
+    dump_dir.mkdir()
+    run_dir = tmp_path / "slot" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    sock_path = tmp_path / "c20.sock"
+    boot_log = run_dir / "boot.log"
+    gen0 = f"[SYSV] osVersion=0x0922\n[RPC] C2.0 server listening at {sock_path}\n{session_mod.READY_MARKER}\n"
+    boot_log.write_text(gen0)
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("bin")
+    identity = session_mod.LifecycleLeaseIdentity(
+        lease_path=tmp_path / "slot" / "lease",
+        run_dir=run_dir.resolve(),
+        rundir_text=str(run_dir.resolve()),
+        label="drv-restart",
+        emulator_pid=os.getpid(),
+        wrapper_pid=os.getpid(),
+        start=100,
+        binary=binary,
+    )
+
+    class _FakeRunner:
+        def __init__(self, *_a, **_kw):
+            self.run_dir = run_dir
+            self.boot_log = boot_log
+            self.guard = SimpleNamespace(identity=identity)
+
+        def start(self):
+            pass
+
+        def verify(self, *, require_live=True):
+            del require_live
+
+        def action(self, cb):
+            return cb()
+
+        def is_running(self):
+            return True
+
+        def log_text(self):
+            return boot_log.read_text(encoding="utf-8")
+
+        def guarded_client(self, client):
+            return session_mod.LeaseBoundClient(self, client)
+
+        def terminate(self):
+            pass
+
+    bgra, _ = _bgra_test_image(32, 32)
+    seen_sessions: list[int] = []
+
+    class _RestartRpc:
+        def peer_pid(self) -> int:
+            return os.getpid()
+
+        def invoke_console_frame(self, session: int, frame_sock: Path) -> int:
+            seen_sessions.append(session)
+            fd = _make_readonly_shm_or_file(tmp_path, bgra, f"drv-rst-{session}")
+
+            def _send() -> None:
+                try:
+                    _send_frame_over_unix(
+                        frame_sock,
+                        (CONSOLE_FRAME_VERSION, session, 1, 1, 32, 32, 32 * 4, len(bgra)),
+                        [fd],
+                    )
+                finally:
+                    os.close(fd)
+
+            threading.Thread(target=_send, daemon=True).start()
+            return 1
+
+        def input_pointer(self, _x: int, _y: int) -> None:
+            pass
+
+        def input_button(self, _b: int, _d: bool) -> None:
+            pass
+
+        def cursor_point(self) -> tuple[int, int]:
+            return (16, 16)
+
+        def close(self) -> None:
+            pass
+
+    sess = session_mod.GuestSession(
+        media,
+        dump_dir,
+        admission_mode="direct",
+        console_transport="shm",
+        runner_factory=_FakeRunner,
+        rpc_factory=lambda _ep, _to: _RestartRpc(),
+    )
+    with sess:
+        drv = driver_mod.UiDriver(sess, artifacts_dir=tmp_path)
+        assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
+        assert seen_sessions == [1]
+
+        boot_log.write_text(
+            gen0
+            + f"{session_mod.RESET_ACK_MARKER}\n"
+            + f"{session_mod.CUDA_UNWIND_MARKER}\n"
+            + "[SYSV] osVersion=0x0922\n"
+            + f"{session_mod.READY_MARKER}\n"
+        )
+        sess.await_same_pid_restart(unwind_timeout=1.0, ready_timeout=1.0)
+        assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
+        assert drv.click_when_converged(16, 16, settle=0.2, verify_cursor=True) == (16, 16)
+        assert seen_sessions == [1, 2]
+
+        # Reconnect explicitly via session.reconnect_console() before UiDriver runs next:
+        # UiDriver must clear its stale session-owned handle and adopt the new console_client,
+        # while an explicit UiDriver(..., console=...) keeps its pinned handle and rejects.
+        stale_session_console = sess._console_client
+        assert stale_session_console is not None
+        reconnected = sess.reconnect_console()
+        assert reconnected is not stale_session_console
+        assert stale_session_console.client.is_stale is True
+        assert drv.capture_region((0, 0, 16, 16)).size == (16, 16)
+        assert drv.console is reconnected
+        assert seen_sessions == [1, 2, 2]
+
+        from sse2e.console_frame import StaleConsoleSessionError
+
+        explicit_drv = driver_mod.UiDriver(sess, console=stale_session_console, artifacts_dir=tmp_path)
+        with pytest.raises(StaleConsoleSessionError, match="reconnected") as caught_stale:
+            explicit_drv.capture_region((0, 0, 16, 16))
+        assert caught_stale.value.reason == "reconnect"
+
+        drv.close()

@@ -14,6 +14,7 @@ import { currentSystemArchitecture } from "./system-architecture.ts";
 import { renderMachineTypeControl } from "./machine-type.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
+import { renderMacAutomationPage } from "./automation-page.ts";
 import { renderUnclassic } from "./unclassic.ts";
 
 function parseExtfsRootSpec(spec: string): { label: string; path: string; readOnly: boolean } | null {
@@ -137,6 +138,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
     case "unclassic": return renderUnclassicPage(vm, running, context);
+    case "automation": return renderMacAutomationPage(vm, running, context.mcpControlStatus ?? null);
     case "memory": return `${running
       ? (vm.machine_target === "newworld"
         ? '<p class="configuration-lock-note">Mac Memory changes take effect on next restart. Shut down this Mac to change Virtual Memory.</p>'
@@ -145,15 +147,15 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       <p>Memory is reserved for this Mac when it starts.</p>
       <div class="form-group"><label for="setting-ram">Mac Memory</label>
         <select class="input" id="setting-ram" ${vm.machine_target === "newworld" ? 'aria-describedby="ram-help"' : ""}>
-          ${renderRamOptions(vm)}
+          ${renderRamOptions(vm, context.vmPolicies?.ram)}
         </select>
-        ${renderRamHelp(vm)}
+        ${renderRamHelp(vm, context.vmPolicies?.ram)}
       </div>
       ${vm.machine_target === "newworld" ? `<div class="form-group"><label for="setting-guest-vm">Virtual Memory</label>
         <select class="input" id="setting-guest-vm" aria-describedby="guest-vm-help" ${locked}>
-          ${renderGuestVmOptions(vm)}
+          ${renderGuestVmOptions(vm, context.vmPolicies?.ram?.guestVm)}
         </select>
-        ${renderGuestVmHelp(vm)}
+        ${renderGuestVmHelp(context.vmPolicies?.ram?.guestVm)}
       </div>` : ""}`;
     case "pram": {
       const state = nativeNvramSettingState(vm);
@@ -317,6 +319,7 @@ export function hardwareSummary(
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";
     case "pram": { const state = nativeNvramSettingState(vm); return state.kind === "unavailable" ? "Unavailable" : state.kind === "on" ? "Remembered" : "Off"; }
     case "unclassic": return unclassicSummary(vm, unclassicRuntimeAvailable);
+    case "automation": return vm.allow_mcp_automation ? "On" : "Off";
     case "advanced": return currentSystemArchitecture(vm) === "newclassic" ? "New Classic" : "";
     default: return "";
   }

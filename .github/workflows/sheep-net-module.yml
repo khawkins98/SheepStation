@@ -3,7 +3,7 @@ name: sheep_net modern-kernel gate
 on:
   pull_request:
     paths:
-      - "shared/Unix/Linux/NetDriver/**"
+      - "SheepShaver/src/Unix/Linux/NetDriver/**"
       - "tools/test-sheep-net-module.sh"
       - ".github/workflows/sheep-net-module.yml"
   workflow_dispatch:

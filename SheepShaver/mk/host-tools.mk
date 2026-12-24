@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
+.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test guest-tools-disc guest-tools-launcher guest-testbench hosted-opengl-setup-disc \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -20,6 +20,12 @@ guest-settings-unit-test:
 	$(CXX) -std=c++11 -pthread -Wall -Wextra -Werror -Isrc/include -o $(HOST_TEST_BIN_DIR)/guest_settings_bridge_test \
 	    src/guest_settings_bridge.cpp src/guest_settings_bridge_test.cpp
 	$(HOST_TEST_BIN_DIR)/guest_settings_bridge_test
+
+guest-agent-unit-test:
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++11 -pthread -Wall -Wextra -Werror -Isrc -Isrc/include -o $(HOST_TEST_BIN_DIR)/guest_agent_bridge_test \
+	    src/guest_agent_bridge.cpp src/guest_agent_bridge_test.cpp
+	$(HOST_TEST_BIN_DIR)/guest_agent_bridge_test
 
 # SheepStation Guest Tools disc (#3719): an APM-wrapped HFS CD image (hfsutils, never mounted) with
 # the Install Certificate program and per-browser documents that open Navigator's and IE5's
@@ -51,7 +57,7 @@ endef
 
 define STAMP_GUEST_TOOLS_NSGT_MACBINARY
 python3 -c 'import importlib.util, pathlib, sys; \
-spec = importlib.util.spec_from_file_location("gt", "tools/make-guest-tools-disc.py"); \
+spec = importlib.util.spec_from_file_location("gt", "tools/core/make-guest-tools-disc.py"); \
 gt = importlib.util.module_from_spec(spec); spec.loader.exec_module(gt); \
 [p.write_bytes((lambda d: (lambda h: bytes(h) + d[128:])((lambda h: (h.__setitem__(slice(69, 73), b"NSGT"), h.__setitem__(slice(122, 124), b"\x81\x81"), h.__setitem__(slice(124, 126), gt._macbinary_crc16(h[:124]).to_bytes(2, "big")), h)[-1])(bytearray(d[:128]))))(p.read_bytes())) for p in map(pathlib.Path, sys.argv[1:])]'
 endef
@@ -96,9 +102,12 @@ guest-tools-launcher:
 	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/pointer-init/pointer_init.r -o /out/PointerExtension.bin -t INIT -c NSGT)'
 	$(STAMP_GUEST_TOOLS_NSGT_MACBINARY) \
 	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin" \
-	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin"
+	    "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupRestore.bin" \
+	    "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupAgent.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupGuestTools.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationDock.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupAgent.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationAgent.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupPointer.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/PointerExtension.bin"
 	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/OpenGLSetupInstall.bin"
@@ -143,7 +152,7 @@ guest-testbench:
 	shasum -a 256 "$(GUEST_TESTBENCH_DIR)"/*.bin
 
 guest-tools-disc:
-	python3 tools/make-guest-tools-disc.py --out "$(GUEST_TOOLS_IMG)" \
+	python3 tools/core/make-guest-tools-disc.py --out "$(GUEST_TOOLS_IMG)" \
 	    $(if $(wildcard $(GUEST_TOOLS_LAUNCHER_DIR)/*.bin),--artifact-dir "$(GUEST_TOOLS_LAUNCHER_DIR)",--without-launcher) \
 	    $(GUEST_TOOLS_ARGS)
 
@@ -163,7 +172,7 @@ hosted-opengl-setup-disc:
 	$(STAMP_GUEST_TOOLS_NSGT_MACBINARY) \
 	    "$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \
 	    "$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupRestore.bin"
-	python3 tools/make-guest-tools-disc.py --without-launcher --without-ca --manifest tools/guest-tools/hosted-opengl-setup.json \
+	python3 tools/core/make-guest-tools-disc.py --without-launcher --without-ca --manifest tools/guest-tools/hosted-opengl-setup.json \
 	    --out "$(HOSTED_OPENGL_SETUP_DIR)/Hosted OpenGL Setup.iso" \
 	    --artifact "install-hosted-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupInstall.bin" \
 	    --artifact "restore-apple-opengl=$(HOSTED_OPENGL_SETUP_DIR)/OpenGLSetupRestore.bin"
@@ -177,13 +186,13 @@ vde-reconnect-policy-test:
 # VDE switch and a boot whose guest networking provider is known to be active.
 build-vde-guest-peer:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
-	$(CXX) -std=c++11 -Wall -Wextra $$(pkg-config --cflags vdeplug) -o $(HOST_TEST_BIN_DIR)/vde_guest_peer tools/vde-guest-peer.cpp $$(pkg-config --libs vdeplug)
+	$(CXX) -std=c++11 -Wall -Wextra $$(pkg-config --cflags vdeplug) -o $(HOST_TEST_BIN_DIR)/vde_guest_peer tools/core/vde-guest-peer.cpp $$(pkg-config --libs vdeplug)
 
 test-vde-reconnect: build-ss vde-reconnect-policy-test
-	@tools/test-vde-reconnect.sh
+	@tools/tests/test-vde-reconnect.sh
 
 test-vde-guest-recovery: test-vde-reconnect build-vde-guest-peer
-	@tools/test-vde-guest-recovery.sh
+	@tools/tests/test-vde-guest-recovery.sh
 
 # --- LibFuzzer + ASan targets (SavantEnvs/macemu 274123c42c reference) ---
 # Apple Clang lacks libclang_rt.fuzzer_osx.a; prefer Homebrew LLVM on macOS.
@@ -195,12 +204,12 @@ FUZZ_FLAGS ?= -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address
 FUZZ_RUNS ?= 1000
 
 FUZZ_SLIRP_SRCS := \
-	../shared/slirp/bootp.c ../shared/slirp/cksum.c ../shared/slirp/debug.c \
-	../shared/slirp/if.c ../shared/slirp/ip_icmp.c ../shared/slirp/ip_input.c \
-	../shared/slirp/ip_output.c ../shared/slirp/mbuf.c ../shared/slirp/misc.c \
-	../shared/slirp/sbuf.c ../shared/slirp/slirp.c ../shared/slirp/socket.c \
-	../shared/slirp/tcp_input.c ../shared/slirp/tcp_output.c ../shared/slirp/tcp_subr.c \
-	../shared/slirp/tcp_timer.c ../shared/slirp/tftp.c ../shared/slirp/udp.c
+	src/slirp/bootp.c src/slirp/cksum.c src/slirp/debug.c \
+	src/slirp/if.c src/slirp/ip_icmp.c src/slirp/ip_input.c \
+	src/slirp/ip_output.c src/slirp/mbuf.c src/slirp/misc.c \
+	src/slirp/sbuf.c src/slirp/slirp.c src/slirp/socket.c \
+	src/slirp/tcp_input.c src/slirp/tcp_output.c src/slirp/tcp_subr.c \
+	src/slirp/tcp_timer.c src/slirp/tftp.c src/slirp/udp.c
 
 .PHONY: fuzz-slirp-input fuzz-lpd-control fuzz-sheepssl-html build-fuzzers fuzz-smoke
 
@@ -210,10 +219,10 @@ $(FUZZ_BUILD_DIR)/fuzz_slirp_input: tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_SLIRP
 	@mkdir -p $(FUZZ_BUILD_DIR)/slirp_objs
 	@for src in $(FUZZ_SLIRP_SRCS); do \
 		obj="$(FUZZ_BUILD_DIR)/slirp_objs/$$(basename "$$src" .c).o"; \
-		"$(FUZZ_CC)" $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -I../shared/slirp -Isrc/printer \
+		"$(FUZZ_CC)" $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -Isrc/slirp -Isrc/printer \
 			-Wno-deprecated-non-prototype -Wno-pointer-sign -Wno-deprecated-declarations -c "$$src" -o "$$obj"; \
 	done
-	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -I../shared/slirp \
+	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -Isrc/slirp \
 		tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_BUILD_DIR)/slirp_objs/*.o -o $@
 
 fuzz-lpd-control: $(FUZZ_BUILD_DIR)/fuzz_lpd_control

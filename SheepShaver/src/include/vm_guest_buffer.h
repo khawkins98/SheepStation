@@ -132,7 +132,28 @@ typedef int (*vmgb_span_precheck_fn)(uint32_t addr, uint32_t len,
                                      int *out_reason, uint32_t *out_pa);
 extern vmgb_span_precheck_fn vmgb_hle_span_precheck;
 
+typedef int (*vmgb_span_precheck_access_fn)(uint32_t addr, uint32_t len, int access,
+                                            int *out_reason, uint32_t *out_pa);
+extern vmgb_span_precheck_access_fn vmgb_hle_span_precheck_access;
+
 #ifdef __cplusplus
+}
+
+// Thread-local access intent handoff between vm_guest_buffer_host_access_ex()
+// and vm_guest_buffer_host_ex() without altering vm_guest_buffer_host_ex()'s ABI.
+inline int vmgb_pending_access_exchange(int next_access)
+{
+	thread_local int tls_pending_access = VMGB_ACCESS_UNKNOWN;
+	const int prev = tls_pending_access;
+	tls_pending_access = next_access;
+	return prev;
+}
+
+inline int vmgb_pending_access_current(void)
+{
+	const int cur = vmgb_pending_access_exchange(VMGB_ACCESS_UNKNOWN);
+	(void)vmgb_pending_access_exchange(cur);
+	return cur;
 }
 #endif
 

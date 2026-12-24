@@ -120,3 +120,90 @@ def test_missing_library_manifest_never_signals(slot, monkeypatch):
     (slot.library / "vms.json").unlink()
     monkeypatch.setattr(golden.os, "kill", lambda *_: pytest.fail("ambiguous cleanup signaled"))
     golden.reap_stage_leftovers(slot.library, settle=0)
+
+
+@pytest.fixture
+def direct_guest(tmp_path, monkeypatch):
+    library = (tmp_path / "journey with spaces" / "VMs").resolve()
+    home = library / "own.sheepvm"
+    home.mkdir(parents=True)
+    (library / "vms.json").write_text(json.dumps([{"id": home.name}]))
+    now = datetime.now().replace(microsecond=0)
+    receipt = {
+        "schema": 1,
+        "vmId": home.name,
+        "macName": "Own Mac",
+        "profile": "newworld-native-product-v0228",
+        "launcherPid": 4000,
+        "launcherUid": 501,
+        "launcherBirth": int(now.timestamp() * 1000),
+        "emulatorPid": 5151,
+        "emulatorPath": "/test/SheepShaver",
+        "startedUnixMs": int(now.timestamp() * 1000),
+    }
+    state = SimpleNamespace(
+        library=library,
+        home=home,
+        now=now,
+        receipt=receipt,
+        args=f"/test/SheepShaver --config {home}/prefs --nvram-id abc",
+    )
+
+    def save():
+        (home / "launch-receipt.json").write_text(json.dumps(state.receipt))
+
+    state.save = save
+    save()
+
+    def ps(command, **kwargs):
+        if command == ["ps", "-Ao", "pid=,args="]:
+            return SimpleNamespace(returncode=0, stdout=f"5151 {state.args}\n")
+        assert command == ["ps", "-p", "5151", "-o", "lstart="]
+        return SimpleNamespace(returncode=0, stdout=state.now.strftime("%a %b %d %H:%M:%S %Y"))
+
+    monkeypatch.setattr(golden.subprocess, "run", ps)
+    return state
+
+
+def test_direct_rust_owned_guest_is_selected_with_and_without_receipt(direct_guest):
+    assert golden.stage_leftovers(direct_guest.library) == [5151]
+    (direct_guest.home / "launch-receipt.json").unlink()
+    assert golden.stage_leftovers(direct_guest.library) == [5151]
+
+
+@pytest.mark.parametrize("mutation", [
+    "foreign-home-prefix", "wrong-config", "wrong-binary",
+    "receipt-wrong-pid", "receipt-wrong-vm", "receipt-wrong-binary", "receipt-reused-pid",
+])
+def test_direct_rust_ambiguous_or_foreign_authority_is_refused(direct_guest, mutation):
+    if mutation == "foreign-home-prefix":
+        direct_guest.args = f"/test/SheepShaver --config {direct_guest.home}-foreign/prefs"
+    elif mutation == "wrong-config":
+        direct_guest.args = f"/test/SheepShaver --config {direct_guest.home}/prefs-other"
+    elif mutation == "wrong-binary":
+        direct_guest.args = f"/test/other_tool --config {direct_guest.home}/prefs"
+    elif mutation == "receipt-wrong-pid":
+        direct_guest.receipt["emulatorPid"] = 9999
+    elif mutation == "receipt-wrong-vm":
+        direct_guest.receipt["vmId"] = "other.sheepvm"
+    elif mutation == "receipt-wrong-binary":
+        direct_guest.receipt["emulatorPath"] = "/other/SheepShaver"
+    elif mutation == "receipt-reused-pid":
+        direct_guest.receipt["startedUnixMs"] = int((direct_guest.now.timestamp() - 60) * 1000)
+    direct_guest.save()
+    assert golden.stage_leftovers(direct_guest.library) == []
+
+
+def test_direct_rust_receipt_turnover_during_settle_refuses_termination(direct_guest, monkeypatch):
+    signals = []
+
+    def kill(pid, sig):
+        signals.append((pid, sig))
+        if sig == signal.SIGUSR1:
+            direct_guest.receipt["startedUnixMs"] += 10_000
+            direct_guest.save()
+
+    monkeypatch.setattr(golden.os, "kill", kill)
+    monkeypatch.setattr(golden, "process_is_alive", lambda _: True)
+    golden.reap_stage_leftovers(direct_guest.library, settle=0)
+    assert signals == [(5151, signal.SIGUSR1)]

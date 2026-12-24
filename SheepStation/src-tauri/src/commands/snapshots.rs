@@ -1,0 +1,757 @@
+#![allow(unused_imports, dead_code)]
+use crate::boot_admission::LaunchQueueState;
+use crate::commands::{lifecycle::*, menus::*, optical::*, rpc::*, staging::*, volumes::*};
+use crate::error::{
+    CommandError, CommandErrorCode, LaunchError, RpcOpError, SnapshotOpError, StagingOpError,
+    VolumeOpError,
+};
+use crate::supervisor::*;
+use crate::vm::{CreateVmRequest, VmProfile};
+use crate::PROJECT_REPO_URL;
+use crate::{
+    acknowledgements, app_updater, boot_admission, bug_report, console_frame, dock_emblem,
+    emulator_locator, engine_identity, full_state, guest_services, guest_settings, guest_tools,
+    mac_pointer, machine_type, manifest_store, media_devices, media_health, native_target,
+    newclassic_snapshot, nvram_cli, nvram_ownership, nvram_reset, prefs, printer,
+    ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots, software_update,
+    system_architecture, unclassic, unclassic_mac, unclassic_runtime, vde_setup, vm, volumes,
+};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Condvar, Mutex,
+};
+use tauri::{Emitter, Manager, State};
+
+#[tauri::command]
+pub async fn get_vm_backup_plan(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::BackupPlan, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_stopped_vm_op(
+        app,
+        "Backup plan",
+        id,
+        "Shut down this Mac before backing up its disks.",
+        "Wait for startup to finish before backing up this Mac's disks.",
+        "Wait for the current disk operation on this Mac to finish before backing up its disks.",
+        vm::backup_plan,
+    )
+    .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub fn list_vm_backups(id: String) -> Result<Vec<vm::DiskBackup>, crate::error::CommandError> {
+    let result: Result<_, String> = (|| vm::list_disk_backups(&id))();
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub async fn backup_vm_disk(
+    id: String,
+    confirmed_full_copy: bool,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::DiskBackup, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_stopped_vm_op(
+            app,
+            "Backup",
+            id,
+            "Shut down this Mac before backing up its disk.",
+            "Wait for startup to finish before backing up this Mac's disk.",
+            "Wait for the current disk operation on this Mac to finish before backing up its disk.",
+            move |vm_id| vm::create_disk_backup(vm_id, confirmed_full_copy),
+        )
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+/// #2871: Settings → Advanced "Revert to before last New Classic session".
+#[tauri::command]
+pub async fn revert_newclassic_snapshot(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_stopped_vm_op(
+            app,
+            "Revert New Classic disk",
+            id,
+            "Shut down this Mac before reverting its disk.",
+            "Wait for startup to finish before reverting this Mac's disk.",
+            "Wait for the current disk operation on this Mac to finish before reverting its disk.",
+            vm::revert_newclassic_snapshot,
+        )
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+/// #2871: Settings → Advanced "Delete snapshot".
+#[tauri::command]
+pub async fn delete_newclassic_snapshot(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<vm::VmProfile, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_stopped_vm_op(
+        app,
+        "Delete New Classic snapshot",
+        id,
+        "Shut down this Mac before deleting its snapshot.",
+        "Wait for startup to finish before deleting this Mac's snapshot.",
+        "Wait for the current disk operation on this Mac to finish before deleting its snapshot.",
+        vm::delete_newclassic_snapshot,
+    )
+    .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn restore_vm_backup_for_state(
+    id: &str,
+    backup_id: &str,
+    state: &AppState,
+) -> Result<String, String> {
+    with_stopped_vm_op(
+        state,
+        id,
+        "Shut down this Mac before restoring its disk.",
+        "Wait for startup to finish before restoring this Mac's disk.",
+        "Wait for the current disk operation on this Mac to finish before restoring its disk.",
+        |vm_id| vm::restore_disk_backup(vm_id, backup_id),
+    )
+}
+
+#[tauri::command]
+pub async fn restore_vm_backup(
+    id: String,
+    backup_id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<String, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        run_blocking_state(app, "Restore disk backup", move |s| {
+            restore_vm_backup_for_state(&id, &backup_id, s)
+        })
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn emit_vm_snapshots_changed(app: &tauri::AppHandle, id: &str) {
+    let payload = serde_json::json!({ "id": id });
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vm-snapshots-changed", payload);
+    } else {
+        let _ = app.emit("vm-snapshots-changed", payload);
+    }
+}
+
+pub(crate) fn build_restore_snapshot_env(
+    bundle_dir: &Path,
+    resync_rtc: Option<bool>,
+    mac_override: Option<&str>,
+) -> Result<HashMap<String, String>, String> {
+    let mut env = HashMap::new();
+    env.insert(
+        "NS_RESTORE_SNAPSHOT".to_string(),
+        bundle_dir.to_string_lossy().to_string(),
+    );
+    env.insert("NS_SNAPSHOT_RAM_MMAP".to_string(), "1".to_string());
+    if resync_rtc == Some(true) {
+        env.insert("NS_RESTORE_RTC_RESYNC".to_string(), "1".to_string());
+    }
+    if let Some(mac) = snapshots::normalize_mac_override(mac_override)? {
+        env.insert("NS_RESTORE_MAC".to_string(), mac);
+    }
+    Ok(env)
+}
+
+pub(crate) struct SnapshotOpGuard<'a> {
+    pub(crate) state: &'a AppState,
+    pub(crate) id: String,
+}
+
+impl<'a> SnapshotOpGuard<'a> {
+    pub(crate) fn acquire(state: &'a AppState, id: &str) -> Result<Self, String> {
+        let mut ops = state
+            .snapshot_ops_in_flight
+            .lock()
+            .map_err(|_| "Snapshot operation lock unavailable".to_string())?;
+        if !ops.insert(id.to_string()) {
+            return Err(
+                "Another snapshot operation is already in progress for this Mac".to_string(),
+            );
+        }
+        Ok(Self {
+            state,
+            id: id.to_string(),
+        })
+    }
+}
+
+impl Drop for SnapshotOpGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut ops) = self.state.snapshot_ops_in_flight.lock() {
+            ops.remove(&self.id);
+        }
+    }
+}
+
+pub(crate) fn sanitize_snapshot_error(err: String) -> String {
+    err.replace("VM ", "Mac ").replace(" VM", " Mac")
+}
+
+pub(crate) fn parse_snapshot_restore_refusal(line: &str) -> Option<String> {
+    const PREFIX: &str = "[SNAPSHOT-RESTORE] status=refused reason=";
+    let idx = line.find(PREFIX)?;
+    let reason = line[idx + PREFIX.len()..].trim();
+    if reason.is_empty() {
+        None
+    } else {
+        Some(reason.to_string())
+    }
+}
+
+pub(crate) fn save_vm_snapshot_impl_with_flags(
+    id: &str,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    keep_quiesced: bool,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let _profile = vm::get_profile(id)?;
+    let mac_dir = vm::vm_dir_for(id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
+
+    let trimmed_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let snapshot_id = snapshots::allocate_snapshot_id(&root, trimmed_name.as_deref())?;
+    let output_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
+    let output_dir_str = output_dir.to_string_lossy().to_string();
+    let mut clock_policy_mode = if resync_rtc.unwrap_or(false) {
+        1i32
+    } else {
+        0i32
+    };
+    if keep_quiesced {
+        clock_policy_mode |= 2i32;
+    }
+
+    // Check the exact process lending the socket. External Linux workers
+    // and the UnClassic volume cannot be captured or restored with the Mac's RAM.
+    let reply = match with_checked_rpc(state, id, |rv| {
+        if rv._companion.is_some() {
+            return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
+        }
+        if rv.env_vars.as_ref().and_then(|vars| vars.get(HOSTED_OPENGL_ENV)).is_some_and(|value| value == "1") {
+            return Err("Shut down this Mac and turn off Hosted OpenGL before saving or suspending a session.".into());
+        }
+        Ok(())
+    }, |client| {
+        client.save_snapshot(&output_dir_str, clock_policy_mode)
+    })
+    .map_err(sanitize_snapshot_error)?
+    {
+        Some(reply) => reply,
+        None => return Err("That Mac is not running".to_string()),
+    };
+
+    if let Some(ref label) = trimmed_name {
+        snapshots::set_snapshot_label(&root, &snapshot_id, label)?;
+    }
+
+    let summary = match snapshots::load_snapshot_summary(&root, &snapshot_id) {
+        Ok(summary) => summary,
+        Err(_) => {
+            // If the engine published to reply.path explicitly, try loading its manifest directly.
+            let reply_path = Path::new(&reply.path);
+            let manifest = snapshots::load_manifest(reply_path)?;
+            snapshots::summary_from_manifest(&snapshot_id, reply_path, &manifest, trimmed_name)
+        }
+    };
+    emit_vm_snapshots_changed(app, id);
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn save_vm_snapshot(
+    id: String,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _op = SnapshotOpGuard::acquire(&state, &id)?;
+        let app_for_blocking = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let app_state = app_for_blocking.state::<AppState>();
+            save_vm_snapshot_impl_with_flags(
+                &id,
+                name,
+                resync_rtc,
+                false,
+                &app_state,
+                &app_for_blocking,
+            )
+        })
+        .await
+        .map_err(|e| format!("Save snapshot task failed: {e}"))?
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn suspend_vm_to_disk_impl(
+    id: &str,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    // Keep the guest CPU parked after saving so Mac OS cannot mutate active disks before termination.
+    let summary = save_vm_snapshot_impl_with_flags(
+        id,
+        Some(snapshots::SUSPENDED_SNAPSHOT_NAME.to_string()),
+        Some(false),
+        true,
+        state,
+        app,
+    )?;
+    if let Err(stop_err) = force_stop_vm_for_state(id, state) {
+        let still_running = state
+            .running
+            .lock()
+            .map(|r| r.contains_key(id))
+            .unwrap_or(false);
+        if still_running {
+            return Err(sanitize_snapshot_error(format!(
+                "Snapshot '{}' was saved, but stopping this Mac failed: {}",
+                summary.id, stop_err
+            )));
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (still_present, reaped_threads) = {
+            let mut running = state.running.lock().map_err(|e| e.to_string())?;
+            let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            (running.contains_key(id), threads)
+        };
+        join_reaped_threads(reaped_threads);
+        if !still_present {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Snapshot '{}' was saved, but this Mac did not stop within 10 seconds",
+                summary.id
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(id));
+    snapshots::prune_other_suspended_snapshots(&root, Some(&summary.id));
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn suspend_vm_to_disk(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _op = SnapshotOpGuard::acquire(&state, &id)?;
+        let app_for_blocking = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let app_state = app_for_blocking.state::<AppState>();
+            suspend_vm_to_disk_impl(&id, &app_state, &app_for_blocking)
+        })
+        .await
+        .map_err(|e| format!("Suspend task failed: {e}"))?
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub fn list_vm_snapshots(
+    id: String,
+) -> Result<Vec<snapshots::SnapshotSummary>, crate::error::CommandError> {
+    let result: Result<_, String> = (|| {
+        let _profile = vm::get_profile(&id)?;
+        let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+        snapshots::list_snapshots(&root)
+    })();
+    result.map_err(crate::error::CommandError::from)
+}
+
+pub(crate) fn snapshot_restore_unclassic_refusal(profile: &vm::VmProfile) -> Option<&'static str> {
+    unclassic_mac::selected(profile).map(|_| {
+        "Snapshots cannot be restored while UnClassic is enabled. Turn off UnClassic in Mac Settings → UnClassic before restoring a snapshot."
+    })
+}
+
+pub(crate) fn snapshot_restore_ata_disks(profile: &vm::VmProfile) -> (Option<&str>, Option<&str>) {
+    if profile.boots_native_newworld_installer() {
+        // The installer CD boots as device 0, placing the writable system target at ata1.
+        (None, profile.system_disk.as_deref())
+    } else if profile.is_native_separate_newworld() {
+        (
+            profile.system_disk.as_deref(),
+            profile.exchange_disk.as_deref(),
+        )
+    } else {
+        (
+            profile
+                .system_disk
+                .as_deref()
+                .or_else(|| profile.disk_paths.first().map(String::as_str)),
+            profile
+                .exchange_disk
+                .as_deref()
+                .or_else(|| profile.disk_paths.get(1).map(String::as_str)),
+        )
+    }
+}
+
+pub(crate) fn verify_snapshot_installer_topology(
+    profile: &vm::VmProfile,
+    disks: &[snapshots::SnapshotDisk],
+) -> Result<(), String> {
+    if profile.is_native_separate_newworld() {
+        // Reject an installer/installed topology change before a saved ata1 target can
+        // be staged over an exchange disk. The engine verifies the optical media identity.
+        let was_installer = disks
+            .iter()
+            .any(|disk| disk.role == "atapi0" && disk.read_only)
+            && disks
+                .iter()
+                .any(|disk| disk.role == "ata1" && !disk.read_only)
+            && !disks.iter().any(|disk| disk.role == "ata0");
+        if was_installer != profile.boots_native_newworld_installer() {
+            return Err(
+                "This snapshot needs the same startup mode (installer CD or installed system disk) used when it was saved."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn preflight_restore_vm_snapshot(
+    id: &str,
+    snapshot_id: &str,
+) -> Result<
+    (
+        vm::VmProfile,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        snapshots::SnapshotSummary,
+    ),
+    String,
+> {
+    let profile = vm::get_profile(id)?;
+    if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
+        return Err(reason.into());
+    }
+    if profile.hosted_opengl {
+        return Err("Turn off Hosted OpenGL before restoring a saved session.".into());
+    }
+    let active_adapter = vm::resolve_graphics_adapter(&profile)?;
+    let mac_dir = vm::vm_dir_for(id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    let bundle_dir = snapshots::snapshot_dir_for(&root, snapshot_id)?;
+    let manifest = snapshots::load_manifest(&bundle_dir)?;
+    // Refuse cross-adapter or capability-mismatched restores pre-launch, before
+    // preparing CoW disk overlays or pruning any Suspended snapshot.
+    snapshots::verify_manifest_graphics_compat(&manifest, active_adapter)?;
+    verify_snapshot_installer_topology(&profile, &manifest.disks)?;
+    let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
+    Ok((profile, mac_dir, root, bundle_dir, summary))
+}
+
+pub(crate) fn restore_vm_snapshot_impl(
+    id: &str,
+    snapshot_id: &str,
+    resync_rtc: Option<bool>,
+    mac_override: Option<&str>,
+    clone_disks: Option<bool>,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<(), String> {
+    let (profile, mac_dir, root, bundle_dir, summary) =
+        preflight_restore_vm_snapshot(id, snapshot_id)?;
+    let is_suspended = snapshots::is_suspended_snapshot(&summary);
+    let restore_env = build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override)?;
+
+    // Clone writable snapshot disk images via CoW into independent active disk files before
+    // launch so the golden snapshot bundle is never mutated or shared between sessions.
+    let swap_guard = {
+        let overlays_dir = snapshots::restore_overlays_dir(&mac_dir);
+        let instance_id = snapshots::allocate_instance_id();
+        let overlays = if clone_disks.unwrap_or(true) {
+            snapshots::prepare_restore_disk_overlays(&bundle_dir, &overlays_dir, &instance_id)?
+        } else {
+            Vec::new()
+        };
+        let has_nvram_state = std::fs::symlink_metadata(mac_dir.join("nvram-state")).is_ok();
+        if overlays.is_empty() && !has_nvram_state {
+            None
+        } else {
+            let (primary_disk, secondary_disk) = snapshot_restore_ata_disks(&profile);
+            let mut writable_volume_paths: Vec<String> = Vec::new();
+            if let Some(first) = first_launch_writable_volume(&mac_dir, &profile) {
+                writable_volume_paths.push(first.path.clone());
+            }
+            for vol in &profile.writable_volumes {
+                if volume_attachable_at_launch(&mac_dir, vol)
+                    && !writable_volume_paths.contains(&vol.path)
+                {
+                    writable_volume_paths.push(vol.path.clone());
+                }
+            }
+            Some(snapshots::RestoredDiskSwapGuard::apply(
+                &mac_dir,
+                overlays_dir,
+                &instance_id,
+                overlays,
+                primary_disk,
+                secondary_disk,
+                &profile.disk_paths,
+                &writable_volume_paths,
+            )?)
+        }
+    };
+
+    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        vm::retry_native_target_boot(id)?;
+    }
+
+    let other_running_ids = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before restoring a snapshot.".into());
+        }
+        running.keys().cloned().collect::<Vec<_>>()
+    };
+
+    let mut rv = match spawn_vm_with_companion_and_ids(
+        id,
+        Some(restore_env),
+        &state.inspector,
+        &other_running_ids,
+        Some(app.clone()),
+        &state.next_run_id,
+        None,
+        false,
+    ) {
+        Ok(rv) => rv,
+        Err(detail) => {
+            drop(swap_guard);
+            return Err(sanitize_snapshot_error(detail));
+        }
+    };
+
+    let has_swap_guard = swap_guard.is_some();
+    rv.pending_restore_swap_guard = swap_guard;
+    {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            drop(running);
+            stop_uninserted_running_vm(Some(id), rv);
+            return Err("Shut down this Mac before restoring a snapshot.".into());
+        }
+        let current_running_ids: Vec<String> = running.keys().cloned().collect();
+        if let Err(conflict) = check_disk_not_in_use_by_ids(id, &profile, &current_running_ids) {
+            drop(running);
+            stop_uninserted_running_vm(Some(id), rv);
+            return Err(sanitize_snapshot_error(conflict));
+        }
+        if rv.console_transport == vm::ConsoleTransport::Sdl3 {
+            if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
+                *focused = Some(id.to_string());
+            }
+        }
+        running.insert(id.to_string(), rv);
+    }
+    sync_dock_emblem_from_app(app);
+
+    if has_swap_guard {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let mut exited_during_startup = false;
+            let (timed_out_vm, mut outcome, reaped_threads) = {
+                let mut running = state.running.lock().map_err(|e| e.to_string())?;
+                let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+                if !running.contains_key(id) {
+                    exited_during_startup = true;
+                    (
+                        None,
+                        Some(Err("Snapshot restore failed during Mac startup".to_string())),
+                        threads,
+                    )
+                } else if std::time::Instant::now() >= deadline {
+                    let removed = running.remove(id);
+                    (
+                        removed,
+                        Some(Err(
+                            "Snapshot restore timed out before the Mac finished restoring; pre-restore disks and NVRAM were restored."
+                                .to_string(),
+                        )),
+                        threads,
+                    )
+                } else {
+                    (None, None, threads)
+                }
+            };
+            if let Some(vm) = timed_out_vm {
+                stop_uninserted_running_vm(Some(id), vm);
+            }
+            join_reaped_threads(reaped_threads);
+            if outcome.is_none() {
+                if let Ok(Some(st)) =
+                    with_borrowed_rpc(state, id, |client| client.get_snapshot_status())
+                {
+                    if !st.restoring || st.restore_completed {
+                        if let Ok(mut running) = state.running.lock() {
+                            if let Some(vm) = running.get_mut(id) {
+                                if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                                    guard.commit();
+                                }
+                            }
+                        }
+                        outcome = Some(Ok(()));
+                    }
+                }
+            }
+            if exited_during_startup {
+                if let Some(reason) = state.inspector.lock().ok().and_then(|states| {
+                    states
+                        .get(id)
+                        .and_then(|s| s.snapshot_restore_refusal.clone())
+                }) {
+                    return Err(sanitize_snapshot_error(format!(
+                        "Snapshot restore refused: {reason}"
+                    )));
+                }
+            }
+            if let Some(res) = outcome {
+                if res.is_ok() && is_suspended {
+                    snapshots::prune_other_suspended_snapshots(&root, None);
+                }
+                return res;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    if is_suspended {
+        snapshots::prune_other_suspended_snapshots(&root, None);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn restore_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    resync_rtc: Option<bool>,
+    mac_override: Option<String>,
+    clone_disks: Option<bool>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _op = SnapshotOpGuard::acquire(&state, &id)?;
+        let _launch_guard = LaunchReservationGuard::acquire_with_messages(
+            &state,
+            &id,
+            "Shut down this Mac before restoring a snapshot.",
+            "This Mac is already starting.",
+        )?;
+        let app_for_blocking = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let app_state = app_for_blocking.state::<AppState>();
+            restore_vm_snapshot_impl(
+                &id,
+                &snapshot_id,
+                resync_rtc,
+                mac_override.as_deref(),
+                clone_disks,
+                &app_state,
+                &app_for_blocking,
+            )
+        })
+        .await
+        .map_err(|e| format!("Restore task failed: {e}"))?
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub async fn delete_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        let _ = &state;
+        let app_emit = app.clone();
+        run_blocking_state(app, "Delete snapshot", move |s| {
+            let _op = SnapshotOpGuard::acquire(s, &id)?;
+            let _profile = vm::get_profile(&id)?;
+            let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+            snapshots::delete_snapshot(&root, &snapshot_id)?;
+            emit_vm_snapshots_changed(&app_emit, &id);
+            Ok(())
+        })
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}
+
+#[tauri::command]
+pub async fn assess_update_snapshot_impact(
+) -> Result<app_updater::UpdateSnapshotImpact, crate::error::CommandError> {
+    let result: Result<_, String> = async move {
+        run_blocking("Assess snapshot update impact", || {
+            let library_root = vm::vm_library_path();
+            app_updater::assess_snapshot_update_risk(&library_root, Some(env!("CARGO_PKG_VERSION")))
+        })
+        .await
+    }
+    .await;
+    result.map_err(crate::error::CommandError::from)
+}

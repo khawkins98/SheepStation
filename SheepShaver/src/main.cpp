@@ -21,6 +21,7 @@
 #include "sysdeps.h"
 
 #include "main.h"
+#include "machine_profile.h"
 #include "version.h"
 #include "prefs.h"
 #include "prefs_editor.h"
@@ -44,7 +45,6 @@
 #include "sys.h"
 #include "macos_util.h"
 #include "rom_patches.h"
-#include "machine_profile.h"
 #include "pseudo_kernel.h"
 #include "user_strings.h"
 #include "vm_alloc.h"
@@ -371,8 +371,7 @@ void RepublishNativeDriverBridge(void)
 	 * against the live thunk table: if the two ever disagree, the inlined
 	 * escape would call a DIFFERENT native op and the experiment would report
 	 * a clean-looking wrong answer. */
-	const char *inline_escape = getenv("NS_VIDEO_INLINE_ESCAPE");
-	if (inline_escape && strcmp(inline_escape, "1") == 0) {
+	if (MachineVideoInlineEscapeEnabled()) {
 		const uint32 want = 0x180010c2;
 		const uint32 live = NativeOpcode(NATIVE_VIDEO_DO_DRIVER_IO);
 		fprintf(stderr, "[VIDEO-INLINE-ESCAPE] CROSS-CHECK live NativeOpcode="

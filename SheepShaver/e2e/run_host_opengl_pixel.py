@@ -106,7 +106,7 @@ def _binary_build_id(binary_path: Path, launch_path: Path) -> str:
         if bid.startswith("macho-loaded-v1:"):
             return bid
     proc = subprocess.run(
-        [str(TOOLS_DIR / "build-identity"), str(binary_path)],
+        [str(TOOLS_DIR / "core" / "build-identity"), str(binary_path)],
         capture_output=True, text=True, check=True,
     )
     return proc.stdout.strip().split()[0]
@@ -139,6 +139,7 @@ def run(
     work: Path,
     front_buffer: bool = False,
     display: str = "standard",
+    console_transport: str | None = None,
 ) -> None:
     app = FRONT_APP if front_buffer else APP
     exchange = build_testout_disk(work, probe, app_name=app)
@@ -157,7 +158,7 @@ def run(
     with GuestSession(
         system, work / "ui", profile=STANDARD_DISPLAY_PROFILE, clone_dest=work / "system.dsk",
         extra_env=env, native=native_nvram.launch_inputs("off"), admission_mode="shared",
-        foreground_qualified=True, console_transport="vnc", timeout=300,
+        foreground_qualified=True, console_transport=console_transport, timeout=300,
         emulator_args=("--ether", "slirp", "--screen", "win/800/600"),
     ) as guest:
         try:
@@ -168,7 +169,7 @@ def run(
             if not wait_for_desktop_or_aaud(guest.guard, 110):
                 raise RuntimeError("Finder desktop readiness was not observed")
             driver = UiDriver(
-                session=guest, vnc=guest.attach_vnc(), snapshot_transport=guest.snapshot_transport,
+                session=guest, console=guest.attach_console(), snapshot_transport=guest.snapshot_transport,
                 dump_dir=guest.dump_dir, artifacts_dir=work,
                 guard_pipeline=guards.GuardPipeline([guards.DSErrGuard(), guards.DiskRepairGuard()]),
             )
@@ -220,6 +221,7 @@ def run(
     check_journal(journal, front_buffer)
     result = {
         "verdict": "PASS",
+        "console_transport": guest.console_transport,
         "binary_sha256": binary_sha256,
         "binary_build_id": binary_build_id,
         "exact_lease_identity": exact_lease,
@@ -250,6 +252,8 @@ def main() -> None:
                         help="Optional output directory for retained artifacts")
     parser.add_argument("--cleanup-clone", action="store_true",
                         help="Remove temporary system.dsk clone after recording result.json")
+    parser.add_argument("--console-transport", choices=("shm", "rpc", "vnc"), default=None,
+                        help="Override console transport (defaults to resolve_console_transport())")
     args = parser.parse_args()
     if args.probe is None:
         args.probe = DEFAULT_PROBE.with_name(f"{FRONT_APP}.bin") if args.front_buffer else DEFAULT_PROBE
@@ -264,7 +268,8 @@ def main() -> None:
     print(f"artifacts={work} system={args.system.resolve()} display={args.display} "
           f"probe_sha256={file_sha256(args.probe)}",
           flush=True)
-    run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work, args.front_buffer, args.display)
+    run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work, args.front_buffer, args.display,
+        console_transport=args.console_transport)
     if args.cleanup_clone and (work / "system.dsk").is_file():
         (work / "system.dsk").unlink()
     witness = "front-buffer finish and flush" if args.front_buffer else "six swaps, zero rejects"

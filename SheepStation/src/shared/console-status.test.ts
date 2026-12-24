@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 // Read as text through Vite (see menu-commands.test.ts): no Node types needed.
 import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import libraryViewTs from "../library/library-view.ts?raw";
 import {
   LAUNCH_QUEUE_HEADING,
   admissionTimeoutView,
@@ -12,9 +14,9 @@ import {
 } from "./console-status.ts";
 
 function renderDetailPaneSource(): string {
-  const start = mainTs.indexOf("function renderDetailPane(): string {");
-  const end = mainTs.indexOf("\nfunction ", start + 10);
-  return mainTs.slice(start, end);
+  const start = libraryViewTs.indexOf("export function renderDetailPane(): string {");
+  const end = libraryViewTs.indexOf("\nexport function ", start + 10);
+  return libraryViewTs.slice(start, end);
 }
 
 describe("queued launch (item 5)", () => {
@@ -42,9 +44,9 @@ describe("queued launch (item 5)", () => {
 
   it("listens for the supervisor's launch-queue event and reads it back for a late Console", () => {
     expect(mainTs).toContain('listen("launch-queue"');
-    expect(mainTs).toContain('"get_launch_queue_state"');
+    expect(libraryActionsTs).toContain('"get_launch_queue_state"');
     // A stopped Mac's queue state is dropped with its other per-run state.
-    expect(mainTs).toMatch(/guestVmRuntimeStatusByVm\.clear\(id\);\s*launchQueueByVm\.delete\(id\);/);
+    expect(libraryActionsTs).toMatch(/store\.guestVmRuntimeStatusByVm\.clear\(id\);\s*store\.launchQueueByVm\.delete\(id\);/);
   });
 });
 
@@ -52,6 +54,8 @@ describe("starting hints (item 6)", () => {
   it("never draws a window-wide overlay over the Library", () => {
     expect(mainTs).not.toContain("fullscreen-overlay");
     expect(mainTs).not.toContain("showFullscreenOverlay");
+    expect(libraryViewTs).not.toContain("fullscreen-overlay");
+    expect(libraryViewTs).not.toContain("showFullscreenOverlay");
   });
 
   it("shows the key hints only while really starting", () => {
@@ -107,18 +111,21 @@ describe("bounded admission wait (#2979)", () => {
   });
 
   it("wires Cancel to the dump-safe stop and the refusal to the Library views", () => {
-    const cancelCase = mainTs.slice(mainTs.indexOf('case "cancel-queued-start":'), mainTs.indexOf('case "launch":'));
+    const cancelCase = libraryActionsTs.slice(
+      libraryActionsTs.indexOf('case "cancel-queued-start":'),
+      libraryActionsTs.indexOf('case "launch":'),
+    );
     expect(cancelCase).toContain('invoke("force_stop_vm", { id })');
     const src = renderDetailPaneSource();
     expect(src).toContain('data-action="cancel-queued-start"');
-    expect(mainTs).toContain("admissionTimeoutView(name, refused)");
+    expect(libraryActionsTs).toContain("admissionTimeoutView(name, refused)");
     // The supervisor's record is read when a Mac stops, before its per-run state is dropped.
-    expect(mainTs).toMatch(/await noteAdmissionTimeout\(id\);\s*guestVmRuntimeStatusByVm\.clear\(id\);/);
-    expect(mainTs).toContain('"get_launch_admission_timeout"');
+    expect(libraryActionsTs).toMatch(/await noteAdmissionTimeout\(id\);\s*store\.guestVmRuntimeStatusByVm\.clear\(id\);/);
+    expect(libraryActionsTs).toContain('"get_launch_admission_timeout"');
     // A new Start clears the refusal so the next stop is judged on its own.
-    expect(mainTs).toMatch(/async function startMac\(id: string, insertAfterInstall\?: SetupDisc\): Promise<void> \{\s*if \(id\) admissionTimeoutByVm\.delete\(id\);/);
-    expect(mainTs).toMatch(/started: \(id\) => \{ admissionTimeoutByVm\.delete\(id\); \}/);
-    expect(mainTs).toMatch(/if \(!refused\) \{\s*admissionTimeoutByVm\.delete\(id\);/);
+    expect(libraryActionsTs).toMatch(/export async function startMac\(id: string, insertAfterInstall\?: SetupDisc\): Promise<void> \{\s*if \(id\) store\.admissionTimeoutByVm\.delete\(id\);/);
+    expect(libraryActionsTs).toMatch(/started: \(id\) => \{\s*store\.admissionTimeoutByVm\.delete\(id\);\s*\},/);
+    expect(libraryActionsTs).toMatch(/if \(!refused\) \{\s*store\.admissionTimeoutByVm\.delete\(id\);/);
   });
 });
 
@@ -169,12 +176,15 @@ describe("admission countdown and stale refusal (#2979 review)", () => {
   });
 
   it("disables Cancel after the first click and runs the countdown only while waiting", () => {
-    const cancelCase = mainTs.slice(mainTs.indexOf('case "cancel-queued-start":'), mainTs.indexOf('case "launch":'));
+    const cancelCase = libraryActionsTs.slice(
+      libraryActionsTs.indexOf('case "cancel-queued-start":'),
+      libraryActionsTs.indexOf('case "launch":'),
+    );
     expect(cancelCase).toMatch(/!\(target as HTMLButtonElement\)\.disabled\)/);
     expect(cancelCase).toMatch(/\(target as HTMLButtonElement\)\.disabled = true;\s*try \{\s*await invoke\("force_stop_vm"/);
-    expect(mainTs).toMatch(/const counting = Boolean\(queue\?\.waiting && queue\.boundS\);/);
-    expect(mainTs).toContain("syncAdmissionCountdown();");
-    expect(mainTs).toContain("waitingSinceMs: queue.waitingSinceMs ?? null");
+    expect(libraryActionsTs).toMatch(/const counting = Boolean\(queue\?\.waiting && queue\.boundS\);/);
+    expect(libraryActionsTs).toContain("syncAdmissionCountdown();");
+    expect(libraryActionsTs).toContain("waitingSinceMs: queue.waitingSinceMs ?? null");
   });
 });
 

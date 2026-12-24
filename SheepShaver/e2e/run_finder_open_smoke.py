@@ -32,7 +32,7 @@ from sse2e import ports  # noqa: E402 -- per-run port (parallel e2e)
 VNCPORT = ports.vnc_port(5951)
 
 
-def _close_window(vnc: Vnc, dump_dir: Path, title: str, attempts: int = 6) -> bool:
+def _close_window(vnc, dump_dir: Path, title: str, attempts: int = 6) -> bool:
     """Close the named window, returning True once it is gone.
 
     Command-W closes the FRONT window, so the target is raised by its TITLE BAR first --
@@ -95,7 +95,7 @@ def main() -> int:
             return 1
         print(f"target: {volume!r}")
 
-        vnc = Vnc(port=VNCPORT)      # one Vnc per process (vncdotool's reactor is global)
+        vnc = runner.attach_runner_console(emu, legacy_port=VNCPORT, vnc_factory=Vnc)
         try:
             if not _close_window(vnc, dump_dir, volume):
                 print(f"FAIL: could not close {volume!r}; a re-open would prove nothing")

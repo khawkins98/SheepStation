@@ -89,7 +89,7 @@ No R100 changes, new ATI emulation, general RAVE or Glide support are in scope.
   well as the callback to fire. Existing display code documents a separate InterfaceLib call
   whose PPC-to-68k round trip hangs under host re-entry. If dispatch remains unproven, estimate a
   guest component separately before committing to stock 2D acceleration.
-  [Driver generator](../../SheepShaver/tools/gen_video_ndrv.py) ·
+  [Driver generator](../../SheepShaver/tools/core/gen_video_ndrv.py) ·
   [Host import binding](../../SheepShaver/src/video.cpp) ·
   [Legacy startup hook](../../SheepShaver/src/main.cpp) ·
   [NewWorld startup guard](../../SheepShaver/src/emul_op.cpp)

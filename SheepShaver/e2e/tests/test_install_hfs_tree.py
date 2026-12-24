@@ -6,7 +6,7 @@ import struct
 import pytest
 
 
-SCRIPT = Path(__file__).parents[2] / "tools" / "install-hfs-tree.py"
+SCRIPT = Path(__file__).parents[2] / "tools" / "core" / "install-hfs-tree.py"
 SPEC = importlib.util.spec_from_file_location("install_hfs_tree", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 installer = importlib.util.module_from_spec(SPEC)
@@ -25,7 +25,7 @@ def test_hfs_name_rejects_unrepresentable_names(name):
 
 # --- Shortening names to fit, and the table shared with volumes.rs -----------
 
-CASES = json.loads((SCRIPT.parent / "testdata" / "hfs-fitted-names.json").read_text())
+CASES = json.loads((SCRIPT.parents[1] / "testdata" / "hfs-fitted-names.json").read_text())
 
 
 def _case_id(case):

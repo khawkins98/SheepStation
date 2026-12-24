@@ -116,7 +116,12 @@ class _UiContext:
                     return cand
         if self.session is not None:
             try:
-                cand = getattr(self.session, "vnc", None) or getattr(self.session, "_vnc_client", None)
+                cand = (
+                    getattr(self.session, "console", None)
+                    or getattr(self.session, "vnc", None)
+                    or getattr(self.session, "_console_client", None)
+                    or getattr(self.session, "_vnc_client", None)
+                )
             except RuntimeError:
                 cand = None
             if cand is not None:
@@ -195,6 +200,8 @@ def _resolve_context(
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> _UiContext:
+    if isinstance(target, _UiContext):
+        return target
     driver = None
     if target is not None:
         if _looks_like_driver(target):
@@ -207,7 +214,12 @@ def _resolve_context(
 
     if vnc is None and session is not None:
         try:
-            vnc = getattr(session, "vnc", None) or getattr(session, "_vnc_client", None)
+            vnc = (
+                getattr(session, "console", None)
+                or getattr(session, "vnc", None)
+                or getattr(session, "_console_client", None)
+                or getattr(session, "_vnc_client", None)
+            )
         except RuntimeError:
             vnc = None
 

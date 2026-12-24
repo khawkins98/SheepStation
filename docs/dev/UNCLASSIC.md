@@ -10,7 +10,7 @@ For the binary ABI and framed transport specification, see [`UNCLASSIC-FE67-V3-C
 Mac OS 9.2.2 (`UnclassicApp.bin` + `Software Center`)
         │ FE67 v3 (`[UNCLASSIC3]`) + host AF_UNIX `$NS_UNCLASSIC_DIR/uc3`
         ▼
-SheepShaver ([unclassic_abi_v3.h](../../SheepShaver/src/include/unclassic_abi_v3.h), [unclassic_sessions.h](../../SheepShaver/src/include/unclassic_sessions.h), [unclassic_sessions_mem.h](../../SheepShaver/src/include/unclassic_sessions_mem.h), [unclassic_sessions_transport.h](../../SheepShaver/src/include/unclassic_sessions_transport.h), [unclassic_bridge.h](../../SheepShaver/src/include/unclassic_bridge.h), [emul_op.cpp](../../SheepShaver/src/emul_op.cpp), [video_sdl3.cpp](../../shared/SDL/video_sdl3.cpp))
+SheepShaver ([unclassic_abi_v3.h](../../SheepShaver/src/include/unclassic_abi_v3.h), [unclassic_sessions.h](../../SheepShaver/src/include/unclassic_sessions.h), [unclassic_sessions_mem.h](../../SheepShaver/src/include/unclassic_sessions_mem.h), [unclassic_sessions_transport.h](../../SheepShaver/src/include/unclassic_sessions_transport.h), [unclassic_bridge.h](../../SheepShaver/src/include/unclassic_bridge.h), [emul_op.cpp](../../SheepShaver/src/emul_op.cpp), [video_sdl3.cpp](../../SheepShaver/src/SDL/video_sdl3.cpp))
         │ RFB 003.008 terminator, NEON BE ARGB32/RGB555 pixel conversion,
         │ ADB->X11 KeySyms, clipboard gate, egress firewall, print bridge
         ▼

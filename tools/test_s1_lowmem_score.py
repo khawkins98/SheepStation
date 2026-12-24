@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    's1_score', ROOT / 'SheepShaver' / 'tools' / 'ss-s1-lowmem-score.py')
+    's1_score', ROOT / 'SheepShaver' / 'tools' / 'diagnostics' / 'ss-s1-lowmem-score.py')
 SCORER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SCORER)
 

@@ -323,7 +323,7 @@ class ActiveCheckerTests(unittest.TestCase):
         # checker still exits 2 without the "verified" receipt.
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(
-                ["bash", str(cat.ROOT / "SheepShaver/tools/check-addresses-tsv.sh")],
+                ["bash", str(cat.ROOT / "SheepShaver/tools/core/check-addresses-tsv.sh")],
                 cwd=tmp, capture_output=True, text=True, timeout=CHECKER_HANG_SECONDS)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("C++ consumer verified", result.stdout)

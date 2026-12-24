@@ -14,7 +14,8 @@
 
 #include "dev_ata.h"
 #include "device_state_codec.h"
-#include "ns_2043_pio_observer.h"
+#include "machine_profile.h"
+#include "ns_diagnostics_gate.h"
 #include "rom_identity_digest.hpp"
 
 #include <stdio.h>    // snprintf — formatters only (safe threads, never bus paths)
@@ -24,65 +25,6 @@
 #include <fcntl.h>    // file backend: open
 #include <unistd.h>   // file backend: pread/pwrite/close/lseek
 #include <errno.h>    // #2524 host-read-fail receipt
-
-/* Reuses #2043's transport OPEN/CONSUME seam from 0a7f19ba8. Keep stdio
- * outside the MMIO lock: device callbacks only append bounded value records;
- * the CPU observer (or process exit) drains them. Never filter on guest EA. */
-static ns2043::Source s_pio_obs = {};
-bool ns_2043_pio_armed=false;
-bool ns_2043_cdef_armed=false;
-uint64_t ns_2043_pio_generation() { return s_pio_obs.generation; }
-bool ns_2043_pio_receipt(uint64_t before, ns2043::Receipt *out)
-{
-	return out && s_pio_obs.fresh(before, *out);
-}
-void ns_2043_pio_flush()
-{
-	if (!s_pio_obs.enabled) return;
-	for (unsigned i=0; i<s_pio_obs.count; ++i) {
-		const ns2043::Event &e=s_pio_obs.events[i];
-		const ns2043::Receipt &r=e.receipt;
-		fprintf(stderr, "[2043-PIO-SOURCE] site=%s token=%llu generation=%llu "
-		        "command=%llu lba=%08x device=%02x offset=%03x width=%u "
-		        "value_be=%08x word=%08x content_match=%u pc=UNMEASURED\n",
-		        e.kind==1 ? "OPEN" : "CONSUME", (unsigned long long)r.token,
-		        (unsigned long long)r.generation, (unsigned long long)r.command,
-		        r.lba, r.device, r.offset, r.width, r.value, r.word,
-		        r.word==(r.lba==0x9f5eeu ? 0x18cu : 0x604u));
-	}
-	s_pio_obs.count=0;
-}
-static void pio_observer_exit()
-{
-	ns_2043_pio_flush();
-	fprintf(stderr, "[2043-PIO-SOURCE] SUMMARY sectors=%llu targets=%llu "
-	        "consumed=%llu capped=%llu lost=%llu active=%u "
-	        "scope=transport-only store_consumer_join=UNMEASURED\n",
-	        (unsigned long long)s_pio_obs.sectors, (unsigned long long)s_pio_obs.targets,
-	        (unsigned long long)s_pio_obs.consumed, (unsigned long long)s_pio_obs.capped,
-	        (unsigned long long)s_pio_obs.lost, s_pio_obs.active);
-}
-static void pio_observer_init()
-{
-	static bool initialized=false;
-	if (initialized) return;
-	initialized=true;
-	const char *e=getenv("NS_M18_2043_PIO_ASSOC");
-	const char *c=getenv("NS_M18_2043_CDEF16_PRODUCER");
-	const bool w=e && strcmp(e,"1")==0;
-	const bool cdef=c && strcmp(c,"1")==0;
-	if (w && cdef) fprintf(stderr,"[2043-PIO-SOURCE] REFUSED mutually-exclusive-targets\n");
-	s_pio_obs.enabled=w != cdef;
-	s_pio_obs.cdef16=cdef;
-	ns_2043_cdef_armed=cdef && !w;
-	ns_2043_pio_armed=s_pio_obs.enabled;
-	if (s_pio_obs.enabled) {
-		atexit(pio_observer_exit);
-		fprintf(stderr,"[2043-PIO-SOURCE] ARMED lba=%08x length_offset=%03x "
-		        "token_cap=8 event_cap=64 read-only\n",
-		        cdef ? 0x9f5eeu : 0x9f207u,cdef ? 0xa3u : 0x12eu);
-	}
-}
 
 // ---------------------------------------------------------------------------
 // §2g warning latch (one pending at a time; taking it re-arms — VIA pattern)
@@ -323,22 +265,19 @@ void AtaErrReceiptResetForTest(void)
 static bool per_device_irq_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_PER_DEVICE_INTRQ);
-	bool on = true;
-	const char *how = "default";
-	if (e && strcmp(e, "0") == 0) { on = false; how = "0"; }
-	else if (e && strcmp(e, "1") == 0) { how = "1"; }
-	else if (e) { how = NULL; }
+	const MachineSwitchPolicy policy = MachineAtaPerDeviceIntrqPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
 	if (!printed) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATA-INTRQ] REFUSED " ATA_ENV_PER_DEVICE_INTRQ "=%s "
-			        "(want unset, 1 or 0); per-device kept\n", e);
+			        "(want unset, 1 or 0); per-device kept\n", policy.raw_value);
 		if (on)
 			fprintf(stderr, "[ATA-INTRQ] per-device " ATA_ENV_PER_DEVICE_INTRQ "=%s: "
 			        "INTRQ follows the selected device; a Status read clears only that "
 			        "device's pending (ATA-4 9.x); =0 restores the shared latch\n",
-			        how ? how : "default");
+			        refused ? "default" : policy.raw_value);
 		else
 			fprintf(stderr, "[ATA-INTRQ] shared " ATA_ENV_PER_DEVICE_INTRQ "=0: legacy "
 			        "single channel latch (rollback)\n");
@@ -360,22 +299,19 @@ void AtaSetPerDeviceIrq(AtaDevice *d, bool per_device)
 static bool power_cmds_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_POWER_CMDS);
-	bool on = true;
-	const char *how = "default";
-	if (e && strcmp(e, "0") == 0) { on = false; how = "0"; }
-	else if (e && strcmp(e, "1") == 0) { how = "1"; }
-	else if (e) { how = NULL; }
+	const MachineSwitchPolicy policy = MachineAtaPowerCmdsPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
 	if (!printed) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATA-PM] REFUSED " ATA_ENV_POWER_CMDS "=%s "
-			        "(want unset, 1 or 0); power commands kept on\n", e);
+			        "(want unset, 1 or 0); power commands kept on\n", policy.raw_value);
 		if (on)
 			fprintf(stderr, "[ATA-PM] on " ATA_ENV_POWER_CMDS "=%s: disk accepts "
 			        "E0-E3/E5/E6 (+94-99), packet device E0/E1/E5/E6 and SET FEATURES "
 			        "03 PIO; SLEEP needs SRST; =0 restores the refusals\n",
-			        how ? how : "default");
+			        refused ? "default" : policy.raw_value);
 		else
 			fprintf(stderr, "[ATA-PM] off " ATA_ENV_POWER_CMDS "=0: power commands "
 			        "refused with ABRT (rollback); packet DEVICE RESET still accepted (#2661)\n");
@@ -396,19 +332,17 @@ void AtaSetPowerCmds(AtaDevice *d, bool on)
 static bool atapi_dma_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_ATAPI_DMA);
-	bool on = false;
-	const char *how = "default";
-	const char *src = "default";
-	if (!e) { on = true; }
-	else if (strcmp(e, "1") == 0) { on = true; how = "1"; src = ATA_ENV_ATAPI_DMA "=1"; }
-	else if (strcmp(e, "0") == 0) { how = "0"; }
-	else if (e) { how = NULL; }
+	const MachineSwitchPolicy policy = MachineAtapiDmaPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
+	const char *src = (policy.source == MACHINE_SWITCH_ON_ENV)
+	                      ? (ATA_ENV_ATAPI_DMA "=1")
+	                      : "default";
 	if (!printed) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATAPI-DMA] REFUSED " ATA_ENV_ATAPI_DMA "=%s "
-			        "(want unset, 0 or 1); PIO only\n", e);
+			        "(want unset, 0 or 1); PIO only\n", policy.raw_value);
 		else if (on)
 			fprintf(stderr, "[ATAPI-DMA] on source=%s: CD advertises "
 			        "MWDMA0-2; PACKET Features bit 0 moves data through the ATA "
@@ -436,22 +370,18 @@ void AtaSetAtapiDma(AtaDevice *d, bool on)
 static bool disk_dma_from_env()
 {
 	static int printed = 0;
-	const char *e = getenv(ATA_ENV_DISK_DMA);
-	bool on = AtaDiskDmaEnvEnabled(e);
-	const char *how = "default";
-	if (!e) { how = "default"; }
-	else if (strcmp(e, "1") == 0) { how = "1"; }
-	else if (strcmp(e, "0") == 0) { how = "0"; }
-	else { how = NULL; }
-	if (!printed && (!how || on)) {
+	const MachineSwitchPolicy policy = MachineAtaDiskDmaPolicy();
+	const bool on = policy.enabled;
+	const bool refused = (policy.source == MACHINE_SWITCH_REFUSED);
+	if (!printed && (refused || on)) {
 		printed = 1;
-		if (!how)
+		if (refused)
 			fprintf(stderr, "[ATA-DISK-DMA] REFUSED " ATA_ENV_DISK_DMA "=%s "
-			        "(want unset, 0 or 1); PIO only\n", e);
+			        "(want unset, 0 or 1); PIO only\n", policy.raw_value);
 		else if (on)
 			fprintf(stderr, "[ATA-DISK-DMA] on source=" ATA_ENV_DISK_DMA "=%s: "
 			        "fixed disk advertises MWDMA0-2; READ/WRITE DMA (0xC8-0xCB) "
-			        "moves data through the ATA DBDMA channel\n", how);
+			        "moves data through the ATA DBDMA channel\n", policy.raw_value);
 	}
 	return on;
 }
@@ -476,8 +406,6 @@ void AtaBindDmaKick(AtaDevice *d, void (*kick)(void *), void *opaque)
 
 void AtaReset(AtaDevice *d, uint32_t base, const AtaBackend *backend)
 {
-	pio_observer_init();
-	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	memset(d, 0, sizeof(*d));
 	d->base = base;
 	d->per_device_irq = per_device_irq_from_env() ? 1 : 0;
@@ -1015,7 +943,6 @@ static bool latch_sector(const AtaDevice *d, uint64_t *sector_out)
 // Load the next READ sector into the FIFO.  Sets ERR on out-of-range / backend fail.
 static void load_read_sector(AtaDevice *d)
 {
-	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	if (!d->batch_is_write && d->batch_count > 0 && d->batch_sector_idx < d->batch_count) {
 		const AtaBackend *be = d->batch_dev ? &d->slave_backend : &d->backend;
 		memcpy(d->buf,
@@ -1024,8 +951,6 @@ static void load_read_sector(AtaDevice *d)
 		d->batch_sector_idx++;
 		d->data_idx = 0;
 		d->data_len = ATA_SECTOR_SIZE;
-		if (s_pio_obs.enabled)
-			s_pio_obs.open((uintptr_t)d, d->cur_lba, d->device, d->command_seq, d->buf);
 		d->sectors_read++;
 		if ((d->device & ATA_DEV_DRV) && d->slave_present)
 			d->present_slave_sectors_read++;
@@ -1070,8 +995,6 @@ static void load_read_sector(AtaDevice *d)
 	}
 	d->data_idx = 0;
 	d->data_len = ATA_SECTOR_SIZE;
-	if (s_pio_obs.enabled)
-		s_pio_obs.open((uintptr_t)d, d->cur_lba, d->device, d->command_seq, d->buf);
 	d->sectors_read++;
 	if ((d->device & ATA_DEV_DRV) && d->slave_present)
 		d->present_slave_sectors_read++;
@@ -1861,7 +1784,6 @@ static bool packet_set_features(AtaDevice *d)
 // Command dispatch (Command register write at +0x70).
 static void exec_command(AtaDevice *d, uint8_t cmd)
 {
-	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	if (d->cur_cmd) ata_abandon_receipt(d, cmd);   // observation only; state untouched
 	flush_pending_write_batch(d);
 	cancel_disk_dma(d);
@@ -2082,7 +2004,6 @@ int AtaAtapiDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved)
 		d->atapi_dma_not_ready++;
 		return ATA_DMA_NOT_READY;
 	}
-	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	*moved = AtapiDmaRead(&d->atapi, dst, len);
 	sync_atapi_taskfile(d);
 	fold_atapi_irq(d);            // status phase reached: the completion INTRQ
@@ -2111,7 +2032,6 @@ int AtaDiskDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved)
 	}
 	if (d->dma_active != 1)
 		return ATA_DMA_REFUSED;   // WRITE DMA active: cannot serve INPUT
-	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	const uint32_t avail = d->dma_total_bytes - d->dma_offset;
 	const uint32_t n = (len < avail) ? len : avail;
 	if (n && dst)
@@ -2145,7 +2065,6 @@ int AtaDiskDmaWrite(AtaDevice *d, const uint8_t *src, uint32_t len, uint32_t *mo
 	}
 	if (d->dma_active != 2)
 		return ATA_DMA_REFUSED;   // READ DMA active: cannot serve OUTPUT
-	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	const uint32_t avail = d->dma_total_bytes - d->dma_offset;
 	const uint32_t n = (len < avail) ? len : avail;
 	if (n && src)
@@ -2211,7 +2130,6 @@ static __attribute__((noinline)) uint32_t data_read_cold(AtaDevice *d, unsigned 
 {
 	if (__builtin_expect(atapi_selected(d), 0) &&
 	    d->cur_cmd == ATA_CMD_PACKET && !d->atapi_packet_phase) {
-		if (s_pio_obs.enabled) s_pio_obs.invalidate();
 		uint32_t value = 0;
 		for (unsigned i = 0; i < size; i += 2)
 			value |= (uint32_t)AtapiReadWord(&d->atapi) << (8 * i);
@@ -2225,7 +2143,6 @@ static __attribute__((noinline)) uint32_t data_read_cold(AtaDevice *d, unsigned 
 		return value;
 	}
 	// Serve `size` bytes (2 or 4) from the FIFO, little-endian.
-	const unsigned observed_index = d->data_idx;
 	uint32_t v = 0;
 	if (__builtin_expect(d->data_idx + size <= d->data_len && (size == 2 || size == 4), 1)) {
 		const uint8_t *src = d->buf + d->data_idx;
@@ -2241,8 +2158,6 @@ static __attribute__((noinline)) uint32_t data_read_cold(AtaDevice *d, unsigned 
 			v |= (uint32_t)byte << (8 * i);
 		}
 	}
-	if (__builtin_expect(s_pio_obs.enabled, 0))
-		s_pio_obs.consume((uintptr_t)d, observed_index, size, v);
 	// FIFO drained?  Advance the command (next sector or completion).
 	if (__builtin_expect(d->data_len && d->data_idx >= d->data_len, 0)) {
 		if (d->cur_cmd == ATA_CMD_READ_SECTORS) {
@@ -2419,7 +2334,7 @@ uint64_t AtaRead(void *opaque, uint32_t addr, unsigned size)
 		// Data-port reads: avoids spilling callee-saved registers when neither
 		// sector drain, ATAPI packet mode, nor diagnostics are active.
 		if (__builtin_expect(!atapi_selected(d) && (eff == 2 || eff == 4) &&
-		                     idx + eff < d->data_len && !s_pio_obs.enabled &&
+		                     idx + eff < d->data_len &&
 		                     d->atapi_media_irq_deferred == 0, 1)) {
 			const uint8_t *src = d->buf + idx;
 			uint32_t v = (uint32_t)src[0] | ((uint32_t)src[1] << 8);
@@ -2478,7 +2393,6 @@ void AtaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		break;
 	case ATA_REG_DEVICE:
 		if ((d->device ^ b) & ATA_DEV_DRV) {
-			if (s_pio_obs.enabled) s_pio_obs.invalidate();
 			flush_pending_write_batch(d);
 			if (d->dma_active) {
 				cancel_disk_dma(d);
@@ -2567,7 +2481,6 @@ void AtaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 				                  (unsigned long long)s_ata_err.srst);
 			}
 			d->srst_io_mark = io_now;
-			if (s_pio_obs.enabled) s_pio_obs.invalidate();
 			flush_pending_write_batch(d);
 			cancel_disk_dma(d);
 			d->cur_cmd = 0; d->is_write_xfer = 0;
@@ -2744,8 +2657,7 @@ static uint32_t be32(const uint8_t *p)
 
 static int prepare(int fd, uint64_t sectors, uint8_t *prefix)
 {
-	const char *enabled = getenv("NS_ATA_DRIVER_OVERLAY");
-	if ((enabled && !strcmp(enabled, "0")) || sectors < 147) return 0;
+	if (!MachineAtaDriverOverlayEnabled() || sectors < 147) return 0;
 	// Never silently fall back to an old driver on an interrupted or failed read.
 	for (size_t done = 0; done < 128 * 512;) {
 		ssize_t n = pread(fd, prefix + done, 128 * 512 - done, done);
@@ -2833,12 +2745,16 @@ static uint8_t *file_backend_batch_buf(const AtaBackend *be)
 
 static bool storage_io_profile_enabled()
 {
+#if NS_ENABLE_DIAGNOSTICS
 	static int enabled = -1;
 	if (enabled < 0) {
 		const char *e = getenv("NS_STORAGE_IO_PROFILE");
 		enabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
 	}
 	return enabled != 0;
+#else
+	return false;
+#endif
 }
 
 static bool storage_profile_now_ns(uint64_t *out)

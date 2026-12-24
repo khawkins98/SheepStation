@@ -676,9 +676,10 @@ requests can finish in the original interpreter without starting a capture.
 Why it matters: a guest sitting on a modal dialog and a guest parked in the NanoKernel are INDISTINGUISHABLE under log-only instrumentation — neither emits `[READY]`. Make the schedule dense at the start: frames that change and then stop are the instrument proving itself on the very arm under test, which is how you separate "the guest rendered nothing" from "my capture failed". Run it with the e2e venv python (it needs `vncdotool` + Pillow).
 
 `vnc-cursor-probe.py <port>` — asks our VNC server, at the RFB wire level, what it sends for the
-cursor. **Use it whenever a cursor question involves a real client**, because the e2e harness
-drives vncdotool, which never requests the cursor pseudo-encoding (`-239`) and is therefore
-structurally blind to the negotiated path noVNC (and SheepStation) actually use. This client
+cursor. **Use it whenever a cursor question involves a real client** when driving legacy
+vncdotool-based probes (e2e itself defaults to shm/RpcConsole without vncdotool): vncdotool never
+requests the cursor pseudo-encoding (`-239`) and is therefore structurally blind to the negotiated
+path noVNC (and SheepStation) actually use. This client
 negotiates `-239`/`-240`/`-232` explicitly and reports the rects that come back, including the
 cursor's **hotspot** — worth reading, not just the count, since a top-left/hotspot mix-up renders
 the pointer offset while every other signal still looks healthy ([#636](https://github.com/khawkins98/NewSheep/issues/636)/[#431](https://github.com/khawkins98/NewSheep/issues/431)). No dependencies.
@@ -752,7 +753,7 @@ vars). Read the plugin header before citing a number — several carry explicit 
 | `qemu-gsl-order-plugin.c` | Ordered `GetSharedLibrary` trace — the by-name CFM request *order* an aggregate census cannot give. |
 | `qemu-lr-probe-plugin.c` / `qemu-r2-probe-plugin.c` | Capture `LR` (+`r2`/`r1`), or `r2` (TOC), at target PCs — names the runtime invoker of a fully dispatched CFM routine. |
 | `qemu-h1-plugin.c` | S1 H1 differential: `mtsr`/`mtsrin` reload rate + EA distribution on a working Finder boot. |
-| `qemu-wp4-program3-plugin.c` + `qemu-wp4-program3.py` | WP4 schema-3 program-vector supplier experiment (one illegal or privileged stimulus); see [`qemu-wp4-program3.md`](qemu-wp4-program3.md). |
+| `qemu-wp4-program3-plugin.c` + `qemu-wp4-program3.py` | WP4 schema-3 program-vector supplier experiment (one illegal or privileged stimulus); see [`qemu_oracle/qemu-wp4-program3.md`](qemu_oracle/qemu-wp4-program3.md). |
 | `qemu-final-selection-rom.h`, `qemu-final-selection-state.h`, `qemu-selector0-bridge-state.h` | Portable state machines shared by the rig, with `qemu-final-selection-rom-test.c`, `qemu-final-selection-state-test.c` and `qemu-selector0-bridge-state-test.c` as their self-tests; build with the tests, not standalone. |
 | `qemu-observer-patches/` | Pinned QEMU source patches + `verify_qemu_observer_build.py` build receipt — see its `README.md`. |
 | `qemu-922-installer-media.py` | Pinned 9.2.2 source ISO + v02.27 ROM admission for a **zero-input** QEMU copy-stage oracle. The rig makes a private COW CD, swaps and reads back the exact ROM, and pairs it with a private 4 GiB target clone at 256 MiB RAM. It does not drive Drive Setup or the installer. |
@@ -801,7 +802,7 @@ This command only boots and observes. `installer-922-media.json` pins both origi
 | `test-rom-patch-parity.sh` | Compare the pinned ROM's private transaction against the four production `PatchROM` mutators it models ([#391](https://github.com/khawkins98/NewSheep/issues/391)). |
 | `source_audit.py` | Fail-*explicit* helpers for tests that inspect product source: a moved subject reports that the subject disappeared, instead of a bare `ValueError` that reads as routine test maintenance ([#859](https://github.com/khawkins98/NewSheep/issues/859)). |
 | `workload_inventory.py` | Validate the representative NewWorld workload inventory (no third-party modules); a `blocked` status requires a `tracker` issue and is labelled in the PASS line. |
-| `sdl2-link-gate.sh` / `sdl2-link-freshness-test.sh` / `test-sdl2-finder-presentation.sh` | Secondary SDL2 backend: link gate, stale-link detector, and a full Finder presentation/lifecycle receipt (boot delegated to `e2e/run_newworld.py`). |
+| `sdl3-link-gate.sh` / `sdl3-link-freshness-test.sh` | SDL3 backend: link gate (`USE_SDL3` + `NATMEM_OFFSET`/`DIRECT_ADDRESSING`) and stale-link detector. |
 | `test-vde-guest-recovery.sh`, `test-vde-reconnect.sh` + `vde-guest-peer.cpp` (`README-vde-guest-recovery.md`) | [#891](https://github.com/khawkins98/NewSheep/issues/891) VDE guest-traffic qualification — a passive real-VDE peer at the switch boundary, because a host-side send says nothing about whether Mac OS authored a frame. |
 | `hb-test.cpp` | Standalone regression test for `jit-heartbeat.hpp` warning rules (captures stderr — the diagnostic line *is* the contract). |
 | `pef_traceback_scan.py` + `test_pef_traceback_scan.py` | Offline PowerPC PEF container / RAM-dump traceback-table scanner and address resolver (never mounts disk images; `SamwiseMerriadoc/Copland-Revamped` `cc3939ad` reference). |

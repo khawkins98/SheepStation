@@ -108,12 +108,12 @@ from pathlib import Path
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (adb_tail, fast_path, flush_wake, modal_alert, native_nvram, newworld,
-                   shutdown_wait, system_alert, vm_policy)
+                   session, shutdown_wait, system_alert, vm_policy)
+from sse2e.vnc import Vnc
 from sse2e import guest_software_update as gsu
 
 import run_newworld
 import run_siliconsheep_install as installer
-from sse2e.vnc import Vnc
 
 HERE = Path(__file__).resolve().parent
 SHEEPSHAVER = HERE.parent
@@ -610,6 +610,10 @@ def main(argv: list[str] | None = None, *, observer=None) -> int:
     command = product_boot_command(clone, profile, label, args.boot_timeout, ui,
                                    nm_trace=system_alert.NM_TRACE_ENV in nm_env,
                                    nm_queue=system_alert.NM_QUEUE_ENV in nm_env)
+    console_env: dict[str, str] = {}
+    session.apply_console_transport_env(console_env)
+    for k, v in console_env.items():
+        command += ["--env", f"{k}={v}"]
     for overlay in overlays:
         command += ["--env", overlay]
     if trailing:
@@ -663,7 +667,14 @@ def main(argv: list[str] | None = None, *, observer=None) -> int:
             # dialog and $AF0's exit block would never print. Quit it the way the install
             # journey does (#2642 proof run hit exactly this); absent Assistant is not an error.
             try:
-                vnc = Vnc(port=vnc_port(boot_log))
+                legacy = vnc_port(boot_log) if session.resolve_console_transport() == "vnc" else None
+                vnc = session.open_console_for_log(
+                    boot_log,
+                    expected_peer_pid=guard.identity.emulator_pid if guard else None,
+                    legacy_port=legacy,
+                    vnc_factory=Vnc,
+                    wait_for_vnc=False,
+                )
                 if guard:
                     from sse2e.nvram_lane import GuardedVnc
                     vnc = GuardedVnc(vnc, guard)

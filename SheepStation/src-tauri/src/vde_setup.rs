@@ -9,8 +9,8 @@ const OPEN_FAILURE_PREFIX: &str = "VDE-NET state=open-failed ";
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostStatus {
-    helper_found: bool,
-    socket_found: Option<bool>,
+    pub(crate) helper_found: bool,
+    pub(crate) socket_found: Option<bool>,
 }
 
 pub fn checked_host_status(ethers: &[&str], displayed: &str) -> Option<HostStatus> {
@@ -40,7 +40,7 @@ fn helper_found(path: Option<&OsStr>) -> bool {
         // Finder launches may lack the user-installed binary directories on PATH.
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from))
         .filter(|dir| dir.is_absolute())
-        .any(|dir| crate::python_runtime::is_executable_file(&dir.join("vde_switch")))
+        .any(|dir| crate::staging_ops::is_executable_file(&dir.join("vde_switch")))
 }
 
 fn socket_hint(endpoint: &str) -> Option<bool> {
@@ -79,7 +79,7 @@ fn open_failure(line: &str) -> Option<&str> {
 #[serde(rename_all = "camelCase")]
 pub struct LaunchReport {
     pub launch_id: u64,
-    detail: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 impl LaunchReport {

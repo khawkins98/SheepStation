@@ -65,4 +65,21 @@ describe("Runs window (#2207)", () => {
     }));
     expect(html).toContain("not a slot run");
   });
+
+  it("renders a sheepstation native-launch row with running/ended sheep-runs/1 board", () => {
+    const html = renderRunsBoard(board({
+      generated_at: 1700000000,
+      ended_window_s: 900,
+      running: [{
+        kind: "sheepstation", where: "LiveMac.sheepvm", emu_pid: 99, title: "Live Mac",
+        elapsed_s: 12, timeout_s: null, launcher: "SheepStation", launcher_cwd: "",
+        boot_log: "/tmp/LiveMac.sheepvm/last_run.log", last_line: "[READY] desktop settled", af0: "",
+      }],
+      ended: [],
+    }));
+    expect(html).toContain("LiveMac.sheepvm");
+    expect(html).toContain("Live Mac");
+    expect(html).toContain("[READY] desktop settled");
+    expect(html).toContain("Running <span class=\"runs-count\">1</span>");
+  });
 });

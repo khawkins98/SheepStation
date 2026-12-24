@@ -24,6 +24,7 @@
 #include <limits>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <assert.h>
 #include <netinet/in.h> // ntohl(), htonl()
 #include <setjmp.h>

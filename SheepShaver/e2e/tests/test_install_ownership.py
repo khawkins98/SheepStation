@@ -242,3 +242,140 @@ def test_signal_during_spawn_still_registers_supervisor(tmp_path, monkeypatch):
             adapter.launch(vm_id, {})
         proc, = adapter.started
     assert proc.returncode == -signal.SIGTERM
+
+
+def test_direct_launcher_claim_receipt_acceptance_and_restart(tmp_path, monkeypatch):
+    library = tmp_path.resolve() / "VMs"
+    vm_id, home, _ = library_vm(library)
+    logs_dir = home / "logs"
+    logs_dir.mkdir()
+    log = logs_dir / "1700000000.log"
+    log.write_text("[READY] desktop settled\n")
+    # Point NS_SLOTS_ROOT to a nonexistent tree so no slot lease can participate.
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "no-slots"))
+    binary = Path(sys.executable).resolve()
+    now = int(time.time())
+    token = "d" * 32
+
+    class Proc:
+        pid = 2001
+
+        def poll(self):
+            return None
+
+    proc = Proc()
+    census = {
+        2001: {"ppid": 1, "stat": "S", "command": str(binary)},
+        2002: {"ppid": 2001, "stat": "R", "command": str(binary)},
+    }
+    import run_newworld
+    monkeypatch.setattr(run_newworld, "_host_processes", lambda: census)
+    monkeypatch.setattr(run_newworld.HostExclusiveLease, "_pid_alive", lambda pid: pid in census)
+
+    receipt = home / f".acceptance-install-claim-{token}.json"
+    receipt.write_text(json.dumps({
+        "token": token,
+        "supervisor_pid": proc.pid,
+        "emulator_pid": 2002,
+        "log_path": str(log),
+    }))
+
+    with ExitStack() as custody:
+        claim = ExistingInstall(library, vm_id, custody)
+        adapter = ClaimedAcceptance(binary, claim, emulator=binary)
+        adapter.started[proc] = now
+        adapter.tokens[proc] = token
+        assert adapter.wait_for_boot(proc, None, 1.0) == log
+        assert adapter.emulator_pid(proc, log) == 2002
+        assert adapter.pid_for_log(log) == 2002
+
+        # Same-PID restart requires the restart marker for expected_generation=2.
+        with pytest.raises(AcceptanceError, match="no new live slot lease"):
+            adapter.wait_for_boot(proc, log, 0.01, expected_generation=2)
+        log.write_text("[READY] desktop settled\n[RESTART] machine reset/rebind complete\n")
+        assert adapter.wait_for_boot(proc, log, 1.0, expected_generation=2) == log
+        assert adapter.emulator_pid(proc, log) == 2002
+        assert adapter.pid_for_log(log) == 2002
+
+        # Mutation after boot is rejected on revalidation.
+        receipt.write_text(json.dumps({
+            "token": "e" * 32,
+            "supervisor_pid": proc.pid,
+            "emulator_pid": 2002,
+            "log_path": str(log),
+        }))
+        with pytest.raises(AcceptanceError, match="lacks the matching claim"):
+            adapter.emulator_pid(proc, log)
+
+
+@pytest.mark.parametrize(
+    "obstruction",
+    [
+        "token_mismatch",
+        "supervisor_mismatch",
+        "log_symlink",
+        "log_outside_logs",
+        "emulator_not_descendant",
+        "emulator_dead",
+    ],
+)
+def test_direct_launcher_claim_receipt_refusals(tmp_path, monkeypatch, obstruction):
+    library = tmp_path.resolve() / "VMs"
+    vm_id, home, _ = library_vm(library)
+    logs_dir = home / "logs"
+    logs_dir.mkdir()
+    real_log = logs_dir / "1700000000.log"
+    real_log.write_text("[READY] desktop settled\n")
+    outside_log = home / "outside.log"
+    outside_log.write_text("[READY] desktop settled\n")
+    symlink_log = logs_dir / "symlink.log"
+    symlink_log.symlink_to(real_log)
+
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "no-slots"))
+    binary = Path(sys.executable).resolve()
+    token = "f" * 32
+
+    class Proc:
+        pid = 3001
+
+        def poll(self):
+            return None
+
+    proc = Proc()
+    census = {
+        3001: {"ppid": 1, "stat": "S", "command": str(binary)},
+        3002: {
+            "ppid": 9999 if obstruction == "emulator_not_descendant" else 3001,
+            "stat": "R",
+            "command": str(binary),
+        },
+    }
+    if obstruction == "emulator_dead":
+        census.pop(3002)
+
+    import run_newworld
+    monkeypatch.setattr(run_newworld, "_host_processes", lambda: census)
+    monkeypatch.setattr(run_newworld.HostExclusiveLease, "_pid_alive", lambda pid: pid in census)
+
+    claim_log = (
+        symlink_log if obstruction == "log_symlink"
+        else outside_log if obstruction == "log_outside_logs"
+        else real_log
+    )
+    receipt = home / f".acceptance-install-claim-{token}.json"
+    receipt.write_text(json.dumps({
+        "token": "0" * 32 if obstruction == "token_mismatch" else token,
+        "supervisor_pid": 9999 if obstruction == "supervisor_mismatch" else proc.pid,
+        "emulator_pid": 3002,
+        "log_path": str(claim_log),
+    }))
+
+    with ExitStack() as custody:
+        claim = ExistingInstall(library, vm_id, custody)
+        adapter = ClaimedAcceptance(binary, claim, emulator=binary)
+        adapter.started[proc] = int(time.time())
+        adapter.tokens[proc] = token
+        with pytest.raises(AcceptanceError, match="no new live slot lease"):
+            adapter.wait_for_boot(proc, None, 0.01)
+        with pytest.raises(AcceptanceError):
+            adapter._read_native_claim(proc, census)

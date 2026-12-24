@@ -14,6 +14,7 @@
  * hidden or reinterpreted. What this does not establish: that a matched pattern is the ONLY cause
  * in play -- e.g. a missing disk can coexist with a missing engine; the first match wins.
  */
+import { errorCode, errorMessage } from "./command-error.ts";
 import { describeMediaRefusal } from "./media-refusal.ts";
 
 export interface ExplainedError {
@@ -29,17 +30,18 @@ export interface ExplainedError {
 const UNRECOGNISED_MEDIA_HEADLINE = describeMediaRefusal("").headline;
 
 function raw(err: unknown): string {
-  return String(err ?? "").trim() || "No detail was reported.";
+  return errorMessage(err).trim() || "No detail was reported.";
 }
 
 /** Why a Mac did not start (launch_vm / spawn_vm in src-tauri/src/main.rs). */
 export function explainStartError(err: unknown): ExplainedError {
   const mechanism = raw(err);
+  const code = errorCode(err);
 
   // emulator_locator.rs: "SheepShaver binary does not exist", "Cannot resolve SheepShaver
   // binary", "Configured SheepShaver binary is unavailable". main.ts keys emulatorUnavailable
   // on the same words, so the Library also shows Choose SheepShaver… beside this.
-  if (/SheepShaver binary/i.test(mechanism)) {
+  if (code === "emulator_unavailable" || /SheepShaver binary/i.test(mechanism)) {
     return {
       cause: "SheepStation cannot find the SheepShaver emulator engine.",
       nextStep: "Choose SheepShaver… to point SheepStation at it, or open SheepStation → Settings… and use the built-in engine if this copy has one.",
@@ -47,7 +49,7 @@ export function explainStartError(err: unknown): ExplainedError {
     };
   }
   // main.rs duplicate_launch_rejection: "'<id>' is already running".
-  if (/is already running/i.test(mechanism)) {
+  if (code === "already_running" || /is already running/i.test(mechanism)) {
     return {
       cause: "This Mac is already running.",
       nextStep: "Choose Open Mac in the Library to bring its window forward.",
@@ -56,7 +58,10 @@ export function explainStartError(err: unknown): ExplainedError {
   }
   // vm::lock_storage also reports ownership failures. Only a temporary refusal
   // warrants retry advice, and the message cannot identify the lock holder.
-  if (/Another storage transition is active or ownership cannot be validated: Resource temporarily unavailable/i.test(mechanism)) {
+  if (
+    code === "storage_transition_active"
+    || /Another storage transition is active or ownership cannot be validated: Resource temporarily unavailable/i.test(mechanism)
+  ) {
     return {
       cause: "SheepStation could not reserve this Mac’s storage.",
       nextStep: "Wait for disk operations to finish, then choose Retry Start.",
@@ -122,6 +127,13 @@ export function explainStartError(err: unknown): ExplainedError {
     if (media.headline !== UNRECOGNISED_MEDIA_HEADLINE) {
       return { cause: media.headline, nextStep: media.guidance, mechanism };
     }
+  }
+  if (/Cannot read prefs/i.test(mechanism)) {
+    return {
+      cause: "This Mac's settings file (prefs) is missing or unreadable.",
+      nextStep: "Open Mac Settings and save to recreate its settings file, or check the Mac folder in Finder.",
+      mechanism,
+    };
   }
   return {
     cause: null,

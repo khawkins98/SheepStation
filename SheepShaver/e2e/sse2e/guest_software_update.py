@@ -192,8 +192,10 @@ def _resource_offset(fork: bytes) -> tuple[int, int]:
 
 
 def _locate(image: Path):
-    if str(TOOLS) not in sys.path:
-        sys.path.insert(0, str(TOOLS))
+    tools_dir = Path(__file__).resolve().parents[2] / "tools"
+    for entry in (tools_dir / "core", tools_dir / "diagnostics", tools_dir):
+        if str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
     import ns_hfs_disk_receipt as hfs  # noqa: PLC0415
 
     try:

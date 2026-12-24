@@ -259,3 +259,169 @@ def test_runner_save_log_writes_the_captured_log(tmp_path):
     kept = r.save_log(tmp_path / "emulator.log")
     assert kept["truncated"] is False
     assert "[AUDIO] underruns=0" in (tmp_path / "emulator.log").read_text()
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def test_runner_terminate_reaps_process_group_grandchild(tmp_path):
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, subprocess, sys, time\n"
+        f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    r = Runner(argv=[sys.executable, "-c", prog])
+    r.start()
+    deadline = time.monotonic() + 5.0
+    while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert grandchild_pid_file.exists()
+    gc_pid = int(grandchild_pid_file.read_text())
+    assert r._pgid == r._proc.pid
+    assert _pid_alive(gc_pid)
+    r.terminate()
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)
+
+
+def test_runner_context_manager_cleans_up_group_on_exception(tmp_path):
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    prog = (
+        "import pathlib, subprocess, sys, time\n"
+        f"gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid))\n"
+        "time.sleep(30)\n"
+    )
+    gc_pid = None
+    try:
+        with Runner(argv=[sys.executable, "-c", prog]) as r:
+            r.start()
+            deadline = time.monotonic() + 5.0
+            while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            gc_pid = int(grandchild_pid_file.read_text())
+            raise RuntimeError("abort mid-run")
+    except RuntimeError:
+        pass
+    assert gc_pid is not None
+    deadline = time.monotonic() + 2.0
+    while _pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _pid_alive(gc_pid)
+
+
+def test_runner_inherits_env_with_console_owner_when_window_title_inherited(monkeypatch):
+    monkeypatch.delenv("NS_E2E_CONSOLE_TRANSPORT", raising=False)
+    monkeypatch.setenv("NS_WINDOW_TITLE", "from-the-operator")
+    r = Runner(argv=["/path/SheepShaver"])
+    assert r.env is not None
+    assert r.env["NS_WINDOW_TITLE"] == "from-the-operator"
+    assert r.env["NS_CONSOLE_MANAGED"] == "1"
+    assert r.env["NS_CONSOLE_OWNER_PID"] == str(os.getpid())
+
+
+def test_scenario_benchmark_and_workload_attach_shm_console_without_vncdotool(tmp_path, monkeypatch):
+    from sse2e import scenario as scenario_mod
+
+    monkeypatch.delenv("NS_E2E_CONSOLE_TRANSPORT", raising=False)
+    monkeypatch.setattr(scenario_mod, "_await_boot_ready", lambda *_a, **_k: object())
+    monkeypatch.setattr(scenario_mod, "_await_ready", lambda *_a, **_k: True)
+    monkeypatch.setattr(scenario_mod, "_await_app", lambda *_a, **_k: True)
+    monkeypatch.setattr(scenario_mod.time, "sleep", lambda _s: None)
+
+    attached = []
+
+    class FakeConsole:
+        def __init__(self, name):
+            self.name = name
+            self.closed = False
+
+        def key(self, *_a, **_k):
+            pass
+
+        def click(self, *_a, **_k):
+            pass
+
+        def type_text(self, *_a, **_k):
+            pass
+
+        def capture(self, path):
+            Path(path).write_bytes(b"png")
+
+        def close(self):
+            self.closed = True
+
+    class FakeRunner:
+        def __init__(self, argv, env=None):
+            self.argv = argv
+            self.env = env
+            self.started = False
+            self.terminated = False
+
+        def start(self):
+            self.started = True
+
+        def attach_console(self, *, timeout=15.0, legacy_port=None):
+            c = FakeConsole(f"shm:{legacy_port}:{timeout}")
+            attached.append(c)
+            return c
+
+        def log_text(self):
+            return "[APP] frontApp='Finder' title='E2E'\nShutdown complete.\nPPC-JIT-A64: session finished\n"
+
+        def request_shutdown(self):
+            pass
+
+        def wait(self, _timeout):
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+
+    monkeypatch.setattr(scenario_mod, "Runner", FakeRunner)
+    monkeypatch.setattr(scenario_mod, "_drive_until", lambda *_a, **_k: 0.1)
+    monkeypatch.setattr(scenario_mod, "_await_since", lambda *_a, **_k: 1.0)
+    monkeypatch.setattr(scenario_mod.uidump, "snapshot",
+                        lambda *_a, **_k: type("S", (), {"front_dialog": lambda self: None,
+                                                         "front_window": lambda self: None})())
+    monkeypatch.setattr(scenario_mod, "_save_text_report", lambda *_a, **_k: True)
+    monkeypatch.setattr(scenario_mod, "_quit_to_finder", lambda *_a, **_k: True)
+    monkeypatch.setattr(scenario_mod, "_request_and_await_shutdown",
+                        lambda *_a, **_k: type("W", (), {"exit_code": 0})())
+    monkeypatch.setattr(scenario_mod.guest_clock, "qualify",
+                        lambda *_a, **_k: type("C", (), {"to_dict": lambda self: {"valid": True}})())
+    monkeypatch.setattr(scenario_mod.drive, "clean_shutdown", lambda *_a, **_k: True)
+    monkeypatch.setattr(scenario_mod.drive, "reactor_shutdown", lambda: None)
+
+    (tmp_path / "bench").mkdir()
+    bench = scenario_mod.run_benchmark(
+        emulator="/bin/true", prefs="/tmp/prefs", vncport=0, artifact_dir=tmp_path / "bench"
+    )
+    assert bench.ok is True
+    assert len(attached) == 1 and attached[0].closed is True
+
+    monkeypatch.setattr(scenario_mod, "_screen_size", lambda _d: (800, 600))
+    monkeypatch.setattr(scenario_mod, "front_window_title", lambda _log: "E2E")
+    monkeypatch.setattr(scenario_mod.imagecmp, "phash_masked", lambda _p: 0)
+    monkeypatch.setattr(scenario_mod.imagecmp, "region_phash", lambda _p: 0)
+    monkeypatch.setattr(scenario_mod, "_await_launch", lambda *_a, **_k: (1.0, None))
+    monkeypatch.setattr(scenario_mod, "_await_render_stable", lambda *_a, **_k: (1.0, True))
+    monkeypatch.setattr(scenario_mod, "_quit_workload", lambda *_a, **_k: None)
+
+    (tmp_path / "wl").mkdir()
+    spec = scenario_mod.WorkloadSpec(name="demo", volume="E2E", app="Demo")
+    wl = scenario_mod.run_workload(
+        emulator="/bin/true", prefs="/tmp/prefs", vncport=0, spec=spec,
+        artifact_dir=tmp_path / "wl",
+    )
+    assert wl.ok is True
+    assert len(attached) == 2 and attached[1].closed is True

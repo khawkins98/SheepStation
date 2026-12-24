@@ -26,7 +26,18 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef NS_IJIT_COST_BENCH
+#if defined(__APPLE__) && defined(__MACH__)
 #include <mach/mach_time.h>
+static inline uint64_t ijit_cost_bench_now(void) { return mach_absolute_time(); }
+#else
+#include <time.h>
+static inline uint64_t ijit_cost_bench_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+#endif
 static uint64_t s_ijit_bench_ticks[4];
 static uint64_t s_ijit_bench_count;
 extern "C" void ns_ijit_cost_bench_read(uint64_t *ticks, uint64_t *count)
@@ -2543,7 +2554,7 @@ bool guest_instruction_jit_live_cache_lookup(
 	GuestDataMmuCpuSnapshot cpu;
 	paged_mmu_arch_state_t pml;
 #ifdef NS_IJIT_COST_BENCH
-	const uint64_t bench_t0 = mach_absolute_time();
+	const uint64_t bench_t0 = ijit_cost_bench_now();
 #endif
 	if (!capture_live_pair(&cpu, &pml) || cpu.pc != pc ||
 	    cpu.owner_cookie == 0 || cpu.scope_serial == 0) {
@@ -2551,7 +2562,7 @@ bool guest_instruction_jit_live_cache_lookup(
 		return false;
 	}
 #ifdef NS_IJIT_COST_BENCH
-	const uint64_t bench_t1 = mach_absolute_time();
+	const uint64_t bench_t1 = ijit_cost_bench_now();
 #endif
 	/* Compile-shape inputs must match; translation equality does not imply them. */
 	if (e.shape_data_real_mode != ((cpu.state.msr & 0x10u) == 0 ? 1u : 0u) ||
@@ -2563,7 +2574,7 @@ bool guest_instruction_jit_live_cache_lookup(
 		return false;
 	}
 #ifdef NS_IJIT_COST_BENCH
-	const uint64_t bench_t2 = mach_absolute_time();
+	const uint64_t bench_t2 = ijit_cost_bench_now();
 #endif
 	const bool use_fast_cert = guest_instruction_jit_live_fast_hit_cert_enabled();
 	const bool is_real_mode = (cpu.state.msr & 0x20u) == 0;
@@ -2645,7 +2656,7 @@ bool guest_instruction_jit_live_cache_lookup(
 			++s_cert_non_real_pass;
 	}
 #ifdef NS_IJIT_COST_BENCH
-	const uint64_t bench_t3 = mach_absolute_time();
+	const uint64_t bench_t3 = ijit_cost_bench_now();
 #endif
 	*out = e.block;
 	out->execution_token = stage_execution_authority(
@@ -2657,7 +2668,7 @@ bool guest_instruction_jit_live_cache_lookup(
 	if (out->execution_token != 0)
 		++s_execution_observation.bind_count;
 #ifdef NS_IJIT_COST_BENCH
-	const uint64_t bench_t4 = mach_absolute_time();
+	const uint64_t bench_t4 = ijit_cost_bench_now();
 	s_ijit_bench_ticks[0] += bench_t1 - bench_t0;
 	s_ijit_bench_ticks[1] += bench_t2 - bench_t1;
 	s_ijit_bench_ticks[2] += bench_t3 - bench_t2;
@@ -2895,7 +2906,11 @@ void guest_instruction_jit_live_execute_block(
 			:
 			: "x1", "x2", "x3", "x4", "x5", "x6", "x7",
 			  "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-			  "x17", "x30",
+			  "x17",
+#if !defined(__APPLE__)
+			  "x18",
+#endif
+			  "x30",
 			  "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
 			  "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
 			  "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",

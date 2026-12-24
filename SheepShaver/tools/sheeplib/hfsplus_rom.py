@@ -12,6 +12,12 @@ from __future__ import annotations
 
 import bisect
 import struct
+import sys
+from pathlib import Path
+
+_DIAG_DIR = str(Path(__file__).resolve().parents[1] / "diagnostics")
+if _DIAG_DIR not in sys.path:
+    sys.path.insert(0, _DIAG_DIR)
 
 import ns_hfs_disk_receipt as plus
 

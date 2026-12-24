@@ -64,26 +64,11 @@ static inline void jit_cache_flush(void *start, size_t length) {
     (void)start; (void)length;
     return;
 #else
-    uintptr_t addr = (uintptr_t)start;
-    uintptr_t end = addr + length;
-
-    /* AArch64 cache line size is typically 64 bytes, but query it at runtime
-       for correctness. For now, use 64 as a safe default. */
-    const uintptr_t line_size = 64;
-    const uintptr_t line_mask = ~(line_size - 1);
-
-    /* Clean data cache */
-    for (uintptr_t a = addr & line_mask; a < end; a += line_size)
-        __asm__ volatile("dc cvau, %0" :: "r"(a));
-
-    __asm__ volatile("dsb ish");
-
-    /* Invalidate instruction cache */
-    for (uintptr_t a = addr & line_mask; a < end; a += line_size)
-        __asm__ volatile("ic ivau, %0" :: "r"(a));
-
-    __asm__ volatile("dsb ish");
-    __asm__ volatile("isb");
+    /* Query CTR_EL0 DminLine/IminLine at runtime via __builtin___clear_cache
+     * rather than assuming a 64-byte stride (which skips lines on VMs or
+     * hypervisors reporting smaller 16- or 32-byte CTR_EL0 strides). */
+    if (length > 0 && start != NULL)
+        __builtin___clear_cache((char *)start, (char *)start + length);
 #endif
 }
 
@@ -143,6 +128,59 @@ static inline void *jit_cache_alloc(size_t size) {
     }
     if (!wx_ok)
         return NULL;
+#endif
+#if defined(__linux__) && defined(__aarch64__)
+    /* On 48-bit-VA Linux ASLR, mmap(NULL) lands near 0x0000ffff... while the
+     * executable's .data/.bss globals sit near 0x0000aaaa... (>4 GiB apart),
+     * forcing ADRP-eligible table/global loads onto 3-insn MOVZ/MOVK/MOVK.
+     * Probe advisory (non-MAP_FIXED) page-aligned hints around .bss so the
+     * entire mapping stays within ±2 GiB of .bss (well inside ADRP ±4 GiB). */
+    static char bss_anchor = 0;
+    const uintptr_t anchor = (uintptr_t)&bss_anchor;
+    const size_t page_sz = (size_t)getpagesize();
+    const uintptr_t page_mask = ~((uintptr_t)page_sz - 1u);
+    const uintptr_t anchor_page = anchor & page_mask;
+    static const int64_t kNearBssOffsets[] = {
+         256LL << 20,
+         512LL << 20,
+         128LL << 20,
+        1024LL << 20,
+          64LL << 20,
+        -(256LL << 20),
+        -(512LL << 20),
+    };
+    auto within_2g = [anchor](uintptr_t addr) -> bool {
+        const uintptr_t diff = (addr >= anchor) ? (addr - anchor) : (anchor - addr);
+        return diff < (1ULL << 31);
+    };
+    if (size > 0 && page_sz > 0) {
+        for (size_t i = 0; i < sizeof(kNearBssOffsets) / sizeof(kNearBssOffsets[0]); ++i) {
+            const int64_t off = kNearBssOffsets[i];
+            uintptr_t hint_addr = 0;
+            if (off < 0) {
+                const uintptr_t mag = (uintptr_t)(-off);
+                if (mag >= anchor_page)
+                    continue;
+                hint_addr = (anchor_page - mag) & page_mask;
+            } else {
+                const uintptr_t mag = (uintptr_t)off;
+                if (anchor_page > UINTPTR_MAX - mag)
+                    continue;
+                hint_addr = (anchor_page + mag) & page_mask;
+            }
+            if (!hint_addr)
+                continue;
+            void *p = mmap((void *)hint_addr, size,
+                           PROT_READ | PROT_WRITE | PROT_EXEC,
+                           JIT_CACHE_MAP_FLAGS, -1, 0);
+            if (p != MAP_FAILED) {
+                const uintptr_t base = (uintptr_t)p;
+                if (base <= UINTPTR_MAX - size && within_2g(base) && within_2g(base + size))
+                    return p;
+                munmap(p, size);
+            }
+        }
+    }
 #endif
     void *p = mmap(NULL, size,
                    PROT_READ | PROT_WRITE | PROT_EXEC,

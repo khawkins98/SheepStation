@@ -81,6 +81,7 @@ wizard_icon(206 system-preset system_preset)
 wizard_icon(207 get-classic-software get_classic_software)
 wizard_icon(208 sheepstation-settings sheepstation_settings)
 wizard_icon(212 sheepstation-dock sheepstation_dock)
+wizard_icon(214 guest-agent setup_agent)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.inc" CONTENT "${wizard_map}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.r" CONTENT "${wizard_icons}")
 
@@ -140,3 +141,15 @@ add_guest_tool(TestbenchReport
 add_guest_tool(SheepStationDock
     sheepstation_dock.c
     sheepstation_dock.r)
+
+add_guest_tool(SetupAgent
+    setup_agent.c
+    setup_agent.r)
+
+add_application(SheepStationAgent
+    sheepstation_agent.c
+    sheepstation_agent.r
+    TYPE APPL
+    CREATOR NSGA)
+target_compile_options(SheepStationAgent PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(SheepStationAgent ObjectSupportLib InterfaceLib)

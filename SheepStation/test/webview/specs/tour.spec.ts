@@ -647,6 +647,7 @@ describe("SheepStation surface tour", () => {
         ["advanced", "Advanced"],
         ["guest-services", "Guest Services"],
         ["unclassic", "UnClassic"],
+        ["automation", "Automation (MCP)"],
       ] as const;
       for (const [index, [key, title]] of sections.entries()) {
         // Each section click re-renders the pane, so query the next tab fresh (#2559).
@@ -684,6 +685,9 @@ describe("SheepStation surface tour", () => {
         }
         if (key === "unclassic") {
           await expect($(".unclassic-page")).toExist();
+        }
+        if (key === "automation") {
+          await expect($("#setting-allow-mcp-automation")).toExist();
         }
         if (key === "display") {
           await freshClick('#settings-help-graphics-adapters');
@@ -765,6 +769,7 @@ describe("SheepStation surface tour", () => {
       );
       expect(appSettingsHeadings).toEqual([
         "UnClassic Linux Runtime",
+        "Automation (MCP)",
         "Emulator engine",
         "Expert mode",
         "Where your Macs are kept",

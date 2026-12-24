@@ -26,6 +26,8 @@ import type {
   GuestVmRuntimeStatus,
   HostMediaDevicesSnapshot,
   MachineTypeStatus,
+  McpControlStatus,
+  VmPoliciesDto,
   VmProfile,
 } from "../shared/ipc-types.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
@@ -63,6 +65,8 @@ export interface SettingsRenderContext {
   /** Focused hardware pages share existing actions and runtime locks; the legacy
    * combined renderer remains available to older callers and its contract tests. */
   storageScope?: "system" | "work" | "recovery";
+  /** Active MCP control lease status for this Mac, if any. */
+  mcpControlStatus?: McpControlStatus | null;
   /** Whether developer-facing controls are shown. App-level, owned by the backend. */
   developerTools: boolean;
   mediaCheck: { vmId: string; state: "checking" | "valid" | "error"; detail: string } | null;
@@ -133,6 +137,8 @@ export interface SettingsRenderContext {
   unclassicDiskAttached?: boolean;
   /** Full UnClassic runtime status/install/remove view for direct control inside UnClassic settings. */
   unclassicView?: UnclassicView | null;
+  /** Backend-computed RAM / Virtual Memory / System Architecture eligibility DTOs (`get_vm_policies`). */
+  vmPolicies?: VmPoliciesDto | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.
@@ -1299,7 +1305,7 @@ export function renderSettingsSectionContent(
           </div>
         </fieldset>`, "advanced-startup")}
       ${/* #2871: one choice of how Mac OS runs; manifest-owned, see settings/system-architecture.ts. */""}
-      ${isNewWorld ? settingsEditorGroup("System architecture", renderSystemArchitectureGroup(vm, isRunning), "system-architecture") : ""}
+      ${isNewWorld ? settingsEditorGroup("System architecture", renderSystemArchitectureGroup(vm, isRunning, context.vmPolicies?.architecture), "system-architecture") : ""}
       ${settingsEditorGroup("Processor", `
         ${renderCpuSpeedControls(getPref("cpuspeed"))}
         <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="advanced-lock-note"' : ""}>

@@ -34,12 +34,14 @@ from pathlib import Path
 from typing import Any
 
 
-CONSOLE_FRAME_VERSION = 1
-CONSOLE_FRAME_MAX_DIMENSION = 4096
-CONSOLE_FRAME_MAX_PIXELS = 4096 * 2160
-CONSOLE_FRAME_MAX_BYTES = 256 * 1024 * 1024
-CONSOLE_FRAME_HEADER_STRUCT = struct.Struct("<8Q")
-CONSOLE_FRAME_HEADER_SIZE = CONSOLE_FRAME_HEADER_STRUCT.size  # 64 bytes
+from ._rpc_schema import (
+    CONSOLE_FRAME_HEADER_SIZE,
+    CONSOLE_FRAME_HEADER_STRUCT,
+    CONSOLE_FRAME_MAX_BYTES,
+    CONSOLE_FRAME_MAX_DIMENSION,
+    CONSOLE_FRAME_MAX_PIXELS,
+    CONSOLE_FRAME_VERSION,
+)
 
 # Verified against Darwin <sys/un.h>: SOL_LOCAL = 0, LOCAL_PEERPID = 2 (0x002).
 DARWIN_SOL_LOCAL = 0
@@ -54,11 +56,29 @@ class ConsoleFrameError(RuntimeError):
     """SHM console frame handshake, credential, header, or mapping error."""
 
 
+class StaleConsoleSessionError(ConsoleFrameError):
+    """Console handle or binding is stale after restart, resize, exit, or mismatch."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str,
+        expected: Any = None,
+        observed: Any = None,
+    ) -> None:
+        self.reason = reason
+        self.expected = expected
+        self.observed = observed
+        super().__init__(message)
+
+
 class HeldMenuCleanupError(RuntimeError):
     """The held-menu button may remain down after failed cancellation."""
 
 
 MENU_DRAG_MAX_STEPS = 20
+DEFAULT_POINTER_TOLERANCE_PX = 8
 
 # Raw Apple Extended Keyboard II ADB key codes matching shared/SDL/video_sdl3.cpp
 # event2keycode() and shared/include/adb_keycodes.h.
@@ -383,6 +403,8 @@ class _GuardedRpcKeyboard:
 
     def type_text(self, text: str, delay: float = 0.0) -> None:
         for ch in text:
+            resolve_mac_key_chord(ch)
+        for ch in text:
             self._guard.action(lambda ch=ch: self._console.key(ch))
             if delay:
                 time.sleep(delay)
@@ -390,6 +412,8 @@ class _GuardedRpcKeyboard:
     def type_text_with_modifier(
         self, text: str, modifier: str, delay: float = 0.12
     ) -> None:
+        for ch in text:
+            _raw_char_mac_keycode(ch)
         self.key_down(modifier)
         try:
             time.sleep(delay)
@@ -415,11 +439,70 @@ class ConsoleFrameHeader:
     size: int
 
 
+@dataclass(frozen=True)
+class ConsoleSessionBinding:
+    """Immutable session/epoch/generation/geometry snapshot for stale-session checks."""
+
+    session_id: int
+    peer_pid: int | None
+    epoch: int
+    generation: int | None
+    canvas_size: tuple[int, int] | None
+    guest_geometry: tuple[int, int] | None
+
+
 @dataclass
 class ConsoleFrameSnapshot:
     header: ConsoleFrameHeader
     image: Any  # PIL.Image.Image (RGB)
     frame_hash: int
+
+
+def map_region_to_canvas(
+    box: tuple[int, int, int, int],
+    guest_size: tuple[int, int] | None,
+    canvas_size: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    """Validate and map a ``(left, top, right, bottom)`` rect to canvas crop bounds."""
+    if (
+        not isinstance(box, tuple)
+        or len(box) != 4
+        or any(type(value) is not int for value in box)
+    ):
+        raise ValueError(
+            f"region box must be 4 integers (left, top, right, bottom), got {box!r}"
+        )
+    left, top, right, bottom = box
+    cw, ch = canvas_size
+    if cw <= 0 or ch <= 0:
+        raise ValueError(f"canvas size must be positive, got {canvas_size!r}")
+    if left < 0 or top < 0 or right <= left or bottom <= top:
+        raise ValueError(f"invalid capture region box {box!r}")
+
+    if guest_size is None:
+        ref_w, ref_h = cw, ch
+    else:
+        gw, gh = guest_size
+        if gw <= 0 or gh <= 0:
+            raise ValueError(f"guest geometry must be positive, got {guest_size!r}")
+        ref_w, ref_h = gw, gh
+
+    if right > ref_w or bottom > ref_h:
+        raise ValueError(f"region box {box!r} exceeds {ref_w}x{ref_h} bounds")
+
+    if (ref_w, ref_h) == (cw, ch):
+        return (left, top, right, bottom)
+
+    mapped_left = map_display_axis(left, ref_w, cw)
+    mapped_top = map_display_axis(top, ref_h, ch)
+    mapped_right = map_display_axis(right - 1, ref_w, cw) + 1
+    mapped_bottom = map_display_axis(bottom - 1, ref_h, ch) + 1
+    return (
+        max(0, min(mapped_left, cw)),
+        max(0, min(mapped_top, ch)),
+        max(0, min(mapped_right, cw)),
+        max(0, min(mapped_bottom, ch)),
+    )
 
 
 def frame_rgb_fnv1a64(width: int, height: int, pixels: bytes) -> int:
@@ -489,8 +572,11 @@ def _verify_peer(sock: socket.socket, expected_peer_pid: int | None) -> int:
     if pid <= 0:
         raise ConsoleFrameError(f"invalid peer PID {pid}")
     if expected_peer_pid is not None and pid != expected_peer_pid:
-        raise ConsoleFrameError(
-            f"peer PID mismatch: got {pid}, expected {expected_peer_pid}"
+        raise StaleConsoleSessionError(
+            f"peer PID mismatch: got {pid}, expected {expected_peer_pid}",
+            reason="exit",
+            expected=expected_peer_pid,
+            observed=pid,
         )
     return pid
 
@@ -511,8 +597,11 @@ def _validate_header(
     if header.session == 0:
         raise ConsoleFrameError("console frame session must be non-zero")
     if expected_session is not None and header.session != expected_session:
-        raise ConsoleFrameError(
-            f"console frame session mismatch: got {header.session}, expected {expected_session}"
+        raise StaleConsoleSessionError(
+            f"console frame session mismatch: got {header.session}, expected {expected_session}",
+            reason="session_mismatch",
+            expected=expected_session,
+            observed=header.session,
         )
     if header.generation == 0 or header.sequence == 0:
         raise ConsoleFrameError(
@@ -865,16 +954,19 @@ class ConsoleFrameClient:
 class RpcConsole:
     """VNC-compatible console facade backed by C2.0 RPC + SHM ``METHOD_CONSOLE_FRAME``.
 
-    Exposes frame capture (``capture``, ``capture_joined``), coordinate scaling
-    (``set_guest_geometry``, ``canvas_point``), bounded input RPCs
-    (``RPC_METHOD_INPUT_POINTER = 56``, ``RPC_METHOD_INPUT_BUTTON = 57``,
-    ``RPC_METHOD_INPUT_KEY = 58``), relative pointer and window RPCs
+    Exposes frame capture (``capture``, ``capture_joined``, ``capture_region``),
+    coordinate scaling (``set_guest_geometry``, ``canvas_point``), bounded input
+    RPCs (``RPC_METHOD_INPUT_POINTER = 56``, ``RPC_METHOD_INPUT_BUTTON = 57``,
+    ``RPC_METHOD_INPUT_KEY = 58``), pointer convergence (``wait_pointer_converged``,
+    ``click_when_converged``), relative pointer and window RPCs
     (``mouse_motion_rel``, ``mouse_rel_mode``, ``cursor_point``,
-    ``get_window_frame``, ``set_window_frame``, ``set_fullscreen``), and
+    ``get_window_frame``, ``set_window_frame``, ``set_fullscreen``,
+    ``wait_for_frame_resize``), deterministic stale-session validation, and
     ``close()`` without ever importing or starting Twisted's reactor.
     """
 
     joined_capture_enabled = True
+    supports_rect_capture_region = True
 
     def __init__(
         self,
@@ -885,9 +977,12 @@ class RpcConsole:
         timeout: float = 5.0,
         owns_rpc: bool = False,
         frame_client: ConsoleFrameClient | None = None,
+        epoch: int = 0,
     ) -> None:
         if session_id <= 0:
             raise ValueError("RpcConsole session_id must be a positive integer")
+        if epoch < 0:
+            raise ValueError("RpcConsole epoch must be non-negative")
         self._rpc = rpc_client
         self._session_id = int(session_id)
         if expected_peer_pid is None and hasattr(rpc_client, "peer_pid"):
@@ -900,8 +995,230 @@ class RpcConsole:
             expected_peer_pid=expected_peer_pid,
             timeout=self._timeout,
         )
+        self._epoch = int(epoch)
         self._guest_geometry: tuple[int, int] | None = None
         self._canvas_size: tuple[int, int] | None = None
+        self._last_header: ConsoleFrameHeader | None = None
+        self._window_frame: dict[str, Any] | None = None
+        self._resize_count: int = 0
+        self._closed: bool = False
+        self._stale_reason: str | None = None
+        self._stale_message: str = ""
+        self._stale_expected: Any = None
+        self._stale_observed: Any = None
+
+    @property
+    def session_id(self) -> int:
+        return self._session_id
+
+    @property
+    def epoch(self) -> int:
+        return self._epoch
+
+    @property
+    def expected_peer_pid(self) -> int | None:
+        return self._expected_peer_pid
+
+    @property
+    def last_header(self) -> ConsoleFrameHeader | None:
+        return self._last_header
+
+    @property
+    def frame_generation(self) -> int | None:
+        return self._last_header.generation if self._last_header is not None else None
+
+    @property
+    def canvas_size(self) -> tuple[int, int] | None:
+        return self._canvas_size
+
+    @property
+    def guest_geometry(self) -> tuple[int, int] | None:
+        return self._guest_geometry
+
+    @property
+    def resize_count(self) -> int:
+        return self._resize_count
+
+    @property
+    def is_stale(self) -> bool:
+        return self._stale_reason is not None or self._closed
+
+    def set_lifecycle_epoch(self, epoch: int) -> None:
+        if epoch < 0:
+            raise ValueError("epoch must be non-negative")
+        self._epoch = int(epoch)
+
+    def invalidate(
+        self,
+        reason: str = "exit",
+        detail: str = "",
+        *,
+        expected: Any = None,
+        observed: Any = None,
+    ) -> None:
+        """Mark this console handle permanently stale with a deterministic ``reason``."""
+        if self._stale_reason is not None:
+            return
+        self._stale_reason = reason
+        self._stale_message = detail or f"console session invalidated ({reason})"
+        self._stale_expected = expected
+        self._stale_observed = observed
+
+    def _check_active(self) -> None:
+        if self._stale_reason is not None:
+            raise StaleConsoleSessionError(
+                self._stale_message,
+                reason=self._stale_reason,
+                expected=self._stale_expected,
+                observed=self._stale_observed,
+            )
+        if self._closed:
+            raise StaleConsoleSessionError("RpcConsole is closed", reason="closed")
+        if self._expected_peer_pid is not None and hasattr(self._rpc, "peer_pid"):
+            try:
+                actual_pid = int(self._rpc.peer_pid())
+            except (OSError, EOFError) as exc:
+                self.invalidate(
+                    "exit",
+                    f"console peer exited ({exc})",
+                    expected=self._expected_peer_pid,
+                    observed=None,
+                )
+                raise StaleConsoleSessionError(
+                    self._stale_message,
+                    reason="exit",
+                    expected=self._expected_peer_pid,
+                    observed=None,
+                ) from exc
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "peer" in msg or "closed" in msg:
+                    self.invalidate(
+                        "exit",
+                        f"console peer unavailable ({msg})",
+                        expected=self._expected_peer_pid,
+                        observed=None,
+                    )
+                    raise StaleConsoleSessionError(
+                        self._stale_message,
+                        reason="exit",
+                        expected=self._expected_peer_pid,
+                        observed=None,
+                    ) from exc
+                raise
+            if actual_pid != self._expected_peer_pid:
+                self.invalidate(
+                    "exit",
+                    f"peer PID mismatch: got {actual_pid}, expected {self._expected_peer_pid}",
+                    expected=self._expected_peer_pid,
+                    observed=actual_pid,
+                )
+                raise StaleConsoleSessionError(
+                    self._stale_message,
+                    reason="exit",
+                    expected=self._expected_peer_pid,
+                    observed=actual_pid,
+                )
+
+    def session_binding(self) -> ConsoleSessionBinding:
+        """Capture an immutable binding of session, PID, epoch, generation, and geometry."""
+        self._check_active()
+        return ConsoleSessionBinding(
+            session_id=self._session_id,
+            peer_pid=self._expected_peer_pid,
+            epoch=self._epoch,
+            generation=self.frame_generation,
+            canvas_size=self._canvas_size,
+            guest_geometry=self._guest_geometry,
+        )
+
+    def verify_binding(self, binding: ConsoleSessionBinding) -> None:
+        """Reject with ``StaleConsoleSessionError`` if session/PID/epoch/generation drifted."""
+        self._check_active()
+        if binding.peer_pid is not None and self._expected_peer_pid != binding.peer_pid:
+            raise StaleConsoleSessionError(
+                f"peer PID changed from {binding.peer_pid} to {self._expected_peer_pid}",
+                reason="exit",
+                expected=binding.peer_pid,
+                observed=self._expected_peer_pid,
+            )
+        if binding.epoch != self._epoch or binding.session_id != self._session_id:
+            raise StaleConsoleSessionError(
+                f"console session restarted (expected session={binding.session_id} epoch={binding.epoch}, "
+                f"got session={self._session_id} epoch={self._epoch})",
+                reason="restart",
+                expected=(binding.session_id, binding.epoch),
+                observed=(self._session_id, self._epoch),
+            )
+        if (
+            binding.generation is not None
+            and self.frame_generation is not None
+            and self.frame_generation != binding.generation
+        ):
+            raise StaleConsoleSessionError(
+                f"console frame generation changed from {binding.generation} to {self.frame_generation}",
+                reason="resize",
+                expected=binding.generation,
+                observed=self.frame_generation,
+            )
+        if (
+            binding.canvas_size is not None
+            and self._canvas_size is not None
+            and self._canvas_size != binding.canvas_size
+        ):
+            raise StaleConsoleSessionError(
+                f"console canvas size changed from {binding.canvas_size} to {self._canvas_size}",
+                reason="resize",
+                expected=binding.canvas_size,
+                observed=self._canvas_size,
+            )
+
+    def verify_session(
+        self,
+        *,
+        expected_session: int | None = None,
+        expected_epoch: int | None = None,
+        expected_generation: int | None = None,
+        expected_size: tuple[int, int] | None = None,
+    ) -> None:
+        """Explicitly verify session, epoch, peer PID, generation, and canvas size."""
+        self._check_active()
+        if expected_session is not None and self._session_id != expected_session:
+            raise StaleConsoleSessionError(
+                f"console session mismatch: got {self._session_id}, expected {expected_session}",
+                reason="restart",
+                expected=expected_session,
+                observed=self._session_id,
+            )
+        if expected_epoch is not None and self._epoch != expected_epoch:
+            raise StaleConsoleSessionError(
+                f"console epoch mismatch: got {self._epoch}, expected {expected_epoch}",
+                reason="restart",
+                expected=expected_epoch,
+                observed=self._epoch,
+            )
+        if (
+            expected_generation is not None
+            and self.frame_generation is not None
+            and self.frame_generation != expected_generation
+        ):
+            raise StaleConsoleSessionError(
+                f"console generation mismatch: got {self.frame_generation}, expected {expected_generation}",
+                reason="resize",
+                expected=expected_generation,
+                observed=self.frame_generation,
+            )
+        if (
+            expected_size is not None
+            and self._canvas_size is not None
+            and self._canvas_size != expected_size
+        ):
+            raise StaleConsoleSessionError(
+                f"console size mismatch: got {self._canvas_size}, expected {expected_size}",
+                reason="resize",
+                expected=expected_size,
+                observed=self._canvas_size,
+            )
 
     def set_guest_geometry(self, width: int | None, height: int | None) -> None:
         if width and height and width > 0 and height > 0:
@@ -935,25 +1252,82 @@ class RpcConsole:
             map_display_axis(y, guest_h, canvas_h),
         )
 
-    def capture(self, path: Path | str) -> None:
-        snap = self._frame_client.capture(
+    def _capture_snapshot(
+        self,
+        *,
+        expected_generation: int | None = None,
+        expected_binding: ConsoleSessionBinding | None = None,
+        timeout: float | None = None,
+    ) -> ConsoleFrameSnapshot:
+        self._check_active()
+        if expected_binding is not None:
+            self.verify_binding(expected_binding)
+        snap = self._frame_client.capture_frame(
             self._rpc,
-            path,
             session=self._session_id,
             expected_peer_pid=self._expected_peer_pid,
-            timeout=self._timeout,
+            timeout=self._timeout if timeout is None else float(timeout),
         )
-        self._canvas_size = (snap.header.width, snap.header.height)
+        header = snap.header
+        prev = self._last_header
+        if prev is not None:
+            if header.generation < prev.generation or (
+                header.generation == prev.generation and header.sequence < prev.sequence
+            ):
+                raise StaleConsoleSessionError(
+                    f"console frame regressed from gen={prev.generation} seq={prev.sequence} "
+                    f"to gen={header.generation} seq={header.sequence}",
+                    reason="stale_frame",
+                    expected=(prev.generation, prev.sequence),
+                    observed=(header.generation, header.sequence),
+                )
+            if (
+                header.generation != prev.generation
+                or (header.width, header.height) != (prev.width, prev.height)
+            ):
+                self._resize_count += 1
+        self._last_header = header
+        self._canvas_size = (header.width, header.height)
+        if expected_generation is not None and header.generation != expected_generation:
+            raise StaleConsoleSessionError(
+                f"console frame generation changed from {expected_generation} to {header.generation}",
+                reason="resize",
+                expected=expected_generation,
+                observed=header.generation,
+            )
+        if expected_binding is not None:
+            self.verify_binding(expected_binding)
+        return snap
 
-    def capture_joined(self, path: Path | str) -> dict[str, Any]:
-        snap = self._frame_client.capture(
-            self._rpc,
-            path,
-            session=self._session_id,
-            expected_peer_pid=self._expected_peer_pid,
-            timeout=self._timeout,
+    def capture(
+        self,
+        path: Path | str,
+        *,
+        expected_generation: int | None = None,
+        expected_binding: ConsoleSessionBinding | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        snap = self._capture_snapshot(
+            expected_generation=expected_generation,
+            expected_binding=expected_binding,
+            timeout=timeout,
         )
-        self._canvas_size = (snap.header.width, snap.header.height)
+        _write_png_atomic(snap.image, Path(path))
+
+    def capture_joined(
+        self,
+        path: Path | str,
+        *,
+        expected_generation: int | None = None,
+        expected_binding: ConsoleSessionBinding | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        snap = self._capture_snapshot(
+            expected_generation=expected_generation,
+            expected_binding=expected_binding,
+            timeout=timeout,
+        )
+        _write_png_atomic(snap.image, Path(path))
         digest = f"{snap.frame_hash:016x}"
         return {
             "frame_hash": digest,
@@ -966,27 +1340,159 @@ class RpcConsole:
             "transport": "shm",
         }
 
+    def capture_region(
+        self,
+        box_or_path: tuple[int, int, int, int] | Path | str,
+        x: int | None = None,
+        y: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        *,
+        path: Path | str | None = None,
+        guest_geometry: tuple[int, int] | None = None,
+        expected_generation: int | None = None,
+        expected_binding: ConsoleSessionBinding | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        """Capture and crop a joined SHM frame with bounds validation.
+
+        Supports both transport-neutral ``(left, top, right, bottom)`` rect
+        semantics matching ``UiDriver.capture_region`` (mapping guest coords
+        when ``guest_geometry`` or ``set_guest_geometry`` is active) and
+        ``Vnc.capture_region(path, x, y, width, height)`` canvas coordinates.
+        """
+        if isinstance(box_or_path, (str, os.PathLike)):
+            if path is not None:
+                raise ValueError("pass either positional path or keyword path, not both")
+            coords = (x, y, width, height)
+            if any(type(v) is not int for v in coords):
+                raise ValueError(
+                    f"capture_region(path, x, y, width, height) requires 4 integer coords, got {coords!r}"
+                )
+            assert x is not None and y is not None and width is not None and height is not None
+            if x < 0 or y < 0 or width <= 0 or height <= 0:
+                raise ValueError(f"invalid capture region rect {(x, y, width, height)!r}")
+            box: tuple[int, int, int, int] = (x, y, x + width, y + height)
+            dest_path: Path | str | None = box_or_path
+            use_guest_geom = guest_geometry
+        else:
+            if any(v is not None for v in (x, y, width, height)):
+                raise ValueError(
+                    "positional x/y/width/height are valid only when the first arg is a path"
+                )
+            box = box_or_path
+            dest_path = path
+            use_guest_geom = (
+                self._guest_geometry if guest_geometry is None else guest_geometry
+            )
+            # Validate rect shape/bounds up front before RPC/SHM capture.
+            if (
+                not isinstance(box, tuple)
+                or len(box) != 4
+                or any(type(v) is not int for v in box)
+            ):
+                raise ValueError(
+                    f"region box must be 4 integers (left, top, right, bottom), got {box!r}"
+                )
+            if box[0] < 0 or box[1] < 0 or box[2] <= box[0] or box[3] <= box[1]:
+                raise ValueError(f"invalid capture region box {box!r}")
+            if use_guest_geom is not None:
+                map_region_to_canvas(box, None, use_guest_geom)
+
+        snap = self._capture_snapshot(
+            expected_generation=expected_generation,
+            expected_binding=expected_binding,
+            timeout=timeout,
+        )
+        crop_box = map_region_to_canvas(
+            box,
+            use_guest_geom,
+            (snap.header.width, snap.header.height),
+        )
+        cropped = snap.image.crop(crop_box)
+        if dest_path is not None:
+            _write_png_atomic(cropped, Path(dest_path))
+        return cropped
+
+    def sync_window_frame(self) -> dict[str, Any]:
+        """Read ``get_window_frame()`` and update cached window metadata."""
+        self._check_active()
+        info = self._rpc.get_window_frame()
+        self._window_frame = dict(info)
+        w = info.get("width")
+        h = info.get("height")
+        if self._canvas_size is None and isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+            self._canvas_size = (w, h)
+        return info
+
+    def wait_for_frame_resize(
+        self,
+        *,
+        min_generation: int | None = None,
+        expected_size: tuple[int, int] | None = None,
+        timeout: float | None = None,
+        poll_interval: float = 0.05,
+        path: Path | str | None = None,
+    ) -> ConsoleFrameSnapshot:
+        """Wait until SHM frames reflect a resize/fullscreen generation or target size."""
+        self._check_active()
+        effective_timeout = self._timeout if timeout is None else float(timeout)
+        if effective_timeout <= 0:
+            raise ValueError("wait_for_frame_resize timeout must be positive")
+        if min_generation is None and expected_size is None:
+            prev_gen = self.frame_generation or 0
+            min_generation = prev_gen + 1
+        deadline = time.monotonic() + effective_timeout
+        last_header: ConsoleFrameHeader | None = None
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            snap = self._capture_snapshot(timeout=remaining)
+            last_header = snap.header
+            gen_ok = min_generation is None or snap.header.generation >= min_generation
+            size_ok = expected_size is None or (snap.header.width, snap.header.height) == expected_size
+            if gen_ok and size_ok:
+                if path is not None:
+                    _write_png_atomic(snap.image, Path(path))
+                return snap
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            if poll_interval > 0:
+                time.sleep(min(poll_interval, rem))
+        raise TimeoutError(
+            f"console frame resize did not settle (expected gen>={min_generation} "
+            f"size={expected_size}; last={last_header})"
+        )
+
     def mouse_motion_rel(self, dx: int, dy: int) -> None:
+        self._check_active()
         self._rpc.mouse_motion_rel(dx, dy)
 
     def mouse_rel_mode(self, enabled: bool) -> None:
+        self._check_active()
         self._rpc.mouse_rel_mode(enabled)
 
     def cursor_point(self) -> tuple[int, int] | None:
+        self._check_active()
         return self._rpc.cursor_point()
 
     def get_window_frame(self) -> dict[str, Any]:
-        return self._rpc.get_window_frame()
+        return self.sync_window_frame()
 
     def set_window_frame(
         self, x: int, y: int, width: int, height: int, set_pos: bool = True
     ) -> None:
+        self._check_active()
         self._rpc.set_window_frame(x, y, width, height, set_pos)
 
     def set_fullscreen(self, want: bool | int | None = None) -> None:
+        self._check_active()
         self._rpc.set_fullscreen(want)
 
     def pointer_move(self, x: int, y: int) -> None:
+        self._check_active()
         cx, cy = self.canvas_point(x, y)
         self._rpc.input_pointer(cx, cy)
 
@@ -994,6 +1500,40 @@ class RpcConsole:
         self.pointer_move(x, y)
         if settle:
             time.sleep(settle)
+
+    def wait_pointer_converged(
+        self,
+        x: int,
+        y: int,
+        *,
+        timeout: float = 3.0,
+        tolerance: int = DEFAULT_POINTER_TOLERANCE_PX,
+        poll_interval: float = 0.1,
+    ) -> tuple[int, int]:
+        """Drive pointer toward ``(x, y)`` and confirm ``cursor_point()`` is within ``tolerance``."""
+        if tolerance < 0:
+            raise ValueError(f"tolerance must be non-negative, got {tolerance!r}")
+        if timeout <= 0:
+            raise ValueError(f"timeout must be positive, got {timeout!r}")
+        deadline = time.monotonic() + float(timeout)
+        last_pt: tuple[int, int] | None = None
+        while True:
+            self.pointer_move(x, y)
+            last_pt = self.cursor_point()
+            if (
+                last_pt is not None
+                and abs(last_pt[0] - x) <= tolerance
+                and abs(last_pt[1] - y) <= tolerance
+            ):
+                return last_pt
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"guest cursor did not converge to ({x},{y}) within tolerance={tolerance}px "
+                    f"in {timeout:.2f}s (last cursor_point={last_pt})"
+                )
+            if poll_interval > 0:
+                time.sleep(min(poll_interval, remaining))
 
     def _drag_to(
         self,
@@ -1023,7 +1563,27 @@ class RpcConsole:
         self._rpc.input_button(0, 1)
         self._rpc.input_button(0, 0)
 
-    def click_when_converged(self, x: int, y: int, *, settle: float = 3.0) -> None:
+    def click_when_converged(
+        self,
+        x: int,
+        y: int,
+        *,
+        settle: float = 3.0,
+        verify_cursor: bool = False,
+        tolerance: int = DEFAULT_POINTER_TOLERANCE_PX,
+        poll_interval: float = 0.1,
+    ) -> None:
+        if verify_cursor:
+            self.wait_pointer_converged(
+                x,
+                y,
+                timeout=settle,
+                tolerance=tolerance,
+                poll_interval=poll_interval,
+            )
+            self._rpc.input_button(0, 1)
+            self._rpc.input_button(0, 0)
+            return
         self.click(x, y, settle=settle)
 
     def held_click(
@@ -1267,29 +1827,47 @@ class RpcConsole:
         self._rpc.input_key(code, 0)
 
     def key(self, name: str) -> None:
+        self._check_active()
         mods, keycode = resolve_mac_key_chord(name)
-        for mod in mods:
-            self._rpc.input_key(mod, 1)
+        pressed: list[int] = []
         try:
+            for mod in mods:
+                self._rpc.input_key(mod, 1)
+                pressed.append(mod)
             self._rpc.input_key(keycode, 1)
             self._rpc.input_key(keycode, 0)
         finally:
-            for mod in reversed(mods):
+            for mod in reversed(pressed):
                 self._rpc.input_key(mod, 0)
 
     def key_down(self, name: str) -> None:
+        self._check_active()
         mods, keycode = resolve_mac_key_chord(name)
-        for mod in mods:
-            self._rpc.input_key(mod, 1)
-        self._rpc.input_key(keycode, 1)
+        pressed: list[int] = []
+        try:
+            for mod in mods:
+                self._rpc.input_key(mod, 1)
+                pressed.append(mod)
+            self._rpc.input_key(keycode, 1)
+        except BaseException:
+            for mod in reversed(pressed):
+                try:
+                    self._rpc.input_key(mod, 0)
+                except Exception:
+                    pass
+            raise
 
     def key_up(self, name: str) -> None:
+        self._check_active()
         mods, keycode = resolve_mac_key_chord(name)
         self._rpc.input_key(keycode, 0)
         for mod in reversed(mods):
             self._rpc.input_key(mod, 0)
 
     def type_text(self, text: str, delay: float = 0.0) -> None:
+        self._check_active()
+        for ch in text:
+            resolve_mac_key_chord(ch)
         for ch in text:
             self.key(ch)
             if delay:
@@ -1298,6 +1876,9 @@ class RpcConsole:
     def type_text_with_modifier(
         self, text: str, modifier: str, delay: float = 0.12
     ) -> None:
+        self._check_active()
+        for ch in text:
+            _raw_char_mac_keycode(ch)
         self.key_down(modifier)
         try:
             if delay:
@@ -1316,6 +1897,9 @@ class RpcConsole:
 
     def close(self, *, shutdown_reactor: bool = False) -> None:
         del shutdown_reactor
+        if self._closed:
+            return
+        self._closed = True
         try:
             if self._owns_frame_client:
                 self._frame_client.close()

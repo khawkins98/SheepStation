@@ -61,7 +61,10 @@ src_root = here.parent / 'src'
 def strip_comments(text):
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
     return re.sub(r'//[^\n]*', '', text)
-jit = strip_comments((src_root / 'kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp').read_text())
+jit = strip_comments('\n'.join(
+    p.read_text() for p in sorted((src_root / 'kpx_cpu/src/cpu/jit/aarch64').glob('ppc-jit*.[ch]*'))
+    if p.name != 'ppc-jit-fixtures.cpp'
+))
 i = jit.index('static inline bool jit_indirect_lookup_arena_site_ok(uint32_t pc, bool site_observed, bool bcctr')
 body = jit[i:jit.index('\n}\n', i)]
 for needle in ('MachineProfileIsNewClassic()', 'ns_m18_vm_shadow_active_flag != 0', 'ns_icount_verify()',

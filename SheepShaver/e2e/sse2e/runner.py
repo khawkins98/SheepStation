@@ -1,6 +1,7 @@
 """Spawn the emulator, capture stderr, and guarantee teardown."""
 from __future__ import annotations
 
+import atexit
 import datetime
 import os
 import re
@@ -9,7 +10,9 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
+from typing import Any
 
 # The doctors and this runner must report ONE verdict about the host GUI session; the shared
 # measurement lives in sheeplib. e2e is deliberately not installed as a package, so expose
@@ -249,20 +252,76 @@ def write_bounded_log(text: str, path: Path, max_bytes: int = RETAINED_LOG_MAX_B
             "truncated": True}
 
 
+_ACTIVE_RUNNERS: "weakref.WeakSet[Runner]" = weakref.WeakSet()
+_CLEANUP_HOOKS_INSTALLED = False
+_CLEANUP_LOCK = threading.Lock()
+
+
+def _kill_process_group(pgid: int, sig: int) -> None:
+    if pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def _cleanup_active_runners() -> None:
+    for active in list(_ACTIVE_RUNNERS):
+        try:
+            active.terminate()
+        except Exception:
+            pass
+
+
+def _ensure_cleanup_hooks() -> None:
+    global _CLEANUP_HOOKS_INSTALLED
+    with _CLEANUP_LOCK:
+        if not _CLEANUP_HOOKS_INSTALLED:
+            atexit.register(_cleanup_active_runners)
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    try:
+                        prev = signal.getsignal(sig)
+                        if prev is signal.SIG_DFL:
+                            def _on_term(signum, _frame, _sig=sig):
+                                _cleanup_active_runners()
+                                raise SystemExit(128 + signum)
+                            signal.signal(sig, _on_term)
+                    except (ValueError, OSError):
+                        pass
+            _CLEANUP_HOOKS_INSTALLED = True
+
+
 class Runner:
     def __init__(self, argv: list[str], env: dict[str, str] | None = None):
         self.argv = argv
         self.env = window_title_env(argv, env)
+        from . import session
+        if self.env is None and session.resolve_console_transport() in ("shm", "rpc"):
+            self.env = dict(os.environ)
+        session.apply_console_transport_env(self.env)
         self._proc: subprocess.Popen | None = None
+        self._pgid: int | None = None
         self._buf: list[str] = []
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self.was_killed = False
 
+    def __enter__(self) -> "Runner":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.terminate()
+
     def start(self) -> None:
         # Capture BOTH streams merged: the boot-ready signal is on stderr, but the
         # "Shutdown complete." clean-exit marker (OP_POWEROFF) is on stdout. observe.py
         # needs both, so merge stderr into stdout and drain the one pipe.
+        # Isolate the child in its own session/process group so any wrapper or
+        # descendant SheepShaver process cannot survive parent timeout/SIGTERM
+        # reparented to PID 1.
+        _ensure_cleanup_hooks()
         self._proc = subprocess.Popen(
             self.argv,
             env=self.env,
@@ -270,7 +329,11 @@ class Runner:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
+        pid = getattr(self._proc, "pid", None)
+        self._pgid = pid if isinstance(pid, int) and pid > 0 else None
+        _ACTIVE_RUNNERS.add(self)
         self._reader = threading.Thread(target=self._drain, daemon=True)
         self._reader.start()
 
@@ -295,6 +358,55 @@ class Runner:
     def is_running(self) -> bool:
         """Whether the launched wrapper/emulator process is still alive."""
         return self._proc is not None and self._proc.poll() is None
+
+    def attach_console(
+        self,
+        *,
+        timeout: float = 15.0,
+        legacy_port: int | None = None,
+        console_transport: str | None = None,
+        session_id: int = 1,
+    ):
+        """Attach the active console (``vnc`` or ``shm``/``rpc``) for this child process."""
+        from . import rpc, session
+        from .vnc import Vnc
+
+        transport = session.resolve_console_transport(console_transport)
+        if transport == "vnc":
+            if legacy_port is None or legacy_port <= 0:
+                raise ValueError(f"Runner.attach_console() requires legacy_port for vnc transport, got {legacy_port!r}")
+            if not session.wait_for_port(legacy_port, timeout=timeout):
+                raise RuntimeError(f"VNC port {legacy_port} did not accept connections")
+            return Vnc(port=legacy_port)
+        deadline = time.monotonic() + float(timeout)
+        endpoint = None
+        while True:
+            endpoint = rpc.socket_path_from_log(self.log_text())
+            if endpoint is not None:
+                break
+            if not self.is_running():
+                raise RuntimeError("emulator exited before publishing C2.0 RPC endpoint")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("timed out waiting for C2.0 RPC endpoint in runner log")
+            time.sleep(0.1)
+        remaining = max(0.5, deadline - time.monotonic())
+        expected_pid = self._proc.pid if self._proc is not None else None
+        rpc_client = rpc.RpcClient.connect(endpoint, timeout=remaining)
+        try:
+            return session.attach_console(
+                rpc_client,
+                console_transport=transport,
+                session_id=session_id,
+                expected_peer_pid=expected_pid,
+                timeout=remaining,
+                owns_rpc=True,
+            )
+        except Exception:
+            try:
+                rpc_client.close()
+            except Exception:
+                pass
+            raise
 
     def request_shutdown(self) -> None:
         """Ask the guest to cleanly shut down via the host->guest hook.
@@ -337,19 +449,46 @@ class Runner:
         return code
 
     def terminate(self) -> None:
-        """Tear down a timed-out run, escalating only if TERM is ignored.
+        """Tear down a timed-out run, escalating to the child process group.
 
         The normal argv starts with tools/sheep, whose TERM handler forwards to
         ss-slot-boot.sh.  Giving that chain a chance to run is what releases the
-        slot lease and lets the emulator flush its diagnostics.
+        slot lease and lets the emulator flush its diagnostics.  After the grace
+        window (or when a direct child exited abnormally), kill the dedicated
+        session process group so no descendant SheepShaver can leak to PID 1.
         """
         if not self._proc:
             return
-        if self._proc.poll() is None:
-            self.was_killed = True
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait(timeout=5)
+        pgid = self._pgid
+        self._pgid = None
+        try:
+            if self._proc.poll() is None:
+                self.was_killed = True
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if pgid is not None:
+                        _kill_process_group(pgid, signal.SIGKILL)
+                    self._proc.kill()
+                    self._proc.wait(timeout=5)
+        finally:
+            if pgid is not None:
+                _kill_process_group(pgid, signal.SIGKILL)
+
+
+def attach_runner_console(
+    emu: Any,
+    *,
+    legacy_port: int,
+    vnc_factory: Any = None,
+    timeout: float = 15.0,
+):
+    """Attach active console for a ``Runner`` (or mock guest in unit tests)."""
+    from . import session
+
+    if session.resolve_console_transport() == "vnc":
+        if vnc_factory is None:
+            from .vnc import Vnc as vnc_factory
+        return vnc_factory(port=legacy_port)
+    return emu.attach_console(timeout=timeout, legacy_port=legacy_port)

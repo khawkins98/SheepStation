@@ -141,7 +141,12 @@ class _UiContext:
                     return cand
         if self.session is not None:
             try:
-                cand = getattr(self.session, "vnc", None) or getattr(self.session, "_vnc_client", None)
+                cand = (
+                    getattr(self.session, "console", None)
+                    or getattr(self.session, "vnc", None)
+                    or getattr(self.session, "_console_client", None)
+                    or getattr(self.session, "_vnc_client", None)
+                )
             except RuntimeError:
                 cand = None
             if cand is not None:
@@ -220,6 +225,8 @@ def _resolve_context(
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> _UiContext:
+    if isinstance(target, _UiContext):
+        return target
     driver = None
     if target is not None:
         if _looks_like_driver(target):
@@ -232,7 +239,12 @@ def _resolve_context(
 
     if vnc is None and session is not None:
         try:
-            vnc = getattr(session, "vnc", None) or getattr(session, "_vnc_client", None)
+            vnc = (
+                getattr(session, "console", None)
+                or getattr(session, "vnc", None)
+                or getattr(session, "_console_client", None)
+                or getattr(session, "_vnc_client", None)
+            )
         except RuntimeError:
             vnc = None
 
@@ -1035,7 +1047,14 @@ def close_to_desktop(
             if focus_desktop:
                 front = effective_front_window(snap)
                 if front is not None:
-                    click_window(ctx, snap, front, band_height=band_height)
+                    click_window(
+                        ctx.driver or ctx.session,
+                        snap,
+                        front,
+                        vnc=ctx.vnc_or_none(),
+                        session=ctx.session,
+                        band_height=band_height,
+                    )
             return snap
 
         front = effective_front_window(snap)
@@ -1498,6 +1517,7 @@ def open_app(
     snapshot_timeout: float = 5.0,
     settle_restore: float | None = None,
     close_to_desktop_first: bool = True,
+    focus_desktop: bool = False,
     vnc: Any = None,
     session: Any = None,
     dump_dir: Path | str | None = None,
@@ -1536,6 +1556,7 @@ def open_app(
             folder_path,
             settle_restore=settle_restore,
             close_to_desktop_first=close_to_desktop_first,
+            focus_desktop=focus_desktop,
             vnc=ctx.vnc,
             dump_dir=ctx.dump_dir,
             artifacts_dir=ctx.artifacts_dir,

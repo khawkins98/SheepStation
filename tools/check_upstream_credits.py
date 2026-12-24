@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE_DIRS = ("shared", "SheepShaver", "SheepStation")
+SOURCE_DIRS = ("SheepShaver", "SheepStation")
 SOURCE_SUFFIXES = {".c", ".cpp", ".h", ".hpp", ".hlsl", ".inc", ".m", ".mm", ".py", ".rs", ".sh", ".ts"}
 PROJECT_DOCS = (
     "CREDITS.md",
@@ -41,6 +41,7 @@ NOT_COPIED = {
     # Test oracle that confirmed the AltiVec rounding fix.
     "alollini/shapeshiftshaver": {
         "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp",
+        "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-fp-vec.cpp",
         "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.hpp",
     },
     # Architecture references; the comments say no code was copied.

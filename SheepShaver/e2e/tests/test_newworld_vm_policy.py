@@ -147,8 +147,8 @@ def test_child_finish(tmp_path, monkeypatch, receipt, pin, foreign, ready, code,
     out = tmp_path / "out"
     status = nw.main(["--profile", profile, "--artifact-dir", str(out), "--media", str(media),
                       "--binary", str(binary), "--native-nvram", "off", "--system-alert", "off",
-                      "--skip-mouse-capture-rpc", "--pref", "nosound=false",
-                      *arm_flags, *nw.env_cli_args(overlays)])
+                      "--console-transport", "vnc", "--skip-mouse-capture-rpc",
+                      "--pref", "nosound=false", *arm_flags, *nw.env_cli_args(overlays)])
     result = json.loads((out / "timing.json").read_text())
     assert reason in result["reason"]
     assert status == code
@@ -170,7 +170,7 @@ def test_child_finish(tmp_path, monkeypatch, receipt, pin, foreign, ready, code,
             recorded = [child[i + 1] for i, item in enumerate(child) if item == "--env"]
             (slot / "launch").write_text("env=" + " ".join(recorded))
             return SimpleNamespace(returncode=nw.main([
-                *child, "--skip-mouse-capture-rpc", "--system-alert", "off"]))
+                *child, "--console-transport", "vnc", "--skip-mouse-capture-rpc", "--system-alert", "off"]))
         monkeypatch.setattr(audio_runner.subprocess, "run", delegate)
         stub(audio_runner, "score", {"verdict": "PASS", "reasons": []})
         assert audio_runner.main(["--artifact-dir", str(audio_out), "--binary", str(binary),

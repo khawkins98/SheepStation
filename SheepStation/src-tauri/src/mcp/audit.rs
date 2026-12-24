@@ -1,0 +1,596 @@
+//! Persistent JSONL audit log for MCP tool calls and refusals (#160 D1 §8).
+
+use crate::mcp::redact::scrub_host_paths;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const AUDIT_FILE_NAME: &str = "audit.jsonl";
+pub const AUDIT_ARCHIVE_NAME: &str = "audit.1.jsonl";
+pub const MAX_AUDIT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const AUDIT_RETENTION_DAYS: u64 = 30;
+pub const MAX_ARGS_SUMMARY_BYTES: usize = 256;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub seq: u64,
+    pub timestamp_utc: String,
+    pub client_id: String,
+    pub client_name: String,
+    pub vm_id: String,
+    pub vm_name: String,
+    pub tool: String,
+    pub tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
+    pub args_summary: String,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuditQuery {
+    pub client_id: Option<String>,
+    pub vm_id: Option<String>,
+    pub limit: Option<usize>,
+}
+
+struct AuditInner {
+    next_seq: u64,
+    dir: PathBuf,
+    max_file_bytes: u64,
+}
+
+pub struct AuditSink {
+    inner: Mutex<AuditInner>,
+}
+
+impl AuditSink {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        Self::open_with_max_bytes(dir, MAX_AUDIT_FILE_BYTES)
+    }
+
+    pub fn open_with_max_bytes(dir: &Path, max_file_bytes: u64) -> Result<Self, String> {
+        ensure_private_dir(dir)?;
+        let sink = Self {
+            inner: Mutex::new(AuditInner {
+                next_seq: 1,
+                dir: dir.to_path_buf(),
+                max_file_bytes: max_file_bytes.max(1024),
+            }),
+        };
+        sink.prune_expired_on_startup()?;
+        Ok(sink)
+    }
+
+    pub fn prune_expired_on_startup(&self) -> Result<(), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Audit sink lock poisoned".to_string())?;
+        let cutoff_ms = now_unix_ms().saturating_sub(AUDIT_RETENTION_DAYS * 86_400 * 1000);
+        let mut max_seq = 0u64;
+        for name in [AUDIT_ARCHIVE_NAME, AUDIT_FILE_NAME] {
+            let path = guard.dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            let records = read_jsonl_records(&path);
+            let kept: Vec<AuditRecord> = records
+                .into_iter()
+                .filter(|r| {
+                    max_seq = max_seq.max(r.seq);
+                    parse_utc_to_unix_ms(&r.timestamp_utc).is_none_or(|ts| ts >= cutoff_ms)
+                })
+                .collect();
+            write_jsonl_records_atomic(&path, &kept)?;
+        }
+        guard.next_seq = max_seq + 1;
+        Ok(())
+    }
+
+    pub fn record(
+        &self,
+        client_id: &str,
+        client_name: &str,
+        vm_id: &str,
+        vm_name: &str,
+        tool: &str,
+        tier: &str,
+        capability: Option<&str>,
+        args_summary: String,
+        outcome: &str,
+        reason: Option<&str>,
+        duration_ms: u64,
+    ) -> Result<AuditRecord, String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Audit sink lock poisoned".to_string())?;
+        let seq = guard.next_seq;
+        guard.next_seq += 1;
+
+        let entry = AuditRecord {
+            seq,
+            timestamp_utc: format_utc_now(),
+            client_id: client_id.to_string(),
+            client_name: client_name.to_string(),
+            vm_id: vm_id.to_string(),
+            vm_name: vm_name.to_string(),
+            tool: tool.to_string(),
+            tier: tier.to_string(),
+            capability: capability.map(str::to_string),
+            args_summary: truncate_utf8(&scrub_host_paths(&args_summary), MAX_ARGS_SUMMARY_BYTES),
+            outcome: outcome.to_string(),
+            reason: reason.map(scrub_host_paths),
+            duration_ms,
+        };
+
+        let active_path = guard.dir.join(AUDIT_FILE_NAME);
+        let serialized = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
+        let line_len = serialized.len() as u64 + 1;
+        let current_len = fs::symlink_metadata(&active_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if current_len.saturating_add(line_len) > guard.max_file_bytes && current_len > 0 {
+            let archive_path = guard.dir.join(AUDIT_ARCHIVE_NAME);
+            let _ = fs::remove_file(&archive_path);
+            let _ = fs::rename(&active_path, &archive_path);
+        }
+
+        let mut file = open_private_append(&active_path)?;
+        writeln!(file, "{serialized}").map_err(|e| format!("Audit write failed: {e}"))?;
+        file.flush()
+            .map_err(|e| format!("Audit flush failed: {e}"))?;
+        Ok(entry)
+    }
+
+    pub fn query(&self, filter: &AuditQuery) -> Result<Vec<AuditRecord>, String> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Audit sink lock poisoned".to_string())?;
+        let mut records = Vec::new();
+        for name in [AUDIT_ARCHIVE_NAME, AUDIT_FILE_NAME] {
+            let path = guard.dir.join(name);
+            if path.exists() {
+                records.extend(read_jsonl_records(&path));
+            }
+        }
+        let mut filtered: Vec<AuditRecord> = records
+            .into_iter()
+            .filter(|r| {
+                filter
+                    .client_id
+                    .as_deref()
+                    .is_none_or(|cid| cid.is_empty() || r.client_id == cid)
+                    && filter
+                        .vm_id
+                        .as_deref()
+                        .is_none_or(|vid| vid.is_empty() || r.vm_id == vid)
+            })
+            .collect();
+        filtered.reverse();
+        if let Some(limit) = filter.limit {
+            filtered.truncate(limit);
+        }
+        Ok(filtered)
+    }
+
+    pub fn clear(&self) -> Result<(), String> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Audit sink lock poisoned".to_string())?;
+        for name in [AUDIT_FILE_NAME, AUDIT_ARCHIVE_NAME] {
+            let path = guard.dir.join(name);
+            if path.exists() {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("Failed to clear audit log: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn export_lines(&self, filter: &AuditQuery) -> Result<Vec<String>, String> {
+        let mut records = self.query(filter)?;
+        records.reverse();
+        Ok(records
+            .into_iter()
+            .map(|r| {
+                let reason = r.reason.as_deref().unwrap_or("-");
+                format!(
+                    "[#{}] {} | client={} ({}) | mac={} ({}) | tool={} | tier={} | cap={} | outcome={} | reason={} | {}ms | args={}",
+                    r.seq,
+                    r.timestamp_utc,
+                    r.client_name,
+                    r.client_id,
+                    r.vm_name,
+                    r.vm_id,
+                    r.tool,
+                    r.tier,
+                    r.capability.as_deref().unwrap_or("-"),
+                    r.outcome,
+                    reason,
+                    r.duration_ms,
+                    r.args_summary
+                )
+            })
+            .collect())
+    }
+}
+
+pub fn summarize_args(args: &Value) -> String {
+    let sanitized = redact_value(args, 0);
+    let raw = serde_json::to_string(&sanitized).unwrap_or_else(|_| "{}".to_string());
+    truncate_utf8(&scrub_host_paths(&raw), MAX_ARGS_SUMMARY_BYTES)
+}
+
+fn redact_value(val: &Value, depth: usize) -> Value {
+    if depth >= 4 {
+        return Value::String("...".to_string());
+    }
+    match val {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if lower.contains("token")
+                    || lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("nonce")
+                {
+                    out.insert(k.clone(), Value::String("<redacted>".to_string()));
+                } else if lower == "text" {
+                    // Never persist typed guest text (e.g. passwords entered via type_text).
+                    let summary = match v {
+                        Value::String(s) => format!("<redacted {} chars>", s.chars().count()),
+                        _ => "<redacted>".to_string(),
+                    };
+                    out.insert(k.clone(), Value::String(summary));
+                } else {
+                    out.insert(k.clone(), redact_value(v, depth + 1));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().take(16).map(|v| redact_value(v, depth + 1)).collect())
+        }
+        Value::String(s) => {
+            if s.len() > 128 {
+                Value::String(truncate_utf8(&scrub_host_paths(s), 128))
+            } else {
+                Value::String(scrub_host_paths(s))
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("MCP state directory must be a real directory".to_string());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                let euid = unsafe { libc::geteuid() };
+                if meta.uid() != euid {
+                    return Err("MCP state directory is not owned by the current user".to_string());
+                }
+                if (meta.permissions().mode() & 0o777) != 0o700 {
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("Failed to secure MCP directory: {e}"))?;
+                }
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = dir.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("Failed to create MCP parent directory: {err}"))?;
+            }
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(format!("Failed to create MCP directory: {err}")),
+            }
+            let meta = fs::symlink_metadata(dir)
+                .map_err(|err| format!("Cannot inspect MCP directory: {err}"))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("MCP state directory must be a real directory".to_string());
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("Cannot inspect MCP directory: {e}")),
+    }
+}
+
+fn open_private_append(path: &Path) -> Result<fs::File, String> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing symlinked MCP audit log".to_string());
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed to open MCP audit log: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
+fn read_jsonl_records(path: &Path) -> Vec<AuditRecord> {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Vec::new();
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let Ok(file) = opts.open(path) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let mut out = Vec::new();
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<AuditRecord>(trimmed) {
+            out.push(rec);
+        }
+    }
+    out
+}
+
+fn write_jsonl_records_atomic(path: &Path, records: &[AuditRecord]) -> Result<(), String> {
+    let Some(dir) = path.parent() else {
+        return Err("Audit path missing parent directory".to_string());
+    };
+    let tmp = dir.join(format!(".audit.tmp.{}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed to write temp audit log: {e}"))?;
+    for rec in records {
+        let line = serde_json::to_string(rec).map_err(|e| e.to_string())?;
+        writeln!(file, "{line}").map_err(|e| e.to_string())?;
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_millis() as u64
+}
+
+pub fn format_utc_now() -> String {
+    format_unix_ms_utc(now_unix_ms())
+}
+
+pub fn format_unix_ms_utc(ms: u64) -> String {
+    let total_secs = (ms / 1000) as i64;
+    let millis = (ms % 1000) as u32;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    let sec = secs_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+pub fn parse_utc_to_unix_ms(ts: &str) -> Option<u64> {
+    let (date, rest) = ts.split_once('T')?;
+    let rest = rest.strip_suffix('Z')?;
+    let (hms, ms_str) = match rest.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (rest, "0"),
+    };
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    let mut t = hms.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    let ms: u64 = ms_str.get(..ms_str.len().min(3))?.parse().ok()?;
+    let days = days_from_civil(year, month, day)?;
+    let total_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+    if total_secs < 0 {
+        return None;
+    }
+    Some((total_secs as u64) * 1000 + ms)
+}
+
+// Howard Hinnant civil-from-days / days-from-civil algorithms (public domain).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m_adj = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + (doe as i64) - 719_468)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_roundtrip_and_redaction_work() {
+        let formatted = format_unix_ms_utc(1_766_400_000_123);
+        let parsed = parse_utc_to_unix_ms(&formatted).unwrap();
+        assert_eq!(parsed, 1_766_400_000_123);
+
+        let summary = summarize_args(&serde_json::json!({
+            "token": "ssmcp_v1_secret",
+            "path": "/Users/alice/private.dsk",
+            "vm_id": "mac1"
+        }));
+        assert!(!summary.contains("ssmcp_v1_secret"));
+        assert!(!summary.contains("/Users/alice"));
+        assert!(summary.contains("<redacted>"));
+        assert!(summary.contains("<redacted-path>"));
+    }
+
+    #[test]
+    fn audit_sink_persists_rotates_and_filters() {
+        let dir = std::env::temp_dir().join(format!("ss-mcp-audit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sink = AuditSink::open_with_max_bytes(&dir, 1024).unwrap();
+        for i in 0..20 {
+            sink.record(
+                if i % 2 == 0 { "c1" } else { "c2" },
+                if i % 2 == 0 { "Claude" } else { "Cursor" },
+                "mac1",
+                "Mac OS 9.2.2",
+                "ui_snapshot",
+                "host-observed",
+                Some("observe_ui"),
+                "{}".to_string(),
+                if i % 3 == 0 { "refused" } else { "ok" },
+                if i % 3 == 0 { Some("consent-denied") } else { None },
+                12,
+            )
+            .unwrap();
+        }
+        drop(sink);
+        // Re-open to verify persistence across restarts and rotation.
+        let reopened = AuditSink::open_with_max_bytes(&dir, 1024).unwrap();
+        let all = reopened.query(&AuditQuery::default()).unwrap();
+        assert!(!all.is_empty());
+        assert!(dir.join(AUDIT_ARCHIVE_NAME).exists());
+        let c1 = reopened
+            .query(&AuditQuery {
+                client_id: Some("c1".to_string()),
+                vm_id: None,
+                limit: None,
+            })
+            .unwrap();
+        assert!(c1.iter().all(|r| r.client_id == "c1"));
+        reopened.clear().unwrap();
+        assert!(reopened.query(&AuditQuery::default()).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_prunes_entries_older_than_30_days() {
+        let dir = std::env::temp_dir().join(format!("ss-mcp-audit-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_private_dir(&dir).unwrap();
+        let old = AuditRecord {
+            seq: 1,
+            timestamp_utc: "2020-01-01T00:00:00.000Z".to_string(),
+            client_id: "c1".into(),
+            client_name: "Old".into(),
+            vm_id: "mac1".into(),
+            vm_name: "Mac".into(),
+            tool: "list_macs".into(),
+            tier: "host-observed".into(),
+            capability: None,
+            args_summary: "{}".into(),
+            outcome: "ok".into(),
+            reason: None,
+            duration_ms: 1,
+        };
+        let fresh = AuditRecord {
+            seq: 2,
+            timestamp_utc: format_utc_now(),
+            ..old.clone()
+        };
+        write_jsonl_records_atomic(&dir.join(AUDIT_FILE_NAME), &[old, fresh]).unwrap();
+        let sink = AuditSink::open(&dir).unwrap();
+        let kept = sink.query(&AuditQuery::default()).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].seq, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summarize_args_redacts_type_text_contents_to_length() {
+        let summary = summarize_args(&serde_json::json!({
+            "vm_id": "mac-1",
+            "text": "SuperSecretP@ssw0rd!",
+        }));
+        assert!(!summary.contains("SuperSecret"), "{summary}");
+        assert!(summary.contains("<redacted 20 chars>"), "{summary}");
+    }
+}

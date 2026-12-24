@@ -25,6 +25,7 @@ void ns_rpc_emit_files_dropped(const char *const *paths, size_t count);
 void ns_rpc_emit_focus_changed(bool focused);
 void ns_rpc_emit_menu_action(const char *action);
 bool ns_rpc_emit_guest_menu_action(const char *action);
+void ns_rpc_emit_user_input_observed(const char *kind);
 void ns_rpc_emit_sleep_state(bool sleeping);
 void ns_rpc_emit_hang_state(bool hanging, const char *reason);
 void ns_rpc_emit_guest_ready(uint32_t ticks);

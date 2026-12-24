@@ -3,7 +3,7 @@
 # Included from SheepShaver/Makefile after SILICONSHEEP_DIR, NS_E2E_ADMIT,
 # NS_E2E_ADMIT_EXCLUSIVE, NATIVE_NVRAM, NVRAM_CREATOR_BUILD, and NS_NVRAM_CREATOR_PREREQ.
 
-.PHONY: e2e-newworld e2e-newclassic-smoke e2e-sdl2-finder e2e-sdl2-audio \
+.PHONY: e2e-newworld e2e-newclassic-smoke \
 	e2e-audio-922 e2e-sound-panel-922 e2e-simpletext-922 e2e-clipboard-922 \
 	e2e-net-fetch-922 e2e-net-vde-922 e2e-sheepssl-922 e2e-newworld-coherent-vmon e2e-ati-video \
 	e2e-ati-pixel-witness e2e-host-opengl-pixel e2e-isa-conformance e2e-quake3-demo bench-quake3-demo \
@@ -38,18 +38,6 @@ e2e-newworld: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 # #3736: opt-in, non-gating New Classic smoke check on universal 9.2.2 ISO (v02.28).
 e2e-newclassic-smoke: build-ss e2e/.venv/.installed
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_newworld.py --profile newclassic-iso-922 --runs 1 --native-nvram off
-
-# #1040 qualifies the secondary backend itself. Do not add build-ss here: the
-# script must configure SDL2 before compiling, or the prerequisite would merely
-# rebuild whichever backend happened to be configured in the worktree.
-e2e-sdl2-finder: e2e/.venv/.installed
-	tools/test-sdl2-finder-presentation.sh $(E2E_SDL2_FINDER_ARGS)
-
-# #1041 qualifies SDL2 native audio (play/mute/unmute/completion/shutdown), with an
-# SDL3 run retained only as a positive control. Like e2e-sdl2-finder, no build-ss
-# prerequisite: the script owns building BOTH backends from a clean object tree.
-e2e-sdl2-audio: e2e/.venv/.installed
-	tools/test-sdl2-audio.sh $(E2E_SDL2_AUDIO_ARGS)
 
 # #2087: the supported 9.2.2 arm's audio-out check. The `make e2e` lifecycle with sound on, the
 # SDL disk driver capturing the host PCM (the speakers stay silent), the [AUDIO-OUT] receipt
@@ -315,7 +303,7 @@ e2e-siliconsheep-install e2e-siliconsheep-native-install: build-ss e2e/.venv/.in
 e2e-installer-canary: build-ss e2e/.venv/.installed
 	@test -n "$(INSTALLER_CANARY_SEED)" || { echo "usage: make $@ INSTALLER_CANARY_SEED=/path/to/preformatted.dsk"; exit 2; }
 	cd ../SheepStation && pnpm build --bundles app
-	bash tools/ns-boot-lock.sh exclusive --purpose "make $@ ($(CURDIR))" -- \
+	bash tools/core/ns-boot-lock.sh exclusive --purpose "make $@ ($(CURDIR))" -- \
 		e2e/.venv/bin/python -u e2e/run_installer_canary.py --seed "$(INSTALLER_CANARY_SEED)" $(INSTALLER_CANARY_ARGS)
 
 # Focused packaged-WebView variations (#830). ati-settings is assets-free; the 12 guest phases
@@ -343,11 +331,11 @@ e2e-webview-console-settings: WEBVIEW_VARIATION_PHASE := console-settings
 e2e-webview-console-performance: WEBVIEW_VARIATION_PHASE := console-performance
 e2e-webview-standard-resize e2e-webview-ati-resize e2e-webview-ati-settings e2e-webview-host-3d-policy e2e-webview-install-completion e2e-webview-launch-recovery e2e-webview-shutdown-stall e2e-webview-console-optical e2e-webview-console-exchange e2e-webview-console-routing e2e-webview-console-settings e2e-webview-console-performance: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build:ui-test:app
-	cd e2e && $(if $(filter console-performance,$(WEBVIEW_VARIATION_PHASE)),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) ../tools/ns-host-lease gui --purpose "$@" -- .venv/bin/python -u run_webview_variation.py --phase $(WEBVIEW_VARIATION_PHASE) $(WEBVIEW_VARIATION_ARGS)
+	cd e2e && $(if $(filter console-performance,$(WEBVIEW_VARIATION_PHASE)),$(NS_E2E_ADMIT_EXCLUSIVE),$(NS_E2E_ADMIT)) ../tools/core/ns-host-lease gui --purpose "$@" -- .venv/bin/python -u run_webview_variation.py --phase $(WEBVIEW_VARIATION_PHASE) $(WEBVIEW_VARIATION_ARGS)
 
 e2e-siliconsheep-webview: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build:ui-test
-	cd e2e && ../tools/ns-host-lease gui --purpose "$@" -- .venv/bin/python run_siliconsheep_webview.py $(E2E_SILICONSHEEP_WEBVIEW_ARGS)
+	cd e2e && ../tools/core/ns-host-lease gui --purpose "$@" -- .venv/bin/python run_siliconsheep_webview.py $(E2E_SILICONSHEEP_WEBVIEW_ARGS)
 
 e2e-siliconsheep-import: build-ss e2e/.venv/.installed
 	cd ../SheepStation && pnpm build
@@ -428,7 +416,7 @@ game-lifecycle-gate:
 	NS_M18_RAGE128PS_3D_BACKEND=metal \
 	NS_M18_AUDIO_REFILL=1 \
 	NS_M18_AUDIO_CENSUS=1 \
-	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/ss-rage128ps-game-census.py deus-ex \
+	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py deus-ex \
 	  --slot $(or $(NS_LIFECYCLE_SLOT),5) --fast-iteration --hold-seconds 8 \
 	  --close-game-before-shutdown --relaunch-after-quit \
 	  --ready-timeout 240 --control-timeout-scale 6
@@ -440,7 +428,7 @@ game-lifecycle-gate:
 sacrifice-lifecycle-gate:
 	cd .. && NS_E2E_VNC_CALL_TIMEOUT=120 \
 	NS_M18_RAGE128PS_3D_BACKEND=metal \
-	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/ss-rage128ps-game-census.py sacrifice \
+	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py sacrifice \
 	  --slot $(or $(NS_LIFECYCLE_SLOT),5) --fast-iteration \
 	  --require-sacrifice-lifecycle \
 	  --repair-readiness-seconds $(or $(NS_SACRIFICE_REPAIR_READINESS_SECONDS),1200) \
@@ -453,7 +441,7 @@ sacrifice-lifecycle-gate:
 sacrifice-fatal-frontier-gate:
 	cd .. && NS_E2E_VNC_CALL_TIMEOUT=120 \
 	NS_M18_RAGE128PS_3D_BACKEND=metal \
-	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/ss-rage128ps-game-census.py sacrifice \
+	SheepShaver/e2e/.venv/bin/python3 SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py sacrifice \
 	  --slot $(or $(NS_LIFECYCLE_SLOT),5) --fast-iteration \
 	  --sacrifice-fatal-frontier \
 	  --repair-readiness-seconds $(or $(NS_SACRIFICE_REPAIR_READINESS_SECONDS),1200) \

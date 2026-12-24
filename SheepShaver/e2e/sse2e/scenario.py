@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import drive, guest_clock, imagecmp, observe, shutdown_wait, uidump, workload
-from .runner import Runner
+from .runner import Runner, attach_runner_console
 from .vnc import Vnc
 from .workload import WorkloadResult, WorkloadSpec
 
@@ -104,12 +104,18 @@ def run_lifecycle(
         #    the ADB Power key + Return; the guest runs its real shutdown from its own event loop).
         #    No VNC menu-clicking — the only VNC use is an optional, best-effort boot screenshot.
         if artifact_dir:
+            v = None
             try:
-                v = Vnc(port=vncport)
+                v = attach_runner_console(runner, legacy_port=vncport, vnc_factory=Vnc)
                 v.capture(str(artifact_dir / "01-desktop.png"))
             except Exception:
                 pass  # screenshot is a debugging artifact, not on the critical path
             finally:
+                if v is not None:
+                    try:
+                        v.close()
+                    except Exception:
+                        pass
                 # ALWAYS stop vncdotool's reactor — even if connect/capture raised. Otherwise the
                 # orphaned non-daemon reactor thread blocks interpreter exit (process hangs after the
                 # PASS line). api.shutdown() is safe to call whether or not the reactor came up.
@@ -185,6 +191,7 @@ def run_benchmark(
     runner = Runner(argv=[emulator, "--config", prefs],
                     env={**os.environ, "NS_GUEST_CLOCK_TRACE": "1", "NS_TIME_SCALE": "1"})
     runner.start()
+    vnc = None
     try:
         ev = _await_boot_ready(runner, boot_timeout)
         if ev is None:
@@ -197,7 +204,7 @@ def run_benchmark(
         if not _await_app(runner, "Speedometer", SPEEDO_LAUNCH_TIMEOUT):
             return BenchResult(False, "Speedometer did not launch (no [APP] frontApp='Speedometer')",
                                runner.log_text())
-        vnc = Vnc(port=vncport)
+        vnc = attach_runner_console(runner, legacy_port=vncport, vnc_factory=Vnc)
 
         # Every drive step is SIGNAL-GATED on the actual guest window transition (the enriched [APP]
         # title=/modal= signals) instead of a fixed sleep: we proceed the instant the guest reaches
@@ -323,6 +330,11 @@ def run_benchmark(
                            log, img, duration_s, report_saved=report_saved,
                            guest_clock=benchmark_clock)
     finally:
+        if vnc is not None:
+            try:
+                vnc.close()
+            except Exception:
+                pass
         # ALWAYS tear down vncdotool's Twisted (non-daemon) reactor. A benchmark that returns early
         # (a drive gate timed out) or raises mid-drive would otherwise leave the reactor thread alive
         # and HANG the process after printing the result line — the exact trap vnc.py / run_smoke.py
@@ -893,7 +905,7 @@ def run_workload(
         _await_ready(runner, READY_TIMEOUT)
         time.sleep(3.0)
 
-        vnc = Vnc(port=vncport)
+        vnc = attach_runner_console(runner, legacy_port=vncport, vnc_factory=Vnc)
         w, h = _screen_size(dump_dir)
         ex, ey = w // 2, h - 30
 

@@ -223,7 +223,7 @@ def _run_newworld_stubbed(tmp_path, monkeypatch, boot_log_text, extra_argv=()):
     code = run_newworld.main([
         "--profile", "newworld-e2e-v0228", "--media", str(media), "--binary", str(binary),
         "--runs", "1", "--artifact-dir", str(artifact_dir), "--native-nvram", "off",
-        "--skip-mouse-capture-rpc", *extra_argv,
+        "--console-transport", "vnc", "--skip-mouse-capture-rpc", *extra_argv,
     ])
     result = json.loads((artifact_dir / "timing.json").read_text())
     return code, result, observed_envs[0]

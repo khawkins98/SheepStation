@@ -424,18 +424,28 @@ def _capture_diagnostics_before_cleanup(work: Path, receipt_dir: Path) -> dict[s
             prefs_text = (rundir / "prefs").read_text()
             port = next((line.split()[1] for line in prefs_text.splitlines()
                         if line.startswith("vncport ")), None)
-        if port is None:
-            result["screenshot"] = "unavailable (no vncport found in run-local prefs)"
+        if rundir is None or not (rundir / "boot.log").exists():
+            result["screenshot"] = "unavailable (no boot.log found in run-local dir)"
         else:
-            from sse2e.vnc import Vnc as _Vnc
-            vnc = _Vnc(port=int(port))
-            try:
-                shot = receipt_dir / "diagnostic-screenshot.png"
-                vnc.capture(str(shot))
-                result["screenshot"] = str(shot)
-                result["screenshot_bytes"] = shot.stat().st_size
-            finally:
-                vnc.close(shutdown_reactor=False)
+            from sse2e import rpc as rpc_mod, session as session_mod
+            transport = session_mod.resolve_console_transport()
+            if transport == "vnc" and port is None:
+                result["screenshot"] = "unavailable (no vncport found in run-local prefs)"
+            elif transport != "vnc" and rpc_mod.socket_path_from_log((rundir / "boot.log").read_text(errors="replace")) is None:
+                result["screenshot"] = "unavailable (no C2.0 RPC endpoint found in run-local boot.log)"
+            else:
+                vnc = session_mod.open_console_for_log(
+                    rundir / "boot.log",
+                    legacy_port=int(port) if port else None,
+                    timeout=min(5.0, max(0.1, deadline - time.monotonic())),
+                )
+                try:
+                    shot = receipt_dir / "diagnostic-screenshot.png"
+                    vnc.capture(str(shot))
+                    result["screenshot"] = str(shot)
+                    result["screenshot_bytes"] = shot.stat().st_size
+                finally:
+                    vnc.close(shutdown_reactor=False)
     except Exception as exc:
         result["screenshot"] = f"unavailable ({type(exc).__name__}: {exc})"
 

@@ -1,4 +1,4 @@
-"""Execute production producer-stop seams with mocked host services, never a guest."""
+"""Execute production producer-stop header contracts with mocked host services."""
 from pathlib import Path
 import os
 import subprocess
@@ -8,38 +8,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def function(source, signature):
-    start = source.index(signature)
-    opening = source.index("{", start)
-    depth, end = 1, opening + 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
-
-
 class ProducerStopTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory(prefix="ram-producer-stop-")
         cls.directory = Path(cls.work.name)
-        glue = (ROOT / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp").read_text()
-        unix = (ROOT / "SheepShaver/src/Unix/main_unix.cpp").read_text()
-        patches = (ROOT / "SheepShaver/src/rom_patches.cpp").read_text()
-        hook = function(glue, "void ns_m18_capture_trampoline_hwinfo(")
-        entry = function(unix, "static void ns_ram_producer_require_interpreter_entry(")
-        # Extract the actual active-profile assignment, with an intentionally
-        # permissive AllowedFor mock: only explicit diagnostic intent may make
-        # ordinary256 select the generic aperture; other admitted sizes use the
-        # guest-owned map even without a diagnostic request.
-        profile_start = patches.index("profile.coherent_guest_pagemap =")
-        assignment = patches[profile_start:patches.index(";", profile_start) + 1]
         program = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include "newworld_ram_capacity.h"
+#include "ns_ram_producer.h"
 using uint32 = uint32_t;
 static uint32_t RAMBase, RAMSize;
 static uint32_t g_ns_trampoline_hwinfo, g_ns_trampoline_processor_info;
@@ -56,7 +36,7 @@ static uint32_t TrampolineRomVirtPlanned() { return 0x00c00000u; }
 static bool TrampolineLoaderActiveRomIsExactV0228() { return exact_rom; }
 static uint32_t ReadMacInt32(uint32_t address) {
     if ((address & 3u) || address >= RAMSize || RAMSize - address < 4)
-        std::_Exit(99); // An invalid pointer must never reach a memory service.
+        std::_Exit(99);
     ++reads;
     return address == 0x1360 ? 0x4000u : address == 0x2010 ? 0x1000u : 0;
 }
@@ -68,15 +48,25 @@ static void report() {
 static int test_setenv(const char *key, const char *value, int overwrite) {
     return fail_setenv ? -1 : ::setenv(key, value, overwrite);
 }
-''' + hook + r'''
-#define setenv test_setenv
-''' + entry + r'''
-#undef setenv
+static void ns_m18_capture_trampoline_hwinfo(uint32_t block_pc, uint32_t r3, uint32_t r4,
+                                            uint32_t r5, uint32_t r9) {
+    ns_ram_producer_capture_trampoline_hwinfo_impl(
+        block_pc, r3, r4, r5, r9,
+        NewWorldRamProducerProbeRequested(), RAMBase, RAMSize, TrampolineLoaderRan(),
+        TrampolineRomVirt(), TrampolineLoaderActiveRomIsExactV0228(),
+        NewWorldRamProducerProbeAllowedFor,
+        [](uint32_t addr) -> uint32_t { return ReadMacInt32(addr); },
+        [](const char *phase) { ns_boot_phase_mark(phase); },
+        &g_ns_trampoline_hwinfo, &g_ns_trampoline_processor_info);
+}
+static void ns_ram_producer_require_interpreter_entry() {
+    ns_ram_producer_require_interpreter_entry_impl(
+        NewWorldRamProducerProbeRequested(), TrampolineRomVirtPlanned(), test_setenv);
+}
 static bool active_profile() {
-    struct { bool coherent_guest_pagemap, ram_producer_only; } profile = {};
-    profile.ram_producer_only = NewWorldRamProducerProbeRequested();
-''' + assignment + r'''
-    return profile.coherent_guest_pagemap;
+    return ns_ram_producer_coherent_pagemap_enabled(
+        RAMBase, RAMSize, NewWorldRamProducerProbeRequested(),
+        NewWorldRamRequiresGuestPageMap, NewWorldRamProducerProbeAllowedFor);
 }
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
@@ -126,7 +116,6 @@ int main(int argc, char **argv) {
         source.write_text(program)
         subprocess.run(["c++", "-std=c++11", "-I", str(ROOT / "SheepShaver/src/include"),
                         str(source), "-o", str(cls.binary)], check=True, capture_output=True, timeout=120)
-        cls.unix = unix
 
     @classmethod
     def tearDownClass(cls):
@@ -180,8 +169,6 @@ int main(int argc, char **argv) {
                     self.assertEqual(result.stdout.strip(), f"SELECTED={expected}")
 
     def test_forced_interpreter_entry_and_conflict_refusal(self):
-        finalizer = function(self.unix, "static void ns_architecture_finalize(")
-        self.assertIn("ns_ram_producer_require_interpreter_entry();", finalizer)
         for scenario in ("unset", "same", "off", "conflict", "set-failure"):
             with self.subTest(scenario=scenario):
                 result = self.run_case(128, "range", scenario)

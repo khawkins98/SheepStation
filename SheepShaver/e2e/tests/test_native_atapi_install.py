@@ -13,6 +13,13 @@ import pytest
 from PIL import Image
 
 import run_native_atapi_install as native
+
+def _native_all_source() -> str:
+    from sse2e import install_evidence, install_lifecycle, install_stages
+    return "\n".join(
+        Path(mod.__file__).read_text()
+        for mod in (native, install_evidence, install_lifecycle, install_stages)
+    )
 import run_siliconsheep_install as installer
 from sse2e.uidump import Snapshot
 from subprocess_diagnostics import run_with_timeout_diagnostics
@@ -74,12 +81,44 @@ def test_installed_922_target_boots_through_the_product_launcher():
     # disks booted into the #1897 failed-VM state. 9.2.2 must use the shared product command;
     # the 9.2.1 target boot (no product path) keeps the installer profile, which arms the NK
     # window split that heavy-ata-aim-addbus lacks.
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert 'product_target_boot = adapter is None and args.guest_release == "922"' in source
     assert "launch_product_target(" in source
     assert "product_target.product_boot_command(" in source
     assert source.count("profile=installer_profile,") == 2  # installer + 9.2.1 target
     assert 'profile="heavy-ata-aim-addbus"' not in source
+
+
+def test_direct_slot_install_uses_direct_launch_under_default_shm(tmp_path, monkeypatch):
+    iso = tmp_path / "MacOS922.iso"
+    iso.write_bytes(b"iso")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.delenv("NS_E2E_CONSOLE_TRANSPORT", raising=False)
+    monkeypatch.setenv("NS_BOOT_ADMITTED", "shared")
+    monkeypatch.setattr(native, "validate_source_iso", lambda *_a, **_k: "sha-iso")
+    monkeypatch.setattr(native, "fresh_work_dir", lambda *_a: work)
+    monkeypatch.setattr(native, "resolve", lambda *_a, **_k: iso)
+    monkeypatch.setattr(native.subprocess, "run", lambda *_a, **_k: None)
+
+    def fail_packaged(*_a, **_k):
+        raise AssertionError("direct-slot install must not enter PackagedAcceptance under default shm")
+
+    monkeypatch.setattr(installer.siliconsheep, "PackagedAcceptance", fail_packaged)
+
+    seen = {}
+
+    def fake_launch(*, profile, label, env, expect, timeout, prefs):
+        seen["profile"] = profile
+        seen["label"] = label
+        seen["env"] = dict(env)
+        raise RuntimeError("direct-launch-boundary")
+
+    monkeypatch.setattr(native, "launch", fake_launch)
+    with pytest.raises(RuntimeError, match="direct-launch-boundary"):
+        native.main(["--iso", str(iso), "--native-nvram", "off", "--rom", "v02.27", "--work", str(work)])
+    assert seen["profile"] == "newworld-native-atapi-922"
+    assert seen["label"] == "e2e-native-atapi-install-922"
 
 
 def test_product_target_command_is_the_installed_target_checks_command(tmp_path):
@@ -1015,7 +1054,7 @@ def test_after_info_receipt_must_authenticate_quiescent_after_select(tmp_path):
 
 
 def test_after_info_is_one_typed_continue_then_observation_only():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source.index("if info_sequence:", source.index("if select_sequence:"))
     stop_at = source.index("if decision_sequence:", branch)
     bounded = source[branch:stop_at]
@@ -1530,7 +1569,7 @@ def test_prestart_calibration_rejects_tampered_and_legacy_receipts(tmp_path):
 
 
 def test_prestart_calibration_contract_preserves_candidate_and_owns_evidence():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source[source.index("def produce_prestart_calibration"):
                     source.index("def advance_held_post_convergence")]
     assert '"verdict": "INCONCLUSIVE"' in branch
@@ -1924,7 +1963,7 @@ def test_one_start_observer_executes_exactly_one_action_without_retry(monkeypatc
 
 
 def test_one_start_cli_and_runtime_are_fail_closed_by_calibration():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert 'parser.add_argument("--inspect-installer-start-copy"' in source
     assert 'parser.add_argument("--prestart-calibration-receipt"' in source
     assert 'parser.add_argument("--prestart-calibration-receipt-sha256"' in source
@@ -2174,7 +2213,7 @@ def test_copy_sheet_candidate_resets_across_a_b_a():
     native.advance_copy_sheet(rows, nonce="a2", ticks=3, now=20.0,
                               landmark=changed, sample={"ordinal": 3})
     assert len(rows) == 1
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert "if sheet is None:\n            sheet_rows = []" in source
 
 
@@ -2239,7 +2278,7 @@ def test_sheet_retention_a_b_a_keeps_original_evidence_and_records_return():
 
 
 def test_transition_retention_forces_fresh_sample_on_a_b_a():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source[source.index("state_changed = not transitions"):
                     source.index("if state_changed:",
                                  source.index("state_changed = not transitions"))]
@@ -2314,7 +2353,7 @@ def test_one_start_bundle_rejects_semantic_and_missing_source(tmp_path):
 
 
 def test_observer_cli_and_branch_forbid_post_start_input():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert 'parser.add_argument("--inspect-installer-start-observer"' in source
     branch = source[source.index("def observe_one_start_copy"):
                     source.index("def advance_held_post_convergence")]
@@ -2331,7 +2370,7 @@ def test_copy_io_remains_noncausal_without_ui_and_usb():
         ata_write=20, ata_sec_wr=200, atapi_read12=5000, atapi_blocks=50000))
     assert result["verdict"] == "VERIFIED_COPY_IO"
     # The live arm labels this corroborative and gates promotion separately.
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert '"role": "CORROBORATIVE_ONLY"' in source
     assert 'ui_verdict == "VERIFIED_OBSERVED_COPY_PROGRESS"' in source
     assert 'usb_verdict == "VERIFIED"' in source
@@ -2467,12 +2506,12 @@ def test_installing_epoch_cannot_stitch_across_worker_b():
     assert not native.advance_installing_epoch(
         rows, nonce="c2", ticks=20, now=20.0, landmark=later, sample={"ordinal": 3})
     assert len(rows) == 1
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     assert "if installing is None:\n            installing_rows = []" in source
 
 
 def test_observed_copy_checkpoint_is_scoped_and_terminal_actions_remain_forbidden():
-    source = Path(native.__file__).read_text()
+    source = _native_all_source()
     branch = source[source.index("def observe_one_start_copy"):
                     source.index("def advance_held_post_convergence")]
     assert "freeze_observed_progress_once(" in branch
@@ -4826,6 +4865,65 @@ def test_packaged_log_cold_boot_refuses_stale_log_with_restart_marker(tmp_path):
         vm_home, boot_log, proc, timeout=0.1, expected_generation=2,
     )
     assert res2 == boot_log
+
+
+def test_direct_rust_packaged_boot_log_and_lease_discovery(tmp_path, monkeypatch):
+    vm_home = (tmp_path / "mac.sheepvm").resolve()
+    logs_dir = vm_home / "logs"
+    logs_dir.mkdir(parents=True)
+    log_a = logs_dir / "1700000001.log"
+    log_b = logs_dir / "1700000002.log"
+    log_a.write_text("[READY] desktop settled\n")
+    log_b.write_text("[READY] desktop settled\n[RESTART] machine reset/rebind complete\n")
+    (vm_home / "last_run.log").symlink_to(log_a)
+
+    class DummyProc:
+        def poll(self):
+            return None
+
+    proc = DummyProc()
+    assert installer.wait_for_packaged_boot_log(vm_home, proc, timeout=0.2) == log_a
+
+    # New direct-Rust launch updates last_run.log to a new timestamped log.
+    (vm_home / "last_run.log").unlink()
+    (vm_home / "last_run.log").symlink_to(log_b)
+    assert installer.wait_for_new_packaged_boot_log(
+        vm_home, log_a, proc, timeout=0.2, expected_generation=1,
+    ) == log_b
+    assert installer.wait_for_new_packaged_boot_log(
+        vm_home, log_b, proc, timeout=0.2, expected_generation=2,
+    ) == log_b
+
+    # Direct-Rust emulator PID discovery works via launch-receipt.json and ps fallback.
+    monkeypatch.setenv("NS_SLOTS_ROOT", str(tmp_path / "no-slots"))
+    (vm_home / "launch-receipt.json").write_text(json.dumps({
+        "schema": 1,
+        "vmId": vm_home.name,
+        "emulatorPid": 4242,
+        "launcherPid": 4000,
+        "emulatorPath": "/app/SheepShaver",
+        "startedUnixMs": 1700000000000,
+    }))
+    monkeypatch.setattr(installer.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(
+        installer.subprocess, "run",
+        lambda cmd, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=f"/app/SheepShaver --config {vm_home}/prefs --nvram-id x\n",
+        ),
+    )
+    assert installer.managed_emulator_lease(vm_home) == (4242, None)
+
+    # Foreign prefix must be rejected.
+    monkeypatch.setattr(
+        installer.subprocess, "run",
+        lambda cmd, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=f"/app/SheepShaver --config {vm_home}-foreign/prefs\n",
+        ),
+    )
+    with pytest.raises(installer.siliconsheep.AcceptanceError):
+        installer.managed_emulator_lease(vm_home)
 
 
 def test_guest_console_is_vnc_for_a_port_and_rpc_for_a_socket(monkeypatch):

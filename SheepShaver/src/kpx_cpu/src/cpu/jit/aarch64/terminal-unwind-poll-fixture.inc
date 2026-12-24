@@ -11,7 +11,7 @@
  * which have no entry poll (they reach check_spcflags through the dispatcher, like before). */
 int ppc_jit_aarch64_test_entry_poll_flag(uint8_t *ram, size_t size, powerpc_registers *regs,
                                          uint32_t flag)
-{
+{ JitCompilerState jit{};
 #if defined(PPC_JIT_STANDALONE_HARNESS)
 	(void)ram; (void)size; (void)regs; (void)flag;
 	return -1;

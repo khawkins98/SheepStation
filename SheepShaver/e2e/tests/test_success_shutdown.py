@@ -28,6 +28,9 @@ class OwnedGuest:
     def is_running(self):
         return self.poll() is None
 
+    def attach_console(self, *, timeout=15.0, legacy_port=5900):
+        return self._open_vnc(port=legacy_port)
+
     def request_shutdown(self):
         assert self.is_running()
         self.events.append("guest-shutdown")
@@ -112,6 +115,7 @@ def test_direct_runner_shutdown_follows_guest_journey(monkeypatch, tmp_path, cap
         client.close = lambda **kw: close_client("vnc-close")
         return client
 
+    guest._open_vnc = lambda **kw: runner.Vnc(**kw)
     monkeypatch.setattr(guest, "terminate", terminate)
     monkeypatch.setattr(runner, "Vnc", open_vnc)
     receipts = []
@@ -265,6 +269,7 @@ AF0_EXIT = ("[UI-AUTH] BEGIN synthetic\n"
                          ["success", "ready", "modal", "af0", "alert", "assistant",
                           "invalid-pid", "exception"])
 def test_installed_shutdown_requires_live_boot_health(monkeypatch, tmp_path, outcome):
+    monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "vnc")
     guest = OwnedGuest()
     source = tmp_path / "source.dsk"
     source.write_bytes(b"synthetic disk")
@@ -433,6 +438,7 @@ def test_packaged_vm_shutdown_follows_the_selected_journey(monkeypatch, tmp_path
     monkeypatch.setattr(vm.installer, "wait_for_packaged_boot_log", published_log)
     monkeypatch.setattr(vm.run_newworld, "wait_for_text",
                         lambda *a, **k: (boot_log.read_text(), 0.1))
+    monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "vnc")
     monkeypatch.setattr(vm, "Vnc", lambda **kw: GuestUI(guest))
 
     def replace_clone():

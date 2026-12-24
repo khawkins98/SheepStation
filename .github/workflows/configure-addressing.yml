@@ -16,20 +16,16 @@ on:
     paths:
       - "SheepShaver/src/Unix/configure.ac"
       - "SheepShaver/src/Unix/m4/**"
-      # SheepShaver/src/Unix/m4 symlinks to shared/Unix/m4, where the tracked macro files live.
-      - "shared/Unix/m4/**"
       - "SheepShaver/src/Unix/autogen.sh"
-      - "SheepShaver/tools/test_configure_addressing.py"
+      - "SheepShaver/tools/tests/test_configure_addressing.py"
       - "SheepShaver/Makefile"
       - ".github/workflows/configure-addressing.yml"
   pull_request:
     paths:
       - "SheepShaver/src/Unix/configure.ac"
       - "SheepShaver/src/Unix/m4/**"
-      # SheepShaver/src/Unix/m4 symlinks to shared/Unix/m4, where the tracked macro files live.
-      - "shared/Unix/m4/**"
       - "SheepShaver/src/Unix/autogen.sh"
-      - "SheepShaver/tools/test_configure_addressing.py"
+      - "SheepShaver/tools/tests/test_configure_addressing.py"
       - "SheepShaver/Makefile"
       - ".github/workflows/configure-addressing.yml"
 

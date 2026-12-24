@@ -27,10 +27,44 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use crate::vm::VmProfile;
+use serde::{Deserialize, Serialize};
+
+use crate::{ram_policy, vm::VmProfile};
 
 pub const COHERENT: &str = "coherent";
 pub const NEWCLASSIC: &str = "newclassic";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchitectureChoiceDto {
+    pub value: String,
+    pub title: String,
+    pub badge: String,
+    pub option_label: String,
+    pub description: String,
+    pub available: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewClassicSnapshotDto {
+    pub visible: bool,
+    pub can_revert: bool,
+    pub can_delete: bool,
+    pub taken_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemArchitecturePolicyDto {
+    pub visible: bool,
+    pub effective: String,
+    pub choices: Vec<ArchitectureChoiceDto>,
+    pub newclassic_unavailable_reason: Option<String>,
+    pub requires_256_mb_for_change: bool,
+    pub snapshot: NewClassicSnapshotDto,
+}
 
 /// The launcher profile for a SheepStation New Classic launch
 /// (SheepShaver/tools/boot-profiles/newclassic-product-v0228.profile).
@@ -115,115 +149,130 @@ pub fn newclassic_rom_refusal(family: &str) -> Option<String> {
     ))
 }
 
-/// `sheep preflight` for a New Classic launch: the same profile and medium the boot uses.
-pub fn build_newclassic_preflight_command(
-    sheep: &str,
-    emulator: &str,
-    system_disk: &str,
-    env_vars: Option<&HashMap<String, String>>,
-) -> Command {
-    let mut command = Command::new(sheep);
-    command.args(["preflight", "--profile", NEWCLASSIC_PROFILE, "--system", system_disk]);
-    if let Some(vars) = env_vars {
-        for (key, value) in vars {
-            if !value.is_empty() {
-                command.env(key, value);
-            }
-        }
+pub fn evaluate_policy(profile: &VmProfile, is_running: bool) -> SystemArchitecturePolicyDto {
+    let is_newworld = profile.machine_target == "newworld";
+    let current = effective(profile);
+    let nc_reason = newclassic_unavailable_reason(profile);
+    let requires_256 = ram_policy::requires_qualified_configuration_for_profile(profile);
+    let nc_locked = (nc_reason.is_some() && current != NEWCLASSIC) || requires_256;
+
+    let nc_disabled_reason = if requires_256 {
+        Some("Choose 256 MB in Mac Memory before changing the architecture.".to_string())
+    } else if current != NEWCLASSIC {
+        nc_reason.map(str::to_string)
+    } else {
+        None
+    };
+
+    let choices = vec![
+        ArchitectureChoiceDto {
+            value: COHERENT.to_string(),
+            title: "Coherent Memory".to_string(),
+            badge: "Default · recommended".to_string(),
+            option_label: "Coherent Memory (default)".to_string(),
+            description: "The real Mac OS kernel, with one consistent memory map that Mac OS and the emulator always agree on. The supported way to run Mac OS 9.2.2, including Virtual Memory (128, 256, 512 or 768 MB; and 64 or 1024 MB with Virtual Memory off).".to_string(),
+            available: true,
+            disabled_reason: None,
+        },
+        ArchitectureChoiceDto {
+            value: NEWCLASSIC.to_string(),
+            title: "New Classic".to_string(),
+            badge: "Experimental".to_string(),
+            option_label: "New Classic (experimental)".to_string(),
+            description: "A lightweight kernel rebuilt by the host, in the spirit of Apple's Classic environment. It starts quickly, but much is missing or unverified: no ATI 3D acceleration, USB, CD drive or Mac OS virtual memory, and only the first partition of the system disk; shared folder and Internet (NAT) networking are experimental (VDE/AppleTalk and app-launched sessions are unverified); some apps still crash (including Photoshop 7.0.1); the clock can jitter; and it stops if Mac OS asks for something it does not provide yet. Changes you make while using it are kept on this Mac's disk. Before each New Classic session SheepStation takes an instant snapshot of the disk, so you can revert to how it was before the last New Classic session.".to_string(),
+            available: !nc_locked,
+            disabled_reason: nc_disabled_reason,
+        },
+    ];
+
+    let snap = if is_newworld {
+        profile.newclassic_snapshot.as_ref()
+    } else {
+        None
+    };
+    let snapshot = match snap {
+        Some(s) => NewClassicSnapshotDto {
+            visible: true,
+            can_revert: !is_running,
+            can_delete: !is_running,
+            taken_at: Some(s.taken_at.clone()),
+        },
+        None => NewClassicSnapshotDto {
+            visible: is_newworld && current == NEWCLASSIC,
+            can_revert: false,
+            can_delete: false,
+            taken_at: None,
+        },
+    };
+
+    SystemArchitecturePolicyDto {
+        visible: is_newworld,
+        effective: current.to_string(),
+        choices,
+        newclassic_unavailable_reason: nc_reason.map(str::to_string),
+        requires_256_mb_for_change: requires_256,
+        snapshot,
     }
-    command.env("NS_SLOT_BINARY", emulator);
-    command
 }
 
-/// `sheep boot` for a New Classic launch.
+/// Direct Rust preflight for a New Classic launch: checks executable + bootable HFS/APM system disk.
+pub fn preflight_newclassic(
+    emulator: &str,
+    system_disk: &str,
+) -> Result<(), String> {
+    crate::native_launcher::preflight_newclassic(Path::new(emulator), system_disk)
+}
+
+/// Direct `SheepShaver` launch command for New Classic (`newclassic-product-v0228`).
 ///
-/// Technical: `--system <system disk>` makes the launcher set NS_M18_ATA_IMAGE to the Mac's own
-/// disk file, with no copy (sheep `build_boot_command`, system branch), which the profile's
-/// NS_II_BOOT_DISK_HLE=1 hands to the boot-time `.Disk` driver and its NS_PK_DISK_RW=1 attaches
-/// read-write. The caller must have taken the pre-session snapshot first
-/// (vm::take_newclassic_snapshot); this builder does not. sheep's `--system` also asks for an
-/// empty ATAPI packet drive (NS_M18_ATAPI_DEVICE=1); New Classic registers no ATA/ATAPI device
-/// model (#2851 PK-1), so that request has nothing to configure. No exchange disk, work disks or
-/// native NVRAM handoff is attached: New Classic has no device models to serve them (PK-14).
-/// Plain terms: New Classic runs on this Mac's own disk; the snapshot is the way back.
+/// Technical: `NS_M18_ATA_IMAGE` points directly at the Mac's own disk file, with no copy,
+/// which the profile's `NS_II_BOOT_DISK_HLE=1` hands to the boot-time `.Disk` driver and its
+/// `NS_PK_DISK_RW=1` attaches read-write. The caller must have taken the pre-session snapshot
+/// first (`vm::take_newclassic_snapshot`). No exchange disk, work disks or native NVRAM handoff
+/// is attached: New Classic has no device models to serve them (PK-14).
+#[cfg(test)]
 pub fn build_newclassic_boot_command(
-    sheep: &str,
     emulator: &str,
     system_disk: &str,
     vm_dir: &Path,
     env_vars: Option<&HashMap<String, String>>,
-) -> Command {
+) -> Result<Command, String> {
     build_newclassic_boot_command_with_transport(
-        sheep,
         emulator,
         system_disk,
         vm_dir,
         env_vars,
         crate::vm::ConsoleTransport::Sdl3,
         "",
+        None,
     )
 }
 
 pub fn build_newclassic_boot_command_with_transport(
-    sheep: &str,
     emulator: &str,
     system_disk: &str,
     vm_dir: &Path,
     env_vars: Option<&HashMap<String, String>>,
     transport: crate::vm::ConsoleTransport,
     window_title: &str,
-) -> Command {
-    let mut command = Command::new(sheep);
-    command
-        .args(["boot", "--profile", NEWCLASSIC_PROFILE, "--system", system_disk])
-        .args(["--timeout", "0"])
-        .args(["--", "--setenv"])
-        .arg(format!("HOME={}", vm_dir.to_string_lossy()))
-        .arg("--setenv")
-        .arg(format!(
-            "NS_RPC_DISCOVERY_FILE={}",
-            vm_dir.join("rpc_socket").to_string_lossy()
-        ));
-    match transport {
-        crate::vm::ConsoleTransport::Sdl3 => {
-            command
-                .arg("--setenv")
-                .arg("NS_CONSOLE_MANAGED=1")
-                .arg("--setenv")
-                .arg(format!("NS_CONSOLE_OWNER_PID={}", std::process::id()))
-                .arg("--setenv")
-                .arg("NS_SDL_HIDE_WINDOW=0");
-            if !window_title.is_empty() {
-                command
-                    .arg("--setenv")
-                    .arg(format!("NS_WINDOW_TITLE={window_title}"));
-            }
-        }
-    }
-    command
-        .arg("--prefs")
-        .arg(vm_dir.join("prefs"))
-        .args(["--label", "siliconsheep"])
-        .current_dir(vm_dir)
-        // #39: end-user SheepStation Macs run uncapped without dev-host boot tokens.
-        .env(
-            crate::boot_admission::UNLOCKED_BOOT_ENV.0,
-            crate::boot_admission::UNLOCKED_BOOT_ENV.1,
-        )
-        .env("NS_SLOT_BINARY", emulator)
-        .env("NS_SLOT_BOOTLOG_LINK", vm_dir.join("last_run.log"))
-        .env("NS_SLOT_STREAM_BOOTLOG", "1");
-    if let Some(vars) = env_vars {
-        let mut keys: Vec<_> = vars.keys().collect();
-        keys.sort();
-        for key in keys {
-            let value = &vars[key];
-            if !value.is_empty() {
-                command.arg("--setenv").arg(format!("{}={}", key, value));
-            }
-        }
-    }
-    command
+    boot_flock: Option<&crate::ns_flock::BootFlockLease>,
+) -> Result<Command, String> {
+    crate::native_launcher::build_direct_managed_command(
+        Path::new(emulator),
+        NEWCLASSIC_PROFILE,
+        vm_dir,
+        Some(system_disk),
+        None,
+        false,
+        None,
+        None,
+        false,
+        false,
+        transport,
+        window_title,
+        env_vars,
+        boot_flock,
+    )
 }
 
 #[cfg(test)]
@@ -331,19 +380,44 @@ mod tests {
         let vm_dir = Path::new("/tmp/Test Mac.sheepvm");
         let vars = HashMap::from([("NS_SHEEP_ROM_NEWWORLD_922".to_string(), "/tmp/rom".to_string())]);
         let boot = build_newclassic_boot_command(
-            "sheep", "/bin/SheepShaver", "/tmp/Test Mac.sheepvm/system.dsk", vm_dir, Some(&vars));
-        let argv = args(&boot);
-        assert_eq!(&argv[..5], ["boot", "--profile", NEWCLASSIC_PROFILE, "--system", "/tmp/Test Mac.sheepvm/system.dsk"]);
-        // The real disk, not a per-run copy: the read-write switch lives in the profile, and the
-        // launch path takes the APFS snapshot before building this command.
-        assert!(!argv.iter().any(|a| a == "--media" || a.starts_with("NS_M18_ATA_IMAGE=")));
-        assert!(!argv.iter().any(|a| a.contains("NS_PK_DISK_RW")), "the profile owns it");
-        assert!(!argv.iter().any(|a| a.contains("ATAPI") || a == "--exchange" || a == "--optical"));
-        assert!(argv.windows(2).any(|w| w[0] == "--prefs" && w[1].ends_with("Test Mac.sheepvm/prefs")));
-        assert!(!argv.iter().any(|a| a == "--no-relaunch-on-restart"));
-        assert!(argv.iter().any(|a| a == "NS_SHEEP_ROM_NEWWORLD_922=/tmp/rom"));
-        let preflight = build_newclassic_preflight_command(
-            "sheep", "/bin/SheepShaver", "/tmp/Test Mac.sheepvm/system.dsk", Some(&vars));
-        assert_eq!(args(&preflight), ["preflight", "--profile", NEWCLASSIC_PROFILE, "--system", "/tmp/Test Mac.sheepvm/system.dsk"]);
+            "/bin/SheepShaver",
+            "/tmp/Test Mac.sheepvm/system.dsk",
+            vm_dir,
+            Some(&vars),
+        )
+        .unwrap();
+        assert_eq!(boot.get_program(), "/bin/SheepShaver");
+        assert_eq!(
+            args(&boot),
+            ["--config", "/tmp/Test Mac.sheepvm/prefs"]
+        );
+        let envs: HashMap<String, Option<String>> = boot
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("NS_M18_ATA_IMAGE").and_then(|v| v.as_deref()),
+            Some("/tmp/Test Mac.sheepvm/system.dsk")
+        );
+        assert_eq!(
+            envs.get("NS_II_BOOT_DISK_HLE").and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            envs.get("NS_PK_DISK_RW").and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        assert!(!envs.contains_key("NS_M18_ATAPI_DEVICE"));
+        assert!(!envs.contains_key("NS_M18_ATAPI_IMAGE"));
+        assert!(!envs.contains_key("NS_M18_ATA_SLAVE_IMAGE"));
+        assert_eq!(
+            envs.get("NS_SHEEP_ROM_NEWWORLD_922").and_then(|v| v.as_deref()),
+            Some("/tmp/rom")
+        );
     }
 }

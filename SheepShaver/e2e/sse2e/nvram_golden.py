@@ -81,9 +81,15 @@ def service_packet(packet: dict, *, nonce: str, vm_id: str, expected_on: bool) -
                 or (value != "00000000") != expected_on):
             raise ValueError("native service contradicts the golden route")
         if (not isinstance(sample.get("snapshotNonce"), str) or not sample["snapshotNonce"]
-                or not isinstance(sample.get("bootLog"), str)
-                or not Path(sample["bootLog"]).is_absolute()
-                or Path(sample["bootLog"]).name != "boot.log"):
+                or not isinstance(sample.get("bootLog"), str)):
+            raise WitnessUnmeasured("native service omitted its snapshot/run binding")
+        boot_path = Path(sample["bootLog"])
+        direct_rust_log = (
+            boot_path.parent.name == "logs"
+            and boot_path.suffix == ".log"
+            and boot_path.parent.parent.name == vm_id
+        )
+        if not boot_path.is_absolute() or (boot_path.name != "boot.log" and not direct_rust_log):
             raise WitnessUnmeasured("native service omitted its snapshot/run binding")
     if samples[0]["snapshotNonce"] == samples[1]["snapshotNonce"]:
         raise WitnessUnmeasured("native service reused its old request or emulator generation")

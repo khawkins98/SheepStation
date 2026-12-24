@@ -15,7 +15,7 @@ For quick answers (also readable offline inside the app via **Help → SheepStat
 [FAQ](../docs/FAQ.md).
 
 **Jump to:** [Install and open](#install-and-open-the-app) · [Create your first VM](#create-your-first-vm) ·
-[Guest Tools 12](#guest-tools) · [UnClassic (Linux apps)](#unclassic-debian-13-linux-apps) ·
+[Guest Tools](#guest-tools) · [Automation (MCP)](#automation-mcp) · [UnClassic (Linux apps)](#unclassic-debian-13-linux-apps) ·
 [Files, snapshots & windows](#files-settings-and-recovery) · [Sound, mic & camera](#sound-microphone-camera-and-startup-chime) ·
 [Networking & SheepSSL](#networking-and-appletalk) · [Common remedies](#common-remedies)
 
@@ -24,7 +24,7 @@ For quick answers (also readable offline inside the app via **Help → SheepStat
 Download the file ending in `-macos-arm64.zip` from [SheepStation releases](https://github.com/khawkins98/SheepStation/releases?q=SheepStation+v1),
 unzip it and move **SheepStation.app** to Applications.
 
-A release app carries its own emulator engine, libraries and Python, so it needs no source
+A release app carries its own emulator engine and libraries, so it needs no source
 checkout or Homebrew. It is arm64-only and needs macOS 26.2 or later (see the
 [release notes](../docs/RELEASE-NOTES.md#what-works)). To build the app yourself, see
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
@@ -338,7 +338,7 @@ If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-cl
 
 When opened automatically on first start (`Start Setup`), the wizard leaves **Network Check**,
 **Shared Folder Helper**, and optional extras unchecked by default; opening **Setup Guest Tools**
-manually checks its full default set. In **Guest Tools 12**, click a tool name or use Up and Down
+manually checks its full default set. In **Guest Tools 14**, click a tool name or use Up and Down
 to read its description beneath the list without changing checkboxes. Press Space or click a
 checkbox to toggle a tool. **Clear All** lets you start with one tool. **Defaults** restores the
 choices for the way you opened the wizard.
@@ -362,18 +362,18 @@ If you cancel startup, the drive is in use, or the
 option is unavailable (for example, on an imported Mac), use the drive menu when ready.
 
 **Insert Guest Tools** (**Devices → Optical Drive → Insert Guest Tools** in the running Mac window,
-or **Mac Settings → CD/DVD**) puts the *SheepStation Guest Tools 12* disc in a running Mac. It is
+or **Mac Settings → CD/DVD**) puts the *SheepStation Guest Tools* disc in a running Mac. It is
 enabled only while the Mac is running, its drive is empty, and the **UnClassic** volume does not
 occupy the second disk slot. Otherwise the menu explains why the option is disabled. (When **Finish
 Installation** queues Guest Tools setup with an UnClassic Mac, SheepStation automatically defers the
 UnClassic volume for that startup.)
 SheepStation removes Guest Tools from the boot configuration before the next start so the ROM boots
 from the hard disk. The disc carries a generated top-level `Read Me`, `Setup Guest Tools` (the
-guided wizard app), `Guest Tools Index`, and one folder for each of its **15 components**:
+guided wizard app), `Guest Tools Index`, and one folder for each of its **17 components** (16 wizard entries):
 **Direct Pointer**, **Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
 **SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**,
 **Shared Folder Helper**, **Desktop Setup**, **Guest System Report**, **System Preset**,
-**Get Classic Software**, **SheepStation Settings**, and **SheepStation Dock**.
+**Get Classic Software**, **SheepStation Settings**, **SheepStation Dock**, **SheepStation Agent**, and **Hosted OpenGL**.
 
 - **Direct Pointer** installs the `SheepStation Pointer` extension into `System Folder:Extensions`
   so your host macOS cursor tracks 1-to-1 inside Mac OS 9 without relative-mouse capture (requires
@@ -412,6 +412,11 @@ guided wizard app), `Guest Tools Index`, and one folder for each of its **15 com
   zero extensions or INITs.
 - **SheepStation Dock:** optional floating classic dock for Mac OS 9 giving quick access to your
   pinned apps and desktop items without modifying the System Folder.
+- **SheepStation Agent:** optional background-only login helper for cooperative host-driven
+  automation (`open`, `activate`, `quit`, and listing Finder windows). Opt-in only (unchecked by
+  default in Setup Guest Tools); only responds when the host explicitly arms the session
+  (`NS_GUEST_AGENT_ARM=1` and a per-session nonce). To reverse, delete **SheepStation Agent** from
+  `System Folder:Startup Items` or re-run **Setup Agent** and choose **Remove**.
 
 When a newer app ships an updated Guest Tools disc or component, the Optical Drive menu shows
 **Insert Guest Tools (Update Available)** and **Mac Settings → CD/DVD** shows an **Update
@@ -712,7 +717,7 @@ best effort and not a safety filter; see
     non-rectangular clips fall back transparently to stock Color QuickDraw), desktop and widescreen
     resolutions (filtered for BAR0 and classic 14-bit PixMap pitch), custom startup sizes,
     **Available Resolutions**, **Follow Window Size** on by default, and optional **Hosted OpenGL
-    Preview** (default Off, via Guest Tools v13 or the standalone `Hosted OpenGL Setup.iso` recovery
+    Preview** (default Off, via Guest Tools 14 or the standalone `Hosted OpenGL Setup.iso` recovery
     disc; SheepRazor v0.2.2 by Isaac Braud, GPL-2.0-or-later, with reversible backup/restore of
     Apple's `OpenGLLibrary`). **Hosted OpenGL Preview** accelerates OpenGL 1.1 / AGL titles (such as
     Quake III Arena, GLTron, and CINEBENCH) on SDL3 GPU/Metal and pauses saved-session snapshots
@@ -765,6 +770,39 @@ controls directly: on MacBooks without a numeric keypad, use its keypad-free **L
 **PowerBook** layout, and use **Mute Sound** when needed so guest speech and VoiceOver do not talk
 over each other (workflow notes from Edward Mendelson's `macos9osx.html`; full details in
 [VoiceOver and outSPOKEN 9.0 in the FAQ](../docs/FAQ.md#how-do-voiceover-and-outspoken-90-work-with-sheepstation)).
+
+## Automation (MCP)
+
+SheepStation provides an opt-in local **Automation (MCP)** server so paired desktop MCP clients
+(such as Claude Desktop, Cursor, or Codex) can observe or drive a running Mac only with your
+explicit consent.
+
+- **Off by default:** Fresh installs and upgraded libraries start with **Allow automation (MCP)**
+  turned off for every Mac. No listener or socket exists while it is off.
+- **Local-only pairing:** Open **SheepStation → Settings… → Automation (MCP)** and click **Pair
+  New Client…** to issue a one-time pairing token (`ssmcp_v1_...`) for
+  `SheepStation.app/Contents/MacOS/mcp-stdio-bridge`. Connections stay strictly on a private
+  user-only (`0600`) Unix domain socket (never a TCP or network port).
+- **Per-capability consent and data risks:** Enabling **Allow automation (MCP)** in **Mac Settings
+  → Automation (MCP)** lets paired clients ask permission per capability: **Observe UI structure**
+  (window titles, menus, controls, process list), **Share screen content** (kept separate because
+  screen images can contain open documents or private text), **Control keyboard and mouse**, **Run
+  Guest Agent actions** (`open`, `activate`, `quit`, and listing Finder windows), and **Control Mac
+  lifecycle** (pause, snapshot, restart, shut down). Choose **Deny**, **Deny for This Session**,
+  **Allow This Session**, or **Always Allow**. All host filesystem paths are redacted from replies,
+  and dev-only memory/register tools are compiled out of release builds.
+- **Visible indicator and user priority:** When a client holds control or screen sharing, the Mac
+  shows **Remote Control active** with a **Stop Control** button and a `[Remote Control: <Client>]`
+  window-title indicator. Moving the mouse or pressing keys in the running Mac window immediately
+  pauses client control.
+- **Audit log and revocation:** **SheepStation → Settings… → Automation (MCP)** logs every tool
+  call and refusal across restarts (filter by client or Mac, **Export as Text…**, or **Clear
+  Log…**). Revoking a client, clicking **Revoke All Clients…**, or switching **Allow automation
+  (MCP)** off disconnects active sessions immediately.
+- **Optional Guest Agent component:** Host-side MCP tools activate immediately if toggled on while a
+  Mac is running, while **SheepStation Agent** (opt-in in Guest Tools, unchecked by default) arms at
+  the next Restart of that Mac (`NS_GUEST_AGENT_ARM=1`). To remove the agent from Mac OS 9, delete
+  `SheepStation Agent` from `System Folder:Startup Items` or run **Setup Agent** and choose **Remove**.
 
 ## Common remedies
 

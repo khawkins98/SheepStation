@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import mainTs from "../main.ts?raw";
+import libraryActionsTs from "../library/library-actions.ts?raw";
+import mediaModalsTs from "../library/media-modals.ts?raw";
+import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
+import macSettingsTs from "../settings-window/mac-settings.ts?raw";
+import wizardViewTs from "../wizard/wizard-view.ts?raw";
 import {
   activeWritableCount,
   formatVolumeSize,
@@ -349,26 +354,27 @@ describe("a disk Mac OS took onto a drive and never mounted", () => {
   });
 });
 
-describe("main.ts Console Work Disk status & S4 copy wiring (#3514)", () => {
+describe("Console Work Disk status & S4 copy wiring (#3514)", () => {
   it("routes Console Work Disk status through volumeStateLabel instead of raw present", () => {
-    const fnStart = mainTs.indexOf("function workDiskStatusText(");
+    const fnStart = mediaModalsTs.indexOf("export function workDiskStatusText(");
     expect(fnStart).toBeGreaterThan(-1);
-    const fnEnd = mainTs.indexOf("\nfunction ", fnStart + 1);
-    const fnBody = mainTs.slice(fnStart, fnEnd);
+    const fnEnd = mediaModalsTs.indexOf("\nexport function ", fnStart + 1);
+    const fnBody = mediaModalsTs.slice(fnStart, fnEnd);
     expect(fnBody).toContain("volumeStateLabel(");
-    expect(mainTs).toContain('data-device="work-disk"');
-    expect(mainTs).toContain("workDiskStatusText(vm, isRunning)");
-    expect(mainTs).not.toContain('workDiskVolume(vm.id)?.present ? "On this Mac" : "Not attached"');
+    expect(consoleControllerTs).toContain('data-device="work-disk"');
+    expect(consoleControllerTs).toContain("workDiskStatusText(vm, isRunning)");
+    expect(consoleControllerTs).not.toContain('workDiskVolume(vm.id)?.present ? "On this Mac" : "Not attached"');
   });
 
-  it("uses releaseChord, Mac Settings routes, discLabelFor summary, and fixed Removable Disk grammar in main.ts", () => {
-    expect(mainTs).not.toContain("Ctrl-F5");
-    expect(mainTs).not.toContain("Configure → Display");
-    expect(mainTs).not.toContain("Create an Removable Disk?");
-    expect(mainTs).toContain("releaseChord(hotkeyPref)");
-    expect(mainTs).toContain("Mac Settings → Display");
-    expect(mainTs).toContain("Create a Removable Disk?");
-    expect(mainTs).toContain("hardwareSummary(vm, section, discLabelFor)");
+  it("uses releaseChord, Mac Settings routes, discLabelFor summary, and fixed Removable Disk grammar", () => {
+    const allSources = `${mainTs}\n${libraryActionsTs}\n${mediaModalsTs}\n${consoleControllerTs}\n${macSettingsTs}\n${wizardViewTs}`;
+    expect(allSources).not.toContain("Ctrl-F5");
+    expect(allSources).not.toContain("Configure → Display");
+    expect(allSources).not.toContain("Create an Removable Disk?");
+    expect(libraryActionsTs).toContain("releaseChord(hotkeyPref)");
+    expect(wizardViewTs).toContain("Mac Settings → Display");
+    expect(libraryActionsTs).toContain("Create a Removable Disk?");
+    expect(macSettingsTs).toContain("hardwareSummary(vm, section, discLabelFor)");
   });
 });
 

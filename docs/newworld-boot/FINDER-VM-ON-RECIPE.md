@@ -67,8 +67,9 @@ below covers only what **this** recipe needs.
 
 ⛔ **The venv is NOT in a fresh worktree, and §1.3 will not run without it.**
 `SheepShaver/e2e/.gitignore` line 1 is `.venv/`, so a new checkout has none, and §1.3's
-`SheepShaver/e2e/.venv/bin/python` dies `exit 127`. `ss-visual-capture.py` genuinely needs it — it
-imports `sse2e.vnc`, which needs `vncdotool`. Build the venv in the same pass; `make e2e-setup`
+`SheepShaver/e2e/.venv/bin/python` dies `exit 127`. `e2e` uses `shm`/`RpcConsole` by default, while
+`ss-visual-capture.py` / `sse2e.vnc` only use `vncdotool` if installed optionally for legacy VNC
+capture (and still require the venv for `sse2e`/Pillow). Build the venv in the same pass; `make e2e-setup`
 owns it (`SheepShaver/Makefile`, target `e2e/.venv/.installed`). Measured 2026-09-19: an agent hit
 the `127` **after** its seventh load-gate attempt finally passed, i.e. after ~50 minutes of
 refusals, and had to start the wait over.
@@ -882,7 +883,7 @@ own until someone pre-registers one.
 
 ### 6.2 The scorer
 
-[`SheepShaver/tools/ss-vmon-census.py`](../../SheepShaver/tools/ss-vmon-census.py) implements §6.1.
+[`SheepShaver/tools/ss-vmon-census.py`](../../SheepShaver/tools/diagnostics/ss-vmon-census.py) implements §6.1.
 It reads the reference env from this file's §1.3 block at run time, so an edit to §1.3 changes what
 counts. Every rate line prints `recipe_env_fp`, which names the §1.3 it was computed against.
 
@@ -892,7 +893,7 @@ python3 SheepShaver/tools/ss-vmon-census.py classify "$(SheepShaver/tools/ns-dum
 ```
 
 With nothing admitted, it prints `RATE …: REFUSED -- admitted=0` and exits 3. Its offline tests,
-[`test_vmon_census.py`](../../SheepShaver/tools/test_vmon_census.py), run in `make test-tools-ci`.
+[`test_vmon_census.py`](../../SheepShaver/tools/tests/test_vmon_census.py), run in `make test-tools-ci`.
 
 ### 6.3 The census on 2026-09-24
 

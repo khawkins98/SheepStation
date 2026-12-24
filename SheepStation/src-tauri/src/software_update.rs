@@ -105,8 +105,6 @@ pub fn load_receipt(vm_dir: &Path) -> Result<Option<ScheduleReceipt>, String> {
 }
 
 #[cfg(test)]
-thread_local! { static TEST_SCRIPT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
-#[cfg(test)]
 thread_local! { static PUBLICATION_FAULT: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) }; }
 #[cfg(test)]
 fn publication_fault(stage: &str) -> std::io::Result<()> {
@@ -262,64 +260,45 @@ pub fn next_receipt(prev: &ScheduleReceipt, outcome: &EditOutcome, disk: &str, n
     next
 }
 
-/// The bundled script: beside the bundled `sheep` launcher's tree, else the checkout's copy.
-pub fn script_path() -> Result<PathBuf, String> {
-    #[cfg(test)]
-    if let Some(path) = TEST_SCRIPT.with(|p| p.borrow().clone()) { return Ok(path); }
-    let script = crate::find_sheep_cli()
-        .and_then(|sheep| {
-            Path::new(&sheep).parent().and_then(Path::parent)
-                .map(|root| root.join("e2e/sse2e/guest_software_update.py"))
-        })
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/e2e/sse2e/guest_software_update.py")
-        });
-    if script.is_file() {
-        Ok(script)
-    } else {
-        Err(format!("The Software Update helper is missing ({}). Reinstall SheepStation.", script.display()))
-    }
-}
-
-/// Run `read` or `disable` on `image`. The caller owns the stopped-and-leased precondition.
+/// Run `read` or `disable` on `image` via pure-Rust `guest_su_editor`.
 #[cfg(test)]
 fn run_tool(action: &str, image: &Path) -> EditOutcome {
-    let script = match script_path() {
-        Ok(script) => script,
-        Err(detail) => return EditOutcome::Refused { detail },
-    };
-    match std::process::Command::new(crate::python_runtime::interpreter())
-        .arg("-I").arg(script).arg(action).arg("--image").arg(image)
-        .output()
-    {
-        Ok(out) => parse_tool_output(out.status.success(), &String::from_utf8_lossy(&out.stdout)),
-        Err(e) => EditOutcome::Refused { detail: format!("could not start the Software Update helper: {e}") },
+    if action == "disable" {
+        let prep = match crate::guest_su_editor::transaction(image, "prepare", None) {
+            Ok(v) => v,
+            Err(detail) => return EditOutcome::Refused { detail },
+        };
+        if let Some(tok) = prep["absent"].as_str() {
+            return EditOutcome::Absent {
+                token: tok.into(),
+                reason: prep["reason"].as_str().unwrap_or("").into(),
+            };
+        }
+        let plan = prep["plan"].clone();
+        if let Err(detail) = crate::guest_su_editor::transaction(image, "apply", Some(&plan)) {
+            return EditOutcome::Refused { detail };
+        }
+        return parse_tool_output(
+            true,
+            &serde_json::json!({"ok": true, "receipt": plan}).to_string(),
+        );
+    }
+    EditOutcome::Refused {
+        detail: format!("unsupported test action {action}"),
     }
 }
 
-/// The ACTUAL helper command inherits this operation's same close-only lease. If the app
-/// dies, Python keeps exclusion through write/sync/readback; no new owner can overlap it.
-fn run_operation(action: &str, image: &Path, plan: Option<&serde_json::Value>,
-    lease: &crate::vm::StorageLock, vm_dir: &Path) -> Result<serde_json::Value, String> {
-    use std::io::Write;
-    let mut cmd = std::process::Command::new(crate::python_runtime::interpreter());
-    cmd.arg("-I").arg(script_path()?).arg(action).arg("--image").arg(image)
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let fd = lease.inherit_for_command(&mut cmd).map_err(|e| e.to_string())?;
-    cmd.arg("--lease-fd").arg(fd.to_string()).arg("--lease-path").arg(vm_dir.join(".storage.lock"));
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Some(plan) = plan {
-        // Closing stdin also on error lets a surviving helper fail closed instead of waiting.
-        let write = child.stdin.take().unwrap().write_all(&serde_json::to_vec(plan).map_err(|e| e.to_string())?);
-        if let Err(e) = write { return Err(e.to_string()); }
-    } else { drop(child.stdin.take()); }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    if !out.status.success() || value["ok"] != true {
-        return Err(value["error"].as_str().unwrap_or("setting helper failed").chars().take(300).collect());
-    }
-    Ok(value)
+/// Run `prepare`, `apply`, or `recover` directly inside the caller's `StorageLock`
+/// via pure-Rust `guest_su_editor` (zero Python subprocesses).
+fn run_operation(
+    action: &str,
+    image: &Path,
+    plan: Option<&serde_json::Value>,
+    lease: &crate::vm::StorageLock,
+    vm_dir: &Path,
+) -> Result<serde_json::Value, String> {
+    lease.owns_bundle(vm_dir).map_err(|e| e.to_string())?;
+    crate::guest_su_editor::transaction(image, action, plan)
 }
 
 /// One operation; the injected runner/publication seam is also exercised by fault tests.
@@ -491,11 +470,7 @@ pub fn parse_read_output(exit_ok: bool, stdout: &str) -> Option<(Vec<String>, St
 }
 
 fn read_tool(image: &Path) -> Option<(Vec<String>, String)> {
-    let script = script_path().ok()?;
-    let out = std::process::Command::new(crate::python_runtime::interpreter())
-        .arg("-I").arg(script).arg("read").arg("--image").arg(image)
-        .output().ok()?;
-    parse_read_output(out.status.success(), &String::from_utf8_lossy(&out.stdout))
+    crate::guest_su_editor::read_schedule(image).ok().flatten()
 }
 
 /// The offer for one Mac, or None. Takes and releases the storage lease around the read, so a

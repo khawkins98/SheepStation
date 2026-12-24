@@ -507,7 +507,12 @@ def test_default_disk_is_normalized_v2_master():
 
 
 def test_optional_relaunch_has_distinct_exact_ledger_artifact():
-    text = Path(__import__("run_photoshop_smoke").__file__).read_text()
+    from sse2e import photoshop_workload
+    text = (
+        Path(__import__("run_photoshop_smoke").__file__).read_text()
+        + "\n"
+        + Path(photoshop_workload.__file__).read_text()
+    )
     assert "NS_E2E_PHOTOSHOP_RELAUNCH" in text
     assert "jit-phase-relaunch.json" in text
     assert "same-boot-first-nonmodal-ui" in text
@@ -550,7 +555,12 @@ def test_native_map_can_attribute_filter_boundary_sample():
 
 
 def test_filter_profile_has_an_exact_distinct_artifact():
-    text = Path(__import__("run_photoshop_smoke").__file__).read_text()
+    from sse2e import photoshop_workload
+    text = (
+        Path(__import__("run_photoshop_smoke").__file__).read_text()
+        + "\n"
+        + Path(photoshop_workload.__file__).read_text()
+    )
     assert "NS_E2E_PHOTOSHOP_FILTER_PROFILE" in text
     assert "NS_E2E_PHOTOSHOP_FILTER_TIMEOUT" in text
     assert 'artifacts / "jit-filter-phase-profile.json"' in text
@@ -571,7 +581,12 @@ def test_declared_treatment_has_only_slot_runner_as_overlay_owner():
 
 
 def test_photoshop_quit_answers_modal_before_reissuing_command_q():
-    text = Path(__import__("run_photoshop_smoke").__file__).read_text()
+    from sse2e import photoshop_workload
+    text = (
+        Path(__import__("run_photoshop_smoke").__file__).read_text()
+        + "\n"
+        + Path(photoshop_workload.__file__).read_text()
+    )
     assert "photoshop_modal = any(" in text
     assert 'vnc.key("enter")' in text
     assert "elif not photoshop_modal and now >= next_quit" in text
@@ -971,6 +986,9 @@ def test_clean_disk_pass_path_writes_verdict(monkeypatch, tmp_path):
         def start(self):
             pass
 
+        def attach_console(self, timeout=15.0, *, guarded=True):
+            return FakeVnc(self.vnc_port())
+
     class FakeVnc:
         def __init__(self, port):
             self.port = port
@@ -1139,6 +1157,9 @@ def test_clean_disk_preparation_carries_no_expected_failure(monkeypatch, tmp_pat
 
         def start(self):
             pass
+
+        def attach_console(self, timeout=15.0, *, guarded=True):
+            return FakeVnc(self.vnc_port())
 
     class FakeVnc:
         def __init__(self, port):
@@ -1361,6 +1382,9 @@ def test_witness_main_constructs_real_slot_command_and_records_applied(
 
         def vnc_port(self):
             return 0  # Stop before guest/VNC work; command construction was real.
+
+        def attach_console(self, *_args, **_kwargs):
+            raise RuntimeError("emulator did not expose VNC during boot")
 
         def report_log(self, *_args, **_kwargs):
             return None
@@ -2322,6 +2346,9 @@ def test_coherent_vmon_lifecycle_wires_profile_env_admission_document_and_dserr(
         def vnc_port(self):
             return 5901
 
+        def attach_console(self, timeout=15.0, *, guarded=True):
+            return FakeVncClient(self.vnc_port())
+
         def log_text(self):
             return self._log
 
@@ -2888,6 +2915,9 @@ def test_vm_off_arm_pins_explicit_hybrid_and_scores_the_policy(monkeypatch, tmp_
 
         def log_text(self):
             return PINNED + "\nclean shutdown\n"
+
+        def attach_console(self, timeout=15.0, *, guarded=True):
+            return FakeVnc(self.vnc_port())
 
     class FakeVnc:
         def __init__(self, port):
@@ -3760,6 +3790,7 @@ def test_exercise_document_filter_open_uses_guest_walk_path(monkeypatch, tmp_pat
     from pathlib import Path
     from types import SimpleNamespace
     import run_photoshop_smoke as smoke
+    import sse2e.photoshop_workload as photoshop_workload
 
     fixture = Path("/Users/Shared/NewSheep/Photoshop Bench/NewSheep Filter Bench.tif")
     monkeypatch.setenv("NS_E2E_PHOTOSHOP_FILTER", "1")
@@ -3768,6 +3799,7 @@ def test_exercise_document_filter_open_uses_guest_walk_path(monkeypatch, tmp_pat
     monkeypatch.setattr(smoke, "FILTER_FIXTURE_HOST", fixture)
     monkeypatch.setattr(Path, "is_file", lambda self: self == fixture)
     monkeypatch.setattr(smoke, "file_sha256", lambda _p: "deadbeef")
+    monkeypatch.setattr(photoshop_workload, "file_sha256", lambda _p: "deadbeef")
     monkeypatch.setattr(smoke.Image, "open", lambda _p: nullcontext(SimpleNamespace(size=(4096, 4096))))
     monkeypatch.setattr(smoke, "_capture_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(smoke, "_capture_settled_filter_canvas", lambda *_a, **_kw: {"samples": 1})

@@ -235,7 +235,11 @@ def test_slot_runner_places_emulator_args_after_slot_wrapper_args(tmp_path, monk
     runner.start()
 
     first_separator = captured.index("--")
-    assert captured[first_separator - 2:first_separator] == ["--env", "NS_TEST_PROBE=1"]
+    assert captured[first_separator - 6:first_separator] == [
+        "--env", "NS_TEST_PROBE=1",
+        "--env", f"NS_CONSOLE_OWNER_PID={benchmark.os.getpid()}",
+        "--env", "NS_CONSOLE_MANAGED=1",
+    ]
     assert captured[first_separator:] == [
         "--", TEST_BOOT_ARG, "--slot", "3", "--exclusive", "--", "--mousebus", "adb",
     ]
@@ -977,6 +981,8 @@ def benchmark_run(owned_slot, monkeypatch, tmp_path):
 @pytest.mark.parametrize("fail_receipt", [False, True])
 def test_benchmark_runner_classifies_action_refusal(
         benchmark_run, owned_slot, monkeypatch, capsys, scenario, code, verdict, fail_receipt):
+    monkeypatch.setenv("NS_E2E_CONSOLE_TRANSPORT", "vnc")
+    monkeypatch.setattr(benchmark_run.runner, "console_transport", "vnc")
     trigger, state = action_exit_scenario(owned_slot, scenario, monkeypatch)
     connects = []
     def vnc(port):

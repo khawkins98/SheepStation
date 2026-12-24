@@ -49,6 +49,19 @@ enum MachineSheepStationDisplayAccel {
 // absent: they may control capture, but they must not become inputs to guest-
 // visible machine construction. The bitset covers the reviewed graduated-gate
 // catalog exposed below; named accessors keep callers independent of its shape.
+enum MachineSwitchSource {
+	MACHINE_SWITCH_DEFAULT = 0,
+	MACHINE_SWITCH_ON_ENV  = 1,
+	MACHINE_SWITCH_OFF_ENV = 2,
+	MACHINE_SWITCH_REFUSED = 3
+};
+
+struct MachineSwitchPolicy {
+	bool enabled;
+	MachineSwitchSource source;
+	char raw_value[32];
+};
+
 struct MachineConfig {
 	MachineProfile profile;
 	uint64_t graduated_gate_bits;
@@ -62,7 +75,66 @@ struct MachineConfig {
 	MachineFormFactor form_factor;
 	bool sheepstation_display;
 	MachineSheepStationDisplayAccel sheepstation_display_accel;
+	bool dev_ata;
+	bool dev_atapi;
+	MachineSwitchPolicy ata_per_device_intrq;
+	MachineSwitchPolicy ata_power_cmds;
+	MachineSwitchPolicy atapi_dma;
+	MachineSwitchPolicy ata_disk_dma;
+	bool ata_driver_overlay;
+	MachineSwitchPolicy atapi_pacing;
+	bool ofci_display;
+	bool display_pci;
+	bool pci_scan;
+	bool ofci_compat_drivers;
+	bool keylargo_ata_parcel;
+	bool cofb_parcel;
+	bool ofci_escc_topology;
+	bool ofci_claim_topdown;
+	bool disk_bootdev;
+	bool disk_serve;
+	bool ndrv_stage1;
+	bool ofci_paths;
+	bool ii_boot_disk_startlib;
+	bool video_inline_escape;
+	char claim_base_raw[32];
+	char video_aapl_interrupts[32];
+	char ofci_bootpath[256];
+	char disk_iso_path[1024];
+	bool guest_agent_armed;
+	char guest_agent_nonce[33];
 };
+
+// Pure helpers + latched accessors for ATA/ATAPI and OF-CI config switches.
+extern MachineSwitchPolicy MachineAtaPerDeviceIntrqPolicy(void);
+extern MachineSwitchPolicy MachineAtaPowerCmdsPolicy(void);
+extern MachineSwitchPolicy MachineAtapiDmaPolicy(void);
+extern MachineSwitchPolicy MachineAtaDiskDmaPolicy(void);
+extern MachineSwitchPolicy MachineAtapiPacingPolicy(void);
+extern bool MachineDevAtaEnabled(void);
+extern bool MachineDevAtapiEnabled(void);
+extern bool MachineAtapiDmaEnabled(void);
+extern bool MachineAtaDiskDmaEnabled(void);
+extern bool MachineAtaDriverOverlayEnabled(void);
+extern bool MachineAtapiPacingEnabled(void);
+extern bool MachineOfciDisplayEnabled(void);
+extern bool MachineDisplayPciEnabled(void);
+extern bool MachinePciScanEnabled(void);
+extern bool MachineOfciCompatDriversEnabled(void);
+extern bool MachineKeylargoAtaParcelEnabled(void);
+extern bool MachineCofbParcelEnabled(void);
+extern bool MachineOfciEsccTopologyEnabled(void);
+extern bool MachineOfciClaimTopdownEnabled(void);
+extern bool MachineDiskBootdevEnabled(void);
+extern bool MachineDiskServeEnabled(void);
+extern bool MachineNdrvStage1Enabled(void);
+extern bool MachineOfciPathsEnabled(void);
+extern bool MachineIiBootDiskStartlibEnabled(void);
+extern bool MachineVideoInlineEscapeEnabled(void);
+extern const char *MachineClaimBaseRaw(void);
+extern const char *MachineVideoAaplInterruptsRaw(void);
+extern const char *MachineOfciBootpathRaw(void);
+extern const char *MachineDiskIsoPathRaw(void);
 
 typedef const char *(*MachineConfigEnvLookup)(const char *name, void *opaque);
 
@@ -322,6 +394,15 @@ extern bool MachineUsesMMIOBus(void);
 // Pure decision function for the above (unit-tested standalone; no emulator deps).
 // env_mmio_bus is the value of NS_MMIO_BUS (may be NULL).
 extern bool MachineUsesMMIOBusParse(MachineProfile p, const char *env_mmio_bus);
+
+// #159 C2: Cooperative Guest Agent config resolution (default OFF unless
+// NS_GUEST_AGENT_ARM=1 and NS_GUEST_AGENT_NONCE is 32 lowercase hex chars).
+extern void MachineGuestAgentResolve(const char *env_arm,
+                                     const char *env_nonce,
+                                     bool *out_armed,
+                                     char out_nonce[33]);
+extern bool MachineGuestAgentArmed(void);
+extern const char *MachineGuestAgentNonce(void);
 
 // M11: framebuffer aperture state (set by main_unix.cpp at init time).
 // ns_m11_fb:        NS_M11_FB=1 gate is active.

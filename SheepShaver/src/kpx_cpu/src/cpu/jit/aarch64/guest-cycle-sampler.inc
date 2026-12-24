@@ -25,7 +25,6 @@
  * Always defined so PPC_JIT_STANDALONE_HARNESS builds cleanly without ppc-cpu.cpp. */
 extern "C" void * volatile gs_regs_ptr = nullptr;
 
-namespace {
 /* Compile-time 68k r24 (PPCR_GPR(24) == offset 96) location inside in_arena_emulator blocks. */
 #ifndef GS_R24_LOC_DEFINED
 #define GS_R24_LOC_DEFINED 1
@@ -38,6 +37,8 @@ enum GsR24Loc : uint8_t {
 };
 #endif
 
+#ifndef GS_R24_TYPES_DEFINED
+#define GS_R24_TYPES_DEFINED 1
 struct GsR24Span {
 	uint32_t lo;   /* inclusive byte offset from block code_start */
 	uint32_t hi;   /* exclusive byte offset from block code_start */
@@ -45,22 +46,24 @@ struct GsR24Span {
 	uint8_t  pad[3];
 };
 static_assert(sizeof(GsR24Span) == 12, "r24 span wire layout");
+#endif
 
-static int gs_armed_state = -1;            /* -1 unknown, 0 off, 1 armed */
-static bool gs_r24_test_capture = false;   /* selftest-only capture with sampler dir unset */
+int gs_armed_state = -1;            /* -1 unknown, 0 off, 1 armed */
+bool gs_r24_test_capture = false;   /* selftest-only capture with sampler dir unset */
 static bool gs_r24_block_active = false;
 static const uint32_t *gs_r24_code_start = nullptr;
 static uint32_t gs_r24_open_off = 0;
 static uint8_t gs_r24_cur_loc = GS_R24_NONE;
 static int gs_r24_pending_reg = -1;
 static std::vector<GsR24Span> gs_r24_tmp_spans;
-static std::vector<GsR24Span> gs_r24_last_spans;
-static uint32_t gs_r24_last_code_bytes = 0;
-static uint64_t gs_dropped_spans = 0, gs_bad_spans = 0;
+std::vector<GsR24Span> gs_r24_last_spans;
+uint32_t gs_r24_last_code_bytes = 0;
+static uint64_t gs_dropped_spans = 0;
+uint64_t gs_bad_spans = 0;
 
-static bool gs_armed();
+bool gs_armed();
 
-static void gs_r24_block_abort(void)
+void gs_r24_block_abort(void)
 {
 	gs_r24_block_active = false;
 	gs_r24_code_start = nullptr;
@@ -70,7 +73,7 @@ static void gs_r24_block_abort(void)
 	gs_r24_tmp_spans.clear();
 }
 
-static void gs_r24_block_begin(const uint32_t *code_start, bool in_arena)
+void gs_r24_block_begin(const uint32_t *code_start, bool in_arena)
 {
 	gs_r24_block_abort();
 	if (!in_arena || (!gs_armed() && !gs_r24_test_capture))
@@ -82,11 +85,11 @@ static void gs_r24_block_begin(const uint32_t *code_start, bool in_arena)
 	gs_r24_pending_reg = -1;
 }
 
-static void gs_r24_set(uint8_t new_loc)
+void gs_r24_set(JitCompilerState &jit, uint8_t new_loc)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
-	const uint32_t off = (uint32_t)((uintptr_t)jit_code_ptr - (uintptr_t)gs_r24_code_start);
+	const uint32_t off = (uint32_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)gs_r24_code_start);
 	if (new_loc == gs_r24_cur_loc)
 		return;
 	if (off == gs_r24_open_off) {
@@ -108,7 +111,7 @@ static void gs_r24_set(uint8_t new_loc)
 	}
 }
 
-static void gs_r24_note_evict(int ppc_reg)
+void gs_r24_note_evict(JitCompilerState &jit, int ppc_reg)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
@@ -116,19 +119,19 @@ static void gs_r24_note_evict(int ppc_reg)
 		/* Cancel any mid-instruction store promotion: register pressure evicted r24
 		 * back to [x20+96] before insn_code_end. */
 		gs_r24_pending_reg = -1;
-		gs_r24_set(GS_R24_MEM_X20);
+		gs_r24_set(jit, GS_R24_MEM_X20);
 	}
 }
 
-static void gs_r24_note_load(int ppc_reg, int host_reg)
+void gs_r24_note_load(JitCompilerState &jit, int ppc_reg, int host_reg)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
 	if (ppc_reg == 24 && host_reg >= 21 && host_reg <= 28)
-		gs_r24_set((uint8_t)(GS_R24_REG_BASE + host_reg));
+		gs_r24_set(jit, (uint8_t)(GS_R24_REG_BASE + host_reg));
 }
 
-static void gs_r24_note_store(int ppc_reg, int host_reg)
+void gs_r24_note_store(int ppc_reg, int host_reg)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
@@ -139,46 +142,46 @@ static void gs_r24_note_store(int ppc_reg, int host_reg)
 	}
 }
 
-static void gs_r24_note_flush_all(void)
+void gs_r24_note_flush_all(JitCompilerState &jit)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
 	gs_r24_pending_reg = -1;
 	if (gs_r24_cur_loc >= GS_R24_REG_BASE)
-		gs_r24_set(GS_R24_MEM_X20);
+		gs_r24_set(jit, GS_R24_MEM_X20);
 }
 
-static void gs_r24_note_reset(void)
+void gs_r24_note_reset(void)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
 	gs_r24_pending_reg = -1;
 }
 
-static void gs_r24_commit_insn(void)
+void gs_r24_commit_insn(JitCompilerState &jit)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
 	if (gs_r24_pending_reg >= 21 && gs_r24_pending_reg <= 28) {
-		gs_r24_set((uint8_t)(GS_R24_REG_BASE + gs_r24_pending_reg));
+		gs_r24_set(jit, (uint8_t)(GS_R24_REG_BASE + gs_r24_pending_reg));
 		gs_r24_pending_reg = -1;
 	}
 }
 
-static uint8_t gs_r24_save(void)
+uint8_t gs_r24_save(void)
 {
 	return gs_r24_block_active ? gs_r24_cur_loc : GS_R24_NONE;
 }
 
-static void gs_r24_restore(uint8_t saved_loc)
+void gs_r24_restore(JitCompilerState &jit, uint8_t saved_loc)
 {
 	if (__builtin_expect(!gs_r24_block_active, 1))
 		return;
 	if (saved_loc != GS_R24_NONE)
-		gs_r24_set(saved_loc);
+		gs_r24_set(jit, saved_loc);
 }
 
-static void gs_r24_block_finish(const uint32_t *code_end)
+void gs_r24_block_finish(const uint32_t *code_end)
 {
 	if (!gs_r24_block_active)
 		return;
@@ -191,7 +194,7 @@ static void gs_r24_block_finish(const uint32_t *code_end)
 	gs_r24_block_abort();
 }
 
-static bool gs_r24_spans_valid(const GsR24Span *spans, size_t n, uint32_t code_bytes)
+bool gs_r24_spans_valid(const GsR24Span *spans, size_t n, uint32_t code_bytes)
 {
 	if (n == 0 || code_bytes == 0)
 		return false;
@@ -211,7 +214,6 @@ static bool gs_r24_spans_valid(const GsR24Span *spans, size_t n, uint32_t code_b
 	}
 	return true;
 }
-} // namespace
 
 #if defined(__APPLE__) && defined(__aarch64__) && !defined(PPC_JIT_STANDALONE_HARNESS)
 #include <dlfcn.h>
@@ -226,7 +228,6 @@ static bool gs_r24_spans_valid(const GsR24Span *spans, size_t n, uint32_t code_b
 #include <time.h>
 #include <unistd.h>
 
-namespace {
 /* Private libproc flavour (xnu bsd/sys/proc_info_private.h): per-thread
  * instructions and cycles, one record per CPU perf level. Verified on Apple
  * Silicon host (returns 88 bytes, two perf levels). */
@@ -234,8 +235,11 @@ static constexpr int GsPidThreadCounts = 34;
 struct GsThreadCountsData { uint64_t instr, cycles, user_mach, system_mach, energy_nj; };
 struct GsThreadCounts { uint16_t len, r0; uint32_t r1; GsThreadCountsData d[2]; };
 
+#ifndef GS_EXTENT_TYPES_DEFINED
+#define GS_EXTENT_TYPES_DEFINED 1
 struct GsExtent { uint32_t lo, hi, pc, first_word, last_word, first_span, last_span; };
 static_assert(sizeof(GsExtent) == 28, "extent table entry layout");
+#endif
 struct GsWord { uint32_t lo, hi, pc, opcode; };
 static constexpr unsigned GsFrames = 16;
 struct GsRow {
@@ -254,13 +258,11 @@ struct GsThreadName { uint64_t tid; char name[64]; };
 /* Extent kinds stored in GsExtent.pc for non-block code. */
 static constexpr uint32_t GsStubMmioThunk = 0xFFFFFF01u, GsStubRamTarget = 0xFFFFFF02u;
 static constexpr unsigned GsRowLimit = 200000, GsThreadRowLimit = 120000, GsNameLimit = 512;
-/* #3762: 256 MiB VM-off JIT cache with block-slot reuse (jit_bc_insert) exceeded 262,144
- * extents before epoch rewind in #3220 copy-phase captures (dropped_blocks=3276, 4993 while
- * dropped_words=0, dropped_spans=0). Raising GsBlockLimit to 524,288 reserves ~14.0 MiB
- * (524288 * 28 B) via MAP_ANON|MAP_PRIVATE. Deliberate bound: GsWordLimit/GsSpanLimit stay
- * 4,194,304, and epochs emitting >524,288 extents without a reset still drop surplus blocks. */
+#ifndef GS_LIMITS_DEFINED
+#define GS_LIMITS_DEFINED 1
 static constexpr unsigned GsBlockLimit = 524288, GsWordLimit = 4194304, GsSpanLimit = 4194304;
 static_assert(GsBlockLimit > 262144u, "GsBlockLimit must accommodate >262144 extents per epoch");
+#endif
 enum { GsGenerated = 1, GsBlock = 2, GsInstruction = 4, GsReadFailed = 8,
        GsMmioThunk = 16, GsRamStub = 32, GsSuspended = 64, GsR24Valid = 128 };
 enum { GsNoStack = 0, GsStackEnded = 1, GsStackLimited = 2, GsBadFrame = 3, GsFrameReadFailed = 4 };
@@ -282,14 +284,16 @@ static GsRow *gs_rows;
 static GsThreadRow *gs_trows;
 static GsThreadName gs_names[GsNameLimit];
 static unsigned gs_nrows, gs_ntrows, gs_nnames;
-static GsExtent *gs_blocks;
+GsExtent *gs_blocks;
 static constexpr unsigned GsStubLimit = 64;
 static GsExtent gs_stubs[GsStubLimit];
 static unsigned gs_nr_stubs;
 static GsWord *gs_words;
 static GsR24Span *gs_spans;
-static unsigned gs_nr_blocks, gs_nr_words, gs_nr_spans, gs_reset_count;
-static uint64_t gs_dropped_blocks, gs_dropped_words, gs_stub_notes;
+static unsigned gs_nr_words, gs_reset_count;
+unsigned gs_nr_blocks, gs_nr_spans;
+static uint64_t gs_dropped_words, gs_stub_notes;
+uint64_t gs_dropped_blocks;
 static std::mutex gs_map_lock;
 static uintptr_t gs_base;
 static uintptr_t gs_stack_low, gs_stack_high;
@@ -299,7 +303,7 @@ static pthread_t gs_worker;
 static std::atomic<bool> gs_stop{false};
 static bool gs_started, gs_failed;
 
-static bool gs_armed()
+bool gs_armed()
 {
 	if (gs_armed_state >= 0) return gs_armed_state == 1;
 	gs_armed_state = 0;
@@ -344,7 +348,7 @@ static void guest_probe_rewind()
 	gs_nr_blocks = gs_nr_stubs = gs_nr_words = gs_nr_spans = 0;
 }
 
-static void gs_add_extent(uint32_t lo, uint32_t hi, uint32_t pc)
+void gs_add_extent(uint32_t lo, uint32_t hi, uint32_t pc)
 {
 	if (lo >= hi || gs_nr_blocks == GsBlockLimit ||
 	    (gs_nr_blocks && lo < gs_blocks[gs_nr_blocks - 1].hi)) {
@@ -354,7 +358,7 @@ static void gs_add_extent(uint32_t lo, uint32_t hi, uint32_t pc)
 	gs_blocks[gs_nr_blocks++] = {lo, hi, pc, gs_nr_words, gs_nr_words, gs_nr_spans, gs_nr_spans};
 }
 
-static void guest_probe_note_stub(const uint32_t *begin, const uint32_t *end, uint32_t kind)
+void guest_probe_note_stub(const uint32_t *begin, const uint32_t *end, uint32_t kind)
 {
 	if (!gs_armed() || !jit_cache_base) return;
 	std::lock_guard<std::mutex> lock(gs_map_lock);
@@ -411,6 +415,8 @@ static void guest_probe_publish(uint32_t *begin, uint32_t *end, uint32_t pc)
 	}
 }
 
+#ifndef GS_FIND_DEFINED
+#define GS_FIND_DEFINED 1
 template <typename T>
 static const T *gs_find(const T *rows, unsigned first, unsigned past, uint32_t at)
 {
@@ -422,6 +428,7 @@ static const T *gs_find(const T *rows, unsigned first, unsigned past, uint32_t a
 	}
 	return first > begin && at < rows[first - 1].hi ? &rows[first - 1] : nullptr;
 }
+#endif
 
 static bool gs_read_u32(mach_vm_address_t addr, uint32_t &out)
 {
@@ -475,7 +482,7 @@ static void gs_resolve(GsRow &row, uint8_t &out_r24_loc, bool &out_has_span)
 
 /* CLOCK_UPTIME_RAW == Python time.monotonic_ns() on macOS: the runner's
  * copyPhase.startHostNs/endHostNs bracket samples directly. */
-static uint64_t gs_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static uint64_t gs_ns() { return ns_uptime_nsec(); }
 static uint64_t gs_us(const time_value_t &v) { return uint64_t(v.seconds) * 1000000u + v.microseconds; }
 
 /* Frame records on the target's own stack only; no symbol lookup while suspended. */
@@ -781,13 +788,10 @@ static void guest_probe_start()
 			        (unsigned long long)gs_thread_id, sizeof(GsRow), gs_dir);
 	});
 }
-} // namespace
 #else
-namespace {
-static bool gs_armed() { gs_armed_state = 0; return false; }
+bool gs_armed() { gs_armed_state = 0; return false; }
 static void guest_probe_publish(uint32_t *, uint32_t *, uint32_t) {}
 static void guest_probe_rewind() {}
 static void guest_probe_start() {}
-static void guest_probe_note_stub(const uint32_t *, const uint32_t *, uint32_t) {}
-} // namespace
+void guest_probe_note_stub(const uint32_t *, const uint32_t *, uint32_t) {}
 #endif
