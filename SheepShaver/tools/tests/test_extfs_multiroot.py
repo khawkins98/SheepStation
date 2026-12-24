@@ -11,7 +11,7 @@ class ExtFSMultiRootContractTest(unittest.TestCase):
     def test_rpc_method_ids_match_across_c_and_rust(self):
         rpc_h = (ROOT / 'SheepShaver/src/Unix/rpc.h').read_text(encoding='utf-8')
         rpc_srv = (ROOT / 'SheepShaver/src/Unix/rpc_server.cpp').read_text(encoding='utf-8')
-        rpc_rs = (ROOT / 'SheepStation/src-tauri/src/rpc_client.rs').read_text(encoding='utf-8')
+        rpc_rs = (ROOT / 'SheepStation/core/src/rpc_client.rs').read_text(encoding='utf-8')
 
         expected = {
             'RPC_METHOD_EXTFS_LIST_ROOTS': ('METHOD_EXTFS_LIST_ROOTS', 'ns_rpc_handle_extfs_list_roots', 71),

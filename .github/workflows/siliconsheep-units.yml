@@ -147,6 +147,7 @@ jobs:
           if grep -Ei '^(tauri|tao|wry|gtk[0-9]*|webkit[^ ]*)(-| )' "$RUNNER_TEMP/core-tree"; then
             exit 1
           fi
+      - run: cargo build --locked -p sheepstation-core --bin mcp-headless --bin mcp-stdio-bridge
       - run: cargo test --locked -p sheepstation-core
 
   rust-units:

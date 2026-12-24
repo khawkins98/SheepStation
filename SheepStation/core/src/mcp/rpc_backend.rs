@@ -255,8 +255,7 @@ pub(crate) fn prepare_snapshot_output_dir(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    // Keep mcp-headless Tauri-free (it does not compile crate::snapshots): allocate a
-    // unique non-existent child directory directly under `snapshots/`.
+    // Choose a unique output name without pre-creating the snapshot directory.
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())

@@ -1,5 +1,8 @@
 //! Shared SheepStation domain logic. Window and command handling stay in the app.
 
+pub mod console_frame;
+pub mod mcp;
+pub mod rpc_client;
 pub mod apm;
 pub mod ata_driver;
 pub mod boot_admission;

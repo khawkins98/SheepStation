@@ -5,122 +5,23 @@
 //! with `NS_CONSOLE_OWNER_PID=<self_pid>` or attaching to a caller-launched `--vm-dir` whose
 //! `NS_CONSOLE_OWNER_PID` already matches this process.
 
-#[allow(dead_code)]
-#[path = "../console_frame.rs"]
-mod console_frame;
-
-#[allow(dead_code)]
-#[path = "../rpc_client.rs"]
-mod rpc_client;
-
-#[allow(dead_code)]
-mod volumes {
-    use serde::ser::SerializeStruct;
-    use serde::{Serialize, Serializer};
-
-    #[derive(Debug, Clone, Default)]
-    pub struct VolumeEntry {
-        pub path: String,
-        pub drive: i32,
-        pub read_only: bool,
-        pub installed: bool,
-        pub host_window: bool,
-        pub blocks: u32,
-        pub mount_state: String,
-        pub volume_name: String,
-    }
-
-    impl Serialize for VolumeEntry {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let mut s = serializer.serialize_struct("VolumeEntry", 8)?;
-            s.serialize_field("path", &self.path)?;
-            s.serialize_field("drive", &self.drive)?;
-            s.serialize_field("read_only", &self.read_only)?;
-            s.serialize_field("installed", &self.installed)?;
-            s.serialize_field("host_window", &self.host_window)?;
-            s.serialize_field("blocks", &self.blocks)?;
-            s.serialize_field("mount_state", &self.mount_state)?;
-            s.serialize_field("volume_name", &self.volume_name)?;
-            s.end()
-        }
-    }
-
-    #[derive(Debug, Clone, Default)]
-    pub struct VolumeListing {
-        pub driver_open: bool,
-        pub refnum: i32,
-        pub volumes: Vec<VolumeEntry>,
-    }
-
-    impl Serialize for VolumeListing {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let mut s = serializer.serialize_struct("VolumeListing", 3)?;
-            s.serialize_field("driver_open", &self.driver_open)?;
-            s.serialize_field("refnum", &self.refnum)?;
-            s.serialize_field("volumes", &self.volumes)?;
-            s.end()
-        }
-    }
-
-    pub fn parse_listing(raw: &str) -> Result<VolumeListing, String> {
-        let v: serde_json::Value =
-            serde_json::from_str(raw).map_err(|e| format!("Invalid volume listing JSON: {e}"))?;
-        let driver_open = v.get("driver_open").and_then(|x| x.as_bool()).unwrap_or(false);
-        let refnum = v.get("refnum").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-        let volumes = v
-            .get("volumes")
-            .and_then(|x| x.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|item| VolumeEntry {
-                        path: item.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                        drive: item.get("drive").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
-                        read_only: item.get("read_only").and_then(|x| x.as_bool()).unwrap_or(false),
-                        installed: item.get("installed").and_then(|x| x.as_bool()).unwrap_or(false),
-                        host_window: item.get("host_window").and_then(|x| x.as_bool()).unwrap_or(false),
-                        blocks: item.get("blocks").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                        mount_state: item
-                            .get("mount_state")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        volume_name: item
-                            .get("volume_name")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(VolumeListing {
-            driver_open,
-            refnum,
-            volumes,
-        })
-    }
-}
-
-#[allow(dead_code)]
-#[path = "../mcp/mod.rs"]
-mod mcp;
-
-use crate::mcp::auth::{generate_guest_agent_nonce, is_valid_guest_agent_nonce};
-use crate::mcp::consent::{ConsentDecision, McpCapability};
-use crate::mcp::gestures::SessionSnapshot;
-use crate::mcp::rpc_backend::{
+use sheepstation_core::mcp;
+use sheepstation_core::mcp::auth::{generate_guest_agent_nonce, is_valid_guest_agent_nonce};
+use sheepstation_core::mcp::consent::{ConsentDecision, McpCapability};
+use sheepstation_core::mcp::gestures::SessionSnapshot;
+use sheepstation_core::mcp::rpc_backend::{
     agent_request_for_dir, capture_frame_for_dir, connect_vm_rpc, extfs_list_roots_for_dir,
     get_vm_status_for_dir, input_button_for_dir, input_cursor_point_for_dir, input_key_for_dir,
     input_pointer_for_dir, read_session_snapshot_for_dir, save_snapshot_for_dir,
     set_vm_sleep_for_dir, ui_snapshot_for_dir, volume_list_for_dir, RpcFrameTracker,
 };
-use crate::mcp::tools::{
+use sheepstation_core::mcp::tools::{
     dispatch_tool_call, list_tools_payload, CapturedFrame, ClientSessionState, MacStatusInfo,
     MacSummary, McpBackend, ToolError, ToolServices, JSONRPC_INVALID_PARAMS,
     JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
 };
-use crate::mcp::McpRuntime;
-use crate::rpc_client::{GuestAgentReply, GuestAgentRequest};
+use sheepstation_core::mcp::McpRuntime;
+use sheepstation_core::rpc_client::{GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};

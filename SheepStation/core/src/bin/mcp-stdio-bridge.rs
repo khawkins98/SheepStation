@@ -4,8 +4,7 @@
 //! MCP JSON-RPC 2.0 on stdin/stdout while transparently authenticating over SheepStation's
 //! `0600` Unix socket before reading stdin.
 
-#[path = "../mcp/bridge.rs"]
-mod bridge;
+use sheepstation_core::mcp::bridge;
 
 use std::env;
 use std::fs;

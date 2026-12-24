@@ -1182,7 +1182,7 @@ and the [Apple MPW Pascal interfaces](https://mirrors.apple2.org.za/ftp.apple.as
 Single declarative wire schema: [`tools/rpc_schema.json`](../../tools/rpc_schema.json)
 (generated into [`SheepShaver/src/Unix/rpc.h`](../src/Unix/rpc.h),
 [`SheepShaver/src/include/console_frame.h`](../src/include/console_frame.h),
-[`SheepStation/src-tauri/src/rpc_client.rs`](../../SheepStation/src-tauri/src/rpc_client.rs),
+[`SheepStation/core/src/rpc_client.rs`](../../SheepStation/core/src/rpc_client.rs),
 and [`SheepShaver/e2e/sse2e/_rpc_schema.py`](../e2e/sse2e/_rpc_schema.py)).
 
 ### Capability tiers

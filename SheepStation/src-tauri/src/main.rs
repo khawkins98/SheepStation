@@ -6,10 +6,9 @@ use sheepstation_core::{
     media_ops, native_target, ns_flock, preformat, prefs, shutdown_watch, unclassic_model,
 };
 
+use sheepstation_core::{console_frame, mcp, rpc_client};
 mod unclassic;
 mod unclassic_mac;
-mod rpc_client;
-mod console_frame;
 mod vm;
 mod nvram_ownership;
 mod nvram_cli;
@@ -28,7 +27,6 @@ mod dock_emblem;
 mod acknowledgements;
 mod ipc_codegen;
 #[allow(dead_code)]
-mod mcp;
 mod supervisor;
 mod acceptance_cli;
 mod commands;

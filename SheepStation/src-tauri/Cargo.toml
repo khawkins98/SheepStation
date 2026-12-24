@@ -40,7 +40,7 @@ unclassic-dev = ["sheepstation-core/unclassic-dev"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 ui-test = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
-mcp-dev-tools = []
+mcp-dev-tools = ["sheepstation-core/mcp-dev-tools"]
 
 # The macOS 27 linker can emit a misaligned LINKEDIT string pool when stripping
 # host proc-macro dylibs (also reproduced at deployment target 26.2). Keep their

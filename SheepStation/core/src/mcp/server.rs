@@ -935,8 +935,8 @@ pub struct McpRuntime {
 }
 
 impl McpRuntime {
-    #[cfg(test)]
-    pub(crate) fn open_ephemeral() -> Arc<Self> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_ephemeral() -> Arc<Self> {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(format!(

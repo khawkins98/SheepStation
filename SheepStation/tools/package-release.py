@@ -2875,7 +2875,7 @@ def build(overlay_path: Path, env: dict[str, str] | None = None) -> None:
     print("+ " + " ".join(argv), flush=True)
     if subprocess.run(argv, cwd=APP_ROOT, env=merged_env).returncode != 0:
         raise PackagingError("tauri build failed")
-    bridge_argv = ["cargo", "build", "--release", "--bin", MCP_BRIDGE_NAME]
+    bridge_argv = ["cargo", "build", "--locked", "--release", "-p", "sheepstation-core", "--bin", MCP_BRIDGE_NAME]
     print("+ " + " ".join(bridge_argv), flush=True)
     if subprocess.run(bridge_argv, cwd=APP_ROOT / "src-tauri", env=merged_env).returncode != 0:
         raise PackagingError(f"cargo build for {MCP_BRIDGE_NAME} failed")

@@ -8,9 +8,9 @@
 
 ## 0. Placement Confirmation, Pre-Approved Defaults, and Rejected Alternatives
 
-### 0.1 Confirmed placement: Tauri-free Rust core in `SheepStation/src-tauri`
+### 0.1 Confirmed placement: Tauri-free Rust core in `SheepStation/core`
 
-One Rust implementation lives under `SheepStation/src-tauri/src/mcp/` (or a sub-crate in the Cargo workspace) with **zero `tauri` imports**:
+One Rust implementation lives under `SheepStation/core/src/mcp/` with **zero `tauri` imports**:
 
 - **Core responsibilities:** Session binding, tool registry, policy & capability consent engine, pairing token store, audit sink, user-input priority latch, and hand-written JSON-RPC 2.0 MCP protocol engine.
 - **Two consumers linking the exact same core:**
@@ -18,7 +18,7 @@ One Rust implementation lives under `SheepStation/src-tauri/src/mcp/` (or a sub-
   2. **Headless dev/CI binary (`mcp-headless`)** links the exact same core for developer and offline test workflows against an owned slot session (excluded from packaged `.app` bundles).
 
 **Why this placement is mandatory in shipping builds:**
-`SheepShaver/src/Unix/rpc_server.cpp:111-125, 321-330, 2541` authorizes console input (`RPC_METHOD_INPUT_POINTER` 56, `INPUT_BUTTON` 57, `INPUT_KEY` 58), frame capture (`RPC_METHOD_CONSOLE_FRAME` 46), and control RPCs strictly against `NS_CONSOLE_OWNER_PID`. In shipping builds of `SheepStation.app`, `console_owner_pid()` (`SheepStation/src-tauri/src/main.rs:533-539`) always resolves to `std::process::id()` (the Tauri app PID; `--console-owner-pid` is compiled only under `#[cfg(feature = "ui-test")]`). Furthermore, `SheepStation/src-tauri/src/rpc_client.rs` and `console_frame.rs` already implement the engine RPC and SHM frame receiver in Rust.
+`SheepShaver/src/Unix/rpc_server.cpp:111-125, 321-330, 2541` authorizes console input (`RPC_METHOD_INPUT_POINTER` 56, `INPUT_BUTTON` 57, `INPUT_KEY` 58), frame capture (`RPC_METHOD_CONSOLE_FRAME` 46), and control RPCs strictly against `NS_CONSOLE_OWNER_PID`. In shipping builds of `SheepStation.app`, `console_owner_pid()` (`SheepStation/src-tauri/src/main.rs:533-539`) always resolves to `std::process::id()` (the Tauri app PID; `--console-owner-pid` is compiled only under `#[cfg(feature = "ui-test")]`). Furthermore, `SheepStation/core/src/rpc_client.rs` and `console_frame.rs` already implement the engine RPC and SHM frame receiver in Rust.
 
 **Gesture parity mitigation (`#156` Step 2):** `SheepShaver/e2e/sse2e/console_frame.py` keeps Python `RpcConsole` driving code for deterministic E2E gates (`click_when_converged`, `held_menu_review_select`, `capture_region`). Both `src/mcp/` and `sse2e` must pass shared behavior fixtures defined in `#156` Step 2 (`w1-console-facade`). Also, aligned with `#98` item 4D (`main.rs` decomposition), `src/mcp/` starts as a clean standalone module tree rather than adding more code to `main.rs`.
 
@@ -237,8 +237,8 @@ Revocation is synchronous and immediate across three levels:
 
 Dev-only inspection/mutation RPCs (`READ_MEMORY` 15, `DUMP_REGISTERS` 16, `MEM_SEARCH` 23, `MEM_READ_JSON` 24, `RUNTIME_PC_PROBE` 43, `CPU_STATE_SNAPSHOT` 44, `SET_PREF` 10, profiler methods `18..22, 25..26`) are **never** part of the shipping MCP tool registry:
 
-- In `SheepStation/src-tauri/Cargo.toml`, define `[features] mcp-dev-tools = []` (strictly **off** by default and never enabled in `tauri build` / release builds).
-- In `SheepStation/src-tauri/src/mcp/`, all dev-only tool registrations, dispatch arms, and name constants sit behind `#[cfg(feature = "mcp-dev-tools")]`.
+- `SheepStation/core/Cargo.toml` defines `mcp-dev-tools`. The app forwards the feature to core. It remains **off** by default and in release builds.
+- In `SheepStation/core/src/mcp/`, all dev-only tool registrations, dispatch arms, and name constants sit behind `#[cfg(feature = "mcp-dev-tools")]`.
 - When `mcp-dev-tools` is disabled (release builds), those tool names and handlers **do not compile into the binary at all** (a runtime switch cannot re-enable a missing symbol).
 
 ### 10.2 `package-release.py --verify` enforcement

@@ -422,7 +422,7 @@ class WebcamVdigTests(unittest.TestCase):
         self.assertIn("webcam_set_runtime_capture", rpc_cpp)
         self.assertIn("webcam_get_runtime_capture", rpc_cpp)
 
-        rpc_rs = (ROOT / "SheepStation/src-tauri/src/rpc_client.rs").read_text()
+        rpc_rs = (ROOT / "SheepStation/core/src/rpc_client.rs").read_text()
         self.assertIn("pub camera_active: bool", rpc_rs)
 
         ipc_ts = (ROOT / "SheepStation/src/shared/ipc-types.ts").read_text()
