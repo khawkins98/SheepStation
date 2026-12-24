@@ -138,7 +138,11 @@ lease_get() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1 || true; }
 # would remove the NEW owner's lock and delete its run's disk copies. Re-read both
 # immediately before each destructive step and skip when either differs.
 # NOT ESTABLISHED: the few syscalls between this re-read and the rm are not atomic.
-lock_ident() { stat -f '%i:%m' "$1" 2>/dev/null || stat -c '%i:%Y' "$1" 2>/dev/null || true; }
+# GNU form first: on Linux `stat -f` means "file system status", prints free-block
+# counts that change between two reads and still exits nonzero, so trying the BSD
+# form first made every lock look as if it had changed hands. BSD stat rejects -c
+# without printing, so the fallback is clean on macOS.
+lock_ident() { stat -c '%i:%Y' "$1" 2>/dev/null || stat -f '%i:%m' "$1" 2>/dev/null || true; }
 lock_changed_hands() {
     [[ "$(cat "$1/wrapper_pid" 2>/dev/null || true)" != "$2" ]] && return 0
     [[ "$(lock_ident "$1")" != "$3" ]]
