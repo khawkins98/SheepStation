@@ -124,6 +124,30 @@ in and served directly. There are no Desktop or Rocket variants in the selected 
   `SheepStation Dock` floating over a `Desktop Setup` wallpapered desktop, `Desktop Setup`,
   `Network Check`, `System Preset`, and the `SheepStation Guest Tools` CD window in Finder.
 
+- `gt14-setup-wizard.webp` and `gt14-disc-finder.webp` (hosted on
+  `https://media.allaboutken.com/n/sheepstation/website/`): two 640×480 unmodified guest-only
+  RPC/SHM framebuffer captures (`newworld-native-product-v0228`, `v02.28` ROM, Coherent Memory,
+  `DSErrCode [$AF0] = 0000`, `NS_M18_ATAPI_DEVICE=1`) from `main` (`ca6570c13`) running Mac OS
+  9.2.2 on a private APFS clone of `disk-apps-922` with the freshly built **Guest Tools 14**
+  virtual CD mounted (`19` items, `16` wizard entries including `SheepStation Agent` and
+  `Hosted OpenGL Preview`). Encoded with `cwebp -lossless -z 9`.
+- `rc4-live-quake3-opengl.webp` (800×600), `rc4-live-gltron-opengl.webp` (715×525), and
+  `rc4-live-cinebench-opengl.webp` (800×600) (hosted on
+  `https://media.allaboutken.com/n/sheepstation/website/`): unmodified live Mac OS 9.2.2 guest
+  framebuffer captures from the `game-benchmarks-20261220/worker1-opengl/` Hosted OpenGL Preview
+  runs on SheepStation Display + Apple silicon Metal (`1c-quake3-800x600-vmoff/arena-action.png`,
+  `3a-gltron-800x600-vmon/race-1.png`, and `2a-cinebench-800x600-vmon/finished-full.png` showing
+  `1212 CB-GFX`). Encoded with `cwebp -lossless -z 9`.
+- `rc4-ui-display.webp` (800×720), `rc4-ui-automation.webp` (800×660), `rc4-ui-mcp-settings.webp`
+  (820×760), and `rc4-ui-mcp-consent.webp` (800×660) (hosted on
+  `https://media.allaboutken.com/n/sheepstation/website/`): host UI renders captured directly from
+  `SheepStation/src/` (`renderMacSettingsPanel`, `renderHardwarePage`, `renderAppSettings`, and
+  `promptUserForConsent` at `ca6570c13`) using representative fixture names (`Power Mac G4 9.2.2`,
+  `Claude Desktop`) to illustrate **Mac Settings → Display** (SheepStation Display default),
+  **Mac Settings → Automation (MCP)** (`Remote Control active`), **SheepStation Settings →
+  Automation (MCP)** (Unix socket, paired clients, and audit log), and the per-capability
+  screen-sharing consent dialog. Encoded with `cwebp -lossless -z 9`.
+
 The real installed VM and full run evidence remain outside the repository. A later Console
 recapture was not completed: the existing GUI acceptance runner contained previous-toolbar
 assertions, and a subsequent screenshot-only launch queued before acquiring a boot slot. Its

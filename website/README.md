@@ -68,11 +68,10 @@ artifact/deployment model. Download buttons point to the `v1.0.0-rc.4` release p
 pointers to the public README. Verify the tag exists on GitHub Releases before deploying, and update
 the links when a newer release replaces rc.4. The live hero captures show the native SDL3 Console from a development build.
 
-Still to do for the 1.0 release (the `v1.0.0-rc.4` download links are prepared):
+Still to do for the 1.0 release (the `v1.0.0-rc.4` download links and RC4 screenshots are prepared):
 
-- Refresh the Finder and About This Computer captures from the packaged native SDL3 Console, and
-  optionally refresh Guest Tools captures for Guest Tools 14 (16 wizard entries) and add an
-  Automation (MCP) settings capture. Record the source and dimensions in ARTWORK.md.
+- Refresh the Finder and About This Computer captures from the packaged native SDL3 Console.
+  Record the source and dimensions in ARTWORK.md.
 - Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop
   7.0.1, plus matched cross-emulator benchmark comparisons (classic SheepShaver vs. SheepStation
   vs. QEMU) once measured and published in `docs/BENCHMARKS.md`.
