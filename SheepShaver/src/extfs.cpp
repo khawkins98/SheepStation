@@ -4897,20 +4897,24 @@ static int16 fs_write(uint32 pb)
 		return noErr;
 }
 
-// fs_create/fs_dir_create look the name up with allow_missing_leaf, which
+// Retire rule shared by fs_create and fs_dir_create (written out at each
+// site, not as a helper, because host tests compile these function bodies
+// on their own).  Both look the name up with allow_missing_leaf, which
 // returns the EXISTING FSItem when the name is already there and a fresh
-// placeholder only when it is not.  Their error paths cannot tell the two
+// placeholder only when it is not.  The error paths cannot tell the two
 // apart, and retire_fsitem drops the item with every cached descendant, so
 // retiring on any failure threw away the CNIDs of a live, populated folder
 // whenever the parent could not be opened for a passing reason (EMFILE at the
 // descriptor limit, EACCES, EINTR).  Retire only when the host has said the
-// path is not there.  The cost of the narrower rule is that a placeholder for
-// a name that was never created can outlive a transient failure; it holds a
-// CNID but no host object, and a later create of that name reuses it.
-static bool extfs_errno_proves_missing(int err)
-{
-	return err == ENOENT || err == ENOTDIR;
-}
+// path is not there: ENOENT or ENOTDIR.  The cost of the narrower rule is
+// that a placeholder for a name that was never created can outlive a
+// transient failure; it holds a CNID but no host object, and a later create
+// of that name reuses it.
+// Bound of this rule: it covers the parent-open failures only.  A failed
+// leaf create still retires on anything but EEXIST (a tested contract: a
+// refused create must not leave its placeholder behind), so an EMFILE from
+// that openat against an existing name is still exposed until the lookup
+// can report whether it allocated the item.
 
 // Create file
 static int16 fs_create(uint32 pb, uint32 dirID)
@@ -4930,7 +4934,7 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 	const int parent_errno = (parent_fd < 0) ? (errno ? errno : ENOENT) : 0;
 	if (extfs_item_is_read_only(fs_item->parent ? fs_item->parent : fs_item)) {
 		if (parent_fd < 0) {
-			if (extfs_errno_proves_missing(parent_errno))
+			if (parent_errno == ENOENT || parent_errno == ENOTDIR)
 				retire_fsitem(fs_item);
 			return wPrErr;
 		}
@@ -4941,7 +4945,7 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 		return wPrErr;
 	}
 	if (parent_fd < 0) {
-		if (extfs_errno_proves_missing(parent_errno))
+		if (parent_errno == ENOENT || parent_errno == ENOTDIR)
 			retire_fsitem(fs_item);
 		errno = parent_errno;
 		return errno2oserr();
@@ -4954,9 +4958,7 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 	close(parent_fd);
 	save_trace_field("host-creat", fd >= 0, fd < 0 ? create_errno : 0);
 	if (fd < 0) {
-		// EMFILE/ENFILE are reported before the name is looked up, so a
-		// failed create says nothing about whether the name exists.
-		if (extfs_errno_proves_missing(create_errno))
+		if (create_errno != EEXIST)
 			retire_fsitem(fs_item);
 		errno = create_errno;
 		return errno2oserr();
@@ -4984,7 +4986,7 @@ static int16 fs_dir_create(uint32 pb)
 	const int parent_errno = (parent_fd < 0) ? (errno ? errno : ENOENT) : 0;
 	if (extfs_item_is_read_only(fs_item->parent ? fs_item->parent : fs_item)) {
 		if (parent_fd < 0) {
-			if (extfs_errno_proves_missing(parent_errno))
+			if (parent_errno == ENOENT || parent_errno == ENOTDIR)
 				retire_fsitem(fs_item);
 			return wPrErr;
 		}
@@ -4995,7 +4997,7 @@ static int16 fs_dir_create(uint32 pb)
 		return wPrErr;
 	}
 	if (parent_fd < 0) {
-		if (extfs_errno_proves_missing(parent_errno))
+		if (parent_errno == ENOENT || parent_errno == ENOTDIR)
 			retire_fsitem(fs_item);
 		errno = parent_errno;
 		return errno2oserr();
