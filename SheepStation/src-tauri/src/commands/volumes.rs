@@ -2786,9 +2786,10 @@ pub fn check_file_quarantine(path: String) -> Result<bool, crate::error::Command
 #[tauri::command]
 pub fn open_vm_logs_folder(id: String) -> Result<(), crate::error::CommandError> {
     let result: Result<_, String> = (|| {
+        vm::require_plain_vm_id(&id)?;
         let logs_dir = vm::vm_dir_for(&id).join("logs");
         std::fs::create_dir_all(&logs_dir).ok();
-        std::process::Command::new("open")
+        std::process::Command::new("/usr/bin/open")
             .arg(&logs_dir)
             .spawn()
             .map_err(|e| format!("Failed to open Finder: {}", e))?;
@@ -2800,11 +2801,12 @@ pub fn open_vm_logs_folder(id: String) -> Result<(), crate::error::CommandError>
 #[tauri::command]
 pub fn reveal_vm_in_finder(id: String) -> Result<(), crate::error::CommandError> {
     let result: Result<_, String> = (|| {
+        vm::require_plain_vm_id(&id)?;
         let vm_dir = vm::vm_dir_for(&id);
         if !vm_dir.exists() {
             return Err("This Mac's folder was not found".to_string());
         }
-        std::process::Command::new("open")
+        std::process::Command::new("/usr/bin/open")
             .arg(&vm_dir)
             .spawn()
             .map_err(|e| format!("Failed to open Finder: {}", e))?;
