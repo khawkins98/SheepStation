@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 using uint8 = uint8_t; using uint16 = uint16_t; using int16 = int16_t;
-using uint32 = uint32_t; using uint64 = uint64_t;
+using uint32 = uint32_t; using uint64 = uint64_t; using uintptr = uintptr_t;
 // Keep the real record offsets without importing emulator memory accessors.
 #define MACOS_UTIL_H
 #define FOURCC(a,b,c,d) ((uint32(a) << 24) | (uint32(b) << 16) | (uint32(c) << 8) | uint32(d))
@@ -44,10 +44,13 @@ static uint32 TimeToMacTime(time_t value) { return uint32(value); }
 static bool extfs_fields_ok(int, uint32 p, uint32 n, int) { return uint64(p) + n <= 4096; }
 static uint8 memory[4096];
 static bool forbid_reads, unreadable;
+static uint32 deny_addr = ~0u; // one guest record without proven backing
 static unsigned removes, calls, checks, byte_reads, queue_head_reads;
 static uint32 save_trace_current = 1;
 static uint32 fs_data = 1024;
 static int drive_number = 7;
+static bool ready = true, g_extfs_volume_mounted = true;
+static uint8 emu_lowmem[0x400]; // stands in for the 68k NATMEM_EMU low-memory view
 static uint16 ReadMacInt16(uint32 p) { assert(!forbid_reads && p + 2 <= sizeof memory); return (memory[p] << 8) | memory[p + 1]; }
 static uint32 ReadMacInt32(uint32 p) { queue_head_reads += p == VCB_QHEAD; return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
 static uint8 ReadMacInt8(uint32 p) { ++byte_reads; assert(!forbid_reads && p < sizeof memory); return memory[p]; }
@@ -56,7 +59,7 @@ static void WriteMacInt8(uint32 p, uint8 v) { assert(p < sizeof memory); memory[
 static void WriteMacInt32(uint32 p, uint32 v) { WriteMacInt16(p, v >> 16); WriteMacInt16(p + 2, v); }
 uint8_t *vm_guest_buffer_host_access_ex(uint32 p, uint32 n, int, int *reason, uint32 *, int *) {
     *reason = guest_reason;
-    return !unreadable && uint64(p) + n <= sizeof memory ? memory + p : nullptr;
+    return !unreadable && p != deny_addr && uint64(p) + n <= sizeof memory ? memory + p : nullptr;
 }
 struct M68kRegisters { uint32 d[8] = {}, a[8] = {}; };
 struct FSItem { uint32 id; uint32 parent_id; char *name; char *mount_root_path; bool mount_read_only; };
@@ -86,6 +89,7 @@ struct Field { std::string kind; int64_t a, b, c, d; };
 static std::vector<Field> fields;
 static void save_trace_field(const char *k, int64_t a, int64_t b = 0, int64_t c = 0, int64_t d = 0) { if (save_trace_current) fields.push_back({k, a, b, c, d}); }
 @STATE@
+extern "C" { uint64 ns_m18_natmem_emu_base = 0; }
 static void Execute68k(uint32, M68kRegisters *);
 static void Execute68kTrap(uint16 trap, M68kRegisters *r) { assert(trap == 0xa02f && r->d[0] == 7); }
 @BODIES@
@@ -178,10 +182,11 @@ static void Execute68k(uint32 pc, M68kRegisters *r) {
 }
 
 static void init() {
-    forbid_reads = unreadable = renamed = replaced = item_absent = false;
+    deny_addr = ~0u; forbid_reads = unreadable = renamed = replaced = item_absent = false;
     incomplete = reset_in_call = remount_in_call = wrong_fcb = wrong_cnid = false;
     nil_success = bad_pointer = unreadable_after = replace_with_symlink = false;
     forced_result = path_result = 0; calls = removes = byte_reads = 0; save_trace_current = 1; fields.clear(); opens.clear();
+    ready = g_extfs_volume_mounted = true; ns_m18_natmem_emu_base = 0; memset(emu_lowmem, 0, sizeof emu_lowmem);
     fs_data = 1024; drive_number = 7; guest_reason = VMGB_SERVED_HOST_REGION; memset(memory, 0, sizeof memory);
     extfs_delete_mount = {1, 128, -5, 7, 0};
     WriteMacInt16(128 + vcbFSID, MY_FSID); WriteMacInt16(128 + vcbVRefNum, -5); WriteMacInt16(128 + vcbDrvNum, 7);
@@ -194,19 +199,20 @@ static void check(int16 expected, bool removed) {
     assert(removes == unsigned(removed));
     assert(access(path.c_str(), F_OK) == (removed ? -1 : 0));
 }
-// State as ss_extfs_load_cnids() leaves it: no identity, adoption armed.
+// State as a successful ss_extfs_load_cnids() leaves it: no identity, adoption armed.
 static void restored() {
     init(); extfs_delete_mount = {};
-    extfs_delete_mount.epoch = 1; extfs_delete_mount.restore_pending = EXTFS_DELETE_RESTORE_ATTEMPTS;
+    extfs_delete_mount.epoch = 1; extfs_delete_mount.restore_pending = 1;
 }
 static void add_vcb(uint32 at, int16 fsid, int16 vref, int16 drive, uint32 next) {
     WriteMacInt32(at + qLink, next); WriteMacInt16(at + vcbFSID, fsid);
     WriteMacInt16(at + vcbVRefNum, vref); WriteMacInt16(at + vcbDrvNum, drive);
 }
-// Refused adoption: paramErr, no host removal, no FSM call, identity still empty.
-static void refused(unsigned left = EXTFS_DELETE_RESTORE_ATTEMPTS - 1) {
+// Refused adoption: paramErr, no host removal, no UTLocateFCB call, identity
+// still empty, and the proof stays armed for a later delete.
+static void refused(uint32 failures = 1) {
     check(paramErr, false);
-    assert(calls == 0 && extfs_delete_mount.vcb == 0 && extfs_delete_mount.restore_pending == left);
+    assert(calls == 0 && extfs_delete_mount.vcb == 0 && extfs_delete_mount.restore_pending == 1 + failures);
 }
 // Overlapping filler VCBs 16 bytes apart: link at +0, compared fields at +72..79
 // land in the unused second half of a later slot. Foreign FSID 0 throughout.
@@ -286,6 +292,12 @@ int main(int argc, char **argv) {
     // Our VCB behind foreign volumes, as on a real queue led by the boot volume.
     restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, 0x4244, -1, 3, 2304);
     add_vcb(2304, 0, -2, 4, 128); check(noErr, true);
+    // The queue head comes from the 68k low-memory view when the emulator has
+    // one (as disk.cpp's walkers read it), not from the plain guest address.
+    restored(); WriteMacInt32(VCB_QHEAD, 0); emu_lowmem[VCB_QHEAD + 3] = 128;
+    ns_m18_natmem_emu_base = uint64(uintptr(emu_lowmem)); unsigned walks = queue_head_reads;
+    check(noErr, true); assert(queue_head_reads == walks);
+    restored(); ns_m18_natmem_emu_base = uint64(uintptr(emu_lowmem)); refused(); // that view's queue is empty
     // Open forks are still refused through the adopted identity.
     restored(); opens = {df}; check(fBsyErr, false); assert(calls == 1 && extfs_delete_mount.vcb == 128);
     restored(); opens = {rf}; check(fBsyErr, false); assert(fields.back().c == 1);
@@ -294,44 +306,69 @@ int main(int argc, char **argv) {
     opens.clear(); check(noErr, true); // closing it then permits the delete
     // Unmount, reset or remount after adoption invalidates it; nothing re-arms.
     restored(); check(noErr, true); extfs_delete_mount_clear(); make_file(); removes = 0;
-    unsigned walks = queue_head_reads;
+    walks = queue_head_reads;
     check(paramErr, false); assert(queue_head_reads == walks && extfs_delete_mount.restore_pending == 0);
     restored(); reset_in_call = true; check(paramErr, false);
     restored(); remount_in_call = true; check(paramErr, false);
-    // A clear before the first delete (unmount/reset) also ends the pending state.
+    // Reset or unmount after the load and before the first delete drops the
+    // pending state as well: no walk, and nothing adopts afterwards.
     restored(); walks = queue_head_reads; extfs_delete_mount_clear(); check(paramErr, false);
-    assert(calls == 0 && queue_head_reads == walks);
+    assert(calls == 0 && queue_head_reads == walks && extfs_delete_mount.vcb == 0);
+    // Restore, guest Restart, fresh mount: the published identity is never
+    // re-adopted, even if a pending flag were somehow still set beside it.
+    restored(); assert(fs_volume_mount(64) == noErr);
+    assert(extfs_delete_mount.restore_pending == 0 && extfs_delete_mount.vcb == 128);
+    walks = queue_head_reads; check(noErr, true); assert(queue_head_reads == walks);
+    init(); extfs_delete_mount.restore_pending = 1; const uint64 valid = extfs_delete_mount.epoch;
+    check(noErr, true); assert(queue_head_reads == walks && extfs_delete_mount.epoch == valid);
 
-    // Refusals: each paramErr without host removal or FSM call.
+    // Refusals: each paramErr without host removal or UTLocateFCB call.
     restored(); WriteMacInt32(VCB_QHEAD, 0); refused();                           // empty queue
     restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, MY_FSID, -5, 7, 0); refused(); // foreign dispatch
     restored(); WriteMacInt16(128 + vcbFSID, 0x4244); refused();                // queued, not ExtFS
     restored(); WriteMacInt16(128 + vcbDrvNum, 8); refused();                   // wrong drive
     restored(); WriteMacInt16(128 + vcbDrvNum, 0); refused();                   // offline volume
     restored(); add_vcb(128, MY_FSID, -5, 7, 2048); add_vcb(2048, MY_FSID, -6, 9, 0); refused(); // two ExtFS
-    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, MY_FSID, -6, 9, 128); refused();
+    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, MY_FSID, -6, 9, 128); refused(); // other order
+    restored(); add_vcb(128, MY_FSID, -5, 7, 2048); add_vcb(2048, MY_FSID, -5, 7, 0); refused(); // twin
     restored(); WriteMacInt16(128 + vcbVRefNum, 0); refused();                  // non-negative vRefNum
     restored(); WriteMacInt16(128 + vcbVRefNum, 5); refused();
-    restored(); unreadable = true; refused();                                   // queue head unreadable
+    restored(); unreadable = true; refused();                                   // nothing readable
+    restored(); deny_addr = VCB_QHEAD; refused();                               // queue head unreadable
+    restored(); deny_addr = 128; refused();                                     // our own VCB unreadable
+    restored(); deny_addr = fs_data + fsLocateFCB; refused();                   // stub unreadable
     restored(); guest_reason = VMGB_SERVED_FLAT_NO_MMU; refused();              // unproven backing
     restored(); WriteMacInt32(128 + qLink, 4090); refused();                    // later entry unreadable
     restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, 0, -1, 3, 4090); refused();
+    restored(); WriteMacInt32(VCB_QHEAD, 4090); refused();                      // head entry unreadable
     restored(); WriteMacInt32(128 + qLink, 128); refused();                     // cyclic queue
     restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, 0, -1, 3, 128);
     WriteMacInt32(128 + qLink, 2048); refused();
     restored(); chain(128, 128); refused();                                     // ours is entry 129
-    restored(); drive_number = 0; refused();                                    // no restored drive
+    // Ours inside the bound, a second ExtFS VCB just past it: refusing (not
+    // truncating) at the bound is what keeps that second volume from hiding.
+    restored(); chain(127, 128); add_vcb(128, MY_FSID, -5, 7, 600); add_vcb(600, MY_FSID, -6, 9, 0); refused();
+    assert(extfs_delete_mount.restore_pending == 2); // and for that reason: see the driver's queue=129 extfs=1 line
+    // Host-state gate: the loader takes drive and fs_data from the record unvalidated.
+    for (int bad : {0, -1, 32768, 0x10007}) { restored(); drive_number = bad; refused(); }
     restored(); fs_data = 0; refused();
+    restored(); ready = false; refused();
+    restored(); g_extfs_volume_mounted = false; refused();
+    // A session from a build with another fsdat layout: the bytes at the stub
+    // address are not our stub, so adoption must not arm their execution.
+    restored(); WriteMacInt16(fs_data + fsLocateFCB + SIZEOF_fsLocateFCB - 2, 0x4e71); refused();
+    restored(); WriteMacInt16(fs_data + fsLocateFCB, 0x4e75); refused();
+    restored(); fs_data = 2048; refused();                                      // zeroes there
     // Exactly at the bound the proof still holds: 127 foreign entries, then ours.
     restored(); chain(127, 128); check(noErr, true);
-    // A failed proof may be retried by a later delete, with a hard bound.
-    restored(); WriteMacInt32(VCB_QHEAD, 0); refused();
-    WriteMacInt32(VCB_QHEAD, 128); check(noErr, true); assert(extfs_delete_mount.vcb == 128);
+    // A failed proof is retried by every later delete and succeeds once it holds.
     restored(); WriteMacInt32(VCB_QHEAD, 0);
-    for (unsigned left = EXTFS_DELETE_RESTORE_ATTEMPTS; left--;) refused(left);
-    walks = queue_head_reads;
-    WriteMacInt32(VCB_QHEAD, 128); check(paramErr, false);                      // exhausted: fail closed
-    assert(queue_head_reads == walks && extfs_delete_mount.vcb == 0);
+    for (uint32 n = 1; n <= 40; ++n) refused(n);
+    WriteMacInt32(VCB_QHEAD, 128); check(noErr, true);
+    assert(extfs_delete_mount.vcb == 128 && extfs_delete_mount.restore_pending == 0);
+    // The attempt counter saturates instead of wrapping to "not pending".
+    restored(); WriteMacInt32(VCB_QHEAD, 0); extfs_delete_mount.restore_pending = UINT32_MAX;
+    check(paramErr, false); assert(extfs_delete_mount.restore_pending == UINT32_MAX);
     printf("PASS: %u actual producer cases, Pascal frame and busy-result mutation control\n", checks);
     assert(unlink(path.c_str()) == 0);
 }

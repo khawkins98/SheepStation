@@ -56,21 +56,36 @@ The first delete after the restore, on the CPU thread inside the File Manager
 call, walks the guest's VCB queue (`VCBQHdr.qHead`, low memory `0x358`) and adopts
 the dispatched VCB only if all of these hold:
 
+- host state: ExtFS is ready and mounted, its guest data block is set and the
+  restored drive number is in 1..32767 (the loader takes both from the saved
+  record without validation);
+- the `UTLocateFCB` stub in that data block is byte-identical to the one this
+  build installs. Restore accepts sessions saved by other builds. While the
+  binding was empty the lookup never ran, so adoption is the step that first lets
+  the host execute guest bytes at that address, and it must not do so on trust;
 - the dispatched VCB is in the queue;
 - it is the only queued VCB with the ExtFS file-system ID;
 - its drive number equals the restored drive number;
 - its volume reference is negative;
 - the queue head and every entry walked have proven backing, and the queue ends
-  within 128 entries (a longer or cyclic queue is refused, not truncated).
+  within 128 entries. An unreadable entry, a cycle or a longer queue is refused,
+  never skipped or truncated, because either could hide a second ExtFS VCB.
+
+The queue head is read through the 68k low-memory view when the emulator has one,
+the same read `disk.cpp`'s queue walkers use. With coherent low memory, the only
+configured mode, that view and the translated guest address hold the same bytes.
+This equivalence is read from source and is not measured on a live VM-on restore.
 
 On success it logs `[EXTFS] delete identity adopted after restore ...`, opens a new
-binding epoch and the delete continues through the unchanged checks below. On
-failure the binding stays empty, the delete returns `paramErr`, nothing is removed
-from the host, and it logs
-`[EXTFS] delete identity not rebuilt after restore reason=...`. A failed proof may
-be repeated by a later delete, at most 8 times per restore; after that deletes
-stay refused until the volume is mounted again. Retrying grants nothing a first
-attempt could not, because each attempt must pass the complete proof.
+binding epoch before the delete captures it, and the delete continues through the
+unchanged checks below. On failure the binding stays empty, the delete returns
+`paramErr`, nothing is removed from the host, no `UTLocateFCB` call is made, and it
+logs `[EXTFS] delete identity not rebuilt after restore reason=...`. Every later
+delete repeats the complete proof until it holds; a one-shot would bring the
+original failure back until remount, and a retry grants nothing a first attempt
+could not. Only the failure log is limited, to attempts 1, 2, 4, 8 and so on.
+Adoption never runs over a published binding, and reset, unmount, a fresh mount
+and exit all drop the pending state.
 
 What the proof establishes: at that moment the File Manager has exactly one ExtFS
 volume queued, on the restored drive, and dispatched that VCB to ExtFS.
@@ -87,8 +102,8 @@ What it does not establish:
   remount, exit and a further restore invalidate it.
 
 A normal start never arms the adoption and never reads the VCB queue. The unit
-fixture covers adoption, both forks open after adoption, every refusal above, the
-retry bound and invalidation; it is not a live restore. A live Mac OS 9.2.2
+fixture covers adoption, both forks open after adoption, every refusal above,
+retry, invalidation and three mutation controls; it is not a live restore. A live Mac OS 9.2.2
 save, restore and delete run is still required.
 
 The lookup stub owns initialized output slots on the guest stack instead of the
@@ -118,7 +133,7 @@ file was closed.
 ## Focused evidence and remaining work
 
 `python3 SheepShaver/tools/tests/test_extfs_delete_open.py` passes five tests, including
-82 cases through the actual delete and lookup bodies, the real stub producer,
+131 cases through the actual delete and lookup bodies, the real stub producer,
 an independent Pascal frame decoder and a control that bypasses the busy result
 and must fail. Cases include both forks, either fork left open, neither fork open,
 unrelated FCBs, malformed results, foreign VCBs, unreadable records, reset/remount,

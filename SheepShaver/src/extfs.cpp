@@ -255,17 +255,15 @@ struct ExtFSDeleteMount {
 	uint32 vcb;
 	int16 vref;
 	int drive;
-	// Adoption attempts left after a session restore (#170). Nonzero ONLY between
-	// ss_extfs_load_cnids() and the first proven delete: a restored guest never
-	// runs fs_volume_mount() again, so nothing else would publish the identity.
-	// Always 0 on a normal boot, which therefore never walks the VCB queue.
-	unsigned restore_pending;
+	// Session restore (#170): 0 = no adoption pending; otherwise 1 + the number
+	// of failed adoption attempts so far. Nonzero ONLY between a successful
+	// ss_extfs_load_cnids() and the first proven delete, because a restored guest
+	// never runs fs_volume_mount() again and nothing else would publish the
+	// identity. Always 0 on a normal boot, which never walks the VCB queue.
+	uint32 restore_pending;
 };
-// Bound on failed adoptions per restore. Retrying is allowed because every
-// attempt must pass the same complete live proof, so a retry grants nothing a
-// first attempt could not; a single-shot would turn one odd dispatch into a
-// session with no deletes. The bound caps the queue walks and log lines at 8.
-static const unsigned EXTFS_DELETE_RESTORE_ATTEMPTS = 8;
+// 68k low-memory view used by the existing VCB queue walkers (disk.cpp).
+extern "C" uint64 ns_m18_natmem_emu_base;
 static ExtFSDeleteMount extfs_delete_mount = {};
 static void extfs_delete_mount_clear()
 {
@@ -276,27 +274,29 @@ static void extfs_delete_mount_clear()
 	extfs_delete_mount.restore_pending = 0;
 }
 
+// UTLocateFCB is Pascal (VCB, fileNum, name, refNum*, FCB**), selector 2.
+// Own initialized stack locals survive nested FSM calls without fsReturn
+// aliasing. Pop the word result, word refNum and long FCB, restoring SP.
+// d2 is completed ONLY after the trap returns and both outputs are loaded.
+// File scope because restore adoption compares the installed bytes with it.
+static const uint16 extfs_locate_fcb_stub_words[] = {
+	0x42a7,                         // clr.l -(sp): FCB output
+	0x4267,                         // clr.w -(sp): refNum output
+	0x244f,                         // movea.l sp,a2
+	0x47ef, 0x0002,                 // lea 2(sp),a3
+	0x4267,                         // clr.w -(sp): Pascal result
+	0x2f08, 0x2f00, 0x2f09, 0x2f0a, 0x2f0b,
+	0x7002, 0xa824,                 // UTLocateFCB
+	0x301f, 0x321f, 0x205f,         // result d0, refNum d1, FCB a0
+	0x243c, 0x5546, 0x4c43,         // move.l #'UFLC',d2
+	M68K_RTS
+};
+static_assert(sizeof(extfs_locate_fcb_stub_words) == SIZEOF_fsLocateFCB, "UTLocateFCB stub extent");
+
 static void extfs_init_locate_fcb_stub(uint32 p)
 {
-	// UTLocateFCB is Pascal (VCB, fileNum, name, refNum*, FCB**), selector 2.
-	// Own initialized stack locals survive nested FSM calls without fsReturn
-	// aliasing. Pop the word result, word refNum and long FCB, restoring SP.
-	// d2 is completed ONLY after the trap returns and both outputs are loaded.
-	static const uint16 words[] = {
-		0x42a7,                         // clr.l -(sp): FCB output
-		0x4267,                         // clr.w -(sp): refNum output
-		0x244f,                         // movea.l sp,a2
-		0x47ef, 0x0002,                 // lea 2(sp),a3
-		0x4267,                         // clr.w -(sp): Pascal result
-		0x2f08, 0x2f00, 0x2f09, 0x2f0a, 0x2f0b,
-		0x7002, 0xa824,                 // UTLocateFCB
-		0x301f, 0x321f, 0x205f,         // result d0, refNum d1, FCB a0
-		0x243c, 0x5546, 0x4c43,         // move.l #'UFLC',d2
-		M68K_RTS
-	};
-	static_assert(sizeof(words) == SIZEOF_fsLocateFCB, "UTLocateFCB stub extent");
-	for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
-		WriteMacInt16(p + 2 * i, words[i]);
+	for (unsigned i = 0; i < SIZEOF_fsLocateFCB / 2; ++i)
+		WriteMacInt16(p + 2 * i, extfs_locate_fcb_stub_words[i]);
 }
 
 
@@ -2034,7 +2034,7 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	// to the first delete, which runs on the CPU thread (#170).
 	extfs_delete_mount_clear();
 	if (g_extfs_volume_mounted)
-		extfs_delete_mount.restore_pending = EXTFS_DELETE_RESTORE_ATTEMPTS;
+		extfs_delete_mount.restore_pending = 1;
 	return true;
 }
 
@@ -5046,10 +5046,17 @@ static bool extfs_delete_volume_current(uint32 vcb, uint64 epoch)
 // ran in this process. Called only from fs_delete(), on the CPU thread inside a
 // File Manager call, so the guest's own volume queue is live and consistent.
 //
-// The dispatched VCB is adopted ONLY IF the guest's VCB queue (VCBQHdr.qHead,
-// low memory 0x358) contains it, it is the single queued VCB carrying our file
-// system ID, its drive is the restored drive_number, and its volume reference
-// is negative. Anything else leaves the identity empty, so deletes stay refused.
+// The dispatched VCB is adopted ONLY IF ALL of these hold:
+//  - host state: ExtFS is ready and mounted, fs_data is set and drive_number is
+//    a valid drive (the loader takes both from the saved record unvalidated);
+//  - the UTLocateFCB stub at fs_data + fsLocateFCB is byte-identical to the one
+//    this build installs. Restore accepts sessions from other builds; with an
+//    empty identity the lookup never ran, so adoption is what first lets host
+//    code execute guest bytes at that address and must not do so on trust;
+//  - the guest's VCB queue (VCBQHdr.qHead, low memory 0x358) contains it;
+//  - it is the single queued VCB carrying our file system ID;
+//  - its drive is the restored drive_number and its volume reference negative.
+// Anything else leaves the identity empty, so deletes stay refused.
 //
 // This proves the File Manager currently has exactly one ExtFS volume queued
 // and dispatched it to us. It does NOT prove that VCB is the one the saved
@@ -5058,43 +5065,69 @@ static bool extfs_delete_volume_current(uint32 vcb, uint64 epoch)
 // checks, which run unchanged afterwards. Adoption opens a new epoch, so reset,
 // unmount, remount and a further restore invalidate it like a mounted identity.
 //
-// Bounds: at most 128 queue entries per walk (same bound as the disk.cpp queue
-// walkers; a longer or cyclic queue is refused, not truncated) and at most
-// EXTFS_DELETE_RESTORE_ATTEMPTS failed walks per restore.
+// Bounds: at most 128 queue entries per walk (the disk.cpp walkers' bound). An
+// unreadable head or entry, a cycle, or no nil link within the bound REFUSES;
+// skipping or truncating could hide a second ExtFS VCB. A failed proof is
+// retried by each later delete, without limit, because every attempt must pass
+// this same complete proof (a retry grants nothing a first attempt could not)
+// and a one-shot would silently bring #170 back until remount. Only the failure
+// log is limited: attempts 1, 2, 4, 8, ... so a retry loop cannot flood.
 static bool extfs_delete_adopt_restored(uint32 vcb)
 {
-	if (!extfs_delete_mount.restore_pending) return false;
-	const unsigned left = --extfs_delete_mount.restore_pending;
+	// Never over a published identity: restore, guest Restart, fresh mount.
+	if (!extfs_delete_mount.restore_pending || extfs_delete_mount.vcb) return false;
+	const uint32 attempt = extfs_delete_mount.restore_pending;
 	const uint32 vcb_qhead = 0x0358;
 	const int max_queue_entries = 128;
+	const uint32 installed_data = fs_data;
 	const char *reason = NULL;
 	int entries = 0, ours = 0;
 	bool queued = false;
 	int16 vref = 0, drive = 0;
-	if (!vcb || !fs_data || !drive_number)
-		reason = "no-volume";
-	else if (!extfs_delete_record_ok(vcb_qhead, 4))
-		reason = "queue-head-unreadable";
-	else {
-		for (uint32 entry = ReadMacInt32(vcb_qhead); entry; entry = ReadMacInt32(entry + qLink)) {
-			if (++entries > max_queue_entries) { reason = "queue-bound"; break; }
-			if (!extfs_delete_record_ok(entry, vcbVRefNum + 2)) { reason = "vcb-unreadable"; break; }
-			if ((int16)ReadMacInt16(entry + vcbFSID) != MY_FSID) continue;
-			++ours;
-			if (entry != vcb) continue;
-			queued = true;
-			vref = (int16)ReadMacInt16(entry + vcbVRefNum);
-			drive = (int16)ReadMacInt16(entry + vcbDrvNum);
-		}
-		if (reason) {}
-		else if (!queued) reason = "vcb-not-queued";
-		else if (ours != 1) reason = "fsid-not-unique";
-		else if (drive != drive_number) reason = "drive-mismatch";
-		else if (vref >= 0) reason = "vref-not-negative";
-	}
+	if (!vcb || !ready || !g_extfs_volume_mounted || !installed_data ||
+	    (uint64)installed_data + SIZEOF_fsdat > UINT64_C(0x100000000) ||
+	    drive_number < 1 || drive_number > 32767)
+		reason = "host-state";
+	else if (!extfs_delete_record_ok(installed_data + fsLocateFCB, SIZEOF_fsLocateFCB))
+		reason = "stub-unreadable";
+	for (unsigned i = 0; !reason && i < SIZEOF_fsLocateFCB / 2; ++i)
+		if (ReadMacInt16(installed_data + fsLocateFCB + 2 * i) != extfs_locate_fcb_stub_words[i])
+			reason = "stub-mismatch";
+	uint32 entry = 0;
 	if (reason) {
-		fprintf(stderr, "[EXTFS] delete identity not rebuilt after restore reason=%s"
-		        " queue=%d extfs=%d retries_left=%u\n", reason, entries, ours, left);
+	} else if (ns_m18_natmem_emu_base) {
+		// Same read as disk.cpp's ns_m18_read_68k_lowmem32(): below 0x3000 the
+		// 68k File Manager's low memory is the NATMEM_EMU view, which the
+		// emulator maps itself. With coherent low memory (the only configured
+		// mode) it is the same bytes as the translated guest address; using the
+		// walkers' accessor keeps this correct if the views ever differ again.
+		const uint8 *lm = (const uint8 *)(uintptr)(ns_m18_natmem_emu_base + vcb_qhead);
+		entry = ((uint32)lm[0] << 24) | ((uint32)lm[1] << 16) | ((uint32)lm[2] << 8) | lm[3];
+	} else if (extfs_delete_record_ok(vcb_qhead, 4)) {
+		entry = ReadMacInt32(vcb_qhead);
+	} else {
+		reason = "queue-head-unreadable";
+	}
+	for (; !reason && entry; entry = ReadMacInt32(entry + qLink)) {
+		if (++entries > max_queue_entries) { reason = "queue-bound"; break; }
+		if (!extfs_delete_record_ok(entry, vcbVRefNum + 2)) { reason = "vcb-unreadable"; break; }
+		if ((int16)ReadMacInt16(entry + vcbFSID) != MY_FSID) continue;
+		++ours;
+		if (entry != vcb) continue;
+		queued = true;
+		vref = (int16)ReadMacInt16(entry + vcbVRefNum);
+		drive = (int16)ReadMacInt16(entry + vcbDrvNum);
+	}
+	if (reason) {}
+	else if (!queued) reason = "vcb-not-queued";
+	else if (ours != 1) reason = "fsid-not-unique";
+	else if (drive != drive_number) reason = "drive-mismatch";
+	else if (vref >= 0) reason = "vref-not-negative";
+	if (reason) {
+		if ((attempt & (attempt - 1)) == 0)
+			fprintf(stderr, "[EXTFS] delete identity not rebuilt after restore reason=%s"
+			        " queue=%d extfs=%d attempt=%u\n", reason, entries, ours, attempt);
+		if (extfs_delete_mount.restore_pending != UINT32_MAX) ++extfs_delete_mount.restore_pending;
 		return false;
 	}
 	extfs_delete_mount_clear();	// new epoch; also ends the pending state
@@ -5102,7 +5135,7 @@ static bool extfs_delete_adopt_restored(uint32 vcb)
 	extfs_delete_mount.vref = vref;
 	extfs_delete_mount.drive = drive;
 	fprintf(stderr, "[EXTFS] delete identity adopted after restore vcb=%08x vref=%d"
-	        " drive=%d queue=%d\n", vcb, vref, drive, entries);
+	        " drive=%d queue=%d attempt=%u\n", vcb, vref, drive, entries, attempt);
 	return true;
 }
 
