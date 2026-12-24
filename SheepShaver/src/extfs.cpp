@@ -4920,24 +4920,17 @@ static int16 fs_write(uint32 pb)
 		return noErr;
 }
 
-// Retire rule shared by fs_create and fs_dir_create (written out at each
-// site, not as a helper, because host tests compile these function bodies
-// on their own).  Both look the name up with allow_missing_leaf, which
-// returns the EXISTING FSItem when the name is already there and a fresh
-// placeholder only when it is not.  The error paths cannot tell the two
-// apart, and retire_fsitem drops the item with every cached descendant, so
-// retiring on any failure threw away the CNIDs of a live, populated folder
-// whenever the parent could not be opened for a passing reason (EMFILE at the
-// descriptor limit, EACCES, EINTR).  Retire only when the host has said the
-// path is not there: ENOENT or ENOTDIR.  The cost of the narrower rule is
-// that a placeholder for a name that was never created can outlive a
-// transient failure; it holds a CNID but no host object, and a later create
-// of that name reuses it.
-// Bound of this rule: it covers the parent-open failures only.  A failed
-// leaf create still retires on anything but EEXIST (a tested contract: a
-// refused create must not leave its placeholder behind), so an EMFILE from
-// that openat against an existing name is still exposed until the lookup
-// can report whether it allocated the item.
+// allow_missing_leaf can return a live folder or a new placeholder. Retiring
+// the former also drops every descendant CNID. Check the same anchored leaf
+// without following links before discarding a failed create's placeholder.
+// On inconclusive errors (including EMFILE) a later lookup can reuse it.
+// Likewise, only ENOENT/ENOTDIR from opening the parent establishes absence.
+static void retire_missing_create_leaf(FSItem *item, int parent_fd, const char *leaf)
+{
+	struct stat st;
+	if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT)
+		retire_fsitem(item);
+}
 
 // Create file
 static int16 fs_create(uint32 pb, uint32 dirID)
@@ -4961,9 +4954,7 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 				retire_fsitem(fs_item);
 			return wPrErr;
 		}
-		struct stat exist_st;
-		if (fstatat(parent_fd, leaf, &exist_st, AT_SYMLINK_NOFOLLOW) != 0)
-			retire_fsitem(fs_item);
+		retire_missing_create_leaf(fs_item, parent_fd, leaf);
 		close(parent_fd);
 		return wPrErr;
 	}
@@ -4978,11 +4969,11 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 	// TOCTOU races and refuse symlinks (dangling or live) inside the root.
 	int fd = openat(parent_fd, leaf, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0666);
 	const int create_errno = errno;
+	if (fd < 0 && create_errno != EEXIST)
+		retire_missing_create_leaf(fs_item, parent_fd, leaf);
 	close(parent_fd);
 	save_trace_field("host-creat", fd >= 0, fd < 0 ? create_errno : 0);
 	if (fd < 0) {
-		if (create_errno != EEXIST)
-			retire_fsitem(fs_item);
 		errno = create_errno;
 		return errno2oserr();
 	} else {
@@ -5013,9 +5004,7 @@ static int16 fs_dir_create(uint32 pb)
 				retire_fsitem(fs_item);
 			return wPrErr;
 		}
-		struct stat exist_st;
-		if (fstatat(parent_fd, leaf, &exist_st, AT_SYMLINK_NOFOLLOW) != 0)
-			retire_fsitem(fs_item);
+		retire_missing_create_leaf(fs_item, parent_fd, leaf);
 		close(parent_fd);
 		return wPrErr;
 	}
@@ -5037,8 +5026,9 @@ static int16 fs_dir_create(uint32 pb)
 	// Create directory anchored under verified parent directory FD
 	if (mkdirat(parent_fd, leaf, 0777) < 0) {
 		const int err = errno;
+		if (err != EEXIST)
+			retire_missing_create_leaf(fs_item, parent_fd, leaf);
 		close(parent_fd);
-		retire_fsitem(fs_item);
 		errno = err;
 		return errno2oserr();
 	} else {

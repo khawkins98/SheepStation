@@ -79,6 +79,7 @@ def extract_catalog_sources(source):
         'static ssize_t extfs_iobuf_io(',
         'static int16 fs_read(',
         'static int16 fs_write(',
+        'static void retire_missing_create_leaf(',
         'static int16 fs_create(',
         'static int16 fs_dir_create(',
         'static bool extfs_delete_record_ok(',
@@ -359,7 +360,18 @@ static void Execute68k(uint32 pc, M68kRegisters *r);
 static void Execute68kTrap(uint16, M68kRegisters *) {}
 
 @STATE@
+// Inject errors only at the leaf so the parent opens and lookup still run.
+static bool fail_create_open, fail_leaf_stat, fail_mkdir;
+#define openat(fd, name, flags, ...) \
+    (fail_create_open && ((flags) & O_CREAT) ? (errno = EMFILE, -1) : \
+     openat(fd, name, flags, ##__VA_ARGS__))
+#define mkdirat(fd, name, mode) (fail_mkdir ? (errno = EACCES, -1) : mkdirat(fd, name, mode))
+#define fstatat(fd, name, st, flags) \
+    (fail_leaf_stat && !strcmp(name, "sub") ? (errno = EIO, -1) : fstatat(fd, name, st, flags))
 @BODIES@
+#undef openat
+#undef fstatat
+#undef mkdirat
 
 // ---- Minimal File Manager utility double ----
 static constexpr uint32 VCB_ADDR = 0x6000;
@@ -1482,6 +1494,36 @@ int main(int argc, char **argv)
     report("missing-stat-retires-fsitem", err == fnfErr && find_fsitem_by_id(van_id) == NULL,
            "err=" + std::to_string(err) + " still_present=" + std::to_string(find_fsitem_by_id(van_id) != NULL));
 
+    // A cached folder and its descendants must survive transient leaf errors.
+    {
+        FSItem *doc = find_fsitem_guest("doc.txt", find_fsitem_by_id(sub_id), false);
+        assert(doc);
+        const uint32 doc_id = doc->id;
+        auto create_sub = [&](int selector) {
+            std::memset(memory + PB, 0, 128);
+            put_pname(NAME, "sub");
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, ROOT_ID);
+            return ExtFSHFS(VCB_ADDR, selector | kHFSMask, PB, 0, MY_FSID);
+        };
+        fail_create_open = true;
+        const int16 exhausted = create_sub(kFSMCreate);
+        fail_leaf_stat = true;
+        const int16 uncertain = create_sub(kFSMCreate);
+        fail_create_open = false;
+        fail_mkdir = true;
+        const int16 denied = create_sub(kFSMDirCreate);
+        fail_mkdir = false;
+        const int16 duplicate = create_sub(kFSMDirCreate);
+        fail_leaf_stat = false;
+        report("create-failure-preserves-subtree",
+               exhausted == tmfoErr && uncertain == tmfoErr && denied == permErr && duplicate == dupFNErr &&
+               find_fsitem_by_id(sub_id) && find_fsitem_by_id(doc_id),
+               "open=" + std::to_string(exhausted) + " uncertain=" + std::to_string(uncertain) +
+               " denied=" + std::to_string(denied) + " mkdir=" + std::to_string(duplicate));
+    }
+
     // Failed fs_create / fs_dir_create (EACCES) must retire any newly allocated FSItem.
     if (geteuid() != 0) {
         std::string ro_path = std::string(RootPath) + "/ro_create";
@@ -1640,6 +1682,7 @@ class ExtFSCatalogTest(unittest.TestCase):
             'delete-retires-fsitem',
             'missing-stat-retires-fsitem',
             'create-failure-retires-fsitem',
+            'create-failure-preserves-subtree',
             'unique-31byte-mac-names',
         ):
             self.assertEqual(cases.get(name), 'PASS', name)

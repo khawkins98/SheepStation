@@ -82,6 +82,7 @@ def extract_extfs_sources(source):
         'static ssize_t extfs_iobuf_io(',
         'static int16 fs_read(',
         'static int16 fs_write(',
+        'static void retire_missing_create_leaf(',
         'static int16 fs_create(',
         'static int16 fs_dir_create(',
         'static bool extfs_delete_record_ok(',
