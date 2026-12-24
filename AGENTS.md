@@ -55,7 +55,7 @@ and what a rebuild will *not* fix.
 - Configure/build: [`docs/GETTING-STARTED.md#configure-and-build`](docs/GETTING-STARTED.md#configure-and-build)
   ([`Brewfile`](Brewfile)). Use its `CC="$PWD/../../tools/ns-ccache gcc" CXX=...` block (`brew install ccache`) so worktrees share one
   cache; plain `ccache gcc` misses because of `-g` (`sheep doctor` reports `compile-cache`).
-- Video/VDE: SDL3 is default (`brew install sdl3`; `--with-sdl2` opts back); `--with-vdeplug`
+- Video/VDE: SDL3 is the only backend (`brew install sdl3`); `--with-vdeplug`
   (default yes) needs `brew install vde` (`libvdeplug.h`).
 - Gates and the host lock are documented once, in CONTRIBUTING
   ([gate selection](CONTRIBUTING.md#build-and-gate-selection), [lock](CONTRIBUTING.md#host-gate-lock));
@@ -64,7 +64,7 @@ and what a rebuild will *not* fix.
   merge for JIT/CPU/MMU/ROM or general emulator changes. A skipped gate is
   **UNMEASURED, not passing**. Never set `NS_GATES_SKIP_HOST_LOCK=1`. Test tiers:
   [`docs/TESTING.md`](docs/TESTING.md), [`SheepShaver/e2e/README.md`](SheepShaver/e2e/README.md).
-- [Maintainer host](CONTRIBUTING.md#maintainer-host) (assets, asset store, Contabo CI, Orca, VNC,
+- [Maintainer host](CONTRIBUTING.md#maintainer-host) (assets, asset store, Contabo CI, Orca,
   [slots](SheepShaver/tools/README-slots.md)); on every host: never kill by process name, never
   share a writable image between guests, never run an unowned diagnostic (require an explicit profile/prefs owner), and never `ss-reap.sh --all`.
 - [Public safety](CONTRIBUTING.md#public-safety): never commit ROM bytes, disassembly listings or
