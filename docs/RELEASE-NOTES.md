@@ -4,17 +4,30 @@
 Status: Active. Owner: the maintainer publishes each release; each known issue links its tracking issue.
 Why this doc exists: one plain-language page for someone downloading SheepStation: what it supports,
 how to open it, what can still go wrong and what to do about it.
-Rewrite when: the next release replaces rc.3. When a known issue's tracking issue closes, remove its
+Rewrite when: the next release replaces rc.4. When a known issue's tracking issue closes, remove its
 row here in the same PR.
 -->
 
-[Download the published app](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3)
+[Download the published app](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4)
 and check the SHA-256 on its release page. Choose the file ending in `-macos-arm64.zip`.
 The UnClassic runtime is a separate download. SheepStation includes no Apple ROMs or Mac OS media.
 
 Before replacing the app, shut down your guests, quit SheepStation and back up your Macs.
 Keep your existing library in place. If SheepStation reports that storage is busy at startup,
 wait for disk activity to finish and try again. If it persists, use **Help → Create Bug Report**.
+
+## What's new in v1.0.0-rc.4
+
+RC4 is available as a manual download. In-app update downloads remain disabled for this
+ad-hoc-signed release. See [RC3](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3)
+for the previous package.
+
+- **Native Rust launcher and leaner self-contained app ([#168](https://github.com/khawkins98/SheepStation/pull/168), [#175](https://github.com/khawkins98/SheepStation/pull/175), [#177](https://github.com/khawkins98/SheepStation/pull/177), [#180](https://github.com/khawkins98/SheepStation/pull/180), [#181](https://github.com/khawkins98/SheepStation/pull/181)).** `SheepStation.app` now launches `SheepStation Machine.app` directly from a shared, Tauri-free Rust core with kernel file-lock (`flock`) lease custody and native HFS+/APM/ATA disk helpers, retiring the ~39 MB bundled CPython runtime and shell wrapper scripts from packaged releases.
+- **Opt-in Automation (MCP) and Guest Tools 14 ([#168](https://github.com/khawkins98/SheepStation/pull/168), [#178](https://github.com/khawkins98/SheepStation/pull/178)).** Adds a local-only Unix-socket MCP server (off by default per Mac; no listener exists while off) with bundled `mcp-stdio-bridge`, one-time pairing tokens, per-capability consent separating screen sharing from UI structure, visible **Remote Control active** status that pauses immediately on physical mouse or keyboard input, host path redaction, compile-time exclusion of dev-only tools, and an exportable audit log. **Guest Tools 14** expands to 17 components (16 wizard entries), adding the optional, unchecked-by-default **SheepStation Agent** for cooperative host-armed automation alongside **Hosted OpenGL Preview**.
+- **Faster ARM64 JIT ([#167](https://github.com/khawkins98/SheepStation/pull/167)).** Enables seven Round 1 AArch64 JIT optimizations by default (including out-of-line cold tails for coalesced memory spans, loop condition-register sinking, fused 32-bit immediates, and multiply strength reduction). In paired Speedometer 4.02 runs on NewWorld 9.2.1 (Virtual Memory off), median Benchmark Average rose 10.3% (Integer Matrix Multiply +12.2%, FPU Matrix Multiply +8.2%); on Mac OS 9.2.2 (Virtual Memory on), JIT compile time fell 7.6% in Photoshop 7.0.1 and Quake III Arena median frame rate rose 1.4% (125.75 vs. 124.05 FPS). See [BENCHMARKS.md](BENCHMARKS.md#december-22-round-1-jit-optimizations).
+- **Engine cleanup and UI polish ([#168](https://github.com/khawkins98/SheepStation/pull/168), [#173](https://github.com/khawkins98/SheepStation/pull/173)).** Removes the retired engine-side VNC server completely in favor of the native SDL3/SHM console, prunes ~65k lines of dead legacy platform code (`dyngen`, x86, MIPS, Windows, X11, GTK, SDL1/2), polishes Settings, Snapshots, Wizard, and MCP dialogs, and preserves seamless drag and resize outlines.
+- **Resume, storage and boundary hardening ([#174](https://github.com/khawkins98/SheepStation/pull/174), [#176](https://github.com/khawkins98/SheepStation/pull/176), [#178](https://github.com/khawkins98/SheepStation/pull/178), [#183](https://github.com/khawkins98/SheepStation/pull/183)).** Verifies saved sessions before consuming them, restores Work Disks and Shared Folder delete authority cleanly across resume, keeps live Shared Folder catalog IDs intact after failed leaf creates, and adds bounds and error checks across the engine, app, MCP bridge, and tooling.
+- **Unified credits and cleaner audio reporting ([#166](https://github.com/khawkins98/SheepStation/pull/166)).** Consolidates attributions into [`CREDITS.md`](../CREDITS.md) (shown in **Help → Third-Party Acknowledgements…**) and reports Mac OS 9's single emulated speaker without dummy microphone, line-in, or modem inputs (the opt-in macOS microphone bridge is unchanged).
 
 ## What's new in v1.0.0-rc.3
 
@@ -56,10 +69,10 @@ A fresh install does not import it automatically. Keep the folder until you have
 - **Apple silicon Macs with macOS 26.2 or later.** There is no Intel or universal build. Release
   packaging pins the minimum to macOS 26.2 and verifies every bundled binary
   ([how it is checked](../SheepStation/DEVELOPMENT.md#packaging-licences-and-limits)).
-- **One self-contained app.** The emulator, its libraries, Python, and archive tools are inside
-  `SheepStation.app`, so Mac OS 9.2.2, Work Disks, Shared Folders, and Software Library unpacking
-  work without Homebrew or a source checkout. Only optional **VDE Bridge** networking needs a
-  separate `vde_switch` process.
+- **One self-contained app.** The emulator, its libraries, native Rust launcher, MCP stdio bridge,
+  and archive tools are inside `SheepStation.app` (with no bundled Python runtime needed since RC4),
+  so Mac OS 9.2.2, Work Disks, Shared Folders, and Software Library unpacking work without Homebrew
+  or a source checkout. Only optional **VDE Bridge** networking needs a separate `vde_switch` process.
 
 Older Classic Mac OS releases (System 7.5 to Mac OS 9.0.4) remain in the app under **Advanced**,
 on a best-effort basis
@@ -131,9 +144,9 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 ## Compatibility
 
-- **Upgrading from `v1.0.0-rc.1`:** Replace `SheepStation.app` in Applications and keep your Macs
-  in place. If **Mac Settings → CD/DVD** or **Devices → Optical Drive** shows a Guest Tools update
-  notice, re-run **Setup Guest Tools** to upgrade to Guest Tools 12.
+- **Upgrading from earlier release candidates:** Replace `SheepStation.app` in Applications and keep
+  your Macs in place. If **Mac Settings → CD/DVD** or **Devices → Optical Drive** shows a Guest Tools
+  update notice, re-run **Setup Guest Tools** to upgrade to Guest Tools 14.
 - **Data folders (`v1.0.0-rc.1` onward):** App data lives under
   `~/Library/Application Support/SheepStation` and the ROM cache under
   `~/Library/Caches/SheepStation/roms`. Earlier `SiliconSheep` alpha folders do not migrate
@@ -159,7 +172,7 @@ certificate rather than the site's, and complex modern web apps still need a mod
 
 ## Opening the app the first time
 
-`v1.0.0-rc.3` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
+`v1.0.0-rc.4` is ad-hoc signed and not notarised by Apple yet, so the first time you open a
 downloaded copy, macOS shows **"SheepStation.app" Not Opened** with only **Done** and **Move to
 Trash**. That can happen with an ad hoc signature. To open it anyway:
 
@@ -179,8 +192,8 @@ xattr -dr com.apple.quarantine /Applications/SheepStation.app
 ```
 
 Only do either for a copy downloaded from the
-[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3), whose
-SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.3-macos-arm64.zip`. More detail:
+[release page](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4), whose
+SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.4-macos-arm64.zip`. More detail:
 [Opening a downloaded release app](../SheepStation/README.md#opening-a-downloaded-release-app-gatekeeper).
 
 ## Known issues
@@ -206,10 +219,13 @@ Other limits:
   accept incoming connections.
 - **VDE networking** needs a running switch at the configured endpoint; Homebrew's `vde` package
   provides `vde_switch` if you want to run your own ([networking FAQ](FAQ.md#does-networking-work)).
-- **Display & 3D.** ATI Rage 128 Pro 3D rendering is experimental and varies by title. Its **Follow
-  Window Size** mode uses the modes Mac OS's ATI driver offers; for custom startup sizes choose
-  **Standard Display**. The experimental **ATI Radeon R100** option is 2D only
-  and fixed at 640×480 ([details](../SheepStation/README.md#graphics-adapters-and-input)).
+- **Display & 3D.** **SheepStation Display** is the default adapter (accelerated 2D QuickDraw,
+  **Follow Window Size**, and experimental opt-in **Hosted OpenGL Preview** on Metal, which pauses
+  live snapshots while enabled). Deprecated **ATI Rage 128 Pro** 3D rendering is experimental and
+  varies by title, and its **Follow Window Size** mode uses the modes Mac OS's ATI driver offers;
+  for unaccelerated 2D compatibility choose **Standard Display**. The experimental deprecated **ATI
+  Radeon R100** option is 2D only and fixed at 640×480
+  ([details](../SheepStation/README.md#graphics-adapters-and-input)).
 
 ### Reported, not yet tested
 
@@ -239,7 +255,8 @@ if you needed to.
 |---|---|
 | Virtual Memory | **Mac Settings → Mac Memory**, choose **Off** (or **On** / **Follow Mac OS**) |
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
-| ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Standard Display** |
+| Graphics adapter (Follow Window Size, SheepStation Display, or deprecated ATI) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Standard Display** |
+| Automation (MCP) | **Mac Settings → Automation (MCP)**, toggle **Allow automation (MCP)** off (or revoke clients in **SheepStation → Settings… → Automation (MCP)**) |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
 | Simplified secure pages | **Mac Settings → Networking**, set **Simplify modern web pages** to **Off** |
 | UnClassic (Linux apps) | **Mac Settings → UnClassic**, toggle **Enable UnClassic on this Mac** off |

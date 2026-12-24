@@ -334,7 +334,7 @@ body[data-page="product"] .footer {
   max-inline-size: none;
 }
 
-/* Two-card v1.0.0-rc.2 spotlight below the 9-tile tear-sheet */
+/* Two-card software spotlight below the 9-tile tear-sheet */
 .rc2-spotlight {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

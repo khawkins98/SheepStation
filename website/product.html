@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Features · SheepStation</title>
-<meta name="description" content="Explore SheepStation’s nine standout features for Mac OS 9.2.2 on Apple silicon, Guest Tools 12, UnClassic Linux apps, live screenshots, and frequently asked questions.">
+<meta name="description" content="Explore SheepStation’s nine standout features for Mac OS 9.2.2 on Apple silicon, Guest Tools 14, UnClassic Linux apps, opt-in MCP automation, live screenshots, and frequently asked questions.">
 <meta property="og:title" content="Features · SheepStation">
 <meta property="og:description" content="See Mac OS 9.2.2 running on Apple silicon, from browsing the web in Internet Explorer 5 to printing a PDF from SimpleText.">
 <meta property="og:type" content="website">
@@ -27,8 +27,8 @@
 <li class="nav-dropdown">
 <button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <ul id="nav-features-menu" class="dropdown-list">
-<li><a href="product.html" aria-current="page"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
-<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
+<li><a href="product.html" aria-current="page"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 29 app &amp; Mac OS 9 captures</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 14 and classic Software Library</span></a></li>
 <li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
 <li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
 </ul>
@@ -54,7 +54,7 @@
 <img class="box-packshot" src="https://media.allaboutken.com/n/sheepstation/website/rc2-box-lunar-launch.webp" alt="SheepStation Lunar Launch Collector’s Box concept packaging showing the bubble-helmeted rocket sheep beside a checkered retro rocket" width="960" height="1280" fetchpriority="high">
 </figure>
 <div class="ad-cover-intro">
-<p class="kicker">The SheepStation app · v1.0.0-rc.3</p>
+<p class="kicker">The SheepStation app · v1.0.0-rc.4</p>
 <h1 id="cover-title">Your old Mac has a new home.</h1>
 <p class="lede">Bring your Mac OS 9.2.2 installer disc image. SheepStation walks you through setup on your Apple silicon Mac.</p>
 <p class="ad-cover-meta">Open an old SimpleText document, copy a paragraph into macOS, or print the whole thing to PDF. Even the Control Strip knows how much battery your MacBook has left.</p>
@@ -104,7 +104,7 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" alt="Purple PowerPC G4 processor illustration bearing the gold rocket-boot sheep emblem" width="960" height="960" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See benchmarks →</span>
 </a>
-<p class="ad-copy"><strong>4. 25% ahead of a dual G4 in AltiVec Fractal Carbon.</strong> On an Apple M5, one emulated G4 scored <strong>13,499 MFlops</strong>. A Power Mac G4 with two 1.42 GHz processors scored 10,800. <a class="ad-more" href="compare.html#fractal-carbon">Benchmarks →</a></p>
+<p class="ad-copy"><strong>4. 27% ahead of a dual G4 in AltiVec Fractal Carbon.</strong> On an Apple M5, one emulated G4 scored <strong>13,728 MFlops</strong>. A Power Mac G4 with two 1.42 GHz processors scored 10,800. <a class="ad-more" href="compare.html#fractal-carbon">Benchmarks →</a></p>
 </li>
 
 <li class="ad-item">
@@ -153,7 +153,7 @@
 <img src="assets/sheep.png" alt="" width="52" height="52">
 <div>
 <strong>SheepStation</strong>
-<span>Mac OS 9.2.2 for Apple silicon · v1.0.0-rc.3</span>
+<span>Mac OS 9.2.2 for Apple silicon · v1.0.0-rc.4</span>
 </div>
 </div>
 <div class="ad-badges" aria-label="Key technologies">
@@ -198,15 +198,15 @@
 <p class="ad-fineprint">We ran AltiVec Fractal Carbon 1.3 on an Apple M5 with 256 MB of guest RAM and Virtual Memory on in Mac OS 9.2.2. <a href="compare.html#src-fractal">Bare Feats</a> published the dual 1.42 GHz G4 score. Virtual PC 6.1 FreeDOS 1.2 boot via G4 little-endian mode is verified for <code>v1.0.0-rc.2</code> (<a href="compare.html#virtual-pc">QEMU comparison</a>). Classic Mac OS and Apple ROMs are not included; supply your own legally obtained Mac OS 9.2.2 installer disc. SheepStation is an independent GPL-2.0-or-later project, not affiliated with or endorsed by Apple Inc. Feature-sheet layout inspired by Apple’s 1999 Mac OS 9 print ad (<a href="https://www.apfelwiki.de/Main/MacOS9">ApfelWiki archive ↗</a>).</p>
 </article>
 
-<section class="rc2-spotlight" aria-label="Software spotlights introduced in v1.0.0-rc.2">
+<section class="rc2-spotlight" aria-label="Featured software ecosystems">
 <article class="rc2-spotlight-card">
-<p class="kicker">Since v1.0.0-rc.2 · Classic shelf</p>
-<h2>Guest Tools 12 &amp; Software Library.</h2>
-<p>Fifteen clean-room PowerPC utilities (including lag-free <strong>Direct Pointer</strong> tracking and the optional floating <strong>SheepStation Dock</strong>) plus checksum-verified classic demos ready to mount in two clicks.</p>
+<p class="kicker">Classic software shelf</p>
+<h2>Guest Tools 14 &amp; Software Library.</h2>
+<p>Seventeen clean-room PowerPC utilities (including lag-free <strong>Direct Pointer</strong> tracking, optional <strong>Hosted OpenGL Preview</strong>, the floating <strong>SheepStation Dock</strong>, and opt-in <strong>SheepStation Agent</strong>) plus checksum-verified classic demos ready to mount in two clicks.</p>
 <a href="software.html">Explore Guest Tools &amp; software shelf →</a>
 </article>
 <article class="rc2-spotlight-card">
-<p class="kicker">Since v1.0.0-rc.2 · Modern apps in OS 9</p>
+<p class="kicker">Modern apps in Mac OS 9</p>
 <h2>UnClassic: Firefox &amp; GIMP in Platinum windows.</h2>
 <p>Turn on our opt-in Debian 13 ARM64 Linux layer to launch modern Firefox, Geany, GIMP, and Flathub apps right beside SimpleText inside resizable Mac OS 9.2.2 windows.</p>
 <a href="unclassic.html">Meet UnClassic &amp; live gallery →</a>
@@ -233,6 +233,8 @@
 <button type="button" data-deck-tab data-deck-chapter="7" data-deck-index="14" aria-pressed="false">Mac Library</button>
 <button type="button" data-deck-tab data-deck-chapter="8" data-deck-index="15" aria-pressed="false">PDF Printer</button>
 <button type="button" data-deck-tab data-deck-chapter="9" data-deck-index="19" aria-pressed="false">PowerBook Mode</button>
+<button type="button" data-deck-tab data-deck-chapter="10" data-deck-index="22" aria-pressed="false">Display &amp; OpenGL</button>
+<button type="button" data-deck-tab data-deck-chapter="11" data-deck-index="26" aria-pressed="false">Automation (MCP)</button>
 </div>
 
 <figure class="ad-gallery-frame">
@@ -246,7 +248,7 @@
 </div>
 <div class="ad-gallery-controls">
 <button type="button" class="deck-btn" data-deck-prev aria-label="Previous gallery screenshot">←</button>
-<span class="deck-status" data-deck-status aria-live="polite">1 / 22 · IE 5 Hacker News</span>
+<span class="deck-status" data-deck-status aria-live="polite">1 / 29 · IE 5 Hacker News</span>
 <button type="button" class="deck-btn" data-deck-next aria-label="Next gallery screenshot">→</button>
 <button type="button" class="deck-btn" data-deck-zoom>Inspect ↗</button>
 </div>
@@ -259,7 +261,7 @@
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/219c33852f24.png","alt":"SheepStation Settings Hardware tab with 4-step Platinum Mac Memory slider set to 512 MB","caption":"Real capture: SheepStation Settings (Hardware tab) with a native Platinum Mac Memory slider inside Mac OS 9.2.2.","label":"Settings: Hardware","kind":"capture","w":640,"h":480},
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/73ebe8b89448.png","alt":"SheepStation Settings General tab showing live Mac rename and host toggles","caption":"Real capture: SheepStation Settings (General tab) to rename your Mac live and toggle host audio mute, resolution lock, or PDF Preview.","label":"Settings: General","kind":"capture","w":640,"h":480},
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/b8d8b5ab396b.png","alt":"SheepStation Settings Sharing & Network tab","caption":"Real capture: Sharing & Network tab inspecting live NAT, SheepSSL, PDF Printer, and Shared Folder status.","label":"Settings: Network","kind":"capture","w":640,"h":480},
-  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/setup-guest-tools.webp","alt":"Setup Guest Tools wizard checklist on the Mac OS 9.2.2 desktop","caption":"Real capture: Setup Guest Tools guided checklist inside Mac OS 9.2.2.","label":"Guest Tools wizard","kind":"capture","w":640,"h":480},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/n/sheepstation/website/gt14-setup-wizard.webp","alt":"Setup Guest Tools 14 checklist on the Mac OS 9.2.2 desktop listing 16 guest tools including SheepStation Agent and Hosted OpenGL Preview","caption":"Real capture: Setup Guest Tools 14 guided 16-tool checklist inside Mac OS 9.2.2.","label":"Guest Tools 14 wizard","kind":"capture","w":640,"h":480},
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/console-native-finder.webp","alt":"Mac OS 9.2.2 Finder desktop running inside a native SheepStation macOS window","caption":"Real capture: Each running Mac opens in its own native macOS window in Command-Tab.","label":"Native macOS window","kind":"capture","w":640,"h":520},
   {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-ver.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 running FreeDOS 1.2 at the A:\\> prompt after executing ver","caption":"Real capture: Microsoft Virtual PC 6.1 running FreeDOS 1.2 (ver command at A:\\>) inside Mac OS 9.2.2 via automatic G4 little-endian mode.","label":"Virtual PC: DOS prompt","kind":"capture","w":640,"h":480},
   {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-install.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 displaying the FreeDOS 1.2 installation screen","caption":"Real capture: Virtual PC 6.1 booting the FreeDOS 1.2 installer floppy inside Mac OS 9.2.2 with no environment flags.","label":"Virtual PC: FreeDOS setup","kind":"capture","w":640,"h":480},
@@ -276,7 +278,14 @@
   {"chapter":8,"feature":"8. Print Straight to macOS PDF","url":"https://media.allaboutken.com/597e6ae56a3b.png","alt":"SheepStation Mac Settings Networking showing Ghostscript 10.08.0 PDF converter installed","caption":"Real capture: One-click SHA-256-verified PDF converter inside Mac Settings; no Homebrew required.","label":"Mac Settings","kind":"capture","w":640,"h":480},
   {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/8cc95e549c99.png","alt":"Apple System Profiler showing PowerBook G4 hardware identity and charging battery status","caption":"Real capture: Apple System Profiler reporting PowerBook G4 (Machine ID 406) and live battery status.","label":"System Profiler","kind":"capture","w":640,"h":480},
   {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/f7a75aa4cec7.png","alt":"Mac OS 9 Energy Saver showing Power Adapter and laptop battery tabs","caption":"Real capture: Energy Saver unlocking authentic laptop Power Adapter & Battery tabs.","label":"Energy Saver","kind":"capture","w":640,"h":480},
-  {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/a1537a0e22eb.png","alt":"Mac OS 9 Control Strip and menu bar showing 25 percent battery discharging with time remaining","caption":"Real capture: Control Strip Battery Monitor tracking live host discharge percentage and remaining time.","label":"Battery Monitor","kind":"capture","w":640,"h":480}
+  {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/a1537a0e22eb.png","alt":"Mac OS 9 Control Strip and menu bar showing 25 percent battery discharging with time remaining","caption":"Real capture: Control Strip Battery Monitor tracking live host discharge percentage and remaining time.","label":"Battery Monitor","kind":"capture","w":640,"h":480},
+  {"chapter":10,"feature":"10. SheepStation Display & Hosted OpenGL Preview","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-live-quake3-opengl.webp","alt":"Quake III Arena v1.11 running at 800x600 inside Mac OS 9.2.2 using SheepStation Display and opt-in Hosted OpenGL Preview on Metal","caption":"Real capture: Quake III Arena v1.11 rendered at 800x600 inside Mac OS 9.2.2 via opt-in Hosted OpenGL Preview on Apple silicon Metal.","label":"Quake III (OpenGL)","kind":"capture","w":800,"h":600},
+  {"chapter":10,"feature":"10. SheepStation Display & Hosted OpenGL Preview","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-live-gltron-opengl.webp","alt":"GLTron 0.70 lightcycle race inside Mac OS 9.2.2 on SheepStation Display with Hosted OpenGL Preview","caption":"Real capture: GLTron 0.70 lightcycle race on SheepStation Display with opt-in Hosted OpenGL Preview and Virtual Memory on.","label":"GLTron (OpenGL)","kind":"capture","w":715,"h":525},
+  {"chapter":10,"feature":"10. SheepStation Display & Hosted OpenGL Preview","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-live-cinebench-opengl.webp","alt":"CINEBENCH 2003 inside Mac OS 9.2.2 reporting 1212 CB-GFX on OpenGL Hardware Lighting","caption":"Real capture: CINEBENCH 2003 scoring 1,212 CB-GFX in OpenGL Hardware Lighting with Virtual Memory on.","label":"CINEBENCH 1212 CB-GFX","kind":"capture","w":800,"h":600},
+  {"chapter":10,"feature":"10. SheepStation Display & Hosted OpenGL Preview","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-ui-display.webp","alt":"SheepStation Mac Settings Display pane showing SheepStation Display selected as the default adapter with accelerated 2D QuickDraw enabled","caption":"Interface capture: Mac Settings → Display showing SheepStation Display (default) with accelerated 2D QuickDraw enabled.","label":"Display settings","kind":"capture","w":800,"h":720},
+  {"chapter":11,"feature":"11. Opt-In Local Automation (MCP)","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-ui-automation.webp","alt":"SheepStation Mac Settings Automation (MCP) pane with Allow automation enabled and a Remote Control active banner for Claude Desktop with Pause and Stop Control buttons","caption":"Interface capture: Mac Settings → Automation (MCP) with Allow automation on and the Remote Control active banner (physical mouse or keyboard input always pauses control).","label":"MCP Mac settings","kind":"capture","w":800,"h":660},
+  {"chapter":11,"feature":"11. Opt-In Local Automation (MCP)","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-ui-mcp-consent.webp","alt":"SheepStation per-capability MCP consent dialog asking whether Claude Desktop may share screen content on Power Mac G4 9.2.2 with Deny, Deny for This Session, Allow This Session, and Always Allow buttons","caption":"Interface capture: per-capability consent dialog keeping screen sharing gated separately from UI structure, with Deny focused by default.","label":"MCP consent prompt","kind":"capture","w":800,"h":660},
+  {"chapter":11,"feature":"11. Opt-In Local Automation (MCP)","url":"https://media.allaboutken.com/n/sheepstation/website/rc4-ui-mcp-settings.webp","alt":"SheepStation Settings Automation (MCP) panel showing the private Unix socket path, paired Claude Desktop client grants, and audit log with allowed and denied calls","caption":"Interface capture: SheepStation Settings → Automation (MCP) managing the private Unix socket, paired clients, per-Mac grants, and exportable audit log.","label":"MCP audit & clients","kind":"capture","w":820,"h":760}
 ]
 </script>
 </div>
@@ -320,7 +329,7 @@
 <h3>Native Windows, Graphics, Sound &amp; Input</h3>
 <ul>
 <li>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a> in Command-Tab, remembering window size and full-screen state, showing the active Mac OS app in the title bar, and supporting 32×32 color cursors, <strong>Direct Pointer</strong>, USB HID gamepads, and opt-in <strong>Seamless Mode</strong>.</li>
-<li><strong>SheepStation Display</strong> is the default graphics adapter for new Macs (accelerated 2D QuickDraw, <strong>Follow Window Size</strong>, and optional <strong>Hosted OpenGL Preview</strong> via Guest Tools 13 in source builds); deprecated <strong>Standard Display</strong> and <strong>ATI Rage 128 Pro</strong> options remain available in Display settings. <a href="compare.html#display-opengl">2D &amp; OpenGL benchmarks →</a></li>
+<li><strong>SheepStation Display</strong> is the default graphics adapter for new Macs (accelerated 2D QuickDraw, <strong>Follow Window Size</strong>, and optional <strong>Hosted OpenGL Preview</strong> on Metal via Guest Tools 14); deprecated <strong>Standard Display</strong> and <strong>ATI Rage 128 Pro</strong> options remain available in Display settings. <a href="compare.html#display-opengl">2D &amp; OpenGL benchmarks →</a></li>
 <li id="personal"><strong>Sound, Mic, Camera &amp; Memory:</strong> Power Mac audio (startup chime included), optional macOS microphone and QuickTime webcam support behind standard macOS privacy prompts, persistent PRAM, in-place <strong>Special → Restart</strong>, and <code>64 MB</code> to <code>1 GB</code> of RAM (Virtual Memory works at <code>128–768 MB</code>; off at <code>1024 MB</code>).</li>
 </ul>
 </div>
@@ -335,10 +344,19 @@
 </div>
 
 <div class="product-detail-card" id="guest-tools">
-<h3>Guest Tools 12 &amp; SheepStation Settings</h3>
+<h3>Guest Tools 14 &amp; SheepStation Settings</h3>
 <ul>
-<li>Insert the bundled <strong>Guest Tools</strong> disc and run <strong>Setup Guest Tools</strong> to choose exactly what you want: smooth 1-to-1 <strong>Direct Pointer</strong> tracking, <strong>Finder → Special → Hibernate</strong>, PDF and CUPS printing, HTTPS web browsing, time-zone sync, optional webcam support, and the floating Platinum <strong>SheepStation Dock</strong>. Everything installs in one restart and upgrades cleanly anytime.</li>
+<li>Insert the bundled <strong>Guest Tools</strong> disc and run <strong>Setup Guest Tools</strong> to choose exactly what you want: smooth 1-to-1 <strong>Direct Pointer</strong> tracking, <strong>Finder → Special → Hibernate</strong>, PDF and CUPS printing, HTTPS web browsing, time-zone sync, optional <strong>Hosted OpenGL Preview</strong>, webcam support, the floating Platinum <strong>SheepStation Dock</strong>, and opt-in <strong>SheepStation Agent</strong>. Everything installs in one restart and upgrades cleanly anytime.</li>
 <li id="settings-cp"><strong>SheepStation Settings control panel:</strong> zero-extension 3-tab PowerPC app installable into <code>Control Panels</code> or <code>Apple Menu Items</code> to rename your Mac live, adjust <strong>Mac Memory</strong> (64–512 MB; pick 768 or 1024 MB in host <strong>Mac Settings</strong>), toggle host mute/resolution lock/PDF Preview, inspect status, and jump straight to host <strong>Mac Settings</strong> even from full screen. <a href="software.html">Tour all Guest Tools &amp; apps →</a></li>
+</ul>
+</div>
+
+<div class="product-detail-card product-detail-wide" id="automation">
+<h3>Automation (MCP): opt-in local agent control</h3>
+<p><strong>Automation (MCP)</strong> lets paired local desktop clients (such as Claude Desktop, Cursor, or Codex) inspect or drive a running Mac only when you explicitly turn it on. It is <strong>off by default</strong> for every Mac (no listener or socket runs while off) and stays strictly local over a private user-only (<code>0600</code>) Unix socket via the bundled <code>mcp-stdio-bridge</code>.</p>
+<ul>
+<li><strong>Per-capability consent:</strong> pair clients with one-time tokens in <strong>SheepStation → Settings… → Automation (MCP)</strong>, then approve each capability individually: <strong>Observe UI structure</strong> (windows, menus, processes), <strong>Share screen content</strong> (kept separate so private text stays protected), <strong>Control keyboard and mouse</strong>, <strong>Run Guest Agent actions</strong> (via opt-in <strong>SheepStation Agent</strong> in Guest Tools 14), and <strong>Control Mac lifecycle</strong>.</li>
+<li><strong>User priority &amp; audit trail:</strong> active sessions show a visible <strong>Remote Control active</strong> banner and window title indicator, pause immediately whenever you move the mouse or press a key, redact host filesystem paths, exclude dev-only memory/register tools from release builds, and record an exportable audit log with one-click revocation. <a href="architecture.html#host">How local MCP works →</a></li>
 </ul>
 </div>
 
@@ -393,6 +411,10 @@
 <summary>What is UnClassic, and how do I run Linux apps inside Mac OS 9?</summary>
 <p><strong>UnClassic</strong> lets a Mac OS 9.2.2 Mac open modern Debian 13 ARM64 Linux apps (pre-installed Firefox and Geany, plus GIMP and other Flathub titles from <strong>Software Center</strong>) inside native Platinum windows. Linux starts lazily on demand and shuts down automatically after five minutes idle. <a href="unclassic.html">Setup steps &amp; live gallery →</a> · <a href="download.html#limits">Requirements &amp; limits →</a></p>
 </details>
+<details id="faq-mcp">
+<summary>Can AI assistants or scripts automate a running Mac (MCP)?</summary>
+<p>Yes, if you explicitly opt in. <strong>Automation (MCP)</strong> is off by default for every Mac (no socket or listener runs until enabled). Pair a local client in <strong>SheepStation → Settings… → Automation (MCP)</strong> using a one-time token and <code>mcp-stdio-bridge</code>, enable <strong>Allow automation (MCP)</strong> for a specific Mac, and grant capabilities individually (screen sharing is gated separately from UI structure). Moving your mouse or pressing a key pauses remote control immediately, and you can inspect the audit log or revoke clients anytime. <a href="#automation">Automation details ↑</a></p>
+</details>
 <details id="faq-accessibility">
 <summary>How do VoiceOver and outSPOKEN 9.0 work with SheepStation?</summary>
 <p>Host macOS VoiceOver navigates the <strong>SheepStation</strong> Library and Mac Settings directly, while the running Mac display opens in a separate <code>SheepStation Machine.app</code> window where in-guest <code>outSPOKEN 9.0</code> handles Classic menus, dialogs, and text. Set <strong>Hotkey Modifier</strong> in <strong>Mac Settings → Mouse &amp; Keyboard</strong> to <code>Opt+Cmd</code> or <code>Cmd</code> to avoid VoiceOver’s <code>Ctrl+Opt</code> chords, switch <code>outSPOKEN</code> to its <strong>Laptop / PowerBook</strong> layout on compact keyboards, and use <strong>Mute Sound</strong> whenever you want to quiet guest speech temporarily (native audio latency is capped at 45 ms). <a href="https://github.com/khawkins98/SheepStation/blob/main/docs/FAQ.md#how-do-voiceover-and-outspoken-90-work-with-sheepstation">Full accessibility notes ↗</a></p>
@@ -402,7 +424,7 @@
 <section class="ad-afterword" aria-label="Next steps">
 <p>Ready to try SheepStation, or want to see every benchmark behind the speed claims?</p>
 <div class="ad-afterword-links">
-<a href="download.html">Download v1.0.0-rc.3 →</a>
+<a href="download.html">Download v1.0.0-rc.4 →</a>
 <a href="software.html">Explore Guest Tools &amp; software shelf →</a>
 <a href="setup.html">Follow the setup guide →</a>
 <a href="compare.html">Compare all emulators →</a>

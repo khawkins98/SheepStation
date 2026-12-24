@@ -14,8 +14,9 @@ selection, settings, networking) is covered in the [user guide](README.md).
   (`npm install -g corepack` or `brew install corepack`, then `corepack enable` in `SheepStation/`,
   using the version in `package.json`); see
   [`docs/GETTING-STARTED.md`](../docs/GETTING-STARTED.md#toolchain)
-- Python 3.11+ for `sheep` (`sheep` imports `tomllib`; Command Line Tools' `/usr/bin/python3` 3.9
-  is too old; release apps bundle their own)
+- Python 3.11+ for developer CLI / test-harness scripts (`sheep` imports `tomllib`; Command Line
+  Tools' `/usr/bin/python3` 3.9 is too old; packaged `SheepStation.app` bundles no Python since
+  RC4)
 - `SheepShaver` binary at `../SheepShaver/src/Unix/SheepShaver`, on `PATH`, `/opt/homebrew/bin`, or
   `/usr/local/bin` (release builds via `pnpm build:release` bundle their own)
 
@@ -53,9 +54,8 @@ open src-tauri/target/release/bundle/macos/SheepStation.app
 ```
 
 `pnpm build` produces a development app using the checkout's emulator (expected by e2e runners).
-A development app needs Python 3.11+ on `PATH` and a `SheepShaver` binary; a release app bundles
-both. All `.app` builds bundle the open-source `sheep` launcher runtime, never Apple ROMs or Mac OS
-media.
+Since RC4 (`#98 1A-1B`), `SheepStation.app` uses its native Rust launcher and disk helpers directly
+rather than bundling CPython or shell wrapper scripts, and never ships Apple ROMs or Mac OS media.
 
 For hot reload:
 
@@ -93,8 +93,8 @@ binary, SheepStation offers **Clear Quarantine** before launch.
 
 Before tagging a release, review the [optimization defaults and open candidates](../docs/dev/OPTIMIZATION-STATUS.md#release-review).
 
-`pnpm build:release` builds a standalone release app carrying its own engine, libraries, and Python
-3.13:
+`pnpm build:release` builds a standalone release app carrying its own engine, libraries, `unar`,
+`mcp-stdio-bridge`, and Guest Tools disc (with zero bundled Python runtime):
 
 ```bash
 # Start at the clean, tagged repository root. Stop on any failure.
@@ -148,7 +148,7 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   `Contents/Helpers/SheepStation Machine.app/Contents/Frameworks/` (and any outer/unar non-system
   dylibs to `Contents/Frameworks/`) rewritten to `@executable_path/../Frameworks/`, signs bottom-up
   ad hoc (JIT entitlement strictly on the helper app/binary), pins `LSMinimumSystemVersion` to `26.2`,
-  rejects any bundled Mach-O (including `unar`, launcher, and Python) with unknown or `>26.2` `minos`,
+  rejects any bundled Mach-O (including `unar` and `mcp-stdio-bridge`) with unknown or `>26.2` `minos`,
   moves the bundle out of `bundle/macos/` so dev builds never carry a stale engine, and prints
   `VERIFY PASS` only when no external references remain, bundled `unar --version` succeeds with
   minimal `PATH`, every dylib and `unar` has a GPLv2-compatible licence notice, and zero
@@ -237,15 +237,12 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   crates.io (`@novnc/novnc` is retired). See
   [Bundled component licence closure](#bundled-component-licence-closure)
   for the GPLv2-compatibility analysis across processes and crates.
-- **Bundled Python:** Installs relocatable arm64 CPython (`python-build-standalone`,
-  `install_only_stripped`; version and sha256 pinned in `package-release.py`) into
-  `Contents/Resources/python/`, with notices in `Licenses/python-<version>/` and `Licenses/README.txt`
-  (CPython PSF plus linked OpenSSL, SQLite, libffi from the matching `full` archive, since
-  `install_only` carries only `LICENSE.txt`). Cached in
-  `~/Library/Caches/NewSheep/python-build-standalone/` (`--python-cache` / `$NS_PYTHON_CACHE`),
-  checksum-verified, never committed; prunes pip, Tcl/Tk, IDLE, headers, and tests, and precompiles
-  stdlib. At launch, `src-tauri/src/python_runtime.rs` prepends `bin/` to `PATH` so `sheep` avoids
-  launchd's `/usr/bin/python3` (dev apps still use `python3` on `PATH`).
+- **Native launcher (bundled Python retired):** Since RC4 (`#98 1A-1B`), release bundles carry no
+  CPython runtime and no shell/Python launcher scripts. `SheepStation.app` spawns
+  `SheepStation Machine.app` directly in Rust (`core/src/`) with native HFS+/APM/ATA helpers and
+  bundles `Contents/MacOS/mcp-stdio-bridge` for opt-in local MCP clients (`mcp-headless` and
+  dev-only MCP tools are excluded). `--verify` actively rejects any `Contents/Resources/python/`
+  directory or retired wrapper scripts.
 
 <a id="bundled-component-licence-closure-3740"></a>
 #### Bundled component licence closure
@@ -266,10 +263,10 @@ texts and package metadata, not legal advice.**
 | **Nettle 4.0** (`libnettle.a`, `libhogweed.a`) | Static in `SheepShaver` (`--with-sheepssl`) | `GPL-2.0-or-later` taken (`COPYINGv2`; upstream `GPL-2.0-or-later OR LGPL-3.0-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
 | **GMP 6.3.0** (`libgmp.a`) | Static in `SheepShaver` (`--with-sheepssl`) | `GPL-2.0-or-later` taken (`COPYINGv2`; upstream `LGPL-3.0-or-later OR GPL-2.0-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
 | **libunistring** (included in GnuTLS) | Static in `SheepShaver` (`--with-included-unistring`) | `GPL-2.0-or-later` taken (`COPYINGv2` shipped via `gmp`/`nettle`; upstream `LGPL-3.0-or-later OR GPL-2.0-or-later`, with 45 files `LGPL-2.1-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
-| **unar** (`unar`) | `Contents/MacOS/unar` (separate executable, links only macOS system frameworks) | `LGPL-2.1-or-later` (`LICENSE`) | **GPLv2-compatible**, and invoked across a process boundary by `sheep stage`. |
-| **Bundled CPython 3.13.16** (`python-build-standalone`, `#2543`) | `Contents/Resources/python/` (separate executable) | `PSF-2.0` (`LICENSE.cpython.txt`) plus statically linked libraries (`python/licenses/`, including OpenSSL 3 / `Apache-2.0`, SQLite, libffi) | **Separate process (aggregation).** Spawned as an independent interpreter to run the stdlib-only `sheep` launcher scripts; never linked into `SheepShaver`. |
+| **unar** (`unar`) | `Contents/MacOS/unar` (separate executable, links only macOS system frameworks) | `LGPL-2.1-or-later` (`LICENSE`) | **GPLv2-compatible**, and invoked across a process boundary by SheepStation's native staging helpers. |
+| **MCP stdio bridge** (`mcp-stdio-bridge`) | `Contents/MacOS/mcp-stdio-bridge` (separate Rust executable) | `GPL-2.0-or-later` (first-party Rust binary in `SheepStation/core`) | **Separate process (aggregation).** Connects paired local desktop MCP clients to SheepStation's `0600` Unix domain socket only when Automation (MCP) is enabled. |
 | **Guest Tools disc** (`#3757`, `#3769`) | `Contents/Resources/guest-tools/` (PowerPC Mac OS 9 helper apps) | `GPL-2.0-or-later` (SheepStation C sources) + Retro68 `libretrocrt` / GCC `libgcc` (`GPL-3.0-or-later` with GCC Runtime Library Exception 3.1) + `newlib` (BSD-style) | **GPLv2-compatible.** The GCC Runtime Library Exception 3.1 permits distributing the compiled guest helpers under `GPL-2.0-or-later`, and they execute inside the Mac OS 9 guest, separate from the host engine. |
-| **First-party launcher, guest Ethernet NDRV & assets** | `Contents/Resources/launcher/` (`sheep`, `sheeplib/*.py`, `ether-ndrv/ethernet-pci.pef`), `Contents/Resources/docs/FAQ.md`, `icon.icns`, embedded `newsheep-startup-chime.wav` | `GPL-2.0-or-later` (first-party repo sources and synthesized chime; no Apple or third-party media) | **GPLv2-compatible.** |
+| **First-party guest Ethernet NDRV & assets** | `Contents/Resources/ether-ndrv/ethernet-pci.pef`, `Contents/Resources/docs/FAQ.md`, `icon.icns`, embedded `newsheep-startup-chime.wav` | `GPL-2.0-or-later` (first-party repo sources and synthesized chime; no Apple or third-party media) | **GPLv2-compatible.** |
 | **SheepStation Tauri app & frontend** (`#2549`) | `Contents/MacOS/SheepStation` (separate executable + bundled web assets) | `GPL-2.0-or-later` (`Cargo.toml`, `package.json`) with Rust crates + bundled npm packages (`Licenses/third-party.json`) | **Separate process from `SheepShaver` (aggregation); see Rust/npm note below.** |
 
 **Summary — engine vs. Tauri app boundary (aggregation vs. combined work):**
@@ -285,8 +282,8 @@ texts and package metadata, not legal advice.**
   expression against `is_gplv2_compatible_spdx`. `configure` no longer has a
   `--with-vnc` option (the engine VNC server was removed in #173).
 - **Tauri `SheepStation` executable (`#2549`) — process boundary and crate/npm audit:**
-  `SheepStation` is a separate macOS executable that launches `SheepShaver` (as well as `sheep` via
-  bundled Python and `unar`) as child processes and communicates across OS/IPC boundaries
+  `SheepStation` is a separate macOS executable that launches `SheepShaver` and `unar` as child
+  processes and communicates across OS/IPC boundaries
   (command-line arguments, preferences files, stdout/stderr logs, local RPC/sockets, and read-only
   `ConsoleFrameHeader` POSIX shared-memory snapshots via `SCM_RIGHTS`) without linking into the
   `SheepShaver` engine or sharing live emulator/guest memory. The only C/C++ sources compiled into
@@ -318,8 +315,8 @@ texts and package metadata, not legal advice.**
 - **arm64 only; minimum macOS set by bundled `minos`** (`26.2` on the build host,
   from `SheepShaver` and `SheepStation` SDK defaults; Homebrew dylibs were `minos 26.0`). Supporting older
   macOS requires rebuilding all binaries with a lower deployment target.
-- **Pinned Python adds ~39 MB** (`31 MB` to `70 MB` on the build host); updates require changing
-  release, version, and both sha256 constants together in `package-release.py`.
+- **Native launcher footprint:** Retiring bundled CPython in RC4 (`#98 1B`) saved ~39 MB from the
+  packaged app bundle; `package-release.py --verify` fails closed if a Python runtime reappears.
 - **VDE client library only** (see [Networking](README.md#networking-and-appletalk) in the user guide).
 - **Optional on-demand PDF converter (AGPL-3.0, not bundled):** Ghostscript is intentionally
   excluded from `SheepStation.app` to keep the app bundle small and free of AGPL-3.0 code.
@@ -386,9 +383,10 @@ List). Each window holds isolated module state; cross-window state belongs in th
 `inspector/`, `help/`, and `settings/` follow the same seam, and `shared/` must not import back into
 any window.
 
-**Boundary rule:** SheepStation never `#include`s emulator headers or reimplements SheepStation's
-asset/media logic; it talks to the runtime only via plain-text prefs, process lifecycle, the
-Unix-domain RPC socket, and `SheepShaver/tools/sheep`.
+**Boundary rule:** SheepStation never `#include`s emulator execution internals; `sheepstation-core`
+owns native prefs/profile resolution, kernel `flock` lease custody, HFS+/APM/ATA disk helpers,
+process lifecycle, and the Unix-domain RPC socket (while the CLI `SheepShaver/tools/sheep` remains
+for developer and CI workflows).
 
 ### Target-aware launch architecture
 
@@ -397,31 +395,33 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
 | Target | Wizard choices | Launch owner | Media ownership |
 |---|---|---|---|
 | **OldWorld** | User ROM; new or existing writable disk; optional install CD; System 7.5–Mac OS 9.0.4 presets | SheepStation launches `SheepShaver <vm-dir>` directly | Persistent paths in the VM's prefs; ordinary SheepShaver disk semantics |
-| **NewWorld** | Verified 9.2.2 installer ISO or imported system disk; optional ROM override | SheepStation selects an exact native/legacy product profile and supervises `sheep boot`; native installation uses `--optical ISO --target DISK`, installed boots use `--system DISK` | ISO is immutable; `system.dsk` persists; explicit manifest roles retain **Use Installer Next Time…** repair |
+| **NewWorld** | Verified 9.2.2 installer ISO or imported system disk; optional ROM override | SheepStation selects an exact native/legacy product profile and launches `SheepStation Machine.app` directly in Rust (`sheepstation-core`) with kernel `flock` custody | ISO is immutable; `system.dsk` persists; explicit manifest roles retain **Use Installer Next Time…** repair |
 
 - **NewWorld slot templates & migration:** `.sheepvm/prefs` stores user settings (RAM, display,
   networking, persistent NVRAM home) with no `disk` line. ROM discovery selects
-  `newworld-native-product-v02xx` or `newworld-legacy-product-v02xx`; `sheep` validates/extracts ROM
-  and optical/target paths (preserving spaces) without enabling term-dump watchdog, guest-clock/PM4
-  tracing, ROM leniency, or forced JIT diag logs on ordinary runs. Legacy/imported NewWorld prefs
-  migrate on first load (keeping one manifest media source, dropping `disk`/`cdrom`, and backing up
-  `prefs.pre-newworld-migration`).
+  `newworld-native-product-v02xx` or `newworld-legacy-product-v02xx`; `sheepstation-core` validates
+  and extracts ROM and optical/target paths (preserving spaces) without enabling term-dump watchdog,
+  guest-clock/PM4 tracing, ROM leniency, or forced JIT diag logs on ordinary runs. Legacy/imported
+  NewWorld prefs migrate on first load (keeping one manifest media source, dropping `disk`/`cdrom`,
+  and backing up `prefs.pre-newworld-migration`).
 - **Managed prefs & graphics policy:** Release `newworld-e2e*` profiles keep pinned ROM/System
   arms (using the asset registry for ROM/optional Trampoline overrides without altering product
   selection). Managed prefs materialize required ROM, machine, boot-driver, 32-bit-display,
   headless-host-GUI, and CD-driver settings while keeping user prefs (RAM, display size, networking,
   AppleTalk startup, sound, idle wait, NVRAM, `mousegrabscale`) and seeding missing defaults
-  (`Full Available Resolutions`, `Follow Window Size` on for new ATI Rage 128 Pro Macs / preserved
-  on migration / forced off for R100). ATI Rage 128 Pro applies device, aperture, AGP, and execution
-  gates together; Standard Display clears them together so partial overrides cannot leak. Read-only
-  PM4 tracing stays off unless requested by test profiles or Diagnostics.
-- **Bundling, wrapper hints, and shutdown:** Production `.app` bundles embed `sheep`, profiles,
-  asset manifest, and media adapter (never Apple ROM/media). Release builds (`pnpm build:release`)
-  bundle the `--without-vnc` `SheepShaver` engine inside `SheepStation Machine.app` + its GPLv2-clean
-  dylib closure (`SDL3`, `libvdeplug`); dev builds (`pnpm build`) resolve `SheepShaver` via
-  [Engine selection](#engine-selection-and-the-engine-marker) and pass it via `NS_SLOT_BINARY`. Wrapper hints link
-  `.sheepvm/last_run.log` to `boot.log` and stream logs to Inspector. **Force Stop** sends `SIGTERM`
-  to the wrapper and holds VM registration until dump-aware teardown exits; use guest **Special →
+  (`Full Available Resolutions`, `Follow Window Size` on for new SheepStation Display Macs /
+  preserved on migration / forced off for R100). SheepStation Display, ATI Rage 128 Pro, and
+  Standard Display apply or clear their device/aperture/AGP/execution gates together so partial
+  overrides cannot leak. Read-only PM4 tracing stays off unless requested by test profiles or
+  Diagnostics.
+- **Bundling, native launch, and shutdown:** Since RC4 (`#98 1A-1B`), production `.app` bundles
+  launch `SheepStation Machine.app` directly from Rust (`sheepstation-core`) with zero bundled
+  Python or wrapper scripts (never Apple ROM/media). Release builds (`pnpm build:release`)
+  bundle `SheepShaver` inside `SheepStation Machine.app` + its GPLv2-clean dylib closure (`SDL3`,
+  `libvdeplug`) alongside `Contents/MacOS/unar` and `Contents/MacOS/mcp-stdio-bridge`; dev builds
+  (`pnpm build`) resolve `SheepShaver` via [Engine selection](#engine-selection-and-the-engine-marker).
+  Logs stream to `.sheepvm/last_run.log` and Inspector. **Force Stop** sends `SIGTERM` to the owned
+  process and holds VM registration until dump-aware teardown exits; use guest **Special →
   Shut Down** for clean NewWorld power down. OldWorld sends `SIGUSR1` directly. Active runtime
   noVNC/VNC port reservation is retired with the Native SDL3 Console cutover (`#3815`).
 
@@ -722,9 +722,10 @@ ergonomics, with no code reused — SheepStation builds an independent `unar` + 
 content-addressed cache pipeline. See [`docs/FORK-ECOSYSTEM.md`](../docs/FORK-ECOSYSTEM.md) for the
 macemu fork landscape (including `mihaip/macemu`).
 
-`hfsutils` is not globally retired: Work Disks, Exchange Disks, Library copies and `sheep stage`
-use macOS-only native HFS+ mounts via `SheepShaver/tools/native-hfsplus.py`, but diagnostic/oracle media
-preparation (`qemu-rig.sh`, `ss-rage128ps-game-census.py`, `run_newworld_workload.py`,
-`run_modifier_fidelity.py`), e2e/test fixtures, and the legacy HFS-only `install-hfs-tree.py` (with
+`hfsutils` is not globally retired: Work Disks, Exchange Disks, and Library copies in
+`SheepStation.app` use native Rust HFS+ helpers (`sheepstation-core`), while CLI `sheep stage` uses
+`SheepShaver/tools/native-hfsplus.py`, and diagnostic/oracle media preparation (`qemu-rig.sh`,
+`ss-rage128ps-game-census.py`, `run_newworld_workload.py`, `run_modifier_fidelity.py`), e2e/test
+fixtures, and the legacy HFS-only `install-hfs-tree.py` (with
 [`HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](../docs/dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md)) still use HFS
 Standard via hfsutils.

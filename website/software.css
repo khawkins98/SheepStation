@@ -126,7 +126,7 @@ body[data-page="software"] {
   color: var(--sw-muted);
 }
 
-/* Guest Tools 12 catalog */
+/* Guest Tools 14 catalog */
 .sw-catalog-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

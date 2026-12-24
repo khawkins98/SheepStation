@@ -28,8 +28,8 @@
 <li class="nav-dropdown">
 <button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <ul id="nav-features-menu" class="dropdown-list">
-<li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
-<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
+<li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 29 app &amp; Mac OS 9 captures</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 14 and classic Software Library</span></a></li>
 <li><a href="unclassic.html" aria-current="page"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
 <li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
 </ul>
@@ -165,7 +165,7 @@
 <p class="kicker">Back on this Earth · UnClassic in SheepStation</p>
 <h2>We built the card in software.</h2>
 <p>It started as a black-and-white offline test: we typed <code>sheep9</code> into a local page, Firefox printed <code>SHEEP9</code>, and we went back a page from the Mac OS 9 menu bar. We spent an unreasonable amount of time looking at those six characters.</p>
-<p>Since <code>v1.0.0-rc.2</code>, <strong>UnClassic</strong> is integrated into SheepStation as an opt-in <strong>Debian 13 ARM64 Linux</strong> runtime on Apple silicon. Open modern Linux apps (Firefox, Geany, GIMP, and Flathub apps via the in-guest Platinum <strong>Software Center</strong>) in native Mac OS 9.2.2 windows with full color, live resizing, WindowShade pause, clipboard sharing, Finder drag-and-drop, browser URL handoff, and CUPS-to-PDF printing. Linux starts lazily on demand and shuts down automatically after five minutes idle.</p>
+<p><strong>UnClassic</strong> is built into SheepStation as an opt-in <strong>Debian 13 ARM64 Linux</strong> runtime on Apple silicon. Open modern Linux apps (Firefox, Geany, GIMP, and Flathub apps via the in-guest Platinum <strong>Software Center</strong>) in native Mac OS 9.2.2 windows with full color, live resizing, WindowShade pause, clipboard sharing, Finder drag-and-drop, browser URL handoff, and CUPS-to-PDF printing. Linux starts lazily on demand and shuts down automatically after five minutes idle.</p>
 </div>
 </section>
 <section class="prototype-panel prototype-panel--try">
@@ -173,7 +173,7 @@
 <p class="kicker">How to try it today</p>
 <h2>Bring your own Mac OS 9.</h2>
 <p>The Windows Notepad scene stays strictly in our alternate history. In <strong>SheepStation → Settings…</strong>, download the optional Linux runtime (~678 MiB / ~711 MB, checksum-verified), then switch <strong>UnClassic</strong> on in the Setup Assistant or <strong>Mac Settings</strong>. An <strong>UnClassic</strong> volume mounts on your desktop with <strong>Software Center</strong>, Firefox, and Geany ready to run.</p>
-<p><strong>Protect your Linux files.</strong> In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.</p>
+<p><strong>Your Linux files stay backed up on removal or repair.</strong> Removing or repairing UnClassic moves the previous runtime into a private <code>UnClassic Recovery …</code> folder under <code>~/Library/Application Support/SheepStation/tools/</code> (a fresh install does not import those files automatically). To stop using UnClassic temporarily, shut down the Mac and turn UnClassic off in Mac Settings while leaving the runtime installed.</p>
 <p><strong>Good to know:</strong> UnClassic requires at least 128 MB RAM on a standard Mac OS 9.2.2 machine, runs on one Mac at a time, uses <strong>Control-click</strong> for right-click menus, and temporarily disables snapshots and Hibernate while enabled.</p>
 <p>Point SheepStation at your own Mac OS 9.2.2 installer, start up the Finder, and see if you still remember where you put that page-numbering utility.</p>
 <p class="prototype-actions"><a class="button" href="setup.html">Set up SheepStation →</a> <a href="software.html">Explore Guest Tools &amp; classic apps →</a> <a href="product.html">See all features →</a></p>

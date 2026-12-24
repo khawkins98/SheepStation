@@ -59,10 +59,13 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
   webcam bridges.
 - **Files, printing & Guest Tools.** A Work Disk that keeps resource forks, live multi-root
   Shared Folders, one-click PDF & macOS CUPS printing, the curated Software Library, and **Guest
-  Tools** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, and more).
-- **Classic web & UnClassic.** Experimental HTTPS browsing with simplified HTML 4 pages through
-  SheepSSL, plus opt-in **UnClassic** to run modern Debian 13 ARM64 Linux apps (Firefox, Geany,
-  GIMP, Flathub) inside Mac OS 9 windows.
+  Tools 14** (**Direct Pointer**, **SheepStation Settings**, **SheepStation Dock**, optional
+  **Hosted OpenGL Preview**, optional **SheepStation Agent**, and more).
+- **Classic web, UnClassic & opt-in Automation (MCP).** Experimental HTTPS browsing with
+  simplified HTML 4 pages through SheepSSL, opt-in **UnClassic** to run modern Debian 13 ARM64
+  Linux apps (Firefox, Geany, GIMP, Flathub) inside Mac OS 9 windows, and an opt-in local-only
+  [**Automation (MCP)**](SheepStation/README.md#automation-mcp) server (off by default per Mac)
+  with one-time pairing tokens, per-capability consent, and instant pause on physical input.
 
 <img src="https://media.allaboutken.com/n/sheepstation/website/unclassic-live-gimp.webp?v=rc2" width="400" alt="GIMP 3.2 running through UnClassic with its toolbox, canvas and layers in a Mac OS 9 window">
 
@@ -72,9 +75,10 @@ first Mac. See the [app guide](SheepStation/README.md) for everyday use and the
 
 We tested Mac OS 9.2.2 on an Apple M5 with a G4 guest, 256 MiB of RAM and Virtual Memory on.
 The [December 20 source build](docs/BENCHMARKS.md#december-20-rc3-source-build) supplied the
-results below except for [iMovie, retested December 21](docs/BENCHMARKS.md#december-21-imovie-retest).
-The RC2 download predates these builds. QEMU 11.0.2 and Ptolemy ran separately
-on the same host. [Ptolemy 1.0](docs/BENCHMARKS.md#ptolemy-10-benchmarks) used a G4 7455 with 512 MiB.
+results below except for [iMovie, retested December 21](docs/BENCHMARKS.md#december-21-imovie-retest);
+[Round 1 ARM64 JIT optimizations](docs/BENCHMARKS.md#december-22-round-1-jit-optimizations) enabled
+by default for RC4 add further Speedometer and JIT-compile gains (a fresh full 9.2.2 sweep is
+pending). QEMU 11.0.2 and Ptolemy ran separately on the same host. [Ptolemy 1.0](docs/BENCHMARKS.md#ptolemy-10-benchmarks) used a G4 7455 with 512 MiB.
 
 | Workload | SheepStation | Ptolemy 1.0 | QEMU 11.0.2 | SheepStation vs. QEMU |
 |---|---:|---:|---:|---:|

@@ -249,7 +249,8 @@ the entire running machine state (memory, open apps, and disk):
 - **Finder Hibernate:** after installing **Finder Hibernate Menu** from Guest Tools, choose
   **Special → Hibernate** inside Mac OS 9 to suspend straight from the Finder.
 
-Whole-machine snapshots and Hibernate are unavailable while **UnClassic** is enabled on a Mac.
+Whole-machine snapshots and Hibernate are unavailable while **UnClassic** or **Hosted OpenGL
+Preview** is enabled on a Mac.
 
 ### Does Seamless Mode let Mac OS 9 windows sit alongside macOS windows?
 
@@ -272,17 +273,19 @@ Yes, both are opt-in per Mac in **Mac Settings → Sound** and use standard macO
 
 ### Do I need to set boot flags for a normal NewWorld Mac?
 
-No. SheepStation picks the Mac OS 9.2.2 machine, storage and ATI Rage 128 Pro display (or Standard
-Display if you choose it), and a normal start turns on no debugging. Everything is in two places:
+No. SheepStation picks the Mac OS 9.2.2 machine, storage and **SheepStation Display** (with
+deprecated Standard Display and ATI Rage 128 Pro options available in Display settings), and a
+normal start turns on no debugging. Everything is in two places:
 
 - **Mac Settings…** (per Mac): Mac Name, Mac Memory (RAM and Virtual Memory), Drive 1 · System
   Disk, Drive 2 · Work Disk, CD/DVD, Guest Services, Shared Folders, Mouse & Keyboard, Networking,
-  Sound, Display, PRAM, UnClassic, Storage & Recovery, ROM & Compatibility, and Advanced (plus
-  Diagnostics in Expert mode).
-- **SheepStation → Settings…** (app-wide): the Emulator engine (choosing or returning to the
-  built-in SheepShaver build and clearing quarantine), Expert mode (which reveals Diagnostics, JIT
-  Cache Size, expert emulator settings, the Inspector, and **Host Runs…** in the Mac List), where
-  your Macs are kept, and Downloaded software (view or empty the cache).
+  Sound, Display, PRAM, UnClassic, Automation (MCP), Storage & Recovery, ROM & Compatibility, and
+  Advanced (plus Diagnostics in Expert mode).
+- **SheepStation → Settings…** (app-wide): UnClassic Linux Runtime, Automation (MCP) paired clients
+  and audit log, the Emulator engine (choosing or returning to the built-in SheepShaver build and
+  clearing quarantine), Expert mode (which reveals Diagnostics, JIT Cache Size, expert emulator
+  settings, the Inspector, and **Host Runs…** in the Mac List), where your Macs are kept, and
+  Downloaded software (view or empty the cache).
 
 Raw `NS_*` variables are developer diagnostics.
 
