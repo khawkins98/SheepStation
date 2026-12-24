@@ -90,7 +90,9 @@ ip_input(m)
 	
 	if (m->m_len < sizeof (struct ip)) {
 		ipstat.ips_toosmall++;
-		return;
+		/* Free it like every other reject: a bare return left each
+		 * runt frame on m_usedlist for the life of the process. */
+		goto bad;
 	}
 	
 	ip = mtod(m, struct ip *);
