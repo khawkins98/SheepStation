@@ -36,7 +36,7 @@ pub fn with_temp_dir<F: FnOnce(&Path)>(f: F) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     assert!(
         override_dir.replace(dir.clone()).is_none(),
-        "nested VM library test override"
+        "nested Mac library test override"
     );
     drop(override_dir);
     let fixture = TestVmLibraryFixture { dir };
