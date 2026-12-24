@@ -64,7 +64,7 @@ Pages, change repository visibility, or publish automatically.
 After merge and configuration, run the **Website** workflow on `main` with **Deploy site**
 selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
 artifact/deployment model. Download buttons point to the `v1.0.0-rc.4` release page
-(`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.4`), with build-from-source
+(`https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.4`), with build-from-source
 pointers to the public README. Verify the tag exists on GitHub Releases before deploying, and update
 the links when a newer release replaces rc.4. The live hero captures show the native SDL3 Console from a development build.
 

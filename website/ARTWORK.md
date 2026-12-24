@@ -96,10 +96,6 @@ in and served directly. There are no Desktop or Rocket variants in the selected 
   archived at `23ff0921da77a0ae21ed8499e66b4a7e25e3fcc0`. It shows Example Domain in
   Internet Explorer 5 on the packaged SheepStation development build from `6c72b5380`.
   The lossless WebP preserves the 640×480 PNG's decoded RGBA pixels.
-- `setup-guest-tools`: the maintainer's `05-wizard-checklist.png` guest-only capture from
-  [the Guest Tools wizard walkthrough](https://github.com/khawkins98/NewSheep/pull/3796),
-  archived at `e2f492772315445dbfd5c629ae65546e94f76e02`. It shows the wizard checklist in
-  Mac OS 9.2.2. The lossless WebP preserves the 640×480 PNG's decoded RGBA pixels.
 - `setup-live-20261103/macos-installer`: live guest framebuffer from the VM created by the
   2026-11-03 packaged New Mac wizard run (commit `288446439`), ready to
   install onto its fresh disk. The arm was the universal 9.2.2 installer with its own v02.28 ROM,

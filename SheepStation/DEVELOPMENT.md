@@ -14,8 +14,9 @@ selection, settings, networking) is covered in the [user guide](README.md).
   (`npm install -g corepack` or `brew install corepack`, then `corepack enable` in `SheepStation/`,
   using the version in `package.json`); see
   [`docs/GETTING-STARTED.md`](../docs/GETTING-STARTED.md#toolchain)
-- Python 3.11+ for `sheep` (`sheep` imports `tomllib`; Command Line Tools' `/usr/bin/python3` 3.9
-  is too old; release apps bundle their own)
+- Python 3.11+ for developer CLI / test-harness scripts (`sheep` imports `tomllib`; Command Line
+  Tools' `/usr/bin/python3` 3.9 is too old; packaged `SheepStation.app` bundles no Python since
+  RC4)
 - `SheepShaver` binary at `../SheepShaver/src/Unix/SheepShaver`, on `PATH`, `/opt/homebrew/bin`, or
   `/usr/local/bin` (release builds via `pnpm build:release` bundle their own)
 
@@ -262,7 +263,7 @@ texts and package metadata, not legal advice.**
 | **Nettle 4.0** (`libnettle.a`, `libhogweed.a`) | Static in `SheepShaver` (`--with-sheepssl`) | `GPL-2.0-or-later` taken (`COPYINGv2`; upstream `GPL-2.0-or-later OR LGPL-3.0-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
 | **GMP 6.3.0** (`libgmp.a`) | Static in `SheepShaver` (`--with-sheepssl`) | `GPL-2.0-or-later` taken (`COPYINGv2`; upstream `LGPL-3.0-or-later OR GPL-2.0-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
 | **libunistring** (included in GnuTLS) | Static in `SheepShaver` (`--with-included-unistring`) | `GPL-2.0-or-later` taken (`COPYINGv2` shipped via `gmp`/`nettle`; upstream `LGPL-3.0-or-later OR GPL-2.0-or-later`, with 45 files `LGPL-2.1-or-later`) | **GPLv2-compatible** under the elected `GPL-2.0-or-later` option. |
-| **unar** (`unar`) | `Contents/MacOS/unar` (separate executable, links only macOS system frameworks) | `LGPL-2.1-or-later` (`LICENSE`) | **GPLv2-compatible**, and invoked across a process boundary by `sheep stage`. |
+| **unar** (`unar`) | `Contents/MacOS/unar` (separate executable, links only macOS system frameworks) | `LGPL-2.1-or-later` (`LICENSE`) | **GPLv2-compatible**, and invoked across a process boundary by SheepStation's native staging helpers. |
 | **MCP stdio bridge** (`mcp-stdio-bridge`) | `Contents/MacOS/mcp-stdio-bridge` (separate Rust executable) | `GPL-2.0-or-later` (first-party Rust binary in `SheepStation/core`) | **Separate process (aggregation).** Connects paired local desktop MCP clients to SheepStation's `0600` Unix domain socket only when Automation (MCP) is enabled. |
 | **Guest Tools disc** (`#3757`, `#3769`) | `Contents/Resources/guest-tools/` (PowerPC Mac OS 9 helper apps) | `GPL-2.0-or-later` (SheepStation C sources) + Retro68 `libretrocrt` / GCC `libgcc` (`GPL-3.0-or-later` with GCC Runtime Library Exception 3.1) + `newlib` (BSD-style) | **GPLv2-compatible.** The GCC Runtime Library Exception 3.1 permits distributing the compiled guest helpers under `GPL-2.0-or-later`, and they execute inside the Mac OS 9 guest, separate from the host engine. |
 | **First-party guest Ethernet NDRV & assets** | `Contents/Resources/ether-ndrv/ethernet-pci.pef`, `Contents/Resources/docs/FAQ.md`, `icon.icns`, embedded `newsheep-startup-chime.wav` | `GPL-2.0-or-later` (first-party repo sources and synthesized chime; no Apple or third-party media) | **GPLv2-compatible.** |
@@ -382,9 +383,10 @@ List). Each window holds isolated module state; cross-window state belongs in th
 `inspector/`, `help/`, and `settings/` follow the same seam, and `shared/` must not import back into
 any window.
 
-**Boundary rule:** SheepStation never `#include`s emulator headers or reimplements SheepStation's
-asset/media logic; it talks to the runtime only via plain-text prefs, process lifecycle, the
-Unix-domain RPC socket, and `SheepShaver/tools/sheep`.
+**Boundary rule:** SheepStation never `#include`s emulator execution internals; `sheepstation-core`
+owns native prefs/profile resolution, kernel `flock` lease custody, HFS+/APM/ATA disk helpers,
+process lifecycle, and the Unix-domain RPC socket (while the CLI `SheepShaver/tools/sheep` remains
+for developer and CI workflows).
 
 ### Target-aware launch architecture
 
@@ -393,31 +395,33 @@ OldWorld and NewWorld are distinct machine contracts, not OS version presets:
 | Target | Wizard choices | Launch owner | Media ownership |
 |---|---|---|---|
 | **OldWorld** | User ROM; new or existing writable disk; optional install CD; System 7.5–Mac OS 9.0.4 presets | SheepStation launches `SheepShaver <vm-dir>` directly | Persistent paths in the VM's prefs; ordinary SheepShaver disk semantics |
-| **NewWorld** | Verified 9.2.2 installer ISO or imported system disk; optional ROM override | SheepStation selects an exact native/legacy product profile and supervises `sheep boot`; native installation uses `--optical ISO --target DISK`, installed boots use `--system DISK` | ISO is immutable; `system.dsk` persists; explicit manifest roles retain **Use Installer Next Time…** repair |
+| **NewWorld** | Verified 9.2.2 installer ISO or imported system disk; optional ROM override | SheepStation selects an exact native/legacy product profile and launches `SheepStation Machine.app` directly in Rust (`sheepstation-core`) with kernel `flock` custody | ISO is immutable; `system.dsk` persists; explicit manifest roles retain **Use Installer Next Time…** repair |
 
 - **NewWorld slot templates & migration:** `.sheepvm/prefs` stores user settings (RAM, display,
   networking, persistent NVRAM home) with no `disk` line. ROM discovery selects
-  `newworld-native-product-v02xx` or `newworld-legacy-product-v02xx`; `sheep` validates/extracts ROM
-  and optical/target paths (preserving spaces) without enabling term-dump watchdog, guest-clock/PM4
-  tracing, ROM leniency, or forced JIT diag logs on ordinary runs. Legacy/imported NewWorld prefs
-  migrate on first load (keeping one manifest media source, dropping `disk`/`cdrom`, and backing up
-  `prefs.pre-newworld-migration`).
+  `newworld-native-product-v02xx` or `newworld-legacy-product-v02xx`; `sheepstation-core` validates
+  and extracts ROM and optical/target paths (preserving spaces) without enabling term-dump watchdog,
+  guest-clock/PM4 tracing, ROM leniency, or forced JIT diag logs on ordinary runs. Legacy/imported
+  NewWorld prefs migrate on first load (keeping one manifest media source, dropping `disk`/`cdrom`,
+  and backing up `prefs.pre-newworld-migration`).
 - **Managed prefs & graphics policy:** Release `newworld-e2e*` profiles keep pinned ROM/System
   arms (using the asset registry for ROM/optional Trampoline overrides without altering product
   selection). Managed prefs materialize required ROM, machine, boot-driver, 32-bit-display,
   headless-host-GUI, and CD-driver settings while keeping user prefs (RAM, display size, networking,
   AppleTalk startup, sound, idle wait, NVRAM, `mousegrabscale`) and seeding missing defaults
-  (`Full Available Resolutions`, `Follow Window Size` on for new ATI Rage 128 Pro Macs / preserved
-  on migration / forced off for R100). ATI Rage 128 Pro applies device, aperture, AGP, and execution
-  gates together; Standard Display clears them together so partial overrides cannot leak. Read-only
-  PM4 tracing stays off unless requested by test profiles or Diagnostics.
-- **Bundling, wrapper hints, and shutdown:** Production `.app` bundles embed `sheep`, profiles,
-  asset manifest, and media adapter (never Apple ROM/media). Release builds (`pnpm build:release`)
-  bundle the `--without-vnc` `SheepShaver` engine inside `SheepStation Machine.app` + its GPLv2-clean
-  dylib closure (`SDL3`, `libvdeplug`); dev builds (`pnpm build`) resolve `SheepShaver` via
-  [Engine selection](#engine-selection-and-the-engine-marker) and pass it via `NS_SLOT_BINARY`. Wrapper hints link
-  `.sheepvm/last_run.log` to `boot.log` and stream logs to Inspector. **Force Stop** sends `SIGTERM`
-  to the wrapper and holds VM registration until dump-aware teardown exits; use guest **Special →
+  (`Full Available Resolutions`, `Follow Window Size` on for new SheepStation Display Macs /
+  preserved on migration / forced off for R100). SheepStation Display, ATI Rage 128 Pro, and
+  Standard Display apply or clear their device/aperture/AGP/execution gates together so partial
+  overrides cannot leak. Read-only PM4 tracing stays off unless requested by test profiles or
+  Diagnostics.
+- **Bundling, native launch, and shutdown:** Since RC4 (`#98 1A-1B`), production `.app` bundles
+  launch `SheepStation Machine.app` directly from Rust (`sheepstation-core`) with zero bundled
+  Python or wrapper scripts (never Apple ROM/media). Release builds (`pnpm build:release`)
+  bundle `SheepShaver` inside `SheepStation Machine.app` + its GPLv2-clean dylib closure (`SDL3`,
+  `libvdeplug`) alongside `Contents/MacOS/unar` and `Contents/MacOS/mcp-stdio-bridge`; dev builds
+  (`pnpm build`) resolve `SheepShaver` via [Engine selection](#engine-selection-and-the-engine-marker).
+  Logs stream to `.sheepvm/last_run.log` and Inspector. **Force Stop** sends `SIGTERM` to the owned
+  process and holds VM registration until dump-aware teardown exits; use guest **Special →
   Shut Down** for clean NewWorld power down. OldWorld sends `SIGUSR1` directly. Active runtime
   noVNC/VNC port reservation is retired with the Native SDL3 Console cutover (`#3815`).
 
@@ -718,9 +722,10 @@ ergonomics, with no code reused — SheepStation builds an independent `unar` + 
 content-addressed cache pipeline. See [`docs/FORK-ECOSYSTEM.md`](../docs/FORK-ECOSYSTEM.md) for the
 macemu fork landscape (including `mihaip/macemu`).
 
-`hfsutils` is not globally retired: Work Disks, Exchange Disks, Library copies and `sheep stage`
-use macOS-only native HFS+ mounts via `SheepShaver/tools/native-hfsplus.py`, but diagnostic/oracle media
-preparation (`qemu-rig.sh`, `ss-rage128ps-game-census.py`, `run_newworld_workload.py`,
-`run_modifier_fidelity.py`), e2e/test fixtures, and the legacy HFS-only `install-hfs-tree.py` (with
+`hfsutils` is not globally retired: Work Disks, Exchange Disks, and Library copies in
+`SheepStation.app` use native Rust HFS+ helpers (`sheepstation-core`), while CLI `sheep stage` uses
+`SheepShaver/tools/native-hfsplus.py`, and diagnostic/oracle media preparation (`qemu-rig.sh`,
+`ss-rage128ps-game-census.py`, `run_newworld_workload.py`, `run_modifier_fidelity.py`), e2e/test
+fixtures, and the legacy HFS-only `install-hfs-tree.py` (with
 [`HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](../docs/dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md)) still use HFS
 Standard via hfsutils.
