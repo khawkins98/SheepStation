@@ -33,7 +33,7 @@ void SeamlessRevealHold::Reset() {
 bool SeamlessRevealHold::MirrorCurrent(const SeamlessRevealFrame &frame) const {
 	return mirror_valid && frame.w > 0 && frame.h > 0 &&
 	       mirror.w == frame.w && mirror.h == frame.h &&
-	       mirror.gamma_gen == frame.gamma_gen;
+	       mirror.gamma_gen == frame.gamma_gen && mirror.mode_gen == frame.mode_gen;
 }
 
 SeamlessRevealStep SeamlessRevealHold::BeforePresent(const SeamlessRevealInputs &in) {

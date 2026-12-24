@@ -3079,6 +3079,9 @@ static int present_sdl_video()
 	// nothing-dirty early return so that a release is acted on even when the
 	// guest drew nothing.
 	bool seamless_reveal_ended = false;
+	// A depth or framebuffer switch can reuse the same window and dimensions.
+	// Use one identity for this conversion even if another thread changes modes.
+	const uint64_t reveal_mode_gen = s_seamless_enabled ? VideoDisplayModeGeneration() : 0;
 	if (s_seamless_enabled) {
 		SeamlessRevealInputs reveal_in = {};
 		// The mirror only tracks frames that reach the masking step below.
@@ -3089,6 +3092,7 @@ static int present_sdl_video()
 			reveal_in.frame.w = host_surface->w;
 			reveal_in.frame.h = host_surface->h;
 			reveal_in.frame.gamma_gen = active_gamma.generation;
+			reveal_in.frame.mode_gen = reveal_mode_gen;
 			// The button state means something only with a good mask that
 			// matches the surface being presented.
 			reveal_in.frame_ok =
@@ -3223,7 +3227,7 @@ static int present_sdl_video()
 			// Outline reveal mirror (#171): while no hold is frozen, keep the
 			// baseline equal to the last converted, not yet masked, frame.
 			const SeamlessRevealFrame reveal_frame = {
-				host_surface->w, host_surface->h, active_gamma.generation
+				host_surface->w, host_surface->h, active_gamma.generation, reveal_mode_gen
 			};
 			{
 				const int bw = reveal_frame.w, bh = reveal_frame.h;
@@ -10097,11 +10101,15 @@ static bool ns_ati_native_scanout_tick(void)
 		SDL_UnlockSurface(drv->s);
 	if (dirty_rect.w > 0 && dirty_rect.h > 0)
 		SDL_GetRectUnion(&sdl_update_video_rect, &dirty_rect, &sdl_update_video_rect);
+	// Publish the new mode before the presenter can see its pixels. Otherwise
+	// the first same-size frame could still use the old drag baseline.
+	const bool mode_changed = !was_active || base != last_base || row_bytes != last_row_bytes ||
+	    width != last_width || height != last_height || pixel_size != last_pixel_size;
+	if (mode_changed)
+		VideoBumpDisplayModeGeneration();
 	SDL_UnlockMutex(sdl_update_video_mutex);
 
-	if (!was_active || base != last_base || row_bytes != last_row_bytes ||
-	    width != last_width || height != last_height || pixel_size != last_pixel_size) {
-		VideoBumpDisplayModeGeneration();
+	if (mode_changed) {
 		fprintf(stderr,
 		        "[ATI-MODE] live PixMap: base=0x%08x rowBytes=%d "
 		        "guest=%dx%dx%d %s -> host=%dx%dx32 (%s)\n",

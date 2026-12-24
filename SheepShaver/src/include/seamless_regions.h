@@ -54,12 +54,13 @@ struct SeamlessRevealStats {
 	int bottom;
 };
 
-// Identity of one converted frame: a mirror taken at one size or gamma says
+// Identity of one converted frame: a mirror taken at one mode or gamma says
 // nothing about a frame at another.
 struct SeamlessRevealFrame {
 	int w;
 	int h;
 	uint64_t gamma_gen;
+	uint64_t mode_gen;
 };
 
 struct SeamlessRevealInputs {
@@ -84,7 +85,7 @@ struct SeamlessRevealStep {
 // Invariants the caller relies on:
 //   - A hold starts only on a down seen after an up seen (prev_down starts
 //     true, and a frame with no usable mask counts as "still down"), and only
-//     when the mirror is a whole frame of the same size and gamma.
+//     when the mirror is a whole frame of the same mode, size and gamma.
 //   - While holding, the mirror is never updated (AfterConvert returns false).
 //   - Any end of a hold asks for a full repaint and invalidates the mirror.
 //
@@ -93,7 +94,7 @@ struct SeamlessRevealStep {
 // rather than a plain flag with a second, synchronised copy.
 struct SeamlessRevealHold {
 	bool mirror_valid = false;
-	SeamlessRevealFrame mirror = { 0, 0, 0 };
+	SeamlessRevealFrame mirror = { 0, 0, 0, 0 };
 	bool prev_down = true;
 	std::atomic<bool> holding{false};
 

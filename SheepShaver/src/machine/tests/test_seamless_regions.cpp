@@ -678,7 +678,7 @@ static void test_collect_mask_unreadable_button_is_up() {
 
 // --- #171 hold state machine -------------------------------------------------
 
-static const SeamlessRevealFrame kFrameA = { 640, 480, 7 };
+static const SeamlessRevealFrame kFrameA = { 640, 480, 7, 1 };
 
 static SeamlessRevealInputs reveal_in(bool down, const SeamlessRevealFrame &f = kFrameA) {
 	const SeamlessRevealInputs in = { true, true, down, f };
@@ -746,7 +746,7 @@ static void test_reveal_hold_stale_mirror_never_arms() {
 	// Up was observed, but the mirror is for another size at the press.
 	SeamlessRevealHold hold;
 	reveal_present(hold, reveal_in(false));
-	const SeamlessRevealFrame other = { 800, 600, 7 };
+	const SeamlessRevealFrame other = { 800, 600, 7, 1 };
 	SeamlessRevealStep st = hold.BeforePresent(reveal_in(true, other));
 	assert(!st.froze && !hold.holding.load());
 	assert(st.force_full_rect); // rebuild for the new size
@@ -771,18 +771,20 @@ static void test_reveal_hold_stale_mirror_never_arms() {
 	assert(!partial.MirrorCurrent(kFrameA));
 }
 
-static void test_reveal_hold_drops_on_size_gamma_mask_or_fullscreen() {
-	const SeamlessRevealFrame resized = { 800, 600, 7 };
-	const SeamlessRevealFrame regamma = { 640, 480, 8 };
-	const SeamlessRevealFrame *changes[2] = { &resized, &regamma };
-	for (int i = 0; i < 2; ++i) {
+static void test_reveal_hold_drops_on_mode_size_gamma_mask_or_fullscreen() {
+	const SeamlessRevealFrame resized = { 800, 600, 7, 1 };
+	const SeamlessRevealFrame regamma = { 640, 480, 8, 1 };
+	// Same geometry and gamma, different guest depth or framebuffer base.
+	const SeamlessRevealFrame depth_change = { 640, 480, 7, 2 };
+	const SeamlessRevealFrame changes[] = { resized, regamma, depth_change };
+	for (const auto &changed : changes) {
 		SeamlessRevealHold hold;
 		reveal_present(hold, reveal_in(false));
 		assert(reveal_present(hold, reveal_in(true)).froze);
-		SeamlessRevealStep st = reveal_present(hold, reveal_in(true, *changes[i]));
+		SeamlessRevealStep st = reveal_present(hold, reveal_in(true, changed));
 		assert(st.released && st.force_full_rect && !hold.holding.load());
 		// Button never came up: the same hold must not re-arm on the new frame.
-		st = reveal_present(hold, reveal_in(true, *changes[i]));
+		st = reveal_present(hold, reveal_in(true, changed));
 		assert(!st.froze && !hold.holding.load());
 	}
 
@@ -849,7 +851,7 @@ int main() {
 	test_reveal_hold_needs_observed_up();
 	test_reveal_hold_press_freezes_and_release_repaints();
 	test_reveal_hold_stale_mirror_never_arms();
-	test_reveal_hold_drops_on_size_gamma_mask_or_fullscreen();
+	test_reveal_hold_drops_on_mode_size_gamma_mask_or_fullscreen();
 	test_reveal_hold_reset();
 	std::printf("test_seamless_regions: ALL OK\n");
 	return 0;
