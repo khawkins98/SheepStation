@@ -154,6 +154,34 @@ fn spawn_cancellable_command(
     Ok(output)
 }
 
+/// Flags for catalogue downloads, ending with `-o` so the destination follows.
+///
+/// `-q` must come first to skip the user's `~/.curlrc`, and `--no-netrc` keeps stored
+/// credentials out of a request to a mirror. Redirects are bounded and may only stay on
+/// http or https: without `--proto-redir` a mirror could redirect to another scheme curl
+/// supports. Plain http stays allowed on purpose because catalogue entries are verified by
+/// SHA-256 after download and some mirrors of old software are http only; this is the one
+/// deliberate difference from the UnClassic runtime download, which is https only.
+const DOWNLOAD_CURL_ARGS: &[&str] = &[
+    "-q",
+    "--no-netrc",
+    "-fL",
+    "-sS",
+    "--max-redirs",
+    "5",
+    "--proto",
+    "=http,https",
+    "--proto-redir",
+    "=http,https",
+    "--max-time",
+    "300",
+    "--connect-timeout",
+    "30",
+    "-A",
+    "sheeplib-catalog/1",
+    "-o",
+];
+
 fn download_url(
     url: &str,
     dest: &Path,
@@ -162,19 +190,7 @@ fn download_url(
     label: &str,
 ) -> Result<(), String> {
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args([
-        "-fL",
-        "-sS",
-        "--max-time",
-        "300",
-        "--connect-timeout",
-        "30",
-        "-A",
-        "sheeplib-catalog/1",
-        "-o",
-    ])
-    .arg(dest)
-    .arg(url);
+    cmd.args(DOWNLOAD_CURL_ARGS).arg(dest).arg("--").arg(url);
     let out = spawn_cancellable_command(cmd, ops, op_id, &format!("curl {label}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2593,6 +2609,17 @@ pub fn list_host_runs() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalogue_curl_ignores_user_config_and_bounds_redirects() {
+        assert_eq!(DOWNLOAD_CURL_ARGS.first(), Some(&"-q"), "-q only works as the first flag");
+        assert_eq!(DOWNLOAD_CURL_ARGS.last(), Some(&"-o"));
+        for flag in ["--no-netrc", "--max-redirs", "--proto", "--proto-redir", "-fL"] {
+            assert!(DOWNLOAD_CURL_ARGS.contains(&flag), "{flag}");
+        }
+        let redir = DOWNLOAD_CURL_ARGS.iter().position(|a| *a == "--proto-redir").unwrap();
+        assert_eq!(DOWNLOAD_CURL_ARGS[redir + 1], "=http,https");
+    }
 
     #[test]
     fn lists_seeded_catalog_and_classic_software_entries() {
