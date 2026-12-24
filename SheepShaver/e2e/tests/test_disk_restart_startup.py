@@ -51,6 +51,8 @@ struct Handle {bool ro;}; static Handle handles[16];
 static void *Sys_open(const char *,bool ro){handles[opens].ro=ro||force_read_only;return &handles[opens++];}
 static void Sys_close(void *){++closes;}
 static bool SysIsReadOnly(void *fh){return static_cast<Handle *>(fh)->ro;}
+static bool SysIsFixedDisk(void *){return true;}
+static bool SysIsDiskInserted(void *){return true;}
 struct disk_drive_info {
  int num=0;void *fh=nullptr;uint32 start_byte=0,num_blocks=0;
  bool to_be_mounted=false,read_only=false;uint32 status=0;bool host_window=false;
@@ -65,6 +67,9 @@ static const int16 DiskRefNum=-63;static int16 DiskDrvrRefNum=DiskRefNum;
 static pthread_mutex_t disk_block_io_mutex=PTHREAD_MUTEX_INITIALIZER;
 enum {dsDiskInPlace=8,dCtlPosition=0,noErr=0};
 static uint8 ReadMacInt8(uint32){return 8;}
+// The volume-state report reads dsDiskInPlace through the context-aware reader (#169).
+// Nothing else on this startup/restart route may read guest memory through it.
+static bool DiskRestoreReadGuest(uint32,uint8 *out,uint32 len){assert(len==1);*out=8;return true;}
 static void WriteMacInt32(uint32,uint32){}
 static int FindFreeDriveNumber(int){return next_drive++;}
 // Mock the guest's allocation/AddDrive contract, not the startup decision.
@@ -128,6 +133,9 @@ static bool DiskFindVolumeForRefNum(int16,int16 *,char *,unsigned){return false;
 static void DiskDumpVolumeQueues(const char *){}
 static void ns_disk_classic_extfs_probe(const char *){}
 static uint32 InstallDiskClassicNW(){++installs;assert(!DiskDriverIsOpen());DiskOpen(0,0);return 0x50200000;}
+// #169 restore bind has its own production fixture (test_shared_disk_owner.py);
+// this startup/restart route must never reach it.
+static bool DiskRestoreBindDriver(int16,uint32,char *,unsigned){assert(false);return false;}
 ''')
     # Compile the actual owner state and guards; do not replace status with OFF.
     parts.append(rom[rom.index("static uint32 g_shared_owner_generation"):
@@ -141,10 +149,13 @@ static uint32 InstallDiskClassicNW(){++installs;assert(!DiskDriverIsOpen());Disk
                       "static int16 ns_shared_owner_preflight(",
                       "static void ns_shared_owner_fall_back(",
                       "static bool ns_disk_classic_allocate_icon(",
-                      "static DiskClassicNwInstallState ns_disk_classic_resume_empty(",
                       "static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)\n{"):
         parts.append(extract(rom, signature))
     parts.append(extract(rom, "static int ns_disk_classic_env_int(") + "\n")
+    # The shared image parser, the restored-driver scan, the #149 empty resume and
+    # the #169 pre-attach/bind latches, exactly as the tick sees them.
+    parts.append(rom[rom.index("static const char *ns_disk_classic_startup_image("):
+                     rom.index("static int g_disk_classic_nw_state = ")])
     parts.append(extract(rom, "void ns_disk_classic_nw_install_tick(") + "\n")
     parts.append(r'''
 static void configure(const char *image,bool ro){

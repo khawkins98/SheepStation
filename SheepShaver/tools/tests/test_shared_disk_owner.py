@@ -178,6 +178,247 @@ class SharedOwnerQueues(unittest.TestCase):
             subprocess.run([str(path / "fixture")], check=True, timeout=30)
 
 
+BIND_PRELUDE = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+using uint8=uint8_t; using uint16=uint16_t; using uint32=uint32_t; using int16=int16_t;
+typedef long long loff_t;
+enum { DiskRefNum=-63, EMULATOR_ID_2=25185, qLink=0 };
+static std::vector<uint8> ram(65536);
+// Two readers, as in production outside an HLE scope with guest VM on.  The
+// page-resolving one sees the guest's bytes; the plain accessor models a flat
+// read of the wrong frame (always 0) and counts itself, and main() requires
+// that count to stay 0.  `unresolved` is a byte the guest map cannot answer.
+static unsigned flat_reads=0;
+[[maybe_unused]] static uint32 ReadMacInt8(uint32) { ++flat_reads; return 0; }
+struct DiskVolumeState {
+ char path[64]; int16 drive; uint32 num_blocks;
+ bool read_only, installed, host_window, disk_in_place, host_media_present;
+};
+static uint32 unresolved=0;
+// Exercise the real reader. Synthetic physical frames are displaced so using
+// the logical address directly will also fail. Low memory uses its own alias.
+#define EMULATED_PPC 1
+static uint8 ns_m18_read_68k_lowmem8(uint32 a) { assert(a<0x3000); return ram.at(a); }
+static uint8 vm_phys_read_memory_1(uint32 pa) { return ram.at(pa-0x10000); }
+static int translate(uint32 a,uint32 *pa) {
+ assert(a>=0x3000);
+ if(a>=ram.size()||a==unresolved)return -1;
+ *pa=a+0x10000; return 1;
+}
+static auto ns_xlate_host_thread_pa=&translate;
+static bool cpu_thread=false;
+static bool (*ns_cpu_execution_tls_active)()=[] { return cpu_thread; };
+static volatile uint32 scope=0;
+static volatile uint32 *scope_ptr=&scope;
+#define ns_xlate_hle_scope (*scope_ptr)
+static bool ns_m18_queue_pointer_valid(uint32 p,uint32 n) { return p && uint64_t(p)+n<=ram.size(); }
+static void put8(uint32 p,unsigned v) { ram.at(p)=v; }
+static void put16(uint32 p,unsigned v) { ram.at(p)=v>>8; ram.at(p+1)=v; }
+static void put32(uint32 p,uint32 v) { put16(p,v>>16); put16(p+2,v&0xffff); }
+struct disk_drive_info {
+ int num=-1; void *fh=nullptr; loff_t start_byte=0; uint32 num_blocks=0;
+ bool to_be_mounted=false, read_only=false; uint32 status=0; bool host_window=false;
+ std::string path;
+};
+using drive_vec=std::vector<disk_drive_info>;
+static drive_vec drives;
+static bool disk_driver_opened=false, acc_run_called=false;
+static int16 DiskDrvrRefNum=DiskRefNum;
+// Host file: a flat 4000-block image unless a partition map says otherwise.
+static uint32 host_blocks=4000, partition_blocks=0;
+static bool host_fixed=true, host_inserted=true;
+static void find_hfs_partition(disk_drive_info &info) {
+ info.start_byte=partition_blocks?512*96:0; info.num_blocks=partition_blocks;
+}
+static loff_t SysGetFileSize(void *) { return loff_t(host_blocks)*512; }
+static bool SysIsFixedDisk(void *) { return host_fixed; }
+static bool SysIsDiskInserted(void *) { return host_inserted; }
+'''
+
+BIND_MAIN = r'''
+static const int16 R=-95;
+static const uint32 DCE=0x3000, WORK=16000, UNIX=12000, ATA=9000;
+static int handle;
+static void dqe(uint32 status,int drive,int ref,int fsid,uint32 next,uint32 blocks,unsigned in_place) {
+ put32(status+dsQLink,next); put16(status+dsQDrive,drive); put16(status+dsQRefNum,ref);
+ put16(status+dsQFSID,fsid); put8(status+dsInstalled,1); put8(status+dsDiskInPlace,in_place);
+ put16(status+dsDriveSize,blocks&0xffff); put16(status+dsDriveS1,blocks>>16);
+}
+// Apple's boot drive, ExtFS's Unix drive sharing the owner's refnum (#38), then Work.
+static void vcb(uint32 p,int drive,uint32 next) { put32(p,next); put16(p+8,0x4244); put16(p+0x48,drive); }
+static void guest() {
+ std::fill(ram.begin(),ram.end(),0); unresolved=0;
+ vcb(20000,1,21000); vcb(21000,3,0); put32(0x358,20000); // boot volume, then Work
+ dqe(ATA,1,-54,0,UNIX+dsQLink,800000,8);
+ dqe(UNIX,2,R,EMULATOR_ID_2,WORK+dsQLink,0,8);
+ dqe(WORK,3,R,0,0,4000,8);
+ put32(0x30a,ATA+dsQLink);
+ put16(DCE+dCtlFlags,0x6f24&~0x2000); // open, accRun already issued
+}
+static void host() {
+ drives.clear(); drives.push_back(disk_drive_info()); drives[0].fh=&handle; drives[0].path="work.dsk";
+ disk_driver_opened=false; acc_run_called=false; DiskDrvrRefNum=DiskRefNum;
+ host_blocks=4000; partition_blocks=0; host_fixed=true; host_inserted=true;
+}
+static bool bind(const char *expect=nullptr) {
+ const auto before=ram; char err[192]="unset";
+ const bool was_registered=drives.size()==1&&drives[0].status!=0;
+ const bool ok=DiskRestoreBindDriver(R,DCE,err,sizeof(err));
+ assert(ram==before); // read-only on the guest, bound or refused
+ if(ok){assert(!err[0]);return true;}
+ assert(err[0]&&strcmp(err,"unset"));
+ if(expect&&!strstr(err,expect)){fprintf(stderr,"got '%s', want '%s'\\n",err,expect);assert(false);}
+ // A refusal leaves the host exactly as pre-attach left it.
+ if(!disk_driver_opened&&drives.size()==1&&!was_registered)assert(drives[0].status==0&&drives[0].num<=0&&drives[0].num_blocks==0);
+ return false;
+}
+int main() {
+ // One element binds: every host field DiskPrime/DiskControl consult is rebuilt.
+ guest(); host(); assert(bind());
+ assert(disk_driver_opened&&DiskDrvrRefNum==R&&acc_run_called);
+ assert(drives[0].status==WORK&&drives[0].num==3&&drives[0].num_blocks==4000);
+ assert(drives[0].start_byte==0&&!drives[0].to_be_mounted&&drives.size()==1);
+ // The volume report after a bind (what a park-and-resave records as `mounted`)
+ // reads the DrvSts through the resolving reader, never the flat accessor.
+ DiskVolumeState st;
+ // Another thread observes the CPU's open scope while listing volumes.
+ scope=1;
+ assert(DiskVolumeStateAt(0,&st)&&st.disk_in_place&&flat_reads==0);
+ scope=0;
+ assert(DiskVolumeStateAt(0,&st)&&st.installed&&st.drive==3&&st.disk_in_place&&st.host_media_present);
+ unresolved=WORK+dsDiskInPlace; assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place); unresolved=0;
+ put8(WORK+dsDiskInPlace,0); assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place); put8(WORK+dsDiskInPlace,8);
+ assert(!DiskVolumeStateAt(1,&st)&&flat_reads==0);
+ // Already open (a second bind, or a driver DiskOpen opened): refused, unchanged.
+ assert(!bind("already open")&&drives[0].status==WORK&&DiskDrvrRefNum==R);
+ // Saved after the install but before the guest mounted it: no VCB names the
+ // drive, so the diskEvt the driver still owed is re-armed.
+ guest(); host(); put16(21000+0x48,7); assert(bind()&&drives[0].to_be_mounted);
+ guest(); host(); put32(0x358,0); assert(bind()&&drives[0].to_be_mounted);
+ // An EMPTY element left by an earlier detach shares the refnum and is not a candidate,
+ // in either queue order.
+ guest(); host(); dqe(18000,4,R,0,0,0,0); put32(WORK+dsQLink,18000+dsQLink); assert(bind());
+ assert(drives[0].status==WORK&&drives[0].num==3);
+ guest(); host(); dqe(18000,4,R,0,WORK+dsQLink,0,0); put32(UNIX+dsQLink,18000+dsQLink); assert(bind());
+ assert(drives[0].status==WORK&&drives[0].num==3);
+ // dsWriteProt is "nonzero": 0xff (DiskMountVolume) and 0x01 both mean protected.
+ guest(); host(); drives[0].read_only=true; put8(WORK+dsWriteProt,0xff); assert(bind());
+ guest(); host(); put8(WORK+dsWriteProt,0x01); assert(!bind("write protection"));
+ // A guest byte the map cannot resolve refuses; nothing is read flat instead.
+ for(uint32 at:{WORK+dsQRefNum,WORK+dsDriveSize,DCE+dCtlFlags,uint32(21000+0x48)}){
+  guest(); host(); unresolved=at; assert(!bind()&&!disk_driver_opened);
+ }
+ // accRun not yet issued by the saved guest: leave it to the guest.
+ guest(); host(); put16(DCE+dCtlFlags,0x6f24|0x2000); assert(bind()&&!acc_run_called);
+ // A partitioned image: geometry comes from the partition map, not the file size.
+ guest(); host(); partition_blocks=3000; put16(WORK+dsDriveSize,3000);
+ assert(bind()&&drives[0].num_blocks==3000&&drives[0].start_byte==512*96);
+ // Sizes above 16 bits use dsDriveS1.
+ guest(); host(); host_blocks=0x12345; put16(WORK+dsDriveSize,0x2345); put16(WORK+dsDriveS1,1);
+ assert(bind()&&drives[0].num_blocks==0x12345);
+ // Write protection agrees both ways.
+ guest(); host(); drives[0].read_only=true; put8(WORK+dsWriteProt,0x80); assert(bind());
+
+ // Zero elements: only ExtFS's Unix element carries the refnum.
+ guest(); host(); put16(WORK+dsQRefNum,-54); assert(!bind("0 occupied drive queue element"));
+ // Two occupied elements: no way to say which one this file is.
+ guest(); host(); put16(UNIX+dsQFSID,0); assert(!bind("2 occupied drive queue element"));
+ // Wrong geometry: a different (resized) image under the same name.
+ guest(); host(); host_blocks=4001; assert(!bind("size differs: guest=4000 host=4001"));
+ // Protection differs.
+ guest(); host(); drives[0].read_only=true; assert(!bind("write protection"));
+ guest(); host(); put8(WORK+dsWriteProt,0x80); assert(!bind("write protection"));
+ // Not installed, medium not in place, or a removable/fixed disagreement.
+ guest(); host(); put8(WORK+dsInstalled,0); assert(!bind("not installed"));
+ guest(); host(); put8(WORK+dsDiskInPlace,0); assert(!bind("0 occupied drive queue element"));
+ guest(); host(); put8(WORK+dsDiskInPlace,1); assert(!bind("not installed"));
+ guest(); host(); host_fixed=false; put8(WORK+dsDiskInPlace,2); assert(bind());
+ guest(); host(); host_fixed=false; host_inserted=false; put8(WORK+dsDiskInPlace,2);
+ assert(!bind("not installed"));
+ guest(); host(); put16(WORK+dsQDrive,0); assert(!bind("not installed"));
+ // Host side not exactly one fresh backend.
+ guest(); host(); drives.clear(); assert(!bind("exactly one"));
+ guest(); host(); drives.push_back(drives[0]); assert(!bind("exactly one"));
+ guest(); host(); drives[0].status=WORK; assert(!bind("exactly one"));
+ guest(); host(); drives[0].host_window=true; assert(!bind("exactly one"));
+ guest(); host(); drives[0].fh=nullptr; assert(!bind("exactly one"));
+ // Refnum bounds and an unreadable queue.
+ char err[64];
+ guest(); host(); assert(!DiskRestoreBindDriver(-63,DCE,err,sizeof(err)));
+ assert(!DiskRestoreBindDriver(5,DCE,err,sizeof(err))&&!disk_driver_opened);
+ guest(); host(); put32(0x30a,0); assert(!bind("drive queue unreadable"));
+ guest(); host(); put32(0x30a,65530); assert(!bind("drive queue unreadable"));
+ // The element's DrvSts must lie wholly in RAM.
+ guest(); host(); put32(UNIX+dsQLink,65536-14); assert(!bind("not walkable"));
+ // The flag bytes sit before the link: an element whose base is below RAM start,
+ // or a queue that never reaches a nil link, is refused before any read.
+ guest(); host(); put32(UNIX+dsQLink,4); assert(!bind("not walkable"));
+ guest(); host(); put32(WORK+dsQLink,ATA+dsQLink); assert(!bind("not walkable"));
+ assert(flat_reads==0);
+ return 0;
+}
+'''
+
+
+class RestoreBind(unittest.TestCase):
+    """#169: DiskRestoreBindDriver, the production function, over synthetic guest RAM."""
+
+    def test_bind_matches_one_drive_queue_element_or_refuses(self):
+        source = (ROOT / "src/disk.cpp").read_text()
+        defs = (ROOT / "src/include/macos_util.h").read_text(encoding="latin-1")
+        names = ["dsWriteProt", "dsDiskInPlace", "dsInstalled", "dsQLink", "dsQDrive", "dsQRefNum",
+                 "dsQFSID", "dsDriveSize", "dsDriveS1", "SIZEOF_DrvSts", "dCtlFlags"]
+        constants = "enum {" + ",".join(
+            name + "=" + re.search(r"\b" + name + r"\s*=\s*(\d+)", defs)[1] for name in names) + "};\n"
+        body = "\n".join(function(source, name) for name in
+                         ["DiskRestoreReadGuest", "DiskRestoreBindDriver", "disk_fill_volume_state", "DiskVolumeStateAt"])
+        with tempfile.TemporaryDirectory(prefix="restore-bind-") as temp:
+            path = Path(temp)
+
+            def build(text, name):
+                cpp = path / (name + ".cpp")
+                cpp.write_text(constants + BIND_PRELUDE + text + BIND_MAIN)
+                result = subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                                         str(cpp), "-o", str(path / name)],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return subprocess.run([str(path / name)], capture_output=True, text=True, timeout=30)
+
+            result = build(body, "fixture")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # Each cross-check must bite: dropping it lets a refusal case bind.
+            mutations = [
+                "rd(base + dsQFSID, 2) != EMULATOR_ID_2",
+                "rd(base + dsDiskInPlace, 1) != 0",
+                "guest_blocks != probe.num_blocks",
+                "readable && found != 1",
+                "(in_place == 8) != fixed ||",
+                "installed != 1 ||",
+                "disk_driver_opened ||",
+                "guest_protected != info.read_only",
+                "info.to_be_mounted = !has_vcb;",
+                "if (!readable) {",
+                # B1: the volume report must not go back to the plain accessor.
+                "DiskRestoreReadGuest(info.status + dsDiskInPlace, &in_place, 1) && in_place != 0",
+                # N1: an unwalkable queue must refuse, not truncate.
+                "if (readable && dqe != 0) {",
+            ]
+            replacements = ["true", "true", "false", "false", "", "", "", "((void)guest_protected, false)",
+                            "info.to_be_mounted = false;", "if (false) {",
+                            "((void)in_place, ReadMacInt8(info.status + dsDiskInPlace) != 0)",
+                            "if (false) {"]
+            for index, (before, after) in enumerate(zip(mutations, replacements)):
+                with self.subTest(mutation=before):
+                    self.assertEqual(body.count(before), 1)
+                    result = build(body.replace(before, after), "m%d" % index)
+                    self.assertNotEqual(result.returncode, 0, "Unsafe production mutation escaped the fixture")
+
+
 INSTALL_PRELUDE = r'''
 #include <cassert>
 #include <cstdint>
@@ -204,9 +445,6 @@ struct M68kRegisters { uint32 a[8],d[8]; };
 static uint32 sheep_next=32768;
 template<unsigned N> struct SheepArray { uint32 p; SheepArray():p(sheep_next) { sheep_next+=N+16; } uint32 addr()const{return p;} };
 struct SheepString { uint32 p; explicit SheepString(const char *s):p(sheep_next) { sheep_next+=strlen(s)+16; Host2Mac_memcpy(p,s,strlen(s)+1); } uint32 addr()const{return p;} };
-static void Mac2Host_memcpy(void *dst,uint32 p,unsigned n){
- assert(!stale&&uint64(p)+n<=RAMSize);memcpy(dst,ram.data()+p,n);
-}
 static const uint8 disk_driver[64]={0x6f,0x04}, DiskIcon[258]={};
 static const uint16 DiskDriverFlags=0x6f04;
 static int16 DiskDrvrRefNum=-63;
@@ -247,7 +485,24 @@ static void ns_disk_classic_extfs_probe(const char*){++extfs_probes;}
 static int DiskGuestHfsVolumeCount(){return 1;}
 struct DiskVolumeState { bool installed=false,host_window=false,read_only=false; int16 drive=0; };
 static bool DiskVolumeStateForPath(const char*,DiskVolumeState*){return false;}
-static bool DiskAttachHostVolume(const char*,bool){return mode!="attach-fail";}
+static unsigned attaches=0, binds=0;
+static bool bind_ok=true;
+static bool DiskAttachHostVolume(const char*,bool){++attaches;return mode!="attach-fail";}
+// #169: the guest-RAM half of the bind has its own fixture (RestoreBind below).
+static bool DiskRestoreBindDriver(int16 refnum,uint32 dce,char *err,unsigned n){
+ ++binds;assert(dce==0x2500);
+ if(!bind_ok||driver_open){snprintf(err,n,"fixture refusal");return false;}
+ driver_open=true;DiskDrvrRefNum=refnum;return true;
+}
+// The page-resolving reader; `unresolved` models a page the guest map cannot answer.
+static uint32 unresolved=0;
+static bool DiskRestoreReadGuest(uint32 addr,uint8 *out,uint32 len){
+ assert(!stale);
+ if(uint64(addr)+len>RAMSize||(unresolved&&addr<=unresolved&&unresolved<addr+len))return false;
+ memcpy(out,ram.data()+addr,len);return true;
+}
+int ns_disk_classic_restore_preattach(void);
+bool ns_disk_classic_restore_bind(char *,unsigned);
 static bool DiskFindVolumeForRefNum(int16,int16*,char*,unsigned){return false;}
 static bool DiskFindMountedVolumeForPath(const char*,int16,int16*,char*,unsigned){return false;}
 static void DiskResetGuestDriverState(bool clear){driver_open=false;if(clear)DiskIconAddr=0;}
@@ -307,6 +562,82 @@ int main(int argc,char **argv) {
  unsetenv("NS_M18_DISK_CLASSIC_EXTFS_PROBE");
  if(mode=="attach-fail")setenv("NS_M18_DISK_CLASSIC_IMAGE","owned-work",1);
  WriteMacInt32(0x11c,0x400);WriteMacInt16(0x1d2,128);
+ if(mode.rfind("bind-",0)==0){
+  // #169: a restored guest that already holds the driver with the Work Disk on it.
+  setenv("NS_M18_DISK_CLASSIC_IMAGE","owned-work",1);
+  if(mode=="bind-classic")unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
+  ns_shared_disk_owner_status(0x0922);
+  occupy_unit62();
+  const bool guest_has_driver=mode!="bind-settle"&&mode!="bind-no-driver";
+  if(guest_has_driver){
+   const uint32 unit=94,h=0x2400,d=0x2500,stub=0x2600;
+   WriteMacInt32(0x400+unit*4,h);WriteMacInt32(h,d);
+   WriteMacInt32(d+dCtlDriver,stub);WriteMacInt16(d+dCtlFlags,DiskDriverFlags|0x20);
+   WriteMacInt16(d+dCtlRefNum,~unit);Host2Mac_memcpy(stub,disk_driver,sizeof(disk_driver));
+  }
+  // The manifest decides the pre-attach: none for a session saved before the
+  // first install (settle) or saved with the driver open and empty.
+  const bool manifest_has_work=mode!="bind-settle"&&mode!="bind-saved-without";
+  if(mode=="bind-open-failed"){ // missing or locked image: reported, nothing latched
+   mode="attach-fail";assert(ns_disk_classic_restore_preattach()==-1);mode="bind-open-failed";
+   char why[192]="";assert(!ns_disk_classic_restore_bind(why,sizeof(why))&&binds==0);return 0;
+  }
+  if(mode=="bind-no-image"){
+   unsetenv("NS_M18_DISK_CLASSIC_IMAGE");assert(ns_disk_classic_restore_preattach()==0&&attaches==0);return 0;
+  }
+  if(mode=="bind-opted-out"){
+   setenv("NS_M18_DISK_CLASSIC","0",1);assert(ns_disk_classic_restore_preattach()==0&&attaches==0);return 0;
+  }
+  if(manifest_has_work)assert(ns_disk_classic_restore_preattach()==1&&attaches==1);
+  if(mode=="bind-refused")bind_ok=false;
+  if(mode=="bind-unresolved")unresolved=0x2500+dCtlDriver; // the DCE's page is not resident
+  char why[192]="";
+  const bool expect_bound=manifest_has_work&&guest_has_driver&&bind_ok&&
+   mode!="bind-unbound"&&mode!="bind-unresolved";
+  if(mode!="bind-unbound"&&manifest_has_work){ // restore completion on the CPU thread
+   assert(ns_disk_classic_restore_bind(why,sizeof(why))==expect_bound);
+   assert(expect_bound||why[0]);
+   assert(trap_count==0);
+   // One attempt: asking again repeats the answer and does not bind twice.
+   const unsigned before=binds;
+   assert(ns_disk_classic_restore_bind(why,sizeof(why))==expect_bound&&binds==before);
+  }
+  unresolved=0;
+  ns_disk_classic_snapshot_restored();
+  ns_disk_classic_nw_install_tick();ns_disk_classic_nw_install_tick();
+  if(mode=="bind-settle"){ // nothing to adopt: the ordinary install presents the image
+   assert(installs==1&&opens==1&&attaches==1&&binds==0);return 0;
+  }
+  // Every other restored guest: NEVER a second driver, NEVER a second attach.
+  assert(installs==0&&opens==0&&picks==0&&attaches==(manifest_has_work?1u:0u));
+  if(mode=="bind-saved-without"){ // #149 empty resume; the named image is not presented
+   assert(driver_open&&DiskDrvrRefNum==-95&&binds==0&&trap_count==0);return 0;
+  }
+  // The tick never binds: only restore completion may, where a failure is fatal.
+  assert(binds==(guest_has_driver&&mode!="bind-unbound"&&mode!="bind-unresolved"?1u:0u));
+  if(!expect_bound){
+   assert(!driver_open&&trap_count==0&&DiskIconAddr==0);
+   assert(ns_shared_disk_owner_status(0x0922)==NS_SHARED_OWNER_FAILED);
+   return 0;
+  }
+  assert(driver_open&&DiskDrvrRefNum==-95);
+  assert(trap_count==1&&allocations==1&&DiskIconAddr==0x1200); // the icon, nothing else
+  assert(ns_shared_disk_owner_status(0x0922)==
+   (mode=="bind-classic"?NS_SHARED_OWNER_OFF:NS_SHARED_OWNER_VERIFIED));
+  if(mode!="bind-classic")assert(g_shared_owner.refnum==-95&&ExtFSUnixDriveRefNum()==-95);
+  ns_disk_classic_nw_install_tick();assert(trap_count==1&&installs==0);
+  if(mode=="bind-reset"||mode=="bind-reset2"){ // a same-PID Restart wipes the guest
+   ns_extfs_disk_unit62_reset();ns_shared_disk_owner_status(0x0922);
+   WriteMacInt32(0x400+94*4,0);driver_open=false;
+   if(mode=="bind-reset2"){ // the new latches are gone: a bind is neither assumed nor remembered
+    char again[192]="";assert(!ns_disk_classic_restore_bind(again,sizeof(again)));
+    assert(strstr(again,"no host image was pre-attached"));return 0;
+   }
+   ns_disk_classic_nw_install_tick();ns_disk_classic_nw_install_tick();
+   assert(installs==1&&opens==1&&binds==1);
+  }
+  return 0;
+ }
  if(mode.rfind("resume-",0)==0){
   if(mode=="resume-classic")unsetenv("NS_EXTFS_SINGLE_DISK_OWNER");
   ns_shared_disk_owner_status(0x0922);
@@ -649,7 +980,12 @@ class SharedOwnerInstallation(unittest.TestCase):
                  "classic-off", "other-os", "identity-wait", "status-accRun", "status-closed",
                  "status-ref", "status-ref63", "status-flags", "status-handle", "status-span",
                  "no-free-unit", "only-unit62-free", "unit-table-unreadable", "backends-stale",
-                 "attach-fail"]
+                 "attach-fail",
+                 # #169: restore with a Work Disk attached.
+                 "bind-ok", "bind-unbound", "bind-classic", "bind-refused", "bind-no-driver",
+                 "bind-unresolved", "bind-settle", "bind-saved-without", "bind-reset",
+                 "bind-reset2",
+                 "bind-open-failed", "bind-no-image", "bind-opted-out"]
         with tempfile.TemporaryDirectory(prefix="shared-installer-") as temp:
             path = Path(temp)
             cpp = path / "fixture.cpp"
@@ -718,6 +1054,21 @@ class SharedOwnerInstallation(unittest.TestCase):
             # #38: a pre-mutation refusal must fall back, not latch FAILED.
             ("\tg_shared_owner.phase = NS_SHARED_OWNER_FALLBACK;\n",
              "\tg_shared_owner.phase = NS_SHARED_OWNER_FAILED;\n", "no-free-unit"),
+            # #169: a bound restored driver must return before the install...
+            ("\t\tif (g_disk_classic_restore_preattached && !sony_offset) {", "\t\tif (false) {", "bind-ok"),
+            # ...a refused bind must not fall through to a second driver either...
+            ("\t\t\t\tg_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;\n\t\t\t\treturn;\n\t\t\t}\n"
+             "\t\t\tif (shared_owner) g_shared_owner = g_disk_classic_restore_owner;",
+             "\t\t\t}\n\t\t\tif (shared_owner) g_shared_owner = g_disk_classic_restore_owner;",
+             "bind-refused"),
+            # ...nor may an unbound pre-attach be treated as bound...
+            ("\t\t\tif (g_disk_classic_restore_bind_result <= 0) {", "\t\t\tif (false) {", "bind-unbound"),
+            # ...a Restart must drop the restore latches so the install runs afresh...
+            ("\tg_disk_classic_restore_bind_result = 0;\n\tg_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;",
+             "\tg_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;", "bind-reset2"),
+            # ...and an image named for a session saved without it must not install.
+            ("\t\tif (!sony_offset) {\n\t\t\t// No pre-attach:", "\t\tif (!image && !sony_offset) {\n\t\t\t// No pre-attach:",
+             "bind-saved-without"),
         ]
         with tempfile.TemporaryDirectory(prefix="shared-owner-mutations-") as temp:
             path = Path(temp)

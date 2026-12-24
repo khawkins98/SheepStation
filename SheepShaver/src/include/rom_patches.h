@@ -126,6 +126,15 @@ extern uint32 InstallDiskClassicNW(void);
 // One-shot; entirely inert unless NS_M18_DISK_CLASSIC is set AND NS_M18_DISK_CLASSIC_IMAGE
 // names a host HFS image. Issue #1010; evidence in #1009's third comment.
 extern void ns_disk_classic_snapshot_restored(void);
+// #169: restoring a session saved with a Work Disk.  preattach opens the image
+// the launch environment names (host only, any thread) so the snapshot's disk
+// inventory check can see it: 1 attached, 0 no image named, -1 open failed.
+// bind reconnects it to the driver already open in the restored guest's RAM
+// (reads guest RAM through the page-resolving reader, no traps; CPU thread, at
+// restore completion) and reports why it could not in `err`.  A bind failure
+// must fail the restore: the idle tick never binds and never installs over it.
+extern int ns_disk_classic_restore_preattach(void);
+extern bool ns_disk_classic_restore_bind(char *err, unsigned err_size);
 extern void ns_disk_classic_nw_install_tick(void);
 
 // #2847 option (ii) D0: boot-time .Disk HLE serving the boot disk (NS_II_BOOT_DISK_HLE,

@@ -87,6 +87,10 @@ struct LoadedRestoreBundle {
 	std::vector<TlvSection> sections;
 	bool used_ram_mmap = false;
 	std::chrono::steady_clock::time_point restore_start;
+	// #169: manifest role of the classic .Disk volume that was pre-attached for
+	// this restore and still has to be bound to the restored guest's driver.
+	// Empty when the snapshot holds no such volume.
+	std::string hle_disk_bind_role;
 };
 
 SsSnapshotRuntimeHost g_host = {};
@@ -317,7 +321,12 @@ static bool ResolveActiveVramBuffer(uint8_t **ptr_out, size_t *size_out, VramDes
 	return vram_ptr != nullptr && vram_size > 0;
 }
 
-static std::vector<RuntimeDiskEntry> CollectRuntimeDisks()
+// `restore_prebind` (#169) is set only by the restore-time inventory check,
+// which runs before the guest's driver is bound to a pre-attached volume.  That
+// volume has no DrvSts yet, so "mounted" cannot be read from the guest; the
+// host's own view of its medium stands in.  Never set while saving: a volume
+// with no DrvSts at save time really is not presented to the guest.
+static std::vector<RuntimeDiskEntry> CollectRuntimeDisks(bool restore_prebind = false)
 {
 	std::vector<RuntimeDiskEntry> out;
 
@@ -355,7 +364,9 @@ static std::vector<RuntimeDiskEntry> CollectRuntimeDisks()
 			continue;
 		char role[32];
 		snprintf(role, sizeof(role), "hle_disk_%d", i);
-		out.push_back({role, "hle_disk", st.path, st.read_only, st.disk_in_place});
+		const bool mounted = (restore_prebind && !st.installed)
+		    ? st.host_media_present : st.disk_in_place;
+		out.push_back({role, "hle_disk", st.path, st.read_only, mounted});
 	}
 
 	const int hle_cdroms = CDROMVolumeCount();
@@ -1817,7 +1828,36 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 	expected.graphics_capability_version =
 	    ActiveRuntimeGraphicsCapabilityVersion(expected.graphics_adapter);
 
-	const std::vector<RuntimeDiskEntry> runtime_disks = CollectRuntimeDisks();
+	// #169: a classic .Disk volume (the Work Disk) normally enters the runtime
+	// only at the idle-seam install, long after this check.  When the snapshot
+	// holds one, open the image the launch environment names now so it is
+	// counted and hashed like every other disk.  Deliberately NOT done for a
+	// snapshot without such a role: a session saved before the first install
+	// (settle window) must keep restoring with the image left to that install.
+	// If no image is named, nothing is attached and the per-role check below
+	// refuses with the missing role's name.  Only one image can be named, so a
+	// session saved with two such volumes is refused naming the second role.
+	g_restore.hle_disk_bind_role.clear();
+	for (const auto &sd : g_restore.manifest.disks) {
+		if (sd.role.compare(0, 9, "hle_disk_") != 0)
+			continue;
+		const int attached = ns_disk_classic_restore_preattach();
+		if (attached < 0) {
+			// Missing, or held open by another process (the open takes an
+			// exclusive lock).  Named here; the generic check would only say
+			// the role is missing.
+			fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=disk '%s' could not be "
+			        "opened (missing, or in use by another process)\n", sd.role.c_str());
+			fflush(stderr);
+			return false;
+		}
+		if (attached > 0)
+			g_restore.hle_disk_bind_role = sd.role;
+		break;
+	}
+
+	const std::vector<RuntimeDiskEntry> runtime_disks =
+	    CollectRuntimeDisks(/*restore_prebind=*/true);
 	for (const auto &d : runtime_disks) {
 		DiskDescriptor dd;
 		dd.role = d.role;
@@ -2054,6 +2094,23 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		PmuResyncRTC(&g_host.newworld_machine->pmu());
 	} else {
 		TimerReseedRtc(clocks_hdr.rtc_mac_now);
+	}
+
+	// #169: reconnect the pre-attached Work Disk to the driver already open in
+	// the restored guest.  HERE, before the guest runs and before status=ok, and
+	// not at the first idle: an unbound driver answers nsDrvErr for a volume the
+	// guest believes is mounted, a park-and-resave below would record the disk
+	// as not mounted, and once status=ok is reported the app commits its disk
+	// swap and can no longer roll a failure back.  Every failure is therefore
+	// fatal to the restore.  No guest instruction has run and no HLE translation
+	// scope is open, so the bind reads guest memory through the page-resolving
+	// reader (DiskRestoreReadGuest), never ReadMacInt*; the CPU, MMU and address
+	// apertures it depends on were restored in step 8.
+	if (!g_restore.hle_disk_bind_role.empty()) {
+		char why[192];
+		if (!ns_disk_classic_restore_bind(why, sizeof(why)))
+			return fail_restore("disk '" + g_restore.hle_disk_bind_role +
+			                    "' cannot be reconnected to the restored guest: " + why);
 	}
 
 	const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
