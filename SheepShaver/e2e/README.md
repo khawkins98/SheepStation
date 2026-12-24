@@ -301,7 +301,7 @@ that evidence is not retroactively qualified by the receipt scorer.
 
 The make target owns shared boot admission; direct Python invocation requires
 `tools/ns-boot-lock.sh shared --purpose "#2675 local fetch" -- ...`.
-`--slot N` selects a slot (default 6). The harness drives the guest over VNC and bounds it to 360 seconds
+`--slot N` selects a slot (default 6). The harness drives the guest over the native console transport (`shm`/`RpcConsole`; engine-side VNC was removed in #173) and bounds it to 360 seconds
 per guest, with exact lease/PID/start/run binding and canonical load recording. The emulator
 still opens its SDL window unless `NS_E2E_HIDE_WINDOW=1` is set (see
 [Hiding the emulator window](#hiding-the-emulator-window)).
@@ -2268,8 +2268,7 @@ provide an alternate successful launch route.
 | `NS_E2E_SHUTDOWN_TIMEOUT` | `60` | Seconds to wait for the post-benchmark shutdown before force-killing (raise it to watch a stuck shutdown on screen) | `make e2e-bench` |
 | `NS_UI_DUMP_DIR` | unset (feature off) | Enables on-demand guest UI introspection. When set to a directory, the emulator's idle hook services a request file (`ns_ui.req`) and writes a Backend-A window-list snapshot (`ns_ui.A.json`) + a nonce-stamped `ns_ui.done` sentinel. Consumed by `sse2e/uidump.py`. **Canonical reference:** `SheepShaver/docs/UI-INTROSPECTION.md`. Try it: `.venv/bin/python run_uidump_smoke.py`. | both |
 
-A smoke run is ~1 min (boot ~5 s, shutdown flush ~20–30 s). The SDL window appears on your screen and
-**VNC is served on a per-run port** (5960–5999; the runner prints `[e2e] VNC on port N` at start) if you want to watch live. `NS_E2E_VNCPORT` pins a port, and `NS_E2E_FIXED_VNCPORT=1` restores the runner's historical fixed port. Per-run ports let direct runners share the host with other boots (HOW-WE-WORK "Boots"). Every run, **PASS included**, keeps its
+A smoke run is ~1 min (boot ~5 s, shutdown flush ~20–30 s). The SDL window appears on your screen; watch that to follow a run live. The engine-side VNC server was removed (#173), so nothing listens on the per-run port (5960–5999) that the runner still reserves and prints as `[e2e] VNC on port N`; `NS_E2E_VNCPORT` and `NS_E2E_FIXED_VNCPORT=1` only choose that reserved number. Every run, **PASS included**, keeps its
 merged emulator log at `artifacts/emulator.log` ([#1938](https://github.com/khawkins98/NewSheep/issues/1938)). An armed pass (`NS_GUEST_CLOCK`,
 `NS_VIRT_TICK`, ...) can prove its arming and exit receipts only from its own log, and before this a
 passing `make e2e` kept none. The file is bounded at 8 MiB (`sse2e/runner.py`
@@ -2356,7 +2355,7 @@ once in different boot slots.
   `NS_E2E_KEEP_ARTIFACTS=1` retains it, and later runs prune sentinel-owned directories older than
   six hours. Concurrent invocations never unlink, copy over, or boot one another's images.
 - The boot-slot system (`ss-slot-boot.sh`) already isolates the emulator side per slot: prefs,
-  NVRAM (`HOME=<rundir>`), the VNC port (`5900+N`), the RPC socket (per-PID), and `boot.log`.
+  NVRAM (`HOME=<rundir>`), the retired `vncport` number (`5900+N`; no server listens since #173), the RPC socket (per-PID), and `boot.log`.
   Per-run artifact dirs are the **disk/fixture** half of that same isolation — the last shared path
   that forced gate-level serialization. Native HFS staging serializes only its process-global
   cache keys build once behind a per-key lock, and `hdiutil` serializes its process-global

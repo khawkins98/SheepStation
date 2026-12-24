@@ -257,7 +257,11 @@ window; reaching for `--gui` lands you on a different prefs arm for no gain.
 - `nogui true` in `visual-park-v0227.prefs` does **not** mean headless. It sets `use_gui`
   (`SheepShaver/src/Unix/main_unix.cpp`), and the only thing `use_gui` gates is `PrefsEditor()` —
   the settings dialog. The emulator's video window is not conditioned on it.
-- `vncserver true` starts VNC **in addition to** SDL video, not instead of it.
+- ⚠ **Not reproducible as written since #173:** the engine VNC server was removed, `vncserver`/`vncport`
+  are ignored, and nothing listens on the printed `vncport`. Watch the SDL3 window; capture through
+  the native console (`CONSOLE_FRAME` SHM / `RpcConsole.capture()`). The VNC text below is the
+  2026-09 record.
+- (Historical) `vncserver true` started VNC **in addition to** SDL video, not instead of it.
   `VNCServerInitFromPrefs()` is called from `VideoInit()` in `shared/SDL/video_sdl3.cpp` and
   execution continues straight on into the window setup in the same function.
 - The title comes from `NS_WINDOW_TITLE`, which the slot wrapper sets from your `--label`;
