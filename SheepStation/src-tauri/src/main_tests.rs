@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn cold_boot_and_pending_restore_cannot_consume_suspension() {
+    for restoring in [false, true] {
+        let mut status = rpc_client::SnapshotStatusReply {
+            restoring,
+            restore_completed: false,
+        };
+        assert!(!restore_confirmed(&status));
+        status.restore_completed = true;
+        assert!(restore_confirmed(&status));
+    }
+}
+
+#[test]
 fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
     let bundle = std::path::Path::new("/tmp/Test Mac.sheepvm/snapshots/snap-1");
     let env =
@@ -22,8 +35,12 @@ fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
         Some("52:54:00:ab:cd:ef")
     );
     super::validate_newworld_env_vars(Some(&env)).unwrap();
+    assert!(LaunchEnv::Boot(Some(env.clone())).checked().is_err());
+    assert!(LaunchEnv::Boot(None).checked().unwrap().is_none());
+    let mut env = LaunchEnv::Restore(env).checked().unwrap().unwrap();
 
-    let cmd = super::build_native_newworld_command(
+    apply_newworld_graphics_env(vm::GraphicsAdapter::Sheepstation, false, &mut env).unwrap();
+    let mut cmd = super::build_native_newworld_command(
         "/usr/local/bin/SheepShaver",
         None,
         None,
@@ -33,6 +50,7 @@ fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
         Some(&env),
     )
     .unwrap();
+    set_child_session_env(&mut cmd, Some(&env));
     let envs: HashMap<String, String> = cmd
         .get_envs()
         .filter_map(|(k, v)| {
@@ -45,6 +63,8 @@ fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
         })
         .collect();
     for (k, v) in [
+        (SHEEPSTATION_DISPLAY_ENV, "1"),
+        (SHEEPSTATION_DISPLAY_ACCEL_ENV, "on"),
         ("NS_RESTORE_SNAPSHOT", "/tmp/Test Mac.sheepvm/snapshots/snap-1"),
         ("NS_SNAPSHOT_RAM_MMAP", "1"),
         ("NS_RESTORE_RTC_RESYNC", "1"),
@@ -9772,11 +9792,12 @@ mod tests {
 
             // Inherited parent-shell SheepStation Display env vars are explicitly removed on child Command.
             let mut spawn_cmd = Command::new("true");
-            scrub_inherited_sheepstation_display_env(&mut spawn_cmd);
+            set_child_session_env(&mut spawn_cmd, None);
             let removed: Vec<_> = spawn_cmd
                 .get_envs()
                 .filter_map(|(k, v)| v.is_none().then(|| k.to_string_lossy().into_owned()))
                 .collect();
+            assert!(removed.iter().any(|k| k == "NS_RESTORE_SNAPSHOT"));
             assert!(removed.iter().any(|k| k == SHEEPSTATION_DISPLAY_ENV));
             assert!(removed.iter().any(|k| k == SHEEPSTATION_DISPLAY_ACCEL_ENV));
 
