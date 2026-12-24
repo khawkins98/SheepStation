@@ -117,6 +117,7 @@ from sse2e import (  # noqa: E402
     volumes,
     waits,
 )
+from sse2e.rust_witness import run_rust_witness  # noqa: E402
 from sse2e.disk import copy_pristine  # noqa: E402
 from sse2e.driver import UiDriver  # noqa: E402
 from sse2e.session import (  # noqa: E402
@@ -3200,25 +3201,6 @@ def _run_s5_ati_video_regression(
     return result
 
 
-def _run_rust_witness(name: str) -> int:
-    proc = subprocess.run(
-        ["cargo", "test", "--workspace", "--locked", name, "--", "--exact", "--test-threads=1"],
-        cwd=REPO / "SheepStation" / "src-tauri",
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    # Each workspace target prints its own summary, including targets with zero matches.
-    # Require exactly one pass so a stale selector or duplicate harness cannot qualify.
-    passed = sum(map(int, re.findall(r"^test result: ok\. (\d+) passed;", proc.stdout, re.M)))
-    if proc.returncode != 0 or passed != 1:
-        raise RuntimeError(
-            f"Rust test {name} expected one pass, got {passed} (rc={proc.returncode}):\n"
-            f"{proc.stdout}\n{proc.stderr}"
-        )
-    return passed
-
-
 def _run_s5_launcher_geometry_and_r100_witnesses(leg_dir: Path) -> dict[str, Any]:
     """Run live silicon-sheep --acceptance CLI + Rust/Vitest/C++ adapter & r100 witnesses."""
     leg_dir.mkdir(parents=True, exist_ok=True)
@@ -3346,7 +3328,7 @@ def _run_s5_launcher_geometry_and_r100_witnesses(leg_dir: Path) -> dict[str, Any
 
     # 2. Targeted Rust tests span both the desktop executable and the core library.
     rust_results = {
-        name.rsplit("::", 1)[-1]: {"passed": _run_rust_witness(name)}
+        name.rsplit("::", 1)[-1]: {"passed": run_rust_witness(REPO, name)}
         for name in (
             "vm::tests::system_disk_file_name_tests::sheepstation_adapter_persistence_downgrade_and_policy_v0_migration",
             "vm::tests::system_disk_file_name_tests::per_adapter_geometry_retention_validation_and_safe_mode_fallback",
