@@ -67,6 +67,9 @@ static const int16 DiskRefNum=-63;static int16 DiskDrvrRefNum=DiskRefNum;
 static pthread_mutex_t disk_block_io_mutex=PTHREAD_MUTEX_INITIALIZER;
 enum {dsDiskInPlace=8,dCtlPosition=0,noErr=0};
 static uint8 ReadMacInt8(uint32){return 8;}
+// The volume-state report reads dsDiskInPlace through the context-aware reader (#169).
+// Nothing else on this startup/restart route may read guest memory through it.
+static bool DiskRestoreReadGuest(uint32,uint8 *out,uint32 len){assert(len==1);*out=8;return true;}
 static void WriteMacInt32(uint32,uint32){}
 static int FindFreeDriveNumber(int){return next_drive++;}
 // Mock the guest's allocation/AddDrive contract, not the startup decision.
@@ -133,7 +136,6 @@ static uint32 InstallDiskClassicNW(){++installs;assert(!DiskDriverIsOpen());Disk
 // #169 restore bind has its own production fixture (test_shared_disk_owner.py);
 // this startup/restart route must never reach it.
 static bool DiskRestoreBindDriver(int16,uint32,char *,unsigned){assert(false);return false;}
-static bool DiskRestoreReadGuest(uint32,uint8 *,uint32){assert(false);return false;}
 ''')
     # Compile the actual owner state and guards; do not replace status with OFF.
     parts.append(rom[rom.index("static uint32 g_shared_owner_generation"):

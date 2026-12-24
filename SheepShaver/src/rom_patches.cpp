@@ -6381,6 +6381,13 @@ static bool ns_shared_owner_ram(uint32 addr, uint32 bytes)
 // chosen by ns_disk_classic_pick_refnum(), so every check names the recorded unit.
 // Refuses (false) for unit 62 itself as well as for unreadable spans, so no owner
 // check can be satisfied by whatever driver the guest keeps at -63.
+// #169 note on the plain ReadMacInt of UTableBase/UnitNtryCnt here, where the
+// restore scan uses DiskRestoreReadGuest(): every caller of this function
+// (ns_shared_disk_owner_status, ExtFSUnixDriveRefNum, the preflight and the
+// checked installer) runs from the Process Manager idle service or the ExtFS
+// install nested in it, i.e. on the CPU thread inside an EmulOp handler, where
+// ReadMacInt is the guest's own translated view.  The restore scan cannot use
+// this function precisely because it also runs outside that scope.
 static bool ns_shared_owner_slot(int16 refnum, uint32 *handle, uint32 *dce)
 {
 	if (!ns_shared_owner_refnum_ok(refnum)) return false;
@@ -7291,13 +7298,25 @@ void ns_disk_classic_nw_install_tick(void)
 			// Disk on it, bound at restore completion.  This branch ALWAYS
 			// returns: falling through would reach the install below, where the
 			// pre-attached volume passes the retained-image guard and a second
-			// .Disk is installed over a mounted volume.  An unbound pre-attach
-			// cannot get here (the restore exits on a bind failure); it is
-			// refused all the same, and never bound from the tick.
+			// .Disk is installed over a mounted volume.
+			//
+			// The unbound case below is UNREACHABLE BY CONSTRUCTION: the latch
+			// that brings us here (restore_pending) is set only by
+			// snapshot_start_post_restore_runtime(), which restore completion
+			// calls AFTER the bind, and a failed bind has already ended the
+			// process through fail_restore().  It is kept because the
+			// alternative to handling it is the second install.  If it is ever
+			// reached the guest is running with a mounted volume whose driver
+			// answers nsDrvErr, which nothing here can repair (the tick must
+			// not bind: see the latches above), so it says so in one line that
+			// cannot be mistaken for a routine refusal.
 			if (g_disk_classic_restore_bind_result <= 0) {
 				if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
-				fprintf(stderr, "[DISK-CLASSIC] restore refused: pre-attached image is "
-				        "not bound; NOT installing a second driver\n");
+				fprintf(stderr, "[DISK-CLASSIC] ERROR restored guest reached idle with "
+				        "'%s' pre-attached but NOT BOUND (bind result %d): its mounted "
+				        "volume has no backing and will fail I/O; NOT installing a second "
+				        "driver. This state should be impossible; report it.\n",
+				        image ? image : "", g_disk_classic_restore_bind_result);
 				g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
 				return;
 			}

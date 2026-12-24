@@ -142,19 +142,23 @@ extern bool DiskRestoreEmptyDriver(int16 refnum);
  * exactly one OCCUPIED non-ExtFS drive queue element carries `refnum` (ExtFS's
  * Unix element and the empty element a detach leaves are not candidates), and
  * that element's installed/in-place/write-protect/size fields agree with the
- * host file.  Any guest byte that cannot be resolved also refuses.  DELIBERATE BOUND: one backend.  A snapshot records no host identity
- * per drive queue element, so pairing several elements with several files
- * would be a guess.  What agreement does NOT establish: that the file holds
+ * host file.  Any guest byte that cannot be resolved also refuses.
+ *
+ * DELIBERATE BOUND: one backend.  A snapshot records no host identity per
+ * drive queue element, so pairing several elements with several files would
+ * be a guess.
+ *
+ * What agreement does NOT establish: that the file holds
  * the same bytes the guest last saw; the snapshot's own sha256 check
  * (VmSnapshotVerifyCompat) owns that and runs before this. */
 extern bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_size);
 
-/* #169: read guest memory at a Mac OS LOGICAL address from the CPU thread while
- * a restore is being completed, i.e. outside any HLE translation scope, where
- * ReadMacInt* would read the flat frame instead.  Returns false, with `out`
- * unspecified, if any byte cannot be resolved; never falls back to a flat read.
- * Inside an HLE scope it is the ordinary translated accessor.  Reason and
- * limits are with the definition. */
+/* #169: read guest memory at a Mac OS LOGICAL address correctly from any of
+ * the contexts the disk layer is called in: the CPU thread inside an HLE
+ * translation scope (ordinary translated accessor), the CPU thread outside one
+ * (restore completion), or another thread (RPC, save).  Returns false, with
+ * `out` unspecified, if any byte cannot be resolved; never falls back to a
+ * flat read.  Reason and limits are with the definition. */
 extern bool DiskRestoreReadGuest(uint32 addr, uint8 *out, uint32 len);
 
 /* #3360: Clear guest-side .Disk driver open/accRun latches on same-PID Restart

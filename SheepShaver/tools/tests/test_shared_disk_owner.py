@@ -189,13 +189,33 @@ using uint8=uint8_t; using uint16=uint16_t; using uint32=uint32_t; using int16=i
 typedef long long loff_t;
 enum { DiskRefNum=-63, EMULATOR_ID_2=25185, qLink=0 };
 static std::vector<uint8> ram(65536);
-// No ReadMacInt* exists here on purpose: the bind must compile against the
-// page-resolving reader alone.  `unresolved` is a byte the guest map cannot answer.
+// Two readers, as in production outside an HLE scope with guest VM on.  The
+// page-resolving one sees the guest's bytes; the plain accessor models a flat
+// read of the wrong frame (always 0) and counts itself, and main() requires
+// that count to stay 0.  `unresolved` is a byte the guest map cannot answer.
+static unsigned flat_reads=0;
+[[maybe_unused]] static uint32 ReadMacInt8(uint32) { ++flat_reads; return 0; }
+struct DiskVolumeState {
+ char path[64]; int16 drive; uint32 num_blocks;
+ bool read_only, installed, host_window, disk_in_place, host_media_present;
+};
 static uint32 unresolved=0;
-static bool DiskRestoreReadGuest(uint32 addr,uint8 *out,uint32 len) {
- if(uint64_t(addr)+len>ram.size()||(unresolved&&addr<=unresolved&&unresolved<addr+len))return false;
- memcpy(out,ram.data()+addr,len); return true;
+// Exercise the real reader. Synthetic physical frames are displaced so using
+// the logical address directly will also fail. Low memory uses its own alias.
+#define EMULATED_PPC 1
+static uint8 ns_m18_read_68k_lowmem8(uint32 a) { assert(a<0x3000); return ram.at(a); }
+static uint8 vm_phys_read_memory_1(uint32 pa) { return ram.at(pa-0x10000); }
+static int translate(uint32 a,uint32 *pa) {
+ assert(a>=0x3000);
+ if(a>=ram.size()||a==unresolved)return -1;
+ *pa=a+0x10000; return 1;
 }
+static auto ns_xlate_host_thread_pa=&translate;
+static bool cpu_thread=false;
+static bool (*ns_cpu_execution_tls_active)()=[] { return cpu_thread; };
+static volatile uint32 scope=0;
+static volatile uint32 *scope_ptr=&scope;
+#define ns_xlate_hle_scope (*scope_ptr)
 static bool ns_m18_queue_pointer_valid(uint32 p,uint32 n) { return p && uint64_t(p)+n<=ram.size(); }
 static void put8(uint32 p,unsigned v) { ram.at(p)=v; }
 static void put16(uint32 p,unsigned v) { ram.at(p)=v>>8; ram.at(p+1)=v; }
@@ -263,6 +283,17 @@ int main() {
  assert(disk_driver_opened&&DiskDrvrRefNum==R&&acc_run_called);
  assert(drives[0].status==WORK&&drives[0].num==3&&drives[0].num_blocks==4000);
  assert(drives[0].start_byte==0&&!drives[0].to_be_mounted&&drives.size()==1);
+ // The volume report after a bind (what a park-and-resave records as `mounted`)
+ // reads the DrvSts through the resolving reader, never the flat accessor.
+ DiskVolumeState st;
+ // Another thread observes the CPU's open scope while listing volumes.
+ scope=1;
+ assert(DiskVolumeStateAt(0,&st)&&st.disk_in_place&&flat_reads==0);
+ scope=0;
+ assert(DiskVolumeStateAt(0,&st)&&st.installed&&st.drive==3&&st.disk_in_place&&st.host_media_present);
+ unresolved=WORK+dsDiskInPlace; assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place); unresolved=0;
+ put8(WORK+dsDiskInPlace,0); assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place); put8(WORK+dsDiskInPlace,8);
+ assert(!DiskVolumeStateAt(1,&st)&&flat_reads==0);
  // Already open (a second bind, or a driver DiskOpen opened): refused, unchanged.
  assert(!bind("already open")&&drives[0].status==WORK&&DiskDrvrRefNum==R);
  // Saved after the install but before the guest mounted it: no VCB names the
@@ -279,7 +310,7 @@ int main() {
  guest(); host(); drives[0].read_only=true; put8(WORK+dsWriteProt,0xff); assert(bind());
  guest(); host(); put8(WORK+dsWriteProt,0x01); assert(!bind("write protection"));
  // A guest byte the map cannot resolve refuses; nothing is read flat instead.
- for(uint32 at:{uint32(0x30a),WORK+dsQRefNum,WORK+dsDriveSize,DCE+dCtlFlags,uint32(0x358),uint32(21000+0x48)}){
+ for(uint32 at:{WORK+dsQRefNum,WORK+dsDriveSize,DCE+dCtlFlags,uint32(21000+0x48)}){
   guest(); host(); unresolved=at; assert(!bind()&&!disk_driver_opened);
  }
  // accRun not yet issued by the saved guest: leave it to the guest.
@@ -323,7 +354,12 @@ int main() {
  guest(); host(); put32(0x30a,0); assert(!bind("drive queue unreadable"));
  guest(); host(); put32(0x30a,65530); assert(!bind("drive queue unreadable"));
  // The element's DrvSts must lie wholly in RAM.
- guest(); host(); put32(UNIX+dsQLink,65536-14); assert(!bind());
+ guest(); host(); put32(UNIX+dsQLink,65536-14); assert(!bind("not walkable"));
+ // The flag bytes sit before the link: an element whose base is below RAM start,
+ // or a queue that never reaches a nil link, is refused before any read.
+ guest(); host(); put32(UNIX+dsQLink,4); assert(!bind("not walkable"));
+ guest(); host(); put32(WORK+dsQLink,ATA+dsQLink); assert(!bind("not walkable"));
+ assert(flat_reads==0);
  return 0;
 }
 '''
@@ -339,7 +375,8 @@ class RestoreBind(unittest.TestCase):
                  "dsQFSID", "dsDriveSize", "dsDriveS1", "SIZEOF_DrvSts", "dCtlFlags"]
         constants = "enum {" + ",".join(
             name + "=" + re.search(r"\b" + name + r"\s*=\s*(\d+)", defs)[1] for name in names) + "};\n"
-        body = function(source, "DiskRestoreBindDriver")
+        body = "\n".join(function(source, name) for name in
+                         ["DiskRestoreReadGuest", "DiskRestoreBindDriver", "disk_fill_volume_state", "DiskVolumeStateAt"])
         with tempfile.TemporaryDirectory(prefix="restore-bind-") as temp:
             path = Path(temp)
 
@@ -359,16 +396,22 @@ class RestoreBind(unittest.TestCase):
                 "rd(base + dsQFSID, 2) != EMULATOR_ID_2",
                 "rd(base + dsDiskInPlace, 1) != 0",
                 "guest_blocks != probe.num_blocks",
-                "found != 1 ||",
+                "readable && found != 1",
                 "(in_place == 8) != fixed ||",
                 "installed != 1 ||",
                 "disk_driver_opened ||",
                 "guest_protected != info.read_only",
                 "info.to_be_mounted = !has_vcb;",
                 "if (!readable) {",
+                # B1: the volume report must not go back to the plain accessor.
+                "DiskRestoreReadGuest(info.status + dsDiskInPlace, &in_place, 1) && in_place != 0",
+                # N1: an unwalkable queue must refuse, not truncate.
+                "if (readable && dqe != 0) {",
             ]
-            replacements = ["true", "true", "false", "", "", "", "", "((void)guest_protected, false)",
-                            "info.to_be_mounted = false;", "if (false) {"]
+            replacements = ["true", "true", "false", "false", "", "", "", "((void)guest_protected, false)",
+                            "info.to_be_mounted = false;", "if (false) {",
+                            "((void)in_place, ReadMacInt8(info.status + dsDiskInPlace) != 0)",
+                            "if (false) {"]
             for index, (before, after) in enumerate(zip(mutations, replacements)):
                 with self.subTest(mutation=before):
                     self.assertEqual(body.count(before), 1)

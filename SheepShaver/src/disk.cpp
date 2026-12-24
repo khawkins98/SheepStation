@@ -1498,22 +1498,36 @@ bool DiskRestoreEmptyDriver(int16 refnum)
 // #169: guest reads made while completing a snapshot restore.
 //
 // WHY NOT ReadMacInt*: with Coherent Memory and guest VM on, a host access is
-// translated through the guest's map only inside an EmulOp/native-op handler
-// (ns_xlate_hle_scope, vm.hpp).  Restore completion runs on the CPU thread
-// before any guest instruction, outside every such scope, so ReadMacInt32 of a
-// system-heap pointer would read the PHYSICAL frame of that number: some other
-// page's bytes, silently.  ns_xlate_host_thread_pa() resolves a Mac OS logical
-// address through the NanoKernel page list without needing a scope or the
-// trapping MSR; disk_repair.cpp's rp_u8() is the precedent.  Its answers:
+// translated through the guest's map only on the CPU thread inside an
+// EmulOp/native-op handler (ns_xlate_hle_scope, vm.hpp).  Outside one, what
+// ReadMacInt* does with a Mac OS logical address depends on the address
+// (vm.hpp, the low-memory alias branch): below ns_xlate_static_low_end it
+// reads the low-memory alias; from there to 0x00c00000 it resolves through
+// ns_xlate_host_tail() and FAIL-STOPS the run if the page list cannot answer;
+// at or above 0x00c00000 XLATE does not translate it and it reads the frame
+// of that number.  None of the three is acceptable for a system-heap
+// pointer read at restore completion (CPU thread, before any guest
+// instruction, no scope) or from another thread: the first is not where the
+// heap lives, the second turns a refusable condition into a stop, the third
+// is the wrong page.  ns_xlate_host_thread_pa() resolves a Mac OS logical
+// address through the NanoKernel page list on any thread, with no scope and
+// no trapping MSR; disk_repair.cpp's rp_u8() is the precedent.  Its answers:
 //   > 0  resolved, read the physical frame;
 //   = 0  nothing to translate (unarmed, or low memory below 0x3000);
 //   < 0  not resident / not resolvable: FAIL, never fall back to a flat read.
-// Inside a scope (the idle tick) the ordinary accessor is already translated
-// and stays in use.  Low memory goes through the one alias-aware reader the
-// queue walkers above use, so every caller sees the same UTableBase/DrvQHdr.
+// Inside a scope ON THE CPU THREAD (the idle tick) the ordinary accessor is
+// already translated and stays in use.  The thread test matters: the scope
+// flag is one global, so another thread (RPC volume list, a save) can see it
+// set while the CPU is in a handler, and the translated accessor is CPU-thread
+// only (ns_xlate_hle_host answers NULL elsewhere and the access goes flat).
+// With XLATE unarmed (guest VM off, Routed Memory) the resolver answers 0 and
+// every caller reads exactly as it did before this function existed.  Low
+// memory goes through the one alias-aware reader the queue walkers above use,
+// so every caller sees the same UTableBase/DrvQHdr.
 #if EMULATED_PPC
 extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa) __attribute__((weak));
 extern "C" volatile uint32_t ns_xlate_hle_scope __attribute__((weak));
+extern "C" bool ns_cpu_execution_tls_active(void) __attribute__((weak));
 #endif
 bool DiskRestoreReadGuest(uint32 addr, uint8 *out, uint32 len)
 {
@@ -1526,7 +1540,8 @@ bool DiskRestoreReadGuest(uint32 addr, uint8 *out, uint32 len)
 			continue;
 		}
 #if EMULATED_PPC
-		const bool in_scope = &ns_xlate_hle_scope != NULL && ns_xlate_hle_scope != 0;
+		const bool in_scope = &ns_xlate_hle_scope != NULL && ns_xlate_hle_scope != 0 &&
+			ns_cpu_execution_tls_active != NULL && ns_cpu_execution_tls_active();
 		if (!in_scope && ns_xlate_host_thread_pa != NULL) {
 			uint32_t pa = 0;
 			const int r = ns_xlate_host_thread_pa(a, &pa);
@@ -1590,8 +1605,15 @@ bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_siz
 	uint32 status = 0;
 	unsigned found = 0;
 	uint32 dqe = head;
-	for (int n = 0; n < 128 && readable && ns_m18_queue_pointer_valid(dqe, span); ++n) {
+	// The flag bytes read below sit BEFORE the queue link, so each element is
+	// validated from its record base for the whole DrvSts before any read.  A
+	// walk that does not end on a nil link (bad pointer, or the 128 cap) is
+	// refused outright: a truncated walk could hide a second candidate.
+	int walked = 0;
+	for (; walked < 128 && readable && dqe != 0; ++walked) {
 		const uint32 base = dqe - dsQLink;
+		if (dqe < dsQLink || !ns_m18_queue_pointer_valid(base, SIZEOF_DrvSts))
+			break;
 		if ((int16)rd(base + dsQRefNum, 2) == refnum &&
 		    rd(base + dsQFSID, 2) != EMULATOR_ID_2 &&
 		    rd(base + dsDiskInPlace, 1) != 0) {
@@ -1600,7 +1622,12 @@ bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_siz
 		}
 		dqe = rd(dqe + qLink, 4);
 	}
-	if (readable && (found != 1 || !ns_m18_queue_pointer_valid(status, SIZEOF_DrvSts))) {
+	if (readable && dqe != 0) {
+		snprintf(err, err_size, "drive queue not walkable (element 0x%08x after %d)",
+		         (unsigned)dqe, walked);
+		return false;
+	}
+	if (readable && found != 1) {
 		snprintf(err, err_size, "%u occupied drive queue element(s) carry refnum %d, "
 		         "need exactly 1", found, (int)refnum);
 		return false;
@@ -1617,6 +1644,13 @@ bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_siz
 	// Does a VCB already name this drive?  A session saved after the install
 	// but before the guest mounted the volume has none, and the diskEvt the
 	// driver still owed it lived only in the host flag restored below.
+	// BOUND: "never mounted yet" and "unmounted in the guest before the save"
+	// look the same from here.  A fixed disk keeps dsDiskInPlace == 8 in both,
+	// and whether an already-posted diskEvt was consumed is not recorded.  So
+	// a volume that was unmounted (but not detached) before the save mounts
+	// again after restore.  That matches this driver while running: Control(7)
+	// on a fixed disk re-posts the diskEvt. A volume detached by the host
+	// is unaffected because its empty element was excluded above.
 	bool has_vcb = false;
 	uint32 vcb = rd(0x0358, 4);
 	for (int n = 0; n < 128 && readable && ns_m18_queue_pointer_valid(vcb, 0x4c); ++n) {
@@ -1713,7 +1747,20 @@ static void disk_fill_volume_state(const disk_drive_info &info, DiskVolumeState 
 	out->read_only = info.read_only;
 	out->installed = info.status != 0;
 	out->host_window = info.host_window;
-	out->disk_in_place = info.status != 0 && ReadMacInt8(info.status + dsDiskInPlace) != 0;
+	// The DrvSts is a system-heap block, so this is a Mac OS logical address,
+	// and this function is reached from three contexts that need three
+	// different accessors: the idle seam (CPU thread, inside an HLE scope), a
+	// save or park-and-resave (CPU thread at restore completion with no scope,
+	// or the saving thread), and the RPC volume list (another thread while the
+	// guest runs).  DiskRestoreReadGuest() picks the right one for each, and
+	// with XLATE unarmed it is the same ReadMacInt8 as before.  #169 made this
+	// matter: after a restore bind `status` is set before any scope has been
+	// opened, and a misread here would save the disk as not mounted.  A byte
+	// the guest map cannot resolve reports "not in place"; it never falls back
+	// to a flat read.
+	uint8 in_place = 0;
+	out->disk_in_place = info.status != 0 &&
+		DiskRestoreReadGuest(info.status + dsDiskInPlace, &in_place, 1) && in_place != 0;
 	out->host_media_present = info.fh != NULL &&
 		(SysIsFixedDisk(info.fh) || SysIsDiskInserted(info.fh));
 }

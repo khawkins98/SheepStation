@@ -94,7 +94,10 @@ enum {{ dsDiskInPlace = 8 }};
 static bool SysIsFixedDisk(void *) {{ return true; }}
 static bool SysIsDiskInserted(void *) {{ return true; }}
 static bool g_read_mac_called = false;
-static uint8 ReadMacInt8(uint32) {{ g_read_mac_called = true; return 8; }}
+[[maybe_unused]] static uint8 ReadMacInt8(uint32) {{ g_read_mac_called = true; return 8; }}
+// #169: the volume-state report reads the guest through this reader; a wiped
+// Gen-1 status pointer must reach neither accessor.
+static bool DiskRestoreReadGuest(uint32, uint8 *out, uint32) {{ g_read_mac_called = true; *out = 8; return true; }}
 
 static bool disk_driver_opened = false;
 static bool acc_run_called = false;
