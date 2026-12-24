@@ -286,7 +286,7 @@ texts and package metadata, not legal advice.**
   (command-line arguments, preferences files, stdout/stderr logs, local RPC/sockets, and read-only
   `ConsoleFrameHeader` POSIX shared-memory snapshots via `SCM_RIGHTS`) without linking into the
   `SheepShaver` engine or sharing live emulator/guest memory. The only C/C++ sources compiled into
-  `SheepStation` from `SheepShaver/src/` (`src-tauri/build.rs`) are SheepStation's own first-party
+  `SheepStation` from `SheepShaver/src/` (`core/build.rs`) are SheepStation's own first-party
   `GPL-2.0-or-later` NVRAM store/archive units (`nvram_*.cpp`) and the narrow `console_frame.h` IPC
   header; because those shared sources are `GPL-2.0-or-later` (not GPLv2-only) and `SheepShaver`
   executes as an independent process, on an engineering reading of GPLv2 §2 `SheepStation`'s

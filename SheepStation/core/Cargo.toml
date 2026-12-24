@@ -20,3 +20,6 @@ serde_json = "1"
 unclassic-dev = []
 # Only the shell's dev-dependency opts into fixtures shared across test binaries.
 test-support = []
+
+[build-dependencies]
+cc = "1.2.63"

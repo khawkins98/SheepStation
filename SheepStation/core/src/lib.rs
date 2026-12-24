@@ -38,3 +38,5 @@ pub mod media_health;
 pub mod media_devices;
 pub mod unclassic_runtime;
 pub mod staging;
+#[cfg(target_os = "macos")]
+pub mod host_power;

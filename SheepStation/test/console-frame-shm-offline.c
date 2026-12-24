@@ -1,4 +1,4 @@
-/* macOS and Linux. Link with src-tauri/src/console_frame_shm.c. */
+/* macOS and Linux. Link with core/src/console_frame_shm.c. */
 #include <assert.h>
 #include <fcntl.h>
 #include <stdbool.h>

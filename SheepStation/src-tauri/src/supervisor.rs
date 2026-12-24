@@ -1326,12 +1326,7 @@ pub(crate) struct TargetSupport {
 }
 
 #[cfg(target_os = "macos")]
-extern "C" {
-    pub(crate) fn ns_host_power_watch_start(
-        callback: extern "C" fn(libc::c_int, *mut libc::c_void),
-        ctx: *mut libc::c_void,
-    ) -> libc::c_int;
-}
+pub(crate) use sheepstation_core::host_power::start_watch as ns_host_power_watch_start;
 
 pub(crate) struct AppState {
     pub(crate) running: Mutex<HashMap<String, RunningVm>>,

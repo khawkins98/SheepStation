@@ -3116,6 +3116,7 @@ dependencies = [
 name = "sheepstation-core"
 version = "1.0.0"
 dependencies = [
+ "cc",
  "dirs",
  "libc",
  "md-5",
@@ -3165,7 +3166,6 @@ dependencies = [
 name = "silicon-sheep"
 version = "1.0.0"
 dependencies = [
- "cc",
  "dirs",
  "libc",
  "md-5",
