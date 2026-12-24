@@ -54,7 +54,7 @@ void XPRAMInit(const char *vmdir)
 void XPRAMExit(void)
 {
 	// Save XPRAM to settings file
-	SaveXPRAM();
+	const bool saved = SaveXPRAM();
 	/* ONE observable marker for "PRAM was persisted", emitted on EVERY shutdown path.
 	 *
 	 * The durability contract is invisible when it breaks: nothing errors, the user's
@@ -71,6 +71,13 @@ void XPRAMExit(void)
 	 * what this actually did -- persist XPRAM at process teardown. The authentic clean
 	 * shutdown is signalled separately by "[CUDA] ... POWERDOWN acknowledged; Shutdown
 	 * complete." on the real Cuda lifecycle path. */
-	fprintf(stderr, "[NVRAM] XPRAM persisted at process teardown "
-	        "(PRAM settings preserved)\n");
+	/* The marker is evidence, so it is printed only for a save that succeeded.
+	 * The failure line must not contain the "PRAM settings preserved" text the
+	 * durability guards match on. */
+	if (saved)
+		fprintf(stderr, "[NVRAM] XPRAM persisted at process teardown "
+		        "(PRAM settings preserved)\n");
+	else
+		fprintf(stderr, "[NVRAM] XPRAM save FAILED at process teardown "
+		        "(settings file not updated)\n");
 }
