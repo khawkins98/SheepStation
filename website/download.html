@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Download · SheepStation</title>
-<meta name="description" content="Get SheepStation v1.0.0-rc.3 or build from source on GitHub: requirements, finding a universal Mac OS 9.2.2 installer, what’s new, first-launch steps, and known limits.">
+<meta name="description" content="Get SheepStation v1.0.0-rc.3 or build from source: requirements, finding a Mac OS 9.2.2 installer, what’s new, first-launch steps, and known limits.">
+<meta property="og:title" content="Download · SheepStation">
+<meta property="og:description" content="Get SheepStation v1.0.0-rc.3 or build from source: requirements, finding a Mac OS 9.2.2 installer, what’s new, first-launch steps, and known limits.">
+<meta property="og:type" content="website">
 <link rel="stylesheet" href="styles.css">
 <script src="site.js" defer></script>
 <script src="cd-case.js" defer></script>
@@ -23,7 +26,7 @@
 <button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <ul id="nav-features-menu" class="dropdown-list">
 <li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
-<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools and classic Software Library</span></a></li>
 <li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
 <li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
 </ul>
@@ -106,7 +109,7 @@
 </ul>
 <div id="installer" class="installer-note">
 <h3>Finding the installer</h3>
-<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Supply your own legally obtained <strong>Mac OS 9.2.2 Universal</strong> installer ISO (extract compressed <code>.zip</code> or <code>.7z</code> archives first); images are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads, and licensing for any copy is your responsibility.</p>
+<p>Apple released Mac OS 9.2.2 in December 2001 as a free update for Mac OS 9.2.1 and no longer offers its installers. Supply your own legally obtained <strong>Mac OS 9.2.2 Universal</strong> installer ISO (extract compressed <code>.zip</code> or <code>.7z</code> archives first); images are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. These links go to the archives’ front pages, not to a download. We do not endorse external sites and have not verified any particular download; licensing for any copy is your responsibility.</p>
 <details>
 <summary>Using localized, MacOS9Lives, or older 9.2.2 discs?</summary>
 <p>Localized Mac OS 9 installer CDs (including Japanese Shift-JIS and Traditional Chinese Big5 volumes) are supported automatically. MacOS9Lives “Unsupported G4s” discs (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel; installed via Drive Setup and Apple Software Restore) are also accepted by the assistant. Older 9.2.2 discs carrying ROM <code>8.8.1</code> (<code>v02.27</code>) require manual/CLI ROM selection and keep Virtual Memory off by default.</p>
@@ -126,26 +129,26 @@
 </ul>
 <p><a href="https://github.com/khawkins98/SheepStation/blob/main/docs/RELEASE-NOTES.md#whats-new-in-v100-rc3">Read the RC3 release notes ↗</a></p>
 <h3>Highlights from RC2</h3>
-<h3>Modern apps &amp; classic web</h3>
+<h4>Modern apps &amp; classic web</h4>
 <ul>
 <li><strong>UnClassic (Linux apps in Mac OS 9 windows):</strong> opt-in Debian 13 ARM64 runtime (~678 MiB / ~711 MB, checksum-verified) lets you launch pre-installed Firefox and Geany or install Flathub apps like GIMP on demand from the in-guest <strong>Software Center</strong> inside resizable Platinum windows with clipboard sharing, drag-and-drop, and automatic idle shutdown. <a href="unclassic.html">Meet UnClassic →</a></li>
 <li><strong>SheepSSL simplified pages:</strong> rewrites modern HTTPS pages into clean HTML 4 for Netscape 4.77 and IE 5 with WebP/AVIF image conversion and a one-click <em>View original</em> bar. <a href="product.html#secure-web">Setup →</a></li>
 <li><strong>Virtual PC 6.1 (FreeDOS) via G4 little-endian mode:</strong> automatic PowerPC little-endian execution lets Virtual PC 6.1 boot FreeDOS 1.2 inside Mac OS 9.2.2 with no flags. <a href="product.html#virtual-pc">Test scope →</a></li>
 </ul>
-<h3>Speed, graphics &amp; PowerBook mode</h3>
+<h4>Speed, graphics &amp; PowerBook mode</h4>
 <ul>
 <li><strong>Faster graphics &amp; CPU speed:</strong> a direct 2D graphics path and faster JIT lowering double QEMU’s MacBench Graphics score (32,015) and lift Processor (9,494), CINEBENCH 2003 (350), and Speedometer 4.02 Math (23,001) alongside ~35× faster AltiVec vector math. <a href="compare.html#performance">Benchmarks →</a></li>
 <li><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable live snapshots, use <strong>Suspend &amp; Close</strong>, or choose <strong>Finder → Special → Hibernate</strong> (2.1 s to restore the Finder in our APFS test). <a href="product.html#snapshots">Details →</a></li>
 <li><strong>PowerBook mode &amp; Host Sleep/Wake:</strong> boots MacBooks as a PowerBook G4 with live Control Strip battery telemetry and drops CPU use to ~1.5% while asleep. <a href="product.html#powerbook">Details →</a></li>
 <li><strong>Up to 1 GB Mac Memory &amp; localized installer CDs:</strong> select <strong>768 MB</strong> (Virtual Memory on or off) or <strong>1024 MB</strong> (VM off, matching real 1 GB Macs), and install from localized non-English Mac OS 9 CDs.</li>
 </ul>
-<h3>Guest Tools 12, files &amp; printing</h3>
+<h4>Guest Tools 12, files &amp; printing</h4>
 <ul>
 <li><strong>Upgraded Guest Tools 12 &amp; SheepStation Settings:</strong> adds smooth 1-to-1 <strong>Direct Pointer</strong> tracking, a <strong>Review</strong> confirmation checklist with single combined Restart, optional floating <strong>SheepStation Dock</strong>, checksum-verified upgrades, Finish Installation auto-launch, and the 3-tab in-guest <strong>SheepStation Settings</strong> control panel. <a href="software.html">Tour Guest Tools &amp; apps →</a></li>
 <li><strong>PDF &amp; direct CUPS printing:</strong> print via stock <strong>LaserWriter 8</strong> straight to named macOS PDFs (optional Preview auto-open, no Homebrew required) or direct host CUPS printers. <a href="product.html#pdf-printer">Details →</a></li>
 <li><strong>Multi-root Shared Folders, USB gamepads &amp; Seamless Mode:</strong> mount multiple opt-in host folders live, drop single classic files with resource forks intact, plug in USB gamepads, or toggle opt-in Seamless Mode. <a href="product.html#files">Details →</a></li>
 </ul>
-<h3>Audio, media &amp; macOS polish</h3>
+<h4>Audio, media &amp; macOS polish</h4>
 <ul>
 <li><strong>Power Mac audio, opt-in mic &amp; QuickTime webcam:</strong> adds KeyLargo Screamer audio, opt-in macOS microphone recording, and an opt-in QuickTime webcam bridge behind standard macOS privacy prompts. <a href="product.html#display">Details →</a></li>
 <li><strong>Cursors, accessibility &amp; disk polish:</strong> adds 32×32 color cursors, improved Rage 128 3D rendering, JIS/ISO keyboard support, VoiceOver/<code>outSPOKEN 9.0</code> guidance, an in-app <strong>Third-Party Acknowledgements</strong> viewer under <strong>Help</strong>, automatic ATA disk driver updates for faster DMA on older images, and Finder double-click support for <code>.sheepstation</code> and <code>.sheepvm</code> files.</li>
