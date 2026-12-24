@@ -997,8 +997,8 @@ survived the switch and feeds Library thumbnails, bug-report screenshots, MCP `c
 
 In the one matched comparison before the switch (2026-12-06, 9.2.2 / `v02.28` / 256 MiB Coherent,
 guest VM off, Rage128Ps at 800×600×32, a 10 s Finder title-bar drag, n=1 per arm), standalone SDL3 drew a Finder drag at 48.7 Hz against 24.9 Hz for the managed noVNC console,
-with about 356 MiB less memory and 25 percentage points less CPU. Dropping noVNC also let release
-builds ship `--without-vnc`, with no `libvncserver` or OpenSSL
+with about 356 MiB less memory and 25 percentage points less CPU. Dropping noVNC also let the engine
+remove `libvncserver` and OpenSSL completely
 ([#3740](https://github.com/khawkins98/NewSheep/issues/3740)). The full plan, measurements and
 retired Metal prototypes are in the [SDL3 console plan](https://github.com/khawkins98/SheepStation/blob/7111f30ee30c0b15778e0e4ead8a5f4145f72a63/docs/planning/2026-12-06-SDL3-CONSOLE-ARCHITECTURE-PLAN.md).
 

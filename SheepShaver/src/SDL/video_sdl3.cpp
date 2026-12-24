@@ -89,7 +89,6 @@
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
 #include "adb.h"
-#include "ns_input_phase.h"
 #if defined(SHEEPSHAVER) && !defined(WIN32)
 #include "native_pointer_trace.h"
 extern void NsNativePointerTraceDrain(void);
@@ -125,7 +124,6 @@ static_assert(NS_DISPLAY_MAX_PIXMAP_ROWBYTES == 0x3fffu &&
               "add_mode standalone BAR0/rowBytes literals must match display_modes.h");
 #endif
 #include "video_blit.h"
-#include "vnc_server.h"		// VNC server (ported to SDL3 2026-06-05; mirrors video_sdl2.cpp)
 #include "input_lockout.h"	// #3335: shared SDL3 host-input lockout predicate & state
 #include "vm_alloc.h"
 #include "cdrom.h"
@@ -214,10 +212,6 @@ static int keycode_table[256];						// X keycode -> Mac keycode translation tabl
 SDL_Window * sdl_window = NULL;				        // Wraps an OS-native window
 static SDL_Surface * host_surface = NULL;			// Surface in host-OS display format
 static SDL_Surface * guest_surface = NULL;			// Surface in guest-OS display format
-// Referenced by vnc_server.cpp's VNCServerUpdate to skip surface access during a mode switch.
-// video_sdl2.cpp defines its own; the SDL3 backend needs this copy to link. (The SDL3 redraw thread
-// is paused during mode changes too, so this is belt-and-suspenders against a host_surface UAF.)
-std::atomic<bool> video_mode_changing{false};
 static SDL_Renderer * sdl_renderer = NULL;			// Handle to SDL2 renderer
 static SDL_ThreadID sdl_renderer_thread_id = 0;		// Thread ID where the SDL_renderer was created, and SDL_renderer ops should run (for compatibility w/ d3d9)
 static SDL_Texture * sdl_texture = NULL;			// Handle to a GPU texture, with which to draw guest_surface to
@@ -2526,8 +2520,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     return guest_surface;
 }
 
-// #328 round-3 debug: present_sdl_video() is the ONLY place VNCServerUpdate()
-// is called on the normal path, and it is invoked EXCLUSIVELY from VideoVBL()
+// #328 round-3 debug: present_sdl_video() is invoked EXCLUSIVELY from VideoVBL()
 // (see the NATIVE_VIDEO_VBL native-op dispatch, sheepshaver_glue.cpp:12067) --
 // i.e. only when the GUEST's own video driver issues that native call as part
 // of its VBL service routine. video_refresh_window_static()/do_video_refresh()
@@ -3125,12 +3118,6 @@ static int present_sdl_video()
 		    NS_HW_CURSOR_MAX_DIM * sizeof(uint32_t));
 	}
 
-	// Mirror the freshly-updated region to any connected VNC clients. host_surface holds the
-	// current frame for sdl_update_video_rect, and we're still under sdl_update_video_mutex so the
-	// rect is stable. No-op unless vncserver=true. (Mirrors video_sdl2.cpp's VNCServerUpdate call.)
-	/* WHY this mirrors the texture branch above: the pre-ATI surface contains
-	 * big-endian guest words despite sharing the ATI staging surface's masks.
-	 * Once ATI scanout is active its pixels are already genuine RRGGBBAA. */
 	if (r100_artifact_pipeline_hash_enabled() && s_ati_native_scanout_active) {
 		static std::atomic<uint64_t> last_hash_a{UINT64_MAX}, last_hash_b{UINT64_MAX};
 		static std::atomic<uint64_t> last_unused_b_a{UINT64_MAX}, last_unused_b_b{UINT64_MAX};
@@ -3151,11 +3138,6 @@ static int present_sdl_video()
 		s_r100_artifact_pending_generation.load(std::memory_order_acquire);
 	ati_watch_manifest_surface_stage("present-input", refresh_generation,
 		host_surface, &sdl_update_video_rect);
-	VNCServerUpdate(host_surface, sdl_update_video_rect,
-		host_surface == guest_surface && !s_ati_native_scanout_active
-			? VNC_SOURCE_BIG_ENDIAN_GUEST_WORDS
-			: VNC_SOURCE_SURFACE_MASKS,
-		refresh_generation);
 
     // We are done working with pixels in host_surface.  Reset sdl_update_video_rect, then let
     // other threads modify it, as-needed.
@@ -5030,11 +5012,6 @@ bool SDL_monitor_desc::video_open(void)
 		return false;
 	}
 
-	// I1 (2026-07-23): sdl_window now exists -- tell the VNC server so its synthetic
-	// pointer events carry a real windowID (VNCServerInitFromPrefs() ran earlier in
-	// VideoInit(), before this window existed, so it couldn't set this itself).
-	VNCServerSetWindow(sdl_window);
-
 #ifdef WIN32
 	// Chain in a new message handler for WM_DEVICECHANGE
 	HWND the_window = GetMainWindowHandle();
@@ -5489,12 +5466,9 @@ bool VideoInit(bool classic)
 	const bool show_forced = show_native_window && strcmp(show_native_window, "1") == 0;
 	// #3656, #3813: NS_SDL_HIDE_WINDOW=1 hides the native window and changes nothing else;
 	// NS_SDL_HIDE_WINDOW=0 explicitly keeps it visible even when NS_SILICONSHEEP_CONSOLE is set.
-	// WHY (technical): the only other way to hide it, NS_SILICONSHEEP_CONSOLE, also
-	// selects the VNC "SiliconSheep macOS host" modifier profile (vnc_server.cpp), so
-	// an unattended harness run that hid its window silently changed its input arm.
 	// WHY (plain): agents' test boots kept opening windows on the maintainer's desktop.
 	// Deliberate limits: exact "1" or "0" only; an explicit NS_SILICONSHEEP_SHOW_SDL=1 (a
-	// person watching) still wins; VNC, input mapping and capture are untouched. The
+	// person watching) still wins; input mapping and capture are untouched. The
 	// receipt below records intent, not an on-screen observation.
 	const char *hide_native_window = getenv("NS_SDL_HIDE_WINDOW");
 	const bool hide_requested = hide_native_window && strcmp(hide_native_window, "1") == 0;
@@ -5559,18 +5533,18 @@ bool VideoInit(bool classic)
 	init_mouse_grab_scale();
 	init_edge_release();
 #endif
-	// NS_INPUT_LOCKOUT: ignore all host mouse/keyboard/text/drop input; VNC-injected
-	// events still pass.  Read env and arm SDL_SetEventFilter() BEFORE starting VNC
-	// or opening the SDL window so no startup host input can enter SDL's queue.
+	// NS_INPUT_LOCKOUT: ignore all host mouse/keyboard/text/drop input; synthetic
+	// events tagged with VNC_SYNTHETIC_INPUT_ID still pass. Read env and arm
+	// SDL_SetEventFilter() BEFORE opening the SDL window so no startup host input
+	// can enter SDL's queue.
 	{
 		const char *e = getenv("NS_INPUT_LOCKOUT");
 		ns_input_lockout_set(e && e[0] && e[0] != '0');
 	}
 	install_sdl_event_filter();
 	if (ns_input_lockout_enabled())
-		fprintf(stderr, "[input] NS_INPUT_LOCKOUT: host mouse/keyboard ignored — VNC-only control.\n");
+		fprintf(stderr, "[input] NS_INPUT_LOCKOUT: host mouse/keyboard ignored — automation (RPC) only.\n");
 
-	VNCServerInitFromPrefs();		// start the VNC server if vncserver=true (mirrors video_sdl2.cpp)
 	{ const char *e = getenv("NS_VNC_INPUT_TRACE"); vnc_input_trace = (e && e[0] && e[0] != '0'); }
 	{ const char *e = getenv("NS_HOST_INPUT_TRACE"); host_input_trace = (e && e[0] && e[0] != '0'); }
 #if defined(SHEEPSHAVER) && !defined(WIN32)
@@ -5933,7 +5907,6 @@ void VideoExit(void)
 			SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 		s_gamepad_subsystem_initialized_here = false;
 	}
-	VNCServerShutdown();	// stop the VNC server + its thread first (idempotent; safe on the 2nd call)
 
 	// Close displays
 	vector<monitor_desc *>::iterator i, end = VideoMonitors.end();
@@ -6912,10 +6885,9 @@ static void vsc_report(void)
  * when guest MMIO writes or hardware cursor calls update position. macOS Cocoa/AppKit
  * requires window/cursor manipulation calls (such as SDL_WarpMouseInWindow) to run
  * strictly on the main thread; calling them directly on the emulation thread triggers
- * an AppKit thread assertion SIGTRAP (exit 133). VNCServerSetCursorPosition is thread-safe.
+ * an AppKit thread assertion SIGTRAP (exit 133).
  *
- * No Cocoa operation is legal here. VNC accepts the position through its
- * thread-safe server seam; SDL publishes the cursor position and dirty
+ * No Cocoa operation is legal here. SDL publishes the cursor position and dirty
  * rectangle together under sdl_update_video_mutex, then schedules the existing
  * main-thread presenter. In plain terms: record the move here, but let the main
  * thread touch the macOS window.
@@ -6966,7 +6938,6 @@ void video_set_cursor_position(int x, int y, bool visible)
 		} else {
 			last_cursor_visible = false;
 		}
-		VNCServerSetCursorPosition(x + hot_x, y + hot_y, false);
 		return;
 	}
 	static const bool trace = [] {
@@ -7027,7 +6998,6 @@ void video_set_cursor_position(int x, int y, bool visible)
 		last_cursor_hot_y = hot_y;
 		last_cursor_visible = true;
 	}
-	VNCServerSetCursorPosition(x + hot_x, y + hot_y, true);
 }
 
 void video_set_cursor(void)
@@ -7035,22 +7005,9 @@ void video_set_cursor(void)
 	if (!vsc_report_armed) { vsc_report_armed = true; atexit(vsc_report); }
 	vsc_calls++;
 
-	/* #636: mirror the image to VNC clients before the SDL work below.
-	 *
-	 * Deliberately NOT inside the `if (sdl_cursor)` guard. That guard asks whether a
-	 * HOST cursor exists to replace, which is a different question from whether a
-	 * remote viewer should be told the shape -- and a run without `hardcursor` (the slot
-	 * wrapper's plain arm) is precisely the case with no host cursor and a VNC client that
-	 * needs one.  `nogui true` is not that signal: it only skips the settings dialog (#1849).
-	 *
-	 * MacCursor layout: [2],[3] = hotspot; [4..35] = 16x16 1-bit image; [36..67] =
-	 * mask. VNCServerSetCursorImage copies, so the guest rewriting this static in
-	 * place afterwards is safe. */
 	VideoCursorImage cur_img = {};
 	uint8 bw_cur[68] = {};
 	VideoSnapshotCursorState(&cur_img, bw_cur);
-	VNCServerSetCursorImage(&bw_cur[4], &bw_cur[36], 16, 16,
-	                        std::min((int)bw_cur[2], 15), std::min((int)bw_cur[3], 15));
 
 	if (s_ati_native_scanout_active && sdl_update_video_mutex && guest_surface &&
 	    last_cursor_visible) {
@@ -7398,13 +7355,9 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 {
 	(void)userdata;
 
-	// Host-input lockout: drop all non-VNC mouse/keyboard/text/drop events before
-	// they enter SDL's queue so an automated VNC-driven test cannot be disturbed
-	// by physical host input.  VNC events carry VNC_SYNTHETIC_INPUT_ID in `which`
-	// and fall through.  Checking lockout before NSInputPhaseEnabled() ensures
-	// dropped host events (which never reach handle_events() or ADB) do not
-	// spuriously fail VNC phase receipts, while VNC mouse-wheel events (and all
-	// host input when lockout is OFF) still trip VNCInputPhaseForeign().
+	// Host-input lockout: drop all non-synthetic mouse/keyboard/text/drop events before
+	// they enter SDL's queue so an automated test cannot be disturbed by physical host
+	// input. Synthetic events carry VNC_SYNTHETIC_INPUT_ID in `which` and fall through.
 	if (ns_input_lockout_should_drop_event(event, ns_input_lockout_enabled()))
 		return EVENT_DROP_FROM_QUEUE;
 
@@ -7457,20 +7410,6 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 		}
 	}
 #endif
-
-    if (NSInputPhaseEnabled()) {
-        bool foreign=false;
-        switch (event->type) {
-        case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
-            foreign=event->key.which!=(SDL_KeyboardID)VNC_SYNTHETIC_INPUT_ID; break;
-        case SDL_EVENT_MOUSE_MOTION: foreign=event->motion.which!=VNC_SYNTHETIC_INPUT_ID; break;
-        case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
-            foreign=event->button.which!=VNC_SYNTHETIC_INPUT_ID; break;
-        case SDL_EVENT_MOUSE_WHEEL: foreign=true; break;
-        default: break;
-        }
-        if (foreign) VNCInputPhaseForeign();
-    }
 
 	switch (event->type) {
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -7861,11 +7800,9 @@ static void release_locked_out_input()
 	// Already delivered presses need a matching release. Run on the redraw
 	// consumer so RPC cannot race a dequeued press or call into guest input.
 	guest_keys.release_host([](unsigned code) {
-		VNCInputPhaseForeign();
 		ADBKeyUp(code);
 	});
 	guest_buttons.release_host([](unsigned button) {
-		VNCInputPhaseForeign();
 		HostMouseUp(button);
 	});
 	sync_hotkey_modifiers();
@@ -7940,7 +7877,6 @@ static void handle_events(void)
 		for (int i = 0; i < n_events; i++) {
 			release_locked_out_input();
 			SDL_Event & event = events[i];
-            if (VNCInputPhaseMarker(event)) continue;
 			// Defense-in-depth (#3335): drop any physical host input that was
 			// already queued before a dynamic input_lockout toggle took effect.
 			if (ns_input_lockout_should_drop_event(&event, ns_input_lockout_enabled()))
@@ -7997,13 +7933,9 @@ static void handle_events(void)
 			case SDL_EVENT_MOUSE_MOTION: {
 				// I1/I2 (2026-07-23): I1 forced VNC-synthetic motion onto the relative-delta
 				// path as a workaround for the frozen cursor; I2 found the real cause (the
-				// two-bases split -- see adb.cpp/vnc_server.cpp) and fixed it at the write
-				// level instead, so VNC motion goes back to the SAME mouse_grabbed-gated
-				// branch as real host input (false for our headless/ungrabbed VNC setup,
-				// taking the absolute branch below -- which now correctly reaches the guest
-				// thanks to the EMU-view mirror in adb.cpp). The windowID fix below (see
-				// VNCServerSetWindow) is still required for this branch's coordinate
-				// conversion and is unaffected by this revert.
+				// two-bases split -- see adb.cpp) and fixed it at the write level instead,
+				// so synthetic motion uses the same mouse_grabbed-gated branch as real host
+				// input.
 				//
 				// 2026-07-26: the conversion below used to sit inside the
 				// ungrabbed branch only, so captured motion was fed to the guest
@@ -8225,7 +8157,6 @@ static void handle_events(void)
 					ns_rpc_emit_user_input_observed("keyboard");
 #endif
                 if (event.key.repeat) {
-                    VNCInputPhaseKey(event,false);
                     break;
                 }
 				int code = CODE_INVALID;
@@ -8238,7 +8169,6 @@ static void handle_events(void)
 					code = modify_opt_cmd(code);
 				const bool delivered = !emul_suspended && code >= 0 && code != 0x39 &&
 				                       guest_keys.update(code, vnc, true);
-				VNCInputPhaseKey(event, delivered);
 				if (code >= 0 && code < 128) {
 					if (!emul_suspended && (delivered || code == 0x39)) {
 						#ifdef SHEEPSHAVER
@@ -8275,7 +8205,6 @@ static void handle_events(void)
 					code = modify_opt_cmd(code);
 				const bool vnc = event.key.which == (SDL_KeyboardID)VNC_SYNTHETIC_INPUT_ID;
 				const bool delivered = code >= 0 && code != 0x39 && guest_keys.update(code, vnc, false);
-				VNCInputPhaseKey(event, delivered);
 				if (delivered) {
 					#ifdef SHEEPSHAVER
 					if (event.key.which == (SDL_KeyboardID)VNC_SYNTHETIC_INPUT_ID)
@@ -8801,7 +8730,7 @@ static void video_refresh_window_static(void);
 // HOST reading that heap buffer and blitting it into `the_buffer` -- the
 // same buffer update_display_static_bbox() below diffs against
 // `the_buffer_copy` every refresh, which is what actually drives
-// VNCServerUpdate()/present_sdl_video(). That makes the desktop visible with
+// present_sdl_video(). That makes the desktop visible with
 // ZERO guest-side change, at the cost of being a host-side peek at guest
 // memory instead of the guest painting the real aperture.
 //
@@ -9329,16 +9258,6 @@ static void ns_bridge_refresh_clut_xlate(uint32 pm)
 
 static void ns_display_bridge_tick_xlate(void)
 {
-	static bool bind_forced = false;
-	if (!bind_forced && host_surface) {
-		SDL_Rect full = {0, 0, host_surface->w, host_surface->h};
-		VNCServerUpdate(host_surface, full,
-			host_surface == guest_surface && !s_ati_native_scanout_active
-				? VNC_SOURCE_BIG_ENDIAN_GUEST_WORDS
-				: VNC_SOURCE_SURFACE_MASKS);
-		bind_forced = true;
-	}
-
 	static uint64_t s_bridge_copies_done = 0;
 	static uint64_t s_bridge_pushes_done = 0;
 
@@ -9405,15 +9324,6 @@ static void ns_display_bridge_tick_xlate(void)
 				drow[x] = s_ns_bridge_clut[srow[x]];
 		}
 		++s_bridge_copies_done;
-
-		if (host_surface) {
-			SDL_Rect r = {off_x, off_y, gw, gh};
-			VNCServerUpdate(host_surface, r,
-				host_surface == guest_surface && !s_ati_native_scanout_active
-					? VNC_SOURCE_BIG_ENDIAN_GUEST_WORDS
-					: VNC_SOURCE_SURFACE_MASKS);
-			++s_bridge_pushes_done;
-		}
 	} while (0);
 
 	static uint64_t s_bridge_tick_count = 0;
@@ -9461,24 +9371,8 @@ static void ns_display_bridge_tick(void)
 	}
 #endif
 
-	// Force the VNC socket to exist even before the first real update, so a
-	// client can already connect while waiting for the guest to reach the
-	// desktop. (VNCServerUpdate() is a no-op if vncserver=false; safe to call
-	// unconditionally once the gate is on.)
-	static bool bind_forced = false;
-	if (!bind_forced && host_surface) {
-		SDL_Rect full = {0, 0, host_surface->w, host_surface->h};
-		VNCServerUpdate(host_surface, full,
-			host_surface == guest_surface && !s_ati_native_scanout_active
-				? VNC_SOURCE_BIG_ENDIAN_GUEST_WORDS
-				: VNC_SOURCE_SURFACE_MASKS);
-		bind_forced = true;
-	}
-
 	// Running totals across the whole boot (never reset), reported by the
-	// [BRIDGE] line below: how many ticks completed a full pixel copy, and
-	// how many of those successfully pushed straight to VNC (see the push
-	// fix further down).
+	// [BRIDGE] line below. s_bridge_pushes_done stays 0 after engine VNC removal.
 	static uint64_t s_bridge_copies_done = 0;
 	static uint64_t s_bridge_pushes_done = 0;
 
@@ -9544,45 +9438,6 @@ static void ns_display_bridge_tick(void)
 				drow[x] = s_ns_bridge_clut[srow[x]];
 		}
 		++s_bridge_copies_done;
-
-		// #328 round-3 fix: PUSH directly instead of relying on the SDL
-		// present chain. Root cause (confirmed by s_present_sdl_video_calls
-		// staying 0 across a full boot to READY, see the [BRIDGE] line):
-		// present_sdl_video() -- the ONLY place VNCServerUpdate() is called
-		// on the normal path -- is invoked EXCLUSIVELY from VideoVBL(), which
-		// itself only runs when the GUEST's own video driver issues the
-		// NATIVE_VIDEO_VBL native op as part of its VBL service routine
-		// (sheepshaver_glue.cpp:12067). Our guest is on the COFB heap-
-		// fallback driver (the whole reason this bridge exists, #328 Stage A/
-		// B), not our video.cpp ndrv that op is wired into, so that native
-		// call never happens and present_sdl_video() -- and therefore
-		// VNCServerUpdate() -- never fires past the one forced bind call
-		// above. video_refresh_window_static()'s normal path (my call site)
-		// only ever reaches update_sdl_video(), which just accumulates a
-		// dirty rect for a present that never comes.
-		//
-		// Format note: host_surface == guest_surface in this 32bpp non-VOSF
-		// configuration (driver_base::init()'s VIDEO_DEPTH_32BIT branch), and
-		// guest_surface wraps `the_buffer` directly (SDL_CreateSurfaceFrom(...,
-		// the_buffer, pitch)) with masks from SDL_GetPixelFormatForMasks(32,
-		// 0xff000000, 0x00ff0000, 0x0000ff00, 0x000000ff) -- SDL's signature
-		// is (bpp, Rmask, Gmask, Bmask, Amask), so R lives in the TOP byte.
-		// s_ns_bridge_clut is packed that way (see its comment -- an earlier
-		// version packed R one byte too low, confirmed wrong by the first
-		// live capture: an all-cyan frame instead of grayscale). WHY the VNC
-		// call still declares guest-word order: masks describe component fields,
-		// but cannot say whether the shared storage has crossed the authentic ATI
-		// presentation seam. This bridge is pre-ATI, so VNC mirrors the native
-		// texture path's outer-component exchange. Once ATI owns scanout the call
-		// below switches to mask-faithful RRGGBBAA instead.
-		if (host_surface) {
-			SDL_Rect r = {off_x, off_y, gw, gh};
-			VNCServerUpdate(host_surface, r,
-				host_surface == guest_surface && !s_ati_native_scanout_active
-					? VNC_SOURCE_BIG_ENDIAN_GUEST_WORDS
-					: VNC_SOURCE_SURFACE_MASKS);
-			++s_bridge_pushes_done;
-		}
 	} while (0);
 
 	// [BRIDGE] diagnostic (permanent, cheap; #328 debug ask). First-10 +

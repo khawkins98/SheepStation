@@ -27,7 +27,7 @@
 // Why this is a COPY, not an #include of video_sdl3.cpp: unlike ui_introspect.cpp (a leaf,
 // dependency-free module designed to be included by src/ui_introspect_serialize_test.cpp),
 // video_sdl3.cpp pulls in most of the emulator's scaffolding at file scope (cpu_emulation.h,
-// adb.h, prefs.h, video.h, display_modes.h, vnc_server.h, machine_profile.h, ...) before it
+// adb.h, prefs.h, video.h, display_modes.h, machine_profile.h, ...) before it
 // ever reaches create_sdl_window_on_main()/destroy_window_on_main(). Stubbing that whole
 // dependency graph just to reach two functions that are themselves emulator-independent
 // (they touch only SDL3 API + <atomic>, no globals, no macros from the rest of the file)

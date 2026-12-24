@@ -178,11 +178,11 @@ the exit status. Likewise `[FAIL] [boot] e2e — needs nvram-creator` does not c
 `READY`: it means the native NVRAM creator is not built yet, which only the tier 3 lanes need
 (see [tier 3](#3-make-e2e-and-the-golden-journey)).
 
-**`make boot` opens no window by default.** It boots headless with a VNC server (the output's
-`assigned per-slot port` line names the port) and runs until the profile's timeout (240 s),
-then exits with status 124 and `TIMED_OUT=1`: that is the normal end of a timed boot, not a
-failure. Its verdict file says `verdict=NONE` because a bare boot registers no expectations. To
-watch the installer boot in a window (closing the window ends the session):
+**`make boot` opens a native SDL3 window by default unless hidden by `NS_SDL_HIDE_WINDOW=1`.**
+It runs until the profile's timeout (240 s), then exits with status 124 and `TIMED_OUT=1`: that is
+the normal end of a timed boot, not a failure. Its verdict file says `verdict=NONE` because a bare
+boot registers no expectations. To watch the installer boot interactively (closing the window ends
+the session):
 
 ```sh
 make boot SHEEP_ARGS="--gui"                    # or: tools/sheep boot --gui

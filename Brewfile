@@ -19,7 +19,6 @@ brew "automake"       # autogen.sh runs aclocal
 brew "pkgconf"        # configure.ac uses PKG_CHECK_MODULES (SDL3)
 brew "sdl3"           # default video/audio backend (--with-sdl2 opts back)
 brew "vde"            # libvdeplug.h for --with-vdeplug (configure default: yes)
-brew "libvncserver"   # optional; legacy VNC dev builds only (Native SDL3 Console and --without-vnc releases do not need it)
 brew "ccache"         # optional; SheepShaver/tools/ns-ccache shares one cache across worktrees
 
 # --- Test and tooling ---------------------------------------------------------

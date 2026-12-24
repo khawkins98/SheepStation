@@ -11498,10 +11498,10 @@ CHECK(strstr(ring_stats,
 		lifecycle.full_stage_hash[i] = UINT64_C(0x0123456789abcdef);
 	}
 	CHECK(NSATIFrameLifecycleFullStagesEqual(&lifecycle));
-	lifecycle.full_stage_hash[NS_ATI_FRAME_FULL_VNC_FRAMEBUFFER]++;
+	lifecycle.full_stage_hash[NS_ATI_FRAME_FULL_PRESENT_INPUT]++;
 	CHECK(!NSATIFrameLifecycleFullStagesEqual(&lifecycle));
-	lifecycle.full_stage_hash[NS_ATI_FRAME_FULL_VNC_FRAMEBUFFER]--;
-	lifecycle.full_stage_valid_mask &= ~(1u << NS_ATI_FRAME_FULL_VNC_SNAPSHOT);
+	lifecycle.full_stage_hash[NS_ATI_FRAME_FULL_PRESENT_INPUT]--;
+	lifecycle.full_stage_valid_mask &= ~(1u << NS_ATI_FRAME_FULL_SCAN_POST);
 	CHECK(!NSATIFrameLifecycleFullStagesEqual(&lifecycle));
 	lifecycle.full_stage_valid_mask = lifecycle.full_stage_seen_mask;
 	lifecycle.full_stage_seen_mask &= ~(1u << NS_ATI_FRAME_FULL_PRESENT_INPUT);
@@ -11519,9 +11519,9 @@ CHECK(strstr(ring_stats,
 	CHECK(!NSATIFrameLifecycleFullStagesEqual(&lifecycle));
 	CHECK(NSATIFrameLifecycleHashDimensions(640u, 480u) !=
 	      NSATIFrameLifecycleHashDimensions(480u, 640u));
-	uint32_t point_masks[4] = {0xfu, 0xfu, 0xfu, 0xfu};
-	uint32_t point_values[4][4] = {};
-	for (unsigned stage = 0; stage < 4; ++stage)
+	uint32_t point_masks[2] = {0xfu, 0xfu};
+	uint32_t point_values[2][4] = {};
+	for (unsigned stage = 0; stage < 2; ++stage)
 		for (unsigned point = 0; point < 4; ++point)
 			point_values[stage][point] = 0x00102030u + point;
 	bool point_counted = false;
@@ -11535,7 +11535,7 @@ CHECK(strstr(ring_stats,
 	      point_flags == NS_ATI_FRAME_LIFECYCLE_STAGE_COMPLETE);
 	point_counted = false;
 	point_flags = 0u;
-	point_values[3][2] ^= 1u;
+	point_values[1][2] ^= 1u;
 	CHECK(NSATIFrameLifecycleFinalizePoints(&point_counted, &point_flags,
 	      point_masks, point_values) &&
 	      point_flags == NS_ATI_FRAME_LIFECYCLE_STAGE_MISMATCH);

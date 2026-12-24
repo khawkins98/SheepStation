@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[3]
 MAIN = (ROOT / "SheepShaver/src/Unix/ati_pm4_runtime.cpp").read_text()
 SDL = (ROOT / "SheepShaver/src/SDL/video_sdl3.cpp").read_text()
 INTERP = (ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/store_tracedb.h").read_text()
-VNC = (ROOT / "SheepShaver/src/SDL/vnc_server.cpp").read_text()
 PPC = (ROOT / "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
 
 
@@ -65,9 +64,11 @@ require(MAIN, "const bool xrgb8888 = pixel_size == 32u && cmp_count == 3u && cmp
 require(MAIN, "if (indexed || (r100 ? (!rgb555 && !xrgb8888) : !xrgb8888))",
         "Rage128 live xRGB contract gate")
 require(SDL, "NSATIWatchManifestScanPre(refresh_generation", "generic scan-pre seam")
-for stage in ("scan-pre", "scan-post", "present-input", "vnc-snapshot", "vnc-framebuffer"):
-    require(MAIN + SDL + VNC, f'"{stage}"', f"{stage} exact stage")
-require(VNC, "vnc_pending_generation_rect = clipped", "coalesced-generation guard")
+for stage in ("scan-pre", "scan-post", "present-input"):
+    require(MAIN + SDL, f'"{stage}"', f"{stage} exact stage")
+for removed in ("ATI_PIXEL_STAGE_VNC_", "NS_ATI_FRAME_FULL_VNC_", "awaiting=SDL+VNC"):
+    if removed in MAIN:
+        raise AssertionError(f"retired VNC stage still required in ati_pm4_runtime.cpp: {removed}")
 require(MAIN, "pipeline=%s causal=UNKNOWN writer-gaps=JIT-opcode/interpreter/3D",
         "fail-closed completeness summary")
 require(MAIN, "new_mask = valid_mask & ~row.masks[sid]",

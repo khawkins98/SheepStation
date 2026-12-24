@@ -779,7 +779,7 @@ test_dev_ati_rage128_probe: tests/test_dev_ati_rage128_probe.cpp \
 	$(call link_with_deps,,tests/test_dev_ati_rage128_probe.cpp dev_ati_rage128_probe.cpp)
 
 # Host-only presentation adapter for the measured 800x600x16 native ATI mode.
-test_ati_scanout: tests/test_ati_scanout.cpp ../include/ati_scanout.h ../include/vnc_pixel_order.h
+test_ati_scanout: tests/test_ati_scanout.cpp ../include/ati_scanout.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ tests/test_ati_scanout.cpp
 
 # Disk-mount milestone Plate 2 (T0-1): native polled-PIO IDE/ATA transport.

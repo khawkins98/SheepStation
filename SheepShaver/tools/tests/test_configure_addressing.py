@@ -287,12 +287,12 @@ class ConfigureAddressingContract(unittest.TestCase):
                 self.assertNotIn("C compiler cannot create executables", got.stderr)
         self.assertFalse(marker.exists(), "configure executed metacharacters from the option")
 
-    def test_without_vnc_excludes_vnc_server_and_lib(self):
+    def test_configure_excludes_retired_vnc_server_and_lib(self):
         build, _, got = self.run_configure(
             "direct," + CANONICAL_OFFSET, real_compiler=True,
-            allocator_offset=CANONICAL_OFFSET, extra_args=("--without-vnc",))
+            allocator_offset=CANONICAL_OFFSET)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("VNC server support ............... : no", got.stdout)
+        self.assertNotIn("VNC server support", got.stdout)
         makefile = (build / "Makefile").read_text(encoding="utf-8")
         self.assertNotIn("../SDL/vnc_server.cpp", makefile)
         self.assertNotIn("-lvncserver", makefile)

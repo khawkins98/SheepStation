@@ -144,9 +144,8 @@ inline int ati_map_display_axis(int value, int from_extent, int to_extent)
  * Technical: host mouse events carry WINDOW points, which
  * SDL_ConvertEventToRenderCoordinates maps into the renderer's logical size
  * (the staging surface). VNC pointer events carry RFB framebuffer pixels, and
- * the VNC framebuffer is always sized from that same staging surface
- * (VNCServerUpdate -> vnc_ensure_server), so they are ALREADY in logical
- * units. Passing them through the window conversion was the identity only
+ * the staging surface is sized from the guest display mode, so RFB/staging
+ * coordinates are ALREADY in logical units. Passing them through the window conversion was the identity only
  * while window, logical size and framebuffer were all 800x600. Once the
  * surface follows a 640x480 guest, a hidden (SiliconSheep Console) or
  * not-yet-resized 800x600 window turns every VNC point into 0.8x of itself.

@@ -1102,18 +1102,6 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Fast keeps Open Transport and TCP/IP enabled, but shortens the AppleTalk router-discovery cadence. It reduced that measured startup phase by about 2.7 seconds. Choose Compatible for any network where you use AppleTalk; selecting VDE does this automatically because Fast may miss a slow router.</p>
       </div>` : ""}
-      ${context.developerTools ? `<div class="form-group">
-        <label for="setting-vncserver">VNC Server</label>
-        <select class="input" id="setting-vncserver">
-          <option value="true" ${getPref("vncserver") === "true" ? "selected" : ""}>Enabled</option>
-          <option value="false" ${getPref("vncserver") !== "true" ? "selected" : ""}>Disabled</option>
-        </select>
-        <p class="ss-text-muted">Requires a developer engine built with <code>--with-vnc</code> (release builds compile without VNC).</p>
-      </div>
-      <div class="form-group">
-        <label for="setting-vncport">VNC Port</label>
-        <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
-      </div>` : ""}
       ${renderPrinterSetting(context)}
       </fieldset>
       ${renderPrinterOpenPreviewSetting(vm, context)}
@@ -1483,9 +1471,9 @@ export function renderSettingsSectionContent(
         <label for="debug-NS_INPUT_LOCKOUT">Input Lockout</label>
         <select class="input" id="debug-NS_INPUT_LOCKOUT" data-action="runtime-toggle" data-rkey="input_lockout">
           <option value="" ${!debugEnv.NS_INPUT_LOCKOUT ? "selected" : ""}>Off — host mouse/keyboard active</option>
-          <option value="1" ${debugEnv.NS_INPUT_LOCKOUT === "1" ? "selected" : ""}>On — ignore host input, VNC-only control</option>
+          <option value="1" ${debugEnv.NS_INPUT_LOCKOUT === "1" ? "selected" : ""}>On — ignore host input, automation (RPC) only</option>
         </select>
-        <p class="ss-text-muted">Disables all host mouse and keyboard input to the emulator. VNC-injected events still work. <strong>Live-toggleable</strong> — changes apply immediately while this Mac is running, or on the next start.</p>
+        <p class="ss-text-muted">Disables all host mouse and keyboard input to the emulator. Automation (RPC)-injected events still work. <strong>Live-toggleable</strong> — changes apply immediately while this Mac is running, or on the next start.</p>
       </div>
       <div class="form-group" style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--ss-border);">
         <span class="form-label">Run Logs</span>

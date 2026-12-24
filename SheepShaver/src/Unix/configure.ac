@@ -181,39 +181,6 @@ if [[ "x$HAVE_PTHREADS" = "xyes" ]]; then
   AC_DEFINE(HAVE_PTHREADS, 1, [Define if pthreads are available.])
 fi
 
-AC_ARG_WITH(vnc,
-  AS_HELP_STRING([--with-vnc], [enable built-in LibVNCServer support [default=auto]]),
-  [WANT_VNC=$withval], [WANT_VNC=auto])
-
-# Optional VNC server support used by the Raspberry Pi SDL/KMS packages and
-# SheepStation's legacy noVNC Console. Keep auto best-effort; explicit
-# --with-vnc fails if libvncserver is missing, and --without-vnc skips
-# checking headers/libraries altogether (#3740, #3813).
-HAVE_VNC=no
-case "$WANT_VNC" in
-  yes|no|auto) ;;
-  *) AC_MSG_ERROR([invalid value for --with-vnc: $WANT_VNC (expected yes, no, or auto)]) ;;
-esac
-if [[ "x$WANT_VNC" != "xno" ]]; then
-  AC_CHECK_HEADER([rfb/rfb.h], [
-    AC_CHECK_LIB([vncserver], [rfbGetScreen], [
-      AC_DEFINE([HAVE_LIBVNCSERVER], [1], [Define if libvncserver is available.])
-      LIBS="$LIBS -lvncserver"
-      HAVE_VNC=yes
-    ], [
-      if [[ "x$WANT_VNC" = "xyes" ]]; then
-        AC_MSG_ERROR([--with-vnc requested but libvncserver was not found])
-      fi
-      AC_MSG_WARN([Could not find libvncserver, disabling VNC server support.])
-    ])
-  ], [
-    if [[ "x$WANT_VNC" = "xyes" ]]; then
-      AC_MSG_ERROR([--with-vnc requested but libvncserver was not found])
-    fi
-    AC_MSG_WARN([Could not find libvncserver headers, disabling VNC server support.])
-  ])
-fi
-
 dnl We use FBDev DGA if possible.
 if [[ "x$WANT_FBDEV_DGA" = "xyes" ]]; then
   AC_CHECK_HEADER(linux/fb.h, [
@@ -733,9 +700,6 @@ fi
 if [[ "x$WANT_SDL_VIDEO" = "xyes" ]]; then
   AC_DEFINE(USE_SDL_VIDEO, 1, [Define to enable SDL video graphics support.])
   VIDEOSRCS="../SDL/video_sdl3.cpp ../SDL/evdev_input.cpp"
-  if test "x$HAVE_VNC" = "xyes"; then
-    VIDEOSRCS="$VIDEOSRCS ../SDL/vnc_server.cpp"
-  fi
   KEYCODES="../SDL/keycodes"
   if [[ "x$ac_cv_framework_Carbon" = "xyes" ]]; then
     AC_MSG_CHECKING([whether __LP64__ is defined])
@@ -1655,7 +1619,6 @@ echo SDL support ...................... : $SDL_SUPPORT
 echo SDL major-version ................ : $WANT_SDL_VERSION_MAJOR
 echo LIBVHD support ................... : $have_libvhd
 echo VDE support ...................... : $have_vdeplug
-echo VNC server support ............... : $HAVE_VNC
 echo SheepSSL HTTPS bridge ............ : $WANT_SHEEPSSL
 echo FBDev DGA support ................ : $WANT_FBDEV_DGA
 echo XFree86 DGA support .............. : $WANT_XF86_DGA

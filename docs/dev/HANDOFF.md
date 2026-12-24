@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 1e88f4a20fd14636c582553fda1d5b7e86b180f6 -->
+<!-- RIGHT-NOW-VERIFIED-AT: d3d303ea309eeb82e986df2e804f4f4b49b98707 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> is integrated through `1e88f4a20` (Waves 0-5, RC4 hardening, and post-journey review fixes). Older
-> commit IDs missing from this history refer to the private archive.
+> and follow-up engine VNC server removal plus RC4 journey UI polish are verified through `d3d303ea`.
+> Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 1e88f4a20fd14636c582553fda1d5b7e86b180f6..origin/main
+> git fetch && git log --oneline d3d303ea309eeb82e986df2e804f4f4b49b98707..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 

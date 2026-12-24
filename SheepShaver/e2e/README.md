@@ -2112,7 +2112,7 @@ is entry #1); the disks default to `e2e-macos9-workload-boot.dsk` (carries Carbo
 (override with `NS_E2E_DISK` / `NS_E2E_APPSDISK`). Both are clonefile-copied per run.
 
 **That's the whole setup.** `make e2e-setup` is the friendly front door: it verifies the build, the
-Homebrew libs (`sdl3`/`vde`/`libvncserver`), the venv, and the assets, prints a report with the exact
+Homebrew libs (`sdl3`/`vde`), the venv, and the assets, prints a report with the exact
 fix for any gap, and — in a terminal — **offers to symlink ROM/ISO/disk files it finds** (e.g. under
 `/Users/Shared/macemu` or `~/Downloads`) into `assets/`. With pnpm and cargo on `PATH` it first
 builds the native NVRAM creator the 9.2.2 lanes need (`pnpm install --frozen-lockfile`, then
@@ -2144,10 +2144,9 @@ its own slots via `sse2e.config`), so failing there would block a smoke-test set
 Mac OS ROM it does not use, with a remedy — "extract it from a Power Mac" — the user cannot act on.
 Both modes print every failure and its remedy, blocking or not; only the exit code differs.
 
-Two things `--require e2e` **cannot** gate: `lib:libvncserver` and `gui-session`. `make e2e` needs
-both, but each is warn-level by design (the GUI-session measurement is deliberately conservative,
-and a libvncserver-less build still boots), so the setup verdict names them instead of claiming the
-harness is ready.
+One thing `--require e2e` **cannot** gate: `gui-session` (warn-level by design because the
+GUI-session measurement is deliberately conservative), so the setup verdict names it instead of
+claiming the harness is ready.
 
 The build lines (tree configured, binary built, binary fresh, Homebrew dylibs) and the GUI-session
 line come from `tools/sheeplib/readiness.py`; the e2e-scoped ones from
@@ -2155,8 +2154,8 @@ line come from `tools/sheeplib/readiness.py`; the e2e-scoped ones from
 if `sheep` starts deriving one of those facts itself, if a second doctor reappears, if `e2e-setup`
 stops routing to `sheep doctor`, or if the exit-code model changes. Consequences worth knowing: a
 **stale** binary (sources newer than the binary) is a failure, not an inline note; a dylib that is
-*linked but missing from disk* blocks while one that simply *isn't linked* (typically
-`libvncserver`) is a warning; the GUI-session and hfsutils lines never block. The **asset** lines
+*linked but missing from disk* blocks while one that simply *isn't linked* is a warning; the
+GUI-session and hfsutils lines never block. The **asset** lines
 appear twice on purpose — the `[e2e]` ones are this harness's own `e2e/assets/` slots, the `[boot]`
 ones are the pinned `tools/assets.toml` manifest. Different files, different questions, so a
 difference there is not a disagreement. `appsdisk` / `finderdisk` are opt-in slots (empty legacy
@@ -2169,7 +2168,7 @@ default in `sse2e.config`), so an absent one is a warning, not a blocker.
 From the repo root:
 
 ```bash
-brew install sdl3 vde libvncserver hfsutils          # runtime + harness deps (one time)
+brew install sdl3 vde hfsutils                       # runtime + harness deps (one time)
 cd SheepShaver/src/Unix
 NO_CONFIGURE=1 ./autogen.sh                           # regenerate ./configure (first time only)
 ./configure --enable-sdl-video --enable-sdl-audio --enable-jit \

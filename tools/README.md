@@ -74,9 +74,6 @@ the raw pixels, detaches (the emulator pauses ~100 ms), and writes a PNG.
 
 Overrides via environment: `NS_FB_WIDTH`, `NS_FB_HEIGHT`, `NS_FB_ADDR`.
 
-Note: SheepShaver also has a built-in VNC server (`vnc_server.cpp`), but it's
-compiled as a no-op stub unless libvncserver is installed at build time.
-
 ## JIT debugging environment variables
 
 | Variable | Effect |

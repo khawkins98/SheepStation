@@ -137,10 +137,10 @@ Startup logs offered modes as `[VIDEO] advertising 7 resolution(s), boot=800x600
 > **Window, settings dialog and capture are three separate controls.** `nogui true` only
 > skips the settings dialog, never making a run headless. The native SDL guest window hides when
 > `NS_SDL_HIDE_WINDOW=1` is set (window only; e2e lanes set it via `NS_E2E_HIDE_WINDOW=1`) or when
-> `NS_SILICONSHEEP_CONSOLE` is set, which also selects the SheepStation VNC modifier profile.
+> `NS_SILICONSHEEP_CONSOLE` is set.
 > `NS_SILICONSHEEP_SHOW_SDL=1` shows it anyway. Capture guest pixels via the native console
-> (`CONSOLE_FRAME` SHM / `RpcConsole.capture()` or SheepStation screenshots; VNC `vncserver true`
-> is optional and compiled out of `--without-vnc` release builds): native macOS window captures of
+> (`CONSOLE_FRAME` SHM / `RpcConsole.capture()` or SheepStation screenshots; engine-side VNC has
+> been removed): native macOS window captures of
 > the SDL window can fail (`could not create image from window`) while visible. `[WINDOW] intent`
 > and `[WINDOW] created` log requested vs SDL flags, not on-screen presence.
 
@@ -906,10 +906,10 @@ One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` su
 | `sheepssl_simplify` | string | (unset = `auto`, on by default) | Simplify modern secure web pages for classic browsers while SheepSSL runs (`on`, `off`, or `auto`; `true`/`false` accepted). `auto` follows `SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON` (`1`; `#47`); `NS_SHEEPSSL_SIMPLIFY=0`/`1`/`auto` overrides per run. See [Simplified pages](#simplified-pages). |
 | `printer` | string | (unset = `auto`, on by default) | SheepStation PDF printer (`on`, `off`, or `auto`; `true`/`false` accepted), only with `ether slirp` (Internet NAT). Receives RFC 1179 LPR jobs on `10.0.2.2:515` and converts PostScript to PDF via Ghostscript (`gs` on `PATH`, or SheepStation's optional on-demand converter at `~/Library/Application Support/SheepStation/tools/ghostscript/bin/gs`, overridable via `NS_PRINTER_GS_DIR`), falling back to `.ps` if `gs` is absent or fails. `NS_PRINTER=0`/`1`/`auto` overrides per run. |
 | `printer_dir` | path | `~/Documents/SheepStation Prints` | Host folder where SheepStation PDF printer saves `.pdf` (or fallback `.ps`) output files (`~` expands to `$HOME`; overridden per run by `NS_PRINTER_DIR`). |
-| `vncserver` | bool | false | Start a VNC server **in addition to** the SDL window (remote viewing and the supported guest-image capture path) |
+| `vncserver` | bool | false | Retired (ignored); kept for compatibility with existing prefs files |
 | `nogui` | bool | false | Skip the settings (prefs editor) window at launch, and show guest `DebugStr` messages as a host warning. Does **not** hide the video window — see [the window callout](#window-settings-dialog-and-capture) |
 | `jitcachesize` | int | 256M | JIT code cache size (virtual memory, no cost until used) |
-| `vncport` | int | 5900 | VNC server port |
+| `vncport` | int | 5900 | Retired (ignored); kept for compatibility with existing prefs files |
 | `title` | string | `SheepShaver` | Window title so concurrent runs stay distinguishable (JIT stats suffix appended; overridden per run by `NS_WINDOW_TITLE`) |
 | `architecture` | string | (unset = `coherent`) | System architecture: `coherent` (default; guest VM on or off) or `newclassic` (experimental; see [New Classic](#new-classic-experimental)). Legacy `routed` is retired and refused at startup. Overridden per run by `NS_ARCHITECTURE`. See [System architecture](#system-architecture). |
 | `mousegrabscale` | int | 150 | Captured/relative mouse speed percentage, clamped to 25–400 (`150` = 1.5×; ungrabbed/absolute unchanged) |

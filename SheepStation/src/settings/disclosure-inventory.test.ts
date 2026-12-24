@@ -134,7 +134,7 @@ describe("disclosure inventory", () => {
   it("keeps genuinely expert controls behind expert mode", () => {
     const off = allControls(false);
     const on = allControls(true);
-    for (const id of ["setting-altivec", "setting-ignoresegv", "setting-jitcache", "setting-vncserver", "setting-vncport"]) {
+    for (const id of ["setting-altivec", "setting-ignoresegv", "setting-jitcache"]) {
       expect(on.has(id), `${id} should exist with expert mode on`).toBe(true);
       expect(off.has(id), `${id} should be hidden with expert mode off`).toBe(false);
     }

@@ -1,6 +1,5 @@
 /* Unit tests for the SDL-independent native Rage128 scanout conversion. */
 #include "../../include/ati_scanout.h"
-#include "../../include/vnc_pixel_order.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -61,13 +60,6 @@ static void test_channel_order_at_present_seam(void)
 	CHECK(ati_rgb555_be_to_surface_rgba8888(black) == 0x000000ffu);
 	CHECK(ati_surface_rgba8888_to_argb8888(surface_red) == 0xffff0000u);
 	CHECK(ati_surface_rgba8888_to_argb8888(surface_blue) == 0xff0000ffu);
-	/* Pre-ATI guest words need the same outer-component exchange as native
-	 * presentation; authentic ATI staging pixels must remain mask-faithful. */
-	const VNCRgb legacy_blue = vnc_order_rgb(255, 0, 0,
-		VNC_SOURCE_BIG_ENDIAN_GUEST_WORDS);
-	CHECK(legacy_blue.red == 0 && legacy_blue.green == 0 && legacy_blue.blue == 255);
-	const VNCRgb ati_blue = vnc_order_rgb(0, 0, 255, VNC_SOURCE_SURFACE_MASKS);
-	CHECK(ati_blue.red == 0 && ati_blue.green == 0 && ati_blue.blue == 255);
 }
 
 static void test_scaling_and_padded_rows(void)

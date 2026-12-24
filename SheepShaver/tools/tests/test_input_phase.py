@@ -12,17 +12,17 @@ import input_phase as phase
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def optional_sdl_vnc_flags(test, *, libs=False):
+def optional_sdl_flags(test, *, libs=False):
     """Optional development metadata is not integration coverage when absent."""
     pkg = shutil.which('pkg-config')
     if not pkg:
-        test.skipTest('UNMEASURED: pkg-config not available for SDL3/libvncserver fixture')
+        test.skipTest('UNMEASURED: pkg-config not available for SDL3 fixture')
     # Tool CI does not provision these optional development packages. Only
     # prerequisite lookup may skip; compilation and fixture failures still fail.
     flags = subprocess.run([pkg, '--cflags', *(['--libs'] if libs else []),
-                            'sdl3', 'libvncserver'], capture_output=True, text=True, timeout=120)
+                            'sdl3'], capture_output=True, text=True, timeout=120)
     if flags.returncode:
-        test.skipTest('UNMEASURED: SDL3/libvncserver development metadata not known '
+        test.skipTest('UNMEASURED: SDL3 development metadata not known '
                       'to pkg-config: ' + flags.stderr.strip())
     return flags.stdout.split()
 
@@ -96,107 +96,6 @@ int main() {
  }
 }
 ''')
-
-    def test_real_vnc_owners(self):
-        source=(ROOT/'SheepShaver/src/SDL/vnc_server.cpp').read_text()
-        state=source[source.index('static std::mutex ns_phase_mutex;'):source.index('#endif',source.index('static void ns_phase_push_failed'))]
-        # State includes exact real parser/source helpers, not copied replicas.
-        owners='\n'.join(function(source,n) for n in
-            ('vnc_keysym_to_sdl','vnc_xt_keycode_to_sdl','vnc_update_mod_state','vnc_push_key_event',
-             'vnc_keyboard_callback','vnc_qemu_handle_message','vnc_frame_client_gone','vnc_frame_cut_text','VNCInputPhaseMarker','VNCInputPhaseKey','VNCInputPhaseForeign'))
-        xt=source[source.index('#define VNC_XT_EXT'):source.index('static SDL_Keycode vnc_xt_keycode_to_sdl')]
-        owners=xt+'\n'+owners
-        pre=r'''
-#include <SDL3/SDL.h>
-#include <rfb/rfb.h>
-#include <rfb/keysym.h>
-#include "ns_input_phase_transport.h"
-#include <cassert>
-#include <mutex>
-#include <vector>
-#include <string>
-#define HAVE_LIBVNCSERVER 1
-#undef KMOD_NONE
-#undef KMOD_SHIFT
-#undef KMOD_CTRL
-#undef KMOD_ALT
-#undef KMOD_GUI
-#define KMOD_NONE SDL_KMOD_NONE
-#define KMOD_SHIFT SDL_KMOD_SHIFT
-#define KMOD_CTRL SDL_KMOD_CTRL
-#define KMOD_ALT SDL_KMOD_ALT
-#define KMOD_GUI SDL_KMOD_GUI
-#define VNC_SYNTHETIC_INPUT_ID 0x564e4300u
-static bool enabled=true, push_ok=true;
-static std::vector<SDL_Event> events;
-static rfbQemuExtendedKeyEventMsg qemu{};
-extern "C" { char rfbEndianTest=1;
-int rfbReadExact(rfbClientPtr,char *bytes,int length){assert(length==sizeof(qemu)-1);memcpy(bytes,reinterpret_cast<char *>(&qemu)+1,length);return length;}
-void rfbCloseClient(rfbClientPtr){}
-}
-static SDL_Keymod vnc_mod_state=KMOD_NONE;
-static bool vnc_siliconsheep_macos_modifiers=false;
-static bool vnc_frame_lifecycle_enabled=false;
-static unsigned vnc_frame_cut_seen=0,vnc_frame_bad_control=0,vnc_frame_pending_overwrite=0,vnc_frame_duplicate_nonce=0,vnc_frame_cut_accepted=0;
-static const char *vnc_frame_run_nonce="unused";
-struct VNCFrameClientState {bool pending=false,request_active=false;char capture_nonce[17]{};};
-static VNCFrameClientState frame_client;
-static VNCFrameClientState *vnc_frame_client(rfbClientPtr){return &frame_client;}
-static bool vnc_frame_hex_nonce(const char *n){return ns_input_phase::hex(n,16);}
-static bool vnc_frame_nonce_retained(const char *){return false;}
-bool NSInputPhaseEnabled(){return enabled;}
-static NSInputPhaseSnapshot snapshot{0,0,0,0,0,1,0,1,0,0,true,true};
-bool NSInputPhaseSnapshotRead(NSInputPhaseSnapshot *s){*s=snapshot;return s->valid;}
-extern "C" bool SDL_PushEvent(SDL_Event *e){if(push_ok)events.push_back(*e);return push_ok;}
-'''
-        main=r'''
-int main(){
- ns_phase_event=SDL_EVENT_USER;
- strcpy(ns_phase_run,"0123456789abcdef0123456789abcdef");
- auto *client=reinterpret_cast<rfbClientPtr>(uintptr_t(1));
- std::string begin="NS-INPUT-PHASE/1 "+std::string(ns_phase_run)+" begin 1 -";
- vnc_frame_cut_text(begin.data(),begin.size(),client);
- assert(events.size()==1 && VNCInputPhaseMarker(events[0]));
- vnc_keyboard_callback(TRUE,'A',client); vnc_keyboard_callback(FALSE,'A',client);
- assert(events.size()==3 && events[1].key.key=='a');
- VNCInputPhaseKey(events[1],true); VNCInputPhaseKey(events[2],true);
- snapshot.a=snapshot.e=snapshot.d=2; snapshot.talk=2; snapshot.ordinal=2;
- std::string end="NS-INPUT-PHASE/1 "+std::string(ns_phase_run)+" end 1 "+std::string(64,'b');
- vnc_frame_cut_text(end.data(),end.size(),client);
- assert(VNCInputPhaseMarker(events.back())); assert(!ns_phase_transport.failure);
- qemu.type=rfbQemuEvent; qemu.subtype=0; qemu.down=Swap16IfLE(1);
- qemu.keysym=Swap32IfLE('z'); qemu.keycode=Swap32IfLE(0x1e);
- assert(vnc_qemu_handle_message(client,nullptr,reinterpret_cast<rfbClientToServerMsg *>(&qemu)));
- assert(events.back().key.key=='a'); VNCInputPhaseKey(events.back(),true);
- qemu.down=0; vnc_qemu_handle_message(client,nullptr,reinterpret_cast<rfbClientToServerMsg *>(&qemu));
- VNCInputPhaseKey(events.back(),true);
- assert(!ns_phase_transport.failure);
- auto size=ns_phase_transport.used; enabled=false;
- vnc_keyboard_callback(TRUE,'z',client);
- assert(ns_phase_transport.used==size && events.back().key.key=='z');
- enabled=true; push_ok=false; vnc_keyboard_callback(TRUE,'x',client);
- assert(!strcmp(ns_phase_transport.failure,"input-push"));
- VNCInputPhaseForeign();
- ns_phase_transport={}; events.clear(); push_ok=false;
- ns_phase_cut(begin.data(),begin.size(),client);
- assert(!strcmp(ns_phase_transport.failure,"marker-push"));
- ns_phase_transport={}; events.clear(); push_ok=true;
- ns_phase_cut(begin.data(),begin.size(),client); VNCInputPhaseMarker(events.back());
- vnc_frame_client_gone(client); assert(!strcmp(ns_phase_transport.failure,"disconnect"));
- ns_phase_transport={}; ns_phase_clients[0]={client,1};
- ns_phase_cut(begin.data(),begin.size(),client); VNCInputPhaseMarker(events.back());
- vnc_keyboard_callback(TRUE,'x',reinterpret_cast<rfbClientPtr>(uintptr_t(2)));
- assert(!strcmp(ns_phase_transport.failure,"foreign-or-postclosure-key"));
- ns_phase_transport={}; vnc_keyboard_callback(TRUE,0x12345678,client);
- assert(!strcmp(ns_phase_transport.failure,"unknown-source-key"));
- ns_phase_transport={}; for(auto &c:ns_phase_clients)c={};
- for(unsigned i=0;i<32;i++)ns_phase_client(reinterpret_cast<rfbClientPtr>(uintptr_t(i+1)));
- assert(ns_phase_client(reinterpret_cast<rfbClientPtr>(uintptr_t(33)))==0 && !strcmp(ns_phase_transport.failure,"client-cap"));
-}
-'''
-        flags=optional_sdl_vnc_flags(self)
-        output=self.compile_run(pre+state+'\n'+owners+main,flags)
-        self.assertIn('status=accounted',output)
 
     def test_atomic_snapshot_owner(self):
         source=(ROOT/'SheepShaver/src/adb.cpp').read_text()

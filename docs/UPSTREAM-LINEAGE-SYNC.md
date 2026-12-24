@@ -258,11 +258,10 @@ primary licence texts, not legal advice.
     GnuTLS stack (`GnuTLS` and `libtasn1` under `LGPL-2.1-or-later`; `GMP`, `Nettle`, and included
     `libunistring` under their `GPL-2.0-or-later` options) rather than OpenSSL.
   - **Native SDL3 Console** ([#3816](https://github.com/khawkins98/NewSheep/issues/3816):
-    `#3813` `--without-vnc` + `#3815` Console cutover) drops `libvncserver` and OpenSSL from
-    shipped release bundles ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)), enforced
-    at staging (`stage_licences`) and `--verify` (`gplv2_licence_problems` in `package-release.py`).
-    Local development builds that opt into `--with-vnc` are not distributed and remain
-    licence-neutral.
+    `#3813` `--without-vnc` + `#3815` Console cutover, followed by engine-side VNC removal) drops
+    `libvncserver` and OpenSSL from the engine and shipped release bundles
+    ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)), enforced at staging
+    (`stage_licences`) and `--verify` (`gplv2_licence_problems` in `package-release.py`).
 - **Canonical inventory:** See
   [Bundled component licence closure](../SheepStation/DEVELOPMENT.md#bundled-component-licence-closure-3740)
   for the per-component licence table and the separate-process (aggregation) boundary between

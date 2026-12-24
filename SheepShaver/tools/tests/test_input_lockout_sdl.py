@@ -423,23 +423,19 @@ class SourceContracts(unittest.TestCase):
         video_exit = extract_function(self.video, "VideoExit")
         self.assertIn("uninstall_sdl_event_filter()", video_exit)
 
-    def test_video_init_arms_lockout_before_vnc_and_window_open(self):
+    def test_video_init_arms_lockout_before_window_open(self):
         start = self.video.index("bool VideoInit(void)")
         end = self.video.index("void SDL_monitor_desc::video_close(void)", start)
         video_init = self.video[start:end]
         pos_env = video_init.index('getenv("NS_INPUT_LOCKOUT")')
         pos_filter = video_init.index("install_sdl_event_filter()")
-        pos_vnc = video_init.index("VNCServerInitFromPrefs()")
         pos_open = video_init.index("monitor->video_open()")
         self.assertLess(pos_env, pos_filter)
-        self.assertLess(pos_filter, pos_vnc)
-        self.assertLess(pos_vnc, pos_open)
+        self.assertLess(pos_filter, pos_open)
 
     def test_shared_predicate_used_in_filter_and_handle_events(self):
         on_gen = extract_function(self.video, "on_sdl_event_generated")
-        pos_lockout = on_gen.index("if (ns_input_lockout_should_drop_event(event, ns_input_lockout_enabled()))")
-        pos_phase = on_gen.index("if (NSInputPhaseEnabled())")
-        self.assertLess(pos_lockout, pos_phase)
+        self.assertIn("if (ns_input_lockout_should_drop_event(event, ns_input_lockout_enabled()))", on_gen)
 
         handle = extract_function(self.video, "handle_events")
         self.assertIn("ns_input_lockout_should_drop_event(&event, ns_input_lockout_enabled())", handle)
@@ -453,7 +449,7 @@ class SourceContracts(unittest.TestCase):
     def test_consumer_releases_held_input_before_processing_the_queue(self):
         handle = extract_function(self.video, "handle_events")
         self.assertLess(handle.index("release_locked_out_input()"), handle.index("SDL_PeepEvents("))
-        self.assertLess(handle.rindex("release_locked_out_input()"), handle.index("VNCInputPhaseMarker("))
+        self.assertLess(handle.rindex("release_locked_out_input()"), handle.index("ns_input_lockout_should_drop_event("))
         release = extract_function(self.video, "release_locked_out_input")
         self.assertIn("guest_keys.release_host", release)
         self.assertIn("ADBKeyUp(code)", release)

@@ -62,8 +62,9 @@ prefs_desc common_prefs_items[] = {
 	{"camera", TYPE_BOOLEAN, false,     "enable QuickTime camera passthrough (default false)"},
 	{"cameradevice", TYPE_STRING, false, "preferred host camera device name or __test_pattern__"},
 	{"nogui", TYPE_BOOLEAN, false,      "skip the settings (prefs editor) window at launch and show guest DebugStr as a host warning; does NOT hide the emulator video window (#1849)"},
-	{"vncserver", TYPE_BOOLEAN, false, "enable VNC server"},
-	{"vncport", TYPE_INT32, false, "VNC server port"},
+	// Retired/ignored engine-side VNC prefs kept so existing user prefs files still load cleanly.
+	{"vncserver", TYPE_BOOLEAN, false, "retired (ignored); engine VNC server was removed"},
+	{"vncport", TYPE_INT32, false, "retired (ignored); engine VNC server was removed"},
 	{"displaycolordepth", TYPE_INT32, false, "display color depth"},
 	{"ignoreillegal", TYPE_BOOLEAN, false, "ignore illegal instructions"},
 	{"noclipboard", TYPE_BOOLEAN, false, "disable host clipboard sharing"},
@@ -137,6 +138,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("soundin", false);
 	PrefsAddBool("camera", false);
 	PrefsAddBool("nogui", false);
+	// Compatibility defaults for retired engine-side VNC prefs.
 	PrefsAddBool("vncserver", false);
 	PrefsAddInt32("vncport", 5900);
 	PrefsAddInt32("displaycolordepth", 0);

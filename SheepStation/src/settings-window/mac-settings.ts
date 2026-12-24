@@ -557,8 +557,6 @@ export function bindSettingsInputEvents(): void {
         "setting-printer": ["printer", (v) => (v === "off" ? "off" : "on")],
         "setting-printer_open_preview": ["printer_open_preview", (v) => (v === "true" ? "true" : "false")],
         "setting-fastappletalk": ["fastappletalk", (v) => v],
-        "setting-vncserver": ["vncserver", (v) => v],
-        "setting-vncport": ["vncport", (v) => v],
         "setting-nocdrom": ["nocdrom", (v) => v],
         "setting-bootdriver": ["bootdriver", (v) => v],
         "setting-cpuclock-preset": ["cpuclock", (v) => v],

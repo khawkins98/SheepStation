@@ -828,7 +828,7 @@ def licence_index(packages: list[LicencedPackage], own_dir: str,
 
 # --- #3740 GPLv2 Licence Guard ------------------------------------------------------------------
 #
-# Release builds configure `--without-vnc` (#3813, #3815) so the shipped `SheepShaver` engine and
+# Engine-side VNC has been removed (#3813, #3815) so the shipped `SheepShaver` engine and
 # its dynamic library closure contain zero `libvncserver` and zero OpenSSL (`Apache-2.0`).
 # `is_gplv2_compatible_spdx` fails closed on anything outside the vetted allowlist below
 # (including `Apache-2.0`, `OpenSSL`, `SSLEAY`, `GPL-3.0*`, `LGPL-3.0*`, `AGPL-*`, `NOASSERTION`,
@@ -1400,7 +1400,7 @@ def bundle_macho_problems(app: Path, inspector: Callable[[Path], MachO] = inspec
 # LGPL-3.0-or-later OR GPL-2.0-or-later, and the GPL-2.0-or-later option is taken too (its text
 # is gmp's and nettle's COPYINGv2).
 #
-# OpenSSL & VNC: release builds configure `--without-vnc` (#3813, #3815), so neither
+# OpenSSL & VNC: engine-side VNC has been removed (#3813, #3815), so neither
 # `libvncserver` nor OpenSSL enters the bundle (#3740). `sheepssl_problems` checks that the
 # engine itself defines no OpenSSL symbol and links no libssl/libcrypto or GnuTLS-stack dylib,
 # while `gplv2_licence_problems` enforces zero libvncserver/libssl/libcrypto across every Mach-O
