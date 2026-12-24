@@ -102,11 +102,17 @@ def cycle(system, root, hot):
                     reply = rpc_save_snapshot(client, previous)
                     if not reply.get("ok"):
                         raise RuntimeError(reply)
-                    # A directory entry alone cannot prove the data reached the snapshot.
-                    saved = machfs.Volume()
-                    saved.read((previous / "disks/hle_disk_0.img").read_bytes())
-                    if saved[f"leg{leg}.txt"].data != b"verified":
-                        raise RuntimeError("Work Disk snapshot lost the guest write")
+            if leg == 2:
+                # The guest may still have dirty HFS buffers in saved RAM. Inspect
+                # the final private image only after Mac OS flushes them at shutdown.
+                shutdown = guest.shutdown()
+                if not shutdown["powerdown"] or shutdown["exit_code"] != 0:
+                    raise RuntimeError(shutdown)
+    saved = machfs.Volume()
+    saved.read(work.read_bytes())
+    for leg in range(3):
+        if saved[f"leg{leg}.txt"].data != b"verified":
+            raise RuntimeError(f"Work Disk lost the guest write from leg {leg}")
 
 
 if __name__ == "__main__":

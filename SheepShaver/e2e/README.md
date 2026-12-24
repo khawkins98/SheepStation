@@ -25,11 +25,12 @@ system as the clone source. The Shared Folder test uses the W3 canonical fixture
 ```
 
 The Work Disk test boots with a disk and repeats with a runtime attachment.
-Each case saves twice and restores twice, checks the saved HFS file data and
-uses the guest File Manager to check the previous file and write another.
+Each case saves twice and restores twice. The guest File Manager checks the
+previous file and writes another. After the final guest shutdown, the test
+checks all three files in the private HFS image.
 The Shared Folder test checks that an open file survives a refused delete and
-that closing the fork allows deletion. These tests dispose of their isolated
-guests after each leg. They do not measure clean shutdown or the app's buttons.
+that closing the fork allows deletion. Both tests run at the engine
+level and leave the app buttons untested.
 
 ## Native NVRAM creation and launch transport
 
