@@ -167,6 +167,43 @@ class SlotLockingCase(unittest.TestCase):
                 str(os.getpid()), "the successor's owner record was not left in place")
             self.assertEqual(list(slot0.glob("lock-reclaim.*")), [])
 
+    def _reclaim_with_restore_race(self, tmp, interfere):
+        """Hold a wrapper between taking a successor's record and restoring it."""
+        _root, slot0, lock, emulator, env = self._stale_slot0(tmp)
+        proc, seen = self._boot_until_reclaim_window(
+            emulator, {**env, "NS_SLOT_TEST_RESTORE_DELAY": "3"})
+        try:
+            (lock / "wrapper_pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+            deadline = time.monotonic() + 60
+            while not list(slot0.glob("lock-reclaim.*")) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(list(slot0.glob("lock-reclaim.*")), "wrapper never took the record")
+            interfere(lock)
+            stdout, stderr = proc.communicate(timeout=120)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+        self.assertEqual(proc.returncode, 0, seen + stderr)
+        self.assertIn("SLOT=1", stdout.strip().splitlines()[-1])
+        self.assertIn("moved on again", stderr)
+        self.assertEqual(list(slot0.glob("lock-reclaim.*")), [])
+        return lock
+
+    def test_restore_never_overwrites_a_third_wrappers_record(self):
+        # The successor released and a third wrapper published while this wrapper held
+        # the successor's record: a replacing rename would plant a dead pid over it.
+        third = f"{os.getppid()}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = self._reclaim_with_restore_race(
+                tmp, lambda lock: (lock / "wrapper_pid").write_text(third, encoding="utf-8"))
+            self.assertEqual((lock / "wrapper_pid").read_text(encoding="utf-8"), third)
+
+    def test_restore_into_a_vanished_lock_is_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = self._reclaim_with_restore_race(tmp, lambda lock: lock.rmdir())
+            self.assertFalse(lock.exists())
+
     def test_reclaim_backs_off_when_the_stale_owner_record_is_already_taken(self):
         with tempfile.TemporaryDirectory() as tmp:
             _root, _slot0, lock, emulator, env = self._stale_slot0(tmp)
