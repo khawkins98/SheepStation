@@ -30,7 +30,7 @@ def fixture():
     globals_ = s[s.index('#include "extfs_save_trace.h"'):s.index('#define DEBUG 0')]
     op = (ROOT / 'SheepShaver/src/emul_op.cpp').read_text()
     op = op[op.index('case OP_EXTFS_HFS: {'):op.index('case OP_VOLUME_MOUNT:', op.index('case OP_EXTFS_HFS: {'))]
-    return PRELUDE + enums + STUBS + globals_ + '\n' + body(s, 'static uint32 extfs_hfs_pb_extent(') + '\n' + s[s.index('static constexpr uint32 EXTFS_MAX_OPEN_HANDLES'):s.index('static void extfs_handle_table_reset(')] + '\n' + s[s.index('static int save_trace_name('):s.index('// Main dispatch routine\nint16 ExtFSHFS')] + '\n' + body(s, 'static int16 get_current_dir(') + '\n' + body(s, 'static int16 fs_create(') + '\n' + body(s, 'static int16 fs_write(') + '\n' + 'void invoke(M68kRegisters *r) { switch (1) { ' + op + ' } }\n' + MAIN
+    return PRELUDE + enums + STUBS + globals_ + '\n' + body(s, 'static uint32 extfs_hfs_pb_extent(') + '\n' + s[s.index('static constexpr uint32 EXTFS_MAX_OPEN_HANDLES'):s.index('static void extfs_handle_table_reset(')] + '\n' + s[s.index('static int save_trace_name('):s.index('// Main dispatch routine\nint16 ExtFSHFS')] + '\n' + body(s, 'static int16 get_current_dir(') + '\n' + body(s, 'static void retire_missing_create_leaf(') + '\n' + body(s, 'static int16 fs_create(') + '\n' + body(s, 'static int16 fs_write(') + '\n' + 'void invoke(M68kRegisters *r) { switch (1) { ' + op + ' } }\n' + MAIN
 
 PRELUDE = r"""
 #include <cassert>
