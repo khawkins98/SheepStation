@@ -48,6 +48,25 @@ const HOST_ROOTS: &[&str] = &[
 /// Bounded so a path followed by a sentence does not redact the whole sentence.
 const MAX_SPACED_WORDS: usize = 4;
 
+/// True when byte `at` sits in the path of a URL whose scheme is not `file`, as in
+/// `https://example.com/Users/guide/page.html`. Such a path names something on another
+/// machine, and rewriting it would corrupt links shown in the guest. Decided per
+/// whitespace-separated token, so a real host path later in the same message is still
+/// redacted. `file://` URLs name host files and are not exempt.
+fn inside_remote_url(input: &str, at: usize) -> bool {
+    let token_start = input[..at]
+        .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<'))
+        .map_or(0, |pos| pos + 1);
+    let token = &input[token_start..at];
+    let Some(scheme_end) = token.find("://") else {
+        return false;
+    };
+    let scheme = &token[..scheme_end];
+    !scheme.is_empty()
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && !scheme.eq_ignore_ascii_case("file")
+}
+
 /// Scrub host paths embedded in OS/IO error strings or free-form messages.
 pub fn scrub_host_paths(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -61,6 +80,7 @@ pub fn scrub_host_paths(input: &str) -> String {
         // directory name.
         let after_file_scheme = ch == b'/' && input[..i].ends_with("file://");
         let at_host_root = ch == b'/'
+            && !inside_remote_url(input, i)
             && HOST_ROOTS
                 .iter()
                 .any(|root| bytes[i..].starts_with(root.as_bytes()));
@@ -381,6 +401,25 @@ mod tests {
         );
         // Text without a path is untouched.
         assert_eq!(scrub_host_paths("read/write error on Mac HD"), "read/write error on Mac HD");
+    }
+
+    #[test]
+    fn scrub_host_paths_leaves_remote_urls_and_guest_paths_alone() {
+        for keep in [
+            "see https://example.com/Users/guide/page.html for help",
+            "see http://example.com/tmp/file.zip",
+            "ftp://mirror.example.org/Applications/old.sit",
+            "smb://server/Users/ken/share",
+            "Macintosh HD:Users:ken:Documents:Read Me",
+        ] {
+            assert_eq!(scrub_host_paths(keep), keep);
+        }
+        // file:// URLs name host files and stay redacted.
+        let file_url = scrub_host_paths("file:///Users/ken/x.img");
+        assert!(!file_url.contains("ken"), "{file_url}");
+        let after_url = scrub_host_paths("https://example.com/a then /Users/ken/x.img");
+        assert!(after_url.starts_with("https://example.com/a then "), "{after_url}");
+        assert!(!after_url.contains("ken"), "{after_url}");
     }
 
     #[test]
