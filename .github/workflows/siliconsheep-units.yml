@@ -131,6 +131,24 @@ jobs:
           python3 tools/check_rust_lease_isolation.py
           python3 -m unittest tools/test_check_rust_lease_isolation.py
 
+  core-units:
+    needs: dedupe
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' }}
+    # Hosted Linux with no frontend build or desktop development package setup.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: SheepStation/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check core dependency boundary
+        run: |
+          cargo tree --locked -p sheepstation-core --target all --all-features --prefix none > "$RUNNER_TEMP/core-tree"
+          if grep -Ei '^(tauri|tao|wry|gtk[0-9]*|webkit[^ ]*)(-| )' "$RUNNER_TEMP/core-tree"; then
+            exit 1
+          fi
+      - run: cargo test --locked -p sheepstation-core
+
   rust-units:
     needs: dedupe
     # Fork-PR guard (#3646): no fork PR runs on a self-hosted runner. It tests the payload, not
@@ -178,7 +196,7 @@ jobs:
         run: |
           rm -rf "$TMPDIR"
           mkdir -p "$TMPDIR"
-          cargo test -- --test-threads=2
+          cargo test --workspace -- --test-threads=2
       - name: Clean test temp directory
         if: always()
         run: rm -rf "${{ runner.temp }}/cargo-test-tmp"

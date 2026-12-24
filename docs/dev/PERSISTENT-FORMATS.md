@@ -8,7 +8,7 @@ This document is the single inventory of every persistent on-disk and wire forma
 ## Conventions
 
 - **JSON sidecars:** New JSON sidecar files use string schema identifiers `"sheepstation-<name>/N"` following the Guest Tools precedent (`"sheepstation-guest-tools/1"`). Existing formats that already use an integer `"schema"` or `"format_version"` keep their convention per file.
-- **SheepShaver text `prefs`:** Per-Mac `prefs` files remain unstamped `key value` text; [`SheepShaver/src/prefs.cpp`](../../SheepShaver/src/prefs.cpp) warns about and preserves unknown keys (and `SavePrefsToStreamMerging()` preserves `#`/`;` comments; `SheepStation/src-tauri/src/prefs.rs` matches).
+- **SheepShaver text `prefs`:** Per-Mac `prefs` files remain unstamped `key value` text; [`SheepShaver/src/prefs.cpp`](../../SheepShaver/src/prefs.cpp) warns about and preserves unknown keys (and `SavePrefsToStreamMerging()` preserves `#`/`;` comments; `SheepStation/core/src/prefs.rs` matches).
 - **Fail-closed defaults:** Binary records and strict JSON envelopes never guess or silently rewrite unrecognized versions, schemas, or checksums; mismatches refuse before mutating user state or booting a guest.
 
 ## Format inventory

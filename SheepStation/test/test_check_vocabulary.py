@@ -13,13 +13,15 @@ TEST_DIR = Path(__file__).resolve().parent
 
 
 class CheckVocabularyRegressionTests(unittest.TestCase):
-    def _run_gate(self, rust_body: str) -> subprocess.CompletedProcess[str]:
+    def _run_gate(self, rust_body: str, core_body: str = "") -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "src").mkdir()
             (root / "src/ok.ts").write_text('export const label = "Mac";\n', encoding="utf-8")
             (root / "src-tauri/src").mkdir(parents=True)
             (root / "src-tauri/src/sample.rs").write_text(rust_body, encoding="utf-8")
+            (root / "core/src").mkdir(parents=True)
+            (root / "core/src/error.rs").write_text(core_body, encoding="utf-8")
             (root / "test").mkdir()
             for name in ("check-vocabulary.sh", "strip_rust_cfg_test.py"):
                 shutil.copy2(TEST_DIR / name, root / "test" / name)
@@ -32,6 +34,11 @@ class CheckVocabularyRegressionTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
+
+    def test_catches_core_error(self) -> None:
+        proc = self._run_gate("", 'const ERROR: &str = "This VM has no disk";')
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("core/src/error.rs:1:", proc.stderr)
 
     def test_catches_vm_string_after_inline_cfg_test_helper(self) -> None:
         src = '''

@@ -35,7 +35,7 @@ trap 'rm -f "$tmp"' EXIT
 # after an inline `#[cfg(test)]` helper continues to be scanned.
 {
   find src -name '*.ts' ! -name '*.test.ts' -print0 | xargs -0 -I{} awk '{ print FILENAME ":" FNR ":" $0 }' {}
-  find src-tauri/src -name '*.rs' -print0 | sort -z | xargs -0 python3 test/strip_rust_cfg_test.py
+  find src-tauri/src core/src -name '*.rs' -print0 | sort -z | xargs -0 python3 test/strip_rust_cfg_test.py
 } \
   | grep -vE '^[^:]+:[0-9]+: *(\*|//|/\*)' \
   | grep -E '\bVMs?\b' \

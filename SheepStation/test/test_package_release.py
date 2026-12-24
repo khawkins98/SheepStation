@@ -512,6 +512,17 @@ class AppDependencyNotices(unittest.TestCase):
         self.assertEqual(crates[0].files, ["LICENSE-MIT"])
         self.assertEqual(crates[0].bundle_dir, "rust/a-1.0.0")
 
+    def test_core_is_first_party_but_its_normal_dependencies_ship(self):
+        metadata = self.metadata()
+        core = metadata["packages"][0]
+        core.update(name="sheepstation-core", source=None,
+                    manifest_path=str(pr.APP_ROOT / "core/Cargo.toml"))
+        metadata["workspace_members"] = [core["id"]]
+        self.assertEqual([c.name for c in pr.shipped_crates(metadata)], ["d"])
+        core["manifest_path"] = str(self.tmp / "impostor/Cargo.toml")
+        with self.assertRaisesRegex(pr.PackagingError, "path dependency"):
+            pr.shipped_crates(metadata)
+
     def test_a_path_dependency_is_refused(self):
         metadata = self.metadata()
         metadata["packages"][0]["source"] = None

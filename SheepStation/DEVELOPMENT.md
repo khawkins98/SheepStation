@@ -19,6 +19,20 @@ selection, settings, networking) is covered in the [user guide](README.md).
 - `SheepShaver` binary at `../SheepShaver/src/Unix/SheepShaver`, on `PATH`, `/opt/homebrew/bin`, or
   `/usr/local/bin` (release builds via `pnpm build:release` bundle their own)
 
+## Rust workspace
+
+Run `cargo test --locked --workspace -- --test-threads=1` from `src-tauri` after building the frontend.
+The workspace keeps its lockfile and target directory there. To test the core alone without
+building the frontend, run `cargo test --locked -p sheepstation-core`.
+
+| Package | Licence | Scope |
+| --- | --- | --- |
+| `sheepstation-core` | GPL-2.0-or-later | Disk formats, text codecs, preferences, launch admission and shared errors |
+| `silicon-sheep` | GPL-2.0-or-later | Tauri shell, VM orchestration and MCP binaries |
+
+Prefer GPLv2-compatible dependencies. Review the existing `zip` and `zopfli` notices when
+changing archive dependencies.
+
 ## Build the engine and development app
 
 From the repository root:

@@ -67,7 +67,7 @@ jobs:
         run: pnpm test:unit
       - name: Test Rust backend
         working-directory: SheepStation/src-tauri
-        run: cargo test --locked -- --test-threads=1
+        run: cargo test --workspace --locked -- --test-threads=1
       - name: Build SheepStation app bundle
         working-directory: SheepStation
         run: pnpm exec tauri build --bundles app

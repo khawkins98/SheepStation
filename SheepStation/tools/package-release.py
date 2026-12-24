@@ -2526,6 +2526,12 @@ def shipped_crates(metadata: dict) -> list[AppDependency]:
     for package_id in sorted(seen):
         package = packages[package_id]
         if package.get("source") is None:
+            # Normal edges have already been traversed. Only the exact first-party
+            # workspace member shares the app's licence and needs no vendor notice.
+            if (package["name"] == "sheepstation-core"
+                    and package_id in metadata.get("workspace_members", [])
+                    and Path(package["manifest_path"]).resolve() == (APP_ROOT / "core/Cargo.toml").resolve()):
+                continue
             raise PackagingError(f"crate {package['name']} is a path dependency; licence notices "
                                  "only know registry crates (extend #2549's step first)")
         crate_root = Path(package["manifest_path"]).parent

@@ -9,8 +9,9 @@ doesn't apply to them anymore. See the Contabo-side setup and rationale in
 [contabo-client's docs/ci-runner.md](https://github.com/khawkins98/contabo-client/blob/main/docs/ci-runner.md)
 (private repo — ask if you need access).
 
-**`siliconsheep-units` (new, [#1326](https://github.com/khawkins98/NewSheep/issues/1326)) also runs on every PR on the Contabo.** It is
-the OS-portable half of `siliconsheep`: vitest (280 tests) plus `cargo test`, with
+**`siliconsheep-units` (new, [#1326](https://github.com/khawkins98/NewSheep/issues/1326)) also runs on every PR on the Contabo.** It
+also runs a hosted Ubuntu job for the standalone core tests and dependency check.
+The Contabo job is the OS-portable half of `siliconsheep`: vitest (280 tests) plus `cargo test`, with
 no Tauri bundle. `siliconsheep` itself is untouched and still dispatch-only on
 `macos-14` — it remains the only gate for the macOS `.app` bundle, the
 `#[cfg(target_os = "macos")]` Rust tests, and the WebdriverIO webview suite.
@@ -33,7 +34,7 @@ require the native host target alongside the fast suite.
 
 ⚠ `sheep-net-module` is **not** manual-only -- it has a pre-existing `pull_request` trigger,
 paths-filtered to `SheepShaver/src/Unix/Linux/NetDriver/**`, `tools/test-sheep-net-module.sh` and its own
-workflow file, on **hosted** `ubuntu-24.04`. It is the one remaining path to hosted minutes; it
+workflow file, on **hosted** `ubuntu-24.04`. Like the standalone core job it uses hosted minutes. It
 wants a disposable KVM guest ([#1326](https://github.com/khawkins98/NewSheep/issues/1326)). 
 
 **`siliconsheep`, `drift-gates`, and `e2e` remain

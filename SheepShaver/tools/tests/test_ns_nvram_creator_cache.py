@@ -408,7 +408,8 @@ class KeyCoverageTests(unittest.TestCase):
 
     def rust_includes(self):
         found = set()
-        for rs in (REPO / "SheepStation/src-tauri/src").rglob("*.rs"):
+        roots = [REPO / "SheepStation" / crate / "src" for crate in ("src-tauri", "core")]
+        for rs in (path for root in roots for path in root.rglob("*.rs")):
             for rel in re.findall(r'include_(?:str|bytes)!\(\s*"([^"]+)"', rs.read_text()):
                 found.add((rs.parent / rel).resolve())
         return found
