@@ -1400,9 +1400,19 @@ try_acquire() {  # $1 = slot number; sets SLOT/SLOTDIR/LOCKDIR on success
                 fi
                 taken="$(cat "$claim" 2>/dev/null || true)"
                 if [[ "$taken" != "$owner" ]]; then
-                    mv "$claim" "$lock/wrapper_pid" 2>/dev/null ||
-                        die "slot$n: took owner record '${taken:-missing}' of a lock reclaimed by another wrapper and could not restore it from $claim"
-                    log "slot$n: lock owner changed from $owner to ${taken:-missing} since it was read — not reclaiming"
+                    [[ -z "${NS_SLOT_TEST_RESTORE_DELAY:-}" ]] || sleep "$NS_SLOT_TEST_RESTORE_DELAY"
+                    # Put it back with ln, not mv: a rename replaces, so if that owner
+                    # released and a third wrapper published in between, mv would
+                    # overwrite the third wrapper's live record with a dead pid. ln fails
+                    # when a record exists (or the lock is gone), and either way nothing
+                    # is wrong with the slot: it is simply not ours, so drop the claim
+                    # and move on instead of dying.
+                    if ln "$claim" "$lock/wrapper_pid" 2>/dev/null; then
+                        log "slot$n: lock owner changed from $owner to ${taken:-missing} since it was read — not reclaiming"
+                    else
+                        log "slot$n: lock owner changed from $owner to ${taken:-missing} and the lock moved on again before its record could be restored — not reclaiming"
+                    fi
+                    rm -f "$claim"
                     return 1
                 fi
                 rm -f "$claim"
