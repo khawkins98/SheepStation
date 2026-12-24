@@ -255,7 +255,17 @@ struct ExtFSDeleteMount {
 	uint32 vcb;
 	int16 vref;
 	int drive;
+	// Adoption attempts left after a session restore (#170). Nonzero ONLY between
+	// ss_extfs_load_cnids() and the first proven delete: a restored guest never
+	// runs fs_volume_mount() again, so nothing else would publish the identity.
+	// Always 0 on a normal boot, which therefore never walks the VCB queue.
+	unsigned restore_pending;
 };
+// Bound on failed adoptions per restore. Retrying is allowed because every
+// attempt must pass the same complete live proof, so a retry grants nothing a
+// first attempt could not; a single-shot would turn one odd dispatch into a
+// session with no deletes. The bound caps the queue walks and log lines at 8.
+static const unsigned EXTFS_DELETE_RESTORE_ATTEMPTS = 8;
 static ExtFSDeleteMount extfs_delete_mount = {};
 static void extfs_delete_mount_clear()
 {
@@ -263,6 +273,7 @@ static void extfs_delete_mount_clear()
 	extfs_delete_mount.vcb = 0;
 	extfs_delete_mount.vref = 0;
 	extfs_delete_mount.drive = 0;
+	extfs_delete_mount.restore_pending = 0;
 }
 
 static void extfs_init_locate_fcb_stub(uint32 p)
@@ -2016,6 +2027,14 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	drive_number = (int)drv_v;
 	next_cnid = next_v;
 	g_extfs_volume_mounted = (fs_data != 0u && ready);
+	// The saved record carries no delete identity and its format must not change
+	// (the loader requires an exact length, and older builds must still load it).
+	// Guest memory is not loaded yet at this restore step, so nothing can be
+	// proven here: drop any identity of the replaced machine and leave the proof
+	// to the first delete, which runs on the CPU thread (#170).
+	extfs_delete_mount_clear();
+	if (g_extfs_volume_mounted)
+		extfs_delete_mount.restore_pending = EXTFS_DELETE_RESTORE_ATTEMPTS;
 	return true;
 }
 
@@ -3216,7 +3235,10 @@ static int16 fs_unmount_vol(uint32 vcb)
 	D(bug("  UTDisposeVCB() returned %d\n", r.d[0]));
 	if ((int16)r.d[0] == noErr) {
 		g_extfs_volume_mounted = false;
-		if (delete_epoch == extfs_delete_mount.epoch && extfs_delete_mount.vcb == vcb)
+		// A restored volume unmounted before its first delete has no adopted VCB
+		// to compare; its pending adoption must die with the volume all the same.
+		if (delete_epoch == extfs_delete_mount.epoch &&
+		    (extfs_delete_mount.vcb == vcb || extfs_delete_mount.restore_pending))
 			extfs_delete_mount_clear();
 	}
 	return (int16)r.d[0];
@@ -5020,6 +5042,70 @@ static bool extfs_delete_volume_current(uint32 vcb, uint64 epoch)
 		(int16)ReadMacInt16(vcb + vcbDrvNum) == extfs_delete_mount.drive;
 }
 
+// Rebuild the delete identity after a session restore (#170), where no mount
+// ran in this process. Called only from fs_delete(), on the CPU thread inside a
+// File Manager call, so the guest's own volume queue is live and consistent.
+//
+// The dispatched VCB is adopted ONLY IF the guest's VCB queue (VCBQHdr.qHead,
+// low memory 0x358) contains it, it is the single queued VCB carrying our file
+// system ID, its drive is the restored drive_number, and its volume reference
+// is negative. Anything else leaves the identity empty, so deletes stay refused.
+//
+// This proves the File Manager currently has exactly one ExtFS volume queued
+// and dispatched it to us. It does NOT prove that VCB is the one the saved
+// machine mounted (the saved record has no VCB address to compare), and it
+// does NOT weaken the open-file lookup, the completion marker or the epoch
+// checks, which run unchanged afterwards. Adoption opens a new epoch, so reset,
+// unmount, remount and a further restore invalidate it like a mounted identity.
+//
+// Bounds: at most 128 queue entries per walk (same bound as the disk.cpp queue
+// walkers; a longer or cyclic queue is refused, not truncated) and at most
+// EXTFS_DELETE_RESTORE_ATTEMPTS failed walks per restore.
+static bool extfs_delete_adopt_restored(uint32 vcb)
+{
+	if (!extfs_delete_mount.restore_pending) return false;
+	const unsigned left = --extfs_delete_mount.restore_pending;
+	const uint32 vcb_qhead = 0x0358;
+	const int max_queue_entries = 128;
+	const char *reason = NULL;
+	int entries = 0, ours = 0;
+	bool queued = false;
+	int16 vref = 0, drive = 0;
+	if (!vcb || !fs_data || !drive_number)
+		reason = "no-volume";
+	else if (!extfs_delete_record_ok(vcb_qhead, 4))
+		reason = "queue-head-unreadable";
+	else {
+		for (uint32 entry = ReadMacInt32(vcb_qhead); entry; entry = ReadMacInt32(entry + qLink)) {
+			if (++entries > max_queue_entries) { reason = "queue-bound"; break; }
+			if (!extfs_delete_record_ok(entry, vcbVRefNum + 2)) { reason = "vcb-unreadable"; break; }
+			if ((int16)ReadMacInt16(entry + vcbFSID) != MY_FSID) continue;
+			++ours;
+			if (entry != vcb) continue;
+			queued = true;
+			vref = (int16)ReadMacInt16(entry + vcbVRefNum);
+			drive = (int16)ReadMacInt16(entry + vcbDrvNum);
+		}
+		if (reason) {}
+		else if (!queued) reason = "vcb-not-queued";
+		else if (ours != 1) reason = "fsid-not-unique";
+		else if (drive != drive_number) reason = "drive-mismatch";
+		else if (vref >= 0) reason = "vref-not-negative";
+	}
+	if (reason) {
+		fprintf(stderr, "[EXTFS] delete identity not rebuilt after restore reason=%s"
+		        " queue=%d extfs=%d retries_left=%u\n", reason, entries, ours, left);
+		return false;
+	}
+	extfs_delete_mount_clear();	// new epoch; also ends the pending state
+	extfs_delete_mount.vcb = vcb;
+	extfs_delete_mount.vref = vref;
+	extfs_delete_mount.drive = drive;
+	fprintf(stderr, "[EXTFS] delete identity adopted after restore vcb=%08x vref=%d"
+	        " drive=%d queue=%d\n", vcb, vref, drive, entries);
+	return true;
+}
+
 static int16 extfs_delete_check_open(uint32 vcb, uint32 cnid, uint64 epoch)
 {
 	const uint32 installed_data = fs_data;
@@ -5088,6 +5174,8 @@ static int16 fs_delete(uint32 pb, uint32 dirID, uint32 vcb)
 	}
 	close(parent_fd);
 
+	// Before the epoch capture, so every check below sees the adopted lifetime.
+	if (extfs_delete_mount.restore_pending) extfs_delete_adopt_restored(vcb);
 	const uint64 epoch = extfs_delete_mount.epoch;
 	const uint32 old_parent_id = fs_item->parent_id;
 	const std::string saved_leaf(before_leaf);

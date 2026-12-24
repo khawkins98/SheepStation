@@ -41,6 +41,56 @@ A readable foreign VCB is insufficient: it could also return "not found".
 Reset, successful matching unmount, exit and each new mount invalidate the old
 binding epoch, including reuse of the same guest address.
 
+### After a session restore
+
+A restored Mac never runs the mount again, and the saved ExtFS record carries no
+delete identity, so the binding starts empty and every delete was refused with
+`paramErr` ([#170](https://github.com/khawkins98/NewSheep/issues/170)). The saved
+format is deliberately unchanged: the loader requires an exact length, so a longer
+record would stop earlier releases opening new sessions, and sessions saved before
+the fix would still lack the identity. The loader also runs before guest memory is
+restored, so it can prove nothing itself. It clears the binding and arms a pending
+adoption only when the restored volume is mounted.
+
+The first delete after the restore, on the CPU thread inside the File Manager
+call, walks the guest's VCB queue (`VCBQHdr.qHead`, low memory `0x358`) and adopts
+the dispatched VCB only if all of these hold:
+
+- the dispatched VCB is in the queue;
+- it is the only queued VCB with the ExtFS file-system ID;
+- its drive number equals the restored drive number;
+- its volume reference is negative;
+- the queue head and every entry walked have proven backing, and the queue ends
+  within 128 entries (a longer or cyclic queue is refused, not truncated).
+
+On success it logs `[EXTFS] delete identity adopted after restore ...`, opens a new
+binding epoch and the delete continues through the unchanged checks below. On
+failure the binding stays empty, the delete returns `paramErr`, nothing is removed
+from the host, and it logs
+`[EXTFS] delete identity not rebuilt after restore reason=...`. A failed proof may
+be repeated by a later delete, at most 8 times per restore; after that deletes
+stay refused until the volume is mounted again. Retrying grants nothing a first
+attempt could not, because each attempt must pass the complete proof.
+
+What the proof establishes: at that moment the File Manager has exactly one ExtFS
+volume queued, on the restored drive, and dispatched that VCB to ExtFS.
+
+What it does not establish:
+
+- that this VCB is the one the saved machine mounted. The saved record holds no
+  VCB address or volume reference to compare, so the proof rests on the restored
+  guest memory being the saved machine's memory.
+- that the file is closed. That remains the separate `UTLocateFCB` lookup, whose
+  result handling, completion marker and FCB checks are unchanged.
+- anything about a later moment. An adopted binding is checked against the live
+  VCB fields before and after the lookup like a mounted one, and reset, unmount,
+  remount, exit and a further restore invalidate it.
+
+A normal start never arms the adoption and never reads the VCB queue. The unit
+fixture covers adoption, both forks open after adoption, every refusal above, the
+retry bound and invalidation; it is not a live restore. A live Mac OS 9.2.2
+save, restore and delete run is still required.
+
 The lookup stub owns initialized output slots on the guest stack instead of the
 shared `fsReturn` scratch area. It restores the stack and returns a completion
 marker only after the trap returns. The caller checks that marker and the mount
@@ -67,8 +117,8 @@ file was closed.
 
 ## Focused evidence and remaining work
 
-`python3 SheepShaver/tools/test_extfs_delete_open.py` passes four tests, including
-37 cases through the actual delete and lookup bodies, the real stub producer,
+`python3 SheepShaver/tools/tests/test_extfs_delete_open.py` passes five tests, including
+82 cases through the actual delete and lookup bodies, the real stub producer,
 an independent Pascal frame decoder and a control that bypasses the busy result
 and must fail. Cases include both forks, either fork left open, neither fork open,
 unrelated FCBs, malformed results, foreign VCBs, unreadable records, reset/remount,

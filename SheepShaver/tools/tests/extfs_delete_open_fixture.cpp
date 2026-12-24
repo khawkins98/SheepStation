@@ -24,6 +24,8 @@ static int guest_reason = VMGB_SERVED_HOST_REGION;
 static constexpr int MY_FSID = 0x4e53, MAX_PATH_LENGTH = 1024, M68K_RTS = 0x4e75;
 static constexpr unsigned fsLocateFCB = 802, SIZEOF_fsLocateFCB = 40, SIZEOF_fsdat = 842;
 static constexpr unsigned ioVRefNum = 22; // IOParam, macos_util.h
+static constexpr unsigned qLink = 0;      // QElem, macos_util.h
+static constexpr uint32 VCB_QHEAD = 0x358; // VCBQHdr.qHead low-memory global
 static constexpr unsigned fsReturn = 306, fsAllocateVCB = 562, fsAddNewVCB = 578, fsDisposeVCB = 670;
 static constexpr unsigned AL_BLK_SIZE = 512, CLUMP_SIZE = 8192;
 #define DEBUG 0
@@ -42,12 +44,12 @@ static uint32 TimeToMacTime(time_t value) { return uint32(value); }
 static bool extfs_fields_ok(int, uint32 p, uint32 n, int) { return uint64(p) + n <= 4096; }
 static uint8 memory[4096];
 static bool forbid_reads, unreadable;
-static unsigned removes, calls, checks, byte_reads;
+static unsigned removes, calls, checks, byte_reads, queue_head_reads;
 static uint32 save_trace_current = 1;
 static uint32 fs_data = 1024;
 static int drive_number = 7;
 static uint16 ReadMacInt16(uint32 p) { assert(!forbid_reads && p + 2 <= sizeof memory); return (memory[p] << 8) | memory[p + 1]; }
-static uint32 ReadMacInt32(uint32 p) { return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
+static uint32 ReadMacInt32(uint32 p) { queue_head_reads += p == VCB_QHEAD; return (uint32(ReadMacInt16(p)) << 16) | ReadMacInt16(p + 2); }
 static uint8 ReadMacInt8(uint32 p) { ++byte_reads; assert(!forbid_reads && p < sizeof memory); return memory[p]; }
 static void WriteMacInt16(uint32 p, uint16 v) { assert(p + 2 <= sizeof memory); memory[p] = v >> 8; memory[p + 1] = v; }
 static void WriteMacInt8(uint32 p, uint8 v) { assert(p < sizeof memory); memory[p] = v; }
@@ -181,14 +183,39 @@ static void init() {
     nil_success = bad_pointer = unreadable_after = replace_with_symlink = false;
     forced_result = path_result = 0; calls = removes = byte_reads = 0; save_trace_current = 1; fields.clear(); opens.clear();
     fs_data = 1024; drive_number = 7; guest_reason = VMGB_SERVED_HOST_REGION; memset(memory, 0, sizeof memory);
-    extfs_delete_mount = {1, 128, -5, 7};
+    extfs_delete_mount = {1, 128, -5, 7, 0};
     WriteMacInt16(128 + vcbFSID, MY_FSID); WriteMacInt16(128 + vcbVRefNum, -5); WriteMacInt16(128 + vcbDrvNum, 7);
+    // A plausible live queue exists on every path; only a restore may read it.
+    WriteMacInt32(VCB_QHEAD, 128);
     extfs_init_locate_fcb_stub(fs_data + fsLocateFCB); make_file();
 }
 static void check(int16 expected, bool removed) {
     assert(fs_delete(0, 0, 128) == expected); ++checks;
     assert(removes == unsigned(removed));
     assert(access(path.c_str(), F_OK) == (removed ? -1 : 0));
+}
+// State as ss_extfs_load_cnids() leaves it: no identity, adoption armed.
+static void restored() {
+    init(); extfs_delete_mount = {};
+    extfs_delete_mount.epoch = 1; extfs_delete_mount.restore_pending = EXTFS_DELETE_RESTORE_ATTEMPTS;
+}
+static void add_vcb(uint32 at, int16 fsid, int16 vref, int16 drive, uint32 next) {
+    WriteMacInt32(at + qLink, next); WriteMacInt16(at + vcbFSID, fsid);
+    WriteMacInt16(at + vcbVRefNum, vref); WriteMacInt16(at + vcbDrvNum, drive);
+}
+// Refused adoption: paramErr, no host removal, no FSM call, identity still empty.
+static void refused(unsigned left = EXTFS_DELETE_RESTORE_ATTEMPTS - 1) {
+    check(paramErr, false);
+    assert(calls == 0 && extfs_delete_mount.vcb == 0 && extfs_delete_mount.restore_pending == left);
+}
+// Overlapping filler VCBs 16 bytes apart: link at +0, compared fields at +72..79
+// land in the unused second half of a later slot. Foreign FSID 0 throughout.
+static void chain(unsigned fillers, uint32 tail) {
+    const uint32 base = 1880;
+    assert(fillers && base + 16 * fillers + vcbVRefNum + 2 <= sizeof memory);
+    WriteMacInt32(VCB_QHEAD, base);
+    for (unsigned i = 0; i < fillers; ++i)
+        WriteMacInt32(base + 16 * i + qLink, i + 1 < fillers ? base + 16 * (i + 1) : tail);
 }
 int main(int argc, char **argv) {
     assert(argc == 2); path = std::string(argv[1]) + "/target";
@@ -244,6 +271,67 @@ int main(int argc, char **argv) {
     init(); replaced = true; check(fBsyErr, false); assert(unlink((path + ".old").c_str()) == 0);
     init(); item_absent = true; check(paramErr, false);
     init(); path_result = fnfErr; check(fnfErr, false); assert(calls == 0);
+    // Every case above is a normal boot: adoption is never armed, so the guest's
+    // VCB queue is never consulted, including when the identity is empty.
+    init(); extfs_delete_mount.vcb = 0; check(paramErr, false);
+    assert(calls == 0 && queue_head_reads == 0 && extfs_delete_mount.restore_pending == 0);
+
+    // Session restore (#170): identity rebuilt by live proof at the first delete.
+    restored(); const uint64 before = extfs_delete_mount.epoch; check(noErr, true);
+    assert(extfs_delete_mount.vcb == 128 && extfs_delete_mount.vref == -5 && extfs_delete_mount.drive == 7);
+    assert(extfs_delete_mount.epoch == before + 1 && extfs_delete_mount.restore_pending == 0);
+    assert(calls == 1 && queue_head_reads == 1);
+    // One walk per restore: a later delete uses the adopted identity as mounted.
+    make_file(); removes = 0; check(noErr, true); assert(queue_head_reads == 1);
+    // Our VCB behind foreign volumes, as on a real queue led by the boot volume.
+    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, 0x4244, -1, 3, 2304);
+    add_vcb(2304, 0, -2, 4, 128); check(noErr, true);
+    // Open forks are still refused through the adopted identity.
+    restored(); opens = {df}; check(fBsyErr, false); assert(calls == 1 && extfs_delete_mount.vcb == 128);
+    restored(); opens = {rf}; check(fBsyErr, false); assert(fields.back().c == 1);
+    restored(); opens = {df, rf}; check(fBsyErr, false);
+    restored(); opens = {df}; check(fBsyErr, false);
+    opens.clear(); check(noErr, true); // closing it then permits the delete
+    // Unmount, reset or remount after adoption invalidates it; nothing re-arms.
+    restored(); check(noErr, true); extfs_delete_mount_clear(); make_file(); removes = 0;
+    unsigned walks = queue_head_reads;
+    check(paramErr, false); assert(queue_head_reads == walks && extfs_delete_mount.restore_pending == 0);
+    restored(); reset_in_call = true; check(paramErr, false);
+    restored(); remount_in_call = true; check(paramErr, false);
+    // A clear before the first delete (unmount/reset) also ends the pending state.
+    restored(); walks = queue_head_reads; extfs_delete_mount_clear(); check(paramErr, false);
+    assert(calls == 0 && queue_head_reads == walks);
+
+    // Refusals: each paramErr without host removal or FSM call.
+    restored(); WriteMacInt32(VCB_QHEAD, 0); refused();                           // empty queue
+    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, MY_FSID, -5, 7, 0); refused(); // foreign dispatch
+    restored(); WriteMacInt16(128 + vcbFSID, 0x4244); refused();                // queued, not ExtFS
+    restored(); WriteMacInt16(128 + vcbDrvNum, 8); refused();                   // wrong drive
+    restored(); WriteMacInt16(128 + vcbDrvNum, 0); refused();                   // offline volume
+    restored(); add_vcb(128, MY_FSID, -5, 7, 2048); add_vcb(2048, MY_FSID, -6, 9, 0); refused(); // two ExtFS
+    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, MY_FSID, -6, 9, 128); refused();
+    restored(); WriteMacInt16(128 + vcbVRefNum, 0); refused();                  // non-negative vRefNum
+    restored(); WriteMacInt16(128 + vcbVRefNum, 5); refused();
+    restored(); unreadable = true; refused();                                   // queue head unreadable
+    restored(); guest_reason = VMGB_SERVED_FLAT_NO_MMU; refused();              // unproven backing
+    restored(); WriteMacInt32(128 + qLink, 4090); refused();                    // later entry unreadable
+    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, 0, -1, 3, 4090); refused();
+    restored(); WriteMacInt32(128 + qLink, 128); refused();                     // cyclic queue
+    restored(); WriteMacInt32(VCB_QHEAD, 2048); add_vcb(2048, 0, -1, 3, 128);
+    WriteMacInt32(128 + qLink, 2048); refused();
+    restored(); chain(128, 128); refused();                                     // ours is entry 129
+    restored(); drive_number = 0; refused();                                    // no restored drive
+    restored(); fs_data = 0; refused();
+    // Exactly at the bound the proof still holds: 127 foreign entries, then ours.
+    restored(); chain(127, 128); check(noErr, true);
+    // A failed proof may be retried by a later delete, with a hard bound.
+    restored(); WriteMacInt32(VCB_QHEAD, 0); refused();
+    WriteMacInt32(VCB_QHEAD, 128); check(noErr, true); assert(extfs_delete_mount.vcb == 128);
+    restored(); WriteMacInt32(VCB_QHEAD, 0);
+    for (unsigned left = EXTFS_DELETE_RESTORE_ATTEMPTS; left--;) refused(left);
+    walks = queue_head_reads;
+    WriteMacInt32(VCB_QHEAD, 128); check(paramErr, false);                      // exhausted: fail closed
+    assert(queue_head_reads == walks && extfs_delete_mount.vcb == 0);
     printf("PASS: %u actual producer cases, Pascal frame and busy-result mutation control\n", checks);
     assert(unlink(path.c_str()) == 0);
 }
