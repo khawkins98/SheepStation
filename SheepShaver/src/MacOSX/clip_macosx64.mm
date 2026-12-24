@@ -851,12 +851,16 @@ static NSData *ConvertImageToPICT(NSImage *image) {
 	if (bufSize > 0) {
 		uint8_t *buf = (uint8_t *)malloc(bufSize);
 
-		long pictSize = ConvertRGBAToPICT(buf, bufSize, rgba, width, height);
+		// A large host image can ask for hundreds of MB; with no buffer the
+		// converter would write through NULL, so offer no PICT flavour instead.
+		if (buf != NULL) {
+			long pictSize = ConvertRGBAToPICT(buf, bufSize, rgba, width, height);
 
-		if (pictSize > 0)
-			pictData = [NSData dataWithBytes:buf length:pictSize];
+			if (pictSize > 0)
+				pictData = [NSData dataWithBytes:buf length:pictSize];
 
-		free(buf);
+			free(buf);
+		}
 	}
 
 	[bitmap release];

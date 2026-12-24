@@ -263,7 +263,6 @@ disk-repair-test:
 	python3 tools/tests/test_disk_repair_debug_source.py
 	python3 tools/tests/test_disk_repair_memory.py
 
-# Range admission for disk/floppy Prime requests (src/include/prime_range.h). Offline, no assets.
 # Checked INT32 / trailing-whitespace handling for prefs text (src/include/prefs_parse.h). Offline.
 .PHONY: prefs-parse-test
 prefs-parse-test:
@@ -271,6 +270,7 @@ prefs-parse-test:
 	$(CXX) -std=c++17 -Wall -Isrc/include -o $(HOST_TEST_BIN_DIR)/prefs_parse_test src/prefs_parse_test.cpp
 	$(HOST_TEST_BIN_DIR)/prefs_parse_test
 
+# Range admission for disk/floppy Prime requests (src/include/prime_range.h). Offline, no assets.
 .PHONY: prime-range-test
 prime-range-test:
 	@mkdir -p $(HOST_TEST_BIN_DIR)

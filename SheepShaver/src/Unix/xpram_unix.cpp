@@ -49,9 +49,10 @@ using std::string;
  *  here and a teardown path may re-enter on a thread that was interrupted
  *  inside a save; a lock could deadlock there.
  *
- *  Bounds of this change: a target that is a symlink is still written in
- *  place (rename would replace the user's link with a regular file), now with
- *  the same error checks.  The containing directory is not fsynced, so a
+ *  Bounds of this change: a target that is a symlink, or an existing file in
+ *  a directory that refuses new files, is still written in place (rename would
+ *  replace the user's link, or cannot run at all), now with the same error
+ *  checks.  The containing directory is not fsynced, so a
  *  power loss right after the rename may still surface the previous image.
  *  Readers of XPRAM[] on other threads are not synchronised here; the image
  *  is copied once up front so one save writes one consistent-length buffer.
@@ -63,7 +64,15 @@ static bool write_xpram_file(const char *path)
 
 	struct stat st;
 	const bool exists = lstat(path, &st) == 0;
-	const bool in_place = exists && S_ISLNK(st.st_mode);
+	bool in_place = exists && S_ISLNK(st.st_mode);
+
+	// A target the user made read-only stays pinned: the old in-place open
+	// failed on it, and rename() would silently replace it because rename
+	// needs only directory permission.
+	if (exists && !in_place && access(path, W_OK) != 0) {
+		fprintf(stderr, "WARNING: Unable to save %s (%s)\n", path, strerror(errno));
+		return false;
+	}
 
 	static std::atomic<unsigned> save_serial(0);
 	string tmp_path;
@@ -79,6 +88,14 @@ static bool write_xpram_file(const char *path)
 			// Left behind by an earlier process that had this pid and died mid-save.
 			unlink(tmp_path.c_str());
 			fd = open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+		}
+		if (fd < 0 && exists && (errno == EACCES || errno == EPERM || errno == EROFS)) {
+			// Writable file in a directory we cannot create in: the old
+			// in-place save worked there, so keep it working (without the
+			// atomicity) rather than never persisting again.
+			in_place = true;
+			tmp_path.clear();
+			fd = open(path, O_WRONLY);
 		}
 	}
 	if (fd < 0) {
