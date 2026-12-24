@@ -3116,12 +3116,17 @@ dependencies = [
 name = "sheepstation-core"
 version = "1.0.0"
 dependencies = [
+ "cc",
  "dirs",
  "libc",
  "md-5",
+ "png 0.17.16",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
+ "url",
+ "zip",
 ]
 
 [[package]]
@@ -3165,7 +3170,6 @@ dependencies = [
 name = "silicon-sheep"
 version = "1.0.0"
 dependencies = [
- "cc",
  "dirs",
  "libc",
  "md-5",

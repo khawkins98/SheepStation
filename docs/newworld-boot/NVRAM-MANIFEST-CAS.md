@@ -5,7 +5,7 @@
 Part of [#2681](https://github.com/khawkins98/NewSheep/issues/2681). This metadata prerequisite provides cooperative host-side library
 transactions. It does not implement full-state archive/restore, native guest
 persistence, factory defaults, or production engine bindings. The sources are
-`SheepStation/src-tauri/src/manifest_store.rs` and `profile_policy.rs`.
+`SheepStation/core/src/manifest_store.rs` and `profile_policy.rs`.
 
 ## Read and commit contract
 

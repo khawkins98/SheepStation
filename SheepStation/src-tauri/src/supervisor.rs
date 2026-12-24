@@ -631,6 +631,7 @@ pub(crate) fn build_newworld_boot_command_with_transport(
     validate_newworld_env_vars(env_vars)?;
     let profile_name = selected_product_profile(false, env_vars)?;
     native_launcher::build_direct_managed_command(
+        crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
@@ -693,6 +694,7 @@ pub(crate) fn build_native_newworld_command_with_transport(
     let slave = target.or(exchange);
     let slave_removable = exchange.is_some();
     native_launcher::build_direct_managed_command(
+        crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
@@ -907,6 +909,7 @@ pub(crate) fn build_newworld_persistent_boot_command_with_transport(
     let profile_name = selected_product_profile(false, env_vars)?;
     let bootpath = ofci_bootpath(partition);
     native_launcher::build_direct_managed_command(
+        crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
@@ -1241,7 +1244,7 @@ pub(crate) fn allocate_supervisor_run_id(next_run_id: &AtomicU64) -> u64 {
     next_run_id.fetch_add(1, Ordering::Relaxed)
 }
 
-pub(crate) const SAMEPID_RESTART_RECEIPT: &str = "[RESTART] machine reset/rebind complete";
+pub(crate) use sheepstation_core::SAMEPID_RESTART_RECEIPT;
 /// Technical: #3360 / #3411 / #3507: on an authentic same-PID NewWorld guest Restart,
 /// the emulator process preserves its PID, host leases (`StorageLock`), and `VncReservation`, resetting
 /// memory and device registers in-process and logging `[RESTART] machine reset/rebind complete`.
@@ -1326,12 +1329,7 @@ pub(crate) struct TargetSupport {
 }
 
 #[cfg(target_os = "macos")]
-extern "C" {
-    pub(crate) fn ns_host_power_watch_start(
-        callback: extern "C" fn(libc::c_int, *mut libc::c_void),
-        ctx: *mut libc::c_void,
-    ) -> libc::c_int;
-}
+pub(crate) use sheepstation_core::host_power::start_watch as ns_host_power_watch_start;
 
 pub(crate) struct AppState {
     pub(crate) running: Mutex<HashMap<String, RunningVm>>,
@@ -3136,6 +3134,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     .map_err(|detail| format!("Cannot start in New Classic: {detail}"))?;
             }
             system_architecture::build_newclassic_boot_command_with_transport(
+                crate::acceptance_cli::console_owner_pid(),
                 &emulator,
                 system,
                 &vm_dir,

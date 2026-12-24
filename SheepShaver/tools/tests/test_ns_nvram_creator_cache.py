@@ -73,6 +73,7 @@ FILES = {
     "SheepStation/src-tauri/Cargo.toml": "[package]\nname = \"silicon-sheep\"\n",
     "SheepStation/src-tauri/Cargo.lock": "version = 4\n",
     "SheepStation/src-tauri/tauri.conf.json": "{}\n",
+    "SheepStation/core/build.rs": "fn main() {}\n",
     "SheepStation/src-tauri/build.rs": "fn main() {}\n",
     "SheepStation/src-tauri/src/main.rs": "fn main() {}\n",
     "SheepShaver/src/include/nvram_store.h": "// header\n",
@@ -344,7 +345,7 @@ class FreshnessTests(Fixture):
             self.creator_path(module)
 
     def test_stale_binary_refused_for_build_rs_and_shared_cpp_sources(self):
-        build_rs = self.repo / "SheepStation/src-tauri/build.rs"
+        build_rs = self.repo / "SheepStation/core/build.rs"
         cpp = self.repo / "SheepShaver/src/Unix/nvram_store_unix.cpp"
         header = self.repo / "SheepShaver/src/include/nvram_store.h"
         build_rs.write_text(
@@ -386,13 +387,14 @@ class KeyCoverageTests(unittest.TestCase):
         return {REPO / p.decode() for p in out.split(b"\0") if p}
 
     def build_rs_closure(self):
-        app = REPO / "SheepStation/src-tauri"
+        app = REPO / "SheepStation/core"
         text = (app / "build.rs").read_text()
         src = REPO / "SheepShaver/src"
         include = src / "include"
         start = [src / s for s in re.findall(r'"((?:Unix|machine)/[\w./]+\.(?:cpp|hpp|h))"', text)]
         start += [src / "Unix" / h for h in re.findall(r'"(nvram_[\w]+\.hpp)"', text)]
         self.assertGreater(len(start), 5, "build.rs source list not recognised; update this test")
+        start += [app / name for name in re.findall(r'\.file\("(src/[\w./]+\.(?:c|mm))"\)', text)]
         seen, queue = set(), list(start)
         while queue:
             path = queue.pop()
@@ -426,7 +428,7 @@ class KeyCoverageTests(unittest.TestCase):
         module = load_native_nvram()
         app = REPO / "SheepStation/src-tauri"
         tracked = {p.resolve() for p in module.creator_source_files(app)}
-        expected = self.build_rs_closure() | {(app / "build.rs").resolve()}
+        expected = self.build_rs_closure() | {app / "build.rs", app.parent / "core/build.rs"}
         missing = sorted(str(p.relative_to(REPO)) for p in expected if p.resolve() not in tracked)
         self.assertEqual(missing, [], "creator inputs missing from native_nvram.creator_source_files")
 

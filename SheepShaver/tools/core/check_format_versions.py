@@ -63,7 +63,7 @@ class FormatSpec:
 FORMAT_SPECS: tuple[FormatSpec, ...] = (
     FormatSpec(
         format_id="vms_json_schema",
-        source_path="SheepStation/src-tauri/src/manifest_store.rs",
+        source_path="SheepStation/core/src/manifest_store.rs",
         pattern=r"e\.schema\s*!=\s*(\d+)",
         expected="2",
         row_prefix=ROW_VMS,
@@ -111,7 +111,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="nvram_ownership_intent_magic_rs",
-        source_path="SheepStation/src-tauri/src/nvram_ownership.rs",
+        source_path="SheepStation/core/src/nvram_ownership.rs",
         pattern=r'bytes\[\.\.8\]\.copy_from_slice\(b"([A-Z0-9]+)"\)',
         expected="NSNVI001",
         row_prefix=ROW_NVRAM_INTENT,
@@ -120,7 +120,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="nvram_ownership_json_schema_rs",
-        source_path="SheepStation/src-tauri/src/nvram_ownership.rs",
+        source_path="SheepStation/core/src/nvram_ownership.rs",
         pattern=r'if self\.schema != (\d+)\s*\|\|\s*self\.provenance != "explicit-new-vm-v1"',
         expected="1",
         row_prefix=ROW_NVRAM_JSON,
@@ -156,7 +156,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="nvram_reset_plan_schema_rs",
-        source_path="SheepStation/src-tauri/src/nvram_reset.rs",
+        source_path="SheepStation/core/src/nvram_reset.rs",
         pattern=r"if plan\.schema != (\d+)\s*\|\|\s*plan\.profile != id",
         expected="1",
         row_prefix=ROW_NVRAM_RESET,
@@ -165,7 +165,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="profile_policy_plan_schema_rs",
-        source_path="SheepStation/src-tauri/src/profile_policy.rs",
+        source_path="SheepStation/core/src/profile_policy.rs",
         pattern=r"if plan\.schema != (\d+)",
         expected="1",
         row_prefix=ROW_NVRAM_RESET,
@@ -204,7 +204,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="software_update_schema",
-        source_path="SheepStation/src-tauri/src/software_update.rs",
+        source_path="SheepStation/core/src/software_update.rs",
         pattern=r"pub const SCHEMA:\s*u32\s*=\s*(\d+);",
         expected="2",
         row_prefix=ROW_SOFTWARE_UPDATE,
@@ -214,7 +214,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="guest_tools_schema_rs",
-        source_path="SheepStation/src-tauri/src/guest_tools.rs",
+        source_path="SheepStation/core/src/guest_tools.rs",
         pattern=r'pub const SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-guest-tools/1",
         row_prefix=ROW_GUEST_TOOLS,
@@ -224,7 +224,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="guest_tools_bundle_schema_rs",
-        source_path="SheepStation/src-tauri/src/guest_tools.rs",
+        source_path="SheepStation/core/src/guest_tools.rs",
         pattern=r'pub const BUNDLE_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-guest-tools-bundle/1",
         row_prefix=ROW_GUEST_TOOLS,
@@ -233,7 +233,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="guest_tools_stamp_schema_rs",
-        source_path="SheepStation/src-tauri/src/guest_tools.rs",
+        source_path="SheepStation/core/src/guest_tools.rs",
         pattern=r'const STAMP_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-guest-tools-stamp/1",
         row_prefix=ROW_GUEST_TOOLS,
@@ -271,7 +271,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="snapshot_format_version_rs",
-        source_path="SheepStation/src-tauri/src/snapshots.rs",
+        source_path="SheepStation/core/src/snapshots.rs",
         pattern=r"pub const SNAPSHOT_FORMAT_VERSION:\s*u32\s*=\s*(\d+);",
         expected="1",
         row_prefix=ROW_SNAPSHOT,
@@ -321,7 +321,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="pdf_converter_schema_version",
-        source_path="SheepStation/src-tauri/src/printer.rs",
+        source_path="SheepStation/core/src/printer.rs",
         pattern=r"if manifest\.schema_version\s*!=\s*(\d+)",
         expected="1",
         row_prefix=ROW_PDF_CONVERTER,
@@ -339,7 +339,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="mac_pointer_schema_rs",
-        source_path="SheepStation/src-tauri/src/mac_pointer.rs",
+        source_path="SheepStation/core/src/mac_pointer.rs",
         pattern=r'pub const MAC_POINTER_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-mac-pointer/1",
         row_prefix=ROW_MAC_POINTER,

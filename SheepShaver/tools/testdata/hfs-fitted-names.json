@@ -3,7 +3,7 @@
     "ONE rule, two implementations, held together by this table.",
     "",
     "Shortening a filename to what classic Mac OS will take is implemented twice:",
-    "SheepStation/src-tauri/src/volumes.rs::hfs_fitted_name (Rust, because it also",
+    "SheepStation/core/src/volumes.rs::hfs_fitted_name (Rust, because it also",
     "renames the user's own files for the interactive drop and put-back paths) and",
     "SheepShaver/tools/install-hfs-tree.py::_fitted_name (Python, because `sheep",
     "stage` is a Python CLI the app shells out to). Neither can call the other's",

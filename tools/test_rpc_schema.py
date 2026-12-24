@@ -23,8 +23,8 @@ TARGET_RELPATHS = (
     "SheepShaver/src/Unix/rpc.h",
     "SheepShaver/src/include/console_frame.h",
     "SheepShaver/e2e/sse2e/_rpc_schema.py",
-    "SheepStation/src-tauri/src/rpc_client.rs",
-    "SheepStation/src-tauri/src/console_frame.rs",
+    "SheepStation/core/src/rpc_client.rs",
+    "SheepStation/core/src/console_frame.rs",
 )
 
 
@@ -64,12 +64,12 @@ class RpcSchemaGenerationTests(unittest.TestCase):
                 "SheepShaver/src/Unix/rpc.h": lambda s: s + "\n// simulated drift\n",
                 "SheepShaver/src/include/console_frame.h": lambda s: s + "\n// simulated drift\n",
                 "SheepShaver/e2e/sse2e/_rpc_schema.py": lambda s: s + "\n# simulated drift\n",
-                "SheepStation/src-tauri/src/rpc_client.rs": lambda s: s.replace(
+                "SheepStation/core/src/rpc_client.rs": lambda s: s.replace(
                     "pub const METHOD_UI_SNAPSHOT: i32 = 17;",
                     "pub const METHOD_UI_SNAPSHOT: i32 = 999;",
                     1,
                 ),
-                "SheepStation/src-tauri/src/console_frame.rs": lambda s: s.replace(
+                "SheepStation/core/src/console_frame.rs": lambda s: s.replace(
                     "pub const CONSOLE_FRAME_VERSION: u64 = 1;",
                     "pub const CONSOLE_FRAME_VERSION: u64 = 99;",
                     1,

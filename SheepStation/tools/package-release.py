@@ -118,7 +118,7 @@ def find_unar(override: Path | None = None) -> Path:
 
 # The string `ns_newsheep_engine_marker` puts in every NewSheep build
 # (SheepShaver/src/Unix/user_strings_unix.cpp); the app looks for the same prefix
-# (src-tauri/src/engine_identity.rs). Refusing to bundle a binary without it means a release app
+# (core/src/engine_identity.rs). Refusing to bundle a binary without it means a release app
 # can never warn about its own built-in engine.
 ENGINE_MARKER = b"NewSheep-Engine-Marker/"
 
@@ -1409,7 +1409,7 @@ def bundle_macho_problems(app: Path, inspector: Callable[[Path], MachO] = inspec
 # build-release.sh and again at staging time when packaging the checkout's own build.
 
 # Added by `user_strings_unix.cpp` only under ENABLE_SHEEPSSL (#3754); the app reads the same
-# prefixes (src-tauri/src/engine_identity.rs) to offer the tri-state setting and report what
+# prefixes (core/src/engine_identity.rs) to offer the tri-state setting and report what
 # Automatic currently does.
 SHEEPSSL_CAPABILITY = b"NewSheep-Engine-Capability/sheepssl/2"
 SHEEPSSL_AUTO_MARKERS = (
@@ -2875,7 +2875,7 @@ def build(overlay_path: Path, env: dict[str, str] | None = None) -> None:
     print("+ " + " ".join(argv), flush=True)
     if subprocess.run(argv, cwd=APP_ROOT, env=merged_env).returncode != 0:
         raise PackagingError("tauri build failed")
-    bridge_argv = ["cargo", "build", "--release", "--bin", MCP_BRIDGE_NAME]
+    bridge_argv = ["cargo", "build", "--locked", "--release", "-p", "sheepstation-core", "--bin", MCP_BRIDGE_NAME]
     print("+ " + " ".join(bridge_argv), flush=True)
     if subprocess.run(bridge_argv, cwd=APP_ROOT / "src-tauri", env=merged_env).returncode != 0:
         raise PackagingError(f"cargo build for {MCP_BRIDGE_NAME} failed")

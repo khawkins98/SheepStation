@@ -7,7 +7,7 @@ longer get. This module is the one place those lanes turn it on.
 
 Contract (technical):
   * Creation and launch admission belong to the shared Rust creator, `silicon-sheep
-    --nvram-exec` (SheepStation/src-tauri/src/nvram_cli.rs). `wrap()` re-runs the whole
+    --nvram-exec` (SheepStation/core/src/nvram_cli.rs). `wrap()` re-runs the whole
     runner as that creator's child, so every launch in one run uses the same device and the
     bundle lease is held continuously. Nothing here writes creation records, Store bytes or
     PRAM values; the engine formats genesis and the guest authors its own defaults.
@@ -105,13 +105,16 @@ class CreatorState:
 
 
 def build_rs_cpp_inputs(creator_sources: Path) -> list[Path]:
-    """Shared C++ NVRAM sources and headers declared by `build.rs` and their `#include` closure.
+    """Track native dependencies wherever the app or its core library builds them."""
+    return [
+        source
+        for crate in (creator_sources, creator_sources.parent / "core")
+        for source in _crate_native_inputs(crate)
+    ]
 
-    Derived from `SheepStation/src-tauri/build.rs` rather than duplicating a static file list,
-    so adding or modifying a shared C++ owner or header keeps Cargo's `rerun-if-changed` inputs
-    and creator freshness in sync. Returns `[]` when `build.rs` or its C++ root is absent
-    (for example in minimal unit-test fixtures).
-    """
+
+def _crate_native_inputs(creator_sources: Path) -> list[Path]:
+    """Follow quoted includes from both shared engine and crate-local translation units."""
     build_rs = creator_sources / "build.rs"
     if not build_rs.is_file():
         return []
@@ -131,6 +134,10 @@ def build_rs_cpp_inputs(creator_sources: Path) -> list[Path]:
     start += [
         cpp_root / "Unix" / header
         for header in re.findall(r'"(nvram_[\w-]+\.(?:h|hh|hpp|hxx))"', text)
+    ]
+    start += [
+        creator_sources / rel
+        for rel in re.findall(r'"(src/[\w./-]+\.(?:c|cc|cpp|cxx|m|mm))"', text)
     ]
     seen: set[Path] = set()
     ordered: list[Path] = []
@@ -180,8 +187,8 @@ def creator_state() -> CreatorState:
     only when the lane would accept the same binary.
 
     Pure: reads file metadata, raises nothing. Staleness compares the binary's mtime with the
-    Rust sources, Cargo.toml, Cargo.lock, build.rs, and the shared C++ NVRAM sources/headers
-    declared in build.rs; it does NOT cover the frontend bundle the release build embeds, and an
+    workspace Rust sources, manifests, lockfile, both build scripts and native inputs including
+    shared NVRAM headers. It does NOT cover the frontend bundle the release build embeds. An
     $NS_NVRAM_CREATOR override is trusted as given (the caller named that binary on purpose).
     """
     overridden = bool(os.environ.get(CREATOR_ENV))

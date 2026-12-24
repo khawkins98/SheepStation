@@ -43,7 +43,7 @@ class LintCase(unittest.TestCase):
             allowlist.write_text(allow)
             return lint.check(src, allowlist)
 
-    def test_core_cannot_borrow_a_shell_exception(self):
+    def test_shell_cannot_borrow_a_core_exception(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             shell = repo / "SheepStation/src-tauri/src"
@@ -52,13 +52,14 @@ class LintCase(unittest.TestCase):
                 root.mkdir(parents=True)
                 (root / "lib.rs").write_text(
                     "#[test] fn once() { TransitionLease::acquire(&d).unwrap(); }")
+            (shell / "main.rs").touch()
             allow = repo / "allow.tsv"
-            allow.write_text("lib.rs\tonce\t1\tshell negative control\n")
+            allow.write_text("lib.rs\tonce\t1\tcore negative control\n")
             errors = io.StringIO()
-            with patch.object(lint, "REPO", repo), patch.object(lint, "SOURCE", shell), \
+            with patch.object(lint, "REPO", repo), patch.object(lint, "SOURCE", core), \
                     contextlib.redirect_stderr(errors):
                 self.assertEqual(lint.main(["--allowlist", str(allow)]), 1)
-            self.assertIn("core/lib.rs", errors.getvalue())
+            self.assertIn("shell/lib.rs", errors.getvalue())
 
     def test_isolated_worker_and_wrapper_pass(self):
         self.assertEqual(self.run_lint({"store.rs": WORKER}), [])

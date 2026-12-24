@@ -314,7 +314,7 @@ ALLOWLIST: dict[str, tuple[int | None, str]] = {
         1, "comment: #1370 evidence citation"),
     "SheepShaver/tools/sheeplib/media.py": (1, "comment: disk-size evidence citation"),
     "SheepShaver/tools/sheeplib/preformat.py": (1, "docstring: #2640 evidence citation"),
-    "SheepStation/src-tauri/src/vm.rs": (1, "doc comment: disk-size evidence citation"),
+    "SheepStation/core/src/vm.rs": (1, "doc comment: disk-size evidence citation"),
 }
 
 

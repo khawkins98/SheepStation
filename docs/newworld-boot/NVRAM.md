@@ -96,7 +96,7 @@ and has no backing. Details:
 | DurableFlash | Owns the chip model, the Store, the context digest and layout-2 payload | `SheepShaver/src/Unix/nvram_durable_flash.cpp` | [NVRAM-DURABLE-FLASH](NVRAM-DURABLE-FLASH.md) |
 | Bank checkpoint | Protects the bank page, routes byte MMIO, persists whole images on a worker, drains at exit | `SheepShaver/src/Unix/nvram_bank_checkpoint.cpp` | [NVRAM-BANK-CHECKPOINT](NVRAM-BANK-CHECKPOINT.md) |
 | Store v1 | Versioned envelope; `state.v1`/`previous.v1` atomic publication under `owner.lock` | `nvram_image.cpp`, `Unix/nvram_store_unix.cpp` | [NVRAM-STORE-V1](NVRAM-STORE-V1.md) |
-| App ownership | Device identity, creation records, `TransitionLease`, FD inheritance | `SheepStation/src-tauri/src/nvram_ownership.rs` | [NVRAM-PRODUCT-OWNERSHIP](NVRAM-PRODUCT-OWNERSHIP.md) |
+| App ownership | Device identity, creation records, `TransitionLease`, FD inheritance | `SheepStation/core/src/nvram_ownership.rs` | [NVRAM-PRODUCT-OWNERSHIP](NVRAM-PRODUCT-OWNERSHIP.md) |
 | Library publication | Manifest CAS, policy migration, recovery barriers | `manifest_store.rs`, `profile_policy.rs` | [NVRAM-MANIFEST-CAS](NVRAM-MANIFEST-CAS.md) |
 | Cold recovery | Host-only inspection and keep-current archive/resume; **not a reset** | `SheepShaver/src/Unix/nvram_recovery_owner.cpp` | [NVRAM-COLD-RECOVERY](NVRAM-COLD-RECOVERY.md) |
 | Full-state archive/restore | Private bundle archive/restore owner ([#2725](https://github.com/khawkins98/NewSheep/issues/2725)) | `Unix/nvram_full_state_owner.cpp`, `full_state.rs` | *no dedicated doc yet*; source comments |

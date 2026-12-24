@@ -117,6 +117,7 @@ from sse2e import (  # noqa: E402
     volumes,
     waits,
 )
+from sse2e.rust_witness import run_rust_witness  # noqa: E402
 from sse2e.disk import copy_pristine  # noqa: E402
 from sse2e.driver import UiDriver  # noqa: E402
 from sse2e.session import (  # noqa: E402
@@ -3325,45 +3326,22 @@ def _run_s5_launcher_geometry_and_r100_witnesses(leg_dir: Path) -> dict[str, Any
             "post_r100_default_screen": after_r100_def["profile"]["screen"],
         }
 
-    # 2. Targeted Rust unit/integration tests in SheepStation/src-tauri.
-    rust_filters = (
-        "sheepstation_adapter_persistence_downgrade_and_policy_v0_migration",
-        "per_adapter_geometry_retention_validation_and_safe_mode_fallback",
-        "duplicate_profile_preserves_sheepstation_adapter_remember_and_geometries",
-        "snapshot_graphics_adapter_and_capability_compat_with_legacy_v1_fixture",
-        "test_graphics_adapter_atomic_save_remember_legacy_toggle_repair_and_suspended_block",
-        "test_prelaunch_snapshot_compat_refuses_without_deleting_snapshot_or_creating_overlays",
-        "rage128_can_follow_but_r100_stays_fixed",
-        "restore_config_fields_restores_sheepstation_adapter_remember_and_geometries",
-        "build_guest_status_inputs_enables_dynamic_resize_for_sheepstation_and_blocks_r100_or_conflict",
-        "sheepvm_import_never_infers_sheepstation_and_falls_back_on_oversized_geometry",
-    )
-    rust_results: dict[str, Any] = {}
-    for filt in rust_filters:
-        proc = subprocess.run(
-            ["cargo", "test", "--locked", filt, "--", "--exact", "--nocapture"],
-            cwd=REPO / "SheepStation" / "src-tauri",
-            capture_output=True,
-            text=True,
-            timeout=180,
+    # 2. Targeted Rust tests span both the desktop executable and the core library.
+    rust_results = {
+        name.rsplit("::", 1)[-1]: {"passed": run_rust_witness(REPO, name)}
+        for name in (
+            "vm::tests::system_disk_file_name_tests::sheepstation_adapter_persistence_downgrade_and_policy_v0_migration",
+            "vm::tests::system_disk_file_name_tests::per_adapter_geometry_retention_validation_and_safe_mode_fallback",
+            "vm::tests::system_disk_file_name_tests::duplicate_profile_preserves_sheepstation_adapter_remember_and_geometries",
+            "snapshots::tests::snapshot_graphics_adapter_and_capability_compat_with_legacy_v1_fixture",
+            "main_tests::tests::test_graphics_adapter_atomic_save_remember_legacy_toggle_repair_and_suspended_block",
+            "main_tests::tests::test_prelaunch_snapshot_compat_refuses_without_deleting_snapshot_or_creating_overlays",
+            "main_tests::rage128_can_follow_but_r100_stays_fixed",
+            "full_state::tests::restore_config_fields_restores_sheepstation_adapter_remember_and_geometries",
+            "guest_settings::tests::build_guest_status_inputs_enables_dynamic_resize_for_sheepstation_and_blocks_r100_or_conflict",
+            "sheepvm_import::tests::sheepvm_import_never_infers_sheepstation_and_falls_back_on_oversized_geometry",
         )
-        # Fallback without --exact because module path prefixes test names in cargo test.
-        if proc.returncode != 0 or "1 passed;" not in proc.stdout:
-            proc = subprocess.run(
-                ["cargo", "test", "--locked", filt, "--", "--test-threads=1"],
-                cwd=REPO / "SheepStation" / "src-tauri",
-                capture_output=True,
-                text=True,
-                timeout=180,
-            )
-        if proc.returncode != 0 or "0 failed" not in proc.stdout or "passed;" not in proc.stdout:
-            raise RuntimeError(
-                f"Rust test {filt} failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
-            )
-        m_pass = re.search(r"test result: ok\. (\d+) passed;", proc.stdout)
-        if not m_pass or int(m_pass.group(1)) < 1:
-            raise RuntimeError(f"Rust test {filt} matched 0 tests:\n{proc.stdout}")
-        rust_results[filt] = {"passed": int(m_pass.group(1))}
+    }
 
     # 3. Targeted Vitest frontend tests (adapter picker, R100 retention, geometry/pref policy).
     vitest_proc = subprocess.run(

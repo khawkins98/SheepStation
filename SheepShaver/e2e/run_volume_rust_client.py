@@ -9,7 +9,7 @@ packaged app actually uses. That is precisely the structure by which #1003 shipp
 feature that was dead in the built `.app` behind 689 green tests: its gates invoked
 `sheep` from the worktree, never the artifact a user runs.
 
-A framing mistake in `SheepStation/src-tauri/src/rpc_client.rs` -- a byte length that
+A framing mistake in `SheepStation/core/src/rpc_client.rs` -- a byte length that
 counts a NUL, a type tag in the wrong order -- does not fail one call cleanly. It
 DESYNCHRONISES the connection, and SheepStation's supervisor keeps that one socket for
 the life of the VM, shared with the Console's live-stats channel. So this walks four

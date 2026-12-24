@@ -30,7 +30,7 @@ Debian 13 ARM64 VM ([provision.py](../../SheepShaver/tools/unclassic/debian/prov
 
 ### SheepStation End-User Flow
 
-1. Open **SheepStation Settings -> UnClassic Linux Runtime** and click **Install Linux Runtime** to download and SHA-256-verify the runtime bundle (`unclassic-runtime.json`) into `~/Library/Application Support/SheepStation/tools/unclassic/` ([unclassic_runtime.rs](../../SheepStation/src-tauri/src/unclassic_runtime.rs)). (You can also install it inline from **Mac Settings -> UnClassic**.)
+1. Open **SheepStation Settings -> UnClassic Linux Runtime** and click **Install Linux Runtime** to download and SHA-256-verify the runtime bundle (`unclassic-runtime.json`) into `~/Library/Application Support/SheepStation/tools/unclassic/` ([unclassic_runtime.rs](../../SheepStation/core/src/unclassic_runtime.rs)). (You can also install it inline from **Mac Settings -> UnClassic**.)
 2. Choose UnClassic during Setup Assistant for a new **Mac OS 9.2.2** VM, or enable **UnClassic** while stopped in **Mac Settings -> UnClassic** on an installed separate-disk **Mac OS 9.2.2** New World profile (`native-separate-v1`, **Coherent Memory**, automatic `v02.28` ROM, and **`>= 128 MB`** RAM) ([unclassic_mac.rs](../../SheepStation/src-tauri/src/unclassic_mac.rs)). Only one UnClassic Mac may run at a time (they share the runtime's writable Debian image), and `UnClassic` occupies device 1 when no CD/DVD, Exchange disk, or `Finish Installation` disc uses that slot.
 3. Open apps from the **UnClassic** volume (or copied Startup Disk shortcuts, which work even when another CD/Exchange disk occupies slot 1) and install additional Flathub apps through **Software Center** (install/remove prompts require native host confirmation via Tauri).
 

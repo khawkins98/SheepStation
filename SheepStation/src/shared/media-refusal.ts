@@ -6,7 +6,7 @@ import { projectFileUrl } from "./project-links.ts";
  *
  * Technical: `preflight_newworld_media` surfaces `sheep rom-from-media` stderr verbatim
  * (SheepShaver/tools/sheeplib/rom_media.py and rom-from-media.py), plus the host-capacity
- * refusal from `check_native_system_capacity` in src-tauri/src/vm.rs. Those strings name MD5s,
+ * refusal from `check_native_system_capacity` in core/src/vm.rs. Those strings name MD5s,
  * NanoKernel families ("v02.28"), HFS signatures and "blessed System Folder".
  *
  * Plain: someone who picked a Mac OS 8.6 CD, a game disc or a half-downloaded file was told

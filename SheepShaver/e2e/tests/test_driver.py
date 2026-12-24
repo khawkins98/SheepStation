@@ -189,7 +189,7 @@ LAYERS = {
         "media_preflight modal_alert modifier_fidelity mountseq native_nvram native_phase_map newworld "
         "nvram_storage observe offline_guard persistence phase_attempt phase_profile ports "
         "process_census q1a_review_handshake qemu_key_client qemu_simpletrace_evidence "
-        "qemu_ui qmp_frame_evidence repair rpc runner session sfx_capsule shutdown_wait "
+        "qemu_ui qmp_frame_evidence repair rpc runner rust_witness session sfx_capsule shutdown_wait "
         "siliconsheep system_alert uidump visual_evidence vm_policy vnc volumes wp3_phase "
     ).split(),
     2: (

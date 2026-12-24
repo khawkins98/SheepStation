@@ -4,7 +4,7 @@
 
 Part of [#2681](https://github.com/khawkins98/NewSheep/issues/2681). This is an unexposed product contract, not guest persistence or
 hardware acceptance. The Rust implementation is
-`SheepStation/src-tauri/src/nvram_ownership.rs`. Existing profiles do not acquire
+`SheepStation/core/src/nvram_ownership.rs`. Existing profiles do not acquire
 NVRAM identity automatically. Profile names, Unicode folder IDs and paths are
 not device identity. No production creation or inherited-FD launch is enabled.
 

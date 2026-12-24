@@ -108,7 +108,7 @@ class FormatVersionCheckTests(unittest.TestCase):
     def test_version_drift_without_doc_updates_fails(self):
         mutations = (
             (
-                "SheepStation/src-tauri/src/snapshots.rs",
+                "SheepStation/core/src/snapshots.rs",
                 "pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;",
                 "pub const SNAPSHOT_FORMAT_VERSION: u32 = 2;",
                 "snapshot_format_version_rs",
@@ -120,7 +120,7 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "snapshot_nvram_section_schema_version",
             ),
             (
-                "SheepStation/src-tauri/src/software_update.rs",
+                "SheepStation/core/src/software_update.rs",
                 "pub const SCHEMA: u32 = 2;",
                 "pub const SCHEMA: u32 = 3;",
                 "software_update_schema",
@@ -150,25 +150,25 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "guest_tools_bundle_schema_py",
             ),
             (
-                "SheepStation/src-tauri/src/nvram_ownership.rs",
+                "SheepStation/core/src/nvram_ownership.rs",
                 'bytes[..8].copy_from_slice(b"NSNVI001");',
                 'bytes[..8].copy_from_slice(b"NSNVI002");',
                 "nvram_ownership_intent_magic_rs",
             ),
             (
-                "SheepStation/src-tauri/src/nvram_reset.rs",
+                "SheepStation/core/src/nvram_reset.rs",
                 "if plan.schema != 1 || plan.profile != id",
                 "if plan.schema != 2 || plan.profile != id",
                 "nvram_reset_plan_schema_rs",
             ),
             (
-                "SheepStation/src-tauri/src/profile_policy.rs",
+                "SheepStation/core/src/profile_policy.rs",
                 "if plan.schema != 1",
                 "if plan.schema != 2",
                 "profile_policy_plan_schema_rs",
             ),
             (
-                "SheepStation/src-tauri/src/mac_pointer.rs",
+                "SheepStation/core/src/mac_pointer.rs",
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/1";',
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/2";',
                 "mac_pointer_schema_rs",
@@ -244,7 +244,7 @@ class FormatVersionCheckTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "base"], check=True, timeout=60)
 
             # Bump SNAPSHOT_FORMAT_VERSION without touching any docs -> diff coupling fails (all 3 docs)
-            snap_rs = root / "SheepStation/src-tauri/src/snapshots.rs"
+            snap_rs = root / "SheepStation/core/src/snapshots.rs"
             snap_rs.write_text(
                 snap_rs.read_text(encoding="utf-8").replace(
                     "pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;",

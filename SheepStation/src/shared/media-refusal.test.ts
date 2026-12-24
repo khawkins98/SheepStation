@@ -3,7 +3,7 @@ import { describeMediaRefusal } from "./media-refusal";
 
 // Each fixture is a message the backend actually produces today: rom-from-media output measured
 // 2026-10-19 against a Mac OS 8.6 CD, a 9.1 CD, a 9.0.4 CD, a game CD and a zero-filled file, and
-// the capacity strings from src-tauri/src/vm.rs.
+// the capacity strings from core/src/vm.rs.
 const WRONG_ROM =
   "sheep rom-from-media: Unsupported or ambiguous NewWorld ROM (MD5 1bf445c27513dba473cca51219184b07). "
   + "Use Mac OS 9.2.2 media with its v02.28 ROM, or explicitly supply an admitted v02.24, v02.27 or "

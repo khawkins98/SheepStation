@@ -60,7 +60,7 @@
     (`NS_GUEST_AGENT_ARM=1` + nonce), tagged `guest-cooperative` and refused as gate verdicts
     (`test_gate_verdict_boundaries.py`, `#163`; `docs/dev/W4-GUEST-AGENT-C2-RECEIPT.md`).
   - **In-app MCP server & Wave 5 wire-up (`#160`, `#161`, `#162`):** Tauri-free Rust MCP server in
-    `SheepStation/src-tauri/src/mcp/` (`0600` UDS + bundled `mcp-stdio-bridge` + `mcp-headless`)
+    `SheepStation/core/src/mcp/` (`0600` UDS + bundled `mcp-stdio-bridge` + `mcp-headless`)
     ships with Q1-Q3 defaults (off by default behind per-Mac **Allow automation (MCP)**, pairing
     tokens, Settings UI with per-capability consent keeping `share_screen` separate from
     `observe_ui`, audit log, revocation, and compile-time `mcp-dev-tools` exclusion). Wave 5 wired

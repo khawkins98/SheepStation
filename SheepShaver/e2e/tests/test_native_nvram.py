@@ -140,8 +140,13 @@ def test_creator_staleness_tracks_build_rs_and_shared_cpp_sources(tmp_path, monk
     core_manifest = core / "Cargo.toml"
     core_manifest.write_text("")
     core_build = core / "build.rs"
-    core_build.write_text("")
-    tracked = [core_rs, core_manifest, core_build, rs_file, cargo_toml, cargo_lock, build_rs,
+    core_build.write_text(build_rs.read_text() + '\nconst SHM: &str = "src/console_frame_shm.c";\n')
+    build_rs.write_text("fn main() { tauri_build::build() }")
+    shm = core / "src/console_frame_shm.c"
+    shm.write_text('#include "console_frame.h"\n')
+    shm_h = cpp_root / "include/console_frame.h"
+    shm_h.write_text("// shared layout\n")
+    tracked = [core_rs, core_manifest, core_build, shm, shm_h, rs_file, cargo_toml, cargo_lock, build_rs,
                owner_cpp, machine_cpp, archive_hpp, store_hpp, store_h, digest_hpp]
     for path in tracked:
         os.utime(path, (500, 500))
@@ -154,7 +159,7 @@ def test_creator_staleness_tracks_build_rs_and_shared_cpp_sources(tmp_path, monk
 
     assert native_nvram.creator_state().problem is None
 
-    for edited in (core_rs, core_manifest, core_build, build_rs, owner_cpp, machine_cpp, archive_hpp, store_hpp, store_h, digest_hpp):
+    for edited in tracked:
         os.utime(edited, (2000, 2000))
         state = native_nvram.creator_state()
         assert state.problem == "stale", f"expected stale after touching {edited}"

@@ -1210,6 +1210,7 @@ mod tests {
         );
 
         let managed_cmd = crate::native_launcher::build_direct_managed_command(
+            crate::acceptance_cli::console_owner_pid(),
             Path::new("/bin/SheepShaver"),
             "newworld-native-product-v0228",
             &dir,

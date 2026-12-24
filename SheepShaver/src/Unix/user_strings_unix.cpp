@@ -139,7 +139,7 @@ const char *GetString(int num)
  *
  *  SiliconSheep searches the emulator file's bytes for "NewSheep-Engine-Marker/" to tell a
  *  NewSheep build from an upstream or unrelated SheepShaver before using it
- *  (SheepStation/src-tauri/src/engine_identity.rs), and the release packager refuses to bundle
+ *  (SheepStation/core/src/engine_identity.rs), and the release packager refuses to bundle
  *  a binary without it (SheepStation/tools/package-release.py). Without a marker, an upstream
  *  SheepShaver found first on PATH would be used silently and the managed Mac OS 9.2.2 path
  *  would fail later at boot, with no hint that the engine was the cause.
@@ -159,7 +159,7 @@ extern "C" __attribute__((used)) const char ns_newsheep_engine_marker[] =
  *  SheepStation shows its per-Mac SheepSSL setting as unavailable when the engine was built
  *  without configure --with-sheepssl, instead of saving a setting that the engine would ignore
  *  (`[SHEEPSSL] state=off reason=not-built`). It finds this string the same static way it finds
- *  the engine marker above (SheepStation/src-tauri/src/engine_identity.rs), so it never runs an
+ *  the engine marker above (SheepStation/core/src/engine_identity.rs), so it never runs an
  *  unknown binary to ask. ENABLE_SHEEPSSL comes from config.h and is defined exactly when
  *  configure adds the bridge sources and the GnuTLS stack, so the marker cannot outlive them.
  *  It establishes "the bridge was compiled in", not that it is enabled or works on this host.

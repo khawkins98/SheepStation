@@ -7,13 +7,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 RPC_H = ROOT / 'SheepShaver/src/Unix/rpc.h'
 RPC_SERVER = ROOT / 'SheepShaver/src/Unix/rpc_server.cpp'
-RPC_CLIENT = ROOT / 'SheepStation/src-tauri/src/rpc_client.rs'
+RPC_CLIENT = ROOT / 'SheepStation/core/src/rpc_client.rs'
 UTILS_H = ROOT / 'SheepShaver/src/MacOSX/utils_macosx.h'
 UTILS_MM = ROOT / 'SheepShaver/src/MacOSX/utils_macosx.mm'
 VIDEO_SDL3 = ROOT / 'SheepShaver/src/SDL/video_sdl3.cpp'
 MAIN_RS = ROOT / 'SheepStation/src-tauri/src/main.rs'
-VM_RS = ROOT / 'SheepStation/src-tauri/src/vm.rs'
-FULL_STATE_RS = ROOT / 'SheepStation/src-tauri/src/full_state.rs'
+VM_RS = ROOT / 'SheepStation/core/src/vm.rs'
+FULL_STATE_RS = ROOT / 'SheepStation/core/src/full_state.rs'
 
 
 class TestSeamlessLiveToggleContracts(unittest.TestCase):

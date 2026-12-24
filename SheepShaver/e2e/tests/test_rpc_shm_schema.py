@@ -17,8 +17,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = REPO_ROOT / "tools" / "rpc_schema.json"
 RPC_H_PATH = REPO_ROOT / "SheepShaver" / "src" / "Unix" / "rpc.h"
 CONSOLE_FRAME_H_PATH = REPO_ROOT / "SheepShaver" / "src" / "include" / "console_frame.h"
-RUST_RPC_PATH = REPO_ROOT / "SheepStation" / "src-tauri" / "src" / "rpc_client.rs"
-RUST_SHM_PATH = REPO_ROOT / "SheepStation" / "src-tauri" / "src" / "console_frame.rs"
+RUST_RPC_PATH = REPO_ROOT / "SheepStation" / "core" / "src" / "rpc_client.rs"
+RUST_SHM_PATH = REPO_ROOT / "SheepStation" / "core" / "src" / "console_frame.rs"
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:

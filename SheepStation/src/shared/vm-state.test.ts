@@ -3,7 +3,7 @@
  * Software Library, Eject Disc) -- exactly the condition that used to be retyped separately
  * for the Console footer/buttons and the native menu sync, and drifted from the Rust
  * backend's own restatement (`VmProfile::optical_device_topology_reason` in
- * src-tauri/src/vm.rs). #920: a combined-disk (legacy) NewWorld Mac was told to wait for "a
+ * core/src/vm.rs). #920: a combined-disk (legacy) NewWorld Mac was told to wait for "a
  * managed NewWorld installation" to be "verified" -- which it already was -- because device 1
  * is provisioned only by the native-separate-storage boot launch, and the legacy combined-disk
  * boot path never wires up a second ATA device. That is a real launch-path limitation, not a

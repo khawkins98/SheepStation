@@ -524,7 +524,7 @@ Advanced → System architecture (manifest field `system_architecture`, written 
 pref at launch; legacy saved `"routed"` manifests migrate on read to Coherent Memory per
 [#3501](https://github.com/khawkins98/NewSheep/pull/3501); New Classic launches through the
 `newclassic-product-v0228` profile on the Mac's own disk (`--system`, read-write) after an APFS
-snapshot of it -- `SheepStation/src-tauri/src/system_architecture.rs`, `newclassic_snapshot.rs`).
+snapshot of it -- `SheepStation/core/src/system_architecture.rs`, `newclassic_snapshot.rs`).
 
 - **Coherent Memory** (`coherent`, the default and sole active NewWorld memory architecture). Every
   guest access -- interpreter, legacy JIT, `ijit`, and host HLE inside a DR=1 handler -- goes
@@ -978,7 +978,7 @@ one-worker-per-VM model as UTM, Parallels and VirtualBox ([#3816](https://github
 - **SheepStation (Tauri)** is the supervisor: Library, setup, settings, media and Work Disk
   management, software staging, native Rust boot admission and disk-helper operations (retiring
   bundled CPython from `.app` bundles), Guest Tools and update banners, confirmation dialogs,
-  snapshots and bug reports, opt-in local MCP automation server (`SheepStation/src-tauri/src/mcp/`),
+  snapshots and bug reports, opt-in local MCP automation server (`SheepStation/core/src/mcp/`),
   and VM lifecycle over authenticated Unix-socket RPC. It opens no console WebView for a running Mac.
 - **`SheepStation Machine.app` (SDL3)** wraps the `SheepShaver` engine and owns the guest display
   (Metal on macOS), keyboard and pointer capture, cursor, clipboard, audio, fullscreen and HiDPI
@@ -1061,7 +1061,7 @@ JIT harness without adding a guest-to-host interface. [JIT test PR #59](https://
 
 ### In-app MCP server and capability tiers (`#154`, `#160`-`#162`)
 
-`SheepStation.app` embeds a Tauri-free Rust MCP core (`SheepStation/src-tauri/src/mcp/`, shared
+`SheepStation.app` embeds a Tauri-free Rust MCP core (`SheepStation/core/src/mcp/`, shared
 with the dev/CI `mcp-headless` binary) that translates MCP JSON-RPC 2.0 requests into the same
 `NS_CONSOLE_OWNER_PID`-bound engine RPCs (`SheepShaver/src/Unix/rpc.h`) used by `RpcConsole`. The server is
 off by default, starts a `0600` Unix domain socket (reached via `mcp-stdio-bridge`, zero TCP/HTTP

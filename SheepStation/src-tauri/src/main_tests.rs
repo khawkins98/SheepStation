@@ -4357,6 +4357,7 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
         )
         .unwrap(),
         crate::system_architecture::build_newclassic_boot_command_with_transport(
+            crate::acceptance_cli::console_owner_pid(),
             "/bin/SheepShaver",
             "/tmp/s.dsk",
             dir,
@@ -7680,13 +7681,13 @@ mod tests {
         .unwrap();
 
         let valid_kit = root_dir.join("valid-kit");
-        unclassic_runtime::tests::write_valid_runtime_kit(&valid_kit);
+        unclassic_runtime::test_support::write_valid_runtime_kit(&valid_kit);
         let missing_kit = root_dir.join("missing-kit");
 
         let state = test_app_state();
         vm::test_with_library_root(&library, || {
             // 1. Turning off always succeeds, even when runtime is missing and RAM is low.
-            unclassic_runtime::tests::test_with_managed_runtime_dir(
+            unclassic_runtime::test_support::test_with_managed_runtime_dir(
                 Some(missing_kit.clone()),
                 || {
                     update_vm_setting_for_state(vm_id, "unclassic", "off", &state)
@@ -7697,7 +7698,7 @@ mod tests {
             assert!(!after_off.unclassic.as_ref().unwrap().enabled);
 
             // 2. Re-enabling fails when runtime is missing, even though profile.unclassic is Some.
-            unclassic_runtime::tests::test_with_managed_runtime_dir(
+            unclassic_runtime::test_support::test_with_managed_runtime_dir(
                 Some(missing_kit.clone()),
                 || {
                     let err =
@@ -7709,7 +7710,7 @@ mod tests {
 
             // 3. Re-enabling fails when RAM was lowered below 128 MB, even with a valid runtime.
             vm::update_metadata(vm_id, |p| p.ram_mb = 64).unwrap();
-            unclassic_runtime::tests::test_with_managed_runtime_dir(
+            unclassic_runtime::test_support::test_with_managed_runtime_dir(
                 Some(valid_kit.clone()),
                 || {
                     let err =
@@ -7725,7 +7726,7 @@ mod tests {
                 p.system_architecture = Some("newclassic".into());
             })
             .unwrap();
-            unclassic_runtime::tests::test_with_managed_runtime_dir(
+            unclassic_runtime::test_support::test_with_managed_runtime_dir(
                 Some(valid_kit.clone()),
                 || {
                     let err =
@@ -7740,7 +7741,7 @@ mod tests {
                 p.system_architecture = None;
             })
             .unwrap();
-            unclassic_runtime::tests::test_with_managed_runtime_dir(
+            unclassic_runtime::test_support::test_with_managed_runtime_dir(
                 Some(valid_kit.clone()),
                 || {
                     update_vm_setting_for_state(vm_id, "unclassic", "on", &state)
@@ -7795,7 +7796,7 @@ mod tests {
         .unwrap();
 
         let kit = root_dir.join("runtime");
-        unclassic_runtime::tests::write_valid_runtime_kit(&kit);
+        unclassic_runtime::test_support::write_valid_runtime_kit(&kit);
 
         vm::test_with_library_root(&library, || {
             let state = test_app_state();
@@ -10199,4 +10200,25 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn private_disc_restart_during_validation_cancels_publication() {
+    use crate::commands::optical::{live_optical_preflight, OpticalGuard};
+    use crate::guest_services::{Disc, Session, stage_and_insert};
+    let session = std::cell::RefCell::new(Session::new_in(&std::env::temp_dir()).unwrap());
+    session.borrow_mut().observe("[STATION-DISK] inbox protocol=1 ready").unwrap();
+    let kind = Disc::Updates;
+    let token = session.borrow().token();
+    let path = session.borrow().authorize(&token, kind).unwrap();
+    let authorize = || session.borrow().authorize(&token, kind).map(|_| ());
+    let result = stage_and_insert(&path, b"fixture", || {
+        live_optical_preflight(Some(OpticalGuard::Private(&authorize)), || Ok(0), || {
+            session.borrow_mut().observe(SAMEPID_RESTART_RECEIPT).unwrap();
+            Ok(())
+        })?;
+        panic!("stale disc reached insertion")
+    });
+    assert!(result.unwrap_err().contains("Guest session changed"));
+    assert!(!path.exists());
 }

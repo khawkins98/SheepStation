@@ -69,7 +69,7 @@ export function startupInstallerPath(vm: VmProfile): string | null {
  * Single source of truth (#920) for a condition that used to be retyped separately for the
  * Console footer/buttons and the native menu sync -- the two computations drifted apart from
  * the Rust backend's own restatement of the same fact (`VmProfile::optical_device_topology_reason`
- * in src-tauri/src/vm.rs), and the drift showed up as a misleading message: a combined-disk
+ * in core/src/vm.rs), and the drift showed up as a misleading message: a combined-disk
  * (legacy) NewWorld Mac -- like this fork's own "Fresh Dogfood" VM -- was told to wait for "a
  * managed NewWorld installation" to be "verified", which it already was; the actual reason is
  * that device 1 is provisioned only by the native-separate-storage boot launch (`sheep boot

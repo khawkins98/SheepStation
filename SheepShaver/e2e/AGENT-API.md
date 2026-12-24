@@ -16,7 +16,7 @@ guest-driving stacks:
    through `GuestSession.attach_console()` -> `RpcConsole` (owner-bound C2.0 Unix-socket RPC for
    input and `CONSOLE_FRAME` shared-memory frames for capture, the default `shm` transport since
    Wave 4 `#156`; `--without-vnc` release builds ship zero VNC dependencies).
-2. **In-app MCP server (`SheepStation/src-tauri/src/mcp/`):** Opt-in, off by default per Mac in
+2. **In-app MCP server (`SheepStation/core/src/mcp/`):** Opt-in, off by default per Mac in
    SheepStation Settings, built around a Tauri-free Rust core (`mcp-stdio-bridge` over a `0600`
    Unix socket, per-client pairing tokens, per-capability consent, persistent audit log, and
    immediate revocation). A separate `mcp-headless` binary links the same core for dev/CI use.
@@ -71,7 +71,7 @@ partial inventory.
 
 Typed read wrappers in `sse2e.rpc.RpcClient` (`ui_snapshot`, `volume_list`, `input_cursor_point`,
 `get_window_frame`, `get_vm_sleep`, `get_snapshot_status`, `get_seamless`, `get_media_capture`,
-`extfs_list_roots`, `get_stats`) and `SheepStation/src-tauri/src/rpc_client.rs` share generated
+`extfs_list_roots`, `get_stats`) and `SheepStation/core/src/rpc_client.rs` share generated
 method IDs and capability-tier tables from `tools/rpc_schema.json`. Timeouts and explicit
 unavailability (`snapshotStatus:"UNAVAILABLE"`) raise `RpcTimeoutError` / `RpcUnavailableError`
 rather than returning empty results. See the

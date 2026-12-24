@@ -399,7 +399,7 @@ class TestSoundInputAndMediaCapture(unittest.TestCase):
     def test_rpc_method_ids_and_entitlement_isolation(self):
         rpc_h = (ROOT / "SheepShaver/src/Unix/rpc.h").read_text()
         rpc_srv = (ROOT / "SheepShaver/src/Unix/rpc_server.cpp").read_text()
-        rpc_cli = (ROOT / "SheepStation/src-tauri/src/rpc_client.rs").read_text()
+        rpc_cli = (ROOT / "SheepStation/core/src/rpc_client.rs").read_text()
         self.assertRegex(rpc_h, r"RPC_METHOD_SET_MEDIA_CAPTURE\s*=\s*69")
         self.assertRegex(rpc_h, r"RPC_METHOD_GET_MEDIA_CAPTURE\s*=\s*70")
         self.assertRegex(rpc_cli, r"pub const METHOD_SET_MEDIA_CAPTURE:\s*i32\s*=\s*69;")

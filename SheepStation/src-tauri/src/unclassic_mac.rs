@@ -872,7 +872,7 @@ mod tests {
         assert!(stage_apps_disk(&kit, &vm).is_err());
         assert!(!vm.join("unclassic-apps.dsk").exists());
 
-        let valid_disk = crate::guest_tools::tests::synthetic_unclassic_disc();
+        let valid_disk = crate::guest_tools::synthetic_unclassic_disc();
         std::fs::write(kit.join("UnClassic.dsk"), &valid_disk).unwrap();
         let staged = stage_apps_disk(&kit, &vm).unwrap().unwrap();
         let staged_path = std::path::Path::new(&staged);

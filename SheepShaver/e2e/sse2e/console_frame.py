@@ -2,7 +2,7 @@
 
 Implements the receiver half of ``RPC_METHOD_CONSOLE_FRAME = 46`` matching
 ``SheepShaver/src/include/console_frame.h`` and
-``SheepStation/src-tauri/src/console_frame_shm.c``:
+``SheepStation/core/src/console_frame_shm.c``:
 
 - Private ``0700`` temp dir and ``0600`` ``AF_UNIX`` listener socket.
 - Peer EUID + PID verification (Darwin ``getpeereid`` + ``LOCAL_PEERPID``;

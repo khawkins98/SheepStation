@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import rpcRs from "../../src-tauri/src/rpc_client.rs?raw";
-import vmWritableVolumesRs from "../../src-tauri/src/vm/writable_volumes.rs?raw";
+import rpcRs from "../../core/src/rpc_client.rs?raw";
+import vmWritableVolumesRs from "../../core/src/vm/writable_volumes.rs?raw";
 import {
   invokeIpc,
   type CreateVmRequest,
@@ -59,7 +59,7 @@ describe("ipc-types parity with Rust serde payloads", () => {
     expect(profile.writable_volumes?.[1].session_only).toBe(true);
   });
 
-  it("accepts every ConsoleEvent payload serialized by src-tauri/src/rpc_client.rs", () => {
+  it("accepts every ConsoleEvent payload serialized by core/src/rpc_client.rs", () => {
     const sampleEvents: Sdl3ConsoleEvent[] = [
       { event: "close_requested", seq: 1 },
       { event: "resize_requested", seq: 2, width: 1024, height: 768 },

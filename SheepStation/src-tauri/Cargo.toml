@@ -11,7 +11,6 @@ license = "GPL-2.0-or-later"
 default-run = "silicon-sheep"
 
 [build-dependencies]
-cc = "1.2.63"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -37,11 +36,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAp
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 
 [features]
-unclassic-dev = []
+unclassic-dev = ["sheepstation-core/unclassic-dev"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-ui-test = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
-mcp-dev-tools = []
+mcp-dev-tools = ["sheepstation-core/mcp-dev-tools"]
+ui-test = ["sheepstation-core/ui-test", "dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
 
 # The macOS 27 linker can emit a misaligned LINKEDIT string pool when stripping
 # host proc-macro dylibs (also reproduced at deployment target 26.2). Keep their

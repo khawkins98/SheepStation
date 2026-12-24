@@ -127,7 +127,7 @@ To check a locally built image without launching a Mac, run from
 `SheepStation/src-tauri` with its absolute path in `SHEEP_UPDATES_IMAGE`.
 
 ```sh
-cargo test --offline check_local_updates_image -- --ignored
+cargo test --offline -p sheepstation-core --lib check_local_updates_image -- --ignored
 ```
 
 This checks acceptance and damaged copies in memory. Guest copying, Update Now,
@@ -160,7 +160,7 @@ To exercise the wrapper checker with each edition, set `SHEEP_RUNTIME_IMAGE`
 to its absolute path and run from `SheepStation/src-tauri`.
 
 ```sh
-cargo test --offline check_local_runtime_image -- --ignored
+cargo test --offline -p sheepstation-core --lib check_local_runtime_image -- --ignored
 ```
 
 This reads the source and damages catalog records in memory for rejection
