@@ -123,7 +123,7 @@ pub fn size_unavailable_reason(
         // on hybrid VM-off there and explicit On is refused.
         return Some("1024 MB does not support Virtual Memory (Mac OS 9 disables Virtual Memory at 1 GB). Set Virtual Memory to Follow Mac OS or Off, or choose 128, 256, 512 or 768 MB.");
     }
-    if bytes < i64::from(crate::unclassic_mac::MIN_UNCLASSIC_RAM_MB) * MIB
+    if bytes < i64::from(crate::unclassic_model::MIN_UNCLASSIC_RAM_MB) * MIB
         && profile.unclassic.as_ref().is_some_and(|u| u.enabled)
     {
         return Some("64 MB is not enough memory for UnClassic. Turn off UnClassic, or choose 128, 256, 512, 768 or 1024 MB.");
@@ -493,10 +493,13 @@ mod tests {
     #[test]
     fn unclassic_requires_at_least_128_mb_ram() {
         let mut p = profile();
-        p.unclassic = crate::unclassic_mac::Installation::test_stub(true);
+        p.unclassic = Some(crate::unclassic_model::Installation {
+            enabled: true,
+            token: "a".repeat(32),
+        });
         assert!(validate(&p, 64 * MIB, Some("v02.28")).is_err());
         assert!(validate(&p, 128 * MIB, Some("v02.28")).is_ok());
-        p.unclassic = crate::unclassic_mac::Installation::test_stub(false);
+        p.unclassic.as_mut().unwrap().enabled = false;
         assert!(validate(&p, 64 * MIB, Some("v02.28")).is_ok());
     }
 

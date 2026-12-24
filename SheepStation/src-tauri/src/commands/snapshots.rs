@@ -169,6 +169,10 @@ pub(crate) fn emit_vm_snapshots_changed(app: &tauri::AppHandle, id: &str) {
     }
 }
 
+pub(crate) fn restore_confirmed(status: &crate::rpc_client::SnapshotStatusReply) -> bool {
+    status.restore_completed
+}
+
 pub(crate) fn build_restore_snapshot_env(
     bundle_dir: &Path,
     resync_rtc: Option<bool>,
@@ -581,7 +585,7 @@ pub(crate) fn restore_vm_snapshot_impl(
 
     let mut rv = match spawn_vm_with_companion_and_ids(
         id,
-        Some(restore_env),
+        LaunchEnv::Restore(restore_env),
         &state.inspector,
         &other_running_ids,
         Some(app.clone()),
@@ -596,7 +600,8 @@ pub(crate) fn restore_vm_snapshot_impl(
         }
     };
 
-    let has_swap_guard = swap_guard.is_some();
+    let restore_run = rv.run_id.clone();
+    let restore_pid = rv.child.id();
     rv.pending_restore_swap_guard = swap_guard;
     {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
@@ -620,14 +625,17 @@ pub(crate) fn restore_vm_snapshot_impl(
     }
     sync_dock_emblem_from_app(app);
 
-    if has_swap_guard {
+    {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             let mut exited_during_startup = false;
             let (timed_out_vm, mut outcome, reaped_threads) = {
                 let mut running = state.running.lock().map_err(|e| e.to_string())?;
                 let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
-                if !running.contains_key(id) {
+                if !running
+                    .get(id)
+                    .is_some_and(|vm| std::sync::Arc::ptr_eq(&vm.run_id, &restore_run))
+                {
                     exited_during_startup = true;
                     (
                         None,
@@ -639,7 +647,7 @@ pub(crate) fn restore_vm_snapshot_impl(
                     (
                         removed,
                         Some(Err(
-                            "Snapshot restore timed out before the Mac finished restoring; pre-restore disks and NVRAM were restored."
+                            "The Mac did not confirm the restore in time. SheepStation stopped it and kept the snapshot."
                                 .to_string(),
                         )),
                         threads,
@@ -653,16 +661,24 @@ pub(crate) fn restore_vm_snapshot_impl(
             }
             join_reaped_threads(reaped_threads);
             if outcome.is_none() {
-                if let Ok(Some(st)) =
-                    with_borrowed_rpc(state, id, |client| client.get_snapshot_status())
-                {
-                    if !st.restoring || st.restore_completed {
-                        if let Ok(mut running) = state.running.lock() {
-                            if let Some(vm) = running.get_mut(id) {
-                                if let Some(guard) = vm.pending_restore_swap_guard.take() {
-                                    guard.commit();
-                                }
-                            }
+                if let Ok(Some(st)) = with_borrowed_rpc(state, id, |client| {
+                    // A stale discovery file can still point at another running Mac.
+                    // An error drops that connection so the next poll discovers ours.
+                    if client.peer_pid()? != restore_pid {
+                        return Err("Snapshot status belongs to another Mac".into());
+                    }
+                    client.get_snapshot_status()
+                }) {
+                    // A cold boot also reports restoring=false. Only the engine's positive
+                    // acknowledgement for this launch can commit disks or consume a suspension.
+                    if restore_confirmed(&st) {
+                        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+                        let vm = running
+                            .get_mut(id)
+                            .filter(|vm| std::sync::Arc::ptr_eq(&vm.run_id, &restore_run))
+                            .ok_or("Mac stopped during snapshot restore")?;
+                        if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                            guard.commit();
                         }
                         outcome = Some(Ok(()));
                     }
@@ -688,10 +704,6 @@ pub(crate) fn restore_vm_snapshot_impl(
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
-    if is_suspended {
-        snapshots::prune_other_suspended_snapshots(&root, None);
-    }
-    Ok(())
 }
 
 #[tauri::command]

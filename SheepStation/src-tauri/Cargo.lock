@@ -3113,6 +3113,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheepstation-core"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3165,6 +3174,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "sheepstation-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

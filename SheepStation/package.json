@@ -16,7 +16,7 @@
     "check:production-seams": "./test/check-production-seams.sh",
     "check:vocabulary": "./test/check-vocabulary.sh && python3 test/test_check_vocabulary.py",
     "typecheck": "tsc --noEmit",
-    "test": "cd src-tauri && cargo test -- --test-threads=1",
+    "test": "cd src-tauri && cargo test --workspace -- --test-threads=1",
     "test:private-storage": "./test/private-storage.sh",
     "test:unit": "vitest run",
     "check:ipc-codegen": "cd src-tauri && cargo test --bin silicon-sheep ipc_codegen",

@@ -21,7 +21,7 @@
  * with the same render that shows "stopped".
  *
  * #2979: the packaged app's boots now wait at most about a minute for a shared boot token, and the
- * launcher reports why (`[BOOT-ADMISSION]` lines, parsed in src-tauri/src/boot_admission.rs). The
+ * launcher reports why (`[BOOT-ADMISSION]` lines, parsed in core/src/boot_admission.rs). The
  * waiting copy says why and for how long, the panel offers Cancel, and a wait that runs out is a
  * named refusal ("did not start") rather than a Mac that silently reads Stopped. A token is held
  * for a Mac's WHOLE run, not just its start, so the shared-cap copy says "shuts down", not

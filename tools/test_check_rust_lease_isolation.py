@@ -1,5 +1,8 @@
 """Unit tests for tools/check_rust_lease_isolation.py (the #2739 isolation lint)."""
+import contextlib
+import io
 import sys
+from unittest.mock import patch
 import tempfile
 import textwrap
 import unittest
@@ -39,6 +42,23 @@ class LintCase(unittest.TestCase):
             allowlist = Path(tmp) / "allow.tsv"
             allowlist.write_text(allow)
             return lint.check(src, allowlist)
+
+    def test_core_cannot_borrow_a_shell_exception(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            shell = repo / "SheepStation/src-tauri/src"
+            core = repo / "SheepStation/core/src"
+            for root in (shell, core):
+                root.mkdir(parents=True)
+                (root / "lib.rs").write_text(
+                    "#[test] fn once() { TransitionLease::acquire(&d).unwrap(); }")
+            allow = repo / "allow.tsv"
+            allow.write_text("lib.rs\tonce\t1\tshell negative control\n")
+            errors = io.StringIO()
+            with patch.object(lint, "REPO", repo), patch.object(lint, "SOURCE", shell), \
+                    contextlib.redirect_stderr(errors):
+                self.assertEqual(lint.main(["--allowlist", str(allow)]), 1)
+            self.assertIn("core/lib.rs", errors.getvalue())
 
     def test_isolated_worker_and_wrapper_pass(self):
         self.assertEqual(self.run_lint({"store.rs": WORKER}), [])

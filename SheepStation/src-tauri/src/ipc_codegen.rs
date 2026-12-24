@@ -3,7 +3,7 @@
 //! Zero external codegen crates are required:
 //! 1. `#[cfg(test)]` compile-time destructuring without `..` wildcards pins every Rust DTO field.
 //! 2. A source-level Rust parser (`rust_parser`) reads every `#[tauri::command]` and every
-//!    `#[derive(Serialize / Deserialize)]` struct & enum across `src-tauri/src/**/*.rs`,
+//!    `#[derive(Serialize / Deserialize)]` struct & enum across `src-tauri/src/**/*.rs` and `core/src/**/*.rs`,
 //!    respecting `#[serde(rename_all = ...)]`, `#[serde(rename = ...)]`, `#[serde(skip*)]`,
 //!    `#[serde(default)]`, `#[serde(tag = ...)]`, and Tauri 2 parameter casing.
 //! 3. `verify_ipc_alignment` checks 1:1 exact parity of command names, arguments, return types,
@@ -53,7 +53,7 @@ mod codegen {
         system_architecture::{
             ArchitectureChoiceDto, NewClassicSnapshotDto, SystemArchitecturePolicyDto,
         },
-        unclassic_mac::Installation,
+        unclassic_model::Installation,
         unclassic_runtime::RuntimeStatus,
         vde_setup::{HostStatus as VdeHostStatus, LaunchReport as VdeLaunchReport},
         vm::{
@@ -2190,7 +2190,7 @@ export function invokeIpc<K extends IpcCommandName>(
             "crate::unclassic_runtime::RuntimeStatus" | "unclassic_runtime::RuntimeStatus" => {
                 return Ok("UnclassicRuntimeStatus".to_string());
             }
-            "crate::unclassic_mac::Installation" | "unclassic_mac::Installation" | "Installation" => {
+            "crate::unclassic_model::Installation" | "unclassic_model::Installation" | "Installation" => {
                 return Ok("UnclassicInstallation".to_string());
             }
             "vde_setup::HostStatus" | "crate::vde_setup::HostStatus" => {
@@ -2860,10 +2860,11 @@ export function invokeIpc<K extends IpcCommandName>(
         }
     }
 
-    fn load_all_src_tauri_sources() -> (Vec<(String, String)>, String) {
+    fn load_workspace_sources() -> (Vec<(String, String)>, String) {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut owned = Vec::new();
         collect_rust_sources(&src_dir, &mut owned);
+        collect_rust_sources(&repo_app_root().join("core/src"), &mut owned);
         let main_rs = std::fs::read_to_string(src_dir.join("main.rs")).unwrap();
         (owned, main_rs)
     }
@@ -2931,7 +2932,7 @@ export function invokeIpc<K extends IpcCommandName>(
 
     #[test]
     fn rust_sources_match_ipc_commands_and_types_strictly() {
-        let (owned, main_rs) = load_all_src_tauri_sources();
+        let (owned, main_rs) = load_workspace_sources();
         let refs: Vec<(&str, &str)> = owned
             .iter()
             .map(|(p, s)| (p.as_str(), s.as_str()))
@@ -2961,7 +2962,7 @@ export function invokeIpc<K extends IpcCommandName>(
 
     #[test]
     fn negative_control_detects_renamed_command_arg() {
-        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let (mut owned, main_rs) = load_workspace_sources();
         let entry = owned
             .iter_mut()
             .find(|(p, _)| p.ends_with("commands/lifecycle.rs"))
@@ -2976,7 +2977,7 @@ export function invokeIpc<K extends IpcCommandName>(
 
     #[test]
     fn negative_control_detects_changed_command_return_type() {
-        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let (mut owned, main_rs) = load_workspace_sources();
         let entry = owned
             .iter_mut()
             .find(|(p, _)| p.ends_with("commands/snapshots.rs"))
@@ -3002,7 +3003,7 @@ export function invokeIpc<K extends IpcCommandName>(
 
     #[test]
     fn negative_control_detects_changed_struct_field_type() {
-        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let (mut owned, main_rs) = load_workspace_sources();
         let entry = owned
             .iter_mut()
             .find(|(p, _)| p.ends_with("vde_setup.rs"))
@@ -3015,7 +3016,7 @@ export function invokeIpc<K extends IpcCommandName>(
 
     #[test]
     fn negative_control_detects_serde_skip_drift() {
-        let (mut owned, main_rs) = load_all_src_tauri_sources();
+        let (mut owned, main_rs) = load_workspace_sources();
         let entry = owned
             .iter_mut()
             .find(|(p, _)| p.ends_with("supervisor.rs"))
