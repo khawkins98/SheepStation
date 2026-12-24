@@ -1495,6 +1495,188 @@ bool DiskRestoreEmptyDriver(int16 refnum)
 	return true;
 }
 
+// #169: guest reads made while completing a snapshot restore.
+//
+// WHY NOT ReadMacInt*: with Coherent Memory and guest VM on, a host access is
+// translated through the guest's map only inside an EmulOp/native-op handler
+// (ns_xlate_hle_scope, vm.hpp).  Restore completion runs on the CPU thread
+// before any guest instruction, outside every such scope, so ReadMacInt32 of a
+// system-heap pointer would read the PHYSICAL frame of that number: some other
+// page's bytes, silently.  ns_xlate_host_thread_pa() resolves a Mac OS logical
+// address through the NanoKernel page list without needing a scope or the
+// trapping MSR; disk_repair.cpp's rp_u8() is the precedent.  Its answers:
+//   > 0  resolved, read the physical frame;
+//   = 0  nothing to translate (unarmed, or low memory below 0x3000);
+//   < 0  not resident / not resolvable: FAIL, never fall back to a flat read.
+// Inside a scope (the idle tick) the ordinary accessor is already translated
+// and stays in use.  Low memory goes through the one alias-aware reader the
+// queue walkers above use, so every caller sees the same UTableBase/DrvQHdr.
+#if EMULATED_PPC
+extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa) __attribute__((weak));
+extern "C" volatile uint32_t ns_xlate_hle_scope __attribute__((weak));
+#endif
+bool DiskRestoreReadGuest(uint32 addr, uint8 *out, uint32 len)
+{
+	for (uint32 i = 0; i < len; ++i) {
+		const uint32 a = addr + i;
+		if (a < addr)
+			return false;		// wrapped
+		if (a < 0x3000) {
+			out[i] = ns_m18_read_68k_lowmem8(a);
+			continue;
+		}
+#if EMULATED_PPC
+		const bool in_scope = &ns_xlate_hle_scope != NULL && ns_xlate_hle_scope != 0;
+		if (!in_scope && ns_xlate_host_thread_pa != NULL) {
+			uint32_t pa = 0;
+			const int r = ns_xlate_host_thread_pa(a, &pa);
+			if (r < 0)
+				return false;
+			if (r > 0) {
+				out[i] = (uint8)vm_phys_read_memory_1(pa);
+				continue;
+			}
+		}
+#endif
+		out[i] = (uint8)ReadMacInt8(a);
+	}
+	return true;
+}
+
+bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_size)
+{
+	if (err != NULL && err_size > 0)
+		err[0] = 0;
+	// Same refnum bound as DiskRestoreEmptyDriver(): the NewWorld install never
+	// takes unit 62, so -63 here would name somebody else's driver.
+	if (disk_driver_opened || refnum >= 0 || refnum == DiskRefNum) {
+		snprintf(err, err_size, "driver already open or refnum %d not restorable", (int)refnum);
+		return false;
+	}
+	if (drives.size() != 1 || drives[0].fh == NULL || drives[0].status != 0 ||
+	    drives[0].num > 0 || drives[0].host_window) {
+		snprintf(err, err_size, "expected exactly one unregistered host volume, have %u",
+		         (unsigned)drives.size());
+		return false;
+	}
+	disk_drive_info &info = drives[0];
+
+	// Every guest read goes through DiskRestoreReadGuest(); one unresolvable
+	// byte refuses the whole bind rather than letting a zero stand in for it.
+	bool readable = true;
+	uint32 unreadable_at = 0;
+	const auto rd = [&](uint32 addr, uint32 bytes) -> uint32 {
+		uint8 b[4] = { 0, 0, 0, 0 };
+		if (readable && !DiskRestoreReadGuest(addr, b, bytes)) {
+			readable = false;
+			unreadable_at = addr;
+		}
+		uint32 v = 0;
+		for (uint32 i = 0; i < bytes; ++i)
+			v = (v << 8) | b[i];
+		return readable ? v : 0;
+	};
+
+	// Our drive queue elements carry the owner's refnum.  So can ExtFS's Unix
+	// element (single-owner labelling, #38), which its FSID tells apart, and so
+	// does the EMPTY element a detach leaves behind (DiskDetachHostVolume keeps
+	// the element and clears dsDiskInPlace).  Neither is this volume.
+	const uint32 span = dsQFSID - dsQLink + 2;
+	const uint32 head = rd(0x030a, 4);
+	if (!readable || !ns_m18_queue_pointer_valid(head, span)) {
+		snprintf(err, err_size, "drive queue unreadable (head=0x%08x)", (unsigned)head);
+		return false;
+	}
+	uint32 status = 0;
+	unsigned found = 0;
+	uint32 dqe = head;
+	for (int n = 0; n < 128 && readable && ns_m18_queue_pointer_valid(dqe, span); ++n) {
+		const uint32 base = dqe - dsQLink;
+		if ((int16)rd(base + dsQRefNum, 2) == refnum &&
+		    rd(base + dsQFSID, 2) != EMULATOR_ID_2 &&
+		    rd(base + dsDiskInPlace, 1) != 0) {
+			status = base;
+			found++;
+		}
+		dqe = rd(dqe + qLink, 4);
+	}
+	if (readable && (found != 1 || !ns_m18_queue_pointer_valid(status, SIZEOF_DrvSts))) {
+		snprintf(err, err_size, "%u occupied drive queue element(s) carry refnum %d, "
+		         "need exactly 1", found, (int)refnum);
+		return false;
+	}
+
+	const int16 drive = (int16)rd(status + dsQDrive, 2);
+	const uint32 installed = rd(status + dsInstalled, 1);
+	const uint32 in_place = rd(status + dsDiskInPlace, 1);
+	// Nonzero, not a bit: disk_install_drive() writes 0x80, DiskMountVolume() 0xff.
+	const bool guest_protected = rd(status + dsWriteProt, 1) != 0;
+	const uint32 guest_blocks = (rd(status + dsDriveS1, 2) << 16) | rd(status + dsDriveSize, 2);
+	const bool need_time = (rd(dce + dCtlFlags, 2) & 0x2000) != 0;
+
+	// Does a VCB already name this drive?  A session saved after the install
+	// but before the guest mounted the volume has none, and the diskEvt the
+	// driver still owed it lived only in the host flag restored below.
+	bool has_vcb = false;
+	uint32 vcb = rd(0x0358, 4);
+	for (int n = 0; n < 128 && readable && ns_m18_queue_pointer_valid(vcb, 0x4c); ++n) {
+		if ((int16)rd(vcb + 0x48, 2) == drive) {
+			has_vcb = true;
+			break;
+		}
+		vcb = rd(vcb + qLink, 4);
+	}
+	if (!readable) {
+		snprintf(err, err_size, "guest memory at 0x%08x is not resolvable", (unsigned)unreadable_at);
+		return false;
+	}
+
+	// The restore inventory check already told the snapshot "medium present"
+	// from the host file alone (it ran before any of this could be read), so
+	// the guest's own dsDiskInPlace is checked hard here, not assumed.
+	const bool fixed = SysIsFixedDisk(info.fh);
+	if (drive <= 0 || installed != 1 || in_place == 0 ||
+	    (in_place == 8) != fixed || !(fixed || SysIsDiskInserted(info.fh))) {
+		snprintf(err, err_size, "drive %d not installed with a medium matching the host "
+		         "(installed=%u inPlace=%u host_fixed=%d)", (int)drive,
+		         (unsigned)installed, (unsigned)in_place, (int)fixed);
+		return false;
+	}
+	if (guest_protected != info.read_only) {
+		snprintf(err, err_size, "drive %d write protection differs (host %s)", (int)drive,
+		         info.read_only ? "read-only" : "read-write");
+		return false;
+	}
+	// Geometry is recomputed on a copy so a refusal leaves the backend untouched.
+	disk_drive_info probe = info;
+	find_hfs_partition(probe);
+	if (probe.start_byte == 0)
+		probe.num_blocks = uint32(SysGetFileSize(probe.fh) / 512);
+	if (guest_blocks != probe.num_blocks) {
+		snprintf(err, err_size, "drive %d size differs: guest=%u host=%u blocks", (int)drive,
+		         (unsigned)guest_blocks, (unsigned)probe.num_blocks);
+		return false;
+	}
+
+	// Fields of the existing element only: the drives vector is never resized
+	// here (the RPC volume list reads it from another thread).
+	info.start_byte = probe.start_byte;
+	info.num_blocks = probe.num_blocks;
+	info.status = status;
+	info.num = drive;
+	info.to_be_mounted = !has_vcb;
+	DiskDrvrRefNum = refnum;
+	disk_driver_opened = true;
+	// Control(accRun) clears dNeedTime in the DCE when it runs (disk_control_impl),
+	// so the saved DCE says whether the guest had already issued it.
+	acc_run_called = !need_time;
+	fprintf(stderr, "[DISK-CLASSIC] restore BOUND '%s' drive=%d refnum=%d blocks=%u %s "
+	        "DrvSts=0x%08x vcb=%d accRun=%d\n", info.path.c_str(), (int)drive, (int)refnum,
+	        (unsigned)info.num_blocks, info.read_only ? "read-only" : "read-write",
+	        (unsigned)status, (int)has_vcb, (int)acc_run_called);
+	return true;
+}
+
 void DiskResetGuestDriverState(bool clear_relocated_icon)
 {
 	// #3360: same-PID Restart wipes guest RAM, invalidating every Gen-1
@@ -1532,6 +1714,8 @@ static void disk_fill_volume_state(const disk_drive_info &info, DiskVolumeState 
 	out->installed = info.status != 0;
 	out->host_window = info.host_window;
 	out->disk_in_place = info.status != 0 && ReadMacInt8(info.status + dsDiskInPlace) != 0;
+	out->host_media_present = info.fh != NULL &&
+		(SysIsFixedDisk(info.fh) || SysIsDiskInserted(info.fh));
 }
 
 bool DiskVolumeStateAt(int index, DiskVolumeState *out)

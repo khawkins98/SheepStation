@@ -88,8 +88,11 @@ struct DiskVolumeState {{
     bool installed;
     bool host_window;
     bool disk_in_place;
+    bool host_media_present;
 }};
 enum {{ dsDiskInPlace = 8 }};
+static bool SysIsFixedDisk(void *) {{ return true; }}
+static bool SysIsDiskInserted(void *) {{ return true; }}
 static bool g_read_mac_called = false;
 static uint8 ReadMacInt8(uint32) {{ g_read_mac_called = true; return 8; }}
 
@@ -118,6 +121,8 @@ enum DiskClassicNwInstallState {{
     DISK_CLASSIC_NW_DONE = 3
 }};
 static bool g_disk_classic_restore_pending = false;
+static bool g_disk_classic_restore_preattached = false;
+static int g_disk_classic_restore_bind_result = 0;
 static int g_disk_classic_nw_state = DISK_CLASSIC_NW_UNREAD;
 static time_t g_disk_classic_nw_installed_at = 0;
 static time_t g_disk_classic_nw_ready_at = 0;
@@ -155,6 +160,8 @@ int main() {{
     g_extfs_unit62_state = EXTFS_UNIT62_ST_DONE;
     g_extfs_unit62_mounted_at = 12345;
     g_disk_classic_restore_pending = true;
+    g_disk_classic_restore_preattached = true;   // #169 bind describes the wiped guest
+    g_disk_classic_restore_bind_result = 1;
     g_disk_classic_nw_state = DISK_CLASSIC_NW_DONE;
     g_disk_classic_nw_installed_at = 67890;
     g_disk_classic_nw_ready_at = 11111;
@@ -184,6 +191,7 @@ int main() {{
     assert(g_extfs_unit62_state == EXTFS_UNIT62_ST_UNREAD);
     assert(g_extfs_unit62_mounted_at == 0);
     assert(!g_disk_classic_restore_pending);
+    assert(!g_disk_classic_restore_preattached && g_disk_classic_restore_bind_result == 0);
     assert(g_disk_classic_nw_state == DISK_CLASSIC_NW_UNREAD);
     assert(g_disk_classic_nw_installed_at == 0);
     assert(g_disk_classic_nw_ready_at == 0);
