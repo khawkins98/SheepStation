@@ -2424,6 +2424,10 @@ if [[ $GUI_MODE -eq 1 && $GUI_WITH_VNC -eq 0 ]]; then
 elif [[ $GUI_WITH_VNC -eq 1 ]]; then
     log "GUI+VNC mode (#1701): VNC kept on port ${VNC_PORT:-5900+slot} AND an SDL window requested."
     log "GUI+VNC mode: window + VNC client observed together (#1849, one run); report a failure on #1701."
+    # #173 removed the engine VNC server; vncserver/vncport are retired prefs the emulator loads
+    # and ignores. The flag still selects "window without --gui's interactive prefs", so it is
+    # kept, but nothing listens on the port: say so rather than let a capture client wait on it.
+    log "WARNING: --gui-with-vnc is deprecated: the engine VNC server was removed (#173); no VNC client can attach. Capture via the native console transport."
 fi
 log "launching (timeout=${TIMEOUT}s label=$LABEL) → $BOOTLOG"
 RUN_START_EPOCH="$(date +%s)"   # lower bound for crash-report matching (below)
