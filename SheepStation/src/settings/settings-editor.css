@@ -84,7 +84,7 @@ body .configuration-window .settings-editor-content .form-group > p { margin: 0;
 body .configuration-window .settings-editor-content .disclosure { margin: 10px 0 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 body .configuration-window .settings-editor-content .disclosure__summary { min-height: 40px; padding: 6px 0; font-size: 12px; font-weight: 500; }
 body .configuration-window .settings-editor-content .disclosure .expert-content { padding: 10px 0 0; }
-@container (max-width: 380px) {
+@container (max-width: 420px) {
   body .configuration-window .settings-editor-content .form-group:has(> label[for]),
   body .configuration-window .settings-editor-content .form-group:has(> .settings-field-heading) { grid-template-columns: minmax(0, 1fr); }
   body .configuration-window .settings-editor-content .form-group > :is(.input, .settings-actions, .mouse-sensitivity-control, .file-input),

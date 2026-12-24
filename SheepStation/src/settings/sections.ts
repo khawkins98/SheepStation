@@ -1471,9 +1471,9 @@ export function renderSettingsSectionContent(
         <label for="debug-NS_INPUT_LOCKOUT">Input Lockout</label>
         <select class="input" id="debug-NS_INPUT_LOCKOUT" data-action="runtime-toggle" data-rkey="input_lockout">
           <option value="" ${!debugEnv.NS_INPUT_LOCKOUT ? "selected" : ""}>Off — host mouse/keyboard active</option>
-          <option value="1" ${debugEnv.NS_INPUT_LOCKOUT === "1" ? "selected" : ""}>On — ignore host input, VNC-only control</option>
+          <option value="1" ${debugEnv.NS_INPUT_LOCKOUT === "1" ? "selected" : ""}>On — ignore host input, automation (RPC) only</option>
         </select>
-        <p class="ss-text-muted">Disables all host mouse and keyboard input to the emulator. VNC-injected events still work. <strong>Live-toggleable</strong> — changes apply immediately while this Mac is running, or on the next start.</p>
+        <p class="ss-text-muted">Disables all host mouse and keyboard input to the emulator. Automation (RPC)-injected events still work. <strong>Live-toggleable</strong> — changes apply immediately while this Mac is running, or on the next start.</p>
       </div>
       <div class="form-group" style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--ss-border);">
         <span class="form-label">Run Logs</span>

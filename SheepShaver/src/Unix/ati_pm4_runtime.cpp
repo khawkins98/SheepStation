@@ -449,8 +449,7 @@ static uint32_t ati_watch_selection_scanout_base = 0;
 static uint64_t ati_watch_selection_mode_generation = 0;
 
 enum { ATI_PIXEL_STAGE_SCAN_PRE, ATI_PIXEL_STAGE_SCAN_POST,
-	ATI_PIXEL_STAGE_PRESENT_INPUT, ATI_PIXEL_STAGE_VNC_SNAPSHOT,
-	ATI_PIXEL_STAGE_VNC_FRAMEBUFFER, ATI_PIXEL_STAGE_COUNT };
+	ATI_PIXEL_STAGE_PRESENT_INPUT, ATI_PIXEL_STAGE_COUNT };
 struct AtiPixelLedgerGeneration {
 	uint64_t generation;
 	uint32_t masks[ATI_PIXEL_STAGE_COUNT];
@@ -470,7 +469,7 @@ static bool ati_pixel_ledger_summary_registered = false;
  * memory and make the scan join exact-byte rather than hash-probabilistic. */
 enum { ATI_FRAME_LIFECYCLE_COPY_SLOTS = 4,
 	ATI_FRAME_LIFECYCLE_REFRESH_SLOTS = 64,
-	ATI_FRAME_LIFECYCLE_DOWNSTREAM_STAGES = 4 };
+	ATI_FRAME_LIFECYCLE_DOWNSTREAM_STAGES = 2 };
 /* Host-side evidence for one candidate primitive, keyed by its exact packet
  * sequence. The device brackets each sink call, so these are true per-primitive
  * deltas rather than a share of a run-long aggregate. */
@@ -1127,8 +1126,6 @@ static int ati_frame_lifecycle_stage_id(const char *stage)
 	if (!stage) return -1;
 	if (!strcmp(stage, "scan-post")) return 0;
 	if (!strcmp(stage, "present-input")) return 1;
-	if (!strcmp(stage, "vnc-snapshot")) return 2;
-	if (!strcmp(stage, "vnc-framebuffer")) return 3;
 	return -1;
 }
 
@@ -1161,23 +1158,9 @@ static void ati_frame_lifecycle_stage(uint64_t generation, const char *stage,
 			refresh.masks[sid] |= 1u << i;
 		}
 	}
-	if (sid >= 2) {
-		const uint8_t bit = (uint8_t)(1u << (sid - 2));
-		for (unsigned i = 0u; i < ATI_FRAME_LIFECYCLE_REFRESH_SLOTS; ++i) {
-			AtiFrameLifecycleRefresh &older = ati_frame_lifecycle_refresh[i];
-			if (older.generation != 0u && older.generation < generation &&
-			    older.status == NS_ATI_FRAME_LIFECYCLE_UNIQUE_EXACT &&
-			    !older.counted && (older.masks[sid] & 0x0fu) != 0x0fu &&
-			    (older.vnc_gap_mask & bit) == 0u) {
-				older.vnc_gap_mask |= bit;
-				older.stage_flags |= NS_ATI_FRAME_LIFECYCLE_STAGE_VNC_GAP;
-				ati_frame_lifecycle_vnc_generation_gap++;
-			}
-		}
-	}
 	/* Four fixed samples can catch ordering/conversion faults cheaply, but they
 	 * cannot certify the unsampled frame. Finalize this legacy chain once and
-	 * leave causal COMPLETE ownership with the five full-frame RGB hashes. */
+	 * leave causal COMPLETE ownership with the three full-frame RGB hashes. */
 	if (NSATIFrameLifecycleFinalizePoints(&refresh.point_counted,
 	    &refresh.stage_flags, refresh.masks, refresh.decoded)) {
 		if ((refresh.stage_flags & NS_ATI_FRAME_LIFECYCLE_STAGE_COMPLETE) != 0u)
@@ -1221,18 +1204,6 @@ extern "C" void NSATIFrameLifecycleFullStage(uint64 refresh_generation,
 			refresh.full_width[stage] = width;
 			refresh.full_height[stage] = height;
 			refresh.full_hash[stage] = hash;
-		}
-	}
-	if (stage >= NS_ATI_FRAME_FULL_VNC_SNAPSHOT) {
-		for (unsigned i = 0; i < ATI_FRAME_LIFECYCLE_REFRESH_SLOTS; ++i) {
-			AtiFrameLifecycleRefresh &older = ati_frame_lifecycle_refresh[i];
-			if (older.generation != 0u && older.generation < refresh_generation &&
-			    older.status == NS_ATI_FRAME_LIFECYCLE_UNIQUE_EXACT && !older.counted &&
-			    (older.full_seen_mask & bit) == 0u &&
-			    (older.full_flags & NS_ATI_FRAME_LIFECYCLE_STAGE_VNC_GAP) == 0u) {
-				older.full_flags |= NS_ATI_FRAME_LIFECYCLE_STAGE_VNC_GAP;
-				ati_frame_lifecycle_vnc_generation_gap++;
-			}
 		}
 	}
 	const uint32_t all = (1u << NS_ATI_FRAME_FULL_COUNT) - 1u;
@@ -1530,18 +1501,14 @@ static void ati_frame_lifecycle_summary()
 		    (unsigned long long)ati_precursor_verdicts[i]);
 	fprintf(stderr, "}\n");
 	fprintf(stderr,
-	    "[ATI-FRAME-LIFECYCLE] FULL-STAGES seen=%llu/%llu/%llu/%llu/%llu "
-	    "valid=%llu/%llu/%llu/%llu/%llu order=scan-pre,scan-post,present-input,vnc-snapshot,vnc-framebuffer\n",
+	    "[ATI-FRAME-LIFECYCLE] FULL-STAGES seen=%llu/%llu/%llu "
+	    "valid=%llu/%llu/%llu order=scan-pre,scan-post,present-input\n",
 	    (unsigned long long)ati_frame_lifecycle_full_seen[0],
 	    (unsigned long long)ati_frame_lifecycle_full_seen[1],
 	    (unsigned long long)ati_frame_lifecycle_full_seen[2],
-	    (unsigned long long)ati_frame_lifecycle_full_seen[3],
-	    (unsigned long long)ati_frame_lifecycle_full_seen[4],
 	    (unsigned long long)ati_frame_lifecycle_full_valid[0],
 	    (unsigned long long)ati_frame_lifecycle_full_valid[1],
-	    (unsigned long long)ati_frame_lifecycle_full_valid[2],
-	    (unsigned long long)ati_frame_lifecycle_full_valid[3],
-	    (unsigned long long)ati_frame_lifecycle_full_valid[4]);
+	    (unsigned long long)ati_frame_lifecycle_full_valid[2]);
 	const AtiFrameLifecycleRefresh *incomplete = NULL;
 	const char *incomplete_source = NULL;
 	if (ati_frame_lifecycle_first_evicted_valid) {
@@ -1929,8 +1896,6 @@ static int ati_pixel_ledger_stage_id(const char *stage)
 	if (!strcmp(stage, "scan-pre")) return ATI_PIXEL_STAGE_SCAN_PRE;
 	if (!strcmp(stage, "scan-post")) return ATI_PIXEL_STAGE_SCAN_POST;
 	if (!strcmp(stage, "present-input")) return ATI_PIXEL_STAGE_PRESENT_INPUT;
-	if (!strcmp(stage, "vnc-snapshot")) return ATI_PIXEL_STAGE_VNC_SNAPSHOT;
-	if (!strcmp(stage, "vnc-framebuffer")) return ATI_PIXEL_STAGE_VNC_FRAMEBUFFER;
 	return -1;
 }
 
@@ -1999,8 +1964,8 @@ extern "C" void NSATIWatchManifestStage(uint64 generation,
 		 * an unchanged scan tick recreate and count the same generation again. */
 		row.counted = true;
 		/* Scan-pre owns guest-cell construction, but publication waits until the
-		 * same generation and all four normalized pixels have crossed SDL and both
-		 * VNC buffers. This prevents a plausible scan-only candidate becoming ABI. */
+		 * same generation and all four normalized pixels have crossed SDL
+		 * presentation. This prevents a plausible scan-only candidate becoming ABI. */
 		if (same && ati_watch_candidate_ready.load(std::memory_order_acquire)) {
 			pthread_mutex_lock(&ati_watch_manifest_mutex);
 			bool candidate_valid = ati_watch_candidate_ready.load(
@@ -2343,7 +2308,7 @@ extern "C" void NSATIWatchManifestScanPre(
 		ati_watch_evidence_candidate = evidence;
 		ati_watch_candidate_ready.store(true, std::memory_order_release);
 		pthread_mutex_unlock(&ati_watch_manifest_mutex);
-		fprintf(stderr, "[ATI-WATCH] CANDIDATE adapter=%s gen=%llu close=%llu mask=%02x awaiting=SDL+VNC\n",
+		fprintf(stderr, "[ATI-WATCH] CANDIDATE adapter=%s gen=%llu close=%llu mask=%02x awaiting=SDL\n",
 		    r100 ? "r100-qd" : "rage128", (unsigned long long)generation,
 		    (unsigned long long)candidate.close_action, valid_mask);
 	}

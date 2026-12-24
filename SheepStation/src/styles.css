@@ -1700,9 +1700,9 @@ body {
   border-bottom: 1px solid var(--ss-platinum-shadow);
 }
 .wizard-section h2 { text-wrap: balance; }
-/* Programmatic focus on headings preserves screen-reader orientation without painting a blue bracket. */
-:is(h1, h2, h3)[tabindex="-1"]:focus:not(:focus-visible),
-#wizard-step-title:focus:not(:focus-visible) {
+/* Programmatic focus on non-interactive headings preserves screen-reader orientation without painting a blue bracket. */
+:is(h1, h2, h3)[tabindex="-1"]:focus,
+#wizard-step-title:focus {
   outline: none;
 }
 .wizard-section > p { color: var(--ss-text-muted); margin-bottom: var(--ss-space-md); line-height: 1.5; }

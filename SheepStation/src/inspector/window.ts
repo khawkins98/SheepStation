@@ -231,7 +231,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
               <label>Input Lockout</label>
               <select class="input" id="insp-input-lockout">
                 <option value="0">Off — host input active</option>
-                <option value="1">On — VNC-only control</option>
+                <option value="1">On — automation (RPC) only</option>
               </select>
             </div>
             <div class="form-group">

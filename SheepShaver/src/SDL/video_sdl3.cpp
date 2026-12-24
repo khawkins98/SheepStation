@@ -5543,7 +5543,7 @@ bool VideoInit(bool classic)
 	}
 	install_sdl_event_filter();
 	if (ns_input_lockout_enabled())
-		fprintf(stderr, "[input] NS_INPUT_LOCKOUT: host mouse/keyboard ignored — VNC-only control.\n");
+		fprintf(stderr, "[input] NS_INPUT_LOCKOUT: host mouse/keyboard ignored — automation (RPC) only.\n");
 
 	{ const char *e = getenv("NS_VNC_INPUT_TRACE"); vnc_input_trace = (e && e[0] && e[0] != '0'); }
 	{ const char *e = getenv("NS_HOST_INPUT_TRACE"); host_input_trace = (e && e[0] && e[0] != '0'); }

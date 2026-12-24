@@ -66,6 +66,9 @@ require(MAIN, "if (indexed || (r100 ? (!rgb555 && !xrgb8888) : !xrgb8888))",
 require(SDL, "NSATIWatchManifestScanPre(refresh_generation", "generic scan-pre seam")
 for stage in ("scan-pre", "scan-post", "present-input"):
     require(MAIN + SDL, f'"{stage}"', f"{stage} exact stage")
+for removed in ("ATI_PIXEL_STAGE_VNC_", "NS_ATI_FRAME_FULL_VNC_", "awaiting=SDL+VNC"):
+    if removed in MAIN:
+        raise AssertionError(f"retired VNC stage still required in ati_pm4_runtime.cpp: {removed}")
 require(MAIN, "pipeline=%s causal=UNKNOWN writer-gaps=JIT-opcode/interpreter/3D",
         "fail-closed completeness summary")
 require(MAIN, "new_mask = valid_mask & ~row.masks[sid]",

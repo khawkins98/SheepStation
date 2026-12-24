@@ -44,9 +44,9 @@ describe("styles accessibility and zoom scaling", () => {
     expect(libraryViewTs).toMatch(/data-action="wizard"[^>]*>New Mac…<\/button>/);
   });
 
-  it("suppresses non-keyboard focus rings on programmatically focused headings", () => {
+  it("suppresses focus rings on non-interactive programmatically focused headings", () => {
     expect(stylesCss).toMatch(
-      /:is\(h1, h2, h3\)\[tabindex="-1"\]:focus:not\(:focus-visible\),\s*#wizard-step-title:focus:not\(:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/,
+      /:is\(h1, h2, h3\)\[tabindex="-1"\]:focus,\s*#wizard-step-title:focus\s*\{\s*outline:\s*none;\s*\}/,
     );
   });
 

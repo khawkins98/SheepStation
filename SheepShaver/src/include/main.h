@@ -203,13 +203,11 @@ enum NSATIFrameLifecycleFullStage {
 	NS_ATI_FRAME_FULL_SCAN_PRE = 0,
 	NS_ATI_FRAME_FULL_SCAN_POST,
 	NS_ATI_FRAME_FULL_PRESENT_INPUT,
-	NS_ATI_FRAME_FULL_VNC_SNAPSHOT,
-	NS_ATI_FRAME_FULL_VNC_FRAMEBUFFER,
 	NS_ATI_FRAME_FULL_COUNT
 };
 struct NSATIFrameLifecycleRecord {
 	uint32 abi_version, struct_size, status, stage_mask;
-	uint32 stage_point_masks[4], stage_flags;
+	uint32 stage_point_masks[2], stage_flags;
 	uint64 refresh_generation, copy_serial, copy_packet_seq;
 	uint64 target_packet_seq, target_generation;
 	uint32 src_offset, src_pitch_pixels, dst_offset, dst_pitch_pixels;
@@ -402,17 +400,17 @@ static inline bool NSATIFrameLifecycleFullStagesEqual(
 }
 
 /* Finalize the four-point chain once. This is secondary integrity telemetry;
- * only the five complete full-frame hashes can support a causal frame claim. */
+ * only the three complete full-frame hashes can support a causal frame claim. */
 static inline bool NSATIFrameLifecycleFinalizePoints(bool *counted,
-	uint32 *flags, const uint32 masks[4], const uint32 decoded[4][4])
+	uint32 *flags, const uint32 masks[2], const uint32 decoded[2][4])
 {
 	if (!counted || !flags || !masks || !decoded || *counted)
 		return false;
-	for (unsigned stage = 0; stage < 4; ++stage)
+	for (unsigned stage = 0; stage < 2; ++stage)
 		if ((masks[stage] & 0x0fu) != 0x0fu)
 			return false;
 	bool same = true;
-	for (unsigned stage = 1; stage < 4; ++stage)
+	for (unsigned stage = 1; stage < 2; ++stage)
 		for (unsigned point = 0; point < 4; ++point)
 			same = same && decoded[stage][point] == decoded[0][point];
 	*counted = true;

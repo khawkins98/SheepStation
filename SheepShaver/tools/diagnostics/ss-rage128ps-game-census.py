@@ -3227,19 +3227,10 @@ def main() -> int:
         "NS_M18_ATAPI_DEVICE": "1",
     }
     if frame_lifecycle:
-        extra_env.update({
-            "NS_M18_RAGE128PS_FRAME_LIFECYCLE": "1",
-            # Hand the emulator the real directory, never the run_root symlink.
-            # vnc_server.cpp opens it with O_NOFOLLOW and rejects anything that is
-            # not a caller-owned, non-group/other-writable directory. A symlink
-            # fails that check, so the RFB receipt lane printed "disabled: unsafe
-            # receipt directory" and every census run with FRAME_LIFECYCLE=1 died at
-            # its first joined Finder capture. That has been true since the
-            # artifacts moved out of run_root (#1000).
-            # The symlink stays only as a convenience view inside run_root.
-            "NS_M18_RAGE128PS_FRAME_RECEIPT_DIR": str(frame_receipts),
-            "NS_M18_RAGE128PS_FRAME_RUN_NONCE": frame_run_nonce,
-        })
+        raise RuntimeError(
+            "NS_M18_RAGE128PS_FRAME_LIFECYCLE=1 requires the retired VNC frame-receipt "
+            "lane; port receipts to RPC frames before re-enabling this mode."
+        )
     # SlotRunner deliberately builds an explicit child environment. Forward
     # only named texture gates (default-off experiments, plus GENERAL_UPLOAD's
     # "=0" opt-out since #2862) so the printed boot command
@@ -3437,19 +3428,10 @@ def main() -> int:
         runner.start()
         transport = session.resolve_console_transport()
         if frame_lifecycle:
-            port = runner.vnc_port()
-            if not port or not wait_for_port(port, timeout=20.0):
-                raise RuntimeError("Ps VNC endpoint did not become reachable")
-            # #1890: connect as a lease-checked action and keep the client
-            # LeaseBoundClient-wrapped, as the other slot runners do: every VNC
-            # call re-proves the pinned lease immediately before and after it, so
-            # a successor guest on this slot's port is never sent input or filed
-            # as our pixels.  close() stays unguarded: it only drops our socket.
-            vnc = runner.guarded_client(runner.action(lambda: Vnc(
-                port=port,
-                frame_receipt_dir=frame_receipts,
-                frame_run_nonce=frame_run_nonce,
-            )))
+            raise RuntimeError(
+                "NS_M18_RAGE128PS_FRAME_LIFECYCLE=1 requires the retired VNC frame-receipt "
+                "lane; port receipts to RPC frames before re-enabling this mode."
+            )
         elif transport == "vnc":
             port = runner.vnc_port()
             if not port or not wait_for_port(port, timeout=20.0):
