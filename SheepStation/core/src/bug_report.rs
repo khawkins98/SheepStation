@@ -32,7 +32,7 @@ const HOST_ROOTS: &[&str] = &[
     "/dev",
 ];
 
-pub(crate) struct Report<'a> {
+pub struct Report<'a> {
     pub vm_dir: &'a Path,
     pub home: Option<&'a Path>,
     pub profile: Value,
@@ -320,7 +320,7 @@ fn redact_prefs(prefs: &str, paths: &[String]) -> String {
     redacted
 }
 
-pub(crate) fn graphics_route_report(log: &str) -> String {
+pub fn graphics_route_report(log: &str) -> String {
     let config = log.lines().find(|line| line.starts_with("CONFIG-FP:"));
     let startup = log
         .lines()
@@ -353,7 +353,7 @@ fn write_member<W: Write + Seek>(
 }
 
 impl Report<'_> {
-    pub(crate) fn write_zip<W: Write + Seek>(mut self, writer: W) -> zip::result::ZipResult<W> {
+    pub fn write_zip<W: Write + Seek>(mut self, writer: W) -> zip::result::ZipResult<W> {
         // A missing or unreadable optional source should not prevent collecting the others.
         let prefs = fs::read(self.vm_dir.join("prefs")).ok();
         let prefs = prefs.as_deref().map(String::from_utf8_lossy);

@@ -154,7 +154,7 @@ fn validate_media_reference(path: &Path, is_disk_or_cd: bool, inside_bundle: boo
     Ok(())
 }
 
-pub(crate) fn check_paths_not_in_use(
+pub fn check_paths_not_in_use(
     candidate_paths: &[PathBuf],
     running_vm_disks: &[(String, Vec<String>)],
 ) -> Result<(), String> {
@@ -402,7 +402,7 @@ fn prepare_sheepvm_bundle(
     })
 }
 
-pub(crate) fn inspect_sheepvm_bundle(
+pub fn inspect_sheepvm_bundle(
     bundle_path: &Path,
     running_vm_disks: &[(String, Vec<String>)],
 ) -> Result<SheepvmInspectResult, String> {
@@ -437,7 +437,7 @@ fn unique_dest_name(used: &mut HashSet<String>, source: &Path, fallback: &str) -
     format!("{fallback}-{}", used.len())
 }
 
-pub(crate) fn import_sheepvm_bundle(
+pub fn import_sheepvm_bundle(
     bundle_path: &Path,
     name_override: Option<&str>,
     allow_quarantined: bool,
@@ -683,7 +683,7 @@ pub(crate) fn import_sheepvm_bundle(
 mod tests {
     use super::*;
 
-    use sheepstation_core::test_support::TempDir;
+    use crate::test_support::TempDir;
 
     fn with_temp_lib(f: impl FnOnce(&Path, &Path)) {
         let tmp = TempDir::new("ss-sheepvm-import");

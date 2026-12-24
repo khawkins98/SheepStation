@@ -42,7 +42,7 @@ pub struct MacPointerOpenResult {
     pub pointer_name: Option<String>,
 }
 
-pub(crate) fn validate_pointer_id(id: &str) -> Result<(), String> {
+pub fn validate_pointer_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.len() > 255
         || id.contains('/')
@@ -58,7 +58,7 @@ pub(crate) fn validate_pointer_id(id: &str) -> Result<(), String> {
 
 /// Check whether `path` carries macOS's `com.apple.quarantine` extended attribute.
 #[cfg(target_os = "macos")]
-pub(crate) fn has_quarantine_xattr(path: &Path) -> Result<bool, String> {
+pub fn has_quarantine_xattr(path: &Path) -> Result<bool, String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -90,7 +90,7 @@ pub(crate) fn has_quarantine_xattr(path: &Path) -> Result<bool, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn has_quarantine_xattr(_path: &Path) -> Result<bool, String> {
+pub fn has_quarantine_xattr(_path: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
@@ -248,7 +248,7 @@ pub fn open_mac_pointer(path: &Path) -> Result<MacPointerOpenResult, String> {
 mod tests {
     use super::*;
 
-    use sheepstation_core::test_support::TempDir;
+    use crate::test_support::TempDir;
 
     fn with_temp_lib(f: impl FnOnce(&Path)) {
         let tmp = TempDir::new("ss-mac-pointer");

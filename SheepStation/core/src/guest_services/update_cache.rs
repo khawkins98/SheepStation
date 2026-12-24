@@ -45,7 +45,7 @@ fn select_channel(
         (Some(url), Some(pin)) => (url.to_str()?, pin.to_str()?),
         _ => return None,
     };
-    let parsed = tauri::Url::parse(url).ok()?;
+    let parsed = url::Url::parse(url).ok()?;
     (url.starts_with("https://")
         && parsed.has_host()
         && parsed.username().is_empty()

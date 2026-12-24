@@ -20,7 +20,7 @@ pub const PRINTER_GS_DIR_ENV: &str = "NS_PRINTER_GS_DIR";
 const LAUNCHD_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const MAX_CONVERTER_ARCHIVE_BYTES_U64: u64 = 80 * 1024 * 1024; // 80 MiB
 const MAX_CONVERTER_ARCHIVE_BYTES: &str = "83886080"; // 80 MiB
-const BUNDLED_CONVERTER_MANIFEST_JSON: &str = include_str!("../pdf-converter.json");
+const BUNDLED_CONVERTER_MANIFEST_JSON: &str = include_str!("../../src-tauri/pdf-converter.json");
 
 /// Parse the per-Mac `printer` pref value written by Mac Settings.
 pub fn parse_printer_choice(value: &str) -> Result<bool, String> {

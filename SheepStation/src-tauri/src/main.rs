@@ -1,15 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use sheepstation_core::{
+    emulator_locator, engine_identity, staging_ops, vde_setup, printer, snapshots, app_updater, bug_report, guest_services, guest_settings, mac_pointer, sheepvm_import, media_health, media_devices, unclassic_runtime,
     apm, boot_admission, error, guest_su_editor, hfs_classic, hfs_receipt, mac_roman,
     media_ops, native_target, ns_flock, preformat, prefs, shutdown_watch, unclassic_model,
 };
 
-mod emulator_locator;
 mod unclassic;
 mod unclassic_mac;
-mod unclassic_runtime;
-mod engine_identity;
 mod rpc_client;
 mod console_frame;
 mod vm;
@@ -18,27 +16,15 @@ mod nvram_cli;
 mod nvram_reset;
 mod manifest_store;
 mod full_state;
-mod staging_ops;
 mod native_launcher;
 mod volumes;
-mod vde_setup;
-mod printer;
 mod system_architecture;
 mod machine_type;
 mod ram_policy;
 mod newclassic_snapshot;
-mod snapshots;
 mod software_update;
-mod app_updater;
-mod bug_report;
 mod guest_tools;
-mod guest_services;
-mod guest_settings;
-mod mac_pointer;
-mod sheepvm_import;
 mod dock_emblem;
-mod media_health;
-mod media_devices;
 mod acknowledgements;
 mod ipc_codegen;
 #[allow(dead_code)]

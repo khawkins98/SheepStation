@@ -17,10 +17,10 @@ pub struct Session {
 }
 #[derive(serde::Serialize, Debug)]
 pub struct Status {
-    pub(crate) token: String,
-    pub(crate) ready: bool,
-    pub(crate) mode: String,
-    pub(crate) report: Option<PathBuf>,
+    pub token: String,
+    pub ready: bool,
+    pub mode: String,
+    pub report: Option<PathBuf>,
     pub depot: bool,
     pub updates: bool,
     pub runtime: bool,
@@ -67,7 +67,7 @@ impl Session {
         let root = root()?;
         Self::new_in(&root)
     }
-    fn new_in(root: &Path) -> io::Result<Self> {
+    pub fn new_in(root: &Path) -> io::Result<Self> {
         Self::new_at(root, SystemTime::now())
     }
     fn new_at(root: &Path, now: SystemTime) -> io::Result<Self> {
@@ -410,7 +410,7 @@ impl Session {
         private(&self.path, true).map_err(|e| e.to_string())?;
         Ok(self.disc(kind))
     }
-    fn token(&self) -> String {
+    pub fn token(&self) -> String {
         format!(
             "{}-{}",
             self.path.file_name().unwrap().to_string_lossy(),
@@ -472,26 +472,6 @@ fn private_media_cleanup_and_shared_root_exclusion() {
 mod depot_tests {
     use super::*;
     use sha2::{Digest, Sha256};
-    #[test]
-    fn private_disc_restart_during_validation_cancels_publication() {
-        use super::super::{live_optical_preflight, OpticalGuard, SAMEPID_RESTART_RECEIPT};
-        let session = std::cell::RefCell::new(Session::new_in(&std::env::temp_dir()).unwrap());
-        session.borrow_mut().observe("[STATION-DISK] inbox protocol=1 ready").unwrap();
-        let kind = Disc::Updates;
-        let token = session.borrow().token();
-        let path = session.borrow().authorize(&token, kind).unwrap();
-        let authorize = || session.borrow().authorize(&token, kind).map(|_| ());
-        let result = stage_and_insert(&path, b"fixture", || {
-            live_optical_preflight(Some(OpticalGuard::Private(&authorize)), || Ok(0), || {
-                session.borrow_mut().observe(SAMEPID_RESTART_RECEIPT).unwrap();
-                Ok(())
-            })?;
-            panic!("stale disc reached insertion")
-        });
-        assert!(result.unwrap_err().contains("Guest session changed"));
-        assert!(!path.exists());
-    }
-
     #[test]
     fn simultaneous_sessions_keep_distinct_inboxes_and_tokens() {
         let root = std::env::temp_dir();

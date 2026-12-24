@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::apm;
-use crate::commands::staging::{
+use crate::staging::{
     claim_stage_child, release_stage_child, CatalogEntry, CatalogResolution, ClassicSoftwareEntry,
     StageOperations, StageProgress, StagedMedia,
 };

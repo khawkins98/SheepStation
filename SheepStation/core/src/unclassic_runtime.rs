@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 pub const UNCLASSIC_KIT_ENV: &str = "NS_UNCLASSIC_KIT";
 const MAX_RUNTIME_ARCHIVE_BYTES_U64: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 const MAX_RUNTIME_ARCHIVE_BYTES: &str = "2147483648";
-const BUNDLED_RUNTIME_MANIFEST_JSON: &str = include_str!("../unclassic-runtime.json");
+const BUNDLED_RUNTIME_MANIFEST_JSON: &str = include_str!("../../src-tauri/unclassic-runtime.json");
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,8 +153,8 @@ pub fn managed_runtime_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 pub fn managed_runtime_dir() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(override_dir) = tests::current_managed_runtime_override() {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(override_dir) = test_support::current_managed_runtime_override() {
         return override_dir;
     }
     #[cfg(feature = "unclassic-dev")]
@@ -797,13 +797,10 @@ pub fn remove_unclassic_runtime_checked<F: FnOnce() -> bool>(
     remove_unclassic_runtime_in_checked(&install_root, has_active_unclassic_mac)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
     use std::cell::RefCell;
-    use std::ffi::OsString;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
 
     thread_local! {
         static TEST_MANAGED_RUNTIME_OVERRIDE: RefCell<Option<Option<PathBuf>>> = const { RefCell::new(None) };
@@ -813,7 +810,7 @@ pub(crate) mod tests {
         TEST_MANAGED_RUNTIME_OVERRIDE.with(|cell| cell.borrow().clone())
     }
 
-    pub(crate) fn test_with_managed_runtime_dir<R>(dir: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
+    pub fn test_with_managed_runtime_dir<R>(dir: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
         struct Restore(Option<Option<PathBuf>>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -827,7 +824,7 @@ pub(crate) mod tests {
         f()
     }
 
-    pub(crate) fn write_valid_runtime_kit(root: &Path) {
+    pub fn write_valid_runtime_kit(root: &Path) {
         #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
 
@@ -851,6 +848,15 @@ pub(crate) mod tests {
             }
         }
     }
+
+}
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use std::ffi::OsString;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn bundled_manifest_parses_and_reports_gpl_metadata() {

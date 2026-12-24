@@ -110,26 +110,7 @@ pub fn decline_software_update_offer(
     result.map_err(crate::error::CommandError::from)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct StagedMedia {
-    pub(crate) path: String,
-    pub(crate) volume: String,
-    pub(crate) cached: bool,
-    pub(crate) kind: String,
-    /// What `sheep stage` had to shorten to fit HFS's 31-character filenames.
-    ///
-    /// The Library path shortens instead of offering (the user did not author the
-    /// names inside a downloaded archive and cannot reach into it to change them),
-    /// so this is how the shortening reaches them at all -- the frontend says it
-    /// after the Get, including the caveat that a classic application finds its
-    /// files by name and may not survive one being renamed.
-    ///
-    /// `#[serde(default)]` so an older `sheep` beside a newer app still parses:
-    /// nothing renamed is the honest reading of a producer that cannot report it,
-    /// and it is not worth failing an otherwise complete stage over.
-    #[serde(default)]
-    pub(crate) renamed: Vec<volumes::NameChange>,
-}
+pub(crate) use sheepstation_core::staging::*;
 
 /// Run a `sheep ... --json` subcommand and parse the result as `T`.
 ///
@@ -159,141 +140,6 @@ pub(crate) fn parse_last_json_line<T: serde::de::DeserializeOwned>(
         .map_err(|e| format!("could not read {command_desc} output: {e}"))
 }
 
-#[derive(Default, Clone)]
-pub(crate) struct StageOperations(pub(crate) Arc<Mutex<HashMap<String, StageOperation>>>);
-pub(crate) struct StageOperation {
-    pub(crate) pgid: Option<i32>,
-    pub(crate) cancelled: bool,
-    pub(crate) next_child_allowed: bool,
-}
-
-pub(crate) fn begin_stage_operation(
-    operations: &StageOperations,
-    operation_id: &str,
-) -> Result<(), String> {
-    if operation_id.is_empty() {
-        return Err("software operation id is empty".to_string());
-    }
-    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
-    if active.contains_key(operation_id) {
-        return Err("software operation id is already active".to_string());
-    }
-    // The lease outlives either child. In particular, the cancelled tombstone remains while the
-    // frontend crosses fetch -> prepare, so a click in that gap cannot be mistaken for "not found"
-    // and then allow preparation to start behind a disabled Cancelling overlay.
-    active.insert(
-        operation_id.to_string(),
-        StageOperation {
-            pgid: None,
-            cancelled: false,
-            next_child_allowed: true,
-        },
-    );
-    Ok(())
-}
-
-pub(crate) fn finish_stage_operation(
-    operations: &StageOperations,
-    operation_id: &str,
-) -> Result<(), String> {
-    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
-    match active.get(operation_id) {
-        Some(StageOperation { pgid: Some(_), .. }) => {
-            return Err("cannot finish a software operation while its child is active".to_string());
-        }
-        Some(_) => {}
-        None => return Err("software operation id is not active".to_string()),
-    }
-    active.remove(operation_id);
-    Ok(())
-}
-
-pub(crate) fn claim_stage_child(
-    operations: &StageOperations,
-    operation_id: &str,
-    pgid: i32,
-) -> Result<bool, String> {
-    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
-    let operation = active
-        .get_mut(operation_id)
-        .ok_or("software operation id is not active")?;
-    if operation.cancelled {
-        return Ok(false);
-    }
-    if !operation.next_child_allowed {
-        return Err("software operation no longer accepts a staging child".to_string());
-    }
-    if operation.pgid.is_some() {
-        return Err("software operation already owns a child".to_string());
-    }
-    operation.pgid = Some(pgid);
-    Ok(true)
-}
-
-pub(crate) fn close_stage_cancellation(
-    operations: &StageOperations,
-    operation_id: &str,
-) -> Result<bool, String> {
-    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
-    let operation = active
-        .get_mut(operation_id)
-        .ok_or("software operation id is not active")?;
-    if operation.pgid.is_some() {
-        return Err("cannot close software cancellation while its child is active".to_string());
-    }
-    // This is the atomic prepare-complete boundary. If Cancel won the lock, the caller must not
-    // begin attachment; otherwise no future child exists and pgid=None must mean non-cancellable.
-    // Keeping those meanings explicit prevents reporting accepted while a copy/insert continues.
-    if operation.cancelled {
-        return Ok(false);
-    }
-    operation.next_child_allowed = false;
-    Ok(true)
-}
-
-pub(crate) fn release_stage_child(
-    operations: &StageOperations,
-    operation_id: &str,
-    pgid: i32,
-) -> Result<(), String> {
-    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
-    let operation = active
-        .get_mut(operation_id)
-        .ok_or("software operation ownership disappeared before child completion")?;
-    if operation.pgid != Some(pgid) {
-        return Err("software operation child ownership changed before reap".to_string());
-    }
-    operation.pgid = None;
-    Ok(())
-}
-
-pub(crate) fn request_stage_cancellation<F>(
-    operations: &StageOperations,
-    operation_id: &str,
-    signal_group: F,
-) -> Result<bool, String>
-where
-    F: FnOnce(i32) -> Result<(), String>,
-{
-    let mut active = operations.0.lock().map_err(|e| e.to_string())?;
-    let Some(operation) = active.get_mut(operation_id) else {
-        return Ok(false);
-    };
-    match operation.pgid {
-        Some(pgid) => signal_group(pgid).map(|()| {
-            operation.cancelled = true;
-            true
-        }),
-        // Accepted only while another staging child can still be claimed. After preparation the
-        // remaining attachment/insertion has no cancellation owner, so it must return false.
-        None if operation.next_child_allowed => {
-            operation.cancelled = true;
-            Ok(true)
-        }
-        None => Ok(false),
-    }
-}
-
 #[tauri::command]
 pub fn begin_software_operation(
     operation_id: String,
@@ -319,21 +165,6 @@ pub fn close_software_cancellation(
 ) -> Result<bool, crate::error::CommandError> {
     let result: Result<_, String> = (|| close_stage_cancellation(&operations, &operation_id))();
     result.map_err(crate::error::CommandError::from)
-}
-
-#[derive(Clone, serde::Serialize, serde::Deserialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StageProgress {
-    pub(crate) version: u8,
-    pub(crate) phase: String,
-    pub(crate) completed: Option<u64>,
-    pub(crate) total: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) item: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) item_index: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) item_total: Option<u64>,
 }
 
 pub(crate) fn parse_stage_progress(line: &str) -> Option<StageProgress> {
@@ -515,37 +346,6 @@ pub(crate) fn validate_classic_software_ids(ids: &[String]) -> Result<(), String
         return Err("Choose at least one Classic Software item to prepare.".into());
     }
     Ok(())
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct ClassicSoftwareEntry {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) kind: String,
-    pub(crate) credit: String,
-    pub(crate) description: String,
-    pub(crate) default_selected: bool,
-    pub(crate) license: String,
-    pub(crate) size_bytes: Option<u64>,
-    pub(crate) source: String,
-    pub(crate) url: String,
-    pub(crate) selectable: bool,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct CatalogEntry {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) source: String,
-    pub(crate) url: String,
-    pub(crate) notes: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub(crate) enum CatalogResolution {
-    Fetched { path: String, cached: bool },
-    Linkout { url: String, reason: String },
 }
 
 #[tauri::command]

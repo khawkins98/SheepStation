@@ -1241,7 +1241,7 @@ pub(crate) fn allocate_supervisor_run_id(next_run_id: &AtomicU64) -> u64 {
     next_run_id.fetch_add(1, Ordering::Relaxed)
 }
 
-pub(crate) const SAMEPID_RESTART_RECEIPT: &str = "[RESTART] machine reset/rebind complete";
+pub(crate) use sheepstation_core::SAMEPID_RESTART_RECEIPT;
 /// Technical: #3360 / #3411 / #3507: on an authentic same-PID NewWorld guest Restart,
 /// the emulator process preserves its PID, host leases (`StorageLock`), and `VncReservation`, resetting
 /// memory and device registers in-process and logging `[RESTART] machine reset/rebind complete`.

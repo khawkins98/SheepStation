@@ -20,3 +20,21 @@ pub mod unclassic_model;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+
+pub const SAMEPID_RESTART_RECEIPT: &str = "[RESTART] machine reset/rebind complete";
+pub mod emulator_locator;
+pub mod engine_identity;
+pub mod staging_ops;
+pub mod vde_setup;
+pub mod printer;
+pub mod snapshots;
+pub mod app_updater;
+pub mod bug_report;
+pub mod guest_services;
+pub mod guest_settings;
+pub mod mac_pointer;
+pub mod sheepvm_import;
+pub mod media_health;
+pub mod media_devices;
+pub mod unclassic_runtime;
+pub mod staging;
