@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::fs;
 use std::fs::File;
 #[path = "manifest_fs.rs"]

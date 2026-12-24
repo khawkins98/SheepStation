@@ -7,7 +7,7 @@ longer get. This module is the one place those lanes turn it on.
 
 Contract (technical):
   * Creation and launch admission belong to the shared Rust creator, `silicon-sheep
-    --nvram-exec` (SheepStation/src-tauri/src/nvram_cli.rs). `wrap()` re-runs the whole
+    --nvram-exec` (SheepStation/core/src/nvram_cli.rs). `wrap()` re-runs the whole
     runner as that creator's child, so every launch in one run uses the same device and the
     bundle lease is held continuously. Nothing here writes creation records, Store bytes or
     PRAM values; the engine formats genesis and the guest authors its own defaults.

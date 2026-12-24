@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use sheepstation_core::{
-    apm, app_updater, boot_admission, bug_report, console_frame, emulator_locator, engine_identity,
-    error, full_state, guest_services, guest_settings, guest_tools, hfs_classic, hfs_receipt,
-    mac_pointer, mac_roman, machine_type, manifest_store, mcp, media_devices, media_health,
+    app_updater, boot_admission, bug_report, console_frame, emulator_locator, engine_identity,
+    error, full_state, guest_services, guest_settings, guest_tools,
+    mac_pointer, machine_type, manifest_store, mcp, media_devices, media_health,
     media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_ownership,
     nvram_reset, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots,
     software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime,
@@ -12,7 +12,7 @@ use sheepstation_core::{
 
 mod unclassic;
 mod unclassic_mac;
-mod nvram_cli;
+use sheepstation_core::nvram_cli;
 // Keep the supervisor-dependent worker tests in this executable so their
 // existing --exact self-exec names continue to select the same tests.
 mod vm {

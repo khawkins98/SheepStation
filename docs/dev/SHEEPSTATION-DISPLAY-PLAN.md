@@ -120,8 +120,8 @@ No R100 changes, new ATI emulation, general RAVE or Glide support are in scope.
   Test restoring a prior profile and adapter together, plus imports that have no SheepStation
   Display identity.
   [Full-state manifest keys](../../SheepStation/core/src/full_state.rs) ·
-  [Classic import](../../SheepStation/src-tauri/src/sheepvm_import.rs) ·
-  [Guest settings payload](../../SheepStation/src-tauri/src/guest_settings.rs)
+  [Classic import](../../SheepStation/core/src/sheepvm_import.rs) ·
+  [Guest settings payload](../../SheepStation/core/src/guest_settings.rs)
 
 A private live probe used the original installed Quake fixture as the cloning source,
 universal Mac OS 9.2.2 v02.28, guest VM running, and the same emulator binary. The

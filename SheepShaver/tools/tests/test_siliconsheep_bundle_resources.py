@@ -652,7 +652,7 @@ def rust_invoked_launcher_files(src_dir: Path = RUST_SRC) -> set[str]:
 
 def unar_bundle_problems(
         package_release: Path = PACKAGE_RELEASE,
-        staging_ops: Path = RUST_SRC / "staging_ops.rs") -> list[str]:
+        staging_ops: Path = REPO / "SheepStation/core/src/staging_ops.rs") -> list[str]:
     """Verify `package-release.py` and `staging_ops.rs` agree on bundled `Contents/MacOS/unar`."""
     problems: list[str] = []
     pr_text = package_release.read_text()

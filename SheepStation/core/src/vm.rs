@@ -1251,7 +1251,8 @@ pub fn test_without_library_override(run: impl FnOnce()) {
 // numbers, so faking the input here hides no capacity logic. It does NOT cover a test that
 // calls `available_space` outside a library fixture; that still reads the real disk.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) const TEST_FIXTURE_FREE_SPACE_BYTES: u64 = 1024 * GIB;#[cfg(any(test, feature = "test-support"))]
+pub(crate) const TEST_FIXTURE_FREE_SPACE_BYTES: u64 = 1024 * GIB;
+#[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub(crate) struct TestFreeSpaceReset;
 #[cfg(any(test, feature = "test-support"))]
@@ -1800,7 +1801,8 @@ pub(crate) fn graft_install_target(
     })
 }
 
-pub(crate) fn available_space(path: &Path) -> Result<u64, String> {    #[cfg(any(test, feature = "test-support"))]
+pub(crate) fn available_space(path: &Path) -> Result<u64, String> {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(bytes) = *TEST_AVAILABLE_SPACE.lock().unwrap_or_else(|e| e.into_inner()) {
         return Ok(bytes);
     }

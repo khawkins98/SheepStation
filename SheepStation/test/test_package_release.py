@@ -142,8 +142,8 @@ class ClosurePlan(unittest.TestCase):
 
 class EngineMarker(unittest.TestCase):
     def test_marker_matches_the_apps_prefix(self):
-        # Must stay byte-identical to MARKER_PREFIX in src-tauri/src/engine_identity.rs.
-        rust = (HERE.parent / "src-tauri" / "src" / "engine_identity.rs").read_text()
+        # Must stay byte-identical to MARKER_PREFIX in core/src/engine_identity.rs.
+        rust = (HERE.parent / "core" / "src" / "engine_identity.rs").read_text()
         self.assertIn('b"' + pr.ENGINE_MARKER.decode() + '"', rust)
 
     def test_marker_detection(self):
@@ -1212,7 +1212,7 @@ class SheepSSL(unittest.TestCase):
         return root
 
     def test_capability_marker_matches_the_app_and_the_engine(self):
-        rust = (HERE.parent / "src-tauri" / "src" / "engine_identity.rs").read_text()
+        rust = (HERE.parent / "core" / "src" / "engine_identity.rs").read_text()
         prefix = pr.SHEEPSSL_CAPABILITY.decode().rsplit("/", 1)[0] + "/"
         self.assertIn(f'b"{prefix}"', rust)
         self.assertIn('b"NewSheep-Engine-SheepSSL-Auto/on\\0"', rust)

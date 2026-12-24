@@ -271,7 +271,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="snapshot_format_version_rs",
-        source_path="SheepStation/src-tauri/src/snapshots.rs",
+        source_path="SheepStation/core/src/snapshots.rs",
         pattern=r"pub const SNAPSHOT_FORMAT_VERSION:\s*u32\s*=\s*(\d+);",
         expected="1",
         row_prefix=ROW_SNAPSHOT,
@@ -321,7 +321,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="pdf_converter_schema_version",
-        source_path="SheepStation/src-tauri/src/printer.rs",
+        source_path="SheepStation/core/src/printer.rs",
         pattern=r"if manifest\.schema_version\s*!=\s*(\d+)",
         expected="1",
         row_prefix=ROW_PDF_CONVERTER,
@@ -339,7 +339,7 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         format_id="mac_pointer_schema_rs",
-        source_path="SheepStation/src-tauri/src/mac_pointer.rs",
+        source_path="SheepStation/core/src/mac_pointer.rs",
         pattern=r'pub const MAC_POINTER_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-mac-pointer/1",
         row_prefix=ROW_MAC_POINTER,

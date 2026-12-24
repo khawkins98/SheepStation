@@ -307,7 +307,7 @@ class MigrationBlueprintDocTests(unittest.TestCase):
             "SheepShaver/src/slirp/tcp_subr.c",
             "SheepShaver/src/Unix/ether_unix.cpp",
             "SheepShaver/src/sheepssl/sheepssl_bridge.cpp",
-            "SheepStation/src-tauri/src/printer.rs",
+            "SheepStation/core/src/printer.rs",
             "host_service_attach",
             "sheepssl_attach",
             "slirp_get_dns_addr",

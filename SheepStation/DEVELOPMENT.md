@@ -24,11 +24,15 @@ selection, settings, networking) is covered in the [user guide](README.md).
 Run `cargo test --locked --workspace -- --test-threads=1` from `src-tauri` after building the frontend.
 The workspace keeps its lockfile and target directory there. To test the core alone without
 building the frontend, run `cargo test --locked -p sheepstation-core`.
+Build the standalone tools with `cargo build --locked -p sheepstation-core --bins`.
+Core owns the native storage, display and power helpers. The shell supplies launch
+policy and UI callbacks. Its dev-dependency enables core's `test-support` feature
+so both crates use the same library override during tests. Release builds reject that feature.
 
 | Package | Licence | Scope |
 | --- | --- | --- |
-| `sheepstation-core` | GPL-2.0-or-later | Disk formats, text codecs, preferences, launch admission, shared errors and UnClassic settings and approval protocol |
-| `silicon-sheep` | GPL-2.0-or-later | Tauri shell, VM orchestration and MCP binaries |
+| `sheepstation-core` | GPL-2.0-or-later | VM model, storage, native helpers, guest services, RPC and both MCP binaries |
+| `silicon-sheep` | GPL-2.0-or-later | Tauri shell, window management, commands and VM orchestration |
 
 Prefer GPLv2-compatible dependencies. Review the existing `zip` and `zopfli` notices when
 changing archive dependencies.
@@ -67,7 +71,7 @@ intentional classic-Mac guest conventions.
 
 ### Engine selection and the engine marker
 
-**Engine selection order**, first match wins (`src-tauri/src/emulator_locator.rs`):
+**Engine selection order**, first match wins (`core/src/emulator_locator.rs`):
 
 1. `$NS_SLOT_BINARY` (developer and test-harness override)
 2. **Choose SheepShaver…** selection (`~/Library/Application Support/SheepStation/emulator-path`)

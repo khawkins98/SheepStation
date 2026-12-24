@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as tmp:
         SHEEPSTATION_UPDATES_SHA256=hashlib.sha256(image).hexdigest(),
     )
     subprocess.run(
-        ["cargo", "test", "--offline", "check_loopback_disc", "--", "--ignored"],
+        ["cargo", "test", "--offline", "--locked", "-p", "sheepstation-core", "--lib", "check_loopback_disc", "--", "--ignored"],
         cwd=base / "src-tauri",
         check=True,
     )

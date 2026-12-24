@@ -108,7 +108,7 @@ class FormatVersionCheckTests(unittest.TestCase):
     def test_version_drift_without_doc_updates_fails(self):
         mutations = (
             (
-                "SheepStation/src-tauri/src/snapshots.rs",
+                "SheepStation/core/src/snapshots.rs",
                 "pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;",
                 "pub const SNAPSHOT_FORMAT_VERSION: u32 = 2;",
                 "snapshot_format_version_rs",
@@ -168,7 +168,7 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "profile_policy_plan_schema_rs",
             ),
             (
-                "SheepStation/src-tauri/src/mac_pointer.rs",
+                "SheepStation/core/src/mac_pointer.rs",
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/1";',
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/2";',
                 "mac_pointer_schema_rs",
@@ -244,7 +244,7 @@ class FormatVersionCheckTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "base"], check=True, timeout=60)
 
             # Bump SNAPSHOT_FORMAT_VERSION without touching any docs -> diff coupling fails (all 3 docs)
-            snap_rs = root / "SheepStation/src-tauri/src/snapshots.rs"
+            snap_rs = root / "SheepStation/core/src/snapshots.rs"
             snap_rs.write_text(
                 snap_rs.read_text(encoding="utf-8").replace(
                     "pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;",
