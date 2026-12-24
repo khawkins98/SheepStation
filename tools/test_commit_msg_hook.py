@@ -22,7 +22,11 @@ def run_hook(message: str) -> subprocess.CompletedProcess:
         path = Path(tmp) / "COMMIT_EDITMSG"
         path.write_bytes(message.encode("utf-8"))
         return subprocess.run(
-            ["sh", str(HOOK), str(path)], capture_output=True, text=True, cwd=HOOK.parent.parent
+            ["sh", str(HOOK), str(path)],
+            capture_output=True,
+            text=True,
+            cwd=HOOK.parent.parent,
+            timeout=60,  # a hung hook must fail the test, not stall the tool tier
         )
 
 
