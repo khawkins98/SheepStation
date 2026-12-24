@@ -894,11 +894,36 @@ static mblk_t *reuse_message_block(mblk_t *mp, uint16 needed_size)
  *  in the following blocks
  */
 
+// The destination address of a DL_UNITDATA_REQ is described by an offset and
+// a length that the guest stream client writes.  Both transmit paths copy that
+// range into host-side storage sized for kMaxBoundAddrLength (the largest
+// address this driver ever binds: addr + SAP + SNAP), so a longer length
+// overflowed the host stack and a range outside the control block read
+// whatever followed it.  Accept only a range that lies inside the block and
+// fits the largest bound address.  Deliberately not checked here: a minimum
+// length, which callers already tolerate by falling back to the stream DLSAP.
+static bool unitdata_dest_addr_ok(mblk_t *mp)
+{
+	uint8 *ctl_start = mp->b_rptr;
+	uint8 *ctl_end = mp->b_wptr;
+	if (ctl_end < ctl_start)
+		return false;
+	const uint32 ctl_len = (uint32)(ctl_end - ctl_start);
+	if (ctl_len < 3 * sizeof(uint32))	// primitive, addr length, addr offset
+		return false;
+	dl_unitdata_req_t *req = (dl_unitdata_req_t *)(void *)ctl_start;
+	const uint32 addr_len = req->dl_dest_addr_length;
+	const uint32 addr_ofs = req->dl_dest_addr_offset;
+	if (addr_len > kMaxBoundAddrLength)
+		return false;
+	return addr_ofs <= ctl_len && addr_len <= ctl_len - addr_ofs;
+}
+
 static mblk_t *build_tx_packet_header(DLPIStream *the_stream, mblk_t *mp, bool fast_path)
 {
 	// Only handle unit_data requests
 	dl_unitdata_req_t *req = (dl_unitdata_req_t *)(void *)mp->b_rptr;
-	if (req->dl_primitive != DL_UNITDATA_REQ) {
+	if (req->dl_primitive != DL_UNITDATA_REQ || !unitdata_dest_addr_ok(mp)) {
 		freemsg(mp);
 		return NULL;
 	}
@@ -964,7 +989,9 @@ static mblk_t *build_tx_packet_header(DLPIStream *the_stream, mblk_t *mp, bool f
 	}
 
 	// We need to copy the dest address info in the message before we can reuse it
-	uint8 destAddrCopy[kMaxBoundAddrLength];
+	// (destAddrLen <= kMaxBoundAddrLength is established by unitdata_dest_addr_ok.
+	// Zeroed so an address shorter than 6 bytes cannot put host stack bytes on the wire.)
+	uint8 destAddrCopy[kMaxBoundAddrLength] = {0};
 	memcpy(destAddrCopy, destAddrOrig, destAddrLen);
 
 	// Resize header info in message block
@@ -1765,6 +1792,13 @@ static void DLPI_unit_data(DLPIStream *the_stream, queue_t *q, mblk_t *mp)
 {
 	D(bug("  DLPI_unit_data(%p,%p)\n", the_stream, mp));
 	dl_unitdata_req_t *req = (dl_unitdata_req_t *)(void *)mp->b_rptr;
+
+	// The error reply below echoes the destination address, so an unchecked
+	// range would be copied out of host memory beyond the request block.
+	if (!unitdata_dest_addr_ok(mp)) {
+		freemsg(mp);
+		return;
+	}
 
 	// Stream must be idle
 	if (the_stream->dlpi_state != DL_IDLE) {
