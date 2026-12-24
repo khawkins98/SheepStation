@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod error;
+use sheepstation_core::{
+    apm, ata_driver, boot_admission, error, hfs_classic, hfs_receipt, mac_roman, native_target,
+    preformat, prefs,
+};
+
 mod emulator_locator;
 mod unclassic;
 mod unclassic_mac;
 mod unclassic_runtime;
 mod engine_identity;
-mod prefs;
 mod rpc_client;
 mod console_frame;
 mod vm;
@@ -15,13 +18,6 @@ mod nvram_cli;
 mod nvram_reset;
 mod manifest_store;
 mod full_state;
-mod native_target;
-mod mac_roman;
-mod ata_driver;
-mod apm;
-mod hfs_receipt;
-mod hfs_classic;
-mod preformat;
 mod media_ops;
 mod guest_su_editor;
 mod staging_ops;
@@ -35,7 +31,6 @@ mod printer;
 mod system_architecture;
 mod machine_type;
 mod ram_policy;
-mod boot_admission;
 mod shutdown_watch;
 mod newclassic_snapshot;
 mod snapshots;

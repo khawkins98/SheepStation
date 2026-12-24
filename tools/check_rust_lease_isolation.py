@@ -14,7 +14,7 @@ The cure is the audited self-exec wrapper (#2739): the body runs as an `#[ignore
 WHY (plain): this race failed Linux CI three times as new tests were added without the
 wrapper, each found only after a red run. This lint makes the omission fail at once.
 
-Rule, for every `#[test]` function under SheepStation/src-tauri/src:
+Rule, for every `#[test]` function under SheepStation/src-tauri/src and SheepStation/core/src:
   * a body that calls `TransitionLease::acquire` must be `#[ignore]`d (so it runs only alone,
     through the wrapper or an explicit `--exact` child spawn), or be listed in the allowlist
     with its exact count of acquirer call sites and a written reason;
@@ -175,14 +175,15 @@ def read_allowlist(path: Path) -> tuple[dict[tuple[str, str], tuple[int, str]], 
     return entries, errors
 
 
-def check(source: Path = SOURCE, allowlist: Path = ALLOWLIST) -> list[str]:
+def check(source: Path = SOURCE, allowlist: Path | None = ALLOWLIST) -> list[str]:
     tests = [t for p in sorted(source.rglob("*.rs")) for t in tests_in(p, source)]
     # Resolve wrapper targets by their final path segment: module paths differ by file
     # (`nvram_ownership::tests::x`, but `main_tests::x` in the crate root).
     by_name: dict[str, list[TestFn]] = {}
     for t in tests:
         by_name.setdefault(t.name, []).append(t)
-    allowed, errors = read_allowlist(allowlist)
+    allowed, errors = read_allowlist(allowlist) if allowlist else ({}, [])
+    label = allowlist.name if allowlist else "the allowlist"
     seen = set()
     for t in tests:
         for target in _WRAP_RE.findall(t.body):
@@ -206,13 +207,12 @@ def check(source: Path = SOURCE, allowlist: Path = ALLOWLIST) -> list[str]:
                 f"{t.file}:{t.line}: test {t.name} takes a close-only storage lock "
                 f"({t.sites} acquirer site(s)) outside the isolated-worker wrapper. Move the "
                 f"body into an #[ignore]d `{t.name}_isolated_worker` run by "
-                f"manifest_store::test_run_isolated_fork_control (#2739), or, for a true "
-                f"single-acquire negative control, add it to {allowlist.name} with a reason.")
+                f"manifest_store::test_run_isolated_fork_control (#2739).")
         elif allowed[key][0] != t.sites:
             errors.append(f"{t.file}:{t.line}: {t.name} now has {t.sites} acquirer site(s); "
                           f"its allowlist entry says {allowed[key][0]}. Re-triage it.")
     for key in sorted(set(allowed) - seen):
-        errors.append(f"{allowlist.name}: stale entry {key[0]}::{key[1]} (missing, isolated, "
+        errors.append(f"{label}: stale entry {key[0]}::{key[1]} (missing, isolated, "
                       f"or no longer acquiring); remove it")
     return errors
 
@@ -223,6 +223,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allowlist", type=Path, default=ALLOWLIST)
     args = parser.parse_args(argv)
     errors = check(args.source, args.allowlist)
+    # A wrapper must find its worker in the same test binary. Never grant a
+    # shell exception to a same-named core test.
+    if args.source == SOURCE:
+        core = REPO / "SheepStation/core/src"
+        if not (core / "lib.rs").is_file():
+            errors.append("missing SheepStation/core/src/lib.rs")
+        else:
+            errors.extend(f"core/{error}" for error in check(core, None))
     for error in errors:
         print(f"LEASE-ISOLATION: {error}", file=sys.stderr)
     if errors:

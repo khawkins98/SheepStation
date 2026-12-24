@@ -133,7 +133,13 @@ def test_creator_staleness_tracks_build_rs_and_shared_cpp_sources(tmp_path, monk
     digest_hpp.write_text("// digest\n")
     unrelated_h.write_text("// unrelated\n")
 
-    tracked = [rs_file, cargo_toml, cargo_lock, build_rs,
+    core = sources.parent / "core"
+    core_rs = core / "src/nested/module.rs"
+    core_rs.parent.mkdir(parents=True)
+    core_rs.write_text("")
+    core_manifest = core / "Cargo.toml"
+    core_manifest.write_text("")
+    tracked = [core_rs, core_manifest, rs_file, cargo_toml, cargo_lock, build_rs,
                owner_cpp, machine_cpp, archive_hpp, store_hpp, store_h, digest_hpp]
     for path in tracked:
         os.utime(path, (500, 500))
@@ -146,7 +152,7 @@ def test_creator_staleness_tracks_build_rs_and_shared_cpp_sources(tmp_path, monk
 
     assert native_nvram.creator_state().problem is None
 
-    for edited in (build_rs, owner_cpp, machine_cpp, archive_hpp, store_hpp, store_h, digest_hpp):
+    for edited in (core_rs, core_manifest, build_rs, owner_cpp, machine_cpp, archive_hpp, store_hpp, store_h, digest_hpp):
         os.utime(edited, (2000, 2000))
         state = native_nvram.creator_state()
         assert state.problem == "stale", f"expected stale after touching {edited}"

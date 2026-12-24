@@ -161,6 +161,8 @@ def creator_source_files(creator_sources: Path = CREATOR_SOURCES) -> list[Path]:
     """Input files whose mtimes determine whether the release creator binary is current."""
     return [
         *creator_sources.glob("src/**/*.rs"),
+        *(creator_sources.parent / "core").glob("src/**/*.rs"),
+        creator_sources.parent / "core/Cargo.toml",
         creator_sources / "Cargo.toml",
         creator_sources / "Cargo.lock",
         creator_sources / "build.rs",
