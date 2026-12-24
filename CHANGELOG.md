@@ -6,10 +6,17 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
-## Unreleased (towards v1.0.0)
+## Unreleased (towards v1.0.0-rc.4)
 
-- **Credits** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). The Third-Party Acknowledgements window opens with the people and projects behind SheepStation.
-- **Sound** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). Mac OS 9 now sees one speaker. It no longer lists microphone, line-in and modem inputs that could only record silence. The optional microphone feature is unchanged.
+Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc4).
+
+- **Core workspace extraction** ([#175](https://github.com/khawkins98/SheepStation/pull/175), [#177](https://github.com/khawkins98/SheepStation/pull/177), [#180](https://github.com/khawkins98/SheepStation/pull/180), [#181](https://github.com/khawkins98/SheepStation/pull/181)). Moved VM services, disk operations, boot lifecycle helpers, UnClassic settings, and MCP tools out of the Tauri shell into a shared, Tauri-free Rust workspace (`SheepStation/core`).
+- **Guest, MCP and tooling hardening** ([#178](https://github.com/khawkins98/SheepStation/pull/178)). Added bounds and error checks across the emulator engine, desktop app, MCP bridge (untrusted-content marking, path redaction, pre-auth connection limits), and tooling.
+- **Session resume, Work Disks, Shared Folders and Seamless outlines** ([#174](https://github.com/khawkins98/SheepStation/pull/174), [#176](https://github.com/khawkins98/SheepStation/pull/176)). Verified saved sessions before consuming them, restored Work Disks and Shared Folder delete authority cleanly across resume, and preserved seamless drag and resize outlines through release.
+- **Engine VNC removal and RC4 UI polish** ([#173](https://github.com/khawkins98/SheepStation/pull/173)). Removed the retired engine-side VNC server completely and polished Settings, Snapshots, Setup Wizard, and MCP consent dialogs.
+- **RC4 architecture cleanup, native Rust launcher and Automation (MCP)** ([#168](https://github.com/khawkins98/SheepStation/pull/168)). Retired the ~39 MB bundled CPython runtime and shell wrapper scripts in favor of a native Rust launcher with kernel `flock` custody and native HFS+/APM/ATA helpers; pruned ~65k lines of dead legacy platform code (`dyngen`, x86, MIPS, Windows, X11, GTK, SDL1/2); added the opt-in local Automation (MCP) server with per-capability consent, audit logging, and Guest Tools 14's optional **SheepStation Agent**.
+- **Round 1 AArch64 JIT optimizations** ([#167](https://github.com/khawkins98/SheepStation/pull/167)). Enabled seven Doom-inspired AArch64 JIT instruction-count optimizations by default, including out-of-line cold-tail splitting for coalesced memory spans, self-loop CR sinking, fused 32-bit immediates, and `mulli` strength reduction.
+- **Credits and sound** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). Put all project attributions into one [`CREDITS.md`](CREDITS.md) shown in **Help → Third-Party Acknowledgements…**, and updated Mac OS 9 audio device reporting so it shows one speaker without silent dummy inputs (optional microphone input is unchanged).
 
 ## [v1.0.0-rc.3](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3) (2026-12-21)
 

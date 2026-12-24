@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200"><title>SheepStation CD label — silicon</title><style>text{font-family:Georgia,serif;fill:#111}.sans{font-family:Arial,sans-serif}</style><defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200"><title>SheepStation CD label: silicon</title><style>text{font-family:Georgia,serif;fill:#111}.sans{font-family:Arial,sans-serif}</style><defs>
 <radialGradient id="silver"><stop stop-color="#a6acb5"/><stop offset=".25" stop-color="#eff5f7"/><stop offset=".54" stop-color="#afb7c3"/><stop offset=".73" stop-color="#e5f7f5"/><stop offset=".88" stop-color="#d6cee4"/><stop offset="1" stop-color="#eaf0f3"/></radialGradient>
 <clipPath id="disc"><path clip-rule="evenodd" d="M600 10a590 590 0 1 1 0 1180a590 590 0 1 1 0-1180M600 535a65 65 0 1 0 0 130a65 65 0 1 0 0-130"/></clipPath>
 <path id="topline" d="M130 600a470 470 0 0 1 940 0"/>

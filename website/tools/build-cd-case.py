@@ -45,10 +45,10 @@ def front(design):
     title += text(60, 1020, 'SheepStation', 185, 'textLength="1270" lengthAdjust="spacingAndGlyphs"')
     title += text(65, 1085, 'Mac OS 9.2.2 on Apple silicon', 44)
     title += '<path d="M65 1120H1335" stroke="#ed430c" stroke-width="3"/>'
-    title += text(65, 1160, 'PowerPC to ARM64 · JIT + AltiVec · Sound · ATI graphics', 25, 'class="sans"')
+    title += text(65, 1160, 'PowerPC to ARM64 · JIT + AltiVec · Sound · Accelerated graphics', 25, 'class="sans"')
     title += text(65, 1206, 'Requires your own Mac OS installer. Mac OS and Apple ROMs are not included.', 20, 'class="sans"')
     title += text(1335, 1206, 'SheepShaver lineage', 24, 'text-anchor="end" font-style="italic"')
-    return svg(title + art, f'SheepStation pre-release CD front — {design}')
+    return svg(title + art, f'SheepStation pre-release CD front: {design}')
 
 
 def build_back():
@@ -57,7 +57,7 @@ def build_back():
     back += '<path d="M65 188H1335" stroke="#ed430c" stroke-width="4"/>'
     for y, heading, body in [
         (260, 'PowerPC to ARM64', ['SheepStation carries SheepShaver’s thin design forward', 'with an Apple silicon JIT and NEON-accelerated AltiVec.']),
-        (420, 'Creature comforts', ['Guided setup, a Library, and native macOS windows,', 'with sound, ATI graphics, files, and outbound networking.']),
+        (420, 'Creature comforts', ['Guided setup, a Library, and native macOS windows,', 'with sound, accelerated graphics, files, and outbound networking.']),
         (580, 'One deliberate focus', ['Mac OS 9.2.2 on an Apple silicon Mac.', 'Other Classic Mac OS releases remain best effort.']),
     ]:
         back += text(65, y, heading, 34, 'class="sans" font-weight="bold"')
@@ -103,7 +103,7 @@ def disc(design, underside=False):
     else:
         body += '<path d="M110 220L1090 980M130 1010L1040 165" stroke="#fff" stroke-opacity=".28" stroke-width="100"/>'
     body += '<circle cx="600" cy="600" r="145" fill="url(#silver)" stroke="#c4c9d1" stroke-width="3"/><circle cx="600" cy="600" r="109" fill="none" stroke="#fff" stroke-width="7"/><circle cx="600" cy="600" r="70" fill="none" stroke="#929aa5" stroke-width="4"/><circle cx="600" cy="600" r="585" fill="none" stroke="#a9adb6" stroke-width="6"/></g>'
-    return f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200"><title>SheepStation CD {"underside" if underside else "label — " + design}</title><style>text{{font-family:Georgia,serif;fill:#111}}.sans{{font-family:Arial,sans-serif}}</style>{definitions}{body}</svg>\n'
+    return f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200"><title>SheepStation CD {"underside" if underside else "label: " + design}</title><style>text{{font-family:Georgia,serif;fill:#111}}.sans{{font-family:Arial,sans-serif}}</style>{definitions}{body}</svg>\n'
 
 
 def main():

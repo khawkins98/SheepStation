@@ -543,7 +543,7 @@ if(page==='download'){
 /* Homepage old-school release announcement modal: opens on demand from the
    news bar Announcement button or ?promo=1 so first-time visitors see the
    product hero cleanly before any dialog appears. */
-const promoModal=document.getElementById('rc2-promo-modal');
+const promoModal=document.getElementById('release-promo-modal');
 if(promoModal && typeof promoModal.showModal==='function'){
  const forcePromo=new URLSearchParams(location.search).get('promo')==='1';
 

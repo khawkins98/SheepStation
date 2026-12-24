@@ -293,7 +293,11 @@ lazily on demand when you open a Linux app and shuts down automatically after id
   bundle (~678 MiB / ~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or
   toggle it on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves
   your files and app choices).
-- **Protect your Linux files.** In RC2, removing UnClassic or reinstalling over an incomplete runtime can erase Linux files and app settings. To stop using it temporarily, shut down the Mac and turn off UnClassic in Mac Settings. Leave the runtime installed.
+- **Backup and recovery for Linux files:** Removing or repairing UnClassic moves the previous
+  runtime into a private `UnClassic Recovery …` folder inside
+  `~/Library/Application Support/SheepStation/tools/` (a fresh install does not import those files
+  automatically). To stop using UnClassic temporarily, shut down the Mac and turn off UnClassic in
+  **Mac Settings → UnClassic** while leaving the runtime installed.
 - **Software Center & shortcuts:** In Finder, open the **UnClassic** volume (type **UnClassic**
   on the desktop and press **Command-O**). Open **Software Center** to launch
   pre-installed Firefox and Geany, install and remove Flathub apps such as GIMP (Flathub changes
