@@ -538,7 +538,10 @@ impl HfsClassicVolume {
             if remaining == 0 {
                 break;
             }
-            let allocated = count as usize * self.al_blk_siz as usize;
+            // Read only what the fork still needs. An extent's on-disk block count is
+            // untrusted and can span the whole image, so reading it whole would allocate
+            // gigabytes to return a few megabytes.
+            let allocated = (count as usize * self.al_blk_siz as usize).min(remaining);
             let chunk = Self::read_exact_at(
                 reader,
                 self.base,
@@ -605,6 +608,11 @@ pub fn parse_resource_fork(
     let n_types = be16(rmap, type_list_off)?;
     let num_types = ((n_types as usize).wrapping_add(1)) & 0xFFFF;
     let mut out = BTreeMap::new();
+    // Every reference copies its body, and nothing in the format stops many references (or
+    // many type entries sharing one reference list) from naming the same body. A well-formed
+    // fork never references more body bytes than its data area holds, so the data length is
+    // the budget: without it a map of about 1 KiB can request tens of GiB and abort the app.
+    let mut body_budget = data_len;
     for i in 0..num_types {
         let entry_off = type_list_off + 2 + 8 * i;
         if entry_off + 8 > rmap.len() {
@@ -631,6 +639,9 @@ pub fn parse_resource_fork(
                     "resource {rtype:?} {rid} runs past the data area"
                 ));
             }
+            body_budget = body_budget.checked_sub(length).ok_or_else(|| {
+                "resource map references more body bytes than the fork holds".to_string()
+            })?;
             out.insert(
                 (rtype.clone(), rid),
                 (attr, fork[body_at + 4..body_at + 4 + length].to_vec()),
@@ -883,6 +894,42 @@ mod tests {
     }
     fn put32(buf: &mut [u8], off: usize, v: u32) {
         buf[off..off + 4].copy_from_slice(&v.to_be_bytes());
+    }
+
+    #[test]
+    fn resource_fork_rejects_references_exceeding_the_data_area() {
+        // Two references with distinct ids naming the same 1 KiB body: the map asks for
+        // twice the bytes the data area holds.
+        let body = vec![0xAAu8; 1024];
+        let mut data = Vec::new();
+        data.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        data.extend_from_slice(&body);
+
+        let mut rmap = vec![0u8; 28 + 2 + 8 + 12 * 2];
+        let rmap_len = rmap.len() as u16;
+        put16(&mut rmap, 24, 28);
+        put16(&mut rmap, 26, rmap_len);
+        put16(&mut rmap, 28, 0); // 1 type - 1
+        rmap[30..34].copy_from_slice(b"DATA");
+        put16(&mut rmap, 34, 1); // 2 items - 1
+        put16(&mut rmap, 36, 10);
+        for (slot, id) in [(38usize, 1u16), (50, 2)] {
+            put16(&mut rmap, slot, id);
+            put16(&mut rmap, slot + 2, 0xFFFF);
+            put32(&mut rmap, slot + 4, 0); // both at data offset 0
+        }
+
+        let doff = 256u32;
+        let mut fork = vec![0u8; doff as usize];
+        put32(&mut fork, 0, doff);
+        put32(&mut fork, 4, doff + data.len() as u32);
+        put32(&mut fork, 8, data.len() as u32);
+        put32(&mut fork, 12, rmap.len() as u32);
+        fork.extend_from_slice(&data);
+        fork.extend_from_slice(&rmap);
+
+        let err = parse_resource_fork(&fork).unwrap_err();
+        assert!(err.contains("more body bytes"), "{err}");
     }
 
     #[test]

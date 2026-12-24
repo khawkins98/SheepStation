@@ -1603,6 +1603,10 @@ fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, 
     }
     let n_types = (be16(rmap, type_list_off)? as usize).wrapping_add(1) & 0xFFFF;
     let mut out = HashMap::new();
+    // Each reference copies its body and several references may name the same one, so a
+    // tiny crafted map could otherwise request tens of GiB. A well-formed fork never
+    // references more body bytes than its data area holds; that length is the budget.
+    let mut body_budget = data_len;
     for i in 0..n_types {
         let off = type_list_off + 2 + 8 * i;
         if off + 8 > rmap.len() {
@@ -1626,6 +1630,9 @@ fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, 
             if body_end > data_off + data_len {
                 return Err("resource body runs past data area".into());
             }
+            body_budget = body_budget.checked_sub(length).ok_or_else(|| {
+                "resource map references more body bytes than the fork holds".to_string()
+            })?;
             out.insert((rtype, rid), fork[body_at + 4..body_end].to_vec());
         }
     }
@@ -3973,6 +3980,20 @@ pub(crate) mod tests {
         fork.extend_from_slice(&data);
         fork.extend_from_slice(&rmap);
         fork
+    }
+
+    #[test]
+    fn resource_fork_rejects_references_exceeding_the_data_area() {
+        let body = vec![0xAAu8; 1024];
+        let mut fork = build_rsrc_fork(&[(*b"DATA", 1, &body), (*b"DATA", 2, &[])]);
+        assert_eq!(parse_resource_fork(&fork).unwrap().len(), 2);
+        // Point the second reference at the first body, so the map asks for twice the
+        // bytes the data area holds.
+        let map_off = u32::from_be_bytes(fork[4..8].try_into().unwrap()) as usize;
+        let second_ref = map_off + 28 + 2 + 8 + 12;
+        fork[second_ref + 4..second_ref + 8].copy_from_slice(&0u32.to_be_bytes());
+        let err = parse_resource_fork(&fork).unwrap_err();
+        assert!(err.contains("more body bytes"), "{err}");
     }
 
     fn build_vers_body(major_bcd: u8, minor_bug: u8, short_ver: &str, long_ver: &str) -> Vec<u8> {
