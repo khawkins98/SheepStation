@@ -363,6 +363,54 @@ class ExitCodeContract(unittest.TestCase):
         self.assertNotEqual(run(m, "--settle", "1")[1], 0)
 
 
+class UnreadableManifest(unittest.TestCase):
+    """A manifest that cannot be used is UNMEASURED with exit 5, never a traceback
+    (exit 1) and never one of the 0/3/4 verdict codes."""
+
+    def check(self, manifest, *args):
+        verdict, code, stderr = run(manifest, *args)
+        self.assertEqual(verdict, "UNMEASURED")
+        self.assertEqual(code, 5)
+        self.assertIn("SCREEN-VERDICT-REASON: manifest", stderr)
+        self.assertIn("says nothing about the guest", stderr)
+        self.assertNotIn("Traceback", stderr)
+        return stderr
+
+    def test_missing_manifest(self):
+        missing = Path(tempfile.mkdtemp()) / "manifest.json"
+        self.assertIn("cannot read it", self.check(missing))
+
+    def test_empty_manifest(self):
+        m = Path(tempfile.mkdtemp()) / "manifest.json"
+        m.write_text("")
+        self.assertIn("it is empty", self.check(m))
+
+    def test_truncated_manifest(self):
+        m = Path(tempfile.mkdtemp()) / "manifest.json"
+        whole = json.dumps({"frames": [
+            {"file": f"t{i:03d}.png", "sha256": PARK_WELCOME} for i in range(3)]})
+        m.write_text(whole[: len(whole) // 2])
+        self.assertIn("not valid JSON", self.check(m))
+
+    def test_wrong_shape_manifest(self):
+        m = Path(tempfile.mkdtemp()) / "manifest.json"
+        m.write_text("[]")
+        self.assertIn("not an object", self.check(m))
+        m.write_text(json.dumps({"frames": "t000.png"}))
+        self.assertIn("not a list of objects", self.check(m))
+
+    def test_expectation_does_not_turn_it_into_a_verdict_code(self):
+        missing = Path(tempfile.mkdtemp()) / "manifest.json"
+        for expect in ("PARK", "BOMB", "CHANGING"):
+            self.check(missing, "--expect", expect)
+
+    def test_readable_manifest_keeps_its_exit_codes(self):
+        m = Path(tempfile.mkdtemp()) / "manifest.json"
+        m.write_text(json.dumps({"frames": []}))
+        verdict, code, _ = run(m, "--expect", "PARK")
+        self.assertEqual((verdict, code), ("CHANGING", 4))
+
+
 class ArchivedRealRuns(unittest.TestCase):
     """The two real boots the classifier exists to tell apart (#1300, 2026-09-11)."""
 
