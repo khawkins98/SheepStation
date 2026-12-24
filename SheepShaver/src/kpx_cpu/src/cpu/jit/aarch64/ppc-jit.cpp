@@ -12026,8 +12026,8 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		const bool xl_cold_tbz_near_limit =
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-		    (s_xl_cold_count > 0 &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+		    (xl_or_seq_first_hot_start() != NULL &&
+		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		         fp_ni_cold_pending_bytes() +
 #endif
@@ -12582,8 +12582,8 @@ bool ppc_jit_aarch64_compile_body(
 			     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 4096u >= 28672u) ||
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-			    (s_xl_cold_count > 0 &&
-			     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+			    (xl_or_seq_first_hot_start() != NULL &&
+			     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			         fp_ni_cold_pending_bytes() +
 #endif

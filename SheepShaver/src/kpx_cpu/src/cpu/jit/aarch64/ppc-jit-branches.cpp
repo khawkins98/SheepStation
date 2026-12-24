@@ -3145,8 +3145,11 @@ static void emit_seq_span_keep_body(JitCompilerState &jit,
 	uint32_t *keep = jit.emit.code_ptr;
 	if (stage6_straddle_br)
 		*stage6_straddle_br |= (((uint32_t)(keep - stage6_straddle_br)) & 0x7ffffu) << 5;
-	if (to_keep0)
-		*to_keep0 |= (((uint32_t)(keep - to_keep0)) & 0x3fffu) << 5;
+	if (to_keep0) {
+		const ptrdiff_t d = keep - to_keep0;
+		if (d < -8192 || d >= 8192) abort();
+		*to_keep0 |= (((uint32_t)d) & 0x3fffu) << 5;
+	}
 	if (to_keep1)
 		*to_keep1 |= (((uint32_t)(keep - to_keep1)) & 0x7ffffu) << 5;
 	if (keep_beq0)
@@ -3265,6 +3268,11 @@ static void emit_seq_span_keep_body(JitCompilerState &jit,
 	(void)saved_xl_op; (void)saved_xl_pc;
 }
 
+uint32_t *seq_cold_first_hot_start(void)
+{
+	return (s_seq_cold_count > 0) ? s_seq_cold[0].hot_start : NULL;
+}
+
 void emit_seq_span_cold_tails(JitCompilerState &jit)
 {
 	if (s_seq_cold_count == 0)
@@ -3380,7 +3388,7 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	bool has_update = it0.is_update;
 	/* Bound run length when deferred hot/cold sites are already pending so the keep:
 	 * per-op fallback loop cannot overshoot TBZ imm14 (+/-32 KiB) headroom. */
-	const int max_run = (s_xl_cold_count > 0 || s_arena_bcctr_cold_n > 0) ? 16 : 32;
+	const int max_run = (s_xl_cold_count > 0 || s_seq_cold_count > 0 || s_arena_bcctr_cold_n > 0) ? 16 : 32;
 	for (int k = 1; k < max_run; ++k) {
 		if (cur_i + k >= max_insns) break;
 		if (insn_count + k > PPC_JIT_AARCH64_MAX_BLOCK_INSNS) break;
@@ -3633,9 +3641,14 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	if (s_seq_cold_count > 0 && s_seq_cold[0].hot_start < earliest_hot)
 		earliest_hot = s_seq_cold[0].hot_start;
 	const size_t cur_hot_span = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)earliest_hot);
+	const size_t pre_seq_cold =
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	    fp_ni_cold_pending_bytes() +
+#endif
+	    vfp_nj1_cold_pending_bytes();
 	const bool defer_keep = s_xl_cold_active && ns_xl_hot_cold_enabled() &&
 	    s_seq_cold_count < SEQ_COLD_MAX &&
-	    cur_hot_span + xl_cold_pending_bytes() + seq_cold_est + 4096u < 28672u;
+	    cur_hot_span + pre_seq_cold + xl_cold_pending_bytes() + seq_cold_est + 4096u < 28672u;
 	if (defer_keep) {
 		SeqSpanColdEntry &ce = s_seq_cold[s_seq_cold_count++];
 		memcpy(ce.run, out_run, (size_t)run_len * sizeof(SeqSpanItem));

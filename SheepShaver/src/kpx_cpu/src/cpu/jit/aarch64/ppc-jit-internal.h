@@ -2800,6 +2800,14 @@ extern int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
 	const uint8_t *ram, size_t ramsize, SeqSpanItem *out_run);
 extern void emit_seq_span_cold_tails(JitCompilerState &jit);
+extern uint32_t *seq_cold_first_hot_start(void);
+static inline uint32_t *xl_or_seq_first_hot_start(void)
+{
+	uint32_t *a = (s_xl_cold_count > 0) ? s_xl_cold[0].hot_start : NULL;
+	uint32_t *b = seq_cold_first_hot_start();
+	if (a && b) return (a < b) ? a : b;
+	return a ? a : b;
+}
 extern int try_emit_fuse_imm32(JitCompilerState &jit,
 	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap,
 	const uint8_t *ram, size_t ramsize, bool allow_cross_page);
