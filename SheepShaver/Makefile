@@ -497,7 +497,15 @@ test: test-opcodes test-jit test-rom
 test-opcodes: build-ss
 	@echo ""
 	@echo "=== Interpreter Determinism Harness (does NOT exercise JIT codegen) ==="
-	@cd jit-test && bash run.sh 2>&1 | grep "METRIC\|FAIL\|ERROR" | head -20
+	@# The harness status is the result: a `run.sh | grep | head` pipeline reported
+	@# head's status, so a failing or aborting harness left this target green.
+	@# Filter a captured log instead and exit with what run.sh returned.
+	@cd jit-test && log="$$(mktemp "$${TMPDIR:-/tmp}/test-opcodes.XXXXXX")"; \
+	    rc=0; bash run.sh >"$$log" 2>&1 || rc=$$?; \
+	    grep "METRIC\|FAIL\|ERROR" "$$log" | head -20; \
+	    rm -f "$$log"; \
+	    if [ "$$rc" -ne 0 ]; then echo "test-opcodes: harness exited $$rc" >&2; fi; \
+	    exit "$$rc"
 	@echo ""
 	@echo "TIP: This only tests the interpreter. To test JIT codegen, run:"
 	@echo "     make test-jit"
@@ -1675,7 +1683,7 @@ gate-model-tests: test-sysinfo-physical-source
 	@./src/machine/test_disk_mount_state
 
 # --- The two parent commands ---
-test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
+test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test prefs-parse-test prime-range-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
 	@echo ""
 	@echo "===================================================================="
 	@echo "  test-all-offline: ALL EXECUTED OFFLINE GATES GREEN"

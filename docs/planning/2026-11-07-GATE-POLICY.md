@@ -17,7 +17,7 @@
    dispatch-only), and the portable set compiles sources outside that filter
    (`SheepShaver/src/Unix/nvram_*.cpp`, `shared/disk.cpp`, `shared/CrossPlatform`, `src/dummy`).
    Without the check, such a change would have been run by neither side.
-4. An edit to `SheepShaver/tools/test_gates_task_portable.py` no longer escalates
+4. An edit to `SheepShaver/tools/tests/test_gates_task_portable.py` no longer escalates
    `task-observer` to FULL; the route runs that module locally instead (`gate selector tests`).
 
 The mechanical speed-ups that kept the certified set unchanged landed separately in [#2891](https://github.com/khawkins98/NewSheep/issues/2891): the shared

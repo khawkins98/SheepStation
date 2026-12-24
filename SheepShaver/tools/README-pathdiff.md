@@ -31,12 +31,12 @@ SheepShaver/tools/ss-slot-boot.sh --profile heavy-baseline --label pathdiff --ti
 # Build (macOS — the -undefined dynamic_lookup is REQUIRED; see the .c header):
 cc -O2 -fPIC -shared -Wl,-undefined,dynamic_lookup \
    -I/opt/homebrew/include $(pkg-config --cflags glib-2.0) \
-   SheepShaver/tools/qemu-r24-plugin.c $(pkg-config --libs glib-2.0) \
+   SheepShaver/tools/qemu_oracle/qemu-r24-plugin.c $(pkg-config --libs glib-2.0) \
    -o /tmp/qemu-r24-plugin.so
 
 # Run via the rig (capture stderr -> theirs.log):
 QEMU_EXTRA_ARGS="-plugin /tmp/qemu-r24-plugin.so -d plugin" \
-    SheepShaver/tools/qemu-rig.sh --timeout 120 2>&1 | tee theirs.log
+    SheepShaver/tools/qemu_oracle/qemu-rig.sh --timeout 120 2>&1 | tee theirs.log
 ```
 
 ### Early-boot capture (witnessing machine-detect / the first ftentox)
@@ -52,12 +52,12 @@ timed quit. Two NS-prefixed env knobs fix this:
 # NOTE: this is the QEMU-NATIVE address (0xffc0xxxx), not the rebased 0x5000xxxx.
 QEMU_EXTRA_ARGS="-plugin /tmp/qemu-r24-plugin.so -d plugin" \
     NS_R24_STOP_PC=0xffc075d0 \
-    SheepShaver/tools/qemu-rig.sh --timeout 120 2>&1 | tee theirs.log
+    SheepShaver/tools/qemu_oracle/qemu-rig.sh --timeout 120 2>&1 | tee theirs.log
 #   NS_R24_STOP_PC_NOEXIT=1  -> dump at the PC but keep QEMU running.
 
 # Or: never overwrite the first N records (frozen boot prefix) + a wrapping tail.
 QEMU_EXTRA_ARGS="-plugin /tmp/qemu-r24-plugin.so -d plugin" \
-    NS_R24_KEEP_FIRST=4096 SheepShaver/tools/qemu-rig.sh --timeout 120 2>&1 | tee theirs.log
+    NS_R24_KEEP_FIRST=4096 SheepShaver/tools/qemu_oracle/qemu-rig.sh --timeout 120 2>&1 | tee theirs.log
 ```
 
 `NS_R24_STOP_PC=0xffc075d0` is the recommended recipe: it captures the 68k path
@@ -98,16 +98,16 @@ mid-stream. The plugin captures the full path three ways:
 ## 3. Diff
 
 ```bash
-python3 SheepShaver/tools/r24-pathdiff.py ours.log theirs.log
+python3 SheepShaver/tools/diagnostics/r24-pathdiff.py ours.log theirs.log
 # -> common-run length + first N PCs on each side at the divergence, named.
 
 # Align on a different shared PC (default = the 68k reset entry 0x5000002a):
-python3 SheepShaver/tools/r24-pathdiff.py ours.log theirs.log --anchor 0x50004912
+python3 SheepShaver/tools/diagnostics/r24-pathdiff.py ours.log theirs.log --anchor 0x50004912
 # Or align on the longest common contiguous run instead of a fixed PC:
-python3 SheepShaver/tools/r24-pathdiff.py ours.log theirs.log --lcs
+python3 SheepShaver/tools/diagnostics/r24-pathdiff.py ours.log theirs.log --lcs
 
 # Quick self-test (rebase + anchor-align of rings with different prefixes):
-python3 SheepShaver/tools/r24-pathdiff.py --selftest
+python3 SheepShaver/tools/diagnostics/r24-pathdiff.py --selftest
 ```
 
 Exit 0 = identical, 1 = divergence (or one ring a prefix of the other), 2 = parse

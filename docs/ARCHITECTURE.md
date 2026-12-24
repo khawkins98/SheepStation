@@ -881,7 +881,7 @@ RTC-vs-TB check.
 - **SUSPECTED:** an idle `=work` guest runs at 0.919–0.940 of wall on retained receipts, and under an
   armed clock `[GUEST-CLOCK] host_us`, `[TICK-HEALTH]` and Speedometer are measured in paced time, so
   they cannot see a slow armed clock ([#1995](https://github.com/khawkins98/NewSheep/issues/1995#issuecomment-5828078538)).
-  `SheepShaver/tools/ss-input-latency.py` is host-timed and still valid.
+  `SheepShaver/tools/diagnostics/ss-input-latency.py` is host-timed and still valid.
 - **Host state leaks into early boot:** before about t=1.35 s the guest timebase equals host uptime
   (tb_now about 399,241 s, rising run to run). That belongs to the determinism track.
 

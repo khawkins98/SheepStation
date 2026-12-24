@@ -363,7 +363,7 @@ SheepStation's version instead of overwriting it, and keep credit to Isaac Braud
 - **OpenPIC CTPR** (`qemu` `2c87618bcc`): Wave 0 measured `iacks_bad=0` and `lp_ctpr_gated=0` across loaded 9.2.2 and 3D game boots; kept as a known delta from the pinned QEMU 11.0.2 oracle.
 - **Null audio sink** (`carbjo` `99b4523714`, `ozbenh`/Snow `7ef3ab81bf`): Wave 0 measured `nosound` and forced open-failure boots cleanly rejecting via `noHardwareErr` without hanging.
 - **App Nap opt-out** (`billcavalieri`): Wave 0 measured `59.97 ticks/s` across 121.3s hidden `--gui`; no throttling observed.
-- **Census-0 FP/AltiVec forms** (`dadanobel`/Ptolemy `fres`/`frsqrte`/`vrfip`/`vrfim`/`vcmpbfp`/FP `Rc=1`/tiny denormals): 0 hits across `23.27M` exits in `#87`; moved to Later on `#78`. (`--deterministic` flag in `sheep` was skipped in favor of `SheepShaver/tools/ns-load-ab`.)
+- **Census-0 FP/AltiVec forms** (`dadanobel`/Ptolemy `fres`/`frsqrte`/`vrfip`/`vrfim`/`vcmpbfp`/FP `Rc=1`/tiny denormals): 0 hits across `23.27M` exits in `#87`; moved to Later on `#78`. (`--deterministic` flag in `sheep` was skipped in favor of `SheepShaver/tools/diagnostics/ns-load-ab`.)
 - **Finder `>8191`-byte `rowBytes` drag mask** (`L11` tail): left unpatched because the host display clamped below `2560x1440` (`32bpp`), leaving no reproduction. (`L5` `CVPixelBufferRef` / `IOSurface` was initially deferred `UNMEASURED` at `load5=5.78`, then passed Measure-First **GO** on quiet host `load5=2.01-3.72` and landed opt-in in [`#107`](https://github.com/khawkins98/SheepStation/pull/107).)
 
 **Remaining candidates.** Tracker [#78](https://github.com/khawkins98/SheepStation/issues/78) is now **CLOSED**.

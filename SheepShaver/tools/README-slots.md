@@ -126,6 +126,12 @@ a pointer path users do not normally receive.
 
 There are **three** display surfaces, and choosing the wrong one silently changes the arm:
 
+> **Engine-side VNC was removed (#173).** `vncserver`/`vncport` are retired prefs that the emulator
+> loads and ignores (`SheepShaver/src/prefs_items.cpp`), so no VNC client can attach to any run.
+> The table below describes what the wrapper still writes to the run-local prefs; `--gui-with-vnc`
+> now only opens the window without `--gui`'s interactive prefs, and logs a deprecation warning.
+> Capture pixels through the native console (`CONSOLE_FRAME` SHM / `RpcConsole.capture()`).
+
 | flag | VNC keys | other prefs | use it for |
 |---|---|---|---|
 | `--gui` | **stripped** (`vncserver`, `vncport`) | built-in runs also get `screen win/1024/768`, `displaycolordepth 32`, `hardcursor`, `nosound false`; a caller's template keeps its own | hands-on, interactive work. Also zeroes the default timeout and drops the profile's `EXPECT`/`ABSENT`/`REACHED` — an interactive session, not a measurement |
@@ -138,7 +144,7 @@ There are **three** display surfaces, and choosing the wrong one silently change
 
 `--gui` is authoritative for built-in and caller-supplied prefs: the run-local copy drops only
 `vncserver` and `vncport`, leaving the template's other choices intact. Plain runs (neither flag)
-retain the template's VNC keys and receive the slot-specific port. `python3 SheepShaver/tools/test_slot_gui.py` pins all three
+retain the template's VNC keys and receive the slot-specific port. `python3 SheepShaver/tools/tests/test_slot_gui.py` pins all three
 contracts.
 
 **`--gui-with-vnc` is observed working ([#1849](https://github.com/khawkins98/NewSheep/issues/1849), 2026-09-29).** It removes the *prefs-level*
@@ -192,7 +198,7 @@ lax mode: every config refusal still fires (binary, timeout, template, `--clone-
 [#1191](https://github.com/khawkins98/NewSheep/issues/1191) no-bootable-disk guard), and what it skips is only what is meaningless with nothing
 running — the host lease, slot acquisition, run pruning, the free-space floor, and the disk/ATA
 copies a boot would read from. The record's first line is `dry_run=1` so it can never be misread
-as the receipt of a boot. Contract tests: `SheepShaver/tools/test_slot_boot_dry_run.py`.
+as the receipt of a boot. Contract tests: `SheepShaver/tools/tests/test_slot_boot_dry_run.py`.
 At timeout the wrapper targets its exact emulator with SIGTERM, records the exit, releases the
 slot, and retains logs under `slotN/runs/<timestamp>.<pid>/`.
 
@@ -460,7 +466,7 @@ between the check and the Return press in the emulator's Shut Down path (steps 3
 seen, and Return would confirm its default button. The guards narrow the window; they do not
 close it. This is one more reason to use only a disk whose first-boot dialogs you know.
 
-**What the offline tests cover.** `SheepShaver/tools/test_slot_stop_after.py` runs a fake
+**What the offline tests cover.** `SheepShaver/tools/tests/test_slot_stop_after.py` runs a fake
 emulator, no guest. Its positive control is the honouring child (`SHUTDOWN=clean`, request seen
 in the log); the ignoring, no-receipt and early-exit children cover the other outcomes. The
 modal test checks that no request is sent when `modal=1` is already logged before the check
@@ -742,7 +748,7 @@ process-lifetime objects; this gate neither calls that sweep nor changes its lif
 contract. Retained logs may also be checked offline:
 
 ```sh
-python3 SheepShaver/tools/ss-arming-receipts.py /path/to/boot.log --require NS_NAME
+python3 SheepShaver/tools/diagnostics/ss-arming-receipts.py /path/to/boot.log --require NS_NAME
 ```
 
 Offline checking assumes the caller owns the log's run provenance; it cannot authenticate
@@ -847,7 +853,7 @@ agent on the host; the originals are only read.
   copies `crash-report-*.ips` into `--out` and lists it in `manifest.json`.
 
 **Boot-provenance stamp (`[BOOT-SIG]`):** every slot boot now computes and logs a short
-12-hex signature via `SheepShaver/tools/boot-signature.sh`. The signature is a hash of
+12-hex signature via `SheepShaver/tools/diagnostics/boot-signature.sh`. The signature is a hash of
 (SheepShaver binary md5 + ROM md5 + sorted behavioral env flags + normalized prefs md5 +
 canonical ATA source identity). It
 deliberately **excludes read-only diagnostic probes** (`NS_M18_REACH`, `NS_PROBE_PC`,
@@ -948,7 +954,7 @@ Before the change, two same-directory builds differed in 2,200 bytes. Three sour
 the checkout's objects and sources. The different string-table size then moves `__LINKEDIT`, and
 with it the UUID and the signature. `-Wl,-oso_prefix` would remove those paths, but it was measured
 to break `atos` and `dsymutil` file:line lookup outside the build directory, so it is not used.
-`binary_build_id` (`SheepShaver/tools/build-identity`) hashes what dyld loads and ignores exactly
+`binary_build_id` (`SheepShaver/tools/core/build-identity`) hashes what dyld loads and ignores exactly
 those regions. It is recorded **beside** the existing fields and never replaces them:
 
 - `binary_build_id=` in the `launch` record, as a `boot-signature.sh` component (not in `boot_sig`)
@@ -975,7 +981,7 @@ environment even on a control binary.
 To compute the signature without running a boot (e.g. to verify two branches match):
 
 ```bash
-SheepShaver/tools/boot-signature.sh --binary /path/to/SheepShaver \
+SheepShaver/tools/diagnostics/boot-signature.sh --binary /path/to/SheepShaver \
     --env 'NS_M18_TRAMPOLINE=1 NS_M18_NK_SUPERVISOR=1 ...'
 # prints a human-readable breakdown + [BOOT-SIG]=<12hex>
 ```
@@ -1078,7 +1084,7 @@ slot acquisition self-heals a claim whose wrapper and emulator are both provably
 sheep runs [--watch]        # READ-ONLY glance: running emulators only, by window title (#2207)
 ss-reap.sh --list           # READ-ONLY census: what is running, how old, whose (#1349)
 ss-reap.sh                  # release stale/orphaned leases; healthy runs are spared
-ss-reap.sh --max-age 300    # also reap leases >300s old with a dead-or-zombie emulator
+ss-reap.sh --max-age 300    # whole seconds; only affects legacy locks with no owner record (see --help)
 ss-reap.sh --dry-run        # report only
 ```
 
@@ -1202,13 +1208,13 @@ Copied evidence rigs in the dumps root (`NS_DUMPS_DIR`) do exactly this; do not 
   user's prefs/disks. Slot boots always use generated per-run prefs, but a path supplied through
   `NS_M18_ATA_IMAGE` is still shared unless the caller requests `--clone-ata` or provides a private
   copy.
-- **VNC port allocation**: slot N owns port **5900+N** (slot0→5900 … slot15→5915).
+- **VNC port allocation (retired, #173: the engine no longer listens; the prefs rewrite below is all that remains)**: slot N owns port **5900+N** (slot0→5900 … slot15→5915).
   The wrapper enforces this automatically: if a template enables `vncserver true`, the
   `vncport` line is rewritten to the slot's port. The user's interactive config keeps
   5999. A plain diagnostic boot whose prefs do not enable `vncserver` uses no VNC port at all
   (its SDL window still opens; `nogui` only skips the settings dialog, [#1849](https://github.com/khawkins98/NewSheep/issues/1849)). `--gui-with-vnc` takes the
   same per-slot port as a plain run; `--gui` takes none, because it strips both keys.
-- **Release VNC modifiers explicitly**: `vncdotool key meta-w` can leave Meta asserted
+- **Release VNC modifiers explicitly (historical, pre-#173 VNC input)**: `vncdotool key meta-w` can leave Meta asserted
   in this setup. Follow modifier chords with `keyup meta` before interpreting a
   highlighted menu title or other modifier state as guest/rendering evidence. Round
   137 proved `keyup meta` alone repainted Finder's `File` title; a mouse click was not

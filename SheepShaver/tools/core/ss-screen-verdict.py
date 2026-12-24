@@ -17,6 +17,13 @@ and CHANGING (or too few frames to judge) exits 4 -- never a vacuous PASS. The
 same reasoning as that script's --absent liveness gate applies: "the picture had
 not settled" is not evidence of anything, so it must not be reported as a result.
 
+UNREADABLE MANIFEST: a manifest that is missing, empty, truncated (a capture killed
+mid-write), not valid JSON, or not an object with a `frames` list prints
+`SCREEN-VERDICT: UNMEASURED` and exits 5, with or without --expect. Nothing was
+classified, so this is neither a verdict nor one of 0/3/4; it used to be an uncaught
+traceback (exit 1, no SCREEN-VERDICT line at all). Exit 5 says nothing about the
+guest: no frames and no log were read.
+
 REPLAY LOG DISCOVERY: explicit --log wins, otherwise boot.log beside the manifest
 wins over its old rundir/boot.log. Only absence permits the old-path fallback;
 an empty retained log is still the selected log. A missing explicit --log never
@@ -409,6 +416,10 @@ MIN_HASHED_FRACTION = 0.75
 
 VERDICTS = ("FINDER", "PARK", "PARK_LIVE", "BOMB", "CHANGING")
 EXIT_MATCH, EXIT_MISMATCH, EXIT_INCONCLUSIVE = 0, 3, 4
+# The manifest itself could not be read, so no rule ran. Deliberately not 4: that
+# code means "frames were read and had not settled", and deliberately not 1/2,
+# which Python and argparse use for a crash and a usage error.
+EXIT_UNMEASURED = 5
 
 
 def finder_in_log(text: str) -> bool:
@@ -758,10 +769,29 @@ def _classify_live(tail: list[dict], settle: int, window: str, repainted: bool,
                          f"repaint ({usable} usable frames, not all identical)")
 
 
+class ManifestUnreadable(Exception):
+    """The manifest cannot be used at all; the message says why, for the operator."""
+
+
 def load_run(manifest_path: Path, log_override: Path | None = None
              ) -> tuple[list[dict], str, Path | None]:
-    manifest = json.loads(manifest_path.read_text())
+    try:
+        raw = manifest_path.read_text()
+    except (OSError, UnicodeDecodeError) as error:
+        raise ManifestUnreadable(f"cannot read it ({error})") from error
+    if not raw.strip():
+        raise ManifestUnreadable("it is empty (capture killed before the write?)")
+    try:
+        manifest = json.loads(raw)
+    except ValueError as error:
+        raise ManifestUnreadable(
+            f"it is not valid JSON, possibly truncated ({error})") from error
+    if not isinstance(manifest, dict):
+        raise ManifestUnreadable(
+            f"its top level is a JSON {type(manifest).__name__}, not an object")
     frames = manifest.get("frames", [])
+    if not isinstance(frames, list) or not all(isinstance(f, dict) for f in frames):
+        raise ManifestUnreadable("its `frames` is not a list of objects")
     # Captures retain their own log; the original slot directory may be pruned
     # or reused. An explicit path is authoritative even when it is missing.
     if log_override is not None:
@@ -842,7 +872,17 @@ def main() -> int:
     if args.settle < 2:
         ap.error("--settle must be at least 2: one frame cannot be 'unchanged'")
 
-    frames, log_text, log_path = load_run(args.manifest, args.log)
+    try:
+        frames, log_text, log_path = load_run(args.manifest, args.log)
+    except ManifestUnreadable as error:
+        # Fail closed with a line a caller can grep, instead of a traceback. Same
+        # stdout/stderr split as every other outcome: one SCREEN-VERDICT line on
+        # stdout, the explanation on stderr.
+        print("SCREEN-VERDICT: UNMEASURED")
+        print(f"SCREEN-VERDICT-REASON: manifest {args.manifest} is unusable: {error}. "
+              "No frame or log was read; this says nothing about the guest.",
+              file=sys.stderr)
+        return EXIT_UNMEASURED
     log_status = "missing" if log_path is None else "read" if log_text else "empty"
 
     bombs = dict(BOMB_FRAMES)

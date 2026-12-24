@@ -1,7 +1,7 @@
 # Persistent format inventory and compatibility rules
 
 > **Status:** Active · **Scope:** All host-side persisted library, bundle, NVRAM, snapshot, receipt, and Guest Tools formats (`SheepStation/` and `SheepShaver/`).
-> **Enforced by:** `SheepShaver/tools/check_format_versions.py` (`SheepShaver/tools/test_format_versions.py` under `make -C SheepShaver test-tools-ci` / `tools/gates.sh tools`).
+> **Enforced by:** `SheepShaver/tools/core/check_format_versions.py` (`SheepShaver/tools/tests/test_format_versions.py` under `make -C SheepShaver test-tools-ci` / `tools/gates.sh tools`).
 
 This document is the single inventory of every persistent on-disk and wire format that SheepStation or the SheepShaver engine reads or writes across runs. Whenever a listed format version or magic changes, this inventory row and the Compatibility notes in [`CHANGELOG.md`](../../CHANGELOG.md) and [`RELEASE-NOTES.md`](../RELEASE-NOTES.md) must be updated in the same PR.
 

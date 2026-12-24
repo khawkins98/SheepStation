@@ -15,7 +15,7 @@ Use the actual installed QEMU API-6 header. On the current macOS host:
 cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
   -Wl,-undefined,dynamic_lookup -I/opt/homebrew/include \
   $(pkg-config --cflags glib-2.0) \
-  SheepShaver/tools/qemu-wp4-program-plugin.c -o /your/artifacts/wp4-program.dylib
+  SheepShaver/tools/qemu_oracle/qemu-wp4-program-plugin.c -o /your/artifacts/wp4-program.dylib
 python3 -m unittest discover -s SheepShaver/tools -p test_qemu_wp4_program.py -v
 ```
 
@@ -176,7 +176,7 @@ instruction execution. The build token identifies the app recipe; complete fork
 hashes and signed-off media custody remain external to this event schema.
 
 ```sh
-python3 SheepShaver/tools/qemu-wp4-program.py \
+python3 SheepShaver/tools/qemu_oracle/qemu-wp4-program.py \
   --log /your/artifacts/qemu.log --before /your/artifacts/BEFORE \
   --nonce "$WP4_NONCE" --mode illegal --run "$WP4_RUN_TOKEN" \
   --build "$WP4_APP_BUILD_TOKEN"

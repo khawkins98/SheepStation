@@ -146,14 +146,14 @@ it announces `[LANDMARK-ARM] idx=I pc_qemu=0x...` so a landmark ARMED but never 
 
 ```bash
 cc -O2 -fPIC -shared -Wl,-undefined,dynamic_lookup -I/opt/homebrew/include \
-   $(pkg-config --cflags glib-2.0) SheepShaver/tools/qemu-memwatch-traj-plugin.c \
+   $(pkg-config --cflags glib-2.0) SheepShaver/tools/qemu_oracle/qemu-memwatch-traj-plugin.c \
    -o /tmp/qemu-memwatch-traj-plugin.so
 
 # ONE qemu-rig boot, plugin armed for the manifest ROM+arena landmark virts
 # (COLON-separated — QEMU splits args on commas before the plugin sees them):
 PCS="pcs=0xffce9d2c:0xffce2544:0xffcdcbb4:0xffc16a70:0xffd81a50:0xffc001f6:0x6806c440:0x6806c4b8:0x6806e2a0:0x68067ed4"
 QEMU_EXTRA_ARGS="-plugin /tmp/qemu-memwatch-traj-plugin.so,$PCS -d plugin" \
-    SheepShaver/tools/qemu-rig.sh --rundir /tmp/qemu-oracle --timeout 75 --ladder 70
+    SheepShaver/tools/qemu_oracle/qemu-rig.sh --rundir /tmp/qemu-oracle --timeout 75 --ladder 70
 
 python3 ss-trajdiff.py --manifest landmarks/101.yaml \
     --fold-oracle-landmarks /tmp/qemu-oracle/qemu.log --out /tmp/oracle.traj.jsonl

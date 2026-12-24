@@ -90,10 +90,10 @@ Pass `--without-sheepssl` to omit it; see
   an object). `sheep doctor` reports `compile-cache`, and `ccache -s` shows the hit rate. The native
   NVRAM creator (`make -C SheepShaver nvram-creator`) uses a separate content-keyed cache rather
   than a shared `CARGO_TARGET_DIR` (see [TESTING.md](TESTING.md#native-nvram-on-the-ordinary-922-lanes)).
-- **Video backend (SDL3 default, SDL2 opt-out).** `configure` defaults to **SDL 3.x** (`sdl3`
+- **Video backend (SDL3 only).** `configure` uses **SDL 3.x** (`sdl3`
   pkg-config module; `brew install sdl3`, tested with `3.4.10`). SDL3 is boot-verified: it links
-  `libSDL3.0.dylib`, and Mac OS 8.6 boots to Finder (verified 2026-06-04). Report display issues
-  and fall back by adding `--with-sdl2` to the `configure` line above (`brew install sdl2`).
+  `libSDL3.0.dylib`, and Mac OS 8.6 boots to Finder (verified 2026-06-04). There is no
+  SDL2 fallback: `configure.ac` offers only `--with-sdl3`. Report display issues.
 - **VDE.** `--with-vdeplug` (default yes) needs `vdeplug` (`brew install vde`). If `configure`
   reports `VDE support ...... : no`, pass `CPPFLAGS=-I/opt/homebrew/include
   LDFLAGS=-L/opt/homebrew/lib` (already in the block above). VDE use is in the

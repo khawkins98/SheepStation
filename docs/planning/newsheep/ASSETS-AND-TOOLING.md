@@ -65,7 +65,7 @@ exact payload size and FNV-1a-64; unknown ROMs and cross-family payloads refuse 
 
 ## ATI Rage 128 Pro NDRV: `pr863-ATY-Rage128Ps-21008.pef` (proprietary — NOT in the repo; do not commit)
 
-The Rage128Ps game/3D harness (`SheepShaver/tools/ss-rage128ps-game-census.py`) requires the **exact
+The Rage128Ps game/3D harness (`SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py`) requires the **exact
 stock** ATI display NDRV. `sheep doctor` reports this optional variation's inputs before launch. If
 the NDRV is absent, the census reads its exact byte range from the configured games disk, verifies
 the SHA-256, and atomically stages it. A present wrong file is never overwritten.
@@ -135,7 +135,7 @@ copy inside the packet is a convenience, never the home. A packet may only cite 
 tracked path plus a commit — never by a `/tmp` path alone.
 
 **Re-labelling is the fallback, not the fix.** Committing the mechanism afterwards does NOT make the
-old receipts reproducible: `SheepShaver/tools/qemu-supervise.py` ([#1232](https://github.com/khawkins98/NewSheep/issues/1232)) is a *new* tool whose record
+old receipts reproducible: `SheepShaver/tools/qemu_oracle/qemu-supervise.py` ([#1232](https://github.com/khawkins98/NewSheep/issues/1232)) is a *new* tool whose record
 shape was derived from what those packets claim. It is not what produced them, and the affected
 receipts still stand on their original custody, not on it.
 
@@ -255,7 +255,7 @@ machine; see [CONTRIBUTING](../../../CONTRIBUTING.md#maintainer-host-specifics).
 
 ## Evidence dump trim rule
 
-The dumps root fills the disk. Trim with `SheepShaver/tools/dumps-trim.py` (dry run by default;
+The dumps root fills the disk. Trim with `SheepShaver/tools/core/dumps-trim.py` (dry run by default;
 `--apply` deletes); it trims the resolved root unless `--dumps` names another.
 
 - Logs, JSON, text, PNG and anything under 50 MB are always kept.
@@ -278,7 +278,7 @@ The dumps root fills the disk. Trim with `SheepShaver/tools/dumps-trim.py` (dry 
 | `tbxi-patches` | github.com/elliotnunn/tbxi-patches | Library of scripts that patch the Mac OS ROM — the Route-B enabler (patch the Trampoline/nanokernel parcels offline). | ☐ |
 | `newworld-rom` | github.com/elliotnunn/newworld-rom | Builds a Mac OS ROM *from* a 4 MB hardware Power Mac ROM + PEFs. **NOT a no-extract path** — reference for structure / repack only, not for obtaining a ROM. | n/a (reference) |
 | capstone (PPC BE) | (already used) | Disassemble the extracted Trampoline ELF / nanokernel. | ✅ in use |
-| QEMU mac99 rig | `SheepShaver/tools/qemu-rig.sh` + `qemu-mon.py` | Behavioral oracle: QEMU boots real 9.2 via the real OF+Trampoline+nanokernel. Format/semantics only — NEVER an address oracle (MacIO 0x80000000 ≠ ours; OpenBIOS ≠ Apple OF pre-NK). | ✅ in repo |
+| QEMU mac99 rig | `SheepShaver/tools/qemu_oracle/qemu-rig.sh` + `qemu-mon.py` | Behavioral oracle: QEMU boots real 9.2 via the real OF+Trampoline+nanokernel. Format/semantics only — NEVER an address oracle (MacIO 0x80000000 ≠ ours; OpenBIOS ≠ Apple OF pre-NK). | ✅ in repo |
 
 ## Code touchpoints (where NewSheep work lands)
 - `NS_NW_TRAMPOLINE` synthesis + `NS_NW_*` gates — `SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp`,

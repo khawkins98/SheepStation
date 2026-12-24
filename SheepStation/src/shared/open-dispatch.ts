@@ -61,6 +61,27 @@ export function normalizeOpenedPath(raw: string): string {
   return trimmed;
 }
 
+/** Extensions the drop handler routes as ROMs, disks or discs; never a settings file. */
+const MEDIA_EXTENSIONS = new Set([
+  ".rom", ".bin", ".img", ".dsk", ".hfv", ".image", ".iso", ".toast", ".cdr", ".dmg",
+]);
+
+/**
+ * Whether a dropped or opened file is a SheepShaver settings file, by name.
+ *
+ * The rule used to be "the name contains prefs", checked ahead of the disc and disk branches, so
+ * "Photoshop Prefs Fix.iso" was sent to the settings importer and the user got an error about
+ * settings (or an imported Mac) instead of an inserted disc. Deliberately no wider than the
+ * names such a file really has: "prefs" (what this app writes inside a Mac's folder),
+ * anything ending "_prefs" (".sheepshaver_prefs", "macos9_prefs"), and a renamed copy that
+ * still carries "sheepshaver_prefs" (".sheepshaver_prefs.bak") unless its extension says it is
+ * media. `basename` and `extension` are lower-case, as classifyOpenedPath produces them.
+ */
+export function isPrefsFileName(basename: string, extension: string): boolean {
+  if (basename === "prefs" || basename.endsWith("_prefs")) return true;
+  return basename.includes("sheepshaver_prefs") && !MEDIA_EXTENSIONS.has(extension);
+}
+
 export function classifyOpenedPath(rawPath: string): ClassifiedOpenedPath {
   const path = normalizeOpenedPath(rawPath);
   const basename = fileName(path).toLowerCase();
@@ -72,11 +93,7 @@ export function classifyOpenedPath(rawPath: string): ClassifiedOpenedPath {
   if (extension === ".sheepvm") {
     return { kind: "sheepvm", path, basename, extension };
   }
-  if (
-    basename.endsWith("_prefs") ||
-    basename.includes("sheepshaver_prefs") ||
-    basename.includes("prefs")
-  ) {
+  if (isPrefsFileName(basename, extension)) {
     return { kind: "prefs", path, basename, extension };
   }
   return { kind: "media", path, basename, extension };

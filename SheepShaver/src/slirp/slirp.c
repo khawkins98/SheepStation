@@ -194,6 +194,14 @@ struct in_addr slirp_get_dns_addr(void)
 #define CONN_CANFSEND(so) (((so)->so_state & (SS_FCANTSENDMORE|SS_ISFCONNECTED)) == SS_ISFCONNECTED)
 #define CONN_CANFRCV(so) (((so)->so_state & (SS_FCANTRCVMORE|SS_ISFCONNECTED)) == SS_ISFCONNECTED)
 #define UPD_NFDS(x) if (nfds < (x)) nfds = (x)
+/*
+ * A descriptor at or above FD_SETSIZE cannot be put in, or tested in, an
+ * fd_set: FD_SET/FD_ISSET would touch memory outside the caller's set.
+ * tcp_fconnect and udp_attach refuse such descriptors when the guest opens a
+ * connection; this is the backstop for the other creators (listeners,
+ * accepted and helper sockets).  Such a socket is simply never polled.
+ */
+#define SO_FD_UNSELECTABLE(so) ((so)->s >= FD_SETSIZE)
 
 /*
  * curtime kept to an accuracy of 1ms
@@ -261,6 +269,8 @@ int slirp_select_fill(int *pnfds,
 	 		 */
 			if (so->so_state & SS_NOFDREF || so->s == -1)
 			   continue;
+			if (SO_FD_UNSELECTABLE(so))
+			   continue;
 			
 			/*
 			 * Set for reading sockets which are accepting
@@ -327,7 +337,8 @@ int slirp_select_fill(int *pnfds,
 			 * if the packets needed to be fragmented
 			 * (XXX <= 4 ?)
 			 */
-			if ((so->so_state & SS_ISFCONNECTED) && so->so_queued <= 4) {
+			if ((so->so_state & SS_ISFCONNECTED) && so->so_queued <= 4 &&
+			    !SO_FD_UNSELECTABLE(so)) {
 				FD_SET(so->s, readfds);
 				UPD_NFDS(so->s);
 			}
@@ -419,6 +430,8 @@ void slirp_select_poll(fd_set *readfds, fd_set *writefds, fd_set *xfds)
 			 * (and they can crash the program)
 			 */
 			if (so->so_state & SS_NOFDREF || so->s == -1)
+			   continue;
+			if (SO_FD_UNSELECTABLE(so))
 			   continue;
 			
 			/*
@@ -528,7 +541,7 @@ void slirp_select_poll(fd_set *readfds, fd_set *writefds, fd_set *xfds)
 		for (so = udb.so_next; so != &udb; so = so_next) {
 			so_next = so->so_next;
 			
-			if (so->s != -1 && FD_ISSET(so->s, readfds)) {
+			if (so->s != -1 && !SO_FD_UNSELECTABLE(so) && FD_ISSET(so->s, readfds)) {
                             sorecvfrom(so);
                         }
 		}

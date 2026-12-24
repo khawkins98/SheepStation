@@ -29,7 +29,7 @@ qemu-system-ppc -M mac99 -m 512 \
 Standalone mode dumps GPRs and pc/lr/ctr at a halt PC (the connect worker by default):
 
 ```bash
-python3 SheepShaver/tools/qemu-rsp-ppc.py [PC_hex]
+python3 SheepShaver/tools/qemu_oracle/qemu-rsp-ppc.py [PC_hex]
 ```
 
 Import it for scripted stack walks and forward steps:

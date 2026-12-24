@@ -10142,7 +10142,7 @@ records:
     default: "OFF"
     output_marker: "[GUEST-IJIT]"
     output_marker_source_file: null
-    lane_visibility: "Declared in SheepShaver/tools/lane-visibility.json as ns_ijit_fault_clock_arm / _dispatch / _fault."
+    lane_visibility: "Declared in SheepShaver/tools/diagnostics/lane-visibility.json as ns_ijit_fault_clock_arm / _dispatch / _fault."
     blind_to: null
     issue: 1300
     added: "2026-09-12"
@@ -10214,7 +10214,7 @@ records:
     default: "OFF"
     output_marker: "[VM-SEL-CENSUS]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu-observers.cpp"
-    lane_visibility: "legacy-jit block entry, OUTSIDE the ns_m18_block_observers_armed() bank; declared in SheepShaver/tools/lane-visibility.json as ns_vm_selector_census_observe / ns_vm_selector_census_arm."
+    lane_visibility: "legacy-jit block entry, OUTSIDE the ns_m18_block_observers_armed() bank; declared in SheepShaver/tools/diagnostics/lane-visibility.json as ns_vm_selector_census_observe / ns_vm_selector_census_arm."
     blind_to: "Any bridge arrival that does not produce a dispatched block entry, and the arena if it ever leaves the legacy JIT. Both drive the in-band arena witness to zero, so the atexit report renders NON-MEASUREMENT rather than a count of 0."
     issue: 1300
     added: "2026-09-11"
@@ -10226,7 +10226,7 @@ records:
     default: "OFF"
     output_marker: "[VM-WALK]"
     output_marker_source_file: null
-    lane_visibility: "No lane of its own: it is fed from ns_vm_selector_census_observe's arrival path and reported from that census's atexit summary. ns_vm_walk_arm is declared in SheepShaver/tools/lane-visibility.json; ns_vm_walk_report is declared as a not_instrument (report path)."
+    lane_visibility: "No lane of its own: it is fed from ns_vm_selector_census_observe's arrival path and reported from that census's atexit summary. ns_vm_walk_arm is declared in SheepShaver/tools/diagnostics/lane-visibility.json; ns_vm_walk_report is declared as a not_instrument (report path)."
     blind_to: "Meaning. It records the ORDER and CONTIGUITY of a0 values, never what a0 addresses or why a run ended -- a run's end is where the guest stopped asking, never an inferred refusal. It is also blind wherever the census is blind (its arrivals are the census's arrivals), and it prints VOID rather than an empty table for a window whose census witness is 0."
     issue: 1300
     added: "2026-09-12"
@@ -10238,7 +10238,7 @@ records:
     default: "OFF"
     output_marker: "[VM-RET]"
     output_marker_source_file: null
-    lane_visibility: "No lane of its own: fed from ns_vm_selector_census_observe's arrival AND return-point paths and reported from that census's atexit summary. ns_vm_ret_arm and ns_vm_ret_decode_bridge are declared in SheepShaver/tools/lane-visibility.json."
+    lane_visibility: "No lane of its own: fed from ns_vm_selector_census_observe's arrival AND return-point paths and reported from that census's atexit summary. ns_vm_ret_arm and ns_vm_ret_decode_bridge are declared in SheepShaver/tools/diagnostics/lane-visibility.json."
     blind_to: "Correctness. It records what the bridge returned, never whether the answer is right -- there is no ground truth in this campaign, only two engines' content. It cannot attribute an answer whose pair did not close: read the PAIRING line (arrivals/paired/nested/orphan/abandoned) FIRST, because a row whose paired is far below that selector's call count is a SAMPLE, not a distribution. Blind wherever the census is blind, and prints VOID rather than an empty table for a window whose census witness is 0."
     issue: 1300
     added: "2026-09-12"
@@ -10250,7 +10250,7 @@ records:
     default: "OFF"
     output_marker: "[VM-TRAIL]"
     output_marker_source_file: null
-    lane_visibility: "No lane of its own: fed from ns_vm_selector_census_observe's arrival, return-point AND arena-block-entry paths and reported from that census's atexit summary. ns_vm_trail_arm is declared in SheepShaver/tools/lane-visibility.json."
+    lane_visibility: "No lane of its own: fed from ns_vm_selector_census_observe's arrival, return-point AND arena-block-entry paths and reported from that census's atexit summary. ns_vm_trail_arm is declared in SheepShaver/tools/diagnostics/lane-visibility.json."
     blind_to: "Anything between two arena block entries -- it samples r24 at block entry, so two 68k instructions inside one arena block are one sample. A retained trail ends when the NEXT $FE06 arrival abandons it, so a short trail is a short inter-call GAP, not a short trajectory; only a trail marked TRUNCATED reached the depth. It records a trajectory, never the reason for one: a divergence names a branch, it does not explain it. Prints VOID rather than an empty table for a window whose census witness is 0, because an empty trail table reads as `the guest did nothing after the answer` rather than `nothing was measured`."
     issue: 1300
     added: "2026-09-12"
@@ -11449,7 +11449,7 @@ records:
     issue: "1451"
     added: "2026-09-13"
     superseded_by: null
-    receipt: "[EMULOP-BRIDGE-D1] ARMED|NOT-REQUESTED: NS_M18_INTERP_EMULOP_DEPTH1=ON|OFF source=default|env|default-unrecognised-env (printed on the first depth-1 post-publish readable arrival; VM-off/OldWorld/paravirtual never reach it and print UNRESOLVED at exit); live arrival#N lines (first 8, powers of two, first 8 NOT-ROM arrivals) with origin=ROM|NOT-ROM and ADMIT|REFUSE; exit: gate line (ends gate_source=...) with refused_gate_off/refused_unreadable/unhandled/pre_publish/nested counts and admission=opcode-range-only, bridged = N [witness depth-1 raise-stub arrivals after publish] or NON-MEASUREMENT, HIST opc= (incl. UNREADABLE bucket) and HIST fault_pc= rows (origin label, admitted/refused) and explicit TABLE-OVERFLOW. Offline control: SheepShaver/tools/test_interp_emulop_depth1.py compiles ns_interp_emulop_depth1.h directly and asserts kernel-copy refusal (gate OFF and ON) plus a test-double mapped fe73 positive and non-Apple #else refusal."
+    receipt: "[EMULOP-BRIDGE-D1] ARMED|NOT-REQUESTED: NS_M18_INTERP_EMULOP_DEPTH1=ON|OFF source=default|env|default-unrecognised-env (printed on the first depth-1 post-publish readable arrival; VM-off/OldWorld/paravirtual never reach it and print UNRESOLVED at exit); live arrival#N lines (first 8, powers of two, first 8 NOT-ROM arrivals) with origin=ROM|NOT-ROM and ADMIT|REFUSE; exit: gate line (ends gate_source=...) with refused_gate_off/refused_unreadable/unhandled/pre_publish/nested counts and admission=opcode-range-only, bridged = N [witness depth-1 raise-stub arrivals after publish] or NON-MEASUREMENT, HIST opc= (incl. UNREADABLE bucket) and HIST fault_pc= rows (origin label, admitted/refused) and explicit TABLE-OVERFLOW. Offline control: SheepShaver/tools/tests/test_interp_emulop_depth1.py compiles ns_interp_emulop_depth1.h directly and asserts kernel-copy refusal (gate OFF and ON) plus a test-double mapped fe73 positive and non-Apple #else refusal."
   - name: "NS_M18_BOOTSTACK_RESOURCE_MODE"
     source_anchor: "SheepShaver/src/ns_bootstack_resource_runtime.cpp:ns_bootstack_mode_value"
     purpose: "[#1582](https://github.com/khawkins98/NewSheep/issues/1582)/[#1586](https://github.com/khawkins98/NewSheep/issues/1586) bounded coordinate and handle-slot observer for the boot-3 OP_FIX_BOOTSTACK source patch and candidate consumer. Literal 0/1 request the historical treatments, but incomplete backing authority refuses experimental selection and runs the legacy handler."
@@ -11536,7 +11536,7 @@ records:
     receipt: "[RTC] clock=host|vm (<why>): ... once at guest-clock configuration, only when NS_RTC_CLOCK is set or a load-fix or determinism switch is armed; [RTC] NOTE ... when host is forced under a determinism switch; [RTC] FATAL ... and exit 2 on a bad value; at exit, every boot: [RTC] clock=host|vm mac=<Mac s> host_wall=<seed + host elapsed s> drift_s=<mac - host_wall> lowmem_20c=<last 0x20c write> lowmem_20c_drift_s=<its drift at write> lowmem_20c_writes=<n> (or lowmem_20c=unwritten)."
   - name: "NS_DETLOG"
     source_anchor: "SheepShaver/src/machine/ns_detlog.cpp"
-    purpose: "[#1938](https://github.com/khawkins98/NewSheep/issues/1938) Stage A: run-to-run determinism event log. <path> (relative paths resolve against $HOME, which the slot wrapper sets to the run directory) receives a binary log written once at exit: CPU-thread records at mftb (execute_mftbr), mfspr DEC, the consuming check_spcflags HANDLE-interrupt poll and pownap_wait exits, each with guest PC, value, a GPR hash and a four-lane ordinal (legacy-JIT dispatches, cached-interpreter blocks, ijit sessions, do_interpret instructions); since [#1953](https://github.com/khawkins98/NewSheep/issues/1953) also guest VIA T1C/T2C/IFR reads (the mmio_via_now_ticks consumers), the Microseconds EmulOp's returned value, and the HLE Time Manager's PrimeTime / RmvTime (remaining time) / TimerInterrupt (expired-task count); plus host-thread records for tick_func's 0x16a/0x20c writes, SetInterruptFlag (value 0x20 is timer_func's Time Manager expiry) and its 0x3f00 vector byte, and every EventScheduler pump callback fire (timer id, interval), with an APPROXIMATE ordinal. Preallocated rings, no syscall or clock read on the CPU thread per record; a full ring drops and counts. Compare two runs with SheepShaver/tools/ss-determinism-diff, which also names host-record COUNT differences before a path split (labelled APPROXIMATE) when no host-time value differed."
+    purpose: "[#1938](https://github.com/khawkins98/NewSheep/issues/1938) Stage A: run-to-run determinism event log. <path> (relative paths resolve against $HOME, which the slot wrapper sets to the run directory) receives a binary log written once at exit: CPU-thread records at mftb (execute_mftbr), mfspr DEC, the consuming check_spcflags HANDLE-interrupt poll and pownap_wait exits, each with guest PC, value, a GPR hash and a four-lane ordinal (legacy-JIT dispatches, cached-interpreter blocks, ijit sessions, do_interpret instructions); since [#1953](https://github.com/khawkins98/NewSheep/issues/1953) also guest VIA T1C/T2C/IFR reads (the mmio_via_now_ticks consumers), the Microseconds EmulOp's returned value, and the HLE Time Manager's PrimeTime / RmvTime (remaining time) / TimerInterrupt (expired-task count); plus host-thread records for tick_func's 0x16a/0x20c writes, SetInterruptFlag (value 0x20 is timer_func's Time Manager expiry) and its 0x3f00 vector byte, and every EventScheduler pump callback fire (timer id, interval), with an APPROXIMATE ordinal. Preallocated rings, no syscall or clock read on the CPU thread per record; a full ring drops and counts. Compare two runs with SheepShaver/tools/diagnostics/ss-determinism-diff, which also names host-record COUNT differences before a path split (labelled APPROXIMATE) when no host-time value differed."
     default: "unset (off)"
     output_marker: "[DETLOG]"
     output_marker_source_file: "SheepShaver/src/machine/ns_detlog.cpp"

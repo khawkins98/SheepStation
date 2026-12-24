@@ -125,6 +125,6 @@ All 28 runs below executed on `SheepStation Display` (`[M11-FB] aperture mapped:
 ## 7. Offline Build and Test Gate Receipts (`VERIFIED`)
 
 - `cd SheepStation && pnpm check && pnpm test:unit`: **PASS** (`test_package_release.py` `116/116`, `tsc --noEmit`, `vite build`, `check:production-seams`, `check:vocabulary`, `check:native-dialogs`, `check:webview-specs`, `check:lease-isolation`, Vitest `113/113` files / `1,023/1,023` tests, and `cargo test -- --test-threads=1` `715 passed; 0 failed`).
-- `python3 -m unittest SheepShaver/tools/test_make_guest_tools_disc.py`: **PASS** (`38/38` tests, plus `guest_tools_bundle_problems(SheepShaver/build/guest-tools/bundle) == []`).
+- `python3 -m unittest SheepShaver/tools/tests/test_make_guest_tools_disc.py`: **PASS** (`38/38` tests, plus `guest_tools_bundle_problems(SheepShaver/build/guest-tools/bundle) == []`).
 - `make -C SheepShaver build-ss && make -C SheepShaver nvram-creator && SheepShaver/tools/sheep doctor`: **PASS** (`[ok] [boot] e2e`, `macho-loaded-v1:456df22daa98483333988bf0f563c1e45ab046f6349d106a000ac52f53aeecf4`).
 - `make -C SheepShaver test-jit`: **PASS** (`pass=1487, fail=0, score=100`, `74/74` codegen golden vectors).

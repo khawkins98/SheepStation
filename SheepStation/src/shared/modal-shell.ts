@@ -35,6 +35,7 @@
  */
 import { escapeHtml } from "./escape.ts";
 import { attemptModalClose, isModalCloseBlocked } from "./modal-busy-guard.ts";
+import { ModalStack, type ModalStackEntry } from "./modal-stack.ts";
 import { chooseOpener, openerSelector } from "./opener.ts";
 
 /** Just the shape `isModalCloseBlocked` needs; main.ts's `storageBusy` satisfies it. */
@@ -183,10 +184,24 @@ export function dialogAriaAttributes(options: {
   return attributes;
 }
 
+/** Every dialog this window has open. See modal-stack.ts for the two failures it prevents. */
+const openModals = new ModalStack();
+
 export function openModal<T>(options: ModalShellOptions<T>): Promise<T> {
-  document.getElementById(options.id)?.remove();
   return new Promise<T>((resolve) => {
     let settled = false;
+    // Registered before anything else so a dialog already open under this id is settled through
+    // its own dismiss (promise resolved with its cancel value, key listener removed) rather than
+    // having its DOM pulled out from under it. Its opener gets focus back first, which is also
+    // what makes rememberOpener below see the real opener instead of a button inside the old
+    // overlay.
+    const stackEntry: ModalStackEntry = {
+      id: options.id,
+      settle: () => dismiss(options.cancelValue),
+    };
+    openModals.open(stackEntry);
+    // Anything else still holding the id was not opened through this seam; replace it as before.
+    document.getElementById(options.id)?.remove();
     // <body> is not an opener, it is the absence of one -- and it is what activeElement reads as
     // during a click handler here. Treating it as an opener would "restore" focus to the page.
     // Remembered as a SELECTOR as well as an element, because the element usually does not
@@ -228,6 +243,7 @@ export function openModal<T>(options: ModalShellOptions<T>): Promise<T> {
     const dismiss = (value: T) => {
       if (settled) return;
       settled = true;
+      openModals.close(stackEntry);
       overlay.remove();
       document.removeEventListener("keydown", onKeyDown);
       // Back to whatever opened this, rather than dropping focus on <body>. The live element
@@ -258,6 +274,9 @@ export function openModal<T>(options: ModalShellOptions<T>): Promise<T> {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Each dialog listens on `document`, so a dialog underneath would otherwise answer the
+      // same Escape and fight the top one for Tab focus.
+      if (!openModals.isTop(stackEntry)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         shell.cancel();

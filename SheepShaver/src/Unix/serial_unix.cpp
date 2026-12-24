@@ -1146,12 +1146,22 @@ void *XSERDPort::input_func(void *arg)
 		}
 
 		// Execute command
-		void *buf = Mac2HostAddr(ReadMacInt32(pb + ioBuffer));
+		const uint32 buf_addr = ReadMacInt32(pb + ioBuffer);
+		void *buf = Mac2HostAddr(buf_addr);
 		uint32 length = ReadMacInt32(pb + ioReqCount);
 		D(bug("input_func waiting for %ld bytes of data...\n", length));
 		int32 actual = 0;
 		bool cancelled = false;
-		if (length > 0) {
+		// ioBuffer and ioReqCount are guest values handed to read() as a host
+		// range.  A range running past the top of the 32-bit guest address
+		// space would continue into host memory beyond the guest arena, so
+		// fail the request (readErr) like any other device error.  Same test
+		// as DiskPrime.  NOT established: that the range is mapped guest RAM
+		// (the kernel refuses an unmapped one with EFAULT) or translated
+		// under guest VM-on; the hle_guest_span admission is not wired here.
+		if (length > 0 && (uint64_t)buf_addr + (uint64_t)length > UINT64_C(0x100000000)) {
+			actual = -1;
+		} else if (length > 0) {
 			for (;;) {
 				int ready = s->wait_fd_ready(POLLIN, false);
 				if (ready == 0) {
@@ -1288,7 +1298,8 @@ void *XSERDPort::output_func(void *arg)
 		// Execute command: under O_NONBLOCK, a single write() can accept only
 		// a partial chunk when length exceeds available kernel buffer space.
 		// Loop until all requested bytes are transmitted, cancelled, or error.
-		const uint8 *buf = (const uint8 *)Mac2HostAddr(ReadMacInt32(pb + ioBuffer));
+		const uint32 buf_addr = ReadMacInt32(pb + ioBuffer);
+		const uint8 *buf = (const uint8 *)Mac2HostAddr(buf_addr);
 		uint32 length = ReadMacInt32(pb + ioReqCount);
 		D(bug("output_func transmitting %ld bytes of data...\n", length));
 
@@ -1304,7 +1315,11 @@ void *XSERDPort::output_func(void *arg)
 		uint32 total = 0;
 		bool cancelled = false;
 		bool failed = false;
-		if (length > 0) {
+		// Same bound as input_func: without it a range past the top of the
+		// guest address space sent host memory out of the serial device.
+		if (length > 0 && (uint64_t)buf_addr + (uint64_t)length > UINT64_C(0x100000000)) {
+			failed = true;
+		} else if (length > 0) {
 			while (total < length) {
 				int ready = s->wait_fd_ready(POLLOUT, true);
 				if (ready == 0) {

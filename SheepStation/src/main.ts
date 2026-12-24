@@ -95,6 +95,7 @@ import { shouldResendMenuState } from "./shared/menu-sync.ts";
 import { canRestartMac } from "./shared/power-actions.ts";
 import { buildPrintSavedToastActions } from "./shared/print-actions.ts";
 import { acceptSystemDiskChoices, normalizeSystemDiskGiB } from "./shared/system-disk-size.ts";
+import { skipWhileRunning } from "./shared/skip-while-running.ts";
 import { showToast } from "./shared/toast.ts";
 import { attachUnclassicSettingsWindow, UNCLASSIC_PENDING_CLOSE_MESSAGE } from "./shared/unclassic-settings.ts";
 import { opticalDeviceReadiness } from "./shared/vm-state.ts";
@@ -416,19 +417,23 @@ async function handleAction(e: Event): Promise<void> {
   if (await handleWizardAction(action, target)) return;
   if (await handleAppSettingsAction(action, target, e, refreshNewWorldSupport)) return;
   if (action === "mcp-stop-control" && id) {
-    await invoke("mcp_stop_control", { vmId: id }).catch(() => {});
+    // The user's emergency brake for remote control: a failure must not look like success.
+    await invoke("mcp_stop_control", { vmId: id })
+      .catch((err) => showToast(`Could not stop Remote Control: ${errorMessage(err)}`, "error"));
     await refreshMcpControlStatuses();
     render();
     return;
   }
   if (action === "mcp-pause-control" && id) {
-    await invoke("mcp_pause_control", { vmId: id }).catch(() => {});
+    await invoke("mcp_pause_control", { vmId: id })
+      .catch((err) => showToast(`Could not pause Remote Control: ${errorMessage(err)}`, "error"));
     await refreshMcpControlStatuses();
     render();
     return;
   }
   if (action === "mcp-resume-control" && id) {
-    await invoke("mcp_resume_control", { vmId: id }).catch(() => {});
+    await invoke("mcp_resume_control", { vmId: id })
+      .catch((err) => showToast(`Could not resume Remote Control: ${errorMessage(err)}`, "error"));
     await refreshMcpControlStatuses();
     render();
     return;
@@ -448,6 +453,9 @@ async function refreshMcpControlStatuses(): Promise<void> {
     // Non-fatal if backend has no control statuses.
   }
 }
+
+/** The 2-second timer's entry to the status poll; overlapping ticks are skipped, not stacked. */
+const pollRunningStatusTick = skipWhileRunning(pollRunningStatus);
 
 let activeConsentPrompt: { requestId: string; controller: AbortController } | null = null;
 
@@ -790,7 +798,7 @@ async function init(): Promise<void> {
         if (changed && !settingsClosed) render();
       });
     }
-    store.statusPollInterval = setInterval(pollRunningStatus, 2000);
+    store.statusPollInterval = setInterval(pollRunningStatusTick, 2000);
     void refreshDiskService(settingsVmId);
     writableVolumesPollInterval = setInterval(() => {
       void refreshDiskService(settingsVmId);
@@ -1117,7 +1125,9 @@ async function init(): Promise<void> {
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || store.currentView !== "wizard") return;
+    // isComposing: Escape that dismisses an input method's candidate window is not a request to
+    // discard the setup (the Enter handler above has the same guard).
+    if (event.key !== "Escape" || store.currentView !== "wizard" || event.isComposing) return;
     if (document.querySelector(".modal-overlay, .context-menu")) return;
     event.preventDefault();
     void cancelWizard();
@@ -1152,7 +1162,7 @@ async function init(): Promise<void> {
     }
   }
 
-  store.statusPollInterval = setInterval(pollRunningStatus, 2000);
+  store.statusPollInterval = setInterval(pollRunningStatusTick, 2000);
   if (!store.isAssistantWindow) {
     if (store.selectedVmId && store.runningVmIds.has(store.selectedVmId)) {
       void pollConsoleDeviceActivity(store.selectedVmId);

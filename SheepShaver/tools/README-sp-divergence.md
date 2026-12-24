@@ -74,7 +74,7 @@ Extends `tools/qemu-r24-plugin.c` (the existing r24 trajectory plugin). Build:
 
 ```
 cc -O2 -fPIC -shared -Wl,-undefined,dynamic_lookup -I/opt/homebrew/include \
-   $(pkg-config --cflags glib-2.0) SheepShaver/tools/qemu-r24-plugin.c \
+   $(pkg-config --cflags glib-2.0) SheepShaver/tools/qemu_oracle/qemu-r24-plugin.c \
    $(pkg-config --libs glib-2.0) -o /tmp/qemu-r24-plugin.so
 ```
 
@@ -83,7 +83,7 @@ Boot the 9.0.1-ROM oracle via the rig, streaming the SP-annotated trajectory:
 ```
 QEMU_EXTRA_ARGS="-plugin /tmp/qemu-r24-plugin.so -d plugin" \
   NS_R24_A7=1 NS_R24_STREAM=/tmp/qemu_a7.txt \
-  SheepShaver/tools/qemu-rig.sh --timeout 120
+  SheepShaver/tools/qemu_oracle/qemu-rig.sh --timeout 120
 ```
 
 `NS_R24_A7=1` adds the A7(=r1) column: `<index> <block_pc> <r24> <a7> <rep>`.

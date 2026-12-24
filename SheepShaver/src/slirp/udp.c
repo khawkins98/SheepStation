@@ -330,7 +330,14 @@ udp_attach(so)
 {
   struct sockaddr_in addr;
 	
-  if((so->s = socket(AF_INET,SOCK_DGRAM,0)) != -1) {
+  so->s = socket(AF_INET,SOCK_DGRAM,0);
+  /* Not usable with the select() loop; see the same check in tcp_fconnect. */
+  if (so->s >= FD_SETSIZE) {
+    closesocket(so->s);
+    so->s = -1;
+    errno = EMFILE;
+  }
+  if(so->s != -1) {
     /*
      * Here, we bind() the socket.  Although not really needed
      * (sendto() on an unbound socket will bind it), it's done

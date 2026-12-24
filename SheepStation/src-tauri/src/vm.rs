@@ -1412,6 +1412,26 @@ pub fn vm_dir_for(id: &str) -> PathBuf {
     vm_library_dir().join(id)
 }
 
+/// Check that a Mac id from the webview is a single directory name before it becomes a path.
+///
+/// `vm_dir_for` joins the id onto the library folder, and `PathBuf::join` lets an absolute
+/// id replace the base and `..` climb out of it. The rule is the one the manifest store
+/// already applies to stored ids, so every id the app generates passes. This checks shape
+/// only: it does not establish that a Mac with this id exists.
+pub fn require_plain_vm_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 255
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('\0')
+        || id == "."
+        || id == ".."
+    {
+        return Err("That Mac could not be found.".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn manifest_path() -> PathBuf {    vm_library_dir().join("vms.json")
 }
 

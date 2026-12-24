@@ -108,7 +108,7 @@ works was not seen for months: the runs were real, the host was not quiet, and t
 got far enough to settle a desktop. Gate on the canonical load gate and **do not bypass it**:
 
 ```bash
-sh SheepShaver/tools/ns-loadgate.sh wait --log $D/S-loadgate.log   # exit 3 = REFUSED, do not boot
+sh SheepShaver/tools/diagnostics/ns-loadgate.sh wait --log $D/S-loadgate.log   # exit 3 = REFUSED, do not boot
 ```
 
 ⚠ **`ns-loadgate.sh` has no `--help`.** `sh ns-loadgate.sh --help` prints
@@ -158,7 +158,7 @@ ROM 9.0.1 NewWorld **v02.27** x guest **VM-on** x `photoshop701-clean-benchmark-
 
 ```bash
 D="$(SheepShaver/tools/ns-dumps-root.sh --create)/<your-evidence-dir>"
-SheepShaver/e2e/.venv/bin/python SheepShaver/tools/ss-visual-capture.py \
+SheepShaver/e2e/.venv/bin/python SheepShaver/tools/core/ss-visual-capture.py \
   --label vmon-finder --out $D/S \
   --profile heavy-finder-v0227-vmon \
   --prefs SheepShaver/tools/prefs-templates/visual-park-v0227.prefs \
@@ -257,7 +257,11 @@ window; reaching for `--gui` lands you on a different prefs arm for no gain.
 - `nogui true` in `visual-park-v0227.prefs` does **not** mean headless. It sets `use_gui`
   (`SheepShaver/src/Unix/main_unix.cpp`), and the only thing `use_gui` gates is `PrefsEditor()` —
   the settings dialog. The emulator's video window is not conditioned on it.
-- `vncserver true` starts VNC **in addition to** SDL video, not instead of it.
+- ⚠ **Not reproducible as written since #173:** the engine VNC server was removed, `vncserver`/`vncport`
+  are ignored, and nothing listens on the printed `vncport`. Watch the SDL3 window; capture through
+  the native console (`CONSOLE_FRAME` SHM / `RpcConsole.capture()`). The VNC text below is the
+  2026-09 record.
+- (Historical) `vncserver true` started VNC **in addition to** SDL video, not instead of it.
   `VNCServerInitFromPrefs()` is called from `VideoInit()` in `shared/SDL/video_sdl3.cpp` and
   execution continues straight on into the window setup in the same function.
 - The title comes from `NS_WINDOW_TITLE`, which the slot wrapper sets from your `--label`;
@@ -883,13 +887,13 @@ own until someone pre-registers one.
 
 ### 6.2 The scorer
 
-[`SheepShaver/tools/ss-vmon-census.py`](../../SheepShaver/tools/diagnostics/ss-vmon-census.py) implements §6.1.
+[`SheepShaver/tools/diagnostics/ss-vmon-census.py`](../../SheepShaver/tools/diagnostics/ss-vmon-census.py) implements §6.1.
 It reads the reference env from this file's §1.3 block at run time, so an edit to §1.3 changes what
 counts. Every rate line prints `recipe_env_fp`, which names the §1.3 it was computed against.
 
 ```bash
-python3 SheepShaver/tools/ss-vmon-census.py census --since 2026-09-16 --tsv /tmp/vmon-census.tsv
-python3 SheepShaver/tools/ss-vmon-census.py classify "$(SheepShaver/tools/ns-dumps-root.sh)/<dir>/S"
+python3 SheepShaver/tools/diagnostics/ss-vmon-census.py census --since 2026-09-16 --tsv /tmp/vmon-census.tsv
+python3 SheepShaver/tools/diagnostics/ss-vmon-census.py classify "$(SheepShaver/tools/ns-dumps-root.sh)/<dir>/S"
 ```
 
 With nothing admitted, it prints `RATE …: REFUSED -- admitted=0` and exits 3. Its offline tests,

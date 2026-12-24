@@ -15,10 +15,12 @@ on:
     branches: [main]
     paths:
       - "SheepShaver/src/sheepssl/**"
-      - "SheepShaver/src/slirp/tcp_subr.c"
-      - "SheepShaver/src/slirp/socket.c"
+      # sheepssl-unit-test.sh greps the whole slirp directory and reads these Unix sources.
+      - "SheepShaver/src/slirp/**"
       - "SheepShaver/src/prefs_items.cpp"
       - "SheepShaver/src/Unix/ether_unix.cpp"
+      - "SheepShaver/src/Unix/user_strings_unix.cpp"
+      - "SheepShaver/src/Unix/configure.ac"
       - "SheepShaver/src/Unix/Makefile.in"
       - "SheepShaver/mk/host-tools.mk"
       - ".github/workflows/sheepssl-units.yml"
@@ -26,10 +28,12 @@ on:
   pull_request:
     paths:
       - "SheepShaver/src/sheepssl/**"
-      - "SheepShaver/src/slirp/tcp_subr.c"
-      - "SheepShaver/src/slirp/socket.c"
+      # sheepssl-unit-test.sh greps the whole slirp directory and reads these Unix sources.
+      - "SheepShaver/src/slirp/**"
       - "SheepShaver/src/prefs_items.cpp"
       - "SheepShaver/src/Unix/ether_unix.cpp"
+      - "SheepShaver/src/Unix/user_strings_unix.cpp"
+      - "SheepShaver/src/Unix/configure.ac"
       - "SheepShaver/src/Unix/Makefile.in"
       - "SheepShaver/mk/host-tools.mk"
       - ".github/workflows/sheepssl-units.yml"

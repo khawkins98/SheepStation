@@ -72,6 +72,27 @@ export function renderErrorBody(message: string): string {
 let pending: string[] = [];
 let showing = false;
 let watching = false;
+let idleWaiters: Array<() => void> = [];
+
+/**
+ * Resolves once every reported error has been shown and dismissed (at once if there is none).
+ *
+ * For a window that is about to destroy itself: the Setup Assistant reported "Mac created, but
+ * start failed" and then closed, taking the dialog with it before it could be read. Await this
+ * before tearing down a window that has just reported an error. Do not await it on a path the
+ * user cannot see, since it waits for a person to press OK.
+ */
+export function errorsDismissed(): Promise<void> {
+  if (!showing && pending.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => idleWaiters.push(resolve));
+}
+
+function releaseIdleWaiters(): void {
+  if (showing || pending.length > 0) return;
+  const waiters = idleWaiters;
+  idleWaiters = [];
+  for (const resolve of waiters) resolve();
+}
 
 /** Any dialog at all, including one of ours. */
 function aModalIsOpen(): boolean {
@@ -123,5 +144,6 @@ function pump(): void {
   }).then(() => {
     showing = false;
     pump();
+    releaseIdleWaiters();
   });
 }

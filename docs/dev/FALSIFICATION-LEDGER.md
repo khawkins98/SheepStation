@@ -2799,7 +2799,7 @@ masked section. What is measured is that the services are burst-delivered at the
 (the same payload as our arm) and VM-on (`vm_present=1 file_mapping_on=1`) verified in every
 scoring run; `reject=0 read_fail=0 verdict=PASS` in every scoring run. Instrument: new
 default-inert gate **`NS_QEMU_STARTVM_DWELL=1`** in the tracked
-`SheepShaver/tools/qemu-gestalt-observer-plugin.c`; read-only (no guest write, no trap, no
+`SheepShaver/tools/qemu_oracle/qemu-gestalt-observer-plugin.c`; read-only (no guest write, no trap, no
 gdbstub — hazard 5.1 avoided by construction); unit suite 15/15. ⚠ n=6 on one host, one medium,
 one ROM, unloaded; the 1.61x spread is a floor on natural variation, not a characterisation.
 ⚠ Other lanes' SheepShaver boots were live on the host and were not measured — **no rate claim**.
@@ -3667,7 +3667,7 @@ Our two VM-on arms on that same disk asset also reach state 3 — the same @atex
 
 **Therefore state 3 is necessary-but-not-sufficient and is NOT diagnostic of the wall: a booted guest, a bombed guest and a parked guest all carry a heap-pointer `[$0B78]`.** ⛔ **What follows from that, and no more: the divergence is not the publication store itself. Whether it is downstream of a CORRECT publication is OPEN** — state 3 is a store-executed receipt, and a store can execute over a block that is not well-formed. The result is therefore **CONSISTENT WITH** `1151-STARTVM-EPILOGUE`'s localization (worker stalling one instruction past the `+0x7838` success-flag write, epilogue never dispatching) without **CONFIRMING** it; nothing here measured `+0x7838`/`+0x783a` on either side. This is the first matched-disk oracle counterpart for that row.
 
-**⚠ TOOL TRAP, and it produced a false result in this very investigation before being caught.** On QEMU, 68k low memory is NOT identity-mapped: monitor `xp` (physical) returns **`0x00000000`** for `0xb78` even while Mac OS holds a value there, and even `x` (virtual) samples intermittently return 0. (★ 2026-09-11: `docs/planning/newsheep/ORACLE-STRATEGY.md:69-70` records a **measured** contributor — samples taken while the guest is MMU-off, `MSR & 0x30 == 0`, read zeros or garbage; 4 of 121 samples on a 9.0.4 run. `SheepShaver/tools/qemu-boot-ladder.py` already filters those.) A first pass here read `xp`, got `0x00000000`, and briefly concluded the healthy value was zero — i.e. that the three-state polarity was backwards. That conclusion was WRONG and is retracted. The measurement standard applied for the predicate reported above: monitor `x` (virtual), **two consecutive agreeing samples**, plus a positive liveness control in the SAME run (`Ticks` `$16A` advancing `0x2b48` -> `0x2c11`, +201 ticks over 3.35 s = 60 Hz).
+**⚠ TOOL TRAP, and it produced a false result in this very investigation before being caught.** On QEMU, 68k low memory is NOT identity-mapped: monitor `xp` (physical) returns **`0x00000000`** for `0xb78` even while Mac OS holds a value there, and even `x` (virtual) samples intermittently return 0. (★ 2026-09-11: `docs/planning/newsheep/ORACLE-STRATEGY.md:69-70` records a **measured** contributor — samples taken while the guest is MMU-off, `MSR & 0x30 == 0`, read zeros or garbage; 4 of 121 samples on a 9.0.4 run. `SheepShaver/tools/qemu_oracle/qemu-boot-ladder.py` already filters those.) A first pass here read `xp`, got `0x00000000`, and briefly concluded the healthy value was zero — i.e. that the three-state polarity was backwards. That conclusion was WRONG and is retracted. The measurement standard applied for the predicate reported above: monitor `x` (virtual), **two consecutive agreeing samples**, plus a positive liveness control in the SAME run (`Ticks` `$16A` advancing `0x2b48` -> `0x2c11`, +201 ticks over 3.35 s = 60 Hz).
 
 **Corroboration, independent of the cell:** the oracle's Finder reports **885.1 MB** free on the volume where our VM-OFF arm reports **1.37 GB** for the same folder and the same 15 items — a ~485 MB delta against QEMU's `-m 512`, the shape of a VM backing store that only exists if VM actually started.
 
@@ -3683,14 +3683,14 @@ Date: `2026-09-11` · Boots: `1` · Instrument: `NS_M18_PAGED_READ` · Binary MD
 
 1. **The oracle is not under-used in this campaign.** **111 of 215 top-level `.md` files (127 of 318 recursively)** files under `docs/newworld-boot/` reference QEMU.
 2. **A purpose-built oracle observer already exists for this exact receipt.** `NS_QEMU_PTCH420_VM_OBSERVER=1` is documented at `SheepShaver/docs/DIAGNOSTICS.md:753` for the `ptch 420` VM receipt [#1298](https://github.com/khawkins98/NewSheep/issues/1298) says was never checked against an oracle, and `docs/archive/2026-11/planning/newsheep/2026-09-01-1151-vm-semantic-oracle.md` predates the issue by ten days.
-3. **Display evidence already exists.** `SheepShaver/tools/ss-visual-capture.py` boots through the slot protocol with VNC and hashes a timed frame series; `docs/archive/2026-11/newworld-boot/I1151-PARK-VISUAL-EVIDENCE.md` is a **10-boot / 114-frame** study that had already banked the menu-bar-clock frame drift [#1298](https://github.com/khawkins98/NewSheep/issues/1298) presented as a new finding.
+3. **Display evidence already exists.** `SheepShaver/tools/core/ss-visual-capture.py` boots through the slot protocol with VNC and hashes a timed frame series; `docs/archive/2026-11/newworld-boot/I1151-PARK-VISUAL-EVIDENCE.md` is a **10-boot / 114-frame** study that had already banked the menu-bar-clock frame drift [#1298](https://github.com/khawkins98/NewSheep/issues/1298) presented as a new finding.
 4. **⚠ And the prescription may be wrong where it was aimed.** `docs/planning/newsheep/ORACLE-STRATEGY.md:18` rates the QEMU oracle **UNRELIABLE** at the `CFM / NameRegistry / driver-load / mount / System-load` altitude and `:40` rules that at that altitude, when a QEMU reading and a HEAVY gate disagree, **the gate wins**. `ptch 420` VM bring-up sits at or above that line. Making oracle-first an enforced gate would have institutionalized a method this repo had already judged unreliable exactly where [#1298](https://github.com/khawkins98/NewSheep/issues/1298) pointed it. That thread (T4) is **CUT**.
 
 **⛔ ALSO FALSIFIED: the issue's central exhibit is a truncation.** [#1298](https://github.com/khawkins98/NewSheep/issues/1298) quoted *"Steps 2-3 (naming the live writer, QEMU-oracle fidelity check) were correctly not run"* as evidence of skipped discipline. The full sentence (ledger row `1151-PHOTOSHOP-V0228-B78-TRANSFERS-TO-V0227`) continues: *"Per the **pre-registered decision rule** ... they would have tested a symptom that does not reproduce on this pairing."* A pre-registered kill-switch fired on a falsified premise. That is the discipline working. "The rule is written in three places and skipped in practice" is **WITHDRAWN**.
 
 **WHAT SURVIVES — three small, measured items, and the scope is stated honestly rather than as a rescue of the premise.**
 
-(a) `SheepShaver/tools/ss-visual-capture.py` hashes **whole frames with no region support**. Measured counterexample: two oracle boots of the same disk reaching the same settled Finder hashed differently on the **menu-bar clock alone** (`5:35 AM` vs `4:43 AM`), nothing else in the frame moving. A one-argument gap, real, and the only concrete deliverable [#1298](https://github.com/khawkins98/NewSheep/issues/1298) has left.
+(a) `SheepShaver/tools/core/ss-visual-capture.py` hashes **whole frames with no region support**. Measured counterexample: two oracle boots of the same disk reaching the same settled Finder hashed differently on the **menu-bar clock alone** (`5:35 AM` vs `4:43 AM`), nothing else in the frame moving. A one-argument gap, real, and the only concrete deliverable [#1298](https://github.com/khawkins98/NewSheep/issues/1298) has left.
 
 (b) **The `226` grep is broken in BOTH directions.** `grep -a -c -E 'SysError|FATAL|SIGSEGV|bomb|226'` over `20260911-000127.788.boot.log` returns 1, not 0 — the hit is `[GUEST-CLOCK] ... ticks=2264`, i.e. `226` matched inside a tick counter (false positive). It also misses every real bomb, because a guest `error type 226` emits **zero** host-log text (VERIFIED: frame `armG-t20.png` renders the bomb while that run's host log carries none). Anchoring the numeral (`(^|[^0-9])226([^0-9]|$)`) returns 0.
 
@@ -4618,7 +4618,7 @@ upper bound. It also does not claim the sites do fault on the oracle; that is st
 `0x500e2544` (CFM connection worker; the retained oracle trace
 `oracle-corpus/MMTRACK-processmgr-connect-0x500e2544.txt` shows it at `ffce2544`). A zero prints
 `UNMEASURED(reason)` unless the control fired in the same run. Offline test:
-`SheepShaver/tools/test_qemu_nk_dsi_census_match.py`. **No QEMU run was made with the fixed
+`SheepShaver/tools/tests/test_qemu_nk_dsi_census_match.py`. **No QEMU run was made with the fixed
 plugin; its live behaviour is UNMEASURED.** [#1970](https://github.com/khawkins98/NewSheep/issues/1970) step 1 still needs that run.
 
 **Owners of the restatement (tagged):** `newworld-boot/I1170-VM-ON-QEMU-CENSUS-CORRECTED.md`,
@@ -4858,7 +4858,7 @@ from 72 to **67 of 195** VM-on dumps with at least one non-stack hit; VM-off sta
 not a usable control.
 
 **What replaced it:** the corrected classifier (`classify.py`, now `fp8` in
-`SheepShaver/tools/ss-ram-corruption-scan.py`, PR [#2068](https://github.com/khawkins98/NewSheep/issues/2068)) scored the powered A/B2 at U 5/11 vs VF 0/13
+`SheepShaver/tools/diagnostics/ss-ram-corruption-scan.py`, PR [#2068](https://github.com/khawkins98/NewSheep/issues/2068)) scored the powered A/B2 at U 5/11 vs VF 0/13
 ([result](https://github.com/khawkins98/NewSheep/issues/2051#issuecomment-5843724541)).
 
 Arm: ROM 9.0.1 NewWorld v02.27 × guest VM on × private `photoshop701-clean-benchmark-v2.dsk` clone.
@@ -4908,7 +4908,7 @@ gone is `UNFIT`; `fp8` has no control diff; `vm_guess` is a `$B78` heuristic; re
 n=1 per control and not in CI. R3's 77 `FIT` runs sharing one variant-B signature are UNMEASURED as
 separate events versus copies.
 
-Date: `2026-09-26` · Boots: `0` · Instrument: `SheepShaver/tools/ss-ram-corruption-scan.py` ·
+Date: `2026-09-26` · Boots: `0` · Instrument: `SheepShaver/tools/diagnostics/ss-ram-corruption-scan.py` ·
 Source: [PR #2068](https://github.com/khawkins98/NewSheep/pull/2068).
 
 ### `2052-VMOFF-HAS-NO-FORGE-GAP` — WITHDRAWN for VM off 2026-09-26 (held for VM on only)

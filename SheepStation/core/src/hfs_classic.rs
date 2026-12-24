@@ -538,7 +538,10 @@ impl HfsClassicVolume {
             if remaining == 0 {
                 break;
             }
-            let allocated = count as usize * self.al_blk_siz as usize;
+            // Read only what the fork still needs. An extent's on-disk block count is
+            // untrusted and can span the whole image, so reading it whole would allocate
+            // gigabytes to return a few megabytes.
+            let allocated = (count as usize * self.al_blk_siz as usize).min(remaining);
             let chunk = Self::read_exact_at(
                 reader,
                 self.base,
@@ -580,6 +583,27 @@ impl HfsClassicVolume {
     }
 }
 
+/// Record that a type entry owns the reference-list bytes `start..end` of the resource map,
+/// refusing a list that overlaps one already claimed by another type entry.
+///
+/// Nothing in the format stops many type entries from naming one reference list, and the
+/// parser stores an entry per (type, reference). Without this a map of T types sharing R
+/// references yields T x R entries (measured: 16 million from an 80 KB fork). With disjoint
+/// lists the reference count is bounded by the map's own length / 12.
+fn claim_ref_list(
+    claimed: &mut std::collections::BTreeMap<usize, usize>,
+    start: usize,
+    end: usize,
+) -> Result<(), String> {
+    if let Some((_, &prev_end)) = claimed.range(..end).next_back() {
+        if prev_end > start {
+            return Err("resource type entries share a reference list".into());
+        }
+    }
+    claimed.insert(start, end);
+    Ok(())
+}
+
 /// Parse a classic Mac OS Resource Manager fork into `(type, id) -> (attributes, body)`.
 pub fn parse_resource_fork(
     fork: &[u8],
@@ -605,6 +629,12 @@ pub fn parse_resource_fork(
     let n_types = be16(rmap, type_list_off)?;
     let num_types = ((n_types as usize).wrapping_add(1)) & 0xFFFF;
     let mut out = BTreeMap::new();
+    // Every reference copies its body, and nothing in the format stops many references (or
+    // many type entries sharing one reference list) from naming the same body. A well-formed
+    // fork never references more body bytes than its data area holds, so the data length is
+    // the budget: without it a map of about 1 KiB can request tens of GiB and abort the app.
+    let mut body_budget = data_len;
+    let mut claimed_ref_lists = BTreeMap::new();
     for i in 0..num_types {
         let entry_off = type_list_off + 2 + 8 * i;
         if entry_off + 8 > rmap.len() {
@@ -613,6 +643,8 @@ pub fn parse_resource_fork(
         let rtype = mac_roman::decode(&rmap[entry_off..entry_off + 4]);
         let count = be16(rmap, entry_off + 4)? as usize;
         let ref_off = be16(rmap, entry_off + 6)? as usize;
+        let refs_start = type_list_off + ref_off;
+        claim_ref_list(&mut claimed_ref_lists, refs_start, refs_start + 12 * (count + 1))?;
         for j in 0..=count {
             let ref_entry = type_list_off + ref_off + 12 * j;
             if ref_entry + 12 > rmap.len() {
@@ -631,6 +663,15 @@ pub fn parse_resource_fork(
                     "resource {rtype:?} {rid} runs past the data area"
                 ));
             }
+            // Charge the 4-byte length word as well: every stored resource occupies
+            // 4 + length bytes of the data area, so an empty body is not free and the
+            // number of references is bounded by the data length / 4.
+            let cost = length
+                .checked_add(4)
+                .ok_or_else(|| "resource body overflow".to_string())?;
+            body_budget = body_budget.checked_sub(cost).ok_or_else(|| {
+                "resource map references more body bytes than the fork holds".to_string()
+            })?;
             out.insert(
                 (rtype.clone(), rid),
                 (attr, fork[body_at + 4..body_at + 4 + length].to_vec()),
@@ -883,6 +924,89 @@ mod tests {
     }
     fn put32(buf: &mut [u8], off: usize, v: u32) {
         buf[off..off + 4].copy_from_slice(&v.to_be_bytes());
+    }
+
+    #[test]
+    fn resource_fork_rejects_references_exceeding_the_data_area() {
+        // Two references with distinct ids naming the same 1 KiB body: the map asks for
+        // twice the bytes the data area holds.
+        let body = vec![0xAAu8; 1024];
+        let mut data = Vec::new();
+        data.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        data.extend_from_slice(&body);
+
+        let mut rmap = vec![0u8; 28 + 2 + 8 + 12 * 2];
+        let rmap_len = rmap.len() as u16;
+        put16(&mut rmap, 24, 28);
+        put16(&mut rmap, 26, rmap_len);
+        put16(&mut rmap, 28, 0); // 1 type - 1
+        rmap[30..34].copy_from_slice(b"DATA");
+        put16(&mut rmap, 34, 1); // 2 items - 1
+        put16(&mut rmap, 36, 10);
+        for (slot, id) in [(38usize, 1u16), (50, 2)] {
+            put16(&mut rmap, slot, id);
+            put16(&mut rmap, slot + 2, 0xFFFF);
+            put32(&mut rmap, slot + 4, 0); // both at data offset 0
+        }
+
+        let doff = 256u32;
+        let mut fork = vec![0u8; doff as usize];
+        put32(&mut fork, 0, doff);
+        put32(&mut fork, 4, doff + data.len() as u32);
+        put32(&mut fork, 8, data.len() as u32);
+        put32(&mut fork, 12, rmap.len() as u32);
+        fork.extend_from_slice(&data);
+        fork.extend_from_slice(&rmap);
+
+        let err = parse_resource_fork(&fork).unwrap_err();
+        assert!(err.contains("more body bytes"), "{err}");
+    }
+
+    /// A fork whose data area is one empty body (a bare length word) and whose map has
+    /// `types` type entries all naming one shared list of `refs` references to that body.
+    fn fork_with_shared_empty_refs(types: usize, refs: usize) -> Vec<u8> {
+        let data = 0u32.to_be_bytes().to_vec();
+        let refs_at = 2 + 8 * types; // relative to the type list
+        let mut rmap = vec![0u8; 28 + refs_at + 12 * refs];
+        let rmap_len = rmap.len() as u16;
+        put16(&mut rmap, 24, 28);
+        put16(&mut rmap, 26, rmap_len);
+        put16(&mut rmap, 28, (types - 1) as u16);
+        for t in 0..types {
+            let at = 30 + 8 * t;
+            rmap[at..at + 4].copy_from_slice(format!("T{t:03}").as_bytes());
+            put16(&mut rmap, at + 4, (refs - 1) as u16);
+            put16(&mut rmap, at + 6, refs_at as u16);
+        }
+        for r in 0..refs {
+            let at = 28 + refs_at + 12 * r;
+            put16(&mut rmap, at, r as u16);
+            put16(&mut rmap, at + 2, 0xFFFF);
+            put32(&mut rmap, at + 4, 0);
+        }
+        let doff = 256u32;
+        let mut fork = vec![0u8; doff as usize];
+        put32(&mut fork, 0, doff);
+        put32(&mut fork, 4, doff + data.len() as u32);
+        put32(&mut fork, 8, data.len() as u32);
+        put32(&mut fork, 12, rmap.len() as u32);
+        fork.extend_from_slice(&data);
+        fork.extend_from_slice(&rmap);
+        fork
+    }
+
+    #[test]
+    fn resource_fork_rejects_two_references_to_one_empty_body() {
+        // A zero-length body still occupies its 4-byte length word, so two references to
+        // it claim more of the data area than exists.
+        assert!(parse_resource_fork(&fork_with_shared_empty_refs(1, 1)).is_ok());
+        assert!(parse_resource_fork(&fork_with_shared_empty_refs(1, 2)).is_err());
+    }
+
+    #[test]
+    fn resource_fork_rejects_types_sharing_one_reference_list() {
+        let err = parse_resource_fork(&fork_with_shared_empty_refs(50, 1)).unwrap_err();
+        assert!(err.contains("share"), "{err}");
     }
 
     #[test]

@@ -8,7 +8,8 @@
 # A leased slot is STALE when:
 #   * the lease's wrapper_pid is dead (orphaned emulator), or
 #   * --max-age N is given, the lease is older than N seconds, AND the
-#     emulator process is dead or a zombie.
+#     emulator process is dead or a zombie (legacy ownerless locks only; see
+#     --max-age below).
 #
 # Usage:
 #   ss-reap.sh [--list] [--max-age N] [--dry-run] [--all]
@@ -62,7 +63,13 @@
 #   nothing else, and the wrapper's own timeout may still be running.
 #
 #   --max-age N   Also treat leases older than N seconds with a dead-or-zombie
-#                 emulator as stale.
+#                 emulator as stale. N must be a whole number of seconds.
+#                 EFFECTIVELY DEAD for locks the current ss-slot-boot.sh writes:
+#                 it records the same pid as the lock owner and as the lease's
+#                 wrapper_pid, a live lock owner is always spared, and a dead
+#                 one is already stale without this flag. It can only fire for a
+#                 legacy lock with no owner record whose lease wrapper is alive.
+#                 It does NOT clear an ORPHAN-WRAPPER slot (see above).
 #   --all         End-of-wave cleanup: force-reap every slot that is NOT a live
 #                 run — release it and kill any dead/zombie/PID-reused remnant.
 #                 SPARE-LIVE GUARD: a slot whose emulator is alive AND still the
@@ -95,7 +102,14 @@ LIST=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --max-age) MAX_AGE="$2"; shift 2 ;;
+        --max-age)
+            # Inside [[ -gt ]] a non-numeric word is evaluated as a variable name and
+            # silently becomes 0, which would make every lease "older than" it.
+            [[ "${2:-}" =~ ^[0-9]+$ ]] || {
+                echo "ss-reap: --max-age needs a whole number of seconds, got '${2:-}'" >&2
+                exit 2
+            }
+            MAX_AGE="$2"; shift 2 ;;
         --all)     ALL=1; shift ;;
         --list)    LIST=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
@@ -113,7 +127,26 @@ fi
 
 [[ -d "$SLOTS_ROOT" ]] || { echo "ss-reap: no slots root at $SLOTS_ROOT — nothing to do"; exit 0; }
 
-lease_get() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
+# `|| true`: under pipefail a lease that vanishes between the caller's -f test and
+# this read would otherwise end the whole reaper silently, with later slots unexamined.
+lease_get() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1 || true; }
+
+# Has slot lock $1 changed hands since its owner ($2, possibly empty) and directory
+# identity ($3, from lock_ident) were read? The reaper can spend GRACE seconds in
+# kill_emu between that read and the release; in that time a new wrapper may find the
+# old wrapper and emulator dead, reclaim the slot and start a run. Releasing then
+# would remove the NEW owner's lock and delete its run's disk copies. Re-read both
+# immediately before each destructive step and skip when either differs.
+# NOT ESTABLISHED: the few syscalls between this re-read and the rm are not atomic.
+# GNU form first: on Linux `stat -f` means "file system status", prints free-block
+# counts that change between two reads and still exits nonzero, so trying the BSD
+# form first made every lock look as if it had changed hands. BSD stat rejects -c
+# without printing, so the fallback is clean on macOS.
+lock_ident() { stat -c '%i:%Y' "$1" 2>/dev/null || stat -f '%i:%m' "$1" 2>/dev/null || true; }
+lock_changed_hands() {
+    [[ "$(cat "$1/wrapper_pid" 2>/dev/null || true)" != "$2" ]] && return 0
+    [[ "$(lock_ident "$1")" != "$3" ]]
+}
 
 pid_state()  { ps -p "${1:-0}" -o state= 2>/dev/null | tr -d ' ' ; }
 # `kill -0` also succeeds for an unreaped zombie. A zombie cannot own a live run or respond to a
@@ -381,6 +414,7 @@ for n in $(seq 0 "$MAX_SLOT"); do
     # lease is deliberately retained after release and may still name a dead
     # previous wrapper. Never let that historical record authorize removal of
     # a newly acquired live lock.
+    lock_id="$(lock_ident "$lock")"
     lock_owner="$(cat "$lock/wrapper_pid" 2>/dev/null || true)"
     if pid_alive "$lock_owner"; then
         echo "slot$n: lock owner $lock_owner live; leaving alone"
@@ -396,6 +430,10 @@ for n in $(seq 0 "$MAX_SLOT"); do
         fi
         echo "slot$n: LOCK WITHOUT LEASE (dead owner=${lock_owner:-missing}) — releasing lock"
         if [[ $DRY_RUN -ne 1 ]]; then
+            if lock_changed_hands "$lock" "$lock_owner" "$lock_id"; then
+                echo "slot$n:   lock changed hands since it was read (owner was ${lock_owner:-missing}) — NOT releasing"
+                continue
+            fi
             rm -f "$lock/wrapper_pid"
             rmdir "$lock" 2>/dev/null || true
         fi
@@ -483,6 +521,13 @@ for n in $(seq 0 "$MAX_SLOT"); do
     fi
 
     # Record the reap in the lease, release the lock, drop bulky disk copies.
+    [[ -z "${NS_REAP_TEST_RELEASE_DELAY:-}" ]] || sleep "$NS_REAP_TEST_RELEASE_DELAY"
+    if lock_changed_hands "$lock" "$lock_owner" "$lock_id"; then
+        # Nothing below may run: the lease, the lock and everything under runs/
+        # now belong to whoever took the slot.
+        echo "slot$n:   lock changed hands since it was read (owner was ${lock_owner:-missing}) — NOT releasing, per-run disk copies untouched"
+        continue
+    fi
     {
         echo "reaped_by=$$ ($(whoami))"
         echo "reaped_at=$(date '+%Y-%m-%d %H:%M:%S')"

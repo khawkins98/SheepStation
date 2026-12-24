@@ -182,8 +182,11 @@ impl ControlCoordinator {
     }
 
     pub fn is_paused_by_user(&self, vm_id: &str) -> bool {
+        // Fail closed: this answer gates agent input, and a poisoned lock means the lease
+        // table can no longer be read. Reporting "not paused" would let an agent keep
+        // driving a Mac the user had taken back.
         let Ok(st) = self.state.lock() else {
-            return false;
+            return true;
         };
         st.leases.get(vm_id).is_some_and(|e| e.paused_by_user)
     }
@@ -595,6 +598,19 @@ impl ControlCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poisoned_lease_lock_reports_paused() {
+        let coord = std::sync::Arc::new(ControlCoordinator::new(Duration::from_millis(40)));
+        assert!(!coord.is_paused_by_user("mac1"));
+        let poisoner = std::sync::Arc::clone(&coord);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.state.lock().unwrap();
+            panic!("poison the lease lock");
+        })
+        .join();
+        assert!(coord.is_paused_by_user("mac1"));
+    }
 
     #[test]
     fn single_writer_and_user_input_pause_behave_correctly() {

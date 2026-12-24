@@ -1844,7 +1844,15 @@ static int16 ether_do_write(uint32 arg)
 		}
 	} else
 #endif
-		len += ether_arg_to_buffer(arg, p);
+	{
+		// Legacy (host-side DLPI) path: same refusal as the guest-imports
+		// branch above when the guest chain does not fit a frame.  The
+		// copy is bounded to 1514 bytes, which fits packet[] after `len`.
+		const int copied = ether_arg_to_buffer(arg, p);
+		if (copied < 0)
+			return eLenErr;
+		len += copied;
+	}
 
 #if MONITOR
 	bug("Sending Ethernet packet:\n");

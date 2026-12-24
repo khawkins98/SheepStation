@@ -49,6 +49,33 @@ prefs_desc platform_prefs_items[] = {
 };
 
 
+/*
+ *  Finish a prefs save: `f` is the freshly written temp file.
+ *
+ *  The temp file replaces the real one only if every write reached it.  stdio
+ *  buffers, so a full volume or an I/O error may first show up in ferror() or
+ *  in fclose()'s result; ignoring both used to rename a truncated temp file
+ *  over a good prefs file and lose the user's rom/disk lines.  On failure the
+ *  existing prefs file is left untouched and the temp file is removed.
+ */
+static void commit_prefs_file(FILE *f, const string &tmp_path, const string &dst_path)
+{
+	const bool write_failed = ferror(f) != 0;
+	const int close_errno = (fclose(f) != 0) ? errno : 0;
+	if (write_failed || close_errno) {
+		fprintf(stderr, "WARNING: Unable to save %s (%s); keeping the previous file\n",
+		        dst_path.c_str(), close_errno ? strerror(close_errno) : "write error");
+		remove(tmp_path.c_str());
+		return;
+	}
+	if (rename(tmp_path.c_str(), dst_path.c_str()) != 0) {
+		fprintf(stderr, "WARNING: Unable to save %s (%s); keeping the previous file\n",
+		        dst_path.c_str(), strerror(errno));
+		remove(tmp_path.c_str());
+	}
+}
+
+
 #ifdef __linux__
 
 
@@ -255,8 +282,7 @@ void SavePrefs(void)
 	FILE *f = fopen(tmp_path.c_str(), "w");
 	if (f) {
 		SavePrefsToStreamMerging(prefs_name.c_str(), f);
-		fclose(f);
-		rename(tmp_path.c_str(), prefs_name.c_str());
+		commit_prefs_file(f, tmp_path, prefs_name);
 	} else {
 		fprintf(stderr, "WARNING: Unable to save %s (%s)\n",
 		        prefs_name.c_str(), strerror(errno));
@@ -358,8 +384,7 @@ void SavePrefs(void)
 	FILE *f = fopen(tmp_path.c_str(), "w");
 	if (f) {
 		SavePrefsToStreamMerging(prefs_path.c_str(), f);
-		fclose(f);
-		rename(tmp_path.c_str(), prefs_path.c_str());
+		commit_prefs_file(f, tmp_path, prefs_path);
 	}
 }
 
