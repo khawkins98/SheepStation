@@ -810,9 +810,17 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 							break;
 					}
 					
-					// Fill buffer
+					// Fill buffer.  Two bounds the guest controls otherwise:
+					// - `i` must stay inside toc[804]: a TOC with no 0xaa
+					//   lead-out (all zero when SysCDReadTOC fails on an
+					//   image-backed CD) would walk past the array and copy
+					//   host memory into the guest.
+					// - buf_size is unsigned and drops by 4, so a guest size
+					//   that is not a multiple of 4 wrapped past zero under
+					//   the old `> 0` test; a partial entry never fitted the
+					//   guest buffer anyway, so require a whole one.
 					if (i != 804) {
-						while (buf_size > 0) {
+						while (buf_size >= 4 && i + 8 <= 804) {
 							WriteMacInt8(buf, info->toc[i+1] & 0x0f); buf++;	// Control
 							WriteMacInt8(buf, bin2bcd[info->toc[i+5]]); buf++;	// M
 							WriteMacInt8(buf, bin2bcd[info->toc[i+6]]); buf++;	// S
@@ -861,7 +869,10 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 					buf += 5; buf_size -= 5;
 					
 					// Fill buffer
-					while (i <= 804 && buf_size > 1) { // index 511 never used
+					// `i + 8 <= 804`: each pass reads toc[i+1..i+7].  The 512-byte
+					// budget ends the walk first today (99 entries at most), so this
+					// only keeps the index bound true if that budget ever changes.
+					while (i + 8 <= 804 && buf_size > 1) { // index 511 never used
 						// Lead out? then fill a2 and stop
 						if (info->toc[i+2] == 0xaa) {
 							// entry for point a2
