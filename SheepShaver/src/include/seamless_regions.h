@@ -35,6 +35,22 @@ struct SeamlessMaskStats {
 	uint32_t open_menu_active;
 	uint64_t mask_pixels;
 	uint32_t refused;
+	// 1 when MBState ($0172) reads as button-down. Sampled through the same
+	// reader as the mask so a presenter sees both from one collection; kept out
+	// of the mask (and so out of HashMask) because a press is not a mask change.
+	// 0 when the byte is unreadable or collection refuses.
+	uint32_t mouse_down;
+};
+
+// Diagnostic census of one ApplyMaskRectWithBaselineToARGB32 call: how many
+// pixels OUTSIDE the mask were kept opaque, and their bounding box in frame
+// coordinates (right/bottom exclusive; all zero when pixels == 0).
+struct SeamlessRevealStats {
+	uint64_t pixels;
+	int left;
+	int top;
+	int right;
+	int bottom;
 };
 
 typedef void (*SeamlessSpanFn)(void *ctx, int y, int x0, int x1);
@@ -58,6 +74,46 @@ void ApplyMaskToARGB32(uint32_t *argb, int pitch_bytes, int width, int height,
 void ApplyMaskRectToARGB32(uint32_t *dst, int dst_pitch_bytes,
                            const uint8_t *mask, int mask_stride, int mask_height,
                            int rect_x, int rect_y, int rect_w, int rect_h);
+
+// Drag/grow outline reveal (#171). Mac OS draws a window's drag or grow outline
+// straight onto the screen in the Window Manager port, outside every window's
+// strucRgn, so the plain mask hides it wherever it is over the host desktop.
+// These helpers let a presenter keep such pixels without any Window Manager
+// knowledge, by comparing against the frame as it stood when the button went down.
+//
+// `baseline` is a tightly packed mask_stride x mask_height ARGB8888 frame:
+// RGB is the guest frame at button-down and the alpha byte is an eligibility
+// flag (nonzero = this pixel has been outside the mask for the whole hold).
+//
+// Deliberate bounds, do not widen without revisiting the callers:
+//   - Only pixels whose RGB CHANGED since the baseline are revealed. Nothing
+//     is revealed for being "near" a window, and no desktop pattern appears.
+//   - Only eligible pixels are revealed. Anything that was inside the mask at
+//     any point of the hold (a window that closes or collapses, a menu that
+//     opens then closes) stays transparent as before, so guest repaints of
+//     ground a window or menu has just vacated cannot show through.
+//   - This does not identify outlines. Any other guest drawing on
+//     never-masked ground during a hold is revealed the same way.
+//   - The mask itself is never modified: callers hit-test against it.
+//
+// Where the mask is set the result is identical to ApplyMaskRectToARGB32, and
+// with a null baseline the whole call is identical to it. `out_stats`, when
+// non-null, is always written (zeroed on refusal or a null baseline); passing
+// null skips the census entirely.
+void ApplyMaskRectWithBaselineToARGB32(uint32_t *dst, int dst_pitch_bytes,
+                                       const uint8_t *mask, int mask_stride,
+                                       int mask_height, const uint32_t *baseline,
+                                       int rect_x, int rect_y, int rect_w, int rect_h,
+                                       SeamlessRevealStats *out_stats);
+
+// Stamp eligibility into a freshly captured baseline of `pixels` pixels:
+// alpha 0xff where the mask is clear, 0 where it is set. RGB is preserved.
+void InitRevealBaseline(uint32_t *baseline, const uint8_t *mask, size_t pixels);
+
+// Withdraw eligibility wherever the mask is now set. Sticky: a pixel never
+// becomes eligible again within the same baseline.
+void ExcludeMaskFromRevealBaseline(uint32_t *baseline, const uint8_t *mask,
+                                   size_t pixels);
 
 // Walk Classic Mac OS Layer Manager (0x0A90), MenuBar (0x0BAA), and MBSaveLoc
 // (0x0B5C) through read_fn to build a width x height binary mask (0 or 0xff).

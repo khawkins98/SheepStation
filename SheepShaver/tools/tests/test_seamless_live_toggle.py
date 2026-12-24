@@ -76,6 +76,31 @@ class TestSeamlessLiveToggleContracts(unittest.TestCase):
         # Non-macOS fallback branch keeps clean bool stubs.
         self.assertIn('#else\n\t(void)want;\n\treturn false;\n#endif', src)
 
+    def test_outline_reveal_baseline_is_dropped_with_seamless(self):
+        """#171: the drag-outline baseline must not outlive Seamless Mode."""
+        src = VIDEO_SDL3.read_text()
+
+        # The presenter goes through the baseline-aware helper; a null baseline
+        # is the plain mask, so there is exactly one masking call site.
+        self.assertIn('seamless::ApplyMaskRectWithBaselineToARGB32(', src)
+        self.assertNotIn('seamless::ApplyMaskRectToARGB32(', src)
+
+        # Turning Seamless on must not inherit a hold, turning it off releases
+        # the frame-sized buffer, and window teardown drops the hold.
+        self.assertRegex(
+            src,
+            r'seamless_reveal_reset_on_main\(false\);\s*'
+            r's_seamless_enabled\.store\(true, std::memory_order_release\);')
+        self.assertRegex(
+            src,
+            r's_seamless_enabled\.store\(false, std::memory_order_release\);\s*'
+            r'seamless_reveal_reset_on_main\(true\);')
+        self.assertEqual(src.count('seamless_reveal_reset_on_main(false);'), 2)
+
+        # Armed only by an observed up -> down edge: the previous state starts
+        # (and resets to) "down".
+        self.assertIn('static bool s_seamless_reveal_prev_down = true;', src)
+
     def test_sheepstation_config_and_command_wiring(self):
         main_rs = MAIN_RS.read_text()
         vm_rs = VM_RS.read_text()

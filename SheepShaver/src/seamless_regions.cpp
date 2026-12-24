@@ -31,6 +31,7 @@ namespace {
 static const uint32_t kLmLayerPtr   = 0x0A90u; // CurLayer
 static const uint32_t kLmMBSaveLoc  = 0x0B5Cu; // Handle to Menu Manager save area
 static const uint32_t kLmMBarHeight = 0x0BAAu; // Menu bar height (int16)
+static const uint32_t kLmMBState    = 0x0172u; // Mouse button: bit 7 clear = down
 
 // Classic Mac OS LayerRecord / WindowRecord offsets.
 static const uint32_t kWrLayerMark  = 0x4Au; // uint16 0xDEAD distinguishes LayerRecord
@@ -409,6 +410,82 @@ void ApplyMaskRectToARGB32(uint32_t *dst, int dst_pitch_bytes,
 	}
 }
 
+void ApplyMaskRectWithBaselineToARGB32(uint32_t *dst, int dst_pitch_bytes,
+                                       const uint8_t *mask, int mask_stride,
+                                       int mask_height, const uint32_t *baseline,
+                                       int rect_x, int rect_y, int rect_w, int rect_h,
+                                       SeamlessRevealStats *out_stats) {
+	if (out_stats)
+		std::memset(out_stats, 0, sizeof(*out_stats));
+	if (!baseline) {
+		ApplyMaskRectToARGB32(dst, dst_pitch_bytes, mask, mask_stride, mask_height,
+		                      rect_x, rect_y, rect_w, rect_h);
+		return;
+	}
+	// Same refusal contract as ApplyMaskRectToARGB32: the baseline shares the
+	// mask's geometry, so one bounds check covers both.
+	if (!dst || !mask || rect_w <= 0 || rect_h <= 0 ||
+	    mask_stride <= 0 || mask_height <= 0 ||
+	    rect_x < 0 || rect_y < 0 ||
+	    static_cast<int64_t>(rect_x) + rect_w > mask_stride ||
+	    static_cast<int64_t>(rect_y) + rect_h > mask_height ||
+	    dst_pitch_bytes < rect_w * 4) {
+		return;
+	}
+	uint64_t revealed = 0;
+	int min_x = rect_w, max_x = -1, min_y = rect_h, max_y = -1;
+	for (int y = 0; y < rect_h; ++y) {
+		uint32_t *row = reinterpret_cast<uint32_t *>(
+		    reinterpret_cast<uint8_t *>(dst) +
+		    static_cast<size_t>(y) * static_cast<size_t>(dst_pitch_bytes));
+		const size_t off =
+		    static_cast<size_t>(rect_y + y) * static_cast<size_t>(mask_stride) +
+		    static_cast<size_t>(rect_x);
+		const uint8_t *mrow = mask + off;
+		const uint32_t *brow = baseline + off;
+		for (int x = 0; x < rect_w; ++x) {
+			// Alpha is excluded from the comparison: in the baseline it is the
+			// eligibility flag, and in dst it is whatever the converter left.
+			const bool reveal = !mrow[x] &&
+			    (brow[x] & 0xFF000000u) != 0 &&
+			    ((row[x] ^ brow[x]) & 0x00FFFFFFu) != 0;
+			row[x] = (mrow[x] || reveal)
+			    ? (0xFF000000u | (row[x] & 0x00FFFFFFu)) : 0x00000000u;
+			if (reveal && out_stats) {
+				++revealed;
+				if (x < min_x) min_x = x;
+				if (x > max_x) max_x = x;
+				if (y < min_y) min_y = y;
+				max_y = y;
+			}
+		}
+	}
+	if (out_stats && revealed != 0) {
+		out_stats->pixels = revealed;
+		out_stats->left = rect_x + min_x;
+		out_stats->top = rect_y + min_y;
+		out_stats->right = rect_x + max_x + 1;
+		out_stats->bottom = rect_y + max_y + 1;
+	}
+}
+
+void InitRevealBaseline(uint32_t *baseline, const uint8_t *mask, size_t pixels) {
+	if (!baseline || !mask)
+		return;
+	for (size_t i = 0; i < pixels; ++i)
+		baseline[i] = (baseline[i] & 0x00FFFFFFu) | (mask[i] ? 0u : 0xFF000000u);
+}
+
+void ExcludeMaskFromRevealBaseline(uint32_t *baseline, const uint8_t *mask,
+                                   size_t pixels) {
+	if (!baseline || !mask)
+		return;
+	for (size_t i = 0; i < pixels; ++i) {
+		if (mask[i])
+			baseline[i] &= 0x00FFFFFFu;
+	}
+}
+
 void ApplyMaskToARGB32(uint32_t *argb, int pitch_bytes, int width, int height,
                        const uint8_t *mask) {
 	ApplyMaskRectToARGB32(argb, pitch_bytes, mask, width, height, 0, 0, width, height);
@@ -493,6 +570,14 @@ bool CollectMask(int width, int height, SeamlessReadFn read_fn, void *opaque,
 	fill_mask_rect(&mask_ctx, 0, 0, static_cast<int>(stats.mbar_h), width);
 
 	collect_open_menus(r, width, height, &mask_ctx, &stats);
+
+	// MBState is written by the guest's own mouse service, so it reflects the
+	// button the guest is acting on whatever host path injected the click.
+	// Bit 7 set means up; an unreadable byte is reported as up so a reveal is
+	// never armed on missing data.
+	uint8_t mb_state = 0x80u;
+	if (r.read_u8(kLmMBState, &mb_state))
+		stats.mouse_down = (mb_state & 0x80u) ? 0u : 1u;
 
 	uint64_t opaque_count = 0;
 	const size_t total = out_mask->size();

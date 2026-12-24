@@ -30,6 +30,7 @@ namespace {
 static const uint32_t kLmLayerPtr   = 0x0A90;
 static const uint32_t kLmMBSaveLoc  = 0x0B5C;
 static const uint32_t kLmMBarHeight = 0x0BAA;
+static const uint32_t kLmMBState    = 0x0172;
 
 static const uint32_t kWrLayerMark  = 0x4A; // uint16 0xDEAD in a LayerRecord
 static const uint32_t kWrKind       = 0x6C; // int16 windowKind
@@ -446,6 +447,235 @@ static void test_apply_mask_to_argb32() {
 	assert(oob[3] == 0xDDEEFF00u);
 }
 
+// #171: the baseline variant must be the old helper wherever no reveal applies.
+static void test_baseline_null_and_inside_match_plain_helper() {
+	const int w = 13, h = 7;
+	const int pitch = (w + 3) * 4; // padded pitch: padding must never be touched
+	std::vector<uint32_t> a(static_cast<size_t>(w + 3) * h), b;
+	std::vector<uint8_t> mask(static_cast<size_t>(w) * h);
+	std::vector<uint32_t> baseline(static_cast<size_t>(w) * h);
+	uint32_t seed = 0x1234567u;
+	for (size_t i = 0; i < a.size(); ++i) {
+		seed = seed * 1664525u + 1013904223u;
+		a[i] = seed;
+	}
+	for (size_t i = 0; i < mask.size(); ++i) {
+		seed = seed * 1664525u + 1013904223u;
+		mask[i] = (seed & 0x10000u) ? 0xFF : 0x00;
+		baseline[i] = 0xFF000000u | (seed & 0x00FFFFFFu);
+	}
+	b = a;
+	std::vector<uint32_t> c = a;
+
+	// Null baseline: byte-for-byte the old helper over the whole buffer.
+	seamless::ApplyMaskRectToARGB32(&a[0], pitch, &mask[0], w, h, 0, 0, w, h);
+	seamless::ApplyMaskRectWithBaselineToARGB32(&b[0], pitch, &mask[0], w, h,
+	                                            NULL, 0, 0, w, h,
+	                                            NULL);
+	assert(a == b);
+
+	// Real baseline: every pixel inside the mask is identical to the old helper,
+	// and row padding beyond rect_w is untouched.
+	const std::vector<uint32_t> orig = c;
+	seamless::ApplyMaskRectWithBaselineToARGB32(&c[0], pitch, &mask[0], w, h,
+	                                            &baseline[0], 0, 0, w, h,
+	                                            NULL);
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w + 3; ++x) {
+			const size_t i = static_cast<size_t>(y) * (w + 3) + x;
+			if (x >= w)
+				assert(c[i] == orig[i]);
+			else if (mask[static_cast<size_t>(y) * w + x])
+				assert(c[i] == a[i]);
+		}
+	}
+}
+
+static void test_baseline_reveals_only_changed_eligible_pixels() {
+	// 4x2 frame, mask covers column 0 only.
+	const uint8_t mask[4 * 2] = {
+		0xFF, 0x00, 0x00, 0x00,
+		0xFF, 0x00, 0x00, 0x00
+	};
+	// Baseline alpha is the eligibility flag; RGB is the frame at button-down.
+	const uint32_t baseline[4 * 2] = {
+		0x00101010u, 0xFF202020u, 0xFF303030u, 0x00404040u,
+		0x00505050u, 0xFF606060u, 0xFF707070u, 0xFF808080u
+	};
+	uint32_t px[4 * 2] = {
+		0x00999999u, 0x00202020u, 0x00FFFFFFu, 0x00000000u,
+		0x00505050u, 0x12606061u, 0xAB707070u, 0x00808080u
+	};
+	seamless::ApplyMaskRectWithBaselineToARGB32(px, 4 * 4, mask, 4, 2,
+	                                            baseline, 0, 0, 4, 2,
+	                                            NULL);
+	assert(px[0] == 0xFF999999u); // inside mask: opaque regardless of baseline
+	assert(px[1] == 0x00000000u); // outside, unchanged: transparent
+	assert(px[2] == 0xFFFFFFFFu); // outside, changed, eligible: revealed opaque
+	assert(px[3] == 0x00000000u); // outside, changed, NOT eligible: transparent
+	assert(px[4] == 0xFF505050u); // inside mask
+	assert(px[5] == 0xFF606061u); // one-bit RGB change reveals; RGB preserved
+	assert(px[6] == 0x00000000u); // alpha-only difference is not a change
+	assert(px[7] == 0x00000000u); // unchanged
+
+	// Sub-rect at (2, 1) size 2x1: baseline and mask are indexed by frame
+	// coordinates, dst by locked-rect coordinates.
+	uint32_t sub[2] = { 0x00707071u, 0x00808080u };
+	seamless::ApplyMaskRectWithBaselineToARGB32(sub, 2 * 4, mask, 4, 2,
+	                                            baseline, 2, 1, 2, 1,
+	                                            NULL);
+	assert(sub[0] == 0xFF707071u);
+	assert(sub[1] == 0x00000000u);
+
+	// Out-of-bounds rects refuse without touching dst, as the old helper does.
+	uint32_t oob[2] = { 0x11223344u, 0x55667788u };
+	seamless::ApplyMaskRectWithBaselineToARGB32(oob, 2 * 4, mask, 4, 2,
+	                                            baseline, 3, 0, 2, 1,
+	                                            NULL);
+	seamless::ApplyMaskRectWithBaselineToARGB32(oob, 2 * 4, mask, 4, 2,
+	                                            baseline, 0, 2, 2, 1,
+	                                            NULL);
+	seamless::ApplyMaskRectWithBaselineToARGB32(oob, 1 * 4, mask, 4, 2,
+	                                            baseline, 0, 0, 2, 1,
+	                                            NULL);
+	assert(oob[0] == 0x11223344u);
+	assert(oob[1] == 0x55667788u);
+}
+
+static void test_baseline_eligibility_follows_mask_history() {
+	const uint8_t mask_at_down[4] = { 0xFF, 0x00, 0x00, 0x00 };
+	const uint8_t mask_menu_open[4] = { 0xFF, 0xFF, 0x00, 0x00 };
+	uint32_t baseline[4] = { 0x12AAAAAAu, 0x34BBBBBBu, 0x00CCCCCCu, 0xFFDDDDDDu };
+
+	seamless::InitRevealBaseline(baseline, mask_at_down, 4);
+	assert(baseline[0] == 0x00AAAAAAu); // masked at button-down: never revealed
+	assert(baseline[1] == 0xFFBBBBBBu);
+	assert(baseline[2] == 0xFFCCCCCCu);
+	assert(baseline[3] == 0xFFDDDDDDu);
+
+	// A menu opens over pixel 1 during the hold, then closes again.
+	seamless::ExcludeMaskFromRevealBaseline(baseline, mask_menu_open, 4);
+	assert(baseline[0] == 0x00AAAAAAu);
+	assert(baseline[1] == 0x00BBBBBBu);
+	assert(baseline[2] == 0xFFCCCCCCu);
+	seamless::ExcludeMaskFromRevealBaseline(baseline, mask_at_down, 4);
+	assert(baseline[1] == 0x00BBBBBBu); // exclusion is sticky for the hold
+
+	// Pixel 1 now differs from the baseline (stale menu bits) but stays hidden;
+	// pixel 2 was never masked, so a change there is revealed.
+	uint32_t px[4] = { 0x00AAAAAAu, 0x00123456u, 0x00654321u, 0x00DDDDDDu };
+	seamless::ApplyMaskRectWithBaselineToARGB32(px, 4 * 4, mask_at_down, 4, 1,
+	                                            baseline, 0, 0, 4, 1,
+	                                            NULL);
+	assert(px[0] == 0xFFAAAAAAu);
+	assert(px[1] == 0x00000000u);
+	assert(px[2] == 0xFF654321u);
+	assert(px[3] == 0x00000000u);
+
+	// Null arguments are refused quietly.
+	seamless::InitRevealBaseline(NULL, mask_at_down, 4);
+	seamless::InitRevealBaseline(baseline, NULL, 4);
+	seamless::ExcludeMaskFromRevealBaseline(NULL, mask_at_down, 4);
+	seamless::ExcludeMaskFromRevealBaseline(baseline, NULL, 4);
+	assert(baseline[2] == 0xFFCCCCCCu);
+}
+
+static void test_baseline_reveal_census() {
+	// 5x4 frame; mask covers the left column. Baseline all eligible outside.
+	const int w = 5, h = 4;
+	uint8_t mask[5 * 4];
+	uint32_t baseline[5 * 4];
+	uint32_t px[5 * 4];
+	for (int i = 0; i < w * h; ++i) {
+		mask[i] = (i % w == 0) ? 0xFF : 0x00;
+		baseline[i] = 0xFF111111u;
+		px[i] = 0x00111111u;
+	}
+	seamless::InitRevealBaseline(baseline, mask, static_cast<size_t>(w * h));
+
+	// Nothing changed: zero count, zero bbox, stale caller values overwritten.
+	SeamlessRevealStats st = { 99, 9, 9, 9, 9 };
+	uint32_t work[5 * 4];
+	std::memcpy(work, px, sizeof(px));
+	seamless::ApplyMaskRectWithBaselineToARGB32(work, w * 4, mask, w, h,
+	                                            baseline, 0, 0, w, h, &st);
+	assert(st.pixels == 0 && st.left == 0 && st.top == 0 &&
+	       st.right == 0 && st.bottom == 0);
+
+	// Changes at (2,1), (4,1), (3,2) outside the mask and (0,3) inside it:
+	// only the three outside pixels count; bbox is [2,5) x [1,3).
+	std::memcpy(work, px, sizeof(px));
+	work[1 * w + 2] = 0x00FFFFFFu;
+	work[1 * w + 4] = 0x00FFFFFFu;
+	work[2 * w + 3] = 0x00FFFFFFu;
+	work[3 * w + 0] = 0x00FFFFFFu;
+	uint32_t with_stats[5 * 4], without_stats[5 * 4];
+	std::memcpy(with_stats, work, sizeof(work));
+	std::memcpy(without_stats, work, sizeof(work));
+	seamless::ApplyMaskRectWithBaselineToARGB32(with_stats, w * 4, mask, w, h,
+	                                            baseline, 0, 0, w, h, &st);
+	seamless::ApplyMaskRectWithBaselineToARGB32(without_stats, w * 4, mask, w, h,
+	                                            baseline, 0, 0, w, h, NULL);
+	assert(st.pixels == 3);
+	assert(st.left == 2 && st.top == 1 && st.right == 5 && st.bottom == 3);
+	// The census is an observer: pixels are identical with and without it.
+	assert(std::memcmp(with_stats, without_stats, sizeof(work)) == 0);
+
+	// Sub-rect (3,1) 2x2 sees (4,1) and (3,2); bbox stays in FRAME coordinates.
+	uint32_t sub[2 * 2] = {
+		work[1 * w + 3], work[1 * w + 4],
+		work[2 * w + 3], work[2 * w + 4]
+	};
+	seamless::ApplyMaskRectWithBaselineToARGB32(sub, 2 * 4, mask, w, h,
+	                                            baseline, 3, 1, 2, 2, &st);
+	assert(st.pixels == 2);
+	assert(st.left == 3 && st.top == 1 && st.right == 5 && st.bottom == 3);
+
+	// Null baseline and refused rects report zero.
+	st.pixels = 7;
+	seamless::ApplyMaskRectWithBaselineToARGB32(sub, 2 * 4, mask, w, h,
+	                                            NULL, 3, 1, 2, 2, &st);
+	assert(st.pixels == 0);
+	st.pixels = 7;
+	seamless::ApplyMaskRectWithBaselineToARGB32(sub, 2 * 4, mask, w, h,
+	                                            baseline, 4, 1, 2, 2, &st);
+	assert(st.pixels == 0);
+}
+
+static void test_collect_mask_reports_mouse_button() {
+	PagedGuestMem mem;
+	mem.w16(kLmMBarHeight, 20);
+	mem.w32(kLmMBSaveLoc, 0);
+	const uint32_t root = 0x10000;
+	mem.w32(kLmLayerPtr, root);
+	mem.write_layer(root, 1, 0, 0, 0);
+
+	std::vector<uint8_t> mask;
+	SeamlessMaskStats stats;
+	mem.w8(kLmMBState, 0x80); // up
+	assert(seamless::CollectMask(64, 64, PagedGuestMem::read_cb, &mem, &mask, &stats));
+	assert(stats.mouse_down == 0);
+	const uint64_t up_hash = seamless::HashMask(mask);
+
+	mem.w8(kLmMBState, 0x00); // down
+	assert(seamless::CollectMask(64, 64, PagedGuestMem::read_cb, &mem, &mask, &stats));
+	assert(stats.mouse_down == 1);
+	// The button is reported beside the mask, never folded into it: a press
+	// alone must not look like a mask change to the presenter.
+	assert(seamless::HashMask(mask) == up_hash);
+}
+
+static void test_collect_mask_unreadable_button_is_up() {
+	// Low memory page absent: $0A90 is unreadable, so collection refuses and
+	// the button must read as up (fail closed: no reveal).
+	PagedGuestMem mem;
+	std::vector<uint8_t> mask;
+	SeamlessMaskStats stats;
+	stats.mouse_down = 1;
+	assert(!seamless::CollectMask(64, 64, PagedGuestMem::read_cb, &mem, &mask, &stats));
+	assert(stats.mouse_down == 0);
+}
+
 } // namespace
 
 int main() {
@@ -456,6 +686,12 @@ int main() {
 	test_desktop_skip_invisible_and_unmapped();
 	test_cycles_and_menus();
 	test_apply_mask_to_argb32();
+	test_baseline_null_and_inside_match_plain_helper();
+	test_baseline_reveals_only_changed_eligible_pixels();
+	test_baseline_eligibility_follows_mask_history();
+	test_baseline_reveal_census();
+	test_collect_mask_reports_mouse_button();
+	test_collect_mask_unreadable_button_is_up();
 	std::printf("test_seamless_regions: ALL OK\n");
 	return 0;
 }
