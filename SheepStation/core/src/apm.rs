@@ -1159,16 +1159,13 @@ mod tests {
         );
 
         // Streaming variant must also reject before copying or set_len.
-        let tmp = std::env::temp_dir().join(format!("ss-apm-corrupt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let disk_p = tmp.join("corrupt.dsk");
-        let hfs_p = tmp.join("target.hfs");
-        let out_p = tmp.join("out.dsk");
+        let tmp = crate::test_support::TempDir::new("ss-apm-corrupt");
+        let disk_p = tmp.path().join("corrupt.dsk");
+        let hfs_p = tmp.path().join("target.hfs");
+        let out_p = tmp.path().join("out.dsk");
         std::fs::write(&disk_p, &corrupt).unwrap();
         std::fs::write(&hfs_p, &hfs).unwrap();
         assert!(graft_hfs_files(&disk_p, &hfs_p, &out_p, true, None, false).is_err());
         assert!(!out_p.exists());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -48,3 +48,6 @@ mcp-dev-tools = []
 # debug data so rustc can load them; the shipped app's release profile is unchanged.
 [profile.release.build-override]
 strip = false
+
+[dev-dependencies]
+sheepstation-core = { path = "../core", features = ["test-support"] }
