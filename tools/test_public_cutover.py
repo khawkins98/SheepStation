@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("public_cutover", HERE / "public_cutover.py")
 pc = importlib.util.module_from_spec(spec)
+# Python 3.12 dataclasses resolve postponed annotations through sys.modules.
+sys.modules[spec.name] = pc
 spec.loader.exec_module(pc)
 
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
