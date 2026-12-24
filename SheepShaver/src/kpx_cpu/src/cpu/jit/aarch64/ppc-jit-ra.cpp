@@ -344,6 +344,42 @@ int ra_store(JitCompilerState &jit, int n) {
 	return host;
 }
 
+/* Reserve a host register for writing PPC GPR n WITHOUT binding or marking it
+ * dirty yet.  If n is already cached, returns its current host register (which
+ * still holds n's pre-instruction value and dirty bit).  Otherwise allocates a
+ * free slot (evicting LRU if full) and leaves the slot unbound (ra_host_to_ppc
+ * == -1, ra_dirty == false) so an intervening memory access that faults or
+ * takes an xlate cold-miss slow-exit sees the exact pre-instruction RA state.
+ * Call ra_commit_store(jit, n, host) immediately after the load succeeds. */
+int ra_reserve_store(JitCompilerState &jit, int n) {
+	int host = ra_ppc_to_host[n];
+	if (host >= 0)
+		return host;
+	const int first = s_arena_pin_active ? ARENA_PIN_COUNT : 0;
+	int slot = -1;
+	for (int i = first; i < RA_NUM_REGS; i++) {
+		if (ra_host_to_ppc[i] < 0) { slot = i; break; }
+	}
+	if (slot < 0) {
+		slot = ra_find_lru();
+		ra_evict(jit, slot);
+	}
+	return RA_FIRST_REG + slot;
+}
+
+void ra_commit_store(JitCompilerState &jit, int n, int host) {
+	(void)jit;
+	if (n == s_lr_shadow_ppc &&
+	    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_LR_FWD_STALE, 1))
+		s_lr_shadow_ppc = -1;
+	int slot = host - RA_FIRST_REG;
+	ra_ppc_to_host[n] = host;
+	ra_host_to_ppc[slot] = n;
+	ra_dirty[slot] = true;
+	ra_lru[slot] = ++ra_clock;
+	gs_r24_note_store(n, host);
+}
+
 
 /* Flush all dirty cached regs back to struct (call at block exit). Also flushes the
  * FP RA — int and FP barriers coincide (every block-terminating site flushes both),
@@ -717,6 +753,18 @@ void emit_load_imm64(JitCompilerState &jit, int rd, uint64_t imm) {
 		if (i != first && p[i]) a64_movk(jit.emit, rd, p[i], i);
 }
 
+/* Audit #2: when lo == 0 && hi != 0, emit 1-insn MOVZ Xd, #hi, LSL #16 instead
+ * of MOVZ Xd, #0 + MOVK Xd, #hi, LSL #16 (identical 64-bit zero-extended result).
+ * Default ON; NS_JIT_IMM32_LO0_OPT=0 disables for A/B comparison. */
+static int s_jit_imm32_lo0_opt = -1;
+static inline bool jit_imm32_lo0_opt_enabled(void) {
+	if (__builtin_expect(s_jit_imm32_lo0_opt < 0, 0)) {
+		const char *e = getenv("NS_JIT_IMM32_LO0_OPT");
+		s_jit_imm32_lo0_opt = (e && *e) ? (strcmp(e, "0") != 0) : 1;
+	}
+	return s_jit_imm32_lo0_opt == 1;
+}
+
 void emit_load_imm32(JitCompilerState &jit, int rd, int32_t imm) {
 	uint32_t u = (uint32_t)imm;
 	uint16_t lo = u & 0xFFFF;
@@ -725,6 +773,8 @@ void emit_load_imm32(JitCompilerState &jit, int rd, int32_t imm) {
 		a64_movz(jit.emit, rd, lo, 0);
 	} else if (imm < 0 && imm >= -65536) {
 		emit32(jit, 0x12800000 | ((uint32_t)(uint16_t)(~u) << 5) | rd); /* MOVN Wd, #~u */
+	} else if (lo == 0 && jit_imm32_lo0_opt_enabled()) {
+		a64_movz(jit.emit, rd, hi, 1); /* MOVZ Xd, #hi, LSL #16 (hi != 0; zero-extends upper 32) */
 	} else {
 		a64_movz(jit.emit, rd, lo, 0);
 		if (hi) a64_movk(jit.emit, rd, hi, 1);
@@ -862,6 +912,7 @@ uint32_t *s_live_mftb_code_ptr = NULL;
 uint8_t s_live_mftb_reuses = 0;
 uint8_t s_dead_cr_mask = 0;
 bool s_jit_skip_any_armed = false;
+SlSinkCrState s_sl_sink_cr = {};
 
 /* Bisect switch NS_JIT_NO_OE=1: fall back to interpreter for all OE=1 arithmetic. */
 
@@ -973,6 +1024,10 @@ static void emit_cr_field_from_nzcv_core(JitCompilerState &jit, uint32_t crd, ui
 	a64_str_w_imm(jit.emit, RTMP0, RSTATE, PPCR_CR);
 }
 
+void emit_cr_field_from_nzcv_core_pub(JitCompilerState &jit, uint32_t crd, uint32_t lt_cond, int so_reg) {
+	emit_cr_field_from_nzcv_core(jit, crd, lt_cond, so_reg);
+}
+
 /* Update CR0 from live N/Z flags (already set by ADDS/SUBS/ANDS/BICS/NEGS/CMP #0).
  * Uses MI (N==1) so V=1 on signed arithmetic overflow never corrupts CR0.LT/GT.
  * 9 instructions total (8 when so_reg >= 0; was 11 with trailing CMP Wn, #0). */
@@ -980,7 +1035,17 @@ void emit_update_cr0_from_nz(JitCompilerState &jit, bool flags_clean_v, int so_r
 	const bool cr0w = __builtin_expect(cr0w_enabled(), false);
 	if (!cr0w && (s_dead_cr_mask & 1u) != 0)
 		return;
-	emit_cr_field_from_nzcv_core(jit, 0, 0x4u /* MI: N==1, ignores V */, so_reg);
+	const bool can_sink_cr0 = !cr0w && s_sl_sink_cr.armed &&
+	    (s_sl_sink_cr.target_bi >> 2) == 0u &&
+	    (s_sl_sink_cr.target_bi & 3u) != 3u &&
+	    (flags_clean_v || (s_sl_sink_cr.target_bi & 3u) != 1u);
+	if (can_sink_cr0) {
+		s_sl_sink_cr.sunk = true;
+		s_sl_sink_cr.sunk_crd = 0u;
+		s_sl_sink_cr.sunk_lt_cond = 0x4u; /* MI: N==1, ignores V */
+	} else {
+		emit_cr_field_from_nzcv_core(jit, 0, 0x4u /* MI: N==1, ignores V */, so_reg);
+	}
 
 	/* NS_JIT_CR0W_LOG: log (compile_pc, CR) when 68k r24 in [lo,hi). RTMP0/1/2 are free here
 	 * (next insn reloads them); X16/X17 are call-scratch; NZCV is clobbered when logging,
@@ -1477,7 +1542,17 @@ void emit_cr_field_from_nzcv(JitCompilerState &jit, uint32_t crd, uint32_t lt_co
 		fprintf(stderr, "PPC-JIT-A64: CR field write with lazy CR0 pending (flush before the compare)\n");
 		abort();
 	}
-	emit_cr_field_from_nzcv_core(jit, crd, lt_cond);
+	const bool can_sink = s_sl_sink_cr.armed &&
+	    (s_sl_sink_cr.target_bi >> 2) == crd &&
+	    (s_sl_sink_cr.target_bi & 3u) != 3u &&
+	    (lt_cond == 0xBu || lt_cond == 0x3u);
+	if (can_sink) {
+		s_sl_sink_cr.sunk = true;
+		s_sl_sink_cr.sunk_crd = (uint8_t)crd;
+		s_sl_sink_cr.sunk_lt_cond = (uint8_t)lt_cond;
+	} else {
+		emit_cr_field_from_nzcv_core(jit, crd, lt_cond);
+	}
 	if (lt_cond == 0xBu) {
 		s_live_nzcv_kind = JIT_NZCV_SIGNED_CMP;
 		s_live_nzcv_crd = crd;

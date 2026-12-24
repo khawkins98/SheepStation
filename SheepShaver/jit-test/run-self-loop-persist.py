@@ -58,6 +58,22 @@ def cmpwi(crf, ra, simm):
     return (11 << 26) | (crf << 23) | (ra << 16) | (simm & 0xFFFF)
 
 
+def cmplw(crf, ra, rb):
+    return (31 << 26) | (crf << 23) | (ra << 16) | (rb << 11) | (32 << 1)
+
+
+def cmplwi(crf, ra, uimm):
+    return (10 << 26) | (crf << 23) | (ra << 16) | (uimm & 0xFFFF)
+
+
+def andi_dot(ra, rs, uimm):
+    return (28 << 26) | (rs << 21) | (ra << 16) | (uimm & 0xFFFF)
+
+
+def addo(rd, ra, rb, rc=0):
+    return (31 << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (1 << 10) | (266 << 1) | rc
+
+
 def mtctr(rs):
     # mtspr 9, rS -> spr field = (9 & 31) << 5 | (9 >> 5) = 9 << 5
     return (31 << 26) | (rs << 21) | (9 << 16) | (467 << 1)
@@ -358,7 +374,8 @@ def main():
             r["blocks"] >= 1 and r["bc"] >= 1 and r["poll_reg"] >= 1
         ) or (_ for _ in ()).throw(AssertionError(f"bc-fused-hpoll report={r}")),
         codegen_fn=lambda w_on, _: (
-            0x7100079C in w_on or (_ for _ in ()).throw(AssertionError("bc-fused-hpoll missing SUBS W28,#1"))
+            (0x5100079C in w_on or 0x7100079C in w_on)
+            or (_ for _ in ()).throw(AssertionError("bc-fused-hpoll missing SUB/SUBS W28,#1"))
         ),
     )
 
@@ -763,6 +780,156 @@ def main():
         expect_fn=lambda r: (
             r["blocks"] >= 1 and r["diamond"] >= 1 and r["ctr_reg"] >= 1 and r["refused_ra"] == 0
         ) or (_ for _ in ()).throw(AssertionError(f"diamond-mid-merge report={r}")),
+    )
+
+    # 15. NS_JIT_SELF_LOOP_SINK_CR=1 edge-case vectors:
+    # Verify exact final CR (including XER[SO]=1, unsigned cmplw, signed cmpw/cmpwi,
+    # op. Rc=1, SL_BDNZ_COND CTR-exit vs CR-exit, 8-GPR SL_BC, segmented diamond,
+    # non-sinkable refusals, and iter-1 vs iter-N exits).
+    so_setup = load_u32(28, 0x7FFFFFFF) + [li(29, 1), addo(28, 28, 29)]  # sets XER[SO]=1, OV=1
+
+    def verify_sink_cr(name, setup, loop_words, regs, *, expect_sink=True,
+                       epilogue=None, extra=None):
+        nonlocal passed
+        words, lpc = build_split_program(setup, loop_words, epilogue)
+        ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+        base_env = dict(extra or {})
+        off_env = dict(base_env)
+        off_env["NS_JIT_SELF_LOOP_SINK_CR"] = "0"
+        got_off, log_off = run_prog(binary, prefs, home, words, lpc, route="jit", extra_env=off_env)
+        assert_parity(f"{name}[sink=0]", ref, got_off, regs)
+        if "sink_cr=" in log_off:
+            raise AssertionError(f"{name}[sink=0]: unexpected sink_cr telemetry when disabled")
+        on_env = dict(base_env)
+        got_on, log_on = run_prog(binary, prefs, home, words, lpc, route="jit", extra_env=on_env)
+        assert_parity(f"{name}[sink=1]", ref, got_on, regs)
+        want_tag = " sink_cr=1" if expect_sink else " sink_cr=0"
+        if want_tag not in log_on:
+            raise AssertionError(f"{name}[sink=1]: expected '{want_tag}' in log:\n{log_on[-1500:]}")
+        passed += 1
+
+    # 15a. SL_BC signed cmpw (cr0 and cr3), iter 1 vs iter 100, SO=0 and SO=1
+    for crf in (0, 3):
+        bi_lt = crf * 4 + 0
+        for iters in (1, 100):
+            for with_so in (False, True):
+                setup = (so_setup if with_so else []) + [
+                    li(3, 0), li(4, iters), li(5, 0),
+                    cmpwi(crf, 3, -1),  # pre-seed CR[crf] with GT (different from exit EQ)
+                ]
+                loop = [addi(3, 3, 1), add(5, 5, 3), cmpw(crf, 3, 4), bc(12, bi_lt, -12)]
+                verify_sink_cr(
+                    f"sink-sl_bc-cmpw-cr{crf}-n{iters}-so{int(with_so)}",
+                    setup, loop, ["r3", "r4", "r5", "cr", "xer"], expect_sink=True,
+                )
+
+    # 15b. SL_BC signed cmpwi, iter 1 vs iter 80, SO=1
+    for iters in (1, 80):
+        setup = so_setup + [li(3, 0), li(5, 7)]
+        loop = [addi(3, 3, 1), xor_op(5, 5, 3), cmpwi(2, 3, iters), bc(4, 2 * 4 + 2, -12)]  # bne cr2
+        verify_sink_cr(
+            f"sink-sl_bc-cmpwi-n{iters}-so1",
+            setup, loop, ["r3", "r5", "cr", "xer"], expect_sink=True,
+        )
+
+    # 15c. SL_BC unsigned cmplw across 0x7FFFFFFF -> 0x80000000 boundary (signed vs unsigned differ!)
+    for start_v, end_v in ((0x7FFFFFFF, 0x80000000), (0x7FFFFFE0, 0x80000020)):
+        for with_so in (False, True):
+            setup = (so_setup if with_so else []) + load_u32(3, start_v) + load_u32(4, end_v)
+            loop = [addi(3, 3, 1), cmplw(1, 3, 4), bc(12, 1 * 4 + 0, -8)]  # blt cr1 (unsigned <)
+            verify_sink_cr(
+                f"sink-sl_bc-cmplw-{end_v-start_v}-so{int(with_so)}",
+                setup, loop, ["r3", "r4", "cr", "xer"], expect_sink=True,
+            )
+
+    # 15d. SL_BC op. (Rc=1): addic. + bne (iter 1 vs N, SO=0/1), andi. + bne, add. + bne
+    for iters in (1, 75):
+        for with_so in (False, True):
+            setup = (so_setup if with_so else []) + [li(3, iters), li(4, 0)]
+            loop = [addi(4, 4, 3), addic_dot(3, 3, -1), bc(4, 2, -8)]  # bne cr0
+            verify_sink_cr(
+                f"sink-sl_bc-addic_dot-n{iters}-so{int(with_so)}",
+                setup, loop, ["r3", "r4", "cr", "xer"], expect_sink=True,
+            )
+    setup_andi = so_setup + [li(3, 70), li(4, 0)]
+    loop_andi = [addi(3, 3, -1), addi(4, 4, 1), andi_dot(5, 3, 0xFF), bc(4, 2, -12)]  # bne cr0
+    verify_sink_cr("sink-sl_bc-andi_dot-so1", setup_andi, loop_andi, ["r3", "r4", "r5", "cr", "xer"])
+
+    # 15e. addic. + bgt (GT on JIT_NZCV_RESULT_NZ cannot fuse -> must NOT sink, exact CR!)
+    setup_gt = so_setup + [li(3, 10), li(4, 0)]
+    loop_gt = [addi(4, 4, 1), addic_dot(3, 3, -1), bc(12, 1, -8)]  # bgt cr0
+    verify_sink_cr("sink-refuse-addic_dot-bgt", setup_gt, loop_gt, ["r3", "r4", "cr", "xer"], expect_sink=False)
+
+    # 15f. SL_BDNZ_COND: both CTR==0 exit (iter 1 and N) and CR-false exit (iter 1 and N), SO=1
+    for ctr_init, limit in ((1, 100), (10, 100), (100, 1), (100, 10)):
+        setup = so_setup + [li(3, 0), li(4, limit), li(5, ctr_init), mtctr(5)]
+        loop = [addi(3, 3, 1), cmpw(0, 3, 4), bc(8, 0, -8)]  # bdnzt cr0.lt
+        verify_sink_cr(
+            f"sink-sl_bdnz_cond-ctr{ctr_init}-lim{limit}",
+            setup, loop, ["r3", "r4", "r6", "cr", "xer"],
+            epilogue=[mfctr(6)], expect_sink=True,
+        )
+
+    # 15g. 8-GPR SL_BC (no aux poll reg -> polls spcflags every iter, NZCV still live!)
+    setup_8 = so_setup + [li(r, r) for r in range(3, 10)] + [li(10, 20)]
+    loop_8 = [
+        add(3, 3, 4), add(5, 5, 6), add(7, 7, 8), addi(9, 9, 1),
+        cmpw(0, 9, 10), bc(12, 0, -20),
+    ]
+    verify_sink_cr(
+        "sink-sl_bc-8gpr-so1", setup_8, loop_8,
+        [f"r{r}" for r in range(3, 11)] + ["cr", "xer"], expect_sink=True,
+    )
+
+    # 15h. Segmented diamond SL_BC with NS_JIT_SELF_LOOP_SEGMENTED=1 + NS_JIT_SELF_LOOP_SINK_CR=1
+    setup_seg = so_setup + load_u32(25, DATA_BASE) + [
+        li(26, 0), li(22, 65), li(14, -65), li(4, 11), stw(4, 25, 0),
+    ]
+    middle_seg = [
+        lwz(7, 25, 0), addi(8, 7, 1), addi(9, 8, 2), addi(10, 9, 3),
+        stw(10, 25, 0), addic_dot(14, 14, 1),
+    ]
+    body_seg = [
+        addi(5, 26, 1), addic_dot(6, 26, -32),
+        bc(4, 0, 4 * (len(middle_seg) + 1)), *middle_seg,
+        addi(26, 26, 1), addi(11, 26, 1), addi(12, 11, 2), cmpw(0, 26, 22),
+    ]
+    body_seg.append(bc(12, 0, -4 * len(body_seg)))
+    verify_sink_cr(
+        "sink-segmented-diamond", setup_seg, body_seg,
+        [f"r{i}" for i in [*range(5, 15), 22, 25, 26]] + ["cr", "xer"],
+        epilogue=[lwz(13, 25, 0)],
+        extra={"NS_JIT_SELF_LOOP_SEGMENTED": "1"},
+        expect_sink=True,
+    )
+
+    # 15i. Diamond where forward skip reads CR0 before any overwrite -> must NOT sink!
+    setup_rd = [li(3, 0), li(4, 5), li(5, 0), cmpwi(0, 3, 0)]  # CR0=EQ before loop
+    loop_rd = [
+        bc(4, 2, 8),           # bne cr0, +8 -> reads CR0 from prev iter (or pre-loop)!
+        addi(5, 5, 10),
+        addi(3, 3, 1),
+        cmpw(0, 3, 4),
+        bc(12, 0, -16),        # blt cr0, loop_top (leaves CR0=LT on iter 0..3 -> skips addi r5!)
+    ]
+    verify_sink_cr(
+        "sink-refuse-fwd-reads-prev-cr", setup_rd, loop_rd,
+        ["r3", "r4", "r5", "cr"], expect_sink=False,
+    )
+
+    # 15j. Diamond where forward skip targets branch_pc (skips branch_idx-1) -> must NOT sink!
+    setup_skipbr = [li(3, 0), li(4, 6), li(5, 0)]
+    loop_skipbr = [
+        addi(3, 3, 1),
+        cmpwi(1, 3, 3),
+        bc(12, 1 * 4 + 2, 12),  # beq cr1, +12 -> jumps directly to closing bc!
+        addi(5, 5, 1),
+        cmpw(0, 3, 4),
+        bc(12, 0, -20),
+    ]
+    verify_sink_cr(
+        "sink-refuse-fwd-targets-branch", setup_skipbr, loop_skipbr,
+        ["r3", "r4", "r5", "cr"], expect_sink=False,
     )
 
     print(f"SELF-LOOP-PERSIST PASS: cases={passed} failures=0")

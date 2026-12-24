@@ -13427,3 +13427,115 @@ records:
     added: "2026-12-22"
     superseded_by: null
     receipt: "guest_agent_bridge_test; NS_GA_RESULT_BAD_NONCE on mismatch"
+  - name: "NS_JIT_SEQ_SPAN_EXT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h:jit_seq_span_ext_enabled"
+    purpose: "Extends #3493 sequential-base XLATE coalescing (try_emit_seq_span_coalesce) to cover mixed load+store (RMW) sequences via a store-TLB probe, leading and chained update forms (lwzu/stwu/lbzu/stbu/lhzu/sthu/lfsu/lfdu/stfsu/stfdu), rlwinm (Rc=0) ALU bridging, direct-destination cached loads/ALU without trailing MOV, and out-of-line keep: cold-tail splitting (emit_seq_span_cold_tails). Preserves fault replay and keep: per-op fallback. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[XL-SEQ-EXT]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
+    lane_visibility: "legacy AArch64 JIT under armed XLATE when NS_JIT_SEQ_SPAN_COALESCE=1"
+    blind_to: "Unarmed XLATE, observer-excluded blocks, spans > 128 B, and update forms that read or store the base register after a deferred displacement"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "[XL-SEQ-EXT] armed=1|0; [XL-SEQ-COALESCE] REPORT; jit-test/run-xlate-fast-hit.py"
+  - name: "NS_JIT_FUSE_IMM32"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp:jit_fuse_imm32_enabled"
+    purpose: "Fuses same-destination lis+ori and lis+addi (rD != 0) 32-bit immediate pairs in compile_block into 1-2 AArch64 instructions (MOVZ/MOVN or MOVZ+MOVK), preserving live NZCV carry and exact PPC instruction counts. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT compile_block (non-observer, same-page pairs)"
+    blind_to: "Pairs crossing XLATE page boundaries, self-loop merge targets, different-destination pairs, and observer-armed compiles"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "jit-test/run.sh and jit-test/run-icount.sh with NS_JIT_FUSE_IMM32=1"
+  - name: "NS_JIT_SELF_LOOP_SINK_CR"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_sink_cr_enabled"
+    purpose: "Sinks the 9-instruction PPC CR field materialization (emit_cr_field_from_nzcv_core) out of SL_BC and SL_BDNZ_COND persistent self-loop hot paths when the loop-closing bc uses live NZCV, materializing the exact CR field (including live XER[SO]) on the cold loop_exit and spcflags_bail paths instead. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: " sink_cr="
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 persistent SL_BC / SL_BDNZ_COND self-loops with live-NZCV closing branch"
+    blind_to: "Loops with memory ops under armed XLATE/DSI/Core99 routes, SO-testing branches, forward skips reading prior-iteration CR, and NS_ICOUNT_EXACT"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "jit-test/run-self-loop-persist.py (77/77) and sink_cr= in [JIT-SELF-LOOP] REPORT"
+  - name: "NS_JIT_IMM32_LO0_OPT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp:jit_imm32_lo0_opt_enabled"
+    purpose: "Emits a single 64-bit MOVZ Xd, #hi, LSL #16 in emit_load_imm32 when lo16 == 0 and hi16 != 0 (instead of MOVZ #0 + MOVK #hi, LSL #16), saving 1 AArch64 instruction on standalone lis/addis and internal 16-bit-aligned constants while preserving upper-32 zero extension. Literal 0 rolls back to 2-instruction emission."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "all AArch64 JIT emit_load_imm32 call sites"
+    blind_to: "Constants with non-zero low 16 bits"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "jit-test/run.sh, jit-test/run-xl-cross-chain.py, and jit-test/run-arena-lookup.py"
+  - name: "NS_JIT_ARENA_LIVE_NZCV"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h:jit_arena_live_nzcv_enabled"
+    purpose: "Wires jit_live_nzcv_branch_cond into conditional bclr and bcctr (including 68k DR arena fallthrough-continuation bcctr) so compare-fed conditional dispatches branch directly on live NZCV without reloading PPCR_CR from RSTATE. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "AArch64 JIT conditional bclr and bcctr sites preceded by an NZCV-publishing compare"
+    blind_to: "Unconditional bclr/bcctr, SO-testing conditions, and intervening instructions that clobber NZCV"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "jit-test/run-arena-lookup.py and jit-test/run-indirect-lookup.py with NS_JIT_ARENA_LIVE_NZCV=1"
+  - name: "NS_JIT_LOAD_DIRECT_DEST"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp:jit_load_direct_dest_enabled"
+    purpose: "Uses ra_reserve_store/ra_commit_store to emit integer loads (lwz/lhz/lbz/lha and indexed/update/byte-reversed/lwarx forms, leaving lhau/lhaux to NS_JIT_SIGNED_UPDATE_DIRECT) directly into the allocated destination GPR, eliminating the trailing MOV hD, W1 while preserving precise fault replay and MMIO A64IsPairedSwap backpatching. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT integer load instructions when !lazy_cr0_valid"
+    blind_to: "Diagnostic wp4/pointer-chase/sfx-queue sites, lazy_cr0_valid sites, and invalid rD==rA deferred update forms"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "jit-test/run.sh, jit-test/run-xlate-fast-hit.py, and jit-test/run-ea-wrap.py with NS_JIT_LOAD_DIRECT_DEST=1"
+  - name: "NS_JIT_MULLI_STRENGTH"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-alu.cpp:jit_mulli_strength_enabled"
+    purpose: "Strength-reduces mulli (opc 7) for common signed 16-bit immediates (0, 1, -1, +/-2^s, 2^s+1, 1-2^s, 2^s-1, (2^s+1)*2^t) into 1-2 single-cycle 32-bit shift/add/sub instructions instead of emit_load_imm32 + MUL. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT mulli (opcode 7)"
+    blind_to: "General mulli immediates outside the strength-reduced set (fall back to emit_load_imm32 + MUL)"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "jit-test/run.sh with NS_JIT_MULLI_STRENGTH=1"
+  - name: "NS_TEST_JIT_SEQ_EXT_BENCH"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/xlate-fast-hit-fixture.inc"
+    purpose: "Test-only: inside NS_TEST_JIT_XLATE_FAST_HIT=1, runs a deterministic DR=1 XLATE loop microbenchmark (<case>:<iters>) for measuring static and retired host instruction counts of NS_JIT_SEQ_SPAN_EXT."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[SEQ-EXT-BENCH]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/xlate-fast-hit-fixture.inc"
+    lane_visibility: "xlate-fast-hit-fixture.inc standalone microbenchmark mode only"
+    blind_to: "Guest boots and ordinary fixture runs when unset"
+    issue: null
+    added: "2026-12-21"
+    superseded_by: null
+    receipt: "NS_TEST_JIT_XLATE_FAST_HIT=1 NS_TEST_JIT_SEQ_EXT_BENCH=rmw-4x-lwzu:100000"

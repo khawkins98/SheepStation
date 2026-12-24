@@ -273,6 +273,118 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 	        seq_coalesce_switch ? 1 : 0, ool_legacy_switch ? 1 : 0, hot_cold_switch ? 1 : 0,
 	        fast_tight_switch ? 1 : 0, leaf_fastfill_switch ? 1 : 0, leaf_straddle_switch ? 1 : 0,
 	        ctlb_4way_switch ? 1 : 0);
+	if (const char *bmode = getenv("NS_TEST_JIT_SEQ_EXT_BENCH"); bmode && *bmode) {
+		/* Deterministic DR=1 XLATE loop benchmark for NS_JIT_SEQ_SPAN_EXT measurement.
+		 * Syntax: NS_TEST_JIT_SEQ_EXT_BENCH=<case>:<iters> with NS_TEST_JIT_XLATE_FAST_HIT=switch */
+		char bname[64] = {};
+		uint32_t iters = 2000000u;
+		const char *p1 = bmode;
+		const char *p2 = strchr(p1, ':');
+		if (p2) {
+			size_t n = (size_t)(p2 - p1);
+			if (n >= sizeof(bname)) n = sizeof(bname) - 1;
+			memcpy(bname, p1, n);
+			iters = (uint32_t)strtoul(p2 + 1, NULL, 10);
+		} else {
+			snprintf(bname, sizeof(bname), "%s", p1);
+		}
+		auto rlwinm_op = [](uint32_t ra_r, uint32_t rs_r, uint32_t sh, uint32_t mb, uint32_t me) -> uint32_t {
+			return (21u << 26) | (rs_r << 21) | (ra_r << 16) | (sh << 11) | (mb << 6) | (me << 1);
+		};
+		auto bdnz_op = [](int32_t byte_off) -> uint32_t {
+			return (16u << 26) | (16u << 21) | ((uint32_t)byte_off & 0xfffcu);
+		};
+		uint32_t prog[32];
+		unsigned n_prog = 0;
+		if (!strcmp(bname, "rmw-4x-lwzu")) {
+			const uint32_t p[] = {
+				D(33, 4, 3, 4), D(14, 4, 4, 1), D(36, 4, 3, 0),
+				D(33, 5, 3, 4), D(14, 5, 5, 1), D(36, 5, 3, 0),
+				D(33, 6, 3, 4), D(14, 6, 6, 1), D(36, 6, 3, 0),
+				D(33, 7, 3, 4), D(14, 7, 7, 1), D(36, 7, 3, 0),
+				D(14, 3, 3, -16),
+				bdnz_op(-52),
+				0x4E800020u,
+			};
+			n_prog = (unsigned)(sizeof(p) / sizeof(p[0]));
+			memcpy(prog, p, sizeof(p));
+		} else if (!strcmp(bname, "chained-4x-lwzu")) {
+			const uint32_t p[] = {
+				D(33, 4, 3, 4), D(33, 5, 3, 4), D(33, 6, 3, 4), D(33, 7, 3, 4),
+				X(266, 8, 8, 4), X(266, 8, 8, 5), X(266, 8, 8, 6), X(266, 8, 8, 7),
+				D(14, 3, 3, -16),
+				bdnz_op(-36),
+				0x4E800020u,
+			};
+			n_prog = (unsigned)(sizeof(p) / sizeof(p[0]));
+			memcpy(prog, p, sizeof(p));
+		} else if (!strcmp(bname, "struct-rmw-rlwinm")) {
+			const uint32_t p[] = {
+				D(32, 4, 3, 0), rlwinm_op(4, 4, 1, 0, 30), D(36, 4, 3, 0),
+				D(32, 5, 3, 4), D(14, 5, 5, 3), D(36, 5, 3, 4),
+				bdnz_op(-24),
+				0x4E800020u,
+			};
+			n_prog = (unsigned)(sizeof(p) / sizeof(p[0]));
+			memcpy(prog, p, sizeof(p));
+		} else {
+			fprintf(stderr, "[SEQ-EXT-BENCH] unknown case=%s\n", bname);
+			return false;
+		}
+		seed_mem();
+		const uint32_t old_armed_b = ns_xlate_armed;
+		auto *old_td_b = ns_xlate_jit_test_data;
+		ns_xlate_armed = 1;
+		ns_xlate_jit_test_data = xlfh_fx_data;
+		s_xlfh_fx_page[0] = P; s_xlfh_fx_frame[0] = host_of + F;
+		s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+		s_xlfh_fx_readonly = false;
+		s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
+		tlb_clear();
+		fill_entry(P, MSR_BASE, F, true);
+		for (unsigned k = 0; k < n_prog; ++k) put(CODE + k * 4u, prog[k]);
+		ppc_jit_aarch64_flush();
+		const bool ext_on = jit_seq_span_ext_enabled();
+		uint32_t *wp0 = jit_cache_wp;
+		ppc_jit_block b = {};
+		ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+		bool cok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+		ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+		const size_t static_words = cok ? (size_t)(jit_cache_wp - wp0) : 0u;
+		if (!cok) {
+			ns_xlate_jit_test_data = old_td_b;
+			ns_xlate_armed = old_armed_b;
+			return false;
+		}
+		memset(raw, 0, PPCR_MSR + 4);
+		raw[PPCR_GPR(3) / 4] = P + 0x100u;
+		raw[PPCR_CTR / 4] = iters;
+		raw[PPCR_PC / 4] = CODE;
+		raw[PPCR_MSR / 4] = MSR_BASE;
+		if (iters > 0) {
+			register void *x0_r __asm__("x0") = regs;
+			register void *x16_f __asm__("x16") = (void *)b.code;
+			__asm__ volatile(
+				"blr x16\n"
+				: "+r"(x0_r)
+				: "r"(x16_f)
+				: "x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12",
+				  "x13","x14","x15","x17","x30","memory","cc");
+		}
+		ns_xlate_jit_test_data = old_td_b;
+		ns_xlate_armed = old_armed_b;
+		uint64_t fhash = 14695981039346656037ull;
+		for (uint32_t i = 0x100u; i < 0x120u; ++i)
+			fhash = (fhash ^ host_of[F + i]) * 1099511628211ull;
+		fprintf(stderr, "[SEQ-EXT-BENCH] case=%s ext=%d static_words=%zu iters=%u r3=%08x r4=%08x r8=%08x fhash=%016llx ext_runs=%llu rmw=%llu upd=%llu\n",
+		        bname, ext_on ? 1 : 0, static_words, iters,
+		        raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4], raw[PPCR_GPR(8) / 4],
+		        (unsigned long long)fhash,
+		        (unsigned long long)s_xl_seq_ext_runs,
+		        (unsigned long long)s_xl_seq_ext_rmw_runs,
+		        (unsigned long long)s_xl_seq_ext_update_runs);
+		return true;
+	}
 	if (const char *mode = getenv("NS_TEST_JIT_XLATE_FAST_HIT"); mode && !strcmp(mode, "switch"))
 		return true;
 	const bool wp3_fixture = getenv("NS_TEST_JIT_WP3_ARENA_CENSUS") != NULL;
@@ -1726,6 +1838,138 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/fp-loads-stores PASS runs=%llu saved=%llu\n",
 				        (unsigned long long)(s_xl_seq_runs - fp_runs_before),
 				        (unsigned long long)(s_xl_seq_ops_saved - fp_saved_before));
+			}
+		}
+		/* 9. NS_JIT_SEQ_SPAN_EXT targeted edge-case vectors:
+		 *    (a) Mixed load+store RMW + leading update + rlwinm bridging (DR=1 hit, DR=0 keep, RO fault, straddle);
+		 *    (b) Chained lwzu x4 and stwu x4 updates (DR=1 hit, DR=0 keep, straddle);
+		 *    (c) Aliasing across mixed widths (stw/lhz/stb/lwz/lbz on same base);
+		 *    (d) Base-register clobber (stwu r5,4(r5); stwu r5,4(r5); lwzu+ALU-reading-r5+lwz; lwz overwriting r5). */
+		if (mh_ok && seq_mutant == 0) {
+			const int saved_ext = s_xl_seq_ext;
+			const uint64_t ext_runs_before = s_xl_seq_ext_runs;
+			const uint64_t ext_rmw_before = s_xl_seq_ext_rmw_runs;
+			const uint64_t ext_upd_before = s_xl_seq_ext_update_runs;
+			auto rlwinm_op = [](uint32_t ra_r, uint32_t rs_r, uint32_t sh, uint32_t mb, uint32_t me) -> uint32_t {
+				return (21u << 26) | (rs_r << 21) | (ra_r << 16) | (sh << 11) | (mb << 6) | (me << 1);
+			};
+			bool ext_ok = true;
+			unsigned ext_fail_mask = 0;
+			/* (a) Mixed RMW + leading update + rlwinm bridging */
+			const uint32_t prog_rmw[] = {
+				D(33, 6, 5, 4),                /* lwzu r6, 4(r5) */
+				rlwinm_op(6, 6, 2, 0, 29),     /* slwi r6, r6, 2 */
+				D(14, 6, 6, 7),                /* addi r6, r6, 7 */
+				D(36, 6, 5, 0),                /* stw r6, 0(r5) */
+				D(33, 7, 5, 4),                /* lwzu r7, 4(r5) */
+				D(14, 7, 7, 11),               /* addi r7, r7, 11 */
+				D(36, 7, 5, 0),                /* stw r7, 0(r5) */
+			};
+			for (int dr = 0; dr < 2; ++dr) {
+				const uint32_t msr_v = dr ? MSR_BASE : (MSR_BASE & ~DR);
+				s_xl_seq_ext = 0;
+				bool sub = run_seq_prog(prog_rmw, 7, 5, P + 0x100u, msr_v, true, false, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off);
+				s_xl_seq_ext = 1;
+				sub &= run_seq_prog(prog_rmw, 7, 5, P + 0x100u, msr_v, true, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub &= memcmp(sr_on, sr_off, sizeof sr_on) == 0 &&
+				       memcmp(sf_on, sf_off, 4096) == 0 && memcmp(sp_on, sp_off, 4096) == 0 && snz_on;
+				if (dr) sub &= (sm_on == 0 && sr_on[PPCR_GPR(5) / 4] == P + 0x108u);
+				if (!sub) { ext_ok = false; ext_fail_mask |= (1u << dr); }
+			}
+			/* (a2) RO page fault: load-then-store must miss & slow-exit without corrupting r5/frame */
+			s_xl_seq_ext = 1;
+			{
+				bool sub = run_seq_prog(prog_rmw, 7, 5, P + 0x100u, MSR_BASE, true, true, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub &= (sm_on == 1 && ssl_on == 1);
+				if (!sub) { ext_ok = false; ext_fail_mask |= (1u << 2); }
+			}
+			/* (a3) Page boundary straddle at P + 0xff8: span [P+0xffc, P+0x1004) crosses page ->
+			 * must miss & slow-exit at op0 (lwzu r6, 4(r5)), so interpreter executes op0 once
+			 * (r5 becomes P+0xffc, PC becomes CODE+4) and never executes op4 on the wrong page. */
+			{
+				bool sub = run_seq_prog(prog_rmw, 7, 5, P + 0xff8u, MSR_BASE, true, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub &= (sm_on == 1 && ssl_on == 1 && sr_on[PPCR_GPR(5) / 4] == P + 0xffcu && sr_on[PPCR_PC / 4] == CODE + 4u);
+				if (!sub) { ext_ok = false; ext_fail_mask |= (1u << 3); }
+			}
+
+			/* (b) Chained lwzu x4 and stwu x4 updates */
+			const uint32_t prog_chain_ld[] = {
+				D(33, 6, 5, 4), D(33, 7, 5, 4), D(33, 8, 5, 4), D(33, 9, 5, 4),
+			};
+			const uint32_t prog_chain_st[] = {
+				D(37, 6, 5, 4), D(37, 7, 5, 4), D(37, 8, 5, 4), D(37, 9, 5, 4),
+			};
+			for (int dr = 0; dr < 2; ++dr) {
+				const uint32_t msr_v = dr ? MSR_BASE : (MSR_BASE & ~DR);
+				s_xl_seq_ext = 0;
+				bool sub1 = run_seq_prog(prog_chain_ld, 4, 5, P + 0x100u, msr_v, true, false, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off);
+				s_xl_seq_ext = 1;
+				sub1 &= run_seq_prog(prog_chain_ld, 4, 5, P + 0x100u, msr_v, true, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub1 &= memcmp(sr_on, sr_off, sizeof sr_on) == 0 && snz_on && sr_on[PPCR_GPR(5) / 4] == P + 0x110u;
+				if (!sub1) { ext_ok = false; ext_fail_mask |= (1u << (4 + dr)); }
+				s_xl_seq_ext = 0;
+				bool sub2 = run_seq_prog(prog_chain_st, 4, 5, P + 0x100u, msr_v, true, false, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off);
+				s_xl_seq_ext = 1;
+				sub2 &= run_seq_prog(prog_chain_st, 4, 5, P + 0x100u, msr_v, true, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub2 &= memcmp(sr_on, sr_off, sizeof sr_on) == 0 &&
+				        memcmp(sf_on, sf_off, 4096) == 0 && memcmp(sp_on, sp_off, 4096) == 0 && snz_on;
+				if (!sub2) { ext_ok = false; ext_fail_mask |= (1u << (6 + dr)); }
+			}
+			/* (c) Aliasing across mixed widths */
+			const uint32_t prog_alias[] = {
+				D(36, 6, 5, 0),  /* stw r6, 0(r5) */
+				D(40, 7, 5, 0),  /* lhz r7, 0(r5) */
+				D(40, 8, 5, 2),  /* lhz r8, 2(r5) */
+				D(38, 9, 5, 1),  /* stb r9, 1(r5) */
+				D(32, 10, 5, 0), /* lwz r10, 0(r5) */
+				D(34, 11, 5, 1), /* lbz r11, 1(r5) */
+			};
+			{
+				s_xl_seq_ext = 0;
+				bool sub = run_seq_prog(prog_alias, 6, 5, P + 0x100u, MSR_BASE, true, false, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off);
+				s_xl_seq_ext = 1;
+				sub &= run_seq_prog(prog_alias, 6, 5, P + 0x100u, MSR_BASE, true, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub &= memcmp(sr_on, sr_off, sizeof sr_on) == 0 && memcmp(sf_on, sf_off, 4096) == 0 && sm_on == 0 && snz_on;
+				if (!sub) { ext_ok = false; ext_fail_mask |= (1u << 8); }
+			}
+
+			/* (d) Base-register clobber & ALU reading rA after update */
+			const uint32_t prog_clobber[] = {
+				D(37, 5, 5, 4),  /* stwu r5, 4(r5): stores old r5, updates r5 */
+				D(37, 5, 5, 4),  /* stwu r5, 4(r5): must NOT coalesce with stale pre-update r5! */
+				D(33, 6, 5, 4),  /* lwzu r6, 4(r5) */
+				D(14, 7, 5, 1),  /* addi r7, r5, 1: reads updated r5! */
+				D(32, 8, 5, 0),  /* lwz r8, 0(r5) */
+				D(32, 9, 5, 4),  /* lwz r9, 4(r5) */
+				D(32, 5, 5, 0),  /* lwz r5, 0(r5): overwrites base r5 */
+			};
+			{
+				s_xl_seq_ext = 0;
+				bool sub = run_seq_prog(prog_clobber, 7, 5, P + 0x100u, MSR_BASE, true, false, false, 0, sr_off, sf_off, sp_off, sm_off, ssl_off, snz_off);
+				s_xl_seq_ext = 1;
+				sub &= run_seq_prog(prog_clobber, 7, 5, P + 0x100u, MSR_BASE, true, false, false, 1, sr_on, sf_on, sp_on, sm_on, ssl_on, snz_on);
+				sub &= memcmp(sr_on, sr_off, sizeof sr_on) == 0 && memcmp(sf_on, sf_off, 4096) == 0 && snz_on;
+				if (!sub) { ext_ok = false; ext_fail_mask |= (1u << 9); }
+			}
+
+			if (!(s_xl_seq_ext_runs > ext_runs_before &&
+			      s_xl_seq_ext_rmw_runs > ext_rmw_before &&
+			      s_xl_seq_ext_update_runs > ext_upd_before)) {
+				ext_ok = false; ext_fail_mask |= (1u << 10);
+			}
+			s_xl_seq_ext = saved_ext;
+			if (!ext_ok) {
+				mh_ok = false;
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=seq-coalesce/ext-edge-cases mask=0x%x runs=%llu rmw=%llu upd=%llu\n",
+				        ext_fail_mask,
+				        (unsigned long long)(s_xl_seq_ext_runs - ext_runs_before),
+				        (unsigned long long)(s_xl_seq_ext_rmw_runs - ext_rmw_before),
+				        (unsigned long long)(s_xl_seq_ext_update_runs - ext_upd_before));
+			} else {
+				fprintf(stderr, "[JIT-XLFH-SELFTEST] case=seq-coalesce/ext-edge-cases PASS runs=%llu rmw=%llu upd=%llu\n",
+				        (unsigned long long)(s_xl_seq_ext_runs - ext_runs_before),
+				        (unsigned long long)(s_xl_seq_ext_rmw_runs - ext_rmw_before),
+				        (unsigned long long)(s_xl_seq_ext_update_runs - ext_upd_before));
 			}
 		}
 		{

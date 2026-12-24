@@ -62,7 +62,8 @@ run_case lhz-rollback "$lhz" "NS_PAST_RAM_UNASSIGNED=0"  70 fatal          ""
 run_case lhz-refused  "$lhz" "NS_PAST_RAM_UNASSIGNED=on" 0  "load size=2"  00000000
 if [ "$fail" = 0 ]; then
 	[ "$(grep -c '^\[PAST-RAM\] REFUSED NS_PAST_RAM_UNASSIGNED=.on.' "$work/lhz-refused.log")" = 1 ] || { echo "FAIL lhz-refused: no REFUSED receipt"; fail=1; }
-	[ "$(grep -c 'a64=0x38604941 ' "$work/lbz-default.log")" = 1 ] || { echo "FAIL lbz-default: not the #2620 ldrb form"; fail=1; }
+	# LDRB Wt, [X10, W0, UXTW] (0x38604940 | rt): W21 (0x55) with NS_JIT_LOAD_DIRECT_DEST=1, W1 (0x41) with =0.
+	[ "$(grep -Ec 'a64=0x386049(41|55) ' "$work/lbz-default.log")" = 1 ] || { echo "FAIL lbz-default: not the #2620 ldrb form"; fail=1; }
 fi
 [ "$fail" = 0 ] || exit 1
 echo "past-ram-unassigned live: PASS (5/5 cases)"

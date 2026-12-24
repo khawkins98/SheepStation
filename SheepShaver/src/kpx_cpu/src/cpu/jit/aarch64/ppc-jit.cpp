@@ -1192,6 +1192,9 @@ bool s_arena_bcctr_ft_allow_no_xlate = false; /* fixture-only; false in producti
 #ifndef JIT_ARENA_BCCTR_FT_DEFAULT
 #endif
 int s_arena_bcctr_ft_enabled = -1;
+int s_jit_arena_live_nzcv = -1;
+uint64_t s_arena_live_nzcv_bclr_fused = 0;
+uint64_t s_arena_live_nzcv_bcctr_fused = 0;
 uint64_t s_arena_bcctr_ft_sites = 0;
 bool s_arena_disp_opt_active = false;
 static uint32_t *s_arena_disp_load_stub = NULL;
@@ -5937,11 +5940,20 @@ static void emit_arena_bcctr_cold_tails(JitCompilerState &jit)
 		const ArenaBcctrCold &ce = s_arena_bcctr_cold[k];
 		uint32_t *const taken_cold = jit.emit.code_ptr;
 		const int32_t diff = (int32_t)(taken_cold - ce.br_loc);
-		if (diff < -8192 || diff >= 8192)
-			abort();
-		/* Branch to taken_cold when CR[bi] == branch_if_set: TBNZ if set, TBZ if clear. */
-		*ce.br_loc = (ce.branch_if_set ? 0x37000000u : 0x36000000u) |
-		             ((31u - ce.bi) << 19) | (((uint32_t)diff & 0x3FFFu) << 5) | RTMP0;
+		if (ce.nzcv_cond >= 0) {
+			if (diff < -(1 << 18) || diff >= (1 << 18))
+				abort();
+			/* Branch to taken_cold when CR[bi] == branch_if_set via live NZCV. */
+			const uint32_t taken_cond = ce.branch_if_set ? (uint32_t)ce.nzcv_cond
+			                                             : ((uint32_t)ce.nzcv_cond ^ 1u);
+			*ce.br_loc = 0x54000000u | (((uint32_t)diff & 0x7FFFFu) << 5) | taken_cond;
+		} else {
+			if (diff < -8192 || diff >= 8192)
+				abort();
+			/* Branch to taken_cold when CR[bi] == branch_if_set: TBNZ if set, TBZ if clear. */
+			*ce.br_loc = (ce.branch_if_set ? 0x37000000u : 0x36000000u) |
+			             ((31u - ce.bi) << 19) | (((uint32_t)diff & 0x3FFFu) << 5) | RTMP0;
+		}
 		gs_r24_set(jit, ce.r24_saved);
 		jit_icount_pos = ce.icount_pos;
 		for (int d = 0; d < ce.dirty_n; ++d)
@@ -7544,7 +7556,7 @@ struct JitContentReuseContext {
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, sl_segmented, signed_update_direct, mftb_fast, mftb_pair, isync_fast;
+    bool sl_diamond, sl_segmented, sl_sink_cr, signed_update_direct, mftb_fast, mftb_pair, isync_fast;
 };
 static constexpr uint32_t JIT_CR_ARENA_WORDS = 8u << 20;      /* 32 MiB words+sites */
 static constexpr int JIT_CR_CONTEXTS = 64;
@@ -7576,6 +7588,7 @@ static inline bool jit_cr_xl_fetch_active(uint32_t pc) {
 #endif
 }
 static bool jit_self_loop_diamond_enabled(void);
+bool jit_self_loop_sink_cr_enabled(void);
 static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size_t size)
 {
     JitContentReuseContext c = {};
@@ -7593,6 +7606,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
     c.sl_diamond = jit_self_loop_diamond_enabled();
     c.sl_segmented = jit_self_loop_segmented_enabled();
+    c.sl_sink_cr = jit_self_loop_sink_cr_enabled();
     c.signed_update_direct = jit_signed_update_direct();
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
     c.mftb_fast = jit_mftb_enabled();
@@ -7641,6 +7655,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
         a.sl_diamond == b.sl_diamond && a.sl_segmented == b.sl_segmented &&
+        a.sl_sink_cr == b.sl_sink_cr &&
         a.signed_update_direct == b.signed_update_direct &&
         a.mftb_fast == b.mftb_fast && a.mftb_pair == b.mftb_pair && a.isync_fast == b.isync_fast;
 }
@@ -9619,12 +9634,22 @@ uint64_t s_sl_blocks = 0, s_sl_bdnz = 0, s_sl_bc = 0, s_sl_bdnzc = 0;
 uint64_t s_sl_ctr_reg = 0, s_sl_poll_reg = 0, s_sl_mem_loops = 0;
 uint64_t s_sl_diamond_blocks = 0;
 uint64_t s_sl_segmented_blocks = 0;
+static uint64_t s_sl_sink_cr_blocks = 0;
 
 bool jit_self_loop_segmented_enabled()
 {
 	static const bool enabled = [] {
 		const char *e = getenv("NS_JIT_SELF_LOOP_SEGMENTED");
 		return e && !strcmp(e, "1");
+	}();
+	return enabled;
+}
+
+bool jit_self_loop_sink_cr_enabled(void)
+{
+	static const bool enabled = [] {
+		const char *e = getenv("NS_JIT_SELF_LOOP_SINK_CR");
+		return !(e && strcmp(e, "0") == 0);
 	}();
 	return enabled;
 }
@@ -9647,6 +9672,8 @@ static void jit_self_loop_report_atexit(void)
 	        (unsigned long long)s_sl_diamond_blocks);
 	if (jit_self_loop_segmented_enabled())
 		fprintf(stderr, " segmented=%llu", (unsigned long long)s_sl_segmented_blocks);
+	if (jit_self_loop_sink_cr_enabled())
+		fprintf(stderr, " sink_cr=%llu", (unsigned long long)s_sl_sink_cr_blocks);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	fprintf(stderr, " ctr_cold=%llu",
 	        (unsigned long long)s_sl_ctr_cold_flush_blocks);
@@ -10167,6 +10194,9 @@ static void sl_release_locals(JitCompilerState &jit, const SelfLoopPlan &plan)
 		s_live_nzcv_code_ptr = jit.emit.code_ptr;
 }
 
+static bool s_sl_plan_sink_cr = false;
+static uint8_t s_sl_plan_sink_cr_bi = 0;
+
 bool jit_self_loop_prescan(
 	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
 	bool in_dr_emulator, bool in_arena_emulator, int s_max_insns,
@@ -10176,6 +10206,8 @@ bool jit_self_loop_prescan(
 	plan.aux_slot = -1;
 	plan.aux_host = -1;
 	plan.all_mem_cold_flush = true;
+	s_sl_plan_sink_cr = false;
+	s_sl_plan_sink_cr_bi = 0;
 	if (!jit_self_loop_persist_enabled()) return false;
 	if (!jit_compile_chaining_allowed() || jit_chain_runtime_disabled()) return false;
 	if (in_dr_emulator || in_arena_emulator || s_arena_pin_active) return false;
@@ -10211,6 +10243,9 @@ bool jit_self_loop_prescan(
 #endif
 
 	uint32_t regions[3] = {};
+	uint32_t max_fwd_target = 0;
+	uint8_t cr_killed_from_top = 0;
+	uint8_t cr_read_from_prev_iter = 0;
 	const int max_scan = (compile_insn_limit < 64) ? compile_insn_limit : 64;
 	uint32_t scan_pc = pc;
 	for (int idx = 0; idx < max_scan; ++idx, scan_pc += 4u) {
@@ -10248,6 +10283,11 @@ bool jit_self_loop_prescan(
 				if (bd <= 0 || (bd & 3) != 0 || target_pc <= scan_pc) return false;
 				if (((target_pc - pc) / 4u) >= (uint32_t)max_scan) return false;
 				if (plan.n_fwd >= SL_MAX_FWD) return false;
+				const uint32_t fwd_crd = ((sop >> 16) & 0x1Fu) >> 2;
+				if ((cr_killed_from_top & (uint8_t)(1u << fwd_crd)) == 0)
+					cr_read_from_prev_iter |= (uint8_t)(1u << fwd_crd);
+				if (target_pc > max_fwd_target)
+					max_fwd_target = target_pc;
 				plan.fwd[plan.n_fwd++] = { idx, scan_pc, target_pc };
 				continue;
 			}
@@ -10325,6 +10365,37 @@ bool jit_self_loop_prescan(
 			                      s_xl_legacy_stub != NULL && ns_xl_hot_cold_enabled() &&
 			                      ns_xl_cold_flush_enabled() && ns_fl_jit_armed == 0;
 #endif
+			if (jit_self_loop_sink_cr_enabled() &&
+			    (plan.kind == SL_BC || plan.kind == SL_BDNZ_COND) &&
+			    idx > 0) {
+				const uint32_t close_bi = (sop >> 16) & 0x1Fu;
+				const uint32_t close_crd = close_bi >> 2;
+				bool fwd_targets_branch = false;
+				for (int f = 0; f < plan.n_fwd; ++f) {
+					if (plan.fwd[f].target_pc >= scan_pc) {
+						fwd_targets_branch = true;
+						break;
+					}
+				}
+				bool mem_side_exit = false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+				/* Under XLATE or live-DSI/native-engine routes, a memory op on
+				 * iteration >= 1 can bail to the interpreter before branch_idx - 1
+				 * runs again, where stale PPCR_CR[close_crd] would be observable. */
+				if (plan.mem_ops > 0 &&
+				    (s_xl_jit_emit ||
+				     newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
+				     ns_core99_native_engine_active()))
+					mem_side_exit = true;
+#endif
+				if ((close_bi & 3u) != 3u &&
+				    !fwd_targets_branch &&
+				    !mem_side_exit &&
+				    (cr_read_from_prev_iter & (uint8_t)(1u << close_crd)) == 0) {
+					s_sl_plan_sink_cr = true;
+					s_sl_plan_sink_cr_bi = (uint8_t)close_bi;
+				}
+			}
 			return true;
 		}
 		const int prev_mem = plan.load_ops + plan.store_ops;
@@ -10332,6 +10403,11 @@ bool jit_self_loop_prescan(
 		plan.gpr_mask = 0;
 		if (!jit_self_loop_scan_op(sop, plan))
 			return false;
+		if (scan_pc >= max_fwd_target) {
+			uint8_t killed = 0;
+			if (ppc_op_cr_scan(sop, &killed))
+				cr_killed_from_top |= killed;
+		}
 		const int region = !plan.n_fwd ? 0 : (scan_pc < plan.fwd[0].target_pc ? 1 : 2);
 		regions[region] |= plan.gpr_mask;
 		plan.gpr_mask |= previous;
@@ -10365,6 +10441,14 @@ static void emit_self_loop_closing_branch(JitCompilerState &jit,
 	emit_flush_live_ca(jit);
 	lazy_flush_cr0(jit);
 	const int fused_cond = (plan.kind != SL_BDNZ) ? jit_live_nzcv_branch_cond(jit, bi) : -1;
+	const bool sunk_cr = s_sl_sink_cr.sunk;
+	const uint32_t sunk_crd = s_sl_sink_cr.sunk_crd;
+	const uint32_t sunk_lt_cond = s_sl_sink_cr.sunk_lt_cond;
+	s_sl_sink_cr.sunk = false;
+	if (sunk_cr && fused_cond < 0) {
+		fprintf(stderr, "PPC-JIT-A64: self-loop sunk CR without live NZCV fusion\n");
+		abort();
+	}
 
 	uint32_t *exit_br1 = NULL;
 	uint32_t exit_br1_op = 0; /* 0=CBZ, 1=B.cond, 2=TBZ/TBNZ */
@@ -10403,9 +10487,16 @@ static void emit_self_loop_closing_branch(JitCompilerState &jit,
 			emit32(jit, 0);
 		}
 		if (has_hpoll) {
-			emit32(jit, 0x71000400u | ((uint32_t)hAux << 5) | (uint32_t)hAux); /* SUBS WhPoll, WhPoll, #1 */
-			int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit.emit.code_ptr);
-			emit32(jit, 0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+			if (sunk_cr) {
+				/* Preserve NZCV across poll decimation so spcflags_bail can materialize CR[sunk_crd]. */
+				emit32(jit, 0x51000400u | ((uint32_t)hAux << 5) | (uint32_t)hAux); /* SUB WhPoll, WhPoll, #1 */
+				int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit.emit.code_ptr);
+				emit32(jit, 0x35000000u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5) | (uint32_t)hAux); /* CBNZ WhPoll, loop_top */
+			} else {
+				emit32(jit, 0x71000400u | ((uint32_t)hAux << 5) | (uint32_t)hAux); /* SUBS WhPoll, WhPoll, #1 */
+				int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit.emit.code_ptr);
+				emit32(jit, 0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+			}
 			a64_movz(jit.emit, hAux, 64, 0);
 		}
 	} else { /* SL_BDNZ_COND: decrement CTR unconditionally; branch iff CTR!=0 && CR[BI]==cond */
@@ -10434,9 +10525,16 @@ static void emit_self_loop_closing_branch(JitCompilerState &jit,
 		}
 		if (has_hctr && mem_loop && !plan.ctr_cold_flush)
 			a64_str_w_imm(jit.emit, hAux, RSTATE, PPCR_CTR);
-		emit32(jit, 0x7200141Fu | ((uint32_t)ctr_reg << 5)); /* TST Wctr, #63 */
-		int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit.emit.code_ptr);
-		emit32(jit, 0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+		if (sunk_cr) {
+			/* Preserve NZCV across poll decimation so spcflags_bail can materialize CR[sunk_crd]. */
+			emit32(jit, 0x12001400u | ((uint32_t)ctr_reg << 5) | (uint32_t)RTMP0); /* AND W0, Wctr, #63 */
+			int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit.emit.code_ptr);
+			emit32(jit, 0x35000000u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5) | (uint32_t)RTMP0); /* CBNZ W0, loop_top */
+		} else {
+			emit32(jit, 0x7200141Fu | ((uint32_t)ctr_reg << 5)); /* TST Wctr, #63 */
+			int32_t back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit.emit.code_ptr);
+			emit32(jit, 0x54000001u | (((uint32_t)(back_off >> 2) & 0x7FFFFu) << 5)); /* B.NE loop_top */
+		}
 	}
 
 	/* Poll spcflags (every 64 iters for bdnz/bdnzc/hpoll, every iter for 8-GPR bc):
@@ -10475,6 +10573,8 @@ static void emit_self_loop_closing_branch(JitCompilerState &jit,
 		*cp_tbnz = 0x37000000u | (12u << 19) | (((uint32_t)(off >> 2) & 0x3FFFu) << 5) | (uint32_t)RTMP0;
 	}
 	const uint8_t r24_bail_saved = gs_r24_save();
+	if (sunk_cr)
+		emit_cr_field_from_nzcv_core_pub(jit, sunk_crd, sunk_lt_cond);
 	if (has_hctr && (!mem_loop || plan.ctr_cold_flush))
 		a64_str_w_imm(jit.emit, hAux, RSTATE, PPCR_CTR);
 	ra_flush_all(jit);
@@ -10495,6 +10595,8 @@ static void emit_self_loop_closing_branch(JitCompilerState &jit,
 	};
 	patch_exit(exit_br1, exit_br1_op);
 	patch_exit(exit_br2, exit_br2_op);
+	if (sunk_cr)
+		emit_cr_field_from_nzcv_core_pub(jit, sunk_crd, sunk_lt_cond);
 	if (has_hctr)
 		a64_str_w_imm(jit.emit, hAux, RSTATE, PPCR_CTR);
 	emit_epilogue_with_pc(jit, cur_pc + 4u, 0);
@@ -10503,6 +10605,7 @@ static void emit_self_loop_closing_branch(JitCompilerState &jit,
 	++s_sl_blocks;
 	if (plan.n_fwd > 0) ++s_sl_diamond_blocks;
 	if (plan.segmented) ++s_sl_segmented_blocks;
+	if (sunk_cr) ++s_sl_sink_cr_blocks;
 	if (plan.kind == SL_BDNZ) ++s_sl_bdnz;
 	else if (plan.kind == SL_BC) ++s_sl_bc;
 	else ++s_sl_bdnzc;
@@ -11459,6 +11562,7 @@ bool ppc_jit_aarch64_compile_body(
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
 	vfp_spec_reset_state();
+	SlSinkCrScope sl_sink_cr_scope;
 	DivwColdScope divw_cold_scope;
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
 	IsyncColdScope isync_cold_scope;
@@ -11501,6 +11605,8 @@ bool ppc_jit_aarch64_compile_body(
 	jit_self_loop_prescan(pc, compile_insn_limit, ram, ramsize,
 	                      in_dr_emulator, in_arena_emulator, s_max_insns,
 	                      sl_plan);
+	const bool sl_sink_cr = sl_plan.active && s_sl_plan_sink_cr;
+	const uint8_t sl_sink_cr_bi = s_sl_plan_sink_cr_bi;
 
 	ra_fp_reset(jit);
 	pjit_unavail_gate_block_reset();   /* #1286/#2053: one MSR test per block */
@@ -11920,8 +12026,8 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		const bool xl_cold_tbz_near_limit =
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-		    (s_xl_cold_count > 0 &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+		    (xl_or_seq_first_hot_start() != NULL &&
+		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 		         fp_ni_cold_pending_bytes() +
 #endif
@@ -12374,11 +12480,77 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 #endif
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		{
+			bool next_is_sl_merge = false;
+			for (int fk = 0; fk < sl_pending_fwd_n; ++fk) {
+				if (sl_pending_fwd[fk].target_pc == cur_pc + 4u) {
+					next_is_sl_merge = true;
+					break;
+				}
+			}
+			if (!next_is_sl_merge && !s_log_ppcf &&
+			    insn_count < PPC_JIT_AARCH64_MAX_BLOCK_INSNS &&
+			    !(s_max_insns > 0 && n_compiled + 1 >= s_max_insns) &&
+			    try_emit_fuse_imm32(jit, op, cur_pc, i, compile_insn_limit, s_max_insns,
+			                        ram, ramsize, s_xl_fetch_page == 0xffffffffu) > 0) {
+				const uint8_t *fp1 = jit_fetch_ptr(cur_pc + 4u, ram, ramsize);
+				const uint32_t fused_op1 = fp1
+					? (((uint32_t)fp1[0] << 24) | ((uint32_t)fp1[1] << 16) |
+					   ((uint32_t)fp1[2] << 8) | fp1[3])
+					: 0u;
+				insn_code_end[insn_count - 1] = jit.emit.code_ptr;
+				gs_r24_commit_insn(jit);
+				pjit_vector_pin_audit(cur_pc, op);
+				jit_total_hit++;
+				n_compiled++;
+				cur_pc += 4;
+				if (dbg)
+					fprintf(stderr, "JIT-DBG %08x: source +%#x op=%08x (opc=%u xo=%u) [fused-imm32]\n",
+					        pc, (unsigned)(cur_pc - pc), fused_op1, fused_op1 >> 26, (fused_op1 >> 1) & 0x3ff);
+				if (jit_content_reuse_collecting && n_compiled < PPC_JIT_AARCH64_MAX_BLOCK_INSNS)
+					jit_content_reuse_words[n_compiled] = fused_op1;
+				if (jit_profile_enabled) {
+					int _mc = jit_mix_classify(fused_op1);
+					mix_cnt[_mc]++; g_compiled_mix[_mc]++;
+				}
+				if (prof_idx >= 0 && i + 1 < JIT_PROF_WORDS)
+					jit_prof_words[prof_idx][i + 1] = fused_op1;
+				if (insn_count < PPC_JIT_AARCH64_MAX_BLOCK_INSNS) {
+					insn_code_offset[insn_count] = jit.emit.code_ptr;
+					insn_code_end[insn_count] = jit.emit.code_ptr;
+					insn_ppc_pc[insn_count] = cur_pc;
+					insn_source_op[insn_count] = fused_op1;
+					insn_count++;
+				}
+				pjit_vector_pin_audit(cur_pc, fused_op1);
+				jit_total_hit++;
+				n_compiled++;
+				cur_pc += 4;
+				i += 1;
+				jit_icount_pos = n_compiled;
+				if (s_max_insns > 0 && n_compiled >= s_max_insns) {
+					lazy_flush_cr0(jit);
+					emit_epilogue_with_pc(jit, cur_pc);
+					emitted_exit = true;
+					break;
+				}
+				if (i + 1 >= compile_insn_limit)
+					reached_insn_limit = true;
+				s_live_nzcv_kind = JIT_NZCV_NONE;
+				s_live_nzcv_code_ptr = NULL;
+				s_live_mftb_code_ptr = NULL;
+				s_live_mftb_reuses = 0;
+				continue;
+			}
+		}
+#endif
 		/* Intra-block dead-CR, dead-XER[CA], and dead-FPRF lookahead: if the
 		 * current op writes CR, XER[CA], or FPSCR[FPRF] and a subsequent pure
 		 * non-faulting op in the same block/page unconditionally overwrites the
 		 * same field before any read/exit/fault, mark it dead so the store is
 		 * skipped safely. */
+		s_sl_sink_cr.armed = false;
 		s_dead_cr_mask = 0;
 		s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -12410,8 +12582,8 @@ bool ppc_jit_aarch64_compile_body(
 			     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 4096u >= 28672u) ||
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-			    (s_xl_cold_count > 0 &&
-			     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_xl_cold[0].hot_start) +
+			    (xl_or_seq_first_hot_start() != NULL &&
+			     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			         fp_ni_cold_pending_bytes() +
 #endif
@@ -12583,9 +12755,28 @@ bool ppc_jit_aarch64_compile_body(
 				compile_one_exits = true;
 				sl_handled = true;
 			} else {
+				if (s_sl_sink_cr.sunk) {
+					emit_cr_field_from_nzcv_core_pub(jit, s_sl_sink_cr.sunk_crd, s_sl_sink_cr.sunk_lt_cond);
+					if (s_live_nzcv_kind != JIT_NZCV_NONE)
+						s_live_nzcv_code_ptr = jit.emit.code_ptr;
+					s_sl_sink_cr.sunk = false;
+				}
 				++s_sl_refused_ra;
 			}
 		}
+		if (!sl_handled && s_sl_sink_cr.sunk) {
+			/* Defensive flush if a sunk compare ever reaches a non-self-loop path. */
+			emit_cr_field_from_nzcv_core_pub(jit, s_sl_sink_cr.sunk_crd, s_sl_sink_cr.sunk_lt_cond);
+			if (s_live_nzcv_kind != JIT_NZCV_NONE)
+				s_live_nzcv_code_ptr = jit.emit.code_ptr;
+			s_sl_sink_cr.sunk = false;
+		}
+		s_sl_sink_cr.armed = sl_plan.active && sl_sink_cr &&
+		    !sl_handled && !vm_data_deopt &&
+		    i == sl_plan.branch_idx - 1 &&
+		    s_vfp_spec_unfixed_mask == 0 && !lazy_cr0_valid;
+		if (s_sl_sink_cr.armed)
+			s_sl_sink_cr.target_bi = sl_sink_cr_bi;
 		s_arena_bcctr_continued = false;
 		s_arena_bcctr_ft_can_continue = false;
 		if (term_opc == 19 && ((op >> 1) & 0x3FFu) == 528u &&
@@ -12615,6 +12806,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 		if (!sl_handled && (vm_data_deopt || !compile_one(jit, op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented))) {
+			s_sl_sink_cr.armed = false;
 			s_dead_cr_mask = 0;
 			s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -12659,6 +12851,7 @@ bool ppc_jit_aarch64_compile_body(
 			/* complete stays true */
 			break;
 		}
+		s_sl_sink_cr.armed = false;
 		s_dead_cr_mask = 0;
 		s_dead_xer_ca = false;
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -12761,6 +12954,7 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		emit_vfp_nj1_cold_tail(jit);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
+		emit_seq_span_cold_tails(jit);
 		emit_xl_cold_tails(jit);
 #endif
 		emit_vfp_cold_tails(jit);

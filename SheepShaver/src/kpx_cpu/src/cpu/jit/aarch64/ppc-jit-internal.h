@@ -553,6 +553,9 @@ extern bool s_arena_bcctr_ft_allow_no_xlate;
 
 #endif
 extern int s_arena_bcctr_ft_enabled;
+extern int s_jit_arena_live_nzcv;
+extern uint64_t s_arena_live_nzcv_bclr_fused;
+extern uint64_t s_arena_live_nzcv_bcctr_fused;
 extern uint64_t s_arena_bcctr_ft_sites;
 extern bool s_arena_disp_opt_active;
 #define RSHADOW_ARENA_HITS 6
@@ -1295,6 +1298,12 @@ extern uint64_t s_xl_vec_lvx_sites , s_xl_vec_stvx_sites ,
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 extern int s_xl_seq_coalesce;
+#define NS_JIT_SEQ_SPAN_EXT_DEFAULT 1
+extern int s_xl_seq_ext;
+extern uint64_t s_xl_seq_ext_runs, s_xl_seq_ext_rmw_runs,
+                s_xl_seq_ext_update_runs, s_xl_seq_ext_ops_saved;
+extern int s_seq_cold_count;
+extern size_t s_seq_cold_est_bytes;
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -1469,10 +1478,12 @@ struct XlColdScope {
 	XlColdScope() {
 		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false;
 		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
+		s_seq_cold_count = 0; s_seq_cold_est_bytes = 0;
 	}
 	~XlColdScope() {
 		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false;
 		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
+		s_seq_cold_count = 0; s_seq_cold_est_bytes = 0;
 	}
 };
 
@@ -1501,6 +1512,18 @@ extern uint32_t s_live_nzcv_crd;
 extern uint32_t *s_live_nzcv_code_ptr;
 extern uint32_t *s_live_mftb_code_ptr;
 extern uint8_t s_live_mftb_reuses;
+struct SlSinkCrState {
+	bool armed;
+	uint8_t target_bi;
+	bool sunk;
+	uint8_t sunk_crd;
+	uint8_t sunk_lt_cond;
+};
+extern SlSinkCrState s_sl_sink_cr;
+struct SlSinkCrScope {
+	SlSinkCrScope() { s_sl_sink_cr = {}; }
+	~SlSinkCrScope() { s_sl_sink_cr = {}; }
+};
 extern uint8_t s_dead_cr_mask;
 extern bool s_jit_skip_any_armed;
 enum JitLiveCaState {
@@ -1977,6 +2000,7 @@ struct ArenaBcctrCold {
 	uint32_t  op;
 	uint32_t  bi;
 	bool      branch_if_set;
+	int       nzcv_cond;
 	int       icount_pos;
 	uint8_t   r24_saved;
 	int       dirty_n;
@@ -2175,6 +2199,7 @@ enum SeqAluKind : uint8_t {
 	SEQ_ALU_AND,
 	SEQ_ALU_OR,
 	SEQ_ALU_XOR,
+	SEQ_ALU_RLWINM,
 };
 
 #endif
@@ -2186,6 +2211,7 @@ struct SeqSpanItem {
 	uint32_t op, pc;
 	uint32_t opc, rd, ra, rb;
 	int32_t simm;
+	int32_t eff_disp;
 	uint32_t width;
 	SeqAluKind alu_kind;
 	bool is_store, is_update, sign_ext, is_fp;
@@ -2302,6 +2328,9 @@ extern void emit_arena_pin_flush(JitCompilerState &jit, bool update_gs_r24 = tru
 extern void ra_flush_nonpinned(JitCompilerState &jit);
 extern int ra_load(JitCompilerState &jit, int n);
 extern int ra_store(JitCompilerState &jit, int n);
+extern int ra_reserve_store(JitCompilerState &jit, int n);
+extern void ra_commit_store(JitCompilerState &jit, int n, int host);
+extern void emit_cr_field_from_nzcv_core_pub(JitCompilerState &jit, uint32_t crd, uint32_t lt_cond, int so_reg = -1);
 extern void ra_flush_all(JitCompilerState &jit);
 extern void ra_materialize_gpr(JitCompilerState &jit, int ppc);
 extern void emit_sfx_queue_probe(JitCompilerState &jit, int value_reg, int r4_reg, int ea_reg);
@@ -2770,6 +2799,19 @@ void jit_report_cum_blockers(void);
 extern int try_emit_seq_span_coalesce(JitCompilerState &jit, 
 	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
 	const uint8_t *ram, size_t ramsize, SeqSpanItem *out_run);
+extern void emit_seq_span_cold_tails(JitCompilerState &jit);
+extern uint32_t *seq_cold_first_hot_start(void);
+static inline uint32_t *xl_or_seq_first_hot_start(void)
+{
+	uint32_t *a = (s_xl_cold_count > 0) ? s_xl_cold[0].hot_start : NULL;
+	uint32_t *b = seq_cold_first_hot_start();
+	if (a && b) return (a < b) ? a : b;
+	return a ? a : b;
+}
+extern int try_emit_fuse_imm32(JitCompilerState &jit,
+	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap,
+	const uint8_t *ram, size_t ramsize, bool allow_cross_page);
+extern bool jit_self_loop_sink_cr_enabled(void);
 
 #endif
 
@@ -3038,6 +3080,14 @@ static inline bool jit_arena_bcctr_ft_enabled(void)
 		        s_arena_bcctr_ft_enabled, (e && *e) ? "env" : "default");
 	}
 	return s_arena_bcctr_ft_enabled == 1;
+}
+static inline bool jit_arena_live_nzcv_enabled(void)
+{
+	if (__builtin_expect(s_jit_arena_live_nzcv < 0, 0)) {
+		const char *e = getenv("NS_JIT_ARENA_LIVE_NZCV");
+		s_jit_arena_live_nzcv = (e && strcmp(e, "0") == 0) ? 0 : 1;
+	}
+	return s_jit_arena_live_nzcv == 1;
 }
 static inline bool jit_chain_arena_mismatch(uint32_t owner_pc, uint32_t target_pc)
 {
@@ -3507,6 +3557,16 @@ static inline bool jit_seq_span_coalesce_enabled(void)
 	}
 	return s_xl_seq_coalesce == 1;
 }
+static inline bool jit_seq_span_ext_enabled(void)
+{
+	if (__builtin_expect(s_xl_seq_ext < 0, 0)) {
+		const char *e = getenv("NS_JIT_SEQ_SPAN_EXT");
+		s_xl_seq_ext = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_SEQ_SPAN_EXT_DEFAULT;
+		fprintf(stderr, "[XL-SEQ-EXT] armed=%d (NS_JIT_SEQ_SPAN_EXT; %s)\n",
+		        s_xl_seq_ext, (e && *e) ? "env" : "default");
+	}
+	return s_xl_seq_ext == 1;
+}
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -3628,7 +3688,7 @@ static inline bool ns_xl_hot_cold_enabled(void)
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 static inline size_t xl_cold_pending_bytes(void)
 {
-	return s_xl_cold_est_bytes;
+	return s_xl_cold_est_bytes + s_seq_cold_est_bytes;
 }
 
 #endif
