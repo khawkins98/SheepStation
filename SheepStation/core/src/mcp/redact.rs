@@ -78,7 +78,9 @@ pub fn scrub_host_paths(input: &str) -> String {
         // host roots are recognised after any byte: the predecessor list below is a
         // heuristic for arbitrary paths and must not be the only thing guarding a home
         // directory name.
-        let after_file_scheme = ch == b'/' && input[..i].ends_with("file://");
+        let prefix = &input[..i];
+        let before_path = prefix.strip_suffix("file://").unwrap_or(prefix);
+        let after_space = prefix.ends_with(char::is_whitespace);
         let at_host_root = ch == b'/'
             && !inside_remote_url(input, i)
             && HOST_ROOTS
@@ -86,14 +88,12 @@ pub fn scrub_host_paths(input: &str) -> String {
                 .any(|root| bytes[i..].starts_with(root.as_bytes()));
         let starts_unix_path = ch == b'/'
             && (i == 0
-                || after_file_scheme
+                || after_space
+                || before_path.len() != prefix.len()
                 || at_host_root
                 || matches!(
                     bytes[i - 1],
-                    b' ' | b'\t'
-                        | b'\n'
-                        | b'\r'
-                        | b'"'
+                    b'"'
                         | b'\''
                         | b'('
                         | b'['
@@ -110,17 +110,16 @@ pub fn scrub_host_paths(input: &str) -> String {
             });
         let starts_win_path = ch.is_ascii_alphabetic()
             && (i == 0
-                || matches!(
-                    bytes[i - 1],
-                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'[' | b'='
-                ))
+                || after_space
+                || matches!(bytes[i - 1], b'"' | b'\'' | b'(' | b'[' | b'='))
             && bytes.get(i + 1) == Some(&b':')
             && matches!(bytes.get(i + 2), Some(b'\\' | b'/'));
         if starts_unix_path || starts_win_path {
             // Quotes supply a stronger boundary than punctuation inside a filename.
-            let quote = i
-                .checked_sub(1)
-                .map(|pos| bytes[pos])
+            let quote = before_path
+                .as_bytes()
+                .last()
+                .copied()
                 .filter(|c| matches!(c, b'"' | b'\''));
             let mut j = i + if starts_win_path { 3 } else { 1 };
             loop {
@@ -406,6 +405,16 @@ mod tests {
             scrub_host_paths("open /tmp/Staff Notes (os error 2)"),
             "open <redacted-path> (os error 2)"
         );
+        assert_eq!(
+            scrub_host_paths(r#"open "file:///tmp/Staff, Private Notes": missing"#),
+            r#"open "file://<redacted-path>": missing"#
+        );
+        for path in ["/旅行/Private Notes", r"C:\旅行\Private Notes"] {
+            assert_eq!(
+                scrub_host_paths(&format!("open\u{a0}{path}")),
+                "open\u{a0}<redacted-path>"
+            );
+        }
         // Unmarked prose could still be part of an extensionless filename.
         assert_eq!(
             scrub_host_paths("read /tmp/Staff Notes failed; try later"),
