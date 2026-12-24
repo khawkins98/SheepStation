@@ -10,3 +10,4 @@ pub mod mac_roman;
 pub mod native_target;
 pub mod preformat;
 pub mod prefs;
+pub mod unclassic_model;

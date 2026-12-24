@@ -659,7 +659,7 @@ pub struct VmProfile {
     pub system_disk_bytes: Option<u64>,
     // Old manifests, imports and duplicates never inherit another Mac's runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unclassic: Option<crate::unclassic_mac::Installation>,
+    pub unclassic: Option<crate::unclassic_model::Installation>,
     /// Bundle-local file name for the built-in or user-supplied host-timed startup sound.
     ///
     /// This deliberately is not a SheepShaver preference: NewSheep direct-boots Mac OS ROM and
@@ -2158,7 +2158,17 @@ pub(crate) fn import_native_system_disk(    source_path: &str,
     ))
 }
 
+#[cfg(test)]
 pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
+    create_profile_with_installer(req, || panic!("test must supply its UnClassic installer"))
+}
+
+/// The shell owns runtime verification. Defer it until the new bundle is staged so
+/// a failure uses the same identity-checked rollback as other installation errors.
+pub fn create_profile_with_installer(
+    req: &CreateVmRequest,
+    install_unclassic: impl FnOnce() -> Result<crate::unclassic_model::Installation, String>,
+) -> Result<VmProfile, String> {
     // The installer keeps the established 256 MB shape. Other memory choices are
     // admitted only after installation, when its disk ROM can be authenticated.
     if req.machine_target == "newworld" && req.ram_mb != 256 {
@@ -2453,7 +2463,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
     // install rolls back only this newly prepared bundle.
     let cleanup = crate::nvram_ownership::PreparedPath::capture(&vm_dir);
     let unclassic = if req.install_unclassic {
-        match crate::unclassic_mac::install() {
+        match install_unclassic() {
             Ok(installation) if cleanup.as_ref().is_some_and(|w| w.unchanged()) => Some(installation),
             Ok(_) => return Err("The Mac folder changed during installation. Its files have been preserved.".into()),
             Err(error) => {

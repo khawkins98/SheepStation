@@ -437,6 +437,51 @@ fn native_nvram_request() -> CreateVmRequest {
     req
 }
 
+#[test]
+fn unclassic_installation_is_staged_before_publication() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "vm::tests::unclassic_installation_is_staged_before_publication_isolated_worker",
+    );
+}
+
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn unclassic_installation_is_staged_before_publication_isolated_worker() {
+    with_temp_dir(|root| {
+        with_sheep_cli(|| {
+            let mut request = native_nvram_request();
+            request.install_unclassic = true;
+            let bundle_count = || {
+                fs::read_dir(root)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| path.extension() == Some("sheepvm".as_ref()))
+                    .count()
+            };
+            let err = create_profile_with_installer(&request, || {
+                assert_eq!(bundle_count(), 1);
+                Err("runtime unavailable".into())
+            })
+            .unwrap_err();
+            assert_eq!(err, "runtime unavailable");
+            assert_eq!(bundle_count(), 0);
+            assert!(load_manifest().is_empty());
+
+            let profile = create_profile_with_installer(&request, || {
+                Ok(crate::unclassic_model::Installation {
+                    enabled: true,
+                    token: "b".repeat(32),
+                })
+            })
+            .unwrap();
+            let saved = get_profile(&profile.id).unwrap().unclassic.unwrap();
+            assert!(saved.enabled);
+            assert_eq!(saved.token, "b".repeat(32));
+        });
+    });
+    crate::manifest_store::test_fork_control_complete();
+}
+
 fn with_sheep_cli<F: FnOnce()>(f: F) {
     let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
     std::env::set_var("NS_SHEEP_CLI", &sheep_cli);

@@ -27,7 +27,7 @@ building the frontend, run `cargo test --locked -p sheepstation-core`.
 
 | Package | Licence | Scope |
 | --- | --- | --- |
-| `sheepstation-core` | GPL-2.0-or-later | Disk formats, text codecs, preferences, launch admission and shared errors |
+| `sheepstation-core` | GPL-2.0-or-later | Disk formats, text codecs, preferences, launch admission, shared errors and UnClassic settings and approval protocol |
 | `silicon-sheep` | GPL-2.0-or-later | Tauri shell, VM orchestration and MCP binaries |
 
 Prefer GPLv2-compatible dependencies. Review the existing `zip` and `zopfli` notices when

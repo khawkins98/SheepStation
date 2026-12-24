@@ -53,7 +53,7 @@ mod codegen {
         system_architecture::{
             ArchitectureChoiceDto, NewClassicSnapshotDto, SystemArchitecturePolicyDto,
         },
-        unclassic_mac::Installation,
+        unclassic_model::Installation,
         unclassic_runtime::RuntimeStatus,
         vde_setup::{HostStatus as VdeHostStatus, LaunchReport as VdeLaunchReport},
         vm::{
@@ -2190,7 +2190,7 @@ export function invokeIpc<K extends IpcCommandName>(
             "crate::unclassic_runtime::RuntimeStatus" | "unclassic_runtime::RuntimeStatus" => {
                 return Ok("UnclassicRuntimeStatus".to_string());
             }
-            "crate::unclassic_mac::Installation" | "unclassic_mac::Installation" | "Installation" => {
+            "crate::unclassic_model::Installation" | "unclassic_model::Installation" | "Installation" => {
                 return Ok("UnclassicInstallation".to_string());
             }
             "vde_setup::HostStatus" | "crate::vde_setup::HostStatus" => {
