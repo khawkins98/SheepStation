@@ -89,7 +89,6 @@
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
 #include "adb.h"
-#include "ns_input_phase.h"
 #if defined(SHEEPSHAVER) && !defined(WIN32)
 #include "native_pointer_trace.h"
 extern void NsNativePointerTraceDrain(void);

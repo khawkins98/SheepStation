@@ -210,7 +210,7 @@ body .configuration-window .console-settings__nav {
   background: var(--ss-surface);
 }
 body .configuration-window .console-settings__nav-heading {
-  display: grid; grid-template-columns: 148px minmax(0, 1fr); padding: 4px 8px 6px;
+  display: grid; grid-template-columns: 154px minmax(0, 1fr); padding: 4px 8px 6px;
   min-height: 26px; font-size: 11px; font-weight: 500; color: var(--ss-text-muted); background: transparent;
 }
 body .configuration-window .console-settings__tab {

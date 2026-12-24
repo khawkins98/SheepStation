@@ -178,7 +178,7 @@ class RealSDL(unittest.TestCase):
         flags = optional_sdl_flags(self, libs=True)
         with tempfile.TemporaryDirectory(prefix='phase-real-sdl-') as directory:
             path = Path(directory); cpp = path / 'test.cpp'; cpp.write_text(FIXTURE)
-            build = subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+            build = subprocess.run(['c++', '-std=c++17', '-pthread', '-Wall', '-Wextra', '-Werror',
                 '-I' + str(ROOT / 'SheepShaver/src/include'), str(cpp), '-o', str(path / 'test'), *flags],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)

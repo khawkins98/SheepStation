@@ -1102,18 +1102,6 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Fast keeps Open Transport and TCP/IP enabled, but shortens the AppleTalk router-discovery cadence. It reduced that measured startup phase by about 2.7 seconds. Choose Compatible for any network where you use AppleTalk; selecting VDE does this automatically because Fast may miss a slow router.</p>
       </div>` : ""}
-      ${context.developerTools ? `<div class="form-group">
-        <label for="setting-vncserver">VNC Server</label>
-        <select class="input" id="setting-vncserver">
-          <option value="true" ${getPref("vncserver") === "true" ? "selected" : ""}>Enabled</option>
-          <option value="false" ${getPref("vncserver") !== "true" ? "selected" : ""}>Disabled</option>
-        </select>
-        <p class="ss-text-muted">Requires a developer engine built with <code>--with-vnc</code> (release builds compile without VNC).</p>
-      </div>
-      <div class="form-group">
-        <label for="setting-vncport">VNC Port</label>
-        <input type="number" class="input" id="setting-vncport" value="${escapeAttr(getPref("vncport") || "5900")}" />
-      </div>` : ""}
       ${renderPrinterSetting(context)}
       </fieldset>
       ${renderPrinterOpenPreviewSetting(vm, context)}

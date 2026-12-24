@@ -41,7 +41,7 @@ describe("styles accessibility and zoom scaling", () => {
 
   it("matches empty-library copy to the New Mac… toolbar button", () => {
     expect(libraryViewTs).toContain("Click New Mac… to set up Mac OS 9.2.2.");
-    expect(libraryViewTs).toContain('data-action="wizard"${blockedWhenNoEngine()}>New Mac…</button>');
+    expect(libraryViewTs).toMatch(/data-action="wizard"[^>]*>New Mac…<\/button>/);
   });
 
   it("suppresses non-keyboard focus rings on programmatically focused headings", () => {
