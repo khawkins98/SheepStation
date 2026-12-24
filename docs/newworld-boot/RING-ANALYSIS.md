@@ -38,7 +38,7 @@ grep -oE '50044[0-9a-f]{3}' boot.log | sort | uniq -c | sort -rn | head
 Or use the maintained tool, which symbolizes body PCs back to their routine:
 
 ```bash
-python3 SheepShaver/tools/jit-analyze.py ring [LOG]
+python3 SheepShaver/tools/diagnostics/jit-analyze.py ring [LOG]
 ```
 
 ## Rules of thumb

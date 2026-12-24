@@ -93,7 +93,7 @@ these observers. No new census is armed; an absent census is unmeasured. The exi
 this candidate, because that installer must never run a second time.
 
 Offline checks run with `make -C SheepShaver test-extfs-unit62-state` and
-`python3 SheepShaver/tools/test_shared_disk_owner.py`. The latter compiles the actual
+`python3 SheepShaver/tools/tests/test_shared_disk_owner.py`. The latter compiles the actual
 production picker, installer, status/reset/tick, complete idle service and queue
 observers against bounded synthetic RAM and documented trap results. It covers unit 62
 occupied by another driver (owner installs at a free unit, Unix labelled with it, unit

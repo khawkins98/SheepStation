@@ -305,7 +305,7 @@ interactively. The check reads only whether the binary exists and its mtime; it 
 that the creator builds or that a lane will pass.
 
 **Creator cache.** `make nvram-creator` goes through
-[`SheepShaver/tools/ns_nvram_creator_cache.py`](../SheepShaver/tools/core/ns_nvram_creator_cache.py),
+[`SheepShaver/tools/core/ns_nvram_creator_cache.py`](../SheepShaver/tools/core/ns_nvram_creator_cache.py),
 which every checkout of one user shares. Its key is a hash of the creator's tracked inputs:
 the whole `SheepStation/` tree (Rust, `Cargo.lock`, the frontend `vite build` embeds,
 `pnpm-lock.yaml`), the C++ NVRAM owners that `build.rs` compiles, and the toolchain (`rustc`,
@@ -483,8 +483,8 @@ row from the opened Special menu.
 
 To watch the golden guest in an SDL3 window, run
 `NS_SILICONSHEEP_SHOW_SDL=1 tools/gates.sh golden` from the repository root. This opt-in makes
-Console-owned emulator windows visible; it keeps the VNC server used by the installer and Console
-assertions. The golden journey streams stage output and retains the same full gate log and receipt.
+Console-owned emulator windows visible; the installer and Console assertions keep using the native console
+transport (engine-side VNC was removed in #173). The golden journey streams stage output and retains the same full gate log and receipt.
 The install stage can spend over 30 minutes copying files. Leave its window and guest input to the
 harness while it runs; manual input changes the test arm. A standalone optical profile requires an
 explicit ISO, for example `sheep boot --profile newworld-native-atapi-922 --optical /path/to/iso

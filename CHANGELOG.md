@@ -8,20 +8,22 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 ## Unreleased (towards v1.0.0)
 
+- **Credits** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). The Third-Party Acknowledgements window opens with the people and projects behind SheepStation.
+- **Sound** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). Mac OS 9 now sees one speaker. It no longer lists microphone, line-in and modem inputs that could only record silence. The optional microphone feature is unchanged.
+
+## [v1.0.0-rc.3](https://github.com/khawkins98/SheepStation/releases/tag/v1.0.0-rc.3) (2026-12-21)
+
+Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc3).
+
 - **Recommended applications** can download a verified Sheep Apps disc after installation when a trusted channel is configured. On an existing Mac, open **Software Library → Apps & Utilities → Sheep Apps**, or follow the Sheep Apps link in Help. Local discs can be selected in setup or Guest Services.
 - **Guest Services** clears temporary discs when a Mac stops, so the Library no longer reports a missing disc.
 - **Work Disk** can attach while a newly imported Mac OS 9.2.2 system is running.
 - **SheepStation Display** matches the previous default desktop tones in 32-bit color mode.
 - **Setup and resume.** The Library identifies the startup installer disc, and the import assistant explains how to recover from ambiguous or locked system partitions. Installer-boot snapshots restore the system disk in its original slot.
 - **Hosted OpenGL Preview.** Macs using a separate ROM file get startup-partition guidance in Display and Guest Tools before making changes inside Mac OS.
-
-- **Credits** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). The Third-Party Acknowledgements window opens with the people and projects behind SheepStation.
-- **Sound** ([#166](https://github.com/khawkins98/SheepStation/pull/166)). Mac OS 9 now sees one speaker. It no longer lists microphone, line-in and modem inputs that could only record silence. The optional microphone feature is unchanged.
-
 - **Virtual Memory** ([#153](https://github.com/khawkins98/SheepStation/pull/153)). Games and apps can resume compiled PowerPC code after calling host services. This speeds up Quake III Arena with Hosted OpenGL Preview and Virtual Memory on.
 - **SheepStation Display** ([#151](https://github.com/khawkins98/SheepStation/pull/151)). New Macs get accelerated 2D QuickDraw by default. Guest Tools 13 offers Hosted OpenGL Preview as an option.
 - **iMovie export** ([#152](https://github.com/khawkins98/SheepStation/pull/152)). The JIT adapts to changes in floating-point mode, reducing repeated calls to the interpreter.
-
 - **Display** ([#141](https://github.com/khawkins98/SheepStation/pull/141)). The whole desktop stays visible when you shrink the SDL3 window.
 - **Shared folders** ([#142](https://github.com/khawkins98/SheepStation/pull/142)). With MacJapanese selected on macOS, lookups distinguish names that previously collided. Shortened names keep double-byte characters intact.
 - **Exchange Disk** ([#143](https://github.com/khawkins98/SheepStation/pull/143)). Imports verify both forks and Finder type and creator before replacing the disk.

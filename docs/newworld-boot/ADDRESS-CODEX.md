@@ -228,7 +228,7 @@ fetched in real mode. [#1970](https://github.com/khawkins98/NewSheep/issues/1970
 
 > §5d "Trap-word index (A-traps)" was dropped from this file by the W2.1 migration to the
 > generated view below; the lookup itself was not lost. It survives as
-> [`SheepShaver/tools/mac-trap-name.py`](../../SheepShaver/tools/core/mac-trap-name.py), a standalone
+> [`SheepShaver/tools/core/mac-trap-name.py`](../../SheepShaver/tools/core/mac-trap-name.py), a standalone
 > A-trap-word (0xAxxx) name resolver. [`I1151-PTCH420-FILE-MAPPING-API.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1151-PTCH420-FILE-MAPPING-API.md)
 > cites this anchor by name, so it is kept (id corrected to match that citation's slug) and
 > repointed here rather than deleted -- an anchor that resolved to an unrelated table would
@@ -1704,7 +1704,7 @@ the real C++ consumer.
 The supported check is `make -C SheepShaver check-addresses-tsv` from the repository root;
 `make -C SheepShaver test-addresses-tsv` also runs the regression controls and is included in
 `test-tools-ci`. The wrapper resolves the repository from its own path, so an absolute invocation
-of `SheepShaver/tools/check-addresses-tsv.sh` works from any directory. Python 3 and a C++11
+of `SheepShaver/tools/core/check-addresses-tsv.sh` works from any directory. Python 3 and a C++11
 compiler (`c++`, `clang++`, or `g++`) are required. This checker was restored in [#1394](https://github.com/khawkins98/NewSheep/issues/1394); the
 freeze archive is historical source, not a runnable alternate installation.
 

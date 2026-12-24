@@ -112,7 +112,7 @@ and the smallest honest negative adds its own bound:
    reporting and their **zero is a non-measurement**) — see
    [`../../SheepShaver/docs/DIAGNOSTICS.md`](../../SheepShaver/docs/DIAGNOSTICS.md)
    "⛔ `[PROGRESS hwm]` measures which lane is running" and run
-   `python3 SheepShaver/tools/lane-visibility-audit.py`.
+   `python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py`.
 
 ### Why this page exists
 
@@ -257,7 +257,7 @@ pc=500f0f48`) no longer exists, so no vector-lane flag is needed or read today (
 pre-`#2210` `#1300` logs carried it).
 (3) **A guest bomb emits ZERO host-log error text.** `grep`ping for SysError / FATAL / SIGSEGV
 cannot tell a bomb from a park — only a display capture can. (`226` as a bare grep also
-false-fires on `ticks=2264`.) Use `SheepShaver/tools/ss-visual-capture.py`.
+false-fires on `ticks=2264`.) Use `SheepShaver/tools/core/ss-visual-capture.py`.
 (4) `<PREFS>` for the v02.27 arm is the built-in slot prefs **plus one `vncserver true` line** —
 `heavy-finder-v0227` has no `vncserver` key, so without it there is no frame to capture.
 

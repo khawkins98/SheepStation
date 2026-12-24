@@ -112,6 +112,7 @@ img{max-width:100%;height:auto}
 .section{padding:54px 0;border-bottom:1px solid #bbb}
 .section h2{font:normal 40px/1.1 Georgia,serif;letter-spacing:-1px;margin:0 0 22px;text-wrap:balance}
 .section h3{font-size:18px;margin:0 0 8px}
+.section h4{font-size:16px;margin:0 0 8px}
 .section p{max-width:760px}
 .columns{display:grid;grid-template-columns:1fr 1fr;gap:42px}
 .subhero{max-width:800px;padding:55px 0 25px}
@@ -137,7 +138,7 @@ details p{margin-left:20px;color:#333}
 .sitemap-list p{margin:5px 0 0;font-size:13.5px;line-height:1.45;color:#44515e}
 .sitemap-anchors{font-size:12px!important;line-height:1.55!important;color:#5c6b79!important}
 @media(max-width:860px){.sitemap-grid{grid-template-columns:1fr}}
-.independence{font-size:11px;line-height:1.6;color:#666;margin:4px 0 0;max-width:none}
+.independence{font-size:12px;line-height:1.6;color:#666;margin:4px 0 0;max-width:none}
 .footer .independence{order:3;flex-basis:100%}
 img[src$="/sheep.png"],.pixel-mascot{image-rendering:pixelated}
 .window-capture{display:block;border-radius:10px;box-shadow:0 6px 20px #00000012;outline:1px solid #0000001a}
@@ -224,7 +225,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 .compare-fine-print h3{font:normal 22px/1.2 Georgia,serif;margin:22px 0 10px;padding-top:16px;border-top:1px solid #c5d1dc}
 .bench-sources{padding-left:20px;margin:0;font-size:13px;line-height:1.55}
 .bench-sources li{margin-bottom:7px;scroll-margin-top:20px}
-.bench-ref{font-size:10px;line-height:1;vertical-align:super;font-weight:bold;text-decoration:none;margin-left:2px}
+.bench-ref{display:inline-block;min-width:24px;font-size:12px;line-height:1;vertical-align:super;font-weight:bold;text-decoration:none;text-align:center;margin-left:2px;padding:6px 0}
 .bench-ref:hover{text-decoration:underline}
 .compare-gloss{display:block;font-weight:normal;font-size:11px;color:#555;margin-top:3px;line-height:1.4}
 

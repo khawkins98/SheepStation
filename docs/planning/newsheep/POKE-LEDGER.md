@@ -2,7 +2,7 @@
 
 > **Note (2026-08-04):** 8 commit hashes cited below name pre-rewrite commits and no longer resolve. History was rewritten to strip AI-attribution trailers ([#491](https://github.com/khawkins98/NewSheep/issues/491)); content is byte-identical but every SHA changed. The hashes are kept as historical labels — prefer the `#NNN` issue and PR references. See [`docs/README.md`](../../README.md).
 
-**Live census:** `SheepShaver/tools/ss-poke-census.py --log <boot.log>` (or `--boot`) reports which ledgered pokes FIRED this boot (class + status), AUTO-FLAGS poke-shaped markers NOT in the ledger (the #18-was-unledgered failure mode), and warns on the active P-class aggregate. Use it to keep this table honest per boot.
+**Live census:** `SheepShaver/tools/diagnostics/ss-poke-census.py --log <boot.log>` (or `--boot`) reports which ledgered pokes FIRED this boot (class + status), AUTO-FLAGS poke-shaped markers NOT in the ledger (the #18-was-unledgered failure mode), and warns on the active P-class aggregate. Use it to keep this table honest per boot.
 
 > **[#373](https://github.com/khawkins98/NewSheep/issues/373) retirement correction (2026-07-26):** row 19 and the legacy
 > `HandleInterrupt(MODE_68K)` Ticks rider are now **early-boot fallbacks**, not

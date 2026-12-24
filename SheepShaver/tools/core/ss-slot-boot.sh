@@ -1378,6 +1378,38 @@ try_acquire() {  # $1 = slot number; sets SLOT/SLOTDIR/LOCKDIR on success
         epid="$(lease_get "$lease" emu_pid)"
         if ! lease_pid_alive "$wpid" && ! lease_pid_alive "$epid"; then
             log "slot$n lock is stale (owner=${owner:-missing} wrapper=$wpid emu=$epid all dead) — reclaiming"
+            # The owner above was read several forks ago. Another wrapper that read
+            # the same dead owner may have reclaimed the slot since, and removing
+            # the lock now would delete ITS claim and admit two guests to one slot.
+            # So take the owner record by rename first: rename is atomic, exactly
+            # one contender gets the dead owner's file, and a loser either finds
+            # nothing to take or finds it took a successor's record and puts it
+            # back. Only the holder of the dead owner's own record removes the lock.
+            # The claim file sits beside the lock, not inside it, so a wrapper
+            # killed here cannot leave a lock that no later rmdir can remove.
+            # NOT ESTABLISHED: a legacy ownerless lock has no record to take, so
+            # that path only re-reads the owner and keeps a (now much shorter)
+            # window; current wrappers always publish an owner.
+            [[ -z "${NS_SLOT_TEST_RECLAIM_DELAY:-}" ]] || sleep "$NS_SLOT_TEST_RECLAIM_DELAY"
+            if [[ -n "$owner" ]]; then
+                local claim="$dir/lock-reclaim.$$" taken
+                rm -f "$claim"
+                if ! mv "$lock/wrapper_pid" "$claim" 2>/dev/null; then
+                    log "slot$n: stale owner record already taken by another wrapper — not reclaiming"
+                    return 1
+                fi
+                taken="$(cat "$claim" 2>/dev/null || true)"
+                if [[ "$taken" != "$owner" ]]; then
+                    mv "$claim" "$lock/wrapper_pid" 2>/dev/null ||
+                        die "slot$n: took owner record '${taken:-missing}' of a lock reclaimed by another wrapper and could not restore it from $claim"
+                    log "slot$n: lock owner changed from $owner to ${taken:-missing} since it was read — not reclaiming"
+                    return 1
+                fi
+                rm -f "$claim"
+            elif [[ -n "$(cat "$lock/wrapper_pid" 2>/dev/null || true)" ]]; then
+                log "slot$n: ownerless lock gained an owner since it was read — not reclaiming"
+                return 1
+            fi
             rm -f "$lock/wrapper_pid"
             rmdir "$lock" 2>/dev/null || true
             if strict_mkdir "$lock"; then
@@ -2392,6 +2424,10 @@ if [[ $GUI_MODE -eq 1 && $GUI_WITH_VNC -eq 0 ]]; then
 elif [[ $GUI_WITH_VNC -eq 1 ]]; then
     log "GUI+VNC mode (#1701): VNC kept on port ${VNC_PORT:-5900+slot} AND an SDL window requested."
     log "GUI+VNC mode: window + VNC client observed together (#1849, one run); report a failure on #1701."
+    # #173 removed the engine VNC server; vncserver/vncport are retired prefs the emulator loads
+    # and ignores. The flag still selects "window without --gui's interactive prefs", so it is
+    # kept, but nothing listens on the port: say so rather than let a capture client wait on it.
+    log "WARNING: --gui-with-vnc is deprecated: the engine VNC server was removed (#173); no VNC client can attach. Capture via the native console transport."
 fi
 log "launching (timeout=${TIMEOUT}s label=$LABEL) → $BOOTLOG"
 RUN_START_EPOCH="$(date +%s)"   # lower bound for crash-report matching (below)

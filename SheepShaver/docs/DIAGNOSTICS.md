@@ -504,7 +504,7 @@ path retains cached checks/argument evaluation cost but performs no per-load
 context-clear or ring writes; no measured cost claim follows. No mapping, operand, branch or guest byte is
 changed. Observer cost and whole-emulator wiring remain UNMEASURED until a fresh
 build/live grant. The extracted production-endpoint fixture is
-`python3 SheepShaver/tools/test_actual_tail_scalar.py`; it replaces pointer
+`python3 SheepShaver/tools/tests/test_actual_tail_scalar.py`; it replaces pointer
 resolution and existing diagnostic dependencies, so it does not certify Mach
 allocation, dispatcher coverage, live fault capture or a repair.
 
@@ -1218,7 +1218,7 @@ atexit summary), these lines are the only `$AF0` record.
 Developer reference for the live diagnostics emitted by SheepShaver on macOS arm64
 (`ppc-cpu.cpp` + `jit-heartbeat.hpp`). The complete `NS_*` knob record set is
 [`DIAGNOSTIC-INDEX.md`](DIAGNOSTIC-INDEX.md); the diag-log env vars are in §"Diagnostic
-environment variables" below; the analysis tool is `SheepShaver/tools/jit-analyze.py`.
+environment variables" below; the analysis tool is `SheepShaver/tools/diagnostics/jit-analyze.py`.
 
 The default-off [#958](https://github.com/khawkins98/NewSheep/issues/958) direct-access packet spike uses
 `NS_M18_ATAPI_KIND=zip` together with `NS_M18_ATAPI_DEVICE=1` and a private writable
@@ -1240,7 +1240,7 @@ there is not yet a secondary-volume mount observable or product-level acceptance
 
 `ns_progress_hwm_record` is called from exactly TWO sites in `ppc-cpu.cpp` (they were `:31457`
 and `:32205` when this was written; **line numbers in this file DRIFT — derive them with
-`python3 SheepShaver/tools/lane-visibility-audit.py`, do not trust the digits**), both inside `if (block_observers)` guards at the **LEGACY-JIT block-entry dispatch sites**. The
+`python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py`, do not trust the digits**), both inside `if (block_observers)` guards at the **LEGACY-JIT block-entry dispatch sites**. The
 same guards carry the whole `block_observers` family: the r24 RING, the REACH latch,
 a7trace, the NR/CFM/driver censuses, wildtrap, excentry, nulltarget, `[HB]` and `ticks_guest60`.
 
@@ -1248,7 +1248,7 @@ a7trace, the NR/CFM/driver censuses, wildtrap, excentry, nulltarget, `[HB]` and 
 the legacy-JIT lane cannot report anything after `[NW-VM-SHADOW] INSTALLED`, and **its zero is a
 NON-MEASUREMENT, not a finding.** At least sixteen instruments have died to this one rule,
 rediscovered separately each time. Before quoting ANY silence across the publish, run
-`python3 SheepShaver/tools/lane-visibility-audit.py` and read the per-instrument table below;
+`python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py` and read the per-instrument table below;
 before quoting a number, arm a positive control. **The one 68k observer that does survive the
 publish unconditionally is the r24 STREAM** (`NS_DR_R24_STREAM` / `r24stream_emit`) — its
 interp-lane call site sits before the `other_scope` gate, so unlike `NS_M18_REACH` it needs no
@@ -1282,7 +1282,7 @@ taken and written down elsewhere**; the rest are silent-blindness or stale-const
    sites live in the legacy dispatch loops the publish routes away from, and the post-publish
    arena copy in the `interp` lane is gated on `if (other_scope)`. (Cited as `ppc-cpu.cpp:31464`,
    `:32212`, `:33219` when written; those numbers have since DRIFTED — resolve the current sites
-   with `python3 SheepShaver/tools/lane-visibility-audit.py`.)
+   with `python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py`.)
    **Every 68k reach measurement taken across that publish without the receipt armed is a
    NON-MEASUREMENT** — an unarmed `MISS` proves nothing. Proven same-binary, same-medium, one
    variable: receipt off reproduces a whole published "missing selectors" difference set; receipt
@@ -1376,7 +1376,7 @@ the same flag handler; code which never services the flag remains unmeasured.
 
 Use an exact live lease guard and the intended run's PID-bound RPC endpoint,
 checked on both sides of every request. Extracted production adapter/mailbox and
-native wake encoding controls live in `SheepShaver/tools/test_cpu_state_snapshot.py`.
+native wake encoding controls live in `SheepShaver/tools/tests/test_cpu_state_snapshot.py`.
 Live reachability is VERIFIED on ROM 9.0.1 / NK v02.27 x guest-authored VM on x
 a fresh private canonical Photoshop 9.2.2 clone: the Finder control at
 `b4fc81f13` returned three successive request IDs from the same CPU, depth 1,
@@ -1522,7 +1522,7 @@ cost weeks last time. Sequence:
 
 1. `NS_M18_PAGED_READ=0xADDR[:len]` (or an `NS_PROBE_PC` `[rN:SIZE]` dump) — read the
    live bytes X actually consumes.
-2. `python3 SheepShaver/tools/ss-corruption-scan.py --in DUMP --base 0xADDR` — flag
+2. `python3 SheepShaver/tools/diagnostics/ss-corruption-scan.py --in DUMP --base 0xADDR` — flag
    any byte-reversed tag/pointer/run (offline, read-only; exits non-zero on a HIGH-confidence
    hit). See `SheepShaver/tools/README-corruption-scan.md`.
 3. If flagged: confirm against an oracle (a `qemu-mondump.py` read of the same region on the
@@ -1549,7 +1549,7 @@ nothing and never writes the dump. It needs numpy.
 | `extent DUMP --controls C... --start A --len N` | The first and last byte where the victim differs from bytes all controls agree on, with both ends mod 16 | - |
 
 ```bash
-T=SheepShaver/tools/ss-ram-corruption-scan.py
+T=SheepShaver/tools/diagnostics/ss-ram-corruption-scan.py
 python3 $T splat RUN/ram-at-exit.bin            # ~20-45 s per 256 MiB dump
 python3 $T fp8 A/ram-at-exit.bin.gz B/... C/...  # >= 3 dumps turns on the recurrence filter
 python3 $T heap --stacks RUN/ram-at-exit.bin
@@ -1619,7 +1619,7 @@ every guest tick instruction or evidence of current execution by itself.
 | **Did a default-on selector resolve to the intended A/B arm?** | `CONFIG-FP resolved=...` | Read the single boot fingerprint; compare the named selector as `=0` vs `=1` before comparing trajectories. Policy table: `docs/newworld-boot/GRADUATED-SELECTORS.md`. | The legacy `gates=` field reports selected raw inputs, not profile-aware policy. Removing a variable is not an off arm on NewWorld. A resolved value proves configuration, not that the guest reached or consumed the behavior; retain a liveness control. |
 | **Which 3D route did the run select?** | `CONFIG-FP host3d=<requested>/<platform>/<resolved>` and `[ATI-HOST-3D]` | Compare the fingerprint in `last_run.log` or the SheepStation bug report's `graphics-route.txt`; use `[ATI-PRIM-SINK] host={...}` completion counters for liveness. | `inactive/none/cpu` means the authentic Rage128Ps execution path was not configured. Route selection alone does not prove that a guest submitted a supported draw. |
 | **Did host-3D work cross Restart or shutdown?** | `[ATI-HOST-3D] FATAL: pending host work crossed ...` | Treat either line as a renderer ownership failure; preserve the complete log and reproduce with the same `CONFIG-FP` route. | Normal absence is not proof that Restart occurred. The production boundary retires the owned queue first and aborts only if platform work nevertheless remains pending. |
-| **Is the binary I'm about to boot built from the CURRENT sources?** (pre-flight — run FIRST) | `tools/check-build-fresh.sh` | `SheepShaver/tools/check-build-fresh.sh` (`--fix` rebuilds) | **None by design** (mtime, lie-proof). *Skipping* it is the foot-gun: a stale binary makes wrong results read as a *logic* bug (`stale_build_struct_offsets`). NOT `make -q` — this Makefile false-STALEs a fresh binary (verified 2026-06-20). |
+| **Is the binary I'm about to boot built from the CURRENT sources?** (pre-flight — run FIRST) | `tools/check-build-fresh.sh` | `SheepShaver/tools/core/check-build-fresh.sh` (`--fix` rebuilds) | **None by design** (mtime, lie-proof). *Skipping* it is the foot-gun: a stale binary makes wrong results read as a *logic* bug (`stale_build_struct_offsets`). NOT `make -q` — this Makefile false-STALEs a fresh binary (verified 2026-06-20). |
 | **Can a long guest-owned wait be shortened for iteration?** | config `timescale 1..16`, overridden by `NS_TIME_SCALE` (default `1`) | persist `timescale 4` in the SheepShaver config, or run `NS_TIME_SCALE=4 SheepShaver/tools/ss-slot-boot.sh --profile PROFILE` | **Never truth evidence.** Values above 1 intentionally change guest-observable time across TB/DEC, VIA/OHCI, scheduled devices, HLE Time Manager/`_Microseconds`, Mac `Ticks`/wall time, and Cuda RTC. They do not multiply host input/IRQ or slot-VBL work. The slot wrapper defaults to scale 1 and `CONFIG-FP` records it. |
 | **Is low-memory `Ticks` faithful and which writer owns it?** | `NS_GUEST_CLOCK_TRACE=1` paired clock telemetry | `tools/sheep boot --profile newworld-e2e --timeout 40 --env NS_GUEST_CLOCK_TRACE=1` | Prints one `[GUEST-CLOCK]` sample per 60 host ticks with exact host monotonic time, Ticks, DEC expiries, Unix/MODE_68K/authentic-ROM counters, and owner. A timescale-1 >=10 s interval plus stable one-second samples is rate evidence; endpoint Ticks alone is not. NewWorld JIT production automatically hands off only after two paired intervals prove the signature-derived ROM producer. The authentic-instruction census lives at JIT dispatch seams: interpreter-only runs deliberately fail closed and retain the early host fallbacks. Without any flag, the latch prints one `[GUEST-CLOCK] producer-reached r24= bpc= c_dispatches= jit_s= route_bit=` line when it fires ([#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 3a): C dispatches completed before it and JIT seconds, i.e. WHEN the producer was first reached, not the OWNER claim, which follows two sampler intervals later; `route_bit=released` means generated code stopped falling back to C for it. If the latch has not fired, `[GUEST-CLOCK] WARN latch-unfired when=ready|exit|route-abandoned producer_r24= c_dispatches= probe_miss_mask= route_bit=held|abandoned|clear bound=` says so once when the route bit is given up after `bound` C dispatches, at exit (normal exit only; registered at the first 4096-dispatch check), and at READY only with `NS_READY_CPU=1` (it rides `[READY-WORK]`). The latch stays armed for C dispatches; the host writers keep owning Ticks until it fires. A latch that fires after the bit was given up prints `route_bit=abandoned-earlier`. It is a receipt, not a verdict. `NS_NW_TICK_HANDOFF=0` is recovery/A-B only and deliberately retains the old duplicate writers. |
 | **Which portable low-memory landmarks changed, and in what order?** | `NS_M18_BOOT_LADDER=1` SheepStation boot ladder | Add `--env NS_M18_BOOT_LADDER=1` to a NewWorld paged-MMU profile. | Default-off, read-only twin of `qemu-boot-ladder.py`. At most once per second, through a shared guard reached by the legacy JIT, interpreter, and sealed postpublication instruction-JIT lanes, it samples the authentic private HEAVY/68k low-memory view: `Ticks` `$16a` (long), `BootDrive` `$210` (word), `DefVCBPtr` `$352` (long), vector `$64`, VBL `$6e4`, and sanitized Pascal `CurApName` `$910`. `[BOOT-LADDER]` emits the baseline and non-`Ticks` landmark changes, carrying current Ticks as liveness; this avoids spending its 256-row lifetime cap on clock-only samples while it continues to retain final state. `SUMMARY` reports elapsed liveness, sample/change/emitted/suppressed/unreadable counts and final values. Multiple fields first seen in one sample are `order=tied`: their intra-sample order is INCONCLUSIVE; the first row is explicitly `order=baseline`. Aligned backing words are read once per field/range, but the multiword snapshot is not atomic and no sub-second ordering is claimed. The unaligned longs are assembled bytewise across aligned words. Sheep's `BootDrive` is the exact word; compare it only with the high 16 bits of QEMU ladder's raw long at `$210`. Use the ladder for sequence/landmark comparison, not wall-clock causality, address equivalence, or ownership. A zero is measured only when `readable=yes`; missing private-view samples yield `view=INCONCLUSIVE`. |
@@ -1669,13 +1669,13 @@ adapter (`FE4A`). It never accepts both opcode shapes for one profile.
 expose `+0x741e`; in that case `store_pre=0/store_post=0` means A4-at-store is inconclusive. The
 independent `$0B78` byte dump remains valid evidence about the observed value, not proof that the
 hidden store instruction itself was sampled.
-| Is a `PAGED_READ`/`PROBE_PC` memory dump byte-reversed (bswap-corrupted), not just "missing"? | `tools/ss-corruption-scan.py --in DUMP --base 0xADDR` (offline, no boot) | `python3 SheepShaver/tools/ss-corruption-scan.py --in dump.txt --base 0x10053510` | Read-only classifier only — it flags *candidate* corruption (known-tag/pointer bswap, or a run of them), it does not itself identify the writer; confirm against an oracle (a `qemu-mondump.py` read of the same region) before concluding "corrupted vs never-written". See "Corruption-first playbook" below. |
-| **Was a 68k PC REACHED? (non-perturbing, no crash risk)** | `NS_M18_REACH=0xPC[:d0,a1,sp,[0xADDR],...][;0xPC2,...]` | `NS_M18_REACH=0x5000118a:d0,a0;0xdeadbe00 SheepShaver/tools/ss-slot-boot.sh --profile <profile> --label r --timeout 50` | **⛔ NOT A POST-VM-SHADOW-PUBLISH SURVIVOR (added 2026-09-02, [#1151](https://github.com/khawkins98/NewSheep/issues/1151)).** After `[NW-VM-SHADOW] INSTALLED`, `NS_M18_REACH` only works when **`NS_M18_VM_POSTPUBLISH_RECEIPT=1`** is also armed. Its two unconditional latch sites live in the **legacy** dispatch loops the publish routes away from (cited as `ppc-cpu.cpp:31464`/`:32212` when written — those line numbers have DRIFTED; resolve them with `python3 SheepShaver/tools/lane-visibility-audit.py`); the post-publish arena copy in the `interp` lane fires only inside `ns_m18_vm_postpublish_receipt_postanchor_active()`, which is gated on `if (other_scope)` — i.e. on the receipt being enabled and past its anchor. Proven same-binary/same-medium/one-variable: receipt **off** reproduces a whole published "missing selectors" difference set; receipt **on** dissolves it, boot outcome unchanged (ledger `1151-SELECTOR-WRITERS-ABSENT`). **⛔ Every 68k reach measurement taken across the VM-shadow publish without that receipt armed is a NON-MEASUREMENT — a MISS proves nothing.** Otherwise: **near-zero-overhead reach latch** — prints `[REACH] 0xPC HIT (first obs #N, in-arena hits=K) FIELD=VAL…` or `MISS` per target at exit. Unlike `NS_PROBE_68K`, has NO per-visit register dump and does NOT crash the race-sensitive NewWorld boot. **⚠ THE `r24=leader+2` TRAP — a leader-address target systematically false-MISSes.** Arm at `leader + 2`, or use `NS_DR_R24_STREAM`. Full explanation, the same-run leader-vs-`+2` proof, and why every leader-address `MISS` is SUSPECT: [§ Hard-won caveats](#hard-won-caveats-read-before-trusting-any-output), above in this file. **Register capture (`:reglist`, D0..D7/A0..A7, plus active DR `sp` = gpr1) is r24-staleness-aware:** it fires only at a GENUINE in-arena DR dispatch (running PPC block in `0x68060000..0x6806ffff`); the captured value is the well-defined **block-entry / PRE-execution** 68k regfile, labeled `[regs @obs #M, DR-arena, pre-exec]`. At an A-line trap (e.g. `_Gestalt`) r24 goes stale during the native excursion — if a target is only ever seen there (never at an in-arena dispatch) the capture is FLAGGED `[REGS UNRELIABLE: r24-stale at native/A-trap seam …]` instead of presented as truth (refuses to lie). **To read POST-trap results, probe the NEXT 68k instruction:** e.g. `0x50001188` (the `_Gestalt` trap) captures pre-exec `D0='ppcf'`, while `0x5000118a` (next insn) captures post-trap `D0=0` (noErr), `A0=0x3` (feature word). Use semicolons to separate targets when registers are used; the bare-reachability latch (no `:reglist`) latches on any r24 match (proven non-perturbing). **Guest-memory fields (`[0xADDR]` in the field list):** capture a 4-byte guest long (big-endian) at the same in-arena staleness guard as a register field — honors the `NATMEM_EMU` 68k low-mem page so `[0x220]` (MemErr) and `[0x2a6]` (SysZone) read correctly. Example: `NS_M18_REACH=0x50049b26:a0,[0x220]`. **⛔ `in-arena hits=K` IS A SAMPLE COUNT, NOT AN EXECUTION COUNT (corrected 2026-09-04, [#1166](https://github.com/khawkins98/NewSheep/issues/1166)).** `K` increments when `r24` is observed equal to the target **at an in-arena DR dispatch boundary**, so it inherits the same block-boundary/prefetch bias as `r24` itself: sampling density varies per ADDRESS with how the JIT happens to split blocks around it. Proven by three DOMINANCE VIOLATIONS in a single run (a `bne` that can only be reached by falling through an `addq` counted 60,639 vs 26,048; two adjacent instructions differed by 2.3x) — [`I1166-REACH-COUNTS-ARE-NOT-EXECUTIONS.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1166-REACH-COUNTS-ARE-NOT-EXECUTIONS.md). **A HIT still proves reachability** — that is what the latch is for. **Do NOT** compare `hits=` between different addresses, read it as "loop iterations", or derive any per-event rate from it. ⇒ **For anything that must COUNT, use `NS_DR_R24_STREAM`** (ordered `r24` tokens, counted offline, order preserved). **LAST-iteration snapshot:** when the target is reached more than once, a second `[REACH] 0xPC LAST [LAST @obs #M, DR-arena] FIELD=VAL…` line reports the FINAL in-arena dispatch's field values — useful to see the stall state, where a first-hit-only capture shows only the first observation. |
+| Is a `PAGED_READ`/`PROBE_PC` memory dump byte-reversed (bswap-corrupted), not just "missing"? | `tools/ss-corruption-scan.py --in DUMP --base 0xADDR` (offline, no boot) | `python3 SheepShaver/tools/diagnostics/ss-corruption-scan.py --in dump.txt --base 0x10053510` | Read-only classifier only — it flags *candidate* corruption (known-tag/pointer bswap, or a run of them), it does not itself identify the writer; confirm against an oracle (a `qemu-mondump.py` read of the same region) before concluding "corrupted vs never-written". See "Corruption-first playbook" below. |
+| **Was a 68k PC REACHED? (non-perturbing, no crash risk)** | `NS_M18_REACH=0xPC[:d0,a1,sp,[0xADDR],...][;0xPC2,...]` | `NS_M18_REACH=0x5000118a:d0,a0;0xdeadbe00 SheepShaver/tools/ss-slot-boot.sh --profile <profile> --label r --timeout 50` | **⛔ NOT A POST-VM-SHADOW-PUBLISH SURVIVOR (added 2026-09-02, [#1151](https://github.com/khawkins98/NewSheep/issues/1151)).** After `[NW-VM-SHADOW] INSTALLED`, `NS_M18_REACH` only works when **`NS_M18_VM_POSTPUBLISH_RECEIPT=1`** is also armed. Its two unconditional latch sites live in the **legacy** dispatch loops the publish routes away from (cited as `ppc-cpu.cpp:31464`/`:32212` when written — those line numbers have DRIFTED; resolve them with `python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py`); the post-publish arena copy in the `interp` lane fires only inside `ns_m18_vm_postpublish_receipt_postanchor_active()`, which is gated on `if (other_scope)` — i.e. on the receipt being enabled and past its anchor. Proven same-binary/same-medium/one-variable: receipt **off** reproduces a whole published "missing selectors" difference set; receipt **on** dissolves it, boot outcome unchanged (ledger `1151-SELECTOR-WRITERS-ABSENT`). **⛔ Every 68k reach measurement taken across the VM-shadow publish without that receipt armed is a NON-MEASUREMENT — a MISS proves nothing.** Otherwise: **near-zero-overhead reach latch** — prints `[REACH] 0xPC HIT (first obs #N, in-arena hits=K) FIELD=VAL…` or `MISS` per target at exit. Unlike `NS_PROBE_68K`, has NO per-visit register dump and does NOT crash the race-sensitive NewWorld boot. **⚠ THE `r24=leader+2` TRAP — a leader-address target systematically false-MISSes.** Arm at `leader + 2`, or use `NS_DR_R24_STREAM`. Full explanation, the same-run leader-vs-`+2` proof, and why every leader-address `MISS` is SUSPECT: [§ Hard-won caveats](#hard-won-caveats-read-before-trusting-any-output), above in this file. **Register capture (`:reglist`, D0..D7/A0..A7, plus active DR `sp` = gpr1) is r24-staleness-aware:** it fires only at a GENUINE in-arena DR dispatch (running PPC block in `0x68060000..0x6806ffff`); the captured value is the well-defined **block-entry / PRE-execution** 68k regfile, labeled `[regs @obs #M, DR-arena, pre-exec]`. At an A-line trap (e.g. `_Gestalt`) r24 goes stale during the native excursion — if a target is only ever seen there (never at an in-arena dispatch) the capture is FLAGGED `[REGS UNRELIABLE: r24-stale at native/A-trap seam …]` instead of presented as truth (refuses to lie). **To read POST-trap results, probe the NEXT 68k instruction:** e.g. `0x50001188` (the `_Gestalt` trap) captures pre-exec `D0='ppcf'`, while `0x5000118a` (next insn) captures post-trap `D0=0` (noErr), `A0=0x3` (feature word). Use semicolons to separate targets when registers are used; the bare-reachability latch (no `:reglist`) latches on any r24 match (proven non-perturbing). **Guest-memory fields (`[0xADDR]` in the field list):** capture a 4-byte guest long (big-endian) at the same in-arena staleness guard as a register field — honors the `NATMEM_EMU` 68k low-mem page so `[0x220]` (MemErr) and `[0x2a6]` (SysZone) read correctly. Example: `NS_M18_REACH=0x50049b26:a0,[0x220]`. **⛔ `in-arena hits=K` IS A SAMPLE COUNT, NOT AN EXECUTION COUNT (corrected 2026-09-04, [#1166](https://github.com/khawkins98/NewSheep/issues/1166)).** `K` increments when `r24` is observed equal to the target **at an in-arena DR dispatch boundary**, so it inherits the same block-boundary/prefetch bias as `r24` itself: sampling density varies per ADDRESS with how the JIT happens to split blocks around it. Proven by three DOMINANCE VIOLATIONS in a single run (a `bne` that can only be reached by falling through an `addq` counted 60,639 vs 26,048; two adjacent instructions differed by 2.3x) — [`I1166-REACH-COUNTS-ARE-NOT-EXECUTIONS.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1166-REACH-COUNTS-ARE-NOT-EXECUTIONS.md). **A HIT still proves reachability** — that is what the latch is for. **Do NOT** compare `hits=` between different addresses, read it as "loop iterations", or derive any per-event rate from it. ⇒ **For anything that must COUNT, use `NS_DR_R24_STREAM`** (ordered `r24` tokens, counted offline, order preserved). **LAST-iteration snapshot:** when the target is reached more than once, a second `[REACH] 0xPC LAST [LAST @obs #M, DR-arena] FIELD=VAL…` line reports the FINAL in-arena dispatch's field values — useful to see the stall state, where a first-hit-only capture shows only the first observation. |
 | **What TYPE of thing is at a guest address?** (code vs data vs RD vs PEF) | **⚠ TOOL GAP — planned `NS_M18_CLASSIFY`** (named 2026-06-29, PR [#157](https://github.com/khawkins98/NewSheep/issues/157)) | Planned: `NS_M18_CLASSIFY=0xADDR` reads first 2 words and applies a magic-number decision tree. Without it, every "is this code or data?" question costs 2–4 probe boots. **Manual rules (use until tool exists):** `0xAAFE????` = MixedMode RoutineDescriptor (data blob — DECODE_TRACE will always report 0 hits); `Joy!peff` = PEF header; address in `0x50000000–0x5fffffff` = ROM; `0x68??????` = DR/MacOS.elf arena; `0x10??????` = System RAM. Read the first word with `NS_M18_PAGED_READ=ADDR:1` and check before assuming the address is executable code. **Session lesson (2026-06-29):** `0x10053af8` was assumed to be 68k code; it was a MixedMode RD — cost 4 boots to identify. | `NS_M18_PAGED_READ` (first-word check) | TOOL GAP (planned) |
 | **Does the guest NK actually TRANSLATE this EA (the full DBAT+HTAB walk KCall#1 `0x503154b8` does)?** | ⚠ **TOOL GAP — no faithful query yet** (named 2026-06-20) | owed: a query that reads `[KDP+0x320]` + the guest HTAB and walks them — do NOT wire `pml`'s hardware-BAT shadow (it diverges from the NK's `[KDP+0x320]` software table). | `NS_M18_PAGED_READ`'s IDENTITY verdict is NOT this answer. Until built, verify translation by the NK's *behavior* (DECODE_TRACE the resolve branch), not a host reproduction. |
-| What does a REAL boot do here / recover a real value? | QEMU mac99 oracle (`tools/qemu-rig.sh` + `qemu-mon.py`) | `SheepShaver/tools/qemu-rig.sh` then `python3 SheepShaver/tools/qemu-mon.py --disasm 0xADDR`; for a media-matched comparison, pre-verify an APM disk's ROM and set `QEMU_DISK_IMAGE=/path/to/disk.dsk` | **under-used.** Behavioral oracle only — never cite its MMIO addresses for our machine layer — QEMU MacIO sits at `0x80000000`, not `0xF3000000`, and its Cuda model services ticks internally without exposing VIA IFR bits to the guest, so "the guest never reads this MMIO" is a property of the model. Scope limits: [`ORACLE-STRATEGY.md`](../../docs/planning/newsheep/ORACLE-STRATEGY.md). Disk mode is `snapshot=on`, boots `-boot c`, and deliberately stamps `ROM=from-disk`: the caller must prove ROM identity before comparing ROM PCs. |
+| What does a REAL boot do here / recover a real value? | QEMU mac99 oracle (`tools/qemu-rig.sh` + `qemu-mon.py`) | `SheepShaver/tools/qemu_oracle/qemu-rig.sh` then `python3 SheepShaver/tools/qemu_oracle/qemu-mon.py --disasm 0xADDR`; for a media-matched comparison, pre-verify an APM disk's ROM and set `QEMU_DISK_IMAGE=/path/to/disk.dsk` | **under-used.** Behavioral oracle only — never cite its MMIO addresses for our machine layer — QEMU MacIO sits at `0x80000000`, not `0xF3000000`, and its Cuda model services ticks internally without exposing VIA IFR bits to the guest, so "the guest never reads this MMIO" is a property of the model. Scope limits: [`ORACLE-STRATEGY.md`](../../docs/planning/newsheep/ORACLE-STRATEGY.md). Disk mode is `snapshot=on`, boots `-boot c`, and deliberately stamps `ROM=from-disk`: the caller must prove ROM identity before comparing ROM PCs. |
 | What store/load does a REAL boot do at addr X (PPC-readable, defeats the gdbstub gap)? | QEMU TCG memwatch plugins (`tools/qemu-memwatch-plugin.c`, PC-armed variant `qemu-memwatch-arm-plugin.c`, multi-range trajectory variant `qemu-memwatch-traj-plugin.c`) | build the plugin, load via `QEMU_EXTRA_ARGS="-plugin /path.so,addrs=LO:HI[,...],access=w\|r\|rw,readregs=1,stopn=N" qemu-rig.sh`; logs `[MEMWATCH-TRAJ] seq=N st\|ld addr/old/new/pc` | NEW 2026-06-20; closes "lldb can't read PPC state through QEMU's gdbstub". Behavioral oracle caveats apply. Memory: `newsheep_qemu_memwatch_oracle`. **⚠ GOTCHA (2026-07-05, cost 2 dead-instrument boots):** the traj plugin's `qemu_plugin_outs` goes to QEMU **stdout, which is block-buffered when redirected to a file** — so if `qemu-rig.sh` leaves QEMU running (it does), the banner+hits **never flush** and you see **0 hits / no `install:` banner** even when it armed. Force the flush: route with `-D <file> -d plugin` (per-line) **or** use `stopn=N` (QEMU exits at the Nth hit → clean flush). `stopn=1` + `-trace ide_atapi_cmd_read` is the recipe for "how many disk reads before the first write to X" (leg-a/leg-b provenance). Match on `vaddr` (virtual), not physical. |
-| Who CALLED into this native PPC worker ACROSS a 68k<->PPC MixedMode switch? | QEMU MixedMode-piercing pair (`tools/qemu-rsp-ppc.py` RSP client + `tools/qemu-mmtrack-plugin.c` shadow-stack plugin) | RSP: `python3 SheepShaver/tools/qemu-rsp-ppc.py 0x500e2544` (halts, dumps GPRs; forward-step to read r24). Plugin: `QEMU_EXTRA_ARGS="-plugin /tmp/qemu-mmtrack-plugin.so -d plugin" MMTRACK_TARGET=0x500e2544 MMTRACK_ARENA_LO=0x68000000 MMTRACK_ARENA_HI=0x68100000 SheepShaver/tools/qemu-rig.sh` | NEW 2026-07-06 (born S40/[#101](https://github.com/khawkins98/NewSheep/issues/101) to name the CFM connect caller-chain into `0x500e2544`). Naive LR back-chaining dies on the synthetic `0xfe..` MixedMode returns; both pierce it FORWARD. READMEs: `SheepShaver/tools/README-rsp-ppc.md`, `README-mmtrack.md`. **⚠ CAVEATS:** (1) mmtrack arena band must span the whole emulator blob `0x68000000-0x68100000` (narrow 0x6806x core = spurious frame/insn); (2) a blob-exit `r24` can be a DATA pointer, not a code PC — validate by disasm (e.g. `0x0006fee2` = parcel-image data ptr, not a PC); (3) `qemu-rsp-ppc.py` — QEMU RESUMES on client disconnect, so relaunch per session. |
+| Who CALLED into this native PPC worker ACROSS a 68k<->PPC MixedMode switch? | QEMU MixedMode-piercing pair (`tools/qemu-rsp-ppc.py` RSP client + `tools/qemu-mmtrack-plugin.c` shadow-stack plugin) | RSP: `python3 SheepShaver/tools/qemu_oracle/qemu-rsp-ppc.py 0x500e2544` (halts, dumps GPRs; forward-step to read r24). Plugin: `QEMU_EXTRA_ARGS="-plugin /tmp/qemu-mmtrack-plugin.so -d plugin" MMTRACK_TARGET=0x500e2544 MMTRACK_ARENA_LO=0x68000000 MMTRACK_ARENA_HI=0x68100000 SheepShaver/tools/qemu_oracle/qemu-rig.sh` | NEW 2026-07-06 (born S40/[#101](https://github.com/khawkins98/NewSheep/issues/101) to name the CFM connect caller-chain into `0x500e2544`). Naive LR back-chaining dies on the synthetic `0xfe..` MixedMode returns; both pierce it FORWARD. READMEs: `SheepShaver/tools/README-rsp-ppc.md`, `README-mmtrack.md`. **⚠ CAVEATS:** (1) mmtrack arena band must span the whole emulator blob `0x68000000-0x68100000` (narrow 0x6806x core = spurious frame/insn); (2) a blob-exit `r24` can be a DATA pointer, not a code PC — validate by disasm (e.g. `0x0006fee2` = parcel-image data ptr, not a PC); (3) `qemu-rsp-ppc.py` — QEMU RESUMES on client disconnect, so relaunch per session. |
 | Is a divergence a JIT codegen bug? | `NS_JIT_VERIFY=1` (differential interp-vs-JIT) | `NS_JIT_VERIFY=1 NS_JIT_VERIFY_PC=0xLO:0xHI SheepShaver/tools/ss-slot-boot.sh --profile <profile> --label v --timeout 120` | **under-used.** EXTREMELY slow; scope with `NS_JIT_VERIFY_PC=LO:HI` (hex range; see the instrument records). Settles "JIT bug vs not" definitively. |
 | Make a storm/fault diagnosable? | clean-halt vectors (`NS_M18_HEAVY_*` vec-halt) | see the `NS_M18_HEAVY_*` knobs below | parks a wild branch cleanly (one frame, then spin) so the dispatcher probe reports exception# + faulting PC instead of a masked SIGSEGV. |
 
@@ -1953,7 +1953,7 @@ the right context (right base, right KDP, right world) before concluding. Prefer
 tools that self-report liveness (the `[DR68K] first instruction` line, the HB
 `blocks` counter, the probe's `visit=N`) and validate the reader against a known
 cell before trusting a new read. Which probe a given address needs is settled by §"Which engine
-runs your code — probe blindness" below and by `SheepShaver/tools/classify-probe-target.py`,
+runs your code — probe blindness" below and by `SheepShaver/tools/diagnostics/classify-probe-target.py`,
 which disassembles the bytes instead of guessing from the address prefix.
 
 ## JIT fast path: is this run slowed by a diagnostic?
@@ -1961,8 +1961,8 @@ which disassembles the bytes instead of guessing from the address prefix.
 **Check this before quoting any timing, CPU or instruction count from a boot.**
 
 ```sh
-SheepShaver/tools/ss-fastpath.py path/to/boot.log          # one verdict per log
-SheepShaver/tools/ss-fastpath.py --require-live boot.log   # exit 1 unless LIVE
+SheepShaver/tools/diagnostics/ss-fastpath.py path/to/boot.log          # one verdict per log
+SheepShaver/tools/diagnostics/ss-fastpath.py --require-live boot.log   # exit 1 unless LIVE
 ```
 
 Generated code jumps block to block through an inline jump cache ([#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4). Every one of
@@ -2285,7 +2285,7 @@ no 68k code ran. When no arena block is seen, the process prints
 `[DR68K] NON-MEASUREMENT: ...` at exit. `dr68k=0` then means "not observed by this lane", not
 "never started": a profile that runs 68k code outside the NewWorld arena is invisible to it.
 
-**Standing signal — `make nw-northstar`** (`SheepShaver/tools/nw-northstar.sh`): boots
+**Standing signal — `make nw-northstar`** (`SheepShaver/tools/diagnostics/nw-northstar.sh`): boots
 the all-on cluster via the slot protocol, captures this readout, and appends a
 `[NW-PROG verdict]` line. **Report-only by default** (always exits 0 — wire it into
 review/gates as an *observe* line, never a failing gate); `--gate` makes it assert the
@@ -2552,8 +2552,8 @@ NewWorld boot (2026-06-07).
 > **★ This table is DERIVED FROM SOURCE and mutation-tested as of 2026-09-03.** It was PROSE,
 > and prose was wrong: it listed `NS_M18_REACH` as a flat post-publish survivor, which
 > retroactively voided every 68k reach measurement taken across `[NW-VM-SHADOW] INSTALLED`.
-> Each instrument DECLARES its hosting in `SheepShaver/tools/lane-visibility.json`, and
-> **`python3 SheepShaver/tools/lane-visibility-audit.py`** computes the truth from
+> Each instrument DECLARES its hosting in `SheepShaver/tools/diagnostics/lane-visibility.json`, and
+> **`python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py`** computes the truth from
 > `ppc-cpu.cpp` and exits 1 on drift. Run it before quoting a silence; `--emit` regenerates
 > the table below; `--show NAME` dumps everything derived about one symbol.
 >
@@ -2568,7 +2568,7 @@ NewWorld boot (2026-06-07).
 > `r24stream_emit` has one gated `legacy-jit` site inside `r24ring_record()` and one ungated
 > `interp` site and no single boolean can say that; and it FAILS on an instrument-shaped symbol
 > that is in none of `instruments` / `not_instruments` / `unreviewed`.
-> `SheepShaver/tools/lane-visibility-audit-test.py` is the mutation harness: it re-seeds both
+> `SheepShaver/tools/tests/lane-visibility-audit-test.py` is the mutation harness: it re-seeds both
 > historical errors and 15 more, and classifies each as KILLED / SURVIVED / STRUCTURAL / BROKEN
 > — a mutation that merely breaks the script is not a caught error.
 >
@@ -2586,8 +2586,8 @@ NewWorld boot (2026-06-07).
 > on every run and must carry an `unverified` reason in the manifest.
 > listed `NS_M18_REACH` as a flat post-publish survivor, which retroactively voided every 68k
 > reach measurement taken across `[NW-VM-SHADOW] INSTALLED`. Each instrument now DECLARES its
-> hosting lanes in `SheepShaver/tools/lane-visibility.json`, and
-> **`python3 SheepShaver/tools/lane-visibility-audit.py`** derives the truth from where the call
+> hosting lanes in `SheepShaver/tools/diagnostics/lane-visibility.json`, and
+> **`python3 SheepShaver/tools/diagnostics/lane-visibility-audit.py`** derives the truth from where the call
 > sites actually are in `powerpc_cpu::execute()` and exits 1 on drift. Run it before quoting a
 > silence; run `--emit` to regenerate the per-instrument table below. It also knows about
 > `hosted_by` (an instrument with no direct call site, e.g. `NS_M18_SYSTRAJ` inside
@@ -2706,7 +2706,7 @@ a pointer read from guest memory reads through a refusing reader: `ns_m18_diag_r
 `ns_m18_bootstate_read32()` in `ppc-cpu.cpp`, or `ns_diag_guest_readable()`
 (`ns_diag_guest_span.h`) beside `ReadMacInt*`. A refusal prints a line containing `UNMEASURED`
 and `(#2588)` or `(#2582)`, and a `0xffffffff` in that dump is the refusal sentinel, not guest data.
-`SheepShaver/tools/test_exit_dump_guest_reads.py` lists every exit dump that still reaches a raw
+`SheepShaver/tools/tests/test_exit_dump_guest_reads.py` lists every exit dump that still reaches a raw
 guest read, with its class and guard; a new one fails that test until it is classified.
 
 An owner that can prove, outside its measured lane, that an exact printer must later be registered
@@ -2790,7 +2790,7 @@ A stdio lock prevents interleaved lines but does not synchronize the observed da
 > *which physical page a VA maps to at the moment it touches it*.
 >
 > **The countermeasure is a `domain` block per instrument** in
-> `SheepShaver/tools/lane-visibility.json` (manifest schema 3), with two derived-and-checked
+> `SheepShaver/tools/diagnostics/lane-visibility.json` (manifest schema 3), with two derived-and-checked
 > fields and two prose fields that are printed as UNDERIVED on every run:
 >
 > | field | checked how |
@@ -2808,8 +2808,8 @@ A stdio lock prevents interleaved lines but does not synchronize the observed da
 > to go red:**
 >
 > ```bash
-> python3 SheepShaver/tools/instrument-guard-mutation.py     # 11 cases, NOCOMPILE/KILLED/SURVIVED/BROKEN
-> python3 SheepShaver/tools/lane-visibility-audit-test.py    # 25 cases, KILLED/SURVIVED/STRUCTURAL/BROKEN
+> python3 SheepShaver/tools/diagnostics/instrument-guard-mutation.py     # 11 cases, NOCOMPILE/KILLED/SURVIVED/BROKEN
+> python3 SheepShaver/tools/tests/lane-visibility-audit-test.py    # 25 cases, KILLED/SURVIVED/STRUCTURAL/BROKEN
 > ```
 >
 > Each builds into a **fresh temp directory** — a mutation harness that does not force a rebuild
@@ -3245,7 +3245,7 @@ scripts).
 > the verification workflow — lives in [`SheepShaver/docs/DIAGNOSTICS.md` §Which tool for which
 > question](DIAGNOSTICS.md#which-tool-for-which-question).** Keep ONE matrix there;
 > the entries below are the load-bearing caveats, not a competing list. Pre-flight every boot with
-> `SheepShaver/tools/check-build-fresh.sh` (stale-build guard).
+> `SheepShaver/tools/core/check-build-fresh.sh` (stale-build guard).
 >
 > **To DISCOVER which tool exists for a question** (the full `NS_*` env-var catalog — every gate,
 > its marker, `file:line` — plus a question-keyed router), use
@@ -3272,7 +3272,7 @@ can still produce a record; pair a suspected copy with this committed-memory sna
 > | Question | Tool to NAME in the brief |
 > |---|---|
 > | Does adding/removing gate/input X advance the boot? (closed-loop, intervention-over-inference) | **`tools/ss-converge.py`** / **`tools/fleet-boot.py --ddmin`** |
-> | Where does 68k control-flow first split from the oracle? | `NS_DR_R24_STREAM` + `SheepShaver/tools/r24-pathdiff.py` / `SheepShaver/tools/ss-trajdiff.py` |
+> | Where does 68k control-flow first split from the oracle? | `NS_DR_R24_STREAM` + `SheepShaver/tools/diagnostics/r24-pathdiff.py` / `SheepShaver/tools/diagnostics/ss-trajdiff.py` |
 >
 > Full catalog: [DIAGNOSTIC-INDEX §Level 2/3](DIAGNOSTIC-INDEX.md). Rationale + the
 > "reach for these BEFORE re-booting" rule: memory `feedback_l3_tools_first`.
@@ -3282,8 +3282,8 @@ can still produce a record; pair a suspected copy with this committed-memory sna
 > single-PC probe safari** (a 2026-07-05 audit caught Q4 re-deriving a prior finding this way):
 > - 68k control-flow first-divergence: **`NS_DR_R24_STREAM=/path`** (non-wrapping 68k-PC trajectory;
 >   optionally arm at an exact common anchor with `NS_DR_R24_START_PC=0xPC` and cap with
->   `NS_DR_R24_STREAM_MAX=N`; twin of the oracle's `NS_R24_STREAM` / `NS_R24_START_PC`) → **`SheepShaver/tools/r24-pathdiff.py`**
->   (first-divergence, symbolized) or **`SheepShaver/tools/ss-trajdiff.py`+`SheepShaver/tools/landmarks/101.yaml`** (landmark
+>   `NS_DR_R24_STREAM_MAX=N`; twin of the oracle's `NS_R24_STREAM` / `NS_R24_START_PC`) → **`SheepShaver/tools/diagnostics/r24-pathdiff.py`**
+>   (first-divergence, symbolized) or **`SheepShaver/tools/diagnostics/ss-trajdiff.py`+`SheepShaver/tools/landmarks/101.yaml`** (landmark
 >   ladder, truth-protocol-guarded). Oracle side: **`tools/ss-oracle-traj.py`** (record-once/query-many).
 > - System-RAM-band 68k execution: **`NS_M18_TRACE_68K=0xLO-0xHI`** (Lane-B RAM tracer, NK-resume-safe).
 > - PC-SET reach census (did any of {PCs} run?): **`NS_M18_REACH=0xPC1[:regs],0xPC2,…`** (crash-flushed).
@@ -3448,11 +3448,11 @@ can still produce a record; pair a suspected copy with this committed-memory sna
   (value@PC) ring + zero/tiny/small/mid/msb value-class buckets — the DEC-cadence
   evidence channel. For an exact bounded sequence, use `NS_DEC_WRITE_TRACE=N`;
   QEMU's matching read-only channel is mmtrack `MMTRACK_DEC_RING=N`.
-- **QEMU differential rig** (`SheepShaver/tools/qemu-rig.sh` + `qemu-mon.py`) —
+- **QEMU differential rig** (`SheepShaver/tools/qemu_oracle/qemu-rig.sh` + `qemu-mon.py`) —
   behavioral reference oracle for NewWorld/mac99 boot (shipped 2026-06-12). Use when a
   Task-0 question is "what does the guest do on a working boot?" — answers by observation
-  instead of static RE. Invoke: `bash SheepShaver/tools/qemu-rig.sh --timeout 50` →
-  `python3 SheepShaver/tools/qemu-mon.py --sock /tmp/qemu-rig-*/mon.sock '<cmd>'`.
+  instead of static RE. Invoke: `bash SheepShaver/tools/qemu_oracle/qemu-rig.sh --timeout 50` →
+  `python3 SheepShaver/tools/qemu_oracle/qemu-mon.py --sock /tmp/qemu-rig-*/mon.sock '<cmd>'`.
   Pass `--ladder ''` to disable intermediate ladder probes; the final timeout
   stage/screenshot still runs. For a sound one-PC 68k reachability verdict, use
   `ss-oracle-reach.py`: it rebases only the canonical ROM windows
@@ -3479,7 +3479,7 @@ can still produce a record; pair a suspected copy with this committed-memory sna
   Pitfalls: archived
   [`2026-06-12 QEMU-rig journal`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-06/LEARNINGS-2026-06.md#2026-06-12--qemu-rig-bringup-five-pitfalls-to-know-before-using-it).
   First-session findings: `docs/archive/2026-06/machine/VIA-IFR-RECON.md`.
-- **MixedMode caller-chain pair** (`SheepShaver/tools/qemu-rsp-ppc.py` + `qemu-mmtrack-plugin.c`,
+- **MixedMode caller-chain pair** (`SheepShaver/tools/qemu_oracle/qemu-rsp-ppc.py` + `qemu-mmtrack-plugin.c`,
   shipped 2026-07-06) — answer "who CALLED this native worker ACROSS a 68k<->PPC MixedMode switch?"
   when naive LR back-chaining dies on the synthetic `0xfe..` MixedMode returns. Born S40/[#101](https://github.com/khawkins98/NewSheep/issues/101) to name
   the caller-chain into the ROM CFM connect worker `0x500e2544`; both pierce the switch FORWARD. The
@@ -3744,7 +3744,7 @@ NS_VNC_INPUT_TRACE=1 \
 NS_M18_RAGE128PS_FRAME_REGION_POINT=320,95 \
 NS_M18_RAGE128PS_FRAME_REGION_SELECT=transition \
 SheepShaver/e2e/.venv/bin/python3 \
-  SheepShaver/tools/ss-rage128ps-game-census.py deus-ex \
+  SheepShaver/tools/diagnostics/ss-rage128ps-game-census.py deus-ex \
   --slot 2 --fast-iteration --deus-ex-menu-action=training \
   --stage-deus-ex-retail-assets --deus-ex-training-gameplay \
   --artifact-dir SheepShaver/e2e/artifacts/deus-frame-region-example
@@ -4541,7 +4541,7 @@ dispatch hooks beside `probe68k_check`, **and** the interp-lane site beside `r24
 interp site is **load-bearing**: on the [#1151](https://github.com/khawkins98/NewSheep/issues/1151) VM-on park arm the legacy-JIT sites alone show the
 `0x5000ee58-eec8` window going silent at `t=2.5 s` of a 178 s run — which is exactly the
 "entered once, never returns" artifact that cost two lanes — while with the interp site the same
-window runs to `t=177.8 s`. Declared in `SheepShaver/tools/lane-visibility.json`.
+window runs to `t=177.8 s`. Declared in `SheepShaver/tools/diagnostics/lane-visibility.json`.
 
 `NS_M18_JSR_LEDGER_SELFTEST=1` drives the **real** recorder with synthetic tuples and prints
 `[JSR-LEDGER-SELFTEST] PASS (mask=0x0) …` in the boot log — that line is the proof the instrument is
@@ -4814,7 +4814,7 @@ all early handlers are skipped. The lane retains its first-dispatch registration
 history. Registration/rescue does not by itself make mutable CPU state race-free.
 
 Unit tested by `SheepShaver/src/machine/test_ns_dwell_work.cpp` (**64 checks**), registered in
-`SheepShaver/tools/lane-visibility.json` as `dw_record` (three sites: two legacy-JIT, one interp —
+`SheepShaver/tools/diagnostics/lane-visibility.json` as `dw_record` (three sites: two legacy-JIT, one interp —
 the lane documented to survive the VM-shadow publish). Findings:
 [`I1166-IN-DWELL-WORK.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/archive/2026-11/newworld-boot/I1166-IN-DWELL-WORK.md).
 
@@ -5964,8 +5964,8 @@ parser. This contract establishes neither Sheep backing nor VM/Finder progress.
 Normal host controls (repository root; no guest):
 
 ```sh
-python3 SheepShaver/tools/test_qemu_memwatch_pa.py -v
-python3 SheepShaver/tools/test_ss_tracedb_capture_qemu.py -v
+python3 SheepShaver/tools/tests/test_qemu_memwatch_pa.py -v
+python3 SheepShaver/tools/tests/test_ss_tracedb_capture_qemu.py -v
 ```
 
 The PA runner compiles the actual C fixture with `-Wall -Wextra -Werror` and runs
@@ -6442,7 +6442,7 @@ hardware-ADB observer. It does not enable the lifetime per-edge key trace. Send
 **same** connection that submits the transaction's genuine keyboard events. After
 its original semantic observation, send `end <transaction> <endpoint SHA256>` in
 that schema. `cancel <transaction> -` refuses without compensating input.
-`SheepShaver/tools/input_phase.py` builds controls and checks receipts; these are
+`SheepShaver/tools/diagnostics/input_phase.py` builds controls and checks receipts; these are
 observer controls, never clipboard contents or guest keyboard events.
 
 The existing VNC control owner pushes checked SDL user markers. The real SDL3

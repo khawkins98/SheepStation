@@ -264,8 +264,8 @@ texts and package metadata, not legal advice.**
   upstream (`cebix/macemu`, `kanjitalk755/macemu`). `package-release.py` (`stage_licences` and
   `--verify`) enforces this fail-closed by checking every bundled Mach-O and `otool -L` reference for
   zero `libvncserver`/`libssl`/`libcrypto` and auditing every bundled Homebrew package's SPDX
-  expression against `is_gplv2_compatible_spdx`. Local development builds that opt into `--with-vnc`
-  are not distributed and are licence-neutral.
+  expression against `is_gplv2_compatible_spdx`. `configure` no longer has a
+  `--with-vnc` option (the engine VNC server was removed in #173).
 - **Tauri `SheepStation` executable (`#2549`) — process boundary and crate/npm audit:**
   `SheepStation` is a separate macOS executable that launches `SheepShaver` (as well as `sheep` via
   bundled Python and `unar`) as child processes and communicates across OS/IPC boundaries
@@ -588,7 +588,7 @@ source-text assertion broke when the renderer moved and let a Follow Window Size
 | Gate | Runs | Catches |
 |---|---|---|
 | `pnpm test:unit` | needs `pnpm install` | the rule itself being wrong |
-| `SheepShaver/tools/test_video_mode_policy.py` (`make test-sheep`, stdlib-only) | anywhere | a renderer re-deriving the rule for itself, and the vitest suite going missing |
+| `SheepShaver/tools/tests/test_video_mode_policy.py` (`make test-sheep`, stdlib-only) | anywhere | a renderer re-deriving the rule for itself, and the vitest suite going missing |
 
 The Python check enforces two rules: every read goes straight to a policy function, **and** each
 policy call stands alone (one pref key, no `||`/`&&`/ternary, preventing combined-condition bugs).

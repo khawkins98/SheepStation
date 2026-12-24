@@ -94,9 +94,9 @@ All 11 scored runs booted on the first attempt (`boot_attempts=1`), confirmed `s
 
 ## Offline Unit, Source-Contract, and Repository Gate Receipts
 
-- `./SheepShaver/src/machine/test_display_modes` and `python3 SheepShaver/tools/test_native_display_modes.py`: `PASS`
-- `python3 SheepShaver/tools/test_video_mode_policy.py` (10 tests including standalone `add_mode` 4K/4096 filtering and compiled verbatim SDL3 transactional reopen recovery with `QuitEmulator() -> abort()`): `OK`
-- `python3 SheepShaver/tools/test_hle_guest_span.py` (32 tests), `test_video_call_context.py` (10 tests), `test_hw_cursor_color.py` (5 tests), `test_seamless_live_toggle.py` (4 tests), `test_sdl3_main_sync.py` (6 tests), `test_l5_iosurface_frame.py` (4 tests), `test_window_title.py` (20 tests): `ALL OK`
+- `./SheepShaver/src/machine/test_display_modes` and `python3 SheepShaver/tools/tests/test_native_display_modes.py`: `PASS`
+- `python3 SheepShaver/tools/tests/test_video_mode_policy.py` (10 tests including standalone `add_mode` 4K/4096 filtering and compiled verbatim SDL3 transactional reopen recovery with `QuitEmulator() -> abort()`): `OK`
+- `python3 SheepShaver/tools/tests/test_hle_guest_span.py` (32 tests), `test_video_call_context.py` (10 tests), `test_hw_cursor_color.py` (5 tests), `test_seamless_live_toggle.py` (4 tests), `test_sdl3_main_sync.py` (6 tests), `test_l5_iosurface_frame.py` (4 tests), `test_window_title.py` (20 tests): `ALL OK`
 - `./SheepShaver/e2e/.venv/bin/pytest SheepShaver/e2e/tests/test_video_same_pid_reset.py` (8 tests): `8 passed`
 - `python3 tools/env_inventory.py check-anchors` and `python3 tools/env_inventory.py check-generated` (1,161 records): `PASS`
 - `tools/gates.sh task-observer` (shared host lock, single transaction `/tmp/gates.qbKe43/invocation.json`): `PASS` (`14/14 gates`, `test-jit` `1487/1487 score=100`, `e2e-test` offline `5367 passed, 28 skipped`, host integration `34 passed`)
