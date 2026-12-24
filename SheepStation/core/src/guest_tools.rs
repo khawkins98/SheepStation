@@ -424,7 +424,7 @@ pub fn locate_bundle_dir() -> Option<PathBuf> {
     locate_bundle_dir_with(
         explicit.as_deref(),
         exe.as_deref(),
-        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("src-tauri"),
         cfg!(any(test, debug_assertions)),
     )
 }
@@ -2932,8 +2932,8 @@ pub fn inspect_ati_extension_bytes(img: &[u8]) -> AtiExtensionReport {
     inspect_ati_reader(&mut cur)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
 
     // The same synthetic DER as SheepShaver/tools/test_make_guest_tools_disc.py (FAKE_CA): a
@@ -4334,7 +4334,7 @@ pub(crate) mod tests {
         assert!(resolve_hfsplus_fork(&overflow_fork, 10, 0, &empty_map).is_err());
     }
 
-    pub(crate) fn synthetic_unclassic_disc() -> Vec<u8> {
+    pub fn synthetic_unclassic_disc() -> Vec<u8> {
         let hfs_blocks = 2048usize;
         let base = 64 * 512;
         let mut img = vec![0u8; base + hfs_blocks * 512];

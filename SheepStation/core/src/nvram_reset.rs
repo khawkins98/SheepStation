@@ -65,7 +65,7 @@ struct Plan {
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ResetResult {
+pub struct ResetResult {
     pub nonce: String,
     pub old_device: String,
     pub new_device: String,
@@ -270,7 +270,7 @@ fn profile_check(plan: &Plan, snapshot: &library::Snapshot<vm::VmProfile>) -> Re
 }
 
 /// Called only by explicit Reset/Resume. Normal consumers never invoke recovery.
-pub(crate) fn start(id: &str) -> Result<ResetResult> {
+pub fn start(id: &str) -> Result<ResetResult> {
     let bundle = vm::vm_dir_for(id);
     // Checking only leaf records does not reject a symlink at the bundle root.
     // Refuse before even creating a lease/archive through that redirected path.
@@ -379,7 +379,7 @@ pub(crate) fn start(id: &str) -> Result<ResetResult> {
 
 /// Read-only selection for an explicit user retry. Absence never initializes a
 /// device; only start(), after confirmation and custody, authorizes replacement.
-pub(crate) fn pending_nonce(id: &str) -> Result<Option<String>> {
+pub fn pending_nonce(id: &str) -> Result<Option<String>> {
     let bundle = vm::vm_dir_for(id);
     let _bundle = dir(&bundle)?;
     let path = bundle.join(MARKER);
@@ -393,7 +393,7 @@ pub(crate) fn pending_nonce(id: &str) -> Result<Option<String>> {
     Ok(Some(plan.nonce.as_str().into()))
 }
 
-pub(crate) fn resume(id: &str, nonce: &str) -> Result<ResetResult> {
+pub fn resume(id: &str, nonce: &str) -> Result<ResetResult> {
     DeviceId::parse(nonce)?;
     let bundle = vm::vm_dir_for(id);
     let _bundle = dir(&bundle)?;
@@ -596,10 +596,10 @@ fn result(plan: &Plan, archive: &Path) -> ResetResult {
         archive: archive.into(),
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! { static FAULT: std::cell::RefCell<(Option<usize>, bool, Vec<String>)> = const { std::cell::RefCell::new((None, false, Vec::new())) }; }
 fn step(name: &str) -> Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     return FAULT.with(|cell| {
         let mut f = cell.borrow_mut();
         let i = f.2.len();
@@ -612,7 +612,7 @@ fn step(name: &str) -> Result<()> {
         }
         Ok(())
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         let _ = name;
         Ok(())

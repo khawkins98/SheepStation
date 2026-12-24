@@ -3123,7 +3123,10 @@ dependencies = [
  "png 0.17.16",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
+ "url",
+ "zip",
 ]
 
 [[package]]

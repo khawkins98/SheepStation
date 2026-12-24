@@ -62,7 +62,7 @@ pub(crate) const EXCHANGE_DISK_BYTES: u64 = 256 * 1024 * 1024;pub(crate) const E
 // SheepStation/tools/generate_default_startup_chime.py; it contains no Apple or third-party sample.
 // include_bytes! makes a development build and a packaged build use the exact same reviewed bytes
 // without adding a second runtime resource lookup whose failure would silently remove the default.
-pub(crate) const DEFAULT_STARTUP_SOUND_BYTES: &[u8] =    include_bytes!("../resources/newsheep-startup-chime.wav");
+pub(crate) const DEFAULT_STARTUP_SOUND_BYTES: &[u8] =    include_bytes!("../../src-tauri/resources/newsheep-startup-chime.wav");
 // 32 MiB is about three minutes of uncompressed 44.1 kHz stereo 16-bit audio: far beyond a boot
 // chime, while still bounding what an accidental video/archive selection can copy into every VM
 // duplicate. This is a library-safety limit, not a claim about an authentic chime's duration.
@@ -989,7 +989,7 @@ pub struct ExchangeTransfer {
 pub(crate) struct MediaInspection {    path: String,
     kind: String,
     size: u64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     hfs_start: Option<u64>,
     volume: String,
     blessed_dir: u32,
@@ -1122,7 +1122,7 @@ pub fn migrate_branch_era_sheepssl(pf: &mut crate::prefs::PrefsFile) {
     }
 }
 
-pub(crate) fn make_vm_id(name: &str) -> String {
+pub fn make_vm_id(name: &str) -> String {
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -1189,7 +1189,7 @@ pub fn system_disk_file_name_for(mac_name: &str) -> String {
     file
 }
 
-pub(crate) fn display_title(name: &str) -> String {
+pub fn display_title(name: &str) -> String {
     let printable = name
         .chars()
         .map(|character| {
@@ -1221,10 +1221,10 @@ pub fn sync_profile_display_title(profile: &VmProfile) -> Result<(), String> {
 
 // Tests serialize the complete fixture lifetime so parallel `cargo test` workers cannot clear
 // another test's override and accidentally fall through to the user's real VM library (#471).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_VM_LIBRARY_SERIAL: Mutex<()> = Mutex::new(());
-#[cfg(test)]
-pub(crate) fn test_with_library_root(root: &Path, run: impl FnOnce()) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_with_library_root(root: &Path, run: impl FnOnce()) {
     let _serial = TEST_VM_LIBRARY_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     struct Reset;
     impl Drop for Reset { fn drop(&mut self) { *TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = None; } }
@@ -1236,8 +1236,8 @@ pub(crate) fn test_with_library_root(root: &Path, run: impl FnOnce()) {
 /// Run `run` with NO library override, holding the same lock as `test_with_library_root`, so a
 /// parallel test cannot install one meanwhile. For tests of the default (product) paths only;
 /// they must not write anything there.
-#[cfg(test)]
-pub(crate) fn test_without_library_override(run: impl FnOnce()) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_without_library_override(run: impl FnOnce()) {
     let _serial = TEST_VM_LIBRARY_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     assert!(TEST_DIR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     run();
@@ -1250,45 +1250,45 @@ pub(crate) fn test_without_library_override(run: impl FnOnce()) {
 // The capacity rules themselves are tested through the pure check functions with explicit
 // numbers, so faking the input here hides no capacity logic. It does NOT cover a test that
 // calls `available_space` outside a library fixture; that still reads the real disk.
-#[cfg(test)]
-pub(crate) const TEST_FIXTURE_FREE_SPACE_BYTES: u64 = 1024 * GIB;#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) const TEST_FIXTURE_FREE_SPACE_BYTES: u64 = 1024 * GIB;#[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub(crate) struct TestFreeSpaceReset;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestFreeSpaceReset {
     fn drop(&mut self) {
         *TEST_AVAILABLE_SPACE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_fixture_free_space() -> TestFreeSpaceReset {
     *TEST_AVAILABLE_SPACE.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(TEST_FIXTURE_FREE_SPACE_BYTES);
     TestFreeSpaceReset
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_MANIFEST_SAVE_ERROR: Mutex<bool> = Mutex::new(false);
 // Pretend the host has this much free space. Why: tests that build a native 9.2.2 Mac
 // hit the real free-space preflight (4 GiB disk + 0.25 GiB headroom), so they failed
 // on CI runners with ~2 GiB free even though they test something else entirely.
 // Library fixtures set it by default (test_fixture_free_space); set it only inside one,
 // which already serializes these tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_AVAILABLE_SPACE: Mutex<Option<u64>> = Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_MANIFEST_STAGE_ERROR: Mutex<Option<crate::manifest_store::CommitStage>> = Mutex::new(None);
-#[cfg(test)]
-pub(crate) fn test_manifest_stage_error(stage:Option<crate::manifest_store::CommitStage>){ *TEST_MANIFEST_STAGE_ERROR.lock().unwrap()=stage; }
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_manifest_stage_error(stage:Option<crate::manifest_store::CommitStage>){ *TEST_MANIFEST_STAGE_ERROR.lock().unwrap()=stage; }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_PRUNE_ERROR: Mutex<bool> = Mutex::new(false);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_FORCE_CLONE_ERROR: Mutex<bool> = Mutex::new(false);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_DIRECTORY_SYNC_CALL: Mutex<(usize, Option<usize>)> = Mutex::new((0, None));
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_STOP_AFTER_REMOVABLE_SIDECAR: Mutex<bool> = Mutex::new(false);
 // Explicit process-local isolation for the packaged acceptance CLI. This is not an environment
 // fallback: ordinary app startup cannot select it, and the CLI must opt in before touching VM
@@ -1387,13 +1387,13 @@ pub fn vm_library_path() -> PathBuf {
     vm_library_dir()
 }
 
-pub(crate) fn vm_library_dir() -> PathBuf {
+pub fn vm_library_dir() -> PathBuf {
     overridden_library_dir().unwrap_or_else(default_vm_library_dir)
 }
 
 /// The isolated library owns per-run side effects even in a headless acceptance process.
-pub(crate) fn overridden_library_dir() -> Option<PathBuf> {
-    #[cfg(test)]
+pub fn overridden_library_dir() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(dir) = TEST_DIR_OVERRIDE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1432,13 +1432,13 @@ pub fn require_plain_vm_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn manifest_path() -> PathBuf {    vm_library_dir().join("vms.json")
+pub fn manifest_path() -> PathBuf {    vm_library_dir().join("vms.json")
 }
 
 #[path = "profile_policy.rs"]
 mod profile_policy;
 use profile_policy::PolicyMigrationOwner;
-pub(crate) const POLICY_MARKER: &str = profile_policy::MARKER;pub(crate) fn require_no_policy_marker(bundle: &Path) -> Result<(), String> {
+pub(crate) const POLICY_MARKER: &str = profile_policy::MARKER;pub fn require_no_policy_marker(bundle: &Path) -> Result<(), String> {
     crate::nvram_ownership::require_no_full_state_transition(bundle)?;
     profile_policy::require_no_marker(bundle)
 }
@@ -1454,7 +1454,7 @@ pub(crate) type ManifestCommitError = crate::manifest_store::CommitError;
 
 // Pure reads: policy upgrades and prefs rewrites require explicit custody.
 // Unknown/corrupt libraries retain the existing poison/refusal behavior.
-pub(crate) fn load_manifest() -> ManifestSnapshot {
+pub fn load_manifest() -> ManifestSnapshot {
     let path = manifest_path();
     match crate::manifest_store::load(&path) {
         Ok(snapshot) => {
@@ -1469,7 +1469,7 @@ pub(crate) fn load_manifest() -> ManifestSnapshot {
     }
 }
 
-pub(crate) fn save_manifest_checked(vms: &ManifestSnapshot) -> Result<(), ManifestCommitError> {
+pub fn save_manifest_checked(vms: &ManifestSnapshot) -> Result<(), ManifestCommitError> {
     save_manifest_with_policy_permit(vms, None)
 }
 pub(in crate::vm) fn save_manifest_with_policy_permit(
@@ -1496,7 +1496,7 @@ pub(in crate::vm) fn save_manifest_with_policy_permit(
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if *TEST_MANIFEST_SAVE_ERROR
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -1532,7 +1532,7 @@ pub(in crate::vm) fn save_manifest_with_policy_permit(
                 }
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let fail = *TEST_MANIFEST_STAGE_ERROR.lock().unwrap();
             if fail
@@ -1570,8 +1570,8 @@ pub fn migrate_library_manifest_format() -> Result<(), String> {
     crate::manifest_store::commit(&snapshot, true, Some(&callback)).map_err(Into::into)
 }
 
-#[cfg(test)]
-pub(crate) fn save_test_manifest(profiles: &[VmProfile]) -> Result<(), String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn save_test_manifest(profiles: &[VmProfile]) -> Result<(), String> {
     let mut snapshot = load_manifest();
     *snapshot = profiles.to_vec();
     if profiles.is_empty() {
@@ -1743,7 +1743,7 @@ pub fn verify_rom(path: &str) -> Result<RomInfo, String> {
     })
 }
 
-pub(crate) fn now_timestamp() -> String {
+pub fn now_timestamp() -> String {
     format!(
         "{}",
         std::time::SystemTime::now()
@@ -1800,7 +1800,7 @@ pub(crate) fn graft_install_target(
     })
 }
 
-pub(crate) fn available_space(path: &Path) -> Result<u64, String> {    #[cfg(test)]
+pub(crate) fn available_space(path: &Path) -> Result<u64, String> {    #[cfg(any(test, feature = "test-support"))]
     if let Some(bytes) = *TEST_AVAILABLE_SPACE.lock().unwrap_or_else(|e| e.into_inner()) {
         return Ok(bytes);
     }
@@ -1991,7 +1991,7 @@ pub(crate) fn inspect_native_system_disk(path: &Path) -> Result<MediaInspection,
         path: info.path.to_string_lossy().into_owned(),
         kind: info.kind,
         size: info.size,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         hfs_start: _hfs_start,
         volume: info.volume,
         blessed_dir: info.blessed_dir,
@@ -2023,7 +2023,7 @@ pub(crate) fn inspect_exchange_disk(path: &Path) -> Result<MediaInspection, Stri
         path: info.path.to_string_lossy().into_owned(),
         kind: info.kind,
         size: info.size,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         hfs_start: _hfs_start,
         volume: info.volume,
         blessed_dir: info.blessed_dir,
@@ -2178,7 +2178,7 @@ pub(crate) fn import_native_system_disk(    source_path: &str,
     ))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
     create_profile_with_installer(req, || panic!("test must supply its UnClassic installer"))
 }
@@ -3866,7 +3866,7 @@ pub(crate) fn allocated_bytes(path: &Path) -> Result<u64, String> {    let metad
     Ok(metadata.blocks().saturating_mul(512))
 }
 
-pub(crate) fn disk_sha256(path: &Path) -> Result<String, String> {
+pub fn disk_sha256(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|e| format!("Could not read {} for verification: {}", path.display(), e))?;
     let mut digest = Sha256::new();
@@ -3888,7 +3888,7 @@ pub(crate) fn backups_dir(id: &str) -> PathBuf {    vm_dir_for(id).join("backups
 
 // Close-only release is essential when a transition descriptor is inherited:
 // LOCK_UN on any duplicate would also release the still-running child's lease.
-pub(crate) type StorageLock = crate::nvram_ownership::TransitionLease;
+pub type StorageLock = crate::nvram_ownership::TransitionLease;
 
 pub(crate) fn profile_image_references(profile: &VmProfile) -> Vec<&str> {    profile.disk_paths.iter().map(String::as_str)
         .chain(profile.system_disk.as_deref()).chain(profile.exchange_disk.as_deref())
@@ -3904,7 +3904,7 @@ pub(crate) fn require_reference_not_foreign_in(id: &str, path: &Path, profiles: 
     }
     Ok(())
 }
-pub(crate) fn require_reference_not_foreign(id: &str, path: &Path) -> Result<(), String> {
+pub fn require_reference_not_foreign(id: &str, path: &Path) -> Result<(), String> {
     let profiles: ManifestSnapshot = crate::manifest_store::load(&manifest_path()).map_err(|e| e.to_string())?;
     require_reference_not_foreign_in(id, path, &profiles)
 }
@@ -3925,7 +3925,7 @@ pub(crate) fn require_profile_references_local_in(profile: &VmProfile, profiles:
     }
     Ok(())
 }
-pub(crate) fn require_profile_references_local(profile: &VmProfile) -> Result<(), String> {
+pub fn require_profile_references_local(profile: &VmProfile) -> Result<(), String> {
     let profiles: ManifestSnapshot = crate::manifest_store::load(&manifest_path()).map_err(|e| e.to_string())?;
     require_profile_references_local_in(profile, &profiles)
 }
@@ -3934,7 +3934,7 @@ pub(crate) fn require_profile_references_local(profile: &VmProfile) -> Result<()
 // Admit only this profile's declared disk, then retain the actual inode flock
 // through set_len/sync. This closes cross-profile resize while another concrete
 // owner holds the image, including an immutable dependency outside VM bundles.
-pub(crate) fn resize_declared_disk(id: &str, path: &Path, size_gb: f64) -> Result<(), String> {
+pub fn resize_declared_disk(id: &str, path: &Path, size_gb: f64) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let _storage = lock_storage(id)?;
@@ -3978,10 +3978,10 @@ pub(crate) fn require_storage_admission(id: &str) -> Result<(), String> {    cra
     }
     Ok(())
 }
-pub(crate) fn lock_storage(id: &str) -> Result<StorageLock, String> {
+pub fn lock_storage(id: &str) -> Result<StorageLock, String> {
     require_storage_admission(id)?;
     let lease=StorageLock::acquire(&vm_dir_for(id)).map_err(|e|format!("Another storage transition is active or ownership cannot be validated: {e}"))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     TEST_STORAGE_ACQUIRED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() { hook(); }
     });
@@ -3993,7 +3993,7 @@ pub(crate) fn lock_storage(id: &str) -> Result<StorageLock, String> {
 pub(crate) fn lock_local_storage(id: &str) -> Result<crate::nvram_ownership::LocalStorageGuard, String> {    require_storage_admission(id)?;
     let owner = crate::nvram_ownership::LocalStorageGuard::acquire(&vm_dir_for(id))
         .map_err(|e| format!("Another local storage operation is active or ownership cannot be validated: {e}"))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     TEST_STORAGE_ACQUIRED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() { hook(); }
     });
@@ -4001,11 +4001,11 @@ pub(crate) fn lock_local_storage(id: &str) -> Result<crate::nvram_ownership::Loc
     owner.validate().map_err(|e| e.to_string())?;
     Ok(owner)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_lock_local_storage(id: &str) -> Result<crate::nvram_ownership::LocalStorageGuard, String> {
     lock_local_storage(id)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_STORAGE_ACQUIRED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
@@ -4017,7 +4017,7 @@ pub(crate) fn finish_local_storage<T>(owner: crate::nvram_ownership::LocalStorag
     }
 }
 
-pub(crate) fn find_host_tool(name: &str) -> Option<PathBuf> {
+pub fn find_host_tool(name: &str) -> Option<PathBuf> {
     for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         let candidate = Path::new(directory).join(name);
         if candidate.is_file() {
@@ -4128,8 +4128,8 @@ pub fn delete_profile(id: &str) -> Result<(), String> {
 }
 
 
-#[cfg(test)]
-pub(crate) fn write_test_script(path: &Path, body: &str) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn write_test_script(path: &Path, body: &str) {
     use std::io::Write;
     let tmp = path.with_extension("tmp-write");
     {
@@ -4149,6 +4149,9 @@ pub(crate) fn write_test_script(path: &Path, body: &str) {
     }
     panic!("test script stayed ETXTBSY: {}", path.display());
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_fixtures;
 
 #[cfg(test)]
 #[path = "vm/tests.rs"]

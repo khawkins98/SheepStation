@@ -230,7 +230,7 @@ pub fn preflight_newclassic(
 /// `NS_PK_DISK_RW=1` attaches read-write. The caller must have taken the pre-session snapshot
 /// first (`vm::take_newclassic_snapshot`). No exchange disk, work disks or native NVRAM handoff
 /// is attached: New Classic has no device models to serve them (PK-14).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_newclassic_boot_command(
     emulator: &str,
     system_disk: &str,
@@ -238,6 +238,7 @@ pub fn build_newclassic_boot_command(
     env_vars: Option<&HashMap<String, String>>,
 ) -> Result<Command, String> {
     build_newclassic_boot_command_with_transport(
+        std::process::id(),
         emulator,
         system_disk,
         vm_dir,
@@ -249,6 +250,7 @@ pub fn build_newclassic_boot_command(
 }
 
 pub fn build_newclassic_boot_command_with_transport(
+    console_owner_pid: u32,
     emulator: &str,
     system_disk: &str,
     vm_dir: &Path,
@@ -258,6 +260,7 @@ pub fn build_newclassic_boot_command_with_transport(
     boot_flock: Option<&crate::ns_flock::BootFlockLease>,
 ) -> Result<Command, String> {
     crate::native_launcher::build_direct_managed_command(
+        console_owner_pid,
         Path::new(emulator),
         NEWCLASSIC_PROFILE,
         vm_dir,

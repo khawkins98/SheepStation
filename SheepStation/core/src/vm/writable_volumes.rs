@@ -210,7 +210,7 @@ pub fn create_work_disk(id: &str, name: &str, size_mb: u64) -> Result<VmProfile,
     create_work_disk_with_lock(id, name, size_mb, &storage_lock)
 }
 
-pub(crate) fn create_work_disk_with_lock(
+pub fn create_work_disk_with_lock(
     id: &str,
     name: &str,
     size_mb: u64,
@@ -366,7 +366,7 @@ pub fn materialize_writable_image(
     )
 }
 
-pub(crate) fn materialize_writable_image_with_lock(
+pub fn materialize_writable_image_with_lock(
     id: &str,
     source_path: &str,
     kind: &str,
@@ -515,7 +515,7 @@ pub(super) fn add_writable_volume(
 pub fn replace_writable_volume(id: &str, record: &WritableVolume) -> Result<VmProfile, String> {
     replace_writable_volume_checked(id, record).map_err(Into::into)
 }
-pub(crate) fn replace_writable_volume_checked(
+pub fn replace_writable_volume_checked(
     id: &str,
     record: &WritableVolume,
 ) -> Result<VmProfile, ManifestCommitError> {
@@ -552,7 +552,7 @@ pub fn forget_writable_volume(
     forget_writable_volume_with_lock(id, path, delete_image, &storage_lock)
 }
 
-pub(crate) fn forget_writable_volume_with_lock(
+pub fn forget_writable_volume_with_lock(
     id: &str,
     path: &str,
     delete_image: bool,
@@ -603,7 +603,7 @@ pub fn prune_session_only_volumes(id: &str) -> Result<VmProfile, String> {
     prune_session_only_volumes_with_lock(id, &storage_lock)
 }
 
-pub(crate) fn prune_session_only_volumes_with_lock(
+pub fn prune_session_only_volumes_with_lock(
     id: &str,
     _storage_lock: &StorageLock,
 ) -> Result<VmProfile, String> {
@@ -629,7 +629,7 @@ pub(crate) fn prune_session_only_volumes_with_lock(
 
 /// Remove one detached session-only volume record and its bundle-owned image.
 /// Deliberately refuses to remove persistent (`session_only == false`) volumes.
-pub(crate) fn remove_session_only_volume_with_lock(
+pub fn remove_session_only_volume_with_lock(
     id: &str,
     path: &str,
     _storage_lock: &StorageLock,

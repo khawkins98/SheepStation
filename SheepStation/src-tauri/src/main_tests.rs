@@ -4357,6 +4357,7 @@ fn sdl3_transport_commands_set_managed_env_and_omit_siliconsheep_console_and_pre
         )
         .unwrap(),
         crate::system_architecture::build_newclassic_boot_command_with_transport(
+            crate::acceptance_cli::console_owner_pid(),
             "/bin/SheepShaver",
             "/tmp/s.dsk",
             dir,

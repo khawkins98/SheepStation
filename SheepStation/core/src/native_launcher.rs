@@ -452,6 +452,7 @@ pub fn preflight_newclassic(emulator: &Path, system: &str) -> Result<(), String>
 /// settings, media env vars, direct FD custody, and zero intermediate shell wrappers.
 #[allow(clippy::too_many_arguments)]
 pub fn build_direct_managed_command(
+    console_owner_pid: u32,
     emulator: &Path,
     profile_name: &str,
     vm_dir: &Path,
@@ -563,7 +564,7 @@ pub fn build_direct_managed_command(
             merged.insert("NS_CONSOLE_MANAGED".into(), "1".into());
             merged.insert(
                 "NS_CONSOLE_OWNER_PID".into(),
-                crate::acceptance_cli::console_owner_pid().to_string(),
+                console_owner_pid.to_string(),
             );
             merged.insert("NS_SDL_HIDE_WINDOW".into(), "0".into());
             if !window_title.is_empty() {
@@ -661,6 +662,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let vars = HashMap::from([("NS_SHEEP_BOOT_NO_TOKEN".to_string(), "0".to_string())]);
         let cmd = build_direct_managed_command(
+            std::process::id(),
             Path::new("/bin/SheepShaver"),
             "newworld-native-product-v0228",
             &dir,
@@ -801,6 +803,7 @@ mod tests {
         // Installer launch: optical on device 0 (atapi-disk@0), target disk on device 1 (slave).
         // NS_M18_ATAPI_DEVICE must NOT be set, otherwise ATAPI collides with the target on slot 1.
         let installer = build_direct_managed_command(
+            std::process::id(),
             Path::new("/bin/SheepShaver"),
             "newworld-native-product-v0228",
             &dir,
@@ -834,6 +837,7 @@ mod tests {
 
         // Installed + optical launch: system disk on device 0, optical CD on device 1.
         let installed = build_direct_managed_command(
+            std::process::id(),
             Path::new("/bin/SheepShaver"),
             "newworld-native-product-v0228",
             &dir,

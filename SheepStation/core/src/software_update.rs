@@ -104,9 +104,9 @@ pub fn load_receipt(vm_dir: &Path) -> Result<Option<ScheduleReceipt>, String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! { static PUBLICATION_FAULT: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) }; }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn publication_fault(stage: &str) -> std::io::Result<()> {
     if PUBLICATION_FAULT.with(|f| *f.borrow() == Some(stage)) {
         Err(std::io::Error::other(format!("injected receipt {stage}")))
@@ -125,21 +125,21 @@ pub fn save_receipt(vm_dir: &Path, receipt: &ScheduleReceipt) -> Result<(), Stri
     use std::os::unix::fs::OpenOptionsExt;
     let mut created = false;
     let mut publish = || -> std::io::Result<()> {
-        #[cfg(test)] publication_fault("create")?;
+        #[cfg(any(test, feature = "test-support"))] publication_fault("create")?;
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         created = true;
-        #[cfg(test)] publication_fault("write")?;
+        #[cfg(any(test, feature = "test-support"))] publication_fault("write")?;
         file.write_all(&body)?;
         file.write_all(b"\n")?;
-        #[cfg(test)] publication_fault("file-sync")?;
+        #[cfg(any(test, feature = "test-support"))] publication_fault("file-sync")?;
         file.sync_all()?;
-        #[cfg(test)] publication_fault("rename")?;
+        #[cfg(any(test, feature = "test-support"))] publication_fault("rename")?;
         std::fs::rename(&tmp, &path)?;
         // Rename visibility is not durable publication. A failed directory sync must not
         // authorize a byte write or let a guest run past an uncertain recovery barrier.
-        #[cfg(test)] publication_fault("dir-open")?;
+        #[cfg(any(test, feature = "test-support"))] publication_fault("dir-open")?;
         let dir = std::fs::File::open(vm_dir)?;
-        #[cfg(test)] publication_fault("dir-sync")?;
+        #[cfg(any(test, feature = "test-support"))] publication_fault("dir-sync")?;
         dir.sync_all()
     };
     let result = publish();
@@ -261,7 +261,7 @@ pub fn next_receipt(prev: &ScheduleReceipt, outcome: &EditOutcome, disk: &str, n
 }
 
 /// Run `read` or `disable` on `image` via pure-Rust `guest_su_editor`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn run_tool(action: &str, image: &Path) -> EditOutcome {
     if action == "disable" {
         let prep = match crate::guest_su_editor::transaction(image, "prepare", None) {
@@ -356,7 +356,7 @@ pub fn recover_before_start(id: &str, lease: &crate::vm::StorageLock) -> Result<
             std::fs::File::open(receipt_path(&vm_dir)).and_then(|f| f.sync_all())
                 .and_then(|_| {
                     let dir = std::fs::File::open(&vm_dir)?;
-                    #[cfg(test)] publication_fault("dir-sync")?;
+                    #[cfg(any(test, feature = "test-support"))] publication_fault("dir-sync")?;
                     dir.sync_all()
                 }).map_err(|e| e.to_string())?;
         }

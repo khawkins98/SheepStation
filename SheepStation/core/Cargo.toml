@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 url = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+sha1 = "0.10"
 dirs = "6"
 md-5 = "0.10"
 png = "0.17"
@@ -20,6 +21,7 @@ serde_json = "1"
 [features]
 unclassic-dev = []
 mcp-dev-tools = []
+ui-test = []
 # Only the shell's dev-dependency opts into fixtures shared across test binaries.
 test-support = []
 

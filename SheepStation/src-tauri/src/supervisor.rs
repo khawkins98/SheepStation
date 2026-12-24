@@ -631,6 +631,7 @@ pub(crate) fn build_newworld_boot_command_with_transport(
     validate_newworld_env_vars(env_vars)?;
     let profile_name = selected_product_profile(false, env_vars)?;
     native_launcher::build_direct_managed_command(
+        crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
@@ -693,6 +694,7 @@ pub(crate) fn build_native_newworld_command_with_transport(
     let slave = target.or(exchange);
     let slave_removable = exchange.is_some();
     native_launcher::build_direct_managed_command(
+        crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
@@ -907,6 +909,7 @@ pub(crate) fn build_newworld_persistent_boot_command_with_transport(
     let profile_name = selected_product_profile(false, env_vars)?;
     let bootpath = ofci_bootpath(partition);
     native_launcher::build_direct_managed_command(
+        crate::acceptance_cli::console_owner_pid(),
         Path::new(emulator),
         profile_name,
         vm_dir,
@@ -3131,6 +3134,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                     .map_err(|detail| format!("Cannot start in New Classic: {detail}"))?;
             }
             system_architecture::build_newclassic_boot_command_with_transport(
+                crate::acceptance_cli::console_owner_pid(),
                 &emulator,
                 system,
                 &vm_dir,

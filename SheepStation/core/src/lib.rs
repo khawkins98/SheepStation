@@ -43,3 +43,16 @@ pub mod unclassic_runtime;
 pub mod staging;
 #[cfg(target_os = "macos")]
 pub mod host_power;
+pub mod full_state;
+pub mod guest_tools;
+pub mod machine_type;
+pub mod manifest_store;
+pub mod native_launcher;
+pub mod newclassic_snapshot;
+pub mod nvram_ownership;
+pub mod nvram_reset;
+pub mod ram_policy;
+pub mod software_update;
+pub mod system_architecture;
+pub mod vm;
+pub mod volumes;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::fs;
 use std::fs::File;
 #[path = "manifest_fs.rs"]
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 const LIMIT: u64 = 16 * 1024 * 1024;
 #[derive(Debug)]
-pub(crate) enum CommitError {
+pub enum CommitError {
     BeforePublish(String),
     Conflict(String),
     VisibleIndeterminate(String),
@@ -28,10 +28,10 @@ pub(crate) enum CommitError {
 impl CommitError {
     // A conflict can mean another writer already references a prepared object.
     // Only a definite prepublication failure permits guarded local rollback.
-    pub(crate) fn preserve_preparation(&self) -> bool {
+    pub fn preserve_preparation(&self) -> bool {
         !matches!(self, Self::BeforePublish(_))
     }
-    pub(crate) fn is_visible(&self) -> bool {
+    pub fn is_visible(&self) -> bool {
         matches!(self, Self::VisibleIndeterminate(_))
     }
 }
@@ -189,7 +189,7 @@ fn read_raw_using(io: &Access, path: &Path) -> Result<Raw, CommitError> {
         incarnations,
     })
 }
-pub(crate) struct Snapshot<P> {
+pub struct Snapshot<P> {
     profiles: Vec<P>,
     read_error: Option<String>,
     base_projection: BTreeMap<String, Value>,
@@ -270,7 +270,7 @@ impl<P> Snapshot<P> {
         }
     }
 
-    pub(crate) fn into_profiles(self) -> Vec<P> {
+    pub fn into_profiles(self) -> Vec<P> {
         self.profiles
     }
 }
@@ -448,7 +448,7 @@ fn with_commit_lock_using<T>(
 }
 // Indexed seams surround real filesystem effects. They exist only in tests;
 // subprocess exits exercise dropped custody without pretending to simulate power loss.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct EffectFault {
     target: Option<usize>,
@@ -456,11 +456,11 @@ struct EffectFault {
     hit: bool,
     trace: Vec<String>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static EFFECT_FAULT: std::cell::RefCell<Option<EffectFault>> = const { std::cell::RefCell::new(None) };
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_effects<T>(
     target: Option<usize>,
     crash: bool,
@@ -486,7 +486,7 @@ pub(crate) fn test_effects<T>(
     (result, fault.trace, fault.hit)
 }
 fn effect(path: &Path, stage: &str) -> Result<(), CommitError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     EFFECT_FAULT.with(|slot| {
         let mut state = slot.borrow_mut();
         if let Some(f) = state.as_mut() {
@@ -555,7 +555,7 @@ fn preserve_original_using(io: &Access, parent: &Path, bytes: &[u8]) -> Result<(
     sync_directory_using(io, &dir)
 }
 
-pub(crate) const PENDING_NAME: &str = ".library-commit.pending";
+pub const PENDING_NAME: &str = ".library-commit.pending";
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct FileIdentity {
@@ -884,7 +884,7 @@ fn settle_using(io: &Access, path: &Path, nonce: &str) -> Result<(), CommitError
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum CommitStage {
+pub enum CommitStage {
     BeforePrepare,
     BeforeRename,
     AfterRename,
@@ -1122,7 +1122,7 @@ fn commit_with_lock_using<P: Serialize + DeserializeOwned>(
     Ok(())
 }
 
-pub(crate) fn load<P: Serialize + DeserializeOwned>(
+pub fn load<P: Serialize + DeserializeOwned>(
     path: &Path,
 ) -> Result<Snapshot<P>, CommitError> {
     load_using(&Access::default(), path)
@@ -1261,7 +1261,7 @@ pub(crate) fn with_commit_lock<T>(
 ) -> Result<T, CommitError> {
     with_commit_lock_using(&Access::default(), parent, operation)
 }
-pub(crate) fn require_settled(parent: &Path) -> Result<(), CommitError> {
+pub fn require_settled(parent: &Path) -> Result<(), CommitError> {
     require_settled_using(&Access::default(), parent)
 }
 pub(crate) fn settle(path: &Path, nonce: &str) -> Result<(), CommitError> {
@@ -1278,7 +1278,7 @@ pub(crate) fn settle_anchored(library_fd: i32, nonce: &str) -> Result<(), Commit
     let io = Access::anchored(library_fd).map_err(before)?;
     settle_using(&io, &io.library_path().join("vms.json"), nonce)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn read_raw(path: &Path) -> Result<Raw, CommitError> {
     read_raw_using(&Access::default(), path)
 }
@@ -1287,8 +1287,8 @@ fn read_raw(path: &Path) -> Result<Raw, CommitError> {
 // unrelated parallel tests' correctly close-only creation/storage leases. Start
 // these controls after a fresh exec so only their own descriptors are present.
 // This isolates the test; it does not serialize CI or change production leases.
-#[cfg(test)]
-pub(crate) fn test_run_isolated_fork_control(test: &str) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_run_isolated_fork_control(test: &str) {
     let run = random_token().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -1314,8 +1314,8 @@ pub(crate) fn test_run_isolated_fork_control(test: &str) {
     );
     print!("{}", String::from_utf8_lossy(&output.stdout));
 }
-#[cfg(test)]
-pub(crate) fn test_fork_control_complete() {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_fork_control_complete() {
     let run = std::env::var("NS_LIBRARY_FORK_CONTROL_RUN")
         .expect("fork control must run through its actual self-exec wrapper");
     println!("\nLIBRARY-FORK-CONTROL-DONE:{run}");
@@ -1324,12 +1324,12 @@ pub(crate) fn test_fork_control_complete() {
 // The child is paused before exec, while CLOEXEC descriptors still exist in
 // its fork copy. Only async-signal-safe read/write run in that child. This
 // controls the real kernel lifetime window rather than depending on test load.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct TestPausedForkChild {
     channel: std::os::unix::net::UnixStream,
     worker: Option<std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TestPausedForkChild {
     pub(crate) fn finish(mut self) {
         self.channel.write_all(b"release").unwrap();
@@ -1340,7 +1340,7 @@ impl TestPausedForkChild {
         );
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestPausedForkChild {
     fn drop(&mut self) {
         let _ = self.channel.write_all(b"release");
@@ -1349,7 +1349,7 @@ impl Drop for TestPausedForkChild {
         }
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_child_paused_after_fork(parent: &Path) -> TestPausedForkChild {
     let owner = CommitLock::acquire(&Access::default(), parent).unwrap();
     assert!(
@@ -1368,7 +1368,7 @@ pub(crate) fn test_child_paused_after_fork(parent: &Path) -> TestPausedForkChild
     drop(owner);
     paused
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_pause_fork_child() -> TestPausedForkChild {
     use std::os::unix::process::CommandExt;
     let (channel, child) = std::os::unix::net::UnixStream::pair().unwrap();

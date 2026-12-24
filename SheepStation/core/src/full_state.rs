@@ -517,10 +517,10 @@ extern "C" {
 #[derive(Debug)]
 struct FullStateSession {
     handle: u64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fault: Option<Box<TestFault>>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 struct TestFault {
     target: Option<usize>,
@@ -529,7 +529,7 @@ struct TestFault {
     tamper: Option<(usize, std::path::PathBuf, std::path::PathBuf)>,
     tampered: Option<(std::path::PathBuf, Vec<u8>)>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 unsafe extern "C" fn actual_restore_fault(
     stage: *const libc::c_char,
     context: *mut libc::c_void,
@@ -568,11 +568,11 @@ impl FullStateSession {
     fn from_handle(handle: u64) -> Self {
         Self {
             handle,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fault: None,
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn acquire_fault(
         library: &File,
         id: &str,
@@ -716,7 +716,7 @@ mod tests {
             // producer (including the interval before its next exec).
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug")
+            let directory = std::env::current_exe().unwrap().parent().unwrap()
                 .join(format!("full-state-fixture-{}-{stamp}", std::process::id()));
             std::fs::create_dir(&directory).unwrap();
             let output = directory.join("producer");

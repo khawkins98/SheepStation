@@ -21,7 +21,7 @@ struct PreparedFact {
     link_target: Option<PathBuf>,
 }
 type PreparedInventory = std::collections::BTreeMap<PathBuf, PreparedFact>;
-pub(crate) struct PreparedPath {
+pub struct PreparedPath {
     held: File,
     path: PathBuf,
     entries: PreparedInventory,
@@ -65,7 +65,7 @@ impl PreparedPath {
         walk(path, &mut entries)?;
         Ok(entries)
     }
-    pub(crate) fn capture(path: &Path) -> Option<Self> {
+    pub fn capture(path: &Path) -> Option<Self> {
         let held = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -87,7 +87,7 @@ impl PreparedPath {
             None
         }
     }
-    pub(crate) fn unchanged(&self) -> bool {
+    pub fn unchanged(&self) -> bool {
         let Ok(held) = self.held.metadata() else {
             return false;
         };
@@ -235,7 +235,7 @@ pub(crate) struct LocalStorageGuard {
     owned: bool,
     creator_pid: libc::pid_t,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static LOCAL_RELEASE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -301,7 +301,7 @@ impl LocalStorageGuard {
         if !self.owned_by_current_process() {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if LOCAL_RELEASE_FAILURE.with(|failure| failure.get()) {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
@@ -330,7 +330,7 @@ impl Drop for LocalStorageGuard {
         }
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_local_release_failure(fail: bool) {
     LOCAL_RELEASE_FAILURE.with(|failure| failure.set(fail));
 }
@@ -574,7 +574,7 @@ pub(crate) fn write_creation_records(dir: &Path, journal: &CreationJournal) -> i
     create_record(&dir.join("identity.json"), &journal.identity)
 }
 impl TransitionLease {
-    pub(crate) fn owns_bundle(&self, bundle: &Path) -> io::Result<()> {
+    pub fn owns_bundle(&self, bundle: &Path) -> io::Result<()> {
         self.validate_path()?;
         if self.0.path != bundle.join(".storage.lock") {
             return Err(invalid("NVRAM transition lease belongs to another bundle"));
@@ -660,7 +660,7 @@ impl TransitionLease {
         Ok(())
     }
 }
-pub(crate) const FULL_STATE_MARKER: &str = ".storage-transition.pending";
+pub const FULL_STATE_MARKER: &str = ".storage-transition.pending";
 pub(crate) fn require_no_full_state_transition(bundle: &Path) -> Result<(), String> {
     for name in [FULL_STATE_MARKER, crate::nvram_reset::MARKER] {
         match std::fs::symlink_metadata(bundle.join(name)) {

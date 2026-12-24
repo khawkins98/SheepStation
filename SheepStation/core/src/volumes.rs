@@ -1338,7 +1338,7 @@ pub fn hfs_list(guest_dir: &str, home: &Path) -> Result<Vec<HfsEntry>, String> {
 /// Create a folder on the mounted volume.
 ///
 /// A test fixture only: the native tree copy creates product folders from its host tree.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn hfs_mkdir(guest_dir: &str, home: &Path) -> Result<(), String> {
     std::fs::create_dir(mounted_path(home, guest_dir)?).map_err(|e| {
         format!(

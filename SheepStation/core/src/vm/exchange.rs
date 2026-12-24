@@ -362,7 +362,7 @@ pub(super) fn pending_removable_import_path(id: &str) -> PathBuf {
 }
 
 pub(super) fn sync_vm_directory(id: &str, boundary: &str) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let mut state = TEST_DIRECTORY_SYNC_CALL.lock().unwrap();
         state.0 += 1;
@@ -650,7 +650,7 @@ pub fn import_removable_disk_image(
         };
         write_pending_removable_import(id, &provenance)?;
         recovery_published = true;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if *TEST_STOP_AFTER_REMOVABLE_SIDECAR.lock().unwrap() {
             return Err("injected stop after removable-import recovery publication".to_string());
         }

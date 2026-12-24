@@ -21,9 +21,9 @@ pub(super) fn copy_or_clone(
     {
         let src_c = CString::new(src.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
         let dst_c = CString::new(dst.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let force_clone_error = *TEST_FORCE_CLONE_ERROR.lock().unwrap();
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let force_clone_error = false;
         if !force_clone_error && unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
             return Ok("copy-on-write clone".to_string());
@@ -106,7 +106,7 @@ pub fn list_disk_backups(id: &str) -> Result<Vec<DiskBackup>, String> {
 }
 
 pub(super) fn prune_disk_backups(id: &str) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if *TEST_PRUNE_ERROR.lock().unwrap() {
         return Err("injected backup cleanup failure".to_string());
     }

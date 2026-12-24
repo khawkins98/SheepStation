@@ -1,32 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use sheepstation_core::{
-    emulator_locator, engine_identity, staging_ops, vde_setup, printer, snapshots, app_updater, bug_report, guest_services, guest_settings, mac_pointer, sheepvm_import, media_health, media_devices, unclassic_runtime,
-    apm, boot_admission, error, guest_su_editor, hfs_classic, hfs_receipt, mac_roman,
-    media_ops, native_target, ns_flock, preformat, prefs, shutdown_watch, unclassic_model,
+    apm, app_updater, boot_admission, bug_report, console_frame, emulator_locator, engine_identity,
+    error, full_state, guest_services, guest_settings, guest_tools, hfs_classic, hfs_receipt,
+    mac_pointer, mac_roman, machine_type, manifest_store, mcp, media_devices, media_health,
+    media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_ownership,
+    nvram_reset, prefs, printer, ram_policy, rpc_client, sheepvm_import, shutdown_watch, snapshots,
+    software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime,
+    vde_setup, volumes,
 };
 
-use sheepstation_core::{console_frame, mcp, rpc_client};
 mod unclassic;
 mod unclassic_mac;
-mod vm;
-mod nvram_ownership;
 mod nvram_cli;
-mod nvram_reset;
-mod manifest_store;
-mod full_state;
-mod native_launcher;
-mod volumes;
-mod system_architecture;
-mod machine_type;
-mod ram_policy;
-mod newclassic_snapshot;
-mod software_update;
-mod guest_tools;
+// Keep the supervisor-dependent worker tests in this executable so their
+// existing --exact self-exec names continue to select the same tests.
+mod vm {
+    pub use sheepstation_core::vm::*;
+    #[cfg(test)]
+    mod tests;
+}
 mod dock_emblem;
 mod acknowledgements;
 mod ipc_codegen;
-#[allow(dead_code)]
 mod supervisor;
 mod acceptance_cli;
 mod commands;
