@@ -103,12 +103,18 @@ What it does not establish:
 
 A normal start never arms the adoption and never reads the VCB queue. The unit
 fixture covers adoption, both forks open after adoption, every refusal above,
-retry, invalidation and three mutation controls. It starts from a hand-built
-restored state, not an executed save and restore: the loader hook and the unmount
-clear are covered only by source wiring assertions. The stub is compared only at
-adoption; later deletes run it unverified, as for a mounted binding. Nothing live
-has been run for this path. A live Mac OS 9.2.2 save, restore and delete run is
-still required.
+retry, invalidation and three mutation controls. The fixture starts from a
+hand-built restored state. Its unmount check covers source wiring only. The
+stub is compared only at adoption. Later deletes run it unverified, as for a
+mounted binding.
+
+The [live restore test](../../SheepShaver/e2e/run_extfs_restore.py) exercises
+the loader through a real save and restore. At `0cace0d0` on Mac OS 9.2.2,
+ROM v02.28, VM on, 256 MiB, coherent memory and a private clone of the W3
+`quake3-installed.dsk` fixture, guest `PBHDelete` returned `-47` while the data
+fork was open. The host file retained its contents. After close, the same
+delete returned `0`, removed the file and left the control file intact. This
+run did not compare the two memory views or exercise Photoshop Save.
 
 The lookup stub owns initialized output slots on the guest stack instead of the
 shared `fsReturn` scratch area. It restores the stack and returns a completion
