@@ -50,9 +50,25 @@ pub(crate) const R100_IDENTITY_ENV: &str = "NS_EXPERIMENTAL_ATI_R100_IDENTITY";
 pub(crate) const R100_NDRV_ENV: &str = "NS_EXPERIMENTAL_ATI_R100_NDRV";
 pub(crate) const SHEEPSTATION_DISPLAY_ENV: &str = "NS_SHEEPSTATION_DISPLAY";
 pub(crate) const SHEEPSTATION_DISPLAY_ACCEL_ENV: &str = "NS_SHEEPSTATION_DISPLAY_ACCEL";
-pub(crate) fn scrub_inherited_sheepstation_display_env(cmd: &mut Command) {
-    cmd.env_remove(SHEEPSTATION_DISPLAY_ENV)
-        .env_remove(SHEEPSTATION_DISPLAY_ACCEL_ENV);
+pub(crate) fn set_child_session_env(
+    cmd: &mut Command,
+    resolved: Option<&HashMap<String, String>>,
+) {
+    // Managed commands already carry the saved adapter. Scrubbing it unconditionally
+    // boots a different device and leaves the snapshot incompatible with its own VM.
+    // Dropping the explicit snapshot path silently turns Resume into a cold boot.
+    // None of these settings may fall back to the login shell.
+    for key in [
+        SHEEPSTATION_DISPLAY_ENV,
+        SHEEPSTATION_DISPLAY_ACCEL_ENV,
+        "NS_RESTORE_SNAPSHOT",
+    ] {
+        if let Some(value) = resolved.and_then(|vars| vars.get(key)) {
+            cmd.env(key, value);
+        } else {
+            cmd.env_remove(key);
+        }
+    }
 }
 
 pub(crate) fn apply_newworld_graphics_env(
@@ -3252,9 +3268,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     };
     cmd.env_remove("NS_STATION_INBOX");
     cmd.env_remove(HOSTED_OPENGL_ENV);
-    scrub_inherited_sheepstation_display_env(&mut cmd);
-    // Managed restores are supplied by the app-owned launch arguments, never the login shell.
-    cmd.env_remove("NS_RESTORE_SNAPSHOT");
+    set_child_session_env(&mut cmd, env_vars.as_ref());
     if let Some(session) = &guest_services {
         let session = session.lock().map_err(|e| e.to_string())?;
         cmd.env("NS_STATION_INBOX", session.path.display().to_string());
