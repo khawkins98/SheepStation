@@ -3116,6 +3116,9 @@ dependencies = [
 name = "sheepstation-core"
 version = "1.0.0"
 dependencies = [
+ "dirs",
+ "libc",
+ "md-5",
  "serde",
  "serde_json",
  "sha2",

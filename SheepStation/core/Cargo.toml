@@ -7,6 +7,13 @@ workspace = "../src-tauri"
 publish = false
 
 [dependencies]
+dirs = "6"
+md-5 = "0.10"
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 serde_json = "1"
+
+[features]
+# Only the shell's dev-dependency opts into fixtures shared across test binaries.
+test-support = []

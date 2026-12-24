@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import libraryActionsTs from "../library/library-actions.ts?raw";
 import libraryViewTs from "../library/library-view.ts?raw";
 import appStoreTs from "../state/app-store.ts?raw";
-import rustWatch from "../../src-tauri/src/shutdown_watch.rs?raw";
+import rustWatch from "../../core/src/shutdown_watch.rs?raw";
 import {
   FORCE_STOP_NOTE,
   GENERIC_STALL_COPY,

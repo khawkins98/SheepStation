@@ -1,7 +1,7 @@
 /**
  * #3013 Part 2: what the app says when a Shut Down it asked for has not powered the Mac off.
  *
- * Technical: the supervisor's `get_shutdown_watch` (src-tauri/src/shutdown_watch.rs) reports
+ * Technical: the supervisor's `get_shutdown_watch` (core/src/shutdown_watch.rs) reports
  * when this run's Shut Down was requested and, from lines the emulator already prints, whether
  * Mac OS 9's "Software Update Engine" was seen running since. Mac OS 9.2.2 enables a weekly
  * Software Update check at first boot; while its Engine runs, a confirmed Shut Down clears the

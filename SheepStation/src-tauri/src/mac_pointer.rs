@@ -248,33 +248,13 @@ pub fn open_mac_pointer(path: &Path) -> Result<MacPointerOpenResult, String> {
 mod tests {
     use super::*;
 
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new(prefix: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "{}-{}-{}",
-                prefix,
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use sheepstation_core::test_support::TempDir;
 
     fn with_temp_lib(f: impl FnOnce(&Path)) {
         let tmp = TempDir::new("ss-mac-pointer");
-        let lib = tmp.0.join("library");
+        let lib = tmp.path().join("library");
         fs::create_dir_all(&lib).unwrap();
-        crate::vm::test_with_library_root(&lib, || f(&tmp.0));
+        crate::vm::test_with_library_root(&lib, || f(tmp.path()));
     }
 
     fn sample_request() -> crate::vm::CreateVmRequest {
