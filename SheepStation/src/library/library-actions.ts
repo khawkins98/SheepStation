@@ -870,7 +870,7 @@ export async function handleFileDrop(paths: string[]): Promise<void> {
     const diskExtensions = new Set([".dsk", ".img", ".hfv", ".image"]);
     const cdExtensions = new Set([".iso", ".toast", ".cdr", ".dmg"]);
 
-    if (basename.endsWith("_prefs") || basename.includes("sheepshaver_prefs") || basename.includes("prefs")) {
+    if (classified.kind === "prefs") {
       try {
         const name = basename.replace("_prefs", "").replace(".", " ") || "Imported Mac";
         await invoke("import_from_prefs", { prefsPath: path, name: `Imported: ${name}` });

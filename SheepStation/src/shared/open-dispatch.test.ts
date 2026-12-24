@@ -22,6 +22,20 @@ function makeDeps(overrides: Partial<OpenDispatchDeps> = {}): OpenDispatchDeps {
 }
 
 describe("classifyOpenedPath", () => {
+  it("does not mistake media whose name mentions prefs for a settings file", () => {
+    // Regression: any name containing "prefs" was imported as SheepShaver settings.
+    for (const name of ["Photoshop Prefs Fix.iso", "prefs.dmg", "My Prefs Backup.dsk", "Preferences.toast"]) {
+      expect(classifyOpenedPath(`/Users/alice/${name}`).kind, name).toBe("media");
+    }
+    expect(classifyOpenedPath("/Users/alice/sheepshaver_prefs.iso").kind).toBe("media");
+  });
+
+  it("still recognises real settings file names", () => {
+    for (const name of [".sheepshaver_prefs", "prefs", "MacOS9_prefs", ".sheepshaver_prefs.bak"]) {
+      expect(classifyOpenedPath(`/Users/alice/${name}`).kind, name).toBe("prefs");
+    }
+  });
+
   it("distinguishes .sheepstation pointers, .sheepvm bundles, prefs, and disk images", () => {
     expect(classifyOpenedPath("/Users/alice/Mac 9.sheepstation")).toEqual({
       kind: "pointer",
