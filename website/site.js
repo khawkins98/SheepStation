@@ -212,6 +212,8 @@ if(decks.length||coverflows.length){
  let lbIndex=0;
  let lbTitle='';
  let lbTrigger=null;
+ let lbOnStep=null;
+ let lbOnClose=null;
  let touchStartX=null;
  let touchStartY=null;
 
@@ -259,6 +261,7 @@ if(decks.length||coverflows.length){
    if(lbSlides.length<2)return;
    lbIndex=(lbIndex+delta+lbSlides.length)%lbSlides.length;
    renderLb();
+   lbOnStep?.(lbIndex);
   };
   lbDialog.querySelector('.ss-lb-close').addEventListener('click',()=>lbDialog.close());
   lbDialog.querySelector('.ss-lb-prev').addEventListener('click',()=>stepLb(-1));
@@ -286,17 +289,25 @@ if(decks.length||coverflows.length){
    touchStartY=null;
    if(Math.abs(dx)>44&&Math.abs(dx)>Math.abs(dy)*1.2)stepLb(dx<0?1:-1);
   },{passive:true});
-  lbDialog.addEventListener('close',()=>{if(lbTrigger)lbTrigger.focus();});
+  lbDialog.addEventListener('close',()=>{
+   const onClose=lbOnClose;
+   lbOnStep=null;
+   lbOnClose=null;
+   onClose?.();
+   if(lbTrigger)lbTrigger.focus();
+  });
   lbDialog._render=renderLb;
   return lbDialog;
  }
 
- function openLightbox(slides,index,title,trigger){
+ function openLightbox(slides,index,title,trigger,hooks={}){
   const dlg=ensureLightbox();
   lbSlides=slides;
   lbIndex=index;
   lbTitle=title;
   lbTrigger=trigger||null;
+  lbOnStep=hooks.onStep||null;
+  lbOnClose=hooks.onClose||null;
   dlg._render();
   if(typeof dlg.showModal==='function'){dlg.showModal();}
   else{window.open(slides[index].url,'_blank','noopener');}
@@ -344,23 +355,60 @@ if(decks.length||coverflows.length){
    });
   };
 
-  deck._select=update;
-  prevBtn?.addEventListener('click',()=>update(idx-1));
-  nextBtn?.addEventListener('click',()=>update(idx+1));
+  const autoplayMs=Number(deck.dataset.deckAutoplay||0);
+  const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+  let manual=false;
+  let paused=false;
+  let timer=null;
+
+  const clearTimer=()=>{
+   if(timer!==null){clearInterval(timer);timer=null;}
+  };
+  const startTimer=()=>{
+   if(!autoplayMs||slides.length<2||manual||paused||reducedMotion.matches||document.hidden||lbDialog?.open)return;
+   clearTimer();
+   timer=setInterval(()=>{
+    if(manual||paused||reducedMotion.matches||document.hidden||lbDialog?.open){clearTimer();return;}
+    update(idx+1);
+   },autoplayMs);
+  };
+  const selectManual=(nextIdx)=>{
+   manual=true;
+   clearTimer();
+   update(nextIdx);
+  };
+  const openDeckLightbox=(trigger)=>{
+   clearTimer();
+   openLightbox(slides,idx,title,trigger,{
+    onStep:(nextIdx)=>{selectManual(nextIdx);},
+    onClose:()=>{startTimer();}
+   });
+  };
+
+  deck._select=selectManual;
+  prevBtn?.addEventListener('click',()=>selectManual(idx-1));
+  nextBtn?.addEventListener('click',()=>selectManual(idx+1));
   tabBtns.forEach((b,k)=>{
    const target=b.dataset.deckIndex!==undefined?Number(b.dataset.deckIndex):k;
-   b.addEventListener('click',()=>update(target));
+   b.addEventListener('click',()=>selectManual(target));
   });
-  zoomBtn?.addEventListener('click',()=>openLightbox(slides,idx,title,zoomBtn));
+  zoomBtn?.addEventListener('click',()=>openDeckLightbox(zoomBtn));
   if(stageEl){
-   stageEl.addEventListener('click',()=>openLightbox(slides,idx,title,stageEl));
+   stageEl.addEventListener('click',()=>openDeckLightbox(stageEl));
    stageEl.addEventListener('keydown',event=>{
-    if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,idx,title,stageEl);}
-    else if(event.key==='ArrowLeft'&&slides.length>1){event.preventDefault();update(idx-1);}
-    else if(event.key==='ArrowRight'&&slides.length>1){event.preventDefault();update(idx+1);}
+    if(event.key==='Enter'||event.key===' '){event.preventDefault();openDeckLightbox(stageEl);}
+    else if(event.key==='ArrowLeft'&&slides.length>1){event.preventDefault();selectManual(idx-1);}
+    else if(event.key==='ArrowRight'&&slides.length>1){event.preventDefault();selectManual(idx+1);}
    });
   }
+  if(autoplayMs&&slides.length>1){
+   deck.addEventListener('pointerenter',()=>{paused=true;clearTimer();});
+   deck.addEventListener('pointerleave',()=>{paused=false;startTimer();});
+   document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimer();else startTimer();});
+   reducedMotion.addEventListener?.('change',()=>{if(reducedMotion.matches)clearTimer();else startTimer();});
+  }
   update(0);
+  startTimer();
  });
 
  document.querySelectorAll('[data-deck-jump]').forEach(link=>{
