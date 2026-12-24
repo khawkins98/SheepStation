@@ -63,6 +63,8 @@
 #include <sys/types.h>
 #include <stdint.h>
 
+#include "pict.h"
+
 static ssize_t CompressUsingRLE(uint8_t *row, uint16_t uncmpLength, uint8_t *outBuf, size_t bufSize)
 {
 	int byteCountLength = 1 + (uncmpLength > 250);
@@ -155,6 +157,15 @@ static ssize_t CompressUsingRLE(uint8_t *row, uint16_t uncmpLength, uint8_t *out
 
 ssize_t ConvertRGBAToPICT(uint8_t *buf, unsigned long bufSize, uint8_t *rgbaPixels, uint16_t width, uint16_t height)
 {
+	// Refuse before anything is sized from the dimensions.  bytesPerRow below
+	// is 16-bit, so width * 4 wrapped for width >= 16384 and the per-row stack
+	// arrays were then smaller than the 4 * width bytes the row loop writes
+	// (host stack overflow from a wide clipboard image).  Widths 4096..16383
+	// did not wrap but set the rowBytes flag bits, giving the guest a
+	// malformed PICT.  A zero dimension would make the arrays zero-length.
+	if (width == 0 || height == 0 || width > PICT_MAX_WIDTH || height > PICT_MAX_HEIGHT)
+		return -1;
+
 	unsigned long initialSize = (10	/* size + rect */ +
 								 6	/* initial opcodes */ +
 								 24	/* header */ +

@@ -40,11 +40,22 @@ BOOTPClient bootp_clients[NB_ADDR];
 
 static const uint8_t rfc1533_cookie[] = { RFC1533_COOKIE };
 
-static BOOTPClient *get_new_addr(struct in_addr *paddr)
+static BOOTPClient *get_new_addr(struct in_addr *paddr, const uint8_t *macaddr)
 {
     BOOTPClient *bc;
     int i;
 
+    /* A client that already holds a lease gets the same address again.
+       Leases are never released, so taking a fresh slot on every
+       DHCPDISCOVER (each guest restart or retransmit in one process) used up
+       all NB_ADDR slots, after which DHCP went silent; it also made the
+       OFFER name a different address than the ACK, which find_addr() takes
+       from the client's first slot. */
+    for(i = 0; i < NB_ADDR; i++) {
+        if (bootp_clients[i].allocated &&
+            !memcmp(macaddr, bootp_clients[i].macaddr, 6))
+            goto found;
+    }
     for(i = 0; i < NB_ADDR; i++) {
         if (!bootp_clients[i].allocated)
             goto found;
@@ -145,9 +156,11 @@ static void bootp_reply(struct bootp_t *bp)
 
     if (dhcp_msg_type == DHCPDISCOVER) {
     new_addr:
-        bc = get_new_addr(&daddr.sin_addr);
-        if (!bc)
+        bc = get_new_addr(&daddr.sin_addr, client_ethaddr);
+        if (!bc) {
+            m_free(m);  /* the reply mbuf was already taken above */
             return;
+        }
         memcpy(bc->macaddr, client_ethaddr, 6);
     } else {
         bc = find_addr(&daddr.sin_addr, bp->bp_hwaddr);
@@ -235,6 +248,22 @@ static void bootp_reply(struct bootp_t *bp)
 void bootp_input(struct mbuf *m)
 {
     struct bootp_t *bp = mtod(m, struct bootp_t *);
+
+    /* bootp_reply() reads every field up to the end of bp_vend.  A shorter
+       datagram (classic BOOTP clients send a 64-byte vendor area, and a
+       hostile guest can send far less) left that tail holding bytes of an
+       earlier packet in the reused mbuf, which could then choose the DHCP
+       message type or client address.  Zero the missing tail; short requests
+       are padded rather than refused because they are legitimate.  m is
+       freed by the caller right after, so m_len is left alone. */
+    if (m->m_len < 0)
+        return;
+    if ((size_t)m->m_len < sizeof(struct bootp_t)) {
+        size_t missing = sizeof(struct bootp_t) - (size_t)m->m_len;
+        if (M_FREEROOM(m) < 0 || (size_t)M_FREEROOM(m) < missing)
+            return;
+        memset(mtod(m, char *) + m->m_len, 0, missing);
+    }
 
     if (bp->bp_op == BOOTP_REQUEST) {
         bootp_reply(bp);

@@ -263,6 +263,20 @@ disk-repair-test:
 	python3 tools/tests/test_disk_repair_debug_source.py
 	python3 tools/tests/test_disk_repair_memory.py
 
+# Range admission for disk/floppy Prime requests (src/include/prime_range.h). Offline, no assets.
+# Checked INT32 / trailing-whitespace handling for prefs text (src/include/prefs_parse.h). Offline.
+.PHONY: prefs-parse-test
+prefs-parse-test:
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Isrc/include -o $(HOST_TEST_BIN_DIR)/prefs_parse_test src/prefs_parse_test.cpp
+	$(HOST_TEST_BIN_DIR)/prefs_parse_test
+
+.PHONY: prime-range-test
+prime-range-test:
+	@mkdir -p $(HOST_TEST_BIN_DIR)
+	$(CXX) -std=c++17 -Wall -Isrc/include -o $(HOST_TEST_BIN_DIR)/prime_range_test src/prime_range_test.cpp
+	$(HOST_TEST_BIN_DIR)/prime_range_test
+
 guest-ptr-bounds-test:
 	@mkdir -p $(HOST_TEST_BIN_DIR)
 	$(CXX) -std=c++17 -Wall -o $(HOST_TEST_BIN_DIR)/guest_ptr_bounds_test src/guest_ptr_bounds_test.cpp

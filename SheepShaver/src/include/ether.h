@@ -98,18 +98,32 @@ class EthernetPacket {
 };
 
 // Copy packet data from message block to linear buffer (must hold at
-// least 1514 bytes), returns packet length
+// least 1514 bytes), returns packet length, or -1 if the chain does not fit.
+// The chain and its read/write pointers are guest-written, so the copy is
+// bounded by that 1514-byte contract (the largest Ethernet frame without
+// FCS) rather than by the chain: an over-long chain or a block with
+// b_wptr < b_rptr (size wraps to ~4 GiB) used to overrun the caller's stack
+// buffer.  The 64-block walk limit matches the guest-imports transmit path
+// in ether_do_write and stops a self-referencing chain of empty blocks; an
+// Ethernet frame never needs anything close to it.
+// The two-argument signature is kept because host tests stub this function.
 static inline int ether_msgb_to_buffer(uint32 mp, uint8 *p)
 {
-	int len = 0;
-	while (mp) {
-		uint32 size = ReadMacInt32(mp + 16) - ReadMacInt32(mp + 12);
-		Mac2Host_memcpy(p, ReadMacInt32(mp + 12), size);
+	const uint32 capacity = 1514;
+	uint32 len = 0;
+	for (unsigned blocks = 0; mp; ++blocks) {
+		if (blocks >= 64)
+			return -1;
+		const uint32 start = ReadMacInt32(mp + 12), end = ReadMacInt32(mp + 16);
+		if (end < start || end - start > capacity - len)
+			return -1;
+		const uint32 size = end - start;
+		Mac2Host_memcpy(p, start, size);
 		len += size;
 		p += size;
 		mp = ReadMacInt32(mp + 8);
 	}
-	return len;
+	return (int)len;
 }
 
 extern int32 num_wput;

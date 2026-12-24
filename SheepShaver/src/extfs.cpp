@@ -3991,6 +3991,16 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 		errno = ELOOP;
 		return errno2oserr();
 	}
+	// Only a regular file has forks to open.  A FIFO in the shared folder
+	// blocked the emulation thread inside openat() until a peer appeared, and
+	// a directory opened with read permission got a real FCB.  fnfErr is what
+	// the guest already received for a directory opened read-write (EISDIR).
+	// Not covered: a host actor swapping the leaf between this check and the
+	// open below.
+	if (!S_ISREG(leaf_st.st_mode)) {
+		close(parent_fd);
+		return fnfErr;
+	}
 
 	// Convert ioPermssn to open() flag
 	int flag = 0;
@@ -4887,6 +4897,25 @@ static int16 fs_write(uint32 pb)
 		return noErr;
 }
 
+// Retire rule shared by fs_create and fs_dir_create (written out at each
+// site, not as a helper, because host tests compile these function bodies
+// on their own).  Both look the name up with allow_missing_leaf, which
+// returns the EXISTING FSItem when the name is already there and a fresh
+// placeholder only when it is not.  The error paths cannot tell the two
+// apart, and retire_fsitem drops the item with every cached descendant, so
+// retiring on any failure threw away the CNIDs of a live, populated folder
+// whenever the parent could not be opened for a passing reason (EMFILE at the
+// descriptor limit, EACCES, EINTR).  Retire only when the host has said the
+// path is not there: ENOENT or ENOTDIR.  The cost of the narrower rule is
+// that a placeholder for a name that was never created can outlive a
+// transient failure; it holds a CNID but no host object, and a later create
+// of that name reuses it.
+// Bound of this rule: it covers the parent-open failures only.  A failed
+// leaf create still retires on anything but EEXIST (a tested contract: a
+// refused create must not leave its placeholder behind), so an EMFILE from
+// that openat against an existing name is still exposed until the lookup
+// can report whether it allocated the item.
+
 // Create file
 static int16 fs_create(uint32 pb, uint32 dirID)
 {
@@ -4901,9 +4930,12 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 		return dupFNErr;
 	char leaf[MAX_PATH_LENGTH];
 	int parent_fd = extfs_open_strict_parent_anchored(fs_item, leaf, sizeof(leaf));
+	// Captured here: the read-only test below may change errno.
+	const int parent_errno = (parent_fd < 0) ? (errno ? errno : ENOENT) : 0;
 	if (extfs_item_is_read_only(fs_item->parent ? fs_item->parent : fs_item)) {
 		if (parent_fd < 0) {
-			retire_fsitem(fs_item);
+			if (parent_errno == ENOENT || parent_errno == ENOTDIR)
+				retire_fsitem(fs_item);
 			return wPrErr;
 		}
 		struct stat exist_st;
@@ -4913,10 +4945,9 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 		return wPrErr;
 	}
 	if (parent_fd < 0) {
-		const int err = errno ? errno : ENOENT;
-		if (err != EEXIST && err != ELOOP)
+		if (parent_errno == ENOENT || parent_errno == ENOTDIR)
 			retire_fsitem(fs_item);
-		errno = err;
+		errno = parent_errno;
 		return errno2oserr();
 	}
 
@@ -4951,9 +4982,12 @@ static int16 fs_dir_create(uint32 pb)
 		return dupFNErr;
 	char leaf[MAX_PATH_LENGTH];
 	int parent_fd = extfs_open_strict_parent_anchored(fs_item, leaf, sizeof(leaf));
+	// Captured here: the read-only test below may change errno.
+	const int parent_errno = (parent_fd < 0) ? (errno ? errno : ENOENT) : 0;
 	if (extfs_item_is_read_only(fs_item->parent ? fs_item->parent : fs_item)) {
 		if (parent_fd < 0) {
-			retire_fsitem(fs_item);
+			if (parent_errno == ENOENT || parent_errno == ENOTDIR)
+				retire_fsitem(fs_item);
 			return wPrErr;
 		}
 		struct stat exist_st;
@@ -4963,10 +4997,9 @@ static int16 fs_dir_create(uint32 pb)
 		return wPrErr;
 	}
 	if (parent_fd < 0) {
-		const int err = errno ? errno : ENOENT;
-		if (err != EEXIST && err != ELOOP)
+		if (parent_errno == ENOENT || parent_errno == ENOTDIR)
 			retire_fsitem(fs_item);
-		errno = err;
+		errno = parent_errno;
 		return errno2oserr();
 	}
 	struct stat exist_st;

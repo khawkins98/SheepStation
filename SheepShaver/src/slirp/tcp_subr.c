@@ -484,7 +484,19 @@ int tcp_fconnect(so)
     return -1;
   }
 
-  if( (ret=so->s=socket(AF_INET,SOCK_STREAM,0)) >= 0) {
+  ret = so->s = socket(AF_INET,SOCK_STREAM,0);
+  /*
+   * The slirp thread multiplexes with select(), whose fd_set holds only
+   * descriptors below FD_SETSIZE.  With a raised RLIMIT_NOFILE a busy guest
+   * can be handed a higher one; FD_SET on it writes outside the set.  Refuse
+   * the connection instead (the caller answers the SYN with an ICMP error).
+   */
+  if (ret >= FD_SETSIZE) {
+    closesocket(ret);
+    ret = so->s = -1;
+    errno = EMFILE;
+  }
+  if (ret >= 0) {
     int opt, s=so->s;
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(struct sockaddr_in));

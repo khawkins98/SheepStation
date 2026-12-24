@@ -699,12 +699,18 @@ void *emul_func(void *arg)
 		 * braces; the in-process warm restart (#443/#447) does NOT tear down, and that
 		 * is the path that actually loses data today. */
 		if (cuda_request == CUDA_CMD_POWERDOWN || cuda_request == CUDA_CMD_RESET_SYSTEM) {
-			SaveXPRAM();
-			/* Keep the watchdog's shadow in step so it does not immediately rewrite
-			 * the same bytes. */
-			memcpy(last_xpram, XPRAM, XPRAM_SIZE);
-			fprintf(stderr, "[NVRAM] saved at guest %s (PRAM settings preserved)\n",
-			        cuda_request == CUDA_CMD_POWERDOWN ? "POWERDOWN" : "RESET");
+			if (SaveXPRAM()) {
+				/* Keep the watchdog's shadow in step so it does not immediately rewrite
+				 * the same bytes. */
+				memcpy(last_xpram, XPRAM, XPRAM_SIZE);
+				fprintf(stderr, "[NVRAM] saved at guest %s (PRAM settings preserved)\n",
+				        cuda_request == CUDA_CMD_POWERDOWN ? "POWERDOWN" : "RESET");
+			} else {
+				/* No marker and no shadow update: the watchdog and XPRAMExit()
+				 * still see the bytes as unsaved and try again. */
+				fprintf(stderr, "[NVRAM] save FAILED at guest %s (settings file not updated)\n",
+				        cuda_request == CUDA_CMD_POWERDOWN ? "POWERDOWN" : "RESET");
+			}
 		}
 		const char *ctrl_tag = newworld_machine.use_pmu() ? "[PMU]" : "[CUDA]";
 		if (cuda_request == CUDA_CMD_POWERDOWN) {
@@ -930,7 +936,12 @@ static void nvram_watchdog(void)
 {
 	if (memcmp(last_xpram, XPRAM, XPRAM_SIZE)) {
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
-		SaveXPRAM();
+		// The shadow is updated first so a change made during the save is
+		// seen on the next tick.  If the save failed, spoil the shadow:
+		// otherwise it would claim these bytes are on disk and the watchdog
+		// would never retry them.
+		if (!SaveXPRAM())
+			last_xpram[0] = (uint8)~XPRAM[0];
 	}
 }
 

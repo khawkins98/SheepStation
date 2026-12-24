@@ -817,6 +817,12 @@ static NSData *ConvertImageToPICT(NSImage *image) {
 		height = lrint([image size].height);
 	}
 
+	// ConvertRGBAToPICT takes 16-bit dimensions, so a larger image would be
+	// silently truncated on the way in and converted from the wrong geometry.
+	// Offer no PICT flavour for an image the format cannot describe.
+	if (width == 0 || height == 0 || width > PICT_MAX_WIDTH || height > PICT_MAX_HEIGHT)
+		return nil;
+
 	// create a new bitmap image rep in our desired format, following the advice here:
 	// https://developer.apple.com/library/mac/#releasenotes/Cocoa/AppKitOlderNotes.html#X10_6Notes
 

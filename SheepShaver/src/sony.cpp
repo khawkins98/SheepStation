@@ -45,6 +45,7 @@ using std::vector;
 #include "prefs.h"
 #include "sony.h"
 #include "hle_prime_buffer.h"	// #1958: Prime ioBuffer resolve-or-refuse
+#include "prime_range.h"
 #include "hle_guest_guard.h"	// #1967: Control 'SC' / Status 6 csParam pointers
 
 #define DEBUG 1
@@ -347,6 +348,21 @@ int16 SonyPrime(uint32 pb, uint32 dce)
 	loff_t position = ReadMacInt32(dce + dCtlPosition);
 	if ((length & 0x1ff) || (position & 0x1ff))
 		return set_dsk_err(paramErr);
+	/* Keep the request on the medium (prime_range.h): a write past the end
+	 * used to grow the host image file up to the 4 GiB a 32-bit position can
+	 * reach.  The limit is the larger of the image size and the 2880 sectors
+	 * this driver always advertises (Status 6 / format list), so a guest
+	 * filling a short image out to 1440K still works.  The size is only
+	 * looked up for requests that end beyond 1440K. */
+	{
+		const uint64 kAdvertisedBytes = 2880 * 512;
+		if ((uint64)position + (uint64)length > kAdvertisedBytes) {
+			const loff_t image_size = SysGetFileSize(info->fh);
+			const uint64 limit = (image_size > (loff_t)kAdvertisedBytes) ? (uint64)image_size : kAdvertisedBytes;
+			if (!prime_range_ok(position, length, limit))
+				return set_dsk_err(paramErr);
+		}
+	}
 	/* #1958 (hle_prime_buffer.h): refused before any byte moves. */
 	void *const buffer = hle_prime_buffer(NS_PRIME_SITE(SONY), buffer_addr, (uint32)length);
 	if (buffer == NULL)
