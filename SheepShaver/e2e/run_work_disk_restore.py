@@ -10,7 +10,7 @@ import machfs
 
 from run_sheepstation_w3_qualification import PROFILE, rpc_save_snapshot
 from run_newworld_922_coexistence import _assert_guest_write_stat
-from sse2e import disk_probe, native_nvram, rpc, volumes
+from sse2e import fast_path, disk_probe, native_nvram, rpc, volumes
 from sse2e.session import GuestSession, clone_disk
 
 
@@ -58,6 +58,7 @@ def cycle(system, root, hot):
             foreground_qualified=True,
             console_transport="rpc",
         ) as guest:
+            boot_log = guest.boot_log
             wait_for(guest, "[SNAPSHOT-RESTORE] status=ok" if previous else "[READY]")
             endpoint = rpc.socket_path_from_log(guest.log_text())
             with rpc.RpcClient.connect(endpoint, timeout=30) as client:
@@ -108,6 +109,8 @@ def cycle(system, root, hot):
                 shutdown = guest.shutdown()
                 if not shutdown["powerdown"] or shutdown["exit_code"] != 0:
                     raise RuntimeError(shutdown)
+        print(fast_path.receipts(boot_log.read_text(errors="replace"),
+                                 runner=f"work_disk-restore-{leg}"))
     saved = machfs.Volume()
     saved.read(work.read_bytes())
     for leg in range(3):

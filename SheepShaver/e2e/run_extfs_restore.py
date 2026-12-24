@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from run_sheepstation_w3_qualification import CANONICAL_FIXTURE, PROFILE, rpc_save_snapshot
-from sse2e import native_nvram
+from sse2e import fast_path, native_nvram
 from sse2e.disk_probe import GuestProbe
 from sse2e.session import GuestSession, clone_disk
 
@@ -69,6 +69,7 @@ def run(root):
             native=native_nvram.launch_inputs("off"), foreground_qualified=True,
             emulator_args=("--extfs", str(shared)), console_transport="rpc",
         ) as guest:
+            boot_log = guest.boot_log
             print(guest.boot_log, flush=True)
             if leg == "save":
                 wait_for("Finder ready", lambda: "[READY]" in guest.log_text(), 180)
@@ -83,6 +84,8 @@ def run(root):
                 time.sleep(5)
                 probe = GuestProbe(root / "probe")
                 guest.action(lambda: check_delete(probe, shared))
+        print(fast_path.receipts(boot_log.read_text(errors="replace"),
+                                 runner=f"extfs-restore-{leg}"))
 
 
 if __name__ == "__main__":
