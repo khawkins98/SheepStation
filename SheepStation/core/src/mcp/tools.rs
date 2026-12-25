@@ -775,6 +775,7 @@ pub fn dispatch_tool_call(
     session: &ClientSessionState,
     tool_name: &str,
     arguments: &Value,
+    disconnected: &dyn Fn() -> bool,
 ) -> Result<Value, ToolError> {
     let started = Instant::now();
     let Some(meta) = lookup_tool_meta(tool_name) else {
@@ -840,7 +841,7 @@ pub fn dispatch_tool_call(
             if let Some(cap) = meta.capability {
                 ensure_consent(services, client, &summary, cap)?;
             }
-            execute_mac_tool(services, client, session, &meta, &summary, arguments)
+            execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)
         } else {
             execute_list_macs(services)
         }
@@ -1258,7 +1259,21 @@ fn execute_mac_tool(
     meta: &ToolMeta,
     summary: &MacSummary,
     arguments: &Value,
+    disconnected: &dyn Fn() -> bool,
 ) -> Result<Value, ToolError> {
+    let check_typing_connection = || {
+        if disconnected() {
+            return Err(ToolError::new(
+                MCP_ERR_CONTROL_BUSY,
+                "client-disconnected",
+                "Typing stopped because the client disconnected",
+            ));
+        }
+        Ok(())
+    };
+    if meta.name == "type_text" {
+        check_typing_connection()?;
+    }
     let vm_id = &summary.vm_id;
     if let Some(cap) = meta.capability {
         acquire_control_if_needed(services, client, summary, cap)?;
@@ -1625,6 +1640,9 @@ fn execute_mac_tool(
             );
             for (idx, (keycode, down)) in events.into_iter().enumerate() {
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                // Check after the backend probe, which may have blocked. Returning
+                // through the armed guard compensates any key already pressed.
+                check_typing_connection()?;
                 if down {
                     input_guard.press_key(keycode)?;
                 } else {
