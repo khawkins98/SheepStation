@@ -2197,6 +2197,28 @@ int main() {
     assert(SCSIComplete(0, 0x2000u, 0x2002u) == 0);
     assert(g_last_sg_count == 1 && g_last_sg_total == 64);
 
+    // A command has one direction. Append same-direction spans, then
+    // reject a switch before scInc can modify the guest TIB or map a span.
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool read_first = mode != 0;
+        auto transfer = read_first ? SCSIRead : SCSIWrite;
+        auto opposite = read_first ? SCSIWrite : SCSIRead;
+        assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+        write_tib(tib, scNoInc, 0x10000100u, 32u);
+        assert(transfer(tib) == 0);
+        write_tib(tib, scNoInc, 0x10000200u, 64u);
+        assert(transfer(tib) == 0 && reading == read_first);
+        assert(sg_index == 2 && sg_total_length == 96);
+        write_tib(tib, scInc, 0x10000300u, 32u);
+        const uint32 calls = g_scsi_buf_span_calls;
+        assert(opposite(tib) == scBadParmsErr);
+        assert(reading == read_first && g_scsi_buf_span_calls == calls);
+        assert(ReadMacInt32(tib + 2) == 0x10000300u);
+        assert(sg_index == 0 && sg_total_length == 0);
+        assert(SCSIComplete(0, 0x2000u, 0x2002u) == 0);
+        assert(g_last_sg_count == 0 && g_last_sg_total == 0);
+    }
+
     // 7. SCSIComplete with unmapped message/stat pointers -> scBadParmsErr (4).
     write_tib(tib, scNoInc, 0x10000100u, 512u);
     write_tib(tib + 10, scStop, 0, 0);
