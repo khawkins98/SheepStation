@@ -87,6 +87,60 @@ def extract_brace_block(source: str, start_marker: str) -> str:
 
 
 class SnapshotRestoreUiReadyTests(unittest.TestCase):
+    def test_failed_xpram_save_refuses_snapshot_and_keeps_watchdog_dirty(self) -> None:
+        # Exercise the production flush and checkpoint against a real failed write,
+        # without requiring a booted VM or relying on permissions under root.
+        rt = SNAPSHOT_RT_CPP.read_text(encoding="utf-8")
+        unix = (SNAPSHOT_RT_CPP.parent / "xpram_unix.cpp").read_text(encoding="utf-8")
+        start = rt.index("if (!SysFlushAll())", rt.index("static bool SaveSnapshotInternal("))
+        end = rt.index("const uint64_t emu_base_u", start)
+        harness = r"""
+#include <atomic>
+#include <cassert>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+using std::string;
+using uint8 = unsigned char;
+#define POWERPC_ROM 1
+#include "xpram.h"
+uint8 XPRAM[XPRAM_SIZE], checkpoint[XPRAM_SIZE];
+struct Machine { bool FlushWritableStorage() { return true; } } machine;
+struct Host {
+    Machine *newworld_machine = &machine;
+    uint8 *last_xpram = checkpoint;
+    size_t last_xpram_size = sizeof checkpoint;
+} g_host;
+bool SysFlushAll() { return true; }
+""" + extract_brace_block(unix, "static bool write_xpram_file(") + r"""
+bool SaveXPRAM() { return write_xpram_file("vm/nvram"); }
+string error;
+bool before_capture() {
+    auto fail = [](const string &reason) { error = reason; return false; };
+""" + rt[start:end] + r"""
+    return true;
+}
+int main() {
+    XPRAM[5] = '*';
+    assert(!before_capture());
+    assert(error.find("XPRAM") != string::npos);
+    assert(checkpoint[5] == 0);
+    assert(mkdir("vm", 0700) == 0);
+    assert(before_capture());
+    assert(!memcmp(checkpoint, XPRAM, XPRAM_SIZE));
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run([*_cxx(), "-std=c++17", "-I", str(SRC_INCLUDE),
+                            "-x", "c++", "-", "-o", "flush"],
+                           cwd=td, input=harness, text=True, check=True, timeout=60)
+            subprocess.run(["./flush"], cwd=td, check=True, timeout=30)
+            self.assertEqual((Path(td) / "vm/nvram").read_bytes(), bytes(5) + b"*" + bytes(8192 - 6))
+
     def test_emul_op_header_and_runtime_restore_ordering(self) -> None:
         header = EMUL_OP_H.read_text(encoding="utf-8")
         self.assertIn('extern "C" void ns_emul_op_on_snapshot_restore(bool desktop_ready);', header)

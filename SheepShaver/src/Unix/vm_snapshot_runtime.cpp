@@ -1309,7 +1309,9 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("failed to flush writable HLE disk backends");
 	if (!g_host.newworld_machine->FlushWritableStorage())
 		return fail("failed to flush writable NewWorld storage backends");
-	SaveXPRAM();
+	// Advancing the watchdog checkpoint on failure would suppress its retry.
+	if (!SaveXPRAM())
+		return fail("failed to save XPRAM");
 	if (g_host.last_xpram && g_host.last_xpram_size == (size_t)XPRAM_SIZE)
 		memcpy(g_host.last_xpram, XPRAM, XPRAM_SIZE);
 
