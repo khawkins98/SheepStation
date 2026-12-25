@@ -25,6 +25,7 @@
 #include "sysdeps.h"
 #include "rave_gpu.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <string>
@@ -80,6 +81,7 @@ struct Target {
 	uint32 vcapacity;				// Vertices the two buffers hold
 	std::vector<Vertex> verts;
 	std::vector<Batch> batches;
+	bool retry_flush = false;
 	bool clear_color, clear_depth;
 	float bg[4];					// a r g b
 	SDL_GPUFence *fence;			// A read-back FinishLater() sent, not yet waited for
@@ -115,7 +117,7 @@ SDL_GPUShader *make_shader(SDL_GPUShaderFormat format, bool vertex, uint32 sampl
 	return SDL_CreateGPUShader(device, &ci);
 }
 
-void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb)
+bool upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, const uint32 *argb)
 {
 	SDL_GPUTransferBufferCreateInfo tci;
 	SDL_zero(tci);
@@ -123,14 +125,21 @@ void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, 
 	tci.size = w * h * 4;
 	SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(device, &tci);
 	if (!tb)
-		return;
+		return false;
+	bool ok = false;
 	uint32 *p = (uint32 *)SDL_MapGPUTransferBuffer(device, tb, false);
 	if (p) {
 		for (int i = 0; i < w * h; i++)
 			p[i] = SDL_Swap32LE(argb[i]);
 		SDL_UnmapGPUTransferBuffer(device, tb);
 		SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
-		SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+		SDL_GPUCopyPass *pass = cmd ? SDL_BeginGPUCopyPass(cmd) : NULL;
+		if (!pass) {
+			if (cmd)
+				SDL_CancelGPUCommandBuffer(cmd);
+			SDL_ReleaseGPUTransferBuffer(device, tb);
+			return false;
+		}
 		SDL_GPUTextureTransferInfo src;
 		SDL_zero(src);
 		src.transfer_buffer = tb;
@@ -144,9 +153,10 @@ void upload_texture(SDL_GPUTexture *tex, int level, int x, int y, int w, int h, 
 		dst.w = w; dst.h = h; dst.d = 1;
 		SDL_UploadToGPUTexture(pass, &src, &dst, false);
 		SDL_EndGPUCopyPass(pass);
-		SDL_SubmitGPUCommandBuffer(cmd);
+		ok = SDL_SubmitGPUCommandBuffer(cmd);
 	}
 	SDL_ReleaseGPUTransferBuffer(device, tb);
+	return ok;
 }
 
 SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int levels = 1)
@@ -192,14 +202,13 @@ bool init()
 	fragment_shader = make_shader(format, false, 1);
 
 	white = make_texture(1, 1, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-	if (!vertex_shader || !fragment_shader || !white) {
+	const uint32 one = 0xffffffff;
+	if (!vertex_shader || !fragment_shader || !white || !upload_texture(white, 0, 0, 0, 1, 1, &one)) {
 		why_not = std::string("GPU set-up failed: ") + SDL_GetError();
 		SDL_DestroyGPUDevice(device);
 		device = NULL;
 		return false;
 	}
-	const uint32 one = 0xffffffff;
-	upload_texture(white, 0, 0, 0, 1, 1, &one);
 	return true;
 }
 
@@ -226,7 +235,8 @@ SDL_GPUSampler *sampler_for(const State &s)
 	SDL_GPUSampler *p = SDL_CreateGPUSampler(device, &si);
 	if (!p)
 		fprintf(stderr, "RAVE: sampler %#x failed: %s\n", key, SDL_GetError());
-	samplers[key] = p;
+	else
+		samplers[key] = p;
 	return p;
 }
 
@@ -335,7 +345,8 @@ SDL_GPUGraphicsPipeline *pipeline_for(const State &s)
 	SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(device, &ci);
 	if (!p)
 		fprintf(stderr, "RAVE: pipeline %#x failed: %s\n", key, SDL_GetError());
-	pipelines[key] = p;
+	else
+		pipelines[key] = p;
 	return p;
 }
 
@@ -355,8 +366,10 @@ bool collect(Target *t, uint32 *pixels)
 {
 	SDL_GPUFence *fence = t->fence;
 	t->fence = NULL;
-	SDL_WaitForGPUFences(device, true, &fence, 1);
+	const bool ready = SDL_WaitForGPUFences(device, true, &fence, 1);
 	SDL_ReleaseGPUFence(device, fence);
+	if (!ready)
+		return false;
 	if (!pixels)
 		return true;
 	const uint32 *p = (const uint32 *)SDL_MapGPUTransferBuffer(device, t->download, false);
@@ -372,28 +385,51 @@ bool collect(Target *t, uint32 *pixels)
 	return true;
 }
 
+// Keep whole triangles together, including when a single call spans batches.
+constexpr uint32 kMaxVertices = 262144 / 3 * 3;
+
+bool vertex_bytes(size_t count, uint32 &bytes)
+{
+	if (count > kMaxVertices)
+		return false;
+	const uint64_t size = uint64_t(count) * sizeof(Vertex);
+	if (size > UINT32_MAX)
+		return false;
+	bytes = static_cast<uint32>(size);
+	return true;
+}
+
 // Send what is pending to the GPU. With pixels, wait for it and read the
 // picture back; with 'later', send the read-back too but leave the waiting
 // to collect().
 bool flush(Target *t, uint32 *pixels, bool later = false)
 {
-	if (t->fence)
-		collect(t, NULL);			// The download buffer is about to be used again
+	if (t->fence && !collect(t, NULL))
+		return false;			// The download buffer is about to be used again
+	uint32 used, capacity;
+	if (!vertex_bytes(t->verts.size(), used) || !vertex_bytes(t->vcapacity, capacity))
+		return false;
 	const uint32 nverts = t->verts.size();
 	if (nverts > t->vcapacity) {
+		t->vcapacity = std::min(kMaxVertices, nverts + nverts / 2 + 3000);
+		if (!vertex_bytes(t->vcapacity, capacity))
+			return false;
 		if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
 		if (t->vupload) SDL_ReleaseGPUTransferBuffer(device, t->vupload);
-		t->vcapacity = nverts + nverts / 2 + 3000;
 		SDL_GPUBufferCreateInfo bci;
 		SDL_zero(bci);
 		bci.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
-		bci.size = t->vcapacity * sizeof(Vertex);
+		bci.size = capacity;
 		t->vbuf = SDL_CreateGPUBuffer(device, &bci);
 		SDL_GPUTransferBufferCreateInfo tci;
 		SDL_zero(tci);
 		tci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-		tci.size = bci.size;
+		tci.size = capacity;
 		t->vupload = SDL_CreateGPUTransferBuffer(device, &tci);
+		if (!t->vbuf || !t->vupload) {
+			t->vcapacity = 0;
+			return false;
+		}
 	}
 
 	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
@@ -402,18 +438,24 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 
 	if (nverts && t->vbuf && t->vupload) {
 		void *p = SDL_MapGPUTransferBuffer(device, t->vupload, true);
-		if (p) {
-			memcpy(p, &t->verts[0], nverts * sizeof(Vertex));
-			SDL_UnmapGPUTransferBuffer(device, t->vupload);
+		if (!p) {
+			SDL_CancelGPUCommandBuffer(cmd);
+			return false;
 		}
+		memcpy(p, t->verts.data(), used);
+		SDL_UnmapGPUTransferBuffer(device, t->vupload);
 		SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+		if (!copy) {
+			SDL_CancelGPUCommandBuffer(cmd);
+			return false;
+		}
 		SDL_GPUTransferBufferLocation src;
 		SDL_zero(src);
 		src.transfer_buffer = t->vupload;
 		SDL_GPUBufferRegion dst;
 		SDL_zero(dst);
 		dst.buffer = t->vbuf;
-		dst.size = nverts * sizeof(Vertex);
+		dst.size = used;
 		SDL_UploadToGPUBuffer(copy, &src, &dst, true);
 		SDL_EndGPUCopyPass(copy);
 	}
@@ -433,10 +475,13 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 	depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
 	depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
 	depth.clear_depth = 1.0f;
-	t->clear_color = t->clear_depth = false;
 
 	SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
-	if (pass) {
+	if (!pass) {
+		SDL_CancelGPUCommandBuffer(cmd);
+		return false;
+	}
+	{
 		const float vu[4] = { 1.0f / t->w, 1.0f / t->h, 0, 0 };
 		SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof(vu));
 		SDL_GPUBufferBinding vb;
@@ -455,8 +500,11 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 				}
 				SDL_GPUGraphicsPipeline *p = pipeline_for(b.state);
 				SDL_GPUSampler *smp = sampler_for(b.state);
-				if (!p || !smp)
-					continue;
+				if (!p || !smp) {
+					SDL_EndGPURenderPass(pass);
+					SDL_CancelGPUCommandBuffer(cmd);
+					return false;
+				}
 				SDL_BindGPUGraphicsPipeline(pass, p);
 				SDL_SetGPUScissor(pass, &r);
 				SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
@@ -473,12 +521,13 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 			}
 		SDL_EndGPURenderPass(pass);
 	}
-	t->verts.clear();
-	t->batches.clear();
 
-	bool ok = true;
 	if (pixels || later) {
 		SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+		if (!copy) {
+			SDL_CancelGPUCommandBuffer(cmd);
+			return false;
+		}
 		SDL_GPUTextureRegion src;
 		SDL_zero(src);
 		src.texture = t->color;
@@ -493,26 +542,44 @@ bool flush(Target *t, uint32 *pixels, bool later = false)
 
 		t->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
 		if (!t->fence)
-			ok = false;
-		else if (!later)
-			ok = collect(t, pixels);
-	} else
-		SDL_SubmitGPUCommandBuffer(cmd);
+			return false;
+	} else if (!SDL_SubmitGPUCommandBuffer(cmd))
+		return false;
 
-	// Textures the guest deleted can go once nothing pending draws with them
-	bool pending = false;
-	for (size_t i = 0; i < targets.size(); i++)
-		if (!targets[i]->batches.empty())
-			pending = true;
-	if (!pending) {
-		for (size_t i = 0; i < dead_textures.size(); i++)
-			SDL_ReleaseGPUTexture(device, dead_textures[i]);
-		dead_textures.clear();
-	}
-	return ok;
+	// Submission commits the draws and clears. A subsequent readback failure
+	// must not replay them (in particular, blended triangles) on retry.
+	t->verts.clear();
+	t->batches.clear();
+	t->clear_color = t->clear_depth = false;
+	t->retry_flush = false;
+	DrainDeadTextures();
+	return !pixels || later || collect(t, pixels);
+}
+
+bool references(const Target *t, void *texture)
+{
+	for (const Batch &batch : t->batches)
+		if (batch.state.texture == texture)
+			return true;
+	return false;
 }
 
 }	// namespace
+
+void DrainDeadTextures()
+{
+	// SDL owns submitted work, but CPU batches on *any* target still need
+	// their handles. An unrelated busy target must not pin an exiting app.
+	auto out = dead_textures.begin();
+	for (auto *texture : dead_textures) {
+		if (std::any_of(targets.begin(), targets.end(),
+		                [texture](Target *t) { return references(t, texture); }))
+			*out++ = texture;
+		else
+			SDL_ReleaseGPUTexture(device, texture);
+	}
+	dead_textures.erase(out, dead_textures.end());
+}
 
 bool Available()
 {
@@ -568,40 +635,39 @@ void TargetDelete(void *target)
 	if (t->vbuf) SDL_ReleaseGPUBuffer(device, t->vbuf);
 	if (t->vupload) SDL_ReleaseGPUTransferBuffer(device, t->vupload);
 	delete t;
+	DrainDeadTextures();
 }
 
+// Deferred handles still occupy storage already credited back to GL.
 void *TextureNew(int w, int h, const uint32 *argb)
 {
-	if (!init())
+	if (!dead_textures.empty() || !init())
 		return NULL;
 	SDL_GPUTexture *tex = make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
-	if (tex)
-		upload_texture(tex, 0, 0, 0, w, h, argb);
+	if (tex && !upload_texture(tex, 0, 0, 0, w, h, argb)) {
+		SDL_ReleaseGPUTexture(device, tex);
+		return NULL;
+	}
 	return tex;
 }
 
 void *TextureNewLevels(int w, int h, int levels)
 {
-	if (!init())
+	if (!dead_textures.empty() || !init())
 		return NULL;
 	return make_texture(w, h, COLOR_FORMAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, levels);
 }
 
-void TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32 *argb)
+bool TextureUpdateRect(void *texture, int level, int x, int y, int w, int h, const uint32 *argb)
 {
 	if (!texture || w <= 0 || h <= 0)
-		return;
+		return false;
 	// The upload goes to the GPU now, so what was drawn with the old
 	// contents must go first
-	for (size_t i = 0; i < targets.size(); i++) {
-		Target *t = targets[i];
-		for (size_t k = 0; k < t->batches.size(); k++)
-			if (t->batches[k].state.texture == texture) {
-				flush(t, NULL);
-				break;
-			}
-	}
-	upload_texture((SDL_GPUTexture *)texture, level, x, y, w, h, argb);
+	for (Target *t : targets)
+		if (references(t, texture) && !flush(t, NULL))
+			return false;
+	return upload_texture((SDL_GPUTexture *)texture, level, x, y, w, h, argb);
 }
 
 void TextureUpdate(void *texture, int w, int h, const uint32 *argb)
@@ -611,33 +677,46 @@ void TextureUpdate(void *texture, int w, int h, const uint32 *argb)
 
 void TextureDelete(void *texture)
 {
-	if (texture)
+	if (!texture)
+		return;
+	// Submit users before returning the texture's budget to GL. If submission
+	// stalls, do not accumulate more retired handles behind that batch.
+	bool pending = false;
+	for (Target *t : targets) {
+		if (references(t, texture) && !flush(t, NULL) && !t->batches.empty()) {
+			t->retry_flush = true;
+			pending = true;
+		}
+	}
+	if (pending)
 		dead_textures.push_back((SDL_GPUTexture *)texture);
+	else
+		SDL_ReleaseGPUTexture(device, (SDL_GPUTexture *)texture);
 }
 
 void Draw(void *target, const State &state, const Vertex *v, int n)
 {
 	Target *t = (Target *)target;
-	if (n <= 0)
-		return;
-	const uint32 first = t->verts.size();
-	t->verts.insert(t->verts.end(), v, v + n);
-	if (!t->batches.empty() && same_state(t->batches.back().state, state))
-		t->batches.back().count += n;
-	else {
-		Batch b;
-		b.state = state;
-		b.first = first;
-		b.count = n;
-		t->batches.push_back(b);
+	while (n > 0) {
+		const uint32 count = std::min(uint32(n), kMaxVertices);
+		if ((t->retry_flush || t->verts.size() > kMaxVertices - count) && !flush(t, NULL))
+			return;
+		const uint32 first = t->verts.size();
+		t->verts.insert(t->verts.end(), v, v + count);
+		if (!t->batches.empty() && same_state(t->batches.back().state, state))
+			t->batches.back().count += count;
+		else
+			t->batches.push_back({state, first, count});
+		v += count;
+		n -= count;
 	}
 }
 
 void Clear(void *target, bool color, bool depth, const float *argb)
 {
 	Target *t = (Target *)target;
-	if (!t->batches.empty())
-		flush(t, NULL);				// What was drawn before the clear still counts
+	if (!t->batches.empty() && !flush(t, NULL))
+		return;				// What was drawn before the clear still counts
 	if (color) {
 		t->clear_color = true;
 		memcpy(t->bg, argb, sizeof(t->bg));
@@ -651,6 +730,8 @@ void Discard(void *target)
 	Target *t = (Target *)target;
 	t->verts.clear();
 	t->batches.clear();
+	t->retry_flush = false;
+	DrainDeadTextures();
 }
 
 bool Finish(void *target, uint32 *pixels)
@@ -677,8 +758,9 @@ void TargetDelete(void *) {}
 void *TextureNew(int, int, const uint32 *) { return NULL; }
 void TextureUpdate(void *, int, int, const uint32 *) {}
 void *TextureNewLevels(int, int, int) { return NULL; }
-void TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) {}
+bool TextureUpdateRect(void *, int, int, int, int, int, const uint32 *) { return false; }
 void TextureDelete(void *) {}
+void DrainDeadTextures() {}
 void Draw(void *, const State &, const Vertex *, int) {}
 void Clear(void *, bool, bool, const float *) {}
 void Discard(void *) {}

@@ -771,6 +771,28 @@ int main(void) {
     if (slirp_init() < 0)
         return 2;
 
+    struct socket *listeners[] = {solisten(0, 0, 0, 0), udp_listen(0, 0, 0, 0)};
+    for (int i = 0; i < 2; ++i) {
+        struct sockaddr_in bound;
+        socklen_t len = sizeof(bound);
+        assert(listeners[i]);
+        assert(getsockname(listeners[i]->s, (struct sockaddr *)&bound, &len) == 0);
+        assert(bound.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    }
+    tcp_close(sototcpcb(listeners[0]));
+    udp_detach(listeners[1]);
+
+    struct socket udp = {0};
+    udp.so_fport = htons(7648);
+    udp_tos(&udp);
+    assert(!udp.so_emu);
+    static const uint8_t port[] = "1234";
+    feed_slirp_tcp_payloads(513, 51005, port, sizeof(port), 1);
+    feed_slirp_tcp_payloads(514, 51006, port, sizeof(port), 1);
+    feed_slirp_tcp_payloads(544, 51007, port, sizeof(port), 1);
+    for (struct socket *it = tcb.so_next; it != &tcb; it = it->so_next)
+        assert(!(it->so_state & SS_FACCEPTCONN));
+
     /* 1. tcptos[] must leave legacy ports 113, 6667, 6668, 7070, 21 un-emulated (so_emu == 0). */
     uint8_t seg1460[1460];
     memset(seg1460, 'A', sizeof(seg1460));

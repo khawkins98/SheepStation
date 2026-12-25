@@ -40,6 +40,7 @@
 #include "../guest_buffers.h"
 #include "gl_context.h"
 
+#include <algorithm>
 #include <array>
 #include <math.h>
 #include <string.h>
@@ -251,7 +252,12 @@ bool is_identity(const Matrix &a)
 
 // --- Objects ---
 
+// Per share group, excluding the default name but including its storage.
+constexpr size_t kMaxTextureNames = 4096;
+constexpr uint64_t kTextureBudget = 256ull << 20;
+
 struct Texture {
+	uint64_t bytes = 0;
 	void *gpu = NULL;
 	int w = 0, h = 0, levels = 0;		// Of the GPU texture: level 0 and how many
 	uint32 defined = 0;					// The levels given, a bit each
@@ -265,6 +271,7 @@ struct Texture {
 }	// namespace
 
 struct Shared {
+	uint64_t texture_bytes = 0;
 	std::map<uint32, Texture> textures;	// Name 0 is the default texture
 	uint32 next_texture = 1, next_list = 1;
 	std::set<Context *> contexts;
@@ -503,7 +510,7 @@ Texture *find_texture(Context *c, uint32 name)
 
 Texture &bound_texture(Context *c)
 {
-	return c->shared->textures[c->a.bound_2d];
+	return c->shared->textures.at(c->a.bound_2d);
 }
 
 // The base format of an internal format, or 0 for one that is not
@@ -661,29 +668,48 @@ void tex_image(Context *c, const Arg *a, uint32 msr)
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
-	if (level == 0 || !t.gpu) {
-		if (!t.gpu || t.w != w0 || t.h != h0) {
-			if (t.gpu)
-				rave_gpu::TextureDelete(t.gpu);
-			t.w = w0;
-			t.h = h0;
-			t.levels = level_count(w0, h0);
-			t.gpu = rave_gpu::TextureNewLevels(w0, h0, t.levels);
-			t.defined = 0;
+	// Publish replacement storage and format only after a successful upload.
+	Texture next = t;
+	if (level == 0 || !next.gpu) {
+		if (!next.gpu || next.w != w0 || next.h != h0) {
+			// SDL allocates the entire BGRA8 chain even for a single defined level.
+			const int levels = level_count(w0, h0);
+			uint64_t bytes = 0;
+			for (int i = 0; i < levels; ++i)
+				bytes += uint64_t(std::max(1, w0 >> i)) * std::max(1, h0 >> i) * 4;
+			const uint64_t total = c->shared->texture_bytes - next.bytes + bytes;
+			void *gpu = total <= kTextureBudget ? rave_gpu::TextureNewLevels(w0, h0, levels) : NULL;
+			if (!gpu) {
+				set_error(c, GL_OUT_OF_MEMORY);
+				return;
+			}
+			next.bytes = bytes;
+			next.w = w0;
+			next.h = h0;
+			next.levels = levels;
+			next.gpu = gpu;
+			next.defined = 0;
 		}
 		if (level == 0) {
-			t.base = base;
-			t.internal = internal;
+			next.base = base;
+			next.internal = internal;
 		}
-	} else if (level >= t.levels || (t.w >> level ? t.w >> level : 1) != w || (t.h >> level ? t.h >> level : 1) != h) {
-		Note("level %d is %dx%d, not of a %dx%d texture", level, w, h, t.w, t.h);
+	} else if (level >= next.levels || (next.w >> level ? next.w >> level : 1) != w || (next.h >> level ? next.h >> level : 1) != h) {
+		Note("level %d is %dx%d, not of a %dx%d texture", level, w, h, next.w, next.h);
 		return;
 	}
-	if (!t.gpu)
+	if (!rave_gpu::TextureUpdateRect(next.gpu, level, 0, 0, w, h, image.data())) {
+		if (next.gpu != t.gpu)
+			rave_gpu::TextureDelete(next.gpu);
+		set_error(c, GL_OUT_OF_MEMORY);
 		return;
-	t.defined |= 1u << level;
-
-	rave_gpu::TextureUpdateRect(t.gpu, level, 0, 0, w, h, &image[0]);
+	}
+	if (next.gpu != t.gpu) {
+		rave_gpu::TextureDelete(t.gpu);
+		c->shared->texture_bytes = c->shared->texture_bytes - t.bytes + next.bytes;
+	}
+	next.defined |= 1u << level;
+	t = next;
 }
 
 void tex_sub_image(Context *c, const Arg *a, uint32 msr)
@@ -708,8 +734,9 @@ void tex_sub_image(Context *c, const Arg *a, uint32 msr)
 	}
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
-	if (unpack_image(c, msr, pixels, w, h, format, type, t.base, c->pixels))
-		rave_gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, &c->pixels[0]);
+	if (unpack_image(c, msr, pixels, w, h, format, type, t.base, c->pixels) &&
+	    !rave_gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, c->pixels.data()))
+		set_error(c, GL_OUT_OF_MEMORY);
 }
 
 void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
@@ -741,10 +768,16 @@ void delete_texture(Context *c, uint32 name)
 		return;
 	if (i->second.gpu)
 		rave_gpu::TextureDelete(i->second.gpu);
+	c->shared->texture_bytes -= i->second.bytes;
 	c->shared->textures.erase(i);
-	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k)
+	for (std::set<Context *>::iterator k = c->shared->contexts.begin(); k != c->shared->contexts.end(); ++k) {
 		if ((*k)->a.bound_2d == name)
 			(*k)->a.bound_2d = 0;
+		// A later PopAttrib must not recreate a deleted name outside the cap.
+		for (auto &saved : (*k)->attrib_stack)
+			if (saved.bound_2d == name)
+				saved.bound_2d = 0;
+	}
 }
 
 
@@ -1977,6 +2010,7 @@ void SharedDelete(Shared *s)
 		if (i->second.gpu)
 			rave_gpu::TextureDelete(i->second.gpu);
 	delete s;
+	rave_gpu::DrainDeadTextures();
 }
 
 Context *ContextNew(Shared *s, const Format &f, bool trace_draws)
@@ -2466,6 +2500,10 @@ uint32 ContextCall(Context *c, int f, const Arg *a, uint32 msr)
 	}
 	case F_glBindTexture:
 		if (a[0].u == GL_TEXTURE_2D) {
+			if (c->shared->textures.size() >= kMaxTextureNames + 1 && !find_texture(c, a[1].u)) {
+				set_error(c, GL_OUT_OF_MEMORY);
+				return 0;
+			}
 			st.bound_2d = a[1].u;
 			c->shared->textures[a[1].u];		// Made at its first binding
 		} else if (a[0].u != GL_TEXTURE_1D)
