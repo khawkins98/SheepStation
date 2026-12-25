@@ -494,15 +494,15 @@ def main():
     passed += 2
     print("pin-r1-r2 C++ native fixture (XLATE slow-exit + arena<->non-arena): PASS")
 
-    # 7. Microbenchmark: chained r1/r2 blocks (100k iterations across 3 chained blocks per iter)
+    # 7. Microbenchmark: chained r1/r2 blocks (4M iterations across 3 chained blocks per iter)
     # Measures ri_instructions (=1 vs =0) with clean r1/r2 parity.
-    # Setup: r1=DATA_BASE+0x800, r2=DATA_BASE+0xC00, r20=100000, r21=0
+    # Setup: r1=DATA_BASE+0x800, r2=DATA_BASE+0xC00, r20=4000000, r21=0
     bm_pre = (
         load_u32(1, DATA_BASE + 0x800)
         + load_u32(2, DATA_BASE + 0xC00)
         + load_u32(7, 42)
         + [stw(7, 2, 0)]
-        + load_u32(20, 100000)
+        + load_u32(20, 4000000)
         + [li(21, 0), b_rel(8), 0]
     )
     bm_b1 = START + len(bm_pre) * 4
@@ -526,7 +526,7 @@ def main():
     if ri_on >= ri_off:
         raise AssertionError(f"microbench regression: ri_on={ri_on} >= ri_off={ri_off}")
     passed += 1
-    print(f"pin-r1-r2 microbench (100k x 3-block r1/r2 chain): ri_off={ri_off} ri_on={ri_on} saved={delta} ({pct:.2f}%)")
+    print(f"pin-r1-r2 microbench (4M x 3-block r1/r2 chain): ri_off={ri_off} ri_on={ri_on} saved={delta} ({pct:.2f}%)")
     print(f"PIN-R1-R2 PASS: cases={passed} failures=0")
 
 
