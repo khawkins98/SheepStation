@@ -536,10 +536,8 @@ pub(crate) fn validate_newworld_env_vars(
 }
 
 /// Refuse caller-supplied variables that change which code the engine process loads or which
-/// programs it finds: the dynamic loader's `DYLD_*`/`LD_*` families and `PATH`. Launch
-/// environment arrives from the webview, and no app flow sets these (the Debug settings page
-/// only produces `NS_*` keys), so they are refused outright rather than filtered. This is
-/// not an allowlist: other non-`NS_*` names still pass.
+/// programs it finds. This backstop also covers trusted launches such as restore and
+/// acceptance runs. The webview has a narrower allowlist in commands/launch_env.rs.
 pub(crate) fn reject_loader_env_vars(vars: &HashMap<String, String>) -> Result<(), String> {
     for key in vars.keys() {
         let upper = key.to_ascii_uppercase();

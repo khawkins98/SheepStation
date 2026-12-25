@@ -115,7 +115,7 @@ directly from the repository root (`tools/gates.sh TIER`):
 |---|---|
 | Documentation / templates only | `tools/gates.sh docs` (doc checks, ~2 s, lock-free) and `git diff --check` |
 | Tooling only (`tools/**`, `SheepShaver/tools/**`, `SheepShaver/mk/*.txt`, plus docs) | `tools/gates.sh tools` (doc gates, root tool units, poke lint, runner inventory, `test-tools-ci`; lock-free). Refuses `SheepShaver/Makefile`, `*.mk`, build inputs, and registered observer surfaces |
-| Standalone host C++ tools (`sheepssl/`, VDE reconnect/peer, Guest Tools launcher/disc, `mk/host-tools.mk`) | `tools/gates.sh host-cpp` (doc + test-ref gates, poke lint, catalogue parity, SheepSSL/VDE unit tests; lock-free) |
+| Standalone host C++ tools (SheepSSL tests and fixtures, VDE reconnect test and peer, Guest Tools launcher/disc, `mk/host-tools.mk`) | `tools/gates.sh host-cpp` (doc + test-ref gates, poke lint, catalogue parity, SheepSSL/VDE unit tests; lock-free) |
 | E2E harness + docs only (`SheepShaver/e2e/**`) | `tools/gates.sh e2e-offline` (shared lock; offline + macOS host integration pytest) |
 | SheepStation app (`SheepStation/**`) | `tools/gates.sh product-smoke` (`make -C SheepShaver e2e-smoke`; offline checks + packaged surface tour) |
 | SheepStation first-user journey | `tools/gates.sh golden` (`sheep doctor --require golden` + `make -C SheepShaver e2e-golden-path`) |

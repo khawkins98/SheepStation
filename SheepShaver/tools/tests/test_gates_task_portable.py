@@ -3562,10 +3562,11 @@ class HostCppTierScope(unittest.TestCase):
     def test_classification(self):
         cases = [
             ((), 4, ""),
-            (("SheepShaver/src/sheepssl/sheepssl_policy.cpp",
-              "SheepShaver/src/sheepssl/new_test.cpp",
+            (("SheepShaver/src/sheepssl/sheepssl_test.cpp",
+              "SheepShaver/src/sheepssl/sheepssl_css_test.cpp",
+              "SheepShaver/src/sheepssl/sheepssl-unit-test.sh",
+              "SheepShaver/src/sheepssl/fixtures/html/forms.html",
               "SheepShaver/src/Unix/vde_reconnect_test.cpp",
-              "SheepShaver/src/Unix/vde_reconnect.h",
               "SheepShaver/tools/core/vde-guest-peer.cpp",
               "SheepShaver/tools/tests/test-vde-reconnect.sh",
               "SheepShaver/tools/tests/test-vde-guest-recovery.sh",
@@ -3573,6 +3574,14 @@ class HostCppTierScope(unittest.TestCase):
               "SheepShaver/tools/core/make-guest-tools-disc.py",
               "SheepShaver/mk/host-tools.mk",
               "docs/guide.md", "README.md", ".github/ISSUE_TEMPLATE/config.yml"), 0, ""),
+            (("SheepShaver/src/sheepssl/build-gnutls.sh",), 1,
+             "SheepShaver/src/sheepssl/build-gnutls.sh\n"),
+            (("SheepShaver/src/sheepssl/sheepssl_policy.cpp",), 1,
+             "SheepShaver/src/sheepssl/sheepssl_policy.cpp\n"),
+            (("SheepShaver/src/sheepssl/sheepssl.h", "SheepShaver/src/sheepssl/sheepssl_test.cpp"), 1,
+             "SheepShaver/src/sheepssl/sheepssl.h\n"),
+            (("SheepShaver/src/Unix/vde_reconnect.h",), 1,
+             "SheepShaver/src/Unix/vde_reconnect.h\n"),
             (("SheepShaver/src/kpx_cpu/ppc/ppc-jit.cpp",), 1,
              "SheepShaver/src/kpx_cpu/ppc/ppc-jit.cpp\n"),
             (("SheepShaver/src/machine/newworld_machine.cpp",), 1,
@@ -3628,7 +3637,7 @@ class HostCppTierScope(unittest.TestCase):
 
         # --no-renames catches source/observer renames even with diff.renames=true.
         for src_rel, dst_rel, want_rc in (
-            ("SheepShaver/src/rom_patches.cpp", "SheepShaver/src/sheepssl/moved.cpp", 1),
+            ("SheepShaver/src/rom_patches.cpp", "SheepShaver/src/sheepssl/sheepssl_html_test.cpp", 1),
             ("SheepShaver/Makefile", "SheepShaver/mk/renamed-tools.mk", 2),
         ):
             for state in ("committed", "staged", "unstaged"):
@@ -3658,6 +3667,8 @@ class HostCppTierScope(unittest.TestCase):
 
     def test_cli_refuses_disallowed_changes_before_queueing(self):
         cases = (
+            ("SheepShaver/src/sheepssl/sheepssl_policy.h",
+             "REFUSING the host-cpp tier", "Run 'tools/gates.sh task'"),
             ("SheepShaver/src/kpx_cpu/ppc/ppc-jit.cpp",
              "REFUSING the host-cpp tier", "Run 'tools/gates.sh task'"),
             ("SheepShaver/src/machine/newworld_machine.cpp",
@@ -3730,6 +3741,9 @@ class HostCppTierScope(unittest.TestCase):
                 "NS_BOOT_LOCK_ROOT": str(root / ".git/boot-lock"),
                 "NS_HOST_EXCLUSIVE_ROOT": str(root / ".git/host-exclusive"),
             }
+            # The outer test runner can expose its own checkout's parity module,
+            # masking a broken import in the standalone tier.
+            env.pop("PYTHONPATH", None)
             env.pop("GATES_LIB_ONLY", None)
             result = subprocess.run(
                 ["bash", str(root / "tools/gates.sh"), "host-cpp"],
@@ -3830,16 +3844,20 @@ class AutoTierSelection(unittest.TestCase):
               "SheepShaver/mk/test-tools-ci.txt", "SheepShaver/mk/test-sheep.txt",
               "docs/guide.md"), "tools"),
             # host-cpp + docs -> host-cpp
-            (("SheepShaver/src/sheepssl/sheepssl_policy.cpp", "SheepShaver/mk/host-tools.mk",
-              "SheepShaver/src/Unix/vde_reconnect.h", "SheepShaver/tools/guest-tools-launcher/main.c",
+            (("SheepShaver/src/sheepssl/sheepssl_test.cpp", "SheepShaver/mk/host-tools.mk",
+              "SheepShaver/src/Unix/vde_reconnect_test.cpp", "SheepShaver/tools/guest-tools-launcher/main.c",
               "docs/guide.md"), "host-cpp"),
+            # Emulator inputs still require task when mixed with standalone tests.
+            (("SheepShaver/src/sheepssl/sheepssl_policy.cpp",), "task"),
+            (("SheepShaver/src/sheepssl/sheepssl_runtime.h", "SheepShaver/src/sheepssl/sheepssl_test.cpp"), "task"),
+            (("SheepShaver/src/Unix/vde_reconnect.h",), "task"),
             # e2e-offline + docs -> e2e-offline
             (("SheepShaver/e2e/sse2e/helper.py", "SheepShaver/e2e/tests/test_sample.py",
               "docs/guide.md"), "e2e-offline"),
             # Mixed addresses.tsv + e2e-offline or host-cpp falls back to task
             # (matching gates_allowlist_scope refusal of addresses.tsv).
             (("docs/newworld-boot/addresses.tsv", "SheepShaver/e2e/sse2e/helper.py"), "task"),
-            (("docs/newworld-boot/addresses.tsv", "SheepShaver/src/sheepssl/sheepssl_policy.cpp"), "task"),
+            (("docs/newworld-boot/addresses.tsv", "SheepShaver/src/sheepssl/sheepssl_test.cpp"), "task"),
             # SheepStation + docs -> product-smoke
             (("SheepStation/src/main.ts", "SheepStation/src-tauri/src/lib.rs", "README.md"),
              "product-smoke"),

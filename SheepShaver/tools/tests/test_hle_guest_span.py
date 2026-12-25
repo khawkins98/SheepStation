@@ -2402,6 +2402,7 @@ static void Host2Mac_memcpy(uint32 dst, const void *src, size_t len) {
 struct disk_drive_info {
     int num = 1;
     void *fh = &g_disk;
+    uint64 io_bytes = UINT64_C(1) << 40; // Keep oversized buffer tests independent of geometry.
     loff_t start_byte = 0;
     bool read_only = false;
     uint32 status = 0x200;
@@ -2492,6 +2493,14 @@ int main() {
     assert(DiskPrimeSpanStaged() == 2);
     for (uint32 i = 0; i < xfer_len; ++i)
         assert(g_ram[dst_buf + i] == (uint8)((i * 131u + 17u) & 0xffu));
+
+    // A transfer crossing the end only in the last chunk must stage nothing.
+    drives[0].io_bytes = 4096u + xfer_len - 512;
+    WriteMacInt32(dce + dCtlPosition, 4096u);
+    WriteMacInt16(pb + ioTrap, aWrCmd);
+    const auto writes = g_sys_write_calls;
+    assert(DiskPrime(pb, dce) == paramErr && g_sys_write_calls == writes);
+    assert(ReadMacInt32(dce + dCtlPosition) == 4096u && ReadMacInt32(pb + ioActCount) == 0);
 
     std::printf("DISK-PRIME-STAGING-OK\n");
     return 0;

@@ -96,12 +96,13 @@ include both offline harness stages on macOS. Linux runs one full collection
 with platform skips. The standalone `make e2e-test` is the fast macOS
 development target. [Harness commands and receipts](../SheepShaver/e2e/README.md#quick-start)
 
-For standalone host C++/tooling changes (SheepSSL policy, VDE reconnect/peer,
+For standalone host C++/tooling changes (SheepSSL tests and fixtures, VDE reconnect test and peer,
 Guest Tools launcher/disc, and [`SheepShaver/mk/host-tools.mk`](../SheepShaver/mk/host-tools.mk)) plus
 non-gate docs, `tools/gates.sh host-cpp` runs the doc checks (including
 `check_test_references.py`), `gate-poke-lint`, `test_env_catalogue_parity`,
 `sheepssl-unit-test`, and `vde-reconnect-policy-test` lock-free (no `/tmp/ns-gates-lock`)
-with no emulator build or boot. Non-policy Make targets included by
+with no emulator build or boot. SheepSSL production sources, headers, dependency builds
+and `vde_reconnect.h` affect the emulator and require the `task` tier. Non-policy Make targets included by
 `SheepShaver/Makefile` live in [`SheepShaver/mk/host-tools.mk`](../SheepShaver/mk/host-tools.mk) and
 [`SheepShaver/mk/e2e.mk`](../SheepShaver/mk/e2e.mk).
 
