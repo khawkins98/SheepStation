@@ -4,8 +4,13 @@
 
 ## Finding forks and prior work
 
+**Doing an ecosystem review?** Start with the [last coverage record](dev/EMULATOR-RESEARCH-2026-12-25.md#coverage-record)
+and follow the [full review procedure](UPSTREAM-LINEAGE-SYNC.md#refresh-procedure).
+The repository list includes quiet forks, unresolved names and projects still awaiting
+a closer look. For a single feature, use the shortcuts below.
+
 - **Have we looked at it?** Search this survey and the [ledger](UPSTREAM-LINEAGE-SYNC.md)
-  by owner, project name or feature. Try `git grep -in -e LoetLuemmel -e FPSCR -- docs/FORK-ECOSYSTEM.md docs/UPSTREAM-LINEAGE-SYNC.md CREDITS.md`.
+  by owner, project name or feature. Try `git grep -in -e LoetLuemmel -e FPSCR -- docs/FORK-ECOSYSTEM.md docs/UPSTREAM-LINEAGE-SYNC.md docs/dev/EMULATOR-RESEARCH-*.md CREDITS.md`.
   Check the newest dated finding for the branch or commit you found. A watchlist entry
   can predate a new branch. The [public tracker](https://github.com/khawkins98/SheepStation/issues/78)
   shows how earlier leads were evaluated. Older NewSheep links require private archive access.
