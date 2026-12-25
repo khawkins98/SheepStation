@@ -2186,6 +2186,17 @@ int main() {
     assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
     assert(SCSIRead(tib) == scBadParmsErr);
 
+    // A write retry without reset must submit only its own validated span.
+    write_tib(tib, scNoInc, 0x10000100u, 32u);
+    write_tib(tib + 10, scNoInc, 0x10003000u, 32u);
+    assert(SCSIRead(tib) == scBadParmsErr);
+    assert(sg_index == 0 && sg_total_length == 0);
+    write_tib(tib, scNoInc, 0x10000200u, 64u);
+    write_tib(tib + 10, scStop, 0, 0);
+    assert(SCSIWrite(tib) == 0 && !reading);
+    assert(SCSIComplete(0, 0x2000u, 0x2002u) == 0);
+    assert(g_last_sg_count == 1 && g_last_sg_total == 64);
+
     // 7. SCSIComplete with unmapped message/stat pointers -> scBadParmsErr (4).
     write_tib(tib, scNoInc, 0x10000100u, 512u);
     write_tib(tib + 10, scStop, 0, 0);

@@ -303,6 +303,20 @@ int16 SCSICmd(int cmd_length, uint8 *cmd)
 }
 
 
+// A failed TIB leaves PH_TRANSFER active. A retry or SCSIComplete must
+// never submit a partially validated list, even after merging adjacent spans.
+static int16 prepare_transfer(uint32 tib, bool read_from_device)
+{
+	reading = read_from_device;
+	const int16 result = exec_tib(tib);
+	if (result != 0) {
+		sg_index = 0;
+		sg_total_length = 0;
+	}
+	return result;
+}
+
+
 /*
  *  Read data
  */
@@ -314,8 +328,7 @@ int16 SCSIRead(uint32 tib)
 		return scPhaseErr;
 
 	// Execute TIB, fill S/G table
-	reading = true;
-	return exec_tib(tib);
+	return prepare_transfer(tib, true);
 }
 
 
@@ -330,7 +343,7 @@ int16 SCSIWrite(uint32 tib)
 		return scPhaseErr;
 
 	// Execute TIB, fill S/G table
-	return exec_tib(tib);
+	return prepare_transfer(tib, false);
 }
 
 
