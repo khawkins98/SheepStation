@@ -44,20 +44,20 @@ const HOST_ROOTS: &[&str] = &[
     "/Library/",
 ];
 
-/// How many slash-free words a spaced directory name may contain before the scan gives up.
-/// Bounded so a path followed by a sentence does not redact the whole sentence.
-const MAX_SPACED_WORDS: usize = 4;
-
 /// True when byte `at` sits in the path of a URL whose scheme is not `file`, as in
 /// `https://example.com/Users/guide/page.html`. Such a path names something on another
 /// machine, and rewriting it would corrupt links shown in the guest. Decided per
 /// whitespace-separated token, so a real host path later in the same message is still
 /// redacted. `file://` URLs name host files and are not exempt.
 fn inside_remote_url(input: &str, at: usize) -> bool {
-    let token_start = input[..at]
-        .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<'))
-        .map_or(0, |pos| pos + 1);
-    let token = &input[token_start..at];
+    let token = input[..at]
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<'))
+        .next()
+        .unwrap_or_default();
+    starts_remote_url(token)
+}
+
+fn starts_remote_url(token: &str) -> bool {
     let Some(scheme_end) = token.find("://") else {
         return false;
     };
@@ -78,7 +78,9 @@ pub fn scrub_host_paths(input: &str) -> String {
         // host roots are recognised after any byte: the predecessor list below is a
         // heuristic for arbitrary paths and must not be the only thing guarding a home
         // directory name.
-        let after_file_scheme = ch == b'/' && input[..i].ends_with("file://");
+        let prefix = &input[..i];
+        let before_path = prefix.strip_suffix("file://").unwrap_or(prefix);
+        let after_space = prefix.ends_with(char::is_whitespace);
         let at_host_root = ch == b'/'
             && !inside_remote_url(input, i)
             && HOST_ROOTS
@@ -86,14 +88,12 @@ pub fn scrub_host_paths(input: &str) -> String {
                 .any(|root| bytes[i..].starts_with(root.as_bytes()));
         let starts_unix_path = ch == b'/'
             && (i == 0
-                || after_file_scheme
+                || after_space
+                || before_path.len() != prefix.len()
                 || at_host_root
                 || matches!(
                     bytes[i - 1],
-                    b' ' | b'\t'
-                        | b'\n'
-                        | b'\r'
-                        | b'"'
+                    b'"'
                         | b'\''
                         | b'('
                         | b'['
@@ -106,80 +106,55 @@ pub fn scrub_host_paths(input: &str) -> String {
                         | b'|'
                 ))
             && bytes.get(i + 1).is_some_and(|next| {
-                next.is_ascii_alphanumeric() || *next == b'.' || *next == b'_' || *next == b'-'
+                !next.is_ascii() || next.is_ascii_alphanumeric() || matches!(*next, b'.' | b'_' | b'-')
             });
         let starts_win_path = ch.is_ascii_alphabetic()
             && (i == 0
-                || matches!(
-                    bytes[i - 1],
-                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'[' | b'='
-                ))
+                || after_space
+                || matches!(bytes[i - 1], b'"' | b'\'' | b'(' | b'[' | b'='))
             && bytes.get(i + 1) == Some(&b':')
             && matches!(bytes.get(i + 2), Some(b'\\' | b'/'));
         if starts_unix_path || starts_win_path {
+            // Quotes supply a stronger boundary than punctuation inside a filename.
+            let quote = before_path
+                .as_bytes()
+                .last()
+                .copied()
+                .filter(|c| matches!(c, b'"' | b'\''));
             let mut j = i + if starts_win_path { 3 } else { 1 };
             loop {
-                while j < bytes.len()
-                    && !matches!(
-                        bytes[j],
-                        b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b')' | b']' | b',' | b';'
-                    )
-                {
+                while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
+                    if let Some(q) = quote {
+                        if bytes[j] == q {
+                            break;
+                        }
+                    } else if matches!(bytes[j], b' ' | b'\t' | b'"' | b'\'' | b')' | b']' | b',' | b';') {
+                        break;
+                    }
                     j += 1;
                 }
-                // Consume space-separated macOS directory segments like "Application Support/..."
-                // if the immediately following token continues the same path (contains '/' without starting with '/').
-                // A directory name may hold several spaces ("My Old Macs/disk.img"), so look
-                // past up to MAX_SPACED_WORDS plain words for the token that continues the
-                // path. Stopping at the first slash-free word used to emit the rest of the
-                // path verbatim. A word ending in ':' closes the path (an error message
-                // follows), which keeps ordinary prose after a path from being swallowed.
-                let mut cursor = j;
-                let mut continued = None;
-                for _ in 0..MAX_SPACED_WORDS {
-                    if cursor >= bytes.len() || bytes[cursor] != b' ' {
-                        break;
-                    }
-                    if cursor > 0 && bytes[cursor - 1] == b':' {
-                        break;
-                    }
-                    let next_start = cursor + 1;
-                    let mut next_end = next_start;
-                    while next_end < bytes.len()
-                        && !matches!(
-                            bytes[next_end],
-                            b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b')' | b']' | b',' | b';'
-                        )
-                    {
-                        next_end += 1;
-                    }
-                    if next_end == next_start
-                        || bytes[next_start] == b'/'
-                        || bytes[next_start] == b'\\'
-                    {
-                        break;
-                    }
-                    if bytes[next_start..next_end]
-                        .iter()
-                        .any(|&b| b == b'/' || b == b'\\')
-                    {
-                        continued = Some(next_end);
-                        break;
-                    }
-                    cursor = next_end;
+                // A space alone cannot distinguish prose from the rest of an
+                // extensionless filename. Prefer hiding ambiguous words until a
+                // delimiter, an error suffix (": "), or a separate remote URL.
+                if bytes.get(j) != Some(&b' ') || bytes[j - 1] == b':' {
+                    break;
                 }
-                if let Some(next_end) = continued {
-                    j = next_end;
-                    continue;
+                let next = input[j + 1..]
+                    .split(|c: char| c.is_whitespace())
+                    .next()
+                    .unwrap_or_default();
+                let os_error_suffix = input[j..]
+                    .strip_prefix(" (os error ")
+                    .and_then(|tail| tail.strip_suffix(')'))
+                    .is_some_and(|code| code.parse::<i32>().is_ok());
+                if starts_remote_url(next) || os_error_suffix {
+                    break;
                 }
-                break;
+                j += 1;
             }
-            let slice = &input[i..j];
-            if slice.contains('/') || slice.contains('\\') {
-                out.push_str("<redacted-path>");
-                i = j;
-                continue;
-            }
+            out.push_str("<redacted-path>");
+            i = j;
+            continue;
         }
         let ch_str = input[i..].chars().next().unwrap();
         out.push(ch_str);
@@ -401,6 +376,58 @@ mod tests {
         );
         // Text without a path is untouched.
         assert_eq!(scrub_host_paths("read/write error on Mac HD"), "read/write error on Mac HD");
+    }
+
+    #[test]
+    fn scrub_host_paths_hides_spaced_leaf_names() {
+        for path in [
+            "/Users/alice/My  Old Macs/Work Disk 1.dsk",
+            "/tmp/one two three four five six seven",
+            "/Volumes/旅行/夏の 写真 📷.png",
+            "/旅行/夏の 写真 📷.png",
+            r"C:\Users\Alice\My Work Disk.img",
+        ] {
+            assert_eq!(scrub_host_paths(path), "<redacted-path>");
+        }
+        assert_eq!(
+            scrub_host_paths("open '/tmp/My File': permission denied"),
+            "open '<redacted-path>': permission denied"
+        );
+        assert_eq!(
+            scrub_host_paths("file:///Users/alice/Work Disk: No such file or directory"),
+            "file://<redacted-path> No such file or directory"
+        );
+        assert_eq!(
+            scrub_host_paths(r#"open "/tmp/Alice's list, part 2" (os error 2)"#),
+            r#"open "<redacted-path>" (os error 2)"#
+        );
+        assert_eq!(
+            scrub_host_paths("open /tmp/Staff Notes (os error 2)"),
+            "open <redacted-path> (os error 2)"
+        );
+        assert_eq!(
+            scrub_host_paths(r#"open "file:///tmp/Staff, Private Notes": missing"#),
+            r#"open "file://<redacted-path>": missing"#
+        );
+        for path in ["/旅行/Private Notes", r"C:\旅行\Private Notes"] {
+            assert_eq!(
+                scrub_host_paths(&format!("open\u{a0}{path}")),
+                "open\u{a0}<redacted-path>"
+            );
+        }
+        // Unmarked prose could still be part of an extensionless filename.
+        assert_eq!(
+            scrub_host_paths("read /tmp/Staff Notes failed; try later"),
+            "read <redacted-path>; try later"
+        );
+        assert_eq!(
+            scrub_host_paths("/tmp/Work Disk https://example.com/Users/guide"),
+            "<redacted-path> https://example.com/Users/guide"
+        );
+        assert_eq!(
+            scrub_host_paths("see\u{a0}https://example.com/Users/guide"),
+            "see\u{a0}https://example.com/Users/guide"
+        );
     }
 
     #[test]
