@@ -162,7 +162,7 @@ def stage_krun_bundle(
             cmd.append(str(target_path))
             sp.run(cmd, check=True)
 
-    _QEMU.harvest_notices(out_kit / "Licenses", [helper_real, *icd_jsons, *lib_sources.values()])
+    _QEMU.harvest_notices(krun_dir / "Licenses", [helper_real, *icd_jsons, *lib_sources.values()])
     for lib_name in sorted(lib_sources):
         _QEMU._codesign_item(lib_dir / lib_name, identity=codesign_identity)
     _QEMU._codesign_item(staged_helper, identity=codesign_identity, entitlements=entitlements)

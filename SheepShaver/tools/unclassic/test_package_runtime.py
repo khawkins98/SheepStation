@@ -38,7 +38,8 @@ KRUN_SPEC.loader.exec_module(stage_krun_bundle)
 
 def _make_sample_kit(root: Path) -> Path:
     kit = root / "kit"
-    (kit / "Licenses/qemu-1").mkdir(parents=True)
+    (kit / "qemu/share/Licenses/qemu-1").mkdir(parents=True)
+    (kit / "krun/Licenses/krun-1").mkdir(parents=True)
     (kit / "debian").mkdir(parents=True)
     (kit / "qemu" / "bin").mkdir(parents=True)
     (kit / "krun" / "lib").mkdir(parents=True)
@@ -47,7 +48,8 @@ def _make_sample_kit(root: Path) -> Path:
         ("uc-egress", b"#!/bin/sh\necho egress\n", 0o755),
         ("uc-krun", b"#!/bin/sh\necho krun\n", 0o755),
         ("UnClassic.dsk", b"HFSPLUSDSK", 0o644),
-        ("Licenses/qemu-1/COPYING", b"notice", 0o644),
+        ("qemu/share/Licenses/qemu-1/COPYING", b"notice", 0o644),
+        ("krun/Licenses/krun-1/LICENSE", b"terms", 0o644),
         ("LICENSE", b"GPLv2\n", 0o644),
         ("debian/appliance.qcow2", b"QCOW2DATA", 0o644),
         ("debian/vmlinuz", b"VMLINUZ", 0o644),
@@ -80,7 +82,7 @@ class PackageRuntimeTests(unittest.TestCase):
 
             with tarfile.open(out1, "r:gz") as tf:
                 names = {m.name for m in tf.getmembers() if m.isfile()}
-                self.assertIn("Licenses/qemu-1/COPYING", names)
+                self.assertIn("qemu/share/Licenses/qemu-1/COPYING", names)
                 self.assertIn("uc-supervisor", names)
                 self.assertIn("UnClassic.dsk", names)
                 self.assertIn("debian/metadata.json", names)
@@ -134,9 +136,42 @@ class PackageRuntimeTests(unittest.TestCase):
                 package_runtime.collect_entries(kit)
             (kit / "COPYING").write_text("terms")
             package_runtime.collect_entries(kit)
-            (kit / "Licenses/qemu-1/COPYING").unlink()
+            (kit / "qemu/share/Licenses/qemu-1/COPYING").unlink()
             with self.assertRaisesRegex(ValueError, "Licenses"):
                 package_runtime.collect_entries(kit)
+
+    def test_overlay_notices_travel_with_selected_bundles(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit = _make_sample_kit(root)
+            (kit / "Licenses").mkdir()
+            (kit / "Licenses/NOTICE").write_text("unrelated")
+            (kit / "NOTICE").write_text("kit notice")
+            qemu = root / "external/qemu"
+            krun = root / "external/krun"
+            (qemu / "bin").mkdir(parents=True)
+            (qemu / "bin/qemu-system-aarch64").write_bytes(b"external qemu")
+            (krun / "lib").mkdir(parents=True)
+            (krun / "lib/libkrun.dylib").write_bytes(b"external krun")
+            for bundle, folder, key in [(qemu, "share/Licenses", "qemu_dir"),
+                                         (krun, "Licenses", "krun_dir")]:
+                with self.subTest(bundle=bundle.name):
+                    notice = bundle / folder / "external/NOTICE"
+                    for empty in (False, True):
+                        if empty:
+                            notice.parent.mkdir(parents=True)
+                            notice.touch()
+                        with self.assertRaisesRegex(ValueError, "Licenses"):
+                            package_runtime.collect_entries(kit, **{key: bundle})
+                    notice.write_text(bundle.name)
+            out = root / "overlay.tar.gz"
+            package_runtime.build_runtime_archive(kit, out, qemu_dir=qemu, krun_dir=krun)
+            with tarfile.open(out) as tf:
+                self.assertEqual(tf.extractfile("NOTICE").read(), b"kit notice")
+                self.assertEqual(tf.extractfile("qemu/share/Licenses/external/NOTICE").read(), b"qemu")
+                self.assertEqual(tf.extractfile("krun/Licenses/external/NOTICE").read(), b"krun")
+                self.assertFalse(any(n.startswith("Licenses") or "qemu-1/" in n or "krun-1/" in n
+                                     for n in tf.getnames()))
 
     def test_cellar_notices_follow_real_paths_and_require_each_keg(self):
         with tempfile.TemporaryDirectory() as td:

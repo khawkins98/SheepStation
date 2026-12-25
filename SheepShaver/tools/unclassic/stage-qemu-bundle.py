@@ -275,7 +275,7 @@ def stage_qemu_bundle(
             cmd.append(str(target_path))
             sp.run(cmd, check=True)
 
-    harvest_notices(out_dir.parent / "Licenses", [*sources, *lib_sources.values()])
+    harvest_notices(out_dir / "share" / "Licenses", [*sources, *lib_sources.values()])
     for lib_name in sorted(lib_sources):
         _codesign_item(lib_dir / lib_name, identity=codesign_identity)
     _codesign_item(staged_bin, identity=codesign_identity, entitlements=entitlements)

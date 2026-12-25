@@ -104,20 +104,25 @@ def collect_entries(
 
     if not any(rel in entries and entries[rel][0].stat().st_size for rel in ("LICENSE", "COPYING")):
         raise ValueError("runtime requires a nonempty LICENSE or COPYING")
-    notices = {}
-    _collect_tree(kit / "Licenses", "Licenses", notices)
-    if not any(src.stat().st_size for src, _ in notices.values()):
-        raise ValueError("runtime requires nonempty third-party notices in Licenses/")
-    entries.update(notices)
 
     if apps_disk is not None:
         _check_regular_no_symlink(apps_disk)
         entries["UnClassic.dsk"] = (apps_disk, False)
 
-    for tree_name, override in [("qemu", qemu_dir), ("krun", krun_dir)]:
+    # Keep notices with the exact selected binaries. A sibling kit's notices
+    # cannot vouch for an overlay, and older installers reject new root paths.
+    for tree_name, override, notice_dir in (
+        ("qemu", qemu_dir, "share/Licenses"),
+        ("krun", krun_dir, "Licenses"),
+    ):
         src_tree = override if override is not None else kit / tree_name
-        if src_tree.exists() or src_tree.is_symlink():
-            _collect_tree(src_tree, tree_name, entries)
+        if override is None and not src_tree.exists() and not src_tree.is_symlink():
+            continue
+        _collect_tree(src_tree, tree_name, entries)
+        prefix = f"{tree_name}/{notice_dir}/"
+        if not any(rel.startswith(prefix) and src.stat().st_size
+                   for rel, (src, _) in entries.items()):
+            raise ValueError(f"missing nonempty third-party notices in {src_tree / notice_dir}")
 
     return [(rel, entries[rel][0], entries[rel][1]) for rel in sorted(entries)]
 
