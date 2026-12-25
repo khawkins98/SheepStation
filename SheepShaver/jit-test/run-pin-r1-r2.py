@@ -357,8 +357,10 @@ def main():
         raise AssertionError(f"codegen=1: unexpected r1/r2 RSTATE access in hot body: {hot_body_accs} (all={accs_on})")
     str_w6 = [a for a in accs_on[first_pc_store_idx:] if a == ("str", 6, 4)]
     str_w7 = [a for a in accs_on[first_pc_store_idx:] if a == ("str", 7, 8)]
-    if len(str_w6) != 2 or len(str_w7) != 2:
-        raise AssertionError(f"codegen=1: expected epilogue + entry-poll cold tail STR W6/W7, got {accs_on}")
+    # Zero inline STR W6/W7 in both the chained epilogue (B s_epilogue_post2728_r1r2_stub)
+    # and the OOL entry-poll cold tail (B s_bare_epilogue_r1r2_stub).
+    if len(str_w6) != 0 or len(str_w7) != 0 or (w_b1_on[-1] & 0xFC000000) != 0x14000000 or (w_b1_on[-5] & 0xFC000000) != 0x14000000:
+        raise AssertionError(f"codegen=1: expected 0 inline epilogue STR W6/W7 + shared stub branches, got {accs_on}, tail5={[hex(w) for w in w_b1_on[-5:]]}")
     # Under =0 (negative control): x21..x28 must load/store PPCR_GPR(1)/PPCR_GPR(2)
     if not any(rt in range(21, 29) and off == 4 for _, rt, off in accs_off):
         raise AssertionError(f"codegen=0 rollback failed to restore x21..x28 r1 access: {accs_off}")
@@ -404,8 +406,13 @@ def main():
     got_on, _ = run_prog(binary, prefs, home, words_call, extra_env={"NS_JIT_PIN_R1_R2": "1"})
     assert_parity("bl-blr-chain[=0]", ref, got_off, ["r1", "r2", "r20", "r22", "r23", "r24", "r25"])
     assert_parity("bl-blr-chain[=1]", ref, got_on, ["r1", "r2", "r20", "r22", "r23", "r24", "r25"])
+    got_ic, log_ic = run_prog(binary, prefs, home, words_call,
+                              extra_env={"NS_JIT_PIN_R1_R2": "1", "NS_ICOUNT_EXACT": "verify"})
+    assert_parity("bl-blr-chain[=1,icount=verify]", ref, got_ic, ["r1", "r2", "r20", "r22", "r23", "r24", "r25"])
+    if "ICOUNT" in log_ic and "FAIL" in log_ic:
+        raise AssertionError(f"NS_ICOUNT_EXACT=verify failed:\n{log_ic[-1500:]}")
     passed += 1
-    print("pin-r1-r2 bl/blr/bc chain parity: PASS")
+    print("pin-r1-r2 bl/blr/bc chain parity + icount verify: PASS")
 
     # 4. Mid-block C call / isync (+ icbi) / mfmsr / FP slow-call flush + reload parity
     # Seed non-empty cache_range via dcbf+icbi on a data word, mutate r1/r2, run isync,
@@ -483,16 +490,52 @@ def main():
     passed += 1
     print(f"pin-r1-r2 self-loop 10-GPR capacity: PASS (on={rep_on}, off={rep_off})")
 
-    # 6. C++ native fixture (NS_TEST_JIT_PIN_R1_R2=1): XLATE fault replay & arena<->non-arena boundary
+    # 6. C++ native fixture (NS_TEST_JIT_PIN_R1_R2=1 + NS_TEST_JIT_PIN_R1_R2_MMU=1)
     _, log_fx = run_prog(binary, prefs, home, [0x60000000],
                          extra_env={"NS_TEST_JIT_PIN_R1_R2": "1", "NS_JIT_PIN_R1_R2": "1"})
     if "[JIT-PIN-R1R2-SELFTEST] PASS\n" not in log_fx:
         raise AssertionError(f"C++ fixture failed:\n{log_fx[-2500:]}")
-    for c in ("xlate-slow-exit-dirty-r1-r2", "arena-nonarena-boundary"):
+    for c in (
+        "xlate-slow-exit-dirty-r1-r2",
+        "arena-nonarena-boundary",
+        "rev-cancel-r1-r2-slow-exit",
+        "stub-exits-blr-bclr-entry-poll",
+        "rev-cancel-split-r1-r2",
+        "lmw-r1-ra-keep-dsi",
+        "lmw-r2-ra-keep-dsi",
+    ):
         if f"[JIT-PIN-R1R2-SELFTEST] case={c} PASS" not in log_fx:
             raise AssertionError(f"C++ fixture missing PASS for {c}:\n{log_fx[-2500:]}")
-    passed += 2
-    print("pin-r1-r2 C++ native fixture (XLATE slow-exit + arena<->non-arena): PASS")
+    _, log_mmu = run_prog(binary, prefs, home, [0x60000000],
+                          extra_env={
+                              "NS_USE_JIT": "1",
+                              "NS_MACHINE": "newworld",
+                              "NS_M18_NK_SUPERVISOR": "1",
+                              "NS_M18_PAGED_MMU": "1",
+                              "NS_XLATE": "1",
+                              "NS_GUEST_DATA_MMU": "1",
+                              "NS_TEST_JIT_PIN_R1_R2_MMU": "1",
+                              "SDL_VIDEODRIVER": "dummy",
+                          })
+    if "[JIT-PIN-R1R2-MMU-SELFTEST] PASS\n" not in log_mmu:
+        raise AssertionError(f"C++ real-PTE MMU fixture failed:\n{log_mmu[-2500:]}")
+    for c in (
+        "lmw-r1-straddle-dsi",
+        "lmw-r2-straddle-dsi",
+        "lmw-r1-ra-straddle-dsi",
+        "lmw-r2-ra-straddle-dsi",
+        "lmw-r1-nomulti-dsi",
+        "lmw-r2-nomulti-dsi",
+        "lmw-r1-ra-nomulti-dsi",
+        "lmw-r2-ra-nomulti-dsi",
+        "lmw-r3-ra12-nomulti-dsi",
+        "lmw-r1-hit-multi",
+        "lmw-r1-hit-nomulti",
+    ):
+        if f"[JIT-PIN-R1R2-MMU-SELFTEST] case={c} PASS" not in log_mmu:
+            raise AssertionError(f"C++ real-PTE MMU fixture missing PASS for {c}:\n{log_mmu[-2500:]}")
+    passed += 5
+    print("pin-r1-r2 C++ native + real-PTE MMU fixtures: PASS")
 
     # 7. Microbenchmark: chained r1/r2 blocks (4M iterations across 3 chained blocks per iter)
     # Measures ri_instructions (=1 vs =0) with clean r1/r2 parity.

@@ -1022,8 +1022,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						     in_island(s_xl_legacy_stub) &&
 						     in_island(s_xl_miss_tramp) &&
 						     in_island(s_xl_slow_exit_stub) &&
+						     in_island(s_xl_slow_exit_r1r2_stub) &&
 						     in_island(s_xl_ea_wrap_tramp) &&
 						     in_island(s_bare_epilogue_stub) &&
+						     in_island(s_bare_epilogue_r1r2_stub) &&
 						     (!s_ilk_ram_stub || in_island(s_ilk_ram_stub));
 
 						uint8_t saved_island[JIT_STUB_ISLAND_SIZE];
@@ -1099,8 +1101,10 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						     in_island(s_xl_legacy_stub) &&
 						     in_island(s_xl_miss_tramp) &&
 						     in_island(s_xl_slow_exit_stub) &&
+						     in_island(s_xl_slow_exit_r1r2_stub) &&
 						     in_island(s_xl_ea_wrap_tramp) &&
-						     in_island(s_bare_epilogue_stub);
+						     in_island(s_bare_epilogue_stub) &&
+						     in_island(s_bare_epilogue_r1r2_stub);
 
 						mid_ok = s0 && s1 && s2 && s3 && s4 && s5;
 						jit_b_imm26_reach_misses = sv_reach_misses;

@@ -3089,7 +3089,12 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				emit32(jit, 0); /* placeholder TBNZ W2, #0, cold_mm (not-taken fallthrough) */
 			} else {
 				emit32(jit, 0); /* placeholder TBZ W2, #0, skip */
-				ra_flush_all(jit);
+				if (s_r1r2_pin_active && !jip_observe) {
+					ra_flush_nonpinned(jit);
+					ra_fp_flush_all(jit);
+				} else {
+					ra_flush_all(jit);
+				}
 				emit_load_imm32(jit, RTMP0, (int32_t)pc);
 				a64_str_w_imm(jit.emit, RTMP0, RSTATE, PPCR_PC);
 				if (jip_observe) emit_indirect_observe(jit, pc, NS_JIP_F_MIXED_MODE);
@@ -3097,7 +3102,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					/* #1951: PC=pc republishes this bclr unexecuted; the interpreter runs
 					 * (and counts) it, so this exit charges only the words before it. */
 					jit_icount_unexecuted_scope unexecuted;
-					emit_bare_epilogue(jit);
+					emit_bare_epilogue_tail(jit, s_r1r2_pin_active && !jip_observe, true);
 				}
 				/* Patch TBZ to land here (imm14 at bits 18:5, bit_pos=0) */
 				int32_t mm_off = (int32_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)mm_tbz);
@@ -3110,13 +3115,18 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				assert(mm_off >= -32768 && mm_off < 32768);
 				*mm_tbnz = 0x37000000u | (((mm_off >> 2) & 0x3FFFu) << 5) | RTMP2; /* TBNZ W2, #0, cold_mm */
 				gs_r24_set(jit, r24_mm_saved);
-				ra_flush_all(jit);
+				if (s_r1r2_pin_active && !jip_observe) {
+					ra_flush_nonpinned(jit);
+					ra_fp_flush_all(jit);
+				} else {
+					ra_flush_all(jit);
+				}
 				emit_load_imm32(jit, RTMP0, (int32_t)pc);
 				a64_str_w_imm(jit.emit, RTMP0, RSTATE, PPCR_PC);
 				if (jip_observe) emit_indirect_observe(jit, pc, NS_JIP_F_MIXED_MODE);
 				{
 					jit_icount_unexecuted_scope unexecuted;
-					emit_bare_epilogue_tail(jit);
+					emit_bare_epilogue_tail(jit, s_r1r2_pin_active && !jip_observe, true);
 				}
 			};
 
@@ -3209,18 +3219,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA &&
 				    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 					emit_arena_pin_flush(jit, true);
-				if (s_r1r2_pin_active)
-					emit_r1r2_pin_flush(jit);
 				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit(jit);   /* #1951: the bclr executed */
-				a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
-				a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
-				a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
-				a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
-				a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
-				gs_r24_set(jit, GS_R24_FIXED_REGS);
-				a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
-				a64_ret(jit.emit);
+				emit_bare_epilogue_tail(jit, s_r1r2_pin_active, false);
 				if (not_taken) {
 					const int32_t nt_off = (int32_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)not_taken);
 					if (bclr_fused_cond >= 0) {
@@ -3269,18 +3270,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					emit_ras_census_bclr_probe(jit);
 				if (host_ras_blr)
 					emit_host_ras_blr_probe(jit, pc, jit_icount_pos);
-				if (s_r1r2_pin_active && host_ras_blr)
-					emit_r1r2_pin_flush(jit);
 				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit(jit);   /* #1951: the bclr executed */
-				a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
-				a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
-				a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
-				a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
-				a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
-				gs_r24_set(jit, GS_R24_FIXED_REGS);
-				a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
-				a64_ret(jit.emit);
+				emit_bare_epilogue_tail(jit, s_r1r2_pin_active && host_ras_blr, false);
 				const int32_t nt_off = (int32_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)not_taken);
 				if (bclr_fused_cond >= 0) {
 					const uint32_t taken_cond = cond_bit_val ? (uint32_t)bclr_fused_cond
@@ -4429,10 +4421,18 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				for (uint32_t r = rd; r < 32; r++) {
 					emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
 					int hR = ra_ppc_to_host[r];
-					if (hR >= 0) a64_mov_reg(jit.emit, hR, RTMP1);
-					else a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+					if (s_r1r2_pin_active && r <= 2)
+						a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+					else if (hR >= 0)
+						a64_mov_reg(jit.emit, hR, RTMP1);
+					else
+						a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
 					if (r < 31) emit32(jit, 0x11001000u | (RTMP0 << 5) | RTMP0); /* ADD W0, W0, #4 */
 				}
+				if (s_r1r2_pin_active && rd <= 1)
+					a64_ldr_w_imm(jit.emit, RA_R1_HOST, RSTATE, PPCR_GPR(1));
+				if (s_r1r2_pin_active && rd <= 2)
+					a64_ldr_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
 				uint32_t *done = jit.emit.code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
 				for (uint32_t r = rd; r < 32; r++) {
@@ -4451,10 +4451,52 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			++s_xl_multi_refused;
 		}
 #endif
-		for (uint32_t r = rd; r < 32; r++) {
-			emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
-			int hR = ra_store(jit, r); a64_mov_reg(jit.emit, hR, RTMP1);
-			if (r < 31) emit32(jit, 0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD Wn, Wn, #4 */
+		/* #1951: under s_xl_jit_emit without multi_try, mirror keep: (preallocated
+		 * ra_ppc_to_host[r] only; never call ra_store/ra_evict mid-loop) so an
+		 * invalid-form lmw with rA >= rd that faults mid-loop cannot evict and
+		 * clobber RSTATE.gpr[rA] before slow_exit replays lmw. */
+		if (s_xl_jit_emit) {
+			for (uint32_t r = rd; r < 32; r++) {
+				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
+				int hR = ra_ppc_to_host[r];
+				if (s_r1r2_pin_active && r <= 2)
+					a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+				else if (hR >= 0)
+					a64_mov_reg(jit.emit, hR, RTMP1);
+				else
+					a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+				if (r < 31) emit32(jit, 0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD Wn, Wn, #4 */
+			}
+			if (s_r1r2_pin_active && rd <= 1)
+				a64_ldr_w_imm(jit.emit, RA_R1_HOST, RSTATE, PPCR_GPR(1));
+			if (s_r1r2_pin_active && rd <= 2)
+				a64_ldr_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
+			for (uint32_t r = rd; r < 32; r++) {
+				int hR = ra_ppc_to_host[r];
+				if (hR >= 0) {
+					ra_mark_dirty(hR);
+					gs_r24_note_store((int)r, hR);
+				}
+			}
+			if (s_lr_shadow_ppc >= (int)rd)
+				s_lr_shadow_ppc = -1;
+		} else {
+			for (uint32_t r = rd; r < 32; r++) {
+				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
+				if (s_r1r2_pin_active && r <= 2) {
+					a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+				} else {
+					int hR = ra_store(jit, r);
+					a64_mov_reg(jit.emit, hR, RTMP1);
+				}
+				if (r < 31) emit32(jit, 0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD Wn, Wn, #4 */
+			}
+			if (s_r1r2_pin_active && rd <= 1)
+				a64_ldr_w_imm(jit.emit, RA_R1_HOST, RSTATE, PPCR_GPR(1));
+			if (s_r1r2_pin_active && rd <= 2)
+				a64_ldr_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
+			if (s_r1r2_pin_active && s_lr_shadow_ppc >= (int)rd && s_lr_shadow_ppc <= 2)
+				s_lr_shadow_ppc = -1;
 		}
 		return true;
 	}

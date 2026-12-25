@@ -1382,6 +1382,7 @@ extern uint32_t *s_xl_miss_tramp;
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 extern uint32_t *s_xl_slow_exit_stub;
+extern uint32_t *s_xl_slow_exit_r1r2_stub;
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -1667,6 +1668,8 @@ struct jit_icount_unexecuted_scope {
 	~jit_icount_unexecuted_scope() { jit_icount_pos = saved; }
 };
 extern uint32_t *s_bare_epilogue_stub;
+extern uint32_t *s_bare_epilogue_r1r2_stub;
+extern uint32_t *s_epilogue_post2728_r1r2_stub;
 #if !((defined(PPC_JIT_STANDALONE_HARNESS)))
 extern "C" int ns_passive_caller_armed(void);
 
@@ -2545,7 +2548,7 @@ extern void emit_vfp_explog(JitCompilerState &jit, int vb, int vd, bool is_log);
 extern void emit_vfp_fused(JitCompilerState &jit, int va, int vb, int vc, int vd, bool negative_subtract);
 extern void emit_icount_charge(JitCompilerState &jit, int n);
 extern void emit_bare_epilogue(JitCompilerState &jit);
-extern void emit_bare_epilogue_tail(JitCompilerState &jit);
+extern void emit_bare_epilogue_tail(JitCompilerState &jit, bool flush_r1r2 = false, bool charge_icount = true);
 extern void emit_fpscr_recompute_vx_fex(JitCompilerState &jit);
 extern void emit_fpscr_sync_rn_to_fpcr(JitCompilerState &jit);
 #if (defined(PPC_JIT_STANDALONE_HARNESS))
@@ -2689,7 +2692,7 @@ extern void emit_xl_slow_exit_stub(JitCompilerState &jit);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
-extern void emit_xl_slow_exit_body(JitCompilerState &jit, uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos);
+extern void emit_xl_slow_exit_body(JitCompilerState &jit, uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos, bool defer_r1r2 = false);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -3768,16 +3771,19 @@ static inline size_t xl_cold_pending_bytes(void)
 static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool r1r2_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc, bool rev_fix = false)
 {
 	size_t exit_bytes = 320u;
-	if (cur_flushed && ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub &&
+	uint32_t *const slow_stub = r1r2_pin ? s_xl_slow_exit_r1r2_stub : s_xl_slow_exit_stub;
+	if (cur_flushed && ns_xl_hot_cold_enabled() && slow_stub && s_xl_slow_exit_stub &&
 	    !ns_icount_armed() && ns_fptb_tag_bridge == 0 && !jit_exit_census_armed()) {
-		const int64_t off = (int64_t)((const uint8_t *)s_xl_slow_exit_stub - (const uint8_t *)jit.emit.code_ptr);
+		const int64_t off0 = (int64_t)((const uint8_t *)s_xl_slow_exit_stub - (const uint8_t *)jit.emit.code_ptr);
+		const int64_t off1 = (int64_t)((const uint8_t *)slow_stub - (const uint8_t *)jit.emit.code_ptr);
 		/* Leave >704 KiB max compile_reserve margin inside +/-128 MiB so the tail at block end stays in B reach. */
-		if (off >= -(int64_t)0x07f00000 && off < (int64_t)0x07f00000)
+		if (off0 >= -(int64_t)0x07f00000 && off0 < (int64_t)0x07f00000 &&
+		    off1 >= -(int64_t)0x07f00000 && off1 < (int64_t)0x07f00000)
 			exit_bytes = 20u;
 	}
 	return 8u +
 	       (arena_pin ? ((size_t)ARENA_PIN_COUNT * 4u + (s_arena_disp_opt_active ? 20u : 0u)) : 0u) +
-	       (r1r2_pin ? 8u : 0u) +
+	       (r1r2_pin && (exit_bytes > 20u || rev_fix) ? 8u : 0u) +
 	       (size_t)dirty_stores * 4u +
 	       (sl_ctr ? 4u : 0u) +
 	       (vscr_sat_qc ? 20u : 0u) +
@@ -5141,12 +5147,15 @@ static inline uint8_t jit_cr_stub_reach(const uint32_t *code, const uint32_t *en
     };
     check(s_ilk_ram_stub, false);
     check(s_bare_epilogue_stub, false);
+    check(s_bare_epilogue_r1r2_stub, false);
+    check(s_epilogue_post2728_r1r2_stub, false);
 #if defined(SHEEPSHAVER)
     check(s_mftb_tramp, false);
 #endif
     if (s_xl_jit_emit) {
         check(s_xl_miss_tramp, true);
         check(s_xl_slow_exit_stub, true);
+        check(s_xl_slow_exit_r1r2_stub, true);
         check(s_xl_legacy_stub, true);
         check(s_xl_ea_wrap_tramp, true);
     }

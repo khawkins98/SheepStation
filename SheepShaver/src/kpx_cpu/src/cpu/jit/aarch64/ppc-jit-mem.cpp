@@ -926,6 +926,7 @@ void emit_xl_legacy_stub_call(JitCompilerState &jit)
 int s_xl_hot_cold = -1;
 uint32_t *s_xl_miss_tramp = NULL;
 uint32_t *s_xl_slow_exit_stub = NULL;
+uint32_t *s_xl_slow_exit_r1r2_stub = NULL;
 uint32_t *s_xl_ea_wrap_tramp = NULL;
 uint64_t s_xl_hot_cold_sites = 0, s_xl_hot_cold_hot_bytes = 0, s_xl_hot_cold_cold_bytes = 0,
                 s_xl_hot_cold_slow_stub = 0, s_xl_hot_cold_miss_bl = 0, s_xl_hot_cold_refused = 0;
@@ -963,7 +964,10 @@ void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, b
 		emit_arena_pin_flush(jit, true);
 	else
 		gs_r24_set(jit, GS_R24_MEM_X20);
-	if (r1r2_pin_active)
+	/* If rev_fix reverses r1 or r2 in RSTATE, flush W6/W7 before rev_fix so
+	 * rev_fix wins and s_xl_slow_exit_r1r2_stub cannot clobber the reversed word. */
+	const bool rev_touches_r1r2 = (rev_gpr_plus1 == 2u || rev_gpr_plus1 == 3u);
+	if (r1r2_pin_active && rev_touches_r1r2)
 		emit_r1r2_pin_flush_raw(jit);
 	if (snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
 		emit_xl_dirty_snap_flush(jit, snap);
@@ -982,7 +986,8 @@ void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, b
 	emit32(jit, 0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	if (vscr_sat_qc_armed)
 		emit_vscr_sat_qc_flush_always(jit);
-	emit_xl_slow_exit_body(jit, cur_op, cur_pc, cur_flushed, icount_pos);
+	const bool defer_r1r2 = r1r2_pin_active && !rev_touches_r1r2;
+	emit_xl_slow_exit_body(jit, cur_op, cur_pc, cur_flushed, icount_pos, defer_r1r2);
 }
 static void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
 {

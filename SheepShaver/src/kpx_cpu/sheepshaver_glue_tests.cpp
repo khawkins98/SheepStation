@@ -343,6 +343,7 @@ public:
 			      strcmp(fixture.vector_case, "store-authority") == 0) ||
 			     (fixture.vector_case &&
 			      (strcmp(fixture.vector_case, "xlate-stwcx") == 0 ||
+			       strcmp(fixture.vector_case, "pin-r1-r2-mmu") == 0 ||
 			       strcmp(fixture.vector_case, "xlate-high-va-handoff") == 0))) &&
 			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
@@ -4921,6 +4922,7 @@ have_ram:
 #endif
 
 	if ((getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0) ||
+	    (getenv("NS_TEST_JIT_PIN_R1_R2_MMU") && strcmp(getenv("NS_TEST_JIT_PIN_R1_R2_MMU"), "1") == 0) ||
 	    (getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF") && *getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF")))
 		MachineConfigInit();
 
@@ -5424,13 +5426,17 @@ have_ram:
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	{
 		const char *xlstwcx = getenv("NS_TEST_JIT_XLATE_STWCX");
-		if (xlstwcx && strcmp(xlstwcx, "1") == 0) {
+		const char *pin_mmu = getenv("NS_TEST_JIT_PIN_R1_R2_MMU");
+		const bool run_xlstwcx = (xlstwcx && strcmp(xlstwcx, "1") == 0);
+		const bool run_pin_mmu = (!run_xlstwcx && pin_mmu && strcmp(pin_mmu, "1") == 0);
+		if (run_xlstwcx || run_pin_mmu) {
+			const char *tag = run_pin_mmu ? "JIT-PIN-R1R2-MMU-SELFTEST" : "JIT-XLSTWCX-SELFTEST";
 			if (s_in_batch || test_ram_size != NS_TEST_RAM_SIZE) {
-				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires single mode\n");
+				fprintf(stderr, "[%s] REJECT requires single mode\n", tag);
 				return true;
 			}
 #if REAL_ADDRESSING
-			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires disjoint low/direct mappings\n");
+			fprintf(stderr, "[%s] REJECT requires disjoint low/direct mappings\n", tag);
 			return true;
 #else
 			uint8 *low_host = Mac2HostAddr(0);
@@ -5500,7 +5506,7 @@ have_ram:
 
 				NsTestDataMmuFixture xl_scope_fixture;
 				xl_scope_fixture.validated = true;
-				xl_scope_fixture.vector_case = "xlate-stwcx";
+				xl_scope_fixture.vector_case = run_pin_mmu ? "pin-r1-r2-mmu" : "xlate-stwcx";
 				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
 
 				auto phys_rd32 = [](uint32 pa, void *opaque) -> uint32 {
@@ -5554,7 +5560,7 @@ have_ram:
 
 				ns_xlate_requested = 1u;
 				if (!RomCompatIsV0227() &&
-				    ns_xlate_try_arm(0x00000010u, test_addr, "xlate-stwcx-fixture") &&
+				    ns_xlate_try_arm(0x00000010u, test_addr, run_pin_mmu ? "pin-r1-r2-mmu-fixture" : "xlate-stwcx-fixture") &&
 				    ns_xlate_armed != 0u) {
 					ppc_jit_xlate_stwcx_host host_cb = {
 						&stwcx_ctx, low_ram, NS_TEST_DATA_MMU_LOW_SIZE,
@@ -5564,9 +5570,11 @@ have_ram:
 						clear_fault_regs, read_fault_regs
 					};
 					auto *xl_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
-					ok = ppc_jit_aarch64_test_xlate_stwcx(test_ram, test_ram_size, xl_regs, &host_cb);
+					ok = run_pin_mmu
+						? ppc_jit_aarch64_test_pin_r1_r2_mmu(test_ram, test_ram_size, xl_regs, &host_cb)
+						: ppc_jit_aarch64_test_xlate_stwcx(test_ram, test_ram_size, xl_regs, &host_cb);
 				} else {
-					fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT xlate arm failed\n");
+					fprintf(stderr, "[%s] REJECT xlate arm failed\n", tag);
 				}
 				paged_mmu_set_phys_reader(NULL, NULL);
 				pml_set_phys_reader_flat(0);
@@ -5579,7 +5587,7 @@ have_ram:
 			PVR = saved_pvr;
 			munmap(rom_ram, rom_sz);
 			munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
-			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
+			fprintf(stderr, "[%s] %s\n", tag, ok ? "PASS" : "FAIL");
 			cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
 			ppc_jit_aarch64_exit();
 			goto regdump;
