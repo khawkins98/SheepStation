@@ -5341,6 +5341,24 @@ void emit_xl_ea_wrap_tramp(JitCompilerState &jit)
 	jit_cache_end_write(stub, bytes);
 	s_xl_ea_wrap_tramp = stub;
 }
+void emit_xl_multi_straddle_tramp(JitCompilerState &jit)
+{
+	s_xl_multi_straddle_tramp = NULL;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 64)
+		return;
+	jit_cache_begin_write();
+	jit.emit.code_ptr = jit_cache_wp;
+	uint32_t *stub = jit.emit.code_ptr;
+	emit_xl_legacy_load_global(jit, RSHADOW_BASE, (const void *)&ns_xlate_multi_straddle_stub);
+	emit32(jit, 0xD61F0000u | (RSHADOW_BASE << 5)); /* BR X10 */
+	const size_t bytes = (size_t)(jit.emit.code_ptr - stub) * 4u;
+	jit_cache_wp = jit.emit.code_ptr;
+	guest_probe_note_stub(stub, jit.emit.code_ptr, 0xFFFFFF0Au);
+	jit_cache_flush(stub, bytes);
+	jit_cache_end_write(stub, bytes);
+	s_xl_multi_straddle_tramp = stub;
+}
 void emit_xl_miss_tramp(JitCompilerState &jit)
 {
 	(void)ns_xl_leaf_fastfill_enabled();
@@ -5542,6 +5560,7 @@ static void emit_jit_shared_stubs(JitCompilerState &jit)
 		emit_xl_miss_tramp(jit);
 		emit_xl_slow_exit_stub(jit);
 		emit_xl_ea_wrap_tramp(jit);
+		emit_xl_multi_straddle_tramp(jit);
 		emit_bare_epilogue_stub(jit);
 		emit_arena_disp_stubs(jit);
 #if defined(SHEEPSHAVER)
@@ -5558,6 +5577,7 @@ static void emit_jit_shared_stubs(JitCompilerState &jit)
 	emit_xl_miss_tramp(jit);      /* #15: shared BL trampoline to ns_xlate_jit_miss_stub */
 	emit_xl_slow_exit_stub(jit);  /* #15: shared slow-exit trampoline to ppc_jit_interp_one */
 	emit_xl_ea_wrap_tramp(jit);   /* shared BL trampoline to ns_ea_wrap_stub */
+	emit_xl_multi_straddle_tramp(jit); /* Track 3.4: BL trampoline to ns_xlate_multi_straddle_stub */
 	emit_bare_epilogue_stub(jit); /* #36 Item 10.4: shared cold bare-epilogue stub */
 	emit_arena_disp_stubs(jit);   /* #36 Wave 3: shared arena dispatch hoist load/flush stubs */
 #if defined(SHEEPSHAVER)
@@ -6898,6 +6918,7 @@ void ppc_jit_aarch64_exit(void)
 		s_xl_slow_exit_stub = NULL;
 		s_xl_slow_exit_r1r2_stub = NULL;
 		s_xl_ea_wrap_tramp = NULL;
+		s_xl_multi_straddle_tramp = NULL;
 		s_bare_epilogue_stub = NULL;
 		s_bare_epilogue_r1r2_stub = NULL;
 		s_epilogue_post2728_r1r2_stub = NULL;
@@ -7698,7 +7719,7 @@ struct JitContentReuseContext {
     uint32_t insn_limit; size_t reserve;
     uint32_t fptb_tag;
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
-    bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
+    bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_straddle, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
     bool sl_diamond, sl_segmented, sl_sink_cr, signed_update_direct, mftb_fast, mftb_pair, isync_fast, pin_r1_r2, rev_cancel;
 };
@@ -7775,6 +7796,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
         c.xl_cross_ccmp = c.xl_cross_chain && ns_xl_cross_ccmp_enabled();
         c.xl_msr_hoist = ns_xl_msr_hoist_enabled();
         c.xl_multi_fast = ns_jit_multi_xlate_fast_enabled();
+        c.xl_straddle = jit_xlate_straddle_enabled();
         c.xl_vec_fast = ns_jit_vec_xlate_fast_enabled();
         c.xl_cold_flush = ns_xl_cold_flush_enabled();
         c.dr0_compact = ns_dr0_keep_compact_enabled();
@@ -7795,6 +7817,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.xl_seq_coalesce == b.xl_seq_coalesce && a.xl_cross_chain == b.xl_cross_chain &&
         a.xl_cross_ccmp == b.xl_cross_ccmp &&
         a.xl_msr_hoist == b.xl_msr_hoist && a.xl_multi_fast == b.xl_multi_fast &&
+        a.xl_straddle == b.xl_straddle &&
         a.xl_vec_fast == b.xl_vec_fast && a.xl_cold_flush == b.xl_cold_flush &&
         a.dr0_compact == b.dr0_compact && a.complete_split == b.complete_split &&
         a.icount == b.icount && a.self_loop_persist == b.self_loop_persist &&
@@ -8532,6 +8555,9 @@ extern "C" void ppc_jit_aarch64_xlate_cross_report(void)
 	fprintf(stderr, "[XL-MULTI-FAST] REPORT armed=%d lmw=%llu stmw=%llu words_saved=%llu refused=%llu\n",
 	        s_xl_multi_fast, (unsigned long long)s_xl_multi_lmw_sites, (unsigned long long)s_xl_multi_stmw_sites,
 	        (unsigned long long)s_xl_multi_words_saved, (unsigned long long)s_xl_multi_refused);
+	fprintf(stderr, "[XL-STRADDLE] REPORT armed=%d lmw=%llu stmw=%llu hits=%llu slow=%llu\n",
+	        s_xl_straddle, (unsigned long long)s_xl_straddle_lmw_sites, (unsigned long long)s_xl_straddle_stmw_sites,
+	        (unsigned long long)s_xl_straddle_hits, (unsigned long long)s_xl_straddle_slow);
 	fprintf(stderr, "[XL-VEC-FAST] REPORT armed=%d lvx=%llu stvx=%llu probes_saved=%llu cold_split=%llu refused=%llu\n",
 	        s_xl_vec_fast, (unsigned long long)s_xl_vec_lvx_sites, (unsigned long long)s_xl_vec_stvx_sites,
 	        (unsigned long long)s_xl_vec_probes_saved, (unsigned long long)s_xl_vec_cold_split,

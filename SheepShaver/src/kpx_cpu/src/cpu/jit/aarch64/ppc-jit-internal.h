@@ -1287,6 +1287,25 @@ extern uint64_t s_xl_multi_lmw_sites , s_xl_multi_stmw_sites ,
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
+#if !defined(NS_JIT_XLATE_STRADDLE_DEFAULT)
+#define NS_JIT_XLATE_STRADDLE_DEFAULT 0
+
+#endif
+
+#endif
+#if (!defined(PPC_JIT_STANDALONE_HARNESS))
+extern int s_xl_straddle;
+extern uint64_t s_xl_straddle_lmw_sites, s_xl_straddle_stmw_sites,
+                s_xl_straddle_hits, s_xl_straddle_slow;
+enum {
+	XL_STRADDLE_MUT_NONE = 0,
+	XL_STRADDLE_MUT_DROP_RA_SYNC = 1,
+};
+extern int s_xl_straddle_mutant;
+extern bool s_xl_multi_test_allow_dsi_route;
+
+#endif
+#if (!defined(PPC_JIT_STANDALONE_HARNESS))
 #if !defined(NS_JIT_VEC_XLATE_FAST_DEFAULT)
 #define NS_JIT_VEC_XLATE_FAST_DEFAULT 1
 
@@ -1387,6 +1406,7 @@ extern uint32_t *s_xl_slow_exit_r1r2_stub;
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 extern uint32_t *s_xl_ea_wrap_tramp;
+extern uint32_t *s_xl_multi_straddle_tramp;
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -1512,9 +1532,10 @@ struct XlColdScope {
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 struct XlFastHitSite {
-	uint32_t *to_keep[2];   /* TBZ (DR=0) and optional CBZ X10 (flags mutant) */
-	uint32_t *keep_beq[2];  /* [0]=B.EQ after miss call, [1]=B.EQ aperture hit (X17==0x200) */
-	uint32_t *to_done[3];   /* the hit's B and the served path's B; [2] #3174 DR=0 compact */
+	uint32_t *to_keep[2];     /* TBZ (DR=0) and optional CBZ X10 (flags mutant) */
+	uint32_t *keep_beq[2];    /* [0]=B.EQ after miss call, [1]=B.EQ aperture hit (X17==0x200) */
+	uint32_t *to_done[3];     /* the hit's B and the served path's B; [2] #3174 DR=0 compact */
+	uint32_t *to_straddle[2]; /* [0]=pre-miss B.HI straddle, [1]=post-miss B.EQ X10==2 */
 };
 
 #endif
@@ -2449,8 +2470,12 @@ extern void emit_xl_wrap_slow_exit_inline(JitCompilerState &jit);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
+extern "C" void ns_xlate_multi_straddle_stub(void);
+extern "C" void ns_jit_exit_census_note_ea_wrap(void);
+extern void emit_xl_multi_straddle_call(JitCompilerState &jit);
+extern void emit_xl_inline_slow_exit_body(JitCompilerState &jit);
 extern void emit_xlate_fast_hit(JitCompilerState &jit, int ea_reg, uint32_t width, bool store, XlFastHitSite &s,
-                                XlColdEntry *defer_out = NULL);
+                                XlColdEntry *defer_out = NULL, bool multi_straddle = false);
 
 #endif
 extern bool wp3_arena_census_armed();
@@ -3605,6 +3630,18 @@ static inline bool ns_jit_multi_xlate_fast_enabled(void)
 		        s_xl_multi_fast, (e && *e) ? "env" : "default");
 	}
 	return s_xl_multi_fast == 1;
+}
+
+static inline bool jit_xlate_straddle_enabled(void)
+{
+	if (__builtin_expect(s_xl_straddle < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_STRADDLE");
+		const bool from_env = (e && *e);
+		s_xl_straddle = from_env ? (strcmp(e, "0") != 0 ? 1 : 0) : NS_JIT_XLATE_STRADDLE_DEFAULT;
+		fprintf(stderr, "[XL-STRADDLE] armed=%d (NS_JIT_XLATE_STRADDLE; %s)\n",
+		        s_xl_straddle, from_env ? "env" : "default=off");
+	}
+	return s_xl_straddle == 1;
 }
 
 #endif
@@ -5158,6 +5195,7 @@ static inline uint8_t jit_cr_stub_reach(const uint32_t *code, const uint32_t *en
         check(s_xl_slow_exit_r1r2_stub, true);
         check(s_xl_legacy_stub, true);
         check(s_xl_ea_wrap_tramp, true);
+        check(s_xl_multi_straddle_tramp, true);
     }
 #endif
     if (any_trans || (any_near && any_far)) return JIT_CR_STUB_TRANSITION;

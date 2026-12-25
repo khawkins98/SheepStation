@@ -74,4 +74,49 @@ for fast_hit, cold_flush in ARMS:
         sys.exit(1)
     print(f'xlate-stwcx arm fast_hit={fast_hit} cold_flush={cold_flush}: PASS ({len(CASES)} cases)')
 
-print(f'xlate-stwcx fixture: PASS ({len(ARMS)} arms x {len(CASES)} cases)')
+# Round 3 Track 3.4: real-PTE XLATE 2-page lmw/stmw straddle regression + Required-RED mutant
+STRADDLE_CASES = (
+    'straddle-aligned-pin0',
+    'straddle-aligned-pin1',
+    'straddle-unaligned-ff9',
+    'straddle-unaligned-ffd',
+    'straddle-unaligned-fff',
+    'straddle-live-ra-nzcv-fpr',
+    'stmw-p2-ro-nopte-mutate',
+    'stmw-p2-ro-dsi',
+    'lmw-r1-unmapped-p2-dsi',
+    'lmw-r1-ra-unmapped-p2-dsi',
+    'straddle-wrap-2gb-reject',
+    'mutant-drop-ra-sync-red',
+)
+straddle_env = os.environ.copy()
+for k in ('NS_HARNESS_BATCH', 'NS_TEST_HEX_FILE', 'NS_TEST_DATA_MMU', 'NS_TEST_JIT_XLATE_STWCX'):
+    straddle_env.pop(k, None)
+straddle_env.update({
+    'NS_TEST_HEX': '60000000',
+    'NS_TEST_JIT': '1',
+    'NS_USE_JIT': '1',
+    'NS_MACHINE': 'newworld',
+    'NS_M18_NK_SUPERVISOR': '1',
+    'NS_M18_PAGED_MMU': '1',
+    'NS_XLATE': '1',
+    'NS_GUEST_DATA_MMU': '1',
+    'NS_TEST_JIT_XLATE_STRADDLE': '1',
+    'SDL_VIDEODRIVER': 'dummy',
+})
+sres = subprocess.run([str(args.binary)], env=straddle_env, capture_output=True, text=True, timeout=30)
+stext = (sres.stdout or '') + (sres.stderr or '')
+sok = (
+    sres.returncode == 0
+    and '[JIT-XL-STRADDLE-SELFTEST] PASS' in stext
+    and all(f'[JIT-XL-STRADDLE-SELFTEST] case={c} PASS' in stext for c in STRADDLE_CASES)
+)
+if not sok:
+    print(f'xlate-straddle fixture: FAIL rc={sres.returncode}', file=sys.stderr)
+    for line in stext.splitlines():
+        if 'STRADDLE' in line or 'XLATE' in line or 'FAIL' in line:
+            print('  ' + line, file=sys.stderr)
+    sys.exit(1)
+print(f'xlate-straddle fixture: PASS ({len(STRADDLE_CASES)} cases)')
+
+print(f'xlate-stwcx fixture: PASS ({len(ARMS)} arms x {len(CASES)} cases + {len(STRADDLE_CASES)} straddle cases)')

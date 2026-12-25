@@ -606,6 +606,89 @@ __asm__(
 	"ldp x0, x1, [sp, #0]\n msr fpsr, x0\n msr fpcr, x1\n"
 	"add sp, sp, #528\n"
 	"b 2b\n");
+
+/* Round 3 Track 3.4: caller-saved-only cold stub for 2-page mapped-RAM lmw/stmw
+ * straddles (`NS_JIT_XLATE_STRADDLE`).
+ * Saves ONLY caller-saved X0..X18, X29, X30, NZCV, FPSR, FPCR, Q0..Q31 (704 B);
+ * callee-saved X19 (RMEMBASE), X20 (RSTATE), and X21..X28 (RA) remain untouched
+ * across `ns_xlate_multi_straddle_c(ea=W0, desc=W11, rstate=X20)`, keeping
+ * pinned W6/W7 and all live RA registers coherent. Stores return (0=ok,
+ * 1=slow_exit) into regs_frame[11] (W11) before restoring all saved state. */
+__asm__(
+	".text\n.p2align 2\n.globl " NS_XL_SYM(ns_xlate_multi_straddle_stub) "\n"
+	NS_XL_SYM(ns_xlate_multi_straddle_stub) ":\n"
+	"sub sp, sp, #704\n"
+	"stp x0, x1, [sp, #0]\n"
+	"stp x2, x3, [sp, #16]\n"
+	"stp x4, x5, [sp, #32]\n"
+	"stp x6, x7, [sp, #48]\n"
+	"stp x8, x9, [sp, #64]\n"
+	"stp x10, x11, [sp, #80]\n"
+	"stp x12, x13, [sp, #96]\n"
+	"stp x14, x15, [sp, #112]\n"
+	"stp x16, x17, [sp, #128]\n"
+	"stp x18, x29, [sp, #144]\n"
+	"str x30, [sp, #160]\n"
+	"mrs x0, nzcv\n"
+	"str x0, [sp, #168]\n"
+	"mrs x0, fpsr\n"
+	"mrs x1, fpcr\n"
+	"stp x0, x1, [sp, #176]\n"
+	"stp q0, q1, [sp, #192]\n"
+	"stp q2, q3, [sp, #224]\n"
+	"stp q4, q5, [sp, #256]\n"
+	"stp q6, q7, [sp, #288]\n"
+	"stp q8, q9, [sp, #320]\n"
+	"stp q10, q11, [sp, #352]\n"
+	"stp q12, q13, [sp, #384]\n"
+	"stp q14, q15, [sp, #416]\n"
+	"stp q16, q17, [sp, #448]\n"
+	"stp q18, q19, [sp, #480]\n"
+	"stp q20, q21, [sp, #512]\n"
+	"stp q22, q23, [sp, #544]\n"
+	"stp q24, q25, [sp, #576]\n"
+	"stp q26, q27, [sp, #608]\n"
+	"stp q28, q29, [sp, #640]\n"
+	"stp q30, q31, [sp, #672]\n"
+	"ldr w0, [sp, #0]\n"
+	"ldr w1, [sp, #88]\n"
+	"mov x2, x20\n"
+	"bl " NS_XL_SYM(ns_xlate_multi_straddle_c) "\n"
+	"str x0, [sp, #88]\n"
+	"ldp q0, q1, [sp, #192]\n"
+	"ldp q2, q3, [sp, #224]\n"
+	"ldp q4, q5, [sp, #256]\n"
+	"ldp q6, q7, [sp, #288]\n"
+	"ldp q8, q9, [sp, #320]\n"
+	"ldp q10, q11, [sp, #352]\n"
+	"ldp q12, q13, [sp, #384]\n"
+	"ldp q14, q15, [sp, #416]\n"
+	"ldp q16, q17, [sp, #448]\n"
+	"ldp q18, q19, [sp, #480]\n"
+	"ldp q20, q21, [sp, #512]\n"
+	"ldp q22, q23, [sp, #544]\n"
+	"ldp q24, q25, [sp, #576]\n"
+	"ldp q26, q27, [sp, #608]\n"
+	"ldp q28, q29, [sp, #640]\n"
+	"ldp q30, q31, [sp, #672]\n"
+	"ldp x0, x1, [sp, #176]\n"
+	"msr fpsr, x0\n"
+	"msr fpcr, x1\n"
+	"ldr x0, [sp, #168]\n"
+	"msr nzcv, x0\n"
+	"ldr x30, [sp, #160]\n"
+	"ldp x0, x1, [sp, #0]\n"
+	"ldp x2, x3, [sp, #16]\n"
+	"ldp x4, x5, [sp, #32]\n"
+	"ldp x6, x7, [sp, #48]\n"
+	"ldp x8, x9, [sp, #64]\n"
+	"ldp x10, x11, [sp, #80]\n"
+	"ldp x12, x13, [sp, #96]\n"
+	"ldp x14, x15, [sp, #112]\n"
+	"ldp x16, x17, [sp, #128]\n"
+	"ldp x18, x29, [sp, #144]\n"
+	"add sp, sp, #704\n"
+	"ret\n");
 static_assert(NS_XLATE_JIT_TLB_LD_ENTRIES == (1u << kXlTlbLdIndexBits) &&
               kXlTlbLdIndexBits >= 8u && kXlTlbLdIndexBits <= 16u,
               "LD TLB entries must be a power of two in [256, 65536]");
@@ -841,6 +924,11 @@ int s_xl_multi_fast = -1;
 uint64_t s_xl_multi_lmw_sites = 0, s_xl_multi_stmw_sites = 0,
                 s_xl_multi_words_saved = 0, s_xl_multi_refused = 0;
 
+int s_xl_straddle = -1;
+uint64_t s_xl_straddle_lmw_sites = 0, s_xl_straddle_stmw_sites = 0,
+                s_xl_straddle_hits = 0, s_xl_straddle_slow = 0;
+int s_xl_straddle_mutant = XL_STRADDLE_MUT_NONE;
+
 /* #36: single-probe 128-bit XLATE fast path for AltiVec lvx/lvxl/stvx/stvxl.
  * WHY (technical): each lvx/stvx previously flushed/invalidated VR RA and ran four
  * separate 32-bit word XLATE probes + 4x REV W + 4x STR/LDR W (~43-45 hot insns plus
@@ -928,6 +1016,7 @@ uint32_t *s_xl_miss_tramp = NULL;
 uint32_t *s_xl_slow_exit_stub = NULL;
 uint32_t *s_xl_slow_exit_r1r2_stub = NULL;
 uint32_t *s_xl_ea_wrap_tramp = NULL;
+uint32_t *s_xl_multi_straddle_tramp = NULL;
 uint64_t s_xl_hot_cold_sites = 0, s_xl_hot_cold_hot_bytes = 0, s_xl_hot_cold_cold_bytes = 0,
                 s_xl_hot_cold_slow_stub = 0, s_xl_hot_cold_miss_bl = 0, s_xl_hot_cold_refused = 0;
 XlColdEntry s_xl_cold[XL_COLD_MAX];
@@ -937,6 +1026,18 @@ bool s_xl_cold_active = false;
 XlWrapSlowColdEntry s_xl_wrap_slow_cold[XL_WRAP_SLOW_COLD_MAX];
 int s_xl_wrap_slow_cold_count = 0;
 size_t s_xl_wrap_slow_cold_est_bytes = 0;
+void emit_xl_multi_straddle_call(JitCompilerState &jit)
+{
+	if (s_xl_multi_straddle_tramp) {
+		const int64_t off = (int64_t)((uint8_t *)s_xl_multi_straddle_tramp - (uint8_t *)jit.emit.code_ptr);
+		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+			emit32(jit, 0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_multi_straddle_tramp */
+			return;
+		}
+	}
+	emit_load_imm64(jit, RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_multi_straddle_stub);
+	emit32(jit, 0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
+}
 void emit_xl_miss_call(JitCompilerState &jit)
 {
 	(void)ns_xl_leaf_fastfill_enabled();
@@ -989,7 +1090,7 @@ void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, b
 	const bool defer_r1r2 = r1r2_pin_active && !rev_touches_r1r2;
 	emit_xl_slow_exit_body(jit, cur_op, cur_pc, cur_flushed, icount_pos, defer_r1r2);
 }
-static void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
+void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
 {
 	const uint8_t r24_slow_saved = gs_r24_save();
 	XlDirtyRegSnap snap;
@@ -1012,7 +1113,7 @@ void emit_xl_wrap_slow_exit_inline(JitCompilerState &jit)
 }
 /* The overlay's own refusal (emit_xlate_overlay forced_slow), shared so both emitters agree. */
 void emit_xlate_fast_hit(JitCompilerState &jit, int ea_reg, uint32_t width, bool store, XlFastHitSite &s,
-                                XlColdEntry *defer_out)
+                                XlColdEntry *defer_out, bool multi_straddle)
 {
 	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
 		return ((uint32_t)(((uint8_t *)to - (uint8_t *)from) >> 2) & 0x7ffffu) << 5;
@@ -1119,13 +1220,30 @@ void emit_xlate_fast_hit(JitCompilerState &jit, int ea_reg, uint32_t width, bool
 	} else {
 		s.keep_beq[1] = NULL;
 	}
+	s.to_straddle[0] = NULL;
+	s.to_straddle[1] = NULL;
+	if (multi_straddle) {
+		/* Cold pre-miss straddle check (Directive 2.3): routes 2-page lmw/stmw
+		 * straddles straight to straddle_helper in 1 SIMD spill instead of
+		 * paying ns_xlate_jit_miss_stub's 704 B spill first. */
+		emit32(jit, 0x12000000u | (11u << 10) | ((uint32_t)ea_reg << 5) | 17u);      /* AND W17,Wea,#0xfff */
+		emit32(jit, 0x7100001Fu | (((0x1000u - width) & 0xfffu) << 10) | (17u << 5)); /* CMP W17,#(0x1000-width) */
+		s.to_straddle[0] = jit.emit.code_ptr;
+		emit32(jit, 0x54000008u);                                                    /* B.HI straddle_helper */
+	}
 	emit32(jit, 0xF81F0FFEu);                                                        /* STR X30,[SP,#-16]! */
 	emit32(jit, 0x2A0003E0u | ((uint32_t)ea_reg << 16) | 16u);                       /* MOV W16,Wea */
-	emit32(jit, 0x52800000u | ((width | (store ? 0x100u : 0u)) << 5) | 17u);         /* MOVZ W17,#flags */
+	const uint32_t miss_flags = width | (store ? 0x100u : 0u) | (multi_straddle ? 0x200u : 0u);
+	emit32(jit, 0x52800000u | (miss_flags << 5) | 17u);                              /* MOVZ W17,#flags */
 	emit_xl_miss_call(jit);
 	emit32(jit, 0xF84107FEu);                                                        /* LDR X30,[SP],#16 */
 	emit32(jit, 0xF100041Fu | (RSHADOW_BASE << 5));                                  /* CMP X10,#1 */
 	s.keep_beq[0] = jit.emit.code_ptr; emit32(jit, 0x54000000u);                          /* B.EQ legacy */
+	if (multi_straddle) {
+		emit32(jit, 0xF100081Fu | (RSHADOW_BASE << 5));                              /* CMP X10,#2 */
+		s.to_straddle[1] = jit.emit.code_ptr;
+		emit32(jit, 0x54000000u);                                                    /* B.EQ straddle_helper */
+	}
 	uint32_t *served_cbnz = jit.emit.code_ptr; emit32(jit, 0);                            /* CBNZ X10,served */
 	/* Slow exit: re-run this instruction in the interpreter (precise DSI, straddle, ROM). */
 	emit_xl_inline_slow_exit_body(jit);
@@ -1710,6 +1828,9 @@ extern "C" uint64_t ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 	const bool bswap = ((desc >> 13) & 1u) != 0;
 	if (width > 8u)
 		return 1u;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	ns_jit_exit_census_note_ea_wrap();
+#endif
 	const uint32_t ea32 = (uint32_t)regs_frame[ea_reg];
 	uint8_t *const membase = (uint8_t *)(uintptr_t)regs_frame[RMEMBASE];
 	uint8_t *const rstate = (uint8_t *)(uintptr_t)regs_frame[RSTATE];

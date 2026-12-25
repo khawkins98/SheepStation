@@ -2012,13 +2012,16 @@ bool jit_sysreg_sprg_native(void)
  * and #3539 try_emit_seq_span_coalesce). Any armed observer or non-default lane must
  * fall back to the per-word path so zero opt-in diagnostics are bypassed, while
  * default execution pays zero hot-path overhead. */
+bool s_xl_multi_test_allow_dsi_route = false;
+
 bool jit_xlate_multi_lanes_refused(bool is_store)
 {
 	return wp3_arena_census_armed() || ns_fl_jit_armed != 0 ||
 	       ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled() ||
 	       ns_m18_vm_shadow_active_flag != 0 || jit_fatal_map_armed ||
 	       s_xlfh_test_drop >= 0 || wp4_native_requested() ||
-	       newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
+	       (!s_xl_multi_test_allow_dsi_route &&
+	        newsheep::nkdr::internal::guest_dsi_live_route_enabled()) ||
 	       ns_core99_native_engine_active() ||
 	       arena_stlog_armed() || arena_prehistory_armed() ||
 	       (s_jit_compile_policy && s_jit_compile_policy->canonical) ||

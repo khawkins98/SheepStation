@@ -344,6 +344,7 @@ public:
 			     (fixture.vector_case &&
 			      (strcmp(fixture.vector_case, "xlate-stwcx") == 0 ||
 			       strcmp(fixture.vector_case, "pin-r1-r2-mmu") == 0 ||
+			       strcmp(fixture.vector_case, "xlate-straddle") == 0 ||
 			       strcmp(fixture.vector_case, "xlate-high-va-handoff") == 0))) &&
 			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
@@ -4923,6 +4924,7 @@ have_ram:
 
 	if ((getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0) ||
 	    (getenv("NS_TEST_JIT_PIN_R1_R2_MMU") && strcmp(getenv("NS_TEST_JIT_PIN_R1_R2_MMU"), "1") == 0) ||
+	    (getenv("NS_TEST_JIT_XLATE_STRADDLE") && strcmp(getenv("NS_TEST_JIT_XLATE_STRADDLE"), "1") == 0) ||
 	    (getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF") && *getenv("NS_TEST_JIT_XL_HIGH_VA_HANDOFF")))
 		MachineConfigInit();
 
@@ -5427,10 +5429,13 @@ have_ram:
 	{
 		const char *xlstwcx = getenv("NS_TEST_JIT_XLATE_STWCX");
 		const char *pin_mmu = getenv("NS_TEST_JIT_PIN_R1_R2_MMU");
+		const char *xl_straddle = getenv("NS_TEST_JIT_XLATE_STRADDLE");
 		const bool run_xlstwcx = (xlstwcx && strcmp(xlstwcx, "1") == 0);
 		const bool run_pin_mmu = (!run_xlstwcx && pin_mmu && strcmp(pin_mmu, "1") == 0);
-		if (run_xlstwcx || run_pin_mmu) {
-			const char *tag = run_pin_mmu ? "JIT-PIN-R1R2-MMU-SELFTEST" : "JIT-XLSTWCX-SELFTEST";
+		const bool run_xl_straddle = (!run_xlstwcx && !run_pin_mmu && xl_straddle && strcmp(xl_straddle, "1") == 0);
+		if (run_xlstwcx || run_pin_mmu || run_xl_straddle) {
+			const char *tag = run_pin_mmu ? "JIT-PIN-R1R2-MMU-SELFTEST"
+			                : (run_xl_straddle ? "JIT-XL-STRADDLE-SELFTEST" : "JIT-XLSTWCX-SELFTEST");
 			if (s_in_batch || test_ram_size != NS_TEST_RAM_SIZE) {
 				fprintf(stderr, "[%s] REJECT requires single mode\n", tag);
 				return true;
@@ -5506,7 +5511,8 @@ have_ram:
 
 				NsTestDataMmuFixture xl_scope_fixture;
 				xl_scope_fixture.validated = true;
-				xl_scope_fixture.vector_case = run_pin_mmu ? "pin-r1-r2-mmu" : "xlate-stwcx";
+				xl_scope_fixture.vector_case = run_pin_mmu ? "pin-r1-r2-mmu"
+				                             : (run_xl_straddle ? "xlate-straddle" : "xlate-stwcx");
 				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
 
 				auto phys_rd32 = [](uint32 pa, void *opaque) -> uint32 {
@@ -5560,7 +5566,9 @@ have_ram:
 
 				ns_xlate_requested = 1u;
 				if (!RomCompatIsV0227() &&
-				    ns_xlate_try_arm(0x00000010u, test_addr, run_pin_mmu ? "pin-r1-r2-mmu-fixture" : "xlate-stwcx-fixture") &&
+				    ns_xlate_try_arm(0x00000010u, test_addr,
+				        run_pin_mmu ? "pin-r1-r2-mmu-fixture"
+				                    : (run_xl_straddle ? "xlate-straddle-fixture" : "xlate-stwcx-fixture")) &&
 				    ns_xlate_armed != 0u) {
 					ppc_jit_xlate_stwcx_host host_cb = {
 						&stwcx_ctx, low_ram, NS_TEST_DATA_MMU_LOW_SIZE,
@@ -5572,7 +5580,9 @@ have_ram:
 					auto *xl_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
 					ok = run_pin_mmu
 						? ppc_jit_aarch64_test_pin_r1_r2_mmu(test_ram, test_ram_size, xl_regs, &host_cb)
-						: ppc_jit_aarch64_test_xlate_stwcx(test_ram, test_ram_size, xl_regs, &host_cb);
+						: (run_xl_straddle
+							? ppc_jit_aarch64_test_xlate_straddle(test_ram, test_ram_size, xl_regs, &host_cb)
+							: ppc_jit_aarch64_test_xlate_stwcx(test_ram, test_ram_size, xl_regs, &host_cb));
 				} else {
 					fprintf(stderr, "[%s] REJECT xlate arm failed\n", tag);
 				}

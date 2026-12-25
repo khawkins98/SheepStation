@@ -4391,8 +4391,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			 * because emit_stage6_edp_transfer_preflight already ran atomically above. */
 			const bool lanes = jit_xlate_multi_lanes_refused(false);
 			if (!ns_xl_overlay_forced_slow(RTMP0, width) && !lanes) {
+				const bool straddle_on = jit_xlate_straddle_enabled();
 				XlFastHitSite fh = {};
-				emit_xlate_fast_hit(jit, RTMP0, width, false, fh);
+				emit_xlate_fast_hit(jit, RTMP0, width, false, fh, NULL, straddle_on);
 				uint32_t *fast_path = jit.emit.code_ptr;
 				for (int i = 0; i < 2; ++i)
 					if (fh.to_done[i])
@@ -4408,8 +4409,39 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					else a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
 				}
 				uint32_t *fast_done = jit.emit.code_ptr; emit32(jit, 0x14000000u); /* B done */
+				uint32_t *straddle_done = NULL;
+				uint32_t *straddle_keep_beq = NULL;
+				if (straddle_on) {
+					uint32_t *straddle_helper = jit.emit.code_ptr;
+					for (int sb = 0; sb < 2; ++sb)
+						if (fh.to_straddle[sb])
+							*fh.to_straddle[sb] |= (((uint32_t)(straddle_helper - fh.to_straddle[sb])) & 0x7ffffu) << 5;
+					a64_movz(jit.emit, RSHADOW_TMP, (uint16_t)(rd & 31u), 0);
+					emit_xl_multi_straddle_call(jit);
+					emit32(jit, 0x71000800u | ((uint32_t)RSHADOW_TMP << 5) | 31u); /* CMP W11, #2 */
+					straddle_keep_beq = jit.emit.code_ptr;
+					emit32(jit, 0x54000000u); /* B.EQ keep_from_miss */
+					uint32_t *straddle_slow = jit.emit.code_ptr;
+					emit32(jit, 0x35000000u | RSHADOW_TMP); /* CBNZ W11, slow_exit */
+					if (__builtin_expect(s_xl_straddle_mutant != XL_STRADDLE_MUT_DROP_RA_SYNC, 1)) {
+						for (uint32_t r = rd; r < 32; r++) {
+							int hR = ra_ppc_to_host[r];
+							if (hR >= 0)
+								a64_ldr_w_imm(jit.emit, hR, RSTATE, PPCR_GPR(r));
+						}
+					}
+					emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 */
+					straddle_done = jit.emit.code_ptr;
+					emit32(jit, 0x14000000u); /* B done */
+					uint32_t *straddle_slow_lbl = jit.emit.code_ptr;
+					*straddle_slow |= (((uint32_t)(straddle_slow_lbl - straddle_slow)) & 0x7ffffu) << 5;
+					emit_xl_inline_slow_exit_body(jit);
+					++s_xl_straddle_lmw_sites;
+				}
 				uint32_t *keep_from_miss = jit.emit.code_ptr;
 				emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
+				if (straddle_keep_beq)
+					*straddle_keep_beq |= (((uint32_t)(keep_from_miss - straddle_keep_beq)) & 0x7ffffu) << 5;
 				uint32_t *keep = jit.emit.code_ptr;
 				if (fh.to_keep[0])
 					*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
@@ -4435,6 +4467,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					a64_ldr_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
 				uint32_t *done = jit.emit.code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
+				if (straddle_done)
+					*straddle_done = 0x14000000u | ((uint32_t)(done - straddle_done) & 0x03ffffffu);
 				for (uint32_t r = rd; r < 32; r++) {
 					int hR = ra_ppc_to_host[r];
 					if (hR >= 0) {
@@ -4455,6 +4489,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		 * ra_ppc_to_host[r] only; never call ra_store/ra_evict mid-loop) so an
 		 * invalid-form lmw with rA >= rd that faults mid-loop cannot evict and
 		 * clobber RSTATE.gpr[rA] before slow_exit replays lmw. */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
 		if (s_xl_jit_emit) {
 			for (uint32_t r = rd; r < 32; r++) {
 				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
@@ -4480,7 +4515,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			}
 			if (s_lr_shadow_ppc >= (int)rd)
 				s_lr_shadow_ppc = -1;
-		} else {
+		} else
+#endif
+		{
 			for (uint32_t r = rd; r < 32; r++) {
 				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
 				if (s_r1r2_pin_active && r <= 2) {
@@ -4517,8 +4554,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		    ns_jit_multi_xlate_fast_enabled()) {
 			const bool lanes = jit_xlate_multi_lanes_refused(true);
 			if (!ns_xl_overlay_forced_slow(RTMP0, width) && !lanes) {
+				const bool straddle_on = jit_xlate_straddle_enabled();
 				XlFastHitSite fh = {};
-				emit_xlate_fast_hit(jit, RTMP0, width, true, fh);
+				emit_xlate_fast_hit(jit, RTMP0, width, true, fh, NULL, straddle_on);
 				uint32_t *fast_path = jit.emit.code_ptr;
 				for (int i = 0; i < 2; ++i)
 					if (fh.to_done[i])
@@ -4537,8 +4575,39 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					a64_str_w_imm(jit.emit, RTMP1, RSHADOW_BASE, (r - rd) * 4u);
 				}
 				uint32_t *fast_done = jit.emit.code_ptr; emit32(jit, 0x14000000u); /* B done */
+				uint32_t *straddle_done = NULL;
+				uint32_t *straddle_keep_beq = NULL;
+				if (straddle_on) {
+					uint32_t *straddle_helper = jit.emit.code_ptr;
+					for (int sb = 0; sb < 2; ++sb)
+						if (fh.to_straddle[sb])
+							*fh.to_straddle[sb] |= (((uint32_t)(straddle_helper - fh.to_straddle[sb])) & 0x7ffffu) << 5;
+					if (__builtin_expect(s_xl_straddle_mutant != XL_STRADDLE_MUT_DROP_RA_SYNC, 1)) {
+						for (uint32_t r = rd; r < 32; r++) {
+							int hR = ra_ppc_to_host[r];
+							if (hR >= 0)
+								a64_str_w_imm(jit.emit, hR, RSTATE, PPCR_GPR(r));
+						}
+					}
+					a64_movz(jit.emit, RSHADOW_TMP, (uint16_t)((rd & 31u) | 0x20u), 0);
+					emit_xl_multi_straddle_call(jit);
+					emit32(jit, 0x71000800u | ((uint32_t)RSHADOW_TMP << 5) | 31u); /* CMP W11, #2 */
+					straddle_keep_beq = jit.emit.code_ptr;
+					emit32(jit, 0x54000000u); /* B.EQ keep_from_miss */
+					uint32_t *straddle_slow = jit.emit.code_ptr;
+					emit32(jit, 0x35000000u | RSHADOW_TMP); /* CBNZ W11, slow_exit */
+					emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 */
+					straddle_done = jit.emit.code_ptr;
+					emit32(jit, 0x14000000u); /* B done */
+					uint32_t *straddle_slow_lbl = jit.emit.code_ptr;
+					*straddle_slow |= (((uint32_t)(straddle_slow_lbl - straddle_slow)) & 0x7ffffu) << 5;
+					emit_xl_inline_slow_exit_body(jit);
+					++s_xl_straddle_stmw_sites;
+				}
 				uint32_t *keep_from_miss = jit.emit.code_ptr;
 				emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
+				if (straddle_keep_beq)
+					*straddle_keep_beq |= (((uint32_t)(keep_from_miss - straddle_keep_beq)) & 0x7ffffu) << 5;
 				uint32_t *keep = jit.emit.code_ptr;
 				if (fh.to_keep[0])
 					*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
@@ -4560,6 +4629,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				}
 				uint32_t *done = jit.emit.code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
+				if (straddle_done)
+					*straddle_done = 0x14000000u | ((uint32_t)(done - straddle_done) & 0x03ffffffu);
 				++s_xl_multi_stmw_sites;
 				s_xl_multi_words_saved += (uint64_t)(31u - rd);
 				return true;

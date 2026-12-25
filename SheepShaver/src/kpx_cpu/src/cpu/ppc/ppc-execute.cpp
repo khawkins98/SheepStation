@@ -9200,9 +9200,10 @@ extern "C" bool ns_xlate_jit_test_flush(const char *kind, uint32_t ea, uint32_t 
 	ns_xlate_dcache_flush_pending = saved_dc;
 	return true;
 }
-static NsJitXlateSlowCauses s_jit_xlate_slow_causes;
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+static NsJitXlateSlowCauses s_jit_xlate_slow_causes;
 extern "C" int ns_jit_exit_census_armed(void);
+extern uint64_t s_xl_straddle_hits, s_xl_straddle_slow;
 #endif
 
 extern "C" void ns_jit_exit_census_note_ea_wrap(void)
@@ -9415,11 +9416,45 @@ static void ns_xlate_multi_straddle_low_note(uint32_t ea, uint32_t pa, const cha
 
 extern "C" uint64_t ns_xlate_multi_straddle_c(uint32_t ea, uint32_t desc, powerpc_registers *rstate)
 {
-	if (__builtin_expect(ns_xlate_jit_test_data != NULL, 0))
+	if (!rstate) {
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		++s_xl_straddle_slow;
+#endif
 		return 1u;
-	return ns_xlate_multi_straddle_exec<false>(
+	}
+	const uint32_t start_reg = desc & 0x1fu;
+	const bool is_store = (desc & 0x20u) != 0;
+	const uint32_t width = (32u - start_reg) * 4u;
+	const uint32_t msr = rstate->msr;
+	const uint64_t ea_end = static_cast<uint64_t>(ea) + static_cast<uint64_t>(width);
+	if ((msr & 1u) == 0u && (!ns_xlate_armed || (msr & 0x10u) == 0u))
+		return 2u; /* keep route (DR=0 / disarmed) */
+	if (__builtin_expect(ns_xlate_jit_test_data != NULL, 0)) {
+		uint8_t *host = NULL;
+		if ((msr & 1u) == 0u &&
+		    (MMIOApertureSpanInRange(ea, width) ||
+		     (mmio_bus_active && MMIOBusSpanIntersects(ea, width)) ||
+		     ns_xlate_jit_test_data(ea, width, is_store, msr, &host) == GUEST_XLATE_APERTURE))
+			return 2u;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		++s_xl_straddle_slow;
+#endif
+		return 1u;
+	}
+	if ((msr & 1u) == 0u && ea_end <= UINT64_C(0x100000000) &&
+	    (MMIOApertureSpanInRange(ea, width) ||
+	     (mmio_bus_active && MMIOBusSpanIntersects(ea, width))))
+		return 2u; /* keep route (non-wrapping MMIO / eager aperture span) */
+	const uint64_t rc = ns_xlate_multi_straddle_exec<false>(
 		ea, desc, rstate, ns_s1_low_armed != 0, ns_xlate_static_low_end,
 		ns_xlate_multi_straddle_low_note);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	if (rc == 0u)
+		++s_xl_straddle_hits;
+	else
+		++s_xl_straddle_slow;
+#endif
+	return rc;
 }
 
 /* Resolve a single byte under XLATE DR=1 for 32-bit EA-wrapping JIT accesses (#3730). */
