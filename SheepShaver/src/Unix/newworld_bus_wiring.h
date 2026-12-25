@@ -46,6 +46,7 @@ void newworld_runtime_stop(void);
 
 void nw_host_irq_pic_configure(void);
 void nw_host_irq_raise_pic(void);
+bool newworld_bus_wiring_reset_for_restart(void);
 void nw_pic_vwin_shadow_reset(void);
 void pic_vwin_sync_locked(void *opaque);
 void via_tick60_pic_locked(void *opaque);

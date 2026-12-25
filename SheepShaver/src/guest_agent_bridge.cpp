@@ -1257,6 +1257,15 @@ extern "C" int64_t ns_guest_agent_now_ms(void) {
 			.count());
 }
 
+std::string ns_guest_agent_rpc_busy(const std::string &request_json)
+{
+	ParsedAgentRequest req;
+	std::string err;
+	const bool valid = parse_rpc_request_json(request_json, &req, &err);
+	return format_rpc_reply(false, valid && req.has_nonce ? req.caller_nonce : "",
+	                        "agent-busy", false, 0, "", "guest agent worker pool busy");
+}
+
 std::string ns_guest_agent_rpc_request(const std::string &request_json,
                                        GuestAgentWakeCpuFn wake_cpu,
                                        void *wake_opaque,

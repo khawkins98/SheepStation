@@ -431,6 +431,16 @@ static Uc3GuestMemOps uc3_make_mem_ops(void)
 }
 
 static UnclassicBridge unclassic;
+
+bool ns_unclassic_snapshot_blocked(void)
+{
+	// External supervisor state cannot travel with guest RAM. Check both
+	// launch paths even before the first wrapper connects.
+	const char *dir = getenv("NS_UNCLASSIC_DIR");
+	const char *pair = getenv("NS_UNCLASSIC_PAIR");
+	return (dir && *dir) || (pair && *pair) || unclassic.active_sessions() != 0;
+}
+
 static bool uc3_mem_ops_wired = false;
 #if defined(__APPLE__)
 static station_disk::Service station_service;
@@ -1302,6 +1312,7 @@ bool EmulOpGuestDesktopReady(void)
 
 void ns_emul_op_on_snapshot_restore(bool desktop_ready)
 {
+	unclassic.reset();
 	g_boot_idle_emitted = desktop_ready;
 	g_boot_emitted = desktop_ready;
 	g_finder_seen = desktop_ready;

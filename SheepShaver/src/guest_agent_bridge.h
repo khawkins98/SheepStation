@@ -142,6 +142,8 @@ int64_t ns_guest_agent_now_ms(void);
 #ifdef __cplusplus
 }
 
+std::string ns_guest_agent_rpc_busy(const std::string &request_json);
+
 /* Host RPC handler for RPC_METHOD_GUEST_AGENT_REQUEST (75).
  * Always returns a structured JSON object containing:
  *   ok, trust="guest-cooperative", nonce, outcome, os_err, result, detail. */
