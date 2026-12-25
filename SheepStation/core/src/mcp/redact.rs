@@ -124,14 +124,22 @@ pub fn scrub_host_paths(input: &str) -> String {
                 .copied()
                 .filter(|c| matches!(c, b'"' | b'\''));
             let mut j = i + if starts_win_path { 3 } else { 1 };
+            // A single quote can also be part of a name (James' Notes).
+            // Prefer over-redacting ambiguous prose to exposing a suffix.
+            let closing_quote = quote.and_then(|q| {
+                let line = input[j..].split(['\n', '\r']).next()?;
+                let end = if q == b'\'' { line.rfind('\'') } else { line.find('"') };
+                end.map(|offset| j + offset)
+            });
             loop {
                 while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
-                    if let Some(q) = quote {
-                        if bytes[j] == q {
+                    if quote.is_some() {
+                        if Some(j) == closing_quote {
                             break;
                         }
-                    } else if matches!(bytes[j], b' ' | b'\t' | b'"' | b';')
-                        || (!at_host_root && matches!(bytes[j], b'\'' | b')' | b']' | b','))
+                    } else if matches!(bytes[j], b' ' | b'\t' | b'"')
+                        || (bytes[j] == b';' && bytes.get(j + 1) == Some(&b' '))
+                        || (!at_host_root && matches!(bytes[j], b'\'' | b')' | b']' | b',' | b';'))
                     {
                         break;
                     }
@@ -357,6 +365,17 @@ mod tests {
         assert_eq!(sanitized["roots"][0]["name"], "Projects");
         assert_eq!(sanitized["roots"][0]["cnid"], 42);
         assert_eq!(sanitized["roots"][0]["read_only"], true);
+    }
+
+    #[test]
+    fn scrub_semicolons_and_apostrophes_inside_leaf_names() {
+        assert_eq!(scrub_host_paths("/Users/alice/Case;Private.dsk"), "<redacted-path>");
+        for path in ["Alice's Tax, 2026/x.dsk", "James' Private.dsk", "A'B'C.dsk"] {
+            assert_eq!(
+                scrub_host_paths(&format!("open '/Users/alice/{path}': denied")),
+                "open '<redacted-path>': denied",
+            );
+        }
     }
 
     #[test]

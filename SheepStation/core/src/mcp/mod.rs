@@ -56,6 +56,7 @@ mod tests {
         pressed_keys: Vec<(i32, bool)>,
         cursor: (i32, i32),
         stall_cursor: bool,
+        disconnect_on_cursor: Option<UnixStream>,
         on_pointer: Option<Arc<dyn Fn() + Send + Sync>>,
         restart_calls: u32,
         shutdown_calls: u32,
@@ -109,6 +110,7 @@ mod tests {
                     pressed_buttons: Vec::new(),
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
+                    disconnect_on_cursor: None,
                     on_pointer: None,
                     cursor: (100, 100),
                     restart_calls: 0,
@@ -156,6 +158,7 @@ mod tests {
                     pressed_buttons: Vec::new(),
                     pressed_keys: Vec::new(),
                     stall_cursor: false,
+                    disconnect_on_cursor: None,
                     on_pointer: None,
                     cursor: (0, 0),
                     restart_calls: 0,
@@ -421,8 +424,12 @@ mod tests {
         }
 
         fn input_cursor_point(&self, vm_id: &str) -> Result<(i32, i32), ToolError> {
-            let guard = self.vms.lock().unwrap();
-            Ok(guard.get(vm_id).unwrap().cursor)
+            let mut guard = self.vms.lock().unwrap();
+            let vm = guard.get_mut(vm_id).unwrap();
+            if let Some(peer) = vm.disconnect_on_cursor.take() {
+                peer.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+            Ok(vm.cursor)
         }
 
         fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError> {
@@ -1943,6 +1950,31 @@ mod tests {
         let mut line = String::new();
         BufReader::new(socket).read_line(&mut line).unwrap();
         assert_eq!(line, "next request\n");
+    }
+
+    #[test]
+    fn converged_click_refuses_eof_during_final_cursor_read() {
+        let dir = temp_mcp_dir("click-eof");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        let (rec, token) = rt.clients.pair_client("Clicker").unwrap();
+        rt.clients.record_decision(
+            &rec.client_id, "mac-1", McpCapability::ControlInput, ConsentDecision::AllowSession,
+        ).unwrap();
+        rt.sync_listener(true).unwrap();
+        let mut socket = connect_and_authenticate(&dir, &token).unwrap();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().disconnect_on_cursor =
+            Some(socket.try_clone().unwrap());
+        let reply = rpc_exchange(&mut socket, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "converged_click",
+                "arguments": { "vm_id": "mac-1", "x": 100, "y": 100 } }
+        }));
+        assert_eq!(reply["error"]["data"]["reason"], "client-disconnected");
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].button_call_count, 0);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

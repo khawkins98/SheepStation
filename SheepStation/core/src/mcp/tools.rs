@@ -1137,7 +1137,7 @@ impl<'a> PressedInputGuard<'a> {
         Ok(())
     }
 
-    fn press_button(&mut self, button: i32) -> Result<(), ToolError> {
+    fn press_button(&mut self, button: i32, disconnected: &dyn Fn() -> bool) -> Result<(), ToolError> {
         let Some(token) =
             self.control
                 .begin_button_down(self.vm_id, self.client_id, self.lease_epoch, button)
@@ -1148,7 +1148,10 @@ impl<'a> PressedInputGuard<'a> {
                 "Automation control was stopped",
             ));
         };
-        let res = self.backend.input_button(self.vm_id, button, true);
+        // The client may have left during the final cursor or session RPC.
+        // Settle the reservation even on EOF, and never gate button-up cleanup.
+        let res = check_connection(disconnected)
+            .and_then(|()| self.backend.input_button(self.vm_id, button, true));
         let must_release = self.control.finish_button_down(
             self.vm_id,
             self.client_id,
@@ -1557,7 +1560,7 @@ fn execute_mac_tool(
                     vm_id,
                     &client.client_id,
                 );
-                input_guard.press_button(button)?;
+                input_guard.press_button(button, disconnected)?;
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 input_guard.disarm();
             } else {
@@ -1723,7 +1726,7 @@ fn execute_mac_tool(
                 vm_id,
                 &client.client_id,
             );
-            input_guard.press_button(button)?;
+            input_guard.press_button(button, disconnected)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.release_button(button)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
@@ -1799,7 +1802,7 @@ fn execute_mac_tool(
                         }
                     }
                     GestureStep::Button(b, true) => {
-                        input_guard.press_button(*b)?;
+                        input_guard.press_button(*b, disconnected)?;
                         // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
                         thread::sleep(Duration::from_millis(150));
                     }
@@ -2406,7 +2409,7 @@ fn run_gesture_steps(
             }
             GestureStep::Button(btn, down) => {
                 if *down {
-                    input_guard.press_button(*btn)?;
+                    input_guard.press_button(*btn, disconnected)?;
                 } else {
                     input_guard.release_button(*btn)?;
                     thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));
