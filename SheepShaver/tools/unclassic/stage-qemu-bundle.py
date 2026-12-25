@@ -152,8 +152,10 @@ def validate_notice_source(source: Path | None, cleaned: Path) -> None:
     root = source.resolve(strict=True)
     output = cleaned.resolve()
     # On a case-insensitive volume the same directory can have two spellings.
+    # Even on the first run, an existing output ancestor may alias the source.
     if (root.is_relative_to(output) or output.is_relative_to(root)
-            or (output.exists() and any(output.samefile(d) for d in (root, *root.parents)))):
+            or (output.exists() and any(output.samefile(d) for d in (root, *root.parents)))
+            or any(d.exists() and root.samefile(d) for d in output.parents)):
         raise ValueError(f"--notice-source must be separate from {cleaned}")
 
 

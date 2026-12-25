@@ -235,6 +235,32 @@ class PackageRuntimeTests(unittest.TestCase):
                                      "correct terms")
                     self.assertTrue((version / "LICENSE").is_file())
 
+    @patch("subprocess.run", side_effect=AssertionError("unexpected staging subprocess"))
+    def test_mixed_case_notice_overlap_preserves_input(self, _run):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manual = root / "Manual"
+            alias = root / "manual"
+            manual.mkdir()
+            if not alias.exists() or not alias.samefile(manual):
+                self.skipTest("requires a case-insensitive filesystem")
+            binary = root / "fixture"
+            binary.write_bytes(b"fixture")
+            for source, output in (
+                (manual, alias / "example-2"),
+                (manual, alias / "missing" / "example-2"),
+                (manual / "example-2", alias),
+            ):
+                with self.subTest(source=source, output=output):
+                    notice = manual / "example-2/LICENSE"
+                    notice.parent.mkdir(parents=True, exist_ok=True)
+                    notice.write_text("original terms")
+                    with self.assertRaisesRegex(ValueError, "separate"):
+                        stage_qemu_bundle.stage_qemu_bundle(
+                            output, binary, binary, notice_source=source)
+                    self.assertEqual(notice.read_text(), "original terms")
+                    self.assertFalse((manual / "missing").exists())
+
     def test_external_notice_symlinks_refused(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
