@@ -5458,6 +5458,50 @@ TEST_ORDER+=(int_sweep_rlwinm_imm_eqv)
 T_int_sweep_stwcx_nzcv="38600200 38801234 38a00000 38c00000 38e00000 90810200 7d011828 39205678 7d21192d 40820008 38a00001 7d21192d 40820008 38c00bad 7d21192d 41800008 38e0600d"
 TEST_ORDER+=(int_sweep_stwcx_nzcv)
 
+# --- Track C (#179): mulli strength-reduction (all 9 emit shapes + fallback) ---
+# Each vector covers both hD != hA and hD == hA plus #1925 upper-32 zero-extension
+# checked via srw ..., r29 (r29 = 32 -> 64-bit LSRV exposes X[63:32] if non-zero).
+T_mulli_sr_zero="3ba00020 3c608000 60630001 3da08000 61ad0001 1d430000 1dad0000 7d54ec30 7db5ec30 3c807fff 6084ffff 3dc07fff 61ceffff 1d640000 1dce0000 7d76ec30 7dd7ec30"
+TEST_ORDER+=(mulli_sr_zero)
+T_mulli_sr_one="3ba00020 3c608000 60630005 3da08000 61ad0005 1d430001 1dad0001 7d54ec30 7db5ec30 3c801234 60845678 3dc01234 61ce5678 1d640001 1dce0001 7d76ec30 7dd7ec30"
+TEST_ORDER+=(mulli_sr_one)
+T_mulli_sr_neg_one="3ba00020 38600007 39a00007 1d43ffff 1dadffff 7d54ec30 7db5ec30 3c808000 3dc08000 1d64ffff 1dceffff 7d76ec30 7dd7ec30 38a0fff7 39e0fff7 1d85ffff 1defffff 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_neg_one)
+T_mulli_sr_pos_pow2="3ba00020 3c608000 60630001 3da08000 61ad0001 1d430002 1dad0002 7d54ec30 7db5ec30 3c80ffff 60841234 3dc0ffff 61ce1234 1d640010 1dce0010 7d76ec30 7dd7ec30 3ca01234 60a55678 3de01234 61ef5678 1d854000 1def4000 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_pos_pow2)
+T_mulli_sr_pow2_plus1="3ba00020 38608001 39a08001 1d430003 1dad0003 7d54ec30 7db5ec30 3c808000 60840003 3dc08000 61ce0003 1d640005 1dce0005 7d76ec30 7dd7ec30 3ca01122 60a53344 3de01122 61ef3344 1d854001 1def4001 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_pow2_plus1)
+T_mulli_sr_pow2_minus1="3ba00020 3860ffff 39a0ffff 1d430007 1dad0007 7d54ec30 7db5ec30 3c808000 60840001 3dc08000 61ce0001 1d64000f 1dce000f 7d76ec30 7dd7ec30 3ca00001 60a52345 3de00001 61ef2345 1d853fff 1def3fff 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_pow2_minus1)
+T_mulli_sr_pow2p1_shift="3ba00020 3860fffd 39a0fffd 1d430006 1dad0006 7d54ec30 7db5ec30 3c808000 60840005 3dc08000 61ce0005 1d64000c 1dce000c 7d76ec30 7dd7ec30 3ca00010 60a50003 3de00010 61ef0003 1d856000 1def6000 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_pow2p1_shift)
+T_mulli_sr_neg_pow2="3ba00020 38600001 39a00001 1d43fffe 1dadfffe 7d54ec30 7db5ec30 3880ffff 39c0ffff 1d64fff0 1dcefff0 7d76ec30 7dd7ec30 3ca08000 60a50001 3de08000 61ef0001 1d858000 1def8000 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_neg_pow2)
+T_mulli_sr_one_minus_pow2="3ba00020 38600005 39a00005 1d43fffd 1dadfffd 7d54ec30 7db5ec30 3880fffb 39c0fffb 1d64fff9 1dcefff9 7d76ec30 7dd7ec30 3ca08000 60a50001 3de08000 61ef0001 1d858001 1def8001 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_sr_one_minus_pow2)
+T_mulli_general_fallback="3ba00020 3c608000 60630001 3da08000 61ad0001 1d43000b 1dad000b 7d54ec30 7db5ec30 3c800001 60842345 3dc00001 61ce2345 1d64fffb 1dcefffb 7d76ec30 7dd7ec30 38a0fff9 39e0fff9 1d858002 1def8002 7d98ec30 7df9ec30"
+TEST_ORDER+=(mulli_general_fallback)
+
+# --- Track C (#179): divwo, addmeo, subfzeo (pos/neg/overflow/sticky-SO/Rc=1) ---
+T_divwo_pos_neg="38600064 38800007 38a0ff9c 38c0fff9 7d4327d6 7d6527d6 7d8337d6 7da537d6 7e8102a6"
+TEST_ORDER+=(divwo_pos_neg)
+T_divwo_overflow_sticky_so="3c608000 3880ffff 38a00014 38c00004 38e0002a 3900ffd6 39200000 7d4327d6 7e8102a6 7d6537d6 7ea102a6 3bc00000 7fc103a6 7d874fd6 7ec102a6 7da84fd6 7ee102a6 7dc537d6 7f0102a6"
+TEST_ORDER+=(divwo_overflow_sticky_so)
+T_divwo_rc1="38600064 38800007 38a0ff9c 38c00000 3ce08000 3900ffff 7d4327d7 7e800026 7d6527d7 7ea00026 7d8627d7 7ec00026 7da747d7 7ee00026 7f0102a6 7dc327d7 7f200026 7f4102a6"
+TEST_ORDER+=(divwo_rc1)
+T_addmeo_pos_neg="3860000a 3880fffb 38a00000 38c00001 3bc00000 33de0000 7d4305d4 7e8102a6 3bc00000 33de0000 7d6405d4 7ea102a6 3bc00000 33de0000 7d8505d4 7ec102a6 3bc0ffff 33de0001 7da605d4 7ee102a6"
+TEST_ORDER+=(addmeo_pos_neg)
+T_addmeo_overflow_sticky_so="3c608000 38800005 3bc00000 33de0000 7d4305d4 7e8102a6 7d6405d4 7ea102a6"
+TEST_ORDER+=(addmeo_overflow_sticky_so)
+T_addmeo_rc1="3860000a 3880fffb 38a00001 3cc08000 3bc00000 33de0000 7d4305d5 7e800026 3bc00000 33de0000 7d6405d5 7ea00026 3bc00000 33de0000 7d8505d5 7ec00026 3bc00000 33de0000 7da605d5 7ee00026 7f0102a6 3bc0ffff 33de0001 7dc405d5 7f200026 7f4102a6"
+TEST_ORDER+=(addmeo_rc1)
+T_subfzeo_pos_neg="3860fff6 38800005 38a00000 38c0ffff 3bc0ffff 33de0001 7d430590 7e8102a6 3bc00000 33de0000 7d640590 7ea102a6 3bc00000 33de0000 7d850590 7ec102a6 3bc0ffff 33de0001 7da60590 7ee102a6"
+TEST_ORDER+=(subfzeo_pos_neg)
+T_subfzeo_overflow_sticky_so="3c608000 3880fffb 3bc0ffff 33de0001 7d430590 7e8102a6 3bc0ffff 33de0001 7d640590 7ea102a6"
+TEST_ORDER+=(subfzeo_overflow_sticky_so)
+T_subfzeo_rc1="3860fff6 38800005 38a0ffff 3cc08000 3bc0ffff 33de0001 7d430591 7e800026 3bc00000 33de0000 7d640591 7ea00026 3bc0ffff 33de0001 7d850591 7ec00026 3bc0ffff 33de0001 7da60591 7ee00026 7f0102a6 3bc0ffff 33de0001 7dc30591 7f200026 7f4102a6"
+TEST_ORDER+=(subfzeo_rc1)
+
 string_oracle_expected() {
     case "$1" in
         string_stswi_lswi_nb7)

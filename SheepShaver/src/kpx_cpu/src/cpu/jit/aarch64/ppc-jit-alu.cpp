@@ -303,8 +303,8 @@ bool jit_signed_update_direct()
 {
 	static const bool enabled = [] {
 		const char *e = getenv("NS_JIT_SIGNED_UPDATE_DIRECT");
-		const bool on = e && !strcmp(e, "1");
-		if (on) fprintf(stderr, "[JIT-SIGNED-UPDATE] direct=1\n");
+		const bool on = !(e && strcmp(e, "0") == 0);
+		if (!on) fprintf(stderr, "[JIT-SIGNED-UPDATE] direct=0\n");
 		return on;
 	}();
 	return enabled;

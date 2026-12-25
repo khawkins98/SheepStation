@@ -5212,6 +5212,7 @@ size_t xl_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_f
 		return off >= -(int64_t)0x07fe0000 && off < (int64_t)0x07fe0000;
 	};
 	if (cur_flushed && !ns_icount_armed() && ns_fptb_tag_bridge == 0 &&
+	    !jit_exit_census_armed() &&
 	    s_xl_ool_legacy_force_far == 0 &&
 	    in_bl_margin(s_xl_miss_tramp) &&
 	    in_bl_margin(s_xl_slow_exit_stub) &&
@@ -9640,7 +9641,7 @@ bool jit_self_loop_segmented_enabled()
 {
 	static const bool enabled = [] {
 		const char *e = getenv("NS_JIT_SELF_LOOP_SEGMENTED");
-		return e && !strcmp(e, "1");
+		return !(e && strcmp(e, "0") == 0);
 	}();
 	return enabled;
 }

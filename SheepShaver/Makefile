@@ -2084,6 +2084,11 @@ test-pragmatic-provenance:
 	@cd jit-test && $(PPC_DIFFERENTIAL_PYTHON) -m unittest -v test_pragmatic_provenance
 
 # #3256: actual native word operands, observer ABI and fail-closed fault/patch custody.
+.PHONY: test-jit-r1-r2-switches
+test-jit: test-jit-r1-r2-switches
+test-jit-r1-r2-switches: build-ss
+	@python3 jit-test/run-r1-r2-switches.py --binary src/Unix/SheepShaver
+
 .PHONY: test-jit-wp4-context-native
 test-jit-wp4-context-native: build-ss
 	@python3 jit-test/run-wp4-context-native.py --binary src/Unix/SheepShaver --output "$${TMPDIR:-/tmp}/wp4-context-native.$$$$"
