@@ -833,6 +833,181 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 		}
 	}
 
+	/* Case 8: #3730 / Round-3 boundary regression — xl_can_absorb_ea_wrap() MUST agree
+	 * with emit_shadow_base() across the exact 12-byte window below 28672 B when
+	 * s_xl_cur_rev_gpr_plus1 > 0 (rev_cancel store or k_def load). Pre-fix, missing
+	 * rev_fix in xl_can_absorb_ea_wrap() caused it to return true while emit_shadow_base()
+	 * set defer_cold=false, leaving wi.cold_entry == NULL -> host SIGSEGV. */
+	{
+		/* Ensure XLATE stubs (s_xl_legacy_stub, trampolines) are emitted in the cache. */
+		clear_tlb();
+		ns_xlate_armed = 1u;
+		s_xl_fast_hit = 1;
+		s_xl_cold_flush = 1;
+		s_xl_hot_cold = 1;
+		put_w(CODE, D(32, 5, 3, 0));
+		put_w(CODE + 4u, B((int32_t)(DONE - (CODE + 4u))));
+		ppc_jit_aarch64_flush();
+		ppc_jit_block init_blk = {};
+		ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, ram + (CODE - base));
+		const bool init_ok = ppc_jit_aarch64_compile(CODE, ram, size, &init_blk) && init_blk.code;
+		ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+
+		(void)ns_xl_fast_tight_enabled();
+		(void)ns_xl_ool_legacy_enabled();
+		(void)ns_shadow_access_census_enabled();
+		(void)ns_shadow_jit_probe_enabled();
+
+		const bool saved_jit_emit = s_xl_jit_emit;
+		const bool saved_cold_active = s_xl_cold_active;
+		const int saved_cold_count = s_xl_cold_count;
+		const size_t saved_cold_est = s_xl_cold_est_bytes;
+		const int saved_ws_count = s_xl_wrap_slow_cold_count;
+		const size_t saved_ws_est = s_xl_wrap_slow_cold_est_bytes;
+		const bool saved_cur_flushed = s_xl_cur_flushed;
+		const bool saved_cur_cold_flush = s_xl_cur_cold_flush;
+		const uint32_t saved_cur_op = s_xl_cur_op;
+		const uint32_t saved_cur_pc = s_xl_cur_pc;
+		const uint8_t saved_rev_gpr = s_xl_cur_rev_gpr_plus1;
+		const uint8_t saved_rev_host = s_xl_cur_rev_host;
+		const int saved_fast_tight = s_xl_fast_tight;
+		const int saved_ool_legacy = s_xl_ool_legacy;
+		const uint64_t saved_refused = s_xl_hot_cold_refused;
+		const uint64_t saved_absorbed = s_xl_fast_tight_wrap_absorbed;
+		const XlColdEntry saved_ce0 = s_xl_cold[0];
+
+		s_xl_jit_emit = true;
+		s_xl_cold_active = true;
+		s_xl_cur_flushed = true;
+		s_xl_cur_cold_flush = true;
+		s_xl_fast_hit = 1;
+		s_xl_fast_tight = 1;
+		s_xl_hot_cold = 1;
+		s_xl_ool_legacy = 1;
+		s_xl_cur_rev_gpr_plus1 = 6u;
+		s_xl_cur_rev_host = 0xffu;
+
+		bool boundary_ok = init_ok && s_xl_legacy_stub != NULL && jit_cache_wp != NULL &&
+		                   ((uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp) >= 65536;
+		size_t deltas_checked = 0;
+		if (boundary_ok) {
+			JitCompilerState bjit = {};
+			uint32_t *const hot0 = jit_cache_wp;
+			bjit.emit.code_ptr = hot0 + (24576u / 4u);
+			const uint32_t dirty_n = xl_count_dirty_nonpinned_regs(s_arena_pin_active);
+			const size_t base_est = xl_cold_entry_max_bytes(
+				bjit, s_arena_pin_active, true, false, dirty_n, s_sl_cur_ctr_host >= 0, false);
+			const size_t rev_est = xl_cold_entry_max_bytes(
+				bjit, s_arena_pin_active, true, false, dirty_n, s_sl_cur_ctr_host >= 0, true);
+			if (rev_est != base_est + 12u)
+				boundary_ok = false;
+
+			const size_t deltas[5] = { 16u, 12u, 8u, 4u, 0u };
+			jit_cache_begin_write();
+			for (size_t di = 0; di < 5 && boundary_ok; ++di) {
+				const size_t delta = deltas[di];
+				const size_t hot_words = (28672u - 4096u - 2u * base_est - delta) / 4u;
+				const bool expect_defer = (delta > 12u);
+
+				/* 8a: k_def / load path (emit_guest_ldr_w_rev) */
+				s_xl_cold[0] = {};
+				s_xl_cold[0].hot_start = hot0;
+				s_xl_cold_count = 1;
+				s_xl_cold_est_bytes = base_est;
+				s_xl_wrap_slow_cold_count = 0;
+				s_xl_wrap_slow_cold_est_bytes = 0;
+				s_xl_cur_op = D(32, 5, 6, 0);
+				s_xl_cur_pc = CODE;
+				bjit.emit.code_ptr = hot0 + hot_words;
+				const bool absorb_ld = xl_can_absorb_ea_wrap(bjit, RTMP0, 4u);
+				emit_guest_ldr_w_rev(bjit, RTMP1, RTMP0);
+				const bool ld_deferred = (s_xl_cold_count == 2);
+				if (absorb_ld != expect_defer || ld_deferred != expect_defer)
+					boundary_ok = false;
+
+				/* 8b: rev_cancel store path (emit_guest_str_w) */
+				s_xl_cold[0] = {};
+				s_xl_cold[0].hot_start = hot0;
+				s_xl_cold_count = 1;
+				s_xl_cold_est_bytes = base_est;
+				s_xl_wrap_slow_cold_count = 0;
+				s_xl_wrap_slow_cold_est_bytes = 0;
+				s_xl_cur_op = D(36, 5, 4, 0);
+				s_xl_cur_pc = CODE + 4u;
+				bjit.emit.code_ptr = hot0 + hot_words;
+				const bool absorb_st = xl_can_absorb_ea_wrap(bjit, RTMP0, 4u);
+				emit_guest_str_w(bjit, RTMP1, RTMP0);
+				const bool st_deferred = (s_xl_cold_count == 2);
+				if (absorb_st != expect_defer || st_deferred != expect_defer)
+					boundary_ok = false;
+
+				++deltas_checked;
+			}
+			jit_cache_end_write_only();
+		}
+
+		s_xl_cold[0] = saved_ce0;
+		s_xl_jit_emit = saved_jit_emit;
+		s_xl_cold_active = saved_cold_active;
+		s_xl_cold_count = saved_cold_count;
+		s_xl_cold_est_bytes = saved_cold_est;
+		s_xl_wrap_slow_cold_count = saved_ws_count;
+		s_xl_wrap_slow_cold_est_bytes = saved_ws_est;
+		s_xl_cur_flushed = saved_cur_flushed;
+		s_xl_cur_cold_flush = saved_cur_cold_flush;
+		s_xl_cur_op = saved_cur_op;
+		s_xl_cur_pc = saved_cur_pc;
+		s_xl_cur_rev_gpr_plus1 = saved_rev_gpr;
+		s_xl_cur_rev_host = saved_rev_host;
+		s_xl_fast_tight = saved_fast_tight;
+		s_xl_ool_legacy = saved_ool_legacy;
+		s_xl_hot_cold_refused = saved_refused;
+		s_xl_fast_tight_wrap_absorbed = saved_absorbed;
+		ppc_jit_aarch64_flush();
+
+		char bmsg[96];
+		snprintf(bmsg, sizeof(bmsg), "deltas=%zu", deltas_checked);
+		record("ea_wrap_rev_est_12b_boundary", boundary_ok && deltas_checked == 5u, bmsg);
+
+		/* 8c: End-to-end 60-pair chained k_def lwz+stw block under XLATE=1 + hot_cold=1 */
+		const uint32_t N_PAIRS = 60u;
+		uint32_t p = CODE;
+		for (uint32_t k = 0; k < N_PAIRS; ++k) {
+			put_w(p, D(32, 5, 3, (int32_t)(k * 4u))); p += 4u;
+			put_w(p, D(36, 5, 4, (int32_t)(k * 4u))); p += 4u;
+			put_w(SRC_PG + k * 4u, 0xa5000000u + k);
+			put_w(DST_PG + k * 4u, 0u);
+		}
+		put_w(p, D(14, 5, 0, 0)); p += 4u; /* kill final pair's r5 */
+		put_w(p, B((int32_t)(DONE - p)));
+
+		seed_regs();
+		raw[PPCR_GPR(3) / 4] = SRC_PG;
+		raw[PPCR_GPR(4) / 4] = DST_PG;
+		raw[PPCR_PC / 4] = CODE;
+		clear_tlb();
+		ns_xlate_armed = 1u;
+		s_xl_fast_hit = 1;
+		s_xl_cold_flush = 1;
+		s_xl_hot_cold = 1;
+		s_xl_seq_coalesce = 1;
+		s_rev_cancel_fx_src_page = SRC_PG;
+		s_rev_cancel_fx_dst_page = DST_PG;
+		s_rev_cancel_fx_src_ptr = ram + (SRC_PG - base);
+		ns_xlate_jit_test_data = rev_cancel_fx_data;
+		ns_xlate_jit_tlb_put(0u, SRC_PG, raw[PPCR_MSR / 4], (uint64_t)(uintptr_t)(ram - base));
+		ns_xlate_jit_tlb_put(1u, DST_PG, raw[PPCR_MSR / 4], (uint64_t)(uintptr_t)(ram - base));
+		ppc_jit_aarch64_flush();
+
+		const bool chain_ok = run_block_chain(CODE, true, 16);
+		bool mem_ok = chain_ok && raw[PPCR_GPR(5) / 4] == 0u;
+		for (uint32_t k = 0; k < N_PAIRS && mem_ok; ++k) {
+			if (get_w(DST_PG + k * 4u) != 0xa5000000u + k)
+				mem_ok = false;
+		}
+		record("kdef_long_xlate_chain", mem_ok, "60 pairs copied cleanly");
+	}
+
 	fprintf(stderr, "[JIT-REV-CANCEL] summary rev_cancel=%d pass=%d fail=%d\n",
 	        rev_cancel_on ? 1 : 0, n_pass, n_fail);
 	restore_env();
