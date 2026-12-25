@@ -997,9 +997,9 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
     own = {name: repo_root / name for name in ("COPYING", "COPYING.GPLv3", "COPYRIGHT", "CREDITS.md")}
     # slirp is compiled into the engine, and its licence asks binary copies to carry this notice.
     own["slirp/COPYRIGHT"] = repo_root / "SheepShaver/src/slirp/COPYRIGHT"
-    absent = [str(p) for p in own.values() if not p.is_file()]
+    absent = [str(p) for p in own.values() if not is_licence_text(p)]
     if absent:
-        raise PackagingError(f"NewSheep's own licence is missing: {', '.join(absent)}")
+        raise PackagingError(f"NewSheep's own notice is missing or empty: {', '.join(absent)}")
     for name, path in own.items():
         put(f"{own_dir}/{name}", source=path)
     for package in packages:
@@ -1010,7 +1010,7 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
 
 
 def licence_problems(app: Path) -> list[str]:
-    """Problems with the shipped notices: index missing, or a bundled dylib it does not name."""
+    """Check the shipped licence texts and the index of bundled dylibs."""
     licences = app / "Contents" / LICENCE_DIR
     index = licences / LICENCE_INDEX
     if not index.is_file():
@@ -1023,8 +1023,10 @@ def licence_problems(app: Path) -> list[str]:
         for d in dylibs:
             if d.name not in text:
                 problems.append(f"{fw_rel}/{d.name} has no entry in {index.relative_to(app)}")
-    if not (licences / "NewSheep" / "COPYING").is_file():
-        problems.append(f"no NewSheep licence at {(licences / 'NewSheep' / 'COPYING').relative_to(app)}")
+    for name in ("COPYING", "COPYING.GPLv3"):
+        notice = licences / "NewSheep" / name
+        if not is_licence_text(notice):
+            problems.append(f"missing or empty licence at {notice.relative_to(app)}")
     return problems
 
 

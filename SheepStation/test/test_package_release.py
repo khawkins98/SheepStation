@@ -311,6 +311,16 @@ class Licences(unittest.TestCase):
         with self.assertRaises(pr.PackagingError):
             pr.stage_licences(dylibs, self.tmp / "stage", self.repo)
 
+    def test_invalid_launcher_licence_blocks_staging(self):
+        notice = self.repo / "COPYING.GPLv3"
+        notice.unlink()
+        for content in (None, b"", b"  \n"):
+            with self.subTest(content=content):
+                if content is not None:
+                    notice.write_bytes(content)
+                with self.assertRaisesRegex(pr.PackagingError, "COPYING[.]GPLv3"):
+                    pr.stage_licences({}, self.tmp / "stage", self.repo)
+
     def test_stage_writes_notices_index_and_bundle_paths(self):
         dylibs = self.keg("sdl3", "3.4.14", ["libSDL3.0.dylib"], [("LICENSE.txt", "zlib")],
                           spdx="Zlib")
@@ -377,6 +387,7 @@ class Licences(unittest.TestCase):
         licences = app / "Contents" / "Resources" / "Licenses"
         (licences / "NewSheep").mkdir(parents=True)
         (licences / "NewSheep" / "COPYING").write_text("GPL")
+        (licences / "NewSheep" / "COPYING.GPLv3").write_text("GPLv3")
         (licences / "README.txt").write_text("sdl3-3.4.14/\n  Provides: libSDL3.0.dylib\n")
         self.assertEqual(pr.licence_problems(app), [])
         (app / "Contents" / "Frameworks" / "libvdeplug.3.dylib").write_bytes(b"")
@@ -2432,6 +2443,16 @@ class Gplv2LicenceGuard(unittest.TestCase):
         # Clean --without-vnc bundle passes verify_app().
         self.assertEqual(run_verify(), [])
         self.assertEqual(pr.gplv2_licence_problems(app, inspector=fake_inspector, sources=ssl_sources), [])
+
+        launcher_notice = contents / pr.LICENCE_DIR / "NewSheep" / "COPYING.GPLv3"
+        original_notice = launcher_notice.read_bytes()
+        launcher_notice.unlink()
+        for content in (None, b"", b"  \n"):
+            with self.subTest(content=content):
+                if content is not None:
+                    launcher_notice.write_bytes(content)
+                self.assertIn(f"missing or empty licence at {launcher_notice.relative_to(app)}", run_verify())
+        launcher_notice.write_bytes(original_notice)
 
         bad_unar = True
         self.assertIn("codesign --verify (unar) failed: invalid signature", run_verify())
