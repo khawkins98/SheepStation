@@ -28,7 +28,7 @@ shipped three default-ON AArch64 JIT optimizations (each with a `=0` rollback sw
 `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow under `9.2.2 x v02.28 x VM-on`, and closed Track C
 (`#179`) JIT test hardening (`1512/1512` `run.sh` vectors, `11/11` switch toggles). Full design
 details and per-run tables live in
-[DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md#round-2-follow-up-2026-12-25-bb2fae126a--86fae0c5).
+[DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md#round-2-follow-up-2026-12-25-b1daca9ec--7b03bd5e).
 
 - **Default-ON Round 2 switches and offline `ri_instructions` (`VERIFIED`, `proc_pid_rusage` with
   100% interpreter parity):**
