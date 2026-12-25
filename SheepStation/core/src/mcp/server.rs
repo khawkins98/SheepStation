@@ -962,6 +962,8 @@ pub struct McpRuntime {
     pub control: Arc<ControlCoordinator>,
     pub audit: Arc<AuditSink>,
     backend: Mutex<Option<Arc<dyn McpBackend>>>,
+    // Serialize socket removal/rebind without holding server across worker joins.
+    listener_transition: Mutex<()>,
     server: Mutex<Option<McpServerHandle>>,
 }
 
@@ -989,6 +991,7 @@ impl McpRuntime {
             control,
             audit,
             backend: Mutex::new(None),
+            listener_transition: Mutex::new(()),
             server: Mutex::new(None),
         })
     }
@@ -1020,12 +1023,17 @@ impl McpRuntime {
     }
 
     pub fn sync_listener(&self, enabled: bool) -> Result<(), String> {
+        let _transition = self.listener_transition.lock()
+            .map_err(|_| "MCP listener transition lock poisoned".to_string())?;
         let mut srv_guard = self
             .server
             .lock()
             .map_err(|_| "MCP server lock poisoned".to_string())?;
         if !enabled {
-            if let Some(mut handle) = srv_guard.take() {
+            let handle = srv_guard.take();
+            drop(srv_guard);
+            self.consent.cancel_all();
+            if let Some(mut handle) = handle {
                 handle.stop();
             }
             let paths = resolve_socket_paths(&self.mcp_dir)?;
@@ -1155,7 +1163,6 @@ impl McpRuntime {
 
     pub fn on_vm_disabled(&self, vm_id: &str, any_other_enabled: bool) {
         self.consent.cancel_for_vm(vm_id);
-        self.clients.clear_session_grants_for_vm(vm_id);
         let (_, pressed) = self.control.stop_vm_control(vm_id);
         if let Some(backend) = self.backend.lock().ok().and_then(|g| g.clone()) {
             release_pressed_inputs(&*backend, vm_id, pressed);
@@ -1166,6 +1173,7 @@ impl McpRuntime {
                 handle.close_vm(vm_id);
             }
         }
+        self.clients.clear_session_grants_for_vm(vm_id);
         if !any_other_enabled {
             let _ = self.sync_listener(false);
         }
@@ -1220,9 +1228,13 @@ impl McpRuntime {
     }
 
     pub fn shutdown(&self) {
-        self.consent.cancel_all();
-        self.control.clear_all();
         let _ = self.sync_listener(false);
+        // Socket workers release on unregister. Drain any remaining leases
+        // (including headless stdio) before discarding pressed input state.
+        for status in self.control.all_statuses() {
+            self.stop_vm_control(&status.vm_id);
+        }
+        self.control.clear_all();
     }
 }
 

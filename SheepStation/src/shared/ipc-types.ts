@@ -1120,7 +1120,7 @@ export interface IpcCommandMap {
   mcp_resume_control: { args: { vmId: string }; result: boolean };
   mcp_query_audit: { args: { clientId?: string | null; vmId?: string | null; limit?: number | null }; result: McpAuditEntry[] };
   mcp_clear_audit: { args: void; result: void };
-  mcp_export_audit: { args: { path?: string | null; clientId?: string | null; vmId?: string | null }; result: string };
+  mcp_export_audit: { args: { clientId?: string | null; vmId?: string | null }; result: boolean };
   ui_acceptance_identity: { args: void; result: UiAcceptanceIdentity };
   ui_test_send_sdl3_pointer: { args: { id: string; x: number; y: number }; result: void };
   ui_test_send_sdl3_button: { args: { id: string; button: number; down: boolean }; result: void };

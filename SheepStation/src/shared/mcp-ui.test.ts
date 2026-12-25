@@ -41,7 +41,7 @@ describe("MCP Settings, Consent, Control Banner, and A11y UI", () => {
     expect(onRunningHtml).toContain("checked");
     expect(onRunningHtml).toContain("data-mcp-running-notice");
     expect(onRunningHtml).toContain("Host-side MCP tools are active immediately");
-    expect(onRunningHtml).toContain("Guest Agent actions (C2) require restarting this Mac");
+    expect(onRunningHtml).toContain("Shut Down and Start to activate Guest Agent actions (C2)");
   });
 
   it("renders separate screen-content vs UI-observation consent prompts and all four decisions", () => {

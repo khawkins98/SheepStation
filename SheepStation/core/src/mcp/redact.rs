@@ -36,6 +36,8 @@ pub fn looks_like_host_path(s: &str) -> bool {
 /// Host directory roots treated as the start of a path whatever precedes them.
 const HOST_ROOTS: &[&str] = &[
     "/Users/",
+    "/home/",
+    "~/",
     "/Volumes/",
     "/private/",
     "/var/",
@@ -51,7 +53,7 @@ const HOST_ROOTS: &[&str] = &[
 /// redacted. `file://` URLs name host files and are not exempt.
 fn inside_remote_url(input: &str, at: usize) -> bool {
     let token = input[..at]
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<'))
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | ',' | ';'))
         .next()
         .unwrap_or_default();
     starts_remote_url(token)
@@ -81,7 +83,7 @@ pub fn scrub_host_paths(input: &str) -> String {
         let prefix = &input[..i];
         let before_path = prefix.strip_suffix("file://").unwrap_or(prefix);
         let after_space = prefix.ends_with(char::is_whitespace);
-        let at_host_root = ch == b'/'
+        let at_host_root = matches!(ch, b'/' | b'~')
             && !inside_remote_url(input, i)
             && HOST_ROOTS
                 .iter()
@@ -114,7 +116,7 @@ pub fn scrub_host_paths(input: &str) -> String {
                 || matches!(bytes[i - 1], b'"' | b'\'' | b'(' | b'[' | b'='))
             && bytes.get(i + 1) == Some(&b':')
             && matches!(bytes.get(i + 2), Some(b'\\' | b'/'));
-        if starts_unix_path || starts_win_path {
+        if at_host_root || starts_unix_path || starts_win_path {
             // Quotes supply a stronger boundary than punctuation inside a filename.
             let quote = before_path
                 .as_bytes()
@@ -128,7 +130,9 @@ pub fn scrub_host_paths(input: &str) -> String {
                         if bytes[j] == q {
                             break;
                         }
-                    } else if matches!(bytes[j], b' ' | b'\t' | b'"' | b'\'' | b')' | b']' | b',' | b';') {
+                    } else if matches!(bytes[j], b' ' | b'\t' | b'"' | b';')
+                        || (!at_host_root && matches!(bytes[j], b'\'' | b')' | b']' | b','))
+                    {
                         break;
                     }
                     j += 1;
@@ -353,6 +357,17 @@ mod tests {
         assert_eq!(sanitized["roots"][0]["name"], "Projects");
         assert_eq!(sanitized["roots"][0]["cnid"], 42);
         assert_eq!(sanitized["roots"][0]["read_only"], true);
+    }
+
+    #[test]
+    fn scrub_home_paths_with_punctuation_and_adjacent_urls() {
+        for root in ["~/", "/home/alice/", "/Users/alice/"] {
+            for sep in [",", ";"] {
+                let url = "https://example.org/Users/guide";
+                let msg = format!("{url}{sep}{root}Alice's Tax, 2026)]/secret.dsk");
+                assert_eq!(scrub_host_paths(&msg), format!("{url}{sep}<redacted-path>"));
+            }
+        }
     }
 
     #[test]

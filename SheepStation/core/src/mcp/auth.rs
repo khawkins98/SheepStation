@@ -16,6 +16,7 @@ pub const TOKEN_PREFIX_TAG: &str = "ssmcp_v1_";
 const DENY_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PairedClientRecord {
     pub client_id: String,
     pub name: String,
@@ -30,6 +31,7 @@ pub struct PairedClientRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct ClientsFile {
     schema: u32,
     clients: Vec<PairedClientRecord>,
@@ -78,6 +80,9 @@ impl ClientStore {
                 .map_err(|e| format!("Cannot read MCP clients store: {e}"))?;
             let parsed: ClientsFile = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("MCP clients store is malformed: {e}"))?;
+            if parsed.schema != 1 {
+                return Err(format!("Unsupported MCP clients schema {}", parsed.schema));
+            }
             parsed.clients
         } else {
             Vec::new()
@@ -206,6 +211,19 @@ impl ClientStore {
         Ok(())
     }
 
+    pub fn prune_vm_grants(&self, vm_id: &str) -> Result<(), String> {
+        let mut guard = self.inner.lock()
+            .map_err(|_| "MCP client store lock poisoned".to_string())?;
+        let mut changed = false;
+        for client in &mut guard.clients {
+            changed |= client.grants.remove(vm_id).is_some();
+        }
+        if changed {
+            save_clients_file(&guard.dir, &guard.clients)?;
+        }
+        Ok(())
+    }
+
     pub fn clear_session_grants_for_vm(&self, vm_id: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.session_grants.retain(|(_, vid), _| vid != vm_id);
@@ -309,11 +327,27 @@ impl ClientStore {
         capability: McpCapability,
         decision: crate::mcp::consent::ConsentDecision,
     ) -> Result<(), String> {
+        self.record_live_decision(client_id, vm_id, capability, decision, &|| false)
+    }
+
+    pub(super) fn record_live_decision(
+        &self,
+        client_id: &str,
+        vm_id: &str,
+        capability: McpCapability,
+        decision: crate::mcp::consent::ConsentDecision,
+        disconnected: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         use crate::mcp::consent::ConsentDecision;
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| "MCP client store lock poisoned".to_string())?;
+        // Deletion closes bound connections before pruning under this lock.
+        // A waiter blocked behind pruning must not restore a deleted grant.
+        if disconnected() {
+            return Err("client-disconnected".into());
+        }
         let key = (client_id.to_string(), vm_id.to_string());
         let cd_key = (client_id.to_string(), vm_id.to_string(), capability);
         match decision {
@@ -449,6 +483,17 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::mcp::consent::ConsentDecision;
+
+    #[test]
+    fn reject_unknown_schema_and_fields() {
+        let dir = std::env::temp_dir().join(format!("ss-mcp-schema-{}", std::process::id()));
+        ensure_private_dir(&dir).unwrap();
+        for data in [r#"{"schema":2,"clients":[]}"#, r#"{"schema":1,"clients":[],"unknown":true}"#] {
+            fs::write(dir.join(CLIENTS_FILE_NAME), data).unwrap();
+            assert!(ClientStore::open(&dir).is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn pair_authenticate_rotate_and_revoke_store_no_plaintext_tokens() {

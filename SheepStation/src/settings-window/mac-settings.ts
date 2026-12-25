@@ -619,7 +619,7 @@ export function bindSettingsInputEvents(): void {
             await emit("mcp-settings-changed", {});
             if (isRunning && value === "true") {
               showToast(
-                "Host-side MCP tools active immediately; restart this Mac to arm Guest Agent verbs",
+                "Host-side MCP tools are active. Use Shut Down and Start for Guest Agent actions.",
                 "info",
                 5000,
               );

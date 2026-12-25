@@ -630,7 +630,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
 
     // Compare average stats
     const avgStat = (session: ProfileSession, key: string): string => {
-      const vals = session.statsSnapshots.map(s => (s.stats as any)[key] || "").filter(Boolean);
+      const vals = (Array.isArray(session.statsSnapshots) ? session.statsSnapshots : []).map(s => (s.stats as any)[key] || "").filter(Boolean);
       return vals.length > 0 ? vals[vals.length - 1] : "—";
     };
 
@@ -659,8 +659,8 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         </tr>
         <tr style="border-top: 1px solid var(--ss-border);">
           <td style="padding: 2px 8px; font-weight: 600;">Events</td>
-          <td style="padding: 2px 8px; text-align: center;">${compareA.events.length}</td>
-          <td style="padding: 2px 8px; text-align: center;">${compareB.events.length}</td>
+          <td style="padding: 2px 8px; text-align: center;">${fmtCount(Array.isArray(compareA.events) ? compareA.events.length : 0)}</td>
+          <td style="padding: 2px 8px; text-align: center;">${fmtCount(Array.isArray(compareB.events) ? compareB.events.length : 0)}</td>
         </tr>
         <tr style="border-top: 1px solid var(--ss-border);">
           <td style="padding: 2px 8px; font-weight: 600;">Snapshots</td>

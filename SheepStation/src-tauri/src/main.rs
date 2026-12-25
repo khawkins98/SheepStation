@@ -882,6 +882,19 @@ fn main() {
                     )));
                 let consent_app = app.handle().clone();
                 app_state.mcp.consent.set_on_change(move || {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let app = consent_app.clone();
+                        // Recheck on the main thread. A queued cancellation must
+                        // never reopen the Library after the last prompt is gone.
+                        let _ = consent_app.run_on_main_thread(move || {
+                            if app.get_webview_window("main").is_none()
+                                && !app.state::<AppState>().mcp.consent.pending_prompts().is_empty()
+                            {
+                                show_library_window(&app);
+                            }
+                        });
+                    }
                     let _ = consent_app.emit("mcp-consent-changed", serde_json::json!({}));
                 });
                 let control_app = app.handle().clone();
