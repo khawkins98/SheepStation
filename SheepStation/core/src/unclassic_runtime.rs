@@ -375,7 +375,9 @@ pub fn validate_runtime_tar_listing(listing: &str) -> Result<(), String> {
             | "debian/metadata.json" | "LICENSE" | "COPYING" | "NOTICE" | "README"
             | "README.txt" => {}
             other
-                if other == "qemu"
+                if other == "Licenses"
+                    || other.starts_with("Licenses/")
+                    || other == "qemu"
                     || other.starts_with("qemu/")
                     || other == "krun"
                     || other.starts_with("krun/") => {}
@@ -877,7 +879,7 @@ mod tests {
     #[test]
     fn tar_listing_validation_enforces_allowlist_and_blocks_traversal() {
         assert!(validate_runtime_tar_listing(
-            "./uc-supervisor\n./uc-egress\n./uc-krun\n./UnClassic.dsk\n./debian/appliance.qcow2\n./debian/vmlinuz\n./debian/vmlinuz-16k\n./debian/initrd-16k.img\n./debian/metadata.json\n./qemu/bin/qemu-system-aarch64\n./krun/lib/libkrun.dylib\n./LICENSE\n"
+            "./uc-supervisor\n./uc-egress\n./uc-krun\n./UnClassic.dsk\n./debian/appliance.qcow2\n./debian/vmlinuz\n./debian/vmlinuz-16k\n./debian/initrd-16k.img\n./debian/metadata.json\n./qemu/bin/qemu-system-aarch64\n./krun/lib/libkrun.dylib\n./LICENSE\n./Licenses/\n./Licenses/qemu-1/COPYING\n"
         )
         .is_ok());
         assert!(validate_runtime_tar_listing("./uc-supervisor\n").is_err());

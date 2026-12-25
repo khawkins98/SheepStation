@@ -7,6 +7,7 @@ import json
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -37,6 +38,7 @@ KRUN_SPEC.loader.exec_module(stage_krun_bundle)
 
 def _make_sample_kit(root: Path) -> Path:
     kit = root / "kit"
+    (kit / "Licenses/qemu-1").mkdir(parents=True)
     (kit / "debian").mkdir(parents=True)
     (kit / "qemu" / "bin").mkdir(parents=True)
     (kit / "krun" / "lib").mkdir(parents=True)
@@ -45,6 +47,7 @@ def _make_sample_kit(root: Path) -> Path:
         ("uc-egress", b"#!/bin/sh\necho egress\n", 0o755),
         ("uc-krun", b"#!/bin/sh\necho krun\n", 0o755),
         ("UnClassic.dsk", b"HFSPLUSDSK", 0o644),
+        ("Licenses/qemu-1/COPYING", b"notice", 0o644),
         ("LICENSE", b"GPLv2\n", 0o644),
         ("debian/appliance.qcow2", b"QCOW2DATA", 0o644),
         ("debian/vmlinuz", b"VMLINUZ", 0o644),
@@ -77,6 +80,7 @@ class PackageRuntimeTests(unittest.TestCase):
 
             with tarfile.open(out1, "r:gz") as tf:
                 names = {m.name for m in tf.getmembers() if m.isfile()}
+                self.assertIn("Licenses/qemu-1/COPYING", names)
                 self.assertIn("uc-supervisor", names)
                 self.assertIn("UnClassic.dsk", names)
                 self.assertIn("debian/metadata.json", names)
@@ -121,6 +125,57 @@ class PackageRuntimeTests(unittest.TestCase):
             (kit / "debian" / "metadata.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 package_runtime.build_runtime_archive(kit, root / "missing.tar.gz")
+
+    def test_required_notices(self):
+        with tempfile.TemporaryDirectory() as td:
+            kit = _make_sample_kit(Path(td))
+            (kit / "LICENSE").unlink()
+            with self.assertRaisesRegex(ValueError, "LICENSE"):
+                package_runtime.collect_entries(kit)
+            (kit / "COPYING").write_text("terms")
+            package_runtime.collect_entries(kit)
+            (kit / "Licenses/qemu-1/COPYING").unlink()
+            with self.assertRaisesRegex(ValueError, "Licenses"):
+                package_runtime.collect_entries(kit)
+
+    def test_cellar_notices_follow_real_paths_and_require_each_keg(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            keg = root / "Cellar/mesa/1.2"
+            keg.mkdir(parents=True)
+            link = root / "opt"
+            link.symlink_to(keg)
+            dest = root / "Licenses"
+            with self.assertRaisesRegex(ValueError, "missing notices"):
+                stage_qemu_bundle.harvest_notices(dest, [link / "lib/test.dylib"])
+            (keg / "license.rst").write_text("terms")
+            (keg / "NOTICE").write_text("credits")
+            stage_krun_bundle._QEMU.harvest_notices(dest, [link / "lib/test.dylib"])
+            self.assertEqual((dest / "mesa-1.2/license.rst").read_text(), "terms")
+            self.assertEqual((dest / "mesa-1.2/NOTICE").read_text(), "credits")
+
+    @patch("subprocess.run")
+    def test_signing_uses_private_copies_and_verifies_each(self, run):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit = _make_sample_kit(root)
+            package_runtime.build_runtime_archive(kit, root / "signed.tar.gz",
+                                                  codesign_identity="mock")
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertEqual(len(commands), 10)
+            for sign, verify in zip(commands[::2], commands[1::2]):
+                self.assertEqual(sign[:7], ["codesign", "-f", "-s", "mock",
+                                            "--options", "runtime", "--timestamp"])
+                path = Path(sign[-1])
+                self.assertNotIn(kit, path.parents)
+                self.assertEqual("--entitlements" in sign,
+                                 path.name in ("uc-krun", "qemu-system-aarch64"))
+                if "--entitlements" in sign:
+                    self.assertTrue(Path(sign[-2]).is_file())
+                self.assertEqual(verify, ["codesign", "--verify", "--strict", str(path)])
+            run.reset_mock()
+            stage_qemu_bundle._codesign_item(kit / "uc-supervisor", identity="-")
+            self.assertNotIn("--timestamp", run.call_args_list[0].args[0])
 
     def test_stage_qemu_parse_and_rewrite_plan(self) -> None:
         sample = """\

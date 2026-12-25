@@ -6,6 +6,9 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import importlib.util
+import shutil
+import tempfile
 import json
 import os
 import stat
@@ -99,6 +102,14 @@ def collect_entries(
             _check_regular_no_symlink(src)
             entries[rel] = (src, is_exec)
 
+    if not any(rel in entries and entries[rel][0].stat().st_size for rel in ("LICENSE", "COPYING")):
+        raise ValueError("runtime requires a nonempty LICENSE or COPYING")
+    notices = {}
+    _collect_tree(kit / "Licenses", "Licenses", notices)
+    if not any(src.stat().st_size for src, _ in notices.values()):
+        raise ValueError("runtime requires nonempty third-party notices in Licenses/")
+    entries.update(notices)
+
     if apps_disk is not None:
         _check_regular_no_symlink(apps_disk)
         entries["UnClassic.dsk"] = (apps_disk, False)
@@ -117,8 +128,39 @@ def build_runtime_archive(
     qemu_dir: Path | None = None,
     krun_dir: Path | None = None,
     apps_disk: Path | None = None,
+    codesign_identity: str | None = None,
 ) -> dict[str, object]:
     entries = collect_entries(kit, qemu_dir=qemu_dir, krun_dir=krun_dir, apps_disk=apps_disk)
+    if codesign_identity is None:
+        return _write_archive(entries, out_path)
+
+    # Sign private copies, never the input kit or an overlay. Shared libraries
+    # precede their hosts, and only the hypervisor processes get entitlements.
+    script = Path(__file__).resolve().with_name("stage-qemu-bundle.py")
+    spec = importlib.util.spec_from_file_location("_qemu_signing", script)
+    assert spec and spec.loader
+    stager = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stager)
+    entitlements = script.parents[2] / "src/MacOSX/UnClassicHelper.entitlements"
+    hypervisors = {"uc-krun", "qemu/bin/qemu-system-aarch64"}
+    with tempfile.TemporaryDirectory() as td:
+        signed = {}
+        for rel, src, _ in sorted(entries, key=lambda e: not e[0].endswith(".dylib")):
+            if rel not in hypervisors | {"uc-supervisor", "uc-egress"} and not (
+                rel.startswith(("krun/lib/", "qemu/lib/")) and rel.endswith(".dylib")
+            ):
+                continue
+            copy = Path(td) / rel
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, copy)
+            copy.chmod(0o755)
+            stager._codesign_item(copy, identity=codesign_identity,
+                                 entitlements=entitlements if rel in hypervisors else None)
+            signed[rel] = copy
+        return _write_archive([(r, signed.get(r, s), x) for r, s, x in entries], out_path)
+
+
+def _write_archive(entries: list[tuple[str, Path, bool]], out_path: Path) -> dict[str, object]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
 
@@ -179,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--krun-dir", type=Path, default=None, help="Optional krun/ overlay dir")
     ap.add_argument("--apps-disk", type=Path, default=None, help="Optional UnClassic.dsk path")
     ap.add_argument("--print-manifest", action="store_true", help="Print aarch64-macos manifest JSON")
+    ap.add_argument("--codesign-identity", help="Sign and verify archive copies (- for ad-hoc)")
     args = ap.parse_args(argv)
 
     result = build_runtime_archive(
@@ -187,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         qemu_dir=args.qemu_dir,
         krun_dir=args.krun_dir,
         apps_disk=args.apps_disk,
+        codesign_identity=args.codesign_identity,
     )
     if args.print_manifest:
         stanza = {
