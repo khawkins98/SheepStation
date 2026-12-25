@@ -62,8 +62,6 @@ static bool emit_string_x(JitCompilerState &jit, bool is_store, uint32_t op, uin
 	ns_xl_flush_and_clean(jit);
 	if (s_arena_pin_active)
 		emit_arena_pin_flush(jit, false);
-	if (s_r1r2_pin_active)
-		emit_r1r2_pin_flush(jit);
 
 	/* EA -> W0 (zero-extended in X0), computed before any GPR write. */
 	{
@@ -237,8 +235,6 @@ static bool emit_string_x(JitCompilerState &jit, bool is_store, uint32_t op, uin
 	*br_no_tail |= off19(br_no_tail, post_copy);
 	if (!is_store && s_arena_pin_active)
 		emit_arena_pin_preload(jit);
-	if (!is_store && s_r1r2_pin_active)
-		emit_r1r2_pin_preload(jit);
 	uint32_t *br_fast_done = jit.emit.code_ptr;
 	emit32(jit, 0x14000000u);                                                      /* B done */
 
@@ -299,8 +295,6 @@ static bool emit_string_x(JitCompilerState &jit, bool is_store, uint32_t op, uin
 			ra_bind_arena_pins();
 			gs_r24_set(jit, GS_R24_REG_BASE + 21);
 		}
-		if (s_r1r2_pin_active)
-			ra_bind_r1r2_pins();
 	}
 	return true;
 }
@@ -2389,8 +2383,6 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			uint32_t *call = jit.emit.code_ptr;
 			if (s_arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_BLR_FLUSH, 1))
 				emit_arena_pin_flush(jit, false);
-			if (s_r1r2_pin_active)
-				emit_r1r2_pin_flush(jit);
 			a64_mov_reg(jit.emit, 3, hD);
 			a64_mov_reg(jit.emit, 2, RTMP1);
 			a64_mov_reg(jit.emit, 1, RTMP0);
@@ -2413,8 +2405,6 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				emit32(jit, 0xACC00000u | (2u << 15) | ((q + 1) << 10) | (31u << 5) | q); /* LDP Qq,Qq+1,[SP],#32 */
 			a64_ldp_post(jit.emit, 9, 31, A64_SP, 16);
 			emit32(jit, 0xD51B4420u | 9u); /* MSR FPSR, x9 */
-			if (s_r1r2_pin_active)
-				emit_r1r2_pin_preload(jit);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			emit_xl_msr_hoist_reload_if_active(jit);
 #endif
@@ -3097,7 +3087,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					/* #1951: PC=pc republishes this bclr unexecuted; the interpreter runs
 					 * (and counts) it, so this exit charges only the words before it. */
 					jit_icount_unexecuted_scope unexecuted;
-					emit_bare_epilogue(jit);
+					emit_bare_epilogue_tail(jit);
 				}
 				/* Patch TBZ to land here (imm14 at bits 18:5, bit_pos=0) */
 				int32_t mm_off = (int32_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)mm_tbz);
@@ -3195,7 +3185,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				 * prologue. In legacy mode an arena target reloads r24 from RSTATE, so
 				 * ra_flush_all() stores it here. In pinned arena mode (#3493 Step 2), W21..W24
 				 * stay live across the arena->arena probe hit and are flushed only on miss. */
-				if ((s_arena_pin_active && ilk_kind == JIT_ILK_ARENA) || s_r1r2_pin_active) {
+				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA) {
 					ra_flush_nonpinned(jit);
 					ra_fp_flush_all(jit);
 				} else {
@@ -3209,8 +3199,6 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA &&
 				    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 					emit_arena_pin_flush(jit, true);
-				if (s_r1r2_pin_active)
-					emit_r1r2_pin_flush(jit);
 				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit(jit);   /* #1951: the bclr executed */
 				a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
@@ -3259,18 +3247,11 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				uint32_t *not_taken = jit.emit.code_ptr;
 				const uint8_t r24_ft_nt_saved = gs_r24_save();
 				emit32(jit, 0); /* placeholder B.cond, TBZ/TBNZ, or CBZ RTMP0, not_taken */
-				if (s_r1r2_pin_active && host_ras_blr) {
-					ra_flush_nonpinned(jit);
-					ra_fp_flush_all(jit);
-				} else {
-					ra_flush_all(jit);
-				}
+				ra_flush_all(jit);
 				if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
 					emit_ras_census_bclr_probe(jit);
 				if (host_ras_blr)
 					emit_host_ras_blr_probe(jit, pc, jit_icount_pos);
-				if (s_r1r2_pin_active && host_ras_blr)
-					emit_r1r2_pin_flush(jit);
 				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit(jit);   /* #1951: the bclr executed */
 				a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
@@ -3450,9 +3431,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			 * stage 1's emitted order is kept byte for byte.  All RA/FP flush helpers
 			 * preserve NZCV, so bcctr_fused_cond remains live across the flush. */
 			const bool arena_pin_bcctr = s_arena_pin_active && (ilk_kind == JIT_ILK_ARENA || ft);
-			const bool r1r2_pin_bcctr = s_r1r2_pin_active && (ilk || ft);
 			if (ilk) {
-				if (arena_pin_bcctr || r1r2_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
+				if (arena_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
 				else ra_flush_all(jit);
 			}
 			uint32_t *not_taken = NULL;
@@ -3466,7 +3446,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				emit32(jit, 0); /* placeholder B.cond or TBZ/TBNZ RTMP0, #(31-bi), not_taken */
 			}
 			if (!ilk) {
-				if (arena_pin_bcctr || r1r2_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
+				if (arena_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
 				else ra_flush_all(jit);
 			}
 			uint32_t *odd_ctr = NULL;
@@ -3487,8 +3467,6 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			}
 			if (arena_pin_bcctr && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 				emit_arena_pin_flush(jit, true);
-			if (r1r2_pin_bcctr)
-				emit_r1r2_pin_flush(jit);
 			emit_inline_interp_call(jit, op, pc);   /* taken: today's bridge + bare epilogue */
 			if (not_taken) {
 				/* Not taken: stage 1's chained exit when it is on, else the bridge (today). */
@@ -4399,8 +4377,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			 * because emit_stage6_edp_transfer_preflight already ran atomically above. */
 			const bool lanes = jit_xlate_multi_lanes_refused(false);
 			if (!ns_xl_overlay_forced_slow(RTMP0, width) && !lanes) {
+				const bool straddle_on = jit_xlate_straddle_enabled();
 				XlFastHitSite fh = {};
-				emit_xlate_fast_hit(jit, RTMP0, width, false, fh);
+				emit_xlate_fast_hit(jit, RTMP0, width, false, fh, NULL, straddle_on);
 				uint32_t *fast_path = jit.emit.code_ptr;
 				for (int i = 0; i < 2; ++i)
 					if (fh.to_done[i])
@@ -4416,8 +4395,39 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					else a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
 				}
 				uint32_t *fast_done = jit.emit.code_ptr; emit32(jit, 0x14000000u); /* B done */
+				uint32_t *straddle_done = NULL;
+				uint32_t *straddle_keep_beq = NULL;
+				if (straddle_on) {
+					uint32_t *straddle_helper = jit.emit.code_ptr;
+					for (int sb = 0; sb < 2; ++sb)
+						if (fh.to_straddle[sb])
+							*fh.to_straddle[sb] |= (((uint32_t)(straddle_helper - fh.to_straddle[sb])) & 0x7ffffu) << 5;
+					a64_movz(jit.emit, RSHADOW_TMP, (uint16_t)(rd & 31u), 0);
+					emit_xl_multi_straddle_call(jit);
+					emit32(jit, 0x71000800u | ((uint32_t)RSHADOW_TMP << 5) | 31u); /* CMP W11, #2 */
+					straddle_keep_beq = jit.emit.code_ptr;
+					emit32(jit, 0x54000000u); /* B.EQ keep_from_miss */
+					uint32_t *straddle_slow = jit.emit.code_ptr;
+					emit32(jit, 0x35000000u | RSHADOW_TMP); /* CBNZ W11, slow_exit */
+					if (__builtin_expect(s_xl_straddle_mutant != XL_STRADDLE_MUT_DROP_RA_SYNC, 1)) {
+						for (uint32_t r = rd; r < 32; r++) {
+							int hR = ra_ppc_to_host[r];
+							if (hR >= 0)
+								a64_ldr_w_imm(jit.emit, hR, RSTATE, PPCR_GPR(r));
+						}
+					}
+					emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 */
+					straddle_done = jit.emit.code_ptr;
+					emit32(jit, 0x14000000u); /* B done */
+					uint32_t *straddle_slow_lbl = jit.emit.code_ptr;
+					*straddle_slow |= (((uint32_t)(straddle_slow_lbl - straddle_slow)) & 0x7ffffu) << 5;
+					emit_xl_inline_slow_exit_body(jit);
+					++s_xl_straddle_lmw_sites;
+				}
 				uint32_t *keep_from_miss = jit.emit.code_ptr;
 				emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
+				if (straddle_keep_beq)
+					*straddle_keep_beq |= (((uint32_t)(keep_from_miss - straddle_keep_beq)) & 0x7ffffu) << 5;
 				uint32_t *keep = jit.emit.code_ptr;
 				if (fh.to_keep[0])
 					*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
@@ -4429,12 +4439,16 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				for (uint32_t r = rd; r < 32; r++) {
 					emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
 					int hR = ra_ppc_to_host[r];
-					if (hR >= 0) a64_mov_reg(jit.emit, hR, RTMP1);
-					else a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+					if (hR >= 0)
+						a64_mov_reg(jit.emit, hR, RTMP1);
+					else
+						a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
 					if (r < 31) emit32(jit, 0x11001000u | (RTMP0 << 5) | RTMP0); /* ADD W0, W0, #4 */
 				}
 				uint32_t *done = jit.emit.code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
+				if (straddle_done)
+					*straddle_done = 0x14000000u | ((uint32_t)(done - straddle_done) & 0x03ffffffu);
 				for (uint32_t r = rd; r < 32; r++) {
 					int hR = ra_ppc_to_host[r];
 					if (hR >= 0) {
@@ -4451,10 +4465,39 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			++s_xl_multi_refused;
 		}
 #endif
-		for (uint32_t r = rd; r < 32; r++) {
-			emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
-			int hR = ra_store(jit, r); a64_mov_reg(jit.emit, hR, RTMP1);
-			if (r < 31) emit32(jit, 0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD Wn, Wn, #4 */
+		/* #1951: under s_xl_jit_emit without multi_try, mirror keep: (preallocated
+		 * ra_ppc_to_host[r] only; never call ra_store/ra_evict mid-loop) so an
+		 * invalid-form lmw with rA >= rd that faults mid-loop cannot evict and
+		 * clobber RSTATE.gpr[rA] before slow_exit replays lmw. */
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		if (s_xl_jit_emit) {
+			for (uint32_t r = rd; r < 32; r++) {
+				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
+				int hR = ra_ppc_to_host[r];
+				if (hR >= 0)
+					a64_mov_reg(jit.emit, hR, RTMP1);
+				else
+					a64_str_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(r));
+				if (r < 31) emit32(jit, 0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD Wn, Wn, #4 */
+			}
+			for (uint32_t r = rd; r < 32; r++) {
+				int hR = ra_ppc_to_host[r];
+				if (hR >= 0) {
+					ra_mark_dirty(hR);
+					gs_r24_note_store((int)r, hR);
+				}
+			}
+			if (s_lr_shadow_ppc >= (int)rd)
+				s_lr_shadow_ppc = -1;
+		} else
+#endif
+		{
+			for (uint32_t r = rd; r < 32; r++) {
+				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [Xn] + REV */
+				int hR = ra_store(jit, r);
+				a64_mov_reg(jit.emit, hR, RTMP1);
+				if (r < 31) emit32(jit, 0x11001000 | (RTMP0 << 5) | RTMP0); /* ADD Wn, Wn, #4 */
+			}
 		}
 		return true;
 	}
@@ -4475,8 +4518,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		    ns_jit_multi_xlate_fast_enabled()) {
 			const bool lanes = jit_xlate_multi_lanes_refused(true);
 			if (!ns_xl_overlay_forced_slow(RTMP0, width) && !lanes) {
+				const bool straddle_on = jit_xlate_straddle_enabled();
 				XlFastHitSite fh = {};
-				emit_xlate_fast_hit(jit, RTMP0, width, true, fh);
+				emit_xlate_fast_hit(jit, RTMP0, width, true, fh, NULL, straddle_on);
 				uint32_t *fast_path = jit.emit.code_ptr;
 				for (int i = 0; i < 2; ++i)
 					if (fh.to_done[i])
@@ -4495,8 +4539,39 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 					a64_str_w_imm(jit.emit, RTMP1, RSHADOW_BASE, (r - rd) * 4u);
 				}
 				uint32_t *fast_done = jit.emit.code_ptr; emit32(jit, 0x14000000u); /* B done */
+				uint32_t *straddle_done = NULL;
+				uint32_t *straddle_keep_beq = NULL;
+				if (straddle_on) {
+					uint32_t *straddle_helper = jit.emit.code_ptr;
+					for (int sb = 0; sb < 2; ++sb)
+						if (fh.to_straddle[sb])
+							*fh.to_straddle[sb] |= (((uint32_t)(straddle_helper - fh.to_straddle[sb])) & 0x7ffffu) << 5;
+					if (__builtin_expect(s_xl_straddle_mutant != XL_STRADDLE_MUT_DROP_RA_SYNC, 1)) {
+						for (uint32_t r = rd; r < 32; r++) {
+							int hR = ra_ppc_to_host[r];
+							if (hR >= 0)
+								a64_str_w_imm(jit.emit, hR, RSTATE, PPCR_GPR(r));
+						}
+					}
+					a64_movz(jit.emit, RSHADOW_TMP, (uint16_t)((rd & 31u) | 0x20u), 0);
+					emit_xl_multi_straddle_call(jit);
+					emit32(jit, 0x71000800u | ((uint32_t)RSHADOW_TMP << 5) | 31u); /* CMP W11, #2 */
+					straddle_keep_beq = jit.emit.code_ptr;
+					emit32(jit, 0x54000000u); /* B.EQ keep_from_miss */
+					uint32_t *straddle_slow = jit.emit.code_ptr;
+					emit32(jit, 0x35000000u | RSHADOW_TMP); /* CBNZ W11, slow_exit */
+					emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 */
+					straddle_done = jit.emit.code_ptr;
+					emit32(jit, 0x14000000u); /* B done */
+					uint32_t *straddle_slow_lbl = jit.emit.code_ptr;
+					*straddle_slow |= (((uint32_t)(straddle_slow_lbl - straddle_slow)) & 0x7ffffu) << 5;
+					emit_xl_inline_slow_exit_body(jit);
+					++s_xl_straddle_stmw_sites;
+				}
 				uint32_t *keep_from_miss = jit.emit.code_ptr;
 				emit32(jit, 0xD51B4200u | RSHADOW_NZCV); /* MSR NZCV, X9 (restore before fallback) */
+				if (straddle_keep_beq)
+					*straddle_keep_beq |= (((uint32_t)(keep_from_miss - straddle_keep_beq)) & 0x7ffffu) << 5;
 				uint32_t *keep = jit.emit.code_ptr;
 				if (fh.to_keep[0])
 					*fh.to_keep[0] |= (((uint32_t)(keep - fh.to_keep[0])) & 0x3fffu) << 5;
@@ -4518,6 +4593,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				}
 				uint32_t *done = jit.emit.code_ptr;
 				*fast_done = 0x14000000u | ((uint32_t)(done - fast_done) & 0x03ffffffu);
+				if (straddle_done)
+					*straddle_done = 0x14000000u | ((uint32_t)(done - straddle_done) & 0x03ffffffu);
 				++s_xl_multi_stmw_sites;
 				s_xl_multi_words_saved += (uint64_t)(31u - rd);
 				return true;
@@ -4702,7 +4779,6 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				ce.next_pc = pc + 4u;
 				ce.icount_pos = jit_icount_pos;
 				ce.arena_pin_active = s_arena_pin_active;
-				ce.r1r2_pin_active = s_r1r2_pin_active;
 				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 				ce.dirty_snap.capture(s_arena_pin_active);
 				s_fpscr_ni_cold_est_bytes += (size_t)ce.dirty_snap.n_stores * 4u + 152u;

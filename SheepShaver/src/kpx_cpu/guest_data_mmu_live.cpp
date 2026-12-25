@@ -2952,6 +2952,7 @@ bool native_execution_before_live(const nkdr::DataAccessRequest &request)
 #include "guest_xlate.h"
 #include "guest_vec_route.h"
 #include "ns_contract_tripwire.h"   /* #2927 WP2: aperture rows */
+#include "s1_lowmem_view.h"         /* Track 3.4 non-mutating probe S1a consistency */
 
 extern "C" {
 volatile uint32_t ns_xlate_requested = 0;
@@ -3276,6 +3277,114 @@ extern "C" guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t width, bo
 	if (out_pa)
 		*out_pa = pa;
 	return xlate_count_data(write, GUEST_XLATE_OK);
+}
+
+extern "C" guest_xlate_status_t guest_xlate_probe_ram_nopte_mutate(
+	uint32_t ea, uint32_t width, bool write, uint32_t msr,
+	bool s1_low_armed, uint32_t static_low_end,
+	uint32_t *out_pa0, uint32_t *out_pa1)
+{
+	if (out_pa0)
+		*out_pa0 = 0;
+	if (out_pa1)
+		*out_pa1 = 0;
+	if (!s_xlate_ready || width == 0 || (msr & 0x10u) == 0)
+		return GUEST_XLATE_UNSERVED;
+	const uint64_t ea_end = (uint64_t)ea + (uint64_t)width;
+	if (ea_end > UINT64_C(0x100000000))
+		return GUEST_XLATE_UNSERVED;
+	if (MMIOApertureSpanInRange(ea, width) ||
+	    (mmio_bus_active && MMIOBusSpanIntersects(ea, width)))
+		return GUEST_XLATE_APERTURE;
+	const uint32_t off0 = ea & 0xfffu;
+	const bool straddle = (uint64_t)off0 + (uint64_t)width > 0x1000u;
+	const uint32_t len0 = straddle ? (0x1000u - off0) : width;
+	const uint32_t page1 = straddle ? ((ea & 0xfffff000u) + 0x1000u) : 0u;
+	const uint32_t len1 = straddle ? (width - len0) : 0u;
+	if (len1 > 0x1000u)
+		return GUEST_XLATE_UNSERVED;
+	if (guest_xlate_is_eager_aperture(ea) ||
+	    (straddle && guest_xlate_is_eager_aperture(page1)))
+		return GUEST_XLATE_APERTURE;
+
+	const guest_tlb_kind_t kind = write ? GUEST_TLB_WRITE : GUEST_TLB_READ;
+	const uint32_t tlb_tag_flags = (xlate_problem(msr) ? 0x2u : 0x0u) | 0x1u;
+	const unsigned nways = s_xlate_tlb.data_1way_mode ? 1u : GUEST_TLB_DATA_WAYS;
+
+	paged_mmu_arch_state_t st;
+	bool st_valid = false;
+
+	auto probe_page = [&](uint32_t p_ea, uint32_t p_len, uint32_t *out_pa) -> guest_xlate_status_t {
+		auto check_pa_servable = [&](uint32_t pa, uint32_t pa_page) -> bool {
+			if (!xlate_page_servable(pa_page) || ram_extent_for_span(pa, p_len, 0) < 0)
+				return false;
+			if (!(s1_low_armed && p_ea >= static_low_end) &&
+			    !s1::xlate_low_consistent(p_ea, pa, s1_low_armed))
+				return false;
+			return true;
+		};
+
+		/* Stat-neutral C-TLB hit fast-path: never bumps stats.hits/misses or
+		 * inserts entries. A hit in GUEST_TLB_WRITE already proved PP write
+		 * permission and PTE.C==1 at fill time; GUEST_TLB_READ proved PTE.R==1. */
+		const uint32_t slot = (p_ea >> 12) & (GUEST_TLB_ENTRIES - 1u);
+		const uint32_t want_tag = (p_ea & 0xfffff000u) | tlb_tag_flags;
+		const guest_tlb_entry_t *const ways = s_xlate_tlb.table[kind][slot];
+		for (unsigned w = 0; w < nways; ++w) {
+			if (ways[w].tag == want_tag) {
+				const uint32_t pa_page = ways[w].pa_page;
+				const uint32_t pa = pa_page | (p_ea & 0xfffu);
+				if (!check_pa_servable(pa, pa_page))
+					return GUEST_XLATE_UNSERVED;
+				if (out_pa)
+					*out_pa = pa;
+				return GUEST_XLATE_OK;
+			}
+		}
+
+		if (!st_valid) {
+			if (!xlate_state(msr, &st))
+				return GUEST_XLATE_UNSERVED;
+			st_valid = true;
+		}
+		paged_mmu_data_walk_t walk = {};
+		const paged_mmu_data_walk_status_t ws =
+			paged_mmu_walk_data(&st, p_ea, write, xlate_read_be32, nullptr, &walk);
+		switch (ws) {
+		case PAGED_MMU_DATA_RESOLVED_BAT:
+		case PAGED_MMU_DATA_RESOLVED_PTE: {
+			const uint32_t pa = walk.pa;
+			if (!check_pa_servable(pa, pa & 0xfffff000u))
+				return GUEST_XLATE_UNSERVED;
+			if (out_pa)
+				*out_pa = pa;
+			return GUEST_XLATE_OK;
+		}
+		case PAGED_MMU_DATA_TRANSLATION_MISS:
+			if (guest_tlb_fallback_admitted(&s_xlate_tlb, p_ea))
+				return GUEST_XLATE_APERTURE;
+			return GUEST_XLATE_FAULT;
+		case PAGED_MMU_DATA_PROTECTION:
+			return GUEST_XLATE_FAULT;
+		default:
+			return GUEST_XLATE_UNSERVED;
+		}
+	};
+
+	uint32_t pa0 = 0, pa1 = 0;
+	const guest_xlate_status_t s0 = probe_page(ea, len0, &pa0);
+	if (s0 != GUEST_XLATE_OK)
+		return s0;
+	if (straddle) {
+		const guest_xlate_status_t s1_res = probe_page(page1, len1, &pa1);
+		if (s1_res != GUEST_XLATE_OK)
+			return s1_res;
+	}
+	if (out_pa0)
+		*out_pa0 = pa0;
+	if (out_pa1)
+		*out_pa1 = pa1;
+	return GUEST_XLATE_OK;
 }
 
 /* VPC installs its own page zero. The static alias belongs to Mac OS and

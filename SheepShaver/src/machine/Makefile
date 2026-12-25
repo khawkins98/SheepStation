@@ -91,6 +91,7 @@ TESTS += test_nw_vm_provider_page_policy
 TESTS += test_ns_lowmem_write_obs
 TESTS += test_ns_fp_tbstore_watch
 TESTS += test_ns_loader_read_observer
+TESTS += test_xlate_multi_straddle
 
 # The default adapter test plus these process-isolated receipt contracts are all
 # portable; keep one list so `test` and `check-portable` cannot drift.
@@ -237,6 +238,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_guest_tlb
 	./test_ofci_nvram_strict
 	./test_guest_xlate_adapter
+	./test_xlate_multi_straddle
 	./test_openfirmware_ci
 	./test_openfirmware_ci --escc-topology
 	./test_openfirmware_ci --gmac
@@ -947,6 +949,9 @@ test_guest_tlb: tests/test_guest_tlb.cpp guest_tlb.cpp paged_mmu.cpp ../include/
 # NS_XLATE_ADAPTER_TEST is defined (only here), linked with the real live facade.
 test_guest_xlate_adapter: tests/test_guest_xlate_adapter.cpp core99_native_aperture.cpp guest_tlb.cpp paged_mmu.cpp paged_mmu_live.cpp guest_data_mmu.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live_platform.h ../include/guest_xlate.h ../include/guest_tlb.h ../include/paged_mmu.h
 	$(call link_with_deps,-DNS_XLATE_ADAPTER_TEST -I../kpx_cpu,tests/test_guest_xlate_adapter.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_tlb.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
+
+test_xlate_multi_straddle: tests/test_xlate_multi_straddle.cpp core99_native_aperture.cpp guest_tlb.cpp paged_mmu.cpp paged_mmu_live.cpp guest_data_mmu.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp ../kpx_cpu/guest_data_mmu_live.cpp ../kpx_cpu/guest_data_mmu_live_platform.h ../include/guest_xlate.h ../include/ns_xlate_multi_straddle.h ../include/guest_tlb.h ../include/paged_mmu.h
+	$(call link_with_deps,-DNS_XLATE_ADAPTER_TEST -I../kpx_cpu,tests/test_xlate_multi_straddle.cpp ../kpx_cpu/guest_data_mmu_live.cpp core99_native_aperture.cpp guest_tlb.cpp guest_data_mmu.cpp paged_mmu.cpp paged_mmu_live.cpp mmio_bus.cpp machine_profile.cpp namespace_admission.cpp vm_data_realm.cpp)
 
 test_paged_mmu_live: tests/test_paged_mmu_live.cpp paged_mmu_live.cpp paged_mmu.cpp ../include/paged_mmu_live.h ../include/paged_mmu.h
 	$(call link_with_deps,,tests/test_paged_mmu_live.cpp paged_mmu_live.cpp paged_mmu.cpp)

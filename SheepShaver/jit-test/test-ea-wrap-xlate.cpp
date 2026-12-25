@@ -219,6 +219,8 @@ extern "C" void ns_xlate_request_jit_flush() {}
 extern "C" int ns_xlate_jit_fetch_class(uint32_t, uint32_t, uint32_t *, const uint8_t **) { return 0; }
 extern "C" void *ns_xlate_jit_fetch_memo_entry(uint32_t) { return nullptr; }
 extern "C" uint64_t ns_xlate_jit_miss(uint32_t, uint32_t, powerpc_registers *) { return 0; }
+extern "C" void ns_jit_exit_census_note_ea_wrap(void) {}
+extern "C" uint64_t ns_xlate_multi_straddle_c(uint32_t, uint32_t, powerpc_registers *) { return 1u; }
 extern "C" uint64_t pk_guest_tb() { return 0; }
 
 /* ---- Test state for ns_xlate_jit_resolve_byte and ppc_jit_interp_one ---- */

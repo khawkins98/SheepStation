@@ -606,6 +606,89 @@ __asm__(
 	"ldp x0, x1, [sp, #0]\n msr fpsr, x0\n msr fpcr, x1\n"
 	"add sp, sp, #528\n"
 	"b 2b\n");
+
+/* Round 3 Track 3.4: caller-saved-only cold stub for 2-page mapped-RAM lmw/stmw
+ * straddles (`NS_JIT_XLATE_STRADDLE`).
+ * Saves ONLY caller-saved X0..X18, X29, X30, NZCV, FPSR, FPCR, Q0..Q31 (704 B);
+ * callee-saved X19 (RMEMBASE), X20 (RSTATE), and X21..X28 (RA) remain untouched
+ * across `ns_xlate_multi_straddle_c(ea=W0, desc=W11, rstate=X20)`, keeping
+ * pinned W6/W7 and all live RA registers coherent. Stores return (0=ok,
+ * 1=slow_exit, 2=keep) into regs_frame[11] (W11) before restoring all saved state. */
+__asm__(
+	".text\n.p2align 2\n.globl " NS_XL_SYM(ns_xlate_multi_straddle_stub) "\n"
+	NS_XL_SYM(ns_xlate_multi_straddle_stub) ":\n"
+	"sub sp, sp, #704\n"
+	"stp x0, x1, [sp, #0]\n"
+	"stp x2, x3, [sp, #16]\n"
+	"stp x4, x5, [sp, #32]\n"
+	"stp x6, x7, [sp, #48]\n"
+	"stp x8, x9, [sp, #64]\n"
+	"stp x10, x11, [sp, #80]\n"
+	"stp x12, x13, [sp, #96]\n"
+	"stp x14, x15, [sp, #112]\n"
+	"stp x16, x17, [sp, #128]\n"
+	"stp x18, x29, [sp, #144]\n"
+	"str x30, [sp, #160]\n"
+	"mrs x0, nzcv\n"
+	"str x0, [sp, #168]\n"
+	"mrs x0, fpsr\n"
+	"mrs x1, fpcr\n"
+	"stp x0, x1, [sp, #176]\n"
+	"stp q0, q1, [sp, #192]\n"
+	"stp q2, q3, [sp, #224]\n"
+	"stp q4, q5, [sp, #256]\n"
+	"stp q6, q7, [sp, #288]\n"
+	"stp q8, q9, [sp, #320]\n"
+	"stp q10, q11, [sp, #352]\n"
+	"stp q12, q13, [sp, #384]\n"
+	"stp q14, q15, [sp, #416]\n"
+	"stp q16, q17, [sp, #448]\n"
+	"stp q18, q19, [sp, #480]\n"
+	"stp q20, q21, [sp, #512]\n"
+	"stp q22, q23, [sp, #544]\n"
+	"stp q24, q25, [sp, #576]\n"
+	"stp q26, q27, [sp, #608]\n"
+	"stp q28, q29, [sp, #640]\n"
+	"stp q30, q31, [sp, #672]\n"
+	"ldr w0, [sp, #0]\n"
+	"ldr w1, [sp, #88]\n"
+	"mov x2, x20\n"
+	"bl " NS_XL_SYM(ns_xlate_multi_straddle_c) "\n"
+	"str x0, [sp, #88]\n"
+	"ldp q0, q1, [sp, #192]\n"
+	"ldp q2, q3, [sp, #224]\n"
+	"ldp q4, q5, [sp, #256]\n"
+	"ldp q6, q7, [sp, #288]\n"
+	"ldp q8, q9, [sp, #320]\n"
+	"ldp q10, q11, [sp, #352]\n"
+	"ldp q12, q13, [sp, #384]\n"
+	"ldp q14, q15, [sp, #416]\n"
+	"ldp q16, q17, [sp, #448]\n"
+	"ldp q18, q19, [sp, #480]\n"
+	"ldp q20, q21, [sp, #512]\n"
+	"ldp q22, q23, [sp, #544]\n"
+	"ldp q24, q25, [sp, #576]\n"
+	"ldp q26, q27, [sp, #608]\n"
+	"ldp q28, q29, [sp, #640]\n"
+	"ldp q30, q31, [sp, #672]\n"
+	"ldp x0, x1, [sp, #176]\n"
+	"msr fpsr, x0\n"
+	"msr fpcr, x1\n"
+	"ldr x0, [sp, #168]\n"
+	"msr nzcv, x0\n"
+	"ldr x30, [sp, #160]\n"
+	"ldp x0, x1, [sp, #0]\n"
+	"ldp x2, x3, [sp, #16]\n"
+	"ldp x4, x5, [sp, #32]\n"
+	"ldp x6, x7, [sp, #48]\n"
+	"ldp x8, x9, [sp, #64]\n"
+	"ldp x10, x11, [sp, #80]\n"
+	"ldp x12, x13, [sp, #96]\n"
+	"ldp x14, x15, [sp, #112]\n"
+	"ldp x16, x17, [sp, #128]\n"
+	"ldp x18, x29, [sp, #144]\n"
+	"add sp, sp, #704\n"
+	"ret\n");
 static_assert(NS_XLATE_JIT_TLB_LD_ENTRIES == (1u << kXlTlbLdIndexBits) &&
               kXlTlbLdIndexBits >= 8u && kXlTlbLdIndexBits <= 16u,
               "LD TLB entries must be a power of two in [256, 65536]");
@@ -663,13 +746,12 @@ static uint32_t *emit_xlate_overlay(JitCompilerState &jit, int ea_reg, uint32_t 
 	}
 	/* Slow exit: re-run this instruction in the interpreter (precise DSI, straddle, ROM). */
 	uint32_t *slow_start = jit.emit.code_ptr;
+	assert(!s_sl_sink_cr.mem_in_body);
 	const uint8_t r24_slow_saved = gs_r24_save();
 	if (s_arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
 		emit_arena_pin_flush(jit, true);
 	else
 		gs_r24_set(jit, GS_R24_MEM_X20);
-	if (s_r1r2_pin_active)
-		emit_r1r2_pin_flush_raw(jit);
 	if (s_xl_cur_cold_flush && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1)) {
 		XlDirtyRegSnap snap;
 		snap.capture(s_arena_pin_active);
@@ -841,6 +923,11 @@ int s_xl_multi_fast = -1;
 uint64_t s_xl_multi_lmw_sites = 0, s_xl_multi_stmw_sites = 0,
                 s_xl_multi_words_saved = 0, s_xl_multi_refused = 0;
 
+int s_xl_straddle = -1;
+uint64_t s_xl_straddle_lmw_sites = 0, s_xl_straddle_stmw_sites = 0,
+                s_xl_straddle_hits = 0, s_xl_straddle_slow = 0;
+int s_xl_straddle_mutant = XL_STRADDLE_MUT_NONE;
+
 /* #36: single-probe 128-bit XLATE fast path for AltiVec lvx/lvxl/stvx/stvxl.
  * WHY (technical): each lvx/stvx previously flushed/invalidated VR RA and ran four
  * separate 32-bit word XLATE probes + 4x REV W + 4x STR/LDR W (~43-45 hot insns plus
@@ -927,6 +1014,7 @@ int s_xl_hot_cold = -1;
 uint32_t *s_xl_miss_tramp = NULL;
 uint32_t *s_xl_slow_exit_stub = NULL;
 uint32_t *s_xl_ea_wrap_tramp = NULL;
+uint32_t *s_xl_multi_straddle_tramp = NULL;
 uint64_t s_xl_hot_cold_sites = 0, s_xl_hot_cold_hot_bytes = 0, s_xl_hot_cold_cold_bytes = 0,
                 s_xl_hot_cold_slow_stub = 0, s_xl_hot_cold_miss_bl = 0, s_xl_hot_cold_refused = 0;
 XlColdEntry s_xl_cold[XL_COLD_MAX];
@@ -936,6 +1024,18 @@ bool s_xl_cold_active = false;
 XlWrapSlowColdEntry s_xl_wrap_slow_cold[XL_WRAP_SLOW_COLD_MAX];
 int s_xl_wrap_slow_cold_count = 0;
 size_t s_xl_wrap_slow_cold_est_bytes = 0;
+void emit_xl_multi_straddle_call(JitCompilerState &jit)
+{
+	if (s_xl_multi_straddle_tramp) {
+		const int64_t off = (int64_t)((uint8_t *)s_xl_multi_straddle_tramp - (uint8_t *)jit.emit.code_ptr);
+		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+			emit32(jit, 0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_xl_multi_straddle_tramp */
+			return;
+		}
+	}
+	emit_load_imm64(jit, RSHADOW_BASE, (uint64_t)(uintptr_t)&ns_xlate_multi_straddle_stub);
+	emit32(jit, 0xD63F0000u | (RSHADOW_BASE << 5)); /* BLR X10 */
+}
 void emit_xl_miss_call(JitCompilerState &jit)
 {
 	(void)ns_xl_leaf_fastfill_enabled();
@@ -953,18 +1053,17 @@ void emit_xl_miss_call(JitCompilerState &jit)
 /* Shared slow-exit flush + MSR NZCV restore + interpreter bridge used by
  * deferred cold_tails, deferred wrap_slow_cold_tails, and inline fallback paths.
  * Expects live guest NZCV saved in RSHADOW_NZCV (X9) on entry. */
-void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, bool r1r2_pin_active,
+void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active,
                                         const XlDirtyRegSnap &snap,
                                         uint8_t sl_ctr_reg_plus1, bool vscr_sat_qc_armed,
                                         uint32_t cur_op, uint32_t cur_pc, bool cur_flushed,
-                                        int icount_pos, uint8_t rev_gpr_plus1, uint8_t rev_host_reg)
+                                        int icount_pos, uint8_t rev_gpr_plus1, uint8_t rev_host_reg,
+                                        bool in_self_loop_mem)
 {
 	if (arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_XLATE_SLOW_STORE, 1))
 		emit_arena_pin_flush(jit, true);
 	else
 		gs_r24_set(jit, GS_R24_MEM_X20);
-	if (r1r2_pin_active)
-		emit_r1r2_pin_flush_raw(jit);
 	if (snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
 		emit_xl_dirty_snap_flush(jit, snap);
 	if (rev_gpr_plus1 > 0 && __builtin_expect(!s_rev_cancel_mutant_drop_slow_rev, 1)) {
@@ -980,12 +1079,25 @@ void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, b
 	if (sl_ctr_reg_plus1 > 0)
 		a64_str_w_imm(jit.emit, (int)sl_ctr_reg_plus1 - 1, RSTATE, PPCR_CTR);
 	emit32(jit, 0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
+	if (in_self_loop_mem && s_sl_sink_cr.mem_committed) {
+		/* Iter-0 pre-loop entry carries unreachable sentinel NZCV=0x50000000; skip
+		 * CR materialization so pre-loop RSTATE.cr[sink_crd] (e.g. 0x0 or 0xC)
+		 * stays intact. On iter >= 1, materialize iter (k-1)'s sunk CR[sink_crd]. */
+		emit32(jit, 0x531C7D20u); /* UBFX W0, W9, #28, #4 (preserves NZCV) */
+		emit32(jit, 0x51001400u); /* SUB  W0, W0, #5     (preserves NZCV) */
+		uint32_t *cbz_loc = jit.emit.code_ptr;
+		emit32(jit, 0x34000000u | RTMP0); /* CBZ W0, skip_cr_mat */
+		if (__builtin_expect(!s_sl_sink_cr_mem_mutant_drop_mat, 1))
+			emit_cr_field_from_nzcv_core_pub(jit, s_sl_sink_cr.mem_crd, s_sl_sink_cr.mem_lt_cond);
+		*cbz_loc = 0x34000000u | (((uint32_t)(jit.emit.code_ptr - cbz_loc) & 0x7ffffu) << 5) | RTMP0;
+	}
 	if (vscr_sat_qc_armed)
 		emit_vscr_sat_qc_flush_always(jit);
 	emit_xl_slow_exit_body(jit, cur_op, cur_pc, cur_flushed, icount_pos);
 }
-static void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
+void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
 {
+	assert(!s_sl_sink_cr.mem_in_body);
 	const uint8_t r24_slow_saved = gs_r24_save();
 	XlDirtyRegSnap snap;
 	if (s_xl_cur_cold_flush)
@@ -993,7 +1105,7 @@ static void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
 	else
 		snap.clear();
 	const uint8_t sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
-	emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, s_r1r2_pin_active, snap, sl_ctr_reg_plus1,
+	emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, snap, sl_ctr_reg_plus1,
 	                            s_vscr_sat_qc_armed, s_xl_cur_op, s_xl_cur_pc,
 	                            s_xl_cur_flushed, -1, s_xl_cur_rev_gpr_plus1,
 	                            s_xl_cur_rev_host);
@@ -1001,13 +1113,14 @@ static void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
 }
 void emit_xl_wrap_slow_exit_inline(JitCompilerState &jit)
 {
+	assert(!s_sl_sink_cr.mem_in_body);
 	/* ns_ea_wrap_stub preserves NZCV; capture it before flushes clobber flags. */
 	emit32(jit, 0xD53B4200u | RSHADOW_NZCV);                                         /* MRS X9,NZCV */
 	emit_xl_inline_slow_exit_body(jit);
 }
 /* The overlay's own refusal (emit_xlate_overlay forced_slow), shared so both emitters agree. */
 void emit_xlate_fast_hit(JitCompilerState &jit, int ea_reg, uint32_t width, bool store, XlFastHitSite &s,
-                                XlColdEntry *defer_out)
+                                XlColdEntry *defer_out, bool multi_straddle)
 {
 	auto off19 = [](uint32_t *from, uint32_t *to) -> uint32_t {
 		return ((uint32_t)(((uint8_t *)to - (uint8_t *)from) >> 2) & 0x7ffffu) << 5;
@@ -1114,13 +1227,30 @@ void emit_xlate_fast_hit(JitCompilerState &jit, int ea_reg, uint32_t width, bool
 	} else {
 		s.keep_beq[1] = NULL;
 	}
+	s.to_straddle[0] = NULL;
+	s.to_straddle[1] = NULL;
+	if (multi_straddle) {
+		/* Cold pre-miss straddle check (Directive 2.3): routes 2-page lmw/stmw
+		 * straddles straight to straddle_helper in 1 SIMD spill instead of
+		 * paying ns_xlate_jit_miss_stub's 704 B spill first. */
+		emit32(jit, 0x12000000u | (11u << 10) | ((uint32_t)ea_reg << 5) | 17u);      /* AND W17,Wea,#0xfff */
+		emit32(jit, 0x7100001Fu | (((0x1000u - width) & 0xfffu) << 10) | (17u << 5)); /* CMP W17,#(0x1000-width) */
+		s.to_straddle[0] = jit.emit.code_ptr;
+		emit32(jit, 0x54000008u);                                                    /* B.HI straddle_helper */
+	}
 	emit32(jit, 0xF81F0FFEu);                                                        /* STR X30,[SP,#-16]! */
 	emit32(jit, 0x2A0003E0u | ((uint32_t)ea_reg << 16) | 16u);                       /* MOV W16,Wea */
-	emit32(jit, 0x52800000u | ((width | (store ? 0x100u : 0u)) << 5) | 17u);         /* MOVZ W17,#flags */
+	const uint32_t miss_flags = width | (store ? 0x100u : 0u) | (multi_straddle ? 0x200u : 0u);
+	emit32(jit, 0x52800000u | (miss_flags << 5) | 17u);                              /* MOVZ W17,#flags */
 	emit_xl_miss_call(jit);
 	emit32(jit, 0xF84107FEu);                                                        /* LDR X30,[SP],#16 */
 	emit32(jit, 0xF100041Fu | (RSHADOW_BASE << 5));                                  /* CMP X10,#1 */
 	s.keep_beq[0] = jit.emit.code_ptr; emit32(jit, 0x54000000u);                          /* B.EQ legacy */
+	if (multi_straddle) {
+		emit32(jit, 0xF100081Fu | (RSHADOW_BASE << 5));                              /* CMP X10,#2 */
+		s.to_straddle[1] = jit.emit.code_ptr;
+		emit32(jit, 0x54000000u);                                                    /* B.EQ straddle_helper */
+	}
 	uint32_t *served_cbnz = jit.emit.code_ptr; emit32(jit, 0);                            /* CBNZ X10,served */
 	/* Slow exit: re-run this instruction in the interpreter (precise DSI, straddle, ROM). */
 	emit_xl_inline_slow_exit_body(jit);
@@ -1265,7 +1395,7 @@ void emit_shadow_base(JitCompilerState &jit, int ea_reg, uint32_t width, bool st
 		const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 		const size_t next_cold_est = xl_cold_entry_max_bytes(jit, 
 			s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0,
-			s_xl_cur_rev_gpr_plus1 > 0);
+			s_xl_cur_rev_gpr_plus1 > 0, s_sl_sink_cr.mem_in_body);
 		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 			const size_t hot_span = (s_xl_cold_count > 0)
 			    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -1294,7 +1424,7 @@ void emit_shadow_base(JitCompilerState &jit, int ea_reg, uint32_t width, bool st
 			ce.rev_gpr_plus1 = s_xl_cur_rev_gpr_plus1;
 			ce.rev_host_reg = s_xl_cur_rev_host;
 			ce.arena_pin_active = s_arena_pin_active;
-			ce.r1r2_pin_active = s_r1r2_pin_active;
+			ce.in_self_loop_mem = s_sl_sink_cr.mem_in_body;
 			if (s_xl_cur_cold_flush)
 				ce.dirty_snap.capture(s_arena_pin_active);
 			else
@@ -1655,8 +1785,7 @@ void jit_fatal_record_native_load(JitCompilerState &jit, uint8_t width, int ea_h
 		? (uint8_t)((jit_fatal_source_op >> 11) & 31u) : 0xff;
 	auto host_for = [](uint8_t ppc) -> uint8_t {
 		const int host = ra_ppc_to_host[ppc];
-		return ((host >= RA_FIRST_REG && host < RA_FIRST_REG + RA_NUM_REGS) ||
-		        host == RA_R1_HOST || host == RA_R2_HOST)
+		return (host >= RA_FIRST_REG && host < RA_FIRST_REG + RA_NUM_REGS)
 			? (uint8_t)host : 0xff;
 	};
 	jit_fatal_load_site site = {};
@@ -1705,6 +1834,9 @@ extern "C" uint64_t ns_ea_wrap_c(uint64_t *regs_frame, uint32_t desc)
 	const bool bswap = ((desc >> 13) & 1u) != 0;
 	if (width > 8u)
 		return 1u;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	ns_jit_exit_census_note_ea_wrap();
+#endif
 	const uint32_t ea32 = (uint32_t)regs_frame[ea_reg];
 	uint8_t *const membase = (uint8_t *)(uintptr_t)regs_frame[RMEMBASE];
 	uint8_t *const rstate = (uint8_t *)(uintptr_t)regs_frame[RSTATE];
@@ -2178,7 +2310,7 @@ void emit_stvx_words(JitCompilerState &jit, int vs)
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
 			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
-			const size_t next_cold_est = xl_cold_entry_max_bytes(jit, s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0);
+			const size_t next_cold_est = xl_cold_entry_max_bytes(jit, s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0, false, s_sl_sink_cr.mem_in_body);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 				const size_t hot_span = (s_xl_cold_count > 0)
 				    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -2207,8 +2339,8 @@ void emit_stvx_words(JitCompilerState &jit, int vs)
 				ce.r24_state = gs_r24_save();
 				ce.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
 				ce.arena_pin_active = s_arena_pin_active;
-				ce.r1r2_pin_active = s_r1r2_pin_active;
 				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+				ce.in_self_loop_mem = s_sl_sink_cr.mem_in_body;
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;
 				ce.vec_vr = (uint8_t)vs;
@@ -3030,9 +3162,8 @@ extern "C" void ppc_jit_aarch64_fatal_operands_dump(
 			bool base_ok = false;
 			uint32_t base = 0;
 			if (site.base_host == 0xfe) base_ok = true; /* PPC rA=0 means zero */
-			else if ((site.base_host >= RA_FIRST_REG &&
-			          site.base_host < RA_FIRST_REG + RA_NUM_REGS) ||
-			         site.base_host == RA_R1_HOST || site.base_host == RA_R2_HOST) {
+			else if (site.base_host >= RA_FIRST_REG &&
+			         site.base_host < RA_FIRST_REG + RA_NUM_REGS) {
 				base = (uint32_t)host_x[site.base_host];
 				base_ok = true;
 			}
@@ -3046,9 +3177,8 @@ extern "C" void ppc_jit_aarch64_fatal_operands_dump(
 			uint32_t expected = base;
 			bool expected_ok = base_ok;
 			if (site.form == JIT_FATAL_LOAD_X) {
-				if ((site.index_host >= RA_FIRST_REG &&
-				     site.index_host < RA_FIRST_REG + RA_NUM_REGS) ||
-				    site.index_host == RA_R1_HOST || site.index_host == RA_R2_HOST) {
+				if (site.index_host >= RA_FIRST_REG &&
+				    site.index_host < RA_FIRST_REG + RA_NUM_REGS) {
 					const uint32_t index = (uint32_t)host_x[site.index_host];
 					expected += index;
 					fprintf(stream, " rB=%u:%08x(x%u)", site.index_ppc,

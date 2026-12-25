@@ -68,6 +68,7 @@ EXEMPT = {
     "emit_string_x:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
     "emit_ea_wrap_cold_call:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xl_cold_tails:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
+    "emit_xl_multi_straddle_call:ns_xlate_multi_straddle_stub": "stub saves and restores caller-saved x0-x18, x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,
     "emit_xl_slow_exit_body:ns_xlate_jit_unflushed_stop": NO_RETURN,
     "emit_xl_slow_exit_stub:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
@@ -217,6 +218,12 @@ class JitBlrFpCacheTest(unittest.TestCase):
         self.assertIn("ns_ea_wrap_stub", self.text)
         wrap_body = bodies["emit_ea_wrap_cold_call:ns_ea_wrap_stub"]
         self.assertIn("ns_ea_wrap_stub", wrap_body)
+        straddle_body = bodies["emit_xl_multi_straddle_call:ns_xlate_multi_straddle_stub"]
+        self.assertIn("ns_xlate_multi_straddle_stub", straddle_body)
+        straddle_asm = self.text.split('NS_XL_SYM(ns_xlate_multi_straddle_stub) ":\\n"', 1)[1].split('"ret\\n"', 1)[0]
+        for q in range(0, 32, 2):
+            self.assertIn(f"stp q{q}, q{q + 1}", straddle_asm)
+            self.assertIn(f"ldp q{q}, q{q + 1}", straddle_asm)
         fp_slow_body = bodies["emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp"]
         self.assertIn("ns_jit_fp_slow_tramp", fp_slow_body)
         explog_body = bodies["emit_vfp_explog:ns_jit_vfp_explog_tramp"]
