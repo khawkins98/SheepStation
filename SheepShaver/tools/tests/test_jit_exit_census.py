@@ -82,6 +82,18 @@ int main(void) {
     assert(st.total_block_fallbacks == 2);
 
     ns_jit_exit_census_format(stdout, &st, 10);
+
+    NsJitXlateSlowCauses xc;
+    ns_jit_exit_census_xlate_slow_reset(&xc);
+    xc.straddle_ram_scalar = 11;
+    xc.straddle_ram_wide = 22;
+    xc.straddle_redirect = 3;
+    xc.straddle_fault = 4;
+    xc.fault_dsi = 55;
+    xc.unserved = 6;
+    xc.ea_wrap = 7;
+    ns_jit_exit_census_xlate_slow_format(stdout, &xc);
+
     printf("EXIT_CENSUS_TEST_OK\n");
     return 0;
 }
@@ -105,6 +117,12 @@ class JitExitCensusTests(unittest.TestCase):
                           res.stdout)
             self.assertIn("cause=xlate-slow form=lwz", res.stdout)
             self.assertIn("reason=tiny-denorm-single", res.stdout)
+            self.assertIn(
+                "[JIT-EXIT-CENSUS] xlate_slow_causes straddle_ram_scalar=11 "
+                "straddle_ram_wide=22 straddle_redirect=3 straddle_fault=4 "
+                "fault_dsi=55 unserved=6 ea_wrap=7",
+                res.stdout,
+            )
 
 
 if __name__ == "__main__":

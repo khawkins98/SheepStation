@@ -96,6 +96,16 @@ bool guest_xlate_is_fallback_admitted(uint32_t ea);
 guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t width, bool write, uint32_t msr,
                                       uint8_t **out_host, uint32_t *out_pa,
                                       uint32_t *out_fault_bits);
+/* Strictly non-mutating 1- or 2-page mapped-RAM validation (Round 3 Track 3.4).
+ * Walks page0 [ea, ea+len0) and, if straddling 4 KiB, page1 [page1, page1+len1) via
+ * paged_mmu_walk_data(..., write, xlate_read_be32, nullptr, &walk) with ZERO PTE R/C
+ * mutation, ZERO TLB lookup/insertion, and ZERO counter updates. Rejects apertures,
+ * MMIO, cross-extent spans, protection violations, nonresident pages, and S1a
+ * inconsistencies. Returns GUEST_XLATE_OK iff every covered page is valid mapped RAM. */
+guest_xlate_status_t guest_xlate_probe_ram_nopte_mutate(
+	uint32_t ea, uint32_t width, bool write, uint32_t msr,
+	bool s1_low_armed, uint32_t static_low_end,
+	uint32_t *out_pa0, uint32_t *out_pa1);
 /* Only after a successful interpreter data grant disagrees with the active
  * kernel low alias. Revalidate the foreign LE mapping without changing it. */
 bool guest_xlate_foreign_low_matches(uint32_t pc, uint32_t ea, uint32_t width,
