@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: c904d8706eea5b42aa00b2d9ec5558edbbea6559 -->
+<!-- RIGHT-NOW-VERIFIED-AT: bb2fae126a0cf8351965eee0b4767b23a92cc7b7 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> and follow-up engine VNC server removal plus RC4 journey UI polish are verified through `c904d870`.
+> and Round 2 AArch64 JIT optimizations are verified through `bb2fae126a`.
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline c904d8706eea5b42aa00b2d9ec5558edbbea6559..origin/main
+> git fetch && git log --oneline bb2fae126a0cf8351965eee0b4767b23a92cc7b7..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -67,6 +67,18 @@
     C2 guest-agent verbs (`docs/dev/W5-MCP-LIVE-RECEIPT.md`), physical `UserInputObserved` pause
     end-to-end, `mcp-stdio-bridge` socket-EOF exit, `kClocks v2` desktop-readiness restore across
     `NS_RESTORE_SNAPSHOT`, and `SlotRunner` PGID teardown.
+- **Round 2 AArch64 JIT optimizations (`bb2fae126a` / binary `86fae0c5`, `VERIFIED`):**
+  `NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`, and `NS_JIT_REV_CANCEL` are default
+  ON (`=0` rollback); `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow is fixed and Track C (`#179`)
+  JIT tests are closed (`1512/1512` `run.sh`, `11/11` switch toggles). Quiet-host `9.2.2 x v02.28
+  x Coherent Memory x VM-on` `n=2` `C,T,C,T` A/B (`12/12` `verdict=PASS shutdown=clean dserr=clean
+  fastpath=LIVE`, `load5=1.94..2.90`): Cold Boot `-0.76%`, Photoshop 7.0.1 Unsharp Mask `-0.43%`,
+  CINEBENCH 2003 `-0.49%` render / `-0.50%` total `ri_instructions` (MacBench 5 and Speedometer
+  `v02.28` VM-on `UNMEASURED`). `NS_JIT_PIN_R1_R2` (`=1` opt-in; `+5.5 MB` `jcc` bloat /
+  `360->357` CINEBENCH ablation) and `NS_XLATE_CROSS_PAGE_CCMP` (`0.0086%` theoretical saving)
+  stay default OFF; `B1` (`sink_cr` XLATE mem loops) and `B4b` (superblocks) are parked; `FixMul`
+  (`B4a`) and 64-bit `LDR X`/`STR X` are dropped. See `docs/dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`
+  and `docs/dev/OPTIMIZATION-STATUS.md`.
 - **Build and test entry points:** Run `SheepShaver/tools/core/sheep doctor` (`make -C SheepShaver doctor`)
   first. Offline gates: `tools/gates.sh auto`, `tools/gates.sh tools`,
   `make -C SheepShaver test-jit`, `make -C SheepShaver test-powerpc`, and `cd SheepStation && pnpm check`.

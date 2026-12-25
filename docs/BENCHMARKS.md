@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [December 22 Round 1 JIT optimizations](#december-22-round-1-jit-optimizations),
+For Mac OS 9.2.2, see the [December 25 Round 2 JIT optimizations](#december-25-round-2-jit-optimizations),
+the [December 22 Round 1 JIT optimizations](#december-22-round-1-jit-optimizations),
 the [Quake III JIT comparison](#quake-iii-with-virtual-memory-on),
 the [December 21 iMovie retest](#december-21-imovie-retest) and the [December 20 RC3 source build](#december-20-rc3-source-build).
 
@@ -17,6 +18,73 @@ relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should
 > **NewWorld VM-on boot time** (Mac OS 9.2 with virtual memory, not the 8.6 setup below) roughly halved on
 > 2026-09-29/30: median time to Finder about 242 s vs about 448 s. Numbers, method and evidence strength:
 > [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md#vm-on-time-to-finder-campaign-2026-09-2930-1164).
+
+## December 25 Round 2 JIT optimizations
+
+Round 2 (`perf/jit-round2`, commit `bb2fae126a`, single gated binary
+`sha256=86fae0c5e1b07011eb5613d378ee053f6c0687f3fc554d92e4af14d54c3ebb8b`,
+`binary_build_id=macho-loaded-v1:721578649eaf64fe3bdce0ee9463d9eff9811728bff8e32769d2e57b23acf6d7`)
+shipped three default-ON AArch64 JIT optimizations (each with a `=0` rollback switch), fixed the
+`NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow under `9.2.2 x v02.28 x VM-on`, and closed Track C
+(`#179`) JIT test hardening (`1512/1512` `run.sh` vectors, `11/11` switch toggles). Full design
+details and per-run tables live in
+[DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md#round-2-follow-up-2026-12-25-bb2fae126a--86fae0c5).
+
+- **Default-ON Round 2 switches and offline `ri_instructions` (`VERIFIED`, `proc_pid_rusage` with
+  100% interpreter parity):**
+  - `NS_JIT_SELF_LOOP_SEGMENTED` (promoted default ON, `=0` rollback): **-40.70%** (`seg-pure-14gpr`)
+    and **-35.76%** (`seg-mem-12gpr`) retired host instructions; `segmented-poll iter=5/6` interrupt
+    recovery PASS; Photoshop 7.0.1 Unsharp Mask VM-on pixel-reference bit-exact.
+  - `NS_JIT_SIGNED_UPDATE_DIRECT` (promoted default ON, `=0` rollback): **-2.53%** (`18.22 -> 18.00
+    a64/op`) on an 8M `lhau`+`lhaux` loop; Photoshop 7.0.1 Unsharp Mask VM-on pixel-reference bit-exact.
+  - `NS_JIT_REV_CANCEL` (new default ON, `=0` rollback): scalar dead-`rT` `(lwz|lwzu) + (stw|stwu)`
+    `REV` cancellation (`XlColdEntry` slow-exit byte-swap replay, `drop_slow_rev` mutant RED 8/8);
+    **-6.15%** (`32.01 insns/iter`) on a 2M 16-pair copy loop (`run-rev-cancel.py`). 64-bit
+    `LDR X`/`STR X` pairing was dropped (`2.08M` CINEBENCH / `1.43M` Photoshop pairs).
+- **Kept default OFF (`VERIFIED`):**
+  - `NS_JIT_PIN_R1_R2` (`r1`->`W6`, `r2`->`W7` non-arena pin, experimental `=1` opt-in): passed
+    `12/12` offline cases and cut a 4M x 3-block chain microbenchmark by **-6.69%**, but quiet-host
+    CINEBENCH 2003 ablation showed `+5.5 MB` `jcc` code-cache bloat (`83.7 -> 89.2 MB`, `cold_bps`
+    `126.3 -> 133.7 B`) and a `360 -> 357` (`336` on `jRAM=24M` spill) score regression.
+  - `NS_XLATE_CROSS_PAGE_CCMP` (experimental default OFF): early key-mismatch rate measured `0.286%`
+    (Photoshop) to `0.392%` (Cold Boot) vs `20.0%` break-even, `n=2` Photoshop lifecycle `-0.74%`,
+    but exact net savings (`+63.9M` insns, `0.0086%` of `740B`) are inside the noise floor.
+  - Parked: `NS_JIT_SELF_LOOP_SINK_CR` on XLATE memory loops (`98.0%` CB / `87.1%` PS
+    `mem_side_exit` loops are `mem_before_cr` with iter-0 `NZCV` hazard) and Superblock/Trace
+    compilation (Round 3+). Dropped: 16.16 `FixMul` quad fusion (`0` matched quads across Cold Boot,
+    Photoshop 7.0.1, and CINEBENCH 2003).
+- **Quiet-host interleaved A/B on gated binary `86fae0c5` (`VERIFIED`):**
+  - **Arm & schedule:** `9.2.2` (`osVersion=0x0922`) x `v02.28` x Coherent Memory (`NS_M18_XLATE=1`)
+    x Guest VM-on (`newworld-native-product-v0228`, `[VM-STATE] policy=guest-controlled
+    state=guest-controlled`, `photoshop701-clean-benchmark-v2.dsk` private APFS clone),
+    `ns-host-lease exclusive` + `ns-loadgate.sh wait` (`load5` `1.94` to `2.90`). Interleaved `n=2`
+    `C,T,C,T` per workload comparing Arm C (`NS_JIT_SELF_LOOP_SEGMENTED=0`,
+    `NS_JIT_SIGNED_UPDATE_DIRECT=0`, `NS_JIT_REV_CANCEL=0`; `NS_JIT_PIN_R1_R2` unset) vs Arm T
+    (Round 2 shipped defaults, all unset). Every boot (`12/12`) verified `verdict=PASS`,
+    `shutdown=clean`, `dserr=clean`, `fastpath=LIVE`, and `[JIT-PIN-R1R2] armed=0`.
+  - **Cold Boot to Finder (`n=2` medians):** `[READY-INSN]` `ri_instructions` `287.47B -> 285.28B`
+    (**-0.76%**, `-2.20B`), `ready_ticks` `1104.5 -> 1093.5` (`-1.00%`), `ready_wall_s`
+    `17.400 s -> 17.600 s` (`+1.15%`); `load5` `2.90->2.73` (Run 1 C), `2.73->2.86` (Run 2 T),
+    `2.86->2.77` (Run 3 C), `2.77->2.66` (Run 4 T).
+  - **Photoshop 7.0.1 Unsharp Mask (`n=2` medians, `--native-nvram on`):** pre-shutdown
+    `ri_instructions` `1,256.36B -> 1,250.96B` (**-0.43%**, `-5.40B`), `launch_s` `13.745 s ->
+    13.360 s` (**-2.80%**), `filter_s` `3.108 s -> 3.165 s` (`+1.84%`), bit-exact
+    `dst_sha=099f5972a718ec145d7a25fb18bef90af840ae8d30d91abfeea3bdad2039bc9e` across 4/4 runs;
+    `load5` `2.86->2.33` (Run 1 C), `2.30->2.17` (Run 2 T), `2.17->2.25` (Run 3 C), `2.25->2.26`
+    (Run 4 T).
+  - **CINEBENCH 2003 1-CPU (`n=2` medians):** Render `ri_instructions` `2,077.11B -> 2,066.86B`
+    (**-0.49%**, `-10.25B`), total pre-shutdown `ri_instructions` `2,534.07B -> 2,521.46B`
+    (**-0.50%**, `-12.62B`), `CB-CPU` `356.5 -> 353.0` (`-0.98%`), render `wall_s` `77.723 s ->
+    78.397 s` (`+0.87%`), bit-exact `castle_crop_sha256` (`max_abs_diff=0`) across 4/4 runs, `jcc`
+    `83.7-83.9 MB` (`cold_bps=126.2-126.3 B`); `load5` `2.28->2.21` (Run 1 C), `2.21->2.05`
+    (Run 2 T), `2.05->2.14` (Run 3 C), `2.13->1.94` (Run 4 T).
+- **What did not happen (`UNMEASURED`):** MacBench 5 (`UNMEASURED`: absent as a standalone 9.2.2
+  disk/runner on host; only embedded inside legacy Mac OS 8.6 `e2e_master.dsk`); Speedometer 4.02 on
+  `9.2.2 x v02.28 x Coherent Memory x VM-on` (`UNMEASURED`: `macos922-bench-ata-drv526.dsk` stalls
+  with VM off at Finder `modal=1` on `v02.28`, `macos922-speedometer.dsk` is bare HFS without APM,
+  and `run_newworld_benchmark.py` targets `v02.27` VM-off); and `xctrace` Instruments profiling
+  (`UNMEASURED`: `xctrace` absent on CommandLineTools host, so CPU profiling used `/usr/bin/sample`
+  and `proc_pid_rusage`).
 
 ## December 22 Round 1 JIT optimizations
 
