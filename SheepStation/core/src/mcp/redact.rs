@@ -138,7 +138,10 @@ pub fn scrub_host_paths(input: &str) -> String {
                             break;
                         }
                     } else if matches!(bytes[j], b' ' | b'\t' | b'"')
-                        || (bytes[j] == b';' && bytes.get(j + 1) == Some(&b' '))
+                        // Even "; " can be inside a host filename. Sacrifice
+                        // ambiguous prose, but keep a distinct remote URL.
+                        || (matches!(bytes[j], b';' | b',')
+                            && starts_remote_url(input[j + 1..].trim_start()))
                         || (!at_host_root && matches!(bytes[j], b'\'' | b')' | b']' | b',' | b';'))
                     {
                         break;
@@ -369,7 +372,16 @@ mod tests {
 
     #[test]
     fn scrub_semicolons_and_apostrophes_inside_leaf_names() {
-        assert_eq!(scrub_host_paths("/Users/alice/Case;Private.dsk"), "<redacted-path>");
+        for path in ["/Users/alice/Case;Private.dsk", "/Users/alice/Case; Private.dsk"] {
+            assert_eq!(scrub_host_paths(path), "<redacted-path>");
+            for sep in [";", "; ", ", ", " "] {
+                let url = "https://example.org/Users/guide";
+                assert_eq!(
+                    scrub_host_paths(&format!("{path}{sep}{url}")),
+                    format!("<redacted-path>{sep}{url}"),
+                );
+            }
+        }
         for path in ["Alice's Tax, 2026/x.dsk", "James' Private.dsk", "A'B'C.dsk"] {
             assert_eq!(
                 scrub_host_paths(&format!("open '/Users/alice/{path}': denied")),
@@ -449,10 +461,10 @@ mod tests {
                 "open\u{a0}<redacted-path>"
             );
         }
-        // Unmarked prose could still be part of an extensionless filename.
+        // Deliberately redact prose after a semicolon too. It can be a filename suffix.
         assert_eq!(
             scrub_host_paths("read /tmp/Staff Notes failed; try later"),
-            "read <redacted-path>; try later"
+            "read <redacted-path>"
         );
         assert_eq!(
             scrub_host_paths("/tmp/Work Disk https://example.com/Users/guide"),
