@@ -3820,7 +3820,8 @@ static inline bool xl_can_absorb_ea_wrap(JitCompilerState &jit, int ea_reg, uint
 		return false;
 	const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 	const size_t next_cold_est = xl_cold_entry_max_bytes(jit, 
-		s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0);
+		s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0,
+		s_xl_cur_rev_gpr_plus1 > 0);
 	const size_t hot_span = (s_xl_cold_count > 0)
 	    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
 	    : 0u;
