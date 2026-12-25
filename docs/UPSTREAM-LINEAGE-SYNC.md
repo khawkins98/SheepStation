@@ -58,9 +58,9 @@ were inspected on that date. Fetched tip makes each row reproducible.
 
 This is the compact, repeatable watch manifest. `Last-seen ref tip` is the exact commit observed on
 each relevant ref, not GitHub's repository `pushed_at` value (which can move for non-code reasons).
-All rows were re-checked on 2026-12-13; every named ref resolves (stale branch names removed). Detailed historical findings and low-yield mirrors remain in
-[`FORK-ECOSYSTEM.md`](FORK-ECOSYSTEM.md); that larger survey is evidence, while this table controls
-future recurring checks.
+The named refs resolved on December 13, 2026. See the [December 25 inventory](#ecosystem-inventory-2026-12-25)
+for LoetLuemmel’s additional PocketShaver branches and SheepRazor’s retired `newworld` ref.
+The [fork survey](FORK-ECOSYSTEM.md) retains older findings and low-yield mirrors.
 
 All listed macemu-derived source is presumed GPL-2.0-or-later from inherited source headers and
 `COPYING`, but file-level headers and newly added dependencies must be verified before every port.
@@ -665,14 +665,15 @@ It did not exercise a live Japanese Finder or demonstrate data loss.
 ### Ecosystem inventory (2026-12-25)
 
 At SheepStation `3665ef0c2`, we followed visible GitHub forks recursively from the five
-[standard roots](#refresh-procedure) plus DingusPPC, Ptolemy, SheepRazor and cat7/macemu-cat7.
+[standard roots](#refresh-procedure) plus `dingusdev/dingusppc`, `dadanobel/ptolemy`,
+`ibraud/SheepRazor` and `cat7/macemu-cat7`.
 We counted each repository once and excluded SheepStation itself. The December 18 audit
 included a different set of comparison projects, so the difference in totals cannot tell us
 how much the ecosystem grew.
 
 | GitHub metadata | Count |
 |---|---:|
-| Repositories including roots | 484 |
+| Repositories including eight of nine roots (SheepStation excluded) | 484 |
 | Branch names across repositories | 1,745 |
 | Distinct branch tip commits | 799 |
 | Open PRs including 11 drafts | 46 |
@@ -687,11 +688,12 @@ The December 13 registry dates still describe the earlier source reviews.
   through Unix serial, Linux networking and UAE CPU changes. Its two open PRs
   [#349](https://github.com/kanjitalk755/macemu/pull/349) and
   [#350](https://github.com/kanjitalk755/macemu/pull/350) target x86-64.
-- **A branch outside the saved list.** In LoetLuemmel/macemu, each of two heads was one
+- **Branches outside the saved list.** In LoetLuemmel/macemu, each of two heads was one
   commit ahead of `pocketshaver/master`, itself at PocketShaver's `3f0543e649`.
-  [PR #4](https://github.com/LoetLuemmel/macemu/pull/4) targets that branch and reports
-  G4 floating-point rounding results. Compare directed rounding and FPSCR flags with local
-  hardware vectors. The separate [Ethernet reset branch](https://github.com/LoetLuemmel/macemu/commit/6674442ee9fef49cc7fdf302351f540303c56128)
+  [PR #4](https://github.com/LoetLuemmel/macemu/pull/4) from
+  [`pocketshaver/fpu-fpscr`](https://github.com/LoetLuemmel/macemu/commit/d44141a4ba89fb0268f5763c71879cf8f46e69f3)
+  targets that branch and reports G4 floating-point rounding results. Compare directed
+  rounding and FPSCR flags with local hardware vectors. The separate [`pocketshaver/ether-reset` branch](https://github.com/LoetLuemmel/macemu/commit/6674442ee9fef49cc7fdf302351f540303c56128)
   suggests testing inbound traffic across Special → Restart. SheepStation already resets
   host transport in `machine_restart.cpp`. Check guest callbacks across restart before
   proposing any change.
@@ -838,7 +840,7 @@ For a single lead, start with [Finding forks and prior work](FORK-ECOSYSTEM.md#f
 The full sweep below is optional for a feature check. The [December 25 inventory](#ecosystem-inventory-2026-12-25)
 lists starting points for a broader search.
 
-| Also check outside macemu | Question to guide the review |
+| Projects by topic | Question to guide the review |
 |---|---|
 | QEMU mac99, OpenBIOS, DingusPPC, OpenPowerMac, PearPC | Which device, firmware or CPU behavior can we independently reproduce? |
 | SheepRazor, Ptolemy, PocketShaver, BeigeBox, mac-phoenix | Which boot, graphics or integration paths work on a comparable guest? |

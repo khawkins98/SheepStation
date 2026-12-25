@@ -7,7 +7,8 @@
 - **Have we looked at it?** Search this survey and the [ledger](UPSTREAM-LINEAGE-SYNC.md)
   by owner, project name or feature. Try `git grep -in -e LoetLuemmel -e FPSCR -- docs/FORK-ECOSYSTEM.md docs/UPSTREAM-LINEAGE-SYNC.md CREDITS.md`.
   Check the newest dated finding for the branch or commit you found. A watchlist entry
-  can predate a new branch. Follow linked issues and PR discussions for the reasoning.
+  can predate a new branch. The [public tracker](https://github.com/khawkins98/SheepStation/issues/78)
+  shows how earlier leads were evaluated. Older NewSheep links require private archive access.
 - **Looking for a fork?** Start with the [fork watchlist](UPSTREAM-LINEAGE-SYNC.md#lateral-macemu-fork-watchlist)
   or browse [macemu forks](https://github.com/kanjitalk755/macemu/forks). Follow forks of
   forks, then check **Branches** and **Pull requests**. Include drafts and closed PRs.
