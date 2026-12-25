@@ -282,3 +282,38 @@ describe("selection reply recovery", () => {
     }
   });
 });
+
+describe("native resize echoes", () => {
+  it("preserves Browse through duplicate approval and cancellation echoes", async () => {
+    const t = setup();
+    const owner = new ConsoleResizeCoordinator({ ...t.deps,
+      askApproval: async (_, signal) => {
+        owner.request(900, 700);
+        expect(signal.aborted).toBe(false);
+        return "browse" as const;
+      },
+    });
+    t.rpc.mockImplementation(async action => {
+      if (action === 3) owner.request(900, 700);
+      return state(action === 1 ? "ready" : "unchanged");
+    });
+    owner.request(900, 700);
+    await flush();
+    expect(t.rpc.mock.calls.map(([action]) => action)).toEqual([1, 3, 4]);
+    expect(t.fail).not.toHaveBeenCalled();
+  });
+
+  it("retains the last A in A to B to A and permits a later retry", async () => {
+    const t = setup(false);
+    const owner = new ConsoleResizeCoordinator(t.deps);
+    owner.request(900, 700);
+    owner.request(950, 710);
+    owner.request(900, 700);
+    await flush();
+    owner.request(900, 700);
+    await flush();
+    expect(t.rpc.mock.calls.filter(([action]) => action === 1).map(call => call[2]))
+      .toEqual([900, 900, 900]);
+    expect(t.askApproval).toHaveBeenCalledTimes(2);
+  });
+});
