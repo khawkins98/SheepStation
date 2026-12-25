@@ -244,6 +244,11 @@ export async function startMac(id: string, insertAfterInstall?: SetupDisc): Prom
       store.vms = await loadVms();
       if (!store.vms.find((item) => item.id === id)) throw new Error("This Mac is no longer available.");
       const launchEnvVars = { ...getDebugEnvVars(id) };
+      // The WebView acceptance build may leave an observation directory in
+      // local storage. Production IPC rejects that test-only override.
+      if (import.meta.env.VITE_SILICONSHEEP_UI_TEST !== "1") {
+        delete launchEnvVars.NS_UI_DUMP_DIR;
+      }
       if (store.vms.find((vm) => vm.id === id)?.machine_target === "newworld") {
         delete launchEnvVars.NS_JIT_DIAG_LOG;
       }

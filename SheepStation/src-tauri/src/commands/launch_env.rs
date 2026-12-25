@@ -19,9 +19,13 @@ pub(crate) fn validate(vars: &HashMap<String, String>, machine_target: &str) -> 
             | "NS_JIT_PROFILE"
             | "NS_UI_FOREGROUND_SNAPSHOT" => matches!(value.as_str(), "0" | "1"),
             "NS_JIT_WATCH_ADDR" | "NS_JIT_SKIP_OPC" => true,
-            // The console acceptance harness uses a request directory. Only
-            // legacy Macs expose a custom log path in Diagnostics.
+            // Only the WebView acceptance build needs a caller-supplied
+            // request directory for guest UI observations.
+            #[cfg(feature = "ui-test")]
             "NS_UI_DUMP_DIR" => true,
+            // OldWorld Diagnostics exposes a free-form log path. This trusts
+            // the caller's destination as before. Authorizing the path would
+            // require a separate native selection flow.
             "NS_JIT_DIAG_LOG" => machine_target == "oldworld",
             _ => false,
         };
@@ -55,7 +59,6 @@ mod tests {
             ("NS_INPUT_LOCKOUT", "1"),
             ("NS_VNC_INPUT_TRACE", "1"),
             ("NS_JIT_PROFILE", "1"),
-            ("NS_UI_DUMP_DIR", "/tmp/UI tests"),
             ("NS_UI_FOREGROUND_SNAPSHOT", "1"),
         ] {
             assert!(check(key, value, "newworld"), "{key}");
@@ -63,6 +66,16 @@ mod tests {
         assert!(check("NS_JIT_DIAG_LOG", "/tmp/log", "oldworld"));
         assert!(!check("NS_JIT_DIAG_LOG", "/tmp/log", "newworld"));
         assert!(!check("NS_JIT_DIAG_LOG", "/tmp/log", "unknown"));
+    }
+
+    #[test]
+    fn only_acceptance_builds_allow_webview_dump_directories() {
+        for target in ["oldworld", "newworld"] {
+            assert_eq!(
+                check("NS_UI_DUMP_DIR", "/tmp/UI tests", target),
+                cfg!(feature = "ui-test")
+            );
+        }
     }
 
     #[test]
