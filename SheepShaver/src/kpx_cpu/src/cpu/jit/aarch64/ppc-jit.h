@@ -157,6 +157,8 @@ bool ppc_jit_aarch64_test_pin_r1_r2_mmu(uint8_t *ram, size_t size,
     powerpc_registers *regs, const ppc_jit_xlate_stwcx_host *host);
 bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size,
     powerpc_registers *regs, const ppc_jit_xlate_stwcx_host *host);
+bool ppc_jit_aarch64_test_self_loop_sink_cr_mem(uint8_t *ram, size_t size,
+    powerpc_registers *regs, const ppc_jit_xlate_stwcx_host *host);
 bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 step 3a, NS_TEST_JIT_GUEST_CLOCK_LATCH=1 */
 bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_registers *regs,

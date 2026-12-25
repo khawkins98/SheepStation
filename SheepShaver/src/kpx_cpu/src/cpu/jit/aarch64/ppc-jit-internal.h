@@ -1305,6 +1305,16 @@ extern int s_xl_straddle_mutant;
 extern bool s_xl_multi_test_allow_dsi_route;
 
 #endif
+#if !defined(NS_JIT_SELF_LOOP_SINK_CR_MEM_DEFAULT)
+#define NS_JIT_SELF_LOOP_SINK_CR_MEM_DEFAULT 0
+#endif
+extern int s_jit_self_loop_sink_cr_mem;
+extern uint64_t s_sl_sink_cr_mem_blocks;
+extern uint64_t s_sl_sink_cr_mem_exec;
+extern bool s_sl_sink_cr_mem_mutant_drop_sentinel;
+extern bool s_sl_sink_cr_mem_mutant_drop_mat;
+extern bool s_sl_sink_cr_mem_test_allow_mut_flags;
+extern bool jit_self_loop_sink_cr_mem_enabled(void);
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 #if !defined(NS_JIT_VEC_XLATE_FAST_DEFAULT)
 #define NS_JIT_VEC_XLATE_FAST_DEFAULT 1
@@ -1445,6 +1455,7 @@ struct XlColdEntry {
 	bool vec_fast;
 	bool mmio_source_active;
 	bool vscr_sat_qc_armed;
+	bool in_self_loop_mem;
 	uint8_t vec_vr;
 	int8_t vec_host_q;
 	XlDirtyRegSnap dirty_snap;
@@ -1493,6 +1504,7 @@ struct XlWrapSlowColdEntry {
 	bool arena_pin_active;
 	bool r1r2_pin_active;
 	bool vscr_sat_qc_armed;
+	bool in_self_loop_mem;
 	XlDirtyRegSnap dirty_snap;
 };
 
@@ -1561,6 +1573,11 @@ struct SlSinkCrState {
 	bool sunk;
 	uint8_t sunk_crd;
 	uint8_t sunk_lt_cond;
+	bool mem_active;
+	bool mem_in_body;
+	bool mem_committed;
+	uint8_t mem_crd;
+	uint8_t mem_lt_cond;
 };
 extern SlSinkCrState s_sl_sink_cr;
 struct SlSinkCrScope {
@@ -2267,6 +2284,7 @@ struct SeqSpanItem {
 
 #endif
 extern int s_jit_self_loop_persist;
+extern bool jit_self_loop_persist_enabled(void);
 extern int s_jit_self_loop_diamond;
 extern uint64_t s_sl_blocks , s_sl_bdnz , s_sl_bc , s_sl_bdnzc;
 extern uint64_t s_sl_ctr_reg , s_sl_poll_reg , s_sl_mem_loops;
@@ -2308,6 +2326,8 @@ struct SelfLoopPlan {
 	int n_fwd;
 	bool all_mem_cold_flush;
 	bool ctr_cold_flush;
+	int cr_idx;
+	bool sink_cr_mem;
 };
 #if (defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS))
 extern bool ppc_jit_routing_bound_canonical;
@@ -2462,7 +2482,8 @@ extern void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_ac
                                         const XlDirtyRegSnap &snap,
                                         uint8_t sl_ctr_reg_plus1, bool vscr_sat_qc_armed,
                                         uint32_t cur_op, uint32_t cur_pc, bool cur_flushed,
-                                        int icount_pos, uint8_t rev_gpr_plus1 = 0, uint8_t rev_host_reg = 0);
+                                        int icount_pos, uint8_t rev_gpr_plus1 = 0, uint8_t rev_host_reg = 0,
+                                        bool in_self_loop_mem = false);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -2701,7 +2722,7 @@ extern int xl_get_icount_pos(void);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
-extern size_t xl_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores, bool sl_ctr, bool rev_fix = false);
+extern size_t xl_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores, bool sl_ctr, bool rev_fix = false, bool sink_cr_mem = false);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -3805,7 +3826,7 @@ static inline size_t xl_cold_pending_bytes(void)
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
-static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool r1r2_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc, bool rev_fix = false)
+static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool r1r2_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc, bool rev_fix = false, bool sink_cr_mem = false)
 {
 	size_t exit_bytes = 320u;
 	uint32_t *const slow_stub = r1r2_pin ? s_xl_slow_exit_r1r2_stub : s_xl_slow_exit_stub;
@@ -3825,6 +3846,7 @@ static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bo
 	       (sl_ctr ? 4u : 0u) +
 	       (vscr_sat_qc ? 20u : 0u) +
 	       (rev_fix ? 12u : 0u) +
+	       (sink_cr_mem ? 48u : 0u) +
 	       exit_bytes;
 }
 
@@ -3864,7 +3886,7 @@ static inline bool xl_can_absorb_ea_wrap(JitCompilerState &jit, int ea_reg, uint
 	const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 	const size_t next_cold_est = xl_cold_entry_max_bytes(jit, 
 		s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0,
-		s_xl_cur_rev_gpr_plus1 > 0);
+		s_xl_cur_rev_gpr_plus1 > 0, s_sl_sink_cr.mem_in_body);
 	const size_t hot_span = (s_xl_cold_count > 0)
 	    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
 	    : 0u;
@@ -3931,6 +3953,7 @@ static inline void emit_ea_wrap_guard_end(JitCompilerState &jit, uint32_t *guard
 			we.arena_pin_active = s_arena_pin_active;
 			we.r1r2_pin_active = s_r1r2_pin_active;
 			we.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+			we.in_self_loop_mem = s_sl_sink_cr.mem_in_body;
 			if (s_xl_cur_cold_flush)
 				we.dirty_snap.capture(s_arena_pin_active);
 			else
@@ -3938,7 +3961,7 @@ static inline void emit_ea_wrap_guard_end(JitCompilerState &jit, uint32_t *guard
 			s_xl_wrap_slow_cold_est_bytes += xl_wrap_slow_cold_entry_max_bytes(jit, 
 				we.arena_pin_active, we.r1r2_pin_active, we.cur_flushed,
 				we.dirty_snap.n_stores, we.sl_ctr_reg_plus1 > 0,
-				we.vscr_sat_qc_armed, we.rev_gpr_plus1 > 0);
+				we.vscr_sat_qc_armed, we.rev_gpr_plus1 > 0, we.in_self_loop_mem);
 		} else {
 			uint32_t *wrap_ok = jit.emit.code_ptr;
 			emit32(jit, 0x34000000u | RSHADOW_TMP); /* CBZ W11, done */

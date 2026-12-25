@@ -3388,7 +3388,7 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	const uint8_t *ram, size_t ramsize, SeqSpanItem *out_run)
 {
 	if (!s_xl_jit_emit || !ns_xl_fast_hit_enabled() || !jit_seq_span_coalesce_enabled() ||
-	    !s_xl_cur_flushed)
+	    !s_xl_cur_flushed || s_sl_sink_cr.mem_active)
 		return 0;
 	if (s_xl_msr_hoist_test_clobber_mid && cur_i == 0)
 		return 0;
