@@ -668,42 +668,48 @@ void tex_image(Context *c, const Arg *a, uint32 msr)
 		set_error(c, GL_INVALID_VALUE);
 		return;
 	}
-	if (level == 0 || !t.gpu) {
-		if (!t.gpu || t.w != w0 || t.h != h0) {
+	// Publish replacement storage and format only after a successful upload.
+	Texture next = t;
+	if (level == 0 || !next.gpu) {
+		if (!next.gpu || next.w != w0 || next.h != h0) {
 			// SDL allocates the entire BGRA8 chain even for a single defined level.
 			const int levels = level_count(w0, h0);
 			uint64_t bytes = 0;
 			for (int i = 0; i < levels; ++i)
 				bytes += uint64_t(std::max(1, w0 >> i)) * std::max(1, h0 >> i) * 4;
-			const uint64_t total = c->shared->texture_bytes - t.bytes + bytes;
+			const uint64_t total = c->shared->texture_bytes - next.bytes + bytes;
 			void *gpu = total <= kTextureBudget ? rave_gpu::TextureNewLevels(w0, h0, levels) : NULL;
 			if (!gpu) {
 				set_error(c, GL_OUT_OF_MEMORY);
 				return;
 			}
-			if (t.gpu)
-				rave_gpu::TextureDelete(t.gpu);
-			c->shared->texture_bytes = total;
-			t.bytes = bytes;
-			t.w = w0;
-			t.h = h0;
-			t.levels = levels;
-			t.gpu = gpu;
-			t.defined = 0;
+			next.bytes = bytes;
+			next.w = w0;
+			next.h = h0;
+			next.levels = levels;
+			next.gpu = gpu;
+			next.defined = 0;
 		}
 		if (level == 0) {
-			t.base = base;
-			t.internal = internal;
+			next.base = base;
+			next.internal = internal;
 		}
-	} else if (level >= t.levels || (t.w >> level ? t.w >> level : 1) != w || (t.h >> level ? t.h >> level : 1) != h) {
-		Note("level %d is %dx%d, not of a %dx%d texture", level, w, h, t.w, t.h);
+	} else if (level >= next.levels || (next.w >> level ? next.w >> level : 1) != w || (next.h >> level ? next.h >> level : 1) != h) {
+		Note("level %d is %dx%d, not of a %dx%d texture", level, w, h, next.w, next.h);
 		return;
 	}
-	if (!t.gpu)
+	if (!rave_gpu::TextureUpdateRect(next.gpu, level, 0, 0, w, h, image.data())) {
+		if (next.gpu != t.gpu)
+			rave_gpu::TextureDelete(next.gpu);
+		set_error(c, GL_OUT_OF_MEMORY);
 		return;
-	t.defined |= 1u << level;
-
-	rave_gpu::TextureUpdateRect(t.gpu, level, 0, 0, w, h, &image[0]);
+	}
+	if (next.gpu != t.gpu) {
+		rave_gpu::TextureDelete(t.gpu);
+		c->shared->texture_bytes = c->shared->texture_bytes - t.bytes + next.bytes;
+	}
+	next.defined |= 1u << level;
+	t = next;
 }
 
 void tex_sub_image(Context *c, const Arg *a, uint32 msr)
@@ -728,8 +734,9 @@ void tex_sub_image(Context *c, const Arg *a, uint32 msr)
 	}
 	if (w == 0 || h == 0 || pixels == 0)
 		return;
-	if (unpack_image(c, msr, pixels, w, h, format, type, t.base, c->pixels))
-		rave_gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, &c->pixels[0]);
+	if (unpack_image(c, msr, pixels, w, h, format, type, t.base, c->pixels) &&
+	    !rave_gpu::TextureUpdateRect(t.gpu, level, x, y, w, h, c->pixels.data()))
+		set_error(c, GL_OUT_OF_MEMORY);
 }
 
 void tex_parameter(Context *c, uint32 target, uint32 pname, float value)
