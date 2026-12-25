@@ -167,7 +167,7 @@ On 4M-iteration Doom/Mac OS 9 inner-loop kernels (`ri_instructions`, 100% interp
 
 ## Round 2 Follow-Up (2026-12-25, `bb2fae126a` / `86fae0c5`)
 
-**Status:** `VERIFIED` on `perf/jit-round2` (`HEAD=bb2fae126a0cf8351965eee0b4767b23a92cc7b7`,
+**Status:** `VERIFIED` on `perf/jit-round2` (`Gated code tip: bb2fae126a0cf8351965eee0b4767b23a92cc7b7`,
 branched from `origin/main` `a9a14bc67` / merged `3a852b0d6`).
 - **Single gated binary:** `SheepShaver/src/Unix/SheepShaver`, `sha256=86fae0c5e1b07011eb5613d378ee053f6c0687f3fc554d92e4af14d54c3ebb8b`, `binary_build_id=macho-loaded-v1:721578649eaf64fe3bdce0ee9463d9eff9811728bff8e32769d2e57b23acf6d7`.
 - **Branch-tip gates (`VERIFIED`):** `tools/gates.sh task-observer` (`15/15 PASS`, exit `0`, 25m55s, incl. `e2e-test (offline)` 5,281 passed / 28 skipped and `e2e-test (host integration)` 33 passed), plain `make -C SheepShaver test-jit` (exit `0`, `1512/1512` `run.sh`, `1512/1512` `run-icount.sh` with 5 declared non-Round-2 exclusions, `74/74` codegen goldens, `11/11` switch toggles in `run-r1-r2-switches.py`, `1037/1037` `run-xlate-fast-hit.py`), `sheep doctor` (`READY.`), `check_claim_references.py`, and `env_inventory.py check` / `check-generated` (1,080 in-scope `NS_*` controls).

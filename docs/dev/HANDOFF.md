@@ -1,14 +1,14 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: bb2fae126a0cf8351965eee0b4767b23a92cc7b7 -->
+<!-- RIGHT-NOW-VERIFIED-AT: 3a852b0d669da16da022b181e4d24f4a8ce0869e -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> and Round 2 AArch64 JIT optimizations are verified through `bb2fae126a`.
+> and Round 2 AArch64 JIT optimizations are verified through `3a852b0d`.
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline bb2fae126a0cf8351965eee0b4767b23a92cc7b7..origin/main
+> git fetch && git log --oneline 3a852b0d669da16da022b181e4d24f4a8ce0869e..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
