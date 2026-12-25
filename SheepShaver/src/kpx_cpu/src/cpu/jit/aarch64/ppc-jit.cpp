@@ -3960,33 +3960,24 @@ void emit_epilogue_with_pc(JitCompilerState &jit, uint32_t next_pc,int passive_t
 	if (s_arena_pin_active &&
 	    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_POST_LDP_STORE, 1))
 		emit_arena_pin_flush(jit, true);
+	if (s_r1r2_pin_active)
+		emit_r1r2_pin_flush(jit);
+	a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
+	a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
+	a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (s_r1r2_pin_active && xl_cross_patch_loc) {
 		/* Preserve patch_loc + JIT_XL_CROSS_LIT_WORDS (9 words) for emit_xl_cross_chain_tail:
-		 * emit 2 pin stores + 3 LDPs + B after_lit (6 words: +1..+6), let cross tail place
-		 * slow(+7)/B(+8)/lit(+9), then finish the remaining 2 LDPs + RET. */
-		emit_r1r2_pin_flush(jit);
-		a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
-		a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
-		a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
+		 * 2 pin stores + 3 LDPs + B after_lit sit at +1..+6; cross tail places
+		 * slow(+7)/B(+8)/lit(+9), then B lands on the shared bottom tail (2 LDPs + RET). */
 		uint32_t *to_epilogue_end = jit.emit.code_ptr;
 		emit32(jit, 0); /* B after_xl_cross_tail */
 		emit_xl_cross_chain_tail(jit, xl_cross, xl_cross_patch_loc, xl_cross_key);
 		xl_cross_patch_loc = NULL;
 		const int32_t end_off = (int32_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)to_epilogue_end);
 		*to_epilogue_end = 0x14000000u | (((uint32_t)end_off >> 2) & 0x03ffffffu);
-		a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
-		gs_r24_set(jit, GS_R24_FIXED_REGS);
-		a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
-		a64_ret(jit.emit);
-		return;
 	}
 #endif
-	if (s_r1r2_pin_active)
-		emit_r1r2_pin_flush(jit);
-	a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
-	a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
-	a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
 	a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
 	gs_r24_set(jit, GS_R24_FIXED_REGS);
 	a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
