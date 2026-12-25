@@ -1158,16 +1158,23 @@ gates_e2e_offline_scope() {
 # Standalone host C++/tooling targets and non-gate docs cannot alter emulator
 # CPU/MMU/ROM/machine code, SheepStation, or SheepShaver/Makefile, so host-cpp
 # validates doc/lint/catalogue/unit gates without building SheepShaver.
-# Deliberate bounds: admits ONLY sheepssl/, vde reconnect/peer, guest-tools
-# launcher/disc scripts, mk/host-tools.mk, and non-gate docs (never addresses.tsv
-# and never any registered observer surface or SheepShaver/Makefile).
+# Unix/configure.ac always includes SheepSSL policy and can build the bridge
+# and patched dependencies. Only admit the unit script, its tests and fixtures
+# so new production sources default to task. ether_unix.cpp likewise includes
+# vde_reconnect.h, even though its standalone test is eligible here.
 _gates_is_host_cpp_path() {
     [[ "$1" == "docs/newworld-boot/addresses.tsv" ]] && return 1
     case "$1" in
         SheepShaver/tools/test-vde-*/*) return 1 ;;
-        SheepShaver/src/sheepssl/*|\
+        SheepShaver/src/sheepssl/fixtures/*|\
+        SheepShaver/src/sheepssl/sheepssl-unit-test.sh|\
+        SheepShaver/src/sheepssl/sheepssl_test.cpp|\
+        SheepShaver/src/sheepssl/sheepssl_css_test.cpp|\
+        SheepShaver/src/sheepssl/sheepssl_html_test.cpp|\
+        SheepShaver/src/sheepssl/sheepssl_http_test.cpp|\
+        SheepShaver/src/sheepssl/sheepssl_image_test.cpp|\
+        SheepShaver/src/sheepssl/sheepssl_simplify_test.cpp|\
         SheepShaver/src/Unix/vde_reconnect_test.cpp|\
-        SheepShaver/src/Unix/vde_reconnect.h|\
         SheepShaver/tools/core/vde-guest-peer.cpp|\
         SheepShaver/tools/tests/test-vde-*.sh|\
         SheepShaver/tools/guest-tools-launcher/*|\
@@ -1922,7 +1929,7 @@ fi
 
 # ---- host-cpp tier (standalone host C++/tooling targets; NO build-ss, NO boot) -
 gates_host_cpp_env_catalogue_parity() {
-    (cd "$NS_DIR/tools" && python3 -m unittest -v test_env_catalogue_parity)
+    (cd "$NS_DIR/tools/tests" && python3 -m unittest -v test_env_catalogue_parity)
 }
 if [[ "$TIER" == "host-cpp" ]]; then
     run_gate "doc gates (links + conflicts + claim references)" none gates_run_doc_gates --with-test-refs \
