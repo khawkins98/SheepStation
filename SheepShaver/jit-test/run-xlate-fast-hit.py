@@ -117,20 +117,21 @@ assert rc == 0, (rc, text[-3000:])
 m = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text)
 assert m and m.group(1) == m.group(2) and m.group(3) == '0', (m and m.group(0), text[-3000:])
 assert '[JIT-XLFH-SELFTEST] PASS\n' in text, ([l for l in text.splitlines() if 'FAIL' in l], text[-3000:])
-seg_rc, seg_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1'})
-(out / 'segmented.log').write_text(seg_text)
 for ro in (0, 1):
-    assert f'case=segmented ro={ro} PASS' in seg_text, (ro, out, seg_text[-1500:])
-assert "case=segmented-load-fault PASS" in seg_text, (out, seg_text[-1500:])
+    assert f'case=segmented ro={ro} PASS' in text, (ro, out, text[-1500:])
+assert "case=segmented-load-fault PASS" in text, (out, text[-1500:])
 for iteration in (5, 6):
-    assert f'case=segmented-poll iter={iteration} PASS' in seg_text, (iteration, out, seg_text[-1500:])
+    assert f'case=segmented-poll iter={iteration} PASS' in text, (iteration, out, text[-1500:])
+assert '[JIT-SIGNED-UPDATE]' not in text, (out, text[-1500:])
+seg_rc, seg_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '0'})
+(out / 'segmented-off.log').write_text(seg_text)
 assert seg_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in seg_text, (out, seg_rc, [l for l in seg_text.splitlines() if 'FAIL' in l], seg_text[-3000:])
-update_rc, update_text = run({'NS_JIT_SELF_LOOP_SEGMENTED': '1', 'NS_JIT_SIGNED_UPDATE_DIRECT': '1'})
-(out / 'signed-update.log').write_text(update_text)
-assert '[JIT-SIGNED-UPDATE] direct=1' in update_text and '[JIT-SIGNED-UPDATE]' not in text
+update_rc, update_text = run({'NS_JIT_SIGNED_UPDATE_DIRECT': '0'})
+(out / 'signed-update-off.log').write_text(update_text)
+assert '[JIT-SIGNED-UPDATE] direct=0' in update_text
 for indexed in (0, 1):
     pattern = rf'case=update-fault indexed={indexed} PASS .* digest=([0-9a-f]{{16}})'
-    baseline = re.findall(pattern, seg_text)
+    baseline = re.findall(pattern, text)
     assert len(baseline) == 1 and baseline == re.findall(pattern, update_text), (indexed, out)
 assert update_rc == 0 and '[JIT-XLFH-SELFTEST] PASS\n' in update_text, (out, update_rc, [l for l in update_text.splitlines() if 'FAIL' in l], update_text[-3000:])
 if a.wp3_arena_census:
@@ -537,4 +538,39 @@ for env, want in (({}, '1'), ({'NS_XLATE_CTLB_4WAY': '0'}, '0'), ({'NS_XLATE_CTL
     assert f'[XL-CTLB-4WAY] armed={want} (NS_XLATE_CTLB_4WAY, #36; {src_word})' in t, (env, t[-2000:])
     assert f'ctlb_4way={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
 print('xlate-fast-hit ctlb-4way: PASS (default armed=1, =0 armed=0, =1 armed=1)')
+
+# 17. Regression: NS_JIT_EXIT_CENSUS=1 must run XLATE cold tails without TBZ imm14 overflow
+rc_cen, text_cen = run({'NS_JIT_EXIT_CENSUS': '1'})
+(out / 'exit-census-fixture.log').write_text(text_cen)
+m_cen = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_cen)
+assert rc_cen == 0 and m_cen and m_cen.group(1) == m_cen.group(2) and m_cen.group(3) == '0', (rc_cen, text_cen[-2000:])
+assert '[JIT-EXIT-CENSUS] summary ' in text_cen, text_cen[-2000:]
+# Dense block with FP/VFP + dirty GPR/FPR/VR + seq-span + 64 XLATE loads (reproduces pre-fix TBZ imm14 abort)
+census_hex = [
+    f'{(63 << 26) | (0 << 21) | (1 << 16) | (2 << 11) | (21 << 1):08x}',  # fadd f0,f1,f2
+    f'{(4 << 26) | (0 << 21) | (1 << 16) | (2 << 11) | 10:08x}',          # vaddfp v0,v1,v2
+]
+census_hex += [f'{(14 << 26) | (r << 21) | (0 << 16) | (r & 0xffff):08x}' for r in range(8, 16)]
+census_hex += [f'{(63 << 26) | (f << 21) | (0 << 16) | (f << 11) | (72 << 1):08x}' for f in range(1, 9)]
+census_hex += [f'{(4 << 26) | (v << 21) | (1 << 16) | 908:08x}' for v in range(1, 17)]
+for i in range(10):
+    census_hex.append(f'{(32 << 26) | (16 << 21) | (4 << 16) | ((i * 16) & 0xffff):08x}')
+    census_hex.append(f'{(32 << 26) | (17 << 21) | (4 << 16) | ((i * 16 + 4) & 0xffff):08x}')
+    census_hex.append(f'{(14 << 26) | (4 << 21) | (4 << 16) | 32:08x}')
+for i in range(64):
+    rd = 18 + (i % 6)
+    ra = 5 if (i % 2 == 0) else 6
+    census_hex.append(f'{(32 << 26) | (rd << 21) | (ra << 16) | ((i * 4) & 0xffff):08x}')
+census_hex.append('4e800020')
+q_cen = subprocess.run(
+    [str(binary), '--config', str(prefs)],
+    env={**clean, 'NS_TEST_HEX': ' '.join(census_hex), 'NS_TEST_JIT': '1',
+         'NS_TEST_JIT_CODEGEN_ONLY': 'xlate', 'NS_JIT_EXIT_CENSUS': '1',
+         'NS_JIT_DUMP_ARM64': '0x10004000'},
+    capture_output=True, text=True, timeout=120,
+)
+t_cen = q_cen.stdout + q_cen.stderr
+(out / 'exit-census-tbz.log').write_text(t_cen)
+assert q_cen.returncode == 0 and '[JIT-DUMP-ARM64]' in t_cen and '[JIT-EXIT-CENSUS] summary ' in t_cen, (q_cen.returncode, t_cen[-2000:])
+print(f'xlate-fast-hit exit-census-tbz: PASS ({m_cen.group(1)} fixture cases + dense TBZ-limit xlate block)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')

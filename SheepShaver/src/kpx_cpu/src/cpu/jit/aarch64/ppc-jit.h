@@ -151,6 +151,8 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 stage 2, NS_TEST_JIT_INDIRECT_LOOKUP=1 */
 bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #36 Wave 2, NS_TEST_JIT_RAS_EDGE=1 */
+bool ppc_jit_aarch64_test_pin_r1_r2(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* Track B2, NS_TEST_JIT_PIN_R1_R2=1 */
 bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 step 3a, NS_TEST_JIT_GUEST_CLOCK_LATCH=1 */
 bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_registers *regs,
@@ -387,6 +389,8 @@ uint32_t ppc_jit_routing_bound_word();
 void ppc_jit_routing_bound_run(uint32_t pc,const uint8_t *ram,size_t size,
     newsheep::nkdr::internal::GuestInstructionJitLiveSession *session);
 bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *regs,
+    void (*interp_one)(void *ctx, uint32_t op, uint32_t pc), void *interp_ctx);
+bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_registers *regs,
     void (*interp_one)(void *ctx, uint32_t op, uint32_t pc), void *interp_ctx);
 
 #endif /* __aarch64__ */

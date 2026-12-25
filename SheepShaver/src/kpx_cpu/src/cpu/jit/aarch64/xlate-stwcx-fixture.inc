@@ -331,6 +331,50 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 		check_case(match ? "rw-fill-branch-match-so1" : "rw-skip-branch-mismatch-so1", ok, detail);
 	}
 
+	/* Red-Team Defect #2: under guest_dsi_live_route_enabled(), NS_JIT_REV_CANCEL
+	 * MUST stay disabled so (lwz|lwzu)+(stw|stwu) never silently vaporize or store
+	 * byte-reversed stale rT. */
+	{
+		bool rc_guard_ok = true;
+		const uint32_t CODE_RC = base + 0x7500u;
+		struct { uint32_t op0, op1; uint32_t src_off, dst_off; uint32_t exp_r3, exp_r4; const char *name; } rc_cases[3] = {
+			{ 0x80a30000u, 0x90a40000u, 0u, 4u, EA,      EA + 4u, "lwz+stw"  },
+			{ 0x80a30000u, 0x94a40004u, 0u, 0u, EA,      EA + 4u, "lwz+stwu" },
+			{ 0x84a30004u, 0x90a40000u, 4u, 8u, EA + 4u, EA + 8u, "lwzu+stw" },
+		};
+		for (int ci = 0; ci < 3; ++ci) {
+			const uint32_t case_pc = CODE_RC + (uint32_t)ci * 0x40u;
+			put_ram(case_pc + 0u,  rc_cases[ci].op0);
+			put_ram(case_pc + 4u,  rc_cases[ci].op1);
+			put_ram(case_pc + 8u,  0x38a01234u); /* li r5, 0x1234 (kills r5) */
+			put_ram(case_pc + 12u, BLR);
+			h->inv_cache(h->ctx);
+			h->set_pte_rw(h->ctx, true);
+			raw[PPCR_GPR(3) / 4] = EA;
+			raw[PPCR_GPR(4) / 4] = EA + rc_cases[ci].dst_off;
+			raw[PPCR_GPR(5) / 4] = 0xdeadbeefu;
+			raw[PPCR_LR / 4] = SENTINEL;
+			raw[PPCR_PC / 4] = case_pc;
+			raw[PPCR_MSR / 4] = 0x00000010u;
+			h->clear_fault_regs(h->ctx);
+			put_low(PA + rc_cases[ci].src_off, 0x11223344u);
+			put_low(PA + ((ci == 1) ? 4u : rc_cases[ci].dst_off), 0u);
+			const uint64_t p0 = s_rev_cancel_pairs;
+			h->exec(h->ctx, case_pc);
+			const uint32_t got_mem = get_low(PA + ((ci == 1) ? 4u : rc_cases[ci].dst_off));
+			const bool ok = (s_rev_cancel_pairs == p0) && (got_mem == 0x11223344u) &&
+			                (raw[PPCR_GPR(5) / 4] == 0x1234u) &&
+			                (raw[PPCR_GPR(3) / 4] == rc_cases[ci].exp_r3) &&
+			                (raw[PPCR_GPR(4) / 4] == rc_cases[ci].exp_r4);
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] rev_cancel_dsi_%s=%s (pairs=%llu mem=%08x r5=%08x r3=%08x r4=%08x)\n",
+			        rc_cases[ci].name, ok ? "PASS" : "FAIL",
+			        (unsigned long long)(s_rev_cancel_pairs - p0),
+			        got_mem, raw[PPCR_GPR(5) / 4], raw[PPCR_GPR(3) / 4], raw[PPCR_GPR(4) / 4]);
+			if (!ok) rc_guard_ok = false;
+		}
+		if (!rc_guard_ok) return false;
+	}
+
 	ns_xlate_jit_test_data = NULL;
 	fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] summary pass=%d fail=%d\n", n_pass, n_fail);
 	return n_fail == 0 && n_pass == 11;

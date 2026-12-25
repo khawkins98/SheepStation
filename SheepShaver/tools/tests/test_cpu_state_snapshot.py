@@ -284,13 +284,15 @@ static uint32_t code[128];
 struct A64EmitContext { uint32_t *code_ptr; };
 struct JitCompilerState { A64EmitContext emit; };
 static bool armed;
-static bool jit_profile_enabled=false, s_sfx_queue_probe_enabled=false, s_arena_pin_active=false;
+static bool jit_profile_enabled=false, s_sfx_queue_probe_enabled=false, s_arena_pin_active=false, s_r1r2_pin_active=false;
 static const unsigned RTMP0=9, RSTATE=20, PPCR_SPCFLAGS=1056, PPCR_PC=0;
 static const uint32_t NS_NK_INTEGRITY_LIVE_BEGIN=0x12345678;
 static void emit32(JitCompilerState &jit, uint32_t x) { *jit.emit.code_ptr++=x; }
 static bool pc_sample_enabled() { return false; }
 static void emit_pc_sample(JitCompilerState &, uint32_t) {}
 static void emit_arena_pin_flush(JitCompilerState &, bool = true) {}
+static void emit_r1r2_pin_flush(JitCompilerState &) {}
+static void emit_r1r2_pin_preload(JitCompilerState &) {}
 static void emit_fgap_count(JitCompilerState &, unsigned) {}  // #2967 census codegen; default off emits nothing
 static void a64_ldr_w_imm(A64EmitContext &emit, unsigned rt,unsigned rn,unsigned off) { *emit.code_ptr++ = (0xb9400000 | ((off/4)<<10) | (rn<<5) | rt); }
 static void a64_str_w_imm(A64EmitContext &emit, unsigned rt,unsigned rn,unsigned off) { *emit.code_ptr++ = (0xb9000000 | ((off/4)<<10) | (rn<<5) | rt); }

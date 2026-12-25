@@ -601,9 +601,10 @@ def main():
         name = f"segmented threshold={threshold} mode={mode} pressure={pressure} clobber={clobber} alias={aliased_load}"
         assert_parity(name, ref, got, [f"r{i}" for i in [*range(4, 16), 22, 25, 26]] + ["cr"])
         report = parse_report(log)
-        if mode != "1" and " segmented=" in log:
+        enabled = (mode != "0")
+        if not enabled and " segmented=" in log:
             raise AssertionError(f"{name}: unexpected segmented policy")
-        expected = int(mode == "1" and not pressure)
+        expected = int(enabled and not pressure)
         if expected:
             # Both signed LT tests exit on GE. A CR reload plus TST/bit
             # branch would lose one or both direct B.GE instructions.
@@ -616,7 +617,7 @@ def main():
             fused = sum((w & 0xFF00001F) == 0x5400000A for w in code)
             if fused != (1 if clobber else 2):
                 raise AssertionError(f"{name}: unexpected fused B.GE count {fused}")
-        if report["diamond"] != expected or (mode == "1" and f" segmented={expected}" not in log):
+        if report["diamond"] != expected or (enabled and f" segmented={expected}" not in log):
             raise AssertionError(f"{name}: unexpected admission {report}")
         passed += 1
 
@@ -688,20 +689,25 @@ def main():
         body += [lhaux if indexed else lhau(7, 25, 2), addi(16, 7, 1)]
         words, lpc = build_split_program(setup, body)
         ref, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
-        for mode in ("0", "01", "1"):
+        for mode in ("0", "01", "1", None):
             got, log = run_prog(binary, prefs, home, words, lpc,
-                                extra_env={"NS_JIT_SIGNED_UPDATE_DIRECT": mode})
+                                extra_env={} if mode is None else {"NS_JIT_SIGNED_UPDATE_DIRECT": mode})
             name = f"signed update indexed={indexed} value={value} mode={mode}"
             assert_parity(name, ref, got, [f"r{i}" for i in range(7, 17)] + ["r25", "cr", "xer"])
             code = dump_arm64_words(log, lpc)
             targets = [w & 31 for w in code if (w & ~31) == 0x13003C20]
             if int(got["r25"], 16) != DATA_BASE + 2 or int(got["r7"], 16) != (value & 0xFFFFFFFF):
                 raise AssertionError(f"{name}: incorrect base update or sign extension")
+            direct = (mode != "0")
             if mode == "0":
                 baseline_size = len(code)
-            if (len(targets) != 1 or targets[0] not in (range(21, 29) if mode == "1" else (1,))
-                    or len(code) != baseline_size - int(mode == "1")):
+            if (len(targets) != 1 or targets[0] not in (range(21, 29) if direct else (1,))
+                    or len(code) != baseline_size - int(direct)):
                 raise AssertionError(f"{name}: unexpected SXTH destinations {targets}, size {len(code)}")
+            if direct and "[JIT-SIGNED-UPDATE]" in log:
+                raise AssertionError(f"{name}: unexpected marker when direct=1")
+            if not direct and "[JIT-SIGNED-UPDATE] direct=0" not in log:
+                raise AssertionError(f"{name}: missing rollback marker direct=0")
             passed += 1
 
     # 13. Speedometer CPU bubble-sort diamond shape (lhau + lhau + cmpw + ble -> bdnz + swap sthu)

@@ -1,9 +1,14 @@
 # Optimization status for release review
 
-**1.0 recommendation, reviewed 2026-12-20.** Keep all five tracked switches off.
-[PR #150](https://github.com/khawkins98/SheepStation/pull/150) added three JIT switches
-alongside two existing Metal switches. Of the five, two are candidates, two are experimental and
-one is parked. Ordered Metal chaining still has a switch, so it counts once.
+**1.0 recommendation, reviewed 2026-12-25.** Keep the four remaining opt-in switches off
+(`NS_XLATE_CROSS_PAGE_CCMP`, `NS_JIT_PIN_R1_R2`, `NS_M18_RAGE128PS_3D_ASYNC`, and
+`NS_M18_RAGE128PS_3D_ASYNC_CHAIN`). In Round 2 (`perf/jit-round2`, `b1daca9ec` / binary
+`7b03bd5e`; quiet-host A/B measured on prior `bb2fae126a` / `86fae0c5`), the two former [PR #150](https://github.com/khawkins98/SheepStation/pull/150)
+candidates (`NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`) and new
+`NS_JIT_REV_CANCEL` moved to **Default** (with `=0` rollback), while `NS_JIT_PIN_R1_R2`
+entered as **Experimental** (default off, `=1` opt-in). Of the four tracked off-by-default
+switches, three are experimental and one is parked. Ordered Metal chaining still has a
+switch, so it counts once.
 
 This register covers the AArch64 JIT and Rage128Ps Metal experiments reviewed for
 Mac OS 9.2.2 on Apple silicon. It excludes diagnostics, compatibility settings and
@@ -12,15 +17,14 @@ covers the wider set of controls. [Published benchmarks](../BENCHMARKS.md) have 
 
 ## Opt-in decisions
 
-All rows below were assessed on **2026-12-20**. The first two are the next default
-decisions. Use one switch at a time unless testing an interaction. For each of these
-five switches, unset it and restart to restore the current default.
+All rows below were assessed on **2026-12-25** (Metal rows unchanged since 2026-12-20).
+Use one switch at a time unless testing an interaction. For each of these four switches,
+unset it and restart to restore the current default.
 
 | Optimization and source | State and default | Best evidence | What would change the decision |
 |---|---|---|---|
-| Segmented integer loops [#150](https://github.com/khawkins98/SheepStation/pull/150) | **Candidate**, off. `NS_JIT_SELF_LOOP_SEGMENTED=1` | 25.25% fewer retired host instructions in a 64 million iteration wide loop. A separate quiet Bubble Sort repeat scored 14.7% higher. | Highest priority. Verify interrupt delivery and recovery inside a known segmented guest loop, then confirm ordinary applications hold their results under normal code reuse. |
-| Direct signed update loads [#150](https://github.com/khawkins98/SheepStation/pull/150) | **Candidate**, off. `NS_JIT_SIGNED_UPDATE_DIRECT=1` | One fewer move per completed native load. A fixed pair of loads cut process instructions by 3.80% at 64 million iterations. Photoshop filter counts varied in both directions. | Both signed limits, index aliasing and fault replay passed. Check filter output against an independent pixel reference and repeat with the supported VM-on setup. |
-| Combined translated link checks [#150](https://github.com/khawkins98/SheepStation/pull/150) | **Experimental**, off. `NS_XLATE_CROSS_PAGE_CCMP=1` | Earlier fixed-work prototype used about 2.22% fewer instructions. A successful crossing saves one instruction, but an early key mismatch costs about four extra. | Measure mismatch frequency and net work in representative applications with reuse active. Sieve results changed direction. Keep stale translation and relink tests passing. |
+| Combined translated link checks [#150](https://github.com/khawkins98/SheepStation/pull/150) | **Experimental**, off. `NS_XLATE_CROSS_PAGE_CCMP=1` | `VERIFIED` (2026-12-25, `9.2.2 x v02.28 x Coherent Memory x VM-on`): Phase 1 scout measured **0.286%** (Photoshop 7.0.1, `99.232%` pass) and **0.392%** (Cold Boot, `99.552%` pass) early key-mismatch rates vs `20.0%` break-even. Uninstrumented `n=2` Photoshop lifecycle A/B gave `-0.74%` mean `ri_instructions` (`-1.28%`, `-0.20%`), but exact counter conservation puts net savings at `+63.9M` insns (`0.0086%` of `740B` total), inside the noise floor. Stale `instruments.yaml` anchor fixed (`ppc-jit-mem.cpp:ns_xl_cross_ccmp_enabled`). | Reopen only if an active VM workload demonstrates material (>0.5% repeatable) host work reduction beyond `~458 KB` static code shrink; keep stale-translation and relink tests passing (`run-xl-cross-chain.py` 80/80 PASS). |
+| Non-arena `r1`/`r2` register pinning (`perf/jit-round2`, `bb2fae126a`) | **Experimental**, off. `NS_JIT_PIN_R1_R2=1` | `VERIFIED` (2026-12-25): Phase 1 telemetry (`cb-telem`) measured `7.34B` `r1+r2` RSTATE `LDR`/`STR` ops in CINEBENCH 2003 (`581.5M` Photoshop, `320.6M` Cold Boot). Pinning `r1`->`W6` and `r2`->`W7` kept all 8 RA slots (`x21..x28`), passed `12/12` offline cases (`run-pin-r1-r2.py`), and saved **-6.69%** `ri_instructions` on a 4M x 3-block chain microbenchmark (`540.25M -> 504.09M`). Kept default OFF after quiet-host CINEBENCH 2003 ablation (`dcea4399b7` / `5395a41f`) proved `+5.5 MB` `jcc` code-cache bloat (`83.7 -> 89.2 MB`, `cold_bps 126.3 -> 133.7 B`) and `360 -> 357` (`336` on `jRAM=24M` spill) score regression. | **Round 3 reopen path:** avoid unconditional prologue/cold-tail `W6`/`W7` emit in blocks that never touch `r1`/`r2`, or cross via `emit_ilk_ram_stub` / `chain_code` without inflating every XLATE cold exit (`+7.4 B/site`), then re-verify quiet-host CINEBENCH 2003 with zero code-cache bloat. |
 | Asynchronous Metal submission [archive PR #894](https://github.com/khawkins98/NewSheep/pull/894) | **Experimental**, off. `NS_M18_RAGE128PS_3D_ASYNC=1` | No qualified gain for async alone. Earlier identical-setting trials failed pacing or load-balance checks. No CPU-work reduction established. | Requires the combined queue on a supported renderer. With chaining off, first establish repeatable pacing, then compare CPU work and viewport updates with every batch retired, no fallback and matching output. |
 | Ordered Metal chaining [archive PR #955](https://github.com/khawkins98/NewSheep/pull/955) | **Parked**, off. `NS_M18_RAGE128PS_3D_ASYNC_CHAIN=1` also requires async submission. | Deus Ex median updates per second fell 3.97% in the August 2026 comparison. Pair directions varied. No CPU-work reduction established. | Reopen only if submission stalls are measured again. Hold async on, check ordered replay and complete queue drainage, then require a reproducible net benefit. |
 
@@ -33,10 +37,11 @@ verdict. `NS_JIT_DUMP_ARM64` disables reuse and changes the default block pool f
 ## Previous decisions
 
 These examples keep historical experiments out of the opt-in count. Last checked
-2026-12-20. A default still requires eligible guest code or hardware.
+2026-12-25. A default still requires eligible guest code or hardware.
 
 | Optimization | State and control | Reason to retain or revisit |
 |---|---|---|
+| Round 2 AArch64 JIT optimizations & promotions (`perf/jit-round2`, `b1daca9ec` / `7b03bd5e`) | **Default**, `NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`, `NS_JIT_REV_CANCEL` (`=0` rolls each back) | `VERIFIED` 2026-12-25 (`tools/gates.sh task-observer` 15/15 PASS via `/tmp/gates.t9qvST/invocation.json`, plain `make test-jit` `1512/1512`, `run-r1-r2-switches.py` 11/11 switch toggles, `check_claim_references.py`, `env_inventory.py`). Promoted `NS_JIT_SELF_LOOP_SEGMENTED` (`-40.70%` `seg-pure-14gpr`, `-35.76%` `seg-mem-12gpr` `ri_instructions`, `segmented-poll iter=5/6` interrupt recovery PASS, Photoshop Unsharp Mask VM-on bit-exact `dst_sha`), promoted `NS_JIT_SIGNED_UPDATE_DIRECT` (`-2.53%` `ri_instructions` on 8M `lhau`+`lhaux`, `107/107` `run-ea-wrap.py`, Photoshop VM-on bit-exact `dst_sha`), and added `NS_JIT_REV_CANCEL` (scalar dead-`rT` `lwz/lwzu + stw/stwu` `REV` cancellation + `XlColdEntry` slow-exit swap + `k_def` load DSI `0xffu` reload/`REV`/`STR` fixup + live-route/`cold_flush=0`/fail-closed `compile_one` guards; `-6.14%` to `-6.18%` / `31.96-32.15 insns/iter` on 2M copy loop, `drop_slow_rev` mutant RED 9/9, `run-xlate-stwcx.py` 4 arms x 11 cases + `rev_cancel_dsi_*` PASS). Also fixed `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow (`!jit_exit_census_armed()` in `xl_cold_entry_max_bytes()`) and closed Track C (`#179`, all 9 `mulli` shapes + `divwo`/`addmeo`/`subfzeo`). Quiet-host `9.2.2 x v02.28 x Coherent Memory x VM-on` `n=2` `C,T,C,T` A/B on prior binary `86fae0c5` (`bb2fae126a`, before the zero-hot-path cold-exit/live-route safety fix in `b1daca9ec`; `12/12` `verdict=PASS shutdown=clean dserr=clean fastpath=LIVE`, `load5=1.94..2.90`): Cold Boot `-0.76%` (`-2.20B`), Photoshop 7.0.1 Unsharp Mask `-0.43%` (`-5.40B`, `-2.80%` launch, bit-exact `dst_sha`), CINEBENCH 2003 `-0.49%` render (`-10.25B`) / `-0.50%` total (`-12.62B`, bit-exact `castle_crop_sha256`). MacBench 5 (`MacBench5.toast` staged at `/Users/Shared/macemu/MacBench5.toast`, `sha256=b1bcb5f0...`) and Speedometer `v02.28` VM-on remain `UNMEASURED`; see [DOOM-CPU-JIT-OPTIMIZATIONS.md](DOOM-CPU-JIT-OPTIMIZATIONS.md). |
 | High-VA translated decode-cache handoff [#153](https://github.com/khawkins98/SheepStation/pull/153) | **Default**, `NS_JIT_XLATE_HIGH_VA_HANDOFF` | Reviewed 2026-12-20. Hands VM-on CFM code mapped above `RAMSize` (`< NS_XL_RAM_PC_LIMIT`, `0x50000000`) from `skip_jit` back to `pdi_execute` after `SheepMem` thunk returns with deferred decode-cache gating (zero extra C-TLB walks or duplicate `block_info` allocations). Interleaved `n=2` VM-on checks (`ROM v02.28`) cut `SimpleText` lifecycle `dcache{ir1_hits}` by 53.8% (`63,577` to `29,372.5`) and `ir1_blocks_decoded` by 82.7% (`4,736` to `818.5`); paired with SheepStation Display Hosted OpenGL, `Quake III demo001` (`640x480x32`, VM on) rose from `31.25` to `139.9` FPS while cutting `ir1_hits` by 88.4% (`374.5M` to `43.5M`), `tlb{hits_rw}` by 90.7% (`1.153B` to `106.9M`), and `ir1_blocks_decoded` by 97.7% (`28,076` to `635.5`). Scoped strictly to armed XLATE; keep `=0` rollback and `jit-test/run-xl-high-va-handoff.py` green. |
 | Round 1 Doom-inspired JIT instruction-count opts [#167](https://github.com/khawkins98/SheepStation/pull/167) | **Default**, `NS_JIT_SEQ_SPAN_EXT`, `NS_JIT_SELF_LOOP_SINK_CR`, `NS_JIT_FUSE_IMM32`, `NS_JIT_IMM32_LO0_OPT`, `NS_JIT_ARENA_LIVE_NZCV`, `NS_JIT_LOAD_DIRECT_DEST`, `NS_JIT_MULLI_STRENGTH` (`=0` rolls each back) | Reviewed 2026-12-22. Extended XLATE coalescing (`-49.3%` to `-67.2%` DR=1 RMW/update loops; `+19.5%` probes saved in 9.2.2 VM-on Photoshop lifecycle), self-loop CR write sinking (`-9` insns/iter; `sink_cr=77`), `lis+ori`/`lis+addi` fusion (`-32.5%`), 1-insn `imm32` `lo16==0`, arena live-NZCV `bclr`/`bcctr`, direct-dest integer loads (`lhau`/`lhaux` stays owned by `NS_JIT_SIGNED_UPDATE_DIRECT`), and `mulli` strength reduction. Speedometer 4.02 Benchmark Mix rose `+3.1%` to `+12.9%` conservative floor (`+7.4%` Benchmark Average); see [DOOM-CPU-JIT-OPTIMIZATIONS.md](DOOM-CPU-JIT-OPTIMIZATIONS.md). |
 | Persistent diamond loops [#94](https://github.com/khawkins98/SheepStation/pull/94) | **Default**, `NS_JIT_SELF_LOOP_DIAMOND` | Already retains values for loops that fit. Segmentation above addresses wider loops. |
@@ -44,7 +49,14 @@ These examples keep historical experiments out of the opt-in count. Last checked
 | Paired time-base reads [#115](https://github.com/khawkins98/SheepStation/pull/115) | **Default**, `NS_JIT_MFTB_PAIR` | Shares work across eligible reads. Preserve clock and interrupt behavior when revisiting. |
 | Combined Metal queue [archive PR #894](https://github.com/khawkins98/NewSheep/pull/894) | **Default** on eligible Metal configurations, `NS_M18_RAGE128PS_3D_DEFER` | Median viewport updates rose from 4.25 to 5.84 per second in the original comparison. Async submission was a separate treatment. |
 
-**Parked without a current switch.** The [#150 audit](https://github.com/khawkins98/SheepStation/pull/150)
+**Parked or dropped without a current switch.**
+- **Round 2 parked (`VERIFIED`, 2026-12-25):**
+  - *Unlock `NS_JIT_SELF_LOOP_SINK_CR` on XLATE memory loops (Track B1):* `147.0M` CINEBENCH iters (`21.6%` SL) and `18.4M` Photoshop iters (`45.1%` SL) are refused solely by `mem_side_exit`, but `98.0%` (CB) / `87.1%` (PS) are `mem_before_cr` with an iter-0 `NZCV` hazard; the iter-0-safe `mem_after_cr` subset is only `2.0%` (`~0.002%` host insns). Reopen only with iter-0 peeling or safe CR state tracking.
+  - *Superblock / Trace compilation (Track B4b):* `23.54B` non-loop conditional `bc` sites in CINEBENCH 2003; parked for Round 3+ due to `icbi` partial invalidation, `TBZ` reach, and multi-PC snapshot complexity.
+- **Round 2 dropped (`VERIFIED`, 2026-12-25):**
+  - *16.16 `FixMul` quad fusion (Track B4a):* `0` matched `mulhw+mullw+srwi+rlwimi` quads across Cold Boot, Photoshop 7.0.1, and CINEBENCH 2003.
+  - *64-bit `LDR X`/`STR X` copy pairing (Track B3 subset):* only `2.08M` contiguous pairs in CINEBENCH 2003, `1.43M` in Photoshop 7.0.1, and `526k` in Cold Boot (scalar dead-`rT` `NS_JIT_REV_CANCEL` shipped instead).
+- **Earlier #150 parked notes:** The [#150 audit](https://github.com/khawkins98/SheepStation/pull/150)
 found more retired instructions with one-register forwarding in all four paired
 Sieve comparisons. Reopen with a simpler entry design. The larger translation table
 regressed Photoshop CPU time and MacBench graphics. Reopen with evidence of capacity
