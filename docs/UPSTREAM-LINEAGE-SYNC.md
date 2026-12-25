@@ -2,7 +2,7 @@
 
 > Looking for who to thank? See [`CREDITS.md`](../CREDITS.md). This page is the maintainers' research log.
 
-**2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
+[December 25 ecosystem inventory](#ecosystem-inventory-2026-12-25) · **2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
 
 **Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
 **Previous survey base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
@@ -662,6 +662,54 @@ It did not exercise a live Japanese Finder or demonstrate data loss.
   the old check accepted a one-byte resource change. The new check rejected it and preserved
   the previous disk. An intact resource-only file survived import and export.
 
+### Ecosystem inventory (2026-12-25)
+
+At SheepStation `3665ef0c2`, we followed visible GitHub forks recursively from the five
+[standard roots](#refresh-procedure) plus DingusPPC, Ptolemy, SheepRazor and cat7/macemu-cat7.
+We counted each repository once and excluded SheepStation itself. The December 18 audit
+included a different set of comparison projects, so the difference in totals cannot tell us
+how much the ecosystem grew.
+
+| GitHub metadata | Count |
+|---|---:|
+| Repositories including roots | 484 |
+| Branch names across repositories | 1,745 |
+| Distinct branch tip commits | 799 |
+| Open PRs including 11 drafts | 46 |
+| Closed without a GitHub merge, including 9 marked draft | 104 |
+
+We checked collection totals and inspected selected changes and discussions. This inventory
+does not refresh every licence, compare every branch or establish defects in SheepStation.
+The December 13 registry dates still describe the earlier source reviews.
+
+- **Direct lineage.** cebix and rcarmo defaults still matched the December 13 pins.
+  [kanjitalk755 advanced](https://github.com/kanjitalk755/macemu/compare/78c5a920df...f86d477a7610291a1f6ecbb24faa581f32e9c4f5)
+  through Unix serial, Linux networking and UAE CPU changes. Its two open PRs
+  [#349](https://github.com/kanjitalk755/macemu/pull/349) and
+  [#350](https://github.com/kanjitalk755/macemu/pull/350) target x86-64.
+- **A branch outside the saved list.** In LoetLuemmel/macemu, each of two heads was one
+  commit ahead of `pocketshaver/master`, itself at PocketShaver's `3f0543e649`.
+  [PR #4](https://github.com/LoetLuemmel/macemu/pull/4) targets that branch and reports
+  G4 floating-point rounding results. Compare directed rounding and FPSCR flags with local
+  hardware vectors. The separate [Ethernet reset branch](https://github.com/LoetLuemmel/macemu/commit/6674442ee9fef49cc7fdf302351f540303c56128)
+  suggests testing inbound traffic across Special → Restart. SheepStation already resets
+  host transport in `machine_restart.cpp`. Check guest callbacks across restart before
+  proposing any change.
+- **Replacement PRs.** The closing comments on asvitkine/macemu
+  [#61](https://github.com/asvitkine/macemu/pull/61) and
+  [#64](https://github.com/asvitkine/macemu/pull/64) point to
+  [#66](https://github.com/asvitkine/macemu/pull/66). Its combined JIT work reached
+  [master](https://github.com/asvitkine/macemu/compare/0939d7a3c07f...662c64470716).
+  Count this as one implementation to study.
+- **Retired ref.** SheepRazor's `newworld` branch was absent after
+  [#7 merged into main](https://github.com/ibraud/SheepRazor/pull/7) on December 22.
+  Follow [main at bf28810709](https://github.com/ibraud/SheepRazor/tree/bf28810709dd9e82bd9f2af9c9bc0f727dd8a72f)
+  for boot comparisons. The OpenGL donor pin remains unchanged.
+- **Outside the totals.** Sampling the five non-fork searches in step 3 also surfaced
+  [Ouro Tools](https://github.com/metalsnake-classic-mac-ports/ouro-tools) for shared emulator
+  setup and [Emulator Manager](https://github.com/spc6486/emulator-manager) for touchscreen
+  launch and display recovery. These are host integration references.
+
 ### Future investigations
 
 These are proposed experiments in priority order. The [RC2 results](#rc2-feature-scan-2026-12-18)
@@ -785,6 +833,21 @@ producer/consumer contract, a falsifiable gate and exact provenance.
   linker changes, and legacy Cocoa/Xcode packaging.
 
 ## Refresh procedure
+
+For a single lead, start with [Finding forks and prior work](FORK-ECOSYSTEM.md#finding-forks-and-prior-work).
+The full sweep below is optional for a feature check. The [December 25 inventory](#ecosystem-inventory-2026-12-25)
+lists starting points for a broader search.
+
+| Also check outside macemu | Question to guide the review |
+|---|---|
+| QEMU mac99, OpenBIOS, DingusPPC, OpenPowerMac, PearPC | Which device, firmware or CPU behavior can we independently reproduce? |
+| SheepRazor, Ptolemy, PocketShaver, BeigeBox, mac-phoenix | Which boot, graphics or integration paths work on a comparable guest? |
+| Snow, Granny Smith, Infinite Mac, AppleBridge, UTM, VirtualBuddy | Which peripheral, file exchange, input or lifecycle tests transfer? |
+| Dolphin, Cemu, RPCS3, Xenia, MAME, FEX, Box64 | Which compiler or test techniques fit a current engine question? |
+
+The [December tracker](https://github.com/khawkins98/SheepStation/issues/78) illustrates the
+wider search. When reporting coverage, distinguish projects sampled from networks followed
+recursively and flag anything inaccessible.
 
 Use `cebix`, `kanjitalk755` and `rcarmo` for lineage remotes. The historical tables above use
 `upstream` for the `rcarmo/macemu-jit` remote. See the

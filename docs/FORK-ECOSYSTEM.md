@@ -2,19 +2,34 @@
 
 > Looking for who to thank? See [`CREDITS.md`](../CREDITS.md). This page is a survey of related projects.
 
-_Last full survey: 2026-06-09. **Delta refreshes: 2026-08-11, 2026-12-10, and 2026-12-13** (the
-December 2026 findings and the 2026-12-13 delta & Mac OS 9 renaissance refresh are in
-[`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh));
-see [Survey method & refresh](#survey-method--refresh). Covers the `kanjitalk755/macemu` and
-`cebix/macemu` networks plus non-fork `SheepShaver` / Mac OS 9 siblings for changes relevant to this
-macOS arm64 port._
+## Finding forks and prior work
+
+- **Have we looked at it?** Search this survey and the [ledger](UPSTREAM-LINEAGE-SYNC.md)
+  by owner, project name or feature. Try `git grep -in -e LoetLuemmel -e FPSCR -- docs/FORK-ECOSYSTEM.md docs/UPSTREAM-LINEAGE-SYNC.md CREDITS.md`.
+  Check the newest dated finding for the branch or commit you found. A watchlist entry
+  can predate a new branch. Follow linked issues and PR discussions for the reasoning.
+- **Looking for a fork?** Start with the [fork watchlist](UPSTREAM-LINEAGE-SYNC.md#lateral-macemu-fork-watchlist)
+  or browse [macemu forks](https://github.com/kanjitalk755/macemu/forks). Follow forks of
+  forks, then check **Branches** and **Pull requests**. Include drafts and closed PRs.
+  A closing comment may point to a replacement in another repository.
+- **Looking for an independent variant?** Check the [related projects](UPSTREAM-LINEAGE-SYNC.md#related-project-registry),
+  then search GitHub for [SheepShaver in READMEs](https://github.com/search?q=SheepShaver+in%3Areadme+fork%3Afalse&type=repositories)
+  or [PowerPC Mac emulators](https://github.com/search?q=powerpc+mac+emulator&type=repositories).
+  Check contributors’ other repositories too. Projects like SheepRazor have their own history.
+
+## Previous surveys
+
+The June 9, 2026 survey was refreshed on August 11, December 10 and
+[December 13](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh).
+See [Survey method and refresh](#survey-method--refresh) for coverage and search examples.
 
 For the [RC2 feature scan](UPSTREAM-LINEAGE-SYNC.md#rc2-feature-scan-2026-12-18), see the
 results for guest builds, pointer timing, Chooser printing and Retina displays.
 The [December 18 upstream check](UPSTREAM-LINEAGE-SYNC.md#upstream-changes-since-the-scan-2026-12-18)
 updates selected branch tips. The [recursive branch audit](UPSTREAM-LINEAGE-SYNC.md#branch-and-pull-request-audit-2026-12-18)
 covers older branches, draft PRs and closed work. [Future investigations](UPSTREAM-LINEAGE-SYNC.md#future-investigations)
-lists priorities and pass conditions.
+lists priorities and pass conditions. The [December 25 inventory](UPSTREAM-LINEAGE-SYNC.md#ecosystem-inventory-2026-12-25)
+records the newer branch and PR counts and selected leads.
 
 **Baseline:** “N commits ahead” is against `kanjitalk755/macemu` `master` at 2026-06-06 unless noted.
 **Related docs:**
@@ -606,7 +621,9 @@ repository `pushed_at` is only a discovery hint and can move without source acti
 gh api repos/kanjitalk755/macemu/git/ref/heads/master --jq '.object.sha'
 ```
 
-**How forks were enumerated (completeness sweep):**
+**Historical June commands.** These examples cover two roots and use an old date filter.
+For current coverage follow the [recursive procedure](UPSTREAM-LINEAGE-SYNC.md#refresh-procedure)
+before classifying any repository as a mirror.
 ```bash
 # All forks of both parents (forks-of-forks do NOT appear here):
 gh api --paginate repos/kanjitalk755/macemu/forks --jq '.[]|"\(.full_name)\t\(.pushed_at)\t\(.size)"'
@@ -639,13 +656,10 @@ surfacing `ibraud/SheepRazor`, `chromasystemprofessional/Zac-OS-9`, `mcbridet/Bl
 the fork networks recursively. Use the [refresh procedure](UPSTREAM-LINEAGE-SYNC.md#refresh-procedure)
 for historical branches, contributors, drafts and closed PRs.
 
-**When to refresh.** This is a delta-check, not a from-scratch rebuild: (a) when planning a new
-capability that matches a fork's theme (networking, display, build-system), re-check that fork's
-branch list + ahead/behind; (b) opportunistically every ~1–2 months; (c) whenever the
-[canonical pickup queue](UPSTREAM-LINEAGE-SYNC.md#pickup-queue) empties. On each refresh, bump the
-"Delta refresh" date in the header, re-pin the baseline tip, and reconcile statuses against
-[UPSTREAM-LINEAGE-SYNC](UPSTREAM-LINEAGE-SYNC.md) (the integrated-vs-pending source of truth) so
-the two ledgers do not drift again.
+**When to refresh.** Follow a lead whenever it matters to a feature. A broader look every
+month or two can help when the [pickup queue](UPSTREAM-LINEAGE-SYNC.md#pickup-queue) runs low.
+For a useful finding, add the date, source link and decision to the existing ledger entry
+so the next person can pick up where you left off.
 
 **Provenance note.** Several active forks are AI-assisted (sgtbilge, markymark5127, Cronocide's
 fix commit, jonassvatos's `AI Assistant/*` branches). Per the [attribution policy](#attribution-policy),
