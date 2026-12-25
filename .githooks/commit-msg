@@ -73,7 +73,7 @@ fi
 #     noreply address, is rejected whatever the name says;
 #   - Co-authored-by / Assisted-by / Generated-by are rejected when the NAME (never the
 #     address) holds a vendor word as a whole word, so "Jean-Claude" and gpt@... pass;
-#   - "Generated with Claude Code" is a footer only as a whole line starting a paragraph.
+#   - "Generated with Claude Code" is a footer only as a whole line.
 # This is a deny-list of known vendors, not proof that a message carries no attribution.
 if perl -ne '
 	s/\r?\n\z//;
@@ -98,10 +98,10 @@ else
 	exit 1
 fi
 if perl -0777 -ne '
-	exit 1 if /claude\.ai\/code/i;
+	exit 1 if /claude\.ai\/(?:code|chat|share|new)\b/i;
 	exit 1 if /^[ \t]*claude-session[ \t]*:/im;
 	exit 1 if /generated with \[claude code\]/i;
-	exit 1 if /(?:\A|\n[ \t]*\r?\n)[ \t]*(?:[-*>][ \t]+)?generated with \[?claude code\]?(?:\([^)\n]*\))?\.?[ \t]*\r?(?:\n|\z)/i;
+	exit 1 if /^[ \t]*(?:[-*>][ \t]+)?generated[ \t]+(?:with|by)[ \t]+\[?claude(?:[ \t]+code)?\]?(?:\([^)\n]*\))?\.?[ \t]*\r?$/im;
 ' "$body"; then
 	:
 else
