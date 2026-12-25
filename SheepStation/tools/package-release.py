@@ -795,7 +795,9 @@ def licence_index(packages: list[LicencedPackage], own_dir: str,
         "",
         f"{own_dir}/",
         "  SheepStation and SheepShaver / NewSheep: GNU GPL version 2 or (at your option) any",
-        "  later version. CREDITS.md lists the people behind it.",
+        "  later version (COPYING). CREDITS.md lists the people behind it.",
+        "  The compiled Contents/MacOS/SheepStation launcher uses the later-version",
+        "  option under GNU GPL version 3 (COPYING.GPLv3) for its Apache-2.0 dependencies.",
         "  slirp/COPYRIGHT covers the slirp networking code inside SheepShaver.",
         f"  Source: {source_url}",
         "",
@@ -992,7 +994,7 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
         staged[f"{LICENCE_DIR}/{relative}"] = target
 
     own_dir = "NewSheep"
-    own = {name: repo_root / name for name in ("COPYING", "COPYRIGHT", "CREDITS.md")}
+    own = {name: repo_root / name for name in ("COPYING", "COPYING.GPLv3", "COPYRIGHT", "CREDITS.md")}
     # slirp is compiled into the engine, and its licence asks binary copies to carry this notice.
     own["slirp/COPYRIGHT"] = repo_root / "SheepShaver/src/slirp/COPYRIGHT"
     absent = [str(p) for p in own.values() if not p.is_file()]
@@ -2352,6 +2354,7 @@ def verify_app(app: Path) -> list[str]:
     problems += guest_tools_problems(app)
     problems += entitlement_problems(app)
     verify_targets = [
+        ("unar", ["codesign", "--verify", "--strict", str(contents / "MacOS" / UNAR_NAME)]),
         ("helper", ["codesign", "--verify", "--strict", str(helper_app)]),
         ("outer", ["codesign", "--verify", "--deep", "--strict", str(app)]),
     ]
