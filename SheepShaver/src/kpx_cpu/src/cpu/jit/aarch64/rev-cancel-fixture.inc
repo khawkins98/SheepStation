@@ -315,6 +315,34 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 		record("two_base_lwz_stw_dead", comp && mem_ok && opt_ok, msg);
 	}
 
+	/* Shrink the next admission budget only after a real optimized pair.
+	 * Ordinary lookahead reserves headroom, so padding alone cannot reliably
+	 * place the complete split before the planned overwrite. */
+	if (rev_cancel_on && s_jit_complete_split_blocks == 1) {
+		put_w(CODE, D(32, 5, 3, 0));
+		put_w(CODE + 4, D(36, 5, 4, 0));
+		put_w(CODE + 8, D(14, 5, 0, 0));
+		put_w(CODE + 12, B((int32_t)(DONE - CODE - 12)));
+		put_w(SRC_PG, 0x12345678u);
+		put_w(DST_PG, 0u);
+		seed_regs();
+		raw[PPCR_GPR(3) / 4] = SRC_PG;
+		raw[PPCR_GPR(4) / 4] = DST_PG;
+		raw[PPCR_PC / 4] = CODE;
+		ppc_jit_aarch64_flush();
+		const uint64_t before = s_rev_cancel_pairs;
+		ppc_jit_block blk = {};
+		s_rev_cancel_test_split = true;
+		const bool ok = ppc_jit_aarch64_compile(CODE, ram, size, &blk) && blk.code && blk.complete;
+		s_rev_cancel_test_split = false;
+		if (ok) ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
+		char msg[96];
+		snprintf(msg, sizeof(msg), "r5=%08x pc=%08x", raw[PPCR_GPR(5) / 4], raw[PPCR_PC / 4]);
+		record("complete_byte_split", ok && s_rev_cancel_pairs == before + 1 &&
+		       raw[PPCR_PC / 4] == CODE + 8 && raw[PPCR_GPR(5) / 4] == 0x12345678u &&
+		       get_w(DST_PG) == 0x12345678u, msg);
+	}
+
 	/* Case 2: two-base lwzu+stwu with intervening nop & addi before next lwzu kill */
 	{
 		uint32_t p = CODE;
@@ -833,7 +861,7 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 		}
 	}
 
-	/* Case 8: #3730 / Round-3 boundary regression — xl_can_absorb_ea_wrap() MUST agree
+	/* Case 8: #3730 / Round-3 boundary regression — actual wrap absorption must agree
 	 * with emit_shadow_base() across the exact 12-byte window below 28672 B when
 	 * s_xl_cur_rev_gpr_plus1 > 0 (rev_cancel store or k_def load). Pre-fix, missing
 	 * rev_fix in xl_can_absorb_ea_wrap() caused it to return true while emit_shadow_base()
@@ -902,12 +930,15 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 			if (rev_est != base_est + 12u)
 				boundary_ok = false;
 
-			const size_t deltas[5] = { 16u, 12u, 8u, 4u, 0u };
+			const size_t deltas[] = { 16u, 12u, 8u, 4u, 0u, 16u };
+			const size_t saved_seq_est = s_seq_cold_est_bytes;
 			jit_cache_begin_write();
-			for (size_t di = 0; di < 5 && boundary_ok; ++di) {
+			for (size_t di = 0; di < 6 && boundary_ok; ++di) {
 				const size_t delta = deltas[di];
 				const size_t hot_words = (28672u - 4096u - 2u * base_est - delta) / 4u;
-				const bool expect_defer = (delta > 12u);
+				/* Last case fills exactly the remaining slack with a pending sequence. */
+				s_seq_cold_est_bytes = di == 5 ? 4u : 0u;
+				const bool expect_defer = (delta > 12u + s_seq_cold_est_bytes);
 
 				/* 8a: k_def / load path (emit_guest_ldr_w_rev) */
 				s_xl_cold[0] = {};
@@ -919,8 +950,9 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 				s_xl_cur_op = D(32, 5, 6, 0);
 				s_xl_cur_pc = CODE;
 				bjit.emit.code_ptr = hot0 + hot_words;
-				const bool absorb_ld = xl_can_absorb_ea_wrap(bjit, RTMP0, 4u);
+				const uint64_t before_ld = s_xl_fast_tight_wrap_absorbed;
 				emit_guest_ldr_w_rev(bjit, RTMP1, RTMP0);
+				const bool absorb_ld = s_xl_fast_tight_wrap_absorbed != before_ld;
 				const bool ld_deferred = (s_xl_cold_count == 2);
 				if (absorb_ld != expect_defer || ld_deferred != expect_defer)
 					boundary_ok = false;
@@ -935,14 +967,16 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 				s_xl_cur_op = D(36, 5, 4, 0);
 				s_xl_cur_pc = CODE + 4u;
 				bjit.emit.code_ptr = hot0 + hot_words;
-				const bool absorb_st = xl_can_absorb_ea_wrap(bjit, RTMP0, 4u);
+				const uint64_t before_st = s_xl_fast_tight_wrap_absorbed;
 				emit_guest_str_w(bjit, RTMP1, RTMP0);
+				const bool absorb_st = s_xl_fast_tight_wrap_absorbed != before_st;
 				const bool st_deferred = (s_xl_cold_count == 2);
 				if (absorb_st != expect_defer || st_deferred != expect_defer)
 					boundary_ok = false;
 
 				++deltas_checked;
 			}
+			s_seq_cold_est_bytes = saved_seq_est;
 			jit_cache_end_write_only();
 		}
 
@@ -967,7 +1001,7 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 
 		char bmsg[96];
 		snprintf(bmsg, sizeof(bmsg), "deltas=%zu", deltas_checked);
-		record("ea_wrap_rev_est_12b_boundary", boundary_ok && deltas_checked == 5u, bmsg);
+		record("ea_wrap_rev_est_12b_boundary", boundary_ok && deltas_checked == 6u, bmsg);
 
 		/* 8c: End-to-end 60-pair chained k_def lwz+stw block under XLATE=1 + hot_cold=1 */
 		const uint32_t N_PAIRS = 60u;

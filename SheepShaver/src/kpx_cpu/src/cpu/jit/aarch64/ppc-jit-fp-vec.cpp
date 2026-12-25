@@ -356,6 +356,9 @@ uint64_t s_fp_slow_test_calls = 0;
 extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
                                       double a, double b, double c)
 {
+#if defined(__clang__)
+	_Pragma("STDC FENV_ACCESS ON")
+#endif
 	if (__builtin_expect(s_fp_slow_test_clobber_x12, 0)) {
 		++s_fp_slow_test_calls;
 		__asm__ volatile("mov x12, #0" ::: "x12");
@@ -403,9 +406,6 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 			return d;
 		}
 		if (is_single) {
-#if defined(__clang__)
-			_Pragma("STDC FENV_ACCESS ON")
-#endif
 			float r;
 			bool non_b32 = false;
 			if (jit_fp_exact_finite_binary32(a) &&
@@ -1192,11 +1192,7 @@ void emit_lvx_words(JitCompilerState &jit, int vd)
 			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 			const size_t next_cold_est = xl_cold_entry_max_bytes(jit, s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
-				const size_t hot_span = (s_xl_cold_count > 0)
-				    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
-				    : 0u;
-				if (s_xl_cold_count < XL_COLD_MAX &&
-				    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+				if (s_xl_cold_count < XL_COLD_MAX && xl_cold_fits(jit, next_cold_est)) {
 					defer_cold = true;
 				} else {
 					++s_xl_hot_cold_refused;

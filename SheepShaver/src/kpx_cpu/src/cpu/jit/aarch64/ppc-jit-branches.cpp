@@ -2865,6 +2865,7 @@ uint64_t s_xl_seq_ext_runs = 0, s_xl_seq_ext_rmw_runs = 0,
          s_xl_seq_ext_update_runs = 0, s_xl_seq_ext_ops_saved = 0;
 int s_seq_cold_count = 0;
 size_t s_seq_cold_est_bytes = 0;
+size_t s_seq_last_tail_bytes = 0, s_seq_last_tail_budget = 0;
 
 static inline bool seq_span_decode(uint32_t op, uint32_t pc, SeqSpanItem &it)
 {
@@ -3308,8 +3309,11 @@ uint32_t *seq_cold_first_hot_start(void)
 
 void emit_seq_span_cold_tails(JitCompilerState &jit)
 {
+	s_seq_last_tail_budget = s_seq_cold_est_bytes;
+	s_seq_last_tail_bytes = 0;
 	if (s_seq_cold_count == 0)
 		return;
+	const uint32_t *tail_start = jit.emit.code_ptr;
 	const bool saved_active = s_xl_cold_active;
 	const bool saved_flushed = s_xl_cur_flushed;
 	const bool saved_cold_flush = s_xl_cur_cold_flush;
@@ -3380,9 +3384,11 @@ void emit_seq_span_cold_tails(JitCompilerState &jit)
 	s_xl_cur_flushed = saved_flushed;
 	s_xl_cold_active = saved_active;
 	s_seq_cold_count = 0;
+	s_seq_last_tail_bytes = (size_t)(jit.emit.code_ptr - tail_start) * sizeof(*tail_start);
 	s_seq_cold_est_bytes = 0;
 }
 
+/* Methodology inspired by Tony Samaritano (https://github.com/tonysamaritano/doom-cpu); no code was copied. */
 int try_emit_seq_span_coalesce(JitCompilerState &jit, 
 	uint32_t op0, uint32_t cur_pc, int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
 	const uint8_t *ram, size_t ramsize, SeqSpanItem *out_run)
@@ -3487,6 +3493,23 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 		++s_xl_seq_refused;
 		return 0;
 	}
+	/* Deferred keep bodies disable XLATE deferral. Each wide access can
+	 * emit both an inline translation miss and an inline wrap exit with
+	 * the same dirty snapshot, plus address, access and guard code. */
+	const uint32_t dirty = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
+	const size_t slow = xl_wrap_slow_cold_entry_max_bytes(jit, s_arena_pin_active,
+	    s_r1r2_pin_active, true, dirty, s_sl_cur_ctr_host >= 0, s_vscr_sat_qc_armed);
+	/* Allow 64 words for the fast lookup, guards, calls and register moves.
+	 * Inlining legacy routing instead of calling its stub needs extra room. */
+	const size_t routing = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub ? 256u : 512u;
+	const size_t seq_cold_est = (size_t)run_len * (2u * slow + routing) + 64u;
+	/* Refusing deferral alone can put a long keep body inline in front of
+	 * earlier TBZ targets. Decline the fusion before emitting either arm. */
+	if (xl_or_seq_first_hot_start() && !xl_cold_fits(jit, seq_cold_est)) {
+		++s_xl_seq_refused;
+		return 0;
+	}
+
 	emit_flush_live_ca(jit);
 	if (lazy_cr0_valid) {
 		for (int k = 0; k < run_len; ++k) {
@@ -3707,21 +3730,8 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	}
 	if (ext && has_update && running_base_disp != 0)
 		emit_add_imm32(jit, hA, hA, (int32_t)running_base_disp);
-	const size_t seq_cold_est = (size_t)run_len * 240u + 64u;
-	uint32_t *earliest_hot = jit.emit.code_ptr;
-	if (s_xl_cold_count > 0 && s_xl_cold[0].hot_start < earliest_hot)
-		earliest_hot = s_xl_cold[0].hot_start;
-	if (s_seq_cold_count > 0 && s_seq_cold[0].hot_start < earliest_hot)
-		earliest_hot = s_seq_cold[0].hot_start;
-	const size_t cur_hot_span = (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)earliest_hot);
-	const size_t pre_seq_cold =
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-	    fp_ni_cold_pending_bytes() +
-#endif
-	    vfp_nj1_cold_pending_bytes();
 	const bool defer_keep = s_xl_cold_active && ns_xl_hot_cold_enabled() &&
-	    s_seq_cold_count < SEQ_COLD_MAX &&
-	    cur_hot_span + pre_seq_cold + xl_cold_pending_bytes() + seq_cold_est + 4096u < 28672u;
+	    s_seq_cold_count < SEQ_COLD_MAX && xl_cold_fits(jit, seq_cold_est);
 	if (defer_keep) {
 		SeqSpanColdEntry &ce = s_seq_cold[s_seq_cold_count++];
 		memcpy(ce.run, out_run, (size_t)run_len * sizeof(SeqSpanItem));

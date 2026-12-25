@@ -350,6 +350,8 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
 		bool cok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
 		ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+		fprintf(stderr, "[SEQ-EXT-TAIL] emitted=%zu budget=%zu census=%d tight=%d\n",
+		        s_seq_last_tail_bytes, s_seq_last_tail_budget, (int)jit_exit_census_armed(), (int)fast_tight_switch);
 		const size_t static_words = cok ? (size_t)(jit_cache_wp - wp0) : 0u;
 		if (!cok) {
 			ns_xlate_jit_test_data = old_td_b;

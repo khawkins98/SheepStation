@@ -1,6 +1,38 @@
 #define ARENA_TRACEDB_IMPLEMENTATION 1
 #include "ppc-jit-internal.h"
 
+double pjit_elapsed_s() {
+	static struct timespec t0 = {0,0};
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	if (t0.tv_sec == 0) t0 = t;
+	return (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
+}
+
+bool jit_chain_runtime_disabled(void) {
+	static int cached = -1;
+	if (cached < 0) {
+		const char *e = getenv("NS_JIT_NO_CHAIN");
+		cached = (e && *e == '1') ? 1 : 0;
+		if (cached)
+			fprintf(stderr, "PPC-JIT-A64: block chaining DISABLED (NS_JIT_NO_CHAIN=1)\n");
+	}
+	/* #1951 NS_ICOUNT_EXACT=verify: the oracle replays ONE block per dispatcher call, so a
+	 * chained edge (which would run several blocks inside one call) must not exist.  Not
+	 * cached with the env value above: arming happens in ppc_jit_aarch64_init, which may
+	 * follow a first call to this function. */
+	return cached == 1 || ns_icount_verify();
+}
+
+bool jit_no_oe_enabled(void) {
+	static int no_oe = -1;
+	if (__builtin_expect(no_oe < 0, false)) {
+		const char *e = getenv("NS_JIT_NO_OE");
+		no_oe = (e && *e == '1') ? 1 : 0;
+	}
+	return no_oe != 0;
+}
+
 extern "C" { volatile uint32_t ns_s1_jit_mode = 0; }
 extern "C" { uint64_t ns_s1_jit_sites = 0, ns_s1_jit_sites_refused = 0, ns_s1_jit_chain_suppressed = 0; }
 extern "C" {
@@ -1437,6 +1469,7 @@ static bool jit_exact_icache_flush_enabled(void) {
  * complete=false fallback to the interpreter). Non-limit exits (NULL fetch,
  * empty block, reserve overflow) remain incomplete/aborted. */
 int s_jit_complete_split_blocks = -1;
+bool s_rev_cancel_test_split = false;
 static bool jit_complete_split_blocks_enabled(void) {
 	if (__builtin_expect(s_jit_complete_split_blocks < 0, 0)) {
 		const char *e = getenv("NS_JIT_COMPLETE_SPLIT_BLOCKS");
@@ -9731,6 +9764,7 @@ bool jit_self_loop_segmented_enabled()
 	return enabled;
 }
 
+/* Methodology inspired by Tony Samaritano (https://github.com/tonysamaritano/doom-cpu); no code was copied. */
 bool jit_self_loop_sink_cr_enabled(void)
 {
 	static const bool enabled = [] {
@@ -12119,9 +12153,14 @@ bool ppc_jit_aarch64_compile_body(
 	auto emit_flush_rc_pending = [&]() {
 		if (rc_pending_gpr_plus1 > 0) {
 			const uint32_t rev_rT = (uint32_t)(rc_pending_gpr_plus1 - 1u);
-			a64_ldr_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
-			emit32(jit, 0x5AC00800u | (RTMP2 << 5) | RTMP2); /* REV W2, W2 */
-			a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
+			/* ra_flush_all retains mappings. Repair the cached copy too, or
+			 * the epilogue's dirty/pinned stores undo the RSTATE repair. */
+			const int host = ra_ppc_to_host[rev_rT];
+			const int reg = host >= 0 ? host : RTMP2;
+			if (host < 0)
+				a64_ldr_w_imm(jit.emit, reg, RSTATE, PPCR_GPR(rev_rT));
+			emit32(jit, 0x5AC00800u | (reg << 5) | reg); /* REV Wreg, Wreg */
+			a64_str_w_imm(jit.emit, reg, RSTATE, PPCR_GPR(rev_rT));
 			rc_pending_gpr_plus1 = 0u;
 			rc_pending_kill_pc = 0xffffffffu;
 		}
@@ -12206,9 +12245,14 @@ bool ppc_jit_aarch64_compile_body(
 		    + vfp_spec_replay_pending_bytes()
 		    + entry_poll_cold_pending_bytes()
 		    + arena_bcctr_cold_pending_bytes()
-		    >= jit_compile_byte_limit(compile_reserve))) {
+		    >= (rc_pending_gpr_plus1 && s_rev_cancel_test_split ? 0u : jit_compile_byte_limit(compile_reserve)))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0(jit);
+				/* The next block cannot see the deferred REV or its planned kill. */
+				if (rc_pending_gpr_plus1 > 0) {
+					ra_flush_all(jit);
+					emit_flush_rc_pending();
+				}
 				emit_epilogue_with_pc(jit, cur_pc);
 				emitted_exit = true;
 			}
@@ -12691,6 +12735,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 #endif
+		/* Methodology inspired by Tony Samaritano (https://github.com/tonysamaritano/doom-cpu); no code was copied. */
 		/* Track B3 (NS_JIT_REV_CANCEL, default ON): cancel redundant REV pairs on
 		 * adjacent (lwz|lwzu) rT, d1(rSrc) + (stw|stwu) rT, d2(rDst) when rT != rDst
 		 * and rT is strictly dead on all paths leaving stw/stwu in-block. */

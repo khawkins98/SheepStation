@@ -217,6 +217,10 @@ ledger](docs/UPSTREAM-LINEAGE-SYNC.md) records the review.
 These people and projects taught us how something works, suggested an approach or gave us a test.
 We wrote our own versions of what we used.
 
+Tony Samaritano's [Doom CPU project](https://github.com/tonysamaritano/doom-cpu)
+and [video](https://youtu.be/YTV8YVuc9YU) inspired the AArch64 JIT team's approach
+to profiling instruction sequences and eliminating redundant work across them.
+
 ### Other emulators
 
 - **[QEMU](https://www.qemu.org/)** and **[OpenBIOS](https://www.openbios.org/)**: a working Mac
