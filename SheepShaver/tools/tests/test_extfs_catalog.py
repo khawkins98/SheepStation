@@ -164,6 +164,11 @@ def extract_catalog_sources(source):
     chunks.sort()
     bodies = '\n\n'.join(text for _, text in chunks)
 
+    bodies = bodies.replace(
+        'return extfs_open_parent_anchored(item, leaf_buf, leaf_cap);',
+        'if (parent_error && !strcmp(item->name, "sub")) { errno = parent_error; return -1; }'
+        'return extfs_open_parent_anchored(item, leaf_buf, leaf_cap);')
+
     # Note: fs_get_vol_info gained a `uint32 vcb` parameter in Wave 3D.2.
     m_volinfo = re.search(r'static int16 fs_get_vol_info\(([^)]*)\)', source)
     has_vcb_volinfo = 'vcb' in m_volinfo.group(1)
@@ -361,13 +366,14 @@ static void Execute68kTrap(uint16, M68kRegisters *) {}
 
 @STATE@
 // Inject errors only at the leaf so the parent opens and lookup still run.
+static int parent_error, leaf_error;
 static bool fail_create_open, fail_leaf_stat, fail_mkdir;
 #define openat(fd, name, flags, ...) \
     (fail_create_open && ((flags) & O_CREAT) ? (errno = EMFILE, -1) : \
      openat(fd, name, flags, ##__VA_ARGS__))
 #define mkdirat(fd, name, mode) (fail_mkdir ? (errno = EACCES, -1) : mkdirat(fd, name, mode))
 #define fstatat(fd, name, st, flags) \
-    (fail_leaf_stat && !strcmp(name, "sub") ? (errno = EIO, -1) : fstatat(fd, name, st, flags))
+    ((fail_leaf_stat || leaf_error) && !strcmp(name, "sub") ? (errno = leaf_error ? leaf_error : EIO, -1) : fstatat(fd, name, st, flags))
 @BODIES@
 #undef openat
 #undef fstatat
@@ -903,6 +909,11 @@ int main(int argc, char **argv)
             r_file && r_file->parent_id == a_sub_id && r_file->parent == r_sub &&
             r_post && r_post->parent_id == a_root_id &&
             find_fsitem_by_id(b_root_id) == NULL && find_fsitem_by_id(b_file_id) == NULL;
+
+        RootPath[0] = 0;
+        ready = true;
+        assert(ss_extfs_load_cnids(snap.data(), need));
+        assert(!ready && !g_extfs_volume_mounted);
 
         report("live-root-add-remove-preserves-cnids",
                add_distinct && b_retired && a_intact && monotonic_no_reuse && snap_ok,
@@ -1499,6 +1510,23 @@ int main(int argc, char **argv)
         FSItem *doc = find_fsitem_guest("doc.txt", find_fsitem_by_id(sub_id), false);
         assert(doc);
         const uint32 doc_id = doc->id;
+        make_file("source", "unchanged");
+        for (int fault : {EMFILE, ENOENT, EACCES, EIO}) {
+            parent_error = (fault == EMFILE || fault == ENOENT) ? fault : 0;
+            leaf_error = parent_error ? 0 : fault;
+            std::memset(memory + PB, 0, 128);
+            put_pname(NAME, "source");
+            put_pname(NAME + 128, "sub");
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt32(PB + ioMisc, NAME + 128);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, ROOT_ID);
+            assert(ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID) == ioErr);
+            assert(find_fsitem_by_id(sub_id) && find_fsitem_by_id(doc_id) == doc);
+            assert(doc->parent == find_fsitem_by_id(sub_id));
+        }
+        parent_error = leaf_error = 0;
+        assert(unlink((std::string(RootPath) + "/source").c_str()) == 0);
         auto create_sub = [&](int selector) {
             std::memset(memory + PB, 0, 128);
             put_pname(NAME, "sub");
