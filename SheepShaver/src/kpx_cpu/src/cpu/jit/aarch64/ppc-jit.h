@@ -392,6 +392,8 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
     void (*interp_one)(void *ctx, uint32_t op, uint32_t pc), void *interp_ctx);
 bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_registers *regs,
     void (*interp_one)(void *ctx, uint32_t op, uint32_t pc), void *interp_ctx);
+bool ppc_jit_aarch64_test_same_page_ebb(uint8_t *ram, size_t size, powerpc_registers *regs,
+    void (*interp_one)(void *ctx, uint32_t op, uint32_t pc), void *interp_ctx);
 
 #endif /* __aarch64__ */
 #endif /* PPC_JIT_H */

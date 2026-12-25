@@ -2033,6 +2033,137 @@ extern ArenaBcctrCold s_arena_bcctr_cold[ARENA_BCCTR_COLD_MAX];
 extern int s_arena_bcctr_cold_n;
 extern bool s_arena_bcctr_ft_can_continue;
 extern bool s_arena_bcctr_continued;
+#if !defined(JIT_SAME_PAGE_EBB_DEFAULT)
+#define JIT_SAME_PAGE_EBB_DEFAULT 0
+#endif
+static constexpr int EBB_SIDE_EXIT_MAX = 4;
+extern int s_jit_same_page_ebb;
+extern uint64_t s_ebb_blocks, s_ebb_side_exits, s_ebb_fused_exits, s_ebb_cr_exits, s_ebb_3way_fused;
+struct EbbDirtySnap {
+	int8_t gpr_ppc[RA_NUM_REGS];
+	int8_t vec_ppc[RA_VEC_NUM_REGS];
+	uint8_t vec_kind[RA_VEC_NUM_REGS];
+	uint8_t n_stores;
+	void clear(void) {
+		for (int i = 0; i < RA_NUM_REGS; ++i) gpr_ppc[i] = -1;
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			vec_ppc[i] = -1;
+			vec_kind[i] = RA_VEC_FREE;
+		}
+		n_stores = 0;
+	}
+	void capture(bool skip_arena_pins) {
+		clear();
+		const int first = skip_arena_pins ? ARENA_PIN_COUNT : 0;
+		for (int i = first; i < RA_NUM_REGS; ++i) {
+			if (ra_host_to_ppc[i] >= 0 && ra_dirty[i]) {
+				gpr_ppc[i] = (int8_t)ra_host_to_ppc[i];
+				++n_stores;
+			}
+		}
+		for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
+			if (ra_vec_kind[i] != RA_VEC_FREE && ra_vec_host_to_ppc[i] >= 0 && ra_vec_dirty[i]) {
+				vec_ppc[i] = (int8_t)ra_vec_host_to_ppc[i];
+				vec_kind[i] = (uint8_t)ra_vec_kind[i];
+				++n_stores;
+			}
+		}
+	}
+};
+struct EbbColdExit {
+	uint32_t *br_loc;
+	uint32_t  br_base_op;
+	uint32_t  target_pc;
+	int       icount_pos;
+	uint8_t   r24_state;
+	bool      arena_pin_active;
+	bool      r1r2_pin_active;
+	bool      vscr_sat_qc_armed;
+	EbbDirtySnap dirty_snap;
+};
+struct EbbTraceInsn {
+	uint32_t pc;
+	uint32_t op;
+	bool     is_ebb_bc;
+};
+struct EbbTracePlan {
+	EbbTraceInsn insns[PPC_JIT_AARCH64_MAX_BLOCK_INSNS];
+	int count;
+	int ebb_bc_count;
+};
+extern EbbColdExit s_ebb_cold[EBB_SIDE_EXIT_MAX];
+extern int s_ebb_cold_count;
+extern size_t s_ebb_cold_est_bytes;
+extern bool s_ebb_cold_active;
+extern bool s_ebb_cur_bc_eligible;
+extern bool s_ebb_prev_was_fused_bc;
+extern uint32_t *s_ebb_prev_fused_bc_ptr;
+extern uint32_t *s_ebb_code_start;
+extern size_t s_ebb_compile_reserve;
+extern void jit_same_page_ebb_report_atexit(void);
+extern bool jit_ebb_test_content_reuse_isolation(const uint8_t *ram, size_t size);
+static inline bool jit_same_page_ebb_enabled(void) {
+	if (__builtin_expect(s_jit_same_page_ebb < 0, 0)) {
+		const char *e = getenv("NS_JIT_SAME_PAGE_EBB");
+		const bool from_env = (e && *e);
+		s_jit_same_page_ebb = from_env
+			? (JIT_SAME_PAGE_EBB_DEFAULT ? (strcmp(e, "0") != 0 ? 1 : 0) : (strcmp(e, "1") == 0 ? 1 : 0))
+			: JIT_SAME_PAGE_EBB_DEFAULT;
+		atexit(jit_same_page_ebb_report_atexit);
+		fprintf(stderr, "[JIT-EBB] armed=%d max_exits=%d (NS_JIT_SAME_PAGE_EBB; %s)\n",
+		        s_jit_same_page_ebb, EBB_SIDE_EXIT_MAX, from_env ? "env" : "default");
+	}
+	return s_jit_same_page_ebb == 1;
+}
+static inline size_t ebb_cold_entry_bytes(uint8_t dirty_n, bool vscr_sat_qc) {
+	return 48u + (size_t)dirty_n * 4u + (vscr_sat_qc ? 20u : 0u) + 160u;
+}
+static inline size_t ebb_cold_pending_bytes(void) {
+	return s_ebb_cold_active ? s_ebb_cold_est_bytes : 0u;
+}
+static inline uint32_t jit_count_dirty_nonpinned_regs(bool skip_arena_pins) {
+	uint32_t n = 0;
+	const int first = skip_arena_pins ? ARENA_PIN_COUNT : 0;
+	for (int i = first; i < RA_NUM_REGS; ++i)
+		if (ra_host_to_ppc[i] >= 0 && ra_dirty[i]) ++n;
+	for (int i = 0; i < RA_VEC_NUM_REGS; ++i)
+		if (ra_vec_kind[i] != RA_VEC_FREE && ra_vec_host_to_ppc[i] >= 0 && ra_vec_dirty[i]) ++n;
+	return n;
+}
+struct EbbColdScope {
+	int prev_count;
+	size_t prev_est;
+	bool prev_active;
+	bool prev_cur_bc;
+	bool prev_was_fused;
+	uint32_t *prev_fused_ptr;
+	uint32_t *prev_code_start;
+	size_t prev_reserve;
+	EbbColdScope()
+		: prev_count(s_ebb_cold_count), prev_est(s_ebb_cold_est_bytes),
+		  prev_active(s_ebb_cold_active), prev_cur_bc(s_ebb_cur_bc_eligible),
+		  prev_was_fused(s_ebb_prev_was_fused_bc), prev_fused_ptr(s_ebb_prev_fused_bc_ptr),
+		  prev_code_start(s_ebb_code_start), prev_reserve(s_ebb_compile_reserve) {
+		s_ebb_cold_count = 0;
+		s_ebb_cold_est_bytes = 0;
+		s_ebb_cold_active = false;
+		s_ebb_cur_bc_eligible = false;
+		s_ebb_prev_was_fused_bc = false;
+		s_ebb_prev_fused_bc_ptr = NULL;
+		s_ebb_code_start = NULL;
+		s_ebb_compile_reserve = 0;
+	}
+	~EbbColdScope() {
+		s_ebb_cold_count = prev_count;
+		s_ebb_cold_est_bytes = prev_est;
+		s_ebb_cold_active = prev_active;
+		s_ebb_cur_bc_eligible = prev_cur_bc;
+		s_ebb_prev_was_fused_bc = prev_was_fused;
+		s_ebb_prev_fused_bc_ptr = prev_fused_ptr;
+		s_ebb_code_start = prev_code_start;
+		s_ebb_compile_reserve = prev_reserve;
+	}
+};
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
 extern "C" bool ns_saverec_return_site(uint32_t pc, uint32_t word);
 
@@ -2565,7 +2696,9 @@ extern void emit_passive_native_call(JitCompilerState &jit, uint32_t site,uint32
 extern void emit_passive_native_complete(JitCompilerState &jit, int taken=1,bool pc_published=true,
     uint32_t unpublished_target=0);
 extern void emit_passive_native_forward(JitCompilerState &jit, uint32_t target,bool branch_if_nonzero);
-extern void emit_epilogue_with_pc(JitCompilerState &jit, uint32_t next_pc,int passive_taken=1);
+extern void emit_epilogue_with_pc(JitCompilerState &jit, uint32_t next_pc,int passive_taken=1,bool ra_already_flushed=false);
+extern bool jit_ebb_has_cold_headroom(JitCompilerState &jit);
+extern void jit_crtrace_init_once(void);
 extern void emit_vm_postpublish_scheduler_transition(JitCompilerState &jit, uint32_t pc);
 extern void emit_vm_postpublish_producer_receipt(JitCompilerState &jit, uint32_t pc);
 extern void emit_unchained_epilogue_with_pc(JitCompilerState &jit, uint32_t next_pc);

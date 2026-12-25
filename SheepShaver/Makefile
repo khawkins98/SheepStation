@@ -2084,14 +2084,16 @@ test-pragmatic-provenance:
 	@cd jit-test && $(PPC_DIFFERENTIAL_PYTHON) -m unittest -v test_pragmatic_provenance
 
 # #3256: actual native word operands, observer ABI and fail-closed fault/patch custody.
-.PHONY: test-jit-pin-r1-r2 test-jit-rev-cancel test-jit-r1-r2-switches
-test-jit: test-jit-pin-r1-r2 test-jit-rev-cancel test-jit-r1-r2-switches
+.PHONY: test-jit-pin-r1-r2 test-jit-rev-cancel test-jit-r1-r2-switches test-jit-same-page-ebb
+test-jit: test-jit-pin-r1-r2 test-jit-rev-cancel test-jit-r1-r2-switches test-jit-same-page-ebb
 test-jit-pin-r1-r2: build-ss
 	@python3 jit-test/run-pin-r1-r2.py --binary src/Unix/SheepShaver
 test-jit-rev-cancel: build-ss
 	@python3 jit-test/run-rev-cancel.py --binary src/Unix/SheepShaver
 test-jit-r1-r2-switches: build-ss
 	@python3 jit-test/run-r1-r2-switches.py --binary src/Unix/SheepShaver
+test-jit-same-page-ebb: build-ss
+	@python3 jit-test/run-same-page-ebb.py --binary src/Unix/SheepShaver
 
 .PHONY: test-jit-wp4-context-native
 test-jit-wp4-context-native: build-ss

@@ -13571,3 +13571,31 @@ records:
     added: "2026-12-25"
     superseded_by: null
     receipt: "jit-test/run-rev-cancel.py asserts drop_slow_rev turns RED"
+  - name: "NS_JIT_SAME_PAGE_EBB"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h:jit_same_page_ebb_enabled"
+    purpose: "Track 3.3 Same-Page Extended Basic Blocks (K = 4): allows up to 4 eligible condition-only non-linking bc branches within the same 4 KiB page to emit B.cond imm19 deferred cold side-exit tails and continue compiling fallthrough inline (preserving live NZCV across 3-way compare+bc sequences). Start default OFF (0); 1 enables."
+    default: "off (0, unset); 1 = on; any other value = off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-EBB]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "legacy AArch64 JIT compile_block (flat and XLATE within same 4 KiB page)"
+    blind_to: "Self-loop heads, pre-existing block heads, cross-page branches, bcctr/bclr, linking bcl, rc_pending!=0, or observer-armed compiles"
+    issue: null
+    added: "2026-12-25"
+    superseded_by: null
+    receipt: "jit-test/run-same-page-ebb.py"
+  - name: "NS_TEST_JIT_SAME_PAGE_EBB"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    purpose: "Test-only: runs the Track 3.3 Same-Page EBB differential parity, barrier, chaining/icbi, and JitContentReuseContext selftest fixture under NS_TEST_HEX/NS_TEST_JIT."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-EBB-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    lane_visibility: "same-page-ebb-fixture.inc asset-free native harness only"
+    blind_to: "Guest boots and ordinary opcode tests when unset"
+    issue: null
+    added: "2026-12-25"
+    superseded_by: null
+    receipt: "jit-test/run-same-page-ebb.py"
