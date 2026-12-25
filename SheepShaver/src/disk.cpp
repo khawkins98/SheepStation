@@ -94,7 +94,8 @@ struct disk_drive_info {
 	int num;			// Drive number
 	void *fh;			// File handle
 	loff_t start_byte;	// Start of HFS partition on disk
-	uint32 num_blocks;	// Size in 512-byte blocks
+	uint32 num_blocks;	// Guest-visible size in 512-byte blocks
+	uint64 io_bytes = 0;	// Accessible backing from start_byte, independent of 32-bit block count
 	bool to_be_mounted;	// Flag: drive must be mounted in accRun
 	bool read_only;		// Flag: force write protection
 	uint32 status;		// Mac address of drive status record
@@ -331,38 +332,64 @@ static drive_vec::iterator get_drive_info(int num)
 
 
 /*
- *  Find HFS partition, set info->start_byte and info->num_blocks
- *  (0 = no partition map or HFS partition found, assume flat disk image)
+ *  Cache both guest geometry and the accessible extent on every mount or bind.
  */
 
 static void find_hfs_partition(disk_drive_info &info)
 {
+	const loff_t size = SysGetFileSize(info.fh);
 	info.start_byte = 0;
-	info.num_blocks = 0;
-	uint8 *map = new uint8[512];
+	info.io_bytes = size > 0 ? uint64(size) : 0;
+	info.num_blocks = uint32(info.io_bytes / 512);
 
-	// Search first 64 blocks for HFS partition
-	for (int i=0; i<64; i++) {
+	// Preserve the legacy first-HFS search. APM records need not be sorted by
+	// physical offset, so remember starts on both sides of the selected record.
+	uint8 map[512];
+	vector<uint32> starts;
+	bool complete = true;
+	uint32 entries = 0;
+	// Do not expand HFS discovery beyond the historical 64 blocks. Once
+	// selected, inspect subsequent records too, bounding work on bogus counts.
+	const unsigned max_entries = 1024;
+	for (unsigned i = 0; i <= max_entries && (info.start_byte ? i <= entries : i < 64); ++i) {
 		if (Sys_read(info.fh, map, i * 512, 512) != 512)
 			break;
-
-		// Not a partition map block? Then look at next block
-		uint16 sig = (map[0] << 8) | map[1];
-		if (sig != 0x504d)
+		if (map[0] != 'P' || map[1] != 'M')
 			continue;
-
-		// Partition map block found, Apple HFS partition?
-		if (strcmp((char *)(map + 48), "Apple_HFS") == 0) {
-			// Assemble as uint32: the map is guest-writable image content, and
-			// with int arithmetic a start block >= 0x80000000 sign-extended
-			// into a negative start_byte (a negative host file offset).
-			info.start_byte = (loff_t)(((uint32)map[8] << 24) | ((uint32)map[9] << 16) | ((uint32)map[10] << 8) | (uint32)map[11]) << 9;
-			info.num_blocks = ((uint32)map[12] << 24) | ((uint32)map[13] << 16) | ((uint32)map[14] << 8) | (uint32)map[15];
-			D(bug(" HFS partition found at %d, %d blocks\n", info.start_byte, info.num_blocks));
-			break;
+		auto word = [&](int off) {
+			return (uint32(map[off]) << 24) | (uint32(map[off+1]) << 16) |
+			       (uint32(map[off+2]) << 8) | uint32(map[off+3]);
+		};
+		starts.push_back(word(8));
+		if (starts.size() == 1)
+			entries = word(4);
+		if (i != starts.size() || entries != word(4))
+			complete = false;
+		if (!info.start_byte && !memcmp(map + 48, "Apple_HFS", sizeof("Apple_HFS"))) {
+			if (!starts.back())
+				return; // Legacy flat-image fallback.
+			info.start_byte = loff_t(starts.back()) << 9;
+			info.num_blocks = word(12);
 		}
 	}
-	delete[] map;
+	if (!info.start_byte)
+		return;
+
+	// An understated volume can legitimately use a gap, never a neighbour or
+	// space beyond the image. On incomplete maps do not assume gaps are free.
+	uint64 end = info.io_bytes;
+	const uint64 start = uint64(info.start_byte);
+	if (!complete || entries != starts.size()) {
+		const uint64 advertised = start + uint64(info.num_blocks) * 512;
+		if (advertised < end)
+			end = advertised;
+	}
+	for (uint32 block : starts) {
+		const uint64 next = uint64(block) * 512;
+		if (next > start && next < end)
+			end = next;
+	}
+	info.io_bytes = end > start ? end - start : 0;
 }
 
 
@@ -438,8 +465,6 @@ bool DiskMountVolume(void *fh)
 			WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
 			WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
 			find_hfs_partition(*info);
-			if (info->start_byte == 0)
-				info->num_blocks = uint32(SysGetFileSize(info->fh) / 512);
 			WriteMacInt16(info->status + dsDriveSize, info->num_blocks & 0xffff);
 			WriteMacInt16(info->status + dsDriveS1, info->num_blocks >> 16);
 			info->to_be_mounted = true;
@@ -527,8 +552,6 @@ static bool disk_install_drive(disk_drive_info &info)
 		D(bug(" disk inserted\n"));
 		WriteMacInt8(info.status + dsWriteProt, info.read_only ? 0x80 : 0);
 		find_hfs_partition(info);
-		if (info.start_byte == 0)
-			info.num_blocks = uint32(SysGetFileSize(info.fh) / 512);
 		info.to_be_mounted = true;
 	}
 	D(bug(" %d blocks\n", info.num_blocks));
@@ -599,9 +622,14 @@ static int16 disk_prime_impl(uint32 pb, uint32 dce)
 	// Get parameters
 	const uint32 buffer_addr = ReadMacInt32(pb + ioBuffer);
 	size_t length = ReadMacInt32(pb + ioReqCount);
-	loff_t position = ReadMacInt32(dce + dCtlPosition);
+	uint64 offset = ReadMacInt32(dce + dCtlPosition);
 	if (ReadMacInt16(pb + ioPosMode) & 0x100)	// 64 bit positioning
-		position = ((loff_t)ReadMacInt32(pb + ioWPosOffset) << 32) | ReadMacInt32(pb + ioWPosOffset + 4);
+		offset = ((uint64)ReadMacInt32(pb + ioWPosOffset) << 32) | ReadMacInt32(pb + ioWPosOffset + 4);
+	// Admit the whole transfer before either backend path. Check by subtraction
+	// so a wrapping 64-bit position cannot reach host offset arithmetic.
+	if (offset > info->io_bytes || length > info->io_bytes - offset)
+		return paramErr;
+	const loff_t position = loff_t(offset);
 	if ((length & 0x1ff) || (position & 0x1ff))
 		return paramErr;
 	if (length > 0 && (uint64)buffer_addr + (uint64)length > UINT64_C(0x100000000))
@@ -1687,8 +1715,6 @@ bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_siz
 	// Geometry is recomputed on a copy so a refusal leaves the backend untouched.
 	disk_drive_info probe = info;
 	find_hfs_partition(probe);
-	if (probe.start_byte == 0)
-		probe.num_blocks = uint32(SysGetFileSize(probe.fh) / 512);
 	if (guest_blocks != probe.num_blocks) {
 		snprintf(err, err_size, "drive %d size differs: guest=%u host=%u blocks", (int)drive,
 		         (unsigned)guest_blocks, (unsigned)probe.num_blocks);
@@ -1699,6 +1725,7 @@ bool DiskRestoreBindDriver(int16 refnum, uint32 dce, char *err, unsigned err_siz
 	// here (the RPC volume list reads it from another thread).
 	info.start_byte = probe.start_byte;
 	info.num_blocks = probe.num_blocks;
+	info.io_bytes = probe.io_bytes;
 	info.status = status;
 	info.num = drive;
 	info.to_be_mounted = !has_vcb;
@@ -1887,6 +1914,7 @@ bool DiskDetachHostVolume(const char *path, bool *live_vcb_out)
 	info->host_window = false;
 	info->to_be_mounted = false;
 	info->num_blocks = 0;
+	info->io_bytes = 0;
 	info->start_byte = 0;
 	info->path.clear();
 	if (info->status == 0)
@@ -1913,8 +1941,6 @@ bool DiskRepresentDrive(int16 drive)
 		// Re-read geometry: the host may have rewritten the image, and a stale
 		// dsDriveSize would let the File Manager address blocks that moved.
 		find_hfs_partition(*info);
-		if (info->start_byte == 0)
-			info->num_blocks = uint32(SysGetFileSize(info->fh) / 512);
 		WriteMacInt16(info->status + dsDriveSize, info->num_blocks & 0xffff);
 		WriteMacInt16(info->status + dsDriveS1, info->num_blocks >> 16);
 		WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0x80 : 0);

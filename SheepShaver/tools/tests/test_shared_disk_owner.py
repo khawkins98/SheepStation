@@ -220,7 +220,7 @@ static void put8(uint32 p,unsigned v) { ram.at(p)=v; }
 static void put16(uint32 p,unsigned v) { ram.at(p)=v>>8; ram.at(p+1)=v; }
 static void put32(uint32 p,uint32 v) { put16(p,v>>16); put16(p+2,v&0xffff); }
 struct disk_drive_info {
- int num=-1; void *fh=nullptr; int64_t start_byte=0; uint32 num_blocks=0;
+ int num=-1; void *fh=nullptr; int64_t start_byte=0; uint32 num_blocks=0; uint64_t io_bytes=0;
  bool to_be_mounted=false, read_only=false; uint32 status=0; bool host_window=false;
  std::string path;
 };
@@ -232,9 +232,10 @@ static int16 DiskDrvrRefNum=DiskRefNum;
 static uint32 host_blocks=4000, partition_blocks=0;
 static bool host_fixed=true, host_inserted=true;
 static void find_hfs_partition(disk_drive_info &info) {
- info.start_byte=partition_blocks?512*96:0; info.num_blocks=partition_blocks;
+ info.start_byte=partition_blocks?512*96:0; info.num_blocks=partition_blocks?partition_blocks:host_blocks;
+ info.io_bytes=uint64_t(host_blocks)*512-info.start_byte;
 }
-static int64_t SysGetFileSize(void *) { return int64_t(host_blocks)*512; }
+
 static bool SysIsFixedDisk(void *) { return host_fixed; }
 static bool SysIsDiskInserted(void *) { return host_inserted; }
 '''
@@ -281,6 +282,7 @@ int main() {
  guest(); host(); assert(bind());
  assert(disk_driver_opened&&DiskDrvrRefNum==R&&acc_run_called);
  assert(drives[0].status==WORK&&drives[0].num==3&&drives[0].num_blocks==4000);
+ assert(drives[0].io_bytes==4000*512);
  assert(drives[0].start_byte==0&&!drives[0].to_be_mounted&&drives.size()==1);
  // The volume report after a bind (what a park-and-resave records as `mounted`)
  // reads the DrvSts through the resolving reader, never the flat accessor.
@@ -325,7 +327,7 @@ int main() {
  guest(); host(); put16(DCE+dCtlFlags,0x6f24|0x2000); assert(bind()&&!acc_run_called);
  // A partitioned image: geometry comes from the partition map, not the file size.
  guest(); host(); partition_blocks=3000; put16(WORK+dsDriveSize,3000);
- assert(bind()&&drives[0].num_blocks==3000&&drives[0].start_byte==512*96);
+ assert(bind()&&drives[0].io_bytes==3904*512&&drives[0].num_blocks==3000&&drives[0].start_byte==512*96);
  // Sizes above 16 bits use dsDriveS1.
  guest(); host(); host_blocks=0x12345; put16(WORK+dsDriveSize,0x2345); put16(WORK+dsDriveS1,1);
  assert(bind()&&drives[0].num_blocks==0x12345);

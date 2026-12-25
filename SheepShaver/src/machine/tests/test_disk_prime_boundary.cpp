@@ -142,14 +142,24 @@ int ns_hle_guest_fields_ok_access(int site, uint32_t addr, uint32_t len, int /*a
         ? buffer : addr;
     return (uint64(mapped) + len <= sizeof(memory)) ? 1 : 0;
 }
-size_t Sys_read(void *, void *out, loff_t, size_t len)
+static loff_t image_bytes = -1;
+static uint8 apm[66][512];
+static loff_t backend_offset;
+loff_t SysGetFileSize(void *) { return image_bytes; }
+size_t Sys_read(void *, void *out, loff_t offset, size_t len)
 {
+    if (image_bytes >= 0) {
+        if (len != 512 || offset < 0 || offset >= image_bytes || offset >= loff_t(sizeof(apm))) return 0;
+        memcpy(out, apm[offset / 512], len);
+        return len;
+    }
     events.push_back("backend-read"); ++backend_calls; backend_pointer = out;
     memset(out, 0xa5, len);
     return len;
 }
-size_t Sys_write(void *, void *in, loff_t, size_t len)
+size_t Sys_write(void *, void *in, loff_t offset, size_t len)
 {
+    backend_offset = offset;
     events.push_back("backend-write"); ++backend_calls; backend_pointer = in;
     if (len) backend_source_first = static_cast<const uint8 *>(in)[0];
     return len;
@@ -165,7 +175,7 @@ static void reset(bool read = true, uint32 addr = buffer, uint32 length = 512)
     backend_source_first = 0;
     disk_census_armed = false; drives.clear();
     disk_drive_info drive(reinterpret_cast<void *>(1), false);
-    drive.num = 7; drive.status = status; drives.push_back(drive);
+    drive.io_bytes = 4096; drive.num = 7; drive.status = status; drives.push_back(drive);
     WriteMacInt8(status + dsDiskInPlace, 8);
     WriteMacInt16(pb + ioVRefNum, 7);
     WriteMacInt16(pb + ioTrap, read ? aRdCmd : aWrCmd);
@@ -192,8 +202,67 @@ static void expect_unsafe_access(uint32 begin, uint32 end, unsigned prior_writes
     case_done("KNOWN-GAP", name);
 }
 
+static void entry(unsigned index, uint32 count, uint32 first, uint32 blocks, const char *type)
+{
+    auto put = [=](unsigned off, uint32 value) {
+        for (unsigned i = 0; i < 4; ++i)
+            apm[index][off+i] = value >> (24 - 8*i);
+    };
+    memcpy(apm[index], "PM", 2);
+    put(4, count); put(8, first); put(12, blocks);
+    strcpy(reinterpret_cast<char *>(apm[index] + 48), type);
+}
+
+static void check_extent(loff_t bytes, uint64 position, bool allowed, loff_t expected_offset = 0)
+{
+    reset(false);
+    image_bytes = bytes;
+    find_hfs_partition(drives[0]);
+    image_bytes = -1;
+    WriteMacInt16(pb + ioPosMode, 0x100);
+    WriteMacInt32(pb + ioWPosOffset, position >> 32);
+    WriteMacInt32(pb + ioWPosOffset + 4, uint32(position));
+    if (allowed) {
+        assert(DiskPrime(pb, dce) == noErr && backend_calls == 1);
+        assert(backend_offset == expected_offset && ReadMacInt32(pb + ioActCount) == 512);
+    } else {
+        assert(DiskPrime(pb, dce) == paramErr && backend_calls == 0 && span_calls == 0);
+        assert(ReadMacInt32(pb + ioActCount) == 0 && ReadMacInt32(dce + dCtlPosition) == 0);
+    }
+}
+
 int main()
 {
+    const loff_t two_tib = loff_t(1) << 41;
+    check_extent(two_tib, two_tib - 512, true, two_tib - 512);
+    check_extent(two_tib, two_tib, false);
+    check_extent(two_tib, UINT64_MAX - 511, false);
+    check_extent(0, 0, false);
+    reset(true, buffer, 1024);
+    WriteMacInt32(dce + dCtlPosition, 3584);
+    assert(DiskPrime(pb, dce) == paramErr && !backend_calls && !span_calls);
+    case_done("CONTROL", "flat size survives block count wrap and rejects overrun before I/O");
+
+    entry(1, 3, 110, 10, "Apple_HFSX");
+    entry(2, 3, 100, 2, "Apple_HFS");
+    entry(3, 3, 105, 5, "Apple_HFS");
+    check_extent(120*512, 4*512, true, 104*512);
+    check_extent(120*512, 5*512, false);
+    entry(3, 3, 1, 3, "Apple_partition_map");
+    check_extent(120*512, 10*512, false);
+    check_extent(101*512, 512, false);
+    check_extent(99*512, 0, false);
+    case_done("CONTROL", "understated APM extends only to nearest neighbour or backing end");
+
+    for (unsigned i = 1; i < 65; ++i)
+        entry(i, 65, i, 1, "Apple_Free");
+    entry(2, 65, 100, 2, "Apple_HFS");
+    check_extent(120*512, 2*512, false); // missing record
+    entry(65, 65, 104, 8, "Apple_HFS");
+    check_extent(120*512, 3*512, true, 103*512);
+    check_extent(120*512, 4*512, false);
+    case_done("CONTROL", "later APM record beyond HFS search and incomplete map fallback");
+
     reset();
     assert(DiskPrime(pb, dce) == noErr && backend_calls == 1 && span_calls == 1);
     assert(ReadMacInt32(pb + ioActCount) == 512);
