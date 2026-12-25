@@ -15,7 +15,7 @@ This document is the single inventory of every persistent on-disk and wire forma
 
 | Format | Location / path | Stamp / magic | Version / schema | Owner file(s) | Mismatch / migration behaviour |
 |---|---|---|---|---|---|
-| **MCP clients (`clients.json`)** | MCP directory, `clients.json` | JSON `"schema": 1` | `1` | `auth.rs` | Malformed stores fail to load. The reader requires a numeric schema but does not compare its value. |
+| **MCP clients (`clients.json`)** | MCP directory, `clients.json` | JSON `"schema": 1` | `1` | `auth.rs` | The writer emits schema 1. Malformed stores fail to load. |
 | **MCP audit (`audit.jsonl`)** | MCP directory, rotates to `audit.1.jsonl` | `audit.jsonl` JSON Lines | Unversioned | `audit.rs` | The reader skips lines that cannot deserialize as `AuditRecord`. |
 | **UnClassic runtime manifest** | `SheepStation/src-tauri/unclassic-runtime.json` | JSON `schemaVersion` | `1` | `unclassic_runtime.rs` | Reject unknown schemas before using the bundled manifest. |
 | **Snapshot clock payload** | `state.bin`, `kClocks` section | Inner u32, outer TLV remains v1 | `2` | `vm_snapshot_runtime.cpp` | Readers also accept v1 and default desktop readiness to true. Other versions fail restore. |
