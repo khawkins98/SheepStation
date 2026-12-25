@@ -10851,6 +10851,65 @@ bool ppc_jit_aarch64_compile(
 	return ppc_jit_aarch64_compile_body(pc, ram, ramsize, out);
 #endif
 }
+
+/* A fused sequence occupies one compiler iteration. Charge its projected
+ * growth before emission, since an inline fallback lengthens even branches
+ * to tails placed before XLATE. Preserve each target's finalization order. */
+bool jit_cold_tbz_near_limit(JitCompilerState &jit, size_t growth)
+{
+	const bool fp_ni_cold_tbz_near_limit =
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 2048u + growth >= 28672u);
+#else
+	    false;
+#endif
+	const bool xl_cold_tbz_near_limit =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	    (xl_or_seq_first_hot_start() != NULL &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	         fp_ni_cold_pending_bytes() +
+#endif
+	         vfp_nj1_cold_pending_bytes() +
+	         xl_cold_pending_bytes() + 4096u + growth >= 28672u);
+#else
+	    false;
+#endif
+	const bool vfp_cold_tbz_near_limit =
+	    (s_vfp_cold_first_tbz != NULL &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	         fp_ni_cold_pending_bytes() +
+#endif
+	         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	         xl_cold_pending_bytes() +
+#endif
+	         vfp_cold_pending_bytes() + 2048u + growth >= 28672u);
+	const bool arena_bcctr_tbz_near_limit =
+	    (s_arena_bcctr_cold_n > 0 &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	         fp_ni_cold_pending_bytes() +
+	         fp_cold_pending_bytes() +
+#endif
+	         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	         xl_cold_pending_bytes() +
+#endif
+	         vfp_cold_pending_bytes() +
+	         vfp_spec_replay_pending_bytes() +
+	         fpscr_ni_cold_pending_bytes() +
+	         divw_cold_pending_bytes() +
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	         isync_cold_pending_bytes() +
+#endif
+	         arena_bcctr_cold_pending_bytes() + 4096u + growth >= 28672u);
+	return fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit ||
+	       vfp_cold_tbz_near_limit || arena_bcctr_tbz_near_limit;
+}
+
 bool ppc_jit_aarch64_compile_body(
 	uint32_t pc,
 	const uint8_t *ram,
@@ -12170,62 +12229,17 @@ bool ppc_jit_aarch64_compile_body(
 		/* #1951: every exit emitted before this word's translation (splits, the zero-word
 		 * stop, the EmulOp bridge, the blr Mixed Mode bail) leaves it unexecuted. */
 		jit_icount_pos = n_compiled;
+		/* Compile-only fixture: place the first access just inside the
+		 * existing VFP split threshold without introducing XLATE sites. */
+		if (__builtin_expect(s_test_seq_nj_reach, false) && n_compiled == 1 && s_vfp_cold_first_tbz)
+			while (jit.emit.code_ptr - s_vfp_cold_first_tbz < 6400)
+				emit32(jit, 0xD503201Fu); /* NOP */
 		// Stop before fetching the next word; resume at cur_pc without consuming
 		// an unauthenticated instruction. When NS_JIT_COMPLETE_SPLIT_BLOCKS=1,
 		// emit an explicit epilogue here (matching the page/chain-break splits
 		// below) so the split block publishes complete=true and executes natively
 		// into its continuation block instead of falling back to the interpreter.
-		const bool fp_ni_cold_tbz_near_limit =
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 2048u >= 28672u);
-#else
-		    false;
-#endif
-		const bool xl_cold_tbz_near_limit =
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-		    (xl_or_seq_first_hot_start() != NULL &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		         fp_ni_cold_pending_bytes() +
-#endif
-		         vfp_nj1_cold_pending_bytes() +
-		         xl_cold_pending_bytes() + 4096u >= 28672u);
-#else
-		    false;
-#endif
-		const bool vfp_cold_tbz_near_limit =
-		    (s_vfp_cold_first_tbz != NULL &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		         fp_ni_cold_pending_bytes() +
-#endif
-		         vfp_nj1_cold_pending_bytes() +
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-		         xl_cold_pending_bytes() +
-#endif
-		         vfp_cold_pending_bytes() + 2048u >= 28672u);
-		const bool arena_bcctr_tbz_near_limit =
-		    (s_arena_bcctr_cold_n > 0 &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		         fp_ni_cold_pending_bytes() +
-		         fp_cold_pending_bytes() +
-#endif
-		         vfp_nj1_cold_pending_bytes() +
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-		         xl_cold_pending_bytes() +
-#endif
-		         vfp_cold_pending_bytes() +
-		         vfp_spec_replay_pending_bytes() +
-		         fpscr_ni_cold_pending_bytes() +
-		         divw_cold_pending_bytes() +
-#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
-		         isync_cold_pending_bytes() +
-#endif
-		         arena_bcctr_cold_pending_bytes() + 4096u >= 28672u);
-		if (n_compiled > 0 && sl_pending_fwd_n == 0 && (fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
-		    arena_bcctr_tbz_near_limit ||
+		if (n_compiled > 0 && sl_pending_fwd_n == 0 && (jit_cold_tbz_near_limit(jit, 0) ||
 		    (size_t)((uintptr_t)jit.emit.code_ptr-(uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    + xl_cold_pending_bytes()

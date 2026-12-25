@@ -1626,6 +1626,8 @@ extern int          s_vfp_cold_count;
 extern size_t       s_vfp_cold_est_bytes;
 extern bool         s_vfp_cold_active;
 extern uint32_t    *s_vfp_cold_first_tbz;
+extern bool s_test_seq_nj_reach;
+extern bool jit_cold_tbz_near_limit(JitCompilerState &jit, size_t growth);
 extern uint64_t s_vfp_spec_deopt_count;
 struct VfpNj1ColdState {
 	bool active;

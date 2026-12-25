@@ -2203,6 +2203,7 @@ int          s_vfp_cold_count = 0;
 size_t       s_vfp_cold_est_bytes = 0;
 bool         s_vfp_cold_active = false;
 uint32_t    *s_vfp_cold_first_tbz = NULL;
+bool s_test_seq_nj_reach = false;
 
 /* GO #4: VSCR.NJ==0 block specialization + sink-only deferred NaN replay state.
  * Compile-time VSCR[NJ] gate + 1-shot runtime deopt prevent pathological
@@ -2530,6 +2531,10 @@ void emit_vfp_cold_tails(JitCompilerState &jit)
 		return;
 	auto patch_tbnz = [](uint32_t *br, uint32_t *target) {
 		intptr_t diff = target - br;
+		/* Observe the signed displacement before imm14 truncation, even in
+		 * builds where the range assertion below is compiled out. */
+		if (__builtin_expect(s_test_seq_nj_reach, false))
+			fprintf(stderr, "[SEQ-NJ-REACH] displacement=%td\n", target - br);
 		assert(diff >= -8192 && diff < 8192);
 		*br = 0x37800000u | (((uint32_t)diff & 0x3fffu) << 5) | RSHADOW_VSCR;
 	};

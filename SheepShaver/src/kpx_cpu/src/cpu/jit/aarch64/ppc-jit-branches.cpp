@@ -3505,7 +3505,7 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 	const size_t seq_cold_est = (size_t)run_len * (2u * slow + routing) + 64u;
 	/* Refusing deferral alone can put a long keep body inline in front of
 	 * earlier TBZ targets. Decline the fusion before emitting either arm. */
-	if (xl_or_seq_first_hot_start() && !xl_cold_fits(jit, seq_cold_est)) {
+	if (jit_cold_tbz_near_limit(jit, seq_cold_est)) {
 		++s_xl_seq_refused;
 		return 0;
 	}
