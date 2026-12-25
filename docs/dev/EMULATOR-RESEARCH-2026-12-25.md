@@ -2,7 +2,7 @@
 
 [Wider review](#wider-review-26-december) · [Coverage and repository list](#coverage-record) · [How to repeat the search](../UPSTREAM-LINEAGE-SYNC.md#refresh-procedure)
 
-We screened 590 reachable GitHub repositories and retained four unresolved names
+We screened 597 reachable GitHub repositories and retained four unresolved names
 for retry. We examined selected work in 50 repositories. The [coverage record](#coverage-record)
 lists what still needs a closer look, including 44 repositories with recent activity.
 
@@ -97,7 +97,7 @@ then exactly one write of the original base and one base update. Repeat for `stw
 | **POM68K**, Arnaud Verhille (habib256), [deadline sweep](https://github.com/habib256/pom68k/commit/0246e50c5714914c78fd545e7f029d5845b5685e). `jit_run030_test.cpp` GPLv3, study only. | Sweep a synthetic interrupt across each permitted exit of one short segmented PPC loop. Compare guest PC, CR, pending interrupt and memory at the handler and at return against the interpreter. Deliberately skip one poll in a test double to prove detection. The 68030 clock model does not transfer. |
 | **Dolphin**, Sintendo, [open #15155](https://github.com/dolphin-emu/dolphin/pull/15155), [head](https://github.com/dolphin-emu/dolphin/commit/da76ec1c8ff42acb1f58b961d01d5861082d9ec2). `JitArm64_Integer.cpp` GPL-2.0-or-later. | Stress `addme` and `subfme` with the unused B field zero under register pressure. Cross r0, destination aliasing the source and a distinct destination with both carry inputs and Rc states. Compare GPRs, CA and CR0. |
 | **Dolphin**, Phillip May (Flipphone22), [merged #15148](https://github.com/dolphin-emu/dolphin/pull/15148), [commit](https://github.com/dolphin-emu/dolphin/commit/20a98168b48157a79d1d67b9cdca16f174ec9ede). `JitAsm.cpp` GPL-2.0-or-later. | In `NS_MMIO_THUNK_SELFTEST`, log byte ranges written for auxiliary code and ranges covered by host instruction-cache maintenance before first use, patch and reuse. Omit a range only in the accounting test and require detection. |
-| **BookMac**, Scott Chamberlain (spc6486), [bookmac interrupt stress](https://github.com/spc6486/macemu/commit/769ecb34193bcb54b6381529a05d33e07894c0db). `irq_flags.cpp` has no explicit header. | Our `spcflags.hpp` already uses atomics. Race a pending interrupt, nested callback return and outer stop. Count lost or stale requests and require the outer stop only at depth one. |
+| **BookMac**, Scott Chamberlain (spc6486), [bookmac interrupt stress](https://github.com/spc6486/macemu/commit/769ecb34193bcb54b6381529a05d33e07894c0db). `irq_flags.cpp` has no explicit header. | Our `spcflags.hpp` already uses atomics. Race a pending interrupt, nested callback return and outer stop. Count lost or stale requests and require a single stop to be honored at depth one. Repeated quit requests deliberately escalate. |
 | **SheepRazor**, Isaac Braud (ibraud), [#59](https://github.com/ibraud/SheepRazor/pull/59), [strict mode](https://github.com/ibraud/SheepRazor/commit/453cafc6867291ddb271f92ca3126c5fab1881fd). `strict_mode.cpp` GPL-2.0-or-later. | Expand the optional illegal-opcode diagnostic to a child-process test matrix including unknown EMUL_OP and native selectors. Require the correct guest PC before a sentinel runs, while handled VM faults still resume. Keep production defaults. |
 
 ## Guest input, graphics and app integration
@@ -251,9 +251,9 @@ The [coverage record](#coverage-record) distinguishes source reading from metada
 |---|---|
 | cat7, [floppy geometry on usb-passthrough](https://github.com/cat7/macemu-cat7/commit/8649ba7d0e8a2b2ae3cf81dd66dd2dd4bc2118f9). Christian Bauer, `sony.cpp`, GPL-2.0-or-later. | Local `sony.cpp` reports MFM and 2,880 sectors. Compare Status 6, capacity and last-sector reads on synthetic 400/800 KiB GCR and 720/1,440 KiB MFM images. Bound every reported format and use disposable copies. Derive geometry independently from published specifications, excluding ROM-derived values. |
 | Jonathan Pepin (jpep-in), [Okapia HFS checker](https://github.com/jpep-in/okapia/commit/a5405af47f23e53ff1f8427fb0879c8b966cc849), GPLv3 at root. | For each supported volume checker, feed one damaged synthetic catalog, allocation inconsistency and a checker that exits silently. Require distinct corruption and unmeasured outcomes. HFS Standard and HFS+ need separate fixtures. |
-| Eric Butler (codebutler), [AfterTalk #102, open](https://github.com/codebutler/AfterTalk/pull/102), [head](https://github.com/codebutler/AfterTalk/commit/470e38d97e55953fb43a62c0ed8c7dd9c1f11c0d) and [SLP discovery](https://github.com/codebutler/AfterTalk/commit/cdd3b88a28441cf8dbafda749f73ff5ef56c14ac). MIT, Butler and AfterTalk contributors. | Compare read-only archive previews against a synthetic dual-fork file with Finder flags, dates and type/creator. Separately test Network Browser service discovery over isolated networking. Count listings and successful connections independently. |
+| Eric Butler (codebutler), [AfterTalk #102, merged](https://github.com/codebutler/AfterTalk/pull/102), [head](https://github.com/codebutler/AfterTalk/commit/470e38d97e55953fb43a62c0ed8c7dd9c1f11c0d), [merge](https://github.com/codebutler/AfterTalk/commit/892527c93de30d3e9072981535b4bd9f554e5c28) and [SLP discovery](https://github.com/codebutler/AfterTalk/commit/cdd3b88a28441cf8dbafda749f73ff5ef56c14ac). MIT, Butler and AfterTalk contributors. | Compare read-only archive previews against a synthetic dual-fork file with Finder flags, dates and type/creator. Separately test Network Browser service discovery over isolated networking. Count listings and successful connections independently. |
 | Michael (sirmick), [mac-phoenix G3 TCP reproducer](https://github.com/sirmick/mac-phoenix/commit/35fc366f961fceac96525321b8a930788405c3da), GPLv2 text at root. ryaxnb, [Snow #501, open](https://github.com/twvd/snow/pull/501), [VDE branch](https://github.com/ryaxnb/snow/commit/55283e1cac791f328c3fc80629fdf1533f15dd0f), MIT at root. | Prior host VDE recovery leaves a guest question. Compare synchronous and asynchronous Open Transport echo across link loss. Observe the first guest notifier entry and return, one completion per request and correct bytes. The older 7.6.1 case is a prompt for a 9.2.2 test. |
-| [DingusPPC #249](https://github.com/dingusdev/dingusppc/pull/249), Jason (BuilderGuy1), nonblocking serial. Fork [jarz draft #2](https://github.com/jarz/dingusppc/pull/2), [PCI vectors](https://github.com/jarz/dingusppc/commit/8388554fb710f81bfe83b9ff6f7a416900b02545), Copilot agent with jarz. GPLv3 repositories, CSV lacks a grant. | Pair serial work with the blocked-PTY test above. Independently generate width, offset and reset cases for `test_dev_pci_config.cpp`. Verify byte lanes and unchanged neighboring fields using our device contracts. |
+| [DingusPPC draft #249](https://github.com/dingusdev/dingusppc/pull/249), [head](https://github.com/BuilderGuy1/dingusppc/commit/1d71da89f3fade9cc62742ef4538ec816346481c), Jason (BuilderGuy1), nonblocking serial. Fork [jarz draft #2](https://github.com/jarz/dingusppc/pull/2), [PCI vectors](https://github.com/jarz/dingusppc/commit/8388554fb710f81bfe83b9ff6f7a416900b02545), Copilot agent with jarz. GPLv3 repositories, CSV lacks a grant. | Pair serial work with the blocked-PTY test above. Independently generate width, offset and reset cases for `test_dev_pci_config.cpp`. Verify byte lanes and unchanged neighboring fields using our device contracts. |
 | startergo, [Ptolemy #48, open](https://github.com/dadanobel/ptolemy/pull/48), [voodoo-ssh](https://github.com/startergo/ptolemy/commit/cdfe4f3df0ee5af9a11ce8792d860402afabf9b7). `pt_vsa100.h` GPL-2.0-or-later. Exclude proprietary ROM and drivers. | The maintainer discussed fixes for release. Check final trees before claiming novelty. In `test_dev_ati_rage128_probe.cpp`, add an odd left clip edge and textured triangle followed by a marker. Verify untouched borders and FIFO progress without assuming ATI behaves like Voodoo. |
 
 ### Display, host app and guest builds
@@ -276,7 +276,8 @@ The [coverage record](#coverage-record) distinguishes source reading from metada
   and lease release. The source uses AppKit documents. Check the user journey only,
   licence unresolved.
 - **Idle redraw.** cat7, [rotating row sampling](https://github.com/cat7/macemu-cat7/commit/937933eafdd51ade1d2edc274d43575e3b877c64),
-  followed by Alexei Svitkine’s [closed unmerged #347](https://github.com/kanjitalk755/macemu/pull/347).
+  followed by Alexei Svitkine’s [closed unmerged #347](https://github.com/kanjitalk755/macemu/pull/347)
+  ([feat/sdl3-dynamic-refresh](https://github.com/asvitkine/macemu/commit/930ebee93e89f0d509d037a4371a3eb9c53a789e)).
   After idle, change one pixel at each of eight row phases. Include a one-tick transient.
   Compare CPU and worst presentation delay. Reject savings that hide the transient.
   Christian Bauer, `video_sdl3.cpp`, GPL-2.0-or-later.
@@ -309,7 +310,7 @@ head. An author’s benchmark or a reviewer’s reproduction applies to their se
 
 ## Coverage record
 
-**590 reachable GitHub repositories, four unresolved names.** The 22 cited in the
+**597 reachable GitHub repositories, four unresolved names.** The 22 cited in the
 first pass were a selection. The wider pass includes all 137 external GitHub names
 linked from the survey, ledger and credits at `aa553a87c` (134 resolved), all 484
 repositories from the recursive inventory, plus independent projects, plain-text
@@ -317,12 +318,15 @@ references and PR source repositories. These sets overlap. We counted
 `mplsllc/macsurf` once under `ptrickyy/macsurf` and excluded SheepStation and NewSheep.
 
 We combined the December 25 recursive snapshot with December 26 lookups. We screened
-5,206 branch names and 1,700 open PR records (306 drafts) using GitHub metadata.
+5,446 branch names and 1,701 open PR records (306 drafts) using GitHub metadata.
 We checked closed-unmerged updates back to December 18 UTC (77 records), and sampled
 default history and older proposals. The activity filter used branch tip commit dates,
 sampled default commits and PR updates. It can miss a newly created branch at an old
 commit, a deleted branch, or a merge that preserves old dates. We did not diff every
-branch against its parent or read every patch. Counts below describe review depth.
+branch against its parent or read every patch. Counts reflect the time of each
+lookup. For example, AfterTalk #102 was open during enumeration and merged before
+the final check. A PR read in its target repository does not establish a separate
+source review of its author’s fork.
 
 | Outcome | Repositories | Meaning |
 |---|---:|---|
@@ -330,6 +334,7 @@ branch against its parent or read every patch. Counts below describe review dept
 | Reviewed, no material update | 4 | Direct comparison with existing pins. |
 | Activity flagged for follow-up | 44 | Recent metadata, substantive review still open. |
 | No recent signal in metadata | 492 | No qualifying date in the sample. Older work may still matter. |
+| Additional PR source forks | 7 | Branch and PR metadata checked during review. See the parent PRs for the patches. |
 | Unresolved | 4 | GitHub API lookups returned 404. Retain the names for retry. |
 
 OpenPowerMac remained at `4cb55335d9` with no PRs returned. Cronocide remained at
@@ -971,6 +976,20 @@ yuyexingkong/macemu
 z-proxy/macemu
 zacares/macemu
 zaka13alt/hhhhh
+```
+
+</details>
+
+<details><summary>Additional PR source forks (7)</summary>
+
+```text
+cristim/darling-dolphin-ppc
+dokslade/dolphin
+elad335/rpcs3
+Flipphone22/dolphin-nx
+javelina-pkwy/FEX
+ksco/box64
+Sintendo/dolphin
 ```
 
 </details>

@@ -853,7 +853,10 @@ This extracts the starting names from the dated reports, survey, ledger and cred
 - **Expand the list.** Repeat the [nine-root inventory](#ecosystem-inventory-2026-12-25),
   including SheepStation as a discovery root. Add new independent projects, plain-text
   names, PR head repositories and contributors’ related work. Check non-GitHub sources
-  separately, including QEMU Patchwork. Resolve redirects before counting.
+  separately, including QEMU Patchwork. Resolve redirects before counting. For each
+  cited PR, compare GitHub’s `headRepository.nameWithOwner` with the final list, even
+  when the commit link points at the target. Flag deleted forks and refresh PR states
+  before publishing.
 - **Screen every entry.** Use the last check for that project. Page branch and PR lists,
   include drafts, and follow closed work to replacements. Keep older active topics in
   view even when the default branch is quiet. Start deeper reading with the previous
