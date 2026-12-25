@@ -13529,3 +13529,45 @@ records:
     added: "2026-12-21"
     superseded_by: null
     receipt: "NS_TEST_JIT_XLATE_FAST_HIT=1 NS_TEST_JIT_SEQ_EXT_BENCH=rmw-4x-lwzu:100000"
+  - name: "NS_JIT_REV_CANCEL"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-branches.cpp:jit_rev_cancel_enabled"
+    purpose: "Cancels redundant REV byte-swap pairs on adjacent scalar (lwz|lwzu) rT, d1(rSrc) followed by (stw|stwu) rT, d2(rDst) when rT != rDst and intra-block forward scan proves rT is overwritten before any read, branch, exit, or slow-exit-capable instruction (plus XLATE fast_path runs in seq_coalesce). Emits a REV fixup on stw/stwu XLATE slow exits so ppc_jit_interp_one and DSI replay observe exact big-endian RSTATE.gpr[rT]. Literal 0 rolls back."
+    default: "on (unset); 0 = off (rollback); any other value = on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "legacy AArch64 JIT compile_block and try_emit_seq_span_coalesce fast_path"
+    blind_to: "Pairs where rT == rDst, rT may be read or live on any block/self-loop exit, pairs crossing XLATE pages, or observer-armed compiles"
+    issue: null
+    added: "2026-12-25"
+    superseded_by: null
+    receipt: "jit-test/run-rev-cancel.py and jit-test/run.sh"
+  - name: "NS_TEST_JIT_REV_CANCEL"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    purpose: "Test-only: runs the Track B3 scalar lwz/lwzu + stw/stwu REV cancellation fixture (1) or copy-loop ri_instructions microbenchmark (bench:<iters>) under NS_TEST_HEX/NS_TEST_JIT."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-REV-CANCEL]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/rev-cancel-fixture.inc"
+    lane_visibility: "rev-cancel-fixture.inc asset-free native harness only"
+    blind_to: "Guest boots and ordinary opcode tests when unset"
+    issue: null
+    added: "2026-12-25"
+    superseded_by: null
+    receipt: "jit-test/run-rev-cancel.py"
+  - name: "NS_TEST_JIT_REV_CANCEL_MUTANT"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/rev-cancel-fixture.inc"
+    purpose: "Test-only mutation control inside NS_TEST_JIT_REV_CANCEL: drop_slow_rev omits the REV W2, W(hT) fixup on stw/stwu XLATE slow exits so the slow-exit parity checks turn RED when fault replay parity is broken."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "NS_TEST_JIT_REV_CANCEL=1 only"
+    blind_to: "All runs without NS_TEST_JIT_REV_CANCEL_MUTANT=drop_slow_rev"
+    issue: null
+    added: "2026-12-25"
+    superseded_by: null
+    receipt: "jit-test/run-rev-cancel.py asserts drop_slow_rev turns RED"

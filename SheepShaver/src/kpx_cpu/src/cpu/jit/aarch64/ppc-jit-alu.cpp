@@ -2344,11 +2344,17 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
             *b_done |= ((uint32_t)(done - b_done)) & 0x03ffffffu;
         } else if (jit_load_direct_dest_enabled() && !lazy_cr0_valid && !pointer_chase_site) {
             int hD = ra_reserve_store(jit, rd);
-            emit_guest_ldr_w_rev(jit, hD, RTMP0); /* LDR W(hD), [RMEMBASE, X0] + REV */
+            if (s_rev_cancel_load_active)
+                emit_guest_ldr_w(jit, hD, RTMP0); /* raw LDR W(hD), [RMEMBASE, X0] (REV cancelled) */
+            else
+                emit_guest_ldr_w_rev(jit, hD, RTMP0); /* LDR W(hD), [RMEMBASE, X0] + REV */
             ra_commit_store(jit, rd, hD);
             return true;
         } else {
-            emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [RMEMBASE, X0] + REV */
+            if (s_rev_cancel_load_active)
+                emit_guest_ldr_w(jit, RTMP1, RTMP0); /* raw LDR Wt, [RMEMBASE, X0] (REV cancelled) */
+            else
+                emit_guest_ldr_w_rev(jit, RTMP1, RTMP0); /* LDR Wt, [RMEMBASE, X0] + REV */
         }
 		int hD = ra_store(jit, rd); a64_mov_reg(jit.emit, hD, RTMP1);
 		if (pointer_chase_site) {
@@ -2429,6 +2435,26 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		if (newsheep::nkdr::internal::guest_dsi_live_route_enabled())
 			return false;
 	{	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+		if (s_rev_cancel_store_active) {
+			if (ra == 0) {
+				emit_load_imm32(jit, RTMP0, (int32_t)simm);
+			} else {
+				int hA = ra_load(jit, ra);
+				emit_add_imm32(jit, RTMP0, hA, (int32_t)simm);
+			}
+			int hS = ra_load(jit, rd);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			s_xl_cur_rev_gpr_plus1 = (uint8_t)(rd + 1u);
+			s_xl_cur_rev_host = (uint8_t)hS;
+#endif
+			emit_guest_word_store(jit, hS, RTMP0, 0, wp4_native_site(pc) ? pc : 0, op);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			s_xl_cur_rev_gpr_plus1 = 0;
+			s_xl_cur_rev_host = 0;
+#endif
+			emit_arena_stlog(jit, 4, hS, 1);
+			return true;
+		}
 		int hS = ra_load(jit, rd);
 		emit32(jit, 0x5AC00800 | (hS << 5) | RTMP1); /* REV W1, W(hS) */
 		if (ra == 0) {
@@ -2631,11 +2657,17 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		if (!defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); /* update rA */ }
 		if (jit_load_direct_dest_enabled() && !lazy_cr0_valid && !(defer_ra && rd == ra)) {
 			int hD = ra_reserve_store(jit, rd);
-			emit_guest_ldr_w_rev(jit, hD, RTMP0);
+			if (s_rev_cancel_load_active)
+				emit_guest_ldr_w(jit, hD, RTMP0);
+			else
+				emit_guest_ldr_w_rev(jit, hD, RTMP0);
 			ra_commit_store(jit, rd, hD);
 			if (defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
 		} else {
-			emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
+			if (s_rev_cancel_load_active)
+				emit_guest_ldr_w(jit, RTMP1, RTMP0);
+			else
+				emit_guest_ldr_w_rev(jit, RTMP1, RTMP0);
 			if (defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
 			int hD = ra_store(jit, rd); a64_mov_reg(jit.emit, hD, RTMP1);
 		}
@@ -2644,6 +2676,25 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 
 	case 37: /* stwu rS,d(rA) — store word and update rA */
 	{	rd = PPC_RS(op); ra = PPC_RA(op); simm = PPC_SIMM(op);
+		if (s_rev_cancel_store_active) {
+			int hA = ra_load(jit, ra);
+			emit_add_imm32(jit, RTMP0, hA, (int32_t)simm);
+			const bool defer_ra = jit_defer_pinned_update(ra);
+			if (!defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
+			int hS = ra_load(jit, rd);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			s_xl_cur_rev_gpr_plus1 = (uint8_t)(rd + 1u);
+			s_xl_cur_rev_host = (uint8_t)hS;
+#endif
+			emit_guest_word_store(jit, hS, RTMP0);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			s_xl_cur_rev_gpr_plus1 = 0;
+			s_xl_cur_rev_host = 0;
+#endif
+			if (defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
+			emit_arena_stlog(jit, 4, hS, 1);
+			return true;
+		}
 		int hS = ra_load(jit, rd);
 		emit32(jit, 0x5AC00800 | (hS << 5) | RTMP1); /* REV W1, W(hS) */
 		int hA = ra_load(jit, ra);

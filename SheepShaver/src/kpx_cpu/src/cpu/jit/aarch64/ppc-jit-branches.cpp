@@ -3577,6 +3577,42 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			*fh.to_done[j] = 0x14000000u | ((uint32_t)(fast_path - fh.to_done[j]) & 0x03ffffffu);
 	/* ADD X10, X10, W0, UXTW: single host base for [EA_lo, EA_lo + span). */
 	emit32(jit, 0x8B204000u | ((uint32_t)RTMP0 << 16) | (RSHADOW_BASE << 5) | RSHADOW_BASE);
+	/* Track B3 (NS_JIT_REV_CANCEL): skip REV on fast_path for adjacent 4-byte
+	 * non-FP load+store pairs (lwz/lwzu + stw/stwu) whose target rT is killed
+	 * before any read later inside out_run[k+2 .. run_len-1]. */
+	bool seq_rev_cancel[32] = {};
+	if (jit_rev_cancel_enabled() && !rev_cancel_skip_env_armed() &&
+	    __builtin_expect(s_xl_seq_coalesce_mutant == SEQ_COAL_MUT_NONE, 1)) {
+		for (int k = 0; k + 2 < run_len; ++k) {
+			const SeqSpanItem &l = out_run[k];
+			const SeqSpanItem &s = out_run[k + 1];
+			if (l.alu_kind != SEQ_ALU_NONE || s.alu_kind != SEQ_ALU_NONE) continue;
+			if (l.is_fp || s.is_fp || l.is_store || !s.is_store) continue;
+			if (l.width != 4 || s.width != 4 || l.rd != s.rd || l.rd == ra) continue;
+			const uint32_t rT = l.rd;
+			bool dead_in_run = false;
+			for (int j = k + 2; j < run_len; ++j) {
+				const SeqSpanItem &m = out_run[j];
+				if (m.op == 0x60000000u) continue;
+				if (m.alu_kind != SEQ_ALU_NONE) {
+					if (seq_span_alu_reads_reg(m, rT)) break;
+					if (m.rd == rT) { dead_in_run = true; break; }
+				} else if (!m.is_fp) {
+					if (m.is_store) {
+						if (m.rd == rT || m.ra == rT) break;
+					} else {
+						if (m.ra == rT) break;
+						if (m.rd == rT) { dead_in_run = true; break; }
+					}
+				}
+			}
+			if (dead_in_run) {
+				seq_rev_cancel[k] = true;
+				seq_rev_cancel[k + 1] = true;
+				++s_rev_cancel_seq_pairs;
+			}
+		}
+	}
 	for (int k = 0; k < run_len; ++k) {
 		const SeqSpanItem &it = out_run[k];
 		if (it.alu_kind != SEQ_ALU_NONE) {
@@ -3634,9 +3670,10 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			const uint32_t ldur_base = (it.width == 4) ? 0xB8400000u :
 			                           (it.width == 2) ? 0x78400000u : 0x38400000u;
 			emit32(jit, ldur_base | ((off & 0x1ffu) << 12) | (RSHADOW_BASE << 5) | (uint32_t)ldst_reg);
-			if (it.width == 4)
-				emit32(jit, 0x5AC00800u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* REV */
-			else if (it.width == 2) {
+			if (it.width == 4) {
+				if (!seq_rev_cancel[k])
+					emit32(jit, 0x5AC00800u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* REV */
+			} else if (it.width == 2) {
 				emit32(jit, 0x5AC00400u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* REV16 */
 				if (it.sign_ext)
 					emit32(jit, 0x13003C00u | ((uint32_t)ldst_reg << 5) | (uint32_t)ldst_reg); /* SXTH */
@@ -3650,14 +3687,17 @@ int try_emit_seq_span_coalesce(JitCompilerState &jit,
 			int hR = ra_ppc_to_host[it.rd];
 			int st_reg = RTMP1;
 			if (hR >= 0) {
-				if (it.width == 4) emit32(jit, 0x5AC00800u | (hR << 5) | RTMP1);
+				if (seq_rev_cancel[k]) st_reg = hR;
+				else if (it.width == 4) emit32(jit, 0x5AC00800u | (hR << 5) | RTMP1);
 				else if (it.width == 2) emit32(jit, 0x5AC00400u | (hR << 5) | RTMP1);
 				else if (ext) st_reg = hR;
 				else a64_mov_reg(jit.emit, RTMP1, hR);
 			} else {
 				a64_ldr_w_imm(jit.emit, RTMP1, RSTATE, PPCR_GPR(it.rd));
-				if (it.width == 4) emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1);
-				else if (it.width == 2) emit32(jit, 0x5AC00400u | (RTMP1 << 5) | RTMP1);
+				if (!seq_rev_cancel[k]) {
+					if (it.width == 4) emit32(jit, 0x5AC00800u | (RTMP1 << 5) | RTMP1);
+					else if (it.width == 2) emit32(jit, 0x5AC00400u | (RTMP1 << 5) | RTMP1);
+				}
 			}
 			jit_mmio_site_pc_note(jit.emit.code_ptr);
 			const uint32_t stur_base = (it.width == 4) ? 0xB8000000u :
@@ -3868,6 +3908,305 @@ int try_emit_fuse_imm32(JitCompilerState &jit,
 		emit_load_imm32(jit, hD, (int32_t)val);
 	}
 	return 2;
+}
+
+/* Track B3 (NS_JIT_REV_CANCEL, default ON, =0 rollback):
+ * Scalar byte-swap cancellation for adjacent (lwz|lwzu) rT, d1(rSrc) followed
+ * immediately by (stw|stwu) rT, d2(rDst) when rT != rDst and rT is strictly dead
+ * on all paths after the store (redefined before any read, branch, exit, or
+ * slow-exit-capable instruction in the same block/page).
+ * If stw/stwu takes an XLATE slow exit, emit_xl_slow_exit_with_snap /
+ * emit_xlate_overlay REV-swaps the raw host register into RSTATE.gpr[rT] before
+ * ppc_jit_interp_one replays stw/stwu or DSI handles a fault. */
+bool s_rev_cancel_load_active = false;
+bool s_rev_cancel_store_active = false;
+bool s_rev_cancel_mutant_drop_slow_rev = false;
+uint64_t s_rev_cancel_pairs = 0;
+uint64_t s_rev_cancel_seq_pairs = 0;
+
+bool jit_rev_cancel_enabled(void)
+{
+	static int cached = -1;
+	if (__builtin_expect(cached < 0, 0)) {
+		const char *e = getenv("NS_JIT_REV_CANCEL");
+		cached = (e && strcmp(e, "0") == 0) ? 0 : 1;
+	}
+	return cached != 0;
+}
+
+bool rev_cancel_skip_env_armed(void)
+{
+	static int cached = -1;
+	if (__builtin_expect(cached < 0, 0)) {
+		const char *eo = getenv("NS_JIT_SKIP_OPC");
+		const char *ex = getenv("NS_JIT_SKIP_XO");
+		cached = ((eo && *eo) || (ex && *ex)) ? 1 : 0;
+	}
+	return cached != 0;
+}
+
+enum PpcGprLivenessEffect {
+	PPC_GPR_LIVE_READ_OR_UNKNOWN = 0,
+	PPC_GPR_LIVE_PASS = 1,
+	PPC_GPR_LIVE_KILL = 2
+};
+
+static PpcGprLivenessEffect ppc_op_gpr_def_use(uint32_t op, uint32_t reg)
+{
+	if (op == 0u)
+		return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+	if (op == 0x60000000u) /* nop (ori r0, r0, 0) */
+		return PPC_GPR_LIVE_PASS;
+	const uint32_t opc = op >> 26;
+	const uint32_t rd = (op >> 21) & 31u;
+	const uint32_t rs = rd;
+	const uint32_t ra = (op >> 16) & 31u;
+	const uint32_t rb = (op >> 11) & 31u;
+	switch (opc) {
+	case 14: /* addi / li */
+	case 15: /* addis / lis */
+		if (ra != 0u && ra == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return (rd == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+	case 7:  /* mulli */
+	case 8:  /* subfic */
+	case 12: /* addic */
+	case 13: /* addic. */
+		if (ra == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return (rd == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+	case 10: /* cmpli */
+	case 11: /* cmpi */
+		if (((op >> 21) & 1u) != 0u) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return (ra == reg) ? PPC_GPR_LIVE_READ_OR_UNKNOWN : PPC_GPR_LIVE_PASS;
+	case 24: /* ori */
+	case 25: /* oris */
+	case 26: /* xori */
+	case 27: /* xoris */
+	case 28: /* andi. */
+	case 29: /* andis. */
+	case 21: /* rlwinm */
+		if (rs == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return (ra == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+	case 20: /* rlwimi */
+		if (rs == reg || ra == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return PPC_GPR_LIVE_PASS;
+	case 23: /* rlwnm */
+		if (rs == reg || rb == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return (ra == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+	case 32: /* lwz */
+	case 34: /* lbz */
+	case 40: /* lhz */
+	case 42: /* lha */
+		/* Loads may only appear as the terminal KILL, never PASS, so no
+		 * slow-exit or DSI between stw and k_def can observe raw rT. */
+		if ((ra != 0u && ra == reg) || rd != reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return PPC_GPR_LIVE_KILL;
+	case 33: /* lwzu */
+	case 35: /* lbzu */
+	case 41: /* lhzu */
+	case 43: /* lhau */
+		if (ra == 0u || ra == rd || ra == reg || rd != reg)
+			return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		return PPC_GPR_LIVE_KILL;
+	case 31: {
+		const uint32_t xo = (op >> 1) & 0x3ffu;
+		switch (xo) {
+		case 0:  /* cmp */
+		case 32: /* cmpl */
+			if (((op >> 21) & 1u) != 0u) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return (ra == reg || rb == reg) ? PPC_GPR_LIVE_READ_OR_UNKNOWN : PPC_GPR_LIVE_PASS;
+		case 19: /* mfcr */
+			return (rd == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+		case 339: { /* mfspr (safe user SPRs XER=1, LR=8, CTR=9 only) */
+			const uint32_t spr = ra | (rb << 5);
+			if (spr != 1u && spr != 8u && spr != 9u)
+				return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return (rd == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+		}
+		case 8:   /* subfc */
+		case 10:  /* addc */
+		case 11:  /* mulhwu */
+		case 40:  /* subf */
+		case 75:  /* mulhw */
+		case 136: /* subfe */
+		case 138: /* adde */
+		case 235: /* mullw */
+		case 266: /* add */
+			if (ra == reg || rb == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return (rd == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+		case 104: /* neg */
+		case 200: /* subfze */
+		case 202: /* addze */
+		case 232: /* subfme */
+		case 234: /* addme */
+			if (rb != 0u || ra == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return (rd == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+		case 24:  /* slw */
+		case 28:  /* and */
+		case 60:  /* andc */
+		case 124: /* nor */
+		case 284: /* eqv */
+		case 316: /* xor */
+		case 412: /* orc */
+		case 444: /* or */
+		case 476: /* nand */
+		case 536: /* srw */
+		case 792: /* sraw */
+			if (rs == reg || rb == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return (ra == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+		case 26:  /* cntlzw */
+		case 824: /* srawi */
+		case 922: /* extsh */
+		case 954: /* extsb */
+			if (rs == reg) return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return (ra == reg) ? PPC_GPR_LIVE_KILL : PPC_GPR_LIVE_PASS;
+		case 23:  /* lwzx */
+		case 87:  /* lbzx */
+		case 279: /* lhzx */
+		case 343: /* lhax */
+		case 534: /* lwbrx */
+		case 790: /* lhbrx */
+			if ((ra != 0u && ra == reg) || rb == reg || rd != reg)
+				return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return PPC_GPR_LIVE_KILL;
+		case 55:  /* lwzux */
+		case 119: /* lbzux */
+		case 311: /* lhzux */
+		case 375: /* lhaux */
+			if (ra == 0u || ra == rd || ra == reg || rb == reg || rd != reg)
+				return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+			return PPC_GPR_LIVE_KILL;
+		default:
+			return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+		}
+	}
+	default:
+		return PPC_GPR_LIVE_READ_OR_UNKNOWN;
+	}
+}
+
+bool rev_cancel_is_gpr_dead_after(uint32_t gpr,
+                                  int stw_i, uint32_t stw_pc,
+                                  int max_insns, int max_insns_cap, int cur_n_compiled_at_op0,
+                                  const uint8_t *ram, size_t ramsize,
+                                  uint32_t xl_fetch_page,
+                                  const SelfLoopPlan &sl_plan,
+                                  int max_scan_steps)
+{
+	if (max_scan_steps < 1)
+		return false;
+	if (max_scan_steps > 8)
+		max_scan_steps = 8;
+	uint32_t scan_pc = stw_pc + 4u;
+	for (int step = 1; step <= max_scan_steps; ++step, scan_pc += 4u) {
+		const int scan_i = stw_i + step;
+		if (scan_i >= max_insns)
+			return false;
+		/* op0 takes cur_n_compiled_at_op0, op1 takes +1, step 1 takes +2. */
+		if (max_insns_cap > 0 && cur_n_compiled_at_op0 + 1 + step >= max_insns_cap)
+			return false;
+		if (jit_chain_break_target(scan_pc))
+			return false;
+		if (scan_pc >= 0x6806d700u && scan_pc < 0x6806d800u)
+			return false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		if (xl_fetch_page != 0xffffffffu && (scan_pc & 0xfffff000u) != xl_fetch_page)
+			return false;
+#else
+		(void)xl_fetch_page;
+#endif
+		if (sl_plan.active) {
+			if (scan_pc == sl_plan.branch_pc)
+				return false;
+			for (int f = 0; f < sl_plan.n_fwd; ++f) {
+				if (scan_pc == sl_plan.fwd[f].pc || scan_pc == sl_plan.fwd[f].target_pc)
+					return false;
+			}
+		}
+		const uint8_t *sp = jit_fetch_ptr(scan_pc, ram, ramsize);
+		if (!sp)
+			return false;
+		const uint32_t sop = ((uint32_t)sp[0] << 24) | ((uint32_t)sp[1] << 16) |
+		                     ((uint32_t)sp[2] << 8) | sp[3];
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		if (seq_span_pc_has_observer(scan_pc, sop))
+			return false;
+#endif
+		const PpcGprLivenessEffect eff = ppc_op_gpr_def_use(sop, gpr);
+		if (eff == PPC_GPR_LIVE_KILL)
+			return true;
+		if (eff == PPC_GPR_LIVE_READ_OR_UNKNOWN)
+			return false;
+	}
+	return false;
+}
+
+bool rev_cancel_match_pair(uint32_t op0, uint32_t cur_pc,
+                           int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
+                           const uint8_t *ram, size_t ramsize,
+                           uint32_t xl_fetch_page,
+                           const SelfLoopPlan &sl_plan,
+                           int max_scan_steps,
+                           uint32_t *out_op1)
+{
+	if (!jit_rev_cancel_enabled() || rev_cancel_skip_env_armed())
+		return false;
+	if (cur_i + 2 >= max_insns)
+		return false;
+	if (max_insns_cap > 0 && cur_n_compiled + 2 >= max_insns_cap)
+		return false;
+	const uint32_t opc0 = op0 >> 26;
+	if (opc0 != 32u && opc0 != 33u) /* lwz / lwzu */
+		return false;
+	const uint32_t rT0 = (op0 >> 21) & 31u;
+	const uint32_t rSrc = (op0 >> 16) & 31u;
+	if (opc0 == 33u && (rSrc == 0u || rSrc == rT0))
+		return false;
+	const uint32_t op1_pc = cur_pc + 4u;
+	if (jit_chain_break_target(op1_pc))
+		return false;
+	if (op1_pc >= 0x6806d700u && op1_pc < 0x6806d800u)
+		return false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (xl_fetch_page != 0xffffffffu && (op1_pc & 0xfffff000u) != xl_fetch_page)
+		return false;
+#endif
+	if (sl_plan.active) {
+		if (cur_pc == sl_plan.branch_pc || op1_pc == sl_plan.branch_pc)
+			return false;
+		for (int f = 0; f < sl_plan.n_fwd; ++f) {
+			if (cur_pc == sl_plan.fwd[f].pc || cur_pc == sl_plan.fwd[f].target_pc ||
+			    op1_pc == sl_plan.fwd[f].pc || op1_pc == sl_plan.fwd[f].target_pc)
+				return false;
+		}
+	}
+	const uint8_t *p1 = jit_fetch_ptr(op1_pc, ram, ramsize);
+	if (!p1)
+		return false;
+	const uint32_t op1 = ((uint32_t)p1[0] << 24) | ((uint32_t)p1[1] << 16) |
+	                     ((uint32_t)p1[2] << 8) | p1[3];
+	const uint32_t opc1 = op1 >> 26;
+	if (opc1 != 36u && opc1 != 37u) /* stw / stwu */
+		return false;
+	const uint32_t rS1 = (op1 >> 21) & 31u;
+	const uint32_t rDst = (op1 >> 16) & 31u;
+	if (rS1 != rT0)
+		return false;
+	if (rDst == rT0)
+		return false;
+	if (opc1 == 37u && rDst == 0u)
+		return false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (seq_span_pc_has_observer(cur_pc, op0) || seq_span_pc_has_observer(op1_pc, op1))
+		return false;
+#endif
+	if (!rev_cancel_is_gpr_dead_after(rT0, cur_i + 1, op1_pc,
+	                                  max_insns, max_insns_cap, cur_n_compiled,
+	                                  ram, ramsize, xl_fetch_page,
+	                                  sl_plan, max_scan_steps))
+		return false;
+	if (out_op1)
+		*out_op1 = op1;
+	return true;
 }
 
 

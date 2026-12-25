@@ -5502,6 +5502,20 @@ TEST_ORDER+=(subfzeo_overflow_sticky_so)
 T_subfzeo_rc1="3860fff6 38800005 38a0ffff 3cc08000 3bc0ffff 33de0001 7d430591 7e800026 3bc00000 33de0000 7d640591 7ea00026 3bc0ffff 33de0001 7d850591 7ec00026 3bc0ffff 33de0001 7da60591 7ee00026 7f0102a6 3bc0ffff 33de0001 7dc30591 7f200026 7f4102a6"
 TEST_ORDER+=(subfzeo_rc1)
 
+# Track B3: NS_JIT_REV_CANCEL scalar lwz/lwzu + stw/stwu REV cancellation & live-rT refusals
+T_rev_cancel_lwz_stw_dead="38610100 38810200 3ca0dead 60a5beef 3cc0cafe 60c6babe 90a30000 90c30004 80030000 90040000 80030004 90040004 38001234 80e40000 81040004"
+TEST_ORDER+=(rev_cancel_lwz_stw_dead)
+T_rev_cancel_lwzu_stwu_dead="38610100 38810200 3ca01234 60a55678 3cc09abc 60c6def0 90a30004 90c30008 84030004 94040004 60000000 39250001 84030004 94040004 38005678 80e10204 81010208"
+TEST_ORDER+=(rev_cancel_lwzu_stwu_dead)
+T_rev_cancel_same_base_dead="38610100 3ca0feed 60a5face 3cc089ab 60c6cdef 90a30000 90c30004 80030000 90030010 80030004 90030014 38000000 80e30010 81030014"
+TEST_ORDER+=(rev_cancel_same_base_dead)
+T_rev_cancel_live_read_refuse="38610100 38810200 3ca00102 60a50304 90a30000 81430000 91440000 396a0007 39400000 80e40000"
+TEST_ORDER+=(rev_cancel_live_read_refuse)
+T_rev_cancel_block_exit_refuse="38610100 38810200 3ca0a5a5 60a55a5a 90a30000 81430000 91440000"
+TEST_ORDER+=(rev_cancel_block_exit_refuse)
+T_rev_cancel_rt_eq_rdst_refuse="38610100 38810200 3ca01122 60a53344 90830000 90a40000 80630000 90630004 38600042 80e40004"
+TEST_ORDER+=(rev_cancel_rt_eq_rdst_refuse)
+
 string_oracle_expected() {
     case "$1" in
         string_stswi_lswi_nb7)
