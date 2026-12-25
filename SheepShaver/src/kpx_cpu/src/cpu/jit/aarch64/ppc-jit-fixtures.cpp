@@ -12,6 +12,7 @@
 #include "xlate-fast-hit-fixture.inc"   /* #3174 WP6 */
 #include "xlate-stwcx-fixture.inc"      /* Wave 2 2A: stwcx. XLATE slow-exit + RO fault + CR0 */
 #include "ea-wrap-fixture.inc"          /* #3730 32-bit EA wrap across 2^32 */
+#include "rev-cancel-fixture.inc"       /* Track B3 scalar lwz+stw REV cancellation */
 #include "ras-edge-fixture.inc"         /* #36 Wave 2 Ptolemy ras-jit.c edge tests */
 #endif
 #include "indirect-fallthrough-fixture.inc"   /* #2927 C4 stage 1 */

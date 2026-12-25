@@ -973,6 +973,12 @@ extern uint32_t s_xl_cur_op , s_xl_cur_pc;
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
+extern uint8_t s_xl_cur_rev_gpr_plus1, s_xl_cur_rev_host;
+
+#endif
+extern bool s_rev_cancel_load_active, s_rev_cancel_store_active, s_rev_cancel_mutant_drop_slow_rev;
+extern uint64_t s_rev_cancel_pairs, s_rev_cancel_seq_pairs;
+#if (!defined(PPC_JIT_STANDALONE_HARNESS))
 #if !defined(NS_JIT_XLATE_COLD_FLUSH_DEFAULT)
 #define NS_JIT_XLATE_COLD_FLUSH_DEFAULT 1
 
@@ -1396,6 +1402,8 @@ struct XlColdEntry {
 	int icount_pos;
 	uint8_t r24_state;
 	uint8_t sl_ctr_reg_plus1;
+	uint8_t rev_gpr_plus1;
+	uint8_t rev_host_reg;
 	bool store;
 	bool miss_is_bne;
 	bool dr0_compact;
@@ -1451,6 +1459,8 @@ struct XlWrapSlowColdEntry {
 	int icount_pos;
 	uint8_t r24_state;
 	uint8_t sl_ctr_reg_plus1;
+	uint8_t rev_gpr_plus1;
+	uint8_t rev_host_reg;
 	bool arena_pin_active;
 	bool vscr_sat_qc_armed;
 	XlDirtyRegSnap dirty_snap;
@@ -1477,11 +1487,13 @@ extern size_t s_xl_wrap_slow_cold_est_bytes;
 struct XlColdScope {
 	XlColdScope() {
 		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false;
+		s_xl_cur_rev_gpr_plus1 = 0; s_xl_cur_rev_host = 0;
 		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
 		s_seq_cold_count = 0; s_seq_cold_est_bytes = 0;
 	}
 	~XlColdScope() {
 		s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false;
+		s_xl_cur_rev_gpr_plus1 = 0; s_xl_cur_rev_host = 0;
 		s_xl_wrap_slow_cold_count = 0; s_xl_wrap_slow_cold_est_bytes = 0;
 		s_seq_cold_count = 0; s_seq_cold_est_bytes = 0;
 	}
@@ -2411,7 +2423,7 @@ extern void emit_xl_miss_call(JitCompilerState &jit);
 extern void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, const XlDirtyRegSnap &snap,
                                         uint8_t sl_ctr_reg_plus1, bool vscr_sat_qc_armed,
                                         uint32_t cur_op, uint32_t cur_pc, bool cur_flushed,
-                                        int icount_pos);
+                                        int icount_pos, uint8_t rev_gpr_plus1 = 0, uint8_t rev_host_reg = 0);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -2646,7 +2658,7 @@ extern int xl_get_icount_pos(void);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
-extern size_t xl_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores, bool sl_ctr);
+extern size_t xl_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores, bool sl_ctr, bool rev_fix = false);
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -2816,6 +2828,22 @@ extern bool jit_self_loop_sink_cr_enabled(void);
 #endif
 
 #endif
+extern bool jit_rev_cancel_enabled(void);
+extern bool rev_cancel_skip_env_armed(void);
+extern bool rev_cancel_is_gpr_dead_after(uint32_t gpr,
+                                         int stw_i, uint32_t stw_pc,
+                                         int max_insns, int max_insns_cap, int cur_n_compiled_at_op0,
+                                         const uint8_t *ram, size_t ramsize,
+                                         uint32_t xl_fetch_page,
+                                         const SelfLoopPlan &sl_plan,
+                                         int max_scan_steps);
+extern bool rev_cancel_match_pair(uint32_t op0, uint32_t cur_pc,
+                                  int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
+                                  const uint8_t *ram, size_t ramsize,
+                                  uint32_t xl_fetch_page,
+                                  const SelfLoopPlan &sl_plan,
+                                  int max_scan_steps,
+                                  uint32_t *out_op1);
 extern bool jit_self_loop_segmented_enabled();
 extern bool jit_self_loop_prescan(
 	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
@@ -3693,7 +3721,7 @@ static inline size_t xl_cold_pending_bytes(void)
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
-static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc)
+static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_flushed, uint32_t dirty_stores, bool sl_ctr, bool vscr_sat_qc, bool rev_fix = false)
 {
 	size_t exit_bytes = 320u;
 	if (cur_flushed && ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub &&
@@ -3708,6 +3736,7 @@ static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bo
 	       (size_t)dirty_stores * 4u +
 	       (sl_ctr ? 4u : 0u) +
 	       (vscr_sat_qc ? 20u : 0u) +
+	       (rev_fix ? 8u : 0u) +
 	       exit_bytes;
 }
 
@@ -3808,6 +3837,8 @@ static inline void emit_ea_wrap_guard_end(JitCompilerState &jit, uint32_t *guard
 			we.icount_pos = xl_get_icount_pos();
 			we.r24_state = gs_r24_save();
 			we.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
+			we.rev_gpr_plus1 = s_xl_cur_rev_gpr_plus1;
+			we.rev_host_reg = s_xl_cur_rev_host;
 			we.arena_pin_active = s_arena_pin_active;
 			we.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 			if (s_xl_cur_cold_flush)
@@ -3817,7 +3848,7 @@ static inline void emit_ea_wrap_guard_end(JitCompilerState &jit, uint32_t *guard
 			s_xl_wrap_slow_cold_est_bytes += xl_wrap_slow_cold_entry_max_bytes(jit, 
 				we.arena_pin_active, we.cur_flushed,
 				we.dirty_snap.n_stores, we.sl_ctr_reg_plus1 > 0,
-				we.vscr_sat_qc_armed);
+				we.vscr_sat_qc_armed, we.rev_gpr_plus1 > 0);
 		} else {
 			uint32_t *wrap_ok = jit.emit.code_ptr;
 			emit32(jit, 0x34000000u | RSHADOW_TMP); /* CBZ W11, done */

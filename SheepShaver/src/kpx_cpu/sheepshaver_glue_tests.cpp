@@ -6235,6 +6235,20 @@ have_ram:
 					if(!s_in_batch)ppc_jit_aarch64_exit();
 					goto regdump;
 				}
+				const char *rev_cancel_selftest=getenv("NS_TEST_JIT_REV_CANCEL");
+				if(rev_cancel_selftest && *rev_cancel_selftest){
+					/* Track B3: scalar lwz/lwzu + stw/stwu REV cancellation fixture & microbenchmark. */
+					cpu->jit_set_active();
+					auto *rc_regs=static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					auto interp_cb=[](void *ctx,uint32_t op,uint32_t pc)->void{
+						static_cast<sheepshaver_cpu *>(ctx)->jit_interp_one(op,pc);
+					};
+					bool ok=ppc_jit_aarch64_test_rev_cancel(test_ram,test_ram_size,rc_regs,interp_cb,cpu);
+					fprintf(stderr,"[JIT-REV-CANCEL-SELFTEST] %s\n",ok?"PASS":"FAIL");
+					cpu->set_register(powerpc_registers::GPR(3),any_register((uint32)(ok?1:0)));
+					if(!s_in_batch)ppc_jit_aarch64_exit();
+					goto regdump;
+				}
 				const char *ift_selftest=getenv("NS_TEST_JIT_INDIRECT_FALLTHROUGH");
 				if(ift_selftest && strcmp(ift_selftest,"1")==0){
 					/* #2927 C4 stage 1: not-taken conditional bclr/bcctr exit choice fixture. */
