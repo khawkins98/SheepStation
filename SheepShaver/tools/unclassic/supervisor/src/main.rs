@@ -585,6 +585,18 @@ fn run_lazy_loop(args: &Args, vm_cfg: &VmConfig) {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--watch-qemu")) {
+        let Some(program) = args.next() else {
+            std::process::exit(2)
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        std::process::exit(vm::watch_qemu(command).unwrap_or_else(|e| {
+            eprintln!("QEMU watchdog: {e}");
+            1
+        }));
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
