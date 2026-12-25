@@ -84,7 +84,12 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 		return true;
 	};
 
-	const int saved_pin = s_pin_r1_r2_enabled;
+	(void)jit_xlate_straddle_enabled();
+	(void)ns_jit_multi_xlate_fast_enabled();
+	(void)ns_xl_fast_hit_enabled();
+	(void)ns_xl_fast_tight_enabled();
+	(void)ns_xl_cold_flush_enabled();
+	(void)ns_xl_hot_cold_enabled();
 	const int saved_straddle = s_xl_straddle;
 	const int saved_multi = s_xl_multi_fast;
 	const int saved_fast_hit = s_xl_fast_hit;
@@ -112,12 +117,11 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 		return 0x48000000u | ((to - from) & 0x03fffffcu);
 	};
 
-	/* 1. Aligned non-contiguous 2-page stmw + lmw across PIN_R1_R2={0,1} and STRADDLE={0,1} */
-	for (int pin = 0; pin <= 1; ++pin) {
+	/* 1. Aligned non-contiguous 2-page stmw + lmw across STRADDLE={0,1} */
+	{
 		uint32_t regs_ref[2][PPCR_MSR / 4 + 1] = {};
 		uint8_t p1_ref[0x1000] = {}, p2_ref[0x1000] = {};
 		for (int mode = 0; mode <= 1; ++mode) {
-			s_pin_r1_r2_enabled = pin;
 			s_xl_straddle = mode;
 			s_xl_multi_fast = 1;
 			s_xl_fast_hit = 1;
@@ -195,7 +199,7 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 				memcpy(regs_ref[1], raw, PPCR_MSR + 4);
 				memcpy(p1_ref, h->low_ram + P1_PA, 0x1000u);
 				memcpy(p2_ref, h->low_ram + P2_PA, 0x1000u);
-				require(slow_delta >= 2u, pin ? "aligned-off-pin1-slow" : "aligned-off-pin0-slow");
+				require(slow_delta >= 2u, "aligned-off-slow");
 			} else {
 				const bool ok_a =
 					memcmp(stmw_regs, regs_ref[0], sizeof(stmw_regs)) == 0 &&
@@ -206,7 +210,7 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 					stmw_regs[PPCR_GPR(11) / 4] == 110u &&
 					raw[PPCR_GPR(12) / 4] == 220u &&
 					hits_delta == 2u && miss_delta == 0u && slow_delta == 0u;
-				const char *cname = pin ? "straddle-aligned-pin1" : "straddle-aligned-pin0";
+				const char *cname = "straddle-aligned";
 				if (require(ok_a, cname))
 					fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=%s PASS hits=%llu miss=%llu slow=%llu\n",
 					        cname, (unsigned long long)hits_delta,
@@ -232,7 +236,6 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 			uint32_t regs_off[PPCR_MSR / 4 + 1] = {};
 			uint8_t p1_off[0x1000] = {}, p2_off[0x1000] = {};
 			for (int mode = 0; mode <= 1; ++mode) {
-				s_pin_r1_r2_enabled = 1;
 				s_xl_straddle = mode;
 				s_xl_multi_fast = 1;
 				s_xl_fast_hit = 1;
@@ -301,7 +304,6 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 		uint32_t regs_off[PPCR_MSR / 4 + 1] = {};
 		uint64_t f1_off = 0;
 		for (int mode = 0; mode <= 1; ++mode) {
-			s_pin_r1_r2_enabled = 1;
 			s_xl_straddle = mode;
 			s_xl_multi_fast = 1;
 			s_xl_fast_hit = 1;
@@ -403,7 +405,6 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 		uint32_t dsisr_m[2] = {}, dar_m[2] = {}, srr0_m[2] = {};
 		uint8_t p1_end[2][0x1000] = {};
 		for (int mode = 0; mode <= 1; ++mode) {
-			s_pin_r1_r2_enabled = 1;
 			s_xl_straddle = mode;
 			s_xl_multi_fast = 1;
 			s_xl_fast_hit = 1;
@@ -446,12 +447,11 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 			        dsisr_m[1], dar_m[1], srr0_m[1]);
 	}
 
-	/* 5. Page-1 RW / Page-2 unmapped lmw rd<=2 DSI with PIN_R1_R2=1: W6/W7 untouched */
+	/* 5. Page-1 RW / Page-2 unmapped lmw rd<=2 DSI: pre-fault r1/r2 exact across straddle */
 	{
 		for (uint32_t ra_reg : {4u, 1u}) {
 			uint32_t r1_m[2] = {}, r2_m[2] = {}, dsisr_m[2] = {}, dar_m[2] = {}, srr0_m[2] = {};
 			for (int mode = 0; mode <= 1; ++mode) {
-				s_pin_r1_r2_enabled = 1;
 				s_xl_straddle = mode;
 				s_xl_multi_fast = 1;
 				s_xl_fast_hit = 1;
@@ -543,9 +543,8 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 			        (unsigned long long)(s_xl_straddle_slow - slow0));
 	}
 
-	/* 7. Required-RED mutant: drop RA/W6/W7 flush (stmw) and reload (lmw) -> must fail RED! */
+	/* 7. Required-RED mutant: drop RA reload on lmw straddle -> reads stale RA regs */
 	{
-		s_pin_r1_r2_enabled = 1;
 		s_xl_straddle = 1;
 		s_xl_multi_fast = 1;
 		s_xl_fast_hit = 1;
@@ -557,36 +556,16 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 		clear_htab();
 		install_pte(P1_EA, P1_PA >> 12, 0x2u);
 		install_pte(P2_EA, P2_PA >> 12, 0x2u);
-		put_low(P1_PA + 0xfe0u, 0xABCD0001u);
-		put_low(P1_PA + 0xfe4u, 0xABCD0002u);
-		flush_caches();
-
-		/* 7a: mutate W6/W7 inside block then stmw r1, 0(r4) -> mutant writes stale RSTATE.gpr[1..2] */
-		put_ram(CODE_A + 0x00u, D(14, 1, 1, 0x111));
-		put_ram(CODE_A + 0x04u, D(14, 2, 2, 0x222));
-		put_ram(CODE_A + 0x08u, D(47, 1, 4, 0));
-		put_ram(CODE_A + 0x0cu, B_rel(CODE_A + 0x0cu, SENTINEL));
-		put_ram(SENTINEL, 0x00000000u);
-
-		memset(raw, 0, PPCR_MSR);
-		raw[PPCR_GPR(1) / 4] = 0x10000000u;
-		raw[PPCR_GPR(2) / 4] = 0x20000000u;
-		raw[PPCR_GPR(4) / 4] = P1_EA + 0xfe0u;
-		raw[PPCR_PC / 4] = CODE_A;
-		raw[PPCR_MSR / 4] = 0x00000010u;
-		h->clear_fault_regs(h->ctx);
-		h->exec(h->ctx, CODE_A);
-		const bool stmw_mut_caught = (get_low(P1_PA + 0xfe0u) != 0x10000111u) &&
-		                             (get_low(P1_PA + 0xfe4u) != 0x20000222u);
-
-		/* 7b: lmw r1, 0(r4) then read r1/r2 -> mutant keeps stale W6/W7 */
 		flush_caches();
 		put_low(P1_PA + 0xfe0u, 0xCAFEBABEu);
 		put_low(P1_PA + 0xfe4u, 0xDEADBEEFu);
-		put_ram(CODE_B + 0x00u, D(46, 1, 4, 0)); /* lmw r1, 0(r4) */
-		put_ram(CODE_B + 0x04u, D(14, 11, 1, 0)); /* mr/addi r11, r1, 0 */
-		put_ram(CODE_B + 0x08u, D(14, 12, 2, 0)); /* addi r12, r2, 0 */
-		put_ram(CODE_B + 0x0cu, B_rel(CODE_B + 0x0cu, SENTINEL));
+		put_ram(CODE_B + 0x00u, D(14, 1, 1, 0));  /* addi r1, r1, 0 (caches r1 in RA) */
+		put_ram(CODE_B + 0x04u, D(14, 2, 2, 0));  /* addi r2, r2, 0 (caches r2 in RA) */
+		put_ram(CODE_B + 0x08u, D(46, 1, 4, 0));  /* lmw r1, 0(r4) */
+		put_ram(CODE_B + 0x0cu, D(14, 11, 1, 0)); /* addi r11, r1, 0 */
+		put_ram(CODE_B + 0x10u, D(14, 12, 2, 0)); /* addi r12, r2, 0 */
+		put_ram(CODE_B + 0x14u, B_rel(CODE_B + 0x14u, SENTINEL));
+		put_ram(SENTINEL, 0x00000000u);
 
 		memset(raw, 0, PPCR_MSR);
 		raw[PPCR_GPR(1) / 4] = 0x11111111u;
@@ -600,12 +579,123 @@ bool ppc_jit_aarch64_test_xlate_straddle(uint8_t *ram, size_t size, powerpc_regi
 		                            (raw[PPCR_GPR(12) / 4] != 0xDEADBEEFu);
 
 		s_xl_straddle_mutant = XL_STRADDLE_MUT_NONE;
-		const bool ok_mut = stmw_mut_caught && lmw_mut_caught;
-		if (require(ok_mut, "mutant-drop-ra-sync-red"))
+		if (require(lmw_mut_caught, "mutant-drop-ra-sync-red"))
 			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=mutant-drop-ra-sync-red PASS (caught RED)\n");
+		else
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] DETAIL case=mutant-drop-ra-sync-red lmw=%d(%08x,%08x)\n",
+			        (int)lmw_mut_caught, raw[PPCR_GPR(11) / 4], raw[PPCR_GPR(12) / 4]);
 	}
 
-	s_pin_r1_r2_enabled = saved_pin;
+	/* 8. !multi_try RA-eviction hazard: touch r3..r14 (saturating 8 RA slots) before lmw r3, 0(r10)
+	 * where r10 = P1_EA + 0xfd0 (12 words on P1, r15 faults on P2); calling ra_store mid-loop would
+	 * evict and clobber RSTATE.gpr[10] before slow_exit replays lmw. */
+	{
+		const uint32_t EA_CROSS_12 = P1_EA + 0xfd0u;
+		clear_htab();
+		install_pte(P1_EA, P1_PA >> 12, 0x2u);
+		for (uint32_t i = 0; i < 12u; ++i)
+			put_low(P1_PA + 0xfd0u + i * 4u, 0x33330001u + i);
+
+		s_xl_straddle = 0;
+		s_xl_multi_fast = 0;
+		s_xl_fast_hit = 1;
+		s_xl_fast_tight = 1;
+		s_xl_cold_flush = 1;
+		s_xl_hot_cold = 1;
+		s_xl_straddle_mutant = XL_STRADDLE_MUT_NONE;
+		flush_caches();
+
+		uint32_t off = 0;
+		for (uint32_t rr = 3u; rr <= 14u; ++rr) {
+			put_ram(CODE_B + off, D(14, rr, rr, (rr == 10u) ? 0 : 1));
+			off += 4u;
+		}
+		const uint32_t lmw_pc = CODE_B + off;
+		put_ram(lmw_pc, D(46, 3, 10, 0)); /* lmw r3, 0(r10) */
+		put_ram(lmw_pc + 4u, B_rel(lmw_pc + 4u, SENTINEL));
+		put_ram(SENTINEL, 0x00000000u);
+
+		memset(raw, 0, PPCR_MSR);
+		raw[PPCR_GPR(10) / 4] = EA_CROSS_12;
+		raw[PPCR_PC / 4] = CODE_B;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		h->exec(h->ctx, CODE_B);
+		uint32_t dsisr_nomulti = 0, dar_nomulti = 0, srr0_nomulti = 0, srr1_unused = 0;
+		h->read_fault_regs(h->ctx, &dsisr_nomulti, &dar_nomulti, &srr0_nomulti, &srr1_unused);
+		const bool ok_nomulti = (dsisr_nomulti == 0x40000000u) && (dar_nomulti == P2_EA) &&
+		                        (srr0_nomulti == lmw_pc) && (raw[PPCR_GPR(10) / 4] == 0x33330008u);
+		if (require(ok_nomulti, "lmw-r3-ra12-nomulti-dsi"))
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=lmw-r3-ra12-nomulti-dsi PASS r10=%08x dar=%08x srr0=%08x\n",
+			        raw[PPCR_GPR(10) / 4], dar_nomulti, srr0_nomulti);
+		else
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] DETAIL case=lmw-r3-ra12-nomulti-dsi r10=%08x dsisr=%08x dar=%08x srr0=%08x want_pc=%08x\n",
+			        raw[PPCR_GPR(10) / 4], dsisr_nomulti, dar_nomulti, srr0_nomulti, lmw_pc);
+	}
+
+	/* 9. Genuine keep: route via GUEST_XLATE_APERTURE -> Page-2 DSI with live r10 base in RA */
+	{
+		static uint8_t *s_keep_p1_ptr = NULL;
+		static uint32_t s_keep_p1_ea = 0;
+		s_keep_p1_ptr = h->low_ram + P1_PA;
+		s_keep_p1_ea = P1_EA;
+		auto keep_ap_data = [](uint32_t ea, uint32_t width, bool /*store*/,
+		                       uint32_t /*msr*/, uint8_t **host_out) -> guest_xlate_status_t {
+			if ((ea & 0xfffff000u) == s_keep_p1_ea) {
+				if (width > 4u)
+					return GUEST_XLATE_APERTURE; /* routes straddle helper -> keep: */
+				if (host_out)
+					*host_out = s_keep_p1_ptr + (ea & 0xfffu);
+				return GUEST_XLATE_OK;
+			}
+			return GUEST_XLATE_UNSERVED; /* P2_EA unmapped -> HTAB DSI */
+		};
+
+		const uint32_t EA_CROSS_12 = P1_EA + 0xfd0u;
+		clear_htab();
+		install_pte(P1_EA, P1_PA >> 12, 0x2u);
+		for (uint32_t i = 0; i < 12u; ++i)
+			put_low(P1_PA + 0xfd0u + i * 4u, 0x44440001u + i);
+
+		s_xl_straddle = 1;
+		s_xl_multi_fast = 1;
+		s_xl_fast_hit = 1;
+		s_xl_fast_tight = 1;
+		s_xl_cold_flush = 1;
+		s_xl_hot_cold = 1;
+		s_xl_straddle_mutant = XL_STRADDLE_MUT_NONE;
+		ns_xlate_jit_test_data = +keep_ap_data;
+		flush_caches();
+
+		uint32_t off = 0;
+		for (uint32_t rr = 3u; rr <= 14u; ++rr) {
+			put_ram(CODE_B + off, D(14, rr, rr, (rr == 10u) ? 0 : 1));
+			off += 4u;
+		}
+		const uint32_t lmw_pc = CODE_B + off;
+		put_ram(lmw_pc, D(46, 3, 10, 0)); /* lmw r3, 0(r10) -> keep: -> P2 DSI */
+		put_ram(lmw_pc + 4u, B_rel(lmw_pc + 4u, SENTINEL));
+		put_ram(SENTINEL, 0x00000000u);
+
+		memset(raw, 0, PPCR_MSR);
+		raw[PPCR_GPR(10) / 4] = EA_CROSS_12;
+		raw[PPCR_PC / 4] = CODE_B;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		h->exec(h->ctx, CODE_B);
+		ns_xlate_jit_test_data = NULL;
+		uint32_t dsisr_keep = 0, dar_keep = 0, srr0_keep = 0, srr1_unused = 0;
+		h->read_fault_regs(h->ctx, &dsisr_keep, &dar_keep, &srr0_keep, &srr1_unused);
+		const bool ok_keep = (dsisr_keep == 0x40000000u) && (dar_keep == P2_EA) &&
+		                     (srr0_keep == lmw_pc) && (raw[PPCR_GPR(10) / 4] == 0x44440008u);
+		if (require(ok_keep, "lmw-r3-keep-p2-dsi"))
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] case=lmw-r3-keep-p2-dsi PASS r10=%08x dar=%08x srr0=%08x\n",
+			        raw[PPCR_GPR(10) / 4], dar_keep, srr0_keep);
+		else
+			fprintf(stderr, "[JIT-XL-STRADDLE-SELFTEST] DETAIL case=lmw-r3-keep-p2-dsi r10=%08x dsisr=%08x dar=%08x srr0=%08x want_pc=%08x\n",
+			        raw[PPCR_GPR(10) / 4], dsisr_keep, dar_keep, srr0_keep, lmw_pc);
+	}
+
 	s_xl_straddle = saved_straddle;
 	s_xl_multi_fast = saved_multi;
 	s_xl_fast_hit = saved_fast_hit;

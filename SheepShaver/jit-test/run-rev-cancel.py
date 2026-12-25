@@ -65,6 +65,7 @@ def main() -> int:
         )
         assert "[JIT-REV-CANCEL-SELFTEST] PASS" in out_default, out_default
         assert "[JIT-REV-CANCEL] summary rev_cancel=1" in out_default, out_default
+        assert "[JIT-REV-CANCEL] case=rev-cancel-split PASS" in out_default, out_default
         assert "fail=0" in out_default, out_default
         print("PASS: default-on fixture (all functional, codegen, MMIO, XLATE slow-exit cases)")
 

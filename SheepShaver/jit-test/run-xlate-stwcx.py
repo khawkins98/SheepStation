@@ -76,8 +76,7 @@ for fast_hit, cold_flush in ARMS:
 
 # Round 3 Track 3.4: real-PTE XLATE 2-page lmw/stmw straddle regression + Required-RED mutant
 STRADDLE_CASES = (
-    'straddle-aligned-pin0',
-    'straddle-aligned-pin1',
+    'straddle-aligned',
     'straddle-unaligned-ff9',
     'straddle-unaligned-ffd',
     'straddle-unaligned-fff',
@@ -88,6 +87,8 @@ STRADDLE_CASES = (
     'lmw-r1-ra-unmapped-p2-dsi',
     'straddle-wrap-2gb-reject',
     'mutant-drop-ra-sync-red',
+    'lmw-r3-ra12-nomulti-dsi',
+    'lmw-r3-keep-p2-dsi',
 )
 straddle_env = os.environ.copy()
 for k in ('NS_HARNESS_BATCH', 'NS_TEST_HEX_FILE', 'NS_TEST_DATA_MMU', 'NS_TEST_JIT_XLATE_STWCX'):

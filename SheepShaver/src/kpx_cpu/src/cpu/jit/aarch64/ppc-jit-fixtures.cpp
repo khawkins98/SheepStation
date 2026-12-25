@@ -14,7 +14,6 @@
 #include "ea-wrap-fixture.inc"          /* #3730 32-bit EA wrap across 2^32 */
 #include "rev-cancel-fixture.inc"       /* Track B3 scalar lwz+stw REV cancellation */
 #include "ras-edge-fixture.inc"         /* #36 Wave 2 Ptolemy ras-jit.c edge tests */
-#include "pin-r1-r2-fixture.inc"        /* Track B2 NS_JIT_PIN_R1_R2 fixture */
 #include "xlate-straddle-fixture.inc"   /* Round 3 Track 3.4 NS_JIT_XLATE_STRADDLE fixture */
 #include "self-loop-sink-cr-mem-fixture.inc" /* Round 3 Track 3.2 NS_JIT_SELF_LOOP_SINK_CR_MEM fixture */
 #endif

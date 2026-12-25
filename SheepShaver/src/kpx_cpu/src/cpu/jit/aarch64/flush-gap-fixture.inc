@@ -136,64 +136,27 @@ bool ppc_jit_aarch64_test_flush_gap(uint8_t *ram, size_t size, powerpc_registers
 		 * census existed), updated deliberately for #36 Item 10.4 (NS_JIT_OOL_POLL_MM=1
 		 * moves the entry-poll cold return out of line to a 4-word tail branching to
 		 * s_bare_epilogue_stub, shrinking B3 from 35 to 30 words and eliminating the
-		 * inline taken CBZ) and Track B2 / Round 3.1 (NS_JIT_PIN_R1_R2=1 adds 2-word
-		 * W6/W7 preload in the prologue, while the chained epilogue branches straight to
-		 * s_epilogue_post2728_r1r2_stub and emit_entry_poll_cold_tail branches straight
-		 * to s_bare_epilogue_r1r2_stub: 27 OOL / 34 inline).  When NS_JIT_PIN_R1_R2=0, B3
-		 * still matches the 30-word kOolB3Head / 35-word kMainB3 tables word for word. */
+		 * inline taken CBZ).  When NS_JIT_OOL_POLL_MM=0, B3 still matches the original
+		 * 35-word kMainB3 table word for word. */
 		static const uint32_t kMainB3[35] = {
 			0xa9bf7bfdu, 0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u, 0xa9bf73fbu, 0xaa0003f4u,
 			0xd2c80013u, 0xb9442280u, 0x37400060u, 0x12011000u, 0x34000160u, 0xd2801000u, 0xf2a20620u,
 			0xb9041e80u, 0xa8c173fbu, 0xa8c16bf9u, 0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu,
 			0xd65f03c0u, 0xb9401295u, 0x110006b5u, 0xb9001295u, 0xd2808000u, 0xf2a20620u, 0xb9041e80u,
 			0xa8c173fbu, 0xa8c16bf9u, 0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu, 0xd65f03c0u };
-		static const uint32_t kMainR1R2B3Head[33] = {
-			0xa9bf7bfdu, 0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u, 0xa9bf73fbu, 0xaa0003f4u,
-			0xd2c80013u, 0xb9400686u, 0xb9400a87u, 0xb9442280u, 0x37400060u, 0x12011000u, 0x340001a0u,
-			0xb9000686u, 0xb9000a87u, 0xd2801000u, 0xf2a20620u, 0xb9041e80u, 0xa8c173fbu, 0xa8c16bf9u,
-			0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu, 0xd65f03c0u, 0xb9401295u, 0x110006b5u,
-			0xb9001295u, 0xd2808000u, 0xf2a20620u, 0xb9041e80u, 0xa8c173fbu };
 		static const uint32_t kOolB3Head[29] = {
 			0xa9bf7bfdu, 0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u, 0xa9bf73fbu, 0xaa0003f4u,
 			0xd2c80013u, 0xb9442280u, 0x12180001u, 0x35000201u, 0x12011000u, 0x350001c0u, 0xb9401295u,
 			0x110006b5u, 0xb9001295u, 0xd2808000u, 0xf2a20620u, 0xb9041e80u, 0xa8c173fbu, 0xa8c16bf9u,
 			0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xa8c17bfdu, 0xd65f03c0u, 0xd2801000u, 0xf2a20620u,
 			0xb9041e80u };
-		static const uint32_t kOolR1R2B3Head[22] = {
-			0xa9bf7bfdu, 0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u, 0xa9bf73fbu, 0xaa0003f4u,
-			0xd2c80013u, 0xb9400686u, 0xb9400a87u, 0xb9442280u, 0x12180001u, 0x35000161u, 0x12011000u,
-			0x35000120u, 0xb9401295u, 0x110006b5u, 0xb9001295u, 0xd2808000u, 0xf2a20620u, 0xb9041e80u,
-			0xa8c173fbu };
-		static const uint32_t kOolR1R2B3Tail[3] = {
-			0xd2801000u, 0xf2a20620u, 0xb9041e80u };
 		if (jit_ool_poll_mm_enabled()) {
-			if (jit_pin_r1_r2_enabled()) {
-				const int64_t post_off = s_epilogue_post2728_r1r2_stub
-					? (int64_t)((uint8_t *)s_epilogue_post2728_r1r2_stub - (uint8_t *)(at1 + 22)) : 0;
-				const uint32_t want_post_b = 0x14000000u | (((uint32_t)(post_off >> 2)) & 0x03ffffffu);
-				const int64_t stub_off = s_bare_epilogue_r1r2_stub
-					? (int64_t)((uint8_t *)s_bare_epilogue_r1r2_stub - (uint8_t *)(at1 + 26)) : 0;
-				const uint32_t want_tail_b = 0x14000000u | (((uint32_t)(stub_off >> 2)) & 0x03ffffffu);
-				require(off1.size() == 27, cs, "off-size-pinned-27-ool-r1r2");
-				require(off1.size() == 27 && memcmp(off1.data(), kOolR1R2B3Head, sizeof kOolR1R2B3Head) == 0 &&
-				        off1[22] == want_post_b &&
-				        memcmp(off1.data() + 23, kOolR1R2B3Tail, sizeof kOolR1R2B3Tail) == 0 &&
-				        off1[26] == want_tail_b, cs, "off-words-equal-pinned-ool-r1r2");
-			} else {
-				const int64_t stub_off = s_bare_epilogue_stub
-					? (int64_t)((uint8_t *)s_bare_epilogue_stub - (uint8_t *)(at1 + 29)) : 0;
-				const uint32_t want_tail_b = 0x14000000u | (((uint32_t)(stub_off >> 2)) & 0x03ffffffu);
-				require(off1.size() == 30, cs, "off-size-pinned-30-ool");
-				require(off1.size() == 30 && memcmp(off1.data(), kOolB3Head, sizeof kOolB3Head) == 0 &&
-				        off1[29] == want_tail_b, cs, "off-words-equal-pinned-ool");
-			}
-		} else if (jit_pin_r1_r2_enabled()) {
-			const int64_t post_off = s_epilogue_post2728_r1r2_stub
-				? (int64_t)((uint8_t *)s_epilogue_post2728_r1r2_stub - (uint8_t *)(at1 + 33)) : 0;
-			const uint32_t want_post_b = 0x14000000u | (((uint32_t)(post_off >> 2)) & 0x03ffffffu);
-			require(off1.size() == 34, cs, "off-size-pinned-34-r1r2");
-			require(off1.size() == 34 && memcmp(off1.data(), kMainR1R2B3Head, sizeof kMainR1R2B3Head) == 0 &&
-			        off1[33] == want_post_b, cs, "off-words-equal-pinned-r1r2");
+			const int64_t stub_off = s_bare_epilogue_stub
+				? (int64_t)((uint8_t *)s_bare_epilogue_stub - (uint8_t *)(at1 + 29)) : 0;
+			const uint32_t want_tail_b = 0x14000000u | (((uint32_t)(stub_off >> 2)) & 0x03ffffffu);
+			require(off1.size() == 30, cs, "off-size-pinned-30-ool");
+			require(off1.size() == 30 && memcmp(off1.data(), kOolB3Head, sizeof kOolB3Head) == 0 &&
+			        off1[29] == want_tail_b, cs, "off-words-equal-pinned-ool");
 		} else {
 			require(off1.size() == 35, cs, "off-size-pinned-35");
 			require(off1.size() == 35 && memcmp(off1.data(), kMainB3, sizeof kMainB3) == 0, cs,

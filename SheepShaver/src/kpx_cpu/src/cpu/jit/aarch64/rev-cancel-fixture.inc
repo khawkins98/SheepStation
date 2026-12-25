@@ -1006,6 +1006,93 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 				mem_ok = false;
 		}
 		record("kdef_long_xlate_chain", mem_ok, "60 pairs copied cleanly");
+
+		/* Case 9: rev-cancel-split — pending REV cancelled by dead-rT kill beyond block split boundary.
+		 * Ensures emit_flush_rc_pending() runs at page-boundary and byte-limit splits, reversing
+		 * dirty host RA regs (REV WhT, WhT; STR WhT) and uncached RSTATE words cleanly. */
+		bool split_ok = true;
+		const uint32_t CODE_P1 = base + 0x00240000u;
+		const uint32_t CODE_P2 = CODE_P1 + 0x1000u;
+		for (uint32_t rev_rt : {0u, 1u, 2u, 3u, 6u}) {
+			memset(ram + (SRC_PG - base), 0, 0x1000u);
+			memset(ram + (DST_PG - base), 0, 0x1000u);
+			put_w(SRC_PG, 0xAABBCCDDu);
+			/* Page 1 tail: lwz rT, 0(r4); stw rT, 0(r5) -> Page 2 head: nop; li rT, 0 */
+			put_w(CODE_P1 + 0xff8u, D(32, rev_rt, 4, 0));
+			put_w(CODE_P1 + 0xffcu, D(36, rev_rt, 5, 0));
+			put_w(CODE_P2 + 0x000u, 0x60000000u); /* nop */
+			put_w(CODE_P2 + 0x004u, D(14, rev_rt, 0, 0)); /* li rT, 0 */
+
+			seed_regs();
+			raw[PPCR_GPR(4) / 4] = SRC_PG;
+			raw[PPCR_GPR(5) / 4] = DST_PG;
+			raw[PPCR_PC / 4] = CODE_P1 + 0xff8u;
+			clear_tlb();
+			ns_xlate_armed = 1u;
+			s_xl_fast_hit = 1;
+			s_xl_fast_tight = 1;
+			s_xl_cold_flush = 1;
+			s_xl_hot_cold = 1;
+			s_xl_seq_coalesce = 1;
+			s_rev_cancel_fx_src_page = SRC_PG;
+			s_rev_cancel_fx_dst_page = DST_PG;
+			s_rev_cancel_fx_src_ptr = ram + (SRC_PG - base);
+			ns_xlate_jit_test_data = rev_cancel_fx_data;
+			ns_xlate_jit_tlb_put(0u, SRC_PG, raw[PPCR_MSR / 4], (uint64_t)(uintptr_t)(ram - base));
+			ns_xlate_jit_tlb_put(1u, DST_PG, raw[PPCR_MSR / 4], (uint64_t)(uintptr_t)(ram - base));
+			ppc_jit_aarch64_flush();
+
+			ppc_jit_block blk = {};
+			const uint32_t xl_key = (CODE_P1 & 0xfffff000u) | 1u;
+			ppc_jit_aarch64_xlate_prepare(CODE_P1 + 0xff8u, xl_key, ram + (CODE_P1 - base));
+			const bool comp = ppc_jit_aarch64_compile(CODE_P1 + 0xff8u, ram, size, &blk) && blk.code;
+			ppc_jit_aarch64_xlate_done(CODE_P1 + 0xff8u, xl_key);
+			if (!comp) {
+				split_ok = false;
+				break;
+			}
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
+			if (get_w(DST_PG) != 0xAABBCCDDu ||
+			    raw[PPCR_GPR(rev_rt) / 4] != 0xAABBCCDDu ||
+			    raw[PPCR_PC / 4] != CODE_P2) {
+				split_ok = false;
+				break;
+			}
+		}
+		/* Also verify jit_compile_byte_limit split flushes pending REV cleanly (no Xlate page break). */
+		{
+			const uint32_t CODE_BL = base + 0x00260000u;
+			uint32_t wp = CODE_BL;
+			for (int k = 0; k < 200; ++k) {
+				put_w(wp, D(14, 6 + (k % 20), 6 + (k % 20), 1)); /* addi filler to fill block bytes */
+				wp += 4u;
+			}
+			/* Right around the compile-byte limit / mid-block, emit lwz+stw pair followed by kill. */
+			for (int k = 0; k < 30; ++k) {
+				const uint32_t pair_pc = wp;
+				put_w(wp, D(32, 3, 4, 0)); wp += 4u;      /* lwz r3, 0(r4) */
+				put_w(wp, D(36, 3, 5, (int32_t)(k * 4u))); wp += 4u; /* stw r3, k*4(r5) */
+				put_w(wp, D(14, 3, 0, 0)); wp += 4u;      /* li r3, 0 */
+				(void)pair_pc;
+			}
+			put_w(wp, B((int32_t)(DONE - wp)));
+			memset(ram + (SRC_PG - base), 0, 0x1000u);
+			memset(ram + (DST_PG - base), 0, 0x1000u);
+			put_w(SRC_PG, 0x13579BDFu);
+			seed_regs();
+			raw[PPCR_GPR(4) / 4] = SRC_PG;
+			raw[PPCR_GPR(5) / 4] = DST_PG;
+			raw[PPCR_PC / 4] = CODE_BL;
+			ns_xlate_armed = 0u;
+			ppc_jit_aarch64_flush();
+			const bool chain_ok = run_block_chain(CODE_BL, false, 16);
+			for (int k = 0; k < 30 && split_ok; ++k) {
+				if (get_w(DST_PG + (uint32_t)k * 4u) != 0x13579BDFu)
+					split_ok = false;
+			}
+			split_ok &= chain_ok && raw[PPCR_GPR(3) / 4] == 0u;
+		}
+		record("rev-cancel-split", split_ok, "page & byte-limit splits");
 	}
 
 	fprintf(stderr, "[JIT-REV-CANCEL] summary rev_cancel=%d pass=%d fail=%d\n",

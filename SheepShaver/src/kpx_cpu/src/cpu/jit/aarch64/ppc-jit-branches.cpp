@@ -1401,12 +1401,6 @@ void emit_ilk_ram_stub(JitCompilerState &jit)
 		const int64_t adr_off = (int64_t)((uint8_t *)arena_tramp - (uint8_t *)adr_tramp);
 		*adr_tramp = 0x10000000u | (((uint32_t)adr_off & 3u) << 29) |
 		             ((((uint32_t)adr_off >> 2) & 0x7ffffu) << 5) | RTMP3;
-		if (jit_pin_r1_r2_enabled()) {
-			/* Caller is non-arena (pinned r1->W6, r2->W7); flush before arena ABI
-			 * entry which clobbers X6/X7 for s_arena_disp_opt_active. */
-			a64_str_w_imm(jit.emit, RA_R1_HOST, RSTATE, PPCR_GPR(1));
-			a64_str_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
-		}
 		emit32(jit, 0xAA0003E0u | (RSTATE << 16) | A64_X0);                /* MOV x0, x20 (RSTATE) */
 		a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
 		a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
@@ -1924,7 +1918,7 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 	xl_cross.kind = ns_xl_cross_guard_kind(chain_site_compile_owner_pc, target);
 	if (xl_cross.kind)
 		lazy_flush_cr0(jit);
-	if (s_arena_pin_active || s_r1r2_pin_active) {
+	if (s_arena_pin_active) {
 		ra_flush_nonpinned(jit);
 		ra_fp_flush_all(jit);
 	} else {
@@ -2046,26 +2040,14 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 		(void)record_chain_site(ret_pc, cont_patch_loc);
 	emit32(jit, direct_cont_word);
 
-	/* patch_loc + 2..7: shared 6-word epilogue tail.
-	 * When s_r1r2_pin_active, keep patch_loc + 8 exact by placing the 2 pin stores
-	 * at +2..3 and branching around target_epilogue after LDP x21,x22 at +7. */
-	uint32_t *ras_end_b = NULL;
-	if (s_r1r2_pin_active) {
-		emit_r1r2_pin_flush_raw(jit);
-		a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
-		a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
-		a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
-		ras_end_b = jit.emit.code_ptr;
-		emit32(jit, 0); /* patched B ras_end after target_epilogue */
-	} else {
-		a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
-		a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
-		a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
-		a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
-		gs_r24_set(jit, GS_R24_FIXED_REGS);
-		a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
-		a64_ret(jit.emit);
-	}
+	/* patch_loc + 2..7: shared 6-word epilogue tail. */
+	a64_ldp_post(jit.emit, 25, 26, A64_SP, 16);
+	a64_ldp_post(jit.emit, 23, 24, A64_SP, 16);
+	a64_ldp_post(jit.emit, 21, 22, A64_SP, 16);
+	a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
+	gs_r24_set(jit, GS_R24_FIXED_REGS);
+	a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
+	a64_ret(jit.emit);
 
 	/* patch_loc + 8..9 (+10 key lit if xl_cross): target_epilogue (returns with PPCR_PC = target) */
 	assert(jit.emit.code_ptr == patch_loc + 8);
@@ -2075,14 +2057,6 @@ void emit_ras_call_epilogue(JitCompilerState &jit, uint32_t pc, uint32_t target)
 		emit32(jit, JIT_EPILOGUE_FIRST_LDP);
 		const int32_t back = (int32_t)((uint8_t *)(patch_loc + 2) - (uint8_t *)jit.emit.code_ptr);
 		emit32(jit, 0x14000000u | (((uint32_t)back >> 2) & 0x03ffffffu)); /* B patch_loc+2 */
-	}
-	if (ras_end_b) {
-		const int32_t end_off = (int32_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)ras_end_b);
-		*ras_end_b = 0x14000000u | (((uint32_t)end_off >> 2) & 0x03ffffffu);
-		a64_ldp_post(jit.emit, 19, RSTATE, A64_SP, 16);
-		gs_r24_set(jit, GS_R24_FIXED_REGS);
-		a64_ldp_post(jit.emit, A64_FP, A64_LR, A64_SP, 16);
-		a64_ret(jit.emit);
 	}
 	++s_host_ras.sites_bl;
 }
