@@ -95,6 +95,8 @@ FORBIDDEN_TRAILERS = re.compile(
 
 _spec = importlib.util.spec_from_file_location("public_export", EXPORTER)
 pe = importlib.util.module_from_spec(_spec)
+# Python 3.12 dataclasses resolve postponed annotations through sys.modules.
+sys.modules[_spec.name] = pe
 _spec.loader.exec_module(pe)
 
 

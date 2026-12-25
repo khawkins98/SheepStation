@@ -77,7 +77,7 @@ on them ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)). Two layer
    `golden-path.yml` (`[self-hosted, macOS]`) must stay `workflow_dispatch`-only.
 
 [`tools/test_workflow_runner_safety.py`](../../tools/test_workflow_runner_safety.py) (run by
-`tools/gates.sh tools`, which discovers every `tools/test_*.py`) fails if any of layer two is
+`source-contracts.yml` and `tools/gates.sh tools`, which both discover every `tools/test_*.py`) fails if any of layer two is
 missing. It treats any `runs-on` other than a single GitHub-hosted label (`ubuntu-*`,
 `macos-*`, `windows-*`) as self-hosted, and fails on a `runs-on` or job shape its small parser
 cannot read. It catches accidental removal in a same-repo change and reads only the YAML shapes

@@ -19,21 +19,13 @@ on:
       - "SheepShaver/src/**"
       - "SheepShaver/mk/host-tools.mk"
       - "SheepShaver/tools/guest-tools-launcher/**"
+      - "tools/*"
       - "!**/*.md"
-      - "tools/env_inventory.py"
       - "SheepShaver/docs/diagnostics/instruments.yaml"
       - "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
       - "docs/planning/newsheep/POKE-LEDGER.md"
       - "docs/newworld-boot/addresses.tsv"
       - "docs/newworld-boot/ADDRESS-CODEX.md"
-      - "tools/check_addresses_tsv.py"
-      - "tools/test_check_addresses_tsv.py"
-      - "tools/check_test_references.py"
-      - "tools/test_check_test_references.py"
-      - "tools/check_upstream_credits.py"
-      - "tools/test_check_upstream_credits.py"
-      - "tools/test_workflow_runner_safety.py"
-      - "tools/test_commit_msg_hook.py"
       - ".githooks/**"
       - ".github/workflows/*.yml"
       - "CREDITS.md"
@@ -47,21 +39,13 @@ on:
       - "SheepShaver/src/**"
       - "SheepShaver/mk/host-tools.mk"
       - "SheepShaver/tools/guest-tools-launcher/**"
+      - "tools/*"
       - "!**/*.md"
-      - "tools/env_inventory.py"
       - "SheepShaver/docs/diagnostics/instruments.yaml"
       - "SheepShaver/docs/DIAGNOSTIC-INDEX.md"
       - "docs/planning/newsheep/POKE-LEDGER.md"
       - "docs/newworld-boot/addresses.tsv"
       - "docs/newworld-boot/ADDRESS-CODEX.md"
-      - "tools/check_addresses_tsv.py"
-      - "tools/test_check_addresses_tsv.py"
-      - "tools/check_test_references.py"
-      - "tools/test_check_test_references.py"
-      - "tools/check_upstream_credits.py"
-      - "tools/test_check_upstream_credits.py"
-      - "tools/test_workflow_runner_safety.py"
-      - "tools/test_commit_msg_hook.py"
       - ".githooks/**"
       - ".github/workflows/*.yml"
       - "CREDITS.md"
@@ -108,12 +92,13 @@ jobs:
         run: python3 SheepShaver/tools/drift-gates/test_gate3_poke_lint.py && make -C SheepShaver gate-poke-lint
       - name: env catalogue parity and host subprocess timeouts
         run: (cd SheepShaver/tools && PYTHONPATH="$PWD:$PWD/core:$PWD/qemu_oracle:$PWD/diagnostics:$PWD/tests" python3 -m unittest -v test_env_catalogue_parity test_host_subprocess_timeouts)
-      - name: address catalogue and test-reference checker units
-        run: python3 -m unittest -v tools/test_check_addresses_tsv.py tools/test_check_test_references.py
+      - name: root tool units including workflow fork safety and commit hooks
+        # Match the local tools gate so new root tests run without editing this workflow.
+        run: python3 -m unittest discover -v -s tools -p 'test_*.py'
       - name: address catalogue and test-reference checks
         run: python3 tools/check_addresses_tsv.py && python3 tools/check_test_references.py
       - name: ported code is credited in CREDITS.md
-        run: python3 tools/test_check_upstream_credits.py && python3 tools/check_upstream_credits.py
+        run: python3 tools/check_upstream_credits.py
       - name: VDE reconnect policy unit test
         run: make -C SheepShaver vde-reconnect-policy-test
       - name: guest settings bridge and AWACS dispatch unit tests
@@ -123,9 +108,5 @@ jobs:
         # stops at src/guest_agent_bridge.cpp:889 (enumerated and non-enumerated type in a
         # conditional expression); Apple clang accepts it. Add it once that line is fixed.
         run: make -C SheepShaver station-disk-unit-test
-      - name: workflow fork-safety and commit-msg hook contracts
-        # These root tool tests ran only in the local `tools/gates.sh tools` tier, so a
-        # workflow edit that put a fork PR on a self-hosted runner was never checked in CI.
-        run: python3 -m unittest -v tools/test_workflow_runner_safety.py tools/test_commit_msg_hook.py
       - name: guest tools host guard unit test
         run: python3 SheepShaver/tools/tests/test_guest_tools_host_guard.py
