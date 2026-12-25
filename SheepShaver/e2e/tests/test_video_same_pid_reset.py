@@ -906,8 +906,8 @@ int main() {
 }
 """)
     exe = tmp_path / "restart"
-    subprocess.run(["c++", "-std=c++17", str(cpp), "-o", str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    subprocess.run(["c++", "-std=c++17", str(cpp), "-o", str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=10)
 
 
 def test_unclassic_snapshot_guards():
