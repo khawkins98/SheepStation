@@ -6268,6 +6268,17 @@ have_ram:
 					if(!s_in_batch)ppc_jit_aarch64_exit();
 					goto regdump;
 				}
+				const char *pin_r1r2_selftest=getenv("NS_TEST_JIT_PIN_R1_R2");
+				if(pin_r1r2_selftest && strcmp(pin_r1r2_selftest,"1")==0){
+					/* Track B2 (NS_JIT_PIN_R1_R2): XLATE fault replay & arena<->non-arena boundary. */
+					cpu->jit_set_active();
+					auto *pin_regs=static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					bool ok=ppc_jit_aarch64_test_pin_r1_r2(test_ram,test_ram_size,pin_regs);
+					fprintf(stderr,"[JIT-PIN-R1R2-SELFTEST] %s\n",ok?"PASS":"FAIL");
+					cpu->set_register(powerpc_registers::GPR(3),any_register((uint32)(ok?1:0)));
+					if(!s_in_batch)ppc_jit_aarch64_exit();
+					goto regdump;
+				}
 				const char *gcl_selftest=getenv("NS_TEST_JIT_GUEST_CLOCK_LATCH");
 				if(gcl_selftest && strcmp(gcl_selftest,"1")==0){
 					/* #2927 C4 step 3a: Ticks producer latch vs inline-hit routes (fixture). */

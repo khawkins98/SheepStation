@@ -18,6 +18,7 @@ extern "C" int ppc_jit_mmio_site_guest_pc(const void *host_pc, uint32_t *guest_p
  * exact architectural LR; bclr/blr reads the live host RA reg via MOV instead
  * of LDR [RSTATE, #PPCR_LR] to eliminate the store-to-load forwarding stall. */
 int s_lr_shadow_ppc = -1;
+bool ra_r1r2_dirty[2] = { false, false };
 
 void ra_reset(void) {
 	for (int i = 0; i < 32; i++) ra_ppc_to_host[i] = -1;
@@ -27,6 +28,7 @@ void ra_reset(void) {
 		ra_lru[i] = 0;
 	}
 	ra_clock = 0;
+	ra_r1r2_dirty[0] = ra_r1r2_dirty[1] = false;
 	s_lr_shadow_ppc = -1;
 	gs_r24_note_reset();
 }
@@ -242,6 +244,32 @@ void emit_arena_pin_flush(JitCompilerState &jit, bool update_gs_r24)
 	if (s_arena_disp_opt_active)
 		emit_arena_disp_flush_hits(jit);
 }
+bool s_r1r2_pin_active = false;
+int s_pin_r1_r2_enabled = -1;
+void emit_r1r2_pin_preload(JitCompilerState &jit)
+{
+	if (!s_r1r2_pin_active) return;
+	a64_ldr_w_imm(jit.emit, RA_R1_HOST, RSTATE, PPCR_GPR(1));
+	a64_ldr_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
+}
+void ra_bind_r1r2_pins(void)
+{
+	if (!s_r1r2_pin_active) return;
+	ra_ppc_to_host[1] = RA_R1_HOST;
+	ra_ppc_to_host[2] = RA_R2_HOST;
+	ra_r1r2_dirty[0] = false;
+	ra_r1r2_dirty[1] = false;
+}
+void emit_r1r2_pin_flush_raw(JitCompilerState &jit)
+{
+	a64_str_w_imm(jit.emit, RA_R1_HOST, RSTATE, PPCR_GPR(1));
+	a64_str_w_imm(jit.emit, RA_R2_HOST, RSTATE, PPCR_GPR(2));
+}
+void emit_r1r2_pin_flush(JitCompilerState &jit)
+{
+	if (!s_r1r2_pin_active) return;
+	emit_r1r2_pin_flush_raw(jit);
+}
 void ra_flush_nonpinned(JitCompilerState &jit)
 {
 	const int first = s_arena_pin_active ? ARENA_PIN_COUNT : 0;
@@ -289,7 +317,8 @@ static int ra_find_lru(void) {
 int ra_load(JitCompilerState &jit, int n) {
 	int host = ra_ppc_to_host[n];
 	if (host >= 0) {
-		ra_lru[host - RA_FIRST_REG] = ++ra_clock;
+		if (!ra_host_is_r1r2(host))
+			ra_lru[host - RA_FIRST_REG] = ++ra_clock;
 		return host;
 	}
 	/* Not cached — load from struct and cache it */
@@ -319,6 +348,10 @@ int ra_store(JitCompilerState &jit, int n) {
 		s_lr_shadow_ppc = -1;
 	int host = ra_ppc_to_host[n];
 	if (host >= 0) {
+		if (ra_host_is_r1r2(host)) {
+			ra_r1r2_dirty[host - RA_R1_HOST] = true;
+			return host;
+		}
 		int slot = host - RA_FIRST_REG;
 		ra_dirty[slot] = true;
 		ra_lru[slot] = ++ra_clock;
@@ -372,6 +405,11 @@ void ra_commit_store(JitCompilerState &jit, int n, int host) {
 	if (n == s_lr_shadow_ppc &&
 	    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_LR_FWD_STALE, 1))
 		s_lr_shadow_ppc = -1;
+	if (ra_host_is_r1r2(host)) {
+		ra_ppc_to_host[n] = host;
+		ra_r1r2_dirty[host - RA_R1_HOST] = true;
+		return;
+	}
 	int slot = host - RA_FIRST_REG;
 	ra_ppc_to_host[n] = host;
 	ra_host_to_ppc[slot] = n;
@@ -393,6 +431,8 @@ void ra_flush_all(JitCompilerState &jit) {
 		ra_fp_flush_all(jit);
 		return;
 	}
+	if (s_r1r2_pin_active)
+		emit_r1r2_pin_flush(jit);
 	for (int i = 0; i < RA_NUM_REGS; i++) {
 		if (ra_host_to_ppc[i] >= 0 && ra_dirty[i])
 			a64_str_w_imm(jit.emit, RA_FIRST_REG + i, RSTATE, PPCR_GPR(ra_host_to_ppc[i]));
@@ -407,7 +447,8 @@ void ra_flush_all(JitCompilerState &jit) {
 void ra_materialize_gpr(JitCompilerState &jit, int ppc)
 {
 	const int host = ra_ppc_to_host[ppc];
-	if (host >= 0 && (ra_dirty[host - RA_FIRST_REG] ||
+	if (host >= 0 && (ra_host_is_r1r2(host) ||
+	                  ra_dirty[host - RA_FIRST_REG] ||
 	                  (ra_slot_is_pinned(host - RA_FIRST_REG) &&
 	                   __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_BLR_FLUSH, 1))))
 		a64_str_w_imm(jit.emit, host, RSTATE, PPCR_GPR(ppc));
@@ -454,7 +495,8 @@ void emit_load_gpr(JitCompilerState &jit, int rd, int n) {
 	int host = ra_ppc_to_host[n];
 	if (host >= 0) {
 		if (host != rd) a64_mov_reg(jit.emit, rd, host);
-		ra_lru[host - RA_FIRST_REG] = ++ra_clock;
+		if (!ra_host_is_r1r2(host))
+			ra_lru[host - RA_FIRST_REG] = ++ra_clock;
 	} else {
 		a64_ldr_w_imm(jit.emit, rd, RSTATE, PPCR_GPR(n));
 	}
@@ -467,8 +509,12 @@ static void emit_store_gpr(JitCompilerState &jit, int rs, int n) {
 	int host = ra_ppc_to_host[n];
 	if (host >= 0) {
 		if (host != rs) a64_mov_reg(jit.emit, host, rs);
-		ra_dirty[host - RA_FIRST_REG] = true;
-		ra_lru[host - RA_FIRST_REG] = ++ra_clock;
+		if (ra_host_is_r1r2(host)) {
+			ra_r1r2_dirty[host - RA_R1_HOST] = true;
+		} else {
+			ra_dirty[host - RA_FIRST_REG] = true;
+			ra_lru[host - RA_FIRST_REG] = ++ra_clock;
+		}
 	} else {
 		a64_str_w_imm(jit.emit, rs, RSTATE, PPCR_GPR(n));
 	}
