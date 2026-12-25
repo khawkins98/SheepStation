@@ -458,3 +458,24 @@ Derived, not sourced. On the maintainer host it was made copy-only from the pre-
 output sha256 135d21afd58b285d4c8b6eae99a7f0596e19adbaf0e94eac807a4825094ae550, driver
 51051b20...). Only the driver partition and its APM checksum fields differ; the HFS bytes are
 identical. The lanes graft the apps disk onto a disposable copy and never write this file."""
+
+# ── Benchmark media ─────────────────────────────────────────────────────────────────────
+
+# Optional MacBench 5.0 CD-ROM image (APM Classic HFS, volume "MacBench® 5.0 CD",
+# 356,247,552 bytes, mod 2048 == 0; md5 checked on `sheep doctor --deep` because > md5_max_bytes).
+# sha256 = b1bcb5f0ad51986c70f3fc8932772f7bde587b4e1bd54a2d6c657592bb973d6d
+[assets.disc-macbench5]
+role = "MacBench 5.0 CD-ROM image for MacBench 5 CPU/Disk/Graphics/CD-ROM benchmarks"
+optional = true
+tier = "advanced"
+filename = "MacBench5.toast"
+env = ["NS_SHEEP_DISC_MACBENCH5"]
+legacy = ["/Users/Shared/macemu/MacBench5.toast"]
+size = 356247552
+md5 = "4a43342c512e6985ae58ec21278b6327"
+acquire = """
+Supply a Ziff-Davis MacBench 5.0 CD-ROM image you own (APM Classic HFS, 356,247,552 bytes,
+2048-byte sector aligned, sha256 b1bcb5f0ad51986c70f3fc8932772f7bde587b4e1bd54a2d6c657592bb973d6d).
+Stage it as assets/MacBench5.toast, add [paths] disc-macbench5 in ~/.config/sheep/assets.toml,
+or set $NS_SHEEP_DISC_MACBENCH5. Attach read-only as optical media (NS_M18_ATAPI_DEVICE=1 and
+NS_M18_ATAPI_IMAGE) alongside a clean 9.2.2 benchmark disk at 800x600x32 (docs/BENCHMARKS.md)."""
