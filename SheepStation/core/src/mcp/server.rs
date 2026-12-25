@@ -25,6 +25,36 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// The synchronous reader cannot observe disconnects during a long tool call.
+/// Probe for hangup without consuming the next frame. The bridge half-closes
+/// its socket on stdin EOF, which also ends permission to keep typing.
+pub fn input_disconnected(input: &impl std::os::fd::AsFd) -> bool {
+    use std::os::fd::AsRawFd;
+
+    // Darwin reports POLLHUP on peer write shutdown. Linux requires POLLRDHUP.
+    #[cfg(target_os = "linux")]
+    let events = libc::POLLIN | libc::POLLRDHUP;
+    #[cfg(not(target_os = "linux"))]
+    let events = libc::POLLIN;
+    let mut fd = libc::pollfd {
+        fd: input.as_fd().as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: fd is one initialized entry borrowing the live input for this call.
+        let rc = unsafe { libc::poll(&mut fd, 1, 0) };
+        if rc >= 0 {
+            // Ordinary readability may be a pipelined request. All other returned
+            // flags here indicate a hangup, invalid descriptor or transport error.
+            return fd.revents & !libc::POLLIN != 0;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return true;
+        }
+    }
+}
+
 pub const MAX_SUN_PATH_BYTES: usize = 100;
 const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// The only frame accepted before authentication is `mcp/authenticate` with a pairing token,
@@ -864,6 +894,7 @@ fn handle_connection(
                             &session,
                             tool_name,
                             &arguments,
+                            &|| stop.load(Ordering::Relaxed) || input_disconnected(&stream),
                         ) {
                             Ok(result) => {
                                 if write_jsonrpc_line(

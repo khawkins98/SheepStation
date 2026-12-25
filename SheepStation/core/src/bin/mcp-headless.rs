@@ -506,7 +506,14 @@ fn run() -> Result<(), String> {
                             "error": { "code": JSONRPC_INVALID_PARAMS, "message": "Missing tool name" }
                         })
                     } else {
-                        match dispatch_tool_call(&services, &auth_client, &session, tool_name, &arguments) {
+                        match dispatch_tool_call(
+                            &services,
+                            &auth_client,
+                            &session,
+                            tool_name,
+                            &arguments,
+                            &|| mcp::server::input_disconnected(&stdin),
+                        ) {
                             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                             Err(err) => {
                                 let data = err.into_jsonrpc_data();

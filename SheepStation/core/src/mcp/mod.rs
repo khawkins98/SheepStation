@@ -1799,6 +1799,73 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_probe_preserves_pipelined_requests_and_sees_hangup_behind_them() {
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"next request\n").unwrap();
+        assert!(!server::input_disconnected(&socket));
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(server::input_disconnected(&socket));
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        assert_eq!(line, "next request\n");
+    }
+
+    #[test]
+    fn type_text_stops_at_transport_eof_and_releases_shift() {
+        let dir = temp_mcp_dir("type-eof");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        let (rec, token) = rt.clients.pair_client("Typer").unwrap();
+        rt.clients
+            .record_decision(
+                &rec.client_id,
+                "mac-1",
+                McpCapability::ControlInput,
+                ConsentDecision::AllowAlways,
+            )
+            .unwrap();
+        rt.sync_listener(true).unwrap();
+        // Keep a second connection alive so last-client cleanup cannot mask a stuck key.
+        let mut sibling = connect_and_authenticate(&dir, &token).unwrap();
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "type_text", "arguments": {"vm_id": "mac-1", "text": "ABC"}}
+        });
+        for close in [std::net::Shutdown::Write, std::net::Shutdown::Both] {
+            let mut socket = connect_and_authenticate(&dir, &token).unwrap();
+            let peer = socket.try_clone().unwrap();
+            {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.pressed_keys.clear();
+                vm.on_key_down = Some(Arc::new(move || {
+                    // Simulate either the stdio bridge seeing EOF or the peer exiting.
+                    peer.shutdown(close).unwrap();
+                }));
+            }
+            let reply = rpc_exchange_maybe_eof(&mut socket, &request);
+            if close == std::net::Shutdown::Write {
+                assert_eq!(reply.unwrap()["error"]["data"]["reason"], "client-disconnected");
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let events = backend.vms.lock().unwrap()["mac-1"].pressed_keys.clone();
+                if events.len() >= 2 || std::time::Instant::now() >= deadline {
+                    assert_eq!(events, vec![(0x38, true), (0x38, false)]);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(rt.control.client_holds_control("mac-1", &rec.client_id));
+            assert!(rt.control.take_pressed_inputs("mac-1").keys.is_empty());
+        }
+        assert!(rpc_exchange(&mut sibling, &request)["result"].is_object());
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn type_text_aborts_on_stop_control_and_revoke_releasing_pressed_keys() {
         let dir = temp_mcp_dir("type-text-abort");
         let rt = Arc::new(McpRuntime::open(&dir).unwrap());
