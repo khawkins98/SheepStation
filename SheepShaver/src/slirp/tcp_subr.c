@@ -301,7 +301,7 @@ tcp_close(tp)
 	/* clobber input socket cache if we're closing the cached connection */
 	if (so == tcp_last_so)
 		tcp_last_so = &tcb;
-	closesocket(so->s);
+	if (so->s >= 0) closesocket(so->s);
 	sbfree(&so->so_rcv);
 	sbfree(&so->so_snd);
 	sofree(so);
@@ -574,7 +574,8 @@ tcp_connect(inso)
 	} else {
 		if ((so = socreate()) == NULL) {
 			/* If it failed, get rid of the pending connection */
-			closesocket(accept(inso->s,(struct sockaddr *)&addr,&addrlen));
+			s = accept(inso->s,(struct sockaddr *)&addr,&addrlen);
+			if (s >= 0) closesocket(s);
 			return;
 		}
 		if (tcp_attach(so) < 0) {
@@ -587,7 +588,8 @@ tcp_connect(inso)
 	
 	(void) tcp_mss(sototcpcb(so), 0);
 
-	if ((s = accept(inso->s,(struct sockaddr *)&addr,&addrlen)) < 0) {
+	if ((s = accept(inso->s,(struct sockaddr *)&addr,&addrlen)) < 0 || s >= FD_SETSIZE) {
+		if (s >= 0) closesocket(s);
 		tcp_close(sototcpcb(so)); /* This will sofree() as well */
 		return;
 	}
@@ -658,9 +660,9 @@ struct tos_t tcptos[] = {
 	  {21, 21, IPTOS_LOWDELAY,  0},	/* ftp control (legacy EMU_FTP disabled) */
 	  {0, 23, IPTOS_LOWDELAY, 0},	/* telnet */
 	  {0, 80, IPTOS_THROUGHPUT, 0},	/* WWW */
-	  {0, 513, IPTOS_LOWDELAY, EMU_RLOGIN|EMU_NOCONNECT},	/* rlogin */
-	  {0, 514, IPTOS_LOWDELAY, EMU_RSH|EMU_NOCONNECT},	/* shell */
-	  {0, 544, IPTOS_LOWDELAY, EMU_KSH},		/* kshell */
+	  {0, 513, IPTOS_LOWDELAY, 0},	/* rlogin */
+	  {0, 514, IPTOS_LOWDELAY, 0},	/* shell */
+	  {0, 544, IPTOS_LOWDELAY, 0},		/* kshell */
 	  {0, 543, IPTOS_LOWDELAY, 0},	/* klogin */
 	  {0, 6667, IPTOS_THROUGHPUT, 0},	/* IRC (legacy EMU_IRC disabled) */
 	  {0, 6668, IPTOS_THROUGHPUT, 0},	/* IRC undernet (legacy EMU_IRC disabled) */
@@ -1274,30 +1276,6 @@ do_prompt:
 		
 		return 1;
 				   
-	 case EMU_KSH:
-		/*
-		 * The kshell (Kerberos rsh) and shell services both pass
-		 * a local port port number to carry signals to the server
-		 * and stderr to the client.  It is passed at the beginning
-		 * of the connection as a NUL-terminated decimal ASCII string.
-		 */
-		so->so_emu = 0;
-		if (m->m_len <= 0)
-			return 1;
-		for (lport = 0, i = 0; i < m->m_len-1; ++i) {
-			if (m->m_data[i] < '0' || m->m_data[i] > '9')
-				return 1;       /* invalid number */
-			lport *= 10;
-			lport += m->m_data[i] - '0';
-		}
-		if (m->m_data[m->m_len-1] == '\0' && lport != 0 &&
-		    (so = solisten(0, so->so_laddr.s_addr, htons(lport), SS_FACCEPTONCE)) != NULL) {
-			int out_len = snprintf(m->m_data, (size_t)M_ROOM(m), "%d", ntohs(so->so_fport));
-			if (out_len >= 0 && out_len < M_ROOM(m))
-				m->m_len = out_len + 1;
-		}
-		return 1;
-		
 	 case EMU_IRC:
 		/*
 		 * Need to emulate DCC CHAT, DCC SEND and DCC MOVE

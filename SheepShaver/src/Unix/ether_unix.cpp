@@ -334,7 +334,8 @@ static bool start_thread(void)
 #ifdef HAVE_SLIRP
 	if (net_if_type == NET_IF_SLIRP) {
 		slirp_thread_stop.store(false, std::memory_order_release);
-		if (!create_wake_pipe(slirp_wake_fds)) {
+		if (!create_wake_pipe(slirp_wake_fds) || slirp_wake_fds[0] >= FD_SETSIZE) {
+			close_wake_pipe(slirp_wake_fds);
 			printf("WARNING: Cannot create slirp wake pipe\n");
 			return false;
 		}
@@ -621,7 +622,8 @@ bool ether_init(void)
 		slirp_output_fd = fds[1];
 
 		// Open slirp input pipe
-		if (pipe(slirp_input_fds) < 0) {
+		if (pipe(slirp_input_fds) < 0 || slirp_input_fds[0] >= FD_SETSIZE) {
+			close_wake_pipe(slirp_input_fds);
 			// Avoid leaking the output pipe when the input pipe fails
 			// (provenance: Alexei Svitkine, asvitkine/macemu 0ee8105d81 / `asvitkine/macemu#11`, Tier 3 GPL-2.0-or-later).
 			close(fds[0]);
@@ -1066,13 +1068,8 @@ static int bridge_wake_fd(void)
 
 void EtherAttachFrameConsumer(EtherFrameConsumer fn, void *opaque)
 {
-	if (bridge_wake_fds[0] < 0 && pipe(bridge_wake_fds) == 0) {
-		for (int i = 0; i < 2; ++i) {
-			const int fl = fcntl(bridge_wake_fds[i], F_GETFL, 0);
-			if (fl >= 0)
-				fcntl(bridge_wake_fds[i], F_SETFL, fl | O_NONBLOCK);
-		}
-	}
+	if (bridge_wake_fds[0] < 0)
+		create_wake_pipe(bridge_wake_fds);
 	bridge_consumer_opaque = opaque;
 	bridge_consumer.store(fn, std::memory_order_release);
 }
@@ -1972,6 +1969,8 @@ void *slirp_receive_func(void *arg)
 {
 	(void)arg;
 	const int slirp_input_fd = slirp_input_fds[0];
+	if (slirp_input_fd < 0 || slirp_input_fd >= FD_SETSIZE)
+		return NULL;
 
 	while (!slirp_thread_stop.load(std::memory_order_acquire)) {
 #ifdef SHEEPSHAVER
@@ -2014,12 +2013,15 @@ void *slirp_receive_func(void *arg)
 		timeout = 10000;
 #endif
 #ifdef SHEEPSHAVER
-		if (bridged && bridge_wake_fd() >= 0) {
+		if (bridged) {
 			// Wake on guest TX; and cap the wait at 10 ms so frames the NIC held
 			// (ring full / receiver off) are retried promptly once it can take them.
-			FD_SET(bridge_wake_fd(), &rfds);
-			if (bridge_wake_fd() > nfds)
-				nfds = bridge_wake_fd();
+			const int wake = bridge_wake_fd();
+			if (wake >= 0 && wake < FD_SETSIZE) {
+				FD_SET(wake, &rfds);
+				if (wake > nfds)
+					nfds = wake;
+			}
 			if (timeout < 0 || timeout > 10000)
 				timeout = 10000;
 		}
