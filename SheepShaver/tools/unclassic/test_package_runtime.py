@@ -190,6 +190,69 @@ class PackageRuntimeTests(unittest.TestCase):
             self.assertEqual((dest / "mesa-1.2/NOTICE").read_text(), "credits")
 
     @patch("subprocess.run")
+    def test_notice_retry_rebuilds_both_bundles(self, run):
+        run.return_value.stdout = "mock version"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            keg = root / "Cellar/example/2"
+            (keg / "bin").mkdir(parents=True)
+            (keg / "share/qemu").mkdir(parents=True)
+            (keg / "share/qemu/efi-virtio.rom").write_bytes(b"fixture")
+            binary = keg / "bin/example"
+            binary.write_bytes(b"fixture")
+            icd = root / "icd.json"
+            icd.write_text(json.dumps({"ICD": {"library_path": str(binary)}}))
+            kit = root / "kit"
+            for name, stager, folder, stage in [
+                ("qemu", stage_qemu_bundle, "share/Licenses",
+                 lambda src: stage_qemu_bundle.stage_qemu_bundle(
+                     kit / "qemu", binary, binary, notice_source=src)),
+                ("krun", stage_krun_bundle._QEMU, "Licenses",
+                 lambda src: stage_krun_bundle.stage_krun_bundle(
+                     out_kit=kit, uc_krun=binary, entitlements=binary,
+                     icd_jsons=[icd], notice_source=src)),
+            ]:
+                with self.subTest(name=name), patch.object(
+                    stager, "read_macho_metadata", return_value=(None, [], [])
+                ):
+                    source = root / (name + "-notices")
+                    wrong = source / "example-1"
+                    wrong.mkdir(parents=True)
+                    (wrong / "LICENSE").write_text("wrong version")
+                    with self.assertRaisesRegex(ValueError, "--notice-source.*example-2"):
+                        stage(source)
+                    stale = kit / name / "old"
+                    stale.mkdir()
+                    with self.assertRaisesRegex(ValueError, "separate"):
+                        stage(stale)
+                    self.assertTrue(stale.exists())
+                    version = source / "example-2"
+                    version.mkdir()
+                    (version / "LICENSE").write_text("correct terms")
+                    stage(source)
+                    self.assertFalse(stale.exists())
+                    self.assertEqual((kit / name / folder / "example-2/LICENSE").read_text(),
+                                     "correct terms")
+                    self.assertTrue((version / "LICENSE").is_file())
+
+    def test_external_notice_symlinks_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "manual"
+            source.mkdir()
+            keg = root / "Cellar/example/2"
+            keg.mkdir(parents=True)
+            version = source / "example-2"
+            version.symlink_to(keg)
+            with self.assertRaisesRegex(ValueError, "unsafe notice directory"):
+                stage_qemu_bundle.harvest_notices(root / "out", [keg / "bin"], source)
+            version.unlink()
+            version.mkdir()
+            (version / "LICENSE").symlink_to(root / "outside")
+            with self.assertRaisesRegex(ValueError, "unsafe notice file"):
+                stage_qemu_bundle.harvest_notices(root / "out", [keg / "bin"], source)
+
+    @patch("subprocess.run")
     def test_signing_uses_private_copies_and_verifies_each(self, run):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

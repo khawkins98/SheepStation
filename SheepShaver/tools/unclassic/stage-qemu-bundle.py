@@ -143,7 +143,21 @@ def _codesign_item(
     sp.run(["codesign", "--verify", "--strict", str(path)], check=True)
 
 
-def harvest_notices(destination: Path, sources: list[Path]) -> None:
+def validate_notice_source(source: Path | None, cleaned: Path) -> None:
+    # Validate before rmtree so a mistaken retry cannot erase its own input.
+    if source is None:
+        return
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f"expected a real --notice-source directory: {source}")
+    root = source.resolve(strict=True)
+    output = cleaned.resolve()
+    # On a case-insensitive volume the same directory can have two spellings.
+    if (root.is_relative_to(output) or output.is_relative_to(root)
+            or (output.exists() and any(output.samefile(d) for d in (root, *root.parents)))):
+        raise ValueError(f"--notice-source must be separate from {cleaned}")
+
+
+def harvest_notices(destination: Path, sources: list[Path], notice_source: Path | None = None) -> None:
     """Follow opt links back to the exact Cellar versions in the dependency closure."""
     kegs = set()
     for source in sources:
@@ -156,7 +170,19 @@ def harvest_notices(destination: Path, sources: list[Path]) -> None:
         if destination.is_symlink() or target.is_symlink():
             raise ValueError(f"refusing symlink in {target}")
         target.mkdir(parents=True, exist_ok=True)
-        for notice in sorted(keg.iterdir()):
+        candidates = sorted(keg.iterdir())
+        if notice_source is not None:
+            extra = notice_source / target.name
+            if extra.is_symlink() or (extra.exists() and not extra.is_dir()):
+                raise ValueError(f"unsafe notice directory: {extra}")
+            if extra.exists():
+                for path in sorted(extra.iterdir()):
+                    if (path.is_symlink() or not path.is_file() or "\\" in path.name
+                            or any(ord(c) < 32 or ord(c) == 127 for c in path.name)):
+                        raise ValueError(f"unsafe notice file: {path}")
+                    candidates.append(path)
+        copied = False
+        for notice in candidates:
             if not notice.name.upper().startswith(
                 ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "GPL", "LGPL")
             ):
@@ -171,10 +197,12 @@ def harvest_notices(destination: Path, sources: list[Path]) -> None:
                     raise ValueError(f"conflicting notice: {out}")
             else:
                 shutil.copyfile(notice, out)
-        # Some formulae omit their upstream notices. Allow manual staging
-        # for those exact kegs, never silently count another keg's license.
-        if not any(f.is_file() and not f.is_symlink() and f.stat().st_size for f in target.iterdir()):
-            raise ValueError(f"stage missing notices for {keg} in {target}")
+            copied = True
+        if not copied:
+            raise ValueError(
+                f"missing notices for {keg}: supply --notice-source DIR with "
+                f"DIR/{target.name}/LICENSE (or COPYING/NOTICE) outside the bundle"
+            )
 
 
 def stage_qemu_bundle(
@@ -182,6 +210,7 @@ def stage_qemu_bundle(
     qemu_bin: Path,
     entitlements: Path,
     codesign_identity: str = "-",
+    notice_source: Path | None = None,
 ) -> dict[str, object]:
     if not qemu_bin.exists():
         raise FileNotFoundError(f"qemu-system-aarch64 not found at {qemu_bin}")
@@ -191,6 +220,7 @@ def stage_qemu_bundle(
     qemu_real = qemu_bin.resolve()
     bin_dir = out_dir / "bin"
     lib_dir = out_dir / "lib"
+    validate_notice_source(notice_source, out_dir)
     if out_dir.exists():
         shutil.rmtree(out_dir)
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -275,7 +305,7 @@ def stage_qemu_bundle(
             cmd.append(str(target_path))
             sp.run(cmd, check=True)
 
-    harvest_notices(out_dir / "share" / "Licenses", [*sources, *lib_sources.values()])
+    harvest_notices(out_dir / "share" / "Licenses", [*sources, *lib_sources.values()], notice_source)
     for lib_name in sorted(lib_sources):
         _codesign_item(lib_dir / lib_name, identity=codesign_identity)
     _codesign_item(staged_bin, identity=codesign_identity, entitlements=entitlements)
@@ -324,11 +354,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Entitlements plist granting com.apple.security.hypervisor",
     )
     ap.add_argument("--codesign-identity", default="-", help="Signing identity (default ad-hoc)")
+    ap.add_argument("--notice-source", type=Path,
+                    help="External directory containing <formula>-<version>/LICENSE, COPYING or NOTICE")
     args = ap.parse_args(argv)
     if args.qemu_bin is None:
         ap.error("qemu-system-aarch64 not found on PATH; pass --qemu-bin")
 
-    info = stage_qemu_bundle(args.out, args.qemu_bin, args.entitlements, args.codesign_identity)
+    info = stage_qemu_bundle(args.out, args.qemu_bin, args.entitlements, args.codesign_identity,
+                             notice_source=args.notice_source)
     print(
         f"STAGED QEMU: {info['qemu_bin']} libs={info['dylib_count']} "
         f"version={info['version_line']!r}"
