@@ -479,6 +479,17 @@ class RealManifestCase(unittest.TestCase):
                 self.assertLessEqual(spec.size, self.md5_max,
                                      "declared md5 would never be checked by default")
 
+    def test_disc_macbench5_is_optional_advanced_sector_aligned(self):
+        spec = self.specs["disc-macbench5"]
+        self.assertTrue(spec.optional)
+        self.assertEqual(spec.tier, assets.TIER_ADVANCED)
+        self.assertEqual(spec.filename, "MacBench5.toast")
+        self.assertEqual(spec.env, ("NS_SHEEP_DISC_MACBENCH5",))
+        self.assertEqual(spec.size, 356247552)
+        self.assertEqual(spec.size % 2048, 0)
+        self.assertEqual(spec.md5, "4a43342c512e6985ae58ec21278b6327")
+        self.assertFalse(assets.gates_supported_path(spec))
+
 
 class SizeCandidateSearch(unittest.TestCase):
     """#2532: `sheep setup`'s search is one bounded walk, not an unbounded rglob per asset."""
