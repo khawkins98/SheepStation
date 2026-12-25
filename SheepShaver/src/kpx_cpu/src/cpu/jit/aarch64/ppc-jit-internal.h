@@ -2851,14 +2851,16 @@ extern bool rev_cancel_is_gpr_dead_after(uint32_t gpr,
                                          const uint8_t *ram, size_t ramsize,
                                          uint32_t xl_fetch_page,
                                          const SelfLoopPlan &sl_plan,
-                                         int max_scan_steps);
+                                         int max_scan_steps,
+                                         uint32_t *out_kill_pc = nullptr);
 extern bool rev_cancel_match_pair(uint32_t op0, uint32_t cur_pc,
                                   int cur_i, int max_insns, int max_insns_cap, int cur_n_compiled,
                                   const uint8_t *ram, size_t ramsize,
                                   uint32_t xl_fetch_page,
                                   const SelfLoopPlan &sl_plan,
                                   int max_scan_steps,
-                                  uint32_t *out_op1);
+                                  uint32_t *out_op1,
+                                  uint32_t *out_kill_pc = nullptr);
 extern bool jit_self_loop_segmented_enabled();
 extern bool jit_self_loop_prescan(
 	uint32_t pc, int compile_insn_limit, const uint8_t *ram, size_t ramsize,
@@ -3779,7 +3781,7 @@ static inline size_t xl_wrap_slow_cold_entry_max_bytes(JitCompilerState &jit, bo
 	       (size_t)dirty_stores * 4u +
 	       (sl_ctr ? 4u : 0u) +
 	       (vscr_sat_qc ? 20u : 0u) +
-	       (rev_fix ? 8u : 0u) +
+	       (rev_fix ? 12u : 0u) +
 	       exit_bytes;
 }
 

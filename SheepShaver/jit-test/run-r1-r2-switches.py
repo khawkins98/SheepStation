@@ -192,7 +192,7 @@ def main() -> int:
         ref_batch = parse_batch_regdumps(log_i)
         assert len(ref_batch) == len(BATCH_VECTORS), (len(ref_batch), len(BATCH_VECTORS))
 
-        # 2. Batch parity for all 9 switches at =0 and =1 (and default unset)
+        # 2. Batch parity for all 11 switches at =0 and =1 (and default unset)
         batch_arms: list[tuple[str, dict[str, str]]] = [("default", {})]
         for sw in ALL_SWITCHES:
             batch_arms.append((f"{sw}=0", {sw: "0"}))

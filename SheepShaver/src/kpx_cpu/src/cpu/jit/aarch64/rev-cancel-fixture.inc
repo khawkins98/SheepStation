@@ -691,7 +691,9 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 			const bool upd_ok = is_upd
 				? (raw[PPCR_GPR(3) / 4] == SRC_PG + 4u && raw[PPCR_GPR(4) / 4] == DST_PG + 4u)
 				: (raw[PPCR_GPR(3) / 4] == SRC_PG && raw[PPCR_GPR(4) / 4] == DST_PG);
-			const bool pair_ok = !rev_cancel_on || (s_rev_cancel_pairs - p0 == 1);
+			const bool pair_ok = !rev_cancel_on
+				? (s_rev_cancel_pairs - p0 == 0)
+				: (cf == 0 ? (s_rev_cancel_pairs - p0 == 0) : (s_rev_cancel_pairs - p0 == 1));
 			const bool ok = comp && slow_hit && pc_ok && gpr5_ok && dst_ok && upd_ok && pair_ok;
 
 			char cname[64], msg[160];
@@ -704,6 +706,130 @@ bool ppc_jit_aarch64_test_rev_cancel(uint8_t *ram, size_t size, powerpc_register
 			         get_w(DST_PG + dst_off), (int)upd_ok,
 			         (unsigned long long)(s_rev_cancel_pairs - p0));
 			record(cname, ok, msg);
+		}
+	}
+
+	/* Case 7 (Red-Team Defect #1): Terminal k_def load DSI regression tests.
+	 * Scenario: lwz r5, 0(r3) (mapped RAM) + stw r5, 0(r4) (mapped RAM, fast hit)
+	 * -> optional PASS ops -> lwz r5, 0(r6) (unserved page -> XLATE slow exit).
+	 * Because the standalone fixture's interpreter clears MSR[DR] and succeeds on
+	 * ordinary RAM loads (overwriting r5 with FAULT_PG), we verify BOTH:
+	 *   (a) runtime execution reaches k_def via XLATE miss with dst==magic, and
+	 *   (b) k_def's compiled cold slow-exit emits the exact reload+REV+store
+	 *       fixup (LDR W2,[X20,#PPCR_GPR(5)]; REV W2,W2; STR W2,[X20,#PPCR_GPR(5)])
+	 *       immediately before MSR NZCV,X9 (0xd51b4209), ensuring a real DSI
+	 *       (0x300) observes architectural BE 0x11223344 rather than LE 0x44332211.
+	 * For variant 0 (resident dirty r5), also verify a prior STR W(h5),[X20,#20]
+	 * flushes r5 before the LDR/REV/STR fixup. */
+	{
+		const uint32_t FAULT_PG = base + 0x00320000u;
+		const uint32_t magic = 0x11223344u;
+		const uint32_t ldr_w2_r5 = 0xb9400282u | (((uint32_t)PPCR_GPR(5) / 4u) << 10);
+		const uint32_t rev_w2_w2 = 0x5ac00842u;
+		const uint32_t str_w2_r5 = 0xb9000282u | (((uint32_t)PPCR_GPR(5) / 4u) << 10);
+		const uint32_t msr_nzcv_x9 = 0xd51b4209u;
+		for (int variant = 0; variant < 3; ++variant) {
+			uint32_t p = CODE;
+			put_w(p, D(32, 5, 3, 0)); p += 4u; /* lwz r5, 0(r3) (Pair 1 load) */
+			put_w(p, D(36, 5, 4, 0)); p += 4u; /* stw r5, 0(r4) (Pair 1 store, fast hit!) */
+			if (variant == 1) {
+				/* Evict r5 from 8-slot RA using 4 PASS ops touching r14..r21. */
+				put_w(p, D(14, 14, 15, 1)); p += 4u; /* addi r14, r15, 1 */
+				put_w(p, D(14, 16, 17, 2)); p += 4u; /* addi r16, r17, 2 */
+				put_w(p, D(14, 18, 19, 3)); p += 4u; /* addi r18, r19, 3 */
+				put_w(p, D(14, 20, 21, 4)); p += 4u; /* addi r20, r21, 4 */
+			}
+			const uint32_t kdef_pc = p;
+			put_w(p, D(32, 5, 6, 0)); p += 4u; /* lwz r5, 0(r6) (k_def -> XLATE miss!) */
+			if (variant == 2) {
+				/* Variant 2: k_def is itself the start of Pair 2! */
+				put_w(p, D(36, 5, 4, 4)); p += 4u; /* stw r5, 4(r4) */
+			}
+			put_w(p, D(14, 5, 0, 0x0bad)); p += 4u; /* li r5, 0x0bad (kills Pair 2) */
+			put_w(p, B((int32_t)(DONE - p)));
+
+			put_w(SRC_PG + 0u, magic);
+			put_w(DST_PG + 0u, 0u);
+			put_w(DST_PG + 4u, 0u);
+			put_w(FAULT_PG + 0u, 0xdead0001u);
+			seed_regs();
+			raw[PPCR_GPR(3) / 4] = SRC_PG;
+			raw[PPCR_GPR(4) / 4] = DST_PG;
+			raw[PPCR_GPR(6) / 4] = FAULT_PG;
+			raw[PPCR_PC / 4] = CODE;
+
+			clear_tlb();
+			ns_xlate_jit_tlb_clear_page(FAULT_PG);
+			ns_xlate_armed = 1u;
+			s_xl_fast_hit = 1;
+			s_xl_cold_flush = 1;
+			s_xl_hot_cold = 1;
+			s_xl_seq_coalesce = 1;
+			s_rev_cancel_fx_src_page = SRC_PG;
+			s_rev_cancel_fx_dst_page = DST_PG;
+			s_rev_cancel_fx_src_ptr = ram + (SRC_PG - base);
+			s_rev_cancel_fx_msr = &raw[PPCR_MSR / 4];
+			s_rev_cancel_fx_dst_unserved = true;
+			s_rev_cancel_fx_dst_misses = 0;
+			ns_xlate_jit_test_data = rev_cancel_fx_data;
+			/* Warm BOTH SRC_PG and DST_PG so Pair 1 hits fast-path on both ops,
+			 * leaving FAULT_PG unmapped so k_def takes the XLATE slow exit! */
+			ns_xlate_jit_tlb_put(0u, SRC_PG, raw[PPCR_MSR / 4], (uint64_t)(uintptr_t)(ram - base));
+			ns_xlate_jit_tlb_put(1u, DST_PG, raw[PPCR_MSR / 4], (uint64_t)(uintptr_t)(ram - base));
+
+			ppc_jit_aarch64_flush();
+			const uint64_t p0 = s_rev_cancel_pairs;
+			ppc_jit_block blk = {};
+			ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, ram + (CODE - base));
+			const bool comp = ppc_jit_aarch64_compile(CODE, ram, size, &blk) && blk.code;
+			ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+
+			bool has_rev_fix = false;
+			bool has_prior_r5_flush = false;
+			if (comp) {
+				const size_t nw = blk.code_size / 4u;
+				for (size_t wi = 0; wi + 3u < nw; ++wi) {
+					if (blk.code[wi] == ldr_w2_r5 &&
+					    blk.code[wi + 1u] == rev_w2_w2 &&
+					    blk.code[wi + 2u] == str_w2_r5 &&
+					    blk.code[wi + 3u] == msr_nzcv_x9) {
+						has_rev_fix = true;
+						/* Scan a few preceding instructions for STR Wd, [X20, #PPCR_GPR(5)] (dirty flush). */
+						for (size_t bj = 1u; bj <= 10u && bj <= wi; ++bj) {
+							const uint32_t ins = blk.code[wi - bj];
+							if ((ins & 0xffffffe0u) == (0xb9000280u | (((uint32_t)PPCR_GPR(5) / 4u) << 10))) {
+								has_prior_r5_flush = true;
+								break;
+							}
+						}
+						break;
+					}
+				}
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk.code, regs);
+			}
+
+			const bool pc_ok = (raw[PPCR_PC / 4] == kdef_pc + 4u);
+			const bool dst_ok = (get_w(DST_PG + 0u) == magic);
+			const bool dr_cleared = ((raw[PPCR_MSR / 4] & 0x10u) == 0u);
+			const bool gpr5_loaded = (raw[PPCR_GPR(5) / 4] == 0xdead0001u);
+			const bool fix_ok = rev_cancel_on ? has_rev_fix : !has_rev_fix;
+			const bool flush_ok = (!rev_cancel_on || variant == 1) ? true : has_prior_r5_flush;
+			const bool pair_ok = !rev_cancel_on
+				? (s_rev_cancel_pairs - p0 == 0u)
+				: (s_rev_cancel_pairs - p0 == (variant == 2 ? 2u : 1u));
+			const bool ok = comp && pc_ok && dst_ok && dr_cleared && gpr5_loaded &&
+			                fix_ok && flush_ok && pair_ok;
+
+			const char *vname = (variant == 0) ? "xl_slow_exit_kdef_load_dsi"
+			                  : (variant == 1) ? "xl_slow_exit_kdef_load_evicted_dsi"
+			                                   : "xl_slow_exit_kdef_pair2_load_dsi";
+			char msg[160];
+			snprintf(msg, sizeof(msg),
+			         "pc=%08x(exp=%08x) dst=%08x fix=%d flush=%d dr0=%d pairs=%llu",
+			         raw[PPCR_PC / 4], kdef_pc + 4u, get_w(DST_PG + 0u),
+			         (int)has_rev_fix, (int)has_prior_r5_flush, (int)dr_cleared,
+			         (unsigned long long)(s_rev_cancel_pairs - p0));
+			record(vname, ok, msg);
 		}
 	}
 

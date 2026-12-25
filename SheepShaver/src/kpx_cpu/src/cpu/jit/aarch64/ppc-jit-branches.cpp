@@ -4090,7 +4090,8 @@ bool rev_cancel_is_gpr_dead_after(uint32_t gpr,
                                   const uint8_t *ram, size_t ramsize,
                                   uint32_t xl_fetch_page,
                                   const SelfLoopPlan &sl_plan,
-                                  int max_scan_steps)
+                                  int max_scan_steps,
+                                  uint32_t *out_kill_pc)
 {
 	if (max_scan_steps < 1)
 		return false;
@@ -4131,9 +4132,14 @@ bool rev_cancel_is_gpr_dead_after(uint32_t gpr,
 		if (seq_span_pc_has_observer(scan_pc, sop))
 			return false;
 #endif
+		if (wp4_native_site(scan_pc))
+			return false;
 		const PpcGprLivenessEffect eff = ppc_op_gpr_def_use(sop, gpr);
-		if (eff == PPC_GPR_LIVE_KILL)
+		if (eff == PPC_GPR_LIVE_KILL) {
+			if (out_kill_pc)
+				*out_kill_pc = scan_pc;
 			return true;
+		}
 		if (eff == PPC_GPR_LIVE_READ_OR_UNKNOWN)
 			return false;
 	}
@@ -4146,7 +4152,8 @@ bool rev_cancel_match_pair(uint32_t op0, uint32_t cur_pc,
                            uint32_t xl_fetch_page,
                            const SelfLoopPlan &sl_plan,
                            int max_scan_steps,
-                           uint32_t *out_op1)
+                           uint32_t *out_op1,
+                           uint32_t *out_kill_pc)
 {
 	if (!jit_rev_cancel_enabled() || rev_cancel_skip_env_armed())
 		return false;
@@ -4202,7 +4209,7 @@ bool rev_cancel_match_pair(uint32_t op0, uint32_t cur_pc,
 	if (!rev_cancel_is_gpr_dead_after(rT0, cur_i + 1, op1_pc,
 	                                  max_insns, max_insns_cap, cur_n_compiled,
 	                                  ram, ramsize, xl_fetch_page,
-	                                  sl_plan, max_scan_steps))
+	                                  sl_plan, max_scan_steps, out_kill_pc))
 		return false;
 	if (out_op1)
 		*out_op1 = op1;

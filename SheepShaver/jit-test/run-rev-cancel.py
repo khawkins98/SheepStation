@@ -88,6 +88,16 @@ def main() -> int:
         assert "[JIT-REV-CANCEL] summary rev_cancel=0" in out_off, out_off
         print("PASS: NS_JIT_REV_CANCEL=0 rollback toggle")
 
+        # 3b. NS_JIT_XLATE_COLD_FLUSH=0 parity (rev_cancel declines under XLATE when cold flush off)
+        out_no_cf = run_case(
+            binary, home, prefs,
+            {"NS_TEST_JIT_REV_CANCEL": "1", "NS_JIT_XLATE_COLD_FLUSH": "0"},
+            "xlate-cold-flush-0",
+        )
+        assert "[JIT-REV-CANCEL-SELFTEST] PASS" in out_no_cf, out_no_cf
+        assert "[JIT-REV-CANCEL] summary rev_cancel=1" in out_no_cf, out_no_cf
+        print("PASS: NS_JIT_XLATE_COLD_FLUSH=0 parity (no raw rT corruption)")
+
         # 4. Required-RED mutant: drop_slow_rev MUST fail slow-exit parity cases
         out_mut = run_case(
             binary, home, prefs,
@@ -96,8 +106,8 @@ def main() -> int:
         )
         assert "[JIT-REV-CANCEL-SELFTEST] FAIL" in out_mut, out_mut
         fail_lines = [l for l in out_mut.splitlines() if "xl_slow_exit_" in l and "FAIL" in l]
-        assert len(fail_lines) == 8, f"expected all 8 slow-exit cases to turn RED, got {len(fail_lines)}: {fail_lines}"
-        print(f"PASS: mutant drop_slow_rev turned RED ({len(fail_lines)}/8 xl_slow_exit cases failed as required)")
+        assert len(fail_lines) == 9, f"expected all 9 active slow-exit cases to turn RED, got {len(fail_lines)}: {fail_lines}"
+        print(f"PASS: mutant drop_slow_rev turned RED ({len(fail_lines)}/9 active xl_slow_exit cases failed as required)")
 
         # 5. Scalar copy-loop ri_instructions microbenchmark: =1 vs =0
         bench_re = re.compile(

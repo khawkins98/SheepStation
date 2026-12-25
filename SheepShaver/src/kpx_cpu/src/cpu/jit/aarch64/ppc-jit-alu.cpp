@@ -1670,7 +1670,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			if (!defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
 			emit_guest_ldrh_rev(jit, RTMP1, RTMP0);
 			if (defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
-			emit_signed_halfword_result(jit, rd, jit_signed_update_direct());
+			emit_signed_halfword_result(jit, rd, jit_signed_update_direct() && !lazy_cr0_valid);
 			return true;
 		}
 		case 55: /* lwzux rD,rA,rB */
@@ -4290,7 +4290,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 		if (!defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); /* update rA */ }
 		emit_guest_ldrh_rev(jit, RTMP1, RTMP0);
 		if (defer_ra) { int hAw = ra_store(jit, ra); a64_mov_reg(jit.emit, hAw, RTMP0); }
-		emit_signed_halfword_result(jit, rd, jit_signed_update_direct());
+		emit_signed_halfword_result(jit, rd, jit_signed_update_direct() && !lazy_cr0_valid);
 		return true;
 	}
 

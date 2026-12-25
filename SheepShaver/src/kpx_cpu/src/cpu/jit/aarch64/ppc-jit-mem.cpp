@@ -677,7 +677,12 @@ static uint32_t *emit_xlate_overlay(JitCompilerState &jit, int ea_reg, uint32_t 
 	}
 	if (s_xl_cur_rev_gpr_plus1 > 0 && __builtin_expect(!s_rev_cancel_mutant_drop_slow_rev, 1)) {
 		const uint32_t rev_rT = (uint32_t)(s_xl_cur_rev_gpr_plus1 - 1u);
-		emit32(jit, 0x5AC00800u | ((uint32_t)s_xl_cur_rev_host << 5) | RTMP2); /* REV W2, W(hT) */
+		if (s_xl_cur_rev_host == 0xffu) {
+			a64_ldr_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
+			emit32(jit, 0x5AC00800u | (RTMP2 << 5) | RTMP2); /* REV W2, W2 */
+		} else {
+			emit32(jit, 0x5AC00800u | ((uint32_t)s_xl_cur_rev_host << 5) | RTMP2); /* REV W2, W(hT) */
+		}
 		a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
 	}
 	if (s_sl_cur_ctr_host >= 0)
@@ -964,7 +969,12 @@ void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, b
 		emit_xl_dirty_snap_flush(jit, snap);
 	if (rev_gpr_plus1 > 0 && __builtin_expect(!s_rev_cancel_mutant_drop_slow_rev, 1)) {
 		const uint32_t rev_rT = (uint32_t)(rev_gpr_plus1 - 1u);
-		emit32(jit, 0x5AC00800u | ((uint32_t)rev_host_reg << 5) | RTMP2); /* REV W2, W(hT) */
+		if (rev_host_reg == 0xffu) {
+			a64_ldr_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
+			emit32(jit, 0x5AC00800u | (RTMP2 << 5) | RTMP2); /* REV W2, W2 */
+		} else {
+			emit32(jit, 0x5AC00800u | ((uint32_t)rev_host_reg << 5) | RTMP2); /* REV W2, W(hT) */
+		}
 		a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
 	}
 	if (sl_ctr_reg_plus1 > 0)

@@ -5267,7 +5267,7 @@ size_t xl_cold_entry_max_bytes(JitCompilerState &jit, bool arena_pin, bool cur_f
 	const size_t extra = (vec_fast ? 80u : 0u) + (size_t)dirty_stores * 4u +
 	                     (s_vscr_sat_qc_armed ? 20u : 0u) +
 	                     (sl_ctr ? 4u : 0u) +
-	                     (rev_fix ? 8u : 0u);
+	                     (rev_fix ? 12u : 0u);
 	auto in_bl_margin = [&](const uint32_t *stub) -> bool {
 		if (!stub) return false;
 		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit.emit.code_ptr);
@@ -12114,6 +12114,18 @@ bool ppc_jit_aarch64_compile_body(
 		uint32_t base_op;
 	} sl_pending_fwd[SL_MAX_FWD] = {};
 	int sl_pending_fwd_n = 0;
+	uint32_t rc_pending_kill_pc = 0xffffffffu;
+	uint8_t rc_pending_gpr_plus1 = 0u;
+	auto emit_flush_rc_pending = [&]() {
+		if (rc_pending_gpr_plus1 > 0) {
+			const uint32_t rev_rT = (uint32_t)(rc_pending_gpr_plus1 - 1u);
+			a64_ldr_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
+			emit32(jit, 0x5AC00800u | (RTMP2 << 5) | RTMP2); /* REV W2, W2 */
+			a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
+			rc_pending_gpr_plus1 = 0u;
+			rc_pending_kill_pc = 0xffffffffu;
+		}
+	};
 	bool reached_insn_limit = false;
 	for (int i = 0; i < compile_insn_limit; i++) {
 		/* #1951: every exit emitted before this word's translation (splits, the zero-word
@@ -12208,6 +12220,10 @@ bool ppc_jit_aarch64_compile_body(
 		 * instruction (and inline TraceDB store) rather than split forever. */
 		if (n_compiled > 0 && jit_chain_break_target(cur_pc)) {
 			lazy_flush_cr0(jit);
+			if (rc_pending_gpr_plus1 > 0) {
+				ra_flush_all(jit);
+				emit_flush_rc_pending();
+			}
 			emit_epilogue_with_pc(jit, cur_pc);
 			emitted_exit = true;
 			break;
@@ -12219,6 +12235,10 @@ bool ppc_jit_aarch64_compile_body(
 		if (__builtin_expect(s_xl_fetch_page != 0xffffffffu, 0) && n_compiled > 0 &&
 		    (cur_pc & 0xfffff000u) != s_xl_fetch_page) {
 			lazy_flush_cr0(jit);
+			if (rc_pending_gpr_plus1 > 0) {
+				ra_flush_all(jit);
+				emit_flush_rc_pending();
+			}
 			emit_epilogue_with_pc(jit, cur_pc);
 			emitted_exit = true;
 			break;
@@ -12402,6 +12422,10 @@ bool ppc_jit_aarch64_compile_body(
 				return false; /* don't compile empty blocks */
 			}
 			lazy_flush_cr0(jit);
+			if (rc_pending_gpr_plus1 > 0) {
+				ra_flush_all(jit);
+				emit_flush_rc_pending();
+			}
 			emit_epilogue_with_pc(jit, cur_pc);
 			emitted_exit = true;
 			n_compiled++;
@@ -12518,6 +12542,7 @@ bool ppc_jit_aarch64_compile_body(
 		if (s_vfp_spec_unfixed_mask != 0 &&
 		    (vm_data_deopt || !ppc_op_vfp_spec_allows_defer(op)))
 			emit_vfp_spec_flush_nan(jit);
+		const bool rc_is_pending_kill = (rc_pending_gpr_plus1 > 0 && cur_pc == rc_pending_kill_pc);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		/* B-prime XLATE overlay: write the register cache back (and mark it clean) before any
 		 * data instruction, so the overlay's slow exit can re-run this instruction in the
@@ -12546,7 +12571,7 @@ bool ppc_jit_aarch64_compile_body(
 					++s_xl_cold_flush_fallback;
 			}
 		}
-		if (!vm_data_deopt && !(jit_chain_break_target(pc) && n_compiled == 0) &&
+		if (rc_pending_gpr_plus1 == 0 && !vm_data_deopt && !(jit_chain_break_target(pc) && n_compiled == 0) &&
 		    !(sl_plan.active && sl_plan.n_fwd > 0)) {
 			SeqSpanItem seq_run[32];
 			const int seq_n = try_emit_seq_span_coalesce(jit, 
@@ -12611,6 +12636,10 @@ bool ppc_jit_aarch64_compile_body(
 			    !(s_max_insns > 0 && n_compiled + 1 >= s_max_insns) &&
 			    try_emit_fuse_imm32(jit, op, cur_pc, i, compile_insn_limit, s_max_insns,
 			                        ram, ramsize, s_xl_fetch_page == 0xffffffffu) > 0) {
+				if (rc_is_pending_kill) {
+					rc_pending_gpr_plus1 = 0u;
+					rc_pending_kill_pc = 0xffffffffu;
+				}
 				const uint8_t *fp1 = jit_fetch_ptr(cur_pc + 4u, ram, ramsize);
 				const uint32_t fused_op1 = fp1
 					? (((uint32_t)fp1[0] << 24) | ((uint32_t)fp1[1] << 16) |
@@ -12741,15 +12770,22 @@ bool ppc_jit_aarch64_compile_body(
 			       ? 8 : (int)((rc_byte_lim - rc_emitted - 4096u) / 512u))
 			    : 0;
 			uint32_t rc_op1 = 0u;
+			uint32_t rc_kill_pc = 0xffffffffu;
 			uint32_t rc_xl_page = 0xffffffffu;
+			bool rc_xl_cold_ok = true;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			rc_xl_page = s_xl_fetch_page;
+			rc_xl_cold_ok = (!s_xl_jit_emit || ns_xl_cold_flush_enabled());
 #endif
 			bool rc_op1_blocked = false;
-			if (rc_max_steps >= 1 && !next_is_sl_merge && !vm_data_deopt && !s_log_ppcf &&
+			if (rc_max_steps >= 1 && rc_xl_cold_ok && !next_is_sl_merge && !vm_data_deopt && !s_log_ppcf &&
 			    !s_jit_skip_any_armed && !(jit_chain_break_target(pc) && n_compiled == 0) &&
+			    !newsheep::nkdr::internal::guest_dsi_live_route_enabled() &&
+			    !ns_core99_native_engine_active() &&
+			    !jit_pointer_chase_armed &&
+			    !wp4_native_site(cur_pc) && !wp4_native_site(cur_pc + 4u) &&
 			    rev_cancel_match_pair(op, cur_pc, i, compile_insn_limit, s_max_insns, n_compiled,
-			                          ram, ramsize, rc_xl_page, sl_plan, rc_max_steps, &rc_op1)) {
+			                          ram, ramsize, rc_xl_page, sl_plan, rc_max_steps, &rc_op1, &rc_kill_pc)) {
 				const uint32_t pc1 = cur_pc + 4u;
 				const bool arena1 = pc1 >= NS_M18_ARENA_LO && pc1 < NS_M18_ARENA_HI;
 				const bool shadow1 = __builtin_expect(ns_m18_vm_shadow_active_flag != 0, 0);
@@ -12774,9 +12810,27 @@ bool ppc_jit_aarch64_compile_body(
 					s_dead_fprf = false;
 #endif
 					bool rc_exits0 = false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (rc_is_pending_kill) {
+						s_xl_cur_rev_gpr_plus1 = rc_pending_gpr_plus1;
+						s_xl_cur_rev_host = 0xffu;
+					}
+#endif
 					s_rev_cancel_load_active = true;
-					(void)compile_one(jit, op, cur_pc, &rc_exits0, sl_plan.active && sl_plan.segmented);
+					const bool rc_ok0 = compile_one(jit, op, cur_pc, &rc_exits0, sl_plan.active && sl_plan.segmented);
 					s_rev_cancel_load_active = false;
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+					if (rc_is_pending_kill) {
+						s_xl_cur_rev_gpr_plus1 = 0;
+						s_xl_cur_rev_host = 0;
+					}
+#endif
+					if (__builtin_expect(!rc_ok0, 0))
+						abort();
+					if (rc_is_pending_kill) {
+						rc_pending_gpr_plus1 = 0u;
+						rc_pending_kill_pc = 0xffffffffu;
+					}
 					if (jit.emit.code_ptr != s_live_nzcv_code_ptr) {
 						s_live_nzcv_kind = JIT_NZCV_NONE;
 						s_live_nzcv_code_ptr = NULL;
@@ -12835,8 +12889,12 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 					bool rc_exits1 = false;
 					s_rev_cancel_store_active = true;
-					(void)compile_one(jit, rc_op1, cur_pc, &rc_exits1, sl_plan.active && sl_plan.segmented);
+					const bool rc_ok1 = compile_one(jit, rc_op1, cur_pc, &rc_exits1, sl_plan.active && sl_plan.segmented);
 					s_rev_cancel_store_active = false;
+					if (__builtin_expect(!rc_ok1, 0))
+						abort();
+					rc_pending_gpr_plus1 = (uint8_t)(PPC_RD(op) + 1u);
+					rc_pending_kill_pc = rc_kill_pc;
 					if (jit.emit.code_ptr != s_live_nzcv_code_ptr) {
 						s_live_nzcv_kind = JIT_NZCV_NONE;
 						s_live_nzcv_code_ptr = NULL;
@@ -13124,7 +13182,28 @@ bool ppc_jit_aarch64_compile_body(
 					s_arena_bcctr_ft_can_continue = true;
 			}
 		}
-		if (!sl_handled && (vm_data_deopt || !compile_one(jit, op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented))) {
+		bool rc_normal_fallback = false;
+		if (!sl_handled) {
+			if (vm_data_deopt) {
+				rc_normal_fallback = true;
+			} else {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+				if (rc_is_pending_kill) {
+					s_xl_cur_rev_gpr_plus1 = rc_pending_gpr_plus1;
+					s_xl_cur_rev_host = 0xffu;
+				}
+#endif
+				const bool rc_ok_norm = compile_one(jit, op, cur_pc, &compile_one_exits, sl_plan.active && sl_plan.segmented);
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+				if (rc_is_pending_kill) {
+					s_xl_cur_rev_gpr_plus1 = 0;
+					s_xl_cur_rev_host = 0;
+				}
+#endif
+				rc_normal_fallback = !rc_ok_norm;
+			}
+		}
+		if (rc_normal_fallback) {
 			s_sl_sink_cr.armed = false;
 			s_dead_cr_mask = 0;
 			s_dead_xer_ca = false;
@@ -13159,6 +13238,7 @@ bool ppc_jit_aarch64_compile_body(
 			 * fallback op but keeps the change minimal and correct. */
 			lazy_flush_cr0(jit);
 			ra_flush_all(jit);
+			emit_flush_rc_pending();
             retry_sc_exit = pc == JIT_RETRY_SC_PC && n_compiled == 1 &&
                 cur_pc == pc + 4u && op == JIT_RETRY_SC_WORDS[1];
 			emit_inline_interp_call(jit, op, cur_pc,
@@ -13169,6 +13249,10 @@ bool ppc_jit_aarch64_compile_body(
 			cur_pc += 4;
 			/* complete stays true */
 			break;
+		}
+		if (rc_is_pending_kill) {
+			rc_pending_gpr_plus1 = 0u;
+			rc_pending_kill_pc = 0xffffffffu;
 		}
 		s_sl_sink_cr.armed = false;
 		s_dead_cr_mask = 0;
@@ -13210,6 +13294,10 @@ bool ppc_jit_aarch64_compile_body(
 		if (jit_chain_break_target(pc) && n_compiled == 1 &&
 		    !compile_one_exits) {
 			lazy_flush_cr0(jit);
+			if (rc_pending_gpr_plus1 > 0) {
+				ra_flush_all(jit);
+				emit_flush_rc_pending();
+			}
 			emit_epilogue_with_pc(jit, cur_pc);
 			emitted_exit = true;
 			jit_chain_break_single_blocks++;
@@ -13224,6 +13312,10 @@ bool ppc_jit_aarch64_compile_body(
 		 * the guest code would naturally continue. */
 		if (s_max_insns > 0 && n_compiled >= s_max_insns) {
 			lazy_flush_cr0(jit);
+			if (rc_pending_gpr_plus1 > 0) {
+				ra_flush_all(jit);
+				emit_flush_rc_pending();
+			}
 			emit_epilogue_with_pc(jit, cur_pc);
 			emitted_exit = true;
 			break;
@@ -13262,6 +13354,10 @@ bool ppc_jit_aarch64_compile_body(
 			 * instruction such as nop can otherwise make that unrelated RET look
 			 * like the block's terminal exit. */
 			lazy_flush_cr0(jit);
+			if (rc_pending_gpr_plus1 > 0) {
+				ra_flush_all(jit);
+				emit_flush_rc_pending();
+			}
 			emit_epilogue_with_pc(jit, cur_pc);
 			emitted_exit = true;
 			if (!(reached_insn_limit && jit_complete_split_blocks_enabled()))
