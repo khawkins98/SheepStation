@@ -836,7 +836,7 @@ bool rpc_rate_allow_locked(int64_t now_ms) {
 		const int64_t added = elapsed / NS_GA_RPC_BUCKET_REFILL_MS;
 		if (added > 0) {
 			const int next = g_bridge.rpc_tokens + static_cast<int>(added);
-			g_bridge.rpc_tokens = next > NS_GA_RPC_BUCKET_CAP ? NS_GA_RPC_BUCKET_CAP : next;
+			g_bridge.rpc_tokens = next > NS_GA_RPC_BUCKET_CAP ? static_cast<int>(NS_GA_RPC_BUCKET_CAP) : next;
 			g_bridge.last_rpc_refill_ms += added * NS_GA_RPC_BUCKET_REFILL_MS;
 		}
 	}
@@ -886,7 +886,7 @@ extern "C" void ns_guest_agent_pack_nonce_part(const char *expected_nonce,
 	if (offset >= NS_GA_NONCE_HEX_LEN)
 		return;
 	const size_t rem = NS_GA_NONCE_HEX_LEN - offset;
-	const size_t chunk_len = rem < NS_GA_NONCE_CHUNK_LEN ? rem : NS_GA_NONCE_CHUNK_LEN;
+	const size_t chunk_len = rem < NS_GA_NONCE_CHUNK_LEN ? rem : static_cast<size_t>(NS_GA_NONCE_CHUNK_LEN);
 	out_regs[0] = NS_GA_NONCE_MAGIC | (part << 8) | static_cast<uint32_t>(chunk_len);
 	for (size_t i = 0; i < chunk_len; ++i) {
 		const unsigned idx = 1u + static_cast<unsigned>(i / 4u);

@@ -308,6 +308,34 @@ class MachineRebase(unittest.TestCase):
             self.assertEqual(run(base).returncode, 1)
 
 
+class NewWorldScratchTests(unittest.TestCase):
+    def test_missing_rom_skips_and_failed_run_cleans_private_prefs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rom = root / "placeholder rom"
+            # Exercise only the recipe, substituting a local prefs reader for the engine.
+            reader = root / "reader"
+            reader.write_text('#!/bin/sh\necho "$2" > "$TMPDIR/seen"\ncat "$2" > "$TMPDIR/prefs"\n')
+            reader.chmod(0o755)
+            cmd = ["make", "-o", "build-ss", "test-nw-init", f"NW_ROM_PATH={rom}", f"NS_BIN={reader}"]
+
+            def run():
+                return subprocess.run(cmd, cwd=ROOT / "SheepShaver", text=True, capture_output=True,
+                                      env={**os.environ, "TMPDIR": tmp}, timeout=30)
+
+            skipped = run()
+            self.assertEqual(skipped.returncode, 0, skipped.stderr)
+            self.assertIn("SKIP", skipped.stdout)
+            self.assertFalse((root / "seen").exists())
+            rom.touch()
+            failed = run()
+            self.assertNotEqual(failed.returncode, 0)
+            prefs = Path((root / "seen").read_text().strip())
+            self.assertEqual(prefs.parent.parent.resolve(), root.resolve())
+            self.assertFalse(prefs.parent.exists())
+            self.assertIn(f"rom {rom}\n", (root / "prefs").read_text())
+
+
 class TaskCoverage(unittest.TestCase):
     def run_tier(self, *, late_status=0, configured=True, build_failure=False, tier="task", force_stale_source=False,
                  node_modules=False, e2e_venv=False, e2e_test_status=0,
@@ -3705,7 +3733,7 @@ class HostCppTierScope(unittest.TestCase):
                 self.assertNotIn("GATE ", result.stdout)
                 self.assertNotIn("host gate lock", result.stdout)
 
-    def test_cli_executes_five_gates_for_admitted_change_without_build(self):
+    def test_cli_executes_host_checks_without_emulator_build(self):
         tmp, root = self.fixture()
         try:
             for name in ("check_doc_links.py", "check_no_conflict_markers.py",
@@ -3723,11 +3751,18 @@ class HostCppTierScope(unittest.TestCase):
             )
             marker_dir = root / ".git/markers"
             marker_dir.mkdir(parents=True, exist_ok=True)
+            for module in ("test_make_guest_tools_disc", "test_guest_tools_host_guard"):
+                (root / "SheepShaver/tools/tests" / (module + ".py")).write_text(
+                    "import unittest\nfrom pathlib import Path\n"
+                    "class GuestTools(unittest.TestCase):\n"
+                    "    def test_marker(self):\n"
+                    f"        Path({str(marker_dir / module)!r}).touch()\n")
             (root / "SheepShaver/Makefile").write_text(
                 f"MARKER := {marker_dir}\n"
                 "gate-poke-lint:\n\t@touch $(MARKER)/poke\n"
                 "sheepssl-unit-test:\n\t@touch $(MARKER)/sheepssl\n"
                 "vde-reconnect-policy-test:\n\t@touch $(MARKER)/vde\n"
+                "printer-unit-test guest-settings-unit-test guest-agent-unit-test station-disk-unit-test build-vde-guest-peer:\n\t@touch $(MARKER)/$@\n"
                 "build-ss test-jit test-tools-ci:\n\t@echo unexpected >&2; exit 99\n"
             )
             init_fixture_repo(root)
@@ -3757,7 +3792,11 @@ class HostCppTierScope(unittest.TestCase):
             doc_log = (logs / "doc_gates_(links_+_conflicts_+_claim_references).log").read_text() if (logs / "doc_gates_(links_+_conflicts_+_claim_references).log").exists() else ""
             tmp.cleanup()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(markers_present, ["poke", "sheepssl", "vde"])
+        self.assertEqual(markers_present, [
+            "build-vde-guest-peer", "guest-agent-unit-test", "guest-settings-unit-test", "poke",
+            "printer-unit-test", "sheepssl", "station-disk-unit-test", "test_guest_tools_host_guard",
+            "test_make_guest_tools_disc", "vde",
+        ])
         self.assertIn("check_test_references.py", doc_log)
         for gate_name in (
             "doc gates (links + conflicts + claim references)",
@@ -3767,7 +3806,7 @@ class HostCppTierScope(unittest.TestCase):
             "vde-reconnect-policy-test",
         ):
             self.assertIn(f"GATE {gate_name}: PASS", result.stdout)
-        self.assertIn("GATES host-cpp: PASS (5/5 gates)", result.stdout)
+        self.assertIn("GATES host-cpp: PASS (7/7 gates)", result.stdout)
         self.assertEqual(receipt.get("status"), "PASS")
 
 
@@ -3797,6 +3836,7 @@ class AutoTierSelection(unittest.TestCase):
             "SheepShaver/src/sheepssl/sheepssl_policy.cpp",
             "SheepShaver/src/Unix/vde_reconnect_test.cpp",
             "SheepShaver/src/Unix/vde_reconnect.h",
+            "SheepShaver/tools/core/vde-guest-peer.cpp",
             "SheepShaver/tools/guest-tools-launcher/main.c",
             "SheepShaver/e2e/sse2e/helper.py",
             "SheepShaver/e2e/tests/test_sample.py",
@@ -3843,6 +3883,7 @@ class AutoTierSelection(unittest.TestCase):
             (("tools/check_doc_links.py", "SheepShaver/tools/core/ss-slot-boot.sh",
               "SheepShaver/mk/test-tools-ci.txt", "SheepShaver/mk/test-sheep.txt",
               "docs/guide.md"), "tools"),
+            (("SheepShaver/tools/core/vde-guest-peer.cpp",), "host-cpp"),
             # host-cpp + docs -> host-cpp
             (("SheepShaver/src/sheepssl/sheepssl_test.cpp", "SheepShaver/mk/host-tools.mk",
               "SheepShaver/src/Unix/vde_reconnect_test.cpp", "SheepShaver/tools/guest-tools-launcher/main.c",
