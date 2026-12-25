@@ -379,7 +379,7 @@ struct tos_t udptos[] = {
 	{0, 53, IPTOS_LOWDELAY, 0},			/* DNS */
 	{517, 517, IPTOS_LOWDELAY, EMU_TALK},	/* talk */
 	{518, 518, IPTOS_LOWDELAY, EMU_NTALK},	/* ntalk */
-	{0, 7648, IPTOS_LOWDELAY, EMU_CUSEEME},	/* Cu-Seeme */
+	{0, 7648, IPTOS_LOWDELAY, 0},	/* Cu-Seeme */
 	{0, 0, 0, 0}
 };
 
@@ -413,9 +413,9 @@ udp_emu(so, m)
 	struct socket *so;
 	struct mbuf *m;
 {
-	struct sockaddr_in addr;
-        socklen_t addrlen = sizeof(addr);
 #ifdef EMULATE_TALK
+	struct sockaddr_in addr;
+	socklen_t addrlen = sizeof(addr);
 	CTL_MSG_OLD *omsg;
 	CTL_MSG *nmsg;
 	char buff[sizeof(CTL_MSG)];
@@ -431,19 +431,6 @@ struct talk_request {
 	
 #endif
 	
-struct cu_header {
-	uint16_t	d_family;		// destination family
-	uint16_t	d_port;			// destination port
-	uint32_t	d_addr;			// destination address
-	uint16_t	s_family;		// source family
-	uint16_t	s_port;			// source port
-	uint32_t	so_addr;		// source address
-	uint32_t	seqn;			// sequence number
-	uint16_t	message;		// message
-	uint16_t	data_type;		// data type
-	uint16_t	pkt_len;		// packet length
-} *cu_head;
-
 	switch(so->so_emu) {
 
 #ifdef EMULATE_TALK
@@ -616,23 +603,6 @@ struct cu_header {
 		return;		
 #endif
 		
-	case EMU_CUSEEME:
-	
-		/*
-		 * Cu-SeeMe emulation.
-		 * Hopefully the packet is more that 16 bytes long. We don't
-		 * do any other tests, just replace the address and port
-		 * fields.
-		 */ 
-		if (m->m_len >= sizeof (*cu_head)) {
-			if (getsockname(so->s, (struct sockaddr *)&addr, &addrlen) < 0)
-				return;
-			cu_head = mtod(m, struct cu_header *);
-			cu_head->s_port = addr.sin_port;
-			cu_head->so_addr = our_addr.s_addr;
-		}
-		
-		return;
 	}
 }
 
@@ -653,12 +623,19 @@ udp_listen(port, laddr, lport, flags)
 		return NULL;
 	}
 	so->s = socket(AF_INET,SOCK_DGRAM,0);
+	if (so->s < 0 || so->s >= FD_SETSIZE) {
+		int err = so->s < 0 ? errno : EMFILE;
+		if (so->s >= 0) closesocket(so->s);
+		free(so);
+		errno = err;
+		return NULL;
+	}
 	so->so_expire = curtime + SO_EXPIRE;
 	insque(so,&udb);
 
 	memset(&addr, 0, sizeof(struct sockaddr_in));
 	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = INADDR_ANY;
+	addr.sin_addr = loopback_addr; /* redir is host-local */
 	addr.sin_port = port;
 
 	if (bind(so->s,(struct sockaddr *)&addr, addrlen) < 0) {

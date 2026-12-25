@@ -44,6 +44,12 @@ IMAGEIO=0
 if [ "$(uname -s)" = Darwin ]; then
     IMG_LIBS="-pthread -framework ImageIO -framework CoreGraphics -framework CoreFoundation"
     IMAGEIO=1
+    # Stub out connection start and completions, keeping the real framework
+    # parameters and endpoint conversions. No DNS or socket traffic.
+    "$CXX" $FLAGS "$HERE/sheepssl_upstream_test.cpp" "$HERE/sheepssl_policy.cpp" \
+        -framework Network -framework Security -framework CoreFoundation -o "$WORK/upstream"
+    "$WORK/upstream"
+    echo "SheepSSL offline upstream callbacks PASS"
 fi
 
 build() { # dir-with-policy-dnsmap-css-and-http out (also builds out.css, the #3756 CSS escape test, and
@@ -654,7 +660,7 @@ fi
 if grep -n -E 'SecTrustSettings|SecKeychain|SecItemAdd|SecItemUpdate|SecCertificateAddToKeychain' "$HERE"/sheepssl_*.cpp "$HERE"/sheepssl_*.h; then
     echo "WIRING: SheepSSL must never touch a keychain or trust settings" >&2; fails=$((fails + 1))
 fi
-# The bridge and upstream (macOS only, not built here) must call the tested
+# The bridge and upstream (macOS only) must call the tested
 # decisions, not private copies of them.
 need "$HERE/sheepssl_bridge.cpp" 'choose_upstream_host(first_head, c.names)' "Host choice via policy, from the whole head"
 need "$HERE/sheepssl_bridge.cpp" 'request_host_allowed(guest_host, it.bytes)' "per-request Host rule via policy"
