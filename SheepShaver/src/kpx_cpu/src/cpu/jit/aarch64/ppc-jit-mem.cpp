@@ -940,7 +940,8 @@ void emit_xl_miss_call(JitCompilerState &jit)
 /* Shared slow-exit flush + MSR NZCV restore + interpreter bridge used by
  * deferred cold_tails, deferred wrap_slow_cold_tails, and inline fallback paths.
  * Expects live guest NZCV saved in RSHADOW_NZCV (X9) on entry. */
-void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, const XlDirtyRegSnap &snap,
+void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, bool r1r2_pin_active,
+                                        const XlDirtyRegSnap &snap,
                                         uint8_t sl_ctr_reg_plus1, bool vscr_sat_qc_armed,
                                         uint32_t cur_op, uint32_t cur_pc, bool cur_flushed,
                                         int icount_pos)
@@ -949,6 +950,8 @@ void emit_xl_slow_exit_with_snap(JitCompilerState &jit, bool arena_pin_active, c
 		emit_arena_pin_flush(jit, true);
 	else
 		gs_r24_set(jit, GS_R24_MEM_X20);
+	if (r1r2_pin_active)
+		emit_r1r2_pin_flush_raw(jit);
 	if (snap.n_stores > 0 && __builtin_expect(s_xl_cold_flush_mutant != XL_COLD_FLUSH_MUT_DROP_SLOW_FLUSH, 1))
 		emit_xl_dirty_snap_flush(jit, snap);
 	if (sl_ctr_reg_plus1 > 0)
@@ -967,7 +970,7 @@ static void emit_xl_inline_slow_exit_body(JitCompilerState &jit)
 	else
 		snap.clear();
 	const uint8_t sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
-	emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, snap, sl_ctr_reg_plus1,
+	emit_xl_slow_exit_with_snap(jit, s_arena_pin_active, s_r1r2_pin_active, snap, sl_ctr_reg_plus1,
 	                            s_vscr_sat_qc_armed, s_xl_cur_op, s_xl_cur_pc,
 	                            s_xl_cur_flushed, -1);
 	gs_r24_restore(jit, r24_slow_saved);
@@ -1264,6 +1267,7 @@ void emit_shadow_base(JitCompilerState &jit, int ea_reg, uint32_t width, bool st
 			ce.r24_state = gs_r24_save();
 			ce.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
 			ce.arena_pin_active = s_arena_pin_active;
+			ce.r1r2_pin_active = s_r1r2_pin_active;
 			if (s_xl_cur_cold_flush)
 				ce.dirty_snap.capture(s_arena_pin_active);
 			else
@@ -1624,7 +1628,8 @@ void jit_fatal_record_native_load(JitCompilerState &jit, uint8_t width, int ea_h
 		? (uint8_t)((jit_fatal_source_op >> 11) & 31u) : 0xff;
 	auto host_for = [](uint8_t ppc) -> uint8_t {
 		const int host = ra_ppc_to_host[ppc];
-		return host >= RA_FIRST_REG && host < RA_FIRST_REG + RA_NUM_REGS
+		return ((host >= RA_FIRST_REG && host < RA_FIRST_REG + RA_NUM_REGS) ||
+		        host == RA_R1_HOST || host == RA_R2_HOST)
 			? (uint8_t)host : 0xff;
 	};
 	jit_fatal_load_site site = {};
@@ -2175,6 +2180,7 @@ void emit_stvx_words(JitCompilerState &jit, int vs)
 				ce.r24_state = gs_r24_save();
 				ce.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
 				ce.arena_pin_active = s_arena_pin_active;
+				ce.r1r2_pin_active = s_r1r2_pin_active;
 				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;
@@ -2997,8 +3003,9 @@ extern "C" void ppc_jit_aarch64_fatal_operands_dump(
 			bool base_ok = false;
 			uint32_t base = 0;
 			if (site.base_host == 0xfe) base_ok = true; /* PPC rA=0 means zero */
-			else if (site.base_host >= RA_FIRST_REG &&
-			         site.base_host < RA_FIRST_REG + RA_NUM_REGS) {
+			else if ((site.base_host >= RA_FIRST_REG &&
+			          site.base_host < RA_FIRST_REG + RA_NUM_REGS) ||
+			         site.base_host == RA_R1_HOST || site.base_host == RA_R2_HOST) {
 				base = (uint32_t)host_x[site.base_host];
 				base_ok = true;
 			}
@@ -3012,8 +3019,9 @@ extern "C" void ppc_jit_aarch64_fatal_operands_dump(
 			uint32_t expected = base;
 			bool expected_ok = base_ok;
 			if (site.form == JIT_FATAL_LOAD_X) {
-				if (site.index_host >= RA_FIRST_REG &&
-				    site.index_host < RA_FIRST_REG + RA_NUM_REGS) {
+				if ((site.index_host >= RA_FIRST_REG &&
+				     site.index_host < RA_FIRST_REG + RA_NUM_REGS) ||
+				    site.index_host == RA_R1_HOST || site.index_host == RA_R2_HOST) {
 					const uint32_t index = (uint32_t)host_x[site.index_host];
 					expected += index;
 					fprintf(stream, " rB=%u:%08x(x%u)", site.index_ppc,

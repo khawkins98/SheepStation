@@ -151,6 +151,8 @@ bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 stage 2, NS_TEST_JIT_INDIRECT_LOOKUP=1 */
 bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #36 Wave 2, NS_TEST_JIT_RAS_EDGE=1 */
+bool ppc_jit_aarch64_test_pin_r1_r2(uint8_t *ram, size_t size,
+    powerpc_registers *regs);   /* Track B2, NS_TEST_JIT_PIN_R1_R2=1 */
 bool ppc_jit_aarch64_test_guest_clock_latch(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 step 3a, NS_TEST_JIT_GUEST_CLOCK_LATCH=1 */
 bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_registers *regs,

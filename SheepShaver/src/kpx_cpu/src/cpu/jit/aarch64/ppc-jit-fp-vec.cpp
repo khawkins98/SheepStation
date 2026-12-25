@@ -1219,6 +1219,7 @@ void emit_lvx_words(JitCompilerState &jit, int vd)
 				ce.r24_state = gs_r24_save();
 				ce.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
 				ce.arena_pin_active = s_arena_pin_active;
+				ce.r1r2_pin_active = s_r1r2_pin_active;
 				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;

@@ -62,6 +62,8 @@ static bool emit_string_x(JitCompilerState &jit, bool is_store, uint32_t op, uin
 	ns_xl_flush_and_clean(jit);
 	if (s_arena_pin_active)
 		emit_arena_pin_flush(jit, false);
+	if (s_r1r2_pin_active)
+		emit_r1r2_pin_flush(jit);
 
 	/* EA -> W0 (zero-extended in X0), computed before any GPR write. */
 	{
@@ -235,6 +237,8 @@ static bool emit_string_x(JitCompilerState &jit, bool is_store, uint32_t op, uin
 	*br_no_tail |= off19(br_no_tail, post_copy);
 	if (!is_store && s_arena_pin_active)
 		emit_arena_pin_preload(jit);
+	if (!is_store && s_r1r2_pin_active)
+		emit_r1r2_pin_preload(jit);
 	uint32_t *br_fast_done = jit.emit.code_ptr;
 	emit32(jit, 0x14000000u);                                                      /* B done */
 
@@ -295,6 +299,8 @@ static bool emit_string_x(JitCompilerState &jit, bool is_store, uint32_t op, uin
 			ra_bind_arena_pins();
 			gs_r24_set(jit, GS_R24_REG_BASE + 21);
 		}
+		if (s_r1r2_pin_active)
+			ra_bind_r1r2_pins();
 	}
 	return true;
 }
@@ -2377,6 +2383,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			uint32_t *call = jit.emit.code_ptr;
 			if (s_arena_pin_active && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_BLR_FLUSH, 1))
 				emit_arena_pin_flush(jit, false);
+			if (s_r1r2_pin_active)
+				emit_r1r2_pin_flush(jit);
 			a64_mov_reg(jit.emit, 3, hD);
 			a64_mov_reg(jit.emit, 2, RTMP1);
 			a64_mov_reg(jit.emit, 1, RTMP0);
@@ -2399,6 +2407,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				emit32(jit, 0xACC00000u | (2u << 15) | ((q + 1) << 10) | (31u << 5) | q); /* LDP Qq,Qq+1,[SP],#32 */
 			a64_ldp_post(jit.emit, 9, 31, A64_SP, 16);
 			emit32(jit, 0xD51B4420u | 9u); /* MSR FPSR, x9 */
+			if (s_r1r2_pin_active)
+				emit_r1r2_pin_preload(jit);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			emit_xl_msr_hoist_reload_if_active(jit);
 #endif
@@ -3134,7 +3144,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				 * prologue. In legacy mode an arena target reloads r24 from RSTATE, so
 				 * ra_flush_all() stores it here. In pinned arena mode (#3493 Step 2), W21..W24
 				 * stay live across the arena->arena probe hit and are flushed only on miss. */
-				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA) {
+				if ((s_arena_pin_active && ilk_kind == JIT_ILK_ARENA) || s_r1r2_pin_active) {
 					ra_flush_nonpinned(jit);
 					ra_fp_flush_all(jit);
 				} else {
@@ -3148,6 +3158,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA &&
 				    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 					emit_arena_pin_flush(jit, true);
+				if (s_r1r2_pin_active)
+					emit_r1r2_pin_flush(jit);
 				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit(jit);   /* #1951: the bclr executed */
 				a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
@@ -3196,11 +3208,18 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				uint32_t *not_taken = jit.emit.code_ptr;
 				const uint8_t r24_ft_nt_saved = gs_r24_save();
 				emit32(jit, 0); /* placeholder B.cond, TBZ/TBNZ, or CBZ RTMP0, not_taken */
-				ra_flush_all(jit);
+				if (s_r1r2_pin_active && host_ras_blr) {
+					ra_flush_nonpinned(jit);
+					ra_fp_flush_all(jit);
+				} else {
+					ra_flush_all(jit);
+				}
 				if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
 					emit_ras_census_bclr_probe(jit);
 				if (host_ras_blr)
 					emit_host_ras_blr_probe(jit, pc, jit_icount_pos);
+				if (s_r1r2_pin_active && host_ras_blr)
+					emit_r1r2_pin_flush(jit);
 				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit(jit);   /* #1951: the bclr executed */
 				a64_ldp_post(jit.emit, 27, 28, A64_SP, 16);
@@ -3380,8 +3399,9 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			 * stage 1's emitted order is kept byte for byte.  All RA/FP flush helpers
 			 * preserve NZCV, so bcctr_fused_cond remains live across the flush. */
 			const bool arena_pin_bcctr = s_arena_pin_active && (ilk_kind == JIT_ILK_ARENA || ft);
+			const bool r1r2_pin_bcctr = s_r1r2_pin_active && (ilk || ft);
 			if (ilk) {
-				if (arena_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
+				if (arena_pin_bcctr || r1r2_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
 				else ra_flush_all(jit);
 			}
 			uint32_t *not_taken = NULL;
@@ -3395,7 +3415,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				emit32(jit, 0); /* placeholder B.cond or TBZ/TBNZ RTMP0, #(31-bi), not_taken */
 			}
 			if (!ilk) {
-				if (arena_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
+				if (arena_pin_bcctr || r1r2_pin_bcctr) { ra_flush_nonpinned(jit); ra_fp_flush_all(jit); }
 				else ra_flush_all(jit);
 			}
 			uint32_t *odd_ctr = NULL;
@@ -3416,6 +3436,8 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			}
 			if (arena_pin_bcctr && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 				emit_arena_pin_flush(jit, true);
+			if (r1r2_pin_bcctr)
+				emit_r1r2_pin_flush(jit);
 			emit_inline_interp_call(jit, op, pc);   /* taken: today's bridge + bare epilogue */
 			if (not_taken) {
 				/* Not taken: stage 1's chained exit when it is on, else the bridge (today). */
@@ -4365,7 +4387,7 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				for (uint32_t r = rd; r < 32; r++) {
 					int hR = ra_ppc_to_host[r];
 					if (hR >= 0) {
-						ra_dirty[hR - RA_FIRST_REG] = true;
+						ra_mark_dirty(hR);
 						gs_r24_note_store((int)r, hR);
 					}
 				}
@@ -4629,9 +4651,10 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 				ce.next_pc = pc + 4u;
 				ce.icount_pos = jit_icount_pos;
 				ce.arena_pin_active = s_arena_pin_active;
+				ce.r1r2_pin_active = s_r1r2_pin_active;
 				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
 				ce.dirty_snap.capture(s_arena_pin_active);
-				s_fpscr_ni_cold_est_bytes += (size_t)ce.dirty_snap.n_stores * 4u + 144u;
+				s_fpscr_ni_cold_est_bytes += (size_t)ce.dirty_snap.n_stores * 4u + 152u;
 			}
 			return true; }
 
