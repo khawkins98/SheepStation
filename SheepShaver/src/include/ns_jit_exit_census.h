@@ -427,4 +427,43 @@ static inline void ns_jit_exit_census_format(
 	fflush(out);
 }
 
+/* Round 3 Track 3.4: breakdown of XLATE slow exits (`s_xl_jit_slow` inside
+ * `ns_xlate_jit_miss`) plus `ea_wrap`. Kept separate from `NsJitExitCensusState`
+ * so existing `ppc-jit.o` ABI/BSS layout stays untouched when only census
+ * headers or `ppc-execute.cpp` change. Zero overhead when NS_JIT_EXIT_CENSUS=0. */
+struct NsJitXlateSlowCauses {
+	uint64_t straddle_ram_scalar;
+	uint64_t straddle_ram_wide;
+	uint64_t straddle_redirect;
+	uint64_t straddle_fault;
+	uint64_t fault_dsi;
+	uint64_t unserved;
+	uint64_t ea_wrap;
+};
+
+static inline void ns_jit_exit_census_xlate_slow_reset(NsJitXlateSlowCauses *xc)
+{
+	if (!xc) return;
+	memset(xc, 0, sizeof(*xc));
+}
+
+static inline void ns_jit_exit_census_xlate_slow_format(
+	FILE *out,
+	const NsJitXlateSlowCauses *xc)
+{
+	if (!out || !xc) return;
+	fprintf(out,
+	        "[JIT-EXIT-CENSUS] xlate_slow_causes straddle_ram_scalar=%llu "
+	        "straddle_ram_wide=%llu straddle_redirect=%llu straddle_fault=%llu "
+	        "fault_dsi=%llu unserved=%llu ea_wrap=%llu\n",
+	        (unsigned long long)xc->straddle_ram_scalar,
+	        (unsigned long long)xc->straddle_ram_wide,
+	        (unsigned long long)xc->straddle_redirect,
+	        (unsigned long long)xc->straddle_fault,
+	        (unsigned long long)xc->fault_dsi,
+	        (unsigned long long)xc->unserved,
+	        (unsigned long long)xc->ea_wrap);
+	fflush(out);
+}
+
 #endif /* NEWSHEEP_NS_JIT_EXIT_CENSUS_H */

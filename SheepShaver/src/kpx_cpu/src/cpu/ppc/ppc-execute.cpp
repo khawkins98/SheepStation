@@ -118,6 +118,8 @@ extern uint32 PVR;
 #include "edp_redirect.h"          /* #1620: forge EDP/KDP page redirect (W-A seam, exit reports) */
 #include "ns_kdp_inforec_alias.h"  /* #2871: Coherent VM-on live-KDP InfoRecord alias */
 #include "ns_irp_redirect.h"       /* #2927/#2871: WP3-K Stage 8 4 KiB IRP XLATE aperture redirect */
+#include "ns_jit_exit_census.h"    /* #15 / Track 3.4 xlate_slow breakdown */
+#include "ns_xlate_multi_straddle.h" /* Track 3.4 2-page lmw/stmw RAM straddle helper */
 #include "../../../guest_isi_live.h"
 #include "../../../opcode_test_authority.h"
 #include "ppc_memory_realm.h"
@@ -9198,9 +9200,74 @@ extern "C" bool ns_xlate_jit_test_flush(const char *kind, uint32_t ea, uint32_t 
 	ns_xlate_dcache_flush_pending = saved_dc;
 	return true;
 }
+static NsJitXlateSlowCauses s_jit_xlate_slow_causes;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+extern "C" int ns_jit_exit_census_armed(void);
+#endif
+
+extern "C" void ns_jit_exit_census_note_ea_wrap(void)
+{
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	if (__builtin_expect(ns_jit_exit_census_armed(), 0))
+		++s_jit_xlate_slow_causes.ea_wrap;
+#endif
+}
+
+extern "C" void ns_jit_exit_census_xlate_slow_dump(void)
+{
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	static int dumped = 0;
+	if (!ns_jit_exit_census_armed() || __atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED))
+		return;
+	ns_jit_exit_census_xlate_slow_format(stderr, &s_jit_xlate_slow_causes);
+#endif
+}
+
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+static inline void ns_xlate_slow_census_note(uint32_t ea, uint32_t width, bool store,
+                                             uint32_t msr, guest_xlate_status_t xs,
+                                             bool redirected_aperture)
+{
+	if (!__builtin_expect(ns_jit_exit_census_armed(), 0))
+		return;
+	if (redirected_aperture) {
+		const bool is_straddle = ((ea & 0xfffu) + (uint64_t)width) > 0x1000u ||
+			ns_irp_redirect_crosses_edge(ea, width) ||
+			ns_edp_crosses_edge_u8(ea, static_cast<uint8_t>(width));
+		if (is_straddle)
+			++s_jit_xlate_slow_causes.straddle_redirect;
+		else
+			++s_jit_xlate_slow_causes.unserved;
+		return;
+	}
+	if (xs == GUEST_XLATE_FAULT) {
+		++s_jit_xlate_slow_causes.fault_dsi;
+	} else if (xs == GUEST_XLATE_STRADDLE) {
+		const guest_xlate_status_t ps = guest_xlate_probe_ram_nopte_mutate(
+			ea, width, store, msr, ns_s1_low_armed != 0, ns_xlate_static_low_end,
+			nullptr, nullptr);
+		if (ps == GUEST_XLATE_OK) {
+			if (width <= 8u)
+				++s_jit_xlate_slow_causes.straddle_ram_scalar;
+			else
+				++s_jit_xlate_slow_causes.straddle_ram_wide;
+		} else if (ps == GUEST_XLATE_APERTURE) {
+			++s_jit_xlate_slow_causes.straddle_redirect;
+		} else if (ps == GUEST_XLATE_FAULT) {
+			++s_jit_xlate_slow_causes.straddle_fault;
+		} else {
+			++s_jit_xlate_slow_causes.unserved;
+		}
+	} else {
+		++s_jit_xlate_slow_causes.unserved;
+	}
+}
+#endif
+
 /* Called from the generated miss stub (ppc-jit.cpp ns_xlate_jit_miss_stub) with every
  * caller-saved register preserved.  Returns the base for [base + EA], or 1 = keep the
- * existing route for this access, or 0 = leave through the interpreter for this instruction. */
+ * existing route for this access, or 2 = multi-register straddle helper (when flags & 0x200),
+ * or 0 = leave through the interpreter for this instruction. */
 extern "C" uint64_t ns_xlate_jit_miss(uint32_t ea, uint32_t flags, powerpc_registers *r)
 {
 	if (__builtin_expect(mmio_registry_change_hook != ns_xlate_mmio_registry_hook, 0))
@@ -9266,6 +9333,9 @@ extern "C" uint64_t ns_xlate_jit_miss(uint32_t ea, uint32_t flags, powerpc_regis
 		// fallback. Only a wholly in-page JIT data miss may cache the live frame.
 		if (!ns_edp_redirect_map(ns_edp_redirect_live_edp, ea, width, &pa, NULL)) {
 			++s_xl_jit_slow;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			ns_xlate_slow_census_note(ea, width, store, msr, xs, true);
+#endif
 			return 0;
 		}
 		host = (uint8_t *)(VMBaseDiff + (uintptr_t)pa);
@@ -9280,6 +9350,9 @@ extern "C" uint64_t ns_xlate_jit_miss(uint32_t ea, uint32_t flags, powerpc_regis
 		// [live_kdp-0x1000, live_kdp+0x1000) so InfoRecords stay out of the 1 GiB VM space.
 		if (!ns_kdp_inforec_alias_map(ns_kdp_inforec_alias_live_kdp, ea, width, &pa)) {
 			++s_xl_jit_slow;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			ns_xlate_slow_census_note(ea, width, store, msr, xs, true);
+#endif
 			return 0;
 		}
 		host = (uint8_t *)(VMBaseDiff + (uintptr_t)pa);
@@ -9291,6 +9364,9 @@ extern "C" uint64_t ns_xlate_jit_miss(uint32_t ea, uint32_t flags, powerpc_regis
 		if (!ns_irp_redirect_map(ns_irp_redirect_live_irp, ea, width, &pa)) {
 			ns_irp_redirect_stats.jit_straddle++;
 			++s_xl_jit_slow;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			ns_xlate_slow_census_note(ea, width, store, msr, xs, true);
+#endif
 			return 0;
 		}
 		host = (uint8_t *)(VMBaseDiff + (uintptr_t)pa);
@@ -9307,7 +9383,12 @@ extern "C" uint64_t ns_xlate_jit_miss(uint32_t ea, uint32_t flags, powerpc_regis
 		return 1;
 	}
 	if (!redirected_aperture && xs != GUEST_XLATE_OK) {
+		if ((flags & 0x200u) != 0 && xs == GUEST_XLATE_STRADDLE)
+			return 2;
 		++s_xl_jit_slow;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		ns_xlate_slow_census_note(ea, width, store, msr, xs, false);
+#endif
 		return 0;
 	}
 	if (!redirected_aperture)
@@ -9321,6 +9402,26 @@ extern "C" uint64_t ns_xlate_jit_miss(uint32_t ea, uint32_t flags, powerpc_regis
 	++s_xl_jit_fill;
 	return base;
 }
+
+static_assert(offsetof(powerpc_registers, gpr) == NS_XLATE_PPCR_GPR_OFFSET,
+              "ns_xlate_multi_straddle requires gpr at offset 0");
+static_assert(offsetof(powerpc_registers, msr) == NS_XLATE_PPCR_MSR_OFFSET,
+              "ns_xlate_multi_straddle requires msr at offset 1224");
+
+static void ns_xlate_multi_straddle_low_note(uint32_t ea, uint32_t pa, const char *lane)
+{
+	ns_xlate_low_note(ea, pa, lane);
+}
+
+extern "C" uint64_t ns_xlate_multi_straddle_c(uint32_t ea, uint32_t desc, powerpc_registers *rstate)
+{
+	if (__builtin_expect(ns_xlate_jit_test_data != NULL, 0))
+		return 1u;
+	return ns_xlate_multi_straddle_exec<false>(
+		ea, desc, rstate, ns_s1_low_armed != 0, ns_xlate_static_low_end,
+		ns_xlate_multi_straddle_low_note);
+}
+
 /* Resolve a single byte under XLATE DR=1 for 32-bit EA-wrapping JIT accesses (#3730). */
 extern "C" guest_xlate_status_t ns_xlate_jit_resolve_byte(
 	uint32_t byte_ea, bool store, uint32_t msr, uint8_t **out_host, uint32_t *out_fault_bits)
