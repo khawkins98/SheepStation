@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Verify Track B2: pinning r1 (SP) in W6 and r2 (TOC) in W7 across non-arena
-PPC-to-PPC chains (NS_JIT_PIN_R1_R2, default ON; =0 rolls back).
+PPC-to-PPC chains (NS_JIT_PIN_R1_R2, default OFF; only literal =1 enables).
 
 Checks (asset-free, no boot):
-1. Switch/default & rollback receipt ([JIT-PIN-R1R2] armed=1 default/1, armed=0 on =0).
+1. Switch/default & opt-in receipt ([JIT-PIN-R1R2] armed=0 default=off / =0 / !=1,
+   armed=1 on =1), plus unset matches =0 (unpinned) codegen.
 2. AArch64 codegen check: preloads W6/W7 in prologue before chain_entry_start,
-   eliminates RSTATE LDR/STR of r1/r2 across chained blocks (=1 vs =0 rollback).
+   eliminates RSTATE LDR/STR of r1/r2 across chained blocks (=1 vs =0/unset).
 3. Chained non-arena blocks (b, bl/blr, bc, unpatched dispatcher exit) parity vs
    interpreter and =0 rollback.
 4. Mid-block C calls & bridge returns (isync + icbi, mfmsr, scalar FP slow-call
@@ -190,6 +191,33 @@ def dump_arm64_words(log, pc):
     return words
 
 
+def normalise_a64_words(words):
+    """Mask ASLR-dependent MOVN/MOVZ/MOVK/B/BL/ADR/ADRP immediates for run-to-run comparison."""
+    out = []
+    prev_adrp_rd = None
+    for w in words:
+        w &= 0xFFFFFFFF
+        if (w & 0x1F800000) == 0x12800000:
+            out.append(w & ~(0xFFFF << 5))
+            prev_adrp_rd = None
+        elif (w & 0x7C000000) == 0x14000000:
+            out.append(w & 0xFC000000)
+            prev_adrp_rd = None
+        elif (w & 0x1F000000) == 0x10000000:
+            is_adrp = (w & 0x80000000) != 0
+            out.append(w & 0x9F00001F)
+            prev_adrp_rd = (w & 0x1F) if is_adrp else None
+        elif prev_adrp_rd is not None and ((w >> 5) & 0x1F) == prev_adrp_rd and (
+            (w & 0xFFC00000) == 0x91000000 or (w & 0x3B000000) == 0x39000000
+        ):
+            out.append(w & ~(0xFFF << 10))
+            prev_adrp_rd = None
+        else:
+            out.append(w)
+            prev_adrp_rd = None
+    return out
+
+
 def decode_rstate_ldr_str(words):
     """Return list of (kind 'ldr'|'str', rt, offset_bytes) accessing [x20, #imm]."""
     out = []
@@ -258,15 +286,21 @@ def main():
 
     passed = 0
 
-    # 1. Switch / default / rollback receipt
-    for env_val, expect_armed in ((None, 1), ("1", 1), ("0", 0)):
+    # 1. Switch / default-off / literal-1 opt-in receipt
+    for env_val, expect_armed, expect_src in (
+        (None, 0, "default=off"),
+        ("0", 0, "env"),
+        ("2", 0, "env"),
+        ("true", 0, "env"),
+        ("1", 1, "env"),
+    ):
         extra = {} if env_val is None else {"NS_JIT_PIN_R1_R2": env_val}
         _, log = run_prog(binary, prefs, home, [li(3, 1), 0], extra_env=extra)
-        want = f"[JIT-PIN-R1R2] armed={expect_armed}"
+        want = f"[JIT-PIN-R1R2] armed={expect_armed} (NS_JIT_PIN_R1_R2; {expect_src})"
         if want not in log:
             raise AssertionError(f"switch check env={env_val}: missing '{want}'\n{log[-1000:]}")
         passed += 1
-    print("pin-r1-r2 switch/default/rollback: PASS (unset->1, 1->1, 0->0)")
+    print("pin-r1-r2 switch/default-off/opt-in: PASS (unset->0, 0->0, non-1->0, 1->1)")
 
     # 2. Chained non-arena blocks parity + AArch64 codegen check
     # Layout:
@@ -290,19 +324,24 @@ def main():
     words_chain = b0 + b1 + b2
 
     ref, _ = run_prog(binary, prefs, home, words_chain, route="interp")
+    got_unset, log_unset = run_prog(binary, prefs, home, words_chain, dump_pcs=[pc_b1, pc_b2])
     got_off, log_off = run_prog(binary, prefs, home, words_chain, dump_pcs=[pc_b1, pc_b2],
                                 extra_env={"NS_JIT_PIN_R1_R2": "0"})
     got_on, log_on = run_prog(binary, prefs, home, words_chain, dump_pcs=[pc_b1, pc_b2],
                               extra_env={"NS_JIT_PIN_R1_R2": "1"})
     keys_chain = [f"r{i}" for i in (1, 2, 3, 4, 5, 6, 9, 10)]
+    assert_parity("chained-r1-r2[unset]", ref, got_unset, keys_chain)
     assert_parity("chained-r1-r2[=0]", ref, got_off, keys_chain)
     assert_parity("chained-r1-r2[=1]", ref, got_on, keys_chain)
 
-    # Verify codegen in =1 vs =0:
+    # Verify codegen in =1 vs =0 (and unset == =0):
     # In =1: pc_b1 prologue preloads W6 (off 4) & W7 (off 8); hot body of pc_b1 before the
-    # chain epilogue has zero LDR/STR to RSTATE off 4/8; in =0, RSTATE off 4/8 appears in body/exit via x21..x28.
+    # chain epilogue has zero LDR/STR to RSTATE off 4/8; in =0/unset, RSTATE off 4/8 appears in body/exit via x21..x28.
     w_b1_on = dump_arm64_words(log_on, pc_b1)
     w_b1_off = dump_arm64_words(log_off, pc_b1)
+    w_b1_unset = dump_arm64_words(log_unset, pc_b1)
+    if normalise_a64_words(w_b1_unset) != normalise_a64_words(w_b1_off):
+        raise AssertionError(f"default unset codegen diverged from NS_JIT_PIN_R1_R2=0: unset={w_b1_unset} off={w_b1_off}")
     accs_on = decode_rstate_ldr_str(w_b1_on)
     accs_off = decode_rstate_ldr_str(w_b1_off)
     # Prologue preload: first two rstate accesses in pc_b1 under =1 must be LDR W6 [x20,#4] and LDR W7 [x20,#8]

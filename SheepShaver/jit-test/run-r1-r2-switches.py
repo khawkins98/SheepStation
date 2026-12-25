@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify =0 vs =1 rollback toggle parity & activation for all 7 Round 1
-default-on JIT switches plus the 2 promoted Track A switches and 2 Round 2
-Track B switches (11/11 total).
+"""Verify =0 vs =1 toggle parity & activation for all 7 Round 1 default-on
+JIT switches, 2 promoted Track A default-on switches, and 2 Round 2 Track B
+switches (10 default-on with =0 rollback, plus NS_JIT_PIN_R1_R2 default-off
+opt-in =1 experimental; 11/11 total).
 
-Round 1 switches (7):
+Round 1 switches (7, default ON):
   1. NS_JIT_SEQ_SPAN_EXT
   2. NS_JIT_SELF_LOOP_SINK_CR
   3. NS_JIT_FUSE_IMM32
@@ -12,13 +13,13 @@ Round 1 switches (7):
   6. NS_JIT_LOAD_DIRECT_DEST
   7. NS_JIT_MULLI_STRENGTH
 
-Track A promoted switches (2):
+Track A promoted switches (2, default ON):
   8. NS_JIT_SELF_LOOP_SEGMENTED
   9. NS_JIT_SIGNED_UPDATE_DIRECT
 
 Round 2 Track B switches (2):
- 10. NS_JIT_PIN_R1_R2
- 11. NS_JIT_REV_CANCEL
+ 10. NS_JIT_PIN_R1_R2  (default OFF; opt-in =1 experimental)
+ 11. NS_JIT_REV_CANCEL (default ON; rollback =0)
 
 For every switch, runs BOTH =0 and =1 (and default unset where checked) against
 the interpreter / dedicated fixture, asserting 100% parity AND verifying that
@@ -123,6 +124,33 @@ def dump_arm64_words(log: str, site_pc: int = 0x10004000) -> list[int]:
                 words.extend(int(tok, 16) for tok in m.group(1).split())
             return words
     raise AssertionError(f"missing ARM64 dump for {site_pc:08x} in:\n{log[-1500:]}")
+
+
+def normalise_a64_words(words: list[int]) -> list[int]:
+    """Mask ASLR-dependent MOVN/MOVZ/MOVK/B/BL/ADR/ADRP immediates for run-to-run comparison."""
+    out: list[int] = []
+    prev_adrp_rd: int | None = None
+    for w in words:
+        w &= 0xFFFFFFFF
+        if (w & 0x1F800000) == 0x12800000:
+            out.append(w & ~(0xFFFF << 5))
+            prev_adrp_rd = None
+        elif (w & 0x7C000000) == 0x14000000:
+            out.append(w & 0xFC000000)
+            prev_adrp_rd = None
+        elif (w & 0x1F000000) == 0x10000000:
+            is_adrp = (w & 0x80000000) != 0
+            out.append(w & 0x9F00001F)
+            prev_adrp_rd = (w & 0x1F) if is_adrp else None
+        elif prev_adrp_rd is not None and ((w >> 5) & 0x1F) == prev_adrp_rd and (
+            (w & 0xFFC00000) == 0x91000000 or (w & 0x3B000000) == 0x39000000
+        ):
+            out.append(w & ~(0xFFF << 10))
+            prev_adrp_rd = None
+        else:
+            out.append(w)
+            prev_adrp_rd = None
+    return out
 
 
 def run_emu(binary: Path, prefs: Path, clean: dict[str, str], extra: dict[str, str],
@@ -307,14 +335,22 @@ def main() -> int:
         )
         print("switch toggle NS_JIT_SIGNED_UPDATE_DIRECT (=0 vs =1): PASS")
 
-        # 3j. NS_JIT_PIN_R1_R2=0 vs =1
+        # 3j. NS_JIT_PIN_R1_R2 (default-off / =0 vs opt-in =1)
         pin_res = check_single("pin_r1_r2", "3821fff0 38420010 38610004 38820008",
                                "NS_JIT_PIN_R1_R2", dump=True)
+        rc_def, log_def = run_emu(
+            binary, prefs, clean,
+            {"NS_TEST_HEX": "3821fff0 38420010 38610004 38820008",
+             "NS_TEST_JIT": "1", "NS_JIT_DUMP_ARM64": "10004000"},
+        )
+        assert rc_def == 0, (rc_def, log_def[-1500:])
+        assert "[JIT-PIN-R1R2] armed=0 (NS_JIT_PIN_R1_R2; default=off)" in log_def, log_def[-1000:]
+        assert normalise_a64_words(dump_arm64_words(log_def)) == normalise_a64_words(pin_res["0"][1]), "default unset should match =0"
         assert "[JIT-PIN-R1R2] armed=0" in pin_res["0"][0], pin_res["0"][0][-1000:]
         assert "[JIT-PIN-R1R2] armed=1" in pin_res["1"][0], pin_res["1"][0][-1000:]
         assert 0xB9400686 not in pin_res["0"][1] and 0xB9400A87 not in pin_res["0"][1]
         assert 0xB9400686 in pin_res["1"][1] and 0xB9400A87 in pin_res["1"][1]
-        print("switch toggle NS_JIT_PIN_R1_R2 (=0 vs =1): PASS")
+        print("switch toggle NS_JIT_PIN_R1_R2 (default-off / =0 vs opt-in =1): PASS")
 
         # 3k. NS_JIT_REV_CANCEL=0 vs =1
         rev_hex = "38610100 38810200 3ca0dead 60a5beef 90a30000 80030000 90040000 38001234 80e40000"
@@ -324,7 +360,7 @@ def main() -> int:
         assert rev_cnt_1 == rev_cnt_0 - 2, (rev_cnt_0, rev_cnt_1)
         print("switch toggle NS_JIT_REV_CANCEL (=0 vs =1): PASS")
 
-    print(f"R1-R2-SWITCHES PASS: {len(ALL_SWITCHES)}/{len(ALL_SWITCHES)} switches verified (=0 vs =1 parity + activation)")
+    print(f"R1-R2-SWITCHES PASS: {len(ALL_SWITCHES)}/{len(ALL_SWITCHES)} switches verified (10 default-on =0 rollback + NS_JIT_PIN_R1_R2 default-off opt-in =1)")
     return 0
 
 

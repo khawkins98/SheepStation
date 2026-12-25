@@ -3137,9 +3137,9 @@ static inline bool jit_pin_r1_r2_enabled(void)
 	if (__builtin_expect(s_pin_r1_r2_enabled < 0, 0)) {
 		const char *e = getenv("NS_JIT_PIN_R1_R2");
 		const bool from_env = (e && *e);
-		s_pin_r1_r2_enabled = (!from_env || strcmp(e, "0") != 0) ? 1 : 0;
+		s_pin_r1_r2_enabled = (e && strcmp(e, "1") == 0) ? 1 : 0;
 		fprintf(stderr, "[JIT-PIN-R1R2] armed=%d (NS_JIT_PIN_R1_R2; %s)\n",
-		        s_pin_r1_r2_enabled, from_env ? "env" : "default");
+		        s_pin_r1_r2_enabled, from_env ? "env" : "default=off");
 	}
 	return s_pin_r1_r2_enabled == 1;
 }
