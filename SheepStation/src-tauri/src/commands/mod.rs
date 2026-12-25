@@ -1,3 +1,4 @@
+mod launch_env;
 pub mod lifecycle;
 pub mod mcp;
 pub mod menus;

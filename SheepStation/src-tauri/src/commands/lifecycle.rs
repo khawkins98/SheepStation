@@ -977,6 +977,9 @@ pub async fn launch_vm(
     // work and re-acquiring it only briefly to insert `rv`.
     let _launch_guard = LaunchReservationGuard::acquire(&state, &id)?;
     let profile = vm::get_profile(&id)?;
+    if let Some(vars) = &env_vars {
+        super::launch_env::validate(vars, &profile.machine_target)?;
+    }
     let vm_dir = vm::vm_dir_for(&id);
     let companion = if unclassic_mac::selected(&profile).is_some() {
         if state.conflicting_active_unclassic_mac(&id) {
