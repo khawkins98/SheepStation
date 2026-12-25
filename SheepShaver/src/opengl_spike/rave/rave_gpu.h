@@ -76,6 +76,7 @@ void TargetDelete(void *target);
 void *TextureNew(int w, int h, const uint32 *argb);
 void TextureUpdate(void *texture, int w, int h, const uint32 *argb);
 void TextureDelete(void *texture);
+void DrainDeadTextures();
 
 // A texture with room for mipmaps, its contents undefined until updated,
 // and an update of part of one level. An update waits for the drawing

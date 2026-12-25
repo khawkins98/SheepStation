@@ -40,9 +40,12 @@ inline bool ReadWord(uint32_t msr, uint32_t ea, uint32_t &value)
 	return true;
 }
 
+// Guest output buffers must exclude LowMem and the XLM bridge globals.
+constexpr uint32_t kWriteFloor = 0x3000;
+
 inline bool WriteRam(uint32_t msr, uint32_t ea, const uint8_t *input, uint32_t size)
 {
-	if (!ea || uint64_t(ea) + size > (uint64_t(1) << 32))
+	if (ea < kWriteFloor || uint64_t(ea) + size > (uint64_t(1) << 32))
 		return false;
 	struct Chunk { uint8_t *host; uint32_t size; };
 	std::vector<Chunk> chunks;
