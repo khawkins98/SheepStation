@@ -718,6 +718,25 @@ static void contract_readback_map_failure_cleanup()
 	       !win_t->clear_color && !win_t->clear_depth);
 	for (size_t i = 0; i < 16 * 64; ++i)
 		assert(scanout[i] == 0x5Au);
+
+	// Offscreen present() under SDL_MapGPUTransferBuffer null failure leaves guest RAM untouched.
+	reset_test_world();
+	constexpr uint32_t off_base = kGuestRamBase + 0x00020000u;
+	init_offscreen_context(8, 8, 32, off_base);
+	uint8_t *off_dst = test_mac2host(off_base);
+	std::memset(off_dst, 0x5A, 8 * 32);
+	clear_color_and_clear(0.0f, 0.0f, 1.0f, 1.0f);
+	g_fail_readback = true;
+	OpenGLSpikeDispatch(make_call(gl::F_aglSwapBuffers, kContext));
+	assert(processes[kToc].swaps == 0 && processes[kToc].rejected_swaps == 1);
+	assert(g_fences_created == 1 && g_fences_released == 1);
+	assert(g_map_readback_calls == 1 && g_unmap_readback_calls == 0);
+	assert(rave_gpu::targets.size() == 1);
+	auto *off_t = static_cast<rave_gpu::Target *>(rave_gpu::targets[0]);
+	assert(off_t->fence == nullptr && off_t->verts.empty() && off_t->batches.empty() &&
+	       !off_t->clear_color && !off_t->clear_depth);
+	for (size_t i = 0; i < 8 * 32; ++i)
+		assert(off_dst[i] == 0x5Au);
 }
 
 static void contract_readback_multipage_final_page_failure()
