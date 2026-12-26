@@ -19,9 +19,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
-use tauri_plugin_dialog::DialogExt;
-use std::sync::atomic::Ordering;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+static AUDIT_EXPORT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -571,14 +574,175 @@ pub fn mcp_clear_audit(state: State<'_, AppState>) -> Result<(), CommandError> {
     state.mcp.audit.clear().map_err(CommandError::from)
 }
 
+pub(crate) fn ensure_mcp_audit_export_window(label: &str) -> Result<(), String> {
+    if label != "app-settings" {
+        return Err("Audit export is only available from SheepStation Settings.".to_string());
+    }
+    Ok(())
+}
+
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut out = canon_parent;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+pub(crate) fn validate_mcp_audit_export_path(
+    raw: &Path,
+    library_dir: &Path,
+) -> Result<PathBuf, String> {
+    if raw.as_os_str().is_empty() || raw.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err("Invalid audit export destination path.".to_string());
+    }
+    if !raw.is_absolute() {
+        return Err("Audit export destination must be an absolute path.".to_string());
+    }
+    if raw.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Audit export destination must not contain '..'.".to_string());
+    }
+    let file_name = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| "Audit export destination must name a valid file.".to_string())?;
+    if file_name.starts_with('.') {
+        return Err("Audit export destination must not be a hidden dotfile.".to_string());
+    }
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    if !matches!(ext.as_deref(), Some("txt" | "log")) {
+        return Err("Audit export destination must end with .txt or .log.".to_string());
+    }
+    let parent = raw
+        .parent()
+        .ok_or_else(|| "Audit export destination has no parent directory.".to_string())?;
+    let parent_meta = std::fs::metadata(parent)
+        .map_err(|e| format!("Audit export directory is not accessible: {e}"))?;
+    if !parent_meta.is_dir() {
+        return Err("Audit export parent path is not a directory.".to_string());
+    }
+    let canon_parent = std::fs::canonicalize(parent)
+        .map_err(|e| format!("Could not resolve audit export directory: {e}"))?;
+    let canon_library = canonicalize_existing_prefix(library_dir);
+    if canon_parent.starts_with(&canon_library) {
+        return Err(
+            "Audit export destination must be outside the SheepStation Mac library folder."
+                .to_string(),
+        );
+    }
+    let resolved = canon_parent.join(file_name);
+    for candidate in [raw, resolved.as_path()] {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || meta.is_dir() || !meta.file_type().is_file() {
+                    return Err(
+                        "Audit export destination must not be a symlink or directory.".to_string(),
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("Could not inspect audit export destination: {e}"));
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+pub(crate) fn write_audit_export_atomic(target: &Path, contents: &[u8]) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Audit export destination has no parent directory.".to_string())?;
+    let seq = AUDIT_EXPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".mcp-audit-export.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed to create temporary audit export: {e}"))?;
+    if let Err(e) = f.write_all(contents).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to write audit export: {e}"));
+    }
+    drop(f);
+
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() || !meta.file_type().is_file() => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("Audit export destination must not be a symlink or directory.".to_string());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Could not verify audit export destination: {e}"));
+        }
+    }
+
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to finalize audit export: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        if let Ok(c_parent) = CString::new(parent.as_os_str().as_encoded_bytes()) {
+            let fd = unsafe {
+                libc::open(
+                    c_parent.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd >= 0 {
+                unsafe {
+                    let _ = libc::fsync(fd);
+                    libc::close(fd);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn mcp_export_audit(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     client_id: Option<String>,
     vm_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<bool, CommandError> {
     let result: Result<_, String> = (|| {
+        ensure_mcp_audit_export_window(window.label())?;
         // Only a native Save selection authorizes a write. Never accept a
         // destination from the WebView, even for an existing file.
         let Some(selection) = app.dialog().file()
@@ -589,26 +753,15 @@ pub async fn mcp_export_audit(
         else {
             return Ok(false);
         };
-        let target = selection.into_path().map_err(|e| e.to_string())?;
+        let raw_target = selection.into_path().map_err(|e| e.to_string())?;
+        let target = validate_mcp_audit_export_path(&raw_target, &vm::vm_library_dir())?;
         let query = AuditQuery {
             client_id,
             vm_id,
             limit: None,
         };
         let text = state.mcp.audit.export_lines(&query)?.join("\n");
-        let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-            opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        }
-        let mut f = opts
-            .open(&target)
-            .map_err(|e| format!("Failed to write audit export: {e}"))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| format!("Failed to flush audit export: {e}"))?;
+        write_audit_export_atomic(&target, text.as_bytes())?;
         Ok(true)
     })();
     result.map_err(CommandError::from)
@@ -659,5 +812,87 @@ mod tests {
         assert_eq!(sanitized["snapshot_digest"], "sha256-real-abc");
         assert_eq!(sanitized["created_unix_ms"], 1_766_000_000_123u64);
         assert!(sanitized.get("path").is_none());
+    }
+
+    #[test]
+    fn mcp_audit_export_window_allows_only_app_settings() {
+        assert!(ensure_mcp_audit_export_window("app-settings").is_ok());
+        for other in ["main", "setup-assistant", "inspector-mac-1", "settings-mac-1", ""] {
+            assert!(
+                ensure_mcp_audit_export_window(other).is_err(),
+                "window label {other:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_audit_export_path_validation_and_atomic_write() {
+        let base = std::env::temp_dir().join(format!(
+            "ss-mcp-audit-export-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib_dir = base.join("library");
+        let out_dir = base.join("exports");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // Positive controls: new .txt and .log files outside library dir.
+        let txt_path = validate_mcp_audit_export_path(&out_dir.join("audit.txt"), &lib_dir)
+            .expect("valid .txt path");
+        assert!(txt_path.ends_with("audit.txt"));
+        let log_path = validate_mcp_audit_export_path(&out_dir.join("Audit.LOG"), &lib_dir)
+            .expect("valid .LOG path");
+        assert!(log_path.ends_with("Audit.LOG"));
+
+        // Negative controls: relative, traversal, dotfile, wrong extension, inside library, dir, symlink.
+        assert!(validate_mcp_audit_export_path(Path::new("relative.txt"), &lib_dir).is_err());
+        assert!(
+            validate_mcp_audit_export_path(&out_dir.join("..").join("exports").join("a.txt"), &lib_dir)
+                .is_err()
+        );
+        assert!(validate_mcp_audit_export_path(&out_dir.join(".hidden.txt"), &lib_dir).is_err());
+        assert!(validate_mcp_audit_export_path(&out_dir.join("audit.json"), &lib_dir).is_err());
+        assert!(validate_mcp_audit_export_path(&out_dir.join("audit"), &lib_dir).is_err());
+        assert!(validate_mcp_audit_export_path(&lib_dir.join("audit.txt"), &lib_dir).is_err());
+        let nested_lib = lib_dir.join("vm-1");
+        std::fs::create_dir_all(&nested_lib).unwrap();
+        assert!(validate_mcp_audit_export_path(&nested_lib.join("audit.txt"), &lib_dir).is_err());
+
+        let existing_dir = out_dir.join("dir.txt");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        assert!(validate_mcp_audit_export_path(&existing_dir, &lib_dir).is_err());
+
+        #[cfg(unix)]
+        {
+            let victim = out_dir.join("victim.txt");
+            std::fs::write(&victim, b"untouched").unwrap();
+            let link = out_dir.join("link.txt");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            assert!(validate_mcp_audit_export_path(&link, &lib_dir).is_err());
+            assert!(write_audit_export_atomic(&link, b"new").is_err());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        }
+
+        // Atomic write creates 0600 file and leaves no stray temp files.
+        write_audit_export_atomic(&txt_path, b"line1\nline2").expect("atomic write");
+        assert_eq!(std::fs::read_to_string(&txt_path).unwrap(), "line1\nline2");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&txt_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // Overwriting an existing regular file atomically replaces contents.
+        write_audit_export_atomic(&txt_path, b"updated").expect("atomic overwrite");
+        assert_eq!(std::fs::read_to_string(&txt_path).unwrap(), "updated");
+        let leftovers: Vec<_> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".mcp-audit-export."))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files must be cleaned up");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

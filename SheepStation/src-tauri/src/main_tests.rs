@@ -10224,6 +10224,396 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn validate_revealable_volume_folder_enforces_registration_containment_and_no_bundles_or_symlinks() {
+        use crate::commands::volumes::validate_revealable_volume_folder;
+
+        let base = std::env::temp_dir().join(format!("ss-reveal-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib = base.join("library");
+        let vm_dir = lib.join("mac-1");
+        let handover_dir = vm_dir.join("handover");
+        let active_child = handover_dir.join("work (work)");
+        let retained_child = handover_dir.join("saved (work)");
+        let unregistered_child = handover_dir.join("unregistered");
+        let bundle_child = handover_dir.join("evil.app");
+        let nested_child = active_child.join("sub");
+        let outside_dir = base.join("outside");
+        for d in [
+            &active_child,
+            &retained_child,
+            &unregistered_child,
+            &bundle_child,
+            &nested_child,
+            &outside_dir,
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let allowed = vec![
+            active_child.to_string_lossy().into_owned(),
+            retained_child.to_string_lossy().into_owned(),
+            bundle_child.to_string_lossy().into_owned(),
+            outside_dir.to_string_lossy().into_owned(),
+        ];
+
+        // Positive controls: registered handover_dir and retained_handover_dir.
+        let canon_active = validate_revealable_volume_folder(
+            active_child.to_str().unwrap(),
+            &allowed,
+            &lib,
+        )
+        .expect("active handover dir allowed");
+        assert_eq!(canon_active, std::fs::canonicalize(&active_child).unwrap());
+
+        let canon_retained = validate_revealable_volume_folder(
+            retained_child.to_str().unwrap(),
+            &allowed,
+            &lib,
+        )
+        .expect("retained handover dir allowed");
+        assert_eq!(
+            canon_retained,
+            std::fs::canonicalize(&retained_child).unwrap()
+        );
+
+        // Negative controls: empty, NUL, relative, traversal, unregistered, wrong depth, outside lib.
+        assert!(validate_revealable_volume_folder("", &allowed, &lib).is_err());
+        assert!(validate_revealable_volume_folder("/tmp/a\0b", &allowed, &lib).is_err());
+        assert!(validate_revealable_volume_folder("mac-1/handover/work (work)", &allowed, &lib).is_err());
+        assert!(validate_revealable_volume_folder(
+            &format!("{}/../handover/work (work)", handover_dir.display()),
+            &allowed,
+            &lib
+        )
+        .is_err());
+        assert!(validate_revealable_volume_folder(
+            unregistered_child.to_str().unwrap(),
+            &allowed,
+            &lib
+        )
+        .is_err());
+        assert!(validate_revealable_volume_folder(handover_dir.to_str().unwrap(), &allowed, &lib).is_err());
+        assert!(validate_revealable_volume_folder(vm_dir.to_str().unwrap(), &allowed, &lib).is_err());
+        assert!(validate_revealable_volume_folder(nested_child.to_str().unwrap(), &allowed, &lib).is_err());
+        assert!(validate_revealable_volume_folder(outside_dir.to_str().unwrap(), &allowed, &lib).is_err());
+
+        // Negative controls: bundle extensions on any component (even if registered!).
+        for ext in [".app", ".bundle", ".pkg", ".action", ".workflow", ".scptd", ".APP"] {
+            let evil = handover_dir.join(format!("payload{ext}"));
+            std::fs::create_dir_all(&evil).unwrap();
+            let allowed_with_evil = vec![evil.to_string_lossy().into_owned()];
+            assert!(
+                validate_revealable_volume_folder(evil.to_str().unwrap(), &allowed_with_evil, &lib)
+                    .is_err(),
+                "bundle extension {ext} must be rejected"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            // Symlink leaf (including trailing slash) rejected even if registered.
+            let link_child = handover_dir.join("link-child");
+            std::os::unix::fs::symlink(&active_child, &link_child).unwrap();
+            let allowed_with_link = vec![
+                active_child.to_string_lossy().into_owned(),
+                link_child.to_string_lossy().into_owned(),
+            ];
+            assert!(validate_revealable_volume_folder(
+                link_child.to_str().unwrap(),
+                &allowed_with_link,
+                &lib
+            )
+            .is_err());
+            assert!(validate_revealable_volume_folder(
+                &format!("{}/", link_child.display()),
+                &allowed_with_link,
+                &lib
+            )
+            .is_err());
+
+            // Symlinked `handover` parent directory rejected.
+            let vm2 = lib.join("mac-2");
+            std::fs::create_dir_all(&vm2).unwrap();
+            let link_handover = vm2.join("handover");
+            std::os::unix::fs::symlink(&handover_dir, &link_handover).unwrap();
+            let through_link = link_handover.join("work (work)");
+            assert!(validate_revealable_volume_folder(
+                through_link.to_str().unwrap(),
+                &allowed,
+                &lib
+            )
+            .is_err());
+
+            // Symlinked `vm_dir` rejected.
+            let link_vm = lib.join("mac-link");
+            std::os::unix::fs::symlink(&vm_dir, &link_vm).unwrap();
+            let through_vm_link = link_vm.join("handover").join("work (work)");
+            assert!(validate_revealable_volume_folder(
+                through_vm_link.to_str().unwrap(),
+                &allowed,
+                &lib
+            )
+            .is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn plain_vm_id_enforced_across_screenshot_prefs_vde_and_volume_helpers() {
+        use crate::commands::lifecycle::read_vm_screenshot_for_id;
+        use crate::commands::volumes::{
+            add_shared_folder_root_prefs_impl, get_vde_host_status, get_vm_prefs,
+            remove_shared_folder_root_prefs_impl, set_shared_folder_impl, with_vm_storage_lease,
+        };
+
+        let base = std::env::temp_dir().join(format!("ss-plain-id-cmds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib = base.join("library");
+        let outside = base.join("outside");
+        let mac_dir = lib.join("mac-1");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&mac_dir).unwrap();
+        std::fs::write(lib.join("vms.json"), b"[]").unwrap();
+        std::fs::write(outside.join("screenshot.png"), b"SECRET-PNG").unwrap();
+        std::fs::write(outside.join("prefs"), b"ramsize 256M\n").unwrap();
+        std::fs::write(mac_dir.join("screenshot.png"), b"VALID-PNG").unwrap();
+        std::fs::write(mac_dir.join("prefs"), b"ramsize 256M\n").unwrap();
+
+        vm::test_with_library_root(&lib, || {
+            let state = test_app_state();
+
+            // Positive controls.
+            let shot = read_vm_screenshot_for_id("mac-1").unwrap();
+            assert!(shot.is_some());
+            assert!(get_vm_prefs("mac-1".to_string()).is_ok());
+            assert!(get_vde_host_status("mac-1".to_string(), "".to_string()).is_ok());
+
+            // Traversal IDs rejected everywhere.
+            let outside_str = outside.to_string_lossy().into_owned();
+            let lock = vm::lock_storage("mac-1").unwrap();
+            for bad in ["../outside", "a/b", "", ".", "..", outside_str.as_str()] {
+                assert!(read_vm_screenshot_for_id(bad).is_err(), "screenshot {bad:?}");
+                assert!(get_vm_prefs(bad.to_string()).is_err(), "prefs {bad:?}");
+                assert!(
+                    get_vde_host_status(bad.to_string(), "".to_string()).is_err(),
+                    "vde {bad:?}"
+                );
+                assert!(
+                    with_vm_storage_lease(&state, bad, |_| Ok(())).is_err(),
+                    "lease {bad:?}"
+                );
+                assert!(set_shared_folder_impl(bad, None).is_err(), "extfs {bad:?}");
+                assert!(
+                    add_shared_folder_root_prefs_impl(bad, &outside, None, true, &lock).is_err(),
+                    "add_root {bad:?}"
+                );
+                assert!(
+                    remove_shared_folder_root_prefs_impl(bad, outside.to_str().unwrap(), &lock)
+                        .is_err(),
+                    "rm_root {bad:?}"
+                );
+            }
+            drop(lock);
+
+            // Symlinked screenshot.png inside a valid VM dir is rejected.
+            #[cfg(unix)]
+            {
+                std::fs::remove_file(mac_dir.join("screenshot.png")).unwrap();
+                std::os::unix::fs::symlink(
+                    outside.join("screenshot.png"),
+                    mac_dir.join("screenshot.png"),
+                )
+                .unwrap();
+                assert!(read_vm_screenshot_for_id("mac-1").is_err());
+            }
+        });
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn coherence_window_close_guard_closes_on_ordinary_error_and_respects_quarantine_disarm() {
+        use crate::commands::volumes::{
+            run_native_volume_command_phase, CoherenceWindowCloseGuard, NativeVolumeFlow,
+        };
+
+        // 1. Ordinary early error after WINDOW_OPEN triggers close on drop.
+        let closed_count = std::cell::Cell::new(0usize);
+        let err: Result<(), String> = (|| {
+            let _guard = CoherenceWindowCloseGuard::arm(|| {
+                closed_count.set(closed_count.get() + 1);
+            });
+            Err("scan failed".to_string())
+        })();
+        assert!(err.is_err());
+        assert_eq!(closed_count.get(), 1);
+
+        // 2. Ownership-uncertain error quarantines and disarms the guard -> NEVER closes.
+        let closed_on_uncertain = std::cell::Cell::new(0usize);
+        let quarantined = std::cell::Cell::new(false);
+        let uncertain_res: Result<(), String> = (|| {
+            let mut guard = CoherenceWindowCloseGuard::arm(|| {
+                closed_on_uncertain.set(closed_on_uncertain.get() + 1);
+            });
+            let mut did_quarantine = false;
+            let outcome = run_native_volume_command_phase(
+                NativeVolumeFlow::PutBackDelete,
+                "mac-1",
+                "/tmp/disk.dsk",
+                Ok(()),
+                Err("macOS could not detach /dev/disk99".to_string()),
+                |_, _| {
+                    did_quarantine = true;
+                    quarantined.set(true);
+                    Ok(())
+                },
+                || Ok(()),
+            );
+            if did_quarantine {
+                guard.disarm();
+            }
+            outcome
+        })();
+        assert!(uncertain_res.is_err());
+        assert!(quarantined.get());
+        assert_eq!(
+            closed_on_uncertain.get(),
+            0,
+            "quarantined/ownership-uncertain path must never close coherence window"
+        );
+
+        // 3. Explicit close on success disarms guard -> closes exactly once.
+        let closed_on_success = std::cell::Cell::new(0usize);
+        let ok_res: Result<Vec<String>, String> = (|| {
+            let mut guard = CoherenceWindowCloseGuard::arm(|| {
+                closed_on_success.set(closed_on_success.get() + 1);
+            });
+            let mut explicitly_closed = false;
+            let outcome = run_native_volume_command_phase(
+                NativeVolumeFlow::PutBackCopy,
+                "mac-1",
+                "/tmp/disk.dsk",
+                Ok(vec!["file.txt".to_string()]),
+                Ok(()),
+                |_, _| panic!("must not quarantine on success"),
+                || {
+                    explicitly_closed = true;
+                    closed_on_success.set(closed_on_success.get() + 1);
+                    Ok(())
+                },
+            );
+            if explicitly_closed {
+                guard.disarm();
+            }
+            outcome
+        })();
+        assert!(ok_res.is_ok());
+        assert_eq!(closed_on_success.get(), 1);
+    }
+
+    #[test]
+    fn volume_attach_detach_leases_and_stopped_settings_respect_idle_guards() {
+        use crate::commands::lifecycle::update_vm_setting_for_state;
+        use crate::commands::volumes::{
+            attach_writable_volume_for_state, detach_writable_volume_for_state,
+            detach_writable_volume_leased_for_state, with_vm_storage_lease,
+        };
+
+        let base = std::env::temp_dir().join(format!("ss-lease-idle-guards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib = base.join("library");
+        let vm_id = "idle-guard-mac";
+        let vm_dir = lib.join(vm_id);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        let vol_path = vm_dir.join("work.dsk");
+        std::fs::write(&vol_path, b"dummy").unwrap();
+        std::fs::write(vm_dir.join("prefs"), "screen win/800/600\n").unwrap();
+        let profile = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id,
+            "name": "Idle Guard Mac",
+            "machine_target": "newworld",
+            "screen": "win/800/600",
+            "writable_volumes": [{
+                "path": vol_path.to_string_lossy(),
+                "kind": "work-disk",
+                "label": "Work",
+                "read_only": false,
+                "attach_at_start": false,
+                "bytes": 5
+            }]
+        }));
+        std::fs::write(
+            lib.join("vms.json"),
+            serde_json::to_vec(&vec![profile]).unwrap(),
+        )
+        .unwrap();
+
+        vm::test_with_library_root(&lib, || {
+            let state = test_app_state();
+
+            // Holding an external storage lock refuses leased attach and top-level detach.
+            let held_lease = vm::lock_storage(vm_id).unwrap();
+            assert!(attach_writable_volume_for_state(vm_id, vol_path.to_str().unwrap(), &state).is_err());
+            assert!(
+                detach_writable_volume_leased_for_state(vm_id, vol_path.to_str().unwrap(), &state)
+                    .is_err()
+            );
+            drop(held_lease);
+
+            // Inner detach_writable_volume_for_state does NOT self-deadlock inside with_vm_storage_lease.
+            let detached = with_vm_storage_lease(&state, vm_id, |_| {
+                detach_writable_volume_for_state(vm_id, vol_path.to_str().unwrap(), &state)
+            })
+            .expect("nested detach inside storage lease must not deadlock");
+            assert!(detached.ok);
+
+            // Stopped-VM settings commands refuse while a launch is in flight.
+            let launch_guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
+            for (k, v) in [
+                ("hosted_opengl", "true"),
+                ("graphics_choice_remembered", "true"),
+                ("native_nvram", "off"),
+                ("system_architecture", "coherent"),
+                ("guest_virtual_memory", "off"),
+                ("host_3d_backend", "cpu"),
+                ("disk_transfer_mode", "pio"),
+                ("ati_graphics", "true"),
+                ("auto_confirm_repair", "true"),
+                ("graphics_adapter", "default"),
+                ("screen", "win/1024/768"),
+            ] {
+                let err = update_vm_setting_for_state(vm_id, k, v, &state)
+                    .expect_err(&format!("setting {k} must refuse during launches_in_flight"));
+                assert!(
+                    err.contains("startup") || err.contains("starting"),
+                    "setting {k} returned unexpected error: {err}"
+                );
+            }
+            drop(launch_guard);
+
+            // Stopped-VM settings commands also refuse while a stopped disk op is in flight.
+            let op_guard = StoppedVmOpGuard::acquire(&state, vm_id, "r", "l", "busy").unwrap();
+            for (k, v) in [
+                ("hosted_opengl", "true"),
+                ("native_nvram", "off"),
+                ("unclassic", "off"),
+                ("screen", "win/1024/768"),
+            ] {
+                let err = update_vm_setting_for_state(vm_id, k, v, &state)
+                    .expect_err(&format!("setting {k} must refuse during stopped_ops_in_flight"));
+                assert!(
+                    err.contains("disk operation"),
+                    "setting {k} returned unexpected error: {err}"
+                );
+            }
+            drop(op_guard);
+        });
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[test]

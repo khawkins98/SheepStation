@@ -308,6 +308,7 @@ pub(crate) fn with_vm_storage_lease<T>(
     id: &str,
     f: impl FnOnce(&vm::StorageLock) -> Result<T, String>,
 ) -> Result<T, String> {
+    vm::require_plain_vm_id(id)?;
     let op_mutex = vm_volume_op_mutex(id);
     let _op_guard = op_mutex.lock().unwrap_or_else(|e| e.into_inner());
     let running_lease = {
@@ -625,6 +626,35 @@ pub(crate) fn prepare_explicit_volume_attach(
     Ok(record)
 }
 
+pub(crate) fn attach_writable_volume_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    with_vm_storage_lease(state, id, |_| {
+        let profile = vm::get_profile(id)?;
+        let record = vm::find_writable_volume(&profile, path)?;
+        let vm_dir = vm::vm_dir_for(id);
+        let mut record = prepare_explicit_volume_attach(
+            id,
+            record,
+            |image| volumes::reconcile_native_recovery(&vm_dir, image),
+            |id, record| vm::replace_writable_volume(id, record).map(|_| ()),
+        )?;
+        if record.is_handed_over() {
+            return Err(
+                "This disk is open on this computer. Put it back before presenting it to the Mac."
+                    .to_string(),
+            );
+        }
+        if !record.session_only && !record.attach_at_start {
+            record.attach_at_start = true;
+            vm::replace_writable_volume(id, &record)?;
+        }
+        attach_recorded_volume(state, id, &record)
+    })
+}
+
 #[tauri::command]
 pub async fn attach_writable_volume(
     id: String,
@@ -635,26 +665,7 @@ pub async fn attach_writable_volume(
     let result: Result<_, String> = async move {
         let _ = &state;
         run_blocking_state(app, "Attach writable volume", move |s| {
-            let profile = vm::get_profile(&id)?;
-            let record = vm::find_writable_volume(&profile, &path)?;
-            let vm_dir = vm::vm_dir_for(&id);
-            let mut record = prepare_explicit_volume_attach(
-                &id,
-                record,
-                |image| volumes::reconcile_native_recovery(&vm_dir, image),
-                |id, record| vm::replace_writable_volume(id, record).map(|_| ()),
-            )?;
-            if record.is_handed_over() {
-                return Err(
-                "This disk is open on this computer. Put it back before presenting it to the Mac."
-                    .to_string(),
-            );
-            }
-            if !record.session_only && !record.attach_at_start {
-                record.attach_at_start = true;
-                vm::replace_writable_volume(&id, &record)?;
-            }
-            attach_recorded_volume(s, &id, &record)
+            attach_writable_volume_for_state(&id, &path, s)
         })
         .await
     }
@@ -683,6 +694,14 @@ pub(crate) fn detach_writable_volume_for_state(
     Ok(result)
 }
 
+pub(crate) fn detach_writable_volume_leased_for_state(
+    id: &str,
+    path: &str,
+    state: &AppState,
+) -> Result<volumes::VolumeActionResult, String> {
+    with_vm_storage_lease(state, id, |_| detach_writable_volume_for_state(id, path, state))
+}
+
 #[tauri::command]
 pub async fn detach_writable_volume(
     id: String,
@@ -693,7 +712,7 @@ pub async fn detach_writable_volume(
     let result: Result<_, String> = async move {
         let _ = &state;
         run_blocking_state(app, "Detach writable volume", move |s| {
-            detach_writable_volume_for_state(&id, &path, s)
+            detach_writable_volume_leased_for_state(&id, &path, s)
         })
         .await
     }
@@ -1635,6 +1654,31 @@ pub async fn retry_retained_put_back(
     result.map_err(crate::error::CommandError::from)
 }
 
+/// Ensures a freshly opened coherence window is closed on any ordinary failure path,
+/// while remaining disarmable on explicit close or when host ownership becomes uncertain
+/// (quarantined) and closing would expose the image to dual writers.
+pub(crate) struct CoherenceWindowCloseGuard<F: FnOnce()> {
+    close: Option<F>,
+}
+
+impl<F: FnOnce()> CoherenceWindowCloseGuard<F> {
+    pub(crate) fn arm(close: F) -> Self {
+        Self { close: Some(close) }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.close = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for CoherenceWindowCloseGuard<F> {
+    fn drop(&mut self) {
+        if let Some(close) = self.close.take() {
+            close();
+        }
+    }
+}
+
 pub(crate) fn retry_retained_put_back_for_state(
     id: &str,
     path: &str,
@@ -1665,8 +1709,22 @@ pub(crate) fn retry_retained_put_back_for_state(
             }
         }
 
+        // Because `retained_handover_dir` is an artifact rather than an ownership claim,
+        // every ordinary error after WINDOW_OPEN must close the window back to the guest.
+        // Only an explicit close or ownership uncertainty (quarantine) disarms this guard.
+        let mut window_guard = CoherenceWindowCloseGuard::arm(|| {
+            let _ = volume_verb(
+                state,
+                id,
+                rpc_client::METHOD_VOLUME_WINDOW_CLOSE,
+                path,
+                None,
+            );
+        });
+
         let baseline_check = verify_retained_baseline(&record, std::path::Path::new(path));
-        if baseline_check.is_err() {
+        if let Err(error) = baseline_check {
+            window_guard.disarm();
             let closed = volume_verb(
                 state,
                 id,
@@ -1674,9 +1732,9 @@ pub(crate) fn retry_retained_put_back_for_state(
                 path,
                 None,
             );
-            return match (baseline_check.unwrap_err(), closed) {
-                (error, Ok(_)) => Err(error),
-                (error, Err(close_error)) => Err(format!(
+            return match closed {
+                Ok(_) => Err(error),
+                Err(close_error) => Err(format!(
                     "{} Re-presentation also could not be confirmed: {}",
                     error, close_error
                 )),
@@ -1717,15 +1775,23 @@ pub(crate) fn retry_retained_put_back_for_state(
             drop(home);
             (removed, detached)
         };
-        run_native_volume_command_phase(
+        let mut delete_quarantined = false;
+        let delete_outcome = run_native_volume_command_phase(
             NativeVolumeFlow::PutBackDelete,
             id,
             path,
             removed,
             detached,
-            quarantine_volume,
+            |qid, qpath| {
+                delete_quarantined = true;
+                quarantine_volume(qid, qpath)
+            },
             || Ok(()),
-        )?;
+        );
+        if delete_quarantined {
+            window_guard.disarm();
+        }
+        delete_outcome?;
 
         let applied = (|| -> Result<Vec<String>, String> {
             if let Some(staging) = staging.as_ref() {
@@ -1734,14 +1800,20 @@ pub(crate) fn retry_retained_put_back_for_state(
             Ok(plan.copy_files)
         })();
         let closed_status = std::cell::RefCell::new(None);
-        let written = run_native_volume_command_phase(
+        let mut copy_quarantined = false;
+        let mut copy_closed = false;
+        let copy_outcome = run_native_volume_command_phase(
             NativeVolumeFlow::PutBackCopy,
             id,
             path,
             applied,
             Ok(()),
-            quarantine_volume,
+            |qid, qpath| {
+                copy_quarantined = true;
+                quarantine_volume(qid, qpath)
+            },
             || {
+                copy_closed = true;
                 *closed_status.borrow_mut() = volume_verb(
                     state,
                     id,
@@ -1751,7 +1823,11 @@ pub(crate) fn retry_retained_put_back_for_state(
                 )?;
                 Ok(())
             },
-        )?;
+        );
+        if copy_quarantined || copy_closed {
+            window_guard.disarm();
+        }
+        let written = copy_outcome?;
         if let Some(status) = closed_status.into_inner() {
             if !status.ok && !matches!(status.outcome.as_str(), volumes::OUTCOME_ALREADY) {
                 return Ok(status.into());
@@ -1771,23 +1847,178 @@ pub(crate) fn retry_retained_put_back_for_state(
     })
 }
 
+const FORBIDDEN_REVEAL_BUNDLE_EXTENSIONS: &[&str] = &[
+    ".app",
+    ".bundle",
+    ".pkg",
+    ".action",
+    ".workflow",
+    ".scptd",
+];
+
+fn has_forbidden_reveal_bundle_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        let std::path::Component::Normal(os) = component else {
+            return false;
+        };
+        let lower = os.to_string_lossy().to_ascii_lowercase();
+        FORBIDDEN_REVEAL_BUNDLE_EXTENSIONS
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    })
+}
+
+pub(crate) fn validate_revealable_volume_folder(
+    folder: &str,
+    allowed_folders: &[String],
+    library_root: &Path,
+) -> Result<std::path::PathBuf, String> {
+    if folder.is_empty() || folder.contains('\0') {
+        return Err("That folder is no longer there.".to_string());
+    }
+    // Strip trailing slashes before lstat so a symlink with a trailing '/' cannot be followed.
+    let trimmed = folder.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("That folder cannot be revealed.".to_string());
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("That folder cannot be revealed.".to_string());
+    }
+    if has_forbidden_reveal_bundle_component(path) {
+        return Err("Executable or package bundles cannot be revealed here.".to_string());
+    }
+
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| "That folder is no longer there.".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("That folder cannot be revealed.".to_string());
+    }
+
+    let canonical_library_root = std::fs::canonicalize(library_root)
+        .map_err(|_| "That folder is no longer there.".to_string())?;
+
+    // Require exact <library_root>/<vm_dir>/handover/<child> structure with no symlink
+    // components anywhere in the three library-relative directories.
+    let handover_parent = path
+        .parent()
+        .ok_or_else(|| "That folder cannot be revealed.".to_string())?;
+    if handover_parent.file_name().and_then(|n| n.to_str()) != Some("handover") {
+        return Err("Only an active or saved volume folder can be revealed.".to_string());
+    }
+    let handover_meta = std::fs::symlink_metadata(handover_parent)
+        .map_err(|_| "That folder cannot be revealed.".to_string())?;
+    if handover_meta.file_type().is_symlink() || !handover_meta.is_dir() {
+        return Err("That folder cannot be revealed.".to_string());
+    }
+
+    let vm_parent = handover_parent
+        .parent()
+        .ok_or_else(|| "That folder cannot be revealed.".to_string())?;
+    let vm_id_name = vm_parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "That folder cannot be revealed.".to_string())?;
+    vm::require_plain_vm_id(vm_id_name)?;
+    let vm_meta = std::fs::symlink_metadata(vm_parent)
+        .map_err(|_| "That folder cannot be revealed.".to_string())?;
+    if vm_meta.file_type().is_symlink() || !vm_meta.is_dir() {
+        return Err("That folder cannot be revealed.".to_string());
+    }
+
+    let lib_parent = vm_parent
+        .parent()
+        .ok_or_else(|| "That folder cannot be revealed.".to_string())?;
+    let canonical_lib_parent = std::fs::canonicalize(lib_parent)
+        .map_err(|_| "That folder cannot be revealed.".to_string())?;
+    if canonical_lib_parent != canonical_library_root {
+        return Err("Only an active or saved volume folder can be revealed.".to_string());
+    }
+
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| "That folder is no longer there.".to_string())?;
+    if has_forbidden_reveal_bundle_component(&canonical) {
+        return Err("Executable or package bundles cannot be revealed here.".to_string());
+    }
+    let rel = canonical
+        .strip_prefix(&canonical_library_root)
+        .map_err(|_| "Only an active or saved volume folder can be revealed.".to_string())?;
+    let rel_parts: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if rel_parts.len() != 3 || rel_parts[1] != std::ffi::OsStr::new("handover") {
+        return Err("Only an active or saved volume folder can be revealed.".to_string());
+    }
+    let mut walk = canonical_library_root.clone();
+    for part in &rel_parts {
+        walk.push(part);
+        let step_meta = std::fs::symlink_metadata(&walk)
+            .map_err(|_| "That folder cannot be revealed.".to_string())?;
+        if step_meta.file_type().is_symlink() || !step_meta.is_dir() {
+            return Err("That folder cannot be revealed.".to_string());
+        }
+    }
+
+    let registered = allowed_folders.iter().any(|allowed| {
+        if allowed.is_empty() || allowed.contains('\0') {
+            return false;
+        }
+        let allowed_path = Path::new(allowed.trim_end_matches('/'));
+        if !allowed_path.is_absolute()
+            || allowed_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        std::fs::canonicalize(allowed_path).ok().as_ref() == Some(&canonical)
+    });
+    if !registered {
+        return Err("Only an active or saved volume folder can be revealed.".to_string());
+    }
+
+    Ok(canonical)
+}
+
 #[tauri::command]
 pub fn reveal_volume_folder(folder: String) -> Result<(), crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let path = std::path::PathBuf::from(&folder);
-        if !path.is_dir() {
-            return Err("That folder is no longer there.".to_string());
-        }
+        let allowed_folders: Vec<String> = vm::list_profiles()
+            .into_iter()
+            .flat_map(|profile| profile.writable_volumes)
+            .flat_map(|vol| {
+                vol.handover_dir
+                    .into_iter()
+                    .chain(vol.retained_handover_dir.into_iter())
+            })
+            .collect();
+        let canonical =
+            validate_revealable_volume_folder(&folder, &allowed_folders, &vm::vm_library_dir())?;
         #[cfg(target_os = "macos")]
         {
-            std::process::Command::new("/usr/bin/open")
-                .arg(&path)
+            let status = std::process::Command::new("/usr/bin/open")
+                .args(["-a", "Finder", "--"])
+                .arg(&canonical)
                 .status()
                 .map_err(|e| format!("Could not open the folder: {}", e))?;
+            if !status.success() {
+                return Err(format!("Could not open the folder (Finder exited with {status})."));
+            }
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
-        Err("Opening a folder is currently supported on macOS only.".to_string())
+        {
+            let _ = canonical;
+            Err("Opening a folder is currently supported on macOS only.".to_string())
+        }
     })();
     result.map_err(crate::error::CommandError::from)
 }
@@ -1795,6 +2026,7 @@ pub fn reveal_volume_folder(folder: String) -> Result<(), crate::error::CommandE
 #[tauri::command]
 pub fn get_vm_prefs(id: String) -> Result<Vec<prefs::PrefEntry>, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
+        vm::require_plain_vm_id(&id)?;
         let vm_dir = vm::vm_dir_for(&id);
         let prefs_path = vm_dir.join("prefs");
         let pf = prefs::load_prefs(&prefs_path)?;
@@ -1809,6 +2041,7 @@ pub fn get_vde_host_status(
     displayed: String,
 ) -> Result<Option<vde_setup::HostStatus>, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
+        vm::require_plain_vm_id(&id)?;
         let pf = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
         Ok(vde_setup::checked_host_status(
             &pf.get_all("ether"),
@@ -1826,10 +2059,12 @@ pub fn add_vm_disk(
     state: State<AppState>,
 ) -> Result<(), crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before attaching disks or CDs.".into());
-        }
+        vm::require_plain_vm_id(&id)?;
+        let _running = state.ensure_vm_idle(
+            &id,
+            "Shut down this Mac before attaching disks or CDs.",
+            "Wait for startup to finish before attaching disks or CDs.",
+        )?;
         let _storage = vm::lock_storage(&id)?;
         if vm::get_profile(&id)?.machine_target == "newworld" {
             return Err(
@@ -1893,10 +2128,12 @@ pub fn remove_vm_disk(
     state: State<AppState>,
 ) -> Result<(), crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before removing a disk.".into());
-        }
+        vm::require_plain_vm_id(&id)?;
+        let _running = state.ensure_vm_idle(
+            &id,
+            "Shut down this Mac before removing a disk.",
+            "Wait for startup to finish before removing a disk.",
+        )?;
         let _storage = vm::lock_storage(&id)?;
         if vm::get_profile(&id)?.machine_target == "newworld" {
             return Err(
@@ -1932,10 +2169,11 @@ pub fn reset_native_nvram(
     state: State<AppState>,
 ) -> Result<nvram_reset::ResetResult, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before resetting PRAM.".into());
-        }
+        let _running = state.ensure_vm_idle(
+            &id,
+            "Shut down this Mac before resetting PRAM.",
+            "Wait for startup to finish before resetting PRAM.",
+        )?;
         reset_stopped_native_nvram(&id)
     })();
     result.map_err(crate::error::CommandError::from)
@@ -2154,6 +2392,7 @@ pub(crate) fn set_shared_folder_impl(
     id: &str,
     path: Option<&Path>,
 ) -> Result<SharedFolderSetting, String> {
+    vm::require_plain_vm_id(id)?;
     let _storage = vm::lock_storage(id)?;
     let prefs_path = vm::vm_dir_for(id).join("prefs");
     let mut pf = prefs::load_prefs(&prefs_path)?;
@@ -2397,8 +2636,12 @@ pub fn set_shared_folder(
     state: State<AppState>,
 ) -> Result<SharedFolderSetting, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        ensure_shared_folder_change_allowed(running.contains_key(&id))?;
+        vm::require_plain_vm_id(&id)?;
+        let _running = state.ensure_vm_idle(
+            &id,
+            "Shut down this Mac before changing its shared folder.",
+            "Wait for startup to finish before changing its shared folder.",
+        )?;
         set_shared_folder_impl(&id, path.as_deref().map(Path::new))
     })();
     result.map_err(crate::error::CommandError::from)
@@ -2411,6 +2654,7 @@ pub(crate) fn add_shared_folder_root_prefs_impl(
     read_only: bool,
     _storage: &vm::StorageLock,
 ) -> Result<(String, String), String> {
+    vm::require_plain_vm_id(id)?;
     let canonical = preflight_shared_folder_with_mode(path, read_only)?;
     let canonical_str = canonical.to_string_lossy().into_owned();
     let spec = format_extfs_root_spec(&canonical, label, read_only)?;
@@ -2448,6 +2692,7 @@ pub(crate) fn remove_shared_folder_root_prefs_impl(
     path: &str,
     _storage: &vm::StorageLock,
 ) -> Result<(), String> {
+    vm::require_plain_vm_id(id)?;
     let prefs_path = vm::vm_dir_for(id).join("prefs");
     let mut pf = prefs::load_prefs(&prefs_path)?;
     let target_canon = Path::new(path)
@@ -2477,6 +2722,7 @@ pub(crate) fn list_shared_folder_roots_impl(
     id: String,
     state: State<AppState>,
 ) -> Result<Vec<SharedFolderRoot>, String> {
+    vm::require_plain_vm_id(&id)?;
     let prefs_path = vm::vm_dir_for(&id).join("prefs");
     let pf = prefs::load_prefs(&prefs_path)?;
     let mut roots: Vec<SharedFolderRoot> = pf
@@ -2532,6 +2778,7 @@ pub(crate) fn add_shared_folder_root_impl(
     read_only: bool,
     state: State<AppState>,
 ) -> Result<SharedFolderRoot, String> {
+    vm::require_plain_vm_id(&id)?;
     let (canonical, parsed_label, parsed_ro, reply) =
         with_vm_storage_lease(&state, &id, |storage_lock| {
             let service = state
@@ -2601,6 +2848,7 @@ pub(crate) fn remove_shared_folder_root_impl(
     path: String,
     state: State<AppState>,
 ) -> Result<(), String> {
+    vm::require_plain_vm_id(&id)?;
     // Borrow the running Mac's storage lease (or lock cleanly when stopped), remove
     // from the live engine FIRST so open handles refuse before touching persisted prefs,
     // and still allow removing a skipped/not-mounted stale prefs entry cleanly.
@@ -2890,10 +3138,11 @@ pub fn get_exchange_disk_plan(
     state: State<AppState>,
 ) -> Result<vm::ExchangeDiskPlan, crate::error::CommandError> {
     let result: Result<_, String> = (|| {
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Shut down this Mac before changing its Exchange Disk.".into());
-        }
+        let _running = state.ensure_vm_idle(
+            &id,
+            "Shut down this Mac before changing its Exchange Disk.",
+            "Wait for startup to finish before changing its Exchange Disk.",
+        )?;
         vm::exchange_disk_plan(&id)
     })();
     result.map_err(crate::error::CommandError::from)

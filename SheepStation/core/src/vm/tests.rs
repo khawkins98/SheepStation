@@ -5802,3 +5802,36 @@ fn plain_vm_id_rule_refuses_paths() {
         assert!(require_plain_vm_id(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn storage_admission_and_locks_refuse_traversal_vm_ids() {
+    with_temp_dir(|lib| {
+        let outside = lib.with_file_name(format!(
+            "{}-outside",
+            lib.file_name().unwrap().to_string_lossy()
+        ));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(lib.join("vms.json"), b"[]").unwrap();
+
+        let outside_str = outside.to_string_lossy().into_owned();
+        for bad in ["", ".", "..", "../outside", "a/b", "a\\b", "a\0b", outside_str.as_str()] {
+            assert!(
+                require_storage_admission(bad).is_err(),
+                "require_storage_admission must reject {bad:?}"
+            );
+            assert!(
+                lock_storage(bad).is_err(),
+                "lock_storage must reject {bad:?}"
+            );
+            assert!(
+                lock_local_storage(bad).is_err(),
+                "lock_local_storage must reject {bad:?}"
+            );
+        }
+        assert!(
+            !outside.join(".storage.lock").exists(),
+            "refused traversal ID must never create .storage.lock outside library"
+        );
+        let _ = fs::remove_dir_all(&outside);
+    });
+}

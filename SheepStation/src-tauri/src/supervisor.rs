@@ -3901,29 +3901,106 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DiskIdentity {
+    #[cfg(unix)]
+    DevIno(u64, u64),
+    Path(std::path::PathBuf),
+}
+
+fn disk_identity(path: &str) -> DiskIdentity {
+    let p = Path::new(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // `fs::metadata` follows symlinks and maps hardlinks to the same (dev, ino).
+        if let Ok(meta) = std::fs::metadata(p) {
+            return DiskIdentity::DevIno(meta.dev(), meta.ino());
+        }
+    }
+    DiskIdentity::Path(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+fn writable_disk_entries(profile: &VmProfile) -> Vec<(String, DiskIdentity)> {
+    let mut entries = Vec::new();
+    // A NewWorld Mac with no installer/target disk (active_boot_partition unset)
+    // boots from a plain source image: each `sheep boot --media` run gets its own
+    // disposable wrapper/copy, so sharing the same source file is safe. Once a Mac has
+    // an installer target (#446/#457), it boots the SAME persistent disk directly
+    // (no copy) -- exactly as writable/shared-risk as an OldWorld disk.
+    let is_disposable_newworld_source = profile.machine_target == "newworld"
+        && !profile.has_persistent_newworld_disk()
+        && profile.active_boot_partition.is_none();
+    if !is_disposable_newworld_source {
+        for disk in &profile.disk_paths {
+            if !disk.is_empty() {
+                entries.push((disk.clone(), disk_identity(disk)));
+            }
+        }
+    }
+    if let Some(sys) = profile.system_disk.as_deref().filter(|s| !s.is_empty()) {
+        entries.push((sys.to_string(), disk_identity(sys)));
+    }
+    if let Some(ex) = profile.exchange_disk.as_deref().filter(|s| !s.is_empty()) {
+        entries.push((ex.to_string(), disk_identity(ex)));
+    }
+    for vol in &profile.writable_volumes {
+        if !vol.read_only && !vol.is_handed_over() && !vol.path.is_empty() {
+            entries.push((vol.path.clone(), disk_identity(&vol.path)));
+        }
+    }
+    entries
+}
+
+/// Collect all VM IDs that are currently running or have a launch in flight,
+/// excluding `exclude_id`.
+///
+/// Lock ordering: caller MUST already hold `running` before calling this;
+/// this acquires `launches_in_flight` (`running` -> `launches_in_flight`).
+pub(crate) fn collect_active_vm_ids<T>(
+    running: &HashMap<String, T>,
+    launches_in_flight: &Mutex<HashSet<String>>,
+    exclude_id: &str,
+) -> Result<Vec<String>, String> {
+    let in_flight = launches_in_flight
+        .lock()
+        .map_err(|_| "Launch reservation lock unavailable".to_string())?;
+    let mut active: HashSet<String> = running
+        .keys()
+        .filter(|id| id.as_str() != exclude_id)
+        .cloned()
+        .collect();
+    for id in in_flight.iter() {
+        if id.as_str() != exclude_id {
+            active.insert(id.clone());
+        }
+    }
+    Ok(active.into_iter().collect())
+}
+
 pub(crate) fn check_disk_not_in_use_by_ids(
     id: &str,
     profile: &VmProfile,
     other_running_ids: &[String],
 ) -> Result<(), String> {
+    let mine = writable_disk_entries(profile);
+    if mine.is_empty() {
+        return Ok(());
+    }
     for other_id in other_running_ids {
         if other_id == id {
             continue;
         }
         if let Ok(other) = vm::get_profile(other_id) {
-            // A NewWorld Mac with no installer/target disk (active_boot_partition unset)
-            // boots from a plain source image: each `sheep boot --media` run gets its own
-            // disposable wrapper/copy, so sharing the same source file is safe. Once a Mac has
-            // an installer target (#446/#457), it boots the SAME persistent disk directly
-            // (no copy) -- exactly as writable/shared-risk as an OldWorld disk.
-            let is_disposable_newworld_source = profile.machine_target == "newworld"
-                && !profile.has_persistent_newworld_disk()
-                && profile.active_boot_partition.is_none();
-            for disk in &profile.disk_paths {
-                if !is_disposable_newworld_source && other.disk_paths.contains(disk) {
+            let other_ids: HashSet<DiskIdentity> = writable_disk_entries(&other)
+                .into_iter()
+                .map(|(_, ident)| ident)
+                .collect();
+            for (disk, ident) in &mine {
+                if other_ids.contains(ident) {
                     return Err(format!(
                         "Cannot start: disk '{}' is in use by '{}'",
-                        disk.split('/').last().unwrap_or(disk),
+                        disk.rsplit('/').next().unwrap_or(disk),
                         other.name
                     ));
                 }
@@ -6556,5 +6633,231 @@ mod mcp_launch_env_tests {
         assert_eq!(envs_debug.get("NS_UI_FOREGROUND_SNAPSHOT").map(String::as_str), Some("1"));
         assert!(!envs_debug.contains_key("NS_UI_PROCESS_CENSUS"));
         assert!(!envs_debug.contains_key("NS_UI_PROCESS_CENSUS_GUEST_FULL"));
+    }
+
+    #[test]
+    fn collect_active_vm_ids_merges_running_and_launches_in_flight_excluding_self() {
+        let mut running: HashMap<String, ()> = HashMap::new();
+        running.insert("mac-a".to_string(), ());
+        running.insert("mac-b".to_string(), ());
+        let launches_in_flight = Mutex::new(HashSet::from([
+            "mac-b".to_string(),
+            "mac-c".to_string(),
+            "mac-self".to_string(),
+        ]));
+        let active: HashSet<String> =
+            collect_active_vm_ids(&running, &launches_in_flight, "mac-self")
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert_eq!(
+            active,
+            HashSet::from(["mac-a".to_string(), "mac-b".to_string(), "mac-c".to_string()])
+        );
+    }
+
+    #[test]
+    fn check_disk_not_in_use_resolves_inodes_and_all_writable_surfaces() {
+        let base = std::env::temp_dir().join(format!("ss-disk-inuse-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib = base.join("library");
+        let shared = base.join("shared");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+
+        let disk_real = shared.join("system.dsk");
+        let disk_hardlink = shared.join("system-hardlink.dsk");
+        let disk_symlink = shared.join("system-symlink.dsk");
+        let ex_disk = shared.join("exchange.dsk");
+        let vol_disk = shared.join("work.dsk");
+        std::fs::write(&disk_real, b"disk").unwrap();
+        std::fs::hard_link(&disk_real, &disk_hardlink).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&disk_real, &disk_symlink).unwrap();
+        std::fs::write(&ex_disk, b"ex").unwrap();
+        std::fs::write(&vol_disk, b"vol").unwrap();
+
+        let make_profile = |val: serde_json::Value| -> VmProfile {
+            serde_json::from_value(val).unwrap()
+        };
+
+        let other_sys = make_profile(serde_json::json!({
+            "id": "other-sys",
+            "name": "Other Sys",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "system_disk": disk_real.to_string_lossy(),
+            "exchange_disk": ex_disk.to_string_lossy(),
+            "writable_volumes": [{
+                "path": vol_disk.to_string_lossy(),
+                "kind": "work-disk",
+                "label": "Work",
+                "read_only": false,
+                "attach_at_start": true,
+                "bytes": 4
+            }]
+        }));
+        let other_ro_handover = make_profile(serde_json::json!({
+            "id": "other-ro",
+            "name": "Other RO",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "writable_volumes": [
+                {
+                    "path": vol_disk.to_string_lossy(),
+                    "kind": "library",
+                    "label": "ROVol",
+                    "read_only": true,
+                    "attach_at_start": true,
+                    "bytes": 4
+                },
+                {
+                    "path": disk_real.to_string_lossy(),
+                    "kind": "work-disk",
+                    "label": "HandedOver",
+                    "read_only": false,
+                    "attach_at_start": false,
+                    "handover_dir": "/tmp/handover-dir",
+                    "bytes": 4
+                }
+            ]
+        }));
+        let other_disposable = make_profile(serde_json::json!({
+            "id": "other-disp",
+            "name": "Other Disposable",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": ["/nonexistent/installer.iso"],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld"
+        }));
+
+        std::fs::write(
+            lib.join("vms.json"),
+            serde_json::to_vec(&vec![&other_sys, &other_ro_handover, &other_disposable]).unwrap(),
+        )
+        .unwrap();
+
+        vm::test_with_library_root(&lib, || {
+            // 1. Hardlink to other's system_disk conflicts.
+            let candidate_hardlink = make_profile(serde_json::json!({
+                "id": "cand-1",
+                "name": "Cand 1",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [disk_hardlink.to_string_lossy()],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "oldworld"
+            }));
+            assert!(check_disk_not_in_use_by_ids(
+                "cand-1",
+                &candidate_hardlink,
+                &["other-sys".to_string()]
+            )
+            .is_err());
+
+            // 2. Symlink to other's system_disk conflicts.
+            #[cfg(unix)]
+            {
+                let candidate_symlink = make_profile(serde_json::json!({
+                    "id": "cand-2",
+                    "name": "Cand 2",
+                    "rom_path": "",
+                    "ram_mb": 256,
+                    "disk_paths": [],
+                    "cd_path": "",
+                    "screen": "win/800/600",
+                    "machine_target": "newworld",
+                    "system_disk": disk_symlink.to_string_lossy()
+                }));
+                assert!(check_disk_not_in_use_by_ids(
+                    "cand-2",
+                    &candidate_symlink,
+                    &["other-sys".to_string()]
+                )
+                .is_err());
+            }
+
+            // 3. Shared exchange_disk conflicts.
+            let candidate_ex = make_profile(serde_json::json!({
+                "id": "cand-3",
+                "name": "Cand 3",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "newworld",
+                "exchange_disk": ex_disk.to_string_lossy()
+            }));
+            assert!(check_disk_not_in_use_by_ids(
+                "cand-3",
+                &candidate_ex,
+                &["other-sys".to_string()]
+            )
+            .is_err());
+
+            // 4. Shared writable volume conflicts when writable, but NOT when read_only or handed over.
+            let candidate_vol = make_profile(serde_json::json!({
+                "id": "cand-4",
+                "name": "Cand 4",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": [],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "newworld",
+                "writable_volumes": [{
+                    "path": vol_disk.to_string_lossy(),
+                    "kind": "work-disk",
+                    "label": "Work",
+                    "read_only": false,
+                    "attach_at_start": true,
+                    "bytes": 4
+                }]
+            }));
+            assert!(check_disk_not_in_use_by_ids(
+                "cand-4",
+                &candidate_vol,
+                &["other-sys".to_string()]
+            )
+            .is_err());
+            assert!(check_disk_not_in_use_by_ids(
+                "cand-4",
+                &candidate_vol,
+                &["other-ro".to_string()]
+            )
+            .is_ok());
+
+            // 5. Disposable NewWorld source image does not conflict.
+            let candidate_disp = make_profile(serde_json::json!({
+                "id": "cand-5",
+                "name": "Cand 5",
+                "rom_path": "",
+                "ram_mb": 256,
+                "disk_paths": ["/nonexistent/installer.iso"],
+                "cd_path": "",
+                "screen": "win/800/600",
+                "machine_target": "newworld"
+            }));
+            assert!(check_disk_not_in_use_by_ids(
+                "cand-5",
+                &candidate_disp,
+                &["other-disp".to_string()]
+            )
+            .is_ok());
+        });
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
