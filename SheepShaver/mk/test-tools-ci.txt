@@ -10,6 +10,7 @@ test_ss_visual_capture_region
 test_input_phase
 test_input_phase_sdl
 test_input_lockout_sdl
+test_input_kbd_pointer
 test_env_catalogue_parity
 test_paged_read_phase
 test_vm_verify_exit_contract
