@@ -386,7 +386,27 @@ to profiling instruction sequences and eliminating redundant work across them.
 ### The app and Guest Tools
 
 - **Mihai Parparita**, [Infinite Mac](https://github.com/mihaip/infinite-mac): the idea behind
-  Insert Software.
+  Insert Software, structured resource views, and reading resource type and ID from the reference
+  list rather than a stale `D3` register
+  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  Source: [structured resource views](https://github.com/mihaip/infinite-mac/commit/196077b5cf0eb533fab7e4e7b759c8a12568ad96),
+  [resource identity](https://github.com/mihaip/macemu/commit/678e5ca152943940ed11b83a7d873eb5949163fe).
+- **cat7**, [macemu-cat7](https://github.com/cat7/macemu-cat7): floppy format geometry checks
+  across 400, 800, 720, and 1,440 KiB images
+  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  Source: [floppy geometry](https://github.com/cat7/macemu-cat7/commit/8649ba7d0e8a2b2ae3cf81dd66dd2dd4bc2118f9).
+- **Jonathan Pepin**, [Okapia](https://github.com/jpep-in/okapia): separating bad extents, damaged
+  catalogs, and unavailable or silent disk checkers across HFS Standard and HFS+
+  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  Source: [HFS checker](https://github.com/jpep-in/okapia/commit/a5405af47f23e53ff1f8427fb0879c8b966cc849).
+- **Eric Butler**, [AfterTalk](https://github.com/codebutler/AfterTalk): dual-fork and Finder
+  metadata round-trip checks with truncated resource-map rejection
+  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  Source: [archive and HFS support](https://github.com/codebutler/AfterTalk/commit/892527c93de30d3e9072981535b4bd9f554e5c28).
+- **jarreboum**, [Retro68](https://github.com/jarreboum/Retro68): `Rez` nested-include dependency
+  tracking contracts for icon-only and menu-only incremental rebuilds
+  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  Source: [`--depfile`](https://github.com/jarreboum/Retro68/commit/3213b554eab795435e7223ec35edef5f64fdad6f).
 - **Guilherme Rambo** and **Sash Zats**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy):
   checking the version of Guest Tools, noticing changes to shared folders, and cancelling or
   retargeting a file drop before import
