@@ -957,14 +957,25 @@ TEST_ORDER+=(fuzz_sraw_zero)
 T_fuzz_rlwinm_nop="3860DEAD 5463003E"
 TEST_ORDER+=(fuzz_rlwinm_nop)
 
-# rotate by 16, swap halfwords: rlwinm r3,r3,16,0,31
-T_fuzz_rlwinm_swap16="3C6012AB 606360CD 5463801E"
-TEST_ORDER+=(fuzz_rlwinm_swap16)
+# #205: retain the original ME=15 encodings as high-half controls.
+T_fuzz_rlwinm_rot16_high="3C6012AB 606360CD 5463801E"
+TEST_ORDER+=(fuzz_rlwinm_rot16_high)
+T_fuzz_rlwinm_high="3C60ABCD 6063EF01 5464001E"
+TEST_ORDER+=(fuzz_rlwinm_high)
 
-# rlwinm with wrapping mask (MB > ME)
-# rlwinm r4,r3,0,28,3 → mask = 0xF000000F
-T_fuzz_rlwinm_wrapmask="3C60ABCD 6063EF01 5464001E"
+# Full swap (SH=16, MB=0, ME=31) and wrapping mask (SH=0, MB=28,
+# ME=3). Read CR0 via mfcr r5 independently of the immediate branch path.
+T_fuzz_rlwinm_swap16="3C60ABCD 6063EF01 5463803E"
+TEST_ORDER+=(fuzz_rlwinm_swap16)
+T_fuzz_rlwinm_wrapmask="3C60ABCD 6063EF01 54640707 7CA00026"
 TEST_ORDER+=(fuzz_rlwinm_wrapmask)
+
+# rlwinm. immediately feeds blt +8. Only fallthrough increments r6.
+# Seed CR0 with the opposite sign so a stale condition cannot pass.
+T_fuzz_rlwinm_wrapmask_blt_taken="3C60ABCD 6063EF01 38C00001 2C060000 54640707 41800008 38C60001 7CA00026"
+TEST_ORDER+=(fuzz_rlwinm_wrapmask_blt_taken)
+T_fuzz_rlwinm_wrapmask_blt_fallthrough="3C602BCD 6063EF01 38C00001 2C060002 54640707 41800008 38C60001 7CA00026"
+TEST_ORDER+=(fuzz_rlwinm_wrapmask_blt_fallthrough)
 
 # --- Multiply edge cases ---
 # multiply -1 × -1 = 1
@@ -5516,8 +5527,14 @@ TEST_ORDER+=(rev_cancel_block_exit_refuse)
 T_rev_cancel_rt_eq_rdst_refuse="38610100 38810200 3ca01122 60a53344 90830000 90a40000 80630000 90630004 38600042 80e40004"
 TEST_ORDER+=(rev_cancel_rt_eq_rdst_refuse)
 
-string_oracle_expected() {
+gpr_oracle_expected() {
     case "$1" in
+        fuzz_rlwinm_rot16_high) echo "GPR3=60CD0000" ;;
+        fuzz_rlwinm_high) echo "GPR4=ABCD0000" ;;
+        fuzz_rlwinm_swap16) echo "GPR3=EF01ABCD" ;;
+        fuzz_rlwinm_wrapmask) echo "GPR4=A0000001 GPR5=80000000" ;;
+        fuzz_rlwinm_wrapmask_blt_taken) echo "GPR4=A0000001 GPR5=80000000 GPR6=00000001" ;;
+        fuzz_rlwinm_wrapmask_blt_fallthrough) echo "GPR4=20000001 GPR5=40000000 GPR6=00000002" ;;
         string_stswi_lswi_nb7)
             echo "GPR8=11223344 GPR9=55667700 GPR10=AAAA5555" ;;
         string_lswi_nb0_32_wrap)
@@ -6171,14 +6188,14 @@ for name in "${TEST_ORDER[@]}"; do
                 fi
             done
         fi
-        expected_string="$(string_oracle_expected "$name")"
-        if [ -n "$expected_string" ]; then
+        expected_gprs="$(gpr_oracle_expected "$name")"
+        if [ -n "$expected_gprs" ]; then
             for observed in "$out1" "$out2"; do
                 if [ "$(wc -l < "$observed")" -ne 1 ]; then
                     echo "  ORACLE MISMATCH for $name: expected exactly one REGDUMP" >&2
                     oracle_ok=0
                 fi
-                for field in $expected_string; do
+                for field in $expected_gprs; do
                     if ! grep -qiE "(^| )$field( |$)" "$observed"; then
                         echo "  ORACLE MISMATCH for $name: expected $field" >&2
                         oracle_ok=0
