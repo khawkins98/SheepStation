@@ -1,14 +1,15 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 3a852b0d669da16da022b181e4d24f4a8ce0869e -->
+<!-- RIGHT-NOW-VERIFIED-AT: 0e624980b7b3ccd1c7e268d4cf1030cd60b5e27d -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
-> **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`)
-> and Round 2 AArch64 JIT optimizations are verified through `3a852b0d`.
+> **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`),
+> Round 2 AArch64 JIT optimizations, and Round 3A (`#196`) are verified through `0e624980b`
+> (`origin/main`; Round 3B `NS_JIT_SAME_PAGE_EBB` is staged on branch `perf/jit-round3b`).
 > Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 3a852b0d669da16da022b181e4d24f4a8ce0869e..origin/main
+> git fetch && git log --oneline 0e624980b7b3ccd1c7e268d4cf1030cd60b5e27d..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -67,18 +68,25 @@
     C2 guest-agent verbs (`docs/dev/W5-MCP-LIVE-RECEIPT.md`), physical `UserInputObserved` pause
     end-to-end, `mcp-stdio-bridge` socket-EOF exit, `kClocks v2` desktop-readiness restore across
     `NS_RESTORE_SNAPSHOT`, and `SlotRunner` PGID teardown.
-- **Round 2 AArch64 JIT optimizations (`bb2fae126a` / binary `86fae0c5`, `VERIFIED`):**
-  `NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`, and `NS_JIT_REV_CANCEL` are default
-  ON (`=0` rollback); `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow is fixed and Track C (`#179`)
-  JIT tests are closed (`1512/1512` `run.sh`, `11/11` switch toggles). Quiet-host `9.2.2 x v02.28
-  x Coherent Memory x VM-on` `n=2` `C,T,C,T` A/B (`12/12` `verdict=PASS shutdown=clean dserr=clean
-  fastpath=LIVE`, `load5=1.94..2.90`): Cold Boot `-0.76%`, Photoshop 7.0.1 Unsharp Mask `-0.43%`,
-  CINEBENCH 2003 `-0.49%` render / `-0.50%` total `ri_instructions` (MacBench 5 and Speedometer
-  `v02.28` VM-on `UNMEASURED`). `NS_JIT_PIN_R1_R2` (`=1` opt-in; `+5.5 MB` `jcc` bloat /
-  `360->357` CINEBENCH ablation) and `NS_XLATE_CROSS_PAGE_CCMP` (`0.0086%` theoretical saving)
-  stay default OFF; `B1` (`sink_cr` XLATE mem loops) and `B4b` (superblocks) are parked; `FixMul`
-  (`B4a`) and 64-bit `LDR X`/`STR X` are dropped. See `docs/dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`
-  and `docs/dev/OPTIMIZATION-STATUS.md`.
+- **Round 2 (`bb2fae126a` / `86fae0c5`), Round 3A (`0e624980b` / `#196`), and Round 3B (`fbfd4f2c8` / `7b542322`) AArch64 JIT optimizations (`VERIFIED`):**
+  - Round 2 default ON (`=0` rollback): `NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`,
+    and `NS_JIT_REV_CANCEL`; `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow fixed and Track C (`#179`)
+    closed (`1512/1512` `run.sh`).
+  - Round 3A (`#196`, default ON, `=0` rollback): `NS_JIT_XLATE_STRADDLE` (Track 3.4, eliminates
+    `straddle_ram_wide` slow exits `-100.00%`) and `NS_JIT_SELF_LOOP_SINK_CR_MEM` (Track 3.2,
+    sinks CR on XLATE `mem_before_cr` loops via `0x50000000` sentinel); `NS_JIT_PIN_R1_R2` removed
+    after `18/18` negative A/B (`ri_instructions` regressions), keeping the 2 Wave 2A soundness
+    fixes.
+  - Round 3B (`perf/jit-round3b`, default ON, `=0` rollback): `NS_JIT_SAME_PAGE_EBB` (Track 3.3,
+    `K=4` same-page non-loop EBBs with 3-way compare fusion, compile-entry signature anchor stop
+    guard, and deferred cold tails after `TBZ` bounds). Gate 1 `15/15 PASS`, plain `test-jit`
+    `1512/1512` `score=100`, `13/13` switches; `16/16` PASS `C,T,C,T` A/B (`9.2.2 x v02.28 x
+    VM-on`, `load5=3.86..5.01` `ACCEPTED-HIGH/INVADED` except MacBench 5 Run 1 pre `3.98 PASS`):
+    Cold Boot `-2.94%` `ready_ri_instructions` (`-7.93%` `ready_wall_s`), CINEBENCH `-4.12%`
+    `render_ri_instructions` (`+1.53%` `CB-CPU`), MacBench 5 `+2.26%` Processor / `+1.77%`
+    Graphics / `+2.00%` CD-ROM / `-0.51%` Disk (`-2.14%` `suite_ri_instructions`), Photoshop
+    `-0.02%` (`+1.82%` `filter_s`, zero extra flushes). See `docs/dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`,
+    `docs/dev/OPTIMIZATION-STATUS.md`, and `docs/BENCHMARKS.md`.
 - **Build and test entry points:** Run `SheepShaver/tools/core/sheep doctor` (`make -C SheepShaver doctor`)
   first. Offline gates: `tools/gates.sh auto`, `tools/gates.sh tools`,
   `make -C SheepShaver test-jit`, `make -C SheepShaver test-powerpc`, and `cd SheepStation && pnpm check`.

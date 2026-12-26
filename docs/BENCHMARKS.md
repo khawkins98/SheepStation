@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [December 25 Round 3A JIT optimizations](#december-25-round-3a-jit-optimizations),
+For Mac OS 9.2.2, see the [December 26 Round 3B JIT optimization](#december-26-round-3b-jit-optimization),
+the [December 25 Round 3A JIT optimizations](#december-25-round-3a-jit-optimizations),
 the [December 25 Round 2 JIT optimizations](#december-25-round-2-jit-optimizations),
 the [December 22 Round 1 JIT optimizations](#december-22-round-1-jit-optimizations),
 the [Quake III JIT comparison](#quake-iii-with-virtual-memory-on),
@@ -19,6 +20,59 @@ relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should
 > **NewWorld VM-on boot time** (Mac OS 9.2 with virtual memory, not the 8.6 setup below) roughly halved on
 > 2026-09-29/30: median time to Finder about 242 s vs about 448 s. Numbers, method and evidence strength:
 > [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md#vm-on-time-to-finder-campaign-2026-09-2930-1164).
+
+## December 26 Round 3B JIT optimization
+
+Round 3B (`perf/jit-round3b`, code tip `fbfd4f2c8f304741fa83d1e22094999311727b6f` merged onto
+`0e624980b`, single gated binary
+`sha256=7b542322928a4c5c6df16ea9dfe39499d2533203e2af4f4fa9fac7f2c6c5dbbe`,
+`binary_build_id=macho-loaded-v1:4e901c665a68e25ec73f882f4dcdf683cd38eadf162c3cfda3e8a952e60b7bd7`,
+`LC_UUID=0AAFA61C-85F9-3519-AB9A-A786D138FE77`) promoted `NS_JIT_SAME_PAGE_EBB` (Track 3.3,
+`K = EBB_SIDE_EXIT_MAX = 4`) to default ON (with `=0` rollback) and passed Gate 1
+(`tools/gates.sh task-observer` `15/15 PASS`, standalone plain `make -C SheepShaver test-jit`
+`1512/1512` `score=100` and `13/13` `R1-R2-SWITCHES`). Full design details and per-run tables live
+in [DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md#round-3b-follow-up-2026-12-26-fbfd4f2c8--7b542322).
+
+- **Default-ON Round 3B switch (`VERIFIED`):**
+  - `NS_JIT_SAME_PAGE_EBB` (Track 3.3, default ON `JIT_SAME_PAGE_EBB_DEFAULT=1`, `=0` rollback):
+    extends non-self-loop blocks across up to `K=4` eligible condition-only non-linking `bc` ops
+    strictly within the same 4 KiB page via one stateless trace helper
+    `jit_collect_same_page_ebb_trace()`, fusing 3-way compares (`s_live_nzcv_code_ptr`), stopping
+    before compiled blocks, self-loop heads, and active compile-entry signature anchors
+    (`installer_psn_fix`, `fastappletalk`, `jit_target_words`, `jit_pointer_chase`), and emitting
+    deferred cold `EbbColdExit` tails via `emit_ebb_cold_tails(jit)` after `TBZ imm14`-bounded
+    tails.
+- **Interleaved `16/16` `C,T,C,T` A/B sweep on gated binary `7b542322` (`VERIFIED`):**
+  - **Arm & schedule:** `9.2.2` (`osVersion=0x0922`) x `v02.28` x Coherent Memory (`NS_M18_XLATE=1`)
+    x Guest VM-on (`NS_M18_GUEST_VM_OFF=0`) x `--native-nvram on`, `ns-host-lease exclusive`. Arm C
+    (`NS_JIT_SAME_PAGE_EBB=0`, PR #1 defaults active) vs Arm T (`NS_JIT_SAME_PAGE_EBB` unset, PR #1
+    defaults active). Every run (`16/16`: `4` Cold Boot, `4` Photoshop 7.0.1 Unsharp Mask, `4`
+    CINEBENCH 2003 `256M`, `4` MacBench 5.0 `800x600x32`) verified `verdict=PASS`, `shutdown=clean`,
+    `dserr=clean`, `fastpath=LIVE`, bit-exact Photoshop
+    `dst_sha=099f5972a718ec145d7a25fb18bef90af840ae8d30d91abfeea3bdad2039bc9e`
+    (`pixel_rms=0.394821`, `4/4`), and bit-exact CINEBENCH `castle_crop_sha256` (`max_abs_diff=0`,
+    `4/4`).
+  - **Host-load disclosure:** Tour-start `load5` settled near threshold at `3.86..5.01`
+    (`LOADGATE=ACCEPTED-HIGH / INVADED` via `NS_LOADGATE_ACCEPT_HIGH=1`, except MacBench 5 Run 1
+    pre `3.98`, `PASS`).
+  - **Cold Boot to Finder (`n=2` medians):** `ready_ri_instructions` `277.33B -> 269.19B`
+    (**-2.94%**, `-8.14B`), `pre_shutdown_ri_instructions` `359.81B -> 346.06B` (**-3.82%**),
+    `ready_ri_cycles` `-3.20%`, `ready_wall_s` `21.45s -> 19.75s` (**-7.93%**, `ready_ticks`
+    `-4.71%`), `jcc_peak_mb` `133.64 -> 144.67` (`+8.25%`, `forced_flushes=0`).
+  - **CINEBENCH 2003 1-CPU `256M` (`n=2` medians, scores visually verified):**
+    `render_ri_instructions` `2,032.00B -> 1,948.32B` (**-4.12%**, `-83.67B`),
+    `pre_shutdown_ri_instructions` `2,493.65B -> 2,414.45B` (**-3.18%**), `render_ri_cycles`
+    `-4.52%`, `CB-CPU` `326.0 -> 331.0` (**+1.53%**), `render_wall_s` `84.443s -> 82.883s`
+    (**-1.85%**), `jcc_peak_mb` `135.20 -> 146.14` (`+8.09%`, `forced_flushes=0`).
+  - **MacBench 5.0 Main Suite (`800x600x32`, `n=2` medians, scores visually verified):** `Processor`
+    `9,218.5 -> 9,426.5` (**+2.26%**), `Graphics` `26,836.0 -> 27,312.0` (**+1.77%**), `CD-ROM`
+    `18,898.0 -> 19,275.5` (**+2.00%**), `Disk` `7,215.0 -> 7,178.5` (**-0.51%**),
+    `suite_ri_instructions` `1,780.63B -> 1,742.45B` (**-2.14%**), `jcc_peak_mb`
+    `162.03 -> 177.03` (`+9.26%`, `forced_flushes=0`).
+  - **Photoshop 7.0.1 Unsharp Mask (`n=2` medians):** `pre_shutdown_ri_instructions`
+    `1,237.20B -> 1,237.02B` (**-0.02%**, `-0.19B`), `filter_s` `3.218s -> 3.276s` (`+1.82%`, within
+    noise), `jcc_peak_mb=255.50` / `forced_flushes=1` / `pool_full_flushes=0` in both arms (no extra
+    flushes).
 
 ## December 25 Round 3A JIT optimizations
 
