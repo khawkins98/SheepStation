@@ -900,6 +900,22 @@ T_rc1_neg_dot_minint_ovf="3C608000 38C00000 7CA300D1 41800008 38C60064 38C60003"
 TEST_ORDER+=(rc1_neg_dot_minint_ovf)
 T_rc1_dead_cr0_chain_so="3C607FFF 6063FFFF 38800001 7CE32614 3860000A 38800005 7CA32215 7CA52215 7CA52851"
 TEST_ORDER+=(rc1_dead_cr0_chain_so)
+
+# #205: independently vary only CR0.LT (crclr / crset) before the
+# add. r3,r4,r5; subf. r6,r3,r7 pair from jit-codegen.json. The dead
+# pair must overwrite both seeds with EQ. The live controls insert
+# blt +8 before the pair, skipping the increment of r7 only for LT.
+# Read the initial -1 sentinel into r10, then the stored r6 into r9.
+# The separate mfcr r8 catches a stale field even if the arithmetic agrees.
+T_rc1_dead_lt_clear="38800005 38A00002 38E00007 3900FFFF 91010100 81410100 4C000182 7C642A15 7CC33851 7D000026 90C10100 81210100"
+TEST_ORDER+=(rc1_dead_lt_clear)
+T_rc1_dead_lt_set="38800005 38A00002 38E00007 3900FFFF 91010100 81410100 4C000242 7C642A15 7CC33851 7D000026 90C10100 81210100"
+TEST_ORDER+=(rc1_dead_lt_set)
+T_rc1_live_lt_clear="38800005 38A00002 38E00007 3900FFFF 91010100 81410100 4C000182 41800008 38E70001 7C642A15 7CC33851 7D000026 90C10100 81210100"
+TEST_ORDER+=(rc1_live_lt_clear)
+T_rc1_live_lt_set="38800005 38A00002 38E00007 3900FFFF 91010100 81410100 4C000242 41800008 38E70001 7C642A15 7CC33851 7D000026 90C10100 81210100"
+TEST_ORDER+=(rc1_live_lt_set)
+
 T_cmp_bc_fused_fallthrough_cr="3860FFFB 38C00000 2D03FFFB 4188000C 418A0008 38C60064 38C6002A"
 TEST_ORDER+=(cmp_bc_fused_fallthrough_cr)
 T_cmpl_bc_fused_unsigned="3C608000 60630005 38C00000 2883000A 41850008 38C60064 2883000A 41840008 38C60013"
@@ -5529,6 +5545,10 @@ TEST_ORDER+=(rev_cancel_rt_eq_rdst_refuse)
 
 gpr_oracle_expected() {
     case "$1" in
+        rc1_dead_lt_clear|rc1_dead_lt_set|rc1_live_lt_set)
+            echo "GPR3=00000007 GPR6=00000000 GPR7=00000007 GPR8=20000000 GPR9=00000000 GPR10=FFFFFFFF" ;;
+        rc1_live_lt_clear)
+            echo "GPR3=00000007 GPR6=00000001 GPR7=00000008 GPR8=40000000 GPR9=00000001 GPR10=FFFFFFFF" ;;
         fuzz_rlwinm_rot16_high) echo "GPR3=60CD0000" ;;
         fuzz_rlwinm_high) echo "GPR4=ABCD0000" ;;
         fuzz_rlwinm_swap16) echo "GPR3=EF01ABCD" ;;
