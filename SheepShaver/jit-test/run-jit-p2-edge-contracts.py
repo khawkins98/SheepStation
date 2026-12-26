@@ -28,9 +28,11 @@ no ROM, no guest disk, no speed claim):
        (NS_ILLEGAL_OPCODE_STOP=1 and default harness mode) in interp & JIT,
        confirming exact dispatch PC before a trailing sentinel executes.
      - Bogus NATIVE_OP selector and out-of-catalog EMUL_OP selector child checks
-       confirming fail-stop before trailing sentinel executes, plus explicit
-       [OBSERVATIONAL] record of the current missing-PC diagnostic gap in
-       sheepshaver_glue.cpp:16676 and emul_op.cpp:4545.
+       confirming fail-stop and exact guest dispatch PC (pc=<hex>) before the
+       trailing sentinel executes, plus wrong-PC negative controls.
+       (emul_op.cpp:4545 also prints EmulOp's existing 68k pc parameter, though
+       all 64 6-bit execute_sheep slots are occupied so offline PPC snippets
+       hit execute_emul_op()'s [NW-VM-SHADOW] REFUSED fail-stop instead.)
      - Handled VM fault resumption checks: canonical Data-MMU permission fault
        + rfi retry (interp & JIT on arm64) and production Mach past-RAM
        unassigned recovery + fatal rollback control (Darwin arm64).
@@ -753,6 +755,46 @@ def check_invalid_opcode_nonstop_sentinel(
     return True, "PASS"
 
 
+def check_selector_fail_stop(
+    binary: Path,
+    prefs: Path,
+    home: Path,
+    prefix_words: list[int],
+    op_word: int,
+    expect_tok: str,
+    expect_nonzero_rc: bool,
+    jit: str,
+    *,
+    expect_pc: int | None = None,
+    exact_pc_suffix: bool = False,
+) -> tuple[bool, str]:
+    words = [*prefix_words, op_word, li(4, 0x7777)]
+    want_pc = expect_pc if expect_pc is not None else (CODE_BASE + len(prefix_words) * 4)
+    rc, text = run_ss(
+        binary, prefs, home,
+        {
+            "NS_TEST_HEX": " ".join(f"{x:08x}" for x in words),
+            "NS_TEST_DUMP": "1",
+            "NS_TEST_JIT": jit,
+        },
+    )
+    if "REGDUMP:" in text:
+        return False, "diag-pc:sentinel-or-regdump-ran"
+    if expect_nonzero_rc and rc == 0:
+        return False, "diag-pc:expected-abort"
+    pc_tok = f"pc={want_pc:08x}"
+    if exact_pc_suffix:
+        matched = f"{expect_tok} {pc_tok}" in text
+    else:
+        matched = any(
+            expect_tok in line and re.search(rf"\b{re.escape(pc_tok)}\b", line)
+            for line in text.splitlines()
+        )
+    if not matched:
+        return False, "diag-pc:wrong-selector-pc-caught"
+    return True, "PASS"
+
+
 def run_contract_3_diagnostic_pc(binary: Path, prefs: Path, home: Path, results: list[dict]) -> None:
     print("=== Contract 3: Guest PC reporting across invalid opcodes/selectors & handled VM fault ===")
 
@@ -774,14 +816,17 @@ def run_contract_3_diagnostic_pc(binary: Path, prefs: Path, home: Path, results:
 
     # 3B: Bogus NATIVE_OP selector (sel=63 -> 0x1800ffc2) & out-of-catalog EMUL_OP
     # selector (0x1800003b = PPC_OP_NW_VM_SHADOW_PUBLISH refused outside preconditions).
-    for sel_name, prefix, word, expect_tok, expect_nonzero_rc, obs_note in (
+    # Both now emit exact guest dispatch PC (`pc=<hex>`). Note: emul_op.cpp:4545 also
+    # prints EmulOp's existing 68k `pc` parameter, though all 64 6-bit execute_sheep
+    # slots are occupied so offline PPC snippets cannot reach that default arm.
+    for sel_name, prefix, word, expect_tok, expect_nonzero_rc, exact_suffix in (
         (
             "bogus-native-op-4004",
             [li(3, 0x1111)],
             0x1800FFC2,  # primary 6, NATIVE_OP sel=63, low bits=2
             "FATAL: NATIVE_OP called with bogus selector 63",
             False,
-            "sheepshaver_glue.cpp:16676 omits guest dispatch PC (candidate follow-up diagnostic PR)",
+            True,
         ),
         (
             "bogus-native-op-4008",
@@ -789,7 +834,7 @@ def run_contract_3_diagnostic_pc(binary: Path, prefs: Path, home: Path, results:
             0x1800FFC2,
             "FATAL: NATIVE_OP called with bogus selector 63",
             False,
-            "sheepshaver_glue.cpp:16676 omits guest dispatch PC (candidate follow-up diagnostic PR)",
+            True,
         ),
         (
             "out-of-catalog-emul-op-4004",
@@ -797,34 +842,67 @@ def run_contract_3_diagnostic_pc(binary: Path, prefs: Path, home: Path, results:
             0x1800003B,  # primary 6, emul_op=56 (outside 0..55 catalog; refuses & aborts)
             "[NW-VM-SHADOW] REFUSED",
             True,
-            "emul_op.cpp:4545 omits guest pc and all 64 6-bit execute_sheep slots are occupied (candidate follow-up diagnostic PR)",
+            False,
+        ),
+        (
+            "out-of-catalog-emul-op-4008",
+            [li(3, 0x1111), nop()],
+            0x1800003B,
+            "[NW-VM-SHADOW] REFUSED",
+            True,
+            False,
         ),
     ):
         want_pc = CODE_BASE + len(prefix) * 4
-        words = [*prefix, word, li(4, 0x7777)]
         for jit in jit_modes():
-            rc, text = run_ss(
-                binary, prefs, home,
-                {
-                    "NS_TEST_HEX": " ".join(f"{x:08x}" for x in words),
-                    "NS_TEST_DUMP": "1",
-                    "NS_TEST_JIT": jit,
-                },
+            ok, why = check_selector_fail_stop(
+                binary, prefs, home, prefix, word, expect_tok,
+                expect_nonzero_rc, jit, exact_pc_suffix=exact_suffix,
             )
-            assert expect_tok in text, (sel_name, jit, rc, text[-1000:])
-            assert "REGDUMP:" not in text, (sel_name, jit, "sentinel/regdump must not run after fail-stop")
-            if expect_nonzero_rc:
-                assert rc != 0, (sel_name, jit, "expected nonzero abort exit")
-            pc_present = f"{want_pc:08x}" in text.lower()
-            print(
-                f"[DIAG-PC] [OBSERVATIONAL] case={sel_name} jit={jit} want_pc={want_pc:08x} "
-                f"fail_stop=PASS sentinel_blocked=PASS pc_reported={int(pc_present)} note={obs_note}"
-            )
+            assert ok, (sel_name, jit, why)
+        print(
+            f"[DIAG-PC] case={sel_name} pc={want_pc:08x} "
+            f"fail_stop=PASS sentinel_blocked=PASS pc_reported=1 PASS"
+        )
         results.append({
             "contract": 3,
             "case": sel_name,
             "status": "PASS",
-            "observational_gap": obs_note,
+            "pc": f"{want_pc:08x}",
+        })
+
+    # Negative controls for Contract 3B: wrong dispatch PC must fail
+    for mname, prefix, word, expect_tok, expect_nonzero_rc, exact_suffix, wrong_pc in (
+        (
+            "mutant-wrong-native-op-pc",
+            [li(3, 0x1111)],
+            0x1800FFC2,
+            "FATAL: NATIVE_OP called with bogus selector 63",
+            False,
+            True,
+            CODE_BASE + 8,
+        ),
+        (
+            "mutant-wrong-emul-op-pc",
+            [li(3, 0x1111)],
+            0x1800003B,
+            "[NW-VM-SHADOW] REFUSED",
+            True,
+            False,
+            CODE_BASE + 8,
+        ),
+    ):
+        ok_mut, why_mut = check_selector_fail_stop(
+            binary, prefs, home, prefix, word, expect_tok,
+            expect_nonzero_rc, "0", expect_pc=wrong_pc, exact_pc_suffix=exact_suffix,
+        )
+        assert not ok_mut and why_mut == "diag-pc:wrong-selector-pc-caught", (mname, ok_mut, why_mut)
+        print(f"[DIAG-PC] mutant={mname} EXPECTED_FAIL_CAUGHT ({why_mut})")
+        results.append({
+            "contract": 3,
+            "case": mname,
+            "status": "EXPECTED_FAIL_CAUGHT",
+            "reason": why_mut,
         })
 
     # 3C: Handled VM fault still resumes cleanly

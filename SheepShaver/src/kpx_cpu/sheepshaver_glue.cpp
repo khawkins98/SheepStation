@@ -2661,8 +2661,10 @@ void sheepshaver_cpu::execute_emul_op(uint32 emul_op, bool preserve_entry_cr)
 		}
 		if (!exact || !ns_m18_vm_shadow_publish(gpr(5), gpr(9), (uint32)bytes) ||
 		    !ns_nw_vm_provider_page_install()) {
-			fprintf(stderr, "[NW-VM-SHADOW] REFUSED ea=%08x pa=%08x pages=%08x\n",
-			        (uint32)gpr(5), (uint32)gpr(9), (uint32)gpr(6));
+			/* pc() is the guest PPC dispatch PC; execute_sheep calls
+			 * execute_emul_op before advancing pc. */
+			fprintf(stderr, "[NW-VM-SHADOW] REFUSED ea=%08x pa=%08x pages=%08x pc=%08x\n",
+			        (uint32)gpr(5), (uint32)gpr(9), (uint32)gpr(6), (uint32)pc());
 			abort(); // continuing would let physical page-table writes corrupt the logical heap
 		}
 		return;
@@ -16673,7 +16675,11 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 			fixture.call(*this, fixture.context);
 			break;
 		}
-		printf("FATAL: NATIVE_OP called with bogus selector %d\n", selector);
+		/* pc() is the guest PPC dispatch PC in execute_sheep; on M68K_EXEC_NATIVE
+		 * via try_fline_emulop_bridge it is the arena PPC PC, and legacy dyngen
+		 * PPC_REENTRANT_JIT advances pc before jumping to native_op_trampoline. */
+		printf("FATAL: NATIVE_OP called with bogus selector %d pc=%08x\n",
+		       selector, (unsigned)pc());
 		QuitEmulator();
 		break;
 	}

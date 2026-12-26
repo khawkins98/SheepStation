@@ -4542,7 +4542,13 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		default:
-			printf("FATAL: EMUL_OP called with bogus selector %08x\n", selector);
+			/* pc is the guest 68k PC already passed to EmulOp across all backends
+			 * (sheepshaver_glue.cpp passes gpr(24), emul_ppc.cpp passes r[24]), so
+			 * no EmulOp ABI change is needed. All 64 6-bit execute_sheep slots are
+			 * occupied; PPC-only out-of-catalog selectors fail-stop earlier in
+			 * execute_emul_op(). */
+			printf("FATAL: EMUL_OP called with bogus selector %08x pc=%08x\n",
+			       selector, (unsigned)pc);
 			QuitEmulator();
 			break;
 	}
