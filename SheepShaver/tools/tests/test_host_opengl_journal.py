@@ -7,7 +7,7 @@ import unittest
 
 SHEEPSHAVER = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SHEEPSHAVER / "e2e"))
-from host_opengl_journal import check_journal
+from host_opengl_journal import check_journal  # noqa: E402
 
 
 GRID = (
@@ -23,8 +23,12 @@ PAIR = (
 
 
 def journal(lines):
-    return "\n".join(("app-entry", "triangle-metadata=pass lights=8", *lines,
-                      "triangle=pass", "closeconnection=0", "app-exit"))
+    return "\n".join((
+        "app-entry", "entry-word=5058fcf8", "getmemfragment=0", "findsymbol=0",
+        "guest-query=2048",
+        "triangle-metadata=pass agl=1.1 gpu=1 memory=33554432 depth=16 stencil=0 strings=1 lights=8",
+        *lines, "triangle=pass", "closeconnection=0", "app-exit",
+    ))
 
 
 class HostedOpenGLTests(unittest.TestCase):
@@ -40,6 +44,20 @@ class HostedOpenGLTests(unittest.TestCase):
             for token in ("app-entry", "triangle=pass", "closeconnection=0", "app-exit"):
                 with self.subTest(mode=mode, missing=token), self.assertRaises(RuntimeError):
                     check_journal(journal(lines).replace(token, ""), **{mode: True})
+
+    def test_conflicting_lifecycle(self):
+        for mode, lines in (("grid", GRID), ("window_pair", PAIR),
+                            ("front_buffer", ("front-finish=pass",))):
+            clean = journal(lines)
+            for extra in ("lights=4", "getmemfragment=-50", "closeconnection=-50",
+                          "triangle=pass", "app-exit\napp-entry", "guest-query=-1"):
+                with self.subTest(mode=mode, extra=extra), self.assertRaises(RuntimeError):
+                    check_journal(journal((*lines, extra)), **{mode: True})
+            for key, bad in (("findsymbol=0", "findsymbol=-50"), ("guest-query=2048", "guest-query=-1"),
+                             ("lights=8", "lights=4"), ("gpu=1", "gpu=0"),
+                             ("getmemfragment=0", "getmemfragment=-50")):
+                with self.subTest(mode=mode, key=key), self.assertRaises(RuntimeError):
+                    check_journal(clean.replace(key, bad), **{mode: True})
 
     def test_grid_corruption(self):
         for key, changed in (("bad=0", "bad=1"), ("error=0", "error=501"),
@@ -63,6 +81,9 @@ class HostedOpenGLTests(unittest.TestCase):
         textured.extend(f"matrix-roundtrip mode={mode} result=pass"
                         for mode in ("1700", "1701", "1702"))
         check_journal(journal(textured))
+        for extra in ("gl-error=501", "matrix-roundtrip mode=1700 result=pass", "lights=4"):
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                check_journal(journal([*textured, extra]))
         with self.assertRaises(RuntimeError):
             check_journal(journal(textured[:-1]))
 
