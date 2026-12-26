@@ -19,10 +19,12 @@
  */
 
 #include "sysdeps.h"
+#include "cpu_emulation.h"
 #include "main.h"
 #include "macos_util.h"
 #include "serial.h"
 #include "serial_defs.h"
+#include "hle_guest_guard.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -91,6 +93,26 @@ static void enqueue_dt(uint32 dt, int16 result, uint32 dce)
 }
 
 
+// Resolve a serial driver's SERDPort from its guest DCtlEntry without
+// trusting dce or dCtlRefNum (slots 0..3 map to .AIn/.AOut/.BIn/.BOut).
+static SERDPort *serd_port_for_dce(uint32 dce, int *slot_out = NULL)
+{
+	if (dce == 0 ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_DCE), dce,
+	                                dCtlRefNum + 2, VMGB_ACCESS_READ))
+		return NULL;
+	const int slot = -(int)(int16)ReadMacInt16(dce + dCtlRefNum) - 6;
+	if (slot < 0 || slot >= 4)
+		return NULL;
+	SERDPort *port = the_serd_port[slot >> 1];
+	if (port == NULL)
+		return NULL;
+	if (slot_out != NULL)
+		*slot_out = slot;
+	return port;
+}
+
+
 /*
  *  Empty function (AIn/BIn Open/Close)
  */
@@ -108,6 +130,16 @@ int16 SerialNothing(uint32 pb, uint32 dce)
 int16 SerialOpen(uint32 pb, uint32 dce)
 {
 	D(bug("SerialOpen pb %08lx, dce %08lx\n", pb, dce));
+	if (pb != 0 &&
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_PB), pb,
+	                                ioResult + 2, VMGB_ACCESS_READWRITE))
+		return paramErr;
+
+	// Validate DCE and capture slot once so dCtlRefNum cannot change mid-open.
+	int slot = 0;
+	SERDPort *the_port = serd_port_for_dce(dce, &slot);
+	if (the_port == NULL)
+		return openErr;
 
 	// Get IOCommandIsComplete function
 	iocic_tvect = FindLibSymbol("\021DriverServicesLib", "\023IOCommandIsComplete");
@@ -118,7 +150,6 @@ int16 SerialOpen(uint32 pb, uint32 dce)
 	}
 
 	// Do nothing if port is already open
-	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
 	if (the_port->is_open)
 		return noErr;
 
@@ -134,7 +165,7 @@ int16 SerialOpen(uint32 pb, uint32 dce)
 	// could itself wait for the subprocess. Release the block on open failure.
 	if ((the_port->dt_store = Mac_sysalloc(SIZEOF_serdt * 2)) == 0)
 		return openErr;
-	int16 res = the_port->open(ReadMacInt16(0x1fc + ((-(int16)ReadMacInt16(dce + dCtlRefNum)-6) & 2)));
+	int16 res = the_port->open(ReadMacInt16(0x1fc + (slot & 2)));
 	if (res) {
 		Mac_sysfree(the_port->dt_store);
 		the_port->dt_store = 0;
@@ -184,10 +215,14 @@ int16 SerialOpen(uint32 pb, uint32 dce)
 int16 SerialPrimeIn(uint32 pb, uint32 dce)
 {
 	D(bug("SerialPrimeIn pb %08lx, dce %08lx\n", pb, dce));
+	if (pb == 0 ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_PB), pb,
+	                                ioActCount + 4, VMGB_ACCESS_READWRITE))
+		return paramErr;
 	int16 res;
 
-	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
-	if (!the_port->is_open)
+	SERDPort *the_port = serd_port_for_dce(dce);
+	if (the_port == NULL || !the_port->is_open)
 		res = notOpenErr;
 	else {
 		if (the_port->read_pending || is_dt_active(the_port->input_dt)) {
@@ -217,10 +252,14 @@ int16 SerialPrimeIn(uint32 pb, uint32 dce)
 int16 SerialPrimeOut(uint32 pb, uint32 dce)
 {
 	D(bug("SerialPrimeOut pb %08lx, dce %08lx\n", pb, dce));
+	if (pb == 0 ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_PB), pb,
+	                                ioActCount + 4, VMGB_ACCESS_READWRITE))
+		return paramErr;
 	int16 res;
 
-	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
-	if (!the_port->is_open)
+	SERDPort *the_port = serd_port_for_dce(dce);
+	if (the_port == NULL || !the_port->is_open)
 		res = notOpenErr;
 	else {
 		if (the_port->write_pending || is_dt_active(the_port->output_dt)) {
@@ -254,14 +293,18 @@ int16 SerialPrimeOut(uint32 pb, uint32 dce)
 
 int16 SerialControl(uint32 pb, uint32 dce)
 {
+	if (pb == 0 ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_PB), pb,
+	                                csParam + 8, VMGB_ACCESS_READWRITE))
+		return paramErr;
 	uint16 code = ReadMacInt16(pb + csCode);
 	D(bug("SerialControl %d, pb %08lx, dce %08lx\n", code, pb, dce));
 	int16 res;
 
-	int16 slot = -(int16)ReadMacInt16(dce + dCtlRefNum) - 6;
-	SERDPort *the_port = the_serd_port[slot >> 1];
+	int slot = 0;
+	SERDPort *the_port = serd_port_for_dce(dce, &slot);
 	bool is_out = (slot & 1) != 0;
-	if (!the_port->is_open)
+	if (the_port == NULL || !the_port->is_open)
 		res = notOpenErr;
 	else {
 		switch (code) {
@@ -301,12 +344,16 @@ int16 SerialControl(uint32 pb, uint32 dce)
 
 int16 SerialStatus(uint32 pb, uint32 dce)
 {
+	if (pb == 0 ||
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_PB), pb,
+	                                csParam + 8, VMGB_ACCESS_READWRITE))
+		return paramErr;
 	uint16 code = ReadMacInt16(pb + csCode);
 	D(bug("SerialStatus %d, pb %08lx, dce %08lx\n", code, pb, dce));
 	int16 res;
 
-	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
-	if (!the_port->is_open)
+	SERDPort *the_port = serd_port_for_dce(dce);
+	if (the_port == NULL || !the_port->is_open)
 		res = notOpenErr;
 	else {
 		switch (code) {
@@ -345,9 +392,15 @@ int16 SerialStatus(uint32 pb, uint32 dce)
 int16 SerialClose(uint32 pb, uint32 dce)
 {
 	D(bug("SerialClose pb %08lx, dce %08lx\n", pb, dce));
+	if (pb != 0 &&
+	    !hle_guest_fields_ok_access(NS_HLE_SITE(SERIAL_PB), pb,
+	                                ioResult + 2, VMGB_ACCESS_READWRITE))
+		return paramErr;
 
 	// Close port if open
-	SERDPort *the_port = the_serd_port[(-(int16)ReadMacInt16(dce + dCtlRefNum)-6) >> 1];
+	SERDPort *the_port = serd_port_for_dce(dce);
+	if (the_port == NULL)
+		return notOpenErr;
 	if (the_port->is_open) {
 		/* Stop and join the backend's worker threads before retiring DT state.
 		 * Clear is_open and pending flags before unlinking queued Deferred Tasks

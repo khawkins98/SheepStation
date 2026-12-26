@@ -1424,20 +1424,62 @@ static RpcVcbWalkStatus ns_rpc_find_vcb_for_drive(int16_t drive, char *name, uns
 // "mounted" / "not-mounted" / "cannot-measure" -- because an unreadable VCB queue
 // head or unmapped node is not a measured absence, and the UI must not report an
 // attached volume as mounted on the strength of having attached it.
+struct RpcVolumeListEntry {
+	std::string path;
+	int drive;
+	bool read_only;
+	bool installed;
+	bool host_window;
+	uint32_t num_blocks;
+	std::string mount_state;
+	std::string volume_name;
+};
+
+static std::string ns_rpc_format_volume_list_json(
+	bool driver_open, int refnum, unsigned long long window_refusals,
+	const std::vector<RpcVolumeListEntry> &entries)
+{
+	std::string json;
+	json.reserve(128 + entries.size() * 192);
+	char hdr[160];
+	snprintf(hdr, sizeof(hdr),
+	         "{\"ok\":true,\"driver_open\":%s,\"refnum\":%d,"
+	         "\"window_refusals\":%llu,\"volumes\":[",
+	         driver_open ? "true" : "false", refnum, window_refusals);
+	json.append(hdr);
+	for (size_t i = 0; i < entries.size(); ++i) {
+		const RpcVolumeListEntry &e = entries[i];
+		if (i > 0)
+			json.push_back(',');
+		json.append("{\"path\":\"");
+		json.append(ns_json_escape_str(e.path.c_str()));
+		char mid[192];
+		snprintf(mid, sizeof(mid),
+		         "\",\"drive\":%d,\"read_only\":%s,"
+		         "\"installed\":%s,\"host_window\":%s,\"blocks\":%u,"
+		         "\"mount_state\":\"",
+		         e.drive,
+		         e.read_only ? "true" : "false",
+		         e.installed ? "true" : "false",
+		         e.host_window ? "true" : "false",
+		         (unsigned)e.num_blocks);
+		json.append(mid);
+		json.append(ns_json_escape_str(e.mount_state.c_str()));
+		json.append("\",\"volume_name\":\"");
+		json.append(ns_json_escape_str(e.volume_name.c_str()));
+		json.append("\"}");
+	}
+	char tail[64];
+	snprintf(tail, sizeof(tail), "],\"count\":%zu}", entries.size());
+	json.append(tail);
+	return json;
+}
+
 static int ns_rpc_handle_volume_list(rpc_connection_t *conn) {
 	rpc_method_get_args(conn, RPC_TYPE_INVALID);
-	std::vector<char> buf_vec(16384);
-	char *buf = buf_vec.data();
-	const size_t buf_cap = buf_vec.size();
-	size_t used = 0;
-	used += (size_t)snprintf(buf + used, buf_cap - used,
-	                         "{\"ok\":true,\"driver_open\":%s,\"refnum\":%d,"
-	                         "\"window_refusals\":%llu,\"volumes\":[",
-	                         DiskDriverIsOpen() ? "true" : "false", (int)DiskDrvrRefNum,
-	                         (unsigned long long)DiskHostWindowRefusals());
+	std::vector<RpcVolumeListEntry> entries;
 	const int count = DiskVolumeCount();
-	int emitted = 0;
-	for (int i = 0; i < count && used + 512 < buf_cap; i++) {
+	for (int i = 0; i < count; i++) {
 		DiskVolumeState state;
 		if (!DiskVolumeStateAt(i, &state))
 			continue;
@@ -1455,23 +1497,21 @@ static int ns_rpc_handle_volume_list(rpc_connection_t *conn) {
 			else if (vcb_status == RPC_VCB_UNREADABLE)
 				mount_state = "cannot-measure";
 		}
-		char escaped_path[2100];
-		ns_json_escape(state.path, escaped_path, sizeof escaped_path);
-		char escaped_name[128];
-		ns_json_escape(name, escaped_name, sizeof escaped_name);
-		used += (size_t)snprintf(buf + used, buf_cap - used,
-		                         "%s{\"path\":\"%s\",\"drive\":%d,\"read_only\":%s,"
-		                         "\"installed\":%s,\"host_window\":%s,\"blocks\":%u,"
-		                         "\"mount_state\":\"%s\",\"volume_name\":\"%s\"}",
-		                         emitted ? "," : "", escaped_path, (int)state.drive,
-		                         state.read_only ? "true" : "false",
-		                         state.installed ? "true" : "false",
-		                         state.host_window ? "true" : "false",
-		                         (unsigned)state.num_blocks, mount_state, escaped_name);
-		emitted++;
+		RpcVolumeListEntry entry;
+		entry.path = state.path;
+		entry.drive = (int)state.drive;
+		entry.read_only = state.read_only;
+		entry.installed = state.installed;
+		entry.host_window = state.host_window;
+		entry.num_blocks = (uint32_t)state.num_blocks;
+		entry.mount_state = mount_state;
+		entry.volume_name = name;
+		entries.push_back(std::move(entry));
 	}
-	snprintf(buf + used, buf_cap - used, "],\"count\":%d}", emitted);
-	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
+	const std::string json = ns_rpc_format_volume_list_json(
+		DiskDriverIsOpen(), (int)DiskDrvrRefNum,
+		(unsigned long long)DiskHostWindowRefusals(), entries);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
 }
 
 // --- VM-safe guest memory readers for RPC handlers (#3732) ------------------

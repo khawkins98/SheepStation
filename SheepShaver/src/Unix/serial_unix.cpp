@@ -51,6 +51,7 @@
 #include "prefs.h"
 #include "serial.h"
 #include "serial_defs.h"
+#include "hle_guest_guard.h"
 
 extern "C" {
 #include "sshpty.h"
@@ -106,6 +107,10 @@ public:
 		output_cancel_pipe[0] = output_cancel_pipe[1] = -1;
 		input_thread_active = output_thread_active = false;
 		input_pb = output_pb = 0;
+		input_buf = NULL;
+		input_len = 0;
+		output_buf = NULL;
+		output_len = 0;
 
 		Set_pthread_attr(&thread_attr, 2);
 	}
@@ -188,12 +193,16 @@ private:
 	pthread_t input_thread;				// Data input thread
 	sem_t input_signal;					// Signal for input thread: execute command
 	uint32 input_pb;					// Command parameter for input thread
+	uint8 *input_buf;					// Resolved host pointer frozen on CPU thread
+	uint32 input_len;					// Byte length frozen on CPU thread
 
 	bool output_thread_active;			// Flag: Output thread installed
 	std::atomic<bool> output_thread_cancel;	// Flag: Cancel output thread
 	pthread_t output_thread;			// Data output thread
 	sem_t output_signal;				// Signal for output thread: execute command
 	uint32 output_pb;					// Command parameter for output thread
+	const uint8 *output_buf;			// Resolved host pointer frozen on CPU thread
+	uint32 output_len;					// Byte length frozen on CPU thread
 
 	std::mutex io_mutex;				// Protects request state transitions and worker completion/abort
 	std::condition_variable io_cv;		// Signalled when a worker finishes or aborts a command
@@ -356,11 +365,61 @@ open_error:
 
 
 /*
+ *  Resolve and validate a guest serial I/O buffer on the CPU thread before
+ *  handing a host pointer to the background worker thread.
+ */
+
+static bool serial_guest_ram_span_ok(uint32 addr, uint32 len)
+{
+	if (len == 0)
+		return true;
+	if ((uint64_t)addr + (uint64_t)len > UINT64_C(0x100000000))
+		return false;
+#ifdef SHEEPSHAVER
+	return (uint64_t)addr >= (uint64_t)RAMBase &&
+	       (uint64_t)addr + (uint64_t)len <= (uint64_t)RAMBase + (uint64_t)RAMSize;
+#else
+	return (uint64_t)addr + (uint64_t)len <= (uint64_t)RAMSize;
+#endif
+}
+
+static uint8 *serial_resolve_guest_buf(uint32 addr, uint32 len, int access)
+{
+	if (len == 0)
+		return NULL;
+	if ((uint64_t)addr + (uint64_t)len > UINT64_C(0x100000000))
+		return NULL;
+#ifdef SHEEPSHAVER
+	if (ns_m18_hle_guest_buffer_xlate_on())
+		return hle_guest_span_access(NS_HLE_SITE(SERIAL_BUF), addr, len, access);
+#else
+	(void)access;
+#endif
+	if (!serial_guest_ram_span_ok(addr, len))
+		return NULL;
+	return (uint8 *)Mac2HostAddr(addr);
+}
+
+
+/*
  *  Read data from port
  */
 
 int16 XSERDPort::prime_in(uint32 pb, uint32 dce)
 {
+	// Resolve and freeze ioBuffer/ioReqCount on the CPU thread so input_func
+	// never dereferences a guest address or raw Mac2HostAddr off-thread.
+	const uint32 buf_addr = ReadMacInt32(pb + ioBuffer);
+	const uint32 length = ReadMacInt32(pb + ioReqCount);
+	uint8 *buf = NULL;
+	if (length > 0) {
+		buf = serial_resolve_guest_buf(buf_addr, length, VMGB_ACCESS_WRITE);
+		if (buf == NULL) {
+			WriteMacInt32(pb + ioActCount, 0);
+			return readErr;
+		}
+	}
+
 	// Send input command to input_thread. Do not write input_dt here;
 	// SerialInterrupt populates and enqueues input_dt on the guest CPU thread.
 	{
@@ -369,6 +428,8 @@ int16 XSERDPort::prime_in(uint32 pb, uint32 dce)
 		read_pending = true;
 		read_state = REQ_ACTIVE;
 		input_pb = pb;
+		input_buf = buf;
+		input_len = length;
 		read_dce = dce;
 		read_result = noErr;
 	}
@@ -383,6 +444,19 @@ int16 XSERDPort::prime_in(uint32 pb, uint32 dce)
 
 int16 XSERDPort::prime_out(uint32 pb, uint32 dce)
 {
+	// Resolve and freeze ioBuffer/ioReqCount on the CPU thread so output_func
+	// never dereferences a guest address or raw Mac2HostAddr off-thread.
+	const uint32 buf_addr = ReadMacInt32(pb + ioBuffer);
+	const uint32 length = ReadMacInt32(pb + ioReqCount);
+	const uint8 *buf = NULL;
+	if (length > 0) {
+		buf = serial_resolve_guest_buf(buf_addr, length, VMGB_ACCESS_READ);
+		if (buf == NULL) {
+			WriteMacInt32(pb + ioActCount, 0);
+			return writErr;
+		}
+	}
+
 	// Send output command to output_thread. Do not write output_dt here;
 	// SerialInterrupt populates and enqueues output_dt on the guest CPU thread.
 	{
@@ -391,6 +465,8 @@ int16 XSERDPort::prime_out(uint32 pb, uint32 dce)
 		write_pending = true;
 		write_state = REQ_ACTIVE;
 		output_pb = pb;
+		output_buf = buf;
+		output_len = length;
 		write_dce = dce;
 		write_result = noErr;
 	}
@@ -655,8 +731,9 @@ int16 XSERDPort::status(uint32 pb, uint32 dce, uint16 code)
 {
 	switch (code) {
 		case kSERDInputCount: {
-			int num;
-			ioctl(fd, FIONREAD, &num);
+			int num = 0;
+			if (ioctl(fd, FIONREAD, &num) < 0)
+				num = 0;
 			WriteMacInt32(pb + csParam, num);
 			return noErr;
 		}
@@ -674,8 +751,9 @@ int16 XSERDPort::status(uint32 pb, uint32 dce, uint16 code)
 				WriteMacInt8(p + staDsrHold, 0);
 				WriteMacInt8(p + staModemStatus, dsrEvent | dcdEvent | ctsEvent);
 			} else {
-				unsigned int status;
-				ioctl(fd, TIOCMGET, &status);
+				unsigned int status = 0;
+				if (ioctl(fd, TIOCMGET, &status) < 0)
+					status = 0;
 				WriteMacInt8(p + staCtsHold, status & TIOCM_CTS ? 0 : 1);
 				WriteMacInt8(p + staDsrHold, status & TIOCM_DTR ? 0 : 1);
 				WriteMacInt8(p + staModemStatus,
@@ -733,6 +811,10 @@ int16 XSERDPort::close()
 		write_pending = write_done = false;
 		read_killed = false;
 		write_killed = false;
+		input_buf = NULL;
+		input_len = 0;
+		output_buf = NULL;
+		output_len = 0;
 	}
 
 	// Close port (fd 0 is a valid descriptor; reset to -1 so repeated
@@ -1125,6 +1207,8 @@ void *XSERDPort::input_func(void *arg)
 			break;
 
 		uint32 pb = 0;
+		uint8 *buf = NULL;
+		uint32 length = 0;
 		{
 			std::lock_guard<std::mutex> lock(s->io_mutex);
 			if (s->quitting)
@@ -1142,24 +1226,16 @@ void *XSERDPort::input_func(void *arg)
 				continue;
 			}
 			pb = s->input_pb;
+			buf = s->input_buf;
+			length = s->input_len;
 			s->read_worker_busy = true;
 		}
 
-		// Execute command
-		const uint32 buf_addr = ReadMacInt32(pb + ioBuffer);
-		void *buf = Mac2HostAddr(buf_addr);
-		uint32 length = ReadMacInt32(pb + ioReqCount);
+		// Execute command against the CPU-thread-validated buffer.
 		D(bug("input_func waiting for %ld bytes of data...\n", length));
 		int32 actual = 0;
 		bool cancelled = false;
-		// ioBuffer and ioReqCount are guest values handed to read() as a host
-		// range.  A range running past the top of the 32-bit guest address
-		// space would continue into host memory beyond the guest arena, so
-		// fail the request (readErr) like any other device error.  Same test
-		// as DiskPrime.  NOT established: that the range is mapped guest RAM
-		// (the kernel refuses an unmapped one with EFAULT) or translated
-		// under guest VM-on; the hle_guest_span admission is not wired here.
-		if (length > 0 && (uint64_t)buf_addr + (uint64_t)length > UINT64_C(0x100000000)) {
+		if (length > 0 && buf == NULL) {
 			actual = -1;
 		} else if (length > 0) {
 			for (;;) {
@@ -1275,6 +1351,8 @@ void *XSERDPort::output_func(void *arg)
 			break;
 
 		uint32 pb = 0;
+		const uint8 *buf = NULL;
+		uint32 length = 0;
 		{
 			std::lock_guard<std::mutex> lock(s->io_mutex);
 			if (s->quitting)
@@ -1292,21 +1370,21 @@ void *XSERDPort::output_func(void *arg)
 				continue;
 			}
 			pb = s->output_pb;
+			buf = s->output_buf;
+			length = s->output_len;
 			s->write_worker_busy = true;
 		}
 
-		// Execute command: under O_NONBLOCK, a single write() can accept only
-		// a partial chunk when length exceeds available kernel buffer space.
-		// Loop until all requested bytes are transmitted, cancelled, or error.
-		const uint32 buf_addr = ReadMacInt32(pb + ioBuffer);
-		const uint8 *buf = (const uint8 *)Mac2HostAddr(buf_addr);
-		uint32 length = ReadMacInt32(pb + ioReqCount);
+		// Execute command against the CPU-thread-validated buffer: under O_NONBLOCK,
+		// a single write() can accept only a partial chunk when length exceeds
+		// available kernel buffer space. Loop until all requested bytes are
+		// transmitted, cancelled, or error.
 		D(bug("output_func transmitting %ld bytes of data...\n", length));
 
 #if MONITOR
 		bug("Sending serial data:\n");
 		const uint8 *adr = buf;
-		for (uint32 i=0; i<length; i++) {
+		for (uint32 i=0; i<length && adr != NULL; i++) {
 			bug("%02x ", adr[i]);
 		}
 		bug("\n");
@@ -1315,9 +1393,7 @@ void *XSERDPort::output_func(void *arg)
 		uint32 total = 0;
 		bool cancelled = false;
 		bool failed = false;
-		// Same bound as input_func: without it a range past the top of the
-		// guest address space sent host memory out of the serial device.
-		if (length > 0 && (uint64_t)buf_addr + (uint64_t)length > UINT64_C(0x100000000)) {
+		if (length > 0 && buf == NULL) {
 			failed = true;
 		} else if (length > 0) {
 			while (total < length) {

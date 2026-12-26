@@ -1563,11 +1563,28 @@ bool EtherVdeReconnectProbe(uint32 timeout_ms)
 	return false;
 }
 
+static uint8 *ether_guest_span(uint32 addr, uint32 len, int access)
+{
+	if (len == 0 || (uint64)addr + (uint64)len > UINT64_C(0x100000000))
+		return NULL;
+#ifdef SHEEPSHAVER
+	if (ns_m18_hle_guest_buffer_xlate_on())
+		return vm_guest_buffer_host_access_ex(addr, len, access, NULL, NULL, NULL);
+	if ((uint64)addr < (uint64)RAMBase ||
+	    (uint64)addr + (uint64)len > (uint64)RAMBase + (uint64)RAMSize)
+		return NULL;
+#else
+	(void)access;
+	if ((uint64)addr + (uint64)len > (uint64)RAMSize)
+		return NULL;
+#endif
+	return Mac2HostAddr(addr);
+}
+
 // Get ethernet hardware address
 void AO_get_ethernet_address(uint32 arg)
 {
-	uint8 *addr = EtherGuestImportsEnabled() ?
-		vm_guest_buffer_host_access_ex(arg, 6, VMGB_ACCESS_WRITE, NULL, NULL, NULL) : Mac2HostAddr(arg);
+	uint8 *addr = ether_guest_span(arg, 6, VMGB_ACCESS_WRITE);
 	if (!addr)
 		return;
 	if (net_open)
@@ -1587,7 +1604,7 @@ void AO_get_ethernet_address(uint32 arg)
 void AO_enable_multicast(uint32 addr)
 {
 	if (net_open) {
-		uint8 *mac = EtherGuestImportsEnabled() ? vm_guest_buffer_host(addr, 6) : Mac2HostAddr(addr);
+		uint8 *mac = ether_guest_span(addr, 6, VMGB_ACCESS_READ);
 		if (mac)
 			ether_do_add_multicast(mac);
 	}
@@ -1597,7 +1614,7 @@ void AO_enable_multicast(uint32 addr)
 void AO_disable_multicast(uint32 addr)
 {
 	if (net_open) {
-		uint8 *mac = EtherGuestImportsEnabled() ? vm_guest_buffer_host(addr, 6) : Mac2HostAddr(addr);
+		uint8 *mac = ether_guest_span(addr, 6, VMGB_ACCESS_READ);
 		if (mac)
 			ether_do_del_multicast(mac);
 	}

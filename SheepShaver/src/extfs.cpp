@@ -4127,6 +4127,21 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 		}
 	}
 
+	// Copy scalar identity and strings before Execute68k(): guest code can
+	// re-enter ExtFS and retire/free fs_item while allocating the FCB.
+	const uint32 item_id = fs_item->id;
+	const uint32 item_parent_id = fs_item->parent_id;
+	const size_t fcb_name_slen = strlen(fs_item->guest_name);
+	char saved_guest_name[32];
+	if (fcb_name_slen <= 31)
+		memcpy(saved_guest_name, fs_item->guest_name, fcb_name_slen + 1);
+	else
+		saved_guest_name[0] = 0;
+	uint32 saved_mount_root_id = 0;
+	if (FSItem *m = extfs_item_mount_root(fs_item))
+		saved_mount_root_id = m->id;
+	fs_item = NULL;
+
 	// File open, allocate FCB
 	D(bug("  allocating FCB\n"));
 	r.a[0] = pb + ioRefNum;
@@ -4144,7 +4159,6 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	/* #1958/#2871: the FCB came back from guest code.  Prove all FCB fields
 	 * (including fcbCName) resolve BEFORE initialising any of it; otherwise
 	 * release the FCB, close fd, and fail with paramErr. */
-	const size_t fcb_name_slen = strlen(fs_item->guest_name);
 	if (fcb_name_slen > 31 ||
 	    !extfs_fields_ok(EXTFS_SITE(FCB), fcb, EXTFS_FCB_EXTENT, VMGB_ACCESS_WRITE)) {
 		r.d[0] = ReadMacInt16(pb + ioRefNum);
@@ -4156,7 +4170,7 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	}
 
 	const bool is_pseudo_rfork = (fd < 0);
-	const uint32 handle = extfs_handle_alloc(fd, fs_item->id, is_pseudo_rfork);
+	const uint32 handle = extfs_handle_alloc(fd, item_id, is_pseudo_rfork);
 	if (handle == 0) {
 		r.d[0] = ReadMacInt16(pb + ioRefNum);
 		Execute68k(fs_data + fsReleaseFCB, &r);
@@ -4167,7 +4181,7 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	}
 
 	// Initialize FCB, opaque handle is stored in fcbCatPos
-	WriteMacInt32(fcb + fcbFlNm, fs_item->id);
+	WriteMacInt32(fcb + fcbFlNm, item_id);
 	WriteMacInt8(fcb + fcbFlags, ((flag == O_WRONLY || flag == O_RDWR) ? fcbWriteMask : 0) | (resource_fork ? fcbResourceMask : 0) | (write_ok ? 0 : fcbFileLockedMask));
 	uint32 file_size = extfs_size_to_mac(st.st_size);
 	WriteMacInt32(fcb + fcbEOF, file_size);
@@ -4181,16 +4195,21 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	WriteMacInt32(fcb + fcbFType, ReadMacInt32(fs_data + fsPB + fdType));
 
 	WriteMacInt32(fcb + fcbCatPos, handle);
-	WriteMacInt32(fcb + fcbDirID, fs_item->parent_id);
+	WriteMacInt32(fcb + fcbDirID, item_parent_id);
 	char fcb_pbuf[32];
-	cstr2pstr(fcb_pbuf, fs_item->guest_name);
+	cstr2pstr(fcb_pbuf, saved_guest_name);
 	for (uint32 i = 0; i < 1 + (uint32)fcb_name_slen; ++i)
 		WriteMacInt8(fcb + fcbCName + i, (uint8)fcb_pbuf[i]);
 	if (!is_pseudo_rfork && fd >= 0) {
 		ss_extfs_note_handle_open();
-		if (FSItem *m = extfs_item_mount_root(fs_item)) {
-			g_open_fcb_mount[fcb] = m->id;
-			g_mount_open_handles[m->id]++;
+		uint32 mount_id = saved_mount_root_id;
+		if (FSItem *cur = find_fsitem_by_id(item_id)) {
+			if (FSItem *m = extfs_item_mount_root(cur))
+				mount_id = m->id;
+		}
+		if (mount_id != 0) {
+			g_open_fcb_mount[fcb] = mount_id;
+			g_mount_open_handles[mount_id]++;
 		}
 	}
 	return noErr;
@@ -5340,6 +5359,12 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 		return bdNamErr;
 	}
 
+	// Save source identity before get_item_and_path() enters Execute68k():
+	// reentrant guest calls can retire/free or move fs_item.
+	const uint32 src_id = fs_item->id;
+	const uint32 src_parent_id = fs_item->parent_id;
+	fs_item = NULL;
+
 	// Find destination FSItem for new name
 	if (!extfs_copy_pb_to_scratch(pb)) {	// #1958: was Mac2Mac_memcpy(fs_data + fsPB, pb, SIZEOF_IOParam)
 		close(old_parent_fd);
@@ -5351,6 +5376,29 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	if (result != noErr) {
 		close(old_parent_fd);
 		return result;
+	}
+
+	fs_item = find_fsitem_by_id(src_id);
+	if (!fs_item || fs_item->id <= ROOT_ID || fs_item->parent == NULL ||
+	    fs_item->parent_id != src_parent_id || fs_item->mount_root_path != NULL ||
+	    extfs_item_is_read_only(fs_item) || !fs_item->name ||
+	    strcmp(old_leaf, fs_item->name) != 0) {
+		if (dst_item && dst_item != fs_item && dst_item->mount_root_path == NULL) {
+			char tmp_leaf[MAX_PATH_LENGTH];
+			int tmp_pfd = extfs_open_strict_parent_anchored(dst_item, tmp_leaf, sizeof(tmp_leaf));
+			if (tmp_pfd >= 0) {
+				struct stat tmp_st;
+				const bool present = fstatat(tmp_pfd, tmp_leaf, &tmp_st, AT_SYMLINK_NOFOLLOW) == 0;
+				const int st_err = present ? 0 : errno;
+				close(tmp_pfd);
+				if (!present && st_err == ENOENT)
+					retire_fsitem(dst_item);
+			}
+		}
+		close(old_parent_fd);
+		if (!fs_item)
+			return fnfErr;
+		return extfs_item_is_read_only(fs_item) ? wPrErr : fBsyErr;
 	}
 
 	char req_leaf[32];
@@ -5460,6 +5508,12 @@ static int16 fs_cat_move(uint32 pb)
 	if (!extfs_host_component_ok(fs_item->name) || !extfs_guest_component_ok(fs_item->guest_name))
 		return bdNamErr;
 
+	// Save source identity before get_item_and_path() enters Execute68k():
+	// reentrant guest calls can retire/free or reparent fs_item.
+	const uint32 src_id = fs_item->id;
+	const uint32 src_parent_id = fs_item->parent_id;
+	fs_item = NULL;
+
 	// Find new directory (must exist and be a directory)
 	if (!extfs_copy_pb_to_scratch(pb))	// #1958: was Mac2Mac_memcpy(fs_data + fsPB, pb, SIZEOF_IOParam)
 		return paramErr;
@@ -5468,6 +5522,16 @@ static int16 fs_cat_move(uint32 pb)
 	result = get_item_and_path(fs_data + fsPB, ReadMacInt32(pb + ioNewDirID), new_dir_item, false, false);
 	if (result != noErr)
 		return result == fnfErr ? dirNFErr : result;
+
+	fs_item = find_fsitem_by_id(src_id);
+	if (!fs_item)
+		return fnfErr;
+	if (fs_item->id <= ROOT_ID || fs_item->parent == NULL || fs_item->mount_root_path != NULL)
+		return badMovErr;
+	if (fs_item->parent_id != src_parent_id)
+		return fBsyErr;
+	if (!extfs_host_component_ok(fs_item->name) || !extfs_guest_component_ok(fs_item->guest_name))
+		return bdNamErr;
 
 	if (new_dir_item->id < ROOT_ID || (new_dir_item->id == ROOT_ID && g_virtual_root_mode))
 		return badMovErr;

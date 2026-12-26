@@ -217,7 +217,10 @@ ETHER_DEFS_H = r"""#ifndef TEST_ETHER_DEFS_H
 VM_GUEST_BUFFER_H = r"""#ifndef TEST_VM_GUEST_BUFFER_H
 #define TEST_VM_GUEST_BUFFER_H
 #include "sysdeps.h"
-enum { VMGB_ACCESS_WRITE = 1 };
+enum { VMGB_ACCESS_READ = 1, VMGB_ACCESS_WRITE = 2 };
+static const uint32 RAMBase = 0;
+static const uint32 RAMSize = 0x01000000u;
+static inline int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
 static inline uint8 *vm_guest_buffer_host(uint32, size_t) { return NULL; }
 static inline uint8 *vm_guest_buffer_host_access_ex(uint32, size_t, int, void *, void *, void *) { return NULL; }
 #endif

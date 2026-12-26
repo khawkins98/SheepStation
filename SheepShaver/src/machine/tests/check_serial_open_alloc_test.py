@@ -44,15 +44,18 @@ PREFIX = r'''
 #include <cstdio>
 using uint8=uint8_t;using uint16=uint16_t;using uint32=uint32_t;using int16=int16_t;
 #define D(x)
-enum {noErr=0,openErr=-23,dCtlRefNum=0,qLink=0,qType=4,dtQType=7,dtAddr=8,dtParam=12,
-      serdtCode=20,serdtResult=36,serdtDCE=40,serdtActive=44,SIZEOF_serdt=48};
+enum {noErr=0,openErr=-23,paramErr=-50,dCtlRefNum=24,ioResult=16,qLink=0,qType=4,dtQType=7,dtAddr=8,dtParam=12,
+      serdtCode=20,serdtResult=36,serdtDCE=40,serdtActive=44,SIZEOF_serdt=48,
+      VMGB_ACCESS_READ=1,VMGB_ACCESS_WRITE=2,VMGB_ACCESS_READWRITE=3};
+#define NS_HLE_SITE(x) 0
+static bool hle_guest_fields_ok_access(int,uint32,uint32,int){return true;}
 static uint32 iocic_tvect;static unsigned opened,closed,allocations,frees,writes;static bool backend_owned,allocated,alloc_fail,open_fail;
 struct SERDPort{bool is_open=false,read_pending=false,write_pending=false,read_done=false,write_done=false;uint8 cum_errors=0;
  uint32 dt_store=0,input_dt=0,output_dt=0,read_dce=0,write_dce=0;int16 read_result=0,write_result=0;
  int16 open(uint16){opened++;if(open_fail)return openErr;assert(!backend_owned);backend_owned=true;return noErr;}int16 close(){closed++;backend_owned=false;return noErr;}};
 static SERDPort port,*the_serd_port[2]={&port,&port};
 static uint32 FindLibSymbol(const char*,const char*){return 1;}
-static uint16 ReadMacInt16(uint32 a){return a==0?uint16(-6):0;}
+static uint16 ReadMacInt16(uint32 a){return a==0x100u+dCtlRefNum?uint16(-6):0;}
 static uint32 Mac_sysalloc(uint32 n){assert(n==SIZEOF_serdt*2);allocations++;if(alloc_fail)return 0;assert(!allocated);allocated=true;return 0x1000;}
 static void Mac_sysfree(uint32 a){assert(a==0x1000 && allocated);frees++;allocated=false;}
 static void WriteMacInt16(uint32,uint16){assert(allocated && backend_owned);writes++;}
@@ -61,16 +64,17 @@ static void WriteMacInt32(uint32,uint32){assert(allocated && backend_owned);writ
 
 MAIN = r'''
 int main(){
+ const uint32 dce=0x100u;
  // Allocation refused: the backend must not be left open, including on retry.
- alloc_fail=true;assert(SerialOpen(0,0)==openErr);assert(allocations==1 && opened==0 && !allocated && !backend_owned && !port.is_open && !writes);
- assert(SerialOpen(0,0)==openErr);assert(allocations==2 && opened==0 && !allocated && !backend_owned);
+ alloc_fail=true;assert(SerialOpen(0,dce)==openErr);assert(allocations==1 && opened==0 && !allocated && !backend_owned && !port.is_open && !writes);
+ assert(SerialOpen(0,dce)==openErr);assert(allocations==2 && opened==0 && !allocated && !backend_owned);
  // Backend refused: the block allocated first is released.
- alloc_fail=false;open_fail=true;assert(SerialOpen(0,0)==openErr);assert(opened==1 && frees==1 && !allocated && !backend_owned && !port.is_open && port.dt_store==0 && !writes);
- assert(SerialOpen(0,0)==openErr);assert(opened==2 && frees==2 && !allocated && !backend_owned);
+ alloc_fail=false;open_fail=true;assert(SerialOpen(0,dce)==openErr);assert(opened==1 && frees==1 && !allocated && !backend_owned && !port.is_open && port.dt_store==0 && !writes);
+ assert(SerialOpen(0,dce)==openErr);assert(opened==2 && frees==2 && !allocated && !backend_owned);
  // Success, then the already-open early return does nothing further.
- open_fail=false;assert(SerialOpen(0,0)==noErr);assert(opened==3 && allocated && backend_owned && port.is_open && port.dt_store==0x1000 && writes>0);
+ open_fail=false;assert(SerialOpen(0,dce)==noErr);assert(opened==3 && allocated && backend_owned && port.is_open && port.dt_store==0x1000 && writes>0);
  unsigned prev_alloc=allocations,prev_open=opened,prev_write=writes;
- assert(SerialOpen(0,0)==noErr);assert(allocations==prev_alloc && opened==prev_open && writes==prev_write);
+ assert(SerialOpen(0,dce)==noErr);assert(allocations==prev_alloc && opened==prev_open && writes==prev_write);
  puts("SerialOpen: allocation refusal, backend failure, retry, success and already-open controls pass");
 }
 '''
@@ -86,7 +90,10 @@ CLOSE_PREFIX = r'''
 #include <cstring>
 using uint8=uint8_t;using uint16=uint16_t;using uint32=uint32_t;using int16=int16_t;
 #define D(x)
-enum {noErr=0,closErr=-24,dCtlRefNum=0,qLink=0,qHead=2,qTail=6,serdtActive=44};
+enum {noErr=0,closErr=-24,notOpenErr=-28,paramErr=-50,dCtlRefNum=24,ioResult=16,qLink=0,qHead=2,qTail=6,serdtActive=44,
+      VMGB_ACCESS_READ=1,VMGB_ACCESS_WRITE=2,VMGB_ACCESS_READWRITE=3};
+#define NS_HLE_SITE(x) 0
+static bool hle_guest_fields_ok_access(int,uint32,uint32,int){return true;}
 static uint8 ram[0x4000];
 static unsigned closed,frees,events,close_order,free_order;
 static bool allocated,backend_owned,worker_touched_freed,interrupt_saw_freed;
@@ -101,7 +108,7 @@ struct SERDPort{
  }
 };
 static SERDPort port,*the_serd_port[2]={&port,&port};
-static uint16 ReadMacInt16(uint32 a){if(a==0)return uint16(-6);return (uint16(ram[a])<<8)|ram[a+1];}
+static uint16 ReadMacInt16(uint32 a){if(a==0x100u+dCtlRefNum)return uint16(-6);return (uint16(ram[a])<<8)|ram[a+1];}
 static uint32 ReadMacInt32(uint32 a){return (uint32(ram[a])<<24)|(uint32(ram[a+1])<<16)|(uint32(ram[a+2])<<8)|ram[a+3];}
 static void WriteMacInt16(uint32 a,uint16 v){ram[a]=v>>8;ram[a+1]=v&0xff;}
 static void WriteMacInt32(uint32 a,uint32 v){ram[a]=v>>24;ram[a+1]=(v>>16)&0xff;ram[a+2]=(v>>8)&0xff;ram[a+3]=v&0xff;}
@@ -122,22 +129,23 @@ static void reset_open(int16 res){
  port.is_open=true;port.dt_store=0x1000;port.input_dt=0x1000;port.output_dt=0x1030;
 }
 int main(){
+ const uint32 dce=0x100u;
  // Already-closed port: neither close() nor Mac_sysfree() runs.
  port.is_open=false;port.dt_store=0;
- assert(SerialClose(0,0)==noErr);assert(closed==0 && frees==0);
+ assert(SerialClose(0,dce)==noErr);assert(closed==0 && frees==0);
  // Open port: close() must finish before Mac_sysfree(dt_store), and is_open must clear before free.
  reset_open(noErr);
- assert(SerialClose(0,0)==noErr);
+ assert(SerialClose(0,dce)==noErr);
  assert(closed==1 && frees==1 && !allocated && !backend_owned && !port.is_open);
  assert(!worker_touched_freed && "SerialClose freed dt_store before close() joined workers");
  assert(!interrupt_saw_freed && "SerialClose freed dt_store while is_open was still true");
  assert(close_order < free_order);
  assert(port.dt_store==0 && port.input_dt==0 && port.output_dt==0);
  // Repeated close is a no-op.
- assert(SerialClose(0,0)==noErr);assert(closed==1 && frees==1);
+ assert(SerialClose(0,dce)==noErr);assert(closed==1 && frees==1);
  // Backend close returning an error still frees dt_store after close() and propagates the error.
  reset_open(closErr);
- assert(SerialClose(0,0)==closErr);
+ assert(SerialClose(0,dce)==closErr);
  assert(closed==1 && frees==1 && !allocated && !port.is_open && !worker_touched_freed && close_order < free_order);
  assert(port.dt_store==0);
  // Open port with dt_store == 0: close() still runs, Mac_sysfree is skipped, and state clears.
@@ -146,7 +154,7 @@ int main(){
  allocated=false;backend_owned=true;worker_touched_freed=interrupt_saw_freed=false;
  close_result=noErr;
  port.is_open=true;port.dt_store=0;port.input_dt=0x2000;port.output_dt=0x2030;
- assert(SerialClose(0,0)==noErr);
+ assert(SerialClose(0,dce)==noErr);
  assert(closed==1 && frees==0 && !backend_owned && !port.is_open);
  assert(port.dt_store==0 && port.input_dt==0 && port.output_dt==0);
  puts("SerialClose: close-before-free, is_open ordering, error return, null dt_store, and idempotency pass");
@@ -164,12 +172,15 @@ DT_LIFETIME_PREFIX = r'''
 using uint8=uint8_t;using uint16=uint16_t;using uint32=uint32_t;using int16=int16_t;
 #define D(x)
 enum {
- noErr=0, controlErr=-17, readErr=-19, writErr=-20, openErr=-23, abortErr=-27, notOpenErr=-28,
- dCtlRefNum=24, ioTrap=6, ioResult=16, csCode=26, kSERDSetPollWrite=0x6a66,
+ noErr=0, controlErr=-17, readErr=-19, writErr=-20, openErr=-23, abortErr=-27, notOpenErr=-28, paramErr=-50,
+ dCtlRefNum=24, ioTrap=6, ioResult=16, csCode=26, csParam=28, ioActCount=40, kSERDSetPollWrite=0x6a66,
  qLink=0, qType=4, dtQType=7, dtAddr=8, dtParam=12, qHead=2, qTail=6,
- serdtCode=20, serdtResult=36, serdtDCE=40, serdtActive=44, SIZEOF_serdt=48
+ serdtCode=20, serdtResult=36, serdtDCE=40, serdtActive=44, SIZEOF_serdt=48,
+ VMGB_ACCESS_READ=1, VMGB_ACCESS_WRITE=2, VMGB_ACCESS_READWRITE=3
 };
+#define NS_HLE_SITE(x) 0
 static uint8 ram[0x8000];
+static bool hle_guest_fields_ok_access(int,uint32 a,uint32 n,int){return uint64_t(a)+n<=sizeof(ram);}
 static uint16 ReadMacInt16(uint32 a){return (uint16(ram[a])<<8)|ram[a+1];}
 static uint32 ReadMacInt32(uint32 a){return (uint32(ram[a])<<24)|(uint32(ram[a+1])<<16)|(uint32(ram[a+2])<<8)|ram[a+3];}
 static void WriteMacInt16(uint32 a,uint16 v){ram[a]=v>>8;ram[a+1]=v&0xff;}
@@ -503,9 +514,11 @@ class SerialOpenAllocationTest(unittest.TestCase):
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
 
     def test_actual_serial_open_and_mutants(self):
-        actual = function(SOURCE.read_text(), 'int16 SerialOpen(')
+        text = SOURCE.read_text()
+        helper = function(text, 'static SERDPort *serd_port_for_dce(')
+        actual = function(text, 'int16 SerialOpen(')
         with tempfile.TemporaryDirectory() as td:
-            run = self.run_variant(PREFIX, actual, MAIN, td)
+            run = self.run_variant(PREFIX + helper, actual, MAIN, td)
             self.assertEqual(run.returncode, 0, 'actual SerialOpen failed:\n' + run.stderr)
             # Controls: each mutant must be caught, so the pass above is not vacuous.
             self.assertIn(ALLOCATION, actual)
@@ -518,7 +531,7 @@ class SerialOpenAllocationTest(unittest.TestCase):
             }
             for name, body in mutants.items():
                 self.assertNotEqual(body, actual, name)
-                self.assertNotEqual(self.run_variant(PREFIX, body, MAIN, td).returncode, 0, name)
+                self.assertNotEqual(self.run_variant(PREFIX + helper, body, MAIN, td).returncode, 0, name)
 
     def test_actual_serial_close_ordering_and_mutant(self):
         text = SOURCE.read_text()
@@ -526,6 +539,7 @@ class SerialOpenAllocationTest(unittest.TestCase):
             function(text, 'static bool is_dt_active(')
             + function(text, 'static bool dequeue_dt(')
             + function(text, 'static void cancel_queued_dt(')
+            + function(text, 'static SERDPort *serd_port_for_dce(')
         )
         actual = function(text, 'int16 SerialClose(')
         with tempfile.TemporaryDirectory() as td:
@@ -553,6 +567,7 @@ class SerialOpenAllocationTest(unittest.TestCase):
             + function(serial_text, 'static bool dequeue_dt(')
             + function(serial_text, 'static void cancel_queued_dt(')
             + function(serial_text, 'static void enqueue_dt(')
+            + function(serial_text, 'static SERDPort *serd_port_for_dce(')
             + function(serial_text, 'int16 SerialOpen(')
             + function(serial_text, 'int16 SerialPrimeIn(')
             + function(serial_text, 'int16 SerialPrimeOut(')

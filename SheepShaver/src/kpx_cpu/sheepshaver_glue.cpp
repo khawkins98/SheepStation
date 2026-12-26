@@ -143,6 +143,7 @@ static void ns_pcdiag_fault_prepare(uint32 sp);
 #include "name_registry.h"
 #include "serial.h"
 #include "ether.h"
+#include "ether_defs.h"
 #include "timer.h"
 #include "ns_icount.h"   /* #1951: per-vector ICOUNT= field in the opcode-harness REGDUMP */
 
@@ -16351,16 +16352,32 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 		TerminateStreamModule();
 		break;
 	case NATIVE_ETHER_OPEN:
+#if defined(USE_ETHER_FULL_DRIVER) || SIZEOF_VOID_P != 4
+		gpr(3) = MAC_ENXIO;
+#else
 		gpr(3) = ether_open((queue_t *)gpr(3), (void *)gpr(4), gpr(5), gpr(6), (void*)gpr(7));
+#endif
 		break;
 	case NATIVE_ETHER_CLOSE:
+#if defined(USE_ETHER_FULL_DRIVER) || SIZEOF_VOID_P != 4
+		gpr(3) = MAC_ENXIO;
+#else
 		gpr(3) = ether_close((queue_t *)gpr(3), gpr(4), (void *)gpr(5));
+#endif
 		break;
 	case NATIVE_ETHER_WPUT:
+#if defined(USE_ETHER_FULL_DRIVER) || SIZEOF_VOID_P != 4
+		gpr(3) = MAC_ENXIO;
+#else
 		gpr(3) = ether_wput((queue_t *)gpr(3), (mblk_t *)gpr(4));
+#endif
 		break;
 	case NATIVE_ETHER_RSRV:
+#if defined(USE_ETHER_FULL_DRIVER) || SIZEOF_VOID_P != 4
+		gpr(3) = MAC_ENXIO;
+#else
 		gpr(3) = ether_rsrv((queue_t *)gpr(3));
+#endif
 		break;
 	case NATIVE_NQD_SYNC_HOOK:
 		gpr(3) = NQD_sync_hook_ctx(gpr(3), ns_guest_msr_ppc()) ? 1u : 0u;

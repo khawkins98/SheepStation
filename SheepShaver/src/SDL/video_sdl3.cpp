@@ -6460,7 +6460,11 @@ void video_set_palette(void)
 {
 	monitor_desc * monitor = VideoMonitors[0];
 	int n_colors = palette_size(monitor->get_current_mode().viAppleMode);
-	uint8 pal[256 * 3];
+	if (n_colors < 1)
+		n_colors = 1;
+	else if (n_colors > 256)
+		n_colors = 256;
+	uint8 pal[256 * 3] = {};
 	for (int c = 0; c < n_colors; c++) {
 		pal[c*3 + 0] = mac_pal[c].red;
 		pal[c*3 + 1] = mac_pal[c].green;
@@ -6472,7 +6476,11 @@ void video_set_palette(void)
 void video_set_gamma(int n_colors)
 {
 	monitor_desc * monitor = VideoMonitors[0];
-	uint8 gamma[256 * 3];
+	if (n_colors < 1)
+		n_colors = 1;
+	else if (n_colors > 256)
+		n_colors = 256;
+	uint8 gamma[256 * 3] = {};
 	for (int c = 0; c < n_colors; c++) {
 		gamma[c*3 + 0] = mac_gamma[c].red;
 		gamma[c*3 + 1] = mac_gamma[c].green;
@@ -6484,7 +6492,13 @@ void video_set_gamma(int n_colors)
 	
 void SDL_monitor_desc::set_palette(uint8 *pal, int num_in)
 {
-	
+	if (!pal)
+		return;
+	if (num_in < 1)
+		num_in = 1;
+	else if (num_in > 256)
+		num_in = 256;
+
 	const VIDEO_MODE &mode = get_current_mode();
 	
 	LOCK_PALETTE;
@@ -6499,7 +6513,7 @@ void SDL_monitor_desc::set_palette(uint8 *pal, int num_in)
 	
 	SDL_Color *p = sdl_palette->colors;
 	for (int i=0; i<num_out; i++) {
-		int c = (stretch ? (i * num_in) / num_out : i);
+		int c = (stretch ? (i * num_in) / num_out : (i % num_in));
 		p->r = pal[c*3 + 0] * 0x0101;
 		p->g = pal[c*3 + 1] * 0x0101;
 		p->b = pal[c*3 + 2] * 0x0101;
@@ -6509,7 +6523,7 @@ void SDL_monitor_desc::set_palette(uint8 *pal, int num_in)
 	// Recalculate pixel color expansion map
 	if (!IsDirectMode(mode)) {
 		for (int i=0; i<256; i++) {
-			int c = i & (num_in-1); // If there are less than 256 colors, we repeat the first entries (this makes color expansion easier)
+			int c = i % num_in; // If there are less than 256 colors, we repeat the first entries (this makes color expansion easier)
 			ExpandMap[i] = SDL_MapRGB(SDL_GetPixelFormatDetails(drv->s->format), NULL, pal[c*3+0], pal[c*3+1], pal[c*3+2]);
 		}
 
