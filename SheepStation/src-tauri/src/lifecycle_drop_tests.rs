@@ -155,12 +155,76 @@ fn write_manifest(library: &Path, profiles: &[VmProfile]) {
     fs::write(library.join("vms.json"), json).expect("write vms.json");
 }
 
+fn make_in_memory_native_profile(id: &str, name: &str, boot_role: &str) -> VmProfile {
+    VmProfile {
+        id: id.to_string(),
+        name: name.to_string(),
+        rom_path: String::new(),
+        rom_override: None,
+        media_rom: None,
+        ram_mb: 256,
+        disk_paths: Vec::new(),
+        cd_path: String::new(),
+        screen: "win/640/480".to_string(),
+        shared_disk_warning: None,
+        os_version: None,
+        os_target: Some("macos922".to_string()),
+        machine_target: "newworld".to_string(),
+        ati_graphics: false,
+        graphics_adapter: None,
+        graphics_choice_remembered: false,
+        r100_graphics: false,
+        graphics_policy_version: 1,
+        graphics_adapter_screens: std::collections::BTreeMap::new(),
+        seamless: false,
+        microphone_enabled: false,
+        microphone_device: None,
+        camera_enabled: false,
+        camera_device: None,
+        allow_mcp_automation: false,
+        hosted_opengl: false,
+        host_3d_backend: None,
+        disk_transfer_mode: None,
+        auto_confirm_repair: None,
+        printer_open_preview: None,
+        guest_virtual_memory: None,
+        system_architecture: None,
+        machine_type: None,
+        newclassic_snapshot: None,
+        description: None,
+        created_at: Some("2026-12-26T00:00:00Z".to_string()),
+        last_booted: None,
+        last_modified: Some("2026-12-26T00:00:00Z".to_string()),
+        installer_partition: None,
+        installed_partition: None,
+        active_boot_partition: None,
+        storage_topology: Some(vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1.to_string()),
+        installer_media: Some("/external/read-only-installer.iso".to_string()),
+        system_disk: None,
+        runtime_optical_media: None,
+        exchange_disk: None,
+        exchange_disk_kind: None,
+        exchange_disk_import: None,
+        newworld_boot_role: Some(boot_role.to_string()),
+        newworld_boot_detail: None,
+        system_disk_import: None,
+        system_disk_format: None,
+        unclassic: None,
+        system_disk_bytes: None,
+        startup_sound: None,
+        startup_sound_name: None,
+        writable_volumes: Vec::new(),
+        native_nvram_device: None,
+        native_nvram_disabled: false,
+        guest_tools_seen: None,
+        guest_tools_installed: None,
+        guest_tools_prompt_dismissed: false,
+        console_transport: None,
+    }
+}
+
 fn sample_profile(id: &str, name: &str) -> VmProfile {
-    let mut profile = vm::test_fixtures::small_native_profile();
-    profile.id = id.to_string();
-    profile.name = name.to_string();
-    profile.machine_target = "newworld".to_string();
-    profile
+    make_in_memory_native_profile(id, name, vm::NEWWORLD_BOOT_INSTALLER)
 }
 
 fn sample_volume(
@@ -656,9 +720,11 @@ fn retire_startup_disc_paused_before_checked_rpc_guards_run_id_and_media_swap() 
         fs::write(&startup_disc, b"wizard-disc").expect("startup disc");
         fs::write(&ordinary_disc, b"ordinary-disc").expect("ordinary disc");
 
-        let mut profile = vm::test_fixtures::installed_native_profile();
-        profile.id = vm_id.to_string();
-        profile.name = "GT Race".to_string();
+        let mut profile = make_in_memory_native_profile(
+            vm_id,
+            "GT Race",
+            vm::NEWWORLD_BOOT_INSTALLED,
+        );
         profile.runtime_optical_media = Some(startup_disc.to_string_lossy().into_owned());
         write_manifest(&library, &[profile]);
         fs::write(
