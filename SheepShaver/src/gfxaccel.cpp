@@ -13,6 +13,7 @@
 #include "sysdeps.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,7 +46,7 @@ namespace {
 // Tiny 1-pixel borders and 2x16 Platinum bevels stay in guest QuickDraw so
 // Finder avoids per-small-rect NativeOp transitions while medium/large fills,
 // window backgrounds, scrolls, and equivalence cases (>= 8x8) accelerate.
-constexpr uint64_t kMinAccelPixels = 64u;
+constexpr uint64_t kMinAccelPixels = kNQDMinAccelPixels;
 
 // Size of the accl_params prefix needed by both BitBlt and FillRect hooks
 // (covers up through solid-pattern word 0x284 -> 0x288 bytes).
@@ -122,6 +123,7 @@ struct NqdAccelStats {
 	uint64_t fb_geometry;
 	uint64_t fb_xlate;
 	uint64_t fb_forced;
+	NQDShapeDeclineProfile shape_declines;
 
 	uint64_t sync_calls_host;
 	uint32_t resident_inactive_snapshot;
@@ -265,6 +267,20 @@ static void nqd_2d_exit_report(void)
 	        (unsigned long long)s_stats.sync_calls_host,
 	        (unsigned)s_stats.resident_sync_snapshot,
 	        (unsigned)s_stats.resident_inactive_snapshot);
+	fprintf(stderr,
+	        "[SHEEPSTATION-QD2D] shape_declines "
+	        "fillrect={count:%llu,pixels:%llu,ns:%llu} "
+	        "bitblt={count:%llu,pixels:%llu,ns:%llu} "
+	        "other={count:%llu,pixels:%llu,ns:%llu}\n",
+	        (unsigned long long)s_stats.shape_declines.fillrect.count,
+	        (unsigned long long)s_stats.shape_declines.fillrect.pixels,
+	        (unsigned long long)s_stats.shape_declines.fillrect.time_ns,
+	        (unsigned long long)s_stats.shape_declines.bitblt.count,
+	        (unsigned long long)s_stats.shape_declines.bitblt.pixels,
+	        (unsigned long long)s_stats.shape_declines.bitblt.time_ns,
+	        (unsigned long long)s_stats.shape_declines.other.count,
+	        (unsigned long long)s_stats.shape_declines.other.pixels,
+	        (unsigned long long)s_stats.shape_declines.other.time_ns);
 	fflush(stderr);
 }
 
@@ -999,6 +1015,18 @@ static void nqd_guest_ram_window(uint32_t *out_base, uint32_t *out_size)
 	}
 }
 
+static NqdRejectReason reject_from_policy(NQDDeclineClass cls)
+{
+	switch (cls) {
+	case NQD_DECLINE_DEPTH:    return NQD_REJECT_DEPTH;
+	case NQD_DECLINE_SHAPE:    return NQD_REJECT_SHAPE;
+	case NQD_DECLINE_TRANSFER: return NQD_REJECT_TRANSFER;
+	case NQD_DECLINE_GEOMETRY: return NQD_REJECT_GEOMETRY;
+	case NQD_DECLINE_SMALL:    return NQD_REJECT_SMALL;
+	default:                   return NQD_REJECT_NONE;
+	}
+}
+
 static NqdRejectReason parse_fill_operation(uint32_t p, uint32_t msr,
                                             ParsedFillOperation *out)
 {
@@ -1013,18 +1041,9 @@ static NqdRejectReason parse_fill_operation(uint32_t p, uint32_t msr,
 	const uint32_t dst_pixel_size = read_be32(pb + acclDestPixelSize);
 	const uint32_t dst_cmp_count = read_be32(pb + acclDestCmpCount);
 	const uint32_t dst_cmp_size = read_be32(pb + acclDestCmpSize);
-	if (dst_pixel_size != 32u || dst_pixel_type != 16u ||
-	    (dst_cmp_count != 3u && dst_cmp_count != 4u) || dst_cmp_size != 8u)
-		return NQD_REJECT_DEPTH;
-
 	const uint32_t solid_pat = read_be32(pb + 0x284u);
-	if (solid_pat == 0)
-		return NQD_REJECT_SHAPE;
-
 	const uint32_t transfer_mode = read_be32(pb + acclTransferMode);
 	const uint32_t pen_mode = read_be32(pb + acclPenMode);
-	if (transfer_mode != 8u || (pen_mode != 8u && pen_mode != 12u))
-		return NQD_REJECT_TRANSFER;
 
 	const int32_t dst_top = read_be16s(pb + acclDestRect + 0u);
 	const int32_t dst_left = read_be16s(pb + acclDestRect + 2u);
@@ -1035,12 +1054,12 @@ static NqdRejectReason parse_fill_operation(uint32_t p, uint32_t msr,
 
 	const int32_t width = dst_right - dst_left;
 	const int32_t height = dst_bottom - dst_top;
-	if (width <= 0 || height <= 0)
-		return NQD_REJECT_GEOMETRY;
-
-	out->pixels = (uint64_t)(uint32_t)width * (uint64_t)(uint32_t)height;
-	if (out->pixels < kMinAccelPixels)
-		return NQD_REJECT_SMALL;
+	const NQDDeclineClass policy = NQDClassifyFillRectPolicy(
+		dst_pixel_type, dst_pixel_size, dst_cmp_count, dst_cmp_size,
+		solid_pat, transfer_mode, pen_mode, width, height,
+		&out->pixels, kMinAccelPixels);
+	if (policy != NQD_DECLINE_NONE)
+		return reject_from_policy(policy);
 
 	const uint32_t dst_base = read_be32(pb + acclDestBaseAddr);
 	const int32_t dst_row_bytes = (int32_t)read_be32(pb + acclDestRowBytes);
@@ -1113,24 +1132,12 @@ static NqdRejectReason parse_bitblt_operation(uint32_t p, uint32_t msr,
 	const uint32_t dst_pixel_size = read_be32(pb + acclDestPixelSize);
 	const uint32_t dst_cmp_count = read_be32(pb + acclDestCmpCount);
 	const uint32_t dst_cmp_size = read_be32(pb + acclDestCmpSize);
-	if (src_pixel_size != 32u || dst_pixel_size != 32u ||
-	    src_pixel_type != 16u || dst_pixel_type != 16u ||
-	    (src_cmp_count != 3u && src_cmp_count != 4u) ||
-	    src_cmp_count != dst_cmp_count ||
-	    src_cmp_size != 8u || dst_cmp_size != 8u)
-		return NQD_REJECT_DEPTH;
-
 	const bool simple_shape =
 		read_be32(pb + 0x018u) == 0u &&
 		read_be32(pb + 0x128u) == 0u &&
 		read_be32(pb + 0x130u) == 0u;
 	const int32_t route_count = (int32_t)read_be32(pb + 0x15cu);
-	if (!simple_shape || route_count <= 0)
-		return NQD_REJECT_SHAPE;
-
 	const int32_t transfer_mode = (int32_t)read_be32(pb + acclTransferMode);
-	if (transfer_mode != 0)
-		return NQD_REJECT_TRANSFER;
 
 	const int32_t src_top = read_be16s(pb + acclSrcRect + 0u);
 	const int32_t src_left = read_be16s(pb + acclSrcRect + 2u);
@@ -1145,14 +1152,13 @@ static NqdRejectReason parse_bitblt_operation(uint32_t p, uint32_t msr,
 	const int32_t src_h = src_bottom - src_top;
 	const int32_t dst_w = dst_right - dst_left;
 	const int32_t dst_h = dst_bottom - dst_top;
-	if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0)
-		return NQD_REJECT_GEOMETRY;
-	if (src_w != dst_w || src_h != dst_h)
-		return NQD_REJECT_TRANSFER; // stretched/shrunk CopyBits stays on stock QD
-
-	out->pixels = (uint64_t)(uint32_t)dst_w * (uint64_t)(uint32_t)dst_h;
-	if (out->pixels < kMinAccelPixels)
-		return NQD_REJECT_SMALL;
+	const NQDDeclineClass policy = NQDClassifyBitBltPolicy(
+		src_pixel_type, src_pixel_size, src_cmp_count, src_cmp_size,
+		dst_pixel_type, dst_pixel_size, dst_cmp_count, dst_cmp_size,
+		simple_shape, route_count, transfer_mode,
+		src_w, src_h, dst_w, dst_h, &out->pixels, kMinAccelPixels);
+	if (policy != NQD_DECLINE_NONE)
+		return reject_from_policy(policy);
 
 	const int32_t src_bnd_top = read_be16s(pb + acclSrcBoundsRect + 0u);
 	const int32_t src_bnd_left = read_be16s(pb + acclSrcBoundsRect + 2u);
@@ -1397,14 +1403,19 @@ bool NQD_sync_hook_ctx(uint32, uint32)
 
 bool NQD_unknown_hook_ctx(uint32, uint32)
 {
+	const auto t0 = std::chrono::steady_clock::now();
 	++s_stats.attempts_total;
 	++s_stats.attempts_other;
 	++s_stats.fb_complex_shape;
+	const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
+		std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+	NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_OTHER, 0u, elapsed_ns);
 	return false;
 }
 
 bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 {
+	const auto t0 = std::chrono::steady_clock::now();
 	++s_stats.attempts_total;
 	++s_stats.attempts_fillrect;
 	snapshot_resident_counters();
@@ -1419,6 +1430,12 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 		why = check_fill_host_eligibility(msr, true, &op);
 	if (why != NQD_REJECT_NONE) {
 		record_reject(why);
+		if (why == NQD_REJECT_SHAPE) {
+			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
+				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_FILLRECT,
+			                      op.pixels, elapsed_ns);
+		}
 		return false;
 	}
 	if (nqd_force_fallback_mode() == NQD_FORCE_FALLBACK_HOOK) {
@@ -1438,6 +1455,7 @@ bool NQD_fillrect_hook_ctx(uint32 p, uint32 msr)
 
 bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 {
+	const auto t0 = std::chrono::steady_clock::now();
 	const uint64_t expected_mode_gen = s_pending_fill_mode_gen;
 	s_pending_fill_mode_gen = 0;
 
@@ -1445,6 +1463,12 @@ bool NQD_fillrect_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 	const NqdRejectReason parse_why = parse_fill_operation(p, msr, &op);
 	if (parse_why != NQD_REJECT_NONE) {
 		record_reject(parse_why);
+		if (parse_why == NQD_REJECT_SHAPE) {
+			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
+				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_FILLRECT,
+			                      op.pixels, elapsed_ns);
+		}
 		++s_stats.draw_fallbacks;
 		return false;
 	}
@@ -1508,6 +1532,7 @@ bool NQD_invrect_ctx(uint32, uint32)
 
 bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 {
+	const auto t0 = std::chrono::steady_clock::now();
 	++s_stats.attempts_total;
 	++s_stats.attempts_bitblt;
 	snapshot_resident_counters();
@@ -1522,6 +1547,12 @@ bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 		why = check_bitblt_host_eligibility(msr, true, &op);
 	if (why != NQD_REJECT_NONE) {
 		record_reject(why);
+		if (why == NQD_REJECT_SHAPE) {
+			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
+				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_BITBLT,
+			                      op.pixels, elapsed_ns);
+		}
 		return false;
 	}
 	if (nqd_force_fallback_mode() == NQD_FORCE_FALLBACK_HOOK) {
@@ -1541,6 +1572,7 @@ bool NQD_bitblt_hook_ctx(uint32 p, uint32 msr)
 
 bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 {
+	const auto t0 = std::chrono::steady_clock::now();
 	const uint64_t expected_mode_gen = s_pending_bitblt_mode_gen;
 	s_pending_bitblt_mode_gen = 0;
 
@@ -1548,6 +1580,12 @@ bool NQD_bitblt_ctx(uint32 p, uint32 msr, NqdGuestFallbackRegs *fb_out)
 	const NqdRejectReason parse_why = parse_bitblt_operation(p, msr, &op);
 	if (parse_why != NQD_REJECT_NONE) {
 		record_reject(parse_why);
+		if (parse_why == NQD_REJECT_SHAPE) {
+			const uint64_t elapsed_ns = (uint64_t)std::chrono::duration_cast<
+				std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+			NQDRecordShapeDecline(&s_stats.shape_declines, NQD_SHAPE_OP_BITBLT,
+			                      op.pixels, elapsed_ns);
+		}
 		++s_stats.draw_fallbacks;
 		return false;
 	}

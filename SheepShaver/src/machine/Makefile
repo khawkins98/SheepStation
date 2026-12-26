@@ -781,9 +781,12 @@ test_ati_pm4_fog: tests/test_ati_pm4_fog.mm ati_pm4_host_renderer.cpp \
 
 test_dev_ati_rage128_probe: tests/test_dev_ati_rage128_probe.cpp \
                             dev_ati_rage128_probe.cpp \
+                            ati_pm4_host_renderer.cpp \
+                            ../dummy/ati_pm4_host_platform_dummy.cpp \
                             ../include/dev_ati_rage128_probe.h \
+                            ../include/ati_pm4_host_renderer.h \
                             ../include/ati_r128_2d.h
-	$(call link_with_deps,,tests/test_dev_ati_rage128_probe.cpp dev_ati_rage128_probe.cpp)
+	$(call link_with_deps,,tests/test_dev_ati_rage128_probe.cpp dev_ati_rage128_probe.cpp ati_pm4_host_renderer.cpp ../dummy/ati_pm4_host_platform_dummy.cpp)
 
 # Host-only presentation adapter for the measured 800x600x16 native ATI mode.
 test_ati_scanout: tests/test_ati_scanout.cpp ../include/ati_scanout.h

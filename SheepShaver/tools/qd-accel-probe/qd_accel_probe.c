@@ -1079,6 +1079,422 @@ static Boolean run_suite_8_boundary_geometry(WindowPtr win, GWorldPtr med_gw,
     return guard_clean;
 }
 
+static void digest_subrect_32(const uint8_t *fb_base, uint32_t stride,
+                              int win_scr_x, int win_scr_y,
+                              const Rect *r,
+                              uint64_t *out_rgb24, uint64_t *out_raw32)
+{
+    uint64_t h_rgb = 14695981039346656037ULL;
+    uint64_t h_raw = 14695981039346656037ULL;
+    int x, y;
+
+    for (y = r->top; y < r->bottom; ++y) {
+        const uint32_t *row = (const uint32_t *)(
+            fb_base + (uint32_t)(win_scr_y + y) * stride +
+            (uint32_t)win_scr_x * 4u);
+        for (x = r->left; x < r->right; ++x) {
+            uint32_t raw = row[x];
+            h_rgb = fnv1a_u32(h_rgb, raw & 0x00FFFFFFu);
+            h_raw = fnv1a_u32(h_raw, raw);
+        }
+    }
+    *out_rgb24 = h_rgb;
+    *out_raw32 = h_raw;
+}
+
+static uint64_t digest_buffer_16(const uint8_t *base, uint32_t stride, int w, int h)
+{
+    uint64_t h16 = 14695981039346656037ULL;
+    int x, y;
+
+    for (y = 0; y < h; ++y) {
+        const uint8_t *rp = base + (uint32_t)y * stride;
+        for (x = 0; x < w; ++x) {
+            const uint8_t *p = rp + (uint32_t)x * 2u;
+            uint32_t v = ((uint32_t)p[0] << 8) | (uint32_t)p[1];
+            h16 = fnv1a_u32(h16, v);
+        }
+    }
+    return h16;
+}
+
+typedef struct ThresholdDigests {
+    uint64_t px63_rgb24;
+    uint64_t px63_raw32;
+    uint64_t px64_rgb24;
+    uint64_t px64_raw32;
+    uint64_t px65_rgb24;
+    uint64_t px65_raw32;
+} ThresholdDigests;
+
+/*
+ * Suite 9: Exact 63, 64, and 65 pixel threshold coverage for both eligible
+ *          32-bit solid fills (PaintRect/EraseRect) and simple 32-bit srcCopy
+ *          CopyBits (RAM->Screen and Screen->Screen), verifying untouched
+ *          per-tile sentinel borders and exact raw32 + rgb24 digests.
+ */
+static Boolean run_suite_9_threshold_63_64_65(WindowPtr win, GWorldPtr med_gw,
+                                              const uint8_t *fb_base, uint32_t stride,
+                                              int win_scr_x, int win_scr_y,
+                                              Rect *inner, ThresholdDigests *out)
+{
+    static const struct {
+        short w;
+        short h;
+        short w2;
+        short h2;
+        short tile_x;
+        uint32_t fill_rgb;
+        uint32_t erase_rgb;
+    } kAreas[3] = {
+        { 9,  7,  7,  9,  24, 0x00C83040u, 0x0030A860u }, /* 63 px (< 64: decline small) */
+        { 8,  8, 16,  4, 176, 0x003060D0u, 0x00D89028u }, /* 64 px (== 64: admit accel)  */
+        {13,  5,  5, 13, 328, 0x009040C8u, 0x0028B8A8u }  /* 65 px (> 64: admit accel)   */
+    };
+    static const uint32_t kTileBorderRgb = 0x00523874u;
+    PixMapHandle src_pm = GetGWorldPixMap(med_gw);
+    BitMap *win_bits = &((GrafPtr)win)->portBits;
+    RGBColor white = {0xFFFF, 0xFFFF, 0xFFFF};
+    RGBColor black = {0x0000, 0x0000, 0x0000};
+    RGBColor fg, bg;
+    Boolean ok = true;
+    unsigned a;
+
+    memset(out, 0, sizeof *out);
+    seed_gworld_32(med_gw, kMedOffW, kMedOffH, 0x00636465u);
+    PenNormal();
+    ClipRect(inner);
+
+    for (a = 0u; a < 3u; ++a) {
+        short tx = kAreas[a].tile_x;
+        short ty = 24;
+        short tw = 140;
+        short th = 72;
+        Rect tile = {ty, tx, (short)(ty + th), (short)(tx + tw)};
+        /* Four sub-rects inside tile with >= 4 px sentinel border around all edges:
+         *  1. PaintRect (w x h)
+         *  2. EraseRect (w2 x h2)
+         *  3. RAM->Screen srcCopy (w x h)
+         *  4. Screen->Screen srcCopy (w2 x h2) */
+        Rect r_fill = {(short)(ty + 8), (short)(tx + 8),
+                       (short)(ty + 8 + kAreas[a].h), (short)(tx + 8 + kAreas[a].w)};
+        Rect r_erase = {(short)(ty + 8), (short)(tx + 36),
+                        (short)(ty + 8 + kAreas[a].h2), (short)(tx + 36 + kAreas[a].w2)};
+        Rect sr_ram = {4, 4, (short)(4 + kAreas[a].h), (short)(4 + kAreas[a].w)};
+        Rect dr_ram = {(short)(ty + 8), (short)(tx + 68),
+                       (short)(ty + 8 + kAreas[a].h), (short)(tx + 68 + kAreas[a].w)};
+        Rect dr_scr = {(short)(ty + 40), (short)(tx + 68),
+                       (short)(ty + 40 + kAreas[a].h2), (short)(tx + 40 + kAreas[a].w2)};
+        Rect sr_scr = {(short)(ty + 8), (short)(tx + 36),
+                       (short)(ty + 8 + kAreas[a].h2), (short)(tx + 36 + kAreas[a].w2)};
+        uint64_t rgb_h = 0ULL, raw_h = 0ULL;
+        int x, y;
+
+        rgb_from_u24(kTileBorderRgb, &fg);
+        RGBForeColor(&fg);
+        PaintRect(&tile);
+
+        rgb_from_u24(kAreas[a].fill_rgb, &fg);
+        RGBForeColor(&fg);
+        PaintRect(&r_fill);
+
+        rgb_from_u24(kAreas[a].erase_rgb, &bg);
+        RGBBackColor(&bg);
+        EraseRect(&r_erase);
+
+        RGBForeColor(&black);
+        RGBBackColor(&white);
+        CopyBits((BitMap *)*src_pm, win_bits, &sr_ram, &dr_ram, srcCopy, NULL);
+        CopyBits(win_bits, win_bits, &sr_scr, &dr_scr, srcCopy, NULL);
+
+        /* Verify 4-px outer border of each area tile stayed untouched. */
+        for (y = tile.top; y < tile.bottom; ++y) {
+            const uint32_t *row = (const uint32_t *)(
+                fb_base + (uint32_t)(win_scr_y + y) * stride +
+                (uint32_t)win_scr_x * 4u);
+            for (x = tile.left; x < tile.right; ++x) {
+                if (x < tile.left + 4 || x >= tile.right - 4 ||
+                    y < tile.top + 4 || y >= tile.bottom - 4) {
+                    if ((row[x] & 0x00FFFFFFu) != kTileBorderRgb) {
+                        ok = false;
+                    }
+                }
+            }
+        }
+
+        digest_subrect_32(fb_base, stride, win_scr_x, win_scr_y, &tile, &rgb_h, &raw_h);
+        if (a == 0u) {
+            out->px63_rgb24 = rgb_h;
+            out->px63_raw32 = raw_h;
+        } else if (a == 1u) {
+            out->px64_rgb24 = rgb_h;
+            out->px64_raw32 = raw_h;
+        } else {
+            out->px65_rgb24 = rgb_h;
+            out->px65_raw32 = raw_h;
+        }
+    }
+    return ok;
+}
+
+typedef struct XorCaseReceipt {
+    uint64_t first_rgb24;
+    uint64_t first_raw32;
+    Boolean changed_ok;
+    Boolean restored_ok;
+    Boolean clipped_ok;
+    Boolean border_ok;
+} XorCaseReceipt;
+
+typedef struct XorFallbackReceipts {
+    XorCaseReceipt xor32[2];
+    XorCaseReceipt xor16[2];
+} XorFallbackReceipts;
+
+/*
+ * Suite 10: Colored srcXor & notSrcXor fallback contracts at 32-bit and 16-bit
+ *           over white (checking 1st XOR result + exact restoration after 2nd
+ *           XOR, clipped edge, untouched border), plus clipped pattern fill.
+ */
+static Boolean run_suite_10_colored_xor_fallback(WindowPtr win,
+                                                 GWorldPtr med_gw,
+                                                 const uint8_t *fb_base, uint32_t stride,
+                                                 int win_scr_x, int win_scr_y,
+                                                 Rect *inner,
+                                                 XorFallbackReceipts *out)
+{
+    static const uint32_t kBorderRgb = 0x002A6F4Eu;
+    static const uint32_t kWhiteRgb = 0x00FFFFFFu;
+    static const struct {
+        short mode;
+        short tile_x;
+    } kModes[2] = {
+        { srcXor,     24 },
+        { notSrcXor, 120 }
+    };
+    CGrafPtr saved_port = NULL;
+    GDHandle saved_gd = NULL;
+    PixMapHandle src32_pm = GetGWorldPixMap(med_gw);
+    BitMap *win_bits = &((GrafPtr)win)->portBits;
+    RGBColor white = {0xFFFF, 0xFFFF, 0xFFFF};
+    RGBColor black = {0x0000, 0x0000, 0x0000};
+    RGBColor fg;
+    Boolean all_ok = true;
+    unsigned m;
+
+    memset(out, 0, sizeof *out);
+
+    /* Paint a vivid colored 32x24 source into med_gw (crimson, cyan, green). */
+    GetGWorld(&saved_port, &saved_gd);
+    SetGWorld(med_gw, NULL);
+    PenNormal();
+    {
+        Rect full_src = {0, 0, 24, 32};
+        Rect b1 = {0, 0, 24, 12};
+        Rect b2 = {0, 12, 24, 22};
+        Rect b3 = {0, 22, 24, 32};
+        ClipRect(&full_src);
+        rgb_from_u24(0x00E02040u, &fg); RGBForeColor(&fg); PaintRect(&b1);
+        rgb_from_u24(0x0020B0E0u, &fg); RGBForeColor(&fg); PaintRect(&b2);
+        rgb_from_u24(0x0040C030u, &fg); RGBForeColor(&fg); PaintRect(&b3);
+    }
+    SetGWorld(saved_port, saved_gd);
+    SetPort(win);
+    PenNormal();
+
+    /* 1. 32-bit on-screen colored srcXor and notSrcXor over white. */
+    for (m = 0u; m < 2u; ++m) {
+        short tx = kModes[m].tile_x;
+        short ty = 112;
+        Rect tile = {ty, tx, (short)(ty + 44), (short)(tx + 56)};
+        Rect white_box = {(short)(ty + 4), (short)(tx + 4),
+                          (short)(ty + 40), (short)(tx + 52)};
+        Rect dst_r = {(short)(ty + 10), (short)(tx + 10),
+                      (short)(ty + 34), (short)(tx + 42)}; /* 32x24 */
+        /* Clip off right 8 px and bottom 6 px of dst_r to exercise clipped edge. */
+        Rect clip_r = {(short)(ty + 4), (short)(tx + 4),
+                       (short)(ty + 28), (short)(tx + 34)};
+        Rect src_r = {0, 0, 24, 32};
+        uint64_t b_rgb = 0ULL, b_raw = 0ULL;
+        uint64_t f_rgb = 0ULL, f_raw = 0ULL;
+        uint64_t r_rgb = 0ULL, r_raw = 0ULL;
+        Boolean clipped_ok = true;
+        Boolean border_ok = true;
+        Boolean restored_ok = false;
+        Boolean changed_ok = false;
+        int x, y;
+
+        ClipRect(inner);
+        rgb_from_u24(kBorderRgb, &fg); RGBForeColor(&fg); PaintRect(&tile);
+        rgb_from_u24(kWhiteRgb, &fg); RGBForeColor(&fg); PaintRect(&white_box);
+        digest_subrect_32(fb_base, stride, win_scr_x, win_scr_y, &tile, &b_rgb, &b_raw);
+
+        /* 1st colored XOR over white with clipped right/bottom edge. */
+        ClipRect(&clip_r);
+        RGBForeColor(&black);
+        RGBBackColor(&white);
+        CopyBits((BitMap *)*src32_pm, win_bits, &src_r, &dst_r, kModes[m].mode, NULL);
+        digest_subrect_32(fb_base, stride, win_scr_x, win_scr_y, &tile, &f_rgb, &f_raw);
+        changed_ok = (f_rgb != b_rgb && f_raw != b_raw);
+
+        for (y = tile.top; y < tile.bottom; ++y) {
+            const uint32_t *row = (const uint32_t *)(
+                fb_base + (uint32_t)(win_scr_y + y) * stride +
+                (uint32_t)win_scr_x * 4u);
+            for (x = tile.left; x < tile.right; ++x) {
+                uint32_t px = row[x] & 0x00FFFFFFu;
+                if (x < white_box.left || x >= white_box.right ||
+                    y < white_box.top || y >= white_box.bottom) {
+                    if (px != kBorderRgb) border_ok = false;
+                } else if (x >= clip_r.right || y >= clip_r.bottom) {
+                    if (px != kWhiteRgb) clipped_ok = false;
+                }
+            }
+        }
+
+        /* 2nd colored XOR must restore every pixel back to exact pre-draw state. */
+        CopyBits((BitMap *)*src32_pm, win_bits, &src_r, &dst_r, kModes[m].mode, NULL);
+        digest_subrect_32(fb_base, stride, win_scr_x, win_scr_y, &tile, &r_rgb, &r_raw);
+        restored_ok = (r_rgb == b_rgb && r_raw == b_raw);
+
+        {
+            Boolean case_ok = changed_ok && restored_ok && clipped_ok && border_ok;
+            out->xor32[m].first_rgb24 = f_rgb;
+            out->xor32[m].first_raw32 = f_raw;
+            out->xor32[m].changed_ok = changed_ok;
+            out->xor32[m].restored_ok = restored_ok;
+            out->xor32[m].clipped_ok = clipped_ok;
+            out->xor32[m].border_ok = border_ok;
+            all_ok = all_ok && case_ok;
+        }
+    }
+
+    /* 2. 16-bit GWorld colored srcXor and notSrcXor over white. */
+    {
+        GWorldPtr gw16_src = NULL, gw16_dst = NULL;
+        Rect b_src16 = {0, 0, 24, 32};
+        Rect b_dst16 = {0, 0, 44, 56};
+        if (NewGWorld(&gw16_src, 16, &b_src16, NULL, NULL, 0) == noErr && gw16_src != NULL &&
+            NewGWorld(&gw16_dst, 16, &b_dst16, NULL, NULL, 0) == noErr && gw16_dst != NULL) {
+            PixMapHandle pm16_s = GetGWorldPixMap(gw16_src);
+            PixMapHandle pm16_d = GetGWorldPixMap(gw16_dst);
+            if (pm16_s != NULL && pm16_d != NULL && LockPixels(pm16_s) && LockPixels(pm16_d)) {
+                const uint8_t *d_base = (const uint8_t *)GetPixBaseAddr(pm16_d);
+                uint32_t d_stride = (uint32_t)((*pm16_d)->rowBytes & 0x3FFFu);
+                Rect s1 = {0, 0, 24, 12}, s2 = {0, 12, 24, 22}, s3 = {0, 22, 24, 32};
+                Rect white_box = {4, 4, 40, 52};
+                Rect dst_r = {10, 10, 34, 42};
+                Rect clip_r = {4, 4, 28, 34};
+
+                SetGWorld(gw16_src, NULL);
+                PenNormal();
+                ClipRect(&b_src16);
+                rgb_from_u24(0x00E02040u, &fg); RGBForeColor(&fg); PaintRect(&s1);
+                rgb_from_u24(0x0020B0E0u, &fg); RGBForeColor(&fg); PaintRect(&s2);
+                rgb_from_u24(0x0040C030u, &fg); RGBForeColor(&fg); PaintRect(&s3);
+
+                for (m = 0u; m < 2u; ++m) {
+                    uint64_t b16, f16, r16;
+                    uint16_t border_px16, white_px16;
+                    Boolean clipped_ok = true, border_ok = true;
+                    Boolean changed_ok = false, restored_ok = false;
+                    int x, y;
+
+                    SetGWorld(gw16_dst, NULL);
+                    PenNormal();
+                    ClipRect(&b_dst16);
+                    rgb_from_u24(kBorderRgb, &fg); RGBForeColor(&fg); PaintRect(&b_dst16);
+                    rgb_from_u24(kWhiteRgb, &fg); RGBForeColor(&fg); PaintRect(&white_box);
+                    border_px16 = (uint16_t)(((uint16_t)d_base[0] << 8) | d_base[1]);
+                    white_px16 = (uint16_t)(((uint16_t)d_base[4u * d_stride + 8u] << 8) |
+                                            d_base[4u * d_stride + 9u]);
+                    b16 = digest_buffer_16(d_base, d_stride, 56, 44);
+
+                    ClipRect(&clip_r);
+                    RGBForeColor(&black);
+                    RGBBackColor(&white);
+                    CopyBits((BitMap *)*pm16_s, (BitMap *)*pm16_d,
+                             &b_src16, &dst_r, kModes[m].mode, NULL);
+                    f16 = digest_buffer_16(d_base, d_stride, 56, 44);
+                    changed_ok = (f16 != b16);
+
+                    for (y = 0; y < 44; ++y) {
+                        const uint8_t *rp = d_base + (uint32_t)y * d_stride;
+                        for (x = 0; x < 56; ++x) {
+                            uint16_t px16 = (uint16_t)(((uint16_t)rp[x * 2] << 8) | rp[x * 2 + 1]);
+                            if (x < 4 || x >= 52 || y < 4 || y >= 40) {
+                                if (px16 != border_px16) border_ok = false;
+                            } else if (x >= clip_r.right || y >= clip_r.bottom) {
+                                if (px16 != white_px16) clipped_ok = false;
+                            }
+                        }
+                    }
+
+                    CopyBits((BitMap *)*pm16_s, (BitMap *)*pm16_d,
+                             &b_src16, &dst_r, kModes[m].mode, NULL);
+                    r16 = digest_buffer_16(d_base, d_stride, 56, 44);
+                    restored_ok = (r16 == b16);
+
+                    {
+                        Boolean case_ok = changed_ok && restored_ok && clipped_ok && border_ok;
+                        out->xor16[m].first_rgb24 = f16;
+                        out->xor16[m].changed_ok = changed_ok;
+                        out->xor16[m].restored_ok = restored_ok;
+                        out->xor16[m].clipped_ok = clipped_ok;
+                        out->xor16[m].border_ok = border_ok;
+                        all_ok = all_ok && case_ok;
+                    }
+                }
+            } else {
+                all_ok = false;
+            }
+        } else {
+            all_ok = false;
+        }
+        if (gw16_src != NULL) DisposeGWorld(gw16_src);
+        if (gw16_dst != NULL) DisposeGWorld(gw16_dst);
+    }
+
+    /* 3. Clipped pattern fill with untouched sentinel border (must decline shape). */
+    SetGWorld(saved_port, saved_gd);
+    SetPort(win);
+    PenNormal();
+    {
+        Rect pat_tile = {112, 216, 156, 272};
+        Rect pat_inner = {116, 220, 152, 268};
+        Rect pat_clip = {116, 220, 140, 250};
+        Rect pat_draw = {120, 224, 148, 264};
+        RGBColor bg;
+        int x, y;
+
+        ClipRect(inner);
+        rgb_from_u24(kBorderRgb, &fg); RGBForeColor(&fg); PaintRect(&pat_tile);
+        rgb_from_u24(kWhiteRgb, &fg); RGBForeColor(&fg); PaintRect(&pat_inner);
+        ClipRect(&pat_clip);
+        rgb_from_u24(0x001848A8u, &fg); RGBForeColor(&fg);
+        rgb_from_u24(0x00E8C030u, &bg); RGBBackColor(&bg);
+        FillRect(&pat_draw, &qd.gray);
+
+        for (y = pat_tile.top; y < pat_tile.bottom; ++y) {
+            const uint32_t *row = (const uint32_t *)(
+                fb_base + (uint32_t)(win_scr_y + y) * stride +
+                (uint32_t)win_scr_x * 4u);
+            for (x = pat_tile.left; x < pat_tile.right; ++x) {
+                uint32_t px = row[x] & 0x00FFFFFFu;
+                if (x < pat_inner.left || x >= pat_inner.right ||
+                    y < pat_inner.top || y >= pat_inner.bottom) {
+                    if (px != kBorderRgb) all_ok = false;
+                } else if (x >= pat_clip.right || y >= pat_clip.bottom) {
+                    if (px != kWhiteRgb) all_ok = false;
+                }
+            }
+        }
+    }
+
+    ClipRect(inner);
+    return all_ok;
+}
+
 static Boolean commit_stage_digest(TbLog *log, long jpos, const char *tag,
                                    const uint8_t *fb_base, uint32_t stride,
                                    int win_scr_x, int win_scr_y,
@@ -1122,6 +1538,8 @@ int main(void)
     CanvasDigest digest, mutated_rgb, mutated_pad, restored;
     uint64_t odd_rgb = 0ULL, odd_raw = 0ULL;
     uint64_t off_rgb = 0ULL, off_raw = 0ULL;
+    ThresholdDigests thresh_digests;
+    XorFallbackReceipts xor_receipts;
     long jpos = 0;
     Boolean all_ok = true;
     unsigned rc = 0u;
@@ -1304,6 +1722,59 @@ int main(void)
         all_ok = commit_stage_digest(&log, jpos, "SUITE_8_BOUNDARY_GEOMETRY", fb_base, stride, win_scr_x, win_scr_y, geo_ok) && all_ok;
     }
 
+    if (!tb_journal_begin(&log, "SUITE_9_THRESHOLD_63_64_65", &jpos)) { rc = 19u; ShowCursor(); goto out; }
+    {
+        Boolean t_ok = run_suite_9_threshold_63_64_65(
+            win, med_gw, fb_base, stride, win_scr_x, win_scr_y, &inner_rect, &thresh_digests);
+        all_ok = commit_stage_digest(&log, jpos, "SUITE_9_THRESHOLD_63_64_65", fb_base, stride, win_scr_x, win_scr_y, t_ok) && all_ok;
+    }
+
+    if (!tb_journal_begin(&log, "SUITE_10_COLORED_XOR_FALLBACK", &jpos)) { rc = 20u; ShowCursor(); goto out; }
+    {
+        Boolean x_ok = run_suite_10_colored_xor_fallback(
+            win, med_gw, fb_base, stride, win_scr_x, win_scr_y, &inner_rect, &xor_receipts);
+        all_ok = commit_stage_digest(&log, jpos, "SUITE_10_COLORED_XOR_FALLBACK", fb_base, stride, win_scr_x, win_scr_y, x_ok) && all_ok;
+    }
+    {
+        static const char *const kTag32[2] = { "XOR32_SRCXOR", "XOR32_NOTSRCXOR" };
+        static const char *const kTag16[2] = { "XOR16_SRCXOR", "XOR16_NOTSRCXOR" };
+        unsigned m;
+        for (m = 0u; m < 2u; ++m) {
+            Boolean ok32 = xor_receipts.xor32[m].changed_ok &&
+                           xor_receipts.xor32[m].restored_ok &&
+                           xor_receipts.xor32[m].clipped_ok &&
+                           xor_receipts.xor32[m].border_ok;
+            tb_log_line(&log,
+                        "%s %s first_rgb24=0x%08lx%08lx first_raw32=0x%08lx%08lx "
+                        "restored=%d clipped_ok=%d border_ok=%d",
+                        ok32 ? "PASS" : "FAIL",
+                        kTag32[m],
+                        (unsigned long)(xor_receipts.xor32[m].first_rgb24 >> 32),
+                        (unsigned long)(xor_receipts.xor32[m].first_rgb24 & 0xffffffffu),
+                        (unsigned long)(xor_receipts.xor32[m].first_raw32 >> 32),
+                        (unsigned long)(xor_receipts.xor32[m].first_raw32 & 0xffffffffu),
+                        (int)xor_receipts.xor32[m].restored_ok,
+                        (int)xor_receipts.xor32[m].clipped_ok,
+                        (int)xor_receipts.xor32[m].border_ok);
+        }
+        for (m = 0u; m < 2u; ++m) {
+            Boolean ok16 = xor_receipts.xor16[m].changed_ok &&
+                           xor_receipts.xor16[m].restored_ok &&
+                           xor_receipts.xor16[m].clipped_ok &&
+                           xor_receipts.xor16[m].border_ok;
+            tb_log_line(&log,
+                        "%s %s first_fnv16=0x%08lx%08lx "
+                        "restored=%d clipped_ok=%d border_ok=%d",
+                        ok16 ? "PASS" : "FAIL",
+                        kTag16[m],
+                        (unsigned long)(xor_receipts.xor16[m].first_rgb24 >> 32),
+                        (unsigned long)(xor_receipts.xor16[m].first_rgb24 & 0xffffffffu),
+                        (int)xor_receipts.xor16[m].restored_ok,
+                        (int)xor_receipts.xor16[m].clipped_ok,
+                        (int)xor_receipts.xor16[m].border_ok);
+        }
+    }
+
     digest_window_pixels(fb_base, stride, win_scr_x, win_scr_y, &digest);
 
     /* Mandatory 1-pixel mismatch negative control (both RGB24 bit and raw32 pad MSB bit). */
@@ -1370,6 +1841,23 @@ int main(void)
                 (unsigned long)(odd_rgb & 0xffffffffu),
                 (unsigned long)(odd_raw >> 32),
                 (unsigned long)(odd_raw & 0xffffffffu));
+
+    tb_log_line(&log,
+                "THRESHOLD_63_64_65_DIGEST px63_rgb24=0x%08lx%08lx px63_raw32=0x%08lx%08lx "
+                "px64_rgb24=0x%08lx%08lx px64_raw32=0x%08lx%08lx "
+                "px65_rgb24=0x%08lx%08lx px65_raw32=0x%08lx%08lx",
+                (unsigned long)(thresh_digests.px63_rgb24 >> 32),
+                (unsigned long)(thresh_digests.px63_rgb24 & 0xffffffffu),
+                (unsigned long)(thresh_digests.px63_raw32 >> 32),
+                (unsigned long)(thresh_digests.px63_raw32 & 0xffffffffu),
+                (unsigned long)(thresh_digests.px64_rgb24 >> 32),
+                (unsigned long)(thresh_digests.px64_rgb24 & 0xffffffffu),
+                (unsigned long)(thresh_digests.px64_raw32 >> 32),
+                (unsigned long)(thresh_digests.px64_raw32 & 0xffffffffu),
+                (unsigned long)(thresh_digests.px65_rgb24 >> 32),
+                (unsigned long)(thresh_digests.px65_rgb24 & 0xffffffffu),
+                (unsigned long)(thresh_digests.px65_raw32 >> 32),
+                (unsigned long)(thresh_digests.px65_raw32 & 0xffffffffu));
 
     tb_log_line(&log,
                 "OFFSCREEN_BIG32_DIGEST rgb24=0x%08lx%08lx raw32=0x%08lx%08lx baseAddr=0x%08lx bytes=%lu",

@@ -132,6 +132,13 @@ QD2D_SUMMARY_RE = re.compile(
     r"sync=\{host:(\d+),resident:(\d+)\} resident_inactive=(\d+)$",
     re.M,
 )
+QD2D_SHAPE_DECLINES_RE = re.compile(
+    r"^\[SHEEPSTATION-QD2D\] shape_declines "
+    r"fillrect=\{count:(\d+),pixels:(\d+),ns:(\d+)\} "
+    r"bitblt=\{count:(\d+),pixels:(\d+),ns:(\d+)\} "
+    r"other=\{count:(\d+),pixels:(\d+),ns:(\d+)\}$",
+    re.M,
+)
 QDDISP_NDRV_RE = re.compile(
     r"^\[SHEEPSTATION-QDDISP\] ndrv_summary armed=(\d+) registered=(\d+) "
     r"active=(\d+) exec_level=(\d+) trigger_cmd=(\d+) trigger_kind=(\d+) "
@@ -300,6 +307,7 @@ def parse_qd2d_counters(boot_log: str) -> dict[str, Any]:
         "armed_events": [],
         "disarmed_events": [],
         "summary": None,
+        "shape_declines": None,
         "ndrv_summary": None,
     }
     for m in QD2D_ARMED_RE.finditer(boot_log):
@@ -374,6 +382,20 @@ def parse_qd2d_counters(boot_log: str) -> dict[str, Any]:
                 "resident": int(ms.group(33)),
             },
             "resident_inactive": int(ms.group(34)),
+        }
+    shapes = list(QD2D_SHAPE_DECLINES_RE.finditer(boot_log))
+    if shapes:
+        msh = shapes[-1]
+        fr = {"count": int(msh.group(1)), "pixels": int(msh.group(2)), "ns": int(msh.group(3))}
+        bl = {"count": int(msh.group(4)), "pixels": int(msh.group(5)), "ns": int(msh.group(6))}
+        ot = {"count": int(msh.group(7)), "pixels": int(msh.group(8)), "ns": int(msh.group(9))}
+        out["shape_declines"] = {
+            "fillrect": fr,
+            "bitblt": bl,
+            "other": ot,
+            "total_count": fr["count"] + bl["count"] + ot["count"],
+            "total_pixels": fr["pixels"] + bl["pixels"] + ot["pixels"],
+            "total_ns": fr["ns"] + bl["ns"] + ot["ns"],
         }
     ndrv_sums = list(QDDISP_NDRV_RE.finditer(boot_log))
     if ndrv_sums:
@@ -463,6 +485,12 @@ def verify_arm_adapter_witness(
         raise RuntimeError(f"{arm}: missing [SHEEPSTATION-QD2D] armed/summary receipt")
     if s2d["invalid_requests"] != 0:
         raise RuntimeError(f"{arm}: invalid_requests={s2d['invalid_requests']} != 0: {s2d}")
+    sd_split = qd2d.get("shape_declines")
+    if sd_split is not None and sd_split["total_count"] != s2d["fallbacks"]["shape"]:
+        raise RuntimeError(
+            f"{arm}: shape_declines total_count={sd_split['total_count']} != "
+            f"fallbacks.shape={s2d['fallbacks']['shape']}: {qd2d}"
+        )
 
     if arm == "sheepstation_fallback_hook":
         if (
@@ -504,7 +532,13 @@ def verify_arm_adapter_witness(
                 raise RuntimeError(
                     f"sheepstation_on equivalence probe did not exercise fallback reason {req_reason!r}: {s2d}"
                 )
-    return {"kind": "sheepstation-2d-on", "of_line": m_of.group(0), "qd2d": s2d}
+        if sd_split is None:
+            raise RuntimeError(f"sheepstation_on missing [SHEEPSTATION-QD2D] shape_declines line: {qd2d}")
+        if sd_split["fillrect"]["count"] <= 0 or sd_split["fillrect"]["pixels"] <= 0:
+            raise RuntimeError(f"sheepstation_on equivalence missing fillrect shape declines: {sd_split}")
+        if sd_split["bitblt"]["count"] <= 0:
+            raise RuntimeError(f"sheepstation_on equivalence missing bitblt shape declines: {sd_split}")
+    return {"kind": "sheepstation-2d-on", "of_line": m_of.group(0), "qd2d": s2d, "shape_declines": sd_split}
 
 
 def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) -> dict[str, Any]:
@@ -554,6 +588,8 @@ def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) ->
             "SUITE_6_TRANSFER_MODES_SCALE",
             "SUITE_7_OFFSCREEN_GWORLDS",
             "SUITE_8_BOUNDARY_GEOMETRY",
+            "SUITE_9_THRESHOLD_63_64_65",
+            "SUITE_10_COLORED_XOR_FALLBACK",
         ),
         1,
     ):
@@ -565,6 +601,48 @@ def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) ->
         if not sm:
             raise RuntimeError(f"QdAccelProbe missing stage {idx} ({tag}) PASS digest:\n{journal}")
         stages[tag] = {"rgb24": sm.group(1).lower(), "raw32": sm.group(2).lower()}
+
+    thresh_m = re.search(
+        r"^THRESHOLD_63_64_65_DIGEST px63_rgb24=(0x[0-9a-fA-F]+) px63_raw32=(0x[0-9a-fA-F]+) "
+        r"px64_rgb24=(0x[0-9a-fA-F]+) px64_raw32=(0x[0-9a-fA-F]+) "
+        r"px65_rgb24=(0x[0-9a-fA-F]+) px65_raw32=(0x[0-9a-fA-F]+)$",
+        journal,
+        re.M,
+    )
+    if not thresh_m:
+        raise RuntimeError(f"QdAccelProbe missing THRESHOLD_63_64_65_DIGEST line:\n{journal}")
+
+    xor_receipts: dict[str, dict[str, Any]] = {}
+    for xtag in ("XOR32_SRCXOR", "XOR32_NOTSRCXOR"):
+        xm = re.search(
+            rf"^PASS {xtag} first_rgb24=(0x[0-9a-fA-F]+) first_raw32=(0x[0-9a-fA-F]+) "
+            r"restored=1 clipped_ok=1 border_ok=1$",
+            journal,
+            re.M,
+        )
+        if not xm:
+            raise RuntimeError(f"QdAccelProbe missing {xtag} PASS receipt:\n{journal}")
+        xor_receipts[xtag] = {
+            "first_rgb24": xm.group(1).lower(),
+            "first_raw32": xm.group(2).lower(),
+            "restored": True,
+            "clipped_ok": True,
+            "border_ok": True,
+        }
+    for xtag in ("XOR16_SRCXOR", "XOR16_NOTSRCXOR"):
+        xm = re.search(
+            rf"^PASS {xtag} first_fnv16=(0x[0-9a-fA-F]+) restored=1 clipped_ok=1 border_ok=1$",
+            journal,
+            re.M,
+        )
+        if not xm:
+            raise RuntimeError(f"QdAccelProbe missing {xtag} PASS receipt:\n{journal}")
+        xor_receipts[xtag] = {
+            "first_fnv16": xm.group(1).lower(),
+            "restored": True,
+            "clipped_ok": True,
+            "border_ok": True,
+        }
 
     odd_m = re.search(
         r"^ODD_STRIDE_DIGEST rgb24=(0x[0-9a-fA-F]+) raw32=(0x[0-9a-fA-F]+)$",
@@ -591,6 +669,12 @@ def parse_qd_accel_journal(journal: str, *, expected_w: int, expected_h: int) ->
         "row_bytes": row_bytes,
         "base_addr": base_addr,
         "stages": stages,
+        "threshold_63_64_65_digest": {
+            "px63": {"rgb24": thresh_m.group(1).lower(), "raw32": thresh_m.group(2).lower()},
+            "px64": {"rgb24": thresh_m.group(3).lower(), "raw32": thresh_m.group(4).lower()},
+            "px65": {"rgb24": thresh_m.group(5).lower(), "raw32": thresh_m.group(6).lower()},
+        },
+        "colored_xor_fallback": xor_receipts,
         "odd_stride_digest": {
             "rgb24": odd_m.group(1).lower(),
             "raw32": odd_m.group(2).lower(),
@@ -752,7 +836,7 @@ def run_single_equivalence_case(
         "NS_READY_CPU": "1",
         "NS_TERM_DUMP": "1",
         "NS_JIT_PHASE_LEDGER": "1",
-        "NS_RTC_EPOCH": "3879871200",
+        "NS_RTC_EPOCH": os.environ.get("NS_RTC_EPOCH", "3879871200"),
         "NS_M18_GUEST_VM_OFF": vm_env_val,
         "NS_M18_DISK_CLASSIC": "1",
         "NS_M18_DISK_CLASSIC_DELAY": "2" if vm_mode == "on" else "12",
@@ -1110,6 +1194,16 @@ def _assert_digests_equal(oracle: dict[str, Any], candidate: dict[str, Any], lab
             raise RuntimeError(
                 f"STAGE PARITY FAILURE on {label} {st_name}: got {c_st} != standard oracle {o_st}"
             )
+    if o_p.get("threshold_63_64_65_digest") != c_p.get("threshold_63_64_65_digest"):
+        raise RuntimeError(
+            f"THRESHOLD 63/64/65 PARITY FAILURE on {label}: "
+            f"got {c_p.get('threshold_63_64_65_digest')} != oracle {o_p.get('threshold_63_64_65_digest')}"
+        )
+    if o_p.get("colored_xor_fallback") != c_p.get("colored_xor_fallback"):
+        raise RuntimeError(
+            f"COLORED XOR PARITY FAILURE on {label}: "
+            f"got {c_p.get('colored_xor_fallback')} != oracle {o_p.get('colored_xor_fallback')}"
+        )
 
 
 def prepare_symmetric_vm_off_seed(
@@ -1458,7 +1552,7 @@ def run_single_benchmark_arm(args: argparse.Namespace) -> int:
         "NS_READY_CPU": "1",
         "NS_TERM_DUMP": "1",
         "NS_JIT_PHASE_LEDGER": "1",
-        "NS_RTC_EPOCH": "3879871200",
+        "NS_RTC_EPOCH": os.environ.get("NS_RTC_EPOCH", "3879871200"),
         "NS_M18_GUEST_VM_OFF": vm_env_val,
     }
     if exchange_disk is not None:
@@ -1835,11 +1929,14 @@ def score_benchmark_cell(
             comparisons[comp_key][mname] = {
                 "standard_mean": s_c["mean"],
                 "target_mean": s_t["mean"],
+                "standard_mad": s_c["mad"],
+                "target_mad": s_t["mad"],
                 "delta_abs": round(s_t["mean"] - s_c["mean"], 3),
                 "delta_pct": round((s_t["mean"] - s_c["mean"]) / s_c["mean"] * 100.0, 3),
                 "pair_deltas_pct": pair_deltas_pct,
                 "pair_deltas_abs": pair_deltas_abs,
                 "max_arm_cv_pct": max(s_c["cv_pct"], s_t["cv_pct"]),
+                "max_arm_mad_pct": max(s_c["mad_pct"], s_t["mad_pct"]),
             }
 
     gate1_checks: dict[str, dict[str, Any]] = {}

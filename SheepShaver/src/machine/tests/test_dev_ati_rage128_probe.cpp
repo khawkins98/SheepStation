@@ -4,6 +4,7 @@
 
 #include "../../Unix/sysdeps.h"
 #include "dev_ati_rage128_probe.h"
+#include "ati_pm4_host_renderer.h"
 #include "device_state_codec.h"
 #include "ati_r128_2d.h"
 #include "ati_r128_raster.h"
@@ -12909,6 +12910,255 @@ CHECK(strstr(ring_stats,
 		      raster_vram[0x00040000u + 1u] == 0x28u &&
 		      raster_vram[0x00040000u + 2u] == 0x5au &&
 		      raster_vram[0x00040000u + 3u] == 0xd2u);
+	}
+
+	{
+		/* 6. Clean-room textured triangle odd-left-edge clipping contract
+		 *    (x=10 vs x=11) through the real Rage128 PM4 FIFO.
+		 *    Verifies: untouched guard pixels outside [sc_left..sc_right] x
+		 *    [sc_top..sc_bottom], exact column-10 suppression when sc_left=11,
+		 *    byte-identical textured pixels for all x>=11 between x=10 and x=11,
+		 *    and a consumed trailing FIFO marker proving zero FIFO stall. */
+		struct OddClipSink {
+			uint8_t *vram;
+			size_t vram_size;
+			uint32_t fb_w;
+			uint32_t fb_h;
+			unsigned calls;
+			AtiPM4HostRenderOutcome last_outcome;
+			AtiPM4HostFallbackReason last_reason;
+		};
+		auto cpu_prim_sink = [](
+		    void *opaque, uint32_t format, uint32_t control,
+		    const uint32_t *vertex_words, uint32_t vertex_word_count,
+		    const uint32_t *ctx, uint16_t ctx_valid, uint32_t scale_3d_cntl,
+		    uint32_t fpu_setup, bool fpu_setup_valid,
+		    uint32_t constant_color, bool constant_color_valid,
+		    uint32_t mc_src1_cntl, bool mc_src1_cntl_valid,
+		    uint32_t prim_tex_cntl, uint32_t prim_tex_combine,
+		    uint32_t tex_size_pitch, const uint32_t *tex_offsets,
+		    uint16_t tex_offset_valid, const uint8_t *fog_table,
+		    bool fog_table_valid) -> bool {
+			OddClipSink *sink = (OddClipSink *)opaque;
+			sink->calls++;
+			AtiPM4HostRenderRequest req = {};
+			req.format = format;
+			req.control = control;
+			req.vertex_words = vertex_words;
+			req.vertex_word_count = vertex_word_count;
+			req.context = ctx;
+			req.context_valid = ctx_valid;
+			req.scale_3d_cntl = scale_3d_cntl;
+			req.fpu_setup = fpu_setup;
+			req.fpu_setup_valid = fpu_setup_valid;
+			req.constant_color = constant_color;
+			req.constant_color_valid = constant_color_valid;
+			req.mc_src1_cntl = mc_src1_cntl;
+			req.mc_src1_cntl_valid = mc_src1_cntl_valid;
+			req.prim_tex_cntl = prim_tex_cntl;
+			req.prim_tex_combine = prim_tex_combine;
+			req.tex_size_pitch = tex_size_pitch;
+			req.tex_offsets = tex_offsets;
+			req.tex_offset_valid = tex_offset_valid;
+			req.fog_table = fog_table;
+			req.fog_table_valid = fog_table_valid;
+			req.vram = sink->vram;
+			req.vram_size = sink->vram_size;
+			req.framebuffer_width = sink->fb_w;
+			req.framebuffer_height = sink->fb_h;
+			sink->last_reason = ATI_PM4_HOST_FALLBACK_NONE;
+			sink->last_outcome = AtiPM4HostRenderCpuOracle(&req, &sink->last_reason);
+			return sink->last_outcome == ATI_PM4_HOST_RENDER_HANDLED;
+		};
+		auto float_bits = [](float v) -> uint32_t {
+			uint32_t w = 0u;
+			memcpy(&w, &v, sizeof(w));
+			return w;
+		};
+
+		static const uint32_t kW = 64u, kH = 64u;
+		static const uint32_t kColorBytes = kW * kH * 4u;
+		static const uint32_t kDepthOff = kColorBytes;
+		static const uint32_t kDepthBytes = kW * kH * 2u;
+		static const uint32_t kTexOff = kDepthOff + kDepthBytes;
+		static const uint32_t kTexBytes = kW * kH * 2u;
+		static const uint32_t kGuardRgb = 0x00a55a3cu;
+		static const uint32_t kScTop = 8u, kScRight = 22u, kScBottom = 20u;
+
+		auto seed_vram = [&](uint8_t *buf, size_t len) {
+			memset(buf, 0, len);
+			for (uint32_t y = 0u; y < kH; ++y)
+				for (uint32_t x = 0u; x < kW; ++x)
+					ati_r128_store_pixel(buf + (y * kW + x) * 4u, 4u, kGuardRgb);
+			memset(buf + kDepthOff, 0xff, kDepthBytes);
+			/* Clean-room synthetic RGB565 texture with distinct per-column
+			 * and per-row colors that never match kGuardRgb. */
+			for (uint32_t ty = 0u; ty < kH; ++ty) {
+				for (uint32_t tx = 0u; tx < kW; ++tx) {
+					const uint16_t r5 = (uint16_t)((4u + ((tx * 3u) % 27u)) & 0x1fu);
+					const uint16_t g6 = (uint16_t)((8u + ((ty * 5u + tx) % 52u)) & 0x3fu);
+					const uint16_t b5 = (uint16_t)((3u + (((tx ^ ty) * 7u) % 25u)) & 0x1fu);
+					const uint16_t texel = (uint16_t)((r5 << 11u) | (g6 << 5u) | b5);
+					buf[kTexOff + (ty * kW + tx) * 2u + 0u] = (uint8_t)(texel & 0xffu);
+					buf[kTexOff + (ty * kW + tx) * 2u + 1u] = (uint8_t)(texel >> 8u);
+				}
+			}
+		};
+
+		auto verify_clipped_vram = [&](const uint8_t *buf, uint32_t sc_left,
+		                               bool marker_ok) -> bool {
+			if (!marker_ok)
+				return false;
+			unsigned drawn_inside = 0u;
+			for (uint32_t y = 0u; y < kH; ++y) {
+				for (uint32_t x = 0u; x < kW; ++x) {
+					const uint32_t got = ati_r128_load_pixel(
+					    buf + (y * kW + x) * 4u, 4u);
+					const uint16_t got_z = (uint16_t)buf[kDepthOff + (y * kW + x) * 2u] |
+					    ((uint16_t)buf[kDepthOff + (y * kW + x) * 2u + 1u] << 8u);
+					const bool in_scissor =
+					    x >= sc_left && x <= kScRight &&
+					    y >= kScTop && y <= kScBottom;
+					if (!in_scissor) {
+						if (got != kGuardRgb || got_z != 0xffffu)
+							return false;
+					} else if ((x - 4u) + (y - 6u) < 32u) {
+						if (got == kGuardRgb)
+							return false;
+						drawn_inside++;
+					}
+				}
+			}
+			return drawn_inside > 0u;
+		};
+
+		auto run_fifo_clip_case = [&](uint32_t sc_left, uint8_t *vram_out,
+		                              size_t vram_len, uint32_t marker_val,
+		                              bool *marker_consumed_out) {
+			seed_vram(vram_out, vram_len);
+			static AtiRage128ProbeDevice dev = {};
+			static MockGuestMemory mem;
+			memset(&mem, 0, sizeof(mem));
+			mem.base = 0x12000000u;
+			const uint32_t gpu_off = 0x000cb000u;
+			const uint32_t phys = mem.base + 0x2000u;
+			OddClipSink sink = {vram_out, vram_len, kW, kH, 0u,
+			                    ATI_PM4_HOST_RENDER_FALLBACK,
+			                    ATI_PM4_HOST_FALLBACK_NONE};
+			AtiRage128ProbeInit(&dev);
+			AtiRage128ProbeBindPM4Observer(&dev, true, mock_read_le32, &mem,
+			                               NULL, NULL);
+			AtiRage128ProbeBindPM43D(&dev, true, cpu_prim_sink, &sink);
+			mock_write_le32(&mem, mem.base + (gpu_off >> 12) * 4u, phys | 1u);
+
+			uint32_t pkts[96];
+			unsigned n = 0u;
+			/* Core 3D setup via real Type-0 packets in the FIFO IB. */
+			pkts[n++] = ATI_RAGE128_SCALE_3D_CNTL / 4u;
+			pkts[n++] = ATI_RAGE128_SCALE_SRC_3D_SEL;
+			pkts[n++] = ATI_RAGE128_PM4_VC_FPU_SETUP / 4u;
+			pkts[n++] = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+			pkts[n++] = 0x00020000u | (ATI_RAGE128_CONSTANT_COLOR_C / 4u);
+			pkts[n++] = 0u;
+			pkts[n++] = 0u;
+			pkts[n++] = 0u;
+			/* 12-register 3D context with explicit scissor [sc_left..22]x[8..20]. */
+			const uint32_t ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {
+				(kW / 8u) << 21u,             /* DST_PITCH_OFFSET: base 0, pitch 64 */
+				6u << 8u,                     /* GUI_MASTER_CNTL: 32-bit ARGB8888 */
+				(kScTop << 16u) | sc_left,    /* SC_TOP_LEFT */
+				(kScBottom << 16u) | kScRight,/* SC_BOTTOM_RIGHT */
+				kDepthOff,                    /* Z_OFFSET */
+				(kW / 8u),                    /* Z_PITCH: 16-bit linear */
+				7u << 4u,                     /* Z_STEN_CNTL: always pass */
+				ATI_RAGE128_TEX_CNTL_TEXTURE_EN | 0x13u, /* TEX_CNTL: tex + depth + persp */
+				0x00540000u, 0u, 0u, 0u       /* MISC_3D_STATE: blend off */
+			};
+			pkts[n++] = 0x000b0720u;
+			for (unsigned i = 0u; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i)
+				pkts[n++] = ctx[i];
+			/* Primary texture block: 64x64 linear RGB565 at kTexOff, modulate. */
+			pkts[n++] = 0x0003072cu;
+			pkts[n++] = (4u << 16u);      /* PRIM_TEX_CNTL: RGB565, nearest */
+			pkts[n++] = 0x0418d043u;      /* PRIM_TEX_COMBINE: modulate */
+			pkts[n++] = 0x00006666u;      /* TEX_SIZE_PITCH: 64x64 */
+			pkts[n++] = kTexOff;          /* TEX0_OFFSET: linear */
+			/* Textured triangle straddling sc_left (x in [4..36], y in [6..38]). */
+			const float verts[3][2] = {{4.0f, 6.0f}, {36.0f, 6.0f}, {4.0f, 38.0f}};
+			pkts[n++] = 0xc0162500u;
+			pkts[n++] = ATI_RAGE128_681_VC_FORMAT_ALPHA_ST;
+			pkts[n++] = ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING;
+			for (unsigned i = 0u; i < 3u; ++i) {
+				pkts[n++] = float_bits(verts[i][0]);
+				pkts[n++] = float_bits(verts[i][1]);
+				pkts[n++] = float_bits(0.5f);
+				pkts[n++] = float_bits(1.0f);
+				pkts[n++] = 0xffffffffu;
+				pkts[n++] = float_bits(verts[i][0] / (float)kW);
+				pkts[n++] = float_bits(verts[i][1] / (float)kH);
+			}
+			/* Trailing FIFO marker proving FIFO advances cleanly past the draw. */
+			pkts[n++] = 0x000005b8u; /* DEFAULT_OFFSET */
+			pkts[n++] = marker_val;
+			if ((n & 1u) != 0u)
+				pkts[n++] = 0x80000000u; /* Type-2 NOP for even IB size */
+			for (unsigned i = 0u; i < n; ++i)
+				mock_write_le32(&mem, phys + i * 4u, pkts[i]);
+			AtiRage128ProbeWrite(&dev, dev.base + ATI_RAGE128_PCI_GART_PAGE,
+			                     4, pci_bus32(mem.base));
+			AtiRage128ProbeWrite(&dev, dev.base + ATI_RAGE128_PM4_FIFO_LO,
+			                     4, pci_bus32(0x000101ceu));
+			AtiRage128ProbeWrite(&dev, dev.base + ATI_RAGE128_PM4_FIFO_HI,
+			                     4, pci_bus32(gpu_off));
+			AtiRage128ProbeWrite(&dev, dev.base + ATI_RAGE128_PM4_FIFO_LO,
+			                     4, pci_bus32(n));
+			CHECK(dev.pm4_launches == 1u && dev.pm4_gart_failures == 0u &&
+			      dev.pm4_malformed == 0u && dev.pm4_3d_prim_accepted == 1u);
+			CHECK(sink.calls == 1u &&
+			      sink.last_outcome == ATI_PM4_HOST_RENDER_HANDLED &&
+			      sink.last_reason == ATI_PM4_HOST_FALLBACK_NONE);
+			*marker_consumed_out =
+			    dev.pm4_default_offset_valid && dev.pm4_default_offset == marker_val;
+		};
+
+		static uint8_t vram_even[kColorBytes + kDepthBytes + kTexBytes];
+		static uint8_t vram_odd[kColorBytes + kDepthBytes + kTexBytes];
+		bool marker_even = false, marker_odd = false;
+		run_fifo_clip_case(10u, vram_even, sizeof(vram_even), 0x0013570au, &marker_even);
+		run_fifo_clip_case(11u, vram_odd, sizeof(vram_odd), 0x0013570bu, &marker_odd);
+
+		CHECK(marker_even && marker_odd);
+		CHECK(verify_clipped_vram(vram_even, 10u, marker_even));
+		CHECK(verify_clipped_vram(vram_odd, 11u, marker_odd));
+
+		/* Compare x=10 vs x=11 directly:
+		 *  - Column x=10 inside [8..20] is textured in x=10 and guard in x=11.
+		 *  - Column x=11 inside [8..20] is textured and byte-identical in both.
+		 *  - All columns x>=11 across the entire framebuffer are byte-identical. */
+		for (uint32_t y = 0u; y < kH; ++y) {
+			for (uint32_t x = 0u; x < kW; ++x) {
+				const uint32_t p10 = ati_r128_load_pixel(vram_even + (y * kW + x) * 4u, 4u);
+				const uint32_t p11 = ati_r128_load_pixel(vram_odd + (y * kW + x) * 4u, 4u);
+				if (x == 10u && y >= kScTop && y <= kScBottom) {
+					CHECK(p10 != kGuardRgb && p11 == kGuardRgb);
+				} else {
+					CHECK(p10 == p11);
+				}
+			}
+		}
+
+		/* Explicit negative controls / mutant kills:
+		 *  1. Even-aligned scissor mutant (x=11 wrongly rounded down to x=10)
+		 *     must fail the x=11 guard-pixel check.
+		 *  2. Unconsumed FIFO marker must fail the check even with valid pixels.
+		 *  3. Single guard-pixel corruption outside the right border must fail. */
+		CHECK(!verify_clipped_vram(vram_even, 11u, true));
+		CHECK(!verify_clipped_vram(vram_odd, 11u, false));
+		uint8_t vram_corrupt[kColorBytes + kDepthBytes + kTexBytes];
+		memcpy(vram_corrupt, vram_odd, sizeof(vram_corrupt));
+		ati_r128_store_pixel(vram_corrupt + (kScTop * kW + (kScRight + 1u)) * 4u,
+		                     4u, kGuardRgb ^ 0x00000001u);
+		CHECK(!verify_clipped_vram(vram_corrupt, 11u, true));
 	}
 
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);

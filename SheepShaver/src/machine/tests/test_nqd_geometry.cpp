@@ -224,6 +224,95 @@ int main()
 	CHECK(NQDMakeBitBltPlans(0x3000, 0, 0, 32, 0x3000, 2, 0, 32, 4, 3, 4, &src, &dst));
 	CHECK(NQDPlanOverlapTraversalSafe(src, dst));
 
+	// QuickDraw 2D admission threshold contract (63, 64, 65 pixels) and mandatory
+	// fallback contracts (patterns, 16-bit surfaces, colored srcXor / notSrcXor),
+	// plus explicit mutant kills on the threshold boundary.
+	{
+		struct AreaCase { int32_t w; int32_t h; uint64_t area; NQDDeclineClass want; };
+		static const AreaCase kAreaCases[] = {
+			{ 9,  7, 63u, NQD_DECLINE_SMALL },
+			{ 7,  9, 63u, NQD_DECLINE_SMALL },
+			{ 8,  8, 64u, NQD_DECLINE_NONE  },
+			{16,  4, 64u, NQD_DECLINE_NONE  },
+			{13,  5, 65u, NQD_DECLINE_NONE  },
+			{ 5, 13, 65u, NQD_DECLINE_NONE  },
+		};
+		for (unsigned i = 0; i < sizeof(kAreaCases) / sizeof(kAreaCases[0]); ++i) {
+			uint64_t px = 0u;
+			// Eligible 32-bit solid fill (patCopy fg=8 and bg=12).
+			CHECK(NQDClassifyFillRectPolicy(16u, 32u, 3u, 8u, 1u, 8u, 8u,
+				kAreaCases[i].w, kAreaCases[i].h, &px) == kAreaCases[i].want);
+			CHECK(px == kAreaCases[i].area);
+			CHECK(NQDClassifyFillRectPolicy(16u, 32u, 4u, 8u, 1u, 8u, 12u,
+				kAreaCases[i].w, kAreaCases[i].h, &px) == kAreaCases[i].want);
+			CHECK(px == kAreaCases[i].area);
+			// Eligible 32-bit simple srcCopy BitBlt (transfer_mode=0).
+			CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+				true, 1, 0, kAreaCases[i].w, kAreaCases[i].h,
+				kAreaCases[i].w, kAreaCases[i].h, &px) == kAreaCases[i].want);
+			CHECK(px == kAreaCases[i].area);
+		}
+		// Mutant kills: shifting threshold to 63 falsely admits 63 px;
+		// shifting threshold to 65 falsely declines 64 px.
+		uint64_t px = 0u;
+		CHECK(NQDClassifyFillRectPolicy(16u, 32u, 3u, 8u, 1u, 8u, 8u, 9, 7, &px, 63u) == NQD_DECLINE_NONE);
+		CHECK(NQDClassifyFillRectPolicy(16u, 32u, 3u, 8u, 1u, 8u, 8u, 8, 8, &px, 65u) == NQD_DECLINE_SMALL);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+			true, 1, 0, 9, 7, 9, 7, &px, 63u) == NQD_DECLINE_NONE);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+			true, 1, 0, 8, 8, 8, 8, &px, 65u) == NQD_DECLINE_SMALL);
+
+		// Patterns (solid_pat == 0) MUST decline as SHAPE and report pixel area.
+		CHECK(NQDClassifyFillRectPolicy(16u, 32u, 3u, 8u, 0u, 8u, 8u, 20, 15, &px) == NQD_DECLINE_SHAPE);
+		CHECK(px == 300u);
+		// Complex BitBlt shapes (!simple_shape or route_count <= 0) decline as SHAPE with area.
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+			false, 1, 0, 16, 12, 16, 12, &px) == NQD_DECLINE_SHAPE);
+		CHECK(px == 192u);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+			true, 0, 0, 10, 10, 10, 10, &px) == NQD_DECLINE_SHAPE);
+		CHECK(px == 100u);
+
+		// 16-bit surfaces (direct 16/5-bit or cross-depth 16<->32) MUST decline as DEPTH.
+		CHECK(NQDClassifyFillRectPolicy(16u, 16u, 3u, 5u, 1u, 8u, 8u, 16, 16, &px) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 16u, 3u, 5u,
+			true, 1, 0, 16, 16, 16, 16, &px) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 32u, 3u, 8u,
+			true, 1, 0, 16, 16, 16, 16, &px) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 16u, 3u, 5u,
+			true, 1, 0, 16, 16, 16, 16, &px) == NQD_DECLINE_DEPTH);
+
+		// Colored srcXor (mode=2) and notSrcXor (mode=6) MUST decline (TRANSFER at 32-bit,
+		// DEPTH at 16-bit), as must patXor (10) / notPatXor (14) fills.
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+			true, 1, 2, 16, 16, 16, 16, &px) == NQD_DECLINE_TRANSFER);
+		CHECK(NQDClassifyBitBltPolicy(16u, 32u, 3u, 8u, 16u, 32u, 3u, 8u,
+			true, 1, 6, 16, 16, 16, 16, &px) == NQD_DECLINE_TRANSFER);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 16u, 3u, 5u,
+			true, 1, 2, 16, 16, 16, 16, &px) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyBitBltPolicy(16u, 16u, 3u, 5u, 16u, 16u, 3u, 5u,
+			true, 1, 6, 16, 16, 16, 16, &px) == NQD_DECLINE_DEPTH);
+		CHECK(NQDClassifyFillRectPolicy(16u, 32u, 3u, 8u, 1u, 10u, 10u, 16, 16, &px) == NQD_DECLINE_TRANSFER);
+		CHECK(NQDClassifyFillRectPolicy(16u, 32u, 3u, 8u, 1u, 14u, 14u, 16, 16, &px) == NQD_DECLINE_TRANSFER);
+
+		// Split shape-decline accounting by operation, pixel area, and elapsed time.
+		NQDShapeDeclineProfile prof = {};
+		NQDRecordShapeDecline(&prof, NQD_SHAPE_OP_FILLRECT, 300u, 125u);
+		NQDRecordShapeDecline(&prof, NQD_SHAPE_OP_FILLRECT, 450u, 175u);
+		NQDRecordShapeDecline(&prof, NQD_SHAPE_OP_BITBLT, 192u, 90u);
+		NQDRecordShapeDecline(&prof, NQD_SHAPE_OP_OTHER, 0u, 40u);
+		CHECK(prof.fillrect.count == 2u && prof.fillrect.pixels == 750u && prof.fillrect.time_ns == 300u);
+		CHECK(prof.bitblt.count == 1u && prof.bitblt.pixels == 192u && prof.bitblt.time_ns == 90u);
+		CHECK(prof.other.count == 1u && prof.other.pixels == 0u && prof.other.time_ns == 40u);
+		CHECK(NQDShapeDeclineTotalCount(prof) == 4u);
+		CHECK(NQDShapeDeclineTotalPixels(prof) == 942u);
+		CHECK(NQDShapeDeclineTotalTimeNs(prof) == 430u);
+		// Negative control: altering one bucket breaks conservation against prior total.
+		NQDShapeDeclineProfile mutated = prof;
+		mutated.bitblt.count += 1u;
+		CHECK(NQDShapeDeclineTotalCount(mutated) != NQDShapeDeclineTotalCount(prof));
+	}
+
 	printf("test_nqd_geometry: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }
