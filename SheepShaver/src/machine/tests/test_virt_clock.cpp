@@ -155,6 +155,48 @@ static void test_work_timebase(void)
 	fake_ns = 0;
 }
 
+/* #205: force a carry on either side of TBL. Model the guest's upper/lower/
+ * upper retry protocol against the real clock, using one sample for a paired
+ * triple and separate samples otherwise. This checks clock and consumer
+ * arithmetic only. run-mftb-isync-jit.py checks native code generation. */
+enum class Rollover { reached, torn, wrong_retries, timeout };
+
+static Rollover rollover_delay(uint32_t initial_low, bool paired, bool stale_upper)
+{
+	VirtClock clock;
+	fake_ns = 0;
+	VirtClockInit(&clock, 25000000u, fake_now, 0);
+	VirtClockWriteTBU(&clock, 0x12345678u);
+	VirtClockWriteTBL(&clock, initial_low);
+	const uint64_t start = (0x12345678ull << 32) | initial_low;
+	const uint64_t target = 0x1234567900000003ull;
+	unsigned ticks = 0;
+	auto sample = [&]() {
+		fake_ns = 40ull * ticks++; // Exactly one tick per independent read.
+		return VirtClockTB(&clock);
+	};
+	unsigned retries = 0;
+	for (unsigned attempt = 0; attempt < 8; ++attempt) {
+		const uint64_t first = sample();
+		const uint32_t high = first >> 32;
+		const unsigned low_tick = paired ? ticks - 1 : ticks;
+		const uint32_t low = uint32_t(paired ? first : sample());
+		const uint32_t last = (paired ? first : sample()) >> 32;
+		if (high != last && !stale_upper) {
+			++retries;
+			continue;
+		}
+		const uint64_t value = (uint64_t(high) << 32) | low;
+		// Equal upper words alone cannot detect a stale high word paired
+		// with a post-wrap low word. Check the exact tick TBL sampled.
+		if (value != start + low_tick)
+			return Rollover::torn;
+		if (value >= target)
+			return retries == (paired ? 0u : 1u) ? Rollover::reached : Rollover::wrong_retries;
+	}
+	return Rollover::timeout;
+}
+
 int main()
 {
 	VirtClock c;
@@ -331,6 +373,11 @@ int main()
 	}
 	CHECK(iters > 0 && iters <= (int)(timeout / 1024) + 2);   // terminated by deadline, not the guard
 
+	CHECK(rollover_delay(0xfffffffeu, true, false) == Rollover::reached);
+	CHECK(rollover_delay(0xfffffffeu, false, false) == Rollover::reached);
+	CHECK(rollover_delay(0xffffffffu, true, false) == Rollover::reached);
+	CHECK(rollover_delay(0xffffffffu, false, false) == Rollover::reached);
+	CHECK(rollover_delay(0xffffffffu, false, true) == Rollover::torn);
 	test_work_timebase();
 
 	VirtClockDumpStats(&c, stdout);
