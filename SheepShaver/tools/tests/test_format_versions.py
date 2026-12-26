@@ -108,6 +108,42 @@ class FormatVersionCheckTests(unittest.TestCase):
     def test_version_drift_without_doc_updates_fails(self):
         mutations = (
             (
+                "SheepStation/core/src/mcp/auth.rs",
+                'schema: 1',
+                'schema: 2',
+                "mcp_clients_schema",
+            ),
+            (
+                "SheepStation/core/src/mcp/audit.rs",
+                '"audit.jsonl"',
+                '"audit2.jsonl"',
+                "mcp_audit_filename",
+            ),
+            (
+                "SheepStation/src-tauri/unclassic-runtime.json",
+                '"schemaVersion": 1',
+                '"schemaVersion": 2',
+                "unclassic_manifest_schema",
+            ),
+            (
+                "SheepStation/core/src/unclassic_runtime.rs",
+                'manifest.schema_version != 1',
+                'manifest.schema_version != 2',
+                "unclassic_reader_schema",
+            ),
+            (
+                "SheepShaver/src/Unix/vm_snapshot_runtime.cpp",
+                'w.WriteU32(2u)',
+                'w.WriteU32(3u)',
+                "snapshot_clocks_writer",
+            ),
+            (
+                "SheepShaver/src/Unix/vm_snapshot_runtime.cpp",
+                'ver != 1u && ver != 2u',
+                'ver != 1u && ver != 3u',
+                "snapshot_clocks_reader",
+            ),
+            (
                 "SheepStation/core/src/snapshots.rs",
                 "pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;",
                 "pub const SNAPSHOT_FORMAT_VERSION: u32 = 2;",

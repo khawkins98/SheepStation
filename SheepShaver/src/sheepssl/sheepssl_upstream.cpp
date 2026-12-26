@@ -5,6 +5,8 @@
 #include <Network/Network.h>
 #include <Security/Security.h>
 #include <algorithm>
+#include <arpa/inet.h>
+#include <cstring>
 #include <chrono>
 #include <condition_variable>
 #include <fcntl.h>
@@ -12,6 +14,12 @@
 #include <unistd.h>
 
 namespace sheepssl {
+
+// C++14 reference-taking std::min and duration constructors need definitions.
+#if __cplusplus < 201703L
+constexpr size_t Upstream::kTxHighWater;
+constexpr int Upstream::kTxBackpressureTimeoutMs;
+#endif
 
 struct UpstreamState {
     std::mutex mutex;
@@ -56,6 +64,40 @@ bool has_test_anchors()
     return g_test_anchors != nullptr;
 }
 
+// Use the address selected by Network.framework, not a second DNS lookup.
+// The test exception is for loopback only, never unspecified or slirp aliases.
+bool remote_allowed(const sockaddr *addr, bool fixture)
+{
+    if (!addr) return false;
+    in_addr v4{};
+    if (addr->sa_family == AF_INET) {
+        v4 = reinterpret_cast<const sockaddr_in *>(addr)->sin_addr;
+    } else if (addr->sa_family == AF_INET6) {
+        const auto &v6 = reinterpret_cast<const sockaddr_in6 *>(addr)->sin6_addr;
+        if (IN6_IS_ADDR_UNSPECIFIED(&v6)) return false;
+        if (IN6_IS_ADDR_LOOPBACK(&v6)) return fixture;
+        if (!IN6_IS_ADDR_V4MAPPED(&v6) && !IN6_IS_ADDR_V4COMPAT(&v6)) return true;
+        std::memcpy(&v4, v6.s6_addr + 12, sizeof(v4));
+    } else {
+        return false;
+    }
+    if (fixture && (ntohl(v4.s_addr) >> 24) == 127u) return true;
+    char ip[INET_ADDRSTRLEN];
+    return inet_ntop(AF_INET, &v4, ip, sizeof(ip)) && upstream_host_allowed(ip, false);
+}
+
+bool peer_allowed(nw_connection_t conn, bool fixture)
+{
+    nw_path_t path = nw_connection_copy_current_path(conn);
+    if (!path) return false;
+    nw_endpoint_t peer = nw_path_copy_effective_remote_endpoint(path);
+    nw_release(path);
+    if (!peer) return false;
+    const bool allowed = remote_allowed(nw_endpoint_get_address(peer), fixture);
+    nw_release(peer);
+    return allowed;
+}
+
 dispatch_queue_t queue()
 {
     static dispatch_queue_t q = dispatch_queue_create("org.sheepstation.sheepssl-upstream",
@@ -92,6 +134,7 @@ void receive(const std::shared_ptr<UpstreamState> &st)
                 }
                 if (error && s->error.empty())
                     s->error = "io:" + std::to_string(nw_error_get_error_code(error));
+                if (error) s->cv.notify_all();
                 again = s->buf.on_receive(nullptr, 0, error || complete, Upstream::kHighWater);
             }
             s->wake();
@@ -181,6 +224,11 @@ bool Upstream::connect(const std::string &host, const std::string &port, int tim
             }, queue());
         sec_release(tls);
     }, NW_PARAMETERS_DEFAULT_CONFIGURATION);
+    // Exclude the host loopback route before dialing. The effective peer
+    // check below also covers addresses routed over other interfaces, but
+    // only after TLS establishment and before any application data.
+    const bool fixture = test_anchor_scope(host) && has_test_anchors();
+    if (!fixture) nw_parameters_prohibit_interface_type(params, nw_interface_type_loopback);
     nw_endpoint_t ep = nw_endpoint_create_host(host.c_str(), port.c_str());
     nw_connection_t conn = nw_connection_create(ep, params);
     nw_release(ep);
@@ -201,7 +249,14 @@ bool Upstream::connect(const std::string &host, const std::string &port, int tim
         if (!s) return;
         std::lock_guard<std::mutex> g(s->mutex);
         if (state == nw_connection_state_ready && s->phase == UpstreamState::idle) {
-            s->phase = UpstreamState::ready;
+            if (peer_allowed(s->conn, fixture)) {
+                s->phase = UpstreamState::ready;
+            } else {
+                s->error = "io:bad-host";
+                s->phase = UpstreamState::failed;
+                s->buf.eof = true;
+                nw_connection_cancel(s->conn);
+            }
         } else if (state == nw_connection_state_failed ||
                    (state == nw_connection_state_waiting && error)) {
             if (s->error.empty())
@@ -241,12 +296,18 @@ bool Upstream::send(const std::string &bytes)
         nw_connection_t conn = nullptr;
         {
             std::unique_lock<std::mutex> lk(st_->mutex);
+            // A completion can both release window space and report failure.
+            // Check the error before reserving any of that space.
+            const auto stopped = [&] {
+                return st_->closed || st_->phase != UpstreamState::ready ||
+                       !st_->error.empty() || !st_->conn;
+            };
             const bool ready = st_->cv.wait_for(
                 lk, std::chrono::milliseconds(kTxBackpressureTimeoutMs), [&] {
-                    return st_->closed || st_->phase == UpstreamState::failed || !st_->conn ||
+                    return stopped() ||
                            st_->tx_inflight_bytes + chunk <= kTxHighWater;
                 });
-            if (!ready || st_->closed || st_->phase == UpstreamState::failed || !st_->conn) {
+            if (!ready || stopped()) {
                 if (!ready && st_->error.empty())
                     st_->error = "io:tx-timeout";
                 return false;
@@ -267,8 +328,13 @@ bool Upstream::send(const std::string &bytes)
                         s->tx_inflight_bytes -= chunk;
                     else
                         s->tx_inflight_bytes = 0;
-                    if (error && s->error.empty())
-                        s->error = "io:" + std::to_string(nw_error_get_error_code(error));
+                    if (error) {
+                        if (s->error.empty())
+                            s->error = "io:" + std::to_string(nw_error_get_error_code(error));
+                        s->phase = UpstreamState::failed;
+                        s->buf.eof = true;
+                        s->wake();
+                    }
                 }
                 s->cv.notify_all();
             });

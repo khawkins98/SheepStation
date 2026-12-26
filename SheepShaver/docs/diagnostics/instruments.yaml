@@ -2806,7 +2806,7 @@ records:
     superseded_by: null
     receipt: "[JIT-NATIVE-SYSREG] on|off"
   - name: "NS_JIT_NO_CHAIN"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Bug-isolation kill switches. Also forced on by the ROM harness (SheepShaver/rom-harness/rom-harness.cpp, PR [#1913](https://github.com/khawkins98/NewSheep/issues/1913)) before ppc_jit_aarch64_init(): chaining let a tested block run into blocks compiled earlier in the scan, which produced the ROM+0x0760b0 and ROM+0x05133c mismatches (CLAIM-REF: 1902-ROM-HARNESS-0760B0-IS-A-JIT-BRANCH-DEFECT status=WITHDRAWN). The harness prints 'Chain sites recorded: N' and refuses to score (exit 3) unless N is 0; the JIT's own exit line reads [JIT-CHAIN] recorded=0. So make test-rom does not exercise chaining; make test-jit and boots do."
     default: "off (unset)"
     output_marker: null
@@ -2842,7 +2842,7 @@ records:
     superseded_by: null
     receipt: "Actual A64 emission and interpreter/JIT register differential fixtures; live performance UNMEASURED"
   - name: "NS_JIT_NO_OE"
-    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-internal.h"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
     purpose: "Bug-isolation kill switches"
     default: null
     output_marker: null

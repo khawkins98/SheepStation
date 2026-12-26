@@ -74,6 +74,7 @@ interface ResizeDependencies {
  * comes from genuine DM End, never from the framebuffer's early geometry event. */
 export class ConsoleResizeCoordinator {
   private desired: { width: number; height: number; generation: number; browse: boolean } | null = null;
+  private latest: { width: number; height: number } | null = null;
   private generation = 0;
   private processing = false;
   private disposed = false;
@@ -85,6 +86,10 @@ export class ConsoleResizeCoordinator {
 
   request(width: number, height: number, browse = false) {
     if (!this.valid()) return;
+    // Native echoes can arrive during approval or Browse cancellation. Only
+    // compare with the newest intent so A -> B -> A still supersedes B.
+    if (!browse && this.latest?.width === width && this.latest.height === height) return;
+    this.latest = { width, height };
     this.desired = { width, height, browse, generation: ++this.generation };
     this.dialog?.abort();
     if (!this.processing) void this.drain();
@@ -207,6 +212,7 @@ export class ConsoleResizeCoordinator {
         }
       }
     } finally {
+      if (!this.desired) this.latest = null;
       this.processing = false;
       if (this.desired && this.valid()) void this.drain();
     }

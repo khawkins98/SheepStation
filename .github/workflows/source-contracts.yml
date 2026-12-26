@@ -103,10 +103,7 @@ jobs:
         run: make -C SheepShaver vde-reconnect-policy-test
       - name: guest settings bridge and AWACS dispatch unit tests
         run: make -C SheepShaver guest-settings-unit-test audio-awacs-dispatch-test
-      - name: station disk unit test
-        # guest-agent-unit-test is NOT run here yet: under GCC its -Wextra -Werror build
-        # stops at src/guest_agent_bridge.cpp:889 (enumerated and non-enumerated type in a
-        # conditional expression); Apple clang accepts it. Add it once that line is fixed.
-        run: make -C SheepShaver station-disk-unit-test
+      - name: station disk and guest agent unit tests
+        run: make -C SheepShaver station-disk-unit-test guest-agent-unit-test
       - name: guest tools host guard unit test
         run: python3 SheepShaver/tools/tests/test_guest_tools_host_guard.py

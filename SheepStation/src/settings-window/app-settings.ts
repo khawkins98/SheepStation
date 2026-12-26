@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { save } from "@tauri-apps/plugin-dialog";
 import {
   renderAppSettings,
   type AppSettingsContext,
@@ -552,18 +551,11 @@ export async function handleAppSettingsAction(
 
     case "mcp-export-audit": {
       try {
-        const dest = await save({
-          title: "Export MCP Audit Log",
-          defaultPath: "sheepstation-mcp-audit.txt",
-          filters: [{ name: "Text Log", extensions: ["txt", "log"] }],
-        });
-        if (!dest) return true;
-        await invoke("mcp_export_audit", {
-          path: dest,
+        const exported = await invoke<boolean>("mcp_export_audit", {
           clientId: store.mcpAuditFilterClient || null,
           vmId: store.mcpAuditFilterVm || null,
         });
-        showToast("Audit log exported", "success", 2500);
+        if (exported) showToast("Audit log exported", "success", 2500);
       } catch (err) {
         showToast(`Could not export audit log: ${errorMessage(err)}`, "error", 6000);
       }

@@ -2,7 +2,7 @@
 
 > Looking for who to thank? See [`CREDITS.md`](../CREDITS.md). This page is the maintainers' research log.
 
-[December 25 ecosystem inventory](#ecosystem-inventory-2026-12-25) · **2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
+[December 26 wider review](dev/EMULATOR-RESEARCH-2026-12-25.md#wider-review-26-december) · [December 25 ecosystem inventory](#ecosystem-inventory-2026-12-25) · **2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
 
 **Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
 **Previous survey base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
@@ -836,16 +836,45 @@ producer/consumer contract, a falsifiable gate and exact provenance.
 
 ## Refresh procedure
 
-For a single lead, start with [Finding forks and prior work](FORK-ECOSYSTEM.md#finding-forks-and-prior-work).
-The full sweep below is optional for a feature check. The [December 25 inventory](#ecosystem-inventory-2026-12-25)
-lists starting points for a broader search.
+For a single feature, use [Finding forks and prior work](FORK-ECOSYSTEM.md#finding-forks-and-prior-work).
+For an **ecosystem review**, cover the whole known set, even when only a few projects
+produce ideas. Start with the [latest repository list](dev/EMULATOR-RESEARCH-2026-12-25.md#repository-list-for-the-next-sweep).
+This extracts the starting names from the dated reports, survey, ledger and credits.
+
+```bash
+{
+  grep -hE '^[[:alnum:]_.-]+/[[:alnum:]_.-]+$' docs/dev/EMULATOR-RESEARCH-*.md
+  grep -hEo 'https://github.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+' \
+    CREDITS.md docs/{FORK-ECOSYSTEM,UPSTREAM-LINEAGE-SYNC}.md docs/dev/EMULATOR-RESEARCH-*.md |
+    cut -d/ -f4,5
+} | grep -Eiv '^khawkins98/(NewSheep|SheepStation)$' | LC_ALL=C sort -fu
+```
+
+- **Expand the list.** Repeat the [nine-root inventory](#ecosystem-inventory-2026-12-25),
+  including SheepStation as a discovery root. Add new independent projects, plain-text
+  names, PR head repositories and contributors’ related work. Check non-GitHub sources
+  separately, including QEMU Patchwork. Resolve redirects before counting. For each
+  cited PR, compare GitHub’s `headRepository.nameWithOwner` with the final list, even
+  when the commit link points at the target. Flag deleted forks and refresh PR states
+  before publishing.
+- **Screen every entry.** Use the last check for that project. Page branch and PR lists,
+  include drafts, and follow closed work to replacements. Keep older active topics in
+  view even when the default branch is quiet. Start deeper reading with the previous
+  follow-ups and projects touching current SheepStation work.
+- **Account for every name.** Keep one dated report with source links, exact revisions,
+  authors, licensing evidence and a local comparison for each lead. Group the names by
+  outcome as in the [coverage record](dev/EMULATOR-RESEARCH-2026-12-25.md#coverage-record).
+  Distinguish no relevant change after review from metadata only, pending and inaccessible.
+  Reconcile the list against the previous one, explain omissions and update the latest
+  report links here, in the survey and in the docs index. Keep credits for adopted work
+  separate from the research list.
 
 | Projects by topic | Question to guide the review |
 |---|---|
 | QEMU mac99, OpenBIOS, DingusPPC, OpenPowerMac, PearPC | Which device, firmware or CPU behavior can we independently reproduce? |
-| SheepRazor, Ptolemy, PocketShaver, BeigeBox, mac-phoenix | Which boot, graphics or integration paths work on a comparable guest? |
-| Snow, Granny Smith, Infinite Mac, AppleBridge, UTM, VirtualBuddy | Which peripheral, file exchange, input or lifecycle tests transfer? |
-| Dolphin, Cemu, RPCS3, Xenia, MAME, FEX, Box64 | Which compiler or test techniques fit a current engine question? |
+| SheepRazor, Ptolemy, Ptolemy-Ports, PocketShaver, BeigeBox, mac-phoenix | Which boot, graphics or integration paths work on a comparable guest? |
+| Snow, Granny Smith, Infinite Mac, AppleBridge, AfterTalk, PocketBasilisk, UTM, VirtualBuddy | Which peripheral, file exchange, input or lifecycle tests transfer? |
+| Dolphin, Darling’s PPC core, Centris, POM68K, Cemu, RPCS3, Xenia, MAME, FEX, Box64 | Which compiler or test techniques fit a current engine question? |
 
 The [December tracker](https://github.com/khawkins98/SheepStation/issues/78) illustrates the
 wider search. When reporting coverage, distinguish projects sampled from networks followed

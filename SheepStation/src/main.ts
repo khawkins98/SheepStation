@@ -460,7 +460,7 @@ const pollRunningStatusTick = skipWhileRunning(pollRunningStatus);
 let activeConsentPrompt: { requestId: string; controller: AbortController } | null = null;
 
 async function drainPendingMcpConsents(): Promise<void> {
-  if (store.isSettingsWindow || store.currentView === "app-settings") return;
+  if (store.isAssistantWindow || store.isSettingsWindow || store.currentView === "app-settings") return;
   if (store.mcpConsentModalActive) {
     // Close the visible prompt immediately if the backend expired or cancelled it.
     const currentPrompt = activeConsentPrompt;

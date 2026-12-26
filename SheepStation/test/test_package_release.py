@@ -233,6 +233,7 @@ class Licences(unittest.TestCase):
         self.cellar = self.tmp / "Cellar"
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
+        (self.repo / "COPYING.GPLv3").write_bytes((pr.REPO_ROOT / "COPYING.GPLv3").read_bytes())
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
         (self.repo / "CREDITS.md").write_text("# Credits\n")
@@ -310,6 +311,16 @@ class Licences(unittest.TestCase):
         with self.assertRaises(pr.PackagingError):
             pr.stage_licences(dylibs, self.tmp / "stage", self.repo)
 
+    def test_invalid_launcher_licence_blocks_staging(self):
+        notice = self.repo / "COPYING.GPLv3"
+        notice.unlink()
+        for content in (None, b"", b"  \n"):
+            with self.subTest(content=content):
+                if content is not None:
+                    notice.write_bytes(content)
+                with self.assertRaisesRegex(pr.PackagingError, "COPYING[.]GPLv3"):
+                    pr.stage_licences({}, self.tmp / "stage", self.repo)
+
     def test_stage_writes_notices_index_and_bundle_paths(self):
         dylibs = self.keg("sdl3", "3.4.14", ["libSDL3.0.dylib"], [("LICENSE.txt", "zlib")],
                           spdx="Zlib")
@@ -319,6 +330,7 @@ class Licences(unittest.TestCase):
         staged = pr.stage_licences(dylibs, self.tmp / "stage", self.repo)
         self.assertEqual(sorted(staged), [
             "Resources/Licenses/NewSheep/COPYING",
+            "Resources/Licenses/NewSheep/COPYING.GPLv3",
             "Resources/Licenses/NewSheep/COPYRIGHT",
             "Resources/Licenses/NewSheep/CREDITS.md",
             "Resources/Licenses/NewSheep/slirp/COPYRIGHT",
@@ -336,6 +348,8 @@ class Licences(unittest.TestCase):
         # The app itself is GPL-2.0-or-later (package.json / Cargo.toml), like the engine;
         # the index must say so, not only name SheepShaver.
         self.assertIn("SheepStation and SheepShaver / NewSheep: GNU GPL version 2", index)
+        self.assertIn("GNU GPL version 3 (COPYING.GPLv3)", index)
+        self.assertIn("Version 3, 29 June 2007", staged["Resources/Licenses/NewSheep/COPYING.GPLv3"].read_text())
         # The source offer must name the public repository, never the private archive (#3646).
         self.assertNotIn("khawkins98/NewSheep", index)
 
@@ -373,6 +387,7 @@ class Licences(unittest.TestCase):
         licences = app / "Contents" / "Resources" / "Licenses"
         (licences / "NewSheep").mkdir(parents=True)
         (licences / "NewSheep" / "COPYING").write_text("GPL")
+        (licences / "NewSheep" / "COPYING.GPLv3").write_text("GPLv3")
         (licences / "README.txt").write_text("sdl3-3.4.14/\n  Provides: libSDL3.0.dylib\n")
         self.assertEqual(pr.licence_problems(app), [])
         (app / "Contents" / "Frameworks" / "libvdeplug.3.dylib").write_bytes(b"")
@@ -756,6 +771,7 @@ class BundledUnar(unittest.TestCase):
         self.cellar = self.tmp / "Cellar"
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
+        (self.repo / "COPYING.GPLv3").write_bytes((pr.REPO_ROOT / "COPYING.GPLv3").read_bytes())
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
         (self.repo / "CREDITS.md").write_text("# Credits\n")
@@ -908,6 +924,7 @@ class CellarOverride(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
+        (self.repo / "COPYING.GPLv3").write_bytes((pr.REPO_ROOT / "COPYING.GPLv3").read_bytes())
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
         (self.repo / "CREDITS.md").write_text("# Credits\n")
@@ -2131,6 +2148,7 @@ class Gplv2LicenceGuard(unittest.TestCase):
         self.cellar = self.tmp / "Cellar"
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
+        (self.repo / "COPYING.GPLv3").write_bytes((pr.REPO_ROOT / "COPYING.GPLv3").read_bytes())
         (self.repo / "COPYING").write_text("GNU GENERAL PUBLIC LICENSE\nVersion 2\n")
         (self.repo / "COPYRIGHT").write_text("SheepShaver (C) Christian Bauer\n")
         (self.repo / "CREDITS.md").write_text("# Credits\n")
@@ -2360,6 +2378,8 @@ class Gplv2LicenceGuard(unittest.TestCase):
         outer_xml = plistlib.dumps(outer_ents, fmt=plistlib.FMT_XML).decode()
         empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
 
+        bad_unar = False
+
         def run_subproc(argv, **_kw):
             if argv[0] == "codesign" and "-d" in argv:
                 target = Path(argv[-1])
@@ -2370,6 +2390,8 @@ class Gplv2LicenceGuard(unittest.TestCase):
                 else:
                     payload = empty_xml
                 return subprocess.CompletedProcess(argv, 0, stdout=payload, stderr="")
+            if argv == ["codesign", "--verify", "--strict", str(contents / "MacOS" / "unar")] and bad_unar:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="invalid signature")
             if argv[0] == "codesign" and "--verify" in argv:
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
             if argv[0] == str(contents / "MacOS" / "unar"):
@@ -2421,6 +2443,20 @@ class Gplv2LicenceGuard(unittest.TestCase):
         # Clean --without-vnc bundle passes verify_app().
         self.assertEqual(run_verify(), [])
         self.assertEqual(pr.gplv2_licence_problems(app, inspector=fake_inspector, sources=ssl_sources), [])
+
+        launcher_notice = contents / pr.LICENCE_DIR / "NewSheep" / "COPYING.GPLv3"
+        original_notice = launcher_notice.read_bytes()
+        launcher_notice.unlink()
+        for content in (None, b"", b"  \n"):
+            with self.subTest(content=content):
+                if content is not None:
+                    launcher_notice.write_bytes(content)
+                self.assertIn(f"missing or empty licence at {launcher_notice.relative_to(app)}", run_verify())
+        launcher_notice.write_bytes(original_notice)
+
+        bad_unar = True
+        self.assertIn("codesign --verify (unar) failed: invalid signature", run_verify())
+        bad_unar = False
 
         # Mutation 0: planting retired CPython or launcher scripts fails verify_app().
         planted_py = contents / "Resources" / "python" / "bin" / "python3"

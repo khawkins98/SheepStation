@@ -82,7 +82,7 @@ static void forbidden_mouse_motion(UsbHidMouse *, int, int) { assert(false); }
 #define usb_hid_mouse_motion forbidden_mouse_motion
 static uint32_t ns_m18_bootstate_read32(uint32_t) { assert(false); return 0; }
 static void ADBObserveGuestCursor(int, int) { assert(false); }
-static void usb_host_mouse_finish_fallback() { ++fallbacks; }
+static void usb_host_mouse_finish_fallback(const UsbHostMouseCall &) { ++fallbacks; }
 static void ADBMouseDown(int) { ++adb_buttons; }
 static void ADBMouseUp(int) { ++adb_buttons; }
 @USB_OBSERVER@

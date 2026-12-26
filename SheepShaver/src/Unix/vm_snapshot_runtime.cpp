@@ -1256,6 +1256,8 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("invalid clock_policy_mode flags (bit0=resync_rtc, bit1=keep_quiesced)");
 #if EMULATED_PPC
 	// GPU context and drawable state live in the host process, outside the snapshot.
+	if (ns_unclassic_snapshot_blocked())
+		return fail("Turn off UnClassic before saving a session.");
 	if (OpenGLSpikeEnabled())
 		return fail("Hosted OpenGL is enabled. Turn it off before saving a session.");
 #endif
@@ -1681,6 +1683,10 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 		return true;
 
 #if EMULATED_PPC
+	if (ns_unclassic_snapshot_blocked()) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Turn off UnClassic before restoring a session.\n");
+		return false;
+	}
 	if (OpenGLSpikeEnabled()) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=Hosted OpenGL is enabled. Turn it off before restoring a session.\n");
 		fflush(stderr);

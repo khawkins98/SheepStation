@@ -55,6 +55,9 @@ mod tests {
         pressed_buttons: Vec<(i32, bool)>,
         pressed_keys: Vec<(i32, bool)>,
         cursor: (i32, i32),
+        stall_cursor: bool,
+        disconnect_on_cursor: Option<UnixStream>,
+        on_pointer: Option<Arc<dyn Fn() + Send + Sync>>,
         restart_calls: u32,
         shutdown_calls: u32,
         chrome_syncs: u32,
@@ -106,6 +109,9 @@ mod tests {
                     sleeping: false,
                     pressed_buttons: Vec::new(),
                     pressed_keys: Vec::new(),
+                    stall_cursor: false,
+                    disconnect_on_cursor: None,
+                    on_pointer: None,
                     cursor: (100, 100),
                     restart_calls: 0,
                     shutdown_calls: 0,
@@ -151,6 +157,9 @@ mod tests {
                     sleeping: false,
                     pressed_buttons: Vec::new(),
                     pressed_keys: Vec::new(),
+                    stall_cursor: false,
+                    disconnect_on_cursor: None,
+                    on_pointer: None,
                     cursor: (0, 0),
                     restart_calls: 0,
                     shutdown_calls: 0,
@@ -221,7 +230,7 @@ mod tests {
                         "status": "COMPLETE",
                         "complete": true,
                         "processes": [
-                            { "name": "Finder", "signature": "MACS", "frontmost": true },
+                            { "name": "Finder", "signature": "MACS", "frontmost": true, "path": "~/private.dsk" },
                             { "name": "SimpleText", "signature": "ttxt", "frontmost": false }
                         ]
                     })
@@ -237,6 +246,7 @@ mod tests {
             let mut out = json!({
                 "schemaVersion": 1,
                 "windowTitle": "Confidential Tax Return.doc",
+                "path": "/home/alice/private.dsk",
                 "menuBar": {
                     "height": 20,
                     "lastRight": 140,
@@ -357,7 +367,13 @@ mod tests {
         fn input_pointer(&self, vm_id: &str, x: i32, y: i32) -> Result<(), ToolError> {
             let mut guard = self.vms.lock().unwrap();
             if let Some(vm) = guard.get_mut(vm_id) {
-                vm.cursor = (x, y);
+                if !vm.stall_cursor {
+                    vm.cursor = (x, y);
+                }
+                if let Some(callback) = vm.on_pointer.take() {
+                    drop(guard);
+                    callback();
+                }
             }
             Ok(())
         }
@@ -408,8 +424,12 @@ mod tests {
         }
 
         fn input_cursor_point(&self, vm_id: &str) -> Result<(i32, i32), ToolError> {
-            let guard = self.vms.lock().unwrap();
-            Ok(guard.get(vm_id).unwrap().cursor)
+            let mut guard = self.vms.lock().unwrap();
+            let vm = guard.get_mut(vm_id).unwrap();
+            if let Some(peer) = vm.disconnect_on_cursor.take() {
+                peer.shutdown(std::net::Shutdown::Write).unwrap();
+            }
+            Ok(vm.cursor)
         }
 
         fn set_vm_sleep(&self, vm_id: &str, paused: bool) -> Result<bool, ToolError> {
@@ -537,6 +557,114 @@ mod tests {
         let mut resp = String::new();
         reader.read_line(&mut resp).unwrap();
         serde_json::from_str(resp.trim()).unwrap()
+    }
+
+    #[test]
+    fn consent_disconnect_or_disable_refuses_late_shutdown() {
+        for disable in [false, true] {
+            let dir = temp_mcp_dir("disconnect");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            writeln!(stream, "{}", json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "shutdown_vm", "arguments": { "vm_id": "mac-1" } }
+            })).unwrap();
+            for _ in 0..200 {
+                if !rt.consent.pending_prompts().is_empty() { break; }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let prompt = rt.consent.pending_prompts().remove(0);
+            let start = std::time::Instant::now();
+            if disable {
+                rt.sync_listener(false).unwrap();
+            } else {
+                drop(stream);
+            }
+            for _ in 0..200 {
+                if rt.consent.pending_prompts().is_empty() { break; }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert!(rt.consent.respond(&prompt.request_id, ConsentDecision::AllowAlways).is_err());
+            rt.shutdown();
+            assert_eq!(backend.vms.lock().unwrap()["mac-1"].shutdown_calls, 0);
+            assert_eq!(rt.clients.check_grant(&rec.client_id, "mac-1", McpCapability::Lifecycle),
+                GrantStatus::PromptRequired);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn menu_stops_on_user_input_or_unreachable_cursor_before_click() {
+        for pause in [true, false] {
+            let dir = temp_mcp_dir("menu");
+            let rt = McpRuntime::open(&dir).unwrap();
+            let backend = Arc::new(FakeBackend::new());
+            rt.set_backend(backend.clone());
+            rt.sync_listener(true).unwrap();
+            let (rec, token) = rt.clients.pair_client("Client").unwrap();
+            rt.clients.record_decision(&rec.client_id, "mac-1", McpCapability::ControlInput,
+                ConsentDecision::AllowSession).unwrap();
+            {
+                let mut vms = backend.vms.lock().unwrap();
+                let vm = vms.get_mut("mac-1").unwrap();
+                vm.stall_cursor = true;
+                if pause {
+                    let control = rt.control.clone();
+                    vm.on_pointer = Some(Arc::new(move || {
+                        control.on_user_input("mac-1", None);
+                    }));
+                }
+            }
+            let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+            let reply = rpc_exchange(&mut stream, &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "held_menu_select",
+                    "arguments": { "vm_id": "mac-1", "menu_title": "File", "item_title": "Open" } }
+            }));
+            assert_eq!(reply["error"]["data"]["reason"],
+                if pause { "paused-by-user" } else { "pointer-not-converged" });
+            assert_eq!(backend.vms.lock().unwrap()["mac-1"].button_call_count, 0);
+            rt.shutdown();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn vm_removal_preserves_other_grants_and_listener_until_last_vm() {
+        let dir = temp_mcp_dir("remove");
+        let rt = McpRuntime::open(&dir).unwrap();
+        rt.set_backend(Arc::new(FakeBackend::new()));
+        rt.sync_listener(true).unwrap();
+        let (rec, _) = rt.clients.pair_client("Client").unwrap();
+        for id in ["mac-1", "mac-2"] {
+            rt.clients.record_decision(&rec.client_id, id, McpCapability::ObserveUi,
+                ConsentDecision::AllowAlways).unwrap();
+        }
+        rt.on_vm_disabled("mac-1", true);
+        rt.clients.prune_vm_grants("mac-1").unwrap();
+        assert!(rt.is_listening());
+        let clients = auth::ClientStore::open(&dir).unwrap().list_clients();
+        assert!(!clients[0].grants.contains_key("mac-1"));
+        assert!(clients[0].grants.contains_key("mac-2"));
+        rt.on_vm_disabled("mac-2", false);
+        assert!(!rt.is_listening());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shutdown_releases_non_socket_inputs() {
+        let rt = McpRuntime::open_ephemeral();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        rt.control.acquire_for_tool("mac-1", "c", "Client", true).unwrap();
+        rt.control.record_key_state("mac-1", "c", 42, true);
+        rt.shutdown();
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].pressed_keys, vec![(42, false)]);
     }
 
     #[test]
@@ -878,12 +1006,15 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"input_button\",\"arguments\":{\"vm_id\":\"mac-1\",\"button\":0,\"down\":true}}}\n"
         );
-        let mut stdout_buf = Vec::new();
-        relay_stdio_stream(stream, std::io::Cursor::new(stdin_payload), &mut stdout_buf).unwrap();
-        let out_str = String::from_utf8(stdout_buf).unwrap();
-        let lines: Vec<Value> = out_str
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
+        // A finite Cursor signals EOF before the button call can execute.
+        // Keep the bridge connected through both replies and the pause.
+        let (mut host, stdin) = UnixStream::pair().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let stdout = stdin.try_clone().unwrap();
+        let bridge = thread::spawn(move || relay_stdio_stream(stream, stdin, stdout));
+        host.write_all(stdin_payload.as_bytes()).unwrap();
+        let lines: Vec<Value> = BufReader::new(&host).lines().take(2)
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
             .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "SheepStation");
@@ -917,6 +1048,8 @@ mod tests {
         );
         assert_eq!(paused_resp["error"]["code"], MCP_ERR_PAUSED_BY_USER);
 
+        drop(host);
+        bridge.join().unwrap().unwrap();
         rt.shutdown();
         let _ = std::fs::remove_dir_all(deep_dir.parent().unwrap().parent().unwrap());
     }
@@ -965,7 +1098,7 @@ mod tests {
         let broker = Arc::new(ConsentBroker::new(Duration::from_millis(80)));
         let b1 = Arc::clone(&broker);
         let h1 = thread::spawn(move || {
-            b1.request_and_wait("c1", "Claude", "mac-1", "Mac OS 9.2.2", McpCapability::ShareScreen)
+            b1.request_and_wait("c1", "Claude", "mac-1", "Mac OS 9.2.2", McpCapability::ShareScreen, &|| false)
         });
         thread::sleep(Duration::from_millis(20));
         let pending = broker.pending_prompts();
@@ -1053,6 +1186,8 @@ mod tests {
             .unwrap();
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["name"], "Finder");
+        assert_eq!(arr[0]["path"], "<redacted-path>");
+        assert!(!procs.to_string().contains("private.dsk"));
         // Guest strings are labelled as untrusted in both the structured and text forms.
         assert_eq!(
             procs["result"]["structuredContent"]["content_trust"],
@@ -1066,6 +1201,13 @@ mod tests {
             backend.vms.lock().unwrap().get("mac-1").unwrap().last_ui_mode,
             Some(("plain".to_string(), Some("census-v1".to_string())))
         );
+
+        let ui = rpc_exchange(&mut stream, &json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "ui_snapshot", "arguments": { "vm_id": "mac-1" } }
+        }));
+        assert_eq!(ui["result"]["structuredContent"]["snapshot"]["path"], "<redacted-path>");
+        assert!(!ui.to_string().contains("private.dsk"));
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1808,6 +1950,31 @@ mod tests {
         let mut line = String::new();
         BufReader::new(socket).read_line(&mut line).unwrap();
         assert_eq!(line, "next request\n");
+    }
+
+    #[test]
+    fn converged_click_refuses_eof_during_final_cursor_read() {
+        let dir = temp_mcp_dir("click-eof");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(backend.clone());
+        let (rec, token) = rt.clients.pair_client("Clicker").unwrap();
+        rt.clients.record_decision(
+            &rec.client_id, "mac-1", McpCapability::ControlInput, ConsentDecision::AllowSession,
+        ).unwrap();
+        rt.sync_listener(true).unwrap();
+        let mut socket = connect_and_authenticate(&dir, &token).unwrap();
+        backend.vms.lock().unwrap().get_mut("mac-1").unwrap().disconnect_on_cursor =
+            Some(socket.try_clone().unwrap());
+        let reply = rpc_exchange(&mut socket, &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "converged_click",
+                "arguments": { "vm_id": "mac-1", "x": 100, "y": 100 } }
+        }));
+        assert_eq!(reply["error"]["data"]["reason"], "client-disconnected");
+        assert_eq!(backend.vms.lock().unwrap()["mac-1"].button_call_count, 0);
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

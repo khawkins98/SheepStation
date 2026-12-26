@@ -258,6 +258,10 @@ inline void ns_guest_agent_reset_guest_session(void) {
 }
 inline void ns_guest_agent_prepare_snapshot_quiesce(void) {}
 inline void ns_guest_agent_on_snapshot_restore(void) {}
+// Transport tests use an empty request. Nonce validation lives in guest_agent_bridge_test.
+inline std::string ns_guest_agent_rpc_busy(const std::string &) {
+    return R"({"ok":false,"trust":"guest-cooperative","nonce":"","outcome":"agent-busy","os_err":0,"result":null,"detail":"guest agent worker pool busy"})";
+}
 inline std::string ns_guest_agent_rpc_request(
     const std::string &, GuestAgentWakeCpuFn = nullptr, void * = nullptr,
     int64_t (*)(void *) = nullptr, void * = nullptr) {

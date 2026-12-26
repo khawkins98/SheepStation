@@ -33,7 +33,8 @@
 #   host-cpp  standalone host C++/tooling targets + docs (NO emulator build,
 #            NO test-jit, NO boot): doc gates (incl. check_test_references.py)
 #            + gate-poke-lint + env catalogue parity + sheepssl-unit-test
-#            + vde-reconnect-policy-test. REFUSES unless every changed path
+#            + printer, guest bridges, station disk, VDE policy and peer build,
+#            and Guest Tools tests. REFUSES unless every changed path
 #            (committed, staged, unstaged, untracked) is in the host-cpp
 #            allowlist or docs (excluding addresses.tsv), and REFUSES any
 #            registered observer surface (use task-observer).
@@ -1056,6 +1057,8 @@ gates_tools_scope() {
         fi
         case "$path" in
             *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt) continue ;;
+            # Only host-cpp compiles this peer. The Python tool inventory cannot cover it.
+            SheepShaver/tools/core/vde-guest-peer.cpp) ;;
             SheepShaver/tools/*)
                 for input in $GATES_TOOLS_BUILD_INPUTS; do
                     [[ "$path" == "$input" ]] && { nontool+="${nontool:+$'\n'}$path (executed by build-ss/test-jit)"; continue 2; }
@@ -1235,6 +1238,7 @@ gates_auto_select_tier() {
         case "$path" in
             *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt)
                 is_tools=1 ;;
+            SheepShaver/tools/core/vde-guest-peer.cpp) ;;
             SheepShaver/tools/*)
                 is_tools=1
                 for input in $GATES_TOOLS_BUILD_INPUTS; do
@@ -1928,6 +1932,9 @@ if [[ "$TIER" == "e2e-offline" ]]; then
 fi
 
 # ---- host-cpp tier (standalone host C++/tooling targets; NO build-ss, NO boot) -
+gates_host_cpp_guest_tools() {
+    (cd "$NS_DIR/tools/tests" && python3 -m unittest -v test_make_guest_tools_disc test_guest_tools_host_guard)
+}
 gates_host_cpp_env_catalogue_parity() {
     (cd "$NS_DIR/tools/tests" && python3 -m unittest -v test_env_catalogue_parity)
 }
@@ -1940,6 +1947,9 @@ if [[ "$TIER" == "host-cpp" ]]; then
         make -C "$NS_DIR" sheepssl-unit-test \
      && run_gate "vde-reconnect-policy-test" none \
         make -C "$NS_DIR" vde-reconnect-policy-test \
+     && run_gate "host units and VDE peer build" none \
+        make -C "$NS_DIR" printer-unit-test guest-settings-unit-test guest-agent-unit-test station-disk-unit-test build-vde-guest-peer \
+     && run_gate "Guest Tools disc and host guard" none gates_host_cpp_guest_tools \
      || { verdict FAIL; exit 1; }
     verdict PASS || exit $?
     exit 0

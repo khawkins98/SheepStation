@@ -2023,8 +2023,7 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	}
 
 	g_virtual_root_mode = (ver == 2u) && ((root_flags & 1u) != 0u);
-	if (RootPath[0] != 0 || (g_virtual_root_mode && !g_mount_roots.empty()))
-		ready = true;
+	ready = RootPath[0] != 0 || (g_virtual_root_mode && !g_mount_roots.empty());
 	fs_data = fs_data_v;
 	drive_number = (int)drv_v;
 	next_cnid = next_v;
@@ -5357,44 +5356,38 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	char req_leaf[32];
 	strn2cstr(req_leaf, (const char *)(raw_bytes + start), (int)leaf_len);
 	const char *host_cand = macroman_to_host_encoding(req_leaf);
-	if (!host_cand || !extfs_host_component_ok(host_cand) || host_cand[0] == '.') {
-		if (dst_item != fs_item) {
-			char dst_leaf[MAX_PATH_LENGTH];
-			int dst_pfd = extfs_open_strict_parent_anchored(dst_item, dst_leaf, sizeof(dst_leaf));
-			struct stat dst_st;
-			const bool dst_present = (dst_pfd >= 0 && fstatat(dst_pfd, dst_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0);
-			if (dst_pfd >= 0)
-				close(dst_pfd);
-			if (!dst_present)
-				retire_fsitem(dst_item);
-		}
-		close(old_parent_fd);
-		return bdNamErr;
-	}
-	const std::string new_host_str = host_cand;
+	const bool valid_name = host_cand && extfs_host_component_ok(host_cand) && host_cand[0] != '.';
+	const std::string new_host_str = valid_name ? host_cand : "";
 
-	// Check collision with a different item, vs same-item case-only rename.
-	// Compare fstatat(..., AT_SYMLINK_NOFOLLOW) (st_dev, st_ino) so case-only renames
-	// on case-insensitive APFS see self-identity without spurious dupFNErr while distinct
-	// entries still return dupFNErr.
+	// Lookup may return a live folder with cached descendants. Only ENOENT
+	// from the anchored leaf proves absence, even for an invalid new name.
 	if (dst_item != fs_item) {
 		if (dst_item->mount_root_path != NULL) {
 			close(old_parent_fd);
-			return dupFNErr;
+			return valid_name ? dupFNErr : bdNamErr;
 		}
 		char dst_leaf[MAX_PATH_LENGTH];
 		int dst_pfd = extfs_open_strict_parent_anchored(dst_item, dst_leaf, sizeof(dst_leaf));
+		if (dst_pfd < 0) {
+			close(old_parent_fd);
+			return ioErr;
+		}
 		struct stat dst_st;
-		const bool dst_present = (dst_pfd >= 0 && fstatat(dst_pfd, dst_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0);
-		if (dst_pfd >= 0)
-			close(dst_pfd);
+		const bool dst_present = fstatat(dst_pfd, dst_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0;
+		const int dst_errno = dst_present ? 0 : errno;
+		close(dst_pfd);
+		if (!dst_present && dst_errno != ENOENT) {
+			close(old_parent_fd);
+			return ioErr;
+		}
+		// Case-only aliases on case-insensitive APFS refer to the source.
 		const bool same_entry = dst_present &&
 			dst_st.st_dev == src_st.st_dev && dst_st.st_ino == src_st.st_ino;
-		if (dst_item->parent != fs_item->parent) {
+		if (!valid_name || dst_item->parent != fs_item->parent) {
 			if (!dst_present)
 				retire_fsitem(dst_item);
 			close(old_parent_fd);
-			return dst_present ? dupFNErr : badMovErr;
+			return !valid_name ? bdNamErr : (dst_present ? dupFNErr : badMovErr);
 		}
 		if (dst_present && !same_entry) {
 			close(old_parent_fd);
@@ -5404,9 +5397,19 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 		retire_fsitem(dst_item);
 	}
 
+	if (!valid_name) {
+		close(old_parent_fd);
+		return bdNamErr;
+	}
+
 	// Guard the final target entry under fs_item->parent using fstatat identity.
 	struct stat target_st;
-	if (fstatat(old_parent_fd, new_host_str.c_str(), &target_st, AT_SYMLINK_NOFOLLOW) == 0 &&
+	const int target_result = fstatat(old_parent_fd, new_host_str.c_str(), &target_st, AT_SYMLINK_NOFOLLOW);
+	if (target_result < 0 && errno != ENOENT) {
+		close(old_parent_fd);
+		return ioErr;
+	}
+	if (target_result == 0 &&
 	    (target_st.st_dev != src_st.st_dev || target_st.st_ino != src_st.st_ino)) {
 		close(old_parent_fd);
 		return dupFNErr;

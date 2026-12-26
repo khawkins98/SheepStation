@@ -135,7 +135,75 @@ fn make_socketpair() -> Result<(OwnedFd, OwnedFd), String> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
+fn qemu_binary(build_dir: &Path) -> PathBuf {
+    let bundle = build_dir.join("qemu");
+    if bundle.exists() {
+        // A broken packaged tree must not silently launch an unrelated VM.
+        bundle.join("bin/qemu-system-aarch64")
+    } else {
+        PathBuf::from("qemu-system-aarch64")
+    }
+}
+
+// This process owns the unreaped child, so no PID can be recycled between
+// checking liveness and signalling it. Only the supervisor holds the pipe's
+// write end. Its death (including SIGKILL) requests the same orderly shutdown.
+pub fn watch_qemu(mut command: Command) -> std::io::Result<i32> {
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    let mut pipe = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Ok(status.code().unwrap_or(1));
+        }
+        let ready = unsafe { libc::poll(&mut pipe, 1, 200) };
+        if ready > 0
+            || (ready < 0 && std::io::Error::last_os_error().kind() != ErrorKind::Interrupted)
+        {
+            break;
+        }
+    }
+    let mut stdin_hold = child.stdin.take();
+    // Prefer graceful SIGTERM first so QEMU flushes block devices and
+    // exits cleanly without relying on serial login credentials.
+    if matches!(child.try_wait(), Ok(None)) {
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let term_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < term_deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if matches!(child.try_wait(), Ok(None)) {
+        if let Some(stdin) = stdin_hold.as_mut() {
+            let _ = stdin.write_all(b"\nroot\nunclassic\npoweroff\n");
+            let _ = stdin.flush();
+        }
+        let serial_deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < serial_deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    if child.try_wait()?.is_none() {
+        let _ = child.kill();
+    }
+    child.wait()?;
+    Ok(0)
+}
+
 struct ChildBootGuard {
+    watchdog: bool,
     egress: Option<Child>,
     qemu: Option<Child>,
 }
@@ -143,7 +211,11 @@ struct ChildBootGuard {
 impl Drop for ChildBootGuard {
     fn drop(&mut self) {
         if let Some(mut q) = self.qemu.take() {
-            let _ = q.kill();
+            if self.watchdog {
+                drop(q.stdin.take());
+            } else {
+                let _ = q.kill();
+            }
             let _ = q.wait();
         }
         if let Some(mut e) = self.egress.take() {
@@ -492,6 +564,7 @@ impl RunningAppliance {
         let print_sock = sock_guard.path.join("uc.print");
 
         let mut guard = ChildBootGuard {
+            watchdog: cfg.backend == VmBackend::Qemu,
             egress: None,
             qemu: None,
         };
@@ -542,7 +615,11 @@ impl RunningAppliance {
                     Some(&print_sock),
                     qm_raw_opt,
                 );
-                let mut qcmd = Command::new("qemu-system-aarch64");
+                let exe = std::env::current_exe().map_err(|e| format!("supervisor path: {e}"))?;
+                let mut qcmd = Command::new(exe);
+                qcmd.process_group(0)
+                    .arg("--watch-qemu")
+                    .arg(qemu_binary(&cfg.build_dir));
                 qcmd.args(&qemu_args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::from(log_file))
@@ -704,33 +781,9 @@ impl RunningAppliance {
         let mut stdin_hold = self.qemu.stdin.take();
         match self.backend {
             VmBackend::Qemu => {
-                // Prefer graceful SIGTERM first so QEMU flushes block devices and
-                // exits cleanly without relying on serial login credentials.
-                if matches!(self.qemu.try_wait(), Ok(None)) {
-                    unsafe {
-                        libc::kill(self.qemu.id() as libc::pid_t, libc::SIGTERM);
-                    }
-                    let term_deadline = Instant::now() + Duration::from_secs(5);
-                    while Instant::now() < term_deadline {
-                        if let Ok(Some(_)) = self.qemu.try_wait() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
-                if matches!(self.qemu.try_wait(), Ok(None)) {
-                    if let Some(stdin) = stdin_hold.as_mut() {
-                        let _ = stdin.write_all(b"\nroot\nunclassic\npoweroff\n");
-                        let _ = stdin.flush();
-                    }
-                    let serial_deadline = Instant::now() + Duration::from_secs(7);
-                    while Instant::now() < serial_deadline {
-                        if let Ok(Some(_)) = self.qemu.try_wait() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
+                // EOF asks the watchdog to flush, terminate and reap its child.
+                drop(stdin_hold.take());
+                let _ = self.qemu.wait();
             }
             VmBackend::Krun => {
                 if matches!(self.qemu.try_wait(), Ok(None)) {
@@ -781,6 +834,17 @@ impl Drop for RunningAppliance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefer_staged_qemu_and_keep_development_lookup() {
+        let dir = create_socket_dir().unwrap();
+        assert_eq!(qemu_binary(&dir.path), PathBuf::from("qemu-system-aarch64"));
+        fs::create_dir(dir.path.join("qemu")).unwrap();
+        assert_eq!(
+            qemu_binary(&dir.path),
+            dir.path.join("qemu/bin/qemu-system-aarch64")
+        );
+    }
 
     #[test]
     fn krun_cmd_args_enforce_shm_floor_when_venus_enabled() {

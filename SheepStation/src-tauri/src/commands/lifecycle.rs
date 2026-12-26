@@ -108,7 +108,21 @@ pub(crate) fn delete_vm_for_state(id: &str, state: &AppState) -> Result<(), Stri
         "Shut down this Mac before deleting it.",
         "This Mac is starting. Wait for startup to finish before deleting it.",
         "Wait for the current disk operation on this Mac to finish before deleting it.",
-        vm::delete_profile,
+        |id| {
+            let deletion = vm::delete_profile(id);
+            // Staged file cleanup can fail after manifest removal. Revoke
+            // access in that case too, preserving the original cleanup error.
+            let profiles = vm::list_profiles();
+            if profiles.iter().any(|p| p.id == id) {
+                return deletion;
+            }
+            state.mcp.on_vm_disabled(id, profiles.iter().any(|p| p.allow_mcp_automation));
+            if let Err(err) = state.mcp.clients.prune_vm_grants(id) {
+                let detail = deletion.err().unwrap_or_else(|| "Mac deleted.".into());
+                return Err(format!("{detail} Could not save MCP grant removal: {err}"));
+            }
+            deletion
+        },
     )
 }
 

@@ -123,13 +123,7 @@ extern NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry;
 #include <sys/mman.h>
 #include <time.h>
 
-static double pjit_elapsed_s() {
-	static struct timespec t0 = {0,0};
-	struct timespec t;
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	if (t0.tv_sec == 0) t0 = t;
-	return (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
-}
+extern double pjit_elapsed_s();
 #define JIT_LOG(fmt, ...) fprintf(stderr, "[JIT %.2fs] " fmt "\n", pjit_elapsed_s(), ##__VA_ARGS__)
 #include "ppc-jit.h"
 extern NsJitExitCensusState s_jit_exit_census;
@@ -564,6 +558,7 @@ extern bool s_arena_disp_opt_active;
 extern uint64_t chain_skip_poll_cycle_refused;
 extern int s_jit_exact_icache_flush;
 extern int s_jit_complete_split_blocks;
+extern bool s_rev_cancel_test_split;
 extern bool jit_profile_enabled;
 extern bool jit_rlwimi_bfi_enabled;
 extern bool jit_phase_ledger_enabled;
@@ -1339,6 +1334,7 @@ extern uint64_t s_xl_seq_ext_runs, s_xl_seq_ext_rmw_runs,
                 s_xl_seq_ext_update_runs, s_xl_seq_ext_ops_saved;
 extern int s_seq_cold_count;
 extern size_t s_seq_cold_est_bytes;
+extern size_t s_seq_last_tail_bytes, s_seq_last_tail_budget;
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
@@ -1659,6 +1655,8 @@ extern int          s_vfp_cold_count;
 extern size_t       s_vfp_cold_est_bytes;
 extern bool         s_vfp_cold_active;
 extern uint32_t    *s_vfp_cold_first_tbz;
+extern bool s_test_seq_nj_reach;
+extern bool jit_cold_tbz_near_limit(JitCompilerState &jit, size_t growth);
 extern uint64_t s_vfp_spec_deopt_count;
 struct VfpNj1ColdState {
 	bool active;
@@ -3078,20 +3076,7 @@ static inline bool jit_compile_publication_allowed(void)
 {
 	return !s_jit_compile_policy || s_jit_compile_policy->allow_publication;
 }
-static inline bool jit_chain_runtime_disabled(void) {
-	static int cached = -1;
-	if (cached < 0) {
-		const char *e = getenv("NS_JIT_NO_CHAIN");
-		cached = (e && *e == '1') ? 1 : 0;
-		if (cached)
-			fprintf(stderr, "PPC-JIT-A64: block chaining DISABLED (NS_JIT_NO_CHAIN=1)\n");
-	}
-	/* #1951 NS_ICOUNT_EXACT=verify: the oracle replays ONE block per dispatcher call, so a
-	 * chained edge (which would run several blocks inside one call) must not exist.  Not
-	 * cached with the env value above: arming happens in ppc_jit_aarch64_init, which may
-	 * follow a first call to this function. */
-	return cached == 1 || ns_icount_verify();
-}
+extern bool jit_chain_runtime_disabled(void);
 static inline bool jit_vm_activation_boundary(uint32_t pc)
 {
 	/* Admitted v02.27 selector-0 FE06/NanoKernel bridge only. These exact
@@ -3964,23 +3949,24 @@ static inline void emit_xl_msr_hoist_reload_if_active(JitCompilerState &jit)
 
 #endif
 #if (!defined(PPC_JIT_STANDALONE_HARNESS))
-static inline bool xl_can_absorb_ea_wrap(JitCompilerState &jit, int ea_reg, uint32_t width)
+static inline size_t vfp_nj1_cold_pending_bytes(void);
+
+/* Finalization emits FP NI and VFP NJ1 before sequential tails, then scalar
+ * and vector XLATE tails. All compete for the earliest TBZ's reach. */
+static inline size_t xl_cold_span_bytes(JitCompilerState &jit)
 {
-	if (width <= 1u || !s_xl_jit_emit || !ns_xl_fast_tight_enabled() || s_xlfh_test_drop >= 0 ||
-	    wp3_arena_census_armed() || ns_xl_overlay_forced_slow(ea_reg, width) ||
-	    !ns_xl_fast_hit_enabled() || !ns_xl_ool_legacy_enabled() || s_xl_legacy_stub == NULL ||
-	    ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled() ||
-	    ns_fl_jit_armed != 0 || !s_xl_cold_active || !ns_xl_hot_cold_enabled())
-		return false;
-	const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
-	const size_t next_cold_est = xl_cold_entry_max_bytes(jit, 
-		s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0,
-		s_xl_cur_rev_gpr_plus1 > 0, s_sl_sink_cr.mem_in_body);
-	const size_t hot_span = (s_xl_cold_count > 0)
-	    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
-	    : 0u;
-	return s_xl_cold_count < XL_COLD_MAX &&
-	       hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u;
+	const uint32_t *first = xl_or_seq_first_hot_start();
+	const size_t hot = first ? (size_t)(jit.emit.code_ptr - first) * sizeof(*first) : 0u;
+	return hot + xl_cold_pending_bytes() +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	       fp_ni_cold_pending_bytes() +
+#endif
+	       vfp_nj1_cold_pending_bytes();
+}
+
+static inline bool xl_cold_fits(JitCompilerState &jit, size_t next)
+{
+	return xl_cold_span_bytes(jit) + next + 4096u < 28672u;
 }
 
 #endif
@@ -4066,9 +4052,9 @@ static inline void emit_ea_wrap_guard_end(JitCompilerState &jit, uint32_t *guard
 }
 static inline void emit_guest_ldr_w(JitCompilerState &jit, int rt, int ea, uint32_t width=4) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, width)) {
-		XlEaWrapInfo wi = { rt, false, NULL };
-		emit_shadow_base(jit, ea, width, false, &wi);
+	XlEaWrapInfo wi = { rt, false, NULL };
+	emit_shadow_base(jit, ea, width, false, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_fatal_record_native_load(jit, (uint8_t)width, ea);
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_ldr_w_reg(jit.emit, rt, RSHADOW_BASE, ea);
@@ -4085,9 +4071,9 @@ static inline void emit_guest_ldr_w(JitCompilerState &jit, int rt, int ea, uint3
 }
 static inline void emit_guest_ldr_w_rev(JitCompilerState &jit, int rt, int ea, uint32_t width=4) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, width)) {
-		XlEaWrapInfo wi = { rt, true, NULL };
-		emit_shadow_base(jit, ea, width, false, &wi);
+	XlEaWrapInfo wi = { rt, true, NULL };
+	emit_shadow_base(jit, ea, width, false, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_fatal_record_native_load(jit, (uint8_t)width, ea);
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_ldr_w_reg(jit.emit, rt, RSHADOW_BASE, ea);
@@ -4106,9 +4092,9 @@ static inline void emit_guest_ldr_w_rev(JitCompilerState &jit, int rt, int ea, u
 }
 static inline void emit_guest_str_w(JitCompilerState &jit, int rt, int ea, uint32_t width=4) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, width)) {
-		XlEaWrapInfo wi = { rt, false, NULL };
-		emit_shadow_base(jit, ea, width, true, &wi);
+	XlEaWrapInfo wi = { rt, false, NULL };
+	emit_shadow_base(jit, ea, width, true, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_str_w_reg(jit.emit, rt, RSHADOW_BASE, ea);
 		wi.cold_entry->after_access = jit.emit.code_ptr;
@@ -4123,9 +4109,9 @@ static inline void emit_guest_str_w(JitCompilerState &jit, int rt, int ea, uint3
 }
 static inline void emit_guest_ldr_x_rev(JitCompilerState &jit, int rt, int ea) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, 8)) {
-		XlEaWrapInfo wi = { rt, true, NULL };
-		emit_shadow_base(jit, ea, 8, false, &wi);
+	XlEaWrapInfo wi = { rt, true, NULL };
+	emit_shadow_base(jit, ea, 8, false, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_ldr_x_reg(jit.emit, rt, RSHADOW_BASE, ea);
 		emit32(jit, 0xDAC00C00u | ((rt & 31) << 5) | (rt & 31)); /* REV Xt, Xt */
@@ -4142,9 +4128,9 @@ static inline void emit_guest_ldr_x_rev(JitCompilerState &jit, int rt, int ea) {
 }
 static inline void emit_guest_str_x(JitCompilerState &jit, int rt, int ea) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, 8)) {
-		XlEaWrapInfo wi = { rt, false, NULL };
-		emit_shadow_base(jit, ea, 8, true, &wi);
+	XlEaWrapInfo wi = { rt, false, NULL };
+	emit_shadow_base(jit, ea, 8, true, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_str_x_reg(jit.emit, rt, RSHADOW_BASE, ea);
 		wi.cold_entry->after_access = jit.emit.code_ptr;
@@ -4161,9 +4147,9 @@ static inline void emit_guest_ldrb(JitCompilerState &jit, int rt, int ea) { emit
 static inline void emit_guest_strb(JitCompilerState &jit, int rt, int ea) { emit_shadow_base(jit, ea, 1, true); jit_mmio_site_pc_note(jit.emit.code_ptr); a64_strb_reg(jit.emit, rt, RSHADOW_BASE, ea); }
 static inline void emit_guest_ldrh(JitCompilerState &jit, int rt, int ea) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, 2)) {
-		XlEaWrapInfo wi = { rt, false, NULL };
-		emit_shadow_base(jit, ea, 2, false, &wi);
+	XlEaWrapInfo wi = { rt, false, NULL };
+	emit_shadow_base(jit, ea, 2, false, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_fatal_record_native_load(jit, 2, ea);
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_ldrh_reg(jit.emit, rt, RSHADOW_BASE, ea);
@@ -4180,9 +4166,9 @@ static inline void emit_guest_ldrh(JitCompilerState &jit, int rt, int ea) {
 }
 static inline void emit_guest_ldrh_rev(JitCompilerState &jit, int rt, int ea) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, 2)) {
-		XlEaWrapInfo wi = { rt, true, NULL };
-		emit_shadow_base(jit, ea, 2, false, &wi);
+	XlEaWrapInfo wi = { rt, true, NULL };
+	emit_shadow_base(jit, ea, 2, false, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_fatal_record_native_load(jit, 2, ea);
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_ldrh_reg(jit.emit, rt, RSHADOW_BASE, ea);
@@ -4201,9 +4187,9 @@ static inline void emit_guest_ldrh_rev(JitCompilerState &jit, int rt, int ea) {
 }
 static inline void emit_guest_strh(JitCompilerState &jit, int rt, int ea) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, 2)) {
-		XlEaWrapInfo wi = { rt, false, NULL };
-		emit_shadow_base(jit, ea, 2, true, &wi);
+	XlEaWrapInfo wi = { rt, false, NULL };
+	emit_shadow_base(jit, ea, 2, true, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_strh_reg(jit.emit, rt, RSHADOW_BASE, ea);
 		wi.cold_entry->after_access = jit.emit.code_ptr;
@@ -4273,14 +4259,7 @@ static inline void emit_cmpl_imm32(JitCompilerState &jit, int rn, uint32_t uimm)
 		emit32(jit, 0x6B000000 | ((uint32_t)scratch << 16) | ((uint32_t)rn << 5) | 0x1F); /* SUBS WZR, Wn, Wm */
 	}
 }
-static inline bool jit_no_oe_enabled(void) {
-	static int no_oe = -1;
-	if (__builtin_expect(no_oe < 0, false)) {
-		const char *e = getenv("NS_JIT_NO_OE");
-		no_oe = (e && *e == '1') ? 1 : 0;
-	}
-	return no_oe != 0;
-}
+extern bool jit_no_oe_enabled(void);
 static inline int jit_live_nzcv_branch_cond(JitCompilerState &jit, uint32_t bi) {
 	if (s_live_nzcv_kind == JIT_NZCV_NONE || jit.emit.code_ptr != s_live_nzcv_code_ptr)
 		return -1;

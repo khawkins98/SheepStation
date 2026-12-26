@@ -839,8 +839,9 @@ pub fn dispatch_tool_call(
                 effective_tier = McpCapabilityTier::HostInitiatedGuestQuery;
             }
             if let Some(cap) = meta.capability {
-                ensure_consent(services, client, &summary, cap)?;
+                ensure_consent(services, client, &summary, cap, disconnected)?;
             }
+            check_connection(disconnected)?;
             execute_mac_tool(services, client, session, &meta, &summary, arguments, disconnected)
         } else {
             execute_list_macs(services)
@@ -874,6 +875,7 @@ fn ensure_consent(
     client: &AuthenticatedClient,
     summary: &MacSummary,
     capability: McpCapability,
+    disconnected: &dyn Fn() -> bool,
 ) -> Result<(), ToolError> {
     if !services.clients.is_client_active(&client.client_id) {
         return Err(ToolError::new(
@@ -903,14 +905,17 @@ fn ensure_consent(
                 &summary.vm_id,
                 &summary.name,
                 capability,
+                disconnected,
             ) {
                 Ok(decision) => {
-                    let _ = services.clients.record_decision(
+                    check_connection(disconnected)?;
+                    services.clients.record_live_decision(
                         &client.client_id,
                         &summary.vm_id,
                         capability,
                         decision,
-                    );
+                        disconnected,
+                    ).map_err(ToolError::internal)?;
                     match decision {
                         ConsentDecision::AllowSession | ConsentDecision::AllowAlways => Ok(()),
                         ConsentDecision::Deny | ConsentDecision::DenySession => Err(ToolError::new(
@@ -1132,7 +1137,7 @@ impl<'a> PressedInputGuard<'a> {
         Ok(())
     }
 
-    fn press_button(&mut self, button: i32) -> Result<(), ToolError> {
+    fn press_button(&mut self, button: i32, disconnected: &dyn Fn() -> bool) -> Result<(), ToolError> {
         let Some(token) =
             self.control
                 .begin_button_down(self.vm_id, self.client_id, self.lease_epoch, button)
@@ -1143,7 +1148,10 @@ impl<'a> PressedInputGuard<'a> {
                 "Automation control was stopped",
             ));
         };
-        let res = self.backend.input_button(self.vm_id, button, true);
+        // The client may have left during the final cursor or session RPC.
+        // Settle the reservation even on EOF, and never gate button-up cleanup.
+        let res = check_connection(disconnected)
+            .and_then(|()| self.backend.input_button(self.vm_id, button, true));
         let must_release = self.control.finish_button_down(
             self.vm_id,
             self.client_id,
@@ -1252,6 +1260,17 @@ fn execute_list_macs(services: &ToolServices) -> Result<Value, ToolError> {
     Ok(text_tool_result(&payload))
 }
 
+fn check_connection(disconnected: &dyn Fn() -> bool) -> Result<(), ToolError> {
+    if disconnected() {
+        return Err(ToolError::new(
+            MCP_ERR_CONTROL_BUSY,
+            "client-disconnected",
+            "Tool stopped because the client disconnected",
+        ));
+    }
+    Ok(())
+}
+
 fn execute_mac_tool(
     services: &ToolServices,
     client: &AuthenticatedClient,
@@ -1261,19 +1280,6 @@ fn execute_mac_tool(
     arguments: &Value,
     disconnected: &dyn Fn() -> bool,
 ) -> Result<Value, ToolError> {
-    let check_typing_connection = || {
-        if disconnected() {
-            return Err(ToolError::new(
-                MCP_ERR_CONTROL_BUSY,
-                "client-disconnected",
-                "Typing stopped because the client disconnected",
-            ));
-        }
-        Ok(())
-    };
-    if meta.name == "type_text" {
-        check_typing_connection()?;
-    }
     let vm_id = &summary.vm_id;
     if let Some(cap) = meta.capability {
         acquire_control_if_needed(services, client, summary, cap)?;
@@ -1330,6 +1336,7 @@ fn execute_mac_tool(
             }
             let before = check_bound_before(&*services.backend, session, vm_id, false)?;
             let raw = services.backend.ui_snapshot(vm_id, mode, None)?;
+            let raw = sanitize_json_value(&raw);
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             if mode == "foreground" {
                 let ownership = raw.get("uiOwnership").ok_or_else(|| {
@@ -1374,6 +1381,7 @@ fn execute_mac_tool(
             let raw = services
                 .backend
                 .ui_snapshot(vm_id, "plain", Some("census-v1"))?;
+            let raw = sanitize_json_value(&raw);
             let _ = verify_bound_after(&*services.backend, &before, vm_id, false)?;
             let census = raw.get("processCensus").ok_or_else(|| {
                 ToolError::new(
@@ -1552,7 +1560,7 @@ fn execute_mac_tool(
                     vm_id,
                     &client.client_id,
                 );
-                input_guard.press_button(button)?;
+                input_guard.press_button(button, disconnected)?;
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 input_guard.disarm();
             } else {
@@ -1642,7 +1650,7 @@ fn execute_mac_tool(
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 // Check after the backend probe, which may have blocked. Returning
                 // through the armed guard compensates any key already pressed.
-                check_typing_connection()?;
+                check_connection(disconnected)?;
                 if down {
                     input_guard.press_key(keycode)?;
                 } else {
@@ -1689,6 +1697,7 @@ fn execute_mac_tool(
             let mut samples = Vec::new();
             loop {
                 abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
+                check_connection(disconnected)?;
                 // Re-send target inside the convergence loop (matching RpcConsole::wait_pointer_converged):
                 // USB HID mouse drops the first motion to establish a valid origin (`!was_valid`), and
                 // Mac OS 9 pointer feedback converges across OHCI/ADB ticks.
@@ -1717,7 +1726,7 @@ fn execute_mac_tool(
                 vm_id,
                 &client.client_id,
             );
-            input_guard.press_button(button)?;
+            input_guard.press_button(button, disconnected)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
             input_guard.release_button(button)?;
             abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
@@ -1763,6 +1772,8 @@ fn execute_mac_tool(
                 &client.client_id,
             );
             for step in &open_steps {
+                check_connection(disconnected)?;
+                abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                 match step {
                     GestureStep::Pointer(px, py) => {
                         let (hx, hy) =
@@ -1771,6 +1782,8 @@ fn execute_mac_tool(
                         let conv_deadline =
                             Instant::now() + Duration::from_millis(CONVERGED_CLICK_SETTLE_MS);
                         loop {
+                            check_connection(disconnected)?;
+                            abort_if_paused_or_stale(services, client, vm_id, &before, true)?;
                             services.backend.input_pointer(vm_id, hx, hy)?;
                             if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
                                 if (cur.0 - *px).abs() <= DEFAULT_POINTER_TOLERANCE_PX
@@ -1780,13 +1793,16 @@ fn execute_mac_tool(
                                 }
                             }
                             if Instant::now() >= conv_deadline {
-                                break;
+                                return Err(ToolError::new(
+                                    MCP_ERR_INTERNAL, "pointer-not-converged",
+                                    "Guest cursor did not reach the menu target",
+                                ));
                             }
                             thread::sleep(Duration::from_millis(30));
                         }
                     }
                     GestureStep::Button(b, true) => {
-                        input_guard.press_button(*b)?;
+                        input_guard.press_button(*b, disconnected)?;
                         // Allow the guest Menu Manager to draw the pulled-down menu before capturing.
                         thread::sleep(Duration::from_millis(150));
                     }
@@ -1824,7 +1840,7 @@ fn execute_mac_tool(
                         .skip_while(|s| !matches!(s, GestureStep::Capture(_)))
                         .skip(1)
                         .collect();
-                    run_gesture_steps(services, client, vm_id, &before, &tail, &mut input_guard)?;
+                    run_gesture_steps(services, client, vm_id, &before, &tail, &mut input_guard, disconnected)?;
                 }
                 Err(release_steps) => {
                     run_gesture_steps(
@@ -1834,6 +1850,7 @@ fn execute_mac_tool(
                         &before,
                         &release_steps,
                         &mut input_guard,
+                        disconnected,
                     )?;
                     return Err(ToolError::invalid_params(
                         "Matched menu item bounds were invalid",
@@ -1917,7 +1934,7 @@ fn execute_mac_tool(
                 return Err(ToolError::new(
                     MCP_ERR_AGENT,
                     "refused",
-                    "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation and restart this Mac to arm it)",
+                    "agent-unarmed: Guest Agent is not armed for this Mac (enable MCP automation, then use Shut Down and Start to arm it)",
                 )
                 .with_agent_outcome("refused", None));
             }
@@ -2350,9 +2367,11 @@ fn run_gesture_steps(
     before: &SessionSnapshot,
     steps: &[GestureStep],
     input_guard: &mut PressedInputGuard<'_>,
+    disconnected: &dyn Fn() -> bool,
 ) -> Result<(), ToolError> {
     let (guest_dims, canvas_dims) = resolve_guest_canvas_dims(services, vm_id)?;
     for (idx, step) in steps.iter().enumerate() {
+        check_connection(disconnected)?;
         abort_if_paused_or_stale(services, client, vm_id, before, true)?;
         match step {
             GestureStep::Pointer(x, y) => {
@@ -2365,6 +2384,8 @@ fn run_gesture_steps(
                 if before_release {
                     let deadline = Instant::now() + Duration::from_millis(1500);
                     loop {
+                        check_connection(disconnected)?;
+                        abort_if_paused_or_stale(services, client, vm_id, before, true)?;
                         services.backend.input_pointer(vm_id, hx, hy)?;
                         if let Ok(cur) = services.backend.input_cursor_point(vm_id) {
                             if (cur.0 - *x).abs() <= DEFAULT_POINTER_TOLERANCE_PX
@@ -2374,7 +2395,10 @@ fn run_gesture_steps(
                             }
                         }
                         if Instant::now() >= deadline {
-                            break;
+                            return Err(ToolError::new(
+                                MCP_ERR_INTERNAL, "pointer-not-converged",
+                                "Guest cursor did not reach the menu target",
+                            ));
                         }
                         thread::sleep(Duration::from_millis(25));
                     }
@@ -2385,7 +2409,7 @@ fn run_gesture_steps(
             }
             GestureStep::Button(btn, down) => {
                 if *down {
-                    input_guard.press_button(*btn)?;
+                    input_guard.press_button(*btn, disconnected)?;
                 } else {
                     input_guard.release_button(*btn)?;
                     thread::sleep(Duration::from_millis(DEFAULT_CLICK_SETTLE_MS.min(30)));

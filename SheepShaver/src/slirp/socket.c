@@ -1009,17 +1009,17 @@ solisten(port, laddr, lport, flags)
 	
 	memset(&addr, 0, sizeof(struct sockaddr_in));
 	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = INADDR_ANY;
+	addr.sin_addr = loopback_addr; /* redir is host-local */
 	addr.sin_port = port;
 	
-	if (((s = socket(AF_INET,SOCK_STREAM,0)) < 0) ||
+	if (((s = socket(AF_INET,SOCK_STREAM,0)) < 0) || s >= FD_SETSIZE ||
 	    (setsockopt(s,SOL_SOCKET,SO_REUSEADDR,(char *)&opt,sizeof(int)) < 0) ||
 	    (bind(s,(struct sockaddr *)&addr, sizeof(addr)) < 0) ||
 	    (listen(s,1) < 0)) {
-		int tmperrno = errno; /* Don't clobber the real reason we failed */
+		int tmperrno = s >= FD_SETSIZE ? EMFILE : errno;
 		
-		close(s);
-		sofree(so);
+		if (s >= 0) close(s);
+		tcp_close(sototcpcb(so));
 		/* Restore the real errno */
 #ifdef _WIN32
 		WSASetLastError(tmperrno);

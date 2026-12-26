@@ -55,22 +55,6 @@ def rewrite_icd_json(icd_src: Path, icd_dst: Path, staged_lib_name: str) -> Path
     return lib_real
 
 
-def _codesign_item(
-    path: Path,
-    *,
-    identity: str,
-    entitlements: Path | None = None,
-) -> None:
-    cmd = ["codesign", "-f", "-s", identity]
-    if identity != "-":
-        cmd.extend(["--options", "runtime", "--timestamp"])
-    if entitlements is not None:
-        cmd.extend(["--entitlements", str(entitlements)])
-    cmd.append(str(path))
-    sp.run(cmd, check=True)
-    sp.run(["codesign", "--verify", "--strict", str(path)], check=True)
-
-
 def stage_krun_bundle(
     *,
     out_kit: Path,
@@ -78,6 +62,7 @@ def stage_krun_bundle(
     entitlements: Path,
     icd_jsons: list[Path],
     codesign_identity: str = "-",
+    notice_source: Path | None = None,
 ) -> dict[str, object]:
     if not uc_krun.exists():
         raise FileNotFoundError(f"uc-krun helper not found at {uc_krun}")
@@ -90,6 +75,7 @@ def stage_krun_bundle(
     krun_dir = out_kit / "krun"
     lib_dir = krun_dir / "lib"
     icd_dir = krun_dir / "share" / "vulkan" / "icd.d"
+    _QEMU.validate_notice_source(notice_source, krun_dir)
     if krun_dir.exists():
         shutil.rmtree(krun_dir)
     out_kit.mkdir(parents=True, exist_ok=True)
@@ -178,9 +164,11 @@ def stage_krun_bundle(
             cmd.append(str(target_path))
             sp.run(cmd, check=True)
 
+    _QEMU.harvest_notices(krun_dir / "Licenses", [helper_real, *icd_jsons, *lib_sources.values()],
+                          notice_source)
     for lib_name in sorted(lib_sources):
-        _codesign_item(lib_dir / lib_name, identity=codesign_identity)
-    _codesign_item(staged_helper, identity=codesign_identity, entitlements=entitlements)
+        _QEMU._codesign_item(lib_dir / lib_name, identity=codesign_identity)
+    _QEMU._codesign_item(staged_helper, identity=codesign_identity, entitlements=entitlements)
 
     if staged_helper.is_symlink():
         raise RuntimeError(f"Symlink prohibited at {staged_helper}")
@@ -212,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--moltenvk-icd", type=Path, default=None, help="Path to MoltenVK_icd.json")
     ap.add_argument("--kosmickrisp-icd", type=Path, default=None, help="Optional kosmickrisp ICD JSON")
     ap.add_argument("--codesign-identity", default="-", help="Signing identity ('-' for ad-hoc)")
+    ap.add_argument("--notice-source", type=Path,
+                    help="External directory containing <formula>-<version>/LICENSE, COPYING or NOTICE")
     args = ap.parse_args(argv)
 
     icds: list[Path] = []
@@ -230,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
         entitlements=args.entitlements,
         icd_jsons=icds,
         codesign_identity=args.codesign_identity,
+        notice_source=args.notice_source,
     )
     print(f"STAGED KRUN: helper={info['uc_krun']} libs={len(info['dylibs'])} icds={info['icds']}")
     return 0

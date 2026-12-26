@@ -1373,6 +1373,16 @@ void emit_shadow_base(JitCompilerState &jit, int ea_reg, uint32_t width, bool st
 #endif
 )
 {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	/* A wrap probe must emit nothing on refusal. The caller then emits the
+	 * ordinary guard and retries without wrap_io. Only deferred sites own
+	 * an after_access patch, so let the actual admission decide. */
+	const bool fast_hit = s_xl_jit_emit && !ns_xl_overlay_forced_slow(ea_reg, width) &&
+	                      ns_xl_fast_hit_enabled();
+	if (wrap_io && (!fast_hit || width <= 1u || !ns_xl_fast_tight_enabled() ||
+	                s_xlfh_test_drop >= 0 || wp3_arena_census_armed()))
+		return;
+#endif
 	emit_wp3_arena_attempt(jit, ea_reg, width, store, s_arena_compile_pc);
 	/* The compile-byte limit latches this flag at admission boundaries after
 	 * the first word; use the same accessor for that first word and standalone
@@ -1384,8 +1394,6 @@ void emit_shadow_base(JitCompilerState &jit, int ea_reg, uint32_t width, bool st
 	 * the hit path, so a hit never saves or restores NZCV; the overlay below keeps the old
 	 * shape (MRS first).  Decided per site from the same latch and refusal as the overlay. */
 	XlFastHitSite fh = {};
-	const bool fast_hit = s_xl_jit_emit && !ns_xl_overlay_forced_slow(ea_reg, width) &&
-	                      ns_xl_fast_hit_enabled();
 	uint32_t *fh_start = jit.emit.code_ptr;
 	if (fast_hit) {
 		const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL &&
@@ -1397,16 +1405,13 @@ void emit_shadow_base(JitCompilerState &jit, int ea_reg, uint32_t width, bool st
 			s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0,
 			s_xl_cur_rev_gpr_plus1 > 0, s_sl_sink_cr.mem_in_body);
 		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
-			const size_t hot_span = (s_xl_cold_count > 0)
-			    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
-			    : 0u;
-			if (s_xl_cold_count < XL_COLD_MAX &&
-			    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+			if (s_xl_cold_count < XL_COLD_MAX && xl_cold_fits(jit, next_cold_est)) {
 				defer_cold = true;
-			} else {
+			} else if (!wrap_io) {
 				++s_xl_hot_cold_refused;
 			}
 		}
+		if (wrap_io && !defer_cold) return;
 		if (defer_cold) {
 			XlColdEntry &ce = s_xl_cold[s_xl_cold_count++];
 			s_xl_cold_est_bytes += next_cold_est;
@@ -2044,9 +2049,9 @@ void emit_ea_wrap_cold_call(JitCompilerState &jit, int rt, int ea, uint32_t widt
  * backpatching classifies them as NOP_SWAP rather than B-separated RAW_LOAD. */
 static inline void emit_guest_ldr_x(JitCompilerState &jit, int rt, int ea) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (xl_can_absorb_ea_wrap(jit, ea, 8)) {
-		XlEaWrapInfo wi = { rt, false, NULL };
-		emit_shadow_base(jit, ea, 8, false, &wi);
+	XlEaWrapInfo wi = { rt, false, NULL };
+	emit_shadow_base(jit, ea, 8, false, &wi);
+	if (wi.cold_entry != NULL) {
 		jit_mmio_site_pc_note(jit.emit.code_ptr);
 		a64_ldr_x_reg(jit.emit, rt, RSHADOW_BASE, ea);
 		wi.cold_entry->after_access = jit.emit.code_ptr;
@@ -2312,11 +2317,7 @@ void emit_stvx_words(JitCompilerState &jit, int vs)
 			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 			const size_t next_cold_est = xl_cold_entry_max_bytes(jit, s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0, false, s_sl_sink_cr.mem_in_body);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
-				const size_t hot_span = (s_xl_cold_count > 0)
-				    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
-				    : 0u;
-				if (s_xl_cold_count < XL_COLD_MAX &&
-				    hot_span + s_xl_cold_est_bytes + next_cold_est + 4096u < 28672u) {
+				if (s_xl_cold_count < XL_COLD_MAX && xl_cold_fits(jit, next_cold_est)) {
 					defer_cold = true;
 				} else {
 					++s_xl_hot_cold_refused;

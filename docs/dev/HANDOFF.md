@@ -1,15 +1,15 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 0e624980b7b3ccd1c7e268d4cf1030cd60b5e27d -->
+<!-- RIGHT-NOW-VERIFIED-AT: 1032d1199d089fd007211448b929cb47e7033859 -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`),
-> Round 2 AArch64 JIT optimizations, and Round 3A (`#196`) are verified through `0e624980b`
-> (`origin/main`; Round 3B `NS_JIT_SAME_PAGE_EBB` is staged on branch `perf/jit-round3b`).
-> Older commit IDs missing from this history refer to the private archive.
+> Round 2 AArch64 JIT optimizations, Round 3A (`#196`), and follow-up fixes (`#197`..`#202`) are
+> verified through `1032d1199` (`origin/main`; Round 3B `NS_JIT_SAME_PAGE_EBB` is staged on branch
+> `perf/jit-round3b`). Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 0e624980b7b3ccd1c7e268d4cf1030cd60b5e27d..origin/main
+> git fetch && git log --oneline 1032d1199d089fd007211448b929cb47e7033859..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -72,20 +72,25 @@
   - Round 2 default ON (`=0` rollback): `NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`,
     and `NS_JIT_REV_CANCEL`; `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow fixed and Track C (`#179`)
     closed (`1512/1512` `run.sh`).
-  - Round 3A (`#196`, default ON, `=0` rollback): `NS_JIT_XLATE_STRADDLE` (Track 3.4, eliminates
-    `straddle_ram_wide` slow exits `-100.00%`) and `NS_JIT_SELF_LOOP_SINK_CR_MEM` (Track 3.2,
-    sinks CR on XLATE `mem_before_cr` loops via `0x50000000` sentinel); `NS_JIT_PIN_R1_R2` removed
-    after `18/18` negative A/B (`ri_instructions` regressions), keeping the 2 Wave 2A soundness
-    fixes.
+  - Round 3A (`#196`, default ON, `=0` rollback) and JIT/runtime hardening (`#197`..`#202`,
+    `1032d1199`): `NS_JIT_XLATE_STRADDLE` (Track 3.4, eliminates `straddle_ram_wide` slow exits
+    `-100.00%`) and `NS_JIT_SELF_LOOP_SINK_CR_MEM` (Track 3.2, sinks CR on XLATE `mem_before_cr`
+    loops via `0x50000000` sentinel); `NS_JIT_PIN_R1_R2` removed after `18/18` negative A/B
+    (`ri_instructions` regressions), keeping the 2 Wave 2A soundness fixes, plus `#197`
+    split-value preservation (`emit_flush_rc_pending` cached/unmapped `rev_rT` repair) and
+    short-branch bounding (`jit_cold_tbz_near_limit` + `xl_cold_fits`), `#198` graphics/host I/O
+    bounds, `#199` automation/resize prompt control, `#200` CI host/packaging validation, `#201`
+    UnClassic supervision/machine-state reset, and `#202` ecosystem review docs.
   - Round 3B (`perf/jit-round3b`, default ON, `=0` rollback): `NS_JIT_SAME_PAGE_EBB` (Track 3.3,
     `K=4` same-page non-loop EBBs with 3-way compare fusion, compile-entry signature anchor stop
-    guard, and deferred cold tails after `TBZ` bounds). Gate 1 `15/15 PASS`, plain `test-jit`
-    `1512/1512` `score=100`, `13/13` switches; `16/16` PASS `C,T,C,T` A/B (`9.2.2 x v02.28 x
-    VM-on`, `load5=3.86..5.01` `ACCEPTED-HIGH/INVADED` except MacBench 5 Run 1 pre `3.98 PASS`):
-    Cold Boot `-2.94%` `ready_ri_instructions` (`-7.93%` `ready_wall_s`), CINEBENCH `-4.12%`
-    `render_ri_instructions` (`+1.53%` `CB-CPU`), MacBench 5 `+2.26%` Processor / `+1.77%`
-    Graphics / `+2.00%` CD-ROM / `-0.51%` Disk (`-2.14%` `suite_ri_instructions`), Photoshop
-    `-0.02%` (`+1.82%` `filter_s`, zero extra flushes). See `docs/dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`,
+    guard, and deferred cold tails after `TBZ` bounds; pre-`#197` tip `fbfd4f2c8` passed Gate 1
+    `15/15` + plain `test-jit` `1512/1512` `score=100` + `13/13` switches + `16/16` PASS
+    `C,T,C,T` A/B on `9.2.2 x v02.28 x VM-on`, `load5=3.86..5.01` `ACCEPTED-HIGH/INVADED` except
+    MacBench 5 Run 1 pre `3.98 PASS`: Cold Boot `-2.94%` `ready_ri_instructions` / `-7.93%`
+    `ready_wall_s`, CINEBENCH `-4.12%` `render_ri_instructions` / `+1.53%` `CB-CPU`, MacBench 5
+    `+2.26%` Processor / `+1.77%` Graphics / `+2.00%` CD-ROM / `-0.51%` Disk / `-2.14%`
+    `suite_ri_instructions`, Photoshop `-0.02%` / `+1.82%` `filter_s` with zero extra flushes;
+    merged onto `1032d1199`). See `docs/dev/DOOM-CPU-JIT-OPTIMIZATIONS.md`,
     `docs/dev/OPTIMIZATION-STATUS.md`, and `docs/BENCHMARKS.md`.
 - **Build and test entry points:** Run `SheepShaver/tools/core/sheep doctor` (`make -C SheepShaver doctor`)
   first. Offline gates: `tools/gates.sh auto`, `tools/gates.sh tools`,

@@ -43,7 +43,7 @@ records and evidence ledgers live in the private development archive, which is s
 |---|---|
 | [`GETTING-STARTED.md`](GETTING-STARTED.md) | What each tier needs (build/offline, supported 9.2.2, `make e2e`/golden, advanced/maintainer) and the commands; the toolchain and [`../Brewfile`](../Brewfile). |
 | [`INSTALLER-MEDIA.md`](INSTALLER-MEDIA.md) | The accepted universal Mac OS 9.2.2 installer: identity, how `sheep doctor` and SheepStation verify it, where it is commonly found, imaging your own CD. |
-| [`RELEASE-NOTES.md`](RELEASE-NOTES.md) | Release notes for the current release (`v1.0.0-rc.1`): what works, what's new, SheepSSL, opening the ad-hoc-signed app, known issues, and a details-for-developers appendix with alpha history. |
+| [`RELEASE-NOTES.md`](RELEASE-NOTES.md) | Release notes for `v1.0.0-rc.4`: what works, what's new, SheepSSL, opening the ad-hoc-signed app, known issues, and a details-for-developers appendix with alpha history. |
 | [`FAQ.md`](FAQ.md) | User-facing questions about running SheepStation. |
 | [`GLOSSARY.md`](GLOSSARY.md) | Plain-language meanings of the project's shorthand; deeper internals terms are in [`newworld-boot/glossary-and-sources.md`](newworld-boot/glossary-and-sources.md). |
 | [`POSITIONING.md`](POSITIONING.md) | Where this project sits relative to other Classic Mac emulators, and what it is deliberately not trying to be. |
@@ -53,6 +53,7 @@ records and evidence ledgers live in the private development archive, which is s
 | [`PPC-ARM64-JIT-LESSONS.md`](PPC-ARM64-JIT-LESSONS.md) | What the PPC→ARM64 port taught us, written for someone attempting something similar. |
 | [`../CREDITS.md`](../CREDITS.md) | Everyone we have to thank: whose code we adapted, and whose ideas, tests and research helped. The only such list. |
 | [`FORK-ECOSYSTEM.md`](FORK-ECOSYSTEM.md) | Survey of the macemu fork landscape and what each fork is for. |
+| [Emulator research and coverage](dev/EMULATOR-RESEARCH-2026-12-25.md) | Techniques, attribution, review gaps and the [repository list](dev/EMULATOR-RESEARCH-2026-12-25.md#repository-list-for-the-next-sweep) for the next ecosystem review. |
 | [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md) | Fork and related-project provenance registry, upstream content diff, and pickup queue. |
 
 ## Contributor and agent docs (`docs/dev/`)

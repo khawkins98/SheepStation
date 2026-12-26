@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use tauri_plugin_dialog::DialogExt;
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State};
 
@@ -572,36 +572,44 @@ pub fn mcp_clear_audit(state: State<'_, AppState>) -> Result<(), CommandError> {
 }
 
 #[tauri::command]
-pub fn mcp_export_audit(
-    path: Option<String>,
+pub async fn mcp_export_audit(
+    app: tauri::AppHandle,
     client_id: Option<String>,
     vm_id: Option<String>,
     state: State<'_, AppState>,
-) -> Result<String, CommandError> {
+) -> Result<bool, CommandError> {
     let result: Result<_, String> = (|| {
+        // Only a native Save selection authorizes a write. Never accept a
+        // destination from the WebView, even for an existing file.
+        let Some(selection) = app.dialog().file()
+            .set_title("Export MCP Audit Log")
+            .set_file_name("sheepstation-mcp-audit.txt")
+            .add_filter("Text Log", &["txt", "log"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let target = selection.into_path().map_err(|e| e.to_string())?;
         let query = AuditQuery {
             client_id,
             vm_id,
             limit: None,
         };
         let text = state.mcp.audit.export_lines(&query)?.join("\n");
-        if let Some(target_path) = path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            let target = PathBuf::from(&target_path);
-            let mut opts = OpenOptions::new();
-            opts.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-                opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-            }
-            let mut f = opts
-                .open(&target)
-                .map_err(|e| format!("Failed to write audit export: {e}"))?;
-            f.write_all(text.as_bytes())
-                .map_err(|e| format!("Failed to flush audit export: {e}"))?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
-        Ok(text)
+        let mut f = opts
+            .open(&target)
+            .map_err(|e| format!("Failed to write audit export: {e}"))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("Failed to flush audit export: {e}"))?;
+        Ok(true)
     })();
     result.map_err(CommandError::from)
 }

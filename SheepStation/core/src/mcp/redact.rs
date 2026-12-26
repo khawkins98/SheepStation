@@ -36,6 +36,8 @@ pub fn looks_like_host_path(s: &str) -> bool {
 /// Host directory roots treated as the start of a path whatever precedes them.
 const HOST_ROOTS: &[&str] = &[
     "/Users/",
+    "/home/",
+    "~/",
     "/Volumes/",
     "/private/",
     "/var/",
@@ -51,7 +53,7 @@ const HOST_ROOTS: &[&str] = &[
 /// redacted. `file://` URLs name host files and are not exempt.
 fn inside_remote_url(input: &str, at: usize) -> bool {
     let token = input[..at]
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<'))
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | ',' | ';'))
         .next()
         .unwrap_or_default();
     starts_remote_url(token)
@@ -81,7 +83,7 @@ pub fn scrub_host_paths(input: &str) -> String {
         let prefix = &input[..i];
         let before_path = prefix.strip_suffix("file://").unwrap_or(prefix);
         let after_space = prefix.ends_with(char::is_whitespace);
-        let at_host_root = ch == b'/'
+        let at_host_root = matches!(ch, b'/' | b'~')
             && !inside_remote_url(input, i)
             && HOST_ROOTS
                 .iter()
@@ -114,7 +116,7 @@ pub fn scrub_host_paths(input: &str) -> String {
                 || matches!(bytes[i - 1], b'"' | b'\'' | b'(' | b'[' | b'='))
             && bytes.get(i + 1) == Some(&b':')
             && matches!(bytes.get(i + 2), Some(b'\\' | b'/'));
-        if starts_unix_path || starts_win_path {
+        if at_host_root || starts_unix_path || starts_win_path {
             // Quotes supply a stronger boundary than punctuation inside a filename.
             let quote = before_path
                 .as_bytes()
@@ -122,13 +124,26 @@ pub fn scrub_host_paths(input: &str) -> String {
                 .copied()
                 .filter(|c| matches!(c, b'"' | b'\''));
             let mut j = i + if starts_win_path { 3 } else { 1 };
+            // A single quote can also be part of a name (James' Notes).
+            // Prefer over-redacting ambiguous prose to exposing a suffix.
+            let closing_quote = quote.and_then(|q| {
+                let line = input[j..].split(['\n', '\r']).next()?;
+                let end = if q == b'\'' { line.rfind('\'') } else { line.find('"') };
+                end.map(|offset| j + offset)
+            });
             loop {
                 while j < bytes.len() && !matches!(bytes[j], b'\n' | b'\r') {
-                    if let Some(q) = quote {
-                        if bytes[j] == q {
+                    if quote.is_some() {
+                        if Some(j) == closing_quote {
                             break;
                         }
-                    } else if matches!(bytes[j], b' ' | b'\t' | b'"' | b'\'' | b')' | b']' | b',' | b';') {
+                    } else if matches!(bytes[j], b' ' | b'\t' | b'"')
+                        // Even "; " can be inside a host filename. Sacrifice
+                        // ambiguous prose, but keep a distinct remote URL.
+                        || (matches!(bytes[j], b';' | b',')
+                            && starts_remote_url(input[j + 1..].trim_start()))
+                        || (!at_host_root && matches!(bytes[j], b'\'' | b')' | b']' | b',' | b';'))
+                    {
                         break;
                     }
                     j += 1;
@@ -356,6 +371,37 @@ mod tests {
     }
 
     #[test]
+    fn scrub_semicolons_and_apostrophes_inside_leaf_names() {
+        for path in ["/Users/alice/Case;Private.dsk", "/Users/alice/Case; Private.dsk"] {
+            assert_eq!(scrub_host_paths(path), "<redacted-path>");
+            for sep in [";", "; ", ", ", " "] {
+                let url = "https://example.org/Users/guide";
+                assert_eq!(
+                    scrub_host_paths(&format!("{path}{sep}{url}")),
+                    format!("<redacted-path>{sep}{url}"),
+                );
+            }
+        }
+        for path in ["Alice's Tax, 2026/x.dsk", "James' Private.dsk", "A'B'C.dsk"] {
+            assert_eq!(
+                scrub_host_paths(&format!("open '/Users/alice/{path}': denied")),
+                "open '<redacted-path>': denied",
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_home_paths_with_punctuation_and_adjacent_urls() {
+        for root in ["~/", "/home/alice/", "/Users/alice/"] {
+            for sep in [",", ";"] {
+                let url = "https://example.org/Users/guide";
+                let msg = format!("{url}{sep}{root}Alice's Tax, 2026)]/secret.dsk");
+                assert_eq!(scrub_host_paths(&msg), format!("{url}{sep}<redacted-path>"));
+            }
+        }
+    }
+
+    #[test]
     fn scrub_host_paths_covers_spaced_segments_and_file_urls() {
         let spaced = scrub_host_paths("open failed: /Users/ken/My Old Macs/disk.img");
         assert_eq!(spaced, "open failed: <redacted-path>");
@@ -415,10 +461,10 @@ mod tests {
                 "open\u{a0}<redacted-path>"
             );
         }
-        // Unmarked prose could still be part of an extensionless filename.
+        // Deliberately redact prose after a semicolon too. It can be a filename suffix.
         assert_eq!(
             scrub_host_paths("read /tmp/Staff Notes failed; try later"),
-            "read <redacted-path>; try later"
+            "read <redacted-path>"
         );
         assert_eq!(
             scrub_host_paths("/tmp/Work Disk https://example.com/Users/guide"),

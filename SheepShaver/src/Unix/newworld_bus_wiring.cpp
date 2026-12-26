@@ -899,6 +899,7 @@ struct UsbHostMouseRoute {
 static UsbHostMouseRoute usb_host_mouse_route;
 bool usb_mouse_selected = false;
 static bool usb_mouse_auto = false;
+static bool usb_mouse_initial_selection = false;
 
 enum UsbHostMouseOp { USB_HOST_MOTION, USB_HOST_BUTTON, USB_HOST_MODE };
 struct UsbHostMouseButtonTrace {
@@ -915,6 +916,7 @@ struct UsbHostMouseCall {
 	int x, y, button;
 	bool relative, down, fallback;
 	UsbHostMouseButtonTrace *trace = nullptr;
+	bool already_on_adb = false;
 };
 
 static unsigned usb_host_mouse_button_trace_take(void)
@@ -941,6 +943,12 @@ static unsigned usb_host_mouse_button_trace_take(void)
 
 static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 {
+	// Keep the cold binding stable across generations. RPC can still send
+	// input during a restart, so route changes belong under the OHCI lock.
+	if (!usb_mouse_selected) {
+		call->already_on_adb = call->fallback = true;
+		return;
+	}
 	/* WHY passive absolute motion is not a capability verdict: noVNC reports the
 	 * pointer when it enters/focuses the Console, including during guest boot.
 	 * Treating that hover as "USB failed" made mousebus=auto abandon a healthy
@@ -968,14 +976,15 @@ static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 	if (newworld_machine.usb_hid_mouse().pointer_trace)
 		ns_pointer_trace_invalidate(newworld_machine.usb_hid_mouse().pointer_trace, NS_PTR_FALLBACK,
 			(uint16_t)UsbOhciFrameNumber(&newworld_machine.usb_ohci()));
+	call->relative = usb_host_mouse_route.relative;
 	call->fallback = true;
 }
 
-static void usb_host_mouse_finish_fallback(void)
+static void usb_host_mouse_finish_fallback(const UsbHostMouseCall &call)
 {
-	const bool relative = usb_host_mouse_route.relative;
-	HostMouseBind(NULL, NULL, NULL, NULL);
-	ADBSetRelMouseMode(relative);
+	if (call.already_on_adb)
+		return;
+	ADBSetRelMouseMode(call.relative);
 	fprintf(stderr,
 	        "[input] mouse transport: adb (mousebus=auto fallback; "
 	        "USB HID not configured when host input arrived)\n");
@@ -1128,6 +1137,11 @@ static void usb_host_mouse_locked(void *opaque)
 			return;
 	}
 	if (c->op == USB_HOST_MODE) {
+		if (!usb_mouse_selected) {
+			r->relative = c->relative;
+			c->fallback = true;
+			return;
+		}
 		if (newworld_machine.usb_hid_mouse().pointer_trace)
 			ns_pointer_trace_invalidate(newworld_machine.usb_hid_mouse().pointer_trace, NS_PTR_MODE,
 				(uint16_t)UsbOhciFrameNumber(&newworld_machine.usb_ohci()));
@@ -1290,7 +1304,7 @@ static void usb_host_mouse_motion(void *opaque, int x, int y, bool relative)
 	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c))
 		c.route->lock_failures++;
 	else if (c.fallback) {
-		usb_host_mouse_finish_fallback();
+		usb_host_mouse_finish_fallback(c);
 		ADBMouseMoved(x, y);
 	}
 }
@@ -1307,7 +1321,7 @@ static void usb_host_mouse_button(void *opaque, int button, bool down)
 	if (!locked)
 		c.route->lock_failures++;
 	else if (c.fallback) {
-		usb_host_mouse_finish_fallback();
+		usb_host_mouse_finish_fallback(c);
 		if (down) ADBMouseDown(button);
 		else      ADBMouseUp(button);
 	}
@@ -1341,6 +1355,8 @@ static void usb_host_mouse_mode(void *opaque, bool relative)
 	                       0, 0, 0, relative, false, false };
 	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c))
 		c.route->lock_failures++;
+	else if (c.fallback)
+		ADBSetRelMouseMode(relative);
 }
 
 struct UsbHostGamepadConnectCall {
@@ -4396,12 +4412,41 @@ struct ADBTailWitness {
 	unsigned out_seq;                // its [ADB-KEY] phase=deliver seq, 0 = unprinted
 	unsigned lines;                  // event lines printed (capped)
 };
+static bool bridge_known = false;
+static bool bridge_was_ready = false;
+static uint8_t bridge_keyboard_addr = 0;
+static uint8_t bridge_mouse_addr = 0;
 static ADBTailWitness g_adb_tail;
 // #2565 retire gate (adb_retire_gate.h owns the WHY). Tick-thread only. Initialised
 // on first use from NS_ADB_RETIRE_GATE (default on; =0 restores the pre-gate
 // dequeue-on-idle behaviour for rollback or A/B).
 static ADBRetireGate g_adb_retire_gate;
 static bool g_adb_retire_gate_init = false;
+static void reset_usb_route_locked(void *)
+{
+	// Capture mode belongs to the host. Targets and button state belonged
+	// to the guest whose RAM was just discarded.
+	const bool relative = usb_host_mouse_route.relative;
+	usb_host_mouse_route = {};
+	usb_host_mouse_route.relative = relative;
+	usb_mouse_selected = usb_mouse_initial_selection;
+	usb_hid_claim_frames = 0;
+	usb_hid_claim_warned = false;
+	usb_hid_gamepad_configured_logged = false;
+}
+
+bool newworld_bus_wiring_reset_for_restart(void)
+{
+	// The tick thread is stopped and scheduler events have been drained.
+	g_atapi_pacing_pending_deadline.store(0, std::memory_order_release);
+	g_adb_tail = {};
+	g_adb_retire_gate = {};
+	g_adb_retire_gate_init = false;
+	bridge_known = bridge_was_ready = false;
+	bridge_keyboard_addr = bridge_mouse_addr = 0;
+	return !usb_on || MMIOBusWithRegion(USB_OHCI_CORE99_BASE, reset_usb_route_locked, nullptr);
+}
+
 static ADBRetireGate *adb_retire_gate(void)
 {
 	if (!g_adb_retire_gate_init) {
@@ -5667,10 +5712,6 @@ void nw_adb_bridge_service(bool do_sync, bool do_poll, bool restoring)
 	    MachineProfileIsNewWorld() &&
 	    nw_adb_hle_bridge_enabled() &&
 	    ADBGetHardwareInputBridge(&keyboard_addr, &mouse_addr);
-	static bool bridge_known = false;
-	static bool bridge_was_ready = false;
-	static uint8_t bridge_keyboard_addr = 0;
-	static uint8_t bridge_mouse_addr = 0;
 	const bool bridge_changed =
 	    !bridge_known || bridge_ready != bridge_was_ready ||
 	    keyboard_addr != bridge_keyboard_addr ||
@@ -6728,6 +6769,7 @@ void ns_newworld_post_bus_setup(void)
 		if (strcmp(requested, "usb") == 0 && !usb_available)
 			fprintf(stderr, "[input] WARNING: mousebus=usb requested without a "
 			        "NewWorld OHCI HID mouse; using adb\n");
+		usb_mouse_initial_selection = usb_mouse_selected;
 		if (usb_mouse_selected)
 			HostMouseBind(usb_host_mouse_motion, usb_host_mouse_button,
 			              usb_host_mouse_mode, &usb_host_mouse_route);

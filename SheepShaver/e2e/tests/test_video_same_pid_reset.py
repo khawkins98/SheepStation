@@ -870,3 +870,51 @@ def test_snapshot_pci_shared_irq_sync_preserves_openpic_and_checks_ati_irq_fn():
     restore_devs = _extract_fn(snap_src, "static bool RestoreDevicesSection(")
     assert "nw->ati_rage128_probe().irq_fn != nullptr" in restore_devs
     assert "nw->SyncPciSharedIRQLevels(display_asserted, usb_asserted);" in restore_devs
+
+
+def test_restart_resets_bus_wiring_before_rebind(tmp_path):
+    wiring = (MACHINE_RESTART.parent / "newworld_bus_wiring.cpp").read_text()
+    restart = _extract_fn(MACHINE_RESTART.read_text(), "bool ns_newworld_reset_machine(")
+    assert (restart.index("newworld_runtime_stop()") < restart.index("ResetRuntimeForRestart()")
+            < restart.index("newworld_bus_wiring_reset_for_restart()") < restart.index("BindRuntime()"))
+    reset = _extract_fn(wiring, "bool newworld_bus_wiring_reset_for_restart(")
+    route = _extract_fn(wiring, "static void reset_usb_route_locked(")
+    cpp = tmp_path / "restart.cpp"
+    cpp.write_text("""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+struct Route { bool relative, absolute_valid; int buttons; };
+Route usb_host_mouse_route{true, true, 1};
+bool usb_mouse_selected = false, usb_mouse_initial_selection = true;
+bool usb_on = true, usb_hid_claim_warned = true, usb_hid_gamepad_configured_logged = true;
+int usb_hid_claim_frames = 99, g_adb_tail = 1, g_adb_retire_gate = 1;
+bool g_adb_retire_gate_init = true, bridge_known = true, bridge_was_ready = true;
+int bridge_keyboard_addr = 1, bridge_mouse_addr = 2;
+std::atomic<int> g_atapi_pacing_pending_deadline{3};
+constexpr int USB_OHCI_CORE99_BASE = 1;
+bool MMIOBusWithRegion(int, void (*fn)(void *), void *arg) { fn(arg); return true; }
+""" + route + "\n" + reset + """
+int main() {
+    assert(newworld_bus_wiring_reset_for_restart());
+    assert(usb_mouse_selected && usb_host_mouse_route.relative);
+    assert(!usb_host_mouse_route.buttons && !usb_host_mouse_route.absolute_valid);
+    assert(!usb_hid_claim_frames && !usb_hid_claim_warned && !usb_hid_gamepad_configured_logged);
+    assert(!g_adb_tail && !g_adb_retire_gate && !g_adb_retire_gate_init);
+    assert(!bridge_known && !bridge_was_ready && !bridge_keyboard_addr && !bridge_mouse_addr);
+    assert(!g_atapi_pacing_pending_deadline);
+}
+""")
+    exe = tmp_path / "restart"
+    subprocess.run(["c++", "-std=c++17", str(cpp), "-o", str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=10)
+
+
+def test_unclassic_snapshot_guards():
+    source = VM_SNAPSHOT_RT.read_text()
+    assert source.count("if (ns_unclassic_snapshot_blocked())") == 2
+    guard = _extract_fn(EMUL_OP.read_text(), "bool ns_unclassic_snapshot_blocked(")
+    for condition in ("NS_UNCLASSIC_DIR", "NS_UNCLASSIC_PAIR", "unclassic.active_sessions()"):
+        assert condition in guard
+    restore = _extract_fn(EMUL_OP.read_text(), "void ns_emul_op_on_snapshot_restore(")
+    assert "unclassic.reset();" in restore

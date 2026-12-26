@@ -294,9 +294,16 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		auto bdnz_op = [](int32_t byte_off) -> uint32_t {
 			return (16u << 26) | (16u << 21) | ((uint32_t)byte_off & 0xfffcu);
 		};
-		uint32_t prog[32];
+		uint32_t prog[34];
 		unsigned n_prog = 0;
-		if (!strcmp(bname, "rmw-4x-lwzu")) {
+		const bool nj_reach = !strcmp(bname, "nj-reach");
+		if (nj_reach) {
+			prog[n_prog++] = (4u << 26) | (1u << 16) | (2u << 11) | 10u; /* vaddfp v0,v1,v2 */
+			const unsigned loads = hot_cold_switch ? 16u : 32u;
+			for (unsigned k = 0; k < loads; ++k)
+				prog[n_prog++] = D(32, 4 + k % 8, 3, 4 * k);
+			prog[n_prog++] = 0x4E800020u; /* blr */
+		} else if (!strcmp(bname, "rmw-4x-lwzu")) {
 			const uint32_t p[] = {
 				D(33, 4, 3, 4), D(14, 4, 4, 1), D(36, 4, 3, 0),
 				D(33, 5, 3, 4), D(14, 5, 5, 1), D(36, 5, 3, 0),
@@ -348,8 +355,20 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		uint32_t *wp0 = jit_cache_wp;
 		ppc_jit_block b = {};
 		ppc_jit_aarch64_xlate_prepare(CODE, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+		s_test_seq_nj_reach = nj_reach;
 		bool cok = ppc_jit_aarch64_compile(CODE, ram, size, &b) && b.code;
+		s_test_seq_nj_reach = false;
 		ppc_jit_aarch64_xlate_done(CODE, (CODE & 0xfffff000u) | 1u);
+		if (nj_reach) {
+			ns_xlate_jit_test_data = old_td_b;
+			ns_xlate_armed = old_armed_b;
+			fprintf(stderr, "[SEQ-NJ-REACH] hot_cold=%d loads=%u compiled=%d complete=%d runs=%llu census=%d\n",
+			        (int)hot_cold_switch, n_prog - 2, b.n_insns, (int)b.complete,
+			        (unsigned long long)s_xl_seq_runs, (int)jit_exit_census_armed());
+			return cok && b.complete && b.n_insns > 1 && b.n_insns < (int)n_prog;
+		}
+		fprintf(stderr, "[SEQ-EXT-TAIL] emitted=%zu budget=%zu census=%d tight=%d\n",
+		        s_seq_last_tail_bytes, s_seq_last_tail_budget, (int)jit_exit_census_armed(), (int)fast_tight_switch);
 		const size_t static_words = cok ? (size_t)(jit_cache_wp - wp0) : 0u;
 		if (!cok) {
 			ns_xlate_jit_test_data = old_td_b;

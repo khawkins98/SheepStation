@@ -19,8 +19,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "applications/mac"))
 import unclassic_art  # noqa: E402
-import apm  # noqa: E402
-import ata_driver  # noqa: E402
+from core import apm, ata_driver  # noqa: E402
 from sheeplib import hfs  # noqa: E402
 
 

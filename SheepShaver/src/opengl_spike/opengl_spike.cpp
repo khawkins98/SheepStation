@@ -137,6 +137,8 @@ void destroy_context(Process &process)
 
 uint8_t *translate(const OpenGLSpikeCall &call, uint32_t ea, uint32_t size, bool write)
 {
+	if (write && ea < opengl_spike::kWriteFloor)
+		return nullptr;
 	uint8_t *host = nullptr;
 	return guest_xlate_data(ea, size, write, call.msr, &host, nullptr, nullptr) == GUEST_XLATE_OK
 	    ? host : nullptr;
@@ -1067,6 +1069,7 @@ void OpenGLSpikeReset()
 	for (auto &entry : processes)
 		destroy_context(entry.second);
 	processes.clear();
+	rave_gpu::DrainDeadTextures();
 	startup_trace_count = 0;
 	unhandled_trace.reset();
 	unhandled_trace_count = 0;

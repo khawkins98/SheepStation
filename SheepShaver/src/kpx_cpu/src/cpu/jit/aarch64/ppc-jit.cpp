@@ -1,6 +1,38 @@
 #define ARENA_TRACEDB_IMPLEMENTATION 1
 #include "ppc-jit-internal.h"
 
+double pjit_elapsed_s() {
+	static struct timespec t0 = {0,0};
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	if (t0.tv_sec == 0) t0 = t;
+	return (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
+}
+
+bool jit_chain_runtime_disabled(void) {
+	static int cached = -1;
+	if (cached < 0) {
+		const char *e = getenv("NS_JIT_NO_CHAIN");
+		cached = (e && *e == '1') ? 1 : 0;
+		if (cached)
+			fprintf(stderr, "PPC-JIT-A64: block chaining DISABLED (NS_JIT_NO_CHAIN=1)\n");
+	}
+	/* #1951 NS_ICOUNT_EXACT=verify: the oracle replays ONE block per dispatcher call, so a
+	 * chained edge (which would run several blocks inside one call) must not exist.  Not
+	 * cached with the env value above: arming happens in ppc_jit_aarch64_init, which may
+	 * follow a first call to this function. */
+	return cached == 1 || ns_icount_verify();
+}
+
+bool jit_no_oe_enabled(void) {
+	static int no_oe = -1;
+	if (__builtin_expect(no_oe < 0, false)) {
+		const char *e = getenv("NS_JIT_NO_OE");
+		no_oe = (e && *e == '1') ? 1 : 0;
+	}
+	return no_oe != 0;
+}
+
 extern "C" { volatile uint32_t ns_s1_jit_mode = 0; }
 extern "C" { uint64_t ns_s1_jit_sites = 0, ns_s1_jit_sites_refused = 0, ns_s1_jit_chain_suppressed = 0; }
 extern "C" {
@@ -1437,6 +1469,7 @@ static bool jit_exact_icache_flush_enabled(void) {
  * complete=false fallback to the interpreter). Non-limit exits (NULL fetch,
  * empty block, reserve overflow) remain incomplete/aborted. */
 int s_jit_complete_split_blocks = -1;
+bool s_rev_cancel_test_split = false;
 static bool jit_complete_split_blocks_enabled(void) {
 	if (__builtin_expect(s_jit_complete_split_blocks < 0, 0)) {
 		const char *e = getenv("NS_JIT_COMPLETE_SPLIT_BLOCKS");
@@ -9840,6 +9873,7 @@ bool jit_self_loop_segmented_enabled()
 	return enabled;
 }
 
+/* Methodology inspired by Tony Samaritano (https://github.com/tonysamaritano/doom-cpu); no code was copied. */
 bool jit_self_loop_sink_cr_enabled(void)
 {
 	static const bool enabled = [] {
@@ -11258,6 +11292,65 @@ bool ppc_jit_aarch64_compile(
 	return ppc_jit_aarch64_compile_body(pc, ram, ramsize, out);
 #endif
 }
+
+/* A fused sequence occupies one compiler iteration. Charge its projected
+ * growth before emission, since an inline fallback lengthens even branches
+ * to tails placed before XLATE. Preserve each target's finalization order. */
+bool jit_cold_tbz_near_limit(JitCompilerState &jit, size_t growth)
+{
+	const bool fp_ni_cold_tbz_near_limit =
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 2048u + growth >= 28672u);
+#else
+	    false;
+#endif
+	const bool xl_cold_tbz_near_limit =
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	    (xl_or_seq_first_hot_start() != NULL &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	         fp_ni_cold_pending_bytes() +
+#endif
+	         vfp_nj1_cold_pending_bytes() +
+	         xl_cold_pending_bytes() + 4096u + growth >= 28672u);
+#else
+	    false;
+#endif
+	const bool vfp_cold_tbz_near_limit =
+	    (s_vfp_cold_first_tbz != NULL &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	         fp_ni_cold_pending_bytes() +
+#endif
+	         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	         xl_cold_pending_bytes() +
+#endif
+	         vfp_cold_pending_bytes() + 2048u + growth >= 28672u);
+	const bool arena_bcctr_tbz_near_limit =
+	    (s_arena_bcctr_cold_n > 0 &&
+	     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+	         fp_ni_cold_pending_bytes() +
+	         fp_cold_pending_bytes() +
+#endif
+	         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+	         xl_cold_pending_bytes() +
+#endif
+	         vfp_cold_pending_bytes() +
+	         vfp_spec_replay_pending_bytes() +
+	         fpscr_ni_cold_pending_bytes() +
+	         divw_cold_pending_bytes() +
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	         isync_cold_pending_bytes() +
+#endif
+	         arena_bcctr_cold_pending_bytes() + 4096u + growth >= 28672u);
+	return fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit ||
+	       vfp_cold_tbz_near_limit || arena_bcctr_tbz_near_limit;
+}
+
 bool ppc_jit_aarch64_compile_body(
 	uint32_t pc,
 	const uint8_t *ram,
@@ -12554,15 +12647,14 @@ bool ppc_jit_aarch64_compile_body(
 	auto emit_flush_rc_pending = [&]() {
 		if (rc_pending_gpr_plus1 > 0) {
 			const uint32_t rev_rT = (uint32_t)(rc_pending_gpr_plus1 - 1u);
-			const int hT = ra_ppc_to_host[rev_rT];
-			if (hT >= 0) {
-				emit32(jit, 0x5AC00800u | ((uint32_t)hT << 5) | (uint32_t)hT); /* REV WhT, WhT */
-				a64_str_w_imm(jit.emit, hT, RSTATE, PPCR_GPR(rev_rT));
-			} else {
-				a64_ldr_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
-				emit32(jit, 0x5AC00800u | (RTMP2 << 5) | RTMP2); /* REV W2, W2 */
-				a64_str_w_imm(jit.emit, RTMP2, RSTATE, PPCR_GPR(rev_rT));
-			}
+			/* ra_flush_all retains mappings. Repair the cached copy too, or
+			 * the epilogue's dirty/pinned stores undo the RSTATE repair. */
+			const int host = ra_ppc_to_host[rev_rT];
+			const int reg = host >= 0 ? host : RTMP2;
+			if (host < 0)
+				a64_ldr_w_imm(jit.emit, reg, RSTATE, PPCR_GPR(rev_rT));
+			emit32(jit, 0x5AC00800u | (reg << 5) | reg); /* REV Wreg, Wreg */
+			a64_str_w_imm(jit.emit, reg, RSTATE, PPCR_GPR(rev_rT));
 			rc_pending_gpr_plus1 = 0u;
 			rc_pending_kill_pc = 0xffffffffu;
 		}
@@ -12575,67 +12667,23 @@ bool ppc_jit_aarch64_compile_body(
 		/* #1951: every exit emitted before this word's translation (splits, the zero-word
 		 * stop, the EmulOp bridge, the blr Mixed Mode bail) leaves it unexecuted. */
 		jit_icount_pos = n_compiled;
+		/* Compile-only fixture: place the first access just inside the
+		 * existing VFP split threshold without introducing XLATE sites. */
+		if (__builtin_expect(s_test_seq_nj_reach, false) && n_compiled == 1 && s_vfp_cold_first_tbz)
+			while (jit.emit.code_ptr - s_vfp_cold_first_tbz < 6400)
+				emit32(jit, 0xD503201Fu); /* NOP */
 		// Stop before fetching the next word; resume at cur_pc without consuming
 		// an unauthenticated instruction. When NS_JIT_COMPLETE_SPLIT_BLOCKS=1,
 		// emit an explicit epilogue here (matching the page/chain-break splits
 		// below) so the split block publishes complete=true and executes natively
 		// into its continuation block instead of falling back to the interpreter.
-		const bool fp_ni_cold_tbz_near_limit =
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_fp_ni_cold.ni_tbnz) + 2048u >= 28672u);
-#else
-		    false;
-#endif
-		const bool xl_cold_tbz_near_limit =
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-		    (xl_or_seq_first_hot_start() != NULL &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)xl_or_seq_first_hot_start()) +
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		         fp_ni_cold_pending_bytes() +
-#endif
-		         vfp_nj1_cold_pending_bytes() +
-		         xl_cold_pending_bytes() + 4096u >= 28672u);
-#else
-		    false;
-#endif
-		const bool vfp_cold_tbz_near_limit =
-		    (s_vfp_cold_first_tbz != NULL &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_vfp_cold_first_tbz) +
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		         fp_ni_cold_pending_bytes() +
-#endif
-		         vfp_nj1_cold_pending_bytes() +
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-		         xl_cold_pending_bytes() +
-#endif
-		         vfp_cold_pending_bytes() + 2048u >= 28672u);
-		const bool arena_bcctr_tbz_near_limit =
-		    (s_arena_bcctr_cold_n > 0 &&
-		     (size_t)((uintptr_t)jit.emit.code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
-#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-		         fp_ni_cold_pending_bytes() +
-		         fp_cold_pending_bytes() +
-#endif
-		         vfp_nj1_cold_pending_bytes() +
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-		         xl_cold_pending_bytes() +
-#endif
-		         vfp_cold_pending_bytes() +
-		         vfp_spec_replay_pending_bytes() +
-		         fpscr_ni_cold_pending_bytes() +
-		         divw_cold_pending_bytes() +
-#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
-		         isync_cold_pending_bytes() +
-#endif
-		         arena_bcctr_cold_pending_bytes() + 4096u >= 28672u);
-		if (n_compiled > 0 && sl_pending_fwd_n == 0 && (fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
-		    arena_bcctr_tbz_near_limit ||
+		if (n_compiled > 0 && sl_pending_fwd_n == 0 && (jit_cold_tbz_near_limit(jit, 0) ||
 		    (size_t)((uintptr_t)jit.emit.code_ptr-(uintptr_t)code_start)
 		    + compile_block_pending_cold_bytes()
-		    >= jit_compile_byte_limit(compile_reserve))) {
+		    >= (rc_pending_gpr_plus1 && s_rev_cancel_test_split ? 0u : jit_compile_byte_limit(compile_reserve)))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0(jit);
+				/* The next block cannot see the deferred REV or its planned kill. */
 				if (rc_pending_gpr_plus1 > 0) {
 					ra_flush_all(jit);
 					emit_flush_rc_pending();
@@ -13133,6 +13181,7 @@ bool ppc_jit_aarch64_compile_body(
 			}
 		}
 #endif
+		/* Methodology inspired by Tony Samaritano (https://github.com/tonysamaritano/doom-cpu); no code was copied. */
 		/* Track B3 (NS_JIT_REV_CANCEL, default ON): cancel redundant REV pairs on
 		 * adjacent (lwz|lwzu) rT, d1(rSrc) + (stw|stwu) rT, d2(rDst) when rT != rDst
 		 * and rT is strictly dead on all paths leaving stw/stwu in-block. */
