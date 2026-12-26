@@ -231,14 +231,23 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [Rage 128 drawing](https://github.com/qemu/qemu/blob/e545d8bb9d63e9dd61542b88463183314cff9482/hw/display/ati_2d.c),
   [sound chip](https://github.com/mcayland/openbios/blob/e1e703ac0ad615ab0d7edea54db600aaa629bf07/drivers/macio.c),
   [block chaining](https://www.qemu.org/docs/master/devel/tcg.html).
-- **Austin McChord**, [ClassicMac](https://github.com/amcchord/ClassicMac): the missing end marker
-  that made Apple's sound software read too far.
-  Source: [patch](https://github.com/amcchord/ClassicMac/blob/88e9c39b6d2463832f653c0ab407508c99ca6161/powermac/openbios-sound-objects-terminator.patch).
+- **Austin McChord**, [ClassicMac](https://github.com/amcchord/ClassicMac) and
+  [RetroBoot](https://github.com/amcchord/RetroBoot): the missing end marker that made Apple's
+  sound software read too far, test cases for resetting fractional pointer motion and held inputs
+  across capture changes and warm restarts
+  ([our fix](https://github.com/khawkins98/SheepStation/pull/207)), and Guest Tools cleanup checks
+  across warm restarts ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [patch](https://github.com/amcchord/ClassicMac/blob/88e9c39b6d2463832f653c0ab407508c99ca6161/powermac/openbios-sound-objects-terminator.patch),
+  [`test_pointer.c`](https://github.com/amcchord/RetroBoot/blob/6f2d153497bd4474f0c62d276344552a29583242/presenter/tests/test_pointer.c#L201-L287),
+  [`MachineDownloadTests.swift`](https://github.com/amcchord/ClassicMac/blob/980eb68d488446e0c9ca05b80b48367bf3e62626/app/Tests/ClassicMacTests/MachineDownloadTests.swift#L1071-L1087).
 - **[DingusPPC](https://github.com/dingusdev/dingusppc)** (Maxim Poliakovski, joevt and
   contributors): how the Mac's Cuda controller answers commands and holds an interrupt, how disks
-  behave, and how to schedule hardware events. Mihai Parparita's disc fix there gave us a test.
+  behave, and how to schedule hardware events. Mihai Parparita's disc fix there gave us a test,
+  and Jason (BuilderGuy1)'s nonblocking serial work helped shape our serial backpressure tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [Cuda](https://github.com/dingusdev/dingusppc/blob/92bb6d10549529f9f4031a85c2bc136149535bdc/devices/common/viacuda.cpp),
-  [disc fix](https://github.com/dingusdev/dingusppc/commit/4055dd07c4d7f82d6ef3b07f2327da8e0875a4b1).
+  [disc fix](https://github.com/dingusdev/dingusppc/commit/4055dd07c4d7f82d6ef3b07f2327da8e0875a4b1),
+  [nonblocking serial](https://github.com/BuilderGuy1/dingusppc/commit/1d71da89f3fade9cc62742ef4538ec816346481c).
 - **[PearPC](https://pearpc.sourceforge.net/about.html)**: a cross-check for reading disks and
   disk partitions.
   Source: [partitions](https://github.com/sebastianbiallas/pearpc/blob/2e27a1f545a582ecd7c1fad7900ddc46f8946c2a/src/io/prom/fs/part.cc),
@@ -296,10 +305,12 @@ to profiling instruction sequences and eliminating redundant work across them.
   what the graphics chip's registers mean.
   Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
-  mapping and removing timers safely.
+  mapping, removing timers safely and a 300-texture drawing test for our Hosted OpenGL checks
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
   Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
   [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
-  [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683).
+  [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683),
+  [texture test](https://github.com/ibraud/SheepRazor/blob/ef60a89cb1b90673e35f355e313008d4c5c50f94/tools/gl/gltest/gltest.cpp#L2989-L3025).
 - **Benjamin Herrenschmidt**, [Snow](https://github.com/twvd/snow): keeping long shared-folder
   names distinct and following DNS changes when your Mac switches networks.
   Source: [names](https://github.com/twvd/snow/commit/a405e4ab05b2902f8c183d55f0c69056194913f6),
@@ -312,10 +323,12 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [sound](https://github.com/billcavalieri/macemu/commit/cb4fa43758d0a6ac495f776cd8a94a377b306609),
   [rounding](https://github.com/billcavalieri/macemu/blob/31205ecfe9f48bf496c06638c25fe59edaee9685/SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-fp-environment.hpp),
   [stress test](https://github.com/billcavalieri/macemu/blob/6e90d26cde9eb59c268f1a6a7c650000ca02e186/guest/sheepbench/suite_mmu.c).
-- **[xenia-canary](https://github.com/xenia-canary/xenia-canary)** (Herman S. and Reality): faster
-  vector arithmetic.
+- **[xenia-canary](https://github.com/xenia-canary/xenia-canary)** (Herman S., Reality and
+  Shuren81): faster vector arithmetic, and checking device access on both sides of a guest page
+  boundary ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [first commit](https://github.com/xenia-canary/xenia-canary/commit/3906ff11ef93bcfe4cb1784ace26144356df3051),
-  [second](https://github.com/xenia-canary/xenia-canary/commit/84b05bd20ae7b707d35fc88b01f6ff66310809f9).
+  [second](https://github.com/xenia-canary/xenia-canary/commit/84b05bd20ae7b707d35fc88b01f6ff66310809f9),
+  [page boundary](https://github.com/xenia-canary/xenia-canary/commit/7db37093dae81e91c60b7198d779d23b75d14631).
 - **Ryan Houdek (Sonicadvance1)**, [FEX-Emu](https://github.com/FEX-Emu/FEX): counting the
   instructions a translator produces.
   Source: [`InstructionCountParser.py`](https://github.com/FEX-Emu/FEX/blob/6fa382e582db374b49bcc3b348fbb125d098c602/Scripts/InstructionCountParser.py).
@@ -325,10 +338,13 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **[oaknut](https://github.com/merryhime/oaknut)** (Merry): a cross-check for encoding ARM64
   constants.
   Source: [`imm.hpp`](https://github.com/merryhime/oaknut/blob/94c726ce0338b054eb8cb5ea91de8fe6c19f4392/include/oaknut/impl/imm.hpp).
-- **alollini**, [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver): checking AltiVec
-  rounding, and a lead on a network packet overflow.
+- **alollini**, [ShapeShiftShaver](https://github.com/alollini/ShapeShiftShaver) and
+  [Ptolemy-Ports](https://github.com/alollini/Ptolemy-Ports): checking AltiVec rounding, a lead on
+  a network packet overflow, and refilling executable pages through aliases
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [rounding test](https://github.com/alollini/ShapeShiftShaver/blob/dffd84475b99ec3fe6cd4babce20bd9625d842a1/tools/probe/gen_cases.py),
-  [overflow](https://github.com/alollini/ShapeShiftShaver/commit/fa0870f04fae8be8b5824ecbec7acef5dd65b320).
+  [overflow](https://github.com/alollini/ShapeShiftShaver/commit/fa0870f04fae8be8b5824ecbec7acef5dd65b320),
+  [page reuse](https://github.com/alollini/Ptolemy-Ports/commit/0e039d5857a650c73e1c208723cde78626ab1c11).
 - **[Unicorn Engine](https://github.com/unicorn-engine/unicorn)**: a second PowerPC to check our
   translator against.
 - **nerdistmonk**, [basilisk68k](https://github.com/nerdistmonk/basilisk68k): the correct serial
@@ -340,19 +356,53 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **fas-devbot**, [SavantEnvs/macemu](https://github.com/SavantEnvs/macemu): the approach behind
   our network fuzz test.
   Source: [`slirp_input_fuzz.c`](https://github.com/SavantEnvs/macemu/blob/274123c42cc5069fef65ecc100960e5a54ff3621/mayhem/slirp/slirp_input_fuzz.c).
+- **Korkman**, [Korkman/macemu](https://github.com/Korkman/macemu): releasing held modifier keys
+  across window focus changes, which led to our focus-loss fix and keyboard tests
+  ([our fix](https://github.com/khawkins98/SheepStation/pull/207)), and an x86 precedent behind
+  our ARM64 host-register preservation tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [focus keys](https://github.com/Korkman/macemu/commit/3799defafac9e13146532430ef906c28959afe63),
+  [host registers](https://github.com/Korkman/macemu/commit/58ec3ce67d8575ed9f608cd2830a3fabbc5bbc3e).
+- **cafe-megabyte**, [MacQuadra](https://github.com/cafe-megabyte/MacQuadra): keeping left and
+  right Control distinct when one is released while the other stays held
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/207)).
+  Source: [`B2MacKeyboard.mm`](https://github.com/cafe-megabyte/MacQuadra/blob/80238bce0d4f2a8eff603f5ffdb89c8ea10e61b2/BasiliskII/src/iOS/Mac/B2MacKeyboard.mm#L17-L56).
+- **R. Belmont**, [MAME](https://github.com/mamedev/mame): executable page refill and remap tests
+  for translated code ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [PPC page exits](https://github.com/mamedev/mame/commit/01736f8a33935e622a89fa073b455311a28a3340).
+- **Eckhart Köppen (ekoeppen)**, [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu):
+  cancelling one serial direction under backpressure
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [commit](https://github.com/kanjitalk755/macemu/commit/0d5cd71541a80d322b09051102a324d823d909c2).
+- **Brian Peat**, [beige-box](https://github.com/peatlabs/beige-box): dual-port MIDI pacing behind
+  our two-PTY serial isolation and reopen tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [dual-port MIDI](https://github.com/peatlabs/beige-box/commit/5c3bf3748fa6677301944ab5ca6cb361ecafdd53).
+- **Terence Ordona**, [tordona/macemu](https://github.com/tordona/macemu): checking that different
+  path spellings of the same machine bundle still enforce a single writable owner
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [commit](https://github.com/tordona/macemu/commit/8c1a1b12d529d567425352c3391868f656fdd35d).
 
 ### The app and Guest Tools
 
 - **Mihai Parparita**, [Infinite Mac](https://github.com/mihaip/infinite-mac): the idea behind
   Insert Software.
-- **Guilherme Rambo**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy): checking the
-  version of Guest Tools, and noticing changes to shared folders.
+- **Guilherme Rambo** and **Sash Zats**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy):
+  checking the version of Guest Tools, noticing changes to shared folders, and cancelling or
+  retargeting a file drop before import
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [Guest Tools](https://github.com/insidegui/VirtualBuddy/blob/62822904bf5cbccadca719518281eff3efc67781/VirtualCore/Source/GuestSupport/GuestAdditionsDiskImage.swift),
-  [shared folders](https://github.com/insidegui/VirtualBuddy/commit/ff855c2808ab4252f285e30db8db12a73298db7d).
-- **[UTM](https://github.com/utmapp/UTM)** and **[OpenEmu](https://github.com/OpenEmu/OpenEmu)**:
-  design references for the library and app windows.
+  [shared folders](https://github.com/insidegui/VirtualBuddy/commit/ff855c2808ab4252f285e30db8db12a73298db7d),
+  [file drop](https://github.com/zats/VirtualBuddy/commit/09df6a6df8242d171630cb1a5fda0e98fac46995).
+- **[UTM](https://github.com/utmapp/UTM)** (including **Steve Shreeve**) and
+  **[OpenEmu](https://github.com/OpenEmu/OpenEmu)** (including **LorenzoRD2003**): design
+  references for the library and app windows, separating DMA writes after code from overlapping
+  writes, and double-launch lifecycle checks
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [UTM](https://github.com/utmapp/UTM/blob/3d4b8d8cb1ce93a8b1a9610695c12487685f0c15/Platform/macOS/VMWizardView.swift),
-  [OpenEmu](https://github.com/OpenEmu/OpenEmu/blob/1d205104640d8410659d321809889cbfd06b99a9/OpenEmu/LibraryController.swift).
+  [OpenEmu](https://github.com/OpenEmu/OpenEmu/blob/1d205104640d8410659d321809889cbfd06b99a9/OpenEmu/LibraryController.swift),
+  [DMA invalidation](https://github.com/shreeve/UTM/commit/d7e95cfe3b75e5761c11c40b07bd28aaad6dde1b),
+  [double launch](https://github.com/LorenzoRD2003/OpenEmu/commit/cbe4ae34f30bb9682a03061e4871bd9943a264d6).
 - **Connectix Virtual PC 6**: the inspiration for the Mac List.
 - **Christian Bauer**, [Frodo](https://github.com/cebix/frodo4): opening settings files as
   documents, and a way for tests to report their result.
@@ -361,8 +411,10 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [commit](https://github.com/cebix/macemu/commit/5b958defa7656e4d0134e0edd80ea3d2adca5539).
 - **Tim McBride**, [Blue](https://github.com/mcbridet/Blue), and **Adam Lawson**,
   [Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9): design references for Seamless
-  Mode.
-  Source: [Blue](https://github.com/mcbridet/Blue/commit/80bb5a81fcd90806182b0c9aa9de1e6173ccc7ce).
+  Mode, and Zac-OS-9's stale-frame probe checks behind our Hosted OpenGL frame-identity tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  Source: [Blue](https://github.com/mcbridet/Blue/commit/80bb5a81fcd90806182b0c9aa9de1e6173ccc7ce),
+  [Zac-OS-9](https://github.com/chromasystemprofessional/Zac-OS-9/blob/a54809ce693927d5398482e48d589f2382aa97c9/tests/emulation/test_classic_probe.py#L91-L217).
 - **DieHard and macTron**, [Mac OS 9 Lives](http://forums.macos9lives.com/): the recommendations
   behind System Preset.
   Source: [forum thread](http://forums.macos9lives.com/index.php?topic=570.0).
@@ -388,9 +440,36 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Mathieu Tozer**, [classic-sdk](https://github.com/mathieutozer/classic-sdk): a test that
   Finder opens the right app from a shared folder.
   Source: [Beige Link protocol](https://github.com/mathieutozer/classic-sdk/blob/96da8abfb813b0a7795904da242f70b2dea5b753/Link/PROTOCOL.md).
-- **Pit**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge): timing mouse clicks inside
-  Mac OS.
-  Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/).
+- **Pit Förster**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge) and
+  [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu): timing mouse clicks inside Mac OS,
+  separating keyboard layout mapping from key-hold duration (with discussion from Carl Björkman)
+  for our keyboard tests ([our tests](https://github.com/khawkins98/SheepStation/pull/207)), and
+  splitting or coalescing binary RPC replies across byte boundaries
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/),
+  [German layout](https://github.com/LoetLuemmel/macemu/commit/22353535b3d399fe11b98100d44f7e6fbfff965c),
+  [key timing](https://github.com/LoetLuemmel/macemu/commit/c7007bea092d13d009c17167f071b53cc6755410),
+  [RPC framing](https://github.com/LoetLuemmel/AppleBridge/commit/941631d9ec78267ab55982c6d37b08d7b32a7ced).
+- **nfzerox**, [VirtualIntelMacOnAppleSilicon](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon),
+  and **[touchHLE](https://github.com/touchHLE/touchHLE)**: OpenGL pointer-size checks,
+  surface-ownership boundaries and typed guest call checks behind our Hosted OpenGL readback and
+  bridge tests ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  Source: [generator](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon/blob/25e336022d565c20c42aba18724ac9bb5e10f621/Source/scripts/generate-passthrough-opengl.py#L556-L571),
+  [VRAM target](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon/blob/25e336022d565c20c42aba18724ac9bb5e10f621/Source/PassthroughOpenGL/direct-vram-render-target-host.c#L1-L21),
+  [`abi.rs`](https://github.com/touchHLE/touchHLE/blob/ca1de89c578e79746f33c1332e28efd106c334ba/src/abi.rs#L258-L326).
+- **Jackson Dam**, [32Silicon](https://github.com/JacksonDam/32Silicon): leaf-call and
+  direct-readback notes that led to our vector-read page-touch and readback tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  Source: [`jit_leaf.h`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/src/interp/jit_leaf.h),
+  [`metal-gl.md`](https://github.com/JacksonDam/32Silicon/blob/c32c949ccf7595e0be7e7d2ee8a721cbffeffe29/docs/metal-gl.md#L145-L147).
+- **[Darling](https://github.com/darlinghq/darling)** (Lubos Dolezel, Cristian Magherusan-Stanciu
+  and contributors) and **Ben Letchford and contributors**,
+  [Systemless](https://github.com/benletchford/systemless): Mixed Mode callback checks verifying
+  argument order, callback globals (`r2`) and restored caller state
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  Source: [`cfm_mm68k.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_mm68k.c#L358-L468),
+  [`check_mixedmode.c`](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/tests/ppc-cfm/check_mixedmode.c),
+  [`mixed_mode.rs`](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/src/systems/macintosh/loader/ppc/tests/mixed_mode.rs#L1407-L1478).
 - **The [Granny Smith](https://github.com/pappadf/granny-smith) team**: notes that helped us test
   AppleTalk printing.
   Source: [LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md).
