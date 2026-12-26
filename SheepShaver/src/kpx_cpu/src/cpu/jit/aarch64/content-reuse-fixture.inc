@@ -1,4 +1,5 @@
 #include "inval-alias-abi-fixture.inc"
+#include "irq-loop-exit-fixture.inc"
 
 /* #2601 content-validated reuse: private NS_TEST_JIT fixture. It owns a
  * synthetic low-RAM mapping only; no guest, ROM or media. It runs the real
@@ -14,7 +15,13 @@
  * Expectations depend on the effective mode, so the same fixture is the OFF
  * control, the ON treatment and the shadow comparator's positive control. */
 bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_registers *regs)
-{ JitCompilerState jit{};
+{
+#if defined(__aarch64__) && !defined(PPC_JIT_STANDALONE_HARNESS)
+    const char *irq_only = getenv("JIT_SELFTEST_IRQ_LOOP_ONLY");
+    if (irq_only && strcmp(irq_only, "1") == 0)
+        return jit_test_irq_loop_exits(ram, size, regs);
+#endif
+    JitCompilerState jit{};
     const uint32_t base = jit_ram_guest_base(ram);
     if (size < 0x00400000u) return false;
     const uint32_t X = base + 0x00300000u, Y = X + 0x100u, Z = X + 0x200u, W = X + 0x300u;

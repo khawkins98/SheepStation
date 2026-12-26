@@ -305,12 +305,14 @@ to profiling instruction sequences and eliminating redundant work across them.
   what the graphics chip's registers mean.
   Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
-  mapping, removing timers safely and a 300-texture drawing test for our Hosted OpenGL checks
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)).
+  mapping, removing timers safely, a 300-texture drawing test for our Hosted OpenGL checks
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), and checking guest PC
+  reporting on invalid opcodes and selectors.
   Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
   [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
   [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683),
-  [texture test](https://github.com/ibraud/SheepRazor/blob/ef60a89cb1b90673e35f355e313008d4c5c50f94/tools/gl/gltest/gltest.cpp#L2989-L3025).
+  [texture test](https://github.com/ibraud/SheepRazor/blob/ef60a89cb1b90673e35f355e313008d4c5c50f94/tools/gl/gltest/gltest.cpp#L2989-L3025),
+  [strict mode](https://github.com/ibraud/SheepRazor/commit/453cafc6867291ddb271f92ca3126c5fab1881fd).
 - **Benjamin Herrenschmidt**, [Snow](https://github.com/twvd/snow): keeping long shared-folder
   names distinct and following DNS changes when your Mac switches networks.
   Source: [names](https://github.com/twvd/snow/commit/a405e4ab05b2902f8c183d55f0c69056194913f6),
@@ -382,6 +384,9 @@ to profiling instruction sequences and eliminating redundant work across them.
   path spellings of the same machine bundle still enforce a single writable owner
   ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [commit](https://github.com/tordona/macemu/commit/8c1a1b12d529d567425352c3391868f656fdd35d).
+- **Arnaud Verhille (habib256)**, [POM68K](https://github.com/habib256/pom68k): sweeping synthetic
+  interrupts across permitted JIT loop exits and catching skipped polls.
+  Source: [deadline sweep](https://github.com/habib256/pom68k/commit/0246e50c5714914c78fd545e7f029d5845b5685e).
 
 ### The app and Guest Tools
 
@@ -473,6 +478,11 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **The [Granny Smith](https://github.com/pappadf/granny-smith) team**: notes that helped us test
   AppleTalk printing.
   Source: [LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md).
+- **pappadf**, [powerpc-sail](https://github.com/pappadf/powerpc-sail) and
+  [powerpc-test](https://github.com/pappadf/powerpc-test): checking pending floating-point
+  exceptions with `FEX` already set across `mtmsr` and `rfi`.
+  Source: [`feenable.S`](https://github.com/pappadf/powerpc-sail/blob/4c1778b0f3dc2e54e709b938090ca9ba38965641/test/feenable.S),
+  [smoke vectors](https://github.com/pappadf/powerpc-test/tree/2b771c5b4821c7ae0178614a2bc004a79c90c9cd/vectors/smoke).
 - **[Macintosh Garden](https://macintoshgarden.org/) volunteers**: preserving the applications and
   games in the [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
 
