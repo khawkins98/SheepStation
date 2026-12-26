@@ -362,3 +362,21 @@ test-jit-native-phase-map:
 	trap 'rm -f "$$map_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I $(JIT_DIR) -o "$$map_test" \
 		src/jit_native_phase_map_test.cpp && "$$map_test"
+
+# Issue #205 Wave 1: pre-change readback, clipping/padding, failure cleanup,
+# and Hosted OpenGL float_vector_call ABI contracts.
+.PHONY: test-readback-abi-contracts
+test-jit: test-readback-abi-contracts
+test-readback-abi-contracts:
+	@if [ "$$(uname -s)" = Darwin ] && [ -f src/Unix/Makefile ] && grep -q '^#define USE_SDL3 1' src/Unix/config.h 2>/dev/null; then \
+		$(MAKE) -C src/Unix -f ../opengl_spike/bounds_test.mk check-readback-abi-contracts; \
+	else \
+		echo "METRIC readback_abi_contracts=skipped (requires configured macOS SDL3 build)"; \
+	fi
+
+# Issue #205 Wave 1: Mixed-Mode thunks/RoutineDescriptor & execute_macos_code
+# nonzero-TOC 2-arg callback contract (interpreter + AArch64 JIT + negative controls).
+.PHONY: test-mixedmode-contract
+test-jit: test-mixedmode-contract
+test-mixedmode-contract: build-ss
+	@python3 jit-test/run-mixedmode-contract.py --binary $(NS_BIN)

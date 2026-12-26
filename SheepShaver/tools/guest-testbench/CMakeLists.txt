@@ -39,6 +39,10 @@ add_testbench_app(IsaConformancePef
     isa_conformance_pef.c
     testbench_common.r)
 
+add_testbench_app(MixedModeContractProbe
+    mixedmode_contract_probe.c
+    testbench_common.r)
+
 # A local release input keeps the authentic library out of the source tree.
 set(SHEEPRAZOR_OPENGL_MACBINARY "" CACHE FILEPATH "SheepRazor 0.2.2 OpenGL MacBinary")
 if(SHEEPRAZOR_OPENGL_MACBINARY)

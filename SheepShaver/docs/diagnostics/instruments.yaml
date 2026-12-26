@@ -13641,3 +13641,17 @@ records:
     added: "2026-12-25"
     superseded_by: null
     receipt: "jit-test/run-same-page-ebb.py"
+  - name: "NS_TEST_MIXEDMODE_CONTRACT"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    purpose: "Test-only (Issue #205 Wave 1): exercises thunks.cpp (ThunksInit/SheepRoutineDescriptor) in an isolated SheepMem window and runs sheepshaver_cpu::execute_macos_code(tvect, 2, args) with a guest-owned transition vector carrying a nonzero TOC and distinct caller TOC/stack pointer across NS_USE_JIT=0 and NS_USE_JIT=1, plus explicit mutate_toc and swap_args negative-control modes."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[MIXEDMODE-CONTRACT-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp"
+    lane_visibility: "Asset-free native opcode harness (NS_USE_JIT=0 interpreter and NS_USE_JIT=1 AArch64 JIT); single-vector mode only."
+    blind_to: "Guest-compiled PEF CallUniversalProc inside a booted Mac OS 9 system; ordinary opcode tests and guest boots when unset."
+    issue: 205
+    added: "2026-12-26"
+    superseded_by: null
+    receipt: "jit-test/run-mixedmode-contract.py"

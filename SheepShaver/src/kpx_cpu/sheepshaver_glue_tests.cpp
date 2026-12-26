@@ -4302,6 +4302,158 @@ static bool ns_test_host_quit_depth(sheepshaver_cpu *cpu, uint8 *test_ram, size_
 	return ok;
 }
 
+/* Issue #205 Wave 1 NS_TEST_MIXEDMODE_CONTRACT: verify thunks.cpp routine
+ * descriptors and sheepshaver_cpu::execute_macos_code(tvect, 2, args) across
+ * interpreter (NS_USE_JIT=0) and AArch64 JIT (NS_USE_JIT=1) with a guest-owned
+ * transition vector carrying a nonzero TOC and distinct caller TOC/r1. */
+static bool ns_test_mixedmode_contract(sheepshaver_cpu *cpu, uint8 *test_ram, size_t size, const char *mode)
+{
+	if (size < 0x00400000u || !mode || !*mode)
+		return false;
+	const bool is_normal = strcmp(mode, "1") == 0;
+	const bool is_mutate_toc = strcmp(mode, "mutate_toc") == 0;
+	const bool is_swap_args = strcmp(mode, "swap_args") == 0;
+	if (!is_normal && !is_mutate_toc && !is_swap_args) {
+		fprintf(stderr, "[MIXEDMODE-CONTRACT-SELFTEST] REJECT unknown mode=%s\n", mode);
+		return false;
+	}
+
+	const uint32 CALLEE = RAMBase + 0x00300000u;
+	const uint32 OBS = RAMBase + 0x00310000u;
+	const uint32 TV = RAMBase + 0x00310100u;
+	const uint32 STACK = RAMBase + 0x00340000u;
+	auto host = [&](uint32 a) { return test_ram + (a - RAMBase); };
+	auto put = [&](uint32 a, uint32 w) {
+		uint8 *p = host(a);
+		p[0] = (w >> 24) & 0xffu; p[1] = (w >> 16) & 0xffu;
+		p[2] = (w >> 8) & 0xffu; p[3] = w & 0xffu;
+	};
+	auto get = [&](uint32 a) {
+		const uint8 *p = host(a);
+		return (uint32(p[0]) << 24) | (uint32(p[1]) << 16) | (uint32(p[2]) << 8) | uint32(p[3]);
+	};
+
+	uintptr win_proc = RAMBase + 0x00320000u, win_data = RAMBase + 0x00330000u;
+	NsHostQuitDepthSheepMemWindow::swap(win_proc, win_data);
+
+	bool thunks_ok = false;
+	bool rd_ok = false;
+	if (ThunksInit()) {
+		const uint32 ntvect = NativeTVECT(NATIVE_PATCH_NAME_REGISTRY);
+		const uint32 nfunc = NativeFunction(NATIVE_PATCH_NAME_REGISTRY);
+		const uint32 nrd = NativeRoutineDescriptor(NATIVE_PATCH_NAME_REGISTRY);
+		thunks_ok = ntvect != 0 && nfunc != 0 && nrd != 0 &&
+		            ReadMacInt32(ntvect) == nfunc &&
+		            ReadMacInt32(ntvect + 4) == 0 &&
+		            ReadMacInt16(nrd + offsetof(RoutineDescriptor, goMixedModeTrap)) == 0xAAFEu &&
+		            ReadMacInt8(nrd + offsetof(RoutineDescriptor, version)) == 7 &&
+		            ReadMacInt8(nrd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, ISA)) == 1 &&
+		            ReadMacInt16(nrd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, routineFlags)) == 4 &&
+		            ReadMacInt32(nrd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, procDescriptor)) == ntvect;
+	}
+
+	constexpr uint32 kTwoArgProcInfo = 0x000003F1u;
+	{
+		SheepRoutineDescriptor guest_rd(kTwoArgProcInfo, TV);
+		const uint32 rd = guest_rd.addr();
+		rd_ok = ReadMacInt16(rd + offsetof(RoutineDescriptor, goMixedModeTrap)) == 0xAAFEu &&
+		        ReadMacInt8(rd + offsetof(RoutineDescriptor, version)) == 7 &&
+		        ReadMacInt32(rd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, procInfo)) == kTwoArgProcInfo &&
+		        ReadMacInt8(rd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, ISA)) == 1 &&
+		        ReadMacInt16(rd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, routineFlags)) == 4 &&
+		        ReadMacInt32(rd + offsetof(RoutineDescriptor, routineRecords) + offsetof(RoutineRecord, procDescriptor)) == TV;
+	}
+
+	// Build guest PPC callee: records r2, r3 (arg0), r4 (arg1), r1 into OBS,
+	// computes retval = (arg0 ^ arg1) + (r2 & 0xffff), clobbers r2/r4/r5, returns.
+	uint32 a = CALLEE;
+	put(a, 0x3d400000u | (OBS >> 16)); a += 4;       // lis r10, OBS@h
+	put(a, 0x614a0000u | (OBS & 0xffffu)); a += 4;   // ori r10, r10, OBS@l
+	put(a, 0x904a0000u); a += 4;                     // stw r2, 0(r10)
+	put(a, 0x906a0004u); a += 4;                     // stw r3, 4(r10)
+	put(a, 0x908a0008u); a += 4;                     // stw r4, 8(r10)
+	put(a, 0x902a000cu); a += 4;                     // stw r1, 12(r10)
+	put(a, 0x7c6b2278u); a += 4;                     // xor r11, r3, r4
+	put(a, 0x704cffffu); a += 4;                     // andi. r12, r2, 0xffff
+	put(a, 0x7c6b6214u); a += 4;                     // add r3, r11, r12
+	put(a, 0x3c40deadu); a += 4;                     // lis r2, 0xDEAD
+	put(a, 0x6042beefu); a += 4;                     // ori r2, r2, 0xBEEF
+	put(a, 0x3c80bad0u); a += 4;                     // lis r4, 0xBAD0
+	put(a, 0x60840004u); a += 4;                     // ori r4, r4, 0x0004
+	put(a, 0x38a05555u); a += 4;                     // li r5, 0x5555
+	put(a, 0x4e800020u);                             // blr
+
+	constexpr uint32 kCalleeToc = 0xCAFEBABEu;
+	constexpr uint32 kCallerToc = 0x11223344u;
+	constexpr uint32 kArg0 = 0x13572468u;
+	constexpr uint32 kArg1 = 0x24681357u;
+	constexpr uint32 kCallerR3 = 0xAAAA0003u;
+	constexpr uint32 kCallerR4 = 0xBBBB0004u;
+
+	const uint32 tv_toc = is_mutate_toc ? (kCalleeToc ^ 0x00000001u) : kCalleeToc;
+	put(TV, CALLEE);
+	put(TV + 4, tv_toc);
+	for (uint32 off = 0; off < 16; off += 4)
+		put(OBS + off, 0);
+
+	uint32 call_args[2] = { kArg0, kArg1 };
+	if (is_swap_args)
+		std::swap(call_args[0], call_args[1]);
+
+	cpu->reset_spcflags_for_test();
+	cpu->set_register(powerpc_registers::GPR(1), any_register(STACK));
+	cpu->set_register(powerpc_registers::GPR(2), any_register(kCallerToc));
+	cpu->set_register(powerpc_registers::GPR(3), any_register(kCallerR3));
+	cpu->set_register(powerpc_registers::GPR(4), any_register(kCallerR4));
+
+	uint32 retval = cpu->execute_macos_code(TV, 2, call_args);
+
+	const uint32 obs_r2 = get(OBS + 0);
+	const uint32 obs_arg0 = get(OBS + 4);
+	const uint32 obs_arg1 = get(OBS + 8);
+	const uint32 obs_r1 = get(OBS + 12);
+	const uint32 caller_r1 = cpu->ns_guest_gpr(1);
+	const uint32 caller_r2 = cpu->ns_guest_gpr(2);
+	const uint32 caller_r3 = cpu->ns_guest_gpr(3);
+	const uint32 caller_r4 = cpu->ns_guest_gpr(4);
+	const uint32 expected_ret = (kArg0 ^ kArg1) + (kCalleeToc & 0xffffu);
+
+	const char *uj = getenv("NS_USE_JIT");
+	const bool jit_expected = !(uj && strcmp(uj, "0") == 0);
+	bool native_block = false;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	native_block = ppc_jit_aarch64_has_block(CALLEE);
+	const bool jit_lane_ok = (native_block == jit_expected);
+#else
+	const bool jit_lane_ok = true;
+#endif
+
+	const bool contract_ok = thunks_ok && rd_ok && jit_lane_ok &&
+	                         obs_r2 == kCalleeToc &&
+	                         obs_arg0 == kArg0 &&
+	                         obs_arg1 == kArg1 &&
+	                         obs_r1 == STACK - 64u &&
+	                         retval == expected_ret &&
+	                         caller_r2 == kCallerToc &&
+	                         caller_r1 == STACK &&
+	                         caller_r3 == kCallerR3 &&
+	                         caller_r4 == kCallerR4;
+
+	fprintf(stderr,
+	        "[MIXEDMODE-CONTRACT] mode=%s jit=%d native_block=%d thunks_ok=%d rd_ok=%d "
+	        "callee_r2=%08x arg0=%08x arg1=%08x callee_r1=%08x retval=%08x "
+	        "caller_r2=%08x caller_r1=%08x caller_r3=%08x caller_r4=%08x\n",
+	        mode, jit_expected ? 1 : 0, native_block ? 1 : 0,
+	        thunks_ok ? 1 : 0, rd_ok ? 1 : 0,
+	        obs_r2, obs_arg0, obs_arg1, obs_r1, retval,
+	        caller_r2, caller_r1, caller_r3, caller_r4);
+
+	ThunksExit();
+	NsHostQuitDepthSheepMemWindow::swap(win_proc, win_data);
+	cpu->reset_spcflags_for_test();
+	return contract_ok;
+}
+
 /* #2985 NS_TEST_CPU_LIFETIME fixture: a stop request or interrupt kick from another thread
  * while exit_emul_ppc() deletes the CPU object.  No guest, ROM or media.
  *
@@ -6521,6 +6673,26 @@ have_ram:
 		}
 	}
 #endif
+	{
+		const char *mm_contract = getenv("NS_TEST_MIXEDMODE_CONTRACT");
+		if (mm_contract && *mm_contract && strcmp(mm_contract, "0") != 0) {
+			if (s_in_batch) {
+				fprintf(stderr, "[MIXEDMODE-CONTRACT-SELFTEST] REJECT batch/file mode\n");
+				return true;
+			}
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			cpu->jit_set_active();
+#endif
+			const bool ok = ns_test_mixedmode_contract(cpu, test_ram, test_ram_size, mm_contract);
+			fprintf(stderr, "[MIXEDMODE-CONTRACT-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
+			cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			if (!s_in_batch)
+				ppc_jit_aarch64_exit();
+#endif
+			goto regdump;
+		}
+	}
 	cpu->execute(test_addr);
 
 regdump:
