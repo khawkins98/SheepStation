@@ -20,7 +20,8 @@
 #            + root tools/ unit tests + poke lint + runner inventory + CI
 #            test-tools-ci. REFUSES unless every changed path (committed, staged,
 #            unstaged, untracked) is documentation, tools/**, SheepShaver/mk/*.txt,
-#            or SheepShaver/tools/** other than the emulator build's own inputs;
+#            .github/workflows/*.yml (*.yaml), or SheepShaver/tools/** other than
+#            the emulator build's own inputs;
 #            REFUSES a registered observer surface (use task-observer). No override:
 #            a change it refuses needs the tier it names.
 #   e2e-offline  e2e harness + docs only (NO emulator build, NO test-jit, NO boot):
@@ -46,7 +47,9 @@
 #            the full route; this is not whole-CI equivalence.
 #   inner  per-commit (~1 min warm):
 #            build-ss · NS_HARNESS_BATCH=1 test-jit · machine suite
-#   task   per-task: inner WITHOUT batch test-jit + plain test-jit + offline harness tests + poke lint
+#   task   per-task: inner WITHOUT batch test-jit + plain test-jit (or batch test-jit
+#            when no CPU/JIT/MMU/ROM/ABI/build-config inputs changed;
+#            NS_GATES_FULL_JIT=1 forces plain test-jit) + offline harness tests + poke lint
 #            + rom-harness link. check-portable and the ROM planner are CI-certified
 #            when the branch triggers machine-tests.yml, else run here (merge only
 #            on all-pass CI; NS_GATES_RUN_CI_STEPS=1 always runs them here).
@@ -1056,7 +1059,7 @@ gates_tools_scope() {
             continue
         fi
         case "$path" in
-            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt) continue ;;
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|.github/workflows/*.yml|.github/workflows/*.yaml|tools/*|SheepShaver/mk/*.txt) continue ;;
             # Only host-cpp compiles this peer. The Python tool inventory cannot cover it.
             SheepShaver/tools/core/vde-guest-peer.cpp) ;;
             SheepShaver/tools/*)
@@ -1236,7 +1239,7 @@ gates_auto_select_tier() {
         esac
         is_tools=0
         case "$path" in
-            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|tools/*|SheepShaver/mk/*.txt)
+            *.md|docs/*|.github/ISSUE_TEMPLATE/config.yml|.github/workflows/*.yml|.github/workflows/*.yaml|tools/*|SheepShaver/mk/*.txt)
                 is_tools=1 ;;
             SheepShaver/tools/core/vde-guest-peer.cpp) ;;
             SheepShaver/tools/*)
@@ -1362,6 +1365,95 @@ print("no changed path triggers machine-tests.yml (non-machine change)"); sys.ex
 ' "$REPO_ROOT/.github/workflows/machine-tests.yml"
 }
 
+# gates_task_jit_full_needed --
+#   0 (prints matching path or fail-safe reason): plain authoritative test-jit
+#     (including all 32 AltiVec/scalar-FP conformance matrices) is required.
+#   3 (prints why): origin/main, merge-base, and all 4 --no-renames diff sets
+#     succeeded, changed has >= 1 non-empty path, and ZERO paths touch CPU/JIT/
+#     MMU/ROM/machine/include/ABI/addressing/build-config inputs, so task and
+#     task-observer can run fast `NS_HARNESS_BATCH=1` `test-jit (batch, non-CPU/JIT diff)`
+#     unless NS_GATES_FULL_JIT=1 is set. `full` and `full-observer` always run plain test-jit.
+gates_task_jit_full_needed() {
+    local base committed staged unstaged untracked changed path input non_empty=0
+    git -C "$REPO_ROOT" rev-parse --verify -q origin/main >/dev/null || { echo "origin/main unavailable"; return 0; }
+    base="$(git -C "$REPO_ROOT" merge-base origin/main HEAD 2>/dev/null)" || { echo "no merge base"; return 0; }
+    [[ -n "$base" ]] || { echo "no merge base"; return 0; }
+    committed="$(git -C "$REPO_ROOT" diff --no-renames --name-only "$base"..HEAD -- .)" \
+        || { echo "committed changes could not be inspected"; return 0; }
+    staged="$(git -C "$REPO_ROOT" diff --no-renames --cached --name-only -- .)" \
+        || { echo "staged changes could not be inspected"; return 0; }
+    unstaged="$(git -C "$REPO_ROOT" diff --no-renames --name-only -- .)" \
+        || { echo "unstaged changes could not be inspected"; return 0; }
+    untracked="$(git -C "$REPO_ROOT" ls-files --others --exclude-standard -- .)" \
+        || { echo "untracked changes could not be inspected"; return 0; }
+    changed="$(printf '%s\n%s\n%s\n%s\n' "$committed" "$staged" "$unstaged" "$untracked")" \
+        || { echo "changed paths could not be assembled"; return 0; }
+    while IFS= read -r path; do
+        [[ -z "$path" ]] && continue
+        non_empty=1
+        for input in $GATES_TOOLS_BUILD_INPUTS; do
+            if [[ "$path" == "$input" ]]; then
+                echo "build/test-jit tool input changed: $path"
+                return 0
+            fi
+        done
+        case "$path" in
+            SheepShaver/src/kpx_cpu/*|\
+            SheepShaver/jit-test/*|\
+            SheepShaver/rom-harness/*|\
+            SheepShaver/rom-inspect/*|\
+            SheepShaver/src/machine/*|\
+            SheepShaver/src/include/*|\
+            SheepShaver/src/CrossPlatform/*|\
+            SheepShaver/src/emul_ppc/*|\
+            SheepShaver/src/opengl_spike/*|\
+            SheepShaver/src/rom_patches.cpp|\
+            SheepShaver/src/rsrc_patches.cpp|\
+            SheepShaver/src/ptch420_vm_off.h|\
+            SheepShaver/src/emul_op.cpp|\
+            SheepShaver/src/thunks.cpp|\
+            SheepShaver/src/macos_util.cpp|\
+            SheepShaver/src/name_registry.cpp|\
+            SheepShaver/src/main.cpp|\
+            SheepShaver/src/ns_bootstack_resource_runtime.cpp|\
+            SheepShaver/src/*.i|\
+            SheepShaver/src/*_test.cpp|\
+            SheepShaver/src/Unix/sysdeps.h|\
+            SheepShaver/src/Unix/sigregs.h|\
+            SheepShaver/src/Unix/interrupt_flag_atomics.h|\
+            SheepShaver/src/Unix/phase_ledger_state.h|\
+            SheepShaver/src/Unix/boot_ladder_state.h|\
+            SheepShaver/src/Unix/main_unix.cpp|\
+            SheepShaver/src/Unix/unix_lifecycle*|\
+            SheepShaver/src/Unix/newworld_bus_wiring*|\
+            SheepShaver/src/Unix/machine_restart*|\
+            SheepShaver/src/Unix/vm_snapshot_runtime*|\
+            SheepShaver/src/Unix/paranoia.cpp|\
+            SheepShaver/src/Unix/ppc_asm*|\
+            SheepShaver/src/Unix/Darwin/*|\
+            SheepShaver/src/Unix/Linux/sheepthreads.c|\
+            SheepShaver/src/Unix/ldscripts/*|\
+            SheepShaver/src/Unix/config.guess|\
+            SheepShaver/src/Unix/config.sub|\
+            SheepShaver/src/Unix/Makefile.in|\
+            SheepShaver/src/Unix/configure.ac|\
+            SheepShaver/src/Unix/autogen.sh|\
+            SheepShaver/src/Unix/m4/*|\
+            SheepShaver/Makefile|\
+            SheepShaver/mk/microtests.mk|\
+            tools/gates.sh)
+                echo "CPU/JIT/MMU/ROM/build input changed: $path"
+                return 0 ;;
+        esac
+    done <<<"$changed"
+    if [[ "$non_empty" -eq 0 ]]; then
+        echo "no changed paths vs origin/main (baseline run)"
+        return 0
+    fi
+    echo "no CPU/JIT/MMU/ROM/build inputs changed"
+    return 3
+}
+
 # gates_build_config_preflight -- 0 when the configured emulator Makefile is present
 # and not older than any prerequisite of its own `Makefile:` rule; 2 (first line names
 # the problem, the rest the remedy) when it is absent or stale. Reads the rule from the
@@ -1439,6 +1531,7 @@ gates_build_config_preflight() {
 # Deliberately leaves NS_BOOT_ADMITTED and NS_GATES_SKIP_HOST_LOCK untouched.
 gates_run_clean_e2e_make() {
     env \
+        -u NS_GATES_FULL_JIT \
         -u NS_GATES_RUN_CI_STEPS \
         -u NS_GATES_LOCK_MODE \
         -u NS_GATES_LOCK_NOTICE \
@@ -2247,12 +2340,12 @@ if [[ "$TIER" == "docs" ]]; then
 fi
 
 # ---- inner tier (inner/task/full only) ------------------------------------
-# Batch test-jit runs only in `inner`. Every other tier that reaches here runs the
-# plain, authoritative test-jit below, which is the one CONTRIBUTING requires
-# before merge; running both cost ~130 s per task run (1.3 h/day of gate-lock time,
-# 2026-11-05..07). Decision: Ken, 2026-11-07 (docs/planning/2026-11-07-GATE-POLICY.md).
-# What this gives up: the NS_HARNESS_BATCH=1 harness path is not exercised at the
-# branch tip by task/full; run `inner` or the batch make command to cover it.
+# Batch test-jit runs here in `inner`, and below in `task`/`task-observer` when
+# zero CPU/JIT/MMU/ROM/ABI/build-config inputs changed (`gates_task_jit_full_needed`,
+# `NS_GATES_FULL_JIT=1` forces plain test-jit). CPU/JIT/MMU/ROM/ABI/build edits and
+# `full*` tiers run the plain, authoritative test-jit below, without paying both
+# batch and plain in one run (saving ~130 s per task run, Ken 2026-11-07,
+# docs/planning/2026-11-07-GATE-POLICY.md).
 _batch_gate=(true)
 if [[ "$TIER" == "inner" ]]; then
     _batch_gate=(run_gate "test-jit (batch)" metric env NS_HARNESS_BATCH=1 make -C "$NS_DIR" test-jit)
@@ -2297,6 +2390,14 @@ if [[ "$TIER" == "task" || "$TIER" == "task-observer" || "$TIER" == "full" || "$
         CI_CERTIFIED="check-portable, test-rom-compat-plan (merge only on all-pass CI)"
         echo "gates.sh: check-portable and test-rom-compat-plan are certified by CI on this commit, not run here ($_ci_runs; NS_GATES_RUN_CI_STEPS=1 runs them)"
     fi
+    _jit_gate=(run_gate "test-jit (plain, authoritative)" metric make -C "$NS_DIR" test-jit)
+    if [[ ( "$TIER" == "task" || "$TIER" == "task-observer" ) && "${NS_GATES_FULL_JIT:-0}" != "1" ]]; then
+        _jit_why="$(gates_task_jit_full_needed)"
+        if [[ $? -eq 3 ]]; then
+            echo "gates.sh: using batch test-jit for non-CPU/JIT diff ($_jit_why; NS_GATES_FULL_JIT=1 forces plain test-jit)"
+            _jit_gate=(run_gate "test-jit (batch, non-CPU/JIT diff)" metric env NS_HARNESS_BATCH=1 make -C "$NS_DIR" test-jit)
+        fi
+    fi
     "${_ci_portable[@]}" \
      && run_gate "doc gates (links + conflicts + claim references)" none gates_run_doc_gates \
      && run_gate "gate-poke-lint" none \
@@ -2304,8 +2405,7 @@ if [[ "$TIER" == "task" || "$TIER" == "task-observer" || "$TIER" == "full" || "$
      && "${_ci_romplan[@]}" \
      && run_gate "build-rom-harness (link)" none \
         make -C "$NS_DIR" build-rom-harness \
-     && run_gate "test-jit (plain, authoritative)" metric \
-        make -C "$NS_DIR" test-jit \
+     && "${_jit_gate[@]}" \
      && gates_run_e2e_tests \
      || { verdict FAIL; exit 1; }
 fi

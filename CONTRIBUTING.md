@@ -114,14 +114,14 @@ directly from the repository root (`tools/gates.sh TIER`):
 | Change | Minimum branch-tip evidence |
 |---|---|
 | Documentation / templates only | `tools/gates.sh docs` (doc checks, ~2 s, lock-free) and `git diff --check` |
-| Tooling only (`tools/**`, `SheepShaver/tools/**`, `SheepShaver/mk/*.txt`, plus docs) | `tools/gates.sh tools` (doc gates, root tool units, poke lint, runner inventory, `test-tools-ci`; lock-free). Refuses `SheepShaver/Makefile`, `*.mk`, build inputs, and registered observer surfaces |
+| Tooling / CI workflows only (`tools/**`, `SheepShaver/tools/**`, `SheepShaver/mk/*.txt`, `.github/workflows/*.{yml,yaml}`, plus docs) | `tools/gates.sh tools` (doc gates, root tool units incl. `test_workflow_runner_safety`, poke lint, runner inventory, `test-tools-ci`; lock-free). Refuses `SheepShaver/Makefile`, `*.mk`, build inputs, and registered observer surfaces |
 | Standalone host C++ tools (SheepSSL tests and fixtures, VDE reconnect test and peer, Guest Tools launcher/disc, `mk/host-tools.mk`) | `tools/gates.sh host-cpp` (lock-free) runs doc and test-reference checks, poke lint, catalogue parity, SheepSSL, printer, guest bridge, station disk, VDE and Guest Tools tests. Install Xcode Command Line Tools and Python 3, plus `brew install pkgconf vde hfsutils`. The peer build uses `pkg-config` for `vdeplug`. Disc image tests skip without `hfsutils`. |
 | E2E harness + docs only (`SheepShaver/e2e/**`) | `tools/gates.sh e2e-offline` (shared lock; offline + macOS host integration pytest) |
 | SheepStation app (`SheepStation/**`) | `tools/gates.sh product-smoke` (`make -C SheepShaver e2e-smoke`; offline checks + packaged surface tour) |
 | SheepStation first-user journey | `tools/gates.sh golden` (`sheep doctor --require golden` + `make -C SheepShaver e2e-golden-path`) |
 | Native NVRAM regression | `NVRAM_SYSTEM=<installed 9.2.2 disk> tools/gates.sh nvram` |
 | Diagnostic / observer surfaces (`tools/observer-tier-surfaces.txt`) | `tools/gates.sh task-observer` (or `full-observer`) in one checkout transaction; `observer-fast` for pre-push checks |
-| General emulator, CPU, JIT, MMU, ROM, or machine change | `tools/gates.sh task` (fresh build, plain `make -C SheepShaver test-jit` expecting `score=100`, machine suite, poke lint, `build-rom-harness`, offline e2e). Add `make -C SheepShaver test-powerpc` (`0` failures) for PPC/JIT/AltiVec/FP changes |
+| General emulator, CPU, JIT, MMU, ROM, or machine change | `tools/gates.sh task` (fresh build, plain `make -C SheepShaver test-jit` expecting `score=100` when CPU/JIT/MMU/ROM/ABI/build inputs change or `NS_GATES_FULL_JIT=1`, or fast `NS_HARNESS_BATCH=1` `test-jit` otherwise; machine suite, poke lint, `build-rom-harness`, offline e2e). Add `make -C SheepShaver test-powerpc` (`0` failures) for PPC/JIT/AltiVec/FP changes |
 | Boot, shutdown, prefs, or host/guest lifecycle | Relevant offline gates + `make -C SheepShaver e2e` (9.2.2); `make -C SheepShaver e2e-oldworld` if OldWorld is affected |
 
 Notes:

@@ -1,9 +1,9 @@
 # CI workflows
 
 **Status (2026-09-22): the five cheap Linux gates are back on automatic
-triggers, running on self-hosted x86_64 runners (`[self-hosted, contabo]`; the three
-short checks use `[self-hosted, contabo-short]`, [#2130](https://github.com/khawkins98/NewSheep/issues/2130)) —
-`pr-title-lint`, `pr-body-lint`, `docs-audit`, `machine-tests`, `tool-tests`.** They cost zero
+triggers, running on self-hosted x86_64 runners (`[self-hosted, contabo]`; the seconds-long
+short checks use `[self-hosted, contabo-short]`, [#2130](https://github.com/khawkins98/NewSheep/issues/2130)):**
+`pr-title-lint`, `pr-body-lint`, `docs-audit`, `machine-tests`, `tool-tests`. They cost zero
 hosted Actions minutes now, so the billing problem that took them offline
 doesn't apply to them anymore. See the Contabo-side setup and rationale in
 [contabo-client's docs/ci-runner.md](https://github.com/khawkins98/contabo-client/blob/main/docs/ci-runner.md)
@@ -16,8 +16,8 @@ no Tauri bundle. `siliconsheep` itself is untouched and still dispatch-only on
 `macos-14` — it remains the only gate for the macOS `.app` bundle, the
 `#[cfg(target_os = "macos")]` Rust tests, and the WebdriverIO webview suite.
 
-**`source-contracts` and `configure-addressing` run on `[self-hosted, contabo-short]`,
-and `sheepssl-units` runs on `[self-hosted, contabo]`**, for PRs and pushes to `main`,
+**`source-contracts` runs on `[self-hosted, contabo-short]`, while
+`configure-addressing` and `sheepssl-units` run on `[self-hosted, contabo]`**, for PRs and pushes to `main`,
 splitting fast source/catalogue/lint/VDE checks (`env_inventory`, `gate-poke-lint`,
 `test_env_catalogue_parity`, `test_host_subprocess_timeouts`, `check_addresses_tsv`,
 `check_test_references`, `vde-reconnect-policy-test`), generated-configure addressing
@@ -99,7 +99,7 @@ are excluded because `sheepssl-units.yml` (`contabo`) and `source-contracts.yml`
 (`contabo-short`) cover them; pushes to `main`
 keep full unfiltered path coverage. Generated-configure probes (`test_configure_addressing`)
 live in `make -C SheepShaver test-configure-addressing` and `configure-addressing.yml`
-(`contabo-short`), so they no longer run inside `test-tools-ci`. The nightly `schedule`
+(`contabo`), so they no longer run inside `test-tools-ci`. The nightly `schedule`
 (`17 3 * * *`) preserves full shared-interpreter, list-order serial coverage (`TOOL_UNITTEST_RUNNER=''`).
 Manual dispatch defaults to four workers and accepts `tool-workers=1` (serial control),
 `2` (two-worker control), or `4` (four workers + sharding):
@@ -275,9 +275,11 @@ the CI result before calling the PR fully green.
 
 ### Short checks have their own runner (2026-09-30, [#2130](https://github.com/khawkins98/NewSheep/issues/2130))
 
-`pr-title-lint`, `pr-body-lint`, `docs-audit`, `machine-tests`, `e2e-harness`,
-`source-contracts`, `configure-addressing` and `tree-dedupe` run on `[self-hosted, contabo-short]`, a
-third Contabo instance (`contabo-x86_64-3`) that carries **only** the `contabo-short` label.
+`pr-title-lint`, `pr-body-lint`, `docs-audit`, `source-contracts`,
+`cancel-closed-pr-runs` and `tree-dedupe` run on `[self-hosted, contabo-short]`, a
+third Contabo instance (`contabo-x86_64-3`) that carries **only** the `contabo-short` label,
+while multi-minute suites (`machine-tests`, `e2e-harness`, `configure-addressing`,
+`sheepssl-units`, `siliconsheep-units`, and `tool-tests`) share the two-runner `contabo` pool.
 The long jobs ask for `contabo`, which that instance lacks, so a tool suite can never occupy
 it, and the short checks no longer queue behind two 15-minute suites. The maintainer chose
 this over hosted Ubuntu minutes, given the 2026-08 billing refusal.

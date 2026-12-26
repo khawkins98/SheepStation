@@ -424,7 +424,7 @@ class TaskCoverage(unittest.TestCase):
 printf '%s\\n' "$*" >> "$CALLS"
 case " $* " in
   *' check-portable '*) exec "$REAL_MAKE" "$@" ;;
-  *' test-jit '*) printf 'METRIC pass=1\\nMETRIC fail=0\\nMETRIC total=1\\nMETRIC score=100\\n' ;;
+  *' test-jit '*) echo "NS_HARNESS_BATCH=${NS_HARNESS_BATCH:-}" >> "$CALLS.jit_env"; printf 'METRIC pass=1\\nMETRIC fail=0\\nMETRIC total=1\\nMETRIC score=100\\n' ;;
   *' test '*) echo 'ALL PASS legacy fixture' ;;
   *' e2e '*) env >> "$CALLS.e2e_env"; [ "$FULL_GUEST_OK" = 1 ] && { echo 'e2e fixture'; exit 0; }; echo 'unexpected guest route' >&2; exit 99 ;;
   *' e2e-oldworld '*) echo 'oldworld fixture' ;;
@@ -544,6 +544,8 @@ esac
                                       if (boot_lock / "owner").is_file() else None)
             e2e_env_path = Path(str(calls) + ".e2e_env")
             result.e2e_env = e2e_env_path.read_text() if e2e_env_path.exists() else ""
+            jit_env_path = Path(str(calls) + ".jit_env")
+            result.jit_env = jit_env_path.read_text() if jit_env_path.exists() else ""
             return result, calls.read_text() if calls.exists() else ""
 
     def test_product_smoke_runs_only_e2e_smoke(self):
@@ -1053,6 +1055,7 @@ esac
             node_modules=True,
             oldworld_assets="missing",
             extra_env={
+                "NS_GATES_FULL_JIT": "1",
                 "NS_GATES_RUN_CI_STEPS": "1",
                 "NS_GATES_LOCK_MODE": "shared",
                 "NS_GATES_LOCK_WAIT": "120",
@@ -1063,6 +1066,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         env_lines = set(result.e2e_env.splitlines())
         for leaked in (
+            "NS_GATES_FULL_JIT=1",
             "NS_GATES_RUN_CI_STEPS=1",
             "NS_GATES_LOCK_MODE=shared",
             "NS_GATES_LOCK_WAIT=120",
@@ -1070,6 +1074,99 @@ esac
         ):
             self.assertNotIn(leaked, env_lines)
         self.assertIn("NS_BOOT_ADMITTED=shared", env_lines)
+
+    def test_task_path_scoping_jit_and_fail_closed(self):
+        # 1. Non-CPU/JIT leaf: batch test-jit runs while offline e2e-test remains active.
+        leaf, leaf_calls = self.run_tier(
+            ci_steps=False, machine_ci=True,
+            machine_ci_path="SheepShaver/src/Unix/about_window_unix.cpp",
+            platform="Linux",
+        )
+        self.assertEqual(leaf.returncode, 0, leaf.stdout + leaf.stderr)
+        self.assertIn("GATE test-jit (batch, non-CPU/JIT diff): PASS", leaf.stdout)
+        self.assertNotIn("GATE test-jit (plain, authoritative)", leaf.stdout)
+        self.assertEqual(leaf.jit_env.strip(), "NS_HARNESS_BATCH=1")
+        self.assertIn("GATE e2e-test (offline): PASS", leaf.stdout)
+        self.assertIn("e2e-test", leaf_calls)
+
+        # 2. CPU/JIT/addressing/thunk changes require authoritative plain test-jit.
+        for cpu_path in (
+            "SheepShaver/src/kpx_cpu/src/new_op.cpp",
+            "SheepShaver/src/Unix/sysdeps.h",
+            "SheepShaver/src/Unix/sigregs.h",
+            "SheepShaver/src/Unix/unix_lifecycle.cpp",
+            "SheepShaver/src/thunks.cpp",
+            "SheepShaver/src/opengl_spike/gl_abi.cpp",
+        ):
+            with self.subTest(cpu_path=cpu_path):
+                cpu, _ = self.run_tier(
+                    ci_steps=False, machine_ci=True,
+                    machine_ci_path=cpu_path,
+                    platform="Linux",
+                )
+                self.assertEqual(cpu.returncode, 0, cpu.stdout + cpu.stderr)
+                self.assertIn("GATE test-jit (plain, authoritative): PASS", cpu.stdout)
+                self.assertEqual(cpu.jit_env.strip(), "NS_HARNESS_BATCH=")
+
+        # 3. Override NS_GATES_FULL_JIT=1 and tier="full" both run plain test-jit on a leaf diff.
+        forced, _ = self.run_tier(
+            ci_steps=False, machine_ci=True,
+            machine_ci_path="SheepShaver/src/Unix/about_window_unix.cpp",
+            platform="Linux",
+            extra_env={"NS_GATES_FULL_JIT": "1"},
+        )
+        self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+        self.assertIn("GATE test-jit (plain, authoritative): PASS", forced.stdout)
+        self.assertEqual(forced.jit_env.strip(), "NS_HARNESS_BATCH=")
+
+        full_leaf, _ = self.run_tier(
+            tier="full", node_modules=True, oldworld_assets="missing",
+            ci_steps=False, machine_ci=True,
+            machine_ci_path="SheepShaver/src/Unix/about_window_unix.cpp",
+            platform="Linux",
+        )
+        self.assertEqual(full_leaf.returncode, 0, full_leaf.stdout + full_leaf.stderr)
+        self.assertIn("GATE test-jit (plain, authoritative): PASS", full_leaf.stdout)
+        self.assertEqual(full_leaf.jit_env.strip(), "NS_HARNESS_BATCH=")
+
+        # 4. Fail-closed controls on gates_task_jit_full_needed: empty diff, missing origin/main,
+        # and diff.renames=true renaming a CPU/JIT file into a leaf path.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy2(GATES, root / "tools/gates.sh")
+            (root / "SheepShaver/src/Unix").mkdir(parents=True)
+            (root / "SheepShaver/src/Unix/sysdeps.h").write_text("base\n")
+            init_fixture_repo(root)
+
+            def probe_jit_scope():
+                return subprocess.run(
+                    ["bash", "-c", 'source "$1"; gates_task_jit_full_needed', "f", str(root / "tools/gates.sh")],
+                    cwd=root, env={**os.environ, "GATES_LIB_ONLY": "1"},
+                    text=True, capture_output=True, timeout=60,
+                )
+
+            # Empty baseline diff (HEAD == origin/main) fails closed to full plain test-jit (rc=0).
+            self.assertEqual(probe_jit_scope().returncode, 0)
+
+            # Rename sysdeps.h -> about_window_unix.cpp with diff.renames=true: --no-renames catches sysdeps.h!
+            subprocess.run(["git", "config", "diff.renames", "true"], cwd=root, check=True, timeout=60)
+            subprocess.run(
+                ["git", "mv", "SheepShaver/src/Unix/sysdeps.h", "SheepShaver/src/Unix/about_window_unix.cpp"],
+                cwd=root, check=True, timeout=60,
+            )
+            renamed = probe_jit_scope()
+            self.assertEqual(renamed.returncode, 0)
+            self.assertIn("SheepShaver/src/Unix/sysdeps.h", renamed.stdout)
+
+            # Commit a pure leaf edit, then drop origin/main: missing ref fails closed (rc=0).
+            subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=root, check=True, timeout=60)
+            (root / "SheepShaver/src/Unix/about_window_unix.cpp").write_text("leaf\n")
+            self.assertEqual(probe_jit_scope().returncode, 3)
+            subprocess.run(["git", "update-ref", "-d", "refs/remotes/origin/main"], cwd=root, check=True, timeout=60)
+            missing_ref = probe_jit_scope()
+            self.assertEqual(missing_ref.returncode, 0)
+            self.assertIn("origin/main unavailable", missing_ref.stdout)
 
     def test_missing_auxiliary_runner_is_not_a_portable_pass(self):
         result, _ = self.run_tier(omit_auxiliary_runner=True)
@@ -3231,7 +3328,8 @@ class ToolsTierScope(unittest.TestCase):
              "SheepShaver/tools/tests/test_xlate_leaf_nosimd.py (executed by build-ss/test-jit)\n"),
             (("SheepShaver/tools/tests/test_nk_dr_stack_transition_observer.py", "SheepShaver/src/Unix/about_window_unix.cpp"), 3,
              "SheepShaver/tools/tests/test_nk_dr_stack_transition_observer.py\n"),
-            ((".github/workflows/tool-tests.yml",), 1, ".github/workflows/tool-tests.yml\n"),
+            ((".github/workflows/tool-tests.yml", ".github/workflows/e2e-harness.yaml"), 0, ""),
+            ((".github/workflows/not-yaml.sh",), 1, ".github/workflows/not-yaml.sh\n"),
         ]
         for paths, want_rc, want_out in cases:
             for commit in (False, True):
@@ -3879,10 +3977,11 @@ class AutoTierSelection(unittest.TestCase):
             (("README.md", "docs/guide.md", ".github/ISSUE_TEMPLATE/config.yml"), "docs"),
             # addresses.tsv is refused by docs, admitted by tools (runs test-addresses-tsv)
             (("docs/newworld-boot/addresses.tsv",), "tools"),
-            # Tools + manifests + docs -> tools
+            # Tools + manifests + workflow YAML + docs -> tools
             (("tools/check_doc_links.py", "SheepShaver/tools/core/ss-slot-boot.sh",
               "SheepShaver/mk/test-tools-ci.txt", "SheepShaver/mk/test-sheep.txt",
-              "docs/guide.md"), "tools"),
+              ".github/workflows/e2e-harness.yml", "docs/guide.md"), "tools"),
+            ((".github/workflows/machine-tests.yml",), "tools"),
             (("SheepShaver/tools/core/vde-guest-peer.cpp",), "host-cpp"),
             # host-cpp + docs -> host-cpp
             (("SheepShaver/src/sheepssl/sheepssl_test.cpp", "SheepShaver/mk/host-tools.mk",

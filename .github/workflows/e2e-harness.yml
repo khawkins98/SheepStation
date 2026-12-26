@@ -62,18 +62,28 @@ jobs:
     # Layer two only; the repo's fork-approval setting is the lock
     # (.github/workflows/README.md#fork-pull-requests).
     if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, contabo-short]
+    runs-on: [self-hosted, contabo]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - id: setup-py
+        uses: actions/setup-python@v5
         with:
           # tomllib (assets.toml parsing) is stdlib from 3.11; matches tool-tests.yml.
           python-version: "3.12"
+      - name: Cache harness venv
+        id: cache-e2e-venv
+        uses: actions/cache@v4
+        with:
+          path: SheepShaver/e2e/.venv
+          key: ${{ runner.os }}-py-${{ steps.setup-py.outputs.python-version }}-e2e-venv-${{ hashFiles('SheepShaver/e2e/requirements.txt') }}
       - name: harness venv
         run: |
           cd SheepShaver/e2e
-          python3 -m venv .venv
-          .venv/bin/pip install -r requirements.txt
+          if [ "${{ steps.cache-e2e-venv.outputs.cache-hit }}" != "true" ] || ! .venv/bin/python -c "import pytest, xdist, PIL, imagehash, machfs, pyflakes" >/dev/null 2>&1; then
+            rm -rf .venv
+            python3 -m venv .venv
+            .venv/bin/pip install -r requirements.txt
+          fi
       - name: offline harness units (all cases)
         run: |
           cd SheepShaver/e2e
