@@ -23,10 +23,12 @@ prefs.write_text('nogui true\nnosound true\nnocdrom true\nnoclipconversion true\
 home = out / 'home'
 home.mkdir(exist_ok=True)
 base = dict(NS_TEST_HEX='60000000', NS_TEST_DUMP='1', NS_TEST_JIT='1', NS_TEST_JIT_CONTENT_REUSE='1')
-clean = {k: v for k, v in os.environ.items() if not k.startswith('NS_')}
+clean = {k: v for k, v in os.environ.items()
+         if not k.startswith('NS_') and not k.startswith('JIT_SELFTEST_')}
 clean['HOME'] = str(home)
 cases = []
-CASES = ('positive', 'bytes', 'occupancy', 'generation', 'mmio', 'context', 'retarget', 'xlate-s1')
+CASES = ('positive', 'bytes', 'occupancy', 'generation', 'mmio', 'context', 'retarget', 'xlate-s1',
+         'dma-inval', 'refill-remap-alias', 'host-reg-preserve')
 
 
 def run(name, extra, effective, pool=None, pool_source=None):
@@ -40,6 +42,10 @@ def run(name, extra, effective, pool=None, pool_source=None):
     assert 'GPR3=00000001' in text, name
     for case in CASES:
         assert f'[JIT-CONTENT-REUSE-SELFTEST] case={case} ' in text, (name, case)
+    assert '[JIT-CONTENT-REUSE-SELFTEST] case=refill-no-flush [OBSERVATIONAL] ' in text, (name, 'obs')
+    if os.uname().sysname == 'Darwin' and os.uname().machine == 'arm64':
+        assert '[JIT-CONTENT-REUSE-SELFTEST] case=mmio-guest-boundary host_page=0x4000 fast_and_slow=PASS' in text, (
+            name, 'mmio-guest-boundary')
     banner = re.search(r'\[JIT-CONTENT-REUSE\] requested=\S+ effective=(\S+)', text)
     assert banner, (name, 'reuse banner is unconditional')
     got = banner[1]
@@ -94,6 +100,36 @@ for key, value in (('NS_JIT_PROFILE', str(out / 'profile')), ('NS_JIT_FATAL_MAP'
         run(f'refusal-{key}-{mode}', extra, '0')
         text = (out / f'refusal-{key}-{mode}.log').read_text()
         assert f'refused_by={key}' in text, (key, mode)
+
+# Explicit negative-control mutants: each injected defect must cause the fixture to FAIL
+# with GPR3=00000000 and the expected reason tag.
+MUTANTS = [
+    ('dma-skip-overlap',   {'JIT_SELFTEST_DMA_MUTANT': 'skip-overlap-inval'},     'FAIL reason=dma:overlap-updated-marker'),
+    ('dma-coarse-page',    {'JIT_SELFTEST_DMA_MUTANT': 'coarse-page-inval'},      'FAIL reason=dma:non-overlap-no-avoidable-inval'),
+    ('dma-skip-page2',     {'JIT_SELFTEST_DMA_MUTANT': 'skip-page2-inval'},       'FAIL reason=dma:page-cross-updated-markers'),
+    ('alias-skip-inval',   {'JIT_SELFTEST_ALIAS_MUTANT': 'skip-alias-inval'},     'FAIL reason=alias:refill-alias-updated-marker'),
+    ('alias-stale-remap',  {'JIT_SELFTEST_ALIAS_MUTANT': 'stale-remap-key'},      'FAIL reason=alias:remap-stale-target-refused'),
+    ('host-reg-x23',       {'JIT_SELFTEST_HOST_REG_MUTANT': 'clobber-x23'},       'FAIL reason=host-reg:mutant-x23:x23'),
+    ('host-reg-d11',       {'JIT_SELFTEST_HOST_REG_MUTANT': 'clobber-d11'},       'FAIL reason=host-reg:mutant-d11:d11'),
+    ('host-reg-bypass-d',  {'JIT_SELFTEST_HOST_REG_MUTANT': 'bypass-invoke-dreg'}, 'FAIL reason=host-reg:ordinary:d'),
+]
+if os.uname().sysname == 'Darwin' and os.uname().machine == 'arm64':
+    MUTANTS += [
+        ('mmio-double-off',  {'JIT_SELFTEST_MMIO_BOUNDARY_MUTANT': 'double-offset'}, 'FAIL reason=mmio-boundary:cold-load-exact-addr-order-count'),
+        ('mmio-wrong-end',   {'JIT_SELFTEST_MMIO_BOUNDARY_MUTANT': 'wrong-endian'},  'FAIL reason=mmio-boundary:cold-load-exact-addr-order-count'),
+        ('mmio-dup-cb',      {'JIT_SELFTEST_MMIO_BOUNDARY_MUTANT': 'dup-callback'},  'FAIL reason=mmio-boundary:fast-thunk-load-exact-addr-order-count'),
+    ]
+
+for mname, menv, want_reason in MUTANTS:
+    q = subprocess.run([str(binary), '--config', str(prefs)], env={**clean, **base, **menv},
+                       capture_output=True, text=True, timeout=120)
+    text = q.stdout + q.stderr
+    (out / f'mutant-{mname}.log').write_text(text)
+    assert '[JIT-CONTENT-REUSE-SELFTEST] FAIL\n' in text, (mname, 'expected FAIL', text[-1500:])
+    assert 'GPR3=00000000' in text, (mname, 'expected GPR3=0')
+    assert want_reason in text, (mname, want_reason, text[-1500:])
+    cases.append(dict(name=f'mutant-{mname}', status='EXPECTED_FAIL_CAUGHT', reason=want_reason))
+
 (out / 'result.json').write_text(json.dumps(dict(status='PASS', cases=cases, binary=str(binary),
                                                  guest='UNRUN', speed='UNMEASURED'), indent=2) + '\n')
 print('CONTENT-REUSE PASS', len(cases), 'native processes; no guest/speed claim')

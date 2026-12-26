@@ -134,7 +134,7 @@ TESTS += test_cpu_mmu_snapshot
 TESTS += test_seamless_regions
 TESTS += test_sdl3_gamma_lut
 TESTS += test_dev_awacs
-TESTS += test_cpu_pace test_classic_watch
+TESTS += test_cpu_pace test_classic_watch test_mmio_guest_page_boundary
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -181,6 +181,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_dev_via6522
 	./test_a64_mmio_decode
 	./test_mmio_machfault
+	./test_mmio_guest_page_boundary
 	./test_virt_clock
 	./test_event_sched
 	./test_nk_supervisor_yield
@@ -600,6 +601,10 @@ test_a64_mmio_decode: tests/test_a64_mmio_decode.cpp a64_mmio_decode.cpp ../incl
 test_mmio_machfault: tests/test_mmio_machfault.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp \
     ../include/mmio_bus.h ../include/a64_mmio_decode.h
 	$(call link_with_deps,,tests/test_mmio_machfault.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp machine_profile.cpp)
+
+test_mmio_guest_page_boundary: tests/test_mmio_guest_page_boundary.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp \
+    ../include/mmio_bus.h ../include/a64_mmio_decode.h
+	$(call link_with_deps,,tests/test_mmio_guest_page_boundary.cpp mmio_machfault.cpp mmio_bus.cpp a64_mmio_decode.cpp machine_profile.cpp)
 
 test_virt_clock: tests/test_virt_clock.cpp virt_clock.cpp ../include/virt_clock.h ../include/ns_virt_tick.h
 	$(call link_with_deps,,tests/test_virt_clock.cpp virt_clock.cpp)
