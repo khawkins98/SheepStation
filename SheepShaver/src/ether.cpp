@@ -2051,6 +2051,22 @@ extern bool EtherLoadSnapshotState(const uint8 *buf, size_t len, const uint8 *ma
 	if (!r.ExpectEOF())
 		return false;
 
+	if (dlpi_guest != 0u) {
+		const uint64_t ram_lo = (uint64_t)(uint32_t)RAMBase;
+		const uint64_t ram_hi = ram_lo + (uint64_t)(uint32_t)RAMSize;
+		const uint64_t dlpi_lo = (uint64_t)dlpi_guest;
+		const uint64_t dlpi_hi = dlpi_lo + (uint64_t)sizeof(DLPIStream);
+		if ((dlpi_guest & 3u) != 0u ||
+		    (uint64_t)(uint32_t)RAMSize < sizeof(DLPIStream) ||
+		    dlpi_lo < ram_lo || dlpi_hi > ram_hi) {
+			return false;
+		}
+#if EMULATED_PPC
+		if (vm_is_mmio(dlpi_guest))
+			return false;
+#endif
+	}
+
 	ether_driver_opened = opened_v;
 	if (mac_override)
 		memcpy(hardware_address, mac_override, 6u);

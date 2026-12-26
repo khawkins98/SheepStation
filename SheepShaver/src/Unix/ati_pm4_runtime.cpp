@@ -7866,6 +7866,13 @@ static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear(
     uint16_t x, uint16_t y, uint16_t width, uint16_t height,
     uint32_t depth)
 {
+	/* Preflight aperture geometry before enqueuing onto the deferred queue so
+	 * an out-of-bounds clear is rejected synchronously instead of hitting the
+	 * fatal deferred CPU-oracle disagreement abort() at flush time. */
+	if (!ati_apertures_on || !fb_aperture_mapped ||
+	    !AtiRage128DepthClearFits(PCI_ATI_DISPLAY_APER_SIZE, byte_offset,
+	        pitch_pixels, bytes_per_pixel, tiled, x, y, width, height))
+		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	if (ati_pm4_host_defer && !ati_pm4_host_defer_flushing &&
 	    !ati_pm4_host_defer_queue.empty() &&
 	    ati_pm4_host_defer_queue.size() < ATI_PM4_HOST_DEFER_MAX &&

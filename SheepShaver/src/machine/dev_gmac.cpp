@@ -120,8 +120,12 @@ static void gmac_eval_cascade(Gmac *g)
 
 static uint32_t ring_entries(uint32_t cfg)
 {
-	/* RINGSZ code n in bits 1..4 selects 32 << n descriptors (32..8192 valid). */
-	return 1u << (((cfg & TXDMA_CFG_RINGSZ) >> 1) + 5);
+	/* RINGSZ code n in bits 1..4 selects 32 << n descriptors (32..8192 valid;
+	 * clamp reserved codes n > 8 to 8192 to prevent 1M-descriptor stalls). */
+	uint32_t n = (cfg & TXDMA_CFG_RINGSZ) >> 1;
+	if (n > 8u)
+		n = 8u;
+	return 1u << (n + 5u);
 }
 
 static void gmac_update_masks(Gmac *g)
@@ -882,6 +886,13 @@ bool Gmac::LoadState(DeviceStateReader &r, const uint8_t *mac_override)
 	    !sub.ReadU64(&c_irqr) ||
 	    !sub.ReadU64(&c_rxirqr) ||
 	    !sub.ExpectEOF())
+		return false;
+
+	/* Ring masks must match the restored DMA RINGSZ configuration (power-of-two
+	 * minus one in [31, 8191]); an inconsistent mask can cause an infinite loop
+	 * in gmac_tx_kick. */
+	if (rx_mask_v != ring_entries(rxdma_v[RXDMA_CFG >> 2]) - 1u ||
+	    tx_mask_v != ring_entries(txdma_v[TXDMA_CFG >> 2]) - 1u)
 		return false;
 
 	/* Commit restored guest state; preserve host callbacks across restore. */

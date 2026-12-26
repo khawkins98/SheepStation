@@ -17280,6 +17280,23 @@ extern "C" void ss_snapshot_glue_seed_nk_identity(const uint8_t *buf, size_t len
 	ss_snapshot_seed_nk_identity(live_kdp);
 }
 
+static bool ss_snapshot_guest_ram_page_valid(uint32_t addr,
+                                             uint32_t pre_bytes,
+                                             uint32_t post_bytes)
+{
+	if (addr == 0u || (addr & 0xfffu) != 0u)
+		return false;
+	const uint64_t ram_lo = (uint64_t)(uint32_t)RAMBase;
+	const uint64_t ram_hi = ram_lo + (uint64_t)(uint32_t)RAMSize;
+	const uint64_t addr64 = (uint64_t)addr;
+	if (ram_hi <= ram_lo ||
+	    addr64 < ram_lo + (uint64_t)pre_bytes ||
+	    addr64 + (uint64_t)post_bytes > ram_hi) {
+		return false;
+	}
+	return true;
+}
+
 extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 {
 	static const size_t kHdrBytes = 52u;
@@ -17312,6 +17329,20 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 	if (kd_base != expected_kd_base || kd_size != expected_kd_size ||
 	    sub_kdp_base != expected_sub_kdp_base || sub_kdp_size != expected_sub_kdp_size ||
 	    len != kHdrBytes + (size_t)kd_size + (size_t)sub_kdp_size) {
+		return false;
+	}
+
+	// Validate all restored guest physical aperture pages atomically before
+	// mutating any global state or constructing host pointers via VMBaseDiff.
+	if ((live_kdp != 0u &&
+	     !ss_snapshot_guest_ram_page_valid(live_kdp, 0x1000u, 0x1000u)) ||
+	    (kdp_inforec_kdp != 0u &&
+	     !ss_snapshot_guest_ram_page_valid(kdp_inforec_kdp, 0x1000u, 0x1000u)) ||
+	    (irp_live != 0u &&
+	     !ns_irp_redirect_live_pa_valid(irp_live, (uint32_t)RAMBase, (uint32_t)RAMSize)) ||
+	    (edp_live != 0u &&
+	     (edp_live == (uint32_t)NS_EDP_REDIRECT_FORGE_EDP ||
+	      !ss_snapshot_guest_ram_page_valid(edp_live, 0u, NS_EDP_REDIRECT_PAGE)))) {
 		return false;
 	}
 

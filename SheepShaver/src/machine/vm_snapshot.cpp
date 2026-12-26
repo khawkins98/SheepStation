@@ -37,6 +37,9 @@ static const uint8_t kStateMagic[8] = {'S', 'S', 'V', 'M', 'S', 'T', '0', '1'};
 static const size_t kStateHeaderBytes = 24u;
 static const size_t kStateSectionHeaderBytes = 16u;
 static const size_t kStateTrailerBytes = 32u;
+static const size_t kMaxKnownSections =
+    static_cast<size_t>(SectionId::kNativeNvram) -
+    static_cast<size_t>(SectionId::kCpuPpc) + 1u;
 static const size_t kMaxSectionPayloadBytes = 256u * 1024u * 1024u;
 static const size_t kIoChunkBytes = 4u * 1024u * 1024u;
 
@@ -1580,6 +1583,12 @@ bool StateTlvReader::Parse(const uint8_t *data, size_t len, std::string *error_o
 	}
 
 	size_t pos = kStateHeaderBytes;
+	const size_t max_possible = (body_len - pos) / kStateSectionHeaderBytes;
+	if (section_count > kMaxKnownSections || section_count > max_possible) {
+		SetError(error_out, "state.bin section_count exceeds bounds: " +
+		         std::to_string(section_count));
+		return false;
+	}
 	std::vector<TlvSection> parsed;
 	parsed.reserve(section_count);
 	for (uint32_t i = 0; i < section_count; ++i) {

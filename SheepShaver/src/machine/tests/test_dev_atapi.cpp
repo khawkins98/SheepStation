@@ -6,6 +6,7 @@
  *  tested path). Mirrors test_dev_ata.cpp's style and conventions.
  */
 #include "dev_atapi.h"
+#include "device_state_codec.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -1007,6 +1008,168 @@ int main()
 		CHECK(strstr(stats_on, "pacing=on pacing_stalls=2") != NULL);
 
 		unsetenv(ATAPI_ENV_PACING);
+	}
+
+	// =====================================================================
+	// 12. Snapshot LoadState validation & runtime defense-in-depth hardening
+	// =====================================================================
+	{
+		// 12a: Unconfigured/inert ATAPI round-trips ONLY into an unconfigured target.
+		AtapiDevice inert_src = {};
+		AtapiDevice inert_dst = {};
+		DeviceStateWriter w_inert;
+		CHECK(inert_src.SaveState(w_inert) && w_inert.Finalized());
+		DeviceStateReader r_inert(w_inert.Data());
+		CHECK(inert_dst.LoadState(r_inert) && r_inert.ExpectEOF());
+
+		fresh(true);
+		DeviceStateReader r_inert_into_cfg(w_inert.Data());
+		CHECK(!dev.LoadState(r_inert_into_cfg));
+		CHECK(dev.logical_block_size == ATAPI_BLOCK_SIZE);
+
+		// logical_block_size == 0 with non-inert saved state rejected even on inert target.
+		AtapiDevice bad_inert = {};
+		bad_inert.status = ATAPI_SR_DRDY;
+		DeviceStateWriter w_bad_inert;
+		CHECK(bad_inert.SaveState(w_bad_inert) && w_bad_inert.Finalized());
+		AtapiDevice inert_dst2 = {};
+		DeviceStateReader r_bad_inert(w_bad_inert.Data());
+		CHECK(!inert_dst2.LoadState(r_bad_inert));
+
+		// 12b: Valid CD-ROM and writable Zip (including active data-out) round-trip.
+		fresh(true);
+		dev.mwdma_selected = 3; // max valid MWDMA selector
+		DeviceStateWriter w_cd;
+		CHECK(dev.SaveState(w_cd) && w_cd.Finalized());
+		AtapiDevice cd_dst = {};
+		AtapiBackend cd_be = {};
+		cd_be.read_block = mem_read;
+		cd_be.total_blocks = NBLOCKS;
+		cd_be.block_size = ATAPI_BLOCK_SIZE;
+		AtapiReset(&cd_dst, BASE, &cd_be);
+		DeviceStateReader r_cd(w_cd.Data());
+		CHECK(cd_dst.LoadState(r_cd) && r_cd.ExpectEOF());
+		CHECK(cd_dst.mwdma_selected == 3);
+
+		fresh_zip(true);
+		dev.data_out_active = 1;
+		dev.xfer_active = 1;
+		dev.data_len = ATAPI_ZIP_BLOCK_SIZE;
+		dev.data_idx = 0;
+		dev.blocks_left = 2;
+		dev.bytes_remaining = 2 * ATAPI_ZIP_BLOCK_SIZE;
+		DeviceStateWriter w_zip;
+		CHECK(dev.SaveState(w_zip) && w_zip.Finalized());
+		AtapiDevice zip_dst = {};
+		AtapiBackend zip_be = {};
+		zip_be.read_block = zip_read;
+		zip_be.write_block = zip_write;
+		zip_be.total_blocks = NBLOCKS;
+		zip_be.block_size = ATAPI_ZIP_BLOCK_SIZE;
+		zip_be.writable = 1;
+		AtapiReset(&zip_dst, BASE, &zip_be);
+		AtapiConfigureZip(&zip_dst);
+		DeviceStateReader r_zip(w_zip.Data());
+		CHECK(zip_dst.LoadState(r_zip) && r_zip.ExpectEOF());
+		CHECK(zip_dst.data_out_active == 1 && zip_dst.logical_block_size == ATAPI_ZIP_BLOCK_SIZE);
+
+		// Mismatched backend.block_size (Zip state loaded into 2048-byte CD target) rejected.
+		DeviceStateReader r_zip_into_cd(w_zip.Data());
+		CHECK(!cd_dst.LoadState(r_zip_into_cd));
+
+		// 12c: Corrupt boolean/enum fields rejected.
+		auto try_load_corrupt = [&](void (*mutate)(AtapiDevice &)) {
+			fresh(true);
+			AtapiDevice src = dev;
+			mutate(src);
+			DeviceStateWriter w;
+			CHECK(src.SaveState(w) && w.Finalized());
+			AtapiDevice dst = {};
+			AtapiReset(&dst, BASE, &cd_be);
+			dst.media_generation = 0x1234u;
+			DeviceStateReader r(w.Data());
+			CHECK(!dst.LoadState(r));
+			CHECK(dst.media_generation == 0x1234u); // atomic: target untouched
+		};
+		try_load_corrupt([](AtapiDevice &s) { s.present = 2; });
+		try_load_corrupt([](AtapiDevice &s) { s.awaiting_cdb = 2; });
+		try_load_corrupt([](AtapiDevice &s) { s.xfer_active = 2; });
+		try_load_corrupt([](AtapiDevice &s) { s.data_out_active = 2; });
+		try_load_corrupt([](AtapiDevice &s) { s.mwdma_selected = 4; });
+		try_load_corrupt([](AtapiDevice &s) { s.logical_block_size = 1024; });
+		try_load_corrupt([](AtapiDevice &s) { s.logical_block_size = 0; });
+		// Static continuation (blocks_left == 0 && bytes_remaining != 0) rejected.
+		try_load_corrupt([](AtapiDevice &s) {
+			s.xfer_active = 1;
+			s.blocks_left = 0;
+			s.data_len = 4;
+			s.bytes_remaining = 0xffffffffu;
+		});
+		// data_out_active against read-only target rejected.
+		try_load_corrupt([](AtapiDevice &s) {
+			s.data_out_active = 1;
+			s.data_len = ATAPI_BLOCK_SIZE;
+			s.blocks_left = 1;
+		});
+
+		// data_out_active invariants against writable Zip target.
+		auto try_load_corrupt_zip = [&](void (*mutate)(AtapiDevice &)) {
+			fresh_zip(true);
+			AtapiDevice src = dev;
+			src.data_out_active = 1;
+			src.data_len = ATAPI_ZIP_BLOCK_SIZE;
+			src.blocks_left = 2;
+			mutate(src);
+			DeviceStateWriter w;
+			CHECK(src.SaveState(w) && w.Finalized());
+			AtapiDevice dst = {};
+			AtapiReset(&dst, BASE, &zip_be);
+			AtapiConfigureZip(&dst);
+			DeviceStateReader r(w.Data());
+			CHECK(!dst.LoadState(r));
+		};
+		try_load_corrupt_zip([](AtapiDevice &s) { s.data_len = 0; });
+		try_load_corrupt_zip([](AtapiDevice &s) { s.data_len = 100; });
+		try_load_corrupt_zip([](AtapiDevice &s) { s.blocks_left = 0; });
+		try_load_corrupt_zip([](AtapiDevice &s) {
+			s.data_len = 3 * ATAPI_ZIP_BLOCK_SIZE;
+			s.blocks_left = 2;
+		});
+
+		// 12d: Direct runtime defense-in-depth in advance_data_in (no OOB memmove).
+		fresh(true);
+		dev.xfer_active = 1;
+		dev.blocks_left = 0;
+		dev.data_idx = 0;
+		dev.data_len = 2;
+		dev.bytes_remaining = 0xffffffffu;
+		(void)AtapiTakePendingWarning(&dev);
+		(void)AtapiRead(&dev, BASE + ATAPI_REG_DATA, 2);
+		CHECK(AtapiTakePendingWarning(&dev) != NULL);
+		CHECK(dev.xfer_active == 0 && dev.bytes_remaining == 0);
+
+		// 12e: Direct runtime defense-in-depth in AtapiWrite (no SIGFPE / NULL write_block).
+		fresh(true);
+		dev.data_out_active = 1;
+		dev.logical_block_size = 0;
+		dev.data_len = 4;
+		dev.data_idx = 0;
+		(void)AtapiTakePendingWarning(&dev);
+		AtapiWrite(&dev, BASE + ATAPI_REG_DATA, 2, 0x1234u);
+		CHECK(AtapiTakePendingWarning(&dev) != NULL);
+		CHECK(dev.data_out_active == 0 && (dev.status & ATAPI_SR_CHK) != 0);
+
+		fresh_zip(true);
+		dev.data_out_active = 1;
+		dev.data_len = ATAPI_ZIP_BLOCK_SIZE;
+		dev.data_idx = ATAPI_ZIP_BLOCK_SIZE - 2;
+		dev.blocks_left = 0; // blocks > blocks_left guard
+		(void)AtapiTakePendingWarning(&dev);
+		const uint64_t writes_before = g_backend_write_calls;
+		AtapiWrite(&dev, BASE + ATAPI_REG_DATA, 2, 0x5678u);
+		CHECK(AtapiTakePendingWarning(&dev) != NULL);
+		CHECK(g_backend_write_calls == writes_before);
+		CHECK(dev.data_out_active == 0 && (dev.status & ATAPI_SR_CHK) != 0);
 	}
 
 	printf("test_dev_atapi: RESULT: ALL PASS (%d checks)\n", n_pass);

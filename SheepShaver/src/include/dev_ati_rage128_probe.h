@@ -2073,6 +2073,51 @@ static inline bool AtiRage128ClearDepth(
 	return true;
 }
 
+/* O(1) exact aperture-fit preflight matching AtiRage128ClearDepth for both
+ * linear and 64x16 tiled surfaces (16-bpp and 32-bpp). For narrow tiled
+ * pitches (< 64 bytes/row), the last row of the penultimate 16-line tile
+ * (prev_tile_bottom) can sit at a higher offset than y_bottom, so both rows
+ * are checked at the rightmost pixel. */
+static inline bool AtiRage128DepthClearFits(
+    uint64_t aperture_size, uint32_t byte_offset,
+    uint32_t pitch_pixels, uint32_t bytes_per_pixel, bool tiled,
+    uint16_t x, uint16_t y, uint16_t width, uint16_t height)
+{
+	if ((bytes_per_pixel != 2u && bytes_per_pixel != 4u) ||
+	    pitch_pixels == 0u ||
+	    pitch_pixels > UINT32_MAX / bytes_per_pixel ||
+	    width == 0u || height == 0u ||
+	    (uint32_t)x + width > pitch_pixels ||
+	    byte_offset > aperture_size)
+		return false;
+	const uint32_t pitch_bytes = pitch_pixels * bytes_per_pixel;
+	const uint32_t y_bottom = (uint32_t)y + (uint32_t)height - 1u;
+	if (!tiled) {
+		const uint64_t first = (uint64_t)byte_offset +
+		    (uint64_t)y * pitch_bytes + (uint64_t)x * bytes_per_pixel;
+		const uint64_t last_end = (uint64_t)byte_offset +
+		    (uint64_t)y_bottom * pitch_bytes +
+		    ((uint64_t)x + width) * bytes_per_pixel;
+		return first <= aperture_size && last_end <= aperture_size;
+	}
+	const uint32_t x_last_bytes =
+	    ((uint32_t)x + (uint32_t)width - 1u) * bytes_per_pixel;
+	const uint64_t bottom_rel =
+	    AtiRage128TiledByteOffset(pitch_bytes, x_last_bytes, y_bottom);
+	if (bottom_rel > aperture_size - byte_offset ||
+	    bytes_per_pixel > aperture_size - byte_offset - bottom_rel)
+		return false;
+	if ((y_bottom / 16u) > ((uint32_t)y / 16u)) {
+		const uint32_t prev_tile_bottom = (y_bottom & ~15u) - 1u;
+		const uint64_t prev_rel =
+		    AtiRage128TiledByteOffset(pitch_bytes, x_last_bytes, prev_tile_bottom);
+		if (prev_rel > aperture_size - byte_offset ||
+		    bytes_per_pixel > aperture_size - byte_offset - prev_rel)
+			return false;
+	}
+	return true;
+}
+
 static inline uint16_t AtiRage128Hostdata16(uint16_t value,
                                             bool host_big_endian)
 {

@@ -11,6 +11,7 @@
  *  (the guest-driver identity is inferred — see dev_ata.h Rule-0 caveat).
  */
 #include "dev_ata.h"
+#include "device_state_codec.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -2223,6 +2224,102 @@ int main()
 		CHECK(AtaBackendFlushFile(&fbe));
 		AtaBackendCloseFile(&fbe);
 		unlink(fpath);
+	}
+
+	// =====================================================================
+	// 18. Snapshot SaveState/LoadState DMA hardening
+	// =====================================================================
+	{
+		AtaBackend be = { NULL, mem_read, mem_write, NSECT, 0, NULL };
+		AtaReset(&dev, ATA_CORE99_BASE, &be);
+		dev.dma_dev = 1;
+		dev.dma_start_lba = 0x1122334455667788ULL;
+
+		// SaveState must reject any non-zero in-flight fixed-disk DMA fields.
+		{
+			AtaDevice bad = dev;
+			bad.dma_active = 1;
+			DeviceStateWriter w;
+			CHECK(!bad.SaveState(w));
+		}
+		{
+			AtaDevice bad = dev;
+			bad.dma_total_bytes = 512;
+			DeviceStateWriter w;
+			CHECK(!bad.SaveState(w));
+		}
+		{
+			AtaDevice bad = dev;
+			bad.dma_offset = 512;
+			DeviceStateWriter w;
+			CHECK(!bad.SaveState(w));
+		}
+
+		// Idle post-DMA state saves and restores cleanly, preserving dma_dev and
+		// dma_start_lba while clearing any stale target dma_stage_buf to NULL.
+		DeviceStateWriter w_ok;
+		CHECK(dev.SaveState(w_ok) && w_ok.Finalized());
+		uint8_t dummy_stage[16] = {};
+		AtaDevice dst = {};
+		AtaReset(&dst, ATA_CORE99_BASE, &be);
+		dst.dma_stage_buf = dummy_stage;
+		DeviceStateReader r_ok(w_ok.Data());
+		CHECK(dst.LoadState(r_ok) && r_ok.ExpectEOF());
+		CHECK(dst.dma_active == 0 && dst.dma_total_bytes == 0 && dst.dma_offset == 0);
+		CHECK(dst.dma_dev == 1 && dst.dma_start_lba == 0x1122334455667788ULL);
+		CHECK(dst.dma_stage_buf == NULL);
+
+		// Locate the unique dma_start_lba sentinel in the serialized stream so we
+		// can craft in-flight DMA payloads directly for LoadState negative tests.
+		const std::vector<uint8_t> good = w_ok.Data();
+		const uint8_t needle[8] = { 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
+		size_t lba_pos = 0;
+		int matches = 0;
+		for (size_t i = 2; i + 16 <= good.size(); ++i) {
+			if (memcmp(&good[i], needle, 8) == 0) {
+				lba_pos = i;
+				matches++;
+			}
+		}
+		CHECK(matches == 1);
+		CHECK(good[lba_pos - 2] == 0 && good[lba_pos - 1] == 1);
+
+		auto expect_load_fail = [&](const std::vector<uint8_t> &buf) {
+			AtaDevice target = {};
+			AtaReset(&target, ATA_CORE99_BASE, &be);
+			target.dma_stage_buf = dummy_stage;
+			target.dma_start_lba = 999;
+			DeviceStateReader r(buf);
+			CHECK(!target.LoadState(r));
+			CHECK(target.dma_start_lba == 999 && target.dma_stage_buf == dummy_stage);
+		};
+
+		// dma_active == 1 / 2 rejected.
+		for (uint8_t act : { uint8_t(1), uint8_t(2) }) {
+			std::vector<uint8_t> bad = good;
+			bad[lba_pos - 2] = act;
+			expect_load_fail(bad);
+		}
+		// dma_dev > 1 rejected.
+		{
+			std::vector<uint8_t> bad = good;
+			bad[lba_pos - 1] = 2;
+			expect_load_fail(bad);
+		}
+		// dma_total_bytes != 0 rejected even with dma_active == 0.
+		{
+			std::vector<uint8_t> bad = good;
+			bad[lba_pos + 8] = 0x00;
+			bad[lba_pos + 9] = 0x02; // 512
+			expect_load_fail(bad);
+		}
+		// dma_offset != 0 rejected.
+		{
+			std::vector<uint8_t> bad = good;
+			bad[lba_pos + 12] = 0x00;
+			bad[lba_pos + 13] = 0x02; // 512
+			expect_load_fail(bad);
+		}
 	}
 
 	printf("test_dev_ata: RESULT: ALL PASS (%d checks)\n", n_pass);

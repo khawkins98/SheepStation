@@ -956,6 +956,12 @@ static void advance_data_in(AtapiDevice *d)
 			// Static-payload continuation: the remaining bytes already sit in
 			// d->buf past the previous block's window; slide the window down.
 			uint32_t served = d->data_len;
+			if (served > ATAPI_MAX_DRQ_BLOCK ||
+			    d->bytes_remaining > ATAPI_MAX_DRQ_BLOCK - served) {
+				latch_warn(d, "atapi: invalid static data-in remainder");
+				enter_status_phase(d, false);
+				return;
+			}
 			memmove(d->buf, d->buf + served, d->bytes_remaining);
 			begin_data_in_static(d, d->bytes_remaining);
 		}
@@ -1076,11 +1082,21 @@ void AtapiWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 				d->status &= (uint8_t)~ATAPI_SR_BSY;
 			}
 		} else if (d->data_out_active) {
+			const uint32_t block_size = d->logical_block_size;
+			if ((block_size != ATAPI_BLOCK_SIZE && block_size != ATAPI_ZIP_BLOCK_SIZE) ||
+			    !d->backend.writable || !d->backend.write_block ||
+			    d->data_len == 0u || d->data_len > ATAPI_MAX_DRQ_BLOCK ||
+			    (d->data_len % block_size) != 0u ||
+			    (d->data_len / block_size) > d->blocks_left) {
+				d->data_out_active = 0;
+				latch_warn(d, "atapi: invalid data-out transfer state");
+				set_check_condition_quiet(d, ATAPI_SK_ILLEGAL_REQUEST, 0x0C, 0x02);
+				return;
+			}
 			const unsigned width = (size >= 2) ? size : 2;
 			for (unsigned i = 0; i < width && d->data_idx < d->data_len; i++)
 				d->buf[d->data_idx++] = (uint8_t)((v >> (8 * i)) & 0xff);
 			if (d->data_idx >= d->data_len) {
-				const uint32_t block_size = d->logical_block_size;
 				const uint32_t blocks = d->data_len / block_size;
 				for (uint32_t i = 0; i < blocks; i++) {
 					if (d->backend.write_block(d->backend.opaque, d->cur_lba,
@@ -1666,6 +1682,45 @@ bool AtapiDevice::LoadState(DeviceStateReader &r)
 	    !sub.ReadU64(&dma_bytes_v) ||
 	    !sub.ExpectEOF())
 		return false;
+
+	if (present_v > 1u || awaiting_cdb_v > 1u || xfer_active_v > 1u ||
+	    unit_attention_v > 1u || prevent_removal_v > 1u ||
+	    irq_pending_v > 1u || irq_asserted_v > 1u ||
+	    data_out_active_v > 1u || dma_capable_v > 1u || dma_mode_v > 1u ||
+	    warned_v > 1u || mwdma_selected_v > 3u)
+		return false;
+
+	/* Allow logical_block_size == 0 only when both the saved block and target
+	 * device represent an unconfigured/inert embedded ATAPI slot. */
+	const bool unconfigured_saved =
+	    base_v == 0u && present_v == 0u && status_v == 0u &&
+	    awaiting_cdb_v == 0u && xfer_active_v == 0u && data_out_active_v == 0u &&
+	    data_len_v == 0u && bytes_remaining_v == 0u && blocks_left_v == 0u;
+	const bool unconfigured_target =
+	    this->logical_block_size == 0u && !this->backend.read_block &&
+	    !this->backend.write_block && this->backend.block_size == 0u;
+	if (logical_block_size_v == 0u) {
+		if (!unconfigured_saved || !unconfigured_target)
+			return false;
+	} else if ((logical_block_size_v != ATAPI_BLOCK_SIZE &&
+	            logical_block_size_v != ATAPI_ZIP_BLOCK_SIZE) ||
+	           (this->backend.block_size != 0u &&
+	            logical_block_size_v != this->backend.block_size)) {
+		return false;
+	}
+
+	/* SaveState only serializes buf[0..data_len), so a static-payload
+	 * continuation (blocks_left == 0 && bytes_remaining != 0) cannot be restored. */
+	if (blocks_left_v == 0u && bytes_remaining_v != 0u)
+		return false;
+
+	if (data_out_active_v != 0u) {
+		if (!this->backend.writable || !this->backend.write_block ||
+		    data_len_v == 0u ||
+		    (data_len_v % logical_block_size_v) != 0u ||
+		    (data_len_v / logical_block_size_v) > blocks_left_v)
+			return false;
+	}
 
 	/* Commit restored guest state; preserve host backend and IRQ bindings. */
 	this->base = base_v;
