@@ -265,7 +265,16 @@ fn lifecycle_double_open_during_startup_then_quit_and_reacquire() {
 }
 
 #[test]
+// #2681/#2739: acquires close-only TransitionLease and reacquires it; run in a fresh process.
 fn storage_lease_path_spellings_enforce_single_writable_owner() {
+    crate::manifest_store::test_run_isolated_fork_control(
+        "lifecycle_drop_tests::storage_lease_path_spellings_enforce_single_writable_owner_isolated_worker",
+    );
+}
+
+#[test]
+#[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+fn storage_lease_path_spellings_enforce_single_writable_owner_isolated_worker() {
     // True relative path child check runs first so it operates on the parent's locked bundle
     // without mutating the test runner's process-global cwd.
     let marker_env = "SS205_REL_LEASE_CHILD";
@@ -320,10 +329,6 @@ fn storage_lease_path_spellings_enforce_single_writable_owner() {
         TransitionLease::acquire(&dot_dot_spelling),
         "dot/dot-dot non-canonical spelling",
     );
-    let second_dot = TransitionLease::acquire(&dot_dot_spelling)
-        .err()
-        .expect("dot/dot-dot spelling must contend with canonical owner");
-    assert_eq!(second_dot.kind(), std::io::ErrorKind::WouldBlock);
     drop(owner);
 
     // After release, acquiring through the symlink spelling succeeds and blocks canonical.
@@ -338,8 +343,9 @@ fn storage_lease_path_spellings_enforce_single_writable_owner() {
     let held_for_child = TransitionLease::acquire(&canonical).expect("canonical lease for child");
     let status = Command::new(std::env::current_exe().expect("current_exe"))
         .args([
+            "--ignored",
             "--exact",
-            "lifecycle_drop_tests::storage_lease_path_spellings_enforce_single_writable_owner",
+            "lifecycle_drop_tests::storage_lease_path_spellings_enforce_single_writable_owner_isolated_worker",
             "--nocapture",
         ])
         .current_dir(&real_parent)
@@ -354,6 +360,7 @@ fn storage_lease_path_spellings_enforce_single_writable_owner() {
 
     // Reacquirable after final drop.
     let _final_lease = TransitionLease::acquire(&canonical).expect("reacquire final lease");
+    crate::manifest_store::test_fork_control_complete();
 }
 
 #[test]
