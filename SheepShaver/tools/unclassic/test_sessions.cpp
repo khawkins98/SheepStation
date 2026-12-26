@@ -1098,7 +1098,8 @@ int main() {
     assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, eof_id, eof_gen, 0, {}), regs) ==
            uc3_make_ok(0));
 
-    // Repeated open -> peer EOF -> close > 40 times must never leak a slot.
+    // Alternate explicit CLOSE with abandoned slots, reusing the same pages.
+    uint32_t abandoned = 0;
     for (int iter = 0; iter < 40; ++iter) {
         assert(callBridge(b,
                           buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
@@ -1108,12 +1109,21 @@ int main() {
         int cpeer = accept(uc3_listener, nullptr, nullptr);
         assert(cpeer >= 0);
         assert(recvHostPacket(cpeer).type == UC3H_OPEN);
+        if (abandoned) {
+            assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, abandoned, 0, {}), regs) ==
+                   uc3_make_ok(0));
+            assert(b.active_sessions() == 1);
+            abandoned = 0;
+        }
         close(cpeer);
         assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, cid, cgen, 0, {}), regs) ==
                uc3_make_ok(UC3_ACQ_CLOSED));
         assert(regs[1] == UC3_CLOSE_TRANSPORT_EOF);
-        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, cgen, 0, {}), regs) ==
-               uc3_make_ok(0));
+        if (iter % 2 == 0)
+            abandoned = cgen;
+        else
+            assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, cgen, 0, {}), regs) ==
+                   uc3_make_ok(0));
         assert(b.active_sessions() == 0);
     }
 

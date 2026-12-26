@@ -153,6 +153,7 @@ extern bool EmulOpGuestDesktopReady(void);
 // is consumed at the next Level-1 interrupt EMUL_OP, in legal EMUL_OP mode.
 extern "C" void M18MemPruneArm(void);
 extern "C" void ns_reset_boot_observers(void);
+extern "C" bool ns_unclassic_snapshot_blocked(void);
 extern "C" void ns_emul_op_on_snapshot_restore(bool desktop_ready);
 extern "C" void ns_nw_vm_range_adapter_arm(uint32 continuation);
 extern "C" bool ns_nw_vm_range_adapter_consume(uint32 pc);

@@ -36,6 +36,9 @@ class UnclassicSessions {
     Uc3GuestMem mem_{};
     Uc3SlotTransport transport_{};
     Slot slots[UC3_MAX_SESSIONS];
+    // Preserve DISCONNECTED then CLOSE without pinning guest pages if
+    // a wrapper disappears. Keep just the last terminal generation per slot.
+    uint32_t closed_generation[UC3_MAX_SESSIONS]{};
     mutable Uc3PeerPageFilter scratch_peer_pages_;
     uint32_t serial = 0;
     uint32_t owner_session = 0;
@@ -1221,6 +1224,7 @@ public:
     void reset() {
 #ifdef __APPLE__
         for (auto &s : slots) retire(s);
+        memset(closed_generation, 0, sizeof closed_generation);
         resetControl();
         owner_session = 0;
         owner_gen = 0;
@@ -1263,6 +1267,18 @@ public:
             return;
         }
         Slot &s = slots[session_id - 1];
+        auto &closed = closed_generation[session_id - 1];
+        if (closed && generation == closed) {
+            if (op != UC3_OP_CLOSE) {
+                d[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+            } else if (plen != 0) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            } else {
+                closed = 0;
+                d[0] = uc3_make_ok(0);
+            }
+            return;
+        }
         if (!s.active) {
             d[0] = uc3_make_err(UC3_ERR_NO_SESSION);
             return;
@@ -1287,6 +1303,10 @@ public:
         if (op == UC3_OP_ACQUIRE) {
             ++s.op_acquire;
             handleAcquire(s, flags, plen, d);
+            if (s.closed_delivered) {
+                closed = generation;
+                retire(s);
+            }
             return;
         }
 

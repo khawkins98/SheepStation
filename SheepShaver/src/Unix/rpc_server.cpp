@@ -2340,10 +2340,7 @@ static int ns_rpc_handle_guest_agent_request(rpc_connection_t *conn) {
 	free(req_str);
 	if (ns_rpc_dispatch_peer && ns_rpc_dispatch_peer->conn == conn) {
 		if (ns_rpc_agent_inflight.load(std::memory_order_acquire) >= NS_RPC_MAX_AGENT_WORKERS) {
-			const std::string busy =
-			    "{\"ok\":false,\"trust\":\"guest-cooperative\",\"nonce\":\"\","
-			    "\"outcome\":\"agent-busy\",\"os_err\":0,\"result\":null,"
-			    "\"detail\":\"guest agent worker pool busy\"}";
+			const std::string busy = ns_guest_agent_rpc_busy(req_json);
 			return rpc_method_send_reply(conn, RPC_TYPE_STRING, busy.c_str(), RPC_TYPE_INVALID);
 		}
 		ns_rpc_pending_agent_handoff.conn = conn;

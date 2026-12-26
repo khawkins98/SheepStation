@@ -127,10 +127,92 @@ def assert_clean_macho(path: Path, *, extra_dep_prefixes: tuple[str, ...] = ()) 
         raise RuntimeError(f"Mach-O relocation check failed for {path}: {', '.join(bad)}")
 
 
+def _codesign_item(
+    path: Path,
+    *,
+    identity: str,
+    entitlements: Path | None = None,
+) -> None:
+    cmd = ["codesign", "-f", "-s", identity]
+    if identity != "-":
+        cmd.extend(["--options", "runtime", "--timestamp"])
+    if entitlements is not None:
+        cmd.extend(["--entitlements", str(entitlements)])
+    cmd.append(str(path))
+    sp.run(cmd, check=True)
+    sp.run(["codesign", "--verify", "--strict", str(path)], check=True)
+
+
+def validate_notice_source(source: Path | None, cleaned: Path) -> None:
+    # Validate before rmtree so a mistaken retry cannot erase its own input.
+    if source is None:
+        return
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f"expected a real --notice-source directory: {source}")
+    root = source.resolve(strict=True)
+    output = cleaned.resolve()
+    # On a case-insensitive volume the same directory can have two spellings.
+    # Even on the first run, an existing output ancestor may alias the source.
+    if (root.is_relative_to(output) or output.is_relative_to(root)
+            or (output.exists() and any(output.samefile(d) for d in (root, *root.parents)))
+            or any(d.exists() and root.samefile(d) for d in output.parents)):
+        raise ValueError(f"--notice-source must be separate from {cleaned}")
+
+
+def harvest_notices(destination: Path, sources: list[Path], notice_source: Path | None = None) -> None:
+    """Follow opt links back to the exact Cellar versions in the dependency closure."""
+    kegs = set()
+    for source in sources:
+        for parent in source.resolve().parents:
+            if parent.parent.parent.name == "Cellar":
+                kegs.add(parent)
+                break
+    for keg in sorted(kegs):
+        target = destination / f"{keg.parent.name}-{keg.name}"
+        if destination.is_symlink() or target.is_symlink():
+            raise ValueError(f"refusing symlink in {target}")
+        target.mkdir(parents=True, exist_ok=True)
+        candidates = sorted(keg.iterdir())
+        if notice_source is not None:
+            extra = notice_source / target.name
+            if extra.is_symlink() or (extra.exists() and not extra.is_dir()):
+                raise ValueError(f"unsafe notice directory: {extra}")
+            if extra.exists():
+                for path in sorted(extra.iterdir()):
+                    if (path.is_symlink() or not path.is_file() or "\\" in path.name
+                            or any(ord(c) < 32 or ord(c) == 127 for c in path.name)):
+                        raise ValueError(f"unsafe notice file: {path}")
+                    candidates.append(path)
+        copied = False
+        for notice in candidates:
+            if not notice.name.upper().startswith(
+                ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "GPL", "LGPL")
+            ):
+                continue
+            if notice.is_symlink() or not notice.is_file() or not notice.stat().st_size:
+                continue
+            out = target / notice.name
+            if out.is_symlink():
+                raise ValueError(f"refusing symlink: {out}")
+            if out.exists():
+                if out.read_bytes() != notice.read_bytes():
+                    raise ValueError(f"conflicting notice: {out}")
+            else:
+                shutil.copyfile(notice, out)
+            copied = True
+        if not copied:
+            raise ValueError(
+                f"missing notices for {keg}: supply --notice-source DIR with "
+                f"DIR/{target.name}/LICENSE (or COPYING/NOTICE) outside the bundle"
+            )
+
+
 def stage_qemu_bundle(
     out_dir: Path,
     qemu_bin: Path,
     entitlements: Path,
+    codesign_identity: str = "-",
+    notice_source: Path | None = None,
 ) -> dict[str, object]:
     if not qemu_bin.exists():
         raise FileNotFoundError(f"qemu-system-aarch64 not found at {qemu_bin}")
@@ -140,6 +222,7 @@ def stage_qemu_bundle(
     qemu_real = qemu_bin.resolve()
     bin_dir = out_dir / "bin"
     lib_dir = out_dir / "lib"
+    validate_notice_source(notice_source, out_dir)
     if out_dir.exists():
         shutil.rmtree(out_dir)
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -156,12 +239,14 @@ def stage_qemu_bundle(
         qemu_real.parent.parent / "share" / "qemu",
         Path("/opt/homebrew/share/qemu"),
     ]
+    sources = [qemu_real]
     for rom_name in REQUIRED_ROM_FILES:
         rom_src = next((d / rom_name for d in share_candidates if (d / rom_name).is_file()), None)
         if rom_src is None:
             raise FileNotFoundError(
                 f"Required QEMU ROM file {rom_name!r} not found in {share_candidates}"
             )
+        sources.append(rom_src)
         rom_dst = share_dir / rom_name
         shutil.copyfile(rom_src.resolve(), rom_dst)
         os.chmod(rom_dst, 0o644)
@@ -222,25 +307,10 @@ def stage_qemu_bundle(
             cmd.append(str(target_path))
             sp.run(cmd, check=True)
 
-    # Sign libraries first, then sign qemu-system-aarch64 with Hypervisor entitlement.
+    harvest_notices(out_dir / "share" / "Licenses", [*sources, *lib_sources.values()], notice_source)
     for lib_name in sorted(lib_sources):
-        lib_path = lib_dir / lib_name
-        sp.run(["codesign", "-f", "-s", "-", str(lib_path)], check=True)
-        sp.run(["codesign", "--verify", "--strict", str(lib_path)], check=True)
-
-    sp.run(
-        [
-            "codesign",
-            "-f",
-            "-s",
-            "-",
-            "--entitlements",
-            str(entitlements),
-            str(staged_bin),
-        ],
-        check=True,
-    )
-    sp.run(["codesign", "--verify", "--strict", str(staged_bin)], check=True)
+        _codesign_item(lib_dir / lib_name, identity=codesign_identity)
+    _codesign_item(staged_bin, identity=codesign_identity, entitlements=entitlements)
 
     # Verify zero symlinks and zero Homebrew / @rpath references anywhere under out_dir.
     for root, dirs, files in os.walk(out_dir, followlinks=False):
@@ -285,11 +355,15 @@ def main(argv: list[str] | None = None) -> int:
         default=default_ent,
         help="Entitlements plist granting com.apple.security.hypervisor",
     )
+    ap.add_argument("--codesign-identity", default="-", help="Signing identity (default ad-hoc)")
+    ap.add_argument("--notice-source", type=Path,
+                    help="External directory containing <formula>-<version>/LICENSE, COPYING or NOTICE")
     args = ap.parse_args(argv)
     if args.qemu_bin is None:
         ap.error("qemu-system-aarch64 not found on PATH; pass --qemu-bin")
 
-    info = stage_qemu_bundle(args.out, args.qemu_bin, args.entitlements)
+    info = stage_qemu_bundle(args.out, args.qemu_bin, args.entitlements, args.codesign_identity,
+                             notice_source=args.notice_source)
     print(
         f"STAGED QEMU: {info['qemu_bin']} libs={info['dylib_count']} "
         f"version={info['version_line']!r}"

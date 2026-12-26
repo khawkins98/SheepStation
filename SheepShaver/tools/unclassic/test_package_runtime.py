@@ -7,6 +7,7 @@ import json
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -37,6 +38,8 @@ KRUN_SPEC.loader.exec_module(stage_krun_bundle)
 
 def _make_sample_kit(root: Path) -> Path:
     kit = root / "kit"
+    (kit / "qemu/share/Licenses/qemu-1").mkdir(parents=True)
+    (kit / "krun/Licenses/krun-1").mkdir(parents=True)
     (kit / "debian").mkdir(parents=True)
     (kit / "qemu" / "bin").mkdir(parents=True)
     (kit / "krun" / "lib").mkdir(parents=True)
@@ -45,6 +48,8 @@ def _make_sample_kit(root: Path) -> Path:
         ("uc-egress", b"#!/bin/sh\necho egress\n", 0o755),
         ("uc-krun", b"#!/bin/sh\necho krun\n", 0o755),
         ("UnClassic.dsk", b"HFSPLUSDSK", 0o644),
+        ("qemu/share/Licenses/qemu-1/COPYING", b"notice", 0o644),
+        ("krun/Licenses/krun-1/LICENSE", b"terms", 0o644),
         ("LICENSE", b"GPLv2\n", 0o644),
         ("debian/appliance.qcow2", b"QCOW2DATA", 0o644),
         ("debian/vmlinuz", b"VMLINUZ", 0o644),
@@ -77,6 +82,7 @@ class PackageRuntimeTests(unittest.TestCase):
 
             with tarfile.open(out1, "r:gz") as tf:
                 names = {m.name for m in tf.getmembers() if m.isfile()}
+                self.assertIn("qemu/share/Licenses/qemu-1/COPYING", names)
                 self.assertIn("uc-supervisor", names)
                 self.assertIn("UnClassic.dsk", names)
                 self.assertIn("debian/metadata.json", names)
@@ -121,6 +127,179 @@ class PackageRuntimeTests(unittest.TestCase):
             (kit / "debian" / "metadata.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 package_runtime.build_runtime_archive(kit, root / "missing.tar.gz")
+
+    def test_required_notices(self):
+        with tempfile.TemporaryDirectory() as td:
+            kit = _make_sample_kit(Path(td))
+            (kit / "LICENSE").unlink()
+            with self.assertRaisesRegex(ValueError, "LICENSE"):
+                package_runtime.collect_entries(kit)
+            (kit / "COPYING").write_text("terms")
+            package_runtime.collect_entries(kit)
+            (kit / "qemu/share/Licenses/qemu-1/COPYING").unlink()
+            with self.assertRaisesRegex(ValueError, "Licenses"):
+                package_runtime.collect_entries(kit)
+
+    def test_overlay_notices_travel_with_selected_bundles(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit = _make_sample_kit(root)
+            (kit / "Licenses").mkdir()
+            (kit / "Licenses/NOTICE").write_text("unrelated")
+            (kit / "NOTICE").write_text("kit notice")
+            qemu = root / "external/qemu"
+            krun = root / "external/krun"
+            (qemu / "bin").mkdir(parents=True)
+            (qemu / "bin/qemu-system-aarch64").write_bytes(b"external qemu")
+            (krun / "lib").mkdir(parents=True)
+            (krun / "lib/libkrun.dylib").write_bytes(b"external krun")
+            for bundle, folder, key in [(qemu, "share/Licenses", "qemu_dir"),
+                                         (krun, "Licenses", "krun_dir")]:
+                with self.subTest(bundle=bundle.name):
+                    notice = bundle / folder / "external/NOTICE"
+                    for empty in (False, True):
+                        if empty:
+                            notice.parent.mkdir(parents=True)
+                            notice.touch()
+                        with self.assertRaisesRegex(ValueError, "Licenses"):
+                            package_runtime.collect_entries(kit, **{key: bundle})
+                    notice.write_text(bundle.name)
+            out = root / "overlay.tar.gz"
+            package_runtime.build_runtime_archive(kit, out, qemu_dir=qemu, krun_dir=krun)
+            with tarfile.open(out) as tf:
+                self.assertEqual(tf.extractfile("NOTICE").read(), b"kit notice")
+                self.assertEqual(tf.extractfile("qemu/share/Licenses/external/NOTICE").read(), b"qemu")
+                self.assertEqual(tf.extractfile("krun/Licenses/external/NOTICE").read(), b"krun")
+                self.assertFalse(any(n.startswith("Licenses") or "qemu-1/" in n or "krun-1/" in n
+                                     for n in tf.getnames()))
+
+    def test_cellar_notices_follow_real_paths_and_require_each_keg(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            keg = root / "Cellar/mesa/1.2"
+            keg.mkdir(parents=True)
+            link = root / "opt"
+            link.symlink_to(keg)
+            dest = root / "Licenses"
+            with self.assertRaisesRegex(ValueError, "missing notices"):
+                stage_qemu_bundle.harvest_notices(dest, [link / "lib/test.dylib"])
+            (keg / "license.rst").write_text("terms")
+            (keg / "NOTICE").write_text("credits")
+            stage_krun_bundle._QEMU.harvest_notices(dest, [link / "lib/test.dylib"])
+            self.assertEqual((dest / "mesa-1.2/license.rst").read_text(), "terms")
+            self.assertEqual((dest / "mesa-1.2/NOTICE").read_text(), "credits")
+
+    @patch("subprocess.run")
+    def test_notice_retry_rebuilds_both_bundles(self, run):
+        run.return_value.stdout = "mock version"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            keg = root / "Cellar/example/2"
+            (keg / "bin").mkdir(parents=True)
+            (keg / "share/qemu").mkdir(parents=True)
+            (keg / "share/qemu/efi-virtio.rom").write_bytes(b"fixture")
+            binary = keg / "bin/example"
+            binary.write_bytes(b"fixture")
+            icd = root / "icd.json"
+            icd.write_text(json.dumps({"ICD": {"library_path": str(binary)}}))
+            kit = root / "kit"
+            for name, stager, folder, stage in [
+                ("qemu", stage_qemu_bundle, "share/Licenses",
+                 lambda src: stage_qemu_bundle.stage_qemu_bundle(
+                     kit / "qemu", binary, binary, notice_source=src)),
+                ("krun", stage_krun_bundle._QEMU, "Licenses",
+                 lambda src: stage_krun_bundle.stage_krun_bundle(
+                     out_kit=kit, uc_krun=binary, entitlements=binary,
+                     icd_jsons=[icd], notice_source=src)),
+            ]:
+                with self.subTest(name=name), patch.object(
+                    stager, "read_macho_metadata", return_value=(None, [], [])
+                ):
+                    source = root / (name + "-notices")
+                    wrong = source / "example-1"
+                    wrong.mkdir(parents=True)
+                    (wrong / "LICENSE").write_text("wrong version")
+                    with self.assertRaisesRegex(ValueError, "--notice-source.*example-2"):
+                        stage(source)
+                    stale = kit / name / "old"
+                    stale.mkdir()
+                    with self.assertRaisesRegex(ValueError, "separate"):
+                        stage(stale)
+                    self.assertTrue(stale.exists())
+                    version = source / "example-2"
+                    version.mkdir()
+                    (version / "LICENSE").write_text("correct terms")
+                    stage(source)
+                    self.assertFalse(stale.exists())
+                    self.assertEqual((kit / name / folder / "example-2/LICENSE").read_text(),
+                                     "correct terms")
+                    self.assertTrue((version / "LICENSE").is_file())
+
+    @patch("subprocess.run", side_effect=AssertionError("unexpected staging subprocess"))
+    def test_mixed_case_notice_overlap_preserves_input(self, _run):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manual = root / "Manual"
+            alias = root / "manual"
+            manual.mkdir()
+            if not alias.exists() or not alias.samefile(manual):
+                self.skipTest("requires a case-insensitive filesystem")
+            binary = root / "fixture"
+            binary.write_bytes(b"fixture")
+            for source, output in (
+                (manual, alias / "example-2"),
+                (manual, alias / "missing" / "example-2"),
+                (manual / "example-2", alias),
+            ):
+                with self.subTest(source=source, output=output):
+                    notice = manual / "example-2/LICENSE"
+                    notice.parent.mkdir(parents=True, exist_ok=True)
+                    notice.write_text("original terms")
+                    with self.assertRaisesRegex(ValueError, "separate"):
+                        stage_qemu_bundle.stage_qemu_bundle(
+                            output, binary, binary, notice_source=source)
+                    self.assertEqual(notice.read_text(), "original terms")
+                    self.assertFalse((manual / "missing").exists())
+
+    def test_external_notice_symlinks_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "manual"
+            source.mkdir()
+            keg = root / "Cellar/example/2"
+            keg.mkdir(parents=True)
+            version = source / "example-2"
+            version.symlink_to(keg)
+            with self.assertRaisesRegex(ValueError, "unsafe notice directory"):
+                stage_qemu_bundle.harvest_notices(root / "out", [keg / "bin"], source)
+            version.unlink()
+            version.mkdir()
+            (version / "LICENSE").symlink_to(root / "outside")
+            with self.assertRaisesRegex(ValueError, "unsafe notice file"):
+                stage_qemu_bundle.harvest_notices(root / "out", [keg / "bin"], source)
+
+    @patch("subprocess.run")
+    def test_signing_uses_private_copies_and_verifies_each(self, run):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit = _make_sample_kit(root)
+            package_runtime.build_runtime_archive(kit, root / "signed.tar.gz",
+                                                  codesign_identity="mock")
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertEqual(len(commands), 10)
+            for sign, verify in zip(commands[::2], commands[1::2]):
+                self.assertEqual(sign[:7], ["codesign", "-f", "-s", "mock",
+                                            "--options", "runtime", "--timestamp"])
+                path = Path(sign[-1])
+                self.assertNotIn(kit, path.parents)
+                self.assertEqual("--entitlements" in sign,
+                                 path.name in ("uc-krun", "qemu-system-aarch64"))
+                if "--entitlements" in sign:
+                    self.assertTrue(Path(sign[-2]).is_file())
+                self.assertEqual(verify, ["codesign", "--verify", "--strict", str(path)])
+            run.reset_mock()
+            stage_qemu_bundle._codesign_item(kit / "uc-supervisor", identity="-")
+            self.assertNotIn("--timestamp", run.call_args_list[0].args[0])
 
     def test_stage_qemu_parse_and_rewrite_plan(self) -> None:
         sample = """\

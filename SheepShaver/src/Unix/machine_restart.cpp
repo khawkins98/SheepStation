@@ -1582,6 +1582,11 @@ bool ns_newworld_reset_machine(void)
 	        ReadMacInt32(BootGlobsAddr - 0x4a), ReadMacInt32(BootGlobsAddr - 0x46));
 
 	newworld_machine.ResetRuntimeForRestart();
+	if (!newworld_bus_wiring_reset_for_restart()) {
+		fprintf(stderr, "[RESTART] FATAL: USB routing reset failed\n");
+		NSSetFatalExitCode(70);
+		return false;
+	}
 	nw_pic_vwin_shadow_reset();
 	nw_pic_vwin_epoch.fetch_add(1, std::memory_order_release);
 	newworld_machine.BindRuntime();

@@ -131,6 +131,11 @@ void write_be32_raw(uint8_t *p, uint32_t v) {
 }
 
 void test_unarmed_and_nonce_queries() {
+	const auto busy = ns_guest_agent_rpc_busy(R"({"nonce":"r1","verb":"list_finder_windows"})");
+	assert(busy.find(R"("nonce":"r1")") != std::string::npos);
+	assert(busy.find(R"("outcome":"agent-busy")") != std::string::npos);
+	assert(ns_guest_agent_rpc_busy(R"({"nonce":"bad!","verb":"list_finder_windows"})")
+	           .find(R"("nonce":"")") != std::string::npos);
 	ns_guest_agent_test_reset_all();
 	MockGuestMem mem;
 	const GuestAgentMemOps ops = make_ops(&mem);
