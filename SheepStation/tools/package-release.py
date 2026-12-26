@@ -795,7 +795,9 @@ def licence_index(packages: list[LicencedPackage], own_dir: str,
         "",
         f"{own_dir}/",
         "  SheepStation and SheepShaver / NewSheep: GNU GPL version 2 or (at your option) any",
-        "  later version. CREDITS.md lists the people behind it.",
+        "  later version (COPYING). CREDITS.md lists the people behind it.",
+        "  The compiled Contents/MacOS/SheepStation launcher uses the later-version",
+        "  option under GNU GPL version 3 (COPYING.GPLv3) for its Apache-2.0 dependencies.",
         "  slirp/COPYRIGHT covers the slirp networking code inside SheepShaver.",
         f"  Source: {source_url}",
         "",
@@ -992,12 +994,12 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
         staged[f"{LICENCE_DIR}/{relative}"] = target
 
     own_dir = "NewSheep"
-    own = {name: repo_root / name for name in ("COPYING", "COPYRIGHT", "CREDITS.md")}
+    own = {name: repo_root / name for name in ("COPYING", "COPYING.GPLv3", "COPYRIGHT", "CREDITS.md")}
     # slirp is compiled into the engine, and its licence asks binary copies to carry this notice.
     own["slirp/COPYRIGHT"] = repo_root / "SheepShaver/src/slirp/COPYRIGHT"
-    absent = [str(p) for p in own.values() if not p.is_file()]
+    absent = [str(p) for p in own.values() if not is_licence_text(p)]
     if absent:
-        raise PackagingError(f"NewSheep's own licence is missing: {', '.join(absent)}")
+        raise PackagingError(f"NewSheep's own notice is missing or empty: {', '.join(absent)}")
     for name, path in own.items():
         put(f"{own_dir}/{name}", source=path)
     for package in packages:
@@ -1008,7 +1010,7 @@ def stage_licences(dylibs: dict[str, Path], stage_dir: Path,
 
 
 def licence_problems(app: Path) -> list[str]:
-    """Problems with the shipped notices: index missing, or a bundled dylib it does not name."""
+    """Check the shipped licence texts and the index of bundled dylibs."""
     licences = app / "Contents" / LICENCE_DIR
     index = licences / LICENCE_INDEX
     if not index.is_file():
@@ -1021,8 +1023,10 @@ def licence_problems(app: Path) -> list[str]:
         for d in dylibs:
             if d.name not in text:
                 problems.append(f"{fw_rel}/{d.name} has no entry in {index.relative_to(app)}")
-    if not (licences / "NewSheep" / "COPYING").is_file():
-        problems.append(f"no NewSheep licence at {(licences / 'NewSheep' / 'COPYING').relative_to(app)}")
+    for name in ("COPYING", "COPYING.GPLv3"):
+        notice = licences / "NewSheep" / name
+        if not is_licence_text(notice):
+            problems.append(f"missing or empty licence at {notice.relative_to(app)}")
     return problems
 
 
@@ -2352,6 +2356,7 @@ def verify_app(app: Path) -> list[str]:
     problems += guest_tools_problems(app)
     problems += entitlement_problems(app)
     verify_targets = [
+        ("unar", ["codesign", "--verify", "--strict", str(contents / "MacOS" / UNAR_NAME)]),
         ("helper", ["codesign", "--verify", "--strict", str(helper_app)]),
         ("outer", ["codesign", "--verify", "--deep", "--strict", str(app)]),
     ]

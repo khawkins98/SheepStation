@@ -455,7 +455,9 @@ class FrontierScreenAutomaticRoute(unittest.TestCase):
                 self.assertTrue({"test_ss_screen_verdict", "test_ss_visual_capture_region"}
                                 <= workflow_tokens())
 
-    def assert_workflow_inputs_trigger_tools(self, text):
+    def assert_workflow_inputs_trigger_tools(self, text, paths=None):
+        if paths is None:
+            paths = [".github/workflows/inventory-input" + suffix for suffix in WORKFLOW_SUFFIXES]
         # This checks the repository's quoted block-list path filters, applying
         # last-match-wins including exclusions. Name reachability alone cannot
         # catch editing a consumed workflow outside the gate's own path filter.
@@ -464,14 +466,22 @@ class FrontierScreenAutomaticRoute(unittest.TestCase):
                               text, re.M | re.S)
             self.assertIsNotNone(block, trigger)
             patterns = re.findall(r"^\s+- [\"'](.+)[\"']\s*$", block[1], re.M)
-            for suffix in WORKFLOW_SUFFIXES:
-                path = ".github/workflows/inventory-input" + suffix
+            for path in paths:
                 matches = False
                 for pattern in patterns:
                     negative = pattern.startswith("!")
                     if fnmatch.fnmatchcase(path, pattern[1:] if negative else pattern):
                         matches = not negative
                 self.assertTrue(matches, (trigger, path, patterns))
+
+    def test_format_registry_inputs_trigger_tools(self):
+        with mock.patch.object(sys, "path", [os.path.join(HERE, "core"), *sys.path]):
+            import check_format_versions as formats
+        paths = {spec.source_path for spec in formats.FORMAT_SPECS}
+        paths.update((formats.PERSISTENT_FORMATS_DOC, formats.CHANGELOG_DOC, formats.RELEASE_NOTES_DOC))
+        paths.update(f"{formats.FIXTURES_REL_DIR}/{name}" for name in formats.REQUIRED_FIXTURES)
+        self.assert_workflow_inputs_trigger_tools(
+            (Path(WORKFLOW_DIR) / "tool-tests.yml").read_text(), sorted(paths))
 
     def test_every_consumed_workflow_suffix_triggers_the_inventory(self):
         self.assert_workflow_inputs_trigger_tools(

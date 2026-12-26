@@ -1366,19 +1366,20 @@ test-nw-init: build-ss
 		echo "SKIP: NW ROM not found at: $(NW_ROM_PATH)"; \
 		echo "      Set NW_ROM_PATH=/path/to/rom to override."; \
 		exit 0; \
-	fi
-	@printf 'rom $(NW_ROM_PATH)\nramsize 268435456\nnogui true\n' > /tmp/test_nw_init.prefs
-	@NS_NW_TRAMPOLINE=1 NS_ROM_LENIENT=1 NS_ROM_SKIP_JUMP68K=1 NS_JIT_NO_CHAIN=1 \
+	fi; \
+	scratch=$$(mktemp -d "$${TMPDIR:-/tmp}/nw-init.XXXXXX") || exit 1; \
+	trap 'rm -rf "$$scratch"' EXIT; \
+	printf 'rom %s\nramsize 268435456\nnogui true\n' "$(NW_ROM_PATH)" > "$$scratch/init.prefs" || exit 1; \
+	NS_NW_TRAMPOLINE=1 NS_ROM_LENIENT=1 NS_ROM_SKIP_JUMP68K=1 NS_JIT_NO_CHAIN=1 \
 		perl -e 'alarm 10; exec @ARGV' \
-		$(NS_BIN) --config /tmp/test_nw_init.prefs > /dev/null 2>/tmp/test_nw_init.log; true
-	@if grep -q "first compile in 64KB region 50460000" /tmp/test_nw_init.log; then \
+		$(NS_BIN) --config "$$scratch/init.prefs" > /dev/null 2>"$$scratch/init.log"; \
+	if grep -q "first compile in 64KB region 50460000" "$$scratch/init.log"; then \
 		echo "PASS: nanokernel init complete, DR Emulator reached (first compile in 64KB region 50460000)"; \
-	elif grep -q "SIGSEGV" /tmp/test_nw_init.log; then \
+	elif grep -q "SIGSEGV" "$$scratch/init.log"; then \
 		echo "FAIL: SIGSEGV before nanokernel init completed"; exit 1; \
 	else \
 		echo "FAIL: success signal not seen (nanokernel init did not complete within 10s)"; exit 1; \
 	fi
-	@rm -f /tmp/test_nw_init.prefs /tmp/test_nw_init.log
 
 # nw-northstar: the standing NewWorld boot-progress SIGNAL (supersedes test-nw-init).
 # Boots the all-on gate cluster via the slot protocol and captures the
@@ -1683,7 +1684,7 @@ gate-model-tests: test-sysinfo-physical-source
 	@./src/machine/test_disk_mount_state
 
 # --- The two parent commands ---
-test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test prefs-parse-test prime-range-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
+test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test prefs-parse-test prime-range-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-agent-unit-test test-phase-attempt-e2e
 	@echo ""
 	@echo "===================================================================="
 	@echo "  test-all-offline: ALL EXECUTED OFFLINE GATES GREEN"

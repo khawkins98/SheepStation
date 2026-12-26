@@ -10,6 +10,7 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
 Summary for users: [`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md#whats-new-in-v100-rc4).
 
+- **Round 2 ARM64 JIT optimizations** ([#192](https://github.com/khawkins98/SheepStation/pull/192)). The JIT now keeps more values in registers across loop iterations, handles signed halfword loads with address updates directly, and removes redundant byte swaps from eligible memory copies. See the [Round 2 benchmarks](docs/BENCHMARKS.md#december-25-round-2-jit-optimizations).
 - **Shared Folders catalog safety** ([#183](https://github.com/khawkins98/SheepStation/pull/183)). Kept live ExtFS catalog IDs intact after failed leaf file/directory creates.
 - **Core workspace extraction** ([#175](https://github.com/khawkins98/SheepStation/pull/175), [#177](https://github.com/khawkins98/SheepStation/pull/177), [#180](https://github.com/khawkins98/SheepStation/pull/180), [#181](https://github.com/khawkins98/SheepStation/pull/181)). Moved VM services, disk operations, boot lifecycle helpers, UnClassic settings, and MCP tools out of the Tauri shell into a shared, Tauri-free Rust workspace (`SheepStation/core`).
 - **Guest, MCP and tooling hardening** ([#178](https://github.com/khawkins98/SheepStation/pull/178)). Added bounds and error checks across the emulator engine, desktop app, MCP bridge (untrusted-content marking, path redaction, pre-auth connection limits), and tooling.

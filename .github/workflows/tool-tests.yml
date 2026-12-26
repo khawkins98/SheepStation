@@ -26,29 +26,8 @@ concurrency:
 # longer spends hosted Actions minutes. See .github/workflows/README.md for
 # which of the eight workflows moved here and why the other four did not.
 # ─────────────────────────────────────────────────────────────────────────────
-# DOCUMENTATION-ONLY CHANGES (EXCEPT THE POKE LEDGER) DO NOT RUN THIS JOB
-# (the most expensive of the four restored gates: its `test-tools-ci` step alone
-# measured 880 s on main at 79d8ab369, roughly half of it the 27 full configure
-# runs in test_configure_addressing, which #1594 made concurrent and which now
-# lives in configure-addressing.yml; the earlier "~145 s" figure here predated
-# that module (#1501). Read the job's own timing rather than this comment before
-# quoting a budget). The `paths` list is an allowlist, so docs/ was already
-# outside it -- but NINE committed Markdown files lived inside these trees when this
-# was written (SheepShaver/tools/boot-profiles/README.md, drift-gates/README.md,
-# guest-file-mapping-probe/README.md, nk-dr-seams/README.md, oracle-corpus/README.md,
-# qemu-observer-patches/README.md, vm-shadow-alias-poc/README.md, the ppc-testresults
-# provenance record (now held only in the private archive), and
-# SheepShaver/src/Unix/Linux/NetDriver/README.md), and editing any one of them used to run
-# the whole suite. The trailing `!**/*.md` closes exactly that hole.
-#
-# WHY THIS IS SAFE, and why it is deliberately not cleverer. GitHub applies these
-# patterns to each changed file with last-match-wins, and runs the workflow if at
-# least one file still matches. So the ONLY run this can skip is one in which
-# every single changed path is Markdown outside the executable poke ledger.
-# A PR that touches one .py and one .md
-# still runs. There is no diff parsing, no filter action, and no job that reports
-# green having scanned nothing -- the run simply does not exist, which is the
-# honest state for "no code changed".
+# Skip ordinary Markdown edits. Re-include executable documentation inputs
+# after the Markdown exclusion because GitHub uses the last matching pattern.
 on:
   workflow_dispatch:
     inputs:
@@ -88,6 +67,24 @@ on:
       - ".github/workflows/*.yml"
       - ".github/workflows/*.yaml"
       - "!**/*.md"
+      # Format registry sources and compatibility sections read by test_format_versions.
+      - "SheepStation/core/src/guest_tools.rs"
+      - "SheepStation/core/src/mac_pointer.rs"
+      - "SheepStation/core/src/manifest_store.rs"
+      - "SheepStation/core/src/mcp/audit.rs"
+      - "SheepStation/core/src/mcp/auth.rs"
+      - "SheepStation/core/src/nvram_ownership.rs"
+      - "SheepStation/core/src/nvram_reset.rs"
+      - "SheepStation/core/src/printer.rs"
+      - "SheepStation/core/src/profile_policy.rs"
+      - "SheepStation/core/src/snapshots.rs"
+      - "SheepStation/core/src/software_update.rs"
+      - "SheepStation/core/src/unclassic_runtime.rs"
+      - "SheepStation/src-tauri/pdf-converter.json"
+      - "SheepStation/src-tauri/unclassic-runtime.json"
+      - "docs/dev/PERSISTENT-FORMATS.md"
+      - "CHANGELOG.md"
+      - "docs/RELEASE-NOTES.md"
       # This Markdown file is executable lint input, including retired rows.
       - "docs/planning/newsheep/POKE-LEDGER.md"
       - "docs/dev/LIBSLIRP-PASST-MIGRATION.md"
@@ -140,6 +137,24 @@ on:
       - ".github/workflows/*.yml"
       - ".github/workflows/*.yaml"
       - "!**/*.md"
+      # Format registry sources and compatibility sections read by test_format_versions.
+      - "SheepStation/core/src/guest_tools.rs"
+      - "SheepStation/core/src/mac_pointer.rs"
+      - "SheepStation/core/src/manifest_store.rs"
+      - "SheepStation/core/src/mcp/audit.rs"
+      - "SheepStation/core/src/mcp/auth.rs"
+      - "SheepStation/core/src/nvram_ownership.rs"
+      - "SheepStation/core/src/nvram_reset.rs"
+      - "SheepStation/core/src/printer.rs"
+      - "SheepStation/core/src/profile_policy.rs"
+      - "SheepStation/core/src/snapshots.rs"
+      - "SheepStation/core/src/software_update.rs"
+      - "SheepStation/core/src/unclassic_runtime.rs"
+      - "SheepStation/src-tauri/pdf-converter.json"
+      - "SheepStation/src-tauri/unclassic-runtime.json"
+      - "docs/dev/PERSISTENT-FORMATS.md"
+      - "CHANGELOG.md"
+      - "docs/RELEASE-NOTES.md"
       # This Markdown file is executable lint input, including retired rows.
       - "docs/planning/newsheep/POKE-LEDGER.md"
       - "docs/dev/LIBSLIRP-PASST-MIGRATION.md"
