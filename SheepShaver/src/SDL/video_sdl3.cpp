@@ -125,6 +125,8 @@ static_assert(NS_DISPLAY_MAX_PIXMAP_ROWBYTES == 0x3fffu &&
 #endif
 #include "video_blit.h"
 #include "input_lockout.h"	// #3335: shared SDL3 host-input lockout predicate & state
+#include "sdl3_input_state.h"
+#include "sdl3_keymap.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 #ifdef SHEEPSHAVER
@@ -7367,107 +7369,9 @@ static int modify_opt_cmd(int code) {
 
 static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 {
-	// Physical JIS and ISO keys: match USB HID scancodes before SDLK_* keysyms
-	// so host layouts (and SDL3 Cocoa/IME reporting SDLK_UNKNOWN or colliding
-	// keysyms such as SDLK_GRAVE / SDLK_BACKSLASH / SDLK_LESS / SDLK_UNDERSCORE /
-	// SDLK_COMMA) land on the exact Apple Extended Keyboard II / JIS / ISO raw
-	// ADB keycodes instead of returning CODE_INVALID or colliding with ANSI keys.
-	// Original fix verified against SDL3 SDL_scancode.h / SDL_keycode.h and
-	// kanjitalk755/macemu 78c5a920df (absent upstream too).
-	switch (key.scancode) {
-	case SDL_SCANCODE_NONUSBACKSLASH: return 0x0a; // ISO section/tilde/backslash key between Left Shift and Z
-	case SDL_SCANCODE_KP_COMMA:       return 0x5f; // JIS keypad comma
-	case SDL_SCANCODE_INTERNATIONAL1: return 0x5e; // JIS underscore / ro
-	case SDL_SCANCODE_INTERNATIONAL3: return 0x5d; // JIS yen / pipe
-	case SDL_SCANCODE_LANG1:          return 0x68; // JIS kana
-	case SDL_SCANCODE_LANG2:          return 0x66; // JIS eisu
-	default: break;
-	}
-
 	switch (key.key) {
-	case SDLK_A: return 0x00;
-	case SDLK_B: return 0x0b;
-	case SDLK_C: return 0x08;
-	case SDLK_D: return 0x02;
-	case SDLK_E: return 0x0e;
-	case SDLK_F: return 0x03;
-	case SDLK_G: return 0x05;
-	case SDLK_H: return 0x04;
-	case SDLK_I: return 0x22;
-	case SDLK_J: return 0x26;
-	case SDLK_K: return 0x28;
-	case SDLK_L: return 0x25;
-	case SDLK_M: return 0x2e;
-	case SDLK_N: return 0x2d;
-	case SDLK_O: return 0x1f;
-	case SDLK_P: return 0x23;
-	case SDLK_Q: return 0x0c;
-	case SDLK_R: return 0x0f;
-	case SDLK_S: return 0x01;
-	case SDLK_T: return 0x11;
-	case SDLK_U: return 0x20;
-	case SDLK_V: return 0x09;
-	case SDLK_W: return 0x0d;
-	case SDLK_X: return 0x07;
-	case SDLK_Y: return 0x10;
-	case SDLK_Z: return 0x06;
-
-	case SDLK_1: case SDLK_EXCLAIM: return 0x12;
-	case SDLK_2: case SDLK_AT: return 0x13;
-	case SDLK_3: case SDLK_HASH: return 0x14;
-	case SDLK_4: case SDLK_DOLLAR: return 0x15;
-	case SDLK_5: return 0x17;
-	case SDLK_6: return 0x16;
-	case SDLK_7: return 0x1a;
-	case SDLK_8: return 0x1c;
-	case SDLK_9: return 0x19;
-	case SDLK_0: return 0x1d;
-
-	case SDLK_GRAVE: case 167: return 0x32;
-	case SDLK_MINUS: case SDLK_UNDERSCORE: return 0x1b;
-	case SDLK_EQUALS: case SDLK_PLUS: return 0x18;
-	case SDLK_LEFTBRACKET: return 0x21;
-	case SDLK_RIGHTBRACKET: return 0x1e;
-	case SDLK_BACKSLASH: return 0x2a;
-	case SDLK_SEMICOLON: case SDLK_COLON: return 0x29;
-	case SDLK_APOSTROPHE: case SDLK_DBLAPOSTROPHE: return 0x27;
-	case SDLK_COMMA: case SDLK_LESS: return 0x2b;
-	case SDLK_PERIOD: case SDLK_GREATER: return 0x2f;
-	case SDLK_SLASH: case SDLK_QUESTION: return 0x2c;
-
-	case SDLK_TAB: if (is_hotkey_down(key)) {if (!key_down) drv->suspend(); return CODE_HOTKEY;} else return 0x30;
-	case SDLK_RETURN: if (is_hotkey_down(key)) {if (!key_down) toggle_fullscreen = true; return CODE_HOTKEY;} else return 0x24;
-	case SDLK_SPACE: return 0x31;
-	case SDLK_BACKSPACE: return 0x33;
-
-	case SDLK_DELETE: return 0x75;
-	case SDLK_INSERT: return 0x72;
-	case SDLK_HOME: case SDLK_HELP: return 0x73;
-	case SDLK_END: return 0x77;
-	case SDLK_PAGEUP: return 0x74;
-	case SDLK_PAGEDOWN: return 0x79;
-
-	// Right-hand modifiers carry their own Apple Extended Keyboard II codes: the
-	// guest's KeyMap can tell the two sides apart, so folding them onto the
-	// left-hand codes threw away information the keyboard we advertise really has.
-	// Command is the one genuine exception -- the ADB bus has a single Command
-	// code for both physical keys. See shared/include/adb_keycodes.h.
-	case SDLK_LCTRL: return ADBModifierKeycode(ADB_MODIFIER_CONTROL_LEFT);
-	case SDLK_RCTRL: return ADBModifierKeycode(ADB_MODIFIER_CONTROL_RIGHT);
-	case SDLK_LSHIFT: return ADBModifierKeycode(ADB_MODIFIER_SHIFT_LEFT);
-	case SDLK_RSHIFT: return ADBModifierKeycode(ADB_MODIFIER_SHIFT_RIGHT);
-	case SDLK_LALT: return ADBModifierKeycode(ADB_MODIFIER_OPTION_LEFT);
-	case SDLK_RALT: return ADBModifierKeycode(ADB_MODIFIER_OPTION_RIGHT);
-	case SDLK_LGUI: case SDLK_RGUI: return ADBModifierKeycode(ADB_MODIFIER_COMMAND);
-	case SDLK_MENU: return 0x32;
-	case SDLK_CAPSLOCK: return ADBModifierKeycode(ADB_MODIFIER_CAPS_LOCK);
-	case SDLK_NUMLOCKCLEAR: return 0x47;
-
-	case SDLK_UP: return 0x3e;
-	case SDLK_DOWN: return 0x3d;
-	case SDLK_LEFT: return 0x3b;
-	case SDLK_RIGHT: return 0x3c;
-
+	case SDLK_TAB: if (is_hotkey_down(key)) {if (!key_down) drv->suspend(); return CODE_HOTKEY;} break;
+	case SDLK_RETURN: if (is_hotkey_down(key)) {if (!key_down) toggle_fullscreen = true; return CODE_HOTKEY;} break;
 	case SDLK_ESCAPE:
 		if (is_hotkey_down(key)) {
 			if (!key_down) {
@@ -7483,47 +7387,15 @@ static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 				}
 			}
 			return CODE_HOTKEY;
-		} else {
-			return 0x35;
 		}
-
-	case SDLK_F1: if (is_hotkey_down(key)) {if (!key_down) SysMountFirstFloppy(); return CODE_HOTKEY;} else return 0x7a;
-	case SDLK_F2: return 0x78;
-	case SDLK_F3: return 0x63;
-	case SDLK_F4: return 0x76;
-	case SDLK_F5: return 0x60;
-	case SDLK_F6: return 0x61;
-	case SDLK_F7: return 0x62;
-	case SDLK_F8: return 0x64;
-	case SDLK_F9: return 0x65;
-	case SDLK_F10: return 0x6d;
-	case SDLK_F11: return 0x67;
-	case SDLK_F12: return 0x6f;
-
-	case SDLK_PRINTSCREEN: return 0x69;
-	case SDLK_SCROLLLOCK: return 0x6b;
-	case SDLK_PAUSE: return 0x71;
-
-	case SDLK_KP_0: return 0x52;
-	case SDLK_KP_1: return 0x53;
-	case SDLK_KP_2: return 0x54;
-	case SDLK_KP_3: return 0x55;
-	case SDLK_KP_4: return 0x56;
-	case SDLK_KP_5: return 0x57;
-	case SDLK_KP_6: return 0x58;
-	case SDLK_KP_7: return 0x59;
-	case SDLK_KP_8: return 0x5b;
-	case SDLK_KP_9: return 0x5c;
-	case SDLK_KP_PERIOD: return 0x41;
-	case SDLK_KP_PLUS: return 0x45;
-	case SDLK_KP_MINUS: return 0x4e;
-	case SDLK_KP_MULTIPLY: return 0x43;
-	case SDLK_KP_DIVIDE: return 0x4b;
-	case SDLK_KP_ENTER: return 0x4c;
-	case SDLK_KP_EQUALS: return 0x51;
+		break;
+	case SDLK_F1: if (is_hotkey_down(key)) {if (!key_down) SysMountFirstFloppy(); return CODE_HOTKEY;} break;
+	default: break;
 	}
-	D(bug("Unhandled SDL keysym: %d\n", key.sym));
-	return CODE_INVALID;
+	const int code = sdl3_key_to_mac_keycode(key.scancode, key.key);
+	if (code == CODE_INVALID)
+		D(bug("Unhandled SDL keysym: %d\n", key.sym));
+	return code;
 }
 
 static void force_complete_window_refresh()
@@ -8036,11 +7908,7 @@ static void handle_quit_dialog_choice(void)
 
 static void sync_hotkey_modifiers()
 {
-	ctrl_down = guest_keys.held(ADBModifierKeycode(ADB_MODIFIER_CONTROL_LEFT)) ||
-	            guest_keys.held(ADBModifierKeycode(ADB_MODIFIER_CONTROL_RIGHT));
-	opt_down = guest_keys.held(ADBModifierKeycode(ADB_MODIFIER_OPTION_LEFT)) ||
-	           guest_keys.held(ADBModifierKeycode(ADB_MODIFIER_OPTION_RIGHT));
-	cmd_down = guest_keys.held(ADBModifierKeycode(ADB_MODIFIER_COMMAND));
+	sdl3_sync_hotkey_modifiers(guest_keys, ctrl_down, opt_down, cmd_down);
 }
 
 static void release_locked_out_input()
@@ -8491,6 +8359,19 @@ static void handle_events(void)
 #ifdef SHEEPSHAVER
 				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 0);
 #endif
+				break;
+
+			case SDL_EVENT_WINDOW_FOCUS_LOST:
+				if (!sdl_window || event.window.windowID == SDL_GetWindowID(sdl_window)) {
+					sdl3_release_host_holds_on_focus_lost(
+						guest_keys, guest_buttons, ctrl_down, opt_down, cmd_down,
+						[](unsigned code) { ADBKeyUp((int)code); },
+						[](unsigned button) { HostMouseUp(button); });
+					edge_release_lock_acquire();
+					edge_release_buttons = 0;
+					edge_release.set_buttons_down(edge_release_vnc_buttons != 0);
+					edge_release_lock_release();
+				}
 				break;
 
 			case SDL_EVENT_WINDOW_EXPOSED:
@@ -10795,6 +10676,26 @@ extern "C" void VideoPlatformResetForRestart(void)
 	sdl3_gamma_lut_init_identity(&s_gamma_lut);
 	if (sdl_palette_lock)
 		UNLOCK_PALETTE;
+
+	// Drop stale relative-motion fractions and Gen-1 host/VNC holds while
+	// redraw_thread is paused so Gen-2 matches ADBResetForRestart().
+	reset_motion_accumulators();
+#ifdef SHEEPSHAVER
+	sdl3_reset_input_holds_for_restart(
+		guest_keys, guest_buttons, ctrl_down, opt_down, cmd_down,
+		suppress_capture_click_release, suppress_hotkey_f5_release,
+		s_sleep_swallow_scancode, s_sleep_swallow_mouse_button);
+#else
+	std::atomic<uint32_t> unused_sc{0}, unused_btn{0};
+	sdl3_reset_input_holds_for_restart(
+		guest_keys, guest_buttons, ctrl_down, opt_down, cmd_down,
+		suppress_capture_click_release, suppress_hotkey_f5_release,
+		unused_sc, unused_btn);
+#endif
+	edge_release_lock_acquire();
+	sdl3_reset_edge_release_buttons(
+		edge_release_buttons, edge_release_vnc_buttons, edge_release_pending, edge_release);
+	edge_release_lock_release();
 
 	if (sdl_update_video_mutex)
 		SDL_LockMutex(sdl_update_video_mutex);

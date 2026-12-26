@@ -161,9 +161,9 @@ static uint8_t key_states[16];
 static ADBHleKeyRing g_hle_ring;
 static ADBOwedKeyUps g_hle_owed;
 
-static bool ctrl_down = false;
-static bool opt_down = false;
-static bool cmd_down = false;
+static std::atomic<bool> ctrl_down{false};
+static std::atomic<bool> opt_down{false};
+static std::atomic<bool> cmd_down{false};
 static std::atomic<bool> suppress_capture_click_release{false};
 static std::atomic<bool> suppress_hotkey_f5_release{false};
 static std::atomic<uint32_t> s_sleep_swallow_scancode{0};
@@ -218,7 +218,9 @@ static void reset_all(void) {
     std::memset(key_states, 0, sizeof(key_states));
     std::memset(&g_hle_ring, 0, sizeof(g_hle_ring));
     std::memset(&g_hle_owed, 0, sizeof(g_hle_owed));
-    ctrl_down = opt_down = cmd_down = false;
+    ctrl_down.store(false);
+    opt_down.store(false);
+    cmd_down.store(false);
     suppress_capture_click_release.store(false);
     suppress_hotkey_f5_release.store(false);
     s_sleep_swallow_scancode.store(0);
@@ -375,7 +377,6 @@ static void run_mode(const std::string &mode) {
     reset_all();
     const int lshift = ADBModifierKeycode(ADB_MODIFIER_SHIFT_LEFT);
     const int lctrl = ADBModifierKeycode(ADB_MODIFIER_CONTROL_LEFT);
-    const int rctrl = ADBModifierKeycode(ADB_MODIFIER_CONTROL_RIGHT);
     const int lopt = ADBModifierKeycode(ADB_MODIFIER_OPTION_LEFT);
     const int cmd = ADBModifierKeycode(ADB_MODIFIER_COMMAND);
 
@@ -497,11 +498,15 @@ static void run_mode(const std::string &mode) {
                 require(plain.next_unmod == 'a' && !plain.next_shift_held,
                         "next unmodified key is lowercase 'a' after plain tap");
 
+                const int key_down_t = (li >= 0) ? 4 : 0; // matches kLeadMs = 4
+                const int key_up_t = key_down_t + holds[hi];
+                const int expected_shifted_polls =
+                    ((key_up_t - 1) / 11) - (key_down_t / 11);
                 TapResult shifted = run_tap_with_autopoll(
                     layouts[li], physical_y_slot, true, holds[hi], false);
                 require(shifted.bytes.size() == 1 && shifted.bytes[0] == expected_shift,
                         "shifted tap saved byte matches layout regardless of duration");
-                require(shifted.held_polls == expected_polls[hi],
+                require(shifted.held_polls == expected_shifted_polls,
                         "shifted tap held poll count matches hold duration");
                 require(shifted.next_unmod == 'a' && !shifted.next_shift_held,
                         "next unmodified key is lowercase 'a' after shifted tap");
@@ -609,7 +614,7 @@ def _compile_harness(
     inc_override: Path | None = None,
     name: str = "test_input_kbd_pointer",
 ) -> Path:
-    sdl3_cflags = _sdl3_flags(test)
+    sdl3_cflags = _sdl3_cflags(test)
     cpp = tmpdir / f"{name}.cpp"
     exe = tmpdir / name
     cpp.write_text(HARNESS_CPP, encoding="utf-8")
@@ -718,7 +723,7 @@ class InputKbdPointerTests(unittest.TestCase):
             "focus_loss_no_release",
             ("SDL", "sdl3_input_state.h"),
             "keys.release_host(key_up);",
-            "/* mutant: skip key release on focus loss */",
+            "(void)key_up; /* mutant: skip key release on focus loss */",
             "focus_loss_releases_once",
             "shift released on focus loss",
         )
@@ -758,7 +763,7 @@ class InputKbdPointerTests(unittest.TestCase):
             "case SDLK_Z: return 0x06;",
             "case SDLK_Z: return 0x10;",
             "layout_vs_hold",
-            "DE SDLK_Z -> 0x06",
+            "US Z -> 0x06",
         )
         for mode, needle in (
             ("nc_layout_swap", "DE 0x10 must not match"),
@@ -805,7 +810,7 @@ class InputKbdPointerTests(unittest.TestCase):
             "restart_stale_button",
             ("SDL", "sdl3_input_state.h"),
             "buttons.clear();",
-            "/* mutant: leave stale Gen-1 button held */",
+            "(void)buttons; /* mutant: leave stale Gen-1 button held */",
             "motion_grab_and_restart",
             "host button 0 cleared across restart",
         )
@@ -814,7 +819,7 @@ class InputKbdPointerTests(unittest.TestCase):
             "restart_stale_edge_mask",
             ("SDL", "sdl3_input_state.h"),
             "edge_buttons = 0;",
-            "/* mutant: leave stale edge-release mask */",
+            "(void)edge_buttons; /* mutant: leave stale edge-release mask */",
             "motion_grab_and_restart",
             "edge release state cleared on restart",
         )
