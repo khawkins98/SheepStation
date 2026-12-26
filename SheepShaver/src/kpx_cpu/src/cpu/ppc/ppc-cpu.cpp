@@ -51,6 +51,9 @@ CpuBootState g_cpu_boot_state;
 #include "ns_wp3_bridge.h"
 #include "ns_altivec_fallback_census.h"
 #include "ns_jit_exit_census.h"
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+extern "C" void ns_jit_exit_census_xlate_slow_dump(void);
+#endif
 #ifdef __APPLE__
 #include <libproc.h>
 #include <dlfcn.h>
@@ -10232,6 +10235,7 @@ void powerpc_cpu::execute(uint32 entry)
 		if (!__atomic_exchange_n(&s_exit_census_dump_reg, 1, __ATOMIC_RELAXED)) {
 			const char *e = getenv("NS_JIT_EXIT_CENSUS");
 			NS_EXIT_DUMP(ns_jit_exit_census_dump);
+			NS_EXIT_DUMP(ns_jit_exit_census_xlate_slow_dump);
 			fprintf(stderr, "[JIT-EXIT-CENSUS] armed (NS_JIT_EXIT_CENSUS=%s): "
 			        "why_before exit causes + FP slow + whole-block fallback census\n",
 			        e ? e : "1");

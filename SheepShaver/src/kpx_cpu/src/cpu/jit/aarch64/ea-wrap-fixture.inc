@@ -624,7 +624,9 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 			apply_oracle_op(insns[0], cur_code, npc);
 			apply_oracle_op(insns[1], cur_code + 4u, npc);
 			const bool eq = ((exp_raw[PPCR_CR / 4] >> 29) & 1u) != 0;
-			exp_raw[PPCR_PC / 4] = eq ? (cur_code + 8u + 0x40u) : (cur_code + 12u);
+			exp_raw[PPCR_PC / 4] = eq
+				? (cur_code + 8u + 0x40u)
+				: (jit_same_page_ebb_enabled() ? (cur_code + 12u + 0x100u) : (cur_code + 12u));
 		} else if (c.kind == 2) {
 			uint32_t npc = cur_code;
 			apply_oracle_op(insns[0], cur_code, npc);

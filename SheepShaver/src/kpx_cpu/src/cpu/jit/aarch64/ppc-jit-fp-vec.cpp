@@ -1190,7 +1190,7 @@ void emit_lvx_words(JitCompilerState &jit, int vd)
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
 			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
-			const size_t next_cold_est = xl_cold_entry_max_bytes(jit, s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0);
+			const size_t next_cold_est = xl_cold_entry_max_bytes(jit, s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0, false, s_sl_sink_cr.mem_in_body);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 				const size_t hot_span = (s_xl_cold_count > 0)
 				    ? (size_t)((uint8_t *)jit.emit.code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -1219,8 +1219,8 @@ void emit_lvx_words(JitCompilerState &jit, int vd)
 				ce.r24_state = gs_r24_save();
 				ce.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
 				ce.arena_pin_active = s_arena_pin_active;
-				ce.r1r2_pin_active = s_r1r2_pin_active;
 				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+				ce.in_self_loop_mem = s_sl_sink_cr.mem_in_body;
 				ce.vec_fast = true;
 				ce.mmio_source_active = jit_mmio_source_active;
 				ce.vec_vr = (uint8_t)vd;

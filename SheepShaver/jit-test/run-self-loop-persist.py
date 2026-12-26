@@ -938,6 +938,77 @@ def main():
         ["r3", "r4", "r5", "cr"], expect_sink=False,
     )
 
+    # 16. Track 3.2: mem_before_cr XLATE selftest + Required-RED mutants
+    def run_sink_cr_mem_fixture(mutant=None):
+        env = os.environ.copy()
+        for k in ("NS_HARNESS_BATCH", "NS_TEST_HEX_FILE", "NS_TEST_DATA_MMU"):
+            env.pop(k, None)
+        env.update({
+            "NS_TEST_HEX": "60000000",
+            "NS_TEST_JIT": "1",
+            "NS_USE_JIT": "1",
+            "NS_MACHINE": "newworld",
+            "NS_M18_NK_SUPERVISOR": "1",
+            "NS_M18_PAGED_MMU": "1",
+            "NS_XLATE": "1",
+            "NS_GUEST_DATA_MMU": "0",
+            "NS_JIT_SELF_LOOP_SINK_CR": "1",
+            "NS_JIT_SELF_LOOP_SINK_CR_MEM": "1",
+            "NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM": "1",
+            "SDL_VIDEODRIVER": "dummy",
+        })
+        if mutant:
+            env["NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM_MUTANT"] = mutant
+        else:
+            env.pop("NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM_MUTANT", None)
+        res = subprocess.run([str(BIN)], env=env, capture_output=True, text=True, timeout=60)
+        return res.returncode, (res.stdout or "") + (res.stderr or "")
+
+    expected_cases = (
+        "iter0-dsi-lwz-cr0x0-so0",
+        "iter0-dsi-lwz-cr0xC-so1",
+        "iter0-dsi-lwz-cr0x5-so1",
+        "iter0-dsi-stw-cr2x0-so1",
+        "iter0-dsi-stw-cr2xC-so1",
+        "iter3-dsi-lwz-cmpwi-cr0-so0",
+        "iter3-dsi-lwz-cmpwi-cr0-so1",
+        "iter3-dsi-lwz-cmpwi-cr7-so1",
+        "iter3-dsi-lwz-cmplwi-cr1-so1",
+        "iter3-dsi-lwz-add_dot-so1",
+        "iter3-dsi-stw-cmpwi-cr2-so1",
+        "iter3-rev-cancel-lwz-dsi",
+        "iter3-rev-cancel-stw-dsi",
+        "iter3-tlb-fastfill-served-loop",
+        "normal-exit-add-dot-so1",
+        "normal-exit-rev-cancel",
+        "spcflags-bail-so0",
+        "spcflags-bail-so1",
+    )
+    rc, txt = run_sink_cr_mem_fixture(None)
+    if rc != 0 or "[JIT-SL-SINK-CR-MEM] PASS\n" not in txt:
+        raise AssertionError(f"sink_cr_mem fixture failed rc={rc}:\n{txt}")
+    for cname in expected_cases:
+        if f"[JIT-SL-SINK-CR-MEM] PASS case={cname}\n" not in txt:
+            raise AssertionError(f"missing PASS for {cname}:\n{txt}")
+    rep_m = re.search(
+        r"\[JIT-SELF-LOOP\] REPORT .*?sink_cr_mem=(\d+) sink_cr_mem_exec=(\d+)",
+        txt,
+    )
+    if not rep_m or int(rep_m.group(1)) <= 0 or int(rep_m.group(2)) <= 0:
+        raise AssertionError(f"missing positive sink_cr_mem counters in REPORT:\n{txt}")
+    passed += len(expected_cases)
+
+    mutants = (
+        ("DROP_PREHEADER_SENTINEL", "mut-drop-sentinel-iter0-lwz-cr0x0"),
+        ("DROP_SLOW_EXIT_MAT", "mut-drop-mat-iter3-lwz-dsi"),
+        ("XLFH_MUT_FLAGS", "mut-xlfh-flags-iter3-lwz-dsi"),
+    )
+    for mut_name, mut_case in mutants:
+        mrc, mtxt = run_sink_cr_mem_fixture(mut_name)
+        if "[JIT-SL-SINK-CR-MEM] FAIL\n" not in mtxt or f"[JIT-SL-SINK-CR-MEM] FAIL case={mut_case}\n" not in mtxt:
+            raise AssertionError(f"Required-RED mutant {mut_name} did not fail {mut_case}:\n{mtxt}")
+        passed += 1
+
     print(f"SELF-LOOP-PERSIST PASS: cases={passed} failures=0")
 
 

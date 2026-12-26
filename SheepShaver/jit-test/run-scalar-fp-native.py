@@ -250,14 +250,17 @@ def check_dead_fprf_ool_and_barriers(binary, prefs, home):
 
     def verify_prog(label, setup, body, readback, *, check_fast_shrink=False,
                     expect_fprf_bfi=None, expect_fpcc_bfi=None,
-                    extra_regs=(4, 5, 6, 7)):
+                    extra_regs=(4, 5, 6, 7), extra_env=None):
         nonlocal checks
         site = START + 4 * len(setup)
         prog = [*setup, *body, *readback]
         interp, _ = run_prog(binary, prefs, home, prog, site, route="interp")
-        fast, flog = run_prog(binary, prefs, home, prog, site, route="jit")
+        fast, flog = run_prog(binary, prefs, home, prog, site, route="jit",
+                              extra_env=extra_env)
+        slow_env = dict(extra_env or {})
+        slow_env["NS_JIT_SCALAR_FP_FAST"] = "0"
         slow, slog = run_prog(binary, prefs, home, prog, site, route="jit",
-                              extra_env={"NS_JIT_SCALAR_FP_FAST": "0"})
+                              extra_env=slow_env)
         for r in extra_regs:
             if not (interp[r] == fast[r] == slow[r]):
                 raise AssertionError(
@@ -326,8 +329,12 @@ def check_dead_fprf_ool_and_barriers(binary, prefs, home):
         enc_a(63, 7, 5, 3, 0, 21),   # fadd f7, f5, f3
         0x48000008, 0x60000000,
     ]
+    # With same-page EBB on, fadd f5 keeps FPRF live across bne (2 BFIs) and fadd f7
+    # after bne is in the same block (2 BFIs -> 4 total); EBB=0 stops at bne (2 BFIs).
     verify_prog("fprf-live-across-branch", setup, body_br_barrier, rb_f7,
-                expect_fprf_bfi=2)
+                expect_fprf_bfi=4)
+    verify_prog("fprf-live-across-branch-ebb0", setup, body_br_barrier, rb_f7,
+                expect_fprf_bfi=2, extra_env={"NS_JIT_SAME_PAGE_EBB": "0"})
 
     # 4. fcmpu/fcmpo preserves bit 16 (FPRF[C]):
     #    -0.0 + -0.0 -> FPRF=0x12 (C=1) -> fcmpu -> mffs MUST see C=1!

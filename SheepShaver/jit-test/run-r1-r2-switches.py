@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Verify =0 vs =1 toggle parity & activation for all 7 Round 1 default-on
-JIT switches, 2 promoted Track A default-on switches, and 2 Round 2 Track B
-switches (10 default-on with =0 rollback, plus NS_JIT_PIN_R1_R2 default-off
-opt-in =1 experimental; 11/11 total).
+JIT switches, 2 promoted Track A default-on switches, 1 Round 2 default-on
+switch, and 3 promoted Round 3 default-on switches (13/13 default-on with =0 rollback).
 
 Round 1 switches (7, default ON):
   1. NS_JIT_SEQ_SPAN_EXT
@@ -17,9 +16,13 @@ Track A promoted switches (2, default ON):
   8. NS_JIT_SELF_LOOP_SEGMENTED
   9. NS_JIT_SIGNED_UPDATE_DIRECT
 
-Round 2 Track B switches (2):
- 10. NS_JIT_PIN_R1_R2  (default OFF; opt-in =1 experimental)
- 11. NS_JIT_REV_CANCEL (default ON; rollback =0)
+Round 2 Track B switch (1, default ON):
+ 10. NS_JIT_REV_CANCEL (default ON; rollback =0)
+
+Round 3 Track 3 switches (3, default ON):
+ 11. NS_JIT_XLATE_STRADDLE (default ON; rollback =0)
+ 12. NS_JIT_SELF_LOOP_SINK_CR_MEM (default ON; rollback =0)
+ 13. NS_JIT_SAME_PAGE_EBB (default ON; rollback =0)
 
 For every switch, runs BOTH =0 and =1 (and default unset where checked) against
 the interpreter / dedicated fixture, asserting 100% parity AND verifying that
@@ -49,8 +52,10 @@ ALL_SWITCHES = (
     "NS_JIT_MULLI_STRENGTH",
     "NS_JIT_SELF_LOOP_SEGMENTED",
     "NS_JIT_SIGNED_UPDATE_DIRECT",
-    "NS_JIT_PIN_R1_R2",
     "NS_JIT_REV_CANCEL",
+    "NS_JIT_XLATE_STRADDLE",
+    "NS_JIT_SELF_LOOP_SINK_CR_MEM",
+    "NS_JIT_SAME_PAGE_EBB",
 )
 
 # Representative batch corpus pulled from run.sh plus dedicated lhau/lhaux +
@@ -87,7 +92,6 @@ BATCH_VECTORS: tuple[tuple[str, str], ...] = (
     ("addmeo_ov_so", "3c608000 38800005 3bc00000 33de0000 7d4305d4 7e8102a6 7d6405d4 7ea102a6"),
     ("subfzeo_ov_so", "3c608000 3880fffb 3bc0ffff 33de0001 7d430590 7e8102a6 3bc0ffff 33de0001 7d640590 7ea102a6"),
     ("evict_rc1_cr0", "38600003 38800004 38a00005 38c00006 38e00007 39000008 39200009 3940000a 3960000b 3980000c 39a0000d 39c0000e 39e0000f 3a000010 3a200011 3a400012 7c639215 7c848a15 7ca58215 7cc67a15 7ce77215 7d086a15 7d296215 7d4a5a15"),
-    ("pin_r1_r2_chain", "3821fff0 38420010 48000008 00000000 38610004 38820008"),
     ("rev_cancel_lwz_stw_dead", "38610100 38810200 3ca0dead 60a5beef 90a30000 80030000 90040000 38001234 80e40000"),
     ("rev_cancel_lwzu_stwu_dead", "38610100 38810200 3ca01234 60a55678 90a30004 84030004 94040004 38005678 80e10204"),
 )
@@ -335,24 +339,7 @@ def main() -> int:
         )
         print("switch toggle NS_JIT_SIGNED_UPDATE_DIRECT (=0 vs =1): PASS")
 
-        # 3j. NS_JIT_PIN_R1_R2 (default-off / =0 vs opt-in =1)
-        pin_res = check_single("pin_r1_r2", "3821fff0 38420010 38610004 38820008",
-                               "NS_JIT_PIN_R1_R2", dump=True)
-        rc_def, log_def = run_emu(
-            binary, prefs, clean,
-            {"NS_TEST_HEX": "3821fff0 38420010 38610004 38820008",
-             "NS_TEST_JIT": "1", "NS_JIT_DUMP_ARM64": "10004000"},
-        )
-        assert rc_def == 0, (rc_def, log_def[-1500:])
-        assert "[JIT-PIN-R1R2] armed=0 (NS_JIT_PIN_R1_R2; default=off)" in log_def, log_def[-1000:]
-        assert normalise_a64_words(dump_arm64_words(log_def)) == normalise_a64_words(pin_res["0"][1]), "default unset should match =0"
-        assert "[JIT-PIN-R1R2] armed=0" in pin_res["0"][0], pin_res["0"][0][-1000:]
-        assert "[JIT-PIN-R1R2] armed=1" in pin_res["1"][0], pin_res["1"][0][-1000:]
-        assert 0xB9400686 not in pin_res["0"][1] and 0xB9400A87 not in pin_res["0"][1]
-        assert 0xB9400686 in pin_res["1"][1] and 0xB9400A87 in pin_res["1"][1]
-        print("switch toggle NS_JIT_PIN_R1_R2 (default-off / =0 vs opt-in =1): PASS")
-
-        # 3k. NS_JIT_REV_CANCEL=0 vs =1
+        # 3j. NS_JIT_REV_CANCEL=0 vs =1
         rev_hex = "38610100 38810200 3ca0dead 60a5beef 90a30000 80030000 90040000 38001234 80e40000"
         rev_res = check_single("rev_cancel", rev_hex, "NS_JIT_REV_CANCEL", dump=True)
         rev_cnt_0 = sum(1 for w in rev_res["0"][1] if (w & 0xFFFFFC00) == 0x5AC00800)
@@ -360,7 +347,79 @@ def main() -> int:
         assert rev_cnt_1 == rev_cnt_0 - 2, (rev_cnt_0, rev_cnt_1)
         print("switch toggle NS_JIT_REV_CANCEL (=0 vs =1): PASS")
 
-    print(f"R1-R2-SWITCHES PASS: {len(ALL_SWITCHES)}/{len(ALL_SWITCHES)} switches verified (10 default-on =0 rollback + NS_JIT_PIN_R1_R2 default-off opt-in =1)")
+        # 3k. NS_JIT_XLATE_STRADDLE (default-on / =1 vs =0 rollback under real-PTE MMU + XLATE)
+        for label, extra, expect_marker in (
+            ("default", {}, "[XL-STRADDLE] armed=1 (NS_JIT_XLATE_STRADDLE; default)"),
+            ("=0", {"NS_JIT_XLATE_STRADDLE": "0"}, "[XL-STRADDLE] armed=0 (NS_JIT_XLATE_STRADDLE; env)"),
+            ("=1", {"NS_JIT_XLATE_STRADDLE": "1"}, "[XL-STRADDLE] armed=1 (NS_JIT_XLATE_STRADDLE; env)"),
+        ):
+            rc, log = run_emu(
+                binary, prefs, clean,
+                {
+                    "NS_TEST_HEX": "60000000",
+                    "NS_TEST_JIT": "1",
+                    "NS_USE_JIT": "1",
+                    "NS_MACHINE": "newworld",
+                    "NS_M18_NK_SUPERVISOR": "1",
+                    "NS_M18_PAGED_MMU": "1",
+                    "NS_XLATE": "1",
+                    "NS_GUEST_DATA_MMU": "1",
+                    "NS_TEST_JIT_XLATE_STRADDLE": "1",
+                    "SDL_VIDEODRIVER": "dummy",
+                    **extra,
+                },
+            )
+            assert rc == 0 and "[JIT-XL-STRADDLE-SELFTEST] PASS\n" in log, (label, rc, log[-1500:])
+            assert expect_marker in log, (label, expect_marker, log[-1500:])
+        print("switch toggle NS_JIT_XLATE_STRADDLE (default-on / =1 vs =0): PASS")
+
+        # 3l. NS_JIT_SELF_LOOP_SINK_CR_MEM (default-on / =1 vs =0 rollback under real-PTE MMU + XLATE)
+        for label, extra, expect_marker in (
+            ("default", {}, "[JIT-SELF-LOOP] sink_cr_mem=1 (NS_JIT_SELF_LOOP_SINK_CR_MEM; default)"),
+            ("=0", {"NS_JIT_SELF_LOOP_SINK_CR_MEM": "0"}, "[JIT-SELF-LOOP] sink_cr_mem=0 (NS_JIT_SELF_LOOP_SINK_CR_MEM; env)"),
+            ("=1", {"NS_JIT_SELF_LOOP_SINK_CR_MEM": "1"}, "[JIT-SELF-LOOP] sink_cr_mem=1 (NS_JIT_SELF_LOOP_SINK_CR_MEM; env)"),
+        ):
+            rc, log = run_emu(
+                binary, prefs, clean,
+                {
+                    "NS_TEST_HEX": "60000000",
+                    "NS_TEST_JIT": "1",
+                    "NS_USE_JIT": "1",
+                    "NS_MACHINE": "newworld",
+                    "NS_M18_NK_SUPERVISOR": "1",
+                    "NS_M18_PAGED_MMU": "1",
+                    "NS_XLATE": "1",
+                    "NS_GUEST_DATA_MMU": "0",
+                    "NS_JIT_SELF_LOOP_SINK_CR": "1",
+                    "NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM": "1",
+                    "SDL_VIDEODRIVER": "dummy",
+                    **extra,
+                },
+            )
+            assert rc == 0 and "[JIT-SL-SINK-CR-MEM] PASS\n" in log, (label, rc, log[-1500:])
+            assert expect_marker in log, (label, expect_marker, log[-1500:])
+        print("switch toggle NS_JIT_SELF_LOOP_SINK_CR_MEM (default-on / =1 vs =0): PASS")
+
+        # 3m. NS_JIT_SAME_PAGE_EBB (default-on / =1 vs =0 rollback)
+        for label, extra, expect_marker in (
+            ("default", {}, "[JIT-EBB] armed=1 max_exits=4 (NS_JIT_SAME_PAGE_EBB; default)"),
+            ("=0", {"NS_JIT_SAME_PAGE_EBB": "0"}, "[JIT-EBB] armed=0 max_exits=4 (NS_JIT_SAME_PAGE_EBB; env)"),
+            ("=1", {"NS_JIT_SAME_PAGE_EBB": "1"}, "[JIT-EBB] armed=1 max_exits=4 (NS_JIT_SAME_PAGE_EBB; env)"),
+        ):
+            rc, log = run_emu(
+                binary, prefs, clean,
+                {
+                    "NS_TEST_HEX": "60000000",
+                    "NS_TEST_JIT": "1",
+                    "NS_TEST_JIT_SAME_PAGE_EBB": "1",
+                    **extra,
+                },
+            )
+            assert rc == 0 and "[JIT-EBB-SELFTEST] PASS\n" in log, (label, rc, log[-1500:])
+            assert expect_marker in log, (label, expect_marker, log[-1500:])
+        print("switch toggle NS_JIT_SAME_PAGE_EBB (default-on / =1 vs =0): PASS")
+
+    print(f"R1-R2-SWITCHES PASS: {len(ALL_SWITCHES)}/{len(ALL_SWITCHES)} switches verified (13 default-on =0 rollback)")
     return 0
 
 

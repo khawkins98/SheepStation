@@ -108,11 +108,14 @@ bool ppc_jit_aarch64_test_installer_psn_fix(uint8_t *ram, size_t size, powerpc_r
 	seed(); regs_for(0xfffffda8u, 0, 100, 800);
 	{ const uint32_t end = run_from(T);
 	  const struct jit_bc_entry *te = jit_bc_lookup(T), *ae = jit_bc_lookup(A);
-	  fprintf(stderr, "[INSTALL-PSN-FIX-SELFTEST] blocks tail_insns=%d anchor_insns=%d "
-	          "(stock anchor block ends at its bne: 3; patched runs to +0x30: 13)\n",
-	          te ? te->n_insns : -1, ae ? ae->n_insns : -1);
-	  report("tail-timeout", fixed, end == W && te && te->n_insns == 4 &&
-	         ae && ae->n_insns == (fixed ? 13 : 3), raw[PPCR_GPR(31) / 4] == 0); }
+	  const bool ebb_on = jit_same_page_ebb_enabled();
+	  const int want_tail = ebb_on ? (fixed ? 7 : 20) : 4;
+	  const int want_anchor = ebb_on ? 18 : (fixed ? 13 : 3);
+	  fprintf(stderr, "[INSTALL-PSN-FIX-SELFTEST] blocks tail_insns=%d anchor_insns=%d ebb=%d "
+	          "(stock anchor block ends at its bne: 3; patched runs to +0x30: 13; ebb: tail=%d anchor=18)\n",
+	          te ? te->n_insns : -1, ae ? ae->n_insns : -1, ebb_on ? 1 : 0, want_tail);
+	  report("tail-timeout", fixed, end == W && te && te->n_insns == want_tail &&
+	         ae && ae->n_insns == want_anchor, raw[PPCR_GPR(31) / 4] == 0); }
 
 	/* Cancel-flag exit from the loop tail (<600 ticks, r30=1): still enters at the anchor. */
 	seed(); regs_for(0xfffffda8u, 1, 100, 110);

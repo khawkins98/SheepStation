@@ -684,8 +684,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				good &= check(on2.miss == 0 && off2.miss == 0, f, c, "refill-did-not-hit");
 			if (f.cc) {
 				/* the architectural outcome, per arm: beq taken iff r6 == r7, CR0[EQ] likewise */
-				/* the bc ends the block: taken exits at its target, not taken at the next word */
-				const uint32_t want_pc = f.cc == 1 ? CODE + 8u + 0x40u : CODE + 12u;
+				/* When same-page EBB is off, bc ends the block at CODE + 12u; when on, a
+				 * not-taken bc continues into CODE + 12u (`b +0x100`) and exits at +0x10c. */
+				const uint32_t want_pc = f.cc == 1
+					? (CODE + 8u + 0x40u)
+					: (jit_same_page_ebb_enabled() ? (CODE + 12u + 0x100u) : (CODE + 12u));
 				const Snap *ccs[4] = { &off, &on, &off2, &on2 };
 				for (int a = 0; a < 4; ++a) {
 					if (!ccs[a]->ran) continue;
@@ -1023,6 +1026,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						     in_island(s_xl_miss_tramp) &&
 						     in_island(s_xl_slow_exit_stub) &&
 						     in_island(s_xl_ea_wrap_tramp) &&
+						     in_island(s_xl_multi_straddle_tramp) &&
 						     in_island(s_bare_epilogue_stub) &&
 						     (!s_ilk_ram_stub || in_island(s_ilk_ram_stub));
 
@@ -1100,6 +1104,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						     in_island(s_xl_miss_tramp) &&
 						     in_island(s_xl_slow_exit_stub) &&
 						     in_island(s_xl_ea_wrap_tramp) &&
+						     in_island(s_xl_multi_straddle_tramp) &&
 						     in_island(s_bare_epilogue_stub);
 
 						mid_ok = s0 && s1 && s2 && s3 && s4 && s5;
@@ -1234,16 +1239,24 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					uint64_t m_on = 0, sl_on = 0, m_off = 0, sl_off = 0;
 					bool nzcv_on = false, nzcv_off = false;
 					bool lmw_ok = true;
+					const bool straddle_on = jit_xlate_straddle_enabled();
 					for (int mode = 0; mode < 4; ++mode) {
 						const uint32_t ea = (mode == 3) ? (P + 0xff8u) : (P + 0x100u);
 						const uint32_t msr_v = (mode == 1) ? (MSR_BASE & ~DR) : MSR_BASE;
 						const bool fill_v = (mode == 0 || mode == 3);
 						const bool ap_v = (mode == 2);
-						bool ok = run_multi_prog(prog_lmw, 2, ea, msr_v, fill_v, ap_v, false, 0, r_off, f_off, p_off, m_off, sl_off, nzcv_off) &&
-						          run_multi_prog(prog_lmw, 2, ea, msr_v, fill_v, ap_v, false, 1, r_on,  f_on,  p_on,  m_on,  sl_on,  nzcv_on);
+						bool ok = run_multi_prog(prog_lmw, 2, ea, msr_v, fill_v, ap_v, false, 0, r_off, f_off, p_off, m_off, sl_off, nzcv_off);
+						const uint64_t sslow0 = s_xl_straddle_slow;
+						ok &= run_multi_prog(prog_lmw, 2, ea, msr_v, fill_v, ap_v, false, 1, r_on,  f_on,  p_on,  m_on,  sl_on,  nzcv_on);
+						const uint64_t d_sslow = s_xl_straddle_slow - sslow0;
 						if (!ok || !nzcv_on) lmw_ok = false;
 						if (mode < 3 && memcmp(r_on, r_off, sizeof r_on) != 0) lmw_ok = false;
-						if (mode == 3 && (m_on != 1 || sl_on != 1)) lmw_ok = false;
+						if (mode == 3) {
+							const bool want_m3 = straddle_on
+								? (m_on == 0 && sl_on == 0 && d_sslow == 1)
+								: (m_on == 1 && sl_on == 1);
+							if (!want_m3) lmw_ok = false;
+						}
 					}
 					if (!lmw_ok) {
 						mh_ok = false;
@@ -1257,12 +1270,19 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 						const uint32_t msr_v = (mode == 1) ? (MSR_BASE & ~DR) : MSR_BASE;
 						const bool fill_v = (mode == 0 || mode == 3);
 						const bool ap_v = (mode == 2);
-						bool ok = run_multi_prog(prog_stmw, 4, ea, msr_v, fill_v, ap_v, true, 0, r_off, f_off, p_off, m_off, sl_off, nzcv_off) &&
-						          run_multi_prog(prog_stmw, 4, ea, msr_v, fill_v, ap_v, true, 1, r_on,  f_on,  p_on,  m_on,  sl_on,  nzcv_on);
+						bool ok = run_multi_prog(prog_stmw, 4, ea, msr_v, fill_v, ap_v, true, 0, r_off, f_off, p_off, m_off, sl_off, nzcv_off);
+						const uint64_t sslow0 = s_xl_straddle_slow;
+						ok &= run_multi_prog(prog_stmw, 4, ea, msr_v, fill_v, ap_v, true, 1, r_on,  f_on,  p_on,  m_on,  sl_on,  nzcv_on);
+						const uint64_t d_sslow = s_xl_straddle_slow - sslow0;
 						if (!ok || !nzcv_on) stmw_ok = false;
 						if (mode < 3 && (memcmp(r_on, r_off, sizeof r_on) != 0 ||
 						                 memcmp(f_on, f_off, 4096) != 0 || memcmp(p_on, p_off, 4096) != 0)) stmw_ok = false;
-						if (mode == 3 && (m_on != 1 || sl_on != 1)) stmw_ok = false;
+						if (mode == 3) {
+							const bool want_m3 = straddle_on
+								? (m_on == 0 && sl_on == 0 && d_sslow == 1)
+								: (m_on == 1 && sl_on == 1);
+							if (!want_m3) stmw_ok = false;
+						}
 					}
 					if (!stmw_ok) {
 						mh_ok = false;

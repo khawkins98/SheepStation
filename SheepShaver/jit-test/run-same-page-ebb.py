@@ -200,8 +200,9 @@ def main():
     ap.add_argument("--binary", default="src/Unix/SheepShaver")
     args = ap.parse_args()
 
-    # Phase 1: in-process selftest fixture (both EBB=1, EBB=0, and EBB=1 + ICOUNT_EXACT=verify)
+    # Phase 1: in-process selftest fixture (default-on, =1, =0 rollback, and ICOUNT_EXACT=verify)
     for label, env in [
+        ("selftest-ebb-default", {"NS_TEST_JIT": "1", "NS_TEST_JIT_SAME_PAGE_EBB": "1", "NS_TEST_HEX": "60000000"}),
         ("selftest-ebb-on", {"NS_TEST_JIT": "1", "NS_TEST_JIT_SAME_PAGE_EBB": "1", "NS_TEST_HEX": "60000000", "NS_JIT_SAME_PAGE_EBB": "1"}),
         ("selftest-ebb-off", {"NS_TEST_JIT": "1", "NS_TEST_JIT_SAME_PAGE_EBB": "1", "NS_TEST_HEX": "60000000", "NS_JIT_SAME_PAGE_EBB": "0"}),
         ("selftest-icount-verify", {"NS_TEST_JIT": "1", "NS_TEST_JIT_SAME_PAGE_EBB": "1", "NS_TEST_HEX": "60000000", "NS_JIT_SAME_PAGE_EBB": "1", "NS_ICOUNT_EXACT": "verify"}),
@@ -210,7 +211,7 @@ def main():
         if res.returncode != 0 or "[JIT-EBB-SELFTEST] PASS" not in res.stderr:
             print(f"FAIL {label}: rc={res.returncode}\n{res.stderr}", file=sys.stderr)
             return 1
-        if label == "selftest-ebb-on":
+        if label in ("selftest-ebb-default", "selftest-ebb-on"):
             m = re.search(r"\[JIT-EBB\] REPORT armed=(\d+) .* blocks=(\d+) side_exits=(\d+) .* three_way_fused=(\d+)", res.stderr)
             if not m or int(m.group(1)) != 1 or int(m.group(3)) == 0 or int(m.group(4)) == 0:
                 print(f"FAIL {label}: unexpected EBB report in stderr:\n{res.stderr}", file=sys.stderr)

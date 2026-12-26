@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [December 25 Round 2 JIT optimizations](#december-25-round-2-jit-optimizations),
+For Mac OS 9.2.2, see the [December 25 Round 3A JIT optimizations](#december-25-round-3a-jit-optimizations),
+the [December 25 Round 2 JIT optimizations](#december-25-round-2-jit-optimizations),
 the [December 22 Round 1 JIT optimizations](#december-22-round-1-jit-optimizations),
 the [Quake III JIT comparison](#quake-iii-with-virtual-memory-on),
 the [December 21 iMovie retest](#december-21-imovie-retest) and the [December 20 RC3 source build](#december-20-rc3-source-build).
@@ -18,6 +19,56 @@ relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should
 > **NewWorld VM-on boot time** (Mac OS 9.2 with virtual memory, not the 8.6 setup below) roughly halved on
 > 2026-09-29/30: median time to Finder about 242 s vs about 448 s. Numbers, method and evidence strength:
 > [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md#vm-on-time-to-finder-campaign-2026-09-2930-1164).
+
+## December 25 Round 3A JIT optimizations
+
+Round 3A (`perf/jit-round3a`, code tip `3b1f73b6`, single gated binary
+`sha256=3164f19a228402550fa002370de762ef7aff6f81c23fdde10c42e4f48d8a4f00`,
+`binary_build_id=macho-loaded-v1:5eb62a03224dc9588b32f42e87ea200ce71b4553f0e1fc820eb22deca2eaed54`)
+shipped two default-ON AArch64 JIT optimizations (each with a `=0` rollback switch), removed
+`NS_JIT_PIN_R1_R2` after negative A/B evidence while retaining two non-pinning soundness fixes, and
+passed Gate 1 (`tools/gates.sh task-observer` `15/15 PASS`, plain `make test-jit` `1512/1512`
+`score=100`). Full details and raw tables live in
+[DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md#round-3a-follow-up-2026-12-25-3b1f73b6--3164f19a).
+
+- **Default-ON Round 3A switches (`VERIFIED`):**
+  - `NS_JIT_XLATE_STRADDLE` (Track 3.4, default ON, `=0` rollback): routes 2-page-straddling
+    `lmw`/`stmw` XLATE sites through cold `ns_xlate_multi_straddle_stub` / `_c`, eliminating
+    `straddle_ram_wide` slow exits on CINEBENCH 2003 (`189,608 -> 0`, **-100.00%** in
+    `NS_JIT_EXIT_CENSUS=1` Runs 5-6) and handling `~38.7k` fast straddle hits in Cold Boot,
+    `~147.4k` in Photoshop, `~96.1k` in CINEBENCH `256M`, and `~882.4k` in MacBench 5 (`2-5` slow
+    fallbacks/run).
+  - `NS_JIT_SELF_LOOP_SINK_CR_MEM` (Track 3.2, default ON, `=0` rollback): unlocks
+    `NS_JIT_SELF_LOOP_SINK_CR` on XLATE `mem_before_cr` self-loops via a `0x50000000` `NZCV`
+    sentinel and cold slow-exit CR materialization (`102/102` `run-self-loop-persist.py` + 3 RED
+    mutants), executing `214k-215k` hits in Cold Boot, `11.63M` in Photoshop, `40.05M` in
+    CINEBENCH, and `15.72M-50.79M` in MacBench 5.
+- **Removed (`VERIFIED`):** `NS_JIT_PIN_R1_R2` (Track 3.1) eliminated Round 2 `jcc` bloat with
+  2-word stub pre-entries (`jcc_peak` `-1.18%..-1.28%`, `jRAM=24M` flushes `32 -> 31`), but
+  regressed `ri_instructions` across Cold Boot (`+0.68%..+5.01%`), Photoshop (`+1.66%..+3.68%`),
+  and CINEBENCH `24M` (`+1.09%..+1.57%`) with no compute-score win on CINEBENCH `256M` or MacBench
+  5 (`18/18` PASS on `8adf98e50` / `7d21983d`). Stripped in `9f4e5dce`, retaining the
+  `emit_flush_rc_pending` in-place `REV` + 2 split-site fix and the `lmw` `!multi_try` RA-eviction
+  fix.
+- **Interleaved `18/18` `C,T,C,T` A/B sweep on gated binary `3164f19a` (`VERIFIED` on correctness
+  and load-invariant metrics; host-load caveat on wall/score deltas):**
+  - **Arm & schedule:** `9.2.2` (`osVersion=0x0922`) x `v02.28` x Coherent Memory (`NS_M18_XLATE=1`)
+    x Guest VM-on (`NS_M18_GUEST_VM_OFF=0`) x `--native-nvram on`, `ns-host-lease exclusive`. Arm C
+    (`NS_JIT_XLATE_STRADDLE=0`, `NS_JIT_SELF_LOOP_SINK_CR_MEM=0`) vs Arm T (PR #1 defaults, unset).
+    Every run (`18/18`: `4` Cold Boot, `4` Photoshop, `4` CINEBENCH `256M`, `2` CINEBENCH census,
+    `4` MacBench 5) verified `verdict=PASS`, `shutdown=clean`, `dserr=clean`, `fastpath=LIVE`,
+    bit-exact Photoshop `dst_sha=099f5972a718ec145d7a25fb18bef90af840ae8d30d91abfeea3bdad2039bc9e`
+    (`pixel_rms=0.394821`, `4/4`), and bit-exact CINEBENCH `castle_crop_sha256` (`max_abs_diff=0`,
+    `6/6`).
+  - **Load-invariant `ri_instructions` (`proc_pid_rusage`):** Cold Boot `ready_ri_instructions`
+    `238.54B -> 234.35B` (**-1.76%**, `-4.19B`); CINEBENCH `256M` `render_ri_instructions`
+    `2,263.20B -> 2,103.26B` (**-7.07%**, `-159.94B`) and `pre_shutdown_ri_instructions`
+    `2,719.01B -> 2,536.57B` (**-6.71%**); Photoshop `pre_shutdown_ri_instructions`
+    `1,102.52B -> 1,111.86B` (`+0.85%`, `ri_cycles` `-3.71%`).
+  - **Host-load caveat (`UNMEASURED` quiet-host wall/score deltas):** All 18 final A/B runs ran
+    under external host load (`load5` `9.66-80.40`, `LOADGATE=ACCEPTED-HIGH/INVADED`), so quiet-host
+    wall times, CINEBENCH `CB-CPU`, and time-bounded MacBench 5 scores / `suite_ri_instructions` are
+    `UNMEASURED` (confounded by host load). No quiet-host wall-time speedup is claimed for PR #1.
 
 ## December 25 Round 2 JIT optimizations
 
