@@ -590,14 +590,13 @@ pub(crate) fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::Ens
     )
 }
 
-pub(crate) fn retire_startup_disc(
-    app: &tauri::AppHandle,
+pub(crate) fn retire_startup_disc_for_state(
+    state: &AppState,
     id: &str,
     run_id: u64,
-) -> Result<(), String> {
-    let Some(state) = app.try_state::<AppState>() else {
-        return Ok(());
-    };
+    disc_dir: &Path,
+    before_checked_rpc: impl FnOnce(),
+) -> Result<bool, String> {
     let session_matches = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         running
@@ -605,18 +604,19 @@ pub(crate) fn retire_startup_disc(
             .is_some_and(|current| current.run_id.load(Ordering::Acquire) == run_id)
     };
     if !session_matches {
-        return Ok(());
+        return Ok(false);
     }
     let profile = vm::get_profile(id)?;
     if !profile
         .runtime_optical_media
         .as_deref()
-        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir()))
+        .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
     {
-        return Ok(());
+        return Ok(false);
     }
+    before_checked_rpc();
     let retired = with_checked_rpc_context(
-        &state,
+        state,
         id,
         |current| Ok(current.run_id.load(Ordering::Acquire)),
         |client, actual_run_id| {
@@ -627,9 +627,7 @@ pub(crate) fn retire_startup_disc(
             if !profile
                 .runtime_optical_media
                 .as_deref()
-                .is_some_and(|path| {
-                    guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir())
-                })
+                .is_some_and(|path| guest_tools::is_startup_disc(Path::new(path), disc_dir))
             {
                 return Ok(false);
             }
@@ -637,7 +635,18 @@ pub(crate) fn retire_startup_disc(
             Ok(true)
         },
     )?;
-    if retired == Some(true) {
+    Ok(retired == Some(true))
+}
+
+pub(crate) fn retire_startup_disc(
+    app: &tauri::AppHandle,
+    id: &str,
+    run_id: u64,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    if retire_startup_disc_for_state(&state, id, run_id, &guest_tools_disc_dir(), || {})? {
         let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
     }
     Ok(())

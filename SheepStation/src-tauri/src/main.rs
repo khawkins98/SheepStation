@@ -28,6 +28,9 @@ mod commands;
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod main_tests;
+#[cfg(test)]
+#[path = "lifecycle_drop_tests.rs"]
+mod lifecycle_drop_tests;
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
