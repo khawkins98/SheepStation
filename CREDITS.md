@@ -256,7 +256,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   constants and handling device access in translated code. Geotale and JosJuice showed where
   combined multiply and add needs care with rounding. comex, degasus and JosJuice developed faster
   returns from functions. dokslade and JosJuice guided our rotate-mask and CR0 branch checks, and
-  Sintendo inspired our `addme`/`subfme` register-aliasing carry tests.
+  Sintendo inspired our `addme`/`subfme` register-aliasing carry tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [memory](https://github.com/dolphin-emu/dolphin/blob/144d19433aa734c19c34e5978a1b817d2aa12663/Source/Core/Core/HW/Memmap.cpp),
   [rounding](https://github.com/dolphin-emu/dolphin/commit/37f5ae4209548d85c6f1d9f9b34eb228ebbb5c31),
   [returns](https://github.com/dolphin-emu/dolphin/commit/b597ec3e081a289d9ac782586617a876535183d6),
@@ -310,7 +311,8 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
   mapping, removing timers safely, a 300-texture drawing test for our Hosted OpenGL checks
   ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), and checking guest PC
-  reporting on invalid opcodes and selectors.
+  reporting on invalid opcodes and selectors
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/212)).
   Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
   [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
   [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683),
@@ -339,7 +341,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [`InstructionCountParser.py`](https://github.com/FEX-Emu/FEX/blob/6fa382e582db374b49bcc3b348fbb125d098c602/Scripts/InstructionCountParser.py).
 - **ptitSeb and Yang Liu (ksco)**, [Box64](https://github.com/ptitSeb/box64): faster returns from
   functions in translated code, and deferring base-register updates across faulting stores behind
-  our `stwu`/`stwux` guest PTE-repair retry tests.
+  our `stwu`/`stwux` guest PTE-repair retry tests
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [`dynarec_arm64_00.c`](https://github.com/ptitSeb/box64/blob/909383569757d3fcac67df4b38ee9888f08ef5bf/src/dynarec/arm64/dynarec_arm64_00.c#L4524-L4544),
   [faulting store update](https://github.com/ptitSeb/box64/commit/663211c1e70ab33d7afde0139dd49b7b70c2a5ed).
 - **[oaknut](https://github.com/merryhime/oaknut)** (Merry): a cross-check for encoding ARM64
@@ -390,7 +393,8 @@ to profiling instruction sequences and eliminating redundant work across them.
   ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
   Source: [commit](https://github.com/tordona/macemu/commit/8c1a1b12d529d567425352c3391868f656fdd35d).
 - **Arnaud Verhille (habib256)**, [POM68K](https://github.com/habib256/pom68k): sweeping synthetic
-  interrupts across permitted JIT loop exits and catching skipped polls.
+  interrupts across permitted JIT loop exits and catching skipped polls
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/212)).
   Source: [deadline sweep](https://github.com/habib256/pom68k/commit/0246e50c5714914c78fd545e7f029d5845b5685e).
 
 ### The app and Guest Tools
@@ -398,24 +402,24 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Mihai Parparita**, [Infinite Mac](https://github.com/mihaip/infinite-mac): the idea behind
   Insert Software, structured resource views, and reading resource type and ID from the reference
   list rather than a stale `D3` register
-  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
   Source: [structured resource views](https://github.com/mihaip/infinite-mac/commit/196077b5cf0eb533fab7e4e7b759c8a12568ad96),
   [resource identity](https://github.com/mihaip/macemu/commit/678e5ca152943940ed11b83a7d873eb5949163fe).
 - **cat7**, [macemu-cat7](https://github.com/cat7/macemu-cat7): floppy format geometry checks
   across 400, 800, 720, and 1,440 KiB images
-  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
   Source: [floppy geometry](https://github.com/cat7/macemu-cat7/commit/8649ba7d0e8a2b2ae3cf81dd66dd2dd4bc2118f9).
 - **Jonathan Pepin**, [Okapia](https://github.com/jpep-in/okapia): separating bad extents, damaged
   catalogs, and unavailable or silent disk checkers across HFS Standard and HFS+
-  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
   Source: [HFS checker](https://github.com/jpep-in/okapia/commit/a5405af47f23e53ff1f8427fb0879c8b966cc849).
 - **Eric Butler**, [AfterTalk](https://github.com/codebutler/AfterTalk): dual-fork and Finder
   metadata round-trip checks with truncated resource-map rejection
-  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
   Source: [archive and HFS support](https://github.com/codebutler/AfterTalk/commit/892527c93de30d3e9072981535b4bd9f554e5c28).
 - **jarreboum**, [Retro68](https://github.com/jarreboum/Retro68): `Rez` nested-include dependency
   tracking contracts for icon-only and menu-only incremental rebuilds
-  ([our tests](https://github.com/khawkins98/SheepStation/issues/205)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/211)).
   Source: [`--depfile`](https://github.com/jarreboum/Retro68/commit/3213b554eab795435e7223ec35edef5f64fdad6f).
 - **Guilherme Rambo** and **Sash Zats**, [VirtualBuddy](https://github.com/insidegui/VirtualBuddy):
   checking the version of Guest Tools, noticing changes to shared folders, and cancelling or
@@ -505,17 +509,21 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [LaserWriter notes](https://github.com/pappadf/granny-smith/blob/e1570d4804613fc8acea85ff3747095f884cdd5c/docs/reference/protocols/laserwriter-session.md).
 - **pappadf**, [powerpc-sail](https://github.com/pappadf/powerpc-sail) and
   [powerpc-test](https://github.com/pappadf/powerpc-test): checking pending floating-point
-  exceptions with `FEX` already set across `mtmsr` and `rfi`.
+  exceptions with `FEX` already set across `mtmsr` and `rfi`
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/212)).
   Source: [`feenable.S`](https://github.com/pappadf/powerpc-sail/blob/4c1778b0f3dc2e54e709b938090ca9ba38965641/test/feenable.S),
   [smoke vectors](https://github.com/pappadf/powerpc-test/tree/2b771c5b4821c7ae0178614a2bc004a79c90c9cd/vectors/smoke).
 - **Jamie Honnaker**, [jhonnaker1/macemu](https://github.com/jhonnaker1/macemu): instruction-level
-  expected-value controls behind our extended carry-chain Python model.
+  expected-value controls behind our extended carry-chain Python model
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [UAE instruction tests](https://github.com/jhonnaker1/macemu/commit/d2e43981de07b33cfa85e397c22aded7a9684872).
 - **rickgcn**, [RustyPPC](https://github.com/rickgcn/rustyppc): deterministic timebase rollover
-  checks for split and paired clock reads.
+  checks for split and paired clock reads
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [delay loop](https://github.com/rickgcn/rustyppc/commit/bc03fd2e84d5500f07537e626b0a262f1c781faf).
 - **Rithul Kamesh**, [dcompile](https://github.com/rithulkamesh/dcompile): perturbing supposedly
-  dead incoming condition bits in differential JIT tests behind our CR0 live and dead controls.
+  dead incoming condition bits in differential JIT tests behind our CR0 live and dead controls
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [`difftest.h`](https://github.com/rithulkamesh/dcompile/blob/baea95565ccfd7d18c5999dbbb29d5e0eab1257f/src/jit/difftest.h#L23-L142).
 - **[Macintosh Garden](https://macintoshgarden.org/) volunteers**: preserving the applications and
   games in the [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
