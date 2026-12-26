@@ -4,7 +4,7 @@
 
 ## Finding forks and prior work
 
-**Doing an ecosystem review?** Start with the [last coverage record](dev/EMULATOR-RESEARCH-2026-12-25.md#coverage-record)
+**Doing an ecosystem review?** Start with the [last coverage record](dev/EMULATOR-RESEARCH-2026-12-26.md#coverage-record)
 and follow the [full review procedure](UPSTREAM-LINEAGE-SYNC.md#refresh-procedure).
 The repository list includes quiet forks, unresolved names and projects still awaiting
 a closer look. For a single feature, use the shortcuts below.
