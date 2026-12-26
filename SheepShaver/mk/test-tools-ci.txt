@@ -237,3 +237,7 @@ test_snapshot_restore_ui_ready
 test_ss_trajdiff_semantic
 test_stage_progress
 test_serial_pty_midi_cancel
+test_sony_floppy_geometry
+test_storage_volume_checks
+test_resource_identity_roundtrip
+test_rez_depfile_contract
