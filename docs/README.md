@@ -53,7 +53,8 @@ records and evidence ledgers live in the private development archive, which is s
 | [`PPC-ARM64-JIT-LESSONS.md`](PPC-ARM64-JIT-LESSONS.md) | What the PPC→ARM64 port taught us, written for someone attempting something similar. |
 | [`../CREDITS.md`](../CREDITS.md) | Everyone we have to thank: whose code we adapted, and whose ideas, tests and research helped. The only such list. |
 | [`FORK-ECOSYSTEM.md`](FORK-ECOSYSTEM.md) | Survey of the macemu fork landscape and what each fork is for. |
-| [Emulator research and coverage](dev/EMULATOR-RESEARCH-2026-12-25.md) | Techniques, attribution, review gaps and the [repository list](dev/EMULATOR-RESEARCH-2026-12-25.md#repository-list-for-the-next-sweep) for the next ecosystem review. |
+| [Issue 205 roadmap](dev/ISSUE-205-ROADMAP.md) | Start here for the 32Silicon and Ptolemy comparison, current decisions and next experiments. |
+| [Emulator research and coverage](dev/EMULATOR-RESEARCH-2026-12-26.md) | [Repository index](dev/emulator-inventory-2026-12-26.tsv), [issue 205 prototypes](dev/ISSUE-205-WAVES.md), native bridges, graphics and CPU tests, plus the [previous review](dev/EMULATOR-RESEARCH-2026-12-25.md). |
 | [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md) | Fork and related-project provenance registry, upstream content diff, and pickup queue. |
 
 ## Contributor and agent docs (`docs/dev/`)

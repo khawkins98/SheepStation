@@ -1,0 +1,89 @@
+# Classic application launch and native bridges
+
+[Review summary and scope](EMULATOR-RESEARCH-2026-12-26.md)
+
+## App launch, preflight and compatibility
+
+**Start with a shortcut to an installed guest app.** SheepStation already has the guest operation and an independent way to see which app came forward. A second experiment can tell developers which library calls an executable imports. Keep these separate. Missing host acceleration can still leave a working guest implementation.
+
+Source review and one offline experiment against [SheepStation 92fb5a154](https://github.com/khawkins98/SheepStation/tree/92fb5a154023420e8803dd52b80b179435b0bbbd), 26 December 2026. No external binaries, guest applications or performance gates ran.
+
+### 1. Launch a favorite inside a running Mac
+
+[PowerBridge's analyzer](https://github.com/miron302/PowerBridge/blob/214f4edb6b844a3d2d5dfc84e8db674482ceee31/crates/ppcx-core/src/bundle.rs#L413-L455) classifies PowerPC Mach-O programs by linked frameworks and unresolved imports. Its [wrapper](https://github.com/miron302/PowerBridge/blob/214f4edb6b844a3d2d5dfc84e8db674482ceee31/crates/ppcx-core/src/bundle.rs#L590-L636) copies the original app and translator into a new bundle and opens a terminal. That explains why a standalone icon works even though most graphical apps remain unsupported. Classic Mac applications depend on their installed system, resource forks, preferences and often adjacent data files.
+
+**Experiment.** Save a per-machine favorite for SimpleText with creator code and name. On an already running machine with an armed agent, reuse the existing [open or activate operation](https://github.com/khawkins98/SheepStation/blob/92fb5a154023420e8803dd52b80b179435b0bbbd/docs/dev/GUEST-AGENT-DESIGN.md#L234) and confirm foreground ownership separately. The [existing test](https://github.com/khawkins98/SheepStation/blob/92fb5a154023420e8803dd52b80b179435b0bbbd/docs/dev/W4-GUEST-AGENT-C2-RECEIPT.md#L35-L49) already demonstrates SimpleText. Exercise a second invocation, missing app, ambiguous identity, wrong machine, unarmed agent and stale session after restart. Never store a session nonce in the favorite. Keep the normal desktop available. A successful launch says nothing about extracting individual guest windows.
+
+### 2. Inventory PEF dependencies offline
+
+[mac32](https://github.com/Shagulka/mac32/blob/dcfed5b9ad1ca1356bddd39ac6a26e564d536c28/src/main.c#L248-L254) resolves a Mach-O dependency tree without entering the program, reports unresolved imports and returns zero even if some are missing. That distinction between inspection and runnable status matters for any preflight UI.
+
+**Offline result.** A scratch Python reader loaded the existing [Ethernet driver PEF](https://github.com/khawkins98/SheepStation/blob/92fb5a154023420e8803dd52b80b179435b0bbbd/SheepShaver/tools/ether-ndrv/ethernet-pci.pef) directly with git show. Using [the in-tree import layout](https://github.com/khawkins98/SheepStation/blob/92fb5a154023420e8803dd52b80b179435b0bbbd/SheepShaver/tools/core/gen_video_ndrv.py#L466-L480), it found one library, InterfaceLib, and six imports including BlockZero and NewPtrSys. All three altered inputs were rejected, covering a truncated loader, invalid string-table offset and oversized symbol count. This was one driver fixture. Application coverage remains unmeasured.
+
+**Experiment.** Compare two owned test apps, one importing a GL function directly and one resolving it at runtime as [the pixel witness does](https://github.com/khawkins98/SheepStation/blob/92fb5a154023420e8803dd52b80b179435b0bbbd/SheepShaver/tools/guest-testbench/rave_gl_witness.c#L9). Report declared, dynamically observed and unknown calls separately. Flag weak imports, plug-ins, multiple fragments and 68k resources as limits. Avoid blocking launch on this evidence.
+
+### 3. Add a guest observation to the existing click test
+
+[statico/classic-mac](https://github.com/statico/classic-mac/blob/bd620fd59c50b59f5cc3df5d6ae1110b225692d1/README.md#L23-L38) is a WebAssembly adaptation of [Executor](https://github.com/autc04/executor/blob/ae3433cd316c015d56f206b24328a2ac30302ce6/docs/subsystems/app-launch.md#L83), which runs one app at a time. The browser port [holds a release until the app consumes the press](https://github.com/statico/classic-mac/blob/bd620fd59c50b59f5cc3df5d6ae1110b225692d1/patches/executor/0003-wasm-hold-mouseUp-until-the-app-has-fetched-mouseDow.patch) and [caps the delay](https://github.com/statico/classic-mac/blob/bd620fd59c50b59f5cc3df5d6ae1110b225692d1/patches/executor/0009-wasm-release-a-held-mouseUp-after-500-ms.patch) because polling apps may never dequeue a mouse event.
+
+**Experiment.** Extend [our pending packet-order test](https://github.com/khawkins98/SheepStation/blob/92fb5a154023420e8803dd52b80b179435b0bbbd/docs/dev/EMULATOR-RESEARCH-2026-12-25.md#L64-L77) with a tiny guest button that uses StillDown and a separate Button polling case. Record the click action alongside movement and button packets. Require one click at the destination, no stuck press and unchanged intentional dragging. Keep USB and ADB results separate. A 500 ms synthetic hold could distort double clicks and dragging.
+
+### 4. Make bridge conventions testable
+
+[touchHLE's typed guest functions](https://github.com/touchHLE/touchHLE/blob/ca1de89c578e79746f33c1332e28efd106c334ba/src/abi.rs#L258-L326) encode how a host call enters ARM guest code. Its [per-app options](https://github.com/touchHLE/touchHLE/blob/ca1de89c578e79746f33c1332e28efd106c334ba/src/options.rs#L274-L305) select the first matching identifier. Classic creator codes can span several versions. Record exact application version, display backend, VM policy and guest software with any compatibility result.
+
+**Experiment.** Pick one existing Hosted OpenGL scalar call and one pointer-taking call. Compare register and stack argument decoding against a small guest program with known inputs, including a page boundary. Keep the PPC ABI and guest translation rules. Defer a general bridge generator until the same test pattern recurs.
+
+**Provenance.** GitHub's repository license metadata identifies mac32 as GPL-3.0, PowerBridge and autc04/Executor as MIT, and touchHLE as MPL-2.0. No root license was found for statico/classic-mac. Treat its patches and packaged games separately from Executor. This is a behavioral review with no source imported. Verify per-file grants, attribution and dependencies before any reuse.
+
+## Classic application bridges and mixed-mode calls
+
+Reviewed against [SheepStation 48d0daea7](https://github.com/khawkins98/SheepStation/tree/48d0daea7f97e2fa59265537356f2f5089b44d2c). Retain Mac OS 9's Mixed Mode Manager. The strongest new idea is to verify the arguments and callback lifetime at each native boundary before expanding it.
+
+### 1. Give each callback a testable contract
+
+The earlier roundup examined Darling's Dolphin CPU. [Darling's Classic launcher](https://docs.darlinghq.org/running-software/classic.html) replaces Toolbox services on Linux. It can start PPC CFM and traditional 68k programs, with limited support for CFM-68K. Its [mixed-mode glue](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_mm68k.c#L358-L468) packs Pascal byte and word arguments into two-byte stack slots, handles register calls separately and preserves a suspended 68k context. [Tests exercise both accepted and refused procedures](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/tests/ppc-cfm/check_mixedmode.c). The [assumptions ledger](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/GUESS.tsv) labels 49 policy decisions, 29 inferences and 40 guesses. X9 flags ambiguous narrow argument extension. Treat those choices as questions for guest tests.
+
+**Offline check.** I parsed [the generated function-pointer masks](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_callbacks.inc) and [the explicit adapter list](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/src/frameworks/Carbon/LaunchCFMApp/cfm_adapters.inc) as text. Among 1,244 names, 132 have multiple callback positions. All seven library/function rows covering six names matched the exact mask `1 << parameter_index`. Incrementing every index by one produced zero matches. The header scan includes unrelated APIs and excludes universal procedure pointers. These counts measure table consistency only. [Darling's own tests](https://github.com/darlinghq/darling/blob/250f227f091b75bc6061dbea259346bfaa37a04c/tests/ppc-cfm/check_adapt.c#L46-L76) include a wrong-library control.
+
+**First experiment.** Build a guest-owned transition vector with a nonzero TOC and a two-argument procedure description. The emulated PPC native-operation stub uses a zero TOC and a zero procedure description, so it cannot serve as this fixture. Compare the [SheepStation transition vector and routine descriptor](https://github.com/khawkins98/SheepStation/blob/48d0daea7f97e2fa59265537356f2f5089b44d2c/SheepShaver/src/thunks.cpp#L390-L461) with distinct caller and callee table-of-contents values. Record both arguments, callee r2, result, restored caller r2 and stack pointer. Mutate the expected r2 and argument order independently to prove detection. Use a valid guest callback and scratch output, with VM on and off. Keep the CPU thread in charge. [Our clipboard history](https://github.com/khawkins98/SheepStation/blob/48d0daea7f97e2fa59265537356f2f5089b44d2c/SheepShaver/src/MacOSX/clip_import_queue.h#L4-L18) documents a freeze when nested calls waited on deferred interrupts.
+
+### 2. Add a colored QuickDraw fallback case
+
+Systemless is already indexed. [416 commits](https://github.com/benletchford/systemless/compare/ad8997f442...4364fa24d72260c537f0ac5c38a86228176f86eb) separate the later recorded tip from the reviewed head. This was a targeted sample. Its [synthetic PowerPC test](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/src/systems/macintosh/loader/ppc/tests/mixed_mode.rs#L1407-L1478) observes the callback's global-data base and the caller's restored r2. Its [callback implementation](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/src/systems/macintosh/loader/ppc/loaded_app_mixed_mode.rs#L18-L76) bounds a new aligned frame against the active stack.
+
+A [new test by Sam](https://github.com/benletchford/systemless/commit/cc3e4553a8611d0bc582c5a43c212478e8d51fb2) targets the colored PageMaker overflow indicator. Try a colored source over white using srcXor and its complementary notSrcXor case at 16 and 32 bits. Compare the first draw with unaccelerated guest QuickDraw, then require restoration after a second draw. Include a clipped edge and untouched border. Confirm fallback counters before considering acceleration. Double application alone can hide a wrong first color.
+
+### 3. Keep Classix as a historical cross-check
+
+[Félix Cloutier's resolver](https://github.com/fay59/classix/blob/f7deead2244177468380127de1fca8df23dbacfe/ClassixCore/Libraries/NativeSymbolResolver.cpp#L52-L124) caches data and code separately. Code gets a transition vector pairing the native trampoline with library globals. This suggests a negative test for confusing data with callable imports. SheepStation already builds vectors, so a new resolver has little immediate value.
+
+**Scope and credits.** External source review and local table analysis only. No external code or guest test ran. Darling's examined adapters are GPL-3.0-only (Lubos Dolezel and contributors including Cristian Magherusan-Stanciu). [Systemless](https://github.com/benletchford/systemless/blob/4364fa24d72260c537f0ac5c38a86228176f86eb/LICENSE) by Ben Letchford and contributors and the cited Classix resolver are GPL-3.0-or-later. Use independent behavioral fixtures. No code imported.
+
+## Host integration and input transitions
+
+Source audit against [SheepStation 48d0daea7](https://github.com/khawkins98/SheepStation/tree/48d0daea7f97e2fa59265537356f2f5089b44d2c). Selected changes since the registry tips span [102 ShapeShiftShaver commits](https://github.com/alollini/ShapeShiftShaver/compare/120c11eb52...608e906b37), [four ClassicMac commits](https://github.com/amcchord/ClassicMac/compare/8572400b66...980eb68d48) and [183 RetroBoot commits](https://github.com/amcchord/RetroBoot/compare/a25b6a2ba0...6f2d153497). These are ancestry counts. No guest or donor code ran.
+
+### 1. Can the user dismiss a game alert while the game owns the mouse?
+
+ShapeShiftShaver r81 added [a game-like alert probe](https://github.com/alollini/ShapeShiftShaver/blob/608e906b371c4c9f79dd98fac5a5944d15531cdf/tools/lab/alertcheck/alertcheck.c) and [temporary pointer handoff](https://github.com/alollini/ShapeShiftShaver/blob/608e906b371c4c9f79dd98fac5a5944d15531cdf/BasiliskII/src/adb.cpp#L393-L450). Its [Linux report](https://github.com/alollini/ShapeShiftShaver/blob/608e906b371c4c9f79dd98fac5a5944d15531cdf/docs/release-notes/r81.md) separates the inability to click from the DrawSprocket failure itself. Its size heuristic and ADB handler tracking have limited applicability to SheepStation's default USB mouse.
+
+**First test.** On OS 9.2.2 v02.28, use the same test app to raise a standard modal alert with and without InputSprocket ownership. Independently vary host capture. Verify the alert belongs to the foreground process. Click OK through the host pointer route, verify exactly one response and resumed game motion. Repeat while losing host focus. Require capture to remain released after focus loss. A background dialog must leave the foreground game alone. Record app state, button transitions and focused window. Keyboard dismissal is a control only.
+
+[SheepStation already releases capture on focus loss](https://github.com/khawkins98/SheepStation/blob/48d0daea7f97e2fa59265537356f2f5089b44d2c/SheepShaver/src/SDL/video_sdl3.cpp#L7714-L7736). The new condition is a guest modal while the host stays focused. Establish failure before changing capture policy.
+
+### 2. Check residual movement across capture changes and restarts
+
+[RetroBoot's pointer tests](https://github.com/amcchord/RetroBoot/blob/6f2d153497bd4474f0c62d276344552a29583242/presenter/tests/test_pointer.c#L201-L287) combine fractional deltas, multiple reports and device changes. Its three reviewed branch tips for [pointer speed](https://github.com/amcchord/RetroBoot/commit/efb56f44857eef92a467339c0f561d73febf7ab1), [display touch](https://github.com/amcchord/RetroBoot/commit/6132445774dea753a08d0fc71dd9e3597d5c656a) and [touch deployment](https://github.com/amcchord/RetroBoot/commit/02bf5b08e5a85d3cf39e771c5cded008f5f6e761) were each zero commits ahead of the default tip. [ClassicMac](https://github.com/amcchord/ClassicMac/blob/980eb68d488446e0c9ca05b80b48367bf3e62626/app/Tests/ClassicMacTests/RelativePointerMotionTests.swift) covers sign reversals. [Macxine](https://github.com/AgentiLoop/Macxine/blob/fcb4b71050f37d5d59f289f2a630f7bd3b9cddf0/Tests/MacClassicCoreTests/QuadraPointerTests.swift#L6-L42) tests plausible cursor geometry before initialization and after reset.
+
+SheepStation [already resets fractional motion on grab transitions](https://github.com/khawkins98/SheepStation/blob/48d0daea7f97e2fa59265537356f2f5089b44d2c/SheepShaver/src/SDL/video_sdl3.cpp#L4407-L4439). At unit scale, feed two half-pixel events in the same capture interval, then repeat across release and recapture. Expect one unit in the uninterrupted case, zero in the split case and one after a further half step. Repeat across same-PID guest restart and check for stale held buttons. Keep this separate from the existing long-motion click proposal.
+
+### 3. Check stale Guest Tools cleanup after warm restart
+
+[ClassicMac's revision-specific Tools test](https://github.com/amcchord/ClassicMac/blob/980eb68d488446e0c9ca05b80b48367bf3e62626/app/Tests/ClassicMacTests/MachineDownloadTests.swift#L1071-L1087) motivates a different local test. [SheepStation's cleanup](https://github.com/khawkins98/SheepStation/blob/48d0daea7f97e2fa59265537356f2f5089b44d2c/SheepStation/src-tauri/src/commands/optical.rs#L593-L644) already checks run ID and disc identity twice. In a mock drive, pause cleanup before the checked RPC. Change the run ID or replace the wizard disc with ordinary Guest Tools. Both cases must issue zero ejects. Unchanged wizard media should eject exactly once. No race has been reproduced.
+
+### Reviewed and deferred
+
+Both alollini PRs [#9](https://github.com/alollini/classic-mac-tools/pull/9) and [#10](https://github.com/alollini/classic-mac-tools/pull/10) merged on 26 December. Both threads had zero comments or reviews. The later [release update](https://github.com/alollini/classic-mac-tools/commit/48c3b3dc81336735d2bd1579ef8881d2d649d6c9) supersedes draft package versions. Borrow [seeded gestures followed by a second round trip](https://github.com/alollini/classic-mac-tools/blob/48c3b3dc81336735d2bd1579ef8881d2d649d6c9/ux-fixer/tests/labo.py#L108-L151) for the alert test. [SSSh](https://github.com/alollini/classic-mac-tools/blob/48c3b3dc81336735d2bd1579ef8881d2d649d6c9/commun/hote_web/contrat.h#L18-L41) needs client cooperation, whereas SheepSSL serves existing browsers. Its global cancellation operation would need explicit ownership rules before reuse.
+
+**Attribution.** alollini's classic-mac-tools has an MIT root license. ShapeShiftShaver's ADB file credits Christian Bauer and grants GPL-2.0-or-later. The lab probe lacks a file-level grant. Macxine (Todd Bruss) and ClassicMac (Austin McChord) have MIT root licenses. RetroBoot (Austin McChord) lists per-component terms and no repository-wide license. No code imports.

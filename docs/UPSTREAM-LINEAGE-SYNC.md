@@ -2,7 +2,7 @@
 
 > Looking for who to thank? See [`CREDITS.md`](../CREDITS.md). This page is the maintainers' research log.
 
-[December 26 wider review](dev/EMULATOR-RESEARCH-2026-12-25.md#wider-review-26-december) · [December 25 ecosystem inventory](#ecosystem-inventory-2026-12-25) · **2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
+[December 26 fork and compatibility review](dev/EMULATOR-RESEARCH-2026-12-26.md) · [December 26 wider review](dev/EMULATOR-RESEARCH-2026-12-25.md#wider-review-26-december) · [December 25 ecosystem inventory](#ecosystem-inventory-2026-12-25) · **2026-12-21** (landings synced through [RC3](https://github.com/khawkins98/SheepStation/tree/v1.0.0-rc.3)) · [RC3 landings](#landed-in-rc3-2026-12-18-to-2026-12-21) · [RC2 feature scan](#rc2-feature-scan-2026-12-18) · [Upstream changes](#upstream-changes-since-the-scan-2026-12-18) · [Branch audit](#branch-and-pull-request-audit-2026-12-18) · [Future investigations](#future-investigations)
 
 **Previous survey status:** 2026-12-15 (vertical lineage, watchlist rows, related-project registry, fork networks, and Mac OS 9 renaissance projects re-checked 2026-12-13; December 2026 landing log synced through `#115` on 2026-12-15)\
 **Previous survey base:** `c80270e2` (`origin/main`, post-Waves 1–5, Tier A–C `#99`–`#107`, live Seamless `#108`, `.AppleSoundInput` `#109`, opt-in webcam `'vdig'` `#110`, and Post-Wave-3 Phases 1–4 `#112`–`#115`)\
@@ -662,6 +662,16 @@ It did not exercise a live Japanese Finder or demonstrate data loss.
   the old check accepted a one-byte resource change. The new check rejected it and preserved
   the previous disk. An intact resource-only file survived import and export.
 
+### Fork and compatibility review (2026-12-26)
+
+[Review and decisions](dev/EMULATOR-RESEARCH-2026-12-26.md) · [Default tips and review depth](dev/emulator-inventory-2026-12-26.tsv)
+
+The nine-root scan added apikun/macemu. SheepStation already checks the relevant ExtFS
+component lengths. The review also traced the hot-insert and dynamic refresh proposals
+to their successor PRs and identified Hosted OpenGL frame checks and callback fixtures.
+The [33 additions](dev/EMULATOR-RESEARCH-2026-12-26.md#repository-list-for-the-next-sweep)
+include independent projects and source dependencies. No changes were imported.
+
 ### Ecosystem inventory (2026-12-25)
 
 At SheepStation `3665ef0c2`, we followed visible GitHub forks recursively from the five
@@ -838,7 +848,7 @@ producer/consumer contract, a falsifiable gate and exact provenance.
 
 For a single feature, use [Finding forks and prior work](FORK-ECOSYSTEM.md#finding-forks-and-prior-work).
 For an **ecosystem review**, cover the whole known set, even when only a few projects
-produce ideas. Start with the [latest repository list](dev/EMULATOR-RESEARCH-2026-12-25.md#repository-list-for-the-next-sweep).
+produce ideas. Start with the [latest repository list](dev/EMULATOR-RESEARCH-2026-12-26.md#repository-list-for-the-next-sweep).
 This extracts the starting names from the dated reports, survey, ledger and credits.
 
 ```bash
@@ -863,7 +873,7 @@ This extracts the starting names from the dated reports, survey, ledger and cred
   follow-ups and projects touching current SheepStation work.
 - **Account for every name.** Keep one dated report with source links, exact revisions,
   authors, licensing evidence and a local comparison for each lead. Group the names by
-  outcome as in the [coverage record](dev/EMULATOR-RESEARCH-2026-12-25.md#coverage-record).
+  outcome as in the [coverage record](dev/EMULATOR-RESEARCH-2026-12-26.md#coverage-record).
   Distinguish no relevant change after review from metadata only, pending and inaccessible.
   Reconcile the list against the previous one, explain omissions and update the latest
   report links here, in the survey and in the docs index. Keep credits for adopted work
