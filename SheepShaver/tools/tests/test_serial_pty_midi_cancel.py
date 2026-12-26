@@ -17,6 +17,11 @@ Covers:
 3. Explicit negative-control mutations against real extracted
    ``serial_unix.cpp`` source: ``wrong_dir``, ``no_tcflush``,
    ``no_quitting_reset``, ``no_drain_cancel``, and ``cross_port_cancel``.
+
+Implementation notes: ``extract_function()`` uses a simple brace counter and
+expects extracted methods not to contain unbalanced braces in comments or
+string literals; ``HARNESS_PREFIX`` mirrors the ``XSERDPort`` member layout
+from ``serial_unix.cpp``.
 """
 from __future__ import annotations
 
@@ -517,7 +522,7 @@ int main(int argc, char **argv) {
 
 
 class TestSerialPtyMidiCancel(unittest.TestCase):
-    def _build_and_run(self, td: str, name: str, extracted: str, run_arg: str | None = None, timeout: int = 20) -> subprocess.CompletedProcess[str]:
+    def _build_and_run(self, td: str, name: str, extracted: str, run_arg: str | None = None, timeout: int = 25) -> subprocess.CompletedProcess[str]:
         src = Path(td) / f"{name}.cpp"
         exe = Path(td) / name
         src.write_text(HARNESS_PREFIX + extracted + HARNESS_MAIN)
@@ -525,10 +530,32 @@ class TestSerialPtyMidiCancel(unittest.TestCase):
         if sys.platform == "darwin":
             cmd += ["-I", str(SRC_DIR / "Unix")]
         cmd += [str(src), "-o", str(exe)]
+        if sys.platform.startswith("linux"):
+            cmd += ["-lutil"]
         build = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         self.assertEqual(build.returncode, 0, f"{name} compile failed:\n{build.stderr}")
         run_cmd = [str(exe)] + ([run_arg] if run_arg else [])
         return subprocess.run(run_cmd, capture_output=True, text=True, timeout=timeout)
+
+    def _assert_mutant_fails(
+        self,
+        td: str,
+        name: str,
+        mutated: str,
+        expected_stderr_tokens: tuple[str, ...],
+        run_arg: str | None = None,
+        timeout: int = 25,
+    ) -> None:
+        try:
+            res = self._build_and_run(td, name, mutated, run_arg=run_arg, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            self.fail(f"{name} mutant timed out after {timeout}s instead of asserting cleanly:\n{stderr}")
+        self.assertNotEqual(res.returncode, 0, f"{name} mutant unexpectedly exited 0")
+        self.assertTrue(
+            any(tok in res.stderr for tok in expected_stderr_tokens),
+            f"{name} mutant failed without expected assertion token {expected_stderr_tokens!r}; stderr:\n{res.stderr}",
+        )
 
     def test_two_ptys_midi_pacing_direction_cancel_isolation_and_reopen(self) -> None:
         text = SOURCE.read_text()
@@ -546,26 +573,38 @@ class TestSerialPtyMidiCancel(unittest.TestCase):
                 1,
             )
             self.assertNotEqual(mut_dir, extracted)
-            res = self._build_and_run(td, "mut_dir", mut_dir, timeout=10)
-            self.assertNotEqual(res.returncode, 0, "wrong_dir mutant was not caught")
+            self._assert_mutant_fails(td, "mut_dir", mut_dir, ("A_PB_OUT + ioResult",))
 
-            # Mutant 2: skipping tcflush(fd, TCIFLUSH) leaks stale bytes before 0xF0 on reopen.
+            # Mutant 2: skipping tcflush(fd, TCIFLUSH) leaks stale bytes on the immediate
+            # post-cancel read (before reopen, since open() uses TCSAFLUSH).
             mut_flush = extracted.replace("tcflush(fd, TCIFLUSH);", "(void)0;", 1)
             self.assertNotEqual(mut_flush, extracted)
-            res = self._build_and_run(td, "mut_flush", mut_flush, timeout=10)
-            self.assertNotEqual(res.returncode, 0, "no_tcflush mutant was not caught")
+            self._assert_mutant_fails(
+                td,
+                "mut_flush",
+                mut_flush,
+                ("stale byte leaked past KillIO tcflush", "wait_busy(port_a, false, 1000)"),
+            )
 
             # Mutant 3: skipping quitting = false in open() breaks reopen after close().
             mut_quit = extracted.replace("\tquitting = false;\n", "\t// mutant: keep quitting=true\n", 1)
             self.assertNotEqual(mut_quit, extracted)
-            res = self._build_and_run(td, "mut_quit", mut_quit, timeout=10)
-            self.assertNotEqual(res.returncode, 0, "no_quitting_reset mutant was not caught")
+            self._assert_mutant_fails(
+                td,
+                "mut_quit",
+                mut_quit,
+                ("wait_busy(port_a, false, 1000)", "wait_flag(port_a.read_done"),
+            )
 
             # Mutant 4: skipping drain_cancel_pipe(false) aborts post-cancel read.
             mut_drain = extracted.replace("drain_cancel_pipe(false);", "(void)0;", 1)
             self.assertNotEqual(mut_drain, extracted)
-            res = self._build_and_run(td, "mut_drain", mut_drain, timeout=10)
-            self.assertNotEqual(res.returncode, 0, "no_drain_cancel mutant was not caught")
+            self._assert_mutant_fails(
+                td,
+                "mut_drain",
+                mut_drain,
+                ("wait_busy(port_a, false, 1000)", "wait_flag(port_a.read_done", "res == noErr"),
+            )
 
             # Mutant 5: cancelling Port A also signals Port B's input cancel pipe -> breaks port isolation.
             mut_cross = extracted.replace(
@@ -574,8 +613,13 @@ class TestSerialPtyMidiCancel(unittest.TestCase):
                 1,
             )
             self.assertNotEqual(mut_cross, extracted)
-            res = self._build_and_run(td, "mut_cross", mut_cross, run_arg="cross-port", timeout=10)
-            self.assertNotEqual(res.returncode, 0, "cross_port_cancel mutant was not caught")
+            self._assert_mutant_fails(
+                td,
+                "mut_cross",
+                mut_cross,
+                ("wait_flag(port_b.read_done", "Port B TX", "res == noErr"),
+                run_arg="cross-port",
+            )
 
 
 if __name__ == "__main__":

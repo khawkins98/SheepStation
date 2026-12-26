@@ -73,10 +73,12 @@ static void bnd_write(void *opaque, uint32_t addr, unsigned size, uint64_t v)
 	d->last_write_val = v;
 }
 
+#if defined(_STRUCT_ARM_THREAD_STATE64)
 static uint32_t enc_a64_mem(uint32_t baseop, unsigned rt, unsigned rn, unsigned rm)
 {
 	return baseop | (rm << 16) | (rn << 5) | rt;
 }
+#endif
 
 int main(int argc, char **argv)
 {
