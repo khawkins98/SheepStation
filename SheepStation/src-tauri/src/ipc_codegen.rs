@@ -711,7 +711,7 @@ mod codegen {
         CommandDef { name: "mcp_resume_control", args_ts: "{ vmId: string }", result_ts: "boolean" },
         CommandDef { name: "mcp_query_audit", args_ts: "{ clientId?: string | null; vmId?: string | null; limit?: number | null }", result_ts: "McpAuditEntry[]" },
         CommandDef { name: "mcp_clear_audit", args_ts: "void", result_ts: "void" },
-        CommandDef { name: "mcp_export_audit", args_ts: "{ path?: string | null; clientId?: string | null; vmId?: string | null }", result_ts: "string" },
+        CommandDef { name: "mcp_export_audit", args_ts: "{ clientId?: string | null; vmId?: string | null }", result_ts: "boolean" },
         CommandDef { name: "ui_acceptance_identity", args_ts: "void", result_ts: "UiAcceptanceIdentity" },
         CommandDef { name: "ui_test_send_sdl3_pointer", args_ts: "{ id: string; x: number; y: number }", result_ts: "void" },
         CommandDef { name: "ui_test_send_sdl3_button", args_ts: "{ id: string; button: number; down: boolean }", result_ts: "void" },

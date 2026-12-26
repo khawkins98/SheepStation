@@ -21,14 +21,15 @@ use sheepstation_core::mcp::tools::{
     JSONRPC_METHOD_NOT_FOUND, MCP_ERR_INTERNAL,
 };
 use sheepstation_core::mcp::McpRuntime;
-use sheepstation_core::rpc_client::{GuestAgentReply, GuestAgentRequest};
+use sheepstation_core::rpc_client::{ConsoleEvent, GuestAgentReply, GuestAgentRequest};
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
 use std::process::{self, Child, Command};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,28 +41,92 @@ struct HeadlessBackend {
     session_id: u64,
     epoch: AtomicU64,
     frame_tracker: RpcFrameTracker,
-    child: Mutex<Option<Child>>,
+    child: Option<LaunchGroup>,
+    observing: AtomicBool,
 }
 
-impl HeadlessBackend {
-    fn child_alive(&self) -> bool {
-        let Ok(mut guard) = self.child.lock() else {
-            return true;
-        };
-        if let Some(ref mut ch) = *guard {
-            return ch.try_wait().ok().flatten().is_none();
+// Only --launch creates an owned group. Keep its leader unreaped until
+// teardown so the numeric group ID cannot be recycled under us.
+struct LaunchGroup(Child);
+
+impl LaunchGroup {
+    fn alive(&self) -> bool {
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID, self.0.id(), &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            ) == 0 && info.si_pid() == 0
         }
-        true
     }
 }
 
-impl Drop for HeadlessBackend {
+impl Drop for LaunchGroup {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(ref mut ch) = *guard {
-                let _ = ch.kill();
-                let _ = ch.wait();
+        let pgid = self.0.id() as libc::pid_t;
+        if pgid > 1 {
+            unsafe { libc::kill(-pgid, libc::SIGKILL); }
+        }
+        let _ = self.0.wait();
+    }
+}
+
+impl HeadlessBackend {
+    fn require_observer(&self) -> Result<(), ToolError> {
+        if self.observing.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(ToolError::stale("stale-session", "User input observer unavailable"))
+        }
+    }
+}
+
+struct InputObserver {
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+    runtime: Arc<McpRuntime>,
+}
+
+impl InputObserver {
+    fn start(runtime: Arc<McpRuntime>, backend: Arc<HeadlessBackend>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let rt = runtime.clone();
+        // A caller-owned VM may publish its discovery file after we start.
+        let worker = thread::spawn(move || {
+            while !stopping.load(Ordering::Acquire) {
+                if let Ok(mut rpc) = connect_vm_rpc(&backend.vm_dir) {
+                    if rpc.subscribe_events().is_ok() {
+                        rpc.set_read_timeout(Some(Duration::from_millis(200)));
+                        backend.observing.store(true, Ordering::Release);
+                        while !stopping.load(Ordering::Acquire) {
+                            match rpc.read_event_or_timeout() {
+                                Ok(Some(ConsoleEvent::UserInputObserved { .. })) => {
+                                    rt.on_user_input(&backend.vm_id, Some("User input observed"));
+                                }
+                                Ok(_) => {}
+                                Err(_) => break,
+                            }
+                        }
+                        backend.observing.store(false, Ordering::Release);
+                        rt.on_user_input(&backend.vm_id, Some("User input observer stopped"));
+                    }
+                }
+                if !stopping.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(200));
+                }
             }
+        });
+        Self { stop, worker: Some(worker), runtime }
+    }
+}
+
+impl Drop for InputObserver {
+    fn drop(&mut self) {
+        self.runtime.shutdown();
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -75,7 +140,7 @@ impl McpBackend for HeadlessBackend {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params(format!("Unknown Mac '{vm_id}'")));
         }
-        let running = self.child_alive()
+        let running = self.child.as_ref().is_none_or(LaunchGroup::alive)
             && (self.vm_dir.join("rpc_socket").exists() || self.vm_dir.join("rpc.sock").exists());
         Ok(MacSummary {
             vm_id: self.vm_id.clone(),
@@ -144,6 +209,7 @@ impl McpBackend for HeadlessBackend {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params("Unknown Mac"));
         }
+        self.require_observer()?;
         input_pointer_for_dir(&self.vm_dir, x, y)
     }
 
@@ -151,12 +217,18 @@ impl McpBackend for HeadlessBackend {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params("Unknown Mac"));
         }
+        if down {
+            self.require_observer()?;
+        }
         input_button_for_dir(&self.vm_dir, button, down)
     }
 
     fn input_key(&self, vm_id: &str, mac_keycode: i32, down: bool) -> Result<(), ToolError> {
         if vm_id != self.vm_id {
             return Err(ToolError::invalid_params("Unknown Mac"));
+        }
+        if down {
+            self.require_observer()?;
         }
         input_key_for_dir(&self.vm_dir, mac_keycode, down)
     }
@@ -366,7 +438,7 @@ fn run() -> Result<(), String> {
         PathBuf::from(format!("/tmp/ss-mcp-headless-{}", process::id()))
     });
 
-    let mut child: Option<Child> = None;
+    let mut child = None;
     let mut guest_agent_armed = env::var("NS_GUEST_AGENT_ARM").is_ok_and(|v| v == "1")
         && env::var("NS_GUEST_AGENT_NONCE").is_ok_and(|n| is_valid_guest_agent_nonce(&n));
     if let Some(exe) = launch_exe {
@@ -378,7 +450,7 @@ fn run() -> Result<(), String> {
         let spawned = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn '{exe}': {e}"))?;
-        child = Some(spawned);
+        child = Some(LaunchGroup(spawned));
 
         let deadline = Instant::now() + Duration::from_secs(15);
         while !vm_dir.join("rpc_socket").exists()
@@ -389,7 +461,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let runtime = McpRuntime::open(&state_dir)?;
+    let runtime = Arc::new(McpRuntime::open(&state_dir)?);
     let backend = Arc::new(HeadlessBackend {
         vm_id: vm_id.clone(),
         vm_name,
@@ -398,7 +470,8 @@ fn run() -> Result<(), String> {
         session_id: u64::from(process::id()),
         epoch: AtomicU64::new(1),
         frame_tracker: RpcFrameTracker::default(),
-        child: Mutex::new(child),
+        child,
+        observing: AtomicBool::new(false),
     });
     runtime.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
 
@@ -414,6 +487,7 @@ fn run() -> Result<(), String> {
         }
     }
 
+    let observer = InputObserver::start(runtime.clone(), backend.clone());
     if socket_mode {
         runtime.sync_listener(true)?;
         let (_, sock_path) = runtime.endpoint_info()?;
@@ -429,7 +503,6 @@ fn run() -> Result<(), String> {
         );
         let mut line = String::new();
         let _ = io::stdin().read_line(&mut line);
-        runtime.shutdown();
     } else {
         let auth_client = runtime
             .clients
@@ -546,6 +619,7 @@ fn run() -> Result<(), String> {
         }
     }
 
+    drop(observer);
     if owned_tmp {
         let _ = std::fs::remove_dir_all(&state_dir);
     }
@@ -559,7 +633,7 @@ fn build_launch_command(
     arm_agent: bool,
 ) -> Result<(Command, bool), String> {
     let mut cmd = Command::new(exe);
-    cmd.args(launch_args);
+    cmd.process_group(0).args(launch_args);
     cmd.env("NS_CONSOLE_OWNER_PID", process::id().to_string());
     if env::var_os("NS_RPC_DISCOVERY_FILE").is_none() {
         cmd.env("NS_RPC_DISCOVERY_FILE", vm_dir.join("rpc_socket"));
@@ -588,6 +662,79 @@ fn main() {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn launch_group_owns_and_reaps_only_its_child() {
+        let (mut cmd, _) = build_launch_command(
+            "/bin/sleep", &["30".into()], Path::new("/tmp"), false,
+        ).unwrap();
+        let group = LaunchGroup(cmd.spawn().unwrap());
+        let pid = group.0.id() as libc::pid_t;
+        assert!(group.alive());
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+        drop(group);
+        assert_eq!(unsafe { libc::getpgid(pid) }, -1);
+    }
+
+    #[test]
+    fn observer_subscribes_and_pauses_on_physical_input() {
+        use sheepstation_core::rpc_client::{
+            METHOD_SUBSCRIBE_EVENTS, RPC_MESSAGE_ACK, RPC_MESSAGE_END,
+            RPC_MESSAGE_REPLY, RPC_MESSAGE_START, RPC_TYPE_STRING,
+        };
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+        let dir = PathBuf::from(format!("/tmp/ss-observer-{}", process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let sock = dir.join("rpc.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        std::fs::write(dir.join("rpc_socket"), sock.to_str().unwrap()).unwrap();
+        let runtime = Arc::new(McpRuntime::open(&dir.join("mcp")).unwrap());
+        runtime.control.acquire_for_tool("vm", "c", "Client", true).unwrap();
+        let backend = Arc::new(HeadlessBackend {
+            vm_id: "vm".into(), vm_name: "Mac".into(), vm_dir: dir.clone(),
+            guest_agent_armed: false, session_id: 1, epoch: AtomicU64::new(1),
+            frame_tracker: RpcFrameTracker::default(), child: None,
+            observing: AtomicBool::new(false),
+        });
+        assert!(backend.require_observer().is_err());
+        let observer = InputObserver::start(runtime.clone(), backend.clone());
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut peer = loop {
+            match listener.accept() {
+                Ok((peer, _)) => break peer,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("No event subscriber: {err}"),
+            }
+        };
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        for word in [RPC_MESSAGE_START, METHOD_SUBSCRIBE_EVENTS, RPC_MESSAGE_END] {
+            let mut buf = [0; 4];
+            peer.read_exact(&mut buf).unwrap();
+            assert_eq!(i32::from_be_bytes(buf), word);
+        }
+        let event = br#"{"event":"user_input_observed","seq":1,"kind":"mouse"}"#;
+        for word in [RPC_MESSAGE_ACK, RPC_MESSAGE_REPLY, RPC_TYPE_STRING, event.len() as i32] {
+            peer.write_all(&word.to_be_bytes()).unwrap();
+        }
+        peer.write_all(event).unwrap();
+        for word in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+            peer.write_all(&word.to_be_bytes()).unwrap();
+        }
+        for _ in 0..200 {
+            if runtime.control.is_paused_by_user("vm") { break; }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(runtime.control.is_paused_by_user("vm"));
+        backend.require_observer().unwrap();
+        drop(observer);
+        assert!(backend.require_observer().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn launch_command_arms_ui_introspection_env_vars() {

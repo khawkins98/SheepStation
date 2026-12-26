@@ -9451,6 +9451,12 @@ mod tests {
             })
             .unwrap();
 
+            let (client, _) = state.mcp.clients.pair_client("Client").unwrap();
+            state.mcp.clients.record_decision(
+                &client.client_id, vm_id, crate::mcp::McpCapability::ObserveUi,
+                crate::mcp::ConsentDecision::AllowAlways,
+            ).unwrap();
+
             // Launch in-flight blocks both restore_vm_backup_for_state and delete_vm_for_state.
             let launch_guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
             assert!(restore_vm_backup_for_state(vm_id, "b1", &state)
@@ -9461,8 +9467,10 @@ mod tests {
                 .contains("startup"));
             drop(launch_guard);
 
+            assert!(state.mcp.clients.list_clients()[0].grants.contains_key(vm_id));
             // delete_vm_for_state deletes the stopped profile cleanly without holding running.
             delete_vm_for_state(vm_id, &state).expect("delete stopped profile");
+            assert!(!state.mcp.clients.list_clients()[0].grants.contains_key(vm_id));
             assert!(state.running.try_lock().is_ok());
             assert!(vm::get_profile(vm_id).is_err());
         });

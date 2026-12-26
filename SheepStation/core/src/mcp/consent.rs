@@ -259,6 +259,7 @@ impl ConsentBroker {
         vm_id: &str,
         vm_name: &str,
         capability: McpCapability,
+        disconnected: &dyn Fn() -> bool,
     ) -> Result<ConsentDecision, String> {
         let key = PromptKey {
             client_id: client_id.to_string(),
@@ -324,6 +325,10 @@ impl ConsentBroker {
                 .lock()
                 .map_err(|_| "Consent entry lock poisoned".to_string())?;
             loop {
+                // Only retire this waiter. Another connection can share its prompt.
+                if disconnected() {
+                    break Err("client-disconnected".to_string());
+                }
                 if entry.cancelled {
                     break Err("consent-cancelled".to_string());
                 }
@@ -334,13 +339,10 @@ impl ConsentBroker {
                 if now >= deadline {
                     break Err("consent-timeout".to_string());
                 }
-                let (next_entry, wait_res) = cvar
-                    .wait_timeout(entry, deadline - now)
+                let (next_entry, _) = cvar
+                    .wait_timeout(entry, (deadline - now).min(Duration::from_millis(50)))
                     .map_err(|_| "Consent condvar wait failed".to_string())?;
                 entry = next_entry;
-                if wait_res.timed_out() && entry.decision.is_none() && !entry.cancelled {
-                    break Err("consent-timeout".to_string());
-                }
             }
         };
 
@@ -452,7 +454,7 @@ mod tests {
         let b1 = Arc::clone(&broker);
         let b2 = Arc::clone(&broker);
         let h1 = std::thread::spawn(move || {
-            b1.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ShareScreen)
+            b1.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ShareScreen, &|| false)
         });
         // Wait until prompt appears.
         for _ in 0..50 {
@@ -466,7 +468,7 @@ mod tests {
         let req_id = pending[0].request_id.clone();
 
         let h2 = std::thread::spawn(move || {
-            b2.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ShareScreen)
+            b2.request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ShareScreen, &|| false)
         });
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(broker.pending_prompts().len(), 1);
@@ -478,10 +480,21 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_retires_waiter_before_consent_deadline() {
+        let broker = ConsentBroker::new(Duration::from_secs(2));
+        let polls = std::cell::Cell::new(0);
+        let result = broker.request_and_wait("c", "Client", "vm", "Mac",
+            McpCapability::ControlInput, &|| polls.replace(1) == 1);
+        assert_eq!(result.unwrap_err(), "client-disconnected");
+        assert!(broker.pending_prompts().is_empty());
+        assert!(broker.respond("consent-1", ConsentDecision::AllowAlways).is_err());
+    }
+
+    #[test]
     fn timeout_fails_closed() {
         let broker = ConsentBroker::new(Duration::from_millis(30));
         let err = broker
-            .request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ControlInput)
+            .request_and_wait("c1", "Client", "mac1", "Mac 1", McpCapability::ControlInput, &|| false)
             .unwrap_err();
         assert_eq!(err, "consent-timeout");
     }

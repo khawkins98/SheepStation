@@ -14,7 +14,7 @@ export function renderMacAutomationPage(
   const runningNotice = running && enabled
     ? `<div class="setup-callout" role="status" data-mcp-running-notice>
          <strong>Host-side MCP tools are active immediately.</strong>
-         <p>Guest Agent actions (C2) require restarting this Mac before they become active, because agent arming is set at startup.</p>
+         <p>If you just enabled automation, use Shut Down and Start to activate Guest Agent actions (C2).</p>
        </div>`
     : "";
 
