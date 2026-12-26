@@ -171,11 +171,11 @@ class ResourceIdentityRoundTripTest(unittest.TestCase):
 
         # Negative controls: truncated MacBinary fork payload and bad CRC are refused.
         rsrc_end = 128 + ((len(data_fork) + 127) // 128) * 128 + len(rsrc_fork)
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, "truncated"):
             guest_tools.macbinary_forks(blob[:rsrc_end - 1])
         corrupt_crc = bytearray(blob)
         corrupt_crc[73] ^= 0x04  # flip kHasCustomIcon without updating CRC
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, "CRC"):
             guest_tools.release_macbinary("install-certificate", bytes(corrupt_crc))
 
     def test_icon_flags_require_exact_type_and_id_not_id_alone(self) -> None:

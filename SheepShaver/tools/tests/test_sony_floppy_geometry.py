@@ -424,7 +424,10 @@ int main(int argc, char **argv) {
         assert(do_control(1, 6) == wPrErr); // format refused on write-protected floppy
         std::printf("READONLY_OK\n");
     } else if (mode == "eject_remount") {
-        // Access once so dsDiskInPlace transitions 1 -> 2.
+        // Format the writable disposable image once, then access it so
+        // dsDiskInPlace transitions 1 -> 2.
+        assert(do_control(1, 6) == noErr);
+        assert(g_floppy.format_calls == 1);
         assert(do_prime(1, aRdCmd, 0, 512) == noErr);
         assert(do_status(1, 8) == noErr);
         assert(ReadMacInt8(kPB + csParam + dsDiskInPlace) == 2);
@@ -593,33 +596,39 @@ class SonyFloppyGeometryTest(unittest.TestCase):
                 "if (!prime_range_ok(position, length, limit))",
                 "if (false)",
                 ("report", "1440"),
+                lambda r: r.returncode == 0 and "WRITE_PAST_ADV err=0 grew=1" in r.stdout,
             ),
             (
                 "drop-readonly-guard",
                 "if (info->read_only)\n\t\t\treturn set_dsk_err(wPrErr);",
                 "if (false)\n\t\t\treturn set_dsk_err(wPrErr);",
                 ("readonly", "1440"),
+                lambda r: r.returncode != 0,
             ),
             (
                 "drop-eject-offline-flag",
                 "WriteMacInt8(info->status + dsDiskInPlace, 0);",
                 "/* mutant: keep disk marked in place */",
                 ("eject_remount", "1440"),
+                lambda r: r.returncode != 0,
             ),
             (
                 "drop-mount-writeprot-refresh",
                 "info->read_only = SysIsReadOnly(info->fh);",
                 "/* mutant: keep stale read_only */",
                 ("readonly", "1440"),
+                lambda r: r.returncode != 0,
             ),
         ]
-        for label, old, new, args in mutations:
+        for label, old, new, args, is_killed in mutations:
             with self.subTest(mutant=label):
                 self.assertEqual(self.sony_src.count(old), 1, f"anchor not unique for {label}")
                 mut_exe = _compile_sony(self.workdir, self.sony_src.replace(old, new, 1), name=f"mut_{label.replace('-', '_')}")
                 res = self._run(*args, exe=mut_exe)
-                killed = (res.returncode != 0) or ("WRITE_PAST_ADV err=-50 grew=0" not in res.stdout)
-                self.assertTrue(killed, f"mutant {label} survived:\n{res.stdout}\n{res.stderr}")
+                self.assertTrue(
+                    is_killed(res),
+                    f"mutant {label} survived (rc={res.returncode}):\n{res.stdout}\n{res.stderr}",
+                )
 
 
 if __name__ == "__main__":

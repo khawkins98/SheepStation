@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -146,13 +148,15 @@ class RezDepfileContractTest(unittest.TestCase):
                 path.write_text(new_text, encoding="utf-8")
                 os.utime(path, (edit_t, edit_t))
 
+            py = shlex.quote(sys.executable)
+
             # --- Negative control: top-level .r dependency only (no depfile) ---
             no_dep_log = root / "nodep.log"
             no_dep_out = root / "nodep.rsrc"
             mk_nodep = root / "Makefile.nodep"
             mk_nodep.write_text(
                 f"{no_dep_out}: {top}\n"
-                f"\t@python3 {fake_rez} {top} {no_dep_out} {no_dep_log}\n",
+                f"\t@{py} {fake_rez} {top} {no_dep_out} {no_dep_log}\n",
                 encoding="utf-8",
             )
             self.assertEqual(run_make(mk_nodep).returncode, 0)
@@ -171,7 +175,7 @@ class RezDepfileContractTest(unittest.TestCase):
             mk_dep.write_text(
                 f"all: {dep_out}\n"
                 f"{dep_out}: {top}\n"
-                f"\t@python3 {fake_rez} {top} {dep_out} {dep_log} {dep_file}\n"
+                f"\t@{py} {fake_rez} {top} {dep_out} {dep_log} {dep_file}\n"
                 f"-include {dep_file}\n",
                 encoding="utf-8",
             )
