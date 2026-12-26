@@ -1,0 +1,8 @@
+{
+  "identifier": "runs",
+  "description": "Host Runs diagnostics window capabilities",
+  "windows": ["runs"],
+  "permissions": [
+    "core:default"
+  ]
+}

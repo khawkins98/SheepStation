@@ -51,9 +51,9 @@ import { store } from "../state/app-store.ts";
 import {
   bringLibraryWindowToFront,
   closeSoftwareCancellation,
-  renderStorageBusy,
   saveDiscTitle,
   setStorageBusyLabel,
+  suspendStorageBusy,
   withSoftwareProgress,
   withStorageBusy,
 } from "../state/ui-helpers.ts";
@@ -338,21 +338,11 @@ export async function resolveWritablePersistenceForAttach(
   if (!needsWritablePersistencePrompt(status, incomingPath)) {
     return { action: "attach", sessionOnly: false };
   }
-  const savedBusy = duringBusy ? store.storageBusy : null;
-  if (savedBusy) {
-    store.storageBusy = null;
-    const overlay = document.getElementById("storage-busy");
-    overlay?.remove();
-  }
-  try {
-    const choice = await showWritablePersistenceModal(volumeLabel, opener?.isConnected ? opener : null);
-    return writablePersistencePlan(choice);
-  } finally {
-    if (savedBusy) {
-      store.storageBusy = savedBusy;
-      renderStorageBusy();
-    }
-  }
+  const choice = duringBusy
+    ? await suspendStorageBusy(() =>
+        showWritablePersistenceModal(volumeLabel, opener?.isConnected ? opener : null))
+    : await showWritablePersistenceModal(volumeLabel, opener?.isConnected ? opener : null);
+  return writablePersistencePlan(choice);
 }
 
 export function showShortenNamesModal(

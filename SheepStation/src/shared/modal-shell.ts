@@ -50,6 +50,8 @@ export interface ModalShell<T> {
    *  Configuration window re-renders underneath and ids are not unique across a dialog and the
    *  page it covers. */
   query<E extends Element>(selector: string): E | null;
+  /** Look up all matching elements inside this dialog only. */
+  queryAll<E extends Element>(selector: string): E[];
   /** Finish with a decision the dialog itself reached. Always allowed through the busy gate. */
   resolveWith(value: T): void;
   /** Dismiss with `cancelValue`. Blocked while a storage operation is in flight. */
@@ -72,10 +74,16 @@ export interface ModalShell<T> {
 export interface ModalShellOptions<T> {
   /** Element id, so a second open replaces the first rather than stacking two overlays. */
   id: string;
-  /** Heading text. Plain text; it is escaped here. */
-  title: string;
+  /** Heading text. Plain text; it is escaped here. Optional when `customPanel` supplies its own heading. */
+  title?: string;
   /** Panel body innerHTML. The caller escapes anything interpolated into it. */
   body: string;
+  /** Extra class on `.modal-overlay`, for dialog families with bespoke backdrop/animation rules. */
+  overlayClass?: string;
+  /** Custom `aria-labelledby` target id; defaults to `${id}-title`. */
+  titleId?: string;
+  /** When true, `body` renders directly inside the overlay instead of the standard `.modal-panel` chrome. */
+  customPanel?: boolean;
   /** Extra class on `.modal-panel`, for per-dialog width or layout. */
   panelClass?: string;
   /** Extra class on `.modal-panel__body`, for a dialog whose body is itself the content (FAQ). */
@@ -211,31 +219,35 @@ export function openModal<T>(options: ModalShellOptions<T>): Promise<T> {
     // Measured: this is exactly what happened to the hand-over dialog. render() solves the same
     // problem the same way for its own focus restore; this mirrors that convention.
     const opener = rememberOpener(options.opener);
-    const titleId = `${options.id}-title`;
+    const titleId = options.titleId ?? `${options.id}-title`;
 
     const overlay = document.createElement("div");
     overlay.id = options.id;
-    overlay.className = "modal-overlay";
+    overlay.className = options.overlayClass ? `modal-overlay ${options.overlayClass}` : "modal-overlay";
     for (const [name, value] of dialogAriaAttributes({
       role: options.role,
       titleId,
       describedBy: options.describedBy,
     })) overlay.setAttribute(name, value);
-    overlay.innerHTML = `
-      <div class="modal-panel${options.panelClass ? ` ${options.panelClass}` : ""}">
-        <div class="modal-panel__header">
-          <h2 id="${titleId}">${escapeHtml(options.title)}</h2>
-          <button class="btn-link modal-panel__close" data-modal="close" aria-label="Close">✕</button>
-        </div>
-        <div class="modal-panel__body${options.bodyClass ? ` ${options.bodyClass}` : ""}">${options.body}</div>
-      </div>`;
-    // Keep a dialog's final decisions visible while its explanation/fields scroll. At the
-    // default Library height the graphics choices otherwise hide Start Mac below the fold.
-    // Only the trailing, direct action group is a footer; nested groups remain body content.
-    const body = overlay.querySelector<HTMLElement>(".modal-panel__body")!;
-    const actions = body.lastElementChild;
-    if (actions?.classList.contains("modal-panel__actions")) {
-      body.parentElement!.appendChild(actions);
+    if (options.customPanel) {
+      overlay.innerHTML = options.body;
+    } else {
+      overlay.innerHTML = `
+        <div class="modal-panel${options.panelClass ? ` ${options.panelClass}` : ""}">
+          <div class="modal-panel__header">
+            <h2 id="${titleId}">${escapeHtml(options.title ?? "")}</h2>
+            <button class="btn-link modal-panel__close" data-modal="close" aria-label="Close">✕</button>
+          </div>
+          <div class="modal-panel__body${options.bodyClass ? ` ${options.bodyClass}` : ""}">${options.body}</div>
+        </div>`;
+      // Keep a dialog's final decisions visible while its explanation/fields scroll. At the
+      // default Library height the graphics choices otherwise hide Start Mac below the fold.
+      // Only the trailing, direct action group is a footer; nested groups remain body content.
+      const body = overlay.querySelector<HTMLElement>(".modal-panel__body")!;
+      const actions = body.lastElementChild;
+      if (actions?.classList.contains("modal-panel__actions")) {
+        body.parentElement!.appendChild(actions);
+      }
     }
     document.body.appendChild(overlay);
 
@@ -254,6 +266,7 @@ export function openModal<T>(options: ModalShellOptions<T>): Promise<T> {
 
     const shell: ModalShell<T> = {
       query: <E extends Element>(selector: string) => overlay.querySelector<E>(selector),
+      queryAll: <E extends Element>(selector: string) => [...overlay.querySelectorAll<E>(selector)],
       resolveWith: (value: T) => {
         attemptModalClose("programmatic", options.busy(), () => dismiss(value));
       },

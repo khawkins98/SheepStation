@@ -195,4 +195,14 @@ describe("sdl3 console helpers", () => {
       fullscreen: true,
     });
   });
+
+  it("tracks consoleActivityPollBusy and consoleActivityHoldUntil per VM and cleans both on exit", () => {
+    expect(consoleControllerTs).toContain("store.consoleActivityPollBusy.has(vmId)");
+    expect(consoleControllerTs).toContain("store.consoleActivityPollBusy.add(vmId)");
+    expect(consoleControllerTs).toContain("store.consoleActivityPollBusy.delete(vmId)");
+    expect(consoleControllerTs).toContain("store.consoleActivityHoldUntil.set(key,");
+    expect(consoleControllerTs).toContain("store.consoleActivityHoldUntil.get(key)");
+    expect(libraryActionsTs).toContain("store.consoleActivityPollBusy.delete(id)");
+    expect(libraryActionsTs).toContain("store.consoleActivityHoldUntil.delete(`${id}:${kind}`)");
+  });
 });

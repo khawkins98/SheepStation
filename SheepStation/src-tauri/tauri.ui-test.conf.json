@@ -3,7 +3,13 @@
     "withGlobalTauri": true,
     "security": {
       "capabilities": [
-        "default",
+        "main",
+        "setup-assistant",
+        "app-settings",
+        "configuration",
+        "inspector",
+        "runs",
+        "help",
         {
           "identifier": "ui-test-webdriver",
           "description": "Test-feature-only WebDriver commands for the isolated UI acceptance build",

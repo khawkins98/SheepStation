@@ -316,4 +316,19 @@ describe("Running panel Work Disk poll presentation", () => {
     expect(poll).toMatch(/\}, \(\) => void store\.hooks\.syncMacMenu\(\)\);\s*\} else \{\s*store\.requestRender\(\);/);
     expect(libraryActionsTs).toContain('if (kind === "work-disk") store.openWorkDiskMenu = { vmId, html, refresh };');
   });
+
+  it("unifies closeActiveContextMenu and cancels pending 0ms click timers across openContextMenu and showVmActionsMenu", () => {
+    const openStart = libraryActionsTs.indexOf("export function openContextMenu(");
+    const openBody = libraryActionsTs.slice(openStart, libraryActionsTs.indexOf("export function showDeviceMenu(", openStart));
+    expect(openBody).toContain("store.closeActiveContextMenu?.(false);");
+    expect(openBody).toContain("clearTimeout(armDismissTimer);");
+    expect(openBody).toContain("store.closeActiveContextMenu = closeMenu;");
+
+    const vmStart = libraryActionsTs.indexOf("export function showVmActionsMenu(");
+    const vmBody = libraryActionsTs.slice(vmStart, libraryActionsTs.indexOf("export async function selectLibraryMacWithoutBoot(", vmStart));
+    expect(vmBody).toContain("if (store.closeActiveContextMenu) store.closeActiveContextMenu(false);");
+    expect(vmBody).toContain("clearTimeout(armDismissTimer);");
+    expect(vmBody).toContain("store.closeActiveContextMenu = closeMenu;");
+    expect(libraryActionsTs).not.toContain("closeActiveVmActionsMenu");
+  });
 });

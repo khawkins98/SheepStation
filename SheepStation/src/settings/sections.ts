@@ -860,8 +860,8 @@ export function renderSettingsSectionContent(
               : "Finish installing Mac OS, choose Special → Shut Down inside Mac OS, then choose Finish Installation… below.";
           const systemPage = `
             <div class="setup-callout success" role="status">
-              <strong>${stateTitle}</strong>
-              <p>${stateDetail}</p>
+              <strong>${escapeHtml(stateTitle)}</strong>
+              <p>${escapeHtml(stateDetail)}</p>
               ${installPhase !== "installed" && installPhase !== "pending" && installPhase !== "failed" && !isRunning
                 ? `<button class="btn btn-primary btn-sm" data-action="mark-installed" data-id="${escapeAttr(vm.id)}">Finish Installation…</button>`
                 : ""}

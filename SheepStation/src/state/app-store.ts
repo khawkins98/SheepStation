@@ -128,6 +128,10 @@ export interface StorageBusyState {
   cancelling?: boolean;
 }
 
+export interface StorageBusyEntry extends StorageBusyState {
+  token: symbol;
+}
+
 export interface ConsoleDeviceCounters {
   systemReads: number;
   systemWrites: number;
@@ -211,6 +215,8 @@ export class AppStore {
   readonly sdl3GuestScreens = new GuestScreenObservations();
   readonly sdl3FrontAppInFlight = new Map<string, symbol>();
   readonly sdl3ClosePendingVms = new Set<string>();
+  readonly sdl3CloseQueue: string[] = [];
+  sdl3CloseDrainActive = false;
   readonly sdl3GuestToolsStatusPending = new Set<string>();
   readonly sdl3WritableVolumesPending = new Set<string>();
   readonly forgottenConsoleWindowStates = new Set<string>();
@@ -224,13 +230,9 @@ export class AppStore {
     active: boolean;
     writing: boolean;
   }>();
-  consoleActivityPollBusy = false;
+  readonly consoleActivityPollBusy = new Set<string>();
   readonly consoleFrontAppByVm = new Map<string, string | null>();
-  readonly consoleActivityHoldUntil: Record<"system" | "exchange" | "optical", number> = {
-    system: 0,
-    exchange: 0,
-    optical: 0,
-  };
+  readonly consoleActivityHoldUntil = new Map<string, number>();
 
   isAssistantWindow = false;
   assistantCloseAuthorized = false;
@@ -276,12 +278,14 @@ export class AppStore {
   wizardError = "";
   focusWizardHeading = false;
   pendingFocusSelector = "";
-  closeActiveVmActionsMenu: ((restoreFocus: boolean) => void) | null = null;
+  closeActiveContextMenu: ((restoreFocus: boolean) => void) | null = null;
   wizardState: WizardFormState = createDefaultWizardState();
 
   errorBanner: string | null = null;
   errorBannerVmId: string | null = null;
   libraryLoadError: string | null = null;
+  readonly storageBusyStack: StorageBusyEntry[] = [];
+  storageBusySuspendedCount = 0;
   storageBusy: StorageBusyState | null = null;
   emulatorUnavailable = false;
   engineStatus: EmulatorStatus | null = null;

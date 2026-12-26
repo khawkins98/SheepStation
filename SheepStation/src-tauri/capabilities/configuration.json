@@ -1,0 +1,13 @@
+{
+  "identifier": "configuration",
+  "description": "Per-Mac Settings window capabilities",
+  "windows": ["configuration-*"],
+  "permissions": [
+    "core:default",
+    "shell:allow-open",
+    "dialog:allow-open",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:window:allow-set-title"
+  ]
+}

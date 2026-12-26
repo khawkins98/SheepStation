@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { open as openExternal } from "@tauri-apps/plugin-shell";
 import { renderSheepAppsEntry, type DiskService } from "../settings/guest-services.ts";
-import { catalogResolutionOutcome, type CatalogResolution } from "../shared/catalog-outcome.ts";
+import { catalogResolutionOutcome, parseSafeExternalUrl, type CatalogResolution } from "../shared/catalog-outcome.ts";
 import {
   CLASSIC_SOFTWARE_ADDONS_NOTE,
   CLASSIC_SOFTWARE_INSERTED_TOAST,
@@ -453,7 +453,12 @@ export async function showCatalogModal(
       btn.addEventListener("click", () => {
         const entry = classicGroups.linkOuts.find((candidate) => candidate.id === btn.dataset.entryId);
         if (!entry?.url) return;
-        void openExternal(entry.url)
+        const safeUrl = parseSafeExternalUrl(entry.url);
+        if (!safeUrl) {
+          showToast("Could not open this page: unsupported link address.", "error");
+          return;
+        }
+        void openExternal(safeUrl)
           .then(() => showToast(`Opened "${entry.title}" in your browser.`, "info"))
           .catch((err) => showToast(`Could not open this page: ${errorMessage(err)}`, "error"));
       });
@@ -615,7 +620,11 @@ export async function resolveCatalogEntry(
       if (import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1") {
         window.dispatchEvent(new Event("ns-ui-test-linkout-noncancellable"));
       }
-      await openExternal(outcome.url);
+      const safeUrl = parseSafeExternalUrl(outcome.url);
+      if (!safeUrl) {
+        throw new Error("Unsupported link address. Only http and https links can be opened.");
+      }
+      await openExternal(safeUrl);
       body.innerHTML = `
         <div class="catalog-linkout">
           <p><strong>${escapeHtml(entry.title)}'s page is open in your browser.</strong></p>

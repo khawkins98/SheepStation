@@ -1289,4 +1289,16 @@ describe("release chord and same-PID restart copy in sections", () => {
       vi.mocked(getPref).mockImplementation(() => "");
     }
   });
+
+  it("HTML-escapes newworld_boot_detail when a persistent New World disk fails startup", () => {
+    const failedVm: VmProfile = {
+      ...profile(),
+      storage_topology: "native-separate-v1",
+      newworld_boot_role: "target-failed",
+      newworld_boot_detail: `<img src=x onerror="alert(1)"> & disk failed`,
+    };
+    const html = renderSettingsSectionContent(failedVm, false, "storage", context);
+    expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; disk failed");
+    expect(html).not.toContain("<img src=x");
+  });
 });

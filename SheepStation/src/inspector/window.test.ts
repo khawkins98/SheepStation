@@ -469,6 +469,118 @@ describe("Inspector NS_JIT_PROFILE wiring", () => {
     expect(infoEl.innerHTML).not.toContain("<img");
     expect(infoEl.innerHTML).toContain("0 events · 0 stats snapshots");
   });
+
+  it("validates malformed compare sessions and escapes counts/values without throwing", async () => {
+    const xss = `<img src=x onerror="alert(1)">`;
+    let loadCount = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "read_file_contents") {
+        loadCount += 1;
+        if (loadCount === 1) {
+          return JSON.stringify({
+            vmId: "mac-a",
+            vmName: "Baseline",
+            startTime: 1000,
+            endTime: 4000,
+            events: { length: xss },
+            statsSnapshots: { length: xss },
+          });
+        }
+        return JSON.stringify({
+          vmId: "mac-b",
+          vmName: "Changed",
+          startTime: 2000,
+          endTime: 6500,
+          events: [{ ts: 2500, kind: "sig", payload: "ok" }],
+          statsSnapshots: [{ ts: 3000, stats: { blocks: xss, rate: "1.5" } }],
+        });
+      }
+      return "";
+    });
+
+    const compareABtn = makeFakeElement("insp-compare-a");
+    const compareBBtn = makeFakeElement("insp-compare-b");
+    const compareALabel = makeFakeElement("insp-compare-a-label");
+    const compareBLabel = makeFakeElement("insp-compare-b-label");
+    const compareResult = makeFakeElement("insp-compare-result");
+    elements.set("insp-compare-a", compareABtn);
+    elements.set("insp-compare-b", compareBBtn);
+    elements.set("insp-compare-a-label", compareALabel);
+    elements.set("insp-compare-b-label", compareBLabel);
+    elements.set("insp-compare-result", compareResult);
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+    compareABtn.dispatch("click");
+    await vi.waitFor(() => expect(compareALabel.textContent).toContain("Baseline"));
+    compareBBtn.dispatch("click");
+    await vi.waitFor(() => expect(compareResult.innerHTML).toContain("Duration"));
+
+    expect(compareResult.innerHTML).not.toContain("<img");
+    expect(compareResult.innerHTML).toContain("&lt;img");
+    expect(compareResult.innerHTML).toContain("3.0s");
+    expect(compareResult.innerHTML).toContain("4.5s");
+  });
+
+  it("rejects non-array ui.windows in rpc_ui_snapshot poll without HTML injection", async () => {
+    const xss = `<img src=x onerror="alert(1)">`;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "rpc_get_stats") return "blocks=10";
+      if (cmd === "rpc_ui_snapshot") {
+        return JSON.stringify({
+          schemaVersion: 1,
+          sysVersion: "9.2.2",
+          ticks: 42,
+          screen: { width: 800, height: 600 },
+          modalActive: false,
+          windows: { length: xss },
+          frontApp: "Finder",
+        });
+      }
+      if (cmd === "get_vm_inspector") {
+        return { stats: {}, signals: [], log_tail: [] };
+      }
+      return "";
+    });
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const guestHtml = elements.get("insp-guest-state")!.innerHTML;
+    expect(guestHtml).toContain('<span class="inspector-gauge__label">Windows</span><span class="inspector-gauge__value">0</span>');
+    expect(guestHtml).not.toContain("<img");
+  });
+
+  it("prevents overlapping poll ticks while an earlier poll is still in flight", async () => {
+    let statsCalls = 0;
+    let releaseStats!: (value: string) => void;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "rpc_get_stats") {
+        statsCalls += 1;
+        return new Promise<string>((resolve) => {
+          releaseStats = resolve;
+        });
+      }
+      if (cmd === "get_vm_inspector") {
+        return Promise.resolve({ stats: {}, signals: [], log_tail: [] });
+      }
+      return Promise.resolve("");
+    });
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statsCalls).toBe(1);
+
+    // Next interval fires while first poll is still awaiting rpc_get_stats.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statsCalls).toBe(1);
+
+    // Completing the first poll allows the next tick to run.
+    releaseStats("blocks=1");
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statsCalls).toBe(2);
+  });
 });
 
 interface DomNode {

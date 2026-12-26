@@ -75,4 +75,16 @@ describe("AppStore (#98 4D / #98 6B)", () => {
     expect(shouldScrollActiveSectionOnRender("settings", "system-disk", "system-disk", "")).toBe(false);
     expect(shouldScrollActiveSectionOnRender("library", "system-disk", null, "system-disk")).toBe(false);
   });
+
+  it("initializes per-VM console activity sets/maps, storage busy stack, close queue, and unified context-menu handle", () => {
+    const store = new AppStore();
+    expect(store.storageBusyStack).toEqual([]);
+    expect(store.storageBusySuspendedCount).toBe(0);
+    expect(store.storageBusy).toBeNull();
+    expect(store.consoleActivityPollBusy).toBeInstanceOf(Set);
+    expect(store.consoleActivityHoldUntil).toBeInstanceOf(Map);
+    expect(store.sdl3CloseQueue).toEqual([]);
+    expect(store.sdl3CloseDrainActive).toBe(false);
+    expect(store.closeActiveContextMenu).toBeNull();
+  });
 });

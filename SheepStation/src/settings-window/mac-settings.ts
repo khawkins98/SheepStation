@@ -122,7 +122,7 @@ export async function refreshVmBackups(vmId: string): Promise<void> {
 }
 
 export function finishConfigurationSave(): void {
-  store.pendingConfigurationSaveCount--;
+  store.pendingConfigurationSaveCount = Math.max(0, store.pendingConfigurationSaveCount - 1);
   if (store.pendingConfigurationSaveCount !== 0) return;
   const waiters = store.pendingConfigurationSaveWaiters;
   store.pendingConfigurationSaveWaiters = [];
@@ -708,12 +708,36 @@ export function bindSettingsInputEvents(): void {
   }
 }
 
+/**
+ * Settings actions whose async IPC writes must complete before closing a configuration window.
+ * Deliberately excludes `pick-setting-printer-dir` and `reset-setting-printer-dir`, which manage
+ * their own narrow `pendingConfigurationSaveCount` increments after dialog selection.
+ */
+export const TRACKED_CONFIGURATION_SAVE_ACTIONS: ReadonlySet<string> = new Set([
+  "pick-setting-rom",
+  "clear-setting-rom-override",
+  "remove-disk",
+  "pick-setting-disk",
+  "pick-newworld-media",
+  "pick-setting-extfs",
+  "disconnect-setting-extfs",
+  "add-extfs-root",
+  "add-extfs-root-ro",
+  "remove-extfs-root",
+  "pick-setting-cd",
+]);
+
 export async function handleSettingsAction(
   action: string,
   target: HTMLElement,
   id: string | undefined,
 ): Promise<boolean> {
-  switch (action) {
+  const tracksSave = store.isSettingsWindow
+    && store.selectedVmId !== null
+    && TRACKED_CONFIGURATION_SAVE_ACTIONS.has(action);
+  if (tracksSave) store.pendingConfigurationSaveCount++;
+  try {
+    switch (action) {
     case "settings-help": {
       const help = settingsHelpContent(target.dataset.help || "");
       if (!help) return true;
@@ -1231,16 +1255,23 @@ export async function handleSettingsAction(
         { name: "CD Images", extensions: ["iso", "toast", "cdr", "dmg"] },
       ]);
       if (path && store.selectedVmId) {
-        await invoke("update_vm_setting", { id: store.selectedVmId, key: "cdrom", value: path });
-        store.vms = await store.hooks.loadVms();
-        await loadVmPrefs(store.selectedVmId);
-        await emit("vm-updated", { id: store.selectedVmId });
-        store.requestRender();
+        try {
+          await invoke("update_vm_setting", { id: store.selectedVmId, key: "cdrom", value: path });
+          store.vms = await store.hooks.loadVms();
+          await loadVmPrefs(store.selectedVmId);
+          await emit("vm-updated", { id: store.selectedVmId });
+          store.requestRender();
+        } catch (err) {
+          showToast(`Failed to set CD image: ${errorMessage(err)}`, "error", 6000);
+        }
       }
       return true;
     }
 
     default:
       return false;
+    }
+  } finally {
+    if (tracksSave) finishConfigurationSave();
   }
 }

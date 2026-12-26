@@ -17,7 +17,6 @@ import {
 import { askConfirm } from "../shared/ask.ts";
 import { errorMessage } from "../shared/command-error.ts";
 import {
-  decisionKeyAction,
   renderConsoleCloseDecision,
   renderConsolePowerDecision,
   type ConsoleCloseDecision,
@@ -50,7 +49,7 @@ import {
 import { parseGuestSettingsAction } from "../shared/guest-settings.ts";
 import type { Sdl3ConsoleEventEnvelope, VmProfile, WindowFrame } from "../shared/ipc-types.ts";
 import { actionForMenuCommand } from "../shared/menu-commands.ts";
-import { openModal, rememberOpener, type ModalShell } from "../shared/modal-shell.ts";
+import { openModal, type ModalShell } from "../shared/modal-shell.ts";
 import { canRestartMac } from "../shared/power-actions.ts";
 import { colourLabel, resolutionPreview } from "../shared/resolution-preview.ts";
 import {
@@ -329,9 +328,7 @@ export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
   }
 }
 
-export async function handleSdl3CloseRequested(vmId: string): Promise<void> {
-  if (store.sdl3ClosePendingVms.has(vmId) || !store.runningVmIds.has(vmId)) return;
-  store.sdl3ClosePendingVms.add(vmId);
+async function processSdl3CloseRequest(vmId: string): Promise<void> {
   try {
     const vm = store.vms.find((candidate) => candidate.id === vmId);
     if (!vm) return;
@@ -380,8 +377,27 @@ export async function handleSdl3CloseRequested(vmId: string): Promise<void> {
     }
   } catch (err) {
     showToast(`Could not close the Mac window: ${errorMessage(err)}`, "error", 8000);
+  }
+}
+
+export async function handleSdl3CloseRequested(vmId: string): Promise<void> {
+  if (store.sdl3ClosePendingVms.has(vmId) || !store.runningVmIds.has(vmId)) return;
+  store.sdl3ClosePendingVms.add(vmId);
+  store.sdl3CloseQueue.push(vmId);
+  if (store.sdl3CloseDrainActive) return;
+  store.sdl3CloseDrainActive = true;
+  try {
+    while (store.sdl3CloseQueue.length > 0) {
+      const nextVmId = store.sdl3CloseQueue.shift()!;
+      try {
+        if (!store.runningVmIds.has(nextVmId)) continue;
+        await processSdl3CloseRequest(nextVmId);
+      } finally {
+        store.sdl3ClosePendingVms.delete(nextVmId);
+      }
+    }
   } finally {
-    store.sdl3ClosePendingVms.delete(vmId);
+    store.sdl3CloseDrainActive = false;
   }
 }
 
@@ -936,13 +952,13 @@ function updateConsoleDeviceIndicator(
   writing: boolean,
 ) {
   const indicator = document.querySelector<HTMLElement>(`[data-device-activity="${kind}"]`);
-  if (!indicator) return;
+  if (!indicator || (indicator.dataset?.id && indicator.dataset.id !== vmId)) return;
   const icon = indicator.querySelector<HTMLElement>(".console-device-status__icon");
   indicator.dataset.activityAccentEvents ||= "0";
   const key = `${vmId}:${kind}`;
   if (active) {
-    store.consoleActivityHoldUntil[kind] = performance.now() + CONSOLE_ACTIVITY_MIN_VISIBLE_MS;
-  } else if (performance.now() < store.consoleActivityHoldUntil[kind]) {
+    store.consoleActivityHoldUntil.set(key, performance.now() + CONSOLE_ACTIVITY_MIN_VISIBLE_MS);
+  } else if (performance.now() < (store.consoleActivityHoldUntil.get(key) ?? 0)) {
     return;
   }
   indicator.classList.toggle("console-device-status--active", active);
@@ -988,8 +1004,8 @@ export async function pollConsoleDeviceActivity(vmId: string) {
     && !store.isAssistantWindow
     && store.currentView === "library";
   const hasPendingSwap = store.pendingOpticalSwapRetryByVm.has(vmId);
-  if (store.consoleActivityPollBusy || !sdl3LibraryActive || (store.selectedVmId !== vmId && !hasPendingSwap) || !store.runningVmIds.has(vmId)) return;
-  store.consoleActivityPollBusy = true;
+  if (store.consoleActivityPollBusy.has(vmId) || !sdl3LibraryActive || (store.selectedVmId !== vmId && !hasPendingSwap) || !store.runningVmIds.has(vmId)) return;
+  store.consoleActivityPollBusy.add(vmId);
   try {
     const counters = parseConsoleDeviceCounters(await invoke<string>("rpc_get_stats", { id: vmId }));
     if (!counters) return;
@@ -1026,7 +1042,7 @@ export async function pollConsoleDeviceActivity(vmId: string) {
   } catch {
     // Mac launch/exit can race one poll.
   } finally {
-    store.consoleActivityPollBusy = false;
+    store.consoleActivityPollBusy.delete(vmId);
   }
 }
 
@@ -1039,53 +1055,28 @@ export function showConsoleDecision<T extends string>(options: {
   initialFocus: T;
   opener?: HTMLElement | null;
 }): Promise<T> {
-  document.getElementById(options.id)?.remove();
   const selectorAttr = options.attr === "closeDecision" ? "data-close-decision" : "data-power-decision";
-  return new Promise((resolve) => {
-    let settled = false;
-    const returnFocus = rememberOpener(options.opener);
-    const overlay = document.createElement("div");
-    overlay.id = options.id;
-    overlay.className = "modal-overlay console-close-overlay";
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-labelledby", options.titleId);
-    overlay.setAttribute("aria-describedby", options.descriptionId);
-    overlay.innerHTML = options.html;
-    document.body.appendChild(overlay);
-
-    const finish = (decision: T) => {
-      if (settled) return;
-      settled = true;
-      overlay.classList.add("console-close-overlay--leaving");
-      document.removeEventListener("keydown", onKeyDown);
-      setTimeout(() => {
-        overlay.remove();
-        returnFocus.find()?.focus();
-      }, 120);
-      resolve(decision);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      const controls = [...overlay.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
-      const action = decisionKeyAction(
-        event.key,
-        event.shiftKey,
-        controls.indexOf(document.activeElement as HTMLButtonElement),
-        controls.length,
-      );
-      if (action.kind === "none") return;
-      event.preventDefault();
-      if (action.kind === "cancel") finish("cancel" as T);
-      else if (action.kind === "activate") finish(controls[action.index].dataset[options.attr] as T);
-      else controls[action.index].focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    overlay.addEventListener("click", (event) => {
-      const button = (event.target as HTMLElement).closest<HTMLButtonElement>(`[${selectorAttr}]`);
-      if (button) finish(button.dataset[options.attr] as T);
-      else if (event.target === overlay) finish("cancel" as T);
-    });
-    overlay.querySelector<HTMLButtonElement>(`[${selectorAttr}="${options.initialFocus}"]`)?.focus();
+  return openModal<T>({
+    id: options.id,
+    overlayClass: "console-close-overlay",
+    titleId: options.titleId,
+    describedBy: options.descriptionId,
+    customPanel: true,
+    body: options.html,
+    opener: options.opener,
+    cancelValue: "cancel" as T,
+    busy: () => null,
+    wire: (shell) => {
+      for (const button of shell.queryAll<HTMLButtonElement>(`[${selectorAttr}]`)) {
+        button.addEventListener("click", () => {
+          const decision = button.dataset[options.attr] as T | undefined;
+          if (!decision) return;
+          if (decision === "cancel") shell.cancel();
+          else shell.resolveWith(decision);
+        });
+      }
+      return shell.query<HTMLButtonElement>(`[${selectorAttr}="${options.initialFocus}"]`);
+    },
   });
 }
 

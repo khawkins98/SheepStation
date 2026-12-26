@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { emit } from "@tauri-apps/api/event";
+import { emit, emitTo } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   renderAppSettings,
@@ -116,6 +116,7 @@ export async function refreshAppSettings(): Promise<void> {
 }
 
 const APP_SETTINGS_LABEL = "app-settings";
+export const OPEN_APP_SETTINGS_EVENT = "open-app-settings-window";
 
 export async function focusAppSettings(): Promise<boolean> {
   const existing = await WebviewWindow.getByLabel(APP_SETTINGS_LABEL);
@@ -131,6 +132,14 @@ export async function focusAppSettings(): Promise<boolean> {
 }
 
 export async function openAppSettingsWindow(): Promise<void> {
+  // Auxiliary windows (such as configuration-*) do not hold create-webview-window
+  // capability; delegate window creation/focus to the main Library window.
+  if (store.isSettingsWindow || store.isAssistantWindow) {
+    await emitTo("main", OPEN_APP_SETTINGS_EVENT).catch((e) => {
+      showToast(`Failed to open Settings: ${errorMessage(e)}`, "error");
+    });
+    return;
+  }
   if (store.appSettingsOpening) return store.appSettingsOpening;
   store.appSettingsOpening = (async () => {
     if (await focusAppSettings()) return;

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { emit } from "@tauri-apps/api/event";
+import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import html2canvas from "html2canvas";
@@ -22,7 +22,6 @@ import { normalizeCpuSpeedPct } from "../settings/cpu-speed.ts";
 import { loadVmPrefs, getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
 import {
   captureDebugEnvVars,
-  finishConfigurationSave,
   getDebugEnvVars,
   migrateLegacyGuestVmStore,
   openMacSettings,
@@ -450,8 +449,10 @@ export const runningPoller = new RunningPoller({
       store.sleepingVmIds.delete(id);
       store.unclassicDiskAttachedVmIds.delete(id);
       store.consoleActivityLastByVm.delete(id);
+      store.consoleActivityPollBusy.delete(id);
       for (const kind of ["system", "exchange", "optical"] as const) {
         store.consoleDeviceActivitySnapshot.delete(`${id}:${kind}`);
+        store.consoleActivityHoldUntil.delete(`${id}:${kind}`);
       }
       store.vdeLaunchNoticesByVm.delete(id);
       invalidateMachineTypeStatus(id);
@@ -579,6 +580,7 @@ export function openContextMenu(
   onAction: (ev: Event) => void,
 ): (html: string) => boolean {
   const returnFocus = rememberOpener(options.opener);
+  store.closeActiveContextMenu?.(false);
   document.getElementById("context-menu")?.remove();
   store.openWorkDiskMenu = null;
 
@@ -597,6 +599,8 @@ export function openContextMenu(
     menu.style.top = `${Math.max(8, Math.min(options.y, window.innerHeight - bounds.height - 8))}px`;
   };
 
+  let closed = false;
+  let armDismissTimer: ReturnType<typeof setTimeout> | null = null;
   const dismiss = (ev: Event) => {
     if (!menu.contains(ev.target as Node)) closeMenu(false);
   };
@@ -604,14 +608,22 @@ export function openContextMenu(
     if (ev.key === "Escape") closeMenu(true);
   };
   const closeMenu = (restoreFocus: boolean) => {
+    if (closed) return;
+    closed = true;
+    if (armDismissTimer !== null) {
+      clearTimeout(armDismissTimer);
+      armDismissTimer = null;
+    }
     menu.remove();
     if (store.openWorkDiskMenu?.refresh === refresh) store.openWorkDiskMenu = null;
     document.removeEventListener("click", dismiss);
     document.removeEventListener("keydown", dismissOnEscape);
+    if (store.closeActiveContextMenu === closeMenu) store.closeActiveContextMenu = null;
     const trigger = returnFocus.find();
     setPopupExpanded(trigger, false);
     if (restoreFocus) trigger?.focus();
   };
+  store.closeActiveContextMenu = closeMenu;
 
   let items: HTMLElement[] = [];
   let menuHtml: string | undefined;
@@ -659,7 +671,10 @@ export function openContextMenu(
     items[next]?.focus();
   });
   document.addEventListener("keydown", dismissOnEscape);
-  setTimeout(() => document.addEventListener("click", dismiss), 0);
+  armDismissTimer = setTimeout(() => {
+    armDismissTimer = null;
+    if (!closed) document.addEventListener("click", dismiss);
+  }, 0);
   setPopupExpanded(returnFocus.opener, true);
   items[0]?.focus();
   return refresh;
@@ -717,7 +732,7 @@ export function showVmActionsMenu(
   if (existing) {
     const isSameTrigger =
       returnFocus.opener?.dataset.action === "vm-actions" && existing.dataset.vmId === vmId;
-    if (store.closeActiveVmActionsMenu) store.closeActiveVmActionsMenu(false);
+    if (store.closeActiveContextMenu) store.closeActiveContextMenu(false);
     else existing.remove();
     if (isSameTrigger) return;
   }
@@ -776,6 +791,8 @@ export function showVmActionsMenu(
   menu.style.left = `${Math.max(8, Math.min(left, window.innerWidth - bounds.width - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8))}px`;
 
+  let closed = false;
+  let armDismissTimer: ReturnType<typeof setTimeout> | null = null;
   const dismiss = (ev: Event) => {
     if (!menu.contains(ev.target as Node)) closeMenu(false);
   };
@@ -783,15 +800,21 @@ export function showVmActionsMenu(
     if (ev.key === "Escape") closeMenu(true);
   };
   const closeMenu = (restoreFocus: boolean) => {
+    if (closed) return;
+    closed = true;
+    if (armDismissTimer !== null) {
+      clearTimeout(armDismissTimer);
+      armDismissTimer = null;
+    }
     menu.remove();
     document.removeEventListener("click", dismiss);
     document.removeEventListener("keydown", dismissOnEscape);
     const trigger = returnFocus.find();
     setPopupExpanded(trigger, false);
     if (restoreFocus) trigger?.focus();
-    if (store.closeActiveVmActionsMenu === closeMenu) store.closeActiveVmActionsMenu = null;
+    if (store.closeActiveContextMenu === closeMenu) store.closeActiveContextMenu = null;
   };
-  store.closeActiveVmActionsMenu = closeMenu;
+  store.closeActiveContextMenu = closeMenu;
   const menuItems = Array.from(menu.querySelectorAll<HTMLElement>("[data-action]"));
   menuItems.forEach((btn) => {
     btn.setAttribute("role", "menuitem");
@@ -816,7 +839,10 @@ export function showVmActionsMenu(
     menuItems[next]?.focus();
   });
   document.addEventListener("keydown", dismissOnEscape);
-  setTimeout(() => document.addEventListener("click", dismiss), 0);
+  armDismissTimer = setTimeout(() => {
+    armDismissTimer = null;
+    if (!closed) document.addEventListener("click", dismiss);
+  }, 0);
   menuItems[0]?.focus();
 }
 
@@ -836,7 +862,17 @@ export async function drainPendingOpenPaths(): Promise<void> {
   }
 }
 
-export async function handleFileDrop(paths: string[]): Promise<void> {
+let fileDropChain: Promise<void> = Promise.resolve();
+
+export function handleFileDrop(paths: string[]): Promise<void> {
+  if (paths.length === 0) return Promise.resolve();
+  const batch = [...paths];
+  const run = fileDropChain.then(() => processFileDropBatch(batch));
+  fileDropChain = run.catch(() => {});
+  return run;
+}
+
+async function processFileDropBatch(paths: string[]): Promise<void> {
   for (const rawPath of paths) {
     const classified = classifyOpenedPath(rawPath);
     const specialOutcome = await dispatchSpecialOpenedPath(classified, {
@@ -1034,19 +1070,55 @@ export async function handOverVolume(id: string, path: string, opener: HTMLEleme
   store.requestRender();
 }
 
+export const OPEN_INSPECTOR_EVENT = "open-inspector-window";
+
+export async function openInspectorWindow(id: string): Promise<void> {
+  // Auxiliary windows (such as configuration-*) do not hold create-webview-window
+  // capability; delegate Inspector window creation/focus to the main Library window.
+  if (store.isSettingsWindow || store.isAssistantWindow) {
+    await emitTo("main", OPEN_INSPECTOR_EVENT, { id }).catch((err) => {
+      showToast(`Failed to open Inspector: ${errorMessage(err)}`, "error");
+    });
+    return;
+  }
+  const slug = id.replace(/[^a-zA-Z0-9_-]/g, "-");
+  const label = `inspector-${slug}-${shortLabelHash(id)}`;
+  try {
+    const existing = await WebviewWindow.getByLabel(label);
+    if (existing) {
+      await existing.unminimize().catch(() => {});
+      await existing.show().catch(() => {});
+      await existing.setFocus();
+      return;
+    }
+  } catch { /* doesn't exist yet */ }
+
+  const vmName = store.vms.find((v) => v.id === id)?.name || "this Mac";
+  try {
+    const inspectorWin = new WebviewWindow(label, {
+      url: `index.html?inspector=${encodeURIComponent(id)}`,
+      title: `${vmName} — Inspector`,
+      width: 900,
+      height: 700,
+      resizable: true,
+      minWidth: 700,
+      minHeight: 500,
+    });
+    void inspectorWin.once("tauri://error", (event) => {
+      showToast(`Failed to open Inspector: ${errorMessage(event.payload)}`, "error");
+    });
+  } catch (err) {
+    showToast(`Failed to open Inspector: ${errorMessage(err)}`, "error");
+  }
+}
+
 export async function handleLibraryAction(
   action: string,
   target: HTMLElement,
   id: string | undefined,
   onAction: (ev: Event) => void,
 ): Promise<boolean> {
-  const tracksSave = store.isSettingsWindow && store.selectedVmId !== null
-    && ["pick-setting-rom", "clear-setting-rom-override", "remove-disk", "pick-setting-disk",
-        "pick-newworld-media", "pick-setting-extfs", "disconnect-setting-extfs",
-        "add-extfs-root", "add-extfs-root-ro", "remove-extfs-root", "pick-setting-cd"].includes(action);
-  if (tracksSave) store.pendingConfigurationSaveCount++;
-  try {
-    switch (action) {
+  switch (action) {
       case "select-vm":
         if (id && id !== store.selectedVmId) {
           captureDebugEnvVars();
@@ -1095,37 +1167,7 @@ export async function handleLibraryAction(
       }
 
       case "open-inspector":
-        if (id) {
-          const slug = id.replace(/[^a-zA-Z0-9_-]/g, "-");
-          const label = `inspector-${slug}-${shortLabelHash(id)}`;
-          try {
-            const existing = await WebviewWindow.getByLabel(label);
-            if (existing) {
-              await existing.unminimize().catch(() => {});
-              await existing.show().catch(() => {});
-              await existing.setFocus();
-              return true;
-            }
-          } catch { /* doesn't exist yet */ }
-
-          const vmName = store.vms.find((v) => v.id === id)?.name || "this Mac";
-          try {
-            const inspectorWin = new WebviewWindow(label, {
-              url: `index.html?inspector=${encodeURIComponent(id)}`,
-              title: `${vmName} — Inspector`,
-              width: 900,
-              height: 700,
-              resizable: true,
-              minWidth: 700,
-              minHeight: 500,
-            });
-            void inspectorWin.once("tauri://error", (event) => {
-              showToast(`Failed to open Inspector: ${errorMessage(event.payload)}`, "error");
-            });
-          } catch (err) {
-            showToast(`Failed to open Inspector: ${errorMessage(err)}`, "error");
-          }
-        }
+        if (id) await openInspectorWindow(id);
         return true;
 
       case "show-recovery-mac":
@@ -1671,6 +1713,7 @@ export async function handleLibraryAction(
           body: `<p>Delete snapshot <strong>${escapeHtml(label)}</strong>? This removes its saved memory and disk state permanently and cannot be undone.</p>`,
         });
         if (!confirmed) return true;
+        if (store.snapshotBusyByVm.has(id)) return true;
         store.snapshotBusyByVm.set(id, "Deleting snapshot…");
         store.requestRender();
         try {
@@ -1948,14 +1991,17 @@ export async function handleLibraryAction(
               where they are and are not deleted.</p>`,
         })) {
           try {
-            await invoke("delete_vm", { id });
-            await emit("vm-deleted", { id });
-            store.debugEnvVarsByVm.delete(id);
-            store.vmPoliciesByVm.delete(id);
-            try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
-            forgetConsoleWindowState(id);
-            store.vms = await loadVms();
-            store.pendingFocusSelector = ".cc-sidebar .vm-row";
+            const vmName = store.vms.find((v) => v.id === id)?.name || "this Mac";
+            await withStorageBusy(id, `Deleting “${vmName}”`, async () => {
+              await invoke("delete_vm", { id });
+              await emit("vm-deleted", { id });
+              store.debugEnvVarsByVm.delete(id);
+              store.vmPoliciesByVm.delete(id);
+              try { localStorage.removeItem(debugEnvStorageKey(id)); } catch { /* best effort */ }
+              forgetConsoleWindowState(id);
+              store.vms = await loadVms();
+              store.pendingFocusSelector = ".cc-sidebar .vm-row";
+            }, "Removing this Mac and the disks it owns.");
             store.requestRender();
           } catch (err) {
             console.error("Failed to delete this Mac:", err);
@@ -2361,10 +2407,12 @@ export async function handleLibraryAction(
           body: `<p>This permanently deletes the saved host changes for this disk. They will not be copied to the Mac and cannot be recovered.</p><p class="ss-text-muted">The disk currently on the Mac is left unchanged. After discarding, you may remove the disk or delete this Mac.</p>`,
         })) return true;
         try {
-          await invoke("discard_retained_handover", { id, path });
-          store.vms = await loadVms();
-          await refreshWritableVolumes(id);
-          await emit("vm-updated", { id });
+          await withStorageBusy(id, "Discarding saved changes…", async () => {
+            await invoke("discard_retained_handover", { id, path });
+            store.vms = await loadVms();
+            await refreshWritableVolumes(id);
+            await emit("vm-updated", { id });
+          }, "Removing the preserved host changes for this disk.");
           showToast("Saved host changes discarded; the disk on the Mac was not changed.", "success", 7000);
         } catch (err) {
           showToast(`Could not discard the saved changes: ${errorMessage(err)}`, "error", 10000);
@@ -2388,21 +2436,31 @@ export async function handleLibraryAction(
       case "forget-writable-volume": {
         const path = target.dataset.volume;
         if (!id || !path) return true;
-        const forget = forgetVolumePlan(await showForgetVolumeModal(volumeLabelFor(id, path), target));
+        const label = volumeLabelFor(id, path);
+        const forget = forgetVolumePlan(await showForgetVolumeModal(label, target));
         if (forget.action === "tell") {
           showToast(forget.message, "info", 4000);
           return true;
         }
         try {
-          const result = await invoke<VolumeActionResult>("forget_writable_volume", {
+          await withStorageBusy(
             id,
-            path,
-            deleteImage: forget.deleteImage,
-          });
-          announceVolumeAction(result, forget.success);
-          store.vms = await loadVms();
-          await refreshWritableVolumes(id);
-          await emit("vm-updated", { id });
+            forget.deleteImage ? `Deleting "${label}"…` : `Removing "${label}"…`,
+            async () => {
+              const result = await invoke<VolumeActionResult>("forget_writable_volume", {
+                id,
+                path,
+                deleteImage: forget.deleteImage,
+              });
+              announceVolumeAction(result, forget.success);
+              store.vms = await loadVms();
+              await refreshWritableVolumes(id);
+              await emit("vm-updated", { id });
+            },
+            forget.deleteImage
+              ? "Removing this disk from the Mac and deleting its image file."
+              : "Disconnecting this disk from the Mac while keeping its image file.",
+          );
         } catch (err) {
           showToast(`Could not disconnect that disk: ${errorMessage(err)}`, "error", 10000);
         }
@@ -2434,8 +2492,5 @@ export async function handleLibraryAction(
 
       default:
         return false;
-    }
-  } finally {
-    if (tracksSave) finishConfigurationSave();
   }
 }
