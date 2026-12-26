@@ -2853,24 +2853,74 @@ bool compile_one(JitCompilerState &jit, uint32_t op, uint32_t pc, bool *all_path
 			uint32_t bit_pos = 31 - bi;
 			bool branch_if_set = cond_bit_val;
 			/* NS_JIT_CR_TRACE: runtime store of the CR this branch tests (gated r24). */
-			if (!s_crtrace_checked) {
-				s_crtrace_checked = 1;
-				const char *e = getenv("NS_JIT_CR_TRACE");
-				if (e && *e) { s_crtrace_pc = (uint32_t)strtoul(e, NULL, 16);
-					const char *c = strchr(e, ':');
-					if (c) s_crtrace_r24 = (uint32_t)strtoul(c + 1, NULL, 16);
-					atexit(crtrace_dump_atexit); }
-			}
+			jit_crtrace_init_once();
 			const bool crtrace_here = (s_crtrace_pc && pc == s_crtrace_pc);
+			const bool ebb_continue =
+			    s_ebb_cur_bc_eligible &&
+			    !lk &&
+			    !crtrace_here &&
+			    !passive_native_emission.active &&
+			    !s_arena_bcctr_continued &&
+			    (all_paths_exit != NULL) &&
+			    (s_ebb_cold_count < EBB_SIDE_EXIT_MAX) &&
+			    jit_ebb_has_cold_headroom(jit);
+			if (ebb_continue) {
+				emit_vfp_spec_flush_nan(jit);
+				lazy_flush_cr0(jit); /* calls emit_flush_live_ca(jit), preserving NZCV when !lazy_cr0_valid */
+				uint32_t *const pre_bc_ptr = jit.emit.code_ptr;
+				const int fused_cond = jit_live_nzcv_branch_cond(jit, bi);
+				const bool was_3way = (fused_cond >= 0 && s_ebb_prev_was_fused_bc &&
+				                       pre_bc_ptr == s_ebb_prev_fused_bc_ptr);
+				EbbColdExit &ce = s_ebb_cold[s_ebb_cold_count++];
+				ce.target_pc = target_pc;
+				ce.icount_pos = jit_icount_pos;
+				ce.r24_state = gs_r24_save();
+				ce.arena_pin_active = s_arena_pin_active;
+				ce.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
+				ce.dirty_snap.capture(s_arena_pin_active);
+				s_ebb_cold_est_bytes += ebb_cold_entry_bytes(ce.dirty_snap.n_stores, ce.vscr_sat_qc_armed);
+				if (fused_cond >= 0) {
+					const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
+					ce.br_loc = jit.emit.code_ptr;
+					ce.br_base_op = 0x54000000u | taken_cond; /* B.<taken_cond> ebb_side_exit_i */
+					emit32(jit, 0);
+					s_live_nzcv_code_ptr = jit.emit.code_ptr;
+					s_ebb_prev_was_fused_bc = true;
+					s_ebb_prev_fused_bc_ptr = jit.emit.code_ptr;
+					++s_ebb_fused_exits;
+					if (was_3way)
+						++s_ebb_3way_fused;
+				} else {
+					a64_ldr_w_imm(jit.emit, RTMP0, RSTATE, PPCR_CR);
+					/* TST W0, #(1 << bit_pos) = ANDS WZR, W0, #(1 << bit_pos) */
+					const uint32_t immr = (32u - bit_pos) & 31u;
+					emit32(jit, 0x7200001Fu | (immr << 16) | (RTMP0 << 5));
+					const uint32_t taken_cond = branch_if_set ? 1u /* NE */ : 0u /* EQ */;
+					ce.br_loc = jit.emit.code_ptr;
+					ce.br_base_op = 0x54000000u | taken_cond; /* B.<NE/EQ> ebb_side_exit_i */
+					emit32(jit, 0);
+					s_ebb_prev_was_fused_bc = false;
+					s_ebb_prev_fused_bc_ptr = NULL;
+					++s_ebb_cr_exits;
+				}
+				*all_paths_exit = false;
+				return true;
+			}
 			/* Compare/rc1 + bc NZCV fusion: if the immediately preceding instruction
 			 * produced live NZCV for this CR field (zero intervening ARM64 insns) and
 			 * this BI bit maps directly to an ARM64 condition code, branch with a single
 			 * B.cond without reloading PPCR_CR or breaking store-to-load forwarding. */
 			const int fused_cond = (!crtrace_here && !passive_native_emission.active)
 			    ? jit_live_nzcv_branch_cond(jit, bi) : -1;
+			const bool was_3way_tail = (fused_cond >= 0 && s_ebb_prev_was_fused_bc &&
+			                            jit.emit.code_ptr == s_ebb_prev_fused_bc_ptr);
+			s_ebb_prev_was_fused_bc = false;
+			s_ebb_prev_fused_bc_ptr = NULL;
 			emit_save_lr_if_link(jit, pc, lk);
 			lazy_flush_cr0(jit);
 			if (fused_cond >= 0) {
+				if (was_3way_tail)
+					++s_ebb_3way_fused;
 				const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
 				const uint32_t skip_cond = taken_cond ^ 1u;
 				uint32_t *target_code = (target_pc > pc && !(lk && jit_ras_census_enabled())) ? find_forward_code_for_pc(jit, target_pc) : NULL;

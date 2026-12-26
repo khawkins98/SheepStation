@@ -12,7 +12,9 @@
 #include "xlate-fast-hit-fixture.inc"   /* #3174 WP6 */
 #include "xlate-stwcx-fixture.inc"      /* Wave 2 2A: stwcx. XLATE slow-exit + RO fault + CR0 */
 #include "ea-wrap-fixture.inc"          /* #3730 32-bit EA wrap across 2^32 */
+#include "cpu/ppc/ppc-registers.hpp"
 #include "rev-cancel-fixture.inc"       /* Track B3 scalar lwz+stw REV cancellation */
+#include "same-page-ebb-fixture.inc"    /* Track 3.3 Same-Page EBB fixture */
 #include "ras-edge-fixture.inc"         /* #36 Wave 2 Ptolemy ras-jit.c edge tests */
 #include "xlate-straddle-fixture.inc"   /* Round 3 Track 3.4 NS_JIT_XLATE_STRADDLE fixture */
 #include "self-loop-sink-cr-mem-fixture.inc" /* Round 3 Track 3.2 NS_JIT_SELF_LOOP_SINK_CR_MEM fixture */

@@ -35,10 +35,12 @@ LINE = re.compile(r'\[INSTALL-PSN-FIX-SELFTEST\] case=(\S+) enabled=(-?\d) publi
                   r'kept=(\d) .* (PASS|FAIL)$', re.M)
 
 
-def run(name, switch, want_enabled):
+def run(name, switch, want_enabled, extra_env=None):
     env = dict(clean)
     if switch is not None:
         env['NS_NW_INSTALLER_PSN_FIX'] = switch
+    if extra_env:
+        env.update(extra_env)
     q = subprocess.run([str(binary), '--config', str(prefs)], env=env, capture_output=True,
                        text=True, timeout=120)
     text = q.stdout + q.stderr
@@ -63,13 +65,18 @@ def run(name, switch, want_enabled):
         assert applied == int(summary[2]) == 6 and summary[3] == 'applied', (name, applied, summary[0])
     else:
         assert applied == 0 and summary[3] == 'disabled', (name, applied, summary[0])
-    blocks = re.search(r'blocks tail_insns=(\d+) anchor_insns=(\d+)', text)
-    assert blocks and int(blocks[1]) == 4 and int(blocks[2]) == (13 if want_enabled else 3), blocks
+    blocks = re.search(r'blocks tail_insns=(\d+) anchor_insns=(\d+) ebb=(\d)', text)
+    assert blocks, (name, text[-2000:])
+    ebb_on = int(blocks[3]) == 1
+    want_tail = (7 if want_enabled else 20) if ebb_on else 4
+    want_anchor = 18 if ebb_on else (13 if want_enabled else 3)
+    assert int(blocks[1]) == want_tail and int(blocks[2]) == want_anchor, (name, blocks.groups())
     print(f'PASS {name}: {len(CASES)} cases, enabled={want_enabled}, applied={applied}, '
-          f'anchor block {blocks[2]} words')
+          f'anchor block {blocks[2]} words (ebb={blocks[3]})')
 
 
 run('default-on', None, 1)
 run('off', '0', 0)
 run('other-value-on', 'yes', 1)
+run('ebb-off', None, 1, {'NS_JIT_SAME_PAGE_EBB': '0'})
 print(f'PASS installer PSN fix fixture (logs: {out})')

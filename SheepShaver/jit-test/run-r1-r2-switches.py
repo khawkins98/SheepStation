@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify =0 vs =1 toggle parity & activation for all 7 Round 1 default-on
 JIT switches, 2 promoted Track A default-on switches, 1 Round 2 default-on
-switch, and 2 promoted Round 3 default-on switches (12/12 default-on with =0 rollback).
+switch, and 3 promoted Round 3 default-on switches (13/13 default-on with =0 rollback).
 
 Round 1 switches (7, default ON):
   1. NS_JIT_SEQ_SPAN_EXT
@@ -19,9 +19,10 @@ Track A promoted switches (2, default ON):
 Round 2 Track B switch (1, default ON):
  10. NS_JIT_REV_CANCEL (default ON; rollback =0)
 
-Round 3 Track 3 switches (2, default ON):
+Round 3 Track 3 switches (3, default ON):
  11. NS_JIT_XLATE_STRADDLE (default ON; rollback =0)
  12. NS_JIT_SELF_LOOP_SINK_CR_MEM (default ON; rollback =0)
+ 13. NS_JIT_SAME_PAGE_EBB (default ON; rollback =0)
 
 For every switch, runs BOTH =0 and =1 (and default unset where checked) against
 the interpreter / dedicated fixture, asserting 100% parity AND verifying that
@@ -54,6 +55,7 @@ ALL_SWITCHES = (
     "NS_JIT_REV_CANCEL",
     "NS_JIT_XLATE_STRADDLE",
     "NS_JIT_SELF_LOOP_SINK_CR_MEM",
+    "NS_JIT_SAME_PAGE_EBB",
 )
 
 # Representative batch corpus pulled from run.sh plus dedicated lhau/lhaux +
@@ -398,7 +400,26 @@ def main() -> int:
             assert expect_marker in log, (label, expect_marker, log[-1500:])
         print("switch toggle NS_JIT_SELF_LOOP_SINK_CR_MEM (default-on / =1 vs =0): PASS")
 
-    print(f"R1-R2-SWITCHES PASS: {len(ALL_SWITCHES)}/{len(ALL_SWITCHES)} switches verified (12 default-on =0 rollback)")
+        # 3m. NS_JIT_SAME_PAGE_EBB (default-on / =1 vs =0 rollback)
+        for label, extra, expect_marker in (
+            ("default", {}, "[JIT-EBB] armed=1 max_exits=4 (NS_JIT_SAME_PAGE_EBB; default)"),
+            ("=0", {"NS_JIT_SAME_PAGE_EBB": "0"}, "[JIT-EBB] armed=0 max_exits=4 (NS_JIT_SAME_PAGE_EBB; env)"),
+            ("=1", {"NS_JIT_SAME_PAGE_EBB": "1"}, "[JIT-EBB] armed=1 max_exits=4 (NS_JIT_SAME_PAGE_EBB; env)"),
+        ):
+            rc, log = run_emu(
+                binary, prefs, clean,
+                {
+                    "NS_TEST_HEX": "60000000",
+                    "NS_TEST_JIT": "1",
+                    "NS_TEST_JIT_SAME_PAGE_EBB": "1",
+                    **extra,
+                },
+            )
+            assert rc == 0 and "[JIT-EBB-SELFTEST] PASS\n" in log, (label, rc, log[-1500:])
+            assert expect_marker in log, (label, expect_marker, log[-1500:])
+        print("switch toggle NS_JIT_SAME_PAGE_EBB (default-on / =1 vs =0): PASS")
+
+    print(f"R1-R2-SWITCHES PASS: {len(ALL_SWITCHES)}/{len(ALL_SWITCHES)} switches verified (13 default-on =0 rollback)")
     return 0
 
 

@@ -703,8 +703,11 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				good &= check(on2.miss == 0 && off2.miss == 0, f, c, "refill-did-not-hit");
 			if (f.cc) {
 				/* the architectural outcome, per arm: beq taken iff r6 == r7, CR0[EQ] likewise */
-				/* the bc ends the block: taken exits at its target, not taken at the next word */
-				const uint32_t want_pc = f.cc == 1 ? CODE + 8u + 0x40u : CODE + 12u;
+				/* When same-page EBB is off, bc ends the block at CODE + 12u; when on, a
+				 * not-taken bc continues into CODE + 12u (`b +0x100`) and exits at +0x10c. */
+				const uint32_t want_pc = f.cc == 1
+					? (CODE + 8u + 0x40u)
+					: (jit_same_page_ebb_enabled() ? (CODE + 12u + 0x100u) : (CODE + 12u));
 				const Snap *ccs[4] = { &off, &on, &off2, &on2 };
 				for (int a = 0; a < 4; ++a) {
 					if (!ccs[a]->ran) continue;
