@@ -127,6 +127,18 @@ public:
 		ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
 	}
 
+	// Keep reservation and HID0 reset out of reset_supervisor_for_test():
+	// configure_data_mmu_for_test() calls reset_supervisor_for_test() inside
+	// xlate-stwcx clear_fault_regs() between split-block lwarx and stwcx., where
+	// the lwarx reservation must remain live. Call this only between batch vectors.
+	void reset_batch_reservation_hid0_for_test() {
+		if (auto *r = static_cast<powerpc_registers *>(regs_for_jit())) {
+			r->reserve_valid = 0;
+			r->reserve_addr = 0;
+			r->hid0 = 0;
+		}
+	}
+
 	void set_msr_for_test(uint32 v) { set_msr_architectural(v); }
 	void set_fault_registers_for_test(uint32 dsisr, uint32 dar) {
 		dsisr_reg() = dsisr;
@@ -177,6 +189,7 @@ public:
 	void reset_fp_vec_for_test() {
 		for (int i = 0; i < 32; i++) { fpr_dw(i) = 0; vr(i).j[0] = 0; vr(i).j[1] = 0; }
 		fpscr() = 0;
+		vscr().set(0);
 		vrsave() = 0;
 		fesetround(FE_TONEAREST);
 		feclearexcept(FE_ALL_EXCEPT);

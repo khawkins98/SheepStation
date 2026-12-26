@@ -9577,8 +9577,22 @@ void jit_report_cum_blockers(void) {
 	}
 }
 
-/* NS_JIT_DEBUG_PC=<hex>: trace every compile decision for one PC (diagnostic) */
+/* NS_JIT_DEBUG_PC=<hex>: trace every compile decision for one PC (diagnostic).
+ * Word-aligned guest PCs are never 1, so 1 marks "no batch override active" and
+ * preserves the zero-getenv production fast path once `v` is initialized. */
+static uint32_t s_jit_debug_pc_override = 1;
+
+void ppc_jit_aarch64_set_debug_pc_for_test(uint32_t pc) {
+	s_jit_debug_pc_override = pc;
+}
+
+void ppc_jit_aarch64_reset_debug_pc_for_test(void) {
+	s_jit_debug_pc_override = 1;
+}
+
 static uint32_t jit_debug_pc(void) {
+	if (s_jit_debug_pc_override != 1)
+		return s_jit_debug_pc_override;
 	static uint32_t v = 1; /* 1 = uninitialized (PC values are word-aligned, never 1) */
 	if (v == 1) {
 		const char *s = getenv("NS_JIT_DEBUG_PC");

@@ -203,10 +203,9 @@ def score(case, actual, route, exceptions):
     return errors + checks["mismatches"](actual, registers, {6: mask})
 
 
-def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=False):
+def prepare_run(case, route, binary, prefs, exceptions):
     env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
-    env.update(HOME=str(home if home is not None else prefs.parent), NS_TEST_HEX=case["words"],
-               NS_USE_JIT="0", NS_TEST_DUMP="1")
+    env.update(NS_TEST_HEX=case["words"], NS_USE_JIT="0", NS_TEST_DUMP="1")
     command = [str(binary), "--config", str(prefs)]
     if route == "jit":
         env.update(NS_TEST_JIT="1", NS_JIT_DEBUG_PC=f"{case['target_pc']:08x}")
@@ -214,7 +213,11 @@ def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=Fal
         command = [sys.executable, str(HERE / "qemu-fpscr-oracle.py"), "--cpu", "750", "--hex", case["words"]]
     if exceptions and route != "qemu":
         env["NS_TEST_REQUIRE_FPU_EXCEPTIONS"] = "1"
-    result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=30, check=True)
+    return command, env
+
+
+def score_run(case, route, result, exceptions, *, collect_output=False):
+    result.check_returncode()
     if route == "qemu":
         actual = {int(reg): int(bits,16) for reg,bits in re.findall(r"\br([4567])=([0-9a-f]{8})\b", result.stdout)}
     else:
@@ -244,6 +247,13 @@ def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=Fal
     return not errors
 
 
+def run(case, route, binary, prefs, exceptions, home=None, *, collect_output=False):
+    command, env = prepare_run(case, route, binary, prefs, exceptions)
+    env["HOME"] = str(home if home is not None else prefs.parent)
+    result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=30, check=True)
+    return score_run(case, route, result, exceptions, collect_output=collect_output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=HERE.parent / "src/Unix/SheepShaver")
@@ -260,12 +270,19 @@ def main():
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
         home_pool = conformance_pool.WorkerHomePool(directory, jobs)
 
-        def run_one(item):
+        def prepare_one(item):
             case, route = item
-            with home_pool.acquire() as home:
-                return run(case, route, binary, prefs, args.exceptions, home=home, collect_output=True)
+            return prepare_run(case, route, binary, prefs, args.exceptions)
 
-        for _, (ok, output) in conformance_pool.run_ordered(product(programs, routes), run_one, jobs):
+        def score_one(item, _env, result, exc):
+            if exc is not None:
+                raise exc
+            case, route = item
+            return score_run(case, route, result, args.exceptions, collect_output=True)
+
+        for _, (ok, output) in conformance_pool.run_hex_batch(
+            product(programs, routes), prepare_one, score_one, binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs
+        ):
             if output:
                 print(output[0])
             failures += not ok

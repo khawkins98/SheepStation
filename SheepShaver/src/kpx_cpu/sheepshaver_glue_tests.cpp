@@ -5086,9 +5086,10 @@ have_ram:
 	if (s_in_batch && s_session_cpu) {
 		cpu = s_session_cpu;
 		cpu->invalidate_cache();          /* clear interp block + decode cache */
-		cpu->reset_fp_vec_for_test();       /* FPR/VR/FPSCR/vrsave back to fresh-CPU state */
+		cpu->reset_fp_vec_for_test();       /* FPR/VR/FPSCR/VSCR/vrsave back to fresh-CPU state */
 		cpu->reset_spcflags_for_test();     /* AFTER invalidate_cache (which sets a flag) */
 		cpu->reset_supervisor_for_test();   /* Wave 0: sprg/sdr1/bat/srr0/srr1/sr/msr */
+		cpu->reset_batch_reservation_hid0_for_test(); /* lwarx reservation + HID0 */
 	} else {
 		cpu = new sheepshaver_cpu();
 		if (s_in_batch)
@@ -6785,14 +6786,16 @@ regdump:
  *     historical path (just the REGDUMP line).
  *
  *   - Batch (NS_TEST_HEX_FILE=/path): runs ALL vectors in ONE process. The file
- *     is one vector per line, "name<TAB>hexwords". Each vector is preceded by a
- *     "=== VECTOR name ===" frame marker on stderr so the harness can split the
- *     combined output, then runs through ns_run_one_vector() against the persistent
- *     session resources (one CPU, one RAM mapping, one JIT cache), with per-vector
- *     RAM zero + register reset + cache invalidate/flush giving full per-vector
- *     register/memory isolation. This collapses the harness from ~700 process
- *     launches to 2 — see ns_run_one_vector / ns_test_session_end.
+ *     is one vector per line, "name<TAB>hexwords[<TAB>debug_pc=<hex>]". Each vector
+ *     is preceded by a "=== VECTOR name ===" frame marker on stderr so the harness
+ *     can split the combined output, then runs through ns_run_one_vector() against
+ *     the persistent session resources (one CPU, one RAM mapping, one JIT cache),
+ *     with per-vector RAM zero + register reset + cache invalidate/flush giving full
+ *     per-vector register/memory isolation. This collapses the harness from ~700
+ *     process launches to 2 — see ns_run_one_vector / ns_test_session_end.
  */
+extern void ns_unavail_gate_reset_for_test(void);
+
 bool ns_run_opcode_test(void)
 {
 	const char *require_fpu_exceptions = getenv("NS_TEST_REQUIRE_FPU_EXCEPTIONS");
@@ -6828,27 +6831,46 @@ bool ns_run_opcode_test(void)
 			return true;
 		}
 		s_in_batch = true;
-		char line[8192];
+		/* 1024 guest words * 9 bytes ("deadbeef ") + vector name + metadata exceeds 8 KiB. */
+		static char line[32768];
 		while (fgets(line, sizeof(line), f)) {
 			/* Strip trailing newline / CR */
 			size_t len = strlen(line);
 			while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r'))
 				line[--len] = '\0';
 			if (len == 0) continue;
-			/* Split "name<TAB>hex". Tolerate spaces around the tab. */
+			/* Split "name<TAB>hex[<TAB>debug_pc=<hex>]". Tolerate spaces around tabs. */
 			char *tab = strchr(line, '\t');
 			if (!tab) continue;        /* malformed line: skip */
 			*tab = '\0';
 			char *name = line;
 			char *hex = tab + 1;
+			char *meta = strchr(hex, '\t');
+			if (meta) {
+				*meta++ = '\0';
+				while (*meta == ' ' || *meta == '\t') meta++;
+			}
 			while (*name == ' ') name++;
 			while (*hex == ' ' || *hex == '\t') hex++;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+			ppc_jit_aarch64_reset_debug_pc_for_test();
+			if (meta && strncmp(meta, "debug_pc=", 9) == 0 && meta[9] != '\0') {
+				char *endp = NULL;
+				unsigned long dpc = strtoul(meta + 9, &endp, 16);
+				if (endp != meta + 9)
+					ppc_jit_aarch64_set_debug_pc_for_test((uint32_t)dpc);
+			}
+#endif
+			ns_unavail_gate_reset_for_test();
 			fprintf(stderr, "=== VECTOR %s ===\n", name);
 			fflush(stderr);
 			ns_run_one_vector(hex);
 			fflush(stderr);
 		}
 		fclose(f);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		ppc_jit_aarch64_reset_debug_pc_for_test();
+#endif
 		ns_test_session_end();
 		s_in_batch = false;
 		return true;

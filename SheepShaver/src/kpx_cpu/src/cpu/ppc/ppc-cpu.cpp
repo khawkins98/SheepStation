@@ -6008,6 +6008,18 @@ static NsUnavailStats s_vec_gate_stats, s_fp_gate_stats;
  * native form never ran. */
 uint64_t ns_vec_gate_jit_sites[2];
 
+/* Reset per-process unavailability receipt counters between NS_TEST_HEX_FILE
+ * batch vectors so each vector sees the same first-delivery / first-refusal
+ * receipt window (16 deliveries / 8 refusals) as an isolated single-vector run. */
+void ns_unavail_gate_reset_for_test(void)
+{
+	s_vec_gate_stats = NsUnavailStats{};
+	s_fp_gate_stats = NsUnavailStats{};
+	ns_vec_gate_jit_sites[0] = 0;
+	ns_vec_gate_jit_sites[1] = 0;
+	ns_vec_gate::disarm_bits() = 0;
+}
+
 /* Guest-physical main-RAM word, or false. The tables, handler prefixes, the
  * KDP context word and the save-area pointer all live in main RAM on the
  * NewWorld arm (KDP 0x0fdfe000, handlers 0x00f1xxxx in the i1608a2 image), so a

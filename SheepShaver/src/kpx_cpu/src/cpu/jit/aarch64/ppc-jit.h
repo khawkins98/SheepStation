@@ -107,6 +107,9 @@ struct ppc_jit_chain_owner_stats {
 void ppc_jit_aarch64_get_chain_owner_stats(ppc_jit_chain_owner_stats *out);
 /* Native behavioral-test injection: negative restores the production limit. */
 void ppc_jit_aarch64_test_set_block_pool_limit(int limit);
+/* Per-vector NS_JIT_DEBUG_PC override for NS_TEST_HEX_FILE batch conformance runs. */
+void ppc_jit_aarch64_set_debug_pc_for_test(uint32_t pc);
+void ppc_jit_aarch64_reset_debug_pc_for_test(void);
 bool ppc_jit_aarch64_test_retry_tail_reuse(uint8_t *ram, size_t size,
     powerpc_registers *regs, ppc_jit_block *last);
 /* The active retry-tail leader table (depends on NS_JIT_NATIVE_SYSREG, #2927), so the

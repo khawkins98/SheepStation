@@ -329,10 +329,9 @@ def special_cases(helpers, exceptions):
                                       sticky, helpers, exceptions)
 
 
-def run(case, route, binary, prefs, checks, exceptions, home=None, *, collect_output=False):
+def prepare_run(case, route, binary, prefs, exceptions):
     env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
-    env.update(HOME=str(home if home is not None else prefs.parent), NS_USE_JIT="0",
-               NS_TEST_HEX=case["words"], NS_TEST_DUMP="1")
+    env.update(NS_USE_JIT="0", NS_TEST_HEX=case["words"], NS_TEST_DUMP="1")
     if exceptions and route != "qemu":
         env["NS_TEST_REQUIRE_FPU_EXCEPTIONS"] = "1"
     command = [str(binary), "--config", str(prefs)]
@@ -340,7 +339,10 @@ def run(case, route, binary, prefs, checks, exceptions, home=None, *, collect_ou
         env.update(NS_TEST_JIT="1", NS_JIT_DEBUG_PC=f"{case['target_pc']:08x}")
     if route == "qemu":
         command = [sys.executable, str(HERE / "qemu-fpscr-oracle.py"), "--cpu", "750", "--hex", case["words"]]
-    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+    return command, env
+
+
+def score_run(case, route, child, checks, exceptions, *, collect_output=False):
     errors = [f"exit={child.returncode}"] if child.returncode else []
     try:
         expected = case["expected"].copy()
@@ -386,6 +388,13 @@ def run(case, route, binary, prefs, checks, exceptions, home=None, *, collect_ou
     return not errors
 
 
+def run(case, route, binary, prefs, checks, exceptions, home=None, *, collect_output=False):
+    command, env = prepare_run(case, route, binary, prefs, exceptions)
+    env["HOME"] = str(home if home is not None else prefs.parent)
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+    return score_run(case, route, child, checks, exceptions, collect_output=collect_output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=HERE.parent / "src/Unix/SheepShaver")
@@ -412,12 +421,19 @@ def main():
         prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
         home_pool = conformance_pool.WorkerHomePool(directory, jobs)
 
-        def run_one(item):
+        def prepare_one(item):
             case, route = item
-            with home_pool.acquire() as home:
-                return run(case, route, binary, prefs, checks, args.exceptions, home=home, collect_output=True)
+            return prepare_run(case, route, binary, prefs, args.exceptions)
 
-        for _, (ok, output) in conformance_pool.run_ordered(product(cases, routes), run_one, jobs):
+        def score_one(item, _env, child, exc):
+            if exc is not None:
+                raise exc
+            case, route = item
+            return score_run(case, route, child, checks, args.exceptions, collect_output=True)
+
+        for _, (ok, output) in conformance_pool.run_hex_batch(
+            product(cases, routes), prepare_one, score_one, binary=binary, prefs=prefs, home_pool=home_pool, jobs=jobs
+        ):
             if output:
                 print(output[0])
                 print(*output[1], sep="\n")
