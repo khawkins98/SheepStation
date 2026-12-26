@@ -305,6 +305,35 @@ assert rc_mf_off == 0 and m_mf_off and m_mf_off.group(1) == m_mf_off.group(2) an
 assert mf_off and mf_off.group(1) == '0', (mf_off and mf_off.groups())
 print(f'xlate-fast-hit multi-fast: PASS (default armed=1 lmw={mf_on.group(2)} stmw={mf_on.group(3)} words_saved={mf_on.group(4)}, =0 armed=0, {m_mf_off.group(1)} cases)')
 
+# Measure real deferred update-form tails. A successful compile alone misses
+# underestimates until a later TBZ runs out of reach.
+for census, tight, legacy in (('0', '0', '1'), ('1', '0', '1'), ('1', '1', '1'), ('0', '0', '0')):
+    rc, t = run({'NS_TEST_JIT_XLATE_FAST_HIT': 'switch',
+                 'NS_TEST_JIT_SEQ_EXT_BENCH': 'chained-4x-lwzu:1',
+                 'NS_JIT_SEQ_SPAN_EXT': '1', 'NS_JIT_EXIT_CENSUS': census,
+                 'NS_JIT_XLATE_OOL_LEGACY': legacy,
+                 'NS_JIT_XLATE_FAST_TIGHT': tight})
+    tail = re.search(rf'\[SEQ-EXT-TAIL\] emitted=(\d+) budget=(\d+) census={census} tight={tight}', t)
+    assert rc == 0 and tail and 'ext_runs=1 rmw=0 upd=1' in t, t[-2000:]
+    assert 0 < int(tail[1]) <= int(tail[2]), tail[0]
+    print(tail[0], 'PASS')
+
+# A single vaddfp leaves an NJ TBNZ, then the fixture pads its hot span
+# to 25,600 bytes. With no older XLATE site, both inline and deferred
+# sequences used to put the target beyond the signed imm14 range.
+for hot_cold, loads in (('0', 32), ('1', 16)):
+    rc, t = run({'NS_TEST_JIT_XLATE_FAST_HIT': 'switch',
+                 'NS_TEST_JIT_SEQ_EXT_BENCH': 'nj-reach:0',
+                 'NS_JIT_EXIT_CENSUS': '1', 'NS_JIT_XLATE_FAST_TIGHT': '0',
+                 'NS_JIT_XLATE_HOT_COLD': hot_cold, 'NS_JIT_SEQ_SPAN_EXT': '1',
+                 'NS_JIT_ALTIVEC_FP_SPEC': '0'})
+    reach = re.search(r'\[SEQ-NJ-REACH\] displacement=(-?\d+)', t)
+    split = re.search(rf'\[SEQ-NJ-REACH\] hot_cold={hot_cold} loads={loads} '
+                      r'compiled=(\d+) complete=1 runs=0 census=1', t)
+    assert rc == 0 and reach and split, t[-2000:]
+    assert 6400 < int(reach[1]) < 8192 and 1 < int(split[1]) < loads + 1, (reach[0], split[0])
+    print(reach[0], split[0], 'PASS')
+
 # 8. #3493 Track 1 Step 3B: compile-time contiguous sequential-base XLATE coalescing (NS_JIT_SEQ_SPAN_COALESCE)
 for env, want in (({}, '1'), ({'NS_JIT_SEQ_SPAN_COALESCE': '0'}, '0'), ({'NS_JIT_SEQ_SPAN_COALESCE': '1'}, '1')):
     q = subprocess.run([str(binary), '--config', str(prefs)],
