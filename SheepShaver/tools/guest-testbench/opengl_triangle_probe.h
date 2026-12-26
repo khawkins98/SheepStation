@@ -31,8 +31,28 @@ static WindowPtr clipped_triangle_window(const Rect *placement, Rect *left_only,
     return window;
 }
 
-static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice device,
-                              AGLPixelFormat format, AGLContext context)
+typedef struct OpenGLProbeMetadata {
+    GLint agl_major;
+    GLint agl_minor;
+    GLint accelerated;
+    GLint memory;
+    GLint depth;
+    GLint stencil;
+    GLint lights;
+    Boolean bound;
+    Boolean renderer_ok;
+    Boolean swap_interval_ok;
+    Boolean portable_strings_ok;
+    Boolean hosted_strings_ok;
+} OpenGLProbeMetadata;
+
+/* Collect AGL/GL metadata and check portable Apple OpenGL 1.1+ invariants only.
+ * Hosted OpenGL vendor/capability assertions stay isolated in
+ * probe_hosted_vendor_assertions so portable Apple GL probes can run against
+ * Hosted OpenGL, hardware Apple GL, or Apple's software renderer. */
+static Boolean probe_portable_metadata(ConnectionID connection, TbLog *journal, AGLDevice device,
+                                       AGLPixelFormat format, AGLContext context,
+                                       OpenGLProbeMetadata *meta)
 {
     typedef void (*Version)(GLint *, GLint *);
     typedef void (*GetInteger)(GLenum, GLint *);
@@ -49,6 +69,10 @@ static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice
     DescribeFormat describe_format = NULL;
     FnGlGetString get_string = NULL;
     GetInteger get_integer = NULL;
+    memset(meta, 0, sizeof(*meta));
+    meta->depth = -1;
+    meta->stencil = -1;
+    meta->lights = -1;
 #define GL_PROBE_BIND(symbol, fn) agl_find_tvector(connection, "\p" #symbol, (void **)&fn)
     if (!GL_PROBE_BIND(aglGetVersion, version) || !GL_PROBE_BIND(aglQueryRendererInfo, query) ||
         !GL_PROBE_BIND(aglDescribeRenderer, describe) || !GL_PROBE_BIND(aglDestroyRendererInfo, destroy) ||
@@ -58,28 +82,65 @@ static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice
         return false;
     }
 #undef GL_PROBE_BIND
-    GLint major = 0, minor = 0, accelerated = 0, memory = 0, depth = -1, stencil = -1, lights = -1;
-    get_integer(0x0d31, &lights); // GL_MAX_LIGHTS
+    meta->bound = true;
+    get_integer(0x0d31, &meta->lights); // GL_MAX_LIGHTS
     const GLint interval = 0;
     AGLRendererInfo renderer = query(&device, 1);
-    version(&major, &minor);
-    Boolean reported = renderer && describe(renderer, AGL_ACCELERATED, &accelerated) &&
-                       describe(renderer, 120, &memory) &&
-                       describe_format(format, AGL_DEPTH_SIZE, &depth) &&
-                       describe_format(format, 13, &stencil) && set(context, 222, &interval);
-    if (renderer)
+    version(&meta->agl_major, &meta->agl_minor);
+    if (renderer) {
+        const Boolean has_accel = describe(renderer, AGL_ACCELERATED, &meta->accelerated) != 0;
+        const Boolean has_mem = describe(renderer, 120, &meta->memory) != 0;
+        meta->renderer_ok = has_accel && has_mem;
         destroy(renderer);
+    }
+    const Boolean format_ok = describe_format(format, AGL_DEPTH_SIZE, &meta->depth) &&
+                              describe_format(format, 13, &meta->stencil);
+    meta->swap_interval_ok = set(context, 222, &interval) != 0;
     const GLubyte *vendor = get_string(GL_VENDOR);
     const GLubyte *driver = get_string(GL_RENDERER);
     const GLubyte *gl_version = get_string(GL_VERSION);
     const GLubyte *extensions = get_string(0x1f03);
-    const Boolean strings_ok = vendor && strcmp((const char *)vendor, "SheepStation") == 0 &&
-                               driver && *driver && gl_version && strcmp((const char *)gl_version, "1.1") == 0 &&
-                               extensions && !*extensions;
-    reported = reported && major == 1 && minor == 1 && accelerated == 1 && memory == 32 * 1024 * 1024 &&
-               depth == 16 && stencil == 0 && strings_ok && lights == 8;
+    meta->portable_strings_ok = vendor && *vendor && driver && *driver &&
+                                gl_version && *gl_version && extensions != NULL;
+    meta->hosted_strings_ok = meta->portable_strings_ok &&
+                              strcmp((const char *)vendor, "SheepStation") == 0 &&
+                              strcmp((const char *)gl_version, "1.1") == 0 &&
+                              !*extensions;
+    return format_ok && meta->agl_major >= 1 && meta->agl_minor >= 0 &&
+           meta->depth >= 16 && meta->stencil >= 0 &&
+           meta->portable_strings_ok && meta->lights >= 8;
+}
+
+#ifndef OPENGL_PORTABLE_PROBE
+/* SheepStation Hosted OpenGL vendor/capability contract. Not asserted by
+ * OPENGL_PORTABLE_PROBE builds targeting Apple hardware/software GL. */
+static Boolean probe_hosted_vendor_assertions(const OpenGLProbeMetadata *meta)
+{
+    return meta->renderer_ok && meta->swap_interval_ok &&
+           meta->agl_major == 1 && meta->agl_minor == 1 &&
+           meta->accelerated == 1 && meta->memory == 32 * 1024 * 1024 &&
+           meta->depth == 16 && meta->stencil == 0 &&
+           meta->hosted_strings_ok && meta->lights == 8;
+}
+#endif
+
+static Boolean probe_metadata(ConnectionID connection, TbLog *journal, AGLDevice device,
+                              AGLPixelFormat format, AGLContext context)
+{
+    OpenGLProbeMetadata meta;
+    const Boolean portable_ok = probe_portable_metadata(connection, journal, device, format, context, &meta);
+    if (!meta.bound)
+        return false;
+#ifdef OPENGL_PORTABLE_PROBE
+    const Boolean reported = portable_ok;
+    const Boolean strings_ok = meta.portable_strings_ok;
+#else
+    const Boolean reported = portable_ok && probe_hosted_vendor_assertions(&meta);
+    const Boolean strings_ok = meta.hosted_strings_ok;
+#endif
     tb_log_line(journal, "triangle-metadata=%s agl=%d.%d gpu=%d memory=%ld depth=%d stencil=%d strings=%d lights=%d",
-                reported ? "pass" : "fail", major, minor, accelerated, (long)memory, depth, stencil, strings_ok, lights);
+                reported ? "pass" : "fail", meta.agl_major, meta.agl_minor, meta.accelerated,
+                (long)meta.memory, meta.depth, meta.stencil, strings_ok, meta.lights);
     return reported;
 }
 
@@ -213,9 +274,15 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
 #ifndef OPENGL_FRONT_BUFFER_PROBE
                            AGL_DOUBLEBUFFER,
 #endif
-                           72, AGL_ACCELERATED, AGL_RED_SIZE, 5,
+#ifndef OPENGL_PORTABLE_PROBE
+                           72, AGL_ACCELERATED,
+#endif
+                           AGL_RED_SIZE, 5,
                            AGL_GREEN_SIZE, 5, AGL_BLUE_SIZE, 5, AGL_ALPHA_SIZE, 0,
-                           13, 8, AGL_DEPTH_SIZE, 16, AGL_NONE};
+#ifndef OPENGL_PORTABLE_PROBE
+                           13, 8,
+#endif
+                           AGL_DEPTH_SIZE, 16, AGL_NONE};
     AGLDevice device = GetMainDevice();
     GWorldPtr world = NULL;
     PixMapHandle source = NULL;

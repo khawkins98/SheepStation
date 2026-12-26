@@ -87,6 +87,48 @@ class HostedOpenGLTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check_journal(journal(textured[:-1]))
 
+    def test_portable_apple_gl_metadata_split(self):
+        # Hosted OpenGL journal passes both vendor-strict and portable modes.
+        hosted = journal(GRID)
+        check_journal(hosted, grid=True, portable=False)
+        check_journal(hosted, grid=True, portable=True)
+
+        # Apple Software Renderer (gpu=0, memory=0, agl=1.2) and hardware Apple GL
+        # (gpu=1, 16 MiB, 24-bit depth, 8-bit stencil) pass portable mode while
+        # remaining rejected by Hosted OpenGL vendor assertions.
+        portable_cases = (
+            ("guest-query=-1", "triangle-metadata=pass agl=1.2 gpu=0 memory=0 depth=16 stencil=0 strings=1 lights=8"),
+            ("guest-query=1024", "triangle-metadata=pass agl=1.2 gpu=1 memory=16777216 depth=24 stencil=8 strings=1 lights=8"),
+        )
+        for query_line, meta_line in portable_cases:
+            text = "\n".join((
+                "app-entry", "entry-word=5058fcf8", "getmemfragment=0", "findsymbol=0",
+                query_line, meta_line, *PAIR, "triangle=pass", "closeconnection=0", "app-exit",
+            ))
+            with self.subTest(meta=meta_line):
+                check_journal(text, window_pair=True, portable=True)
+                with self.assertRaises(RuntimeError):
+                    check_journal(text, window_pair=True, portable=False)
+
+        # Portable mode still rejects failed or below-spec Apple GL metadata.
+        bad_portable = (
+            "triangle-metadata=fail agl=1.2 gpu=0 memory=0 depth=16 stencil=0 strings=1 lights=8",
+            "triangle-metadata=pass agl=0.9 gpu=0 memory=0 depth=16 stencil=0 strings=1 lights=8",
+            "triangle-metadata=pass agl=1.2 gpu=2 memory=0 depth=16 stencil=0 strings=1 lights=8",
+            "triangle-metadata=pass agl=1.2 gpu=0 memory=-1 depth=16 stencil=0 strings=1 lights=8",
+            "triangle-metadata=pass agl=1.2 gpu=0 memory=0 depth=8 stencil=0 strings=1 lights=8",
+            "triangle-metadata=pass agl=1.2 gpu=0 memory=0 depth=16 stencil=-1 strings=1 lights=8",
+            "triangle-metadata=pass agl=1.2 gpu=0 memory=0 depth=16 stencil=0 strings=0 lights=8",
+            "triangle-metadata=pass agl=1.2 gpu=0 memory=0 depth=16 stencil=0 strings=1 lights=7",
+        )
+        for meta_line in bad_portable:
+            text = "\n".join((
+                "app-entry", "entry-word=5058fcf8", "getmemfragment=0", "findsymbol=0",
+                "guest-query=-1", meta_line, *PAIR, "triangle=pass", "closeconnection=0", "app-exit",
+            ))
+            with self.subTest(bad_meta=meta_line), self.assertRaises(RuntimeError):
+                check_journal(text, window_pair=True, portable=True)
+
     def test_grid_oracle(self):
         source = SHEEPSHAVER / "tools" / "guest-testbench" / "grid_oracle_test.c"
         with tempfile.TemporaryDirectory() as work:
