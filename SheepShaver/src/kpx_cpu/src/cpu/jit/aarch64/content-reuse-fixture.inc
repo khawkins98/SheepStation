@@ -1,3 +1,5 @@
+#include "inval-alias-abi-fixture.inc"
+
 /* #2601 content-validated reuse: private NS_TEST_JIT fixture. It owns a
  * synthetic low-RAM mapping only; no guest, ROM or media. It runs the real
  * compiler, the real invalidation walk and the generated code, and checks the
@@ -341,6 +343,16 @@ bool ppc_jit_aarch64_test_content_reuse(uint8_t *ram, size_t size, powerpc_regis
         restore_xl();
         fprintf(stderr, "[JIT-CONTENT-REUSE-SELFTEST] case=xlate-s1 PASS\n");
     }
+    if (!jit_test_dma_write_invalidation(ram, size, regs))
+        return false;
+    if (!jit_test_exec_page_refill_remap_alias(ram, size, regs))
+        return false;
+#if defined(NS_MMIO_BACKPATCH) && defined(_STRUCT_ARM_THREAD_STATE64)
+    if (!jit_test_mmio_guest_page_boundary())
+        return false;
+#endif
+    if (!jit_test_host_reg_preservation(ram, size, regs))
+        return false;
 #endif
 
     if (armed) {
