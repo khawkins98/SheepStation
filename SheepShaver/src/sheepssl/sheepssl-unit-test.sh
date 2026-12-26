@@ -34,7 +34,19 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SLIRP=$HERE/../slirp
 CXX=${CXX:-c++}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sheepssl-unit.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+WORKER_PIDS=""
+cleanup_sheepssl_work() {
+    if [ -n "$WORKER_PIDS" ]; then
+        kill $WORKER_PIDS 2>/dev/null || true
+        wait $WORKER_PIDS 2>/dev/null || true
+        WORKER_PIDS=""
+    fi
+    rm -rf "$WORK"
+}
+trap 'cleanup_sheepssl_work' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 FLAGS="-std=c++14 -Wall -Wextra -Werror" # the emulator compiles at its default, gnu++14
 # What sheepssl_image.cpp links: ImageIO and CoreGraphics on macOS (configure
 # adds the same to SHEEPSSL_LIBS), nothing elsewhere. -pthread for its
@@ -62,36 +74,191 @@ build() { # dir-with-policy-dnsmap-css-and-http out (also builds out.css, the #3
 }
 run() { "$1" && "$1.css" && "$1.http"; }
 
-build "$HERE" "$WORK/t"
+# Bounded worker count for parallel mutant compilation and execution.
+# SHEEPSSL_TEST_JOBS=1 restores strict serial execution.
+if [ -n "${SHEEPSSL_TEST_JOBS:-}" ]; then
+    JOBS=$SHEEPSSL_TEST_JOBS
+else
+    JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+    case "$JOBS" in ''|*[!0-9]*) JOBS=4 ;; esac
+    [ "$JOBS" -lt 1 ] && JOBS=1
+    [ "$JOBS" -gt 8 ] && JOBS=8
+fi
+case "$JOBS" in
+    ''|0*|*[!0-9]*)
+        echo "sheepssl-unit-test: invalid SHEEPSSL_TEST_JOBS='$JOBS' (expected integer >= 1)" >&2
+        exit 2
+        ;;
+esac
+
+record_verdict() { # res_prefix status message
+    printf '%s\n' "$3" >"$1.msg"
+    printf '%s\n' "$2" >"$1.status"
+}
+
+# Number non-empty mutant specs 1..N, partition across $JOBS POSIX subshells,
+# and replay verdicts strictly in 1..N declaration order so stdout, stderr,
+# `killed`, and `fails` match serial execution deterministically.
+run_mutant_batch() { # block_id eval_fn <heredoc
+    b_id=$1
+    b_fn=$2
+    b_dir="$WORK/batch-$b_id"
+    mkdir -p "$b_dir/res"
+    b_count=0
+    : >"$b_dir/list"
+    while IFS= read -r b_line; do
+        [ -n "$b_line" ] || continue
+        b_count=$((b_count + 1))
+        printf '%s|%s\n' "$b_count" "$b_line" >>"$b_dir/list"
+    done
+    [ "$b_count" -gt 0 ] || { rm -rf "$b_dir"; return 0; }
+
+    b_workers=$JOBS
+    [ "$b_workers" -gt "$b_count" ] && b_workers=$b_count
+    if [ "$b_workers" -le 1 ]; then
+        while IFS= read -r b_row; do
+            b_idx=${b_row%%|*}
+            b_spec=${b_row#*|}
+            b_m="$b_dir/m-$b_idx"
+            mkdir -p "$b_m"
+            "$b_fn" "$b_m" "$b_dir/res/$b_idx" "$b_spec"
+            rm -rf "$b_m"
+        done <"$b_dir/list"
+    else
+        WORKER_PIDS=""
+        b_w=0
+        while [ "$b_w" -lt "$b_workers" ]; do
+            (
+                while IFS= read -r b_row; do
+                    b_idx=${b_row%%|*}
+                    if [ $(( (b_idx - 1) % b_workers )) -eq "$b_w" ]; then
+                        b_spec=${b_row#*|}
+                        b_m="$b_dir/m-$b_idx"
+                        mkdir -p "$b_m"
+                        "$b_fn" "$b_m" "$b_dir/res/$b_idx" "$b_spec"
+                        rm -rf "$b_m"
+                    fi
+                done <"$b_dir/list"
+            ) &
+            WORKER_PIDS="$WORKER_PIDS $!"
+            b_w=$((b_w + 1))
+        done
+        wait
+        WORKER_PIDS=""
+    fi
+
+    b_idx=1
+    while [ "$b_idx" -le "$b_count" ]; do
+        if [ ! -f "$b_dir/res/$b_idx.status" ]; then
+            echo "MUTANT #$b_idx ($b_id): worker produced no verdict" >&2
+            fails=$((fails + 1))
+        elif [ "$(cat "$b_dir/res/$b_idx.status")" = "killed" ]; then
+            cat "$b_dir/res/$b_idx.msg"
+            killed=$((killed + 1))
+        else
+            cat "$b_dir/res/$b_idx.msg" >&2
+            fails=$((fails + 1))
+        fi
+        b_idx=$((b_idx + 1))
+    done
+    rm -rf "$b_dir"
+}
+
+# Precompile shared unmodified objects once so each `.cpp` mutant compiles only
+# its single mutated translation unit and links only the affected test binaries.
+# Unrecognized or general header targets fall back to the full 3-binary `build`.
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/base_test.o" "$HERE/sheepssl_test.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/base_css_test.o" "$HERE/sheepssl_css_test.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/base_http_test.o" "$HERE/sheepssl_http_test.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/base_dnsmap.o" "$HERE/sheepssl_dnsmap.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_policy.o" "$HERE/sheepssl_policy.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_css.o" "$HERE/sheepssl_css.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_http.o" "$HERE/sheepssl_http.cpp"
+"$CXX" $FLAGS -o "$WORK/t" "$WORK/base_test.o" "$WORK/html_policy.o" "$WORK/base_dnsmap.o"
+"$CXX" $FLAGS -o "$WORK/t.css" "$WORK/base_css_test.o" "$WORK/html_css.o" "$WORK/html_http.o" "$WORK/html_policy.o"
+"$CXX" $FLAGS -o "$WORK/t.http" "$WORK/base_http_test.o" "$WORK/html_http.o" "$WORK/html_css.o" "$WORK/html_policy.o"
 run "$WORK/t"
+
+eval_core_mutant() { # work_dir res_prefix "name|file|expr"
+    m=$1; res=$2; spec=$3
+    name=${spec%%|*}; rest=${spec#*|}
+    file=${rest%%|*}; expr=${rest#*|}
+    case "$file" in
+        sheepssl_policy.cpp|sheepssl_dnsmap.cpp|sheepssl_css.cpp|sheepssl_http.cpp)
+            cp "$HERE/$file" "$m/" ;;
+        *)
+            cp "$HERE/sheepssl_policy.cpp" "$HERE/sheepssl_dnsmap.cpp" "$HERE/sheepssl_dnsmap.h" "$HERE/sheepssl_policy.h" \
+                "$HERE/sheepssl.h" "$HERE/sheepssl_guide.h" \
+                "$HERE/sheepssl_css.cpp" "$HERE/sheepssl_css.h" "$HERE/sheepssl_http.cpp" "$HERE/sheepssl_http.h" "$m/" ;;
+    esac
+    sed -i.orig "$expr" "$m/$file"
+    if cmp -s "$m/$file" "$m/$file.orig"; then
+        record_verdict "$res" fail "MUTANT $name: sed did not change $file (stale mutation)"
+        return
+    fi
+    # A mutant must compile: only a failing check counts as killing it.
+    compile_ok=1
+    case "$file" in
+        sheepssl_policy.cpp)
+            if "$CXX" $FLAGS -I"$HERE" -c -o "$m/policy.o" "$m/sheepssl_policy.cpp" 2>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t" "$WORK/base_test.o" "$m/policy.o" "$WORK/base_dnsmap.o" 2>>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t.css" "$WORK/base_css_test.o" "$WORK/html_css.o" "$WORK/html_http.o" "$m/policy.o" 2>>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t.http" "$WORK/base_http_test.o" "$WORK/html_http.o" "$WORK/html_css.o" "$m/policy.o" 2>>"$m/build.err"; then
+                run_mode=all
+            else
+                compile_ok=0
+            fi ;;
+        sheepssl_dnsmap.cpp)
+            if "$CXX" $FLAGS -I"$HERE" -c -o "$m/dnsmap.o" "$m/sheepssl_dnsmap.cpp" 2>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t" "$WORK/base_test.o" "$WORK/html_policy.o" "$m/dnsmap.o" 2>>"$m/build.err"; then
+                run_mode=t_only
+            else
+                compile_ok=0
+            fi ;;
+        sheepssl_css.cpp)
+            if "$CXX" $FLAGS -I"$HERE" -c -o "$m/css.o" "$m/sheepssl_css.cpp" 2>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t.css" "$WORK/base_css_test.o" "$m/css.o" "$WORK/html_http.o" "$WORK/html_policy.o" 2>>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t.http" "$WORK/base_http_test.o" "$WORK/html_http.o" "$m/css.o" "$WORK/html_policy.o" 2>>"$m/build.err"; then
+                run_mode=css_http
+            else
+                compile_ok=0
+            fi ;;
+        sheepssl_http.cpp)
+            if "$CXX" $FLAGS -I"$HERE" -c -o "$m/http.o" "$m/sheepssl_http.cpp" 2>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t.css" "$WORK/base_css_test.o" "$WORK/html_css.o" "$m/http.o" "$WORK/html_policy.o" 2>>"$m/build.err" &&
+                "$CXX" $FLAGS -o "$m/t.http" "$WORK/base_http_test.o" "$m/http.o" "$WORK/html_css.o" "$WORK/html_policy.o" 2>>"$m/build.err"; then
+                run_mode=css_http
+            else
+                compile_ok=0
+            fi ;;
+        *)
+            if build "$m" "$m/t" 2>"$m/build.err"; then
+                run_mode=all
+            else
+                compile_ok=0
+            fi ;;
+    esac
+    if [ "$compile_ok" = 0 ]; then
+        record_verdict "$res" fail "MUTANT $name: does not compile (invalid control)"
+        return
+    fi
+    survived=0
+    case "$run_mode" in
+        t_only)   "$m/t" >"$m/out" 2>&1 && survived=1 ;;
+        css_http) { "$m/t.css" && "$m/t.http"; } >"$m/out" 2>&1 && survived=1 ;;
+        *)        run "$m/t" >"$m/out" 2>&1 && survived=1 ;;
+    esac
+    if [ "$survived" = 1 ]; then
+        record_verdict "$res" fail "MUTANT $name: SURVIVED (test passed against a broken $file)"
+    else
+        record_verdict "$res" killed "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out" || true) check(s) failed)"
+    fi
+}
 
 # name|file|sed expression
 fails=0
 killed=0
-while IFS='|' read -r name file expr; do
-    [ -n "$name" ] || continue
-    m="$WORK/$name"
-    mkdir -p "$m"
-    cp "$HERE/sheepssl_policy.cpp" "$HERE/sheepssl_dnsmap.cpp" "$HERE/sheepssl_dnsmap.h" "$HERE/sheepssl_policy.h" \
-        "$HERE/sheepssl_css.cpp" "$HERE/sheepssl_css.h" "$HERE/sheepssl_http.cpp" "$HERE/sheepssl_http.h" "$m/"
-    sed -i.orig "$expr" "$m/$file"
-    if cmp -s "$m/$file" "$m/$file.orig"; then
-        echo "MUTANT $name: sed did not change $file (stale mutation)" >&2
-        fails=$((fails + 1))
-        continue
-    fi
-    # A mutant must compile: only a failing check counts as killing it.
-    if ! build "$m" "$m/t" 2>"$m/build.err"; then
-        echo "MUTANT $name: does not compile (invalid control)" >&2
-        fails=$((fails + 1))
-    elif run "$m/t" >"$m/out" 2>&1; then
-        echo "MUTANT $name: SURVIVED (test passed against a broken $file)" >&2
-        fails=$((fails + 1))
-    else
-        echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
-        killed=$((killed + 1))
-    fi
-done <<'EOF'
+run_mutant_batch core eval_core_mutant <<'EOF'
 off-switch-ignored|sheepssl_policy.cpp|s/if (!enabled) return/if (false \&\& !enabled) return/
 alias-not-excluded|sheepssl_policy.cpp|s/if (alias) {/if (alias \&\& false) {/
 any-port-intercepted|sheepssl_policy.cpp|s/if (fport == htons(SHEEPSSL_TLS_PORT)) return SHEEPSSL_ROUTE_TLS;/return SHEEPSSL_ROUTE_TLS;/
@@ -213,41 +380,35 @@ css-request-strip-none|sheepssl_css.cpp|s/            stripped = true;/         
 EOF
 
 # HTML simplifier (#47 slice 2). Its own test binary and mutant list: the test
-# object and the CSS/policy objects it links (for css_escape_body) are built
-# once; each mutant recompiles only sheepssl_html.cpp.
+# object and the CSS/policy/http objects it links (built above) are reused;
+# each mutant recompiles only sheepssl_html.cpp.
 FIX=$HERE/fixtures/html
 "$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_test.o" "$HERE/sheepssl_html_test.cpp"
-"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_css.o" "$HERE/sheepssl_css.cpp"
-"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_policy.o" "$HERE/sheepssl_policy.cpp"
-"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_http.o" "$HERE/sheepssl_http.cpp"
 build_html() { # sheepssl_html.cpp out
     "$CXX" $FLAGS -I"$HERE" -o "$2" "$1" "$WORK/html_test.o" "$WORK/html_css.o" "$WORK/html_policy.o" "$WORK/html_http.o"
 }
 build_html "$HERE/sheepssl_html.cpp" "$WORK/h"
 "$WORK/h" "$FIX"
 
-while IFS='|' read -r name expr; do
-    [ -n "$name" ] || continue
-    m="$WORK/$name"
-    mkdir -p "$m"
+eval_html_mutant() { # work_dir res_prefix "name|expr"
+    m=$1; res=$2; spec=$3
+    name=${spec%%|*}; expr=${spec#*|}
     cp "$HERE/sheepssl_html.cpp" "$m/"
     sed -i.orig "$expr" "$m/sheepssl_html.cpp"
     if cmp -s "$m/sheepssl_html.cpp" "$m/sheepssl_html.cpp.orig"; then
-        echo "MUTANT $name: sed did not change sheepssl_html.cpp (stale mutation)" >&2
-        fails=$((fails + 1))
-        continue
+        record_verdict "$res" fail "MUTANT $name: sed did not change sheepssl_html.cpp (stale mutation)"
+        return
     fi
     if ! build_html "$m/sheepssl_html.cpp" "$m/h" 2>"$m/build.err"; then
-        echo "MUTANT $name: does not compile (invalid control)" >&2
-        fails=$((fails + 1))
+        record_verdict "$res" fail "MUTANT $name: does not compile (invalid control)"
     elif "$m/h" "$FIX" >"$m/out" 2>&1; then
-        echo "MUTANT $name: SURVIVED (test passed against a broken sheepssl_html.cpp)" >&2
-        fails=$((fails + 1))
+        record_verdict "$res" fail "MUTANT $name: SURVIVED (test passed against a broken sheepssl_html.cpp)"
     else
-        echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
-        killed=$((killed + 1))
+        record_verdict "$res" killed "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out" || true) check(s) failed)"
     fi
-done <<'EOF'
+}
+
+run_mutant_batch html eval_html_mutant <<'EOF'
 html-script-kept|s/if (name == "script") { ++st_.scripts; content_model(name, false); return; }/if (name == "script") { emit_tag(name, t); content_model(name, true); return; }/
 html-script-escape-ignored|s/if (s_.compare(p, 4, "<!--") == 0) { st = ESC_DASH_DASH; p += 4; continue; }//
 html-script-double-escape-ignored|s/st = DBL; p += 7;/st = ESC; p += 7;/
@@ -378,28 +539,25 @@ build_simp() { # sheepssl_simplify.cpp out
 build_simp "$HERE/sheepssl_simplify.cpp" "$WORK/s"
 "$WORK/s"
 
-while IFS='|' read -r name expr; do
-    [ -n "$name" ] || continue
-    m="$WORK/$name"
-    mkdir -p "$m"
+eval_simp_mutant() { # work_dir res_prefix "name|expr"
+    m=$1; res=$2; spec=$3
+    name=${spec%%|*}; expr=${spec#*|}
     cp "$HERE/sheepssl_simplify.cpp" "$m/"
     sed -i.orig "$expr" "$m/sheepssl_simplify.cpp"
     if cmp -s "$m/sheepssl_simplify.cpp" "$m/sheepssl_simplify.cpp.orig"; then
-        echo "MUTANT $name: sed did not change sheepssl_simplify.cpp (stale mutation)" >&2
-        fails=$((fails + 1))
-        continue
+        record_verdict "$res" fail "MUTANT $name: sed did not change sheepssl_simplify.cpp (stale mutation)"
+        return
     fi
     if ! build_simp "$m/sheepssl_simplify.cpp" "$m/s" 2>"$m/build.err"; then
-        echo "MUTANT $name: does not compile (invalid control)" >&2
-        fails=$((fails + 1))
+        record_verdict "$res" fail "MUTANT $name: does not compile (invalid control)"
     elif "$m/s" >"$m/out" 2>&1; then
-        echo "MUTANT $name: SURVIVED (test passed against a broken sheepssl_simplify.cpp)" >&2
-        fails=$((fails + 1))
+        record_verdict "$res" fail "MUTANT $name: SURVIVED (test passed against a broken sheepssl_simplify.cpp)"
     else
-        echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
-        killed=$((killed + 1))
+        record_verdict "$res" killed "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out" || true) check(s) failed)"
     fi
-done <<'EOF'
+}
+
+run_mutant_batch simp eval_simp_mutant <<'EOF'
 simplify-env-not-first|s/    if (e == Choice::on || e == Choice::off) {/    if (false) {/
 simplify-env-auto-reads-pref|s/    } else if (e == Choice::auto_) {/    } else if (false) {/
 simplify-env-auto-unmarked|s/        d.source = "default(auto)";/        d.source = "default";/
@@ -470,39 +628,39 @@ if [ "$IMAGEIO" = 1 ]; then
     "$WORK/i-noimageio" "$IFIX"
 fi
 
+eval_img_mutant() { # work_dir res_prefix "name|file|expr"
+    m=$1; res=$2; spec=$3
+    name=${spec%%|*}; rest=${spec#*|}
+    file=${rest%%|*}; expr=${rest#*|}
+    cp "$HERE/$file" "$m/"
+    sed -i.orig "$expr" "$m/$file"
+    if cmp -s "$m/$file" "$m/$file.orig"; then
+        record_verdict "$res" fail "MUTANT $name: sed did not change $file (stale mutation)"
+        return
+    fi
+    img_src="$HERE/sheepssl_image.cpp"
+    simp_obj="$WORK/img_simp.o"
+    built=1
+    if [ "$file" = sheepssl_image.cpp ]; then
+        img_src="$m/$file"
+    elif "$CXX" $FLAGS -I"$HERE" -c -o "$m/simp.o" "$m/$file" 2>"$m/build.err"; then
+        simp_obj="$m/simp.o"
+    else
+        built=0
+    fi
+    if [ "$built" = 0 ] || ! build_img "$img_src" "$simp_obj" "$m/i" 2>>"$m/build.err"; then
+        record_verdict "$res" fail "MUTANT $name: does not compile (invalid control)"
+    elif "$m/i" "$IFIX" >"$m/out" 2>&1; then
+        record_verdict "$res" fail "MUTANT $name: SURVIVED (test passed against a broken $file)"
+    else
+        record_verdict "$res" killed "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out" || true) check(s) failed)"
+    fi
+}
+
+IMG_BATCH=0
 img_mutants() { # reads name|file|expr lines on stdin
-    while IFS='|' read -r name file expr; do
-        [ -n "$name" ] || continue
-        m="$WORK/$name"
-        mkdir -p "$m"
-        cp "$HERE/$file" "$m/"
-        sed -i.orig "$expr" "$m/$file"
-        if cmp -s "$m/$file" "$m/$file.orig"; then
-            echo "MUTANT $name: sed did not change $file (stale mutation)" >&2
-            fails=$((fails + 1))
-            continue
-        fi
-        img_src="$HERE/sheepssl_image.cpp"
-        simp_obj="$WORK/img_simp.o"
-        built=1
-        if [ "$file" = sheepssl_image.cpp ]; then
-            img_src="$m/$file"
-        elif "$CXX" $FLAGS -I"$HERE" -c -o "$m/simp.o" "$m/$file" 2>"$m/build.err"; then
-            simp_obj="$m/simp.o"
-        else
-            built=0
-        fi
-        if [ "$built" = 0 ] || ! build_img "$img_src" "$simp_obj" "$m/i" 2>>"$m/build.err"; then
-            echo "MUTANT $name: does not compile (invalid control)" >&2
-            fails=$((fails + 1))
-        elif "$m/i" "$IFIX" >"$m/out" 2>&1; then
-            echo "MUTANT $name: SURVIVED (test passed against a broken $file)" >&2
-            fails=$((fails + 1))
-        else
-            echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
-            killed=$((killed + 1))
-        fi
-    done
+    IMG_BATCH=$((IMG_BATCH + 1))
+    run_mutant_batch "img-$IMG_BATCH" eval_img_mutant
 }
 
 img_mutants <<'EOF'
