@@ -1,15 +1,15 @@
 # Handoff — pickup point
-<!-- RIGHT-NOW-VERIFIED-AT: 1032d1199d089fd007211448b929cb47e7033859 -->
+<!-- RIGHT-NOW-VERIFIED-AT: 92fb5a154023420e8803dd52b80b179435b0bbbd -->
 <!-- RIGHT-NOW-IMPORTED-FROM: c2c6b8bad426123ff94b6f193ad6ae47a6be905f d00040c9bf31d432a12403798cc24c6b9544e3b0 -->
 
 > **Public baseline.** RC2 shipped on 18 December 2026; RC4 architecture consolidation (`#98`, `#154`),
-> Round 2 AArch64 JIT optimizations, Round 3A (`#196`), and follow-up fixes (`#197`..`#202`) are
-> verified through `1032d1199` (`origin/main`; Round 3B `NS_JIT_SAME_PAGE_EBB` is staged on branch
-> `perf/jit-round3b`). Older commit IDs missing from this history refer to the private archive.
+> Round 2 AArch64 JIT optimizations, Round 3A (`#196`), follow-up fixes (`#197`..`#202`), and
+> Round 3B (`#204`, `NS_JIT_SAME_PAGE_EBB`) are verified through `92fb5a154` (`origin/main`).
+> Older commit IDs missing from this history refer to the private archive.
 >
 > Fetch and check for changes since the latest stamp before acting on this frontier:
 > ```
-> git fetch && git log --oneline 1032d1199d089fd007211448b929cb47e7033859..origin/main
+> git fetch && git log --oneline 92fb5a154023420e8803dd52b80b179435b0bbbd..origin/main
 > ```
 > `python3 tools/check_handoff_freshness.py` prints changes since the latest stamp.
 
@@ -68,7 +68,7 @@
     C2 guest-agent verbs (`docs/dev/W5-MCP-LIVE-RECEIPT.md`), physical `UserInputObserved` pause
     end-to-end, `mcp-stdio-bridge` socket-EOF exit, `kClocks v2` desktop-readiness restore across
     `NS_RESTORE_SNAPSHOT`, and `SlotRunner` PGID teardown.
-- **Round 2 (`bb2fae126a` / `86fae0c5`), Round 3A (`0e624980b` / `#196`), and Round 3B (`fbfd4f2c8` / `7b542322`) AArch64 JIT optimizations (`VERIFIED`):**
+- **Round 2 (`78e8229b4` / `#192`, gated `b1daca9ec` / `7b03bd5e`; A/B on `bb2fae126a` / `86fae0c5`), Round 3A (`0e624980b` / `#196`), and Round 3B (`92fb5a154` / `#204`) AArch64 JIT optimizations (`VERIFIED`):**
   - Round 2 default ON (`=0` rollback): `NS_JIT_SELF_LOOP_SEGMENTED`, `NS_JIT_SIGNED_UPDATE_DIRECT`,
     and `NS_JIT_REV_CANCEL`; `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow fixed and Track C (`#179`)
     closed (`1512/1512` `run.sh`).

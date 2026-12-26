@@ -7751,7 +7751,7 @@ struct JitContentReuseContext {
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_cross_ccmp, xl_msr_hoist, xl_multi_fast, xl_straddle, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, sl_segmented, sl_sink_cr, sl_sink_cr_mem, signed_update_direct, mftb_fast, mftb_pair, isync_fast, rev_cancel;
+    bool sl_diamond, sl_segmented, sl_sink_cr, sl_sink_cr_mem, sl_sink_cr_mem_trace_exec, signed_update_direct, mftb_fast, mftb_pair, isync_fast, rev_cancel;
     bool same_page_ebb;
     uint8_t ebb_side_exit_max;
 };
@@ -7805,6 +7805,7 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.sl_segmented = jit_self_loop_segmented_enabled();
     c.sl_sink_cr = jit_self_loop_sink_cr_enabled();
     c.sl_sink_cr_mem = jit_self_loop_sink_cr_mem_enabled();
+    c.sl_sink_cr_mem_trace_exec = s_sl_sink_cr_mem_trace_exec;
     c.signed_update_direct = jit_signed_update_direct();
     c.rev_cancel = jit_rev_cancel_enabled();
     c.same_page_ebb = jit_same_page_ebb_enabled();
@@ -7859,6 +7860,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
         a.sl_diamond == b.sl_diamond && a.sl_segmented == b.sl_segmented &&
         a.sl_sink_cr == b.sl_sink_cr && a.sl_sink_cr_mem == b.sl_sink_cr_mem &&
+        a.sl_sink_cr_mem_trace_exec == b.sl_sink_cr_mem_trace_exec &&
         a.signed_update_direct == b.signed_update_direct &&
         a.mftb_fast == b.mftb_fast && a.mftb_pair == b.mftb_pair && a.isync_fast == b.isync_fast &&
         a.rev_cancel == b.rev_cancel &&
@@ -9860,6 +9862,7 @@ static uint64_t s_sl_sink_cr_blocks = 0;
 int s_jit_self_loop_sink_cr_mem = -1;
 uint64_t s_sl_sink_cr_mem_blocks = 0;
 uint64_t s_sl_sink_cr_mem_exec = 0;
+bool s_sl_sink_cr_mem_trace_exec = false;
 bool s_sl_sink_cr_mem_mutant_drop_sentinel = false;
 bool s_sl_sink_cr_mem_mutant_drop_mat = false;
 bool s_sl_sink_cr_mem_test_allow_mut_flags = false;
@@ -9888,12 +9891,15 @@ bool jit_self_loop_sink_cr_mem_enabled(void)
 	if (__builtin_expect(s_jit_self_loop_sink_cr_mem < 0, 0)) {
 		const char *e = getenv("NS_JIT_SELF_LOOP_SINK_CR_MEM");
 		const bool from_env = (e && *e);
+		const bool trace_exec = from_env && (strcmp(e, "trace") == 0 || strcmp(e, "2") == 0);
+		s_sl_sink_cr_mem_trace_exec = trace_exec;
 		s_jit_self_loop_sink_cr_mem = from_env
 			? (strcmp(e, "0") != 0 ? 1 : 0)
 			: NS_JIT_SELF_LOOP_SINK_CR_MEM_DEFAULT;
-		fprintf(stderr, "[JIT-SELF-LOOP] sink_cr_mem=%d (NS_JIT_SELF_LOOP_SINK_CR_MEM; %s)\n",
+		fprintf(stderr, "[JIT-SELF-LOOP] sink_cr_mem=%d (NS_JIT_SELF_LOOP_SINK_CR_MEM; %s%s)\n",
 		        s_jit_self_loop_sink_cr_mem,
-		        from_env ? "env" : (NS_JIT_SELF_LOOP_SINK_CR_MEM_DEFAULT ? "default" : "default=off"));
+		        from_env ? "env" : (NS_JIT_SELF_LOOP_SINK_CR_MEM_DEFAULT ? "default" : "default=off"),
+		        trace_exec ? ", trace_exec=1" : "");
 	}
 	return s_jit_self_loop_sink_cr_mem != 0;
 }
@@ -9919,10 +9925,13 @@ static void jit_self_loop_report_atexit(void)
 		fprintf(stderr, " segmented=%llu", (unsigned long long)s_sl_segmented_blocks);
 	if (jit_self_loop_sink_cr_enabled()) {
 		fprintf(stderr, " sink_cr=%llu", (unsigned long long)s_sl_sink_cr_blocks);
-		if (sink_cr_mem_on)
-			fprintf(stderr, " sink_cr_mem=%llu sink_cr_mem_exec=%llu",
-			        (unsigned long long)s_sl_sink_cr_mem_blocks,
-			        (unsigned long long)s_sl_sink_cr_mem_exec);
+		if (sink_cr_mem_on) {
+			fprintf(stderr, " sink_cr_mem=%llu",
+			        (unsigned long long)s_sl_sink_cr_mem_blocks);
+			if (s_sl_sink_cr_mem_trace_exec || s_sl_sink_cr_mem_exec > 0)
+				fprintf(stderr, " sink_cr_mem_exec=%llu",
+				        (unsigned long long)s_sl_sink_cr_mem_exec);
+		}
 	}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	fprintf(stderr, " ctr_cold=%llu",
@@ -11108,12 +11117,12 @@ static void jit_collect_same_page_ebb_trace(
 	uint32_t entry_pc, int compile_insn_limit,
 	const uint8_t *ram, size_t ramsize,
 	bool in_dr_emulator, bool in_arena_emulator,
-	int max_insns, bool sl_active, EbbTracePlan &plan)
+	int max_insns, const SelfLoopPlan &sl_plan, EbbTracePlan &plan)
 {
 	plan.count = 0;
 	plan.ebb_bc_count = 0;
-	const bool ebb_global_ok = jit_same_page_ebb_enabled() &&
-	    !sl_active && !passive_native_emission.active && !jit_profile_enabled &&
+	bool allow_ebb_bc = jit_same_page_ebb_enabled() &&
+	    !sl_plan.active && !passive_native_emission.active && !jit_profile_enabled &&
 	    !jit_chain_break_target(entry_pc);
 	const uint32_t entry_page = entry_pc & 0xfffff000u;
 	uint32_t cur_pc = entry_pc;
@@ -11145,12 +11154,17 @@ static void jit_collect_same_page_ebb_trace(
 
 		const uint32_t opc = op >> 26;
 		if (opc == 16) {
+			if (sl_plan.active) {
+				if (i < sl_plan.branch_idx)
+					continue; /* diamond forward skip inside self-loop body */
+				break; /* self-loop back-edge terminates the block */
+			}
 			const uint32_t bo = (op >> 21) & 0x1fu;
 			const bool no_cond_test = (bo & 0x10u) != 0;
 			const bool no_ctr_test = (bo & 0x04u) != 0;
 			const bool lk = (op & 1u) != 0;
 			const uint32_t next_pc = cur_pc + 4u;
-			bool is_ebb_bc = ebb_global_ok &&
+			bool is_ebb_bc = allow_ebb_bc &&
 			    no_ctr_test && !no_cond_test && !lk &&
 			    plan.ebb_bc_count < EBB_SIDE_EXIT_MAX &&
 			    !s_crtrace_pc &&
@@ -11211,6 +11225,13 @@ static void jit_collect_same_page_ebb_trace(
 			if (is_ebb_bc) {
 				dst.is_ebb_bc = true;
 				++plan.ebb_bc_count;
+				continue;
+			}
+			if (!no_ctr_test && no_cond_test) {
+				/* Non-self-loop bdnz/bdz compiles inline with fall-through, so keep
+				 * collecting fall-through ops for block-entry pre-scans while
+				 * disabling further EBB bc admission past this branch. */
+				allow_ebb_bc = false;
 				continue;
 			}
 			break;
@@ -12234,7 +12255,7 @@ bool ppc_jit_aarch64_compile_body(
 	EbbTracePlan ebb_trace;
 	jit_collect_same_page_ebb_trace(pc, compile_insn_limit, ram, ramsize,
 	                                in_dr_emulator, in_arena_emulator,
-	                                s_max_insns, sl_plan.active, ebb_trace);
+	                                s_max_insns, sl_plan, ebb_trace);
 
 	ra_fp_reset(jit);
 	pjit_unavail_gate_block_reset();   /* #1286/#2053: one MSR test per block */
@@ -12436,7 +12457,14 @@ bool ppc_jit_aarch64_compile_body(
 				((want_vfp_spec && !has_fpscr_write) ? false : (vfp_nj_ops >= 1));
 			if (vfp_done && (!want_sat_qc || has_sat_qc))
 				break;
-			if (sopc == 16 || sopc == 17 || sopc == 18 || sopc == 19 || sopc == 3) break;
+			/* jit_collect_same_page_ebb_trace already stops at every block-terminating
+			 * opc == 16, so any opc == 16 mid-trace is a non-terminating EBB bc,
+			 * self-loop diamond skip, or fall-through bdnz/bdz that compile_body continues past. */
+			if (sopc == 17 || sopc == 18 || sopc == 3) break;
+			if (sopc == 19) {
+				const uint32_t sxo = (sop >> 1) & 0x3ffu;
+				if (sxo == 16 || sxo == 528) break;
+			}
 			if (sopc == 31) {
 				const uint32_t sxo = (sop >> 1) & 0x3ffu;
 				if (sxo == 4 || sxo == 146) break;
@@ -12584,12 +12612,16 @@ bool ppc_jit_aarch64_compile_body(
 		}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		if (s_sl_sink_cr.mem_active) {
-			/* Dynamic witness counter + pre-header sentinel NZCV=0x50000000
-			 * (Z=1, V=1, N=0, C=0 — unreachable from any compare or ALU op). */
-			emit_load_imm64(jit, 16, (uint64_t)(uintptr_t)&s_sl_sink_cr_mem_exec);
-			emit32(jit, 0xF9400211u); /* LDR X17, [X16] */
-			emit32(jit, 0x91000631u); /* ADD X17, X17, #1 */
-			emit32(jit, 0xF9000211u); /* STR X17, [X16] */
+			/* Pre-header sentinel NZCV=0x50000000 (Z=1, V=1, N=0, C=0 — unreachable
+			 * from any compare or ALU op). The dynamic exec counter is opt-in
+			 * (NS_JIT_SELF_LOOP_SINK_CR_MEM=trace) to keep short loops free of
+			 * 7 extra instructions and a global RMW on every loop entry. */
+			if (__builtin_expect(s_sl_sink_cr_mem_trace_exec, false)) {
+				emit_load_imm64(jit, 16, (uint64_t)(uintptr_t)&s_sl_sink_cr_mem_exec);
+				emit32(jit, 0xF9400211u); /* LDR X17, [X16] */
+				emit32(jit, 0x91000631u); /* ADD X17, X17, #1 */
+				emit32(jit, 0xF9000211u); /* STR X17, [X16] */
+			}
 			if (__builtin_expect(!s_sl_sink_cr_mem_mutant_drop_sentinel, 1)) {
 				emit32(jit, 0x52AA0009u);                   /* MOVZ W9, #0x5000, LSL #16 */
 				emit32(jit, 0xD51B4200u | RSHADOW_NZCV);    /* MSR NZCV, X9 */

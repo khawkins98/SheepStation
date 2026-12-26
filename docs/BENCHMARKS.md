@@ -126,9 +126,11 @@ passed Gate 1 (`tools/gates.sh task-observer` `15/15 PASS`, plain `make test-jit
 
 ## December 25 Round 2 JIT optimizations
 
-Round 2 (`perf/jit-round2`, commit `bb2fae126a`, single gated binary
-`sha256=86fae0c5e1b07011eb5613d378ee053f6c0687f3fc554d92e4af14d54c3ebb8b`,
-`binary_build_id=macho-loaded-v1:721578649eaf64fe3bdce0ee9463d9eff9811728bff8e32769d2e57b23acf6d7`)
+Round 2 (`perf/jit-round2`, PR `#192` merged at `78e8229b4`; final gated code tip `b1daca9ec` /
+`sha256=7b03bd5e7bffe693a14cb7db1e71f83ceabb0d73c977755348797c3b66260aee`; quiet-host A/B ran on
+prior `bb2fae126a` / `sha256=86fae0c5e1b07011eb5613d378ee053f6c0687f3fc554d92e4af14d54c3ebb8b`,
+`binary_build_id=macho-loaded-v1:721578649eaf64fe3bdce0ee9463d9eff9811728bff8e32769d2e57b23acf6d7`,
+before the zero-hot-path cold-exit/live-route fix in `b1daca9ec`)
 shipped three default-ON AArch64 JIT optimizations (each with a `=0` rollback switch), fixed the
 `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow under `9.2.2 x v02.28 x VM-on`, and closed Track C
 (`#179`) JIT test hardening (`1512/1512` `run.sh` vectors, `11/11` switch toggles). Full design
@@ -143,7 +145,7 @@ details and per-run tables live in
   - `NS_JIT_SIGNED_UPDATE_DIRECT` (promoted default ON, `=0` rollback): **-2.53%** (`18.22 -> 18.00
     a64/op`) on an 8M `lhau`+`lhaux` loop; Photoshop 7.0.1 Unsharp Mask VM-on pixel-reference bit-exact.
   - `NS_JIT_REV_CANCEL` (new default ON, `=0` rollback): scalar dead-`rT` `(lwz|lwzu) + (stw|stwu)`
-    `REV` cancellation (`XlColdEntry` slow-exit byte-swap replay, `drop_slow_rev` mutant RED 8/8);
+    `REV` cancellation (`XlColdEntry` slow-exit byte-swap replay, `drop_slow_rev` mutant RED 9/9);
     **-6.15%** (`32.01 insns/iter`) on a 2M 16-pair copy loop (`run-rev-cancel.py`). 64-bit
     `LDR X`/`STR X` pairing was dropped (`2.08M` CINEBENCH / `1.43M` Photoshop pairs).
 - **Kept default OFF (`VERIFIED`):**

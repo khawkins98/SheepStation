@@ -939,7 +939,7 @@ def main():
     )
 
     # 16. Track 3.2: mem_before_cr XLATE selftest + Required-RED mutants
-    def run_sink_cr_mem_fixture(mutant=None):
+    def run_sink_cr_mem_fixture(mutant=None, mode_val="trace"):
         env = os.environ.copy()
         for k in ("NS_HARNESS_BATCH", "NS_TEST_HEX_FILE", "NS_TEST_DATA_MMU"):
             env.pop(k, None)
@@ -953,7 +953,7 @@ def main():
             "NS_XLATE": "1",
             "NS_GUEST_DATA_MMU": "0",
             "NS_JIT_SELF_LOOP_SINK_CR": "1",
-            "NS_JIT_SELF_LOOP_SINK_CR_MEM": "1",
+            "NS_JIT_SELF_LOOP_SINK_CR_MEM": mode_val,
             "NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM": "1",
             "SDL_VIDEODRIVER": "dummy",
         })
@@ -983,8 +983,9 @@ def main():
         "normal-exit-rev-cancel",
         "spcflags-bail-so0",
         "spcflags-bail-so1",
+        "default-no-exec-counter",
     )
-    rc, txt = run_sink_cr_mem_fixture(None)
+    rc, txt = run_sink_cr_mem_fixture(None, mode_val="trace")
     if rc != 0 or "[JIT-SL-SINK-CR-MEM] PASS\n" not in txt:
         raise AssertionError(f"sink_cr_mem fixture failed rc={rc}:\n{txt}")
     for cname in expected_cases:
@@ -997,6 +998,25 @@ def main():
     if not rep_m or int(rep_m.group(1)) <= 0 or int(rep_m.group(2)) <= 0:
         raise AssertionError(f"missing positive sink_cr_mem counters in REPORT:\n{txt}")
     passed += len(expected_cases)
+
+    # Verify default mode (=1, no trace) omits sink_cr_mem_exec= in REPORT (no unreached zero printer).
+    def_env = os.environ.copy()
+    for k in ("NS_HARNESS_BATCH", "NS_TEST_HEX_FILE", "NS_TEST_DATA_MMU", "NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM", "NS_TEST_JIT_SELF_LOOP_SINK_CR_MEM_MUTANT"):
+        def_env.pop(k, None)
+    def_env.update({
+        "NS_TEST_HEX": "60000000",
+        "NS_TEST_JIT": "1",
+        "NS_USE_JIT": "1",
+        "NS_JIT_SELF_LOOP_SINK_CR": "1",
+        "NS_JIT_SELF_LOOP_SINK_CR_MEM": "1",
+        "SDL_VIDEODRIVER": "dummy",
+    })
+    dres = subprocess.run([str(BIN)], env=def_env, capture_output=True, text=True, timeout=60)
+    dtxt = (dres.stdout or "") + (dres.stderr or "")
+    drep_m = re.search(r"\[JIT-SELF-LOOP\] REPORT [^\n]*\bsink_cr_mem=\d+", dtxt)
+    if dres.returncode != 0 or "sink_cr_mem_exec=" in dtxt or not drep_m:
+        raise AssertionError(f"default mode should print sink_cr_mem= and omit sink_cr_mem_exec=:\n{dtxt}")
+    passed += 1
 
     mutants = (
         ("DROP_PREHEADER_SENTINEL", "mut-drop-sentinel-iter0-lwz-cr0x0"),
