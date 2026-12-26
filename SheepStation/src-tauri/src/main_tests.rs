@@ -10289,6 +10289,12 @@ mod tests {
         )
         .is_err());
         assert!(validate_revealable_volume_folder(
+            &format!("{}/./work (work)", handover_dir.display()),
+            &allowed,
+            &lib
+        )
+        .is_err());
+        assert!(validate_revealable_volume_folder(
             unregistered_child.to_str().unwrap(),
             &allowed,
             &lib
@@ -10526,11 +10532,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let lib = base.join("library");
         let vm_id = "idle-guard-mac";
+        let vm_id_nested = "idle-guard-mac-nested";
         let vm_dir = lib.join(vm_id);
+        let vm_dir_nested = lib.join(vm_id_nested);
         std::fs::create_dir_all(&vm_dir).unwrap();
+        std::fs::create_dir_all(&vm_dir_nested).unwrap();
         let vol_path = vm_dir.join("work.dsk");
+        let vol_path_nested = vm_dir_nested.join("work.dsk");
         std::fs::write(&vol_path, b"dummy").unwrap();
+        std::fs::write(&vol_path_nested, b"dummy").unwrap();
         std::fs::write(vm_dir.join("prefs"), "screen win/800/600\n").unwrap();
+        std::fs::write(vm_dir_nested.join("prefs"), "screen win/800/600\n").unwrap();
         let profile = super::main_tests::profile_from_json(serde_json::json!({
             "id": vm_id,
             "name": "Idle Guard Mac",
@@ -10545,9 +10557,23 @@ mod tests {
                 "bytes": 5
             }]
         }));
+        let profile_nested = super::main_tests::profile_from_json(serde_json::json!({
+            "id": vm_id_nested,
+            "name": "Idle Guard Mac Nested",
+            "machine_target": "newworld",
+            "screen": "win/800/600",
+            "writable_volumes": [{
+                "path": vol_path_nested.to_string_lossy(),
+                "kind": "work-disk",
+                "label": "Work",
+                "read_only": false,
+                "attach_at_start": false,
+                "bytes": 5
+            }]
+        }));
         std::fs::write(
             lib.join("vms.json"),
-            serde_json::to_vec(&vec![profile]).unwrap(),
+            serde_json::to_vec(&vec![profile, profile_nested]).unwrap(),
         )
         .unwrap();
 
@@ -10563,9 +10589,15 @@ mod tests {
             );
             drop(held_lease);
 
-            // Inner detach_writable_volume_for_state does NOT self-deadlock inside with_vm_storage_lease.
-            let detached = with_vm_storage_lease(&state, vm_id, |_| {
-                detach_writable_volume_for_state(vm_id, vol_path.to_str().unwrap(), &state)
+            // Use a distinct VM ID so no `.storage.lock` inode is dropped and reacquired
+            // in the parallel test harness (#2739). Inner detach_writable_volume_for_state
+            // must not self-deadlock when called inside with_vm_storage_lease.
+            let detached = with_vm_storage_lease(&state, vm_id_nested, |_| {
+                detach_writable_volume_for_state(
+                    vm_id_nested,
+                    vol_path_nested.to_str().unwrap(),
+                    &state,
+                )
             })
             .expect("nested detach inside storage lease must not deadlock");
             assert!(detached.ok);

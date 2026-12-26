@@ -1878,7 +1878,7 @@ pub(crate) fn validate_revealable_volume_folder(
     }
     // Strip trailing slashes before lstat so a symlink with a trailing '/' cannot be followed.
     let trimmed = folder.trim_end_matches('/');
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.split('/').any(|s| s == ".") {
         return Err("That folder cannot be revealed.".to_string());
     }
     let path = Path::new(trimmed);

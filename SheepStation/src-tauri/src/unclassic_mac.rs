@@ -1093,7 +1093,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reap_child_with_escalation_handles_graceful_sigterm_and_sigkill() {
+        use std::io::{BufRead, BufReader};
         use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
 
         // 1. Graceful exit within graceful_timeout requires no signals.
         let mut cmd = std::process::Command::new("/bin/sh");
@@ -1106,9 +1108,18 @@ mod tests {
 
         // 2. Process that blocks until SIGTERM exits cleanly during SIGTERM window.
         let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", "trap 'exit 0' TERM; while true; do sleep 1; done"])
-            .process_group(0);
-        let child = cmd.spawn().unwrap();
+        cmd.args([
+            "-c",
+            "trap 'exit 0' TERM; echo ready; while true; do sleep 1; done",
+        ])
+        .stdout(Stdio::piped())
+        .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
         assert_eq!(
             reap_child_with_escalation(child, Duration::from_millis(60), Duration::from_secs(2)),
             ReapOutcome::Terminated
@@ -1116,9 +1127,18 @@ mod tests {
 
         // 3. Process that ignores SIGTERM is escalated to SIGKILL and reaped cleanly.
         let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", "trap '' TERM; while true; do sleep 1; done"])
-            .process_group(0);
-        let child = cmd.spawn().unwrap();
+        cmd.args([
+            "-c",
+            "trap '' TERM; echo ready; while true; do sleep 1; done",
+        ])
+        .stdout(Stdio::piped())
+        .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
         let pid = child.id() as libc::pid_t;
         assert_eq!(
             reap_child_with_escalation(
