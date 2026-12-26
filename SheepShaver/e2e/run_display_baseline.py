@@ -211,29 +211,43 @@ class _RusageInfoV4(ctypes.Structure):
     ]
 
 
-_LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-_LIBC.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-_LIBC.proc_pid_rusage.restype = ctypes.c_int
+# Lazy-loaded macOS libSystem handle so offline unit tests can import this module on Linux CI.
+_LIBC: ctypes.CDLL | None = None
+_TB_INFO: "_MachTimebaseInfo | None" = None
+
 
 # mach_timebase_info converts ri_user_time / ri_system_time ticks to nanoseconds on Apple silicon.
 class _MachTimebaseInfo(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
 
-_TB_INFO = _MachTimebaseInfo()
-_LIBC.mach_timebase_info(ctypes.byref(_TB_INFO))
+def _darwin_rusage_libc() -> tuple[ctypes.CDLL, _MachTimebaseInfo]:
+    global _LIBC, _TB_INFO
+    if _LIBC is not None and _TB_INFO is not None:
+        return _LIBC, _TB_INFO
+    if sys.platform != "darwin":
+        raise RuntimeError(f"proc_pid_rusage requires macOS (current platform: {sys.platform})")
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    libc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    libc.proc_pid_rusage.restype = ctypes.c_int
+    tb_info = _MachTimebaseInfo()
+    libc.mach_timebase_info(ctypes.byref(tb_info))
+    _LIBC = libc
+    _TB_INFO = tb_info
+    return libc, tb_info
 
 
 def sample_pid_rusage(pid: int) -> dict[str, Any]:
     """Read exact process retired instructions and wakeups via proc_pid_rusage."""
     if ctypes.sizeof(_RusageInfoV4) != 296:
         raise RuntimeError(f"unexpected sizeof(_RusageInfoV4)={ctypes.sizeof(_RusageInfoV4)}")
+    libc, tb_info = _darwin_rusage_libc()
     ri = _RusageInfoV4()
-    rc = _LIBC.proc_pid_rusage(int(pid), RUSAGE_INFO_V4, ctypes.byref(ri))
+    rc = libc.proc_pid_rusage(int(pid), RUSAGE_INFO_V4, ctypes.byref(ri))
     if rc != 0:
         err = ctypes.get_errno()
         raise RuntimeError(f"proc_pid_rusage(pid={pid}) failed rc={rc} errno={err}")
-    scale_ns = (_TB_INFO.numer / _TB_INFO.denom) if _TB_INFO.denom else 1.0
+    scale_ns = (tb_info.numer / tb_info.denom) if tb_info.denom else 1.0
     user_s = (int(ri.ri_user_time) * scale_ns) / 1e9
     sys_s = (int(ri.ri_system_time) * scale_ns) / 1e9
     return {

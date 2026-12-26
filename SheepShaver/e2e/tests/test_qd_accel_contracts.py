@@ -308,3 +308,13 @@ def test_parse_qd_accel_journal_threshold_and_colored_xor_controls() -> None:
         )
         with pytest.raises(RuntimeError, match="XOR32_SRCXOR"):
             qd_suite.parse_qd_accel_journal(broken, expected_w=640, expected_h=480)
+
+
+def test_run_display_baseline_defers_darwin_libsystem_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offline tests on Linux CI must import run_display_baseline without loading libSystem.B.dylib."""
+    assert base._LIBC is None
+    monkeypatch.setattr(base, "_LIBC", None)
+    monkeypatch.setattr(base, "_TB_INFO", None)
+    monkeypatch.setattr(base.sys, "platform", "linux")
+    with pytest.raises(RuntimeError, match="proc_pid_rusage requires macOS"):
+        base.sample_pid_rusage(1)
