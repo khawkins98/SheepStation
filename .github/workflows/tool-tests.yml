@@ -49,6 +49,9 @@ on:
       - "SheepShaver/Makefile"
       - "SheepShaver/mk/*.mk"
       - "SheepShaver/mk/*.txt"
+      # Offline journal checks live in tools/tests, their parsers in e2e.
+      - "SheepShaver/e2e/ati_pixel_journal.py"
+      - "SheepShaver/e2e/host_opengl_journal.py"
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
       # launcher's run-time file references; a change to the list alone must re-run it.
       - "SheepStation/src-tauri/tauri.conf.json"
@@ -119,6 +122,9 @@ on:
       - "SheepShaver/Makefile"
       - "SheepShaver/mk/*.mk"
       - "SheepShaver/mk/*.txt"
+      # Offline journal checks live in tools/tests, their parsers in e2e.
+      - "SheepShaver/e2e/ati_pixel_journal.py"
+      - "SheepShaver/e2e/host_opengl_journal.py"
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
       # launcher's run-time file references; a change to the list alone must re-run it.
       - "SheepStation/src-tauri/tauri.conf.json"

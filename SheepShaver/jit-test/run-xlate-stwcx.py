@@ -16,6 +16,8 @@ if not args.binary.is_file():
     sys.exit(1)
 
 CASES = (
+    'stwu-retry',
+    'stwux-retry',
     'ro-same-block',
     'ro-split-block',
     'rw-slow-match-so0',
@@ -61,7 +63,7 @@ for fast_hit, cold_flush in ARMS:
         res.returncode == 0
         and '[JIT-XLSTWCX-SELFTEST] dsi=1 control=1 lwz=0 stw=0' in text
         and f'[JIT-XLSTWCX-SELFTEST] config fast_hit={fast_hit} cold_flush={cold_flush}' in text
-        and '[JIT-XLSTWCX-SELFTEST] summary pass=11 fail=0' in text
+        and f'[JIT-XLSTWCX-SELFTEST] summary pass={len(CASES)} fail=0' in text
         and '[JIT-XLSTWCX-SELFTEST] PASS' in text
         and all(f'[JIT-XLSTWCX-SELFTEST] case={c} PASS' in text for c in CASES)
     )

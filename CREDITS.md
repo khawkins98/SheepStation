@@ -255,11 +255,14 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **[Dolphin](https://github.com/dolphin-emu/dolphin)**: mapping PowerPC memory, encoding ARM64
   constants and handling device access in translated code. Geotale and JosJuice showed where
   combined multiply and add needs care with rounding. comex, degasus and JosJuice developed faster
-  returns from functions.
+  returns from functions. dokslade and JosJuice guided our rotate-mask and CR0 branch checks, and
+  Sintendo inspired our `addme`/`subfme` register-aliasing carry tests.
   Source: [memory](https://github.com/dolphin-emu/dolphin/blob/144d19433aa734c19c34e5978a1b817d2aa12663/Source/Core/Core/HW/Memmap.cpp),
   [rounding](https://github.com/dolphin-emu/dolphin/commit/37f5ae4209548d85c6f1d9f9b34eb228ebbb5c31),
   [returns](https://github.com/dolphin-emu/dolphin/commit/b597ec3e081a289d9ac782586617a876535183d6),
-  [returns on ARM64](https://github.com/dolphin-emu/dolphin/commit/384efb0cb204676dd53e6216aa8dcc537cc039e8).
+  [returns on ARM64](https://github.com/dolphin-emu/dolphin/commit/384efb0cb204676dd53e6216aa8dcc537cc039e8),
+  [rotate masks](https://github.com/dolphin-emu/dolphin/commit/be95d64ae89e4ae35610610660f3382ce3cdc66b),
+  [carry aliases](https://github.com/dolphin-emu/dolphin/commit/da76ec1c8ff42acb1f58b961d01d5861082d9ec2).
 - **AdmiralCurtiss** and **Leoetlino**, also at Dolphin: reusing code space and tracking block
   links, which shaped how we judge changes to our translator. JMC47 and MayImilae described the
   first in Dolphin's progress report. **SuperSamus** showed when a followed branch can be trusted.
@@ -334,9 +337,11 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Ryan Houdek (Sonicadvance1)**, [FEX-Emu](https://github.com/FEX-Emu/FEX): counting the
   instructions a translator produces.
   Source: [`InstructionCountParser.py`](https://github.com/FEX-Emu/FEX/blob/6fa382e582db374b49bcc3b348fbb125d098c602/Scripts/InstructionCountParser.py).
-- **ptitSeb and ksco**, [Box64](https://github.com/ptitSeb/box64): faster returns from functions
-  in translated code.
-  Source: [`dynarec_arm64_00.c`](https://github.com/ptitSeb/box64/blob/909383569757d3fcac67df4b38ee9888f08ef5bf/src/dynarec/arm64/dynarec_arm64_00.c#L4524-L4544).
+- **ptitSeb and Yang Liu (ksco)**, [Box64](https://github.com/ptitSeb/box64): faster returns from
+  functions in translated code, and deferring base-register updates across faulting stores behind
+  our `stwu`/`stwux` guest PTE-repair retry tests.
+  Source: [`dynarec_arm64_00.c`](https://github.com/ptitSeb/box64/blob/909383569757d3fcac67df4b38ee9888f08ef5bf/src/dynarec/arm64/dynarec_arm64_00.c#L4524-L4544),
+  [faulting store update](https://github.com/ptitSeb/box64/commit/663211c1e70ab33d7afde0139dd49b7b70c2a5ed).
 - **[oaknut](https://github.com/merryhime/oaknut)** (Merry): a cross-check for encoding ARM64
   constants.
   Source: [`imm.hpp`](https://github.com/merryhime/oaknut/blob/94c726ce0338b054eb8cb5ea91de8fe6c19f4392/include/oaknut/impl/imm.hpp).
@@ -503,6 +508,15 @@ to profiling instruction sequences and eliminating redundant work across them.
   exceptions with `FEX` already set across `mtmsr` and `rfi`.
   Source: [`feenable.S`](https://github.com/pappadf/powerpc-sail/blob/4c1778b0f3dc2e54e709b938090ca9ba38965641/test/feenable.S),
   [smoke vectors](https://github.com/pappadf/powerpc-test/tree/2b771c5b4821c7ae0178614a2bc004a79c90c9cd/vectors/smoke).
+- **Jamie Honnaker**, [jhonnaker1/macemu](https://github.com/jhonnaker1/macemu): instruction-level
+  expected-value controls behind our extended carry-chain Python model.
+  Source: [UAE instruction tests](https://github.com/jhonnaker1/macemu/commit/d2e43981de07b33cfa85e397c22aded7a9684872).
+- **rickgcn**, [RustyPPC](https://github.com/rickgcn/rustyppc): deterministic timebase rollover
+  checks for split and paired clock reads.
+  Source: [delay loop](https://github.com/rickgcn/rustyppc/commit/bc03fd2e84d5500f07537e626b0a262f1c781faf).
+- **Rithul Kamesh**, [dcompile](https://github.com/rithulkamesh/dcompile): perturbing supposedly
+  dead incoming condition bits in differential JIT tests behind our CR0 live and dead controls.
+  Source: [`difftest.h`](https://github.com/rithulkamesh/dcompile/blob/baea95565ccfd7d18c5999dbbb29d5e0eab1257f/src/jit/difftest.h#L23-L142).
 - **[Macintosh Garden](https://macintoshgarden.org/) volunteers**: preserving the applications and
   games in the [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
 

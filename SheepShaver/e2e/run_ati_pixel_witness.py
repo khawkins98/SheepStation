@@ -8,7 +8,7 @@ NS_TESTBENCH=1, launches RaveGlWitness from Finder, and verifies:
   1. Authenticated [TESTBENCH] rc=0 nonce=<nonce> + GUEST-VERDICT: PASS rc=0
   2. TestOut:rave_gl_witness.txt journal has zero FAIL/interrupted lines
   3. Explicit PASS NEG_CONTROL receipt (1-pixel negative control)
-  4. All 7 RAVE subtests and all 9 OpenGL subtests recorded PASS.
+  4. All 7 RAVE subtests and all 9 OpenGL subtests recorded PASS exactly once with valid metrics.
 
 Clean-room Tier 2 technique inspiration (zero code imported): Ptolemy v1.0-gold
 (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
@@ -40,7 +40,7 @@ for _tools_entry in (TOOLS, TOOLS / "core", TOOLS / "diagnostics", TOOLS / "test
     if str(_tools_entry) not in sys.path:
         sys.path.insert(0, str(_tools_entry))
 
-import test_testbench_io as tb_io  # noqa: E402
+from ati_pixel_journal import verify_ati_journal  # noqa: E402
 from sse2e import fast_path, finder as finder_mod, session  # noqa: E402
 from sse2e import guards, native_nvram  # noqa: E402
 from sse2e.disk import copy_pristine  # noqa: E402
@@ -58,26 +58,6 @@ from run_newworld import (  # noqa: E402
     LifecycleLeaseGuard,
     stop_unbound_relay,
     wait_for_lifecycle_lease,
-)
-
-REQUIRED_RECEIPTS = (
-    "NEG_CONTROL",
-    "RAVE_GOURAUD",
-    "RAVE_ZTEST",
-    "RAVE_ALPHA",
-    "RAVE_HAZE",
-    "RAVE_T1555",
-    "RAVE_T555",
-    "RAVE_T8888",
-    "GL_GOURAUD",
-    "GL_ZTEST",
-    "GL_ALPHA",
-    "GL_FOG",
-    "GL_TEX_NEAREST",
-    "GL_TEX_BILINEAR",
-    "GL_TEX_MIPMAP",
-    "GL_TEX_WRAP_CLAMP",
-    "GL_STRIP_FAN",
 )
 
 DEFAULT_APP_BIN = SHEEPSHAVER / "build" / "guest-testbench" / "RaveGlWitness.bin"
@@ -405,9 +385,7 @@ def main() -> int:
     try:
         journal = read_testout_journal(exchange_disk, artifacts)
         (artifacts / "rave_gl_witness.txt").write_text(journal)
-        ok, parsed, j_errors = tb_io.verify_pixel_witness_journal(
-            journal, required_receipts=REQUIRED_RECEIPTS,
-        )
+        ok, parsed, j_errors = verify_ati_journal(journal)
         if not ok:
             failures.extend(j_errors)
         print(

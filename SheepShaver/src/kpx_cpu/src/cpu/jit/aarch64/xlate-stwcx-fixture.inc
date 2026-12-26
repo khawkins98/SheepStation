@@ -375,7 +375,54 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 		if (!rc_guard_ok) return false;
 	}
 
+	/* #205: unlike independent fault and hit trials, resume this same CPU
+	 * through rfi. With rS == rA, premature writeback changes the stored
+	 * value and a second execution hits a guard word. The guards detect
+	 * architectural effects, not duplicate identical bus transactions. */
+	for (bool indexed : {false, true}) {
+		const uint32_t pc = base + (indexed ? 0x7900u : 0x7800u);
+		const uint32_t resume = pc + 0x40u;
+		const uint32_t delta = indexed ? 8u : 4u;
+		const uint32_t before = EA - delta;
+		put_ram(pc, indexed ? 0x7c84296eu : 0x94840004u); // stwux r4,r4,r5 or stwu r4,4(r4)
+		put_ram(pc + 4, 0x38e70001u); // addi r7,r7,1 counts completions
+		put_ram(pc + 8, BLR);
+		put_ram(resume, 0x4c000064u); // rfi uses the fault's SRR0/SRR1
+		h->set_pte_rw(h->ctx, false);
+		prep(pc, 0u, 0u, 0u, 0u, true);
+		raw[PPCR_GPR(4) / 4] = before;
+		raw[PPCR_GPR(5) / 4] = 8;
+		put_low(PA - delta, 0xaabbccddu);
+		put_low(PA + delta, 0x55667788u);
+		auto guards_ok = [&]() {
+			return raw[PPCR_GPR(5) / 4] == 8 &&
+			       get_low(PA - delta) == 0xaabbccddu && get_low(PA + delta) == 0x55667788u;
+		};
+		h->exec(h->ctx, pc);
+		uint32_t dsisr, dar, srr0, srr1;
+		h->read_fault_regs(h->ctx, &dsisr, &dar, &srr0, &srr1);
+		const uint32_t fault_ra = raw[PPCR_GPR(4) / 4];
+		const uint32_t fault_mem = get_low(PA);
+		const bool fault_ok = dsisr == 0x0a000000u && dar == EA && srr0 == pc &&
+		                      (srr1 & 0x10u) && fault_ra == before && fault_mem == 0x11223344u &&
+		                      raw[PPCR_GPR(7) / 4] == 0 && guards_ok();
+		if (fault_ok) {
+			h->set_pte_rw(h->ctx, true);
+			flush_all();
+			h->exec(h->ctx, resume);
+		}
+		const uint32_t final_ra = raw[PPCR_GPR(4) / 4];
+		const uint32_t completed = raw[PPCR_GPR(7) / 4];
+		char detail[224];
+		snprintf(detail, sizeof detail,
+		         "dsisr=%08x dar=%08x srr0=%08x srr1=%08x fault_ra=%08x fault_mem=%08x ra=%08x mem=%08x done=%u",
+		         dsisr, dar, srr0, srr1, fault_ra, fault_mem, final_ra, get_low(PA), completed);
+		check_case(indexed ? "stwux-retry" : "stwu-retry",
+		           fault_ok && final_ra == EA && get_low(PA) == before && completed == 1 && guards_ok(), detail);
+	}
+
+
 	ns_xlate_jit_test_data = NULL;
 	fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] summary pass=%d fail=%d\n", n_pass, n_fail);
-	return n_fail == 0 && n_pass == 11;
+	return n_fail == 0 && n_pass == 13;
 }
