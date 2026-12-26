@@ -8,7 +8,7 @@ and malformed-value rules, and the coupled block-pool default (524288 when reuse
 effectively on, 131072 when off, explicit NS_JIT_BLOCK_POOL always wins). No guest,
 ROM or media; no speed claim.
 """
-import argparse, json, os, re, subprocess, tempfile
+import argparse, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -129,6 +129,19 @@ for mname, menv, want_reason in MUTANTS:
     assert 'GPR3=00000000' in text, (mname, 'expected GPR3=0')
     assert want_reason in text, (mname, want_reason, text[-1500:])
     cases.append(dict(name=f'mutant-{mname}', status='EXPECTED_FAIL_CAUGHT', reason=want_reason))
+
+# Run Issue #205 Phase 2 JIT/CPU edge contracts (pending FEX, permitted loop-exit
+# interrupt injection + skipped-poll mutants, diagnostic guest PC + VM fault resume)
+# once per invocation rather than repeating across every reuse-mode sub-run.
+p2_script = Path(__file__).resolve().with_name('run-jit-p2-edge-contracts.py')
+p2_proc = subprocess.run(
+    [sys.executable, str(p2_script), '--binary', str(binary), '--output', str(out / 'p2-edge')],
+    capture_output=True, text=True, timeout=180,
+)
+(out / 'p2-edge.log').write_text(p2_proc.stdout + p2_proc.stderr)
+assert p2_proc.returncode == 0, ('p2-edge-contracts', p2_proc.returncode, (p2_proc.stdout + p2_proc.stderr)[-2000:])
+assert 'JIT-P2-EDGE-CONTRACTS PASS ' in p2_proc.stdout, ('p2-edge-contracts', p2_proc.stdout[-1000:])
+cases.append(dict(name='p2-edge-contracts', status='PASS'))
 
 (out / 'result.json').write_text(json.dumps(dict(status='PASS', cases=cases, binary=str(binary),
                                                  guest='UNRUN', speed='UNMEASURED'), indent=2) + '\n')
