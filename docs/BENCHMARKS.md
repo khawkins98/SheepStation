@@ -1,6 +1,7 @@
 # SheepStation ARM64 JIT benchmarks
 
-For Mac OS 9.2.2, see the [December 26 Round 3B JIT optimization](#december-26-round-3b-jit-optimization),
+For Mac OS 9.2.2, see the [December 26 Round 3 polish and cumulative quiet-host A/B](#december-26-round-3-polish-and-cumulative-quiet-host-ab),
+the [December 26 Round 3B JIT optimization](#december-26-round-3b-jit-optimization),
 the [December 25 Round 3A JIT optimizations](#december-25-round-3a-jit-optimizations),
 the [December 25 Round 2 JIT optimizations](#december-25-round-2-jit-optimizations),
 the [December 22 Round 1 JIT optimizations](#december-22-round-1-jit-optimizations),
@@ -20,6 +21,58 @@ relative JIT gains, not the speed of the supported Mac OS 9.2.2 path, and should
 > **NewWorld VM-on boot time** (Mac OS 9.2 with virtual memory, not the 8.6 setup below) roughly halved on
 > 2026-09-29/30: median time to Finder about 242 s vs about 448 s. Numbers, method and evidence strength:
 > [`planning/PERF-EVIDENCE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/planning/PERF-EVIDENCE.md#vm-on-time-to-finder-campaign-2026-09-2930-1164).
+
+## December 26 Round 3 polish and cumulative quiet-host A/B
+
+Round 3 polish (`perf/jit-round3-polish`, gated code tip `10e67208c0b727e8ed815082789148e7f191f24b`,
+single gated binary `sha256=f653dcf26ea0c8e403e3def1e352366574f7b1bf8b80857432077d7910cbc6b4`,
+`binary_build_id=macho-loaded-v1:49b7c5209e6630b161a760d1f34e7fe7bfe924354e5d0970840aac2f1c3bb9a4`,
+`LC_UUID=D673ABFD-5406-3330-91D8-DC425FEA2064`) fixed PR #204's AltiVec VFP/VSCR pre-scan bug
+across all non-terminating `opc == 16` ops (EBB `bc`, self-loop diamond forward skips, and
+non-self-loop `bdnz`/`bdz` fall-throughs) plus non-branch `opc == 19` (`cror`, etc.), gated the
+7-instruction `s_sl_sink_cr_mem_exec` pre-header counter behind opt-in
+`NS_JIT_SELF_LOOP_SINK_CR_MEM=trace`/`2` (0 default hot-path instructions; `REPORT` omits
+`sink_cr_mem_exec=` by default), passed `tools/gates.sh task-observer` (`14/14 PASS`, receipt
+`/tmp/gates.9DKliy/invocation.json`, authoritative plain `test-jit` `1512/1512` `score=100`,
+`R1-R2-SWITCHES 13/13`, `run-same-page-ebb.py` `18/18` Phase 2 `ICOUNT=1` + `18/18` Phase 3
+`diamond=2`, `run-self-loop-persist.py` `104/104` + 3 RED mutants), and cleared independent Carbon
+red-team review (`MERGE READY`, 0 defects). Full details live in
+[DOOM-CPU-JIT-OPTIMIZATIONS.md](dev/DOOM-CPU-JIT-OPTIMIZATIONS.md#round-3-polish--cumulative-quiet-host-ab-2026-12-26-10e67208c--f653dcf2).
+
+- **Cumulative Round 2 + 3A + 3B quiet-host A/B on gated binary `f653dcf2` (`VERIFIED`):**
+  - **Arm & schedule:** `9.2.2` (`osVersion=0x0922`) x `v02.28` x Coherent Memory (`NS_M18_XLATE=1`)
+    x Guest VM-on (`NS_M18_GUEST_VM_OFF=0`) x `--native-nvram on`, `ns-host-lease exclusive`,
+    `ns-loadgate.sh wait` (`NS_LOADGATE_MAX=4.0`), interleaved `C, T, C, T` (`n=2` pairs). Arm C
+    sets all 6 Round 2+3A+3B switches to `=0` (`NS_JIT_SELF_LOOP_SEGMENTED=0`,
+    `NS_JIT_SIGNED_UPDATE_DIRECT=0`, `NS_JIT_REV_CANCEL=0`, `NS_JIT_XLATE_STRADDLE=0`,
+    `NS_JIT_SELF_LOOP_SINK_CR_MEM=0`, `NS_JIT_SAME_PAGE_EBB=0`); Arm T leaves all 6 unset (defaults
+    ON; `sink_cr_mem_exec=` verified absent). Every run (`8/8`) verified `verdict=PASS`,
+    `shutdown=clean`, `dserr=clean`, `fastpath=LIVE`, `nvram_ok=true`, and `osVersion=0x0922`.
+  - **Cold Boot to Finder (`4/4 PASS`, `LOADGATE=PASS`, during `load5` `2.45..2.82`):**
+    `ready_wall_s` `20.00s -> 18.90s` (**-5.50%**; C `21.0, 19.0`, T `18.9, 18.9`), `ready_ticks`
+    `1,221.5 -> 1,150.0` (**-5.85%**; C `1278, 1165`, T `1148, 1152`), `ready_ri_instructions`
+    `272.98B -> 273.56B` (`+0.21%`), `pre_shutdown_ri_instructions` `354.70B -> 350.88B`
+    (`-1.08%`), `jcc_peak_mb` `132.95 -> 144.49` (`+8.68%`, `forced_flushes=0`).
+  - **CINEBENCH 2003 1-CPU `256M` (`4/4 PASS`, scores visually verified from `score-crop.png`,
+    bit-exact `castle_crop_sha256=971cb0539557f803049ddd82c43518a001149f353bfccb29567dbcf7dd022dfd`
+    `4/4`, `LOADGATE=PASS` pre `2.92..3.71`, Pair 1 during `2.87..3.18` quiet / Pair 2 during
+    `3.65..4.65`):**
+    - All 4 runs (`n=2` medians): **`CB-CPU` `348.0 -> 368.0` (+5.75%)**, **`render_wall_s`
+      `83.720s -> 77.546s` (-7.37%)**, **`render_cpu_s` `80.506s -> 75.183s` (-6.61%)**,
+      **`render_ri_instructions` `2,048.64B -> 1,927.68B` (-5.90%, `-120.96B`)**,
+      **`render_ri_cycles` `329.56B -> 310.09B` (-5.91%)**, `pre_shutdown_ri_instructions`
+      `2,514.04B -> 2,387.57B` (**-5.03%**), `jcc_peak_mb` `134.14 -> 144.68` (`+7.86%`,
+      `forced_flushes=0`), `ebb_blocks=88,477.5`, `ebb_side_exits=140,464.0`, `sink_cr_mem=456.5`.
+    - Pair 1 strictly quiet (`load5` `2.87..3.18`): `350 -> 373 CB-CPU` (**+6.57%**),
+      `81.228s -> 75.954s` (**-6.49%**), `2,059.92B -> 1,925.31B` (**-6.53%**).
+    - Pair 2 (`load5` pre `3.70..3.71`, tail during `4.35..4.65`): `346 -> 363 CB-CPU`
+      (**+4.91%**), `86.212s -> 79.138s` (**-8.21%**), `2,037.37B -> 1,930.05B` (**-5.27%**).
+  - **What did not happen (`UNMEASURED`):** Cumulative quiet-host MacBench 5.0 and Photoshop 7.0.1
+    sweeps on `f653dcf2` are `UNMEASURED` because an external host load spike (`load1=36.31`,
+    `load5=17.02`) began during MacBench 5 Run 1 (`macbench-r1-C` also timed out on toolbar click);
+    Round 3B's `4/4` MacBench 5 and `4/4` bit-exact Photoshop 7.0.1 receipts remain on `7b542322`
+    (PR `#204`), and `10e67208c`'s sole hot-path codegen delta is removing the unconditional
+    7-instruction `s_sl_sink_cr_mem_exec` increment.
 
 ## December 26 Round 3B JIT optimization
 
@@ -126,9 +179,11 @@ passed Gate 1 (`tools/gates.sh task-observer` `15/15 PASS`, plain `make test-jit
 
 ## December 25 Round 2 JIT optimizations
 
-Round 2 (`perf/jit-round2`, commit `bb2fae126a`, single gated binary
-`sha256=86fae0c5e1b07011eb5613d378ee053f6c0687f3fc554d92e4af14d54c3ebb8b`,
-`binary_build_id=macho-loaded-v1:721578649eaf64fe3bdce0ee9463d9eff9811728bff8e32769d2e57b23acf6d7`)
+Round 2 (`perf/jit-round2`, PR `#192` merged at `78e8229b4`; final gated code tip `b1daca9ec` /
+`sha256=7b03bd5e7bffe693a14cb7db1e71f83ceabb0d73c977755348797c3b66260aee`; quiet-host A/B ran on
+prior `bb2fae126a` / `sha256=86fae0c5e1b07011eb5613d378ee053f6c0687f3fc554d92e4af14d54c3ebb8b`,
+`binary_build_id=macho-loaded-v1:721578649eaf64fe3bdce0ee9463d9eff9811728bff8e32769d2e57b23acf6d7`,
+before the zero-hot-path cold-exit/live-route fix in `b1daca9ec`)
 shipped three default-ON AArch64 JIT optimizations (each with a `=0` rollback switch), fixed the
 `NS_JIT_EXIT_CENSUS=1` `TBZ imm14` overflow under `9.2.2 x v02.28 x VM-on`, and closed Track C
 (`#179`) JIT test hardening (`1512/1512` `run.sh` vectors, `11/11` switch toggles). Full design
@@ -143,7 +198,7 @@ details and per-run tables live in
   - `NS_JIT_SIGNED_UPDATE_DIRECT` (promoted default ON, `=0` rollback): **-2.53%** (`18.22 -> 18.00
     a64/op`) on an 8M `lhau`+`lhaux` loop; Photoshop 7.0.1 Unsharp Mask VM-on pixel-reference bit-exact.
   - `NS_JIT_REV_CANCEL` (new default ON, `=0` rollback): scalar dead-`rT` `(lwz|lwzu) + (stw|stwu)`
-    `REV` cancellation (`XlColdEntry` slow-exit byte-swap replay, `drop_slow_rev` mutant RED 8/8);
+    `REV` cancellation (`XlColdEntry` slow-exit byte-swap replay, `drop_slow_rev` mutant RED 9/9);
     **-6.15%** (`32.01 insns/iter`) on a 2M 16-pair copy loop (`run-rev-cancel.py`). 64-bit
     `LDR X`/`STR X` pairing was dropped (`2.08M` CINEBENCH / `1.43M` Photoshop pairs).
 - **Kept default OFF (`VERIFIED`):**

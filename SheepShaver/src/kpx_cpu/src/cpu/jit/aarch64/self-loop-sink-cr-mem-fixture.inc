@@ -130,6 +130,7 @@ bool ppc_jit_aarch64_test_self_loop_sink_cr_mem(uint8_t *ram, size_t size, power
 	/* Save and initialize JIT switches. */
 	const int saved_sl = s_jit_self_loop_persist;
 	const int saved_sink_cr_mem = s_jit_self_loop_sink_cr_mem;
+	const bool saved_trace_exec = s_sl_sink_cr_mem_trace_exec;
 	const bool saved_drop_sentinel = s_sl_sink_cr_mem_mutant_drop_sentinel;
 	const bool saved_drop_mat = s_sl_sink_cr_mem_mutant_drop_mat;
 	const bool saved_allow_mut_flags = s_sl_sink_cr_mem_test_allow_mut_flags;
@@ -144,6 +145,7 @@ bool ppc_jit_aarch64_test_self_loop_sink_cr_mem(uint8_t *ram, size_t size, power
 	(void)jit_self_loop_persist_enabled();
 	(void)jit_rev_cancel_enabled();
 	s_jit_self_loop_persist = 1;
+	s_sl_sink_cr_mem_trace_exec = true;
 	s_xl_fast_hit = 1;
 	s_xl_fast_tight = 1;
 	s_xl_cold_flush = 1;
@@ -517,11 +519,92 @@ bool ppc_jit_aarch64_test_self_loop_sink_cr_mem(uint8_t *ram, size_t size, power
 			}
 			require(bail_ok, so ? "spcflags-bail-so1" : "spcflags-bail-so0");
 		}
+
+		/* 9. Verify default mode (trace_exec=false) emits 0 exec-counter insns (-28 B)
+		 *    and leaves s_sl_sink_cr_mem_exec untouched while keeping exact parity. */
+		{
+			const uint32_t cmpw_cr0 = (31u << 26) | (0u << 23) | (3u << 16) | (5u << 11) | (0u << 1);
+			const uint32_t prog[] = {
+				D(32, 6, 4, 0),    /* lwz r6, 0(r4) */
+				D(14, 4, 4, 4),    /* addi r4, r4, 4 */
+				D(14, 3, 3, 1),    /* addi r3, r3, 1 */
+				cmpw_cr0,          /* cmpw cr0, r3, r5 */
+				BC(12, 0, -16),    /* blt cr0, loop_top */
+				BLR,
+			};
+			size_t sz_off = 0, sz_on = 0;
+			uint64_t exec_delta_off = 0, exec_delta_on = 0;
+			uint32_t r6_off = 0, r6_on = 0;
+			uint32_t cr_off = 0, cr_on = 0;
+			bool comp_ok = true;
+			for (int te = 0; te <= 1; ++te) {
+				s_jit_self_loop_sink_cr_mem = 1;
+				s_sl_sink_cr_mem_trace_exec = (te != 0);
+				s_sl_sink_cr_mem_mutant_drop_sentinel = false;
+				s_sl_sink_cr_mem_mutant_drop_mat = false;
+				s_sl_sink_cr_mem_test_allow_mut_flags = false;
+				s_xlfh_test_drop = -1;
+				clear_htab();
+				install_pte(P1_EA, P1_PA >> 12, 0x2u);
+				for (uint32_t off = 0; off < 32u; off += 4u)
+					put_low(P1_PA + off, 0x33000000u | (off >> 2));
+				for (int k = 0; k < 6; ++k)
+					put_ram(CODE_A + (uint32_t)k * 4u, prog[k]);
+				put_ram(SENTINEL, 0x00000000u);
+				flush_caches();
+				memset(raw, 0, PPCR_MSR);
+				raw[PPCR_GPR(1) / 4] = base + (uint32_t)size - 0x4000u;
+				raw[PPCR_GPR(3) / 4] = 0u;
+				raw[PPCR_GPR(4) / 4] = P1_EA;
+				raw[PPCR_GPR(5) / 4] = 5u;
+				raw[PPCR_GPR(6) / 4] = 0u;
+				raw[PPCR_CR / 4] = 0x00000000u;
+				raw[PPCR_LR / 4] = SENTINEL;
+				raw[PPCR_PC / 4] = CODE_A;
+				raw[PPCR_MSR / 4] = 0x00000010u;
+				h->clear_fault_regs(h->ctx);
+				ppc_jit_block blk = {};
+				ppc_jit_aarch64_xlate_prepare(CODE_A, (CODE_A & 0xfffff000u) | 1u, ram + (CODE_A - base));
+				const bool c = ppc_jit_aarch64_compile(CODE_A, ram, size, &blk) && blk.code;
+				ppc_jit_aarch64_xlate_done(CODE_A, (CODE_A & 0xfffff000u) | 1u);
+				comp_ok &= c;
+				const uint64_t e0 = s_sl_sink_cr_mem_exec;
+				if (c)
+					h->exec(h->ctx, CODE_A);
+				const uint64_t ed = s_sl_sink_cr_mem_exec - e0;
+				if (te == 0) {
+					sz_off = blk.code_size;
+					exec_delta_off = ed;
+					r6_off = raw[PPCR_GPR(6) / 4];
+					cr_off = raw[PPCR_CR / 4];
+				} else {
+					sz_on = blk.code_size;
+					exec_delta_on = ed;
+					r6_on = raw[PPCR_GPR(6) / 4];
+					cr_on = raw[PPCR_CR / 4];
+				}
+			}
+			const bool no_counter_ok = comp_ok && exec_delta_off == 0u && exec_delta_on >= 1u &&
+			                           sz_on > sz_off && (sz_on - sz_off) <= 28u &&
+			                           (sz_on - sz_off) >= 16u &&
+			                           r6_off == r6_on && cr_off == cr_on;
+			if (!no_counter_ok) {
+				fprintf(stderr,
+				        "[JIT-SL-SINK-CR-MEM] DETAIL case=default-no-exec-counter "
+				        "comp=%d sz_off=%zu sz_on=%zu exec_off=%llu exec_on=%llu "
+				        "r6=%08x/%08x cr=%08x/%08x\n",
+				        (int)comp_ok, sz_off, sz_on,
+				        (unsigned long long)exec_delta_off, (unsigned long long)exec_delta_on,
+				        r6_off, r6_on, cr_off, cr_on);
+			}
+			require(no_counter_ok, "default-no-exec-counter");
+		}
 	}
 
 	/* Restore switches. */
 	s_jit_self_loop_persist = saved_sl;
 	s_jit_self_loop_sink_cr_mem = saved_sink_cr_mem;
+	s_sl_sink_cr_mem_trace_exec = saved_trace_exec;
 	s_sl_sink_cr_mem_mutant_drop_sentinel = saved_drop_sentinel;
 	s_sl_sink_cr_mem_mutant_drop_mat = saved_drop_mat;
 	s_sl_sink_cr_mem_test_allow_mut_flags = saved_allow_mut_flags;

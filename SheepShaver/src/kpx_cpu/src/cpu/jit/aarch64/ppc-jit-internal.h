@@ -1299,6 +1299,7 @@ extern bool s_xl_multi_test_allow_dsi_route;
 extern int s_jit_self_loop_sink_cr_mem;
 extern uint64_t s_sl_sink_cr_mem_blocks;
 extern uint64_t s_sl_sink_cr_mem_exec;
+extern bool s_sl_sink_cr_mem_trace_exec;
 extern bool s_sl_sink_cr_mem_mutant_drop_sentinel;
 extern bool s_sl_sink_cr_mem_mutant_drop_mat;
 extern bool s_sl_sink_cr_mem_test_allow_mut_flags;

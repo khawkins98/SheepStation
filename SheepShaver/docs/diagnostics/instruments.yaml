@@ -13490,7 +13490,7 @@ records:
   - name: "NS_JIT_SELF_LOOP_SINK_CR_MEM"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_self_loop_sink_cr_mem_enabled"
     purpose: "Round 3 Track 3.2 extension of self-loop CR sinking to XLATE-armed mem_before_cr loops (1..16 scalar cold-flushed mem ops under fast-hit OOL slow-exit, pure Rc=0 NZCV-preserving integer ALU prefix, no forward diamonds), DEFAULT ON (NS_JIT_SELF_LOOP_SINK_CR_MEM_DEFAULT=1, =0 rolls back). Seeds host NZCV with unreachable sentinel 0x50000000 before loop_top so deferred OOL slow exits on iter >= 1 materialize CR[sink_crd] while iter-0 slow exits leave pre-loop CR intact."
-    default: "on (unset); 0 = off (rollback); any other value = on"
+    default: "on (unset); 0 = off (rollback); trace / 2 = on + emit pre-header sink_cr_mem_exec counter; any other value = on (zero counter overhead)"
     off_state: "printed-with-status"
     couples_behaviour: "true"
     output_marker: "[JIT-SELF-LOOP]"
@@ -13500,7 +13500,7 @@ records:
     issue: "36"
     added: "2026-12-25"
     superseded_by: null
-    receipt: "[JIT-SELF-LOOP] sink_cr_mem=N (NS_JIT_SELF_LOOP_SINK_CR_MEM; default|env); sink_cr_mem= sink_cr_mem_exec= in [JIT-SELF-LOOP] REPORT; jit-test/run-self-loop-persist.py"
+    receipt: "[JIT-SELF-LOOP] sink_cr_mem=N (NS_JIT_SELF_LOOP_SINK_CR_MEM; default|env[, trace_exec=1]); sink_cr_mem= (and sink_cr_mem_exec= when trace/2 armed) in [JIT-SELF-LOOP] REPORT; jit-test/run-self-loop-persist.py"
   - name: "NS_JIT_IMM32_LO0_OPT"
     source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit-ra.cpp:jit_imm32_lo0_opt_enabled"
     purpose: "Emits a single 64-bit MOVZ Xd, #hi, LSL #16 in emit_load_imm32 when lo16 == 0 and hi16 != 0 (instead of MOVZ #0 + MOVK #hi, LSL #16), saving 1 AArch64 instruction on standalone lis/addis and internal 16-bit-aligned constants while preserving upper-32 zero extension. Literal 0 rolls back to 2-instruction emission."
