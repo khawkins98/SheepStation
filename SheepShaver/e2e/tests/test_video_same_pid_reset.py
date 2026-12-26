@@ -443,6 +443,33 @@ def test_compiled_sdl3_platform_restart_restores_followed_surface_geometry(tmp_p
 
 #include "sdl3_gamma_lut.h"
 #include "display_modes.h"
+// Stub SDL3 event enums/types so input_lockout.h stays self-contained without
+// conflicting with the local SDL_Surface/SDL_Texture/SDL_Renderer stubs below.
+#define SDL_MAJOR_VERSION 3
+#define SDL_VERSION_ATLEAST(X, Y, Z) 1
+using SDL_MouseID = uint32_t;
+using SDL_KeyboardID = uint32_t;
+enum {{
+    SDL_EVENT_MOUSE_MOTION = 1,
+    SDL_EVENT_MOUSE_BUTTON_DOWN,
+    SDL_EVENT_MOUSE_BUTTON_UP,
+    SDL_EVENT_MOUSE_WHEEL,
+    SDL_EVENT_KEY_DOWN,
+    SDL_EVENT_KEY_UP,
+    SDL_EVENT_TEXT_INPUT,
+    SDL_EVENT_TEXT_EDITING,
+    SDL_EVENT_DROP_FILE,
+    SDL_EVENT_DROP_TEXT,
+}};
+struct SDL_Event {{
+    uint32_t type;
+    struct {{ SDL_MouseID which; }} motion;
+    struct {{ SDL_MouseID which; }} button;
+    struct {{ SDL_MouseID which; }} wheel;
+    struct {{ SDL_KeyboardID which; }} key;
+}};
+#include "sdl3_input_state.h"
+#include "motion_accumulator.h"
 
 struct SDL_Surface {{ int w, h; uint32_t format; }};
 struct SDL_Texture {{ int w, h; }};
@@ -479,6 +506,24 @@ static std::atomic<int> s_ati_guest_height{{0}};
 static std::atomic<int> s_ati_host_width{{0}};
 static std::atomic<int> s_ati_host_height{{0}};
 static bool last_cursor_visible = false;
+static MotionAccumulator motion_accum_x, motion_accum_y;
+static void reset_motion_accumulators(void) {{
+    motion_accum_x.reset();
+    motion_accum_y.reset();
+}}
+static SDLInputHolds<128> guest_keys;
+static SDLInputHolds<3> guest_buttons;
+static std::atomic<bool> ctrl_down{{false}}, opt_down{{false}}, cmd_down{{false}};
+static std::atomic<bool> suppress_capture_click_release{{false}};
+static std::atomic<bool> suppress_hotkey_f5_release{{false}};
+static std::atomic<uint32_t> s_sleep_swallow_scancode{{0}};
+static std::atomic<uint32_t> s_sleep_swallow_mouse_button{{0}};
+static EdgeReleaseTracker edge_release;
+static unsigned edge_release_buttons = 0;
+static unsigned edge_release_vnc_buttons = 0;
+static bool edge_release_pending = false;
+static void edge_release_lock_acquire(void) {{}}
+static void edge_release_lock_release(void) {{}}
 
 static DriverStub *drv = nullptr;
 static SDL_Surface *guest_surface = nullptr;
@@ -569,8 +614,33 @@ int main() {{
     s_fullscreen_mode_sync.last_fs_guest_h = 1080;
     s_fullscreen_mode_sync.switched_mode = true;
     s_fullscreen_mode_sync.restore_pending = true;
+    assert(motion_accum_x.accumulate(0.5f) == 0);
+    assert(motion_accum_y.accumulate(-0.5f) == 0);
+    guest_keys.update(0x38, false, true);
+    guest_buttons.update(0, false, true);
+    guest_buttons.update(1, true, true);
+    ctrl_down.store(true);
+    opt_down.store(true);
+    cmd_down.store(true);
+    suppress_capture_click_release.store(true);
+    suppress_hotkey_f5_release.store(true);
+    s_sleep_swallow_scancode.store(0x04);
+    s_sleep_swallow_mouse_button.store(1);
+    edge_release_buttons = 1u;
+    edge_release_vnc_buttons = 2u;
+    edge_release_pending = true;
+    edge_release.set_buttons_down(true);
 
     VideoPlatformResetForRestart();
+
+    assert(motion_accum_x.accumulate(0.5f) == 0);
+    assert(motion_accum_y.accumulate(-0.5f) == 0);
+    assert(!guest_keys.held(0x38));
+    assert(!guest_buttons.held(0) && !guest_buttons.held(1));
+    assert(!ctrl_down.load() && !opt_down.load() && !cmd_down.load());
+    assert(!suppress_capture_click_release.load() && !suppress_hotkey_f5_release.load());
+    assert(s_sleep_swallow_scancode.load() == 0 && s_sleep_swallow_mouse_button.load() == 0);
+    assert(edge_release_buttons == 0 && edge_release_vnc_buttons == 0 && !edge_release_pending);
 
     for (uint8_t b : g_buffer_copy_storage) assert(b == 0u);
     assert(s_ati_native_scanout_reset_requested.load());
@@ -623,6 +693,7 @@ int main() {{
     src.write_text(harness)
     subprocess.run(
         [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+         f"-I{REPO / 'SheepShaver/src/SDL'}",
          f"-I{REPO / 'SheepShaver/src/include'}",
          str(src),
          str(REPO / "SheepShaver/src/machine/display_modes.cpp"),

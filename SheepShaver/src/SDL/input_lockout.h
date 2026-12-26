@@ -106,6 +106,12 @@ public:
 			if (update(code, false, false))
 				release(code);
 	}
+
+	void clear()
+	{
+		for (unsigned code = 0; code < Size; ++code)
+			sources[code] = 0;
+	}
 };
 
 #endif /* SDL_VERSION_ATLEAST(3, 0, 0) */

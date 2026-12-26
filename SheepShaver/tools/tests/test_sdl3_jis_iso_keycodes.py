@@ -16,6 +16,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 SHEEPSHAVER_DIR = TOOLS_DIR.parent
 REPO_ROOT = SHEEPSHAVER_DIR.parent
 VIDEO_SDL3_CPP = REPO_ROOT / "SheepShaver" / "src" / "SDL" / "video_sdl3.cpp"
+SDL_DIR = REPO_ROOT / "SheepShaver" / "src" / "SDL"
 SHARED_INCLUDE = REPO_ROOT / "SheepShaver" / "src" / "include"
 
 
@@ -99,6 +100,7 @@ def extract_function(source: str, name: str) -> str:
 
 HARNESS_PRE = r'''#include <SDL3/SDL.h>
 #include "adb_keycodes.h"
+#include "sdl3_keymap.h"
 
 #include <cassert>
 #include <cstdio>
@@ -207,6 +209,8 @@ class SDL3JisIsoKeycodesTests(unittest.TestCase):
                 "-Werror",
                 "-fsanitize=address,undefined",
                 *sdl3_cflags,
+                "-I",
+                str(SDL_DIR),
                 "-I",
                 str(SHARED_INCLUDE),
                 "-o",
