@@ -65,6 +65,8 @@ static int trace_fprintf(FILE *stream,const char *format,...){
 #define fprintf trace_fprintf
 static NsPointerTrace ns_native_pointer_trace={};
 static bool ns_native_pointer_trace_on=true;
+static uint32_t usb_hid_claim_frames=0;
+static bool usb_hid_claim_warned=false, usb_hid_gamepad_configured_logged=false;
 '''
 
 MAIN = r'''
@@ -77,6 +79,9 @@ static void target(uint64_t seq,int x,int y,bool tagged=true){
 int main(){
  usb_hid_mouse_reset(&usb_hid_mouse);usb_hid_mouse.configured=1;
  usb_hid_mouse.pointer_trace=&ns_native_pointer_trace;
+ usb_mouse_initial_selection=true;
+ reset_usb_route_locked(nullptr);
+ assert(usb_mouse_selected);
  target(1,45,88);
  assert(reads==1&&observations==1&&usb_hid_mouse.dx==1&&usb_hid_mouse.dy==3);
  assert(ns_native_pointer_trace.targets==1&&ns_native_pointer_trace.rows[1].raw_valid);
@@ -112,6 +117,11 @@ int main(){
  UsbHostMouseCall button={&usb_host_mouse_route,USB_HOST_BUTTON,0,0,0,false,true,false};
  usb_host_mouse_locked(&button);assert(button.fallback&&!ns_native_pointer_trace.active);
  assert(ns_native_pointer_trace.rows[ns_native_pointer_trace.used-1].reason==NS_PTR_FALLBACK);
+ // Restart must restore the cold USB selection after auto fell back to ADB.
+ assert(!usb_mouse_selected);
+ usb_hid_claim_frames=60000;usb_hid_claim_warned=true;
+ reset_usb_route_locked(nullptr);
+ assert(usb_mouse_selected&&!usb_hid_claim_frames&&!usb_hid_claim_warned);
  // With the sink off, this same route keeps its return, queue, counters and
  // observer read count. No trace eligibility read can become an input source.
  usb_mouse_auto=false;usb_hid_mouse.configured=1;usb_hid_mouse.pointer_trace=NULL;
@@ -130,7 +140,7 @@ class NativePointerTrace(unittest.TestCase):
         structs = source[source.index("struct UsbHostMouseRoute {"):
                          source.index("static unsigned usb_host_mouse_button_trace_take")]
         functions = "\n".join(function(source, name) for name in [
-            "usb_host_mouse_select_fallback_locked",
+            "reset_usb_route_locked", "usb_host_mouse_select_fallback_locked",
             "usb_host_mouse_guest_cursor_visible",
             "usb_host_mouse_cdm_active_locked",
             "usb_host_mouse_refresh_absolute",

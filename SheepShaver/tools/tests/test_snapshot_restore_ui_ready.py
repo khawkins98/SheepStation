@@ -218,6 +218,11 @@ static void stub_rpc_set_guest_ready(bool ready) {{
 }}
 static void (*ns_rpc_set_guest_ready)(bool) = stub_rpc_set_guest_ready;
 
+struct UnclassicStub {{
+    unsigned resets = 0;
+    void reset() {{ ++resets; }}
+}} unclassic;
+
 // Extracted state latches from emul_op.cpp
 static volatile bool g_boot_idle_emitted = false;
 static bool g_boot_emitted = false, g_ready_emitted = false, g_finder_seen = false;
@@ -262,6 +267,7 @@ int main() {{
     //    even before Finder re-dwells (e.g. SimpleText frontmost).
     {{
         ns_emul_op_on_snapshot_restore(true);
+        assert(unclassic.resets == 1u);
         assert(EmulOpGuestDesktopReady() == true);
         assert(g_ready_emitted == true);
         assert(g_finder_seen == true);
@@ -292,6 +298,7 @@ int main() {{
         assert(hdr.guest_desktop_ready == true);
 
         ns_emul_op_on_snapshot_restore(hdr.guest_desktop_ready);
+        assert(unclassic.resets == 2u);
         assert(EmulOpGuestDesktopReady() == true);
         assert(g_ready_emitted == true);
         assert(g_rpc_ready_called && g_rpc_ready_value == true);
@@ -300,6 +307,7 @@ int main() {{
     // 3. kClocks v2 preserves guest_desktop_ready == false when saved before [READY].
     {{
         ns_emul_op_on_snapshot_restore(false);
+        assert(unclassic.resets == 3u);
         assert(EmulOpGuestDesktopReady() == false);
         assert(g_ready_emitted == false);
         assert(g_rpc_ready_called && g_rpc_ready_value == false);
@@ -310,6 +318,7 @@ int main() {{
 
         // Simulate opposite prior value so false must actively override it.
         ns_emul_op_on_snapshot_restore(true);
+        assert(unclassic.resets == 4u);
         TlvSection sec;
         sec.payload = payload;
         DecodedClocksHeader hdr;
@@ -317,6 +326,7 @@ int main() {{
         assert(hdr.guest_desktop_ready == false);
 
         ns_emul_op_on_snapshot_restore(hdr.guest_desktop_ready);
+        assert(unclassic.resets == 5u);
         assert(EmulOpGuestDesktopReady() == false);
         assert(g_ready_emitted == false);
         assert(g_rpc_ready_called && g_rpc_ready_value == false);
