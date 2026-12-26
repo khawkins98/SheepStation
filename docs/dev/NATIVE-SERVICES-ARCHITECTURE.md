@@ -1,0 +1,311 @@
+# SheepStation Native Services Architecture: Contracts and Anchor Specs
+
+> **Status:** Active design and contract specification (Issue #205 Section 9)
+> **Created:** 2026-12-26
+> **Companion overview:** [`docs/ARCHITECTURE.md#sheepstation-native-services`](../ARCHITECTURE.md#sheepstation-native-services) and [`docs/GLOSSARY.md`](../GLOSSARY.md)
+> **Scope rule:** Docs-only contract specification grounded in verified `origin/main` source paths (`f28c6fe1c`). This document introduces **no mandatory common dispatcher** and **no shared runtime abstraction**; shared runtime helpers are deferred until at least two distinct services prove identical boundary mechanics on live workloads.
+
+**SheepStation Native Services** are selective, host-native implementations of classic Mac OS
+operations that preserve guest-visible application behavior while taking advantage of modern
+hardware and operating system capabilities. Mac OS 9 stays in charge of application state,
+window/port ownership, and guest fallback. Every accelerated service must carry a disable switch,
+compare against the guest implementation (and original PowerPC Mac OS 9.2.2 hardware where
+available; labeled `UNMEASURED` until recorded), and justify expansion with a measured workload
+benefit.
+
+---
+
+## 1. Inventory of existing host-delegated paths (`origin/main`)
+
+The table below inventories the concrete host-delegated paths that exist in the tree today. Each
+entry cites verified `file:line` locations rather than a hypothetical unified dispatcher.
+
+| Mechanism / service | Entry point (guest -> host) | Host implementation and guard files | Status / notes |
+|---|---|---|---|
+| **EmulOp table (`0x71xx` / F-line)** | `M68K_EMUL_BREAK + selector` ([`emul_op.h:56-108`](../../SheepShaver/src/include/emul_op.h)) -> `EmulOp(r, pc, selector)` ([`emul_op.cpp:3186`](../../SheepShaver/src/emul_op.cpp)) | Bogus-selector fail-stop logs guest `pc=%08x` ([`emul_op.cpp:4550`](../../SheepShaver/src/emul_op.cpp)); host-presence signature `'SHST'`/`'Baah'` at `XLM_SHEEPSTATION_SIG` (`0x2860`) and `XLM_SHEEPSTATION_SIG2` (`0x2864`) ([`xlowmem.h:53-54`](../../SheepShaver/src/include/xlowmem.h), published via `vm_guest_buffer_host_access_ex` in [`emul_op.cpp:1245-1305`](../../SheepShaver/src/emul_op.cpp)). | **Implemented.** Core 68k-side boundary for patched traps and guest tools. |
+| **Patched A-traps (Clipboard, DebugStr, Idle)** | ROM A-trap table patches for `ZeroScrap` (`0xa9fc`), `PutScrap` (`0xa9fe`), `GetScrap` (`0xa9fd`) ([`rom_patches.cpp:5987-6025`](../../SheepShaver/src/rom_patches.cpp)); `OP_DEBUG_STR` (`0xfe67`, [`emul_op.cpp:3643`](../../SheepShaver/src/emul_op.cpp)); `OP_IDLE_TIME` ([`emul_op.cpp:4476-4495`](../../SheepShaver/src/emul_op.cpp)); `M68K_GUEST_HIBERNATE_OPCODE` (`0xfe7f`, [`sheepshaver_glue.cpp:95,2938`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). | `OP_PUT_SCRAP` validates 68k stack args (`A7+4..15`) and stages multi-page buffers page-by-page under Coherent VM-on ([`emul_op.cpp:3507-3552`](../../SheepShaver/src/emul_op.cpp)). `OP_GET_SCRAP` is strictly host-only, driven by a guest ROM replay stub ([`emul_op.cpp:3554-3642`](../../SheepShaver/src/emul_op.cpp)). | **Implemented.** `0xfe67` and `0xfe7f` require `'SHST'`/`'Baah'` guard before execution. |
+| **Clipboard backend (macOS)** | `OP_ZERO_SCRAP` / `OP_PUT_SCRAP` / `OP_GET_SCRAP` ([`emul_op.cpp:3498-3642`](../../SheepShaver/src/emul_op.cpp)) | [`clip_macosx64.mm:62-71,905-907,1044-1084,1201-1231`](../../SheepShaver/src/MacOSX/clip_macosx64.mm) and [`clip_import_queue.h:2-135`](../../SheepShaver/src/MacOSX/clip_import_queue.h). Host pasteboard items are staged into `clip_import::Queue`; guest ROM stub allocates and calls `PutScrap` at depth 1 with an exact-item echo guard (`consume_put`) and stale-replay owner check (`CurrentA5`, `A7`, `Ticks`). | **Implemented.** Eliminated `#3741` nested `Execute68k` interrupt-deferral freeze. |
+| **Shared Folders (`ExtFS`)** | `OP_EXTFS_COMM` / `OP_EXTFS_HFS` ([`emul_op.cpp:4434-4475`](../../SheepShaver/src/emul_op.cpp)) | `ExtFSComm()` / `ExtFSHFS()` ([`extfs.cpp:79-116,2698-2745`](../../SheepShaver/src/extfs.cpp)) and [`extfs_macosx.cpp`](../../SheepShaver/src/MacOSX/extfs_macosx.cpp). Uses resolve-or-refuse guest pointer checks so stale or unmapped guest param blocks cannot SIGSEGV host memory. | **Implemented.** Opt-in per folder; normal ATA/HFS+ disks stay in machine emulation. |
+| **NativeOps and Mixed-Mode thunks** | PowerPC `NativeOpcode(selector)` stubs + `SheepRoutineDescriptor` (`0xAAFE` Mixed Mode trap, [`thunks.cpp:358-462`](../../SheepShaver/src/thunks.cpp)) -> `sheepshaver_cpu::execute_native_op()` ([`sheepshaver_glue.cpp:16229-16415`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). | Wraps every call in `ScopedHostFpRoundingGuard` and `NksNativeOpScope` (entering `ns_fl_hle_scope` and `ns_xlate_hle_scope`, [`sheepshaver_glue.cpp:16194-16195,16231-16232`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). Bogus selector logs `pc=%08x` ([`sheepshaver_glue.cpp:16681`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). | **Implemented.** Shared entry mechanism for NDRV I/O, NQD hooks, and Hosted OpenGL, without a monolithic service framework. |
+| **Hosted OpenGL Preview (`NS_OPENGL_SPIKE=1`)** | SheepRazor v0.2.2 CFM `OpenGLLibrary` -> low-memory entry `XLM_OPENGL_SPIKE` (`0x28e0`, [`xlowmem.h:66`](../../SheepShaver/src/include/xlowmem.h), published in [`emul_op.cpp:1280-1289`](../../SheepShaver/src/emul_op.cpp)) -> `NATIVE_OPENGL_SPIKE` ([`sheepshaver_glue.cpp:16290-16303`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). | [`opengl_spike.cpp:25-1087`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp), [`guest_buffers.h:15-68`](../../SheepShaver/src/opengl_spike/guest_buffers.h), [`quickdraw_target.cpp:51-160`](../../SheepShaver/src/opengl_spike/quickdraw_target.cpp), [`gl_context.cpp:557-712,2220-2252,2465-2526`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp), [`rave_gpu.cpp`](../../SheepShaver/src/opengl_spike/rave/rave_gpu.cpp). | **Implemented (opt-in preview).** Explicit selector allowlist; SDL3 GPU/Metal backend with synchronous readback. |
+| **QuickDraw 2D acceleration (`SheepStation Display`)** | `NQDMisc(6)` resident `SheepMem` TVectors (`NATIVE_NQD_BITBLT_HOOK`, `NATIVE_NQD_FILLRECT_HOOK`, `NATIVE_NQD_BITBLT`, `NATIVE_NQD_FILLRECT`, [`gfxaccel.cpp:310-465`](../../SheepShaver/src/gfxaccel.cpp), [`sheepshaver_glue.cpp:16365-16405`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). | [`gfxaccel.cpp:48,570-812,1010-1215,1219-1607`](../../SheepShaver/src/gfxaccel.cpp), [`nqd_geometry.h:17-282`](../../SheepShaver/src/include/nqd_geometry.h), [`gen_video_ndrv.py`](../../SheepShaver/tools/core/gen_video_ndrv.py). Bounded 32-bit `FillRect` and `srcCopy` `BitBlt` (`>= 64` px) with Stage-2 pure-guest PPC fallback. | **Implemented.** Enabled on `SheepStation Display`; vetoed on `Standard Display`. |
+
+**Prospective services (proposed design only, not implemented):** Sound Manager mixing/conversion,
+selected QuickTime codecs, and Game Sprockets (InputSprocket / DrawSprocket / SoundSprocket)
+integration. None of these has host code today; each requires a separate proposal, measured
+workload cost or compatibility report, reference comparison against the guest implementation (and
+original hardware where available), and a disable switch.
+
+**Why there is no mandatory common dispatcher today:** `EmulOp` serves 68k register-and-stack
+A-traps, `NATIVE_OPENGL_SPIKE` decodes PPC CFM `r3..r10`/`f1..f13`/stack signatures plus the
+`0x1000` Apple GLU table tag, and `NATIVE_NQD_*` uses a two-stage resident `SheepMem` trampoline
+with a pure-guest `MSR[DR]=1` fallback loop. Forcing those three distinct guest ABIs through one
+abstract dispatcher would add indirection without reducing bugs. Shared helper code (for example,
+a reusable page-range prevalidator or big-endian reader) should be extracted only when at least
+two services need the exact same boundary behavior.
+
+---
+
+## 2. Six-axis boundary contract rules
+
+Every implemented and future Native Service must specify and test its behavior across all six axes
+below.
+
+### Axis 1: Big-endian layouts and alignment
+
+- **Explicit big-endian decode/encode:** Classic Mac OS runs big-endian PowerPC and 68k code while
+  Apple Silicon runs little-endian ARM64. Native services must never cast a guest pointer to a
+  host struct pointer. Decode every integer, coordinate, fixed-point field, and IEEE-754 float
+  through explicit byte-swapping helpers (`opengl_spike::ReadWord` in
+  [`guest_buffers.h:32-40`](../../SheepShaver/src/opengl_spike/guest_buffers.h), `read_be16s` /
+  `read_be32` in [`gfxaccel.cpp:1018-1190`](../../SheepShaver/src/gfxaccel.cpp), `be16` / `be32` in
+  [`quickdraw_target.cpp:21-29`](../../SheepShaver/src/opengl_spike/quickdraw_target.cpp) and
+  [`gl_context.cpp:2240`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)).
+- **Alignment checks before translation:** Where the guest ABI requires alignment, reject
+  misaligned addresses before touching guest translation (`(ea & 3) != 0` in
+  [`guest_buffers.h:35`](../../SheepShaver/src/opengl_spike/guest_buffers.h); `(p & 1) != 0` for
+  QuickDraw param blocks in [`gfxaccel.cpp:1104`](../../SheepShaver/src/gfxaccel.cpp); `(base & 3)`
+  and `(pitch & 3)` for Hosted GL offscreen targets in
+  [`opengl_spike.cpp:282`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)). Note that
+  QuickDraw offscreen `PixMap` row strides may be 2-byte aligned (even non-multiples of 4, such as
+  `134` or `310` bytes/row tested in `qd_accel_probe.c`), so QuickDraw 2D row plans and byte-safe
+  loops must handle 2-byte-aligned strides cleanly without assuming 4-byte row alignment.
+- **32-bit wrap and signed coordinate overflow checks:** Compute end addresses in 64-bit arithmetic
+  and reject any 32-bit wrap before translation (`uint64_t(ea) + size > (uint64_t(1) << 32)` in
+  [`guest_buffers.h:17,48`](../../SheepShaver/src/opengl_spike/guest_buffers.h); signed 16-bit
+  coordinate bounds and per-row pitch checks `row_offset >= -stride && row_end <= stride` in
+  [`nqd_geometry.h:67-97`](../../SheepShaver/src/include/nqd_geometry.h)). Verified offline by
+  `contract_abi_alignment_and_overflow` in
+  [`readback_abi_contract_test.cpp:855-882`](../../SheepShaver/src/opengl_spike/readback_abi_contract_test.cpp)
+  and [`test_nqd_geometry.cpp`](../../SheepShaver/src/machine/tests/test_nqd_geometry.cpp).
+
+### Axis 2: 68k / PowerPC calling conventions and Mixed Mode
+
+- **68k A-trap / EmulOp ABI:** Arguments arrive in `M68kRegisters` (`D0-D7`, `A0-A7`) and on the
+  68k stack (`A7+4..`), as in `OP_PUT_SCRAP`
+  ([`emul_op.cpp:3508-3513`](../../SheepShaver/src/emul_op.cpp)). Validate the stack frame bytes
+  through guest translation before reading them (`hle_guest_fields_ok` at
+  [`emul_op.cpp:3508`](../../SheepShaver/src/emul_op.cpp)).
+- **PowerPC CFM ABI:** Arguments arrive in `r3..r10` (up to 8 integer words), `f1..f13` (up to 13
+  FP args, consuming 1 word for `float` and 2 words for `double` in the parameter image), and
+  overflow slots on the guest stack starting at `r1 + 24 + 4 * word` past the 24-byte PowerPC
+  linkage area (`decode_arguments()` in
+  [`opengl_spike.cpp:578-604`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp), captured from
+  the CPU in [`sheepshaver_glue.cpp:16295-16301`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)).
+  Special guest conventions must be documented and isolated: for example, Apple GLU's `glc_cc`
+  table tags calls with `kGluTableCall = 0x1000` and prepends a context pointer in `r3`, shifting
+  register words to 7 and advancing `sp` by 4
+  ([`opengl_spike.cpp:1049-1064`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)).
+- **Mixed Mode Manager, TVectors, and `RoutineDescriptor`s:** Retain Mac OS 9's Mixed Mode
+  Manager. A PowerPC callable is an 8-byte big-endian transition vector `{code_addr, toc}`. A
+  Mixed Mode `RoutineDescriptor` carries `goMixedModeTrap = 0xAAFE`, `version = 7`, `ISA = 1`
+  (`kPowerPCISA`), `routineFlags = 4`, a `ProcInfoType` word, and `procDescriptor = tvect`
+  ([`thunks.cpp:395-404`](../../SheepShaver/src/thunks.cpp); verified in
+  [`sheepshaver_glue_tests.cpp:4345-4368`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp)).
+  Host-to-guest PPC calls (`execute_macos_code`,
+  [`sheepshaver_glue.cpp:7851-7903`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)) must
+  load the callee's own `r2` from `tvect + 4` and restore the caller's `r2` on return (never
+  assuming `toc == 0`).
+
+### Axis 3: Guest VM and page access order
+
+- **No flat host-linear assumptions under Coherent Memory:** With `NS_M18_XLATE=1`
+  ([`guest_xlate.h`](../../SheepShaver/src/include/guest_xlate.h)), adjacent guest logical 4 KiB
+  pages can map to discontiguous host physical frames or be paged out. Every multi-byte guest RAM
+  read or write must walk 4 KiB page boundaries under the trapping PPC `MSR` (`ns_guest_msr_ppc()`
+  in [`sheepshaver_glue.cpp:10861`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)):
+  - Hosted OpenGL: `opengl_spike::ReadRam` / `WriteRam` via `guest_xlate_data`
+    ([`guest_buffers.h:15-68`](../../SheepShaver/src/opengl_spike/guest_buffers.h)).
+  - QuickDraw 2D: `nqd_read_guest_ram`, `nqd_write_guest_ram_u32`, and `nqd_prevalidate_ram_plan`
+    ([`gfxaccel.cpp:570-613,785-811`](../../SheepShaver/src/gfxaccel.cpp)).
+  - EmulOp clipboard / ExtFS: `vm_guest_buffer_host_access_ex` page loop
+    ([`emul_op.cpp:3522-3550`](../../SheepShaver/src/emul_op.cpp)).
+- **Page access order and early-stop parity:** Because `guest_xlate_data` updates PowerPC PTE `R`
+  (and `C` on write) bits on fill ([`guest_xlate.h:90-97`](../../SheepShaver/src/include/guest_xlate.h)),
+  speculatively copying a whole multi-page structure before validating earlier fields can touch a
+  second page that the guest or reference implementation would never touch. Validate element-by-element
+  when an early invalid value stops the call (as `float_vector_call` does in
+  [`opengl_spike.cpp:607-625`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp), proven with
+  zero second-page touches on early NaN/Inf in
+  `contract_abi_early_nonfinite_stop_page_touch_parity`,
+  [`readback_abi_contract_test.cpp:964-1019`](../../SheepShaver/src/opengl_spike/readback_abi_contract_test.cpp);
+  see also [`32SILICON-STUDY.md`](32SILICON-STUDY.md#3-preserve-guest-memory-behavior-while-reducing-bridge-calls)).
+- **All-or-nothing destination resolution:** For multi-page guest outputs, resolve and verify
+  write permission on **every** page before storing the first byte (as `WriteRam` does via its
+  chunk list in [`guest_buffers.h:46-68`](../../SheepShaver/src/opengl_spike/guest_buffers.h), plus
+  the `kWriteFloor = 0x3000` low-memory protection floor).
+
+### Axis 4: Relocatable `Handle`s vs. opaque host object IDs and invalidation
+
+- **Relocatable guest `Handle`s are never cached across calls:** Classic Mac OS Memory Manager
+  `Handle`s (`PixMapHandle`, `RgnHandle` for `visRgn`, `clipRgn`, `strucRgn`, `contRgn`) are
+  double-indirected pointers that can relocate whenever unlocked memory compacts. Services must
+  re-read the master pointer and validate the target block on every invocation (`read_handle`,
+  `read_region`, `ReadWindowTarget` in
+  [`quickdraw_target.cpp:51-118`](../../SheepShaver/src/opengl_spike/quickdraw_target.cpp)).
+- **Opaque host object IDs isolate host pointers:** Never expose raw 64-bit host C++ pointers to
+  32-bit guest code. Issue small integer IDs or per-connection table keys (`kFormat = 1`,
+  `kContext = 2`, `kRenderer = 3` and `processes[call.toc]` in
+  [`opengl_spike.cpp:25-33,105-124`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp); OpenGL
+  texture IDs in [`gl_context.cpp:2465-2510`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp))
+  and validate ID ownership on every entry.
+- **Explicit invalidation across mode switches, driver unload, restart, and snapshots:**
+  - Display mode changes bump `VideoDisplayModeGeneration()`
+    ([`gfxaccel.cpp:1469,1572`](../../SheepShaver/src/gfxaccel.cpp); `note_mode_invalidation` in
+    [`opengl_spike.cpp:396`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)).
+  - Driver close/finalize/supersede disarms resident hooks (`NQDOnNativeDriverIO` in
+    [`gfxaccel.cpp:1293`](../../SheepShaver/src/gfxaccel.cpp)); resident `SheepMem` stubs fast-return
+    in pure PPC without dereferencing unloaded PEF memory
+    ([`gfxaccel.cpp:361-368,390-397`](../../SheepShaver/src/gfxaccel.cpp)).
+  - Same-PID Restart resets host-owned service state (`NQDResetForRestart` in
+    [`gfxaccel.cpp:1225`](../../SheepShaver/src/gfxaccel.cpp), `OpenGLSpikeReset` in
+    [`opengl_spike.cpp:1067`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp),
+    `EmulOpResetGuestServices` in [`emul_op.cpp:477`](../../SheepShaver/src/emul_op.cpp)).
+  - Whole-machine snapshots and suspend must either serialize service state cleanly or refuse the
+    snapshot when process-local GPU objects are active
+    ([`SHEEPRAZOR-OPENGL-SPIKE.md`](SHEEPRAZOR-OPENGL-SPIKE.md)).
+
+### Axis 5: Callbacks, reentrancy, and restored execution state
+
+- **CPU-thread synchronous execution only:** `Execute68k()`
+  ([`sheepshaver_glue.cpp:7660`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)) and
+  `execute_macos_code()`
+  ([`sheepshaver_glue.cpp:7851`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)) may run only
+  synchronously on the CPU thread from inside an EmulOp or NativeOp handler. Background I/O or UI
+  threads must never invoke guest callbacks directly.
+- **Nested-call interrupt-deferral hazard and reentrancy guards:** Inside a nested `Execute68k`
+  (execute depth 2), DEC and external interrupts stay deferred (`clip_import_queue.h:4-11`,
+  [`NESTED-EMULOP-AUDIT.md`](NESTED-EMULOP-AUDIT.md)). Any Toolbox routine that waits on timers,
+  interrupts, or paged-out disk I/O can wedge if called nested from host C++. Prefer host-side
+  staging with depth-1 guest replay (as in `clip_import::Queue` and `OP_GET_SCRAP`,
+  [`emul_op.cpp:3554-3563`](../../SheepShaver/src/emul_op.cpp)) and guard re-entry explicitly
+  (`StageVerdict::nested` / `StageVerdict::stale` in
+  [`clip_macosx64.mm:1059-1084`](../../SheepShaver/src/MacOSX/clip_macosx64.mm); exact-item echo
+  guard `consume_put` in
+  [`clip_macosx64.mm:1209-1231`](../../SheepShaver/src/MacOSX/clip_macosx64.mm)).
+- **Complete caller state restoration:** Every host boundary and callback must preserve:
+  - Caller PowerPC `r1` (SP), `r2` (TOC), non-volatile GPRs, argument GPRs across nested calls,
+    `pc`, `lr`, and `ctr` (`execute_macos_code`,
+    [`sheepshaver_glue.cpp:7859-7897`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)).
+  - Host/guest floating-point rounding mode (`ScopedHostFpRoundingGuard`,
+    [`sheepshaver_glue.cpp:16231`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)).
+  - HLE translation scope (`ns_xlate_hle_scope_enter`/`leave` and `suspend`/`resume` across nested
+    `execute()`, [`guest_xlate.h:444-449`](../../SheepShaver/src/include/guest_xlate.h),
+    [`sheepshaver_glue.cpp:16194-16195`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)).
+
+### Axis 6: Error handling, pre-write validation, safe fallback, and post-side-effect recovery
+
+- **Decline before any visible write:** Validate mode, geometry, alignment, bounds, and every
+  required guest page **before** writing guest RAM, mutating a guest parameter block (such as
+  `p + acclDrawProc`), or committing host state. That guarantees guest fallback executes cleanly
+  with zero duplicated or partially applied effects:
+  - `NQD_bitblt_hook_ctx` validates geometry, surface class, and all RAM pages before writing
+    `p + acclDrawProc` ([`gfxaccel.cpp:1509-1535`](../../SheepShaver/src/gfxaccel.cpp)).
+  - `opengl_spike::WriteRam` resolves every destination page before copying any bytes
+    ([`guest_buffers.h:46-68`](../../SheepShaver/src/opengl_spike/guest_buffers.h)).
+  - `tex_image` stages replacement GPU storage in `Texture next` and commits `t = next` only after
+    `rave_gpu::TextureUpdateRect` succeeds
+    ([`gl_context.cpp:671-711`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)).
+- **Mandatory unsupported-case tests:** Every service must carry negative controls proving that an
+  unsupported or forced-fallback call leaves zero partial writes and matches guest execution
+  bit-for-bit (`NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=hook` / `=draw` in
+  [`gfxaccel.cpp:161-178`](../../SheepShaver/src/gfxaccel.cpp); misaligned, overflowing, and
+  refused-page cases in
+  [`readback_abi_contract_test.cpp:855-961`](../../SheepShaver/src/opengl_spike/readback_abi_contract_test.cpp)).
+- **Recovery after a side effect or commitment:** When a failure occurs *after* an irreversible
+  step (a hook slot written, a GPU command submitted, or a multi-step replay started), the service
+  must define deterministic recovery rather than dropping work silently or leaking resources:
+  1. *QuickDraw Stage-2 draw recovery:* Once Stage 1 has installed `acclDrawProc`, QuickDraw will
+     not re-run its own draw routine. If mode generation changes, the driver disarms, a RAM page
+     declines, or `FALLBACK=draw` triggers inside `NQD_bitblt_ctx` / `NQD_fillrect_ctx`
+     ([`gfxaccel.cpp:1441-1485,1542-1595`](../../SheepShaver/src/gfxaccel.cpp)), the host loads the
+     validated guest EA row plan into volatile `r4..r9` and sets `r12 = 1`, handing control to the
+     resident `SheepMem` pure-guest PowerPC (`MSR[DR]=1`) loop
+     ([`gfxaccel.cpp:411-465`](../../SheepShaver/src/gfxaccel.cpp)) so every pixel completes with
+     zero host re-entry and zero dropped draws.
+  2. *Hosted OpenGL GPU/readback recovery:* On transfer-buffer map failure or fence wait error
+     during readback (`present` / `present_window`,
+     [`opengl_spike.cpp:444-558`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)), the host
+     releases fences, unmaps buffers, leaves guest destination memory untouched, increments
+     `rejected_swaps`, and records `AGL_BAD_CONTEXT` / `AGL_BAD_DRAWABLE`
+     ([`opengl_spike.cpp:990-1007`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp); verified
+     by `contract_readback_map_failure_cleanup` in
+     [`readback_abi_contract_test.cpp`](../../SheepShaver/src/opengl_spike/readback_abi_contract_test.cpp)).
+     On `tex_image` upload failure, the newly allocated `next.gpu` is deleted and the previous
+     texture plus `texture_bytes` budget remain intact while `GL_OUT_OF_MEMORY` is set
+     ([`gl_context.cpp:701-705`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)).
+  3. *Clipboard replay abandonment recovery:* If a guest process unwinds or exits mid-replay,
+     `clip_import::stage_verdict` detects the stale `{CurrentA5, A7, Ticks}` owner on the next
+     `GetScrap`, drops the abandoned host queue, and clears the echo guard so future imports
+     proceed cleanly ([`clip_import_queue.h:126-135`](../../SheepShaver/src/MacOSX/clip_import_queue.h),
+     [`clip_macosx64.mm:1069-1083`](../../SheepShaver/src/MacOSX/clip_macosx64.mm)).
+
+---
+
+## 3. Concrete anchor specifications
+
+These three anchor specifications ground the 6-axis contract in real paths already in `origin/main`
+and tie directly to Issue #205 Section 9 Workstream A's comparison probes.
+
+### Anchor A: Hosted OpenGL pointer call (`glDrawElements`, with `glTexImage2D` stack-arg note)
+
+| Field | Specification |
+|---|---|
+| **Guest entry** | Application calls CFM export `glDrawElements(mode, count, type, indices)` in the opt-in SheepRazor v0.2.2 `OpenGLLibrary`. The library loads the host entry pointer from low memory `XLM_OPENGL_SPIKE` (`0x28e0`, [`xlowmem.h:66`](../../SheepShaver/src/include/xlowmem.h), published via `vm_guest_buffer_host_access_ex` in [`emul_op.cpp:1280-1289`](../../SheepShaver/src/emul_op.cpp)) and invokes `NativeFunction(NATIVE_OPENGL_SPIKE)` ([`thunks.cpp:93,315`](../../SheepShaver/src/thunks.cpp)) -> `sheepshaver_cpu::execute_native_op(NATIVE_OPENGL_SPIKE)` ([`sheepshaver_glue.cpp:16290-16303`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)), passing selector in `r12` (optionally tagged with `kGluTableCall = 0x1000`), CFM `toc` in `r2`, stack pointer in `r1`, `r3..r10`, `f1..f13`, and `ns_guest_msr_ppc()`. |
+| **Native target** | `OpenGLSpikeDispatch()` ([`opengl_spike.cpp:1049`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)) -> `gl_call()` ([`opengl_spike.cpp:692-695,801`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)) -> `decode_arguments()` ([`opengl_spike.cpp:578-604`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)) -> `gl::ContextCall(ctx, gl::F_glDrawElements, args, msr)` -> `case F_glDrawElements` ([`gl_context.cpp:2220-2252`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)). *(Related 9-argument pointer call: `glTexImage2D` at [`opengl_spike.cpp:772`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp) and [`gl_context.cpp:631-712,2523`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp), which also exercises PPC stack argument slot 9 at `sp + 24 + 4*8` and `unpack_image` at [`gl_context.cpp:557`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp).)* |
+| **Supported inputs** | Active current context bound to an offscreen target or window port; not inside `glBegin`/`glEnd` (`!process.drawing`); `mode <= 9` (`GL_POINTS..GL_POLYGON`); `0 < count <= kMaxVertices (16384)` ([`opengl_spike.cpp:31,692-694`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)); `type` in `{GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT, GL_UNSIGNED_INT}` ([`gl_context.cpp:2223`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)); `indices` and enabled client arrays (`vertex`, optional `color`/`texcoord`/`normal`) readable page-by-page under trapping `msr` via `opengl_spike::ReadRam` ([`guest_buffers.h:15-30`](../../SheepShaver/src/opengl_spike/guest_buffers.h), [`gl_context.cpp:1084-1155,2232`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)). |
+| **Guest fallback** | Per-VM opt-in (`NS_OPENGL_SPIKE=1`, default off). Disabling the preview and restoring Apple's `OpenGLLibrary` leaves `0x28e0 == 0` so all OpenGL calls stay on Apple's guest software or ATI renderer ([`SHEEPRAZOR-OPENGL-SPIKE.md`](SHEEPRAZOR-OPENGL-SPIKE.md)). Inside an active hosted session, individual rejected calls do not fall back to Apple GL; they fail closed as no-op / GL error. |
+| **Errors** | Outside-bounds `mode` or `count > kMaxVertices` or `process.drawing` returns `0` before decoding ([`opengl_spike.cpp:693-694`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)). Unsupported `type` sets `GL_INVALID_ENUM` ([`gl_context.cpp:2225`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)). An unreadable `indices` span or any unreadable referenced vertex element increments `frame_trace.array_rejects` and discards the **entire draw as a unit** so partial topology is never emitted ([`gl_context.cpp:2232-2246`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp)). *(For `glTexImage2D`, bad targets/formats/sizes set `GL_INVALID_ENUM`/`GL_INVALID_VALUE` and GPU budget/upload failure sets `GL_OUT_OF_MEMORY` while preserving the previous texture, [`gl_context.cpp:641-705`](../../SheepShaver/src/opengl_spike/opengl/gl_context.cpp).)* |
+| **Side effects** | Reads guest index and client-array pages via `guest_xlate_data` (sets PTE `R` bits on touched pages); decodes big-endian indices and vertex attributes into host `c->verts` and queues primitives into the host SDL3 GPU target (`draw_prims`). Writes zero bytes to guest memory during the draw call; guest pixels are written only on `aglSwapBuffers` / front-buffer `glFlush` / `glFinish` after full destination validation. |
+| **Lifetime** | Context and shared texture table live in `processes[call.toc]` (max `kMaxProcesses = 8`, [`opengl_spike.cpp:33,105-124`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)), freed on `gl::F_TERM` / `aglDestroyContext`, same-PID Restart (`OpenGLSpikeReset`, [`opengl_spike.cpp:1067`](../../SheepShaver/src/opengl_spike/opengl_spike.cpp)), or process exit. Whole-machine snapshots refuse active hosted contexts. |
+| **Matching Workstream A comparison probe** | Existing `#209` / `#214` baseline: [`readback_abi_contract_test.cpp`](../../SheepShaver/src/opengl_spike/readback_abi_contract_test.cpp) (5 readback + 5 OpenGL ABI contracts covering byte order, alignment/overflow, discontiguous pages, refused 2nd page, and early non-finite page-touch parity), [`test_host_opengl_contracts.py`](../../SheepShaver/tools/tests/test_host_opengl_contracts.py), [`opengl_texture_probe.h`](../../SheepShaver/tools/guest-testbench/opengl_texture_probe.h), and the portable-vs-hosted split in [`opengl_triangle_probe.h`](../../SheepShaver/tools/guest-testbench/opengl_triangle_probe.h). Workstream A extends this to a trap-free portable OpenGL probe comparing original PPC 9.2.2 Apple GL (`UNMEASURED`), SheepStation Apple GL (`fallback`), and SheepStation Hosted OpenGL (`accelerated`), keeping vendor/capability strings in a separate check. |
+
+### Anchor B: Clipped offscreen QuickDraw `srcCopy` with padded rows (`rowBytes > width*4`) (First Joint Review Target)
+
+This is the **first joint review case** shared between Section 9 Workstream A (guest API
+compatibility suite) and Workstream B (Native Services Architecture). The goal is to confirm
+whether this documented contract predicts every destination pixel and every untouched border and
+padding byte before proposing any shared runtime code.
+
+| Field | Specification |
+|---|---|
+| **Guest entry** | Application executes QuickDraw `CopyBits` (`srcCopy`, transfer mode `0`) on 32-bit direct-color offscreen `GWorld` / `PixMap` storage with a clip region and padded rows (`rowBytes > width * 4`, including 2-byte-aligned non-multiples of 4). QuickDraw dispatches through its system-global `NQDMisc(6)` opcode `0` (`BitBlt`) table into SheepStation's resident `SheepMem` hook TVector (`bitblt_hook_idx`, [`gfxaccel.cpp:390-397`](../../SheepShaver/src/gfxaccel.cpp)), passing guest `accl_params` pointer in `r3`. |
+| **Native target** | **Stage 1 (admission):** `NativeOpcode(NATIVE_NQD_BITBLT_HOOK)` ([`sheepshaver_glue.cpp:16371-16373`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)) -> `NQD_bitblt_hook_ctx(p, msr)` ([`gfxaccel.cpp:1509-1539`](../../SheepShaver/src/gfxaccel.cpp)) -> `parse_bitblt_operation()` ([`gfxaccel.cpp:1101-1182`](../../SheepShaver/src/gfxaccel.cpp)) + `NQDMakeBitBltPlans()` / `NQDPlanOverlapTraversalSafe()` ([`nqd_geometry.h:103-214`](../../SheepShaver/src/include/nqd_geometry.h)) + `check_bitblt_host_eligibility()` ([`gfxaccel.cpp:1184-1212`](../../SheepShaver/src/gfxaccel.cpp)). On admission, installs `s_bridge.accel_bitblt_draw_tvector` at `p + acclDrawProc` ([`gfxaccel.cpp:1532`](../../SheepShaver/src/gfxaccel.cpp)). **Stage 2 (draw):** QuickDraw invokes `acclDrawProc` -> resident `bitblt_draw_idx` ([`gfxaccel.cpp:417-452`](../../SheepShaver/src/gfxaccel.cpp)) -> `NativeOpcode(NATIVE_NQD_BITBLT)` ([`sheepshaver_glue.cpp:16374-16388`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)) -> `NQD_bitblt_ctx()` ([`gfxaccel.cpp:1542-1607`](../../SheepShaver/src/gfxaccel.cpp)) -> `copy_32bpp_mixed_plans()` ([`gfxaccel.cpp:885-932`](../../SheepShaver/src/gfxaccel.cpp)), copying exactly `width_bytes = dst_w * 4` per row while advancing by `src_row_bytes` and `dst_row_bytes`. |
+| **Supported inputs** | Driver armed (`SheepStation Display` + `NS_SHEEPSTATION_DISPLAY_ACCEL=on`); 32-bit `RGBDirect` (`pixelSize == 32`, `pixelType == 16`, matching `cmpCount` in `{3, 4}`, `cmpSize == 8`); `simple_shape` (`pb+0x18 == pb+0x128 == pb+0x130 == 0` and `route_count > 0`, meaning rectangular QuickDraw clipping already resolved into `srcRect`/`dstRect` with no mask or complex region); `transfer_mode == 0` (`srcCopy`); `1:1` scale (`src_w == dst_w && src_h == dst_h`); `pixels >= kMinAccelPixels (64)` ([`gfxaccel.cpp:48,1154`](../../SheepShaver/src/gfxaccel.cpp)); matching stride signs and safe overlap direction ([`nqd_geometry.h:111,168-214`](../../SheepShaver/src/include/nqd_geometry.h)); per-row pitch containment (`row_offset >= -stride && row_end <= stride`, [`nqd_geometry.h:76-82`](../../SheepShaver/src/include/nqd_geometry.h)); every covered 4 KiB RAM page validated via `nqd_prevalidate_ram_plan` / `guest_xlate_data` ([`gfxaccel.cpp:785,1203-1209`](../../SheepShaver/src/gfxaccel.cpp)). |
+| **Guest fallback** | (1) **Disable switch:** `NS_SHEEPSTATION_DISPLAY_ACCEL=off` (or `Standard Display`, which vetoes `ACCEL=on` to `off`) keeps `NQDMisc(6)` unhooked so stock QuickDraw executes 100% in guest. (2) **Stage-1 pre-write decline:** Any unsupported depth, complex clip, non-`srcCopy`, scaling, `< 64` px, bad pitch/overlap, unmapped page, or `NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=hook` returns `r3 = 0` **before** writing `p + acclDrawProc` ([`gfxaccel.cpp:1519-1535`](../../SheepShaver/src/gfxaccel.cpp)), so stock QuickDraw executes. (3) **Stage-2 pure-guest PPC recovery:** If mode generation changes, driver disarms, a RAM page declines, or `NS_SHEEPSTATION_DISPLAY_ACCEL_FALLBACK=draw` triggers after Stage-1 admission ([`gfxaccel.cpp:1566-1589`](../../SheepShaver/src/gfxaccel.cpp)), the host returns `r12 = 1` with the validated row plan in `r4..r9` and the resident `SheepMem` pure-guest PPC (`MSR[DR]=1`) loop ([`gfxaccel.cpp:422-452`](../../SheepShaver/src/gfxaccel.cpp)) finishes every byte with zero host re-entry and zero dropped pixels. |
+| **Errors** | No Mac OS error code is injected (`NQDMisc` returns boolean admit/decline in `r3`). Declined or recovered operations increment typed reason counters (`NQD_REJECT_INACTIVE`, `DEPTH`, `SHAPE`, `TRANSFER`, `GEOMETRY`, `SMALL`, `XLATE`, `MODE`, `INVALID_REQ`, `FORCED`) logged in `[SHEEPSTATION-QD2D]` at exit ([`gfxaccel.cpp:213`](../../SheepShaver/src/gfxaccel.cpp)). |
+| **Side effects** | Stage 1 reads `kAcclParamsReadBytes` from `p`, translates source/dest pages (`R`/`C` PTE bits), and writes `p + acclDrawProc` (4 bytes) only when admitted. Stage 2 writes **only** destination bytes `[dst_first + r * dst_step, +dst_w * 4)` for `r in 0..dst_h-1`: every clipped border pixel outside `dstRect` and every row-padding byte in `[dst_w * 4, abs(dst_row_bytes))` MUST remain byte-identical to its pre-call sentinel value. If destination is `NQD_SURFACE_BAR0_FB`, marks dirty scanout rects (`mark_screen_dirty`, [`gfxaccel.cpp:1592-1593`](../../SheepShaver/src/gfxaccel.cpp)). |
+| **Lifetime** | Resident `SheepMem` block allocated once at `ThunksInit()` (`NQDInitResidentBridge`, [`gfxaccel.cpp:1219`](../../SheepShaver/src/gfxaccel.cpp)); armed/disarmed on NDRV lifecycle (`kInitialize`, `kClose`, `kFinalize`, `kSuperseded`, `kReplace` via `NQDOnNativeDriverIO`, [`gfxaccel.cpp:1293`](../../SheepShaver/src/gfxaccel.cpp)) and same-PID Restart (`NQDResetForRestart`, [`gfxaccel.cpp:1225`](../../SheepShaver/src/gfxaccel.cpp)). Disarmed calls fast-decline (`r3 = 0`) in pure guest PPC without touching unloaded PEF memory. |
+| **Matching Workstream A comparison probe** | Existing baseline: [`test_nqd_geometry.cpp`](../../SheepShaver/src/machine/tests/test_nqd_geometry.cpp) (`162/162`), [`qd_accel_probe.c`](../../SheepShaver/tools/qd-accel-probe/qd_accel_probe.c) (`ODD_STRIDE_DIGEST`, `OFFSCREEN_BIG32_DIGEST`, 16-pixel guard ring, `NEG_CONTROL`), and 13-boot equivalence receipts in [`SHEEPSTATION-DISPLAY-W2-2D.md`](SHEEPSTATION-DISPLAY-W2-2D.md). Workstream A pilot probe runs an identical trap-free clipped offscreen `srcCopy` with padded rows (`rowBytes > width * 4`) and a deliberate 1-byte mutation control across original PPC Mac OS 9.2.2 hardware (`UNMEASURED`), SheepStation guest fallback (`ACCEL=off` / `Standard Display`), and SheepStation native acceleration (`ACCEL=on`), checking both destination pixels and untouched border/padding bytes against this contract. |
+
+### Anchor C: Mixed-Mode callback (`RoutineDescriptor` + guest-owned nonzero-TOC `TVector`, building on `#209`)
+
+| Field | Specification |
+|---|---|
+| **Guest entry** | Covers two complementary Mixed-Mode seams: (1) **Host-to-guest PPC callback:** Host C++ inside an EmulOp/NativeOp calls `CallMacOS*` ([`sheepshaver_glue.cpp:16725-16774`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)) -> `sheepshaver_cpu::execute_macos_code(tvect, nargs, args)` ([`sheepshaver_glue.cpp:7851-7903`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)), or `ExecuteNative(selector)` ([`thunks.cpp:458-462`](../../SheepShaver/src/thunks.cpp)) -> `Execute68k(NativeRoutineDescriptor(selector), &r)` ([`sheepshaver_glue.cpp:7660`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). (2) **Guest-to-guest Mixed Mode UPP dispatch:** Classic app builds a `RoutineDescriptor` (`NewRoutineDescriptor` with `kTwoArgCProcInfo = 0x000003F1`, `kPowerPCISA`) pointing at a guest-owned `PPCProcDescriptor` TVector carrying a nonzero TOC, and invokes `CallUniversalProc` ([`mixedmode_contract_probe.c:83-131`](../../SheepShaver/tools/guest-testbench/mixedmode_contract_probe.c)). |
+| **Native target** | `SheepRoutineDescriptor` / `ThunksInit()` ([`thunks.cpp:395-417`](../../SheepShaver/src/thunks.cpp)) and `sheepshaver_cpu::execute_macos_code()` ([`sheepshaver_glue.cpp:7851-7903`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). Unlike SheepStation's internal `NativeOp` stubs (which carry `toc == 0` and `procInfo == 0`, [`thunks.cpp:399`](../../SheepShaver/src/thunks.cpp)), real Mac OS 9 callbacks carry nonzero TOC pointers (`r2`), so contract verification requires distinct caller and callee TOC values. |
+| **Supported inputs** | Valid 4-byte-aligned guest TVector `{code_addr, toc}` in mapped guest RAM; `0 <= nargs <= 7` integer args (`regs[8]` in [`sheepshaver_glue.cpp:7871`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)); valid guest stack `r1` with room for a 64-byte frame (`gpr(1) -= 64`, [`sheepshaver_glue.cpp:7866`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)); valid `RoutineDescriptor` (`goMixedModeTrap = 0xAAFE`, `version = 7`, `ISA = 1`, `routineFlags = 4`). Synchronous CPU-thread execution only; never invoked from a host helper thread. |
+| **Guest fallback** | Mac OS 9's own Mixed Mode Manager stays in charge of guest-to-guest UPPs. Native services do not replace Mixed Mode; host-initiated guest callbacks remain confined to bounded EmulOp/NativeOp sites and must avoid nested `Execute68k` where interrupt deferral can deadlock (see `OP_GET_SCRAP` staged replay in [`clip_import_queue.h:4-11`](../../SheepShaver/src/MacOSX/clip_import_queue.h) and [`NESTED-EMULOP-AUDIT.md`](NESTED-EMULOP-AUDIT.md)). |
+| **Errors** | Calling `Execute68k` outside `MODE_EMUL_OP` fails fatally ([`sheepshaver_glue.cpp:7669`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). A null or unmapped `tvect`, `code_addr`, or callback stack triggers guest DSI/ISI or Mac OS `dsAddressErr`/`dsIllInstErr`. A callback that never returns to `POWERPC_EXEC_RETURN` hangs the nested execute frame (tracked in [`sheepshaver_glue.cpp:4682-4684`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). |
+| **Side effects** | Allocates a 64-byte frame on guest `r1`, points `lr` at a stack-scoped `SheepVar32` `POWERPC_EXEC_RETURN` trampoline ([`sheepshaver_glue.cpp:7863-7864`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)), loads callee `r2 = toc` and `r3..(r3+nargs-1) = args`, executes guest PPC until `blr` hits `POWERPC_EXEC_RETURN`, captures `r3`, restores caller `r2`, argument GPRs, `r1`, `pc`, `lr`, `ctr`, and calls `post_nested_return_interrupt("execute_macos_code")` ([`sheepshaver_glue.cpp:7869-7897`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)). Callee writes to guest memory persist. |
+| **Lifetime** | `SheepVar32` return trampoline lives for one `execute_macos_code` call; `NativeOp` `SheepRoutineDescriptor`s live from `ThunksInit()` to `ThunksExit()` ([`thunks.cpp:395-417`](../../SheepShaver/src/thunks.cpp)). Guest `RoutineDescriptor`s (`NewRoutineDescriptor` / `DisposeRoutineDescriptor`) and `PPCProcDescriptor` TVectors are guest-owned and must stay live and mapped across the entire callback. |
+| **Matching Workstream A comparison probe** | Existing `#209` offline harness (verified on both `NS_USE_JIT=0` and `NS_USE_JIT=1`): [`run-mixedmode-contract.py`](../../SheepShaver/jit-test/run-mixedmode-contract.py) driving `ns_test_mixedmode_contract()` ([`sheepshaver_glue_tests.cpp:4309-4457`](../../SheepShaver/src/kpx_cpu/sheepshaver_glue_tests.cpp)), checking nonzero callee TOC (`0xCAFEBABE`), argument order (`0x13572468`, `0x24681357`), `callee_r1 = caller_r1 - 64`, return value, restored caller `r1`/`r2`/`r3`/`r4`, and independent `mutate_toc` / `swap_args` negative controls. Live trap-free guest PEF probe (`#209`, live OS 9 execution currently `UNMEASURED`): [`mixedmode_contract_probe.c`](../../SheepShaver/tools/guest-testbench/mixedmode_contract_probe.c) (writes `mixedmode_contract.txt` via standard guest File Manager), ready to run unchanged on original PPC 9.2.2 hardware (`UNMEASURED`) and SheepStation (interpreter + JIT) under Workstream A. |
+
+---
+
+## 4. Read-only review for website updates (deferred to a follow-up website PR)
+
+**Do not edit `website/*.html` in this PR.** The read-only review below records exact sections and
+anchors verified on `origin/main` (`f28c6fe1c`) for a subsequent website PR (note that
+`website/tools/check_site.py` enforces zero em dashes across `website/*.html` and `website/*.js`):
+
+1. **[`website/architecture.html`](../../website/architecture.html):**
+   - **`section#architecture` (lines 59-64, "The architectural choice / Keep the thin design. Move the engine forward."):** Introduce the explicit three-layer split (CPU execution, machine emulation, and **SheepStation Native Services**) and link directly to `docs/ARCHITECTURE.md#sheepstation-native-services`.
+   - **`article#accuracy` (lines 72-86, "02 / Check the arithmetic."):** Add a short bullet or note pointing to the trap-free Mac OS 9.2.2 guest API compatibility suite alongside the ISA conformance suites, keeping uncaptured original-hardware reference results labeled honestly.
+   - **`article` "03 / Give Mac OS the machine it needs." (lines 87-91) and `article#host` "04 / Let the new Mac lend a hand." (lines 92-109):** Clearly distinguish bounded Core99 machine devices in Article 03 (KeyLargo ATA/ATAPI, AWACS, OHCI USB, Rage 128 Pro, SheepStation Display BAR0) from **SheepStation Native Services** in Article 04 (bounded QuickDraw 2D acceleration, opt-in Hosted OpenGL Preview, clipboard, Shared Folders, printing, SheepSSL, UnClassic), stating plainly that Mac OS 9 stays in control of application state and guest fallback.
+   - **`.story-source` links (line 129):** Keep the link to `docs/ARCHITECTURE.md` and consider linking `docs/dev/NATIVE-SERVICES-ARCHITECTURE.md` for technical readers wanting the 6-axis boundary contract.
+2. **[`website/compare.html`](../../website/compare.html):**
+   - **`section#features` (lines 89-114, "Five ways to run classic software."):** Cross-link `architecture.html#host` where SheepStation's thin hybrid design is compared against full-machine emulators (QEMU, UTM) and translation-only environments, highlighting selective host-native acceleration with Mac OS 9 fallback.
+   - **`section#benchmarks` / `div#ptolemy-results` (lines 115-165):** Keep hardware vs. emulator comparison notes aligned with the compatibility verification rules (explicitly marking missing real-hardware results `UNMEASURED` and keeping fallback vs. accelerated arms separate).
+3. **[`website/index.html`](../../website/index.html):**
+   - **`section#under-the-hood` (`article#feature-hardware`, lines 142-145, and `article#feature-network`, lines 158-161):** Add a concise link to `architecture.html#host` (once updated) so landing-page readers interested in how SheepStation accelerates QuickDraw 2D and Hosted OpenGL while keeping Mac OS 9 in charge can jump straight to the Native Services overview.
