@@ -1038,6 +1038,7 @@ pub fn normalise_hfsplus(fp: &mut File, start: u64, sectors: u64) -> Result<u32,
 #[cfg(target_os = "macos")]
 fn format_embedded_macos(image: &Path, partition: u32, name: &str) -> Result<(), String> {
     use std::process::Command;
+    let _lock = crate::media_ops::NativeBuildLock::acquire()?;
     let out = Command::new("/usr/bin/hdiutil")
         .args([
             "attach",

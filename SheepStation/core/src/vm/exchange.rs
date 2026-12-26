@@ -165,6 +165,7 @@ pub(super) fn import_exchange_with_copy(
     }
     copy_or_clone(&disk, &staged, true)?;
 
+    let _build_lock = crate::media_ops::NativeBuildLock::acquire()?;
     let mut home = crate::volumes::HfsHome::create(vm_dir.join(".exchange-hfs-home"))?;
     let verify = home.path().join("verify-output");
     let mounted_result = (|| -> Result<(), String> {
@@ -252,6 +253,7 @@ pub fn export_exchange_file(
     // interrupted export or import cannot leave two native mounts racing on `exchange.dsk`.
     crate::volumes::reconcile_native_recovery(&vm_dir, &disk)?;
     crate::volumes::reconcile_native_recovery(&vm_dir, &vm_dir.join(".exchange.dsk.importing"))?;
+    let _build_lock = crate::media_ops::NativeBuildLock::acquire()?;
     let mut home = crate::volumes::HfsHome::create(vm_dir.join(".exchange-hfs-home"))?;
     let copied = (|| -> Result<(), String> {
         crate::volumes::hfs_mount(&disk, home.path())?;

@@ -1371,12 +1371,39 @@ pub fn verify_native_hfsplus(image: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Serialize macOS `hdiutil` device creation, attachment, and teardown across both
+// in-process threads and isolated child processes (`native-hfsplus.py` contract).
+// Thread-reentrant so composite builders (`build_native_hfsplus_from_dir`) can
+// hold the lock across `create_native_hfsplus` + `attach_native_hfsplus` +
+// `detach_native_hfsplus` without self-deadlock, and explicitly unlocks `flock`
+// (`LOCK_UN`) on outer Drop so concurrent fork-before-exec descriptors in sibling
+// test threads cannot extend the kernel lease lifetime.
+static NATIVE_BUILD_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+std::thread_local! {
+    static NATIVE_BUILD_LOCK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 pub struct NativeBuildLock {
-    _file: File,
+    creator_pid: u32,
+    file: Option<File>,
+    _guard: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 impl NativeBuildLock {
     pub fn acquire() -> Result<Self, String> {
+        let pid = std::process::id();
+        let depth = NATIVE_BUILD_LOCK_DEPTH.with(|d| d.get());
+        if depth > 0 {
+            NATIVE_BUILD_LOCK_DEPTH.with(|d| d.set(depth + 1));
+            return Ok(Self {
+                creator_pid: pid,
+                file: None,
+                _guard: None,
+            });
+        }
+        let guard = NATIVE_BUILD_PROCESS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let lock_path = std::env::temp_dir().join("newsheep-native-hfsplus-build.lock");
         if let Some(parent) = lock_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -1390,21 +1417,58 @@ impl NativeBuildLock {
             .map_err(|e| format!("cannot open native-hfsplus build lock: {e}"))?;
         #[cfg(unix)]
         {
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-            if rc != 0 {
+            loop {
+                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+                if rc == 0 {
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return Err(format!(
-                    "cannot acquire native-hfsplus build lock: {}",
-                    std::io::Error::last_os_error()
+                    "cannot acquire native-hfsplus build lock: {err}"
                 ));
             }
         }
-        Ok(Self { _file: file })
+        NATIVE_BUILD_LOCK_DEPTH.with(|d| d.set(1));
+        Ok(Self {
+            creator_pid: pid,
+            file: Some(file),
+            _guard: Some(guard),
+        })
+    }
+}
+
+impl Drop for NativeBuildLock {
+    fn drop(&mut self) {
+        let remaining = NATIVE_BUILD_LOCK_DEPTH.with(|d| {
+            let cur = d.get();
+            let next = cur.saturating_sub(1);
+            d.set(next);
+            next
+        });
+        if self.file.is_some() {
+            debug_assert_eq!(
+                remaining, 0,
+                "outer NativeBuildLock dropped before nested reentrant guard"
+            );
+        }
+        #[cfg(unix)]
+        if self.creator_pid == std::process::id() {
+            if let Some(ref file) = self.file {
+                unsafe {
+                    libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+                }
+            }
+        }
     }
 }
 
 #[cfg(target_os = "macos")]
 pub fn create_native_hfsplus(image: &Path, size_bytes: u64, name: &str) -> Result<(), String> {
     use std::process::Command;
+    let _lock = NativeBuildLock::acquire()?;
     if let Ok(meta) = std::fs::metadata(image) {
         if meta.len() != 0 {
             return Err(format!(
@@ -1550,6 +1614,7 @@ fn detach_exact_device(device: &str) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 pub fn attach_native_hfsplus(image: &Path, state_path: &Path) -> Result<(), String> {
     use std::process::Command;
+    let _lock = NativeBuildLock::acquire()?;
     verify_native_hfsplus(image)?;
     if state_path.exists() {
         return Err(format!(
@@ -1626,6 +1691,7 @@ pub fn attach_native_hfsplus(_image: &Path, _state_path: &Path) -> Result<(), St
 
 #[cfg(target_os = "macos")]
 pub fn detach_native_hfsplus(state_path: &Path) -> Result<(), String> {
+    let _lock = NativeBuildLock::acquire()?;
     if !state_path.exists() {
         return Ok(());
     }
@@ -1839,5 +1905,39 @@ mod tests {
         assert_eq!(ctime_ns, expected_ctime);
         assert!(mtime_ns >= 1_000_000_000_000_000_000 || meta.mtime() < 1_000_000_000);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn native_build_lock_is_reentrant_on_same_thread_and_serializes_other_threads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let outer = NativeBuildLock::acquire().unwrap();
+        let inner = NativeBuildLock::acquire().unwrap();
+        drop(inner);
+
+        let outer_released = Arc::new(AtomicBool::new(false));
+        let worker_entered_while_held = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+
+        let released_flag = Arc::clone(&outer_released);
+        let overlap_flag = Arc::clone(&worker_entered_while_held);
+        let worker = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let _guard = NativeBuildLock::acquire().unwrap();
+            if !released_flag.load(Ordering::Acquire) {
+                overlap_flag.store(true, Ordering::Release);
+            }
+        });
+
+        ready_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        outer_released.store(true, Ordering::Release);
+        drop(outer);
+        worker.join().unwrap();
+        assert!(
+            !worker_entered_while_held.load(Ordering::Acquire),
+            "another thread acquired NativeBuildLock while outer holder was still active"
+        );
     }
 }

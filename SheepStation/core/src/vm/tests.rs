@@ -296,10 +296,20 @@ fn unclassic_installation_is_staged_before_publication_isolated_worker() {
 }
 
 fn with_sheep_cli<F: FnOnce()>(f: F) {
+    let prev = std::env::var_os("NS_SHEEP_CLI");
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("NS_SHEEP_CLI", v),
+                None => std::env::remove_var("NS_SHEEP_CLI"),
+            }
+        }
+    }
+    let _restore = Restore(prev);
     let sheep_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools/sheep");
     std::env::set_var("NS_SHEEP_CLI", &sheep_cli);
     f();
-    std::env::remove_var("NS_SHEEP_CLI");
 }
 
 fn state_names(id: &str) -> Vec<String> {
@@ -1358,9 +1368,13 @@ fn a_host_write_keeps_the_desktop_database_and_the_volume_name() {
         fs::create_dir_all(&drop_tree).unwrap();
         fs::write(drop_tree.join("Notes.txt"), b"hello from the host").unwrap();
         install_tree(&drop_tree, &image);
-        crate::volumes::hfs_mount(&image, &home).unwrap();
-        let listing = crate::volumes::hfs_list(":", &home).unwrap();
-        crate::volumes::hfs_unmount(&home).unwrap();
+        let listing = {
+            let _build_lock = crate::media_ops::NativeBuildLock::acquire().unwrap();
+            crate::volumes::hfs_mount(&image, &home).unwrap();
+            let res = crate::volumes::hfs_list(":", &home);
+            crate::volumes::hfs_unmount(&home).unwrap();
+            res.unwrap()
+        };
 
         let names: Vec<&str> = listing.iter().map(|entry| entry.name.as_str()).collect();
         assert!(

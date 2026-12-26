@@ -22,7 +22,8 @@ selection, settings, networking) is covered in the [user guide](README.md).
 
 ## Rust workspace
 
-Run `cargo test --locked --workspace -- --test-threads=1` from `src-tauri` after building the frontend.
+Run `cargo test --locked --workspace -- --test-threads=4` from `src-tauri` after building the frontend
+(`pnpm test` runs the same workspace suite with `NS_CARGO_TEST_THREADS`, default `4`).
 The workspace keeps its lockfile and target directory there. To test the core alone without
 building the frontend, run `cargo test --locked -p sheepstation-core`.
 Build the standalone tools with `cargo build --locked -p sheepstation-core --bins`.
@@ -611,9 +612,9 @@ source-text assertion broke when the renderer moved and let a Follow Window Size
 The Python check enforces two rules: every read goes straight to a policy function, **and** each
 policy call stands alone (one pref key, no `||`/`&&`/ternary, preventing combined-condition bugs).
 
-**Rust `TransitionLease` tests run isolated.** `pnpm test` runs one test thread, whereas under
-multi-threaded Linux CI a parallel fork can hold a close-only lease's FD open until `exec`, causing
-`EAGAIN`. Put test bodies in an
+**Rust `TransitionLease` tests run isolated.** Both `pnpm test` (`--test-threads=4` by default) and
+multi-threaded Linux CI run parallel test workers where a concurrent fork can hold a close-only
+lease's FD open until `exec`, causing `EAGAIN`. Put test bodies in an
 `#[ignore]`d `*_isolated_worker` invoked by `manifest_store::test_run_isolated_fork_control`.
 `pnpm check:lease-isolation` (in `pnpm check` and Linux units) runs
 [`tools/check_rust_lease_isolation.py`](../tools/check_rust_lease_isolation.py), failing bare lease
