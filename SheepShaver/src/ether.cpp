@@ -100,22 +100,19 @@ struct DLPIStream {
 
 	void RemoveMulticast(uint8 *addr)
 	{
+		multicast_node *prev = NULL;
 		multicast_node *p = multicast_list;
 		while (p) {
-			if (memcmp(addr, p->addr, kEnetPhysicalAddressLength) == 0)
-				goto found;
-			p = p->next;
-		}
-		return;
-	found:
-		multicast_node *q = (multicast_node *)&multicast_list;
-		while (q) {
-			if (q->next == p) {
-				q->next = p->next;
+			if (memcmp(addr, p->addr, kEnetPhysicalAddressLength) == 0) {
+				if (prev)
+					prev->next = p->next;
+				else
+					multicast_list = p->next;
 				Mac_sysfree(Host2MacAddr((uint8 *)p));
 				return;
 			}
-			q = q->next;
+			prev = p;
+			p = p->next;
 		}
 	}
 

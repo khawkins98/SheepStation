@@ -351,7 +351,7 @@ static NSData *ConvertToMacTextEncoding(NSAttributedString *aStr, NSArray **styl
 				currentScriptRun++;
 				nextOffset = nextScriptOffset;
 			}
-			if (nextOffset <= currentOffset)
+			if (nextOffset < currentOffset)
 				break;
 			currentOffset = nextOffset;
 		}

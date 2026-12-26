@@ -4650,7 +4650,6 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 				    video_driver_data(NS_VIDEO_NDRV_GAMMA_OFFSET);
 				private_data->maxGammaTableSize =
 				    NS_VIDEO_NDRV_GAMMA_SIZE;
-				video_closure_live = true;
 			} else {
 				private_data->regEntryID =
 				    Mac_sysalloc(sizeof(RegEntryID));
@@ -4669,11 +4668,14 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 			    !hle_guest_fields_ok_access(NS_HLE_SITE(VIDEO_DRIVER_INIT),
 			                                private_data->regEntryID, 16u, VMGB_ACCESS_WRITE)) {
 				VideoDisposePrivateData();
+				video_closure_live = false;
 				err = paramErr;
 				break;
 			}
 			Mac2Mac_memcpy(private_data->regEntryID, commandContents + 2, 16);	// DriverInitInfo.deviceEntry
 			private_data->interruptsEnabled = false;	// Disable interrupts
+			if (video_private_native)
+				video_closure_live = true;
 			break;
 
 		case kFinalizeCommand:
