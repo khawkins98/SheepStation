@@ -92,8 +92,8 @@ class HostedOpenGLTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "grid-oracle"
             subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror",
-                            str(source), "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+                            str(source), "-o", str(exe)], check=True, timeout=30)
+            subprocess.run([str(exe)], check=True, timeout=10)
 
 
 if __name__ == "__main__":
