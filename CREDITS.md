@@ -310,14 +310,16 @@ to profiling instruction sequences and eliminating redundant work across them.
   Source: [`r128_reg.h`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-r128/-/blob/524f48c4f7c89564d9d041cf49cafcd07b657868/src/r128_reg.h).
 - **Isaac Braud**, [SheepRazor](https://github.com/ibraud/SheepRazor): AltiVec rounding, gamepad
   mapping, removing timers safely, a 300-texture drawing test for our Hosted OpenGL checks
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), and checking guest PC
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/209)), checking guest PC
   reporting on invalid opcodes and selectors
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/212)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/212)), and tracing Ethernet
+  multicast joins, leaves, and post-restart delivery.
   Source: [rounding](https://github.com/ibraud/SheepRazor/commit/c663492868910ba524aa1f35d540fa70de54a757),
   [gamepads](https://github.com/ibraud/SheepRazor/blob/a7bcfd80fbcd0c861a686dd68fd7f61980783181/SheepRazor/src/gamepad/gamepad.cpp),
   [timers](https://github.com/ibraud/SheepRazor/blob/df1152d2ad84f69de176cb1c8ce7af0482689ca9/PLAN.md#L4670-L4683),
   [texture test](https://github.com/ibraud/SheepRazor/blob/ef60a89cb1b90673e35f355e313008d4c5c50f94/tools/gl/gltest/gltest.cpp#L2989-L3025),
-  [strict mode](https://github.com/ibraud/SheepRazor/commit/453cafc6867291ddb271f92ca3126c5fab1881fd).
+  [strict mode](https://github.com/ibraud/SheepRazor/commit/453cafc6867291ddb271f92ca3126c5fab1881fd),
+  [multicast](https://github.com/ibraud/SheepRazor/commit/91f2a88eba905b1a2a0cb385230cde14ffc55374).
 - **Benjamin Herrenschmidt**, [Snow](https://github.com/twvd/snow): keeping long shared-folder
   names distinct and following DNS changes when your Mac switches networks.
   Source: [names](https://github.com/twvd/snow/commit/a405e4ab05b2902f8c183d55f0c69056194913f6),
@@ -479,13 +481,15 @@ to profiling instruction sequences and eliminating redundant work across them.
 - **Pit Förster**, [AppleBridge](https://github.com/LoetLuemmel/AppleBridge) and
   [LoetLuemmel/macemu](https://github.com/LoetLuemmel/macemu): timing mouse clicks inside Mac OS,
   separating keyboard layout mapping from key-hold duration (with discussion from Carl Björkman)
-  for our keyboard tests ([our tests](https://github.com/khawkins98/SheepStation/pull/207)), and
+  for our keyboard tests ([our tests](https://github.com/khawkins98/SheepStation/pull/207)),
   splitting or coalescing binary RPC replies across byte boundaries
-  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)).
+  ([our tests](https://github.com/khawkins98/SheepStation/pull/208)), and verifying clean Ethernet
+  state and zero stale callbacks across guest restarts.
   Source: [article](https://td5.390er.de/applebridge/virtual-mouse-power-mac-g4-illustrator-8/),
   [German layout](https://github.com/LoetLuemmel/macemu/commit/22353535b3d399fe11b98100d44f7e6fbfff965c),
   [key timing](https://github.com/LoetLuemmel/macemu/commit/c7007bea092d13d009c17167f071b53cc6755410),
-  [RPC framing](https://github.com/LoetLuemmel/AppleBridge/commit/941631d9ec78267ab55982c6d37b08d7b32a7ced).
+  [RPC framing](https://github.com/LoetLuemmel/AppleBridge/commit/941631d9ec78267ab55982c6d37b08d7b32a7ced),
+  [ether reset](https://github.com/LoetLuemmel/macemu/commit/6674442ee9fef49cc7fdf302351f540303c56128).
 - **nfzerox**, [VirtualIntelMacOnAppleSilicon](https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon),
   and **[touchHLE](https://github.com/touchHLE/touchHLE)**: OpenGL pointer-size checks,
   surface-ownership boundaries and typed guest call checks behind our Hosted OpenGL readback and
@@ -538,6 +542,12 @@ to profiling instruction sequences and eliminating redundant work across them.
   dead incoming condition bits in differential JIT tests behind our CR0 live and dead controls
   ([our tests](https://github.com/khawkins98/SheepStation/pull/214)).
   Source: [`difftest.h`](https://github.com/rithulkamesh/dcompile/blob/baea95565ccfd7d18c5999dbbb29d5e0eab1257f/src/jit/difftest.h#L23-L142).
+- **sirmick**, [mac-phoenix](https://github.com/sirmick/mac-phoenix): comparing synchronous and
+  asynchronous guest Open Transport TCP echo with exact nonce and single-completion checks.
+  Source: [G3 TCP reproducer](https://github.com/sirmick/mac-phoenix/commit/35fc366f961fceac96525321b8a930788405c3da).
+- **ryaxnb**, [Snow](https://github.com/ryaxnb/snow): testing live guest network recovery across
+  isolated VDE link loss without rebooting.
+  Source: [VDE branch](https://github.com/ryaxnb/snow/commit/55283e1cac791f328c3fc80629fdf1533f15dd0f).
 - **[Macintosh Garden](https://macintoshgarden.org/) volunteers**: preserving the applications and
   games in the [Software Library](https://khawkins98.github.io/SheepStation/software.html#library).
 
