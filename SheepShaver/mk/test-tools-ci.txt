@@ -204,6 +204,7 @@ test_slot_testbench_verdict
 test_guest_tools_host_guard
 test_testbench_io
 test_ati_pixel_journal
+test_host_opengl_journal
 test_multi_family_fuzz
 test_extfs_catalog
 test_extfs_multiroot

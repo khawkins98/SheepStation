@@ -7,6 +7,10 @@ typedef void (*Color3f)(GLfloat, GLfloat, GLfloat);
 
 #ifdef OPENGL_TEXTURED_PROBE
 #include "opengl_texture_probe.h"
+#elif defined(OPENGL_GRID_PROBE)
+#include "opengl_grid_probe.h"
+#elif defined(OPENGL_PAIR_PROBE)
+#include "opengl_pair_probe.h"
 #endif
 
 typedef GLboolean (*SetOffScreen)(AGLContext, GLsizei, GLsizei, GLsizei, void *);
@@ -229,6 +233,20 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
     }
     if (!probe_metadata(connection, journal, device, format, context))
         goto done;
+#ifdef OPENGL_PAIR_PROBE
+    {
+        const Rect right = {100, 300, 100 + size, 300 + size};
+        WindowPtr saved;
+        GetPort(&saved);
+        window = NewCWindow(NULL, &placement, "\pLeft", true, 0, (WindowPtr)-1L, false, 0);
+        cover = NewCWindow(NULL, &right, "\pRight", true, 0, (WindowPtr)-1L, false, 0);
+        if (window && cover)
+            result = probe_window_pair(journal, window, cover, context, set_drawable, swap,
+                                       clear_color, clear);
+        SetPort(saved);
+        goto done;
+    }
+#endif
     if (direct) {
         window = clipped_triangle_window(&placement, &left_only, &pixels);
         if (!window || !set_drawable(context, (CGrafPtr)window)) {
@@ -249,6 +267,17 @@ static Boolean probe_triangle(ConnectionID connection, TbLog *journal, Boolean d
         }
     }
 
+#ifdef OPENGL_GRID_PROBE
+    {
+        GWorldPtr saved;
+        GDHandle device_saved;
+        GetGWorld(&saved, &device_saved);
+        SetGWorld(world, NULL);
+        result = probe_grid(connection, journal, context, swap, begin, end, vertex, color);
+        SetGWorld(saved, device_saved);
+        goto done;
+    }
+#endif
 #ifdef OPENGL_FRONT_BUFFER_PROBE
     // Neither test uses aglSwapBuffers. The first call must write through to
     // the front GWorld before the subsequent flush draws over it.

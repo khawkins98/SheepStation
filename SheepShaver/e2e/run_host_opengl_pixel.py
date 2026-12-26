@@ -3,6 +3,9 @@
 
 From SheepShaver, use tools/ns-boot-lock.sh shared -- e2e/.venv/bin/python
 e2e/run_host_opengl_pixel.py --system PATH --probe PATH --display sheepstation --guest-vm on
+
+Use --grid for the offscreen texture test or --window-pair for window
+rebinding. Without --probe these use the corresponding guest-testbench build.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import sys
 import tempfile
 import time
 
+from host_opengl_journal import check_journal
 from run_ati_pixel_witness import build_testout_disk, read_testout_journal
 from run_ati_video import wait_for_desktop
 from run_quake3_demo import (
@@ -34,6 +38,8 @@ from sse2e.session import GuestSession, file_sha256
 
 APP = "OpenGLTexturedProbe"
 FRONT_APP = "OpenGLFrontProbe"
+GRID_APP = "OpenGLGridProbe"
+PAIR_APP = "OpenGLPairProbe"
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 DEFAULT_PROBE = Path(__file__).resolve().parents[1] / "build" / "guest-testbench" / f"{APP}.bin"
 
@@ -112,24 +118,14 @@ def _binary_build_id(binary_path: Path, launch_path: Path) -> str:
     return proc.stdout.strip().split()[0]
 
 
-def check_journal(journal: str, front_buffer: bool = False) -> None:
-    # Each TestOut starts empty. Require the complete app lifecycle as well as
-    # individual pixel checks so a partial run cannot pass on an early sample.
-    required = {"triangle-metadata=pass", "lights=8", "triangle=pass", "closeconnection=0"}
-    if front_buffer:
-        required.add("front-finish=pass")
-    else:
-        required.update({"glu-table=pass", "indexed-lighting=pass", "sequential-lighting=pass",
-                         "texture-inputs=cross-page", "gl-error=0", "buffer-rect=pass"})
-    missing = required.difference(journal.split())
-    if missing:
-        raise RuntimeError(f"missing guest receipts: {sorted(missing)}")
-    for mode in (() if front_buffer else ("1700", "1701", "1702")):
-        if f"matrix-roundtrip mode={mode} result=pass" not in journal.splitlines():
-            raise RuntimeError(f"missing matrix round-trip receipt for mode {mode}")
-    if (not journal.startswith("app-entry\n") or not journal.rstrip().endswith("\napp-exit")
-            or "fail" in journal.lower()):
-        raise RuntimeError("failed or incomplete OpenGL probe journal")
+def _probe_name(front_buffer: bool, grid: bool, window_pair: bool) -> str:
+    if sum((front_buffer, grid, window_pair)) > 1:
+        raise ValueError("choose a single Hosted OpenGL probe")
+    if window_pair:
+        return PAIR_APP
+    if grid:
+        return GRID_APP
+    return FRONT_APP if front_buffer else APP
 
 
 def run(
@@ -140,8 +136,10 @@ def run(
     front_buffer: bool = False,
     display: str = "standard",
     console_transport: str | None = None,
+    grid: bool = False,
+    window_pair: bool = False,
 ) -> None:
-    app = FRONT_APP if front_buffer else APP
+    app = _probe_name(front_buffer, grid, window_pair)
     exchange = build_testout_disk(work, probe, app_name=app)
     display_env = SHEEPSTATION_DISPLAY_ENV if display == "sheepstation" else STANDARD_DISPLAY_ENV
     env = {
@@ -211,14 +209,14 @@ def run(
     ):
         raise RuntimeError(f"guest VM {guest_vm} was not confirmed")
     summaries = HOST_SUMMARY.findall(log, offset)
-    swaps = 0 if front_buffer else 6
+    swaps = {PAIR_APP: 4, GRID_APP: 2, FRONT_APP: 0, APP: 6}[app]
     actual = [summary[:2] for summary in summaries]
     expected = [(str(swaps), "0")] if swaps else []
     if actual != expected:
         raise RuntimeError(f"expected {swaps} swaps and zero rejects, got {summaries}")
     journal = read_testout_journal(exchange, work, journal_name="opengl_abi_probe.txt")
     print(journal)
-    check_journal(journal, front_buffer)
+    check_journal(journal, front_buffer, grid, window_pair)
     result = {
         "verdict": "PASS",
         "console_transport": guest.console_transport,
@@ -232,7 +230,7 @@ def run(
         "guest_vm": guest_vm,
         "guest_vm_witness": vm.to_dict(),
         "dserr": dserr.to_dict(),
-        "host_opengl": {"swaps": swaps, "rejected": 0, "front_buffer": front_buffer},
+        "host_opengl": {"swaps": swaps, "rejected": 0, "front_buffer": front_buffer, "probe": app},
         "shutdown": outcome,
         **fast_path.receipts(log, runner="host-opengl-pixel"),
     }
@@ -245,7 +243,10 @@ def main() -> None:
     parser.add_argument("--probe", type=Path, help="Probe MacBinary built with SHEEPRAZOR_OPENGL_MACBINARY")
     parser.add_argument("--display", choices=("standard", "sheepstation"), default="standard",
                         help="Select Standard Display or SheepStation Display")
-    parser.add_argument("--front-buffer", action="store_true", help="Test single-buffer glFinish and glFlush without swaps")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--window-pair", action="store_true", help="Check alternating window drawables across four swaps")
+    mode.add_argument("--grid", action="store_true", help="Check two offscreen frames of 1,100 texture binds")
+    mode.add_argument("--front-buffer", action="store_true", help="Test single-buffer glFinish and glFlush without swaps")
     parser.add_argument("--guest-vm", choices=("on", "off", "disk"), required=True,
                         help="on requires VM enabled; off forces hybrid VM off; disk expects saved VM off in Memory")
     parser.add_argument("--artifacts-dir", type=Path,
@@ -256,7 +257,8 @@ def main() -> None:
                         help="Override console transport (defaults to resolve_console_transport())")
     args = parser.parse_args()
     if args.probe is None:
-        args.probe = DEFAULT_PROBE.with_name(f"{FRONT_APP}.bin") if args.front_buffer else DEFAULT_PROBE
+        app = _probe_name(args.front_buffer, args.grid, args.window_pair)
+        args.probe = DEFAULT_PROBE.with_name(f"{app}.bin")
     for path in (args.system, args.probe):
         if not path.is_file():
             parser.error(f"missing file: {path}")
@@ -269,10 +271,14 @@ def main() -> None:
           f"probe_sha256={file_sha256(args.probe)}",
           flush=True)
     run(args.system.resolve(), args.probe.resolve(), args.guest_vm, work, args.front_buffer, args.display,
-        console_transport=args.console_transport)
+        console_transport=args.console_transport, grid=args.grid, window_pair=args.window_pair)
     if args.cleanup_clone and (work / "system.dsk").is_file():
         (work / "system.dsk").unlink()
     witness = "front-buffer finish and flush" if args.front_buffer else "six swaps, zero rejects"
+    if args.window_pair:
+        witness = "two windows, four swaps, zero rejects"
+    elif args.grid:
+        witness = "two texture grid frames, zero rejects"
     label = "SheepStation Display" if args.display == "sheepstation" else "Standard Display"
     print(f"PASS {label} guest VM {args.guest_vm}, {witness}")
 
