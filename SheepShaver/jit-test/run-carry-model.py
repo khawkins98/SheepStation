@@ -1,4 +1,4 @@
-"""Check PPC extended arithmetic against Python integers. Run from SheepShaver."""
+"""Check carry arithmetic and native completion of the #205 vectors."""
 import itertools
 import os
 from pathlib import Path
@@ -46,8 +46,51 @@ def cases():
                 regs[0], regs[3], regs[4], so << 2 | ov << 1 | ca, cr0)
 
 
+def route_controls():
+    # Keep run.sh as the sole source of opcodes and GPR expectations. The
+    # shared scorer accepts interpreter fallback, so independently require
+    # native dispatch through the sentinel for these ten short sequences.
+    script = Path(__file__).with_name("run.sh").read_text()
+    controls = re.findall(
+        r'^T_(rc1_(?:dead|live)_lt_(?:set|clear)|fuzz_rlwinm_(?:rot16_high|high|swap16|'
+        r'wrapmask(?:_blt_(?:taken|fallthrough))?))="([a-fA-F0-9 ]+)"$', script, re.M)
+    if len(controls) != 10 or len(dict(controls)) != 10:
+        raise RuntimeError("missing or duplicate rotate/CR0 controls in run.sh")
+    return [(name, words, None) for name, words in controls]
+
+
+def check_output(text, vectors, jit):
+    # A missing receipt on one vector must not be offset by two on another.
+    frames = re.split(r"^=== VECTOR (\S+) ===$", text, flags=re.M)[1:]
+    if frames[::2] != [name for name, _, _ in vectors]:
+        raise RuntimeError("missing, reordered or duplicate vector frames")
+    failures = 0
+    for (name, words, expected), frame in zip(vectors, frames[1::2]):
+        native = re.findall(r"^NS_TEST_JIT: native blocks executed=(\d+) reached_sentinel=(\d+)$",
+                            frame, re.M)
+        dumps = re.findall(r"^REGDUMP:.*$", frame, re.M)
+        if (len(dumps) != 1 or len(native) != int(jit) or
+                any(int(blocks) == 0 or reached != "1" for blocks, reached in native)):
+            print(f"FAIL {name} words={words} native={native} dumps={len(dumps)}")
+            failures += 1
+            continue
+        if expected is None:
+            continue
+        fields = {k: int(v, 16) for k, v in re.findall(r"(\w+)=([0-9a-fA-F]+)", dumps[0])}
+        actual = (fields["GPR0"], fields["GPR3"], fields["GPR4"],
+                  fields["XER"] >> 29, fields["CR"] >> 28)
+        if expected != actual:
+            print(f"FAIL {name} words={words} expected={expected} actual={actual}")
+            failures += 1
+    return failures
+
+
 def run(root, jit):
     vectors = list(cases())
+    if len(vectors) != 600:
+        raise RuntimeError("incomplete carry matrix")
+    controls = route_controls() if jit else []
+    vectors.extend(controls)
     prefs = root / "prefs"
     prefs.write_text("nogui true\nnosound true\nnocdrom true\nnoclipconversion true\nramsize 16777216\n")
     path = root / "vectors"
@@ -58,28 +101,9 @@ def run(root, jit):
                NS_TEST_DUMP="1", NS_TEST_JIT="1" if jit else "")
     proc = subprocess.run(["src/Unix/SheepShaver", "--config", str(prefs)],
                           env=env, text=True, capture_output=True, timeout=90, check=True)
-    native = re.findall(r"NS_TEST_JIT: native blocks executed=(\d+) reached_sentinel=(\d+)", proc.stderr)
-    if len(native) != (len(vectors) if jit else 0) or any(
-            int(blocks) == 0 or reached != "1" for blocks, reached in native):
-        raise RuntimeError(f"unexpected native execution coverage, jit={jit} receipts={len(native)}")
-    actual = {}
-    key = None
-    for line in proc.stderr.splitlines():
-        if line.startswith("=== VECTOR "):
-            key = line.split()[2]
-        if line.startswith("REGDUMP:"):
-            if key is None or key in actual:
-                raise RuntimeError("unpaired register dump")
-            fields = {k: int(v, 16) for k, v in re.findall(r"(\w+)=([0-9a-fA-F]+)", line)}
-            actual[key] = (fields["GPR0"], fields["GPR3"], fields["GPR4"],
-                           fields["XER"] >> 29, fields["CR"] >> 28)
-            key = None
-    bad = [(name, words, expected, actual.get(name)) for name, words, expected in vectors
-           if actual.get(name) != expected]
-    print(f"jit={jit} expected={len(vectors)} received={len(actual)} failures={len(bad)}")
-    for item in bad[:5]:
-        print(item)
-    return not bad and len(actual) == len(vectors)
+    failures = check_output(proc.stderr, vectors, jit)
+    print(f"jit={jit} carry=600 rotate_cr0_routes={len(controls)} failures={failures}")
+    return failures == 0
 
 
 if __name__ == "__main__":

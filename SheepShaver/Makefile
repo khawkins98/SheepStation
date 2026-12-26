@@ -1263,6 +1263,12 @@ test-mftb-isync: build-ss
 	@echo "=== Native mftb/mftbu + isync fast-skip vs SMC ==="
 	@python3 jit-test/run-mftb-isync-jit.py --binary src/Unix/SheepShaver
 
+# #205: require native completion alongside independent arithmetic results.
+.PHONY: test-jit-carry-model
+test-jit: test-jit-carry-model
+test-jit-carry-model: build-ss
+	@python3 jit-test/run-carry-model.py
+
 # test-xer-compare (#3249): XER[16-23] read-back VALUES in both engines. run.sh's
 # equivalence table cannot see this: main dropped the byte identically in both engines.
 test-jit: test-xer-compare
