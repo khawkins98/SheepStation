@@ -55,11 +55,16 @@ def verify_ati_journal(text: str) -> tuple[bool, tb_io.JournalParseResult, list[
     """Retain the common interrupt/failure checks and audit the ATI receipts."""
     _, parsed, errors = tb_io.verify_pixel_witness_journal(text, REQUIRED_RECEIPTS)
     seen = set()
+    start = "INFO START RaveGlWitness win=64x64"
     summary = f"INFO SUMMARY passed={len(REQUIRED_RECEIPTS)} failed=0"
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines or lines[-1] != summary or sum(line.startswith("INFO SUMMARY") for line in lines) != 1:
-        errors.append("missing, duplicate or inconsistent ATI summary")
-    for line in lines:
+    # The 64x64 geometry fixes the location of the negative control. Do not
+    # accept a second run or a conflicting summary as generic diagnostics.
+    if not lines or lines[0] != start or lines[-1] != summary:
+        errors.append("missing or inconsistent ATI start or summary")
+    for line in lines[1:-1]:
+        if line.split()[:2] in (["INFO", "START"], ["INFO", "SUMMARY"]):
+            errors.append(f"unexpected ATI lifecycle record: {line}")
         if line.startswith(("INFO ", "FAIL ")):
             continue
         status, _, receipt = line.partition(" ")

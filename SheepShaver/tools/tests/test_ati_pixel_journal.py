@@ -67,6 +67,17 @@ class AtiJournalTests(unittest.TestCase):
             with self.subTest(case=i):
                 self.assertFalse(verify_ati_journal(text)[0])
 
+    def test_one_run_with_expected_geometry(self):
+        start, rest = CLEAN.split("\n", 1)
+        for text in (rest, CLEAN.replace("64x64", "32x32"), start + "\n" + CLEAN,
+                     CLEAN + CLEAN, CLEAN.replace("INFO SUMMARY",
+                        "INFO  SUMMARY passed=0 failed=17\nINFO SUMMARY"),
+                     CLEAN.replace("PASS NEG_CONTROL", "INFO  START other\nPASS NEG_CONTROL")):
+            with self.subTest(first=text[:100]):
+                self.assertFalse(verify_ati_journal(text)[0])
+        diagnostic = start + '\nINFO RAVE_ENGINE idx=0 name="SUMMARY"\n' + rest
+        self.assertTrue(verify_ati_journal(diagnostic)[0])
+
     def test_invalid_metrics_or_summary(self):
         for before, after in (
             ("max=0 mean=0.00", "max=10 mean=0.00"),
