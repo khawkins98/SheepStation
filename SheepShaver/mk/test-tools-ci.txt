@@ -185,6 +185,7 @@ test_app_exception_trail
 test_sysinfo_physical_source
 test_rpc_multipeer_events
 test_rpc_hardening
+test_rpc_framing_boundaries
 test_sdl3_managed_controls
 test_clip_utxt
 test_clip_sdl3
@@ -233,3 +234,4 @@ test_slot_locking
 test_snapshot_restore_ui_ready
 test_ss_trajdiff_semantic
 test_stage_progress
+test_serial_pty_midi_cancel
